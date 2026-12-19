@@ -227,15 +227,16 @@ func TestCraftNativeWorkbookProposalComparison(t *testing.T) {
 		t.Fatalf("proposal: %d %.150s", w.Code, w.Body.Bytes())
 	}
 	n := binary.BigEndian.Uint32(w.Body.Next(4))
-	var doc craftNativeProposalDocumentResponse
-	if json.Unmarshal(w.Body.Next(int(n)), &doc) != nil || doc.Proposal.ID != id || doc.EnginePin != rig.pin || doc.ContentHash != hash || doc.ApplicationID != "gridcraft" || doc.Format != "xlsx" || doc.Bytes != nil || !bytes.Equal(w.Body.Bytes(), data) {
+	var doc craftWorkbookProposalMetadata
+	meta := w.Body.Next(int(n))
+	if bytes.Contains(meta, []byte(`"bytes"`)) || json.Unmarshal(meta, &doc) != nil || doc.Proposal.ID != id || doc.EnginePin != rig.pin || doc.ContentHash != hash || doc.ApplicationID != "gridcraft" || doc.Format != "xlsx" || !bytes.Equal(w.Body.Bytes(), data) {
 		t.Fatal("proposal metadata or workbook changed")
 	}
 	t.Logf("verified %d proposal bytes", size)
 	if size <= 32<<20 {
 		legacy := craftNativeProposalRoute(rig.d, rig.ctx, rig.token, "GET", "/"+id, id, "")
 		var old craftNativeProposalDocumentResponse
-		if legacy.Code != 200 || json.Unmarshal(legacy.Body.Bytes(), &old) != nil || !bytes.Equal(old.Bytes, data) || old.Format != "" || old.ApplicationID != "" {
+		if legacy.Code != 200 || json.Unmarshal(legacy.Body.Bytes(), &old) != nil || !bytes.Equal(old.Bytes, data) || bytes.Contains(legacy.Body.Bytes(), []byte(`"format"`)) || bytes.Contains(legacy.Body.Bytes(), []byte(`"applicationId"`)) {
 			t.Fatal("legacy proposal response changed")
 		}
 	}

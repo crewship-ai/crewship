@@ -22,11 +22,15 @@ type craftRealtimeSubmission struct {
 }
 
 type craftRealtimeMerged struct {
+	craftRealtimeMergedMetadata
+	Bytes []byte `json:"bytes"`
+}
+
+type craftRealtimeMergedMetadata struct {
 	Kind            string                   `json:"kind"`
 	Submitted       craftRealtimeSubmission  `json:"submitted"`
 	Receipt         craftWorkbookSaveReceipt `json:"receipt"`
 	HeadContentHash string                   `json:"head_content_hash"`
-	Bytes           []byte                   `json:"bytes,omitempty"`
 	Overlap         []craftSheetRange        `json:"overlap"`
 	AgentRanges     []craftSheetRange        `json:"agent_ranges"`
 	HeadRanges      []craftSheetRange        `json:"head_ranges"`
@@ -214,8 +218,8 @@ func (a craftRealtimeAttempt) response(receipt mooring.NativeSaveReceipt, bytes 
 	if !meta.Merged {
 		return result
 	}
-	return craftRealtimeMerged{
+	return craftRealtimeMerged{Bytes: bytes, craftRealtimeMergedMetadata: craftRealtimeMergedMetadata{
 		Kind: "merged", Submitted: a.submitted, Receipt: result, HeadContentHash: receipt.ContentHash,
-		Bytes: bytes, Overlap: meta.Overlap, AgentRanges: meta.AgentRanges, HeadRanges: meta.HeadRanges,
+		Overlap: meta.Overlap, AgentRanges: meta.AgentRanges, HeadRanges: meta.HeadRanges},
 	}
 }

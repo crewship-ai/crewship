@@ -26,9 +26,13 @@ var errCraftNativeShareAudit = errors.New("native preview audit unavailable")
 var craftNativePreviewAfterProof func()
 
 type craftNativePreviewResponse struct {
+	craftNativePreviewMetadata
+	Bytes []byte `json:"bytes"`
+}
+
+type craftNativePreviewMetadata struct {
 	Version       string `json:"version"`
 	Format        string `json:"format,omitempty"`
-	Bytes         []byte `json:"bytes,omitempty"`
 	ApplicationID string `json:"applicationId"`
 	EnginePin     string `json:"enginePin"`
 	EditorBundle  string `json:"editorBundle"`
@@ -138,14 +142,13 @@ func (d *craftNativeDocumentsHTTP) preview(w http.ResponseWriter, r *http.Reques
 	if !h.pages.auditPrivateOwnerAccess(w, r, readRecord) {
 		return
 	}
-	out := craftNativePreviewResponse{Version: strconv.FormatInt(state.Manifest.Version, 10), Bytes: file.Content, Format: format, ApplicationID: proof.application, EnginePin: store.EnginePin(), EditorBundle: cfg.EditorBundle, EditorURL: profile.EditorURL, Latest: latest}
+	out := craftNativePreviewMetadata{Version: strconv.FormatInt(state.Manifest.Version, 10), Format: format, ApplicationID: proof.application, EnginePin: store.EnginePin(), EditorBundle: cfg.EditorBundle, EditorURL: profile.EditorURL, Latest: latest}
 	w.Header().Add("Vary", "Accept")
 	if (format == "xlsx" || format == "xlsm") && wantsWorkbookBinary(r) {
-		out.Bytes = nil
 		writeWorkbookBinary(w, out, file.Content)
 		return
 	}
-	writeJSON(w, 200, out)
+	writeJSON(w, 200, craftNativePreviewResponse{craftNativePreviewMetadata: out, Bytes: file.Content})
 }
 
 type craftNativeShareBody struct {

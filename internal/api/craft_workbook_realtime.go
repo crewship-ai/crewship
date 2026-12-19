@@ -60,9 +60,7 @@ func craftRealtimeWorkbookResult(w http.ResponseWriter, r *http.Request, out any
 		craftNativeDocumentError(w, err)
 	default:
 		if merged, ok := out.(craftRealtimeMerged); ok && wantsWorkbookBinary(r) {
-			data := merged.Bytes
-			merged.Bytes = nil
-			writeWorkbookBinary(w, merged, data)
+			writeWorkbookBinary(w, merged.craftRealtimeMergedMetadata, merged.Bytes)
 			return
 		}
 		writeJSON(w, 200, out)

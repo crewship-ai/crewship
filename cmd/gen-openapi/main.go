@@ -968,6 +968,9 @@ func mergeDomainSchema(existing, incoming DomainSchema) DomainSchema {
 	if incoming.Request != nil {
 		existing.Request = incoming.Request
 	}
+	if incoming.AdditionalRequestSchemas != nil {
+		existing.AdditionalRequestSchemas = incoming.AdditionalRequestSchemas
+	}
 	if incoming.RequestMedia != nil {
 		existing.RequestMedia = incoming.RequestMedia
 	}
@@ -1000,6 +1003,9 @@ func requestBodyForRoute(rt route) map[string]any {
 	content := make(map[string]any, len(media))
 	for _, mediaType := range media {
 		content[mediaType] = map[string]any{"schema": request}
+	}
+	for mediaType, alternative := range schema.AdditionalRequestSchemas {
+		content[mediaType] = map[string]any{"schema": alternative}
 	}
 	body := map[string]any{"content": content}
 	if schema.RequestRequired {

@@ -301,14 +301,13 @@ func (d *craftNativeDocumentsHTTP) readSnapshot(w http.ResponseWriter, r *http.R
 	// check it again themselves before any write (craftAgentHost.Head).
 	dropped, _ := s.ImportLoss(r.Context(), entry.scope)
 	w.Header().Set("Cache-Control", "no-store")
-	out := craftNativeDocumentResponse{ImportDropped: dropped, Version: strconv.FormatInt(state.LatestVersion, 10), Bytes: file.Content, Format: craftWorkbookResponseFormat(file), LegacySource: s.HasWorkbookMigration(r.Context(), entry.scope), ApplicationID: entry.application, EnginePin: s.EnginePin(), EngineBuild: profile.EngineBuild, EditorURL: profile.EditorURL, EditorBundle: profile.Store.EditorBundle, Quota: craftNativeDocumentQuotaResponse{UsedBytes: strconv.FormatInt(state.Quota.UsedBytes, 10), LimitBytes: strconv.FormatInt(state.Quota.LimitBytes, 10), Warning: state.Quota.Warning, Level: state.Quota.Level, Retention: state.Quota.Retention}}
+	out := craftNativeDocumentMetadata{ImportDropped: dropped, Version: strconv.FormatInt(state.LatestVersion, 10), Format: craftWorkbookResponseFormat(file), LegacySource: s.HasWorkbookMigration(r.Context(), entry.scope), ApplicationID: entry.application, EnginePin: s.EnginePin(), EngineBuild: profile.EngineBuild, EditorURL: profile.EditorURL, EditorBundle: profile.Store.EditorBundle, Quota: craftNativeDocumentQuotaResponse{UsedBytes: strconv.FormatInt(state.Quota.UsedBytes, 10), LimitBytes: strconv.FormatInt(state.Quota.LimitBytes, 10), Warning: state.Quota.Warning, Level: state.Quota.Level, Retention: state.Quota.Retention}}
 	w.Header().Add("Vary", "Accept")
 	if s.Workbook() && wantsWorkbookBinary(r) {
-		out.Bytes = nil
 		writeWorkbookBinary(w, out, file.Content)
 		return
 	}
-	writeJSON(w, 200, out)
+	writeJSON(w, 200, craftNativeDocumentResponse{craftNativeDocumentMetadata: out, Bytes: file.Content})
 }
 
 // craftSheetRecord writes the audit row of a new revision on its saving

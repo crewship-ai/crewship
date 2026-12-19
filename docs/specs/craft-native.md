@@ -102,7 +102,8 @@ Request `Accept: application/octet-stream` for current and historical
 workbook reads, shared previews, proposal comparisons or a merged chat save or reconcile response. A binary
 response starts with a four-byte unsigned big-endian metadata length,
 then that many UTF-8 bytes of the usual JSON response without `bytes`,
-then the exact workbook. Check the response content type. Ordinary
+then the exact workbook. The JSON representation always includes base64
+`bytes` for these file responses. Check the response content type. Ordinary
 receipts, errors and legacy native versions still return JSON.
 
 New workbook uploads follow [the instance upload limit](crew-files.md#upload-size).
@@ -644,7 +645,7 @@ row; the editor retries once and then delivers the owed confirmation.
 Restore supplies the current binding and
 `targetVersion`, producing a new version rather than replacing history.
 
-Read returns `version`, base64 `bytes`, `applicationId`, `enginePin`,
+A JSON read returns `version`, base64 `bytes`, `applicationId`, `enginePin`,
 `editorBundle`, `editorURL` and quota (`usedBytes`, `limitBytes`, `warning`,
 `level`, `retention`). Quota byte counters are strings. `level` is `none`,
 `near` (from 80%), `critical` (from 95%) or `full` (at the limit) so the editor
@@ -674,7 +675,7 @@ The server checks the resulting workbook against the head's preserved parts
 and compares the head again in the publication transaction. Unproved changes
 leave the local draft available for recovery.
 
-A merge answers 200 with `kind: "merged"`, the original `submitted`
+A JSON merge answers 200 with `kind: "merged"`, the original `submitted`
 attempt ID, base, editor revision and content hash, the actual `receipt`,
 `head_content_hash`, canonical base64 `bytes`, `overlap`, `agent_ranges` and
 `head_ranges`. Each list contains up to 256 precise `{sheet, a1}` pairs.

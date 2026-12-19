@@ -43,12 +43,20 @@ type craftNativeProposalListResponse struct {
 }
 
 type craftNativeProposalDocumentResponse struct {
-	Proposal      craftNativeProposalResponse `json:"proposal"`
-	Bytes         []byte                      `json:"bytes,omitempty"`
-	ApplicationID string                      `json:"applicationId,omitempty"`
-	Format        string                      `json:"format,omitempty"`
-	ContentHash   string                      `json:"content_hash"`
-	EnginePin     string                      `json:"engine_pin"`
+	craftNativeProposalDocumentMetadata
+	Bytes []byte `json:"bytes"`
+}
+
+type craftNativeProposalDocumentMetadata struct {
+	Proposal    craftNativeProposalResponse `json:"proposal"`
+	ContentHash string                      `json:"content_hash"`
+	EnginePin   string                      `json:"engine_pin"`
+}
+
+type craftWorkbookProposalMetadata struct {
+	craftNativeProposalDocumentMetadata
+	ApplicationID string `json:"applicationId"`
+	Format        string `json:"format"`
 }
 
 type craftNativeProposalAcceptResponse struct {
@@ -133,20 +141,17 @@ func (d *craftNativeDocumentsHTTP) proposalDocument(w http.ResponseWriter, r *ht
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Add("Vary", "Accept")
-	out := craftNativeProposalDocumentResponse{Proposal: d.proposalView(r, entry.scope.WorkspaceID, p), ContentHash: p.ContentHash, EnginePin: s.EnginePin()}
+	out := craftNativeProposalDocumentMetadata{Proposal: d.proposalView(r, entry.scope.WorkspaceID, p), ContentHash: p.ContentHash, EnginePin: s.EnginePin()}
 	if s.Workbook() && wantsWorkbookBinary(r) {
 		format, err := mooring.DetectWorkbook(p.Content)
 		if err != nil {
 			craftNativeDocumentError(w, err)
 			return
 		}
-		out.ApplicationID = entry.application
-		out.Format = format
-		writeWorkbookBinary(w, out, p.Content)
+		writeWorkbookBinary(w, craftWorkbookProposalMetadata{craftNativeProposalDocumentMetadata: out, ApplicationID: entry.application, Format: format}, p.Content)
 		return
 	}
-	out.Bytes = p.Content
-	writeJSON(w, 200, out)
+	writeJSON(w, 200, craftNativeProposalDocumentResponse{craftNativeProposalDocumentMetadata: out, Bytes: p.Content})
 }
 
 type craftNativeProposalDecisionBody struct {

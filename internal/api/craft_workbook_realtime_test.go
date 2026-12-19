@@ -975,7 +975,7 @@ func TestSheetITRealtimePartialUndoRangesAreOnlyTheRestoredCells(t *testing.T) {
 
 func TestRealtimeWorkbookBinaryMerge(t *testing.T) {
 	file := []byte("PK\x00\xff")
-	merged := craftRealtimeMerged{Kind: "merged", Bytes: file, HeadContentHash: craftContentHash(file)}
+	merged := craftRealtimeMerged{Bytes: file, craftRealtimeMergedMetadata: craftRealtimeMergedMetadata{Kind: "merged", HeadContentHash: craftContentHash(file)}}
 	for _, accept := range []string{"application/json", workbookBinary} {
 		req := httptest.NewRequest(http.MethodPost, "/", nil)
 		req.Header.Set("Accept", accept)
