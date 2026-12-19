@@ -127,10 +127,10 @@ Each entry is a crew. The nested shape carries `slug`, `name`, `icon`,
 `agents:` list. Workspace-scoped credentials and skills are visible to
 every crew; per-crew entries add to (and can override) them.
 
-Use `spec.crews[].mise` for the [Crew mise object](/manifest/crew#specmise)
+Use `spec.crews[].mise` for the [Crew mise object](/manifest/crew#spec-mise)
 or `spec.crews[].devcontainer.mise` for legacy TOML or JSON text. Choose
 one form per crew. Set `spec.crews[].allow_codex_outer_sandbox` explicitly
-to grant or revoke [Codex consent](/manifest/crew#specallow_codex_outer_sandbox).
+to grant or revoke [Codex consent](/manifest/crew#spec-allow_codex_outer_sandbox).
 When declaring mise or consent, you can omit agents or use `agents: []`.
 In upsert mode this preserves existing agents and MCP servers omitted from
 the manifest.
