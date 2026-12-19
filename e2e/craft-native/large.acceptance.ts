@@ -21,7 +21,7 @@ function required(key: string) {
 
 function workbook(path: string, ...args: string[]) {
   return execFileSync(required("CRAFT_QA_PYTHON"), [fileURLToPath(new URL("./large_workbook.py", import.meta.url)), path, ...args], {
-    encoding: "utf8", env: { PATH: process.env.PATH },
+    encoding: "utf8", env: { PATH: process.env.PATH, NODE_ENV: "test" },
   }).trim()
 }
 
