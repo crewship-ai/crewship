@@ -77,6 +77,11 @@ func readWorkbookBody(w http.ResponseWriter, r *http.Request, limit int64) ([]by
 		return nil, false
 	}
 	reader := http.MaxBytesReader(w, r.Body, limit)
+	// Keep each idle window inside the storage reservation, including any
+	// shorter deadline inherited from the request.
+	if end, ok := r.Context().Deadline(); ok {
+		reader = &uploadProgressReader{body: reader, controller: http.NewResponseController(w), end: end}
+	}
 	var data []byte
 	var err error
 	if r.ContentLength > 0 {

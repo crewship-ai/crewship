@@ -361,6 +361,7 @@ func (d *craftNativeDocumentsHTTP) mutateSnapshotFrom(w http.ResponseWriter, r *
 			return
 		}
 		defer releaseUpload(reserve)
+		r = r.WithContext(artifacts.WithWorkbookTransfer(r.Context(), reserve))
 	} else {
 		bodyReader, reserve, bodyErr = craftNativeSnapshotBodyReader(w, r, 45<<20)
 	}

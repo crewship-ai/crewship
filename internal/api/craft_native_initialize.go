@@ -231,6 +231,7 @@ func (d *craftNativeDocumentsHTTP) initializeFrom(w http.ResponseWriter, r *http
 			return
 		}
 		defer releaseUpload(reserve)
+		r = r.WithContext(artifacts.WithWorkbookTransfer(r.Context(), reserve))
 		bound, cleanup, e = artifactStorageUploadSized(w, r, store, uploadKey, reserve, authorizeUpload)
 	} else {
 		bound, cleanup, e = artifactStorageUpload(w, r, store, uploadKey, 45<<20, authorizeUpload)

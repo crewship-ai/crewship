@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"database/sql"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -315,6 +316,20 @@ func TestCrewSharedDocumentPreviewFollowsTheReader(t *testing.T) {
 		if code != http.StatusOK || pv.Version != c.version || !bytes.Equal(pv.Bytes, c.bytes) || pv.Latest != (c.version == "2") {
 			t.Errorf("%s previews version %q (%d), want %s", name, pv.Version, code, c.version)
 		}
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/pages/@"+page+"/craft/preview", nil).WithContext(c.ctx)
+		req.SetPathValue("slug", "@"+page)
+		req.Header.Set("Accept", workbookBinary)
+		rec := httptest.NewRecorder()
+		g.d.preview(rec, req)
+		if rec.Code != 200 || rec.Header().Get("Vary") != "Accept" || rec.Header().Get("Content-Type") != workbookBinary {
+			t.Fatalf("%s binary preview: %d", name, rec.Code)
+		}
+		n := binary.BigEndian.Uint32(rec.Body.Next(4))
+		var binaryPreview craftNativePreviewResponse
+		if json.Unmarshal(rec.Body.Next(int(n)), &binaryPreview) != nil || binaryPreview.Version != pv.Version || binaryPreview.Latest != pv.Latest || !bytes.Equal(rec.Body.Bytes(), c.bytes) {
+			t.Fatalf("%s binary preview differs from JSON", name)
+		}
+
 	}
 
 	// The VIEWER reads, but can neither take the lock nor write.

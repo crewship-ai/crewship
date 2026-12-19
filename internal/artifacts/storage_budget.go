@@ -75,6 +75,17 @@ func storageQuota(ctx context.Context, tx *sql.Tx, workspace string) (AggregateS
 const StorageUploadTTL = 2 * time.Minute
 const MaxStorageUploadBytes int64 = 64 << 20
 
+type workbookTransferKey struct{}
+
+// WithWorkbookTransfer marks a raw network upload whose reader enforces
+// an idle deadline. Local imports, merges and agent work keep the usual TTL.
+func WithWorkbookTransfer(ctx context.Context, bytes int64) context.Context {
+	if bytes <= 32<<20 {
+		return ctx
+	}
+	return context.WithValue(ctx, workbookTransferKey{}, true)
+}
+
 // MaxWorkbookUploadBytes includes room for the manifest and version metadata.
 // Only a GridCraft store configured for workbook versions may reserve this much.
 const MaxWorkbookUploadBytes int64 = (ratelimitcfg.MaxWorkbookMiB << 20) + (256 << 10)
@@ -157,6 +168,9 @@ func (s *VersionStore) ReserveUpload(ctx context.Context, k VersionKey, size int
 		}
 		now := time.Now().UTC()
 		expiry := now.Add(StorageUploadTTL)
+		if s.uploadLimit() == MaxWorkbookUploadBytes && ctx.Value(workbookTransferKey{}) == true {
+			expiry = now.Add(15 * time.Minute)
+		}
 		if deadline, ok := ctx.Deadline(); ok && deadline.Before(expiry) {
 			expiry = deadline
 		}

@@ -99,7 +99,7 @@ UTF-8 request JSON with the `bytes` field omitted. For initialize this is
 content hash, touched ranges and rebase headers still apply.
 
 Request `Accept: application/octet-stream` for current and historical
-workbook reads or a merged chat save or reconcile response. A binary
+workbook reads, shared previews or a merged chat save or reconcile response. A binary
 response starts with a four-byte unsigned big-endian metadata length,
 then that many UTF-8 bytes of the usual JSON response without `bytes`,
 then the exact workbook. Check the response content type. Ordinary

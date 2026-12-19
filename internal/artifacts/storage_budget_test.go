@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/crewship-ai/crewship/internal/storageheadroom"
 )
@@ -499,5 +500,43 @@ func TestWorkbookStorageReservation(t *testing.T) {
 	}
 	if _, err := s.ReserveUpload(ctx, k, (80<<20)+1, a); !errors.Is(err, ErrStorageQuota) {
 		t.Fatalf("workspace quota: %v", err)
+	}
+}
+
+func TestWorkbookTransferDeadline(t *testing.T) {
+	opts := VersionOptions{ContentType: "gridcraft", MaxVersionBytes: MaxWorkbookUploadBytes - (256 << 10)}
+	s, k, a, db := versionFixture(t, opts)
+	const large = 80 << 20
+	for _, tc := range []struct {
+		name  string
+		size  int64
+		store *VersionStore
+		ttl   time.Duration
+	}{
+		{"binary", large, s, 15 * time.Minute},
+		{"small", 32 << 20, s, StorageUploadTTL},
+		{"ordinary", 33 << 20, NewVersionStore(db.DB, VersionOptions{Enabled: true}), StorageUploadTTL},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			start := time.Now()
+			u, err := tc.store.ReserveUpload(WithWorkbookTransfer(t.Context(), tc.size), k, tc.size+(256<<10), a)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer u.Close()
+			if u.ExpiresAt().Before(start.Add(tc.ttl)) || u.ExpiresAt().After(time.Now().Add(tc.ttl)) {
+				t.Fatalf("expiry %v", u.ExpiresAt())
+			}
+		})
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	u, err := s.ReserveUpload(WithWorkbookTransfer(ctx, large), k, large, a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer u.Close()
+	if end, _ := ctx.Deadline(); !end.Equal(u.ExpiresAt()) {
+		t.Fatal("reservation outlived caller")
 	}
 }

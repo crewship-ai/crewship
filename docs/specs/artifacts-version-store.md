@@ -130,7 +130,9 @@ so concurrent writers on different Pages cannot overshoot the limit together.
 
 Large uploads reserve their maximum size before the body is read. The
 reservation is held until the write commits or the request ends, and expires
-after two minutes. At most eight uploads (four per workspace) may be in flight;
+after two minutes. A binary workbook upload above 32 MiB has up to 15 minutes
+while bytes arrive, with a two-minute idle timeout. A shorter request deadline
+still applies. At most eight uploads (four per workspace) may be in flight;
 beyond that, routes answer `503` with code `artifact_storage_busy` and
 `Retry-After`, without writing anything.
 

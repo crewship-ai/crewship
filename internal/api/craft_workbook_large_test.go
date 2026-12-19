@@ -125,3 +125,57 @@ func TestWorkbookBinaryRoundTrip(t *testing.T) {
 	open(token, "2", edited)
 	t.Logf("opened %d bytes, changed L!A1 from new to done, verified %d bytes in a fresh session", size, len(edited))
 }
+
+// A lower upload policy cannot lock people out of files already admitted
+// through the attachment gateway. Exercise both independent publication paths.
+func TestWorkbookAttachmentCapacity(t *testing.T) {
+	size := 2 << 20
+	if os.Getenv("CREWSHIP_TEST_LARGE_XLSX") == "1" {
+		size = 81 << 20
+	}
+	data := sizedExcelFile(t, size, "new")
+	for _, source := range []string{"chat", "crew"} {
+		t.Run(source, func(t *testing.T) {
+			g := newCrewDocRig(t)
+			g.mu.Lock()
+			g.serve = data
+			g.mu.Unlock()
+			mustExec(t, g.f.db, "UPDATE attachments SET size_bytes=?,sha256=? WHERE id='att-doc'", len(data), attachmentDigest(data))
+			ctx := context.WithValue(g.upload, uploadLimitKey{}, int64(1<<20))
+			var w *httptest.ResponseRecorder
+			if source == "chat" {
+				w = g.openInChat(ctx, "att-doc")
+			} else {
+				w = g.open(ctx)
+			}
+			var got craftNativeInitializeResponse
+			if w.Code != 201 || json.Unmarshal(w.Body.Bytes(), &got) != nil || got.ContentHash != workbookHash(data) || got.ChatRef != (source == "chat") {
+				t.Fatalf("open %d %.200s", w.Code, w.Body.Bytes())
+			}
+		})
+	}
+}
+
+func TestWorkbookCapacityRequiresExcel(t *testing.T) {
+	data := craftTestWorkbook(t, "xlsx", "test")
+	for _, name := range []string{"fake.pdf", "fake.xlsm", "fake.xlsx.zip"} {
+		if validLargeWorkbook(name, bytes.NewReader(data), int64(len(data))) {
+			t.Fatalf("accepted %s", name)
+		}
+	}
+	if validLargeWorkbook("fake.xlsx", strings.NewReader("PK fake"), 7) {
+		t.Fatal("accepted fake xlsx")
+	}
+	for _, size := range []int64{mooring.MaxWorkbookBytes, mooring.MaxWorkbookBytes + 1} {
+		r := httptest.NewRequest("POST", "/", nil)
+		r.ContentLength = size
+		w := httptest.NewRecorder()
+		n, ok := admitWorkbookBody(w, r, mooring.MaxWorkbookBytes)
+		if ok {
+			releaseUpload(n)
+		}
+		if ok != (size == mooring.MaxWorkbookBytes) || !ok && w.Code != 413 {
+			t.Fatalf("size %d: %d", size, w.Code)
+		}
+	}
+}

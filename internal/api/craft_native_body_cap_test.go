@@ -14,8 +14,8 @@ import (
 	"github.com/crewship-ai/crewship/internal/craftsession"
 )
 
-// The 16 MiB cap of the API stays for everything except the four routes that carry a whole native
-// Sheet document, which enforce their own limits (import 64 MiB, the others 45 MiB).
+// The 16 MiB cap of the API stays for everything except the three native document routes
+// that enforce their own format-specific limits.
 func TestBodyCapExemptsOnlyTheNativeDocumentRoutes(t *testing.T) {
 	for _, c := range []struct {
 		method, path string
