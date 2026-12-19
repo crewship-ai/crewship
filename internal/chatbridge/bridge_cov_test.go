@@ -139,12 +139,13 @@ func (c *capResolver) RecordCost(ctx context.Context, usage RunCostUsage) error 
 // ExecInspect for BOTH the tmux probe and the final agent exec, so exitCode=0
 // means "tmux available + agent exited 0".
 type scriptedContainer struct {
-	mu           sync.Mutex
-	ensureCfgs   []provider.CrewConfig
-	agentOutput  string
-	agentExecErr error
-	exitCode     int
-	stopObserved bool
+	mu             sync.Mutex
+	ensureCfgs     []provider.CrewConfig
+	codexPreflight bool
+	agentOutput    string
+	agentExecErr   error
+	exitCode       int
+	stopObserved   bool
 }
 
 func (s *scriptedContainer) EnsureCrewRuntime(_ context.Context, cc provider.CrewConfig) (string, error) {
@@ -162,6 +163,15 @@ func (s *scriptedContainer) Exec(_ context.Context, cfg provider.ExecConfig) (*p
 	// Both the tmux snapshot writer and CLI carry the fresh run Env.
 	// The writer supplies its bootstrap on stdin; only the subsequent CLI
 	// invocation represents the agent process whose lifecycle we simulate.
+	if s.codexPreflight && cfg.Stdin != nil {
+		data, err := io.ReadAll(cfg.Stdin)
+		if err != nil {
+			return nil, err
+		}
+		if strings.Contains(string(data), "crewship-preflight-done") {
+			return &provider.ExecResult{ExecID: "preflight", Reader: io.NopCloser(strings.NewReader("crewship-preflight-done\n"))}, nil
+		}
+	}
 	if execHasHome(cfg.Env) && cfg.Stdin == nil {
 		if s.agentExecErr != nil {
 			return nil, s.agentExecErr
@@ -1236,4 +1246,46 @@ func TestHandleChatMessage_CancelledRunStillBillsTheLedger(t *testing.T) {
 
 func (r *capResolver) ResolveHumanChat(ctx context.Context, user, chat string) (*ChatInfo, error) {
 	return r.ResolveChat(ctx, chat)
+}
+
+func TestHandleChatMessage_CodexToolDiagnostic(t *testing.T) {
+	info := baseInfo()
+	info.CLIAdapter = "CODEX_CLI"
+	resolver := &capResolver{info: info}
+	ctr := &scriptedContainer{codexPreflight: true, agentOutput: `{"type":"thread.started","thread_id":"thread-test"}
+{"type":"item.started","item":{"type":"command_execution","id":"c","command":"private-input"}}
+WARNING human approval private-warning
+ERROR approval request failed private-error
+{"type":"item.completed","item":{"type":"command_execution","id":"c","status":"declined","aggregated_output":"private-result"}}
+{"type":"turn.completed","usage":{"input_tokens":10}}
+`}
+	b := testBridgeWithContainer(t, resolver, ctr)
+	j := &recordingEntries{}
+	b.orch.SetJournal(j)
+	var text string
+	err := b.HandleChatMessage(context.Background(), "user-1", "sess-codex", "hello", func(e ws.ChatEvent) {
+		if e.Type == "text" {
+			text += e.Content
+		}
+	})
+	b.orch.StopAccepting()
+	if err == nil || !strings.Contains(err.Error(), "approval") || text != "" {
+		t.Fatalf("err=%v text=%q", err, text)
+	}
+	if n := len(resolver.runUpdates); n == 0 || resolver.runUpdates[n-1].status != "FAILED" {
+		t.Fatal("expected FAILED")
+	}
+	count := 0
+	for _, e := range j.entries {
+		if e.Type != "run.agent_span" {
+			continue
+		}
+		count++
+		if e.AgentID != info.AgentID || e.Payload["run_id"] != e.ActorID || !strings.HasPrefix(e.ActorID, "msg_") || e.Payload["status"] != "error" || strings.Contains(fmt.Sprint(e), "private-") {
+			t.Fatalf("span: %+v", e)
+		}
+	}
+	if count != 1 {
+		t.Fatalf("got %d spans", count)
+	}
 }

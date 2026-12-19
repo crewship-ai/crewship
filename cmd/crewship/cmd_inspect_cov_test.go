@@ -58,7 +58,7 @@ func TestInspectRunE_TableTimeline(t *testing.T) {
 		t.Fatalf("expected one journal GET, got %d", len(calls))
 	}
 	q := calls[0].Query
-	if !strings.Contains(q, "agent_id=ag1") || !strings.Contains(q, "limit=200") {
+	if !strings.Contains(q, "trace_id=r1") || !strings.Contains(q, "agent_id=ag1") || !strings.Contains(q, "limit=200") {
 		t.Errorf("journal query missing scoping params: %q", q)
 	}
 	// Window starts 5 minutes before created_at.

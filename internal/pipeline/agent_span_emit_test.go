@@ -83,3 +83,33 @@ func TestEmitRunAgentSpan_OkSeverityInfo(t *testing.T) {
 		t.Errorf("severity = %q, want info for ok tool", em.entries[0].Severity)
 	}
 }
+
+func TestRunStepCodexSingleAgentSpan(t *testing.T) {
+	info := covChatInfo()
+	info.CLIAdapter = "CODEX_CLI"
+	c := &orchCovContainer{preflightSucceeds: true, agentStream: `{"type":"item.started","item":{"type":"mcp_tool_call","id":"m","server":"demo","tool":"read","arguments":{"query":"private-input"}}}
+{"type":"item.completed","item":{"type":"mcp_tool_call","id":"m","status":"completed","result":{"isError":true,"content":"private-result"}}}
+{"type":"item.completed","item":{"type":"agent_message","text":"done"}}
+{"type":"turn.completed","usage":{"input_tokens":10}}
+`}
+	r := newOrchRunnerRig(t, c, &orchCovResolver{info: info})
+	em := &captureEmitter{}
+	r.journalE = em
+	_, err := r.RunStep(context.Background(), AgentStepRequest{WorkspaceID: "ws_cov", AuthorCrewID: "crew_cov", AgentSlug: "cov-agent", Prompt: "hello", TimeoutSec: 30, PipelineID: "pln_cov", PipelineRunID: "run_cov", StepID: "s1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	count := 0
+	for _, e := range em.entries {
+		if e.Type != journal.EntryRunAgentSpan {
+			continue
+		}
+		count++
+		if e.TraceID != "run_cov" || e.Payload["step_id"] != "s1" || e.Payload["status"] != "error" || e.Payload["kind"] != "mcp_tool" || e.Payload["output"] != nil || e.Payload["input"] != nil {
+			t.Fatalf("span %+v", e)
+		}
+	}
+	if count != 1 {
+		t.Fatalf("got %d spans", count)
+	}
+}

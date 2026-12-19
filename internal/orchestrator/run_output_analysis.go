@@ -64,6 +64,8 @@ func (o *Orchestrator) AnalyzeRetainedRun(ctx context.Context, run RunState) (Re
 		}
 		if line.Stream == "stdout" && adapter.UseStreamJSON() {
 			parse(line.Data, handler)
+		} else if marker := codexStderrMarker(run.Output.Adapter, line.Data); marker != nil {
+			parse(marker, handler)
 		}
 		data, err := json.Marshal(analysis.Metadata)
 		if err != nil {
