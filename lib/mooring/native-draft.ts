@@ -53,8 +53,7 @@ export const MAX_WORKBOOK_BYTES = GRIDCRAFT_MAX_FILE_BYTES
 export interface DraftFileAdapter { formats: readonly string[]; maxBytes: number; signature(bytes: Uint8Array): boolean }
 const DRAFT_FILES: Record<string, DraftFileAdapter> = { gridcraft: GRIDCRAFT_DRAFT_FILE }
 export const draftFileAdapter = (applicationId: string): DraftFileAdapter | undefined => Object.prototype.hasOwnProperty.call(DRAFT_FILES, applicationId) ? DRAFT_FILES[applicationId] : undefined
-// A journal row: a 64 MiB workbook as base64 (about 85.4 MiB) with its metadata. The protected
-// store seals it within the draft store's 128 MiB (MAX_DRAFT_STORE_BYTES).
+// Legacy encoded rows remain readable. Workbook files now use a separate sealed Blob in the same row.
 const MAX_ENCODED_BYTES = 96 * 1024 * 1024
 export const validWorkbookFormat = (format: unknown): format is NativeFileFormat => format === "xlsx" || format === "xlsm"
 const fail = () => new DocumentStorageError("Private native draft storage is unavailable; keep a recovery copy.")
@@ -98,11 +97,28 @@ function validLossy(d: NativeDraft): boolean {
   return d.format !== undefined && d.bytes.byteLength > 0 && Array.isArray(parts) && parts.length >= 1 && parts.length <= MAX_LOSSY_PARTS
     && parts.every(p => p !== null && typeof p === "object" && Object.keys(p).length === 2 && typeof p.code === "string" && /^[a-z][a-z0-9_]{0,63}$/.test(p.code) && Number.isSafeInteger(p.count) && p.count > 0)
 }
+// Capture metadata before waiting for the journal queue. A file's digest is
+// part of the row identity, so a late ACK cannot retire a different export.
 function encode(draft: NativeDraft, overlap?: SheetRange[]): string {
   if (!validNativeDraft(draft)) throw fail()
   let binary = ""
-  for (let i = 0; i < draft.bytes.length; i += 32768) binary += String.fromCharCode(...draft.bytes.subarray(i, i + 32768))
-  return JSON.stringify({ kind: "native-whole-document-v1", applicationId: draft.applicationId, enginePin: draft.enginePin, baseVersion: draft.baseVersion, generation: draft.generation, sessionId: draft.sessionId, editorRevision: draft.editorRevision, ...(draft.format ? { format: draft.format } : {}), ...(draft.lossy ? { lossy: draft.lossy.map(p => ({ code: p.code, count: p.count })) } : {}), ...(draft.touched !== undefined ? { touched: draft.touched === "unknown" ? "unknown" : [...draft.touched] } : {}), ...(draft.touchedBase !== undefined ? { touchedBase: draft.touchedBase } : {}), ...(overlap ? { overlap } : {}), nativeBase64: btoa(binary) })
+  if (!draft.format) {
+    for (let i = 0; i < draft.bytes.length; i += 32768) binary += String.fromCharCode(...draft.bytes.subarray(i, i + 32768))
+  }
+  return JSON.stringify({
+    kind: "native-whole-document-v1", applicationId: draft.applicationId, enginePin: draft.enginePin,
+    baseVersion: draft.baseVersion, generation: draft.generation, sessionId: draft.sessionId, editorRevision: draft.editorRevision,
+    ...(draft.format ? { format: draft.format } : { nativeBase64: btoa(binary) }),
+    ...(draft.lossy ? { lossy: draft.lossy.map(p => ({ code: p.code, count: p.count })) } : {}),
+    touched: draft.touched, touchedBase: draft.touchedBase, overlap,
+  })
+}
+function withDigest(encoded: string, hash?: string) {
+  return hash ? `${encoded.slice(0, -1)},"workbookHash":${JSON.stringify(hash)}}` : encoded
+}
+async function fileDigest(bytes: Uint8Array) {
+  const digest = await crypto.subtle.digest("SHA-256", bytes as BufferSource)
+  return btoa(String.fromCharCode(...new Uint8Array(digest)))
 }
 // A row is retired by its content: which cells a save named (Keep mine names them all) is no part of it.
 const content = (draft: NativeDraft): NativeDraft => { const { touched: _touched, touchedBase: _base, ...rest } = draft; return rest }
@@ -115,18 +131,21 @@ function touchedOf(value: { touched?: unknown; touchedBase?: unknown; baseVersio
   const base = value.touchedBase
   return { touched: value.touched, ...(base === undefined ? {} : validNativeVersion(base) && base !== "0" && validNativeVersion(value.baseVersion) && BigInt(base) < BigInt(value.baseVersion) ? { touchedBase: base } : { touched: "unknown" }) }
 }
-function decode(snapshot: string): Pick<NativeRecovery, "draft" | "overlap" | "savedAt"> | null {
+async function decode(snapshot: string, workbook?: Blob): Promise<Pick<NativeRecovery, "draft" | "overlap" | "savedAt"> | null> {
   try {
     if (snapshot.length > MAX_ENCODED_BYTES) return null
     const value = JSON.parse(snapshot)
-    if (value?.kind !== "native-whole-document-v1" || typeof value.nativeBase64 !== "string") return null
-    const binary = atob(value.nativeBase64)
-    const draft: NativeDraft = { applicationId: value.applicationId, enginePin: value.enginePin, sessionId: value.sessionId, baseVersion: value.baseVersion, generation: value.generation, editorRevision: value.editorRevision, ...(value.format !== undefined ? { format: value.format } : {}), ...(value.lossy !== undefined ? { lossy: value.lossy } : {}), ...touchedOf(value), bytes: Uint8Array.from(binary, c => c.charCodeAt(0)) }
+    if (value?.kind !== "native-whole-document-v1") return null
+    if (workbook && (!validWorkbookFormat(value.format) || workbook.size > MAX_WORKBOOK_BYTES)) throw fail()
+    if (!workbook && typeof value.nativeBase64 !== "string") return null
+    const bytes = workbook ? new Uint8Array(await workbook.arrayBuffer()) : Uint8Array.from(atob(value.nativeBase64), c => c.charCodeAt(0))
+    if (workbook && await fileDigest(bytes) !== value.workbookHash) throw fail()
+    const draft: NativeDraft = { applicationId: value.applicationId, enginePin: value.enginePin, sessionId: value.sessionId, baseVersion: value.baseVersion, generation: value.generation, editorRevision: value.editorRevision, ...(value.format !== undefined ? { format: value.format } : {}), ...(value.lossy !== undefined ? { lossy: value.lossy } : {}), ...touchedOf(value), bytes }
     const overlap = value.overlap === undefined ? undefined : sheetRanges(value.overlap, SHEET_MERGE_RANGE_LIMIT)
     if (!validNativeDraft(draft) || (value.overlap !== undefined && (!overlap?.length || draft.applicationId !== "gridcraft" || !draft.format))) return null
     const savedAt = Number.isSafeInteger(value.savedAt) && value.savedAt > 0 ? value.savedAt as number : undefined
     return { draft, ...(overlap ? { overlap } : {}), ...(savedAt ? { savedAt } : {}) }
-  } catch { return null }
+  } catch (error) { if (workbook) throw error; return null }
 }
 
 /** Existing private IDB journal, with a separate row per mounted tab. Recovery
@@ -176,24 +195,39 @@ export async function openNativeDraftJournal(scope: { human: string; workspace: 
   return {
     persist(draft, final) {
       if (!active || draft.applicationId !== scope.applicationId) return Promise.reject(fail())
-      const snapshot = stamped(encode(draft)), plain = encode(content(draft))
+      const encoded = encode(draft)
+      const plain = draft.touched === undefined ? encoded : encode(content(draft))
+      const workbook = draft.format ? new Blob([draft.bytes as BlobPart]) : undefined
+      const digest = workbook && fileDigest(draft.bytes)
       return enqueue(async () => {
-        await journal.put({ id, schema: 1, epoch: "native-v1", update: "", attempted: true, snapshot }, { final })
-        current = snapshot; currentDraft = plain
+        const hash = await digest
+        const snapshot = stamped(withDigest(encoded, hash))
+        await journal.put({ id, schema: 1, epoch: "native-v1", update: "", attempted: true, snapshot, workbook }, { final })
+        current = snapshot; currentDraft = withDigest(plain, hash)
       })
     },
     confirm: (draft) => {
       if (!active) return Promise.reject(fail())
-      const snapshot = encode(content(draft))
-      return enqueue(async () => { if (current !== undefined && currentDraft === snapshot) { await journal.remove(id); current = undefined; currentDraft = undefined } })
+      const encoded = encode(content(draft))
+      const digest = draft.format ? fileDigest(draft.bytes) : undefined
+      return enqueue(async () => {
+        if (current !== undefined && currentDraft === withDigest(encoded, await digest)) {
+          await journal.remove(id)
+          current = undefined
+          currentDraft = undefined
+        }
+      })
     },
     archiveConflict(draft, ranges) {
       const overlap = sheetRanges(ranges, SHEET_MERGE_RANGE_LIMIT)
       if (!active || draft.applicationId !== scope.applicationId || draft.applicationId !== "gridcraft" || !draft.format || !overlap?.length) return Promise.reject(fail())
       const archiveId = `native:conflict:${crypto.randomUUID()}`
-      const snapshot = stamped(encode(draft, overlap))
+      const encoded = encode(draft, overlap)
+      const workbook = new Blob([draft.bytes as BlobPart])
+      const digest = fileDigest(draft.bytes)
       return enqueue(async () => {
-        await journal.put({ id: archiveId, schema: 1, epoch: "native-v1", update: "", attempted: true, snapshot })
+        const snapshot = stamped(withDigest(encoded, await digest))
+        await journal.put({ id: archiveId, schema: 1, epoch: "native-v1", update: "", attempted: true, snapshot, workbook })
         archives.add(archiveId)
         return { draft, overlap, actions: ["compare", "copy"], source: { id: archiveId, snapshot } }
       })
@@ -213,7 +247,7 @@ export async function openNativeDraftJournal(scope: { human: string; workspace: 
         const recovered: NativeRecovery[] = []
         for (const row of await journal.load()) {
           if (row.id === id || row.schema !== 1 || row.epoch !== "native-v1") continue
-          const decoded = decode(row.snapshot)
+          const decoded = await decode(row.snapshot, row.workbook)
           if (decoded?.draft.applicationId === scope.applicationId) recovered.push({ ...decoded, actions: decoded.draft.lossy ? ["download"] : ["compare", "copy"], source: { id: row.id, snapshot: row.snapshot } })
         }
         return recovered

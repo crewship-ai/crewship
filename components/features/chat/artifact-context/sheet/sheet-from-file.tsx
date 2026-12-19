@@ -4,8 +4,8 @@ import { useEffect, useRef, useState } from "react"
 import { FileSpreadsheet, X } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { XLSX_IMPORT_LIMIT, XlsxImportError } from "@/lib/craft-xlsx-import"
-import { uploadWorkbook, WORKBOOK_REFUSAL, WORKBOOK_UPLOAD_LIMIT } from "./workbook-upload"
-import { PROVISIONAL_ATTACHMENT_LIMITS } from "@/lib/chat-attachment-queue"
+import { uploadWorkbook, WORKBOOK_REFUSAL, workbookUploadLimitBytes } from "./workbook-upload"
+import { uploadLimitBytes } from "@/lib/upload-limit"
 import { useWordDocumentCreation } from "@/components/features/pages/use-word-document-creation"
 import { artifactsItemHref } from "../artifacts-href"
 import { clearUnfinishedImport, noteUnfinishedImport } from "./unfinished-imports"
@@ -98,11 +98,11 @@ export function SheetFromFileRow({ workspaceId, userId, chatId, ensureChat, onWo
   leftBehind.current = () => { if (phase.at === "working" && creation.emptyPage && userId) noteUnfinishedImport({ userId, workspaceId }, creation.emptyPage.id) }
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; leftBehind.current(); abort.current?.abort() } }, [])
   const available = creation.availability.gridcraftNative === true
-  const workbookLimit = creation.availability.gridcraftWorkbook === true ? WORKBOOK_UPLOAD_LIMIT : XLSX_IMPORT_LIMIT
+  const workbookLimit = creation.availability.gridcraftWorkbook === true ? workbookUploadLimitBytes() : XLSX_IMPORT_LIMIT
   const name = sheetName ?? workbookBaseName(file.name)
   // Whether the attachment itself arrived is its own chip's to say.
   const kept = " Your original file did not change, and neither did your message or its files."
-  const tooLarge = attached ? "" : ` Too large to attach (limit ${mb(PROVISIONAL_ATTACHMENT_LIMITS.maxBytes)}).`
+  const tooLarge = attached ? "" : ` Too large to attach (limit ${mb(uploadLimitBytes(file.name))}).`
 
   const start = async () => {
     if (phase.at === "working") return
@@ -165,8 +165,8 @@ export function SheetFromFileRow({ workspaceId, userId, chatId, ensureChat, onWo
       {phase.at === "done" && <p>{sideBySide ? "Opened beside the chat." : "The Sheet is ready."}</p>}
     </div>
     {phase.at === "offer" && <p className="basis-full text-muted-foreground">{reason ? `${reason}${tooLarge}`
-      : attached ? `Edit it together with the agent. Files up to ${mb(PROVISIONAL_ATTACHMENT_LIMITS.maxBytes)} can be attached, workbooks up to ${mb(workbookLimit)} opened as a Sheet.`
-      : `Too large to attach (limit ${mb(PROVISIONAL_ATTACHMENT_LIMITS.maxBytes)}). It can still be opened as a Sheet (limit ${mb(workbookLimit)}).`}</p>}
+      : attached ? `Edit it together with the agent. Files up to ${mb(uploadLimitBytes(file.name))} can be attached, workbooks up to ${mb(workbookLimit)} opened as a Sheet.`
+      : `Too large to attach (limit ${mb(uploadLimitBytes(file.name))}). It can still be opened as a Sheet (limit ${mb(workbookLimit)}).`}</p>}
     {phase.at === "failed" && <div role="alert" className="flex basis-full flex-wrap items-center gap-2 text-destructive">
       <p>{phase.message} {phase.next}{kept}{attached && onSendPlain ? " The message waits until you try again or send the workbook as a plain file." : ""}</p>
       {attached && onSendPlain && <Button type="button" size="xs" variant="outline" className="coarse:min-h-[44px]" onClick={onSendPlain}>Send as a plain file</Button>}

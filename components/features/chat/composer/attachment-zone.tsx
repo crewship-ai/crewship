@@ -312,7 +312,7 @@ export function useAttachmentUpload(agentId: string, sessionId: string) {
           path: undefined,
           url: undefined,
           error: reason,
-          failureLabel: uploadFailureLabel(err instanceof UploadFailure ? err.reason : "network"),
+          failureLabel: uploadFailureLabel(err instanceof UploadFailure ? err.reason : "network", file.name),
           file,
         })
         // No toast: a toast sits over the chip row and can cover the very

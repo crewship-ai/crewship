@@ -1,5 +1,5 @@
 import { workbookBaseName } from "@/components/features/chat/artifact-context/sheet/workbook-file"
-import { uploadWorkbook } from "@/components/features/chat/artifact-context/sheet/workbook-upload"
+import { uploadWorkbook, workbookUploadLimitBytes, WORKBOOK_REFUSAL } from "@/components/features/chat/artifact-context/sheet/workbook-upload"
 import { createWorkbook, workbookCreationEnabled } from "@/lib/workbooks/create"
 
 const freeSlug = (name: string) => {
@@ -14,6 +14,7 @@ const freeSlug = (name: string) => {
  */
 export async function importWorkbookFile(workspaceId: string, file: File, chatId?: string): Promise<string> {
   if (!(await workbookCreationEnabled(workspaceId))) throw new Error("GridCraft is not turned on in this workspace.")
+  if (file.size > workbookUploadLimitBytes()) throw new Error(WORKBOOK_REFUSAL.too_large)
   const name = workbookBaseName(file.name)
   const made = await createWorkbook(workspaceId, { name, slug: freeSlug(name) })
   const response = await uploadWorkbook({ workspaceId, pageId: made.pageId, file, signal: new AbortController().signal, chatId })

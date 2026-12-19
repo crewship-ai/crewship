@@ -902,7 +902,9 @@ function FilePane({ item, props, place, lastChange, onClose, fail, onShare, onMo
   const openInGridCraft = async () => {
     setOpening(true)
     try {
-      const bytes = await (await apiFetch(download)).blob()
+      const response = await apiFetch(download)
+      if (!response.ok) throw new Error("The workbook could not be downloaded from Files.")
+      const bytes = await response.blob()
       const file = new globalThis.File([bytes], item.name)
       const { importWorkbookFile } = await import("./open-in-craft")
       const pageId = await importWorkbookFile(workspaceId, file, props.chatId ?? undefined)

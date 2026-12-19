@@ -1,3 +1,4 @@
+import { GRIDCRAFT_MAX_FILE_BYTES } from "./gridcraft-draft-file"
 import { createHash, webcrypto } from "node:crypto"
 import { afterEach, beforeEach, expect, it, vi } from "vitest"
 import { createSingleEditorSave, NativeSaveError, type NativeSaveRequest } from "./single-editor-save"
@@ -706,9 +707,9 @@ it("saves a workbook Sheet's file as the editor gave it: no compaction, no engin
   await controller.close()
 })
 
-it("refuses a workbook file past 64 MiB as too large and sends nothing", async () => {
+it("refuses a workbook file past the workbook limit as too large and sends nothing", async () => {
   const r = rig()
-  const big = new Uint8Array(64 * 1024 * 1024 + 1); big[0] = 0x50; big[1] = 0x4b
+  const big = new Uint8Array(GRIDCRAFT_MAX_FILE_BYTES + 1); big[0] = 0x50; big[1] = 0x4b
   const engine = { snapshot: vi.fn().mockResolvedValue({ bytes: big, editorRevision: "doc-1:8" }) }
   const controller = createSingleEditorSave({ ...r.options, applicationId: "gridcraft", format: "xlsx", engine })
   await controller.save()

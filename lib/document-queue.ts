@@ -1,5 +1,5 @@
 import { isSignOutRow, pendingSignOutRoots, signOutRowKey } from "./document-draft-sign-out"
-import { isSealedLocalDraft } from "./local-draft-seal"
+import { isSealedLocalDraft, MAX_SEALED_WORKBOOK } from "./local-draft-seal"
 
 /** Private, browser-local recovery journal. It never grants replay authority. */
 export interface DocumentDraft {
@@ -9,6 +9,7 @@ export interface DocumentDraft {
   schema: number
   epoch: string
   snapshot: string
+  workbook?: Blob
   baselineRev?: number
   request?: { id: string; update: string; schema: number; epoch: string; kind: string; page_id?: string }
 }
@@ -53,7 +54,7 @@ function boundDraftTransaction(tx: IDBTransaction, complete: () => void, reject:
   return abort
 }
 
-/** The largest row the draft store keeps: a 64 MiB workbook journal row, sealed (about 114 MiB). */
+/** Encoded row budget, including legacy snapshots. Sealed workbook Blobs have their own bound. */
 export const MAX_DRAFT_STORE_BYTES = 128 * 1024 * 1024
 
 export async function openDocumentDrafts(human: string, workspace: string, page: string, options?: { maxDraftBytes?: number; requireExclusive?: boolean; signal?: AbortSignal }): Promise<DocumentDraftStore> {
@@ -156,6 +157,7 @@ export async function openDocumentDrafts(human: string, workspace: string, page:
     },
     async put(draft, how) {
       // Bound each journal row before structured cloning large editor state.
+      if (draft.workbook && (!(draft.workbook instanceof Blob) || draft.workbook.size > MAX_SEALED_WORKBOOK || draft.epoch !== "native-v1" || !isSealedLocalDraft(draft.snapshot))) throw new DocumentStorageError(message)
       const serialized = JSON.stringify(draft)
       if (serialized.length > maxDraftBytes || (options?.maxDraftBytes !== undefined && new TextEncoder().encode(serialized).byteLength > maxDraftBytes)) throw new DocumentStorageError(message)
       const key: [string,string] = [owner,JSON.stringify([draft.schema,draft.epoch,draft.id])]

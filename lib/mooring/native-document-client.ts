@@ -1,3 +1,5 @@
+import { workbookUploadLimitBytes } from "../upload-limit"
+import { documentBytes, readCraftResponse, workbookHeaders, WORKBOOK_MEDIA } from "./workbook-wire"
 import {GZIP_THRESHOLD,base64Parts,gzipBlob} from "./native-compact"
 import { requestTrace } from "./save-trace"
 import {craftApp,craftFileKind,isCraftApp,isCraftFileApp} from "./craft-apps"
@@ -122,9 +124,9 @@ function touchedHeader(touched:string[]|"unknown"):string{
 export async function initializeNativeWorkbook(args:{workspaceId:string;pageId:string;file:Blob;chatId?:string;fetch?:typeof fetch;signal?:AbortSignal}):Promise<Response>{
  const {workspaceId,pageId,file,chatId,signal}=args
  if(!identifier(workspaceId)||!identifier(pageId)||!(file instanceof Blob)||!file.size||(chatId!==undefined&&!/^[A-Za-z0-9_-]{1,128}$/.test(chatId)))throw new Error("invalid_native_workbook")
- if(file.size>MAX_NATIVE_BYTES)throw new Error("native_workbook_too_large")
+ if(file.size>workbookUploadLimitBytes())throw new Error("native_workbook_too_large")
  const send=args.fetch??((input,init)=>apiFetch(input,{...init,skipRefresh:true}))
- return send(`/api/v1/pages/${encodeURIComponent("@"+pageId)}/craft/initialize?${new URLSearchParams({workspace_id:workspaceId})}`,{method:"POST",redirect:"error",cache:"no-store",signal,headers:{"Content-Type":"application/json",...(chatId===undefined?{}:{"X-Craft-Chat":chatId})},body:JSON.stringify({application_id:"gridcraft",bytes:nativeBase64(new Uint8Array(await file.arrayBuffer()))})})
+ return send(`/api/v1/pages/${encodeURIComponent("@"+pageId)}/craft/initialize?${new URLSearchParams({workspace_id:workspaceId})}`,{method:"POST",redirect:"error",cache:"no-store",signal,headers:{...workbookHeaders({application_id:"gridcraft"}),...(chatId===undefined?{}:{"X-Craft-Chat":chatId})},body:file})
 }
 /** Create version 1 of a file application's document (PDF, CAD, FigCraft) from its own file. */
 export async function initializeNativeFile(args:{workspaceId:string;pageId:string;applicationId:string;file:Blob;fetch?:typeof fetch;signal?:AbortSignal}):Promise<Response>{
@@ -212,7 +214,13 @@ export function createNativeDocumentClient(options: NativeDocumentClientOptions)
   let body:BodyInit
   const trace=operation==="save"?requestTrace(request):undefined,encodeStarted=performance.now()
   // Reconcile asks about an attempt by its hash; the server never reads its bytes.
-  if(operation==="reconcile")body=JSON.stringify({...request,bytes:undefined,format:undefined,rebase:undefined,touched:undefined,touchedBase:undefined})
+  const metadata={...request,bytes:undefined,format:undefined,rebase:undefined,touched:undefined,touchedBase:undefined}
+  if(request.format)headers.Accept=WORKBOOK_MEDIA
+  if(operation==="reconcile")body=JSON.stringify(metadata)
+  else if(request.format){
+   Object.assign(headers,workbookHeaders(metadata))
+   body=request.bytes as BodyInit
+  }
   else if(request.bytes.byteLength*4/3<=GZIP_THRESHOLD)body=JSON.stringify({...request,bytes:nativeBase64(request.bytes),format:undefined,rebase:undefined,touched:undefined,touchedBase:undefined})
   else{
    // A large document: the JSON is assembled as Blob parts (no 40 MB string), compressed
@@ -262,7 +270,7 @@ export function createNativeDocumentClient(options: NativeDocumentClientOptions)
   // Only the independently authenticated lifecycle's explicit read loss purges.
   if(response.status===401||response.status===403)throw new NativeSaveError("write_revoked")
   if(!response.ok)throw new Error("native_snapshot_unconfirmed")
-  const value:unknown=await response.json();ready();return value
+  const value:unknown=request.format?await readCraftResponse(response):await response.json();ready();return value
  }
  const client:NativeDocumentClient={
   open(signal){
@@ -451,7 +459,7 @@ export function createNativeDocumentClient(options: NativeDocumentClientOptions)
   },
   async read(signal){
    ready()
-   const read=()=>send(`${base}document?${query}`,{method:"GET",cache:"no-store",signal,headers:{"X-Craft-Session":token!}})
+   const read=()=>send(`${base}document?${query}`,{method:"GET",cache:"no-store",signal,headers:{"X-Craft-Session":token!,Accept:WORKBOOK_MEDIA}})
    let response=await read().catch(error=>{
     if(signal.aborted||!(error instanceof TypeError))throw error
     throw new NativeMetadataTransportError("native_document_transport")
@@ -478,14 +486,14 @@ export function createNativeDocumentClient(options: NativeDocumentClientOptions)
    // The admission stays valid: 403 here means no private read, not read loss.
    if(response.status===403)throw new Error("native_private_read_refused")
    if(!response.ok)throw new Error("native_document_unavailable")
-   const value:unknown=await response.json();ready()
+   const value:unknown=await readCraftResponse(response);ready()
    if(!value||typeof value!=="object")throw new Error("invalid_native_document")
    const v=value as Record<string,unknown>,q=v.quota as Record<string,unknown>|undefined
-   if(!validNativeVersion(v.version)||v.version==="0"||v.applicationId!==applicationId||typeof v.enginePin!=="string"||!/^[a-f0-9]{64}$/.test(v.enginePin)||typeof v.editorBundle!=="string"||!/^[a-f0-9]{64}$/.test(v.editorBundle)||typeof v.editorURL!=="string"||!v.editorURL.endsWith(`/b/${v.editorBundle}/index.html`)||typeof v.bytes!=="string"||!v.bytes.length||v.bytes.length>44739244||!q||!validNativeVersion(q.usedBytes)||!validNativeVersion(q.limitBytes)||q.limitBytes==="0"||typeof q.warning!=="boolean"||typeof q.retention!=="string")throw new Error("invalid_native_document")
+   if(!validNativeVersion(v.version)||v.version==="0"||v.applicationId!==applicationId||typeof v.enginePin!=="string"||!/^[a-f0-9]{64}$/.test(v.enginePin)||typeof v.editorBundle!=="string"||!/^[a-f0-9]{64}$/.test(v.editorBundle)||typeof v.editorURL!=="string"||!v.editorURL.endsWith(`/b/${v.editorBundle}/index.html`)||!q||!validNativeVersion(q.usedBytes)||!validNativeVersion(q.limitBytes)||q.limitBytes==="0"||typeof q.warning!=="boolean"||typeof q.retention!=="string")throw new Error("invalid_native_document")
    const fileApp=isCraftFileApp(applicationId)
    if(v.format!==undefined&&(fileApp?!craftApp(applicationId)!.files.some(k=>k.extension===v.format):applicationId!=="gridcraft"||v.format!=="xlsx"&&v.format!=="xlsm"))throw new Error("invalid_native_document")
    let bytes:Uint8Array
-   try {const binary=atob(v.bytes);if(!binary.length||binary.length>32*1024*1024)throw new Error();bytes=Uint8Array.from(binary,c=>c.charCodeAt(0))}catch{throw new Error("invalid_native_document")}
+   try {bytes=documentBytes(v)}catch{throw new Error("invalid_native_document")}
    if(fileApp?!craftFileKind(craftApp(applicationId)!,bytes):v.format!==undefined&&(bytes[0]!==0x50||bytes[1]!==0x4b))throw new Error("invalid_native_document")
    const importDropped=applicationId==="wordcraft"?wordDroppedList(v.importDropped):[]
    return {version:v.version,bytes,...(importDropped.length?{importDropped}:{}),...(fileApp&&typeof v.format==="string"?{fileFormat:v.format}:{}),...(v.legacySource===true?{legacySource:true}:{}),...(v.format==="xlsx"||v.format==="xlsm"?{format:v.format}:{}),applicationId:applicationId!,enginePin:v.enginePin,...(engineBuildToken(v.engineBuild)?{engineBuild:v.engineBuild}:{}),editorBundle:v.editorBundle,editorURL:v.editorURL,quota:{usedBytes:q.usedBytes,limitBytes:q.limitBytes,warning:q.warning,retention:q.retention,...(q.level==="none"||q.level==="near"||q.level==="critical"||q.level==="full"?{level:q.level}:{})}}
@@ -539,9 +547,9 @@ export function createNativeDocumentClient(options: NativeDocumentClientOptions)
   },
   async version(version,signal){
    ready();if(!validNativeVersion(version)||version==='0')throw new Error('invalid_native_version')
-   const response=await send(`${base}document/versions/${version}?${query}`,{method:'GET',cache:'no-store',signal,headers:{'X-Craft-Session':token!}})
+   const response=await send(`${base}document/versions/${version}?${query}`,{method:'GET',cache:'no-store',signal,headers:{'X-Craft-Session':token!,Accept:WORKBOOK_MEDIA}})
    ready();if(!response.ok)throw new Error('native_version_unavailable')
-   const document=parseNativeVersionDocument(await response.json(),version);ready()
+   const document=parseNativeVersionDocument(await readCraftResponse(response),version);ready()
    if(!document)throw new Error('invalid_native_version')
    return document
   },

@@ -1,3 +1,4 @@
+import { documentBytes } from "./workbook-wire"
 import { engineBuildToken } from "./native-editor-port"
 import {validNativeVersion} from "./native-draft"
 import {isCraftApp} from "./craft-apps"
@@ -76,13 +77,8 @@ export function parseNativeVersionDocument(raw:unknown,expected:string):NativeVe
  const a=raw.author
  if(!text(a.actorId)||!text(a.displayName)||a.kind!=="human"&&a.kind!=="agent"&&a.kind!=="system")return null
  if(!isCraftApp(raw.applicationId)||!pinned(raw.enginePin)||!pinned(raw.editorBundle)||typeof raw.editorURL!=="string"||!raw.editorURL.endsWith(`/b/${raw.editorBundle}/index.html`))return null
- if(typeof raw.bytes!=="string"||!raw.bytes.length||raw.bytes.length>44739244||raw.bytes.length%4!==0)return null
  let bytes:Uint8Array
- try{
-  const binary=atob(raw.bytes)
-  if(!binary.length||binary.length>32*1024*1024||btoa(binary)!==raw.bytes)return null
-  bytes=Uint8Array.from(binary,c=>c.charCodeAt(0))
- }catch{return null}
+ try{bytes=documentBytes(raw,true)}catch{return null}
  return {version:raw.version,currentVersion:raw.currentVersion,current:raw.current,createdAt:raw.createdAt,author:{actorId:a.actorId,kind:a.kind,displayName:a.displayName},...(raw.restoredFrom?{restoredFrom:raw.restoredFrom as string}:{}),applicationId:raw.applicationId,enginePin:raw.enginePin,...(engineBuildToken(raw.engineBuild)?{engineBuild:raw.engineBuild}:{}),editorBundle:raw.editorBundle,editorURL:raw.editorURL,bytes,...(raw.format==="xlsx"||raw.format==="xlsm"||raw.format==="native"?{format:raw.format}:{})}
 }
 

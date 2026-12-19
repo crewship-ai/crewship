@@ -2,7 +2,7 @@
 
 import { createContext, useContext } from "react"
 import { XLSX_IMPORT_LIMIT } from "@/lib/craft-xlsx-import"
-import { PROVISIONAL_ATTACHMENT_LIMITS } from "@/lib/chat-attachment-queue"
+import { uploadLimitBytes } from "@/lib/upload-limit"
 import { isWorkbookName } from "./workbook-file"
 import { abortIfPending } from "@/lib/chat-attachment-jobs"
 import { useComposerStore } from "@/stores/composer-store"
@@ -14,7 +14,7 @@ export function splitForSheets(files: File[], workbookLimit = XLSX_IMPORT_LIMIT)
   const offers: SheetOffer[] = [], attach: File[] = []
   for (const file of files) {
     const workbook = isWorkbookName(file.name) && file.size > 0 && file.size <= workbookLimit
-    const attached = file.size <= PROVISIONAL_ATTACHMENT_LIMITS.maxBytes
+    const attached = file.size <= uploadLimitBytes(file.name)
     if (workbook) offers.push({ file, attached })
     // Too large for both stays here too, so the ordinary refusal says so.
     if (!workbook || attached) attach.push(file)
