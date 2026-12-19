@@ -36,17 +36,21 @@ type WorkerSpec struct {
 	// MaxLineBytes caps one response line from the engine (default 16 MiB).
 	// What the engine prints is untrusted input.
 	MaxLineBytes int
+	// RPCOnly transfers each complete line directly to Call. It limits the
+	// queue to one reply and disables LastLine for large snapshot workers.
+	RPCOnly bool
 	// EngineArgs are the arguments of the engine itself (for example "mcp").
 	EngineArgs []string
 }
 
 // Worker is a running engine process spoken to in JSON-RPC lines.
 type Worker struct {
-	cmd    *exec.Cmd
-	stdin  io.WriteCloser
-	lines  chan []byte
-	done   chan struct{}
-	stderr *tail
+	cmd     *exec.Cmd
+	stdin   io.WriteCloser
+	lines   chan []byte
+	rpcOnly bool
+	done    chan struct{}
+	stderr  *tail
 
 	mu      sync.Mutex // serializes calls
 	nextID  int
@@ -103,7 +107,11 @@ func StartWorker(spec WorkerSpec) (*Worker, error) {
 		return nil, ErrUnavailable
 	}
 	cmd.Stdout = outW
-	w := &Worker{cmd: cmd, stdin: in, lines: make(chan []byte, 16), done: make(chan struct{}), stderr: &tail{max: 4 << 10}, readDone: make(chan struct{})}
+	queue := 16
+	if spec.RPCOnly {
+		queue = 1
+	}
+	w := &Worker{cmd: cmd, stdin: in, rpcOnly: spec.RPCOnly, lines: make(chan []byte, queue), done: make(chan struct{}), stderr: &tail{max: 4 << 10}, readDone: make(chan struct{})}
 	cmd.Stderr = w.stderr
 	if err = cmd.Start(); err != nil {
 		_ = out.Close()
@@ -130,23 +138,31 @@ func (w *Worker) readLines(out io.Reader, max int) {
 	draining := false
 	for {
 		chunk, err := r.ReadSlice('\n')
-		line = append(line, chunk...)
-		if len(line) > max {
+		if len(chunk) > max-len(line) {
 			w.Kill() // an oversized answer is hostile or broken: stop it
 			return
 		}
+		line = append(line, chunk...)
 		if errors.Is(err, bufio.ErrBufferFull) {
 			continue
 		}
 		if err != nil {
-			if len(line) > 0 { // a last line without its newline
+			if !w.rpcOnly && len(line) > 0 { // a last line without its newline
 				w.keepLast(line)
 			}
 			return
 		}
-		w.keepLast(line)
+		if !w.rpcOnly {
+			w.keepLast(line)
+		}
 		if !draining {
-			answer := bytes.TrimRight(append([]byte(nil), line...), "\r\n")
+			answer := bytes.TrimRight(line, "\r\n")
+			if w.rpcOnly {
+				// The consumer owns this backing array until it finishes decoding.
+				line = nil
+			} else {
+				answer = append([]byte(nil), answer...)
+			}
 			// A final answer can reach the pipe reader after cmd.Wait returns.
 			// Queue it when there is room, even if the process has exited.
 			select {
