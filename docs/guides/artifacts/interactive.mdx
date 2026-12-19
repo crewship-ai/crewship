@@ -49,7 +49,7 @@ An interactive artifact is a Project with two extra JSON files:
 
 | File | Content | Purpose |
 |---|---|---|
-| `interactive.json` | `{"schema_version":1}` | Marks the Project as interactive. Other fields are refused, and the Project then opens as an ordinary preview. |
+| `interactive.json` | `{"schema_version":1}` | Requests an interactive preview. Extra fields make the marker invalid. The preview explains how to fix it. |
 | `dashboard.json` | `{"schema_version":1,"collections":["votes"]}` | Declares the collections the scripts may use, exactly as for a [Dashboard](/guides/artifacts/dashboard#how-a-dashboard-is-put-together). |
 
 The HTML screens hold the markup, inline `<style>` and inline `<script>`
@@ -110,11 +110,9 @@ crewship page artifact create lunch-poll --name "Lunch poll" --file manifest.jso
 ```
 
 To check that the server treats it as interactive, run
-`crewship page artifact get lunch-poll`. With every switch on, the output has an
-`interactive` object with `runtime_url` (the separate application domain;
-empty when no suitable origin is available for this site) and the declared
-`collections`. If the URL is empty, ask the operator to check
-`CREWSHIP_PAGE_RUNTIME_ORIGIN`.
+`crewship page artifact get lunch-poll`. Look for an `interactive`
+object with the declared `collections` and a `runtime_url`. If the URL is
+empty, ask the operator to check `CREWSHIP_PAGE_RUNTIME_ORIGIN` for this site.
 
 ## Open it
 
@@ -232,10 +230,15 @@ trust, as you would a Page application.
 
 | Message | Meaning and what to do |
 |---|---|
-| *Interactive artifacts need a separate application domain.* | The server has no `CREWSHIP_PAGE_RUNTIME_ORIGIN` for this address, or it is on the same site as Crewship. An operator sets a separate domain. |
+| *This version has an invalid interactive.json.* | Ask the author to save `interactive.json` as `application/json` with only `{"schema_version":1}`. |
+| *This version needs a valid dashboard.json.* | Ask the author to declare the app’s data collections in `dashboard.json` and save a new version. |
+| *The server did not enable interactive preview for this version.* | The response does not say why. Ask an administrator to check `artifact_interactive` and `artifact_dashboard_data` for this workspace. |
+| *The server provided no separate application domain for this app.* | The runtime URL is empty. Ask an operator to check `CREWSHIP_PAGE_RUNTIME_ORIGIN` for this site. |
+| *The app runtime URL is invalid or does not use a separate application domain.* | The viewer cannot use the supplied URL. Ask an operator to check `CREWSHIP_PAGE_RUNTIME_ORIGIN`. |
+| *This browser cannot run interactive apps.* | Open the artifact in desktop Chrome or Edge. |
 | *The artifact did not finish loading. Reload to retry.* | The page did not start within 20 seconds. |
 | *This screen exceeds the 2 MiB interactive limit.* | Ask the agent to make the screen smaller. |
-| `You can read this artifact but not change its data.` (`forbidden`) | You have no edit access, or you are viewing an older version. |
+| `You can read this artifact but not change its data.` (`forbidden`) | Saving requires edit access and a writable view of the latest version. |
 | `A document changed. Read it again before writing; nothing was overwritten.` (`conflict`) | Read again and write with the new version. |
 | `This collection is not declared in dashboard.json.` (`invalid`) | Add the collection to `dashboard.json` in a new version. |
 
