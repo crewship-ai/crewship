@@ -72,7 +72,7 @@ CGO_ENABLED=0 go test -tags managed_image -c -o "$work/crew/ipc-test" ./internal
 cat > "$work/crew/Dockerfile" <<'DOCKERFILE'
 FROM node:24-bookworm-slim@sha256:ba849c60be29959425b8734d57b8b4b7d56f98edd9504c9af091d5281095a71e
 RUN groupadd -g 1001 agent && useradd -m -u 1001 -g agent -s /bin/bash agent
-COPY --chmod=0555 ipc-test /opt/native/ipc-test
+COPY --chmod=0555 ipc-test /usr/local/bin/ipc-test
 COPY --chmod=0555 codex /opt/native/codex
 DOCKERFILE
 docker build --network none -t crewship:managed-fixture "$work/crew"

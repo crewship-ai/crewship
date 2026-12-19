@@ -133,7 +133,7 @@ func TestManagedServerImage(t *testing.T) {
 		}
 		check, err := p.Exec(ctx, provider.ExecConfig{
 			ContainerID: id, User: "1002:1002", WorkingDir: "/",
-			Cmd: []string{"/opt/native/ipc-test", "-test.v", "-test.run", "^TestManagedIPCRunStatus$", "-test.timeout=20s"},
+			Cmd: []string{"/usr/local/bin/ipc-test", "-test.v", "-test.run", "^TestManagedIPCRunStatus$", "-test.timeout=20s"},
 			Env: []string{"FIXTURE_RUN_STATUS=1"}, Stdin: bytes.NewReader(boot)})
 		if err != nil {
 			t.Fatal(err)
