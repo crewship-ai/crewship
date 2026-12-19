@@ -12,6 +12,7 @@ import (
 
 	"modernc.org/sqlite"
 
+	"github.com/crewship-ai/crewship/internal/ratelimitcfg"
 	"github.com/crewship-ai/crewship/internal/storageheadroom"
 	"github.com/crewship-ai/crewship/internal/tsformat"
 )
@@ -73,6 +74,18 @@ func storageQuota(ctx context.Context, tx *sql.Tx, workspace string) (AggregateS
 
 const StorageUploadTTL = 2 * time.Minute
 const MaxStorageUploadBytes int64 = 64 << 20
+
+// MaxWorkbookUploadBytes includes room for the manifest and version metadata.
+// Only a GridCraft store configured for workbook versions may reserve this much.
+const MaxWorkbookUploadBytes int64 = (ratelimitcfg.MaxWorkbookMiB << 20) + (256 << 10)
+
+func (s *VersionStore) uploadLimit() int64 {
+	if s != nil && s.opts.ContentType == "gridcraft" && s.opts.MaxVersionBytes == ratelimitcfg.MaxWorkbookMiB<<20 {
+		return MaxWorkbookUploadBytes
+	}
+	return MaxStorageUploadBytes
+}
+
 const maxStorageUploads = 8
 const maxWorkspaceStorageUploads = 4
 
@@ -111,7 +124,7 @@ func (u *StorageUpload) Close() error {
 // payload. A new-Page upload may be workspace-bound; only the trusted callback
 // decides whether that principal may start it. It grants no publication rights.
 func (s *VersionStore) ReserveUpload(ctx context.Context, k VersionKey, size int64, a VersionAuthorize) (*StorageUpload, error) {
-	if size <= 0 || size > MaxStorageUploadBytes {
+	if size <= 0 || size > s.uploadLimit() {
 		return nil, ErrVersionInvalid
 	}
 	var upload *StorageUpload
@@ -135,7 +148,7 @@ func (s *VersionStore) ReserveUpload(ctx context.Context, k VersionKey, size int
 		if total >= maxStorageUploads || local >= maxWorkspaceStorageUploads {
 			return ErrStorageBusy
 		}
-		if err := CheckStorageHeadroom(ctx, tx, size); err != nil {
+		if err := s.CheckWriteHeadroom(ctx, tx, size); err != nil {
 			return err
 		}
 		random := make([]byte, 16)
@@ -214,7 +227,16 @@ func ConsumeStorageUpload(ctx context.Context, tx *sql.Tx, k VersionKey) error {
 // GridCraft and Mooring writers call storageheadroom.Check directly; StorageBudgetError maps both to
 // the same ErrStorageQuota refusal. Reads do not call this guard.
 func CheckStorageHeadroom(ctx context.Context, tx *sql.Tx, writeBytes int64) error {
-	if writeBytes < 0 || writeBytes > MaxStorageUploadBytes {
+	return checkStorageHeadroom(ctx, tx, writeBytes, MaxStorageUploadBytes)
+}
+
+// CheckWriteHeadroom applies the same admission policy to a version and its proposals.
+func (s *VersionStore) CheckWriteHeadroom(ctx context.Context, tx *sql.Tx, writeBytes int64) error {
+	return checkStorageHeadroom(ctx, tx, writeBytes, s.uploadLimit())
+}
+
+func checkStorageHeadroom(ctx context.Context, tx *sql.Tx, writeBytes, limit int64) error {
+	if writeBytes < 0 || writeBytes > limit {
 		return ErrVersionInvalid
 	}
 	return StorageBudgetError(storageheadroom.Check(ctx, tx, writeBytes))
