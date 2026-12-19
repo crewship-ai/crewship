@@ -48,6 +48,9 @@ type craftNativeAgentAccessResponse struct {
 	// DefaultAllowed starts the consent switch on: allowed, and the Sheet came into this very chat
 	// (uploaded or attached here). It permits nothing; consent is still the sent message.
 	DefaultAllowed bool `json:"default_allowed"`
+	// Only a known limitation of the installed workbook profile. Omission
+	// promises nothing about workspace flags or the tools offered to a run.
+	StructuralEditsUnavailable bool `json:"structural_edits_unavailable,omitempty"`
 	// HeadVersion, SavedAt and SavedByName name the Sheet's latest confirmed
 	// revision, the one an agent would start from, allowed or not. They are
 	// given only to a caller who may read that revision (not to Read or
@@ -132,6 +135,14 @@ func (m *craftNativeHTTP) agentAccess(w http.ResponseWriter, r *http.Request) {
 		if err = agentAccessHead(ctx, tx, scope, &out); err != nil {
 			replyError(w, 503, "native Craft unavailable")
 			return
+		}
+	}
+	if out.Allowed && proof.application == craftapps.Sheet && out.HeadVersion != "" {
+		// Resolve the same trusted profile as hostedGridCraftWorkbook, without
+		// opening a worker or looking up workspace flags in this transaction.
+		if q, ok := m.agents.documents.resolveDocument(proof.application, proof.pin); ok && q.application.Store.Format == mooring.NativeFormatWorkbook {
+			p := q.profile
+			out.StructuralEditsUnavailable = p.Application == craftapps.Sheet && p.Bundled && p.Workbook && !p.ChatSheetPreviewOnly && !p.GridCraftStructural
 		}
 	}
 	writeJSON(w, 200, out)

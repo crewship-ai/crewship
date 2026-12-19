@@ -2,6 +2,16 @@ import { describe, it, expect } from "vitest"
 import { agentAccessAdvice, seenVersion } from "../use-sheet-agent-access"
 
 describe("what the server says about letting the agent change a Sheet", () => {
+  it("reports only an explicit limitation on an allowed Sheet", () => {
+    expect(agentAccessAdvice({ allowed: true, default_allowed: true, structural_edits_unavailable: true }, false))
+      .toEqual({ refusal: null, handOver: false, defaultAllowed: true, structuralEditsUnavailable: true })
+    for (const value of [
+      { allowed: true }, { allowed: true, structural_edits_unavailable: false },
+      { allowed: true, structural_edits_unavailable: "true" },
+      { allowed: false, structural_edits_unavailable: true, reason: "not_attached" },
+      { allowed: false, structural_edits_unavailable: true, reason: "holder_human", holder: { mine: true } },
+    ]) expect(agentAccessAdvice(value, true).structuralEditsUnavailable).toBeUndefined()
+  })
   // In the person's own private chat, for a Sheet uploaded there, the choice starts on.
   it("starts the choice on only when the server says so for an allowed Sheet", () => {
     expect(agentAccessAdvice({ allowed: true, default_allowed: true }, false)).toEqual({ refusal: null, handOver: false, defaultAllowed: true })

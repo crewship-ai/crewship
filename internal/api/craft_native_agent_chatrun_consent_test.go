@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/crewship-ai/crewship/internal/chatbridge"
+	"github.com/crewship-ai/crewship/internal/mooring"
 	"github.com/crewship-ai/crewship/internal/work"
 	"github.com/crewship-ai/crewship/internal/ws"
 )
@@ -317,4 +318,31 @@ func TestChatRunSheetAgentAccessDefaultsOnForASheetOfThisChat(t *testing.T) {
 	if out := off.access(); out.Allowed || out.DefaultAllowed {
 		t.Fatalf("refused agent %+v", out)
 	}
+}
+
+func TestChatRunSheetAgentAccessStructuralAdvice(t *testing.T) {
+	s := newChatRunScenario(t, true)
+	d := s.m.documents
+	app := d.applications["gridcraft"]
+	app.Store.Format = mooring.NativeFormatWorkbook
+	d.applications["gridcraft"] = app
+	profile := CraftNativeDocumentProfile{Application: "gridcraft", Workbook: true, Bundled: true}
+	check := func(allowed, unavailable bool) {
+		t.Helper()
+		d.profiles["gridcraft"] = profile
+		out := s.access()
+		body, err := json.Marshal(out)
+		if err != nil || out.Allowed != allowed || out.StructuralEditsUnavailable != unavailable || strings.Contains(string(body), "structural_edits_unavailable") != unavailable {
+			t.Fatalf("allowed=%v unavailable=%v, got %+v (%v)", allowed, unavailable, out, err)
+		}
+	}
+	check(true, true)
+	profile.GridCraftStructural = true
+	check(true, false)
+	profile.GridCraftStructural = false
+	profile.Bundled = false
+	check(true, false)
+	profile.Bundled = true
+	s.f.a.ChatID = "another-chat"
+	check(false, false)
 }

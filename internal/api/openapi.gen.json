@@ -17477,6 +17477,10 @@
           "saved_by_name": {
             "description": "Who saved it, named as in the version history.",
             "type": "string"
+          },
+          "structural_edits_unavailable": {
+            "description": "True only for an allowed Sheet whose installed GridCraft profile cannot offer agents new worksheets or charts. Absence does not imply support.",
+            "type": "boolean"
           }
         },
         "required": [

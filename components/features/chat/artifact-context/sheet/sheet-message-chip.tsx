@@ -18,9 +18,10 @@ function formatSaved(iso: string): string {
  * agent change it in the next message. The choice is separate from the Sheet
  * being shown, and what it means is always visible, before anything is sent.
  */
-export function SheetMessageChip({ workspaceId, pageId, allowed, blocked, warning, notice = null, seen = null, sending, checking, refusal, onAllowedChange, onRemove, standing = false, offline = false, chosen = allowed }: {
+export function SheetMessageChip({ workspaceId, pageId, allowed, blocked, warning, notice = null, seen = null, sending, checking, refusal, onAllowedChange, onRemove, standing = false, offline = false, structuralEditsUnavailable = false, chosen = allowed }: {
   /** The Sheet is offline: the switch keeps showing the person's choice, disabled, until the network is back. */
   offline?: boolean
+  structuralEditsUnavailable?: boolean
   /** The person's choice, as it stands whether or not it can apply now. */
   chosen?: boolean
   /** The choice holds for every message in this chat (the server's default for a Sheet uploaded in the person's own chat). */
@@ -74,6 +75,9 @@ export function SheetMessageChip({ workspaceId, pageId, allowed, blocked, warnin
       <a className="underline underline-offset-2 coarse:py-3" href={artifactsItemHref(workspaceId, pageId)} target="_blank" rel="noopener noreferrer">View it first</a>
     </p>}
     {/* What the choice means and what to expect read as one line, so they are not two unrelated notes. */}
-    <p id={`${id}-about`} className="basis-full text-muted-foreground"><span>{explanation}</span>{" "}<span aria-live="polite">{(on ? warning : notice) ?? ""}</span></p>
+    <p id={`${id}-about`} className="basis-full text-muted-foreground">
+      <span>{explanation}</span>{" "}<span aria-live="polite">{(on ? warning : notice) ?? ""}</span>
+      {on && !offline && !notFound && structuralEditsUnavailable && <>{" "}<span>The agent can’t add worksheets or charts with this version of GridCraft.</span></>}
+    </p>
   </div>
 }
