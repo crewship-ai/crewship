@@ -39,13 +39,21 @@ import (
 
 type artifactSyntheticRuntime struct {
 	mockContainerExec
+	nativeExec func(context.Context, provider.ExecConfig, string) (*provider.ExecResult, error)
 	sidecarURL string
 	starts     atomic.Int32
 }
 
 func (p *artifactSyntheticRuntime) Exec(ctx context.Context, cfg provider.ExecConfig) (*provider.ExecResult, error) {
 	if len(cfg.Env) == 0 {
+		if p.nativeExec != nil && strings.Contains(strings.Join(cfg.Cmd, " "), "command -v tmux") {
+			return nil, fmt.Errorf("Alpine fixture has no tmux")
+		}
 		return &provider.ExecResult{ExecID: "synthetic-setup", Reader: io.NopCloser(strings.NewReader(""))}, nil
+	}
+	if p.nativeExec != nil {
+		p.starts.Add(1)
+		return p.nativeExec(ctx, cfg, p.sidecarURL)
 	}
 	binary, err := os.Executable()
 	if err != nil {
@@ -94,6 +102,18 @@ func TestArtifactProjectAgentBrowser(t *testing.T) {
 	if os.Getenv("CREWSHIP_ARTIFACT_PROJECT_BROWSER") != "1" {
 		t.Fatal("requires explicit CREWSHIP_ARTIFACT_PROJECT_BROWSER=1")
 	}
+	exerciseArtifactAgent(t, nil)
+}
+
+type nativeChatHooks struct {
+	runtime        *artifactSyntheticRuntime
+	journal        func(*journal.Writer) orchestrator.JournalEmitter
+	proxyTransport http.RoundTripper
+	exercise       func(*artifactPrincipalFixture, string, string)
+}
+
+func exerciseArtifactAgent(t *testing.T, native *nativeChatHooks) {
+	t.Helper()
 	t.Setenv("CREWSHIP_ARTIFACT_PROJECTS_ENABLED", "true")
 	f := artifactProjectOriginalRunFixture(t)
 	db := f.rig.db
@@ -109,8 +129,13 @@ func TestArtifactProjectAgentBrowser(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	mustExec(t, db, `INSERT INTO credentials(id,workspace_id,name,encrypted_value,type,provider,created_by) VALUES('synthetic-agent-key',?,'Synthetic fixture',?,'API_KEY','ANTHROPIC',?)`, workspace, encrypted, owner)
-	mustExec(t, db, `INSERT INTO agent_credentials(id,agent_id,credential_id,env_var_name,priority) VALUES('synthetic-agent-binding',?,'synthetic-agent-key','ANTHROPIC_API_KEY',1)`, f.a.AgentID)
+	providerName := "ANTHROPIC"
+	if native != nil {
+		providerName = "OPENAI"
+		mustExec(t, db, `UPDATE agents SET cli_adapter='CODEX_CLI',llm_provider='OPENAI',llm_model='gpt-5-mini',tool_profile='CODING' WHERE id=?`, f.a.AgentID)
+	}
+	mustExec(t, db, `INSERT INTO credentials(id,workspace_id,name,encrypted_value,type,provider,created_by) VALUES('synthetic-agent-key',?,'Synthetic fixture',?,'API_KEY',?,?)`, workspace, encrypted, providerName, owner)
+	mustExec(t, db, `INSERT INTO agent_credentials(id,agent_id,credential_id,env_var_name,priority) VALUES('synthetic-agent-binding',?,'synthetic-agent-key',?,1)`, f.a.AgentID, providerName+"_API_KEY")
 	const secret = "synthetic-artifact-agent-browser-secret-long-enough"
 	const master = "synthetic-artifact-agent-browser-master"
 	validator, err := auth.NewJWTValidator(secret)
@@ -137,9 +162,15 @@ func TestArtifactProjectAgentBrowser(t *testing.T) {
 	go func() { hub.Run(ctx); close(hubDone) }()
 	t.Cleanup(func() { cancel(); <-hubDone })
 	runtime := &artifactSyntheticRuntime{}
+	if native != nil {
+		runtime = native.runtime
+	}
 	orch := orchestrator.New(runtime, newInbandAsgState(), newTestLogger())
 	orch.SetSidecarEnabled(true)
 	writer := journal.NewWriter(db, newTestLogger(), journal.WriterOptions{FlushSize: 1})
+	if native != nil {
+		orch.SetJournal(native.journal(writer))
+	}
 	t.Cleanup(func() { _ = writer.Close() })
 	dir := t.TempDir()
 	store := conversation.NewStore(filepath.Join(dir, "transcript"), newTestLogger(), conversation.WithDB(db))
@@ -159,7 +190,7 @@ func TestArtifactProjectAgentBrowser(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = os.Stat(filepath.Join(repo, "out", "pages", "_.html")); err != nil {
+	if _, err = os.Stat(filepath.Join(repo, "out", "pages", "_.html")); native == nil && err != nil {
 		t.Fatal("build production static frontend first", err)
 	}
 	mux := http.NewServeMux()
@@ -204,7 +235,12 @@ func TestArtifactProjectAgentBrowser(t *testing.T) {
 	bridge.SetArtifactProjectIntentRecorder(current.Pages())
 	hub.SetChatHandler(bridge)
 	address := &artifactSidecarAddress{address: make(chan string, 1)}
-	proxy := sidecar.NewServer(sidecar.ServerConfig{Addr: "127.0.0.1:0", Logger: slog.New(address), IPC: &sidecar.IPCConfig{BaseURL: host.URL, Token: internaltoken.DeriveCrewToken(master, workspace, f.a.CrewID), WorkspaceID: workspace, CrewID: f.a.CrewID, AgentID: f.a.AgentID, AgentSlug: "principal-agent", AgentToken: internaltoken.DeriveAgentToken(master, workspace, f.a.AgentID), AgentRunKey: internaltoken.DeriveAgentRunKey(master, workspace, f.a.CrewID)}})
+	proxyConfig := sidecar.ServerConfig{Addr: "127.0.0.1:0", Logger: slog.New(address), IPC: &sidecar.IPCConfig{BaseURL: host.URL, Token: internaltoken.DeriveCrewToken(master, workspace, f.a.CrewID), WorkspaceID: workspace, CrewID: f.a.CrewID, AgentID: f.a.AgentID, AgentSlug: "principal-agent", AgentToken: internaltoken.DeriveAgentToken(master, workspace, f.a.AgentID), AgentRunKey: internaltoken.DeriveAgentRunKey(master, workspace, f.a.CrewID)}}
+	if native != nil {
+		proxyConfig.AllowedDomains = []string{"allowed.test"}
+		proxyConfig.ProxyTransport = native.proxyTransport
+	}
+	proxy := sidecar.NewServer(proxyConfig)
 	proxyDone := make(chan error, 1)
 	go func() { proxyDone <- proxy.Start(ctx) }()
 	select {
@@ -216,6 +252,10 @@ func TestArtifactProjectAgentBrowser(t *testing.T) {
 		t.Fatal("sidecar did not start")
 	}
 	t.Cleanup(func() { cancel(); <-proxyDone })
+	if native != nil {
+		native.exercise(f, host.URL, tokens[owner])
+		return
+	}
 	fixture, _ := json.Marshal(map[string]any{"server": host.URL, "workspace": workspace, "chat": f.a.ChatID, "owner": owner, "reader": reader, "tokens": tokens})
 	fixturePath := filepath.Join(dir, "fixture.json")
 	if err = os.WriteFile(fixturePath, fixture, 0600); err != nil {
@@ -252,39 +292,7 @@ func TestArtifactProjectSyntheticAgentProcess(t *testing.T) {
 	if os.Getenv("CREWSHIP_ARTIFACT_SYNTHETIC_CHILD") != "1" {
 		return // Only the signed subprocess invocation exercises this helper.
 	}
-	token := os.Getenv("CREWSHIP_AGENT_TOKEN")
-	if !strings.HasPrefix(token, "agtv2.") {
-		t.Fatal("orchestrator did not supply a signed per-run token")
-	}
-	call := func(name string, args map[string]any) json.RawMessage {
-		raw, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": map[string]any{"name": name, "arguments": args}})
-		req, err := http.NewRequest("POST", os.Getenv("CREWSHIP_ARTIFACT_SYNTHETIC_MCP"), bytes.NewReader(raw))
-		if err != nil {
-			t.Fatal(err)
-		}
-		req.Header.Set("Authorization", "Bearer "+token)
-		req.Header.Set("Content-Type", "application/json")
-		client := &http.Client{Timeout: 20 * time.Second, Transport: &http.Transport{Proxy: nil}}
-		res, err := client.Do(req)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer res.Body.Close()
-		var packet struct {
-			Result struct {
-				Content []struct {
-					Text string `json:"text"`
-				} `json:"content"`
-				IsError bool `json:"isError"`
-			} `json:"result"`
-			Error json.RawMessage `json:"error"`
-		}
-		body, _ := io.ReadAll(res.Body)
-		if res.StatusCode != 200 || json.Unmarshal(body, &packet) != nil || packet.Result.IsError || len(packet.Result.Content) != 1 || len(packet.Error) > 0 {
-			t.Fatalf("MCP %s: status %d: %s", name, res.StatusCode, body)
-		}
-		return json.RawMessage(packet.Result.Content[0].Text)
-	}
+	call := artifactAgentMCP(t)
 	files := func(heading string) []map[string]string {
 		return []map[string]string{
 			{"path": "index.html", "media_type": "text/html", "content": `<main><h1 id="hero-heading">` + heading + `</h1><p>One project, three connected screens.</p><a href="details.html">View details</a></main>`},
@@ -319,4 +327,40 @@ func TestArtifactProjectSyntheticAgentProcess(t *testing.T) {
 	fmt.Println(`{"type":"result","subtype":"success","is_error":false,"num_turns":1,"total_cost_usd":0}`)
 	// Return normally so TestMain closes its owned temporary database pool.
 	// The synthetic runtime strips the Go harness PASS line from the JSONL.
+}
+
+func artifactAgentMCP(t *testing.T) func(string, map[string]any) json.RawMessage {
+	token := os.Getenv("CREWSHIP_AGENT_TOKEN")
+	if !strings.HasPrefix(token, "agtv2.") {
+		t.Fatal("orchestrator did not supply a signed per-run token")
+	}
+	return func(name string, args map[string]any) json.RawMessage {
+		raw, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": map[string]any{"name": name, "arguments": args}})
+		req, err := http.NewRequest("POST", os.Getenv("CREWSHIP_ARTIFACT_SYNTHETIC_MCP"), bytes.NewReader(raw))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Authorization", "Bearer "+token)
+		req.Header.Set("Content-Type", "application/json")
+		client := &http.Client{Timeout: 20 * time.Second, Transport: &http.Transport{Proxy: nil}}
+		res, err := client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer res.Body.Close()
+		var packet struct {
+			Result struct {
+				Content []struct {
+					Text string `json:"text"`
+				} `json:"content"`
+				IsError bool `json:"isError"`
+			} `json:"result"`
+			Error json.RawMessage `json:"error"`
+		}
+		body, _ := io.ReadAll(res.Body)
+		if res.StatusCode != 200 || json.Unmarshal(body, &packet) != nil || packet.Result.IsError || len(packet.Result.Content) != 1 || len(packet.Error) > 0 {
+			t.Fatalf("MCP %s: status %d: %s", name, res.StatusCode, body)
+		}
+		return json.RawMessage(packet.Result.Content[0].Text)
+	}
 }

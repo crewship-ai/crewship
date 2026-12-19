@@ -1,0 +1,321 @@
+//go:build native_chat && artifact_project_browser
+
+package api
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/gorilla/websocket"
+
+	"github.com/crewship-ai/crewship/internal/journal"
+	"github.com/crewship-ai/crewship/internal/orchestrator"
+	"github.com/crewship-ai/crewship/internal/provider"
+)
+
+// Run the whole topology on loopback. Only the test executable and the pinned
+// CLI enter the container. No Docker socket, checkout, host HOME or API keys.
+func TestNativeChatJournalDocker(t *testing.T) {
+	const marker = "verified signed chat, CLI tool result, private draft and journal"
+	if os.Getenv("NATIVE_CHAT_CHILD") == "1" {
+		if _, err := os.Stat("/.dockerenv"); err != nil || os.Getuid() != 1001 {
+			t.Fatal("requires isolated Docker child")
+		}
+		runNativeChat(t)
+		t.Log(marker)
+		return
+	}
+	native := os.Getenv("CREWSHIP_TEST_CODEX_NATIVE")
+	if !filepath.IsAbs(native) {
+		t.Fatal("missing absolute CREWSHIP_TEST_CODEX_NATIVE")
+	}
+	binary, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	name := "native-chat-" + generateCUID()
+	ctx, cancel := context.WithTimeout(t.Context(), 145*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "docker", "run", "--rm", "--pull=never", "--name", name, "--network=none", "--user=1001:1001", "--cap-drop=ALL", "--security-opt=no-new-privileges", "--read-only", "--tmpfs", "/tmp:rw,mode=1777", "-w", "/tmp",
+		"--mount", "type=bind,src="+binary+",dst=/fixture,readonly",
+		"--mount", "type=bind,src="+native+",dst=/bin/codex,readonly",
+		"-e", "NATIVE_CHAT_CHILD=1", "alpine:3", "/fixture", "-test.run=^TestNativeChatJournalDocker$", "-test.v", "-test.timeout=130s")
+	out, err := cmd.CombinedOutput()
+	if ctx.Err() != nil {
+		cleanup, stop := context.WithTimeout(context.Background(), 10*time.Second)
+		defer stop()
+		if e := exec.CommandContext(cleanup, "docker", "rm", "-f", name).Run(); e != nil {
+			t.Errorf("cleanup %s: %v", name, e)
+		}
+	}
+	if err != nil || !bytes.Contains(out, []byte(marker)) || !bytes.Contains(out, []byte("--- PASS: TestNativeChatJournalDocker")) {
+		t.Fatalf("Docker child: %v\n%s", err, out)
+	}
+	t.Log(marker)
+}
+
+// Mirror the server's narrow journal adapter. Trace identity must be supplied
+// by the real chat context, never by the fixture.
+type chatJournal struct{ w *journal.Writer }
+
+func (a chatJournal) Emit(ctx context.Context, e orchestrator.JournalEntry) (string, error) {
+	if e.ActorType == "" {
+		e.ActorType = string(journal.ActorOrchestrator)
+	}
+	if e.Severity == "" {
+		e.Severity = string(journal.SeverityInfo)
+	}
+	return a.w.Emit(ctx, journal.Entry{WorkspaceID: e.WorkspaceID, CrewID: e.CrewID, AgentID: e.AgentID, MissionID: e.MissionID, Type: journal.EntryType(e.Type), Severity: journal.Severity(e.Severity), ActorType: journal.ActorType(e.ActorType), ActorID: e.ActorID, Summary: e.Summary, Payload: e.Payload, Refs: e.Refs})
+}
+
+func runNativeChat(t *testing.T) {
+	proof, nonce := generateCUID(), generateCUID()
+	var hits atomic.Int32
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		if r.URL.Path != "/proof" {
+			http.NotFound(w, r)
+			return
+		}
+		fmt.Fprint(w, proof)
+	}))
+	defer upstream.Close()
+	endpoint, _ := url.Parse(upstream.URL)
+	var verified atomic.Bool
+	model := nativeChatModel(nonce, proof, &verified)
+	defer model.Close()
+	runtime := &artifactSyntheticRuntime{}
+	runtime.nativeExec = func(ctx context.Context, cfg provider.ExecConfig, mcp string) (*provider.ExecResult, error) {
+		// Keep the actual adapter prompt and flags. The networkless, unprivileged
+		// Docker container is the outer sandbox for this single test invocation.
+		i := slices.Index(cfg.Cmd, "codex")
+		if i < 0 || !strings.Contains(cfg.Cmd[len(cfg.Cmd)-1], nonce) {
+			return nil, fmt.Errorf("missing Codex chat prompt")
+		}
+		argv := slices.Clone(cfg.Cmd[i+1:])
+		sandbox := slices.Index(argv, "--sandbox")
+		if sandbox < 0 || argv[sandbox+1] != "workspace-write" {
+			return nil, fmt.Errorf("unexpected Codex profile")
+		}
+		argv[sandbox+1] = "danger-full-access"
+		argv = append([]string{"--config", `model_provider="fixture"`, "--config", `model_providers.fixture.name="Fixture"`, "--config", fmt.Sprintf("model_providers.fixture.base_url=%q", model.URL), "--config", `model_providers.fixture.wire_api="responses"`, "--config", "model_providers.fixture.requires_openai_auth=false"}, argv...)
+		cmd := exec.CommandContext(ctx, "/bin/codex", argv...)
+		cmd.Env = []string{"HOME=" + os.Getenv("HOME"), "PATH=/bin:/usr/bin", "SHELL=/bin/sh", "CREWSHIP_ARTIFACT_SYNTHETIC_MCP=" + mcp}
+		for _, v := range cfg.Env {
+			if token, ok := strings.CutPrefix(v, "CREWSHIP_AGENT_TOKEN="); ok && strings.HasPrefix(token, "agtv2.") {
+				cmd.Env = append(cmd.Env, "FIXTURE_AUTH="+token)
+			}
+		}
+		out, err := cmd.Output()
+		if err != nil || !verified.Load() || !bytes.Contains(out, []byte("DRAFT_CONFIRMED")) {
+			t.Errorf("CLI failed or incomplete tool round trip: %v", err)
+			return nil, fmt.Errorf("native chat failed")
+		}
+		return &provider.ExecResult{ExecID: "native-chat", Reader: io.NopCloser(bytes.NewReader(out))}, nil
+	}
+	exerciseArtifactAgent(t, &nativeChatHooks{runtime: runtime, journal: func(w *journal.Writer) orchestrator.JournalEmitter { return chatJournal{w} }, proxyTransport: proxyAuditFixtureTransport{endpoint}, exercise: func(f *artifactPrincipalFixture, host, cookie string) {
+		exerciseNativeSocket(t, f, host, cookie, nonce)
+		if hits.Load() != 1 || runtime.starts.Load() != 1 || !verified.Load() {
+			t.Fatalf("upstream=%d launches=%d verified=%t", hits.Load(), runtime.starts.Load(), verified.Load())
+		}
+		verifyNativeDraft(t, f, host, cookie, proof)
+	}})
+}
+
+// Only the model is scripted. Its second turn requires evidence unavailable
+// in the prompt or command: the fresh nonce returned by the allowed upstream.
+func nativeChatModel(nonce, proof string, verified *atomic.Bool) *httptest.Server {
+	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Input []struct {
+				Type    string
+				Output  json.RawMessage
+				Content json.RawMessage
+			}
+		}
+		if json.NewDecoder(r.Body).Decode(&body) != nil {
+			w.WriteHeader(400)
+			return
+		}
+		var prompt, follow bool
+		for _, in := range body.Input {
+			prompt = prompt || bytes.Contains(in.Content, []byte(nonce))
+			if in.Type == "function_call_output" {
+				if !bytes.Contains(in.Output, []byte("saved-"+proof)) {
+					w.WriteHeader(422)
+					return
+				}
+				follow = true
+			}
+		}
+		if !prompt && !follow {
+			w.WriteHeader(400)
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		args, _ := json.Marshal(map[string]any{"cmd": "/fixture -test.run=^TestNativeChatTool$ -test.v", "yield_time_ms": 30000, "max_output_tokens": 400})
+		item := map[string]any{"type": "function_call", "id": "chat-call", "call_id": "chat-tool", "name": "exec_command", "arguments": string(args), "status": "completed"}
+		if follow {
+			verified.Store(true)
+			item = map[string]any{"type": "message", "id": "chat-final", "role": "assistant", "status": "completed", "content": []any{map[string]any{"type": "output_text", "text": "DRAFT_CONFIRMED", "annotations": []any{}}}}
+		}
+		response := map[string]any{"id": "chat-response", "status": "completed", "model": "gpt-5-mini", "output": []any{item}, "usage": map[string]int{"input_tokens": 10, "output_tokens": 10, "total_tokens": 20}}
+		for _, e := range []map[string]any{{"type": "response.output_item.done", "output_index": 0, "item": item}, {"type": "response.completed", "response": response}} {
+			raw, _ := json.Marshal(e)
+			fmt.Fprintf(w, "event: %s\ndata: %s\n\n", e["type"], raw)
+		}
+	}))
+}
+
+// This subprocess is launched exclusively by the native CLI shell tool.
+func TestNativeChatTool(t *testing.T) {
+	mcp := os.Getenv("CREWSHIP_ARTIFACT_SYNTHETIC_MCP")
+	proxy, err := url.Parse(mcp)
+	if err != nil || proxy.Hostname() != "127.0.0.1" {
+		t.Fatal("missing loopback sidecar")
+	}
+	proxy.Path = ""
+	client := &http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{Proxy: http.ProxyURL(proxy)}}
+	request := func(addr string, status int) string {
+		resp, e := client.Get(addr)
+		if e != nil {
+			t.Fatal(e)
+		}
+		defer resp.Body.Close()
+		data, e := io.ReadAll(resp.Body)
+		if e != nil || resp.StatusCode != status {
+			t.Fatalf("GET %s: %d %v", addr, resp.StatusCode, e)
+		}
+		return string(data)
+	}
+	proof := request("http://allowed.test/proof", 200)
+	request("http://denied.test/blocked", 403)
+	t.Setenv("CREWSHIP_AGENT_TOKEN", os.Getenv("FIXTURE_AUTH"))
+	call := artifactAgentMCP(t)
+	call("artifact_create", map[string]any{"slug": "native-draft", "name": "Native draft", "entrypoint": "index.html", "files": []map[string]string{{"path": "index.html", "media_type": "text/html", "content": "<main>" + proof + "</main>"}}, "message": "Create private draft"})
+	fmt.Println("saved-" + proof)
+}
+
+func nativeOwnerGet(t *testing.T, addr, cookie string, out any) {
+	t.Helper()
+	req, err := http.NewRequestWithContext(t.Context(), "GET", addr, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.AddCookie(&http.Cookie{Name: "authjs.session-token", Value: cookie})
+	client := http.Client{Timeout: 10 * time.Second}
+	resp, err := client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != 200 {
+		t.Fatalf("owner GET %s: %d", addr, resp.StatusCode)
+	}
+	if err = json.NewDecoder(resp.Body).Decode(out); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func exerciseNativeSocket(t *testing.T, f *artifactPrincipalFixture, host, cookie, nonce string) {
+	var ticket struct{ Token string }
+	nativeOwnerGet(t, host+"/api/v1/ws-token?workspace_id="+f.a.WorkspaceID, cookie, &ticket)
+	conn, _, err := websocket.DefaultDialer.DialContext(t.Context(), "ws"+strings.TrimPrefix(host, "http")+"/ws", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if err = conn.SetReadDeadline(time.Now().Add(90 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	send := func(frame map[string]any) {
+		if err := conn.WriteJSON(frame); err != nil {
+			t.Fatal(err)
+		}
+	}
+	send(map[string]any{"type": "auth", "token": ticket.Token})
+	send(map[string]any{"type": "ping"})
+	sent := false
+	for {
+		var frame struct {
+			Type    string
+			Payload json.RawMessage
+		}
+		if err = conn.ReadJSON(&frame); err != nil {
+			t.Fatal(err)
+		}
+		var payload struct{ Type string }
+		_ = json.Unmarshal(frame.Payload, &payload)
+		if frame.Type == "error" || payload.Type == "error" {
+			t.Fatal("chat returned error")
+		}
+		if frame.Type == "pong" && !sent {
+			sent = true
+			send(map[string]any{"type": "subscribe", "channel": "session:" + f.a.ChatID})
+			send(map[string]any{"type": "send_message", "payload": map[string]any{"session_id": f.a.ChatID, "content": "Create a private HTML project using artifact_create. Check both network routes. " + nonce, "metadata": map[string]any{"artifact_project_intent": map[string]string{"submission_id": "native-" + nonce}}}})
+		}
+		if sent && payload.Type == "done" {
+			return
+		}
+	}
+}
+
+func verifyNativeDraft(t *testing.T, f *artifactPrincipalFixture, host, cookie, proof string) {
+	var draft struct {
+		PageID   string `json:"page_id"`
+		Latest   int    `json:"latest_version"`
+		Shared   *int   `json:"shared_version"`
+		Manifest struct{ Files []artifactProjectFile }
+	}
+	nativeOwnerGet(t, host+"/api/v1/pages/native-draft/artifact?workspace_id="+f.a.WorkspaceID, cookie, &draft)
+	if draft.Latest != 1 || draft.Shared == nil || *draft.Shared != 0 || len(draft.Manifest.Files) != 1 || draft.Manifest.Files[0].Path != "index.html" || draft.Manifest.Files[0].Content != "<main>"+proof+"</main>" {
+		t.Fatal("owner did not read exactly the unshared draft with upstream evidence")
+	}
+	var run string
+	err := f.rig.db.QueryRow(`SELECT i.run_id FROM artifact_project_message_intents i
+ JOIN artifact_project_run_consents c ON c.run_id=i.run_id AND c.source_kind='chat'
+ JOIN artifact_run_principals p ON p.run_id=i.run_id AND p.message_id=i.message_id
+ JOIN conversation_messages m ON m.id=i.message_id AND m.author_user_id=p.human_user_id
+ JOIN pages pg ON pg.id=c.result_page_id AND pg.owner_user_id=p.human_user_id AND pg.private_audience=1
+ JOIN artifact_versions v ON v.page_id=pg.id AND v.version=1 AND v.actor='agent:'||?||':'||i.run_id
+ WHERE i.chat_id=? AND p.human_user_id=? AND pg.id=?`, f.a.AgentID, f.a.ChatID, f.a.HumanUserID, draft.PageID).Scan(&run)
+	if err != nil {
+		t.Fatal("admitted chat run did not create owner draft", err)
+	}
+	// Egress is attributed to the crew and agent, not a per-run trace. The
+	// fresh database and single CLI invocation isolate the two requests.
+	deadline := time.Now().Add(8 * time.Second)
+	for {
+		var start, end, allowed, denied int
+		err = f.rig.db.QueryRow(`SELECT
+ count(*) FILTER(WHERE entry_type='exec.command' AND trace_id=? AND json_extract(payload,'$.adapter')='CODEX_CLI' AND json_extract(payload,'$.phase')='start'),
+ count(*) FILTER(WHERE entry_type='exec.command' AND trace_id=? AND json_extract(payload,'$.phase')='end' AND json_extract(payload,'$.exit_code')=0),
+ count(*) FILTER(WHERE entry_type='network.egress' AND actor_type='sidecar' AND json_extract(payload,'$.host')='allowed.test' AND json_extract(payload,'$.status_code')=200 AND json_extract(payload,'$.denied') IS NULL),
+ count(*) FILTER(WHERE entry_type='network.egress' AND actor_type='sidecar' AND json_extract(payload,'$.host')='denied.test' AND json_extract(payload,'$.status_code')=403 AND json_extract(payload,'$.denied')=1)
+ FROM journal_entries WHERE workspace_id=? AND crew_id=? AND agent_id=?`, run, run, f.a.WorkspaceID, f.a.CrewID, f.a.AgentID).Scan(&start, &end, &allowed, &denied)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if start == 1 && end == 1 && allowed == 1 && denied == 1 {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("journal start=%d end=%d allowed=%d denied=%d", start, end, allowed, denied)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
