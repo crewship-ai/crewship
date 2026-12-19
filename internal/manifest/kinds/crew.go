@@ -191,7 +191,8 @@ type CrewSpec struct {
 	// Mise is the manifest's view of the .mise.toml document
 	// (serialised as JSON in the mise_config column). Nil means "no
 	// mise overlay".
-	Mise *MiseConfig `yaml:"mise,omitempty" json:"mise,omitempty"`
+	Mise                   *MiseConfig        `yaml:"mise,omitempty" json:"mise,omitempty"`
+	AllowCodexOuterSandbox *CodexOuterConsent `yaml:"allow_codex_outer_sandbox,omitempty" json:"allow_codex_outer_sandbox,omitempty"`
 
 	// Services is the optional sidecar list. Each entry becomes one
 	// element of the services_json array on the crew row. Empty
@@ -215,6 +216,8 @@ type CrewSpec struct {
 // "containerUser" without us adding a Go field for every devcontainer
 // spec option.
 type Devcontainer struct {
+	// Legacy scalar spelling. It is never a devcontainer.json field.
+	Mise string `yaml:"mise,omitempty" json:"mise,omitempty"`
 	// Image is the base devcontainer image. NOTE: the spec-level
 	// `runtime_image` is the SAME thing — when both are present we
 	// prefer spec.runtime_image (the more visible field) and warn
@@ -375,6 +378,9 @@ type CrewDocument struct {
 // matters for the diff (a manifest that omits `mise` should not
 // overwrite a populated mise_config column).
 type CrewRemote struct {
+	// Missing acknowledgements must be distinguishable from explicit false.
+	AllowCodexOuterSandbox *bool `json:"allow_codex_outer_sandbox"`
+
 	ID                 string  `json:"id"`
 	WorkspaceID        string  `json:"workspace_id"`
 	Name               string  `json:"name"`
@@ -487,6 +493,10 @@ func (d *CrewDocument) Validate(_ internalapi.WorkspaceContext) error {
 				"%g is Docker's own minimum and the daemon refuses to create a container below it",
 				d.Metadata.Slug, crewMinContainerCPUs, crewMaxContainerCPUs, crewMinContainerCPUs)
 		}
+	}
+
+	if _, err := d.miseJSON(); err != nil {
+		return fmt.Errorf("crew %q: %w", d.Metadata.Slug, err)
 	}
 
 	// Services: shape check + duplicate detection. Loop is shared
@@ -651,7 +661,17 @@ func (d *CrewDocument) Plan(ctx context.Context, c internalapi.Client, remote *C
 				if err != nil {
 					return fmt.Errorf("POST /api/v1/crews: %w", err)
 				}
-				return checkStatus(resp, "create crew "+d.Metadata.Slug)
+				if err := checkStatus(resp, "create crew "+d.Metadata.Slug); err != nil {
+					return err
+				}
+				if d.Spec.AllowCodexOuterSandbox == nil {
+					return nil
+				}
+				var created CrewRemote
+				if resp.Body == nil || json.NewDecoder(resp.Body).Decode(&created) != nil {
+					return fmt.Errorf("cannot read created crew ID for Codex consent")
+				}
+				return d.Spec.AllowCodexOuterSandbox.ApplyCreated(ctx, c, created.ID)
 			},
 		}
 	default:
@@ -674,11 +694,7 @@ func (d *CrewDocument) Plan(ctx context.Context, c internalapi.Client, remote *C
 				Action:      internalapi.ActionUpdate,
 				Description: fmt.Sprintf("update crew %q (%d field(s))", d.Metadata.Slug, len(patch)),
 				Exec: func(ctx context.Context, c internalapi.Client) error {
-					resp, err := c.Patch(ctx, "/api/v1/crews/"+crewID, patch)
-					if err != nil {
-						return fmt.Errorf("PATCH /api/v1/crews/%s: %w", crewID, err)
-					}
-					return checkStatus(resp, "update crew "+d.Metadata.Slug)
+					return patchCrew(ctx, c, crewID, patch)
 				},
 			}
 		}
@@ -843,14 +859,12 @@ func (d *CrewDocument) createBody() (map[string]any, error) {
 		}
 	}
 	d.Spec.Devcontainer.networkFields(body, nil)
-	if d.Spec.Mise != nil {
-		cfg, err := d.miseJSON()
-		if err != nil {
-			return nil, err
-		}
-		if cfg != "" {
-			body["mise_config"] = cfg
-		}
+	cfg, err := d.miseJSON()
+	if err != nil {
+		return nil, err
+	}
+	if cfg != "" {
+		body["mise_config"] = cfg
 	}
 	// Services: distinguish nil (omit on create → column NULL) from
 	// empty-but-declared (services: [] → store "[]" so the next
@@ -890,6 +904,9 @@ func (d *CrewDocument) createBody() (map[string]any, error) {
 // Unchanged item.
 func (d *CrewDocument) updatePatch(remote *CrewRemote) (map[string]any, error) {
 	patch := map[string]any{}
+	if d.Spec.AllowCodexOuterSandbox.Differs(remote.AllowCodexOuterSandbox) {
+		patch["allow_codex_outer_sandbox"] = bool(*d.Spec.AllowCodexOuterSandbox)
+	}
 
 	if d.Metadata.Name != "" && d.Metadata.Name != remote.Name {
 		patch["name"] = d.Metadata.Name
@@ -944,14 +961,12 @@ func (d *CrewDocument) updatePatch(remote *CrewRemote) (map[string]any, error) {
 			patch["container_cpus"] = d.Spec.Devcontainer.CPUs
 		}
 	}
-	if d.Spec.Mise != nil {
-		want, err := d.miseJSON()
-		if err != nil {
-			return nil, err
-		}
-		if want != "" && !jsonStringEqual(want, deref(remote.MiseConfig)) {
-			patch["mise_config"] = want
-		}
+	want, err := d.miseJSON()
+	if err != nil {
+		return nil, err
+	}
+	if want != "" && !jsonStringEqual(want, deref(remote.MiseConfig)) {
+		patch["mise_config"] = want
 	}
 	// Services: distinguish nil (field absent → leave alone) from
 	// empty-but-declared (services: [] → clear remote sidecars).
@@ -1043,27 +1058,40 @@ func (d *CrewDocument) devcontainerJSON() (string, error) {
 // a JSON string. devcontainer.ParseMiseConfig on the server accepts
 // either TOML or JSON; we always emit JSON for round-trip stability.
 func (d *CrewDocument) miseJSON() (string, error) {
-	if d.Spec.Mise == nil {
-		return "", nil
+	var legacy string
+	if d.Spec.Devcontainer != nil {
+		legacy = d.Spec.Devcontainer.Mise
+	}
+	return d.Spec.Mise.ConfigJSON(legacy)
+}
+
+// ConfigJSON resolves the two manifest spellings before any writes. The
+// legacy text may also be TOML, so pass it through unchanged.
+func (m *MiseConfig) ConfigJSON(legacy string) (string, error) {
+	if m == nil {
+		return legacy, nil
+	}
+	if legacy != "" {
+		return "", fmt.Errorf("declare only one of mise and devcontainer.mise")
 	}
 	out := map[string]any{}
-	for k, v := range d.Spec.Mise.Raw {
+	for k, v := range m.Raw {
 		out[k] = v
 	}
-	if d.Spec.Mise.AICLICheck != "" {
-		if err := (&devcontainer.MiseConfig{AICLICheck: d.Spec.Mise.AICLICheck}).Validate(); err != nil {
+	if m.AICLICheck != "" {
+		if err := (&devcontainer.MiseConfig{AICLICheck: m.AICLICheck}).Validate(); err != nil {
 			return "", err
 		}
-		out["ai_cli_check"] = d.Spec.Mise.AICLICheck
+		out["ai_cli_check"] = m.AICLICheck
 	}
-	if d.Spec.Mise.Lock != nil {
-		if err := d.Spec.Mise.Lock.Validate(); err != nil {
+	if m.Lock != nil {
+		if err := m.Lock.Validate(); err != nil {
 			return "", err
 		}
-		out["lock"] = d.Spec.Mise.Lock
+		out["lock"] = m.Lock
 	}
-	if len(d.Spec.Mise.Tools) > 0 {
-		out["tools"] = d.Spec.Mise.Tools
+	if len(m.Tools) > 0 {
+		out["tools"] = m.Tools
 	}
 	if len(out) == 0 {
 		return "", nil
@@ -1221,6 +1249,13 @@ func ExportCrews(ctx context.Context, c internalapi.Client) ([]*CrewDocument, er
 		if r.MiseConfig != nil && *r.MiseConfig != "" {
 			if mc, err := parseMiseConfigJSON(*r.MiseConfig); err == nil && mc != nil {
 				doc.Spec.Mise = mc
+			} else if !strings.HasPrefix(strings.TrimSpace(*r.MiseConfig), "{") {
+				if _, err := devcontainer.ParseMiseConfig(*r.MiseConfig); err == nil {
+					if doc.Spec.Devcontainer == nil {
+						doc.Spec.Devcontainer = &Devcontainer{}
+					}
+					doc.Spec.Devcontainer.Mise = *r.MiseConfig
+				}
 			}
 		}
 		if r.ServicesJSON != nil && *r.ServicesJSON != "" {

@@ -123,9 +123,17 @@ detailed source semantics.
 
 Each entry is a crew. The nested shape carries `slug`, `name`, `icon`,
 `color`, an optional `devcontainer` block, optional per-crew
-`credentials` / `skills` / `mcp_servers` / `services`, and a required
+`credentials` / `skills` / `mcp_servers` / `services`, and an
 `agents:` list. Workspace-scoped credentials and skills are visible to
 every crew; per-crew entries add to (and can override) them.
+
+Use `spec.crews[].mise` for the [Crew mise object](/manifest/crew#specmise)
+or `spec.crews[].devcontainer.mise` for legacy TOML or JSON text. Choose
+one form per crew. Set `spec.crews[].allow_codex_outer_sandbox` explicitly
+to grant or revoke [Codex consent](/manifest/crew#specallow_codex_outer_sandbox).
+When declaring mise or consent, you can omit agents or use `agents: []`.
+In upsert mode this preserves existing agents and MCP servers omitted from
+the manifest.
 
 - **agents** — see [Agent](/manifest/agent) for the field reference (the
   nested form omits `crew_slug` since the parent crew is implicit). At
@@ -249,7 +257,7 @@ every failure into one message so you fix them in a single pass:
 - Workspace skills: each has a non-empty `slug` and **exactly one** of
   `path` / `source` / `inline`.
 - Crews: each crew has a slug (slug-formatted, unique within the
-  workspace) and at least one agent.
+  workspace) and at least one agent unless it declares mise or explicit Codex consent.
 - Agents: slug + name required; `agent_role` (AGENT \| LEAD),
   `cli_adapter`, and `tool_profile` enum-checked; `suggested_prompts`
   capped at 8 non-blank lines of at most 120 characters each; at most

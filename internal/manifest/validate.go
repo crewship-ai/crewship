@@ -149,7 +149,11 @@ func (v *validator) checkCrewSpec(meta Metadata, spec *CrewSpec, wsCreds map[str
 	v.checkAutoManagedCollisions(crewLabel, spec, mergeCredIndex(wsCreds, spec.Credentials))
 	v.checkFiles(crewLabel, spec.Files)
 
-	if len(spec.Agents) == 0 {
+	mise, err := spec.miseConfig()
+	if err != nil {
+		v.errf("%s: %v", crewLabel, err)
+	}
+	if len(spec.Agents) == 0 && mise == "" && spec.AllowCodexOuterSandbox == nil {
 		v.errf("%s: at least one agent is required", crewLabel)
 	}
 

@@ -601,6 +601,13 @@ func (pb *planBuilder) planCrew(ctx context.Context, meta Metadata, spec *CrewSp
 		return fmt.Errorf("crew %q: %w", slug, err)
 	}
 	var crewIDForChildren string
+	create := func(ctx context.Context, client *Client, opts Options) error {
+		crew, err := client.CreateCrew(ctx, crewBody)
+		if err != nil {
+			return err
+		}
+		return specCopy.AllowCodexOuterSandbox.ApplyCreated(ctx, newInternalClient(client), crew.ID)
+	}
 
 	switch {
 	case existing == nil && pb.opts.Mode == ApplyStrict:
@@ -608,11 +615,7 @@ func (pb *planBuilder) planCrew(ctx context.Context, meta Metadata, spec *CrewSp
 		// for collisions, not absences. Plan a create.
 		fallthrough
 	case existing == nil:
-		pb.appendItem(ActionCreate, "crew", slug,
-			func(ctx context.Context, client *Client, opts Options) error {
-				_, err := client.CreateCrew(ctx, crewBody)
-				return err
-			})
+		pb.appendItem(ActionCreate, "crew", slug, create)
 	case pb.opts.Mode == ApplyStrict:
 		return fmt.Errorf("crew %q already exists (drop --strict to update in place, or pass --replace to recreate)", slug)
 	case pb.opts.Mode == ApplyReplace:
@@ -621,11 +624,7 @@ func (pb *planBuilder) planCrew(ctx context.Context, meta Metadata, spec *CrewSp
 			func(ctx context.Context, client *Client, opts Options) error {
 				return client.DeleteCrew(ctx, existingID)
 			})
-		pb.appendItem(ActionCreate, "crew", slug,
-			func(ctx context.Context, client *Client, opts Options) error {
-				_, err := client.CreateCrew(ctx, crewBody)
-				return err
-			})
+		pb.appendItem(ActionCreate, "crew", slug, create)
 	default:
 		// Upsert: diff body vs existing. If a structural field
 		// differs, plan an update; otherwise mark unchanged.
@@ -635,7 +634,11 @@ func (pb *planBuilder) planCrew(ctx context.Context, meta Metadata, spec *CrewSp
 		if err := checkCrewQuotaTransition(existing, crewBody); err != nil {
 			return fmt.Errorf("crew %q: %w", slug, err)
 		}
-		if crewBodyDiffers(existing, crewBody) {
+		consentChanged := specCopy.AllowCodexOuterSandbox.Differs(existing.AllowCodexOuterSandbox)
+		if consentChanged {
+			updateBody["allow_codex_outer_sandbox"] = bool(*specCopy.AllowCodexOuterSandbox)
+		}
+		if consentChanged || crewBodyDiffers(existing, crewBody) {
 			existingID := existing.ID
 			pb.appendItem(ActionUpdate, "crew", slug,
 				func(ctx context.Context, client *Client, opts Options) error {
@@ -882,7 +885,8 @@ func (pb *planBuilder) planCrewChildren(ctx context.Context, crewSlug, crewID st
 		}
 	}
 	// Sync: queue deletes for MCPs the manifest doesn't declare.
-	if pb.opts.Mode == ApplyUpsert {
+	// A configuration-only crew does not own the existing child inventory.
+	if pb.opts.Mode == ApplyUpsert && len(spec.Agents) > 0 {
 		for name, m := range mcpExisting {
 			if mcpDeclared[name] {
 				continue
@@ -976,7 +980,7 @@ func (pb *planBuilder) planCrewChildren(ctx context.Context, crewSlug, crewID st
 		}
 	}
 	// Sync: agents removed from manifest get deleted.
-	if pb.opts.Mode == ApplyUpsert {
+	if pb.opts.Mode == ApplyUpsert && len(spec.Agents) > 0 {
 		for slug, a := range agentExisting {
 			if agentDeclared[slug] {
 				continue
@@ -1167,7 +1171,7 @@ func crewBodyDiffers(existing *CrewResponse, body map[string]any) bool {
 	if v, ok := body["devcontainer_config"].(string); ok && !sameJSONDocument(deref(existing.DevcontainerConfig), v) {
 		return true
 	}
-	if v, ok := body["mise_config"].(string); ok && deref(existing.MiseConfig) != v {
+	if v, ok := body["mise_config"].(string); ok && !sameJSONDocument(deref(existing.MiseConfig), v) {
 		return true
 	}
 	if v, ok := body["services_json"].(string); ok && deref(existing.ServicesJSON) != v {
