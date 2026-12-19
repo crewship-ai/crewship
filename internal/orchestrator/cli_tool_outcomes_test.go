@@ -150,3 +150,26 @@ func TestParseGeminiStructuredEvents(t *testing.T) {
 		t.Fatalf("events %+v", events)
 	}
 }
+
+func TestCLIToolOpenCodeProcess(t *testing.T) {
+	for _, tc := range []struct{ body, status, outcome string }{
+		{`{"status":"running","shellID":"bg"}`, "running", "running"},
+		{`{"status":"completed","timeout":true,"exit":0}`, "error", ""},
+		{`{"status":"completed","signal":"SIGTERM"}`, "error", ""},
+		{`{"status":"completed","killed":true}`, "error", ""},
+		{`{"status":"completed"}`, "error", "unknown"},
+		{`{"status":"completed","exit":0}`, "ok", ""},
+	} {
+		for _, chat := range []bool{false, true} {
+			var spans []RunAgentSpan
+			r := NewAgentSpanRecorder("run", "step", func(s RunAgentSpan) { spans = append(spans, s) })
+			r.metadataOnly = chat
+			line := `{"type":"tool_use","part":{"id":"a","tool":"shell","state":{"status":"completed","metadata":{"metadata":` + tc.body + `}}}}`
+			getAdapter("OPENCODE").ParseStreamLine([]byte(line), r.Observe)
+			r.Finish()
+			if len(spans) != 1 || spans[0].Status != tc.status || spans[0].Attributes["outcome"] != tc.outcome {
+				t.Fatalf("metadataOnly=%v %s: %+v", chat, line, spans)
+			}
+		}
+	}
+}

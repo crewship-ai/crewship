@@ -130,11 +130,11 @@ JSONL per [geminicli.com/docs/cli/headless](https://geminicli.com/docs/cli/headl
 | Event | Notes |
 |---|---|
 | `init` | session bootstrap |
-| `message` | assistant text — `delta` for streaming, `content` for full |
+| `message` | assistant `content` with a boolean `delta` flag, or legacy text in `delta` |
 | `tool_use` | `tool_name`, `tool_id`, `parameters` (snake_case canonical, NOT `name`/`id`/`input`) |
-| `tool_result` | `tool_id` (NOT `tool_use_id`), `status`, `output` |
-| `error` | `severity: warning` demoted to system event, `severity: error` is fatal |
-| `result` | `stats.{total_tokens, input_tokens, output_tokens, duration_ms, tool_calls}` |
+| `tool_result` | `tool_id` (NOT `tool_use_id`), `status`, `output`, optional structured `error` |
+| `error` | `message` carries the detail. `severity: warning` demoted to system event, `severity: error` is fatal |
+| `result` | `status`, optional `error.message` or legacy error string, and usage `stats`. A terminal failure overrides process exit zero. |
 
 ## Troubleshooting
 

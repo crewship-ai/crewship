@@ -1,0 +1,1 @@
+- **A failed Gemini turn could appear successful, and tool traces could hide failed or unfinished commands.** Crewship now reads structured Gemini errors even on exit zero, pairs Cursor calls with their results, and distinguishes missing evidence from confirmed success in OpenCode, Cursor, Gemini and Droid. A recovered tool error still allows the turn to finish successfully.

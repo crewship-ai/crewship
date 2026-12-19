@@ -133,13 +133,16 @@ func parseGeminiStreamJSON(line []byte, handler EventHandler) {
 		// them in red and the orchestrator doesn't mark the run as failed.
 		// (Pre-fix bug: previous parser checked msg.Subtype against "warning"
 		// which is a different field — the demote was dead code.)
+		if detail == "" {
+			detail = msg.Message
+		}
 		eventType := "error"
 		if msg.Severity == "warning" {
 			eventType = "system"
 		}
 		handler(AgentEvent{
 			Type:    eventType,
-			Content: codexErrorDetail(msg.Error, msg.Message),
+			Content: detail,
 			Metadata: map[string]interface{}{
 				"subtype":  msg.Subtype,
 				"severity": msg.Severity,
@@ -165,6 +168,8 @@ func parseGeminiStreamJSON(line []byte, handler EventHandler) {
 		// shape is unchanged.
 		if detail != "" {
 			meta["error"] = detail
+		} else if msg.Status == "error" || hasError {
+			meta["error"] = "Gemini reported a failed turn."
 		}
 		handler(AgentEvent{
 			Type:      "result",

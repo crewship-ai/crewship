@@ -130,6 +130,8 @@ are already deltas and must not be deduplicated as accumulated snapshots:
 V1 recordings may also carry `providerID` and `modelID`; those fields remain
 accepted, but the V2 CLI does not promise to emit them.
 
+A completed `shell` part can still report a nonzero process exit, a signal, or a timeout. The trace uses nested shell metadata and keeps background handoffs running. Tool outcomes alone do not decide the turn.
+
 Note `type` IS the part type at top level — NOT a nested `message.part.updated` envelope. `step_finish` (snake_case, NOT hyphen).
 
 ## Troubleshooting

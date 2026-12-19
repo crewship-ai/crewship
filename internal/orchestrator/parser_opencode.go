@@ -243,6 +243,36 @@ type opencodeState struct {
 	Error    string          `json:"error,omitempty"`
 }
 
+// A completed OpenCode 2 shell part can be a background handoff.
+// Only the nested shell metadata describes the process itself.
+func (s *opencodeState) shellEvidence(meta map[string]any) {
+	var envelope struct {
+		Shell struct {
+			Exit    *int   `json:"exit"`
+			Status  string `json:"status"`
+			Signal  string `json:"signal"`
+			Timeout bool   `json:"timeout"`
+			Killed  bool   `json:"killed"`
+		} `json:"metadata"`
+	}
+	failed := s.Status == "error" || s.Error != ""
+	if json.Unmarshal(s.Metadata, &envelope) != nil {
+		setToolEvidence(meta, failed, false)
+		return
+	}
+	m := envelope.Shell
+	failed = failed || m.Signal != "" || m.Timeout || m.Killed
+	if m.Exit != nil {
+		meta["exit_code"] = *m.Exit
+		failed = failed || *m.Exit != 0
+	}
+	if !failed && m.Status == "running" {
+		meta["outcome"] = "running"
+		return
+	}
+	setToolEvidence(meta, failed, m.Exit != nil)
+}
+
 // opencodeModelString renders the resolved model in OpenCode's own
 // "provider/model" form (matches the --model flag), falling back to whichever
 // half is present.
@@ -341,22 +371,8 @@ func (p *opencodeStreamParser) parseLine(line []byte, handler EventHandler) {
 			content = state.Error
 		}
 		meta := map[string]any{"tool_use_id": msg.Part.ID, "tool_name": msg.Part.ToolName, "status": state.Status, "error": state.Error, "is_error": failed}
-		// A completed OpenCode 2 shell part describes the tool lifecycle.
-		// The process exit is nested inside the tool's own metadata.
 		if msg.Part.ToolName == "shell" {
-			var m struct {
-				Metadata struct {
-					Exit *int `json:"exit"`
-				} `json:"metadata"`
-			}
-			if err := json.Unmarshal(state.Metadata, &m); err != nil {
-				m.Metadata.Exit = nil
-			}
-			code := m.Metadata.Exit
-			if code != nil {
-				meta["exit_code"] = *code
-			}
-			setToolEvidence(meta, failed || code != nil && *code != 0, code != nil)
+			state.shellEvidence(meta)
 		}
 		handler(AgentEvent{Type: "tool_result", Content: content, Metadata: meta, Timestamp: time.Now()})
 
