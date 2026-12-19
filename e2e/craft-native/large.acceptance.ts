@@ -76,9 +76,13 @@ for (const mib of raised ? [81] : [16, 80, 81]) {
       const files = page.getByTestId("crew-files")
       await expect(files.getByRole("button", { name: "Upload", exact: true })).toBeEnabled()
       const writes: string[] = []
+      let uploadType: string | undefined
       page.on("request", request => {
         const path = new URL(request.url()).pathname
-        if (request.method() === "POST" && /\/(pages|workbooks|craft\/initialize)$/.test(path)) writes.push(path)
+        if (request.method() === "POST" && /\/(pages|workbooks|craft\/initialize|craft\/lease\/release)$/.test(path)) {
+          writes.push(decodeURIComponent(path))
+          if (path.endsWith("/craft/initialize")) uploadType = request.headers()["content-type"]
+        }
       })
       log("ready", `${statSync(source).size} bytes, last rows ${counts}`)
       await files.getByTestId("crew-files-picker").setInputFiles(source)
@@ -97,10 +101,26 @@ for (const mib of raised ? [81] : [16, 80, 81]) {
       const open = files.getByRole("button", { name: "Open in GridCraft" })
       await expect(open).toBeEnabled()
       log("uploaded")
-      await open.click()
+      // Files imports into an empty personal Page. The offline workbook
+      // endpoint is absent on installations with only the native editor.
+      const [created] = await Promise.all([
+        page.waitForResponse(r => r.request().method() === "POST" && /^\/api\/v1\/(pages|workbooks)$/.test(new URL(r.url()).pathname)),
+        open.click(),
+      ])
+      const creation = new URL(created.url())
+      expect(creation.pathname).toBe("/api/v1/pages")
+      expect(created.status()).toBe(201)
+      expect(created.request().postDataJSON().allow_empty).toBe(true)
+      const { id } = await created.json()
+      expect(id).toBeTruthy()
       await page.waitForURL(/\/pages\/craft\/editor\?.*page_id=/)
       editorURL = page.url()
-      expect(writes).toContain("/api/v1/workbooks")
+      const params = new URL(editorURL).searchParams
+      expect(params.get("page_id")).toBe(id)
+      expect(params.get("workspace_id")).toBe(creation.searchParams.get("workspace_id"))
+      expect(uploadType).toBe("application/octet-stream")
+      const craft = `/api/v1/pages/@${id}/craft`
+      expect(writes).toEqual(["/api/v1/pages", `${craft}/initialize`, `${craft}/lease/release`])
       await expect(await lockButton(page, "Edit")).toBeEnabled()
       const frame = await native.acquire(page, "gridcraft")
       await checkCell(frame, "Pending")
