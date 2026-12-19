@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
+	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -969,5 +970,45 @@ func TestSheetITRealtimePartialUndoRangesAreOnlyTheRestoredCells(t *testing.T) {
 	final := s.headSheets(editor.SessionToken)["L"]
 	if final["A2"] != "keep A2" || final["C2"] != "original" || final["C3"] != "keep C3" || final["C4"] != "original" {
 		t.Fatalf("head after partial Undo and concurrent input: %v", final)
+	}
+}
+
+func TestRealtimeWorkbookBinaryMerge(t *testing.T) {
+	file := []byte("PK\x00\xff")
+	merged := craftRealtimeMerged{Kind: "merged", Bytes: file, HeadContentHash: craftContentHash(file)}
+	for _, accept := range []string{"application/json", workbookBinary} {
+		req := httptest.NewRequest(http.MethodPost, "/", nil)
+		req.Header.Set("Accept", accept)
+		w := httptest.NewRecorder()
+		craftRealtimeWorkbookResult(w, req, merged, nil)
+		if w.Code != 200 || w.Header().Get("Vary") != "Accept" {
+			t.Fatalf("status %d headers %v", w.Code, w.Header())
+		}
+		var got craftRealtimeMerged
+		if accept == workbookBinary {
+			if w.Header().Get("Content-Type") != workbookBinary || w.Body.Len() < 4 {
+				t.Fatal("missing binary frame")
+			}
+			meta := w.Body.Next(int(binary.BigEndian.Uint32(w.Body.Next(4))))
+			if bytes.Contains(meta, []byte(`"bytes"`)) || json.Unmarshal(meta, &got) != nil {
+				t.Fatalf("invalid metadata %s", meta)
+			}
+			got.Bytes = w.Body.Bytes()
+		} else if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(got, merged) {
+			t.Fatalf("merge response changed for %s", accept)
+		}
+	}
+}
+
+func TestRealtimeWorkbookAndAgentLimits(t *testing.T) {
+	store := mooring.NewNativeStore(nil, mooring.NativeStoreConfig{Application: "gridcraft", Format: mooring.NativeFormatWorkbook})
+	if nativeAgentCandidateLimit(store) != mooring.MaxWorkbookBytes || nativeAgentReservation(store, mooring.MaxWorkbookBytes) != artifacts.MaxWorkbookUploadBytes || nativeAgentReservation(store, 1024) != 1024+(256<<10) {
+		t.Fatal("workbook admission must scale with the base and fit the maximum version")
+	}
+	if err := (craftRealtimeAttemptMetadata{}).validate(make([]byte, 81<<20)); err != nil {
+		t.Fatal(err)
 	}
 }

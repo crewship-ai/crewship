@@ -26,7 +26,7 @@ type craftRealtimeMerged struct {
 	Submitted       craftRealtimeSubmission  `json:"submitted"`
 	Receipt         craftWorkbookSaveReceipt `json:"receipt"`
 	HeadContentHash string                   `json:"head_content_hash"`
-	Bytes           []byte                   `json:"bytes"`
+	Bytes           []byte                   `json:"bytes,omitempty"`
 	Overlap         []craftSheetRange        `json:"overlap"`
 	AgentRanges     []craftSheetRange        `json:"agent_ranges"`
 	HeadRanges      []craftSheetRange        `json:"head_ranges"`
@@ -42,7 +42,7 @@ type craftRealtimeAttemptMetadata struct {
 
 // Both publication branches and reconciliation check the same wire limits.
 func (m craftRealtimeAttemptMetadata) validate(candidate []byte) error {
-	if len(candidate) == 0 || len(candidate) > 32<<20 {
+	if len(candidate) == 0 || len(candidate) > mooring.MaxWorkbookBytes {
 		return artifacts.ErrVersionQuota
 	}
 	if m.Merged {
