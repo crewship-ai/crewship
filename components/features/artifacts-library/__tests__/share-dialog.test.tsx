@@ -198,3 +198,39 @@ it("says nothing about admin opens on a shared artifact", async () => {
   await within(list()).findByText("You")
   expect(screen.queryByText(/every open is logged/)).toBeNull()
 })
+
+it.each([true, false])("explains the shared App version without guessing its preview from interactive=%s", interactive => {
+  renderDialog(item({ kind: "project", projectBacked: true, interactive, sharedVersion: 4 }))
+  expect(screen.getByText(/Readers see only the shared version \(v4\)/)).toHaveTextContent("select the guest by name and choose Read")
+  expect(screen.getByText(/Guests can’t preview interactive apps/)).toBeTruthy()
+  expect(screen.getByText(/A link alone doesn’t grant access/)).toBeTruthy()
+  expect(screen.queryByText(/this app is interactive/i)).toBeNull()
+})
+
+it("distinguishes workspace access from sharing a version of a private App", () => {
+  renderDialog(item({ kind: "project", projectBacked: true, private: true, sharedVersion: null }))
+  expect(screen.getByText(/owner must share a version/)).toHaveTextContent("Guests can’t access private apps.")
+  expect(screen.queryByText(/select the guest by name/)).toBeNull()
+})
+
+it.each([
+  { kind: "dashboard" }, { kind: "slides" }, { kind: "design" }, { kind: "project", designSystem: true },
+] as const)("keeps the existing Share dialog for $kind outside Apps", over => {
+  renderDialog(item({ projectBacked: true, ...over }))
+  expect(screen.getByText("Only people in this workspace. No public links.")).toBeTruthy()
+  expect(screen.queryByText(/interactive apps/)).toBeNull()
+})
+
+it("sends a named workspace member’s Read grant for an App without granting workspace access", async () => {
+  flags.mock = false
+  serve([])
+  renderDialog(item({ kind: "project", projectBacked: true, sharedVersion: 4 }))
+  await within(list()).findByText("You")
+  const person = screen.getByRole("combobox", { name: "Share with" })
+  const level = screen.getByRole("combobox", { name: "Level" })
+  fireEvent.change(person, { target: { value: within(person).getByRole("option", { name: "Ada Lovelace" }).getAttribute("value") } })
+  fireEvent.change(level, { target: { value: within(level).getByRole("option", { name: "Read" }).getAttribute("value") } })
+  fireEvent.click(screen.getByRole("button", { name: "Share" }))
+  await waitFor(() => expect(flags.fetch.mock.calls.filter(([, init]) => init?.method === "PUT").map(([, init]) => JSON.parse(init.body)))
+    .toEqual([{ subject_type: "user", subject: "u2", level: "read" }]))
+})

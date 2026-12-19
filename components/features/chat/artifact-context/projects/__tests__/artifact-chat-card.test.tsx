@@ -8,9 +8,17 @@ import { query, snapshot } from "./fixtures"
 const h = vi.hoisted(() => ({ result: {} as Record<string, unknown>, calls: [] as unknown[][] }))
 vi.mock("../use-artifact-project-data", () => ({
   useArtifactProjectsAvailable: () => true,
+  useArtifactProjectMutations: () => ({ restore: {}, share: {}, comment: {} }),
   useArtifactProjectSnapshot: (...args: unknown[]) => { h.calls.push(args); return h.result },
 }))
 
+vi.mock("@/lib/local-draft-seal", () => ({
+  createLocalDraftCipher: async () => ({ seal: async (text: string) => text, open: async (text: string) => text, close() {} }),
+  forgetLocalDraftPage() {}, isSealedLocalDraft: () => true, LocalDraftReadRevoked: class extends Error {},
+}))
+vi.mock("@/hooks/use-auth", () => ({ useSessionSafe: () => ({ data: { user: { id: "owner" } } }) }))
+vi.mock("@/hooks/use-artifact-agent-dispatch", () => ({ useArtifactAgentDispatch: () => ({ ready: false }) }))
+import { ArtifactViewerPanel } from "../../viewer/artifact-viewer-panel"
 import { ArtifactChatCard } from "../artifact-chat-card"
 import { ArtifactViewerProvider, useArtifactViewer } from "../artifact-viewer-context"
 
@@ -175,4 +183,21 @@ it("labels ambiguous deck and Dashboard markers as an Artifact rather than a pos
   // Plain copy, never a positive type or a technical reason.
   expect(screen.getByText("Can’t show this version here")).toBeTruthy()
   expect(container.querySelector("[data-kind]")!.getAttribute("data-kind")).toBe("unknown")
+})
+
+it("opens the viewer from an agent create card and explains a missing runtime domain", () => {
+  const data = snapshot({ interactive: { runtime_url: "", development_same_origin: false, collections: ["orders"] } })
+  data.manifest.files.push(
+    { path: "interactive.json", media_type: "application/json", content: '{"schema_version":1}' },
+    { path: "dashboard.json", media_type: "application/json", content: '{"schema_version":1,"collections":["orders"]}' },
+  )
+  h.result = query({ data })
+  renderCard(<>
+    <ArtifactChatCard slug="onboarding" source="call-1" activity={{ tool: "create", state: "done", slug: "onboarding", version: 2 }} />
+    <ArtifactViewerPanel />
+  </>)
+  fireEvent.click(screen.getByRole("button", { name: "Open Onboarding flow" }))
+  expect(screen.getByRole("article")).toHaveAttribute("data-open", "true")
+  expect(screen.getByRole("alert")).toHaveTextContent("CREWSHIP_PAGE_RUNTIME_ORIGIN")
+  expect(screen.queryByTitle(/Preview of/)).toBeNull()
 })

@@ -355,3 +355,21 @@ it("does not restore an old workspace preview when its response arrives late", a
   expect(document.querySelector("iframe")).toBeNull()
   expect(api.mock.calls.map(([url]) => url)).toEqual([directory, detail, "/api/v1/workspaces/other/restricted-pages?include_shared=true"])
 })
+
+it.each([
+  { interactive: { runtime_url: "", development_same_origin: false, collections: [] } },
+  { manifest: { ...pinned.manifest, files: [...pinned.manifest.files, { path: "interactive.json", media_type: "application/json", content: "{}" }] } },
+])("explains the Guest preview limit only for a confirmed interactive version", async marker => {
+  api.mockResolvedValueOnce(response([share])).mockResolvedValueOnce(response({ ...pinned, ...marker }))
+  render(guest(share.id))
+  await screen.findByText("Version 2 is shared with you. Guests can’t preview interactive apps.")
+  expect(document.querySelector("iframe")).toBeNull()
+  expect(api.mock.calls.map(([url]) => url)).toEqual([directory, detail])
+})
+
+it("retains the generic Guest preview notice for slides", async () => {
+  api.mockResolvedValueOnce(response([share])).mockResolvedValueOnce(response({ ...pinned, artifact_kind: "slides" }))
+  render(guest(share.id))
+  await screen.findByText("This artifact has no preview available for guests.")
+  expect(document.querySelector("iframe")).toBeNull()
+})

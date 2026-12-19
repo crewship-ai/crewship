@@ -17,7 +17,7 @@ export function SharedArtifactPreview({ workspaceId, id, name, version, onDenied
   version: number
   onDenied: (id: string, version: number) => void
 }) {
-  const [view, setView] = useState<ArtifactManifest | "loading" | "unavailable" | "unsupported">("loading")
+  const [view, setView] = useState<ArtifactManifest | "loading" | "unavailable" | "unsupported" | "interactive">("loading")
   useEffect(() => {
     const controller = new AbortController()
     const { signal } = controller
@@ -29,8 +29,12 @@ export function SharedArtifactPreview({ workspaceId, id, name, version, onDenied
       }
       // These previews need a separate runtime or a typed server projection
       // that the Guest grant does not include.
-      if (project.interactive || project.artifact_kind === "slides" || project.manifest.files.some(file => ["deck.json", "interactive.json"].includes(file.path))) {
+      if (project.artifact_kind === "slides" || project.manifest.files.some(file => file.path === "deck.json")) {
         setView("unsupported")
+        return
+      }
+      if (project.interactive || project.manifest.files.some(file => file.path === "interactive.json")) {
+        setView("interactive")
         return
       }
       setView(project.manifest)
@@ -44,6 +48,7 @@ export function SharedArtifactPreview({ workspaceId, id, name, version, onDenied
 
   if (view === "loading") return <p role="status" className="text-sm text-muted-foreground">Opening shared version…</p>
   if (view === "unavailable") return <p role="alert" className="text-sm">The preview could not be loaded. Select Check again to retry.</p>
+  if (view === "interactive") return <p role="status" className="rounded-card border p-4 text-sm text-muted-foreground">Version {version} is shared with you. Guests can’t preview interactive apps.</p>
   if (view === "unsupported") return <PreviewUnavailable />
   return <SharedScreens manifest={view} name={name} />
 }

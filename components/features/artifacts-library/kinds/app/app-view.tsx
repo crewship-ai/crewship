@@ -3,11 +3,12 @@
 import * as React from "react"
 import Link from "next/link"
 import { Code2, Eye, FileCode2, MessageSquarePlus, Monitor, RotateCw, ShieldAlert, ShieldCheck, Smartphone, Tablet, User, Database, ZoomIn, ZoomOut, type LucideIcon } from "lucide-react"
+import { interactiveRuntimeProblem, missingInteractiveRuntime } from "@/lib/pages/interactive-artifact"
 import { cn } from "@/lib/utils"
 import type { ArtifactViewerParts } from "@/components/features/chat/artifact-context/viewer/artifact-viewer-panel"
 import { ArtifactSlot, ArtifactTool, ArtifactToolSeparator, useArtifactFrame } from "../../frame"
 import { FullScreenTool, ProjectDrawer, ScreenMenu, VersionMenu, useKindReport, type KindReport } from "../project-parts"
-import { appCapabilities, appFrameStatus, runtimeMissing, type AppCapability } from "./app-status"
+import { appCapabilities, appFrameStatus, type AppCapability } from "./app-status"
 
 export type AppDevice = "desktop" | "tablet" | "phone"
 export const APP_DEVICES: { id: AppDevice; label: string; icon: LucideIcon; width: number | null }[] = [
@@ -46,11 +47,11 @@ export const stepZoom = (zoom: AppZoom, step: 1 | -1): AppZoom => {
 }
 
 /** An interactive app on a server without an isolating runtime origin: said plainly in the frame, never a blank stage. */
-export function RuntimeGate() {
+export function RuntimeGate({ reason }: { reason?: string } = {}) {
   return <div role="alert" data-gate="runtime" className="grid h-full content-center justify-items-center gap-2 p-6 text-center text-sm">
     <span aria-hidden className="flex size-10 items-center justify-center rounded-full border bg-muted text-muted-foreground"><ShieldAlert className="size-5" /></span>
     <b className="font-semibold">This app can&apos;t run here yet</b>
-    <p className="max-w-prose text-muted-foreground">Its own code runs only on a separate application domain, and this installation has none configured. An operator sets CREWSHIP_PAGE_RUNTIME_ORIGIN. Nothing was loaded.</p>
+    <p className="max-w-prose text-muted-foreground">{reason ?? "The server provided no separate application domain for this app. Ask an operator to check CREWSHIP_PAGE_RUNTIME_ORIGIN for this site."}</p>
   </div>
 }
 
@@ -70,9 +71,11 @@ export function AppProjectView({ parts, onReport }: { parts: ArtifactViewerParts
   const stage = React.useRef<HTMLDivElement>(null)
   const { data, version } = parts
   const capabilities = appCapabilities(data.interactive, parts.canWrite && !version.viewingOld)
-  const gate = parts.previewKind === "interactive" && runtimeMissing(data.interactive)
+  const gate = parts.previewKind === "interactive"
+    ? data.interactive ? interactiveRuntimeProblem(data.interactive) : missingInteractiveRuntime(data.manifest.files)
+    : null
   useKindReport(onReport, {
-    status: appFrameStatus({ interactive: data.interactive, canWrite: parts.canWrite, canComment: parts.canComment, viewingOld: version.viewingOld, shown: version.shown }),
+    status: gate ? { key: "error", label: "Can't run here", detail: gate } : appFrameStatus({ interactive: data.interactive, canWrite: parts.canWrite, canComment: parts.canComment, viewingOld: version.viewingOld, shown: version.shown }),
     canEdit: parts.canWrite && parts.maySend,
   })
 
@@ -85,9 +88,9 @@ export function AppProjectView({ parts, onReport }: { parts: ArtifactViewerParts
         <div className="flex h-7 shrink-0 items-center gap-2 border-b bg-muted/60 px-2.5 text-xs text-muted-foreground">
           <span className="min-w-0 flex-1 truncate font-mono">{parts.labelOf(parts.screen) || data.name || "app"} · v{version.shown}</span>
           {/* Said only of an app that runs: one that cannot run here loaded nothing to isolate. */}
-          {!gate && <span className="inline-flex shrink-0 items-center gap-1" title="Own origin. No access to your Crewship session, cookies or credentials."><ShieldCheck aria-hidden className="size-3" />Runs isolated</span>}
+          {!gate && !parts.select.on && !data.interactive?.development_same_origin && <span className="inline-flex shrink-0 items-center gap-1" title="Own origin. No access to your Crewship session, cookies or credentials."><ShieldCheck aria-hidden className="size-3" />Runs isolated</span>}
         </div>
-        <div key={reloads} ref={parts.canvasRef} className="relative min-h-0 flex-1 bg-white">{gate ? <RuntimeGate /> : parts.preview}</div>
+        <div key={reloads} ref={parts.canvasRef} className="relative min-h-0 flex-1 bg-white">{gate ? <RuntimeGate reason={gate} /> : parts.preview}</div>
         {/* The composer floats over the preview on a wide stage and follows it on a narrow one. */}
         {parts.pinCard}
       </div>
@@ -102,7 +105,7 @@ export function AppProjectView({ parts, onReport }: { parts: ArtifactViewerParts
         {parts.share}
       </div>
       <div role="group" aria-label="Capabilities" className="flex items-center gap-1 px-0.5 pb-0.5">
-        <CapabilityChips capabilities={capabilities} />
+        {gate && !data.interactive ? <span className="text-xs">Interactive preview unavailable</span> : <CapabilityChips capabilities={capabilities} />}
       </div>
     </ArtifactSlot>
     <ArtifactSlot name="output" label="Output">

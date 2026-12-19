@@ -1,5 +1,6 @@
 import type { ArtifactFile } from "@/hooks/use-artifact-project"
-import { dashboardName, parseDashboardCollection } from "./artifact-dashboard"
+import { dashboardName, parseDashboardCollection, parseDashboardManifest } from "./artifact-dashboard"
+import { supportsPageApplications } from "./runtime-support"
 import { validatePreview } from "./preview-runtime"
 import { validViewerPrefs, type ViewerPrefs } from "./viewer-prefs"
 
@@ -285,6 +286,32 @@ export function interactiveArtifactSource(files: ArtifactFile[], path: string): 
   const css = files.filter(candidate => candidate.media_type === "text/css").map(candidate => candidate.content).join("\n")
   if (new TextEncoder().encode(javascript + css).length > INTERACTIVE_MAX_SOURCE_BYTES) throw new InteractiveRequestError("This screen exceeds the 2 MiB interactive limit.", "limit")
   return { format: "crewship-page-preview/v1", javascript, css, toolchain: "crewship-interactive-artifact/v1" }
+}
+
+export function interactiveRuntimeProblem(runtime: { runtime_url: string; development_same_origin: boolean }): string | null {
+  if (!runtime.runtime_url) return "The server provided no separate application domain for this app. Ask an operator to check CREWSHIP_PAGE_RUNTIME_ORIGIN for this site."
+  try {
+    validateInteractiveRuntime(runtime.runtime_url, window.location.href, runtime.development_same_origin)
+  } catch {
+    return "The app runtime URL is invalid or does not use a separate application domain. Ask an operator to check CREWSHIP_PAGE_RUNTIME_ORIGIN."
+  }
+  if (!supportsPageApplications(navigator.userAgent)) return "This browser cannot run interactive apps. Open this artifact in desktop Chrome or Edge."
+  return null
+}
+
+// A marker requests interactivity. Only the server can authorize it. These
+// checks explain an omitted runtime without inferring which switch is off.
+export function missingInteractiveRuntime(files: ArtifactFile[]): string | null {
+  const marker = files.find(file => file.path === "interactive.json")
+  if (!marker) return null
+  if (marker.media_type !== "application/json" || new TextEncoder().encode(marker.content).length > 1024 ||
+      !/^\s*\{\s*"schema_version"\s*:\s*1\s*\}\s*$/.test(marker.content)) {
+    return 'This version has an invalid interactive.json. Ask the author to save it as application/json with only {"schema_version":1}.'
+  }
+  if (!files.some(file => file.path === "dashboard.json" && file.media_type === "application/json") || !parseDashboardManifest(files)) {
+    return "This version needs a valid dashboard.json. Ask the author to declare the app’s data collections and save a new version."
+  }
+  return "The server did not enable interactive preview for this version. Ask an administrator to check artifact_interactive and artifact_dashboard_data for this workspace."
 }
 
 /** The same separate-site rule as Page applications. */

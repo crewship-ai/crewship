@@ -15,6 +15,9 @@ vi.mock("@/lib/pages/artifact-project-preview", async importOriginal => ({ ...aw
 vi.mock("@/components/features/chat/artifact-context/viewer/artifact-slides-preview", () => ({ ArtifactSlidesPreview: ({selectMode,onSelect}:{selectMode:boolean;onSelect:(value:{selector:string;quote:string})=>void}) => <div>Typed Page Slides<button disabled={!selectMode} onClick={() => onSelect({selector:"#typed",quote:"Typed heading"})}>Pick typed element</button></div> }))
 vi.mock("@/components/features/chat/artifact-context/viewer/artifact-dashboard-preview", () => ({ ArtifactDashboardPreview: ({selectMode,onSelect}:{selectMode:boolean;onSelect:(value:{selector:string;quote:string})=>void}) => <button disabled={!selectMode} onClick={() => onSelect({selector:"#typed",quote:"Typed heading"})}>Pick typed element</button> }))
 import { artifactProjectDocument } from "@/lib/pages/artifact-project-preview"
+import { INTERACTIVE_REQUEST } from "@/lib/pages/interactive-artifact"
+import { apiFetch } from "@/lib/api-fetch"
+vi.mock("@/lib/api-fetch", async original => ({ ...await original<typeof import("@/lib/api-fetch")>(), apiFetch: vi.fn() }))
 import { ArtifactProject } from "../artifact-project"
 // Durable draft storage: a put lands on "disk" only when released (strict IndexedDB commit).
 const disk = new Map<string,string>()
@@ -438,4 +441,55 @@ it("hosted for a reader: the editor address still shows no write control and rep
  expect(screen.queryByRole("button", { name: "Edit source" })).toBeNull()
  expect(screen.getByText("Read only")).toBeTruthy()
  await waitFor(() => expect(onCanWrite).toHaveBeenLastCalledWith(false))
+})
+
+it.each([
+ { readOnly: true, owner: true, version: 2, writes: false },
+ { readOnly: false, owner: false, version: 2, writes: false },
+ { readOnly: false, owner: true, version: 1, writes: false },
+ { readOnly: false, owner: true, version: 2, writes: true },
+])("uses the hosted App broker with %o", async ({ readOnly, owner, version, writes }) => {
+ let port: MessagePort | undefined
+ state.data.can_write = owner
+ state.data.manifest.version = version
+ vi.mocked(apiFetch).mockImplementation(async () => Response.json({ collection: "orders", code_version: version, documents: [] }))
+ const runtime = { runtime_url: "https://apps.example.net/api/v1/pages/runtime/bootstrap", development_same_origin: false, collections: ["orders"] }
+ const files = state.data.manifest.files
+ const original = navigator.userAgent
+ Object.defineProperty(navigator, "userAgent", { configurable: true, value: "Chrome/130.0" })
+ try {
+  Object.assign(state.data, { interactive: runtime })
+  state.data.manifest.files = [...files,
+    { path: "interactive.json", media_type: "application/json", content: '{"schema_version":1}' },
+    { path: "dashboard.json", media_type: "application/json", content: '{"schema_version":1,"collections":["orders"]}' },
+  ]
+  render(<ArtifactProject workspaceId="w" slug="@demo" initialVersion={version} hosted={{ readOnly, versionHref: String }} />)
+  const frame = screen.getByTitle("Artifact preview")
+  expect(frame).toHaveAttribute("src", runtime.runtime_url)
+  const post = vi.fn()
+  Object.defineProperty(frame, "contentWindow", { configurable: true, value: { postMessage: post } })
+  fireEvent.load(frame)
+  const channel: MessagePort = post.mock.calls[0][2][0]
+  port = channel
+  const replies = new Map<number, unknown>()
+  channel.onmessage = event => replies.set(event.data.id, event.data)
+  channel.postMessage({ type: INTERACTIVE_REQUEST, id: 1, method: "data.get", params: { collection: "orders" } })
+  await vi.waitFor(() => expect(replies.get(1)).toMatchObject({ result: { collection: "orders" } }))
+  channel.postMessage({ type: INTERACTIVE_REQUEST, id: 2, method: "data.batch", params: { collection: "orders", documents: [{ id: "first", ifVersion: 0, value: {} }] } })
+  await vi.waitFor(() => expect(replies.get(2)).toMatchObject(writes ? { result: { collection: "orders" } } : { code: "forbidden" }))
+  expect(vi.mocked(apiFetch).mock.calls.map(call => call[1]?.method)).toEqual(writes ? ["GET", "POST"] : ["GET"])
+  if (!owner || version !== 2) return
+  expect(screen.getByTitle("Artifact preview")).not.toHaveAttribute("srcdoc")
+  fireEvent.click(screen.getByRole("button", { name: "Select an element" }))
+  expect(screen.getByTitle("Artifact preview")).toHaveAttribute("srcdoc")
+  fireEvent.click(screen.getByRole("button", { name: "Cancel selection" }))
+  expect(screen.getByTitle("Artifact preview")).toHaveAttribute("src", runtime.runtime_url)
+ } finally {
+  port?.close()
+  vi.mocked(apiFetch).mockReset()
+  state.data.manifest.version = 2
+  Reflect.deleteProperty(state.data, "interactive")
+  state.data.manifest.files = files
+  Object.defineProperty(navigator, "userAgent", { configurable: true, value: original })
+ }
 })

@@ -60,7 +60,10 @@ export function useArtifactProjectMutations(workspaceId: string, slug: string): 
   // Only a success refreshes: on a 409 the UI keeps what the user saw, shows the conflict and offers a reload.
   const onSuccess = () => client.invalidateQueries({ queryKey: artifactProjectKeys.snapshots(workspaceId, userId, slug) })
   const restore = useMutation<{ version: number; actor?: string }, ArtifactRequestError, VersionBody>({ mutationFn: body => restoreArtifactVersion(workspaceId, slug, body), onSuccess })
-  const share = useMutation<{ shared_version: number; url?: string }, ArtifactRequestError, VersionBody>({ mutationFn: body => shareArtifactVersion(workspaceId, slug, body), onSuccess })
+  const share = useMutation<{ shared_version: number; url?: string }, ArtifactRequestError, VersionBody>({
+    mutationFn: body => shareArtifactVersion(workspaceId, slug, body),
+    onSuccess: () => Promise.all([onSuccess(), client.invalidateQueries({ queryKey: ["pages", workspaceId] })]),
+  })
   const comment = useMutation<ArtifactComment, ArtifactRequestError, CreateArtifactCommentBody>({ mutationFn: body => createArtifactComment(workspaceId, slug, body), onSuccess })
   return { restore, share, comment }
 }

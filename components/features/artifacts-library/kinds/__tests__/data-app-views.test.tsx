@@ -66,9 +66,10 @@ describe("App view", () => {
     await screen.findByRole("alert")
     expect(screen.queryByText("Runs isolated")).toBeNull()
     cleanup()
-    const running = snapshot({ interactive: { runtime_url: "https://apps.example.test/run", development_same_origin: false, collections: ["quotes"] } })
+    const browser = vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Chrome/130.0")
+    const running = snapshot({ interactive: { runtime_url: "https://apps.example.net/api/v1/pages/runtime/bootstrap", development_same_origin: false, collections: ["quotes"] } })
     inFrame(<AppProjectView parts={parts({ data: running, previewKind: "interactive" })} />)
-    expect(await screen.findByText("Runs isolated")).toBeInTheDocument()
+    try { expect(await screen.findByText("Runs isolated")).toBeInTheDocument() } finally { browser.mockRestore() }
     expect(screen.queryByRole("alert")).toBeNull()
   })
 

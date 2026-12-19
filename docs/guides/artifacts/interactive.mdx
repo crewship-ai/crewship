@@ -26,8 +26,10 @@ Interactive artifacts are off by default. All of the following must be on:
 | `artifact_dashboard_data` | Workspace flag | The data collections the scripts read and write. |
 | `artifact_interactive` | Workspace flag | Runs the scripts of a Project that contains `interactive.json`. |
 | `CREWSHIP_PAGE_RUNTIME_ORIGIN` | Server setting | The separate application domain the scripts run on, the same one [Page applications](/guides/pages-apps-operations) use. |
-| `NEXT_PUBLIC_CHAT_ARTIFACT_PROJECTS=true` | Web build variable | Project previews in the library. |
-| `NEXT_PUBLIC_ARTIFACT_DASHBOARDS=true` | Web build variable | Dashboard views in the library. An interactive Project contains `dashboard.json`, so the library lists it as a Dashboard; without this variable it shows no viewer, only the link to open it in Pages, where it is a static preview. |
+
+The Artifacts library can open interactive Apps without the optional Dashboard
+view. Project cards in chat require `NEXT_PUBLIC_CHAT_ARTIFACT_PROJECTS=true`
+in the web build.
 
 A workspace owner or admin turns on the flags with
 `crewship feature-flag enable artifact_projects`,
@@ -36,8 +38,9 @@ A workspace owner or admin turns on the flags with
 [feature-flag](/cli/feature-flag)). An operator can turn the last one on for
 every workspace with `CREWSHIP_ARTIFACT_INTERACTIVE_ENABLED=true`.
 
-With `artifact_interactive` off, nothing changes: a Project that contains
-`interactive.json` opens as an ordinary, script-free preview.
+When a Project declares `interactive.json` but the server omits the runtime,
+the preview explains which declarations or workspace settings to check.
+Projects without the marker keep their static preview.
 </Note>
 
 ## How an interactive artifact is put together
@@ -46,7 +49,7 @@ An interactive artifact is a Project with two extra JSON files:
 
 | File | Content | Purpose |
 |---|---|---|
-| `interactive.json` | `{"schema_version":1}` | Marks the Project as interactive. Other fields are refused, and the Project then opens as an ordinary preview. |
+| `interactive.json` | `{"schema_version":1}` | Requests an interactive preview. Extra fields make the marker invalid. The preview explains how to fix it. |
 | `dashboard.json` | `{"schema_version":1,"collections":["votes"]}` | Declares the collections the scripts may use, exactly as for a [Dashboard](/guides/artifacts/dashboard#how-a-dashboard-is-put-together). |
 
 The HTML screens hold the markup, inline `<style>` and inline `<script>`
@@ -107,16 +110,15 @@ crewship page artifact create lunch-poll --name "Lunch poll" --file manifest.jso
 ```
 
 To check that the server treats it as interactive, run
-`crewship page artifact get lunch-poll`. With every switch on, the output has an
-`interactive` object with `runtime_url` (the separate application domain;
-empty when none is configured) and the declared `collections`. Without it the
-Project opens as an ordinary preview.
+`crewship page artifact get lunch-poll`. Look for an `interactive`
+object with the declared `collections` and a `runtime_url`. If the URL is
+empty, ask the operator to check `CREWSHIP_PAGE_RUNTIME_ORIGIN` for this site.
 
 ## Open it
 
 <Steps>
   <Step title="Open the artifact">
-    Open **Artifacts**, select the Project and click **Open**. The address is
+    In desktop Chrome or Edge, open **Artifacts**, select the App and click **Open**. The address is
     `/artifacts/<id>`.
   </Step>
   <Step title="Use it">
@@ -130,6 +132,10 @@ Project opens as an ordinary preview.
     stable markup. Turn **Select** off to use the page again.
   </Step>
 </Steps>
+
+Readers can view shared data. Saving changes requires edit access to the
+latest version in a writable view. Guests with a direct Read grant can see
+the shared version listed but cannot run its interactive preview.
 
 A second person sees the same data when they open the artifact. A page that
 wants to show other people's changes calls `crewship.data.get` again, for
@@ -224,10 +230,15 @@ trust, as you would a Page application.
 
 | Message | Meaning and what to do |
 |---|---|
-| *Interactive artifacts need a separate application domain.* | The server has no `CREWSHIP_PAGE_RUNTIME_ORIGIN` for this address, or it is on the same site as Crewship. An operator sets a separate domain. |
+| *This version has an invalid interactive.json.* | Ask the author to save `interactive.json` as `application/json` with only `{"schema_version":1}`. |
+| *This version needs a valid dashboard.json.* | Ask the author to declare the app’s data collections in `dashboard.json` and save a new version. |
+| *The server did not enable interactive preview for this version.* | The response does not say why. Ask an administrator to check `artifact_interactive` and `artifact_dashboard_data` for this workspace. |
+| *The server provided no separate application domain for this app.* | The runtime URL is empty. Ask an operator to check `CREWSHIP_PAGE_RUNTIME_ORIGIN` for this site. |
+| *The app runtime URL is invalid or does not use a separate application domain.* | The viewer cannot use the supplied URL. Ask an operator to check `CREWSHIP_PAGE_RUNTIME_ORIGIN`. |
+| *This browser cannot run interactive apps.* | Open the artifact in desktop Chrome or Edge. |
 | *The artifact did not finish loading. Reload to retry.* | The page did not start within 20 seconds. |
 | *This screen exceeds the 2 MiB interactive limit.* | Ask the agent to make the screen smaller. |
-| `You can read this artifact but not change its data.` (`forbidden`) | You have no edit access, or you are viewing an older version. |
+| `You can read this artifact but not change its data.` (`forbidden`) | Saving requires edit access and a writable view of the latest version. |
 | `A document changed. Read it again before writing; nothing was overwritten.` (`conflict`) | Read again and write with the new version. |
 | `This collection is not declared in dashboard.json.` (`invalid`) | Add the collection to `dashboard.json` in a new version. |
 

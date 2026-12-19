@@ -10,6 +10,7 @@ import type { ArtifactComment, ArtifactProjectSnapshot } from "@/components/feat
 import type { PageView } from "@/hooks/use-pages"
 
 const state = vi.hoisted(() => ({
+  projects: true,
   pages: [] as PageView[],
   snapshot: undefined as ArtifactProjectSnapshot | undefined,
   error: null as Error | null,
@@ -47,7 +48,7 @@ vi.mock("@/hooks/use-artifact-agent-dispatch", () => ({
   },
 }))
 vi.mock("@/components/features/chat/artifact-context/projects/use-artifact-project-data", () => ({
-  useArtifactProjectsAvailable: () => true,
+  useArtifactProjectsAvailable: () => state.projects,
   useArtifactProjectSnapshot: (_workspace: string, _slug: string | null, version?: number) => {
     state.version = version
     return { data: state.snapshot, error: state.error, isError: Boolean(state.error), isLoading: false, refetch: state.refetch }
@@ -86,7 +87,10 @@ beforeEach(() => {
   state.refetch.mockReset().mockImplementation(async () => ({ data: state.snapshot, error: state.error }))
   state.comment.mockReset().mockImplementation((_body: unknown, callbacks: { onSuccess: (comment: ArtifactComment) => void }) => callbacks.onSuccess(saved))
 })
-afterEach(cleanup)
+afterEach(() => { cleanup(); state.projects = true; vi.unstubAllGlobals() })
+vi.mock("@/hooks/use-artifact-project", () => ({ useArtifactProject: () => ({
+  query: { data: state.snapshot }, restore: {}, share: {}, comment: {}, save: {},
+}) }))
 
 const open = () => render(withQuery(<ArtifactsLibrary workspaceId="workspace-1" item="page-1" onSelect={vi.fn()} />))
 
@@ -232,4 +236,31 @@ it("opens a design-system project as a Design library with the frame's title, hi
     fireEvent.click(screen.getByRole("button", { name: "Comments" }))
     expect(screen.getByRole("region", { name: "Comment queue" })).toHaveTextContent(saved.text)
   } finally { vi.unstubAllEnvs() }
+})
+
+it("explains an interactive App without server admission instead of labeling it static", async () => {
+  state.snapshot!.manifest.files.push(
+    { path: "interactive.json", media_type: "application/json", content: '{"schema_version":1}' },
+    { path: "dashboard.json", media_type: "application/json", content: '{"schema_version":1,"collections":["orders"]}' },
+  )
+  open()
+  expect(await screen.findByText(/server did not enable interactive preview/i)).toBeVisible()
+  expect(screen.queryByText("Runs isolated")).toBeNull()
+  expect(screen.queryByText(/Static · no capabilities/)).toBeNull()
+  expect(screen.queryByTitle(/Preview of/)).toBeNull()
+})
+
+it.each([390, 1440])("shows the missing domain directly in the hosted library at %i px with projects off", async width => {
+  vi.stubGlobal("innerWidth", width)
+  state.projects = false
+  state.snapshot!.interactive = { runtime_url: "", development_same_origin: false, collections: ["orders"] }
+  state.snapshot!.manifest.files = [
+    { path: "index.html", media_type: "text/html", content: '<p>Loading…</p><script>crewship.data.get("orders")</script>' },
+    { path: "interactive.json", media_type: "application/json", content: '{"schema_version":1}' },
+    { path: "dashboard.json", media_type: "application/json", content: '{"schema_version":1,"collections":["orders"]}' },
+  ]
+  open()
+  expect(await screen.findByText(/CREWSHIP_PAGE_RUNTIME_ORIGIN/)).toBeVisible()
+  expect(screen.queryByTitle("Artifact preview")).toBeNull()
+  expect(screen.queryByText("Edit source")).toBeNull()
 })
