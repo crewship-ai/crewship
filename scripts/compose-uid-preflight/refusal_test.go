@@ -42,7 +42,14 @@ func TestComposeOrphanSidecar(t *testing.T) {
 }
 
 func TestComposeInstallationTable(t *testing.T) {
+	t.Run("migration schema", func(t *testing.T) {
+		root, fp := fixture(t, "bootstrap")
+		checkFixture(t, root, fp, "")
+	})
 	for _, tc := range []struct{ name, sql string }{
+		{"shadowed metadata", `CREATE TABLE pragma_table_list AS SELECT 'main' AS schema, 'resource_cleanup_installation' AS name, 'table' AS type;
+            CREATE VIEW resource_cleanup_installation AS SELECT * FROM old`},
+		{"no conflict target", "CREATE TABLE resource_cleanup_installation AS SELECT * FROM old"},
 		{"view", "CREATE VIEW resource_cleanup_installation AS SELECT * FROM old"},
 		{"duplicate", "CREATE TABLE resource_cleanup_installation AS SELECT * FROM old UNION ALL SELECT * FROM old"},
 		{"extra id", "CREATE TABLE resource_cleanup_installation AS SELECT * FROM old UNION ALL SELECT 2,db_nonce FROM old"},

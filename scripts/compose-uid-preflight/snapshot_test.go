@@ -47,7 +47,7 @@ func fixture(t *testing.T, home string) (string, string) {
 	}
 	db, err := sql.Open("sqlite", filepath.Join(root, "data/crewship.db"))
 	must(t, err)
-	_, err = db.Exec("CREATE TABLE resource_cleanup_installation(id INTEGER PRIMARY KEY, db_nonce TEXT)")
+	_, err = db.Exec("CREATE TABLE resource_cleanup_installation(id INTEGER PRIMARY KEY CHECK (id = 1), db_nonce TEXT NOT NULL)")
 	must(t, err)
 	_, err = db.Exec("INSERT INTO resource_cleanup_installation VALUES(1,?)", testNonce)
 	must(t, err)

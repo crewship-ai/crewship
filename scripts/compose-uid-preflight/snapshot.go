@@ -47,17 +47,53 @@ func installationNonce(path string) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
 	// Do not accept a view, virtual table, or an arbitrary first row.
-	const table = "SELECT type FROM pragma_table_list WHERE schema='main' AND name='resource_cleanup_installation'"
+	if !installationTable(ctx, db) {
+		return "", bad
+	}
+	// Ask SQLite to resolve the same conflict target as startup. EXPLAIN
+	// returns bytecode without executing it, even on an immutable connection.
+	const plan = "EXPLAIN INSERT INTO resource_cleanup_installation(id,db_nonce) VALUES(1,?) ON CONFLICT(id) DO NOTHING"
+	rows, err := db.QueryContext(ctx, plan, "")
+	if err != nil {
+		return "", bad
+	}
+	ok := rows.Next()
+	if rows.Close() != nil || rows.Err() != nil || !ok {
+		return "", bad
+	}
 	const singleton = `SELECT db_nonce FROM main.resource_cleanup_installation
 		WHERE id=1 AND typeof(id)='integer' AND typeof(db_nonce)='text'
 		AND (SELECT count(*) FROM main.resource_cleanup_installation)=1`
-	var nonce, check, kind string
+	var nonce, check string
 	if db.QueryRowContext(ctx, "PRAGMA quick_check(1)").Scan(&check) != nil || check != "ok" ||
-		db.QueryRowContext(ctx, table).Scan(&kind) != nil || kind != "table" ||
 		db.QueryRowContext(ctx, singleton).Scan(&nonce) != nil || !hexID(nonce) {
 		return "", bad
 	}
 	return nonce, nil
+}
+
+// Use the direct pragma because an ordinary table can shadow pragma_table_list.
+func installationTable(ctx context.Context, db *sql.DB) bool {
+	rows, err := db.QueryContext(ctx, "PRAGMA main.table_list")
+	if err != nil {
+		return false
+	}
+	defer rows.Close()
+	found := false
+	for rows.Next() {
+		var schema, name, kind string
+		var columns, withoutRowID, strict int
+		if rows.Scan(&schema, &name, &kind, &columns, &withoutRowID, &strict) != nil {
+			return false
+		}
+		if schema == "main" && name == "resource_cleanup_installation" {
+			if found || kind != "table" {
+				return false
+			}
+			found = true
+		}
+	}
+	return found && rows.Err() == nil
 }
 
 // Avoid Load and the startup secret helpers: both may initialize missing state.
