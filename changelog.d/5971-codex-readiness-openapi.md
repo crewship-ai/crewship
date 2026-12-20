@@ -1,0 +1,1 @@
+- **OpenAPI omitted Codex readiness responses.** The crew list defaults to an array. With `codex_readiness=new`, unrestricted callers receive a readiness object. Full crew details can include `codex_readiness` when requested with `codex_readiness=1`. Regenerated clients may need to handle a union of the two list response types. Wire responses are unchanged.
