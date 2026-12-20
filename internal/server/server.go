@@ -505,7 +505,7 @@ func New(cfg *config.Config, logger *slog.Logger, deps *Deps) *Server {
 	}
 	if deps != nil && deps.ManagedIPC != nil {
 		var relay http.Handler
-		if r := newEgressRelay(deps.DB, cfg.Auth.InternalToken, logger); r != nil {
+		if r := newEgressRelay(deps.DB, cfg.Auth.InternalToken, logger, orch.SidecarEgressPolicy); r != nil {
 			relay = r
 		}
 		s.managedServer = &http.Server{Addr: deps.ManagedIPC.Endpoint().Address(), Handler: managedIPCHandlerWithRelay(mainHandler, relay), TLSConfig: deps.ManagedIPC.ServerTLS(), ReadTimeout: 15 * time.Second, IdleTimeout: 120 * time.Second}

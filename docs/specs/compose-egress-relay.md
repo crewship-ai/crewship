@@ -22,9 +22,15 @@ the outbound `crewship-egress` network, dials the target.
 
 ## Policy
 
-- Before dialling, the relay re-checks the crew's network policy
-  (`egresspolicy.Check`), in addition to the sidecar's own allowlist.
-- Private addresses follow the same rule as the sidecar. They are allowed in
+- Before dialling, the relay re-checks the host against the policy the
+  crew's running sidecar was settled with: the same `SidecarAllowlist`
+  (provider defaults plus the crew's settled domains, including its
+  credentials' endpoint hosts and MCP hosts) and the same free mode. A crew
+  this server process has not settled yet (a sidecar started before a server
+  restart) falls back to the crew's stored policy (`egresspolicy.Check`)
+  until its next run settles it.
+- Private addresses follow the same rule as the sidecar (from the settled
+  policy, or the stored one as above). They are allowed in
   free mode, or with the crew's private-endpoint opt-in when the instance sets
   `CREWSHIP_ALLOW_PRIVATE_ENDPOINTS`. Otherwise they are refused. Ports follow
   the sidecar too: any valid port.

@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/crewship-ai/crewship/internal/auth/internaltoken"
+	"github.com/crewship-ai/crewship/internal/egressallow"
 	"github.com/crewship-ai/crewship/internal/managedipc"
 	"github.com/crewship-ai/crewship/internal/memory"
 	"github.com/crewship-ai/crewship/internal/scrubber"
@@ -357,9 +358,7 @@ func NewServer(cfg ServerConfig) *Server {
 		credStore.Load(cfg.Credentials)
 	}
 
-	domains := make([]string, 0, len(DefaultAllowedDomains)+len(cfg.AllowedDomains))
-	domains = append(domains, DefaultAllowedDomains...)
-	domains = append(domains, cfg.AllowedDomains...)
+	domains := append([]string{}, cfg.AllowedDomains...)
 
 	// Determine network mode: "free" means skip allowlist checks.
 	// Fail CLOSED by default (S1, 2026-06 audit): when no NetworkPolicy is
@@ -384,7 +383,7 @@ func NewServer(cfg ServerConfig) *Server {
 		}
 	}
 
-	allowlist := NewDomainAllowlist(domains)
+	allowlist := egressallow.SidecarAllowlist(domains)
 
 	// #1160: policyDomainsHash covers ONLY the per-crew policy domains
 	// (cfg.NetworkPolicy.AllowedDomains — restricted mode; empty otherwise),

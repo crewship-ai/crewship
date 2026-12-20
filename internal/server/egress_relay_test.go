@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/crewship-ai/crewship/internal/auth/internaltoken"
+	"github.com/crewship-ai/crewship/internal/orchestrator"
 )
 
 const relayMaster = "relay-master-fixture"
@@ -226,7 +227,7 @@ func TestEgressRelayPrivatePolicyQuery(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	relay := newEgressRelay(db, relayMaster, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	relay := newEgressRelay(db, relayMaster, slog.New(slog.NewTextHandler(io.Discard, nil)), nil)
 	check := func(crew string, want bool) {
 		t.Helper()
 		got, err := relay.private(t.Context(), crew)
@@ -466,5 +467,85 @@ func TestEgressRelayQuietLogging(t *testing.T) {
 	connect(t, srv, "blocked.example:443", good)
 	if !strings.Contains(logs.String(), "suppressed_since_last=4") {
 		t.Fatalf("suppressed count missing: %s", logs.String())
+	}
+}
+
+// dev2's live Codex run (#5420): the relay must allow exactly what the crew's
+// running sidecar allows. A credential's endpoint host (OPENAI_COMPAT, a LAN
+// Ollama) is in the sidecar's settled domains but not in the crew's stored
+// allowed_domains, and a domain just allowed is in the sidecar's set before
+// the stored runtime copy catches up. Both used to be refused.
+func TestEgressRelayFollowsSettledSidecarPolicy(t *testing.T) {
+	db, err := sql.Open("sqlite", "file::memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	db.SetMaxOpenConns(1)
+	if _, err := db.Exec(`CREATE TABLE crews (id TEXT, workspace_id TEXT, network_mode TEXT, allowed_domains TEXT, network_runtime_domains TEXT, allow_private_endpoints INTEGER, deleted_at TEXT)`); err != nil {
+		t.Fatal(err)
+	}
+	// The stored policy knows neither the credential host nor the new domain.
+	if _, err := db.Exec(`INSERT INTO crews (id, workspace_id, network_mode, allowed_domains, network_runtime_domains, allow_private_endpoints) VALUES ('crew1','ws1','restricted','[]','[]',1), ('crew2','ws1','restricted','[]','[]',0)`); err != nil {
+		t.Fatal(err)
+	}
+	settled := map[string]orchestrator.SidecarNetworkPolicy{
+		"crew1": {Mode: "restricted", AllowedDomains: []string{"192.168.139.176", "llm.corp.example", "just-allowed.example"}, AllowPrivateEndpoints: true},
+	}
+	relay := newEgressRelay(db, relayMaster, slog.New(slog.NewTextHandler(io.Discard, nil)), func(crew string) (orchestrator.SidecarNetworkPolicy, bool) {
+		p, ok := settled[crew]
+		return p, ok
+	})
+	type dialed struct {
+		addr    string
+		private bool
+	}
+	var got []dialed
+	relay.dial = func(_ context.Context, _, addr string, allowPrivate bool) (net.Conn, error) {
+		got = append(got, dialed{addr, allowPrivate})
+		return nil, errors.New("stop")
+	}
+	srv := httptest.NewServer(managedIPCHandlerWithRelay(http.NotFoundHandler(), relay))
+	defer srv.Close()
+	crew1 := internaltoken.DeriveCrewToken(relayMaster, "ws1", "crew1")
+	crew2 := internaltoken.DeriveCrewToken(relayMaster, "ws1", "crew2")
+
+	for _, target := range []string{"192.168.139.176:18555", "llm.corp.example:443", "just-allowed.example:443", "api.openai.com:443"} {
+		if code, _, _ := connect(t, srv, target, crew1); code != http.StatusBadGateway {
+			t.Errorf("%s: status %d, want the dial attempted (502 from the stub)", target, code)
+		}
+	}
+	if code, _, _ := connect(t, srv, "not-allowed.example:443", crew1); code != http.StatusForbidden {
+		t.Errorf("host outside the sidecar's allowlist: %d", code)
+	}
+	if len(got) != 4 || got[0] != (dialed{"192.168.139.176:18555", true}) {
+		t.Fatalf("dials %v", got)
+	}
+	// The LAN address itself passes the address gate with private allowed.
+	if relayBlocked(net.ParseIP("192.168.139.176"), true, []*net.IPNet{{IP: net.ParseIP("172.18.0.0").To4(), Mask: net.CIDRMask(16, 32)}}) {
+		t.Fatal("LAN model address refused with private endpoints allowed")
+	}
+	// A crew this server has not settled falls back to its stored policy.
+	if code, _, _ := connect(t, srv, "llm.corp.example:443", crew2); code != http.StatusForbidden {
+		t.Errorf("unsettled crew used another crew's policy: %d", code)
+	}
+	if code, _, _ := connect(t, srv, "api.anthropic.com:443", crew2); code != http.StatusBadGateway {
+		t.Errorf("unsettled crew lost the provider defaults: %d", code)
+	}
+	if last := got[len(got)-1]; last.private {
+		t.Error("unsettled crew without the opt-in may reach private addresses")
+	}
+}
+
+func TestSidecarPolicyAllows(t *testing.T) {
+	if sidecarPolicyAllows(orchestrator.SidecarNetworkPolicy{Mode: "free"}, "anything.example") != nil {
+		t.Error("free refused a host")
+	}
+	r := orchestrator.SidecarNetworkPolicy{Mode: "restricted", AllowedDomains: []string{"*.corp.example"}}
+	if sidecarPolicyAllows(r, "llm.corp.example") != nil || sidecarPolicyAllows(r, "api.anthropic.com") != nil {
+		t.Error("restricted refused an allowed or default host")
+	}
+	if sidecarPolicyAllows(r, "evil.example") == nil || sidecarPolicyAllows(orchestrator.SidecarNetworkPolicy{Mode: "weird"}, "api.anthropic.com") == nil {
+		t.Error("restricted or unknown mode allowed an unlisted host")
 	}
 }

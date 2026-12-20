@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/crewship-ai/crewship/internal/auth/internaltoken"
+	"github.com/crewship-ai/crewship/internal/egressallow"
 	"github.com/crewship-ai/crewship/internal/egresspolicy"
 	"github.com/crewship-ai/crewship/internal/httpsafe"
 	"github.com/crewship-ai/crewship/internal/orchestrator"
@@ -83,9 +84,20 @@ type relayCrewLog struct {
 
 const egressRelayDialTimeout = 10 * time.Second
 
-func newEgressRelay(db *sql.DB, master string, logger *slog.Logger) *egressRelay {
+// sidecarPolicy reports the network policy the crew's running sidecar was
+// settled with. The relay allows exactly what that sidecar allows; only when
+// this server process has not settled the sidecar yet does it fall back to
+// the crew's stored policy.
+type sidecarPolicy func(crewID string) (orchestrator.SidecarNetworkPolicy, bool)
+
+func newEgressRelay(db *sql.DB, master string, logger *slog.Logger, settled sidecarPolicy) *egressRelay {
 	if db == nil || master == "" {
 		return nil
+	}
+	if settled == nil {
+		settled = func(string) (orchestrator.SidecarNetworkPolicy, bool) {
+			return orchestrator.SidecarNetworkPolicy{}, false
+		}
 	}
 	return &egressRelay{
 		master: master,
@@ -100,9 +112,15 @@ func newEgressRelay(db *sql.DB, master string, logger *slog.Logger) *egressRelay
 			return err
 		},
 		check: func(ctx context.Context, crewID, host string) error {
+			if p, ok := settled(crewID); ok {
+				return sidecarPolicyAllows(p, host)
+			}
 			return egresspolicy.Check(ctx, db, crewID, host)
 		},
 		private: func(ctx context.Context, crewID string) (bool, error) {
+			if p, ok := settled(crewID); ok {
+				return p.Mode == "free" || p.AllowPrivateEndpoints, nil
+			}
 			var mode string
 			var optIn bool
 			err := db.QueryRowContext(ctx,
@@ -187,6 +205,22 @@ func ownSubnets() []*net.IPNet {
 		}
 	}
 	return out
+}
+
+// sidecarPolicyAllows is the sidecar's own host check: free mode allows any
+// host, restricted mode the shared sidecar allowlist (provider defaults plus
+// the crew's settled domains, including its credentials' endpoint hosts).
+func sidecarPolicyAllows(p orchestrator.SidecarNetworkPolicy, host string) error {
+	switch p.Mode {
+	case "free":
+		return nil
+	case "restricted":
+		if egressallow.SidecarAllowlist(p.AllowedDomains).IsAllowed(host) {
+			return nil
+		}
+		return fmt.Errorf("host %q is not in the crew sidecar's allowlist", host)
+	}
+	return fmt.Errorf("unknown sidecar network mode %q", p.Mode)
 }
 
 func (rl *egressRelay) clock() time.Time {
