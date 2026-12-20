@@ -31,6 +31,7 @@ func (probeSandbox) RemoveSandbox(ctx context.Context, _ provider.SandboxRef) er
 
 type shellFixture struct {
 	launchContainer
+	onStatus        func()
 	start           string
 	probes, removed int
 	fail            string
@@ -38,12 +39,15 @@ type shellFixture struct {
 }
 
 func (f *shellFixture) ContainerStatus(_ context.Context, id string) (*provider.ContainerStatus, error) {
-	return &provider.ContainerStatus{ID: id, ImageID: launchDescriptor().ImageID, Uptime: f.start, State: "running"}, nil
+	if f.onStatus != nil {
+		f.onStatus()
+	}
+	return &provider.ContainerStatus{ID: id, ImageID: strings.TrimPrefix(launchDescriptor().ImageID, "sha256:"), AgentPath: "/opt/custom:/usr/bin", Uptime: f.start, State: "running"}, nil
 }
 func (f *shellFixture) ExecSandbox(ctx context.Context, r provider.SandboxRef, s provider.SandboxExec) (provider.SandboxExecResult, error) {
 	f.probes++
 	args := strings.Join(append(s.Command, s.Env...), " ")
-	if strings.Contains(args, "secret") || strings.Contains(args, "auth.json") || !strings.Contains(args, "CODEX_HOME="+provider.SandboxHome+" ") || !strings.Contains(args, "sandbox_mode=\"workspace-write\"") || s.Timeout <= 0 {
+	if !strings.Contains(args, "PATH=/opt/custom:/usr/bin ") || strings.Contains(args, "secret") || strings.Contains(args, "auth.json") || !strings.Contains(args, "CODEX_HOME="+provider.SandboxHome+" ") || !strings.Contains(args, "sandbox_mode=\"workspace-write\"") || s.Timeout <= 0 {
 		return provider.SandboxExecResult{}, provider.ErrSandboxDenied
 	}
 	switch f.fail {
@@ -75,7 +79,8 @@ func TestCodexActivation(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
 		f.fail, f.cancel = fail, cancel
-		err := o.verifyCodexActivation(ctx, r)
+		token := o.beginCodexActivation(r)
+		_, err := o.verifyCodexActivation(ctx, r, nil, token)
 		if (err == nil) != (fail == "") || f.probes != n || f.removed != n {
 			t.Fatalf("%q: probes=%d removed=%d err=%v", fail, f.probes, f.removed, err)
 		}
@@ -99,4 +104,38 @@ func TestCodexActivation(t *testing.T) {
 	r.ToolProfile = "FULL"
 	r.CLIAdapter = "CLAUDE_CODE"
 	check("", 9)
+}
+
+func TestCodexActivationGeneration(t *testing.T) {
+	f := &shellFixture{start: "first"}
+	o := &Orchestrator{container: f}
+	r := AgentRunRequest{AgentID: "a", CrewID: "crew", WorkspaceID: "ws", ContainerID: "same", CLIAdapter: "CODEX_CLI", ToolProfile: "CODING"}
+	r.runtimeImageID = o.observeRunImage(t.Context(), r.ContainerID)
+	if r.runtimeImageID != launchDescriptor().ImageID {
+		t.Fatal("bare image ID lost")
+	}
+	verify := func(env ...string) (*codexGeneration, error) {
+		return o.verifyCodexActivation(t.Context(), r, env, o.beginCodexActivation(r))
+	}
+	if _, err := verify("PATH=/secret"); err == nil || f.probes != 0 {
+		t.Fatal("forwarded run override")
+	}
+	f.onStatus = func() { o.InvalidateCodexShell(r.AgentID) }
+	if _, err := verify(); err == nil || f.probes != 0 {
+		t.Fatal("invalidation before publication lost")
+	}
+	f.onStatus = nil
+	stale := o.beginCodexActivation(r)
+	o.InvalidateCodexShell(r.AgentID)
+	current, err := verify("PATH=/opt/custom:/usr/bin", "TOKEN=secret")
+	if err != nil || f.probes != 1 {
+		t.Fatal(err)
+	}
+	if _, err := o.verifyCodexActivation(t.Context(), r, nil, stale); err == nil || !o.currentCodexActivation(r.AgentID, current) {
+		t.Fatal("late run replaced newer evidence")
+	}
+	f.onStatus = func() { o.InvalidateCodexShell(r.AgentID) }
+	if _, err := verify(); err == nil || f.probes != 1 {
+		t.Fatal("reused invalidated activation")
+	}
 }

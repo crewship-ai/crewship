@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/crewship-ai/crewship/internal/devcontainer"
@@ -20,65 +21,94 @@ func codexNetworkAccess(req AgentRunRequest) bool {
 }
 
 type codexGeneration struct {
-	workspace, crew, container, start, image, profile, mode, revision, digest, lock string
-	outer, network, sidecar, healthy, skip                                          bool
+	workspace, crew, container, start, image, profile, mode, revision, digest, lock, path, binary string
+	outer, network, sidecar, healthy, skip                                                        bool
 }
 
 // InvalidateCodexShell also cancels publication from an in-flight check.
 func (o *Orchestrator) InvalidateCodexShell(agentID string) { o.codexShell.Delete(agentID) }
 
-// Per-agent admission serializes activation. Only a successful probe is reused.
-// This never replaces the managed descriptor, consent or isolation checks.
-func (o *Orchestrator) verifyCodexActivation(ctx context.Context, r AgentRunRequest) error {
+// Snapshot before preparation. A deleted entry can never be restored by a
+// delayed probe, even if the agent changes away and back to the same profile.
+func (o *Orchestrator) beginCodexActivation(r AgentRunRequest) *codexGeneration {
 	if !managedlaunch.WithTools(r.CLIAdapter, r.ToolProfile) {
-		o.codexShell.Delete(r.AgentID)
+		o.InvalidateCodexShell(r.AgentID)
 		return nil
+	}
+	entry, _ := o.codexShell.LoadOrStore(r.AgentID, new(codexGeneration))
+	return entry.(*codexGeneration)
+}
+
+func (o *Orchestrator) currentCodexActivation(agent string, token *codexGeneration) bool {
+	if token == nil {
+		return true
+	}
+	current, _ := o.codexShell.Load(agent)
+	return current == token
+}
+
+func (o *Orchestrator) verifyCodexActivation(ctx context.Context, r AgentRunRequest, env []string, token *codexGeneration) (*codexGeneration, error) {
+	if token == nil {
+		return nil, nil
 	}
 	backend, ok := o.container.(provider.SandboxRuntime)
 	if !ok || r.AgentID == "" || r.WorkspaceID == "" || r.CrewID == "" || !dockerutil.IsLocalImageID(r.runtimeImageID) {
-		return errCodexProbe
+		return nil, errCodexProbe
 	}
 	ctx, cancel := context.WithTimeout(ctx, 25*time.Second)
 	defer cancel()
-	started := func() string {
+	status := func() (string, string) {
 		s, err := o.container.ContainerStatus(ctx, r.ContainerID)
-		if err != nil || s == nil || s.ID != r.ContainerID || s.State != "running" || s.ImageID != r.runtimeImageID {
-			return ""
+		if err != nil || s == nil || s.ID != r.ContainerID || s.State != "running" || dockerutil.ConfigImageID(s.ImageID) != r.runtimeImageID {
+			return "", ""
 		}
-		return s.Uptime // State.StartedAt changes even on restart of the same ID.
+		return s.Uptime, s.AgentPath // State.StartedAt changes even on restart of the same ID.
 	}
-	key := codexGeneration{workspace: r.WorkspaceID, crew: r.CrewID, container: r.ContainerID, start: started(), image: r.runtimeImageID,
+	start, path := status()
+	key := codexGeneration{workspace: r.WorkspaceID, crew: r.CrewID, container: r.ContainerID, start: start, path: path, image: r.runtimeImageID,
 		profile: r.ToolProfile, mode: r.NetworkMode, outer: r.codexOuterSandbox, network: codexNetworkAccess(r),
 		sidecar: r.sidecarActive, healthy: r.sidecarHealthy, skip: r.SkipSidecar}
 	if key.start == "" || ctx.Err() != nil {
-		return errCodexProbe
+		return nil, errCodexProbe
 	}
-	binary := "codex"
+	key.binary = "codex"
 	if d := r.managedLaunch; d != nil {
 		key.revision, key.digest, key.lock = d.RevisionID, d.SHA256, d.LockSHA256
-		binary = d.Path
+		key.binary = d.Path
+	} else {
+		// Never forward an agent/credential override to the offline probe.
+		for _, kv := range env {
+			if strings.HasPrefix(kv, "PATH=") && kv != "PATH="+path {
+				return nil, errCodexProbe
+			}
+		}
+		for _, dir := range strings.Split(path, ":") {
+			if !strings.HasPrefix(dir, "/") {
+				return nil, errCodexProbe
+			}
+		}
 	}
-	if last, _ := o.codexShell.Load(r.AgentID); last == key {
-		return nil
+	if !o.currentCodexActivation(r.AgentID, token) {
+		return nil, errCodexProbe
 	}
-	pending := new(codexGeneration)
-	o.codexShell.Store(r.AgentID, pending)
-	defer o.codexShell.CompareAndDelete(r.AgentID, pending)
-	if err := probeCodexImage(ctx, backend, key, binary); err != nil {
-		return err
+	if *token == key {
+		return token, nil
 	}
-	if started() != key.start || ctx.Err() != nil {
-		return errCodexProbe
+	if err := probeCodexImage(ctx, backend, key); err != nil {
+		return nil, err
 	}
-	if !o.codexShell.CompareAndSwap(r.AgentID, pending, key) {
-		return errCodexProbe
+	if at, p := status(); at != start || p != path || ctx.Err() != nil {
+		return nil, errCodexProbe
 	}
-	return nil
+	if !o.codexShell.CompareAndSwap(r.AgentID, token, &key) {
+		return nil, errCodexProbe
+	}
+	return &key, nil
 }
 
 // The disposable image has no crew volumes, credentials, network or run HOME.
 // Its keeper bounds lifetime even if the daemon stops accepting removal calls.
-func probeCodexImage(ctx context.Context, b provider.SandboxRuntime, key codexGeneration, binary string) (err error) {
+func probeCodexImage(ctx context.Context, b provider.SandboxRuntime, key codexGeneration) (err error) {
 	const lifetime = 30 * time.Second
 	if caps := b.SandboxCapabilities(); !caps.Offline || caps.MaxLifetime < lifetime {
 		return errCodexProbe
@@ -95,10 +125,10 @@ func probeCodexImage(ctx context.Context, b provider.SandboxRuntime, key codexGe
 		}
 	}()
 	state, err := b.InspectSandbox(ctx, ref)
-	if err != nil || !state.Running || state.ImageID != key.image {
+	if err != nil || !state.Running || dockerutil.ConfigImageID(state.ImageID) != key.image {
 		return errCodexProbe
 	}
-	env := []string{"HOME=" + provider.SandboxHome, "CODEX_HOME=" + provider.SandboxHome, "PATH=" + devcontainer.NativeToolPath(devcontainer.DefaultAgentPath), "DISABLE_AUTOUPDATER=1"}
+	env := []string{"HOME=" + provider.SandboxHome, "CODEX_HOME=" + provider.SandboxHome, "PATH=" + key.path, "DISABLE_AUTOUPDATER=1"}
 	for _, kv := range devcontainer.MiseRuntimeEnv {
 		value := kv[1]
 		if kv[0] == "MISE_STATE_DIR" || kv[0] == "MISE_CACHE_DIR" {
@@ -109,7 +139,7 @@ func probeCodexImage(ctx context.Context, b provider.SandboxRuntime, key codexGe
 	const marker = "crewship-codex-shell-ok"
 	cmd := []string{"/bin/sh", "-c", "printf " + marker}
 	if !key.outer {
-		cmd = append([]string{binary, "sandbox", "-c", `sandbox_mode="workspace-write"`, "-c", fmt.Sprintf("sandbox_workspace_write.network_access=%t", key.network), "-c", "check_for_update_on_startup=false", "--"}, cmd...)
+		cmd = append([]string{key.binary, "sandbox", "-c", `sandbox_mode="workspace-write"`, "-c", fmt.Sprintf("sandbox_workspace_write.network_access=%t", key.network), "-c", "check_for_update_on_startup=false", "--"}, cmd...)
 	}
 	out, err := b.ExecSandbox(ctx, ref, provider.SandboxExec{Command: cmd, Env: env, Timeout: 15 * time.Second, OutputLimit: 4096})
 	if err != nil || out.ExitCode != 0 || out.Output != marker || ctx.Err() != nil {

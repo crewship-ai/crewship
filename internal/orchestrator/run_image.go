@@ -18,8 +18,8 @@ func (o *Orchestrator) observeRunImage(ctx context.Context, containerID string) 
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 	status, err := o.container.ContainerStatus(ctx, containerID)
-	if err != nil || status == nil || status.ID != containerID || !dockerutil.IsLocalImageID(status.ImageID) {
+	if err != nil || status == nil || status.ID != containerID {
 		return ""
 	}
-	return status.ImageID
+	return dockerutil.ConfigImageID(status.ImageID)
 }

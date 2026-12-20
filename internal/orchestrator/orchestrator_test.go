@@ -116,7 +116,7 @@ func (m *mockContainer) EnsureCrewRuntime(_ context.Context, _ provider.CrewConf
 func (m *mockContainer) StopCrewRuntime(_ context.Context, _ string) error   { return nil }
 func (m *mockContainer) RemoveCrewRuntime(_ context.Context, _ string) error { return nil }
 func (m *mockContainer) ContainerStatus(_ context.Context, id string) (*provider.ContainerStatus, error) {
-	return &provider.ContainerStatus{ID: id, ImageID: launchDescriptor().ImageID, Uptime: "first", State: "running"}, nil
+	return &provider.ContainerStatus{ID: id, ImageID: launchDescriptor().ImageID, AgentPath: "/usr/bin:/bin", Uptime: "first", State: "running"}, nil
 }
 func (m *mockContainer) Exec(_ context.Context, cfg provider.ExecConfig) (*provider.ExecResult, error) {
 	if m.preflightSucceeds && len(cfg.Cmd) == 1 && cfg.Cmd[0] == "sh" && cfg.Stdin != nil {

@@ -2343,12 +2343,16 @@ func (p *Provider) ContainerStatus(ctx context.Context, containerID string) (*pr
 	// never compared here: this function has the container and not the crew,
 	// and whoever holds the crew's configuration does the comparing.
 	memoryMB, cpus := containerCrewLimits(inspect.HostConfig)
-
+	var agentPath string
+	if inspect.Config != nil {
+		agentPath = envValue(inspect.Config.Env, "PATH")
+	}
 	return &provider.ContainerStatus{
-		ID:      containerID,
-		State:   state,
-		Uptime:  inspect.State.StartedAt,
-		ImageID: inspect.Image,
+		AgentPath: agentPath,
+		ID:        containerID,
+		State:     state,
+		Uptime:    inspect.State.StartedAt,
+		ImageID:   inspect.Image,
 		// Free: the inspect above already carries the label, so reporting
 		// whether this container predates the current container
 		// configuration costs no extra daemon call (#1642).

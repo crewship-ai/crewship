@@ -107,7 +107,7 @@ func (a *codexOuterAudit) RecordCodexSandboxPreflight(_ context.Context, e provi
 }
 
 func TestCodexOuterSandboxCommonRunRechecksConsentAndRuntime(t *testing.T) {
-	for _, which := range []string{"accepted", "revoked", "runtime-drift", "audit-failed"} {
+	for _, which := range []string{"accepted", "invalidate", "revoked", "runtime-drift", "audit-failed"} {
 		t.Run(which, func(t *testing.T) {
 			c := &codexOuterContainer{}
 			if which == "runtime-drift" {
@@ -128,6 +128,9 @@ func TestCodexOuterSandboxCommonRunRechecksConsentAndRuntime(t *testing.T) {
 			use := provider.NewRuntimeUse("outer-crew", "c1", func() {})
 			defer use.Release()
 			req := AgentRunRequest{RuntimeUse: use, WorkspaceID: "ws", CrewID: "outer-crew", AgentID: "agent", AgentSlug: "fixture", RunID: "outer-" + which, ContainerID: "c1", CLIAdapter: "CODEX_CLI", ToolProfile: "CODING", UserMessage: "offline", TimeoutSecs: 2}
+			if which == "invalidate" {
+				req.ExecGate = func(context.Context) error { o.InvalidateCodexShell(req.AgentID); return nil }
+			}
 			err := o.RunAgent(context.Background(), req, nil)
 			launches := 0
 			for _, cfg := range c.commands {

@@ -143,6 +143,7 @@ func (o *Orchestrator) SetConversationStore(store *conversation.Store) {
 // to handler. Callers use RunAgent (session_stream.go), which wraps this with
 // the session-channel publication every entry point shares.
 func (o *Orchestrator) runAgent(ctx context.Context, req AgentRunRequest, handler EventHandler) (err error) {
+	codexToken := o.beginCodexActivation(req)
 	// Logged once as "agent launch timings" right before the CLI exec.
 	spans := phasetime.New()
 	ctx = phasetime.With(ctx, spans)
@@ -845,11 +846,12 @@ func (o *Orchestrator) runAgent(ctx context.Context, req AgentRunRequest, handle
 		Details:     map[string]any{"current_chat_id": req.ChatID},
 	})
 
-	if err := o.verifyCodexActivation(execCtx, req); err != nil {
+	codexToken, probeErr := o.verifyCodexActivation(execCtx, req, execCfg.Env, codexToken)
+	if probeErr != nil {
 		o.failRun(ctx, req, runState.ID, "error")
 		o.emitExecEnd(ctx, req, "", journalCmd, "warn", "Codex sandbox verification refused execution", execStart, map[string]any{"refused": true})
 		o.markAgentOnline(ctx, req, map[string]any{"reason": "exec_refused"})
-		return fmt.Errorf("%w: %w", ErrExecRefused, err)
+		return fmt.Errorf("%w: %w", ErrExecRefused, probeErr)
 	}
 	// The creation boundary. The gate is asked here, after every preparation
 	// and immediately before the exec is created, and its answer is the only
@@ -890,8 +892,15 @@ func (o *Orchestrator) runAgent(ctx context.Context, req AgentRunRequest, handle
 	if err := o.qualifyMooringDocumentExec(execCtx, req, execCfg, runEndToken); err != nil {
 		return ErrPrivateRunUnqualified
 	}
-	if req.ExecGate != nil {
-		if gateErr := req.ExecGate(ctx); gateErr != nil {
+	if req.ExecGate != nil || codexToken != nil {
+		var gateErr error
+		if req.ExecGate != nil {
+			gateErr = req.ExecGate(ctx)
+		}
+		if gateErr == nil && !o.currentCodexActivation(req.AgentID, codexToken) {
+			gateErr = errCodexProbe
+		}
+		if gateErr != nil {
 			refused := fmt.Errorf("%w: %w", ErrExecRefused, gateErr)
 			o.loggerForRun(req).Warn("exec creation refused at the gate; no process was created",
 				"agent_id", req.AgentID, "run_id", req.RunID, "error", gateErr)
