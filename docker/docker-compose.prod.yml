@@ -100,17 +100,16 @@ services:
       # --- devcontainer provisioning: opt in ------------------------------
       # Only crews carrying a devcontainer or mise config provision an image
       # (internal/api/crew_runtime_config.go:crewNeedsProvision). Leave these
-      # off and such a crew fails at provisioning with a 403 on POST /commit;
-      # every other crew is unaffected.
+      # off and the final POST /commit fails with a 403. A feature build
+      # through this proxy is refused earlier, before invoking Docker.
       #
       # /commit -- ContainerCommit, the last step of provisioning. Backups that
       # take complete container environments commit each crew too.
       # COMMIT: 1
-      # /build and /session -- `docker build` with BuildKit, used when a crew
-      # declares devcontainer FEATURES. Crewship shells out to the docker CLI
-      # with DOCKER_HOST pinned here. Granting BUILD is a real widening: a
-      # build runs arbitrary RUN steps against arbitrary base images.
-      # BUILD also lets image reclaim trim the build cache (POST /build/prune).
+      # Keep GRPC and SESSION off. Buildx can bootstrap a privileged builder
+      # when /grpc is denied. Crewship refuses Docker feature builds through
+      # this endpoint even if BUILD and SESSION are enabled.
+      # BUILD allows arbitrary builds as well as POST /build/prune for reclaim.
       # BUILD: 1
       # SESSION: 1
 

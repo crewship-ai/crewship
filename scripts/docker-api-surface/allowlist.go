@@ -316,9 +316,8 @@ var declaredShellouts = []DeclaredShellout{
 	{
 		File: "internal/devcontainer/imagebuilder.go",
 		HTTP: "POST /build, POST /session",
-		// BuildKit opens a /session for filesync alongside /build. Newer
-		// daemons can route parts of that over /grpc; we have not driven this
-		// path behind a proxy, and the docs say so rather than implying we did.
+		// Native Docker builds can use /build and /session. The production
+		// Compose endpoint refuses this shellout before driver selection.
 		ProxyVars: []string{"BUILD", "SESSION", proxyVarPOST},
 		Tier:      TierDevcontainer,
 		Why:       "`docker build` with DOCKER_BUILDKIT=1 for crews that declare devcontainer features",

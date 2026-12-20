@@ -251,6 +251,17 @@ func (b *DockerBuildKitBuilder) build(ctx context.Context, contextDir, tag strin
 	if !b.Available() {
 		return fmt.Errorf("devcontainer: no BuildKit-capable docker CLI available")
 	}
+	// The production Compose proxy denies /grpc. Even with --builder default,
+	// Buildx 0.30.1 can then select docker-container and bootstrap a privileged
+	// builder via the allowed /containers/create endpoint. Refuse before any
+	// CLI invocation. A separate probe cannot pin Buildx's later choice.
+	host := b.host
+	if host == "" {
+		host = os.Getenv("DOCKER_HOST")
+	}
+	if host == "tcp://docker-socket-proxy:2375" {
+		return fmt.Errorf("devcontainer: refusing Docker feature build through the Compose socket proxy because it blocks /grpc and Buildx could create a privileged builder")
+	}
 	args := dockerBuildArgs(contextDir, tag, noCache, b.exportsWithZstd(ctx))
 	// #nosec G204 — PATH-resolved binary and discrete build arguments.
 	cmd := exec.CommandContext(ctx, b.bin, args...)

@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"gopkg.in/yaml.v3"
 )
 
 // fakeHoster is a provisioner Docker client that knows its endpoint, as the
@@ -132,5 +134,49 @@ func TestProvisionerPinsItsBuilder(t *testing.T) {
 	}
 	if b.host != endpoint {
 		t.Errorf("provisioner's builder is pinned to %q, want its own client's %q", b.host, endpoint)
+	}
+}
+
+// The production proxy denies /grpc but allows POST /containers/create.
+// Assert the stronger invariant that Buildx never gets control, even to probe
+// the driver. No Docker daemon or privileged test container is needed.
+func TestComposeDeniedGRPCNeverLaunchesBuildx(t *testing.T) {
+	data, err := os.ReadFile("../../docker/docker-compose.prod.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var compose struct {
+		Services map[string]struct{ Environment map[string]string }
+	}
+	if err := yaml.Unmarshal(data, &compose); err != nil {
+		t.Fatal(err)
+	}
+	proxy := compose.Services["docker-socket-proxy"].Environment
+	if proxy["CONTAINERS"] != "1" || proxy["POST"] != "1" || proxy["GRPC"] == "1" {
+		t.Fatalf("expected container creation allowed and /grpc denied")
+	}
+	endpoint := compose.Services["crewship"].Environment["DOCKER_HOST"]
+	for _, tc := range []struct {
+		name, pinned, inherited string
+	}{
+		{"provider", endpoint, "unix:///other.sock"},
+		{"environment", "", endpoint},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("DOCKER_HOST", tc.inherited)
+			t.Setenv("BUILDX_BUILDER", "default")
+			bin, record := recordingDockerCLI(t)
+			b := NewDockerBuildKitBuilderFor(nil, fakeHoster{host: tc.pinned})
+			b.bin = bin
+			for _, force := range []bool{false, true} {
+				err := buildProvisionImage(t.Context(), b, t.TempDir(), "crewship-feat:test", nil, force)
+				if err == nil || !strings.Contains(err.Error(), "/grpc") {
+					t.Errorf("force=%v: expected proxy refusal, got %v", force, err)
+				}
+				if _, err := os.Stat(record); !os.IsNotExist(err) {
+					t.Fatalf("force=%v: docker CLI must never run against this proxy (stat: %v)", force, err)
+				}
+			}
+		})
 	}
 }

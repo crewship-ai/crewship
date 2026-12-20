@@ -70,7 +70,7 @@ wired. The relevant service:
       PING: 1        # /_ping
       VERSION: 1     # /version
       EVENTS: 0      # on by default in the image; we never subscribe
-      # Opt in only if you use devcontainer provisioning — see below.
+      # Optional final commit. Keep BUILD and SESSION off — see below.
       # COMMIT: 1
       # BUILD: 1
       # SESSION: 1
@@ -170,44 +170,41 @@ read-only mode of Crewship that would let you leave it off.
 ## Devcontainer provisioning is opt-in
 
 Crews that carry a devcontainer or mise config get a provisioned, cached image
-(`crewNeedsProvision` in `internal/api/crew_runtime_config.go`). That path needs
-two things the core allow-list does not grant:
+(`crewNeedsProvision` in `internal/api/crew_runtime_config.go`). The final commit
+needs a permission outside the core allow-list.
 
 | What | Variable | Endpoint | When |
 | --- | --- | --- | --- |
 | `ContainerCommit` | `COMMIT: 1` | `POST /commit` | Every provisioned crew — the last step bakes the container into a cached image |
-| `docker build` | `BUILD: 1` + `SESSION: 1` | `POST /build`, `POST /session` | Only crews that declare devcontainer **features** |
 | `BuildCachePrune` | `BUILD: 1` | `POST /build/prune` | Image reclaim, when the image store runs short, trims the build cache those builds leave. Without `BUILD` the pass skips it and still removes unused crew images |
 
-`internal/devcontainer/imagebuilder.go` invokes Docker BuildKit through the
-`docker` CLI with `DOCKER_BUILDKIT=1` and `DOCKER_HOST` pinned to the same
-endpoint.
+**Docker feature builds are unavailable through the production Compose endpoint**
+(`tcp://docker-socket-proxy:2375`). Crewship refuses a new build or rebuild
+before invoking the Docker CLI. An existing cached image can still be reused.
+Keep `GRPC`, `BUILD` and `SESSION` off. Granting access to `POST /build` and
+`POST /session` does not enable this provisioning path.
+
+On a native Docker installation Crewship pins the CLI to the provider's daemon.
+If you substitute a different proxy address, the Compose refusal does not apply.
+Buildx 0.30.1 can select the `docker-container` driver when `POST /grpc` is
+denied, even with `--builder default`. During bootstrap that driver can request
+a privileged container through the already allowed `POST /containers/create`.
 
 The experimental Podman feature cache uses the SDK's `ImageBuild`
 (`POST /build`) on a configured Podman Unix endpoint. That path is off by
-default and outside the supported socket-proxy profile. The proxy permissions
-above cover the Docker BuildKit path. See
+default and outside the supported socket-proxy profile. See
 [experimental Podman feature layers](/guides/devcontainers#experimental-podman-feature-layer-cache)
 for the opt-in and its verified-base requirement.
 
-Leave these off and crews with no devcontainer config are unaffected; a crew that
-needs provisioning fails with a `403` on `POST /commit` (or on the build). If you
-turn them on, be clear about what you are granting: `BUILD` lets the caller run
-arbitrary `RUN` steps against arbitrary base images, and `COMMIT` lets it turn any
-running container into an image. Both are opt-in for that reason.
+Without `COMMIT`, a crew that reaches `POST /commit` gets a `403`.
+Granting `COMMIT` lets the caller turn any running container into an image.
+Granting `BUILD` for cache pruning also permits arbitrary Dockerfile builds.
 
 Backups that take **complete container environments** (plans or runs with
 *Complete environment*, see [Backup and restore](/guides/backup#complete-container-environments))
 commit each crew container to a temporary image before saving it, so they need
 `COMMIT: 1` as well. Without it those runs still write every crew's files and
 record the environment as not captured; files-only backups never commit.
-
-<Note>
-The BuildKit path behind a proxy is documented from the code, not from a live
-run — we have not driven a feature build end to end through the proxy. Depending
-on daemon version BuildKit may also want `/grpc`. If a feature build fails with a
-`403` on a path we do not list here, that is the gap, and it is worth an issue.
-</Note>
 
 ## What this does not protect against
 
