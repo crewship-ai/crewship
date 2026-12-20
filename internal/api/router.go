@@ -958,7 +958,9 @@ func NewRouter(db *sql.DB, jwtSecret string, logger *slog.Logger, opts ...Router
 		SetChainBreakObserver(func(context.Context, string, error))
 	}); ok {
 		writer.SetChainBreakObserver(func(ctx context.Context, workspaceID string, err error) {
-			r.auditAlerts.raise(ctx, auditChainIncident{Kind: "chain_break", Scope: "workspace", WorkspaceID: workspaceID, Reason: err.Error()})
+			// Agent runs in this workspace fail until an OWNER reseals; say how.
+			r.auditAlerts.markResealPending(workspaceID, true)
+			r.auditAlerts.raise(ctx, auditChainIncident{Kind: "chain_break", Scope: "workspace", WorkspaceID: workspaceID, Reason: err.Error() + "; " + auditResealHint})
 		})
 	}
 

@@ -169,10 +169,20 @@ func (s *Server) handleReadyz(w http.ResponseWriter, r *http.Request) {
 		"status": allOK,
 		"checks": checks,
 	}
-	// A warning does not fail readiness: the server serves everything it did
+	// Warnings do not fail readiness: the server serves everything it did
 	// before. Managed IPC names only that it is off; the log has the reason.
+	// A workspace whose audit chain tail no longer authenticates refuses
+	// agent runs until an OWNER reseals it (#5420); the log and the admins'
+	// incident name the command.
+	warnings := map[string]string{}
 	if s.managedIPCWarning != "" {
-		body["warnings"] = map[string]string{"managed_ipc": "disabled"}
+		warnings["managed_ipc"] = "disabled"
+	}
+	if s.auditResealPending != nil && s.auditResealPending() > 0 {
+		warnings["audit"] = "reseal_required"
+	}
+	if len(warnings) > 0 {
+		body["warnings"] = warnings
 	}
 	writeJSON(w, status, body)
 }

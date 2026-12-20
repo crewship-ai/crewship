@@ -76,3 +76,31 @@ func TestReadyzReportsDisabledManagedIPC(t *testing.T) {
 		t.Fatalf("warning without a cause: %s", clean.Body.String())
 	}
 }
+
+// #5420: a workspace whose audit chain refuses appends is a warning naming
+// the OWNER step, not unreadiness.
+func TestReadyzReportsAuditResealRequired(t *testing.T) {
+	pending := 1
+	s := &Server{auditResealPending: func() int { return pending }}
+	ready := httptest.NewRecorder()
+	s.handleReadyz(ready, httptest.NewRequest("GET", "/readyz", nil))
+	if ready.Code != 200 || !strings.Contains(ready.Body.String(), `"audit":"reseal_required"`) {
+		t.Fatalf("readyz=%d %s", ready.Code, ready.Body.String())
+	}
+	pending = 0
+	clean := httptest.NewRecorder()
+	s.handleReadyz(clean, httptest.NewRequest("GET", "/readyz", nil))
+	if strings.Contains(clean.Body.String(), "warnings") {
+		t.Fatalf("warning after reseal: %s", clean.Body.String())
+	}
+}
+
+// Both warnings are reported together.
+func TestReadyzReportsBothWarnings(t *testing.T) {
+	s := &Server{managedIPCWarning: "x", auditResealPending: func() int { return 2 }}
+	ready := httptest.NewRecorder()
+	s.handleReadyz(ready, httptest.NewRequest("GET", "/readyz", nil))
+	if body := ready.Body.String(); !strings.Contains(body, `"managed_ipc":"disabled"`) || !strings.Contains(body, `"audit":"reseal_required"`) {
+		t.Fatalf("readyz body %s", body)
+	}
+}
