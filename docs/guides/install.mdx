@@ -229,6 +229,14 @@ xattr -d com.apple.quarantine ./crewship
   installer to run agents. A separate [managed launch overlay](#managed-launch-in-docker) is available for dedicated Linux Docker hosts.
 </Warning>
 
+**Choosing an installation for Codex tools in 1.0.** The official default
+Compose server runs as UID 1001. Crewship refuses Codex `CODING` and `FULL`
+on this server, even with crew consent. A native server installed with the
+signed installer can still run agents in Docker. Its image and runtime must
+pass the relevant checks. See [Codex support and alternatives](/guides/cli/codex#server-support)
+before choosing a tool profile. Codex `MINIMAL` and Claude Code also need
+a working runtime, so neither resolves the file visibility issue above.
+
 The repo ships a production-grade compose file at
 `docker/docker-compose.prod.yml`. It builds an image from the
 checked-out source, brokers all Docker API access through a
@@ -274,6 +282,11 @@ healthcheck (`/healthz`) reports healthy — typically within 10 seconds.
 each time the stack starts.
 
 ### Managed launch in Docker
+
+Managed launch needs a dedicated server identity separate from the agent
+(UID 1001) and sidecar (UID 1002). The overlay supplies that identity for
+a fresh installation. It neither migrates existing data nor verifies Codex
+shell execution.
 
 Use the signed installer for the standard installation. For a **new, isolated**
 rootful Linux Docker host with the default Docker AppArmor profile, the

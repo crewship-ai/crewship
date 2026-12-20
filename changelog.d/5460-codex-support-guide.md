@@ -1,0 +1,1 @@
+- **Choosing a server for Codex tools in Crewship 1.0.** The install and Codex guides now explain the default Compose restriction, native runtime checks, read-only MINIMAL and Claude Code alternatives, and how to handle a legacy sandbox override after upgrading.

@@ -8,6 +8,40 @@ tag: Stable
 
 `@openai/codex` (Rust port, v0.177.4 selected stable). Distributed as an npm package wrapping a per-platform Rust binary.
 
+## Server support
+
+For Crewship 1.0, check where the **Crewship server** runs before choosing an adapter. A native
+server can use Docker to run agents. That setup differs from running the
+server itself inside [Docker Compose](/guides/install#docker-compose).
+
+| Configuration | What to expect |
+|---|---|
+| Official default Compose server (UID 1001) with Codex `CODING` or `FULL` | Unsupported in 1.0. Crewship rejects new selections and refuses runs for existing agents, including after an upgrade. |
+| Native server with a container runtime and Codex `CODING` or `FULL` | The default nested sandbox uses `workspace-write`. The runtime must support the isolated shell check and the image must support nested execution. |
+| Qualified managed launch with crew-scoped outer isolation | Requires a supported host, explicit crew consent, a locked native executable and a qualified image, launcher and runtime. Consent cannot override a host restriction. |
+| Codex `MINIMAL` | Read-only. Skips the tool-enabled shell check. Choose this profile for replies that need no shell commands. |
+| Claude Code | The Codex restriction does not apply. Select the adapter explicitly and configure its credentials. |
+
+All choices require a working agent runtime. The server UID identifies a
+support boundary in the default Compose setup. It cannot tell you whether
+the kernel rejected a namespace request.
+
+### If Crewship refuses Codex
+
+Run `crewship doctor --codex-crew <crew-id>` against the selected server.
+`FAIL` reports a known block. `WARN` leaves shell execution unverified.
+Doctor runs no command in the crew. You can still edit an existing agent,
+switch to `MINIMAL` or choose Claude Code. If you need Codex tools, use a
+qualified native installation. Crewship never switches adapters for you.
+
+For tool-enabled Codex on a supported host, activation checks a disposable
+offline copy of the image with a fresh home and no crew mounts. Nested
+execution checks the Codex sandbox. Outer isolation checks the image shell
+separately from the managed executable. The check repeats after a runtime
+restart. An installed CLI or successful startup alone cannot prove
+that a command ran. [Verify the shell span](#verify-a-shell-command) for
+the actual run.
+
 ## Install
 
 ```bash
@@ -157,14 +191,22 @@ sidecar. Restricted crews retain their proxy allowlist. Check the
 `network.egress` event for the requested host. An approval or namespace error
 before the request reaches the proxy cannot be fixed by adding a domain.
 
-If bubblewrap cannot create a namespace, the nested shell cannot start.
-A workspace OWNER or ADMIN who accepts the entire crew as the trust boundary
-can run `crewship crew update <crew> --allow-codex-outer-sandbox=true`.
-This authorizes qualification on the next run. Rebuild the environment if the
-image lacks a locked native Codex artifact and immutable revision evidence.
-Recreate a stale runtime if its launcher mount fails qualification. Consent
-alone does not require a rebuild. A failed preflight refuses execution.
-Set the flag to false to revoke consent for new runs. MINIMAL stays read-only.
+If bubblewrap reports a namespace creation failure, the nested shell cannot
+start. Check the runtime's sandbox support before retrying.
+
+Since [#5462](https://github.com/crewship-ai/crewship/pull/5462), the legacy
+server setting `CREWSHIP_CODEX_SANDBOX_MODE=danger-full-access` cannot grant
+crew consent. Without consent it blocks tool-enabled Codex runs, including
+after an upgrade. Remove the legacy override to use the default nested
+sandbox. `MINIMAL` stays read-only.
+
+Crew-scoped outer isolation treats the **entire crew** as one trust boundary.
+Only a workspace OWNER or ADMIN can change `allow_codex_outer_sandbox`.
+Each launch still requires an exact Codex version pin, a native lock, an immutable image
+revision and verified launcher mounts. Reprovision the environment if the
+artifact evidence is missing. Recreate a stale runtime if its launcher mount
+fails qualification. Failed checks stop execution. To revoke consent for future runs, use
+`crewship crew update <crew> --allow-codex-outer-sandbox=false`.
 
 ### Verify a shell command
 
