@@ -1,0 +1,1 @@
+- **A completed crew build could look ready even when an agent CLI failed to start.** Provisioning output and routine doctor now distinguish installed versions from offline startup checks, explain missing or stale evidence and suggest the next step. Chat preflight clarifies what payer readiness covers.

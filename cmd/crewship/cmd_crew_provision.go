@@ -55,9 +55,6 @@ func toolchainDetailRows(status *provisionToolchain) [][]string {
 		imageID = "not recorded"
 	}
 	rows := [][]string{{"Toolchain image ID", imageID}}
-	if status.Built.Qualification != nil {
-		rows = append(rows, []string{"Offline CLI qualification", status.Built.Qualification.Status})
-	}
 	for _, tool := range status.Built.Tools {
 		version := "unknown (" + tool.Status + ")"
 		if tool.Status == "observed" && tool.Version != "" {
@@ -181,6 +178,13 @@ var crewProvisionStatusCmd = &cobra.Command{
 			{"Config Hash", configHash},
 		}
 		pairs = append(pairs, toolchainDetailRows(result.Toolchain)...)
+		if result.Status == "completed" {
+			check := result.cliStartup(args[0])
+			pairs = append(pairs, []string{"CLI startup", check.Message})
+			if check.Hint != "" {
+				pairs = append(pairs, []string{"Next step", check.Hint})
+			}
+		}
 		if result.Total > 0 {
 			pairs = append(pairs, []string{"Step", fmt.Sprintf("%d/%d %s", result.Step, result.Total, result.Message)})
 		}
@@ -367,10 +371,17 @@ func watchProvision(ctx context.Context, client *cli.Client, crewID, slug string
 				// container is created lazily on the crew's first agent
 				// run, and until then `crew files save` into the shared
 				// tree 409s. One line, so the next reader knows.
-				cli.PrintSuccess(fmt.Sprintf("Crew %q provisioned (container image ready).", slug))
-				fmt.Fprintf(os.Stdout, "  %sImage only — nothing is running yet. Start the container with "+
-					"'crewship crew start %s', or let the crew's first agent run start it.%s\n",
-					cli.Dim, slug, cli.Reset)
+				check := status.cliStartup(slug)
+				if status.CachedImage != nil && *status.CachedImage != "" {
+					cli.PrintSuccess(fmt.Sprintf("Crew %q provisioned (container image ready).", slug))
+					fmt.Fprintf(os.Stdout, "  %sImage only — nothing is running yet. Start the container with "+
+						"'crewship crew start %s', or let the crew's first agent run start it.%s\n",
+						cli.Dim, slug, cli.Reset)
+				}
+				fmt.Fprintln(os.Stdout, check.Message)
+				if check.Hint != "" {
+					fmt.Fprintln(os.Stdout, check.Hint)
+				}
 				if status.AgentsPendingRestart > 0 {
 					fmt.Fprintf(os.Stdout, "  %s%d agent%s on the old image. Run 'crewship crew restart-agents %s' when ready.%s\n",
 						cli.Yellow, status.AgentsPendingRestart, plural(status.AgentsPendingRestart), slug, cli.Reset)
