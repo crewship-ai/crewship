@@ -12,9 +12,9 @@ vi.mock("@/hooks/use-abilities", () => ({ useAbilities: () => ({ role: "MANAGER"
 vi.mock("@/hooks/use-realtime", () => ({ useRealtimeEvent: () => {}, useRealtimeEventSafe: () => {} }))
 vi.mock("@/lib/api-fetch", async (original) => ({ ...await original<typeof import("@/lib/api-fetch")>(), apiFetch: vi.fn() }))
 
-const routine = { id: "p1", slug: "daily", name: "Daily", description: "Original", definition: {}, head_version: 1, status: "active" }
+const routine = { id: "p1", slug: "daily", name: "Daily", description: "Original", definition: {}, definition_hash: "original", head_version: 1, status: "active" }
 const save = vi.fn<(description: string) => Promise<Response>>()
-const refresh = vi.fn<() => Promise<void>>()
+const refresh = vi.fn<() => Promise<void | Response>>()
 
 beforeEach(() => {
   vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener() {}, removeEventListener() {} }))
@@ -27,11 +27,15 @@ beforeEach(() => {
     if (path.endsWith("/pipelines/save") && init?.method === "POST") {
       const { description } = JSON.parse(String(init.body))
       const response = await save(description)
-      if (response.ok) current = { ...routine, description }
+      if (response.ok) current = { ...routine, description, definition_hash: "saved" }
       return response
     }
+    if (path.endsWith("/other/pipelines/daily")) return Response.json({}, { status: 503 })
     if (path.endsWith("/pipelines/daily")) {
-      if (current !== routine) await refresh()
+      if (current !== routine) {
+        const failure = await refresh()
+        if (failure) return failure
+      }
       return Response.json(current)
     }
     if (path.endsWith("/pipelines/daily/draft")) return Response.json({ slug: "daily", revision: 0, document: {} })
@@ -96,4 +100,57 @@ it.each([true, false])("panel Back waits for Save and leave (success: %s)", asyn
     expect(window.location.search).toContain("slug=daily")
     expect(screen.getByLabelText("Purpose")).toHaveValue("Edited")
   }
+})
+
+it.each(["clean", "edited", "reverted", "delayed success"])("preserves the editor across a post-save refresh: %s", async (scenario) => {
+  let finish!: (response?: Response) => void
+  refresh.mockReturnValueOnce(new Promise<void | Response>((resolve) => { finish = resolve }))
+  save.mockResolvedValue(Response.json({}, { status: 201 }))
+  const dialog = await editAndGoBack()
+  fireEvent.click(dialog.getByRole("button", { name: "Save and leave" }))
+  await waitFor(() => expect(refresh).toHaveBeenCalledTimes(1))
+  const value = scenario === "reverted" ? "Original" : scenario === "clean" ? "Edited" : "Newer"
+  if (scenario !== "clean") fireEvent.change(screen.getByLabelText("Purpose"), { target: { value } })
+  if (scenario === "delayed success") {
+    await act(async () => finish())
+  } else {
+    await act(async () => finish(Response.json({}, { status: 503 })))
+    expect(screen.getByText(/Changes saved, but the routine could not be refreshed/)).toBeVisible()
+    expect(screen.getByLabelText("Purpose")).toHaveValue(value)
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }))
+    await waitFor(() => expect(refresh).toHaveBeenCalledTimes(2))
+    await waitFor(() => expect(screen.queryByText(/Changes saved, but/)).toBeNull())
+  }
+  expect(window.location.search).toContain("slug=daily")
+  expect(screen.getByLabelText("Purpose")).toHaveValue(value)
+  expect(save).toHaveBeenCalledTimes(1)
+  fireEvent.click(screen.getByRole("button", { name: "Back to Routines" }))
+  if (scenario === "clean") expect(window.location.search).not.toContain("slug=")
+  else expect(screen.getByRole("alertdialog")).toBeVisible()
+})
+
+it("removes the editor when access is revoked after saving", async () => {
+  save.mockResolvedValue(Response.json({}))
+  refresh.mockResolvedValue(Response.json({}, { status: 403 }))
+  const dialog = await editAndGoBack()
+  fireEvent.click(dialog.getByRole("button", { name: "Save and leave" }))
+  expect(await screen.findByText(/You can’t open this routine/)).toBeVisible()
+  expect(screen.queryByLabelText("Purpose")).toBeNull()
+  expect(screen.queryByText(/Changes saved, but/)).toBeNull()
+  expect(save).toHaveBeenCalledTimes(1)
+})
+
+it("does not keep a saved routine across workspaces when the same slug fails to load", async () => {
+  save.mockResolvedValue(Response.json({}))
+  refresh.mockResolvedValue(Response.json({}, { status: 503 }))
+  const view = render(<RoutinesLayout workspaceId="ws" />)
+  const purpose = await screen.findByLabelText("Purpose")
+  await waitFor(() => expect(purpose).toBeEnabled())
+  fireEvent.change(purpose, { target: { value: "Edited" } })
+  fireEvent.click(screen.getByRole("button", { name: "Save as draft" }))
+  await screen.findByText(/Changes saved, but/)
+  view.rerender(<RoutinesLayout workspaceId="other" />)
+  expect(await screen.findByText("This routine could not load")).toBeVisible()
+  expect(screen.queryByLabelText("Purpose")).toBeNull()
+  expect(screen.queryByText(/Changes saved, but/)).toBeNull()
 })

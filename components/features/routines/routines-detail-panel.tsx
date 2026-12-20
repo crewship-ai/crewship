@@ -139,6 +139,7 @@ export interface RoutineDetail {
 
 interface Props {
   saveGuardRef?: PageSaveGuardRef
+  onRefreshFailed?: () => void
   workspaceId: string
   slug: string
   onClose: () => void
@@ -167,6 +168,7 @@ export function RoutinesDetailPanel({
   routines,
   actionsInBar,
   saveGuardRef,
+  onRefreshFailed,
   onOpenRoutine,
 }: Props) {
   const router = useRouter()
@@ -185,6 +187,7 @@ export function RoutinesDetailPanel({
   const runAccess = effectiveAccess?.actions.run
   const mayRun = runAccess?.state === "allowed" || runAccess?.state === "conditional"
   const [routine, setRoutine] = useState<RoutineDetail | null>(null)
+  const [saveRefresh, setSaveRefresh] = useState<"idle" | "pending" | "failed" | "refreshed">("idle")
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [busyAction, setBusyAction] = useState<string | null>(null)
@@ -202,6 +205,7 @@ export function RoutinesDetailPanel({
   // rapid-fire selection could race-overwrite the panel with the
   // wrong routine's data.
   const abortRef = useRef<AbortController | null>(null)
+  const selection = useRef({ workspaceId, slug })
 
   // When the just-triggered run parks on an approval gate, this resolves the
   // waitpoint so we can surface an inline Approve/Reject banner + amber status
@@ -222,10 +226,28 @@ export function RoutinesDetailPanel({
   )
   const activeRuns = runRecords.filter((r) => isActiveRunStatus(r.status))
 
-  const fetchRoutine = async () => {
+  const fetchRoutine = async (afterSave = false) => {
+    if (afterSave && (
+      abortRef.current?.signal.aborted || selection.current.workspaceId !== workspaceId ||
+      selection.current.slug !== slug || routine?.slug !== slug
+    )) return
+    const preserveAfterSave = () => {
+      if (!afterSave || routine?.slug !== slug) return false
+      setSaveRefresh("failed")
+      onRefreshFailed?.()
+      return true
+    }
+    const accept = (next: RoutineDetail) => {
+      if (afterSave && next.slug !== slug) throw new Error("Unexpected routine in response")
+      setRoutine(next)
+      // A save already advanced the editor baseline. Refresh page metadata
+      // without reinitializing edits typed since the submitted snapshot.
+      setSaveRefresh(afterSave && next.id === routine?.id ? "refreshed" : "idle")
+    }
     abortRef.current?.abort()
     const ctrl = new AbortController()
     abortRef.current = ctrl
+    if (afterSave) setSaveRefresh("pending")
     setLoading(true)
     setError(null)
     setFetchStatus(null)
@@ -235,6 +257,7 @@ export function RoutinesDetailPanel({
         signal: ctrl.signal,
       })
       if (ctrl.signal.aborted) return
+      if (res.status >= 500 && preserveAfterSave()) return
       if (!res.ok) setFetchStatus(res.status)
       if (res.status === 404) {
         // Not published yet: a draft alone can still be read, edited and
@@ -242,21 +265,23 @@ export function RoutinesDetailPanel({
         const fromDraft = await routineFromDraftOnly(workspaceId, slug, ctrl.signal)
         if (ctrl.signal.aborted) return
         if (fromDraft) {
-          setRoutine(fromDraft)
+          accept(fromDraft)
           return
         }
       }
       if (!res.ok) throw new Error(`fetch routine: ${res.status}`)
       const r: RoutineDetail = await res.json()
       if (ctrl.signal.aborted) return
-      setRoutine(r)
+      accept(r)
     } catch (e) {
       if (ctrl.signal.aborted) return
+      if (e instanceof TypeError && preserveAfterSave()) return
       setError(e instanceof Error ? e.message : String(e))
       // Stale data from the previous slug would be misleading next
       // to a "fetch failed" banner; clear so the panel reflects the
       // current selection's failure state rather than the prior one.
       setRoutine(null)
+      setSaveRefresh("idle")
     } finally {
       if (!ctrl.signal.aborted) setLoading(false)
     }
@@ -273,6 +298,11 @@ export function RoutinesDetailPanel({
     // selected when Run was pressed, and the panel has just been pointed
     // at a different one — see the note on pendingRun.
     setPendingRun(null)
+    selection.current = { workspaceId, slug }
+    if (saveRefresh !== "idle") {
+      setRoutine(null)
+      setSaveRefresh("idle")
+    }
     fetchRoutine()
     return () => {
       abortRef.current?.abort()
@@ -758,11 +788,18 @@ export function RoutinesDetailPanel({
         )
       )}
 
+      {saveRefresh === "failed" && routine && (
+        <div role="alert" className="flex items-center gap-2 px-4 py-2 text-sm">
+          Changes saved, but the routine could not be refreshed.
+          <Button size="sm" variant="outline" disabled={loading} onClick={() => void fetchRoutine(true)}>Retry</Button>
+        </div>
+      )}
       {routine && (
         <div className="flex-1 overflow-hidden">
           <RoutinePage
             saveGuardRef={saveGuardRef}
-            key={routine.slug}
+            key={JSON.stringify([workspaceId, routine.slug, routine.id])}
+            savedRefresh={saveRefresh === "refreshed"}
             routine={routine}
             workspaceId={workspaceId}
             crewName={crewName}
@@ -775,7 +812,11 @@ export function RoutinesDetailPanel({
             actions={pageActions}
             actionsInBar={actionsInBar}
             onChanged={() => {
-              const refresh = fetchRoutine()
+              void fetchRoutine()
+              onChanged()
+            }}
+            onSaved={() => {
+              const refresh = fetchRoutine(true)
               onChanged()
               return refresh
             }}

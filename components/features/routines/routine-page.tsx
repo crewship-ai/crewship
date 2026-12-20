@@ -58,6 +58,7 @@ export interface RoutinePageProps {
   /** Put the actions in the page's SubBar (SubBarActions); inline without one. */
   actionsInBar?: boolean
   routine: RoutineDetail
+  savedRefresh?: boolean
   workspaceId: string
   crewName?: string
   routines?: Pipeline[]
@@ -73,6 +74,7 @@ export interface RoutinePageProps {
   /** Banners above the Overview: a proposal to approve, live runs. */
   top?: React.ReactNode
   onChanged: () => void | Promise<void>
+  onSaved?: () => Promise<void>
   onRun: () => void
   onTest?: () => void
   onOpenRun: (runId: string) => void
@@ -143,6 +145,7 @@ function RoutinePageBody({
   pills,
   top,
   onChanged,
+  onSaved,
   onRun,
   onTest,
   onOpenRun,
@@ -150,6 +153,7 @@ function RoutinePageBody({
   onDelete,
   actions,
   actionsInBar,
+  savedRefresh,
 }: RoutinePageProps) {
   const router = useRouter()
   const [tabParam, setTabParam] = useUrlSelection("tab")
@@ -179,7 +183,7 @@ function RoutinePageBody({
     setStoredDepth(next)
   }
 
-  const editor = useRoutineEditor(workspaceId, routine, onChanged, canEdit)
+  const editor = useRoutineEditor(workspaceId, routine, onChanged, canEdit, { savedRefresh, onSaved })
   useEditorSaveBar(editor)
   const triggers = useRoutineTriggers(workspaceId, routine, lifecycle)
   const files = React.useMemo(() => routine.files ?? routineFilesFromDefinition(routine.definition), [routine.files, routine.definition])

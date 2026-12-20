@@ -186,6 +186,9 @@ export function RoutinesLayout({ workspaceId }: RoutinesLayoutProps) {
     setVersionParam(null, { replace: true })
   }
   const saveGuardRef: PageSaveGuardRef = useRef(null)
+  // A failed refresh cancels the pending departure, even when the write
+  // itself left no edits. A later Back is a new decision.
+  const backAttempt = useRef(0)
   const leaveRoutine = () => {
     clearRoutineView()
     setSelectedRun(null, { replace: true })
@@ -469,8 +472,11 @@ export function RoutinesLayout({ workspaceId }: RoutinesLayoutProps) {
                       closePanelSheet()
                     },
                     onBack: () => {
-                      if (saveGuardRef.current) saveGuardRef.current(leaveRoutine)
-                      else leaveRoutine()
+                      const attempt = ++backAttempt.current
+                      if (!saveGuardRef.current) return leaveRoutine()
+                      saveGuardRef.current(() => {
+                        if (attempt === backAttempt.current) leaveRoutine()
+                      })
                     },
                   }
                 : undefined
@@ -512,7 +518,9 @@ export function RoutinesLayout({ workspaceId }: RoutinesLayoutProps) {
                 >
                   <div className="flex-1 overflow-hidden">
                     <RoutinesDetailPanel
+                      key={workspaceId}
                       saveGuardRef={saveGuardRef}
+                      onRefreshFailed={() => { backAttempt.current++ }}
                       workspaceId={workspaceId}
                       slug={selectedSlug}
                       onClose={leaveRoutine}
