@@ -117,79 +117,154 @@ func (m *daemonPathMap) toDaemon(path string) (string, error) {
 }
 
 // toServer translates a daemon path back, so inspections compare and stat
-// the server's own paths. A path outside every mount is returned unchanged.
+// the server's own paths. Only a path that lands under a storage root is
+// translated: those are the only sources toDaemon rewrote. An operator's
+// host mount that happens to sit under a mount source of the server's
+// container stays as the daemon reports it, or configuredMountDrift would
+// see drift forever. When one source is mounted twice, the mount covering a
+// storage root wins, then the longest source, then the smaller server path.
 func (m *daemonPathMap) toServer(path string) string {
 	if m == nil || !filepath.IsAbs(path) {
 		return path
 	}
 	clean := filepath.Clean(path)
-	best := -1
-	for i, p := range m.pairs {
-		if _, ok := underPath(clean, p.daemon); ok && (best < 0 || len(p.daemon) > len(m.pairs[best].daemon)) {
-			best = i
+	best, bestPair := "", pathPair{}
+	for _, p := range m.pairs {
+		rest, ok := underPath(clean, p.daemon)
+		if !ok {
+			continue
+		}
+		out := filepath.Join(p.server, rest)
+		if !m.underRoot(out) {
+			continue
+		}
+		if best == "" || len(p.daemon) > len(bestPair.daemon) ||
+			(len(p.daemon) == len(bestPair.daemon) && p.server < bestPair.server) {
+			best, bestPair = out, p
 		}
 	}
-	if best < 0 {
+	if best == "" {
 		return path
 	}
-	rest, _ := underPath(clean, m.pairs[best].daemon)
-	return filepath.Join(m.pairs[best].server, rest)
+	return best
+}
+
+func (m *daemonPathMap) underRoot(path string) bool {
+	for _, r := range m.roots {
+		if _, ok := underPath(path, r); ok {
+			return true
+		}
+	}
+	return false
+}
+
+// coversPath reports whether path is a storage root's ancestor.
+func (m *daemonPathMap) coversPath(path string) bool {
+	for _, r := range m.roots {
+		if _, ok := underPath(r, path); ok {
+			return true
+		}
+	}
+	return false
+}
+
+// coversRoots reports whether every storage root lies under one of the
+// container's mounts: the proof that the inspected container is this server.
+func (m *daemonPathMap) coversRoots() bool {
+	if len(m.roots) == 0 {
+		return false
+	}
+	for _, r := range m.roots {
+		p, ok := m.pairFor(r)
+		if !ok || p.server == "/" {
+			return false
+		}
+	}
+	return true
 }
 
 var (
-	dockerMountinfoID = regexp.MustCompile(`/containers/([0-9a-f]{64})/`)
-	podmanEnvID       = regexp.MustCompile(`(?m)^id="?([0-9a-f]{64})"?$`)
+	// Docker's per-container hostname, hosts and resolv.conf binds; Podman's
+	// live under overlay-containers/<id>/userdata (rootless or not).
+	mountinfoID = regexp.MustCompile(`/(?:containers|overlay-containers)/([0-9a-f]{64})/`)
+	podmanEnvID = regexp.MustCompile(`(?m)^id="?([0-9a-f]{64})"?$`)
 )
 
-// selfContainerID finds the server's own container: Podman writes it to
-// /run/.containerenv, Docker's per-container hostname, hosts and resolv.conf
-// binds name it in mountinfo. Empty when the server is not in a container
-// (or the runtime hides its ID).
-func selfContainerID(readFile func(string) ([]byte, error)) string {
+// selfContainerCandidates lists IDs that may name the server's own
+// container: Podman's /run/.containerenv (privileged containers only), the
+// container directory in mountinfo, then the hostname (Docker's default is
+// the short ID). None is trusted until the inspection proves it, see
+// discoverDaemonPaths.
+func selfContainerCandidates(readFile func(string) ([]byte, error), hostname func() (string, error)) []string {
+	var out []string
+	add := func(id string) {
+		for _, have := range out {
+			if have == id {
+				return
+			}
+		}
+		out = append(out, id)
+	}
 	if b, err := readFile("/run/.containerenv"); err == nil {
 		if m := podmanEnvID.FindSubmatch(b); m != nil {
-			return string(m[1])
+			add(string(m[1]))
 		}
 	}
-	b, err := readFile("/proc/self/mountinfo")
-	if err != nil {
-		return ""
-	}
-	sc := bufio.NewScanner(bytes.NewReader(b))
-	for sc.Scan() {
-		line := sc.Text()
-		if !strings.Contains(line, "/hostname ") && !strings.Contains(line, "/resolv.conf ") && !strings.Contains(line, "/hosts ") {
-			continue
-		}
-		if m := dockerMountinfoID.FindStringSubmatch(line); m != nil {
-			return m[1]
+	if b, err := readFile("/proc/self/mountinfo"); err == nil {
+		sc := bufio.NewScanner(bytes.NewReader(b))
+		for sc.Scan() {
+			line := sc.Text()
+			if !strings.Contains(line, "/hostname ") && !strings.Contains(line, "/resolv.conf ") && !strings.Contains(line, "/hosts ") {
+				continue
+			}
+			if m := mountinfoID.FindStringSubmatch(line); m != nil {
+				add(m[1])
+			}
 		}
 	}
-	return ""
+	if hostname != nil {
+		if h, err := hostname(); err == nil && h != "" {
+			add(h)
+		}
+	}
+	return out
 }
 
 // discoverDaemonPaths builds the map from the server's own container. It
-// returns nil (identity) for a native server. In a container whose ID or
-// inspection is unavailable, it returns a map without pairs, so paths under
-// the storage roots are refused with a clear error instead of being passed
-// on as host paths that happen not to exist.
-func discoverDaemonPaths(ctx context.Context, cli *client.Client, inContainer bool, roots []string, readFile func(string) ([]byte, error)) (*daemonPathMap, error) {
+// returns a map only when it is sure: a candidate's inspection succeeded (so
+// the daemon is the one this server runs under) and that container's mounts
+// cover every storage root (so it is this server, not a sibling sharing its
+// network namespace or hostname). Anything else yields nil, the identity:
+// paths go out as today, and the error says why for the log. A native server
+// gets nil and no error.
+func discoverDaemonPaths(ctx context.Context, cli *client.Client, inContainer bool, roots []string,
+	readFile func(string) ([]byte, error), hostname func() (string, error)) (*daemonPathMap, error) {
 	if !inContainer {
 		return nil, nil
 	}
-	id := selfContainerID(readFile)
-	if id == "" {
-		return newDaemonPathMap(nil, roots), errors.New("cannot find this server's container ID to map its paths for the daemon")
+	candidates := selfContainerCandidates(readFile, hostname)
+	if len(candidates) == 0 {
+		return nil, errors.New("cannot find this server's container ID")
 	}
-	got, err := cli.ContainerInspect(ctx, id, client.ContainerInspectOptions{})
-	if err != nil {
-		return newDaemonPathMap(nil, roots), fmt.Errorf("inspect this server's container to map its paths for the daemon: %w", err)
+	var errs []error
+	for _, id := range candidates {
+		got, err := cli.ContainerInspect(ctx, id, client.ContainerInspectOptions{})
+		if err != nil {
+			errs = append(errs, fmt.Errorf("inspect %.12s: %w", id, err))
+			continue
+		}
+		var pairs []pathPair
+		for _, mt := range got.Container.Mounts {
+			pairs = append(pairs, pathPair{server: mt.Destination, daemon: mt.Source})
+		}
+		m := newDaemonPathMap(pairs, roots)
+		if !m.coversRoots() {
+			errs = append(errs, fmt.Errorf("container %.12s does not mount the storage root", id))
+			continue
+		}
+		return m, nil
 	}
-	var pairs []pathPair
-	for _, mt := range got.Container.Mounts {
-		pairs = append(pairs, pathPair{server: mt.Destination, daemon: mt.Source})
-	}
-	return newDaemonPathMap(pairs, roots), nil
+	return nil, fmt.Errorf("cannot map this server's storage paths for the daemon: %w", errors.Join(errs...))
 }
 
 // daemonPathTransport rewrites the paths in the few Docker requests and
@@ -199,9 +274,16 @@ type daemonPathTransport struct {
 	m    *daemonPathMap
 }
 
-var apiVersionPrefix = regexp.MustCompile(`^/v[0-9.]+`)
+// apiPath drops DOCKER_HOST's base path and the API version: everything up
+// to the last /v1.NN segment.
+var apiVersionSegment = regexp.MustCompile(`^.*/v[0-9]+\.[0-9]+(/.*)$`)
 
-func apiPath(p string) string { return apiVersionPrefix.ReplaceAllString(p, "") }
+func apiPath(p string) string {
+	if m := apiVersionSegment.FindStringSubmatch(p); m != nil {
+		return m[1]
+	}
+	return p
+}
 
 func (t *daemonPathTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	path := apiPath(req.URL.Path)
@@ -363,5 +445,5 @@ func (t *daemonPathTransport) driverOpts(obj map[string]any, key string, tr func
 	return nil
 }
 
-// osReadFile is the default for selfContainerID.
+// osReadFile is the default for selfContainerCandidates.
 func osReadFile(name string) ([]byte, error) { return os.ReadFile(name) }

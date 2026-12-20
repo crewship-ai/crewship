@@ -124,7 +124,7 @@ func TestRuntimeReadyContainerizedServerBindSource(t *testing.T) {
 			return []byte(mountinfo), nil
 		}
 		return nil, os.ErrNotExist
-	})
+	}, nil)
 	if err != nil || paths.identity() {
 		t.Fatalf("map from the server stand-in: %+v, %v", paths, err)
 	}
