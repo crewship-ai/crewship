@@ -1551,9 +1551,18 @@ func (h *ProvisioningHandler) runProvisioningAttempt(ctx context.Context, crewID
 		devcontainer.WithProgress(progress),
 		devcontainer.WithProvisionSink(provisionEventSink),
 		devcontainer.WithRequiredBinaries(cliPlan.Binaries),
+		devcontainer.WithCatalogSelection(cliPlan),
 		devcontainer.WithForceRebuild(job.forceRebuild),
 	)
 	if err != nil {
+		var capture *devcontainer.CatalogCaptureError
+		if errors.As(err, &capture) {
+			retentionErr := h.retainAfterCaptureFailure(ctx, crewID, workspaceID, expectedDefinition, capture)
+			if errors.Is(retentionErr, errBuildDefinitionChanged) {
+				return true
+			}
+			err = errors.Join(err, retentionErr)
+		}
 		h.markJobFailed(job, workspaceID, fmt.Errorf("provision: %w", err))
 		return
 	}

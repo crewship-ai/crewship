@@ -630,3 +630,25 @@ func TestHandleChatMessageContextCancelledNoLeakedError(t *testing.T) {
 	}
 	_ = b.HandleChatMessage(ctx, "user-1", "sess-1", "hi", streamFn)
 }
+
+func TestCatalogCLIChatAfterDeclinedUpdate(t *testing.T) {
+	for _, changed := range []bool{false, true} {
+		info := cacheMissingInfo("sha256:" + strings.Repeat("a", 64))
+		req := &devcontainer.AggregatedRequirements{
+			AdapterBinaries: []string{"claude"}, AdapterReleasePolicy: map[string]string{"claude": "2.1.337"},
+			Toolchain: &devcontainer.ToolchainInventory{SchemaVersion: 1, Status: "recorded", ImageID: info.CachedImage, Tools: []devcontainer.ToolchainTool{{Binary: "claude", Path: "/bin/claude", Status: "observed", Version: "2.1.337"}}},
+		}
+		req.RetainedCLI = devcontainer.RetentionKey(req, info.CachedImage, info.DevcontainerConfig, info.MiseConfig, info.RuntimeImage)
+		info.CachedRequirements = req
+		if changed {
+			info.MiseConfig = `{"ai_cli_check":"required"}`
+		}
+		b := testBridgeWithContainer(t, &mockResolver{info: info}, &cacheCheckContainer{present: true})
+		enq := &stubEnqueuer{resStarted: true}
+		b.SetProvisioningEnqueuer(enq)
+		err := b.HandleChatMessage(t.Context(), "user-1", "sess-1", "hello", func(ws.ChatEvent) {})
+		if enq.called != changed || !changed && (err == nil || !strings.Contains(err.Error(), "ensure team runtime")) {
+			t.Fatalf("changed=%t enqueued=%t error=%v", changed, enq.called, err)
+		}
+	}
+}

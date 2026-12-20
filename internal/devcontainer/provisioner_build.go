@@ -58,7 +58,8 @@ type ImageProber interface {
 // `$VAR` would either break the build or expand at the wrong moment — the
 // commit path passes these strings to exec untouched, and so must this one.
 type dockerfileRecorder struct {
-	groups []recordedGroup
+	catalogCheck string
+	groups       []recordedGroup
 }
 
 // recordedGroup is a run of consecutive commands sharing one user — one
@@ -200,7 +201,11 @@ func (p *Provisioner) provisionByBuild(ctx context.Context, baseImage string, cf
 	if err != nil {
 		return fail(ProvStepResolveFeatures, err)
 	}
-	hash := configHash(baseImage, cfg, miseConfig, dockerfileGenFingerprint(baseImage, cfg)+requiredBinariesHashSalt(o.requiredBinaries)+graphSalt)
+	// Build-only engines cannot copy the inventory out of a stopped image.
+	// Separate tags that include the in-build check from older unchecked tags
+	// and from an explicit pin with the same resolved version.
+	check := catalogBuildCheck(o.catalog)
+	hash := configHash(baseImage, cfg, miseConfig, dockerfileGenFingerprint(baseImage, cfg)+requiredBinariesHashSalt(o.requiredBinaries)+graphSalt+check)
 	tag := p.cacheTag(hash)
 	if o.acquireImage != nil {
 		if err := o.acquireImage(ctx, tag); err != nil {
@@ -221,7 +226,9 @@ func (p *Provisioner) provisionByBuild(ctx context.Context, baseImage string, cf
 	// dispatch used to jump over that check entirely, so an unchanged crew on
 	// macOS rebuilt the identical tag every time — about six minutes for a
 	// no-op, where the Docker path returns at once (#1779).
-	if prober, ok := p.builder.(ImageProber); ok && !o.forceRebuild {
+	// A mutable tag cannot prove a catalog version. For these builds let
+	// the builder reuse layers, including the version assertion, instead.
+	if prober, ok := p.builder.(ImageProber); ok && !o.forceRebuild && check == "" {
 		if exists, probeErr := prober.ImageExists(ctx, tag); probeErr == nil && exists {
 			requirements.Toolchain = p.inspectToolchain(ctx, tag, o.requiredBinaries)
 			p.logger.Info("using cached image", "tag", tag)
@@ -295,7 +302,7 @@ func (p *Provisioner) provisionByBuild(ctx context.Context, baseImage string, cf
 		emit(miseStepLabel)
 	}
 
-	rec := &dockerfileRecorder{}
+	rec := &dockerfileRecorder{catalogCheck: check}
 	if err := p.recordProvisionSteps(ctx, rec, resolvedFeatures, cfg, miseConfig, requirements.ContainerEnv, o.requiredBinaries); err != nil {
 		return fail(ProvStepImageBuildStart, err)
 	}
@@ -323,7 +330,7 @@ func (p *Provisioner) provisionByBuild(ctx context.Context, baseImage string, cf
 	}, o.forceRebuild)
 	spans.Mark("build_image")
 	if err != nil {
-		if o.forceRebuild {
+		if o.forceRebuild || check != "" {
 			return fail(ProvStepImageBuildStart, err)
 		}
 		// The builder may have produced the image and then wedged (Apple's
@@ -373,6 +380,7 @@ func (p *Provisioner) provisionByBuild(ctx context.Context, baseImage string, cf
 	)
 	emitEvt(ProvisionEvent{Step: ProvStepReady, Status: ProvStatusCompleted, Tag: tag, DurationMs: elapsedMs(runStart)})
 	return &ProvisionResult{
+		buildChecked: o.catalog,
 		CachedImage:  tag,
 		ConfigHash:   hash,
 		Requirements: requirements,
@@ -434,7 +442,7 @@ func (p *Provisioner) recordProvisionSteps(
 	if err := p.writeAggregatedContainerEnv(ctx, noContainer, containerEnv, rec.exec); err != nil {
 		return fmt.Errorf("containerEnv: %w", err)
 	}
-	if err := writeToolchainInventory(ctx, noContainer, requiredBinaries, containerEnv, rec.exec, expectedClaudeFeatureVersion(cfg, miseConfig, requiredBinaries)); err != nil {
+	if err := captureInventory(ctx, noContainer, requiredBinaries, containerEnv, rec.exec, expectedClaudeFeatureVersion(cfg, miseConfig, requiredBinaries), rec.catalogCheck); err != nil {
 		return err
 	}
 	if err := p.cleanupCaches(ctx, noContainer, rec.exec, containerEnv); err != nil {

@@ -83,6 +83,22 @@ func (h *ProvisioningHandler) saveProvisionResult(ctx context.Context, crewID, w
 	return h.recordProvisionResult(ctx, crewID, workspaceID, expected, result)
 }
 
+func checkProvisionDefinition(ctx context.Context, tx *sql.Tx, crewID, workspaceID string, expected provisionDefinition) (bool, error) {
+	var cfg, mise, runtime sql.NullString
+	if err := tx.QueryRowContext(ctx, `SELECT devcontainer_config,mise_config,runtime_image FROM crews WHERE id=? AND workspace_id=? AND deleted_at IS NULL`, crewID, workspaceID).Scan(&cfg, &mise, &runtime); err != nil {
+		return false, err
+	}
+	adapters, err := crewAgentAdapters(ctx, tx, crewID)
+	if err != nil {
+		return false, err
+	}
+	if database.EffectiveCrewDevcontainerConfig(cfg.String, cfg.Valid) != expected.Config || mise.String != expected.Mise || runtime.String != expected.Runtime || !slices.Equal(adapters, expected.Adapters) {
+		return false, errBuildDefinitionChanged
+	}
+
+	return database.CrewDevcontainerIsDefaulted(cfg.String, cfg.Valid), nil
+}
+
 // recordProvisionResult atomically verifies the definition, records immutable
 // build evidence and publishes the cached result. It never changes a running
 // container. Raw configuration/env values are deliberately absent from history.
@@ -92,20 +108,25 @@ func (h *ProvisioningHandler) recordProvisionResult(ctx context.Context, crewID,
 		return "", err
 	}
 	defer tx.Rollback()
-	var cfg, mise, runtime sql.NullString
-	if err = tx.QueryRowContext(ctx, `SELECT devcontainer_config,mise_config,runtime_image FROM crews WHERE id=? AND workspace_id=? AND deleted_at IS NULL`, crewID, workspaceID).Scan(&cfg, &mise, &runtime); err != nil {
-		return "", err
-	}
-	adapters, err := crewAgentAdapters(ctx, tx, crewID)
+	implicit, err := checkProvisionDefinition(ctx, tx, crewID, workspaceID, expected)
 	if err != nil {
 		return "", err
-	}
-	if database.EffectiveCrewDevcontainerConfig(cfg.String, cfg.Valid) != expected.Config || mise.String != expected.Mise || runtime.String != expected.Runtime || !slices.Equal(adapters, expected.Adapters) {
-		return "", errBuildDefinitionChanged
 	}
 	// Supersession wins over validation of obsolete build evidence. Keep both
 	// checks in the publication transaction so a concurrent edit cannot slip
 	// between the comparison and the selected image update.
+	parsed, err := devcontainer.ParseBytes([]byte(expected.Config))
+	if err != nil {
+		return "", err
+	}
+	plan, err := devcontainer.EnsureAdapterCLIs(parsed, expected.Mise, expected.Adapters)
+	if err != nil {
+		return "", err
+	}
+	if mismatch := result.CheckCatalogSelection(plan); mismatch != nil {
+		err := retainSelectedCLI(ctx, tx, crewID, workspaceID, expected, implicit, result)
+		return "", errors.Join(mismatch, err)
+	}
 	if expected.Mise != "" {
 		mise, err := devcontainer.ParseMiseConfig(expected.Mise)
 		if err != nil {

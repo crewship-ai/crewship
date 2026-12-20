@@ -121,6 +121,10 @@ func miseBootstrapCacheSalt(config string) string {
 // a newer release. A change to an unrelated adapter must keep the same key.
 // Explicit feature options and mise pins are separately covered by configHash.
 func requiredBinariesHashSalt(bins []string) string {
+	return binariesHashSalt(bins, adapterCLIs)
+}
+
+func binariesHashSalt(bins []string, recipes []AdapterCLI) string {
 	if len(bins) == 0 {
 		return ""
 	}
@@ -128,7 +132,7 @@ func requiredBinariesHashSalt(bins []string) string {
 	for _, binary := range bins {
 		// Keep unknown required binaries in the key too. JSON sorts map keys.
 		releases[binary] = AdapterCLI{}
-		for _, cli := range adapterCLIs {
+		for _, cli := range recipes {
 			if cli.Binary == binary {
 				releases[binary] = cli
 				break

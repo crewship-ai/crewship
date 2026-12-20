@@ -184,6 +184,7 @@ func elapsedMs(start time.Time) int64 { return time.Since(start).Milliseconds() 
 type ProvisionOption func(*provisionOpts)
 
 type provisionOpts struct {
+	catalog      []AdapterCLI
 	acquireImage func(context.Context, ...string) error
 	forceRebuild bool
 	onProgress   ProgressCallback
@@ -323,6 +324,8 @@ const (
 
 // ProvisionResult contains the output of a successful provisioning run.
 type ProvisionResult struct {
+	buildChecked []AdapterCLI
+	graphSalt    string
 	CachedImage  string                 // Docker: immutable local image ID; native build providers: image tag
 	ConfigHash   string                 // full SHA-256 hex digest
 	Requirements AggregatedRequirements // runtime requirements bubbled up from features
@@ -342,6 +345,9 @@ type ProvisionResult struct {
 // devcontainer spec where user customizations override feature defaults.
 
 type AggregatedRequirements struct {
+	// RetainedCLI binds a declined catalog update to the still-selected
+	// immutable image and the exact inputs under which it can keep running.
+	RetainedCLI       string            `json:"retainedCLI,omitempty"`
 	ContainerEnv      map[string]string `json:"containerEnv,omitempty"`
 	Mounts            []FeatureMount    `json:"mounts,omitempty"`
 	Privileged        bool              `json:"privileged,omitempty"`
@@ -591,7 +597,7 @@ func (p *Provisioner) Provision(ctx context.Context, baseImage string, cfg *Conf
 		req := p.runtimeFeatureRequirements(resolvedFeatures, cfg, o)
 		req.Toolchain = p.inspectToolchain(ctx, inspected.ID, o.requiredBinaries)
 		emitEvt(ProvisionEvent{Step: ProvStepReady, Status: ProvStatusCompleted, Tag: tag, DurationMs: elapsedMs(runStart)})
-		return &ProvisionResult{CachedImage: inspected.ID, ConfigHash: hash, Requirements: req, Features: featureRecords(resolvedFeatures)}, nil
+		return &ProvisionResult{graphSalt: graphSalt, CachedImage: inspected.ID, ConfigHash: hash, Requirements: req, Features: featureRecords(resolvedFeatures)}, nil
 	}
 
 	// Skip provisioning when the crew and its adapters need no image customizations.
@@ -825,7 +831,11 @@ func (p *Provisioner) Provision(ctx context.Context, baseImage string, cfg *Conf
 	// prepending the well-known dirs, so this can never break provisioning.
 	requirements.LoginPath = p.captureLoginPath(ctx, containerID)
 
-	if err := writeToolchainInventory(ctx, containerID, o.requiredBinaries, requirements.ContainerEnv, p.installer.execInContainerAsUser, expectedClaudeFeatureVersion(cfg, miseConfig, o.requiredBinaries)); err != nil {
+	expectedClaude := expectedClaudeFeatureVersion(cfg, miseConfig, o.requiredBinaries)
+	if err := writeToolchainInventory(ctx, containerID, o.requiredBinaries, requirements.ContainerEnv, p.installer.execInContainerAsUser, expectedClaude); err != nil {
+		if expectedClaude != "" && includesSelection(o.catalog, AdapterCLI{Binary: "claude", Version: expectedClaude}) {
+			err = &CatalogCaptureError{Err: err, Inputs: ProvisionResult{graphSalt: graphSalt, Features: featureRecords(resolvedFeatures), Requirements: requirements}}
+		}
 		return fail("toolchain_inventory", err)
 	}
 
@@ -874,6 +884,7 @@ func (p *Provisioner) Provision(ctx context.Context, baseImage string, cfg *Conf
 	)
 	emitEvt(ProvisionEvent{Step: ProvStepReady, Status: ProvStatusCompleted, Tag: tag, DurationMs: elapsedMs(runStart)})
 	return &ProvisionResult{
+		graphSalt:    graphSalt,
 		CachedImage:  imageID,
 		ConfigHash:   hash,
 		Requirements: requirements,
