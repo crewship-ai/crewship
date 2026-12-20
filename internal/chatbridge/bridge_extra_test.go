@@ -2,6 +2,7 @@ package chatbridge
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -9,9 +10,12 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/stretchr/testify/require"
+
 	"github.com/crewship-ai/crewship/internal/chataudience"
 	"github.com/crewship-ai/crewship/internal/devcontainer"
 	"github.com/crewship-ai/crewship/internal/provider"
+	"github.com/crewship-ai/crewship/internal/testutil"
 	"github.com/crewship-ai/crewship/internal/ws"
 )
 
@@ -632,23 +636,43 @@ func TestHandleChatMessageContextCancelledNoLeakedError(t *testing.T) {
 }
 
 func TestCatalogCLIChatAfterDeclinedUpdate(t *testing.T) {
-	for _, changed := range []bool{false, true} {
-		info := cacheMissingInfo("sha256:" + strings.Repeat("a", 64))
-		req := &devcontainer.AggregatedRequirements{
-			AdapterBinaries: []string{"claude"}, AdapterReleasePolicy: map[string]string{"claude": "2.1.337"},
-			Toolchain: &devcontainer.ToolchainInventory{SchemaVersion: 1, Status: "recorded", ImageID: info.CachedImage, Tools: []devcontainer.ToolchainTool{{Binary: "claude", Path: "/bin/claude", Status: "observed", Version: "2.1.337"}}},
-		}
-		req.RetainedCLI = devcontainer.RetentionKey(req, info.CachedImage, info.DevcontainerConfig, info.MiseConfig, info.RuntimeImage, false)
-		info.CachedRequirements = req
-		if changed {
-			info.MiseConfig = `{"ai_cli_check":"required"}`
-		}
-		b := testBridgeWithContainer(t, &mockResolver{info: info}, &cacheCheckContainer{present: true})
-		enq := &stubEnqueuer{resStarted: true}
-		b.SetProvisioningEnqueuer(enq)
-		err := b.HandleChatMessage(t.Context(), "user-1", "sess-1", "hello", func(ws.ChatEvent) {})
-		if enq.called != changed || !changed && (err == nil || !strings.Contains(err.Error(), "ensure team runtime")) {
-			t.Fatalf("changed=%t enqueued=%t error=%v", changed, enq.called, err)
-		}
+	db := testutil.MigratedDB(t)
+	seedDedupeDB(t, db)
+	for _, tc := range []string{"retained", "changed config", "wrong Gemini", "pinned Gemini"} {
+		t.Run(tc, func(t *testing.T) {
+			info := cacheMissingInfo("sha256:" + strings.Repeat("a", 64))
+			info.CLIAdapter = "GEMINI_CLI"
+			bins := []string{"codex", "gemini"}
+			req := &devcontainer.AggregatedRequirements{AdapterBinaries: bins, AdapterReleasePolicy: devcontainer.AdapterReleasePolicy(bins), Toolchain: &devcontainer.ToolchainInventory{SchemaVersion: 1, Status: "recorded", ImageID: info.CachedImage}}
+			req.AdapterReleasePolicy["codex"] = "0.176.0"
+			for _, b := range bins {
+				req.Toolchain.Tools = append(req.Toolchain.Tools, devcontainer.ToolchainTool{Binary: b, Path: "/bin/" + b, Status: "observed", Version: req.AdapterReleasePolicy[b]})
+			}
+			if tc == "pinned Gemini" {
+				info.MiseConfig = `{"tools":{"gemini-cli":"0.72.1"}}`
+			}
+			if tc == "wrong Gemini" || tc == "pinned Gemini" {
+				req.Toolchain.Tools[1].Version = "0.72.1"
+			}
+			req.RetainedCLI = devcontainer.RetentionKey(req, info.CachedImage, info.DevcontainerConfig, info.MiseConfig, "", false)
+			raw, err := json.Marshal(req)
+			require.NoError(t, err)
+			_, err = db.Exec("UPDATE crews SET cached_requirements=? WHERE id=?", string(raw), info.CrewID)
+			require.NoError(t, err)
+			require.NoError(t, db.QueryRow("SELECT cached_requirements FROM crews WHERE id=?", info.CrewID).Scan(&raw))
+			require.NoError(t, json.Unmarshal(raw, &info.CachedRequirements))
+			require.Equal(t, tc == "wrong Gemini", info.CachedRequirements.RetainedCLI == "")
+			if tc == "changed config" {
+				info.MiseConfig = `{"ai_cli_check":"required"}`
+			}
+			b := testBridgeWithContainer(t, &mockResolver{info: info}, &cacheCheckContainer{present: true})
+			enq := &stubEnqueuer{resStarted: true}
+			b.SetProvisioningEnqueuer(enq)
+			err = b.HandleChatMessage(t.Context(), "user-1", "sess-1", "hello", func(ws.ChatEvent) {})
+			require.Equal(t, tc == "wrong Gemini" || tc == "changed config", enq.called, "%v", err)
+			if !enq.called {
+				require.ErrorContains(t, err, "ensure team runtime")
+			}
+		})
 	}
 }

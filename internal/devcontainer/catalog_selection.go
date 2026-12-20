@@ -172,7 +172,8 @@ func RetentionKey(req *AggregatedRequirements, image, config, mise, runtime stri
 
 func SelectedImageCovers(req *AggregatedRequirements, adapter, image, config, mise, runtime string) bool {
 	if req == nil || req.RetainedCLI == "" {
-		return ImageCoversAdapter(req, adapter)
+		// A current sibling cannot authorize a crew image with stale policy.
+		return ImageCoversAdapter(req, adapter) && (req == nil || ImageCoversAdapters(req, req.AdapterBinaries))
 	}
 	if req.RetainedCLI != RetentionKey(req, image, config, mise, runtime, strings.HasPrefix(req.RetainedCLI, "default:")) {
 		return false

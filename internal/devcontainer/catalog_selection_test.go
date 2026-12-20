@@ -50,19 +50,16 @@ func TestCatalogCLISelections(t *testing.T) {
 
 			dir := t.TempDir()
 			check := strings.ReplaceAll(catalogBuildCheck(plan.Catalog), toolchainDirectory, dir)
-			put := func(suffix, body string) {
-				t.Helper()
-				require.NoError(t, os.WriteFile(filepath.Join(dir, cli.Binary+suffix), []byte(body), 0600))
-			}
-			put(".status", "0\n")
-			put(".version", tc.output+"\n")
+			file := filepath.Join(dir, cli.Binary)
+			require.NoError(t, os.WriteFile(file+".status", []byte("0\n"), 0600))
+			require.NoError(t, os.WriteFile(file+".version", []byte(tc.output+"\n"), 0600))
 			require.NoError(t, exec.Command("sh", "-c", check).Run())
-			put(".version", tc.output+"\nuntrusted diagnostic")
+			require.NoError(t, os.WriteFile(file+".version", []byte(tc.output+"\nuntrusted diagnostic"), 0600))
 			if out, err := exec.Command("sh", "-c", check).CombinedOutput(); err == nil || strings.Contains(string(out), "untrusted") {
 				t.Fatal("accepted or leaked diagnostic")
 			}
-			put(".status", "1")
-			put(".version", tc.output)
+			require.NoError(t, os.WriteFile(file+".status", []byte("1"), 0600))
+			require.NoError(t, os.WriteFile(file+".version", []byte(tc.output), 0600))
 			require.Error(t, exec.Command("sh", "-c", check).Run(), "ignored probe failure")
 		})
 	}
@@ -119,20 +116,4 @@ func TestCatalogCLICacheHitChecksInventory(t *testing.T) {
 		}
 		require.Equal(t, version == plan.Catalog[0].Version, result.CheckCatalogSelection(plan) == nil, version)
 	}
-}
-
-func TestCatalogCLIMixedRetention(t *testing.T) {
-	id := "sha256:" + strings.Repeat("a", 64)
-	bins := []string{"codex", "gemini"}
-	req := AggregatedRequirements{AdapterBinaries: bins, AdapterReleasePolicy: AdapterReleasePolicy(bins), Toolchain: &ToolchainInventory{SchemaVersion: 1, Status: "recorded", ImageID: id}}
-	req.AdapterReleasePolicy["codex"] = "0.176.0"
-	for _, b := range bins {
-		req.Toolchain.Tools = append(req.Toolchain.Tools, ToolchainTool{Binary: b, Path: "/bin/" + b, Status: "observed", Version: req.AdapterReleasePolicy[b]})
-	}
-	config := `{"image":"ubuntu","githubMCPServer":true}`
-	req.RetainedCLI = RetentionKey(&req, id, config, "", "", false)
-	require.NotEmpty(t, req.RetainedCLI)
-	req.Toolchain.Tools[1].Version = "0.72.1"
-	require.Empty(t, RetentionKey(&req, id, config, "", "", false))
-	require.False(t, SelectedImageCovers(&req, "gemini", id, config, "", ""))
 }
