@@ -14,6 +14,7 @@ import (
 
 	"github.com/crewship-ai/crewship/internal/conversation"
 	"github.com/crewship-ai/crewship/internal/logcollector"
+	"github.com/crewship-ai/crewship/internal/managedlaunch"
 	"github.com/crewship-ai/crewship/internal/orchestrator"
 	"github.com/crewship-ai/crewship/internal/provider"
 )
@@ -67,6 +68,8 @@ func (s *Server) handleAgentStatus(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, selected)
 }
 
+var checkCodexHost = managedlaunch.CheckCodexHost
+
 type agentStartRequest struct {
 	WorkspaceID    string                    `json:"workspace_id"`
 	CrewID         string                    `json:"crew_id"`
@@ -101,6 +104,10 @@ func (s *Server) handleAgentStart(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if err := checkCodexHost(req.CLIAdapter, req.ToolProfile); err != nil {
+		writeJSON(w, http.StatusConflict, map[string]string{"error": err.Error()})
+		return
+	}
 	memoryMB := req.MemoryMB
 	if memoryMB <= 0 {
 		memoryMB = s.cfg.Container.DefaultMemoryMB

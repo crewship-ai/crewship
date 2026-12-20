@@ -38,8 +38,10 @@ type CrewReadiness struct {
 	Codex *Readiness `json:"codex_readiness"`
 }
 type Readiness struct {
-	State   string   `json:"state"`
-	Reasons []string `json:"reasons,omitempty"`
+	// Only the legacy override depends on consent. Host blocks always apply.
+	RequiresConsent bool     `json:"requires_consent,omitempty"`
+	State           string   `json:"state"`
+	Reasons         []string `json:"reasons,omitempty"`
 }
 
 const Blocked = "blocked"
@@ -49,4 +51,12 @@ func (r *Readiness) Summary() string {
 		return "Codex shell blocked. " + strings.Join(r.Reasons, " ")
 	}
 	return "Codex shell unknown. Server support alone does not verify shell execution."
+}
+
+// CheckCodexHost rejects unsupported runs before provisioning or approvals.
+func CheckCodexHost(adapter, profile string) error {
+	if WithTools(adapter, profile) {
+		return CodexHostError()
+	}
+	return nil
 }
