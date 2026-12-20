@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/crewship-ai/crewship/internal/auth/internaltoken"
+	"github.com/crewship-ai/crewship/internal/managedipc"
 	"github.com/crewship-ai/crewship/internal/memory"
 	"github.com/crewship-ai/crewship/internal/scrubber"
 )
@@ -47,6 +48,7 @@ type IPCConfig struct {
 	EgressRelay      bool `json:"egress_relay,omitempty"`
 	transport        *http.Transport
 	trustID          string
+	endpoint         managedipc.Endpoint
 	GridCraftEnabled bool `json:"gridcraft_enabled,omitempty"`
 	// CraftSheetEnabled offers the chat run's native Sheet tools (craft_sheet_*).
 	CraftSheetEnabled bool `json:"craft_sheet_enabled,omitempty"`

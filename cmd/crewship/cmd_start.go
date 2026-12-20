@@ -210,6 +210,24 @@ var startCmd = &cobra.Command{
 			if err != nil {
 				return fmt.Errorf("managed IPC: %w", err)
 			}
+		} else if os.Getenv("CREWSHIP_MANAGED_IPC") == "1" {
+			// The production Compose server: crews sit on an internal bridge
+			// and reach the server, and through its egress relay the
+			// internet, only on its fixed address there (#5420).
+			if noDocker {
+				return fmt.Errorf("managed IPC requires the Docker provider")
+			}
+			endpoint, err := managedipc.EndpointFromEnv(os.Getenv)
+			if err != nil {
+				return err
+			}
+			if err := managedipc.InspectEndpoint(cmd.Context(), endpoint); err != nil {
+				return err
+			}
+			managedIdentity, err = managedipc.LoadOrInit(dataDir.Root, endpoint)
+			if err != nil {
+				return fmt.Errorf("managed IPC: %w", err)
+			}
 		}
 		bootCtx, bootCancel := context.WithTimeout(context.Background(), 5*time.Second)
 		if err := secrets.LoadOrGenerate(bootCtx, dataDir.Root, bootstrapLogger); err != nil {

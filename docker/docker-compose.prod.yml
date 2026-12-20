@@ -27,6 +27,9 @@ services:
       # process with raw /var/run/docker.sock access -- mounting the raw
       # socket here would give this container full root on the host.
       DOCKER_HOST: tcp://docker-socket-proxy:2375
+      # Crews reach the server on its fixed crew-bridge address (below).
+      CREWSHIP_MANAGED_IPC: "1"
+      CREWSHIP_MANAGED_IPC_ADDR: ${CREWSHIP_MANAGED_IPC_ADDR:-172.30.245.2}
     volumes:
       - crewship-data:/var/lib/crewship
       - crewship-logs:/var/log/crewship
@@ -36,10 +39,18 @@ services:
     # notifications and e-mail. Only this service joins it -- never the socket
     # proxy, never a crew container. Crews stay on the internal
     # crewship-agents bridge.
+    #
+    # On crewship-agents the server holds a fixed address outside the range
+    # Docker hands to crew containers: crews reach the server API and the
+    # egress relay only on its TLS endpoint there (managed IPC, port 9443).
+    # If 172.30.245.0/24 collides with a network on the host, set
+    # CREWSHIP_AGENT_SUBNET, CREWSHIP_AGENT_IP_RANGE and
+    # CREWSHIP_MANAGED_IPC_ADDR together in .env.
     networks:
-      - crewship-internal
-      - crewship-agents
-      - crewship-egress
+      crewship-internal: {}
+      crewship-agents:
+        ipv4_address: ${CREWSHIP_MANAGED_IPC_ADDR:-172.30.245.2}
+      crewship-egress: {}
     depends_on:
       docker-socket-proxy:
         condition: service_started
@@ -141,6 +152,10 @@ networks:
   crewship-agents:
     name: crewship-agents
     internal: true
+    ipam:
+      config:
+        - subnet: ${CREWSHIP_AGENT_SUBNET:-172.30.245.0/24}
+          ip_range: ${CREWSHIP_AGENT_IP_RANGE:-172.30.245.128/25}
   # Outbound bridge for the server alone (see the crewship service).
   crewship-egress:
     name: crewship-egress

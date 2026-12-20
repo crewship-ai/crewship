@@ -1845,15 +1845,21 @@ func (o *Orchestrator) SetIPCConfig(baseURL, token string) {
 
 // SetManagedIPC installs the public root before any dispatch is accepted.
 func (o *Orchestrator) SetManagedIPC(root []byte, token string) {
+	o.SetManagedIPCAt(root, token, managedipc.Origin)
+}
+
+// SetManagedIPCAt is SetManagedIPC for a managed endpoint on origin
+// (managedipc.Endpoint.Origin), which sidecars dial and verify.
+func (o *Orchestrator) SetManagedIPCAt(root []byte, token, origin string) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	o.ipcRoot = append([]byte(nil), root...)
-	o.ipcBaseURL = managedipc.Origin
+	o.ipcBaseURL = origin
 	o.ipcToken = token
 }
 
 func (o *Orchestrator) matchesIPC(health *sidecarHealth) bool {
-	return health != nil && health.IPCFingerprint == managedipc.Fingerprint(o.ipcRoot)
+	return health != nil && health.IPCFingerprint == managedipc.FingerprintFor(o.ipcBaseURL, o.ipcRoot)
 }
 
 // ContainerProvider returns the underlying container provider.

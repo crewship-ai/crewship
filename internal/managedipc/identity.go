@@ -27,6 +27,7 @@ const (
 )
 
 type Identity struct {
+	ep   Endpoint
 	root *x509.Certificate
 	key  ed25519.PrivateKey
 	mu   sync.Mutex
@@ -35,20 +36,49 @@ type Identity struct {
 
 func (id *Identity) Trust() []byte { return id.root.Raw }
 
-func Fingerprint(root []byte) string {
+// Endpoint is the address this identity's leaf certificates name.
+func (id *Identity) Endpoint() Endpoint {
+	if !id.ep.valid() {
+		return DefaultEndpoint()
+	}
+	return id.ep
+}
+
+// Fingerprint binds a root to the default origin.
+func Fingerprint(root []byte) string { return FingerprintFor(Origin, root) }
+
+// FingerprintFor binds a root to the origin a sidecar dials, so a root served
+// on another address is a different trust.
+func FingerprintFor(origin string, root []byte) string {
 	if len(root) == 0 {
 		return ""
 	}
-	return fmt.Sprintf("%x", sha256.Sum256(append([]byte(Origin+"\x00"), root...)))
+	return fmt.Sprintf("%x", sha256.Sum256(append([]byte(origin+"\x00"), root...)))
 }
 
 // Load creates an installation CA only before the first database exists.
 // An incomplete directory, missing key or malformed file requires recovery.
-func Load(data string) (*Identity, error) {
+func Load(data string) (*Identity, error) { return load(data, DefaultEndpoint(), false) }
+
+// LoadOrInit is Load for CREWSHIP_MANAGED_IPC on the endpoint ep. It also
+// creates the identity beside an existing database when the managed-ipc
+// directory does not exist at all: the first start of an installation that
+// ran without managed IPC. A directory that exists but is incomplete or
+// damaged still requires recovery. A deleted directory yields a new root;
+// running sidecars then refuse the server and are replaced on their next
+// health check.
+func LoadOrInit(data string, ep Endpoint) (*Identity, error) {
+	if !ep.valid() {
+		return nil, errors.New("managed IPC endpoint is not configured")
+	}
+	return load(data, ep, true)
+}
+
+func load(data string, ep Endpoint, firstEnable bool) (*Identity, error) {
 	dir := filepath.Join(data, "managed-ipc")
 	file := filepath.Join(dir, "identity.pem")
 	if _, err := os.Lstat(dir); errors.Is(err, os.ErrNotExist) {
-		if _, err := os.Lstat(filepath.Join(data, "crewship.db")); !errors.Is(err, os.ErrNotExist) {
+		if _, err := os.Lstat(filepath.Join(data, "crewship.db")); !firstEnable && !errors.Is(err, os.ErrNotExist) {
 			return nil, errors.New("existing database requires its original managed IPC identity")
 		}
 		if err := os.Mkdir(dir, 0700); err != nil {
@@ -82,7 +112,7 @@ func Load(data string) (*Identity, error) {
 	if !ok {
 		return nil, errors.New("unexpected managed IPC key type")
 	}
-	return &Identity{root: root, key: key}, nil
+	return &Identity{ep: ep, root: root, key: key}, nil
 }
 
 func ParseRoot(raw []byte, now time.Time) (*x509.Certificate, error) {
@@ -144,7 +174,7 @@ func (id *Identity) certificate(now time.Time) (*tls.Certificate, error) {
 	if err != nil {
 		return nil, err
 	}
-	cert := &x509.Certificate{IPAddresses: []net.IP{net.ParseIP(IP)}, KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}, NotBefore: now.Add(-time.Hour), NotAfter: now.Add(7 * 24 * time.Hour)}
+	cert := &x509.Certificate{IPAddresses: []net.IP{net.ParseIP(id.Endpoint().IP())}, KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}, NotBefore: now.Add(-time.Hour), NotAfter: now.Add(7 * 24 * time.Hour)}
 	if cert.NotAfter.After(id.root.NotAfter) {
 		cert.NotAfter = id.root.NotAfter
 	}

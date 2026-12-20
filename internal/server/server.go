@@ -236,8 +236,8 @@ func New(cfg *config.Config, logger *slog.Logger, deps *Deps) *Server {
 
 	orch, ipcBase := buildOrchestrator(cfg, logger, ctr, sta)
 	if deps != nil && deps.ManagedIPC != nil {
-		ipcBase = managedipc.Origin
-		orch.SetManagedIPC(deps.ManagedIPC.Trust(), cfg.Auth.InternalToken)
+		ipcBase = deps.ManagedIPC.Endpoint().Origin()
+		orch.SetManagedIPCAt(deps.ManagedIPC.Trust(), cfg.Auth.InternalToken, ipcBase)
 	}
 	logW := logcollector.NewWriter(cfg.Storage.LogPath, logger)
 	logR := logcollector.NewReader(cfg.Storage.LogPath)
@@ -497,7 +497,7 @@ func New(cfg *config.Config, logger *slog.Logger, deps *Deps) *Server {
 		if r := newEgressRelay(deps.DB, cfg.Auth.InternalToken, logger); r != nil {
 			relay = r
 		}
-		s.managedServer = &http.Server{Addr: managedipc.Address, Handler: managedIPCHandlerWithRelay(mainHandler, relay), TLSConfig: deps.ManagedIPC.ServerTLS(), ReadTimeout: 15 * time.Second, IdleTimeout: 120 * time.Second}
+		s.managedServer = &http.Server{Addr: deps.ManagedIPC.Endpoint().Address(), Handler: managedIPCHandlerWithRelay(mainHandler, relay), TLSConfig: deps.ManagedIPC.ServerTLS(), ReadTimeout: 15 * time.Second, IdleTimeout: 120 * time.Second}
 		mainHandler = managedPublicHandler(mainHandler)
 	}
 	s.httpServer = &http.Server{

@@ -11,6 +11,8 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/crewship-ai/crewship/internal/managedipc"
 )
 
 // fakeRelay is a TLS server that answers CONNECT like crewshipd's relay: it
@@ -137,5 +139,35 @@ func TestProxyDialUsesRelayWhenConfigured(t *testing.T) {
 	}
 	if _, err := direct.dialSSRF(t.Context(), "tcp", "api.anthropic.com:443"); err == nil || !resolved {
 		t.Fatalf("direct dial did not resolve locally: %v", err)
+	}
+}
+
+// A sidecar trusts the managed endpoint crewshipd names in BaseURL, not only
+// the default address, and refuses an origin that is not a private IPv4
+// address on the managed port.
+func TestManagedEndpointFromBaseURL(t *testing.T) {
+	id, err := managedipc.Load(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	const origin = "https://10.99.0.2:9443"
+	ipc := &IPCConfig{BaseURL: origin, InstallationRoot: id.Trust(), Token: "t", EgressRelay: true}
+	if err := ipc.configureTrust(); err != nil {
+		t.Fatal(err)
+	}
+	if ipc.transport.TLSClientConfig.ServerName != "10.99.0.2" || ipc.managedAddress() != "10.99.0.2:9443" {
+		t.Fatalf("trust names %q / %q", ipc.transport.TLSClientConfig.ServerName, ipc.managedAddress())
+	}
+	if ipc.trustID != managedipc.FingerprintFor(origin, id.Trust()) {
+		t.Fatal("fingerprint not bound to the configured origin")
+	}
+	if ipc.relayDial() == nil {
+		t.Fatal("relay not configured on a non-default endpoint")
+	}
+	for _, bad := range []string{"https://host.docker.internal:9443", "http://10.99.0.2:9443", "https://8.8.8.8:9443"} {
+		cfg := &IPCConfig{BaseURL: bad, InstallationRoot: id.Trust()}
+		if err := cfg.PrepareManagedIPC(t.Context()); !errors.Is(err, errIPCPeer) {
+			t.Errorf("%s: %v", bad, err)
+		}
 	}
 }
