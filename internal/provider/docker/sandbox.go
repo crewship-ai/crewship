@@ -3,6 +3,7 @@ package docker
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"fmt"
 	"io"
@@ -27,6 +28,7 @@ var sandboxIDPattern = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_-]{0,79}$`)
 var sandboxImagePattern = regexp.MustCompile(`^sha256:[a-f0-9]{64}$`)
 
 const sandboxInstanceLabel = "crewship.sandbox-id"
+const sandboxAttemptLabel = "crewship.sandbox-attempt"
 const sandboxKindLabel = "crewship.sandbox-kind"
 
 func (p *Provider) SandboxCapabilities() provider.SandboxCapabilities {
@@ -69,12 +71,18 @@ func (p *Provider) CreateSandbox(ctx context.Context, spec provider.SandboxSpec)
 	env = append(env, "HOME="+provider.SandboxHome, "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", "DISABLE_AUTOUPDATER=1")
 	init := true
 	pids := spec.PIDs
+	name := fmt.Sprintf("crewship-sandbox-%x-%s", sha256.Sum256([]byte(p.cfg.InstanceID)), spec.ID)
+	attempt := rand.Text()
 	created, err := dockerutil.CreateContainer(ctx, p.client, client.ContainerCreateOptions{
-		Name:       fmt.Sprintf("crewship-sandbox-%x-%s", sha256.Sum256([]byte(p.cfg.InstanceID)), spec.ID),
-		Config:     &container.Config{Image: spec.ImageID, User: "1002:1002", Entrypoint: []string{"/bin/sleep"}, Cmd: []string{strconv.FormatInt(int64((spec.Lifetime+time.Second-1)/time.Second), 10)}, Env: env, WorkingDir: "/tmp", Healthcheck: &container.HealthConfig{Test: []string{"NONE"}}, Labels: map[string]string{resourcelifecycle.InstanceLabel: p.cfg.InstanceID, sandboxInstanceLabel: spec.ID, sandboxKindLabel: "offline-v1"}},
+		Name:       name,
+		Config:     &container.Config{Image: spec.ImageID, User: "1002:1002", Entrypoint: []string{"/bin/sleep"}, Cmd: []string{strconv.FormatInt(int64((spec.Lifetime+time.Second-1)/time.Second), 10)}, Env: env, WorkingDir: "/tmp", Healthcheck: &container.HealthConfig{Test: []string{"NONE"}}, Labels: map[string]string{resourcelifecycle.InstanceLabel: p.cfg.InstanceID, sandboxInstanceLabel: spec.ID, sandboxKindLabel: "offline-v1", sandboxAttemptLabel: attempt}},
 		HostConfig: &container.HostConfig{NetworkMode: "none", IpcMode: "private", CgroupnsMode: "private", ReadonlyRootfs: true, CapDrop: []string{"ALL"}, SecurityOpt: []string{"no-new-privileges:true"}, Init: &init, Resources: container.Resources{Memory: spec.MemoryBytes, MemorySwap: spec.MemoryBytes, NanoCPUs: spec.NanoCPUs, PidsLimit: &pids}, Tmpfs: map[string]string{provider.SandboxHome: "rw,nosuid,nodev,size=67108864,uid=1001,gid=1001,mode=0700", "/tmp": "rw,nosuid,nodev,noexec,size=16777216,mode=1777"}},
 	})
+	if err == nil && created.ID == "" {
+		err = fmt.Errorf("daemon returned no sandbox ID")
+	}
 	if err != nil {
+		p.cleanupLostSandbox(spec, name, attempt)
 		return provider.SandboxRef{}, fmt.Errorf("sandbox create: %w", err)
 	}
 	ref := provider.SandboxRef{ID: spec.ID, RuntimeID: created.ID, ImageID: spec.ImageID}
@@ -95,6 +103,25 @@ func (p *Provider) CreateSandbox(ctx context.Context, spec provider.SandboxSpec)
 		return provider.SandboxRef{}, fmt.Errorf("sandbox start: %w", err)
 	}
 	return ref, nil
+}
+
+// A daemon may commit create even when the response never reaches us.
+// The logical sandbox ID can be reused. Prove this attempt by its random
+// label and remove only the immutable ID, never the reusable name.
+func (p *Provider) cleanupLostSandbox(spec provider.SandboxSpec, name, attempt string) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	ref := provider.SandboxRef{ID: spec.ID, ImageID: spec.ImageID, RuntimeID: name}
+	c, err := p.ownedSandbox(ctx, ref)
+	if err != nil || c.Config.Labels[sandboxAttemptLabel] != attempt || len(c.ID) != 64 || dockerutil.ConfigImageID(c.ID) == "" {
+		return
+	}
+	ref.RuntimeID = c.ID
+	confirmed, err := p.ownedSandbox(ctx, ref)
+	if err != nil || confirmed.ID != ref.RuntimeID || confirmed.Config.Labels[sandboxAttemptLabel] != attempt {
+		return
+	}
+	_, _ = p.client.ContainerRemove(ctx, ref.RuntimeID, client.ContainerRemoveOptions{Force: true, RemoveVolumes: true})
 }
 
 func (p *Provider) ownedSandbox(ctx context.Context, ref provider.SandboxRef) (container.InspectResponse, error) {
