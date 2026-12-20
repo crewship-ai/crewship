@@ -493,7 +493,11 @@ func New(cfg *config.Config, logger *slog.Logger, deps *Deps) *Server {
 	mainHandler = panicRecoveryMiddleware(logger, mainHandler)
 
 	if deps != nil && deps.ManagedIPC != nil {
-		s.managedServer = &http.Server{Addr: managedipc.Address, Handler: managedIPCHandler(mainHandler), TLSConfig: deps.ManagedIPC.ServerTLS(), ReadTimeout: 15 * time.Second, IdleTimeout: 120 * time.Second}
+		var relay http.Handler
+		if r := newEgressRelay(deps.DB, cfg.Auth.InternalToken, logger); r != nil {
+			relay = r
+		}
+		s.managedServer = &http.Server{Addr: managedipc.Address, Handler: managedIPCHandlerWithRelay(mainHandler, relay), TLSConfig: deps.ManagedIPC.ServerTLS(), ReadTimeout: 15 * time.Second, IdleTimeout: 120 * time.Second}
 		mainHandler = managedPublicHandler(mainHandler)
 	}
 	s.httpServer = &http.Server{

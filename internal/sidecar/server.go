@@ -41,6 +41,10 @@ type MemoryConfig struct {
 // crewshipd so /keeper/execute can exec commands in the correct container.
 type IPCConfig struct {
 	InstallationRoot []byte `json:"installation_root,omitempty"`
+	// EgressRelay routes outbound dials through the server's relay on the
+	// managed IPC endpoint (see relayDial). Set by crewshipd on the stdin
+	// boot channel; honoured only once managed IPC trust is configured.
+	EgressRelay      bool `json:"egress_relay,omitempty"`
 	transport        *http.Transport
 	trustID          string
 	GridCraftEnabled bool `json:"gridcraft_enabled,omitempty"`
@@ -456,10 +460,15 @@ func NewServer(cfg ServerConfig) *Server {
 		tokenFP = internaltoken.Fingerprint(cfg.IPC.Token)
 	}
 
+	var upstreamDial func(context.Context, string, string) (net.Conn, error)
+	if cfg.IPC != nil {
+		upstreamDial = cfg.IPC.relayDial()
+	}
 	proxy := NewProxy(ProxyConfig{
-		Transport: cfg.ProxyTransport,
-		CredStore: credStore,
-		Allowlist: allowlist,
+		Transport:    cfg.ProxyTransport,
+		UpstreamDial: upstreamDial,
+		CredStore:    credStore,
+		Allowlist:    allowlist,
 		// The SAME scrubber the server holds, not a second one. Nothing in
 		// proxy.go reads this field today, but registerCredentialLiterals
 		// registers every CredStore token on s.scrubber — so a fresh instance

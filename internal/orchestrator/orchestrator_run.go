@@ -2005,6 +2005,7 @@ func (o *Orchestrator) ensureSidecar(ctx context.Context, req *AgentRunRequest, 
 		if ipcBaseURL != "" {
 			ipcCfg = &SidecarIPCConfig{
 				InstallationRoot:    o.ipcRoot,
+				EgressRelay:         len(o.ipcRoot) != 0,
 				GridCraftEnabled:    o.gridCraftEnabled,
 				CraftSheetEnabled:   o.craftSheetEnabled,
 				GridCraftMCPEnabled: o.gridCraftMCPPilot != nil,

@@ -397,3 +397,34 @@ func TestSettleSidecar_StopUsesOwnerAndFailurePreventsLaunch(t *testing.T) {
 		})
 	}
 }
+
+// The egress relay is requested only with managed IPC, the containerised
+// server whose crew bridge is internal (#5420). Native and Podman hosts keep
+// the sidecar's direct dial.
+func TestEnsureCrewSidecarRequestsRelayOnlyWithManagedIPC(t *testing.T) {
+	for _, managed := range []bool{false, true} {
+		o, c := ensureCrewOrch("")
+		o.SetIPCConfig("http://host.docker.internal:8080", "fixture-master")
+		if managed {
+			o.SetManagedIPC([]byte("installation"), "fixture-master")
+		}
+		// The scripted container never answers /health with the managed
+		// fingerprint, so the managed launch ends unauthenticated after the
+		// boot payload was written; the payload is what this pins.
+		err := o.EnsureCrewSidecar(context.Background(), CrewSidecarSpec{CrewID: "crew_1", WorkspaceID: "ws_1", ContainerID: "ctr_1", NetworkMode: "free"})
+		if err != nil && !(managed && strings.Contains(err.Error(), "did not authenticate managed IPC")) {
+			t.Fatalf("managed=%v: %v", managed, err)
+		}
+		script, launched := sidecarWasLaunched(c.snapshotScripts())
+		if !launched {
+			t.Fatalf("managed=%v: no sidecar started", managed)
+		}
+		ipc, _ := covDecodeSidecarInput(t, script)["ipc"].(map[string]any)
+		if ipc == nil {
+			t.Fatalf("managed=%v: sidecar booted without IPC config", managed)
+		}
+		if got, _ := ipc["egress_relay"].(bool); got != managed {
+			t.Errorf("managed=%v: egress_relay = %v", managed, got)
+		}
+	}
+}

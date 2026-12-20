@@ -6,6 +6,12 @@ import (
 )
 
 func managedIPCHandler(next http.Handler) http.Handler {
+	return managedIPCHandlerWithRelay(next, nil)
+}
+
+// managedIPCHandlerWithRelay also serves CONNECT through relay, the crew
+// egress relay (#5420). Without a relay CONNECT stays refused.
+func managedIPCHandlerWithRelay(next http.Handler, relay http.Handler) http.Handler {
 	mux := http.NewServeMux()
 	for _, pattern := range []string{
 		"GET /healthz",
@@ -18,6 +24,10 @@ func managedIPCHandler(next http.Handler) http.Handler {
 		mux.Handle(pattern, next)
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodConnect && relay != nil {
+			relay.ServeHTTP(w, r)
+			return
+		}
 		if r.Method == http.MethodHead || r.Method == http.MethodConnect || strings.ContainsAny(r.URL.Path, "\\\x00") || strings.Contains(strings.ToLower(r.URL.EscapedPath()), "%2f") {
 			http.NotFound(w, r)
 			return

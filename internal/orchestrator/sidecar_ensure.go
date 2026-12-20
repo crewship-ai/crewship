@@ -335,6 +335,7 @@ func (o *Orchestrator) EnsureCrewSidecar(ctx context.Context, spec CrewSidecarSp
 	if ipcBaseURL != "" && ipcToken != "" {
 		ipcCfg = &SidecarIPCConfig{
 			InstallationRoot: o.ipcRoot,
+			EgressRelay:      len(o.ipcRoot) != 0,
 			CrewOnly:         true, BaseURL: ipcBaseURL,
 			Token:  sidecarIPCToken(ipcToken, spec.WorkspaceID, spec.CrewID, o.logger),
 			CrewID: spec.CrewID, WorkspaceID: spec.WorkspaceID, ContainerID: spec.ContainerID,
