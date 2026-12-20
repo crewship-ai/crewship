@@ -16,7 +16,7 @@ import { toast } from "@/lib/toast"
 import { apiFetch } from "@/lib/api-fetch"
 import { useUrlSelection } from "@/hooks/use-issue-detail"
 import { useUserPreference } from "@/hooks/use-user-preference"
-import { PageSaveBar, PageSaveProvider, usePageSave } from "@/components/ui/page-save-bar"
+import { PageSaveBar, PageSaveGuardBridge, PageSaveProvider, usePageSave, type PageSaveGuardRef } from "@/components/ui/page-save-bar"
 import { ConfirmDialog } from "@/components/ui/confirm-dialog"
 import type { PipelineRunRecord } from "@/hooks/use-pipeline-run-records"
 import { isActiveRunStatus } from "@/hooks/use-pipeline-run-records"
@@ -52,6 +52,7 @@ export interface RoutinePageActionContext {
 }
 
 export interface RoutinePageProps {
+  saveGuardRef?: PageSaveGuardRef
   /** The page actions (Test, Run, ⋯ …), rendered into the top bar. */
   actions?: (ctx: RoutinePageActionContext) => React.ReactNode
   /** Put the actions in the page's SubBar (SubBarActions); inline without one. */
@@ -71,7 +72,7 @@ export interface RoutinePageProps {
   pills?: React.ReactNode
   /** Banners above the Overview: a proposal to approve, live runs. */
   top?: React.ReactNode
-  onChanged: () => void
+  onChanged: () => void | Promise<void>
   onRun: () => void
   onTest?: () => void
   onOpenRun: (runId: string) => void
@@ -82,6 +83,7 @@ export interface RoutinePageProps {
 export function RoutinePage(props: RoutinePageProps) {
   return (
     <PageSaveProvider>
+      <PageSaveGuardBridge guardRef={props.saveGuardRef} />
       <div className="relative flex h-full flex-col">
         <div className="flex-1 overflow-auto pb-24">
           <RoutinePageBody {...props} />

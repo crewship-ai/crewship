@@ -56,6 +56,7 @@ import { usePendingApproval } from "@/hooks/use-pending-approval"
 import { RoutineApprovalBanner } from "@/components/features/routines/routine-approval-banner"
 import { RoutineActionsMenu } from "./routine-actions-menu"
 import { RoutineProposalAsk, type RoutineAskDefinition } from "./routine-proposal-ask"
+import type { PageSaveGuardRef } from "@/components/ui/page-save-bar"
 import { RoutinePage, type RoutinePageActionContext } from "./routine-page"
 import { RoutineLiveRunBanner } from "./routine-live-run-banner"
 import { RoutineDryRunReport, type DryRunResult } from "./routine-dry-run-report"
@@ -137,6 +138,7 @@ export interface RoutineDetail {
 }
 
 interface Props {
+  saveGuardRef?: PageSaveGuardRef
   workspaceId: string
   slug: string
   onClose: () => void
@@ -164,6 +166,7 @@ export function RoutinesDetailPanel({
   crewName,
   routines,
   actionsInBar,
+  saveGuardRef,
   onOpenRoutine,
 }: Props) {
   const router = useRouter()
@@ -758,6 +761,7 @@ export function RoutinesDetailPanel({
       {routine && (
         <div className="flex-1 overflow-hidden">
           <RoutinePage
+            saveGuardRef={saveGuardRef}
             key={routine.slug}
             routine={routine}
             workspaceId={workspaceId}
@@ -771,8 +775,9 @@ export function RoutinesDetailPanel({
             actions={pageActions}
             actionsInBar={actionsInBar}
             onChanged={() => {
-              fetchRoutine()
+              const refresh = fetchRoutine()
               onChanged()
+              return refresh
             }}
             onRun={startRun}
             onTest={published ? startTest : undefined}

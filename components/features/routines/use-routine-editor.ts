@@ -55,7 +55,7 @@ export interface RoutineEditor {
   reset: () => void
 }
 
-export function useRoutineEditor(workspaceId: string, routine: RoutineDetail, onChanged: () => void, enabled = true): RoutineEditor {
+export function useRoutineEditor(workspaceId: string, routine: RoutineDetail, onChanged: () => void | Promise<void>, enabled = true): RoutineEditor {
   const slug = routine.slug
   const [name, setName] = React.useState(routine.name ?? "")
   const [description, setDescription] = React.useState(routine.description ?? "")
@@ -221,7 +221,8 @@ export function useRoutineEditor(workspaceId: string, routine: RoutineDetail, on
       } else if (identityDirty) {
         toast.success("Name and purpose saved")
       }
-      onChanged()
+      // Keep Save and leave pending until the refreshed routine reflects the write.
+      await onChanged()
       return true
     } catch (e) {
       const message = e instanceof Error ? e.message : String(e)
