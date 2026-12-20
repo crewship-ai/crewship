@@ -13,8 +13,10 @@ import (
 	"github.com/crewship-ai/crewship/internal/chatbridge"
 	"github.com/crewship-ai/crewship/internal/conversation"
 	"github.com/crewship-ai/crewship/internal/logcollector"
+	"github.com/crewship-ai/crewship/internal/managedlaunch"
 	"github.com/crewship-ai/crewship/internal/orchestrator"
 	"github.com/crewship-ai/crewship/internal/provider"
+	"github.com/crewship-ai/crewship/internal/testutil"
 )
 
 // ---------------------------------------------------------------------------
@@ -72,6 +74,7 @@ type orchCovContainer struct {
 	ensureErr         error
 	agentStream       string
 	execScripts       []string
+	managedArgs       []string
 	// inspectExit is the exit code ExecInspect reports for the agent exec.
 	// Zero (the default) is a clean exit; non-zero drives RunAgent to
 	// return a post-stream error while the streamed usage is already
@@ -101,6 +104,10 @@ func (m *orchCovContainer) Exec(_ context.Context, cfg provider.ExecConfig) (*pr
 		joined += "\n" + string(raw)
 	}
 	m.execScripts = append(m.execScripts, joined)
+	if len(cfg.Cmd) > 3 && cfg.Cmd[0] == managedlaunch.LauncherPath && cfg.Cmd[1] == "--managed-launch" {
+		m.managedArgs = cfg.Cmd[3:]
+		return &provider.ExecResult{ExecID: "exec-agent", Reader: io.NopCloser(strings.NewReader(m.agentStream))}, nil
+	}
 	if strings.Contains(joined, "tmux new-session") && strings.Contains(joined, "agent-cov-agent") {
 		return &provider.ExecResult{ExecID: "exec-agent", Reader: io.NopCloser(strings.NewReader(m.agentStream))}, nil
 	}
@@ -196,6 +203,14 @@ INSERT INTO agents (id, crew_id, slug) VALUES ('agent_cov', 'crew_cov', 'cov-age
 	if err != nil {
 		t.Fatalf("construct runner: %v", err)
 	}
+	return r
+}
+
+func newCodexRunnerRig(t *testing.T, c *orchCovContainer, resolver *orchCovResolver) *OrchestratorRunner {
+	t.Helper()
+	managed := testutil.NewManagedCodex(t, resolver.info.CrewID, c)
+	r := newOrchRunnerRigProvider(t, managed, resolver)
+	r.orch.SetManagedLaunchResolver(managed.Resolve)
 	return r
 }
 
