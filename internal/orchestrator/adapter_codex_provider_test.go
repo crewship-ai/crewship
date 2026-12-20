@@ -66,18 +66,44 @@ func TestCodexAdapter_DoesNotRouteWithoutSidecarOrCredential(t *testing.T) {
 	}
 }
 
-func TestCodexAdapter_AdmittedCrewSandboxOverride(t *testing.T) {
-	t.Setenv("CREWSHIP_CODEX_SANDBOX_MODE", "danger-full-access")
-	for _, tc := range []struct{ profile, want string }{
-		{"FULL", "danger-full-access"},
-		{"CODING", "danger-full-access"},
-		{"MINIMAL", "read-only"},
+// The crew container is the boundary for tool-enabled Codex, as for Claude
+// Code. No consent, environment override or sidecar state changes that, and
+// MINIMAL stays read-only.
+func TestCodexAdapterContainerBoundary(t *testing.T) {
+	t.Setenv("CREWSHIP_CODEX_SANDBOX_MODE", "")
+	for _, tc := range []struct {
+		name, profile, mode string
+		active, skip        bool
+		want                string
+	}{
+		{"coding", "CODING", "restricted", true, false, "danger-full-access"},
+		{"full", "FULL", "free", true, false, "danger-full-access"},
+		{"default profile", "", "", false, false, "danger-full-access"},
+		{"no sidecar", "CODING", "restricted", false, true, "danger-full-access"},
+		{"minimal", "MINIMAL", "free", true, false, "read-only"},
 	} {
-		cmd := (codexAdapter{}).BuildCommand(AgentRunRequest{ToolProfile: tc.profile, codexOuterSandbox: true})
-		at := slices.Index(cmd, "--sandbox")
-		if at < 0 || cmd[at+1] != tc.want {
-			t.Errorf("profile %s: sandbox = %v, want %s", tc.profile, cmd, tc.want)
-		}
+		t.Run(tc.name, func(t *testing.T) {
+			cmd := (codexAdapter{}).BuildCommand(AgentRunRequest{ToolProfile: tc.profile, NetworkMode: tc.mode,
+				runtimeNetworkKnown: true, sidecarActive: tc.active, sidecarHealthy: tc.active, SkipSidecar: tc.skip})
+			at := slices.Index(cmd, "--sandbox")
+			if at < 0 || cmd[at+1] != tc.want {
+				t.Fatalf("sandbox = %v, want %s", cmd, tc.want)
+			}
+			if !slices.Contains(cmd, "approval_policy=never") {
+				t.Fatal("missing non-interactive approval policy")
+			}
+			for _, arg := range cmd {
+				if strings.HasPrefix(arg, "sandbox_workspace_write.") {
+					t.Fatalf("nested sandbox option emitted: %v", cmd)
+				}
+			}
+		})
+	}
+	// The retired global override is no longer consulted either way.
+	t.Setenv("CREWSHIP_CODEX_SANDBOX_MODE", "danger-full-access")
+	cmd := (codexAdapter{}).BuildCommand(AgentRunRequest{ToolProfile: "MINIMAL"})
+	if at := slices.Index(cmd, "--sandbox"); at < 0 || cmd[at+1] != "read-only" {
+		t.Fatalf("override changed MINIMAL: %v", cmd)
 	}
 }
 
@@ -100,43 +126,5 @@ func TestBuildEnvVarsSidecar_CodexCustomProviderKeepsRealKeyOut(t *testing.T) {
 	}
 	if !strings.Contains(joined, "OPENAI_API_KEY=sk-dummy-crewship-sidecar") {
 		t.Fatalf("Codex disposable key missing:\n%s", joined)
-	}
-}
-
-func TestCodexAdapterNonInteractiveNetwork(t *testing.T) {
-	for _, tc := range []struct {
-		name, profile, mode                 string
-		known, active, healthy, skip, outer bool
-		want                                string
-	}{
-		{"restricted", "CODING", "restricted", true, true, true, false, false, "true"},
-		{"free", "FULL", "free", true, true, true, false, false, "true"},
-		{"request only", "CODING", "free", false, true, true, false, false, "false"},
-		{"unknown policy", "FULL", "", true, true, true, false, false, "false"},
-		{"missing sidecar", "FULL", "restricted", true, false, false, false, false, "false"},
-		{"unhealthy", "CODING", "restricted", true, true, false, false, false, "false"},
-		{"peer", "CODING", "restricted", true, true, true, true, false, "false"},
-		{"unknown profile", "", "restricted", true, true, true, false, false, "false"},
-		{"minimal", "MINIMAL", "free", true, true, true, false, true, ""},
-		{"outer", "FULL", "restricted", true, true, true, false, true, ""},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			cmd := (codexAdapter{}).BuildCommand(AgentRunRequest{
-				ToolProfile: tc.profile, NetworkMode: tc.mode, runtimeNetworkKnown: tc.known,
-				sidecarActive: tc.active, sidecarHealthy: tc.healthy, SkipSidecar: tc.skip, codexOuterSandbox: tc.outer,
-			})
-			if !slices.Contains(cmd, "approval_policy=never") {
-				t.Fatal("missing non-interactive approval policy")
-			}
-			var got string
-			for _, arg := range cmd {
-				if value, ok := strings.CutPrefix(arg, "sandbox_workspace_write.network_access="); ok {
-					got = value
-				}
-			}
-			if got != tc.want {
-				t.Fatalf("network = %q, want %q", got, tc.want)
-			}
-		})
 	}
 }

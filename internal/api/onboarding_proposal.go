@@ -24,18 +24,18 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/crewship-ai/crewship/internal/llm"
 	"log/slog"
 	"net/http"
 	"strings"
 	"time"
 	"unicode/utf8"
 
+	"github.com/crewship-ai/crewship/internal/llm"
+
 	"github.com/crewship-ai/crewship/internal/avatarstyle"
 	"github.com/crewship-ai/crewship/internal/database"
 	"github.com/crewship-ai/crewship/internal/encryption"
 	"github.com/crewship-ai/crewship/internal/journal"
-	"github.com/crewship-ai/crewship/internal/managedlaunch"
 	"github.com/crewship-ai/crewship/internal/skills/bundled"
 )
 
@@ -617,9 +617,6 @@ func (h *OnboardingProposalHandler) deployStoredOnboardingProposal(ctx context.C
 
 	agentIDs := make([]string, 0, len(payload.Agents))
 	for _, agent := range payload.Agents {
-		if err := checkFreshCodexCrew(agent.CLIAdapter, agent.ToolProfile); err != nil {
-			return nil, payload, "", err
-		}
 		agentID := generateCUID()
 		storedSecret, _, encErr := encryption.EncryptAtRest(generateWebhookSecret())
 		if encErr != nil {
@@ -724,10 +721,6 @@ func (h *OnboardingProposalHandler) Apply(w http.ResponseWriter, r *http.Request
 
 	result, payload, createdAt, err := h.deployStoredOnboardingProposal(r.Context(), wsID, id)
 	if err != nil {
-		if errors.Is(err, errCodexPreparation) || errors.Is(err, managedlaunch.ErrCodexDocker) {
-			writeProblem(w, r, http.StatusConflict, err.Error())
-			return
-		}
 		if errors.Is(err, errOnboardingProposalAlreadyApplied) {
 			result, replayErr := h.replayAppliedResult(r.Context(), wsID, id)
 			if replayErr != nil {

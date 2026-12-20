@@ -9,10 +9,11 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
-	"github.com/crewship-ai/crewship/internal/resourcelifecycle"
 	"net/http"
 	"slices"
 	"strings"
+
+	"github.com/crewship-ai/crewship/internal/resourcelifecycle"
 
 	"github.com/crewship-ai/crewship/internal/avatarstyle"
 	"github.com/crewship-ai/crewship/internal/devcontainer"
@@ -22,29 +23,30 @@ import (
 )
 
 type updateCrewRequest struct {
-	Name                   *string   `json:"name"`
-	Slug                   *string   `json:"slug"`
-	Description            *string   `json:"description"`
-	Color                  *string   `json:"color"`
-	Icon                   *string   `json:"icon"`
-	AvatarStyle            *string   `json:"avatar_style"`
-	ContainerMemoryMB      *int      `json:"container_memory_mb"`
-	ContainerCPUs          *float64  `json:"container_cpus"`
-	ContainerTTLHours      *int      `json:"container_ttl_hours"`
-	NetworkMode            *string   `json:"network_mode"`
-	NetworkChangeSource    string    `json:"network_change_source"`
-	AddAllowedDomain       *string   `json:"add_allowed_domain"`
-	AllowedDomains         *[]string `json:"allowed_domains"`
-	AllowPrivateEndpoints  *bool     `json:"allow_private_endpoints"`
-	AllowCodexOuterSandbox *bool     `json:"allow_codex_outer_sandbox"`
-	MCPConfigJSON          *string   `json:"mcp_config_json"`
-	EscalationConfig       *string   `json:"escalation_config"`
-	IssuePrefix            *string   `json:"issue_prefix"`
-	RuntimeImage           *string   `json:"runtime_image"`
-	DevcontainerConfig     *string   `json:"devcontainer_config"`
-	MiseConfig             *string   `json:"mise_config"`
-	ServicesJSON           *string   `json:"services_json"`
-	ExpectedServicesJSON   *string   `json:"expected_services_json"` // optional client snapshot CAS; omitted preserves legacy callers
+	Name                  *string   `json:"name"`
+	Slug                  *string   `json:"slug"`
+	Description           *string   `json:"description"`
+	Color                 *string   `json:"color"`
+	Icon                  *string   `json:"icon"`
+	AvatarStyle           *string   `json:"avatar_style"`
+	ContainerMemoryMB     *int      `json:"container_memory_mb"`
+	ContainerCPUs         *float64  `json:"container_cpus"`
+	ContainerTTLHours     *int      `json:"container_ttl_hours"`
+	NetworkMode           *string   `json:"network_mode"`
+	NetworkChangeSource   string    `json:"network_change_source"`
+	AddAllowedDomain      *string   `json:"add_allowed_domain"`
+	AllowedDomains        *[]string `json:"allowed_domains"`
+	AllowPrivateEndpoints *bool     `json:"allow_private_endpoints"`
+	// Deprecated: accepted and stored for compatibility, no effect.
+	AllowCodexOuterSandbox *bool   `json:"allow_codex_outer_sandbox"`
+	MCPConfigJSON          *string `json:"mcp_config_json"`
+	EscalationConfig       *string `json:"escalation_config"`
+	IssuePrefix            *string `json:"issue_prefix"`
+	RuntimeImage           *string `json:"runtime_image"`
+	DevcontainerConfig     *string `json:"devcontainer_config"`
+	MiseConfig             *string `json:"mise_config"`
+	ServicesJSON           *string `json:"services_json"`
+	ExpectedServicesJSON   *string `json:"expected_services_json"` // optional client snapshot CAS; omitted preserves legacy callers
 	// MaxEphemeralAgents is the hire-flow quota (see v103 migration
 	// + agents_hire.go). PR-G surfaces this on the policy panel so
 	// operators can raise/lower the cap without dropping to the CLI.

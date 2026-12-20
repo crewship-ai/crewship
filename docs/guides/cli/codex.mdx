@@ -150,21 +150,14 @@ codex exec --json --sandbox <mode> --config approval_policy=never --model <m> --
 
 ### Shell permissions in containers
 
-Non-interactive runs reject Codex escalation requests. Crewship approvals still
-apply. For CODING and FULL with workspace-write, shell networking requires a
-known free or restricted policy from the reserved runtime and a healthy active
-sidecar. Restricted crews retain their proxy allowlist. Check the
-`network.egress` event for the requested host. An approval or namespace error
-before the request reaches the proxy cannot be fixed by adding a domain.
-
-If bubblewrap cannot create a namespace, the nested shell cannot start.
-A workspace OWNER or ADMIN who accepts the entire crew as the trust boundary
-can run `crewship crew update <crew> --allow-codex-outer-sandbox=true`.
-This authorizes qualification on the next run. Rebuild the environment if the
-image lacks a locked native Codex artifact and immutable revision evidence.
-Recreate a stale runtime if its launcher mount fails qualification. Consent
-alone does not require a rebuild. A failed preflight refuses execution.
-Set the flag to false to revoke consent for new runs. MINIMAL stays read-only.
+Like Claude Code, Codex uses the crew container as its isolation boundary.
+CODING and FULL run with `--sandbox danger-full-access`, so the shell works on
+every supported server without a nested namespace or any operator step.
+MINIMAL stays read-only. Non-interactive runs reject Codex escalation requests
+and Crewship approvals still apply. Network access follows the crew network
+policy and the sidecar proxy; restricted crews retain their allowlist. Check the
+`network.egress` event for the requested host. See the
+[CLI sandbox model](https://github.com/crewship-ai/crewship/blob/main/docs/specs/codex-outer-sandbox.md).
 
 ### Verify a shell command
 

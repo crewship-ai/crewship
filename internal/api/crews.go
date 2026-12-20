@@ -445,7 +445,9 @@ type crewResponse struct {
 	// AllowPrivateEndpoints (#961) opts this crew into reaching a
 	// private/LAN model endpoint (RFC1918/loopback); link-local/metadata
 	// stay blocked regardless. Default false = strict SSRF fence.
-	AllowPrivateEndpoints  bool                 `json:"allow_private_endpoints"`
+	AllowPrivateEndpoints bool `json:"allow_private_endpoints"`
+	// Deprecated: stored for compatibility, no effect. Tool-enabled Codex
+	// always uses the crew container boundary.
 	AllowCodexOuterSandbox bool                 `json:"allow_codex_outer_sandbox"`
 	MCPConfigJSON          *string              `json:"mcp_config_json,omitempty"`
 	EscalationConfig       *string              `json:"escalation_config,omitempty"`

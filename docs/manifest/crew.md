@@ -76,7 +76,7 @@ spec:
 | `spec.runtime_image` | string | **yes** | Base image the devcontainer build extends. No sane default exists, so the manifest requires it explicitly. |
 | `spec.devcontainer` | object | no | devcontainer.json overlay (see below). |
 | `spec.mise` | object | no | `.mise.toml` overlay (see below). |
-| `spec.allow_codex_outer_sandbox` | boolean | no | Explicit workspace owner or administrator consent for qualified Codex outer isolation. |
+| `spec.allow_codex_outer_sandbox` | boolean | no | Deprecated, no effect. Accepted for compatibility. |
 | `spec.services` | []object | no | Sidecar containers (see below). `services: []` clears all sidecars; an absent key leaves them alone. |
 
 ### `spec.devcontainer`
@@ -144,18 +144,9 @@ Two caveats worth knowing:
 
 ### `spec.allow_codex_outer_sandbox`
 
-Use the literal boolean `true` to grant consent or `false` to revoke it.
-Omission preserves the current setting on update. New crews start with
-consent off. Neither a Codex tool pin nor a `CODEX_CLI` agent grants consent.
-Exports omit the setting even when enabled.
-
-Changes use the same audited PATCH as `crew update` and require a workspace
-owner or administrator. Runtime qualification and preflight still apply.
-For a new crew, apply creates it first and sends explicit consent separately
-using the returned ID. If the server denies the change or fails to confirm
-the requested value, apply reports an error. The crew remains in place.
-Retry the same manifest as an authorized user in the default upsert mode.
-Apply matches the existing slug and skips writes once the settings match.
+Deprecated, no effect. Tool-enabled Codex always uses the crew container
+boundary. Apply still accepts and stores the boolean so existing manifests
+keep working. Exports omit it.
 
 ### `spec.mise`
 

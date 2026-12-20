@@ -1,17 +1,8 @@
 package provider
 
-import (
-	"context"
-	"github.com/crewship-ai/crewship/internal/managedlaunch"
-)
-
-// CodexOuterSandboxProvider proves the actual reserved runtime is suitable to
-// replace Codex's nested sandbox. Missing capability must refuse opt-in.
-type CodexOuterSandboxProvider interface {
-	AttestCodexOuterSandbox(context.Context, string, string, managedlaunch.Descriptor) error
-}
-
-// CodexSandboxEvidence deliberately contains no prompt or credential fields.
+// CodexSandboxEvidence records that a tool-enabled Codex run executes inside
+// the crew container boundary without Codex's nested sandbox. It deliberately
+// contains no prompt or credential fields.
 type CodexSandboxEvidence struct {
 	WorkspaceID    string `json:"workspace_id"`
 	CrewID         string `json:"crew_id"`
@@ -21,6 +12,6 @@ type CodexSandboxEvidence struct {
 	Status         string `json:"status"`
 	Source         string `json:"source"`
 	ImageID        string `json:"image_id"`
-	ArtifactSHA256 string `json:"artifact_sha256"`
-	RevisionID     string `json:"revision_id"`
+	ArtifactSHA256 string `json:"artifact_sha256,omitempty"`
+	RevisionID     string `json:"revision_id,omitempty"`
 }
