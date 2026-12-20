@@ -1,6 +1,7 @@
 "use client"
 
 import * as React from "react"
+import { flushSync } from "react-dom"
 import { toast } from "@/lib/toast"
 import { apiFetch } from "@/lib/api-fetch"
 import { extractProblemDetail } from "@/lib/problem-details"
@@ -55,7 +56,13 @@ export interface RoutineEditor {
   reset: () => void
 }
 
-export function useRoutineEditor(workspaceId: string, routine: RoutineDetail, onChanged: () => void, enabled = true): RoutineEditor {
+export function useRoutineEditor(
+  workspaceId: string,
+  routine: RoutineDetail,
+  onChanged: () => void | Promise<void>,
+  enabled = true,
+  { savedRefresh = false, onSaved }: { savedRefresh?: boolean; onSaved?: () => Promise<void> } = {},
+): RoutineEditor {
   const slug = routine.slug
   const [name, setName] = React.useState(routine.name ?? "")
   const [description, setDescription] = React.useState(routine.description ?? "")
@@ -72,13 +79,26 @@ export function useRoutineEditor(workspaceId: string, routine: RoutineDetail, on
   const [unavailable, setUnavailable] = React.useState(false)
   const [busy, setBusy] = React.useState(false)
   const [refusal, setRefusal] = React.useState<string | null>(null)
+  const [saved, setSaved] = React.useState<{ name: string; description: string; appearance: typeof appearance } | null>(null)
   const [epoch, setEpoch] = React.useState(0)
+
+  const baseName = saved?.name ?? routine.name ?? ""
+  const baseDescription = saved?.description ?? routine.description ?? ""
+  const identityDirty = name.trim() !== baseName.trim() || description.trim() !== baseDescription.trim()
+  const definitionDirty = !same(doc, base)
+  const published = (routine.head_version ?? 0) > 0 && !routine.draft_only
+  const appearanceDirty = !published && !same(appearance, saved?.appearance ?? { icon: resolveRoutineIcon(routine), color: resolveRoutineColor(routine) })
+  const dirty = identityDirty || definitionDirty || appearanceDirty
 
   // Open on the current draft's definition when there is one, so an edit
   // lands as the next revision of that draft rather than a fork of the
-  // published version. Reloads after every save (the draft revision moves).
+  // published version. The save response advances the draft revision directly.
   React.useEffect(() => {
     if (!enabled) return
+    // Keep the submitted draft revision for compare-and-set while newer
+    // edits are pending. A clean refresh can load the new server baseline.
+    if (savedRefresh && saved && dirty) return
+    setSaved(null)
     setName(routine.name ?? "")
     setDescription(routine.description ?? "")
     setAppearance({ icon: resolveRoutineIcon(routine), color: resolveRoutineColor(routine) })
@@ -113,15 +133,10 @@ export function useRoutineEditor(workspaceId: string, routine: RoutineDetail, on
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [enabled, slug, workspaceId, routine.draft?.revision, routine.definition_hash, epoch])
 
-  const identityDirty = name.trim() !== (routine.name ?? "").trim() || description.trim() !== (routine.description ?? "").trim()
-  const definitionDirty = !same(doc, base)
-  const published = (routine.head_version ?? 0) > 0 && !routine.draft_only
-  const appearanceDirty = !published && !same(appearance, { icon: resolveRoutineIcon(routine), color: resolveRoutineColor(routine) })
-  const dirty = identityDirty || definitionDirty || appearanceDirty
   const changeCount = React.useMemo(() => {
     let n = 0
-    if (name.trim() !== (routine.name ?? "").trim()) n++
-    if (description.trim() !== (routine.description ?? "").trim()) n++
+    if (name.trim() !== baseName.trim()) n++
+    if (description.trim() !== baseDescription.trim()) n++
     if (appearanceDirty) n++
     const keys = new Set([...Object.keys(doc), ...Object.keys(base)])
     for (const k of keys) {
@@ -133,7 +148,7 @@ export function useRoutineEditor(workspaceId: string, routine: RoutineDetail, on
       } else if (!same(doc[k], base[k])) n++
     }
     return n
-  }, [name, description, appearanceDirty, doc, base, routine.name, routine.description])
+  }, [name, description, appearanceDirty, doc, base, baseName, baseDescription])
   const saveAsDraft = definitionDirty || (!published && dirty)
   const nextRevision = (envelope?.revision ?? routine.draft?.revision ?? 0) + 1
 
@@ -198,10 +213,10 @@ export function useRoutineEditor(workspaceId: string, routine: RoutineDetail, on
         const baseline = envelope
         // An input-only edit must retain identity already authored in the
         // draft instead of replacing it with the published page's metadata.
-        const draftName = name.trim() !== (routine.name ?? "").trim()
+        const draftName = name.trim() !== baseName.trim()
           ? name.trim()
           : asString(baseline.document.name) || asString(doc.display_name) || name.trim() || slug
-        const draftDescription = description.trim() !== (routine.description ?? "").trim()
+        const draftDescription = description.trim() !== baseDescription.trim()
           ? description.trim()
           : typeof baseline.document.description === "string" ? baseline.document.description
             : typeof doc.description === "string" ? doc.description : description.trim()
@@ -221,7 +236,15 @@ export function useRoutineEditor(workspaceId: string, routine: RoutineDetail, on
       } else if (identityDirty) {
         toast.success("Name and purpose saved")
       }
-      onChanged()
+      // Acknowledge only what was submitted. New edits remain dirty even
+      // when the user has typed the pre-save value back into a field.
+      // Publish the submitted baseline to the save bar before a fast
+      // refresh can settle in the same React batch as the write.
+      flushSync(() => {
+        setSaved({ name, description, appearance })
+        setBase(doc)
+      })
+      await (onSaved ?? onChanged)()
       return true
     } catch (e) {
       const message = e instanceof Error ? e.message : String(e)
@@ -259,6 +282,13 @@ export function useRoutineEditor(workspaceId: string, routine: RoutineDetail, on
     refusal,
     setRefusal,
     save,
-    reset: () => setEpoch((n) => n + 1),
+    reset: () => {
+      if (!saved) return setEpoch((n) => n + 1)
+      setName(saved.name)
+      setDescription(saved.description)
+      setAppearance(saved.appearance)
+      setDocState(clone(base))
+      setRefusal(null)
+    },
   }
 }
