@@ -154,3 +154,77 @@ it("does not keep a saved routine across workspaces when the same slug fails to 
   expect(screen.queryByLabelText("Purpose")).toBeNull()
   expect(screen.queryByText(/Changes saved, but/)).toBeNull()
 })
+
+// An unpublished routine always returns 404 on the published route. Its
+// identity, definition and revision come from the separate draft read.
+function draftOnly() {
+  const draft = (revision: number, description: string) => ({
+    id: "draft-1", slug: "daily", revision, base_pipeline_id: "", base_revision: 0,
+    document: { name: "Daily", description, definition: { description } },
+  })
+  const writes = vi.fn<(body: ReturnType<typeof draft>) => Promise<Response>>()
+    .mockResolvedValueOnce(Response.json(draft(2, "Edited")))
+  const read = vi.fn<() => Promise<Response>>()
+  vi.mocked(apiFetch).mockImplementation(async (url, init) => {
+    const path = String(url).split("?")[0]
+    if (path.endsWith("/pipelines/daily")) return Response.json({}, { status: 404 })
+    if (path.endsWith("/pipelines/daily/draft")) {
+      return writes.mock.calls.length ? read() : Response.json(draft(1, "Original"))
+    }
+    if (path.endsWith("/pipelines/drafts") && init?.method === "POST") return writes(JSON.parse(String(init.body)))
+    return Response.json([])
+  })
+  return { draft, writes, read }
+}
+
+it.each([false, true])("draft retry retains edits and the acknowledged revision (concurrent write: %s)", async (concurrent) => {
+  const { draft, writes, read } = draftOnly()
+  let finish!: (response: Response) => void
+  read.mockReturnValueOnce(new Promise<Response>((resolve) => { finish = resolve }))
+    .mockImplementation(async () => Response.json(concurrent ? draft(3, "Remote") : draft(2, "Edited")))
+  const dialog = await editAndGoBack()
+  fireEvent.click(dialog.getByRole("button", { name: "Save and leave" }))
+  await waitFor(() => expect(read).toHaveBeenCalledTimes(1))
+  expect(writes).toHaveBeenCalledWith(expect.objectContaining({ revision: 1, document: expect.objectContaining({ description: "Edited" }) }))
+  fireEvent.change(screen.getByLabelText("Purpose"), { target: { value: "Newer" } })
+  await act(async () => finish(Response.json({}, { status: 503 })))
+  expect(screen.getByText(/Changes saved, but/)).toBeVisible()
+  expect(screen.getByLabelText("Purpose")).toHaveValue("Newer")
+  const beforeRetry = vi.mocked(apiFetch).mock.calls.length
+  fireEvent.click(screen.getByRole("button", { name: "Retry" }))
+  await waitFor(() => expect(read).toHaveBeenCalledTimes(2))
+  const retryCalls = vi.mocked(apiFetch).mock.calls.slice(beforeRetry)
+  expect(retryCalls.map(([url, init]) => [String(url), init?.method ?? "GET"])).toEqual([
+    ["/api/v1/workspaces/ws/pipelines/daily", "GET"],
+    ["/api/v1/workspaces/ws/pipelines/daily/draft", "GET"],
+  ])
+  expect(writes).toHaveBeenCalledTimes(1)
+  expect(window.location.search).toContain("slug=daily")
+  expect(screen.getByLabelText("Purpose")).toHaveValue("Newer")
+
+  writes.mockResolvedValueOnce(concurrent ? Response.json({}, { status: 409 }) : Response.json(draft(3, "Newer")))
+  if (!concurrent) read.mockImplementation(async () => Response.json(draft(3, "Newer")))
+  fireEvent.click(screen.getByRole("button", { name: "Back to Routines" }))
+  fireEvent.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: "Save and leave" }))
+  await waitFor(() => expect(writes).toHaveBeenCalledTimes(2))
+  expect(writes.mock.calls[1][0]).toMatchObject({ id: "draft-1", slug: "daily", revision: 2, document: { description: "Newer" } })
+  if (concurrent) {
+    expect(await screen.findByText(/Someone saved a newer draft/)).toBeVisible()
+    expect(screen.getByLabelText("Purpose")).toHaveValue("Newer")
+    expect(window.location.search).toContain("slug=daily")
+    expect(read).toHaveBeenCalledTimes(2)
+  } else {
+    await waitFor(() => expect(window.location.search).not.toContain("slug="))
+  }
+})
+
+it.each([401, 403, 404])("removes the saved draft editor after a draft GET %i", async (status) => {
+  const { read, writes } = draftOnly()
+  read.mockResolvedValueOnce(Response.json({}, { status }))
+  const dialog = await editAndGoBack()
+  fireEvent.click(dialog.getByRole("button", { name: "Save and leave" }))
+  await waitFor(() => expect(screen.queryByLabelText("Purpose")).toBeNull())
+  expect(screen.queryByText(/Changes saved, but/)).toBeNull()
+  expect(writes).toHaveBeenCalledTimes(1)
+  expect(read).toHaveBeenCalledTimes(1)
+})

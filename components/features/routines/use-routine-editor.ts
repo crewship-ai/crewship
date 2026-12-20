@@ -1,6 +1,7 @@
 "use client"
 
 import * as React from "react"
+import { flushSync } from "react-dom"
 import { toast } from "@/lib/toast"
 import { apiFetch } from "@/lib/api-fetch"
 import { extractProblemDetail } from "@/lib/problem-details"
@@ -237,8 +238,12 @@ export function useRoutineEditor(
       }
       // Acknowledge only what was submitted. New edits remain dirty even
       // when the user has typed the pre-save value back into a field.
-      setSaved({ name, description, appearance })
-      setBase(doc)
+      // Publish the submitted baseline to the save bar before a fast
+      // refresh can settle in the same React batch as the write.
+      flushSync(() => {
+        setSaved({ name, description, appearance })
+        setBase(doc)
+      })
       await onSaved()
       return true
     } catch (e) {

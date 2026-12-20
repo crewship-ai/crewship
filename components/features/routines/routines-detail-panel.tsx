@@ -275,7 +275,10 @@ export function RoutinesDetailPanel({
       accept(r)
     } catch (e) {
       if (ctrl.signal.aborted) return
-      if (e instanceof TypeError && preserveAfterSave()) return
+      // For unpublished routines the detail 404 leads to a second GET.
+      // Only a transient draft failure can keep the previously loaded editor.
+      const draftUnavailable = routine?.draft_only && e instanceof RoutineDraftError && e.status >= 500 && e.status < 600
+      if ((e instanceof TypeError || draftUnavailable) && preserveAfterSave()) return
       setError(e instanceof Error ? e.message : String(e))
       // Stale data from the previous slug would be misleading next
       // to a "fetch failed" banner; clear so the panel reflects the
