@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -20,6 +21,10 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	cerrdefs "github.com/containerd/errdefs"
+	"github.com/moby/moby/client"
+	"golang.org/x/sys/unix"
 
 	"github.com/crewship-ai/crewship/internal/managedlaunch"
 	"github.com/crewship-ai/crewship/internal/provider"
@@ -259,4 +264,103 @@ func TestCodexOuterActualNativeDocker(t *testing.T) {
 		t.Fatalf("kernel controls did not refuse before Codex: code%d running%t calls%d read%v inspect%v %s", code, running, calls.Load(), readErr, err, deniedOutput)
 	}
 
+	// Keep synthetic credentials in the admitted crew and caller only.
+	docker("exec", "--user", "1001:1001", id, "/bin/sh", "-ec", `cd /tmp/outer-fixture-home/codex
+printf '%s' '{"token":"fixture-probe-token"}' >auth.json
+test -s auth.json`)
+	t.Run("offline probe timeout", func(t *testing.T) {
+		t.Setenv("OPENAI_API_KEY", "fixture-probe-key")
+		t.Setenv("CREWSHIP_AGENT_TOKEN", "fixture-probe-token")
+		t.Setenv("CODEX_HOME", "/tmp/outer-fixture-home/codex")
+		b := &slowCodexProbe{Provider: p, fd: -1}
+		start := time.Now()
+		err := probeCodexImage(ctx, b, &codexGeneration{managed: true, outer: true, image: image, container: id})
+		if b.fd >= 0 {
+			defer unix.Close(b.fd)
+		}
+		if len(b.ref.RuntimeID) != 64 {
+			t.Fatalf("probe did not supply an immutable container ID: %v", err)
+		}
+		_, inspectErr := p.DockerClient().ContainerInspect(ctx, b.ref.RuntimeID, client.ContainerInspectOptions{})
+		if !cerrdefs.IsNotFound(inspectErr) {
+			if inspectErr == nil {
+				_ = p.RemoveSandbox(ctx, b.ref)
+			}
+			t.Fatalf("probe container removal unconfirmed: %v", inspectErr)
+		}
+		if !errors.Is(err, errCodexProbe) || !errors.Is(b.execErr, context.DeadlineExceeded) || b.fd < 0 || !b.removed || time.Since(start) < 15*time.Second || time.Since(start) >= 30*time.Second {
+			t.Fatalf("expected isolated sleep, timeout and deferred removal before keeper expiry: probe=%v exec=%v started=%t removed=%t", err, b.execErr, b.fd >= 0, b.removed)
+		}
+		fds := []unix.PollFd{{Fd: int32(b.fd), Events: unix.POLLIN}}
+		if n, err := unix.Poll(fds, 1000); err != nil || n != 1 || fds[0].Revents&unix.POLLIN == 0 {
+			t.Fatalf("probe process exit unconfirmed: events=%d err=%v", fds[0].Revents, err)
+		}
+		t.Log("verified isolated probe start, deadline, container removal and process exit")
+	})
+}
+
+// Only the fixed probe payload changes. Keep the actual Docker exec, timeout,
+// shell environment, image, cleanup context and sandbox ownership checks.
+type slowCodexProbe struct {
+	*dockerprovider.Provider
+	ref     provider.SandboxRef
+	fd      int
+	execErr error
+	removed bool
+}
+
+func (b *slowCodexProbe) ExecSandbox(ctx context.Context, r provider.SandboxRef, s provider.SandboxExec) (provider.SandboxExecResult, error) {
+	b.ref = r
+	if len(s.Command) != 3 || s.Command[0] != "/bin/sh" || s.Command[1] != "-c" || s.Command[2] != "printf crewship-codex-shell-ok" {
+		return provider.SandboxExecResult{}, provider.ErrSandboxDenied
+	}
+	s.Command = []string{"/bin/sh", "-ec", `test "$HOME" = /crewship-sandbox-home
+test "$CODEX_HOME" = "$HOME"
+test ! -e "$CODEX_HOME/auth.json"
+test ! -e "$HOME/.codex/auth.json"
+test ! -e /tmp/outer-fixture-home/codex/auth.json
+test -z "$OPENAI_API_KEY$CREWSHIP_AGENT_TOKEN$NATIVE_TEST_TOKEN$NATIVE_TEST_FILE"
+exec /bin/sleep 117`}
+	done := make(chan struct{})
+	var out provider.SandboxExecResult
+	go func() {
+		defer close(done)
+		out, b.execErr = b.Provider.ExecSandbox(ctx, r, s)
+	}()
+	tick := time.NewTicker(50 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		select {
+		case <-done:
+			return out, b.execErr
+		case <-tick.C:
+			// The shell replaces itself only after every isolation assertion.
+			c, err := b.DockerClient().ContainerInspect(ctx, r.RuntimeID, client.ContainerInspectOptions{})
+			if err != nil || len(c.Container.ExecIDs) != 1 {
+				continue
+			}
+			e, err := b.DockerClient().ExecInspect(ctx, c.Container.ExecIDs[0], client.ExecInspectOptions{})
+			if err != nil || e.ContainerID != r.RuntimeID || !e.Running || e.PID <= 0 {
+				continue
+			}
+			fd, err := unix.PidfdOpen(e.PID, 0)
+			if err != nil {
+				continue
+			}
+			args, err := os.ReadFile(fmt.Sprintf("/proc/%d/cmdline", e.PID))
+			if err != nil || string(args) != "/bin/sleep\x00117\x00" {
+				unix.Close(fd)
+				continue
+			}
+			b.fd = fd
+			<-done
+			return out, b.execErr
+		}
+	}
+}
+
+func (b *slowCodexProbe) RemoveSandbox(ctx context.Context, r provider.SandboxRef) error {
+	err := b.Provider.RemoveSandbox(ctx, r)
+	b.removed = err == nil && r == b.ref
+	return err
 }
