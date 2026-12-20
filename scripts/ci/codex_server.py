@@ -55,14 +55,21 @@ def docker(*args):
     return execute(["docker", *args])
 
 
-def verify_signature(image):
+def verify_signature(image, *, nightly=False):
     require(re.fullmatch(re.escape(SERVER) + DIGEST, image), "official digest required")
-    signed = execute(["cosign", "verify", "--certificate-identity-regexp",
-                      r"^https://github\.com/crewship-ai/crewship/\.github/workflows/release\.yml@",
+    if nightly:
+        identity = ["--certificate-identity",
+                    "https://github.com/crewship-ai/crewship/.github/workflows/nightly.yml@refs/heads/main"]
+    else:
+        identity = ["--certificate-identity-regexp",
+                    r"^https://github\.com/crewship-ai/crewship/\.github/workflows/release\.yml@"]
+    signed = execute(["cosign", "verify", *identity,
                       "--certificate-oidc-issuer", "https://token.actions.githubusercontent.com",
                       "--output", "json", image], timeout=120)
-    require(any(s["critical"]["image"]["docker-manifest-digest"] == image.split("@")[1]
-                for s in json.loads(signed)), "missing release signature for digest")
+    repo, digest = image.split("@")
+    require(any(s["critical"]["image"]["docker-manifest-digest"] == digest
+                and (not nightly or s["critical"]["identity"]["docker-reference"] == repo)
+                for s in json.loads(signed)), "missing matching image signature")
 
 
 def image_binary(image):
@@ -301,7 +308,8 @@ def probe(api, workspace, crew, slug):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument("--nightly", action="store_true", help="require the main nightly signature")
     parser.add_argument("--image", required=True)
     parser.add_argument("--workspace", required=True)
     parser.add_argument("--crew", required=True)
@@ -310,13 +318,14 @@ def main():
     if not all(re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}", v) for v in (opts.workspace, opts.crew)):
         parser.error("invalid fixture ID")
     token = os.environ.pop("CREWSHIP_TOKEN", "")
-    report = dict(passed=False, phase="preflight", slug="codex-check-" + secrets.token_hex(10))
+    report = dict(passed=False, phase="preflight", channel="nightly" if opts.nightly else "release",
+                  slug="codex-check-" + secrets.token_hex(10))
     with private_report(opts.output) as output:
         try:
             require(token.strip(), "missing fixture owner token")
             require(sys.platform == "linux" and not os.getenv("DOCKER_HOST") and docker("context", "inspect", "--format",
                     "{{.Endpoints.docker.Host}}").startswith("unix://"), "local Linux Docker required")
-            verify_signature(opts.image)
+            verify_signature(opts.image, nightly=opts.nightly)
             binary = image_binary(opts.image)
             target = inspect_target(opts.image, binary)
             report.update(target, image=opts.image, server_sha256=binary, uid=1001, phase="save")

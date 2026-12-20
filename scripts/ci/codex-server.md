@@ -1,16 +1,25 @@
 # Default Docker server refuses a tool-enabled Codex agent
 
 This manual Crewship 1.0 check depends on the save-time contract from
-[#5963](https://github.com/crewship-ai/crewship/pull/5963) at `dc563e7aac`.
-Use a signed release containing that change. An older image without the
-readiness response fails preflight before any write.
+[#5963](https://github.com/crewship-ai/crewship/pull/5963) at `5ca1cb0378`.
+Use a signed image containing that change. Older images without the
+readiness response fail preflight before the probe writes.
+
+By default the runner requires the `release.yml` signature. For a nightly,
+take the official image and digest from the published nightly's
+`image-manifest.json` and check its SHA. Before starting Compose, verify
+the digest as in [Nightly Smoke](../../.github/workflows/nightly-smoke.yml)
+with GitHub's OIDC issuer `https://token.actions.githubusercontent.com` and
+the exact identity `https://github.com/crewship-ai/crewship/.github/workflows/nightly.yml@refs/heads/main`.
+Append `--nightly` to the Python command below only for that case. Neither
+mode falls back to the other. The report records the selected `channel`.
 
 Use an isolated, disposable Linux Docker host with a trusted local daemon,
 Compose supporting `!reset`, cosign and Python 3.11+. Follow the
 [installation guide](../../docs/guides/install.mdx) for production Compose
 secrets and signature verification. Set `CREWSHIP_SERVER_IMAGE` to the verified
 `ghcr.io/crewship-ai/crewship@sha256:…` digest. The test override selects
-the release image and removes port publication. Keep the default user,
+the verified image and removes port publication. Keep the default user,
 named volumes, socket proxy and networks. Before sending the owner token,
 the runner requires project `codex-acceptance`, the Docker, localfs and bbolt
 providers, and no sandbox override. Both internal bridge networks must
@@ -31,6 +40,12 @@ It checks the address against the network membership, binds to the bridge
 gateway and verifies the connected peer, container ID, start time, network
 and endpoint before each authenticated request. It follows no redirects.
 
+On a fresh server, follow [first-run setup](../../docs/quickstart.mdx)
+with a unique disposable owner and the private one-time setup code.
+Keep the password and token out of logs, command arguments and artifacts.
+For unattended setup, capture the bootstrap response privately. The
+`crewship init` command prints the bearer to stderr.
+
 Use a small, idle test workspace with a crew and room for one more agent.
 In that crew, have the owner create a control agent through the regular
 agent form. Keep it idle and wait for provisioning and journal writes to
@@ -45,7 +60,7 @@ python3 scripts/ci/codex_server.py --image "$CREWSHIP_SERVER_IMAGE" \
   --workspace "$WORKSPACE_ID" --crew "$CREW_ID" --output "$EVIDENCE/refusal.json"
 ```
 
-The check verifies the release signature and compares PID 1 with a clean
+The check verifies the selected signature and compares PID 1 with a clean
 binary copied from a stopped reference container. It checks UID and GID
 1001 and reads crew readiness. Before the write it allows up to 15 polls
 for provisioning to stop and two identical roster and journal reads one
@@ -63,6 +78,9 @@ The runner creates a private report (0600) in a 0700 directory. It never
 starts an agent. If the server unexpectedly accepts the save, inspect the
 reported slug on the disposable host before retiring the fixture.
 
+After inspection, revoke the token and retire the entire disposable host
+including the control agent and its volumes. Keep only the private report.
+
 Run `python3 -B scripts/ci/test_codex_server.py` for offline checks.
 The fixture uses the Docker Compose CLI to render the files without a daemon.
-An offline run leaves the release image unverified.
+Offline tests do not verify a published image.

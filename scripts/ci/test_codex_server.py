@@ -57,21 +57,25 @@ class CodexServerTest(unittest.TestCase):
     def test_only_verified_refusal_exits_zero(self):
         target = dict(address="172.21.0.2", server="fixture", started="first")
         with tempfile.TemporaryDirectory() as home:
-            for n, after in enumerate((target, dict(target, started="second"))):
+            for n, after in enumerate((target, target, dict(target, started="second"))):
                 output = Path(home, str(n))
                 args = ["probe", "--workspace", "ws", "--crew", "crew", "--output", str(output),
                         "--image", c.SERVER + "a"*64]
+                if n:
+                    args.append("--nightly")
                 with patch("sys.argv", args), patch.dict(os.environ, {"CREWSHIP_TOKEN": "fixture"}, clear=True), \
-                        patch.object(c, "docker", return_value="unix:///fixture"), patch.object(c, "verify_signature"), \
+                        patch.object(c, "docker", return_value="unix:///fixture"), patch.object(c, "verify_signature") as verify, \
                         patch.object(c, "image_binary", return_value="hash"), patch("sys.stderr"), \
                         patch.object(c, "inspect_target", side_effect=[target, after]), patch.object(c.time, "sleep"), \
                         patch.object(c, "request", side_effect=lambda *a, **kw: self.api(*a[3:], **kw)), \
                         patch.object(c.secrets, "token_hex", return_value="sample"):
                     self.expected_slug = "codex-check-sample"
-                    self.assertEqual(c.main(), n)
+                    self.assertEqual(c.main(), int(after != target))
                 report = json.loads(output.read_text())
-                self.assertIs(report["passed"], n == 0)
-                self.assertEqual(report["phase"], "save" if n else "save-refused")
+                verify.assert_called_once_with(c.SERVER + "a"*64, nightly=bool(n))
+                self.assertEqual(report["channel"], "nightly" if n else "release")
+                self.assertIs(report["passed"], after == target)
+                self.assertEqual(report["phase"], "save" if after != target else "save-refused")
                 self.assertNotIn("Authorization", output.read_text())
 
     def test_exact_refusal(self):
@@ -216,6 +220,29 @@ class CodexServerTest(unittest.TestCase):
         for response in ("[]", signature("b"*64)):
             with patch.object(c, "execute", return_value=response), self.assertRaises(c.Failure):
                 c.verify_signature(image)
+
+    def test_nightly_signature(self):
+        repo = "ghcr.io/crewship-ai/crewship"
+        digest = "sha256:" + "a"*64
+        image = repo + "@" + digest
+        def signature(name, value):
+            return json.dumps([{"critical": {"identity": {"docker-reference": name},
+                                             "image": {"docker-manifest-digest": value}}}])
+        with patch.object(c, "execute", return_value=signature(repo, digest)) as verify:
+            c.verify_signature(image, nightly=True)
+            verify.assert_called_once_with(["cosign", "verify", "--certificate-identity",
+                "https://github.com/crewship-ai/crewship/.github/workflows/nightly.yml@refs/heads/main",
+                "--certificate-oidc-issuer", "https://token.actions.githubusercontent.com",
+                "--output", "json", image], timeout=120)
+        for response in ("[]", signature("other", digest), signature(repo, "sha256:" + "b"*64)):
+            with patch.object(c, "execute", return_value=response), self.assertRaises(c.Failure):
+                c.verify_signature(image, nightly=True)
+        with patch.object(c, "execute") as verify, self.assertRaises(c.Failure):
+            c.verify_signature("other@" + digest, nightly=True)
+        verify.assert_not_called()
+        with patch.object(c, "execute", side_effect=c.Failure("untrusted")) as verify, self.assertRaises(c.Failure):
+            c.verify_signature(image, nightly=True)
+        verify.assert_called_once()
 
     def test_rendered_compose_before_owner_request(self):
         # Render the two files used by the manual check. Only daemon-assigned
