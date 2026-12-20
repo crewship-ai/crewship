@@ -68,7 +68,7 @@ func (c *covContainer) EnsureCrewRuntime(_ context.Context, _ provider.CrewConfi
 func (c *covContainer) StopCrewRuntime(_ context.Context, _ string) error   { return nil }
 func (c *covContainer) RemoveCrewRuntime(_ context.Context, _ string) error { return nil }
 func (c *covContainer) ContainerStatus(_ context.Context, id string) (*provider.ContainerStatus, error) {
-	return &provider.ContainerStatus{ID: id, ImageID: launchDescriptor().ImageID, AgentPath: "/usr/bin:/bin", Uptime: "first", State: "running"}, nil
+	return &provider.ContainerStatus{ID: id, ImageID: launchDescriptor().ImageID, Uptime: "first", State: "running"}, nil
 }
 func (c *covContainer) Exec(_ context.Context, cfg provider.ExecConfig) (*provider.ExecResult, error) {
 	// Drain stdin once, then hand the recorded call and the router each their

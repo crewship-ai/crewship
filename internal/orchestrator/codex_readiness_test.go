@@ -12,6 +12,9 @@ import (
 // No live Docker calls. Fail closed on missing output, timeout or failed teardown.
 type probeSandbox struct{}
 
+func (probeSandbox) ContainerPath(context.Context, string) (string, error) {
+	return "/opt/custom:/usr/bin", nil
+}
 func (probeSandbox) SandboxCapabilities() provider.SandboxCapabilities {
 	return provider.SandboxCapabilities{Offline: true, MaxLifetime: time.Minute}
 }
@@ -31,21 +34,24 @@ func (probeSandbox) RemoveSandbox(ctx context.Context, _ provider.SandboxRef) er
 
 type shellFixture struct {
 	launchContainer
-	onStatus        func()
-	start           string
-	probes, removed int
-	fail            string
-	cancel          context.CancelFunc
+	onStatus, onProbe func()
+	start             string
+	probes, removed   int
+	fail              string
+	cancel            context.CancelFunc
 }
 
 func (f *shellFixture) ContainerStatus(_ context.Context, id string) (*provider.ContainerStatus, error) {
 	if f.onStatus != nil {
 		f.onStatus()
 	}
-	return &provider.ContainerStatus{ID: id, ImageID: strings.TrimPrefix(launchDescriptor().ImageID, "sha256:"), AgentPath: "/opt/custom:/usr/bin", Uptime: f.start, State: "running"}, nil
+	return &provider.ContainerStatus{ID: id, ImageID: strings.TrimPrefix(launchDescriptor().ImageID, "sha256:"), Uptime: f.start, State: "running"}, nil
 }
 func (f *shellFixture) ExecSandbox(ctx context.Context, r provider.SandboxRef, s provider.SandboxExec) (provider.SandboxExecResult, error) {
 	f.probes++
+	if f.onProbe != nil {
+		f.onProbe()
+	}
 	args := strings.Join(append(s.Command, s.Env...), " ")
 	if !strings.Contains(args, "PATH=/opt/custom:/usr/bin ") || strings.Contains(args, "secret") || strings.Contains(args, "auth.json") || !strings.Contains(args, "CODEX_HOME="+provider.SandboxHome+" ") || !strings.Contains(args, "sandbox_mode=\"workspace-write\"") || s.Timeout <= 0 {
 		return provider.SandboxExecResult{}, provider.ErrSandboxDenied
@@ -137,5 +143,14 @@ func TestCodexActivationGeneration(t *testing.T) {
 	f.onStatus = func() { o.InvalidateCodexShell(r.AgentID) }
 	if _, err := verify(); err == nil || f.probes != 1 {
 		t.Fatal("reused invalidated activation")
+	}
+	f.onStatus = nil
+	f.onProbe = func() { o.InvalidateCodexShell(r.AgentID) }
+	if _, err := verify(); err == nil || f.probes != 2 || f.removed != 2 {
+		t.Fatal("invalidation during probe lost")
+	}
+	f.onProbe = nil
+	if _, err := verify(); err != nil || f.probes != 3 {
+		t.Fatal("invalidated probe reused", err)
 	}
 }

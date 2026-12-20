@@ -57,15 +57,15 @@ func (o *Orchestrator) verifyCodexActivation(ctx context.Context, r AgentRunRequ
 	}
 	ctx, cancel := context.WithTimeout(ctx, 25*time.Second)
 	defer cancel()
-	status := func() (string, string) {
+	started := func() string {
 		s, err := o.container.ContainerStatus(ctx, r.ContainerID)
 		if err != nil || s == nil || s.ID != r.ContainerID || s.State != "running" || dockerutil.ConfigImageID(s.ImageID) != r.runtimeImageID {
-			return "", ""
+			return ""
 		}
-		return s.Uptime, s.AgentPath // State.StartedAt changes even on restart of the same ID.
+		return s.Uptime // State.StartedAt changes even on restart of the same ID.
 	}
-	start, path := status()
-	key := codexGeneration{workspace: r.WorkspaceID, crew: r.CrewID, container: r.ContainerID, start: start, path: path, image: r.runtimeImageID,
+	start := started()
+	key := codexGeneration{workspace: r.WorkspaceID, crew: r.CrewID, container: r.ContainerID, start: start, path: managedlaunch.SafePath, image: r.runtimeImageID,
 		profile: r.ToolProfile, mode: r.NetworkMode, outer: r.codexOuterSandbox, network: codexNetworkAccess(r),
 		sidecar: r.sidecarActive, healthy: r.sidecarHealthy, skip: r.SkipSidecar}
 	if key.start == "" || ctx.Err() != nil {
@@ -76,6 +76,21 @@ func (o *Orchestrator) verifyCodexActivation(ctx context.Context, r AgentRunRequ
 		key.revision, key.digest, key.lock = d.RevisionID, d.SHA256, d.LockSHA256
 		key.binary = d.Path
 	} else {
+		// Container environment is immutable for this instance. Use the same
+		// lookup order as exec without forwarding the rest of the environment.
+		path := token.path
+		if token.container != r.ContainerID || token.start != start || token.binary != "codex" {
+			inspector, ok := o.container.(provider.ContainerPathProvider)
+			if !ok {
+				return nil, errCodexProbe
+			}
+			var err error
+			path, err = inspector.ContainerPath(ctx, r.ContainerID)
+			if err != nil {
+				return nil, errCodexProbe
+			}
+		}
+		key.path = path
 		// Never forward an agent/credential override to the offline probe.
 		for _, kv := range env {
 			if strings.HasPrefix(kv, "PATH=") && kv != "PATH="+path {
@@ -88,7 +103,7 @@ func (o *Orchestrator) verifyCodexActivation(ctx context.Context, r AgentRunRequ
 			}
 		}
 	}
-	if !o.currentCodexActivation(r.AgentID, token) {
+	if ctx.Err() != nil || !o.currentCodexActivation(r.AgentID, token) {
 		return nil, errCodexProbe
 	}
 	if *token == key {
@@ -97,7 +112,7 @@ func (o *Orchestrator) verifyCodexActivation(ctx context.Context, r AgentRunRequ
 	if err := probeCodexImage(ctx, backend, key); err != nil {
 		return nil, err
 	}
-	if at, p := status(); at != start || p != path || ctx.Err() != nil {
+	if started() != start || ctx.Err() != nil {
 		return nil, errCodexProbe
 	}
 	if !o.codexShell.CompareAndSwap(r.AgentID, token, &key) {
