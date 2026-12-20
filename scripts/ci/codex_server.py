@@ -3,6 +3,7 @@ import argparse
 import contextlib
 import hashlib
 import http.client
+import ipaddress
 import json
 import os
 from pathlib import Path
@@ -150,7 +151,19 @@ def check_proxy(server):
         for cid, endpoint in members.items():
             require(net["Id"] and net["Id"] == endpoint["NetworkID"] and endpoint["EndpointID"]
                     and net["Containers"][cid]["EndpointID"] == endpoint["EndpointID"], "wrong network endpoint")
-    return dict(proxy=proxy["Id"], proxy_started=proxy["State"]["StartedAt"],
+        # Only the server is attached to the agents bridge in this idle fixture.
+        if name == AGENTS:
+            ep = front[name]
+            ip = ipaddress.IPv4Interface(net["Containers"][server["Id"]]["IPv4Address"])
+            pool = one(net["IPAM"]["Config"], "expected one bridge subnet")
+            gateway = ipaddress.IPv4Address(pool["Gateway"])
+            require(str(ip.ip) == ep["IPAddress"] and ip.network.prefixlen == ep["IPPrefixLen"]
+                    and str(ip.network) == pool["Subnet"] and gateway in ip.network
+                    and ip.ip not in (gateway, ip.network.network_address, ip.network.broadcast_address)
+                    and any(ip.network.subnet_of(ipaddress.IPv4Network(cidr))
+                            for cidr in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")), "wrong bridge address")
+    return dict(address=str(ip.ip), gateway=str(gateway), endpoint=ep["EndpointID"],
+                proxy=proxy["Id"], proxy_started=proxy["State"]["StartedAt"],
                 networks={name: endpoint["NetworkID"] for name, endpoint in front.items()})
 
 
@@ -174,17 +187,15 @@ def check_process(server, expected):
 def inspect_target(reference, binary):
     image = json.loads(docker("image", "inspect", reference))[0]
     server = json.loads(docker("container", "inspect", "crewship"))[0]
-    cfg, ports = server["Config"], server["NetworkSettings"]["Ports"]
+    cfg = server["Config"]
     check_service(server, "crewship", "crewship")
     require(cfg["Image"] == reference and server["Image"] == image["Id"] and reference in image["RepoDigests"],
             "wrong Compose server image")
-    binding = one(ports["8080/tcp"], "expected a single server port")
-    require(binding["HostIp"] == "127.0.0.1" and binding["HostPort"].isdigit(), "loopback publication required")
     check_layout(server, image)
     transport = check_proxy(server)
     check_process(server["Id"], binary)
     return dict(**transport, project=PROJECT, server=server["Id"],
-                started=server["State"]["StartedAt"], port=int(binding["HostPort"]))
+                started=server["State"]["StartedAt"])
 
 
 @contextlib.contextmanager
@@ -203,11 +214,23 @@ def private_report(path):
         os.close(directory)
 
 
-def request(port, workspace, token, path, body=None, **query):
+def request(target, workspace, token, path, body=None, **query):
     # No redirect following or environment proxy. Never forward the owner token.
     url = "/api/v1/" + path + "?" + urlencode(dict(query, workspace_id=workspace))
     headers = {"Authorization": "Bearer " + token, "Content-Type": "application/json", "Cache-Control": "no-cache"}
-    with contextlib.closing(http.client.HTTPConnection("127.0.0.1", port, timeout=15)) as conn:
+    address = target["address"]
+    with contextlib.closing(http.client.HTTPConnection(address, 8080, timeout=15,
+                                                        source_address=(target["gateway"], 0))) as conn:
+        conn.auto_open = False
+        conn.connect()
+        # Pin this socket before sending credentials. A recycled bridge IP
+        # must still belong to the same running server and endpoint.
+        live = one(json.loads(docker("container", "inspect", target["server"])), "missing server")
+        ep = live["NetworkSettings"]["Networks"][AGENTS]
+        require(conn.sock.getpeername() == (address, 8080) and live["Id"] == target["server"]
+                and live["State"]["Running"] is True and live["State"]["StartedAt"] == target["started"]
+                and ep["IPAddress"] == address and ep["NetworkID"] == target["networks"][AGENTS]
+                and ep["EndpointID"] == target["endpoint"], "server endpoint changed")
         conn.request("GET" if body is None else "POST", url, None if body is None else json.dumps(body), headers)
         response = conn.getresponse()
         require(response.status == (200 if body is None else 409), f"unexpected {path} HTTP {response.status}")
@@ -254,7 +277,17 @@ def snapshot(api, workspace, crew, slug):
 
 
 def probe(api, workspace, crew, slug):
-    before = snapshot(api, workspace, crew, slug)
+    before = None
+    for _ in range(15):
+        status = api("crews/" + crew + "/provision")[0]["status"]
+        require(status in ("pending", "running", "idle", "completed", "failed"), "unknown provisioning state")
+        current = None if status in ("pending", "running") else snapshot(api, workspace, crew, slug)
+        if current is not None and current == before:
+            break
+        before = current
+        time.sleep(1)
+    else:
+        raise Failure("wait for provisioning and journal activity to settle")
     response, _ = api("agents", dict(crew_id=crew, name=slug, slug=slug, agent_role="AGENT",
                                      cli_adapter="CODEX_CLI", tool_profile="CODING"))
     require(response == {"code": "codex_shell_blocked", "error": "Codex shell blocked. " + REASON,
@@ -281,15 +314,15 @@ def main():
     with private_report(opts.output) as output:
         try:
             require(token.strip(), "missing fixture owner token")
-            require(not os.getenv("DOCKER_HOST") and docker("context", "inspect", "--format",
-                    "{{.Endpoints.docker.Host}}").startswith("unix://"), "local Docker required")
+            require(sys.platform == "linux" and not os.getenv("DOCKER_HOST") and docker("context", "inspect", "--format",
+                    "{{.Endpoints.docker.Host}}").startswith("unix://"), "local Linux Docker required")
             verify_signature(opts.image)
             binary = image_binary(opts.image)
             target = inspect_target(opts.image, binary)
             report.update(target, image=opts.image, server_sha256=binary, uid=1001, phase="save")
 
             def api(*args, **kwargs):
-                return request(target["port"], opts.workspace, token, *args, **kwargs)
+                return request(target, opts.workspace, token, *args, **kwargs)
 
             evidence = probe(api, opts.workspace, opts.crew, report["slug"])
             require(inspect_target(opts.image, binary) == target, "server changed during check")

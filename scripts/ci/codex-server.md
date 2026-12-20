@@ -6,11 +6,11 @@ Use a signed release containing that change. An older image without the
 readiness response fails preflight before any write.
 
 Use an isolated, disposable Linux Docker host with a trusted local daemon,
-Compose supporting `!override`, cosign and Python 3.11+. Follow the
+Compose supporting `!reset`, cosign and Python 3.11+. Follow the
 [installation guide](../../docs/guides/install.mdx) for production Compose
 secrets and signature verification. Set `CREWSHIP_SERVER_IMAGE` to the verified
 `ghcr.io/crewship-ai/crewship@sha256:…` digest. The test override selects
-the release image and publishes only on loopback. Keep the default user,
+the release image and removes port publication. Keep the default user,
 named volumes, socket proxy and networks. Before sending the owner token,
 the runner requires project `codex-acceptance`, the Docker, localfs and bbolt
 providers, and no sandbox override. Both internal bridge networks must
@@ -21,11 +21,20 @@ The proxy must have the default API permissions and read-only socket bind.
 ```bash
 docker compose -p codex-acceptance -f docker/docker-compose.prod.yml \
   -f scripts/ci/codex-server.compose.yml up -d --no-build --wait
+docker inspect --format '{{(index .NetworkSettings.Networks "crewship-agents").IPAddress}}' crewship
 ```
+
+Open the server on the Docker host at `http://<printed-IPv4>:8080` directly,
+with proxies disabled. The runner requires a single private IPv4 subnet on
+`crewship-agents` with its gateway on this host and only the server attached.
+It checks the address against the network membership, binds to the bridge
+gateway and verifies the connected peer, container ID, start time, network
+and endpoint before each authenticated request. It follows no redirects.
 
 Use a small, idle test workspace with a crew and room for one more agent.
 In that crew, have the owner create a control agent through the regular
-agent form. Keep it idle. Its existing creation receipt proves that the
+agent form. Keep it idle and wait for provisioning and journal writes to
+finish before running the check. Its existing creation receipt proves that the
 workspace journal is readable. Use fewer than 500 journal rows and at most
 500 agents. Supply a short-lived workspace owner token in `CREWSHIP_TOKEN`
 outside the checkout. Use full workspace and crew IDs and a fresh report
@@ -38,7 +47,10 @@ python3 scripts/ci/codex_server.py --image "$CREWSHIP_SERVER_IMAGE" \
 
 The check verifies the release signature and compares PID 1 with a clean
 binary copied from a stopped reference container. It checks UID and GID
-1001, reads crew readiness, then sends one new `CODEX_CLI` / `CODING`
+1001 and reads crew readiness. Before the write it allows up to 15 polls
+for provisioning to stop and two identical roster and journal reads one
+second apart. A failed build is terminal here. This checks only save-time
+policy. The runner sends one new `CODEX_CLI` / `CODING`
 agent to the public create endpoint. Success requires HTTP 409,
 `codex_shell_blocked`, the Docker-specific reason and actionable alternatives.
 The complete roster and journal must stay unchanged across both subsequent

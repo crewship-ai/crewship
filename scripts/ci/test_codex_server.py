@@ -15,6 +15,7 @@ import codex_server as c
 
 class CodexServerTest(unittest.TestCase):
     def setUp(self):
+        self.enterContext(patch.object(c.sys, "platform", "linux"))
         self.agent = dict(id="a", slug="control", crew_id="crew", workspace_id="ws",
                           cli_adapter="CLAUDE_CODE", tool_profile="CODING")
         self.event = dict(id="receipt", workspace_id="ws", entry_type="audit.entity_created",
@@ -27,6 +28,7 @@ class CodexServerTest(unittest.TestCase):
         self.roster = [self.agent]
         self.expected_slug = "probe"
         self.posts = 0
+        self.status = "idle"
         self.after = lambda: None
         self.headers = {"X-Total-Count": "1", "X-Offset": "0"}
 
@@ -38,6 +40,8 @@ class CodexServerTest(unittest.TestCase):
             self.posts += 1
             self.after()
             return self.reply, {}
+        if path == "crews/crew/provision":
+            return dict(status=self.status), {}
         if path == "crews/crew":
             self.assertEqual(query, {"codex_readiness": 1})
             return self.info, {}
@@ -51,7 +55,7 @@ class CodexServerTest(unittest.TestCase):
             return c.probe(self.api, "ws", "crew", "probe")
 
     def test_only_verified_refusal_exits_zero(self):
-        target = dict(port=8080, server="fixture", started="first")
+        target = dict(address="172.21.0.2", server="fixture", started="first")
         with tempfile.TemporaryDirectory() as home:
             for n, after in enumerate((target, dict(target, started="second"))):
                 output = Path(home, str(n))
@@ -73,6 +77,27 @@ class CodexServerTest(unittest.TestCase):
     def test_exact_refusal(self):
         self.assertEqual(self.probe()["code"], "codex_shell_blocked")
         self.assertEqual(self.posts, 1)
+
+    def test_wait_for_control(self):
+        self.status = "running"
+        with self.assertRaises(c.Failure):
+            self.probe()
+        self.assertEqual(self.posts, 0)
+
+        def settle(_):
+            self.status = "completed"
+            self.event["sequence"] = min(2, self.event.get("sequence", 0) + 1)
+
+        with patch.object(c.time, "sleep", side_effect=settle) as sleep:
+            self.after = lambda: self.assertEqual(sleep.call_count, 3)
+            c.probe(self.api, "ws", "crew", "probe")
+        self.assertEqual(self.posts, 1)
+
+    def test_journal_never_settles(self):
+        with patch.object(c.time, "sleep", side_effect=lambda _: self.event.update(n=self.event.get("n", 0) + 1)):
+            with self.assertRaises(c.Failure):
+                c.probe(self.api, "ws", "crew", "probe")
+        self.assertEqual(self.posts, 0)
 
     def test_wrong_refusal_or_missing_action(self):
         original = self.reply
@@ -117,7 +142,26 @@ class CodexServerTest(unittest.TestCase):
             self.probe()
 
     def test_http_status_is_mandatory(self):
-        with patch.object(c.http.client, "HTTPConnection") as conn:
+        target = dict(address="172.21.0.2", gateway="172.21.0.1", server="id", started="first",
+                      endpoint="ep", networks={c.AGENTS: "net"})
+        ep = dict(IPAddress=target["address"], EndpointID="ep", NetworkID="net")
+        live = dict(Id="id", State=dict(Running=True, StartedAt="first"),
+                    NetworkSettings=dict(Networks={c.AGENTS: ep}))
+        with patch.object(c.http.client, "HTTPConnection") as conn, patch.object(c, "docker") as inspect:
+            peer = conn.return_value.sock.getpeername
+            peer.return_value = (target["address"], 8080)
+            inspect.return_value = json.dumps([live])
+            for key in ("server", "started", "endpoint", "address"):
+                with self.assertRaises(c.Failure):
+                    c.request(dict(target, **{key: "changed"}), "ws", "fixture", "agents", {})
+                conn.return_value.request.assert_not_called()
+            inspect.assert_called_with("container", "inspect", "id")
+            peer.return_value = ("172.21.0.3", 8080)
+            with self.assertRaises(c.Failure):
+                c.request(target, "ws", "fixture", "agents", {})
+            conn.return_value.request.assert_not_called()
+            conn.assert_called_with(target["address"], 8080, timeout=15, source_address=(target["gateway"], 0))
+            peer.return_value = (target["address"], 8080)
             for status in (200, 201, 302, 401, 403, 409, 500):
                 response = io.BytesIO(json.dumps(self.reply).encode())
                 response.headers = Message()
@@ -125,10 +169,10 @@ class CodexServerTest(unittest.TestCase):
                 response.status = status
                 conn.return_value.getresponse.return_value = response
                 if status == 409:
-                    self.assertEqual(c.request(8080, "ws", "fixture", "agents", {})[0], self.reply)
+                    self.assertEqual(c.request(target, "ws", "fixture", "agents", {})[0], self.reply)
                 else:
                     with self.assertRaises(c.Failure):
-                        c.request(8080, "ws", "fixture", "agents", {})
+                        c.request(target, "ws", "fixture", "agents", {})
 
     def test_pid_one_identity_and_bytes(self):
         ids = "1001 1001 1001 1001"
@@ -184,6 +228,7 @@ class CodexServerTest(unittest.TestCase):
                                        "-f", "docker/docker-compose.prod.yml", "-f", "scripts/ci/codex-server.compose.yml",
                                        "config", "--format", "json"], env=env, cwd=root)
         spec = json.loads(raw)
+        self.assertFalse(spec["services"]["crewship"].get("ports"))
         records = {}
         for name, net in spec["networks"].items():
             labels = {"com.docker.compose.project": spec["name"], "com.docker.compose.network": name}
@@ -208,13 +253,15 @@ class CodexServerTest(unittest.TestCase):
             for key in cfg["networks"]:
                 net = records["network", key]
                 endpoint = name + "-" + key
-                net["Containers"][cid] = dict(EndpointID=endpoint)
-                networks[key] = dict(NetworkID=net["Id"], EndpointID=endpoint, Aliases=[service])
-            ports = {str(m["target"]) + "/tcp": [dict(HostIp=m["host_ip"], HostPort=str(m["published"]))]
-                     for m in cfg.get("ports", [])}
+                prefix = "172.21" if key == c.AGENTS else "172.22"
+                ip = prefix + (".0.2" if service == "crewship" else ".0.3")
+                net["IPAM"] = dict(Config=[dict(Subnet=prefix + ".0.0/16", Gateway=prefix + ".0.1")])
+                net["Containers"][cid] = dict(EndpointID=endpoint, IPv4Address=ip + "/16")
+                networks[key] = dict(NetworkID=net["Id"], EndpointID=endpoint, Aliases=[service],
+                                     IPAddress=ip, IPPrefixLen=16)
             records["container", name] = dict(Config=config, State=dict(Running=True, StartedAt="first"), Id=cid,
                                                Name="/" + name, HostConfig={}, Mounts=mounts, Image=image["Id"],
-                                               NetworkSettings=dict(Ports=ports, Networks=networks))
+                                               NetworkSettings=dict(Networks=networks))
 
         def docker(kind, action, name, *args):
             if kind == "context":
@@ -224,17 +271,29 @@ class CodexServerTest(unittest.TestCase):
 
         current = records
         with patch.object(c, "docker", side_effect=docker), patch.object(c, "check_process"):
-            self.assertEqual(c.inspect_target(reference, "hash")["project"], "codex-acceptance")
+            target = c.inspect_target(reference, "hash")
+            self.assertEqual(target["project"], "codex-acceptance")
+            self.assertEqual((target["address"], target["gateway"]), ("172.21.0.2", "172.21.0.1"))
             for change in ("project", "volume", "volume-type", "volume-ro", "container-provider",
                            "storage-provider", "state-provider", "override", "extra", "missing", "internal",
-                           "peer", "proxy-project", "alias", "socket", "image", "proxy-env", "network-id"):
+                           "peer", "proxy-project", "alias", "socket", "image", "proxy-env", "network-id",
+                           "address", "endpoint", "gateway", "prefix"):
                 with self.subTest(change=change), tempfile.TemporaryDirectory() as home:
                     current = copy.deepcopy(records)
                     server = current["container", "crewship"]
                     proxy = current["container", "crewship-docker-proxy"]
                     front = server["NetworkSettings"]["Networks"]
                     internal = current["network", "crewship-internal"]
-                    if change == "project":
+                    bridge = current["network", c.AGENTS]
+                    if change == "address":
+                        front[c.AGENTS]["IPAddress"] = "172.21.0.3"
+                    elif change == "endpoint":
+                        front[c.AGENTS]["EndpointID"] = "other"
+                    elif change == "gateway":
+                        bridge["IPAM"]["Config"][0]["Gateway"] = "172.21.0.2"
+                    elif change == "prefix":
+                        front[c.AGENTS]["IPPrefixLen"] = 24
+                    elif change == "project":
                         server["Config"]["Labels"]["com.docker.compose.project"] = "other"
                     elif change == "volume":
                         server["Mounts"][0]["Name"] = "other"
