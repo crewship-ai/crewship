@@ -372,6 +372,7 @@ func (h *AgentHandler) Update(w http.ResponseWriter, r *http.Request) {
 
 	_, adapterPresent := body["cli_adapter"]
 	checkSelection := adapterPresent || body["tool_profile"] != nil || crewChange
+	var selection codexSelection
 	var crew, adapter, profile string
 	if checkSelection {
 		if err := h.db.QueryRowContext(r.Context(), `SELECT COALESCE(crew_id,''),COALESCE(cli_adapter,''),COALESCE(tool_profile,'') FROM agents WHERE id=? AND workspace_id=? AND deleted_at IS NULL`, agentID, workspaceID).Scan(&crew, &adapter, &profile); err != nil {
@@ -392,8 +393,12 @@ func (h *AgentHandler) Update(w http.ResponseWriter, r *http.Request) {
 		if v, ok := body["tool_profile"].(string); ok {
 			tools = v
 		}
-		if (target != crew || next != adapter || profile == "MINIMAL") && !h.checkCodexSelection(w, r, workspaceID, target, next, tools) {
-			return
+		if target != crew || next != adapter || profile == "MINIMAL" {
+			var ready bool
+			selection, ready = h.codex.prepare(w, r, workspaceID, target, next, tools)
+			if !ready {
+				return
+			}
 		}
 	}
 
@@ -428,6 +433,9 @@ func (h *AgentHandler) Update(w http.ResponseWriter, r *http.Request) {
 			"SELECT crew_id, cli_adapter FROM agents WHERE id = ? AND workspace_id = ? AND deleted_at IS NULL",
 			agentID, workspaceID).Scan(&c, &a)
 		beforeCrewID, beforeAdapter = c.String, a.String
+	}
+	if !selection.current(w, r, tx) {
+		return
 	}
 	// A concurrent edit can turn a repair into an activation during runtime inspection.
 	if checkSelection && (crew != beforeCrewID || adapter != beforeAdapter || profile != previous["tool_profile"]) {

@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"net/http"
 	"os"
 	"path"
@@ -15,7 +16,7 @@ import (
 
 type codexInspector interface {
 	ManagedPilot(string) bool
-	InspectCodexRuntime(context.Context, string, string, string, string, bool, *managedlaunch.Descriptor) orchestrator.CodexRuntimeEvidence
+	InspectCodexRuntime(context.Context, string, string, string, string, string, string, bool, *managedlaunch.Descriptor) orchestrator.CodexRuntimeEvidence
 }
 
 type codexReadiness struct {
@@ -26,6 +27,15 @@ type codexReadiness struct {
 // A readiness read is advisory. Runtime admission still resolves authority
 // again against its own reservation. Never hold the SQLite writer during I/O.
 func (s codexReadiness) read(ctx context.Context, workspace, crew string) *managedlaunch.Readiness {
+	return s.readAgent(ctx, workspace, crew, "")
+}
+func (s codexReadiness) readAgent(ctx context.Context, workspace, crew, agent string) *managedlaunch.Readiness {
+	var profile string
+	if agent != "" {
+		if err := s.db.QueryRowContext(ctx, `SELECT tool_profile FROM agents WHERE workspace_id=? AND crew_id=? AND id=? AND deleted_at IS NULL AND cli_adapter='CODEX_CLI' AND tool_profile IN ('CODING','FULL')`, workspace, crew, agent).Scan(&profile); err != nil {
+			return &managedlaunch.Readiness{State: managedlaunch.Unknown, Path: "unknown", Next: []string{"Select a tool-enabled Codex agent in this crew."}}
+		}
+	}
 	var slug, cached string
 	var consent bool
 	if crew == "" || workspace == "" || s.db.QueryRowContext(ctx, `SELECT slug,COALESCE(cached_image,''),allow_codex_outer_sandbox FROM crews WHERE id=? AND workspace_id=? AND deleted_at IS NULL`, crew, workspace).Scan(&slug, &cached, &consent) != nil {
@@ -43,9 +53,21 @@ func (s codexReadiness) read(ctx context.Context, workspace, crew string) *manag
 		if pilot || consent {
 			d = build.descriptor
 		}
-		live = s.runtime.InspectCodexRuntime(ctx, workspace, crew, slug, image, consent, d)
+		live = s.runtime.InspectCodexRuntime(ctx, workspace, crew, slug, image, agent, profile, consent, d)
 	}
-	return assessCodex(build, live, cached, consent, pilot, orchestrator.LegacyCodexOverride(), os.Geteuid())
+	// A slow runtime inspection can overlap an adapter or consent change.
+	// Never present a result from the old selection as current evidence.
+	if live.Shell != "" {
+		var current int
+		if agent == "" || s.db.QueryRowContext(ctx, `SELECT 1 FROM agents a JOIN crews c ON c.id=a.crew_id AND c.workspace_id=a.workspace_id
+ WHERE a.workspace_id=? AND a.crew_id=? AND a.id=? AND a.deleted_at IS NULL AND c.deleted_at IS NULL
+ AND a.cli_adapter='CODEX_CLI' AND a.tool_profile=? AND c.allow_codex_outer_sandbox=? AND COALESCE(c.cached_image,'')=?`, workspace, crew, agent, profile, consent, cached).Scan(&current) != nil {
+			return &managedlaunch.Readiness{State: managedlaunch.Unknown, Path: "unknown", Next: []string{"Refresh the agent and crew settings before checking shell evidence."}}
+		}
+	}
+	report := assessCodex(build, live, cached, consent, pilot, orchestrator.LegacyCodexOverride(), os.Geteuid())
+	report.AgentID = agent
+	return report
 }
 
 func assessCodex(build launchCheck, live orchestrator.CodexRuntimeEvidence, cached string, consent, pilot, legacy bool, uid int) *managedlaunch.Readiness {
@@ -130,19 +152,49 @@ func assessCodex(build launchCheck, live orchestrator.CodexRuntimeEvidence, cach
 			r.State = managedlaunch.Blocked
 		}
 		if r.State != managedlaunch.ShellVerified {
-			r.Next = append(r.Next, "Verify a harmless shell command on the selected runtime. Keep isolation enabled.")
+			r.Next = append(r.Next, "Saving prepares the agent. Each nested run must pass a fixed shell probe before the task can start. Keep isolation enabled.")
 		}
 	}
 	return r
 }
 
-func (h *AgentHandler) checkCodexSelection(w http.ResponseWriter, r *http.Request, workspace, crew, adapter, profile string) bool {
+// A new crew has no runtime or consent yet. Preparation can build its image,
+// but must never override a known denial or grant authority to execute.
+var errCodexPreparation = errors.New("Remove the legacy global sandbox override before preparing a tool-enabled Codex agent. Keep isolation enabled.")
+
+func checkFreshCodexCrew(adapter, profile string) error {
+	if managedlaunch.WithTools(adapter, profile) && orchestrator.LegacyCodexOverride() {
+		return errCodexPreparation
+	}
+	return nil
+}
+
+type codexSelection struct {
+	workspace, crew string
+	consent         bool
+}
+
+func (s codexReadiness) prepare(w http.ResponseWriter, r *http.Request, workspace, crew, adapter, profile string) (codexSelection, bool) {
 	if !managedlaunch.WithTools(adapter, profile) || crew == "" {
+		return codexSelection{}, true
+	}
+	report := s.read(r.Context(), workspace, crew)
+	if report.State == managedlaunch.Blocked || report.Path == "unknown" {
+		writeJSON(w, http.StatusConflict, map[string]any{"error": report.Summary(), "code": "codex_shell_blocked", "codex_readiness": report})
+		return codexSelection{}, false
+	}
+	w.Header().Set("Crewship-Codex-Readiness", report.State)
+	return codexSelection{workspace, crew, report.Consent}, true
+}
+
+// The writer transaction spans this recheck and the corresponding agent write.
+func (s codexSelection) current(w http.ResponseWriter, r *http.Request, tx *sql.Tx) bool {
+	if s.crew == "" {
 		return true
 	}
-	report := h.codex.read(r.Context(), workspace, crew)
-	if report.State == managedlaunch.Blocked {
-		writeJSON(w, http.StatusConflict, map[string]any{"error": report.Summary(), "code": "codex_shell_blocked", "codex_readiness": report})
+	var consent bool
+	if err := tx.QueryRowContext(r.Context(), `SELECT allow_codex_outer_sandbox FROM crews WHERE id=? AND workspace_id=? AND deleted_at IS NULL`, s.crew, s.workspace).Scan(&consent); err != nil || consent != s.consent {
+		replyError(w, http.StatusConflict, "Crew isolation changed. Reload the crew before retrying.")
 		return false
 	}
 	return true

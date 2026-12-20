@@ -114,10 +114,13 @@ func (m *mockContainer) EnsureCrewRuntime(_ context.Context, _ provider.CrewConf
 }
 func (m *mockContainer) StopCrewRuntime(_ context.Context, _ string) error   { return nil }
 func (m *mockContainer) RemoveCrewRuntime(_ context.Context, _ string) error { return nil }
-func (m *mockContainer) ContainerStatus(_ context.Context, _ string) (*provider.ContainerStatus, error) {
-	return &provider.ContainerStatus{State: "running"}, nil
+func (m *mockContainer) ContainerStatus(_ context.Context, id string) (*provider.ContainerStatus, error) {
+	return &provider.ContainerStatus{ID: id, ImageID: launchDescriptor().ImageID, Uptime: "first", State: "running"}, nil
 }
 func (m *mockContainer) Exec(_ context.Context, cfg provider.ExecConfig) (*provider.ExecResult, error) {
+	if len(cfg.Cmd) > 1 && cfg.Cmd[0] == "codex" && cfg.Cmd[1] == "sandbox" {
+		return &provider.ExecResult{ExecID: "probe", Reader: io.NopCloser(strings.NewReader(probeOutput))}, nil
+	}
 	if m.preflightSucceeds && len(cfg.Cmd) == 1 && cfg.Cmd[0] == "sh" && cfg.Stdin != nil {
 		return &provider.ExecResult{ExecID: "preflight", Reader: io.NopCloser(strings.NewReader(preflightDoneMarker + "\n"))}, nil
 	}
@@ -590,6 +593,7 @@ func TestRunAgentScrubsCredentials(t *testing.T) {
 	handler := func(e AgentEvent) { events = append(events, e) }
 
 	err := o.RunAgent(context.Background(), AgentRunRequest{
+		WorkspaceID: "ws", CrewID: "crew",
 		AgentID:     "a1",
 		AgentSlug:   "test-agent",
 		ChatID:      "s1",
@@ -653,6 +657,7 @@ func TestRunAgentWithSidecar(t *testing.T) {
 	handler := func(e AgentEvent) { events = append(events, e) }
 
 	err := o.RunAgent(context.Background(), AgentRunRequest{
+		WorkspaceID: "ws", CrewID: "crew",
 		AgentID:     "a1",
 		AgentSlug:   "test-agent",
 		ChatID:      "s1",

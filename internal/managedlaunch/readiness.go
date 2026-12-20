@@ -8,6 +8,7 @@ import (
 
 // Readiness describes observed evidence. It never grants launch authority.
 type Readiness struct {
+	AgentID             string   `json:"agent_id,omitempty"`
 	State               string   `json:"state"`
 	Path                string   `json:"path"`
 	Installed           bool     `json:"installed"`

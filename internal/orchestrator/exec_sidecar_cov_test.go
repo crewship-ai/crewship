@@ -66,8 +66,8 @@ func (c *covContainer) EnsureCrewRuntime(_ context.Context, _ provider.CrewConfi
 }
 func (c *covContainer) StopCrewRuntime(_ context.Context, _ string) error   { return nil }
 func (c *covContainer) RemoveCrewRuntime(_ context.Context, _ string) error { return nil }
-func (c *covContainer) ContainerStatus(_ context.Context, _ string) (*provider.ContainerStatus, error) {
-	return &provider.ContainerStatus{State: "running"}, nil
+func (c *covContainer) ContainerStatus(_ context.Context, id string) (*provider.ContainerStatus, error) {
+	return &provider.ContainerStatus{ID: id, ImageID: launchDescriptor().ImageID, Uptime: "first", State: "running"}, nil
 }
 func (c *covContainer) Exec(_ context.Context, cfg provider.ExecConfig) (*provider.ExecResult, error) {
 	// Drain stdin once, then hand the recorded call and the router each their
@@ -86,6 +86,9 @@ func (c *covContainer) Exec(_ context.Context, cfg provider.ExecConfig) (*provid
 	c.calls = append(c.calls, recorded)
 	c.stdins = append(c.stdins, stdin)
 	c.mu.Unlock()
+	if len(cfg.Cmd) > 1 && cfg.Cmd[0] == "codex" && cfg.Cmd[1] == "sandbox" {
+		return &provider.ExecResult{ExecID: "probe", Reader: io.NopCloser(strings.NewReader(probeOutput))}, nil
+	}
 	if c.route != nil {
 		routed := cfg
 		if stdin != "" {

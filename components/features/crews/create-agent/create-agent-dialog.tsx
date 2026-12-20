@@ -250,8 +250,8 @@ export function CreateAgentDialog({
     !draft.customPrompt.trim()
   const learningReasonMissing = learningDraft !== null && learningDraft.reason.trim() === ""
   const codexCrew = crews.find(c => c.slug === draft.crewSlug)?.id ?? null
-  const readiness = useCodexReadiness(workspaceId, open ? codexCrew : null, draft.cliAdapter, draft.toolProfile)
   const alreadySelected = agent?.cli_adapter === "CODEX_CLI" && agent.crew_id === codexCrew && agent.tool_profile !== "MINIMAL"
+  const readiness = useCodexReadiness(workspaceId, open ? codexCrew : null, draft.cliAdapter, draft.toolProfile, alreadySelected && agent?.tool_profile === draft.toolProfile ? agent.id : undefined)
   const blocked = readiness?.state === "blocked" && !alreadySelected
   const valid = !blocked && isIdentityValid(draft) && ((!!agent && draft.llmProvider !== "AWS_BEDROCK") || !providerConfirmed || !!draft.llmModel.trim()) && !learningReasonMissing
   // What's blocking submit? Shown to the user as an inline hint so they

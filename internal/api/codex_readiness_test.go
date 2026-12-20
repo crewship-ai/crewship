@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -83,5 +84,80 @@ func TestCodexReadinessActivationAndRepair(t *testing.T) {
 		if !strings.Contains(r.Summary(), want) {
 			t.Fatalf("missing %s: %s", want, r.Summary())
 		}
+	}
+}
+
+func TestCodexReadinessCreationPaths(t *testing.T) {
+	t.Setenv("CREWSHIP_CODEX_SANDBOX_MODE", "danger-full-access")
+	t.Run("template override", func(t *testing.T) {
+		db := setupTestDB(t)
+		user := seedTestUser(t, db)
+		ws := seedTestWorkspace(t, db, user)
+		if _, err := db.Exec(`INSERT INTO crew_templates (id,name,slug,category,agents_json,is_builtin,workspace_id) VALUES ('execution','Execution','execution','CUSTOM',?,0,?)`, ctpAgentsJSON(t, "ANTHROPIC", "solo"), ws); err != nil {
+			t.Fatal(err)
+		}
+		req := httptest.NewRequest("POST", "/api/v1/crew-templates/execution/deploy", strings.NewReader(`{"crew_name":"Selected","crew_slug":"selected","llm_provider":"OPENAI","cli_adapter":"CODEX_CLI","llm_model":"gpt-5.5"}`))
+		req.SetPathValue("slug", "execution")
+		rec := httptest.NewRecorder()
+		NewCrewTemplateHandler(db, newTestLogger()).Deploy(rec, withWorkspaceUser(req, user, ws, "OWNER"))
+		var count int
+		if err := db.QueryRow("SELECT count(*) FROM crews WHERE slug='selected'").Scan(&count); err != nil || count != 0 || rec.Code != 409 {
+			t.Fatalf("%v %d %d %s", err, count, rec.Code, rec.Body.String())
+		}
+	})
+	t.Run("onboarding rechecks at apply", func(t *testing.T) {
+		t.Setenv("CREWSHIP_CODEX_SANDBOX_MODE", "")
+		h, user, ws := opFixture(t)
+		rec, proposal := opCreateRaw(t, h, user, ws, map[string]any{"crew_name": "Bespoke Crew", "llm_provider": "OPENAI", "agents": []map[string]string{{"name": "Solo Agent", "role": "Does the job"}}})
+		if rec.Code != 201 {
+			t.Fatal(rec.Body.String())
+		}
+		t.Setenv("CREWSHIP_CODEX_SANDBOX_MODE", "danger-full-access")
+		if rr := opApply(h, user, ws, proposal.ID, "OWNER", nil); rr.Code != 409 {
+			t.Fatalf("%d %s", rr.Code, rr.Body.String())
+		}
+		t.Setenv("CREWSHIP_CODEX_SANDBOX_MODE", "")
+		if rr := opApply(h, user, ws, proposal.ID, "OWNER", nil); rr.Code != 201 {
+			t.Fatalf("%d %s", rr.Code, rr.Body.String())
+		}
+	})
+	t.Run("internal", func(t *testing.T) {
+		h, ws, _ := newInternalStatusCovHandler(t)
+		crew := seedCrewRow(t, h.db, "crew-cov-1", ws, "Crew Cov", "crew-cov")
+		req := httptest.NewRequest("POST", "/api/v1/internal/agents?workspace_id="+ws, strings.NewReader(`{"name":"Agent","cli_adapter":"CODEX_CLI","crew_id":"`+crew+`"}`))
+		rec := httptest.NewRecorder()
+		h.CreateAgent(rec, req)
+		if rec.Code != 409 || !strings.Contains(rec.Body.String(), "codex_shell_blocked") {
+			t.Fatalf("%d %s", rec.Code, rec.Body.String())
+		}
+	})
+}
+
+type consentFlip struct {
+	codexInspector
+	rig *covACRig
+}
+
+func (c consentFlip) ManagedPilot(string) bool { return false }
+func (c consentFlip) InspectCodexRuntime(ctx context.Context, _, crew, _, _, _, _ string, _ bool, _ *managedlaunch.Descriptor) orchestrator.CodexRuntimeEvidence {
+	if _, err := c.rig.db.ExecContext(ctx, "UPDATE crews SET allow_codex_outer_sandbox=1 WHERE id=?", crew); err != nil {
+		panic(err)
+	}
+	return orchestrator.CodexRuntimeEvidence{}
+}
+func TestCodexReadinessRechecksConsentInWriter(t *testing.T) {
+	rig := newCovACRig(t)
+	createAgentWith(t, rig, "edit", "CLAUDE_CODE")
+	rig.h.codex.runtime = consentFlip{rig: rig}
+	var id, adapter string
+	if err := rig.db.QueryRow("SELECT id FROM agents WHERE slug='edit'").Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest("PATCH", "/api/v1/agents/"+id, strings.NewReader(`{"cli_adapter":"CODEX_CLI"}`))
+	req.SetPathValue("agentId", id)
+	rec := httptest.NewRecorder()
+	rig.h.Update(rec, withWorkspaceUser(req, rig.userID, rig.wsID, "OWNER"))
+	if err := rig.db.QueryRow("SELECT cli_adapter FROM agents WHERE id=?", id).Scan(&adapter); err != nil || adapter != "CLAUDE_CODE" || rec.Code != 409 || !strings.Contains(rec.Body.String(), "isolation changed") {
+		t.Fatalf("%v %s %d %s", err, adapter, rec.Code, rec.Body.String())
 	}
 }

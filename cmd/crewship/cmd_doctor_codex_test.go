@@ -20,10 +20,17 @@ func TestDoctorCodexCrew(t *testing.T) {
 					fmt.Fprint(w, "{}")
 					return
 				}
-				fmt.Fprintf(w, `{"codex_readiness":{"state":%q,"path":"nested"}}`, state)
+				fmt.Fprintf(w, `{"codex_readiness":{"state":%q,"path":"nested","agent_id":"a"}}`, state)
 			}))
 			defer s.Close()
-			got := checkCodexCrew(t.Context(), cli.NewClient(s.URL, "", "c012345678901234567890123"), "crew")
+			got := checkCodexCrew(t.Context(), cli.NewClient(s.URL, "", "c012345678901234567890123"), "crew", "a")
+			if state == "shell_verified" {
+				for _, other := range []string{"", "b"} {
+					if result := checkCodexCrew(t.Context(), cli.NewClient(s.URL, "", ""), "crew", other); result.status != "WARN" {
+						t.Fatalf("unscoped PASS %+v", result)
+					}
+				}
+			}
 			if got.status != want {
 				t.Fatalf("got %+v want %s", got, want)
 			}

@@ -616,6 +616,9 @@ func (h *OnboardingProposalHandler) deployStoredOnboardingProposal(ctx context.C
 
 	agentIDs := make([]string, 0, len(payload.Agents))
 	for _, agent := range payload.Agents {
+		if err := checkFreshCodexCrew(agent.CLIAdapter, agent.ToolProfile); err != nil {
+			return nil, payload, "", err
+		}
 		agentID := generateCUID()
 		storedSecret, _, encErr := encryption.EncryptAtRest(generateWebhookSecret())
 		if encErr != nil {
@@ -720,6 +723,10 @@ func (h *OnboardingProposalHandler) Apply(w http.ResponseWriter, r *http.Request
 
 	result, payload, createdAt, err := h.deployStoredOnboardingProposal(r.Context(), wsID, id)
 	if err != nil {
+		if errors.Is(err, errCodexPreparation) {
+			writeProblem(w, r, http.StatusConflict, err.Error())
+			return
+		}
 		if errors.Is(err, errOnboardingProposalAlreadyApplied) {
 			result, replayErr := h.replayAppliedResult(r.Context(), wsID, id)
 			if replayErr != nil {

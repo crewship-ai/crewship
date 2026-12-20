@@ -4,6 +4,7 @@ import { useEffect, useState } from "react"
 import { apiFetch } from "@/lib/api-fetch"
 
 interface Readiness {
+  agent_id?: string
   state: "installed" | "offline_startup" | "shell_verified" | "blocked" | "unknown"
   path: string
   reasons?: string[]
@@ -11,9 +12,9 @@ interface Readiness {
   next_steps?: string[]
 }
 
-export function useCodexReadiness(workspace: string, crew: string | null, adapter: string, profile: string) {
+export function useCodexReadiness(workspace: string, crew: string | null, adapter: string, profile: string, agentId?: string) {
   const enabled = adapter === "CODEX_CLI" && profile !== "MINIMAL"
-  const url = enabled && crew ? `/api/v1/crews/${encodeURIComponent(crew)}?workspace_id=${encodeURIComponent(workspace)}&codex_readiness=1` : null
+  const url = enabled && crew ? `/api/v1/crews/${encodeURIComponent(crew)}?workspace_id=${encodeURIComponent(workspace)}&codex_readiness=1${agentId ? `&codex_agent=${encodeURIComponent(agentId)}` : ""}` : null
   const [result, setResult] = useState<{ url: string; report?: Readiness }>()
   if (result && result.url !== url) setResult(undefined)
   useEffect(() => {
@@ -30,7 +31,10 @@ export function useCodexReadiness(workspace: string, crew: string | null, adapte
     return () => controller.abort()
   }, [url])
   if (!enabled) return null
-  if (result && result.url === url && result.report) return result.report
+  if (result && result.url === url && result.report) {
+    const report = result.report
+    if (report.agent_id === agentId && (agentId || report.state !== "shell_verified")) return report
+  }
   return { state: "unknown", path: "unknown" } as const
 }
 
@@ -39,7 +43,7 @@ const labels = {
   offline_startup: "Codex started offline. Shell unverified.",
   shell_verified: "Codex shell verified on this runtime.",
   blocked: "Codex shell blocked.",
-  unknown: "Codex shell unverified. Provision the crew and check readiness before relying on tools.",
+  unknown: "Codex shell unverified. Saving prepares the agent. A nested run must pass a shell probe before the task starts.",
 }
 
 export function CodexReadinessNotice({ report }: { report: Readiness | null }) {

@@ -56,8 +56,14 @@ func (c *launchContainer) AttestManagedLaunch(context.Context, string, managedla
 	}
 	return nil
 }
+func (c *launchContainer) ContainerStatus(_ context.Context, id string) (*provider.ContainerStatus, error) {
+	return &provider.ContainerStatus{ID: id, State: "running", Uptime: "start", ImageID: launchDescriptor().ImageID}, nil
+}
 func (c *launchContainer) Exec(ctx context.Context, cfg provider.ExecConfig) (*provider.ExecResult, error) {
 	c.commands = append(c.commands, cfg)
+	if len(cfg.Cmd) > 3 && cfg.Cmd[3] == "sandbox" {
+		return &provider.ExecResult{ExecID: "probe", Reader: io.NopCloser(strings.NewReader(probeOutput))}, nil
+	}
 	if len(cfg.Cmd) == 1 && cfg.Cmd[0] == "sh" && cfg.Stdin != nil {
 		return &provider.ExecResult{ExecID: "setup-exec", Reader: io.NopCloser(strings.NewReader(preflightDoneMarker + "\n"))}, nil
 	}
@@ -91,6 +97,14 @@ func TestManagedLaunchUsesCommonRunAdmissionAndDirectExec(t *testing.T) {
 			launched := 0
 			for _, cfg := range c.commands {
 				if len(cfg.Cmd) > 1 && cfg.Cmd[1] == "--managed-launch" {
+					if len(cfg.Cmd) > 3 && cfg.Cmd[3] == "sandbox" {
+						raw, _ := base64.RawURLEncoding.DecodeString(cfg.Cmd[2])
+						var probe managedlaunch.Descriptor
+						if json.Unmarshal(raw, &probe) != nil || !ValidRunID(probe.RunID) || probe.RunID == req.RunID || probe.Artifact != d.Artifact {
+							t.Fatal("probe must use the same artifact with a separate process identity")
+						}
+						continue
+					}
 					launched++
 					if cfg.Cmd[0] != managedlaunch.LauncherPath {
 						t.Fatal(cfg.Cmd)

@@ -27,7 +27,7 @@ export function RuntimeSection({
 }: RuntimeSectionProps) {
   const [pending, setPending] = useState<{ agentId: string; crew: string | null; patch: Record<string, unknown> } | null>(null)
   const preview = pending?.agentId === agent.id && pending.crew === agent.crew_id && agent.cli_adapter !== "CODEX_CLI" && agent.tool_profile !== "MINIMAL"
-  const readiness = useCodexReadiness(agent.workspace_id, agent.crew_id, preview ? "CODEX_CLI" : agent.cli_adapter, agent.tool_profile)
+  const readiness = useCodexReadiness(agent.workspace_id, agent.crew_id, preview ? "CODEX_CLI" : agent.cli_adapter, agent.tool_profile, preview ? undefined : agent.id)
   function selectAdapter(patch: Record<string, unknown>) {
     if (patch.cli_adapter === "CODEX_CLI" && agent.cli_adapter !== "CODEX_CLI" && agent.tool_profile !== "MINIMAL") {
       setPending({ agentId: agent.id, crew: agent.crew_id, patch })

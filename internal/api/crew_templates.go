@@ -184,6 +184,9 @@ func deployCrewTemplate(ctx context.Context, db *sql.DB, logger *slog.Logger, j 
 		if overrides.CLIAdapter != "" {
 			a.CLIAdapter, a.LLMProvider, a.LLMModel = overrides.CLIAdapter, overrides.Provider, overrides.LLMModel
 		}
+		if err := checkFreshCodexCrew(a.CLIAdapter, a.ToolProfile); err != nil {
+			return nil, err
+		}
 		agentID := generateCUID()
 		agentIDs = append(agentIDs, agentID)
 		// #1072/#1029: store the webhook secret encrypted at rest (fail-open
@@ -600,6 +603,10 @@ func (h *CrewTemplateHandler) Deploy(w http.ResponseWriter, r *http.Request) {
 	}
 	result, err := deployCrewTemplate(r.Context(), h.db, h.logger, h.journal, wsID, slug, body.CrewName, body.CrewSlug, overrides)
 	if err != nil {
+		if errors.Is(err, errCodexPreparation) {
+			writeProblem(w, r, http.StatusConflict, err.Error())
+			return
+		}
 		if errors.Is(err, errTemplateNotFound) {
 			writeProblem(w, r, http.StatusNotFound, "Template not found")
 			return

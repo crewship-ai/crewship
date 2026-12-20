@@ -28,6 +28,10 @@ func TestCodexSelection(t *testing.T) {
 	if note, err := CodexSelection(t.Context(), c, "c", "CODEX_CLI", "FULL", true); err != nil || !strings.Contains(note, "blocked") {
 		t.Fatalf("%v %s", err, note)
 	}
+	c.body = `{"codex_readiness":{"state":"shell_verified"}}`
+	if note, err := CodexSelection(t.Context(), c, "c", "CODEX_CLI", "FULL", false); err != nil || !strings.Contains(note, "unknown") {
+		t.Fatalf("unscoped verification %v %s", err, note)
+	}
 	c.body = "{}"
 	if note, err := CodexSelection(t.Context(), c, "c", "CODEX_CLI", "FULL", false); err != nil || !strings.Contains(note, "unknown") {
 		t.Fatalf("%v %s", err, note)

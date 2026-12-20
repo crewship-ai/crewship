@@ -75,6 +75,7 @@ func runInBandCase(t *testing.T, adapter, stream string, exitCodes ...int) (stri
 
 	err := o.RunAgent(context.Background(), AgentRunRequest{
 		AgentID:     "a1",
+		WorkspaceID: "ws", CrewID: "crew",
 		AgentSlug:   slug,
 		ChatID:      "s1",
 		RunID:       inBandRunID,

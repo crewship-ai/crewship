@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen } from "@testing-library/react"
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
 import { afterEach, expect, it, vi } from "vitest"
 import { RuntimeSection } from "../agent-canvas-tabs/runtime-section"
 import type { AgentRecord } from "../agent-canvas-tabs/types"
@@ -8,7 +8,7 @@ import { CodexReadinessNotice, useCodexReadiness } from "../codex-readiness"
 vi.mock("@/lib/api-fetch", () => ({ apiFetch: vi.fn() }))
 
 function View({ crew = "one", adapter = "CODEX_CLI", profile = "FULL" }) {
-  const report = useCodexReadiness("ws", crew, adapter, profile)
+  const report = useCodexReadiness("ws", crew, adapter, profile, "a")
   return <CodexReadinessNotice report={report} />
 }
 
@@ -25,7 +25,7 @@ it("skips other adapters and read-only Codex", () => {
 })
 
 it("never reuses verified evidence across crews or after closing", async () => {
-  const reply = (state: string) => new Response(JSON.stringify({ codex_readiness: { state, path: "nested" } }))
+  const reply = (state: string) => new Response(JSON.stringify({ codex_readiness: { agent_id: "a", state, path: "nested" } }))
   vi.mocked(apiFetch).mockResolvedValueOnce(reply("shell_verified")).mockResolvedValueOnce(reply("offline_startup")).mockResolvedValueOnce(reply("blocked"))
   const { rerender } = render(<View />)
   await screen.findByText(/verified on this runtime/)
@@ -58,4 +58,15 @@ it("previews a blocked model change without patching the agent", async () => {
   expect(patch).not.toHaveBeenCalled()
   fireEvent.click(screen.getByText("Cancel"))
   expect(screen.queryByRole("status")).toBeNull()
+})
+
+it("does not display another agent's shell observation", async () => {
+  vi.mocked(apiFetch).mockResolvedValueOnce(new Response(JSON.stringify({
+    codex_readiness: { state: "shell_verified", agent_id: "b", path: "nested" },
+  })))
+  render(<View />)
+  await act(async () => { await Promise.resolve() })
+  expect(apiFetch).toHaveBeenCalledWith(expect.stringContaining("codex_agent=a"), expect.anything())
+  expect(screen.queryByText(/verified on this runtime/)).toBeNull()
+  expect(screen.getByText(/Codex shell unverified/)).toBeTruthy()
 })

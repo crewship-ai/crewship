@@ -26,6 +26,25 @@ the operator to remove the override or opt in and qualify the selected crew.
 With consent it follows the same qualification as every other outer-isolated
 run. It never overrides MINIMAL. This is an intentional compatibility change.
 
+## Preparation and execution
+
+Creating an agent or switching adapters can prepare a missing image. This
+also applies to template deployment, onboarding and internal creation. No
+saved selection authorizes a task to execute. The common run path checks
+stored crew consent and the actual runtime for every dispatch.
+
+Before a nested tool-enabled Codex task starts, the agent UID runs a fixed
+`codex sandbox` shell command in the run directory with workspace-write
+and the same effective network setting as the task. The probe receives no
+prompt or credential arguments. Missing output, a failed command, an
+unconfirmed exit or a different runtime start prevents the task. Retrying
+after repair probes again. MINIMAL and other adapters skip this probe.
+Outer isolation still requires the separate checks below.
+
+Diagnostic observations belong to one agent and runtime start. A newer
+attempt supersedes the older one even when the older attempt finishes last.
+The doctor command checks these observations without starting a workload.
+
 ## Runtime and executable evidence
 
 A retained runtime-use reservation binds the concrete container throughout

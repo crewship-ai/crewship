@@ -25,7 +25,8 @@ func CodexSelection(ctx context.Context, c Client, crew, adapter, profile string
 		}
 	}
 	if response.Codex != nil && response.Codex.State == managedlaunch.ShellVerified {
-		return "", nil
+		// A crew-only response from an older server cannot verify this agent.
+		response.Codex = nil
 	}
 	summary := response.Codex.Summary()
 	if response.Codex != nil && response.Codex.State == managedlaunch.Blocked && !alreadySelected {

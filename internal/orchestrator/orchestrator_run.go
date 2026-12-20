@@ -560,6 +560,7 @@ func (o *Orchestrator) runAgent(ctx context.Context, req AgentRunRequest, handle
 		return err
 	}
 	req.runtimeImageID = o.observeRunImage(ctx, req.ContainerID)
+	o.beginShellObservation(&req)
 	if err := o.admitCodexSandbox(ctx, &req, runtimeUse); err != nil {
 		return err
 	}
@@ -880,6 +881,12 @@ func (o *Orchestrator) runAgent(ctx context.Context, req AgentRunRequest, handle
 			o.markAgentOnline(ctx, req, map[string]any{"reason": "exec_refused"})
 			return refused
 		}
+	}
+	if err := o.verifyCodexActivation(execCtx, &req, env, workDir); err != nil {
+		o.failRun(ctx, req, runState.ID, "error")
+		o.emitExecEnd(ctx, req, "", journalCmd, "warn", "Codex sandbox verification refused execution", execStart, map[string]any{"refused": true})
+		o.markAgentOnline(ctx, req, map[string]any{"reason": "exec_refused"})
+		return fmt.Errorf("%w: %w", ErrExecRefused, err)
 	}
 	if err := o.qualifyMooringDocumentExec(execCtx, req, execCfg, runEndToken); err != nil {
 		return ErrPrivateRunUnqualified

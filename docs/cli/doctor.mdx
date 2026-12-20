@@ -13,12 +13,13 @@ one row per check with a status. Designed for the "is everything OK
 before I file an issue?" workflow.
 
 ```bash
-crewship doctor [--codex-crew ID] [--fix] [--json] [--no-color]
+crewship doctor [--codex-crew ID [--codex-agent ID]] [--fix] [--json] [--no-color]
 ```
 
 | Flag | Type | Default | Description |
 |------|------|---------|-------------|
-| `--codex-crew` | `string` | empty | Check the selected server by crew ID. Only a verified shell passes. Installation, offline startup and unknown evidence warn. A blocked selection fails. This read-only check never starts a crew or sends a prompt. |
+| `--codex-crew` | `string` | empty | Check crew prerequisites on the selected server. Blockers fail. A crew alone cannot receive a shell PASS. This read-only check never starts a crew or sends a prompt. |
+| `--codex-agent` | `string` | empty | With `--codex-crew`, check the latest shell observation for this agent. Only matching evidence passes. Installation, offline startup and unknown evidence warn. Every nested run still probes before executing the task. |
 | `--fix` | `bool` | `false` | Attempt safe auto-repairs while running the checks. Currently creates the missing data directory; future checks may opt in. |
 | `--json` | `bool` | `false` | Emit machine-readable JSON to stdout instead of the colored human table. Each check lands as a `snake_case`-keyed object — ideal for piping into `jq` or a healthcheck. |
 | `--no-color` | `bool` | `false` | Disable ANSI colours. **Global root flag** (not doctor-specific), available on every command. Automatically enabled when stdout is not a TTY (no need to pass the flag in CI / log-collection scripts). |
