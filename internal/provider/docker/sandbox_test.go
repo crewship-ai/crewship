@@ -6,10 +6,12 @@ import (
 	"errors"
 	"net/http"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/crewship-ai/crewship/internal/provider"
+	"github.com/crewship-ai/crewship/internal/resourcelifecycle"
 	"github.com/moby/moby/api/types/container"
 )
 
@@ -172,6 +174,119 @@ func TestOfflineSandboxAuditRejectsWeakenedConfiguration(t *testing.T) {
 			tc.mutate(&c)
 			if !errors.Is(auditOfflineSandbox(c), provider.ErrSandboxDenied) {
 				t.Fatal("weakened configuration accepted")
+			}
+		})
+	}
+}
+
+func TestSandboxLostCreateResponse(t *testing.T) {
+	for _, tc := range []string{"owned", "late owned", "late foreign", "delete failure", "conflict", "empty response", "replaced", "previous attempt", "foreign", "different sandbox", "different kind", "different image", "short id"} {
+		t.Run(tc, func(t *testing.T) {
+			spec := sandboxTestSpec()
+			id := strings.Repeat("b", 64)
+			image := spec.ImageID
+			var created container.Config
+			var name string
+			removed := false
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			inspected := 0
+			var mu sync.Mutex
+			p, close := newFakeDockerProvider(t, func(w http.ResponseWriter, r *http.Request) {
+				// Cleanup can arrive on another connection while create unwinds.
+				mu.Lock()
+				defer mu.Unlock()
+				switch {
+				case strings.Contains(r.URL.Path, "/images/"):
+					json.NewEncoder(w).Encode(map[string]any{"Id": spec.ImageID, "Config": map[string]any{}})
+				case strings.HasSuffix(r.URL.Path, "/containers/create"):
+					name = r.URL.Query().Get("name")
+					if err := json.NewDecoder(r.Body).Decode(&created); err != nil {
+						t.Error(err)
+						return
+					}
+					if created.Labels[sandboxAttemptLabel] == "" || name == "" {
+						t.Error("missing attempt identity")
+					}
+					switch tc {
+					case "previous attempt":
+						created.Labels[sandboxAttemptLabel] = "stale"
+					case "foreign", "late foreign":
+						created.Labels[resourcelifecycle.InstanceLabel] = "other"
+					case "different sandbox":
+						created.Labels[sandboxInstanceLabel] = "other"
+					case "different kind":
+						created.Labels[sandboxKindLabel] = "other"
+					case "different image":
+						image = "sha256:" + strings.Repeat("c", 64)
+					case "short id":
+						id = "short"
+					}
+					if tc == "conflict" {
+						http.Error(w, "conflict", 409)
+						return
+					}
+					if strings.HasPrefix(tc, "late") {
+						cancel()
+						// Returning first would race client cancellation with an empty HTTP 200.
+						select {
+						case <-r.Context().Done():
+						case <-time.After(5 * time.Second):
+							t.Error("client did not cancel the create request")
+						}
+						return
+					}
+					// The daemon accepted create, but the client cannot decode its response.
+					w.WriteHeader(http.StatusCreated)
+					if tc == "empty response" {
+						_, _ = w.Write([]byte("{}"))
+						return
+					}
+					_, _ = w.Write([]byte("{"))
+				case strings.HasSuffix(r.URL.Path, "/json"):
+					inspected++
+					if inspected == 1 && strings.HasPrefix(tc, "late") {
+						http.Error(w, "not found", 404)
+						return
+					}
+					if tc == "replaced" && strings.HasSuffix(r.URL.Path, "/"+id+"/json") {
+						created.Labels[sandboxAttemptLabel] = "changed"
+					}
+					if !strings.HasSuffix(r.URL.Path, "/"+name+"/json") && !strings.HasSuffix(r.URL.Path, "/"+id+"/json") {
+						t.Error(r.URL.Path)
+					}
+					json.NewEncoder(w).Encode(map[string]any{"Id": id, "Image": image, "Config": created})
+				case r.Method == "DELETE":
+					if !strings.HasSuffix(r.URL.Path, "/"+id) || removed {
+						t.Errorf("unexpected removal %s", r.URL.Path)
+					}
+					removed = true
+					if r.URL.Query().Get("force") != "1" || r.URL.Query().Has("v") {
+						t.Error(r.URL.RawQuery)
+					}
+					if tc == "delete failure" {
+						http.Error(w, "sensitive fixture", 500)
+						return
+					}
+					w.WriteHeader(http.StatusNoContent)
+				default:
+					t.Errorf("unexpected %s %s", r.Method, r.URL.Path)
+				}
+			})
+			p.cfg.InstanceID = "installation"
+			_, err := p.CreateSandbox(ctx, spec)
+			close() // Wait for all handlers before reading their state.
+			if err == nil || removed != (tc == "owned" || tc == "empty response" || tc == "late owned" || tc == "delete failure") {
+				t.Fatalf("err=%v removed=%v", err, removed)
+			}
+			if tc == "conflict" && inspected != 0 || tc == "late foreign" && inspected != 2 || tc == "late owned" && inspected != 3 {
+				t.Fatal(inspected)
+			}
+			if strings.HasPrefix(tc, "late") && !errors.Is(err, context.Canceled) {
+				t.Fatal(err)
+			}
+			if tc == "delete failure" && (!strings.Contains(err.Error(), "cleanup unconfirmed") || strings.Contains(err.Error(), "sensitive fixture")) {
+				t.Fatal(err)
 			}
 		})
 	}
