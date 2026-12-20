@@ -105,25 +105,28 @@ type Server struct {
 	credMonitor   *llmproxy.CredentialMonitor
 	// loginRefresher runs standalone ONLY when there is no credMonitor to
 	// tick it (LLM proxy off); otherwise the monitor's tick calls it.
-	loginRefresher    *goapi.ProviderLoginRefresher
-	debugLogs         *logging.RingBuffer
-	db                *sql.DB
-	writerOwnerCheck  func() error
-	apiRouter         *goapi.Router
-	fileWatcher       *fileserver.Watcher
-	watchedCrews      sync.Map
-	statsCollector    *StatsCollector
-	terminalHandler   *terminal.Handler
-	journalWriter     *journal.Writer
-	consolidator      *consolidate.Consolidator
-	episodicEmbedder  episodic.Embedder
-	telemetryShutdown func()
-	pprofShutdown     func()
-	pyroscopeShutdown func()
-	startedAt         time.Time
-	editor            *editororigin.Handler
-	runCtx            context.Context
-	runCancel         context.CancelFunc
+	loginRefresher   *goapi.ProviderLoginRefresher
+	debugLogs        *logging.RingBuffer
+	db               *sql.DB
+	writerOwnerCheck func() error
+	apiRouter        *goapi.Router
+	// auditResealPending counts workspaces whose audit chain refuses appends
+	// until an OWNER reseals them; /readyz warns while it is non-zero.
+	auditResealPending func() int
+	fileWatcher        *fileserver.Watcher
+	watchedCrews       sync.Map
+	statsCollector     *StatsCollector
+	terminalHandler    *terminal.Handler
+	journalWriter      *journal.Writer
+	consolidator       *consolidate.Consolidator
+	episodicEmbedder   episodic.Embedder
+	telemetryShutdown  func()
+	pprofShutdown      func()
+	pyroscopeShutdown  func()
+	startedAt          time.Time
+	editor             *editororigin.Handler
+	runCtx             context.Context
+	runCancel          context.CancelFunc
 
 	// domainMetrics caches the DB-derived block of /metrics (W10) for
 	// domainMetricsTTL so scrape frequency never multiplies query load.
@@ -1170,6 +1173,7 @@ func (s *Server) mountAPIRouter(
 		}
 	} else {
 		s.apiRouter = apiRouter
+		s.auditResealPending = apiRouter.AuditResealPending
 		// Applications that are on but not installed download in the background.
 		apiRouter.StartCraftInstalls()
 		apiRouter.RegisterSlidesHuman(cfg.Slides.Enabled)
