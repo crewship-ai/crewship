@@ -1,6 +1,11 @@
 """Contract tests only. No green unit test is a live image qualification."""
 import copy
+import hashlib
+import io
 import json
+import os
+import subprocess
+import tarfile
 from pathlib import Path
 import tempfile
 import unittest
@@ -35,7 +40,7 @@ class CodexServerTest(unittest.TestCase):
             with self.assertRaises(c.Failure):
                 check(rows, audit)
         for key, value in [("revision_id", "other"), ("image_id", "other"), ("sha256", ""),
-                           ("version", "latest"), ("lock_sha256", "bad")]:
+                           ("version", "0.179.0"), ("lock_sha256", "bad")]:
             rows = copy.deepcopy(self.journal)
             rows[0]["payload"]["managed_launch"][key] = value
             with self.assertRaises(c.Failure):
@@ -101,14 +106,26 @@ class CodexServerTest(unittest.TestCase):
             attrs["exit_code"] = code
 
     def test_egress_requires_fresh_policy_decisions(self):
-        rows = [dict(self.scope, id=h, actor_type="sidecar", entry_type="network.egress",
+        rows = [dict(self.scope, id=h, trace_id="run", actor_type="sidecar", entry_type="network.egress",
                      payload=dict(host=h + ":443", method="CONNECT", status_code=code, denied=blocked))
                 for h, code, blocked in [("yes", 200, False), ("no", 403, True)]]
         def check(before):
-            c.check_network(rows, before, self.target, "a", "yes", "no")
+            c.check_network(rows, before, self.target, "a", "yes", "no", "run")
         check(set())
         with self.assertRaises(c.Failure):
             check({"yes"})
+        for field in ("agent_id", "trace_id"):
+            value = rows[0].pop(field)
+            with self.assertRaises(c.Failure):
+                check(set())
+            rows[0][field] = "other"
+            with self.assertRaises(c.Failure):
+                check(set())
+            rows[0][field] = value
+        rows.append(rows[0])
+        with self.assertRaises(c.Failure):
+            check(set())
+        rows.pop()
         rows[1]["payload"]["denied"] = False
         with self.assertRaises(c.Failure):
             check(set())
@@ -127,21 +144,41 @@ class CodexServerTest(unittest.TestCase):
                 c.check_draft(dict(snapshot, **{key: value}), receipt, args, "chat", "a")
 
     def test_reuse_and_upgrade(self):
-        old = dict(layout="default", data="vol", server="old", image="image", crew="crew",
-                   workspace="ws", agent="agent", anchor="chat")
-        new = dict(old, server="new", case="reuse")
+        old = dict(layout="managed", data="vol", server="old", image="image", crew="crew",
+                   workspace="ws", agent="agent", anchor="shell", nonce="a"*24, case="baseline",
+                   signature_verified=True, server_sha256="b"*64, allowed_host="allowed",
+                   phase="complete", passed=True, model="local-responses", version="0.177.4",
+                   codex_sha256="d"*64, egress_ids=["one", "two"], private_page_id="page",
+                   runs={kind: kind for kind in c.KINDS},
+                   evidence={kind: dict(chat=kind, journal_ids=[kind]) for kind in c.KINDS})
+        new = dict(old, server="new", case="reuse", nonce="b"*24)
         c.continuity(old, new)
         c.continuity(old, dict(new, case="upgrade", image="next"))
-        for change in [dict(server="old"), dict(data="empty"), dict(layout="managed"), dict(case="upgrade")]:
+        for change in [dict(server="old"), dict(data="empty"), dict(layout="default"), dict(case="upgrade"),
+                       dict(nonce=old["nonce"]), dict(model="live-login-requested"), dict(codex_sha256="a"*64)]:
             with self.assertRaises(c.Failure):
                 c.continuity(old, dict(new, **change))
+        for change in [dict(passed=False), dict(passed=1), dict(phase="artifact:chat"), dict(runs={}),
+                       dict(signature_verified=False), dict(server_sha256="c"*64),
+                       dict(egress_ids=[]), dict(private_page_id=""), dict(anchor="other"), dict(evidence={})]:
+            with self.assertRaises(c.Failure):
+                c.continuity(dict(old, **change), new)
+        with patch.object(c, "verify_signature"), self.assertRaises(c.Failure):
+            c.verify_previous(lambda *args: [], old, new)
+        # A retained transcript alone cannot substitute for old journal evidence.
+        history = [dict(role="user", session_id="shell", content=old["nonce"]),
+                   dict(role="assistant", run_id="shell", session_id="shell", content="DONE")]
+        old.update(runtime="c"*64, runtime_image="sha256:" + "a"*64)
+        with patch.object(c, "verify_signature"), self.assertRaisesRegex(c.Failure, "receipts missing"):
+            c.verify_previous(lambda cmd, *args: history if cmd == "chat" else [], old, new)
 
     def test_history_is_read_back(self):
-        old = dict(anchor="chat", nonce="marker")
+        old = dict(anchor="chat", nonce="marker", runs={"shell": "run"})
         message = dict(session_id="chat", role="user", content="Probe marker.")
-        c.verify_history([message], old)
-        for history in [[], [dict(message, role="assistant")], [dict(message, session_id="other")],
-                        [dict(message, content="other")]]:
+        reply = dict(session_id="chat", role="assistant", run_id="run", content="DONE")
+        c.verify_history([message, reply], old)
+        for history in [[], [message], [reply], [message, dict(reply, run_id="other")],
+                        [dict(message, session_id="other"), reply], [dict(message, content="other"), reply]]:
             with self.assertRaises(c.Failure):
                 c.verify_history(history, old)
 
@@ -159,14 +196,150 @@ class CodexServerTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as home:
             output = Path(home, "report")
             argv = ["probe", "--layout", "default", "--case", "baseline", "--output", str(output),
-                    "--fixture-port", "1234", "--image", c.SERVER + "a"*64, "--container", "b"*64,
+                    "--codex-archive", "missing", "--fixture-port", "1234", "--image", c.SERVER + "a"*64, "--container", "b"*64,
                     "--codex-sha256", "d"*64, "--crew", "crew", "--workspace", "ws", "--agent", "a",
                     "--allowed-host", "example.com", "--version", "0.177.4"]
-            with patch("sys.argv", argv), patch.object(c, "docker", side_effect=OSError("sensitive")), \
+            with patch("sys.argv", argv), patch.object(c, "approved_codex", return_value=("0.177.4", "d"*64)), \
+                    patch.object(c, "verify_signature"), patch.object(c, "docker", side_effect=OSError("sensitive")), \
                     patch("sys.stderr") as stderr:
                 self.assertEqual(c.main(), 1)
                 self.assertNotIn("sensitive", str(stderr.mock_calls))
             self.assertFalse(json.loads(output.read_text())["passed"])
+            output.unlink()
+            def negative(opts, report, home):
+                report.update(phase="default:managed-refused", denied_run="run")
+            with patch("sys.argv", argv), patch.object(c, "run", side_effect=negative):
+                self.assertEqual(c.main(), 3)
+                self.assertFalse(json.loads(output.read_text())["passed"])
+
+
+    def test_refusal_is_specific_and_fresh(self):
+        failure = subprocess.CompletedProcess([], 1, stderr="managed launch: server UID 1001 collides with agent/sidecar UID")
+        meta = json.loads(self.audit[0]["metadata"])
+        denied = [dict(self.audit[0], metadata=json.dumps(dict(meta, status="denied")))]
+        self.assertEqual(c.refused_run(failure, set(), denied, self.target, "a"), "run")
+        for result, seen, logs in [(failure, {"run"}, denied), (failure, set(), self.audit),
+                                   (subprocess.CompletedProcess([], 0, stderr=failure.stderr), set(), denied),
+                                   (subprocess.CompletedProcess([], 1, stderr="unavailable"), set(), denied)]:
+            with self.assertRaises(c.Failure):
+                c.refused_run(result, seen, logs, self.target, "a")
+
+    def test_connect_does_not_establish_http_success(self):
+        command, expected = c.network_probe("allowed", "blocked", "nonce")
+        self.assertEqual(command.count("%{http_connect} %{http_code}"), 2)
+        self.assertEqual(expected, "200 200 403 000")
+        with tempfile.TemporaryDirectory() as home:
+            curl = Path(home, "curl")
+            curl.write_text("""#!/bin/sh
+case "$*" in
+  *https://allowed/*) printf '200 %s' "$STATUS" ;;
+  *) printf '403 000'; exit 56 ;;
+esac
+""")
+            curl.chmod(0o700)
+            for status in ("200", "403", "500"):
+                actual = c.execute(["/bin/sh", "-c", command], env={"PATH": home, "STATUS": status})
+                self.assertEqual(actual == expected, status == "200")
+
+    def test_private_reports(self):
+        with tempfile.TemporaryDirectory() as home:
+            report = Path(home, "private", "proof")
+            mask = os.umask(0)
+            try:
+                with c.private_report(report) as out:
+                    out.write("proof")
+            finally:
+                os.umask(mask)
+            self.assertEqual(report.parent.stat().st_mode & 0o777, 0o700)
+            self.assertEqual(report.stat().st_mode & 0o777, 0o600)
+            with self.assertRaises(FileExistsError), c.private_report(report):
+                pass
+            report.parent.chmod(0o755)
+            with self.assertRaises(c.Failure), c.private_report(report.with_name("next")):
+                pass
+
+    def test_signed_digest(self):
+        image = c.SERVER + "a"*64
+        def signature(digest):
+            return json.dumps([{"critical": {"image": {"docker-manifest-digest": "sha256:" + digest}}}])
+        with patch.object(c, "execute", return_value=signature("a"*64)) as verify:
+            c.verify_signature(image)
+            args = verify.call_args.args[0]
+            self.assertEqual(args[:2], ["cosign", "verify"])
+            self.assertIn("https://token.actions.githubusercontent.com", args)
+            self.assertIn(r"workflows/release\.yml@", args[3])
+        for response in ("[]", signature("b"*64)):
+            with patch.object(c, "execute", return_value=response), self.assertRaises(c.Failure):
+                c.verify_signature(image)
+
+    def test_package_is_independent_of_requested_pair(self):
+        with tempfile.TemporaryDirectory() as home:
+            archive = Path(home, "fixture.tar.gz")
+            lock = Path(home, "fixture.lock")
+            with tarfile.open(archive, "w:gz") as tar:
+                info = tarfile.TarInfo("bin/codex")
+                info.size = 3
+                tar.addfile(info, io.BytesIO(b"elf"))
+            sha = hashlib.sha256(archive.read_bytes()).hexdigest()
+            lock.write_text('[[tools.codex]]\nversion="0.177.4"\n[tools.codex."platforms.linux-x64"]\n'
+                            f'checksum="sha256:{sha}"\n')
+            pair = ("0.177.4", hashlib.sha256(b"elf").hexdigest())
+            self.assertEqual(c.approved_codex(archive, lock), pair)
+            archive.write_bytes(b"substitute")
+            with self.assertRaises(c.Failure):
+                c.approved_codex(archive, lock)
+            for version, digest in [("0.179.0", pair[1]), (pair[0], sha)]:
+                opts = c.argparse.Namespace(version=version, codex_sha256=digest, container="c"*64,
+                                            codex_archive=archive)
+                with patch.object(c, "approved_codex", return_value=pair), self.assertRaises(c.Failure):
+                    c.run(opts, {}, home)
+
+    def test_pid_one_identity_and_bytes(self):
+        for layout, uid in [("managed", "1003"), ("default", "1001")]:
+            ids = " ".join([uid]*4)
+            valid = [f"Uid: {ids}\nGid: {ids}", "/usr/local/bin/crewship", "crewship\x00start\x00", "hash  /proc/1/exe"]
+            with patch.object(c, "docker", side_effect=[""] + valid):
+                c.check_process("id", layout, "hash")
+            with patch.object(c, "docker", return_value="C /bin/busybox"), self.assertRaises(c.Failure):
+                c.check_process("id", layout, "hash")
+            for i, bad in enumerate(["Uid: 0 0 0 0", "/tmp/crewship", "crewship\x00other\x00", "other"]):
+                records = valid.copy()
+                records[i] = bad
+                with patch.object(c, "docker", side_effect=[""] + records), self.assertRaises(c.Failure):
+                    c.check_process("id", layout, "hash")
+
+    def test_default_named_volumes_are_exact(self):
+        image = {"Config": dict(Entrypoint=["crewship-entrypoint"])}
+        cfg = dict(image["Config"], User="crewship", Labels={"com.docker.compose.project": "probe"},
+                   Env=["CREWSHIP_BOLT_PATH=/data/state.db", "CREWSHIP_LOG_PATH=/var/log/crewship",
+                        "DATABASE_URL=file:/data/crewship.db", "CREWSHIP_STORAGE_BASE_PATH=/var/lib/crewship",
+                        "DOCKER_HOST=tcp://docker-socket-proxy:2375"])
+        mounts = [dict(Destination=dst, Source="/volumes/" + leaf, Type="volume", RW=True,
+                       Name="probe_crewship-" + leaf)
+                  for dst, leaf in [("/data", "db"), ("/var/lib/crewship", "data"), ("/var/log/crewship", "logs")]]
+        server = dict(Config=cfg, Mounts=mounts, HostConfig={})
+        self.assertEqual(c.check_layout(server, "default", image)["/data"], "/volumes/db")
+        for bad in [dict(Name="other"), dict(Type="bind"), dict(RW=False)]:
+            with self.assertRaises(c.Failure):
+                c.check_layout(dict(server, Mounts=[dict(mounts[0], **bad)] + mounts[1:]), "default", image)
+
+    def test_exact_mount_set_and_command(self):
+        storage = "/srv/crewship-managed/storage"
+        image = {"Config": dict(Entrypoint=["crewship-entrypoint"], Cmd=None)}
+        cfg = dict(image["Config"], User="1003:1003", Labels={"com.docker.compose.project": "probe"},
+                   Env=["CREWSHIP_BOLT_PATH=/data/state.db", "CREWSHIP_LOG_PATH=/var/log/crewship",
+                        "DATABASE_URL=file:/data/crewship.db", "CREWSHIP_STORAGE_BASE_PATH=" + storage,
+                        "CREWSHIP_MANAGED_BIND_CHECK=1", "DOCKER_HOST=tcp://docker-socket-proxy:2375"])
+        mounts = [dict(Destination=dst, Source="/srv/crewship-managed/" + leaf, Type="bind", RW=True)
+                  for dst, leaf in [("/data", "data"), (storage, "storage"), ("/var/log/crewship", "logs")]]
+        server = dict(Config=cfg, Mounts=mounts, HostConfig={})
+        self.assertEqual(c.check_layout(server, "managed", image)[storage], storage)
+        for bad in [dict(Mounts=mounts + [dict(Destination="/usr/local/bin")]),
+                    dict(Mounts=mounts + mounts), dict(Config=dict(cfg, User="crewship")),
+                    dict(Config=dict(cfg, Cmd=["start"])), dict(Config=dict(cfg, Entrypoint=["sh"])),
+                    dict(HostConfig={"Tmpfs": {"/bin": ""}}), dict(HostConfig={"Privileged": True})]:
+            with self.assertRaises(c.Failure):
+                c.check_layout(dict(server, **bad), "managed", image)
 
 
 if __name__ == "__main__":

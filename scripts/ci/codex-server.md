@@ -22,8 +22,8 @@ project name, volumes, installation keys and secrets stable for each host.
 
 | Case | Setup | Evidence |
 | --- | --- | --- |
-| Default baseline | Production Compose plus the test overlay below | Default image user, named volumes, stock proxy and networks |
-| Existing data | Recreate only that server on the same digest and data | Previous chat read through the new server |
+| Default baseline | Production Compose plus the test overlay below | Negative only. Require a managed launcher UID refusal and fresh denied preflight |
+| Existing managed data | Recreate the qualified managed server on the same digest and data | Previous runs and draft read through the new server |
 | Managed baseline | New host with the managed overlay and its dedicated user | Same-path storage and checked binds |
 | Upgrade | Later, with an approved **different** server digest on the same layout | Previous chat, same data source, fresh admission and four new chats |
 
@@ -41,7 +41,14 @@ compose=(docker compose -p codex-acceptance -f docker/docker-compose.prod.yml -f
 "${compose[@]}" up -d --no-build --wait --wait-timeout 120
 ```
 
-Record a startup, provisioning or launcher refusal as a failed case. Keep
+The default image runs as UID 1001. Managed launch refuses that UID. The
+negative baseline requires the specific collision diagnostic, a fresh matching
+denied preflight and no execution or completion event. It returns **3** with
+`phase: default:managed-refused` and `passed: false`. Use the local fixture
+agent only. An unexpected success, ordinary CLI failure or missing diagnostic
+fails the observation. Only managed installations can qualify.
+
+Record any startup or provisioning error as a failed case. Keep
 the failure phase even if another layout works. Do not repair a failing
 baseline by switching to managed binds, weakening profiles, changing file
 ownership or silently enabling extra proxy endpoints. The default socket
@@ -51,7 +58,7 @@ writer or change an existing volume installation to the managed overlay.
 
 ## Inputs
 
-* Use a current matching host CLI, Docker CLI and Python 3.10+. Export a
+* Use a current matching host CLI, Docker CLI, cosign and Python 3.11+. Export a
   short-lived human owner `CREWSHIP_TOKEN` for the disposable workspace from
   outside the checkout. The runner isolates CLI configuration, derives the
   loopback URL from Docker and never needs the model's real secret.
@@ -60,8 +67,20 @@ writer or change an existing volume installation to the managed overlay.
   CODING or FULL profile and CODEX_CLI. Set the exact mise pin, native lock and
   image-bound startup checks, have the owner explicitly consent, then recreate
   the crew runtime. Obtain the expected version and native SHA-256 from the
-  approved build independently of the test output. Supply full IDs. Keep this
-  runtime running for the duration of the checks.
+  approved build independently of the test output. Supply full IDs.
+  Provide the unmodified Linux x64 package as `CODEX_ARCHIVE` from the URL in
+  [the reviewed mise lock](../../internal/devcontainer/testdata/codex-v5.lock).
+  The runner checks its package checksum and derives the version and native
+  executable hash before comparing the requested pair and run evidence.
+  It never executes the archive. Other platforms require separate pins.
+
+  Cosign verifies the digest against the release workflow and GitHub OIDC
+  issuer. The local Docker daemon must already have this image by digest.
+  The runner creates and removes a stopped, networkless reference container
+  for a clean binary hash. It checks the running PID 1 executable, UID, GID,
+  command line, mounts, environment and process generation. Use a trusted
+  disposable Docker host. These checks assume an honest daemon.
+  Keep this runtime running for the duration of the checks.
 * Use a restricted crew with curl and an approved HTTPS test host that accepts
   GET requests to disposable paths. Allow that host and the required model
   route. Leave `.invalid` denied. No concurrent traffic in this workspace.
@@ -84,21 +103,27 @@ writer or change an existing volume installation to the managed overlay.
 
 ## Execute and compare
 
-Use a private evidence directory outside the checkout. Keep raw CLI logs
+Use a dedicated owner-only directory outside the checkout. The runner
+creates the final directory with mode 0700 or checks its ownership and mode.
+Each new report uses mode 0600 and exclusive creation. Keep raw CLI logs
 and credentials out of the report. Set `WORKSPACE_ID`, `CREW_ID`, `AGENT_ID`,
-`RUNTIME_ID`, `CODEX_VERSION`, `CODEX_SHA256`, `ALLOWED_HOST` and `EVIDENCE`.
+`RUNTIME_ID`, `CODEX_VERSION`, `CODEX_SHA256`, `CODEX_ARCHIVE`, `ALLOWED_HOST` and `EVIDENCE`.
 
 ```bash
 run_codex_case() {
   python3 scripts/ci/codex_server.py --layout "$layout" --image "$CREWSHIP_SERVER_IMAGE" \
     --workspace "$WORKSPACE_ID" --crew "$CREW_ID" --agent "$AGENT_ID" \
-    --container "$RUNTIME_ID" --version "$CODEX_VERSION" --codex-sha256 "$CODEX_SHA256" \
+    --codex-archive "$CODEX_ARCHIVE" --container "$RUNTIME_ID" --version "$CODEX_VERSION" --codex-sha256 "$CODEX_SHA256" \
     --allowed-host "$ALLOWED_HOST" --fixture-port 39145 "$@"
 }
 run_codex_case --case baseline --output "$EVIDENCE/baseline.json"
 ```
 
-For existing data, recreate the server on this same test host. Restore the
+For existing data, first require a successful **managed** baseline.
+Recreate the server on this same test host. The runner checks all storage
+sources, model mode, approved CLI pair, old image signature and completed
+chat. It replays admission and tool checks from stored history and journal
+records, then reads the old private draft again. Keep it unchanged. Restore the
 same test runtime or update its full ID if the installation replaced it.
 
 ```bash
@@ -116,16 +141,20 @@ run_codex_case --case upgrade --previous "$EVIDENCE/reuse.json" --output "$EVIDE
 
 The runner compares a hidden listing marker and the path of ls against
 independent container observations. It verifies successful shell exits and
-both fresh network decisions. Sidecar journal events lack a run trace, so
-the check excludes previous IDs and uses a unique denied host. A proxy 403
-must carry the policy denial flag. The last chat has an explicit creation
-intent. It must contain exactly one native routines MCP call, a matching
-result and a successful MCP span. A fresh owner read must match its page ID,
+both fresh network decisions. The allowed request needs CONNECT 200 and
+final HTTP 200. The denied request needs CONNECT 403, no final HTTP response
+and a policy denial in the journal. Both journal events must identify the
+agent and the exact egress run. **Crew-only events cannot qualify.** Current
+sidecar events without this attribution will fail at `egress:journal`, even
+on an idle host. The runner records the artifact turn before this final check.
+
+The last chat has an explicit creation intent. It must contain exactly one
+native routines MCP call, a matching result and a successful MCP span. A fresh owner read must match its page ID,
 chat, agent, content and unshared first version. Shell fallback fails.
 
-Only exit zero with `passed: true` and four distinct runs counts for that
-case. Missing prerequisites, skips, timeouts and missing receipts never
-count. Inspect the reported phase on failure. After interruption inspect
+Only a managed run with exit zero, `passed: true` and four distinct runs
+counts for that case. Missing prerequisites, skips, timeouts and missing
+receipts never count. Inspect the reported phase on failure. After interruption inspect
 the disposable runtime for the empty marker file under `/tmp/probe-<nonce>`.
 Retire only the dedicated test hosts after comparison.
 
