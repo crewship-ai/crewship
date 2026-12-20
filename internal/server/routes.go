@@ -165,10 +165,17 @@ func (s *Server) handleReadyz(w http.ResponseWriter, r *http.Request) {
 	if !allOK {
 		status = http.StatusServiceUnavailable
 	}
-	writeJSON(w, status, map[string]interface{}{
+	body := map[string]interface{}{
 		"status": allOK,
 		"checks": checks,
-	})
+	}
+	// A warning does not fail readiness. A workspace whose audit chain tail
+	// no longer authenticates refuses agent runs until an OWNER reseals it
+	// (#5420); the log and the admins' incident name the command.
+	if s.auditResealPending != nil && s.auditResealPending() > 0 {
+		body["warnings"] = map[string]string{"audit": "reseal_required"}
+	}
+	writeJSON(w, status, body)
 }
 
 // metricsAuthorized gates /metrics. The endpoint exposes hostname,

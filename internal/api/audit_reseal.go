@@ -273,6 +273,9 @@ func (r *Router) resealAudit(w http.ResponseWriter, request *http.Request) {
 		r.replyResealFailure(w, err)
 		return
 	}
+	if input.Scope == "workspace" {
+		r.auditAlerts.markResealPending(input.WorkspaceID, false)
+	}
 	if notify != nil {
 		notify()
 	}
