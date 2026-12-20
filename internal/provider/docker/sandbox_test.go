@@ -179,7 +179,7 @@ func TestOfflineSandboxAuditRejectsWeakenedConfiguration(t *testing.T) {
 }
 
 func TestSandboxLostCreateResponse(t *testing.T) {
-	for _, tc := range []string{"owned", "empty response", "replaced", "previous attempt", "foreign", "different sandbox", "different kind", "different image", "short id"} {
+	for _, tc := range []string{"owned", "late owned", "late foreign", "delete failure", "conflict", "empty response", "replaced", "previous attempt", "foreign", "different sandbox", "different kind", "different image", "short id"} {
 		t.Run(tc, func(t *testing.T) {
 			spec := sandboxTestSpec()
 			id := strings.Repeat("b", 64)
@@ -187,6 +187,9 @@ func TestSandboxLostCreateResponse(t *testing.T) {
 			var created container.Config
 			var name string
 			removed := false
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			inspected := 0
 			p, close := newFakeDockerProvider(t, func(w http.ResponseWriter, r *http.Request) {
 				switch {
 				case strings.Contains(r.URL.Path, "/images/"):
@@ -203,7 +206,7 @@ func TestSandboxLostCreateResponse(t *testing.T) {
 					switch tc {
 					case "previous attempt":
 						created.Labels[sandboxAttemptLabel] = "stale"
-					case "foreign":
+					case "foreign", "late foreign":
 						created.Labels[resourcelifecycle.InstanceLabel] = "other"
 					case "different sandbox":
 						created.Labels[sandboxInstanceLabel] = "other"
@@ -214,6 +217,14 @@ func TestSandboxLostCreateResponse(t *testing.T) {
 					case "short id":
 						id = "short"
 					}
+					if tc == "conflict" {
+						http.Error(w, "conflict", 409)
+						return
+					}
+					if strings.HasPrefix(tc, "late") {
+						cancel()
+						return
+					}
 					// The daemon accepted create, but the client cannot decode its response.
 					w.WriteHeader(http.StatusCreated)
 					if tc == "empty response" {
@@ -222,6 +233,11 @@ func TestSandboxLostCreateResponse(t *testing.T) {
 					}
 					_, _ = w.Write([]byte("{"))
 				case strings.HasSuffix(r.URL.Path, "/json"):
+					inspected++
+					if inspected == 1 && strings.HasPrefix(tc, "late") {
+						http.Error(w, "not found", 404)
+						return
+					}
 					if tc == "replaced" && strings.HasSuffix(r.URL.Path, "/"+id+"/json") {
 						created.Labels[sandboxAttemptLabel] = "changed"
 					}
@@ -234,6 +250,13 @@ func TestSandboxLostCreateResponse(t *testing.T) {
 						t.Errorf("unexpected removal %s", r.URL.Path)
 					}
 					removed = true
+					if r.URL.Query().Get("force") != "1" || r.URL.Query().Has("v") {
+						t.Error(r.URL.RawQuery)
+					}
+					if tc == "delete failure" {
+						http.Error(w, "sensitive fixture", 500)
+						return
+					}
 					w.WriteHeader(http.StatusNoContent)
 				default:
 					t.Errorf("unexpected %s %s", r.Method, r.URL.Path)
@@ -241,8 +264,18 @@ func TestSandboxLostCreateResponse(t *testing.T) {
 			})
 			defer close()
 			p.cfg.InstanceID = "installation"
-			if _, err := p.CreateSandbox(t.Context(), spec); err == nil || removed != (tc == "owned" || tc == "empty response") {
+			_, err := p.CreateSandbox(ctx, spec)
+			if err == nil || removed != (tc == "owned" || tc == "empty response" || tc == "late owned" || tc == "delete failure") {
 				t.Fatalf("err=%v removed=%v", err, removed)
+			}
+			if tc == "conflict" && inspected != 0 || tc == "late foreign" && inspected != 2 || tc == "late owned" && inspected != 3 {
+				t.Fatal(inspected)
+			}
+			if strings.HasPrefix(tc, "late") && !errors.Is(err, context.Canceled) {
+				t.Fatal(err)
+			}
+			if tc == "delete failure" && (!strings.Contains(err.Error(), "cleanup unconfirmed") || strings.Contains(err.Error(), "sensitive fixture")) {
+				t.Fatal(err)
 			}
 		})
 	}

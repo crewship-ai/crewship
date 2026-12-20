@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	cerrdefs "github.com/containerd/errdefs"
 	"github.com/moby/moby/api/pkg/stdcopy"
 	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/client"
@@ -82,7 +83,11 @@ func (p *Provider) CreateSandbox(ctx context.Context, spec provider.SandboxSpec)
 		err = fmt.Errorf("daemon returned no sandbox ID")
 	}
 	if err != nil {
-		p.cleanupLostSandbox(spec, name, attempt)
+		if !cerrdefs.IsInvalidArgument(err) && !cerrdefs.IsConflict(err) && !cerrdefs.IsAlreadyExists(err) && !cerrdefs.IsNotFound(err) && !cerrdefs.IsPermissionDenied(err) && !cerrdefs.IsUnauthorized(err) {
+			if cleanupErr := p.cleanupLostSandbox(spec, name, attempt); cleanupErr != nil {
+				return provider.SandboxRef{}, fmt.Errorf("sandbox create: %w (cleanup unconfirmed)", err)
+			}
+		}
 		return provider.SandboxRef{}, fmt.Errorf("sandbox create: %w", err)
 	}
 	ref := provider.SandboxRef{ID: spec.ID, RuntimeID: created.ID, ImageID: spec.ImageID}
@@ -108,20 +113,30 @@ func (p *Provider) CreateSandbox(ctx context.Context, spec provider.SandboxSpec)
 // A daemon may commit create even when the response never reaches us.
 // The logical sandbox ID can be reused. Prove this attempt by its random
 // label and remove only the immutable ID, never the reusable name.
-func (p *Provider) cleanupLostSandbox(spec provider.SandboxSpec, name, attempt string) {
+func (p *Provider) cleanupLostSandbox(spec provider.SandboxSpec, name, attempt string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	ref := provider.SandboxRef{ID: spec.ID, ImageID: spec.ImageID, RuntimeID: name}
 	c, err := p.ownedSandbox(ctx, ref)
+	// A canceled create can still be completing on the daemon.
+	for delay := 50 * time.Millisecond; delay <= 400*time.Millisecond && cerrdefs.IsNotFound(err); delay *= 2 {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(delay):
+		}
+		c, err = p.ownedSandbox(ctx, ref)
+	}
 	if err != nil || c.Config.Labels[sandboxAttemptLabel] != attempt || len(c.ID) != 64 || dockerutil.ConfigImageID(c.ID) == "" {
-		return
+		return provider.ErrSandboxDenied
 	}
 	ref.RuntimeID = c.ID
 	confirmed, err := p.ownedSandbox(ctx, ref)
 	if err != nil || confirmed.ID != ref.RuntimeID || confirmed.Config.Labels[sandboxAttemptLabel] != attempt {
-		return
+		return provider.ErrSandboxDenied
 	}
-	_, _ = p.client.ContainerRemove(ctx, ref.RuntimeID, client.ContainerRemoveOptions{Force: true, RemoveVolumes: true})
+	_, err = p.client.ContainerRemove(ctx, ref.RuntimeID, client.ContainerRemoveOptions{Force: true})
+	return err
 }
 
 func (p *Provider) ownedSandbox(ctx context.Context, ref provider.SandboxRef) (container.InspectResponse, error) {
