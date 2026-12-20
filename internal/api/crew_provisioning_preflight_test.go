@@ -271,3 +271,60 @@ func TestMeasurableDockerRootRejectsSplitAndUnrecognisedBackends(t *testing.T) {
 		}
 	}
 }
+
+func TestPodmanGraphRootDiagnostic(t *testing.T) {
+	const socket = "unix:///run/podman/podman.sock"
+	const root = "/var/lib/containers/storage"
+	const table = "1 0 8:1 / / rw - ext4 /dev/a rw\n2 1 8:2 / /var/lib rw - ext4 /dev/b rw"
+	saved := readMountinfo
+	t.Cleanup(func() { readMountinfo = saved })
+	for _, tt := range []struct {
+		name, host, dir, driver, mounts string
+		probeErr, usageErr              error
+		wantHint                        bool
+	}{
+		{"local graph root", socket, root, "overlay", table, fs.ErrPermission, nil, true},
+		{"root filesystem", socket, root, "overlay", strings.SplitN(table, "\n", 2)[0], fs.ErrPermission, nil, true},
+		{"no mount", socket, root, "overlay", "", fs.ErrPermission, nil, false},
+		{"mount unreadable", socket, root, "overlay", table, fs.ErrPermission, fs.ErrPermission, false},
+		{"remote", "tcp://example.invalid:2376", root, "overlay", table, fs.ErrPermission, nil, false},
+		{"other socket", "unix:///var/run/docker.sock", root, "overlay", table, fs.ErrPermission, nil, false},
+		{"other driver", socket, root, "overlay2", table, fs.ErrPermission, nil, false},
+		{"custom root", socket, "/srv/store", "overlay", table, fs.ErrPermission, nil, false},
+		{"missing", socket, root, "overlay", table, fs.ErrNotExist, nil, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			readMountinfo = func() (string, error) { return tt.mounts, nil }
+			var diagnostic error
+			check := buildStorageCheck{
+				dockerMinFree: defaultBuildMinFreeBytes,
+				dockerRoot: func(ctx context.Context) (string, error) {
+					dir, err := measurableDockerRoot(ctx, tt.host, func(context.Context) (dockerprovider.DaemonStorageInfo, error) {
+						return dockerprovider.DaemonStorageInfo{RootDir: tt.dir, Driver: tt.driver}, nil
+					}, func(string) error { return tt.probeErr })
+					if dir != "" || err == nil {
+						t.Fatalf("reclaim probe returned %q, %v", dir, err)
+					}
+					return dir, err
+				},
+				usage: func(path string) (diskusage.Stats, error) {
+					if path != diskusage.CoveringMount(tt.mounts, root) || (!tt.wantHint && tt.usageErr == nil) {
+						t.Fatalf("unexpected usage probe %q", path)
+					}
+					return diskusage.Stats{FreeBytes: testGiB}, tt.usageErr
+				},
+				unknown: func(_ string, err error) { diagnostic = err },
+				reclaim: func(context.Context) imageReclaimResult {
+					t.Fatal("diagnostic triggered reclaim")
+					return imageReclaimResult{}
+				},
+			}
+			if err := check.check(t.Context()); err != nil {
+				t.Fatalf("diagnostic reached build response: %v", err)
+			}
+			if diagnostic == nil || strings.Contains(diagnostic.Error(), "graph root capacity unknown; 1.0 GiB free on local covering mount") != tt.wantHint {
+				t.Fatalf("unexpected diagnostic: %v", diagnostic)
+			}
+		})
+	}
+}
