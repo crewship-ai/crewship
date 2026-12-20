@@ -204,6 +204,9 @@ type k01Run struct {
 // k01Execute runs req. gatewayOn/deliveryOn are the credentials-v2 flags.
 func k01Execute(t *testing.T, req AgentRunRequest, gatewayOn, deliveryOn bool) *k01Run {
 	t.Helper()
+	if req.CLIAdapter == "CODEX_CLI" {
+		req.ToolProfile = "MINIMAL" // The canary container has no protected host transport.
+	}
 	r := &k01Run{
 		container: &k01Container{covContainer: covNewRunContainer(covRunOpts{stream: "{}\n"})},
 		state:     newMemState(),

@@ -555,12 +555,12 @@ func TestRunAgentWithMemoryEnabled(t *testing.T) {
 	handler := func(e AgentEvent) { events = append(events, e) }
 
 	err := o.RunAgent(context.Background(), AgentRunRequest{
-		WorkspaceID: "ws", CrewID: "crew",
 		AgentID:       "a1",
 		AgentSlug:     "test-agent",
 		ChatID:        "s1",
 		ContainerID:   "c1",
 		CLIAdapter:    "CODEX_CLI",
+		ToolProfile:   "MINIMAL",
 		UserMessage:   "hello",
 		TimeoutSecs:   30,
 		MemoryEnabled: true,
@@ -611,12 +611,12 @@ func TestRunAgentMemoryDisabledNoExtraCalls(t *testing.T) {
 	o := New(mc, newMemState(), slog.Default())
 
 	err := o.RunAgent(context.Background(), AgentRunRequest{
-		WorkspaceID: "ws", CrewID: "crew",
 		AgentID:       "a1",
 		AgentSlug:     "test-agent",
 		ChatID:        "s1",
 		ContainerID:   "c1",
 		CLIAdapter:    "CODEX_CLI",
+		ToolProfile:   "MINIMAL",
 		UserMessage:   "hello",
 		TimeoutSecs:   30,
 		MemoryEnabled: false, // disabled
@@ -661,12 +661,12 @@ func TestRunAgentMemoryDirCreation(t *testing.T) {
 	o := New(mc, newMemState(), slog.Default())
 
 	err := o.RunAgent(context.Background(), AgentRunRequest{
-		WorkspaceID: "ws", CrewID: "crew",
 		AgentID:       "a1",
 		AgentSlug:     "test-agent",
 		ChatID:        "s1",
 		ContainerID:   "c1",
 		CLIAdapter:    "CODEX_CLI",
+		ToolProfile:   "MINIMAL",
 		UserMessage:   "hello",
 		TimeoutSecs:   30,
 		MemoryEnabled: true,

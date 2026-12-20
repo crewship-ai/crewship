@@ -73,9 +73,13 @@ func runInBandCase(t *testing.T, adapter, stream string, exitCodes ...int) (stri
 	}
 	o := New(container, state, slog.Default())
 
+	profile := ""
+	if adapter == "CODEX_CLI" {
+		profile = "MINIMAL"
+	}
 	err := o.RunAgent(context.Background(), AgentRunRequest{
+		ToolProfile: profile,
 		AgentID:     "a1",
-		WorkspaceID: "ws", CrewID: "crew",
 		AgentSlug:   slug,
 		ChatID:      "s1",
 		RunID:       inBandRunID,

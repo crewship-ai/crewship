@@ -35,7 +35,9 @@ failure. Choose Claude Code, MINIMAL, or a qualified native installation.
 On activation and after a runtime restart, a disposable offline instance of the
 same image checks a fixed shell command with a fresh home and no crew mounts.
 Nested execution uses Codex workspace-write with the effective network setting.
-Without a managed descriptor, the host reads the offline image inventory and
+Without a managed descriptor, a tool-enabled run requires qualified protected
+host capture, including on native servers. Crewship refuses legacy tmux and
+direct shell wrappers before preparing the command. The host reads the offline image inventory and
 captures the matching native static ELF. Both probe and run use its absolute
 path. An overlapping mount, aliased path or writable root refuses activation.
 The sandbox requires explicit capability-drop evidence. An expanded list

@@ -2,9 +2,8 @@ package orchestrator
 
 import (
 	"context"
-	"encoding/base64"
+	"encoding/json"
 	"errors"
-	"io"
 	"log/slog"
 	"strings"
 	"testing"
@@ -178,49 +177,69 @@ func TestCodexQueuedActivation(t *testing.T) {
 	}
 }
 
-func TestCodexImageCommandAndGateRestart(t *testing.T) {
-	for _, restart := range []bool{false, true} {
+func TestCodexRefusesUnqualifiedTransport(t *testing.T) {
+	for _, private := range []bool{false, true} {
 		f := &shellFixture{start: "first"}
 		o := New(f, newLockedMemState(), slog.Default())
-		req := AgentRunRequest{AgentID: "a", AgentSlug: "fixture", RunID: "codex-image", WorkspaceID: "ws", CrewID: "crew", ContainerID: "same", CLIAdapter: "CODEX_CLI", ToolProfile: "CODING", UserMessage: "hello", TimeoutSecs: 5}
-		req.ExecGate = func(context.Context) error {
-			if restart {
-				f.start = "second"
-			}
-			return nil
+		req := AgentRunRequest{AgentID: "a", AgentSlug: "fixture", RunID: "codex-image", WorkspaceID: "ws", CrewID: "crew", ContainerID: "same", CLIAdapter: "CODEX_CLI", ToolProfile: "CODING", UserMessage: "hello", TimeoutSecs: 5, strictContentPrivacy: private}
+		if !private {
+			req.HostOutputDir = t.TempDir() // Unsupported capture must not fall through to tmux.
 		}
 		err := o.RunAgent(t.Context(), req, nil)
-		launches := 0
-		var executable string
-		for _, c := range f.commands {
-			// Tmux receives the NUL-delimited argv through the setup stdin.
-			if c.Stdin != nil && strings.Join(c.Cmd, " ") == "/bin/sh -s" {
-				raw, err := io.ReadAll(c.Stdin)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if _, rest, ok := strings.Cut(string(raw), "printf '%s' '"); ok {
-					encoded, _, _ := strings.Cut(rest, "'")
-					args, err := base64.StdEncoding.DecodeString(encoded)
-					if err != nil {
-						t.Fatal(err)
-					}
-					executable, _, _ = strings.Cut(string(args), "\x00")
-				}
-			}
-			if c.ExpectedStartedAt != "" {
-				launches++
-				if c.ExpectedStartedAt != "first" || executable != launchDescriptor().Path {
-					t.Fatal(c.ExpectedStartedAt, executable)
-				}
-			}
+		if err == nil || !private && (!errors.Is(err, ErrExecRefused) || !strings.Contains(err.Error(), "qualified host capture")) || len(f.commands) != 0 || f.probes != 0 {
+			t.Fatal(err, len(f.commands), f.probes)
 		}
-		if restart {
-			if !errors.Is(err, ErrExecRefused) || launches != 0 || o.beginCodexActivation(req).verified.Load() != nil {
-				t.Fatal("restart passed gate", err, launches)
-			}
-		} else if err != nil || launches != 1 {
-			t.Fatal(err, launches)
+	}
+}
+
+type codexHostFixture struct {
+	shellFixture
+	hostCaptureProvider
+	captured provider.ExecConfig
+}
+
+func (f *codexHostFixture) QualifyHostCapture(context.Context, string) (bool, error) {
+	return true, nil
+}
+func (f *codexHostFixture) PrepareHostCapture(_ context.Context, cfg provider.ExecConfig, _ string, _ []string) (string, json.RawMessage, error) {
+	f.captured = cfg
+	return "", nil, errors.New("stop at host handoff")
+}
+func TestCodexHostCaptureDirectArgv(t *testing.T) {
+	f := &codexHostFixture{}
+	f.start = "first"
+	o := New(f, newLockedMemState(), slog.Default())
+	req := AgentRunRequest{AgentID: "a", AgentSlug: "fixture", RunID: "codex-image", WorkspaceID: "ws", CrewID: "crew", ContainerID: "same", CLIAdapter: "CODEX_CLI", ToolProfile: "CODING", UserMessage: "hello", TimeoutSecs: 5, HostOutputDir: t.TempDir()}
+	req.ExecGate = func(context.Context) error {
+		if f.captured.Cmd != nil {
+			t.Fatal("host handoff before gate")
+		}
+		return nil
+	}
+	err := o.RunAgent(t.Context(), req, nil)
+	cfg := f.captured
+	if err == nil || f.probes != 1 || cfg.ExpectedStartedAt != "first" || len(cfg.Cmd) < 2 || cfg.Cmd[0] != launchDescriptor().Path || cfg.Cmd[1] != "exec" {
+		t.Fatal(err, cfg.Cmd)
+	}
+}
+func TestCodexManagedGateRestart(t *testing.T) {
+	t.Setenv("CREWSHIP_MANAGED_LAUNCH_CREWS", "crew")
+	f := &shellFixture{start: "first"}
+	o := New(f, newLockedMemState(), slog.Default())
+	o.SetManagedLaunchResolver(func(context.Context, string, string, string) (*managedlaunch.Descriptor, error) {
+		return launchDescriptor(), nil
+	})
+	use := provider.NewRuntimeUse("crew", "same", func() {})
+	defer use.Release()
+	req := AgentRunRequest{RuntimeUse: use, AgentID: "a", AgentSlug: "fixture", RunID: "codex-image", WorkspaceID: "ws", CrewID: "crew", ContainerID: "same", CLIAdapter: "CODEX_CLI", ToolProfile: "CODING", UserMessage: "hello", TimeoutSecs: 5}
+	req.ExecGate = func(context.Context) error { f.start = "second"; return nil }
+	err := o.RunAgent(t.Context(), req, nil)
+	if !errors.Is(err, ErrExecRefused) || f.start != "second" || o.beginCodexActivation(req).verified.Load() != nil {
+		t.Fatal(err, f.start)
+	}
+	for _, c := range f.commands {
+		if c.ExpectedStartedAt != "" {
+			t.Fatal("restarted command launched")
 		}
 	}
 }

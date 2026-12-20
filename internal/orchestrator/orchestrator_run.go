@@ -567,6 +567,11 @@ func (o *Orchestrator) runAgent(ctx context.Context, req AgentRunRequest, handle
 	if err := o.admitManagedLaunch(ctx, &req, runtimeUse); err != nil {
 		return err
 	}
+	// An unmanaged Codex run needs the qualified host transport. The
+	// legacy tmux and direct wrappers cannot bind argv to the checked file.
+	if codexToken != nil && req.managedLaunch == nil && req.HostOutputDir == "" {
+		return fmt.Errorf("%w: Codex tools require qualified host capture or managed launch. Use MINIMAL or Claude Code when neither is available", ErrExecRefused)
+	}
 	spans.Mark("runtime_checks")
 	defer o.trackStopAdapter(req.RunID, req.CLIAdapter)()
 	runState := RunState{
