@@ -152,10 +152,16 @@ func (o *Orchestrator) settleSidecar(ctx context.Context, spec sidecarSettleSpec
 			// operator-watchable channel (#1160), not just stdout.
 			spec.onStale(health.SidecarHash)
 		}
-		if !o.matchesIPC(health) {
+		// A sidecar booted for another managed origin is replaced like any
+		// other configuration change: the stop must be confirmed by the
+		// sidecar owner, the token reaches only the new process on its boot
+		// channel, and the new sidecar must authenticate the current
+		// endpoint. One that cannot verify its own origin is left alone.
+		ipcChanged := o.bootedForOtherIPC(health)
+		if !ipcChanged && !o.matchesIPC(health) {
 			return false, fmt.Errorf("sidecar IPC identity differs or is unavailable; verify the server and recreate the idle crew")
 		}
-		restart := sidecarNeedsRestart(health, spec.desiredMode, spec.desiredDomains, spec.restartFingerprint) ||
+		restart := ipcChanged || sidecarNeedsRestart(health, spec.desiredMode, spec.desiredDomains, spec.restartFingerprint) ||
 			(spec.desiredMode == "restricted" && spec.networkPolicy != nil && health.AllowPrivateEndpoints != nil && *health.AllowPrivateEndpoints != spec.networkPolicy.AllowPrivateEndpoints) ||
 			crewOnlySidecarMustBeReplaced(health, spec.crewOnly) ||
 			sidecarMissingGrantedCredentials(health, spec.creds)
@@ -175,7 +181,7 @@ func (o *Orchestrator) settleSidecar(ctx context.Context, spec sidecarSettleSpec
 			}
 		} else {
 			logger.Warn("sidecar runtime configuration changed, restarting",
-				"running_mode", health.NetworkMode, "desired_mode", spec.desiredMode)
+				"running_mode", health.NetworkMode, "desired_mode", spec.desiredMode, "managed_ipc_changed", ipcChanged)
 			// Containers drop all capabilities: UID 0 cannot signal UID 1002
 			// without CAP_KILL. Stop as the sidecar owner, and refuse to launch
 			// a replacement if the old listener did not exit. Otherwise the

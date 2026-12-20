@@ -164,6 +164,15 @@ func TestManagedEndpointFromBaseURL(t *testing.T) {
 	if ipc.relayDial() == nil {
 		t.Fatal("relay not configured on a non-default endpoint")
 	}
+	// Nothing listens on the origin: health reports it unverified, but still
+	// names the origin the sidecar was booted for, so crewshipd can replace it
+	// after the server's address changed.
+	if got := ipc.fingerprint(t.Context()); got != "unavailable" {
+		t.Fatalf("unreachable origin reported %q", got)
+	}
+	if ipc.bootFingerprint() != ipc.trustID || (&IPCConfig{}).bootFingerprint() != "" {
+		t.Fatal("boot fingerprint does not name the configured origin")
+	}
 	for _, bad := range []string{"https://host.docker.internal:9443", "http://10.99.0.2:9443", "https://8.8.8.8:9443"} {
 		cfg := &IPCConfig{BaseURL: bad, InstallationRoot: id.Trust()}
 		if err := cfg.PrepareManagedIPC(t.Context()); !errors.Is(err, errIPCPeer) {

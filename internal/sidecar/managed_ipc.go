@@ -97,6 +97,15 @@ func (ipc *IPCConfig) client(base *http.Client) *http.Client {
 	return &http.Client{Timeout: base.Timeout, Transport: ipcTransport{ipc.transport, ipc.managedAddress()}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 }
 
+// bootFingerprint is the managed origin and root this sidecar trusts, whether
+// or not it can reach them now.
+func (ipc *IPCConfig) bootFingerprint() string {
+	if ipc == nil || ipc.transport == nil {
+		return ""
+	}
+	return ipc.trustID
+}
+
 func (ipc *IPCConfig) fingerprint(ctx context.Context) string {
 	if ipc == nil || ipc.transport == nil {
 		return ""

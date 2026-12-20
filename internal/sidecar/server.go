@@ -495,6 +495,7 @@ func NewServer(cfg ServerConfig) *Server {
 		TokenFP:            tokenFP,
 		ConfigFingerprint:  cfg.ConfigFingerprint,
 		IPCFingerprint:     cfg.IPC.fingerprint,
+		IPCBootFingerprint: cfg.IPC.bootFingerprint(),
 	})
 	s.proxy = proxy
 

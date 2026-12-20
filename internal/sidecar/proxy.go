@@ -125,8 +125,9 @@ type Proxy struct {
 	// configFingerprint is the keyed identity of the exact credential set. It
 	// lets the orchestrator detect rotation/addition/removal
 	// without exposing a plain hash of credential material.
-	configFingerprint string
-	ipcFingerprint    func(context.Context) string
+	configFingerprint  string
+	ipcFingerprint     func(context.Context) string
+	ipcBootFingerprint string
 	// Set once by NewServer when a memory root is configured.
 	memoryConfigured bool
 
@@ -199,6 +200,9 @@ type ProxyConfig struct {
 	// The sidecar never computes it and therefore never needs the HMAC key.
 	ConfigFingerprint string
 	IPCFingerprint    func(context.Context) string
+	// IPCBootFingerprint is the managed IPC origin and root this sidecar was
+	// booted for, reported whether or not it can reach them (#5420).
+	IPCBootFingerprint string
 	// Transport overrides the outbound RoundTripper the proxy hands every
 	// forwarded request to (handleHTTP, handleReverseProxy). nil (the
 	// default) builds the real resolve-then-pin SSRF-guarded *http.Transport
@@ -240,6 +244,7 @@ func NewProxy(cfg ProxyConfig) *Proxy {
 		tokenFP:            cfg.TokenFP,
 		configFingerprint:  cfg.ConfigFingerprint,
 		ipcFingerprint:     cfg.IPCFingerprint,
+		ipcBootFingerprint: cfg.IPCBootFingerprint,
 		dnsCache:           newDNSPositiveCache(ssrfDNSCacheTTL),
 		dnsResolve:         net.DefaultResolver.LookupIPAddr,
 		dialer:             &net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second},
@@ -719,6 +724,9 @@ type healthPayload struct {
 	ConfigFingerprint     string         `json:"config_fingerprint,omitempty"`
 	AllowPrivateEndpoints bool           `json:"allow_private_endpoints"`
 	MemoryConfigured      bool           `json:"memory_configured"`
+	// IPCBootFingerprint is unverified: crewshipd uses it only to replace a
+	// sidecar booted for another managed IPC origin, never to reuse one.
+	IPCBootFingerprint string `json:"ipc_boot_fingerprint,omitempty"`
 }
 
 // writeHealth emits the /health payload. Credential counts come from ONE
@@ -768,6 +776,7 @@ func (p *Proxy) writeHealth(w http.ResponseWriter, ctx context.Context) {
 		ConfigFingerprint:     p.configFingerprint,
 		AllowPrivateEndpoints: p.allowPrivate,
 		MemoryConfigured:      p.memoryConfigured,
+		IPCBootFingerprint:    p.ipcBootFingerprint,
 	})
 	if err != nil {
 		// Unreachable: every field is a string/int/map[string]int. Fail loudly

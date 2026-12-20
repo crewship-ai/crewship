@@ -1858,6 +1858,15 @@ func (o *Orchestrator) SetManagedIPCAt(root []byte, token, origin string) {
 	o.ipcToken = token
 }
 
+// bootedForOtherIPC reports a sidecar that says it was booted for another
+// managed IPC origin or root — after the server's crew-bridge address changed
+// (#5420). The claim is unverified and only ever leads to a replacement, which
+// must then authenticate the current endpoint; it never admits reuse.
+func (o *Orchestrator) bootedForOtherIPC(health *sidecarHealth) bool {
+	return len(o.ipcRoot) != 0 && health != nil && health.IPCBootFingerprint != "" &&
+		health.IPCBootFingerprint != managedipc.FingerprintFor(o.ipcBaseURL, o.ipcRoot)
+}
+
 func (o *Orchestrator) matchesIPC(health *sidecarHealth) bool {
 	return health != nil && health.IPCFingerprint == managedipc.FingerprintFor(o.ipcBaseURL, o.ipcRoot)
 }
