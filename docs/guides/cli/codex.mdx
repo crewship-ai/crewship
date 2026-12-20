@@ -28,9 +28,13 @@ the kernel rejected a namespace request.
 
 ### If Crewship refuses Codex
 
-Run `crewship doctor --codex-crew <crew-id>` against the selected server.
-`FAIL` reports a known block. `WARN` leaves shell execution unverified.
-Doctor runs no command in the crew. You can still edit an existing agent,
+Use the full `crewship` binary to run `crewship doctor --codex-crew <crew-id>`
+against the selected server. The standalone `crewship-cli` omits `doctor`.
+Read the **Codex shell** row separately from the overall doctor result.
+In that row, `FAIL` reports a known block and `WARN` means shell execution
+remains unverified. This check runs no command in the crew.
+
+You can still edit an existing agent,
 switch to `MINIMAL` or choose Claude Code. If you need Codex tools, use a
 qualified native installation. Crewship never switches adapters for you.
 
