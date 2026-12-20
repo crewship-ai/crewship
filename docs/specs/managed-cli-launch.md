@@ -142,14 +142,15 @@ go test -tags=integration ./internal/devcontainer -run '^TestCodexNativePackagin
 ```
 
 This required Linux-amd64 gate uses native Crewship CLI `crew provision
-lock-resolve` and `lock-apply` to resolve Codex 0.169.0. It covers a clean
+lock-resolve` and `lock-apply` to resolve Codex 0.177.4. It covers a clean
 installation and an upgrade from an actually installed 0.160.0, preserving the
-previous lock binding. It installs with
+previous lock binding. Both paths verify the bootstrap mise version and the
+unchanged native v5 lock bundle digest after apply. The test installs with
 `--locked --force`, records the native mise path and inspects the committed
 image without starting it for inspection. A separate read-only, network-disabled
 runtime executes the actual native binary through the static launcher with
 `--version`. It makes no authentication or model requests. CI prepares the
-builder using the SHA-256-pinned mise 2026.11.9 musl artifact and immutable
+builder using the SHA-256-pinned mise 2026.12.3 musl artifact and immutable
 Bookworm glibc base (the supported product runtime family). Packaging gets a
 separate non-root ten-minute command; existing
 fixture privilege profiles and timeouts stay unchanged. Missing/skipped clean

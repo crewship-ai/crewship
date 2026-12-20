@@ -49,7 +49,7 @@ func TestCodexNativePackaging(t *testing.T) {
 }
 
 func testCodexNativePackaging(t *testing.T, ctx context.Context, image, cliBinary, launcher, previous string) {
-	const version = "0.169.0"
+	const version = "0.177.4"
 	var exportFiles map[string][]byte
 	// Export only after the later Docker cleanup callbacks have succeeded.
 	t.Cleanup(func() {
@@ -182,7 +182,7 @@ func testCodexNativePackaging(t *testing.T, ctx context.Context, image, cliBinar
 		if err := json.Unmarshal(proposal, &plan); err != nil {
 			t.Fatal("native resolver returned invalid JSON", err)
 		}
-		if plan.ImageID != inspected.ID || plan.Platform != "linux-x64" || plan.MiseVersion == "" || plan.LockSHA256 == "" {
+		if plan.ImageID != inspected.ID || plan.Platform != "linux-x64" || plan.MiseVersion != miseBootstrapVersion || plan.LockSHA256 == "" {
 			t.Fatal("native resolver omitted exact builder evidence")
 		}
 		if err := os.WriteFile(proposalFile, proposal, 0600); err != nil {
@@ -192,6 +192,9 @@ func testCodexNativePackaging(t *testing.T, ctx context.Context, image, cliBinar
 		cfg, err := ParseMiseConfig(string(applied))
 		if err != nil {
 			t.Fatal(err)
+		}
+		if cfg.Lock == nil || miseLockDigest(cfg.Lock) != plan.LockSHA256 || !strings.Contains(cfg.Lock.Files["mise.lock"], "\nlockfile_version = 5\n") {
+			t.Fatal("lock-apply did not preserve the native v5 lock bundle")
 		}
 		if got, err := LockedToolVersion(cfg.Lock, "codex"); err != nil || got != pin {
 			t.Fatalf("native CLI lock selected %s: %v", got, err)
