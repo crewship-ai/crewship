@@ -101,10 +101,6 @@ func (h *CrewHandler) update(w http.ResponseWriter, r *http.Request, decision *n
 		replyError(w, 400, "Invalid network change source")
 		return
 	}
-	if req.AllowCodexOuterSandbox != nil && !canRole(role, "manage") {
-		replyError(w, http.StatusForbidden, "Workspace administration required for Codex outer isolation")
-		return
-	}
 
 	if req.Name != nil && (len(*req.Name) < 2 || len(*req.Name) > 100) {
 		replyError(w, http.StatusBadRequest, "name must be 2-100 characters")
@@ -505,15 +501,11 @@ func (h *CrewHandler) update(w http.ResponseWriter, r *http.Request, decision *n
 		replyError(w, http.StatusServiceUnavailable, err.Error())
 		return
 	}
-	tx, currentRole := h.beginCrewManageMutation(w, r, crewID, "manage")
+	tx, _ := h.beginCrewManageMutation(w, r, crewID, "manage")
 	if tx == nil {
 		return
 	}
 	defer tx.Rollback()
-	if req.AllowCodexOuterSandbox != nil && !canRole(currentRole, "manage") {
-		replyError(w, http.StatusForbidden, "Workspace administration required for Codex outer isolation")
-		return
-	}
 	if decision != nil {
 		if !h.requireNetworkExpansion(w, r, tx, crewID, networkSpecificHost) {
 			return
@@ -586,13 +578,6 @@ func (h *CrewHandler) update(w http.ResponseWriter, r *http.Request, decision *n
 				return
 			}
 			ub.Set("allowed_domains", string(encoded))
-		}
-	}
-	var previousCodexOuter bool
-	if req.AllowCodexOuterSandbox != nil {
-		if err := tx.QueryRowContext(r.Context(), `SELECT allow_codex_outer_sandbox FROM crews WHERE id=? AND workspace_id=? AND deleted_at IS NULL`, crewID, workspaceID).Scan(&previousCodexOuter); err != nil {
-			replyInternalError(w, h.logger, "read previous Codex outer isolation", err)
-			return
 		}
 	}
 	var previousSecurity map[string]any
@@ -692,9 +677,6 @@ func (h *CrewHandler) update(w http.ResponseWriter, r *http.Request, decision *n
 		return
 	}
 	metadata := map[string]any{"name": c.Name, "fields": changedCrewFields(&req)}
-	if req.AllowCodexOuterSandbox != nil {
-		metadata["codex_outer_sandbox"] = map[string]any{"previous": previousCodexOuter, "current": *req.AllowCodexOuterSandbox}
-	}
 	if req.DevcontainerConfig != nil {
 		current := ""
 		if c.DevcontainerConfig != nil {
@@ -718,7 +700,7 @@ func (h *CrewHandler) update(w http.ResponseWriter, r *http.Request, decision *n
 			return
 		}
 	}
-	if err := h.crewMutationActorIn(r, tx, crewID, "manage", req.AllowCodexOuterSandbox == nil); err != nil {
+	if err := h.crewMutationActorIn(r, tx, crewID, "manage", true); err != nil {
 		if err == sql.ErrNoRows {
 			replyError(w, http.StatusForbidden, "Forbidden")
 		} else {

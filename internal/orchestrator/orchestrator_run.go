@@ -560,7 +560,6 @@ func (o *Orchestrator) runAgent(ctx context.Context, req AgentRunRequest, handle
 		return err
 	}
 	req.runtimeImageID = o.observeRunImage(ctx, req.ContainerID)
-	o.recordCodexContainerBoundary(ctx, req)
 	if err := o.admitManagedLaunch(ctx, &req, runtimeUse); err != nil {
 		return err
 	}
@@ -898,6 +897,7 @@ func (o *Orchestrator) runAgent(ctx context.Context, req AgentRunRequest, handle
 			return refused
 		}
 	}
+	o.logCodexContainerBoundary(req)
 	privateExecMayLive = req.strictContentPrivacy
 	launched = true // from here on the agent may change packages
 	var result *provider.ExecResult

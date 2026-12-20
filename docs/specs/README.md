@@ -80,7 +80,7 @@ public contract here. Superseded a spec? Move it to
   read-only restricted native mounts.
 
 - [Managed CLI launch](managed-cli-launch.md): explicit static native pilot, executable hashes and lock-bound admission.
-- [Codex outer isolation](codex-outer-sandbox.md): default-off crew consent, actual runtime controls, trusted launcher enforcement and qualification limits.
+- [CLI sandbox model](codex-outer-sandbox.md): the crew container is the isolation boundary for every agent CLI, including tool-enabled Codex.
 
 ## Storage and lifecycle
 
