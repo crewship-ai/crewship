@@ -343,7 +343,7 @@ non-colliding UID, trusted same-path binds and qualified provisioning, keep
 that identity and verify its launcher before recreating the selected crew.
 The managed overlay requires its own identity from first startup.
 If files belong to 1001, stop here and plan an offline, backup-verified
-migration separately. Reverting the configuration requires the original
+migration separately. See the [offline inspection runbook](https://github.com/crewship-ai/crewship/blob/main/docs/runbooks/compose-uid-preflight.md) before removing the old container. Reverting the configuration requires the original
 volumes and secrets. Never run two writers against the same state.
 
 ### How the image is built

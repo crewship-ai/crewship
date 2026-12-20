@@ -9,6 +9,7 @@ it is safe against a shared development instance.
 
 | Task | Entrypoint | What it does |
 | --- | --- | --- |
+| Compose UID preflight | `go build -o compose-uid-preflight ./scripts/compose-uid-preflight` | Linux, read-only checks on an isolated offline export. See the [runbook](../docs/runbooks/compose-uid-preflight.md). |
 | Start development | `./dev.sh start` | Starts the instance's Go/Next.js services; use `status` to inspect first |
 | Build a release-style binary | `make build` | Builds and embeds the UI, then builds Go |
 | Stage a released agent client | `scripts/stage-agent-cli.sh TARGET BINARY` | GoReleaser post-build hook only: copies the already built Linux CLI beside its artifact as `crewship-agent-cli`; ignores Darwin/Windows targets. Does not install or provision a running container. |

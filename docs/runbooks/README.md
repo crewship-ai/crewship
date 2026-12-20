@@ -16,6 +16,8 @@ reports are ignored build output, not an operational procedure.
 
 ## Contents
 
+- [Compose server UID preflight](compose-uid-preflight.md) — inspect a stopped installation copy before planning an ownership change.
+
 - [Check historical subscription charges](subscription-ledger.md) — read-only SQL for possible duplicate CLI billing.
 
 - [`ci-cd-implementation-2026-09-11.md`](ci-cd-implementation-2026-09-11.md) —
