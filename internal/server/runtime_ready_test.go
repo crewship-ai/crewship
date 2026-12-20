@@ -57,3 +57,22 @@ func TestReadyzReportsRuntimeWithoutBreakingLiveness(t *testing.T) {
 		})
 	}
 }
+
+// #5420: managed IPC requested but not served is a warning, not unreadiness;
+// the server serves everything it did before. The reason stays in the log.
+func TestReadyzReportsDisabledManagedIPC(t *testing.T) {
+	s := &Server{managedIPCWarning: "inspect crewship-agents: 403 at /secret/path"}
+	ready := httptest.NewRecorder()
+	s.handleReadyz(ready, httptest.NewRequest("GET", "/readyz", nil))
+	if ready.Code != 200 {
+		t.Fatalf("readyz=%d: %s", ready.Code, ready.Body.String())
+	}
+	if !strings.Contains(ready.Body.String(), `"managed_ipc":"disabled"`) || strings.Contains(ready.Body.String(), "/secret/path") {
+		t.Fatalf("readyz body %s", ready.Body.String())
+	}
+	clean := httptest.NewRecorder()
+	(&Server{}).handleReadyz(clean, httptest.NewRequest("GET", "/readyz", nil))
+	if strings.Contains(clean.Body.String(), "warnings") {
+		t.Fatalf("warning without a cause: %s", clean.Body.String())
+	}
+}

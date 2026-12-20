@@ -165,10 +165,16 @@ func (s *Server) handleReadyz(w http.ResponseWriter, r *http.Request) {
 	if !allOK {
 		status = http.StatusServiceUnavailable
 	}
-	writeJSON(w, status, map[string]interface{}{
+	body := map[string]interface{}{
 		"status": allOK,
 		"checks": checks,
-	})
+	}
+	// A warning does not fail readiness: the server serves everything it did
+	// before. Managed IPC names only that it is off; the log has the reason.
+	if s.managedIPCWarning != "" {
+		body["warnings"] = map[string]string{"managed_ipc": "disabled"}
+	}
+	writeJSON(w, status, body)
 }
 
 // metricsAuthorized gates /metrics. The endpoint exposes hostname,

@@ -199,6 +199,9 @@ var startCmd = &cobra.Command{
 			}
 		}
 		var managedIdentity *managedipc.Identity
+		// composeIPCWarning is why CREWSHIP_MANAGED_IPC could not be served;
+		// the server then runs without it and /readyz carries the warning.
+		composeIPC, composeIPCWarning := false, ""
 		if os.Getenv("CREWSHIP_MANAGED_BIND_CHECK") == "1" {
 			if dataDir.Root != "/data" || noDocker || os.Getenv("DATABASE_URL") != "file:/data/crewship.db" {
 				return fmt.Errorf("managed Docker requires /data and the dedicated SQLite configuration")
@@ -213,27 +216,11 @@ var startCmd = &cobra.Command{
 		} else if os.Getenv("CREWSHIP_MANAGED_IPC") == "1" {
 			// The production Compose server: crews sit on an internal bridge
 			// and reach the server, and through its egress relay the
-			// internet, only on its fixed address there (#5420).
-			if noDocker {
-				return fmt.Errorf("managed IPC requires the Docker provider")
-			}
-			// A configured address is checked as reserved; otherwise the
-			// server uses the address Docker gave it on the crew bridge.
-			var endpoint managedipc.Endpoint
-			if os.Getenv(managedipc.AddrEnv) != "" {
-				endpoint, err = managedipc.EndpointFromEnv(os.Getenv)
-				if err != nil {
-					return err
-				}
-				if err := managedipc.InspectEndpoint(cmd.Context(), endpoint); err != nil {
-					return err
-				}
-			} else if endpoint, err = managedipc.DiscoverEndpoint(cmd.Context()); err != nil {
-				return err
-			}
-			managedIdentity, err = managedipc.LoadOrInit(dataDir.Root, endpoint)
-			if err != nil {
-				return fmt.Errorf("managed IPC: %w", err)
+			// internet, only on its address there (#5420). A mismatch never
+			// stops the server.
+			composeIPC = true
+			if managedIdentity, err = newComposeManagedIPC(bootstrapLogger).prepare(cmd.Context(), dataDir.Root, noDocker); err != nil {
+				managedIdentity, composeIPCWarning = nil, err.Error()
 			}
 		}
 		bootCtx, bootCancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -538,10 +525,17 @@ var startCmd = &cobra.Command{
 		}
 
 		if managedIdentity != nil {
-			if cfg.Container.InstanceID == "" || cfg.Auth.InternalToken == "" || cfg.Container.Network != "crewship-agents" || cfg.Container.CrewNetworkAll || len(cfg.Container.CrewNetworkCrews) != 0 {
-				return fmt.Errorf("managed IPC requires a stable installation and only the shared internal crew network")
+			if err := managedIPCConfigError(cfg); err != nil {
+				if !composeIPC {
+					return err
+				}
+				managedIdentity, composeIPCWarning = nil, err.Error()
 			}
 			deps.ManagedIPC = managedIdentity
+		}
+		if composeIPCWarning != "" {
+			logger.Error("managed IPC disabled: crews on the internal bridge cannot reach the server or the internet until the configuration is fixed", "reason", composeIPCWarning)
+			deps.ManagedIPCWarning = composeIPCWarning
 		}
 		srv := server.New(cfg, logger, deps)
 		closeRestricted, err := startRestrictedTextRuntime(ctx, db.DB, db.Path(), srv.APIRouter(), noDocker, logger)
