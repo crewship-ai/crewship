@@ -44,14 +44,8 @@ func (r *AgentSpanRecorder) emitMetadata(p pendingToolUse, end time.Time, meta m
 	} else if p.name == "shell" {
 		kind, name = "bash", "shell"
 	}
-	status := "ok"
 	attrs := map[string]string{}
-	if meta == nil {
-		status = "error"
-		attrs["outcome"] = "incomplete"
-	} else if meta["is_error"] == true {
-		status = "error"
-	}
+	status := toolSpanStatus(meta, attrs)
 	if p.codex && meta != nil {
 		switch outcome, _ := meta["outcome"].(string); outcome {
 		case "completed", "failed", "namespace", "proxy", "denied", "unknown":
@@ -73,7 +67,7 @@ func (r *AgentSpanRecorder) emitMetadata(p pendingToolUse, end time.Time, meta m
 	r.sink(s)
 }
 
-// Finish accounts for interrupted Codex calls, without turning a missing
+// Finish accounts for interrupted calls, without turning a missing
 // completion into a success or duplicating a paired call.
 func (r *AgentSpanRecorder) Finish() {
 	if r == nil {
@@ -81,13 +75,38 @@ func (r *AgentSpanRecorder) Finish() {
 	}
 	for id, p := range r.pending {
 		delete(r.pending, id)
-		if !p.codex {
-			continue
-		}
 		if r.seq >= RunAgentSpanMaxPerStep {
 			r.dropped++
 			continue
 		}
 		r.emitMetadata(p, time.Now(), nil)
+	}
+}
+
+// setToolEvidence keeps an unconfirmed outcome out of the binary "ok" bucket.
+// It is only for tool_result events. A run can recover or finish independently.
+func setToolEvidence(meta map[string]any, failed, confirmed bool) {
+	meta["is_error"] = failed || !confirmed
+	if !failed && !confirmed {
+		meta["outcome"] = "unknown"
+	}
+}
+
+// Keep the full trace and the metadata-only chat projection in agreement.
+func toolSpanStatus(meta map[string]any, attrs map[string]string) string {
+	switch {
+	case meta == nil:
+		attrs["outcome"] = "incomplete"
+		return "error"
+	case meta["outcome"] == "unknown":
+		attrs["outcome"] = "unknown"
+		return "error"
+	case meta["is_error"] == true:
+		return "error"
+	case meta["outcome"] == "running":
+		attrs["outcome"] = "running"
+		return "running"
+	default:
+		return "ok"
 	}
 }

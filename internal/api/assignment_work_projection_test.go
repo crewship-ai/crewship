@@ -236,3 +236,81 @@ func TestAssignmentStagesProtectedCaptureCompletionTime(t *testing.T) {
 		t.Fatalf("staged result=%s err=%v", raw, err)
 	}
 }
+
+// Older capture records can carry a complete-looking handoff and checkpoint
+// even when the process later failed or the work authority cancelled it.
+func TestAssignmentProjectionRetainedAnswer(t *testing.T) {
+	const answer = livenessHandoff + "\n---CHECKPOINT---\ndone: shipped\nconfidence: high\n---END CHECKPOINT---"
+	for _, tc := range []struct {
+		name          string
+		state         work.State
+		unknown, live bool
+		wantOutcome   string
+	}{
+		{"success", work.StateSucceeded, false, false, "SUCCEEDED"},
+		{"failed", work.StateFailed, false, false, "FAILED"},
+		{"cancelled", work.StateCancelled, false, false, "CANCELLED"},
+		{"unconfirmed", work.StateFailed, true, false, "FAILED"},
+		{"live diagnostic", work.StateFailed, false, true, "FAILED"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			rt, store, a := assignmentProjectionFixture(t)
+			db := rt.h.db
+			mission := seedIssue(t, db, a.Item.WorkspaceID, a.Item.CrewID, a.Item.AgentID, "ENG-1", "TODO")
+			session, err := resolveOrCreateIssueAgentSessionTx(ctx, db, a.Item.WorkspaceID, mission, a.Item.AgentID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			execOrFatal(t, db, `UPDATE assignments SET session_id=?,mission_id=? WHERE id='projection'`, session, mission)
+			code := 0
+			observed := work.RunResult{ExitCode: &code, Metadata: map[string]any{"assignment_result": answer}}
+			if !tc.live {
+				observed.Metadata["semantic_terminal_observed"] = !tc.unknown
+			}
+			if tc.unknown {
+				observed.Metadata["terminal_envelope_missing"] = true
+			}
+			const detail = "execution stopped"
+			if tc.state != work.StateSucceeded {
+				msg := detail
+				observed.ErrorMessage = &msg
+			}
+			if err = store.StageRunResult(ctx, a.Item.ID, a.RunID, a.Generation, observed); err != nil {
+				t.Fatal(err)
+			}
+			if err = store.MarkStarting(ctx, a.Item.ID, a.RunID, a.Generation, "agent-run:"+a.RunID); err != nil {
+				t.Fatal(err)
+			}
+			if err = store.StartRunning(ctx, a.Item.ID, a.RunID, a.Generation, "agent-run:"+a.RunID); err != nil {
+				t.Fatal(err)
+			}
+			if err = store.Transition(ctx, work.TransitionRequest{WorkID: a.Item.ID, RunID: a.RunID, Generation: a.Generation, To: tc.state, Reason: "terminal"}); err != nil {
+				t.Fatal(err)
+			}
+			for range 2 {
+				if err = rt.Flush(ctx); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var result, outcome, message, stored string
+			if err = db.QueryRow(`SELECT result_summary,outcome,COALESCE(error_message,''),json_extract(t.run_result_json,'$.metadata.assignment_result') FROM assignments a JOIN work_attempts t ON t.run_id=? WHERE a.id='projection'`, a.RunID).Scan(&result, &outcome, &message, &stored); err != nil {
+				t.Fatal(err)
+			}
+			if outcome != tc.wantOutcome || stored != answer || tc.state != work.StateSucceeded && message != detail {
+				t.Fatalf("outcome=%s diagnostic=%q or stored observation changed", outcome, message)
+			}
+			cp, ok, err := latestCheckpointFor(ctx, db, session)
+			if err != nil || !ok {
+				t.Fatalf("missing checkpoint receipt: %v", err)
+			}
+			if tc.state == work.StateSucceeded || tc.live {
+				if result != answer || !cp.Parsed || cp.Done != "shipped" {
+					t.Fatal("lost original result or checkpoint")
+				}
+			} else if result != "" || cp.Parsed || cp.Done != "" {
+				t.Fatal("partial text projected as assignment result or parsed checkpoint")
+			}
+		})
+	}
+}

@@ -96,7 +96,7 @@ JSONL per [cursor.com/docs/cli/reference/output-format](https://cursor.com/docs/
 | `system` | `subtype: init` — `apiKeySource`, `cwd`, `session_id`, `model`, `permissionMode` |
 | `user` | echoed user message (Crewship suppresses) |
 | `assistant` | `message.content[].text` — multiple events form one message under `--stream-partial-output` |
-| `tool_call` | `subtype: started/completed`, `call_id` (lifted to `tool_use_id` for cross-CLI correlation) |
+| `tool_call` | `call_id` pairs starts and results. A completed shell call needs an explicit zero exit in its success result. A missing result is marked incomplete. |
 | `result` | `duration_ms`, `is_error`, `request_id`, `usage` (token counts, since Feb 2026) |
 
 ## Troubleshooting

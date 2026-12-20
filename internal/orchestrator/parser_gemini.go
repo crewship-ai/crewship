@@ -13,9 +13,7 @@ import (
 //
 //   - init        — { timestamp, session_id, model }
 //   - message     — { role, content, timestamp, delta? }
-//     (delta carries streaming text when --output-format
-//     stream-json — easy to miss; without reading delta the
-//     parser silently drops streaming output)
+//     (boolean delta marks streamed content; older builds sent text in delta)
 //   - tool_use    — { tool_name, tool_id, parameters, timestamp }
 //     (NOT name/id/input — the snake_case names are canonical)
 //   - tool_result — { tool_id, status, output, timestamp }
@@ -32,10 +30,10 @@ type geminiStreamMessage struct {
 	Model     string `json:"model,omitempty"`
 
 	// message
-	Role    string `json:"role,omitempty"`
-	Content string `json:"content,omitempty"`
-	Delta   string `json:"delta,omitempty"`
-	Text    string `json:"text,omitempty"` // some builds use text instead of content
+	Role    string          `json:"role,omitempty"`
+	Content string          `json:"content,omitempty"`
+	Delta   json.RawMessage `json:"delta,omitempty"`
+	Text    string          `json:"text,omitempty"` // some builds use text instead of content
 
 	// tool_use — note canonical snake_case field names from PR #10883
 	ToolName   string          `json:"tool_name,omitempty"`
@@ -47,7 +45,8 @@ type geminiStreamMessage struct {
 	Status string `json:"status,omitempty"`
 
 	// error
-	Error string `json:"error,omitempty"`
+	Error   json.RawMessage `json:"error,omitempty"`
+	Message string          `json:"message,omitempty"`
 
 	// result
 	Response string          `json:"response,omitempty"`
@@ -65,6 +64,12 @@ func parseGeminiStreamJSON(line []byte, handler EventHandler) {
 		return
 	}
 
+	// Both CLIs accept the legacy string and the {type,message} envelope.
+	var detail string
+	if len(msg.Error) > 0 {
+		detail = codexErrorDetail(msg.Error, "")
+	}
+	hasError := detail != "" || (len(msg.Error) > 0 && msg.Error[0] == '{')
 	switch msg.Type {
 	case "init":
 		handler(AgentEvent{
@@ -79,12 +84,11 @@ func parseGeminiStreamJSON(line []byte, handler EventHandler) {
 		})
 
 	case "message":
-		// Order of preference: delta (streaming), then content (full message),
-		// then text (some pre-PR-10883 builds). Without checking delta first
-		// we silently drop streamed token output — PR #10883 added it
-		// specifically for incremental UX and gemini-cli started using it
-		// over `content` in stream-json mode.
-		body := msg.Delta
+		if msg.Role == "user" {
+			return
+		}
+		var body string
+		_ = json.Unmarshal(msg.Delta, &body)
 		if body == "" {
 			body = msg.Content
 		}
@@ -112,18 +116,14 @@ func parseGeminiStreamJSON(line []byte, handler EventHandler) {
 		})
 
 	case "tool_result":
-		handler(AgentEvent{
-			Type:    "tool_result",
-			Content: msg.Output,
-			Metadata: map[string]interface{}{
-				// Internal name kept as tool_use_id (matches Claude Code +
-				// Cursor for chat-bridge correlation), value comes from
-				// Gemini's tool_id field.
-				"tool_use_id": msg.ToolID,
-				"status":      msg.Status,
-			},
-			Timestamp: time.Now(),
-		})
+		meta := map[string]any{"tool_use_id": msg.ToolID, "status": msg.Status}
+		failed := msg.Status == "error" || hasError
+		setToolEvidence(meta, failed, msg.Status == "success")
+		content := msg.Output
+		if content == "" {
+			content = detail
+		}
+		handler(AgentEvent{Type: "tool_result", Content: content, Metadata: meta, Timestamp: time.Now()})
 
 	case "error":
 		// PR #26262 (gemini-cli 0.40.1, 2026-04-30) added a `severity` field
@@ -133,13 +133,16 @@ func parseGeminiStreamJSON(line []byte, handler EventHandler) {
 		// them in red and the orchestrator doesn't mark the run as failed.
 		// (Pre-fix bug: previous parser checked msg.Subtype against "warning"
 		// which is a different field — the demote was dead code.)
+		if detail == "" {
+			detail = msg.Message
+		}
 		eventType := "error"
 		if msg.Severity == "warning" {
 			eventType = "system"
 		}
 		handler(AgentEvent{
 			Type:    eventType,
-			Content: msg.Error,
+			Content: detail,
 			Metadata: map[string]interface{}{
 				"subtype":  msg.Subtype,
 				"severity": msg.Severity,
@@ -155,7 +158,7 @@ func parseGeminiStreamJSON(line []byte, handler EventHandler) {
 		meta := map[string]interface{}{
 			"stats":    stats,
 			"status":   msg.Status,
-			"is_error": msg.Status == "error" || msg.Error != "",
+			"is_error": msg.Status == "error" || hasError,
 		}
 		// msg.Error is the CAUSE of the is_error above, and dropping it lost the
 		// only explanation the run had: it reached neither the journal nor the
@@ -163,8 +166,10 @@ func parseGeminiStreamJSON(line []byte, handler EventHandler) {
 		// the model's (partial) ANSWER — and presented that as the reason the
 		// run failed. Stamped only when present so the success-path metadata
 		// shape is unchanged.
-		if msg.Error != "" {
-			meta["error"] = msg.Error
+		if detail != "" {
+			meta["error"] = detail
+		} else if msg.Status == "error" || hasError {
+			meta["error"] = "Gemini reported a failed turn."
 		}
 		handler(AgentEvent{
 			Type:      "result",

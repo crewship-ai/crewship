@@ -547,10 +547,8 @@ func (r *AgentSpanRecorder) Observe(ev AgentEvent) {
 		if dTrunc || iTrunc || oTrunc {
 			r.truncated++
 		}
-		status := "ok"
-		if isErr, _ := meta["is_error"].(bool); isErr {
-			status = "error"
-		}
+		attrs := deriveSpanAttributes(p.name, kind, r.model, input)
+		status := toolSpanStatus(meta, attrs)
 		dur := ev.Timestamp.Sub(p.startedAt).Milliseconds()
 		if dur < 0 {
 			dur = 0
@@ -565,7 +563,7 @@ func (r *AgentSpanRecorder) Observe(ev AgentEvent) {
 			StartedAt:       p.startedAt,
 			DurationMs:      dur,
 			Status:          status,
-			Attributes:      deriveSpanAttributes(p.name, kind, r.model, input),
+			Attributes:      attrs,
 			Input:           inputJSON,
 			Output:          outputTail,
 			InputTruncated:  iTrunc,

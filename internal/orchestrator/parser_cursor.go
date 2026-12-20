@@ -151,8 +151,20 @@ func parseCursorStreamJSON(line []byte, handler EventHandler) {
 			meta["call_id"] = msg.CallID
 		}
 		eventType := "tool_call"
-		if msg.Subtype == "completed" {
+		// Only started opens a span. Updates must not reset its start time.
+		switch msg.Subtype {
+		case "started":
+			if msg.CallID != "" {
+				meta["tool_id"] = msg.CallID
+				meta["tool_name"] = "tool"
+				if _, ok := meta["shellToolCall"]; ok {
+					meta["tool_name"] = "shell"
+				}
+			}
+		case "completed", "error", "failed":
 			eventType = "tool_result"
+			failed, confirmed := cursorToolEvidence(meta)
+			setToolEvidence(meta, failed || msg.Subtype != "completed" || msg.IsError, confirmed)
 		}
 		handler(AgentEvent{
 			Type:      eventType,
@@ -225,4 +237,26 @@ func cursorString(v interface{}) string {
 		return s
 	}
 	return ""
+}
+
+// Cursor reports a result union inside the tool variant. Never search args,
+// stdout or model text for failure words. A shell success also needs its exit.
+func cursorToolEvidence(meta map[string]any) (failed, confirmed bool) {
+	for _, name := range []string{"shellToolCall", "readToolCall", "writeToolCall", "function", "mcpToolCall"} {
+		tool, ok := meta[name].(map[string]any)
+		if !ok {
+			continue
+		}
+		result, _ := tool["result"].(map[string]any)
+		if result["failure"] != nil || result["error"] != nil {
+			return true, false
+		}
+		success, ok := result["success"].(map[string]any)
+		if name != "shellToolCall" {
+			return false, ok
+		}
+		code, present := success["exitCode"].(float64)
+		return code != 0, present
+	}
+	return false, false
 }

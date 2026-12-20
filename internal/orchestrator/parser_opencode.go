@@ -236,10 +236,41 @@ func (d *opencodeTextDedup) clearSession(sessionID string) {
 }
 
 type opencodeState struct {
-	Status string          `json:"status,omitempty"` // pending | running | completed | error
-	Input  json.RawMessage `json:"input,omitempty"`
-	Output string          `json:"output,omitempty"`
-	Error  string          `json:"error,omitempty"`
+	Metadata json.RawMessage `json:"metadata,omitempty"`
+	Status   string          `json:"status,omitempty"` // pending | running | completed | error
+	Input    json.RawMessage `json:"input,omitempty"`
+	Output   string          `json:"output,omitempty"`
+	Error    string          `json:"error,omitempty"`
+}
+
+// A completed OpenCode 2 shell part can be a background handoff.
+// Only the nested shell metadata describes the process itself.
+func (s *opencodeState) shellEvidence(meta map[string]any) {
+	var envelope struct {
+		Shell struct {
+			Exit    *int   `json:"exit"`
+			Status  string `json:"status"`
+			Signal  string `json:"signal"`
+			Timeout bool   `json:"timeout"`
+			Killed  bool   `json:"killed"`
+		} `json:"metadata"`
+	}
+	failed := s.Status == "error" || s.Error != ""
+	if json.Unmarshal(s.Metadata, &envelope) != nil {
+		setToolEvidence(meta, failed, false)
+		return
+	}
+	m := envelope.Shell
+	failed = failed || m.Signal != "" || m.Timeout || m.Killed
+	if m.Exit != nil {
+		meta["exit_code"] = *m.Exit
+		failed = failed || *m.Exit != 0
+	}
+	if !failed && m.Status == "running" {
+		meta["outcome"] = "running"
+		return
+	}
+	setToolEvidence(meta, failed, m.Exit != nil)
 }
 
 // opencodeModelString renders the resolved model in OpenCode's own
@@ -339,18 +370,11 @@ func (p *opencodeStreamParser) parseLine(line []byte, handler EventHandler) {
 		if failed && content == "" {
 			content = state.Error
 		}
-		handler(AgentEvent{
-			Type:    "tool_result",
-			Content: content,
-			Metadata: map[string]interface{}{
-				"tool_use_id": msg.Part.ID,
-				"tool_name":   msg.Part.ToolName,
-				"status":      state.Status,
-				"error":       state.Error,
-				"is_error":    failed,
-			},
-			Timestamp: time.Now(),
-		})
+		meta := map[string]any{"tool_use_id": msg.Part.ID, "tool_name": msg.Part.ToolName, "status": state.Status, "error": state.Error, "is_error": failed}
+		if msg.Part.ToolName == "shell" {
+			state.shellEvidence(meta)
+		}
+		handler(AgentEvent{Type: "tool_result", Content: content, Metadata: meta, Timestamp: time.Now()})
 
 	case "step_finish":
 		// Per-turn usage envelope. Note the underscore name — older docs +

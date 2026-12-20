@@ -89,7 +89,7 @@ JSONL per [docs.factory.ai/cli/droid-exec/overview](https://docs.factory.ai/cli/
 | `system` (`subtype: init`) | `cwd`, `session_id`, `tools`, `model` |
 | `message` | `role`, `id`, `text` |
 | `tool_call` | camelCase: `toolName`, `parameters`, `toolId`, `messageId` |
-| `tool_result` | camelCase: `value` (NOT `output`), `isError` |
+| `tool_result` | camelCase: `value` (NOT `output`), `isError`. A missing flag leaves the tool outcome unknown. |
 | `completion` | camelCase: `finalText`, `numTurns`, `durationMs` |
 | `result` | snake_case: `result`, `num_turns`, `duration_ms`, `is_error` |
 
