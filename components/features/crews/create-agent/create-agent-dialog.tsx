@@ -58,6 +58,7 @@ import {
 } from "./types"
 import { AskFormsBuilder } from "../ask-forms-builder"
 import { EditorLayout, EditorPanel } from "../editor-layout"
+import { CodexReadinessNotice, useCodexReadiness } from "../codex-readiness"
 import { AgentModelSettings } from "./agent-model-settings"
 import { RestrictedExecutionField, saveRestrictedProfile, type RestrictedProfile } from "../agent-canvas-tabs/restricted-execution-profile"
 import { PaysWithRow, applyPaysWith, releaseBedrockSeat } from "../agent-canvas-tabs/pays-with-row"
@@ -248,12 +249,17 @@ export function CreateAgentDialog({
     draft.editedPersonaPrompt === null &&
     !draft.customPrompt.trim()
   const learningReasonMissing = learningDraft !== null && learningDraft.reason.trim() === ""
-  const valid = isIdentityValid(draft) && ((!!agent && draft.llmProvider !== "AWS_BEDROCK") || !providerConfirmed || !!draft.llmModel.trim()) && !learningReasonMissing
+  const codexCrew = crews.find(c => c.slug === draft.crewSlug)?.id ?? null
+  const readiness = useCodexReadiness(workspaceId, open ? codexCrew : null, draft.cliAdapter, draft.toolProfile)
+  const alreadySelected = agent?.cli_adapter === "CODEX_CLI" && agent.crew_id === codexCrew && agent.tool_profile !== "MINIMAL"
+  const blocked = readiness?.state === "blocked" && !alreadySelected
+  const valid = !blocked && isIdentityValid(draft) && ((!!agent && draft.llmProvider !== "AWS_BEDROCK") || !providerConfirmed || !!draft.llmModel.trim()) && !learningReasonMissing
   // What's blocking submit? Shown to the user as an inline hint so they
   // don't have to guess why Create is disabled. Mirrors isIdentityValid
   // — keep the order matching so the hint reflects the first failing rule.
   const validationHint: string | null = (() => {
     if (valid) return null
+    if (blocked) return "Resolve the Codex shell blockers under Model and execution"
     if (learningReasonMissing) return "Give a reason for the learning change"
     if (!agent && providerConfirmed && !draft.llmModel.trim()) return "Choose a model in Model and execution"
     const trimmedName = draft.name.trim()
@@ -333,7 +339,7 @@ export function CreateAgentDialog({
   }, [])
 
   const submit = useCallback(async () => {
-    if (submittingRef.current) return
+    if (submittingRef.current || blocked) return
     if (!agent && !providerConfirmed) { setSection("model"); setStep(1); return }
     submittingRef.current = true
     setSubmitting(true)
@@ -497,12 +503,12 @@ export function CreateAgentDialog({
       submittingRef.current = false
       setSubmitting(false)
     }
-  }, [agent, providerConfirmed, persona, baseline, extra, seatDraft, learningDraft, restrictedDraft, draft, crews, requiresCrew, workspaceId, finalPrompt, access, accessCatalog, skillDraft, onOpenChange, onCreated, router, inline])
+  }, [blocked, agent, providerConfirmed, persona, baseline, extra, seatDraft, learningDraft, restrictedDraft, draft, crews, requiresCrew, workspaceId, finalPrompt, access, accessCatalog, skillDraft, onOpenChange, onCreated, router, inline])
 
   // Continue on Who needs a valid identity; on Model, a provider and model.
-  const stepReady = step === 0 ? isIdentityValid(draft) : step === 1 ? providerConfirmed && !!draft.llmModel.trim() : true
+  const stepReady = step === 0 ? isIdentityValid(draft) : step === 1 ? !blocked && providerConfirmed && !!draft.llmModel.trim() : true
   const stepHint = !stepReady
-    ? step === 0 ? validationHint : "Choose a provider and model"
+    ? step === 0 || blocked ? validationHint : "Choose a provider and model"
     : null
 
   // ⌘↵ / Ctrl↵ is wired by the shell — this is only the "is it submittable"
@@ -894,6 +900,7 @@ WORK STYLE: …`}
           </EditorPanel>
           <EditorPanel active={show("model")}>
             <AgentModelSettings providerConfirmed={!!agent || providerConfirmed} onProviderConfirmed={() => setProviderConfirmed(true)} workspaceId={workspaceId} draft={draft} setDraft={setDraft} seat={seatDraft} autoPick={!agent} boundSeatId={agent ? (agent.llm_provider === "AWS_BEDROCK" ? agent.pays_with?.credential_id ?? null : null) : crewRule?.credentialId ?? null} onSeat={setSeatDraft} />
+            <CodexReadinessNotice report={readiness} />
             {agent && (
               <RestrictedExecutionField
                 value={restrictedDraft ?? (agent.restricted_execution_profile as RestrictedProfile | undefined) ?? "disabled"}

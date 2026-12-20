@@ -46,6 +46,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/crewship-ai/crewship/internal/managedlaunch"
 	"github.com/crewship-ai/crewship/internal/manifest/internalapi"
 )
 
@@ -429,6 +430,24 @@ func (d *AgentDocument) Plan(ctx context.Context, c internalapi.Client, remote *
 		return nil, fmt.Errorf("agent %q: resolve crew_slug: %w", d.Metadata.Slug, err)
 	}
 
+	adapter, profile := d.Spec.CLIAdapter, d.Spec.ToolProfile
+	already := false
+	if remote != nil {
+		if adapter == "" {
+			adapter = remote.CLIAdapter
+		}
+		if profile == "" {
+			profile = remote.ToolProfile
+		}
+		already = remote.CrewID != nil && *remote.CrewID == crewID && managedlaunch.WithTools(remote.CLIAdapter, remote.ToolProfile)
+	}
+	note, err := internalapi.CodexSelection(ctx, c, crewID, adapter, profile, already)
+	if err != nil {
+		return nil, fmt.Errorf("agent %q: %w", d.Metadata.Slug, err)
+	}
+	if note != "" {
+		note = " — " + note
+	}
 	if remote == nil {
 		body := d.toCreateBody(crewID)
 		skills := append([]string(nil), d.Spec.Skills...)   // capture by value
@@ -439,7 +458,7 @@ func (d *AgentDocument) Plan(ctx context.Context, c internalapi.Client, remote *
 			Kind:        "agent",
 			Slug:        slug,
 			Action:      internalapi.ActionCreate,
-			Description: fmt.Sprintf("create agent %q in crew %q", slug, d.Spec.CrewSlug),
+			Description: fmt.Sprintf("create agent %q in crew %q", slug, d.Spec.CrewSlug) + note,
 			Exec: func(ctx context.Context, c internalapi.Client) error {
 				// Phase 1: create the agent. The response carries the
 				// server-assigned id we need for phase 2/3.
@@ -489,7 +508,7 @@ func (d *AgentDocument) Plan(ctx context.Context, c internalapi.Client, remote *
 			Kind:        "agent",
 			Slug:        slug,
 			Action:      internalapi.ActionUnchanged,
-			Description: fmt.Sprintf("agent %q already matches manifest", slug),
+			Description: fmt.Sprintf("agent %q already matches manifest", slug) + note,
 		}}, nil
 	}
 
@@ -497,7 +516,7 @@ func (d *AgentDocument) Plan(ctx context.Context, c internalapi.Client, remote *
 		Kind:        "agent",
 		Slug:        slug,
 		Action:      internalapi.ActionUpdate,
-		Description: fmt.Sprintf("update agent %q (%d field(s))", slug, len(patch)),
+		Description: fmt.Sprintf("update agent %q (%d field(s))", slug, len(patch)) + note,
 		Exec: func(ctx context.Context, c internalapi.Client) error {
 			if len(patch) > 0 {
 				resp, err := c.Patch(ctx, "/api/v1/agents/"+agentID, patch)

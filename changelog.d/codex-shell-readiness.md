@@ -1,0 +1,1 @@
+- **Codex agent setup now distinguishes an installed CLI, offline startup and verified shell execution.** Agent selection reports known blockers and allows provisioning when evidence is missing. Run `crewship doctor --codex-crew <crew-id>` to check the selected server and see repair steps.

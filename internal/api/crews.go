@@ -16,6 +16,7 @@ import (
 
 	"github.com/crewship-ai/crewship/internal/journal"
 	"github.com/crewship-ai/crewship/internal/license"
+	"github.com/crewship-ai/crewship/internal/managedlaunch"
 	"github.com/crewship-ai/crewship/internal/provider"
 	"github.com/crewship-ai/crewship/internal/resourcelifecycle"
 	"github.com/crewship-ai/crewship/internal/ws"
@@ -97,6 +98,7 @@ type crewActivityNoter interface {
 }
 
 type CrewHandler struct {
+	codex            codexReadiness
 	containerCleanup *resourcelifecycle.Controller
 
 	db            *sql.DB
@@ -119,7 +121,7 @@ type CrewHandler struct {
 // NewCrewHandler creates a CrewHandler with the given database and logger.
 
 func NewCrewHandler(db *sql.DB, logger *slog.Logger) *CrewHandler {
-	return &CrewHandler{db: db, logger: logger}
+	return &CrewHandler{codex: codexReadiness{db: db}, db: db, logger: logger}
 }
 
 // SetHub attaches a WebSocket hub for broadcasting crew events.
@@ -409,17 +411,18 @@ type crewCountResponse struct {
 }
 
 type crewResponse struct {
-	ID                string  `json:"id"`
-	WorkspaceID       string  `json:"workspace_id"`
-	Name              string  `json:"name"`
-	Slug              string  `json:"slug"`
-	Description       *string `json:"description"`
-	Color             *string `json:"color"`
-	Icon              *string `json:"icon"`
-	AvatarStyle       *string `json:"avatar_style"`
-	ContainerMemoryMB int     `json:"container_memory_mb"`
-	ContainerCPUs     float64 `json:"container_cpus"`
-	ContainerTTLHours *int    `json:"container_ttl_hours"`
+	CodexReadiness    *managedlaunch.Readiness `json:"codex_readiness,omitempty"`
+	ID                string                   `json:"id"`
+	WorkspaceID       string                   `json:"workspace_id"`
+	Name              string                   `json:"name"`
+	Slug              string                   `json:"slug"`
+	Description       *string                  `json:"description"`
+	Color             *string                  `json:"color"`
+	Icon              *string                  `json:"icon"`
+	AvatarStyle       *string                  `json:"avatar_style"`
+	ContainerMemoryMB int                      `json:"container_memory_mb"`
+	ContainerCPUs     float64                  `json:"container_cpus"`
+	ContainerTTLHours *int                     `json:"container_ttl_hours"`
 	// NetworkMode is the CONFIGURED egress policy — the operator's intent, as
 	// stored. The two fields below are the EFFECTIVE state: whether the
 	// container provider this instance runs actually applies it, and why not.

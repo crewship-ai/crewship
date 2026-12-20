@@ -304,6 +304,20 @@ GET /api/v1/crews/{crewId}?workspace_id={workspaceId}
 
 **Request:** `crewId` is a required path parameter and `workspace_id` selects the workspace. No request body.
 
+Add `codex_readiness=1` to request `codex_readiness` for tool-enabled Codex.
+Its `state` is `unknown`, `installed`, `offline_startup`, `shell_verified` or
+`blocked`. Only a successful shell command in a completed Codex run on the
+matching runtime verifies shell execution. Restarting the server clears this
+observation. The check never launches a container or runs a command.
+
+The report includes the selected `path`, crew `consent`, installation and
+offline startup evidence, and optional `reasons`, `managed_requirements` and
+`next_steps`. Managed requirements apply to outer isolation and the static
+pilot. A server UID collision alone leaves ordinary nested execution unverified.
+Agent creation, moves and changes that activate a blocked selection return
+HTTP 409 with `code: codex_shell_blocked` and the report. Existing selections
+can be edited for repair. Missing build evidence permits provisioning.
+
 | Path Parameter | Description |
 |---|---|
 | `crewId` | Crew ID |

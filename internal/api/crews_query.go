@@ -163,6 +163,10 @@ func (h *CrewHandler) Get(w http.ResponseWriter, r *http.Request) {
 	// legacy MCP servers verbatim: values only for OWNER / ADMIN.
 	c.MCPConfigJSON = redactMCPConfigBlob(RoleFromContext(r.Context()), c.MCPConfigJSON)
 
+	if r.URL.Query().Get("codex_readiness") == "1" {
+		w.Header().Set("Cache-Control", "no-store")
+		c.CodexReadiness = h.codex.read(r.Context(), workspaceID, crewID)
+	}
 	writeJSON(w, http.StatusOK, c)
 }
 

@@ -8,6 +8,8 @@ import (
 	"strings"
 
 	"github.com/crewship-ai/crewship/internal/askforms"
+	"github.com/crewship-ai/crewship/internal/managedlaunch"
+	"github.com/crewship-ai/crewship/internal/manifest/internalapi"
 	"github.com/crewship-ai/crewship/internal/serviceconfig"
 	"github.com/crewship-ai/crewship/internal/skills"
 )
@@ -928,11 +930,27 @@ func (pb *planBuilder) planCrewChildren(ctx context.Context, crewSlug, crewID st
 			return err
 		}
 		desc := crewSlug + "/" + a.Slug
+		old, exists := agentExisting[a.Slug]
+		adapter, profile := defaultStr(a.CLIAdapter, old.CLIAdapter), defaultStr(a.ToolProfile, old.ToolProfile)
+		note, err := internalapi.CodexSelection(ctx, newInternalClient(pb.client), crewID, adapter, profile, exists && managedlaunch.WithTools(old.CLIAdapter, old.ToolProfile))
+		if err != nil {
+			return fmt.Errorf("agent %s: %w", desc, err)
+		}
+		if note != "" {
+			pb.plan.Warnings = append(pb.plan.Warnings, desc+" — "+note)
+		}
 		body := buildAgentBody(&a, crewID, crewSlug)
 		if existing, ok := agentExisting[a.Slug]; ok {
 			updateBody := copyMap(body)
 			delete(updateBody, "slug")
 			delete(updateBody, "crew_id")
+			// Creation defaults must not change an existing runner or enable tools.
+			if a.CLIAdapter == "" {
+				delete(updateBody, "cli_adapter")
+			}
+			if a.ToolProfile == "" {
+				delete(updateBody, "tool_profile")
+			}
 			if agentBodyDiffers(&existing, &a) {
 				existingID := existing.ID
 				pb.appendItem(ActionUpdate, "agent", desc,

@@ -1404,6 +1404,9 @@ func (o *Orchestrator) runAgent(ctx context.Context, req AgentRunRequest, handle
 	// can tally success/failure rates. Severity switches to warn when
 	// the command exited non-zero — the default warn+ filter surfaces
 	// failures without consumers having to parse payload.
+	if !running && outputErr == nil && streamErr == nil {
+		o.observeCodexShell(req, &inBand, exitCode)
+	}
 	endSeverity := "info"
 	if exitCode != 0 || inBand.failed() || outputErr != nil {
 		endSeverity = "warn"

@@ -266,6 +266,10 @@ func (h *AgentHandler) Create(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	if !h.checkCodexSelection(w, r, workspaceID, derefStr(req.CrewID), req.CLIAdapter, req.ToolProfile) {
+		return
+	}
+
 	// Free slug from soft-deleted agents so the UNIQUE constraint doesn't block re-creation.
 	if err := freeDeletedAgentSlug(r.Context(), h.db, workspaceID, req.Slug); err != nil {
 		h.logger.Warn("free deleted agent slug", "slug", req.Slug, "error", err)

@@ -71,24 +71,8 @@ func (p *Provider) attestManagedLaunch(ctx context.Context, id string, d managed
 			return denied
 		}
 	}
-	launcherBound := false
-	for _, mount := range c.Mounts {
-		if mount.Destination == managedlaunch.LauncherPath {
-			if mount.Source != p.cfg.SidecarBinaryPath {
-				return errors.New("managed launch: recreate runtime with current immutable launcher generation required")
-			}
-			if mount.RW || mount.Type != "bind" {
-				return denied
-			}
-			launcherBound = true
-			continue
-		}
-		if path.Clean(mount.Destination) != mount.Destination || covers(mount.Destination, d.Path) || covers(mount.Destination, managedlaunch.LauncherPath) {
-			return denied
-		}
-	}
-	if !launcherBound {
-		return denied
+	if err := p.checkLauncherMount(c.Mounts, d.Path); err != nil {
+		return err
 	}
 	// An image symlink ancestor could map /usr or /opt into a writable home
 	// even when no mount's textual destination overlaps. Reject these aliases.
@@ -161,4 +145,30 @@ func (p *Provider) runtimeInspectionClient() (*client.Client, error) {
 		return dockerutil.NewLocalPodmanClient(p.client, nil)
 	}
 	return p.client, nil
+}
+
+// Readiness can check the launcher bind even before the executable is known.
+// Admission always checks both paths as part of full runtime attestation.
+func (p *Provider) checkLauncherMount(mounts []container.MountPoint, executable string) error {
+	denied := errors.New("managed launch: runtime/image/launcher attestation failed")
+	launcherBound := false
+	for _, mount := range mounts {
+		if mount.Destination == managedlaunch.LauncherPath {
+			if mount.Source != p.cfg.SidecarBinaryPath {
+				return errors.New("managed launch: recreate runtime with current immutable launcher generation required")
+			}
+			if mount.RW || mount.Type != "bind" {
+				return denied
+			}
+			launcherBound = true
+			continue
+		}
+		if path.Clean(mount.Destination) != mount.Destination || (executable != "" && covers(mount.Destination, executable)) || covers(mount.Destination, managedlaunch.LauncherPath) {
+			return denied
+		}
+	}
+	if !launcherBound || p.cfg.SidecarBinaryPath == "" {
+		return denied
+	}
+	return nil
 }

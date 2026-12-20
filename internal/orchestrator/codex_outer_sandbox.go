@@ -11,6 +11,10 @@ import (
 	"github.com/crewship-ai/crewship/internal/provider"
 )
 
+func LegacyCodexOverride() bool {
+	return os.Getenv("CREWSHIP_CODEX_SANDBOX_MODE") == "danger-full-access"
+}
+
 type CodexSandboxPolicy struct {
 	Enabled bool
 	Launch  *managedlaunch.Descriptor
@@ -27,10 +31,10 @@ func (o *Orchestrator) SetCodexSandboxPolicyResolver(resolve CodexSandboxPolicyR
 }
 
 func (o *Orchestrator) admitCodexSandbox(ctx context.Context, req *AgentRunRequest, use *provider.RuntimeUse) error {
-	if req.CLIAdapter != "CODEX_CLI" || req.ToolProfile == "MINIMAL" {
+	if !managedlaunch.WithTools(req.CLIAdapter, req.ToolProfile) {
 		return nil
 	}
-	legacy := os.Getenv("CREWSHIP_CODEX_SANDBOX_MODE") == "danger-full-access"
+	legacy := LegacyCodexOverride()
 	policy := CodexSandboxPolicy{}
 	var err error
 	if o.codexSandboxPolicy != nil {

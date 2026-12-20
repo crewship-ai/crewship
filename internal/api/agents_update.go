@@ -370,6 +370,33 @@ func (h *AgentHandler) Update(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	_, adapterPresent := body["cli_adapter"]
+	checkSelection := adapterPresent || body["tool_profile"] != nil || crewChange
+	var crew, adapter, profile string
+	if checkSelection {
+		if err := h.db.QueryRowContext(r.Context(), `SELECT COALESCE(crew_id,''),COALESCE(cli_adapter,''),COALESCE(tool_profile,'') FROM agents WHERE id=? AND workspace_id=? AND deleted_at IS NULL`, agentID, workspaceID).Scan(&crew, &adapter, &profile); err != nil {
+			if err == sql.ErrNoRows {
+				replyError(w, http.StatusNotFound, "Agent not found")
+				return
+			}
+			replyInternalError(w, h.logger, "load adapter selection", err)
+			return
+		}
+		target, next, tools := crew, adapter, profile
+		if crewChange {
+			target, _ = body["crew_id"].(string)
+		}
+		if adapterPresent {
+			next, _ = body["cli_adapter"].(string)
+		}
+		if v, ok := body["tool_profile"].(string); ok {
+			tools = v
+		}
+		if (target != crew || next != adapter || profile == "MINIMAL") && !h.checkCodexSelection(w, r, workspaceID, target, next, tools) {
+			return
+		}
+	}
+
 	// The update, any lead demotion it causes and its chained audit are one
 	// writer transaction (BEGIN IMMEDIATE): privileges are read as they are
 	// immediately before and after the write, and an audit failure rolls the
@@ -401,6 +428,11 @@ func (h *AgentHandler) Update(w http.ResponseWriter, r *http.Request) {
 			"SELECT crew_id, cli_adapter FROM agents WHERE id = ? AND workspace_id = ? AND deleted_at IS NULL",
 			agentID, workspaceID).Scan(&c, &a)
 		beforeCrewID, beforeAdapter = c.String, a.String
+	}
+	// A concurrent edit can turn a repair into an activation during runtime inspection.
+	if checkSelection && (crew != beforeCrewID || adapter != beforeAdapter || profile != previous["tool_profile"]) {
+		replyError(w, http.StatusConflict, "Agent selection changed. Reload the agent before retrying.")
+		return
 	}
 	if hasCron || hasEnabled {
 		var storedCron, storedNext sql.NullString
