@@ -115,6 +115,59 @@ func TestRuntimeReadyContainerizedServerBindSource(t *testing.T) {
 		t.Fatalf("a bind source that exists only inside the server container reported %v", err)
 	}
 
+	// Translated at the request boundary (#5418): the server's own container
+	// maps root to the volume's directory on the host, and the same server-local
+	// paths now reach the daemon as paths it can see.
+	mountinfo := "1 0 0:1 /var/lib/docker/containers/" + helper.ID + "/hostname /etc/hostname rw - ext4 /dev/sda1 rw\n"
+	paths, err := discoverDaemonPaths(ctx, cli, true, []string{root}, func(name string) ([]byte, error) {
+		if name == "/proc/self/mountinfo" {
+			return []byte(mountinfo), nil
+		}
+		return nil, os.ErrNotExist
+	})
+	if err != nil || paths.identity() {
+		t.Fatalf("map from the server stand-in: %+v, %v", paths, err)
+	}
+	translated, _, err := providerClientWith(cli.DaemonHost(), paths)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = translated.Close() })
+	p.client = translated
+	age(p, true, bindRejectedTTL+time.Second)
+	if err := p.RuntimeReady(ctx); err != nil {
+		t.Fatalf("translated server-local runtime files reported %v", err)
+	}
+	reader, err := translated.ContainerCreate(ctx, client.ContainerCreateOptions{
+		Config: &container.Config{Image: image, User: "0:0", Cmd: []string{"grep", "-q", "#!/bin/sh", "/probe/entrypoint.sh"}},
+		HostConfig: &container.HostConfig{Mounts: []mount.Mount{
+			{Type: mount.TypeBind, Source: root + "/entrypoint.sh", Target: "/probe/entrypoint.sh", ReadOnly: true},
+		}},
+	})
+	if err != nil {
+		t.Fatalf("create with a translated bind: %v", err)
+	}
+	t.Cleanup(func() {
+		_, _ = cli.ContainerRemove(context.Background(), reader.ID, client.ContainerRemoveOptions{Force: true})
+	})
+	if got, err := translated.ContainerInspect(ctx, reader.ID, client.ContainerInspectOptions{}); err != nil ||
+		len(got.Container.HostConfig.Mounts) != 1 || got.Container.HostConfig.Mounts[0].Source != root+"/entrypoint.sh" {
+		t.Fatalf("inspection did not translate back: %+v, %v", got.Container.HostConfig, err)
+	}
+	if _, err := cli.ContainerStart(ctx, reader.ID, client.ContainerStartOptions{}); err != nil {
+		t.Fatalf("start with a translated bind: %v", err)
+	}
+	readerWait := cli.ContainerWait(ctx, reader.ID, client.ContainerWaitOptions{Condition: container.WaitConditionNotRunning})
+	select {
+	case status, ok := <-readerWait.Result:
+		if !ok || status.StatusCode != 0 {
+			t.Fatalf("the crew-side container did not see the server's file (ok=%v status=%d)", ok, status.StatusCode)
+		}
+	case err := <-readerWait.Error:
+		t.Fatalf("wait for the crew-side container: %v", err)
+	}
+	p.client = cli
+
 	// The operator fixes it (files visible to the daemon again): ready by itself.
 	p.cfg.SidecarBinaryPath = hostSidecar
 	p.cfg.EntrypointPath = hostEntrypoint

@@ -669,6 +669,15 @@ func Detect(ctx context.Context) (*DetectResult, error) {
 // raw exec status reader. WithHTTPClient clones the transport. Configure
 // both copies with the socket settings used by Moby's WithHost.
 func providerClient(host string) (*client.Client, *http.Transport, error) {
+	return providerClientWith(host, nil)
+}
+
+// providerClientWith wraps the transport when paths is set (#5418). Moby
+// configures only an *http.Transport for the host, so the host goes first and
+// the wrapped client replaces the default one; hijacked streams then dial the
+// host directly, which is why a TLS daemon is never wrapped (see
+// translateDaemonPaths).
+func providerClientWith(host string, paths *daemonPathMap) (*client.Client, *http.Transport, error) {
 	endpoint, err := client.ParseHostURL(host)
 	if err != nil {
 		return nil, nil, err
@@ -694,9 +703,48 @@ func providerClient(host string) (*client.Client, *http.Transport, error) {
 	if err := sockets.ConfigureTransport(tr, endpoint.Scheme, endpoint.Host); err != nil {
 		return nil, nil, err
 	}
-	opts = append(opts, client.WithHTTPClient(&http.Client{Transport: tr, CheckRedirect: client.CheckRedirect}), client.WithHost(host))
+	if paths != nil {
+		opts = append(opts, client.WithHost(host), client.WithHTTPClient(&http.Client{
+			Transport: &daemonPathTransport{base: tr, m: paths}, CheckRedirect: client.CheckRedirect,
+		}))
+	} else {
+		opts = append(opts, client.WithHTTPClient(&http.Client{Transport: tr, CheckRedirect: client.CheckRedirect}), client.WithHost(host))
+	}
 	cli, err := client.New(opts...)
 	return cli, tr, err
+}
+
+// translateDaemonPaths returns the client to use for a server whose storage
+// the daemon sees under other paths (#5418): unchanged for a native server
+// or identical paths, otherwise a client whose requests and responses carry
+// translated paths.
+func translateDaemonPaths(ctx context.Context, cli *client.Client, tr *http.Transport, host string, inContainer bool, roots []string, logger *slog.Logger) (*client.Client, *http.Transport, error) {
+	paths, err := discoverDaemonPaths(ctx, cli, inContainer, roots, osReadFile)
+	if err != nil {
+		logger.Error("cannot map this server's storage paths for the container daemon; crew containers will be refused", "error", err)
+	}
+	if paths.identity() {
+		return cli, tr, nil
+	}
+	if tr.TLSClientConfig != nil {
+		// A wrapped client would dial hijacked exec streams without TLS.
+		// The readiness probe reports the unreachable binds as before.
+		logger.Error("cannot translate storage paths for a TLS container daemon; crew containers may not start")
+		return cli, tr, nil
+	}
+	wrapped, wrappedTr, err := providerClientWith(host, paths)
+	if err != nil {
+		return nil, nil, err
+	}
+	for _, p := range paths.pairs {
+		for _, r := range paths.roots {
+			if _, ok := underPath(r, p.server); ok && p.server != p.daemon {
+				logger.Info("container daemon sees server storage under another path", "server", p.server, "daemon", p.daemon)
+			}
+		}
+	}
+	_ = cli.Close()
+	return wrapped, wrappedTr, nil
 }
 
 // New creates a Provider by auto-detecting the container runtime and
@@ -720,6 +768,11 @@ func New(ctx context.Context, cfg Config, logger *slog.Logger) (*Provider, error
 	if _, err := cli.Ping(ctx, client.PingOptions{}); err != nil {
 		cli.Close()
 		return nil, fmt.Errorf("docker ping: %w", err)
+	}
+	cli, inspectTransport, err = translateDaemonPaths(ctx, cli, inspectTransport, detected.Host,
+		serverInContainer(), []string{cfg.OutputBasePath}, logger)
+	if err != nil {
+		return nil, fmt.Errorf("docker client: %w", err)
 	}
 
 	// Repoint the mandatory sidecar/entrypoint binds at copies under the crew
