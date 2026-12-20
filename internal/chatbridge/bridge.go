@@ -25,6 +25,7 @@ import (
 	"github.com/crewship-ai/crewship/internal/documents"
 	"github.com/crewship-ai/crewship/internal/journal"
 	"github.com/crewship-ai/crewship/internal/logcollector"
+	"github.com/crewship-ai/crewship/internal/managedlaunch"
 	"github.com/crewship-ai/crewship/internal/orchestrator"
 	"github.com/crewship-ai/crewship/internal/provider"
 	"github.com/crewship-ai/crewship/internal/runauthority"
@@ -87,6 +88,8 @@ type ChatResolver interface {
 	// and continue on error rather than fail the run over a billing write.
 	RecordCost(ctx context.Context, usage RunCostUsage) error
 }
+
+var checkCodexHost = managedlaunch.CheckCodexHost
 
 // ChatInfo holds the resolved configuration for a chat session, including
 // agent identity, crew context, credentials, and resource settings.
@@ -1233,6 +1236,10 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 		return nil
 	}
 
+	if err := checkCodexHost(info.CLIAdapter, info.ToolProfile); err != nil {
+		streamFn(ws.ChatEvent{Type: "error", Content: err.Error()})
+		return err
+	}
 	if staleRefs != nil {
 		// The original user turn is already durable. Attach the freshly
 		// authorized revision to its original ID before queuing or running it.

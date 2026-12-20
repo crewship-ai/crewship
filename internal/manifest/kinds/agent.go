@@ -440,7 +440,7 @@ func (d *AgentDocument) Plan(ctx context.Context, c internalapi.Client, remote *
 		}
 		already = remote.CrewID != nil && *remote.CrewID == crewID && remote.CLIAdapter == adapter && remote.ToolProfile == profile
 	}
-	note, err := internalapi.CodexSelection(ctx, c, crewID, adapter, profile, already)
+	note, err := internalapi.CodexSelection(ctx, c, crewID, adapter, profile, already, nil)
 	if err != nil {
 		return nil, fmt.Errorf("agent %q: %w", d.Metadata.Slug, err)
 	}

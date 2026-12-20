@@ -4,8 +4,11 @@ import (
 	"context"
 	"errors"
 
+	"github.com/crewship-ai/crewship/internal/managedlaunch"
 	"github.com/crewship-ai/crewship/internal/ws"
 )
+
+var checkCodexHost = managedlaunch.CheckCodexHost
 
 // Publishing an agent run on its chat's session channel (#1823).
 //
@@ -97,6 +100,9 @@ var errRunPanicked = errors.New("agent run crashed")
 // See the file comment for why the publication lives here rather than at each
 // dispatch site.
 func (o *Orchestrator) RunAgent(ctx context.Context, req AgentRunRequest, handler EventHandler) (err error) {
+	if err := checkCodexHost(req.CLIAdapter, req.ToolProfile); err != nil {
+		return errors.Join(ErrExecRefused, err)
+	}
 	ctx = req.memoryContext(ctx)
 	if req.strictContentPrivacy {
 		req = req.WithStrictContentPrivacy()

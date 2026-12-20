@@ -30,9 +30,9 @@ func checkFreshCodexCrew(adapter, profile string) error {
 
 func codexReport(consent bool) *managedlaunch.Readiness {
 	if err := codexSupport(consent); err != nil {
-		return &managedlaunch.Readiness{State: managedlaunch.Blocked, Reasons: []string{err.Error()}}
+		return &managedlaunch.Readiness{State: managedlaunch.Blocked, Reasons: []string{err.Error()}, RequiresConsent: errors.Is(err, errCodexPreparation)}
 	}
-	return &managedlaunch.Readiness{State: "unknown"}
+	return &managedlaunch.Readiness{State: "unknown", RequiresConsent: orchestrator.LegacyCodexOverride()}
 }
 
 // Check the final selection in the same writer transaction as the agent.

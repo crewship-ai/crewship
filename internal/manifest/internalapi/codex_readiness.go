@@ -11,7 +11,7 @@ import (
 
 // CodexSelection checks transitions, including a move and enabling tools on
 // an existing read-only agent. Updating an unchanged selection is a repair.
-func CodexSelection(ctx context.Context, c Client, crew, adapter, profile string, alreadySelected bool) (string, error) {
+func CodexSelection(ctx context.Context, c Client, crew, adapter, profile string, alreadySelected bool, targetConsent *bool) (string, error) {
 	if !managedlaunch.WithTools(adapter, profile) {
 		return "", nil
 	}
@@ -25,6 +25,14 @@ func CodexSelection(ctx context.Context, c Client, crew, adapter, profile string
 	}
 	if response.Codex == nil && !alreadySelected {
 		return "", errors.New("Cannot check Codex support on the target server. Check connectivity and server version before applying.")
+	}
+	if r := response.Codex; r != nil && r.RequiresConsent && targetConsent != nil {
+		if *targetConsent {
+			r.State = "unknown"
+		} else {
+			r.State = managedlaunch.Blocked
+			r.Reasons = []string{"Remove the legacy global sandbox override before enabling Codex tools."}
+		}
 	}
 	summary := response.Codex.Summary()
 	if response.Codex != nil && response.Codex.State == managedlaunch.Blocked && !alreadySelected {
