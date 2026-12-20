@@ -47,6 +47,7 @@ type ProvisionJob struct {
 	CachedImage     string
 	ConfigHash      string
 	adapters        []string             // adapter snapshot used by this build; guarded by mu
+	implicitConfig  bool                 // origin of the effective config for this build attempt
 	forceRebuild    bool                 // immutable after admission
 	builtDefinition *provisionDefinition // successful final attempt; guarded by mu
 
@@ -565,6 +566,7 @@ func (h *ProvisioningHandler) enqueueForCrew(ctx context.Context, crewID, worksp
 		Status:       "pending",
 		StartedAt:    time.Now(),
 	}
+	job.implicitConfig = database.CrewDevcontainerIsDefaulted(devcontainerCfg.String, devcontainerCfg.Valid)
 	h.jobs[crewID] = job
 	h.mu.Unlock()
 
@@ -1366,6 +1368,9 @@ func (h *ProvisioningHandler) runProvisioning(crewID, workspaceID, cfgJSON, mise
 			h.markJobFailed(job, workspaceID, fmt.Errorf("reload changed environment definition: %w", err))
 			return
 		}
+		h.mu.Lock()
+		job.implicitConfig = database.CrewDevcontainerIsDefaulted(cfg.String, cfg.Valid)
+		h.mu.Unlock()
 		cfgJSON = database.EffectiveCrewDevcontainerConfig(cfg.String, cfg.Valid)
 		miseJSON, runtimeImg = mise.String, image.String
 		h.logger.Info("environment changed during build; preparing current definition", "crew_id", crewID)
@@ -1432,7 +1437,7 @@ func (h *ProvisioningHandler) runProvisioningAttempt(ctx context.Context, crewID
 	h.mu.Lock()
 	job.adapters = append([]string(nil), adapters...)
 	h.mu.Unlock()
-	cliPlan, err := devcontainer.EnsureAdapterCLIs(cfg, miseJSON, adapters)
+	cliPlan, err := devcontainer.PlanCrewCLIs(cfg, miseJSON, adapters, job.implicitConfig)
 	if err != nil {
 		h.markJobFailed(job, workspaceID, err)
 		return

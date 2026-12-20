@@ -638,7 +638,7 @@ func TestCatalogCLIChatAfterDeclinedUpdate(t *testing.T) {
 			AdapterBinaries: []string{"claude"}, AdapterReleasePolicy: map[string]string{"claude": "2.1.337"},
 			Toolchain: &devcontainer.ToolchainInventory{SchemaVersion: 1, Status: "recorded", ImageID: info.CachedImage, Tools: []devcontainer.ToolchainTool{{Binary: "claude", Path: "/bin/claude", Status: "observed", Version: "2.1.337"}}},
 		}
-		req.RetainedCLI = devcontainer.RetentionKey(req, info.CachedImage, info.DevcontainerConfig, info.MiseConfig, info.RuntimeImage)
+		req.RetainedCLI = devcontainer.RetentionKey(req, info.CachedImage, info.DevcontainerConfig, info.MiseConfig, info.RuntimeImage, false)
 		info.CachedRequirements = req
 		if changed {
 			info.MiseConfig = `{"ai_cli_check":"required"}`

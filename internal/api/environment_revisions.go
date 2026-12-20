@@ -119,7 +119,7 @@ func (h *ProvisioningHandler) recordProvisionResult(ctx context.Context, crewID,
 	if err != nil {
 		return "", err
 	}
-	plan, err := devcontainer.EnsureAdapterCLIs(parsed, expected.Mise, expected.Adapters)
+	plan, err := devcontainer.PlanCrewCLIs(parsed, expected.Mise, expected.Adapters, implicit)
 	if err != nil {
 		return "", err
 	}

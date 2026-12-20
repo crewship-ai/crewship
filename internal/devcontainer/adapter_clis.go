@@ -145,10 +145,16 @@ type AdapterCLIPlan struct {
 // Idempotent: a tool or command that is already present is not added twice,
 // so re-provisioning a crew produces the same inputs and the same config hash.
 func EnsureAdapterCLIs(cfg *Config, miseConfig string, adapters []string) (AdapterCLIPlan, error) {
-	return planAdapterCLIs(cfg, miseConfig, RequiredAdapterCLIs(adapters))
+	return PlanCrewCLIs(cfg, miseConfig, adapters, false)
 }
 
-func planAdapterCLIs(cfg *Config, miseConfig string, required []AdapterCLI) (AdapterCLIPlan, error) {
+// PlanCrewCLIs distinguishes a generated feature from a customer declaration
+// even when both currently select the same release.
+func PlanCrewCLIs(cfg *Config, miseConfig string, adapters []string, implicit bool) (AdapterCLIPlan, error) {
+	return planAdapterCLIs(cfg, miseConfig, RequiredAdapterCLIs(adapters), implicit)
+}
+
+func planAdapterCLIs(cfg *Config, miseConfig string, required []AdapterCLI, implicit bool) (AdapterCLIPlan, error) {
 	plan := AdapterCLIPlan{MiseConfig: miseConfig}
 	if len(required) == 0 {
 		return plan, nil
@@ -192,7 +198,7 @@ func planAdapterCLIs(cfg *Config, miseConfig string, required []AdapterCLI) (Ada
 			}
 		}
 		if cfg != nil && featureProvidesBinary(cfg, a) {
-			if a.Binary == "claude" && expectedClaudeFeatureVersion(cfg, miseConfig, plan.Binaries) == a.Version {
+			if implicit && a.Binary == "claude" && mise.Tools[a.MiseTool] == "" {
 				plan.Catalog = append(plan.Catalog, a)
 			}
 			continue

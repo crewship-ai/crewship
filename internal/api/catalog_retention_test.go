@@ -3,31 +3,41 @@ package api
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
 
+	"github.com/stretchr/testify/require"
+
 	"github.com/crewship-ai/crewship/internal/database"
 	"github.com/crewship-ai/crewship/internal/devcontainer"
 )
+
+func seedCLIAdapter(t *testing.T, h *ProvisioningHandler, ws, crew, adapter string) {
+	t.Helper()
+	mustExec(t, h.db, `INSERT INTO agents(id,workspace_id,crew_id,name,slug,cli_adapter) VALUES('a',?,?,'CLI','cli',?)`, ws, crew, adapter)
+}
+
+func seedCLIRevision(t *testing.T, h *ProvisioningHandler, ws, crew string, d provisionDefinition, hash string, req devcontainer.AggregatedRequirements, foreign bool) {
+	t.Helper()
+	id, inv := req.Toolchain.ImageID, mustJSON(t, req.Toolchain).String()
+	if foreign {
+		inv = "{}"
+	}
+	mustExec(t, h.db, `INSERT INTO environment_revisions(id,workspace_id,crew_id,definition_hash,build_hash,image_id,toolchain_json,created_at) VALUES('old',?,?,?,?,?,?,datetime('now'))`, ws, crew, d.hash(), hash, id, inv)
+	mustExec(t, h.db, `UPDATE crews SET cached_image=?,config_hash=?,cached_requirements=? WHERE id=?`, id, hash, mustJSON(t, req).String(), crew)
+}
 
 func TestCatalogCLIRejectsReplacementBeforePublication(t *testing.T) {
 	for _, tc := range []string{"retain", "policy changed", "different definition", "foreign evidence", "unsupported", "unknown", "wrong image", "correct", "explicit pin"} {
 		t.Run(tc, func(t *testing.T) {
 			config := `{"image":"ubuntu:22.04"}`
 			h, ws, crew := covProvRig(t, &covCommitClient{}, config)
-			exec := func(query string, args ...any) {
-				t.Helper()
-				if _, err := h.db.Exec(query, args...); err != nil {
-					t.Fatal(err)
-				}
-			}
-			exec(`INSERT INTO agents(id,workspace_id,crew_id,name,slug,cli_adapter) VALUES('cli-agent',?,?,'CLI','cli','CODEX_CLI')`, ws, crew)
+			seedCLIAdapter(t, h, ws, crew, "CODEX_CLI")
 			definition := provisionDefinition{Config: config, Adapters: []string{"CODEX_CLI"}}
 			if tc == "explicit pin" {
 				definition.Mise = `{"tools":{"codex":"0.152.0"}}`
-				exec("UPDATE crews SET mise_config=? WHERE id=?", definition.Mise, crew)
+				mustExec(t, h.db, "UPDATE crews SET mise_config=? WHERE id=?", definition.Mise, crew)
 			}
 			cli, _ := devcontainer.AdapterCLIFor("CODEX_CLI")
 			current := revisionFixture()
@@ -46,18 +56,13 @@ func TestCatalogCLIRejectsReplacementBeforePublication(t *testing.T) {
 			old.Requirements.AdapterReleasePolicy = map[string]string{"codex": prior}
 			old.Requirements.Toolchain.Tools[0].Version = prior
 			parsed, err := devcontainer.ParseBytes([]byte(config))
-			if err != nil {
-				t.Fatal(err)
-			}
-			hash := current.PreviousCLIHash(parsed, definition.Mise, definition.Adapters, &old.Requirements)
+			require.NoError(t, err)
+			hash := current.PreviousCLIHash(parsed, definition.Mise, definition.Adapters, &old.Requirements, false)
 			if tc == "unsupported" {
-				if hash != "" {
-					t.Fatal("old release outside current bounds")
-				}
+				require.Empty(t, hash)
 				hash = "legacy"
-			} else if hash == "" {
-				t.Fatal("missing old build hash")
 			}
+			require.NotEmpty(t, hash)
 			if tc == "policy changed" {
 				hash = "old-security-policy"
 			}
@@ -65,29 +70,19 @@ func TestCatalogCLIRejectsReplacementBeforePublication(t *testing.T) {
 			if tc == "different definition" {
 				oldDefinition.Mise = `{"ai_cli_check":"required"}`
 			}
-			encode := func(v any) string {
-				b, err := json.Marshal(v)
-				if err != nil {
-					t.Fatal(err)
-				}
-				return string(b)
+			seedCLIRevision(t, h, ws, crew, oldDefinition, hash, old.Requirements, tc == "foreign evidence")
+			if tc == "retain" {
+				current.Features = []devcontainer.FeatureRecord{{Ref: "fixture", Digest: "old-digest"}}
+				mustExec(t, h.db, "UPDATE crews SET resolved_features=? WHERE id=?", mustJSON(t, current.Features).String(), crew)
 			}
-			evidence := encode(old.Requirements.Toolchain)
-			if tc == "foreign evidence" {
-				evidence = "{}"
-			}
-			exec(`INSERT INTO environment_revisions(id,workspace_id,crew_id,definition_hash,build_hash,image_id,toolchain_json,created_at) VALUES('old',?,?,?,?,?,?,datetime('now'))`, ws, crew, oldDefinition.hash(), hash, old.CachedImage, evidence)
-			exec(`UPDATE crews SET cached_image=?,config_hash=?,cached_requirements=? WHERE id=?`, old.CachedImage, hash, encode(old.Requirements), crew)
 			ready := func(want bool) {
 				t.Helper()
 				_, ok, reason, err := crewImageReady(t.Context(), h.db, crew, ws, func(string) bool { return true })
-				if err != nil || ok != want {
-					t.Fatalf("ready=%v want %v (%s) %v", ok, want, reason, err)
-				}
+				require.NoError(t, err)
+				require.Equal(t, want, ok, reason)
 				_, covered, err := crewImageCoversAdapter(t.Context(), h.db, crew, ws, "CODEX_CLI")
-				if err != nil || covered != want {
-					t.Fatalf("covered=%v want %v %v", covered, want, err)
-				}
+				require.NoError(t, err)
+				require.Equal(t, want, covered)
 			}
 			ready(false)
 			switch tc {
@@ -102,28 +97,22 @@ func TestCatalogCLIRejectsReplacementBeforePublication(t *testing.T) {
 			}
 			_, err = h.saveProvisionResult(t.Context(), crew, ws, definition, current)
 			accepted := tc == "correct" || tc == "explicit pin"
-			if accepted != (err == nil) {
-				t.Fatalf("publication: %v", err)
-			}
+			require.Equal(t, accepted, err == nil, "%v", err)
 			if !accepted {
 				seen := "0.178.0"
 				if tc == "unknown" || tc == "wrong image" {
 					seen = "unknown"
 				}
-				if !strings.Contains(err.Error(), "expected "+cli.Version+", observed "+seen) || !strings.Contains(err.Error(), "rebuild") {
-					t.Fatal(err)
-				}
+				require.ErrorContains(t, err, "expected "+cli.Version+", observed "+seen)
+				require.ErrorContains(t, err, "rebuild")
 			}
 			var selected, build string
 			var raw sql.NullString
 			var count int
-			if err := h.db.QueryRow(`SELECT cached_image,config_hash,cached_requirements,(SELECT COUNT(*) FROM environment_revisions WHERE crew_id=?) FROM crews WHERE id=?`, crew, crew).Scan(&selected, &build, &raw, &count); err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, h.db.QueryRow(`SELECT cached_image,config_hash,cached_requirements,(SELECT COUNT(*) FROM environment_revisions WHERE crew_id=?) FROM crews WHERE id=?`, crew, crew).Scan(&selected, &build, &raw, &count))
 			if accepted {
-				if selected != current.CachedImage || count != 2 {
-					t.Fatal("verified replacement was not published")
-				}
+				require.Equal(t, current.CachedImage, selected)
+				require.Equal(t, 2, count)
 				ready(true)
 				return
 			}
@@ -133,13 +122,19 @@ func TestCatalogCLIRejectsReplacementBeforePublication(t *testing.T) {
 			retained := tc == "retain" || tc == "unknown" || tc == "wrong image"
 			ready(retained)
 			req := parseCachedRequirements(raw)
-			if req.AdapterReleasePolicy["codex"] != prior || devcontainer.ImageCoversAdapter(req, "CODEX_CLI") {
-				t.Fatal("old release relabelled")
+			require.Equal(t, prior, req.AdapterReleasePolicy["codex"])
+			require.False(t, devcontainer.ImageCoversAdapter(req, "CODEX_CLI"))
+			require.Equal(t, retained, devcontainer.SelectedImageCovers(req, "CODEX_CLI", selected, config, definition.Mise, ""))
+			if tc == "retain" {
+				current.Features[0].Digest = "new-digest"
+				_, err = h.saveProvisionResult(t.Context(), crew, ws, definition, current)
+				require.Error(t, err)
+				ready(false)
+				var removed bool
+				require.NoError(t, h.db.QueryRow("SELECT json_type(cached_requirements,'$.retainedCLI') IS NULL FROM crews WHERE id=?", crew).Scan(&removed))
+				require.True(t, removed)
 			}
-			if got := devcontainer.SelectedImageCovers(req, "CODEX_CLI", selected, config, definition.Mise, ""); got != retained {
-				t.Fatalf("next chat covered=%v", got)
-			}
-			exec(`UPDATE crews SET devcontainer_config='{"image":"ubuntu:22.04","privileged":true}' WHERE id=?`, crew)
+			mustExec(t, h.db, `UPDATE crews SET devcontainer_config='{"image":"ubuntu:22.04","privileged":true}' WHERE id=?`, crew)
 			ready(false)
 		})
 	}
@@ -153,29 +148,17 @@ func TestCatalogCLIClaudeCaptureFailure(t *testing.T) {
 	prev := d
 	prev.Config = strings.Replace(config, cli.Version, "2.1.337", 1)
 	cfg, err := devcontainer.ParseBytes([]byte(prev.Config))
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	id := "sha256:" + strings.Repeat("a", 64)
 	old := devcontainer.AggregatedRequirements{AdapterBinaries: []string{"claude"}, AdapterReleasePolicy: map[string]string{"claude": "2.1.337"},
 		Toolchain: &devcontainer.ToolchainInventory{SchemaVersion: 1, Status: "recorded", ImageID: id, Tools: []devcontainer.ToolchainTool{{Binary: "claude", Status: "observed", Version: "2.1.337", Path: "/bin/claude"}}}}
 	failed := &devcontainer.CatalogCaptureError{Err: errors.New("Claude probe failed")}
 	failed.Inputs.Requirements.AdapterBinaries = []string{"claude"}
-	hash := failed.Inputs.PreviousCLIHash(cfg, "", d.Adapters, &old)
-	raw, _ := json.Marshal(old)
-	inv, _ := json.Marshal(old.Toolchain)
-	if _, err = h.db.Exec(`INSERT INTO agents(id,workspace_id,crew_id,name,slug,cli_adapter) VALUES('a',?,?,'CLI','cli','CLAUDE_CODE')`, ws, crew); err != nil {
-		t.Fatal(err)
-	}
-	if _, err = h.db.Exec(`INSERT INTO environment_revisions(id,workspace_id,crew_id,definition_hash,build_hash,image_id,toolchain_json,created_at) VALUES('old',?,?,?,?,?,?,datetime('now'))`, ws, crew, prev.hash(), hash, id, string(inv)); err != nil {
-		t.Fatal(err)
-	}
-	if _, err = h.db.Exec(`UPDATE crews SET devcontainer_config=NULL,cached_image=?,config_hash=?,cached_requirements=? WHERE id=?`, id, hash, string(raw), crew); err != nil {
-		t.Fatal(err)
-	}
-	if err = h.retainAfterCaptureFailure(t.Context(), crew, ws, d, failed); err != nil {
-		t.Fatal(err)
-	}
+	hash := failed.Inputs.PreviousCLIHash(cfg, "", d.Adapters, &old, true)
+	seedCLIAdapter(t, h, ws, crew, cli.Adapter)
+	mustExec(t, h.db, "UPDATE crews SET devcontainer_config=NULL WHERE id=?", crew)
+	seedCLIRevision(t, h, ws, crew, prev, hash, old, false)
+	require.NoError(t, h.retainAfterCaptureFailure(t.Context(), crew, ws, d, failed))
 	if _, ready, reason, err := crewImageReady(t.Context(), h.db, crew, ws, nil); err != nil || !ready {
 		t.Fatalf("retention: %s %v", reason, err)
 	}
@@ -191,12 +174,8 @@ func TestCatalogCLIBuildOnlyFailureKeepsTagWithoutApprovingReuse(t *testing.T) {
 	config := `{"image":"` + covLocalRef + `"}`
 	h, ws, crew := covProvRig(t, nil, config)
 	h.provisioner = devcontainer.NewBuildOnlyProvisioner(failedCatalogBuilder{}, nil, newTestLogger())
-	if _, err := h.db.Exec(`INSERT INTO agents(id,workspace_id,crew_id,name,slug,cli_adapter) VALUES('a',?,?,'CLI','cli','CODEX_CLI')`, ws, crew); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := h.db.Exec(`UPDATE crews SET cached_image='previous',cached_requirements='{"adapterBinaries":["codex"],"adapterReleasePolicy":{"codex":"0.176.0"}}' WHERE id=?`, crew); err != nil {
-		t.Fatal(err)
-	}
+	seedCLIAdapter(t, h, ws, crew, "CODEX_CLI")
+	mustExec(t, h.db, `UPDATE crews SET cached_image='previous',cached_requirements='{"adapterBinaries":["codex"],"adapterReleasePolicy":{"codex":"0.176.0"}}' WHERE id=?`, crew)
 	job := covJob(crew)
 	h.jobs[crew] = job
 	h.rateLimiter.running[ws] = 1

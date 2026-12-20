@@ -20,13 +20,23 @@ func retainSelectedCLI(ctx context.Context, tx *sql.Tx, crew, workspace string, 
 		return err
 	}
 	old := parseCachedRequirements(raw)
-	key := devcontainer.RetentionKey(old, image.String, current.Config, current.Mise, current.Runtime)
-	if key == "" || key == old.RetainedCLI || build.String == "" || !slices.Equal(old.AdapterBinaries, candidate.Requirements.AdapterBinaries) {
+	if old == nil {
 		return nil
+	}
+	// Revoke first, in this transaction. Every rejection must prove eligibility
+	// again, including a retry of the same version with different features.
+	if old.RetainedCLI != "" {
+		if _, err := tx.ExecContext(ctx, `UPDATE crews SET cached_requirements=json_remove(cached_requirements,'$.retainedCLI') WHERE id=? AND workspace_id=?`, crew, workspace); err != nil {
+			return err
+		}
+	}
+	key := devcontainer.RetentionKey(old, image.String, current.Config, current.Mise, current.Runtime, implicit)
+	if key == "" || build.String == "" || !slices.Equal(old.AdapterBinaries, candidate.Requirements.AdapterBinaries) {
+		return tx.Commit()
 	}
 	var previousFeatures []devcontainer.FeatureRecord
 	if (features.Valid && json.Unmarshal([]byte(features.String), &previousFeatures) != nil) || !slices.Equal(previousFeatures, candidate.Features) {
-		return nil
+		return tx.Commit()
 	}
 	previous := current
 	if implicit && old.AdapterReleasePolicy["claude"] != "" {
@@ -36,33 +46,33 @@ func retainSelectedCLI(ctx context.Context, tx *sql.Tx, crew, workspace string, 
 	}
 	cfg, err := devcontainer.ParseBytes([]byte(previous.Config))
 	if err != nil {
-		return nil
+		return tx.Commit()
 	}
 	if previous.Runtime != "" {
 		cfg.Image = previous.Runtime
 	}
-	if candidate.PreviousCLIHash(cfg, previous.Mise, previous.Adapters, old) != build.String {
-		return nil
+	if candidate.PreviousCLIHash(cfg, previous.Mise, previous.Adapters, old, implicit) != build.String {
+		return tx.Commit()
 	}
 	var evidence string
 	err = tx.QueryRowContext(ctx, `SELECT toolchain_json FROM environment_revisions WHERE workspace_id=? AND crew_id=? AND image_id=? AND build_hash=? AND definition_hash=?`, workspace, crew, image.String, build.String, previous.hash()).Scan(&evidence)
 	if err == sql.ErrNoRows {
-		return nil
+		return tx.Commit()
 	}
 	if err != nil {
 		return err
 	}
 	var recorded devcontainer.ToolchainInventory
 	if json.Unmarshal([]byte(evidence), &recorded) != nil || !reflect.DeepEqual(&recorded, old.Toolchain) {
-		return nil
+		return tx.Commit()
 	}
 	if previous.Mise != "" {
 		m, err := devcontainer.ParseMiseConfig(previous.Mise)
 		if err != nil {
-			return nil
+			return tx.Commit()
 		}
 		if m.AICLICheck == "required" && toolchain.RequirePassing(image.String, old.Toolchain, old.AdapterBinaries) != nil {
-			return nil
+			return tx.Commit()
 		}
 	}
 	_, err = tx.ExecContext(ctx, `UPDATE crews SET cached_requirements=json_set(cached_requirements,'$.retainedCLI',?) WHERE id=? AND workspace_id=? AND cached_image=?`, key, crew, workspace, image.String)

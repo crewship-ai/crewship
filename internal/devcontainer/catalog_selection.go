@@ -104,70 +104,79 @@ func (r *ProvisionResult) CheckCatalogSelection(plan AdapterCLIPlan) error {
 }
 
 func includesSelection(checked []AdapterCLI, want AdapterCLI) bool {
-	for _, cli := range checked {
-		if cli.Binary == want.Binary && cli.Version == want.Version {
-			return true
-		}
-	}
-	return false
+	return slices.ContainsFunc(checked, func(cli AdapterCLI) bool { return cli.Binary == want.Binary && cli.Version == want.Version })
 }
 
 // PreviousCLIHash reconstructs the existing image key with only the catalog
 // versions substituted. A different tool profile, recipe, feature graph,
 // base image or bootstrap must not acquire permission to reuse an old image.
-func (r *ProvisionResult) PreviousCLIHash(cfg *Config, mise string, adapters []string, old *AggregatedRequirements) string {
+func (r *ProvisionResult) PreviousCLIHash(cfg *Config, mise string, adapters []string, old *AggregatedRequirements, implicit bool) string {
 	recipes := RequiredAdapterCLIs(adapters)
-	changed := false
-	for i, cli := range recipes {
-		previous := old.AdapterReleasePolicy[cli.Binary]
-		if previous == cli.Version {
-			continue
-		}
-		entry, ok := componentcatalog.Effective().CLIFor(cli.Adapter)
-		if !ok || !entry.Managed || entry.Accepts(previous) != nil || old.Toolchain == nil || observedRelease(old.Toolchain, old.Toolchain.ImageID, cli.Binary) != previous {
-			return ""
-		}
-		recipes[i].Version = previous
-		changed = true
-	}
-	if !changed {
-		return ""
-	}
-	plan, err := planAdapterCLIs(cfg, mise, recipes)
-	if err != nil {
-		return ""
-	}
-	if _, err := cfg.NormalizeDeclaredAgentUser(); err != nil {
+	plan, ok := previousPlan(cfg, mise, recipes, old, implicit)
+	if _, err := cfg.NormalizeDeclaredAgentUser(); !ok || err != nil {
 		return ""
 	}
 	return configHash(cfg.Image, cfg, plan.MiseConfig, dockerfileGenFingerprint(cfg.Image, cfg)+binariesHashSalt(plan.Binaries, recipes)+r.graphSalt)
 }
 
+// Verify every catalog choice, including unchanged siblings. Explicit choices
+// retain their own rules and cannot authorize a different release policy.
+func previousPlan(cfg *Config, mise string, recipes []AdapterCLI, old *AggregatedRequirements, implicit bool) (AdapterCLIPlan, bool) {
+	changed := false
+	for i, cli := range recipes {
+		recipes[i].Version = old.AdapterReleasePolicy[cli.Binary]
+		changed = changed || recipes[i].Version != cli.Version
+	}
+	plan, err := planAdapterCLIs(cfg, mise, recipes, implicit)
+	if err != nil || !changed || old.Toolchain == nil {
+		return plan, false
+	}
+	for _, cli := range recipes {
+		entry, ok := componentcatalog.Effective().CLIFor(cli.Adapter)
+		if ok && entry.Version == cli.Version && !includesSelection(plan.Catalog, cli) {
+			continue
+		}
+		if !ok || !entry.Managed || entry.Accepts(cli.Version) != nil || observedRelease(old.Toolchain, old.Toolchain.ImageID, cli.Binary) != cli.Version {
+			return plan, false
+		}
+	}
+	return plan, true
+}
+
 // RetentionKey binds a rejection to this exact selected image and the
 // current target policy. A later catalog or definition edit retries normally.
-func RetentionKey(req *AggregatedRequirements, image, config, mise, runtime string) string {
+func RetentionKey(req *AggregatedRequirements, image, config, mise, runtime string, implicit bool) string {
 	if req == nil || req.Toolchain == nil || req.Toolchain.ImageID != image || !dockerutil.IsLocalImageID(image) {
 		return ""
 	}
+	cfg, err := ParseBytes([]byte(config))
+	if err != nil {
+		return ""
+	}
+	if runtime != "" {
+		cfg.Image = runtime
+	}
+	if _, ok := previousPlan(cfg, mise, RequiredAdapterCLIs(req.AdapterBinaries), req, implicit); !ok {
+		return ""
+	}
+	if _, err := cfg.NormalizeDeclaredAgentUser(); err != nil {
+		return ""
+	}
 	data, _ := json.Marshal([]any{image, config, mise, runtime, req.AdapterReleasePolicy, req.Toolchain, requiredBinariesHashSalt(req.AdapterBinaries), miseBootstrapVersion, miseBootstrapSHA256})
-	return configHash(runtime, &Config{}, mise, string(data))
+	key := configHash(cfg.Image, cfg, mise, dockerfileGenFingerprint(cfg.Image, cfg)+string(data))
+	if implicit {
+		return "default:" + key
+	}
+	return key
 }
 
 func SelectedImageCovers(req *AggregatedRequirements, adapter, image, config, mise, runtime string) bool {
 	if req == nil || req.RetainedCLI == "" {
 		return ImageCoversAdapter(req, adapter)
 	}
-	if req.RetainedCLI != RetentionKey(req, image, config, mise, runtime) {
+	if req.RetainedCLI != RetentionKey(req, image, config, mise, runtime, strings.HasPrefix(req.RetainedCLI, "default:")) {
 		return false
 	}
 	cli, ok := AdapterCLIFor(adapter)
-	if !ok || ImageCoversAdapter(req, adapter) {
-		return true
-	}
-	if !slices.Contains(req.AdapterBinaries, cli.Binary) {
-		return false
-	}
-	entry, ok := componentcatalog.Effective().CLIFor(cli.Adapter)
-	prior := req.AdapterReleasePolicy[cli.Binary]
-	return ok && entry.Managed && entry.Accepts(prior) == nil && observedRelease(req.Toolchain, image, cli.Binary) == prior
+	return !ok || slices.Contains(req.AdapterBinaries, cli.Binary)
 }
