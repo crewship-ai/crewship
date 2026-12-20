@@ -194,6 +194,9 @@ document is written to stdout before the command exits 1.`,
 		// as an opaque mid-run failure. Advisory (WARN at worst) and skipped
 		// cleanly when unauthenticated or no endpoint is configured.
 		runProbe(runCheckLocalModelEndpoint)
+		if crew, _ := cmd.Flags().GetString("codex-crew"); crew != "" {
+			runProbe(func(ctx context.Context) checkResult { return checkCodexCrew(ctx, newAPIClient(), crew) })
+		}
 
 		var failed, warned int
 		for _, r := range results {
@@ -985,6 +988,7 @@ func checkUpdateAvailable(ctx context.Context, currentVersion string, fn checkFu
 }
 
 func init() {
+	doctorCmd.Flags().String("codex-crew", "", "Check Codex shell readiness for a crew ID on the selected server")
 	doctorCmd.Flags().Bool("fix", false, "Attempt safe auto-repairs (e.g. create missing data directory)")
 	doctorCmd.Flags().Bool("json", false, "Deprecated alias for --format json")
 }

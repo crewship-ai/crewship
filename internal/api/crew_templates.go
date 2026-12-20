@@ -21,6 +21,7 @@ import (
 	"github.com/crewship-ai/crewship/internal/database"
 	"github.com/crewship-ai/crewship/internal/encryption"
 	"github.com/crewship-ai/crewship/internal/journal"
+	"github.com/crewship-ai/crewship/internal/managedlaunch"
 	"github.com/crewship-ai/crewship/internal/providerlogin"
 	"github.com/crewship-ai/crewship/internal/skills/bundled"
 )
@@ -183,6 +184,9 @@ func deployCrewTemplate(ctx context.Context, db *sql.DB, logger *slog.Logger, j 
 	for _, a := range agents {
 		if overrides.CLIAdapter != "" {
 			a.CLIAdapter, a.LLMProvider, a.LLMModel = overrides.CLIAdapter, overrides.Provider, overrides.LLMModel
+		}
+		if err := checkFreshCodexCrew(a.CLIAdapter, a.ToolProfile); err != nil {
+			return nil, err
 		}
 		agentID := generateCUID()
 		agentIDs = append(agentIDs, agentID)
@@ -600,6 +604,10 @@ func (h *CrewTemplateHandler) Deploy(w http.ResponseWriter, r *http.Request) {
 	}
 	result, err := deployCrewTemplate(r.Context(), h.db, h.logger, h.journal, wsID, slug, body.CrewName, body.CrewSlug, overrides)
 	if err != nil {
+		if errors.Is(err, errCodexPreparation) || errors.Is(err, managedlaunch.ErrCodexDocker) {
+			writeProblem(w, r, http.StatusConflict, err.Error())
+			return
+		}
 		if errors.Is(err, errTemplateNotFound) {
 			writeProblem(w, r, http.StatusNotFound, "Template not found")
 			return

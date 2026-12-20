@@ -208,3 +208,34 @@ func SeedBuiltinCrewTemplates(ctx context.Context, db *sql.DB, logger *slog.Logg
 	}
 	return nil
 }
+
+// OnboardingTemplateAgents resolves workspace overrides before the bundled
+// roster that SeedBuiltinCrewTemplates will install, without writing either.
+func OnboardingTemplateAgents(ctx context.Context, db *sql.DB, workspace, slug string) ([]CrewTemplateAgent, error) {
+	var raw string
+	err := db.QueryRowContext(ctx, "SELECT agents_json FROM crew_templates WHERE workspace_id=? AND slug=?", workspace, slug).Scan(&raw)
+	if err == nil {
+		var agents []CrewTemplateAgent
+		err = json.Unmarshal([]byte(raw), &agents)
+		return agents, err
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return nil, err
+	}
+	templates, err := loadBuiltinCrewTemplates()
+	if err != nil {
+		return nil, err
+	}
+	for _, tpl := range templates {
+		if tpl.Slug == slug {
+			return tpl.Agents, nil
+		}
+	}
+	// Preserve older builtins still available in upgraded databases.
+	if err := db.QueryRowContext(ctx, "SELECT agents_json FROM crew_templates WHERE is_builtin=1 AND workspace_id IS NULL AND slug=?", slug).Scan(&raw); err != nil {
+		return nil, err
+	}
+	var agents []CrewTemplateAgent
+	err = json.Unmarshal([]byte(raw), &agents)
+	return agents, err
+}

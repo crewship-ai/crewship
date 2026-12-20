@@ -26,6 +26,12 @@ the operator to remove the override or opt in and qualify the selected crew.
 With consent it follows the same qualification as every other outer-isolated
 run. It never overrides MINIMAL. This is an intentional compatibility change.
 
+## Codex support in 1.0
+
+The default Docker server running as UID 1001 rejects new tool-enabled Codex
+selections and execution. This support limit does not diagnose a namespace
+failure. Choose Claude Code, MINIMAL, or a qualified native installation.
+
 ## Runtime and executable evidence
 
 A retained runtime-use reservation binds the concrete container throughout

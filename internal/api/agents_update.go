@@ -402,6 +402,25 @@ func (h *AgentHandler) Update(w http.ResponseWriter, r *http.Request) {
 			agentID, workspaceID).Scan(&c, &a)
 		beforeCrewID, beforeAdapter = c.String, a.String
 	}
+	// Repeating the current selection must not prevent a repair or migration away.
+	target, next := beforeCrewID, beforeAdapter
+	profile, _ := previous["tool_profile"].(string)
+	tools := profile
+	if crewChange {
+		target, _ = body["crew_id"].(string)
+	}
+	if v, ok := body["cli_adapter"].(string); ok {
+		next = v
+	}
+	if v, ok := body["tool_profile"].(string); ok {
+		tools = v
+	}
+	selectionChanged := target != beforeCrewID || next != beforeAdapter || profile != tools
+	if selectionChanged {
+		if !allowCodexSelection(w, r, tx, workspaceID, target, next, tools) {
+			return
+		}
+	}
 	if hasCron || hasEnabled {
 		var storedCron, storedNext sql.NullString
 		var storedEnabled int

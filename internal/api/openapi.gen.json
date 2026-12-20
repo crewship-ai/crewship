@@ -94998,6 +94998,14 @@
         "parameters": [
           {
             "in": "query",
+            "name": "codex_readiness",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
             "name": "limit",
             "required": false,
             "schema": {
@@ -95557,6 +95565,14 @@
             "in": "path",
             "name": "crewId",
             "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "codex_readiness",
+            "required": false,
             "schema": {
               "type": "string"
             }

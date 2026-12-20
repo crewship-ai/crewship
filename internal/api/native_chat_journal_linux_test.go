@@ -30,9 +30,11 @@ import (
 // Run the whole topology on loopback. Only the test executable and the pinned
 // CLI enter the container. No Docker socket, checkout, host HOME or API keys.
 func TestNativeChatJournalDocker(t *testing.T) {
+	// The isolated server must not impersonate the unsupported Compose host.
+	// The synthetic runtime still checks agent 1001 and sidecar 1002.
 	const marker = "verified signed chat, CLI tool result, private draft and journal"
 	if os.Getenv("NATIVE_CHAT_CHILD") == "1" {
-		if _, err := os.Stat("/.dockerenv"); err != nil || os.Getuid() != 1001 {
+		if _, err := os.Stat("/.dockerenv"); err != nil || os.Getuid() != 1003 {
 			t.Fatal("requires isolated Docker child")
 		}
 		checkSidecarOnly(t)
@@ -51,7 +53,7 @@ func TestNativeChatJournalDocker(t *testing.T) {
 	name := "native-chat-" + generateCUID()
 	ctx, cancel := context.WithTimeout(t.Context(), 145*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "docker", "run", "--rm", "--pull=never", "--name", name, "--network=none", "--user=1001:1001", "--cap-drop=ALL", "--security-opt=no-new-privileges", "--read-only", "--tmpfs", "/tmp:rw,mode=1777", "-w", "/tmp",
+	cmd := exec.CommandContext(ctx, "docker", "run", "--rm", "--pull=never", "--name", name, "--network=none", "--user=1003:1003", "--cap-drop=ALL", "--security-opt=no-new-privileges", "--read-only", "--tmpfs", "/tmp:rw,mode=1777", "-w", "/tmp",
 		"--tmpfs", "/crew:rw,mode=1777", "--tmpfs", "/workspace:rw,mode=1777",
 		"--tmpfs", "/output:rw,mode=1777", "--tmpfs", "/secrets:rw,mode=1777",
 		"--mount", "type=bind,src="+binary+",dst=/fixture,readonly",
