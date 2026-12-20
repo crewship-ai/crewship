@@ -15,23 +15,27 @@ launcher attestation is required, and no operator step is needed.
 
 ## What protects the host
 
-The crew container keeps the same controls for all adapters: UID 1001, a
-read-only root filesystem, no privileged mode, all capabilities dropped,
-no-new-privileges, private PID, IPC and network namespaces, only the crew's own
-writable mounts, read-only runtime binaries, and egress through the sidecar
-proxy and the crew network policy. Server data, the database and the launcher
-generations are never mounted into a crew container.
+The crew container applies the same controls to every adapter. A default
+Docker or Podman crew runs as UID 1001 with a read-only root filesystem, all
+capabilities dropped, no-new-privileges, private PID, IPC and network
+namespaces, only the crew's own writable mounts and read-only runtime
+binaries. Egress goes through the sidecar proxy and the crew network policy.
+Server data and the database are never mounted into a crew container.
+
+Two configurations are weaker, for every adapter alike. A crew whose
+devcontainer requests privileged mode (for example docker-in-docker) runs
+privileged, without the read-only root and without no-new-privileges. The
+Apple containers provider does not yet apply the Docker capability and
+security options. Codex in such a crew has the same reach as Claude Code there.
 
 All agents of one crew share UID 1001 in one container, so the trust boundary
 is the whole crew, not a single agent. This applies equally to every adapter.
 
-## Audit
+## Logging
 
-Each tool-enabled Codex run records `codex.sandbox_preflight` with mode
-`danger-full-access`, status `admitted` and source `crew_container_boundary`.
-The record carries crew, agent, run and image IDs and no prompt or credential
-material. It is informational; a failed write is logged and does not stop the
-run, as for other adapters.
+Once the exec gate admits a tool-enabled Codex run, the server logs
+`codex run uses the crew container boundary` with run, crew, agent and image
+IDs. There is no separate per-run audit record, as for other adapters.
 
 ## Compatibility
 
