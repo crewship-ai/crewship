@@ -31,9 +31,15 @@ services:
       - crewship-data:/var/lib/crewship
       - crewship-logs:/var/log/crewship
       - crewship-db:/data
+    # crewship-egress is the server's only route out: feature and catalog
+    # downloads, update checks, CLI and integration OAuth, webhooks,
+    # notifications and e-mail. Only this service joins it -- never the socket
+    # proxy, never a crew container. Crews stay on the internal
+    # crewship-agents bridge.
     networks:
       - crewship-internal
       - crewship-agents
+      - crewship-egress
     depends_on:
       docker-socket-proxy:
         condition: service_started
@@ -97,15 +103,15 @@ services:
       # it off rather than leave an unused stream open.
       EVENTS: 0
 
-      # --- devcontainer provisioning: opt in ------------------------------
-      # Only crews carrying a devcontainer or mise config provision an image
-      # (internal/api/crew_runtime_config.go:crewNeedsProvision). Leave these
-      # off and such a crew fails at provisioning with a 403 on POST /commit;
-      # every other crew is unaffected.
+      # --- devcontainer provisioning --------------------------------------
+      # Crews carrying a devcontainer or mise config provision an image
+      # (internal/api/crew_runtime_config.go:crewNeedsProvision); the default
+      # onboarding crew is one of them.
       #
       # /commit -- ContainerCommit, the last step of provisioning. Backups that
-      # take complete container environments commit each crew too.
-      # COMMIT: 1
+      # take complete container environments commit each crew too. Turn it
+      # off only if no crew provisions; such a crew then fails with a 403.
+      COMMIT: 1
       # Devcontainer features install in a temporary container through the
       # endpoints above; Crewship never runs `docker build` through this proxy
       # (only on a local Docker socket), so BUILD and SESSION are not needed.
@@ -135,3 +141,6 @@ networks:
   crewship-agents:
     name: crewship-agents
     internal: true
+  # Outbound bridge for the server alone (see the crewship service).
+  crewship-egress:
+    name: crewship-egress
