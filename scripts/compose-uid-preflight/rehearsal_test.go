@@ -175,6 +175,7 @@ func inspectFixture(root, fp string) error {
 func (r *rehearsal) finishLegacy(t *testing.T, rollback string) {
 	t.Helper()
 	must(t, verifyCopy(rollback, "bootstrap", r.keys))
+	must(t, probeStartup(t, rollback))
 	if r.fingerprint != "" {
 		must(t, checkTLS(filepath.Join(rollback, "bootstrap", tlsFile), r.fingerprint))
 	}
@@ -204,6 +205,7 @@ func TestComposeRestoreAndRollback(t *testing.T) {
 			}
 			if stop == "complete" || stop == "before-release" {
 				must(t, verifyCopy(candidate, "data", r.keys))
+				must(t, probeStartup(t, candidate))
 				must(t, checkTLS(filepath.Join(candidate, "data", tlsFile), r.fingerprint))
 			}
 			if stop == "complete" {
@@ -234,4 +236,80 @@ func TestComposeRestoreRefusals(t *testing.T) {
 	if verifyCopy(root, "data", r.keys) == nil || inspectFixture(root, r.fingerprint) == nil {
 		t.Fatal("bad binding accepted")
 	}
+}
+
+// Exercise only synthetic bytes in a disposable database. EXPLAIN checks the
+// conflict target but cannot detect a BEFORE INSERT trigger aborting startup
+// or modifying an unrelated row even when the insert itself does nothing.
+func probeStartup(t *testing.T, root string) error {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join(root, "data/crewship.db"))
+	must(t, err)
+	path := filepath.Join(t.TempDir(), "probe.db")
+	must(t, os.WriteFile(path, raw, 0600))
+	db, err := sql.Open("sqlite", path)
+	must(t, err)
+	defer db.Close()
+	tx, err := db.Begin()
+	must(t, err)
+	defer tx.Rollback()
+	if _, err := tx.Exec("INSERT INTO resource_cleanup_installation(id,db_nonce) VALUES(1,?) ON CONFLICT(id) DO NOTHING", testInstance); err != nil {
+		return err
+	}
+	var nonce string
+	var changes int
+	must(t, tx.QueryRow("SELECT db_nonce, total_changes() FROM resource_cleanup_installation WHERE id=1").Scan(&nonce, &changes))
+	if nonce != testNonce || changes != 0 {
+		return errors.New("startup changed restored state")
+	}
+	return nil
+}
+
+func TestComposeStartupTriggers(t *testing.T) {
+	for _, tc := range []struct{ name, body, want string }{
+		{"original schema", "", ""},
+		{"abort", "SELECT RAISE(ABORT,'startup blocked')", "startup blocked"},
+		{"side effect", "DELETE FROM protected_values", "startup changed restored state"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newRehearsal(t, true)
+			root := r.unpack(t, true, "")
+			if tc.body != "" {
+				db, err := sql.Open("sqlite", filepath.Join(root, "data/crewship.db"))
+				must(t, err)
+				_, err = db.Exec("CREATE TRIGGER startup BEFORE INSERT ON resource_cleanup_installation BEGIN " + tc.body + "; END")
+				must(t, err)
+				must(t, db.Close())
+			}
+			before := snapshot(t, root)
+			must(t, verifyCopy(root, "data", r.keys))
+			err := probeStartup(t, root)
+			if (err == nil) != (tc.want == "") || err != nil && !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("got %v, want %q", err, tc.want)
+			}
+			if !reflect.DeepEqual(before, snapshot(t, root)) {
+				t.Fatal("probe modified staged copy")
+			}
+		})
+	}
+}
+
+// Keep a valid conflict target so EXPLAIN cannot mask the singleton check.
+// Exact duplicate integer IDs cannot coexist under this unique constraint.
+func TestComposeRestoreExtraID(t *testing.T) {
+	root, fp := fixture(t, "bootstrap")
+	db, err := sql.Open("sqlite", filepath.Join(root, "data/crewship.db"))
+	must(t, err)
+	_, err = db.Exec(`ALTER TABLE resource_cleanup_installation RENAME TO old;
+		CREATE TABLE resource_cleanup_installation(id INTEGER UNIQUE, db_nonce TEXT NOT NULL);
+		INSERT INTO resource_cleanup_installation SELECT * FROM old;`)
+	must(t, err)
+	must(t, db.Close())
+	checkFixture(t, root, fp, "")
+	db, err = sql.Open("sqlite", filepath.Join(root, "data/crewship.db"))
+	must(t, err)
+	_, err = db.Exec("INSERT INTO resource_cleanup_installation VALUES(2,?)", testNonce)
+	must(t, err)
+	must(t, db.Close())
+	checkFixture(t, root, fp, "SQLite")
 }

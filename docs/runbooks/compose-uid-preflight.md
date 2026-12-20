@@ -180,7 +180,7 @@ the installation remains blocked.
 Run from the repository root on Linux or macOS with no installation mounted.
 
 ```sh
-go test ./scripts/compose-uid-preflight -count=1 -v -run '^TestCompose(EnrollmentEvidence|FirstEnrollmentRehearsal|RestoreAndRollback|RestoreRefusals)$'
+go test ./scripts/compose-uid-preflight -count=1 -v -run '^TestCompose(EnrollmentEvidence|FirstEnrollmentRehearsal|RestoreAndRollback|RestoreRefusals|StartupTriggers)$'
 ```
 
 The tests use temporary directories, an age-encrypted fixture archive and
@@ -194,3 +194,9 @@ History and authorization are simulated. The fixture does not exercise a
 product backup bundle, real secret loading, durable escrow, filesystem crash
 durability, UID translation, live mounts or server startup. A passing test
 cannot authorize a real migration.
+
+SQLite EXPLAIN only compiles the installation insert. On a disposable
+synthetic database the rehearsal runs the actual statement in a transaction
+and rejects an aborting trigger or unexpected row changes before discarding
+the copy. This narrow probe cannot establish that arbitrary triggers are safe.
+Keep untrusted databases out of the rehearsal.

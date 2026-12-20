@@ -154,6 +154,7 @@ func TestComposeFirstEnrollmentRehearsal(t *testing.T) {
 
 	target := r.unpack(t, true, "")
 	must(t, verifyCopy(target, "data", r.keys))
+	must(t, probeStartup(t, target))
 	must(t, os.Mkdir(filepath.Join(target, "data/managed-ipc"), 0700))
 	dest := filepath.Join(target, "data", tlsFile)
 	f, err := os.OpenFile(dest, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
