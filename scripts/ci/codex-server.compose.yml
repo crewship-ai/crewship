@@ -1,0 +1,7 @@
+# Test-only overlay for docker-compose.prod.yml. Keep the default server
+# identity, volumes, proxy and networks. Never build a substitute locally.
+services:
+  crewship:
+    image: ${CREWSHIP_SERVER_IMAGE:?Supply the approved GHCR digest}
+    ports: !override
+      - "127.0.0.1:${CREWSHIP_PORT:-8080}:8080"
