@@ -23,7 +23,7 @@ func writeInventoryFixture(t *testing.T, root, name, body string) {
 func inventoryFixture(t *testing.T) string {
 	t.Helper()
 	root := t.TempDir()
-	for _, dir := range []string{"internal", "cmd", "scripts", "tools", "web", "packaging", "docs"} {
+	for _, dir := range []string{"internal", "cmd", "scripts", "tools", "web", "packaging", "docker", "docs"} {
 		if err := os.Mkdir(filepath.Join(root, dir), 0755); err != nil {
 			t.Fatal(err)
 		}
@@ -132,5 +132,18 @@ func TestInventoryPublishesEvidenceBeforeStrictFailure(t *testing.T) {
 	}
 	if !strings.Contains(string(md), "/api/v1/undocumented") || !strings.Contains(string(md), "missing flags: missing") {
 		t.Fatalf("gaps missing from readable report: %s", md)
+	}
+}
+
+func TestManagedComposeEnvironmentDocumentation(t *testing.T) {
+	root := inventoryFixture(t)
+	t.Chdir(root)
+	writeInventoryFixture(t, root, "docker/docker-compose.managed.yml", "services:\n  crewship:\n    image: ${CREWSHIP_SERVER_IMAGE:?required}\n")
+	if err := run(openAPIPath, "commands.json", true); err == nil || !strings.Contains(err.Error(), "CREWSHIP_SERVER_IMAGE") {
+		t.Fatalf("expected missing Compose variable documentation, got %v", err)
+	}
+	writeInventoryFixture(t, root, "docs/guides/install.mdx", "Set CREWSHIP_SERVER_IMAGE to the release digest.\n")
+	if err := run(openAPIPath, "commands.json", true); err != nil {
+		t.Fatal(err)
 	}
 }

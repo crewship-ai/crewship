@@ -295,7 +295,11 @@ docker compose -f docker/docker-compose.prod.yml -f docker/docker-compose.manage
 
 The first mkdir must fail if the root exists. For subsequent starts reuse
 only the Compose command with the same secrets and paths. The overlay
-replaces the entire port list with a single `127.0.0.1:8080` mapping.
+sets `CREWSHIP_MANAGED_BIND_CHECK=1` to verify the server identity, socket
+proxy and bind mounts before serving. Leave this check enabled. If startup
+fails, correct the reported mismatch before retrying.
+
+The overlay replaces the entire port list with a single `127.0.0.1:8080` mapping.
 A local reverse proxy can use that address. For a remote reverse proxy,
 set `CREWSHIP_PUBLISH_ADDRESS` to a specific private host IP and
 `CREWSHIP_PORT` to the required host port. Restrict access at the host
