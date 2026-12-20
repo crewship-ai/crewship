@@ -130,6 +130,18 @@ type DomainAllowlist struct {
 	wildcard map[string]bool // keyed by suffix incl. leading dot, e.g. ".github.com"
 }
 
+// SidecarAllowlist is the restricted-mode allowlist a crew sidecar enforces:
+// the provider defaults plus the crew's policy domains (its allowed domains
+// widened by per-agent contributions such as proxied model endpoints and MCP
+// hosts). The server's egress relay checks the same set (#5420).
+func SidecarAllowlist(policyDomains ...[]string) *DomainAllowlist {
+	domains := append([]string{}, DefaultAllowedDomains...)
+	for _, d := range policyDomains {
+		domains = append(domains, d...)
+	}
+	return NewDomainAllowlist(domains)
+}
+
 // NewDomainAllowlist creates an allowlist from the given domains. Entries of
 // the form "*.example.com" are treated as subdomain wildcards; everything else
 // is an exact host match.

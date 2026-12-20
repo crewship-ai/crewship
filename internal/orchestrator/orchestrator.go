@@ -650,6 +650,9 @@ type ContainerBusyProbe func(ctx context.Context, crewID, containerID string) bo
 type StatsRegisterFunc func(containerID, crewID, workspaceID string)
 
 type Orchestrator struct {
+	// sidecarEgress holds, per crew ID, the SidecarNetworkPolicy its running
+	// sidecar was last settled with (see SidecarEgressPolicy).
+	sidecarEgress sync.Map
 	// stopEscalations holds adapter-specific stop state per run (see
 	// stop_signal.go); stopNow overrides its clock in tests.
 	stopEscalations sync.Map
