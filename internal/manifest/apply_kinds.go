@@ -238,6 +238,7 @@ func (pb *planBuilder) planNewKinds(ctx context.Context, b *Bundle) error {
 	// land before Agent/Integration so FK refs in agent/integration
 	// docs (`crew_slug:`) can resolve. Legacy bundle Crew (with
 	// nested agents/skills) is dispatched elsewhere via b.Documents.
+	targetConsent := map[string]*bool{}
 	for i := range b.Crews {
 		doc := &b.Crews[i]
 		remote, err := kinds.LookupCrewRemoteBySlug(ctx, c, doc.Metadata.Slug)
@@ -255,7 +256,12 @@ func (pb *planBuilder) planNewKinds(ctx context.Context, b *Bundle) error {
 		if remote != nil {
 			pb.warnIfCrewStopped(ctx, doc.Metadata.Slug, remote.ID, crewFilesToWrite(items))
 		}
+		targetConsent[doc.Metadata.Slug] = (*bool)(doc.Spec.AllowCodexOuterSandbox)
+		first := len(pb.plan.Items)
 		pb.appendKindItems(items)
+		if remote != nil && doc.Spec.AllowCodexOuterSandbox.Differs(remote.AllowCodexOuterSandbox) {
+			pb.plan.Items[first].consentPatch = true
+		}
 	}
 
 	// Phase 14.2: Agents (deps: Crew). Top-level kind only — agents
@@ -267,7 +273,7 @@ func (pb *planBuilder) planNewKinds(ctx context.Context, b *Bundle) error {
 		if err != nil {
 			return fmt.Errorf("agent %q: lookup remote: %w", doc.Metadata.Slug, err)
 		}
-		items, err := doc.Plan(ctx, c, remote)
+		items, err := doc.PlanWithConsent(ctx, c, remote, targetConsent[doc.Spec.CrewSlug])
 		if err != nil {
 			return fmt.Errorf("agent %q: plan: %w", doc.Metadata.Slug, err)
 		}
