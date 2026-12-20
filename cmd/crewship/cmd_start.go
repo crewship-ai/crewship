@@ -217,11 +217,18 @@ var startCmd = &cobra.Command{
 			if noDocker {
 				return fmt.Errorf("managed IPC requires the Docker provider")
 			}
-			endpoint, err := managedipc.EndpointFromEnv(os.Getenv)
-			if err != nil {
-				return err
-			}
-			if err := managedipc.InspectEndpoint(cmd.Context(), endpoint); err != nil {
+			// A configured address is checked as reserved; otherwise the
+			// server uses the address Docker gave it on the crew bridge.
+			var endpoint managedipc.Endpoint
+			if os.Getenv(managedipc.AddrEnv) != "" {
+				endpoint, err = managedipc.EndpointFromEnv(os.Getenv)
+				if err != nil {
+					return err
+				}
+				if err := managedipc.InspectEndpoint(cmd.Context(), endpoint); err != nil {
+					return err
+				}
+			} else if endpoint, err = managedipc.DiscoverEndpoint(cmd.Context()); err != nil {
 				return err
 			}
 			managedIdentity, err = managedipc.LoadOrInit(dataDir.Root, endpoint)

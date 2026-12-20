@@ -126,3 +126,37 @@ func TestManagedIPCNetworkEndpoint(t *testing.T) {
 		t.Error("accepted an address missing from the local interfaces")
 	}
 }
+
+// A discovered address needs no reserved range: it is whatever Docker gave
+// this server on the existing bridge, which an upgrade must not recreate.
+func TestManagedIPCNetworkDiscovered(t *testing.T) {
+	ep, _ := ParseEndpoint("172.19.0.2")
+	id, network := strings.Repeat("a", 64), strings.Repeat("b", 64)
+	fresh := func() bridge {
+		b := bridge{Id: network, Name: "crewship-agents", Driver: "bridge", Internal: true}
+		b.IPAM.Config = []struct{ Subnet, IPRange, Gateway string }{{"172.19.0.0/16", "", "172.19.0.1"}}
+		b.Containers = map[string]struct{ IPv4Address string }{id: {"172.19.0.2/16"}, "crew": {"172.19.0.3/16"}}
+		return b
+	}
+	local := []net.Addr{&net.IPNet{IP: net.ParseIP("172.19.0.2"), Mask: net.CIDRMask(16, 32)}}
+	if err := fresh().validateOwn(id, network, ep, local, false); err != nil {
+		t.Fatalf("Compose-created bridge rejected: %v", err)
+	}
+	if fresh().validateOwn(id, network, ep, local, true) == nil {
+		t.Fatal("a pinned address without a reserved range was accepted")
+	}
+	for name, mutate := range map[string]func(*bridge){
+		"not internal":  func(b *bridge) { b.Internal = false },
+		"address taken": func(b *bridge) { b.Containers["crew"] = struct{ IPv4Address string }{"172.19.0.2/16"} },
+		"other subnet":  func(b *bridge) { b.IPAM.Config[0].Subnet = "172.20.0.0/16" },
+	} {
+		b := fresh()
+		mutate(&b)
+		if b.validateOwn(id, network, ep, local, false) == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+	if fresh().validateOwn(id, network, ep, nil, false) == nil {
+		t.Error("accepted an address missing from the local interfaces")
+	}
+}

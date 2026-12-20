@@ -264,18 +264,15 @@ integration OAuth, webhooks, notifications and e-mail. Only the server
 joins it. The socket proxy and crew containers never do, so crews have
 no direct route to the internet.
 
-Crews reach the server on a fixed address on `crewship-agents`,
-`172.30.245.2` by default, through a TLS endpoint verified against the
-installation's own root (`/data/managed-ipc`, created on first start and
-kept with the database). A crew's sidecar sends its outbound connections
-through the server's egress relay on that endpoint. The relay re-checks
-the crew's network policy and refuses private, loopback, link-local and
-metadata addresses, so a crew on this Compose file cannot reach a model
-or service on your LAN or another private address. If `172.30.245.0/24`
-collides with a network on the host, set `CREWSHIP_AGENT_SUBNET`,
-`CREWSHIP_AGENT_IP_RANGE` and `CREWSHIP_MANAGED_IPC_ADDR` together in
-`.env` to a free private range. The address must lie inside the subnet
-and outside the IP range.
+Crews reach the server on its own address on `crewship-agents`,
+through a TLS endpoint verified against the installation's own root
+(`/data/managed-ipc`, created on first start and kept with the
+database). A crew's sidecar sends its outbound connections through the
+server's egress relay on that endpoint. The relay re-checks the crew's
+network policy and refuses private, loopback, link-local and metadata
+addresses, so a crew on this Compose file cannot reach a model or service
+on your LAN or another private address. The network keeps the subnet
+Docker gave it, and upgrading does not recreate it.
 
 ### Defaults
 

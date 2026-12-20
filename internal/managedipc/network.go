@@ -95,20 +95,65 @@ func inspectOwnBridge(ctx context.Context, host string) (id, network string, b b
 	return fields[0], fields[1], result[0], local, nil
 }
 
+// DiscoverEndpoint is the CREWSHIP_MANAGED_IPC endpoint when no address is
+// configured: this server's own IPv4 address on the internal crewship-agents
+// bridge, as Docker assigned it. The Compose network keeps whatever subnet it
+// was created with, so an upgrade never has to recreate it under running
+// crews. The address can change when the server restarts; sidecars verify
+// the server by TLS against the installation root, so a container that later
+// holds an old address cannot pass as the server, and a sidecar booted for
+// another origin reports a different fingerprint and is replaced.
+func DiscoverEndpoint(ctx context.Context) (Endpoint, error) {
+	host, err := os.Hostname()
+	if err != nil || len(host) != 12 {
+		return Endpoint{}, errors.New("managed IPC requires Docker's default container hostname")
+	}
+	id, network, b, local, err := inspectOwnBridge(ctx, host)
+	if err != nil {
+		return Endpoint{}, err
+	}
+	own, err := netip.ParsePrefix(b.Containers[id].IPv4Address)
+	if err != nil {
+		return Endpoint{}, errors.New("managed IPC cannot find this server's address on crewship-agents")
+	}
+	ep, err := ParseEndpoint(own.Addr().String())
+	if err != nil {
+		return Endpoint{}, err
+	}
+	return ep, b.validateOwn(id, network, ep, local, false)
+}
+
 func (b bridge) validateEndpoint(id, network string, ep Endpoint, local []net.Addr) error {
-	denied := fmt.Errorf("managed IPC requires the internal crewship-agents bridge with %s reserved for this server outside the bridge's ip_range (see %s)", ep.IP(), AddrEnv)
-	if !ep.valid() || len(id) != 64 || len(network) != 64 || b.Id != network || b.Name != "crewship-agents" || !b.Internal || b.Driver != "bridge" || len(b.IPAM.Config) != 1 {
+	return b.validateOwn(id, network, ep, local, true)
+}
+
+// validateOwn checks that this server holds ep on the internal crewship-agents
+// bridge and no other container does. A pinned (configured) address must also
+// lie outside the bridge's ip_range, so Docker cannot hand it to a crew
+// container started before the server.
+func (b bridge) validateOwn(id, network string, ep Endpoint, local []net.Addr, pinned bool) error {
+	denied := fmt.Errorf("managed IPC requires this server to hold %s alone on the internal crewship-agents bridge", ep.IP())
+	if pinned {
+		denied = fmt.Errorf("managed IPC requires the internal crewship-agents bridge with %s reserved for this server outside the bridge's ip_range (see %s)", ep.IP(), AddrEnv)
+	}
+	if !ep.valid() || len(id) != 64 || len(network) != 64 || b.Id != network || b.Name != "crewship-agents" || !b.Internal || b.Driver != "bridge" || len(b.IPAM.Config) == 0 {
 		return denied
 	}
-	pool := b.IPAM.Config[0]
-	subnet, err := netip.ParsePrefix(pool.Subnet)
-	if err != nil || !subnet.Addr().Is4() || !subnet.Contains(ep.ip) || subnet.Masked().Addr() == ep.ip || pool.Gateway == ep.IP() {
-		return denied
+	var subnet netip.Prefix
+	for _, pool := range b.IPAM.Config {
+		if p, err := netip.ParsePrefix(pool.Subnet); err == nil && p.Addr().Is4() && p.Contains(ep.ip) {
+			subnet = p
+			if pinned {
+				// Without an explicit allocation range Docker may hand the
+				// address to a crew container started before the server.
+				ipRange, err := netip.ParsePrefix(pool.IPRange)
+				if err != nil || ipRange.Contains(ep.ip) || pool.Gateway == ep.IP() {
+					return denied
+				}
+			}
+		}
 	}
-	// Without an explicit allocation range Docker may hand the address to a
-	// crew container started before the server.
-	ipRange, err := netip.ParsePrefix(pool.IPRange)
-	if err != nil || ipRange.Contains(ep.ip) {
+	if !subnet.IsValid() || subnet.Masked().Addr() == ep.ip {
 		return denied
 	}
 	own := netip.PrefixFrom(ep.ip, subnet.Bits()).String()
