@@ -18,7 +18,9 @@ type CrewReadiness struct {
 	Codex *Readiness `json:"codex_readiness"`
 }
 type Readiness struct {
-	// Deprecated: servers with the crew container boundary never set it.
+	// Set only by older servers that required crew consent for Codex tools;
+	// servers with the crew container boundary never set it. Clients still
+	// honour it when they talk to an older server.
 	RequiresConsent bool     `json:"requires_consent,omitempty"`
 	State           string   `json:"state"`
 	Reasons         []string `json:"reasons,omitempty"`
