@@ -2108,6 +2108,9 @@ func (p *Provider) Exec(ctx context.Context, cfg provider.ExecConfig) (*provider
 		return nil, fmt.Errorf("exec: %w", err)
 	}
 
+	if err := p.checkExecStart(ctx, cfg); err != nil {
+		return nil, err
+	}
 	exec, err := p.client.ExecCreate(ctx, cfg.ContainerID, execCfg)
 	if err != nil {
 		return nil, fmt.Errorf("exec create: %w", err)
@@ -2116,6 +2119,9 @@ func (p *Provider) Exec(ctx context.Context, cfg provider.ExecConfig) (*provider
 		return nil, err
 	}
 
+	if err := p.checkExecStart(ctx, cfg); err != nil {
+		return nil, err
+	}
 	resp, err := p.client.ExecAttach(ctx, exec.ID, client.ExecAttachOptions{})
 	if err != nil {
 		return nil, fmt.Errorf("exec attach: %w", err)

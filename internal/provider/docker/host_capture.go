@@ -78,6 +78,9 @@ func (p *Provider) prepareSupportedHostCapture(ctx context.Context, cfg provider
 	if c.State == nil || !c.State.Running || c.ID == "" || c.Image == "" || c.State.StartedAt == "" {
 		return "", nil, errors.New("host capture container has no running immutable identity")
 	}
+	if cfg.ExpectedStartedAt != "" && (cfg.ContainerID != c.ID || cfg.ExpectedStartedAt != c.State.StartedAt) {
+		return "", nil, provider.ErrSandboxDenied
+	}
 	if fence.active() && (fence.containerID != c.ID || fence.startedAt != c.State.StartedAt) {
 		return "", nil, errors.New("host capture fence admission belongs to a different container start")
 	}

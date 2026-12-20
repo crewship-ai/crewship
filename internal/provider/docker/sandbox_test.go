@@ -154,6 +154,7 @@ func TestOfflineSandboxAuditRejectsWeakenedConfiguration(t *testing.T) {
 		{"active healthcheck", func(c *container.InspectResponse) { c.Config.Healthcheck.Test = []string{"CMD", "true"} }},
 		{"host network", func(c *container.InspectResponse) { c.HostConfig.NetworkMode = "host" }},
 		{"capability", func(c *container.InspectResponse) { c.HostConfig.CapAdd = []string{"NET_ADMIN"} }},
+		{"expanded Podman drop list without proof of empty sets", func(c *container.InspectResponse) { c.HostConfig.CapDrop = []string{"CAP_CHOWN", "CAP_NET_RAW"} }},
 		{"missing no-new-privileges", func(c *container.InspectResponse) { c.HostConfig.SecurityOpt = nil }},
 		{"host pid", func(c *container.InspectResponse) { c.HostConfig.PidMode = "host" }},
 		{"implicit mount", func(c *container.InspectResponse) {

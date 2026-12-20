@@ -259,3 +259,46 @@ func TestManagedLauncherHostProfile(t *testing.T) {
 		}
 	}
 }
+
+func TestCodexImagePath(t *testing.T) {
+	image := sandboxTestSpec().ImageID
+	const executable = "/opt/mise/installs/codex/0.160.0/bin/codex"
+	for _, tc := range []string{"clean", "home", "tools", "tmpfs", "symlink", "writable", "image"} {
+		t.Run(tc, func(t *testing.T) {
+			p, close := newFakeDockerProvider(t, func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == "HEAD" {
+					mode := os.ModeDir | 0555
+					if r.URL.Query().Get("path") == executable {
+						mode = 0555
+					}
+					if tc == "symlink" && r.URL.Query().Get("path") == "/opt/mise" {
+						mode |= os.ModeSymlink
+					}
+					raw, _ := json.Marshal(map[string]any{"mode": uint32(mode)})
+					w.Header().Set("X-Docker-Container-Path-Stat", base64.StdEncoding.EncodeToString(raw))
+					return
+				}
+				host := map[string]any{"ReadonlyRootfs": tc != "writable"}
+				if tc == "tmpfs" {
+					host["Tmpfs"] = map[string]string{"/opt/mise": "rw"}
+				}
+				actual := image
+				if tc == "image" {
+					actual = "other"
+				}
+				json.NewEncoder(w).Encode(map[string]any{"Id": "c", "Image": actual, "HostConfig": host, "Mounts": []map[string]any{{"Destination": "/home/agent", "RW": true}, {"Destination": "/opt/crew-tools", "RW": true}}})
+			})
+			defer close()
+			candidate := executable
+			if tc == "home" {
+				candidate = "/home/agent/bin/codex"
+			}
+			if tc == "tools" {
+				candidate = "/opt/crew-tools/bin/codex"
+			}
+			if err := p.checkCodexImagePath(t.Context(), "c", image, candidate); (err == nil) != (tc == "clean") {
+				t.Fatal(err)
+			}
+		})
+	}
+}

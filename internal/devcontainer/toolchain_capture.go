@@ -213,3 +213,27 @@ func captureLaunchArtifact(executable string, reader io.Reader) *managedlaunch.A
 	artifact, _ := managedlaunch.CaptureArchive(executable, reader)
 	return artifact
 }
+
+// CaptureCodexArtifact reads only from the caller's isolated image instance.
+// The recorded version selects a candidate. The host checks the actual ELF.
+func CaptureCodexArtifact(ctx context.Context, copier imageFileCopier, id string) (*managedlaunch.Artifact, error) {
+	files, err := copier.CopyFromContainer(ctx, id, client.CopyFromContainerOptions{SourcePath: toolchainDirectory})
+	if err != nil {
+		return nil, err
+	}
+	inventory, err := parseToolchainArchive(files.Content, []string{"codex"})
+	files.Content.Close()
+	if err != nil {
+		return nil, err
+	}
+	tool := inventory.Tools[0]
+	if tool.Status != "observed" || tool.Version != tool.ManagedVersion || !managedToolPath("codex", tool.ManagedVersion, tool.ManagedPath) {
+		return nil, fmt.Errorf("image lacks matching native Codex evidence")
+	}
+	file, err := copier.CopyFromContainer(ctx, id, client.CopyFromContainerOptions{SourcePath: tool.ManagedPath})
+	if err != nil {
+		return nil, err
+	}
+	defer file.Content.Close()
+	return managedlaunch.CaptureArchive(tool.ManagedPath, file.Content)
+}

@@ -2,18 +2,23 @@ package orchestrator
 
 import (
 	"context"
+	"encoding/base64"
+	"errors"
+	"io"
+	"log/slog"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/crewship-ai/crewship/internal/managedlaunch"
 	"github.com/crewship-ai/crewship/internal/provider"
 )
 
 // No live Docker calls. Fail closed on missing output, timeout or failed teardown.
 type probeSandbox struct{}
 
-func (probeSandbox) ContainerPath(context.Context, string) (string, error) {
-	return "/opt/custom:/usr/bin", nil
+func (probeSandbox) CodexImageArtifact(context.Context, provider.SandboxRef, string) (*managedlaunch.Artifact, error) {
+	return &launchDescriptor().Artifact, nil
 }
 func (probeSandbox) SandboxCapabilities() provider.SandboxCapabilities {
 	return provider.SandboxCapabilities{Offline: true, MaxLifetime: time.Minute}
@@ -53,7 +58,7 @@ func (f *shellFixture) ExecSandbox(ctx context.Context, r provider.SandboxRef, s
 		f.onProbe()
 	}
 	args := strings.Join(append(s.Command, s.Env...), " ")
-	if !strings.Contains(args, "PATH=/opt/custom:/usr/bin ") || strings.Contains(args, "secret") || strings.Contains(args, "auth.json") || !strings.Contains(args, "CODEX_HOME="+provider.SandboxHome+" ") || !strings.Contains(args, "sandbox_mode=\"workspace-write\"") || s.Timeout <= 0 {
+	if s.Command[0] != launchDescriptor().Path || !strings.Contains(args, "PATH="+managedlaunch.SafePath+" ") || strings.Contains(args, "secret") || strings.Contains(args, "auth.json") || !strings.Contains(args, "CODEX_HOME="+provider.SandboxHome+" ") || !strings.Contains(args, "sandbox_mode=\"workspace-write\"") || s.Timeout <= 0 {
 		return provider.SandboxExecResult{}, provider.ErrSandboxDenied
 	}
 	switch f.fail {
@@ -133,11 +138,12 @@ func TestCodexActivationGeneration(t *testing.T) {
 	f.onStatus = nil
 	stale := o.beginCodexActivation(r)
 	o.InvalidateCodexShell(r.AgentID)
-	current, err := verify("PATH=/opt/custom:/usr/bin", "TOKEN=secret")
+	slot := o.beginCodexActivation(r)
+	current, err := verify("TOKEN=secret")
 	if err != nil || f.probes != 1 {
 		t.Fatal(err)
 	}
-	if _, err := o.verifyCodexActivation(t.Context(), r, nil, stale); err == nil || !o.currentCodexActivation(r.AgentID, current) {
+	if _, err := o.verifyCodexActivation(t.Context(), r, nil, stale); err == nil || !o.currentCodexActivation(r.AgentID, slot) || slot.verified.Load() != current {
 		t.Fatal("late run replaced newer evidence")
 	}
 	f.onStatus = func() { o.InvalidateCodexShell(r.AgentID) }
@@ -152,5 +158,69 @@ func TestCodexActivationGeneration(t *testing.T) {
 	f.onProbe = nil
 	if _, err := verify(); err != nil || f.probes != 3 {
 		t.Fatal("invalidated probe reused", err)
+	}
+}
+
+func TestCodexQueuedActivation(t *testing.T) {
+	f := &shellFixture{start: "first"}
+	o := &Orchestrator{container: f}
+	r := AgentRunRequest{AgentID: "a", CrewID: "crew", WorkspaceID: "ws", ContainerID: "same", CLIAdapter: "CODEX_CLI", ToolProfile: "CODING", runtimeImageID: launchDescriptor().ImageID}
+	// Both requests enter before the first acquires per-agent admission.
+	first, second := o.beginCodexActivation(r), o.beginCodexActivation(r)
+	for _, slot := range []*codexSlot{first, second} {
+		key, err := o.verifyCodexActivation(t.Context(), r, nil, slot)
+		if err != nil || key.binary != launchDescriptor().Path || f.probes != 1 {
+			t.Fatal(err, f.probes)
+		}
+		if err = o.checkCodexExec(t.Context(), r, slot, key); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestCodexImageCommandAndGateRestart(t *testing.T) {
+	for _, restart := range []bool{false, true} {
+		f := &shellFixture{start: "first"}
+		o := New(f, newLockedMemState(), slog.Default())
+		req := AgentRunRequest{AgentID: "a", AgentSlug: "fixture", RunID: "codex-image", WorkspaceID: "ws", CrewID: "crew", ContainerID: "same", CLIAdapter: "CODEX_CLI", ToolProfile: "CODING", UserMessage: "hello", TimeoutSecs: 5}
+		req.ExecGate = func(context.Context) error {
+			if restart {
+				f.start = "second"
+			}
+			return nil
+		}
+		err := o.RunAgent(t.Context(), req, nil)
+		launches := 0
+		var executable string
+		for _, c := range f.commands {
+			// Tmux receives the NUL-delimited argv through the setup stdin.
+			if c.Stdin != nil && strings.Join(c.Cmd, " ") == "/bin/sh -s" {
+				raw, err := io.ReadAll(c.Stdin)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, rest, ok := strings.Cut(string(raw), "printf '%s' '"); ok {
+					encoded, _, _ := strings.Cut(rest, "'")
+					args, err := base64.StdEncoding.DecodeString(encoded)
+					if err != nil {
+						t.Fatal(err)
+					}
+					executable, _, _ = strings.Cut(string(args), "\x00")
+				}
+			}
+			if c.ExpectedStartedAt != "" {
+				launches++
+				if c.ExpectedStartedAt != "first" || executable != launchDescriptor().Path {
+					t.Fatal(c.ExpectedStartedAt, executable)
+				}
+			}
+		}
+		if restart {
+			if !errors.Is(err, ErrExecRefused) || launches != 0 || o.beginCodexActivation(req).verified.Load() != nil {
+				t.Fatal("restart passed gate", err, launches)
+			}
+		} else if err != nil || launches != 1 {
+			t.Fatal(err, launches)
+		}
 	}
 }

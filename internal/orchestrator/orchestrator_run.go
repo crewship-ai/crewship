@@ -773,7 +773,18 @@ func (o *Orchestrator) runAgent(ctx context.Context, req AgentRunRequest, handle
 	}
 	spans.Mark("preflight")
 
+	qualified, probeErr := o.verifyCodexActivation(ctx, req, env, codexToken)
+	if probeErr != nil {
+		o.failRun(ctx, req, runState.ID, "error")
+		return fmt.Errorf("%w: %w", ErrExecRefused, probeErr)
+	}
+	if qualified != nil && !qualified.managed {
+		cmd[0] = qualified.binary
+	}
 	execCfg, err := o.buildExecCommand(ctx, req, cmd, env, workDir)
+	if qualified != nil {
+		execCfg.ExpectedStartedAt = qualified.start
+	}
 	if err != nil {
 		if req.managedLaunch != nil {
 			o.failRun(ctx, req, runState.ID, "error")
@@ -846,13 +857,6 @@ func (o *Orchestrator) runAgent(ctx context.Context, req AgentRunRequest, handle
 		Details:     map[string]any{"current_chat_id": req.ChatID},
 	})
 
-	codexToken, probeErr := o.verifyCodexActivation(execCtx, req, execCfg.Env, codexToken)
-	if probeErr != nil {
-		o.failRun(ctx, req, runState.ID, "error")
-		o.emitExecEnd(ctx, req, "", journalCmd, "warn", "Codex sandbox verification refused execution", execStart, map[string]any{"refused": true})
-		o.markAgentOnline(ctx, req, map[string]any{"reason": "exec_refused"})
-		return fmt.Errorf("%w: %w", ErrExecRefused, probeErr)
-	}
 	// The creation boundary. The gate is asked here, after every preparation
 	// and immediately before the exec is created, and its answer is the only
 	// authoritative statement of whether a process was requested: the
@@ -897,8 +901,8 @@ func (o *Orchestrator) runAgent(ctx context.Context, req AgentRunRequest, handle
 		if req.ExecGate != nil {
 			gateErr = req.ExecGate(ctx)
 		}
-		if gateErr == nil && !o.currentCodexActivation(req.AgentID, codexToken) {
-			gateErr = errCodexProbe
+		if gateErr == nil {
+			gateErr = o.checkCodexExec(execCtx, req, codexToken, qualified)
 		}
 		if gateErr != nil {
 			refused := fmt.Errorf("%w: %w", ErrExecRefused, gateErr)
@@ -932,6 +936,9 @@ func (o *Orchestrator) runAgent(ctx context.Context, req AgentRunRequest, handle
 		result, err = o.startHostExec(execCtx, req, runState, execCfg, secretValues)
 	} else {
 		result, err = o.container.Exec(execCtx, execCfg)
+	}
+	if qualified != nil && errors.Is(err, provider.ErrSandboxDenied) {
+		codexToken.verified.CompareAndSwap(qualified, nil)
 	}
 	if result != nil {
 		privateExecID = result.ExecID

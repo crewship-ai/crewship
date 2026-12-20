@@ -35,6 +35,11 @@ failure. Choose Claude Code, MINIMAL, or a qualified native installation.
 On activation and after a runtime restart, a disposable offline instance of the
 same image checks a fixed shell command with a fresh home and no crew mounts.
 Nested execution uses Codex workspace-write with the effective network setting.
+Without a managed descriptor, the host reads the offline image inventory and
+captures the matching native static ELF. Both probe and run use its absolute
+path. An overlapping mount, aliased path or writable root refuses activation.
+The sandbox requires explicit capability-drop evidence. An expanded list
+without proof of empty capability sets remains unqualified.
 Outer isolation checks the image shell separately from its required native CLI
 qualification. A successful check is scoped to the agent and runtime settings.
 Failure or incomplete cleanup prevents activation. Consent and runtime checks

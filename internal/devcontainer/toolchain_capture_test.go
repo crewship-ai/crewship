@@ -377,3 +377,45 @@ func TestToolchainCaptureVerifiesClaudeFeatureVersion(t *testing.T) {
 		})
 	}
 }
+
+type codexImageFiles map[string][]byte
+
+func (files codexImageFiles) CopyFromContainer(_ context.Context, id string, opts client.CopyFromContainerOptions) (client.CopyFromContainerResult, error) {
+	raw, ok := files[opts.SourcePath]
+	if id != "offline" || !ok {
+		return client.CopyFromContainerResult{}, fmt.Errorf("unexpected image read")
+	}
+	return client.CopyFromContainerResult{Content: io.NopCloser(bytes.NewReader(raw))}, nil
+}
+
+func TestCodexImageArtifact(t *testing.T) {
+	const executable = "/opt/mise/installs/codex/0.160.0/bin/codex"
+	raw := make([]byte, 64)
+	copy(raw, []byte{0x7f, 'E', 'L', 'F', 2, 1, 1})
+	binary.LittleEndian.PutUint16(raw[16:], 2)
+	binary.LittleEndian.PutUint16(raw[18:], 62)
+	binary.LittleEndian.PutUint32(raw[20:], 1)
+	binary.LittleEndian.PutUint16(raw[52:], 64)
+	var buf bytes.Buffer
+	tw := tar.NewWriter(&buf)
+	if err := tw.WriteHeader(&tar.Header{Name: "codex", Mode: 0555, Size: int64(len(raw))}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tw.Write(raw); err != nil {
+		t.Fatal(err)
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	for _, version := range []string{"0.160.0", "0.159.0"} {
+		files := codexImageFiles{executable: buf.Bytes(), toolchainDirectory: toolchainArchive(t, map[string]string{"schema": "1", "codex.path": "/opt/mise/data/shims/codex", "codex.status": "0", "codex.version": "codex-cli " + version, "codex.native-path": executable, "codex.native-version": "codex-cli 0.160.0", "codex.native-status": "0"})}
+		artifact, err := CaptureCodexArtifact(t.Context(), files, "offline")
+		if version == "0.160.0" {
+			if err != nil || artifact.Path != executable || artifact.Format != "static_elf" {
+				t.Fatal(artifact, err)
+			}
+		} else if err == nil {
+			t.Fatal("mismatched version accepted")
+		}
+	}
+}
