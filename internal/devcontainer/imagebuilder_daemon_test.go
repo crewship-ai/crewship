@@ -223,8 +223,10 @@ func TestBuildxProbeCachedPerBinaryAndEndpoint(t *testing.T) {
 	}
 	a := &DockerBuildKitBuilder{bin: bin, host: "unix:///a.sock", logger: testLogger()}
 	b := &DockerBuildKitBuilder{bin: bin, host: "unix:///b.sock", logger: testLogger()}
-	if !a.hasBuildx(t.Context()) || !a.hasBuildx(t.Context()) {
-		t.Fatal("endpoint a has Buildx")
+	first := a.hasBuildx(t.Context())
+	second := a.hasBuildx(t.Context())
+	if !first || !second {
+		t.Fatalf("endpoint a has Buildx: first=%v second=%v", first, second)
 	}
 	if calls() != 1 {
 		t.Fatalf("probe ran %d times for one binary and endpoint, want 1", calls())
