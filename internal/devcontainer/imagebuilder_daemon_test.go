@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"gopkg.in/yaml.v3"
 )
 
 // fakeHoster is a provisioner Docker client that knows its endpoint, as the
@@ -132,5 +134,105 @@ func TestProvisionerPinsItsBuilder(t *testing.T) {
 	}
 	if b.host != endpoint {
 		t.Errorf("provisioner's builder is pinned to %q, want its own client's %q", b.host, endpoint)
+	}
+}
+
+func TestLocalDaemonEndpoint(t *testing.T) {
+	for host, want := range map[string]bool{
+		"":                                  true,
+		"unix:///var/run/docker.sock":       true,
+		"UNIX:///run/user/1000/docker.sock": true,
+		"npipe:////./pipe/docker_engine":    true,
+		"tcp://docker-socket-proxy:2375":    false,
+		"tcp://dockerproxy:2375":            false,
+		"tcp://127.0.0.1:2376":              false,
+		"ssh://builder@10.0.0.5":            false,
+		"http://docker-socket-proxy:2375":   false,
+		"docker-socket-proxy:2375":          false,
+		"fd://":                             false,
+	} {
+		if got := localDaemonEndpoint(host); got != want {
+			t.Errorf("localDaemonEndpoint(%q) = %v, want %v", host, got, want)
+		}
+	}
+}
+
+// The production proxy denies /grpc but allows POST /containers/create. The
+// CLI builder must never get control through it, nor through any other
+// non-local endpoint, whether the endpoint is pinned or inherited. This is the
+// guard for callers that cannot fall back to the container installer.
+func TestNonLocalEndpointNeverLaunchesBuildx(t *testing.T) {
+	data, err := os.ReadFile("../../docker/docker-compose.prod.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var compose struct {
+		Services map[string]struct{ Environment map[string]string }
+	}
+	if err := yaml.Unmarshal(data, &compose); err != nil {
+		t.Fatal(err)
+	}
+	proxy := compose.Services["docker-socket-proxy"].Environment
+	if proxy["CONTAINERS"] != "1" || proxy["POST"] != "1" || proxy["GRPC"] == "1" {
+		t.Fatalf("expected container creation allowed and /grpc denied")
+	}
+	composeEndpoint := compose.Services["crewship"].Environment["DOCKER_HOST"]
+	for _, tc := range []struct {
+		name, pinned, inherited string
+	}{
+		{"compose provider", composeEndpoint, "unix:///other.sock"},
+		{"compose environment", "", composeEndpoint},
+		{"proxy alias", "tcp://dockerproxy:2375", ""},
+		{"ssh daemon", "ssh://builder@10.0.0.5", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("DOCKER_HOST", tc.inherited)
+			t.Setenv("BUILDX_BUILDER", "default")
+			bin, record := recordingDockerCLI(t)
+			b := NewDockerBuildKitBuilderFor(nil, fakeHoster{host: tc.pinned})
+			b.bin = bin
+			for _, force := range []bool{false, true} {
+				err := buildProvisionImage(t.Context(), b, t.TempDir(), "crewship-feat:test", nil, force)
+				if err == nil || !strings.Contains(err.Error(), "/grpc") {
+					t.Errorf("force=%v: expected refusal, got %v", force, err)
+				}
+				if err != nil && strings.Contains(err.Error(), "builder@") {
+					t.Errorf("force=%v: refusal leaks the endpoint address: %v", force, err)
+				}
+				if _, err := os.Stat(record); !os.IsNotExist(err) {
+					t.Fatalf("force=%v: docker CLI must never run against this endpoint (stat: %v)", force, err)
+				}
+			}
+		})
+	}
+}
+
+// The Buildx probe is cached per CLI binary and endpoint, not once per
+// process: another binary or daemon is probed again.
+func TestBuildxProbeCachedPerBinaryAndEndpoint(t *testing.T) {
+	dir := t.TempDir()
+	count := filepath.Join(dir, "count")
+	bin := filepath.Join(dir, "docker")
+	script := "#!/bin/sh\necho x >> " + count + "\n[ \"$1\" = buildx ] && [ \"$DOCKER_HOST\" = unix:///a.sock ]\n"
+	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	calls := func() int {
+		raw, _ := os.ReadFile(count)
+		return strings.Count(string(raw), "x")
+	}
+	a := &DockerBuildKitBuilder{bin: bin, host: "unix:///a.sock", logger: testLogger()}
+	b := &DockerBuildKitBuilder{bin: bin, host: "unix:///b.sock", logger: testLogger()}
+	if !a.hasBuildx(t.Context()) || !a.hasBuildx(t.Context()) {
+		t.Fatal("endpoint a has Buildx")
+	}
+	if calls() != 1 {
+		t.Fatalf("probe ran %d times for one binary and endpoint, want 1", calls())
+	}
+	if b.hasBuildx(t.Context()) {
+		t.Fatal("endpoint b reported Buildx from a's cached result")
+	}
+	if calls() != 2 {
+		t.Fatalf("probe ran %d times for two endpoints, want 2", calls())
 	}
 }

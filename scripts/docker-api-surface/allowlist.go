@@ -316,9 +316,11 @@ var declaredShellouts = []DeclaredShellout{
 	{
 		File: "internal/devcontainer/imagebuilder.go",
 		HTTP: "POST /build, POST /session",
-		// BuildKit opens a /session for filesync alongside /build. Newer
-		// daemons can route parts of that over /grpc; we have not driven this
-		// path behind a proxy, and the docs say so rather than implying we did.
+		// Only on a local Unix socket or named pipe (localDaemonEndpoint).
+		// Through the Compose proxy or any tcp:// or ssh:// endpoint the
+		// builder is never invoked: features install in a temporary container
+		// and are committed, because Buildx can bootstrap a privileged
+		// builder when /grpc is denied (#5420).
 		ProxyVars: []string{"BUILD", "SESSION", proxyVarPOST},
 		Tier:      TierDevcontainer,
 		Why:       "`docker build` with DOCKER_BUILDKIT=1 for crews that declare devcontainer features",
