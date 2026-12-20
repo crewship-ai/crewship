@@ -6201,6 +6201,31 @@
         ],
         "type": "object"
       },
+      "CodexReadiness": {
+        "description": "Returned for codex_readiness=1 on full crew detail or codex_readiness=new before crew creation. Unknown does not verify shell execution.",
+        "properties": {
+          "reasons": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "requires_consent": {
+            "type": "boolean"
+          },
+          "state": {
+            "enum": [
+              "unknown",
+              "blocked"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "state"
+        ],
+        "type": "object"
+      },
       "Connector": {
         "properties": {
           "auth_mode": {
@@ -8521,6 +8546,9 @@
             "nullable": true,
             "type": "string"
           },
+          "codex_readiness": {
+            "$ref": "#/components/schemas/CodexReadiness"
+          },
           "color": {
             "nullable": true,
             "type": "string"
@@ -9118,6 +9146,26 @@
           "$ref": "#/components/schemas/CrewRead"
         },
         "type": "array"
+      },
+      "CrewListResponse": {
+        "description": "The default response is a crew array. With codex_readiness=new, unrestricted callers receive a readiness report. Restricted callers still receive the shared crew array.",
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/CrewList"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "codex_readiness": {
+                "$ref": "#/components/schemas/CodexReadiness"
+              }
+            },
+            "required": [
+              "codex_readiness"
+            ],
+            "type": "object"
+          }
+        ]
       },
       "CrewMemberResponseV1": {
         "properties": {
@@ -95051,7 +95099,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/CrewList"
+                  "$ref": "#/components/schemas/CrewListResponse"
                 }
               }
             },

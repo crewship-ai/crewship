@@ -14,10 +14,8 @@ import (
 	"github.com/crewship-ai/crewship/internal/groupchat"
 )
 
-// Exercise the real authenticated handlers, including empty arrays, nullable
-// pagination, optional identities and a queued mention, against the generated
-// response schemas. No test-local replacement DTO can hide a wire discrepancy.
-func TestWorkspaceConversationResponseSchemasMatchHandlerWire(t *testing.T) {
+func compileResponseSchemas(t *testing.T, names ...string) map[string]*jsonschema.Schema {
+	t.Helper()
 	raw, err := os.ReadFile("openapi.gen.json")
 	if err != nil {
 		t.Fatal(err)
@@ -59,12 +57,20 @@ func TestWorkspaceConversationResponseSchemasMatchHandlerWire(t *testing.T) {
 		t.Fatal(err)
 	}
 	schemas := map[string]*jsonschema.Schema{}
-	for _, name := range []string{"WorkspaceConversation", "WorkspaceConversationMessage", "WorkspaceConversationActivity", "WorkspaceConversationList", "WorkspaceConversationMessages", "WorkspaceConversationParticipants", "WorkspaceConversationAgents", "WorkspaceConversationAgentJobs"} {
+	for _, name := range names {
 		schemas[name], err = compiler.Compile(resource + "#/components/schemas/" + name)
 		if err != nil {
 			t.Fatalf("compile %s: %v", name, err)
 		}
 	}
+	return schemas
+}
+
+// Exercise the real authenticated handlers, including empty arrays, nullable
+// pagination, optional identities and a queued mention, against the generated
+// response schemas. No test-local replacement DTO can hide a wire discrepancy.
+func TestWorkspaceConversationResponseSchemasMatchHandlerWire(t *testing.T) {
+	schemas := compileResponseSchemas(t, "WorkspaceConversation", "WorkspaceConversationMessage", "WorkspaceConversationActivity", "WorkspaceConversationList", "WorkspaceConversationMessages", "WorkspaceConversationParticipants", "WorkspaceConversationAgents", "WorkspaceConversationAgentJobs")
 	db := setupTestDB(t)
 	owner := seedTestUser(t, db)
 	workspace := seedTestWorkspace(t, db, owner)

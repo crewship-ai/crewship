@@ -40,7 +40,22 @@ func crewWorkspaceGETSchemaCatalogV1() (map[string]map[string]DomainSchema, map[
 	shared["additionalProperties"] = false
 	schemas["SharedCrew"] = shared
 	add("/api/v1/crews/{crewId}", "CrewRead", map[string]any{"oneOf": []any{ref("Crew"), ref("SharedCrew")}})
-	addList("/api/v1/crews", "CrewList", ref("CrewRead"))
+	schemas["CrewList"] = array(ref("CrewRead"))
+	readiness := object(map[string]any{
+		"state":            map[string]any{"type": "string", "enum": []string{"unknown", "blocked"}},
+		"reasons":          array(str()),
+		"requires_consent": boolean(),
+	})
+	readiness["description"] = "Returned for codex_readiness=1 on full crew detail or codex_readiness=new before crew creation. Unknown does not verify shell execution."
+	readiness["required"] = []string{"state"}
+	schemas["CodexReadiness"] = readiness
+	report := object(map[string]any{"codex_readiness": ref("CodexReadiness")})
+	report["required"] = []string{"codex_readiness"}
+	report["additionalProperties"] = false
+	add("/api/v1/crews", "CrewListResponse", map[string]any{
+		"description": "The default response is a crew array. With codex_readiness=new, unrestricted callers receive a readiness report. Restricted callers still receive the shared crew array.",
+		"oneOf":       []any{ref("CrewList"), report},
+	})
 	decision := object(map[string]any{"state": map[string]any{"type": "string", "enum": []string{"allowed", "conditional", "denied"}}, "reason": str()})
 	decision["required"] = []string{"state", "reason"}
 	decision["additionalProperties"] = false

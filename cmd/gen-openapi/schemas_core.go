@@ -78,7 +78,8 @@ func coreResourceSchemas() map[string]any {
 		"approvals_retention_days", "guest_routine_max_run_minutes")
 
 	crew := object(map[string]any{
-		"id": stringSchema(), "workspace_id": stringSchema(), "name": stringSchema(), "slug": stringSchema(),
+		"codex_readiness": ref("CodexReadiness"),
+		"id":              stringSchema(), "workspace_id": stringSchema(), "name": stringSchema(), "slug": stringSchema(),
 		"description": nullableString(), "color": nullableString(), "icon": nullableString(), "avatar_style": nullableString(),
 		"container_memory_mb": intSchema(), "container_cpus": numberSchema(), "container_ttl_hours": nullableInt(),
 		"network_mode": stringSchema(), "network_mode_enforced": boolSchema(), "network_mode_unenforced_reason": stringSchema(),

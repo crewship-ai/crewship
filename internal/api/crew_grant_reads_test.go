@@ -1,12 +1,8 @@
 package api
 
 import (
-	"bytes"
-	"os"
-
 	"encoding/json"
 	"fmt"
-	"github.com/santhosh-tekuri/jsonschema/v5"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -73,21 +69,7 @@ func TestCrewGrantHTTPReadsAreFilteredAndBounded(t *testing.T) {
 		}
 		return rr
 	}
-	raw, err := os.ReadFile("openapi.gen.json")
-	if err != nil {
-		t.Fatal(err)
-	}
-	compiler := jsonschema.NewCompiler()
-	if err := compiler.AddResource("spec.json", bytes.NewReader(raw)); err != nil {
-		t.Fatal(err)
-	}
-	schemas := map[string]*jsonschema.Schema{}
-	for _, name := range []string{"CrewList", "CrewRead", "CrewAccessMe"} {
-		schemas[name], err = compiler.Compile("spec.json#/components/schemas/" + name)
-		if err != nil {
-			t.Fatal(err)
-		}
-	}
+	schemas := compileResponseSchemas(t, "CrewList", "CrewListResponse", "CrewRead", "CrewAccessMe")
 	checkSchema := func(name string, rr *httptest.ResponseRecorder) {
 		t.Helper()
 		var body any
@@ -110,6 +92,9 @@ func TestCrewGrantHTTPReadsAreFilteredAndBounded(t *testing.T) {
 	rr := call("crew-reader", "GET", "/api/v1/crews", 200)
 	queries := counter.Count()
 	checkSchema("CrewList", rr)
+	checkSchema("CrewListResponse", rr)
+	checkSchema("CrewList", call("crew-reader", "GET", "/api/v1/crews?codex_readiness=new", 200))
+	checkSchema("CrewRead", call("crew-reader", "GET", "/api/v1/crews/crew-visible?codex_readiness=1", 200))
 	if queries == 0 {
 		t.Fatal("SQL counter did not observe HTTP reads")
 	}

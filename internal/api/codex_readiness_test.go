@@ -1,6 +1,7 @@
 package api
 
 import (
+	"encoding/json"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -119,6 +120,58 @@ func TestCodexReadinessNewCrew(t *testing.T) {
 		h.List(rec, withWorkspaceUser(req, user, ws, "OWNER"))
 		if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"state":"`+want+`"`) {
 			t.Fatalf("%d %s", rec.Code, rec.Body.String())
+		}
+	}
+}
+
+func TestCrewReadinessResponseContract(t *testing.T) {
+	rig := newCovACRig(t)
+	h := NewCrewHandler(rig.db, newTestLogger())
+	schemas := compileResponseSchemas(t, "CrewListResponse", "CrewRead")
+	for _, tc := range []struct {
+		query, schema string
+		detail        bool
+	}{
+		{"", "CrewListResponse", false}, {"?codex_readiness=new", "CrewListResponse", false},
+		{"", "CrewRead", true}, {"?codex_readiness=1", "CrewRead", true},
+	} {
+		for _, mode := range []string{"", "danger-full-access"} {
+			t.Setenv("CREWSHIP_CODEX_SANDBOX_MODE", mode)
+			path, handler := "/api/v1/crews", h.List
+			if tc.detail {
+				path += "/" + rig.crewID
+				handler = h.Get
+			}
+			req := httptest.NewRequest("GET", path+tc.query, nil)
+			if tc.detail {
+				req.SetPathValue("crewId", rig.crewID)
+			}
+			rec := httptest.NewRecorder()
+			handler(rec, withWorkspaceUser(req, rig.userID, rig.wsID, "OWNER"))
+			var body any
+			if rec.Code != 200 || json.Unmarshal(rec.Body.Bytes(), &body) != nil {
+				t.Fatal(rec.Code, rec.Body.String())
+			}
+			schema := schemas[tc.schema]
+			if err := schema.Validate(body); err != nil {
+				t.Fatalf("%s: %v", req.URL, err)
+			}
+			if tc.query == "" {
+				if !tc.detail {
+					if rows, ok := body.([]any); !ok || len(rows) == 0 {
+						t.Fatal("expected a nonempty crew array")
+					}
+				}
+				if strings.Contains(rec.Body.String(), "codex_readiness") {
+					t.Fatal("unexpected readiness on default read")
+				}
+				continue
+			}
+			report := body.(map[string]any)["codex_readiness"].(map[string]any)
+			delete(report, "state")
+			if schema.Validate(body) == nil {
+				t.Fatal("accepted readiness without state", req.URL)
+			}
 		}
 	}
 }
