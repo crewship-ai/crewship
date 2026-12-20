@@ -68,6 +68,9 @@ func TestNativeChatJournalDocker(t *testing.T) {
 	if err != nil || !bytes.Contains(out, []byte(marker)) || !bytes.Contains(out, []byte("--- PASS: TestNativeChatJournalDocker")) {
 		t.Fatalf("Docker child: %v\n%s", err, out)
 	}
+	if bytes.Contains(out, []byte("native chat: replaced provider selections=1\n")) {
+		t.Log("replaced one adapter provider selection before invoking the local model")
+	}
 	t.Log(marker)
 }
 
@@ -114,6 +117,47 @@ func checkSidecarOnly(t *testing.T) {
 	}
 }
 
+// Credential-backed Codex adds its own --config model_provider after exec.
+// Replace that entire block before adding the local provider. Never inspect
+// or modify user prompt arguments after the option terminator.
+func localChatArgs(argv []string, endpoint string) ([]string, int, error) {
+	end := slices.Index(argv, "--")
+	if end < 0 || end != len(argv)-2 {
+		return nil, 0, fmt.Errorf("unexpected Codex prompt boundary")
+	}
+	args := []string{"--config", `model_provider="fixture"`, "--config", `model_providers.fixture.name="Fixture"`, "--config", fmt.Sprintf("model_providers.fixture.base_url=%q", endpoint), "--config", `model_providers.fixture.wire_api="responses"`, "--config", "model_providers.fixture.requires_openai_auth=false"}
+	replaced := 0
+	for i := 0; i < end; i++ {
+		if argv[i] == "--config" && i+1 < end {
+			setting := argv[i+1]
+			if strings.HasPrefix(setting, "model_provider=") || strings.HasPrefix(setting, "model_providers.") {
+				if strings.HasPrefix(setting, "model_provider=") {
+					replaced++
+				}
+				i++
+				continue
+			}
+		}
+		args = append(args, argv[i])
+	}
+	return append(args, argv[end:]...), replaced, nil
+}
+
+// Never expose CLI output, prompt text or environment in a failure report.
+func nativeChatFailure(err error) string {
+	e, ok := err.(*exec.ExitError)
+	if !ok {
+		return "no-exit-diagnostic"
+	}
+	diagnostic := strings.ToLower(string(e.Stderr))
+	for _, category := range []string{"missing environment variable", "api key", "unauthorized", "permission denied", "read-only file system", "no such file", "connection refused", "invalid configuration", "error loading config", "failed to initialize", "sandbox", "unexpected status", "stream disconnected", "timed out"} {
+		if strings.Contains(diagnostic, category) {
+			return category
+		}
+	}
+	return "unclassified"
+}
+
 func runNativeChat(t *testing.T) {
 	proof, nonce := generateCUID(), generateCUID()
 	var hits atomic.Int32
@@ -128,7 +172,8 @@ func runNativeChat(t *testing.T) {
 	defer upstream.Close()
 	endpoint, _ := url.Parse(upstream.URL)
 	var verified atomic.Bool
-	model := nativeChatModel(t, nonce, proof, &verified)
+	var calls atomic.Int32
+	model := nativeChatModel(t, nonce, proof, &verified, &calls)
 	defer model.Close()
 	runtime := &artifactSyntheticRuntime{}
 	runtime.nativeExec = func(ctx context.Context, cfg provider.ExecConfig, mcp string) (*provider.ExecResult, error) {
@@ -144,21 +189,36 @@ func runNativeChat(t *testing.T) {
 			return nil, fmt.Errorf("unexpected Codex profile")
 		}
 		argv[sandbox+1] = "danger-full-access"
-		argv = append([]string{"--config", `model_provider="fixture"`, "--config", `model_providers.fixture.name="Fixture"`, "--config", fmt.Sprintf("model_providers.fixture.base_url=%q", model.URL), "--config", `model_providers.fixture.wire_api="responses"`, "--config", "model_providers.fixture.requires_openai_auth=false"}, argv...)
+		argv, replaced, err := localChatArgs(argv, model.URL)
+		if err != nil {
+			return nil, err
+		}
+		t.Logf("native chat: replaced provider selections=%d", replaced)
 		cmd := exec.CommandContext(ctx, "/bin/codex", argv...)
 		cmd.Dir = cfg.WorkingDir
-		cmd.Env = []string{"HOME=" + os.Getenv("HOME"), "PATH=/bin:/usr/bin", "SHELL=/bin/sh", "CREWSHIP_ARTIFACT_SYNTHETIC_MCP=" + mcp}
+		home := os.Getenv("HOME")
+		codexHome := filepath.Join(home, "codex")
+		if err := os.MkdirAll(codexHome, 0700); err != nil {
+			return nil, err
+		}
+		cmd.Env = []string{"HOME=" + home, "CODEX_HOME=" + codexHome, "PATH=/bin:/usr/bin", "SHELL=/bin/sh", "CREWSHIP_ARTIFACT_SYNTHETIC_MCP=" + mcp}
+		signed := 0
 		for _, v := range cfg.Env {
 			if token, ok := strings.CutPrefix(v, "CREWSHIP_AGENT_TOKEN="); ok && strings.HasPrefix(token, "agtv2.") {
+				signed++
 				cmd.Env = append(cmd.Env, "FIXTURE_AUTH="+token)
 			}
 		}
-		if len(cmd.Env) != 5 {
+		if signed != 1 {
 			return nil, fmt.Errorf("expected exactly one signed agent token")
 		}
 		out, err := cmd.Output()
 		if err != nil || !verified.Load() || !bytes.Contains(out, []byte("DRAFT_CONFIRMED")) {
-			t.Errorf("CLI failed or incomplete tool round trip: %v", err)
+			exit := -1
+			if cmd.ProcessState != nil {
+				exit = cmd.ProcessState.ExitCode()
+			}
+			t.Errorf("native chat: exit=%d category=%s model_requests=%d upstream_requests=%d verified=%t", exit, nativeChatFailure(err), calls.Load(), hits.Load(), verified.Load())
 			return nil, fmt.Errorf("native chat failed")
 		}
 		return &provider.ExecResult{ExecID: "native-chat", Reader: io.NopCloser(bytes.NewReader(out))}, nil
@@ -174,8 +234,9 @@ func runNativeChat(t *testing.T) {
 
 // Only the model is scripted. Its second turn requires evidence unavailable
 // in the prompt or command: the fresh nonce returned by the allowed upstream.
-func nativeChatModel(t *testing.T, nonce, proof string, verified *atomic.Bool) *httptest.Server {
+func nativeChatModel(t *testing.T, nonce, proof string, verified *atomic.Bool, calls *atomic.Int32) *httptest.Server {
 	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
 		var body struct {
 			Input []struct {
 				Type    string
@@ -184,6 +245,7 @@ func nativeChatModel(t *testing.T, nonce, proof string, verified *atomic.Bool) *
 			}
 		}
 		if json.NewDecoder(r.Body).Decode(&body) != nil {
+			t.Log("native chat: model rejected request encoding")
 			w.WriteHeader(400)
 			return
 		}
@@ -192,7 +254,7 @@ func nativeChatModel(t *testing.T, nonce, proof string, verified *atomic.Bool) *
 			prompt = prompt || bytes.Contains(in.Content, []byte(nonce))
 			if in.Type == "function_call_output" {
 				if !bytes.Contains(in.Output, []byte("saved-"+proof)) {
-					for _, step := range []string{"sidecar-connected", "allowed-200", "denied-403", "signed-run", "draft-saved"} {
+					for _, step := range []string{"shell-started", "signed-env", "sidecar-connected", "allowed-200", "denied-403", "signed-run", "draft-saved"} {
 						if bytes.Contains(in.Output, []byte(step)) {
 							t.Log("native tool reached", step)
 						}
@@ -204,6 +266,7 @@ func nativeChatModel(t *testing.T, nonce, proof string, verified *atomic.Bool) *
 			}
 		}
 		if !prompt && !follow {
+			t.Log("native chat: model did not receive expected prompt")
 			w.WriteHeader(400)
 			return
 		}
@@ -224,6 +287,11 @@ func nativeChatModel(t *testing.T, nonce, proof string, verified *atomic.Bool) *
 
 // This subprocess is launched exclusively by the native CLI shell tool.
 func TestNativeChatTool(t *testing.T) {
+	fmt.Println("shell-started")
+	if !strings.HasPrefix(os.Getenv("FIXTURE_AUTH"), "agtv2.") {
+		t.Fatal("missing signed environment")
+	}
+	fmt.Println("signed-env")
 	mcp := os.Getenv("CREWSHIP_ARTIFACT_SYNTHETIC_MCP")
 	proxy, err := url.Parse(mcp)
 	if err != nil || proxy.Hostname() != "127.0.0.1" {
