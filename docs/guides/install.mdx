@@ -269,10 +269,13 @@ through a TLS endpoint verified against the installation's own root
 (`/data/managed-ipc`, created on first start and kept with the
 database). A crew's sidecar sends its outbound connections through the
 server's egress relay on that endpoint. The relay re-checks the crew's
-network policy and refuses private, loopback, link-local and metadata
-addresses, so a crew on this Compose file cannot reach a model or service
-on your LAN or another private address. The network keeps the subnet
-Docker gave it, and upgrading does not recreate it.
+network policy. It reaches private (LAN) addresses only when the crew's
+sidecar may: in free mode, or with the crew's private-endpoint opt-in when
+`CREWSHIP_ALLOW_PRIVATE_ENDPOINTS` is set. It never reaches loopback,
+metadata or the server's own networks
+([egress relay](https://github.com/crewship-ai/crewship/blob/main/docs/specs/compose-egress-relay.md)).
+The network keeps the subnet Docker gave it, and upgrading does not
+recreate it.
 
 ### Defaults
 
