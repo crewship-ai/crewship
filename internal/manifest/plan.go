@@ -42,9 +42,10 @@ func (a Action) String() string {
 // action, one human-readable description. PlanItems are populated by
 // BuildPlan and consumed by Apply.
 type PlanItem struct {
-	Action      Action
-	Kind        string // "crew", "agent", "skill", "credential", "mcp", "agent_skill", "agent_credential"
-	Description string // human label, e.g. "code-review/daniel"
+	consentPatch bool // Apply with crew creates, before dependent agent POSTs.
+	Action       Action
+	Kind         string // "crew", "agent", "skill", "credential", "mcp", "agent_skill", "agent_credential"
+	Description  string // human label, e.g. "code-review/daniel"
 	// Internal payload — used by Apply but not by the CLI's plan
 	// rendering. Set by BuildPlan; opaque to the caller.
 	exec func(ctx context.Context, c *Client, opts Options) error
@@ -244,6 +245,12 @@ func BuildPlan(ctx context.Context, c *Client, b *Bundle, opts Options) (*Plan, 
 	// children on delete.
 	sort.SliceStable(p.Items, func(i, j int) bool {
 		a, b := p.Items[i], p.Items[j]
+		if a.consentPatch {
+			a.Action = ActionCreate
+		}
+		if b.consentPatch {
+			b.Action = ActionCreate
+		}
 		if a.Action != b.Action {
 			return planActionOrder(a.Action) < planActionOrder(b.Action)
 		}
@@ -650,6 +657,7 @@ func (pb *planBuilder) planCrew(ctx context.Context, meta Metadata, spec *CrewSp
 					_, err := client.UpdateCrew(ctx, existingID, updateBody)
 					return err
 				})
+			pb.plan.Items[len(pb.plan.Items)-1].consentPatch = consentChanged
 		} else {
 			pb.appendItem(ActionUnchanged, "crew", slug, nil)
 		}

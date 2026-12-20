@@ -424,6 +424,10 @@ func (d *AgentDocument) Validate(wsCtx internalapi.WorkspaceContext) error {
 // existing embedded-Agent flow). This matches the cousin kinds'
 // "add-only" Update semantics.
 func (d *AgentDocument) Plan(ctx context.Context, c internalapi.Client, remote *AgentRemote) ([]internalapi.PlanItem, error) {
+	return d.PlanWithConsent(ctx, c, remote, nil)
+}
+
+func (d *AgentDocument) PlanWithConsent(ctx context.Context, c internalapi.Client, remote *AgentRemote, consent *bool) ([]internalapi.PlanItem, error) {
 	crewID, err := LookupCrewIDBySlug(ctx, c, d.Spec.CrewSlug)
 	if err != nil {
 		return nil, fmt.Errorf("agent %q: resolve crew_slug: %w", d.Metadata.Slug, err)
@@ -440,7 +444,7 @@ func (d *AgentDocument) Plan(ctx context.Context, c internalapi.Client, remote *
 		}
 		already = remote.CrewID != nil && *remote.CrewID == crewID && remote.CLIAdapter == adapter && remote.ToolProfile == profile
 	}
-	note, err := internalapi.CodexSelection(ctx, c, crewID, adapter, profile, already, nil)
+	note, err := internalapi.CodexSelection(ctx, c, crewID, adapter, profile, already, consent)
 	if err != nil {
 		return nil, fmt.Errorf("agent %q: %w", d.Metadata.Slug, err)
 	}
