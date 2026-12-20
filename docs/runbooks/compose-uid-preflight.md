@@ -84,10 +84,12 @@ the procedure. Preserve the originals and investigate the cause.
   or world write access. Storage descendants require a separate ownership
   map because numeric UID alone cannot distinguish agent and server files.
 - SQLite opens read-only and immutable after sidecar checks. The helper
-  runs a quick check and matches the database nonce to the private
+  rejects orphan sidecars in either root, runs a quick check and requires one
+  row with ID 1 in the ordinary installation table. Its nonce must match the private
   `installations/<nonce>` ID and its `.db` location record for
   `file:/data/crewship.db`. A changed canonical location can re-key the
-  installation. It also checks bbolt can open read-only, the presence and
+  installation. An existing nonce lock must be a regular 0600 file. The
+  helper also checks bbolt can open read-only, the presence and
   permissions of local secret and audit files, and recovery/reset markers.
 - The existing `managed-ipc/identity.pem` must be a private, matching key
   and valid installation CA with the expected fingerprint. A legacy server

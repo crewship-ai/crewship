@@ -46,9 +46,15 @@ func installationNonce(path string) (string, error) {
 	db.SetMaxOpenConns(1)
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
-	var nonce, check string
+	// Do not accept a view, virtual table, or an arbitrary first row.
+	const table = "SELECT type FROM pragma_table_list WHERE schema='main' AND name='resource_cleanup_installation'"
+	const singleton = `SELECT db_nonce FROM main.resource_cleanup_installation
+		WHERE id=1 AND typeof(id)='integer' AND typeof(db_nonce)='text'
+		AND (SELECT count(*) FROM main.resource_cleanup_installation)=1`
+	var nonce, check, kind string
 	if db.QueryRowContext(ctx, "PRAGMA quick_check(1)").Scan(&check) != nil || check != "ok" ||
-		db.QueryRowContext(ctx, "SELECT db_nonce FROM resource_cleanup_installation WHERE id=1").Scan(&nonce) != nil || !hexID(nonce) {
+		db.QueryRowContext(ctx, table).Scan(&kind) != nil || kind != "table" ||
+		db.QueryRowContext(ctx, singleton).Scan(&nonce) != nil || !hexID(nonce) {
 		return "", bad
 	}
 	return nonce, nil
@@ -171,7 +177,9 @@ func checkFiles(root, home string) error {
 		}
 	}
 	if home != "data" {
-		for _, p := range []string{"data/installations", "data/secrets.env", "data/audit-keyring.json", "data/managed-ipc", "bootstrap/crewship.db", "bootstrap/state.db", "data/recovery-incomplete", "data/run/reset-in-progress"} {
+		for _, p := range []string{"data/installations", "data/secrets.env", "data/audit-keyring.json", "data/managed-ipc", "bootstrap/crewship.db",
+			"bootstrap/crewship.db-wal", "bootstrap/crewship.db-shm", "bootstrap/crewship.db-journal",
+			"bootstrap/state.db", "data/recovery-incomplete", "data/run/reset-in-progress"} {
 			if _, err := os.Lstat(filepath.Join(root, p)); !errors.Is(err, fs.ErrNotExist) {
 				return errors.New("conflicting bootstrap and data records")
 			}
@@ -196,6 +204,11 @@ func checkInstallation(dir, nonce, instance string) error {
 	}
 	if !hexID(instance) {
 		return errors.New("supply the expected installation ID")
+	}
+	// LoadIdentity opens this optional lock read/write on the next boot.
+	lock, err := os.Lstat(filepath.Join(dir, nonce+".lock"))
+	if !errors.Is(err, fs.ErrNotExist) && (err != nil || lock.Mode() != 0600) {
+		return errors.New("unsafe installation lock")
 	}
 	for suffix, want := range map[string]string{"": instance, ".db": fmt.Sprintf("%x", sha256.Sum256([]byte("file:/data/crewship.db")))} {
 		p := filepath.Join(dir, nonce+suffix)

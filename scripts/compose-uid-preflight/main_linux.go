@@ -16,6 +16,10 @@ func mountID(path string) (uint64, error) {
 }
 
 func preflight(root, instance, fingerprint string) error {
+	return inspectMount(root, instance, fingerprint, 1001, 1001)
+}
+
+func inspectMount(root, instance, fingerprint string, uid, gid uint32) error {
 	real, err := filepath.EvalSymlinks(root)
 	if err != nil || !filepath.IsAbs(root) || root == "/" || real != root {
 		return errors.New("provide a canonical absolute snapshot directory")
@@ -28,7 +32,7 @@ func preflight(root, instance, fingerprint string) error {
 	if err != nil {
 		return err
 	}
-	return inspect(root, instance, fingerprint, 1001, 1001, func(path string) bool {
+	return inspect(root, instance, fingerprint, uid, gid, func(path string) bool {
 		current, err := mountID(path)
 		return err == nil && current == id
 	})
