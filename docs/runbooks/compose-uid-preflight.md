@@ -180,7 +180,7 @@ the installation remains blocked.
 Run from the repository root on Linux or macOS with no installation mounted.
 
 ```sh
-go test ./scripts/compose-uid-preflight -count=1 -v -run '^TestCompose(EnrollmentEvidence|FirstEnrollmentRehearsal|RestoreAndRollback|RestoreRefusals|StartupTriggers)$'
+go test ./scripts/compose-uid-preflight -count=1 -v -run '^TestCompose(EnrollmentEvidence|FirstEnrollmentRehearsal|RestoreAndRollback|RestoreRefusals|RestoreExtraID|StartupTriggers)$'
 ```
 
 The tests use temporary directories, an age-encrypted fixture archive and
@@ -200,3 +200,19 @@ synthetic database the rehearsal runs the actual statement in a transaction
 and rejects an aborting trigger or unexpected row changes before discarding
 the copy. This narrow probe cannot establish that arbitrary triggers are safe.
 Keep untrusted databases out of the rehearsal.
+
+### Linux CLI fixture
+
+```sh
+go test ./scripts/compose-uid-preflight -count=1 -v -run '^TestComposeCLI1001$'
+```
+
+The test builds the CLI from this checkout. It requires a Linux runner with
+unprivileged user and mount namespaces, a nested user namespace, private
+bind mounts with read-only remounts, statx mount IDs and executable temporary
+storage. The helper maps only the test user. Inside the CLI namespace the
+process and synthetic server files have UID and GID 1001. The test also
+requires rejection of a writable source, ownership mapped to 1003, a wrong
+installation ID, a wrong trust pin and a nested read-only storage mount.
+A skip gives no execution evidence. Require explicit RUN and PASS for this
+test independently of the helper-level TestComposeReadOnlyBind result.

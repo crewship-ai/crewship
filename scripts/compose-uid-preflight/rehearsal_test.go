@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"crypto/rand"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -150,7 +151,7 @@ func verifyCopy(root, home string, keys map[string][]byte) error {
 	}
 	payload, err := os.ReadFile(path("storage/payload"))
 	if err != nil || string(payload) != binding {
-		return errors.New("storage binding mismatch")
+		return errPayload
 	}
 	state, err := bolt.Open(path("data/state.db"), 0600, &bolt.Options{ReadOnly: true, Timeout: time.Second})
 	if err != nil {
@@ -159,13 +160,15 @@ func verifyCopy(root, home string, keys map[string][]byte) error {
 	defer state.Close()
 	return state.View(func(tx *bolt.Tx) error {
 		b := tx.Bucket([]byte("bindings"))
-		if b == nil || string(b.Get([]byte(testInstance))) != binding {
-			return errors.New("state binding mismatch")
+		if b == nil || !bytes.Equal(b.Get([]byte(testInstance)), payload) {
+			return errState
 		}
 		return nil
 	})
 }
 
+var errPayload = errors.New("storage binding mismatch")
+var errState = errors.New("state binding mismatch")
 var errDecryption = errors.New("restored credential failed verification")
 
 func inspectFixture(root, fp string) error {
@@ -232,9 +235,28 @@ func TestComposeRestoreRefusals(t *testing.T) {
 			t.Fatal("bad key set accepted")
 		}
 	}
-	must(t, os.WriteFile(filepath.Join(root, "storage/payload"), []byte("other crew"), 0600))
-	if verifyCopy(root, "data", r.keys) == nil || inspectFixture(root, r.fingerprint) == nil {
-		t.Fatal("bad binding accepted")
+	must(t, verifyCopy(root, "data", r.keys))
+	if err := inspectFixture(root, r.fingerprint); err == nil || !strings.Contains(err.Error(), "incomplete recovery") {
+		t.Fatalf("marker refusal: %v", err)
+	}
+	must(t, os.Remove(filepath.Join(root, "data/recovery-incomplete")))
+	must(t, inspectFixture(root, r.fingerprint))
+	payload := filepath.Join(root, "storage/payload")
+	must(t, os.WriteFile(payload, []byte("other crew"), 0600))
+	if !errors.Is(verifyCopy(root, "data", r.keys), errPayload) {
+		t.Fatal("wrong payload accepted")
+	}
+	must(t, os.WriteFile(payload, []byte(binding), 0600))
+	must(t, verifyCopy(root, "data", r.keys))
+	state, err := bolt.Open(filepath.Join(root, "data/state.db"), 0600, nil)
+	must(t, err)
+	must(t, state.Update(func(tx *bolt.Tx) error {
+		return tx.Bucket([]byte("bindings")).Put([]byte(testInstance), []byte("other crew"))
+	}))
+	must(t, state.Close())
+	must(t, inspectFixture(root, r.fingerprint))
+	if !errors.Is(verifyCopy(root, "data", r.keys), errState) {
+		t.Fatal("wrong bbolt binding accepted")
 	}
 }
 
@@ -253,7 +275,10 @@ func probeStartup(t *testing.T, root string) error {
 	tx, err := db.Begin()
 	must(t, err)
 	defer tx.Rollback()
-	if _, err := tx.Exec("INSERT INTO resource_cleanup_installation(id,db_nonce) VALUES(1,?) ON CONFLICT(id) DO NOTHING", testInstance); err != nil {
+	var fresh [32]byte
+	_, err = rand.Read(fresh[:])
+	must(t, err)
+	if _, err := tx.Exec("INSERT INTO resource_cleanup_installation(id,db_nonce) VALUES(1,?) ON CONFLICT(id) DO NOTHING", hex.EncodeToString(fresh[:])); err != nil {
 		return err
 	}
 	var nonce string
