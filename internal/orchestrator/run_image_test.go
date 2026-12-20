@@ -66,6 +66,7 @@ func TestRunAgentPersistsActualImageEvidence(t *testing.T) {
 		err    error
 		want   string
 	}{
+		{"bare ID", &provider.ContainerStatus{ID: "c1", ImageID: strings.Repeat("a", 64)}, nil, imageID},
 		{"actual source", &provider.ContainerStatus{ID: "c1", ImageID: imageID}, nil, imageID},
 		{"unsupported", &provider.ContainerStatus{ID: "c1"}, nil, ""},
 		{"mutable tag", &provider.ContainerStatus{ID: "c1", ImageID: "mutable:latest"}, nil, ""},

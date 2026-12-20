@@ -596,6 +596,7 @@ func TestRunAgentScrubsCredentials(t *testing.T) {
 		RunID:       "run-s1",
 		ContainerID: "c1",
 		CLIAdapter:  "CODEX_CLI",
+		ToolProfile: "MINIMAL",
 		UserMessage: "test",
 		TimeoutSecs: 30,
 	}, handler)
@@ -659,6 +660,7 @@ func TestRunAgentWithSidecar(t *testing.T) {
 		RunID:       "run-s1",
 		ContainerID: "c1",
 		CLIAdapter:  "CODEX_CLI",
+		ToolProfile: "MINIMAL",
 		UserMessage: "test",
 		TimeoutSecs: 30,
 		Credentials: []Credential{

@@ -1,0 +1,1 @@
+- ⚠️ **Behaviour change:** **Codex tools can now be refused even when the CLI is installed.** Crewship checks shell execution offline and requires protected host capture or a qualified managed launcher. Use MINIMAL for replies without tools.

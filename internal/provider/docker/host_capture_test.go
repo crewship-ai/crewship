@@ -2,6 +2,7 @@ package docker
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -134,5 +135,45 @@ func TestHostCaptureControllerUIDSupport(t *testing.T) {
 		if got := hostCaptureControllerUIDSupported(tc.uid); got != tc.supported {
 			t.Errorf("UID%d supported=%v want=%v", tc.uid, got, tc.supported)
 		}
+	}
+}
+
+func TestCodexExecRejectsRestart(t *testing.T) {
+	p := newCovProvider(t, Config{}, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != "GET" {
+			t.Error("unexpected exec", r.Method)
+		}
+		json.NewEncoder(w).Encode(hostCaptureInspect("second", nil))
+	})
+	cfg := provider.ExecConfig{ContainerID: "cid", User: "1001:1001", ExpectedStartedAt: "first", Cmd: []string{"/opt/native/codex"}}
+	if _, err := p.Exec(t.Context(), cfg); !errors.Is(err, provider.ErrSandboxDenied) {
+		t.Fatal(err)
+	}
+	if _, _, err := p.prepareSupportedHostCapture(t.Context(), cfg, "/private/run", []string{"stop"}); !errors.Is(err, provider.ErrSandboxDenied) {
+		t.Fatal(err)
+	}
+}
+
+func TestCodexExecRejectsRestartAfterCreate(t *testing.T) {
+	var created atomic.Bool
+	p := newCovProvider(t, Config{}, func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/exec"):
+			created.Store(true)
+			w.WriteHeader(http.StatusCreated)
+			json.NewEncoder(w).Encode(map[string]string{"Id": "pending"})
+		case strings.HasSuffix(r.URL.Path, "/json"):
+			start := "first"
+			if created.Load() {
+				start = "second"
+			}
+			json.NewEncoder(w).Encode(hostCaptureInspect(start, nil))
+		default:
+			t.Error("unexpected attach", r.URL.Path)
+		}
+	})
+	_, err := p.Exec(t.Context(), provider.ExecConfig{ContainerID: "cid", User: "1001:1001", ExpectedStartedAt: "first", Cmd: []string{"/opt/native/codex"}})
+	if !created.Load() || !errors.Is(err, provider.ErrSandboxDenied) {
+		t.Fatal(created.Load(), err)
 	}
 }

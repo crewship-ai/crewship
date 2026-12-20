@@ -31,6 +31,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/crewship-ai/crewship/internal/managedlaunch"
 	"github.com/crewship-ai/crewship/internal/provider"
 )
 
@@ -740,6 +741,16 @@ func TestExecCommandEmit_DoesNotJournalPromptText(t *testing.T) {
 			o.SetJournal(j)
 
 			req := covRunReq()
+			if adapter == "CODEX_CLI" {
+				o = New(&launchContainer{}, newLockedMemState(), covQuietLogger())
+				o.SetJournal(j)
+				o.managedLaunchCrews = map[string]bool{req.CrewID: true}
+				o.SetManagedLaunchResolver(func(context.Context, string, string, string) (*managedlaunch.Descriptor, error) {
+					return launchDescriptor(), nil
+				})
+				req.RuntimeUse = provider.NewRuntimeUse(req.CrewID, req.ContainerID, func() {})
+				defer req.RuntimeUse.Release()
+			}
 			req.CLIAdapter = adapter
 			req.LLMModel = "test-model"
 			req.ToolProfile = "CODING"

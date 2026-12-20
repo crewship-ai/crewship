@@ -143,6 +143,7 @@ func (o *Orchestrator) SetConversationStore(store *conversation.Store) {
 // to handler. Callers use RunAgent (session_stream.go), which wraps this with
 // the session-channel publication every entry point shares.
 func (o *Orchestrator) runAgent(ctx context.Context, req AgentRunRequest, handler EventHandler) (err error) {
+	codexToken := o.beginCodexActivation(req)
 	// Logged once as "agent launch timings" right before the CLI exec.
 	spans := phasetime.New()
 	ctx = phasetime.With(ctx, spans)
@@ -566,6 +567,11 @@ func (o *Orchestrator) runAgent(ctx context.Context, req AgentRunRequest, handle
 	if err := o.admitManagedLaunch(ctx, &req, runtimeUse); err != nil {
 		return err
 	}
+	// An unmanaged Codex run needs the qualified host transport. The
+	// legacy tmux and direct wrappers cannot bind argv to the checked file.
+	if codexToken != nil && req.managedLaunch == nil && req.HostOutputDir == "" {
+		return fmt.Errorf("%w: Codex tools require qualified host capture or managed launch. Use MINIMAL or Claude Code when neither is available", ErrExecRefused)
+	}
 	spans.Mark("runtime_checks")
 	defer o.trackStopAdapter(req.RunID, req.CLIAdapter)()
 	runState := RunState{
@@ -772,7 +778,18 @@ func (o *Orchestrator) runAgent(ctx context.Context, req AgentRunRequest, handle
 	}
 	spans.Mark("preflight")
 
+	qualified, probeErr := o.verifyCodexActivation(ctx, req, env, codexToken)
+	if probeErr != nil {
+		o.failRun(ctx, req, runState.ID, "error")
+		return fmt.Errorf("%w: %w", ErrExecRefused, probeErr)
+	}
+	if qualified != nil && !qualified.managed {
+		cmd[0] = qualified.binary
+	}
 	execCfg, err := o.buildExecCommand(ctx, req, cmd, env, workDir)
+	if qualified != nil {
+		execCfg.ExpectedStartedAt = qualified.start
+	}
 	if err != nil {
 		if req.managedLaunch != nil {
 			o.failRun(ctx, req, runState.ID, "error")
@@ -884,8 +901,15 @@ func (o *Orchestrator) runAgent(ctx context.Context, req AgentRunRequest, handle
 	if err := o.qualifyMooringDocumentExec(execCtx, req, execCfg, runEndToken); err != nil {
 		return ErrPrivateRunUnqualified
 	}
-	if req.ExecGate != nil {
-		if gateErr := req.ExecGate(ctx); gateErr != nil {
+	if req.ExecGate != nil || codexToken != nil {
+		var gateErr error
+		if req.ExecGate != nil {
+			gateErr = req.ExecGate(ctx)
+		}
+		if gateErr == nil {
+			gateErr = o.checkCodexExec(execCtx, req, codexToken, qualified)
+		}
+		if gateErr != nil {
 			refused := fmt.Errorf("%w: %w", ErrExecRefused, gateErr)
 			o.loggerForRun(req).Warn("exec creation refused at the gate; no process was created",
 				"agent_id", req.AgentID, "run_id", req.RunID, "error", gateErr)
@@ -917,6 +941,9 @@ func (o *Orchestrator) runAgent(ctx context.Context, req AgentRunRequest, handle
 		result, err = o.startHostExec(execCtx, req, runState, execCfg, secretValues)
 	} else {
 		result, err = o.container.Exec(execCtx, execCfg)
+	}
+	if qualified != nil && errors.Is(err, provider.ErrSandboxDenied) {
+		codexToken.verified.CompareAndSwap(qualified, nil)
 	}
 	if result != nil {
 		privateExecID = result.ExecID

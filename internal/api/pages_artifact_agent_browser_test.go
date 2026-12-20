@@ -43,6 +43,7 @@ type artifactSyntheticRuntime struct {
 	startProxy func() (string, error)
 	sidecarURL string
 	starts     atomic.Int32
+	probed     atomic.Bool
 }
 
 func (p *artifactSyntheticRuntime) Exec(ctx context.Context, cfg provider.ExecConfig) (*provider.ExecResult, error) {
@@ -166,7 +167,7 @@ func TestArtifactProjectAgentBrowser(t *testing.T) {
 
 type nativeChatHooks struct {
 	runtime        *artifactSyntheticRuntime
-	journal        func(*journal.Writer) orchestrator.JournalEmitter
+	configure      func(*orchestrator.Orchestrator, *journal.Writer, *artifactPrincipalFixture)
 	proxyTransport http.RoundTripper
 	exercise       func(*artifactPrincipalFixture, string, string)
 }
@@ -228,7 +229,7 @@ func exerciseArtifactAgent(t *testing.T, native *nativeChatHooks) {
 	orch.SetSidecarEnabled(true)
 	writer := journal.NewWriter(db, newTestLogger(), journal.WriterOptions{FlushSize: 1})
 	if native != nil {
-		orch.SetJournal(native.journal(writer))
+		native.configure(orch, writer, f)
 	}
 	t.Cleanup(func() { _ = writer.Close() })
 	dir := t.TempDir()

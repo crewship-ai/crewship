@@ -104,6 +104,8 @@ HOST_TESTS = {
         'TestProtectedCompletionCallbackUsesPersistedExit',
     },
     'internal/provider/docker': {
+        'TestCodexExecRejectsRestart',
+        'TestCodexExecRejectsRestartAfterCreate',
         'TestHostCaptureAdmissionBindsConfirmedFenceStart',
         'TestHostCaptureAuthorityRejectsAmbiguousOrMismatchedInput',
         'TestHostCaptureAuthorityRetainsConfirmedContainerStart',

@@ -195,11 +195,13 @@ type CrewMount struct {
 
 // ExecConfig describes a non-interactive command to execute inside a container.
 type ExecConfig struct {
-	ContainerID string
-	Cmd         []string
-	Env         []string
-	WorkingDir  string
-	User        string
+	// ExpectedStartedAt binds a qualified command to one container start.
+	ExpectedStartedAt string
+	ContainerID       string
+	Cmd               []string
+	Env               []string
+	WorkingDir        string
+	User              string
 	// Stdin, when non-nil, is streamed to the command's standard input and the
 	// write side is then half-closed so the process observes EOF. nil (the
 	// default) means no stdin is attached — byte-for-byte the historic

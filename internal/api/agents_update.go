@@ -572,6 +572,9 @@ func (h *AgentHandler) Update(w http.ResponseWriter, r *http.Request) {
 		replyInternalError(w, h.logger, "commit agent update", err)
 		return
 	}
+	if selectionChanged && h.invalidateCodex != nil {
+		h.invalidateCodex(agentID)
+	}
 	if notify != nil {
 		notify()
 	}

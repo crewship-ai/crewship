@@ -560,6 +560,7 @@ func TestRunAgentWithMemoryEnabled(t *testing.T) {
 		ChatID:        "s1",
 		ContainerID:   "c1",
 		CLIAdapter:    "CODEX_CLI",
+		ToolProfile:   "MINIMAL",
 		UserMessage:   "hello",
 		TimeoutSecs:   30,
 		MemoryEnabled: true,
@@ -615,6 +616,7 @@ func TestRunAgentMemoryDisabledNoExtraCalls(t *testing.T) {
 		ChatID:        "s1",
 		ContainerID:   "c1",
 		CLIAdapter:    "CODEX_CLI",
+		ToolProfile:   "MINIMAL",
 		UserMessage:   "hello",
 		TimeoutSecs:   30,
 		MemoryEnabled: false, // disabled
@@ -664,6 +666,7 @@ func TestRunAgentMemoryDirCreation(t *testing.T) {
 		ChatID:        "s1",
 		ContainerID:   "c1",
 		CLIAdapter:    "CODEX_CLI",
+		ToolProfile:   "MINIMAL",
 		UserMessage:   "hello",
 		TimeoutSecs:   30,
 		MemoryEnabled: true,
