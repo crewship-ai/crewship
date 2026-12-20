@@ -165,7 +165,7 @@ func (h *CrewHandler) Get(w http.ResponseWriter, r *http.Request) {
 
 	if r.URL.Query().Get("codex_readiness") == "1" {
 		w.Header().Set("Cache-Control", "no-store")
-		c.CodexReadiness = h.codex.readAgent(r.Context(), workspaceID, crewID, r.URL.Query().Get("codex_agent"))
+		c.CodexReadiness = codexReport(c.AllowCodexOuterSandbox)
 	}
 	writeJSON(w, http.StatusOK, c)
 }

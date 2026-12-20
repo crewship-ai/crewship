@@ -20,7 +20,7 @@ type ScheduleUpdater interface {
 // AgentHandler provides CRUD endpoints for managing AI agents within a workspace.
 
 type AgentHandler struct {
-	codex             codexReadiness
+	invalidateCodex   func(string)
 	agentInboxEnabled func(string) bool
 	db                *sql.DB
 	// runStopper stops a deleted agent's live runs (server-wired). Nil in
@@ -52,7 +52,7 @@ type AgentHandler struct {
 // NewAgentHandler creates an AgentHandler with the given database and logger.
 
 func NewAgentHandler(db *sql.DB, logger *slog.Logger) *AgentHandler {
-	return &AgentHandler{codex: codexReadiness{db: db}, db: db, logger: logger, journal: noopEmitter{}}
+	return &AgentHandler{db: db, logger: logger, journal: noopEmitter{}}
 }
 
 // SetHub attaches a WebSocket hub for broadcasting agent events to connected clients.

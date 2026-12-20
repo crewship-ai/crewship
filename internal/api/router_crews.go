@@ -54,8 +54,9 @@ func (r *Router) registerCrewsRoutes() *ProvisioningHandler {
 	crews.SetContainer(r.keeperContainer)
 	crews.containerCleanup = r.containerCleanup
 	agents := NewAgentHandler(r.db, r.logger)
-	crews.codex.runtime = r.orch
-	agents.codex.runtime = r.orch
+	if r.orch != nil {
+		agents.invalidateCodex = r.orch.InvalidateCodexShell
+	}
 	agents.agentInboxEnabled = r.agentInboxFlags.Enabled
 	agents.runStopper = r.agentRunStopper
 	r.agentHandler = agents

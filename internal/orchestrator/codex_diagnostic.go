@@ -81,8 +81,7 @@ func codexDiagnosticEvent(line []byte, handler EventHandler) {
 // arguments followed by a valid turn completion. Ordinary command failures
 // remain tool-local. Keep only a digest for correlation, never journal it.
 type codexAttempt struct {
-	shell bool
-	key   [32]byte
+	key [32]byte
 	// Only a denial already present at start may be cleared by this attempt.
 	// Each new denial replaces the pointer, even if its kind is unchanged.
 	retryOf *codexBlock
@@ -91,12 +90,11 @@ type codexAttempt struct {
 type codexBlock struct{ kind string }
 
 type codexBlocks struct {
-	shellOK, shellTerminal bool
-	active                 map[string]codexAttempt
-	diagnosticID           string
-	blocked                map[[32]byte]*codexBlock
-	unpaired               string
-	needsTerminal          bool
+	active        map[string]codexAttempt
+	diagnosticID  string
+	blocked       map[[32]byte]*codexBlock
+	unpaired      string
+	needsTerminal bool
 }
 
 func (b *codexBlocks) observe(e AgentEvent) {
@@ -116,7 +114,6 @@ func (b *codexBlocks) observe(e AgentEvent) {
 		return
 	}
 	if e.Type == "result" && m["subtype"] == "turn.completed" && m["codex_terminal"] == true {
-		b.shellTerminal = b.shellOK
 		b.needsTerminal = false
 		return
 	}
@@ -135,15 +132,12 @@ func (b *codexBlocks) observe(e AgentEvent) {
 		}
 		data, _ := json.Marshal([]any{m["transport"], m["tool_name"], m["mcp_server"], m["mcp_tool"], m["input"]})
 		key := sha256.Sum256(data)
-		b.active[id] = codexAttempt{shell: m["tool_name"] == "shell" && m["transport"] != "mcp", key: key, retryOf: b.blocked[key]}
+		b.active[id] = codexAttempt{key: key, retryOf: b.blocked[key]}
 	case "tool_result":
 		id, _ := m["tool_use_id"].(string)
 		attempt, paired := b.active[id]
 		delete(b.active, id)
 		kind, _ := m["outcome"].(string)
-		if paired && attempt.shell && m["transport"] != "mcp" && kind == "completed" && m["exit_code"] == 0 {
-			b.shellOK = true
-		}
 		if id != "" && id == b.diagnosticID {
 			b.diagnosticID = ""
 			if codexDiagnosis(kind) == "" {

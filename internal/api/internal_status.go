@@ -511,10 +511,6 @@ func (h *InternalHandler) CreateAgent(w http.ResponseWriter, r *http.Request) {
 		body.ToolProfile = "CODING"
 	}
 
-	selection, ready := (codexReadiness{db: h.db, runtime: h.codexRuntime}).prepare(w, r, wsID, body.CrewID, body.CLIAdapter, body.ToolProfile)
-	if !ready {
-		return
-	}
 	// Suffix slug with crew slug to prevent workspace-wide UNIQUE conflicts
 	var crewSlug string
 	if err := h.db.QueryRowContext(r.Context(), `SELECT slug FROM crews WHERE id = ? AND workspace_id = ? AND deleted_at IS NULL`, body.CrewID, wsID).Scan(&crewSlug); err != nil {
@@ -572,7 +568,7 @@ func (h *InternalHandler) CreateAgent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer func() { _ = tx.Rollback() }()
-	if !selection.current(w, r, tx) {
+	if !allowCodexSelection(w, r, tx, wsID, body.CrewID, body.CLIAdapter, body.ToolProfile) {
 		return
 	}
 	_, err = tx.ExecContext(r.Context(), `

@@ -560,7 +560,6 @@ func (o *Orchestrator) runAgent(ctx context.Context, req AgentRunRequest, handle
 		return err
 	}
 	req.runtimeImageID = o.observeRunImage(ctx, req.ContainerID)
-	o.beginShellObservation(&req)
 	if err := o.admitCodexSandbox(ctx, &req, runtimeUse); err != nil {
 		return err
 	}
@@ -846,6 +845,12 @@ func (o *Orchestrator) runAgent(ctx context.Context, req AgentRunRequest, handle
 		Details:     map[string]any{"current_chat_id": req.ChatID},
 	})
 
+	if err := o.verifyCodexActivation(execCtx, req); err != nil {
+		o.failRun(ctx, req, runState.ID, "error")
+		o.emitExecEnd(ctx, req, "", journalCmd, "warn", "Codex sandbox verification refused execution", execStart, map[string]any{"refused": true})
+		o.markAgentOnline(ctx, req, map[string]any{"reason": "exec_refused"})
+		return fmt.Errorf("%w: %w", ErrExecRefused, err)
+	}
 	// The creation boundary. The gate is asked here, after every preparation
 	// and immediately before the exec is created, and its answer is the only
 	// authoritative statement of whether a process was requested: the
@@ -881,12 +886,6 @@ func (o *Orchestrator) runAgent(ctx context.Context, req AgentRunRequest, handle
 			o.markAgentOnline(ctx, req, map[string]any{"reason": "exec_refused"})
 			return refused
 		}
-	}
-	if err := o.verifyCodexActivation(execCtx, &req, env, workDir); err != nil {
-		o.failRun(ctx, req, runState.ID, "error")
-		o.emitExecEnd(ctx, req, "", journalCmd, "warn", "Codex sandbox verification refused execution", execStart, map[string]any{"refused": true})
-		o.markAgentOnline(ctx, req, map[string]any{"reason": "exec_refused"})
-		return fmt.Errorf("%w: %w", ErrExecRefused, err)
 	}
 	if err := o.qualifyMooringDocumentExec(execCtx, req, execCfg, runEndToken); err != nil {
 		return ErrPrivateRunUnqualified
@@ -1411,9 +1410,6 @@ func (o *Orchestrator) runAgent(ctx context.Context, req AgentRunRequest, handle
 	// can tally success/failure rates. Severity switches to warn when
 	// the command exited non-zero — the default warn+ filter surfaces
 	// failures without consumers having to parse payload.
-	if !running && outputErr == nil && streamErr == nil {
-		o.observeCodexShell(req, &inBand, exitCode)
-	}
 	endSeverity := "info"
 	if exitCode != 0 || inBand.failed() || outputErr != nil {
 		endSeverity = "warn"

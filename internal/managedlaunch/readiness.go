@@ -1,33 +1,31 @@
 package managedlaunch
 
 import (
-	"fmt"
+	"errors"
 	"net/url"
+	"os"
 	"strings"
 )
 
-// Readiness describes observed evidence. It never grants launch authority.
-type Readiness struct {
-	AgentID             string   `json:"agent_id,omitempty"`
-	State               string   `json:"state"`
-	Path                string   `json:"path"`
-	Installed           bool     `json:"installed"`
-	OfflineStartup      bool     `json:"offline_startup"`
-	Consent             bool     `json:"consent"`
-	ManagedRequirements []string `json:"managed_requirements,omitempty"`
-	Reasons             []string `json:"reasons,omitempty"`
-	Next                []string `json:"next_steps,omitempty"`
-}
-
-const (
-	Unknown        = "unknown"
-	Installed      = "installed"
-	OfflineStartup = "offline_startup"
-	ShellVerified  = "shell_verified"
-	Blocked        = "blocked"
-)
-
 func WithTools(adapter, profile string) bool { return adapter == "CODEX_CLI" && profile != "MINIMAL" }
+
+// This is a release support decision. It makes no claim about kernel namespaces
+// or about native installations with the same numeric UID.
+var ErrCodexDocker = errors.New("Crewship 1.0 does not support Codex with tools on the default Docker server (UID 1001). Choose Claude Code, use Codex with MINIMAL, or use a qualified native installation.")
+
+func CodexHostError() error {
+	return codexHostError(os.Geteuid(), os.Stat)
+}
+func codexHostError(uid int, stat func(string) (os.FileInfo, error)) error {
+	if uid == 1001 {
+		for _, marker := range []string{"/usr/local/bin/crewship-entrypoint", "/.dockerenv", "/run/.containerenv"} {
+			if _, err := stat(marker); err == nil {
+				return ErrCodexDocker
+			}
+		}
+	}
+	return nil
+}
 
 func ReadinessPath(crew string) string {
 	return "/api/v1/crews/" + url.PathEscape(crew) + "?codex_readiness=1"
@@ -36,21 +34,16 @@ func ReadinessPath(crew string) string {
 type CrewReadiness struct {
 	Codex *Readiness `json:"codex_readiness"`
 }
-
-func (r *Readiness) Summary() string {
-	if r == nil || r.State == "" {
-		return "Codex shell unknown. Provision the crew and check the server with crewship doctor --codex-crew <crew-id>."
-	}
-	parts := append([]string{fmt.Sprintf("Codex %s (%s).", r.State, r.Path)}, r.Reasons...)
-	if len(r.ManagedRequirements) > 0 {
-		parts = append(parts, "Managed launch requirements include "+strings.Join(r.ManagedRequirements, ", ")+".")
-	}
-	return strings.Join(append(parts, r.Next...), " ")
+type Readiness struct {
+	State   string   `json:"state"`
+	Reasons []string `json:"reasons,omitempty"`
 }
 
-func ServerUIDError(uid int) error {
-	if uid == 1001 || uid == 1002 {
-		return fmt.Errorf("managed launch: server UID %d collides with agent/sidecar UID; use a dedicated server UID with the managed Docker overlay or a host-native installation", uid)
+const Blocked = "blocked"
+
+func (r *Readiness) Summary() string {
+	if r != nil && r.State == Blocked {
+		return "Codex shell blocked. " + strings.Join(r.Reasons, " ")
 	}
-	return nil
+	return "Codex shell unknown. The server checks shell support when the agent starts on a new runtime."
 }

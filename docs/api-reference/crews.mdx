@@ -304,29 +304,10 @@ GET /api/v1/crews/{crewId}?workspace_id={workspaceId}
 
 **Request:** `crewId` is a required path parameter and `workspace_id` selects the workspace. No request body.
 
-Add `codex_readiness=1` to request `codex_readiness` for tool-enabled Codex.
-Its `state` is `unknown`, `installed`, `offline_startup`, `shell_verified` or
-`blocked`. Add `codex_agent=<agent-id>` to inspect shell evidence for an
-existing tool-enabled Codex agent. Without an agent ID the request reports
-crew prerequisites only and cannot certify a shell. The response echoes the
-selected `agent_id` when the selection is valid. The check never launches a
-container or runs a command.
-
-A successful nested probe or completed shell command belongs to one agent,
-runtime start, image and execution policy. The latest started run supersedes
-earlier observations. Restarting the server clears them. A new nested run
-always verifies the shell again before starting the task.
-
-The report includes the selected `path`, crew `consent`, installation and
-offline startup evidence, and optional `reasons`, `managed_requirements` and
-`next_steps`. Managed requirements apply to outer isolation and the static
-pilot. A server UID collision alone leaves ordinary nested execution unverified.
-Agent creation, moves and changes that activate a blocked selection return
-HTTP 409 with `code: codex_shell_blocked` and the report. Existing selections
-can be edited for repair. Missing build evidence permits provisioning.
-Agent writes that prepare a tool-enabled selection report the prerequisite
-state in the `Crewship-Codex-Readiness` header. Saving the selection conveys
-no permission to skip runtime checks.
+Add `codex_readiness=1` for the server support check. The response includes
+`codex_readiness.state` (`blocked` or `unknown`) and optional `reasons`.
+The read never executes commands. New unsupported tool-enabled Codex selections
+return HTTP 409. Existing agents can be edited or moved to another adapter.
 
 | Path Parameter | Description |
 |---|---|

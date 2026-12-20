@@ -26,6 +26,7 @@ import (
 // returning (nil, nil) falls through to a default empty-success result.
 // inspect (optional) keys exit codes by ExecID.
 type covContainer struct {
+	probeSandbox
 	mu    sync.Mutex
 	calls []provider.ExecConfig
 	// agentInspects counts the terminal agent-exec inspections, for the
@@ -86,9 +87,6 @@ func (c *covContainer) Exec(_ context.Context, cfg provider.ExecConfig) (*provid
 	c.calls = append(c.calls, recorded)
 	c.stdins = append(c.stdins, stdin)
 	c.mu.Unlock()
-	if len(cfg.Cmd) > 1 && cfg.Cmd[0] == "codex" && cfg.Cmd[1] == "sandbox" {
-		return &provider.ExecResult{ExecID: "probe", Reader: io.NopCloser(strings.NewReader(probeOutput))}, nil
-	}
 	if c.route != nil {
 		routed := cfg
 		if stdin != "" {

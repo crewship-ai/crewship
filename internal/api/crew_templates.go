@@ -21,6 +21,7 @@ import (
 	"github.com/crewship-ai/crewship/internal/database"
 	"github.com/crewship-ai/crewship/internal/encryption"
 	"github.com/crewship-ai/crewship/internal/journal"
+	"github.com/crewship-ai/crewship/internal/managedlaunch"
 	"github.com/crewship-ai/crewship/internal/providerlogin"
 	"github.com/crewship-ai/crewship/internal/skills/bundled"
 )
@@ -603,7 +604,7 @@ func (h *CrewTemplateHandler) Deploy(w http.ResponseWriter, r *http.Request) {
 	}
 	result, err := deployCrewTemplate(r.Context(), h.db, h.logger, h.journal, wsID, slug, body.CrewName, body.CrewSlug, overrides)
 	if err != nil {
-		if errors.Is(err, errCodexPreparation) {
+		if errors.Is(err, errCodexPreparation) || errors.Is(err, managedlaunch.ErrCodexDocker) {
 			writeProblem(w, r, http.StatusConflict, err.Error())
 			return
 		}

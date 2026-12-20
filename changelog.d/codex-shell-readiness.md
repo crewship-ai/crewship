@@ -1,1 +1,1 @@
-- **Codex agent setup now distinguishes an installed CLI, offline startup and verified shell execution.** Agent selection reports known blockers and allows provisioning when evidence is missing. Run `crewship doctor --codex-crew <crew-id> --codex-agent <agent-id>` to check the selected server and see repair steps.
+- **Crewship 1.0 rejects Codex with tools on the default Docker server running as UID 1001.** Choose Claude Code, use Codex with MINIMAL, or use a qualified native installation. Check server support with `crewship doctor --codex-crew ID`.

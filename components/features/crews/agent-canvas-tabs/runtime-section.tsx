@@ -1,8 +1,6 @@
 "use client"
 
-import { useState } from "react"
 import { CLI_ADAPTERS, getProviderLabel } from "@/lib/cli-adapters"
-import { CodexReadinessNotice, useCodexReadiness } from "../codex-readiness"
 import { ModelLibraryPicker, getCompatibleAdapters } from "../model-library-picker"
 import { cn } from "@/lib/utils"
 
@@ -25,17 +23,6 @@ export function RuntimeSection({
   customModelDraft,
   setCustomModelDraft,
 }: RuntimeSectionProps) {
-  const [pending, setPending] = useState<{ agentId: string; crew: string | null; patch: Record<string, unknown> } | null>(null)
-  const preview = pending?.agentId === agent.id && pending.crew === agent.crew_id && agent.cli_adapter !== "CODEX_CLI" && agent.tool_profile !== "MINIMAL"
-  const readiness = useCodexReadiness(agent.workspace_id, agent.crew_id, preview ? "CODEX_CLI" : agent.cli_adapter, agent.tool_profile, preview ? undefined : agent.id)
-  function selectAdapter(patch: Record<string, unknown>) {
-    if (patch.cli_adapter === "CODEX_CLI" && agent.cli_adapter !== "CODEX_CLI" && agent.tool_profile !== "MINIMAL") {
-      setPending({ agentId: agent.id, crew: agent.crew_id, patch })
-      return
-    }
-    setPending(null)
-    safePatch(patch)
-  }
   const compat = agent.llm_provider
     ? getCompatibleAdapters(agent.llm_provider)
     : []
@@ -51,22 +38,10 @@ export function RuntimeSection({
           <ModelLibraryPicker
             cliAdapter={agent.cli_adapter}
             llmModel={agent.llm_model ?? ""}
-            onPick={selectAdapter}
+            onPick={(next) => safePatch(next)}
             onCustom={() => setCustomModelOpen(true)}
           />
         </div>
-
-        <CodexReadinessNotice report={readiness} />
-        {preview && pending && (
-          <div className="flex items-center gap-3 text-sm">
-            <button type="button" className="rounded-md border px-3 py-2 coarse:min-h-12 disabled:opacity-50"
-              disabled={readiness?.state === "blocked"}
-              onClick={() => { safePatch(pending.patch); setPending(null) }}>
-              Switch to Codex
-            </button>
-            <button type="button" className="px-3 py-2 coarse:min-h-12" onClick={() => setPending(null)}>Cancel</button>
-          </div>
-        )}
 
         {/* Adapter — inline pill selector. Renders only when the
             current provider has more than one compatible CLI binary
@@ -86,7 +61,7 @@ export function RuntimeSection({
                     key={key}
                     type="button"
                     onClick={() => {
-                      if (!isActive) selectAdapter({ cli_adapter: key })
+                      if (!isActive) safePatch({ cli_adapter: key })
                     }}
                     className={cn(
                       "flex items-center gap-2.5 rounded-lg border px-3 py-2 text-left transition-colors",

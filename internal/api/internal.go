@@ -271,7 +271,6 @@ type mcpCredFieldEntry struct {
 
 // InternalHandler provides endpoints called by the sidecar over the Unix socket using X-Internal-Token auth.
 type InternalHandler struct {
-	codexRuntime            codexInspector
 	agentInboxEnabled       func(string) bool
 	documentCreationEnabled bool
 	loginRefresher          runStartRefresher

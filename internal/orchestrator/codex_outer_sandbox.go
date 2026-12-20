@@ -34,6 +34,9 @@ func (o *Orchestrator) admitCodexSandbox(ctx context.Context, req *AgentRunReque
 	if !managedlaunch.WithTools(req.CLIAdapter, req.ToolProfile) {
 		return nil
 	}
+	if err := managedlaunch.CodexHostError(); err != nil {
+		return err
+	}
 	legacy := LegacyCodexOverride()
 	policy := CodexSandboxPolicy{}
 	var err error

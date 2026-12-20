@@ -81,8 +81,6 @@ type AgentRunRequest struct {
 	runtimeImageID    string
 	managedLaunch     *managedlaunch.Descriptor
 	codexOuterSandbox bool
-	shellStart        string
-	shellAttempt      *shellObservation
 	// ExecGate, when set, is asked SYNCHRONOUSLY immediately before the
 	// agent's exec is created, and nothing external happens between its
 	// answer and the creation. It is the authoritative "a process is about
@@ -665,7 +663,7 @@ type Orchestrator struct {
 	hostOutputCapacityBytes  int64
 	hostOutputCapacityRuns   int
 	managedLaunchCrews       map[string]bool
-	codexShell               sync.Map // shellScope -> latest run observation (diagnostic only)
+	codexShell               sync.Map // agent ID -> qualified codexGeneration
 	managedLaunchResolver    ManagedLaunchResolver
 	codexSandboxPolicy       CodexSandboxPolicyResolver
 	runRecoveryMu            sync.Mutex // serializes recovered publication with local admission

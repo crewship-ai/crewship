@@ -254,11 +254,9 @@ type ExecResult struct {
 
 // ContainerStatus reports the current state and uptime of a crew's container.
 type ContainerStatus struct {
-	// LauncherMountMismatch reports a confirmed mismatch, never a successful attestation.
-	LauncherMountMismatch bool `json:"-"`
-	ID                    string
-	State                 string // "creating", "running", "idle", "stopped", "error"
-	Uptime                string
+	ID     string
+	State  string // "creating", "running", "idle", "stopped", "error"
+	Uptime string
 	// ImageID is the immutable source image observed on this container, never
 	// its configured tag. Empty when the provider cannot report that evidence.
 	ImageID string

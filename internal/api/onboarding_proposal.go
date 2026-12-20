@@ -35,6 +35,7 @@ import (
 	"github.com/crewship-ai/crewship/internal/database"
 	"github.com/crewship-ai/crewship/internal/encryption"
 	"github.com/crewship-ai/crewship/internal/journal"
+	"github.com/crewship-ai/crewship/internal/managedlaunch"
 	"github.com/crewship-ai/crewship/internal/skills/bundled"
 )
 
@@ -723,7 +724,7 @@ func (h *OnboardingProposalHandler) Apply(w http.ResponseWriter, r *http.Request
 
 	result, payload, createdAt, err := h.deployStoredOnboardingProposal(r.Context(), wsID, id)
 	if err != nil {
-		if errors.Is(err, errCodexPreparation) {
+		if errors.Is(err, errCodexPreparation) || errors.Is(err, managedlaunch.ErrCodexDocker) {
 			writeProblem(w, r, http.StatusConflict, err.Error())
 			return
 		}

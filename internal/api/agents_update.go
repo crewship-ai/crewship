@@ -370,38 +370,6 @@ func (h *AgentHandler) Update(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	_, adapterPresent := body["cli_adapter"]
-	checkSelection := adapterPresent || body["tool_profile"] != nil || crewChange
-	var selection codexSelection
-	var crew, adapter, profile string
-	if checkSelection {
-		if err := h.db.QueryRowContext(r.Context(), `SELECT COALESCE(crew_id,''),COALESCE(cli_adapter,''),COALESCE(tool_profile,'') FROM agents WHERE id=? AND workspace_id=? AND deleted_at IS NULL`, agentID, workspaceID).Scan(&crew, &adapter, &profile); err != nil {
-			if err == sql.ErrNoRows {
-				replyError(w, http.StatusNotFound, "Agent not found")
-				return
-			}
-			replyInternalError(w, h.logger, "load adapter selection", err)
-			return
-		}
-		target, next, tools := crew, adapter, profile
-		if crewChange {
-			target, _ = body["crew_id"].(string)
-		}
-		if adapterPresent {
-			next, _ = body["cli_adapter"].(string)
-		}
-		if v, ok := body["tool_profile"].(string); ok {
-			tools = v
-		}
-		if target != crew || next != adapter || profile == "MINIMAL" {
-			var ready bool
-			selection, ready = h.codex.prepare(w, r, workspaceID, target, next, tools)
-			if !ready {
-				return
-			}
-		}
-	}
-
 	// The update, any lead demotion it causes and its chained audit are one
 	// writer transaction (BEGIN IMMEDIATE): privileges are read as they are
 	// immediately before and after the write, and an audit failure rolls the
@@ -434,13 +402,24 @@ func (h *AgentHandler) Update(w http.ResponseWriter, r *http.Request) {
 			agentID, workspaceID).Scan(&c, &a)
 		beforeCrewID, beforeAdapter = c.String, a.String
 	}
-	if !selection.current(w, r, tx) {
-		return
+	// Repeating the current selection must not prevent a repair or migration away.
+	target, next := beforeCrewID, beforeAdapter
+	profile, _ := previous["tool_profile"].(string)
+	tools := profile
+	if crewChange {
+		target, _ = body["crew_id"].(string)
 	}
-	// A concurrent edit can turn a repair into an activation during runtime inspection.
-	if checkSelection && (crew != beforeCrewID || adapter != beforeAdapter || profile != previous["tool_profile"]) {
-		replyError(w, http.StatusConflict, "Agent selection changed. Reload the agent before retrying.")
-		return
+	if v, ok := body["cli_adapter"].(string); ok {
+		next = v
+	}
+	if v, ok := body["tool_profile"].(string); ok {
+		tools = v
+	}
+	selectionChanged := target != beforeCrewID || next != beforeAdapter || profile != tools
+	if selectionChanged {
+		if !allowCodexSelection(w, r, tx, workspaceID, target, next, tools) {
+			return
+		}
 	}
 	if hasCron || hasEnabled {
 		var storedCron, storedNext sql.NullString
@@ -592,6 +571,9 @@ func (h *AgentHandler) Update(w http.ResponseWriter, r *http.Request) {
 	if err := tx.Commit(); err != nil {
 		replyInternalError(w, h.logger, "commit agent update", err)
 		return
+	}
+	if selectionChanged && h.invalidateCodex != nil {
+		h.invalidateCodex(agentID)
 	}
 	if notify != nil {
 		notify()

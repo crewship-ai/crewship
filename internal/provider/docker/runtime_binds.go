@@ -435,5 +435,8 @@ func stageManagedLauncherWithHostTrust(source, output string, owner, directory f
 }
 
 func managedLauncherServerUIDError(uid int) error {
-	return managedlaunch.ServerUIDError(uid)
+	if uid == 1001 || uid == 1002 {
+		return fmt.Errorf("managed launch: server UID %d collides with agent/sidecar UID; use a dedicated server UID with the managed Docker overlay or a host-native installation", uid)
+	}
+	return nil
 }

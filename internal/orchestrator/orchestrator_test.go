@@ -97,6 +97,7 @@ func (m *memState) Close() error { return nil }
 
 // mock container provider
 type mockContainer struct {
+	probeSandbox
 	preflightSucceeds bool // model a successfully delivered merged setup script
 	execResults       []*provider.ExecResult
 	execErr           error
@@ -118,9 +119,6 @@ func (m *mockContainer) ContainerStatus(_ context.Context, id string) (*provider
 	return &provider.ContainerStatus{ID: id, ImageID: launchDescriptor().ImageID, Uptime: "first", State: "running"}, nil
 }
 func (m *mockContainer) Exec(_ context.Context, cfg provider.ExecConfig) (*provider.ExecResult, error) {
-	if len(cfg.Cmd) > 1 && cfg.Cmd[0] == "codex" && cfg.Cmd[1] == "sandbox" {
-		return &provider.ExecResult{ExecID: "probe", Reader: io.NopCloser(strings.NewReader(probeOutput))}, nil
-	}
 	if m.preflightSucceeds && len(cfg.Cmd) == 1 && cfg.Cmd[0] == "sh" && cfg.Stdin != nil {
 		return &provider.ExecResult{ExecID: "preflight", Reader: io.NopCloser(strings.NewReader(preflightDoneMarker + "\n"))}, nil
 	}
@@ -593,12 +591,12 @@ func TestRunAgentScrubsCredentials(t *testing.T) {
 	handler := func(e AgentEvent) { events = append(events, e) }
 
 	err := o.RunAgent(context.Background(), AgentRunRequest{
-		WorkspaceID: "ws", CrewID: "crew",
 		AgentID:     "a1",
 		AgentSlug:   "test-agent",
 		ChatID:      "s1",
 		RunID:       "run-s1",
 		ContainerID: "c1",
+		WorkspaceID: "ws", CrewID: "crew",
 		CLIAdapter:  "CODEX_CLI",
 		UserMessage: "test",
 		TimeoutSecs: 30,
@@ -657,12 +655,12 @@ func TestRunAgentWithSidecar(t *testing.T) {
 	handler := func(e AgentEvent) { events = append(events, e) }
 
 	err := o.RunAgent(context.Background(), AgentRunRequest{
-		WorkspaceID: "ws", CrewID: "crew",
 		AgentID:     "a1",
 		AgentSlug:   "test-agent",
 		ChatID:      "s1",
 		RunID:       "run-s1",
 		ContainerID: "c1",
+		WorkspaceID: "ws", CrewID: "crew",
 		CLIAdapter:  "CODEX_CLI",
 		UserMessage: "test",
 		TimeoutSecs: 30,
