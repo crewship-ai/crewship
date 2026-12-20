@@ -118,7 +118,14 @@ func TestRuntimeReadyContainerizedServerBindSource(t *testing.T) {
 	// Translated at the request boundary (#5418): the server's own container
 	// maps root to the volume's directory on the host, and the same server-local
 	// paths now reach the daemon as paths it can see.
-	mountinfo := "1 0 0:1 /var/lib/docker/containers/" + helper.ID + "/hostname /etc/hostname rw - ext4 /dev/sda1 rw\n"
+	vol, err := cli.VolumeInspect(ctx, volume, client.VolumeInspectOptions{})
+	if err != nil {
+		t.Fatalf("inspect volume: %v", err)
+	}
+	// What the server's own mountinfo would show: its container directory
+	// and the volume mounted at root.
+	mountinfo := "1 0 0:1 /var/lib/docker/containers/" + helper.ID + "/hostname /etc/hostname rw - ext4 /dev/sda1 rw\n" +
+		"2 0 0:1 " + vol.Volume.Mountpoint + " " + root + " rw - ext4 /dev/sda1 rw\n"
 	paths, err := discoverDaemonPaths(ctx, cli, true, []string{root}, func(name string) ([]byte, error) {
 		if name == "/proc/self/mountinfo" {
 			return []byte(mountinfo), nil

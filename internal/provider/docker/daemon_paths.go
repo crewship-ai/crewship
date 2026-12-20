@@ -26,11 +26,6 @@ import (
 // boundary: the provider keeps staging, checking and comparing server-local
 // paths, and only the bytes on the wire carry the daemon's view.
 
-// errPathNotShared is returned, before the request is sent, for a path under a
-// Crewship storage root that no mount of the server's container exposes to
-// the daemon.
-var errPathNotShared = errors.New("path is not on a volume shared with the container daemon")
-
 type pathPair struct{ server, daemon string }
 
 // daemonPathMap translates between the server's paths and the daemon's. A nil
@@ -57,18 +52,13 @@ func newDaemonPathMap(pairs []pathPair, roots []string) *daemonPathMap {
 	return m
 }
 
-// identity reports whether no path ever changes.
+// identity reports whether no storage path changes.
 func (m *daemonPathMap) identity() bool {
 	if m == nil {
 		return true
 	}
 	for _, r := range m.roots {
-		if _, ok := m.pairFor(r); !ok {
-			return false // a root without a mount must be refused
-		}
-	}
-	for _, p := range m.pairs {
-		if p.server != p.daemon {
+		if p, ok := m.pairFor(r); ok && p.server != p.daemon {
 			return false
 		}
 	}
@@ -95,25 +85,22 @@ func (m *daemonPathMap) pairFor(path string) (pathPair, bool) {
 	return pathPair{}, false
 }
 
-// toDaemon translates a server path. A path under a mount of the server's
-// container is translated; one under a storage root without such a mount is
-// refused; any other path (an operator's host path, a socket) is passed on
-// unchanged, as before.
-func (m *daemonPathMap) toDaemon(path string) (string, error) {
+// toDaemon translates a server path under a storage root to the daemon's
+// view. Any other path (an operator's host path, a socket) is passed on
+// unchanged, as before; toServer mirrors this.
+func (m *daemonPathMap) toDaemon(path string) string {
 	if m == nil || !filepath.IsAbs(path) {
-		return path, nil
+		return path
 	}
 	clean := filepath.Clean(path)
+	if !m.underRoot(clean) {
+		return path
+	}
 	if p, ok := m.pairFor(clean); ok {
 		rest, _ := underPath(clean, p.server)
-		return filepath.Join(p.daemon, rest), nil
+		return filepath.Join(p.daemon, rest)
 	}
-	for _, r := range m.roots {
-		if _, ok := underPath(clean, r); ok {
-			return "", fmt.Errorf("%w: %s", errPathNotShared, path)
-		}
-	}
-	return path, nil
+	return path
 }
 
 // toServer translates a daemon path back, so inspections compare and stat
@@ -246,6 +233,10 @@ func discoverDaemonPaths(ctx context.Context, cli *client.Client, inContainer bo
 	if len(candidates) == 0 {
 		return nil, errors.New("cannot find this server's container ID")
 	}
+	own := map[string]string{}
+	if b, err := readFile("/proc/self/mountinfo"); err == nil {
+		own = mountinfoRoots(b)
+	}
 	var errs []error
 	for _, id := range candidates {
 		got, err := cli.ContainerInspect(ctx, id, client.ContainerInspectOptions{})
@@ -262,9 +253,69 @@ func discoverDaemonPaths(ctx context.Context, cli *client.Client, inContainer bo
 			errs = append(errs, fmt.Errorf("container %.12s does not mount the storage root", id))
 			continue
 		}
+		if err := m.matchesOwnMounts(own); err != nil {
+			errs = append(errs, fmt.Errorf("container %.12s: %w", id, err))
+			continue
+		}
 		return m, nil
 	}
 	return nil, fmt.Errorf("cannot map this server's storage paths for the daemon: %w", errors.Join(errs...))
+}
+
+// mountinfoRoots maps each mount point of this process to its root within
+// the source filesystem (fields 5 and 4 of /proc/self/mountinfo).
+func mountinfoRoots(b []byte) map[string]string {
+	out := map[string]string{}
+	sc := bufio.NewScanner(bytes.NewReader(b))
+	for sc.Scan() {
+		f := strings.Fields(sc.Text())
+		if len(f) > 4 {
+			out[unescapeMountinfo(f[4])] = unescapeMountinfo(f[3])
+		}
+	}
+	return out
+}
+
+// unescapeMountinfo decodes the octal escapes (\040 for a space) the kernel
+// writes for blanks, tabs, newlines and backslashes.
+func unescapeMountinfo(s string) string {
+	if !strings.Contains(s, "\\") {
+		return s
+	}
+	var b strings.Builder
+	for i := 0; i < len(s); i++ {
+		if s[i] == '\\' && i+3 < len(s) {
+			if n, err := strconv.ParseUint(s[i+1:i+4], 8, 8); err == nil {
+				b.WriteByte(byte(n))
+				i += 3
+				continue
+			}
+		}
+		b.WriteByte(s[i])
+	}
+	return b.String()
+}
+
+// matchesOwnMounts checks that the inspected container's mount of each
+// storage root is the one this process sees: the root field mountinfo gives
+// for that mount point must be the tail of the inspected source (a named
+// volume's .../volumes/<v>/_data, shorter when /var/lib/docker is its own
+// filesystem). It rejects a sibling that shares this server's network
+// namespace but mounts another volume at the same path. A root of "/" (the
+// whole filesystem mounted, as for a tmpfs or a dedicated device) says
+// nothing about the source and is accepted on the inspection alone.
+func (m *daemonPathMap) matchesOwnMounts(own map[string]string) error {
+	for _, r := range m.roots {
+		p, _ := m.pairFor(r)
+		root, ok := own[p.server]
+		if !ok {
+			return fmt.Errorf("this process has no mount at %s", p.server)
+		}
+		if root != "/" && !strings.HasSuffix(p.daemon, root) {
+			return fmt.Errorf("the mount at %s is not this process's mount", p.server)
+		}
+	}
+	return nil
 }
 
 // daemonPathTransport rewrites the paths in the few Docker requests and
@@ -275,24 +326,28 @@ type daemonPathTransport struct {
 }
 
 // apiPath drops DOCKER_HOST's base path and the API version: everything up
-// to the last /v1.NN segment.
-var apiVersionSegment = regexp.MustCompile(`^.*/v[0-9]+\.[0-9]+(/.*)$`)
+// to the first /v1.NN segment. A later segment that looks like a version (a
+// container named v1.2) is part of the path.
+var apiVersion = regexp.MustCompile(`^v[0-9]+\.[0-9]+$`)
 
 func apiPath(p string) string {
-	if m := apiVersionSegment.FindStringSubmatch(p); m != nil {
-		return m[1]
+	parts := strings.Split(p, "/")
+	for i, part := range parts {
+		if apiVersion.MatchString(part) {
+			return "/" + strings.Join(parts[i+1:], "/")
+		}
 	}
 	return p
 }
 
 func (t *daemonPathTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	path := apiPath(req.URL.Path)
-	var rewrite func(map[string]any) error
+	var rewrite func(map[string]any)
 	switch {
 	case req.Method == http.MethodPost && path == "/containers/create":
 		rewrite = t.containerCreate
 	case req.Method == http.MethodPost && path == "/volumes/create":
-		rewrite = func(body map[string]any) error { return t.driverOpts(body, "DriverOpts", t.m.toDaemon) }
+		rewrite = func(body map[string]any) { t.driverOpts(body, "DriverOpts", t.m.toDaemon) }
 	}
 	if rewrite != nil && req.Body != nil {
 		body, err := rewriteJSON(req.Body, rewrite)
@@ -309,22 +364,21 @@ func (t *daemonPathTransport) RoundTrip(req *http.Request) (*http.Response, erro
 	if err != nil || req.Method != http.MethodGet || resp.StatusCode/100 != 2 || resp.Body == nil {
 		return resp, err
 	}
-	var back func(map[string]any) error
+	var back func(map[string]any)
 	switch {
 	case strings.HasPrefix(path, "/containers/") && strings.HasSuffix(path, "/json") && strings.Count(path, "/") == 3:
 		back = t.containerInspect
 	case path == "/volumes":
-		back = func(body map[string]any) error {
+		back = func(body map[string]any) {
 			vols, _ := body["Volumes"].([]any)
 			for _, v := range vols {
 				if vm, ok := v.(map[string]any); ok {
-					_ = t.driverOpts(vm, "Options", noErr(t.m.toServer))
+					t.driverOpts(vm, "Options", t.m.toServer)
 				}
 			}
-			return nil
 		}
 	case strings.HasPrefix(path, "/volumes/") && strings.Count(path, "/") == 2:
-		back = func(body map[string]any) error { return t.driverOpts(body, "Options", noErr(t.m.toServer)) }
+		back = func(body map[string]any) { t.driverOpts(body, "Options", t.m.toServer) }
 	}
 	if back == nil {
 		return resp, nil
@@ -339,11 +393,7 @@ func (t *daemonPathTransport) RoundTrip(req *http.Request) (*http.Response, erro
 	return resp, nil
 }
 
-func noErr(f func(string) string) func(string) (string, error) {
-	return func(s string) (string, error) { return f(s), nil }
-}
-
-func rewriteJSON(r io.ReadCloser, fn func(map[string]any) error) ([]byte, error) {
+func rewriteJSON(r io.ReadCloser, fn func(map[string]any)) ([]byte, error) {
 	raw, err := io.ReadAll(r)
 	_ = r.Close()
 	if err != nil {
@@ -355,23 +405,19 @@ func rewriteJSON(r io.ReadCloser, fn func(map[string]any) error) ([]byte, error)
 	if err := dec.Decode(&body); err != nil || body == nil {
 		return raw, nil // not an object: nothing of ours to translate
 	}
-	if err := fn(body); err != nil {
-		return nil, err
-	}
+	fn(body)
 	return json.Marshal(body)
 }
 
-func (t *daemonPathTransport) containerCreate(body map[string]any) error {
-	host, _ := body["HostConfig"].(map[string]any)
-	if host == nil {
-		return nil
+func (t *daemonPathTransport) containerCreate(body map[string]any) {
+	if host, ok := body["HostConfig"].(map[string]any); ok {
+		t.hostConfig(host, t.m.toDaemon)
 	}
-	return t.hostConfig(host, t.m.toDaemon)
 }
 
-func (t *daemonPathTransport) containerInspect(body map[string]any) error {
+func (t *daemonPathTransport) containerInspect(body map[string]any) {
 	if host, ok := body["HostConfig"].(map[string]any); ok {
-		_ = t.hostConfig(host, noErr(t.m.toServer))
+		t.hostConfig(host, t.m.toServer)
 	}
 	mounts, _ := body["Mounts"].([]any)
 	for _, raw := range mounts {
@@ -381,13 +427,12 @@ func (t *daemonPathTransport) containerInspect(body map[string]any) error {
 			}
 		}
 	}
-	return nil
 }
 
 // hostConfig translates bind sources in Binds ("src:dst[:opts]", a volume
 // name has no leading slash) and Mounts (a bind's Source, a local volume's
 // device option).
-func (t *daemonPathTransport) hostConfig(host map[string]any, tr func(string) (string, error)) error {
+func (t *daemonPathTransport) hostConfig(host map[string]any, tr func(string) string) {
 	binds, _ := host["Binds"].([]any)
 	for i, raw := range binds {
 		s, ok := raw.(string)
@@ -395,10 +440,7 @@ func (t *daemonPathTransport) hostConfig(host map[string]any, tr func(string) (s
 			continue
 		}
 		src, rest, _ := strings.Cut(s, ":")
-		out, err := tr(src)
-		if err != nil {
-			return err
-		}
+		out := tr(src)
 		if rest != "" {
 			out += ":" + rest
 		}
@@ -412,37 +454,23 @@ func (t *daemonPathTransport) hostConfig(host map[string]any, tr func(string) (s
 		}
 		if typ, _ := mt["Type"].(string); typ == "bind" {
 			if src, ok := mt["Source"].(string); ok {
-				out, err := tr(src)
-				if err != nil {
-					return err
-				}
-				mt["Source"] = out
+				mt["Source"] = tr(src)
 			}
 		}
 		if vo, ok := mt["VolumeOptions"].(map[string]any); ok {
 			if dc, ok := vo["DriverConfig"].(map[string]any); ok {
-				if err := t.driverOpts(dc, "Options", tr); err != nil {
-					return err
-				}
+				t.driverOpts(dc, "Options", tr)
 			}
 		}
 	}
-	return nil
 }
 
 // driverOpts translates a local volume's bind device.
-func (t *daemonPathTransport) driverOpts(obj map[string]any, key string, tr func(string) (string, error)) error {
+func (t *daemonPathTransport) driverOpts(obj map[string]any, key string, tr func(string) string) {
 	opts, _ := obj[key].(map[string]any)
-	dev, ok := opts["device"].(string)
-	if !ok || !strings.HasPrefix(dev, "/") {
-		return nil
+	if dev, ok := opts["device"].(string); ok && strings.HasPrefix(dev, "/") {
+		opts["device"] = tr(dev)
 	}
-	out, err := tr(dev)
-	if err != nil {
-		return err
-	}
-	opts["device"] = out
-	return nil
 }
 
 // osReadFile is the default for selfContainerCandidates.

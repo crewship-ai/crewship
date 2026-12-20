@@ -198,23 +198,3 @@ func TestBootPreflightSeedsTheReadinessState(t *testing.T) {
 		t.Fatalf("%d probes for one verdict", d.creates.Load())
 	}
 }
-
-// A mandatory bind under a storage root that no mount of the server's
-// container shares with the daemon is a confirmed rejection: the request is
-// refused before it is sent, so the daemon never gets to answer (#5418).
-func TestRuntimeReadyRejectsUnsharedStorageRoot(t *testing.T) {
-	p, d := readyProvider(t, true, true)
-	d.mode.Store(int32(daemonAccepts))
-	cli, _, err := providerClientWith(p.client.DaemonHost(), newDaemonPathMap(nil, []string{"/fake"}))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = cli.Close() })
-	p.client = cli
-	if err := p.RuntimeReady(context.Background()); !errors.Is(err, ErrMandatoryBindsUnreachable) {
-		t.Fatalf("an unshared storage root reported %v", err)
-	}
-	if d.creates.Load() != 0 {
-		t.Fatalf("the refused probe reached the daemon %d times", d.creates.Load())
-	}
-}

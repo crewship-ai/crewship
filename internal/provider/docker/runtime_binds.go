@@ -249,9 +249,6 @@ func (p *Provider) probeMandatoryBinds(ctx context.Context) (bindProbeOutcome, e
 		_, _ = p.client.ContainerRemove(context.WithoutCancel(ctx), created.ID, client.ContainerRemoveOptions{Force: true})
 		return bindProbeReachable, nil
 	}
-	if errors.Is(createErr, errPathNotShared) {
-		return bindProbeRejected, createErr
-	}
 	if unreachableBindSourcePath(createErr) != "" {
 		return bindProbeRejected, p.explainBindFailure(createErr)
 	}

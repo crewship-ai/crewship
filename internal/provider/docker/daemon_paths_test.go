@@ -3,7 +3,6 @@ package docker
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"io"
 	"log/slog"
 	"net"
@@ -45,9 +44,8 @@ func TestDaemonPathMap(t *testing.T) {
 		{in: "/var/lib/crewship-other/x", want: "/var/lib/crewship-other/x"},
 		{in: "relative", want: "relative"},
 	} {
-		got, err := m.toDaemon(tc.in)
-		if err != nil || got != tc.want {
-			t.Errorf("toDaemon(%q) = %q, %v; want %q", tc.in, got, err, tc.want)
+		if got := m.toDaemon(tc.in); got != tc.want {
+			t.Errorf("toDaemon(%q) = %q; want %q", tc.in, got, tc.want)
 		}
 	}
 	if got := m.toServer(testDaemonRoot + "/crews/a/workspace"); got != testServerRoot+"/crews/a/workspace" {
@@ -56,14 +54,9 @@ func TestDaemonPathMap(t *testing.T) {
 	if got := m.toServer("/srv/shared"); got != "/srv/shared" {
 		t.Errorf("toServer of an unmapped path = %q", got)
 	}
-
-	// A storage root that no mount exposes is refused, not passed on.
-	bare := newDaemonPathMap(nil, []string{testServerRoot})
-	if _, err := bare.toDaemon(testServerRoot + "/crews/a"); !errors.Is(err, errPathNotShared) {
-		t.Fatalf("unmapped root: err = %v, want errPathNotShared", err)
-	}
-	if got, err := bare.toDaemon("/srv/shared"); err != nil || got != "/srv/shared" {
-		t.Fatalf("outside roots with no map: %q, %v", got, err)
+	// The server's other mounts are not storage: /etc/hostname stays.
+	if got := m.toDaemon("/etc/hostname"); got != "/etc/hostname" {
+		t.Errorf("non-storage mount translated: %q", got)
 	}
 }
 
@@ -79,15 +72,12 @@ func TestDaemonPathMapIdentity(t *testing.T) {
 	if composeMap().identity() {
 		t.Fatal("a named volume is not the identity")
 	}
-	if newDaemonPathMap(nil, []string{testServerRoot}).identity() {
-		t.Fatal("a root without a mount must not be the identity")
-	}
 	// The more specific mount wins.
 	nested := newDaemonPathMap([]pathPair{
 		{server: "/var/lib", daemon: "/host/lib"},
 		{server: testServerRoot, daemon: "/data"},
-	}, nil)
-	if got, _ := nested.toDaemon(testServerRoot + "/x"); got != "/data/x" {
+	}, []string{testServerRoot})
+	if got := nested.toDaemon(testServerRoot + "/x"); got != "/data/x" {
 		t.Fatalf("nested = %q", got)
 	}
 }
@@ -144,13 +134,14 @@ func TestDiscoverDaemonPaths(t *testing.T) {
 	t.Cleanup(func() { _ = cli.Close() })
 	ctx := context.Background()
 	roots := []string{testServerRoot}
-	none := fakeFiles(nil)
+	ownMount := "3 1 8:1 " + testDaemonRoot + " " + testServerRoot + " rw - ext4 /dev/sda1 rw\n"
+	none := fakeFiles(map[string]string{"/proc/self/mountinfo": ownMount})
 
 	m, err := discoverDaemonPaths(ctx, cli, true, roots, none, fixedHostname(selfID[:12]))
 	if err != nil || m == nil || m.identity() {
 		t.Fatalf("own container: %+v, %v", m, err)
 	}
-	if got, _ := m.toDaemon(testServerRoot + "/x"); got != testDaemonRoot+"/x" {
+	if got := m.toDaemon(testServerRoot + "/x"); got != testDaemonRoot+"/x" {
 		t.Fatalf("own container map: %q", got)
 	}
 	for name, host := range map[string]string{
@@ -167,9 +158,32 @@ func TestDiscoverDaemonPaths(t *testing.T) {
 		t.Errorf("native: %+v, %v", m, err)
 	}
 	// The foreign candidate first, then the right one: the right one wins.
-	mi := "2 1 8:1 /var/lib/docker/containers/" + foreignID + "/hostname /etc/hostname rw - ext4 /dev/sda1 rw\n"
+	mi := ownMount + "2 1 8:1 /var/lib/docker/containers/" + foreignID + "/hostname /etc/hostname rw - ext4 /dev/sda1 rw\n"
 	if m, err := discoverDaemonPaths(ctx, cli, true, roots, fakeFiles(map[string]string{"/proc/self/mountinfo": mi}), fixedHostname(selfID[:12])); err != nil || m == nil {
 		t.Errorf("foreign then own: %+v, %v", m, err)
+	}
+}
+
+// The inspected mount of the storage root must be the one this process sees.
+func TestDaemonPathMapMatchesOwnMounts(t *testing.T) {
+	m := composeMap()
+	for name, tc := range map[string]struct {
+		mountinfo string
+		ok        bool
+	}{
+		"same volume":                {"3 1 8:1 " + testDaemonRoot + " /var/lib/crewship rw - ext4 /dev/sda1 rw", true},
+		"docker on its own fs":       {"3 1 8:2 /volumes/crewship_crewship-data/_data /var/lib/crewship rw - ext4 /dev/sdb1 rw", true},
+		"whole filesystem (no info)": {"3 1 0:50 / /var/lib/crewship rw - tmpfs tmpfs rw", true},
+		"another volume, same path":  {"3 1 8:1 /var/lib/docker/volumes/other/_data /var/lib/crewship rw - ext4 /dev/sda1 rw", false},
+		"no mount at the root":       {"1 0 8:1 / / rw - ext4 /dev/sda1 rw", false},
+	} {
+		err := m.matchesOwnMounts(mountinfoRoots([]byte(tc.mountinfo + "\n")))
+		if (err == nil) != tc.ok {
+			t.Errorf("%s: err = %v, want ok=%v", name, err, tc.ok)
+		}
+	}
+	if got := mountinfoRoots([]byte("3 1 8:1 /a\\040b /c\\040d rw - ext4 /dev/sda1 rw\n")); got["/c d"] != "/a b" {
+		t.Errorf("escaped mountinfo = %v", got)
 	}
 }
 
@@ -186,9 +200,8 @@ func TestDaemonPathMapRoundTrip(t *testing.T) {
 	}
 	// The doubly mounted source maps back under the storage root.
 	in := testServerRoot + "/crews/a/workspace"
-	out, err := m.toDaemon(in)
-	if err != nil || m.toServer(out) != in {
-		t.Errorf("round trip %q -> %q -> %q (%v)", in, out, m.toServer(out), err)
+	if out := m.toDaemon(in); out == in || m.toServer(out) != in {
+		t.Errorf("round trip %q -> %q -> %q", in, out, m.toServer(out))
 	}
 }
 
@@ -198,6 +211,7 @@ func TestAPIPath(t *testing.T) {
 		"/prefix/v1.47/containers/create": "/containers/create",
 		"/containers/create":              "/containers/create",
 		"/v1.47/volumes/v1":               "/volumes/v1",
+		"/v1.47/containers/v1.2/json":     "/containers/v1.2/json",
 	} {
 		if got := apiPath(in); got != want {
 			t.Errorf("apiPath(%q) = %q, want %q", in, got, want)
@@ -342,30 +356,6 @@ func TestDaemonPathTransportCreate(t *testing.T) {
 	}
 	if got := d.volume["DriverOpts"].(map[string]any)["device"]; got != testDaemonRoot+"/svc" {
 		t.Errorf("volume device = %v", got)
-	}
-}
-
-func TestDaemonPathTransportRefusesUnsharedRoot(t *testing.T) {
-	cli, d := newTranslatingClient(t, newDaemonPathMap(nil, []string{testServerRoot}))
-	_, err := cli.ContainerCreate(context.Background(), client.ContainerCreateOptions{
-		Config:     &container.Config{Image: "img"},
-		HostConfig: &container.HostConfig{Mounts: []mount.Mount{{Type: mount.TypeBind, Source: testServerRoot + "/.runtime/crewship-sidecar", Target: "/x"}}},
-	})
-	if !errors.Is(err, errPathNotShared) {
-		t.Fatalf("err = %v, want errPathNotShared", err)
-	}
-	if d.create != nil {
-		t.Fatal("the request reached the daemon")
-	}
-	// Outside the roots the same client passes paths on unchanged.
-	if _, err := cli.ContainerCreate(context.Background(), client.ContainerCreateOptions{
-		Config:     &container.Config{Image: "img"},
-		HostConfig: &container.HostConfig{Binds: []string{"/srv/shared:/shared"}},
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if got := d.create["HostConfig"].(map[string]any)["Binds"].([]any)[0]; got != "/srv/shared:/shared" {
-		t.Fatalf("bind = %v", got)
 	}
 }
 
