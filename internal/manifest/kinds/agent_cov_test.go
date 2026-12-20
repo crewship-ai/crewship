@@ -641,3 +641,14 @@ func TestAgentCov_Plan_UpdateExec(t *testing.T) {
 		}
 	})
 }
+
+func TestCodexProfileChange(t *testing.T) {
+	d := agentCovSampleDoc()
+	d.Spec.CLIAdapter, d.Spec.ToolProfile = "CODEX_CLI", "FULL"
+	c := newCovClient(map[string]covRoute{"GET /api/v1/crews": {body: `[{"id":"c1","slug":"alpha"}]`}, "GET /api/v1/crews/c1?codex_readiness=1": {body: `{"codex_readiness":{"state":"blocked"}}`}})
+	id := "c1"
+	remote := &AgentRemote{CrewID: &id, CLIAdapter: "CODEX_CLI", ToolProfile: "CODING"}
+	if _, err := d.Plan(t.Context(), c, remote); err == nil || !strings.Contains(err.Error(), "blocked") {
+		t.Fatal(err)
+	}
+}

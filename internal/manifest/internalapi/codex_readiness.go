@@ -16,13 +16,15 @@ func CodexSelection(ctx context.Context, c Client, crew, adapter, profile string
 		return "", nil
 	}
 	var response managedlaunch.CrewReadiness
-	if crew != "" {
-		res, err := c.Get(ctx, managedlaunch.ReadinessPath(crew))
-		if err == nil && res != nil && res.StatusCode == 200 && res.Body != nil {
-			if json.NewDecoder(io.LimitReader(res.Body, 10<<20)).Decode(&response) != nil {
-				response.Codex = nil
-			}
+
+	res, err := c.Get(ctx, managedlaunch.ReadinessPath(crew))
+	if err == nil && res != nil && res.StatusCode == 200 && res.Body != nil {
+		if json.NewDecoder(io.LimitReader(res.Body, 10<<20)).Decode(&response) != nil {
+			response.Codex = nil
 		}
+	}
+	if response.Codex == nil && !alreadySelected {
+		return "", errors.New("Cannot check Codex support on the target server. Check connectivity and server version before applying.")
 	}
 	summary := response.Codex.Summary()
 	if response.Codex != nil && response.Codex.State == managedlaunch.Blocked && !alreadySelected {

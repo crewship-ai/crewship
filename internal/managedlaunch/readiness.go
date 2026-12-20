@@ -28,6 +28,9 @@ func codexHostError(uid int, stat func(string) (os.FileInfo, error)) error {
 }
 
 func ReadinessPath(crew string) string {
+	if crew == "" {
+		return "/api/v1/crews?codex_readiness=new"
+	}
 	return "/api/v1/crews/" + url.PathEscape(crew) + "?codex_readiness=1"
 }
 
@@ -45,5 +48,5 @@ func (r *Readiness) Summary() string {
 	if r != nil && r.State == Blocked {
 		return "Codex shell blocked. " + strings.Join(r.Reasons, " ")
 	}
-	return "Codex shell unknown. The server checks shell support when the agent starts on a new runtime."
+	return "Codex shell unknown. Server support alone does not verify shell execution."
 }

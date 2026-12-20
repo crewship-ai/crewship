@@ -43,7 +43,6 @@ func launchDescriptor() *managedlaunch.Descriptor {
 }
 
 type launchContainer struct {
-	probeSandbox
 	execStartedProbeContainer
 	commands     []provider.ExecConfig
 	attestations int
@@ -56,9 +55,6 @@ func (c *launchContainer) AttestManagedLaunch(context.Context, string, managedla
 		return errors.New("managed launch: changed runtime")
 	}
 	return nil
-}
-func (c *launchContainer) ContainerStatus(_ context.Context, id string) (*provider.ContainerStatus, error) {
-	return &provider.ContainerStatus{ID: id, State: "running", Uptime: "first", ImageID: launchDescriptor().ImageID}, nil
 }
 func (c *launchContainer) Exec(ctx context.Context, cfg provider.ExecConfig) (*provider.ExecResult, error) {
 	c.commands = append(c.commands, cfg)

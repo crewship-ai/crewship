@@ -38,6 +38,9 @@ func (f *consentAPI) Get(ctx context.Context, path string) (*http.Response, erro
 	if path == "/api/v1/workspaces/ws_test" {
 		return resp(200, map[string]string{"slug": "work", "name": "Work"}), nil
 	}
+	if strings.HasSuffix(path, "?codex_readiness=1") {
+		return resp(200, map[string]any{"codex_readiness": map[string]string{"state": "unknown"}}), nil
+	}
 	if f.children && strings.HasSuffix(path, "/integrations") {
 		return resp(200, []MCPServerResponse{{ID: "existing", Name: "existing"}}), nil
 	}
@@ -370,21 +373,31 @@ func TestCrewConsentRevokeWithoutName(t *testing.T) {
 type codexBlockedAPI struct{ *fakeAPIClient }
 
 func (f *codexBlockedAPI) Get(ctx context.Context, path string) (*http.Response, error) {
-	if path == "/api/v1/crews/crew?codex_readiness=1" {
+	if path == "/api/v1/crews/crew?codex_readiness=1" || path == "/api/v1/crews?codex_readiness=new" {
 		return resp(200, map[string]any{"codex_readiness": map[string]any{"state": "blocked", "reasons": []string{"launcher mount"}}}), nil
 	}
 	return f.fakeAPIClient.Get(ctx, path)
 }
 
 func TestCodexReadinessBundleActivation(t *testing.T) {
-	text := strings.Replace(crewSettings("bundle", crewMise), "agents: []", "agents: [{slug: alice, name: Alice, agent_role: LEAD, cli_adapter: CODEX_CLI}] ", 1)
+	text := strings.Replace(crewSettings("bundle", crewMise), "agents: []", "agents: [{slug: alice, name: Alice, agent_role: LEAD, cli_adapter: CODEX_CLI, tool_profile: FULL}] ", 1)
 	b, err := Load([]byte(text))
 	if err != nil {
 		t.Fatal(err)
 	}
 	f := &codexBlockedAPI{newFakeAPI(t)}
-	f.crewsBySlug["demo"] = map[string]any{"slug": "demo", "id": "crew", "name": "Demo"}
-	if _, err := Apply(t.Context(), NewClient(f), b, Options{NoDelete: true}); err == nil || !strings.Contains(err.Error(), "launcher mount") || len(f.agentsBySlug) != 0 {
-		t.Fatalf("blocked agent apply: %v", err)
+	for _, existing := range []bool{false, true} {
+		if existing {
+			f.agentsBySlug["alice"] = map[string]any{"id": "agent", "slug": "alice", "crew_id": "crew", "cli_adapter": "CODEX_CLI", "tool_profile": "CODING"}
+			f.crewsBySlug["demo"] = map[string]any{"slug": "demo", "id": "crew", "name": "Demo"}
+		}
+		if _, err := Apply(t.Context(), NewClient(f), b, Options{NoDelete: true}); err == nil || !strings.Contains(err.Error(), "launcher mount") {
+			t.Fatalf("blocked agent apply: %v", err)
+		}
+		for _, call := range f.Calls {
+			if call.Method != "GET" {
+				t.Fatal(call.Method)
+			}
+		}
 	}
 }

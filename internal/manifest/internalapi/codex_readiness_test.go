@@ -33,7 +33,7 @@ func TestCodexSelection(t *testing.T) {
 		t.Fatalf("unscoped verification %v %s", err, note)
 	}
 	c.body = "{}"
-	if note, err := CodexSelection(t.Context(), c, "c", "CODEX_CLI", "FULL", false); err != nil || !strings.Contains(note, "unknown") {
-		t.Fatalf("%v %s", err, note)
+	if note, err := CodexSelection(t.Context(), c, "c", "CODEX_CLI", "FULL", false); err == nil {
+		t.Fatalf("missing server report: %v %s", err, note)
 	}
 }

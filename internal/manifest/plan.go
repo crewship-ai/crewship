@@ -8,7 +8,7 @@ import (
 	"strings"
 
 	"github.com/crewship-ai/crewship/internal/askforms"
-	"github.com/crewship-ai/crewship/internal/managedlaunch"
+
 	"github.com/crewship-ai/crewship/internal/manifest/internalapi"
 	"github.com/crewship-ai/crewship/internal/serviceconfig"
 	"github.com/crewship-ai/crewship/internal/skills"
@@ -932,7 +932,7 @@ func (pb *planBuilder) planCrewChildren(ctx context.Context, crewSlug, crewID st
 		desc := crewSlug + "/" + a.Slug
 		old, exists := agentExisting[a.Slug]
 		adapter, profile := defaultStr(a.CLIAdapter, old.CLIAdapter), defaultStr(a.ToolProfile, old.ToolProfile)
-		note, err := internalapi.CodexSelection(ctx, newInternalClient(pb.client), crewID, adapter, profile, exists && managedlaunch.WithTools(old.CLIAdapter, old.ToolProfile))
+		note, err := internalapi.CodexSelection(ctx, newInternalClient(pb.client), crewID, adapter, profile, exists && old.CLIAdapter == adapter && old.ToolProfile == profile)
 		if err != nil {
 			return fmt.Errorf("agent %s: %w", desc, err)
 		}

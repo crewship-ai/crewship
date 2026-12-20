@@ -46,7 +46,6 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/crewship-ai/crewship/internal/managedlaunch"
 	"github.com/crewship-ai/crewship/internal/manifest/internalapi"
 )
 
@@ -439,7 +438,7 @@ func (d *AgentDocument) Plan(ctx context.Context, c internalapi.Client, remote *
 		if profile == "" {
 			profile = remote.ToolProfile
 		}
-		already = remote.CrewID != nil && *remote.CrewID == crewID && managedlaunch.WithTools(remote.CLIAdapter, remote.ToolProfile)
+		already = remote.CrewID != nil && *remote.CrewID == crewID && remote.CLIAdapter == adapter && remote.ToolProfile == profile
 	}
 	note, err := internalapi.CodexSelection(ctx, c, crewID, adapter, profile, already)
 	if err != nil {

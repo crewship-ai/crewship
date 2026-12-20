@@ -85,7 +85,8 @@ func (codexAdapter) BuildCommand(req AgentRunRequest) []string {
 	// locally and leave Crewship authorization and proxy policy in force.
 	cmd = append(cmd, "--sandbox", sandbox, "--config", "approval_policy=never")
 	if sandbox == "workspace-write" {
-		network := codexNetworkAccess(req)
+		network := codexSidecarTools(req) && req.runtimeNetworkKnown &&
+			(req.NetworkMode == "free" || req.NetworkMode == "restricted")
 		cmd = append(cmd, "--config", fmt.Sprintf("sandbox_workspace_write.network_access=%t", network))
 	}
 

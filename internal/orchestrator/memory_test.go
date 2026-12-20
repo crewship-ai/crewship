@@ -555,7 +555,6 @@ func TestRunAgentWithMemoryEnabled(t *testing.T) {
 	handler := func(e AgentEvent) { events = append(events, e) }
 
 	err := o.RunAgent(context.Background(), AgentRunRequest{
-		WorkspaceID: "ws", CrewID: "crew",
 		AgentID:       "a1",
 		AgentSlug:     "test-agent",
 		ChatID:        "s1",
@@ -611,7 +610,6 @@ func TestRunAgentMemoryDisabledNoExtraCalls(t *testing.T) {
 	o := New(mc, newMemState(), slog.Default())
 
 	err := o.RunAgent(context.Background(), AgentRunRequest{
-		WorkspaceID: "ws", CrewID: "crew",
 		AgentID:       "a1",
 		AgentSlug:     "test-agent",
 		ChatID:        "s1",
@@ -661,7 +659,6 @@ func TestRunAgentMemoryDirCreation(t *testing.T) {
 	o := New(mc, newMemState(), slog.Default())
 
 	err := o.RunAgent(context.Background(), AgentRunRequest{
-		WorkspaceID: "ws", CrewID: "crew",
 		AgentID:       "a1",
 		AgentSlug:     "test-agent",
 		ChatID:        "s1",

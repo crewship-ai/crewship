@@ -20,6 +20,10 @@ func (h *CrewHandler) List(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if r.URL.Query().Get("codex_readiness") == "new" {
+		writeJSON(w, http.StatusOK, map[string]any{"codex_readiness": codexReport(false)})
+		return
+	}
 	limit, offset := parsePagination(r, 100, 500)
 
 	// The total is what the window is cut from; it uses the same predicate as

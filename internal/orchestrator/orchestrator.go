@@ -663,7 +663,6 @@ type Orchestrator struct {
 	hostOutputCapacityBytes  int64
 	hostOutputCapacityRuns   int
 	managedLaunchCrews       map[string]bool
-	codexShell               sync.Map // agent ID -> qualified codexGeneration
 	managedLaunchResolver    ManagedLaunchResolver
 	codexSandboxPolicy       CodexSandboxPolicyResolver
 	runRecoveryMu            sync.Mutex // serializes recovered publication with local admission
