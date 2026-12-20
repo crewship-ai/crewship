@@ -270,6 +270,7 @@ no direct route to the internet.
 |---|---|---|
 | Host port | `8080` | `CREWSHIP_PORT` in `.env` |
 | Database | SQLite at `/data/crewship.db` (named volume `crewship-db`) | `DATABASE_URL` |
+| Server state | audit keyring, internal secrets and identities in `/data` (named volume `crewship-db`) | `CREWSHIP_DATA_DIR` |
 | Storage | local FS at `/var/lib/crewship` (named volume `crewship-data`) | `CREWSHIP_STORAGE_BASE_PATH` |
 | Logs | `/var/log/crewship` (named volume `crewship-logs`) | `CREWSHIP_LOG_PATH` |
 | Container provider | Docker | `CREWSHIP_CONTAINER_PROVIDER` |
