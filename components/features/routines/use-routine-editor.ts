@@ -61,7 +61,7 @@ export function useRoutineEditor(
   routine: RoutineDetail,
   onChanged: () => void | Promise<void>,
   enabled = true,
-  { savedRefresh = false, onSaved = onChanged }: { savedRefresh?: boolean; onSaved?: () => Promise<void> } = {},
+  { savedRefresh = false, onSaved }: { savedRefresh?: boolean; onSaved?: () => Promise<void> } = {},
 ): RoutineEditor {
   const slug = routine.slug
   const [name, setName] = React.useState(routine.name ?? "")
@@ -244,7 +244,7 @@ export function useRoutineEditor(
         setSaved({ name, description, appearance })
         setBase(doc)
       })
-      await onSaved()
+      await (onSaved ?? onChanged)()
       return true
     } catch (e) {
       const message = e instanceof Error ? e.message : String(e)
