@@ -30,13 +30,22 @@ func must(t *testing.T, err error) {
 
 func fixture(t *testing.T, home string) (string, string) {
 	t.Helper()
+	return sourceFixture(t, home, true)
+}
+
+func sourceFixture(t *testing.T, home string, enrolled bool) (string, string) {
+	t.Helper()
 	root := t.TempDir()
 	for _, p := range []string{"data", "logs", "storage", home + "/installations"} {
 		must(t, os.MkdirAll(filepath.Join(root, p), 0700))
 	}
 	// Create synthetic TLS material only in this test's empty directory.
-	id, err := managedipc.Load(filepath.Join(root, home))
-	must(t, err)
+	var fingerprint string
+	if enrolled {
+		id, err := managedipc.Load(filepath.Join(root, home))
+		must(t, err)
+		fingerprint = managedipc.Fingerprint(id.Trust())
+	}
 	for name, body := range map[string]string{
 		"secrets.env":                        "synthetic-secret",
 		"audit-keyring.json":                 "synthetic-keyring",
@@ -55,7 +64,7 @@ func fixture(t *testing.T, home string) (string, string) {
 	state, err := bolt.Open(filepath.Join(root, "data/state.db"), 0600, nil)
 	must(t, err)
 	must(t, state.Close())
-	return root, managedipc.Fingerprint(id.Trust())
+	return root, fingerprint
 }
 
 func snapshot(t *testing.T, root string) map[string]string {

@@ -131,3 +131,66 @@ separate verified restore and approval before any conversion.
    Verify health, identity, decryption and bindings before releasing the
    fence. Once the target accepts writes, freeze both sides and reconcile
    those writes before recovery. Reverting to a stale snapshot loses data.
+
+## Proposed first enrollment gate
+
+The current preflight still refuses missing managed IPC trust. There is no
+apply command or permission to start a server to see what it creates.
+An independent reviewer must establish the following facts before any
+future migration can consider a separate first issuance.
+
+| Evidence | Decision |
+| --- | --- |
+| Missing original home, installation pair, secrets, audit keyring or historical decryption key | Stop and recover the consistent source set from custody. A database alone cannot establish identity. |
+| Previously pinned CA and matching valid certificate and private key | Preserve the pair byte for byte and verify the external pin on the restored copy. |
+| Prior pin, issued credential, client trust record or pending issuance with absent or unusable keys | Stop and recover that exact identity. Loss requires a separate incident and trust recovery decision. |
+| Conflicting records, partial TLS directory, missing periods of history or unverified provenance | Stop. File absence, an old image tag or a current disabled setting proves nothing about prior use. |
+| Complete independent evidence that no enrollment ever occurred, intact bootstrap and no contrary evidence | Eligible only for explicit first issuance review. |
+
+Require an independently retained deployment ledger from provisioning through
+the write fence, including every image digest, effective configuration,
+home location, clone, restore and rollback. Verify that every release and
+startup path used was incapable of issuing managed trust or demonstrably
+never invoked it. Reconcile all issuance records, client pins and protected
+backup inventories against the same installation ID, database nonce and
+database location. If the records cannot establish continuous coverage,
+the installation remains blocked.
+
+1. Rehearse a full original-layout restore and rollback on isolated copies
+   first. Record archive digest, identity, key versions, successful decryption
+   counts, binding checks and elapsed times without plaintext. Budget downtime
+   from the write fence through cold backup, restore, verification, staging
+   and acceptance, reserving the measured rollback time before the deadline.
+2. Require independent review of the exact implementation and operator
+   approval bound to the reviewed image, source identity, archive digest
+   and empty target. Record approval consumption durably outside both trees
+   before issuance. Concurrent attempts must fail. A crash at this point
+   requires investigation even if no key can be found.
+3. Issue once in separate protected custody. Back up the pair encrypted,
+   independently restore it and verify its external fingerprint and key
+   match before staging. Keep incomplete targets fenced. After interruption
+   quarantine the partial copy and restart only from verified backups with
+   the same issued pair. Never regenerate on retry.
+4. Apply the migration gates above to the staged layout. On rollback retain
+   the issuance record and escrow even if the original layout had no TLS.
+   Reverting files cannot revoke issued trust or authorize another issuance.
+
+### Synthetic rehearsal
+
+Run from the repository root on Linux or macOS with no installation mounted.
+
+```sh
+go test ./scripts/compose-uid-preflight -count=1 -v -run '^TestCompose(EnrollmentEvidence|FirstEnrollmentRehearsal|RestoreAndRollback|RestoreRefusals)$'
+```
+
+The tests use temporary directories, an age-encrypted fixture archive and
+separate in-memory credential keys. They verify two encrypted values through
+the product reader, a synthetic bbolt binding and payload, installation
+records, trust continuity and byte equality of the restored source files.
+They inject interruptions after database and TLS copies and before release.
+Only an empty test directory can receive a new test identity.
+
+History and authorization are simulated. The fixture does not exercise a
+product backup bundle, real secret loading, durable escrow, filesystem crash
+durability, UID translation, live mounts or server startup. A passing test
+cannot authorize a real migration.
