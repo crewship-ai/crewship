@@ -275,3 +275,18 @@ func TestCodexOuterRecoveredLocationRetainsManagedProbe(t *testing.T) {
 		t.Fatalf("recovered outer run fell back to legacy absence: %v %s", err, probe)
 	}
 }
+
+func TestCodexHostBeforeAdmission(t *testing.T) {
+	prev := checkCodexHost
+	defer func() { checkCodexHost = prev }()
+	checkCodexHost = func(adapter, profile string) error {
+		if !managedlaunch.WithTools(adapter, profile) {
+			t.Fatal(adapter, profile)
+		}
+		return managedlaunch.ErrCodexDocker
+	}
+	err := (&Orchestrator{}).RunAgent(t.Context(), AgentRunRequest{CLIAdapter: "CODEX_CLI", ToolProfile: "CODING"}, nil)
+	if !errors.Is(err, managedlaunch.ErrCodexDocker) || !errors.Is(err, ErrExecRefused) {
+		t.Fatal(err)
+	}
+}

@@ -38,6 +38,9 @@ func (f *consentAPI) Get(ctx context.Context, path string) (*http.Response, erro
 	if path == "/api/v1/workspaces/ws_test" {
 		return resp(200, map[string]string{"slug": "work", "name": "Work"}), nil
 	}
+	if strings.HasSuffix(path, "?codex_readiness=1") {
+		return resp(200, map[string]any{"codex_readiness": map[string]string{"state": "unknown"}}), nil
+	}
 	if f.children && strings.HasSuffix(path, "/integrations") {
 		return resp(200, []MCPServerResponse{{ID: "existing", Name: "existing"}}), nil
 	}
@@ -363,6 +366,91 @@ func TestCrewConsentRevokeWithoutName(t *testing.T) {
 	for _, call := range f.Calls {
 		if _, ok := call.Body["name"]; call.Method == "PATCH" && ok {
 			t.Fatalf("unexpected name: %+v", call)
+		}
+	}
+}
+
+type codexBlockedAPI struct{ *fakeAPIClient }
+
+func (f *codexBlockedAPI) Get(ctx context.Context, path string) (*http.Response, error) {
+	if path == "/api/v1/crews/crew?codex_readiness=1" || path == "/api/v1/crews?codex_readiness=new" {
+		return resp(200, map[string]any{"codex_readiness": map[string]any{"state": "blocked", "reasons": []string{"launcher mount"}}}), nil
+	}
+	return f.fakeAPIClient.Get(ctx, path)
+}
+
+func TestCodexReadinessBundleActivation(t *testing.T) {
+	text := strings.Replace(crewSettings("bundle", crewMise), "agents: []", "agents: [{slug: alice, name: Alice, agent_role: LEAD, cli_adapter: CODEX_CLI, tool_profile: FULL}] ", 1)
+	b, err := Load([]byte(text))
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := &codexBlockedAPI{newFakeAPI(t)}
+	for _, existing := range []bool{false, true} {
+		if existing {
+			f.agentsBySlug["alice"] = map[string]any{"id": "agent", "slug": "alice", "crew_id": "crew", "cli_adapter": "CODEX_CLI", "tool_profile": "CODING"}
+			f.crewsBySlug["demo"] = map[string]any{"slug": "demo", "id": "crew", "name": "Demo"}
+		}
+		if _, err := Apply(t.Context(), NewClient(f), b, Options{NoDelete: true}); err == nil || !strings.Contains(err.Error(), "launcher mount") {
+			t.Fatalf("blocked agent apply: %v", err)
+		}
+		for _, call := range f.Calls {
+			if call.Method != "GET" {
+				t.Fatal(call.Method)
+			}
+		}
+	}
+}
+
+type legacyConsentAPI struct{ *consentAPI }
+
+func (f *legacyConsentAPI) Get(ctx context.Context, path string) (*http.Response, error) {
+	if strings.Contains(path, "codex_readiness=") {
+		state := "blocked"
+		if f.crewsBySlug["demo"]["allow_codex_outer_sandbox"] == true {
+			state = "unknown"
+		}
+		return resp(200, map[string]any{"codex_readiness": map[string]any{"state": state, "requires_consent": true}}), nil
+	}
+	return f.consentAPI.Get(ctx, path)
+}
+
+func (f *legacyConsentAPI) Post(ctx context.Context, path string, body any) (*http.Response, error) {
+	if path == "/api/v1/agents" && f.crewsBySlug["demo"]["allow_codex_outer_sandbox"] != true {
+		return resp(409, map[string]string{"error": "missing consent"}), nil
+	}
+	return f.consentAPI.Post(ctx, path, body)
+}
+
+func TestCodexTargetConsent(t *testing.T) {
+	for _, shape := range []string{"bundle", "standalone"} {
+		for _, grant := range []bool{false, true} {
+			f := &legacyConsentAPI{&consentAPI{fakeAPIClient: newFakeAPI(t)}}
+			f.crewsBySlug["demo"] = map[string]any{"slug": "demo", "id": "crew", "name": "Demo", "allow_codex_outer_sandbox": !grant}
+			doc := crewSettings(shape, fmt.Sprintf("allow_codex_outer_sandbox: %t", grant))
+			if shape == "standalone" {
+				doc += "---\napiVersion: crewship/v1\nkind: Agent\nmetadata: {slug: alice, name: Alice}\nspec: {crew_slug: demo, prompt: test, cli_adapter: CODEX_CLI}\n"
+			} else {
+				doc = strings.Replace(doc, "agents: []", "agents: [{slug: alice, name: Alice, agent_role: LEAD, cli_adapter: CODEX_CLI}]", 1)
+			}
+			b, err := Load([]byte(doc))
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = Apply(t.Context(), NewClient(f), b, Options{NoDelete: true})
+			var writes []string
+			for _, call := range f.Calls {
+				if call.Method != "GET" {
+					writes = append(writes, call.Method+" "+call.Path)
+				}
+			}
+			if grant {
+				if err != nil || len(f.agentsBySlug) != 1 || strings.Join(writes, ",") != "PATCH /api/v1/crews/crew,POST /api/v1/agents" {
+					t.Fatal(shape, err, writes)
+				}
+			} else if err == nil || !strings.Contains(err.Error(), "override") || len(writes) != 0 {
+				t.Fatal(shape, err, writes)
+			}
 		}
 	}
 }

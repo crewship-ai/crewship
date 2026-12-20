@@ -1,0 +1,1 @@
+- **Crewship 1.0 rejects Codex with tools on the default Docker server running as UID 1001.** Choose Claude Code, use Codex with MINIMAL, or use a qualified native installation. Check server support with `crewship doctor --codex-crew ID`.

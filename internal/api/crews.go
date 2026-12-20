@@ -16,6 +16,7 @@ import (
 
 	"github.com/crewship-ai/crewship/internal/journal"
 	"github.com/crewship-ai/crewship/internal/license"
+	"github.com/crewship-ai/crewship/internal/managedlaunch"
 	"github.com/crewship-ai/crewship/internal/provider"
 	"github.com/crewship-ai/crewship/internal/resourcelifecycle"
 	"github.com/crewship-ai/crewship/internal/ws"
@@ -409,6 +410,8 @@ type crewCountResponse struct {
 }
 
 type crewResponse struct {
+	CodexReadiness *managedlaunch.Readiness `json:"codex_readiness,omitempty"`
+
 	ID                string  `json:"id"`
 	WorkspaceID       string  `json:"workspace_id"`
 	Name              string  `json:"name"`
