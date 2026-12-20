@@ -95,7 +95,9 @@ func newEgressRelay(db *sql.DB, master string, logger *slog.Logger, settled side
 		return nil
 	}
 	if settled == nil {
-		settled = func(string) (orchestrator.SidecarNetworkPolicy, bool) { return orchestrator.SidecarNetworkPolicy{}, false }
+		settled = func(string) (orchestrator.SidecarNetworkPolicy, bool) {
+			return orchestrator.SidecarNetworkPolicy{}, false
+		}
 	}
 	return &egressRelay{
 		master: master,
