@@ -9,6 +9,8 @@ Pre-1.0 releases may introduce breaking changes in minor versions
 
 ## [Unreleased]
 
+- Docker operators can opt into a dedicated server identity and matching host storage paths for managed launch. The overlay publishes on loopback by default and authenticates internal sidecar requests with an installation-specific TLS root. The default Compose volumes and socket proxy permissions stay unchanged.
+
 - ⚠️ **Behaviour change:** Codex runs now report unresolved approval, sandbox and proxy failures even when the CLI exits successfully. Inspect shows chat tool outcomes. The built-in artifact creation tool uses Crewship consent, and subscription usage no longer incurs a second metered charge. Starting a busy crew after an image change returns a retryable conflict.
 
 - **Large Excel workbooks could upload but fail to open or save in Sheet.** Sheet now transfers workbook bytes directly. Administrators can raise the default 80 MiB upload limit to 256 MiB for XLSX and XLSM. Lowering it leaves existing workbooks editable within storage and resource limits.

@@ -89,8 +89,9 @@ import (
 // coordination-free disconnect this must not cause, so revocation is expressed
 // as registry state and never as a key change.
 type runRegistry struct {
-	mu   sync.RWMutex
-	runs map[string]*runState
+	peerReady func(context.Context) bool
+	mu        sync.RWMutex
+	runs      map[string]*runState
 
 	// verifiedAt is the last time the AUTHORITY confirmed a run is an active
 	// attempt. Kept beside runs rather than inside runState so a verdict can be
@@ -233,7 +234,11 @@ func (r *runRegistry) decide(ctx context.Context, runID string) (bool, string) {
 	}
 	verified := r.verifiedAt[runID]
 	authority := r.authority
+	peerReady := r.peerReady
 	r.mu.RUnlock()
+	if !known && peerReady != nil && !peerReady(ctx) {
+		return false, "managed IPC peer unavailable"
+	}
 
 	// (1) Local revocation. Unconditional, and deliberately checked before
 	// anything that can fail: an ended run is refused whether or not the
@@ -282,6 +287,9 @@ func (r *runRegistry) decide(ctx context.Context, runID string) (bool, string) {
 		return false, "authority reports no active attempt"
 	}
 
+	if errors.Is(err, errIPCPeer) {
+		return false, "managed IPC identity unavailable"
+	}
 	// (4) The authority could not answer. Split by evidence — see the policy in
 	// the type comment.
 	now := r.now()
@@ -499,6 +507,9 @@ func (r *runRegistry) ensureDurable(ipc *IPCConfig, logger *slog.Logger) {
 	r.initOnce.Do(func() {
 		r.mu.Lock()
 		r.logger = logger
+		if ipc != nil && ipc.transport != nil {
+			r.peerReady = ipc.ready
+		}
 		r.mu.Unlock()
 
 		if path := runJournalPath(ipc); path != "" {
@@ -884,7 +895,7 @@ func newHostRunAuthority(ipc *IPCConfig, logger *slog.Logger) runAuthority {
 	return &hostRunAuthority{
 		baseURL: strings.TrimSuffix(ipc.BaseURL, "/"),
 		token:   ipc.Token,
-		client:  &http.Client{Timeout: runAuthorityTimeout},
+		client:  ipc.client(&http.Client{Timeout: runAuthorityTimeout}),
 	}
 }
 

@@ -169,7 +169,7 @@ func (s *Server) handleQuery(w http.ResponseWriter, r *http.Request) {
 	httpReq.Header.Set("Content-Type", "application/json")
 	httpReq.Header.Set("X-Internal-Token", s.ipc.Token)
 
-	resp, err := queryClient.Do(httpReq)
+	resp, err := s.ipc.client(queryClient).Do(httpReq)
 	if err != nil {
 		writeJSONResponse(w, http.StatusBadGateway, map[string]string{
 			"error": fmt.Sprintf("query request failed: %v", err),
@@ -319,7 +319,7 @@ func (s *Server) handleEscalate(w http.ResponseWriter, r *http.Request) {
 		httpReq.Header.Set("X-Crewship-Run-Token", bearerToken(r))
 	}
 
-	resp, err := ipcClient.Do(httpReq)
+	resp, err := s.ipc.client(ipcClient).Do(httpReq)
 	if err != nil {
 		writeJSONResponse(w, http.StatusBadGateway, map[string]string{
 			"error": fmt.Sprintf("escalation request failed: %v", err),
@@ -378,7 +378,7 @@ func (s *Server) handleEscalate(w http.ResponseWriter, r *http.Request) {
 	}
 	waitReq.Header.Set("X-Internal-Token", s.ipc.Token)
 
-	waitResp, err := escalateWaitClient.Do(waitReq)
+	waitResp, err := s.ipc.client(escalateWaitClient).Do(waitReq)
 	if err != nil {
 		// The connection failed or this client gave up before the server
 		// answered. The server still owns the row — and, since the two clocks
@@ -514,7 +514,7 @@ func (s *Server) handleReportConfidence(w http.ResponseWriter, r *http.Request) 
 	httpReq.Header.Set("Content-Type", "application/json")
 	httpReq.Header.Set("X-Internal-Token", s.ipc.Token)
 
-	resp, err := ipcClient.Do(httpReq)
+	resp, err := s.ipc.client(ipcClient).Do(httpReq)
 	if err != nil {
 		writeJSONResponse(w, http.StatusBadGateway, map[string]string{
 			"error": fmt.Sprintf("confidence report failed: %v", err),

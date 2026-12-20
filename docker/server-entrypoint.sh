@@ -68,6 +68,37 @@ if [ "$needs_env" = "1" ]; then
     printf 'Or use a docker-compose .env file. See docs/quickstart.mdx.\n'
     exit 78  # EX_CONFIG — sysexits.h "configuration error"
   fi
+  if [ "${CREWSHIP_MANAGED_BIND_CHECK:-0}" = 1 ]; then
+    refuse() {
+      echo "crewship managed Docker preflight: $1" >&2
+      exit 78
+    }
+    [ "$(id -u):$(id -g)" = 1003:1003 ] || refuse "expected server 1003:1003"
+    [ "${DOCKER_HOST:-}" = tcp://docker-socket-proxy:2375 ] || refuse "expected the Compose socket proxy"
+    storage=${CREWSHIP_STORAGE_BASE_PATH:-}
+    case "$storage" in
+      /|*[!a-zA-Z0-9_./-]*) refuse "invalid storage path" ;;
+      /*) ;;
+      *) refuse "absolute storage path required" ;;
+    esac
+    [ "$(realpath "$storage")" = "$storage" ] || refuse "use a canonical storage path"
+    for dir in "$storage" /data /var/log/crewship; do
+      [ -d "$dir" ] && [ -w "$dir" ] && [ "$(stat -c '%u:%g:%a' "$dir")" = 1003:1003:700 ] ||
+        refuse "$dir must be a writable private directory owned by 1003:1003 (0700)"
+    done
+    # Inspect through the existing proxy. A nested mount could hide the
+    # launcher's actual daemon-side source, even with a matching parent.
+    format='{{range .Mounts -}}
+      {{if and .RW (eq .Destination "/data")}}{{println "data"}}
+      {{- else if and .RW (eq .Destination "/var/log/crewship")}}{{println "logs"}}
+      {{- else if and .RW (eq .Type "bind") (eq .Source .Destination)}}{{println .Destination}}
+      {{- else}}{{println "invalid"}}{{end -}}
+    {{end}}'
+    layout=$(docker inspect --type container --format "$format" "$(hostname)") ||
+      refuse "cannot inspect server mounts through the Docker proxy"
+    [ "$(printf '%s\n' "$layout" | sort)" = "$(printf '%s\n' "$storage" data logs | sort)" ] ||
+      refuse "expected same-path storage bind, /data and /var/log/crewship only"
+  fi
 fi
 
 # No args = default to `start`; explicit subcommand passes through.

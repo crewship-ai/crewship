@@ -50,7 +50,7 @@ func (s *Server) handlePageWebhook(w http.ResponseWriter, r *http.Request) {
 	req.Header.Set("Content-Type", "application/json")
 	// No agent/internal authorization: the public capability validates its own
 	// scope, revocation and rate limits. Never log a transport error containing URL.
-	resp, err := ipcClient.Do(req)
+	resp, err := s.ipc.client(ipcClient).Do(req)
 	if err != nil {
 		writeJSONResponse(w, 502, map[string]string{"error": "Page webhook connection unavailable"})
 		return

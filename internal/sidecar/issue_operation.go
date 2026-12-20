@@ -94,7 +94,7 @@ func (s *Server) refuseHumanIssueMutation(w http.ResponseWriter, r *http.Request
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("X-Internal-Token", s.ipc.Token)
-	resp, err := ipcClient.Do(req)
+	resp, err := s.ipc.client(ipcClient).Do(req)
 	if err != nil {
 		writeJSONResponse(w, 503, map[string]string{"error": "run_authority_unavailable"})
 		return true

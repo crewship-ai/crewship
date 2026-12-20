@@ -224,7 +224,8 @@ LABEL org.opencontainers.image.source="https://github.com/crewship-ai/crewship" 
 # Refresh inherited libraries too: apk add alone retains vulnerable base packages.
 RUN apk --no-cache upgrade && \
     apk --no-cache add ca-certificates git && \
-    addgroup -g 1001 -S crewship && adduser -u 1001 -S crewship -G crewship
+    addgroup -g 1001 -S crewship && adduser -u 1001 -S crewship -G crewship && \
+    addgroup -g 1003 -S managed && adduser -u 1003 -S managed -G managed
 
 RUN mkdir -p /var/lib/crewship /var/log/crewship /data && \
     chown -R crewship:crewship /var/lib/crewship /var/log/crewship /data

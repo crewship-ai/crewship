@@ -1112,12 +1112,12 @@ func readSourceSignals() ([]docFile, []docFile, error) {
 	// that needlessly expensive. These are the source roots that can contain
 	// API or CLI registrations/tests, plus installer/service source that owns
 	// documented environment variables.
-	for _, root := range []string{"internal", "cmd", "scripts", "tools", "web", "packaging"} {
+	for _, root := range []string{"internal", "cmd", "scripts", "tools", "web", "packaging", "docker"} {
 		err := filepath.Walk(root, func(path string, info os.FileInfo, err error) error {
 			if err != nil {
 				return err
 			}
-			if info.IsDir() || !isInventorySourceFile(path) {
+			if info.IsDir() || !isInventorySourceFile(filepath.ToSlash(path)) {
 				return nil
 			}
 			data, err := os.ReadFile(path)
@@ -1149,7 +1149,7 @@ func isInventorySourceFile(name string) bool {
 	if strings.HasSuffix(name, ".go") {
 		return true
 	}
-	return name == "scripts/install.sh" || name == "packaging/crewship.env.example"
+	return name == "scripts/install.sh" || name == "packaging/crewship.env.example" || name == "docker/docker-compose.managed.yml"
 }
 
 func sourceFor(path string, sources []docFile) string {

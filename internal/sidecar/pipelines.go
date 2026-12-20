@@ -542,7 +542,7 @@ func (s *Server) ipcRequestJSONWithRun(ctx context.Context, method, path string,
 		req.Header.Set("X-Crewship-Run-Token", token)
 	}
 
-	resp, err := ipcClient.Do(req)
+	resp, err := s.ipc.client(ipcClient).Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("call: %w", err)
 	}

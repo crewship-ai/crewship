@@ -17,9 +17,10 @@ Interpreter and library qualification is a subsequent capability (A2). Pilot
 selection is restricted to Codex-only crews. Claude dispatch in a selected crew
 returns an explicit dynamic-ELF/A2 capability error before creation.
 
-The pilot requires a host-native server running under a UID other than 1001
-or 1002. The official server Docker image runs as UID 1001 and is unsupported
-for this pilot; recreating crew runtimes cannot correct that host UID collision.
+The server UID must differ from both 1001 and 1002. The default Docker
+image user remains 1001 for upgrade compatibility. For a dedicated Linux
+installation see the [managed Docker overlay](../guides/install.mdx#managed-launch-in-docker).
+Recreating crew runtimes alone cannot correct a server UID collision.
 
 Before selecting a crew, use the existing CLI environment flow:
 
@@ -313,3 +314,49 @@ Go buffering but needs up to 512 MiB temporary filesystem storage per capture.
 `TMPDIR` may be tmpfs, so this is not a guarantee of lower host or cgroup memory.
 Windows archive capture retains its prior whole-file buffering. Archive
 verification still compares every byte against the same opened host artifact.
+
+### Docker image verification
+
+On Linux amd64 the PR image smoke starts the built server and the stock
+socket proxy. It checks allowed Docker version access and denied secrets
+access. A second process inside the running server uses the production
+resolver against a disposable revision database and the Docker provider
+against a prebuilt crew fixture. The test checks the server-staged launcher,
+runtime attestation, native Codex 0.177.4, and two local Responses exchanges.
+The pilot selector alone grants no outer isolation. The test checks the
+stored consent separately. The crew-only sidecar must authenticate the
+server with its installation root before and after restart and replacement
+on the private bridge, independently of the public port and Responses fixture.
+The smoke checks the same crew and sidecar PID throughout. Each live health
+request verifies the server within a one-second budget. A separate probe in
+the crew requires HTTP 403 without authorization, then HTTP 200 for a
+synthetic crew-scoped run status request with a matching ID and an explicit
+inactive verdict. No user account or real model credential is needed.
+Each run needs exactly one matching command, a completed turn, an explicit zero exit and matching
+output at the CLI and model boundary. The random listing marker stays out
+of the prompt. No model account is involved.
+
+Before qualifying a deployment, use an isolated installation and a test
+workspace with normal chat retention. Record the image digest, immutable
+revision, launcher hash and tool version. Complete the following separately.
+
+1. Provision the exact lock, inspect the revision and obtain crew-scoped
+   consent for outer isolation. Recreate the runtime and verify the admitted
+   `codex.sandbox_preflight` audit for each run against the crew, image,
+   revision, artifact digest and run ID.
+2. Place an unpredictable filename in an empty test directory outside the
+   prompt. Use two new chats with `crewship run <agent> --wait`, requesting
+   only `ls -1 <directory>` and then `command -v ls`. Compare the first
+   answer with the hidden filename and the second with the independently
+   observed path in that crew. For each trace require `run.completed`,
+   no failure, cancellation or timeout, and a final `run.agent_span` of
+   kind `bash` and name `shell` with status `ok`, outcome `completed` and
+   explicit exit code zero. Missing or null evidence fails.
+3. Exercise an approved test URL and a policy-denied test URL through the
+   agent proxy. Match the chat network requests to the expected allow and
+   deny decisions and check receipt only at the allowed test endpoint.
+4. In a separate chat grant normal artifact consent and request an MCP
+   `artifact_create` with a unique title and content. Verify the successful
+   tool span, saved artifact reference and a fresh read of its contents.
+   A textual claim of success alone fails. Record these checks separately
+   from the Docker socket proxy results.

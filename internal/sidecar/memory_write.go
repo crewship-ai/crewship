@@ -1337,7 +1337,7 @@ func (s *Server) sendBoundedHostRequestWithHeaders(r *http.Request, method, path
 		GotConn: func(httptrace.GotConnInfo) { gotConn.Store(true) },
 	}))
 
-	client := ipcClient
+	client := s.ipc.client(ipcClient)
 	if client.Timeout != 0 && client.Timeout < budget {
 		clone := *client
 		clone.Timeout = budget

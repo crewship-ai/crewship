@@ -152,6 +152,9 @@ func (o *Orchestrator) settleSidecar(ctx context.Context, spec sidecarSettleSpec
 			// operator-watchable channel (#1160), not just stdout.
 			spec.onStale(health.SidecarHash)
 		}
+		if !o.matchesIPC(health) {
+			return false, fmt.Errorf("sidecar IPC identity differs or is unavailable; verify the server and recreate the idle crew")
+		}
 		restart := sidecarNeedsRestart(health, spec.desiredMode, spec.desiredDomains, spec.restartFingerprint) ||
 			(spec.desiredMode == "restricted" && spec.networkPolicy != nil && health.AllowPrivateEndpoints != nil && *health.AllowPrivateEndpoints != spec.networkPolicy.AllowPrivateEndpoints) ||
 			crewOnlySidecarMustBeReplaced(health, spec.crewOnly) ||
@@ -195,6 +198,9 @@ func (o *Orchestrator) settleSidecar(ctx context.Context, spec sidecarSettleSpec
 		spec.ipcCfg, spec.routeAuth, spec.members, spec.networkPolicy, spec.mcpServers,
 		spec.configFingerprint, logger, sidecarStartOptions{MCPGatewayV1: spec.mcpGatewayV1}); err != nil {
 		return false, err
+	}
+	if len(o.ipcRoot) != 0 && !o.matchesIPC(checkSidecar(ctx, o.container, spec.containerID)) {
+		return false, fmt.Errorf("started sidecar did not authenticate managed IPC")
 	}
 	return true, nil
 }
@@ -328,7 +334,8 @@ func (o *Orchestrator) EnsureCrewSidecar(ctx context.Context, spec CrewSidecarSp
 	var ipcCfg *SidecarIPCConfig
 	if ipcBaseURL != "" && ipcToken != "" {
 		ipcCfg = &SidecarIPCConfig{
-			CrewOnly: true, BaseURL: ipcBaseURL,
+			InstallationRoot: o.ipcRoot,
+			CrewOnly:         true, BaseURL: ipcBaseURL,
 			Token:  sidecarIPCToken(ipcToken, spec.WorkspaceID, spec.CrewID, o.logger),
 			CrewID: spec.CrewID, WorkspaceID: spec.WorkspaceID, ContainerID: spec.ContainerID,
 		}
@@ -386,7 +393,7 @@ func (o *Orchestrator) ApplyCrewNetworkPolicy(ctx context.Context, spec CrewSide
 	}
 	health := checkSidecar(ctx, o.container, spec.ContainerID)
 	domains := o.crewDesiredDomains(spec.ContainerID, "", spec.AllowedDomains, nil)
-	if health == nil || health.NetworkMode != spec.NetworkMode || (spec.NetworkMode == "restricted" && (health.DomainsHash != DomainsHash(domains) || health.AllowPrivateEndpoints == nil || *health.AllowPrivateEndpoints != effectiveAllowPrivateEndpoints(spec.AllowPrivateEndpoints))) {
+	if !o.matchesIPC(health) || health.NetworkMode != spec.NetworkMode || (spec.NetworkMode == "restricted" && (health.DomainsHash != DomainsHash(domains) || health.AllowPrivateEndpoints == nil || *health.AllowPrivateEndpoints != effectiveAllowPrivateEndpoints(spec.AllowPrivateEndpoints))) {
 		return fmt.Errorf("sidecar has not confirmed the configured network policy")
 	}
 	return nil

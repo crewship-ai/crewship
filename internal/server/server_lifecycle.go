@@ -117,6 +117,19 @@ func (s *Server) Start(ctx context.Context) error {
 		return err
 	}
 	s.startedAt = time.Now()
+	errCh := make(chan error, 3)
+	if s.managedServer != nil {
+		ln, err := net.Listen("tcp4", s.managedServer.Addr)
+		if err != nil {
+			return fmt.Errorf("bind managed IPC listener: %w", err)
+		}
+		defer s.managedServer.Close()
+		go func() {
+			if err := s.managedServer.ServeTLS(ln, "", ""); err != nil && err != http.ErrServerClosed {
+				errCh <- fmt.Errorf("managed IPC server: %w", err)
+			}
+		}()
+	}
 
 	// Recover orphaned RUNNING runs from previous crashes/restarts.
 	// Without this, agents whose runs were interrupted stay RUNNING forever.
@@ -133,8 +146,6 @@ func (s *Server) Start(ctx context.Context) error {
 	ctx, cancel := context.WithCancel(ctx)
 	s.runCtx, s.runCancel = ctx, cancel
 	defer cancel()
-
-	errCh := make(chan error, 2)
 
 	go func() {
 		s.logger.Info("starting HTTP server", "addr", s.httpServer.Addr)
@@ -684,6 +695,9 @@ func (s *Server) Shutdown() error {
 	}
 
 	var firstErr error
+	if s.managedServer != nil {
+		firstErr = s.managedServer.Shutdown(ctx)
+	}
 	if err := s.httpServer.Shutdown(ctx); err != nil {
 		s.logger.Error("http server shutdown error", "error", err)
 		firstErr = err

@@ -213,6 +213,10 @@ func main() {
 		input.Credentials = creds
 	}
 
+	if err := input.IPC.PrepareManagedIPC(context.Background()); err != nil {
+		logger.Error("sidecar refused managed IPC identity", "error", err)
+		os.Exit(1)
+	}
 	if input.NetworkPolicy != nil && input.NetworkPolicy.Mode == "" {
 		input.NetworkPolicy.Mode = "free"
 	}

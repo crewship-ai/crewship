@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/crewship-ai/crewship/internal/cli"
+	"github.com/crewship-ai/crewship/internal/managedipc"
 
 	"github.com/crewship-ai/crewship/internal/admission"
 	api "github.com/crewship-ai/crewship/internal/api"
@@ -195,6 +196,19 @@ var startCmd = &cobra.Command{
 			}(name, previous, existed)
 			if err := os.Setenv(name, serverTemp); err != nil {
 				return err
+			}
+		}
+		var managedIdentity *managedipc.Identity
+		if os.Getenv("CREWSHIP_MANAGED_BIND_CHECK") == "1" {
+			if dataDir.Root != "/data" || noDocker || os.Getenv("DATABASE_URL") != "file:/data/crewship.db" {
+				return fmt.Errorf("managed Docker requires /data and the dedicated SQLite configuration")
+			}
+			if err := managedipc.Inspect(cmd.Context()); err != nil {
+				return err
+			}
+			managedIdentity, err = managedipc.Load(dataDir.Root)
+			if err != nil {
+				return fmt.Errorf("managed IPC: %w", err)
 			}
 		}
 		bootCtx, bootCancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -498,6 +512,12 @@ var startCmd = &cobra.Command{
 			}
 		}
 
+		if managedIdentity != nil {
+			if cfg.Container.InstanceID == "" || cfg.Auth.InternalToken == "" || cfg.Container.Network != "crewship-agents" || cfg.Container.CrewNetworkAll || len(cfg.Container.CrewNetworkCrews) != 0 {
+				return fmt.Errorf("managed IPC requires a stable installation and only the shared internal crew network")
+			}
+			deps.ManagedIPC = managedIdentity
+		}
 		srv := server.New(cfg, logger, deps)
 		closeRestricted, err := startRestrictedTextRuntime(ctx, db.DB, db.Path(), srv.APIRouter(), noDocker, logger)
 		if err != nil {

@@ -64,7 +64,7 @@ func (s *Server) resolveBedrock(r *http.Request, actorID, accountID, model strin
 	}
 	req.Header.Set("X-Internal-Token", s.ipc.Token)
 	req.Header.Set("Content-Type", "application/json")
-	resp, err := bedrockAuthorityClient.Do(req)
+	resp, err := s.ipc.client(bedrockAuthorityClient).Do(req)
 	if err != nil {
 		return nil, errors.New("Bedrock account authority unavailable")
 	}

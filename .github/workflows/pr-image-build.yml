@@ -154,6 +154,16 @@ jobs:
           EXPECTED_SHA: ${{ github.sha }}
         run: bash scripts/ci/smoke-image.sh crewship:pr-build "$EXPECTED_SHA" "$PLATFORM"
 
+      - uses: ./.github/actions/setup-go-embed
+        if: env.PLATFORM == 'linux/amd64'
+        with:
+          go-version-file: go.mod
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        if: env.PLATFORM == 'linux/amd64'
+      - name: Exercise managed Codex through the server image and socket proxy
+        if: env.PLATFORM == 'linux/amd64'
+        run: bash scripts/ci/smoke-managed-image.sh
+
       - name: Save BuildKit export marker
         if: success() && steps.metadata.outputs.cache_to != '' && steps.build.outcome == 'success'
         continue-on-error: true

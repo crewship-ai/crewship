@@ -144,7 +144,7 @@ func (s *Server) handleConnectionReadFiles(w http.ResponseWriter, r *http.Reques
 	}
 	req.Header.Set("X-Internal-Token", s.ipc.Token)
 
-	resp, err := ipcClient.Do(req)
+	resp, err := s.ipc.client(ipcClient).Do(req)
 	if err != nil {
 		writeJSONResponse(w, http.StatusBadGateway, map[string]string{"error": "crewshipd request failed"})
 		return
@@ -218,7 +218,7 @@ func (s *Server) handleConnectionWriteFiles(w http.ResponseWriter, r *http.Reque
 	req.Header.Set("Content-Type", mw.FormDataContentType())
 	req.Header.Set("X-Internal-Token", s.ipc.Token)
 
-	resp, err := ipcClient.Do(req)
+	resp, err := s.ipc.client(ipcClient).Do(req)
 	if err != nil {
 		writeJSONResponse(w, http.StatusBadGateway, map[string]string{"error": "crewshipd request failed"})
 		return
@@ -274,7 +274,7 @@ func (s *Server) resolveCrewIDBySlug(ctx context.Context, slug string) (string, 
 	}
 	req.Header.Set("X-Internal-Token", s.ipc.Token)
 
-	resp, err := ipcClient.Do(req)
+	resp, err := s.ipc.client(ipcClient).Do(req)
 	if err != nil {
 		return "", err
 	}
