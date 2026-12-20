@@ -26,6 +26,7 @@ import (
 // returning (nil, nil) falls through to a default empty-success result.
 // inspect (optional) keys exit codes by ExecID.
 type covContainer struct {
+	probeSandbox
 	mu    sync.Mutex
 	calls []provider.ExecConfig
 	// agentInspects counts the terminal agent-exec inspections, for the
@@ -66,8 +67,8 @@ func (c *covContainer) EnsureCrewRuntime(_ context.Context, _ provider.CrewConfi
 }
 func (c *covContainer) StopCrewRuntime(_ context.Context, _ string) error   { return nil }
 func (c *covContainer) RemoveCrewRuntime(_ context.Context, _ string) error { return nil }
-func (c *covContainer) ContainerStatus(_ context.Context, _ string) (*provider.ContainerStatus, error) {
-	return &provider.ContainerStatus{State: "running"}, nil
+func (c *covContainer) ContainerStatus(_ context.Context, id string) (*provider.ContainerStatus, error) {
+	return &provider.ContainerStatus{ID: id, ImageID: launchDescriptor().ImageID, Uptime: "first", State: "running"}, nil
 }
 func (c *covContainer) Exec(_ context.Context, cfg provider.ExecConfig) (*provider.ExecResult, error) {
 	// Drain stdin once, then hand the recorded call and the router each their

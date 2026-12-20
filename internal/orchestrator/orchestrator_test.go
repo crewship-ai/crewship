@@ -97,6 +97,7 @@ func (m *memState) Close() error { return nil }
 
 // mock container provider
 type mockContainer struct {
+	probeSandbox
 	preflightSucceeds bool // model a successfully delivered merged setup script
 	execResults       []*provider.ExecResult
 	execErr           error
@@ -114,8 +115,8 @@ func (m *mockContainer) EnsureCrewRuntime(_ context.Context, _ provider.CrewConf
 }
 func (m *mockContainer) StopCrewRuntime(_ context.Context, _ string) error   { return nil }
 func (m *mockContainer) RemoveCrewRuntime(_ context.Context, _ string) error { return nil }
-func (m *mockContainer) ContainerStatus(_ context.Context, _ string) (*provider.ContainerStatus, error) {
-	return &provider.ContainerStatus{State: "running"}, nil
+func (m *mockContainer) ContainerStatus(_ context.Context, id string) (*provider.ContainerStatus, error) {
+	return &provider.ContainerStatus{ID: id, ImageID: launchDescriptor().ImageID, Uptime: "first", State: "running"}, nil
 }
 func (m *mockContainer) Exec(_ context.Context, cfg provider.ExecConfig) (*provider.ExecResult, error) {
 	if m.preflightSucceeds && len(cfg.Cmd) == 1 && cfg.Cmd[0] == "sh" && cfg.Stdin != nil {
@@ -595,6 +596,7 @@ func TestRunAgentScrubsCredentials(t *testing.T) {
 		ChatID:      "s1",
 		RunID:       "run-s1",
 		ContainerID: "c1",
+		WorkspaceID: "ws", CrewID: "crew",
 		CLIAdapter:  "CODEX_CLI",
 		UserMessage: "test",
 		TimeoutSecs: 30,
@@ -658,6 +660,7 @@ func TestRunAgentWithSidecar(t *testing.T) {
 		ChatID:      "s1",
 		RunID:       "run-s1",
 		ContainerID: "c1",
+		WorkspaceID: "ws", CrewID: "crew",
 		CLIAdapter:  "CODEX_CLI",
 		UserMessage: "test",
 		TimeoutSecs: 30,
