@@ -23,6 +23,7 @@ import (
 	"github.com/gorilla/websocket"
 
 	"github.com/crewship-ai/crewship/internal/journal"
+	"github.com/crewship-ai/crewship/internal/managedlaunch"
 	"github.com/crewship-ai/crewship/internal/orchestrator"
 	"github.com/crewship-ai/crewship/internal/provider"
 )
@@ -57,7 +58,7 @@ func TestNativeChatJournalDocker(t *testing.T) {
 		"--tmpfs", "/crew:rw,mode=1777", "--tmpfs", "/workspace:rw,mode=1777",
 		"--tmpfs", "/output:rw,mode=1777", "--tmpfs", "/secrets:rw,mode=1777",
 		"--mount", "type=bind,src="+binary+",dst=/fixture,readonly",
-		"--mount", "type=bind,src="+native+",dst=/bin/codex,readonly",
+		"--mount", "type=bind,src="+native+",dst=/opt/native/codex,readonly",
 		"-e", "NATIVE_CHAT_CHILD=1", "alpine:3", "/fixture", "-test.run=^TestNativeChatJournalDocker$", "-test.v", "-test.timeout=130s")
 	out, err := cmd.CombinedOutput()
 	if ctx.Err() != nil {
@@ -177,35 +178,48 @@ func runNativeChat(t *testing.T) {
 	var calls atomic.Int32
 	model := nativeChatModel(t, nonce, proof, &verified, &calls)
 	defer model.Close()
+	file, err := os.Open("/opt/native/codex")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	artifact, err := managedlaunch.CaptureFile(file.Name(), file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	home := t.TempDir()
 	runtime := &artifactSyntheticRuntime{}
 	runtime.nativeExec = func(ctx context.Context, cfg provider.ExecConfig, mcp string) (*provider.ExecResult, error) {
-		// Keep the actual adapter prompt and flags. The networkless, unprivileged
-		// Docker container is the outer sandbox for this single test invocation.
-		i := slices.Index(cfg.Cmd, "codex")
-		if i < 0 || !strings.Contains(cfg.Cmd[len(cfg.Cmd)-1], nonce) {
-			return nil, fmt.Errorf("missing Codex chat prompt")
+		if len(cfg.Cmd) < 4 || cfg.Cmd[0] != managedlaunch.LauncherPath || cfg.Cmd[1] != "--managed-launch" || cfg.ExpectedStartedAt != chatStart || !strings.Contains(cfg.Cmd[len(cfg.Cmd)-1], nonce) {
+			return nil, fmt.Errorf("missing managed Codex chat command")
 		}
-		argv := slices.Clone(cfg.Cmd[i+1:])
+		d, err := managedlaunch.DecodeDescriptor(cfg.Cmd[2])
+		if err != nil || !d.OuterSandbox || d.Artifact != *artifact || d.ImageID != chatImage || !runtime.probed.Load() {
+			return nil, fmt.Errorf("missing offline or artifact evidence")
+		}
+		selected, err := managedlaunch.SelectedEnvironment(d, cfg.Env)
+		if err != nil {
+			return nil, err
+		}
+		argv := cfg.Cmd[3:]
 		sandbox := slices.Index(argv, "--sandbox")
-		if sandbox < 0 || sandbox+1 >= len(argv) || argv[sandbox+1] != "workspace-write" {
+		if sandbox < 0 || sandbox+1 >= len(argv) || argv[sandbox+1] != "danger-full-access" {
 			return nil, fmt.Errorf("unexpected Codex profile")
 		}
-		argv[sandbox+1] = "danger-full-access"
 		argv, replaced, err := localChatArgs(argv, model.URL)
 		if err != nil {
 			return nil, err
 		}
 		t.Logf("native chat: replaced provider selections=%d", replaced)
-		cmd := exec.CommandContext(ctx, "/bin/codex", argv...)
+		cmd := exec.CommandContext(ctx, d.Path, argv...)
 		cmd.Dir = cfg.WorkingDir
-		home := os.Getenv("HOME")
 		codexHome := filepath.Join(home, "codex")
 		if err := os.MkdirAll(codexHome, 0700); err != nil {
 			return nil, err
 		}
 		cmd.Env = []string{"HOME=" + home, "CODEX_HOME=" + codexHome, "PATH=/bin:/usr/bin", "SHELL=/bin/sh", "CREWSHIP_ARTIFACT_SYNTHETIC_MCP=" + mcp}
 		signed := 0
-		for _, v := range cfg.Env {
+		for _, v := range selected {
 			if token, ok := strings.CutPrefix(v, "CREWSHIP_AGENT_TOKEN="); ok && strings.HasPrefix(token, "agtv2.") {
 				signed++
 				cmd.Env = append(cmd.Env, "FIXTURE_AUTH="+token)
@@ -225,7 +239,16 @@ func runNativeChat(t *testing.T) {
 		}
 		return &provider.ExecResult{ExecID: "native-chat", Reader: io.NopCloser(bytes.NewReader(out))}, nil
 	}
-	exerciseArtifactAgent(t, &nativeChatHooks{runtime: runtime, journal: func(w *journal.Writer) orchestrator.JournalEmitter { return chatJournal{w} }, proxyTransport: proxyAuditFixtureTransport{endpoint}, exercise: func(f *artifactPrincipalFixture, host, cookie string) {
+	exerciseArtifactAgent(t, &nativeChatHooks{runtime: runtime, configure: func(o *orchestrator.Orchestrator, w *journal.Writer, f *artifactPrincipalFixture) {
+		mustExec(t, f.rig.db, "UPDATE crews SET allow_codex_outer_sandbox=1 WHERE id=?", f.a.CrewID)
+		o.SetJournal(chatJournal{w})
+		o.SetAuditLog(chatAudit{f, w})
+		o.SetCodexSandboxPolicyResolver(func(ctx context.Context, ws, crew string) (orchestrator.CodexSandboxPolicy, error) {
+			p := orchestrator.CodexSandboxPolicy{Launch: &managedlaunch.Descriptor{Artifact: *artifact, ImageID: chatImage, RevisionID: "fixture", LockSHA256: artifact.SHA256, Binary: "codex", Version: "0.177.4"}}
+			err := f.rig.db.QueryRowContext(ctx, "SELECT allow_codex_outer_sandbox FROM crews WHERE workspace_id=? AND id=?", ws, crew).Scan(&p.Enabled)
+			return p, err
+		})
+	}, proxyTransport: proxyAuditFixtureTransport{endpoint}, exercise: func(f *artifactPrincipalFixture, host, cookie string) {
 		messageID := exerciseNativeSocket(t, f, host, cookie, nonce)
 		if hits.Load() != 1 || runtime.starts.Load() != 1 || !verified.Load() {
 			t.Fatalf("upstream=%d launches=%d verified=%t", hits.Load(), runtime.starts.Load(), verified.Load())
@@ -455,4 +478,59 @@ func verifyNativeDraft(t *testing.T, f *artifactPrincipalFixture, host, cookie, 
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
+}
+
+// The networkless UID 1003 child models the image, lock and launcher attestation.
+// The offline shell uses a fresh directory in this same disposable container.
+// It runs the shell and read-only native ELF, not the UID 1001 kernel launcher.
+// TestCodexOuterActualNativeDocker covers that separate Linux boundary.
+const chatStart = "2026-01-01T00:00:00Z"
+
+var chatImage = "sha256:" + strings.Repeat("a", 64)
+
+type chatAudit struct {
+	f *artifactPrincipalFixture
+	w *journal.Writer
+}
+
+func (chatAudit) RecordAudit(context.Context, string, string, string, string, string, map[string]any) {
+}
+func (a chatAudit) RecordCodexSandboxPreflight(ctx context.Context, e provider.CodexSandboxEvidence) error {
+	return RecordCodexSandboxPreflight(ctx, a.f.rig.db, a.w, e)
+}
+func (*artifactSyntheticRuntime) ContainerStatus(_ context.Context, id string) (*provider.ContainerStatus, error) {
+	return &provider.ContainerStatus{State: "running", ID: id, Uptime: chatStart, ImageID: chatImage}, nil
+}
+func (*artifactSyntheticRuntime) AttestCodexOuterSandbox(_ context.Context, id, crew string, d managedlaunch.Descriptor) error {
+	if id != "mock-container" || crew == "" || !d.OuterSandbox || d.ImageID != chatImage || d.Path != "/opt/native/codex" {
+		return provider.ErrSandboxDenied
+	}
+	return d.Validate()
+}
+func (*artifactSyntheticRuntime) SandboxCapabilities() provider.SandboxCapabilities {
+	return provider.SandboxCapabilities{Offline: true, MaxLifetime: time.Minute}
+}
+func (*artifactSyntheticRuntime) CreateSandbox(_ context.Context, s provider.SandboxSpec) (provider.SandboxRef, error) {
+	if s.ImageID != chatImage || len(s.Mounts) != 0 {
+		return provider.SandboxRef{}, provider.ErrSandboxDenied
+	}
+	dir, err := os.MkdirTemp("", "offline-")
+	return provider.SandboxRef{ID: s.ID, ImageID: s.ImageID, RuntimeID: dir}, err
+}
+func (*artifactSyntheticRuntime) InspectSandbox(_ context.Context, r provider.SandboxRef) (provider.SandboxState, error) {
+	return provider.SandboxState{Running: true, ImageID: r.ImageID}, nil
+}
+func (p *artifactSyntheticRuntime) ExecSandbox(ctx context.Context, r provider.SandboxRef, s provider.SandboxExec) (provider.SandboxExecResult, error) {
+	if !slices.Equal(s.Command, []string{"/bin/sh", "-c", "printf crewship-codex-shell-ok"}) {
+		return provider.SandboxExecResult{}, provider.ErrSandboxDenied
+	}
+	cmd := exec.CommandContext(ctx, s.Command[0], s.Command[1:]...)
+	cmd.Dir = r.RuntimeID
+	cmd.Env = []string{"HOME=" + cmd.Dir, "PATH=" + managedlaunch.SafePath}
+	out, err := cmd.Output()
+	p.probed.Store(err == nil)
+	return provider.SandboxExecResult{Output: string(out)}, err
+}
+func (*artifactSyntheticRuntime) RemoveSandbox(_ context.Context, r provider.SandboxRef) error {
+	return os.Remove(r.RuntimeID)
 }
