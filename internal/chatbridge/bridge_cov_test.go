@@ -21,6 +21,7 @@ import (
 	"github.com/crewship-ai/crewship/internal/orchestrator"
 	"github.com/crewship-ai/crewship/internal/provider"
 	"github.com/crewship-ai/crewship/internal/runauthority"
+	"github.com/crewship-ai/crewship/internal/testutil"
 	"github.com/crewship-ai/crewship/internal/ws"
 )
 
@@ -1272,7 +1273,9 @@ func TestHandleChatMessageCodexBilling(t *testing.T) {
 			if mode == "failed" {
 				ctr.exitCode = 1
 			}
-			b := testBridgeWithContainer(t, resolver, ctr)
+			managed := testutil.NewManagedCodex(t, info.CrewID, ctr)
+			b := testBridgeWithContainer(t, resolver, managed)
+			b.orch.SetManagedLaunchResolver(managed.Resolve)
 			var calls []orchestrator.SubscriptionUsage
 			b.orch.SetSubscriptionUsageRecorder(func(ctx context.Context, u orchestrator.SubscriptionUsage) error {
 				if ctx.Err() != nil {
@@ -1318,7 +1321,9 @@ ERROR approval request failed private-error
 {"type":"item.completed","item":{"type":"command_execution","id":"c","status":"declined","aggregated_output":"private-result"}}
 {"type":"turn.completed","usage":{"input_tokens":10}}
 `}
-	b := testBridgeWithContainer(t, resolver, ctr)
+	managed := testutil.NewManagedCodex(t, info.CrewID, ctr)
+	b := testBridgeWithContainer(t, resolver, managed)
+	b.orch.SetManagedLaunchResolver(managed.Resolve)
 	j := &recordingEntries{}
 	b.orch.SetJournal(j)
 	var text string

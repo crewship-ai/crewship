@@ -2,7 +2,7 @@ package pipeline
 
 import (
 	"context"
-	"encoding/base64"
+	"slices"
 	"strings"
 	"testing"
 
@@ -43,7 +43,7 @@ func TestRoutineCodexDefaultTierReachesRealAdapterCommand(t *testing.T) {
 	info.CLIAdapter = "CODEX_CLI"
 	info.LLMModel = "gpt-6.1-sol"
 	resolver := &orchCovResolver{info: info}
-	r := newOrchRunnerRig(t, container, resolver)
+	r := newCodexRunnerRig(t, container, resolver)
 	res, err := r.RunStep(context.Background(), AgentStepRequest{WorkspaceID: "ws_cov", AuthorCrewID: "crew_cov", AgentSlug: "cov-agent", Adapter: "claude", Model: "claude-sonnet-4-6", Prompt: "Do the task", PipelineID: "routine-model", StepID: "work"})
 	if err != nil {
 		t.Fatal(err)
@@ -51,16 +51,8 @@ func TestRoutineCodexDefaultTierReachesRealAdapterCommand(t *testing.T) {
 	if res.EffectiveModel != "gpt-6.1-sol" || res.EffectiveAdapter != "CODEX_CLI" {
 		t.Fatalf("effective identity not returned: %+v", res)
 	}
-	var b strings.Builder
-	for _, s := range container.execScripts {
-		b.WriteString(s)
-		for _, part := range strings.Split(s, "'") {
-			if raw, err := base64.StdEncoding.DecodeString(part); err == nil {
-				b.Write(raw)
-			}
-		}
-	}
-	if !strings.Contains(b.String(), "gpt-6.1-sol") || strings.Contains(b.String(), "claude-sonnet-4-6") {
+	i := slices.Index(container.managedArgs, "--model")
+	if i < 0 || i+1 >= len(container.managedArgs) || container.managedArgs[i+1] != "gpt-6.1-sol" || strings.Contains(strings.Join(container.managedArgs, " "), "claude-sonnet-4-6") {
 		t.Fatal("cross-provider tier leaked into Codex invocation")
 	}
 }

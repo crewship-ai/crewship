@@ -92,7 +92,7 @@ func TestRunStepCodexSingleAgentSpan(t *testing.T) {
 {"type":"item.completed","item":{"type":"agent_message","text":"done"}}
 {"type":"turn.completed","usage":{"input_tokens":10}}
 `}
-	r := newOrchRunnerRig(t, c, &orchCovResolver{info: info})
+	r := newCodexRunnerRig(t, c, &orchCovResolver{info: info})
 	em := &captureEmitter{}
 	r.journalE = em
 	_, err := r.RunStep(context.Background(), AgentStepRequest{WorkspaceID: "ws_cov", AuthorCrewID: "crew_cov", AgentSlug: "cov-agent", Prompt: "hello", TimeoutSec: 30, PipelineID: "pln_cov", PipelineRunID: "run_cov", StepID: "s1"})
