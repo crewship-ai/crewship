@@ -212,7 +212,11 @@ unprivileged user and mount namespaces, a nested user namespace, private
 bind mounts with read-only remounts, statx mount IDs and executable temporary
 storage. The helper maps only the test user. Inside the CLI namespace the
 process and synthetic server files have UID and GID 1001. The test also
-requires rejection of a writable source, ownership mapped to 1003, a wrong
-installation ID, a wrong trust pin and a nested read-only storage mount.
+requires rejection of a writable source, ownership mapped to 1001:1003,
+1003:1001 or 1003:1003, a wrong installation ID, a wrong trust pin and a
+nested read-only storage mount. Only the initial namespace probe can skip
+on EPERM or ENOSPC. After that, mapping, mount and launch errors fail.
+TestComposeCLIDecisions checks the mappings and error handling without
+creating namespaces.
 A skip gives no execution evidence. Require explicit RUN and PASS for this
 test independently of the helper-level TestComposeReadOnlyBind result.

@@ -107,6 +107,7 @@ func TestComposeSnapshot(t *testing.T) {
 		{"missing secrets", "bootstrap/secrets.env", "missing"},
 		{"wrong mode", "mode", "private"},
 		{"wrong uid", "owner", "ownership"},
+		{"wrong gid", "group", "ownership"},
 		{"missing keyring", "bootstrap/audit-keyring.json", "missing"},
 		{"wrong instance", "id", "mismatch"},
 		{"relocated database", "location", "mismatch"},
@@ -133,6 +134,8 @@ func TestComposeSnapshot(t *testing.T) {
 			case "", "co-located", "mount":
 			case "public":
 				must(t, os.Chmod(path("bootstrap/installations"), 0755))
+			case "group":
+				gid++
 			case "owner":
 				uid++
 			case "id":
