@@ -18,12 +18,6 @@ import (
 )
 
 func managedLaunchResolver(db *sql.DB) orchestrator.ManagedLaunchResolver {
-	return managedLaunchResolverFor(db, false)
-}
-
-// The outer-isolation opt-in qualifies the selected Codex, without banning
-// other adapters from the crew or weakening the existing static pilot.
-func managedLaunchResolverFor(db *sql.DB, mixed bool) orchestrator.ManagedLaunchResolver {
 	return func(ctx context.Context, workspace, crew, adapter string) (*managedlaunch.Descriptor, error) {
 		// These errors reach run diagnostics. Never forward SQL, configuration,
 		// lock contents, paths, identifiers or raw qualification errors.
@@ -53,7 +47,7 @@ func managedLaunchResolverFor(db *sql.DB, mixed bool) orchestrator.ManagedLaunch
 				rows.Close()
 				return nil, unavailable
 			}
-			if !mixed && value != "CODEX_CLI" {
+			if value != "CODEX_CLI" {
 				rows.Close()
 				return nil, errors.New("managed launch: static pilot requires a Codex-only crew")
 			}
@@ -73,15 +67,6 @@ func managedLaunchResolverFor(db *sql.DB, mixed bool) orchestrator.ManagedLaunch
 			return nil, errors.New("managed launch: native mise lock required")
 		}
 		requested, err := devcontainer.RequestedToolchain(nil, miseRaw, []string{adapter})
-		if mixed && err == nil {
-			selected := requested[:0]
-			for _, tool := range requested {
-				if tool.Binary == cli.Binary {
-					selected = append(selected, tool)
-				}
-			}
-			requested = selected
-		}
 		if err != nil || len(requested) != 1 || !requested[0].Exact {
 			return nil, errors.New("managed launch: exact Codex pin required")
 		}
