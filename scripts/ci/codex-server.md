@@ -11,7 +11,12 @@ Compose supporting `!override`, cosign and Python 3.11+. Follow the
 secrets and signature verification. Set `CREWSHIP_SERVER_IMAGE` to the verified
 `ghcr.io/crewship-ai/crewship@sha256:…` digest. The test override selects
 the release image and publishes only on loopback. Keep the default user,
-named volumes, socket proxy and networks.
+named volumes, socket proxy and networks. Before sending the owner token,
+the runner requires project `codex-acceptance`, the Docker, localfs and bbolt
+providers, and no sandbox override. Both internal bridge networks must
+belong to this project. Keep other containers off them during the check.
+Only the server and its stock socket proxy share `crewship-internal`.
+The proxy must have the default API permissions and read-only socket bind.
 
 ```bash
 docker compose -p codex-acceptance -f docker/docker-compose.prod.yml \
@@ -47,4 +52,5 @@ starts an agent. If the server unexpectedly accepts the save, inspect the
 reported slug on the disposable host before retiring the fixture.
 
 Run `python3 -B scripts/ci/test_codex_server.py` for offline checks.
-A skipped or offline run leaves the release image unverified.
+The fixture uses the Docker Compose CLI to render the files without a daemon.
+An offline run leaves the release image unverified.

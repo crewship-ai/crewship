@@ -17,6 +17,10 @@ from urllib.parse import urlencode
 
 DIGEST = r"[a-f0-9]{64}"
 SERVER = "ghcr.io/crewship-ai/crewship@sha256:"
+PROJECT = "codex-acceptance"
+PROXY = "tecnativa/docker-socket-proxy:3.4"
+INTERNAL, AGENTS = "crewship-internal", "crewship-agents"
+SOCKET = "/var/run/docker.sock"
 REASON = ("Crewship 1.0 does not support Codex with tools on the default Docker server (UID 1001). "
           "Choose Claude Code, use Codex with MINIMAL, or use a qualified native installation.")
 READINESS = {"state": "blocked", "reasons": [REASON]}
@@ -74,6 +78,19 @@ def image_binary(image):
         docker("rm", ref)
 
 
+def environment(cfg):
+    values = dict(item.split("=", 1) for item in cfg["Env"])
+    require(len(values) == len(cfg["Env"]), "duplicate environment variable")
+    return values
+
+
+def check_service(container, name, service):
+    labels = container["Config"]["Labels"]
+    require(container["State"]["Running"] is True and container["Name"] == "/" + name
+            and labels["com.docker.compose.project"] == PROJECT
+            and labels["com.docker.compose.service"] == service, "wrong Compose service or project")
+
+
 def check_layout(server, image):
     cfg = server["Config"]
     require(cfg["User"] == image["Config"]["User"] == "crewship"
@@ -81,19 +98,60 @@ def check_layout(server, image):
             and not cfg.get("Cmd") and not image["Config"].get("Cmd")
             and not server["HostConfig"].get("Privileged") and not server["HostConfig"].get("Tmpfs"),
             "unexpected server command, user or overlay")
-    project = cfg["Labels"]["com.docker.compose.project"]
     expected = {"/data": "crewship-db", "/var/lib/crewship": "crewship-data", "/var/log/crewship": "crewship-logs"}
     mounts = {m["Destination"]: m for m in server["Mounts"]}
     require(len(mounts) == len(server["Mounts"]) and mounts.keys() == expected.keys(), "unexpected mounts")
     for path, name in expected.items():
         m = mounts[path]
-        require(m["RW"] is True and m["Type"] == "volume" and m["Name"] == project + "_" + name,
+        require(m["RW"] is True and m["Type"] == "volume" and m["Name"] == PROJECT + "_" + name,
                 "wrong default Compose volume")
-    env = dict(item.split("=", 1) for item in cfg["Env"])
-    require(len(env) == len(cfg["Env"]) and env.get("DATABASE_URL") == "file:/data/crewship.db"
-            and env.get("CREWSHIP_STORAGE_BASE_PATH") == "/var/lib/crewship"
-            and "CREWSHIP_MANAGED_BIND_CHECK" not in env and not any(k.startswith("LD_") for k in env)
+    env = environment(cfg)
+    # An exact set also excludes CREWSHIP_CODEX_SANDBOX_MODE, even when empty.
+    defaults = {"CREWSHIP_CONTAINER_PROVIDER": "docker", "CREWSHIP_STORAGE_PROVIDER": "localfs",
+                 "CREWSHIP_STATE_PROVIDER": "bbolt", "CREWSHIP_STORAGE_BASE_PATH": "/var/lib/crewship",
+                 "CREWSHIP_LOG_PATH": "/var/log/crewship", "CREWSHIP_BOLT_PATH": "/data/state.db"}
+    require({k: v for k, v in env.items() if k.startswith("CREWSHIP_")} == defaults
+            and env.get("DATABASE_URL") == "file:/data/crewship.db"
+            and not any(k.startswith("LD_") for k in env)
+            and not server["HostConfig"].get("ExtraHosts")
             and env.get("DOCKER_HOST") == "tcp://docker-socket-proxy:2375", "unexpected server configuration")
+
+
+def check_proxy(server):
+    proxy = json.loads(docker("container", "inspect", "crewship-docker-proxy"))[0]
+    check_service(proxy, "crewship-docker-proxy", "docker-socket-proxy")
+    image = json.loads(docker("image", "inspect", PROXY))[0]
+    cfg, base = proxy["Config"], image["Config"]
+    expected = environment(base)
+    expected.update(dict.fromkeys("POST CONTAINERS EXEC IMAGES NETWORKS VOLUMES INFO PING VERSION".split(), "1"))
+    expected["EVENTS"] = "0"
+    require(cfg["Image"] == PROXY and proxy["Image"] == image["Id"] and environment(cfg) == expected
+            and all(cfg.get(k) == base.get(k) for k in ("Cmd", "Entrypoint", "User"))
+            and not proxy["HostConfig"].get("Privileged") and not proxy["HostConfig"].get("PortBindings"),
+            "unexpected socket proxy configuration")
+    mount = one(proxy["Mounts"], "unexpected proxy mounts")
+    require(mount["Type"] == "bind" and mount["RW"] is False
+            and mount["Source"] == mount["Destination"] == SOCKET, "wrong socket bind")
+
+    front = server["NetworkSettings"]["Networks"]
+    back = proxy["NetworkSettings"]["Networks"]
+    require(set(front) == {AGENTS, INTERNAL} and set(back) == {INTERNAL}
+            and all("docker-socket-proxy" not in (ep.get("Aliases") or []) for ep in front.values())
+            and "docker-socket-proxy" in back[INTERNAL]["Aliases"], "wrong Compose network attachments")
+    for name in (AGENTS, INTERNAL):
+        net = one(json.loads(docker("network", "inspect", name)), "missing Compose network")
+        members = {server["Id"]: front[name]}
+        if name == INTERNAL:
+            members[proxy["Id"]] = back[name]
+        require(net["Name"] == name and net["Internal"] is True and net["Driver"] == "bridge"
+                and net["Labels"]["com.docker.compose.project"] == PROJECT
+                and net["Labels"]["com.docker.compose.network"] == name
+                and members.keys() == net["Containers"].keys(), "unexpected Compose network or peer")
+        for cid, endpoint in members.items():
+            require(net["Id"] and net["Id"] == endpoint["NetworkID"] and endpoint["EndpointID"]
+                    and net["Containers"][cid]["EndpointID"] == endpoint["EndpointID"], "wrong network endpoint")
+    return dict(proxy=proxy["Id"], proxy_started=proxy["State"]["StartedAt"],
+                networks={name: endpoint["NetworkID"] for name, endpoint in front.items()})
 
 
 def check_process(server, expected):
@@ -117,14 +175,16 @@ def inspect_target(reference, binary):
     image = json.loads(docker("image", "inspect", reference))[0]
     server = json.loads(docker("container", "inspect", "crewship"))[0]
     cfg, ports = server["Config"], server["NetworkSettings"]["Ports"]
-    require(server["State"]["Running"] and cfg["Image"] == reference
-            and server["Image"] == image["Id"] and reference in image["RepoDigests"]
-            and cfg["Labels"]["com.docker.compose.service"] == "crewship", "wrong Compose server image")
+    check_service(server, "crewship", "crewship")
+    require(cfg["Image"] == reference and server["Image"] == image["Id"] and reference in image["RepoDigests"],
+            "wrong Compose server image")
     binding = one(ports["8080/tcp"], "expected a single server port")
     require(binding["HostIp"] == "127.0.0.1" and binding["HostPort"].isdigit(), "loopback publication required")
     check_layout(server, image)
+    transport = check_proxy(server)
     check_process(server["Id"], binary)
-    return dict(server=server["Id"], started=server["State"]["StartedAt"], port=int(binding["HostPort"]))
+    return dict(**transport, project=PROJECT, server=server["Id"],
+                started=server["State"]["StartedAt"], port=int(binding["HostPort"]))
 
 
 @contextlib.contextmanager

@@ -5,6 +5,7 @@ import io
 import json
 import os
 from pathlib import Path
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -172,20 +173,109 @@ class CodexServerTest(unittest.TestCase):
             with patch.object(c, "execute", return_value=response), self.assertRaises(c.Failure):
                 c.verify_signature(image)
 
-    def test_default_named_volumes_are_exact(self):
-        image = {"Config": dict(User="crewship", Entrypoint=["crewship-entrypoint"])}
-        cfg = dict(image["Config"], User="crewship", Labels={"com.docker.compose.project": "probe"},
-                   Env=["CREWSHIP_BOLT_PATH=/data/state.db", "CREWSHIP_LOG_PATH=/var/log/crewship",
-                        "DATABASE_URL=file:/data/crewship.db", "CREWSHIP_STORAGE_BASE_PATH=/var/lib/crewship",
-                        "DOCKER_HOST=tcp://docker-socket-proxy:2375"])
-        mounts = [dict(Destination=dst, Source="/volumes/" + leaf, Type="volume", RW=True,
-                       Name="probe_crewship-" + leaf)
-                  for dst, leaf in [("/data", "db"), ("/var/lib/crewship", "data"), ("/var/log/crewship", "logs")]]
-        server = dict(Config=cfg, Mounts=mounts, HostConfig={})
-        c.check_layout(server, image)
-        for bad in [dict(Name="other"), dict(Type="bind"), dict(RW=False)]:
-            with self.assertRaises(c.Failure):
-                c.check_layout(dict(server, Mounts=[dict(mounts[0], **bad)] + mounts[1:]), image)
+    def test_rendered_compose_before_owner_request(self):
+        # Render the two files used by the manual check. Only daemon-assigned
+        # IDs, image defaults and the Docker inspect envelope are simulated.
+        root = Path(__file__).resolve().parents[2]
+        reference = c.SERVER + "a"*64
+        env = dict(PATH=os.environ["PATH"], HOME=os.environ["HOME"], CREWSHIP_SERVER_IMAGE=reference,
+                   NEXTAUTH_SECRET="fixture", ENCRYPTION_KEY="fixture")
+        raw = subprocess.check_output(["docker", "compose", "--env-file", os.devnull, "-p", "codex-acceptance",
+                                       "-f", "docker/docker-compose.prod.yml", "-f", "scripts/ci/codex-server.compose.yml",
+                                       "config", "--format", "json"], env=env, cwd=root)
+        spec = json.loads(raw)
+        records = {}
+        for name, net in spec["networks"].items():
+            labels = {"com.docker.compose.project": spec["name"], "com.docker.compose.network": name}
+            records["network", name] = dict(Name=net["name"], Id="id-" + name, Internal=net["internal"],
+                                            Driver=net.get("driver", "bridge"), Labels=labels, Containers={})
+        for service, cfg in spec["services"].items():
+            name = cfg["container_name"]
+            cid = "id-" + name
+            base = dict(Env=["PATH=/bin"])
+            if service == "crewship":
+                base.update(User="crewship", Entrypoint=["crewship-entrypoint"])
+                base["Env"].append("CREWSHIP_BOLT_PATH=/data/state.db")
+            image = dict(Id="image-" + name, Config=base, RepoDigests=[cfg["image"]])
+            records["image", cfg["image"]] = image
+            labels = {"com.docker.compose.project": spec["name"], "com.docker.compose.service": service}
+            config = dict(base, Labels=labels, Image=cfg["image"],
+                          Env=base["Env"] + [f"{k}={v}" for k, v in cfg["environment"].items()])
+            mounts = [dict(Type=m["type"], Destination=m["target"], Source=m["source"],
+                           Name=spec["volumes"].get(m["source"], {}).get("name"), RW=not m.get("read_only"))
+                      for m in cfg["volumes"]]
+            networks = {}
+            for key in cfg["networks"]:
+                net = records["network", key]
+                endpoint = name + "-" + key
+                net["Containers"][cid] = dict(EndpointID=endpoint)
+                networks[key] = dict(NetworkID=net["Id"], EndpointID=endpoint, Aliases=[service])
+            ports = {str(m["target"]) + "/tcp": [dict(HostIp=m["host_ip"], HostPort=str(m["published"]))]
+                     for m in cfg.get("ports", [])}
+            records["container", name] = dict(Config=config, State=dict(Running=True, StartedAt="first"), Id=cid,
+                                               Name="/" + name, HostConfig={}, Mounts=mounts, Image=image["Id"],
+                                               NetworkSettings=dict(Ports=ports, Networks=networks))
+
+        def docker(kind, action, name, *args):
+            if kind == "context":
+                return "unix:///fixture"
+            self.assertEqual(action, "inspect")
+            return json.dumps([current[kind, name]])
+
+        current = records
+        with patch.object(c, "docker", side_effect=docker), patch.object(c, "check_process"):
+            self.assertEqual(c.inspect_target(reference, "hash")["project"], "codex-acceptance")
+            for change in ("project", "volume", "volume-type", "volume-ro", "container-provider",
+                           "storage-provider", "state-provider", "override", "extra", "missing", "internal",
+                           "peer", "proxy-project", "alias", "socket", "image", "proxy-env", "network-id"):
+                with self.subTest(change=change), tempfile.TemporaryDirectory() as home:
+                    current = copy.deepcopy(records)
+                    server = current["container", "crewship"]
+                    proxy = current["container", "crewship-docker-proxy"]
+                    front = server["NetworkSettings"]["Networks"]
+                    internal = current["network", "crewship-internal"]
+                    if change == "project":
+                        server["Config"]["Labels"]["com.docker.compose.project"] = "other"
+                    elif change == "volume":
+                        server["Mounts"][0]["Name"] = "other"
+                    elif change == "volume-type":
+                        server["Mounts"][0]["Type"] = "bind"
+                    elif change == "volume-ro":
+                        server["Mounts"][0]["RW"] = False
+                    elif change.endswith("-provider"):
+                        key = "CREWSHIP_" + change.upper().replace("-", "_")
+                        values = server["Config"]["Env"]
+                        values[values.index(key + "=" + spec["services"]["crewship"]["environment"][key])] = key + "=other"
+                    elif change == "override":
+                        server["Config"]["Env"].append("CREWSHIP_CODEX_SANDBOX_MODE=danger-full-access")
+                    elif change == "extra":
+                        front["other"] = {}
+                    elif change == "missing":
+                        del front["crewship-agents"]
+                    elif change == "internal":
+                        internal["Internal"] = False
+                    elif change == "peer":
+                        internal["Containers"]["other"] = {}
+                    elif change == "proxy-project":
+                        proxy["Config"]["Labels"]["com.docker.compose.project"] = "other"
+                    elif change == "alias":
+                        proxy["NetworkSettings"]["Networks"]["crewship-internal"]["Aliases"] = []
+                    elif change == "socket":
+                        proxy["Mounts"][0]["RW"] = True
+                    elif change == "image":
+                        proxy["Image"] = "other"
+                    elif change == "proxy-env":
+                        proxy["Config"]["Env"].append("COMMIT=1")
+                    elif change == "network-id":
+                        front["crewship-internal"]["NetworkID"] = "other"
+                    args = ["probe", "--workspace", "ws", "--crew", "crew", "--output", home + "/result",
+                            "--image", reference]
+                    with patch("sys.argv", args), patch.dict(os.environ, {"CREWSHIP_TOKEN": "fixture"}, clear=True), \
+                            patch.object(c, "verify_signature"), patch.object(c, "image_binary", return_value="hash"), \
+                            patch.object(c, "request") as request, patch("sys.stderr"):
+                        self.assertEqual(c.main(), 1)
+                        request.assert_not_called()
+                        self.assertEqual(json.loads(Path(home, "result").read_text())["phase"], "preflight")
 
 
 if __name__ == "__main__":
