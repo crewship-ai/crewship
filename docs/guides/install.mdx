@@ -233,7 +233,8 @@ xattr -d com.apple.quarantine ./crewship
 Compose server runs as UID 1001. Crewship refuses Codex `CODING` and `FULL`
 on this server, even with crew consent. A native server installed with the
 signed installer can still run agents in Docker. Its image and runtime must
-pass the relevant checks. See [Codex support and alternatives](/guides/cli/codex#server-support)
+pass the relevant checks. Codex tools also require qualified protected host
+capture or a qualified managed launcher. See [Codex support and alternatives](/guides/cli/codex#server-support)
 before choosing a tool profile. Codex `MINIMAL` and Claude Code also need
 a working runtime, so neither resolves the file visibility issue above.
 

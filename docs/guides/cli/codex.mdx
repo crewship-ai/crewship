@@ -17,7 +17,7 @@ server itself inside [Docker Compose](/guides/install#docker-compose).
 | Configuration | What to expect |
 |---|---|
 | Official default Compose server (UID 1001) with Codex `CODING` or `FULL` | Unsupported in 1.0. Crewship rejects new selections and refuses runs for existing agents, including after an upgrade. |
-| Native server with a container runtime and Codex `CODING` or `FULL` | The default nested sandbox uses `workspace-write`. The runtime must support the isolated shell check and the image must support nested execution. |
+| Native server with a container runtime and Codex `CODING` or `FULL` | The default nested sandbox uses `workspace-write`. The image and runtime must pass the isolated shell check. Without a qualified managed launcher, the server also needs protected host capture. |
 | Qualified managed launch with crew-scoped outer isolation | Requires a supported host, explicit crew consent, a locked native executable and a qualified image, launcher and runtime. Consent cannot override a host restriction. |
 | Codex `MINIMAL` | Read-only. Skips the tool-enabled shell check. Choose this profile for replies that need no shell commands. |
 | Claude Code | The Codex restriction does not apply. Select the adapter explicitly and configure its credentials. |
@@ -42,6 +42,14 @@ offline copy of the image with a fresh home and no crew mounts. Nested
 execution checks the Codex sandbox. Outer isolation checks the image shell
 separately from the managed executable. The check repeats after a runtime
 restart.
+
+Without a managed launcher, Crewship must qualify protected host capture
+on the running container. This Linux transport passes the verified command
+and its arguments directly to the runtime. If capture is unavailable,
+Crewship refuses to run Codex tools, even on a native server. It never
+falls back to a writable tmux script or a shell wrapper. Ask the operator
+to check host capture support and the protected output directory before
+retrying, or choose `MINIMAL` for replies without tools.
 
 For nested execution without a managed launcher, the image inventory must
 identify a matching native Codex version and a static Linux executable.
