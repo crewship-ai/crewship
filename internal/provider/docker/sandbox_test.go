@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -190,7 +191,11 @@ func TestSandboxLostCreateResponse(t *testing.T) {
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
 			inspected := 0
+			var mu sync.Mutex
 			p, close := newFakeDockerProvider(t, func(w http.ResponseWriter, r *http.Request) {
+				// Cleanup can arrive on another connection while create unwinds.
+				mu.Lock()
+				defer mu.Unlock()
 				switch {
 				case strings.Contains(r.URL.Path, "/images/"):
 					json.NewEncoder(w).Encode(map[string]any{"Id": spec.ImageID, "Config": map[string]any{}})
@@ -223,6 +228,12 @@ func TestSandboxLostCreateResponse(t *testing.T) {
 					}
 					if strings.HasPrefix(tc, "late") {
 						cancel()
+						// Returning first would race client cancellation with an empty HTTP 200.
+						select {
+						case <-r.Context().Done():
+						case <-time.After(5 * time.Second):
+							t.Error("client did not cancel the create request")
+						}
 						return
 					}
 					// The daemon accepted create, but the client cannot decode its response.
@@ -262,9 +273,9 @@ func TestSandboxLostCreateResponse(t *testing.T) {
 					t.Errorf("unexpected %s %s", r.Method, r.URL.Path)
 				}
 			})
-			defer close()
 			p.cfg.InstanceID = "installation"
 			_, err := p.CreateSandbox(ctx, spec)
+			close() // Wait for all handlers before reading their state.
 			if err == nil || removed != (tc == "owned" || tc == "empty response" || tc == "late owned" || tc == "delete failure") {
 				t.Fatalf("err=%v removed=%v", err, removed)
 			}
