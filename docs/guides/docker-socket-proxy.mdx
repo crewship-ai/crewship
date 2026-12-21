@@ -70,8 +70,7 @@ wired. The relevant service:
       PING: 1        # /_ping
       VERSION: 1     # /version
       EVENTS: 0      # on by default in the image; we never subscribe
-      # Opt in only if you use devcontainer provisioning — see below.
-      # COMMIT: 1
+      COMMIT: 1      # final step of devcontainer provisioning — see below
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock:ro
     networks:
@@ -165,11 +164,12 @@ matches `GET` and nothing else, so the single `POST` variable also gates `PUT`,
 archive into a container and pinging the daemon all need it. There is no
 read-only mode of Crewship that would let you leave it off.
 
-## Devcontainer provisioning is opt-in
+## Devcontainer provisioning
 
 Crews that carry a devcontainer or mise config get a provisioned, cached image
-(`crewNeedsProvision` in `internal/api/crew_runtime_config.go`). The final step
-needs one permission the core allow-list does not grant:
+(`crewNeedsProvision` in `internal/api/crew_runtime_config.go`); the default
+onboarding crew is one of them. The final step needs one permission beyond the
+core allow-list, and the production Compose file grants it by default:
 
 | What | Variable | Endpoint | When |
 | --- | --- | --- | --- |
@@ -199,11 +199,10 @@ default and outside the supported socket-proxy profile. See
 [experimental Podman feature layers](/guides/devcontainers#experimental-podman-feature-layer-cache)
 for the opt-in and its verified-base requirement.
 
-Leave `COMMIT` off and crews with no devcontainer config are unaffected; a crew
-that needs provisioning fails with a `403` on `POST /commit`. If you turn it on,
-be clear about what you are granting: `COMMIT` lets the caller turn any running
+Be clear about what you are granting: `COMMIT` lets the caller turn any running
 container into an image, and `BUILD` lets it run arbitrary `RUN` steps against
-arbitrary base images.
+arbitrary base images. Turn `COMMIT` off only if no crew provisions; a crew that
+needs provisioning then fails with a `403` on `POST /commit`.
 
 Backups that take **complete container environments** (plans or runs with
 *Complete environment*, see [Backup and restore](/guides/backup#complete-container-environments))
@@ -259,8 +258,8 @@ we call" and "the path the proxy matches" would not be caught here.
 The gain is real, it is just narrower than "socket access is now safe". With the
 core profile the daemon stops accepting, from Crewship's network position:
 
-- `POST /build` and `POST /commit` — image build and container-to-image commit
-  (unless you opt in above).
+- `POST /build` — image build (unless you opt in above). `POST /commit` is
+  granted by default for devcontainer provisioning.
 - `/swarm`, `/nodes`, `/tasks`, `/services` — the entire swarm control plane,
   including joining the host to a swarm you control.
 - `/secrets` and `/configs` — swarm secret and config material.

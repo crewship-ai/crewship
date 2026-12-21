@@ -260,12 +260,21 @@ vault, Docker secrets, a Kubernetes secret mount, …).
 The server is reachable on `http://localhost:8080` once the
 healthcheck (`/healthz`) reports healthy — typically within 10 seconds.
 
+The server joins three networks. `crewship-internal` reaches the socket
+proxy and `crewship-agents` reaches crew containers; both are
+`internal: true`. `crewship-egress` is the server's only route out, for
+devcontainer feature and catalog downloads, update checks, CLI and
+integration OAuth, webhooks, notifications and e-mail. Only the server
+joins it. The socket proxy and crew containers never do, so crews have
+no direct route to the internet.
+
 ### Defaults
 
 | Setting | Default | Override |
 |---|---|---|
 | Host port | `8080` | `CREWSHIP_PORT` in `.env` |
 | Database | SQLite at `/data/crewship.db` (named volume `crewship-db`) | `DATABASE_URL` |
+| Server state | audit keyring, internal secrets and identities in `/data` (named volume `crewship-db`) | `CREWSHIP_DATA_DIR` |
 | Storage | local FS at `/var/lib/crewship` (named volume `crewship-data`) | `CREWSHIP_STORAGE_BASE_PATH` |
 | Logs | `/var/log/crewship` (named volume `crewship-logs`) | `CREWSHIP_LOG_PATH` |
 | Container provider | Docker | `CREWSHIP_CONTAINER_PROVIDER` |
@@ -329,7 +338,7 @@ server IP and installation root before use. This leaves Docker host gateway
 names and local model routing unchanged.
 Only the socket proxy sees the Docker socket. Its allowlist is unchanged.
 A validated cached image can be reused without committing a container.
-A fresh provisioning build needs the separately reviewed `COMMIT` opt-in
+A fresh provisioning build uses the `COMMIT` permission, granted by default,
 for its final image snapshot. See [socket proxy permissions](/guides/docker-socket-proxy)
 before enabling any build operations.
 

@@ -27,6 +27,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"sync"
 	"time"
 
 	"github.com/crewship-ai/crewship/internal/inbox"
@@ -69,6 +70,41 @@ func auditIncidentReason(res *journal.VerifyResult) string {
 type auditChainAlerter struct {
 	db     *sql.DB
 	logger *slog.Logger
+
+	// resealPending holds workspaces whose chain tail refused an append
+	// since start, until an OWNER reseals one (#5420). Readiness reports it.
+	resealMu      sync.Mutex
+	resealPending map[string]struct{}
+}
+
+// auditResealHint names the OWNER step a refused workspace chain needs.
+const auditResealHint = "an OWNER reads the tail with `crewship audit head` and attests a new segment with `crewship audit reseal --scope workspace --expected-tail-seq <seq> --expected-tail-hash <hash> --reason <why>`"
+
+func (a *auditChainAlerter) markResealPending(workspaceID string, pending bool) {
+	if a == nil || workspaceID == "" {
+		return
+	}
+	a.resealMu.Lock()
+	defer a.resealMu.Unlock()
+	if !pending {
+		delete(a.resealPending, workspaceID)
+		return
+	}
+	if a.resealPending == nil {
+		a.resealPending = map[string]struct{}{}
+	}
+	a.resealPending[workspaceID] = struct{}{}
+}
+
+// AuditResealPending reports how many workspaces refuse audit appends until an
+// OWNER reseals them.
+func (r *Router) AuditResealPending() int {
+	if r == nil || r.auditAlerts == nil {
+		return 0
+	}
+	r.auditAlerts.resealMu.Lock()
+	defer r.auditAlerts.resealMu.Unlock()
+	return len(r.auditAlerts.resealPending)
 }
 
 type auditChainAlerterKey struct{}
