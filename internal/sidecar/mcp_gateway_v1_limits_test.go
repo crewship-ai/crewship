@@ -374,6 +374,56 @@ func TestMCPGatewayV1_ConnectFailureLogCarriesNoSecrets(t *testing.T) {
 	}
 }
 
+// A failed close of an upstream session is logged with a reason code (and no
+// secret), so the log tells a session the upstream may still hold apart from
+// a slow background close.
+func TestMCPGatewayV1_CloseFailureIsLogged(t *testing.T) {
+	var logs syncBuffer
+	h := newGatewayHarness(t, func(c *ServerConfig) {
+		c.Logger = slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	})
+	up := newFakeMCPUpstream(t, eraLegacy, true)
+	var deletes atomic.Int32
+	up.setRaw(func(w http.ResponseWriter, r *http.Request, rpc upstreamRPC) bool {
+		if r.Method != http.MethodDelete {
+			return false
+		}
+		deletes.Add(1)
+		// Drop the connection: the DELETE fails in transport.
+		conn, _, err := http.NewResponseController(w).Hijack()
+		if err == nil {
+			conn.Close()
+		}
+		return true
+	})
+	const querySecret = "QUERY-SECRET-0123456789abcdef"
+	spec := bearerSpec("srv-1", up)
+	spec.Endpoint += "/?api_key=" + querySecret
+	h.authority.set("agent-a", spec)
+	tok := h.token("agent-a", "run-1")
+	cs := h.mustDial("srv-1", tok, "")
+	if text, isErr := callText(t, cs, "echo", map[string]any{"msg": "x"}); isErr {
+		t.Fatal(text)
+	}
+	h.endRun(tok)
+	deadline := time.Now().Add(5 * time.Second)
+	for !strings.Contains(logs.String(), "could not close upstream session") {
+		if time.Now().After(deadline) {
+			t.Fatalf("close failure not logged (DELETEs seen: %d): %s", deletes.Load(), logs.String())
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	out := logs.String()
+	if !strings.Contains(out, "server_id=srv-1") || !strings.Contains(out, "reason=transport_error") {
+		t.Fatalf("close failure log lacks server or reason: %s", out)
+	}
+	for _, s := range []string{gwSecret, querySecret} {
+		if strings.Contains(out, s) {
+			t.Fatalf("sidecar log carries a secret %q: %s", s, out)
+		}
+	}
+}
+
 // --- finding 7: agent-controlled audit fields are bounded --------------------
 
 // An oversized tool name is refused before the intent is written and before
