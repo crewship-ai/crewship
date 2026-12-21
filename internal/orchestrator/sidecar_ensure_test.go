@@ -397,3 +397,79 @@ func TestSettleSidecar_StopUsesOwnerAndFailurePreventsLaunch(t *testing.T) {
 		})
 	}
 }
+
+// The egress relay is requested only with managed IPC, the containerised
+// server whose crew bridge is internal (#5420). Native and Podman hosts keep
+// the sidecar's direct dial.
+func TestEnsureCrewSidecarRequestsRelayOnlyWithManagedIPC(t *testing.T) {
+	for _, managed := range []bool{false, true} {
+		o, c := ensureCrewOrch("")
+		o.SetIPCConfig("http://host.docker.internal:8080", "fixture-master")
+		if managed {
+			o.SetManagedIPC([]byte("installation"), "fixture-master")
+		}
+		// The scripted container never answers /health with the managed
+		// fingerprint, so the managed launch ends unauthenticated after the
+		// boot payload was written; the payload is what this pins.
+		err := o.EnsureCrewSidecar(context.Background(), CrewSidecarSpec{CrewID: "crew_1", WorkspaceID: "ws_1", ContainerID: "ctr_1", NetworkMode: "free"})
+		if err != nil && !(managed && strings.Contains(err.Error(), "did not authenticate managed IPC")) {
+			t.Fatalf("managed=%v: %v", managed, err)
+		}
+		script, launched := sidecarWasLaunched(c.snapshotScripts())
+		if !launched {
+			t.Fatalf("managed=%v: no sidecar started", managed)
+		}
+		ipc, _ := covDecodeSidecarInput(t, script)["ipc"].(map[string]any)
+		if ipc == nil {
+			t.Fatalf("managed=%v: sidecar booted without IPC config", managed)
+		}
+		if got, _ := ipc["egress_relay"].(bool); got != managed {
+			t.Errorf("managed=%v: egress_relay = %v", managed, got)
+		}
+	}
+}
+
+// #5420: the egress relay checks the policy the crew's running sidecar was
+// settled with, recorded whether the sidecar was started or reused.
+func TestSettleSidecarRecordsEgressPolicy(t *testing.T) {
+	policy := &SidecarNetworkPolicy{Mode: "restricted", AllowedDomains: []string{"llm.corp.example"}, AllowPrivateEndpoints: true}
+	ipc := &SidecarIPCConfig{CrewID: "crew_1", WorkspaceID: "ws_1"}
+
+	started, _ := ensureCrewOrch("")
+	if _, err := started.settleSidecar(context.Background(), sidecarSettleSpec{containerID: "ctr_1", desiredMode: "free", networkPolicy: &SidecarNetworkPolicy{Mode: "free"}, ipcCfg: ipc}); err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := started.SidecarEgressPolicy("crew_1"); !ok || got.Mode != "free" {
+		t.Fatalf("started sidecar recorded %+v, %v", got, ok)
+	}
+
+	reused, _ := ensureCrewOrch(`{"status":"ok","network_mode":"restricted","domains_hash":"` + DomainsHash(policy.AllowedDomains) + `","allow_private_endpoints":true}`)
+	if _, err := reused.settleSidecar(context.Background(), sidecarSettleSpec{containerID: "ctr_1", desiredMode: "restricted", desiredDomains: policy.AllowedDomains, networkPolicy: policy, ipcCfg: ipc}); err != nil {
+		t.Fatal(err)
+	}
+	got, ok := reused.SidecarEgressPolicy("crew_1")
+	if !ok || got.Mode != "restricted" || !got.AllowPrivateEndpoints || len(got.AllowedDomains) != 1 || got.AllowedDomains[0] != "llm.corp.example" {
+		t.Fatalf("reused sidecar recorded %+v, %v", got, ok)
+	}
+	policy.AllowedDomains[0] = "mutated.example"
+	if got, _ := reused.SidecarEgressPolicy("crew_1"); got.AllowedDomains[0] != "llm.corp.example" {
+		t.Fatal("recorded policy aliases the caller's slice")
+	}
+	if _, ok := reused.SidecarEgressPolicy("crew_other"); ok {
+		t.Fatal("policy reported for a crew never settled")
+	}
+}
+
+// The server keeps every recorded policy across its own restarts through the
+// observer.
+func TestSidecarEgressObserverSeesRecordedPolicy(t *testing.T) {
+	o, _ := ensureCrewOrch("")
+	var got []string
+	o.SetSidecarEgressObserver(func(crewID string, p SidecarNetworkPolicy) { got = append(got, crewID+"="+p.Mode) })
+	if _, err := o.settleSidecar(context.Background(), sidecarSettleSpec{containerID: "ctr_1", desiredMode: "free", networkPolicy: &SidecarNetworkPolicy{Mode: "free"}, ipcCfg: &SidecarIPCConfig{CrewID: "crew_1", WorkspaceID: "ws_1"}}); err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0] != "crew_1=free" {
+		t.Fatalf("observer saw %v", got)
+	}
+}

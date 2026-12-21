@@ -1992,7 +1992,12 @@ func (o *Orchestrator) ensureSidecar(ctx context.Context, req *AgentRunRequest, 
 		var ipcCfg *SidecarIPCConfig
 		if ipcBaseURL != "" {
 			ipcCfg = &SidecarIPCConfig{
-				InstallationRoot:    o.ipcRoot,
+				InstallationRoot: o.ipcRoot,
+				// The relay authorizes a crew token only. Every container
+				// run has a crew (a crewless scheduled run uses its
+				// "scheduler-<workspace>" stand-in); without one the sidecar
+				// keeps its direct dial rather than a relay that answers 407.
+				EgressRelay:         len(o.ipcRoot) != 0 && req.CrewID != "",
 				GridCraftEnabled:    o.gridCraftEnabled,
 				CraftSheetEnabled:   o.craftSheetEnabled,
 				GridCraftMCPEnabled: o.gridCraftMCPPilot != nil,

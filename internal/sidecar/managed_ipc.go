@@ -1,11 +1,15 @@
 package sidecar
 
 import (
+	"bufio"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
+	"fmt"
+	"net"
 	"net/http"
+	"net/url"
 	"time"
 
 	"github.com/crewship-ai/crewship/internal/managedipc"
@@ -96,3 +100,81 @@ func (ipc *IPCConfig) fingerprint(ctx context.Context) string {
 	}
 	return ipc.trustID
 }
+
+// relayDial returns the dialer that sends this sidecar's outbound connections
+// through the server's egress relay (#5420), or nil when the relay is not
+// configured: crewshipd asked for it on the boot channel and managed IPC trust
+// is in place. Nil keeps the direct dial, the path on native and Podman hosts.
+//
+// Each dial is a TLS connection to the managed endpoint, verified against the
+// installation root, carrying CONNECT host:port with the crew token. The host
+// is sent unresolved: the crew bridge is internal and has no resolver for
+// public names, and the server resolves, checks and pins the address itself.
+func (ipc *IPCConfig) relayDial() func(ctx context.Context, network, addr string) (net.Conn, error) {
+	if ipc == nil || !ipc.EgressRelay || ipc.transport == nil || ipc.transport.TLSClientConfig == nil || ipc.Token == "" {
+		return nil
+	}
+	tlsCfg := ipc.transport.TLSClientConfig.Clone()
+	tlsCfg.NextProtos = []string{"http/1.1"}
+	token := ipc.Token
+	return func(ctx context.Context, network, addr string) (net.Conn, error) {
+		return dialRelay(ctx, network, addr, managedipc.Address, tlsCfg, token)
+	}
+}
+
+// relayDialTimeout bounds the TLS handshake and the CONNECT exchange; the
+// relay itself bounds its own upstream dial.
+const relayDialTimeout = 15 * time.Second
+
+func dialRelay(ctx context.Context, network, addr, relayAddr string, tlsCfg *tls.Config, token string) (net.Conn, error) {
+	if network != "tcp" && network != "tcp4" && network != "tcp6" {
+		return nil, fmt.Errorf("sidecar: egress relay carries tcp only, not %s", network)
+	}
+	if _, _, err := net.SplitHostPort(addr); err != nil {
+		return nil, fmt.Errorf("sidecar: invalid dial address %q: %w", addr, err)
+	}
+	ctx, cancel := context.WithTimeout(ctx, relayDialTimeout)
+	defer cancel()
+	conn, err := (&tls.Dialer{Config: tlsCfg}).DialContext(ctx, "tcp", relayAddr)
+	if err != nil {
+		return nil, errors.Join(errIPCPeer, err)
+	}
+	if deadline, ok := ctx.Deadline(); ok {
+		_ = conn.SetDeadline(deadline)
+	}
+	req := &http.Request{
+		Method: http.MethodConnect,
+		URL:    &url.URL{Opaque: addr},
+		Host:   addr,
+		Header: http.Header{"Proxy-Authorization": {"Bearer " + token}},
+	}
+	if err := req.Write(conn); err != nil {
+		_ = conn.Close()
+		return nil, fmt.Errorf("sidecar: egress relay request: %w", err)
+	}
+	br := bufio.NewReader(conn)
+	resp, err := http.ReadResponse(br, req)
+	if err != nil {
+		_ = conn.Close()
+		return nil, fmt.Errorf("sidecar: egress relay response: %w", err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		_ = conn.Close()
+		return nil, fmt.Errorf("sidecar: egress relay refused %s: %s", addr, resp.Status)
+	}
+	_ = conn.SetDeadline(time.Time{})
+	if br.Buffered() > 0 {
+		return &bufferedConn{Conn: conn, r: br}, nil
+	}
+	return conn, nil
+}
+
+// bufferedConn serves bytes the relay sent right after its response head
+// before reading from the connection again.
+type bufferedConn struct {
+	net.Conn
+	r *bufio.Reader
+}
+
+func (c *bufferedConn) Read(p []byte) (int, error) { return c.r.Read(p) }

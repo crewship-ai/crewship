@@ -1185,7 +1185,12 @@ type SidecarMemoryConfig struct {
 // forwards it to crewshipd so /keeper/execute can run commands in the right container.
 type SidecarIPCConfig struct {
 	InstallationRoot []byte `json:"installation_root,omitempty"`
-	GridCraftEnabled bool   `json:"gridcraft_enabled,omitempty"`
+	// EgressRelay sends the sidecar's outbound connections through the
+	// server's relay on the managed IPC endpoint instead of dialling them
+	// directly (#5420). Set only with managed IPC, where the crew bridge is
+	// internal and the server holds the only outbound network.
+	EgressRelay      bool `json:"egress_relay,omitempty"`
+	GridCraftEnabled bool `json:"gridcraft_enabled,omitempty"`
 	// CraftSheetEnabled offers the chat run's native Sheet tools (craft_sheet_*).
 	CraftSheetEnabled   bool `json:"craft_sheet_enabled,omitempty"`
 	GridCraftMCPEnabled bool `json:"gridcraft_mcp_enabled,omitempty"`

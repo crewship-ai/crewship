@@ -141,6 +141,8 @@ type Proxy struct {
 	dnsCache   *dnsPositiveCache
 	dnsResolve resolveFunc
 	dialer     *net.Dialer
+	// upstreamDial is ProxyConfig.UpstreamDial (the managed egress relay).
+	upstreamDial func(ctx context.Context, network, addr string) (net.Conn, error)
 }
 
 // ProxyConfig configures the sidecar proxy.
@@ -207,12 +209,18 @@ type ProxyConfig struct {
 	// unexported field. In-package tests already do that directly (see
 	// proxy_test.go's `proxy.transport = …` assignments) and are unaffected.
 	Transport http.RoundTripper
+	// UpstreamDial, when set, replaces the direct resolve-then-pin dial for
+	// every outbound connection (forwarded requests and CONNECT tunnels):
+	// the managed egress relay (#5420), which resolves, checks and pins on
+	// the server. nil keeps the direct dial.
+	UpstreamDial func(ctx context.Context, network, addr string) (net.Conn, error)
 }
 
 // NewProxy creates a forward proxy with credential injection.
 func NewProxy(cfg ProxyConfig) *Proxy {
 	p := &Proxy{
 		credStore:          cfg.CredStore,
+		upstreamDial:       cfg.UpstreamDial,
 		allowlist:          cfg.Allowlist,
 		scrubber:           cfg.Scrubber,
 		logger:             cfg.Logger,
@@ -261,6 +269,9 @@ func NewProxy(cfg ProxyConfig) *Proxy {
 // and the CONNECT tunnel path (handleConnect) call this method so they share
 // ONE dnsPositiveCache instance instead of each building its own.
 func (p *Proxy) dialSSRF(ctx context.Context, network, addr string) (net.Conn, error) {
+	if p.upstreamDial != nil {
+		return p.upstreamDial(ctx, network, addr)
+	}
 	return ssrfDial(ctx, network, addr, p.allowPrivate || p.freeMode, p.dnsResolve, p.dnsCache, p.dialer)
 }
 

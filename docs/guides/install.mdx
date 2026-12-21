@@ -334,8 +334,17 @@ root for 30 years. Missing or damaged identity requires restoring the
 original file alongside its database. For root rotation, stop every crew
 and the server and plan a fresh trust enrollment before the root expires.
 Never replace trust under a running crew. The sidecar verifies the private
-server IP and installation root before use. This leaves Docker host gateway
-names and local model routing unchanged.
+server IP and installation root before use. Docker host gateway names such
+as `host.docker.internal` never routed from the internal crew bridge, and
+still do not. A model on the LAN is reachable only through the server's
+egress relay, and only when the crew may reach private endpoints (see the
+[egress relay](https://github.com/crewship-ai/crewship/blob/main/docs/specs/compose-egress-relay.md)).
+A model on the Docker host is reachable through the host's LAN address or
+its `docker0` gateway (for example `172.17.0.1`). The relay never dials the
+server's own networks (including their gateway addresses) or loopback. A
+crew in free mode may reach private endpoints, so it reaches the Docker
+host and your LAN this way, as its sidecar did before. Use restricted mode
+for a crew that must not.
 Only the socket proxy sees the Docker socket. Its allowlist is unchanged.
 A validated cached image can be reused without committing a container.
 A fresh provisioning build uses the `COMMIT` permission, granted by default,

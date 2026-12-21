@@ -192,6 +192,7 @@ func (o *Orchestrator) settleSidecar(ctx context.Context, spec sidecarSettleSpec
 		}
 	}
 	if !needStart {
+		o.recordSidecarEgress(spec)
 		return false, nil
 	}
 	if err := startSidecarWithOptions(ctx, o.container, spec.containerID, spec.runID, spec.creds, spec.memoryCfg,
@@ -202,7 +203,42 @@ func (o *Orchestrator) settleSidecar(ctx context.Context, spec sidecarSettleSpec
 	if len(o.ipcRoot) != 0 && !o.matchesIPC(checkSidecar(ctx, o.container, spec.containerID)) {
 		return false, fmt.Errorf("started sidecar did not authenticate managed IPC")
 	}
+	o.recordSidecarEgress(spec)
 	return true, nil
+}
+
+// recordSidecarEgress remembers the network policy the crew's running sidecar
+// enforces, so the server's egress relay checks exactly that set (#5420)
+// rather than a database copy that lags behind it.
+func (o *Orchestrator) recordSidecarEgress(spec sidecarSettleSpec) {
+	if spec.ipcCfg == nil || spec.ipcCfg.CrewID == "" || spec.networkPolicy == nil {
+		return
+	}
+	policy := *spec.networkPolicy
+	policy.AllowedDomains = append([]string(nil), policy.AllowedDomains...)
+	o.sidecarEgress.Store(spec.ipcCfg.CrewID, policy)
+	if observe, _ := o.sidecarEgressObserver.Load().(func(string, SidecarNetworkPolicy)); observe != nil {
+		observe(spec.ipcCfg.CrewID, policy)
+	}
+}
+
+// SetSidecarEgressObserver is told every policy recordSidecarEgress records,
+// so the server can keep it across its own restarts while the crew's sidecar
+// keeps running.
+func (o *Orchestrator) SetSidecarEgressObserver(fn func(crewID string, policy SidecarNetworkPolicy)) {
+	o.sidecarEgressObserver.Store(fn)
+}
+
+// SidecarEgressPolicy is the network policy the crew's sidecar was last
+// settled with in this server process; false when none is known (for
+// instance a sidecar started before the server restarted and not settled
+// since).
+func (o *Orchestrator) SidecarEgressPolicy(crewID string) (SidecarNetworkPolicy, bool) {
+	v, ok := o.sidecarEgress.Load(crewID)
+	if !ok {
+		return SidecarNetworkPolicy{}, false
+	}
+	return v.(SidecarNetworkPolicy), true
 }
 
 // execSidecarStop requires a confirmed zero exit status. A health response
@@ -335,6 +371,7 @@ func (o *Orchestrator) EnsureCrewSidecar(ctx context.Context, spec CrewSidecarSp
 	if ipcBaseURL != "" && ipcToken != "" {
 		ipcCfg = &SidecarIPCConfig{
 			InstallationRoot: o.ipcRoot,
+			EgressRelay:      len(o.ipcRoot) != 0 && spec.CrewID != "",
 			CrewOnly:         true, BaseURL: ipcBaseURL,
 			Token:  sidecarIPCToken(ipcToken, spec.WorkspaceID, spec.CrewID, o.logger),
 			CrewID: spec.CrewID, WorkspaceID: spec.WorkspaceID, ContainerID: spec.ContainerID,
