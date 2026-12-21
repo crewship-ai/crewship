@@ -32,13 +32,18 @@ func covCredStub(t *testing.T) *clitest.StubServer {
 	return stub
 }
 
-func TestCredAssignRunE_EnvVarNameRequired(t *testing.T) {
+// Without --env-var-name the CLI sends no variable and lets the server derive
+// it (a provider login or a model API key) or ask for one (anything else).
+func TestCredAssignRunE_EnvVarNameOptional(t *testing.T) {
 	stub := covCredStub(t)
-	_ = stub
+	stub.OnPost("/api/v1/agents/"+covAgentIDCli8+"/credentials", clitest.JSONResponse(201, map[string]any{"id": "asn-1"}))
 
-	err := credAssignCmd.RunE(credAssignCmd, []string{"anthropic-key", "viktor"})
-	if err == nil || !strings.Contains(err.Error(), "--env-var-name is required") {
-		t.Errorf("expected env-var-name required; got %v", err)
+	if err := credAssignCmd.RunE(credAssignCmd, []string{"anthropic-key", "viktor"}); err != nil {
+		t.Fatalf("assign without --env-var-name: %v", err)
+	}
+	calls := stub.CallsFor("POST", "/api/v1/agents/"+covAgentIDCli8+"/credentials")
+	if len(calls) != 1 || strings.Contains(string(calls[0].Body), "env_var_name") {
+		t.Fatalf("request = %+v, want one call without env_var_name", calls)
 	}
 }
 

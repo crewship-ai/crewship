@@ -54,7 +54,7 @@ Run `codex login` on your own machine, then store the **whole**
 ```bash
 crewship credential create --name "ChatGPT Plus · jana" \
   --type PROVIDER_LOGIN --provider OPENAI --mode subscription --from-file ~/.codex/auth.json
-crewship credential assign "ChatGPT Plus · jana" codex-reviewer --env-var-name OPENAI_API_KEY
+crewship credential assign "ChatGPT Plus · jana" codex-reviewer
 crewship credential get "ChatGPT Plus · jana"       # plan, owner, expiry, refresh state
 ```
 

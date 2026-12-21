@@ -21,16 +21,38 @@ var ErrAgentInBandFailure = errors.New("agent-reported in-band failure")
 
 // inBandError carries the user-facing message while keeping the machine-readable
 // identity in Unwrap, so Error() stays clean copy for chat and journal.
-type inBandError struct{ msg string }
+type inBandError struct {
+	msg string
+	// status is the provider's HTTP status the CLI reported for the failed
+	// turn (401 for a rejected key), 0 when it reported none.
+	status int
+}
 
 func (e *inBandError) Error() string { return e.msg }
 func (e *inBandError) Unwrap() error { return ErrAgentInBandFailure }
+
+// InBandFailureStatus is the provider HTTP status an agent-reported failure
+// carries (401 when the provider rejected the credential), 0 for any other
+// error. Callers key off this number, never off the quoted prose.
+func InBandFailureStatus(err error) int {
+	var e *inBandError
+	if errors.As(err, &e) {
+		return e.status
+	}
+	return 0
+}
 
 // NewInBandFailureError wraps a user-facing message as an agent-reported
 // in-band failure. This is the only constructor — production (RunAgent) and
 // the tests that pin the downstream classification both go through it, so a
 // test can't accidentally assert against an error shape that never ships.
 func NewInBandFailureError(msg string) error { return &inBandError{msg: msg} }
+
+// NewInBandFailureStatusError is NewInBandFailureError for a failure the
+// provider answered with an HTTP status (InBandFailureStatus reads it back).
+func NewInBandFailureStatusError(msg string, status int) error {
+	return &inBandError{msg: msg, status: status}
+}
 
 // inBandFailure tracks a run-level failure that the agent CLI reported *in
 // band* — inside its own event stream — while still exiting 0.
@@ -243,13 +265,16 @@ func (f *inBandFailure) Err() error {
 		detail = detail[:inBandDetailCap] + "…"
 	}
 	label := f.label()
+	var msg string
 	switch {
 	case detail != "" && label != "":
-		return NewInBandFailureError(fmt.Sprintf("agent reported a failed run (%s): %s", label, detail))
+		msg = fmt.Sprintf("agent reported a failed run (%s): %s", label, detail)
 	case detail != "":
-		return NewInBandFailureError("agent reported a failed run: " + detail)
+		msg = "agent reported a failed run: " + detail
 	case label != "":
-		return NewInBandFailureError(fmt.Sprintf("agent reported a failed run (%s) — the CLI exited 0 but its own final event says the turn failed; check the journal for that event", label))
+		msg = fmt.Sprintf("agent reported a failed run (%s) — the CLI exited 0 but its own final event says the turn failed; check the journal for that event", label)
+	default:
+		msg = "agent reported a failed run — the CLI exited 0 but its own final event says the turn failed (a refusal, an internal CLI error, or an exhausted quota); check the journal for that event"
 	}
-	return NewInBandFailureError("agent reported a failed run — the CLI exited 0 but its own final event says the turn failed (a refusal, an internal CLI error, or an exhausted quota); check the journal for that event")
+	return NewInBandFailureStatusError(msg, f.status)
 }

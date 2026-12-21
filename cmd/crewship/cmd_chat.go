@@ -164,7 +164,31 @@ func printChatTranscriptParts(messages []map[string]any, md *cli.MarkdownRendere
 		if !strings.HasSuffix(out, "\n") {
 			fmt.Println()
 		}
+		// A failed run keeps the CLI's own words as the content and puts
+		// Crewship's explanation (which credential, what to run) in an error
+		// part; the flattened view would otherwise drop the explanation.
+		for _, e := range chatErrorParts(m, content) {
+			fmt.Printf("%sError:%s %s\n", cli.Red, cli.Reset, sanitizeTerminal(e))
+		}
 	}
+}
+
+// chatErrorParts returns the text of a message's error parts, skipping one
+// that only repeats its content.
+func chatErrorParts(m map[string]any, content string) []string {
+	parts, _ := m["parts"].([]any)
+	var out []string
+	for _, p := range parts {
+		part, _ := p.(map[string]any)
+		if t, _ := part["type"].(string); t != "error" {
+			continue
+		}
+		text, _ := part["content"].(string)
+		if text = strings.TrimSpace(text); text != "" && text != strings.TrimSpace(content) {
+			out = append(out, text)
+		}
+	}
+	return out
 }
 
 // chatReactCmd groups the three reaction subcommands. Wraps

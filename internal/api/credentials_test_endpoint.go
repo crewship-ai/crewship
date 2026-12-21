@@ -593,9 +593,18 @@ func (h *CredentialHandler) TestStored(w http.ResponseWriter, r *http.Request) {
 	if res.Supported {
 		meta["valid"] = res.Valid
 	}
+	// The provider's status tells a refused key (401/403) from a check that
+	// could not reach the provider; readiness reports only the former.
+	if res.Status != 0 {
+		meta["status"] = res.Status
+	}
 	if res.Error != "" {
 		meta["error"] = res.Error
 	}
+	// The verdict holds for the value that was tested and no other: a
+	// refresh, rotation or write-back stores new ciphertext, and readiness
+	// compares this fingerprint with the current one before it repeats it.
+	meta["value_version"] = credentialValueVersion(encValue)
 	recordCredentialEventBestEffort(r.Context(), h.db, h.logger, credID, AuditEventTest, "", clientIP(r), meta)
 
 	writeJSON(w, http.StatusOK, res)
