@@ -128,6 +128,30 @@ when the authority is there but the token lacks the `instance:admin` scope, the
 message names that scope), 404 for a
 restricted account, and 500 for a database failure.
 
+## `crewship audit reseal-status`
+
+Shows whether the selected workspace's audit chain admits new entries or needs
+an explicit new segment, and why. For the instance authority it also shows the
+instance chain. Any member of the workspace can read it; it changes nothing.
+The web app shows the same state in Settings › Audit log.
+
+```bash
+crewship audit reseal-status
+crewship audit reseal-status --format json
+```
+
+The authenticated `GET /api/v1/audit/reseal-status` serves it for the
+workspace selected by the request (the `X-Workspace-ID` header the CLI sends).
+Request: no body and no query parameters. Response: `workspace_id`,
+`workspace_name` and `workspace`, plus `instance` only for the instance
+authority. Each chain carries `needs_reseal`, `reason`
+(`signing_key_unavailable` or `chain_integrity`, omitted when the chain admits
+entries), `tail_seq`, `tail_at` and `can_reseal`, which says whether the caller
+may start a new segment of that chain.
+Statuses: 200 for a successful read, 400 for a missing workspace, 401 for
+missing authentication, 403 for a workspace the caller cannot access, 500 for
+a database failure, and 503 when the audit signing keys are unavailable.
+
 ## `crewship audit reseal`
 
 After investigating a missing audit key or an integrity alert, the current
