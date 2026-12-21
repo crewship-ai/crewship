@@ -61,6 +61,19 @@ func instanceResealAuthority(ctx context.Context, q instanceOwnerQuerier, actorI
 	return nil
 }
 
+// nameInstanceAdmins runs the one-time instance-admin bootstrap (the same one
+// every other instance-admin check runs) before an instance-scope authority
+// check, so a fresh instance whose admins were never named by an earlier
+// request still finds them. It writes, so it runs before the caller opens its
+// own transaction. With an instance OWNER configured there is nothing to name.
+func (r *Router) nameInstanceAdmins(ctx context.Context) error {
+	if backup.InstanceOwnerConfigured() {
+		return nil
+	}
+	_, err := ensureInstanceAdminBootstrap(ctx, r.db)
+	return err
+}
+
 // instanceResealBasis is recorded next to an instance checkpoint, so the
 // trail says on what authority it was attested: nil for the configured
 // instance OWNER, the instance-admin basis when no owner is configured.
@@ -146,6 +159,12 @@ func (r *Router) resealAudit(w http.ResponseWriter, request *http.Request) {
 	if (input.Scope != "instance" && input.Scope != "workspace") || (input.Scope == "workspace") != (input.WorkspaceID != "") || input.ExpectedTailSeq == nil || input.ExpectedTailHash == nil || *input.ExpectedTailSeq < 0 || len(*input.ExpectedTailHash) > 128 || (*input.ExpectedTailSeq > 0 && *input.ExpectedTailHash == "") || len(input.Reason) < 8 || len(input.Reason) > 512 {
 		replyError(w, 400, "Scope, exact old tail and an 8-512 character reason are required")
 		return
+	}
+	if input.Scope == "instance" {
+		if err := r.nameInstanceAdmins(request.Context()); err != nil {
+			r.replyResealFailure(w, err)
+			return
+		}
 	}
 	if err := auditResealAuthority(request, r.db, input.Scope, input.WorkspaceID); err != nil {
 		r.replyResealFailure(w, err)

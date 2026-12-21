@@ -60,6 +60,10 @@ func (r *Router) rotateAuditSigningKey(w http.ResponseWriter, request *http.Requ
 		replyError(w, 400, "An 8-512 character reason is required")
 		return
 	}
+	if err := r.nameInstanceAdmins(request.Context()); err != nil {
+		replyInternalError(w, r.logger, "name instance admins", err)
+		return
+	}
 	if err := auditResealAuthority(request, r.db, "instance", ""); err != nil {
 		r.replyResealFailure(w, err)
 		return

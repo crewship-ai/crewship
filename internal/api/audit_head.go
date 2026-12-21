@@ -8,11 +8,21 @@ import (
 
 // auditHead supplies the exact CAS input for a separately reviewed OWNER
 // checkpoint. Reading it does not attest to historical integrity.
+// auditHeadPattern is the audit tail read's route; authedAdminAny gives it
+// the instance-scope answer (instanceScopeRequired).
+const auditHeadPattern = "/api/v1/admin/audit/head"
+
 func (r *Router) auditHead(w http.ResponseWriter, request *http.Request) {
 	scope, workspace := request.URL.Query().Get("scope"), request.URL.Query().Get("workspace_id")
 	if (scope != "instance" && scope != "workspace") || (scope == "workspace" && workspace == "") {
 		replyError(w, 400, "Scope and matching workspace identity are required")
 		return
+	}
+	if scope == "instance" {
+		if err := r.nameInstanceAdmins(request.Context()); err != nil {
+			r.replyResealFailure(w, err)
+			return
+		}
 	}
 	tx, err := r.db.BeginTx(request.Context(), &sql.TxOptions{ReadOnly: true})
 	if err != nil {

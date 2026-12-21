@@ -333,8 +333,9 @@ func (r *Router) authedAdmin(method, pattern string, h http.HandlerFunc) {
 func (r *Router) authedAdminAny(method, pattern string, h http.HandlerFunc) {
 	r.adminRoutes = append(r.adminRoutes, adminRoute{Method: method, Pattern: pattern})
 	var next http.Handler = r.adminWorkspace(true, r.requireAdminFloorMW(scopeSelf, h))
-	// A route that names its workspace in the path is never an instance read.
-	if !strings.Contains(pattern, "{workspaceId}") {
+	// The OWNER's audit tail read is the one instance read that takes
+	// ?scope=instance; the others answer as before.
+	if pattern == auditHeadPattern {
 		next = r.instanceScopeRequired(next)
 	}
 	r.mux.Handle(method+" "+pattern, r.authMw.RequireAuth(next))
@@ -345,17 +346,21 @@ func (r *Router) authedAdminAny(method, pattern string, h http.HandlerFunc) {
 // administrator whose token is not scoped for instance:admin. The general
 // rule (#5930) answers such a token like any account outside the instance,
 // with "workspace_id is required", which sends the instance OWNER looking for
-// a workspace that the instance scope must not have (#5984). It reads no
-// workspace reference: the instance scope has none, and the handler refuses
-// such a token for the instance scope with 403 whatever workspace is named. A
+// a workspace that the instance scope must not have (#5984). Such a caller
+// gets the handler's own answer instead: a restricted member is not found, an
+// administrator without the instance authority is told the authority is
+// missing, and the authority is told the token lacks the instance:admin
+// scope. It reads no workspace reference: the instance scope has none. A
 // request that does not name the instance scope goes on unchanged.
 func (r *Router) instanceScopeRequired(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		if req.URL.Query().Get("scope") == "instance" && !canScope(req.Context(), scopeInstanceAdmin) {
 			if u := UserFromContext(req.Context()); u != nil {
 				if ok, _, err := instanceAdminStatus(req.Context(), r.db, u.ID); err == nil && ok {
-					replyError(w, http.StatusForbidden, "This token is not scoped for instance administration: use a token with the instance:admin scope, or an unscoped CLI token from crewship login")
-					return
+					if err := auditResealAuthority(req, r.db, "instance", ""); err != nil {
+						r.replyResealFailure(w, err)
+						return
+					}
 				}
 			}
 		}
