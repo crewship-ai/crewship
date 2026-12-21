@@ -1,0 +1,1 @@
+- **Podman storage warnings now include local free space when available.** If the server cannot access the default rootful Podman image directory, the server log reports free space on the covering mount and marks the actual image capacity as unknown. This estimate never triggers cleanup.
