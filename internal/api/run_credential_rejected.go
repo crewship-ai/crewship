@@ -7,10 +7,11 @@ package api
 // (reason model_credential_rejected); this file notes the refusal against
 // the credential, so readiness and the doctor report it like a failed test.
 //
-// It errs toward saying nothing. The refusal is noted only when the named
-// credential is one the run's agent is delivered, and only when its stored
-// value has not changed since the run started (a rotation or refresh in
-// between means the refused value is no longer the stored one).
+// It errs toward saying nothing. The refusal is noted only when the run
+// update comes from the host (the master token the chat bridge uses), only
+// when the named credential is one the run's agent is delivered, and only
+// when its stored value has not changed since the run started (a rotation or
+// refresh in between means the refused value is no longer the stored one).
 
 import (
 	"context"
@@ -23,6 +24,14 @@ const runCredentialRejectedReason = "model_credential_rejected"
 
 func (h *InternalHandler) noteRunCredentialRejection(ctx context.Context, agentID, runID, startedTS string, md map[string]any) {
 	if md == nil || md["reason"] != runCredentialRejectedReason || agentID == "" {
+		return
+	}
+	// Only the host's chat bridge classifies a 401 and names the credential.
+	// A workspace- or crew-bound token (a sidecar, a container) can finish
+	// its own run as FAILED, but must not mark a credential other crews
+	// share as refused, so its note is ignored.
+	if InternalTokenWorkspaceFromContext(ctx) != "" || InternalTokenCrewFromContext(ctx) != "" {
+		h.logger.Debug("run credential rejection from a bound token ignored", "run_id", runID)
 		return
 	}
 	credID, _ := md["credential_id"].(string)
