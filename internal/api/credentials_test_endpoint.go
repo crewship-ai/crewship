@@ -601,6 +601,10 @@ func (h *CredentialHandler) TestStored(w http.ResponseWriter, r *http.Request) {
 	if res.Error != "" {
 		meta["error"] = res.Error
 	}
+	// The verdict holds for the value that was tested and no other: a
+	// refresh, rotation or write-back stores new ciphertext, and readiness
+	// compares this fingerprint with the current one before it repeats it.
+	meta["value_version"] = credentialValueVersion(encValue)
 	recordCredentialEventBestEffort(r.Context(), h.db, h.logger, credID, AuditEventTest, "", clientIP(r), meta)
 
 	writeJSON(w, http.StatusOK, res)

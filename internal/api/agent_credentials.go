@@ -221,34 +221,59 @@ func (h *AgentHandler) ListCredentials(w http.ResponseWriter, r *http.Request) {
 	}
 	rows.Close()
 
-	// Slots are planned over the agent's WHOLE set, visible or not, because a
-	// fold or a provider slot may only take a variable nobody else holds, and
-	// that is a property of the set. Visibility filters the answer afterwards.
-	planned := make([]deliveredCredential, len(all))
-	for i, c := range all {
-		planned[i] = deliveredCredential{ID: c.CredentialID, EnvVar: c.EnvVarName,
-			Type: c.CredType, Provider: c.CredProvider, LoginMode: c.loginMode}
+	// What each row is delivered as comes from the delivery resolution
+	// itself: the same query, the same filters (status, lease, Bedrock
+	// selection), the same order and the same slot plan, host-bound
+	// withholding included. A second planner here would agree with delivery
+	// only until the first of them changed.
+	delivered, notices, err := loadDeliveredCredentials(r.Context(), h.db, agentID)
+	if err != nil {
+		replyInternalError(w, h.logger, "list agent credentials: delivery", err)
+		return
 	}
-	plan := planDeliverySlots(planned)
+	slots := map[string][]string{}
+	for _, d := range delivered {
+		slots[d.ID] = append(slots[d.ID], d.EnvVar)
+	}
+	noticeFor := map[string]deliveredSlotNotice{}
+	for _, n := range notices {
+		if _, seen := noticeFor[n.CredentialID]; !seen && n.Delivered == "" {
+			noticeFor[n.CredentialID] = n
+		}
+	}
 
 	var result []agentCredentialResponse
-	for i, c := range all {
-		if plan[i].slot == "" {
-			if n := plan[i].notice; n != nil {
-				c.NotDelivered = n.Reason
-				if n.ConflictingCredentialID != "" {
-					// The holder may be a credential this caller cannot see;
-					// its id or name must not reach them through this row.
-					holder := "another credential"
-					if name, ok := visible[n.ConflictingCredentialID]; ok && name != "" {
-						holder = "credential " + name
-					}
-					c.NotDelivered = "it would be delivered as " + plan[i].wanted + ", which " + holder + " already occupies"
+	for _, c := range all {
+		if got := slots[c.CredentialID]; len(got) > 0 {
+			// A credential bound to several slots is delivered once per slot;
+			// the row keeps its own slot when delivery has it.
+			slot := got[0]
+			for _, s := range got {
+				if s == c.EnvVarName {
+					slot = s
+					break
 				}
 			}
-		} else if plan[i].slot != c.EnvVarName {
-			c.RequestedEnvVarName = c.EnvVarName
-			c.EnvVarName = plan[i].slot
+			if slot != c.EnvVarName {
+				c.RequestedEnvVarName = c.EnvVarName
+				c.EnvVarName = slot
+			}
+		} else if n, ok := noticeFor[c.CredentialID]; ok {
+			c.NotDelivered = n.Reason
+			if n.ConflictingCredentialID != "" {
+				// The holder may be a credential this caller cannot see;
+				// its id or name must not reach them through this row.
+				holder := "another credential"
+				if name, ok := visible[n.ConflictingCredentialID]; ok && name != "" {
+					holder = "credential " + name
+				}
+				c.NotDelivered = "it would be delivered as " + n.Wanted + ", which " + holder + " already occupies"
+			}
+			if n.HostBound {
+				c.NotDelivered = "its approved hosts are not allowed by the crew's network settings"
+			}
+		} else {
+			c.NotDelivered = "it is not active for this agent (status, an expired lease, or the agent's model account setting)"
 		}
 		if _, ok := visible[c.CredentialID]; !ok {
 			continue

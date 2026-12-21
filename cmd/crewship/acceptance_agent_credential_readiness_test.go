@@ -71,7 +71,7 @@ func startAgentReadinessServer(t *testing.T) string {
 	mustExec(`INSERT INTO agent_credentials (id, agent_id, credential_id, env_var_name, priority, created_at)
 		VALUES ('ac-bad', 'agent-bad', 'cred-bad', 'ANTHROPIC_API_KEY', 0, datetime('now'))`)
 	mustExec(`INSERT INTO credential_audit (id, credential_id, workspace_id, event_type, metadata_json, occurred_at)
-		VALUES ('aud-bad', 'cred-bad', ?, 'TEST', '{"supported":true,"valid":false,"status":401,"error":"Invalid API key"}', '2026-12-21T10:00:00Z')`, acrWorkspaceID)
+		VALUES ('aud-bad', 'cred-bad', ?, 'TEST', '{"supported":true,"valid":false,"status":401,"error":"Invalid API key","value_version":"6d229884c1268bb0"}', '2026-12-21T10:00:00Z')`, acrWorkspaceID)
 
 	router, err := api.NewRouter(db, "this-is-a-32-char-test-secret-pad", logger)
 	if err != nil {
@@ -175,7 +175,7 @@ func TestAcceptance_AgentCredentialReadiness_RejectedKey(t *testing.T) {
 	if err != nil {
 		t.Fatalf("agent credential-readiness: %v\n%s", err, out)
 	}
-	for _, want := range []string{"REJECTED", "BAD_KEY", "Invalid API key", `crewship credential rotate "BAD_KEY" --value-stdin`} {
+	for _, want := range []string{"REJECTED", "BAD_KEY", "Invalid API key", `crewship credential rotate BAD_KEY --value-stdin`} {
 		if !strings.Contains(out, want) {
 			t.Errorf("output missing %q:\n%s", want, out)
 		}

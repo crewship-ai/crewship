@@ -124,8 +124,12 @@ This command only reports. Granting a credential is a separate step:
 				switch {
 				case mc.Rejected != "":
 					fmt.Printf("Agent %s (%s): model credential REJECTED by the provider — %s rejected %s at its last check (%s): %s.\n",
-						label, out.Adapter, provider, name, mc.RejectedAt, mc.Rejected)
-					fmt.Printf("Runs will fail with 401 until it is replaced: crewship credential rotate %q --value-stdin\n\n", name)
+						label, out.Adapter, provider, sanitizeTerminal(name), mc.RejectedAt, sanitizeTerminal(mc.Rejected))
+					ref := name
+					if mc.CredentialName == "" {
+						ref = "<credential>"
+					}
+					fmt.Printf("Runs will fail with 401 until it is replaced: crewship credential rotate %s --value-stdin\n\n", shellArg(ref))
 				case mc.LoginExpired:
 					fmt.Printf("Agent %s (%s): model credential is an expired login that could not be renewed; log in again.\n\n", label, out.Adapter)
 				default:

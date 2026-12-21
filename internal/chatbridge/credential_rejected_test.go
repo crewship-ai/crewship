@@ -9,8 +9,10 @@ import (
 	"github.com/crewship-ai/crewship/internal/orchestrator"
 )
 
-// A run the provider answered 401 tells the person which credential it
-// refused and how to replace it, instead of the CLI's "Fix external API key".
+// A run the provider answered 401 says the provider refused the model
+// credential and how to find and replace it, instead of the CLI's "Fix
+// external API key". The message is shown to every chat member, so it names
+// no credential (a provider account is hidden below manage).
 func TestRejectedCredentialMessage(t *testing.T) {
 	info := &ChatInfo{
 		AgentSlug:   "badkey",
@@ -20,25 +22,27 @@ func TestRejectedCredentialMessage(t *testing.T) {
 			ID: "cred-bad", EnvVarName: "ANTHROPIC_API_KEY", PlainValue: "sk-ant-api03-x",
 			Type: "API_KEY", Provider: "ANTHROPIC",
 		}},
-		CredentialNames: map[string]string{"cred-bad": "BAD_KEY"},
 	}
 	runErr := fmt.Errorf("run agent: %w", orchestrator.NewInBandFailureStatusError(
 		"agent reported a failed run (api_error 401): Invalid API key · Fix external API key", 401))
 
 	msg, meta := rejectedCredentialMessage(runErr, info)
-	for _, want := range []string{"Anthropic rejected the credential BAD_KEY (401)", `crewship credential rotate "BAD_KEY" --value-stdin`, "crewship credential assign <credential> badkey"} {
+	for _, want := range []string{"Anthropic rejected this agent's model credential (401)", "crewship agent credential-readiness badkey", "crewship credential rotate <credential> --value-stdin"} {
 		if !strings.Contains(msg, want) {
 			t.Errorf("message %q lacks %q", msg, want)
 		}
 	}
-	if meta["reason"] != credentialRejectedCode || meta["credential_name"] != "BAD_KEY" || meta["credential_id"] != "cred-bad" {
+	if strings.Contains(msg, "BAD_KEY") || strings.Contains(msg, "cred-bad") {
+		t.Errorf("the message names the credential to every chat member: %q", msg)
+	}
+	if meta["reason"] != credentialRejectedCode || meta["credential_name"] != nil || meta["credential_id"] != nil {
 		t.Errorf("meta = %v", meta)
 	}
 
-	// Without the name the message still says what to check.
-	info.CredentialNames = nil
-	if msg, _ := rejectedCredentialMessage(runErr, info); !strings.Contains(msg, "crewship agent credential-readiness badkey") {
-		t.Errorf("nameless message %q", msg)
+	// A slug that is not safe to paste is not pasted.
+	info.AgentSlug = "x$(id)"
+	if msg, _ := rejectedCredentialMessage(runErr, info); strings.Contains(msg, "$(id)") {
+		t.Errorf("an unsafe slug reached the command: %q", msg)
 	}
 	// Any other failure is left to the existing classification.
 	if msg, _ := rejectedCredentialMessage(orchestrator.NewInBandFailureStatusError("overloaded", 529), info); msg != "" {

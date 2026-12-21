@@ -26,7 +26,9 @@ package api
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -304,37 +306,42 @@ func (h *AgentHandler) CredentialReadiness(w http.ResponseWriter, r *http.Reques
 }
 
 // credentialLastCheckRejected reports the provider's refusal when the latest
-// check of the credential's current value failed: the newest TEST, CREATED or
-// ROTATE event is a TEST that the provider answered invalid. A later rotation
-// or re-creation is a new value, so it clears the verdict. Returns "" when the
-// value was never checked, passed, or could not be checked (no probe for the
-// provider, or a failure other than 401/403, which says nothing about the key).
+// check of the credential's CURRENT value failed with 401/403. A check records
+// a fingerprint of the ciphertext it tested (credentialValueVersion); every
+// write of a new value (rotation, refresh, OAuth renewal, sidecar write-back,
+// escalation supply) stores new ciphertext, so a verdict about an older value
+// no longer matches and is dropped. Returns "" when the value was never
+// checked, passed, could not be checked (no probe, or a failure other than
+// 401/403, which says nothing about the key), or was checked before checks
+// recorded the fingerprint.
 func credentialLastCheckRejected(ctx context.Context, db *sql.DB, credID string) (string, string, error) {
-	var event, meta, at string
-	err := db.QueryRowContext(ctx, `SELECT event_type, COALESCE(metadata_json,''), occurred_at
-		FROM credential_audit
-		WHERE credential_id = ? AND event_type IN (?, ?, ?)
-		ORDER BY occurred_at DESC, rowid DESC LIMIT 1`,
-		credID, string(AuditEventTest), string(AuditEventCreated), string(AuditEventRotate)).Scan(&event, &meta, &at)
+	var meta, at, enc string
+	err := db.QueryRowContext(ctx, `SELECT COALESCE(a.metadata_json,''), a.occurred_at, COALESCE(c.encrypted_value,'')
+		FROM credential_audit a
+		JOIN credentials c ON c.id = a.credential_id
+		WHERE a.credential_id = ? AND a.event_type = ?
+		ORDER BY a.occurred_at DESC, a.rowid DESC LIMIT 1`,
+		credID, string(AuditEventTest)).Scan(&meta, &at, &enc)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", "", nil
 	}
 	if err != nil {
 		return "", "", err
 	}
-	if event != string(AuditEventTest) || meta == "" {
-		return "", "", nil
-	}
 	var m struct {
-		Supported bool   `json:"supported"`
-		Valid     *bool  `json:"valid"`
-		Status    int    `json:"status"`
-		Error     string `json:"error"`
+		Supported    bool   `json:"supported"`
+		Valid        *bool  `json:"valid"`
+		Status       int    `json:"status"`
+		Error        string `json:"error"`
+		ValueVersion string `json:"value_version"`
 	}
-	if json.Unmarshal([]byte(meta), &m) != nil || !m.Supported || m.Valid == nil || *m.Valid {
+	if meta == "" || json.Unmarshal([]byte(meta), &m) != nil || !m.Supported || m.Valid == nil || *m.Valid {
 		return "", "", nil
 	}
 	if m.Status != http.StatusUnauthorized && m.Status != http.StatusForbidden {
+		return "", "", nil
+	}
+	if m.ValueVersion == "" || m.ValueVersion != credentialValueVersion(enc) {
 		return "", "", nil
 	}
 	reason := strings.TrimSpace(m.Error)
@@ -342,4 +349,12 @@ func credentialLastCheckRejected(ctx context.Context, db *sql.DB, credID string)
 		reason = "the provider did not accept it"
 	}
 	return reason, at, nil
+}
+
+// credentialValueVersion fingerprints a stored ciphertext. Encryption uses a
+// fresh nonce per write, so two writes of the same plaintext differ too: the
+// fingerprint names one stored value, not a secret, and reveals nothing of it.
+func credentialValueVersion(encrypted string) string {
+	sum := sha256.Sum256([]byte(encrypted))
+	return hex.EncodeToString(sum[:8])
 }

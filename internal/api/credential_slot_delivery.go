@@ -45,7 +45,6 @@ package api
 import (
 	"log/slog"
 
-	"github.com/crewship-ai/crewship/internal/bedrock"
 	"github.com/crewship-ai/crewship/internal/credname"
 	"github.com/crewship-ai/crewship/internal/providerlogin"
 )
@@ -103,9 +102,6 @@ func resolveDeliverySlots(delivered []deliveredCredential) ([]deliveredCredentia
 type deliverySlotPlan struct {
 	slot   string
 	notice *deliveredSlotNotice
-	// wanted is the variable a row lost to another credential, set only when
-	// the row is not delivered for that reason.
-	wanted string
 }
 
 // planDeliverySlots decides every row's slot without changing the slice, by
@@ -141,9 +137,8 @@ func planDeliverySlots(delivered []deliveredCredential) []deliverySlotPlan {
 			continue
 		}
 		if holder, taken := claimedBy[folded]; taken {
-			plan[i].wanted = folded
 			plan[i].notice = &deliveredSlotNotice{
-				CredentialID: d.ID, Requested: requested,
+				CredentialID: d.ID, Requested: requested, Wanted: folded,
 				ConflictingCredentialID: holder,
 				Reason:                  "it would be delivered as " + folded + ", which credential " + holder + " already occupies",
 			}
@@ -166,8 +161,7 @@ func planDeliverySlots(delivered []deliveredCredential) []deliverySlotPlan {
 // login's file path (".codex/auth.json"); neither says which variable it is,
 // and the orchestrator picks a login by its type and provider, never by the
 // variable. Every other credential is folded onto the variable its name
-// obviously meant (#1657), and a model API key whose name cannot be folded
-// ("Claude key") falls back to its provider's key variable.
+// obviously meant (#1657); one that cannot be folded is not delivered.
 func derivedDeliverySlot(d deliveredCredential) (slot, reason string, ok bool) {
 	if d.Type == providerlogin.Type {
 		mode := d.LoginMode
@@ -182,11 +176,12 @@ func derivedDeliverySlot(d deliveredCredential) (slot, reason string, ok bool) {
 	if folded, ok := credname.Canonical(d.EnvVar); ok {
 		return folded, "the name is not a legal environment variable, so it was delivered as ", true
 	}
-	if d.Type == string(CredTypeAPIKey) && providerlogin.Canonical(d.Provider) != bedrock.Provider {
-		if slot := providerlogin.DeliveryFor(d.Provider, providerlogin.ModeAPIKey).Target; slot != "" && credname.Valid(slot) {
-			return slot, "the name cannot be an environment variable, so the key is delivered under its provider's key variable, ", true
-		}
-	}
+	// A model API key is deliberately NOT given its provider's key variable
+	// here. Crew links key by name, so doing so would hand "Claude key" to
+	// every agent of the crew as ANTHROPIC_API_KEY, including an agent paid
+	// by a subscription login, which could then bill the key without a word.
+	// Granting a key under a variable is the operator's explicit
+	// `credential assign`.
 	return "", "", false
 }
 

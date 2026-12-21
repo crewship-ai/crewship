@@ -14,11 +14,12 @@ const credentialRejectedCode = "model_credential_rejected"
 // rejectedCredentialMessage explains a run the provider answered with 401.
 //
 // The CLI's own text ("Invalid API key · Fix external API key") points at
-// the CLI's login screen, which a Crewship agent does not have. The person
-// needs to know which credential the provider refused and where to replace it.
-// The credential is the one readiness says pays for this agent's model; when
-// that cannot be told, the message still says what to check. Returns "" for
-// any other failure.
+// the CLI's login screen, which a Crewship agent does not have. The message
+// is stored once and shown to everyone in the chat, and the model credential
+// is a provider account whose name is withheld below the manage role, so it
+// names no credential: it points at readiness, which names the credential to
+// those allowed to see it and says how to replace it. Returns "" for any
+// other failure.
 func rejectedCredentialMessage(runErr error, info *ChatInfo) (string, map[string]any) {
 	if orchestrator.InBandFailureStatus(runErr) != http.StatusUnauthorized || info == nil {
 		return "", nil
@@ -29,23 +30,25 @@ func rejectedCredentialMessage(runErr error, info *ChatInfo) (string, map[string
 		provider = "The model provider"
 	}
 	meta := map[string]any{"reason": credentialRejectedCode, "status": http.StatusUnauthorized}
-	name := ""
-	if report.CredentialID != "" {
-		meta["credential_id"] = report.CredentialID
-		name = info.CredentialNames[report.CredentialID]
-	}
 	agent := info.AgentSlug
-	if agent == "" {
+	if !slugSafe(agent) {
 		agent = "<agent>"
 	}
-	if name == "" {
-		return fmt.Sprintf("%s rejected this agent's credential (401). "+
-			"Check which one it uses with `crewship agent credential-readiness %s`, "+
-			"then replace it in Credentials or assign another one.", provider, agent), meta
+	return fmt.Sprintf("%s rejected this agent's model credential (401), so the agent could not answer. "+
+		"See which credential it is and how to replace it with `crewship agent credential-readiness %s`; "+
+		"replace its value with `crewship credential rotate <credential> --value-stdin`.", provider, agent), meta
+}
+
+// slugSafe reports whether s can be pasted into a shell command as is.
+func slugSafe(s string) bool {
+	if s == "" {
+		return false
 	}
-	meta["credential_name"] = name
-	return fmt.Sprintf("%s rejected the credential %s (401), so this agent could not answer. "+
-		"Replace its value with `crewship credential rotate %q --value-stdin`, "+
-		"or assign another credential with `crewship credential assign <credential> %s`.",
-		provider, name, name, agent), meta
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-' || c == '_' || c == '.') {
+			return false
+		}
+	}
+	return true
 }

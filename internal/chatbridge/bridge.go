@@ -128,13 +128,10 @@ type ChatInfo struct {
 	// ExpiredLogins: provider logins left out of Credentials because their
 	// access token expired and could not be renewed (resolve expired_logins).
 	ExpiredLogins []orchestrator.ExpiredLogin
-	// CredentialNames maps a delivered credential's id to its display name,
-	// so a failure can say which credential the provider rejected.
-	CredentialNames map[string]string
-	TimeoutSecs     int
-	WorkspaceID     string
-	MemoryEnabled   bool
-	CrewMembers     []orchestrator.CrewMember
+	TimeoutSecs   int
+	WorkspaceID   string
+	MemoryEnabled bool
+	CrewMembers   []orchestrator.CrewMember
 	// ConnectedCrews is what a LEAD may dispatch across. Empty for every
 	// other role: only a lead orchestrates.
 	ConnectedCrews        []orchestrator.ConnectedCrew
