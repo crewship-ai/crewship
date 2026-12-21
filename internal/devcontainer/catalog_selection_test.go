@@ -1,6 +1,7 @@
 package devcontainer
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"os"
@@ -83,22 +84,96 @@ func TestCatalogCLICustomerChoices(t *testing.T) {
 	}
 }
 
+// tagBuilder stores the tag only when its build succeeds, like a real
+// build-only engine; wedge makes a successful build still return an error.
+type tagBuilder struct {
+	recordingBuilder
+	present bool
+	wedge   bool
+}
+
+func (b *tagBuilder) Build(ctx context.Context, contextDir, tag string, onLine func(string)) error {
+	err := b.recordingBuilder.Build(ctx, contextDir, tag, onLine)
+	if err == nil {
+		b.present = true
+		if b.wedge {
+			return errors.New("builder wedged after export")
+		}
+	}
+	return err
+}
+
+func (b *tagBuilder) ImageExists(context.Context, string) (bool, error) { return b.present, nil }
+
 func TestCatalogCLIBuildOnly(t *testing.T) {
 	cfg := &Config{Image: "debian:12"}
 	plan, err := EnsureAdapterCLIs(cfg, "", []string{"CODEX_CLI"})
 	require.NoError(t, err)
-	b := &probingBuilder{recordingBuilder: recordingBuilder{available: true}, exists: true}
+	b := &tagBuilder{recordingBuilder: recordingBuilder{available: true}}
 	p := NewBuildOnlyProvisioner(b, nil, nil)
-	build := func() (*ProvisionResult, error) {
-		return p.ProvisionByBuild(t.Context(), cfg.Image, cfg, plan.MiseConfig, WithRequiredBinaries(plan.Binaries), WithCatalogSelection(plan))
+	build := func(opts ...ProvisionOption) (*ProvisionResult, error) {
+		return p.ProvisionByBuild(t.Context(), cfg.Image, cfg, plan.MiseConfig, append([]ProvisionOption{WithRequiredBinaries(plan.Binaries), WithCatalogSelection(plan)}, opts...)...)
 	}
-	result, err := build()
-	if err != nil || b.calls != 1 || !strings.Contains(b.dockerfile, "codex expected "+plan.Catalog[0].Version) || result.CheckCatalogSelection(plan) != nil {
-		t.Fatalf("missing build check: %v, calls=%d", err, b.calls)
-	}
+
+	// A failed version assertion produces no tag and fails the build.
 	b.err = errors.New("version assertion failed")
 	_, err = build()
-	require.Error(t, err, "old tag masked a failed build")
+	require.Error(t, err)
+	require.False(t, b.present)
+
+	// The first successful build carries the check in its Dockerfile.
+	b.err = nil
+	result, err := build()
+	require.NoError(t, err)
+	require.Equal(t, 2, b.calls)
+	require.Contains(t, b.dockerfile, "codex expected "+plan.Catalog[0].Version)
+	require.NoError(t, result.CheckCatalogSelection(plan))
+
+	// The tag at this hash was produced by a checked build: a cache hit
+	// skips the builder (#1779) and still counts as checked.
+	result, err = build()
+	require.NoError(t, err)
+	require.Equal(t, 2, b.calls, "cache hit ran the builder")
+	require.NoError(t, result.CheckCatalogSelection(plan))
+
+	// A forced rebuild that fails is not rescued by the existing tag.
+	b.err = errors.New("version assertion failed")
+	_, err = build(WithForceRebuild(true))
+	require.Error(t, err, "old tag masked a failed forced rebuild")
+}
+
+// A builder that wedges after producing the image is still recovered when a
+// catalog version is checked: the tag did not exist before this build.
+func TestCatalogCLIBuildOnlyWedgeRecovery(t *testing.T) {
+	cfg := &Config{Image: "debian:12"}
+	plan, err := EnsureAdapterCLIs(cfg, "", []string{"CODEX_CLI"})
+	require.NoError(t, err)
+	b := &tagBuilder{recordingBuilder: recordingBuilder{available: true}, wedge: true}
+	p := NewBuildOnlyProvisioner(b, nil, nil)
+	result, err := p.ProvisionByBuild(t.Context(), cfg.Image, cfg, plan.MiseConfig, WithRequiredBinaries(plan.Binaries), WithCatalogSelection(plan))
+	require.NoError(t, err)
+	require.NoError(t, result.CheckCatalogSelection(plan))
+}
+
+// The in-build shell check trims surrounding whitespace, including a CR,
+// like the Go inventory parser, and rejects a different or multi-line value.
+func TestCatalogBuildCheckTrimsLikeParser(t *testing.T) {
+	cli, ok := AdapterCLIFor("CODEX_CLI")
+	require.True(t, ok)
+	for value, want := range map[string]bool{
+		"codex-cli " + cli.Version + "\r\n": true,
+		"  " + cli.Version + "  \n":         true,
+		cli.Version + "\n":                  true,
+		"codex-cli 0.1.0\n":                 false,
+		cli.Version + "\nextra\n":           false,
+	} {
+		dir := t.TempDir()
+		script := strings.ReplaceAll(catalogBuildCheck([]AdapterCLI{cli}), toolchainDirectory, dir)
+		cmd := exec.Command("sh", "-c", `printf 0 > "$D/codex.status"; printf "$V" > "$D/codex.version"; `+script)
+		cmd.Env = append(os.Environ(), "D="+dir, "V="+value)
+		out, err := cmd.CombinedOutput()
+		require.Equal(t, want, err == nil, "%q: %s", value, out)
+	}
 }
 
 func TestCatalogCLICacheHitChecksInventory(t *testing.T) {

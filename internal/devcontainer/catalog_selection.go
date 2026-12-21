@@ -38,8 +38,11 @@ func catalogBuildCheck(selection []AdapterCLI) string {
 		}
 		file := shellQuote(toolchainDirectory + "/" + cli.Binary)
 		message := shellQuote(fmt.Sprintf("%s expected %s, observed unknown or different version. Check the installer and rebuild the environment.", cli.Binary, cli.Version))
+		// Trim surrounding whitespace (including a CR) the way the Go
+		// inventory parser does; a multi-line value still matches nothing.
 		fmt.Fprintf(&script, `test "$(cat %s.status)" = 0 || { echo %s >&2; exit 1; }
-case "$(cat %s.version)" in %s) ;; *) echo %s >&2; exit 1 ;; esac
+v=$(cat %s.version); v=${v%%"${v##*[![:space:]]}"}; v=${v#"${v%%%%[![:space:]]*}"}
+case "$v" in %s) ;; *) echo %s >&2; exit 1 ;; esac
 `, file, message, file, strings.Join(forms, "|"), message)
 	}
 	return script.String()

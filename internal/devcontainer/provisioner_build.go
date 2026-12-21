@@ -226,15 +226,17 @@ func (p *Provisioner) provisionByBuild(ctx context.Context, baseImage string, cf
 	// dispatch used to jump over that check entirely, so an unchanged crew on
 	// macOS rebuilt the identical tag every time — about six minutes for a
 	// no-op, where the Docker path returns at once (#1779).
-	// A mutable tag cannot prove a catalog version. For these builds let
-	// the builder reuse layers, including the version assertion, instead.
-	if prober, ok := p.builder.(ImageProber); ok && !o.forceRebuild && check == "" {
+	// The catalog version check is a step of the build and part of the tag's
+	// hash, so a tag at this hash exists only if a build ran that check and
+	// passed it: the hit counts as checked.
+	if prober, ok := p.builder.(ImageProber); ok && !o.forceRebuild {
 		if exists, probeErr := prober.ImageExists(ctx, tag); probeErr == nil && exists {
 			requirements.Toolchain = p.inspectToolchain(ctx, tag, o.requiredBinaries)
 			p.logger.Info("using cached image", "tag", tag)
 			emitEvt(ProvisionEvent{Step: ProvStepCacheHit, Status: ProvStatusCompleted, Tag: tag})
 			emitEvt(ProvisionEvent{Step: ProvStepReady, Status: ProvStatusCompleted, Tag: tag, DurationMs: elapsedMs(runStart)})
 			return &ProvisionResult{
+				buildChecked: o.catalog,
 				CachedImage:  tag,
 				ConfigHash:   hash,
 				Requirements: requirements,
@@ -330,7 +332,10 @@ func (p *Provisioner) provisionByBuild(ctx context.Context, baseImage string, cf
 	}, o.forceRebuild)
 	spans.Mark("build_image")
 	if err != nil {
-		if o.forceRebuild || check != "" {
+		// Without forceRebuild the tag did not exist before this build (the
+		// cache hit above returns first, under the per-tag lock), so a tag now
+		// present was produced by this build, including its version check.
+		if o.forceRebuild {
 			return fail(ProvStepImageBuildStart, err)
 		}
 		// The builder may have produced the image and then wedged (Apple's
