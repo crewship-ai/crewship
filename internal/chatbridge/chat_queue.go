@@ -1043,25 +1043,24 @@ func (b *Bridge) keepWaitingForCredential(
 ) error {
 	waiting := info.HumanAuthority != nil &&
 		b.queue.AddWait(ctx, chatqueue.Wait{ChatID: chatID, MessageID: messageID, UserID: userID, AgentID: info.AgentID, Provider: provider, Authority: encodeAuthority(info.HumanAuthority)}) == nil
-	text := credentialWaitResendText
-	if waiting {
-		text = credentialWaitAnsweredText
-	}
+	text := credentialWaitText(info, waiting)
 	noteMeta := map[string]any{"reason": notRunCredentialCode, "waiting_for_credential": waiting}
 	if provider != "" {
 		noteMeta["provider"] = provider
 	}
+	addExpiredLoginMeta(noteMeta, info)
 	refusal, kept := keep(fmt.Errorf("agent %s has no model credential", info.AgentID), notRunCredentialCode, text, noteMeta)
 	if kept == nil && waiting {
 		// The message was not saved, so nothing can run later.
 		_ = b.queue.DeleteWait(context.WithoutCancel(ctx), chatID, messageID)
 		waiting = false
-		text = credentialWaitResendText
+		text = credentialWaitText(info, false)
 	}
 	meta := map[string]any{"reason": notRunCredentialCode, "code": notRunCredentialCode, "waiting_for_credential": waiting, "agent_slug": info.AgentSlug, "crew_slug": info.CrewSlug}
 	if provider != "" {
 		meta["provider"] = provider
 	}
+	addExpiredLoginMeta(meta, info)
 	for k, v := range kept {
 		if _, taken := meta[k]; !taken {
 			meta[k] = v
@@ -1069,6 +1068,42 @@ func (b *Bridge) keepWaitingForCredential(
 	}
 	streamFn(ws.ChatEvent{Type: "error", Content: text, Metadata: meta})
 	return refusal
+}
+
+// credentialWaitText is the note of a message kept because the agent has no
+// model credential. When a provider login expired it says which one and
+// what fixes it, by name only: internal IDs stay in the metadata.
+func credentialWaitText(info *ChatInfo, waiting bool) string {
+	if len(info.ExpiredLogins) == 0 {
+		if waiting {
+			return credentialWaitAnsweredText
+		}
+		return credentialWaitResendText
+	}
+	text := orchestrator.ExpiredLoginMessage(info.ExpiredLogins)
+	if waiting {
+		return text + " Your message is kept and will be answered after that."
+	}
+	return text + " Your message is kept. Send it again after that."
+}
+
+// addExpiredLoginMeta marks a not-run note whose model credential is missing
+// because a provider login expired: login_expired, the logins' IDs for the
+// re-login action, and whether only a new login fixes it.
+func addExpiredLoginMeta(meta map[string]any, info *ChatInfo) {
+	if len(info.ExpiredLogins) == 0 {
+		return
+	}
+	ids := make([]string, 0, len(info.ExpiredLogins))
+	relogin := false
+	for _, l := range info.ExpiredLogins {
+		ids = append(ids, l.CredentialID)
+		relogin = relogin || l.NeedsRelogin
+	}
+	meta["login_expired"] = true
+	meta["login_needs_relogin"] = relogin
+	meta["credential_ids"] = ids
+	meta["action"] = "relogin"
 }
 
 // credentialMissingNotStartedText answers a send that cannot be kept (Answer
@@ -1082,7 +1117,12 @@ func refuseMissingCredential(info *ChatInfo, provider string, streamFn func(ws.C
 	if provider != "" {
 		meta["provider"] = provider
 	}
-	streamFn(ws.ChatEvent{Type: "error", Content: credentialMissingNotStartedText, Metadata: meta})
+	addExpiredLoginMeta(meta, info)
+	text := credentialMissingNotStartedText
+	if len(info.ExpiredLogins) > 0 {
+		text = orchestrator.ExpiredLoginMessage(info.ExpiredLogins) + " Nothing was started. Try again after that."
+	}
+	streamFn(ws.ChatEvent{Type: "error", Content: text, Metadata: meta})
 	return fmt.Errorf("agent %s has no model credential: %w", info.AgentID, ErrModelCredentialMissing)
 }
 

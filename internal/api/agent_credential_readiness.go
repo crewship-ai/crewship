@@ -25,12 +25,16 @@ package api
 // ignore the report.
 
 import (
+	"context"
 	"database/sql"
-	"github.com/crewship-ai/crewship/internal/bedrock"
+	"fmt"
 	"net/http"
 	"strings"
+	"time"
 
+	"github.com/crewship-ai/crewship/internal/bedrock"
 	"github.com/crewship-ai/crewship/internal/orchestrator"
+	"github.com/crewship-ai/crewship/internal/providerlogin"
 )
 
 // agentModelCredential is the verdict for the model slot.
@@ -50,6 +54,11 @@ type agentModelCredential struct {
 	// Provider is the LLM provider the adapter pays through, empty when the
 	// state is unknown for want of one.
 	Provider string `json:"provider,omitempty"`
+	// LoginExpired: the ready credential is a provider login whose access
+	// token has expired and whose refresh already failed for good, so a run
+	// leaves it out until someone logs in again. A login that was never
+	// refreshed is not reported: only a refresh can tell.
+	LoginExpired bool `json:"login_expired,omitempty"`
 }
 
 type agentCredentialReadinessResponse struct {
@@ -199,8 +208,33 @@ func resolveAgentCredentialReadiness(r *http.Request, db *sql.DB, workspaceID, a
 			return nil, err
 		}
 		out.ModelCredential.CredentialName = visible[d.ID]
+		if d.Type == CredTypeProviderLogin {
+			expired, err := providerLoginNeedsRelogin(r.Context(), db, d.ID, time.Now())
+			if err != nil {
+				return nil, err
+			}
+			out.ModelCredential.LoginExpired = expired
+		}
 	}
 	return out, nil
+}
+
+// providerLoginNeedsRelogin reports whether a provider login's access token
+// has expired and its refresh is marked as needing a new login.
+func providerLoginNeedsRelogin(ctx context.Context, db *sql.DB, credID string, now time.Time) (bool, error) {
+	var expiresAt, status string
+	err := db.QueryRowContext(ctx, `
+		SELECT COALESCE((SELECT value FROM credential_fields WHERE credential_id = ? AND key = ?), ''),
+		       COALESCE((SELECT status FROM provider_login_refresh WHERE credential_id = ?), '')`,
+		credID, providerlogin.PartExpiresAt, credID).Scan(&expiresAt, &status)
+	if err != nil {
+		return false, fmt.Errorf("provider login state: %w", err)
+	}
+	if status != providerlogin.StatusNeedsRelogin || expiresAt == "" {
+		return false, nil
+	}
+	exp, err := time.Parse(time.RFC3339, expiresAt)
+	return err == nil && !exp.After(now), nil
 }
 
 // CredentialReadiness GET /api/v1/agents/{agentId}/credential-readiness

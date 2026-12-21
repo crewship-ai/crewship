@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/url"
 	"strings"
+	"time"
 
 	"github.com/spf13/cobra"
 
@@ -154,8 +155,8 @@ var agentGetCmd = &cobra.Command{
 				if l.OwnerEmail != nil && *l.OwnerEmail != "" {
 					paysWith += " · " + *l.OwnerEmail
 				}
-				if l.Refresh.Supported {
-					paysWith += " · refresh " + l.Refresh.Status
+				if l.Refresh.Supported || loginAccessExpired(l, time.Now()) {
+					paysWith += " · " + loginRefreshSummary(l, time.Now())
 				}
 			}
 		}

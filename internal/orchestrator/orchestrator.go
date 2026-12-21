@@ -161,7 +161,11 @@ type AgentRunRequest struct {
 	StreamReasoning bool
 	ToolProfile     string // MINIMAL, CODING, FULL
 	Credentials     []Credential
-	TimeoutSecs     int
+	// ExpiredLogins: provider logins the server left out of Credentials
+	// because their access token expired and could not be renewed. A run
+	// with no model credential left is refused with a re-login message.
+	ExpiredLogins []ExpiredLogin
+	TimeoutSecs   int
 	// MaxTurns caps the adapter-side agent loop (via an adapter-specific
 	// turn-cap flag) as defense-in-depth against a runaway that burns budget
 	// re-sending context every turn. 0 means "use DefaultMaxTurns". Routine /

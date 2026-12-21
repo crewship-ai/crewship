@@ -78,6 +78,29 @@ type credLogin struct {
 	} `json:"pays_for" yaml:"pays_for"`
 }
 
+// loginAccessExpired reports whether the login's access token has expired.
+// A refresh status of "ok" only means no refresh has failed yet; a login
+// imported with an expired token still says "ok" until its first refresh.
+func loginAccessExpired(l *credLogin, now time.Time) bool {
+	if l == nil || l.ExpiresAt == nil || *l.ExpiresAt == "" {
+		return false
+	}
+	exp, err := time.Parse(time.RFC3339, *l.ExpiresAt)
+	return err == nil && !exp.After(now)
+}
+
+// loginRefreshSummary is the short refresh state of a login for one-line
+// views: an expired access token is said before the refresh status.
+func loginRefreshSummary(l *credLogin, now time.Time) string {
+	if loginAccessExpired(l, now) {
+		if !l.Refresh.Supported || l.Refresh.Status == "needs_relogin" {
+			return "access expired, needs a new login"
+		}
+		return "access expired, refresh " + l.Refresh.Status
+	}
+	return "refresh " + l.Refresh.Status
+}
+
 // loginPairs renders a login object as detail rows, appended to a
 // credential's or an agent's detail view.
 func loginPairs(l *credLogin) [][]string {
@@ -104,11 +127,15 @@ func loginPairs(l *credLogin) [][]string {
 	if l.Refresh.Error != nil && *l.Refresh.Error != "" {
 		refresh += " — " + *l.Refresh.Error
 	}
+	expires := str(l.ExpiresAt, "unknown / never")
+	if loginAccessExpired(l, time.Now()) {
+		expires += " (access token expired)"
+	}
 	return [][]string{
 		{"Mode", l.Mode},
 		{"Plan", str(l.PlanLabel, str(l.Plan, "—"))},
 		{"Owner", str(l.OwnerEmail, str(l.OwnerUserID, "—"))},
-		{"Expires", str(l.ExpiresAt, "unknown / never")},
+		{"Expires", expires},
 		{"Refresh", refresh},
 		{"Delivery", l.Delivery.Kind + " " + l.Delivery.Target},
 		{"Pays for", fmt.Sprintf("%d agents, %d crews", l.PaysFor.Agents, l.PaysFor.Crews)},

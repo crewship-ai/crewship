@@ -125,10 +125,13 @@ type ChatInfo struct {
 	SystemPrompt         string
 	ToolProfile          string
 	Credentials          []orchestrator.Credential
-	TimeoutSecs          int
-	WorkspaceID          string
-	MemoryEnabled        bool
-	CrewMembers          []orchestrator.CrewMember
+	// ExpiredLogins: provider logins left out of Credentials because their
+	// access token expired and could not be renewed (resolve expired_logins).
+	ExpiredLogins []orchestrator.ExpiredLogin
+	TimeoutSecs   int
+	WorkspaceID   string
+	MemoryEnabled bool
+	CrewMembers   []orchestrator.CrewMember
 	// ConnectedCrews is what a LEAD may dispatch across. Empty for every
 	// other role: only a lead orchestrates.
 	ConnectedCrews        []orchestrator.ConnectedCrew
@@ -2911,6 +2914,14 @@ func classifyCrewRuntimeError(err error) (code, message string) {
 // to do with an adapter exec and would make substring matches coincidental
 // at best.
 func classifyAdapterExecError(err error) (code, message string, meta map[string]any) {
+	var loginErr *orchestrator.ProviderLoginExpiredError
+	if errors.As(err, &loginErr) {
+		// The server left an expired provider login out of the run and no
+		// model credential was left: say which login and how to fix it.
+		meta = map[string]any{"reason": notRunCredentialCode}
+		addExpiredLoginMeta(meta, &ChatInfo{ExpiredLogins: loginErr.Logins})
+		return notRunCredentialCode, loginErr.Error(), meta
+	}
 	var execErr *orchestrator.AdapterExecError
 	if !errors.As(err, &execErr) {
 		// Not an adapter-exec failure at all (a caller that reaches this

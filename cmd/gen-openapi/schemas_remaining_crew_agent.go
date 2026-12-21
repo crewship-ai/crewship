@@ -59,6 +59,7 @@ func remainingCrewAgentSchemaCatalogV1() (map[string]DomainSchema, map[string]an
 		"source":          str(),
 		"delivery":        str(),
 		"provider":        str(),
+		"login_expired":   map[string]any{"type": "boolean", "description": "The ready credential is a provider login whose access token expired and whose refresh needs a new login; runs leave it out."},
 	})
 	modelCredential["required"] = []string{"state"}
 	readiness := object(map[string]any{

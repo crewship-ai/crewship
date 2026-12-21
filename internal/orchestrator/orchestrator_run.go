@@ -245,6 +245,9 @@ func (o *Orchestrator) runAgent(ctx context.Context, req AgentRunRequest, handle
 	if err := validateManagedOpenCodeCredential(req); err != nil {
 		return err
 	}
+	if err := ExpiredLoginRefusal(req.CLIAdapter, req.LLMProvider, req.LLMModel, req.Credentials, req.ExpiredLogins); err != nil {
+		return err
+	}
 
 	// journalUserMessage scrubs the message against this run's credential
 	// values and the built-in patterns, then bounds it to
