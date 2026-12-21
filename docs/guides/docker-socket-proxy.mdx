@@ -72,8 +72,6 @@ wired. The relevant service:
       EVENTS: 0      # on by default in the image; we never subscribe
       # Opt in only if you use devcontainer provisioning — see below.
       # COMMIT: 1
-      # BUILD: 1
-      # SESSION: 1
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock:ro
     networks:
@@ -170,44 +168,48 @@ read-only mode of Crewship that would let you leave it off.
 ## Devcontainer provisioning is opt-in
 
 Crews that carry a devcontainer or mise config get a provisioned, cached image
-(`crewNeedsProvision` in `internal/api/crew_runtime_config.go`). That path needs
-two things the core allow-list does not grant:
+(`crewNeedsProvision` in `internal/api/crew_runtime_config.go`). The final step
+needs one permission the core allow-list does not grant:
 
 | What | Variable | Endpoint | When |
 | --- | --- | --- | --- |
 | `ContainerCommit` | `COMMIT: 1` | `POST /commit` | Every provisioned crew — the last step bakes the container into a cached image |
-| `docker build` | `BUILD: 1` + `SESSION: 1` | `POST /build`, `POST /session` | Only crews that declare devcontainer **features** |
-| `BuildCachePrune` | `BUILD: 1` | `POST /build/prune` | Image reclaim, when the image store runs short, trims the build cache those builds leave. Without `BUILD` the pass skips it and still removes unused crew images |
+| `BuildCachePrune` | `BUILD: 1` | `POST /build/prune` | Optional. Image reclaim, when the image store runs short, trims the build cache. Without `BUILD` the pass skips it and still removes unused crew images |
 
-`internal/devcontainer/imagebuilder.go` invokes Docker BuildKit through the
-`docker` CLI with `DOCKER_BUILDKIT=1` and `DOCKER_HOST` pinned to the same
-endpoint.
+Through the proxy, devcontainer **features** install in a temporary container
+with the endpoints the core allow-list already grants, and the container is then
+committed. Crewship runs `docker build` (BuildKit through the `docker` CLI) only
+when the daemon endpoint is a local Unix socket or named pipe and the CLI has
+Buildx. For a `tcp://` or `ssh://` endpoint — this proxy, any alias for it, or a
+remote daemon — it never invokes the build, so `BUILD` and `SESSION` are not
+needed and `GRPC` must stay off. The reason: when a proxy denies `POST /grpc`,
+Buildx can fall back to the `docker-container` driver and create a privileged
+builder through the allowed `POST /containers/create`. A remote daemon loses
+BuildKit layer caching, so feature installs are slower there, not broken. A
+devcontainer that builds its own `Dockerfile` needs a local Docker socket and
+fails with a clear error through the proxy.
+
+If you expose a filtering proxy as a local Unix socket instead, Crewship cannot
+tell it apart from the daemon. Set `CREWSHIP_DEVCONTAINER_FEATURE_BUILDER=container`
+on the server to keep feature installs in the temporary container.
 
 The experimental Podman feature cache uses the SDK's `ImageBuild`
 (`POST /build`) on a configured Podman Unix endpoint. That path is off by
-default and outside the supported socket-proxy profile. The proxy permissions
-above cover the Docker BuildKit path. See
+default and outside the supported socket-proxy profile. See
 [experimental Podman feature layers](/guides/devcontainers#experimental-podman-feature-layer-cache)
 for the opt-in and its verified-base requirement.
 
-Leave these off and crews with no devcontainer config are unaffected; a crew that
-needs provisioning fails with a `403` on `POST /commit` (or on the build). If you
-turn them on, be clear about what you are granting: `BUILD` lets the caller run
-arbitrary `RUN` steps against arbitrary base images, and `COMMIT` lets it turn any
-running container into an image. Both are opt-in for that reason.
+Leave `COMMIT` off and crews with no devcontainer config are unaffected; a crew
+that needs provisioning fails with a `403` on `POST /commit`. If you turn it on,
+be clear about what you are granting: `COMMIT` lets the caller turn any running
+container into an image, and `BUILD` lets it run arbitrary `RUN` steps against
+arbitrary base images.
 
 Backups that take **complete container environments** (plans or runs with
 *Complete environment*, see [Backup and restore](/guides/backup#complete-container-environments))
 commit each crew container to a temporary image before saving it, so they need
 `COMMIT: 1` as well. Without it those runs still write every crew's files and
 record the environment as not captured; files-only backups never commit.
-
-<Note>
-The BuildKit path behind a proxy is documented from the code, not from a live
-run — we have not driven a feature build end to end through the proxy. Depending
-on daemon version BuildKit may also want `/grpc`. If a feature build fails with a
-`403` on a path we do not list here, that is the gap, and it is worth an issue.
-</Note>
 
 ## What this does not protect against
 

@@ -195,7 +195,7 @@ func (p *mcpUpstreamPool) get(ctx context.Context, runID string, spec mcpV1Serve
 		e = &mcpUpstreamEntry{ready: make(chan struct{}), lastUsed: now}
 		p.entries[key] = e
 		p.mu.Unlock()
-		closeEntries(stale)
+		p.closeEntries(stale)
 		e.conn, e.err = p.connect(ctx, key, spec)
 		close(e.ready)
 		if e.err != nil {
@@ -209,7 +209,7 @@ func (p *mcpUpstreamPool) get(ctx context.Context, runID string, spec mcpV1Serve
 	}
 	e.lastUsed = now
 	p.mu.Unlock()
-	closeEntries(stale)
+	p.closeEntries(stale)
 	select {
 	case <-e.ready:
 	case <-ctx.Done():
@@ -262,16 +262,25 @@ func (p *mcpUpstreamPool) evictOldestLocked() *mcpUpstreamEntry {
 }
 
 // closeEntries closes upstream sessions in the background (a legacy session
-// is ended with DELETE, which must not hold up the caller).
-func closeEntries(entries []*mcpUpstreamEntry) {
+// is ended with DELETE, which must not hold up the caller). A failed close is
+// logged with a reason code, so the log tells a session the upstream may
+// still hold apart from one that was ended.
+func (p *mcpUpstreamPool) closeEntries(entries []*mcpUpstreamEntry) {
 	for _, e := range entries {
 		if e == nil {
 			continue
 		}
 		go func(e *mcpUpstreamEntry) {
 			<-e.ready
-			if e.conn != nil {
-				_ = e.conn.cs.Close()
+			if e.conn == nil {
+				return
+			}
+			if err := e.conn.cs.Close(); err != nil {
+				// Reason code only, as for connect: transport errors carry
+				// the endpoint URL, and /tmp/sidecar.log is readable by the
+				// agent.
+				p.g.logger.Warn("MCP gateway could not close upstream session",
+					"server_id", e.conn.key.server, "reason", mcpUpstreamErrorReason(context.Background(), err))
 			}
 		}(e)
 	}
@@ -290,7 +299,7 @@ func (p *mcpUpstreamPool) evict(conn *mcpUpstreamConn) {
 		e = nil
 	}
 	p.mu.Unlock()
-	closeEntries([]*mcpUpstreamEntry{e})
+	p.closeEntries([]*mcpUpstreamEntry{e})
 }
 
 func (p *mcpUpstreamPool) closeRun(runID string) {
@@ -303,7 +312,7 @@ func (p *mcpUpstreamPool) closeRun(runID string) {
 		}
 	}
 	p.mu.Unlock()
-	closeEntries(stale)
+	p.closeEntries(stale)
 }
 
 func (p *mcpUpstreamPool) closeAll() {
@@ -314,7 +323,7 @@ func (p *mcpUpstreamPool) closeAll() {
 		delete(p.entries, k)
 	}
 	p.mu.Unlock()
-	closeEntries(stale)
+	p.closeEntries(stale)
 }
 
 func (p *mcpUpstreamPool) connect(ctx context.Context, key mcpUpstreamKey, spec mcpV1ServerSpec) (*mcpUpstreamConn, error) {
