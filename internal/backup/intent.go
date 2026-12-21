@@ -61,6 +61,8 @@ var BackupTableIntent = map[string]ScopedTableIntent{
 	"artifact_version_heads": IntentInclude, // immutable storage family and separate latest/shared pins
 	"artifact_version_blobs": IntentInclude, // binary project assets, encoded losslessly
 	"artifact_versions":      IntentInclude, // all retained whole-project manifests
+	"artifact_file_blobs":    IntentInclude, // digests of attached files; the bytes ride attachment-blobs/
+	"artifact_version_files": IntentInclude, // immutable attached file list of every version
 
 	"artifact_library_publications": IntentInclude, // owner-selected published library version
 	"artifact_library_pins":         IntentInclude, // consumer's self-contained design-system copy

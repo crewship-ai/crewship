@@ -33,14 +33,16 @@ artifact did not exist. Native document routes answer `503`.
 
 ## Data model
 
-Three tables hold the history of one artifact. All rows are scoped to a
+Five tables hold the history of one artifact. All rows are scoped to a
 workspace and a Page and are deleted with them.
 
 | Table | Purpose |
 |---|---|
 | `artifact_version_heads` | One row per artifact: `content_type` (the family), `latest_version` and `shared_version`. |
 | `artifact_versions` | One row per version: the manifest, message, actor, creation time and `restored_from`. |
-| `artifact_version_blobs` | File contents keyed by SHA-256 hash. |
+| `artifact_version_blobs` | Source file contents keyed by SHA-256 hash. |
+| `artifact_version_files` | The attached files of each version: path, media type, SHA-256 and where the file was copied from. |
+| `artifact_file_blobs` | Which attached bytes a Page owns, and their size. The bytes themselves are on disk. |
 
 A manifest lists every file path with its media type and content hash. Files
 with identical bytes are stored once per artifact, so an unchanged file costs
@@ -49,6 +51,28 @@ nothing in a new version.
 A native Craft save goes through `ApplyChanged`: when its base is the head and
 the head already holds exactly its files, nothing is written or charged and the
 receipt names the head. An earlier version with the same content does not count.
+
+### Attached files
+
+Photos, PDFs and other binaries are attached files. They are not part of the
+manifest, whose contents are text. Their bytes are stored once per workspace in
+the attachment tree, `attachments/<workspace>/<sha[:2]>/<sha>`, and are never
+read from a container after they are attached.
+
+Changing attached files appends a version that keeps the sources, and
+publishing sources keeps the attached files: a client that does not know about
+them cannot drop them. Removing a file is always explicit. Restore brings back
+the files of the restored version. All files of one change are added or none
+are. Repeating a change whose response was lost returns the version it made.
+A source and an attached file cannot share a path.
+
+The bytes are written, synced and renamed into place before the version that
+names them commits, and the attachment sweep cannot run between the two. A file
+stays on disk until its Page is deleted. Workspace and instance backups include
+it; a missing file is reported like a missing attachment.
+
+The crew and path a file was copied from are for the owner and workspace
+administrators only.
 
 The family is fixed by the first publication. A later attempt to write the same
 artifact through another family is refused, and the database refuses to change
@@ -107,6 +131,11 @@ meantime is a conflict for the agent too.
 | Total file bytes in one version | 32 MiB | `413` |
 | History per artifact | 256 MiB (16 GiB for native Word and Sheet) | `413` |
 | Project request body | 36 MiB | `413` |
+| Attached files per version | 256 | `413` |
+| One attached file | 32 MiB | `413` |
+| Attached bytes added in one change | 64 MiB | `413` |
+| Attached bytes in one version | 256 MiB | `413` |
+| Attached bytes kept per artifact | 1 GiB | `413` |
 
 History usage counts every stored blob once plus the size of every version
 record. A warning flag is set from 80% of the history limit.

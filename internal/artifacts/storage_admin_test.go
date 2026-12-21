@@ -38,6 +38,8 @@ func TestStorageLaterSourcesMatchTheirTriggers(t *testing.T) {
 		{"document_proposals", "20261108204553_document_proposals.sql"},
 		{"artifact_library_pins", "20261110221226_artifact_library_pins.sql"},
 		{"artifact_library_pin_files", "20261110223333_artifact_library_pin_files.sql"},
+		{"artifact_file_blobs", "20261222020000_artifact_version_files.sql"},
+		{"artifact_version_files", "20261222020000_artifact_version_files.sql"},
 	} {
 		raw, err := os.ReadFile("../database/migrations/" + source.migration)
 		if err != nil {

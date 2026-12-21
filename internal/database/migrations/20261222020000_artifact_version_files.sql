@@ -1,0 +1,45 @@
+-- Files attached to artifact versions (photos, PDFs and other binaries).
+--
+-- The bytes live on disk in the content-addressed attachment tree
+-- (attachments/<workspace>/<sha[:2]>/<sha>); these tables hold which bytes a
+-- Page owns and the immutable file list of every version. The attachment sweep
+-- and both backup kinds read artifact_file_blobs, so a file stays on disk and in
+-- backups for as long as its Page does.
+CREATE TABLE artifact_file_blobs (
+ workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+ page_id TEXT NOT NULL REFERENCES pages(id) ON DELETE CASCADE,
+ sha256 TEXT NOT NULL CHECK(length(sha256)=64 AND sha256 NOT GLOB '*[^0-9a-f]*'),
+ size_bytes INTEGER NOT NULL CHECK(size_bytes>=0),
+ PRIMARY KEY(workspace_id,page_id,sha256)
+);
+CREATE INDEX idx_artifact_file_blobs_digest ON artifact_file_blobs(workspace_id,sha256);
+-- source_crew_id and source_path record where a file was copied from. They are
+-- shown only to the artifact's owner and workspace administrators; the crew is
+-- a soft reference, so deleting it does not touch published versions.
+CREATE TABLE artifact_version_files (
+ workspace_id TEXT NOT NULL,
+ page_id TEXT NOT NULL,
+ version INTEGER NOT NULL,
+ path TEXT NOT NULL CHECK(length(path) BETWEEN 1 AND 512),
+ sha256 TEXT NOT NULL,
+ media_type TEXT NOT NULL CHECK(length(media_type) BETWEEN 1 AND 255),
+ source_crew_id TEXT,
+ source_path TEXT,
+ PRIMARY KEY(workspace_id,page_id,version,path),
+ FOREIGN KEY(workspace_id,page_id,version) REFERENCES artifact_versions(workspace_id,page_id,version) ON DELETE CASCADE,
+ FOREIGN KEY(workspace_id,page_id,sha256) REFERENCES artifact_file_blobs(workspace_id,page_id,sha256)
+);
+CREATE TRIGGER artifact_file_blob_scope BEFORE INSERT ON artifact_file_blobs
+WHEN NOT EXISTS(SELECT 1 FROM pages WHERE id=NEW.page_id AND workspace_id=NEW.workspace_id)
+BEGIN SELECT RAISE(ABORT,'artifact page workspace mismatch'); END;
+CREATE TRIGGER artifact_file_blob_immutable BEFORE UPDATE ON artifact_file_blobs
+BEGIN SELECT RAISE(ABORT,'artifact files are immutable'); END;
+CREATE TRIGGER artifact_version_file_immutable BEFORE UPDATE ON artifact_version_files
+BEGIN SELECT RAISE(ABORT,'artifact version files are immutable'); END;
+
+-- Files count against the aggregate artifact storage budget; the expressions
+-- are storageLaterSourcesSQL's. Neither table is ever updated.
+CREATE TRIGGER artifact_file_blobs_storage_insert AFTER INSERT ON artifact_file_blobs BEGIN INSERT INTO artifact_storage_charge VALUES('i',NULL,NEW.workspace_id,0,coalesce(NEW.size_bytes,0)+coalesce(length(CAST(NEW.sha256 AS BLOB)),0)+128); END;
+CREATE TRIGGER artifact_file_blobs_storage_delete AFTER DELETE ON artifact_file_blobs BEGIN INSERT INTO artifact_storage_charge VALUES('d',OLD.workspace_id,NULL,coalesce(OLD.size_bytes,0)+coalesce(length(CAST(OLD.sha256 AS BLOB)),0)+128,0); END;
+CREATE TRIGGER artifact_version_files_storage_insert AFTER INSERT ON artifact_version_files BEGIN INSERT INTO artifact_storage_charge VALUES('i',NULL,NEW.workspace_id,0,coalesce(length(CAST(NEW.path AS BLOB)),0)+coalesce(length(CAST(NEW.sha256 AS BLOB)),0)+coalesce(length(CAST(NEW.media_type AS BLOB)),0)+coalesce(length(CAST(NEW.source_crew_id AS BLOB)),0)+coalesce(length(CAST(NEW.source_path AS BLOB)),0)+128); END;
+CREATE TRIGGER artifact_version_files_storage_delete AFTER DELETE ON artifact_version_files BEGIN INSERT INTO artifact_storage_charge VALUES('d',OLD.workspace_id,NULL,coalesce(length(CAST(OLD.path AS BLOB)),0)+coalesce(length(CAST(OLD.sha256 AS BLOB)),0)+coalesce(length(CAST(OLD.media_type AS BLOB)),0)+coalesce(length(CAST(OLD.source_crew_id AS BLOB)),0)+coalesce(length(CAST(OLD.source_path AS BLOB)),0)+128,0); END;
