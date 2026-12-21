@@ -131,6 +131,32 @@ func TestAcceptance_CrewNetwork(t *testing.T) {
 		}
 	})
 
+	t.Run("hosts without a host is refused, not printed as unchanged", func(t *testing.T) {
+		srv, writes := netCLIServer(t, nil)
+		out, err := runNetCLI(t, bin, srv.URL, "access", "ops", "hosts")
+		if err == nil || !strings.Contains(out, "needs at least one allowed host") {
+			t.Fatalf("err=%v out=%s", err, out)
+		}
+		if len(*writes) != 0 {
+			t.Fatalf("writes %v", *writes)
+		}
+	})
+
+	t.Run("open names the hosts it removes", func(t *testing.T) {
+		srv, writes := netCLIServer(t, []string{"pypi.org", "example.com"})
+		out, err := runNetCLI(t, bin, srv.URL, "access", "ops", "open")
+		if err != nil {
+			t.Fatalf("%v\n%s", err, out)
+		}
+		if !strings.Contains(out, "Removed the allowed hosts, which Open internet does not use: pypi.org, example.com") ||
+			!strings.Contains(out, "crewship crew network allow ops pypi.org example.com") {
+			t.Fatalf("output does not name the removed hosts:\n%s", out)
+		}
+		if len(*writes) != 1 || !strings.Contains((*writes)[0], `"network_mode":"free"`) {
+			t.Fatalf("writes %v", *writes)
+		}
+	})
+
 	t.Run("reply sends one reason", func(t *testing.T) {
 		srv, writes := netCLIServer(t, nil)
 		if out, err := runNetCLI(t, bin, srv.URL, "reply", "chat1", "req1", "--reason", "docs"); err != nil {
@@ -193,5 +219,40 @@ func TestAcceptance_CrewCreateRuntimeImageAndHome(t *testing.T) {
 	out := run("crew", "home", "ops")
 	if !strings.Contains(out, ".claude") || !strings.Contains(out, "home included") {
 		t.Fatalf("home output:\n%s", out)
+	}
+}
+
+// A change the server is still applying is not printed as "saved": the
+// command waits until the state settles and prints what is true then.
+func TestAcceptance_CrewNetworkWaitsForTheChangeToApply(t *testing.T) {
+	bin := buildCrewshipBinary(t)
+	gets := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.URL.Path == "/api/v1/crews":
+			_ = json.NewEncoder(w).Encode([]map[string]string{{"id": imgCLICrewID, "slug": "ops"}})
+		case r.URL.Path == "/api/v1/crews/"+imgCLICrewID && r.Method == http.MethodGet:
+			gets++
+			state := "saved"
+			if gets > 3 {
+				state = "active"
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"id": imgCLICrewID, "slug": "ops", "network_mode": "restricted", "allowed_domains": []string{"example.com"}, "network_apply_state": state})
+		case r.URL.Path == "/api/v1/crews/"+imgCLICrewID && r.Method == http.MethodPatch:
+			_ = json.NewEncoder(w).Encode(map[string]any{})
+		default:
+			http.Error(w, `{"error":"unexpected path"}`, http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	cmd := exec.Command(bin, "crew", "network", "allow", "ops", "example.com", "--server", srv.URL)
+	cmd.Env = append(os.Environ(), "CREWSHIP_CONFIG="+imgCLIConfig(t))
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	if !strings.Contains(string(out), "in effect") || strings.Contains(string(out), "still applying") {
+		t.Fatalf("output does not show the settled state:\n%s", out)
 	}
 }
