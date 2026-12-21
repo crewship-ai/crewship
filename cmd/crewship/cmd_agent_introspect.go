@@ -416,7 +416,8 @@ var agentCredentialsCmd = &cobra.Command{
 		if f.RoutesToHuman() && f.Format != "quiet" {
 			for _, c := range creds {
 				if c.NotDelivered != "" {
-					fmt.Fprintf(cmd.ErrOrStderr(), "%s is not delivered: %s.\n", c.CredentialName, c.NotDelivered)
+					fmt.Fprintf(cmd.ErrOrStderr(), "%s is not delivered: %s.\n  Give it a variable: crewship credential assign %q %s --env-var-name <NAME>\n",
+						c.CredentialName, c.NotDelivered, c.CredentialName, args[0])
 				}
 			}
 		}

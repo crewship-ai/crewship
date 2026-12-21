@@ -138,7 +138,10 @@ var agentGetCmd = &cobra.Command{
 			{"Timeout", fmt.Sprintf("%ds", agent.TimeoutSeconds)},
 			{"Created", agent.CreatedAt},
 			{"Skills", fmt.Sprintf("%d", agent.Count.Skills)},
-			{"Credentials", fmt.Sprintf("%d", agent.Count.Credentials)},
+			// The count is of direct assignments only; a crew-linked credential
+			// reaches the agent without one, so the label says which it is and
+			// `agent credentials` lists everything delivered.
+			{"Assigned creds", fmt.Sprintf("%d direct (all delivered: crewship agent credentials %s)", agent.Count.Credentials, agent.Slug)},
 		}
 		// What the model is paid with: the login's name plus its plan, owner
 		// and refresh state, so a run that is about to fail on an expired
