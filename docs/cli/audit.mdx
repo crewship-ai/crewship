@@ -125,7 +125,11 @@ restricted account, and 500 for a database failure.
 ## `crewship audit reseal`
 
 After investigating a missing audit key or an integrity alert, the current
-OWNER can explicitly start a new audit segment. This preserves historical rows
+OWNER can explicitly start a new audit segment. In the web app this is **Start
+a new audit segment** in Settings › Audit log, which runs the same `audit head`
+and `audit reseal` flow
+([Starting a new segment from the web app](/security/audit#starting-a-new-segment-from-the-web-app)).
+The command is the alternative. This preserves historical rows
 and their MACs; it does not repair or authenticate unverifiable history.
 
 ```bash
