@@ -466,22 +466,3 @@ func TestCredentialWait_KeptMessageTitlesTheSession(t *testing.T) {
 		t.Fatalf("titles = %q", resolver.titles)
 	}
 }
-
-func TestCodexChatBeforeStart(t *testing.T) {
-	info := queueChatInfo()
-	info.CLIAdapter, info.ToolProfile = "CODEX_CLI", "CODING"
-	b, _, _, ctr, _ := queueBridge(t, info)
-	prev := checkCodexHost
-	defer func() { checkCodexHost = prev }()
-	blocked := errors.New("unsupported host")
-	checkCodexHost = func(adapter, profile string) error {
-		if adapter != info.CLIAdapter || profile != info.ToolProfile {
-			t.Fatal(adapter, profile)
-		}
-		return blocked
-	}
-	err := b.HandleChatMessage(t.Context(), "user-1", queueChat, "hello", func(ws.ChatEvent) {})
-	if !errors.Is(err, blocked) || ctr.starts.Load() != 0 {
-		t.Fatal(err, ctr.starts.Load())
-	}
-}

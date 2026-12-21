@@ -9,10 +9,11 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
-	"github.com/crewship-ai/crewship/internal/resourcelifecycle"
 	"net/http"
 	"slices"
 	"strings"
+
+	"github.com/crewship-ai/crewship/internal/resourcelifecycle"
 
 	"github.com/crewship-ai/crewship/internal/avatarstyle"
 	"github.com/crewship-ai/crewship/internal/devcontainer"
@@ -22,29 +23,30 @@ import (
 )
 
 type updateCrewRequest struct {
-	Name                   *string   `json:"name"`
-	Slug                   *string   `json:"slug"`
-	Description            *string   `json:"description"`
-	Color                  *string   `json:"color"`
-	Icon                   *string   `json:"icon"`
-	AvatarStyle            *string   `json:"avatar_style"`
-	ContainerMemoryMB      *int      `json:"container_memory_mb"`
-	ContainerCPUs          *float64  `json:"container_cpus"`
-	ContainerTTLHours      *int      `json:"container_ttl_hours"`
-	NetworkMode            *string   `json:"network_mode"`
-	NetworkChangeSource    string    `json:"network_change_source"`
-	AddAllowedDomain       *string   `json:"add_allowed_domain"`
-	AllowedDomains         *[]string `json:"allowed_domains"`
-	AllowPrivateEndpoints  *bool     `json:"allow_private_endpoints"`
-	AllowCodexOuterSandbox *bool     `json:"allow_codex_outer_sandbox"`
-	MCPConfigJSON          *string   `json:"mcp_config_json"`
-	EscalationConfig       *string   `json:"escalation_config"`
-	IssuePrefix            *string   `json:"issue_prefix"`
-	RuntimeImage           *string   `json:"runtime_image"`
-	DevcontainerConfig     *string   `json:"devcontainer_config"`
-	MiseConfig             *string   `json:"mise_config"`
-	ServicesJSON           *string   `json:"services_json"`
-	ExpectedServicesJSON   *string   `json:"expected_services_json"` // optional client snapshot CAS; omitted preserves legacy callers
+	Name                  *string   `json:"name"`
+	Slug                  *string   `json:"slug"`
+	Description           *string   `json:"description"`
+	Color                 *string   `json:"color"`
+	Icon                  *string   `json:"icon"`
+	AvatarStyle           *string   `json:"avatar_style"`
+	ContainerMemoryMB     *int      `json:"container_memory_mb"`
+	ContainerCPUs         *float64  `json:"container_cpus"`
+	ContainerTTLHours     *int      `json:"container_ttl_hours"`
+	NetworkMode           *string   `json:"network_mode"`
+	NetworkChangeSource   string    `json:"network_change_source"`
+	AddAllowedDomain      *string   `json:"add_allowed_domain"`
+	AllowedDomains        *[]string `json:"allowed_domains"`
+	AllowPrivateEndpoints *bool     `json:"allow_private_endpoints"`
+	// Deprecated: accepted and stored for compatibility, no effect.
+	AllowCodexOuterSandbox *bool   `json:"allow_codex_outer_sandbox"`
+	MCPConfigJSON          *string `json:"mcp_config_json"`
+	EscalationConfig       *string `json:"escalation_config"`
+	IssuePrefix            *string `json:"issue_prefix"`
+	RuntimeImage           *string `json:"runtime_image"`
+	DevcontainerConfig     *string `json:"devcontainer_config"`
+	MiseConfig             *string `json:"mise_config"`
+	ServicesJSON           *string `json:"services_json"`
+	ExpectedServicesJSON   *string `json:"expected_services_json"` // optional client snapshot CAS; omitted preserves legacy callers
 	// MaxEphemeralAgents is the hire-flow quota (see v103 migration
 	// + agents_hire.go). PR-G surfaces this on the policy panel so
 	// operators can raise/lower the cap without dropping to the CLI.
@@ -97,10 +99,6 @@ func (h *CrewHandler) update(w http.ResponseWriter, r *http.Request, decision *n
 	}
 	if req.NetworkChangeSource != "" && req.NetworkChangeSource != "api" && (req.NetworkChangeSource != "log" || req.AddAllowedDomain == nil) {
 		replyError(w, 400, "Invalid network change source")
-		return
-	}
-	if req.AllowCodexOuterSandbox != nil && !canRole(role, "manage") {
-		replyError(w, http.StatusForbidden, "Workspace administration required for Codex outer isolation")
 		return
 	}
 
@@ -503,15 +501,11 @@ func (h *CrewHandler) update(w http.ResponseWriter, r *http.Request, decision *n
 		replyError(w, http.StatusServiceUnavailable, err.Error())
 		return
 	}
-	tx, currentRole := h.beginCrewManageMutation(w, r, crewID, "manage")
+	tx, _ := h.beginCrewManageMutation(w, r, crewID, "manage")
 	if tx == nil {
 		return
 	}
 	defer tx.Rollback()
-	if req.AllowCodexOuterSandbox != nil && !canRole(currentRole, "manage") {
-		replyError(w, http.StatusForbidden, "Workspace administration required for Codex outer isolation")
-		return
-	}
 	if decision != nil {
 		if !h.requireNetworkExpansion(w, r, tx, crewID, networkSpecificHost) {
 			return
@@ -584,13 +578,6 @@ func (h *CrewHandler) update(w http.ResponseWriter, r *http.Request, decision *n
 				return
 			}
 			ub.Set("allowed_domains", string(encoded))
-		}
-	}
-	var previousCodexOuter bool
-	if req.AllowCodexOuterSandbox != nil {
-		if err := tx.QueryRowContext(r.Context(), `SELECT allow_codex_outer_sandbox FROM crews WHERE id=? AND workspace_id=? AND deleted_at IS NULL`, crewID, workspaceID).Scan(&previousCodexOuter); err != nil {
-			replyInternalError(w, h.logger, "read previous Codex outer isolation", err)
-			return
 		}
 	}
 	var previousSecurity map[string]any
@@ -690,9 +677,6 @@ func (h *CrewHandler) update(w http.ResponseWriter, r *http.Request, decision *n
 		return
 	}
 	metadata := map[string]any{"name": c.Name, "fields": changedCrewFields(&req)}
-	if req.AllowCodexOuterSandbox != nil {
-		metadata["codex_outer_sandbox"] = map[string]any{"previous": previousCodexOuter, "current": *req.AllowCodexOuterSandbox}
-	}
 	if req.DevcontainerConfig != nil {
 		current := ""
 		if c.DevcontainerConfig != nil {
@@ -716,7 +700,7 @@ func (h *CrewHandler) update(w http.ResponseWriter, r *http.Request, decision *n
 			return
 		}
 	}
-	if err := h.crewMutationActorIn(r, tx, crewID, "manage", req.AllowCodexOuterSandbox == nil); err != nil {
+	if err := h.crewMutationActorIn(r, tx, crewID, "manage", true); err != nil {
 		if err == sql.ErrNoRows {
 			replyError(w, http.StatusForbidden, "Forbidden")
 		} else {

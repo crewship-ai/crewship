@@ -304,12 +304,12 @@ GET /api/v1/crews/{crewId}?workspace_id={workspaceId}
 
 **Request:** `crewId` is a required path parameter and `workspace_id` selects the workspace. No request body.
 
-Add `codex_readiness=1` for the server support check. The response includes
-`codex_readiness.state` (`blocked` or `unknown`) and optional `reasons`.
-The optional `requires_consent` flag identifies a legacy override whose support depends on the target crew consent. A host block always takes precedence.
-For a new crew, `GET /api/v1/crews?codex_readiness=new` returns only the support report without crew consent.
-The read never executes commands. New unsupported tool-enabled Codex selections
-return HTTP 409. Existing agents can be edited or moved to another adapter.
+Add `codex_readiness=1` for the server support check. Current servers return
+`codex_readiness.state: supported`: tool-enabled Codex uses the crew container
+boundary on every supported server. Servers released before this change may
+return `blocked` with `reasons`; `requires_consent` is deprecated and no longer
+set. For a new crew, `GET /api/v1/crews?codex_readiness=new` returns the same
+report. The read never executes commands.
 
 | Path Parameter | Description |
 |---|---|

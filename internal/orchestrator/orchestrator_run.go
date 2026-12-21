@@ -560,9 +560,6 @@ func (o *Orchestrator) runAgent(ctx context.Context, req AgentRunRequest, handle
 		return err
 	}
 	req.runtimeImageID = o.observeRunImage(ctx, req.ContainerID)
-	if err := o.admitCodexSandbox(ctx, &req, runtimeUse); err != nil {
-		return err
-	}
 	if err := o.admitManagedLaunch(ctx, &req, runtimeUse); err != nil {
 		return err
 	}
@@ -858,19 +855,9 @@ func (o *Orchestrator) runAgent(ctx context.Context, req AgentRunRequest, handle
 			err = fmt.Errorf("managed launch: build authority changed during preflight")
 		}
 		if err == nil {
-			if req.codexOuterSandbox {
-				err = o.attestCodexOuterSandbox(execCtx, req)
-			} else {
-				err = o.attestManagedLaunch(execCtx, req.ContainerID, *req.managedLaunch)
-			}
-		}
-		if err == nil && req.codexOuterSandbox {
-			err = o.recordCodexSandbox(execCtx, req, "admitted")
+			err = o.attestManagedLaunch(execCtx, req.ContainerID, *req.managedLaunch)
 		}
 		if err != nil {
-			if req.codexOuterSandbox {
-				err = o.denyCodexSandbox(ctx, req, err)
-			}
 			o.failRun(ctx, req, runState.ID, "error")
 			refused := fmt.Errorf("%w: %w", ErrExecRefused, err)
 			_, _ = j.Emit(ctx, JournalEntry{WorkspaceID: req.WorkspaceID, CrewID: req.CrewID, AgentID: req.AgentID, MissionID: req.MissionID,
@@ -910,6 +897,7 @@ func (o *Orchestrator) runAgent(ctx context.Context, req AgentRunRequest, handle
 			return refused
 		}
 	}
+	o.logCodexContainerBoundary(req)
 	privateExecMayLive = req.strictContentPrivacy
 	launched = true // from here on the agent may change packages
 	var result *provider.ExecResult

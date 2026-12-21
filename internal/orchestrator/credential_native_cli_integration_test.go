@@ -338,11 +338,6 @@ printf '%%s%%s' NATIVE_ENV_ OK`, sha256.Sum256([]byte(generic)), sha256.Sum256([
 		}
 	case "CODEX_CLI":
 		argv = (codexAdapter{}).BuildCommand(req)
-		for i := range argv {
-			if argv[i] == "workspace-write" {
-				argv[i] = "danger-full-access"
-			}
-		}
 		argv = append([]string{argv[0], "--config", `model_provider="fixture"`, "--config", `model_providers.fixture.name="Fixture"`, "--config", fmt.Sprintf("model_providers.fixture.base_url=%q", fixture.URL), "--config", `model_providers.fixture.wire_api="responses"`, "--config", `model_providers.fixture.requires_openai_auth=false`}, argv[1:]...)
 	case "OPENCODE":
 		req.LLMModel = "fixture/fixture"

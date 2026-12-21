@@ -16,6 +16,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -24,14 +25,15 @@ import (
 	"github.com/crewship-ai/crewship/internal/managedlaunch"
 	"github.com/crewship-ai/crewship/internal/provider"
 	dockerprovider "github.com/crewship-ai/crewship/internal/provider/docker"
-	"github.com/crewship-ai/crewship/internal/provider/runtimestage"
 )
 
 var codexOuterNativeArtifact = flag.String("codex-outer-native-artifact", "", "Explicit static native Codex artifact for real Docker qualification")
 
 // Release qualification requires an explicit real static Codex artifact. The
-// fixture never installs a CLI, reads a login, calls a paid model or pulls an
-// image. Its only provider is an isolated host bridge listener.
+// fixture runs it in an ordinary crew runtime, exactly as a tool-enabled Codex
+// agent runs: the crew container is the isolation boundary. It never installs
+// a CLI, reads a login, calls a paid model or pulls an image. Its only
+// provider is an isolated host bridge listener.
 func TestCodexOuterActualNativeDocker(t *testing.T) {
 	native := *codexOuterNativeArtifact
 	if native == "" {
@@ -172,11 +174,9 @@ func TestCodexOuterActualNativeDocker(t *testing.T) {
 	fixture := &httptest.Server{Listener: listener, Config: &http.Server{Handler: handler}}
 	fixture.Start()
 	defer fixture.Close()
-	d := &managedlaunch.Descriptor{Artifact: *artifact, ImageID: image, RevisionID: "fixture-revision", LockSHA256: strings.Repeat("a", 64), Binary: "codex", Version: version, OuterSandbox: true}
-	if err := p.AttestCodexOuterSandbox(ctx, id, crew.ID, *d); err != nil {
-		t.Fatal("actual runtime rejected", err)
-	}
-	req := AgentRunRequest{AgentSlug: "fixture", RunID: "outer-native", CLIAdapter: "CODEX_CLI", ToolProfile: "CODING", LLMModel: "gpt-5-mini", UserMessage: "Execute the fixture shell tool once.", managedLaunch: d, codexOuterSandbox: true, ContainerID: id, Credentials: []Credential{{ID: "token", Type: "CLI_TOKEN", EnvVarName: "NATIVE_TEST_TOKEN", PlainValue: "fixture-token"}, {ID: "file", Type: "GENERIC_SECRET", EnvVarName: "NATIVE_TEST_FILE", PlainValue: "fixture-file"}}}
+	// The crew container is the boundary: an ordinary crew runtime, no crew
+	// consent, no launcher attestation and no server-UID condition.
+	req := AgentRunRequest{AgentSlug: "fixture", RunID: "outer-native", CLIAdapter: "CODEX_CLI", ToolProfile: "CODING", LLMModel: "gpt-5-mini", UserMessage: "Execute the fixture shell tool once.", ContainerID: id, Credentials: []Credential{{ID: "token", Type: "CLI_TOKEN", EnvVarName: "NATIVE_TEST_TOKEN", PlainValue: "fixture-token"}, {ID: "file", Type: "GENERIC_SECRET", EnvVarName: "NATIVE_TEST_FILE", PlainValue: "fixture-file"}}}
 	secretDir := agentSecretsDir(req.AgentSlug, req.RunID)
 	script, _, _, err := buildCredFileScript(req.Credentials, secretDir, true)
 	if err != nil {
@@ -203,12 +203,11 @@ func TestCodexOuterActualNativeDocker(t *testing.T) {
 	env = overrideEnv(env, "NO_PROXY", gateway+",localhost,127.0.0.1")
 	env = overrideEnv(env, "no_proxy", gateway+",localhost,127.0.0.1")
 	argv := (codexAdapter{}).BuildCommand(req)
-	argv = append([]string{argv[0], "--config", `model_provider="fixture"`, "--config", `model_providers.fixture.name="Fixture"`, "--config", fmt.Sprintf("model_providers.fixture.base_url=%q", fixture.URL), "--config", `model_providers.fixture.wire_api="responses"`, "--config", `model_providers.fixture.requires_openai_auth=false`}, argv[1:]...)
-	cfg, err := managedExecConfig(req, argv, env, "/")
-	if err != nil {
-		t.Fatal(err)
+	if !slices.Contains(argv, "danger-full-access") {
+		t.Fatalf("tool-enabled Codex must use the crew container boundary: %v", argv)
 	}
-	result, err := p.Exec(ctx, cfg)
+	argv = append([]string{"/opt/native/codex", "--config", `model_provider="fixture"`, "--config", `model_providers.fixture.name="Fixture"`, "--config", fmt.Sprintf("model_providers.fixture.base_url=%q", fixture.URL), "--config", `model_providers.fixture.wire_api="responses"`, "--config", `model_providers.fixture.requires_openai_auth=false`}, argv[1:]...)
+	result, err := p.Exec(ctx, provider.ExecConfig{ContainerID: id, User: "1001:1001", Cmd: argv, Env: env, WorkingDir: "/"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -218,45 +217,5 @@ func TestCodexOuterActualNativeDocker(t *testing.T) {
 	if readErr != nil || err != nil || running || code != 0 || !passed.Load() {
 		t.Fatalf("actual native Codex shell failed: code%d running%t calls%d read%v inspect%v\n%s", code, running, calls.Load(), readErr, err, output)
 	}
-	t.Logf("PASS real Codex shell: native_version=%s image=%s artifact_sha256=%s", version, image, artifact.SHA256)
-	// A non-qualified runtime is refused before another model call.
-	badName := label + "-unqualified"
-	bad := docker("run", "-d", "--name", badName, "--network=none", "--label=crewship.temp=codex-outer-test", "--label=crewship.test="+label, "--user=1001:1001", "--cap-drop=ALL", image, "120")
-	t.Cleanup(func() { exec.Command("docker", "rm", "-f", bad).Run() })
-	before := calls.Load()
-	if err := p.AttestCodexOuterSandbox(ctx, bad, crew.ID, *d); err == nil || calls.Load() != before {
-		t.Fatal("unqualified runtime reached a model")
-	}
-	// Receipt includes the immutable staged launcher generation; it is never
-	// copied into the agent's writable home or selected through its PATH.
-	launcherBytes, err := os.ReadFile(launcher)
-	if err != nil {
-		t.Fatal(err)
-	}
-	launcherSum := sha256.Sum256(launcherBytes)
-	staged := filepath.Join(dir, ".runtime", fmt.Sprintf("%s-%x", runtimestage.SidecarFileName, launcherSum))
-	if _, err := os.Stat(staged); err != nil {
-		t.Fatal(err)
-	}
-	noNNPName := label + "-no-nnp"
-	noNNP := docker("run", "-d", "--name", noNNPName, "--network=none", "--label=crewship.temp=codex-outer-test", "--label=crewship.test="+label, "--user=1001:1001", "--cap-drop=ALL", "--read-only", "--tmpfs", "/tmp:rw,noexec,nosuid,size=16m,mode=1777", "--mount", "type=bind,src="+staged+",dst="+managedlaunch.LauncherPath+",readonly", image, "120")
-	t.Cleanup(func() { exec.Command("docker", "rm", "-f", noNNP).Run() })
-	rejected := req
-	rejected.ContainerID = noNNP
-	rejected.RunID = "outer-rejected-kernel"
-	rejectedCfg, err := managedExecConfig(rejected, argv, env, "/")
-	if err != nil {
-		t.Fatal(err)
-	}
-	denied, err := p.Exec(ctx, rejectedCfg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	deniedOutput, readErr := io.ReadAll(io.LimitReader(denied.Reader, 16384))
-	denied.Reader.Close()
-	running, code, err = p.ExecInspect(ctx, denied.ExecID)
-	if readErr != nil || err != nil || running || code != 126 || !strings.Contains(string(deniedOutput), "Codex outer isolation: effective UID") || calls.Load() != before {
-		t.Fatalf("kernel controls did not refuse before Codex: code%d running%t calls%d read%v inspect%v %s", code, running, calls.Load(), readErr, err, deniedOutput)
-	}
-
+	t.Logf("PASS real Codex shell in crew container: native_version=%s image=%s artifact_sha256=%s", version, image, artifact.SHA256)
 }
