@@ -14,15 +14,15 @@ import (
 
 // serverDoctorResponse is GET /api/v1/doctor's document (internal/api/doctor.go).
 type serverDoctorResponse struct {
-	Schema int `json:"schema"`
+	Schema int `json:"schema" yaml:"schema"`
 	Checks []struct {
-		Code    string   `json:"code"`
-		Status  string   `json:"status"`
-		Scope   string   `json:"scope"`
-		Name    string   `json:"name"`
-		Message string   `json:"message"`
-		Next    []string `json:"next"`
-	} `json:"checks"`
+		Code    string   `json:"code" yaml:"code"`
+		Status  string   `json:"status" yaml:"status"`
+		Scope   string   `json:"scope" yaml:"scope"`
+		Name    string   `json:"name" yaml:"name"`
+		Message string   `json:"message" yaml:"message"`
+		Next    []string `json:"next" yaml:"next"`
+	} `json:"checks" yaml:"checks"`
 }
 
 // runServerDoctorChecks asks the server the CLI is signed in to for its own
