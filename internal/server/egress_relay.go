@@ -173,7 +173,13 @@ func relayLimitsFor(l egressRelayLimits, fdLimit uint64, logger *slog.Logger) eg
 	if fdLimit == 0 {
 		return l
 	}
-	if fit := int(fdLimit / 4); fit < l.global {
+	// Compared in uint64: a large limit must not wrap a 32-bit int negative,
+	// which would switch the global limit off.
+	if l.global > 0 && fdLimit/4 < uint64(l.global) {
+		fit := int(fdLimit / 4)
+		if fit < 1 {
+			fit = 1 // 0 would read as "no limit"
+		}
 		if logger != nil {
 			logger.Warn("egress relay: global tunnel limit lowered to fit the open file limit",
 				"open_file_limit", fdLimit, "global", fit, "default", l.global)
@@ -197,8 +203,13 @@ var relayMetadataIPs = []net.IP{net.ParseIP("fd00:ec2::254")}
 // network) and metadata; the hard tier (link-local and the like) never.
 func relayDialer(timeout time.Duration, own func() []*net.IPNet) func(ctx context.Context, network, addr string, allowPrivate bool) (net.Conn, error) {
 	dialer := &net.Dialer{Timeout: timeout, KeepAlive: 30 * time.Second}
-	return relayDialVia(net.DefaultResolver.LookupIPAddr, dialer.DialContext, own)
+	return relayDialVia(net.DefaultResolver.LookupIPAddr, dialer.DialContext, own, egressRelayDialBudget)
 }
+
+// egressRelayDialBudget bounds resolving and dialling all of a host's
+// addresses together, matching the sidecar's own wait for the tunnel, so
+// failing addresses cannot hold a tunnel slot for one timeout each.
+const egressRelayDialBudget = 15 * time.Second
 
 // relayDialVia checks every address the host resolves to, then dials them in
 // order until one answers. Only the checked addresses are dialled; nothing is
@@ -207,8 +218,14 @@ func relayDialVia(
 	lookup func(ctx context.Context, host string) ([]net.IPAddr, error),
 	dial func(ctx context.Context, network, addr string) (net.Conn, error),
 	own func() []*net.IPNet,
+	budget time.Duration,
 ) func(ctx context.Context, network, addr string, allowPrivate bool) (net.Conn, error) {
 	return func(ctx context.Context, network, addr string, allowPrivate bool) (net.Conn, error) {
+		if budget > 0 {
+			var cancel context.CancelFunc
+			ctx, cancel = context.WithTimeout(ctx, budget)
+			defer cancel()
+		}
 		host, port, err := net.SplitHostPort(addr)
 		if err != nil {
 			return nil, err

@@ -627,7 +627,7 @@ func TestRelayDialTriesCheckedAddressesInOrder(t *testing.T) {
 		}
 		return nil, errors.New("unreachable")
 	}
-	conn, err := relayDialVia(lookup, dial, func() []*net.IPNet { return nil })(t.Context(), "tcp", "api.example.com:443", false)
+	conn, err := relayDialVia(lookup, dial, func() []*net.IPNet { return nil }, 0)(t.Context(), "tcp", "api.example.com:443", false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -640,7 +640,7 @@ func TestRelayDialTriesCheckedAddressesInOrder(t *testing.T) {
 	mixed := func(context.Context, string) ([]net.IPAddr, error) {
 		return []net.IPAddr{{IP: net.ParseIP("93.184.215.14")}, {IP: net.ParseIP("169.254.169.254")}}, nil
 	}
-	if _, err := relayDialVia(mixed, dial, func() []*net.IPNet { return nil })(t.Context(), "tcp", "api.example.com:443", true); !errors.Is(err, httpsafe.ErrBlocked) || len(tried) != 0 {
+	if _, err := relayDialVia(mixed, dial, func() []*net.IPNet { return nil }, 0)(t.Context(), "tcp", "api.example.com:443", true); !errors.Is(err, httpsafe.ErrBlocked) || len(tried) != 0 {
 		t.Fatalf("a host resolving to metadata was dialled: %v %v", err, tried)
 	}
 
@@ -648,7 +648,7 @@ func TestRelayDialTriesCheckedAddressesInOrder(t *testing.T) {
 	if _, err := relayDialVia(lookup, func(_ context.Context, _, addr string) (net.Conn, error) {
 		tried = append(tried, addr)
 		return nil, errors.New("unreachable")
-	}, func() []*net.IPNet { return nil })(t.Context(), "tcp", "api.example.com:443", false); err == nil || len(tried) != 2 {
+	}, func() []*net.IPNet { return nil }, 0)(t.Context(), "tcp", "api.example.com:443", false); err == nil || len(tried) != 2 {
 		t.Fatalf("all addresses down: %v %v", err, tried)
 	}
 }
@@ -810,5 +810,37 @@ func TestRelayPolicyStore(t *testing.T) {
 	}
 	if info, err := os.Stat(store.dir); err != nil || info.Mode().Perm() != 0o700 {
 		t.Fatalf("store directory mode: %v %v", info, err)
+	}
+}
+
+// Re-review of #5980: one budget covers dialling every address, so hanging
+// addresses cannot hold a tunnel slot for one timeout each.
+func TestRelayDialBudgetCoversAllAddresses(t *testing.T) {
+	lookup := func(context.Context, string) ([]net.IPAddr, error) {
+		return []net.IPAddr{{IP: net.ParseIP("93.184.215.14")}, {IP: net.ParseIP("93.184.215.15")}, {IP: net.ParseIP("93.184.215.16")}}, nil
+	}
+	tried := 0
+	hang := func(ctx context.Context, _, _ string) (net.Conn, error) {
+		tried++
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	start := time.Now()
+	_, err := relayDialVia(lookup, hang, func() []*net.IPNet { return nil }, 50*time.Millisecond)(t.Context(), "tcp", "api.example.com:443", false)
+	if err == nil || !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("err %v", err)
+	}
+	if took := time.Since(start); took > 2*time.Second || tried != 1 {
+		t.Fatalf("took %v over %d dials, want one budget", took, tried)
+	}
+}
+
+func TestRelayLimitsNeverDisableTheGlobalLimit(t *testing.T) {
+	def := defaultEgressRelayLimits
+	if got := relayLimitsFor(def, ^uint64(0), nil); got.global != def.global {
+		t.Fatalf("huge open file limit: %+v", got)
+	}
+	if got := relayLimitsFor(def, 2, nil); got.global != 1 || got.providerReserve != 0 {
+		t.Fatalf("tiny open file limit: %+v", got)
 	}
 }
