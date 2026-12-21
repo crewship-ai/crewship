@@ -10,6 +10,7 @@ import (
 	"github.com/crewship-ai/crewship/internal/provider"
 
 	"github.com/crewship-ai/crewship/internal/orchestrator"
+	"github.com/crewship-ai/crewship/internal/work"
 )
 
 // reconcileRecoveredRuntimeAtBoot is called before this server admits work.
@@ -64,8 +65,14 @@ func (s *Server) recoveredRuntimeAbsent(ctx context.Context, run orchestrator.Ru
 	if run.Status != "running" || run.ID == "" || run.ID == run.AgentID || run.ContainerID == "" || run.AgentSlug == "" || s.container == nil || s.orchestrator == nil || ctx.Err() != nil {
 		return false
 	}
-	var workOwned bool
-	if err := s.db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM work_attempts WHERE run_id=?)`, run.ID).Scan(&workOwned); err != nil || workOwned {
+	// Durable background work owns its own reconciliation. A host chat turn
+	// is the exception: only the server process that started it can deliver
+	// its answer, so once that process is gone the turn can only be closed.
+	// Its settlement still waits for the exact absence probe below (#4820).
+	var workOwned, hostChat bool
+	if err := s.db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM work_attempts WHERE run_id=?),
+ EXISTS (SELECT 1 FROM work_attempts a JOIN work_items w ON w.id=a.work_id WHERE a.run_id=? AND w.source=? AND w.domain_kind=?)`,
+		run.ID, run.ID, string(work.SourceChat), work.DomainHostChatTurn).Scan(&workOwned, &hostChat); err != nil || workOwned && !hostChat {
 		return false
 	}
 	probeCtx, cancel := context.WithTimeout(ctx, 2*time.Second)

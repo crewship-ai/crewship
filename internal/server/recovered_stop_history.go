@@ -141,14 +141,29 @@ func (s *Server) projectRecoveredStop(ctx context.Context, run orchestrator.RunS
 	switch run.StopOrigin {
 	case "recovered_absence":
 		origin, reason, summary, idleStatus = "recovered_absence", "recovered_runtime_absent", "recovered run ended without a verified outcome", "IDLE"
+	case orchestrator.ChatStopOrigin:
+		// The user stopped a chat turn a restart had left behind. The agent
+		// was never stopped, only that turn.
+		origin, reason, summary, idleStatus = orchestrator.ChatStopOrigin, "chat_stop_after_restart", "chat reply stopped after a server restart", "IDLE"
 	case orchestrator.DetachedConfirmedGoneOrigin:
 		// The exec outlived its monitoring budget and nobody holds its exit
 		// result; the hold only confirmed the runtime gone (#5510, #5511).
 		origin, reason, summary, idleStatus = orchestrator.DetachedConfirmedGoneOrigin, "detached_exec_confirmed_gone", "run failed: its detached exec ended without a verified result", "IDLE"
 		kind = journal.EntryRunFailed
 	}
+	// A host chat turn has no other settlement owner once its server is gone:
+	// the confirmed absence this marker carries is exactly what settles it.
+	interruptedChat := false
+	if workOwned && startRecorded {
+		if interruptedChat, err = s.settleInterruptedChat(ctx, run.ID); err != nil {
+			return err
+		}
+	}
+	if interruptedChat && run.StopOrigin == "recovered_absence" {
+		reason, summary = "server_restart", "chat reply interrupted by a server restart"
+	}
 	if !terminal {
-		if workOwned && startRecorded {
+		if workOwned && startRecorded && !interruptedChat {
 			// Dispatcher owns the outcome; acknowledging our projection marker
 			// does not settle or overwrite its fenced attempt.
 			return s.ackRecoveredStop(ctx, run.ID)
@@ -171,6 +186,9 @@ func (s *Server) projectRecoveredStop(ctx context.Context, run orchestrator.RunS
 			return err
 		}
 		recoveredTerminal = true
+		if interruptedChat {
+			s.announceInterruptedChatReply(ctx, s.recoveredChatID(ctx, run, workspace), run.AgentID, run.ID, run.StopOrigin == "recovered_absence")
+		}
 	}
 	if recoveredTerminal {
 		apply := func(locallyActive bool) error {

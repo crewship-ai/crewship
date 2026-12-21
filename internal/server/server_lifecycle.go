@@ -1143,7 +1143,7 @@ func (a *convStoreAdapter) SearchConversations(ctx context.Context, agentID, use
 // whose in-flight reply was killed by a hard server stop (SIGKILL/OOM/
 // power loss). Matches the actionable one-liner style of the
 // chatbridge's error copy.
-const interruptedChatMessage = "The agent's reply was interrupted by a server restart — try again"
+const interruptedChatMessage = "The agent's reply was interrupted by a server restart. Send your message again to retry."
 
 func (s *Server) recoverOrphanedRuns(ctx context.Context) {
 	// The server losing a stream does not kill the container's process. Keep
@@ -1322,34 +1322,7 @@ func (s *Server) recoverOrphanedRuns(ctx context.Context) {
 		// so it carries no seq and clients apply it immediately — it
 		// can't perturb run_begin/resume reassembly for later runs.
 		for _, o := range orphans {
-			if o.chatID == "" || s.convStore == nil {
-				continue
-			}
-			if err := s.convStore.Append(ctx, o.chatID, conversation.Message{
-				ID:        fmt.Sprintf("msg_recovery_%s", o.id),
-				AgentID:   o.agentID,
-				Role:      conversation.RoleSystem,
-				Content:   interruptedChatMessage,
-				Parts:     []conversation.Part{{Type: "error", Content: interruptedChatMessage}},
-				Timestamp: time.Now().UTC(),
-			}); err != nil {
-				s.logger.Warn("recover orphaned runs: persist interrupted-reply turn",
-					"chat_id", o.chatID, "run_id", o.id, "error", err)
-				continue
-			}
-			if _, err := s.db.ExecContext(ctx,
-				`UPDATE chats SET message_count = message_count + 1 WHERE id = ?`,
-				o.chatID); err != nil {
-				s.logger.Warn("recover orphaned runs: bump message count",
-					"chat_id", o.chatID, "error", err)
-			}
-			if s.broadcastSessionEvent != nil {
-				s.broadcastSessionEvent(o.chatID, ws.ChatEvent{
-					Type:     "error",
-					Content:  interruptedChatMessage,
-					Metadata: map[string]any{"reason": "server_restart", "run_id": o.id},
-				})
-			}
+			s.announceInterruptedChatReply(ctx, o.chatID, o.agentID, o.id, true)
 		}
 	}
 
