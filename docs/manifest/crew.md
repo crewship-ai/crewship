@@ -160,7 +160,6 @@ spec:
     tools:
       node: "22"
     ai_cli_check: required
-  allow_codex_outer_sandbox: false
 ```
 
 Place the native lock bundle under `spec.mise.lock`, with `schema_version: 1`

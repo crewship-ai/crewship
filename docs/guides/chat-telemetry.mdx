@@ -153,7 +153,7 @@ which the composer already keeps out of the DOM because it can echo paths and
 driver errors. `mime_kind` is a coarse class (`image`, `pdf`, `text`, `audio`,
 `archive`, `other`) derived from the MIME type and never from the filename.
 
-A file refused by the 25 MB cap before it reached the network still emits
+A file refused by the upload limit before it reached the network still emits
 `attachment_upload_failed` with `reason: "too_large"` — it is a failed
 attachment to the person holding the phone, and it is the one the server logs
 can never show.

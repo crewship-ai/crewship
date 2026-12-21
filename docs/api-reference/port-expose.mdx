@@ -33,6 +33,8 @@ ANY /exposed/{token}/
 
 **No auth header.** The token IS the auth; presenting a valid, non-revoked, non-expired token yields proxied traffic to the registered in-container port. All HTTP verbs are forwarded (GET / POST / PUT / DELETE / PATCH / HEAD / OPTIONS) so static sites and REST APIs work.
 
+**The app runs in a sandbox.** Every response carries `Content-Security-Policy: sandbox …` without `allow-same-origin`, next to the app's own CSP. The page gets an opaque origin, so its scripts cannot call the Crewship API with the viewer's session. The proxy removes `Set-Cookie`, `Service-Worker-Allowed` and `Clear-Site-Data` from the app's responses and refuses service worker script fetches (`403`). An app that needs cookies or a service worker does not work through this URL. See [Security headers](/security/security-headers#path-aware-csp).
+
 **WebSocket upgrades are not supported.** A request carrying `Upgrade: websocket` is rejected with `426 Upgrade Required` (`websocket not supported`); the exposed-port proxy only handles plain HTTP request/response traffic.
 
 **Errors:**

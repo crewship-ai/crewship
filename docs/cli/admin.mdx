@@ -100,7 +100,7 @@ crewship admin list-users --local
 | `memory-stats` | `memory_versions` counts and byte totals for the workspace, by tier and by agent. **HTTP-backed — needs a running server + login.** |
 | `memory sync user-model/peer-cards` | Run one of the two daily memory sweeps now (the 05:00 / 04:00 UTC ones) and get its per-workspace summary; `--dry-run` reports without writing. **HTTP-backed — needs a running server + login.** |
 | `attachments migrate-chat` | Copy the workspace's older chat attachments out of the agents' output folders into the attachment store; a dry run unless `--apply`. **HTTP-backed — needs a running server + login.** |
-| `ratelimits list/set/reset` | Inspect and tune the instance's rate limiters at runtime (per-IP HTTP buckets, login lockout, notifications, provisioning, agent webhooks). **HTTP-backed — needs a running server + login.** |
+| `ratelimits list/set/reset` | Inspect and tune the instance's upload size limit and rate limiters at runtime (per-IP HTTP buckets, login lockout, notifications, provisioning, agent webhooks). Instance administrators only. **HTTP-backed — needs a running server + login.** |
 | `seed-inbox` | Fill a scratch workspace's inbox with one row of every kind so the surface can be exercised. Development data, local-only; needs `--local` when a server is named. |
 
 ## `crewship admin reencrypt`
@@ -2172,7 +2172,7 @@ Backed by `POST /api/v1/admin/memory/user-model-sync` and
 
 ## `crewship admin ratelimits`
 
-Inspect and tune the instance's rate limiters at runtime — the same surface as the dashboard's **Infrastructure → Rate Limiters** tab. Every limiter that was once a hardcoded constant (the per-IP HTTP buckets, the login lockout, the notification anti-storm bucket, crew provisioning, agent webhooks) is listed and overridable without a redeploy.
+Inspect and tune the instance's rate limiters at runtime — the same surface as the admin console's **Infrastructure → Limits** tab. The upload size limit and every tunable limiter (the per-IP HTTP buckets, the login lockout, the notification anti-storm bucket, crew provisioning, agent webhooks, Keeper) are listed and overridable without a redeploy.
 
 Aliases: `crewship admin rate-limits` and `crewship admin ratelimit`.
 
@@ -2187,29 +2187,35 @@ crewship admin ratelimits reset http.auth_per_min
 
 ```console
 GROUP         KEY                                 VALUE  DEFAULT  UNIT        SOURCE
-HTTP (per-IP) http.auth_per_min                   30     10       req/min     override
-HTTP (per-IP) http.api_per_min                    120    120      req/min     default
-Login         login.lockout_threshold             10     10       attempts    default
-Notifications notify.burst                        5      5        tokens      default
-Provisioning  provisioning.max_starts_per_min     20     20       starts/min  default
+HTTP (per-IP) http.auth_per_min                   30     600      req/min     override
+HTTP (per-IP) http.api_per_min                    12000  12000    req/min     default
+Login         login.lockout_threshold             50     50       attempts    default
+Notifications notify.burst                        50     50       tokens      default
+Provisioning  provisioning.max_starts_per_min     120    120      starts/min  default
 ```
 
 `set <key> <value>` overrides a limiter; `reset <key>` reverts it to the shipped default. Overrides persist in the instance-global `rate_limit_overrides` table and take effect **immediately** — the per-IP HTTP buckets are retuned on the live limiter, the rest read their value on next use.
 
 | Key | Default | Unit | Limits |
 |---|---|---|---|
-| `http.auth_per_min` | 10 | req/min | Login / token-refresh / bootstrap, per IP (read-only session polls do **not** count). |
-| `http.api_per_min` | 120 | req/min | Every other `/api/*` route, per IP. |
-| `http.cred_test_per_min` | 60 | req/min | Credential-test endpoints (anti key-validation-oracle). |
+| `uploads.file_mib` | 80 | MiB | Maximum file size for new chat attachments, Files uploads and Excel workbooks; 1–256. Only Excel workbooks can go above 80 MiB. Existing documents stay editable. |
+| `issues.shared_search_account_per_min` | 20 | requests/min | Issue list and search requests per user and workspace across all sessions and CLI tokens; burst 15. |
+| `issues.shared_search_project_per_min` | 20 | requests/min | Issue list and search requests per user, workspace and project; burst 5. |
+| `http.auth_per_min` | 600 | req/min | Login / token-refresh / bootstrap, per IP (read-only session polls do **not** count). |
+| `http.api_per_min` | 12000 | req/min | Every other `/api/*` route, per IP. Authenticated CLI tokens are exempt. |
+| `http.cred_test_per_min` | 600 | req/min | Credential-test endpoints, per IP. |
+| `http.cred_reveal_per_min` | 120 | req/min | The credential reveal endpoint, per IP. |
 | `login.lockout_threshold` | 50 | attempts | Failed sign-ins from one address (or one signed-in-before browser) before it is locked out of the account; also the size of the per-account bucket that slows guessing across all addresses. |
 | `login.lockout_duration_sec` | 300 | seconds | How long an address stays locked out after its first lockout (doubles on each repeat, up to a day); also the time the per-account bucket takes to drain. |
-| `notify.burst` | 5 | tokens | Notification burst per (recipient, channel, category). |
-| `notify.refill_interval_sec` | 30 | seconds/token | Refill rate after a burst. |
-| `provisioning.max_concurrent_per_ws` | 8 | jobs | Concurrent crew provisions per workspace. |
-| `provisioning.max_starts_per_min` | 20 | starts/min | Crew provision starts per workspace per minute. |
-| `webhook.agent_per_min` | 60 | req/min | Agent-webhook fires per agent. |
+| `notify.burst` | 50 | tokens | Notification burst per (recipient, channel, category). |
+| `notify.refill_interval_sec` | 5 | seconds/token | Refill rate after a burst. |
+| `provisioning.max_concurrent_per_ws` | 32 | jobs | Concurrent crew provisions per workspace. |
+| `provisioning.max_starts_per_min` | 120 | starts/min | Crew provision starts per workspace per minute. |
+| `webhook.agent_per_min` | 600 | req/min | Agent-webhook fires per agent. |
+| `keeper.judge_probe_per_min` | 6 | req/min | Keeper judge connection tests and model discovery, instance-wide. |
+| `keeper.review_run_per_hour` | 60 | runs/hour | Manual Keeper review runs, instance-wide. |
 
-Writes are **manage-tier** (OWNER/ADMIN) and logged at WARN with the actor. A value outside a limiter's allowed range is rejected (`400`); an unknown key is `404`.
+Reading and changing limits requires an instance administrator; a workspace OWNER or ADMIN is not enough. Writes are logged at WARN with the actor. A value outside a limiter's allowed range is rejected (`400`); an unknown key is `404`.
 
 <Note>
 Raising `http.auth_per_min` is the fix for an instance whose users get logged out under heavy refresh behind a shared NAT. On current builds the read-only session polls that caused that no longer touch this bucket, so most instances never need to.

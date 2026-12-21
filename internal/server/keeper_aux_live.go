@@ -247,5 +247,10 @@ func (r *auxLiveResolver) build(provider, model, judgeURL, apiKey string) (llm.P
 		}
 		return llm.NewOllamaWithClient(judgeURL, model, keeperJudgeHTTPClient()), nil
 	}
-	return llm.BuildAuxProviderWithKey(llm.AuxModel{Provider: provider, Model: model}, judgeURL, apiKey)
+	return buildAuxProvider(llm.AuxModel{Provider: provider, Model: model}, judgeURL, apiKey)
 }
+
+// buildAuxProvider builds a hosted override. A variable so a test can hand the
+// provider a client of its own instead of redirecting http.DefaultTransport,
+// which every other goroutine in the test binary dials through too.
+var buildAuxProvider = llm.BuildAuxProviderWithKey

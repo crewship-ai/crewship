@@ -201,6 +201,9 @@ reworded. Codes in use:
 | `agent_slug_taken` | `slug` | Another live agent in the workspace has this slug (agent create, rename, internal create). |
 | `agent_slug_reserved` | `slug` | An agent of the target crew used this slug before, and its memory and output are still stored under it. |
 | `crew_lead_exists` | `agent_role` | The crew already has a LEAD agent (agent create). |
+| `workspace_slug_taken` | `slug` | Another workspace has this slug, or the slug equals an existing workspace id (workspace create and rename, including instance admin routes). |
+| `project_slug_taken` | `name` | Another project in the workspace has the slug this name produces (project create and rename). |
+| `too_large` | — | A chat upload over 80 MiB is not a valid Excel workbook (`413`). |
 
 ### Common Status Codes
 

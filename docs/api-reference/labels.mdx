@@ -65,7 +65,8 @@ PATCH /api/v1/labels/{labelId}
 
 All fields are optional, but at least one of `name`, `color`, or `label_group`
 must be supplied. Returns `200 OK` with the updated label. An empty patch
-returns `400`; a label outside the current workspace returns `404`.
+returns `400`; a label outside the current workspace returns `404`. Renaming
+onto the name of another label in the workspace returns `409 Conflict`.
 
 ### Delete a label
 

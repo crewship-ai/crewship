@@ -53,11 +53,15 @@ wired. The relevant service:
       # No socket mount on this container. That is the whole point: if the
       # server is compromised, the attacker gets the proxy's allow-list.
       DOCKER_HOST: tcp://docker-socket-proxy:2375
+      # Crews reach the server on its address on crewship-agents.
+      CREWSHIP_MANAGED_IPC: "1"
     networks:
       - crewship-internal
+      - crewship-agents
+      - crewship-egress   # the server's only route out; crews never join it
 
   docker-socket-proxy:
-    image: tecnativa/docker-socket-proxy:v0.5.0
+    image: tecnativa/docker-socket-proxy:3.4
     restart: unless-stopped
     environment:
       POST: 1        # every non-GET verb, including PUT, DELETE and HEAD
@@ -218,8 +222,9 @@ before you tell anyone the agent-container problem is handled.
 **It cannot block `Privileged: true`.** The proxy filters by URL path. It never
 parses the request body, and `Privileged`, `CapAdd` and `Binds` all live in the
 body of `POST /containers/create` — an endpoint we cannot function without. The
-fence for privileged crews is the workspace `allow_privileged_credentials` flag,
-enforced server-side at crew create and update
+fence for privileged crews is the server setting `CREWSHIP_ALLOW_PRIVILEGED_CREWS`
+together with the workspace `allow_privileged_credentials` flag, enforced
+server-side when a crew is saved and again whenever its container starts
 ([Container Isolation](/security/container-isolation)). That is the control that
 actually covers this risk, and a socket proxy does not change it either way.
 

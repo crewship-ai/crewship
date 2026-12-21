@@ -9,7 +9,7 @@ import (
 )
 
 const (
-	codexNamespace = "Codex could not create a sandbox namespace. Ask a workspace owner or administrator to verify crew consent and runtime qualification for outer isolation in docs/specs/codex-outer-sandbox.md. MINIMAL stays read-only."
+	codexNamespace = "Codex could not create its own sandbox namespace in the crew container. Tool-enabled Codex (CODING, FULL) runs without it, inside the crew container; this run still asked for it, as the MINIMAL profile's read-only mode does. Give the agent the CODING or FULL profile, or check that the server runs the current Crewship version."
 	codexApproval  = "Codex could not obtain approval for a tool call."
 	codexProxy     = "Codex could not connect through the proxy."
 )

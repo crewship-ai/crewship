@@ -131,7 +131,8 @@ Use `spec.crews[].mise` for the [Crew mise object](/manifest/crew#spec-mise)
 or `spec.crews[].devcontainer.mise` for legacy TOML or JSON text. Choose
 one form per crew. `spec.crews[].allow_codex_outer_sandbox` is
 [deprecated](/manifest/crew#spec-allow_codex_outer_sandbox) and has no effect.
-Use `agents: []` for a crew without agents. When declaring mise or consent,
+Use `agents: []` for a crew without agents. When declaring mise or the deprecated
+`allow_codex_outer_sandbox` field,
 you can also omit the agents list and leave an existing crew's name out.
 In upsert mode this preserves existing agents and MCP servers omitted from
 the manifest.
@@ -258,7 +259,8 @@ every failure into one message so you fix them in a single pass:
 - Workspace skills: each has a non-empty `slug` and **exactly one** of
   `path` / `source` / `inline`.
 - Crews: each crew has a slug (slug-formatted, unique within the
-  workspace) and an explicit agents list unless it declares mise or Codex consent.
+  workspace) and an explicit agents list unless it declares mise or the deprecated
+  `allow_codex_outer_sandbox` field.
 - Agents: slug + name required; `agent_role` (AGENT \| LEAD),
   `cli_adapter`, and `tool_profile` enum-checked; `suggested_prompts`
   capped at 8 non-blank lines of at most 120 characters each; at most

@@ -102,6 +102,8 @@ icon: "terminal"
 <Note>
 Import via the API endpoint `POST /api/v1/workspaces/{id}/skills/import` with the SKILL.md content as the body.
 
+A skill belongs to the workspace that imported, generated or approved it; other workspaces do not see it. An import never changes a skill this workspace does not own: a name held by another workspace's skill or a built-in skill is refused (`409`).
+
 Import requires the workspace creation role or an explicit `skill.create` capability, matching skill generation. A trusted MEMBER or VIEWER can import when granted that capability; revoking it removes that authority on the next request. Guest restrictions and scoped CLI `skills:write` requirements still apply. URL validation, content scanning and license checks remain required.
 </Note>
 

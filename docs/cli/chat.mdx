@@ -51,7 +51,7 @@ The version 1 envelope identifies the workspace, source kind, source ID and orig
 | `chat export <chat-id>` | Write the transcript as Markdown — the chat's Export dialog. `-o file.md` writes it atomically. |
 | `chat retry <chat-id>` | Resend the last message for a fresh answer — Regenerate. Alias: `regenerate`. |
 | `chat edit <chat-id> -m <text>` | Send a corrected version of your message and stream the answer — Edit and resend. |
-| `chat stop <chat-id>` | Stop the run you started in a chat — the Stop button. `--wait` stays connected until the run confirms. In a restricted member's chat it stops over HTTP. |
+| `chat stop <chat-id>` | Stop the run you started in a chat — the Stop button. `--wait` stays connected until the run confirms. In a restricted member's chat it stops over HTTP. Also stops a reply a server restart left behind (its author, or a workspace OWNER or ADMIN). |
 | `chat answer-again <chat-id>` | Answer the last message again; the earlier answer stays as a version (Chat v5 Answer again). |
 | `chat edit-last <chat-id> --text <text>` | Replace your last message and run it; the old message and answer stay as a version. |
 | `chat context <chat-id>` | How much context the last run used, and the summary of older messages when there is one. |
@@ -692,6 +692,14 @@ the CLI sends a unique request ID; the server acknowledges it
 run has ended (see the [WebSocket reference](/api-reference/websocket)).
 Another member's `done`, a naturally completed run, a server shutdown or a
 missing run cannot confirm a stop.
+
+**A reply left behind by a server restart.** If a restart interrupted a reply
+and no live run answers for the chat, `chat stop` stops that reply. The person
+who started it can do this, and so can a workspace OWNER or ADMIN who is not a
+Guest. Once the agent's process is confirmed gone, the chat shows that the reply
+was interrupted and the agent is free for the next message. The server also
+closes such a reply on its own at start, when it can confirm the process is
+gone.
 
 For protected output capture, a recorded `execution_cancelled` result also
 requires proof that the exact execution's process tree stopped (or its

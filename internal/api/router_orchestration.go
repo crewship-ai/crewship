@@ -892,9 +892,9 @@ func (r *Router) registerOrchestrationRoutes() orchestrationHandlers {
 	r.mux.Handle("GET /api/v1/agents/{agentId}/files", authed(wsCtx(http.HandlerFunc(proxy.AgentFiles))))
 	r.mux.Handle("GET /api/v1/agents/{agentId}/files/download", authed(wsCtx(http.HandlerFunc(proxy.AgentFileDownload))))
 	r.authedMut("PUT", "/api/v1/agents/{agentId}/files/save", roleInline, proxy.AgentFileSave)
-	// Multipart upload tied to a (agent, chat) pair. Lands at
-	// /output/<slug>/attachments/<chatId>/<attachmentId>/<filename> on the
-	// agent side — one upload, one identity, one location.
+	// Multipart upload tied to a (agent, chat) pair. Stored as a blob in the
+	// server's attachment store, outside every container; the agent copies it
+	// into its run with `crewship agent attachment save`.
 	// openapi: responses 200,201,400,401,403,404,500,502
 	r.authedMut("POST", "/api/v1/agents/{agentId}/chats/{chatId}/attachments", roleCreate, proxy.AgentChatAttachment)
 	// The other half of that lifecycle. Without these the bytes could be

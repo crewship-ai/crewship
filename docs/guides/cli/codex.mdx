@@ -144,7 +144,7 @@ codex exec --json --sandbox <mode> --config approval_policy=never --model <m> --
 
 - `exec` — non-interactive subcommand (NOT `--quiet`, that flag doesn't exist)
 - `--json` — newline-delimited JSON events on stdout
-- `--sandbox` — `read-only` (`MINIMAL` profile) | `workspace-write` (all other profiles — `CODING`/`FULL`) | `danger-full-access` (qualified opt-in only)
+- `--sandbox` — `read-only` for the `MINIMAL` profile, `danger-full-access` for `CODING` and `FULL`. The crew container is the isolation boundary; see below.
 - `--` separator prevents user message dash-prefixed tokens from being parsed as flags
 - System prompt is folded into the user message body with `[SYSTEM]/[USER]` delimiters because Codex `exec` has no system-prompt flag
 
@@ -156,8 +156,12 @@ every supported server without a nested namespace or any operator step.
 MINIMAL stays read-only. Non-interactive runs reject Codex escalation requests
 and Crewship approvals still apply. Network access follows the crew network
 policy and the sidecar proxy; restricted crews retain their allowlist. Check the
-`network.egress` event for the requested host. See the
-[CLI sandbox model](https://github.com/crewship-ai/crewship/blob/main/docs/specs/codex-outer-sandbox.md).
+`network.egress` event for the requested host. The former outer-sandbox mode is
+gone: there is no crew consent to give and no server setting to change, and
+`allow_codex_outer_sandbox` / `--allow-codex-outer-sandbox` are accepted but have
+no effect. See the
+[CLI sandbox model](https://github.com/crewship-ai/crewship/blob/main/docs/specs/cli-sandbox-model.md)
+and [Container isolation](/security/container-isolation).
 
 ### Verify a shell command
 
