@@ -493,7 +493,7 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
    // local recovery copy could not be removed yet. It stays dirty (leave guard,
    // no native ACK) but is not called unsaved (#4870).
    setSaveTrace(phase?{phase,reason:r.phase?.reason,mergeBlocked:r.coordinator?.mergeBlocked(),...(r.phase?.parts?{parts:r.phase.parts}:{})}:undefined)
-   setLabel(saved?'Saved':phase==='uncertain'?'Result not confirmed':phase==='saving'?'Saving…':r.blocked?'The draft stays in this editor':r.phase?.dirty?(phase==='draft'&&r.phase.reason==='unretired'?'Saved on the server · the local copy stays in this browser for now':phase==='draft'&&r.phase.reason==='storage'?'Unsaved draft · browser storage did not respond':'Unsaved draft'):r.writable?'Ready to edit':'Read-only')
+   setLabel(saved?'Saved':phase==='uncertain'?'Result not confirmed':phase==='saving'?(r.phase?.reason==='preparing'?`Preparing ${sessionApplication==='gridcraft'?'GridCraft':'WordCraft'}… saving when it is ready`:'Saving…'):r.blocked?'The draft stays in this editor':r.phase?.dirty?(phase==='draft'&&r.phase.reason==='unretired'?'Saved on the server · the local copy stays in this browser for now':phase==='draft'&&r.phase.reason==='storage'?'Unsaved draft · browser storage did not respond':'Unsaved draft'):r.writable?'Ready to edit':'Read-only')
    // Anything that waited for the person's work to be saved is handled now.
    deliverStreamedAgentVersion()
    agentQueue.settled()

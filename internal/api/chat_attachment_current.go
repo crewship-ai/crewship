@@ -134,7 +134,7 @@ func loadChatAttachmentCurrent(ctx context.Context, db *sql.DB, workspaceID, cha
 	}
 	file, err := export(ctx, application, out.content)
 	if err != nil || len(file) == 0 {
-		return nil, fmt.Errorf("%w: %v", errChatAttachmentExport, err)
+		return nil, fmt.Errorf("%w: %w", errChatAttachmentExport, err)
 	}
 	out.content = file
 	return &out, nil

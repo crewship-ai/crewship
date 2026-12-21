@@ -20,6 +20,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/crewship-ai/crewship/internal/chataudience"
+	"github.com/crewship-ai/crewship/internal/mooring"
 )
 
 // Chat attachments — the upload, the list, the download and the delete.
@@ -490,6 +491,11 @@ func (h *ProxyHandler) DownloadAgentChatAttachment(w http.ResponseWriter, r *htt
 	// latest version in the file's own format and name.
 	if !original {
 		current, err := loadChatAttachmentCurrent(r.Context(), h.db, workspaceID, chatID, attachmentID, h.chatDocumentExport)
+		if errors.Is(err, mooring.ErrEnginePreparing) {
+			// Word's engine is still being prepared: the file can be fetched again shortly.
+			craftNativeDocumentError(w, err)
+			return
+		}
 		if errors.Is(err, errChatAttachmentExport) {
 			h.logger.Warn("export chat attachment document", "error", err, "chat_id", chatID, "attachment_id", attachmentID)
 			replyChatAttachmentExportFailed(w)

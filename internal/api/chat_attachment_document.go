@@ -186,6 +186,10 @@ func (d *craftNativeDocumentsHTTP) chatAttachmentDocument(w http.ResponseWriter,
 	native := data
 	if application == craftapps.Word {
 		if native, err = d.convertWordFile(r.Context(), data, f.filename); err != nil {
+			if errors.Is(err, mooring.ErrEnginePreparing) {
+				craftNativeDocumentError(w, err) // 503: Word's engine is still being prepared
+				return
+			}
 			replyWordImportFailed(w)
 			return
 		}

@@ -60,6 +60,7 @@ import (
 
 	"github.com/crewship-ai/crewship/internal/auth/internaltoken"
 	"github.com/crewship-ai/crewship/internal/chatqueue"
+	"github.com/crewship-ai/crewship/internal/mooring"
 	"github.com/crewship-ai/crewship/internal/runauthority"
 )
 
@@ -124,6 +125,11 @@ func (h *InternalChatAttachmentHandler) currentForRun(w http.ResponseWriter, r *
 		return nil, true
 	}
 	current, err := loadChatAttachmentCurrent(r.Context(), h.db, workspaceID, att.OwnerID, att.ID, h.chatDocumentExport)
+	if errors.Is(err, mooring.ErrEnginePreparing) {
+		// Word's engine is still being prepared: the file can be fetched again shortly.
+		craftNativeDocumentError(w, err)
+		return nil, false
+	}
 	if errors.Is(err, errChatAttachmentExport) {
 		h.logger.Warn("export chat attachment document for run", "attachment_id", att.ID, "error", err)
 		replyChatAttachmentExportFailed(w)

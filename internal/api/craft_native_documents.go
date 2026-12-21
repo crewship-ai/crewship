@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/crewship-ai/crewship/internal/artifacts"
+	"github.com/crewship-ai/crewship/internal/craftengine"
 	"github.com/crewship-ai/crewship/internal/mooring"
 )
 
@@ -157,7 +158,36 @@ func (d *craftNativeDocumentsHTTP) activate(p CraftNativeDocumentProfile) error 
 	}
 	d.applications[p.Application] = applications[p.Application]
 	d.profiles[p.Application] = profiles[p.Application]
+	// Prepare the new version's engine now, in the background, so the first
+	// document does not wait for its compile.
+	craftengine.Warm(profiles[p.Application].Engine)
 	return nil
+}
+
+// forgetEngines releases the background-preparation state of every engine this
+// router served, current and retained.
+func (d *craftNativeDocumentsHTTP) forgetEngines() {
+	if d == nil {
+		return
+	}
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	for _, p := range d.profiles {
+		craftengine.Forget(p.Engine)
+	}
+	for _, retained := range d.retainedWord {
+		craftengine.Forget(retained.profile.Engine)
+	}
+}
+
+// craftEnginePreparingMessage is the answer a person reads while an engine is
+// prepared after a start or an installation.
+func craftEnginePreparingMessage(app string) string {
+	name := map[string]string{"wordcraft": "WordCraft", "gridcraft": "GridCraft"}[app]
+	if name == "" {
+		name = "the document engine"
+	}
+	return "Preparing " + name + "… Try again in a moment."
 }
 
 var errCraftAppRunning = errors.New("the application already runs; a new version needs a restart")
@@ -227,6 +257,16 @@ func craftNativeDocumentError(w http.ResponseWriter, err error) {
 		return
 	}
 	switch {
+	case errors.Is(err, mooring.ErrEnginePreparing):
+		// The engine is still being prepared in the background: nothing was
+		// judged and nothing was stored. Never "invalid native document".
+		var preparing *mooring.EnginePreparingError
+		app := ""
+		if errors.As(err, &preparing) {
+			app = preparing.Application
+		}
+		w.Header().Set("Retry-After", "15")
+		replyCode(w, http.StatusServiceUnavailable, "craft_engine_preparing", craftEnginePreparingMessage(app))
 	case errors.Is(err, errWordDocumentProfileUnavailable):
 		replyCode(w, http.StatusServiceUnavailable, "word_profile_unavailable", err.Error())
 	case errors.Is(err, mooring.ErrNativeDisabled):

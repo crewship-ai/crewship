@@ -1171,6 +1171,7 @@ func (r *Router) Shutdown() {
 	if r.craftNativeHTTP != nil && r.craftNativeHTTP.agents != nil {
 		r.craftNativeHTTP.agents.Close()
 	}
+	r.craftNativeDocuments.forgetEngines()
 	if r.mooringHTTP != nil {
 		r.mooringHTTP.Close()
 	}

@@ -15,6 +15,9 @@ import (
 	"github.com/tetratelabs/wazero/sys"
 )
 
+// ErrClosed means the engine was closed: it runs nothing more.
+var ErrClosed = fmt.Errorf("%w: engine closed", ErrUnavailable)
+
 // GuestRoot is where a WASM engine sees its working directory.
 const GuestRoot = "/work"
 
@@ -51,7 +54,13 @@ type WASM struct {
 	sha         string
 	limits      Limits
 
-	once     sync.Once
+	once sync.Once
+	// mu serialises the compile with Close: a background preparation
+	// (craftengine.Warm) may still be compiling when the engine is closed, and
+	// wazero must not compile into a closed runtime (it panics). closed makes a
+	// later preparation refuse instead of compiling.
+	mu       sync.Mutex
+	closed   bool
 	runtime  wazero.Runtime
 	compiled wazero.CompiledModule
 	initErr  error
@@ -93,6 +102,12 @@ func (e *WASM) Limits() Limits      { return e.limits }
 // module is reported before anybody opens a document.
 func (e *WASM) Prepare(ctx context.Context) error {
 	e.once.Do(func() {
+		e.mu.Lock()
+		defer e.mu.Unlock()
+		if e.closed {
+			e.initErr = ErrClosed
+			return
+		}
 		// Compilation must not be cancelled by one caller's request context.
 		bg := context.WithoutCancel(ctx)
 		cfg := wazero.NewRuntimeConfig().
@@ -158,8 +173,15 @@ func (e *WASM) Run(ctx context.Context, dir string, args []string, stdout, stder
 	return ErrFailed
 }
 
-// Close releases the compiled module.
+// Close releases the compiled module. A preparation still compiling finishes
+// first; one that has not started yet refuses with ErrClosed.
 func (e *WASM) Close(ctx context.Context) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.closed {
+		return nil
+	}
+	e.closed = true
 	if e.runtime != nil {
 		return e.runtime.Close(ctx)
 	}

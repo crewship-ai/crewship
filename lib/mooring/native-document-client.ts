@@ -259,6 +259,12 @@ export function createNativeDocumentClient(options: NativeDocumentClientOptions)
    const problem:unknown=await response.clone().json().catch(()=>null);ready()
    if(problem&&typeof problem==="object"&&"reason" in problem&&problem.reason==="busy")throw new NativeSaveError("busy")
   }
+  // The engine is still being prepared after a start or an install: nothing was judged or stored.
+  // A wait, not a refusal: the save pipeline sends the same capture again after Retry-After.
+  if(response.status===503&&await refusalCode(response)==="craft_engine_preparing"){
+   const after=Number(response.headers.get("Retry-After"))
+   throw new NativeSaveError("preparing",undefined,Number.isFinite(after)&&after>0?Math.min(after,300)*1000:undefined)
+  }
   if(response.status===507&&await refusalCode(response)==="storage_headroom")throw new NativeSaveError("storage_headroom")
   if(response.status===413){
    // The server says "quota" for a full version history; any other 413 (the body cap, a proxy in

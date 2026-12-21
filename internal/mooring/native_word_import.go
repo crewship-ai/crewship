@@ -44,6 +44,9 @@ func ImportWordDocument(ctx context.Context, engine craftengine.Engine, source [
 	if engine == nil || engine.Application() != "wordcraft" || !known || len(source) == 0 || len(source) > 32<<20 || !bytes.HasPrefix(source, []byte(magic)) {
 		return nil, ErrWordImport
 	}
+	if err := WaitEngineReady(ctx, engine, "wordcraft"); err != nil {
+		return nil, err
+	}
 	ctx, cancel := context.WithTimeout(ctx, ValidationTimeout(len(source)))
 	defer cancel()
 	select {
@@ -134,6 +137,9 @@ func ExportWordDocument(ctx context.Context, engine craftengine.Engine, native [
 	trimmed := bytes.TrimSpace(native)
 	if engine == nil || engine.Application() != "wordcraft" || len(trimmed) == 0 || len(native) > 32<<20 || trimmed[0] != '{' {
 		return nil, ErrWordExport
+	}
+	if err := WaitEngineReady(ctx, engine, "wordcraft"); err != nil {
+		return nil, err
 	}
 	ctx, cancel := context.WithTimeout(ctx, ValidationTimeout(len(native)))
 	defer cancel()

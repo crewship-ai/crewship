@@ -133,6 +133,23 @@ func (f *Fallback) Run(ctx context.Context, dir string, args []string, stdout, s
 	return f.secondary.Run(ctx, dir, args, stdout, stderr)
 }
 
+// Prepare prepares the engine Run would use: the worker while it is available,
+// otherwise the in-process engine. The in-process engine is not compiled ahead
+// while the worker serves: that would hold a second compiled copy in the server
+// for a fallback that is rarely used. Logs name the runtime prepared.
+func (f *Fallback) Prepare(ctx context.Context) error {
+	if primary := f.primaryIfAvailable(); primary != nil {
+		if p, ok := primary.(Preparer); ok {
+			return p.Prepare(ctx)
+		}
+		return nil
+	}
+	if p, ok := f.secondary.(Preparer); ok {
+		return p.Prepare(ctx)
+	}
+	return nil
+}
+
 func (f *Fallback) reasonOrDefault() string {
 	f.mu.Lock()
 	defer f.mu.Unlock()

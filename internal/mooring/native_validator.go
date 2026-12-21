@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"math/big"
 	"os"
@@ -18,6 +19,42 @@ import (
 )
 
 var ErrNativeValidation = errors.New("native document failed pinned engine validation")
+
+// ErrEnginePreparing means the document was not validated because the
+// application's engine is still being prepared in the background. It is never a
+// verdict on the document.
+var ErrEnginePreparing = errors.New("native document engine is still being prepared")
+
+// EnginePreparingError names the application whose engine is being prepared.
+type EnginePreparingError struct{ Application string }
+
+func (e *EnginePreparingError) Error() string {
+	return ErrEnginePreparing.Error() + ": " + e.Application
+}
+func (e *EnginePreparingError) Is(target error) bool { return target == ErrEnginePreparing }
+
+// EnginePrepareWait is how long a request waits for an engine preparation that
+// is already running before answering that the engine is being prepared. On a
+// fresh server a document created while the engine compiles waits for it: a
+// compile of a few tens of seconds must not reach the person as an error. 90 s
+// stays below the two minutes clients give one document request; the main HTTP
+// server has no write timeout, and the agent tool routes extend theirs. Only a
+// preparation slower than this answers 503 craft_engine_preparing.
+var EnginePrepareWait = 90 * time.Second
+
+// WaitEngineReady waits up to EnginePrepareWait for the engine's background
+// preparation (never starting a second compile). Every path that runs an engine
+// under a deadline calls it first, so the deadline starts only once the engine
+// is ready. Still preparing: an *EnginePreparingError naming application.
+func WaitEngineReady(ctx context.Context, engine craftengine.Engine, application string) error {
+	if engine == nil {
+		return nil
+	}
+	if craftengine.WaitPrepared(ctx, engine, EnginePrepareWait) != nil {
+		return &EnginePreparingError{Application: application}
+	}
+	return nil
+}
 
 // NativeCLIValidator runs the pinned document engine of the application on a
 // candidate. The engine's SHA-256 identifies its exact bytes; engine revision
@@ -144,13 +181,29 @@ func (v NativeCLIValidator) Validate(ctx context.Context, raw []byte) error {
 	if timeout <= 0 || timeout > MaxValidationTime {
 		return ErrNativeValidation
 	}
+	// The engine is prepared in the background (craftengine.Warm). The first
+	// validation after a start or an installation used to pay that cold compile
+	// inside its own deadline; a loaded host stretched it past the deadline and
+	// a sound document came back as "invalid native document". Wait briefly for
+	// the running preparation; the document's deadline starts only after it.
+	if err := WaitEngineReady(ctx, v.Engine, v.Application); err != nil {
+		return err
+	}
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
+	// failed keeps a missed deadline visible in the error (the initialize log
+	// names it) while the caller still sees a failed validation.
+	failed := func() error {
+		if err := ctx.Err(); err != nil {
+			return fmt.Errorf("%w: %w", ErrNativeValidation, err)
+		}
+		return ErrNativeValidation
+	}
 	select {
 	case validationSlots <- struct{}{}:
 		defer func() { <-validationSlots }()
 	case <-ctx.Done():
-		return ErrNativeValidation
+		return failed()
 	}
 	dir, err := os.MkdirTemp("", "craft-native-")
 	if err != nil {
@@ -173,7 +226,7 @@ func (v NativeCLIValidator) Validate(ctx context.Context, raw []byte) error {
 		args = append(args, "--saved-values")
 	}
 	if err = v.Engine.Run(ctx, dir, args, stdout, stderr); err != nil {
-		return ErrNativeValidation
+		return failed()
 	}
 	info, err := os.Stat(output)
 	if err != nil || !info.Mode().IsRegular() || info.Size() == 0 || info.Size() > MaxValidationOutputBytes {

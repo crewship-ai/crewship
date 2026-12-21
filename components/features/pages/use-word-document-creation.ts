@@ -118,6 +118,12 @@ export function useWordDocumentCreation(workspaceId: string) {
           original.nativeAttempted = false
           throw new Error(STORAGE_HEADROOM_MESSAGE)
         }
+        // Refused before anything was written: the engine is still being prepared after a start or
+        // an install. Nothing was judged; the same Page is tried again.
+        if (initialized.status === 503 && value?.code === "craft_engine_preparing") {
+          original.nativeAttempted = false
+          throw new Error(typeof value?.error === "string" && value.error ? value.error : "Preparing the document engine… Try again in a moment.")
+        }
         // Refused before anything was written: the administrator turned it off (#5381).
         const off = initialized.status === 503 && (value?.reason === "app_draining" || value?.reason === "app_disabled") ? nativeAppLabel(value?.application) ?? nativeAppLabel(application) : null
         if (off) { original.nativeAttempted = false; throw new Error(`An administrator turned ${off} off on this server, so the document was not created.`) }

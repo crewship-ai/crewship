@@ -36,12 +36,13 @@ type Process struct {
 	tempRoot    string
 	env         []string
 
-	once     sync.Once
-	dir      string
-	path     string
-	initErr  error
-	slots    chan struct{}
-	closeOne sync.Once
+	once    sync.Once
+	dir     string
+	path    string
+	initErr error
+	slots   chan struct{}
+	mu      sync.Mutex
+	closed  bool
 }
 
 // NewProcess prepares the engine. exe and exeArgs re-execute the program that
@@ -69,6 +70,12 @@ func (p *Process) Root(string) string  { return GuestRoot }
 
 func (p *Process) materialize() error {
 	p.once.Do(func() {
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		if p.closed {
+			p.initErr = ErrClosed
+			return
+		}
 		module, err := p.load()
 		if err != nil {
 			p.initErr = fmt.Errorf("%w: %v", ErrUnavailable, err)
@@ -160,13 +167,34 @@ func (p *Process) Run(ctx context.Context, dir string, args []string, stdout, st
 	}
 }
 
+// Prepare writes the module file and fills the server's compile cache entry for
+// it, the work the first Run would otherwise do before starting its worker.
+// Without an entry (no compile cache, or its compile failed) the module file is
+// ready but every worker compiles on its own: ErrNotCompiled says so.
+func (p *Process) Prepare(context.Context) error {
+	if err := p.materialize(); err != nil {
+		return err
+	}
+	if workerCacheArgs(p.sha, p.path) == nil {
+		return ErrNotCompiled
+	}
+	return nil
+}
+
 // Close removes the private module file.
 func (p *Process) Close(context.Context) error {
-	p.closeOne.Do(func() {
-		if p.dir != "" {
-			_ = os.RemoveAll(p.dir)
-		}
-	})
+	// mu orders Close with the module file being written: a background
+	// preparation still writing it finishes first, one not yet started
+	// refuses (ErrClosed) and leaves no directory behind.
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.closed {
+		return nil
+	}
+	p.closed = true
+	if p.dir != "" {
+		_ = os.RemoveAll(p.dir)
+	}
 	return nil
 }
 
