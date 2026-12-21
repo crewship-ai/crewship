@@ -444,8 +444,18 @@ var credCreateCmd = &cobra.Command{
 		if loginMode != "" {
 			body["mode"] = loginMode
 		}
+		// The variable belongs to a grant, not to the credential: the server
+		// stores no variable here. A crew or workspace share is delivered
+		// under the credential's own name, so a different --env-var-name was
+		// silently lost. Say so; the flag stays accepted for scripts that
+		// pass the name twice.
 		if envVarName != "" {
 			body["env_var_name"] = envVarName
+		}
+		if envVarName != "" && envVarName != name {
+			fmt.Fprintf(os.Stderr, "Warning: --env-var-name is not stored with the credential. "+
+				"Name the variable when you grant it (crewship credential assign %s <agent> --env-var-name %s); "+
+				"a credential shared with a crew is delivered under its own name.\n", shellArg(name), shellArg(envVarName))
 		}
 		// account_label already existed on the API and in manifests but had
 		// no flag, so the one field that says "this token is for THAT forge"

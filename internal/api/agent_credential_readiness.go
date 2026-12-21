@@ -85,6 +85,41 @@ type agentCredentialReadinessResponse struct {
 	// them. Never null. A delivery precondition only — see
 	// credential_allowed_hosts.go for what it does not guarantee.
 	HostBoundWithheld []hostBoundWithheldReport `json:"host_bound_withheld"`
+	// NotDelivered lists credentials granted to the agent that delivery
+	// drops because the variable they ask for is not usable (not a legal
+	// variable and not foldable, or taken by another credential). Never null.
+	NotDelivered []notDeliveredReport `json:"not_delivered"`
+	// SharedEnvVars lists variables more than one delivered credential asks
+	// for. The run uses the first in delivery order (priority, then source,
+	// then id); the others are delivered but never read. Never null.
+	SharedEnvVars []sharedEnvVarReport `json:"shared_env_vars"`
+}
+
+type notDeliveredReport struct {
+	CredentialID   string `json:"credential_id"`
+	CredentialName string `json:"credential_name,omitempty"`
+	// Requested is the variable asked for. Omitted whenever the credential's
+	// name is withheld from the caller: an auto-assigned grant stored the
+	// display name here.
+	Requested string `json:"requested_env_var_name,omitempty"`
+	// Source is where the credential reaches the agent from, in the
+	// vocabulary of `crewship credential resolve` (agent_grant, crew_link…).
+	Source   string `json:"source"`
+	Provider string `json:"provider,omitempty"`
+	Reason   string `json:"reason"`
+}
+
+type sharedEnvVarReport struct {
+	EnvVar string `json:"env_var_name"`
+	// Used is the credential the run reads; Unused are the others.
+	Used   sharedEnvVarCredential   `json:"used"`
+	Unused []sharedEnvVarCredential `json:"unused"`
+}
+
+type sharedEnvVarCredential struct {
+	CredentialID   string `json:"credential_id"`
+	CredentialName string `json:"credential_name,omitempty"`
+	Source         string `json:"source"`
 }
 
 type hostBoundWithheldReport struct {
@@ -191,20 +226,72 @@ func resolveAgentCredentialReadiness(r *http.Request, db *sql.DB, workspaceID, a
 		out.Notes = []string{}
 	}
 	out.HostBoundWithheld = []hostBoundWithheldReport{}
+	out.NotDelivered = []notDeliveredReport{}
+	out.SharedEnvVars = []sharedEnvVarReport{}
 	var names map[string]string
-	for _, n := range slotNotices {
-		if !n.HostBound {
-			continue
+	loadNames := func() error {
+		if names != nil {
+			return nil
 		}
-		if names == nil {
-			if names, err = visibleCredentialNames(r, db, workspaceID); err != nil {
-				return nil, err
+		names, err = visibleCredentialNames(r, db, workspaceID)
+		return err
+	}
+	for _, n := range slotNotices {
+		if err := loadNames(); err != nil {
+			return nil, err
+		}
+		if !n.HostBound {
+			if n.Delivered == "" {
+				nd := notDeliveredReport{
+					CredentialID: n.CredentialID, CredentialName: names[n.CredentialID],
+					Source: bindingSourceLabel(n.Source), Provider: n.Provider, Reason: n.Reason,
+				}
+				if nd.CredentialName != "" {
+					nd.Requested = n.Requested
+				}
+				out.NotDelivered = append(out.NotDelivered, nd)
 			}
+			continue
 		}
 		out.HostBoundWithheld = append(out.HostBoundWithheld, hostBoundWithheldReport{
 			CredentialID: n.CredentialID, CredentialName: names[n.CredentialID],
 			AllowedHosts: n.Hosts, Reason: n.Reason,
 		})
+	}
+	// A credential delivered more than once (one per slot) is not a clash;
+	// two credentials asking for the same variable are.
+	firstFor := map[string]int{}
+	for _, d := range delivered {
+		i, seen := firstFor[d.EnvVar]
+		if !seen {
+			firstFor[d.EnvVar] = -1
+			continue
+		}
+		if err := loadNames(); err != nil {
+			return nil, err
+		}
+		if i == -1 {
+			for _, u := range delivered {
+				if u.EnvVar == d.EnvVar {
+					out.SharedEnvVars = append(out.SharedEnvVars, sharedEnvVarReport{EnvVar: d.EnvVar,
+						Used:   sharedEnvVarCredential{CredentialID: u.ID, CredentialName: names[u.ID], Source: bindingSourceLabel(u.Source)},
+						Unused: []sharedEnvVarCredential{}})
+					break
+				}
+			}
+			i = len(out.SharedEnvVars) - 1
+			firstFor[d.EnvVar] = i
+		}
+		if out.SharedEnvVars[i].Used.CredentialID == d.ID {
+			continue
+		}
+		out.SharedEnvVars[i].Unused = append(out.SharedEnvVars[i].Unused,
+			sharedEnvVarCredential{CredentialID: d.ID, CredentialName: names[d.ID], Source: bindingSourceLabel(d.Source)})
+	}
+	for i := len(out.SharedEnvVars) - 1; i >= 0; i-- {
+		if len(out.SharedEnvVars[i].Unused) == 0 {
+			out.SharedEnvVars = append(out.SharedEnvVars[:i], out.SharedEnvVars[i+1:]...)
+		}
 	}
 	if rep.State == orchestrator.ModelCredentialReady {
 		d := byID[rep.CredentialID]

@@ -921,7 +921,7 @@ func init() {
 	credCreateCmd.Flags().String("auth-token", "", "Bearer token sent to the endpoint (Authorization: Bearer …); stored encrypted, never displayed. For --type ENDPOINT_URL, or with --base-url. Prefer --auth-token-stdin: an argument is visible to anything that can read the process table")
 	credCreateCmd.Flags().Bool("auth-token-stdin", false, "Read the endpoint bearer token from stdin instead of --auth-token, so it never appears in argv")
 	credCreateCmd.Flags().StringArray("header", nil, "Extra request header KEY=VALUE (repeatable; use for Basic/custom-header endpoints). For --type ENDPOINT_URL, or with --base-url")
-	credCreateCmd.Flags().String("env-var-name", "", "Environment variable name")
+	credCreateCmd.Flags().String("env-var-name", "", "Not stored: name the variable when you assign the credential (crewship credential assign --env-var-name). A crew share is delivered under the credential's name")
 	credCreateCmd.Flags().String("account-label", "", "Which account/instance this credential is for (e.g. \"work\", or a forge host like \"ghe.acme.internal\" — git links match a credential by host)")
 	credCreateCmd.Flags().Int("security-level", 0, "Keeper credential tier — "+securityLevelHelp()+" (0 = leave at the server default). L4 requires a human to approve every read unless the instance sets a lower escalate-from floor (keeper config).")
 	credCreateCmd.Flags().StringSlice("crews", nil, "Crew slugs or IDs to scope this credential to (repeatable/comma-separated); sets scope=CREW. Omit for a workspace-wide credential")

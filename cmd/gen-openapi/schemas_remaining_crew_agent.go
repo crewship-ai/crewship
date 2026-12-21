@@ -74,8 +74,21 @@ func remainingCrewAgentSchemaCatalogV1() (map[string]DomainSchema, map[string]an
 			"allowed_hosts":   array(str()),
 			"reason":          str(),
 		})),
+		"not_delivered": array(object(map[string]any{
+			"credential_id":          str(),
+			"credential_name":        str(),
+			"requested_env_var_name": str(),
+			"source":                 str(),
+			"provider":               str(),
+			"reason":                 str(),
+		})),
+		"shared_env_vars": array(object(map[string]any{
+			"env_var_name": str(),
+			"used":         object(map[string]any{"credential_id": str(), "credential_name": str(), "source": str()}),
+			"unused":       array(object(map[string]any{"credential_id": str(), "credential_name": str(), "source": str()})),
+		})),
 	})
-	readiness["required"] = []string{"agent_id", "agent_slug", "adapter", "model_credential", "notes", "host_bound_withheld"}
+	readiness["required"] = []string{"agent_id", "agent_slug", "adapter", "model_credential", "notes", "host_bound_withheld", "not_delivered", "shared_env_vars"}
 	add("GET", "/api/v1/agents/{agentId}/credential-readiness", "RemainingAgentCredentialReadinessV1", readiness)
 	add("GET", "/api/v1/agents/{agentId}/debug", "RemainingAgentDebugV1", object(map[string]any{"agent_id": str(), "status": str(), "details": anyObject()}))
 	add("GET", "/api/v1/agents/{agentId}/git-log", "RemainingAgentGitLogV1", object(map[string]any{"commits": array(anyObject()), "branch": str()}))

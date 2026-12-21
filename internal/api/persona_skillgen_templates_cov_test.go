@@ -384,12 +384,13 @@ func TestCovPSTResolveAnthropic_DecryptFailure(t *testing.T) {
 // --- crew_templates.go -----------------------------------------------------
 
 // TestCovPSTAutoAssign_FoundInsertsAndDedup pins the per-row success path:
-// two ANTHROPIC creds (API_KEY + AI_CLI_TOKEN) get linked to the agent, a
+// two ANTHROPIC logins (AI_CLI_TOKEN) get linked to the agent (a metered key
+// next to a login is left out, #5991), a
 // repeat call hits INSERT OR IGNORE (no dup), and no failure entries fire.
 func TestCovPSTAutoAssign_FoundInsertsAndDedup(t *testing.T) {
 	setTestEncryptionKey(t)
 	r := newPersonaTestRig(t)
-	covPSTSeedAnthropicCred(t, r, "c-key", "ANTHROPIC_API_KEY", "API_KEY", "sk-ant-x")
+	covPSTSeedAnthropicCred(t, r, "c-key", "CLAUDE_CODE_OAUTH_TOKEN", "AI_CLI_TOKEN", "oauth-x")
 	covPSTSeedAnthropicCred(t, r, "c-oauth", "ANTHROPIC_OAUTH", "AI_CLI_TOKEN", "oauth-y")
 
 	emitter := &covPSTRecordingEmitter{}

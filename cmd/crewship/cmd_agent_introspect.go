@@ -415,10 +415,22 @@ var agentCredentialsCmd = &cobra.Command{
 		}
 		if f.RoutesToHuman() && f.Format != "quiet" {
 			for _, c := range creds {
-				if c.NotDelivered != "" {
-					fmt.Fprintf(cmd.ErrOrStderr(), "%s is not delivered: %s.\n  Give it a variable: crewship credential assign %s %s --env-var-name <NAME>\n",
-						sanitizeTerminal(c.CredentialName), sanitizeTerminal(c.NotDelivered), shellArg(c.CredentialName), shellArg(args[0]))
+				if c.NotDelivered == "" {
+					continue
 				}
+				fmt.Fprintf(cmd.ErrOrStderr(), "%s is not delivered: %s.\n", sanitizeTerminal(c.CredentialName), sanitizeTerminal(c.NotDelivered))
+				if c.GrantSource == "crew" {
+					// No grant to replace: assigning gives the agent a grant of
+					// its own, and a model key granted that way is billed.
+					fmt.Fprintf(cmd.ErrOrStderr(), "  Give it a variable: crewship credential assign %s %s --env-var-name <NAME>\n", shellArg(c.CredentialName), shellArg(args[0]))
+					if c.Type == "API_KEY" {
+						fmt.Fprintf(cmd.ErrOrStderr(), "  (a model API key granted that way is billed even when the agent also has a login)\n")
+					}
+					continue
+				}
+				// The agent already holds the grant, so a plain assign is refused.
+				fmt.Fprintf(cmd.ErrOrStderr(), "  Replace the grant: crewship credential unassign %s %s && crewship credential assign %s %s --env-var-name <NAME>\n",
+					shellArg(c.CredentialName), shellArg(args[0]), shellArg(c.CredentialName), shellArg(args[0]))
 			}
 		}
 		return nil
