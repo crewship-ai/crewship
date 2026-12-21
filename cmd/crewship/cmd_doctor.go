@@ -46,6 +46,10 @@ type checkResult struct {
 	status string // PASS / WARN / FAIL / INFO
 	detail string
 	hint   string
+	// code and next come from the server's checks (cmd_doctor_server.go):
+	// a stable code for scripts and the commands that show more.
+	code string
+	next []string
 }
 
 func (r checkResult) print() {
@@ -65,6 +69,9 @@ func (r checkResult) print() {
 	fmt.Printf("  %s[%-4s]%s  %-32s  %s\n", color, r.status, cli.Reset, r.name, r.detail)
 	if r.hint != "" {
 		fmt.Printf("           %s%s%s\n", cli.Dim, r.hint, cli.Reset)
+	}
+	for _, n := range r.next {
+		fmt.Printf("           %s→ %s%s\n", cli.Dim, n, cli.Reset)
 	}
 }
 
@@ -203,6 +210,9 @@ document is written to stdout before the command exits 1.`,
 		// as an opaque mid-run failure. Advisory (WARN at worst) and skipped
 		// cleanly when unauthenticated or no endpoint is configured.
 		runProbe(runCheckLocalModelEndpoint)
+		// Server checks (GET /api/v1/doctor): what the server the CLI is
+		// signed in to knows about itself and this workspace.
+		results = append(results, runServerDoctorChecks(parentCtx)...)
 		if crew, _ := cmd.Flags().GetString("codex-crew"); crew != "" {
 			runProbe(func(ctx context.Context) checkResult { return checkCodexCrew(ctx, newAPIClient(), crew) })
 		}
@@ -1038,6 +1048,10 @@ type doctorCheckJSON struct {
 	Status string `json:"status" yaml:"status"`
 	Detail string `json:"detail" yaml:"detail"`
 	Hint   string `json:"hint,omitempty" yaml:"hint,omitempty"`
+	// Code and Next are set on server checks: a stable code to branch on and
+	// the commands that show more.
+	Code string   `json:"code,omitempty" yaml:"code,omitempty"`
+	Next []string `json:"next,omitempty" yaml:"next,omitempty"`
 }
 
 // doctorJSON is the top-level --json output shape. failed + warned
@@ -1071,6 +1085,8 @@ func emitDoctorJSON(out io.Writer, results []checkResult, failed, warned int) er
 			Status: r.status,
 			Detail: r.detail,
 			Hint:   r.hint,
+			Code:   r.code,
+			Next:   r.next,
 		})
 	}
 	payload := doctorJSON{

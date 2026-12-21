@@ -336,6 +336,63 @@ Calls the GitHub Releases API for the project (cached 24h locally).
 
 Suppress with `CREWSHIP_SKIP_UPDATE_CHECK=1`.
 
+## Server checks
+
+When the CLI is signed in to a server, `crewship doctor` also asks that server
+for its own checks (`GET /api/v1/doctor`) and lists them as rows named
+`server: …`. They read data the server already keeps; nothing is changed,
+started or sent anywhere. The server decides what you see:
+
+- an **instance administrator** gets the instance checks (runtime, disks,
+  catalog, audit reseal across workspaces) and the workspace checks;
+- a workspace **OWNER** or **ADMIN** gets the workspace checks for the
+  selected workspace;
+- anyone else gets one INFO row saying the checks need one of those roles.
+
+A server that cannot be asked (not signed in, an older server, an error) gives
+one INFO row with the reason and never fails the command; the whole server
+mode has a 10-second limit, and each server check its own; the local
+`server reachable` check reports a server that is down.
+
+In `--format json` each server row adds `code`, a stable value to branch on,
+and `next`, the commands that show more. No row carries a credential value, an
+environment variable's value or a message body.
+
+| Code | Status | Meaning | Next |
+|---|---|---|---|
+| `RUNTIME_OK` | PASS | The container runtime the server dials answers. | |
+| `RUNTIME_UNREACHABLE` | FAIL | It does not answer; the message is the runtime's own error, for example `lookup docker-socket-proxy: no such host`. | Check the runtime or its socket proxy. |
+| `RUNTIME_NONE` | WARN | The server was started without a container runtime, so no crew can start. | |
+| `RUNTIME_NOT_PROBED` | INFO | A runtime is in use that the server cannot ping (no Docker API). | |
+| `DISK_DATA_OK` | PASS | The server's data volume has room. | |
+| `DISK_DATA_LOW` | WARN / FAIL | Under 10 % free warns, under 2 % fails. | Free space or grow the volume. |
+| `DISK_DATA_UNKNOWN` | INFO | Free space could not be measured. | |
+| `DISK_IMAGES_OK` | PASS | The runtime's image storage has room. | |
+| `DISK_IMAGES_LOW` | WARN / FAIL | Same thresholds as the data volume. | Remove unused images. |
+| `DISK_IMAGES_UNKNOWN` | INFO | Image storage is not measurable from the server (a remote runtime, no Docker API). | |
+| `CATALOG_VERSION` | INFO | The component catalog, model list and Craft package pins in use. | |
+| `AUDIT_RESEAL_OK` | PASS | Audit entries are accepted. | |
+| `AUDIT_RESEAL_PENDING` | WARN / FAIL | A workspace refuses new audit entries until an owner reseals the chain (FAIL for the selected workspace). | `crewship audit reseal --help` |
+| `WORK_OK` | PASS | No work item is stuck. | |
+| `WORK_NEEDS_RECONCILIATION` | WARN | Work items lost their runtime (for example to a server restart) and hold their agent. | `crewship work get <id>` |
+| `WORK_LEASE_EXPIRED` | WARN | Running work items whose lease lapsed more than 5 minutes ago without being reconciled. | `crewship work get <id>` |
+| `WORK_NOT_READ` | INFO | The work ledger could not be read in time; nothing is claimed about it. | |
+| `AGENT_STATE_OK` | PASS | Agent states agree with their runs. | |
+| `AGENT_RUNNING_WITHOUT_RUN` | WARN | Agents show RUNNING but the journal holds no run in progress for them. | `crewship agent get <slug>` |
+| `AGENT_ERROR` | WARN | Agents ended their last run in ERROR. | `crewship agent get <slug>` |
+| `MODEL_CREDENTIALS_OK` | PASS | Every agent receives a credential for its model. | |
+| `MODEL_CREDENTIAL_MISSING` | FAIL | Agents receive no credential for their model; their first model call fails. | `crewship agent credential-readiness <slug>` |
+| `MODEL_CREDENTIALS_PARTIAL` | INFO | Some agents were not checked (time limit, a read error, or more than 200 agents); the checked ones are fine. | |
+| `NETWORK_REQUESTS_OK` | PASS | No network request has waited for approval longer than 15 minutes. | |
+| `NETWORK_REQUESTS_PENDING` | WARN | Network requests waiting longer than that; the agents cannot reach those hosts. | `crewship crew network requests <crew>` |
+| `CREW_CONTAINERS_OK` | PASS | No crew container is in an error state. A stopped crew is idle, not broken. | |
+| `CREW_CONTAINER_ERROR` | FAIL | A crew or sidecar container is in an error state. | `crewship crew containers <crew>` |
+| `CREW_CONTAINERS_NOT_PROBED` | INFO | The runtime does not list crew containers. | |
+
+The CLI adds its own codes when it cannot ask the server: `SERVER_NOT_SIGNED_IN`,
+`SERVER_ROLE_REQUIRED`, `SERVER_TOO_OLD`, `SERVER_UNREACHABLE`, `SERVER_WORKSPACE_NOT_FOUND`, `SERVER_ERROR`
+and `SERVER_NO_CHECKS`, all INFO.
+
 ## Example output
 
 A version + OS/arch header banner, then one row per check. On FAIL the footer points at the troubleshooting page. The *Next steps* footer appears only when the server does not answer (a fresh install).

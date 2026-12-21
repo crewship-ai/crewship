@@ -153,7 +153,20 @@ func remainingAdminSystemSchemaCatalogV2() map[string]DomainSchema {
 		"orphans": array(obj(map[string]any{"crew_id": str(), "slug": str(), "container_id": str(), "reaped": boolean()})),
 		"count":   integer(), "applied": boolean(), "inspected": integer(), "identified": integer(), "detector_inert": boolean(),
 	})
+	doctorCheck := obj(map[string]any{
+		"code":    map[string]any{"type": "string", "description": "Stable check code; see docs/cli/doctor.mdx#server-checks."},
+		"status":  map[string]any{"type": "string", "enum": []string{"PASS", "WARN", "FAIL", "INFO"}},
+		"scope":   map[string]any{"type": "string", "enum": []string{"instance", "workspace"}},
+		"name":    str(),
+		"message": str(),
+		"next":    array(str()),
+	}, "code", "status", "scope", "name", "message")
+	doctor := obj(map[string]any{
+		"schema": integer(), "version": str(), "workspace_id": str(),
+		"checks": array(doctorCheck), "failed": integer(), "warned": integer(),
+	}, "schema", "version", "checks", "failed", "warned")
 	return map[string]DomainSchema{
+		"GET /api/v1/doctor":                           {Response: doctor},
 		"GET /api/v1/admin/health":                     {Response: adminHealth},
 		"GET /api/v1/admin/users":                      {Response: array(user)},
 		"GET /api/v1/admin/users/{userId}/data":        {Response: obj(map[string]any{"user": user, "journal": array(free()), "credentials": array(free()), "counts": free()})},

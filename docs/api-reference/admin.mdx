@@ -20,6 +20,7 @@ The operational surface for OWNER and ADMIN roles: workspace stats, user managem
 | Method | Endpoint | Purpose |
 |--------|----------|---------|
 | `GET` | [/api/v1/admin/stats](#get-api-v1-admin-stats) | Aggregate stats for the current workspace |
+| `GET` | [/api/v1/doctor](#get-api-v1-doctor) | Server checks for `crewship doctor` |
 | `GET` | [/api/v1/admin/users](#get-api-v1-admin-users) | List people with roles, activity and lockout state |
 | `GET` | [/api/v1/admin/users/\{userId\}/sessions](#get-api-v1-admin-users-userid-sessions) | A person's signed-in devices and live CLI tokens |
 | `POST` | [/api/v1/admin/users/\{userId\}/sessions/\{sessionId\}/revoke](#post-api-v1-admin-users-userid-sessions-sessionid-revoke) | Sign a person out of one device |
@@ -175,6 +176,61 @@ Returns aggregate statistics for the current workspace.
 <Note>
   Stats are scoped to the current workspace to prevent cross-workspace data leakage. The `workspaces` field always returns 1.
 </Note>
+
+## GET /api/v1/doctor
+
+The server's own checks for `crewship doctor`: the container runtime it dials,
+its disks, stuck work, agents without a model credential, pending network
+requests, the audit chain and crew containers. Read-only: nothing is changed,
+started or sent anywhere, and every check has a time limit.
+
+**Authentication:** a session or CLI token. **Required role:** ADMIN or OWNER
+of the selected workspace, or an instance administrator. Instance checks are returned only to an instance administrator;
+workspace checks only when a workspace is selected.
+
+**Request:** no body; `workspace_id` selects the workspace. **Response:** JSON
+object shown below.
+
+| Status | Condition |
+|--------|-----------|
+| `200` | Checks returned (possibly an empty list). |
+| `401` | Not signed in. |
+| `403` | Caller is neither a workspace OWNER/ADMIN nor an instance administrator. |
+
+### Response
+
+```json
+{
+  "schema": 1,
+  "version": "1.0.0",
+  "workspace_id": "cmx…",
+  "checks": [
+    {
+      "code": "WORK_NEEDS_RECONCILIATION",
+      "status": "WARN",
+      "scope": "workspace",
+      "name": "work ledger",
+      "message": "1 work item(s) lost their runtime (for example to a server restart) and hold their agent until someone resolves them",
+      "next": ["crewship work get cmx…"]
+    }
+  ],
+  "failed": 0,
+  "warned": 1
+}
+```
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `schema` | `integer` | Document version, 1. |
+| `checks[].code` | `string` | Stable code; the list is in [crewship doctor](/cli/doctor#server-checks). |
+| `checks[].status` | `string` | `PASS`, `WARN`, `FAIL` or `INFO`. |
+| `checks[].scope` | `string` | `instance` or `workspace`. |
+| `checks[].next` | `string[]` | Commands that show more; omitted when there is nothing to run. |
+| `failed`, `warned` | `integer` | Counts of FAIL and WARN checks. |
+
+The output carries counts, slugs, ids and states, never a credential value, an
+environment variable's value or a message body. Errors from the runtime pass
+through the same secret redaction as the server log.
 
 ## GET /api/v1/admin/users
 

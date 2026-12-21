@@ -119832,6 +119832,175 @@
         "x-crewship-read-only": false
       }
     },
+    "/api/v1/doctor": {
+      "get": {
+        "description": "Get doctor (GET /api/v1/doctor).",
+        "operationId": "get_api_v1_doctor",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "workspace_id",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "checks": {
+                      "items": {
+                        "properties": {
+                          "code": {
+                            "description": "Stable check code; see docs/cli/doctor.mdx#server-checks.",
+                            "type": "string"
+                          },
+                          "message": {
+                            "type": "string"
+                          },
+                          "name": {
+                            "type": "string"
+                          },
+                          "next": {
+                            "items": {
+                              "type": "string"
+                            },
+                            "type": "array"
+                          },
+                          "scope": {
+                            "enum": [
+                              "instance",
+                              "workspace"
+                            ],
+                            "type": "string"
+                          },
+                          "status": {
+                            "enum": [
+                              "PASS",
+                              "WARN",
+                              "FAIL",
+                              "INFO"
+                            ],
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "code",
+                          "status",
+                          "scope",
+                          "name",
+                          "message"
+                        ],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "failed": {
+                      "type": "integer"
+                    },
+                    "schema": {
+                      "type": "integer"
+                    },
+                    "version": {
+                      "type": "string"
+                    },
+                    "warned": {
+                      "type": "integer"
+                    },
+                    "workspace_id": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "schema",
+                    "version",
+                    "checks",
+                    "failed",
+                    "warned"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "sessionCookie": []
+          },
+          {
+            "secureSessionCookie": []
+          }
+        ],
+        "summary": "Get doctor",
+        "tags": [
+          "doctor"
+        ],
+        "x-crewship-read-only": true
+      }
+    },
     "/api/v1/documents/status": {
       "get": {
         "description": "Get documents status (GET /api/v1/documents/status).",

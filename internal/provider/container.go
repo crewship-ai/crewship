@@ -697,6 +697,14 @@ type CrewContainerInfo struct {
 // today) leave the GET /containers endpoint answering an empty list rather
 // than erroring — the same "unsupported → empty, don't fail" convention
 // ServiceLister documents.
+// RuntimePinger is implemented by a provider that can ask its runtime
+// whether it answers. A provider without one (Apple Containers) is not
+// probed. Used by the read-only doctor endpoint.
+type RuntimePinger interface {
+	// PingRuntime returns the runtime's own error when it does not answer.
+	PingRuntime(ctx context.Context) error
+}
+
 type CrewContainerLister interface {
 	// ListCrewContainers enumerates only the containers owned by crewID.
 	// The slug is a display/name-fallback input only; selecting by slug
