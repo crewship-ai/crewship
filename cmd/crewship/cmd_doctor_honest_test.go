@@ -62,6 +62,11 @@ func TestNetworkDockerHost(t *testing.T) {
 	if h := dockerHostUnreachable("tcp://10.0.0.5:2376", errors.New("refused")).hint; strings.Contains(h, "socket proxy") {
 		t.Errorf("a plain remote daemon got the proxy hint: %q", h)
 	}
+	host := "tcp://docker-socket-proxy:2375"
+	r := dockerHostUnreachable(host, errors.New("docker ping (DOCKER_HOST="+host+"): failed to connect to the docker API at "+host+": lookup docker-socket-proxy: no such host"))
+	if r.detail != "Docker API at "+host+" did not answer: lookup docker-socket-proxy: no such host" {
+		t.Errorf("detail = %q", r.detail)
+	}
 }
 
 // The CLI on a Compose host, or on a laptop pointed at a remote server, has
@@ -73,6 +78,7 @@ func TestApplyServerPlacement(t *testing.T) {
 	rows := func(reach string) []checkResult {
 		return []checkResult{
 			{name: "container runtime", status: "FAIL", detail: "no container runtime installed"},
+			{name: "data directory", status: "WARN", detail: "/home/u/.crewship does not exist"},
 			{name: "db migration version", status: "WARN", detail: "database file does not exist (crewshipd has never run)"},
 			{name: "sidecar binary", status: "WARN", detail: "not found on disk"},
 			{name: "NEXTAUTH_SECRET", status: "INFO", detail: "not yet bootstrapped"},
@@ -91,7 +97,7 @@ func TestApplyServerPlacement(t *testing.T) {
 		t.Fatal("a reachable server with no local database is not elsewhere")
 	}
 	// "not yet bootstrapped" was as misleading as the warnings.
-	for _, r := range got[:4] {
+	for _, r := range got[:5] {
 		if r.status != "INFO" || !strings.Contains(r.hint, "docker compose exec crewship crewship doctor") {
 			t.Errorf("%s: %+v", r.name, r)
 		}
@@ -101,15 +107,15 @@ func TestApplyServerPlacement(t *testing.T) {
 	// data this CLI does not see: its runtime fault stays a FAIL.
 	cliCfg = &cli.CLIConfig{Server: "http://127.0.0.1:8080"}
 	got, _ = applyServerPlacement(rows("PASS"))
-	if got[0].status != "FAIL" || got[1].status != "INFO" {
-		t.Errorf("loopback server: runtime %s, db %s", got[0].status, got[1].status)
+	if got[0].status != "FAIL" || got[2].status != "INFO" {
+		t.Errorf("loopback server: runtime %s, db %s", got[0].status, got[2].status)
 	}
 	cliCfg = &cli.CLIConfig{Server: "https://crewship.example"}
-	if !strings.Contains(got[1].detail, "crewship.example:443") {
-		t.Errorf("detail does not name the server: %q", got[1].detail)
+	if !strings.Contains(got[2].detail, "crewship.example:443") {
+		t.Errorf("detail does not name the server: %q", got[2].detail)
 	}
-	if got[5].status != "PASS" {
-		t.Errorf("a local CLI row changed: %+v", got[5])
+	if got[6].status != "PASS" {
+		t.Errorf("a local CLI row changed: %+v", got[6])
 	}
 
 	if _, elsewhere := applyServerPlacement(rows("FAIL")); elsewhere {
@@ -120,8 +126,8 @@ func TestApplyServerPlacement(t *testing.T) {
 		t.Fatal(err)
 	}
 	got, elsewhere = applyServerPlacement(rows("PASS"))
-	if elsewhere || got[1].status != "WARN" {
-		t.Errorf("the server's own machine had its rows hidden: %+v", got[1])
+	if elsewhere || got[2].status != "WARN" {
+		t.Errorf("the server's own machine had its rows hidden: %+v", got[2])
 	}
 }
 

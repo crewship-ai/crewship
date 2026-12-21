@@ -38,6 +38,8 @@ func doctorServerElsewhere(reachable checkResult) bool {
 
 // serverFileChecks are the rows that read files only the server's machine has.
 var serverFileChecks = map[string]bool{
+	"data directory":       true,
+	"data dir writable":    true,
 	"db migration version": true,
 	"sidecar binary":       true,
 	"NEXTAUTH_SECRET":      true,
@@ -107,7 +109,11 @@ func applyServerPlacement(results []checkResult) ([]checkResult, bool) {
 func dockerHostUnreachable(host string, err error) checkResult {
 	detail := "Docker API at " + host + " did not answer"
 	if err != nil {
-		detail += ": " + err.Error()
+		// The client repeats the address twice; keep only the cause.
+		msg := err.Error()
+		msg = strings.Replace(msg, "docker ping (DOCKER_HOST="+host+"): ", "", 1)
+		msg = strings.Replace(msg, "failed to connect to the docker API at "+host+": ", "", 1)
+		detail += ": " + msg
 	}
 	hint := "check that the Docker daemon behind DOCKER_HOST runs and that the address is right"
 	if strings.Contains(strings.ToLower(host), "proxy") {

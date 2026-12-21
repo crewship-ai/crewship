@@ -49,8 +49,9 @@ Compose host (the server is in the `crewship` container), on a laptop pointed
 at a remote server, or as your own user next to a deb/rpm service that keeps
 its data in `/var/lib/crewship`. When the configured server answers and this
 CLI sees no Crewship database, the rows that read the server's own files
-(*db migration version*, *sidecar binary*, *NEXTAUTH_SECRET*, *data dir
-perms*, *telemetry status*, *disk space (data)*) show **INFO** instead of a
+(*data directory*, *data dir writable*, *db migration version*, *sidecar
+binary*, *NEXTAUTH_SECRET*, *data dir perms*, *telemetry status*, *disk
+space (data)*) show **INFO** instead of a
 warning such as "database file does not exist (crewshipd has never run)",
 and point to where they can be checked:
 
