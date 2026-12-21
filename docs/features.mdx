@@ -1,0 +1,250 @@
+---
+title: "Features and status"
+description: "Every Crewship capability with its maturity label, what each one does and does not do today, and the beta limits to check before choosing a runtime."
+icon: "list-checks"
+stability: stable
+tag: Stable
+---
+
+# Features and status
+
+This page lists every Crewship capability and how finished it is. The
+[project README](https://github.com/crewship-ai/crewship#readme) gives the
+short version.
+
+## Everything in the box
+
+Labels: ✅ **stable** · 🟡 **early** (works, contract may still shift) ·
+🚧 **WIP** (scaffolded, not yet end-to-end). Each item links to its guide.
+
+**1 · The runtime**
+
+- ✅ **Real Linux containers** — one per crew: non-root UID, read-only root,
+  cap-drop ALL. Network is not isolated per crew — every crew's container
+  joins one shared Docker bridge network on the host. Install, build, and run
+  anything Linux supports. [→ devcontainers](/guides/devcontainers)
+- 🟡 **CLI adapters** — Claude Code, OpenCode and Codex CLI. OpenCode can
+  connect to a local Ollama endpoint.
+  [→ CLI adapters](/guides/cli-adapters)
+- 🟡 **Bring your own provider** — an embedded catalogue of models and their
+  prices, two configurable wire codecs, and `crewship model price` to see what a
+  call will cost before you make it. Configure a provider as a **credential**.
+  On sidecar-routed requests the agent uses a route token and the sidecar
+  supplies the provider key. Check direct routes separately before granting access.
+  [→ multi-provider](/guides/multi-provider-llm) · [model discovery](/guides/model-discovery)
+  · [`crewship provider`](/cli/provider)
+- ✅ **Skills** — author or import a `SKILL.md` playbook and attach it to one
+  agent or a whole crew; an agent can also turn a workflow it just performed
+  into one. [→ skills](/guides/skills)
+  · [agent-authored](/guides/skills-agent-authored)
+- 🟡 **Hooks** — shell, HTTP or subagent callbacks on lifecycle events. 4 of
+  the 15 declared events are ever dispatched — agent start, agent stop, an
+  approval request, and a guardrail trip — and only the agent-start hook can
+  block the action that fired it; the other three fire but their result is
+  discarded or only logged. [→ hooks](/guides/hooks)
+- ✅ **Manifests** — declare your whole org as files and `crewship apply` it:
+  21 kinds, from workspace, crews, agents, skills, integrations, issues, and
+  projects down to labels, milestones, workflow templates, triage rules,
+  routines, feature flags, connectors, and hooks. GitOps for your agent
+  fleet — or read a crew manifest straight into the New-crew form in the
+  browser, which tells you up front what it will fill in and what the file
+  declares that the form cannot create. [→ manifests](/guides/manifests)
+
+**2 · Working with agents (the "company")**
+
+- ✅ **Crews with Lead/Agent roles + hiring** — a lead plans and delegates; hire
+  ephemeral specialists on demand. [→ orchestration](/guides/orchestration)
+  · [ephemeral agents](/guides/ephemeral-agents)
+- ✅ **Missions** — a lead plans a task breakdown, agents work the tasks, and the
+  mission moves through a tracked lifecycle you can start, resume, restart, or
+  clone. [→ API: missions](/api-reference/missions)
+- ✅ **Per-agent chat** — every agent has its own conversation, resumable across
+  sessions. [→ chat sessions](/guides/chat-sessions)
+- ✅ **Inbound webhooks** — `POST /api/v1/webhooks/{crewId}/{agentId}/trigger`
+  wakes a specific agent from outside Crewship: HMAC-SHA256 over the body,
+  keyed by the agent's webhook secret. Sending `X-Timestamp` upgrades the
+  signature to `timestamp.body` with a 5-minute replay window; a sender that
+  omits it gets accepted on body-only HMAC, which has no replay protection.
+  An agent can be set to require the timestamped scheme, closing that gap for
+  its callers. It starts the crew container if needed and opens or continues
+  a chat turn. [→ API: webhooks](/api-reference/webhooks)
+- 🟡 **Ask forms** — when an agent needs answers before it can start, it offers a
+  short questionnaire instead of a paragraph of questions; what you fill in is
+  sent as an ordinary message. [→ ask forms](/guides/ask-forms)
+- ✅ **Issue tracker + triage** — humans file issues; **triage rules** auto-route
+  each one to the right crew, agent, and project. Full backlog with **projects,
+  milestones, recurring issues, and saved views**. **@mention an agent** in a
+  comment to wake it onto the issue, attach files it can read, and link the
+  GitHub PR or GitLab MR that closes it. [→ API: issues](/api-reference/issues)
+  · [triage](/api-reference/triage) · [mentions](/guides/issue-mentions)
+  · [git links](/guides/git-links)
+- ✅ **Routines** — scheduled, AI-authored workflows: step DAGs, cron +
+  HMAC-signed webhooks, human-in-the-loop waitpoints, immutable version history.
+  Run one from a **slash command** in chat or `crewship shell`, and give it its
+  inputs through a **form built from what it declares** rather than a wall of
+  flags. [→ routines](/guides/routines)
+  · [cookbook](/guides/routines-cookbook)
+- 🟡 **Automations** — run a routine whenever a journal event happens, with no
+  glue code in between. [→ automations](/guides/automations)
+- ✅ **Inbox + notifications** — messages, mentions, and events land in a
+  per-user inbox with configurable notification channels. [→ inbox](/guides/inbox)
+  · [notifications](/guides/notifications)
+- 🟡 **Watch a run from a shell** — newline-delimited JSON over plain HTTP,
+  resumable, no SDK. [→ watching runs](/guides/watching-agent-runs)
+- ✅ **Files in and out** — upload to an agent, download what it produced, and a
+  shared crew space both sides can write.
+  [→ files and output](/guides/files-and-output)
+- 🟡 **Autonomy dial** — how much a crew may decide on its own, and whether an
+  agent learns from what it did. [→ autonomy](/guides/autonomy-and-self-learning)
+
+**3 · Control plane & governance**
+
+- ✅ **Role-based access control** — OWNER › ADMIN › MANAGER › MEMBER › VIEWER,
+  enforced on every route. [→ auth](/guides/auth)
+- 🟡 **Approvals** — a human sign-off gate on starting an agent run, and on
+  marking a finished mission task complete. Starting a run blocks
+  synchronously — the caller polls until someone decides or it times out.
+  Finishing a task does not block a call; it marks the task
+  `AWAITING_APPROVAL` and the mission holds by never advancing that task's
+  dependents until someone decides. A risky tool call mid-run is not paused
+  before it executes — it runs, then gets logged and journaled.
+  *(Harbormaster)* [→ harbormaster](/guides/harbormaster)
+- ✅ **Keeper** — optional model-judged gate on the credentials agents *pull*,
+  plus an opt-in post-hoc behaviour watchdog. It sits between an agent and the
+  vault and can refuse a secret the job does not justify asking for, with
+  snitch-to-admin alerts. There is no ruleset to author and it does not gate
+  tool calls: the watchdog samples calls *after* they run (cadence is a
+  workspace setting, `crewship keeper sampling`), so it is detection, not
+  prevention. Off by default. [→ keeper](/guides/keeper)
+- 🟡 **Cost ledger** — every LLM call priced with token counts and written to
+  an auditable ledger. Hierarchical workspace → crew → mission → agent budget
+  enforcement is implemented in the pricing middleware and runs ahead of every
+  call, but no API, CLI, or UI surface yet lets you create a budget — so there
+  is no way to configure one, and the enforcement code never fires today.
+  *(Paymaster)* [→ paymaster](/guides/paymaster)
+- 🟡 **Input guard** — prompt-injection scanning (regex + zero-width/RTL
+  heuristics, English-language patterns) runs on every user message and
+  tool-result fed back to the model. An argument-schema validator exists in
+  the same package but is not wired into any live request path yet.
+  *(Lookout)* [→ lookout](/guides/lookout)
+- ✅ **Audit journal** — append-only, searchable (FTS5), exportable stream of
+  every LLM call, tool use, and decision, chained with a keyed HMAC-SHA256
+  signature per entry so tampering is detectable end to end; `crewship journal
+  verify` walks the chain and exits non-zero on a break. *(Crew Journal)*
+  [→ crew journal](/guides/crew-journal)
+- 🟡 **Replay & regression** — observational replay rehydrates a mission's
+  trajectory from the journal and recomputes its metrics; it does not
+  re-execute the agents. Regression diff compares tool success rate, steps
+  to goal, cost, and hallucination count between two runs. *(Quartermaster)*
+  [→ API: eval](/api-reference/eval)
+- ✅ **Checkpoints & fork** — snapshot a mission's state, advisory-restore it, or
+  fork a fresh mission from any point. *(Cartographer)* [→ API: checkpoints](/api-reference/checkpoints)
+- ✅ **Admin console** — instance security posture, plus rate limits and memory
+  configuration tunable at runtime.
+  [→ API: admin](/api-reference/admin) · [admin CLI](/guides/admin-cli)
+- 🟡 **OpenTelemetry** — GenAI spans with W3C trace context propagated into the
+  journal, so a run is one trace end to end. [→ tracing](/guides/tracing)
+
+**4 · Your data, your keys**
+
+- 🟡 **Encrypted credential vault** — AES-256-GCM at rest. For proxied API
+  keys the sidecar adds the key to provider requests. OAuth access tokens,
+  CLI logins and other direct credentials can reach the agent and its tools
+  through environment variables or files. See the [delivery table](https://github.com/crewship-ai/crewship/blob/main/docs/specs/credentials-vault.md#supported-credential-types).
+  [→ credentials](/guides/credentials) · [encryption at rest](/guides/encryption-at-rest)
+- 🟡 **Outbound scrubber** — the assistant's chat-facing response stream is
+  redacted for credential patterns before it's journaled or shown. Raw
+  container exec stdout/stderr is journaled unscrubbed first (up to 16 KB per
+  chunk), for the internal replay snapshot.
+- ✅ **Agent memory** — file-first memory that recalls across sessions, plus
+  crew-shared facts with cross-crew isolation. Vector recall over the journal and
+  keyword search across past chats sit on top of it.
+  [→ agent memory](/guides/agent-memory) · [episodic](/guides/episodic-memory)
+  · [conversation search](/guides/conversation-search)
+- 🟡 **Memory portability** — memory is plain markdown, so it can leave: export a
+  readable bundle you can diff and keep in git, or import memory produced by
+  another harness. The point of the whole design — nothing here is a format only
+  Crewship can read. [→ memory portability](/guides/memory-portability)
+- ✅ **Encrypted backups** — Age-encrypted bundles capture a whole workspace or
+  crew: the container is paused for a consistent snapshot, then its real
+  filesystem is tarred out — code, data, conversations, journal, memory — so
+  nothing agents create disappears. A bundle from a newer build restores on an
+  older one, and the restore **reports the values it had to drop** instead of
+  counting them as success. [→ backup](/guides/backup)
+- 🟡 **Integrations** — connect agents to external tools via MCP and Composio.
+  [→ integrations](/guides/integrations)
+
+**5 · Interfaces**
+
+- ✅ **Web UI** — activity feed, per-crew dashboards, approvals queue,
+  integrations page, and a bottom command dock. Every create surface runs on one
+  shell: ⌘/Ctrl+↵ to submit, a discard guard on Esc, a rejected form's field
+  errors listed as a worklist, and a bottom sheet rather than a squeezed card on
+  a phone. [→ activity](/guides/activity)
+- 🟡 **Artifacts** — one home for what agents produce: dashboards an agent or
+  routine pushes data into, permissioned per panel and honest about when a number
+  goes stale. Documents, versioned projects with a shared version and anchored
+  comments, Design canvases, Slides and live Dashboard data are experimental and
+  off by default (server settings, workspace feature flags and `NEXT_PUBLIC_*`
+  switches read when the web UI is built).
+  [→ guide](/guides/artifacts) ·
+  [document drafts](/guides/document-drafts) ·
+  [panel dashboards](/guides/pages)
+- ✅ **Full CLI** — every workflow, scriptable and headless. [→ CLI overview](/cli/overview)
+- ✅ **Browsable API docs** — the running instance serves its own OpenAPI spec at
+  `/openapi.json`, browsable without a third-party renderer.
+  [→ API overview](/api-reference/overview) · [`crewship system openapi`](/cli/system)
+- ✅ **Single binary** — the Next.js UI is embedded in the Go server. No Node.js
+  at runtime, no separate services to deploy.
+
+## Everything, from your terminal
+
+Crewship exposes one versioned REST surface under `/api/v1/` (five auth methods,
+RFC 7807 errors, WebSocket + webhooks for real-time and inbound triggers) — and
+**every API resource has a matching `crewship` command.** API↔CLI parity is a
+project rule, not an afterthought: anything the platform can do, you can do from
+a shell script *or* hand to an agent to drive safely.
+
+```bash
+crewship crew list --format json | jq '.[].slug'
+crewship ask --agent viktor "scaffold a Go HTTP service with a /health endpoint"
+crewship mission create --crew eng --title "ship the auth refactor"
+crewship mission start <mission-id>     # the id `mission create` printed
+crewship approvals list                 # what's waiting on a human
+crewship cost --workspace demo          # token + dollar ledger
+```
+
+Full reference: the [CLI overview](/cli/overview) and the
+[API overview](/api-reference/overview).
+
+## What's ready vs. WIP
+
+This is an **open beta**. The pieces marked ✅ above have been used by the
+maintainer in production-shaped workloads; 🟡 and 🚧 are still being shaped.
+
+- **Claude Code** is the production-tested adapter and the only one that
+  completes the web wizard. **OpenCode** and **Codex CLI** work with
+  `crewship agent create --cli-adapter OPENCODE` or `--cli-adapter CODEX_CLI`
+  respectively. The UI labels both experimental. Tool controls and login
+  methods vary by adapter.
+  [→ CLI adapters](/guides/cli-adapters)
+- **SQLite for now.** Runs on `modernc.org/sqlite` (single binary, WAL, no extra
+  services). PostgreSQL is on the roadmap.
+- **Single host.** One instance manages many crews on its own host. A full
+  container per crew is heavy, so scheduling across machines — Kubernetes and
+  friends — is future work rather than a flag you can flip.
+- **Network isolation between crews is not enforced yet.** Crews share one
+  Docker network, and the per-crew egress firewall shipped with the sandbox
+  image cannot obtain its capabilities through the supported config path. Treat
+  a single Crewship instance as one network trust domain until this lands.
+- **APIs may break across minor bumps.** Patch bumps inside a minor are
+  backwards-compatible. Pin a tag for production.
+- **Diagnostics stay local by default on every build.** Instance administrators
+  can preview a support file in Admin → Runtime or with `crewship diagnostics`.
+  Only a customer-configured Sentry project can receive optional server panic
+  reports after approval. [Privacy](https://github.com/crewship-ai/crewship/blob/main/PRIVACY.md) · [Diagnostics](/guides/telemetry)
+
+Found a beta-blocker? [Open an issue][issues] — the `beta-blocker` label gets
+priority triage.
+
+[issues]: https://github.com/crewship-ai/crewship/issues/new/choose
