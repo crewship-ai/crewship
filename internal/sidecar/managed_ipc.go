@@ -142,6 +142,28 @@ func (ipc *IPCConfig) relayDial() func(ctx context.Context, network, addr string
 	}
 }
 
+// relayTransport is an HTTP transport whose every connection goes through the
+// egress relay, for the sidecar's own HTTP clients that do not use the proxy's
+// dial (the MCP gateways). nil when the relay is not configured.
+func (ipc *IPCConfig) relayTransport() http.RoundTripper {
+	dial := ipc.relayDial()
+	if dial == nil {
+		return nil
+	}
+	return newRelayTransport(dial)
+}
+
+func newRelayTransport(dial func(ctx context.Context, network, addr string) (net.Conn, error)) *http.Transport {
+	return &http.Transport{
+		DialContext:           dial,
+		ForceAttemptHTTP2:     true,
+		MaxIdleConns:          100,
+		IdleConnTimeout:       90 * time.Second,
+		TLSHandshakeTimeout:   10 * time.Second,
+		ExpectContinueTimeout: time.Second,
+	}
+}
+
 // managedAddress is the managed endpoint's IP:port, empty before trust is
 // configured.
 func (ipc *IPCConfig) managedAddress() string {

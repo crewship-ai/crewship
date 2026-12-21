@@ -166,6 +166,11 @@ func newMCPGatewayV1(ipc *IPCConfig, allowlist *DomainAllowlist, freeMode, allow
 	} else {
 		g.baseTransport = mcpClientTransport
 	}
+	// Behind an internal crew bridge every upstream goes through the server's
+	// egress relay (#5420), which resolves, checks and pins the address.
+	if rt := ipc.relayTransport(); rt != nil {
+		g.baseTransport = rt
+	}
 	g.pool = newMCPUpstreamPool(g)
 	g.audit = newMCPAuditor(ipc, logger)
 	g.handler = mcp.NewStreamableHTTPHandler(g.serverFor, &mcp.StreamableHTTPOptions{

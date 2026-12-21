@@ -56,6 +56,9 @@ type MCPGateway struct {
 	// always installs the crew allowlist.
 	egressAllowlist *DomainAllowlist
 	egressFreeMode  bool
+	// upstreamTransport replaces mcpClientTransport when the sidecar's egress
+	// goes through the server's relay (#5420); nil keeps the direct dial.
+	upstreamTransport http.RoundTripper
 }
 
 // SetEgressAllowlist installs the crew network-policy allowlist the gateway
@@ -101,9 +104,18 @@ func (g *MCPGateway) newGatedClient() *http.Client {
 			// mcpClientTransport is httpsafe.SafeTransport() in production and a
 			// loopback-allowing transport under the package TestMain override;
 			// reading it here preserves both.
-			Transport: mcpClientTransport,
+			Transport: g.upstreamRoundTripper(),
 		},
 	)
+}
+
+// upstreamRoundTripper is the relay transport when configured, else
+// mcpClientTransport.
+func (g *MCPGateway) upstreamRoundTripper() http.RoundTripper {
+	if g.upstreamTransport != nil {
+		return g.upstreamTransport
+	}
+	return mcpClientTransport
 }
 
 // endpointAllowed reports whether an MCP server endpoint may be reached under
@@ -278,6 +290,8 @@ func NewMCPGateway(servers []MCPServerInput, ipc *IPCConfig, logger *slog.Logger
 		auditBaseURL: auditBaseURL,
 		auditDone:    make(chan struct{}),
 		shutdownCh:   make(chan struct{}),
+
+		upstreamTransport: ipc.relayTransport(),
 	}
 	// Start single audit worker goroutine (bounded)
 	go g.auditWorker()
