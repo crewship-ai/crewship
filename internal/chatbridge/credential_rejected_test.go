@@ -52,3 +52,30 @@ func TestRejectedCredentialMessage(t *testing.T) {
 		t.Errorf("a plain error was explained as a rejected credential: %q", msg)
 	}
 }
+
+// The failed run's record names the refused model credential by id, so the
+// server can note the refusal against it; nothing else is named.
+func TestRejectedCredentialID(t *testing.T) {
+	info := &ChatInfo{
+		CLIAdapter:  "CLAUDE_CODE",
+		LLMProvider: "ANTHROPIC",
+		Credentials: []orchestrator.Credential{
+			{ID: "cred-gh", EnvVarName: "GH_TOKEN", PlainValue: "ghp_x", Type: "CLI_TOKEN", Provider: "GITHUB"},
+			{ID: "cred-bad", EnvVarName: "ANTHROPIC_API_KEY", PlainValue: "sk-ant-api03-x", Type: "API_KEY", Provider: "ANTHROPIC"},
+		},
+	}
+	runErr := fmt.Errorf("run agent: %w", orchestrator.NewInBandFailureStatusError("Invalid API key", 401))
+	if got := rejectedCredentialID(runErr, info); got != "cred-bad" {
+		t.Fatalf("id = %q", got)
+	}
+	if got := rejectedCredentialID(orchestrator.NewInBandFailureStatusError("forbidden", 403), info); got != "" {
+		t.Fatalf("a 403 named a credential: %q", got)
+	}
+	if got := rejectedCredentialID(errors.New("exit 1"), info); got != "" {
+		t.Fatalf("a plain error named a credential: %q", got)
+	}
+	info.Credentials = info.Credentials[:1]
+	if got := rejectedCredentialID(runErr, info); got != "" {
+		t.Fatalf("no model credential, yet one was named: %q", got)
+	}
+}

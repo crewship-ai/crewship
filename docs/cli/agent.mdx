@@ -613,14 +613,14 @@ Grant one, then re-check:
   crewship credential assign <credential> parity-probe
 ```
 
-When the provider refused the credential at its last check (`crewship credential test`, or the check `credential create` runs on a key), readiness does not say `ready`:
+When the provider refused the credential at its last check (`crewship credential test`, the check `credential create` runs on a key, or a run the provider answered with 401), readiness does not say `ready`:
 
 ```
 Agent badkey (CLAUDE_CODE): model credential REJECTED by the provider — ANTHROPIC rejected BAD_KEY at its last check (2026-12-21T10:00:00Z): Invalid API key.
 Runs will fail with 401 until it is replaced: crewship credential rotate BAD_KEY --value-stdin
 ```
 
-The JSON keeps `state: "ready"` (the credential is delivered) and adds `rejected` and `rejected_at`. Only a 401 or 403 from the provider counts; a check that could not reach the provider says nothing about the key. The verdict is about the value that was checked: a new value (a rotation, a login refresh) clears it. A chat whose run the provider answers with 401 says the model credential was rejected and points here; it does not name the credential, because every member of the chat reads it.
+The JSON keeps `state: "ready"` (the credential is delivered) and adds `rejected` and `rejected_at`. Only a 401 or 403 from the provider counts; a check that could not reach the provider says nothing about the key. The verdict is about the value that was checked: a new value (a rotation, a login refresh) clears it. A chat whose run the provider answers with 401 says the model credential was rejected and points here; it does not name the credential, because every member of the chat reads it. That run is also noted against the credential (audit event `RUN_REJECTED`, reason `401 during run <run>`), but only when the credential is the one the agent's model receives and its value did not change while the run was going. A later successful run does not clear it; a passing `crewship credential test` or a new value does.
 
 `SOURCE` uses the vocabulary of `crewship credential resolve` (`agent_grant`, `agent_binding`, `crew_binding`, `workspace_binding`, `crew_link`). `DELIVERY` is the channel: `sidecar` (the proxy injects it, the env holds a dummy), `login_env`, `login_file`, `env`. Below the `manage` role the credential's name is withheld, as it is from `agent credentials`; the verdict is not.
 
