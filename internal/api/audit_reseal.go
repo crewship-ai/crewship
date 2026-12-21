@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/crewship-ai/crewship/internal/backup"
 	"github.com/crewship-ai/crewship/internal/journal"
 	"github.com/crewship-ai/crewship/internal/tsformat"
 )
@@ -25,6 +26,63 @@ type auditResealRequest struct {
 
 var errResealDenied = errors.New("audit reseal requires current OWNER")
 var errResealGuest = errors.New("audit reseal unavailable")
+
+// errResealScope: the instance authority's token is not scoped for instance:admin.
+var errResealScope = errors.New("token lacks instance:admin")
+
+// instanceResealAuthority names who may attest an instance-scope segment. With
+// CREWSHIP_OWNER_EMAIL set it is that instance OWNER alone. Without it (the
+// Compose default) there is no instance OWNER, and the instance chain would
+// stay refused for good after a lost keyring; the instance administrators,
+// who run the instance in that setup, hold the authority instead. It is still
+// one named, active user's explicit attestation.
+func instanceResealAuthority(ctx context.Context, q instanceOwnerQuerier, actorID string) error {
+	if backup.InstanceOwnerConfigured() {
+		owner, err := isInstanceOwner(ctx, q, actorID)
+		if err != nil {
+			return err
+		}
+		if !owner {
+			return errResealDenied
+		}
+		return nil
+	}
+	var role sql.NullString
+	err := q.QueryRowContext(ctx, `SELECT instance_role FROM users WHERE id=? AND suspended_at IS NULL`, actorID).Scan(&role)
+	if errors.Is(err, sql.ErrNoRows) {
+		return errResealDenied
+	}
+	if err != nil {
+		return err
+	}
+	if role.String != "ADMIN" {
+		return errResealDenied
+	}
+	return nil
+}
+
+// nameInstanceAdmins runs the one-time instance-admin bootstrap (the same one
+// every other instance-admin check runs) before an instance-scope authority
+// check, so a fresh instance whose admins were never named by an earlier
+// request still finds them. It writes, so it runs before the caller opens its
+// own transaction. With an instance OWNER configured there is nothing to name.
+func (r *Router) nameInstanceAdmins(ctx context.Context) error {
+	if backup.InstanceOwnerConfigured() {
+		return nil
+	}
+	_, err := ensureInstanceAdminBootstrap(ctx, r.db)
+	return err
+}
+
+// instanceResealBasis is recorded next to an instance checkpoint, so the
+// trail says on what authority it was attested: nil for the configured
+// instance OWNER, the instance-admin basis when no owner is configured.
+func instanceResealBasis() map[string]any {
+	if backup.InstanceOwnerConfigured() {
+		return nil
+	}
+	return map[string]any{"basis": "instance_admin", "reason": "no instance owner configured"}
+}
 
 func auditResealAuthority(r *http.Request, q interface {
 	QueryRowContext(context.Context, string, ...any) *sql.Row
@@ -46,12 +104,11 @@ func auditResealAuthority(r *http.Request, q interface {
 		return errResealGuest
 	}
 	if scope == "instance" {
-		owner, err := isInstanceOwner(r.Context(), q, actor.ID)
-		if err != nil {
+		if err := instanceResealAuthority(r.Context(), q, actor.ID); err != nil {
 			return err
 		}
-		if !owner || !canScope(r.Context(), scopeInstanceAdmin) {
-			return errResealDenied
+		if !canScope(r.Context(), scopeInstanceAdmin) {
+			return errResealScope
 		}
 		return nil
 	}
@@ -74,6 +131,8 @@ func (r *Router) replyResealFailure(w http.ResponseWriter, err error) {
 		replyError(w, 404, "Not found")
 	case errors.Is(err, errResealDenied):
 		replyError(w, 403, "Current OWNER authority required")
+	case errors.Is(err, errResealScope):
+		replyError(w, 403, "This token is not scoped for instance administration: use a token with the instance:admin scope, or an unscoped CLI token from crewship login")
 	case errors.Is(err, journal.ErrCheckpointConflict):
 		replyError(w, 409, "Audit tail changed; inspect it before retrying")
 	default:
@@ -100,6 +159,12 @@ func (r *Router) resealAudit(w http.ResponseWriter, request *http.Request) {
 	if (input.Scope != "instance" && input.Scope != "workspace") || (input.Scope == "workspace") != (input.WorkspaceID != "") || input.ExpectedTailSeq == nil || input.ExpectedTailHash == nil || *input.ExpectedTailSeq < 0 || len(*input.ExpectedTailHash) > 128 || (*input.ExpectedTailSeq > 0 && *input.ExpectedTailHash == "") || len(input.Reason) < 8 || len(input.Reason) > 512 {
 		replyError(w, 400, "Scope, exact old tail and an 8-512 character reason are required")
 		return
+	}
+	if input.Scope == "instance" {
+		if err := r.nameInstanceAdmins(request.Context()); err != nil {
+			r.replyResealFailure(w, err)
+			return
+		}
 	}
 	if err := auditResealAuthority(request, r.db, input.Scope, input.WorkspaceID); err != nil {
 		r.replyResealFailure(w, err)
@@ -179,7 +244,11 @@ func (r *Router) resealAudit(w http.ResponseWriter, request *http.Request) {
 	}
 	var notify func()
 	if input.Scope == "instance" {
-		raw, err := json.Marshal(journal.ResealPayload(checkpoint))
+		payload := journal.ResealPayload(checkpoint)
+		if basis := instanceResealBasis(); basis != nil {
+			payload["authority"] = basis
+		}
+		raw, err := json.Marshal(payload)
 		if err != nil {
 			r.replyResealFailure(w, err)
 			return

@@ -102,7 +102,20 @@ crewship audit head --scope instance --format json
 ```
 
 `--scope` defaults to `workspace`. Workspace scope uses the selected workspace;
-instance scope does not require one. The authenticated
+instance scope does not require one.
+
+Instance scope belongs to the instance OWNER, the account whose address is in
+`CREWSHIP_OWNER_EMAIL` on the server. Without that setting (the default in the
+Compose deployment) the instance administrators hold it instead: each active
+instance administrator may, alone, start a new instance segment or rotate the
+audit signing key. No second person approves it. The reseal and rotation
+records state that basis (`authority.basis` `instance_admin`, reason
+`no instance owner configured`), and every reseal raises the
+**Audit chain resealed** alert to all instance administrators, as with a
+configured owner. Set `CREWSHIP_OWNER_EMAIL` to keep this authority with one
+named account. The CLI token must also allow instance
+administration: the unscoped token from `crewship login` does, and a narrowed
+token needs the `instance:admin` scope. The authenticated
 `GET /api/v1/admin/audit/head` uses the same current OWNER and token-scope checks
 as reseal. Request query parameters: `scope` is `workspace` or `instance`;
 `workspace_id` is required for workspace scope and omitted for instance scope.
@@ -110,7 +123,9 @@ Response: `tail_seq` and `tail_hash`, or zero and an empty hash when
 there are no chained rows. This is a read of stored state, not an integrity
 verdict or approval of recovery. Inspect the alert and history separately.
 Statuses: 200 for a successful read, 400 for invalid scope parameters, 401 for
-missing authentication, 403 for insufficient OWNER authority, 404 for a
+missing authentication, 403 for insufficient OWNER authority (`Current OWNER authority required`;
+when the authority is there but the token lacks the `instance:admin` scope, the
+message names that scope), 404 for a
 restricted account, and 500 for a database failure.
 
 ## `crewship audit reseal`
