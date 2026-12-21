@@ -54,6 +54,7 @@ var doctorCodes = []string{
 	"WORK_OK", "WORK_NEEDS_RECONCILIATION", "WORK_LEASE_EXPIRED", "WORK_NOT_READ",
 	"AGENT_STATE_OK", "AGENT_RUNNING_WITHOUT_RUN", "AGENT_ERROR",
 	"MODEL_CREDENTIALS_OK", "MODEL_CREDENTIAL_MISSING", "MODEL_CREDENTIALS_PARTIAL",
+	"MODEL_CREDENTIAL_REJECTED", "CREDENTIAL_NOT_DELIVERED",
 	"NETWORK_REQUESTS_OK", "NETWORK_REQUESTS_PENDING",
 	"CREW_CONTAINERS_OK", "CREW_CONTAINER_ERROR", "CREW_CONTAINERS_NOT_PROBED",
 }
@@ -316,7 +317,7 @@ func (h *DoctorHandler) workspaceChecks(r *http.Request, ws string) []doctorChec
 	var checks []doctorCheck
 	checks = append(checks, h.checkWork(ctx, ws)...)
 	checks = append(checks, h.checkAgentStates(ctx, ws)...)
-	checks = append(checks, h.checkModelCredentials(r, ws))
+	checks = append(checks, h.checkModelCredentials(r, ws)...)
 	checks = append(checks, h.checkNetworkRequests(ctx, ws))
 	if h.resealFor != nil {
 		if h.resealFor(ws) {
@@ -454,20 +455,25 @@ func (h *DoctorHandler) checkAgentStates(ctx context.Context, ws string) []docto
 	return out
 }
 
-func (h *DoctorHandler) checkModelCredentials(r *http.Request, ws string) doctorCheck {
+// checkModelCredentials reads each agent's credential readiness once and
+// reports three things from it: agents with no credential for their model,
+// agents whose model credential the provider refused at its last check, and
+// agents with a credential granted or linked to them that delivery leaves
+// out. The second and third appear only when something is found.
+func (h *DoctorHandler) checkModelCredentials(r *http.Request, ws string) []doctorCheck {
 	c := doctorCheck{Scope: "workspace", Name: "model credentials"}
 	ctx, cancel := withDeadline(r.Context())
 	defer cancel()
 	var total int
 	if err := h.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM agents WHERE workspace_id = ? AND deleted_at IS NULL`, ws).Scan(&total); err != nil {
 		c.Code, c.Status, c.Message = "MODEL_CREDENTIALS_PARTIAL", doctorInfo, "agents not read: "+err.Error()
-		return c
+		return []doctorCheck{c}
 	}
 	rows, err := h.db.QueryContext(ctx, `SELECT id, slug FROM agents
 		WHERE workspace_id = ? AND deleted_at IS NULL ORDER BY slug LIMIT ?`, ws, doctorMaxAgents)
 	if err != nil {
-		c.Code, c.Status, c.Message = "MODEL_CREDENTIALS_OK", doctorInfo, "agents not read: "+err.Error()
-		return c
+		c.Code, c.Status, c.Message = "MODEL_CREDENTIALS_PARTIAL", doctorInfo, "agents not read: "+err.Error()
+		return []doctorCheck{c}
 	}
 	type agentRef struct{ id, slug string }
 	var agents []agentRef
@@ -475,14 +481,14 @@ func (h *DoctorHandler) checkModelCredentials(r *http.Request, ws string) doctor
 		var a agentRef
 		if err := rows.Scan(&a.id, &a.slug); err != nil {
 			rows.Close()
-			c.Code, c.Status, c.Message = "MODEL_CREDENTIALS_OK", doctorInfo, "agents not read: "+err.Error()
-			return c
+			c.Code, c.Status, c.Message = "MODEL_CREDENTIALS_PARTIAL", doctorInfo, "agents not read: "+err.Error()
+			return []doctorCheck{c}
 		}
 		agents = append(agents, a)
 	}
 	rows.Close()
 
-	var missing []string
+	var missing, rejected, notDelivered []string
 	checked := 0
 	rr := r.WithContext(ctx)
 	for _, a := range agents {
@@ -494,38 +500,72 @@ func (h *DoctorHandler) checkModelCredentials(r *http.Request, ws string) doctor
 			continue
 		}
 		checked++
-		if res.ModelCredential.State == "missing" {
+		switch {
+		case res.ModelCredential.State == "missing":
 			missing = append(missing, a.slug)
+		case res.ModelCredential.State == "ready" && res.ModelCredential.Rejected != "":
+			rejected = append(rejected, a.slug)
+		}
+		if len(res.NotDelivered) > 0 || len(res.HostBoundWithheld) > 0 {
+			notDelivered = append(notDelivered, a.slug)
 		}
 	}
 	unchecked := total - checked
-	if len(missing) == 0 {
-		if unchecked > 0 {
-			// Silence about agents that were never looked at is not a pass.
-			c.Code, c.Status = "MODEL_CREDENTIALS_PARTIAL", doctorInfo
-			c.Message = fmt.Sprintf("%d of %d agent(s) checked receive a credential for their model; %d not checked (time limit, a read error, or more than %d agents)",
-				checked, total, unchecked, doctorMaxAgents)
-			return c
-		}
+	notChecked := ""
+	if unchecked > 0 {
+		notChecked = fmt.Sprintf(" (%d agent(s) not checked)", unchecked)
+	}
+	var out []doctorCheck
+	switch {
+	case len(missing) > 0:
+		c.Code, c.Status = "MODEL_CREDENTIAL_MISSING", doctorFail
+		c.Message = fmt.Sprintf("%d agent(s) receive no credential for their model, so their first model call fails: %s",
+			len(missing), listAgents(missing)) + notChecked
+		c.Next = readinessNext(missing)
+	case unchecked > 0:
+		// Silence about agents that were never looked at is not a pass.
+		c.Code, c.Status = "MODEL_CREDENTIALS_PARTIAL", doctorInfo
+		c.Message = fmt.Sprintf("%d of %d agent(s) checked receive a credential for their model; %d not checked (time limit, a read error, or more than %d agents)",
+			checked, total, unchecked, doctorMaxAgents)
+	default:
 		c.Code, c.Status = "MODEL_CREDENTIALS_OK", doctorPass
 		c.Message = fmt.Sprintf("every agent (%d) receives a credential for its model", checked)
-		return c
 	}
-	sort.Strings(missing)
-	listed := missing
+	out = append(out, c)
+	if len(rejected) > 0 {
+		out = append(out, doctorCheck{Code: "MODEL_CREDENTIAL_REJECTED", Status: doctorFail, Scope: "workspace", Name: "model credentials",
+			Message: fmt.Sprintf("%d agent(s) receive a model credential the provider refused (401/403) at its last check, so their model calls fail until its value is replaced: %s",
+				len(rejected), listAgents(rejected)) + notChecked,
+			Next: append(readinessNext(rejected), "crewship credential rotate <credential> --value-stdin")})
+	}
+	if len(notDelivered) > 0 {
+		out = append(out, doctorCheck{Code: "CREDENTIAL_NOT_DELIVERED", Status: doctorWarn, Scope: "workspace", Name: "credential delivery",
+			Message: fmt.Sprintf("%d agent(s) have a credential granted or linked to them that is not delivered to their runs: %s",
+				len(notDelivered), listAgents(notDelivered)) + notChecked,
+			Next: readinessNext(notDelivered)})
+	}
+	return out
+}
+
+// listAgents joins sorted agent slugs for a message.
+func listAgents(slugs []string) string {
+	sort.Strings(slugs)
+	return strings.Join(slugs, ", ")
+}
+
+// readinessNext points at the readiness report of the first few agents,
+// which names each credential and says how to fix it.
+func readinessNext(slugs []string) []string {
+	sort.Strings(slugs)
+	listed := slugs
 	if len(listed) > doctorListedIDs {
 		listed = listed[:doctorListedIDs]
 	}
-	c.Code, c.Status = "MODEL_CREDENTIAL_MISSING", doctorFail
-	c.Message = fmt.Sprintf("%d agent(s) receive no credential for their model, so their first model call fails: %s",
-		len(missing), strings.Join(missing, ", "))
-	if unchecked > 0 {
-		c.Message += fmt.Sprintf(" (%d agent(s) not checked)", unchecked)
-	}
+	next := make([]string, 0, len(listed))
 	for _, s := range listed {
-		c.Next = append(c.Next, "crewship agent credential-readiness "+s)
+		next = append(next, "crewship agent credential-readiness "+s)
 	}
-	return c
+	return next
 }
 
 func (h *DoctorHandler) checkNetworkRequests(ctx context.Context, ws string) doctorCheck {

@@ -180,8 +180,9 @@ Returns aggregate statistics for the current workspace.
 ## GET /api/v1/doctor
 
 The server's own checks for `crewship doctor`: the container runtime it dials,
-its disks, stuck work, agents without a model credential, pending network
-requests, the audit chain and crew containers. Read-only: nothing is changed,
+its disks, stuck work, agents without a model credential or with one the
+provider refused, credentials granted to an agent but not delivered, pending
+network requests, the audit chain and crew containers. Read-only: nothing is changed,
 started or sent anywhere, and every check has a time limit.
 
 **Authentication:** a session or CLI token. **Required role:** ADMIN or OWNER
