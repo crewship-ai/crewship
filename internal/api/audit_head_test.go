@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
@@ -71,5 +72,46 @@ func TestAuditHeadIsExplicitOwnerReadOnly(t *testing.T) {
 	var after int
 	if err := f.db.QueryRow(`SELECT COUNT(*) FROM instance_audit_logs`).Scan(&after); err != nil || after != before {
 		t.Error("head read wrote an audit row")
+	}
+}
+
+// An instance-scope head read says why it is refused instead of asking for a
+// workspace (#5984): the OWNER's token must carry instance:admin, and the
+// instance needs a configured owner at all.
+func TestAuditHeadInstanceScopeNamesTheMissingAuthority(t *testing.T) {
+	f := newInstanceFixture(t)
+	defer f.r.Shutdown()
+	scopedBoss := func(id, scopes string) string {
+		t.Helper()
+		plaintext := "crewship_cli_" + id
+		if _, err := f.db.Exec(`INSERT INTO cli_tokens (id, user_id, name, token_hash, scopes, created_at) VALUES (?, 'boss', 't', ?, ?, datetime('now'))`,
+			"clt-"+id, sha256Hex(plaintext), scopes); err != nil {
+			t.Fatal(err)
+		}
+		return plaintext
+	}
+	const path = "/api/v1/admin/audit/head?scope=instance"
+
+	// No CREWSHIP_OWNER_EMAIL (the Compose default): nobody owns the
+	// instance chain, and the reply says what to configure.
+	if got := f.do(f.boss, "GET", path, ""); got.Code != 403 || !strings.Contains(got.Body.String(), "CREWSHIP_OWNER_EMAIL") {
+		t.Errorf("no configured owner: HTTP%d %s", got.Code, got.Body.String())
+	}
+
+	t.Setenv("CREWSHIP_OWNER_EMAIL", "boss@ex.com")
+	workspaceOnly := scopedBoss("headscopews00000000000000", `["workspace:admin"]`)
+	got := f.do(workspaceOnly, "GET", path, "")
+	if got.Code != 403 || !strings.Contains(got.Body.String(), "instance:admin") {
+		t.Errorf("owner token without instance:admin: HTTP%d %s, want 403 naming the scope", got.Code, got.Body.String())
+	}
+	if got := f.do(scopedBoss("headscopeinst000000000000", `["instance:admin"]`), "GET", path, ""); got.Code != 200 {
+		t.Errorf("owner token with instance:admin: HTTP%d %s", got.Code, got.Body.String())
+	}
+	if got := f.do(f.boss, "GET", path, ""); got.Code != 200 {
+		t.Errorf("unscoped owner token: HTTP%d %s", got.Code, got.Body.String())
+	}
+	// Someone who is not an instance admin still has to name a workspace.
+	if got := f.do(f.wsAdmin, "GET", path, ""); got.Code != 400 {
+		t.Errorf("non-admin without a workspace: HTTP%d %s", got.Code, got.Body.String())
 	}
 }

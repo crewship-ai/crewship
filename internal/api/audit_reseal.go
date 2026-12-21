@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/crewship-ai/crewship/internal/backup"
 	"github.com/crewship-ai/crewship/internal/journal"
 	"github.com/crewship-ai/crewship/internal/tsformat"
 )
@@ -25,6 +26,13 @@ type auditResealRequest struct {
 
 var errResealDenied = errors.New("audit reseal requires current OWNER")
 var errResealGuest = errors.New("audit reseal unavailable")
+
+// errResealNoOwner: instance scope belongs to the configured instance OWNER
+// (CREWSHIP_OWNER_EMAIL); without one nobody can read or reseal it.
+var errResealNoOwner = errors.New("no instance owner configured")
+
+// errResealScope: the instance OWNER's token is not scoped for instance:admin.
+var errResealScope = errors.New("token lacks instance:admin")
 
 func auditResealAuthority(r *http.Request, q interface {
 	QueryRowContext(context.Context, string, ...any) *sql.Row
@@ -46,12 +54,18 @@ func auditResealAuthority(r *http.Request, q interface {
 		return errResealGuest
 	}
 	if scope == "instance" {
+		if !backup.InstanceOwnerConfigured() {
+			return errResealNoOwner
+		}
 		owner, err := isInstanceOwner(r.Context(), q, actor.ID)
 		if err != nil {
 			return err
 		}
-		if !owner || !canScope(r.Context(), scopeInstanceAdmin) {
+		if !owner {
 			return errResealDenied
+		}
+		if !canScope(r.Context(), scopeInstanceAdmin) {
+			return errResealScope
 		}
 		return nil
 	}
@@ -74,6 +88,10 @@ func (r *Router) replyResealFailure(w http.ResponseWriter, err error) {
 		replyError(w, 404, "Not found")
 	case errors.Is(err, errResealDenied):
 		replyError(w, 403, "Current OWNER authority required")
+	case errors.Is(err, errResealNoOwner):
+		replyError(w, 403, "No instance owner is configured: set CREWSHIP_OWNER_EMAIL to the instance OWNER's address to read or reseal the instance audit chain")
+	case errors.Is(err, errResealScope):
+		replyError(w, 403, "This token is not scoped for instance administration: use a token with the instance:admin scope, or an unscoped CLI token from crewship login")
 	case errors.Is(err, journal.ErrCheckpointConflict):
 		replyError(w, 409, "Audit tail changed; inspect it before retrying")
 	default:

@@ -333,7 +333,29 @@ func (r *Router) authedAdmin(method, pattern string, h http.HandlerFunc) {
 func (r *Router) authedAdminAny(method, pattern string, h http.HandlerFunc) {
 	r.adminRoutes = append(r.adminRoutes, adminRoute{Method: method, Pattern: pattern})
 	r.mux.Handle(method+" "+pattern,
-		r.authMw.RequireAuth(r.adminWorkspace(true, r.requireAdminFloorMW(scopeSelf, h))))
+		r.authMw.RequireAuth(r.instanceScopeRequired(r.adminWorkspace(true, r.requireAdminFloorMW(scopeSelf, h)))))
+}
+
+// instanceScopeRequired answers a request that asks for the instance scope
+// (?scope=instance, as the OWNER's audit tail read does) from an instance
+// administrator whose token is not scoped for instance:admin. The general
+// rule (#5930) answers such a token like any account outside the instance,
+// with "workspace_id is required", which sends the instance OWNER looking for
+// a workspace that the instance scope must not have (#5984). A request that
+// does not name the instance scope goes on unchanged.
+func (r *Router) instanceScopeRequired(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if req.URL.Query().Get("scope") == "instance" && req.URL.Query().Get("workspace_id") == "" && req.PathValue("workspaceId") == "" &&
+			req.Header.Get("X-Workspace-ID") == "" && !canScope(req.Context(), scopeInstanceAdmin) {
+			if u := UserFromContext(req.Context()); u != nil {
+				if ok, _, err := instanceAdminStatus(req.Context(), r.db, u.ID); err == nil && ok {
+					replyError(w, http.StatusForbidden, "This token is not scoped for instance administration: use a token with the instance:admin scope, or an unscoped CLI token from crewship login")
+					return
+				}
+			}
+		}
+		next.ServeHTTP(w, req)
+	})
 }
 
 // authedAdminWrite is authedAdmin for a change to one workspace's settings
