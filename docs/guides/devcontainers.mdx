@@ -480,7 +480,8 @@ inspector; Docker-backed installations can.
 When Crewship selects a release for Claude Code, Codex, Gemini, OpenCode or
 Cursor, the observed version must match the catalog selection before publication.
 This also applies to Docker cache hits. Native Apple builds compare the captured
-version during the build. A cached tag alone cannot satisfy that check.
+version during the build; the check is part of the image's cache key, so an
+existing image for the same inputs was built with it and is reused.
 Customer pins, locks and feature choices keep their existing rules. A customer
 selection does not establish catalog qualification. Droid uses its vendor installer.
 
