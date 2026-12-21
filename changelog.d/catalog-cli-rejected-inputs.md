@@ -1,0 +1,1 @@
+- **A rejected agent CLI update no longer makes every chat message start the same build again.** After a catalog CLI version check fails, the crew keeps running on its selected revision until the environment definition or the catalog selection changes. Use `crewship crew rebuild <crew>` or **Rebuild** in the crew's environment to retry without cache.

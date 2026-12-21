@@ -576,6 +576,8 @@ crewship agent credentials <slug-or-id>
 | `explicit` | assigned to this agent | `crewship credential unassign <cred> <agent>` |
 | `crew` | the credential is linked to the agent's crew | unlink it from the crew — there is no per-agent assignment to revoke |
 
+`ENV VAR` is the variable the runtime delivers the credential under, which is not always the name it was granted with: a crew-linked credential is granted under its name, and a provider login under its provider's slot (`CODEX_AUTH_JSON` for a Codex login). The column comes from the delivery resolution itself, so a credential that reaches no variable shows `NOT DELIVERED`, and the command prints why on stderr (its name is not a variable and cannot be made one, another credential already holds that variable, it is inactive or its lease lapsed, or its approved hosts are not allowed), with the command that gives it a variable.
+
 A `crew` row shows `-` for ID because no assignment row exists behind it. `SOURCE` is a different question: it names the approval that put a *lease* on the grant (`manual`, `keeper_allow`, `escalation_approve`), and is `-` for a standing grant.
 
 This listing answers "what reaches the agent?", not "can the agent call its model?". One crew-scoped `GH_TOKEN` binding makes it non-empty for every agent in the crew, including one with no model credential at all. For that question use `credential-readiness`.
@@ -610,6 +612,15 @@ Grant one, then re-check:
   crewship credential list
   crewship credential assign <credential> parity-probe
 ```
+
+When the provider refused the credential at its last check (`crewship credential test`, or the check `credential create` runs on a key), readiness does not say `ready`:
+
+```
+Agent badkey (CLAUDE_CODE): model credential REJECTED by the provider — ANTHROPIC rejected BAD_KEY at its last check (2026-12-21T10:00:00Z): Invalid API key.
+Runs will fail with 401 until it is replaced: crewship credential rotate BAD_KEY --value-stdin
+```
+
+The JSON keeps `state: "ready"` (the credential is delivered) and adds `rejected` and `rejected_at`. Only a 401 or 403 from the provider counts; a check that could not reach the provider says nothing about the key. The verdict is about the value that was checked: a new value (a rotation, a login refresh) clears it. A chat whose run the provider answers with 401 says the model credential was rejected and points here; it does not name the credential, because every member of the chat reads it.
 
 `SOURCE` uses the vocabulary of `crewship credential resolve` (`agent_grant`, `agent_binding`, `crew_binding`, `workspace_binding`, `crew_link`). `DELIVERY` is the channel: `sidecar` (the proxy injects it, the env holds a dummy), `login_env`, `login_file`, `env`. Below the `manage` role the credential's name is withheld, as it is from `agent credentials`; the verdict is not.
 

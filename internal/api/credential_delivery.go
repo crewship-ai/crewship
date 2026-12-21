@@ -212,7 +212,7 @@ var agentDeliveredCredentialsSQL = fmt.Sprintf(`
  )
  SELECT * FROM all_deliveries
  WHERE NOT ((SELECT llm_provider FROM agent_scope)='AWS_BEDROCK' AND provider<>'AWS_BEDROCK' AND provider IN (%s))
- ORDER BY priority ASC, source_rank ASC
+ ORDER BY priority ASC, source_rank ASC, credential_id ASC, env_var_name ASC
 `,
 	credSourceBindingAgent, credSourceBindingCrew, credSourceBindingWorkspace,
 	credSourceAgentGrant, credentialLeaseGateSQL, credSourceCrewLink, modelAccountProviderSQL)
@@ -301,7 +301,9 @@ type deliveredSlotNotice struct {
 	ConflictingCredentialID string
 	Requested               string
 	Delivered               string
-	Reason                  string
+	// Wanted is the variable a credential lost to ConflictingCredentialID.
+	Wanted string
+	Reason string
 	// HostBound marks a credential withheld because its human-approved host
 	// list is not satisfied by the crew's egress boundary
 	// (credential_allowed_hosts.go); Hosts is that list. Never a value.

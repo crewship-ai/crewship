@@ -1560,6 +1560,14 @@ func (h *ProvisioningHandler) runProvisioningAttempt(ctx context.Context, crewID
 		devcontainer.WithForceRebuild(job.forceRebuild),
 	)
 	if err != nil {
+		var rejected *devcontainer.CatalogVersionError
+		if errors.As(err, &rejected) {
+			recordErr := h.recordCatalogRejectionAfterBuild(ctx, crewID, workspaceID, expectedDefinition)
+			if errors.Is(recordErr, errBuildDefinitionChanged) {
+				return true
+			}
+			err = errors.Join(err, recordErr)
+		}
 		h.markJobFailed(job, workspaceID, fmt.Errorf("provision: %w", err))
 		return
 	}

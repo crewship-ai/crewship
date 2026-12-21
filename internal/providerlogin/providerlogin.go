@@ -289,6 +289,28 @@ func DeliveryFor(provider, mode string) Delivery {
 	return Delivery{Kind: "env", Target: apiKeyEnvVar[p]}
 }
 
+// fileLoginSlot names the grant of a login that lands on disk. The file path is
+// not a variable, and the grant needs one: every delivery path keys a grant by
+// a legal variable name and drops one it cannot name. The orchestrator never
+// exports a file login into the environment under any name, so this slot only
+// identifies the grant.
+var fileLoginSlot = map[string]string{
+	"OPENAI": "CODEX_AUTH_JSON",
+	"GOOGLE": "GEMINI_OAUTH_CREDS",
+}
+
+// GrantSlot is the variable a grant of this login is stored and delivered
+// under: the delivery target for a login read from the environment, and a
+// fixed variable for a login written to a file. Empty when the provider has no
+// delivery shape for the mode.
+func GrantSlot(provider, mode string) string {
+	d := DeliveryFor(provider, mode)
+	if d.Kind == "file" {
+		return fileLoginSlot[Canonical(provider)]
+	}
+	return d.Target
+}
+
 // AdapterProvider is the provider a CLI adapter pays through. OpenCode is
 // bring-your-own: its provider is whatever the agent's llm_provider names.
 func AdapterProvider(adapter, llmProvider string) string {

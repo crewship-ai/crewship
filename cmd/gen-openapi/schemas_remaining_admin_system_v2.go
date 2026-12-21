@@ -114,6 +114,18 @@ func remainingAdminSystemSchemaCatalogV2() map[string]DomainSchema {
 	}
 	auditSequence := func() map[string]any { return map[string]any{"type": "integer", "format": "int64", "minimum": 0} }
 	auditHead := obj(map[string]any{"tail_seq": auditSequence(), "tail_hash": str()}, "tail_seq", "tail_hash")
+	auditChainState := obj(map[string]any{
+		"needs_reseal": boolean(),
+		"reason":       map[string]any{"type": "string", "enum": []string{"signing_key_unavailable", "chain_integrity"}, "description": "Why appends are refused; omitted when the chain admits them."},
+		"tail_seq":     auditSequence(), "tail_at": str(),
+		"can_reseal": map[string]any{"type": "boolean", "description": "Whether the caller may attest a new segment of this chain."},
+	}, "needs_reseal", "can_reseal")
+	auditResealStatus := obj(map[string]any{
+		"workspace_id": str(), "workspace_name": str(),
+		"workspace": auditChainState,
+		"instance":  auditChainState,
+	}, "workspace_id", "workspace")
+	auditResealStatus["description"] = "Whether the workspace's audit chain (and, for the instance authority only, the instance chain) needs an explicit new segment before it admits appends."
 	auditResealRequest := obj(map[string]any{
 		"scope": auditScope(), "workspace_id": str(),
 		"expected_tail_seq":  auditSequence(),
@@ -177,6 +189,7 @@ func remainingAdminSystemSchemaCatalogV2() map[string]DomainSchema {
 		"GET /api/v1/admin/journal/verify":             {Response: integrity},
 		"GET /api/v1/admin/instance/audit/verify":      {Response: integrity},
 		"GET /api/v1/admin/audit/head":                 {Response: auditHead},
+		"GET /api/v1/audit/reseal-status":              {Response: auditResealStatus},
 		"POST /api/v1/admin/audit/reseal":              {Request: auditResealRequest, Response: auditReseal},
 		"POST /api/v1/admin/audit/signing-keys/rotate": {Request: auditKeyRotateRequest, Response: auditKeyRotate},
 		"GET /api/v1/admin/legacy-resources":           {Response: obj(map[string]any{"present": boolean()})},

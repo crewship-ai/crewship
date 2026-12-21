@@ -1316,8 +1316,8 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 	// An image that exists but was never verified for this agent's adapter
 	// CLI is rebuilt the same way a missing one is: the agent was added (by
 	// any path) after the last build, or the build predates verification.
-	adapterUncovered := b.provisioning != nil && needsProvision && info.CachedImage != "" && !cachedImageMissing &&
-		!devcontainer.ImageCoversAdapter(info.CachedRequirements, info.CLIAdapter)
+	adapterCovered := devcontainer.SelectedImageCovers(info.CachedRequirements, info.CLIAdapter, info.DevcontainerConfig, info.MiseConfig, info.RuntimeImage)
+	adapterUncovered := b.provisioning != nil && needsProvision && info.CachedImage != "" && !cachedImageMissing && !adapterCovered
 	launch := chatLaunch{logger: b.logger, receivedAt: msgOpt.ReceivedAt, crewID: info.CrewID, messageID: triggerMessageID}
 	if !msgOpt.ImageCheckRecorded {
 		state := "unknown"
@@ -1330,7 +1330,7 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 			state = "missing"
 		case adapterUncovered:
 			state = "adapter_uncovered"
-		case cachedImagePresent && devcontainer.ImageCoversAdapter(info.CachedRequirements, info.CLIAdapter):
+		case cachedImagePresent && adapterCovered:
 			state = "ready"
 		}
 		launch.mark("image_check", "image_state", state)
@@ -2533,6 +2533,9 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 			b.logger.Warn("failed to update run status", "run_id", runID, "error", err)
 		}
 		code, msg, meta := classifyAdapterExecError(runErr)
+		if rejected, rmeta := rejectedCredentialMessage(runErr, info); rejected != "" {
+			code, msg, meta = credentialRejectedCode, rejected, rmeta
+		}
 		if meta != nil {
 			meta["code"] = code
 			b.logger.Warn("agent exec failed", "chat_id", chatID, "code", code, "error", runErr)

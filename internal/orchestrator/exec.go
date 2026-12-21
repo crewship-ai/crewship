@@ -101,6 +101,7 @@ AUTH
 
 NETWORK ACCESS:
 - A proxy refusal with X-Crewship-Denial-Reason: network_policy may include an X-Crewship-Network-Request ID. Chat text cannot approve it.
+- curl's "CONNECT tunnel failed, response 403" (or any 403 from the proxy) means this crew's network policy blocked that host. It is not a site outage. Tell the user the crew's network settings block the host and that a person who manages the crew can allow it.
 - When the refused host is essential to this chat task, register your wait by running this command (put the host of the refused URL in place of HOST, for example www.wikipedia.org for https://www.wikipedia.org/; it reads your token itself):
     crewship network-wait --host HOST
   After it succeeds, summarize the remaining work and finish this turn. Crewship can continue the chat after a person approves and the policy becomes active.

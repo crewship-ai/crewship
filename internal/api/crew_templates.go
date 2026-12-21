@@ -420,7 +420,7 @@ func autoAssignSlot(agentProvider, credType, name, mode string) (string, bool) {
 	if credType != "PROVIDER_LOGIN" {
 		return name, true
 	}
-	slot := providerlogin.DeliveryFor(agentProvider, mode).Target
+	slot := providerlogin.GrantSlot(agentProvider, mode)
 	return slot, slot != ""
 }
 

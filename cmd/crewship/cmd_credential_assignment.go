@@ -32,15 +32,17 @@ var credAssignCmd = &cobra.Command{
 			return err
 		}
 
+		// Optional: the server derives the variable of a provider login or a
+		// model API key from its provider, and says which other credentials
+		// need one named.
 		envVarName, _ := cmd.Flags().GetString("env-var-name")
-		if envVarName == "" {
-			return fmt.Errorf("--env-var-name is required (e.g. ANTHROPIC_API_KEY)")
-		}
 		priority, _ := cmd.Flags().GetInt("priority")
 
 		body := map[string]interface{}{
 			"credential_id": credID,
-			"env_var_name":  envVarName,
+		}
+		if envVarName != "" {
+			body["env_var_name"] = envVarName
 		}
 		if priority > 0 {
 			body["priority"] = priority

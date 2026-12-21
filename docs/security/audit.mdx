@@ -497,6 +497,28 @@ old tail and a reason. It starts a separately authenticated segment without
 changing old rows. `continuation_verified` does not change a historical
 `historical_unverified` or `historical_invalid` verdict into a clean history.
 
+#### Starting a new segment from the web app
+
+When a workspace's chain refuses appends, **Settings › Audit log** and a banner
+across the workspace say so: the affected workspace, the entry the chain ends
+at and when it was written, why it refuses (its tail was signed with a key the
+server no longer has, or the tail does not verify), and that agent runs and
+audited changes in the workspace are refused until a new segment starts. Every
+member sees this. A workspace OWNER, and for the instance chain its authority
+(see [`audit head`](/cli/audit#crewship-audit-head)), also gets **Start a new
+audit segment**. It runs the same flow as the CLI: it reads the current tail,
+asks for a reason and an explicit confirmation, and records the checkpoint with
+the exact tail it showed. When the instance chain needs one too, it starts that
+segment first. Confirming starts a new segment after the shown entry. That
+entry and the ones before it stay stored and are not verified again. The
+status behind the notice is `GET /api/v1/audit/reseal-status?workspace_id=…`.
+The CLI (`crewship audit head`, then `crewship audit reseal`) remains the
+alternative.
+
+The usual cause is an upgrade from a Compose deployment that kept the audit
+keyring in the container's home directory, which every recreate discarded.
+The current Compose file keeps it on the `crewship-db` volume.
+
 ### What the chain detects
 
 - **Mutation** — editing any committed field of a written row (the recomputed
