@@ -63,7 +63,7 @@ func TestProviderLogin_ExpiredUnrenewableLoginIsLeftOutOfTheRun(t *testing.T) {
 	if status, _, _ := r.refreshState(t, credID); status != providerlogin.StatusNeedsRelogin {
 		t.Fatalf("refresh status after a refused refresh = %q, want needs_relogin", status)
 	}
-	if expiredNow, err := providerLoginNeedsRelogin(context.Background(), r.db, credID, time.Now()); err != nil || !expiredNow {
+	if expiredNow, err := providerLoginBlocksRun(context.Background(), r.db, credID, time.Now()); err != nil || !expiredNow {
 		t.Fatalf("readiness does not report the expired login: %v %v", expiredNow, err)
 	}
 
@@ -94,8 +94,13 @@ func TestProviderLogin_ExpiredLoginDuringTokenOutageIsNotARelogin(t *testing.T) 
 	if len(expired) != 1 || expired[0].NeedsRelogin {
 		t.Fatalf("expired = %+v, want one login that a later refresh may renew", expired)
 	}
-	if needs, _ := providerLoginNeedsRelogin(context.Background(), r.db, credID, time.Now()); needs {
-		t.Fatal("an outage was reported as needing a new login")
+	// The preflight says what the run does: during the failure backoff the
+	// expired login cannot pay, so the run is blocked there too.
+	if blocked, _ := providerLoginBlocksRun(context.Background(), r.db, credID, time.Now()); !blocked {
+		t.Fatal("the preflight reports a login the run leaves out as usable")
+	}
+	if status, _, _ := r.refreshState(t, credID); status == providerlogin.StatusNeedsRelogin {
+		t.Fatal("an outage was recorded as needing a new login")
 	}
 }
 

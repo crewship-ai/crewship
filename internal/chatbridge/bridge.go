@@ -1257,7 +1257,11 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 	// approval is asked for a run that cannot start (K3); the approval is
 	// asked when the run really starts, on the sender's receipt then.
 	if b.queue != nil && msgOpt.DeferOnMissingCredential {
-		if report := orchestrator.ModelCredentialReadiness(info.CLIAdapter, info.LLMProvider, info.LLMModel, info.Credentials); report.State == orchestrator.ModelCredentialMissing {
+		report := orchestrator.ModelCredentialReadiness(info.CLIAdapter, info.LLMProvider, info.LLMModel, info.Credentials)
+		// An expired login that paid for this adapter blocks the run even when
+		// another credential (an API key) could pay: no silent switch of payer.
+		if report.State == orchestrator.ModelCredentialMissing ||
+			orchestrator.ExpiredLoginBlocksRun(info.CLIAdapter, info.LLMProvider, info.LLMModel, info.Credentials, info.ExpiredLogins) {
 			if !keepable {
 				return refuseMissingCredential(info, report.Provider, streamFn)
 			}

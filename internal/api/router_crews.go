@@ -93,6 +93,11 @@ func (r *Router) registerCrewsRoutes() *ProvisioningHandler {
 	// and — through the server — the monitor's tick. Same container provider
 	// as revoke, for the re-render into running containers.
 	loginRefresher := NewProviderLoginRefresher(r.db, r.logger, r.keeperContainer)
+	loginRefresher.afterRefresh = func() {
+		if poke := r.credentialWaitPoker.Load(); poke != nil {
+			(*poke)()
+		}
+	}
 	creds.SetLoginRefresher(loginRefresher)
 	r.loginRefresher = loginRefresher
 	// Stash on the router so registerInternalRoutes can wire the

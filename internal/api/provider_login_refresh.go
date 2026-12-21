@@ -86,6 +86,9 @@ type ProviderLoginRefresher struct {
 	refresh       map[string]providerlogin.TokenRefresher // by provider
 	interval      time.Duration
 	identityProof *providerlogin.CodexProofStore
+	// afterRefresh runs after a successful refresh: it wakes chat messages
+	// waiting for a model credential (B9), which may be waiting for this one.
+	afterRefresh func()
 }
 
 // NewProviderLoginRefresher wires the production token endpoints. ctr may be
@@ -225,23 +228,30 @@ func parseNullTime(s sql.NullString) (time.Time, bool) {
 // RunStartLead remains. Returns the NEW ciphertext of the access token when a
 // refresh happened, so the caller can deliver it without a second read. A
 // failed refresh allows a still-valid token, even when the refresh token
-// requires a new login. Expired tokens and unknown expiry fail closed.
+// requires a new login. Expired tokens and unknown expiry fail closed with a
+// providerLoginExpiredError.
+//
+// A login that cannot be renewed at all (no refresh token or refresh flow, no
+// approved token host, no server configuration) and whose token expired is
+// marked needs_relogin, so the run, the chat preflight and the CLI agree. A
+// refresh already in flight for the same login is waited for briefly.
 func (r *ProviderLoginRefresher) EnsureFreshForRun(ctx context.Context, credID string) (string, error) {
 	var provider, expiresAt string
+	var hasRefresh bool
 	var status sql.NullString
 	err := r.db.QueryRowContext(ctx, `
 		SELECT c.provider,
 		       COALESCE((SELECT value FROM credential_fields f WHERE f.credential_id = c.id AND f.key = ?), ''),
+		       EXISTS (SELECT 1 FROM credential_fields rt WHERE rt.credential_id = c.id AND rt.key = ? AND COALESCE(rt.encrypted_value, '') <> ''),
 		       s.status
 		FROM credentials c
 		JOIN credential_fields m ON m.credential_id = c.id AND m.key = ? AND m.value = ?
-		JOIN credential_fields rt ON rt.credential_id = c.id AND rt.key = ?
 		LEFT JOIN provider_login_refresh s ON s.credential_id = c.id
 		WHERE c.id = ? AND c.type = ? AND c.deleted_at IS NULL`,
-		providerlogin.PartExpiresAt, providerlogin.PartMode, providerlogin.ModeSubscription,
-		providerlogin.PartRefreshToken, credID, CredTypeProviderLogin).Scan(&provider, &expiresAt, &status)
+		providerlogin.PartExpiresAt, providerlogin.PartRefreshToken, providerlogin.PartMode, providerlogin.ModeSubscription,
+		credID, CredTypeProviderLogin).Scan(&provider, &expiresAt, &hasRefresh, &status)
 	if errors.Is(err, sql.ErrNoRows) {
-		return "", nil // not a refreshable login, or gone
+		return "", nil // not a subscription login, or gone
 	}
 	if err != nil {
 		return "", fmt.Errorf("check provider login freshness: %w", err)
@@ -250,28 +260,95 @@ func (r *ProviderLoginRefresher) EnsureFreshForRun(ctx context.Context, credID s
 	if expiresAt != "" {
 		exp, _ = time.Parse(time.RFC3339, expiresAt)
 	}
+	expired := func() bool { return exp.IsZero() || !exp.After(r.now()) }
 	if status.Valid && status.String == providerlogin.StatusNeedsRelogin {
-		if exp.After(r.now()) {
+		if !expired() {
 			return "", nil // the stored access token can run until it expires
 		}
 		return "", &providerLoginExpiredError{NeedsRelogin: true, cause: errNeedsRelogin}
+	}
+	if !hasRefresh {
+		// Nothing can renew it (an Anthropic subscription token, for one).
+		// An unknown expiry is the token's own business; a past one is final.
+		if exp.IsZero() || exp.After(r.now()) {
+			return "", nil
+		}
+		r.markNeedsRelogin(ctx, credID)
+		return "", &providerLoginExpiredError{NeedsRelogin: true, cause: ErrRefreshUnsupported}
 	}
 	if !providerlogin.Due(exp, r.now(), providerlogin.RunStartLeadFor(provider)) {
 		return "", nil
 	}
 	enc, err := r.Refresh(ctx, credID, false)
-	if err != nil {
-		if exp.IsZero() || !exp.After(r.now()) {
-			relogin := errors.Is(err, errNeedsRelogin) || providerlogin.IsPermanent(err)
-			return "", &providerLoginExpiredError{NeedsRelogin: relogin, cause: err}
-		}
+	if err == nil {
+		return enc, nil
+	}
+	if !expired() {
 		if !errors.Is(err, ErrRefreshInFlight) {
 			r.logger.Warn("provider login refresh before run start failed; starting on the stored token",
 				"credential_id", credID, "error", err)
 		}
 		return "", nil
 	}
-	return enc, nil
+	if errors.Is(err, ErrRefreshInFlight) {
+		if r.waitForRefresh(ctx, credID) {
+			return "", nil // renewed by the other refresh; the caller re-reads it
+		}
+		return "", &providerLoginExpiredError{cause: err}
+	}
+	cannotRenew := errors.Is(err, ErrRefreshUnsupported) || errors.Is(err, errRefreshConfiguration) || errors.Is(err, errRefreshHostNotApproved)
+	if cannotRenew {
+		r.markNeedsRelogin(ctx, credID)
+	}
+	relogin := cannotRenew || errors.Is(err, errNeedsRelogin) || providerlogin.IsPermanent(err)
+	return "", &providerLoginExpiredError{NeedsRelogin: relogin, cause: err}
+}
+
+// refreshWaitLimit bounds how long a run start waits for another holder's
+// refresh of the same login; refreshWaitStep is how often it looks.
+var refreshWaitLimit, refreshWaitStep = 20 * time.Second, 250 * time.Millisecond
+
+// waitForRefresh waits for a refresh another caller holds on credID and
+// reports whether it left a token that has not expired.
+func (r *ProviderLoginRefresher) waitForRefresh(ctx context.Context, credID string) bool {
+	deadline := time.Now().Add(refreshWaitLimit)
+	for {
+		var expiresAt string
+		var inFlight sql.NullString
+		err := r.db.QueryRowContext(ctx, `
+			SELECT COALESCE((SELECT value FROM credential_fields WHERE credential_id = ? AND key = ?), ''),
+			       (SELECT in_progress_until FROM provider_login_refresh WHERE credential_id = ?)`,
+			credID, providerlogin.PartExpiresAt, credID).Scan(&expiresAt, &inFlight)
+		if err != nil {
+			return false
+		}
+		if exp, perr := time.Parse(time.RFC3339, expiresAt); perr == nil && exp.After(r.now()) {
+			return true
+		}
+		if until, ok := parseNullTime(inFlight); !ok || !until.After(r.now()) {
+			return false // the other refresh finished without a usable token
+		}
+		if time.Now().After(deadline) {
+			return false
+		}
+		select {
+		case <-ctx.Done():
+			return false
+		case <-time.After(refreshWaitStep):
+		}
+	}
+}
+
+// markNeedsRelogin records that only a new login (or an administrator's fix
+// followed by a manual refresh) can make this login usable again.
+func (r *ProviderLoginRefresher) markNeedsRelogin(ctx context.Context, credID string) {
+	nowS := r.now().Format(time.RFC3339)
+	if _, err := r.db.ExecContext(ctx,
+		`INSERT INTO provider_login_refresh (credential_id, status, updated_at) VALUES (?, ?, ?)
+		 ON CONFLICT(credential_id) DO UPDATE SET status = excluded.status, updated_at = excluded.updated_at`,
+		credID, providerlogin.StatusNeedsRelogin, nowS); err != nil {
+		r.logger.Warn("provider login: record needs_relogin", "credential_id", credID, "error", err)
+	}
 }
 
 // Refresh renews one login now. force skips the failure backoff (an operator
@@ -390,6 +467,9 @@ func (r *ProviderLoginRefresher) Refresh(ctx context.Context, credID string, for
 	r.logger.Info("provider login refreshed", "credential_id", credID, "provider", provider,
 		"expires_at", result.ExpiresAt.Format(time.RFC3339))
 	r.reRender(ctx, credID, wsID)
+	if r.afterRefresh != nil {
+		r.afterRefresh()
+	}
 	return enc, nil
 }
 

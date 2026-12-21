@@ -170,7 +170,7 @@ When it applies:
 
 The not-run note in history (`notrun-<id>`) carries the same `waiting_for_credential`, `reason` and `provider` in its metadata.
 
-When the model credential is missing because a provider login expired and could not be renewed, the note and the error also carry `login_expired: true`, `login_needs_relogin`, `credential_ids` and `action: "relogin"`, and the text names the login (never its ID) and says to log in to the provider again. The run preflight then reports `payer.state: "login_expired"` once the login is marked as needing a new login.
+When the model credential is missing because a provider login expired and could not be renewed, the note and the error also carry `login_expired: true`, `login_needs_relogin` and `action: "relogin"` (no credential IDs: every reader of the chat sees the note), and the text names the login (never its ID) and says to log in to the provider again. The run preflight reports `payer.state: "login_expired"` when the run would leave the login out: its token expired and it is marked as needing a new login, has nothing to renew it with, or is backing off after a failed refresh.
 
 **The UI may say "Your message is kept and will be answered after that." only when `waiting_for_credential === true`.** Use `waitsForCredential(metadata)`. If the wait could not be recorded, the flag is `false` and the text asks the user to send again.
 

@@ -1088,21 +1088,20 @@ func credentialWaitText(info *ChatInfo, waiting bool) string {
 }
 
 // addExpiredLoginMeta marks a not-run note whose model credential is missing
-// because a provider login expired: login_expired, the logins' IDs for the
-// re-login action, and whether only a new login fixes it.
+// because a provider login expired: login_expired, whether only a new login
+// fixes it, and the re-login action. Every reader of the chat sees the note,
+// so it carries no credential IDs; the action leads an administrator to the
+// provider logins, where the expired one is marked.
 func addExpiredLoginMeta(meta map[string]any, info *ChatInfo) {
 	if len(info.ExpiredLogins) == 0 {
 		return
 	}
-	ids := make([]string, 0, len(info.ExpiredLogins))
 	relogin := false
 	for _, l := range info.ExpiredLogins {
-		ids = append(ids, l.CredentialID)
 		relogin = relogin || l.NeedsRelogin
 	}
 	meta["login_expired"] = true
 	meta["login_needs_relogin"] = relogin
-	meta["credential_ids"] = ids
 	meta["action"] = "relogin"
 }
 
@@ -1226,7 +1225,8 @@ func (b *Bridge) SweepCredentialWaits(ctx context.Context) int {
 			b.waitChecked(ctx, w)
 			continue
 		}
-		if orchestrator.ModelCredentialReadiness(info.CLIAdapter, info.LLMProvider, info.LLMModel, info.Credentials).State == orchestrator.ModelCredentialMissing {
+		if orchestrator.ModelCredentialReadiness(info.CLIAdapter, info.LLMProvider, info.LLMModel, info.Credentials).State == orchestrator.ModelCredentialMissing ||
+			orchestrator.ExpiredLoginBlocksRun(info.CLIAdapter, info.LLMProvider, info.LLMModel, info.Credentials, info.ExpiredLogins) {
 			b.waitChecked(ctx, w)
 			continue
 		}

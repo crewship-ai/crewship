@@ -3,6 +3,8 @@ package orchestrator
 import (
 	"errors"
 	"strings"
+
+	"github.com/crewship-ai/crewship/internal/providerlogin"
 )
 
 // ExpiredLogin is a provider login the server left out of a run: its access
@@ -41,9 +43,18 @@ func ExpiredLoginMessage(logins []ExpiredLogin) string {
 	names := make([]string, 0, len(logins))
 	relogin := false
 	for _, l := range logins {
-		n := "\"" + l.Name + "\""
-		if p := providerLabel(l.Provider); p != "" {
-			n += " (" + p + ")"
+		p := providerLabel(l.Provider)
+		var n string
+		switch {
+		case strings.TrimSpace(l.Name) == "" && p != "":
+			n = "for " + p
+		case strings.TrimSpace(l.Name) == "":
+			n = "of this agent"
+		default:
+			n = "\"" + l.Name + "\""
+			if p != "" {
+				n += " (" + p + ")"
+			}
 		}
 		names = append(names, n)
 		relogin = relogin || l.NeedsRelogin
@@ -58,17 +69,39 @@ func ExpiredLoginMessage(logins []ExpiredLogin) string {
 	return subject + " expired and could not be renewed right now. Crewship tries again; if this keeps happening, log in to the provider again under Credentials → Providers."
 }
 
-// ExpiredLoginRefusal returns the refusal for a run whose model has no
-// credential left because a provider login expired, or nil when the run
-// still has a model credential or no login was left out.
+// ExpiredLoginRefusal returns the refusal for a run that lost its payer to
+// an expired provider login, or nil when no login was left out or the run is
+// still paid the way it was meant to be.
 func ExpiredLoginRefusal(adapter, llmProvider, llmModel string, creds []Credential, expired []ExpiredLogin) error {
-	if len(expired) == 0 {
-		return nil
-	}
-	if ModelCredentialReadiness(adapter, llmProvider, llmModel, creds).State != ModelCredentialMissing {
+	if !ExpiredLoginBlocksRun(adapter, llmProvider, llmModel, creds, expired) {
 		return nil
 	}
 	return &ProviderLoginExpiredError{Logins: expired}
+}
+
+// ExpiredLoginBlocksRun reports whether a run must wait for, or be refused
+// over, an expired provider login: either nothing else pays for its model, or
+// the expired login is the kind of login this adapter is paid with. In the
+// second case another credential (an API key on the same agent) would take
+// over silently and bill a different account, so the run is not started.
+func ExpiredLoginBlocksRun(adapter, llmProvider, llmModel string, creds []Credential, expired []ExpiredLogin) bool {
+	if len(expired) == 0 {
+		return false
+	}
+	if kind := getAdapter(adapter).AuthDelivery().Kind; kind != oauthNone {
+		for _, l := range expired {
+			if subscriptionLoginKind(l.Provider) == kind {
+				return true
+			}
+		}
+	}
+	return ModelCredentialReadiness(adapter, llmProvider, llmModel, creds).State == ModelCredentialMissing
+}
+
+// subscriptionLoginKind is the login kind of a subscription PROVIDER_LOGIN of
+// provider, as credentialOAuthKind decides it.
+func subscriptionLoginKind(provider string) oauthKind {
+	return credentialOAuthKind(Credential{Type: providerlogin.Type, Provider: provider})
 }
 
 func providerLabel(provider string) string {

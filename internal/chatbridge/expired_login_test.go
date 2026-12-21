@@ -55,8 +55,8 @@ func TestExpiredLogin_MessageKeptAndAnsweredAfterRelogin(t *testing.T) {
 	if meta["login_expired"] != true || meta["action"] != "relogin" || meta["waiting_for_credential"] != true {
 		t.Fatalf("note metadata: %+v", meta)
 	}
-	if ids, _ := meta["credential_ids"].([]string); len(ids) != 1 || ids[0] != expiredCodexLogin.CredentialID {
-		t.Fatalf("credential_ids: %+v", meta["credential_ids"])
+	if _, ok := meta["credential_ids"]; ok {
+		t.Fatalf("the note shows credential IDs to every reader of the chat: %+v", meta)
 	}
 	// Still expired: the sweep leaves it waiting.
 	if n := b.SweepCredentialWaits(ctx); n != 0 {
@@ -107,5 +107,25 @@ func TestExpiredLogin_RunRefusalIsClassified(t *testing.T) {
 	code, msg, meta := classifyAdapterExecError(err)
 	if code != notRunCredentialCode || !strings.Contains(msg, "codex-login") || meta["login_expired"] != true {
 		t.Fatalf("classified as %q %q %+v", code, msg, meta)
+	}
+}
+
+// An agent paid by a ChatGPT login that also has an OpenAI API key must not
+// switch to the key silently when the login expires: the message waits for a
+// new login like one without any other credential.
+func TestExpiredLogin_APIKeyDoesNotSilentlyReplaceTheLogin(t *testing.T) {
+	info := queueChatInfo()
+	info.CLIAdapter = "CODEX_CLI"
+	info.LLMProvider = "OPENAI"
+	info.Credentials = []orchestrator.Credential{{ID: "key-1", Type: "API_KEY", Provider: "OPENAI", EnvVarName: "OPENAI_API_KEY", PlainValue: "sk-test"}}
+	info.ExpiredLogins = []orchestrator.ExpiredLogin{expiredCodexLogin}
+	b, _, _, ctr, _ := queueBridge(t, info)
+	err := b.HandleChatMessage(context.Background(), "user-1", queueChat, "list the files", func(ws.ChatEvent) {}, ws.ChatMessageOption{DeferOnMissingCredential: true})
+	var kept *ws.MessageNotRun
+	if !errors.As(err, &kept) || kept.Code != notRunCredentialCode {
+		t.Fatalf("send: %v, want the message kept waiting for a new login", err)
+	}
+	if ctr.starts.Load() != 0 {
+		t.Fatal("the run started on the API key instead of the expired login")
 	}
 }

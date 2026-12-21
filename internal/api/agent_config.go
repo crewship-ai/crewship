@@ -11,6 +11,8 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/crewship-ai/crewship/internal/chataudience"
 	"github.com/crewship-ai/crewship/internal/composio"
@@ -965,7 +967,13 @@ func (h *InternalHandler) resolveAgentCredentialsGated(r *http.Request, agentID 
 		return nil, nil, err
 	}
 	for _, e := range expired {
-		h.logger.Warn("provider login left out of the run: its access token expired and could not be renewed",
+		// A waiting message is resolved again on every sweep; say it once
+		// per login and quarter hour, not every 30 seconds.
+		level := slog.LevelDebug
+		if expiredLoginLogDue(e.CredentialID, time.Now()) {
+			level = slog.LevelWarn
+		}
+		h.logger.Log(r.Context(), level, "provider login left out of the run: its access token expired and could not be renewed",
 			"agent_id", agentID, "credential_id", e.CredentialID, "provider", e.Provider, "needs_relogin", e.NeedsRelogin)
 	}
 
@@ -975,6 +983,20 @@ func (h *InternalHandler) resolveAgentCredentialsGated(r *http.Request, agentID 
 		return nil, nil, err
 	}
 	return creds, expired, nil
+}
+
+// expiredLoginLogged remembers when each expired login was last logged at Warn.
+var expiredLoginLogged sync.Map
+
+const expiredLoginLogEvery = 15 * time.Minute
+
+// expiredLoginLogDue reports whether an expired login is due a Warn line.
+func expiredLoginLogDue(credID string, now time.Time) bool {
+	if last, ok := expiredLoginLogged.Load(credID); ok && now.Sub(last.(time.Time)) < expiredLoginLogEvery {
+		return false
+	}
+	expiredLoginLogged.Store(credID, now)
+	return true
 }
 
 // newRunDeliveryGate is the delivery gate for one agent run resolution.

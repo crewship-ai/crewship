@@ -209,7 +209,7 @@ func resolveAgentCredentialReadiness(r *http.Request, db *sql.DB, workspaceID, a
 		}
 		out.ModelCredential.CredentialName = visible[d.ID]
 		if d.Type == CredTypeProviderLogin {
-			expired, err := providerLoginNeedsRelogin(r.Context(), db, d.ID, time.Now())
+			expired, err := providerLoginBlocksRun(r.Context(), db, d.ID, time.Now())
 			if err != nil {
 				return nil, err
 			}
@@ -219,22 +219,42 @@ func resolveAgentCredentialReadiness(r *http.Request, db *sql.DB, workspaceID, a
 	return out, nil
 }
 
-// providerLoginNeedsRelogin reports whether a provider login's access token
-// has expired and its refresh is marked as needing a new login.
-func providerLoginNeedsRelogin(ctx context.Context, db *sql.DB, credID string, now time.Time) (bool, error) {
-	var expiresAt, status string
+// providerLoginBlocksRun reports whether a run start would leave this
+// login out as expired without being able to renew it first, using only the
+// stored state (no token endpoint call), so the chat preflight says what the
+// run will do: the access token has expired and either the login is marked
+// needs_relogin, has nothing to renew it with, or is backing off after a
+// failed refresh. An expired login whose refresh may still succeed is not
+// reported; the run tries it.
+func providerLoginBlocksRun(ctx context.Context, db *sql.DB, credID string, now time.Time) (bool, error) {
+	var expiresAt, status, nextAt string
+	var hasRefresh bool
 	err := db.QueryRowContext(ctx, `
 		SELECT COALESCE((SELECT value FROM credential_fields WHERE credential_id = ? AND key = ?), ''),
-		       COALESCE((SELECT status FROM provider_login_refresh WHERE credential_id = ?), '')`,
-		credID, providerlogin.PartExpiresAt, credID).Scan(&expiresAt, &status)
+		       EXISTS (SELECT 1 FROM credential_fields WHERE credential_id = ? AND key = ? AND COALESCE(encrypted_value, '') <> ''),
+		       COALESCE((SELECT status FROM provider_login_refresh WHERE credential_id = ?), ''),
+		       COALESCE((SELECT next_at FROM provider_login_refresh WHERE credential_id = ?), '')`,
+		credID, providerlogin.PartExpiresAt, credID, providerlogin.PartRefreshToken, credID, credID).Scan(&expiresAt, &hasRefresh, &status, &nextAt)
 	if err != nil {
 		return false, fmt.Errorf("provider login state: %w", err)
 	}
-	if status != providerlogin.StatusNeedsRelogin || expiresAt == "" {
+	exp, perr := time.Parse(time.RFC3339, expiresAt)
+	if expiresAt == "" || perr != nil {
+		// Unknown expiry: a login with a refresh flow is refreshed at run
+		// start; one without is delivered as it is.
 		return false, nil
 	}
-	exp, err := time.Parse(time.RFC3339, expiresAt)
-	return err == nil && !exp.After(now), nil
+	if exp.After(now) {
+		return false, nil
+	}
+	switch {
+	case status == providerlogin.StatusNeedsRelogin, !hasRefresh:
+		return true, nil
+	case status == providerlogin.StatusFailed:
+		next, nerr := time.Parse(time.RFC3339, nextAt)
+		return nerr == nil && next.After(now), nil
+	}
+	return false, nil
 }
 
 // CredentialReadiness GET /api/v1/agents/{agentId}/credential-readiness
