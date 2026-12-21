@@ -563,6 +563,10 @@ func (h *InternalHandler) UpdateRun(w http.ResponseWriter, r *http.Request) {
 		replyError(w, http.StatusInternalServerError, "Internal server error")
 		return
 	}
+	if body.Status == "FAILED" {
+		md, _ := payload["metadata"].(map[string]any)
+		h.noteRunCredentialRejection(r.Context(), agentID, runID, startedTS, md)
+	}
 
 	// Post-run outcome verdict (#1403): fire-and-forget, same pattern as
 	// the sleep-time consolidator trigger below — never blocks the

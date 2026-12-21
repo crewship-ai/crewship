@@ -393,22 +393,26 @@ func (h *AgentHandler) CredentialReadiness(w http.ResponseWriter, r *http.Reques
 }
 
 // credentialLastCheckRejected reports the provider's refusal when the latest
-// check of the credential's CURRENT value failed with 401/403. A check records
-// a fingerprint of the ciphertext it tested (credentialValueVersion); every
-// write of a new value (rotation, refresh, OAuth renewal, sidecar write-back,
-// escalation supply) stores new ciphertext, so a verdict about an older value
-// no longer matches and is dropped. Returns "" when the value was never
-// checked, passed, could not be checked (no probe, or a failure other than
-// 401/403, which says nothing about the key), or was checked before checks
-// recorded the fingerprint.
+// verdict on the credential's CURRENT value is a 401/403. A verdict is either
+// a check (credential test, or the check after a create) or a run the
+// provider answered with 401 while this was the agent's model credential
+// (RUN_REJECTED, run_credential_rejected.go). Each records a fingerprint of
+// the ciphertext it concerns (credentialValueVersion); every write of a new
+// value (rotation, refresh, OAuth renewal, sidecar write-back, escalation
+// supply) stores new ciphertext, so a verdict about an older value no longer
+// matches and is dropped. A later passing check clears it; a later
+// successful run does not, as runs record no verdict when they succeed.
+// Returns "" when the value was never checked, passed, could not be checked
+// (no probe, or a failure other than 401/403, which says nothing about the
+// key), or was checked before checks recorded the fingerprint.
 func credentialLastCheckRejected(ctx context.Context, db *sql.DB, credID string) (string, string, error) {
-	var meta, at, enc string
-	err := db.QueryRowContext(ctx, `SELECT COALESCE(a.metadata_json,''), a.occurred_at, COALESCE(c.encrypted_value,'')
+	var event, meta, at, enc string
+	err := db.QueryRowContext(ctx, `SELECT a.event_type, COALESCE(a.metadata_json,''), a.occurred_at, COALESCE(c.encrypted_value,'')
 		FROM credential_audit a
 		JOIN credentials c ON c.id = a.credential_id
-		WHERE a.credential_id = ? AND a.event_type = ?
+		WHERE a.credential_id = ? AND a.event_type IN (?, ?)
 		ORDER BY a.occurred_at DESC, a.rowid DESC LIMIT 1`,
-		credID, string(AuditEventTest)).Scan(&meta, &at, &enc)
+		credID, string(AuditEventTest), string(AuditEventRunRejected)).Scan(&event, &meta, &at, &enc)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", "", nil
 	}
@@ -421,8 +425,12 @@ func credentialLastCheckRejected(ctx context.Context, db *sql.DB, credID string)
 		Status       int    `json:"status"`
 		Error        string `json:"error"`
 		ValueVersion string `json:"value_version"`
+		RunID        string `json:"run_id"`
 	}
-	if meta == "" || json.Unmarshal([]byte(meta), &m) != nil || !m.Supported || m.Valid == nil || *m.Valid {
+	if meta == "" || json.Unmarshal([]byte(meta), &m) != nil {
+		return "", "", nil
+	}
+	if event == string(AuditEventTest) && (!m.Supported || m.Valid == nil || *m.Valid) {
 		return "", "", nil
 	}
 	if m.Status != http.StatusUnauthorized && m.Status != http.StatusForbidden {
@@ -430,6 +438,13 @@ func credentialLastCheckRejected(ctx context.Context, db *sql.DB, credID string)
 	}
 	if m.ValueVersion == "" || m.ValueVersion != credentialValueVersion(enc) {
 		return "", "", nil
+	}
+	if event == string(AuditEventRunRejected) {
+		reason := "401 during a run"
+		if m.RunID != "" {
+			reason = "401 during run " + m.RunID
+		}
+		return reason, at, nil
 	}
 	reason := strings.TrimSpace(m.Error)
 	if reason == "" {

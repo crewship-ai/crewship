@@ -39,6 +39,20 @@ func rejectedCredentialMessage(runErr error, info *ChatInfo) (string, map[string
 		"replace its value with `crewship credential rotate <credential> --value-stdin`.", provider, agent), meta
 }
 
+// rejectedCredentialID names the model credential the provider refused with
+// 401, the one the run's readiness picks from the credentials it delivered.
+// Returns "" for any other failure or when no delivered credential matched.
+func rejectedCredentialID(runErr error, info *ChatInfo) string {
+	if orchestrator.InBandFailureStatus(runErr) != http.StatusUnauthorized || info == nil {
+		return ""
+	}
+	report := orchestrator.ModelCredentialReadiness(info.CLIAdapter, info.LLMProvider, info.LLMModel, info.Credentials)
+	if report.State != orchestrator.ModelCredentialReady {
+		return ""
+	}
+	return report.CredentialID
+}
+
 // slugSafe reports whether s can be pasted into a shell command as is.
 func slugSafe(s string) bool {
 	if s == "" {

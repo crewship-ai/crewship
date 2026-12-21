@@ -146,6 +146,13 @@ const (
 	// agent's MCP binding (allowed or refused, with the caller's role),
 	// mcp_binding_authz.go.
 	AuditEventMCPBinding CredentialAuditEvent = "MCP_BINDING"
+
+	// AuditEventRunRejected: the model provider answered a run with 401
+	// while this credential was the agent's model credential
+	// (run_credential_rejected.go). Metadata carries the run id, the status
+	// and the fingerprint of the stored value; never the value or the
+	// provider's text.
+	AuditEventRunRejected CredentialAuditEvent = "RUN_REJECTED"
 )
 
 var validAuditEvents = map[CredentialAuditEvent]struct{}{
@@ -172,6 +179,7 @@ var validAuditEvents = map[CredentialAuditEvent]struct{}{
 	AuditEventDeliveryDecision:       {},
 	AuditEventAgentDeliveryException: {},
 	AuditEventMCPBinding:             {},
+	AuditEventRunRejected:            {},
 }
 
 // credentialAuditDropped counts audit events that a best-effort call

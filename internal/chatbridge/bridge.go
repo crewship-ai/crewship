@@ -2559,6 +2559,10 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 		var failureMeta map[string]any
 		if errors.Is(runErr, orchestrator.ErrRunOutputIncomplete) {
 			failureMeta = map[string]any{"reason": "run_record_incomplete"}
+		} else if credID := rejectedCredentialID(runErr, info); credID != "" {
+			// The run record names the refused credential by id so the server
+			// can note the refusal against it; the chat message does not.
+			failureMeta = map[string]any{"reason": credentialRejectedCode, "credential_id": credID}
 		}
 		if err := updateRun(ctx, runID, "FAILED", nil, &errMsg, terminalRunMeta(startedAt, acc, failureMeta)); err != nil {
 			b.logger.Warn("failed to update run status", "run_id", runID, "error", err)
