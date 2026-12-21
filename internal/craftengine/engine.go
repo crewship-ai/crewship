@@ -47,3 +47,19 @@ type Engine interface {
 	// refuses a write fails the run.
 	Run(ctx context.Context, dir string, args []string, stdout, stderr io.Writer) error
 }
+
+// Preparer is an engine whose one-time setup (loading and compiling its module)
+// can run before a caller starts the clock on a command. A cold compile takes
+// seconds, and many more on a loaded host; charged to the first command after a
+// start or an installation, it could exhaust that command's deadline.
+type Preparer interface {
+	Prepare(ctx context.Context) error
+}
+
+// Prepare runs e's one-time setup when e has any. Errors are left to Run, which
+// reports them as it always has.
+func Prepare(ctx context.Context, e Engine) {
+	if p, ok := e.(Preparer); ok {
+		_ = p.Prepare(ctx)
+	}
+}

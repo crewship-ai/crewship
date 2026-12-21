@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"math/big"
 	"os"
@@ -144,13 +145,26 @@ func (v NativeCLIValidator) Validate(ctx context.Context, raw []byte) error {
 	if timeout <= 0 || timeout > MaxValidationTime {
 		return ErrNativeValidation
 	}
+	// Compile the engine before the document's own deadline starts. The first
+	// validation after a start or an installation otherwise spent its 30 s on a
+	// cold compile, which a loaded host can stretch past the deadline, and a
+	// sound document came back as "invalid native document".
+	craftengine.Prepare(ctx, v.Engine)
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
+	// failed keeps a missed deadline visible in the error (the initialize log
+	// names it) while the caller still sees a failed validation.
+	failed := func() error {
+		if err := ctx.Err(); err != nil {
+			return fmt.Errorf("%w: %w", ErrNativeValidation, err)
+		}
+		return ErrNativeValidation
+	}
 	select {
 	case validationSlots <- struct{}{}:
 		defer func() { <-validationSlots }()
 	case <-ctx.Done():
-		return ErrNativeValidation
+		return failed()
 	}
 	dir, err := os.MkdirTemp("", "craft-native-")
 	if err != nil {
@@ -173,7 +187,7 @@ func (v NativeCLIValidator) Validate(ctx context.Context, raw []byte) error {
 		args = append(args, "--saved-values")
 	}
 	if err = v.Engine.Run(ctx, dir, args, stdout, stderr); err != nil {
-		return ErrNativeValidation
+		return failed()
 	}
 	info, err := os.Stat(output)
 	if err != nil || !info.Mode().IsRegular() || info.Size() == 0 || info.Size() > MaxValidationOutputBytes {

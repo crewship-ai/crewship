@@ -160,6 +160,16 @@ func (p *Process) Run(ctx context.Context, dir string, args []string, stdout, st
 	}
 }
 
+// Prepare writes the module file and fills the server's compile cache entry for
+// it, the work the first Run would otherwise do before starting its worker.
+func (p *Process) Prepare(context.Context) error {
+	if err := p.materialize(); err != nil {
+		return err
+	}
+	_ = workerCacheArgs(p.sha, p.path)
+	return nil
+}
+
 // Close removes the private module file.
 func (p *Process) Close(context.Context) error {
 	p.closeOne.Do(func() {
