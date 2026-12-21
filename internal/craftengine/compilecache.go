@@ -15,6 +15,7 @@ import (
 	"sync"
 
 	"github.com/tetratelabs/wazero"
+	"github.com/tetratelabs/wazero/experimental"
 	"github.com/tetratelabs/wazero/imports/wasi_snapshot_preview1"
 )
 
@@ -166,7 +167,10 @@ func (c *CompileCache) fill(key, moduleSHA, modulePath string) (string, string, 
 	if err = os.Mkdir(dir, 0o700); err != nil {
 		return "", "", ""
 	}
-	ctx := context.Background()
+	// One compilation worker, explicitly: this compile runs in the background
+	// (craftengine.Warm) next to people's requests and must stay gentle. Cold
+	// builds are also serialised across applications (c.compile above).
+	ctx := experimental.WithCompilationWorkers(context.Background(), 1)
 	cache, err := wazero.NewCompilationCacheWithDir(dir)
 	if err != nil {
 		_ = os.RemoveAll(dir)

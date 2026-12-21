@@ -95,3 +95,21 @@ func TestNativeCLIValidatorNamesAMissedDeadline(t *testing.T) {
 		t.Fatalf("err = %v, want a validation failure naming the deadline", err)
 	}
 }
+
+// Word import and export wait for the same preparation and say the engine is
+// being prepared instead of failing the file as unreadable.
+func TestWordImportAndExportWaitForTheEngine(t *testing.T) {
+	wait := EnginePrepareWait
+	EnginePrepareWait = 20 * time.Millisecond
+	t.Cleanup(func() { EnginePrepareWait = wait })
+	engine := &preparedEngine{prepare: 300 * time.Millisecond}
+	if _, err := ImportWordDocument(t.Context(), engine, []byte("PK\x03\x04 a docx"), "docx"); !errors.Is(err, ErrEnginePreparing) || errors.Is(err, ErrWordImport) {
+		t.Fatalf("import: %v, want the engine named as preparing", err)
+	}
+	if _, err := ExportWordDocument(t.Context(), engine, []byte(`{"body":[]}`)); !errors.Is(err, ErrEnginePreparing) || errors.Is(err, ErrWordExport) {
+		t.Fatalf("export: %v, want the engine named as preparing", err)
+	}
+	if engine.prepared.Load() > 1 {
+		t.Fatalf("prepared %d times", engine.prepared.Load())
+	}
+}

@@ -164,6 +164,22 @@ func (d *craftNativeDocumentsHTTP) activate(p CraftNativeDocumentProfile) error 
 	return nil
 }
 
+// forgetEngines releases the background-preparation state of every engine this
+// router served, current and retained.
+func (d *craftNativeDocumentsHTTP) forgetEngines() {
+	if d == nil {
+		return
+	}
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	for _, p := range d.profiles {
+		craftengine.Forget(p.Engine)
+	}
+	for _, retained := range d.retainedWord {
+		craftengine.Forget(retained.profile.Engine)
+	}
+}
+
 // craftEnginePreparingMessage is the answer a person reads while an engine is
 // prepared after a start or an installation.
 func craftEnginePreparingMessage(app string) string {

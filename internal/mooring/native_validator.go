@@ -39,6 +39,20 @@ func (e *EnginePreparingError) Is(target error) bool { return target == ErrEngin
 // 30 s write timeout for the answer.
 var EnginePrepareWait = 10 * time.Second
 
+// WaitEngineReady waits up to EnginePrepareWait for the engine's background
+// preparation (never starting a second compile). Every path that runs an engine
+// under a deadline calls it first, so the deadline starts only once the engine
+// is ready. Still preparing: an *EnginePreparingError naming application.
+func WaitEngineReady(ctx context.Context, engine craftengine.Engine, application string) error {
+	if engine == nil {
+		return nil
+	}
+	if craftengine.WaitPrepared(ctx, engine, EnginePrepareWait) != nil {
+		return &EnginePreparingError{Application: application}
+	}
+	return nil
+}
+
 // NativeCLIValidator runs the pinned document engine of the application on a
 // candidate. The engine's SHA-256 identifies its exact bytes; engine revision
 // and editor bundle are separately pinned by NativeStore. Validation never
@@ -169,8 +183,8 @@ func (v NativeCLIValidator) Validate(ctx context.Context, raw []byte) error {
 	// inside its own deadline; a loaded host stretched it past the deadline and
 	// a sound document came back as "invalid native document". Wait briefly for
 	// the running preparation; the document's deadline starts only after it.
-	if craftengine.WaitPrepared(ctx, v.Engine, EnginePrepareWait) != nil {
-		return &EnginePreparingError{Application: v.Application}
+	if err := WaitEngineReady(ctx, v.Engine, v.Application); err != nil {
+		return err
 	}
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()

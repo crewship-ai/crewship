@@ -180,6 +180,10 @@ func (d *craftNativeDocumentsHTTP) crewSharedDocument(w http.ResponseWriter, r *
 	native := data
 	if application == "wordcraft" {
 		if native, err = d.convertWordFile(r.Context(), data, filename); err != nil {
+			if errors.Is(err, mooring.ErrEnginePreparing) {
+				craftNativeDocumentError(w, err) // 503: Word's engine is still being prepared
+				return
+			}
 			replyWordImportFailed(w)
 			return
 		}

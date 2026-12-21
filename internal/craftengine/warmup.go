@@ -26,6 +26,10 @@ const PrepareBudget = 10 * time.Minute
 // ErrPreparing means the engine's preparation has not finished yet.
 var ErrPreparing = errors.New("craft engine is still being prepared")
 
+// ErrNotCompiled means a preparation finished without a compiled module to
+// share: the engine still runs, but each run compiles it again.
+var ErrNotCompiled = errors.New("engine module ready but not compiled ahead (no compile cache entry); each run compiles it")
+
 type preparation struct {
 	once    sync.Once
 	done    chan struct{}
@@ -74,9 +78,12 @@ func (w *warmer) run(e Engine, p *preparation, pr Preparer) {
 		p.err = pr.Prepare(context.Background())
 		close(finished)
 		took := time.Since(p.started).Round(time.Millisecond)
-		if p.err != nil {
+		switch {
+		case errors.Is(p.err, ErrNotCompiled):
+			log.Warn("Craft engine prepared without a compiled module; each run compiles it", append(attrs, "duration", took)...)
+		case p.err != nil:
 			log.Warn("Craft engine preparation failed", append(attrs, "duration", took, "error", p.err)...)
-		} else {
+		default:
 			log.Info("Craft engine preparation finished", append(attrs, "duration", took)...)
 		}
 		close(p.done)
@@ -152,4 +159,15 @@ func short(sha string) string {
 		return sha[:12]
 	}
 	return sha
+}
+
+// Forget drops what the warmer knows about e: called when e no longer serves
+// (its router shut down), so a replaced engine is not kept alive by it.
+func Forget(e Engine) {
+	if e == nil {
+		return
+	}
+	engines.mu.Lock()
+	delete(engines.state, e)
+	engines.mu.Unlock()
 }

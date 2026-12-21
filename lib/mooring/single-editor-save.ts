@@ -19,7 +19,9 @@ export interface NativeSaveReceipt extends Omit<NativeSaveRequest, "bytes" | "at
 /** `unsupported`: the server refused the file itself (not a workbook, encrypted, another format). */
 /** moved: refused because the Sheet has a newer version (409 code "moved"); answered by a rebase.
  *  fidelity_loss: the file would lose or change macros, signatures or customXml (422); nothing was stored. */
-export type NativeSaveFailure = "conflict" | "moved" | "fidelity_loss" | "storage_headroom" | "quota" | "too_large" | "write_revoked" | "read_revoked" | "absent" | "unsupported" | "too_many_ranges" | "busy"
+/** preparing: the server's engine is still being prepared after a start or an install; nothing was
+ *  judged or stored. Not a refusal: the same save is sent again after `retryAfterMs`. */
+export type NativeSaveFailure = "conflict" | "moved" | "fidelity_loss" | "storage_headroom" | "quota" | "too_large" | "write_revoked" | "read_revoked" | "absent" | "unsupported" | "too_many_ranges" | "busy" | "preparing"
 /** Documents above this are exported rarely: 3 s of quiet before an autosave. */
 const LARGE_DOCUMENT_BYTES = 8 << 20
 const LARGE_DOCUMENT_IDLE_MS = 3000
@@ -32,7 +34,8 @@ const MAX_IDLE_MS = 5000, MAX_WORKBOOK_IDLE_MS = 30_000
 export interface NativeRefusedPart { code: string; count: number; part?: string; element?: string; check?: string }
 export class NativeSaveError extends Error {
   /** `parts`: with fidelity_loss, what the server said the save would lose or change. */
-  constructor(readonly reason: NativeSaveFailure, readonly parts?: NativeRefusedPart[]) { super(reason) }
+  /** `retryAfterMs`: with preparing, how long the server asked to wait (Retry-After). */
+  constructor(readonly reason: NativeSaveFailure, readonly parts?: NativeRefusedPart[], readonly retryAfterMs?: number) { super(reason) }
 }
 /** After an edit that cannot be saved soon (offline, a save still on its way, a refused save), the
  * draft is written to this browser this long after the last change, not only when a save is tried. */
@@ -103,6 +106,8 @@ export interface SingleEditorSaveOptions {
   publicationTimeoutMs?: number
   /** Waits before asking the server about an unconfirmed save; the last one repeats. */
   reconcileBackoffMs?: number[]
+  /** Waits while the server prepares its engine (tests shorten them); the server's Retry-After still applies. */
+  enginePreparingBackoffMs?: number[]
 }
 /** Upload progress of one save request: body bytes sent so far, and the body's size. */
 export type SaveProgress = (sent: number, total: number) => void
@@ -134,6 +139,11 @@ const MAX_WORKBOOK_TRANSFER_MS = 15 * 60_000
 const WORKBOOK_STALL_MS = 2 * 60_000
 const WORKER_BUSY_BACKOFF_MS = [250, 500, 1_000, 2_000, 2_000, 2_000, 2_000, 2_000]
 const RECONCILE_BACKOFF_MS = [2_000, 10_000, 30_000, 60_000]
+/** Waits while the server prepares its engine: at least its Retry-After, growing to a minute, never a storm. */
+const ENGINE_PREPARING_BACKOFF_MS = [15_000, 15_000, 30_000, 60_000]
+const MAX_ENGINE_PREPARING_WAIT_MS = 60_000
+export const enginePreparingDelay = (attempt: number, retryAfterMs?: number, backoff = ENGINE_PREPARING_BACKOFF_MS) =>
+  Math.min(MAX_ENGINE_PREPARING_WAIT_MS, Math.max(retryAfterMs ?? 0, backoff[Math.min(attempt, backoff.length - 1)]))
 
 /** One immutable editor/lease lifecycle. A new generation needs a new editor
  * loaded from its confirmed version, never an automatic replay of recovery. */
@@ -471,7 +481,7 @@ export function createSingleEditorSave(options: SingleEditorSaveOptions) {
     const operation = { attempt, abort: new AbortController(), done: new Promise<void>(resolve => { complete = resolve }), retryingBusy: false, waitingForWorker: false }; pending = operation
     emit("saving")
     try {
-      for (let retry = 0; ; retry++) {
+      for (let retry = 0, preparing = 0; ; retry++) {
         let result: unknown
         try {
           const trace = reconcile ? undefined : attempt.trace
@@ -486,6 +496,24 @@ export function createSingleEditorSave(options: SingleEditorSaveOptions) {
           const send = () => bounded((signal, progress) => reconcile ? options.transport.reconcile!(attempt.draft, signal) : progress ? options.transport.save(attempt.draft, signal, progress) : options.transport.save(attempt.draft, signal), operation.abort, deadline, reconcile || (options.adoptMerged && !largeMerge) ? undefined : attempt.draft.bytes.byteLength)
           result = await (trace ? trace.phase("roundTripMs", send) : send())
         } catch (error) {
+          if (!reconcile && error instanceof NativeSaveError && error.reason === "preparing") {
+            // The engine is still being prepared: nothing was judged or stored. This is a wait, not a
+            // refusal: the same capture goes again after the server's Retry-After (growing to a
+            // minute), the status says so, and the draft keeps the work meanwhile.
+            if (!active || !writable || pending !== operation) return
+            operation.waitingForWorker = true
+            emit("saving", "preparing")
+            if (localTimer === undefined) keepSoon()
+            await waitForWorker(enginePreparingDelay(preparing++, error.retryAfterMs, options.enginePreparingBackoffMs), operation.abort.signal)
+            if (!active || !writable || pending !== operation) return
+            if (held) {
+              emit("dirty")
+              return
+            }
+            operation.waitingForWorker = false
+            emit("saving")
+            continue
+          }
           if (reconcile || !options.adoptMerged || !(error instanceof NativeSaveError) || error.reason !== "busy" || retry >= WORKER_BUSY_BACKOFF_MS.length) throw error
           if (!active || !writable || pending !== operation) return
           // This response proves publication did not run. Keep the original

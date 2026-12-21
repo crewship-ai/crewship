@@ -467,17 +467,25 @@ func (a *CraftNativeAgentCLIAdapter) run(ctx context.Context, p CraftNativeDocum
 	// One run validates the document and one applies the commands: each gets the time a
 	// document of this size needs (the configured base, plus more for a larger document).
 	each := mooring.ValidationTimeoutFrom(a.timeout, len(raw))
-	ctx, cancel := context.WithTimeout(ctx, 2*each)
-	defer cancel()
-	// Refuse import that silently drops authored fields before editing it. Store
-	// validation remains independent and validates the returned candidate again.
 	engine, err := craftNativeProfileEngine(p)
 	if err != nil {
 		return nil, ErrCraftNativeAgentEngine
 	}
 	p.Engine = engine
+	// The agent's deadline starts once the engine is ready; still preparing, the
+	// agent is told so (503 craft_engine_preparing) and may try again shortly.
+	if err := mooring.WaitEngineReady(ctx, p.Engine, p.Application); err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, 2*each)
+	defer cancel()
+	// Refuse import that silently drops authored fields before editing it. Store
+	// validation remains independent and validates the returned candidate again.
 	v := mooring.NativeCLIValidator{Application: p.Application, Engine: p.Engine, Timeout: each}
 	if err := v.Validate(ctx, raw); err != nil {
+		if errors.Is(err, mooring.ErrEnginePreparing) {
+			return nil, err
+		}
 		return nil, ErrCraftNativeAgentEngine
 	}
 	dir, err := os.MkdirTemp("", "craft-native-agent-")

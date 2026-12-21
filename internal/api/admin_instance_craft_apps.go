@@ -544,6 +544,14 @@ func (h *CraftAppsAdminHandler) Diagnose(w http.ResponseWriter, req *http.Reques
 		return
 	}
 	out.Runtime, out.EngineSHA = profile.Engine.Runtime(), profile.Engine.SHA256()
+	// The self-test measures the engine, not its one-time preparation: wait for
+	// the background preparation first (up to its own two minutes).
+	if craftengine.WaitPrepared(req.Context(), profile.Engine, 2*time.Minute) != nil {
+		out.Reason = craftapps.ReasonEngineSelftestFailed
+		out.Message = craftEnginePreparingMessage(app) + " The self-test runs once the engine is ready."
+		writeJSON(w, http.StatusOK, out)
+		return
+	}
 	started := time.Now()
 	dir, err := os.MkdirTemp("", "craft-selftest-")
 	if err != nil {

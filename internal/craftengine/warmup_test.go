@@ -124,3 +124,23 @@ func TestWarmWarnsPastItsBudget(t *testing.T) {
 		t.Fatalf("no budget warning:\n%s", log)
 	}
 }
+
+type uncompiledEngine struct{ countingEngine }
+
+func (*uncompiledEngine) Prepare(context.Context) error { return ErrNotCompiled }
+
+// A preparation that leaves nothing compiled says so instead of "finished".
+func TestWarmSaysWhenNothingWasCompiled(t *testing.T) {
+	log := captureWarmerLog(t)
+	e := &uncompiledEngine{}
+	if err := WaitPrepared(t.Context(), e, 5*time.Second); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(log.String(), "without a compiled module") || strings.Contains(log.String(), "preparation finished") {
+		t.Fatalf("log does not say nothing was compiled:\n%s", log)
+	}
+	Forget(e)
+	if Prepared(e) {
+		t.Fatal("a forgotten engine still counts as prepared")
+	}
+}

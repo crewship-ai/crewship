@@ -162,11 +162,15 @@ func (p *Process) Run(ctx context.Context, dir string, args []string, stdout, st
 
 // Prepare writes the module file and fills the server's compile cache entry for
 // it, the work the first Run would otherwise do before starting its worker.
+// Without an entry (no compile cache, or its compile failed) the module file is
+// ready but every worker compiles on its own: ErrNotCompiled says so.
 func (p *Process) Prepare(context.Context) error {
 	if err := p.materialize(); err != nil {
 		return err
 	}
-	_ = workerCacheArgs(p.sha, p.path)
+	if workerCacheArgs(p.sha, p.path) == nil {
+		return ErrNotCompiled
+	}
 	return nil
 }
 
