@@ -48,7 +48,7 @@ func startAgentReadinessServer(t *testing.T) string {
 
 	mustExec(`INSERT INTO crews (id, workspace_id, name, slug, network_mode, container_memory_mb, container_cpus, created_at)
 		VALUES ('crew-quality', ?, 'Quality', 'quality', 'free', 4096, 2.0, '2026-01-01T00:00:01Z')`, acrWorkspaceID)
-	for _, a := range []struct{ id, slug string }{{"agent-probe", "parity-probe"}, {"agent-casey", "casey"}, {"agent-bad", "badkey"}} {
+	for _, a := range []struct{ id, slug string }{{"agent-probe", "parity-probe"}, {"agent-casey", "casey"}, {"agent-bad", "badkey"}, {"agent-stale", "stale"}} {
 		mustExec(`INSERT INTO agents (id, workspace_id, crew_id, name, slug, agent_role, status, cli_adapter, llm_provider, llm_model, tool_profile, timeout_seconds, memory_enabled, created_at)
 			VALUES (?, ?, 'crew-quality', ?, ?, 'AGENT', 'IDLE', 'CLAUDE_CODE', 'ANTHROPIC', 'claude-sonnet-4-5', 'CODING', 1800, 0, '2026-01-01T00:00:01Z')`,
 			a.id, acrWorkspaceID, a.slug, a.slug)
@@ -72,6 +72,13 @@ func startAgentReadinessServer(t *testing.T) string {
 		VALUES ('ac-bad', 'agent-bad', 'cred-bad', 'ANTHROPIC_API_KEY', 0, datetime('now'))`)
 	mustExec(`INSERT INTO credential_audit (id, credential_id, workspace_id, event_type, metadata_json, occurred_at)
 		VALUES ('aud-bad', 'cred-bad', ?, 'TEST', '{"supported":true,"valid":false,"status":401,"error":"Invalid API key","value_version":"6d229884c1268bb0"}', '2026-12-21T10:00:00Z')`, acrWorkspaceID)
+
+	// stale holds a key granted under its display name, as auto-assign once
+	// wrote it: not a variable, so it is never delivered.
+	mustExec(`INSERT INTO credentials (id, workspace_id, name, encrypted_value, type, provider, scope, status, created_by, created_at, updated_at)
+		VALUES ('cred-stale', ?, 'Claude key', 'opaque', 'API_KEY', 'ANTHROPIC', 'WORKSPACE', 'ACTIVE', 'acr-owner', '2026-01-01 00:00:01', '2026-01-01 00:00:01')`, acrWorkspaceID)
+	mustExec(`INSERT INTO agent_credentials (id, agent_id, credential_id, env_var_name, priority, created_at)
+		VALUES ('ac-stale', 'agent-stale', 'cred-stale', 'Claude key', 0, datetime('now'))`)
 
 	router, err := api.NewRouter(db, "this-is-a-32-char-test-secret-pad", logger)
 	if err != nil {
@@ -193,5 +200,36 @@ func TestAcceptance_AgentCredentialReadiness_UnknownAgentFails(t *testing.T) {
 	}
 	if !strings.Contains(strings.ToLower(out), "not found") {
 		t.Errorf("error should say the agent was not found:\n%s", out)
+	}
+}
+
+// A grant delivery drops is named with its reason and the commands that
+// replace it; assigning it again says the same instead of a bare 409.
+func TestAcceptance_AgentCredentialReadiness_StaleGrant(t *testing.T) {
+	cfgPath := startAgentReadinessServer(t)
+	out, err := runAgentReadinessCLI(t, cfgPath, "agent", "credential-readiness", "stale")
+	if err != nil {
+		t.Fatalf("agent credential-readiness: %v\n%s", err, out)
+	}
+	for _, want := range []string{"Granted but not delivered", "Claude key", "crewship credential unassign 'Claude key' stale && crewship credential assign 'Claude key' stale"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("output missing %q:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "Grant one, then re-check") {
+		t.Errorf("the generic hint hides the grant that is the problem:\n%s", out)
+	}
+
+	out, err = runAgentReadinessCLI(t, cfgPath, "credential", "assign", "Claude key", "stale")
+	if err == nil {
+		t.Fatalf("assigning a held credential again succeeded:\n%s", out)
+	}
+	for _, want := range []string{"not delivered", "crewship credential unassign 'Claude key' stale"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("assign output missing %q:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "opaque") {
+		t.Errorf("a credential value reached the output:\n%s", out)
 	}
 }

@@ -48,6 +48,16 @@ type agentCredentialReadinessOut struct {
 	// HostBoundWithheld are credentials with human-approved hosts that were
 	// not delivered because the crew's egress allowlist cannot satisfy them.
 	HostBoundWithheld []hostBoundWithheldOut `json:"host_bound_withheld" yaml:"host_bound_withheld"`
+	// NotDelivered are credentials granted to the agent under a variable
+	// delivery cannot use.
+	NotDelivered []notDeliveredOut `json:"not_delivered" yaml:"not_delivered"`
+}
+
+type notDeliveredOut struct {
+	CredentialID   string `json:"credential_id" yaml:"credential_id"`
+	CredentialName string `json:"credential_name,omitempty" yaml:"credential_name,omitempty"`
+	Requested      string `json:"requested_env_var_name" yaml:"requested_env_var_name"`
+	Reason         string `json:"reason" yaml:"reason"`
 }
 
 type hostBoundWithheldOut struct {
@@ -157,12 +167,24 @@ This command only reports. Granting a credential is a separate step:
 				}
 				fmt.Printf("Fix the crew's allowed domains or the credential's hosts: crewship credential hosts <credential>\n")
 			}
-			if mc.State == "missing" {
+			if len(out.NotDelivered) > 0 {
+				fmt.Printf("\nGranted but not delivered:\n")
+				for _, n := range out.NotDelivered {
+					name := n.CredentialName
+					if name == "" {
+						name = n.CredentialID
+					}
+					fmt.Printf("  %s  as %q\n    %s\n", sanitizeTerminal(name), sanitizeTerminal(n.Requested), sanitizeTerminal(n.Reason))
+					fmt.Printf("    Replace the grant: crewship credential unassign %s %s && crewship credential assign %s %s\n",
+						shellArg(name), shellArg(label), shellArg(name), shellArg(label))
+				}
+			}
+			if mc.State == "missing" && len(out.NotDelivered) == 0 {
 				// Point at the fix without performing it.
 				fmt.Printf("\nGrant one, then re-check:\n"+
 					"  crewship credential list\n"+
 					"  crewship credential assign <credential> %s\n"+
-					"A provider login or a model API key needs no --env-var-name; the provider decides it.\n", label)
+					"Assigned without --env-var-name, a provider login or a model API key gets its provider's variable.\n", label)
 			}
 		})
 	},

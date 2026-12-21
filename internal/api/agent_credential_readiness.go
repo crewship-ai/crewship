@@ -85,6 +85,17 @@ type agentCredentialReadinessResponse struct {
 	// them. Never null. A delivery precondition only — see
 	// credential_allowed_hosts.go for what it does not guarantee.
 	HostBoundWithheld []hostBoundWithheldReport `json:"host_bound_withheld"`
+	// NotDelivered lists credentials granted to the agent that delivery
+	// drops because the variable they ask for is not usable (not a legal
+	// variable and not foldable, or taken by another credential). Never null.
+	NotDelivered []notDeliveredReport `json:"not_delivered"`
+}
+
+type notDeliveredReport struct {
+	CredentialID   string `json:"credential_id"`
+	CredentialName string `json:"credential_name,omitempty"`
+	Requested      string `json:"requested_env_var_name"`
+	Reason         string `json:"reason"`
 }
 
 type hostBoundWithheldReport struct {
@@ -191,15 +202,22 @@ func resolveAgentCredentialReadiness(r *http.Request, db *sql.DB, workspaceID, a
 		out.Notes = []string{}
 	}
 	out.HostBoundWithheld = []hostBoundWithheldReport{}
+	out.NotDelivered = []notDeliveredReport{}
 	var names map[string]string
 	for _, n := range slotNotices {
-		if !n.HostBound {
-			continue
-		}
 		if names == nil {
 			if names, err = visibleCredentialNames(r, db, workspaceID); err != nil {
 				return nil, err
 			}
+		}
+		if !n.HostBound {
+			if n.Delivered == "" {
+				out.NotDelivered = append(out.NotDelivered, notDeliveredReport{
+					CredentialID: n.CredentialID, CredentialName: names[n.CredentialID],
+					Requested: n.Requested, Reason: n.Reason,
+				})
+			}
+			continue
 		}
 		out.HostBoundWithheld = append(out.HostBoundWithheld, hostBoundWithheldReport{
 			CredentialID: n.CredentialID, CredentialName: names[n.CredentialID],

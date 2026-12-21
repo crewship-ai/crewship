@@ -18,6 +18,7 @@ import (
 	"golang.org/x/text/unicode/norm"
 
 	"github.com/crewship-ai/crewship/internal/avatarstyle"
+	"github.com/crewship-ai/crewship/internal/bedrock"
 	"github.com/crewship-ai/crewship/internal/database"
 	"github.com/crewship-ai/crewship/internal/encryption"
 	"github.com/crewship-ai/crewship/internal/journal"
@@ -413,9 +414,26 @@ var autoAssignTypes = map[string]bool{"API_KEY": true, "AI_CLI_TOKEN": true, "PR
 // under, and false when it would not attach it at all: a type it does not
 // auto-assign, or a PROVIDER_LOGIN with no known delivery slot for the
 // agent's provider and mode.
+//
+// A model API key takes its provider's key variable, the slot `credential
+// assign` gives it without --env-var-name (defaultGrantSlot). It used to
+// take the credential's display name, so "Claude key" was granted as an
+// environment variable no CLI reads, delivery dropped it, and the grant row
+// then blocked both the crew link and a later `credential assign` (409).
+// The caller asked for the assignment, so giving the key its provider's
+// variable here is the operator's explicit grant, not the crew-link
+// guessing credential_slot_delivery.go refuses.
 func autoAssignSlot(agentProvider, credType, name, mode string) (string, bool) {
 	if !autoAssignTypes[credType] {
 		return "", false
+	}
+	if credType == "API_KEY" {
+		if providerlogin.Canonical(agentProvider) != bedrock.Provider {
+			if slot := providerlogin.DeliveryFor(agentProvider, providerlogin.ModeAPIKey).Target; slot != "" {
+				return slot, true
+			}
+		}
+		return name, true
 	}
 	if credType != "PROVIDER_LOGIN" {
 		return name, true
