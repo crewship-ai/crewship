@@ -114,7 +114,7 @@ file outside Git; never put the contents of `auth.json` in `.env.local`.
 
 Codex shell tools need no extra crew setting: like Claude Code, tool-enabled
 Codex uses the crew container as its isolation boundary. See the
-[CLI sandbox model](https://github.com/crewship-ai/crewship/blob/main/docs/specs/codex-outer-sandbox.md).
+[CLI sandbox model](https://github.com/crewship-ai/crewship/blob/main/docs/specs/cli-sandbox-model.md).
 
 With `SEED_GITHUB_TOKEN` set, the seed creates a workspace `GH_TOKEN` mounted
 as a 0400 file the in-container `gh` CLI reads directly. Without it no

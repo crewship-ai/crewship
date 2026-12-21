@@ -138,9 +138,11 @@ network-level**:
   same bridge, and which one an agent resolves is up to Docker's round-robin.
 
 <Warning>
-Until per-crew networks land, treat **one Crewship instance as one network
-trust domain**. Two crews on the same instance are separated by process,
-filesystem and credential scope — not by the network.
+By default, treat **one Crewship instance as one network trust domain**. Two
+crews on the shared bridge are separated by process, filesystem and credential
+scope — not by the network. On a native server with a local Docker daemon you
+can give crews their own bridges; see
+[Roll out per-crew networks](/security/container-isolation#roll-out-per-crew-networks).
 </Warning>
 
 ### Egress: what is enforced, and what only looks enforced
@@ -174,7 +176,11 @@ set the runtime **disables** `no-new-privileges` and **drops**
 `CapDrop: ALL` still applies on paper, but with `Privileged=true` the
 container has full root-equivalent host access regardless. Treat a
 privileged crew as **outside this threat model** — its isolation
-guarantees are whatever the host runtime provides.
+guarantees are whatever the host runtime provides. A crew runs privileged
+only when the server sets `CREWSHIP_ALLOW_PRIVILEGED_CREWS=true` and its
+workspace has `allow_privileged_credentials`; both are checked on save and
+at every container start, and only the workspace OWNER or an instance
+administrator can turn privileged mode on for a crew.
 
 ### Blast radius if the agent escapes
 
@@ -603,11 +609,15 @@ describes the **current implementation**, with these gaps:
   [Docker Socket Proxy](/guides/docker-socket-proxy) — but that page is
   explicit that the control cannot stop a privileged container being
   created, because the proxy filters URL paths and `Privileged: true`
-  lives in the request body. The workspace
-  `allow_privileged_credentials` gate remains the fence for that.
-- **Crews share one Docker network.** Separation between crews is
+  lives in the request body. The `CREWSHIP_ALLOW_PRIVILEGED_CREWS` server
+  setting and the workspace `allow_privileged_credentials` flag remain the
+  fence for that; both are checked on save and at every container start.
+- **Crews share one Docker network by default.** Separation between crews is
   resource-level, not network-level, and service DNS aliases are not
-  crew-scoped. One instance is one network trust domain.
+  crew-scoped, unless per-crew networks are turned on
+  (`container.crew_network_all` or `container.crew_network_crews`, native
+  servers with a local Docker daemon only). Otherwise one instance is one
+  network trust domain.
 - **The sandbox egress firewall is unreachable configuration.** It requires
   `NET_ADMIN` via `runArgs`, which the devcontainer parser does not read and
   which the capability allowlist would refuse anyway.

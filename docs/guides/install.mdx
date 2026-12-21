@@ -282,6 +282,21 @@ metadata or the server's own networks
 The network keeps the subnet Docker gave it, and upgrading does not
 recreate it.
 
+Keep crews on `crewship-agents`. Do not set `crew_network_all`,
+`crew_network_crews` or another crew network with this file: managed IPC
+(`CREWSHIP_MANAGED_IPC=1`, set by the file) needs the one shared internal
+bridge. When the setup does not fit, the server still starts, logs
+`managed IPC disabled` with the reason, and `/readyz` reports
+`"warnings": {"managed_ipc": "disabled"}`. Crews then cannot reach the server
+or the internet until you fix it.
+
+The server finds its own container and maps its storage mounts to the paths
+the Docker daemon sees, so crew containers get the same files, also on a btrfs
+host. Keep `CREWSHIP_STORAGE_BASE_PATH` on a volume or bind mount of the server
+container. When the mapping cannot be found, the server logs
+`container daemon path translation is off`, and crew containers may not see its
+storage.
+
 ### Defaults
 
 | Setting | Default | Override |
@@ -312,7 +327,24 @@ An audit signing key lost by an earlier recreate cannot be recovered. A
 workspace whose key was lost refuses new audit entries, agent runs among
 them, until a workspace OWNER starts a new audit segment once. Until then
 `/readyz` reports `"warnings": {"audit": "reseal_required"}`, and the server
-log and the admins' audit incident say what to run. From the CLI:
+log and the admins' audit incident say what to run.
+
+**In the web app.** A banner and **Settings › Audit log** name the affected
+record (the workspace, or the instance), the entry the chain ends at and why it
+cannot be verified. A workspace OWNER gets **Start a new audit segment**: review
+the last entry, give a reason, and confirm. When the instance record needs a new
+segment too, it goes first, then the workspace. Members see the state without
+the button.
+
+**The instance record.** While the instance chain needs a new segment, instance
+records such as new CLI tokens and instance administration changes are refused.
+The instance owner (`CREWSHIP_OWNER_EMAIL`) starts it. The Compose file passes
+`CREWSHIP_OWNER_EMAIL` through from `.env` and leaves it empty by default;
+without it, every active instance administrator holds that authority, and the
+record notes "no instance owner configured". See
+[`crewship audit reseal`](/cli/audit#crewship-audit-reseal).
+
+**From the CLI:**
 
 ```bash
 crewship audit head --scope workspace

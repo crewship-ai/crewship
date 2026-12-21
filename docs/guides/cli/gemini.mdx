@@ -23,7 +23,23 @@ pnpm add -g @google/gemini-cli@0.73.0
 
 Crewship's `apiKeyEnvVarsForAdapter("GEMINI_CLI")` accepts either; both are mirrored to the container env so any version of `gemini-cli` finds its key.
 
+Use a **paid** Gemini API key. It is the sign-in path Crewship supports for Gemini CLI.
+
 ### Google account login
+
+<Warning>
+**Google AI Pro, Ultra and free personal sign-in no longer work in Gemini CLI.**
+Since 18 June 2026 Google does not serve Gemini CLI requests for Google AI Pro and
+Ultra subscriptions or for free personal use. Google moved those plans to
+Antigravity CLI, and Crewship does not support Antigravity CLI. A Google login
+still works only for an account with a Gemini Code Assist Standard or Enterprise
+license, and that path needs a Google Cloud project (`GOOGLE_CLOUD_PROJECT`), which
+Crewship does not pass to Gemini CLI. Treat the login below as unsupported and use
+a paid API key. Source: [Gemini CLI announcement](https://github.com/google-gemini/gemini-cli/discussions/27274).
+</Warning>
+
+The rest of this section describes how Crewship delivers a stored Google login,
+for credentials created before the change.
 
 A Google AI Pro / Ultra subscription is a **file**, not a variable: Gemini CLI
 reads its "Login with Google" session only from `~/.gemini/oauth_creds.json`
