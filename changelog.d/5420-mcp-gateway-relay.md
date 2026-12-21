@@ -1,0 +1,1 @@
+- **Remote MCP servers work on the default Compose install (#5420).** A crew sidecar on the internal `crewship-agents` bridge has no route out, so its MCP gateway now reaches remote MCP servers through the server's egress relay, like model calls. The relay applies the same host and private-address policy as the sidecar.
