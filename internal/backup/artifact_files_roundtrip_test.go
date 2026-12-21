@@ -60,7 +60,7 @@ var artifactFilesActor = backup.Actor{UserID: "u_admin", Email: "admin@e2e.test"
 
 func TestArtifactFilesRideWorkspaceBundles(t *testing.T) {
 	for name, c := range map[string]struct {
-		categories []string
+		contents []string
 		fork     bool
 	}{
 		"everything":         {},

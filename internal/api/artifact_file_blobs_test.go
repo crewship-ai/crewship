@@ -193,7 +193,3 @@ func TestArtifactFilesStageLimitsAndCancellation(t *testing.T) {
 		t.Fatalf("full volume: %v", err)
 	}
 }
-
-type zeroReader struct{}
-
-func (zeroReader) Read(p []byte) (int, error) { clear(p); return len(p), nil }
