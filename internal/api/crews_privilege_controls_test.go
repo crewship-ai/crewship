@@ -206,6 +206,15 @@ func escalationPatch(h *CrewHandler, userID, wsID, role, crewID, cfg string) *ht
 func TestCrewEscalation_OnlyOwnerAddsOrChanges(t *testing.T) {
 	h, userID, wsID := covCCHandler(t)
 	enablePrivilegedWorkspace(t, h, wsID)
+	// The seeded owner is the instance administrator; the workspace ADMIN is
+	// a second user without instance authority.
+	if _, err := h.db.Exec(`UPDATE users SET instance_role = 'ADMIN' WHERE id = ?`, userID); err != nil {
+		t.Fatalf("mark instance admin: %v", err)
+	}
+	adminID := seedSecondUser(t, h.db, "ws-admin", wsID)
+	if _, err := h.db.Exec(`UPDATE workspace_members SET role = 'ADMIN' WHERE user_id = ? AND workspace_id = ?`, adminID, wsID); err != nil {
+		t.Fatalf("promote workspace admin: %v", err)
+	}
 	const withCap = `{"image":"debian:bookworm-slim","capAdd":["NET_BIND_SERVICE"]}`
 	const withCapAndEnv = `{"image":"debian:bookworm-slim","capAdd":["NET_BIND_SERVICE"],"containerEnv":{"APP_MODE":"x"}}`
 	const withMount = `{"image":"debian:bookworm-slim","capAdd":["NET_BIND_SERVICE"],"mounts":[{"source":"/dev/fuse","target":"/dev/fuse"}]}`
@@ -213,11 +222,11 @@ func TestCrewEscalation_OnlyOwnerAddsOrChanges(t *testing.T) {
 	const plain = `{"image":"debian:bookworm-slim"}`
 
 	for _, cfg := range []string{withCap, privileged, `{"image":"debian:bookworm-slim","mounts":[{"source":"/dev/fuse","target":"/dev/fuse"}]}`} {
-		if rr := escalationCreate(h, userID, wsID, "ADMIN", "esc-admin-refused", cfg); rr.Code != http.StatusForbidden {
+		if rr := escalationCreate(h, adminID, wsID, "ADMIN", "esc-admin-refused", cfg); rr.Code != http.StatusForbidden {
 			t.Fatalf("ADMIN create with %s: status = %d, want 403; body=%s", cfg, rr.Code, rr.Body.String())
 		}
 	}
-	if rr := escalationCreate(h, userID, wsID, "ADMIN", "esc-admin-plain", plain); rr.Code != http.StatusCreated {
+	if rr := escalationCreate(h, adminID, wsID, "ADMIN", "esc-admin-plain", plain); rr.Code != http.StatusCreated {
 		t.Fatalf("ADMIN create without escalation: status = %d, want 201; body=%s", rr.Code, rr.Body.String())
 	}
 
@@ -232,16 +241,16 @@ func TestCrewEscalation_OnlyOwnerAddsOrChanges(t *testing.T) {
 		t.Fatalf("decode create: %v", err)
 	}
 
-	if pr := escalationPatch(h, userID, wsID, "ADMIN", created.ID, withCapAndEnv); pr.Code != http.StatusOK {
+	if pr := escalationPatch(h, adminID, wsID, "ADMIN", created.ID, withCapAndEnv); pr.Code != http.StatusOK {
 		t.Fatalf("ADMIN edit keeping capAdd unchanged: status = %d, want 200; body=%s", pr.Code, pr.Body.String())
 	}
-	if pr := escalationPatch(h, userID, wsID, "ADMIN", created.ID, withMount); pr.Code != http.StatusForbidden {
+	if pr := escalationPatch(h, adminID, wsID, "ADMIN", created.ID, withMount); pr.Code != http.StatusForbidden {
 		t.Fatalf("ADMIN adding a mount: status = %d, want 403; body=%s", pr.Code, pr.Body.String())
 	}
-	if pr := escalationPatch(h, userID, wsID, "ADMIN", created.ID, privileged); pr.Code != http.StatusForbidden {
+	if pr := escalationPatch(h, adminID, wsID, "ADMIN", created.ID, privileged); pr.Code != http.StatusForbidden {
 		t.Fatalf("ADMIN making the crew privileged: status = %d, want 403; body=%s", pr.Code, pr.Body.String())
 	}
-	if pr := escalationPatch(h, userID, wsID, "ADMIN", created.ID, plain); pr.Code != http.StatusOK {
+	if pr := escalationPatch(h, adminID, wsID, "ADMIN", created.ID, plain); pr.Code != http.StatusOK {
 		t.Fatalf("ADMIN removing capAdd: status = %d, want 200; body=%s", pr.Code, pr.Body.String())
 	}
 	if pr := escalationPatch(h, userID, wsID, "OWNER", created.ID, privileged); pr.Code != http.StatusOK {
