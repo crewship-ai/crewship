@@ -1943,6 +1943,17 @@ func DaemonStorage(ctx context.Context, cli *client.Client) (DaemonStorageInfo, 
 		Driver: info.Info.Driver, DriverStatus: info.Info.DriverStatus}, nil
 }
 
+// DaemonStorageAt asks the daemon at host, a DetectResult's Host, where it
+// keeps its storage.
+func DaemonStorageAt(ctx context.Context, host string) (DaemonStorageInfo, error) {
+	cli, err := client.New(client.WithHost(host))
+	if err != nil {
+		return DaemonStorageInfo{}, err
+	}
+	defer cli.Close()
+	return DaemonStorage(ctx, cli)
+}
+
 func daemonSharesHostFS(ctx context.Context, cli *client.Client) bool {
 	info, err := cli.Info(ctx, client.InfoOptions{})
 	if err != nil || info.Info.DockerRootDir == "" {
