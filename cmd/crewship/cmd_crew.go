@@ -274,7 +274,6 @@ var crewGetCmd = &cobra.Command{
 		pairs = append(pairs,
 			[]string{"Allowed Domains", domainsStr},
 			[]string{"Private Endpoints", privateEndpointsStr},
-			[]string{"Codex Outer Isolation", fmt.Sprintf("%t (requires immutable runtime qualification; MINIMAL stays read-only)", crew.AllowCodexOuterSandbox)},
 			[]string{"Created", crew.CreatedAt},
 		)
 		return f.AutoDetail(crew, pairs)

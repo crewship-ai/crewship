@@ -8,7 +8,6 @@ import (
 
 	goapi "github.com/crewship-ai/crewship/internal/api"
 	"github.com/crewship-ai/crewship/internal/journal"
-	"github.com/crewship-ai/crewship/internal/provider"
 )
 
 // orchestratorAuditAdapter bridges the orchestrator's narrow AuditEmitter
@@ -58,11 +57,4 @@ func (a *orchestratorAuditAdapter) RecordNativeCredentialDelivery(ctx context.Co
 		goapi.AuditEventDelivered, agentID, "", map[string]any{
 			"run_id": runID, "source": "native_preflight", "channel": "file", "authentication": "unknown",
 		})
-}
-
-func (a *orchestratorAuditAdapter) RecordCodexSandboxPreflight(ctx context.Context, e provider.CodexSandboxEvidence) error {
-	if a == nil || a.db == nil {
-		return errors.New("Codex sandbox audit database unavailable")
-	}
-	return goapi.RecordCodexSandboxPreflight(ctx, a.db, a.journal, e)
 }

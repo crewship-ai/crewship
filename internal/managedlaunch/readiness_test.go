@@ -1,21 +1,19 @@
 package managedlaunch
 
 import (
-	"os"
 	"strings"
 	"testing"
 )
 
-func TestCodexHostSupport(t *testing.T) {
-	docker := func(string) (os.FileInfo, error) { return nil, nil }
-	native := func(string) (os.FileInfo, error) { return nil, os.ErrNotExist }
-	err := codexHostError(1001, docker)
-	if err == nil || codexHostError(1001, native) != nil || codexHostError(1003, docker) != nil {
-		t.Fatal("wrong installation decision")
+func TestReadinessSummary(t *testing.T) {
+	if got := (&Readiness{State: Supported}).Summary(); !strings.Contains(got, "crew container") {
+		t.Fatal(got)
 	}
-	for _, option := range []string{"Claude Code", "MINIMAL", "qualified native"} {
-		if !strings.Contains(err.Error(), option) {
-			t.Fatal(err)
-		}
+	// Older servers still answer blocked; clients keep showing their reason.
+	if got := (&Readiness{State: Blocked, Reasons: []string{"old server"}}).Summary(); !strings.Contains(got, "blocked") || !strings.Contains(got, "old server") {
+		t.Fatal(got)
+	}
+	if !WithTools("CODEX_CLI", "CODING") || WithTools("CODEX_CLI", "MINIMAL") || WithTools("CLAUDE_CODE", "FULL") {
+		t.Fatal("tool selection")
 	}
 }

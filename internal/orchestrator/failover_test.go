@@ -188,10 +188,10 @@ func TestBuildCLICommand(t *testing.T) {
 		{
 			// Codex Rust port: non-interactive
 			// is `codex exec --json`, NOT `codex --quiet`. --sandbox needs
-			// a value (workspace-write default for CODING profile).
-			"codex cli default (CODING-equivalent → workspace-write)",
+			// a value (crew container boundary for the CODING profile).
+			"codex cli default (CODING-equivalent → crew container boundary)",
 			AgentRunRequest{CLIAdapter: "CODEX_CLI", UserMessage: "hello"},
-			[]string{"codex", "exec", "--json", "--skip-git-repo-check", "--config", "check_for_update_on_startup=false", "--sandbox", "workspace-write", "--config", "approval_policy=never", "--config", "sandbox_workspace_write.network_access=false", "--", codexDroidPrompt("hello")},
+			[]string{"codex", "exec", "--json", "--skip-git-repo-check", "--config", "check_for_update_on_startup=false", "--sandbox", "danger-full-access", "--config", "approval_policy=never", "--", codexDroidPrompt("hello")},
 		},
 		{
 			"codex cli minimal profile downgrades sandbox to read-only",
@@ -201,7 +201,7 @@ func TestBuildCLICommand(t *testing.T) {
 		{
 			"codex cli with model override",
 			AgentRunRequest{CLIAdapter: "CODEX_CLI", LLMModel: "gpt-5", UserMessage: "hello"},
-			[]string{"codex", "exec", "--json", "--skip-git-repo-check", "--config", "check_for_update_on_startup=false", "--sandbox", "workspace-write", "--config", "approval_policy=never", "--config", "sandbox_workspace_write.network_access=false", "--model", "gpt-5", "--", codexDroidPrompt("hello")},
+			[]string{"codex", "exec", "--json", "--skip-git-repo-check", "--config", "check_for_update_on_startup=false", "--sandbox", "danger-full-access", "--config", "approval_policy=never", "--model", "gpt-5", "--", codexDroidPrompt("hello")},
 		},
 		{
 			// gemini-cli has no documented --system-instruction flag in

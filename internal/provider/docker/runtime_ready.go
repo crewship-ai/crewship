@@ -38,6 +38,10 @@ func (p *Provider) serverInContainer() bool {
 	if p.inContainerFn != nil {
 		return p.inContainerFn()
 	}
+	return serverInContainer()
+}
+
+func serverInContainer() bool {
 	for _, marker := range []string{"/.dockerenv", "/run/.containerenv"} {
 		if _, err := os.Stat(marker); err == nil {
 			return true
