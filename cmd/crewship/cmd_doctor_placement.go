@@ -107,12 +107,16 @@ func applyServerPlacement(results []checkResult) ([]checkResult, bool) {
 // Compose file points the server at the docker-socket-proxy service, so a
 // name with "proxy" in it gets the command that shows whether it runs.
 func dockerHostUnreachable(host string, err error) checkResult {
-	detail := "Docker API at " + host + " did not answer"
+	shown := redactDockerHost(host)
+	detail := "Docker API at " + shown + " did not answer"
 	if err != nil {
 		// The client repeats the address twice; keep only the cause.
 		msg := err.Error()
 		msg = strings.Replace(msg, "docker ping (DOCKER_HOST="+host+"): ", "", 1)
 		msg = strings.Replace(msg, "failed to connect to the docker API at "+host+": ", "", 1)
+		// Whatever else still names the address must not carry its user
+		// information (tcp://user:password@…, ssh://user@…).
+		msg = strings.ReplaceAll(msg, host, shown)
 		detail += ": " + msg
 	}
 	hint := "check that the Docker daemon behind DOCKER_HOST runs and that the address is right"
@@ -147,4 +151,16 @@ func serverOnLoopback() bool {
 	}
 	ip := net.ParseIP(h)
 	return ip != nil && ip.IsLoopback()
+}
+
+// redactDockerHost drops user information from a DOCKER_HOST before it is
+// printed: a password in tcp://user:password@host must not land in a report
+// someone pastes into an issue. An address that does not parse is not shown.
+func redactDockerHost(host string) string {
+	u, err := url.Parse(host)
+	if err != nil {
+		return "DOCKER_HOST"
+	}
+	u.User = nil
+	return u.String()
 }

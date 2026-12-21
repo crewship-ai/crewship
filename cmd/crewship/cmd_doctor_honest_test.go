@@ -197,3 +197,18 @@ func TestRunCheckDiskSpace_ImagesOnlyWhenLocal(t *testing.T) {
 		t.Errorf("without a daemon: %+v", got)
 	}
 }
+
+// A DOCKER_HOST may carry credentials; doctor output is pasted into issues.
+func TestDockerHostUnreachable_RedactsUserInfo(t *testing.T) {
+	host := "tcp://admin:s3cret@docker.example:2376"
+	r := dockerHostUnreachable(host, errors.New("docker ping (DOCKER_HOST="+host+"): failed to connect to the docker API at "+host+": refused; dialing "+host))
+	if strings.Contains(r.detail, "s3cret") || strings.Contains(r.detail, "admin") {
+		t.Fatalf("user information printed: %q", r.detail)
+	}
+	if !strings.Contains(r.detail, "tcp://docker.example:2376") {
+		t.Fatalf("address missing: %q", r.detail)
+	}
+	if got := redactDockerHost("ssh://builder@10.0.0.5"); got != "ssh://10.0.0.5" {
+		t.Errorf("ssh: %q", got)
+	}
+}
