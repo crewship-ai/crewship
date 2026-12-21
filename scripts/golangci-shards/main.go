@@ -1,6 +1,9 @@
 // Command golangci-shards partitions the canonical lint configuration into
-// checks, then unused. Both mandatory invocations retain their five-minute
-// deadline; the existing CI step supplies their shared eight-minute deadline.
+// checks, then unused. checks keeps the canonical five-minute deadline. unused
+// gets eight: the whole-program analysis alone took 2.5 to 4.5 minutes on
+// hosted runners and 6.4 minutes on a slow one, which failed a merge queue run
+// with "Timeout exceeded". The CI step supplies their shared fourteen-minute
+// deadline.
 // Run from the repository root: go run ./scripts/golangci-shards /path/to/golangci-lint
 package main
 
@@ -25,8 +28,9 @@ import (
 )
 
 type partition struct {
-	Name   string
-	Config []byte
+	Name    string
+	Config  []byte
+	Timeout string
 }
 
 func mapping(value map[string]any, name string) (map[string]any, error) {
@@ -104,9 +108,10 @@ func partitions(raw []byte) ([]partition, error) {
 	for _, group := range []struct {
 		name                string
 		linters, formatters []any
+		timeout             string
 	}{
-		{"checks", []any{"govet", "ineffassign", "staticcheck"}, []any{"gofmt"}},
-		{"unused", []any{"unused"}, []any{}},
+		{"checks", []any{"govet", "ineffassign", "staticcheck"}, []any{"gofmt"}, "5m"},
+		{"unused", []any{"unused"}, []any{}, "8m"},
 	} {
 		var copy map[string]any
 		if err := yaml.Unmarshal(raw, &copy); err != nil {
@@ -138,7 +143,7 @@ func partitions(raw []byte) ([]partition, error) {
 		if !reflect.DeepEqual(roundTrip, original) {
 			return nil, errors.New("partition changed configuration settings")
 		}
-		result = append(result, partition{group.name, encoded})
+		result = append(result, partition{group.name, encoded, group.timeout})
 	}
 	if len(seen) != 5 {
 		return nil, errors.New("incomplete lint partition")
@@ -191,11 +196,11 @@ func run(ctx context.Context, root, binary string, stdout, stderr io.Writer) (re
 		if err := errors.Join(writeErr, file.Close()); err != nil {
 			return err
 		}
-		fmt.Fprintf(stdout, "golangci partition %s: ./...; timeout5m; canonical settings preserved\n", group.Name)
+		fmt.Fprintf(stdout, "golangci partition %s: ./...; timeout %s; canonical settings preserved\n", group.Name, group.Timeout)
 		// A normally spawned child inherits our group and is not its leader.
 		// setsid therefore execs without forking: its PID is the new PGID.
 		// No --fork/--wait or caller-provided process identity is accepted.
-		command := exec.CommandContext(ctx, setsid, "--", binary, "run", "--verbose", "--timeout=5m", "--config", name, "./...")
+		command := exec.CommandContext(ctx, setsid, "--", binary, "run", "--verbose", "--timeout="+group.Timeout, "--config", name, "./...")
 		command.Dir, command.Stdout, command.Stderr = root, stdout, stderr
 		command.WaitDelay = 5 * time.Second
 		command.Cancel = func() error {
