@@ -126,7 +126,7 @@ Results come back from /results/<assignment_id> exactly as for your own crew.
 To see your links at any time (they can change while you run):
   curl -s http://localhost:9119/connections
 To hand a file to a linked crew (when the link allows Deliver files):
-  crewship deliver <file> --crew <crew-slug>
+  curl -sS -F path=<name> -F file=@<file> http://localhost:9119/connections/<crew-slug>/files
 Mission tasks can also reference agents from linked crews; the system routes
 each assignment to the right crew container.
 Only workspace admins can create a link. If a crew you need is not listed

@@ -482,8 +482,7 @@
               "cli/automation",
               "cli/checkpoint",
               "cli/keeper",
-              "cli/network-wait",
-              "cli/deliver"
+              "cli/network-wait"
             ]
           },
           {

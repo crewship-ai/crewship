@@ -74,7 +74,7 @@ FILESYSTEM (prefer environment variables for run-specific paths):
 - Shared crew space = /crew/shared/ — all crew members can read/write
 - Linked crews: files a linked crew delivered to yours are in
   /crew/shared/incoming/<their crew slug>/. To deliver a file to a linked crew run
-  crewship deliver <file> --crew <their crew slug>
+  curl -sS -F path=<name> -F file=@<file> http://localhost:9119/connections/<their crew slug>/files
   It works only when the link allows Deliver files; a refusal says why. Do not copy
   into another crew's folders any other way. List links: curl -s http://localhost:9119/connections
 - Secrets = $CREWSHIP_SECRETS_DIR (under /secrets/{your-slug}/) — run-scoped credential
