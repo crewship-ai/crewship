@@ -52,24 +52,34 @@ type egressRelay struct {
 
 	mu      sync.Mutex
 	open    map[string]int // open tunnels per crew
+	openWS  map[string]int // open tunnels per workspace
 	openAll int
 	crews   map[string]*relayCrewLog
 }
 
-// egressRelayLimits bound what one crew, and all crews together, can hold
-// open through the server: a misbehaving agent must not exhaust the server's
-// file descriptors or keep idle tunnels forever.
+// egressRelayLimits bound what one crew, one workspace and all crews
+// together can hold open through the server: a misbehaving agent must not
+// exhaust the server's file descriptors or keep idle tunnels forever.
+//
+// Fairness is by plain caps, not a scheduler: a crew holds at most perCrew
+// tunnels and a workspace at most perWorkspace, so filling the global limit
+// takes global/perWorkspace busy workspaces. The last providerReserve slots
+// are kept for model provider hosts (the egressallow defaults), so a run can
+// still reach its model when other traffic has filled the rest.
 type egressRelayLimits struct {
-	perCrew, global int
-	idle, lifetime  time.Duration
+	perCrew, perWorkspace, global, providerReserve int
+	idle, lifetime                                 time.Duration
+	// recheck is how often an open tunnel re-checks that its crew still
+	// exists and its policy still allows the destination.
+	recheck time.Duration
 	// summary is how often a crew's closed tunnels are summarised at Info;
 	// refusals are logged at most once per refusalEvery per crew.
 	summary, refusalEvery time.Duration
 }
 
 var defaultEgressRelayLimits = egressRelayLimits{
-	perCrew: 64, global: 1024,
-	idle: 10 * time.Minute, lifetime: 12 * time.Hour,
+	perCrew: 64, perWorkspace: 256, global: 4096, providerReserve: 512,
+	idle: 10 * time.Minute, lifetime: 12 * time.Hour, recheck: time.Minute,
 	summary: 5 * time.Minute, refusalEvery: time.Minute,
 }
 
@@ -103,11 +113,15 @@ func newEgressRelay(db *sql.DB, master string, logger *slog.Logger, settled side
 		master: master,
 		crewLive: func(ctx context.Context, workspaceID, crewID string) error {
 			var one int
-			err := db.QueryRowContext(ctx,
-				`SELECT 1 FROM crews WHERE id = ? AND workspace_id = ? AND deleted_at IS NULL`,
-				crewID, workspaceID).Scan(&one)
+			query, args := `SELECT 1 FROM crews WHERE id = ? AND workspace_id = ? AND deleted_at IS NULL`, []any{crewID, workspaceID}
+			if isSchedulerStandIn(workspaceID, crewID) {
+				// A crewless agent's scheduled run uses this stand-in crew; it
+				// has no crews row and lives as long as its workspace.
+				query, args = `SELECT 1 FROM workspaces WHERE id = ? AND deleted_at IS NULL`, []any{workspaceID}
+			}
+			err := db.QueryRowContext(ctx, query, args...).Scan(&one)
 			if errors.Is(err, sql.ErrNoRows) {
-				return errors.New("crew not found")
+				return errRelayCrewGone
 			}
 			return err
 		},
@@ -115,7 +129,21 @@ func newEgressRelay(db *sql.DB, master string, logger *slog.Logger, settled side
 			if p, ok := settled(crewID); ok {
 				return sidecarPolicyAllows(p, host)
 			}
-			return egresspolicy.Check(ctx, db, crewID, host)
+			if strings.HasPrefix(crewID, schedulerStandInPrefix) {
+				// No stored policy exists for a stand-in crew: only the
+				// settled one can say what its sidecar allows.
+				return fmt.Errorf("%w: no settled sidecar policy for %s", errRelayPolicyUnavailable, crewID)
+			}
+			err := egresspolicy.Check(ctx, db, crewID, host)
+			if err != nil {
+				// Tell a lookup failure from a refusal: only a refusal may
+				// close an open tunnel.
+				var one int
+				if qerr := db.QueryRowContext(ctx, `SELECT 1 FROM crews WHERE id = ?`, crewID).Scan(&one); qerr != nil && !errors.Is(qerr, sql.ErrNoRows) {
+					return fmt.Errorf("%w: %v", errRelayPolicyUnavailable, err)
+				}
+			}
+			return err
 		},
 		private: func(ctx context.Context, crewID string) (bool, error) {
 			if p, ok := settled(crewID); ok {
@@ -133,8 +161,29 @@ func newEgressRelay(db *sql.DB, master string, logger *slog.Logger, settled side
 		},
 		dial:   relayDialer(egressRelayDialTimeout, ownSubnets),
 		logger: logger,
-		limits: defaultEgressRelayLimits,
+		limits: relayLimitsFor(defaultEgressRelayLimits, openFileLimit(), logger),
 	}
+}
+
+// relayLimitsFor lowers the global tunnel limit to what the process's open
+// file limit can carry: each tunnel holds two descriptors, and half of the
+// limit stays for the server's own sockets, database and files. fdLimit 0
+// means unknown and keeps the default.
+func relayLimitsFor(l egressRelayLimits, fdLimit uint64, logger *slog.Logger) egressRelayLimits {
+	if fdLimit == 0 {
+		return l
+	}
+	if fit := int(fdLimit / 4); fit < l.global {
+		if logger != nil {
+			logger.Warn("egress relay: global tunnel limit lowered to fit the open file limit",
+				"open_file_limit", fdLimit, "global", fit, "default", l.global)
+		}
+		l.global = fit
+		if l.providerReserve > fit/8 {
+			l.providerReserve = fit / 8
+		}
+	}
+	return l
 }
 
 // relayMetadataIPs are cloud metadata services outside the link-local tier:
@@ -148,12 +197,23 @@ var relayMetadataIPs = []net.IP{net.ParseIP("fd00:ec2::254")}
 // network) and metadata; the hard tier (link-local and the like) never.
 func relayDialer(timeout time.Duration, own func() []*net.IPNet) func(ctx context.Context, network, addr string, allowPrivate bool) (net.Conn, error) {
 	dialer := &net.Dialer{Timeout: timeout, KeepAlive: 30 * time.Second}
+	return relayDialVia(net.DefaultResolver.LookupIPAddr, dialer.DialContext, own)
+}
+
+// relayDialVia checks every address the host resolves to, then dials them in
+// order until one answers. Only the checked addresses are dialled; nothing is
+// resolved again, so a rebind cannot swap one in.
+func relayDialVia(
+	lookup func(ctx context.Context, host string) ([]net.IPAddr, error),
+	dial func(ctx context.Context, network, addr string) (net.Conn, error),
+	own func() []*net.IPNet,
+) func(ctx context.Context, network, addr string, allowPrivate bool) (net.Conn, error) {
 	return func(ctx context.Context, network, addr string, allowPrivate bool) (net.Conn, error) {
 		host, port, err := net.SplitHostPort(addr)
 		if err != nil {
 			return nil, err
 		}
-		ips, err := net.DefaultResolver.LookupIPAddr(ctx, host)
+		ips, err := lookup(ctx, host)
 		if err != nil || len(ips) == 0 {
 			return nil, fmt.Errorf("egress relay: resolve %s: %w", host, err)
 		}
@@ -166,7 +226,18 @@ func relayDialer(timeout time.Duration, own func() []*net.IPNet) func(ctx contex
 				return nil, fmt.Errorf("%w: %s", httpsafe.ErrBlocked, ip.IP)
 			}
 		}
-		return dialer.DialContext(ctx, network, net.JoinHostPort(ips[0].IP.String(), port))
+		var errs []error
+		for _, ip := range ips {
+			conn, err := dial(ctx, network, net.JoinHostPort(ip.IP.String(), port))
+			if err == nil {
+				return conn, nil
+			}
+			errs = append(errs, err)
+			if ctx.Err() != nil {
+				break
+			}
+		}
+		return nil, errors.Join(errs...)
 	}
 }
 
@@ -242,34 +313,56 @@ func (rl *egressRelay) crewLog(crewID string) *relayCrewLog {
 	return c
 }
 
-// acquire reserves a tunnel slot for crewID; "" when one is free, otherwise
-// the limit that refused it.
-func (rl *egressRelay) acquire(crewID string) string {
+// relayProviderHosts are the model provider hosts the reserve is kept for.
+var relayProviderHosts = egressallow.NewDomainAllowlist(egressallow.DefaultAllowedDomains)
+
+// acquire reserves a tunnel slot for crewID in workspaceID; "" when one is
+// free, otherwise the limit that refused it.
+func (rl *egressRelay) acquire(workspaceID, crewID, host string) string {
 	rl.mu.Lock()
 	defer rl.mu.Unlock()
-	if rl.limits.global > 0 && rl.openAll >= rl.limits.global {
-		return "limit_global"
+	l := rl.limits
+	if l.global > 0 {
+		ceiling := l.global
+		if !relayProviderHosts.IsAllowed(host) {
+			ceiling -= l.providerReserve
+		}
+		if rl.openAll >= ceiling {
+			return "limit_global"
+		}
 	}
-	if rl.limits.perCrew > 0 && rl.open[crewID] >= rl.limits.perCrew {
+	if l.perWorkspace > 0 && rl.openWS[workspaceID] >= l.perWorkspace {
+		return "limit_workspace"
+	}
+	if l.perCrew > 0 && rl.open[crewID] >= l.perCrew {
 		return "limit_crew"
 	}
 	if rl.open == nil {
 		rl.open = map[string]int{}
 	}
+	if rl.openWS == nil {
+		rl.openWS = map[string]int{}
+	}
 	rl.open[crewID]++
+	rl.openWS[workspaceID]++
 	rl.openAll++
 	return ""
 }
 
-func (rl *egressRelay) release(crewID string) {
+func (rl *egressRelay) release(workspaceID, crewID string) {
 	rl.mu.Lock()
 	defer rl.mu.Unlock()
-	if rl.open[crewID] <= 1 {
-		delete(rl.open, crewID)
-	} else {
-		rl.open[crewID]--
-	}
+	decrement(rl.open, crewID)
+	decrement(rl.openWS, workspaceID)
 	rl.openAll--
+}
+
+func decrement(m map[string]int, k string) {
+	if m[k] <= 1 {
+		delete(m, k)
+	} else {
+		m[k]--
+	}
 }
 
 // refused logs a refusal at most once per refusalEvery per crew, carrying the
@@ -350,12 +443,12 @@ func (rl *egressRelay) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "egress relay: blocked by crew network policy", http.StatusForbidden)
 		return
 	}
-	if limit := rl.acquire(crewID); limit != "" {
+	if limit := rl.acquire(workspaceID, crewID, host); limit != "" {
 		rl.refused(crewID, target, limit)
 		http.Error(w, "egress relay: too many open connections", http.StatusServiceUnavailable)
 		return
 	}
-	defer rl.release(crewID)
+	defer rl.release(workspaceID, crewID)
 	allowPrivate, err := rl.private(r.Context(), crewID)
 	if err != nil {
 		rl.refused(crewID, target, "policy_unavailable")
@@ -395,7 +488,14 @@ func (rl *egressRelay) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		rl.closed(crewID, target, "client_gone", 0, 0, rl.clock().Sub(start))
 		return
 	}
-	up, down, ended := spliceTunnel(client, buf.Reader, upstream, rl.limits.idle, rl.limits.lifetime)
+	revoked := func() string {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		return rl.revoked(ctx, workspaceID, crewID, host, allowPrivate, upstream.RemoteAddr())
+	}
+	up, down, ended := spliceTunnel(client, buf.Reader, upstream, tunnelBounds{
+		idle: rl.limits.idle, lifetime: rl.limits.lifetime, recheckEvery: rl.limits.recheck, recheck: revoked,
+	})
 	rl.closed(crewID, target, ended, up, down, rl.clock().Sub(start))
 }
 
@@ -404,12 +504,81 @@ func (rl *egressRelay) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // buffered, and returns the byte counts client→upstream and upstream→client
 // and why it ended: "closed", "idle" (no byte either way for idle) or
 // "lifetime" (open longer than lifetime). A zero limit is off.
-func spliceTunnel(client net.Conn, buffered *bufio.Reader, upstream net.Conn, idle, lifetime time.Duration) (up, down int64, ended string) {
+// revoked reports why an open tunnel must close now: its crew was deleted
+// ("crew_gone"), or the crew's policy no longer allows the host or, for a
+// private destination, private addresses ("policy_revoked"). A lookup that
+// fails keeps the tunnel; the next recheck or the lifetime limit decides.
+// schedulerStandInPrefix names the stand-in crew a crewless agent's
+// scheduled run uses ("scheduler-" + workspace ID, see
+// internal/api/scheduled_runtime.go).
+const schedulerStandInPrefix = "scheduler-"
+
+func isSchedulerStandIn(workspaceID, crewID string) bool {
+	return workspaceID != "" && crewID == schedulerStandInPrefix+workspaceID
+}
+
+var (
+	errRelayCrewGone          = errors.New("crew not found")
+	errRelayPolicyUnavailable = errors.New("crew network policy unavailable")
+)
+
+func (rl *egressRelay) revoked(ctx context.Context, workspaceID, crewID, host string, allowedPrivate bool, remote net.Addr) string {
+	if err := rl.crewLive(ctx, workspaceID, crewID); err != nil {
+		if errors.Is(err, errRelayCrewGone) {
+			return "crew_gone"
+		}
+		return ""
+	}
+	if err := rl.check(ctx, crewID, host); err != nil {
+		if errors.Is(err, errRelayPolicyUnavailable) {
+			return ""
+		}
+		return "policy_revoked"
+	}
+	if allowedPrivate {
+		if a, ok := remote.(*net.TCPAddr); ok && httpsafe.IsBlockedIP(a.IP) {
+			if private, err := rl.private(ctx, crewID); err == nil && !private {
+				return "policy_revoked"
+			}
+		}
+	}
+	return ""
+}
+
+// tunnelBounds end a tunnel: after idle without a byte either way, at
+// lifetime in any case, or when recheck (run every recheckEvery) names a
+// reason.
+type tunnelBounds struct {
+	idle, lifetime, recheckEvery time.Duration
+	recheck                      func() string
+}
+
+func spliceTunnel(client net.Conn, buffered *bufio.Reader, upstream net.Conn, b tunnelBounds) (up, down int64, ended string) {
+	idle, lifetime := b.idle, b.lifetime
 	var last atomic.Int64
 	last.Store(time.Now().UnixNano())
 	stop := make(chan struct{})
 	var reason atomic.Value
 	reason.Store("closed")
+	if b.recheck != nil && b.recheckEvery > 0 {
+		go func() {
+			t := time.NewTicker(b.recheckEvery)
+			defer t.Stop()
+			for {
+				select {
+				case <-stop:
+					return
+				case <-t.C:
+					if why := b.recheck(); why != "" {
+						reason.Store(why)
+						_ = client.Close()
+						_ = upstream.Close()
+						return
+					}
+				}
+			}
+		}()
+	}
 	if idle > 0 || lifetime > 0 {
 		tick := idle / 4
 		if lifetime > 0 && (tick <= 0 || lifetime/4 < tick) {

@@ -22,6 +22,7 @@ import (
 	"github.com/crewship-ai/crewship/internal/consolidate"
 	"github.com/crewship-ai/crewship/internal/conversation"
 	"github.com/crewship-ai/crewship/internal/credhostgate"
+	"github.com/crewship-ai/crewship/internal/database"
 	"github.com/crewship-ai/crewship/internal/devcontainer"
 	"github.com/crewship-ai/crewship/internal/editororigin"
 	"github.com/crewship-ai/crewship/internal/episodic"
@@ -505,7 +506,14 @@ func New(cfg *config.Config, logger *slog.Logger, deps *Deps) *Server {
 	}
 	if deps != nil && deps.ManagedIPC != nil {
 		var relay http.Handler
-		if r := newEgressRelay(deps.DB, cfg.Auth.InternalToken, logger, orch.SidecarEgressPolicy); r != nil {
+		var policyStore *relayPolicyStore
+		if root, err := database.ResolveDataDirRoot(""); err == nil {
+			policyStore = newRelayPolicyStore(root, logger)
+			orch.SetSidecarEgressObserver(policyStore.put)
+		} else {
+			logger.Warn("egress relay: no data directory for settled sidecar policies", "error", err)
+		}
+		if r := newEgressRelay(deps.DB, cfg.Auth.InternalToken, logger, settledSidecarPolicy(orch.SidecarEgressPolicy, policyStore)); r != nil {
 			relay = r
 		}
 		s.managedServer = &http.Server{Addr: deps.ManagedIPC.Endpoint().Address(), Handler: managedIPCHandlerWithRelay(mainHandler, relay), TLSConfig: deps.ManagedIPC.ServerTLS(), ReadTimeout: 15 * time.Second, IdleTimeout: 120 * time.Second}
