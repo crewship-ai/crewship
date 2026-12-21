@@ -83,6 +83,46 @@ func (h *ProvisioningHandler) saveProvisionResult(ctx context.Context, crewID, w
 	return h.recordProvisionResult(ctx, crewID, workspaceID, expected, result)
 }
 
+// errNoRevisionToKeep explains a rejection on a crew's first build: there is
+// no earlier environment to keep running, so the next message retries.
+var errNoRevisionToKeep = errors.New("the crew has no earlier environment to keep running, so the next message tries this build again")
+
+// recordCatalogRejection marks the selected revision as the one to keep
+// running after a catalog CLI update failed its version check for the
+// expected inputs. It returns errNoRevisionToKeep when the crew has no
+// selected image to keep.
+// A successful publication replaces cached_requirements and clears it.
+func recordCatalogRejection(ctx context.Context, tx *sql.Tx, crewID, workspaceID string, expected provisionDefinition) error {
+	var image, raw sql.NullString
+	if err := tx.QueryRowContext(ctx, `SELECT cached_image,cached_requirements FROM crews WHERE id=? AND workspace_id=? AND deleted_at IS NULL`, crewID, workspaceID).Scan(&image, &raw); err != nil {
+		return err
+	}
+	req := parseCachedRequirements(raw)
+	if image.String == "" || req == nil {
+		return errNoRevisionToKeep
+	}
+	key := devcontainer.CatalogRejectionKey(expected.Config, expected.Mise, expected.Runtime, req.AdapterBinaries)
+	_, err := tx.ExecContext(ctx, `UPDATE crews SET cached_requirements=json_set(cached_requirements,'$.catalogRejected',?) WHERE id=? AND workspace_id=? AND cached_image=?`, key, crewID, workspaceID, image.String)
+	return err
+}
+
+// recordCatalogRejectionAfterBuild records a rejection when the build itself
+// failed the check, before any candidate could be published.
+func (h *ProvisioningHandler) recordCatalogRejectionAfterBuild(ctx context.Context, crewID, workspaceID string, expected provisionDefinition) error {
+	tx, err := h.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := checkProvisionDefinition(ctx, tx, crewID, workspaceID, expected); err != nil {
+		return err
+	}
+	if err := recordCatalogRejection(ctx, tx, crewID, workspaceID, expected); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
 func checkProvisionDefinition(ctx context.Context, tx *sql.Tx, crewID, workspaceID string, expected provisionDefinition) (bool, error) {
 	var cfg, mise, runtime sql.NullString
 	if err := tx.QueryRowContext(ctx, `SELECT devcontainer_config,mise_config,runtime_image FROM crews WHERE id=? AND workspace_id=? AND deleted_at IS NULL`, crewID, workspaceID).Scan(&cfg, &mise, &runtime); err != nil {
@@ -124,8 +164,13 @@ func (h *ProvisioningHandler) recordProvisionResult(ctx context.Context, crewID,
 		return "", err
 	}
 	if mismatch := result.CheckCatalogSelection(plan); mismatch != nil {
-		// The selected image and the revision history stay as they were.
-		return "", mismatch
+		// The selected image and the revision history stay as they were. The
+		// rejection is recorded for these inputs so chat keeps running on the
+		// current revision instead of requesting the same build again.
+		if err := recordCatalogRejection(ctx, tx, crewID, workspaceID, expected); err != nil {
+			return "", errors.Join(mismatch, err)
+		}
+		return "", errors.Join(mismatch, tx.Commit())
 	}
 	if expected.Mise != "" {
 		mise, err := devcontainer.ParseMiseConfig(expected.Mise)

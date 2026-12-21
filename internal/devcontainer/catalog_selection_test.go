@@ -90,10 +90,14 @@ type tagBuilder struct {
 	recordingBuilder
 	present bool
 	wedge   bool
+	line    string // emitted to the build log before returning
 }
 
 func (b *tagBuilder) Build(ctx context.Context, contextDir, tag string, onLine func(string)) error {
 	err := b.recordingBuilder.Build(ctx, contextDir, tag, onLine)
+	if b.line != "" {
+		onLine(b.line)
+	}
 	if err == nil {
 		b.present = true
 		if b.wedge {

@@ -327,7 +327,11 @@ func (p *Provisioner) provisionByBuild(ctx context.Context, baseImage string, cf
 		Tag:    tag,
 		Detail: featureRefsSummary(resolvedFeatures),
 	})
+	versionRejected := false
 	err = buildProvisionImage(ctx, p.builder, contextDir, tag, func(line string) {
+		if check != "" && strings.Contains(line, catalogCheckMarker) {
+			versionRejected = true
+		}
 		p.logger.Debug("build-only provisioning", "line", line)
 	}, o.forceRebuild)
 	spans.Mark("build_image")
@@ -335,6 +339,10 @@ func (p *Provisioner) provisionByBuild(ctx context.Context, baseImage string, cf
 		// Without forceRebuild the tag did not exist before this build (the
 		// cache hit above returns first, under the per-tag lock), so a tag now
 		// present was produced by this build, including its version check.
+		if versionRejected {
+			// The in-build catalog check refused the installed CLI version.
+			return fail(ProvStepImageBuildStart, &CatalogVersionError{Err: fmt.Errorf("CLI version check failed during the build (the build log names the CLI and versions). Check the installer and PATH, then rebuild the environment without cache: %w", err)})
+		}
 		if o.forceRebuild {
 			return fail(ProvStepImageBuildStart, err)
 		}
