@@ -12,11 +12,13 @@ import (
 )
 
 type CredentialUpgradeAgent struct {
-	ID                               string                               `json:"agent_id" yaml:"agent_id"`
-	Slug                             string                               `json:"agent_slug" yaml:"agent_slug"`
-	Problems                         []orchestrator.CredentialNameProblem `json:"problems" yaml:"problems"`
-	Warnings                         []string                             `json:"warnings" yaml:"warnings"`
-	LegacySandboxBlocked             bool                                 `json:"legacy_sandbox_blocked" yaml:"legacy_sandbox_blocked"`
+	ID       string                               `json:"agent_id" yaml:"agent_id"`
+	Slug     string                               `json:"agent_slug" yaml:"agent_slug"`
+	Problems []orchestrator.CredentialNameProblem `json:"problems" yaml:"problems"`
+	Warnings []string                             `json:"warnings" yaml:"warnings"`
+	// Deprecated: always false. Tool-enabled Codex uses the crew container
+	// boundary, so the legacy global sandbox setting no longer blocks upgrade.
+	LegacySandboxBlocked             bool `json:"legacy_sandbox_blocked" yaml:"legacy_sandbox_blocked"`
 	crew, adapter, agentMCP, crewMCP string
 }
 
@@ -51,46 +53,16 @@ func InspectCredentialUpgrade(ctx context.Context, db *sql.DB, workspace string,
 		return nil, errors.New("workspace unavailable in retained database")
 	}
 	r := &CredentialUpgradeReport{Ready: true, State: "PASS", WorkspaceID: ws, Scope: "potential native credential alias and legacy Codex configuration conflicts; not payload validation or authentication", Agents: []CredentialUpgradeAgent{}, CodexSandboxMode: sandbox, ConfigurationSource: "operator-declared running server configuration"}
-	// Older installations have no per-crew opt-in column. Absence means no
-	// consent; never infer consent from the legacy global environment setting.
-	columns, err := tx.QueryContext(ctx, `PRAGMA table_info(crews)`)
-	if err != nil {
-		return nil, err
-	}
-	hasConsent := false
-	for columns.Next() {
-		var cid, notnull, pk int
-		var name, kind string
-		var def any
-		if err := columns.Scan(&cid, &name, &kind, &notnull, &def, &pk); err != nil {
-			columns.Close()
-			return nil, err
-		}
-		if name == "allow_codex_outer_sandbox" {
-			hasConsent = true
-		}
-	}
-	if err := columns.Err(); err != nil {
-		columns.Close()
-		return nil, err
-	}
-	columns.Close()
-	consent := "0"
-	if hasConsent {
-		consent = "COALESCE(c.allow_codex_outer_sandbox,0)"
-	}
-	rows, err := tx.QueryContext(ctx, `SELECT a.id,a.slug,COALESCE(a.crew_id,''),a.cli_adapter,COALESCE(a.mcp_config_json,''),COALESCE(c.mcp_config_json,''),`+consent+` FROM agents a LEFT JOIN crews c ON c.id=a.crew_id AND c.workspace_id=a.workspace_id AND c.deleted_at IS NULL WHERE a.workspace_id=? AND a.deleted_at IS NULL ORDER BY a.id`, ws)
+	rows, err := tx.QueryContext(ctx, `SELECT a.id,a.slug,COALESCE(a.crew_id,''),a.cli_adapter,COALESCE(a.mcp_config_json,''),COALESCE(c.mcp_config_json,'') FROM agents a LEFT JOIN crews c ON c.id=a.crew_id AND c.workspace_id=a.workspace_id AND c.deleted_at IS NULL WHERE a.workspace_id=? AND a.deleted_at IS NULL ORDER BY a.id`, ws)
 	if err != nil {
 		return nil, errors.New("retained agent schema cannot be inspected by this candidate; no upgrade readiness established")
 	}
 	for rows.Next() {
 		a := CredentialUpgradeAgent{Problems: []orchestrator.CredentialNameProblem{}, Warnings: []string{}}
-		var allowed bool
-		if err := rows.Scan(&a.ID, &a.Slug, &a.crew, &a.adapter, &a.agentMCP, &a.crewMCP, &allowed); err != nil {
+		if err := rows.Scan(&a.ID, &a.Slug, &a.crew, &a.adapter, &a.agentMCP, &a.crewMCP); err != nil {
 			rows.Close()
 			return nil, err
 		}
-		a.LegacySandboxBlocked = sandbox == "danger-full-access" && a.adapter == "CODEX_CLI" && !allowed
 		r.Agents = append(r.Agents, a)
 	}
 	if err := rows.Err(); err != nil {

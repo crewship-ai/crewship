@@ -592,10 +592,6 @@ func (h *OnboardingHandler) Setup(w http.ResponseWriter, r *http.Request) {
 	if cliAdapter == "" {
 		cliAdapter = "CLAUDE_CODE"
 	}
-	if err := checkFreshCodexCrew(cliAdapter, "CODING"); err != nil {
-		replyError(w, http.StatusConflict, err.Error())
-		return
-	}
 	llm, ok := resolveLLMProvider(req.LlmProvider)
 	if !ok {
 		replyError(w, http.StatusBadRequest, "llm_provider must be ANTHROPIC, OPENAI, GOOGLE, CURSOR, FACTORY, OLLAMA, OPENCODE, OPENCODE_GO, or ZAI_CODING_PLAN")
@@ -696,20 +692,6 @@ func (h *OnboardingHandler) persistOnboardingPrefs(ctx context.Context, workspac
 func (h *OnboardingHandler) setupFromTemplate(w http.ResponseWriter, r *http.Request, userID, workspaceID string, req onboardingSetupRequest) {
 	now := time.Now().UTC().Format(time.RFC3339)
 
-	// Check the roster before claiming onboarding or persisting credentials.
-	if err := codexSupport(false); err != nil {
-		agents, loadErr := database.OnboardingTemplateAgents(r.Context(), h.db, workspaceID, req.CrewTemplateSlug)
-		if loadErr != nil {
-			replyError(w, http.StatusBadRequest, "Cannot read crew template")
-			return
-		}
-		for _, a := range agents {
-			if checkFreshCodexCrew(a.CLIAdapter, a.ToolProfile) != nil {
-				replyError(w, http.StatusConflict, err.Error())
-				return
-			}
-		}
-	}
 	// CAS guard: only proceed if onboarding hasn't been claimed yet.
 	// Race-safe equivalent of services.OnboardingService.Setup's
 	// guard. The template branch lives in the handler (not the

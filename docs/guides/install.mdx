@@ -229,6 +229,10 @@ xattr -d com.apple.quarantine ./crewship
   installer to run agents. A separate [managed launch overlay](#managed-launch-in-docker) is available for dedicated Linux Docker hosts.
 </Warning>
 
+Agent CLIs use the crew container as their isolation boundary on every
+installation, so Codex with tools needs neither the managed overlay nor a
+different server UID.
+
 The repo ships a production-grade compose file at
 `docker/docker-compose.prod.yml`. It builds an image from the
 checked-out source, brokers all Docker API access through a

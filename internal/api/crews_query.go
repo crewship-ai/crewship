@@ -21,7 +21,7 @@ func (h *CrewHandler) List(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if r.URL.Query().Get("codex_readiness") == "new" {
-		writeJSON(w, http.StatusOK, map[string]any{"codex_readiness": codexReport(false)})
+		writeJSON(w, http.StatusOK, map[string]any{"codex_readiness": codexReport()})
 		return
 	}
 	limit, offset := parsePagination(r, 100, 500)
@@ -169,7 +169,7 @@ func (h *CrewHandler) Get(w http.ResponseWriter, r *http.Request) {
 
 	if r.URL.Query().Get("codex_readiness") == "1" {
 		w.Header().Set("Cache-Control", "no-store")
-		c.CodexReadiness = codexReport(c.AllowCodexOuterSandbox)
+		c.CodexReadiness = codexReport()
 	}
 	writeJSON(w, http.StatusOK, c)
 }

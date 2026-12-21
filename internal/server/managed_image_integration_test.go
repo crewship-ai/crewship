@@ -168,23 +168,8 @@ func TestManagedServerImage(t *testing.T) {
 	if os.Getenv("CREWSHIP_MANAGED_LAUNCH_CREWS") != crew.ID {
 		t.Fatal("pilot selector missing")
 	}
-	if _, err := db.Exec("ALTER TABLE crews ADD COLUMN allow_codex_outer_sandbox INTEGER DEFAULT 0"); err != nil {
-		t.Fatal(err)
-	}
-	policy := codexSandboxPolicyResolver(db)
-	if initial, err := policy(ctx, "ws-1", crew.ID); err != nil || initial.Enabled || initial.Launch != nil {
-		t.Fatal("pilot selection must not imply outer consent", err)
-	}
-	if _, err := db.Exec("UPDATE crews SET allow_codex_outer_sandbox=1 WHERE id=?", crew.ID); err != nil {
-		t.Fatal(err)
-	}
-	selected, err := policy(ctx, "ws-1", crew.ID)
-	if err != nil || !selected.Enabled || selected.Launch == nil || selected.Launch.SHA256 != d.SHA256 {
-		t.Fatal("stored consent and matching revision required", err)
-	}
-	d = selected.Launch
-	d.OuterSandbox = true
-	if err := p.AttestCodexOuterSandbox(ctx, id, crew.ID, *d); err != nil {
+	// The pilot keeps its own runtime attestation; no crew consent is involved.
+	if err := p.AttestManagedLaunch(ctx, id, *d); err != nil {
 		t.Fatal(err)
 	}
 	marker := rand.Text()

@@ -324,8 +324,7 @@ access. A second process inside the running server uses the production
 resolver against a disposable revision database and the Docker provider
 against a prebuilt crew fixture. The test checks the server-staged launcher,
 runtime attestation, native Codex 0.177.4, and two local Responses exchanges.
-The pilot selector alone grants no outer isolation. The test checks the
-stored consent separately. The crew-only sidecar must authenticate the
+The crew-only sidecar must authenticate the
 server with its installation root before and after restart and replacement
 on the private bridge, independently of the public port and Responses fixture.
 The smoke checks the same crew and sidecar PID throughout. Each live health
@@ -341,10 +340,9 @@ Before qualifying a deployment, use an isolated installation and a test
 workspace with normal chat retention. Record the image digest, immutable
 revision, launcher hash and tool version. Complete the following separately.
 
-1. Provision the exact lock, inspect the revision and obtain crew-scoped
-   consent for outer isolation. Recreate the runtime and verify the admitted
-   `codex.sandbox_preflight` audit for each run against the crew, image,
-   revision, artifact digest and run ID.
+1. Provision the exact lock, inspect the revision, select the crew for the
+   pilot and recreate the runtime. Verify the image, revision and artifact
+   digest of each run.
 2. Place an unpredictable filename in an empty test directory outside the
    prompt. Use two new chats with `crewship run <agent> --wait`, requesting
    only `ls -1 <directory>` and then `command -v ls`. Compare the first
