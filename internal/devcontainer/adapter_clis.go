@@ -102,7 +102,9 @@ func AdapterCLIFor(adapter string) (AdapterCLI, bool) {
 func RequiredAdapterCLIs(adapters []string) []AdapterCLI {
 	want := map[string]bool{}
 	for _, a := range adapters {
-		want[strings.ToUpper(strings.TrimSpace(a))] = true
+		if cli, ok := AdapterCLIFor(a); ok {
+			want[cli.Adapter] = true
+		}
 	}
 	var out []AdapterCLI
 	for _, a := range adapterCLIs {
@@ -115,6 +117,9 @@ func RequiredAdapterCLIs(adapters []string) []AdapterCLI {
 
 // AdapterCLIPlan is what EnsureAdapterCLIs decided for one crew.
 type AdapterCLIPlan struct {
+	// Catalog contains only selections made by Crewship, before mise defaults
+	// are folded into the build inputs. User selectors remain independent.
+	Catalog []AdapterCLI
 	// MiseConfig is the crew's mise config with the adapter tools added,
 	// always JSON (a TOML input is re-encoded). Equal to the input when
 	// nothing had to be added and the input was already JSON.
@@ -140,8 +145,17 @@ type AdapterCLIPlan struct {
 // Idempotent: a tool or command that is already present is not added twice,
 // so re-provisioning a crew produces the same inputs and the same config hash.
 func EnsureAdapterCLIs(cfg *Config, miseConfig string, adapters []string) (AdapterCLIPlan, error) {
+	return PlanCrewCLIs(cfg, miseConfig, adapters, false)
+}
+
+// PlanCrewCLIs distinguishes a generated feature from a customer declaration
+// even when both currently select the same release.
+func PlanCrewCLIs(cfg *Config, miseConfig string, adapters []string, implicit bool) (AdapterCLIPlan, error) {
+	return planAdapterCLIs(cfg, miseConfig, RequiredAdapterCLIs(adapters), implicit)
+}
+
+func planAdapterCLIs(cfg *Config, miseConfig string, required []AdapterCLI, implicit bool) (AdapterCLIPlan, error) {
 	plan := AdapterCLIPlan{MiseConfig: miseConfig}
-	required := RequiredAdapterCLIs(adapters)
 	if len(required) == 0 {
 		return plan, nil
 	}
@@ -184,6 +198,9 @@ func EnsureAdapterCLIs(cfg *Config, miseConfig string, adapters []string) (Adapt
 			}
 		}
 		if cfg != nil && featureProvidesBinary(cfg, a) {
+			if implicit && a.Binary == "claude" && mise.Tools[a.MiseTool] == "" {
+				plan.Catalog = append(plan.Catalog, a)
+			}
 			continue
 		}
 		switch {
@@ -192,6 +209,7 @@ func EnsureAdapterCLIs(cfg *Config, miseConfig string, adapters []string) (Adapt
 			if has && (version != "latest" || a.Version == "" || mise.Lock != nil) {
 				continue
 			}
+			plan.Catalog = append(plan.Catalog, a)
 			version = a.Version
 			if version == "" {
 				version = "latest"
