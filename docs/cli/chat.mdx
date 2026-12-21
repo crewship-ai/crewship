@@ -480,11 +480,14 @@ reconciliation, `run_state` carries `held_reason: needs_reconciliation` and
 
 ```bash
 crewship chat state c_abc123
-# The last run is not finished: the server lost track of it (run msg_…) and work item w_… waits for reconciliation, holding this chat and its agent. Check it with `crewship work get w_…`, or stop it with `crewship chat stop c_abc123`.
+# The last run is not finished: the server lost track of it (run msg_…) and work item w_… waits for reconciliation, holding this chat and its agent. Check it with `crewship work get w_…`. The person who sent its message or a workspace admin can stop it with `crewship chat stop c_abc123`.
 ```
 
 A message sent to an agent or chat held this way is refused with that work
-item and the same commands, not with "send it again once the agent is free".
+item, not with "send it again once the agent is free". The refusal names only
+commands its sender can run: `crewship chat stop` for the person who sent the
+held turn's message, and for anyone else who may stop it; for a restricted
+workflow's item, which only workspace admins can read, it asks for an admin.
 
 ```bash
 crewship chat state c_abc123

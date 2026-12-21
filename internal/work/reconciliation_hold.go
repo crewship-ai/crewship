@@ -27,9 +27,15 @@ type ReconciliationHold struct {
 	RunID string
 	// Reason is the item's state reason, as `work get` shows it.
 	Reason string
+	// AuthorizedBy is the user the item runs for; for a chat turn, the
+	// person who sent its message and may stop it.
+	AuthorizedBy string
+	// AdminOnly is true for an item only workspace admins can read
+	// (a restricted workflow).
+	AdminOnly bool
 }
 
-const reconciliationHoldColumns = `w.id, COALESCE(w.session_id,''), w.source, w.domain_kind, COALESCE(w.state_reason,''),
+const reconciliationHoldColumns = `w.id, COALESCE(w.session_id,''), w.source, w.domain_kind, COALESCE(w.state_reason,''), COALESCE(w.authorized_by_user_id,''),
  COALESCE((SELECT a.run_id FROM work_attempts a WHERE a.work_id=w.id AND a.generation=w.generation ORDER BY a.rowid DESC LIMIT 1),'')`
 
 // AgentReconciliationHold returns the oldest item parked for reconciliation
@@ -55,10 +61,14 @@ func (s *Store) SessionReconciliationHold(ctx context.Context, sessionID string)
  ORDER BY w.updated_at ASC, w.id ASC LIMIT 1`, sessionID)
 }
 
+// restrictedWorkflowDomain is the domain kind whose items only workspace
+// admins can read (internal/api privateWorkVisibilitySQL).
+const restrictedWorkflowDomain = "restricted_workflow"
+
 func (s *Store) reconciliationHold(ctx context.Context, query, arg string) (*ReconciliationHold, error) {
 	var h ReconciliationHold
 	var source, domainKind string
-	err := s.db.QueryRowContext(ctx, query, arg).Scan(&h.WorkID, &h.SessionID, &source, &domainKind, &h.Reason, &h.RunID)
+	err := s.db.QueryRowContext(ctx, query, arg).Scan(&h.WorkID, &h.SessionID, &source, &domainKind, &h.Reason, &h.AuthorizedBy, &h.RunID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -66,5 +76,6 @@ func (s *Store) reconciliationHold(ctx context.Context, query, arg string) (*Rec
 		return nil, fmt.Errorf("work: read reconciliation hold: %w", err)
 	}
 	h.HostChat = source == string(SourceChat) && domainKind == DomainHostChatTurn
+	h.AdminOnly = domainKind == restrictedWorkflowDomain
 	return &h, nil
 }

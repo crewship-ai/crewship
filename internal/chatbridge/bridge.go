@@ -1643,10 +1643,10 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 		busyReason := busyMessageReason(notRunAgentBusyReason, hasArtifactRefs)
 		hold := b.reconciliationHold(ctx, info.AgentID, chatID, false)
 		if hold != nil && !hasArtifactRefs {
-			busyReason = heldNotice(hold, false, true)
+			busyReason = heldNotice(hold, userID, false, true)
 		}
 		refusal, _ := keepNotRun(fmt.Errorf("agent %s: %w: %w", info.AgentID, ErrAgentBusyElsewhere, ws.ErrAgentBusy), "agent_busy", busyReason)
-		return withReconciliationHold(refusal, hold, false)
+		return withReconciliationHold(refusal, hold, userID, false)
 	}
 	// The pump runs AFTER End releases the lock (not before — a pump while
 	// still holding the claim would just see this agent as busy and requeue
@@ -2257,7 +2257,7 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 				sessionReason, sessionNotice := notRunSessionBusyReason, chatSessionBusyNotice
 				eventMeta := map[string]any{"code": ChatCapacityUnavailableCode}
 				if hold := b.reconciliationHold(ctx, info.AgentID, chatID, true); hold != nil {
-					sessionReason, sessionNotice = heldNotice(hold, true, true), heldNotice(hold, true, false)
+					sessionReason, sessionNotice = heldNotice(hold, userID, true, true), heldNotice(hold, userID, true, false)
 					eventMeta["work_id"] = hold.WorkID
 				}
 				refusal, kept := keepNotRun(fmt.Errorf("create durable run: %w: %v", ErrChatSessionBusy, err), notRunSessionBusyCode, sessionReason)
@@ -2284,9 +2284,9 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 			hold := b.reconciliationHold(ctx, info.AgentID, chatID, false)
 			if hold != nil {
 				if !hasArtifactRefs {
-					busyReason = heldNotice(hold, false, true)
+					busyReason = heldNotice(hold, userID, false, true)
 				}
-				busyNotice = heldNotice(hold, false, false)
+				busyNotice = heldNotice(hold, userID, false, false)
 				eventMeta["work_id"] = hold.WorkID
 			}
 			refusal, kept := keepNotRun(fmt.Errorf("create durable run: %w: %w", err, ws.ErrAgentBusy), "agent_busy", busyReason)
@@ -2294,7 +2294,7 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 				return refusal
 			}
 			streamFn(ws.ChatEvent{Type: "error", Content: busyNotice, Metadata: withNotRun(eventMeta, kept)})
-			return withReconciliationHold(refusal, hold, false)
+			return withReconciliationHold(refusal, hold, userID, false)
 		}
 		streamFn(ws.ChatEvent{Type: "error", Content: "failed to start a durable run"})
 		return fmt.Errorf("create durable run: %w", err)

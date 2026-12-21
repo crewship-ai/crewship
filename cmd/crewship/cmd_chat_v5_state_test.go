@@ -89,7 +89,7 @@ func TestDescribeChatRunState_NamesTheCause(t *testing.T) {
 // names the work item and the commands that show and end it.
 func TestDescribeChatRunState_HeldTurnNamesTheWorkItem(t *testing.T) {
 	got := describeChatRunState("c_9", &chatRunState{Status: "running", RunID: "run_1", HeldReason: "needs_reconciliation", WorkID: "w_1"})
-	for _, want := range []string{"not finished", "run_1", "crewship work get w_1", "crewship chat stop c_9"} {
+	for _, want := range []string{"not finished", "run_1", "crewship work get w_1", "can stop it with `crewship chat stop c_9`"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("held = %q, missing %q", got, want)
 		}

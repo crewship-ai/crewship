@@ -112,7 +112,7 @@ func TestReconciliationHold_SessionBusyNamesTheWorkItem(t *testing.T) {
 // Background work parked for reconciliation cannot be stopped as a chat: the
 // hint names `work get` and resolving it.
 func TestHeldNoticeForBackgroundWork(t *testing.T) {
-	got := heldNotice(&work.ReconciliationHold{WorkID: "w-bg"}, false, false)
+	got := heldNotice(&work.ReconciliationHold{WorkID: "w-bg"}, "user-1", false, false)
 	if !strings.Contains(got, "crewship work get w-bg") || strings.Contains(got, "chat stop") || strings.HasPrefix(got, "Your message was saved") {
 		t.Fatalf("background hold notice = %q", got)
 	}
@@ -124,6 +124,7 @@ func TestRuntimeStartCause(t *testing.T) {
 		"Cannot connect to the Docker daemon at unix:///var/run/docker.sock":                       "container runtime socket",
 		"container create: write /var/lib/docker/x: no space left on device":                       "disk is full",
 		"container start: dial tcp 10.0.0.2:2375: connect: connection refused":                     "refused the connection",
+		"ensure image: pull registry.example/crew:1: context deadline exceeded":                    "image could not be pulled in time",
 		"something odd happened": "",
 	}
 	for raw, want := range cases {
@@ -162,5 +163,29 @@ func TestRuntimeStartFailureReachesChatAndJournal(t *testing.T) {
 	// A message that already names its cause (capacity, capability) is kept.
 	if got := withRuntimeStartCause("The server is out of memory.", cause); got != "The server is out of memory." {
 		t.Fatalf("message without the journal hint changed: %q", got)
+	}
+}
+
+// The hint names only what its reader can run: the sender of the held turn
+// may stop it, anyone else is told who can, and a restricted workflow's item,
+// which only admins can read, names an admin instead of `work get`.
+func TestHeldNoticeNamesOnlyCommandsTheReaderCanRun(t *testing.T) {
+	turn := &work.ReconciliationHold{WorkID: "w1", SessionID: "c1", HostChat: true, AuthorizedBy: "author"}
+	own := heldNotice(turn, "author", false, true)
+	if !strings.Contains(own, "or stop it with `crewship chat stop c1`") {
+		t.Errorf("author notice = %q", own)
+	}
+	other := heldNotice(turn, "someone-else", false, true)
+	if strings.Contains(other, "or stop it with") || !strings.Contains(other, "The person who sent its message or a workspace admin can stop it with `crewship chat stop c1`") {
+		t.Errorf("other member notice = %q", other)
+	}
+	restricted := heldNotice(&work.ReconciliationHold{WorkID: "w2", AdminOnly: true}, "member", false, false)
+	if strings.Contains(restricted, "crewship work get") || !strings.Contains(restricted, "Ask a workspace admin") {
+		t.Errorf("restricted notice = %q", restricted)
+	}
+	for _, n := range []string{own, other, restricted} {
+		if strings.Contains(n, "will not free itself") {
+			t.Errorf("notice %q promises the item never frees itself", n)
+		}
 	}
 }

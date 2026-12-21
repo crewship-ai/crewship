@@ -42,7 +42,7 @@ func TestReconciliationHoldNamesParkedChatTurn(t *testing.T) {
 		if err != nil || h == nil {
 			t.Fatalf("%s hold: %+v %v", name, h, err)
 		}
-		if h.WorkID != b.WorkID || h.SessionID != r.ChatID || !h.HostChat || h.RunID != r.RunID || !strings.Contains(h.Reason, "lease expired") {
+		if h.WorkID != b.WorkID || h.SessionID != r.ChatID || !h.HostChat || h.RunID != r.RunID || !strings.Contains(h.Reason, "lease expired") || h.AuthorizedBy != r.UserID || h.AdminOnly {
 			t.Errorf("%s hold = %+v, want work %s of chat %s, run %s", name, h, b.WorkID, r.ChatID, r.RunID)
 		}
 	}

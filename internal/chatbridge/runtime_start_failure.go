@@ -44,6 +44,10 @@ func runtimeStartCause(err error) string {
 	case strings.Contains(lower, "pull access denied"),
 		strings.Contains(lower, "manifest unknown"):
 		return "the container image could not be pulled"
+	case strings.Contains(lower, "pull") && (strings.Contains(lower, "timeout") || strings.Contains(lower, "timed out") || strings.Contains(lower, "deadline exceeded")):
+		// Before the generic timeout: a slow registry is not a runtime that
+		// does not answer.
+		return "the container image could not be pulled in time"
 	case strings.Contains(lower, "deadline exceeded"),
 		strings.Contains(lower, "timed out"),
 		strings.Contains(lower, "timeout"):

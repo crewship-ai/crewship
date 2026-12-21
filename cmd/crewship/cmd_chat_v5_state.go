@@ -86,7 +86,7 @@ func describeChatRunState(chatID string, st *chatRunState) string {
 			run = " (run " + st.RunID + ")"
 		}
 		return fmt.Sprintf("The last run is not finished: the server lost track of it%s and work item %s waits for reconciliation, "+
-			"holding this chat and its agent. Check it with `crewship work get %s`, or stop it with `crewship chat stop %s`.",
+			"holding this chat and its agent. Check it with `crewship work get %s`. The person who sent its message or a workspace admin can stop it with `crewship chat stop %s`.",
 			run, st.WorkID, st.WorkID, chatID)
 	}
 	var b strings.Builder

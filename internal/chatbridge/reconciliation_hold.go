@@ -49,19 +49,28 @@ func (b *Bridge) reconciliationHold(ctx context.Context, agentID, chatID string,
 	return h
 }
 
-// reconciliationNextStep names the commands that show and end h.
-func reconciliationNextStep(h *work.ReconciliationHold) string {
+// reconciliationNextStep names what userID can do about h. It names only
+// commands that user can run: `crewship work get` reads any item but a
+// restricted workflow's (admins only), and `crewship chat stop` ends a chat
+// turn for the person who sent its message or a workspace admin.
+func reconciliationNextStep(h *work.ReconciliationHold, userID string) string {
+	if h.AdminOnly {
+		return "Ask a workspace admin to check work item " + h.WorkID + "."
+	}
 	step := fmt.Sprintf("Check it with `crewship work get %s`", h.WorkID)
-	if h.HostChat && h.SessionID != "" {
+	if !h.HostChat || h.SessionID == "" {
+		return step + "."
+	}
+	if userID != "" && userID == h.AuthorizedBy {
 		return step + fmt.Sprintf(", or stop it with `crewship chat stop %s`.", h.SessionID)
 	}
-	return step + " and resolve it there."
+	return step + fmt.Sprintf(". The person who sent its message or a workspace admin can stop it with `crewship chat stop %s`.", h.SessionID)
 }
 
-// heldNotice is what a person sees when h holds the agent (session false) or
+// heldNotice is what userID sees when h holds the agent (session false) or
 // this chat's previous turn (session true). saved says the message was kept
 // as not run.
-func heldNotice(h *work.ReconciliationHold, session, saved bool) string {
+func heldNotice(h *work.ReconciliationHold, userID string, session, saved bool) string {
 	what := "The agent is held by a run the server lost track of"
 	if session {
 		what = "The previous turn in this chat is held by a run the server lost track of"
@@ -70,16 +79,16 @@ func heldNotice(h *work.ReconciliationHold, session, saved bool) string {
 	if saved {
 		lead = "Your message was saved but did not run. "
 	}
-	return lead + what + " (work item " + h.WorkID + ", waiting for reconciliation). It will not free itself. " +
-		reconciliationNextStep(h) + " Then send your message again."
+	return lead + what + " (work item " + h.WorkID + ", waiting for reconciliation). It may not free itself. " +
+		reconciliationNextStep(h, userID) + " Then send your message again."
 }
 
 // withReconciliationHold wraps a busy refusal so the sender sees heldNotice.
 // Any other refusal is returned unchanged.
-func withReconciliationHold(refusal error, h *work.ReconciliationHold, session bool) error {
+func withReconciliationHold(refusal error, h *work.ReconciliationHold, userID string, session bool) error {
 	if h == nil || refusal == nil || !errors.Is(refusal, ws.ErrAgentBusy) {
 		return refusal
 	}
 	var saved *ws.MessageNotRun
-	return &ws.HeldForReconciliation{WorkID: h.WorkID, Notice: heldNotice(h, session, errors.As(refusal, &saved)), Err: refusal}
+	return &ws.HeldForReconciliation{WorkID: h.WorkID, Notice: heldNotice(h, userID, session, errors.As(refusal, &saved)), Err: refusal}
 }
