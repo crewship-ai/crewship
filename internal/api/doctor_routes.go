@@ -6,8 +6,6 @@ import (
 	"net/http"
 	"time"
 
-	dockerclient "github.com/moby/moby/client"
-
 	"github.com/crewship-ai/crewship/internal/database"
 	"github.com/crewship-ai/crewship/internal/diskusage"
 	"github.com/crewship-ai/crewship/internal/provider"
@@ -68,16 +66,17 @@ func (r *Router) newDoctorHandler() *DoctorHandler {
 	}
 }
 
-// doctorPing pings the Docker API this server dials, reporting the runtime's
-// own error ("lookup docker-socket-proxy: no such host") rather than a guess.
-// nil when the server holds no Docker client (Apple Containers, --no-docker).
+// doctorPing asks the active provider whether its runtime answers,
+// reporting the runtime's own error ("lookup docker-socket-proxy: no such
+// host") rather than a guess. The API does not call the Docker API itself:
+// the provider owns that surface (scripts/docker-api-surface).
 func (r *Router) doctorPing() func(ctx context.Context) error {
 	return func(ctx context.Context) error {
-		if r.dockerClient == nil {
+		p, ok := r.activeContainer().(provider.RuntimePinger)
+		if !ok {
 			return errDoctorNoDocker
 		}
-		_, err := r.dockerClient.Ping(ctx, dockerclient.PingOptions{})
-		return err
+		return p.PingRuntime(ctx)
 	}
 }
 
