@@ -175,7 +175,7 @@ func TestManagedServerImage(t *testing.T) {
 	marker := rand.Text()
 	execute(t, []string{"mkdir", "-p", "/tmp/proof", "/tmp/home/codex"}, nil)
 	execute(t, []string{"touch", "/tmp/proof/" + marker}, nil)
-	expected := execute(t, []string{"sh", "-c", "command -v ls"}, []string{"PATH=" + managedlaunch.OuterToolPath})
+	expected := execute(t, []string{"sh", "-c", "command -v ls"}, []string{"PATH=" + managedlaunch.SafePath})
 	if !strings.HasPrefix(expected, "/") {
 		t.Fatal("missing ls")
 	}
