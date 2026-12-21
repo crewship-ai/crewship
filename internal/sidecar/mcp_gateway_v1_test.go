@@ -185,14 +185,21 @@ func TestMCPGatewayV1_UpstreamSessionPerRunServerRevision(t *testing.T) {
 	h.authority.set("agent-a", bearerSpec("srv-1", up))
 	h.authority.set("agent-b", bearerSpec("srv-1", up))
 
+	sessionOf := map[string]string{} // run -> its upstream session
 	for _, who := range [][2]string{{"agent-a", "run-1"}, {"agent-a", "run-2"}, {"agent-b", "run-3"}} {
+		before := up.sessions()
 		cs := h.mustDial("srv-1", h.token(who[0], who[1]), "")
 		if text, isErr := callText(t, cs, "echo", map[string]any{"msg": who[1]}); isErr {
 			t.Fatalf("%v: %s", who, text)
 		}
+		for id := range up.sessions() {
+			if !before[id] {
+				sessionOf[who[1]] = id
+			}
+		}
 	}
-	if got := len(up.sessions()); got != 3 {
-		t.Fatalf("upstream sessions = %d, want 3 (one per run)", got)
+	if got := len(up.sessions()); got != 3 || len(sessionOf) != 3 {
+		t.Fatalf("upstream sessions = %d (per run %v), want 3 (one per run)", got, sessionOf)
 	}
 
 	// Rotate: new revision. The next call opens a new session for run-1 and
@@ -207,14 +214,15 @@ func TestMCPGatewayV1_UpstreamSessionPerRunServerRevision(t *testing.T) {
 	if got := len(up.sessions()); got != 4 {
 		t.Fatalf("upstream sessions after rotation = %d, want 4", got)
 	}
-	deleted := false
-	for _, r := range up.allRequests() {
-		if r.Method == http.MethodDelete {
-			deleted = true
-		}
+	// The superseded session is closed in the background, so wait for its
+	// DELETE rather than checking a single snapshot of the requests.
+	if !up.waitDeleted(sessionOf["run-1"], 5*time.Second) {
+		t.Fatalf("old-revision upstream session %q was not terminated", sessionOf["run-1"])
 	}
-	if !deleted {
-		t.Fatal("old-revision upstream session was not terminated")
+	for _, run := range []string{"run-2", "run-3"} {
+		if up.deleted(sessionOf[run]) {
+			t.Fatalf("rotation for run-1 terminated the session of %s", run)
+		}
 	}
 }
 
