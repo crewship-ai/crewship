@@ -18,7 +18,13 @@ import (
 var crewConnectCmd = &cobra.Command{
 	Use:   "connect <crew-slug-A> <crew-slug-B>",
 	Short: "Create a connection between two crews (enables cross-crew task dispatch)",
-	Args:  cobra.ExactArgs(2),
+	Long: "Create a connection between two crews. The crews can hand work to each other " +
+		"(one way with --direction unidirectional). Shared-file access starts at none " +
+		"(\"Work only\"), as for links made in Settings: pass --file-access read to let a " +
+		"crew read the other's shared files, or read_write (\"Deliver files\") to also " +
+		"deliver files into its shared/incoming folder. Change it later with " +
+		"`crewship crew file-access`.",
+	Args: cobra.ExactArgs(2),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		if err := requireAuth(); err != nil {
 			return err
@@ -38,10 +44,16 @@ var crewConnectCmd = &cobra.Command{
 		}
 
 		direction, _ := cmd.Flags().GetString("direction")
+		access, _ := cmd.Flags().GetString("file-access")
+		if access != "none" && access != "read" && access != "read_write" {
+			return cli.WithExitCode(fmt.Errorf("--file-access must be none, read or read_write"), cli.ExitValidation)
+		}
 		body := map[string]interface{}{
-			"from_crew_id": fromID,
-			"to_crew_id":   toID,
-			"direction":    direction,
+			"from_crew_id":        fromID,
+			"to_crew_id":          toID,
+			"direction":           direction,
+			"forward_file_access": access,
+			"reverse_file_access": access,
 		}
 
 		resp, err := client.Post("/api/v1/crew-connections", body)
@@ -59,7 +71,11 @@ var crewConnectCmd = &cobra.Command{
 			return err
 		}
 
-		cli.PrintSuccess(fmt.Sprintf("Crews connected: %s <-> %s (id: %s)", args[0], args[1], created.ID))
+		arrow := "<->"
+		if direction == "unidirectional" {
+			arrow = "->"
+		}
+		cli.PrintSuccess(fmt.Sprintf("Crews connected: %s %s %s (id: %s, shared-file access: %s)", args[0], arrow, args[1], created.ID, fileAccessLabel(access)))
 		return nil
 	},
 }
@@ -311,4 +327,16 @@ var crewPeerConvsCmd = &cobra.Command{
 		}
 		return f.Auto(items, headers, rows)
 	},
+}
+
+// fileAccessLabel names a shared-file access level the way Settings does.
+func fileAccessLabel(level string) string {
+	switch level {
+	case "read":
+		return "read (View files)"
+	case "read_write":
+		return "read_write (Deliver files)"
+	default:
+		return "none (Work only)"
+	}
 }

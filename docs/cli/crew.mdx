@@ -730,11 +730,15 @@ Create a connection between two crews.
 ```bash
 crewship crew connect <crew-slug-A> <crew-slug-B>
 crewship crew connect backend-team frontend-team --direction unidirectional
+crewship crew connect backend-team frontend-team --file-access read_write
 ```
+
+A new link starts at **Work only** (`none`) shared-file access, as in Settings.
 
 | Flag | Type | Default | Description |
 |------|------|---------|-------------|
 | `--direction` | `string` | `bidirectional` | Connection direction: `bidirectional` or `unidirectional`. |
+| `--file-access` | `string` | `none` | Shared-file access in each direction the link allows: `none` (Work only), `read` (View files) or `read_write` (Deliver files). |
 
 ### `crewship crew disconnect`
 
@@ -751,7 +755,9 @@ crewship crew connections --format json
 crewship crew file-access <connection-id> <requester-crew-slug> read <access-version>
 ```
 
-Levels: `none`, `read`, `read_write` (read plus delivery into the recipient’s incoming folder).
+Levels: `none`, `read`, `read_write` (read plus delivery into the recipient’s
+`shared/incoming/<sending crew slug>/` folder). Agents deliver with `curl -sS -F path=<name> -F file=@<file> http://localhost:9119/connections/<crew slug>/files` from inside the crew.
+The folder takes the sending crew's slug at delivery time: after a crew's slug changes, new deliveries go to a new folder and earlier ones stay where they are.
 Requires MANAGER+ and the current `access_version` from the connection. A stale version is rejected;
 reload instead of overwriting another administrator’s change. This does not grant shell or credential
 access and does not change task/message permissions. Existing connections retain their historical

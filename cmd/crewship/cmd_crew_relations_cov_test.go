@@ -70,6 +70,40 @@ func TestCrewConnectRunE(t *testing.T) {
 		body["direction"] != "bidirectional" {
 		t.Errorf("connect body = %v", body)
 	}
+	// Like a link made in Settings, a CLI link starts at Work only.
+	if body["forward_file_access"] != "none" || body["reverse_file_access"] != "none" {
+		t.Errorf("connect body file access = %v, want none both ways", body)
+	}
+}
+
+func TestCrewConnectRunE_FileAccessFlag(t *testing.T) {
+	s := clitest.NewStubServer()
+	defer s.Close()
+	covSetupCLI(t, s)
+	covCrewsList(s)
+	s.OnPost("/api/v1/crew-connections", clitest.JSONResponse(201, map[string]string{"id": "conn-43"}))
+	t.Cleanup(func() { _ = crewConnectCmd.Flags().Set("file-access", "none") })
+
+	if err := crewConnectCmd.Flags().Set("file-access", "read_write"); err != nil {
+		t.Fatal(err)
+	}
+	if err := crewConnectCmd.RunE(crewConnectCmd, []string{"alpha", "bravo"}); err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	var body map[string]string
+	if err := json.Unmarshal(s.CallsFor("POST", "/api/v1/crew-connections")[0].Body, &body); err != nil {
+		t.Fatal(err)
+	}
+	if body["forward_file_access"] != "read_write" || body["reverse_file_access"] != "read_write" {
+		t.Errorf("connect body file access = %v, want read_write", body)
+	}
+
+	if err := crewConnectCmd.Flags().Set("file-access", "all"); err != nil {
+		t.Fatal(err)
+	}
+	if err := crewConnectCmd.RunE(crewConnectCmd, []string{"alpha", "bravo"}); err == nil {
+		t.Fatal("an unknown file access level must be refused")
+	}
 }
 
 func TestCrewConnectRunE_UnknownSlug(t *testing.T) {

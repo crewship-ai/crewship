@@ -285,7 +285,7 @@ func TestCovMsgWriteFile_NestedPath_CreatesAndStores(t *testing.T) {
 	if rr.Code != http.StatusCreated {
 		t.Fatalf("status = %d, want 201; body=%s", rr.Code, rr.Body.String())
 	}
-	stored := filepath.Join(tmpDir, "crews", toCrew, "shared", "incoming", fromCrew, "reports", "q1.txt")
+	stored := filepath.Join(tmpDir, "crews", toCrew, "shared", "incoming", "cm-from", "reports", "q1.txt")
 	data, err := os.ReadFile(stored)
 	if err != nil {
 		t.Fatalf("read stored file: %v", err)
