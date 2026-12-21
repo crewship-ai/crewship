@@ -129,3 +129,20 @@ func TestAuditResealStatusNeedsAWorkspaceMember(t *testing.T) {
 		t.Errorf("status without a workspace: HTTP%d", got.Code)
 	}
 }
+
+// On a fresh instance whose admins no earlier request named, the status still
+// shows the instance record to its authority.
+func TestAuditResealStatusNamesInstanceAdminsOnAFreshInstance(t *testing.T) {
+	f := newInstanceFixture(t)
+	defer f.r.Shutdown()
+	mustExec(t, f.db, `UPDATE users SET instance_role=NULL`)
+	mustExec(t, f.db, `DELETE FROM app_settings WHERE key=?`, instanceAdminBootstrapKey)
+	got := f.do(f.boss, "GET", "/api/v1/audit/reseal-status?workspace_id=ws-old", "")
+	var s auditResealStatus
+	if got.Code != 200 || json.Unmarshal(got.Body.Bytes(), &s) != nil {
+		t.Fatalf("status: HTTP%d %s", got.Code, got.Body.String())
+	}
+	if s.Instance == nil || !s.Instance.CanReseal {
+		t.Errorf("instance authority on a fresh instance sees %+v", s.Instance)
+	}
+}

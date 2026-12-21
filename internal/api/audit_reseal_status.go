@@ -61,6 +61,12 @@ func (r *Router) auditResealStatus(w http.ResponseWriter, request *http.Request)
 	}
 	status.Workspace = auditChainState{NeedsReseal: !tail.Admits, Reason: tail.Refusal, TailSeq: tail.Seq, TailAt: tail.TS}
 	status.Workspace.CanReseal = auditResealAuthority(request, r.db, "workspace", workspace) == nil
+	// The instance authority is decided as the reseal decides it, after the
+	// one-time naming of instance admins (a no-op once done).
+	if err := r.nameInstanceAdmins(ctx); err != nil {
+		replyInternalError(w, r.logger, "name instance admins", err)
+		return
+	}
 	if auditResealAuthority(request, r.db, "instance", "") == nil {
 		instance, err := instanceAuditTailState(ctx, r.db, keys)
 		if err != nil {
