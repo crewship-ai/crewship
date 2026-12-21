@@ -66,3 +66,30 @@ func TestCatalogRejectionKeepsSelectedRevisionForSameInputs(t *testing.T) {
 	require.NotContains(t, raw, "catalogRejected", "a successful build clears the rejection")
 	require.True(t, ready())
 }
+
+// A build-only failure of the version check is recorded the same way, and a
+// crew's first build, with nothing selected yet, says why the next message
+// will try again.
+func TestCatalogRejectionAfterBuildAndFirstBuild(t *testing.T) {
+	config := `{"image":"ubuntu:22.04"}`
+	h, ws, crew := covProvRig(t, &covCommitClient{}, config)
+	mustExec(t, h.db, `INSERT INTO agents(id,workspace_id,crew_id,name,slug,cli_adapter) VALUES('a',?,?,'CLI','cli','CODEX_CLI')`, ws, crew)
+	definition := provisionDefinition{Config: config, Adapters: []string{"CODEX_CLI"}}
+
+	require.ErrorIs(t, h.recordCatalogRejectionAfterBuild(t.Context(), crew, ws, definition), errNoRevisionToKeep)
+
+	old := devcontainer.AggregatedRequirements{AdapterBinaries: []string{"codex"}, AdapterReleasePolicy: map[string]string{"codex": "0.176.0"}}
+	mustExec(t, h.db, `UPDATE crews SET cached_image='crewship-cache:old',cached_requirements=? WHERE id=?`, mustJSON(t, old).String(), crew)
+	_, covered, err := crewImageCoversAdapter(t.Context(), h.db, crew, ws, "CODEX_CLI")
+	require.NoError(t, err)
+	require.False(t, covered)
+
+	require.NoError(t, h.recordCatalogRejectionAfterBuild(t.Context(), crew, ws, definition))
+	_, covered, err = crewImageCoversAdapter(t.Context(), h.db, crew, ws, "CODEX_CLI")
+	require.NoError(t, err)
+	require.True(t, covered, "a build-only rejection keeps the selected image for the same inputs")
+
+	changed := definition
+	changed.Mise = `{"tools":{"node":"22"}}`
+	require.ErrorIs(t, h.recordCatalogRejectionAfterBuild(t.Context(), crew, ws, changed), errBuildDefinitionChanged)
+}

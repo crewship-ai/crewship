@@ -37,7 +37,7 @@ func catalogBuildCheck(selection []AdapterCLI) string {
 			forms[i] = shellQuote(s)
 		}
 		file := shellQuote(toolchainDirectory + "/" + cli.Binary)
-		message := shellQuote(fmt.Sprintf("%s expected %s, observed unknown or different version. Check the installer and rebuild the environment.", cli.Binary, cli.Version))
+		message := shellQuote(fmt.Sprintf("%s %s expected %s, observed unknown or different version. Check the installer and rebuild the environment.", catalogCheckMarker, cli.Binary, cli.Version))
 		// Trim surrounding whitespace (including a CR) the way the Go
 		// inventory parser does; a multi-line value still matches nothing.
 		fmt.Fprintf(&script, `test "$(cat %s.status)" = 0 || { echo %s >&2; exit 1; }
@@ -101,6 +101,10 @@ func (r *ProvisionResult) CheckCatalogSelection(plan AdapterCLIPlan) error {
 func includesSelection(checked []AdapterCLI, want AdapterCLI) bool {
 	return slices.ContainsFunc(checked, func(cli AdapterCLI) bool { return cli.Binary == want.Binary && cli.Version == want.Version })
 }
+
+// catalogCheckMarker prefixes the in-build check's failure line so the
+// build-only path can tell a version rejection from any other build failure.
+const catalogCheckMarker = "crewship-catalog-check:"
 
 // CatalogVersionError marks a build whose catalog-selected CLI reported a
 // different or unknown version. The provisioning handler records the

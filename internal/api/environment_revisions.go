@@ -83,9 +83,14 @@ func (h *ProvisioningHandler) saveProvisionResult(ctx context.Context, crewID, w
 	return h.recordProvisionResult(ctx, crewID, workspaceID, expected, result)
 }
 
+// errNoRevisionToKeep explains a rejection on a crew's first build: there is
+// no earlier environment to keep running, so the next message retries.
+var errNoRevisionToKeep = errors.New("the crew has no earlier environment to keep running, so the next message tries this build again")
+
 // recordCatalogRejection marks the selected revision as the one to keep
 // running after a catalog CLI update failed its version check for the
-// expected inputs. It changes nothing when the crew has no selected image.
+// expected inputs. It returns errNoRevisionToKeep when the crew has no
+// selected image to keep.
 // A successful publication replaces cached_requirements and clears it.
 func recordCatalogRejection(ctx context.Context, tx *sql.Tx, crewID, workspaceID string, expected provisionDefinition) error {
 	var image, raw sql.NullString
@@ -94,7 +99,7 @@ func recordCatalogRejection(ctx context.Context, tx *sql.Tx, crewID, workspaceID
 	}
 	req := parseCachedRequirements(raw)
 	if image.String == "" || req == nil {
-		return nil
+		return errNoRevisionToKeep
 	}
 	key := devcontainer.CatalogRejectionKey(expected.Config, expected.Mise, expected.Runtime, req.AdapterBinaries)
 	_, err := tx.ExecContext(ctx, `UPDATE crews SET cached_requirements=json_set(cached_requirements,'$.catalogRejected',?) WHERE id=? AND workspace_id=? AND cached_image=?`, key, crewID, workspaceID, image.String)
