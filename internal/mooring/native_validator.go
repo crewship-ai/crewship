@@ -33,11 +33,14 @@ func (e *EnginePreparingError) Error() string {
 }
 func (e *EnginePreparingError) Is(target error) bool { return target == ErrEnginePreparing }
 
-// EnginePrepareWait is how long a validation waits for an engine preparation
-// that is already running before answering that the engine is being prepared.
-// The request then still has its own validation deadline, inside the server's
-// 30 s write timeout for the answer.
-var EnginePrepareWait = 10 * time.Second
+// EnginePrepareWait is how long a request waits for an engine preparation that
+// is already running before answering that the engine is being prepared. On a
+// fresh server a document created while the engine compiles waits for it: a
+// compile of a few tens of seconds must not reach the person as an error. 90 s
+// stays below the two minutes clients give one document request; the main HTTP
+// server has no write timeout, and the agent tool routes extend theirs. Only a
+// preparation slower than this answers 503 craft_engine_preparing.
+var EnginePrepareWait = 90 * time.Second
 
 // WaitEngineReady waits up to EnginePrepareWait for the engine's background
 // preparation (never starting a second compile). Every path that runs an engine
