@@ -221,13 +221,14 @@ xattr -d com.apple.quarantine ./crewship
 
 ## Docker Compose
 
-<Warning>
-  With the default Compose file the Docker daemon cannot see the server's runtime
-  files, so agents do not start; see
-  [#5418](https://github.com/crewship-ai/crewship/issues/5418) and
-  [#5420](https://github.com/crewship-ai/crewship/issues/5420). Use the signed
-  installer to run agents. A separate [managed launch overlay](#managed-launch-in-docker) is available for dedicated Linux Docker hosts.
-</Warning>
+The default Compose file runs agents. The server keeps its state in the
+`/data` volume, has its own outbound network, and is the crews' only route
+out: crew containers sit on an internal bridge and reach model providers
+through the server's egress relay. A separate
+[managed launch overlay](#managed-launch-in-docker) is available for
+dedicated Linux Docker hosts. Upgrading from an earlier default Compose
+file needs one OWNER step; see
+[Upgrading from an earlier Compose file](#upgrading-from-an-earlier-compose-file).
 
 Agent CLIs use the crew container as their isolation boundary on every
 installation, so Codex with tools needs neither the managed overlay nor a
@@ -298,6 +299,32 @@ recreate it.
 `${VAR:?... is required}`, so an unset value aborts `up`). Set them in
 `.env` and they persist across restarts because Compose reads `.env`
 each time the stack starts.
+
+### Upgrading from an earlier Compose file
+
+Earlier versions of `docker/docker-compose.prod.yml` did not run agents, and
+they kept the server's audit keyring, internal secrets and installation
+identities in the container's home directory, so every recreate discarded
+them. `docker compose up -d` with the current file moves the server's data
+into the `/data` volume (`CREWSHIP_DATA_DIR`). Networks and volumes are kept.
+
+An audit signing key lost by an earlier recreate cannot be recovered. A
+workspace whose key was lost refuses new audit entries, agent runs among
+them, until a workspace OWNER starts a new audit segment once. Until then
+`/readyz` reports `"warnings": {"audit": "reseal_required"}`, and the server
+log and the admins' audit incident say what to run. From the CLI:
+
+```bash
+crewship audit head --scope workspace
+crewship audit reseal --scope workspace \
+  --expected-tail-seq <seq from audit head> \
+  --expected-tail-hash <hash from audit head> \
+  --reason "Audit key lost by a recreate of the earlier Compose file"
+```
+
+Check the tail that `audit head` prints before you reseal. Reseal keeps the
+earlier rows; it does not make them verifiable again. See
+[`crewship audit reseal`](/cli/audit#crewship-audit-reseal).
 
 ### Managed launch in Docker
 
