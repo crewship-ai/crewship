@@ -42,7 +42,7 @@ type crewNetworkRecord struct {
 func networkAccessLabel(mode string, domains []string) string {
 	switch {
 	case mode == "free":
-		return "Open internet"
+		return "Open network"
 	case len(domains) == 0:
 		return "Provider APIs only"
 	default:
@@ -164,7 +164,7 @@ var crewNetworkCmd = &cobra.Command{
 	Long: `Show and change a crew's network access, the same settings as Crew → Environment → Network.
 
 Access is one of:
-  Open internet        network_mode free
+  Open network        network_mode free
   Provider APIs only   restricted, no allowed hosts
   Selected hosts       restricted, plus the allowed hosts
 
@@ -263,11 +263,11 @@ var crewNetworkRemoveCmd = &cobra.Command{
 
 var crewNetworkAccessCmd = &cobra.Command{
 	Use:   "access <crew> open|providers|hosts",
-	Short: "Switch between Open internet, Provider APIs only and Selected hosts",
+	Short: "Switch between Open network, Provider APIs only and Selected hosts",
 	Long: `Switch a crew's network access.
 
-  open       Open internet (owner or admin); removes the allowed hosts, which
-             Open internet does not use, and lists them so you can add them back
+  open       Open network (owner or admin); removes the allowed hosts, which
+             Open network does not use, and lists them so you can add them back
   providers  Provider APIs only; clears the allowed hosts
   hosts      Selected hosts; needs at least one allowed host (add them with "allow")`,
 	Args:      cobra.ExactArgs(2),
@@ -302,7 +302,7 @@ var crewNetworkAccessCmd = &cobra.Command{
 			return err
 		}
 		if args[1] == "open" && crew.NetworkMode != "free" && len(crew.AllowedDomains) > 0 {
-			fmt.Fprintf(cmd.ErrOrStderr(), "Removed the allowed hosts, which Open internet does not use: %s\nTo restrict the crew to them again: crewship crew network access %s providers && crewship crew network allow %s %s\n",
+			fmt.Fprintf(cmd.ErrOrStderr(), "Removed the allowed hosts, which Open network does not use: %s\nTo restrict the crew to them again: crewship crew network access %s providers && crewship crew network allow %s %s\n",
 				strings.Join(crew.AllowedDomains, ", "), args[0], args[0], strings.Join(crew.AllowedDomains, " "))
 		}
 		waitNetworkSettled(client, crewID)
