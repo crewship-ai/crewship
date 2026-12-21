@@ -1,5 +1,8 @@
 <p align="center">
-  <img src="crewship.svg" height="80" alt="Crewship" />
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/banner-dusk.png" />
+    <img src="docs/assets/readme/banner-day.png" width="100%" alt="Crewship: All hands on your deck. A sailing ship with its crew heads for an island with a lighthouse." />
+  </picture>
 </p>
 
 <h1 align="center">Build a team of AI agents. Keep what they learn.</h1>
