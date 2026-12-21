@@ -286,22 +286,3 @@ func TestHandleChatMessages_ReadErrorIsNotEmptyHistory(t *testing.T) {
 		t.Errorf("request_id missing: %v", resp)
 	}
 }
-
-func TestCodexIPCBeforeStart(t *testing.T) {
-	s := newTestServerWithDeps(t)
-	s.container = &covFailingEnsureContainer{}
-	prev := checkCodexHost
-	defer func() { checkCodexHost = prev }()
-	checkCodexHost = func(adapter, profile string) error {
-		if adapter != "CODEX_CLI" || profile != "CODING" {
-			t.Fatal(adapter, profile)
-		}
-		return os.ErrPermission
-	}
-	req := httptest.NewRequest("POST", "/agents/agent-7/start", strings.NewReader(`{"crew_id":"crew1","cli_adapter":"CODEX_CLI","tool_profile":"CODING"}`))
-	rec := httptest.NewRecorder()
-	s.ipcMux.ServeHTTP(rec, req)
-	if rec.Code != 409 {
-		t.Fatal(rec.Code)
-	}
-}

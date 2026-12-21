@@ -179,18 +179,17 @@ func runNativeChat(t *testing.T) {
 	defer model.Close()
 	runtime := &artifactSyntheticRuntime{}
 	runtime.nativeExec = func(ctx context.Context, cfg provider.ExecConfig, mcp string) (*provider.ExecResult, error) {
-		// Keep the actual adapter prompt and flags. The networkless, unprivileged
-		// Docker container is the outer sandbox for this single test invocation.
+		// Keep the actual adapter prompt and flags. Like a crew container, the
+		// networkless, unprivileged Docker container is the isolation boundary.
 		i := slices.Index(cfg.Cmd, "codex")
 		if i < 0 || !strings.Contains(cfg.Cmd[len(cfg.Cmd)-1], nonce) {
 			return nil, fmt.Errorf("missing Codex chat prompt")
 		}
 		argv := slices.Clone(cfg.Cmd[i+1:])
 		sandbox := slices.Index(argv, "--sandbox")
-		if sandbox < 0 || sandbox+1 >= len(argv) || argv[sandbox+1] != "workspace-write" {
+		if sandbox < 0 || sandbox+1 >= len(argv) || argv[sandbox+1] != "danger-full-access" {
 			return nil, fmt.Errorf("unexpected Codex profile")
 		}
-		argv[sandbox+1] = "danger-full-access"
 		argv, replaced, err := localChatArgs(argv, model.URL)
 		if err != nil {
 			return nil, err

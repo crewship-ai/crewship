@@ -25,6 +25,8 @@ func checkCodexCrew(ctx context.Context, client *cli.Client, crew string) checkR
 	result := checkResult{name: "Codex shell", status: "WARN", detail: response.Codex.Summary()}
 	if r := response.Codex; r != nil && r.State == managedlaunch.Blocked {
 		result.status = "FAIL"
+	} else if r != nil && r.State == managedlaunch.Supported {
+		result.status = "OK"
 	}
 	if response.Codex == nil {
 		result.hint = "Check the crew ID, workspace access, login and server version."

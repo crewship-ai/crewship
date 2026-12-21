@@ -129,8 +129,8 @@ every crew; per-crew entries add to (and can override) them.
 
 Use `spec.crews[].mise` for the [Crew mise object](/manifest/crew#spec-mise)
 or `spec.crews[].devcontainer.mise` for legacy TOML or JSON text. Choose
-one form per crew. Set `spec.crews[].allow_codex_outer_sandbox` explicitly
-to grant or revoke [Codex consent](/manifest/crew#spec-allow_codex_outer_sandbox).
+one form per crew. `spec.crews[].allow_codex_outer_sandbox` is
+[deprecated](/manifest/crew#spec-allow_codex_outer_sandbox) and has no effect.
 Use `agents: []` for a crew without agents. When declaring mise or consent,
 you can also omit the agents list and leave an existing crew's name out.
 In upsert mode this preserves existing agents and MCP servers omitted from

@@ -124,14 +124,14 @@ func TestAcceptance_CredentialUpgradePreflightRetainedData(t *testing.T) {
 	if err := db.QueryRow(`SELECT COUNT(*) FROM credentials WHERE encrypted_value='not-a-decryptable-fixture-value'`).Scan(&count); err != nil || count != 2 {
 		t.Fatal("preflight changed stored credentials", err)
 	}
-	// Before the opt-in migration, no consent column existed. Inspection must
-	// remain read-only and treat its absence as no consent.
+	// The retired per-crew consent column is irrelevant: tool-enabled Codex
+	// uses the crew container boundary, so the legacy setting never blocks.
 	seed(`UPDATE agent_credentials SET env_var_name='NATIVE_OTHER_FILE' WHERE credential_id='up-file'`)
 	seed(`ALTER TABLE crews DROP COLUMN allow_codex_outer_sandbox`)
 	old := run()
 	agents := old["agents"].([]any)
-	if old["ready"] != false || len(agents) != 1 || agents[0].(map[string]any)["legacy_sandbox_blocked"] != true {
-		t.Fatalf("old schema inferred crew consent: %v", old)
+	if old["ready"] != true || len(agents) != 1 || agents[0].(map[string]any)["legacy_sandbox_blocked"] != false {
+		t.Fatalf("legacy Codex sandbox setting blocked an upgrade: %v", old)
 	}
 }
 

@@ -654,7 +654,6 @@ func (s *Server) mountAPIRouter(
 	// preflight; one deleted or revoked in between must not be written.
 	orch.SetCredentialLiveness(credentialsLive(deps.DB))
 	orch.SetManagedLaunchResolver(managedLaunchResolver(deps.DB))
-	orch.SetCodexSandboxPolicyResolver(codexSandboxPolicyResolver(deps.DB))
 	// Episodic embedder resolution. Injection (tests/fakes) wins;
 	// otherwise build an Ollama embedder when Keeper Ollama is
 	// actually configured. Gating on Keeper.Enabled — not just a

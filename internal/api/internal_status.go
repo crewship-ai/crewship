@@ -568,9 +568,6 @@ func (h *InternalHandler) CreateAgent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer func() { _ = tx.Rollback() }()
-	if !allowCodexSelection(w, r, tx, wsID, body.CrewID, body.CLIAdapter, body.ToolProfile) {
-		return
-	}
 	_, err = tx.ExecContext(r.Context(), `
 		INSERT INTO agents (id, workspace_id, crew_id, name, slug, description, role_title, agent_role,
 			cli_adapter, llm_provider, llm_model, tool_profile, system_prompt_legacy, status,

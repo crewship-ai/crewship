@@ -73,22 +73,18 @@ func (codexAdapter) BuildCommand(req AgentRunRequest) []string {
 		model = routed.ModelID
 	}
 
-	// MINIMAL is always read-only. Only host admission can authorize the
-	// crew-scoped outer-isolation mode after actual runtime preflight.
-	sandbox := "workspace-write"
+	// The crew container is the isolation boundary for every CLI, exactly as
+	// for Claude Code's --dangerously-skip-permissions. Codex's own nested
+	// namespace sandbox cannot be created inside an unprivileged crew
+	// container, so tool-enabled profiles run without it. MINIMAL stays
+	// read-only: it has no shell tools by design.
+	sandbox := "danger-full-access"
 	if req.ToolProfile == "MINIMAL" {
 		sandbox = "read-only"
-	} else if req.codexOuterSandbox {
-		sandbox = "danger-full-access"
 	}
 	// There is no interactive approver in exec. Deny escalation requests
 	// locally and leave Crewship authorization and proxy policy in force.
 	cmd = append(cmd, "--sandbox", sandbox, "--config", "approval_policy=never")
-	if sandbox == "workspace-write" {
-		network := codexSidecarTools(req) && req.runtimeNetworkKnown &&
-			(req.NetworkMode == "free" || req.NetworkMode == "restricted")
-		cmd = append(cmd, "--config", fmt.Sprintf("sandbox_workspace_write.network_access=%t", network))
-	}
 
 	if model != "" {
 		cmd = append(cmd, "--model", model)
