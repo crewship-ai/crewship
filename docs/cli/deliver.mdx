@@ -1,0 +1,35 @@
+---
+title: "deliver"
+description: "Let an agent deliver a file to a crew linked to its own."
+icon: "send"
+stability: stable
+tag: Stable
+---
+
+# `crewship deliver`
+
+An agent runs this inside its crew container to hand a file to a linked crew.
+The link must allow **Deliver files** (`read_write`) in that direction. The
+other crew finds the file in `/crew/shared/incoming/<sending crew slug>/`. A
+crew that has not run yet gets its shared folder created by the delivery.
+
+The command works only inside an agent run: it goes through the local sidecar,
+which adds the sending crew's identity, never a human profile.
+
+```bash
+crewship deliver report.md --crew research
+crewship deliver build/out.csv --crew research --as q4/out.csv
+```
+
+| Flag | Meaning |
+|---|---|
+| `--crew` | Slug of the linked crew. The links are listed at `http://127.0.0.1:9119/connections`. |
+| `--as` | Name or relative path in the other crew's incoming folder. Default: the file's name. |
+| `--sidecar` | Local sidecar HTTP origin, loopback only. Default `http://127.0.0.1:9119`. |
+
+Files are limited to 10 MB. The result is JSON with the stored `path` and
+`size`. A refusal names the reason, for example that the link allows work
+only, and exits with the authentication exit code.
+
+People set a link's file access in Settings > Crew links or with
+[`crewship crew file-access`](/cli/crew).

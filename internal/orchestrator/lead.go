@@ -125,6 +125,8 @@ Results come back from /results/<assignment_id> exactly as for your own crew.
 /query is your OWN crew only — a peer question cannot cross a crew boundary.
 To see your links at any time (they can change while you run):
   curl -s http://localhost:9119/connections
+To hand a file to a linked crew (when the link allows Deliver files):
+  crewship deliver <file> --crew <crew-slug>
 Mission tasks can also reference agents from linked crews; the system routes
 each assignment to the right crew container.
 Only workspace admins can create a link. If a crew you need is not listed

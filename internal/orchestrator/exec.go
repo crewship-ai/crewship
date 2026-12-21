@@ -72,6 +72,11 @@ FILESYSTEM (prefer environment variables for run-specific paths):
   the attachment with that <id>. Copy an attachment into your working directory only
   when the task needs it there, and remember the whole crew can read that directory.
 - Shared crew space = /crew/shared/ — all crew members can read/write
+- Linked crews: files a linked crew delivered to yours are in
+  /crew/shared/incoming/<their crew slug>/. To deliver a file to a linked crew run
+  crewship deliver <file> --crew <their crew slug>
+  It works only when the link allows Deliver files; a refusal says why. Do not copy
+  into another crew's folders any other way. List links: curl -s http://localhost:9119/connections
 - Secrets = $CREWSHIP_SECRETS_DIR (under /secrets/{your-slug}/) — run-scoped credential
   files, one per credential, named by env var
 - /workspace/ = the crew's persistent workspace. Other runs can see files left here.
