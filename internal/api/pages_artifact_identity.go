@@ -14,6 +14,14 @@ func anonymiseArtifactProjectIdentity(ctx context.Context, tx *sql.Tx, workspace
 	for _, step := range []struct{ table, statement string }{
 		{"artifact_project_message_intents", `DELETE FROM artifact_project_message_intents WHERE workspace_id=? AND human_user_id=?`},
 		{"artifact_project_run_consents", `DELETE FROM artifact_project_run_consents WHERE workspace_id=? AND human_user_id=?`},
+		// A source path can name the person, and later versions carry it on. This
+		// runs while the versions and the origin still say whose files they are.
+		{"artifact_version_files", `UPDATE artifact_version_files SET source_crew_id=NULL,source_path=NULL
+			WHERE workspace_id=?1 AND source_path IS NOT NULL AND (
+				page_id IN (SELECT page_id FROM artifact_project_origins WHERE workspace_id=?1 AND human_user_id=?2)
+				OR (page_id,source_path) IN (SELECT f.page_id,f.source_path FROM artifact_version_files f
+					JOIN artifact_versions v ON v.workspace_id=f.workspace_id AND v.page_id=f.page_id AND v.version=f.version
+					WHERE f.workspace_id=?1 AND v.actor IN (?2,'user:'||?2)))`},
 		{"artifact_versions", `UPDATE artifact_versions SET actor='erased' WHERE workspace_id=?1 AND actor IN (?2,'user:'||?2)`},
 		{"artifact_data_documents", `UPDATE artifact_data_documents SET updated_by='erased' WHERE workspace_id=?1 AND updated_by IN (?2,'user:'||?2)`},
 		{"artifact_data_runs", `UPDATE artifact_data_runs SET started_by='erased' WHERE workspace_id=?1 AND started_by IN (?2,'user:'||?2)`},

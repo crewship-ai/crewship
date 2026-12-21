@@ -77,11 +77,13 @@ func TestAttachedFilesFollowSourceSavesAndRestores(t *testing.T) {
 	if err != nil || !reflect.DeepEqual(v.Diff, &FilesDiff{Since: 2, Added: []string{}, Changed: []string{"photos/a.jpg"}, Removed: []string{"photos/b.jpg"}}) {
 		t.Fatalf("diff %+v %v", v.Diff, err)
 	}
-	for _, q := range []string{`UPDATE artifact_version_files SET path='x'`, `UPDATE artifact_file_blobs SET size_bytes=0`} {
+	for _, q := range []string{`UPDATE artifact_version_files SET path='x'`, `UPDATE artifact_version_files SET path='x',source_crew_id=NULL,source_path=NULL`, `UPDATE artifact_version_files SET source_path='x'`, `UPDATE artifact_file_blobs SET size_bytes=0`} {
 		if _, err = db.Exec(q); err == nil {
 			t.Errorf("%s was accepted", q)
 		}
 	}
+	_, err = db.Exec(`UPDATE artifact_version_files SET source_crew_id=NULL,source_path=NULL WHERE version=2`)
+	must(err)
 	// The per-row charges and the recompute agree, and deletion returns them.
 	u, err := RecomputeStorage(ctx, db.DB, true, nil)
 	if err != nil || u.Changed {

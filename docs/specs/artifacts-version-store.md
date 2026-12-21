@@ -72,7 +72,8 @@ stays on disk until its Page is deleted. Workspace and instance backups include
 it; a missing file is reported like a missing attachment.
 
 The crew and path a file was copied from are for the owner and workspace
-administrators only.
+administrators only. Erasing a person's data forgets it for the files they
+added; the files stay.
 
 The family is fixed by the first publication. A later attempt to write the same
 artifact through another family is refused, and the database refuses to change

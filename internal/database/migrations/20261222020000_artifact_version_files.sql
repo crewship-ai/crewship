@@ -34,12 +34,18 @@ WHEN NOT EXISTS(SELECT 1 FROM pages WHERE id=NEW.page_id AND workspace_id=NEW.wo
 BEGIN SELECT RAISE(ABORT,'artifact page workspace mismatch'); END;
 CREATE TRIGGER artifact_file_blob_immutable BEFORE UPDATE ON artifact_file_blobs
 BEGIN SELECT RAISE(ABORT,'artifact files are immutable'); END;
+-- The one permitted change is forgetting where a file came from, which an
+-- identity erasure needs. What a version contains never changes.
 CREATE TRIGGER artifact_version_file_immutable BEFORE UPDATE ON artifact_version_files
+WHEN NEW.source_crew_id IS NOT NULL OR NEW.source_path IS NOT NULL
+ OR NEW.workspace_id IS NOT OLD.workspace_id OR NEW.page_id IS NOT OLD.page_id OR NEW.version IS NOT OLD.version
+ OR NEW.path IS NOT OLD.path OR NEW.sha256 IS NOT OLD.sha256 OR NEW.media_type IS NOT OLD.media_type
 BEGIN SELECT RAISE(ABORT,'artifact version files are immutable'); END;
 
 -- Files count against the aggregate artifact storage budget; the expressions
--- are storageLaterSourcesSQL's. Neither table is ever updated.
+-- are storageLaterSourcesSQL's. Blob rows are never updated.
 CREATE TRIGGER artifact_file_blobs_storage_insert AFTER INSERT ON artifact_file_blobs BEGIN INSERT INTO artifact_storage_charge VALUES('i',NULL,NEW.workspace_id,0,coalesce(NEW.size_bytes,0)+coalesce(length(CAST(NEW.sha256 AS BLOB)),0)+128); END;
 CREATE TRIGGER artifact_file_blobs_storage_delete AFTER DELETE ON artifact_file_blobs BEGIN INSERT INTO artifact_storage_charge VALUES('d',OLD.workspace_id,NULL,coalesce(OLD.size_bytes,0)+coalesce(length(CAST(OLD.sha256 AS BLOB)),0)+128,0); END;
 CREATE TRIGGER artifact_version_files_storage_insert AFTER INSERT ON artifact_version_files BEGIN INSERT INTO artifact_storage_charge VALUES('i',NULL,NEW.workspace_id,0,coalesce(length(CAST(NEW.path AS BLOB)),0)+coalesce(length(CAST(NEW.sha256 AS BLOB)),0)+coalesce(length(CAST(NEW.media_type AS BLOB)),0)+coalesce(length(CAST(NEW.source_crew_id AS BLOB)),0)+coalesce(length(CAST(NEW.source_path AS BLOB)),0)+128); END;
 CREATE TRIGGER artifact_version_files_storage_delete AFTER DELETE ON artifact_version_files BEGIN INSERT INTO artifact_storage_charge VALUES('d',OLD.workspace_id,NULL,coalesce(length(CAST(OLD.path AS BLOB)),0)+coalesce(length(CAST(OLD.sha256 AS BLOB)),0)+coalesce(length(CAST(OLD.media_type AS BLOB)),0)+coalesce(length(CAST(OLD.source_crew_id AS BLOB)),0)+coalesce(length(CAST(OLD.source_path AS BLOB)),0)+128,0); END;
+CREATE TRIGGER artifact_version_files_storage_update AFTER UPDATE ON artifact_version_files BEGIN INSERT INTO artifact_storage_charge VALUES('u',OLD.workspace_id,NEW.workspace_id,coalesce(length(CAST(OLD.path AS BLOB)),0)+coalesce(length(CAST(OLD.sha256 AS BLOB)),0)+coalesce(length(CAST(OLD.media_type AS BLOB)),0)+coalesce(length(CAST(OLD.source_crew_id AS BLOB)),0)+coalesce(length(CAST(OLD.source_path AS BLOB)),0)+128,coalesce(length(CAST(NEW.path AS BLOB)),0)+coalesce(length(CAST(NEW.sha256 AS BLOB)),0)+coalesce(length(CAST(NEW.media_type AS BLOB)),0)+coalesce(length(CAST(NEW.source_crew_id AS BLOB)),0)+coalesce(length(CAST(NEW.source_path AS BLOB)),0)+128); END;
