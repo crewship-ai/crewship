@@ -18,6 +18,7 @@ import (
 	"golang.org/x/text/unicode/norm"
 
 	"github.com/crewship-ai/crewship/internal/avatarstyle"
+	"github.com/crewship-ai/crewship/internal/bedrock"
 	"github.com/crewship-ai/crewship/internal/database"
 	"github.com/crewship-ai/crewship/internal/encryption"
 	"github.com/crewship-ai/crewship/internal/journal"
@@ -354,6 +355,28 @@ func autoAssignCredentials(ctx context.Context, db *sql.DB, logger *slog.Logger,
 		emitFailure("row_iteration", "", iterErr)
 		return
 	}
+	// A model API key is metered. When the workspace also holds a login or
+	// subscription for the provider, the key must not be granted behind the
+	// caller's back: the runtime routes through a delivered key in preference
+	// to a login, so the agent would bill the key silently (#5991). Nobody
+	// chose that here — this runs for hire, templates, onboarding and agents
+	// creating agents as well as for an operator's --assign-credentials — so
+	// the key is left out and stays one explicit `credential assign` away.
+	// Only one credential takes a variable: a second key for the same slot
+	// is skipped rather than shadowed by the first in silence.
+	hasLogin := false
+	taken := map[string]bool{}
+	for _, c := range found {
+		if autoAssignIsLogin(c.credType, c.mode) {
+			hasLogin = true
+		}
+		if c.credType == "API_KEY" {
+			continue
+		}
+		if slot, ok := autoAssignSlot(agentProvider, c.credType, c.name, c.mode); ok {
+			taken[slot] = true
+		}
+	}
 	for _, c := range found {
 		// A PROVIDER_LOGIN (an OpenCode gateway or coding-plan account, a
 		// pasted key login) delivers under its provider's slot, not under
@@ -366,6 +389,17 @@ func autoAssignCredentials(ctx context.Context, db *sql.DB, logger *slog.Logger,
 			// No known slot for this provider/mode: skip rather than
 			// invent a name the delivery layer would misread.
 			continue
+		}
+		if c.credType == "API_KEY" {
+			if hasLogin || taken[slot] {
+				if logger != nil {
+					logger.Info("autoAssignCredentials: model key not assigned",
+						"workspace_id", wsID, "agent_id", agentID, "credential_id", c.id,
+						"login_present", hasLogin, "slot_taken", taken[slot])
+				}
+				continue
+			}
+			taken[slot] = true
 		}
 		if _, err := db.ExecContext(ctx, `
 			INSERT OR IGNORE INTO agent_credentials (id, agent_id, credential_id, env_var_name, created_at)
@@ -406,6 +440,19 @@ func autoAssignCredentials(ctx context.Context, db *sql.DB, logger *slog.Logger,
 	}
 }
 
+// autoAssignIsLogin reports a credential the agent's CLI authenticates with
+// as a login or subscription rather than a metered key: a CLI token (Claude
+// Code's OAuth token) or a provider login in any mode but api_key.
+func autoAssignIsLogin(credType, mode string) bool {
+	switch credType {
+	case "AI_CLI_TOKEN":
+		return true
+	case "PROVIDER_LOGIN":
+		return mode != "" && mode != providerlogin.ModeAPIKey
+	}
+	return false
+}
+
 // autoAssignTypes are the credential types autoAssignCredentials attaches.
 var autoAssignTypes = map[string]bool{"API_KEY": true, "AI_CLI_TOKEN": true, "PROVIDER_LOGIN": true}
 
@@ -413,9 +460,26 @@ var autoAssignTypes = map[string]bool{"API_KEY": true, "AI_CLI_TOKEN": true, "PR
 // under, and false when it would not attach it at all: a type it does not
 // auto-assign, or a PROVIDER_LOGIN with no known delivery slot for the
 // agent's provider and mode.
+//
+// A model API key takes its provider's key variable, the slot `credential
+// assign` gives it without --env-var-name (defaultGrantSlot). It used to
+// take the credential's display name, so "Claude key" was granted as an
+// environment variable no CLI reads, delivery dropped it, and the grant row
+// then blocked both the crew link and a later `credential assign` (409).
+// autoAssignCredentials gives it that variable only when nothing else
+// authenticates the provider: no login or subscription, and no other key
+// already holding the slot.
 func autoAssignSlot(agentProvider, credType, name, mode string) (string, bool) {
 	if !autoAssignTypes[credType] {
 		return "", false
+	}
+	if credType == "API_KEY" {
+		if providerlogin.Canonical(agentProvider) != bedrock.Provider {
+			if slot := providerlogin.DeliveryFor(agentProvider, providerlogin.ModeAPIKey).Target; slot != "" {
+				return slot, true
+			}
+		}
+		return name, true
 	}
 	if credType != "PROVIDER_LOGIN" {
 		return name, true

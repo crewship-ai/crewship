@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"time"
@@ -415,7 +416,7 @@ func (h *AgentHandler) AddCredential(w http.ResponseWriter, r *http.Request) {
 		id, agentID, req.CredentialID, req.EnvVarName, req.Priority, nowStr, expiresAt, leaseSource, leaseIssuedAt)
 	if err != nil {
 		h.logger.Error("add agent credential", "error", err)
-		replyError(w, http.StatusConflict, "Credential already assigned to agent")
+		replyError(w, http.StatusConflict, existingGrantConflict(r.Context(), h.db, agentID, req.CredentialID))
 		return
 	}
 
@@ -495,4 +496,25 @@ func defaultGrantSlot(ctx context.Context, db *sql.DB, credentialID, workspaceID
 		return providerlogin.DeliveryFor(provider, providerlogin.ModeAPIKey).Target, nil
 	}
 	return "", nil
+}
+
+// existingGrantConflict explains a refused second grant. The agent already
+// holds the credential; when the variable that grant asked for is not one
+// delivery can use (an older auto-assign stored the credential's display
+// name), the credential never reaches the agent, and the message says how to
+// replace the grant rather than leaving "already assigned" to contradict the
+// readiness check.
+func existingGrantConflict(ctx context.Context, db *sql.DB, agentID, credentialID string) string {
+	var existing string
+	if err := db.QueryRowContext(ctx, `SELECT env_var_name FROM agent_credentials WHERE agent_id = ? AND credential_id = ?`,
+		agentID, credentialID).Scan(&existing); err != nil {
+		return "Credential already assigned to agent"
+	}
+	if credname.Valid(existing) {
+		return fmt.Sprintf("Credential already assigned to agent as %s", existing)
+	}
+	if _, ok := credname.Canonical(existing); ok {
+		return fmt.Sprintf("Credential already assigned to agent as %q", existing)
+	}
+	return fmt.Sprintf("Credential already assigned to agent as %q, which is not an environment variable, so it is not delivered; unassign it and assign it again", existing)
 }

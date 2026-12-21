@@ -309,6 +309,10 @@ type deliveredSlotNotice struct {
 	// (credential_allowed_hosts.go); Hosts is that list. Never a value.
 	HostBound bool
 	Hosts     []string
+	// Source and Provider are the dropped row's, so a report can tell a crew
+	// share from a grant and a model key from an unrelated secret.
+	Source   int
+	Provider string
 }
 
 // logHandleOnlyWithheld is the one line every delivery path writes when it

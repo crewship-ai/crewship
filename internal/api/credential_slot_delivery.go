@@ -131,14 +131,14 @@ func planDeliverySlots(delivered []deliveredCredential) []deliverySlotPlan {
 		folded, reason, ok := derivedDeliverySlot(d)
 		if !ok {
 			plan[i].notice = &deliveredSlotNotice{
-				CredentialID: d.ID, Requested: requested,
+				CredentialID: d.ID, Requested: requested, Source: d.Source, Provider: d.Provider,
 				Reason: "the name cannot be an environment variable, and no variable can be derived from it",
 			}
 			continue
 		}
 		if holder, taken := claimedBy[folded]; taken {
 			plan[i].notice = &deliveredSlotNotice{
-				CredentialID: d.ID, Requested: requested, Wanted: folded,
+				CredentialID: d.ID, Requested: requested, Wanted: folded, Source: d.Source, Provider: d.Provider,
 				ConflictingCredentialID: holder,
 				Reason:                  "it would be delivered as " + folded + ", which credential " + holder + " already occupies",
 			}

@@ -21400,9 +21400,77 @@
             ],
             "type": "object"
           },
+          "not_delivered": {
+            "items": {
+              "properties": {
+                "credential_id": {
+                  "type": "string"
+                },
+                "credential_name": {
+                  "type": "string"
+                },
+                "provider": {
+                  "type": "string"
+                },
+                "reason": {
+                  "type": "string"
+                },
+                "requested_env_var_name": {
+                  "type": "string"
+                },
+                "source": {
+                  "type": "string"
+                }
+              },
+              "type": "object"
+            },
+            "type": "array"
+          },
           "notes": {
             "items": {
               "type": "string"
+            },
+            "type": "array"
+          },
+          "shared_env_vars": {
+            "items": {
+              "properties": {
+                "env_var_name": {
+                  "type": "string"
+                },
+                "unused": {
+                  "items": {
+                    "properties": {
+                      "credential_id": {
+                        "type": "string"
+                      },
+                      "credential_name": {
+                        "type": "string"
+                      },
+                      "source": {
+                        "type": "string"
+                      }
+                    },
+                    "type": "object"
+                  },
+                  "type": "array"
+                },
+                "used": {
+                  "properties": {
+                    "credential_id": {
+                      "type": "string"
+                    },
+                    "credential_name": {
+                      "type": "string"
+                    },
+                    "source": {
+                      "type": "string"
+                    }
+                  },
+                  "type": "object"
+                }
+              },
+              "type": "object"
             },
             "type": "array"
           }
@@ -21413,7 +21481,9 @@
           "adapter",
           "model_credential",
           "notes",
-          "host_bound_withheld"
+          "host_bound_withheld",
+          "not_delivered",
+          "shared_env_vars"
         ],
         "type": "object"
       },

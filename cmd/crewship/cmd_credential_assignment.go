@@ -3,7 +3,9 @@ package main
 import (
 	"bufio"
 	"fmt"
+	"net/http"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/crewship-ai/crewship/internal/cli"
@@ -68,6 +70,12 @@ var credAssignCmd = &cobra.Command{
 			return err
 		}
 		if err := cli.CheckError(resp); err != nil {
+			// The agent already holds the credential under a name delivery
+			// cannot use: spell out the two commands that replace the grant.
+			if resp.StatusCode == http.StatusConflict && strings.Contains(err.Error(), "not delivered") {
+				return fmt.Errorf("%w\n  crewship credential unassign %s %s\n  crewship credential assign %s %s",
+					err, shellArg(args[0]), shellArg(args[1]), shellArg(args[0]), shellArg(args[1]))
+			}
 			return err
 		}
 		resp.Body.Close()
