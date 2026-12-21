@@ -15,14 +15,21 @@ import (
 )
 
 // slowPreparingWordEngine is a Word engine whose one-time preparation takes
-// prepare. It refuses to run before it was prepared and counts preparations.
+// prepare. It refuses to run before it was prepared, counts preparations and
+// records the most that ever ran at once.
 type slowPreparingWordEngine struct {
 	wordProfileTestEngine
 	prepare  time.Duration
 	prepared atomic.Int32
+	running  atomic.Int32
+	overlap  atomic.Int32
 }
 
 func (e *slowPreparingWordEngine) Prepare(context.Context) error {
+	if n := e.running.Add(1); n > 1 {
+		e.overlap.Store(n)
+	}
+	defer e.running.Add(-1)
 	time.Sleep(e.prepare)
 	e.prepared.Add(1)
 	return nil
@@ -55,10 +62,15 @@ func TestCraftWordValidatesRightAfterActivationWithASlowPreparation(t *testing.T
 	initial := []byte("{\n  \"text\": \"Word profile one\"\n}\n")
 	edited := []byte(`{"text":"Word profile one edited"}`)
 	testCraftWordProfilesAcrossDefaultChange(t, old, next, initial, edited)
-	// The helper opens a second router over the same engines after a shutdown (which releases
-	// them), so each router prepares an engine once; Run itself refuses an unprepared engine.
-	if oldEngine.prepared.Load() == 0 || nextEngine.prepared.Load() == 0 || nextEngine.prepared.Load() > 2 {
+	// How many times an engine is prepared depends on how many routers the helper
+	// opens over it (each releases its engines at shutdown); what must hold is that
+	// a request never starts a second compile next to a running one, and that every
+	// run found its engine prepared (Run refuses otherwise).
+	if oldEngine.prepared.Load() == 0 || nextEngine.prepared.Load() == 0 {
 		t.Fatalf("preparations: old %d, new %d", oldEngine.prepared.Load(), nextEngine.prepared.Load())
+	}
+	if n := max(oldEngine.overlap.Load(), nextEngine.overlap.Load()); n > 1 {
+		t.Fatalf("%d preparations of one engine ran at once", n)
 	}
 }
 
