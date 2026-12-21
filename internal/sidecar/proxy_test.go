@@ -110,6 +110,10 @@ func TestProxyBlocksNonAllowedDomain(t *testing.T) {
 	if !strings.Contains(w.Body.String(), "domain not allowed") {
 		t.Errorf("expected domain not allowed message, got %q", w.Body.String())
 	}
+	// The agent sees the reason in plain words, not only the code.
+	if !strings.Contains(w.Body.String(), "Blocked by this crew's network policy") {
+		t.Errorf("expected the plain reason, got %q", w.Body.String())
+	}
 }
 
 func TestProxyBlocksConnectNonAllowed(t *testing.T) {
