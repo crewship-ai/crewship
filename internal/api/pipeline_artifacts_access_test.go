@@ -18,7 +18,7 @@ type runArtifactAccessRig struct {
 	ws, crew         string
 	owner            string
 	fileID, textID   string
-	publish          func(executionCrew, output string)
+	publish          func(output string)
 	sharedFolderPath string
 }
 
@@ -47,13 +47,13 @@ func newRunArtifactAccessRig(t *testing.T) *runArtifactAccessRig {
 	}
 	rig := &runArtifactAccessRig{t: t, h: h, db: db, ws: ws, crew: crew, owner: owner, sharedFolderPath: shared}
 	publisher := NewRoutineArtifactPublisher(db, root)
-	rig.publish = func(executionCrew, output string) {
+	rig.publish = func(output string) {
 		t.Helper()
-		if err := publisher.PublishRunArtifacts(t.Context(), ws, executionCrew, "access_run", "access_execution", output, "available"); err != nil {
+		if err := publisher.PublishRunArtifacts(t.Context(), ws, crew, "access_run", "access_execution", output, "available"); err != nil {
 			t.Fatal(err)
 		}
 	}
-	rig.publish(crew, `{"artifacts":[
+	rig.publish(`{"artifacts":[
 		{"kind":"file","path":"/crew/shared/report.txt","content":"file note"},
 		{"kind":"text","label":"Summary","content":"open summary","url":"https://example.test/summary"}]}`)
 	for label, id := range map[string]*string{"report.txt": &rig.fileID, "Summary": &rig.textID} {
@@ -150,7 +150,7 @@ func TestRunArtifacts_MemoryFolderIsNotPublished(t *testing.T) {
 	for _, path := range []string{".memory/a.md", "./.memory/a.md", ".memory//a.md", "x/../.memory/a.md"} {
 		t.Run(path, func(t *testing.T) {
 			full := "/crew/shared/" + path
-			rig.publish(rig.crew, `{"artifacts":[{"kind":"file","path":"`+full+`"}]}`)
+			rig.publish(`{"artifacts":[{"kind":"file","path":"` + full + `"}]}`)
 			var state, sha string
 			if err := rig.db.QueryRow(`SELECT state,sha256 FROM pipeline_run_artifacts WHERE source=?`, full).Scan(&state, &sha); err != nil {
 				t.Fatal(err)
@@ -159,5 +159,85 @@ func TestRunArtifacts_MemoryFolderIsNotPublished(t *testing.T) {
 				t.Errorf("published: state=%s sha=%q", state, sha)
 			}
 		})
+	}
+}
+
+// An output whose crew was never recorded opens for OWNER and ADMIN only, even
+// for a member of the routine's crew.
+func TestRunArtifacts_UnknownCrewIsOwnerAndAdminOnly(t *testing.T) {
+	rig := newRunArtifactAccessRig(t)
+	execOrFatal(t, rig.db, `UPDATE pipeline_run_artifacts SET crew_id=NULL`)
+	for _, tc := range []struct {
+		user, role string
+		want       int
+	}{{rig.owner, "OWNER", 200}, {"outside", "ADMIN", 200}, {"inside", "MANAGER", 403}, {"inside", "MEMBER", 403}} {
+		for _, query := range []string{"?download=" + rig.fileID, "?artifact_id=" + rig.fileID} {
+			if rr := rig.get(tc.user, tc.role, query); rr.Code != tc.want {
+				t.Errorf("%s %s: got %d, want %d", tc.role, query, rr.Code, tc.want)
+			}
+		}
+		if got := rig.sources(tc.user, tc.role)["report.txt"]; (got != "") != (tc.want == 200) {
+			t.Errorf("%s: source %q", tc.role, got)
+		}
+	}
+}
+
+// The row records the crew whose storage was read, also when an accepted step
+// takes over the draft of its agent attempt. Other kinds record none.
+func TestRunArtifacts_RecordsTheCrewThatWasRead(t *testing.T) {
+	rig := newRunArtifactAccessRig(t)
+	crewOf := func(id string) string {
+		t.Helper()
+		var crew string
+		if err := rig.db.QueryRow(`SELECT COALESCE(crew_id,'') FROM pipeline_run_artifacts WHERE id=?`, id).Scan(&crew); err != nil {
+			t.Fatal(err)
+		}
+		return crew
+	}
+	if got := crewOf(rig.fileID); got != rig.crew {
+		t.Errorf("file crew = %q, want %q", got, rig.crew)
+	}
+	if got := crewOf(rig.textID); got != "" {
+		t.Errorf("text crew = %q, want none", got)
+	}
+	execOrFatal(t, rig.db, `INSERT INTO pipeline_step_executions(id,run_id,parent_execution_id,step_id,execution_path,attempt,kind,status,started_at) VALUES
+		('step','access_run',NULL,'ask','/ask',1,'agent_run','completed','2026-12-20T00:00:00Z'),
+		('attempt','access_run','step','agent','/ask/agent',1,'agent_attempt','completed','2026-12-20T00:00:00Z')`)
+	publisher := NewRoutineArtifactPublisher(rig.db, rig.h.storagePath)
+	output := `{"artifacts":[{"kind":"file","path":"/crew/shared/report.txt"}]}`
+	for _, p := range []struct{ execution, state string }{{"attempt", "draft"}, {"step", "available"}} {
+		if err := publisher.PublishRunArtifacts(t.Context(), rig.ws, rig.crew, "access_run", p.execution, output, p.state); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var id, state string
+	if err := rig.db.QueryRow(`SELECT id,state FROM pipeline_run_artifacts WHERE step_execution_id='attempt'`).Scan(&id, &state); err != nil {
+		t.Fatal(err)
+	}
+	if got := crewOf(id); state != "available" || got != rig.crew {
+		t.Errorf("promoted output: state=%s crew=%q", state, got)
+	}
+}
+
+func TestDeclaredSharedPath(t *testing.T) {
+	for path, want := range map[string]string{
+		"/crew/shared/report.md":          "report.md",
+		"/crew/shared/./a//b.md":          "a/b.md",
+		"/crew/shared/x/../report.md":     "report.md",
+		"/crew/shared/.memory-notes/a.md": ".memory-notes/a.md",
+		"/crew/shared/.memory":            "",
+		"/crew/shared/.memory/a.md":       "",
+		"/crew/shared/./.memory/a.md":     "",
+		"/crew/shared/.memory//a.md":      "",
+		"/crew/shared//.memory/a.md":      "",
+		"/crew/shared/x/../.memory/a.md":  "",
+		"/crew/shared/../../other/a.md":   "",
+		"/crew/other/a.md":                "",
+		"report.md":                       "",
+	} {
+		got, ok := declaredSharedPath(path)
+		if got != want || ok != (want != "") {
+			t.Errorf("%s: got %q %v, want %q", path, got, ok, want)
+		}
 	}
 }

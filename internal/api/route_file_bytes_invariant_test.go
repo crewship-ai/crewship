@@ -71,7 +71,9 @@ var fileBytesFunnelHandlers = map[string]string{
 // source, not assumed from its name.
 var fileBytesExemptHandlers = map[string]string{
 	"PipelineHandler.RoutineCalendarICS": "renders the calendar events from the database (schedules, pending starts, run rows) as text/calendar; it reads no file from crew or agent storage",
-	"PipelineHandler.RunArtifacts":       "reads an immutable workspace-scoped content-addressed blob; original file snapshots are confined to crew shared storage using os.Root",
+	"PipelineHandler.RunArtifacts": "reads an immutable workspace-scoped content-addressed blob after requireCrewReach on the row's " +
+		"crew_id (the crew whose storage was read; unknown = OWNER/ADMIN only); snapshots are confined to that crew's " +
+		"shared storage using os.Root and declaredSharedPath, which refuses the memory folder",
 	"AttachmentHandler.Download": "reads a content-addressed blob keyed by workspace_id+sha256 " +
 		"(readAttachmentBlob, attachments.go) — never touches the crew/agent output tree at all",
 	"MemoryPortabilityHandler.Export": "reads through memport.ReadSource(FormatCrewship); readCrewship " +
