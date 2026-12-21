@@ -44,7 +44,7 @@ func (r *Router) newDoctorHandler() *DoctorHandler {
 		},
 		pingRuntime: r.doctorPing(),
 		dataDir: func() (string, error) {
-			d, err := database.DefaultDataDir()
+			d, err := database.ResolveDefaultDataDir()
 			if err != nil {
 				return "", err
 			}

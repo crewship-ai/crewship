@@ -155,6 +155,18 @@ func TestDoctor_WorkspaceFaults(t *testing.T) {
 		VALUES ('ag-ghost', ?, ?, 'Ghost', 'ghost', 'CLAUDE_CODE', 'ANTHROPIC', 'RUNNING')`, r.crew, r.ws)
 	execOrFatal(t, r.db, `INSERT INTO agents (id, crew_id, workspace_id, name, slug, cli_adapter, llm_provider, status)
 		VALUES ('ag-err', ?, ?, 'Err', 'err', 'CLAUDE_CODE', 'ANTHROPIC', 'ERROR')`, r.crew, r.ws)
+	// A healthy RUNNING agent: its run is open in the journal and, like most
+	// runs, has no work item. It must not be reported.
+	execOrFatal(t, r.db, `INSERT INTO agents (id, crew_id, workspace_id, name, slug, cli_adapter, llm_provider, status)
+		VALUES ('ag-busy', ?, ?, 'Busy', 'busy', 'CLAUDE_CODE', 'ANTHROPIC', 'RUNNING')`, r.crew, r.ws)
+	execOrFatal(t, r.db, `INSERT INTO journal_entries (id, workspace_id, agent_id, entry_type, actor_type, summary, trace_id)
+		VALUES ('je-busy', ?, 'ag-busy', 'run.started', 'agent', 'run', 'tr-busy')`, r.ws)
+	// A RUNNING agent whose only run already finished is a ghost too.
+	execOrFatal(t, r.db, `INSERT INTO agents (id, crew_id, workspace_id, name, slug, cli_adapter, llm_provider, status)
+		VALUES ('ag-done', ?, ?, 'Done', 'done', 'CLAUDE_CODE', 'ANTHROPIC', 'RUNNING')`, r.crew, r.ws)
+	execOrFatal(t, r.db, `INSERT INTO journal_entries (id, workspace_id, agent_id, entry_type, actor_type, summary, trace_id)
+		VALUES ('je-done-1', ?, 'ag-done', 'run.started', 'agent', 'run', 'tr-done'),
+		       ('je-done-2', ?, 'ag-done', 'run.completed', 'agent', 'run', 'tr-done')`, r.ws, r.ws)
 
 	// A network request waiting for an hour.
 	execOrFatal(t, r.db, `INSERT INTO crew_network_requests (id, crew_id, host, port, created_at, last_requested_at)
@@ -172,8 +184,9 @@ func TestDoctor_WorkspaceFaults(t *testing.T) {
 	if len(c.Next) != 1 || c.Next[0] != "crewship work get work-stale" {
 		t.Fatalf("a fresh lease was reported stuck, or the stale one was not: %+v", c)
 	}
-	if c = findCheck(t, out, "AGENT_RUNNING_WITHOUT_WORK"); !strings.Contains(c.Message, "ghost") {
-		t.Fatalf("running without work = %+v", c)
+	if c = findCheck(t, out, "AGENT_RUNNING_WITHOUT_RUN"); !strings.Contains(c.Message, "ghost") ||
+		!strings.Contains(c.Message, "done") || strings.Contains(c.Message, "busy") {
+		t.Fatalf("running without a run = %+v", c)
 	}
 	if c = findCheck(t, out, "AGENT_ERROR"); !strings.Contains(c.Message, "err") {
 		t.Fatalf("agent error = %+v", c)
@@ -202,7 +215,7 @@ func TestDoctor_InstanceChecks(t *testing.T) {
 	r := newDocRig(t)
 	r.h.isInstance = func(*http.Request) bool { return true }
 	r.h.pingRuntime = func(context.Context) error {
-		return errors.New("lookup docker-socket-proxy on 127.0.0.11:53: no such host (auth sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJKL)")
+		return errors.New("dial tcp://operator:hunter2pass@docker-socket-proxy:2375: lookup docker-socket-proxy on 127.0.0.11:53: no such host (auth sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJKL)")
 	}
 	r.h.diskUsage = func(string) (diskusage.Stats, error) {
 		return diskusage.Stats{TotalBytes: 100 << 30, FreeBytes: 1 << 30}, nil
@@ -216,6 +229,9 @@ func TestDoctor_InstanceChecks(t *testing.T) {
 	c := findCheck(t, out, "RUNTIME_UNREACHABLE")
 	if c.Status != doctorFail || !strings.Contains(c.Message, "docker-socket-proxy") {
 		t.Fatalf("runtime = %+v", c)
+	}
+	if strings.Contains(body, "hunter2pass") || strings.Contains(body, "operator:") {
+		t.Fatalf("URL userinfo reached the output: %s", body)
 	}
 	if strings.Contains(body, "sk-ant-api03-abcdefghijklmnopqrstuvwxyz") {
 		t.Fatalf("a secret in a dependency error reached the output: %s", body)
@@ -298,6 +314,31 @@ func TestDoctor_CodesAreListedAndDocumented(t *testing.T) {
 	for _, c := range doctorCodes {
 		if !strings.Contains(string(doc), "`"+c+"`") {
 			t.Errorf("code %s is not documented in docs/cli/doctor.mdx", c)
+		}
+	}
+}
+
+// Agents the check never looked at are not reported as passing.
+func TestDoctor_UncheckedAgentsAreNotAPass(t *testing.T) {
+	r := newDocRig(t)
+	execOrFatal(t, r.db, `INSERT INTO agents (id, crew_id, workspace_id, name, slug, cli_adapter, llm_provider)
+		VALUES ('ag-x', ?, ?, 'X', 'x', 'CLAUDE_CODE', 'ANTHROPIC')`, r.crew, r.ws)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	c := r.h.checkModelCredentials(httptest.NewRequest("GET", "/api/v1/doctor", nil).WithContext(ctx), r.ws)
+	if c.Status == doctorPass {
+		t.Fatalf("a check that read nothing passed: %+v", c)
+	}
+}
+
+// A failed ledger read is reported as not read, never as "no work is stuck".
+func TestDoctor_UnreadLedgerIsNotOK(t *testing.T) {
+	r := newDocRig(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	for _, c := range r.h.checkWork(ctx, r.ws) {
+		if c.Code == "WORK_OK" {
+			t.Fatalf("an unread ledger passed: %+v", c)
 		}
 	}
 }

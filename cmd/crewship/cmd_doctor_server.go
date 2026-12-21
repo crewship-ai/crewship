@@ -4,8 +4,10 @@ package main
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/crewship-ai/crewship/internal/cli"
 )
@@ -35,11 +37,22 @@ func runServerDoctorChecks(ctx context.Context) []checkResult {
 	return serverDoctorChecks(ctx, newAPIClient())
 }
 
-func serverDoctorChecks(_ context.Context, client *cli.Client) []checkResult {
+// serverDoctorTimeout bounds the whole server mode, workspace lookup
+// included. The server answers within its own 8 s budget.
+const serverDoctorTimeout = 10 * time.Second
+
+func serverDoctorChecks(ctx context.Context, client *cli.Client) []checkResult {
 	const name = "server checks"
-	resp, err := client.Get("/api/v1/doctor")
+	ctx, cancel := context.WithTimeout(ctx, serverDoctorTimeout)
+	defer cancel()
+	resp, err := client.WithContext(ctx).Get("/api/v1/doctor")
 	if err != nil {
-		return []checkResult{{name: name, status: "INFO", code: "SERVER_UNREACHABLE", detail: "skipped (the server did not answer)"}}
+		var wsErr *cli.WorkspaceNotFoundError
+		if errors.As(err, &wsErr) {
+			return []checkResult{{name: name, status: "INFO", code: "SERVER_WORKSPACE_NOT_FOUND",
+				detail: "skipped (the selected workspace was not found)", next: []string{"crewship workspace list"}}}
+		}
+		return []checkResult{{name: name, status: "INFO", code: "SERVER_UNREACHABLE", detail: "skipped (the server did not answer in time)"}}
 	}
 	switch resp.StatusCode {
 	case http.StatusUnauthorized:

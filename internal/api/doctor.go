@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -50,9 +51,9 @@ var doctorCodes = []string{
 	"DISK_IMAGES_OK", "DISK_IMAGES_LOW", "DISK_IMAGES_UNKNOWN",
 	"CATALOG_VERSION",
 	"AUDIT_RESEAL_OK", "AUDIT_RESEAL_PENDING",
-	"WORK_OK", "WORK_NEEDS_RECONCILIATION", "WORK_LEASE_EXPIRED",
-	"AGENT_STATE_OK", "AGENT_RUNNING_WITHOUT_WORK", "AGENT_ERROR",
-	"MODEL_CREDENTIALS_OK", "MODEL_CREDENTIAL_MISSING",
+	"WORK_OK", "WORK_NEEDS_RECONCILIATION", "WORK_LEASE_EXPIRED", "WORK_NOT_READ",
+	"AGENT_STATE_OK", "AGENT_RUNNING_WITHOUT_RUN", "AGENT_ERROR",
+	"MODEL_CREDENTIALS_OK", "MODEL_CREDENTIAL_MISSING", "MODEL_CREDENTIALS_PARTIAL",
 	"NETWORK_REQUESTS_OK", "NETWORK_REQUESTS_PENDING",
 	"CREW_CONTAINERS_OK", "CREW_CONTAINER_ERROR", "CREW_CONTAINERS_NOT_PROBED",
 }
@@ -112,10 +113,15 @@ const (
 	doctorMaxCrews      = 50
 	doctorListedIDs     = 5
 	doctorCheckDeadline = 5 * time.Second
+	// doctorBudget bounds the whole request below the CLI's own 10 s probe
+	// deadline, so a slow check costs its own row, not the answer.
+	doctorBudget = 8 * time.Second
 )
 
 func (h *DoctorHandler) Get(w http.ResponseWriter, r *http.Request) {
-	ctx := r.Context()
+	ctx, cancel := context.WithTimeout(r.Context(), doctorBudget)
+	defer cancel()
+	r = r.WithContext(ctx)
 	instance := h.isInstance != nil && h.isInstance(r)
 	ws := WorkspaceIDFromContext(ctx)
 	workspace := ws != "" && (instance || canRole(RoleFromContext(ctx), "manage"))
@@ -148,9 +154,15 @@ func (h *DoctorHandler) Get(w http.ResponseWriter, r *http.Request) {
 // (a Docker host URL with userinfo, an SDK error quoting a header) are the
 // only free text in the output, and they get the same redaction as logs.
 func redactDoctorText(s string) string {
+	s = urlUserinfo.ReplaceAllString(s, "${1}***@")
 	out, _ := lookout.Redact(s)
 	return out
 }
+
+// urlUserinfo matches the user:password@ part of any URL in free text (a
+// DOCKER_HOST like tcp://user:pass@host:2376 quoted in a dial error), which
+// lookout's token shapes do not cover.
+var urlUserinfo = regexp.MustCompile(`([A-Za-z][A-Za-z0-9+.-]*://)[^/@\s]+@`)
 
 func withDeadline(ctx context.Context) (context.Context, context.CancelFunc) {
 	return context.WithTimeout(ctx, doctorCheckDeadline)
@@ -353,23 +365,35 @@ func workGetNext(ids []string) []string {
 
 func (h *DoctorHandler) checkWork(ctx context.Context, ws string) []doctorCheck {
 	var out []doctorCheck
+	notRead := func(err error) []doctorCheck {
+		return []doctorCheck{{Code: "WORK_NOT_READ", Status: doctorInfo, Scope: "workspace", Name: "work ledger",
+			Message: "work ledger not read: " + err.Error()}}
+	}
+	// The state term repeats idx_work_items_workspace_live's predicate so the
+	// partial index serves the query instead of a scan of every item.
 	ids, n, err := h.queryIDs(ctx, `SELECT id FROM work_items
-		WHERE workspace_id = ? AND state = 'needs_reconciliation' ORDER BY updated_at`, ws)
+		WHERE workspace_id = ? AND state IN ('starting','running','needs_reconciliation')
+		  AND state = 'needs_reconciliation' ORDER BY updated_at`, ws)
 	if err != nil {
-		return []doctorCheck{{Code: "WORK_OK", Status: doctorInfo, Scope: "workspace", Name: "work ledger", Message: "work ledger not read: " + err.Error()}}
+		return notRead(err)
 	}
 	if n > 0 {
 		out = append(out, doctorCheck{Code: "WORK_NEEDS_RECONCILIATION", Status: doctorWarn, Scope: "workspace", Name: "work ledger",
 			Message: fmt.Sprintf("%d work item(s) lost their runtime (for example to a server restart) and hold their agent until someone resolves them", n),
 			Next:    workGetNext(ids)})
 	}
+	// Driven from idx_work_attempts_live (live attempts by lease expiry), so
+	// only attempts whose lease already lapsed are visited.
 	cutoff := tsformat.Format(h.now().Add(-doctorLeaseGrace))
-	ids, m, err := h.queryIDs(ctx, `SELECT w.id FROM work_items w
-		WHERE w.workspace_id = ? AND w.state IN ('starting','running','waiting')
-		  AND EXISTS (SELECT 1 FROM work_attempts a WHERE a.work_id = w.id AND a.ended_at IS NULL
-		              AND a.lease_expires_at IS NOT NULL AND a.lease_expires_at < ?)
-		ORDER BY w.updated_at`, ws, cutoff)
-	if err == nil && m > 0 {
+	ids, m, err := h.queryIDs(ctx, `SELECT w.id FROM work_attempts a
+		JOIN work_items w ON w.id = a.work_id
+		WHERE a.ended_at IS NULL AND a.lease_expires_at < ?
+		  AND w.workspace_id = ? AND w.state IN ('starting','running')
+		ORDER BY a.lease_expires_at`, cutoff, ws)
+	if err != nil {
+		return notRead(err)
+	}
+	if m > 0 {
 		out = append(out, doctorCheck{Code: "WORK_LEASE_EXPIRED", Status: doctorWarn, Scope: "workspace", Name: "work ledger",
 			Message: fmt.Sprintf("%d running work item(s) have a lease that lapsed more than %d minutes ago without being reconciled", m, int(doctorLeaseGrace.Minutes())),
 			Next:    workGetNext(ids)})
@@ -383,10 +407,22 @@ func (h *DoctorHandler) checkWork(ctx context.Context, ws string) []doctorCheck 
 
 func (h *DoctorHandler) checkAgentStates(ctx context.Context, ws string) []doctorCheck {
 	var out []doctorCheck
+	// An agent is RUNNING while the journal holds a run.started without its
+	// terminal entry; that is how the server sets the status
+	// (internal_runs.go), and a run need not have a work item. The query
+	// visits only RUNNING agents (idx_agent_status) and their own journal
+	// rows (idx_journal_agent_ts).
 	slugs, n, err := h.queryIDs(ctx, `SELECT a.slug FROM agents a
-		WHERE a.workspace_id = ? AND a.deleted_at IS NULL AND a.status = 'RUNNING'
-		  AND NOT EXISTS (SELECT 1 FROM work_items w WHERE w.agent_id = a.id
-		                  AND w.state IN ('queued','starting','running','waiting','retry_wait','needs_reconciliation'))
+		WHERE a.status = 'RUNNING' AND a.workspace_id = ? AND a.deleted_at IS NULL
+		  AND NOT EXISTS (
+		    SELECT 1 FROM journal_entries je1
+		    WHERE je1.agent_id = a.id AND je1.workspace_id = a.workspace_id
+		      AND je1.entry_type = 'run.started'
+		      AND NOT EXISTS (
+		        SELECT 1 FROM journal_entries je2
+		        WHERE je2.trace_id = je1.trace_id AND je2.workspace_id = je1.workspace_id
+		          AND je2.entry_type IN ('run.completed','run.failed','run.cancelled','run.timeout','run.recovered_stop')
+		          AND (je2.entry_type <> 'run.recovered_stop' OR je2.agent_id = je1.agent_id)))
 		ORDER BY a.slug`, ws)
 	if err != nil {
 		return []doctorCheck{{Code: "AGENT_STATE_OK", Status: doctorInfo, Scope: "workspace", Name: "agent states", Message: "agents not read: " + err.Error()}}
@@ -396,8 +432,8 @@ func (h *DoctorHandler) checkAgentStates(ctx context.Context, ws string) []docto
 		for _, s := range slugs {
 			next = append(next, "crewship agent get "+s)
 		}
-		out = append(out, doctorCheck{Code: "AGENT_RUNNING_WITHOUT_WORK", Status: doctorWarn, Scope: "workspace", Name: "agent states",
-			Message: fmt.Sprintf("%d agent(s) show RUNNING but no work item is live for them: %s", n, strings.Join(slugs, ", ")),
+		out = append(out, doctorCheck{Code: "AGENT_RUNNING_WITHOUT_RUN", Status: doctorWarn, Scope: "workspace", Name: "agent states",
+			Message: fmt.Sprintf("%d agent(s) show RUNNING but have no run in progress: %s", n, strings.Join(slugs, ", ")),
 			Next:    next})
 	}
 	slugs, n, err = h.queryIDs(ctx, `SELECT slug FROM agents
@@ -413,7 +449,7 @@ func (h *DoctorHandler) checkAgentStates(ctx context.Context, ws string) []docto
 	}
 	if len(out) == 0 {
 		out = append(out, doctorCheck{Code: "AGENT_STATE_OK", Status: doctorPass, Scope: "workspace", Name: "agent states",
-			Message: "agent states agree with the work ledger"})
+			Message: "agent states agree with their runs"})
 	}
 	return out
 }
@@ -422,6 +458,11 @@ func (h *DoctorHandler) checkModelCredentials(r *http.Request, ws string) doctor
 	c := doctorCheck{Scope: "workspace", Name: "model credentials"}
 	ctx, cancel := withDeadline(r.Context())
 	defer cancel()
+	var total int
+	if err := h.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM agents WHERE workspace_id = ? AND deleted_at IS NULL`, ws).Scan(&total); err != nil {
+		c.Code, c.Status, c.Message = "MODEL_CREDENTIALS_PARTIAL", doctorInfo, "agents not read: "+err.Error()
+		return c
+	}
 	rows, err := h.db.QueryContext(ctx, `SELECT id, slug FROM agents
 		WHERE workspace_id = ? AND deleted_at IS NULL ORDER BY slug LIMIT ?`, ws, doctorMaxAgents)
 	if err != nil {
@@ -457,12 +498,17 @@ func (h *DoctorHandler) checkModelCredentials(r *http.Request, ws string) doctor
 			missing = append(missing, a.slug)
 		}
 	}
+	unchecked := total - checked
 	if len(missing) == 0 {
-		c.Code, c.Status = "MODEL_CREDENTIALS_OK", doctorPass
-		c.Message = fmt.Sprintf("every checked agent (%d) receives a credential for its model", checked)
-		if checked < len(agents) {
-			c.Message += fmt.Sprintf("; %d not checked in time", len(agents)-checked)
+		if unchecked > 0 {
+			// Silence about agents that were never looked at is not a pass.
+			c.Code, c.Status = "MODEL_CREDENTIALS_PARTIAL", doctorInfo
+			c.Message = fmt.Sprintf("%d of %d agent(s) checked receive a credential for their model; %d not checked (time limit, a read error, or more than %d agents)",
+				checked, total, unchecked, doctorMaxAgents)
+			return c
 		}
+		c.Code, c.Status = "MODEL_CREDENTIALS_OK", doctorPass
+		c.Message = fmt.Sprintf("every agent (%d) receives a credential for its model", checked)
 		return c
 	}
 	sort.Strings(missing)
@@ -473,6 +519,9 @@ func (h *DoctorHandler) checkModelCredentials(r *http.Request, ws string) doctor
 	c.Code, c.Status = "MODEL_CREDENTIAL_MISSING", doctorFail
 	c.Message = fmt.Sprintf("%d agent(s) receive no credential for their model, so their first model call fails: %s",
 		len(missing), strings.Join(missing, ", "))
+	if unchecked > 0 {
+		c.Message += fmt.Sprintf(" (%d agent(s) not checked)", unchecked)
+	}
 	for _, s := range listed {
 		c.Next = append(c.Next, "crewship agent credential-readiness "+s)
 	}
