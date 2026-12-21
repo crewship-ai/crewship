@@ -1,6 +1,9 @@
 package devcontainer
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"path"
 	"slices"
@@ -87,11 +90,74 @@ func (r *ProvisionResult) CheckCatalogSelection(plan AdapterCLIPlan) error {
 		if observed == "" {
 			observed = "unknown"
 		}
-		return fmt.Errorf("CLI version check failed for %s: expected %s, observed %s. Check the installer and PATH, then rebuild the environment without cache", cli.Binary, cli.Version, observed)
+		return &CatalogVersionError{Err: fmt.Errorf("CLI version check failed for %s: expected %s, observed %s. Check the installer and PATH, then rebuild the environment without cache (crewship crew rebuild, or Rebuild in the crew's environment)", cli.Binary, cli.Version, observed)}
 	}
 	return nil
 }
 
 func includesSelection(checked []AdapterCLI, want AdapterCLI) bool {
 	return slices.ContainsFunc(checked, func(cli AdapterCLI) bool { return cli.Binary == want.Binary && cli.Version == want.Version })
+}
+
+// CatalogVersionError marks a build whose catalog-selected CLI reported a
+// different or unknown version. The provisioning handler records the
+// rejection for these inputs so chat stops requesting the same build.
+type CatalogVersionError struct{ Err error }
+
+func (e *CatalogVersionError) Error() string { return e.Err.Error() }
+func (e *CatalogVersionError) Unwrap() error { return e.Err }
+
+// CatalogRejectionKey names the inputs a rejected catalog update was built
+// from: the effective definition and the catalog releases Crewship would
+// select for the image's CLIs. Any change to them (a definition edit, a new
+// catalog release) yields a different key, so the next chat tries again.
+func CatalogRejectionKey(config, mise, runtime string, binaries []string) string {
+	data, _ := json.Marshal([]any{config, mise, runtime, SortedBinaries(binaries), AdapterReleasePolicy(binaries)})
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:])
+}
+
+// SelectedImageCovers reports whether the selected image can run adapter.
+// Besides the normal coverage check it accepts an image whose catalog update
+// was rejected for exactly the current inputs, when the image already has the
+// adapter's CLI and its recorded release is still inside the supported range.
+// The crew then keeps running on its current revision instead of requesting
+// the same failing build on every message; a rebuild without cache retries.
+func SelectedImageCovers(req *AggregatedRequirements, adapter, config, mise, runtime string) bool {
+	if ImageCoversAdapter(req, adapter) {
+		return true
+	}
+	if req == nil || req.CatalogRejected == "" {
+		return false
+	}
+	cli, ok := AdapterCLIFor(adapter)
+	if !ok || !slices.Contains(req.AdapterBinaries, cli.Binary) {
+		return false
+	}
+	if req.CatalogRejected != CatalogRejectionKey(config, mise, runtime, req.AdapterBinaries) {
+		return false
+	}
+	for _, binary := range req.AdapterBinaries {
+		recipe, ok := adapterCLIForBinary(binary)
+		if !ok {
+			continue
+		}
+		entry, ok := componentcatalog.Effective().CLIFor(recipe.Adapter)
+		if !ok || !entry.Managed {
+			continue
+		}
+		if prior := req.AdapterReleasePolicy[binary]; prior == "" || entry.Accepts(prior) != nil {
+			return false
+		}
+	}
+	return true
+}
+
+func adapterCLIForBinary(binary string) (AdapterCLI, bool) {
+	for _, cli := range adapterCLIs {
+		if cli.Binary == binary {
+			return cli, true
+		}
+	}
+	return AdapterCLI{}, false
 }

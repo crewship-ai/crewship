@@ -63,11 +63,11 @@ func crewImageCoversAdapter(ctx context.Context, db *sql.DB, crewID, workspaceID
 	if _, ok := devcontainer.AdapterCLIFor(adapter); !ok {
 		return false, true, nil // unknown adapter: validated elsewhere, nothing to install
 	}
-	var cachedImage, reqJSON sql.NullString
+	var cachedImage, reqJSON, cfg, mise, runtime sql.NullString
 	err = db.QueryRowContext(ctx,
-		`SELECT cached_image, cached_requirements FROM crews
+		`SELECT cached_image, cached_requirements, devcontainer_config, mise_config, runtime_image FROM crews
 		 WHERE id = ? AND workspace_id = ? AND deleted_at IS NULL`,
-		crewID, workspaceID).Scan(&cachedImage, &reqJSON)
+		crewID, workspaceID).Scan(&cachedImage, &reqJSON, &cfg, &mise, &runtime)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, true, nil
 	}
@@ -77,7 +77,8 @@ func crewImageCoversAdapter(ctx context.Context, db *sql.DB, crewID, workspaceID
 	if !cachedImage.Valid || cachedImage.String == "" {
 		return false, false, nil
 	}
-	return true, devcontainer.ImageCoversAdapter(parseCachedRequirements(reqJSON), adapter), nil
+	return true, devcontainer.SelectedImageCovers(parseCachedRequirements(reqJSON), adapter,
+		database.EffectiveCrewDevcontainerConfig(cfg.String, cfg.Valid), mise.String, runtime.String), nil
 }
 
 // parseCachedRequirements decodes the crews.cached_requirements column; nil
@@ -101,11 +102,11 @@ func parseCachedRequirements(reqJSON sql.NullString) *devcontainer.AggregatedReq
 // and the agent-create/update hooks consult, so an agent added by any path —
 // wizard, hire, template, onboarding, manifest — is covered before it runs.
 func crewImageReady(ctx context.Context, db *sql.DB, crewID, workspaceID string, imagePresent func(string) bool) (needsBuild bool, ready bool, reason string, err error) {
-	var devcontainerCfg, miseCfg, cachedImage, reqJSON sql.NullString
+	var devcontainerCfg, miseCfg, cachedImage, reqJSON, runtime sql.NullString
 	err = db.QueryRowContext(ctx,
-		`SELECT devcontainer_config, mise_config, cached_image, cached_requirements
+		`SELECT devcontainer_config, mise_config, cached_image, cached_requirements, runtime_image
 		 FROM crews WHERE id = ? AND workspace_id = ? AND deleted_at IS NULL`,
-		crewID, workspaceID).Scan(&devcontainerCfg, &miseCfg, &cachedImage, &reqJSON)
+		crewID, workspaceID).Scan(&devcontainerCfg, &miseCfg, &cachedImage, &reqJSON, &runtime)
 	if err != nil {
 		return false, false, "", fmt.Errorf("load crew for provisioning check: %w", err)
 	}
@@ -130,8 +131,11 @@ func crewImageReady(ctx context.Context, db *sql.DB, crewID, workspaceID string,
 	if imagePresent != nil && !imagePresent(cachedImage.String) {
 		return true, false, "cached image " + cachedImage.String + " is not present locally", nil
 	}
-	if !devcontainer.ImageCoversAdapters(parseCachedRequirements(reqJSON), adapters) {
-		return true, false, "image " + cachedImage.String + " was not verified for the crew's adapter CLIs", nil
+	req := parseCachedRequirements(reqJSON)
+	for _, adapter := range adapters {
+		if !devcontainer.SelectedImageCovers(req, adapter, effectiveCfg, miseCfg.String, runtime.String) {
+			return true, false, "image " + cachedImage.String + " was not verified for the crew's adapter CLIs", nil
+		}
 	}
 	return true, true, "", nil
 }
