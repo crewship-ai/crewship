@@ -72,14 +72,31 @@ the outbound `crewship-egress` network, dials the target.
 
 ## Revocation
 
-- Every minute an open tunnel re-checks its crew and policy. It closes when
-  the crew was deleted (`crew_gone`), or when the policy no longer allows the
-  host or, for a private destination, private addresses (`policy_revoked`).
-- The policy checked is the settled one, so a tightened crew policy closes
-  tunnels once the crew's sidecar is replaced with it, at the same moment
-  the sidecar itself stops allowing the host.
-- A lookup that fails (for example a locked database) keeps the tunnel; the
-  next recheck or the 12-hour lifetime decides.
+- Every minute an open tunnel re-checks its crew and the settled policy.
+  It closes when the crew was deleted (`crew_gone`), or when the settled
+  policy no longer allows the host or, for a private destination, private
+  addresses (`policy_revoked`). A lookup that fails (for example a locked
+  database) keeps the tunnel; the next recheck or the 12-hour lifetime
+  decides.
+- The settled policy changes only when the orchestrator settles the crew's
+  sidecar again, exactly when the sidecar itself changes what it allows.
+  A policy saved in the database does not close tunnels by itself.
+- Saving a crew's network policy (PATCH) is applied once the crew is idle
+  (`pending_idle` until then):
+  - A widened policy re-settles the running sidecar. The relay follows at
+    that moment.
+  - A narrowed policy stops the crew's runtime instead. Its tunnels end with
+    the container, or at the 10-minute idle limit if the server sees no
+    close. The new policy is settled on the next start.
+- While a crew is busy, a saved change waits, and the running sidecar and
+  the relay keep the previous policy. This matches the sidecar.
+
+## Known limits
+
+- The provider reserve is shared. Two workspaces holding 256 idle tunnels
+  each to a provider host can fill it, until the idle limit closes them.
+- The settled policy record of a deleted crew stays on the data volume. It
+  is never used, because the crew check refuses the token first.
 
 ## Logging
 
