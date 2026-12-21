@@ -91,8 +91,10 @@ func (s *Server) announceInterruptedChatReply(ctx context.Context, chatID, agent
 	}
 }
 
-// stopDetachedChat stops the chat turn a server restart left holding chatID,
-// when userID asked for that turn. It reports whether the turn is now settled.
+// stopDetachedChat stops the chat turn a server restart left holding chatID.
+// The user who started the turn may stop it, and so may an unrestricted owner
+// or administrator of its workspace, who can otherwise not free a chat whose
+// author is away. It reports whether the turn is now settled.
 func (s *Server) stopDetachedChat(ctx context.Context, userID, chatID string) bool {
 	if s.db == nil || s.orchestrator == nil || userID == "" || chatID == "" {
 		return false
@@ -100,9 +102,11 @@ func (s *Server) stopDetachedChat(ctx context.Context, userID, chatID string) bo
 	var runID string
 	err := s.db.QueryRowContext(ctx, `SELECT a.run_id FROM work_items w
  JOIN work_attempts a ON a.work_id=w.id AND a.generation=w.generation
- WHERE w.source=? AND w.domain_kind=? AND w.session_id=? AND w.authorized_by_user_id=?
+ WHERE w.source=? AND w.domain_kind=? AND w.session_id=?
+   AND (w.authorized_by_user_id=? OR EXISTS (SELECT 1 FROM workspace_members m WHERE m.workspace_id=w.workspace_id AND m.user_id=?
+        AND m.role IN ('OWNER','ADMIN') AND COALESCE(m.access_mode,'')<>'restricted'))
    AND w.state IN ('starting','running','needs_reconciliation') AND a.run_status='' AND a.runtime_end_confirmed_at IS NULL
- ORDER BY w.created_at DESC LIMIT 1`, string(work.SourceChat), work.DomainHostChatTurn, chatID, userID).Scan(&runID)
+ ORDER BY w.created_at DESC LIMIT 1`, string(work.SourceChat), work.DomainHostChatTurn, chatID, userID, userID).Scan(&runID)
 	if err != nil {
 		if !errors.Is(err, sql.ErrNoRows) && s.logger != nil {
 			s.logger.Warn("find detached chat turn", "chat_id", chatID, "error", err)

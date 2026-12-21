@@ -163,8 +163,16 @@ func TestRestartKeepsChatTurnWhoseRuntimeMayLive(t *testing.T) {
 // ends the turn the restart left behind, for the user who asked for it only.
 func TestChatStopEndsTurnLeftByRestart(t *testing.T) {
 	s, store, events := restartedChatServer(t, "ABSENT", true)
-	if s.stopDetachedChat(t.Context(), "someone-else", "chat") {
-		t.Fatal("another user stopped the turn")
+	now := time.Now().UTC().Format(time.RFC3339)
+	for _, member := range []struct{ id, role, mode string }{{"member", "MEMBER", "trusted"}, {"guest", "MEMBER", "restricted"}} {
+		mustExec(t, s.db, `INSERT INTO users (id, email, created_at, updated_at) VALUES (?,?,?,?)`, member.id, member.id+"@x", now, now)
+		mustExec(t, s.db, `INSERT INTO workspace_members (id, workspace_id, user_id, role, access_mode, created_at, updated_at) VALUES (?,?,?,?,?,?,?)`,
+			"m-"+member.id, "ws", member.id, member.role, member.mode, now, now)
+	}
+	for _, user := range []string{"someone-else", "member", "guest"} {
+		if s.stopDetachedChat(t.Context(), user, "chat") {
+			t.Fatalf("%s stopped another user's turn", user)
+		}
 	}
 	if !s.stopDetachedChat(t.Context(), "user", "chat") {
 		t.Fatal("chat stop did not end the turn a restart left behind")
@@ -185,5 +193,19 @@ func TestChatStopEndsTurnLeftByRestart(t *testing.T) {
 	}
 	if s.stopDetachedChat(t.Context(), "user", "chat") {
 		t.Fatal("a second stop reported another settlement")
+	}
+}
+
+// A workspace owner can free a chat whose author is away.
+func TestChatStopByWorkspaceOwnerEndsTurnLeftByRestart(t *testing.T) {
+	s, store, _ := restartedChatServer(t, "ABSENT", true)
+	now := time.Now().UTC().Format(time.RFC3339)
+	mustExec(t, s.db, `INSERT INTO users (id, email, created_at, updated_at) VALUES ('owner','o@x',?,?)`, now, now)
+	mustExec(t, s.db, `INSERT INTO workspace_members (id, workspace_id, user_id, role, created_at, updated_at) VALUES ('m-owner','ws','owner','OWNER',?,?)`, now, now)
+	if !s.stopDetachedChat(t.Context(), "owner", "chat") {
+		t.Fatal("workspace owner could not end the turn")
+	}
+	if err := nextChatTurn(store, t); err != nil {
+		t.Fatalf("chat still refuses its next message: %v", err)
 	}
 }
