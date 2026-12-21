@@ -163,11 +163,11 @@ func (h *DoctorHandler) instanceChecks(ctx context.Context) []doctorCheck {
 	checks = append(checks, h.checkDataDisk(), h.checkImageDisk(ctx), h.checkCatalog())
 	if h.resealCount != nil {
 		if n := h.resealCount(); n > 0 {
-			checks = append(checks, doctorCheck{Code: "AUDIT_RESEAL_PENDING", Status: doctorWarn, Scope: "instance", Name: "audit chain",
+			checks = append(checks, doctorCheck{Code: "AUDIT_RESEAL_PENDING", Status: doctorWarn, Scope: "instance", Name: "audit chain (all workspaces)",
 				Message: fmt.Sprintf("%d workspace(s) refuse new audit entries until an owner reseals the audit chain", n),
 				Next:    []string{"crewship audit reseal --help"}})
 		} else {
-			checks = append(checks, doctorCheck{Code: "AUDIT_RESEAL_OK", Status: doctorPass, Scope: "instance", Name: "audit chain",
+			checks = append(checks, doctorCheck{Code: "AUDIT_RESEAL_OK", Status: doctorPass, Scope: "instance", Name: "audit chain (all workspaces)",
 				Message: "no workspace is waiting for an audit reseal"})
 		}
 	}
@@ -291,7 +291,7 @@ func (h *DoctorHandler) checkCatalog() doctorCheck {
 		return c
 	}
 	c.Message = fmt.Sprintf("catalog %s (%s), models %s", cat.Version, cat.Source, cat.ModelsVersion)
-	if pins, err := cat.CraftPins(); err == nil {
+	if pins, err := cat.CraftPins(); err == nil && len(pins) > 0 {
 		c.Message += fmt.Sprintf(", %d Craft package pin(s)", len(pins))
 	}
 	return c
@@ -371,7 +371,7 @@ func (h *DoctorHandler) checkWork(ctx context.Context, ws string) []doctorCheck 
 		ORDER BY w.updated_at`, ws, cutoff)
 	if err == nil && m > 0 {
 		out = append(out, doctorCheck{Code: "WORK_LEASE_EXPIRED", Status: doctorWarn, Scope: "workspace", Name: "work ledger",
-			Message: fmt.Sprintf("%d running work item(s) have a lease that lapsed more than %s ago without being reconciled", m, doctorLeaseGrace),
+			Message: fmt.Sprintf("%d running work item(s) have a lease that lapsed more than %d minutes ago without being reconciled", m, int(doctorLeaseGrace.Minutes())),
 			Next:    workGetNext(ids)})
 	}
 	if len(out) == 0 {
@@ -509,13 +509,13 @@ func (h *DoctorHandler) checkNetworkRequests(ctx context.Context, ws string) doc
 	}
 	if total == 0 {
 		c.Code, c.Status = "NETWORK_REQUESTS_OK", doctorPass
-		c.Message = "no network request has waited for approval longer than " + doctorNetworkAge.String()
+		c.Message = fmt.Sprintf("no network request has waited for approval longer than %d minutes", int(doctorNetworkAge.Minutes()))
 		c.Next = nil
 		return c
 	}
 	c.Code, c.Status = "NETWORK_REQUESTS_PENDING", doctorWarn
-	c.Message = fmt.Sprintf("%d network request(s) have waited for approval longer than %s; the agents asking cannot reach those hosts: %s",
-		total, doctorNetworkAge, strings.Join(parts, ", "))
+	c.Message = fmt.Sprintf("%d network request(s) have waited for approval longer than %d minutes; the agents asking cannot reach those hosts: %s",
+		total, int(doctorNetworkAge.Minutes()), strings.Join(parts, ", "))
 	return c
 }
 
