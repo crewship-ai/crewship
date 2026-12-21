@@ -514,6 +514,13 @@ func (p *Provider) ensureCrewRuntime(ctx context.Context, team provider.CrewConf
 			return "", nil, fmt.Errorf("crew slug not safe for path: %w", err)
 		}
 	}
+	// Privileged mode is checked on every start, not only when the crew's
+	// configuration is saved: a crew saved while it was allowed must not keep
+	// starting (or reusing) a privileged container after the server setting
+	// or the workspace flag is turned off.
+	if err := devcontainer.CheckPrivilegedStart(team.Privileged, team.PrivilegedAllowed); err != nil {
+		return "", nil, err
+	}
 
 	// One INFO line per ensure with the time of each phase, so a slow first
 	// chat can be read from the server log (crew runtime ensure timings).

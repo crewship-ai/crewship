@@ -474,13 +474,16 @@ func (h *InternalHandler) resolveAgentConfigWithOpener(w http.ResponseWriter, r 
 		"network_mode_enforced":   egress.Enforced,
 		"allowed_domains":         allowedDomains,
 		"allow_private_endpoints": data.crewAllowPrivateEndpoints != 0,
-		"memory_mb":               memoryMB,
-		"cpus":                    cpus,
-		"ttl_hours":               ttlHours,
-		"mcp_servers":             mcpServers,
-		"runtime_image":           data.crewRuntimeImage.String,
-		"cached_image":            data.crewCachedImage.String,
-		"cached_requirements":     data.crewCachedRequirements.String,
+		// The workspace flag the runtime checks before it starts a
+		// privileged crew container (devcontainer.CheckPrivilegedStart).
+		"workspace_allows_privileged": data.wsAllowPrivilegedCredentials != 0,
+		"memory_mb":                   memoryMB,
+		"cpus":                        cpus,
+		"ttl_hours":                   ttlHours,
+		"mcp_servers":                 mcpServers,
+		"runtime_image":               data.crewRuntimeImage.String,
+		"cached_image":                data.crewCachedImage.String,
+		"cached_requirements":         data.crewCachedRequirements.String,
 		// Effective, not raw column: this is what internal/chatbridge (via
 		// resolver.go's chatResolveResponse.DevcontainerConfig) uses to
 		// decide whether the crew needs provisioning before the chat path

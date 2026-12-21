@@ -96,6 +96,7 @@ type chatResolveResponse struct {
 	NetworkMode           string                   `json:"network_mode"`
 	AllowedDomains        []string                 `json:"allowed_domains"`
 	AllowPrivateEndpoints bool                     `json:"allow_private_endpoints"`
+	PrivilegedAllowed     bool                     `json:"workspace_allows_privileged"`
 	MemoryMB              int                      `json:"memory_mb"`
 	CPUs                  float64                  `json:"cpus"`
 	TTLHours              int                      `json:"ttl_hours"`
@@ -976,6 +977,7 @@ func (r *IPCResolver) resolve(ctx context.Context, resolveURL string) (*ChatInfo
 		NetworkMode:           networkMode,
 		AllowedDomains:        allowedDomains,
 		AllowPrivateEndpoints: data.AllowPrivateEndpoints,
+		PrivilegedAllowed:     data.PrivilegedAllowed,
 		MemoryMB:              data.MemoryMB,
 		CPUs:                  data.CPUs,
 		TTLHours:              data.TTLHours,

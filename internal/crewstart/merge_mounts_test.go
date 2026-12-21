@@ -41,3 +41,19 @@ func TestComplete_MountsUnknownOnlyWhenNothingWasRead(t *testing.T) {
 		t.Fatal("caller's unknown mark lost")
 	}
 }
+
+// The completer's workspace flag travels with the privileged request it fills
+// in, and fills in a missing flag for a caller that set Privileged itself. A
+// caller's own non-privileged config keeps its (unused) flag false.
+func TestMergeConfig_PrivilegedAllowedFollowsTheRequest(t *testing.T) {
+	resolved := provider.CrewConfig{Privileged: true, PrivilegedAllowed: true}
+	if got := mergeConfig(provider.CrewConfig{ID: "c"}, resolved); !got.Privileged || !got.PrivilegedAllowed {
+		t.Fatalf("filled from resolved: %+v", got)
+	}
+	if got := mergeConfig(provider.CrewConfig{ID: "c", Privileged: true}, resolved); !got.PrivilegedAllowed {
+		t.Fatalf("caller's privileged request must take the stored flag: %+v", got)
+	}
+	if got := mergeConfig(provider.CrewConfig{ID: "c", Privileged: true}, provider.CrewConfig{}); got.PrivilegedAllowed {
+		t.Fatalf("no stored flag must stay refused: %+v", got)
+	}
+}

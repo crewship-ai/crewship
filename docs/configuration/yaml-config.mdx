@@ -77,6 +77,11 @@ container:
                                 # crewshipd and a local daemon. Running crews move
                                 # on runtime replacement in either direction.
                                 # Env override: CREWSHIP_CREW_NETWORK_ALL
+  allow_privileged_crews: false # Allow privileged crews (devcontainer "privileged": true)
+                                # in workspaces an instance administrator allows. A
+                                # privileged crew can reach the host's devices.
+                                # Checked on save and on every start.
+                                # Env override: CREWSHIP_ALLOW_PRIVILEGED_CREWS
   crew_network_crews: []        # Crews (slug or id) that get their own Docker network
                                 # instead of the shared one: other crews cannot reach
                                 # them and their service aliases are their own. Takes

@@ -135,14 +135,17 @@ type ChatInfo struct {
 	NetworkMode           string
 	AllowedDomains        []string
 	AllowPrivateEndpoints bool
-	MemoryMB              int
-	CPUs                  float64
-	TTLHours              int
-	RuntimeImage          string
-	CachedImage           string
-	DevcontainerConfig    string
-	MiseConfig            string
-	ServicesJSON          string
+	// PrivilegedAllowed is the workspace flag the runtime checks before it
+	// starts a privileged crew container.
+	PrivilegedAllowed  bool
+	MemoryMB           int
+	CPUs               float64
+	TTLHours           int
+	RuntimeImage       string
+	CachedImage        string
+	DevcontainerConfig string
+	MiseConfig         string
+	ServicesJSON       string
 	// ServiceEnvLookup resolves an env_ref in services_json to its value,
 	// from the crew-service env the server decided (service_env on the
 	// resolve response), never from the agent's run credentials. Nil is a

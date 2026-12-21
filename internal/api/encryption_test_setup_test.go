@@ -11,6 +11,7 @@ import (
 
 	"github.com/crewship-ai/crewship/internal/craftengine"
 	"github.com/crewship-ai/crewship/internal/craftsession"
+	"github.com/crewship-ai/crewship/internal/devcontainer"
 	"github.com/crewship-ai/crewship/internal/testutil"
 )
 
@@ -38,6 +39,9 @@ func TestMain(m *testing.M) {
 		os.Exit(craftengine.WorkerMain(os.Args[2:], os.Stdin, os.Stdout, os.Stderr))
 	}
 	apiTestOriginalHome = os.Getenv("HOME")
+	// Most tests exercise the workspace flag; the server setting is on so it
+	// does not decide for them. Tests of the server setting turn it off.
+	devcontainer.SetPrivilegedCrewsAllowed(true)
 	installTestEncryptionKey()
 	lowerBcryptCostForTests()
 	cleanupHome := isolateHomeForTests()

@@ -41,12 +41,11 @@ func newLoggingTestProvider(cfg Config) (*Provider, *syncBuffer) {
 	}, buf
 }
 
-// TestEnsureCrewRuntime_RestrictedEgressIsEnforcedAndSaysNothing: the mount
-// that carries the proxy binary lands now (#1649), so a restricted crew is
-// actually fenced and there is nothing to report. The warning this test used
-// to assert would today be a false one, and a false one with teeth — the same
-// report drives the agent's system prompt.
-func TestEnsureCrewRuntime_RestrictedEgressIsEnforcedAndSaysNothing(t *testing.T) {
+// TestEnsureCrewRuntime_RestrictedEgressIsNamedAsProxyOnly: the proxy binary
+// is mounted (#1649), so a restricted crew starts, but its network still has a
+// direct route out. The start names NetworkMode so the operator sees that only
+// proxy-aware tools are restricted.
+func TestEnsureCrewRuntime_RestrictedEgressIsNamedAsProxyOnly(t *testing.T) {
 	installFakeContainer(t, crewBody)
 	p, logs := newLoggingTestProvider(Config{OutputBasePath: t.TempDir(), RuntimeImage: "img:1"})
 
@@ -60,8 +59,8 @@ func TestEnsureCrewRuntime_RestrictedEgressIsEnforcedAndSaysNothing(t *testing.T
 	if id == "" {
 		t.Fatal("want a container id")
 	}
-	if out := logs.String(); strings.Contains(out, "NetworkMode") {
-		t.Errorf("egress is enforced here; naming it as a drop would be a false warning. log:\n%s", out)
+	if out := logs.String(); !strings.Contains(out, "NetworkMode") {
+		t.Errorf("the proxy alone is not a network fence here; the start must name it. log:\n%s", out)
 	}
 }
 
