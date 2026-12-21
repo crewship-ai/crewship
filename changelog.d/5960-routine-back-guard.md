@@ -1,0 +1,1 @@
+- **Back to Routines could silently discard edits.** The panel now asks whether to stay, discard changes or save before leaving. A failed save keeps the edits open for correction.
