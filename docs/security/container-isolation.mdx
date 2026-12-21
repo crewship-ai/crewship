@@ -97,7 +97,9 @@ Both settings are checked again every time a crew container starts. A crew
 saved while privileged mode was allowed does not start once either setting is
 off: the start fails with an error that names the setting, and the crew starts
 again after `"privileged": true` is removed from its configuration or the
-setting is turned back on.
+setting is turned back on. A container created privileged is not reused once
+the crew's configuration no longer asks for privileged mode: a stopped one is
+recreated at the next start, a running one is replaced as soon as it is idle.
 
 The workspace flag is workspace-scoped. Enabling it requires an instance
 administrator who is also a workspace OWNER/ADMIN; scoped CLI tokens must

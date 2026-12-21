@@ -131,6 +131,26 @@ func (p *Provider) configuredMountDrift(ctx context.Context, inspect *container.
 	if team.MountsUnknown || inspect == nil {
 		return "", nil, nil
 	}
+	drift, detach, err = p.mountDrift(ctx, inspect, team, rec)
+	if err != nil {
+		return "", nil, err
+	}
+	// Privileged mode is fixed at create too. A container created privileged
+	// must not be handed out once the crew's configuration no longer asks for
+	// it: otherwise removing "privileged" (or the start check refusing it)
+	// would take effect only at the next recreate. An unknown configuration
+	// (MountsUnknown, above) does not judge it either.
+	if inspect.HostConfig != nil && inspect.HostConfig.Privileged && !team.Privileged {
+		if drift != "" {
+			drift += "; "
+		}
+		drift += "container is privileged, the crew's configuration no longer is"
+	}
+	return drift, detach, nil
+}
+
+// mountDrift is the mount half of configuredMountDrift.
+func (p *Provider) mountDrift(ctx context.Context, inspect *container.InspectResponse, team provider.CrewConfig, rec carryRecord) (drift string, detach []string, err error) {
 	desired, err := p.configuredMounts(team)
 	if err != nil {
 		return "", nil, err

@@ -1144,7 +1144,7 @@ func (p *Provider) reconcileExistingContainer(ctx context.Context, team provider
 				// replace-when-idle error instead of the stale container.
 				if drift := planDrift; drift != "" {
 					if crewContainerHoldsNoProcesses(c.State) {
-						p.logger.Info("recreating stopped container (crew mounts changed)",
+						p.logger.Info("recreating stopped container (crew mounts or privileged mode changed)",
 							"container", containerName, "crew_id", team.ID, "drift", drift,
 							"detached_volumes", detachedVolumes(planCtx), "carried_volumes", carriedVolumeNames(planCtx))
 						if err := p.removeForReconcile(planCtx, c.ID, team.ID); err != nil {
@@ -1152,7 +1152,7 @@ func (p *Provider) reconcileExistingContainer(ctx context.Context, team provider
 						}
 						break // fall through to create new container
 					}
-					return "", false, fmt.Errorf("crew %s mounts changed since its container was created (%s); it is replaced once idle: %w",
+					return "", false, fmt.Errorf("crew %s mounts or privileged mode changed since its container was created (%s); it is replaced once idle: %w",
 						team.ID, drift, &provider.RuntimeImageUpdatePendingError{ContainerID: c.ID, CurrentImageID: inspect.Image, DesiredImage: desiredImage})
 				}
 				// Per-crew resource drift (#1681). The check above asks whether
