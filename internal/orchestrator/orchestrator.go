@@ -1866,8 +1866,21 @@ func (o *Orchestrator) SetManagedIPCAt(root []byte, token, origin string) {
 // (#5420). The claim is unverified and only ever leads to a replacement, which
 // must then authenticate the current endpoint; it never admits reuse.
 func (o *Orchestrator) bootedForOtherIPC(health *sidecarHealth) bool {
-	return len(o.ipcRoot) != 0 && health != nil && health.IPCBootFingerprint != "" &&
-		health.IPCBootFingerprint != managedipc.FingerprintFor(o.ipcBaseURL, o.ipcRoot)
+	if health == nil {
+		return false
+	}
+	boot := health.IPCBootFingerprint
+	if boot == "" && health.IPCFingerprint != "" {
+		// A managed sidecar from before ipc_boot_fingerprint: its origin is
+		// unknown, so it is never replaced on this evidence alone.
+		return false
+	}
+	// boot == "" with no ipc_fingerprint is a sidecar booted without managed
+	// IPC (a Compose crew from before the upgrade). A non-empty boot names the
+	// managed origin it was booted for, which no longer matches when this
+	// server runs without managed IPC (FingerprintFor returns "") or on
+	// another origin.
+	return boot != managedipc.FingerprintFor(o.ipcBaseURL, o.ipcRoot)
 }
 
 func (o *Orchestrator) matchesIPC(health *sidecarHealth) bool {
