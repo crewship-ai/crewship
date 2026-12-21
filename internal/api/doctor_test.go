@@ -325,9 +325,10 @@ func TestDoctor_UncheckedAgentsAreNotAPass(t *testing.T) {
 		VALUES ('ag-x', ?, ?, 'X', 'x', 'CLAUDE_CODE', 'ANTHROPIC')`, r.crew, r.ws)
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	c := r.h.checkModelCredentials(httptest.NewRequest("GET", "/api/v1/doctor", nil).WithContext(ctx), r.ws)
-	if c.Status == doctorPass {
-		t.Fatalf("a check that read nothing passed: %+v", c)
+	for _, c := range r.h.checkModelCredentials(httptest.NewRequest("GET", "/api/v1/doctor", nil).WithContext(ctx), r.ws) {
+		if c.Status == doctorPass {
+			t.Fatalf("a check that read nothing passed: %+v", c)
+		}
 	}
 }
 
@@ -340,5 +341,63 @@ func TestDoctor_UnreadLedgerIsNotOK(t *testing.T) {
 		if c.Code == "WORK_OK" {
 			t.Fatalf("an unread ledger passed: %+v", c)
 		}
+	}
+}
+
+// A model credential the provider refused at its last check fails the
+// doctor, and a granted credential delivery leaves out is a warning; a
+// healthy agent next to them is in neither list, and no credential value
+// or provider error text is printed.
+func TestDoctor_RejectedAndUndeliveredCredentials(t *testing.T) {
+	r := newDocRig(t)
+	agent := func(id, slug string) {
+		execOrFatal(t, r.db, `INSERT INTO agents (id, crew_id, workspace_id, name, slug, cli_adapter, llm_provider)
+			VALUES (?, ?, ?, ?, ?, 'CLAUDE_CODE', 'ANTHROPIC')`, id, r.crew, r.ws, slug, slug)
+	}
+	key := func(id, name, value string) {
+		seedCredentialEnc(t, r.db, r.ws, r.user, id, name, value)
+		execOrFatal(t, r.db, `UPDATE credentials SET type = 'API_KEY', provider = 'ANTHROPIC' WHERE id = ?`, id)
+	}
+	const refused = "sk-ant-api03-REFUSEDdoctorKEY0123456789abcdefghijklmnopqrstuvwx"
+	key("cr-bad", "Bad key", refused)
+	key("cr-good", "Good key", "sk-ant-api03-GOODdoctorKEY0123456789abcdefghijklmnopqrstuvwxyz")
+	key("cr-stale", "Claude key", "sk-ant-api03-STALEdoctorKEY0123456789abcdefghijklmnopqrstuvwx")
+	agent("ag-rej", "rej")
+	agent("ag-ok", "ok")
+	agent("ag-stale", "stale")
+	execOrFatal(t, r.db, `INSERT INTO agent_credentials (id, agent_id, credential_id, env_var_name) VALUES
+		('g-rej', 'ag-rej', 'cr-bad', 'ANTHROPIC_API_KEY'),
+		('g-ok', 'ag-ok', 'cr-good', 'ANTHROPIC_API_KEY'),
+		('g-stale-ok', 'ag-stale', 'cr-good', 'ANTHROPIC_API_KEY'),
+		('g-stale', 'ag-stale', 'cr-stale', 'Claude key')`)
+	var enc string
+	if err := r.db.QueryRow(`SELECT encrypted_value FROM credentials WHERE id = 'cr-bad'`).Scan(&enc); err != nil {
+		t.Fatal(err)
+	}
+	execOrFatal(t, r.db, `INSERT INTO credential_audit (id, credential_id, workspace_id, event_type, metadata_json, occurred_at)
+		VALUES ('au-1', 'cr-bad', ?, 'TEST', ?, '2026-12-21T10:00:00Z')`, r.ws,
+		`{"supported":true,"valid":false,"status":401,"error":"Invalid API key PROVIDERtext","value_version":"`+credentialValueVersion(enc)+`"}`)
+
+	out, body := r.get(t, "OWNER")
+	if c := findCheck(t, out, "MODEL_CREDENTIALS_OK"); c.Status != doctorPass {
+		t.Fatalf("every agent has a delivered key: %+v", c)
+	}
+	c := findCheck(t, out, "MODEL_CREDENTIAL_REJECTED")
+	if c.Status != doctorFail || !strings.Contains(c.Message, "rej") || strings.Contains(c.Message, "ok") ||
+		strings.Contains(c.Message, "stale") || c.Next[0] != "crewship agent credential-readiness rej" {
+		t.Fatalf("rejected = %+v", c)
+	}
+	c = findCheck(t, out, "CREDENTIAL_NOT_DELIVERED")
+	if c.Status != doctorWarn || c.Message != "1 agent(s) have a credential granted or linked to them that is not delivered to their runs: stale" ||
+		len(c.Next) != 1 || c.Next[0] != "crewship agent credential-readiness stale" {
+		t.Fatalf("not delivered = %+v", c)
+	}
+	for _, leak := range []string{refused, "REFUSEDdoctorKEY", "PROVIDERtext", enc} {
+		if strings.Contains(body, leak) {
+			t.Fatalf("doctor output carries %q: %s", leak, body)
+		}
+	}
+	if out.Failed != 1 || out.Warned != 1 {
+		t.Fatalf("counters = %d failed, %d warned", out.Failed, out.Warned)
 	}
 }

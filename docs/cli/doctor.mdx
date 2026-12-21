@@ -383,6 +383,8 @@ environment variable's value or a message body.
 | `MODEL_CREDENTIALS_OK` | PASS | Every agent receives a credential for its model. | |
 | `MODEL_CREDENTIAL_MISSING` | FAIL | Agents receive no credential for their model; their first model call fails. | `crewship agent credential-readiness <slug>` |
 | `MODEL_CREDENTIALS_PARTIAL` | INFO | Some agents were not checked (time limit, a read error, or more than 200 agents); the checked ones are fine. | |
+| `MODEL_CREDENTIAL_REJECTED` | FAIL | Agents receive a model credential the provider refused (401 or 403) at its last check; their model calls fail until the value is replaced. A rotation clears it. | `crewship agent credential-readiness <slug>`, then `crewship credential rotate <credential> --value-stdin` |
+| `CREDENTIAL_NOT_DELIVERED` | WARN | Agents have a credential granted or linked to them that their runs do not receive: its name cannot be an environment variable, another credential already uses the variable, or the crew's network allowlist does not cover its approved hosts. | `crewship agent credential-readiness <slug>` |
 | `NETWORK_REQUESTS_OK` | PASS | No network request has waited for approval longer than 15 minutes. | |
 | `NETWORK_REQUESTS_PENDING` | WARN | Network requests waiting longer than that; the agents cannot reach those hosts. | `crewship crew network requests <crew>` |
 | `CREW_CONTAINERS_OK` | PASS | No crew container is in an error state. A stopped crew is idle, not broken. | |
