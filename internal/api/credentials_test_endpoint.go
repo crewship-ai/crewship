@@ -593,6 +593,11 @@ func (h *CredentialHandler) TestStored(w http.ResponseWriter, r *http.Request) {
 	if res.Supported {
 		meta["valid"] = res.Valid
 	}
+	// The provider's status tells a refused key (401/403) from a check that
+	// could not reach the provider; readiness reports only the former.
+	if res.Status != 0 {
+		meta["status"] = res.Status
+	}
 	if res.Error != "" {
 		meta["error"] = res.Error
 	}

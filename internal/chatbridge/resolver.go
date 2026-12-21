@@ -86,6 +86,7 @@ type chatResolveResponse struct {
 	ToolProfile           string                   `json:"tool_profile"`
 	Credentials           []credentialResponse     `json:"credentials"`
 	ExpiredLogins         []expiredLoginResponse   `json:"expired_logins"`
+	CredentialNames       map[string]string        `json:"credential_names,omitempty"`
 	TimeoutSecs           int                      `json:"timeout_seconds"`
 	WorkspaceID           string                   `json:"workspace_id"`
 	PreferredLanguage     string                   `json:"preferred_language,omitempty"`
@@ -970,6 +971,7 @@ func (r *IPCResolver) resolve(ctx context.Context, resolveURL string) (*ChatInfo
 		ToolProfile:           data.ToolProfile,
 		Credentials:           creds,
 		ExpiredLogins:         expiredLogins(data.ExpiredLogins),
+		CredentialNames:       data.CredentialNames,
 		TimeoutSecs:           data.TimeoutSecs,
 		WorkspaceID:           data.WorkspaceID,
 		PreferredLanguage:     data.PreferredLanguage,

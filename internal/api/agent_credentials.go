@@ -1,12 +1,16 @@
 package api
 
 import (
+	"context"
 	"database/sql"
+	"errors"
 	"net/http"
 	"strings"
 	"time"
 
+	"github.com/crewship-ai/crewship/internal/bedrock"
 	"github.com/crewship-ai/crewship/internal/credname"
+	"github.com/crewship-ai/crewship/internal/providerlogin"
 )
 
 type agentCredentialResponse struct {
@@ -43,6 +47,17 @@ type agentCredentialResponse struct {
 	// way to take it away is to unlink the credential from the crew. Without
 	// this field the UI would offer a revoke button that silently does nothing.
 	GrantSource string `json:"grant_source"`
+	// RequestedEnvVarName is the name the grant asked for when delivery uses
+	// another variable: a provider login takes its provider's slot, and a
+	// name that is not a legal variable is folded (credential_slot_delivery.go).
+	// EnvVarName is always the variable the container gets.
+	RequestedEnvVarName string `json:"requested_env_var_name,omitempty"`
+	// NotDelivered says why delivery leaves this grant out of the container,
+	// empty when it is delivered. The listing and the run read one plan, so a
+	// grant listed here without this reason is a grant the agent receives.
+	NotDelivered string `json:"not_delivered,omitempty"`
+
+	loginMode string
 }
 
 // ListCredentials returns all credentials assigned to the specified agent.
@@ -91,7 +106,7 @@ func (h *AgentHandler) ListCredentials(w http.ResponseWriter, r *http.Request) {
 			COALESCE(c.name, ''), COALESCE(c.type, ''), COALESCE(c.provider, ''), COALESCE(c.status, ''),
 			COALESCE(ac.env_var_name, ''), ac.priority, COALESCE(ac.created_at, ''),
 			COALESCE(ac.expires_at, ''), COALESCE(ac.lease_source, ''), COALESCE(ac.lease_issued_at, ''),
-			'explicit' AS grant_source
+			'explicit' AS grant_source, `+credLoginModeColumn+` AS login_mode
 		FROM agent_credentials ac
 		JOIN credentials c ON c.id = ac.credential_id
 		WHERE ac.agent_id = ?
@@ -102,7 +117,7 @@ func (h *AgentHandler) ListCredentials(w http.ResponseWriter, r *http.Request) {
 			COALESCE(c.name, ''), COALESCE(c.type, ''), COALESCE(c.provider, ''), COALESCE(c.status, ''),
 			COALESCE(c.name, '') AS env_var_name, 0 AS priority, COALESCE(c.created_at, ''),
 			'' AS expires_at, '' AS lease_source, '' AS lease_issued_at,
-			'crew' AS grant_source
+			'crew' AS grant_source, `+credLoginModeColumn+` AS login_mode
 		FROM agents a
 		JOIN credential_crews cc ON cc.crew_id = a.crew_id
 		JOIN credentials c ON c.id = cc.credential_id
@@ -150,7 +165,7 @@ func (h *AgentHandler) ListCredentials(w http.ResponseWriter, r *http.Request) {
 			COALESCE(c.name, ''), COALESCE(c.type, ''), COALESCE(c.provider, ''), COALESCE(c.status, ''),
 			b.slot AS env_var_name, 0 AS priority, COALESCE(c.created_at, ''),
 			'' AS expires_at, '' AS lease_source, '' AS lease_issued_at,
-			'binding' AS grant_source
+			'binding' AS grant_source, `+credLoginModeColumn+` AS login_mode
 		FROM agents a
 		JOIN credential_bindings b
 		  ON b.workspace_id = a.workspace_id
@@ -188,15 +203,52 @@ func (h *AgentHandler) ListCredentials(w http.ResponseWriter, r *http.Request) {
 	}
 	defer rows.Close()
 
-	var result []agentCredentialResponse
+	var all []agentCredentialResponse
 	for rows.Next() {
 		var c agentCredentialResponse
 		if err := rows.Scan(&c.ID, &c.AgentID, &c.CredentialID, &c.CredName,
 			&c.CredType, &c.CredProvider, &c.CredStatus,
 			&c.EnvVarName, &c.Priority, &c.CreatedAt, &c.ExpiresAt,
-			&c.LeaseSource, &c.LeaseIssuedAt, &c.GrantSource); err != nil {
+			&c.LeaseSource, &c.LeaseIssuedAt, &c.GrantSource, &c.loginMode); err != nil {
 			replyInternalError(w, h.logger, "scan agent credential", err)
 			return
+		}
+		all = append(all, c)
+	}
+	if err := rows.Err(); err != nil {
+		replyInternalError(w, h.logger, "rows iteration (agent credentials)", err)
+		return
+	}
+	rows.Close()
+
+	// Slots are planned over the agent's WHOLE set, visible or not, because a
+	// fold or a provider slot may only take a variable nobody else holds, and
+	// that is a property of the set. Visibility filters the answer afterwards.
+	planned := make([]deliveredCredential, len(all))
+	for i, c := range all {
+		planned[i] = deliveredCredential{ID: c.CredentialID, EnvVar: c.EnvVarName,
+			Type: c.CredType, Provider: c.CredProvider, LoginMode: c.loginMode}
+	}
+	plan := planDeliverySlots(planned)
+
+	var result []agentCredentialResponse
+	for i, c := range all {
+		if plan[i].slot == "" {
+			if n := plan[i].notice; n != nil {
+				c.NotDelivered = n.Reason
+				if n.ConflictingCredentialID != "" {
+					// The holder may be a credential this caller cannot see;
+					// its id or name must not reach them through this row.
+					holder := "another credential"
+					if name, ok := visible[n.ConflictingCredentialID]; ok && name != "" {
+						holder = "credential " + name
+					}
+					c.NotDelivered = "it would be delivered as " + plan[i].wanted + ", which " + holder + " already occupies"
+				}
+			}
+		} else if plan[i].slot != c.EnvVarName {
+			c.RequestedEnvVarName = c.EnvVarName
+			c.EnvVarName = plan[i].slot
 		}
 		if _, ok := visible[c.CredentialID]; !ok {
 			continue
@@ -209,10 +261,6 @@ func (h *AgentHandler) ListCredentials(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		result = append(result, c)
-	}
-	if err := rows.Err(); err != nil {
-		replyInternalError(w, h.logger, "rows iteration (agent credentials)", err)
-		return
 	}
 	if result == nil {
 		result = []agentCredentialResponse{}
@@ -259,9 +307,25 @@ func (h *AgentHandler) AddCredential(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var req addAgentCredentialRequest
-	if err := readJSON(r, &req); err != nil || req.CredentialID == "" || req.EnvVarName == "" {
-		replyError(w, http.StatusBadRequest, "credential_id and env_var_name are required")
+	if err := readJSON(r, &req); err != nil || req.CredentialID == "" {
+		replyError(w, http.StatusBadRequest, "credential_id is required")
 		return
+	}
+	if strings.TrimSpace(req.EnvVarName) == "" {
+		// A provider login and a model API key have a variable of their own:
+		// the provider decides it, and the operator has nothing to choose.
+		// Every other credential still needs the name it is delivered under.
+		slot, err := defaultGrantSlot(r.Context(), h.db, req.CredentialID, workspaceID)
+		if err != nil {
+			replyInternalError(w, h.logger, "default grant slot", err)
+			return
+		}
+		if slot == "" {
+			replyError(w, http.StatusBadRequest,
+				"env_var_name is required for this credential: name the environment variable the agent reads it from (e.g. GH_TOKEN)")
+			return
+		}
+		req.EnvVarName = slot
 	}
 	// env_var_name used to be checked for non-emptiness and nothing else — no
 	// charset at all, while the orchestrator that READS it accepted only
@@ -375,4 +439,35 @@ func (h *AgentHandler) RemoveCredential(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]bool{"success": true})
+}
+
+// defaultGrantSlot is the variable a grant of this credential takes when the
+// caller names none: its provider's slot for a provider login, the provider's
+// key variable for a model API key, and "" for anything else, which must be
+// named. A credential that is not in the workspace also answers "", and the
+// existence check that follows reports it.
+func defaultGrantSlot(ctx context.Context, db *sql.DB, credentialID, workspaceID string) (string, error) {
+	var credType, provider, mode string
+	err := db.QueryRowContext(ctx, `SELECT COALESCE(c.type,''), COALESCE(c.provider,''), `+credLoginModeColumn+`
+		FROM credentials c WHERE c.id = ? AND c.workspace_id = ? AND c.deleted_at IS NULL`,
+		credentialID, workspaceID).Scan(&credType, &provider, &mode)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	switch credType {
+	case providerlogin.Type:
+		if mode == "" {
+			mode = providerlogin.ModeAPIKey
+		}
+		return providerlogin.GrantSlot(provider, mode), nil
+	case string(CredTypeAPIKey):
+		if providerlogin.Canonical(provider) == bedrock.Provider {
+			return "", nil
+		}
+		return providerlogin.DeliveryFor(provider, providerlogin.ModeAPIKey).Target, nil
+	}
+	return "", nil
 }

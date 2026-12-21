@@ -27,6 +27,8 @@ package api
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -59,6 +61,13 @@ type agentModelCredential struct {
 	// leaves it out until someone logs in again. A login that was never
 	// refreshed is not reported: only a refresh can tell.
 	LoginExpired bool `json:"login_expired,omitempty"`
+	// Rejected is the provider's answer when the last check of this
+	// credential's current value failed (credential test, or the check that
+	// follows a create whose probe failed), and RejectedAt is when. A
+	// rotation clears it. State stays ready: the credential IS delivered,
+	// and the run is what fails, so the caller is told why it will.
+	Rejected   string `json:"rejected,omitempty"`
+	RejectedAt string `json:"rejected_at,omitempty"`
 }
 
 type agentCredentialReadinessResponse struct {
@@ -208,6 +217,11 @@ func resolveAgentCredentialReadiness(r *http.Request, db *sql.DB, workspaceID, a
 			return nil, err
 		}
 		out.ModelCredential.CredentialName = visible[d.ID]
+		rejected, at, err := credentialLastCheckRejected(r.Context(), db, d.ID)
+		if err != nil {
+			return nil, err
+		}
+		out.ModelCredential.Rejected, out.ModelCredential.RejectedAt = rejected, at
 		if d.Type == CredTypeProviderLogin {
 			expired, err := providerLoginBlocksRun(r.Context(), db, d.ID, time.Now())
 			if err != nil {
@@ -287,4 +301,45 @@ func (h *AgentHandler) CredentialReadiness(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	writeJSON(w, http.StatusOK, res)
+}
+
+// credentialLastCheckRejected reports the provider's refusal when the latest
+// check of the credential's current value failed: the newest TEST, CREATED or
+// ROTATE event is a TEST that the provider answered invalid. A later rotation
+// or re-creation is a new value, so it clears the verdict. Returns "" when the
+// value was never checked, passed, or could not be checked (no probe for the
+// provider, or a failure other than 401/403, which says nothing about the key).
+func credentialLastCheckRejected(ctx context.Context, db *sql.DB, credID string) (string, string, error) {
+	var event, meta, at string
+	err := db.QueryRowContext(ctx, `SELECT event_type, COALESCE(metadata_json,''), occurred_at
+		FROM credential_audit
+		WHERE credential_id = ? AND event_type IN (?, ?, ?)
+		ORDER BY occurred_at DESC, rowid DESC LIMIT 1`,
+		credID, string(AuditEventTest), string(AuditEventCreated), string(AuditEventRotate)).Scan(&event, &meta, &at)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", "", nil
+	}
+	if err != nil {
+		return "", "", err
+	}
+	if event != string(AuditEventTest) || meta == "" {
+		return "", "", nil
+	}
+	var m struct {
+		Supported bool   `json:"supported"`
+		Valid     *bool  `json:"valid"`
+		Status    int    `json:"status"`
+		Error     string `json:"error"`
+	}
+	if json.Unmarshal([]byte(meta), &m) != nil || !m.Supported || m.Valid == nil || *m.Valid {
+		return "", "", nil
+	}
+	if m.Status != http.StatusUnauthorized && m.Status != http.StatusForbidden {
+		return "", "", nil
+	}
+	reason := strings.TrimSpace(m.Error)
+	if reason == "" {
+		reason = "the provider did not accept it"
+	}
+	return reason, at, nil
 }

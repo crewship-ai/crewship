@@ -360,6 +360,11 @@ var agentCredentialsCmd = &cobra.Command{
 			// with no assignment row to revoke). Distinct from LeaseSource,
 			// which explains why a grant EXPIRES.
 			GrantSource string `json:"grant_source,omitempty" yaml:"grant_source,omitempty"`
+			// RequestedEnvVarName is the name the grant asked for when the
+			// container gets another variable; NotDelivered says why the
+			// container gets nothing. EnvVarName is the variable it receives.
+			RequestedEnvVarName string `json:"requested_env_var_name,omitempty" yaml:"requested_env_var_name,omitempty"`
+			NotDelivered        string `json:"not_delivered,omitempty" yaml:"not_delivered,omitempty"`
 		}
 		if err := cli.ReadJSON(resp, &creds); err != nil {
 			return err
@@ -399,9 +404,23 @@ var agentCredentialsCmd = &cobra.Command{
 			if grant == "" {
 				grant = "explicit"
 			}
-			rows = append(rows, []string{id, c.CredentialName, c.Provider, c.Type, c.EnvVarName, grant, lease, source})
+			envVar := c.EnvVarName
+			if c.NotDelivered != "" {
+				envVar = "NOT DELIVERED"
+			}
+			rows = append(rows, []string{id, c.CredentialName, c.Provider, c.Type, envVar, grant, lease, source})
 		}
-		return f.Auto(creds, headers, rows)
+		if err := f.Auto(creds, headers, rows); err != nil {
+			return err
+		}
+		if f.RoutesToHuman() && f.Format != "quiet" {
+			for _, c := range creds {
+				if c.NotDelivered != "" {
+					fmt.Fprintf(cmd.ErrOrStderr(), "%s is not delivered: %s.\n", c.CredentialName, c.NotDelivered)
+				}
+			}
+		}
+		return nil
 	},
 }
 

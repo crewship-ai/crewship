@@ -128,10 +128,13 @@ type ChatInfo struct {
 	// ExpiredLogins: provider logins left out of Credentials because their
 	// access token expired and could not be renewed (resolve expired_logins).
 	ExpiredLogins []orchestrator.ExpiredLogin
-	TimeoutSecs   int
-	WorkspaceID   string
-	MemoryEnabled bool
-	CrewMembers   []orchestrator.CrewMember
+	// CredentialNames maps a delivered credential's id to its display name,
+	// so a failure can say which credential the provider rejected.
+	CredentialNames map[string]string
+	TimeoutSecs     int
+	WorkspaceID     string
+	MemoryEnabled   bool
+	CrewMembers     []orchestrator.CrewMember
 	// ConnectedCrews is what a LEAD may dispatch across. Empty for every
 	// other role: only a lead orchestrates.
 	ConnectedCrews        []orchestrator.ConnectedCrew
@@ -2533,6 +2536,9 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 			b.logger.Warn("failed to update run status", "run_id", runID, "error", err)
 		}
 		code, msg, meta := classifyAdapterExecError(runErr)
+		if rejected, rmeta := rejectedCredentialMessage(runErr, info); rejected != "" {
+			code, msg, meta = credentialRejectedCode, rejected, rmeta
+		}
 		if meta != nil {
 			meta["code"] = code
 			b.logger.Warn("agent exec failed", "chat_id", chatID, "code", code, "error", runErr)

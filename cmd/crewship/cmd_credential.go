@@ -801,10 +801,12 @@ var credTestStoredCmd = &cobra.Command{
 // when scripting `credential assign` and you don't want to memorise
 // every provider's convention.
 var credDefaultEnvVarCmd = &cobra.Command{
-	Use:   "default-env-var",
+	Use:   "default-env-var [provider]",
 	Short: "Print the conventional env var name for a provider (GH_TOKEN, GITLAB_TOKEN, ...)",
-	Example: `  crewship credential default-env-var --provider GITHUB
+	Example: `  crewship credential default-env-var GITHUB
+  crewship credential default-env-var OPENAI
   crewship credential default-env-var --provider GITLAB`,
+	Args: cobra.MaximumNArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		if err := requireAuth(); err != nil {
 			return err
@@ -816,8 +818,14 @@ var credDefaultEnvVarCmd = &cobra.Command{
 			return err
 		}
 		provider, _ := cmd.Flags().GetString("provider")
+		if len(args) == 1 {
+			if provider != "" && !strings.EqualFold(provider, args[0]) {
+				return fmt.Errorf("provider given twice: %q and --provider %q", args[0], provider)
+			}
+			provider = args[0]
+		}
 		if provider == "" {
-			return fmt.Errorf("--provider is required")
+			return fmt.Errorf("name a provider: crewship credential default-env-var OPENAI")
 		}
 
 		client := newAPIClient()
@@ -940,7 +948,7 @@ func init() {
 	credUpdateCmd.Flags().StringSlice("crews", nil, "Replace the crew scoping with these crew slugs or IDs (repeatable/comma-separated); pass an empty value to clear crews and make it workspace-wide")
 	credUpdateCmd.Flags().String("scope", "", "Visibility scope: WORKSPACE or CREW. Usually inferred from --crews; set explicitly to override")
 
-	credAssignCmd.Flags().String("env-var-name", "", "Environment variable name override")
+	credAssignCmd.Flags().String("env-var-name", "", "Environment variable the agent reads it from. Optional for a provider login or a model API key: the provider decides it (see `crewship credential default-env-var <provider>`)")
 	credAssignCmd.Flags().Int("priority", 0, "Priority (1-10)")
 	credAssignCmd.Flags().String("ttl", "", "Issue a short-lived lease instead of a standing grant, e.g. 30m, 2h, 24h (max 30d). The grant is refused at injection time once it expires.")
 

@@ -48,7 +48,7 @@ func startAgentReadinessServer(t *testing.T) string {
 
 	mustExec(`INSERT INTO crews (id, workspace_id, name, slug, network_mode, container_memory_mb, container_cpus, created_at)
 		VALUES ('crew-quality', ?, 'Quality', 'quality', 'free', 4096, 2.0, '2026-01-01T00:00:01Z')`, acrWorkspaceID)
-	for _, a := range []struct{ id, slug string }{{"agent-probe", "parity-probe"}, {"agent-casey", "casey"}} {
+	for _, a := range []struct{ id, slug string }{{"agent-probe", "parity-probe"}, {"agent-casey", "casey"}, {"agent-bad", "badkey"}} {
 		mustExec(`INSERT INTO agents (id, workspace_id, crew_id, name, slug, agent_role, status, cli_adapter, llm_provider, llm_model, tool_profile, timeout_seconds, memory_enabled, created_at)
 			VALUES (?, ?, 'crew-quality', ?, ?, 'AGENT', 'IDLE', 'CLAUDE_CODE', 'ANTHROPIC', 'claude-sonnet-4-5', 'CODING', 1800, 0, '2026-01-01T00:00:01Z')`,
 			a.id, acrWorkspaceID, a.slug, a.slug)
@@ -64,6 +64,14 @@ func startAgentReadinessServer(t *testing.T) string {
 		VALUES ('cred-claude', ?, 'CLAUDE_CODE_OAUTH_TOKEN', 'opaque', 'AI_CLI_TOKEN', 'ANTHROPIC', 'WORKSPACE', 'ACTIVE', 'acr-owner', '2026-01-01 00:00:01', '2026-01-01 00:00:01')`, acrWorkspaceID)
 	mustExec(`INSERT INTO agent_credentials (id, agent_id, credential_id, env_var_name, priority, created_at)
 		VALUES ('ac-casey', 'agent-casey', 'cred-claude', 'CLAUDE_CODE_OAUTH_TOKEN', 0, datetime('now'))`)
+
+	// badkey's key was refused by the provider at its last check.
+	mustExec(`INSERT INTO credentials (id, workspace_id, name, encrypted_value, type, provider, scope, status, created_by, created_at, updated_at)
+		VALUES ('cred-bad', ?, 'BAD_KEY', 'opaque', 'API_KEY', 'ANTHROPIC', 'WORKSPACE', 'ACTIVE', 'acr-owner', '2026-01-01 00:00:01', '2026-01-01 00:00:01')`, acrWorkspaceID)
+	mustExec(`INSERT INTO agent_credentials (id, agent_id, credential_id, env_var_name, priority, created_at)
+		VALUES ('ac-bad', 'agent-bad', 'cred-bad', 'ANTHROPIC_API_KEY', 0, datetime('now'))`)
+	mustExec(`INSERT INTO credential_audit (id, credential_id, workspace_id, event_type, metadata_json, occurred_at)
+		VALUES ('aud-bad', 'cred-bad', ?, 'TEST', '{"supported":true,"valid":false,"status":401,"error":"Invalid API key"}', '2026-12-21T10:00:00Z')`, acrWorkspaceID)
 
 	router, err := api.NewRouter(db, "this-is-a-32-char-test-secret-pad", logger)
 	if err != nil {
@@ -156,6 +164,24 @@ func TestAcceptance_AgentCredentialReadiness_GrantedLoginIsReady(t *testing.T) {
 	}
 	if rep.ModelCredential.State != "ready" || rep.ModelCredential.Source != "agent_grant" || rep.ModelCredential.CredentialName != "CLAUDE_CODE_OAUTH_TOKEN" {
 		t.Errorf("json report = %+v", rep)
+	}
+}
+
+// A key the provider refused is not reported as ready, and the output says
+// how to replace it.
+func TestAcceptance_AgentCredentialReadiness_RejectedKey(t *testing.T) {
+	cfgPath := startAgentReadinessServer(t)
+	out, err := runAgentReadinessCLI(t, cfgPath, "agent", "credential-readiness", "badkey")
+	if err != nil {
+		t.Fatalf("agent credential-readiness: %v\n%s", err, out)
+	}
+	for _, want := range []string{"REJECTED", "BAD_KEY", "Invalid API key", `crewship credential rotate "BAD_KEY" --value-stdin`} {
+		if !strings.Contains(out, want) {
+			t.Errorf("output missing %q:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "model credential ready") {
+		t.Errorf("a rejected key is reported ready:\n%s", out)
 	}
 }
 

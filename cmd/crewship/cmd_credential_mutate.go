@@ -503,6 +503,7 @@ var credCreateCmd = &cobra.Command{
 		// is an SSRF surface the probe path is not built for. Saying so is the
 		// honest answer; running no check and printing "validated successfully"
 		// would be a green tick over a test that never happened.
+		probeFailed := false
 		switch {
 		case oauthApp != nil:
 			// Nothing to probe: the row holds an OAuth app's client id, not a
@@ -530,6 +531,7 @@ var credCreateCmd = &cobra.Command{
 			} else if valid {
 				cli.PrintSuccess("Key validated successfully")
 			} else {
+				probeFailed = true
 				msg := errMsg
 				if msg == "" {
 					msg = "key validation failed"
@@ -557,6 +559,7 @@ var credCreateCmd = &cobra.Command{
 			} else if valid {
 				cli.PrintSuccess("Key validated successfully")
 			} else {
+				probeFailed = true
 				msg := errMsg
 				if msg == "" {
 					msg = "key validation failed"
@@ -588,6 +591,16 @@ var credCreateCmd = &cobra.Command{
 		}
 		if err := cli.ReadJSON(resp, &created); err != nil {
 			return err
+		}
+		if probeFailed && created.ID != "" {
+			// The probe above checked the value before it was stored, so the
+			// server never saw its verdict. Asking the server to check the
+			// stored credential records it, and readiness then says the key
+			// was rejected instead of "ready". Best effort: the credential
+			// exists either way.
+			if r, err := client.Post("/api/v1/credentials/"+created.ID+"/test", map[string]any{}); err == nil {
+				r.Body.Close()
+			}
 		}
 
 		return resolvedFormatter(cmd).AutoHuman(created, func() {

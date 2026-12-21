@@ -364,8 +364,39 @@ func TestCredDefaultEnvVarCmd(t *testing.T) {
 		covStub(t)
 		covResetFlags(t, credDefaultEnvVarCmd)
 		err := credDefaultEnvVarCmd.RunE(credDefaultEnvVarCmd, nil)
-		if err == nil || !strings.Contains(err.Error(), "--provider is required") {
+		if err == nil || !strings.Contains(err.Error(), "name a provider") {
 			t.Fatalf("expected provider-required error, got %v", err)
+		}
+	})
+
+	t.Run("takes the provider as an argument", func(t *testing.T) {
+		stub := covStub(t)
+		covResetFlags(t, credDefaultEnvVarCmd)
+		stub.OnGet("/api/v1/credentials/default-env-var",
+			clitest.JSONResponse(200, map[string]string{"env_var": "OPENAI_API_KEY"}))
+		out := covCaptureStdoutCli3(t, func() {
+			if err := credDefaultEnvVarCmd.RunE(credDefaultEnvVarCmd, []string{"OPENAI"}); err != nil {
+				t.Errorf("RunE: %v", err)
+			}
+		})
+		if strings.TrimSpace(out) != "OPENAI_API_KEY" {
+			t.Errorf("output: got %q", out)
+		}
+		calls := stub.CallsFor("GET", "/api/v1/credentials/default-env-var")
+		if len(calls) != 1 || !strings.Contains(calls[0].Query, "provider=OPENAI") {
+			t.Errorf("provider query missing: %+v", calls)
+		}
+	})
+
+	t.Run("refuses two different providers", func(t *testing.T) {
+		covStub(t)
+		covResetFlags(t, credDefaultEnvVarCmd)
+		if err := credDefaultEnvVarCmd.Flags().Set("provider", "GITHUB"); err != nil {
+			t.Fatal(err)
+		}
+		err := credDefaultEnvVarCmd.RunE(credDefaultEnvVarCmd, []string{"OPENAI"})
+		if err == nil || !strings.Contains(err.Error(), "provider given twice") {
+			t.Fatalf("got %v", err)
 		}
 	})
 

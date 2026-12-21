@@ -118,3 +118,7 @@ func providerLabel(provider string) string {
 		return provider
 	}
 }
+
+// ProviderLabel is the name a person reads for a model provider ("Anthropic"
+// for ANTHROPIC); an unknown provider is returned as it is.
+func ProviderLabel(provider string) string { return providerLabel(provider) }

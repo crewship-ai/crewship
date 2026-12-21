@@ -32,6 +32,11 @@ type agentModelCredentialOut struct {
 	Source         string `json:"source,omitempty" yaml:"source,omitempty"`
 	Delivery       string `json:"delivery,omitempty" yaml:"delivery,omitempty"`
 	Provider       string `json:"provider,omitempty" yaml:"provider,omitempty"`
+	LoginExpired   bool   `json:"login_expired,omitempty" yaml:"login_expired,omitempty"`
+	// Rejected: the provider refused the credential's current value at its
+	// last check; the run will fail with 401 until it is replaced.
+	Rejected   string `json:"rejected,omitempty" yaml:"rejected,omitempty"`
+	RejectedAt string `json:"rejected_at,omitempty" yaml:"rejected_at,omitempty"`
 }
 
 type agentCredentialReadinessOut struct {
@@ -112,10 +117,19 @@ This command only reports. Granting a credential is a separate step:
 			}
 			switch mc.State {
 			case "ready":
-				fmt.Printf("Agent %s (%s): model credential ready.\n\n", label, out.Adapter)
 				name := mc.CredentialName
 				if name == "" {
 					name = "(name withheld)"
+				}
+				switch {
+				case mc.Rejected != "":
+					fmt.Printf("Agent %s (%s): model credential REJECTED by the provider — %s rejected %s at its last check (%s): %s.\n",
+						label, out.Adapter, provider, name, mc.RejectedAt, mc.Rejected)
+					fmt.Printf("Runs will fail with 401 until it is replaced: crewship credential rotate %q --value-stdin\n\n", name)
+				case mc.LoginExpired:
+					fmt.Printf("Agent %s (%s): model credential is an expired login that could not be renewed; log in again.\n\n", label, out.Adapter)
+				default:
+					fmt.Printf("Agent %s (%s): model credential ready.\n\n", label, out.Adapter)
 				}
 				f.Table([]string{"PROVIDER", "CREDENTIAL", "SOURCE", "DELIVERY"},
 					[][]string{{provider, name, mc.Source, mc.Delivery}})
@@ -143,7 +157,8 @@ This command only reports. Granting a credential is a separate step:
 				// Point at the fix without performing it.
 				fmt.Printf("\nGrant one, then re-check:\n"+
 					"  crewship credential list\n"+
-					"  crewship credential assign <credential> %s\n", label)
+					"  crewship credential assign <credential> %s\n"+
+					"A provider login or a model API key needs no --env-var-name; the provider decides it.\n", label)
 			}
 		})
 	},

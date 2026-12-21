@@ -616,6 +616,10 @@ func (h *InternalHandler) resolveAgentConfigWithOpener(w http.ResponseWriter, r 
 		}
 		resp["human_authority"] = current
 	}
+	// credential_names lets the chat name a credential the provider rejected
+	// ("Anthropic rejected BAD_KEY") without the run payload carrying names.
+	// Names only, never a value; a lookup failure just leaves the map short.
+	resp["credential_names"] = deliveredCredentialNames(r.Context(), h.db, data.wsID, creds)
 	writeJSON(w, http.StatusOK, resp)
 }
 
@@ -2326,4 +2330,33 @@ func (h *InternalHandler) resolveConnectedCrews(r *http.Request, wsID, crewID st
 		h.logger.Error("rows iteration (connected crew agents)", "error", err)
 	}
 	return out
+}
+
+// deliveredCredentialNames maps each delivered credential's id to its display
+// name, for messages that have to say which credential failed.
+func deliveredCredentialNames(ctx context.Context, db *sql.DB, workspaceID string, creds []mcpCredEntry) map[string]string {
+	names := map[string]string{}
+	ids := make([]any, 0, len(creds)+1)
+	ids = append(ids, workspaceID)
+	for _, c := range creds {
+		if c.ID != "" {
+			ids = append(ids, c.ID)
+		}
+	}
+	if len(ids) == 1 {
+		return names
+	}
+	rows, err := db.QueryContext(ctx, `SELECT id, COALESCE(name,'') FROM credentials
+		WHERE workspace_id = ? AND id IN (?`+strings.Repeat(",?", len(ids)-2)+`)`, ids...)
+	if err != nil {
+		return names
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id, name string
+		if rows.Scan(&id, &name) == nil && name != "" {
+			names[id] = name
+		}
+	}
+	return names
 }

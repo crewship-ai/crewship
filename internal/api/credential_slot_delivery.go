@@ -45,7 +45,9 @@ package api
 import (
 	"log/slog"
 
+	"github.com/crewship-ai/crewship/internal/bedrock"
 	"github.com/crewship-ai/crewship/internal/credname"
+	"github.com/crewship-ai/crewship/internal/providerlogin"
 )
 
 // resolveDeliverySlots settles every delivered credential's slot in one pass
@@ -78,6 +80,39 @@ import (
 // The returned slice preserves the input's order and is the same backing array;
 // callers must use the return value rather than the argument.
 func resolveDeliverySlots(delivered []deliveredCredential) ([]deliveredCredential, []deliveredSlotNotice) {
+	plan := planDeliverySlots(delivered)
+	var notices []deliveredSlotNotice
+	kept := delivered[:0]
+	for i, d := range delivered {
+		p := plan[i]
+		if p.notice != nil {
+			notices = append(notices, *p.notice)
+		}
+		if p.slot == "" {
+			continue
+		}
+		d.EnvVar = p.slot
+		kept = append(kept, d)
+	}
+	return kept, notices
+}
+
+// deliverySlotPlan is what resolution decided for one row: the variable it is
+// delivered under (empty when it is not delivered) and the notice explaining a
+// rename or a drop (nil when the row kept its own legal name).
+type deliverySlotPlan struct {
+	slot   string
+	notice *deliveredSlotNotice
+	// wanted is the variable a row lost to another credential, set only when
+	// the row is not delivered for that reason.
+	wanted string
+}
+
+// planDeliverySlots decides every row's slot without changing the slice, by
+// position. Delivery applies it (resolveDeliverySlots); the agent's credential
+// listing reads it, so the variable the listing shows is the one the container
+// gets, and a row delivery drops is shown as not delivered.
+func planDeliverySlots(delivered []deliveredCredential) []deliverySlotPlan {
 	// A second fold onto an already-claimed name must be able to name the
 	// holder, so the table stores the credential id rather than a bare bool.
 	claimedBy := make(map[string]string, len(delivered))
@@ -90,39 +125,69 @@ func resolveDeliverySlots(delivered []deliveredCredential) ([]deliveredCredentia
 		}
 	}
 
-	var notices []deliveredSlotNotice
-	kept := delivered[:0]
-	for _, d := range delivered {
+	plan := make([]deliverySlotPlan, len(delivered))
+	for i, d := range delivered {
 		requested := d.EnvVar
 		if credname.Valid(requested) {
-			kept = append(kept, d)
+			plan[i].slot = requested
 			continue
 		}
-		folded, ok := credname.Canonical(requested)
+		folded, reason, ok := derivedDeliverySlot(d)
 		if !ok {
-			notices = append(notices, deliveredSlotNotice{
+			plan[i].notice = &deliveredSlotNotice{
 				CredentialID: d.ID, Requested: requested,
 				Reason: "the name cannot be an environment variable, and no variable can be derived from it",
-			})
+			}
 			continue
 		}
 		if holder, taken := claimedBy[folded]; taken {
-			notices = append(notices, deliveredSlotNotice{
+			plan[i].wanted = folded
+			plan[i].notice = &deliveredSlotNotice{
 				CredentialID: d.ID, Requested: requested,
 				ConflictingCredentialID: holder,
 				Reason:                  "it would be delivered as " + folded + ", which credential " + holder + " already occupies",
-			})
+			}
 			continue
 		}
 		claimedBy[folded] = d.ID
-		d.EnvVar = folded
-		notices = append(notices, deliveredSlotNotice{
+		plan[i].slot = folded
+		plan[i].notice = &deliveredSlotNotice{
 			CredentialID: d.ID, Requested: requested, Delivered: folded,
-			Reason: "the name is not a legal environment variable, so it was delivered as " + folded,
-		})
-		kept = append(kept, d)
+			Reason: reason + folded,
+		}
 	}
-	return kept, notices
+	return plan
+}
+
+// derivedDeliverySlot names a row whose requested name is not a legal variable.
+//
+// A provider login takes its provider's slot whatever it was called. Its name
+// is an account label, and a grant made before GrantSlot existed stored the
+// login's file path (".codex/auth.json"); neither says which variable it is,
+// and the orchestrator picks a login by its type and provider, never by the
+// variable. Every other credential is folded onto the variable its name
+// obviously meant (#1657), and a model API key whose name cannot be folded
+// ("Claude key") falls back to its provider's key variable.
+func derivedDeliverySlot(d deliveredCredential) (slot, reason string, ok bool) {
+	if d.Type == providerlogin.Type {
+		mode := d.LoginMode
+		if mode == "" {
+			mode = providerlogin.ModeAPIKey
+		}
+		if slot := providerlogin.GrantSlot(d.Provider, mode); slot != "" && credname.Valid(slot) {
+			return slot, "a provider login is delivered under its provider's slot, ", true
+		}
+		return "", "", false
+	}
+	if folded, ok := credname.Canonical(d.EnvVar); ok {
+		return folded, "the name is not a legal environment variable, so it was delivered as ", true
+	}
+	if d.Type == string(CredTypeAPIKey) && providerlogin.Canonical(d.Provider) != bedrock.Provider {
+		if slot := providerlogin.DeliveryFor(d.Provider, providerlogin.ModeAPIKey).Target; slot != "" && credname.Valid(slot) {
+			return slot, "the name cannot be an environment variable, so the key is delivered under its provider's key variable, ", true
+		}
+	}
+	return "", "", false
 }
 
 // logDeliveredCredentialNotices reports everything a resolution decided to
