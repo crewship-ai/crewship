@@ -20,6 +20,10 @@ import (
 // Probes run as the agent; Crewship supplies no provider credentials. Their
 // time and output are bounded. Unsupported --version records unknown evidence.
 func writeToolchainInventory(ctx context.Context, containerID string, bins []string, containerEnv map[string]string, exec ExecFunc, expectedClaudeVersion string) error {
+	return captureInventory(ctx, containerID, bins, containerEnv, exec, expectedClaudeVersion, "")
+}
+
+func captureInventory(ctx context.Context, containerID string, bins []string, containerEnv map[string]string, exec ExecFunc, expectedClaudeVersion, buildCheck string) error {
 	if len(bins) == 0 {
 		return nil
 	}
@@ -71,6 +75,8 @@ func writeToolchainInventory(ctx context.Context, containerID string, bins []str
 			"test \"$(cat " + toolchainDirectory + "/claude.status)\" = 0 && " +
 			"test \"${claude_version#v}\" = " + shellQuote(expectedClaudeVersion) + " || exit 1\n"
 	}
+	// Build-only checks run as the agent, before the inventory is sealed.
+	script += buildCheck
 	probeEnv := []string{"HOME=/home/agent", "DISABLE_AUTOUPDATER=1"}
 	for _, kv := range MiseRuntimeEnv {
 		value := kv[1]
@@ -81,7 +87,7 @@ func writeToolchainInventory(ctx context.Context, containerID string, bins []str
 	}
 	if _, code, err := exec(ctx, containerID, []string{"sh", "-c", script}, "1001:1001", probeEnv); err != nil || code != 0 {
 		if expectedClaudeVersion != "" {
-			return fmt.Errorf("toolchain inventory did not verify Claude Code %s", expectedClaudeVersion)
+			return fmt.Errorf("toolchain inventory did not verify Claude Code: expected %s, observed unknown or different version. Check the feature and rebuild the environment", expectedClaudeVersion)
 		}
 		return fmt.Errorf("write toolchain inventory")
 	}

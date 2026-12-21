@@ -184,6 +184,7 @@ func elapsedMs(start time.Time) int64 { return time.Since(start).Milliseconds() 
 type ProvisionOption func(*provisionOpts)
 
 type provisionOpts struct {
+	catalog      []AdapterCLI
 	acquireImage func(context.Context, ...string) error
 	forceRebuild bool
 	onProgress   ProgressCallback
@@ -323,6 +324,7 @@ const (
 
 // ProvisionResult contains the output of a successful provisioning run.
 type ProvisionResult struct {
+	buildChecked []AdapterCLI
 	CachedImage  string                 // Docker: immutable local image ID; native build providers: image tag
 	ConfigHash   string                 // full SHA-256 hex digest
 	Requirements AggregatedRequirements // runtime requirements bubbled up from features

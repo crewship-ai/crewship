@@ -477,6 +477,19 @@ compatibility qualification for a particular model/account. Native Apple
 Containers currently bakes the inventory but cannot read it back through this
 inspector; Docker-backed installations can.
 
+When Crewship selects a release for Claude Code, Codex, Gemini, OpenCode or
+Cursor, the observed version must match the catalog selection before publication.
+This also applies to Docker cache hits. Native Apple builds compare the captured
+version during the build. A cached tag alone cannot satisfy that check.
+Customer pins, locks and feature choices keep their existing rules. A customer
+selection does not establish catalog qualification. Droid uses its vendor installer.
+
+If a version check fails, check the installer and the agent's PATH, then rebuild
+without cache. The failed candidate does not become the selected revision, and
+the build reports the expected and observed versions. A later chat can request
+another build of the same inputs. The optional required offline startup check
+still applies.
+
 Crewship disables Claude Code's background updater with `DISABLE_AUTOUPDATER=1`
 and Codex's startup update check with `check_for_update_on_startup=false`.
 OpenCode receives `OPENCODE_DISABLE_AUTOUPDATE=1`. Gemini receives per-run system
