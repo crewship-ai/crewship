@@ -45,7 +45,8 @@ func TestPartitionsPreserveCanonicalConfiguration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(groups) != 2 || groups[0].Name != "checks" || groups[1].Name != "unused" {
+	if len(groups) != 2 || groups[0].Name != "checks" || groups[1].Name != "unused" ||
+		groups[0].Timeout != "5m" || groups[1].Timeout != "8m" {
 		t.Fatalf("partition order: %+v", groups)
 	}
 	want := [][]string{{"gofmt", "govet", "ineffassign", "staticcheck"}, {"unused"}}
@@ -135,14 +136,14 @@ func TestWorkflowKeepsBudgetsAndUsesPartitions(t *testing.T) {
 	}
 	jobs := section(configMap(t, raw), "jobs")
 	job := section(jobs, "go-lint")
-	if job["timeout-minutes"] != 20 {
+	if job["timeout-minutes"] != 26 {
 		t.Fatal("job budget changed")
 	}
 	for _, value := range job["steps"].([]any) {
 		step := value.(map[string]any)
 		if step["name"] == "Run golangci-lint" {
 			command := step["run"].(string)
-			if step["timeout-minutes"] != 8 || !strings.HasPrefix(command, "lint_package=scripts/golangci-shards\n") || !strings.Contains(command, `go run "./$lint_package"`) {
+			if step["timeout-minutes"] != 14 || !strings.HasPrefix(command, "lint_package=scripts/golangci-shards\n") || !strings.Contains(command, `go run "./$lint_package"`) {
 				t.Fatalf("unpartitioned or changed step: %v", step)
 			}
 			return

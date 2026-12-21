@@ -47,7 +47,8 @@ done
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !strings.Contains(string(args), "--timeout=5m\n") || !strings.HasSuffix(string(args), "./...\n") {
+		timeout := map[int]string{1: "--timeout=5m\n", 2: "--timeout=8m\n"}[i]
+		if !strings.Contains(string(args), timeout) || !strings.HasSuffix(string(args), "./...\n") {
 			t.Fatalf("wrong invocation %s", args)
 		}
 		cwd, _ := os.ReadFile(filepath.Join(dir, "cwd"+strconv.Itoa(i)))
