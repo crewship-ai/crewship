@@ -37,6 +37,7 @@ import { useAuditActivity } from "./use-audit-activity"
 import { useAuditFilters } from "./use-audit-filters"
 import { JournalIntegrityDialog, JournalIntegrityLine, useJournalIntegrity } from "./journal-integrity"
 import { AuditRetentionDialog, retentionWords, useAuditRetention } from "./audit-retention"
+import { AuditResealNotice } from "./audit-reseal"
 import { PageNoAccess } from "@/components/layout/page-state"
 import { Button } from "@/components/ui/button"
 import { formatStatus } from "@/lib/format-status"
@@ -290,6 +291,9 @@ export function AuditLogPage() {
           />
         ) : workspaceId && (
           <>
+            {/* The record needs a new segment (#5985): what and why, and the
+                OWNER's button. Nothing when the record is healthy. */}
+            <AuditResealNotice workspaceId={workspaceId} />
             {chips.length > 0 && <div className="flex flex-wrap items-center gap-1.5" data-slot="audit-chips">
               {chips.map((c) => (
                 <span key={c.key} className="inline-flex h-6 items-center gap-1 rounded-full bg-primary/10 pl-2.5 pr-1 text-micro font-medium text-primary-hover motion-safe:animate-in motion-safe:zoom-in-95">

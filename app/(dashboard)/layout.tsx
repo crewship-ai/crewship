@@ -16,6 +16,7 @@ import { BareNotFound, NotFoundInShell, useUnknownAppPath } from "@/components/l
 import { AppSidebar } from "@/components/layout/app-sidebar"
 import { AppToolbar } from "@/components/layout/app-toolbar"
 import { RuntimeBanner } from "@/components/layout/runtime-banner"
+import { AuditResealBanner } from "@/components/features/settings/audit-log/audit-reseal"
 import { SidebarProvider, SidebarInset } from "@/components/ui/sidebar"
 import { RealtimeProvider } from "@/hooks/use-realtime"
 import { JournalLookupProvider } from "@/hooks/use-journal-lookup"
@@ -158,6 +159,10 @@ export default function DashboardLayout({
                 version is the dot on the Crewship sail in the top bar, not a
                 banner (#5552). */}
             {trusted && <RuntimeBanner />}
+            {/* The workspace's audit record needs a new segment (#5985):
+                agent runs and audited changes are refused until an OWNER
+                starts it in Settings › Audit log. One fetch per workspace. */}
+            <AuditResealBanner workspaceId={trustedWorkspaceId} />
             <div ref={scrollRef} data-slot="app-content" className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden bg-background rounded-t-2xl">
               <WorkspaceAvailabilityBoundary enabled={!independentPage}>
               {unknownPath
