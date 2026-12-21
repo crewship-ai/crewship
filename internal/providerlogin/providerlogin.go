@@ -450,8 +450,11 @@ func (r *OpenAIRefresher) Refresh(ctx context.Context, refreshToken string) (Ref
 			msg += ": " + oe.Error
 		}
 		// 400 and 401 are the provider's verdict on the grant itself; 429
-		// and 5xx are the provider's day.
-		if resp.StatusCode == http.StatusBadRequest || resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+		// and 5xx are the provider's day. A 403 is often a proxy or WAF in
+		// front of the endpoint, and an OAuth error that says the server is
+		// unavailable is transient whatever status carries it.
+		transientCode := oe.Error == "temporarily_unavailable" || oe.Error == "server_error"
+		if (resp.StatusCode == http.StatusBadRequest || resp.StatusCode == http.StatusUnauthorized) && !transientCode {
 			return RefreshResult{}, &permanentError{msg}
 		}
 		return RefreshResult{}, errors.New(msg)

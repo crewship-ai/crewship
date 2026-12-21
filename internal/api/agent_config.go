@@ -11,6 +11,8 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/crewship-ai/crewship/internal/chataudience"
 	"github.com/crewship-ai/crewship/internal/composio"
@@ -231,7 +233,7 @@ func (h *InternalHandler) resolveAgentConfigWithOpener(w http.ResponseWriter, r 
 		// A normal run with a sidecar; only the audit label differs.
 		gate.purpose = purposeDelegation
 	}
-	creds, err := h.resolveAgentCredentialsGated(r, agentID, gate)
+	creds, expiredLogins, err := h.resolveAgentCredentialsGated(r, agentID, gate)
 	if err != nil {
 		if replyDeliveryRefused(w, err) {
 			return
@@ -446,20 +448,24 @@ func (h *InternalHandler) resolveAgentConfigWithOpener(w http.ResponseWriter, r 
 	}
 
 	resp := map[string]interface{}{
-		"agent_id":           agentID,
-		"agent_slug":         data.agentSlug,
-		"ask_forms":          data.askForms.String,
-		"agent_role":         roleStr,
-		"agent_status":       data.agentStatus,
-		"crew_id":            crewIDStr,
-		"crew_slug":          crewSlugStr,
-		"container_id":       "",
-		"cli_adapter":        data.cliAdapter,
-		"llm_model":          llmModelStr,
-		"llm_provider":       data.llmProvider.String,
-		"system_prompt":      sysPrompt,
-		"tool_profile":       data.toolProfile,
-		"credentials":        creds,
+		"agent_id":      agentID,
+		"agent_slug":    data.agentSlug,
+		"ask_forms":     data.askForms.String,
+		"agent_role":    roleStr,
+		"agent_status":  data.agentStatus,
+		"crew_id":       crewIDStr,
+		"crew_slug":     crewSlugStr,
+		"container_id":  "",
+		"cli_adapter":   data.cliAdapter,
+		"llm_model":     llmModelStr,
+		"llm_provider":  data.llmProvider.String,
+		"system_prompt": sysPrompt,
+		"tool_profile":  data.toolProfile,
+		"credentials":   creds,
+		// expired_logins: provider logins left out of this run because their
+		// access token expired and could not be renewed. A chat keeps the
+		// person's message and waits for a new login (B9).
+		"expired_logins":     expiredLogins,
 		"timeout_seconds":    data.timeoutSecs,
 		"workspace_id":       data.wsID,
 		"preferred_language": data.preferredLanguage,
@@ -948,24 +954,49 @@ func (h *InternalHandler) lookupCrewNamesForWorkspace(r *http.Request, workspace
 // predicate /keeper/execute enforces (credentialLeaseGateSQL); NULL expires_at is
 // a standing grant and is unaffected.
 func (h *InternalHandler) resolveAgentCredentials(r *http.Request, agentID string) ([]mcpCredEntry, error) {
-	return h.resolveAgentCredentialsGated(r, agentID, h.newRunDeliveryGate(agentID))
+	creds, _, err := h.resolveAgentCredentialsGated(r, agentID, h.newRunDeliveryGate(agentID))
+	return creds, err
 }
 
 // resolveAgentCredentialsGated is resolveAgentCredentials under the caller's
 // delivery gate, so one run resolution collects every refusal in one place.
-func (h *InternalHandler) resolveAgentCredentialsGated(r *http.Request, agentID string, gate *credDeliveryGate) ([]mcpCredEntry, error) {
-	delivered, slotNotices, err := loadDeliveredCredentialsForRun(r.Context(), h.db, agentID, h.loginRefresher)
+func (h *InternalHandler) resolveAgentCredentialsGated(r *http.Request, agentID string, gate *credDeliveryGate) ([]mcpCredEntry, []expiredProviderLogin, error) {
+	delivered, slotNotices, expired, err := loadDeliveredCredentialsForRun(r.Context(), h.db, agentID, h.loginRefresher)
 	if err != nil {
 		h.logger.Error("resolve agent credentials", "error", err)
-		return nil, err
+		return nil, nil, err
+	}
+	for _, e := range expired {
+		// A waiting message is resolved again on every sweep; say it once
+		// per login and quarter hour, not every 30 seconds.
+		level := slog.LevelDebug
+		if expiredLoginLogDue(e.CredentialID, time.Now()) {
+			level = slog.LevelWarn
+		}
+		h.logger.Log(r.Context(), level, "provider login left out of the run: its access token expired and could not be renewed",
+			"agent_id", agentID, "credential_id", e.CredentialID, "provider", e.Provider, "needs_relogin", e.NeedsRelogin)
 	}
 
 	logDeliveredCredentialNotices(h.logger, agentID, delivered, slotNotices)
 	creds := resolvedDeliveredCredentialEntries(r.Context(), h.logger, agentID, delivered, gate)
 	if err := gate.err(); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return creds, nil
+	return creds, expired, nil
+}
+
+// expiredLoginLogged remembers when each expired login was last logged at Warn.
+var expiredLoginLogged sync.Map
+
+const expiredLoginLogEvery = 15 * time.Minute
+
+// expiredLoginLogDue reports whether an expired login is due a Warn line.
+func expiredLoginLogDue(credID string, now time.Time) bool {
+	if last, ok := expiredLoginLogged.Load(credID); ok && now.Sub(last.(time.Time)) < expiredLoginLogEvery {
+		return false
+	}
+	expiredLoginLogged.Store(credID, now)
+	return true
 }
 
 // newRunDeliveryGate is the delivery gate for one agent run resolution.

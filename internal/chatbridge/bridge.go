@@ -125,10 +125,13 @@ type ChatInfo struct {
 	SystemPrompt         string
 	ToolProfile          string
 	Credentials          []orchestrator.Credential
-	TimeoutSecs          int
-	WorkspaceID          string
-	MemoryEnabled        bool
-	CrewMembers          []orchestrator.CrewMember
+	// ExpiredLogins: provider logins left out of Credentials because their
+	// access token expired and could not be renewed (resolve expired_logins).
+	ExpiredLogins []orchestrator.ExpiredLogin
+	TimeoutSecs   int
+	WorkspaceID   string
+	MemoryEnabled bool
+	CrewMembers   []orchestrator.CrewMember
 	// ConnectedCrews is what a LEAD may dispatch across. Empty for every
 	// other role: only a lead orchestrates.
 	ConnectedCrews        []orchestrator.ConnectedCrew
@@ -1254,7 +1257,11 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 	// approval is asked for a run that cannot start (K3); the approval is
 	// asked when the run really starts, on the sender's receipt then.
 	if b.queue != nil && msgOpt.DeferOnMissingCredential {
-		if report := orchestrator.ModelCredentialReadiness(info.CLIAdapter, info.LLMProvider, info.LLMModel, info.Credentials); report.State == orchestrator.ModelCredentialMissing {
+		report := orchestrator.ModelCredentialReadiness(info.CLIAdapter, info.LLMProvider, info.LLMModel, info.Credentials)
+		// An expired login that paid for this adapter blocks the run even when
+		// another credential (an API key) could pay: no silent switch of payer.
+		if report.State == orchestrator.ModelCredentialMissing ||
+			orchestrator.ExpiredLoginBlocksRun(info.CLIAdapter, info.LLMProvider, info.LLMModel, info.Credentials, info.ExpiredLogins) {
 			if !keepable {
 				return refuseMissingCredential(info, report.Provider, streamFn)
 			}
@@ -2911,6 +2918,14 @@ func classifyCrewRuntimeError(err error) (code, message string) {
 // to do with an adapter exec and would make substring matches coincidental
 // at best.
 func classifyAdapterExecError(err error) (code, message string, meta map[string]any) {
+	var loginErr *orchestrator.ProviderLoginExpiredError
+	if errors.As(err, &loginErr) {
+		// The server left an expired provider login out of the run and no
+		// model credential was left: say which login and how to fix it.
+		meta = map[string]any{"reason": notRunCredentialCode}
+		addExpiredLoginMeta(meta, &ChatInfo{ExpiredLogins: loginErr.Logins})
+		return notRunCredentialCode, loginErr.Error(), meta
+	}
 	var execErr *orchestrator.AdapterExecError
 	if !errors.As(err, &execErr) {
 		// Not an adapter-exec failure at all (a caller that reaches this

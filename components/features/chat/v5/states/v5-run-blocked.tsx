@@ -54,6 +54,39 @@ export function V5MissingCredential({ agentName, crewName, messageKept = false, 
   )
 }
 
+/** The kept message runs once the login is renewed (B9). */
+export const LOGIN_KEPT_WILL_ANSWER = "Your message is kept and will be answered after that."
+export const LOGIN_KEPT_SEND_AGAIN = "Your message is kept. Send it again after that."
+
+/**
+ * The provider login the agent pays with has expired and cannot be renewed:
+ * a person has to log in to the provider again. Named by the login's label,
+ * never by an internal ID.
+ */
+export function V5LoginExpired({ agentName, loginLabel, messageKept = false, willAnswerAfter = false, canManage, onAskAdmin, providersHref = "/credentials?tab=providers" }: RoleActions & {
+  agentName: string
+  loginLabel?: string | null
+  messageKept?: boolean
+  willAnswerAfter?: boolean
+  providersHref?: string
+}) {
+  const login = loginLabel?.trim() ? `“${loginLabel.trim()}”` : "The provider login"
+  const kept = messageKept ? (willAnswerAfter ? LOGIN_KEPT_WILL_ANSWER : LOGIN_KEPT_SEND_AGAIN) : null
+  return (
+    <V5StateBlock
+      icon={KeyRound}
+      testId="v5-login-expired"
+      title={`${agentName} can’t run: the provider login expired`}
+      actions={canManage
+        ? <Button size="sm" asChild className="coarse:min-h-[44px]"><Link href={providersHref}>Log in again</Link></Button>
+        : <AskAdmin onAskAdmin={onAskAdmin} />}
+    >
+      <span className="block">{login} expired and can no longer be renewed. {canManage ? "Log in to the provider again." : onAskAdmin ? "Ask an admin to log in again." : "Ask a workspace admin to log in again."}</span>
+      {kept && <span className="block">{kept}</span>}
+    </V5StateBlock>
+  )
+}
+
 /** The agent reached its budget (state "Budget exhausted"). */
 export function V5BudgetReached({ agentName, canManage, onAskAdmin, budgetHref = "/crews" }: RoleActions & { agentName: string; budgetHref?: string }) {
   return (

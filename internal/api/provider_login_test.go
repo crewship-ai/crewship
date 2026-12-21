@@ -787,7 +787,7 @@ func TestProviderLogin_RunStartRefreshesTheDeliveredValue(t *testing.T) {
 	if r.tokens.calls != 0 {
 		t.Fatal("read-only delivery lookup refreshed the login")
 	}
-	delivered, _, err := loadDeliveredCredentialsForRun(context.Background(), r.db, "ag-1", r.rf)
+	delivered, _, _, err := loadDeliveredCredentialsForRun(context.Background(), r.db, "ag-1", r.rf)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -809,7 +809,7 @@ func TestProviderLogin_RunStartRefreshesTheDeliveredValue(t *testing.T) {
 	}
 	// Far from expiry: no call.
 	calls := r.tokens.calls
-	if _, _, err := loadDeliveredCredentialsForRun(context.Background(), r.db, "ag-1", r.rf); err != nil {
+	if _, _, _, err := loadDeliveredCredentialsForRun(context.Background(), r.db, "ag-1", r.rf); err != nil {
 		t.Fatal(err)
 	}
 	if r.tokens.calls != calls {
