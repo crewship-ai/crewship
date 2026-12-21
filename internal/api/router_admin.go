@@ -75,6 +75,11 @@ func (r *Router) registerAdminRoutes() {
 	})
 	admin := NewAdminHandler(r.db, r.logger)
 	r.authedAdminAny("GET", "/api/v1/admin/stats", admin.Stats)
+	// Server-side checks for `crewship doctor` (doctor.go): instance checks
+	// for an instance administrator, workspace checks for the workspace's
+	// OWNER or ADMIN. Read-only; nothing is changed or sent anywhere.
+	// openapi: query workspace_id:string; responses 200,401,403,500
+	r.authedAdminAny("GET", "/api/v1/doctor", r.newDoctorHandler().Get)
 	r.authedAdminPeople("GET", "/api/v1/admin/users", admin.ListUsers)
 	r.authedAdminPeople("GET", "/api/v1/admin/workspaces", admin.ListWorkspaces)
 
