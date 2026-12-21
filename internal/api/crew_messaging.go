@@ -819,9 +819,13 @@ func (h *CrewMessagingHandler) sharedFilesRefusal(ctx context.Context, from, to 
 		action = "deliver files to"
 	}
 	if err != nil {
+		// The callers already proved both crews are in the caller's
+		// workspace; the join repeats that, so a name from another
+		// workspace can never reach the message.
 		var a, b string
-		_ = h.db.QueryRowContext(ctx, `SELECT name FROM crews WHERE id = ?`, from).Scan(&a)
-		_ = h.db.QueryRowContext(ctx, `SELECT name FROM crews WHERE id = ?`, to).Scan(&b)
+		_ = h.db.QueryRowContext(ctx, `SELECT a.name, b.name FROM crews a
+			JOIN crews b ON b.id = ? AND b.workspace_id = a.workspace_id AND b.deleted_at IS NULL
+			WHERE a.id = ? AND a.deleted_at IS NULL`, to, from).Scan(&a, &b)
 		if a == "" || b == "" {
 			return "no active link to the target crew"
 		}

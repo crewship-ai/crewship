@@ -751,6 +751,7 @@ crewship crew file-access <connection-id> <requester-crew-slug> read <access-ver
 
 Levels: `none`, `read`, `read_write` (read plus delivery into the recipient’s
 `shared/incoming/<sending crew slug>/` folder). Agents deliver with `curl -sS -F path=<name> -F file=@<file> http://localhost:9119/connections/<crew slug>/files` from inside the crew.
+The folder takes the sending crew's slug at delivery time: after a crew's slug changes, new deliveries go to a new folder and earlier ones stay where they are.
 Requires MANAGER+ and the current `access_version` from the connection. A stale version is rejected;
 reload instead of overwriting another administrator’s change. This does not grant shell or credential
 access and does not change task/message permissions. Existing connections retain their historical
