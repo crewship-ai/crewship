@@ -316,14 +316,15 @@ func mountinfoSubvol(f []string) string {
 // in front of the root, while /var/lib/docker on its own filesystem leaves
 // the root shorter. So they must share their end, on whole components, and
 // that end must say which data it is:
-//   - a named volume: both end with /volumes/<name>/_data;
+//   - a named volume: both end with /volumes/<name>/_data, or the root is
+//     exactly /<name>/_data when the volumes directory is its own filesystem;
 //   - a bind mount: the shorter path is the whole common end and has at
 //     least two components, so /data or /_data alone never matches.
 func sameMount(p pathPair, root string) bool {
 	src, root := filepath.Clean(p.daemon), filepath.Clean(root)
 	if p.volume != "" {
 		tail := "/volumes/" + p.volume + "/_data"
-		return endsWithPath(src, tail) && endsWithPath(root, tail)
+		return endsWithPath(src, tail) && (endsWithPath(root, tail) || root == "/"+p.volume+"/_data")
 	}
 	short, long := src, root
 	if len(short) > len(long) {

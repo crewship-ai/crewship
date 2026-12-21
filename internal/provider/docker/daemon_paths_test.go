@@ -173,6 +173,8 @@ func TestDaemonPathMapMatchesOwnMounts(t *testing.T) {
 	}{
 		"same volume":                {"3 1 8:1 " + testDaemonRoot + " /var/lib/crewship rw - ext4 /dev/sda1 rw", true},
 		"docker on its own fs":       {"3 1 8:2 /volumes/crewship_crewship-data/_data /var/lib/crewship rw - ext4 /dev/sdb1 rw", true},
+		"volumes dir on its own fs":  {"3 1 8:3 /crewship_crewship-data/_data /var/lib/crewship rw - ext4 /dev/sdc1 rw", true},
+		"volumes dir fs, other name": {"3 1 8:3 /other/_data /var/lib/crewship rw - ext4 /dev/sdc1 rw", false},
 		"whole filesystem (no info)": {"3 1 0:50 / /var/lib/crewship rw - tmpfs tmpfs rw", true},
 		"another volume, same path":  {"3 1 8:1 /var/lib/docker/volumes/other/_data /var/lib/crewship rw - ext4 /dev/sda1 rw", false},
 		// Real line from an OrbStack VM (Docker 29, /var/lib/docker on a btrfs
