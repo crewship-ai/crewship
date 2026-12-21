@@ -1064,6 +1064,12 @@ func (c *Client) handleSendMessage(msg ClientMessage) {
 					meta["message_id"], meta["status"] = saved.MessageID, "not_run"
 					notice = savedNotice
 				}
+				var held *HeldForReconciliation
+				if errors.As(err, &held) && held.Notice != "" {
+					// Waiting would not help: name what holds the agent.
+					meta["code"], meta["work_id"] = HeldForReconciliationCode, held.WorkID
+					notice = held.Notice
+				}
 				busy, merr := json.Marshal(ServerMessage{
 					Type:    "chat_event",
 					Channel: channel,

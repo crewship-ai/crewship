@@ -55,6 +55,8 @@ type chatRunState struct {
 	InterruptCause string `json:"interrupt_cause,omitempty" yaml:"interrupt_cause,omitempty"`
 	InterruptedAt  string `json:"interrupted_at,omitempty" yaml:"interrupted_at,omitempty"`
 	StoppedBy      string `json:"stopped_by,omitempty" yaml:"stopped_by,omitempty"`
+	HeldReason     string `json:"held_reason,omitempty" yaml:"held_reason,omitempty"`
+	WorkID         string `json:"work_id,omitempty" yaml:"work_id,omitempty"`
 }
 
 // chatStateView is what `chat state --format json` prints.
@@ -72,9 +74,20 @@ var interruptCauseText = map[string]string{
 }
 
 // describeChatRunState is the human sentence for a run state.
-func describeChatRunState(st *chatRunState) string {
+func describeChatRunState(chatID string, st *chatRunState) string {
 	if st == nil {
 		return "The server did not report a run state for this chat."
+	}
+	if st.HeldReason == "needs_reconciliation" && st.WorkID != "" {
+		// The server lost track of the run (a restart while its runtime may
+		// still exist). Nothing frees it on its own: name what to run.
+		run := ""
+		if st.RunID != "" {
+			run = " (run " + st.RunID + ")"
+		}
+		return fmt.Sprintf("The last run is not finished: the server lost track of it%s and work item %s waits for reconciliation, "+
+			"holding this chat and its agent. Check it with `crewship work get %s`, or stop it with `crewship chat stop %s`.",
+			run, st.WorkID, st.WorkID, chatID)
 	}
 	var b strings.Builder
 	switch st.Status {
@@ -146,7 +159,7 @@ Examples:
 		if !f.RoutesToHuman() {
 			return f.Machine(view)
 		}
-		fmt.Println(sanitizeTerminal(describeChatRunState(view.RunState)))
+		fmt.Println(sanitizeTerminal(describeChatRunState(chatID, view.RunState)))
 		return nil
 	},
 }

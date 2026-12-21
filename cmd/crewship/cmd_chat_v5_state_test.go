@@ -76,12 +76,26 @@ func TestChatStateCmd_DescribesAStoppedRun(t *testing.T) {
 }
 
 func TestDescribeChatRunState_NamesTheCause(t *testing.T) {
-	got := describeChatRunState(&chatRunState{Status: "interrupted", InterruptCause: "server_restart"})
+	got := describeChatRunState("c_1", &chatRunState{Status: "interrupted", InterruptCause: "server_restart"})
 	if !strings.Contains(got, "interrupted: the server restarted") {
 		t.Errorf("interrupted = %q", got)
 	}
-	if got := describeChatRunState(&chatRunState{Status: "idle"}); !strings.HasPrefix(got, "No agent run") {
+	if got := describeChatRunState("c_1", &chatRunState{Status: "idle"}); !strings.HasPrefix(got, "No agent run") {
 		t.Errorf("idle = %q", got)
+	}
+}
+
+// A turn the server lost track of is never reported as finished: chat state
+// names the work item and the commands that show and end it.
+func TestDescribeChatRunState_HeldTurnNamesTheWorkItem(t *testing.T) {
+	got := describeChatRunState("c_9", &chatRunState{Status: "running", RunID: "run_1", HeldReason: "needs_reconciliation", WorkID: "w_1"})
+	for _, want := range []string{"not finished", "run_1", "crewship work get w_1", "crewship chat stop c_9"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("held = %q, missing %q", got, want)
+		}
+	}
+	if strings.Contains(got, "finished (") || strings.HasPrefix(got, "The last run finished") {
+		t.Errorf("held turn reported as finished: %q", got)
 	}
 }
 

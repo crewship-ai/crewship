@@ -1,0 +1,70 @@
+package work
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+)
+
+// ReconciliationHold is a work item parked for reconciliation that still
+// holds an agent's run slot or a chat's session.
+//
+// Nothing frees such an item on its own: a person must check it and either
+// resolve it or, for a chat turn, stop it. A refusal that only said "the
+// agent is busy" sent that person to wait for something that would never
+// end. The hold names the item, so the refusal can name the command that
+// shows the truth (`crewship work get`) and the one that ends it.
+type ReconciliationHold struct {
+	// WorkID is the work item's id.
+	WorkID string
+	// SessionID is the chat the item belongs to, when it has one.
+	SessionID string
+	// HostChat is true for a host chat turn, which `crewship chat stop`
+	// can end.
+	HostChat bool
+	// RunID is the run of the item's current attempt, when it has one.
+	RunID string
+	// Reason is the item's state reason, as `work get` shows it.
+	Reason string
+}
+
+const reconciliationHoldColumns = `w.id, COALESCE(w.session_id,''), w.source, w.domain_kind, COALESCE(w.state_reason,''),
+ COALESCE((SELECT a.run_id FROM work_attempts a WHERE a.work_id=w.id AND a.generation=w.generation ORDER BY a.rowid DESC LIMIT 1),'')`
+
+// AgentReconciliationHold returns the oldest item parked for reconciliation
+// that still holds agentID's run slot, or nil when none does. An item whose
+// runtime end is confirmed gave its slot back and is not returned.
+func (s *Store) AgentReconciliationHold(ctx context.Context, agentID string) (*ReconciliationHold, error) {
+	if agentID == "" {
+		return nil, nil
+	}
+	return s.reconciliationHold(ctx, `SELECT `+reconciliationHoldColumns+` FROM work_items w
+ WHERE w.agent_id=? AND w.state='`+string(StateNeedsReconciliation)+`' AND `+SQLHoldsExecutionSlot("w")+`
+ ORDER BY w.updated_at ASC, w.id ASC LIMIT 1`, agentID)
+}
+
+// SessionReconciliationHold returns the item parked for reconciliation that
+// occupies chat session sessionID, or nil when none does.
+func (s *Store) SessionReconciliationHold(ctx context.Context, sessionID string) (*ReconciliationHold, error) {
+	if sessionID == "" {
+		return nil, nil
+	}
+	return s.reconciliationHold(ctx, `SELECT `+reconciliationHoldColumns+` FROM work_items w
+ WHERE w.session_id=? AND w.state='`+string(StateNeedsReconciliation)+`'
+ ORDER BY w.updated_at ASC, w.id ASC LIMIT 1`, sessionID)
+}
+
+func (s *Store) reconciliationHold(ctx context.Context, query, arg string) (*ReconciliationHold, error) {
+	var h ReconciliationHold
+	var source, domainKind string
+	err := s.db.QueryRowContext(ctx, query, arg).Scan(&h.WorkID, &h.SessionID, &source, &domainKind, &h.Reason, &h.RunID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("work: read reconciliation hold: %w", err)
+	}
+	h.HostChat = source == string(SourceChat) && domainKind == DomainHostChatTurn
+	return &h, nil
+}

@@ -25,6 +25,11 @@ func TestDerive(t *testing.T) {
 		{"unanswered native instruction", Inputs{Tail: []conversation.Message{{ID: "n", Role: conversation.RoleUser, NativeCraftInstruction: true}}, Revision: 1, LatestRun: func() (string, Outcome) { t.Fatal("no run lookup for an instruction"); return "", Outcome{} }}, State{Status: Idle, Revision: 1, LastMessageID: "n"}},
 		{"recovery turn after a saved partial", Inputs{Tail: []conversation.Message{user, reply, {ID: RecoveryMessagePrefix + "r", Role: conversation.RoleSystem}}, Revision: 3}, State{Status: Interrupted, RunID: "r", Revision: 3, LastMessageID: RecoveryMessagePrefix + "r", PartialSaved: true, InterruptCause: CauseServerRestart}},
 		{"system error turn closes the run", Inputs{Tail: []conversation.Message{user, {ID: "e", RunID: "r", Role: conversation.RoleSystem}}, Revision: 2}, State{Status: Completed, RunID: "r", Revision: 2, LastMessageID: "e"}},
+		// A turn the ledger still holds for reconciliation is never reported
+		// finished, whatever the transcript ends with.
+		{"held turn is not finished", Inputs{Tail: []conversation.Message{user, {ID: "e", RunID: "r", Role: conversation.RoleSystem}}, Revision: 2, HeldTurn: func() Held { return Held{WorkID: "w", RunID: "r9", Reason: HeldNeedsReconciliation} }}, State{Status: Running, RunID: "r9", Revision: 2, LastMessageID: "e", WorkID: "w", HeldReason: HeldNeedsReconciliation}},
+		{"nothing held reads the transcript", Inputs{Tail: []conversation.Message{user, reply}, Revision: 2, HeldTurn: func() Held { return Held{} }}, State{Status: Completed, RunID: "r", Revision: 2, LastMessageID: "a"}},
+		{"active stream wins over a hold", Inputs{Active: true, ActiveRunID: "r2", Tail: []conversation.Message{user}, Revision: 1, HeldTurn: func() Held { t.Fatal("no hold lookup while a run streams"); return Held{} }}, State{Status: Running, RunID: "r2", Revision: 1, LastMessageID: "u"}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

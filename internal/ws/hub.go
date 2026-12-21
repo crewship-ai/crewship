@@ -117,6 +117,25 @@ var ErrAgentBusy = errors.New("agent already has a live run")
 // working; readers that name the cause to a person check this first.
 var ErrServerCapacity = errors.New("no free run place on the server")
 
+// HeldForReconciliationCode names, on the wire, a busy refusal whose agent or
+// chat is held by a work item parked for reconciliation (HeldForReconciliation).
+const HeldForReconciliationCode = "held_for_reconciliation"
+
+// HeldForReconciliation refines ErrAgentBusy: what holds the agent or the
+// chat is a work item parked for reconciliation, which nothing frees on its
+// own. A plain "the agent is busy, send it again once it is free" sends the
+// person to wait for something that never ends, so Notice names the item
+// and the commands that show and end it. errors.Is against the wrapped
+// refusal (ErrAgentBusy, MessageNotRun) still holds.
+type HeldForReconciliation struct {
+	WorkID string
+	Notice string
+	Err    error
+}
+
+func (e *HeldForReconciliation) Error() string { return e.Err.Error() }
+func (e *HeldForReconciliation) Unwrap() error { return e.Err }
+
 // ServerCapacityCode names an ErrServerCapacity refusal on the wire: the
 // metadata code of the sender-only agent_busy frame, the not_run_reason of a
 // message kept as not run, and the code of the chats/start 429.

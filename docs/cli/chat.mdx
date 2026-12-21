@@ -473,6 +473,19 @@ for a person's stop, `stopped_by` (that person's user id). `partial_saved` is
 `true` when the cut-off answer was kept. `--format json` prints
 `{"chat_id": …, "run_state": {…}}`.
 
+A turn the server lost track of (a restart while its runtime may still
+exist) is never reported as finished. Its work item waits for
+reconciliation, `run_state` carries `held_reason: needs_reconciliation` and
+`work_id`, and the command names what to run:
+
+```bash
+crewship chat state c_abc123
+# The last run is not finished: the server lost track of it (run msg_…) and work item w_… waits for reconciliation, holding this chat and its agent. Check it with `crewship work get w_…`, or stop it with `crewship chat stop c_abc123`.
+```
+
+A message sent to an agent or chat held this way is refused with that work
+item and the same commands, not with "send it again once the agent is free".
+
 ```bash
 crewship chat state c_abc123
 # The last run was stopped by user u_7f2c at 2026-12-03 10:02 (run run_9f2a). The partial answer was saved.

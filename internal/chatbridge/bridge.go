@@ -1638,8 +1638,15 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 			refusal, _ := keepNotRun(fmt.Errorf("agent %s: %w: %w: %w", info.AgentID, ws.ErrServerCapacity, ErrAgentBusyElsewhere, ws.ErrAgentBusy), ws.ServerCapacityCode, notRunServerCapacityReason)
 			return refusal
 		}
-		refusal, _ := keepNotRun(fmt.Errorf("agent %s: %w: %w", info.AgentID, ErrAgentBusyElsewhere, ws.ErrAgentBusy), "agent_busy", busyMessageReason(notRunAgentBusyReason, hasArtifactRefs))
-		return refusal
+		// A work item parked for reconciliation does not free the agent on
+		// its own: name it instead of asking the person to wait.
+		busyReason := busyMessageReason(notRunAgentBusyReason, hasArtifactRefs)
+		hold := b.reconciliationHold(ctx, info.AgentID, chatID, false)
+		if hold != nil && !hasArtifactRefs {
+			busyReason = heldNotice(hold, false, true)
+		}
+		refusal, _ := keepNotRun(fmt.Errorf("agent %s: %w: %w", info.AgentID, ErrAgentBusyElsewhere, ws.ErrAgentBusy), "agent_busy", busyReason)
+		return withReconciliationHold(refusal, hold, false)
 	}
 	// The pump runs AFTER End releases the lock (not before — a pump while
 	// still holding the claim would just see this agent as busy and requeue
@@ -1937,6 +1944,11 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 					msg = "The agent could not be started. The environment update stopped to preserve your crew's files. Ask your workspace administrator to verify the data mounts. Reference " + triggerMessageID + "."
 				}
 			}
+			// The journal the message points to gets the cause, and the
+			// person a short reason (doctor 2.0: links to the truth).
+			startCause := runtimeStartCause(err)
+			msg = withRuntimeStartCause(msg, startCause)
+			b.recordRuntimeStartFailure(ctx, info, chatID, triggerMessageID, code, startCause, err)
 			b.logger.Warn("ensure crew runtime failed", "phase", "runtime_admission", "reference", triggerMessageID, "workspace_id", info.WorkspaceID, "crew_id", info.CrewID, "agent_id", info.AgentID, "crew_slug", info.CrewSlug, "code", code, "error", err)
 			// The daemon has no such image: whatever the provisioner
 			// memoised about the local image set is wrong, and the next
@@ -2240,11 +2252,19 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 				// chat does not wait in the mailbox: the message is kept as
 				// not run, the chat's queue pauses, and the person is told
 				// why instead of being shown a busy agent.
-				refusal, kept := keepNotRun(fmt.Errorf("create durable run: %w: %v", ErrChatSessionBusy, err), notRunSessionBusyCode, notRunSessionBusyReason)
+				// A turn parked for reconciliation does not finish shortly:
+				// name it and the commands that end it.
+				sessionReason, sessionNotice := notRunSessionBusyReason, chatSessionBusyNotice
+				eventMeta := map[string]any{"code": ChatCapacityUnavailableCode}
+				if hold := b.reconciliationHold(ctx, info.AgentID, chatID, true); hold != nil {
+					sessionReason, sessionNotice = heldNotice(hold, true, true), heldNotice(hold, true, false)
+					eventMeta["work_id"] = hold.WorkID
+				}
+				refusal, kept := keepNotRun(fmt.Errorf("create durable run: %w: %v", ErrChatSessionBusy, err), notRunSessionBusyCode, sessionReason)
 				if errors.Is(refusal, ErrArtifactConsentStale) {
 					return refusal
 				}
-				streamFn(ws.ChatEvent{Type: "error", Content: chatSessionBusyNotice, Metadata: withNotRun(map[string]any{"code": ChatCapacityUnavailableCode}, kept)})
+				streamFn(ws.ChatEvent{Type: "error", Content: sessionNotice, Metadata: withNotRun(eventMeta, kept)})
 				return refusal
 			}
 			serverFull := verdict == ledgerServerFull
@@ -2258,12 +2278,23 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 				streamFn(ws.ChatEvent{Type: "error", Content: "The server has no free place to run agents right now, so this message did not run. Send it again in a moment.", Metadata: withNotRun(map[string]any{"code": ws.ServerCapacityCode}, kept)})
 				return refusal
 			}
-			refusal, kept := keepNotRun(fmt.Errorf("create durable run: %w: %w", err, ws.ErrAgentBusy), "agent_busy", busyMessageReason(notRunAgentBusyReason, hasArtifactRefs))
+			busyReason := busyMessageReason(notRunAgentBusyReason, hasArtifactRefs)
+			busyNotice := "The agent is busy with other work, so this message did not run. Send it again once the agent is free."
+			eventMeta := map[string]any{"code": ChatCapacityUnavailableCode}
+			hold := b.reconciliationHold(ctx, info.AgentID, chatID, false)
+			if hold != nil {
+				if !hasArtifactRefs {
+					busyReason = heldNotice(hold, false, true)
+				}
+				busyNotice = heldNotice(hold, false, false)
+				eventMeta["work_id"] = hold.WorkID
+			}
+			refusal, kept := keepNotRun(fmt.Errorf("create durable run: %w: %w", err, ws.ErrAgentBusy), "agent_busy", busyReason)
 			if errors.Is(refusal, ErrArtifactConsentStale) {
 				return refusal
 			}
-			streamFn(ws.ChatEvent{Type: "error", Content: "The agent is busy with other work, so this message did not run. Send it again once the agent is free.", Metadata: withNotRun(map[string]any{"code": ChatCapacityUnavailableCode}, kept)})
-			return refusal
+			streamFn(ws.ChatEvent{Type: "error", Content: busyNotice, Metadata: withNotRun(eventMeta, kept)})
+			return withReconciliationHold(refusal, hold, false)
 		}
 		streamFn(ws.ChatEvent{Type: "error", Content: "failed to start a durable run"})
 		return fmt.Errorf("create durable run: %w", err)
@@ -2865,7 +2896,7 @@ func classifyCrewRuntimeError(err error) (code, message string) {
 		return "provision_failed", "The server could not verify the agent’s storage mounts in Podman. Retry your message. If the problem persists, contact your administrator."
 	}
 	lower := strings.ToLower(raw)
-	const hint = " Details are in the run journal / server logs."
+	const hint = runtimeJournalHint
 	switch {
 	case strings.Contains(lower, "legacy") && strings.Contains(lower, "volume"):
 		return "legacy_volume_conflict",
