@@ -263,17 +263,63 @@ func discoverDaemonPaths(ctx context.Context, cli *client.Client, inContainer bo
 }
 
 // mountinfoRoots maps each mount point of this process to its root within
-// the source filesystem (fields 5 and 4 of /proc/self/mountinfo).
+// the source filesystem (fields 5 and 4 of /proc/self/mountinfo). On btrfs
+// the root starts with the mounted subvolume, which the super options name
+// as subvol=; that prefix is dropped so the root is relative to what the
+// daemon reports as the source.
 func mountinfoRoots(b []byte) map[string]string {
 	out := map[string]string{}
 	sc := bufio.NewScanner(bytes.NewReader(b))
 	for sc.Scan() {
 		f := strings.Fields(sc.Text())
-		if len(f) > 4 {
-			out[unescapeMountinfo(f[4])] = unescapeMountinfo(f[3])
+		if len(f) <= 4 {
+			continue
 		}
+		root := unescapeMountinfo(f[3])
+		if sub := mountinfoSubvol(f); sub != "" && sub != "/" {
+			if rest, ok := underPath(root, sub); ok {
+				root = "/" + rest
+			}
+		}
+		out[unescapeMountinfo(f[4])] = root
 	}
 	return out
+}
+
+// mountinfoSubvol returns the subvol= super option of a mountinfo line: the
+// field after the " - " separator, the filesystem type and the source.
+func mountinfoSubvol(f []string) string {
+	for i, v := range f {
+		if v != "-" || i+3 >= len(f) {
+			continue
+		}
+		for _, opt := range strings.Split(f[i+3], ",") {
+			if sub, ok := strings.CutPrefix(opt, "subvol="); ok {
+				return filepath.Clean(unescapeMountinfo(sub))
+			}
+		}
+		return ""
+	}
+	return ""
+}
+
+// sameTail reports whether one absolute path ends with the other, on a
+// component boundary: a mountinfo root can be longer than the daemon's
+// source (a subvolume or bind prefix the subvol option does not name) or
+// shorter (/var/lib/docker on its own filesystem).
+func sameTail(a, b string) bool {
+	a, b = filepath.Clean(a), filepath.Clean(b)
+	return endsWithPath(a, b) || endsWithPath(b, a)
+}
+
+// endsWithPath reports whether long ends with the absolute path tail, whole
+// components only: /x/volumes/v/_data ends with /volumes/v/_data but not
+// with /v/_data's look-alike /av/_data.
+func endsWithPath(long, tail string) bool {
+	if tail == "/" {
+		return false
+	}
+	return long == tail || strings.HasSuffix(long, tail) && strings.HasSuffix(strings.TrimSuffix(long, tail)+"/", "/")
 }
 
 // unescapeMountinfo decodes the octal escapes (\040 for a space) the kernel
@@ -298,9 +344,10 @@ func unescapeMountinfo(s string) string {
 
 // matchesOwnMounts checks that the inspected container's mount of each
 // storage root is the one this process sees: the root field mountinfo gives
-// for that mount point must be the tail of the inspected source (a named
-// volume's .../volumes/<v>/_data, shorter when /var/lib/docker is its own
-// filesystem). It rejects a sibling that shares this server's network
+// for that mount point, less a btrfs subvolume prefix, and the inspected
+// source must end with one another on a component boundary (a named
+// volume's .../volumes/<v>/_data; the root is shorter when /var/lib/docker
+// is its own filesystem). It rejects a sibling that shares this server's network
 // namespace but mounts another volume at the same path. A root of "/" (the
 // whole filesystem mounted, as for a tmpfs or a dedicated device) says
 // nothing about the source and is accepted on the inspection alone.
@@ -311,7 +358,7 @@ func (m *daemonPathMap) matchesOwnMounts(own map[string]string) error {
 		if !ok {
 			return fmt.Errorf("this process has no mount at %s", p.server)
 		}
-		if root != "/" && !strings.HasSuffix(p.daemon, root) {
+		if root != "/" && !sameTail(p.daemon, root) {
 			return fmt.Errorf("the mount at %s is not this process's mount", p.server)
 		}
 	}
