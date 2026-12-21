@@ -24,9 +24,14 @@ Server data and the database are never mounted into a crew container.
 
 Two configurations are weaker, for every adapter alike. A crew whose
 devcontainer requests privileged mode (for example docker-in-docker) runs
-privileged, without the read-only root and without no-new-privileges. The
-Apple containers provider does not yet apply the Docker capability and
-security options. Codex in such a crew has the same reach as Claude Code there.
+privileged, without the read-only root and without no-new-privileges; on a
+rootful runtime it can reach the host. It starts only when the server sets
+`CREWSHIP_ALLOW_PRIVILEGED_CREWS=true` and the workspace allows privileged
+crews, both checked on every start, and only the workspace OWNER or an
+instance administrator can turn it on for a crew. The Apple containers
+provider does not yet apply the Docker capability and security options, and
+its restricted egress holds only for tools that use the sidecar proxy. Codex
+in such a crew has the same reach as Claude Code there.
 
 All agents of one crew share UID 1001 in one container, so the trust boundary
 is the whole crew, not a single agent. This applies equally to every adapter.

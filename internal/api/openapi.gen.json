@@ -5735,6 +5735,7 @@
                 "type": "string"
               },
               "state": {
+                "description": "ready, missing, unknown, or login_expired when the provider login it pays with expired and needs a new login",
                 "type": "string"
               }
             },
@@ -21374,6 +21375,10 @@
               },
               "delivery": {
                 "type": "string"
+              },
+              "login_expired": {
+                "description": "The ready credential is a provider login whose access token expired and whose refresh needs a new login; runs leave it out.",
+                "type": "boolean"
               },
               "provider": {
                 "type": "string"

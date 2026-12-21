@@ -3,6 +3,8 @@ package docker
 import (
 	"os"
 	"testing"
+
+	"github.com/crewship-ai/crewship/internal/devcontainer"
 )
 
 // TestMain isolates the whole package from the developer's Docker credential
@@ -23,6 +25,10 @@ func TestMain(m *testing.M) {
 	if err := os.Setenv("DOCKER_CONFIG", dir); err != nil {
 		panic("set DOCKER_CONFIG: " + err.Error())
 	}
+	// The server setting is on so the workspace flag (CrewConfig.
+	// PrivilegedAllowed) decides; TestEnsureCrewRuntime_PrivilegedNeedsBoth
+	// turns it off.
+	devcontainer.SetPrivilegedCrewsAllowed(true)
 	code := m.Run()
 	_ = os.RemoveAll(dir)
 	os.Exit(code)

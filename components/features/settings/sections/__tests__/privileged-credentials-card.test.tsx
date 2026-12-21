@@ -123,7 +123,7 @@ describe("PrivilegedCredentialsCard (#1378)", () => {
     await screen.findByTestId("privileged-credentials-switch")
     expect(
       screen.getByText(
-        "Turning this on removes the fail-closed boundary between privileged crews and stored credentials.",
+        "Allows privileged crews in this workspace and loads credentials into them. A privileged crew can reach the host.",
       ),
     ).toBeInTheDocument()
     // The long-form paragraph must not be sitting in the row anymore —

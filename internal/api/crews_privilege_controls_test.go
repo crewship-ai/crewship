@@ -7,6 +7,8 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/crewship-ai/crewship/internal/devcontainer"
 )
 
 // crews_privilege_controls_test.go covers server-side enforcement of the
@@ -153,5 +155,133 @@ func TestCrewContainerEnv_LoaderVariablesRefused(t *testing.T) {
 	h.Update(pr, req)
 	if pr.Code != http.StatusBadRequest || !strings.Contains(pr.Body.String(), "LD_SHOW_AUXV") || strings.Contains(pr.Body.String(), "LD_AUDIT") {
 		t.Fatalf("update with LD_SHOW_AUXV: %d %s, want 400 naming it and not LD_AUDIT", pr.Code, pr.Body.String())
+	}
+}
+
+// The server setting (CREWSHIP_ALLOW_PRIVILEGED_CREWS) is a ceiling above the
+// workspace flag: with it off, privileged is refused even in a workspace an
+// instance administrator allowed, and the answer names the setting.
+func TestCreateCrew_PrivilegedServerSettingOff_Forbidden(t *testing.T) {
+	devcontainer.SetPrivilegedCrewsAllowed(false)
+	t.Cleanup(func() { devcontainer.SetPrivilegedCrewsAllowed(true) })
+	h, userID, wsID := covCCHandler(t)
+	enablePrivilegedWorkspace(t, h, wsID)
+	rr := covCCPost(h, userID, wsID, map[string]any{
+		"name": "Priv Crew", "slug": "priv-server-off",
+		"devcontainer_config": `{"image":"debian:bookworm-slim","privileged":true}`,
+	})
+	if rr.Code != http.StatusForbidden {
+		t.Fatalf("status = %d, want 403; body=%s", rr.Code, rr.Body.String())
+	}
+	if !strings.Contains(rr.Body.String(), devcontainer.PrivilegedCrewsEnv) {
+		t.Errorf("body must name the server setting: %s", rr.Body.String())
+	}
+}
+
+func escalationCreate(h *CrewHandler, userID, wsID, role, slug, cfg string) *httptest.ResponseRecorder {
+	body := map[string]any{"name": "Esc " + slug, "slug": slug}
+	if cfg != "" {
+		body["devcontainer_config"] = cfg
+	}
+	req := withWorkspaceUser(httptest.NewRequest("POST", "/api/v1/crews", jsonBody(body)), userID, wsID, role)
+	rr := httptest.NewRecorder()
+	h.Create(rr, req)
+	return rr
+}
+
+func escalationPatch(h *CrewHandler, userID, wsID, role, crewID, cfg string) *httptest.ResponseRecorder {
+	encoded, _ := json.Marshal(map[string]string{"devcontainer_config": cfg})
+	req := httptest.NewRequest("PATCH", "/api/v1/crews/"+crewID, bytes.NewBuffer(encoded))
+	req.SetPathValue("crewId", crewID)
+	req = withWorkspaceUser(req, userID, wsID, role)
+	rr := httptest.NewRecorder()
+	h.Update(rr, req)
+	return rr
+}
+
+// Privileged mode, added capabilities and mounts reach beyond the crew, so
+// adding or changing them is reserved to the workspace OWNER (and instance
+// administrators). An ADMIN, or a member with a crew Manage grant, can keep
+// them unchanged or remove them.
+func TestCrewEscalation_OnlyOwnerAddsOrChanges(t *testing.T) {
+	h, userID, wsID := covCCHandler(t)
+	enablePrivilegedWorkspace(t, h, wsID)
+	// The seeded owner is the instance administrator; the workspace ADMIN is
+	// a second user without instance authority.
+	if _, err := h.db.Exec(`UPDATE users SET instance_role = 'ADMIN' WHERE id = ?`, userID); err != nil {
+		t.Fatalf("mark instance admin: %v", err)
+	}
+	adminID := seedSecondUser(t, h.db, "ws-admin", wsID)
+	if _, err := h.db.Exec(`UPDATE workspace_members SET role = 'ADMIN' WHERE user_id = ? AND workspace_id = ?`, adminID, wsID); err != nil {
+		t.Fatalf("promote workspace admin: %v", err)
+	}
+	const withCap = `{"image":"debian:bookworm-slim","capAdd":["NET_BIND_SERVICE"]}`
+	const withCapAndEnv = `{"image":"debian:bookworm-slim","capAdd":["NET_BIND_SERVICE"],"containerEnv":{"APP_MODE":"x"}}`
+	const withMount = `{"image":"debian:bookworm-slim","capAdd":["NET_BIND_SERVICE"],"mounts":[{"source":"/dev/fuse","target":"/dev/fuse"}]}`
+	const privileged = `{"image":"debian:bookworm-slim","privileged":true}`
+	const plain = `{"image":"debian:bookworm-slim"}`
+
+	for _, cfg := range []string{withCap, privileged, `{"image":"debian:bookworm-slim","mounts":[{"source":"/dev/fuse","target":"/dev/fuse"}]}`} {
+		if rr := escalationCreate(h, adminID, wsID, "ADMIN", "esc-admin-refused", cfg); rr.Code != http.StatusForbidden {
+			t.Fatalf("ADMIN create with %s: status = %d, want 403; body=%s", cfg, rr.Code, rr.Body.String())
+		}
+	}
+	if rr := escalationCreate(h, adminID, wsID, "ADMIN", "esc-admin-plain", plain); rr.Code != http.StatusCreated {
+		t.Fatalf("ADMIN create without escalation: status = %d, want 201; body=%s", rr.Code, rr.Body.String())
+	}
+
+	rr := escalationCreate(h, userID, wsID, "OWNER", "esc-owner", withCap)
+	if rr.Code != http.StatusCreated {
+		t.Fatalf("OWNER create with capAdd: status = %d, want 201; body=%s", rr.Code, rr.Body.String())
+	}
+	var created struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(rr.Body.Bytes(), &created); err != nil {
+		t.Fatalf("decode create: %v", err)
+	}
+
+	if pr := escalationPatch(h, adminID, wsID, "ADMIN", created.ID, withCapAndEnv); pr.Code != http.StatusOK {
+		t.Fatalf("ADMIN edit keeping capAdd unchanged: status = %d, want 200; body=%s", pr.Code, pr.Body.String())
+	}
+	if pr := escalationPatch(h, adminID, wsID, "ADMIN", created.ID, withMount); pr.Code != http.StatusForbidden {
+		t.Fatalf("ADMIN adding a mount: status = %d, want 403; body=%s", pr.Code, pr.Body.String())
+	}
+	if pr := escalationPatch(h, adminID, wsID, "ADMIN", created.ID, privileged); pr.Code != http.StatusForbidden {
+		t.Fatalf("ADMIN making the crew privileged: status = %d, want 403; body=%s", pr.Code, pr.Body.String())
+	}
+	if pr := escalationPatch(h, adminID, wsID, "ADMIN", created.ID, plain); pr.Code != http.StatusOK {
+		t.Fatalf("ADMIN removing capAdd: status = %d, want 200; body=%s", pr.Code, pr.Body.String())
+	}
+	if pr := escalationPatch(h, userID, wsID, "OWNER", created.ID, privileged); pr.Code != http.StatusOK {
+		t.Fatalf("OWNER making the crew privileged: status = %d, want 200; body=%s", pr.Code, pr.Body.String())
+	}
+}
+
+// "Unchanged" is judged on the normalized facts: a different capability
+// spelling or mount order is not an escalation.
+func TestCrewEscalation_EquivalentFormsAreUnchanged(t *testing.T) {
+	h, userID, wsID := covCCHandler(t)
+	if _, err := h.db.Exec(`UPDATE users SET instance_role = 'ADMIN' WHERE id = ?`, userID); err != nil {
+		t.Fatalf("mark instance admin: %v", err)
+	}
+	adminID := seedSecondUser(t, h.db, "ws-admin", wsID)
+	if _, err := h.db.Exec(`UPDATE workspace_members SET role = 'ADMIN' WHERE user_id = ? AND workspace_id = ?`, adminID, wsID); err != nil {
+		t.Fatalf("promote workspace admin: %v", err)
+	}
+	const original = `{"image":"debian:bookworm-slim","capAdd":["NET_BIND_SERVICE"],"mounts":[{"source":"/dev/fuse","target":"/dev/fuse"},{"source":"cache-${devcontainerId}","target":"/mnt/cache","type":"volume"}]}`
+	const reordered = `{"image":"debian:bookworm-slim","capAdd":["cap_net_bind_service"],"mounts":[{"source":"cache-${devcontainerId}","target":"/mnt/cache","type":"volume"},{"source":"/dev/fuse","target":"/dev/fuse"}]}`
+	rr := escalationCreate(h, userID, wsID, "OWNER", "esc-equiv", original)
+	if rr.Code != http.StatusCreated {
+		t.Fatalf("OWNER create: status = %d; body=%s", rr.Code, rr.Body.String())
+	}
+	var created struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(rr.Body.Bytes(), &created); err != nil {
+		t.Fatal(err)
+	}
+	if pr := escalationPatch(h, adminID, wsID, "ADMIN", created.ID, reordered); pr.Code != http.StatusOK {
+		t.Fatalf("ADMIN saving an equivalent form: status = %d, want 200; body=%s", pr.Code, pr.Body.String())
 	}
 }

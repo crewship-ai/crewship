@@ -579,6 +579,9 @@ func (c *Config) ValidateSecurity(allowPrivileged bool) error {
 	if c == nil {
 		return nil
 	}
+	if c.Privileged && !PrivilegedCrewsAllowed() {
+		return ErrPrivilegedCrewsDisabled
+	}
 	if c.Privileged && !allowPrivileged {
 		return ErrPrivilegedNotAllowed
 	}

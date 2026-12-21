@@ -90,6 +90,17 @@ func TestBuildCrewRuntimeConfig(t *testing.T) {
 	if !cfg.Privileged {
 		t.Error("Privileged = false, want true (from cached_requirements)")
 	}
+	// The workspace has not allowed privileged crews: the config carries
+	// that, and the provider refuses to start it.
+	if cfg.PrivilegedAllowed {
+		t.Error("PrivilegedAllowed = true, want false (workspace flag off)")
+	}
+	if _, err := db.Exec(`UPDATE workspaces SET allow_privileged_credentials = 1 WHERE id = ?`, wsID); err != nil {
+		t.Fatalf("enable workspace flag: %v", err)
+	}
+	if again, err := buildCrewRuntimeConfig(context.Background(), db, crewID, wsID); err != nil || !again.PrivilegedAllowed {
+		t.Errorf("PrivilegedAllowed = %v (err %v), want true once the workspace allows it", again.PrivilegedAllowed, err)
+	}
 	if len(cfg.CapAdd) != 1 || cfg.CapAdd[0] != "SYS_PTRACE" {
 		t.Errorf("CapAdd = %v, want [SYS_PTRACE]", cfg.CapAdd)
 	}

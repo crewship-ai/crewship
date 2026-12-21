@@ -157,6 +157,17 @@ func (r *Router) chatRunPreflight(w http.ResponseWriter, req *http.Request) {
 
 func safeChatRunPayer(payer agentModelCredential) chatRunPayer {
 	out := chatRunPayer{State: payer.State, Category: "unknown", Label: "Payer unknown", Provider: payer.Provider}
+	if payer.State == "ready" && payer.LoginExpired {
+		// The run leaves this login out: present it as the block a person
+		// fixes by logging in again, never by its ID.
+		out.State = "login_expired"
+		out.Category = "connected_provider_account"
+		out.Label = "Provider login expired"
+		if payer.CredentialName != "" {
+			out.Label = payer.CredentialName
+		}
+		return out
+	}
 	if payer.State == "ready" {
 		out.Category = "connected_provider_account"
 		out.Label = "Connected provider account"

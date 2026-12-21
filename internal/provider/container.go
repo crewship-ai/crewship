@@ -83,11 +83,18 @@ type CrewConfig struct {
 	// Runtime requirements bubbled up from devcontainer features. Applied to
 	// the HostConfig at create time. Critical for features like DinD which
 	// need Privileged + a docker.sock bind mount.
-	Privileged  bool
-	Init        bool
-	CapAdd      []string
-	SecurityOpt []string
-	ExtraMounts []CrewMount
+	Privileged bool
+	// PrivilegedAllowed is the crew's workspace flag
+	// (allow_privileged_credentials) read when this config was built. The
+	// docker provider refuses a Privileged crew without it, and without the
+	// server setting (devcontainer.CheckPrivilegedStart), so a crew saved
+	// while privileged mode was allowed stops starting privileged once it is
+	// not. A builder that leaves it false fails closed.
+	PrivilegedAllowed bool
+	Init              bool
+	CapAdd            []string
+	SecurityOpt       []string
+	ExtraMounts       []CrewMount
 	// MountsUnknown reports that ExtraMounts may be incomplete: the crew's
 	// config could not be read. Reuse then does not judge the mounts by
 	// configuration (it still refuses a volume the crew does not own). By

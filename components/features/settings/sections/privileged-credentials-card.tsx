@@ -36,14 +36,16 @@ interface WorkspaceResponse {
 // stake, not softened) and move the rest into a tooltip, which lives in
 // a portal outside this row's box model entirely.
 const SHORT_DESCRIPTION =
-  "Turning this on removes the fail-closed boundary between privileged crews and stored credentials."
+  "Allows privileged crews in this workspace and loads credentials into them. A privileged crew can reach the host."
 
 const FULL_EXPLANATION =
-  "Privileged crews run without the UID 1001/1002 sidecar boundary, so any process in the " +
-  "container can reach the CredStore. This is OFF by default (fail-closed, #1032) so credentials " +
-  "are never loaded into an unisolated container until a workspace owner opts in. Turn it on only " +
-  "if this workspace runs privileged crews that genuinely need credentials at runtime, and you " +
-  "accept that container-level isolation no longer applies to them."
+  "This setting does two things. It allows crews in this workspace to run in privileged mode, " +
+  "and it loads credentials into those crews. A privileged container has the host's devices, so " +
+  "on a rootful runtime an agent in it can become root on the host and reach every workspace on " +
+  "the server, and any process in it can read the delivered credentials. The server must also " +
+  "allow privileged crews (CREWSHIP_ALLOW_PRIVILEGED_CREWS). Only an instance administrator can " +
+  "turn this on; only the workspace owner or an instance administrator can then make a crew " +
+  "privileged. Off by default."
 
 export interface PrivilegedCredentialsCardProps {
   workspaceId: string
@@ -162,13 +164,13 @@ export const PrivilegedCredentialsCard = React.memo(function PrivilegedCredentia
   return (
     <SettingsCard icon={ShieldAlert}
       title="Privileged credentials"
-      description="An isolation-boundary override. Off by default (fail-closed)."
+      description="Privileged crews and their credentials. Off by default."
     >
       <SettingsRow
         label={
           <span className="inline-flex items-center gap-1.5">
             <ShieldAlert className="h-3.5 w-3.5 text-warn shrink-0" />
-            <span>Load credentials into privileged crews</span>
+            <span>Allow privileged crews and their credentials</span>
             <TooltipProvider delayDuration={0}>
               <Tooltip>
                 <TooltipTrigger asChild>
@@ -207,7 +209,7 @@ export const PrivilegedCredentialsCard = React.memo(function PrivilegedCredentia
           onCheckedChange={(checked) => { void setAllowPrivileged(checked) }}
           disabled={!canEdit || saving}
           data-testid="privileged-credentials-switch"
-          aria-label="Toggle loading credentials into privileged crews"
+          aria-label="Toggle privileged crews and their credentials"
         />
       </SettingsRow>
     </SettingsCard>

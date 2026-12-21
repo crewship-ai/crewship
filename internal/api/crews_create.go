@@ -197,6 +197,10 @@ func (h *CrewHandler) Create(w http.ResponseWriter, r *http.Request) {
 			replyDevcontainerSecurityError(w, verr)
 			return
 		}
+		if !canSetCrewEscalation(r, h.db, "", *req.DevcontainerConfig) {
+			replyError(w, http.StatusForbidden, "Only the workspace owner or an instance administrator can add privileged mode, capabilities or mounts to a crew")
+			return
+		}
 		// The runtime always runs as UID 1001, so the image must have an
 		// `agent` account at 1001: inject common-utils when it is absent,
 		// fill its missing account options, and refuse a declaration that

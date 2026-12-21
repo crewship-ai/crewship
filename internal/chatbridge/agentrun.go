@@ -74,6 +74,7 @@ func (info ChatInfo) ToAgentRunRequest(o AgentRunOverrides) orchestrator.AgentRu
 		UserMessage:           o.UserMessage,
 		ToolProfile:           info.ToolProfile,
 		Credentials:           info.Credentials,
+		ExpiredLogins:         info.ExpiredLogins,
 		TimeoutSecs:           o.TimeoutSecs,
 		MaxTurns:              o.MaxTurns,
 		MemoryEnabled:         info.MemoryEnabled,

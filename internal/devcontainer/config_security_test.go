@@ -81,6 +81,10 @@ func TestHash_IgnoresSecurityKeys(t *testing.T) {
 }
 
 func TestValidateSecurity(t *testing.T) {
+	// The workspace flag decides here; the server setting is covered in
+	// privileged_policy_test.go.
+	SetPrivilegedCrewsAllowed(true)
+	t.Cleanup(func() { SetPrivilegedCrewsAllowed(false) })
 	tests := []struct {
 		name      string
 		cfg       *Config

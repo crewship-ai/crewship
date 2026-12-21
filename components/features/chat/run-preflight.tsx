@@ -46,6 +46,7 @@ export function useChatRunPreflight({ chatId, workspaceId, userId, enabled }: {
 export function runHold(data: ChatRunPreflight): string | null {
   // A run without a payer cannot start at all; say so before the send, not after.
   if (data.payer.state === "missing") return "This agent has no model credential, so it cannot run. Add one in the agent's settings in Crews."
+  if (data.payer.state === "login_expired") return "The provider login this agent pays with has expired and can no longer be renewed. Log in to the provider again in Credentials."
   if (data.gate.blocking) return "Runs in this chat wait for approval before they start."
   if (data.budgets.some((budget) => budget.mode === "hard" && budget.state === "exceeded")) {
     return "A budget this agent runs under is used up. New runs are blocked until it resets."

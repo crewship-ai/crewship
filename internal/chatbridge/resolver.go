@@ -85,6 +85,7 @@ type chatResolveResponse struct {
 	SystemPrompt          string                   `json:"system_prompt"`
 	ToolProfile           string                   `json:"tool_profile"`
 	Credentials           []credentialResponse     `json:"credentials"`
+	ExpiredLogins         []expiredLoginResponse   `json:"expired_logins"`
 	TimeoutSecs           int                      `json:"timeout_seconds"`
 	WorkspaceID           string                   `json:"workspace_id"`
 	PreferredLanguage     string                   `json:"preferred_language,omitempty"`
@@ -96,6 +97,7 @@ type chatResolveResponse struct {
 	NetworkMode           string                   `json:"network_mode"`
 	AllowedDomains        []string                 `json:"allowed_domains"`
 	AllowPrivateEndpoints bool                     `json:"allow_private_endpoints"`
+	PrivilegedAllowed     bool                     `json:"workspace_allows_privileged"`
 	MemoryMB              int                      `json:"memory_mb"`
 	CPUs                  float64                  `json:"cpus"`
 	TTLHours              int                      `json:"ttl_hours"`
@@ -967,6 +969,7 @@ func (r *IPCResolver) resolve(ctx context.Context, resolveURL string) (*ChatInfo
 		SystemPrompt:          data.SystemPrompt,
 		ToolProfile:           data.ToolProfile,
 		Credentials:           creds,
+		ExpiredLogins:         expiredLogins(data.ExpiredLogins),
 		TimeoutSecs:           data.TimeoutSecs,
 		WorkspaceID:           data.WorkspaceID,
 		PreferredLanguage:     data.PreferredLanguage,
@@ -976,6 +979,7 @@ func (r *IPCResolver) resolve(ctx context.Context, resolveURL string) (*ChatInfo
 		NetworkMode:           networkMode,
 		AllowedDomains:        allowedDomains,
 		AllowPrivateEndpoints: data.AllowPrivateEndpoints,
+		PrivilegedAllowed:     data.PrivilegedAllowed,
 		MemoryMB:              data.MemoryMB,
 		CPUs:                  data.CPUs,
 		TTLHours:              data.TTLHours,
@@ -1070,4 +1074,23 @@ func chatResolveFailureMessage(err error) string {
 		return status.Refusal
 	}
 	return "failed to resolve chat"
+}
+
+// expiredLoginResponse is one entry of the resolve's expired_logins.
+type expiredLoginResponse struct {
+	CredentialID string `json:"credential_id"`
+	Name         string `json:"name"`
+	Provider     string `json:"provider"`
+	NeedsRelogin bool   `json:"needs_relogin"`
+}
+
+func expiredLogins(in []expiredLoginResponse) []orchestrator.ExpiredLogin {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make([]orchestrator.ExpiredLogin, 0, len(in))
+	for _, e := range in {
+		out = append(out, orchestrator.ExpiredLogin{CredentialID: e.CredentialID, Name: e.Name, Provider: e.Provider, NeedsRelogin: e.NeedsRelogin})
+	}
+	return out
 }

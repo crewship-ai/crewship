@@ -1043,25 +1043,24 @@ func (b *Bridge) keepWaitingForCredential(
 ) error {
 	waiting := info.HumanAuthority != nil &&
 		b.queue.AddWait(ctx, chatqueue.Wait{ChatID: chatID, MessageID: messageID, UserID: userID, AgentID: info.AgentID, Provider: provider, Authority: encodeAuthority(info.HumanAuthority)}) == nil
-	text := credentialWaitResendText
-	if waiting {
-		text = credentialWaitAnsweredText
-	}
+	text := credentialWaitText(info, waiting)
 	noteMeta := map[string]any{"reason": notRunCredentialCode, "waiting_for_credential": waiting}
 	if provider != "" {
 		noteMeta["provider"] = provider
 	}
+	addExpiredLoginMeta(noteMeta, info)
 	refusal, kept := keep(fmt.Errorf("agent %s has no model credential", info.AgentID), notRunCredentialCode, text, noteMeta)
 	if kept == nil && waiting {
 		// The message was not saved, so nothing can run later.
 		_ = b.queue.DeleteWait(context.WithoutCancel(ctx), chatID, messageID)
 		waiting = false
-		text = credentialWaitResendText
+		text = credentialWaitText(info, false)
 	}
 	meta := map[string]any{"reason": notRunCredentialCode, "code": notRunCredentialCode, "waiting_for_credential": waiting, "agent_slug": info.AgentSlug, "crew_slug": info.CrewSlug}
 	if provider != "" {
 		meta["provider"] = provider
 	}
+	addExpiredLoginMeta(meta, info)
 	for k, v := range kept {
 		if _, taken := meta[k]; !taken {
 			meta[k] = v
@@ -1069,6 +1068,41 @@ func (b *Bridge) keepWaitingForCredential(
 	}
 	streamFn(ws.ChatEvent{Type: "error", Content: text, Metadata: meta})
 	return refusal
+}
+
+// credentialWaitText is the note of a message kept because the agent has no
+// model credential. When a provider login expired it says which one and
+// what fixes it, by name only: internal IDs stay in the metadata.
+func credentialWaitText(info *ChatInfo, waiting bool) string {
+	if len(info.ExpiredLogins) == 0 {
+		if waiting {
+			return credentialWaitAnsweredText
+		}
+		return credentialWaitResendText
+	}
+	text := orchestrator.ExpiredLoginMessage(info.ExpiredLogins)
+	if waiting {
+		return text + " Your message is kept and will be answered after that."
+	}
+	return text + " Your message is kept. Send it again after that."
+}
+
+// addExpiredLoginMeta marks a not-run note whose model credential is missing
+// because a provider login expired: login_expired, whether only a new login
+// fixes it, and the re-login action. Every reader of the chat sees the note,
+// so it carries no credential IDs; the action leads an administrator to the
+// provider logins, where the expired one is marked.
+func addExpiredLoginMeta(meta map[string]any, info *ChatInfo) {
+	if len(info.ExpiredLogins) == 0 {
+		return
+	}
+	relogin := false
+	for _, l := range info.ExpiredLogins {
+		relogin = relogin || l.NeedsRelogin
+	}
+	meta["login_expired"] = true
+	meta["login_needs_relogin"] = relogin
+	meta["action"] = "relogin"
 }
 
 // credentialMissingNotStartedText answers a send that cannot be kept (Answer
@@ -1082,7 +1116,12 @@ func refuseMissingCredential(info *ChatInfo, provider string, streamFn func(ws.C
 	if provider != "" {
 		meta["provider"] = provider
 	}
-	streamFn(ws.ChatEvent{Type: "error", Content: credentialMissingNotStartedText, Metadata: meta})
+	addExpiredLoginMeta(meta, info)
+	text := credentialMissingNotStartedText
+	if len(info.ExpiredLogins) > 0 {
+		text = orchestrator.ExpiredLoginMessage(info.ExpiredLogins) + " Nothing was started. Try again after that."
+	}
+	streamFn(ws.ChatEvent{Type: "error", Content: text, Metadata: meta})
 	return fmt.Errorf("agent %s has no model credential: %w", info.AgentID, ErrModelCredentialMissing)
 }
 
@@ -1186,7 +1225,8 @@ func (b *Bridge) SweepCredentialWaits(ctx context.Context) int {
 			b.waitChecked(ctx, w)
 			continue
 		}
-		if orchestrator.ModelCredentialReadiness(info.CLIAdapter, info.LLMProvider, info.LLMModel, info.Credentials).State == orchestrator.ModelCredentialMissing {
+		if orchestrator.ModelCredentialReadiness(info.CLIAdapter, info.LLMProvider, info.LLMModel, info.Credentials).State == orchestrator.ModelCredentialMissing ||
+			orchestrator.ExpiredLoginBlocksRun(info.CLIAdapter, info.LLMProvider, info.LLMModel, info.Credentials, info.ExpiredLogins) {
 			b.waitChecked(ctx, w)
 			continue
 		}

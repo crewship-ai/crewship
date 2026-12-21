@@ -15,6 +15,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
@@ -984,6 +985,7 @@ func TestEnsureCrewRuntime_PrivilegedRelaxesHardening(t *testing.T) {
 
 	team := covTeam()
 	team.Privileged = true
+	team.PrivilegedAllowed = true
 	team.Init = true
 	team.CapAdd = []string{"NET_BIND_SERVICE"}
 	team.SecurityOpt = []string{"seccomp=unconfined"}
@@ -1531,5 +1533,42 @@ func TestEnsureCrewRuntime_ImageCannotClaimAnotherCrew(t *testing.T) {
 				t.Errorf("create %d (%s): %s = %q, %v; the image's value must be overridden", i, req.Config.User, k, v, ok)
 			}
 		}
+	}
+}
+
+// TestEnsureCrewRuntime_PrivilegedNeedsBoth: a privileged crew starts only with
+// the server setting and the workspace flag, both read at start. A crew saved
+// while privileged mode was allowed must not start once either is off, and the
+// refusal must come before any container is created or reused. Not parallel:
+// it changes the server setting.
+func TestEnsureCrewRuntime_PrivilegedNeedsBoth(t *testing.T) {
+	t.Cleanup(func() { devcontainer.SetPrivilegedCrewsAllowed(true) })
+	cases := []struct {
+		name              string
+		server, workspace bool
+		want              error
+	}{
+		{"server setting off", false, true, devcontainer.ErrPrivilegedCrewsDisabled},
+		{"workspace flag off", true, false, devcontainer.ErrPrivilegedNotAllowed},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			devcontainer.SetPrivilegedCrewsAllowed(tc.server)
+			f := &covRT{}
+			p := f.provider(t, covRTConfig(t))
+			team := covTeam()
+			team.Privileged = true
+			team.PrivilegedAllowed = tc.workspace
+			_, err := p.EnsureCrewRuntime(context.Background(), team)
+			if !errors.Is(err, tc.want) {
+				t.Fatalf("err = %v, want %v", err, tc.want)
+			}
+			f.mu.Lock()
+			creates := len(f.creates)
+			f.mu.Unlock()
+			if creates != 0 {
+				t.Errorf("a refused privileged start must not create a container; %d creates", creates)
+			}
+		})
 	}
 }

@@ -36,6 +36,7 @@ import (
 	"github.com/crewship-ai/crewship/internal/crashreport"
 	"github.com/crewship-ai/crewship/internal/crewstart"
 	"github.com/crewship-ai/crewship/internal/database"
+	"github.com/crewship-ai/crewship/internal/devcontainer"
 	"github.com/crewship-ai/crewship/internal/encryption"
 	"github.com/crewship-ai/crewship/internal/harbormaster"
 	"github.com/crewship-ai/crewship/internal/inbox"
@@ -258,6 +259,10 @@ var startCmd = &cobra.Command{
 		ringHandler := logging.NewRingHandler(innerLogger.Handler(), debugBuffer)
 		logger := slog.New(ringHandler)
 		slog.SetDefault(logger)
+		devcontainer.SetPrivilegedCrewsAllowed(cfg.Container.AllowPrivilegedCrews)
+		if cfg.Container.AllowPrivilegedCrews {
+			logger.Warn("privileged crews are allowed on this server: a privileged crew can reach the host's devices, so workspaces an instance administrator allows may gain host access", "setting", devcontainer.PrivilegedCrewsEnv)
+		}
 
 		resolvedPaths, err := config.ResolvePaths(cfg, dataDir.Root, dbURL)
 		if err != nil {

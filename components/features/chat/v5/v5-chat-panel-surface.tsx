@@ -162,16 +162,18 @@ export function V5ChatPanelSurface(props: V5ChatPanelSurfaceProps) {
   // The header's red "Can't run" (reference 07) reads the same preflight the block above the composer reads (one request, shared cache).
   const preflight = useChatRunPreflight({ chatId: sessionId, workspaceId: workspaceId ?? "", userId: currentUserId ?? "", enabled: !!canChat && !!verifiedChatReadScope })
   const runBlock = v5RunBlock(preflight.data)
-  const cannotRun = runBlock === "missing_credential" || runBlock === "budget_reached"
+  const cannotRun = runBlock === "missing_credential" || runBlock === "login_expired" || runBlock === "budget_reached"
   // One cause, one message (PRD ch. 7): a run held by a missing credential or
   // a spent budget is waiting, not working. The thread, header and announcer
   // say nothing about working; the block above the composer says why. The
   // composer keeps the server's run state (Stop, queueing).
   const isStreaming = runActive && !cannotRun
-  const held: V5RunHeld = cannotRun ? runBlock : null
+  // An expired provider login leaves the agent without a usable model
+  // credential: the queue and the cards say it as the missing credential.
+  const held: V5RunHeld = cannotRun ? (runBlock === "login_expired" ? "missing_credential" : runBlock) : null
   useEffect(() => { if (sessionId && onRunHeld && preflight.data) onRunHeld(sessionId, held) }, [sessionId, onRunHeld, held, preflight.data])
   // Approvals wait for the run to be able to start (render.tsx).
-  const cards = useMemo(() => chatCards ? { ...chatCards, runBlocked: cannotRun ? runBlock : null } : undefined, [chatCards, cannotRun, runBlock])
+  const cards = useMemo(() => chatCards ? { ...chatCards, runBlocked: held } : undefined, [chatCards, held])
   // A run that ends on a question (ask_person) or an approval leaves a decision
   // behind: read the chat's decisions again when the run ends, so its card shows
   // without waiting for a hint that may not reach this page.
