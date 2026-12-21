@@ -228,6 +228,13 @@ func TestAcceptance_AgentCredentialReadiness_StaleGrant(t *testing.T) {
 	if strings.Contains(out, "Grant one, then re-check") {
 		t.Errorf("the generic hint hides the grant that is the problem:\n%s", out)
 	}
+	list, err := runAgentReadinessCLI(t, cfgPath, "agent", "credentials", "stale")
+	if err != nil {
+		t.Fatalf("agent credentials: %v\n%s", err, list)
+	}
+	if !strings.Contains(list, "Replace the grant: crewship credential unassign 'Claude key' stale") {
+		t.Errorf("listing advice for a stale grant:\n%s", list)
+	}
 
 	out, err = runAgentReadinessCLI(t, cfgPath, "credential", "assign", "Claude key", "stale")
 	if err == nil {
@@ -258,5 +265,12 @@ func TestAcceptance_AgentCredentialReadiness_CrewShareNotDelivered(t *testing.T)
 	}
 	if strings.Contains(out, "credential unassign") {
 		t.Errorf("a crew share was offered an unassign:\n%s", out)
+	}
+	list, err := runAgentReadinessCLI(t, cfgPath, "agent", "credentials", "shared")
+	if err != nil {
+		t.Fatalf("agent credentials: %v\n%s", err, list)
+	}
+	if !strings.Contains(list, "NOT DELIVERED") || !strings.Contains(list, "billed") || strings.Contains(list, "unassign") {
+		t.Errorf("listing advice for a crew share:\n%s", list)
 	}
 }
