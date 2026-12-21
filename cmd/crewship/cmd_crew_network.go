@@ -302,8 +302,8 @@ var crewNetworkAccessCmd = &cobra.Command{
 			return err
 		}
 		if args[1] == "open" && crew.NetworkMode != "free" && len(crew.AllowedDomains) > 0 {
-			fmt.Fprintf(cmd.ErrOrStderr(), "Removed the allowed hosts, which Open internet does not use: %s\nTo restrict the crew again with them: crewship crew network allow %s %s\n",
-				strings.Join(crew.AllowedDomains, ", "), args[0], strings.Join(crew.AllowedDomains, " "))
+			fmt.Fprintf(cmd.ErrOrStderr(), "Removed the allowed hosts, which Open internet does not use: %s\nTo restrict the crew to them again: crewship crew network access %s providers && crewship crew network allow %s %s\n",
+				strings.Join(crew.AllowedDomains, ", "), args[0], args[0], strings.Join(crew.AllowedDomains, " "))
 		}
 		waitNetworkSettled(client, crewID)
 		return printCrewNetwork(cmd, client, crewID)

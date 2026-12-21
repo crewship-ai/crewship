@@ -149,7 +149,7 @@ func TestAcceptance_CrewNetwork(t *testing.T) {
 			t.Fatalf("%v\n%s", err, out)
 		}
 		if !strings.Contains(out, "Removed the allowed hosts, which Open internet does not use: pypi.org, example.com") ||
-			!strings.Contains(out, "crewship crew network allow ops pypi.org example.com") {
+			!strings.Contains(out, "crewship crew network access ops providers && crewship crew network allow ops pypi.org example.com") {
 			t.Fatalf("output does not name the removed hosts:\n%s", out)
 		}
 		if len(*writes) != 1 || !strings.Contains((*writes)[0], `"network_mode":"free"`) {
