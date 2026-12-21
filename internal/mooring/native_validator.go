@@ -20,6 +20,25 @@ import (
 
 var ErrNativeValidation = errors.New("native document failed pinned engine validation")
 
+// ErrEnginePreparing means the document was not validated because the
+// application's engine is still being prepared in the background. It is never a
+// verdict on the document.
+var ErrEnginePreparing = errors.New("native document engine is still being prepared")
+
+// EnginePreparingError names the application whose engine is being prepared.
+type EnginePreparingError struct{ Application string }
+
+func (e *EnginePreparingError) Error() string {
+	return ErrEnginePreparing.Error() + ": " + e.Application
+}
+func (e *EnginePreparingError) Is(target error) bool { return target == ErrEnginePreparing }
+
+// EnginePrepareWait is how long a validation waits for an engine preparation
+// that is already running before answering that the engine is being prepared.
+// The request then still has its own validation deadline, inside the server's
+// 30 s write timeout for the answer.
+var EnginePrepareWait = 10 * time.Second
+
 // NativeCLIValidator runs the pinned document engine of the application on a
 // candidate. The engine's SHA-256 identifies its exact bytes; engine revision
 // and editor bundle are separately pinned by NativeStore. Validation never
@@ -145,11 +164,14 @@ func (v NativeCLIValidator) Validate(ctx context.Context, raw []byte) error {
 	if timeout <= 0 || timeout > MaxValidationTime {
 		return ErrNativeValidation
 	}
-	// Compile the engine before the document's own deadline starts. The first
-	// validation after a start or an installation otherwise spent its 30 s on a
-	// cold compile, which a loaded host can stretch past the deadline, and a
-	// sound document came back as "invalid native document".
-	craftengine.Prepare(ctx, v.Engine)
+	// The engine is prepared in the background (craftengine.Warm). The first
+	// validation after a start or an installation used to pay that cold compile
+	// inside its own deadline; a loaded host stretched it past the deadline and
+	// a sound document came back as "invalid native document". Wait briefly for
+	// the running preparation; the document's deadline starts only after it.
+	if craftengine.WaitPrepared(ctx, v.Engine, EnginePrepareWait) != nil {
+		return &EnginePreparingError{Application: v.Application}
+	}
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	// failed keeps a missed deadline visible in the error (the initialize log

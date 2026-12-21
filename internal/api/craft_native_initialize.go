@@ -494,7 +494,7 @@ func craftNativeInitializeLog(step string, err error) {
 	for name, s := range map[string]error{"access": errCraftNativeAccess, "no_rows": sql.ErrNoRows, "disabled": mooring.ErrNativeDisabled,
 		"validation": mooring.ErrNativeValidation, "invalid": mooring.ErrInvalid, "lease_busy": mooring.ErrEditLeaseBusy, "lease_stale": mooring.ErrEditLeaseStale,
 		"storage_quota": artifacts.ErrStorageQuota, "storage_busy": artifacts.ErrStorageBusy, "version_quota": artifacts.ErrVersionQuota, "version_conflict": artifacts.ErrVersionConflict,
-		"clock": errCraftNativeClock, "canceled": context.Canceled, "deadline": context.DeadlineExceeded} {
+		"clock": errCraftNativeClock, "canceled": context.Canceled, "deadline": context.DeadlineExceeded, "preparing": mooring.ErrEnginePreparing} {
 		if errors.Is(err, s) {
 			known = append(known, name)
 		}
@@ -520,7 +520,8 @@ func craftNativeInitializeFault(w http.ResponseWriter, step string, err error) {
 		errors.Is(err, artifacts.ErrVersionQuota), errors.Is(err, mooring.ErrNativeAttemptAbsent),
 		errors.Is(err, mooring.ErrEditLeaseBusy), errors.Is(err, mooring.ErrEditLeaseStale), errors.Is(err, artifacts.ErrVersionConflict),
 		errors.Is(err, mooring.ErrNativeUnconfirmed), errors.Is(err, mooring.ErrNativeAttemptRetired), errors.Is(err, mooring.ErrNativeRetirementLimit),
-		errors.Is(err, mooring.ErrNativeValidation), errors.Is(err, mooring.ErrInvalid), errors.Is(err, artifacts.ErrVersionInvalid):
+		errors.Is(err, mooring.ErrNativeValidation), errors.Is(err, mooring.ErrInvalid), errors.Is(err, artifacts.ErrVersionInvalid),
+		errors.Is(err, mooring.ErrEnginePreparing):
 		craftNativeDocumentError(w, err)
 	default:
 		w.Header().Set("Cache-Control", "no-store")

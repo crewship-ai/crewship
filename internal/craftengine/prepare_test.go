@@ -33,7 +33,7 @@ func TestFallbackPreparesTheEngineRunUses(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	Prepare(context.Background(), f)
+	_ = f.Prepare(context.Background())
 	if primary.prepared != 1 || secondary.prepared != 0 {
 		t.Fatalf("worker available: primary %d, secondary %d", primary.prepared, secondary.prepared)
 	}
@@ -41,7 +41,7 @@ func TestFallbackPreparesTheEngineRunUses(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	Prepare(context.Background(), d)
+	_ = d.Prepare(context.Background())
 	if secondary.prepared != 1 {
 		t.Fatalf("degraded: secondary %d", secondary.prepared)
 	}

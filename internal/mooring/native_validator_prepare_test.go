@@ -51,6 +51,29 @@ func (e *preparedEngine) Run(ctx context.Context, dir string, args []string, _ i
 	return err
 }
 
+// An engine still being prepared is not a verdict on the document: the
+// validation answers ErrEnginePreparing, never ErrNativeValidation, and the
+// same preparation then lets it through.
+func TestNativeCLIValidatorAnswersPreparingWhileTheEngineCompiles(t *testing.T) {
+	wait := EnginePrepareWait
+	EnginePrepareWait = 30 * time.Millisecond
+	t.Cleanup(func() { EnginePrepareWait = wait })
+	engine := &preparedEngine{prepare: 300 * time.Millisecond}
+	v := NativeCLIValidator{Application: "wordcraft", Engine: engine, Timeout: time.Second}
+	err := v.Validate(t.Context(), []byte(`{"body":[]}`))
+	var preparing *EnginePreparingError
+	if !errors.Is(err, ErrEnginePreparing) || errors.Is(err, ErrNativeValidation) || !errors.As(err, &preparing) || preparing.Application != "wordcraft" {
+		t.Fatalf("err = %v, want the engine named as preparing", err)
+	}
+	EnginePrepareWait = 5 * time.Second
+	if err := v.Validate(t.Context(), []byte(`{"body":[]}`)); err != nil {
+		t.Fatal(err)
+	}
+	if engine.prepared.Load() != 1 {
+		t.Fatalf("prepared %d times", engine.prepared.Load())
+	}
+}
+
 // The engine's one-time compile is not charged to the document: the first
 // validation after a start or an installation failed a sound document as
 // "invalid native document" when a loaded host stretched that compile past the

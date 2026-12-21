@@ -54,6 +54,13 @@ describe("native document client",()=>{
   await expect(client.save(request,signal())).rejects.toMatchObject({reason:"storage_headroom"})
   await expect(client.save(request,signal())).rejects.toThrow("native_snapshot_unconfirmed")
  })
+ it("answers a save refused while the engine is being prepared as a busy worker, not an unconfirmed save",async()=>{
+  const opened=new Response(JSON.stringify({session_token:"b".repeat(64),session_id:"public-session",application_id:"wordcraft",page_id:"page"}),{status:201})
+  const send=vi.fn().mockResolvedValueOnce(opened)
+   .mockResolvedValueOnce(Response.json({code:"craft_engine_preparing",error:"Preparing WordCraft… Try again in a moment."},{status:503,headers:{"Retry-After":"15"}}))
+  const client=createNativeDocumentClient({workspaceId:"ws",pageId:"page",fetch:send});await client.open(signal())
+  await expect(client.save(request,signal())).rejects.toMatchObject({reason:"busy"})
+ })
  it("reports a refused private read apart from an unavailable document",async()=>{
   const opened=()=>new Response(JSON.stringify({session_token:"a".repeat(64),session_id:"session",application_id:"wordcraft",page_id:"page"}),{status:201})
   for(const [status,message] of [[403,"native_private_read_refused"],[503,"native_document_unavailable"]] as const){

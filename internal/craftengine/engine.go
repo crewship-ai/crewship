@@ -55,11 +55,3 @@ type Engine interface {
 type Preparer interface {
 	Prepare(ctx context.Context) error
 }
-
-// Prepare runs e's one-time setup when e has any. Errors are left to Run, which
-// reports them as it always has.
-func Prepare(ctx context.Context, e Engine) {
-	if p, ok := e.(Preparer); ok {
-		_ = p.Prepare(ctx)
-	}
-}

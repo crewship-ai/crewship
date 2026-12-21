@@ -49,3 +49,16 @@ it("never uploads again after an initialization whose answer was lost", async ()
   await act(async () => { await expect(result.current.create.mutateAsync(input)).rejects.toThrow(/could not be confirmed/) })
   expect(initialize).toHaveBeenCalledTimes(1)
 })
+
+it("says the engine is being prepared and creates the same Page again", async () => {
+  m.apiFetch.mockReset().mockImplementation(async () => new Response(JSON.stringify({ id: "pg_9" }), { status: 201 }))
+  const initialize = vi.fn()
+    .mockResolvedValueOnce(Response.json({ code: "craft_engine_preparing", error: "Preparing GridCraft… Try again in a moment." }, { status: 503 }))
+    .mockResolvedValueOnce(new Response("{}", { status: 500 }))
+  const { result } = renderHook(() => useWordDocumentCreation("w1"), { wrapper })
+  const input = { name: "Budget", slug: "budget-4", format: "sheet" as const, prepareImport: async () => initialize }
+  await act(async () => { await expect(result.current.create.mutateAsync(input)).rejects.toThrow("Preparing GridCraft… Try again in a moment.") })
+  await act(async () => { await expect(result.current.create.mutateAsync(input)).rejects.toThrow(/could not be confirmed/) })
+  expect(initialize).toHaveBeenCalledTimes(2)
+  expect(m.apiFetch.mock.calls.filter(([url]) => String(url).startsWith("/api/v1/pages?"))).toHaveLength(1)
+})

@@ -231,6 +231,9 @@ func (s *NativeStore) candidate(ctx context.Context, raw []byte) ([]byte, error)
 	}
 	b := append([]byte(nil), raw...)
 	if err := s.config.Validate(ctx, append([]byte(nil), b...)); err != nil {
+		if errors.Is(err, ErrEnginePreparing) {
+			return nil, err // not a verdict on the document
+		}
 		return nil, fmt.Errorf("%w: %w", ErrNativeValidation, err)
 	}
 	return b, nil
