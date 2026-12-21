@@ -525,7 +525,7 @@ func TestInboxArchiveRunE_MapsToResolvedArchived(t *testing.T) {
 func TestInboxList_All_WalksEveryPage(t *testing.T) {
 	saveCLIState(t)
 
-	m := &pagingMock{t: t, path: "/api/v1/inbox", pages: []string{
+	m := &pagingMock{t: t, path: "/api/v1/inbox", empty: []string{"/api/v1/network-requests"}, pages: []string{
 		`{"rows":[{"id":"inb_1","kind":"waitpoint","title":"Approve deploy","state":"unread","priority":"high"},{"id":"inb_2","kind":"message","title":"Digest","state":"unread","priority":"low"}],"count":2,"unread_count":5,"has_more":true}`,
 		`{"rows":[{"id":"inb_3","kind":"escalation","title":"Disk full","state":"read","priority":"urgent"}],"count":1,"unread_count":5,"has_more":false}`,
 	}}
@@ -565,7 +565,7 @@ func TestInboxList_All_WalksEveryPage(t *testing.T) {
 func TestInboxList_Offset_IsForwardedVerbatim(t *testing.T) {
 	saveCLIState(t)
 
-	m := &pagingMock{t: t, path: "/api/v1/inbox", pages: []string{
+	m := &pagingMock{t: t, path: "/api/v1/inbox", empty: []string{"/api/v1/network-requests"}, pages: []string{
 		`{"rows":[{"id":"inb_9","kind":"message","title":"Late row","state":"read","priority":"low"}],"count":1,"unread_count":0,"has_more":true}`,
 	}}
 	srv := httptest.NewServer(m.handler())

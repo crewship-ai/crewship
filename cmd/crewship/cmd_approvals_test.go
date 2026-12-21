@@ -245,10 +245,19 @@ type pagingMock struct {
 	mu    sync.Mutex
 	seen  []string
 	pages []string
+	// empty lists side reads the command also makes (answered with []).
+	empty []string
 }
 
 func (m *pagingMock) handler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		for _, p := range m.empty {
+			if r.URL.Path == p {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte("[]"))
+				return
+			}
+		}
 		if !strings.HasPrefix(r.URL.Path, m.path) {
 			m.t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
 			w.WriteHeader(http.StatusNotFound)
