@@ -114,7 +114,11 @@ func (r *Router) rotateAuditSigningKey(w http.ResponseWriter, request *http.Requ
 		}
 	}()
 	// Key identities are public metadata; key bytes never leave the file.
-	metadata, err := json.Marshal(map[string]string{"previous_active_key_id": previous, "active_key_id": active, "reason": input.Reason, "effective": "next_start"})
+	record := map[string]any{"previous_active_key_id": previous, "active_key_id": active, "reason": input.Reason, "effective": "next_start"}
+	if basis := instanceResealBasis(); basis != nil {
+		record["authority"] = basis
+	}
+	metadata, err := json.Marshal(record)
 	if err != nil {
 		replyInternalError(w, r.logger, "rotate audit key", err)
 		return

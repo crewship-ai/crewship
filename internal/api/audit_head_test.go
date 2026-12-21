@@ -92,10 +92,10 @@ func TestAuditHeadInstanceScopeNamesTheMissingAuthority(t *testing.T) {
 	}
 	const path = "/api/v1/admin/audit/head?scope=instance"
 
-	// No CREWSHIP_OWNER_EMAIL (the Compose default): nobody owns the
-	// instance chain, and the reply says what to configure.
-	if got := f.do(f.boss, "GET", path, ""); got.Code != 403 || !strings.Contains(got.Body.String(), "CREWSHIP_OWNER_EMAIL") {
-		t.Errorf("no configured owner: HTTP%d %s", got.Code, got.Body.String())
+	// No CREWSHIP_OWNER_EMAIL (the Compose default): the instance
+	// administrators hold the instance authority; boss is one by bootstrap.
+	if got := f.do(f.boss, "GET", path, ""); got.Code != 200 {
+		t.Errorf("instance admin without a configured owner: HTTP%d %s", got.Code, got.Body.String())
 	}
 
 	t.Setenv("CREWSHIP_OWNER_EMAIL", "boss@ex.com")

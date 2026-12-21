@@ -22,6 +22,10 @@ services:
       CREWSHIP_DATA_DIR: /data
       NEXTAUTH_SECRET: ${NEXTAUTH_SECRET:?NEXTAUTH_SECRET is required}
       ENCRYPTION_KEY: ${ENCRYPTION_KEY:?ENCRYPTION_KEY is required}
+      # The instance OWNER's sign-in address. That account alone holds the
+      # instance's top authority (instance audit reseal, signing key rotation).
+      # Left empty, the instance administrators hold it instead.
+      CREWSHIP_OWNER_EMAIL: ${CREWSHIP_OWNER_EMAIL:-}
       CREWSHIP_CONTAINER_PROVIDER: docker
       CREWSHIP_STORAGE_PROVIDER: localfs
       CREWSHIP_STATE_PROVIDER: bbolt

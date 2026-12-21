@@ -106,10 +106,11 @@ instance scope does not require one.
 
 Instance scope belongs to the instance OWNER, the account whose address is in
 `CREWSHIP_OWNER_EMAIL` on the server. Without that setting (the default in the
-Compose deployment) nobody can read or reseal the instance chain, and the reply
-says so. The OWNER's CLI token must also allow instance administration: the
-unscoped token from `crewship login` does, and a narrowed token needs the
-`instance:admin` scope. The authenticated
+Compose deployment) the instance administrators hold it instead, and an instance
+reseal records that basis (`authority.basis` `instance_admin`, reason
+`no instance owner configured`). The CLI token must also allow instance
+administration: the unscoped token from `crewship login` does, and a narrowed
+token needs the `instance:admin` scope. The authenticated
 `GET /api/v1/admin/audit/head` uses the same current OWNER and token-scope checks
 as reseal. Request query parameters: `scope` is `workspace` or `instance`;
 `workspace_id` is required for workspace scope and omitted for instance scope.
@@ -118,7 +119,7 @@ there are no chained rows. This is a read of stored state, not an integrity
 verdict or approval of recovery. Inspect the alert and history separately.
 Statuses: 200 for a successful read, 400 for invalid scope parameters, 401 for
 missing authentication, 403 for insufficient OWNER authority (the message names
-a missing `CREWSHIP_OWNER_EMAIL` or `instance:admin` scope), 404 for a
+a missing `instance:admin` scope), 404 for a
 restricted account, and 500 for a database failure.
 
 ## `crewship audit reseal`

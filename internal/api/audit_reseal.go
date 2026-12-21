@@ -27,12 +27,49 @@ type auditResealRequest struct {
 var errResealDenied = errors.New("audit reseal requires current OWNER")
 var errResealGuest = errors.New("audit reseal unavailable")
 
-// errResealNoOwner: instance scope belongs to the configured instance OWNER
-// (CREWSHIP_OWNER_EMAIL); without one nobody can read or reseal it.
-var errResealNoOwner = errors.New("no instance owner configured")
-
-// errResealScope: the instance OWNER's token is not scoped for instance:admin.
+// errResealScope: the instance authority's token is not scoped for instance:admin.
 var errResealScope = errors.New("token lacks instance:admin")
+
+// instanceResealAuthority names who may attest an instance-scope segment. With
+// CREWSHIP_OWNER_EMAIL set it is that instance OWNER alone. Without it (the
+// Compose default) there is no instance OWNER, and the instance chain would
+// stay refused for good after a lost keyring; the instance administrators,
+// who run the instance in that setup, hold the authority instead. It is still
+// one named, active user's explicit attestation.
+func instanceResealAuthority(ctx context.Context, q instanceOwnerQuerier, actorID string) error {
+	if backup.InstanceOwnerConfigured() {
+		owner, err := isInstanceOwner(ctx, q, actorID)
+		if err != nil {
+			return err
+		}
+		if !owner {
+			return errResealDenied
+		}
+		return nil
+	}
+	var role sql.NullString
+	err := q.QueryRowContext(ctx, `SELECT instance_role FROM users WHERE id=? AND suspended_at IS NULL`, actorID).Scan(&role)
+	if errors.Is(err, sql.ErrNoRows) {
+		return errResealDenied
+	}
+	if err != nil {
+		return err
+	}
+	if role.String != "ADMIN" {
+		return errResealDenied
+	}
+	return nil
+}
+
+// instanceResealBasis is recorded next to an instance checkpoint, so the
+// trail says on what authority it was attested: nil for the configured
+// instance OWNER, the instance-admin basis when no owner is configured.
+func instanceResealBasis() map[string]any {
+	if backup.InstanceOwnerConfigured() {
+		return nil
+	}
+	return map[string]any{"basis": "instance_admin", "reason": "no instance owner configured"}
+}
 
 func auditResealAuthority(r *http.Request, q interface {
 	QueryRowContext(context.Context, string, ...any) *sql.Row
@@ -54,15 +91,8 @@ func auditResealAuthority(r *http.Request, q interface {
 		return errResealGuest
 	}
 	if scope == "instance" {
-		if !backup.InstanceOwnerConfigured() {
-			return errResealNoOwner
-		}
-		owner, err := isInstanceOwner(r.Context(), q, actor.ID)
-		if err != nil {
+		if err := instanceResealAuthority(r.Context(), q, actor.ID); err != nil {
 			return err
-		}
-		if !owner {
-			return errResealDenied
 		}
 		if !canScope(r.Context(), scopeInstanceAdmin) {
 			return errResealScope
@@ -88,8 +118,6 @@ func (r *Router) replyResealFailure(w http.ResponseWriter, err error) {
 		replyError(w, 404, "Not found")
 	case errors.Is(err, errResealDenied):
 		replyError(w, 403, "Current OWNER authority required")
-	case errors.Is(err, errResealNoOwner):
-		replyError(w, 403, "No instance owner is configured: set CREWSHIP_OWNER_EMAIL to the instance OWNER's address to read or reseal the instance audit chain")
 	case errors.Is(err, errResealScope):
 		replyError(w, 403, "This token is not scoped for instance administration: use a token with the instance:admin scope, or an unscoped CLI token from crewship login")
 	case errors.Is(err, journal.ErrCheckpointConflict):
@@ -197,7 +225,11 @@ func (r *Router) resealAudit(w http.ResponseWriter, request *http.Request) {
 	}
 	var notify func()
 	if input.Scope == "instance" {
-		raw, err := json.Marshal(journal.ResealPayload(checkpoint))
+		payload := journal.ResealPayload(checkpoint)
+		if basis := instanceResealBasis(); basis != nil {
+			payload["authority"] = basis
+		}
+		raw, err := json.Marshal(payload)
 		if err != nil {
 			r.replyResealFailure(w, err)
 			return
