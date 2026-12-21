@@ -177,6 +177,10 @@ type ContainerConfig struct {
 	// CrewNetworkAll opts every crew into a separate Docker bridge. Turning
 	// it off restores the selections in CrewNetworkCrews.
 	CrewNetworkAll bool `yaml:"crew_network_all"`
+	// AllowPrivilegedCrews lets a workspace that an instance administrator
+	// allowed run privileged crews. Off by default: a privileged crew can
+	// reach the host's devices and so, on a rootful runtime, the host itself.
+	AllowPrivilegedCrews bool `yaml:"allow_privileged_crews"`
 	// CrewNetworkCrews opts named crews (slug or id) into their own bridge.
 	CrewNetworkCrews []string `yaml:"crew_network_crews"`
 	// CrewNetworkPool is the IPv4 range crew networks take small (/27)
@@ -736,6 +740,9 @@ func applyEnvOverrides(cfg *Config) {
 	}
 	if v, ok := envBool("CREWSHIP_CREW_NETWORK_ALL"); ok {
 		cfg.Container.CrewNetworkAll = v
+	}
+	if v, ok := envBool("CREWSHIP_ALLOW_PRIVILEGED_CREWS"); ok {
+		cfg.Container.AllowPrivilegedCrews = v
 	}
 	if v, ok := os.LookupEnv("CREWSHIP_CREW_NETWORK_CREWS"); ok {
 		cfg.Container.CrewNetworkCrews = nil

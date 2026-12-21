@@ -995,7 +995,7 @@ func init() {
 	workspaceUpdateCmd.Flags().String("slug", "", "Workspace slug")
 	workspaceUpdateCmd.Flags().String("language", "", "Preferred language (e.g. cs, en)")
 	workspaceUpdateCmd.Flags().Bool("allow-privileged-credentials", false,
-		"Allow privileged runtime configuration and credential delivery (enabling requires instance admin authority; default false)")
+		"Allow privileged crews in this workspace and deliver credentials to them; the server must also set CREWSHIP_ALLOW_PRIVILEGED_CREWS (enabling requires instance admin authority; default false)")
 	workspaceUpdateCmd.Flags().Int("credential-audit-retention-days", 0,
 		"Days of credential_audit history to keep; 0 means keep forever. Unset uses the 90-day default (#1887)")
 	workspaceUpdateCmd.Flags().Int("audit-log-retention-days", 0,

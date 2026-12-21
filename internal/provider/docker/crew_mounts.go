@@ -128,9 +128,69 @@ func (k mountKey) String() string {
 // detach lists the named volumes on the container that no configured mount
 // asks for any more; a recreate may leave them behind (they keep their data).
 func (p *Provider) configuredMountDrift(ctx context.Context, inspect *container.InspectResponse, team provider.CrewConfig, rec carryRecord) (drift string, detach []string, err error) {
-	if team.MountsUnknown || inspect == nil {
+	if inspect == nil {
 		return "", nil, nil
 	}
+	// Privilege is judged even when the mounts are unknown: an unreadable
+	// configuration must not keep a privileged container in service.
+	priv := privilegeDrift(inspect, &team)
+	if team.MountsUnknown {
+		return priv, nil, nil
+	}
+	drift, detach, err = p.mountDrift(ctx, inspect, team, rec)
+	if err != nil {
+		return "", nil, err
+	}
+	return joinDrift(drift, priv), detach, nil
+}
+
+func joinDrift(a, b string) string {
+	if a == "" || b == "" {
+		return a + b
+	}
+	return a + "; " + b
+}
+
+// privilegeDrift reports a container that holds more privilege than its crew
+// may have now: privileged mode the configuration no longer asks for, or that
+// the server setting or the workspace flag no longer allows, and capabilities
+// the configuration does not grant. Privilege is fixed at create, so without
+// this a container created privileged kept serving after the crew dropped it,
+// and the start check took effect only at the next recreate. team nil, or a
+// configuration that could not be read (it carries no privilege), counts as
+// granting nothing. Only extra privilege counts: a capability the container
+// lacks is not a reason to replace it.
+func privilegeDrift(inspect *container.InspectResponse, team *provider.CrewConfig) string {
+	if inspect == nil || inspect.HostConfig == nil {
+		return ""
+	}
+	var cfg provider.CrewConfig
+	if team != nil {
+		cfg = *team
+	}
+	var drift string
+	if inspect.HostConfig.Privileged && (!cfg.Privileged || devcontainer.CheckPrivilegedStart(true, cfg.PrivilegedAllowed) != nil) {
+		drift = "container is privileged, the crew's configuration does not allow it"
+	}
+	granted := map[string]bool{}
+	for _, c := range cfg.CapAdd {
+		granted[devcontainer.NormalizeCapability(c)] = true
+	}
+	var extra []string
+	for _, c := range inspect.HostConfig.CapAdd {
+		if n := devcontainer.NormalizeCapability(c); n != "" && !granted[n] {
+			extra = append(extra, n)
+		}
+	}
+	if len(extra) > 0 {
+		slices.Sort(extra)
+		drift = joinDrift(drift, "container has capabilities the configuration does not grant: "+strings.Join(extra, ", "))
+	}
+	return drift
+}
+
+// mountDrift is the mount half of configuredMountDrift.
+func (p *Provider) mountDrift(ctx context.Context, inspect *container.InspectResponse, team provider.CrewConfig, rec carryRecord) (drift string, detach []string, err error) {
 	desired, err := p.configuredMounts(team)
 	if err != nil {
 		return "", nil, err

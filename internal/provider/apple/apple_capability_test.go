@@ -36,25 +36,26 @@ func hasField(fields []provider.DroppedField, name string) *provider.DroppedFiel
 	return nil
 }
 
-// TestUnsupportedCrewConfig_RestrictedEgressIsEnforcedOnceTheSidecarIsMounted
-// is the half of #1648's judgement that #1649 changed. The proxy binary is
-// bind-mounted into the crew container now, and nothing else in the chain is
-// provider-specific — the orchestrator starts the proxy through the plain Exec
-// interface and every exec carries the proxy environment. So the fence is
-// real, and the report must stop saying otherwise.
-//
-// This is not cosmetic. The entry feeds the crew read paths AND the agent's
-// own system prompt, so a stale "not enforced" instructs every agent on this
-// provider to treat its egress as open when it is not.
-func TestUnsupportedCrewConfig_RestrictedEgressIsEnforcedOnceTheSidecarIsMounted(t *testing.T) {
+// TestUnsupportedCrewConfig_RestrictedEgressIsProxyOnly: #1649 mounted the
+// proxy binary, so restricted egress applies to every tool that uses the
+// proxy. It is still not a network fence: the container network has a direct
+// route out. The entry feeds the crew read paths and the agent's system
+// prompt, so it has to say which part holds and which does not.
+func TestUnsupportedCrewConfig_RestrictedEgressIsProxyOnly(t *testing.T) {
 	s := supportFor(t, provider.CrewConfig{ID: "crew-1", Slug: "ops", NetworkMode: "restricted"})
 
-	if got := hasField(s.Degraded, "NetworkMode"); got != nil {
-		t.Fatalf("egress is enforced once the sidecar binary is mounted; reporting it unenforced tells "+
-			"every agent here to act unfenced when it is not. Got: %+v", got)
+	// The proxy is mounted, but the container network has a direct route
+	// out: a tool that ignores the proxy is not stopped. The report says so,
+	// and names the proxy as the part that does apply.
+	got := hasField(s.Degraded, "NetworkMode")
+	if got == nil {
+		t.Fatalf("restricted egress without a network fence must be reported; Degraded = %+v", s.Degraded)
 	}
-	if _, ok := s.Drop("NetworkMode"); ok {
-		t.Error("the read surfaces look this up by name; it must be absent, not merely empty")
+	if !strings.Contains(got.Detail, "proxy") || !strings.Contains(got.Detail, "direct route") {
+		t.Errorf("detail must say the proxy applies and the network is open: %q", got.Detail)
+	}
+	if len(s.Refused) != 0 {
+		t.Errorf("the crew still runs; Refused = %+v", s.Refused)
 	}
 }
 

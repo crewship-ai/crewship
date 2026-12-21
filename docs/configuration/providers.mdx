@@ -256,7 +256,7 @@ type containerJSON struct {
 | `/secrets` credential tmpfs | Applied, owned by the agent UID at mode `0700` | Applied, mode `1777` — Apple's CLI has no `uid`/`gid` mount directive |
 | Process rlimits | `core=0`, `nofile`, `nproc`, `fsize` | Same four, via `--ulimit`; inherited by every `container exec`, so they bind the agent and not just the init process |
 | Process count cap | `PidsLimit` (200 per container) | No equivalent — `nproc` is the only fork backstop, though each crew is its own VM so a fork bomb cannot reach a sibling or the host |
-| `network_mode: "restricted"` egress fence | Enforced | Enforced |
+| `network_mode: "restricted"` egress | Enforced by the sidecar proxy; in the Compose deployment the crew network is also internal, with no route out | Only for tools that use the sidecar proxy. The container network has a direct route out, so a process that ignores `HTTP_PROXY`/`HTTPS_PROXY` is not stopped. The crew reports `network_mode_enforced: false` with this reason, and the agent is told the same |
 
 <Warning>
   `auto` still prefers Docker. A crew on the Apple provider gets the credential

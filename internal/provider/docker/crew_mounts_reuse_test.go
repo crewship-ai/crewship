@@ -9,6 +9,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/api/types/mount"
 
 	"github.com/crewship-ai/crewship/internal/devcontainer"
@@ -222,4 +223,119 @@ func unknownMounts() provider.CrewConfig {
 	team := covTeam()
 	team.MountsUnknown = true
 	return team
+}
+
+// privilegedReuseFixture is an existing crew container created privileged.
+func privilegedReuseFixture(t *testing.T, state string) (*covRT, Config) {
+	t.Helper()
+	f, cfg := reuseFixture(t, state, actualVolume(ownVolume("c"), "/mnt/c", true))
+	inspect := map[string]any{}
+	if err := json.Unmarshal([]byte(f.inspectBody), &inspect); err != nil {
+		t.Fatal(err)
+	}
+	host, _ := inspect["HostConfig"].(map[string]any)
+	if host == nil {
+		host = map[string]any{}
+	}
+	host["Privileged"] = true
+	inspect["HostConfig"] = host
+	body, _ := json.Marshal(inspect)
+	f.inspectBody = string(body)
+	return f, cfg
+}
+
+// A container created privileged is not reused once the crew's configuration
+// no longer asks for privileged mode: removing it takes effect at the next
+// start, not at some later recreate. A running container is not handed out
+// (it is replaced once idle); a stopped one is recreated unprivileged. While
+// the crew is still privileged and allowed, the container is reused.
+func TestEnsureCrewRuntime_ReusePrivilegedDrift(t *testing.T) {
+	t.Parallel()
+	mount := provider.CrewMount{Source: ownVolume("c"), Target: "/mnt/c", Type: "volume"}
+
+	t.Run("running, no longer privileged", func(t *testing.T) {
+		t.Parallel()
+		f, cfg := privilegedReuseFixture(t, "running")
+		p := f.provider(t, cfg)
+		id, err := p.EnsureCrewRuntime(context.Background(), configured(mount))
+		var pending *provider.RuntimeImageUpdatePendingError
+		if !errors.As(err, &pending) {
+			t.Fatalf("EnsureCrewRuntime = %q, %v; want RuntimeImageUpdatePendingError", id, err)
+		}
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		if len(f.deletes) != 0 || len(f.creates) != 0 {
+			t.Fatalf("running container touched: deletes=%v creates=%d", f.deletes, len(f.creates))
+		}
+	})
+
+	t.Run("stopped, no longer privileged", func(t *testing.T) {
+		t.Parallel()
+		f, cfg := privilegedReuseFixture(t, "exited")
+		p := f.provider(t, cfg)
+		if _, err := p.EnsureCrewRuntime(context.Background(), configured(mount)); err != nil {
+			t.Fatalf("EnsureCrewRuntime: %v", err)
+		}
+		f.mu.Lock()
+		removed := slices.Contains(f.deletes, "old-cid")
+		f.mu.Unlock()
+		if !removed {
+			t.Fatalf("deletes = %v, want the privileged container removed", f.deletes)
+		}
+		if f.realCreate(t).HostConfig.Privileged {
+			t.Fatal("the replacement must not be privileged")
+		}
+	})
+
+	// The completer could not read the crew's configuration: it grants no
+	// privilege, so a privileged container is not handed out.
+	t.Run("running, configuration unknown", func(t *testing.T) {
+		t.Parallel()
+		f, cfg := privilegedReuseFixture(t, "running")
+		p := f.provider(t, cfg)
+		id, err := p.EnsureCrewRuntime(context.Background(), unknownMounts())
+		var pending *provider.RuntimeImageUpdatePendingError
+		if !errors.As(err, &pending) {
+			t.Fatalf("EnsureCrewRuntime = %q, %v; want RuntimeImageUpdatePendingError", id, err)
+		}
+	})
+
+	t.Run("still privileged and allowed", func(t *testing.T) {
+		t.Parallel()
+		f, cfg := privilegedReuseFixture(t, "running")
+		p := f.provider(t, cfg)
+		team := configured(mount)
+		team.Privileged, team.PrivilegedAllowed = true, true
+		if id, err := p.EnsureCrewRuntime(context.Background(), team); err != nil || id != "old-cid" {
+			t.Fatalf("EnsureCrewRuntime = %q, %v; want reuse", id, err)
+		}
+	})
+}
+
+// privilegeDrift counts only privilege the configuration does not grant, and
+// compares capabilities in any CAP_/case form.
+func TestPrivilegeDrift(t *testing.T) {
+	inspect := func(privileged bool, caps ...string) *container.InspectResponse {
+		return &container.InspectResponse{HostConfig: &container.HostConfig{Privileged: privileged, CapAdd: caps}}
+	}
+	cases := []struct {
+		name    string
+		have    *container.InspectResponse
+		team    *provider.CrewConfig
+		drifted bool
+	}{
+		{"plain", inspect(false), &provider.CrewConfig{}, false},
+		{"granted capability, other form", inspect(false, "CAP_NET_BIND_SERVICE"), &provider.CrewConfig{CapAdd: []string{"net_bind_service"}}, false},
+		{"extra capability", inspect(false, "CAP_SYS_ADMIN"), &provider.CrewConfig{CapAdd: []string{"NET_BIND_SERVICE"}}, true},
+		{"missing capability is not drift", inspect(false), &provider.CrewConfig{CapAdd: []string{"NET_BIND_SERVICE"}}, false},
+		{"privileged, configuration dropped it", inspect(true), &provider.CrewConfig{}, true},
+		{"privileged, workspace no longer allows", inspect(true), &provider.CrewConfig{Privileged: true}, true},
+		{"privileged and allowed", inspect(true), &provider.CrewConfig{Privileged: true, PrivilegedAllowed: true}, false},
+		{"privileged, no configuration", inspect(true), nil, true},
+	}
+	for _, tc := range cases {
+		if got := privilegeDrift(tc.have, tc.team) != ""; got != tc.drifted {
+			t.Errorf("%s: drift = %v, want %v", tc.name, got, tc.drifted)
+		}
+	}
 }

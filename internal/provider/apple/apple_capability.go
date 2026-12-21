@@ -55,10 +55,9 @@ func (p *Provider) UnsupportedCrewConfig(cfg provider.CrewConfig) provider.CrewC
 	// Egress restriction is implemented by the in-container crewship-sidecar
 	// proxy (internal/orchestrator/exec_sidecar.go), and that binary reaches
 	// the container through a read-only bind mount. This provider creates that
-	// mount now (#1649), so the fence is real here and this entry is NOT
-	// emitted in the normal case — reporting otherwise would tell every agent
-	// on this provider to act as if unfenced when it is not, which is a lie in
-	// the safe direction but a lie that changes behaviour.
+	// mount now (#1649), so restricted egress applies to every tool that uses
+	// the proxy. It is reported as degraded all the same, for the reason
+	// given just above the first entry below.
 	//
 	// Nothing else in the chain is provider-specific: the orchestrator starts
 	// the proxy through the plain Exec interface and every exec carries
@@ -76,6 +75,23 @@ func (p *Provider) UnsupportedCrewConfig(cfg provider.CrewConfig) provider.CrewC
 	// there and orchestrator_run.go fails the run rather than proceeding. So
 	// the honest statement is about what this provider can deliver, not about
 	// what some older container happens to have.
+	//
+	// That proxy is not a fence on its own, though. The container's network
+	// here has a direct route out, so a process that ignores HTTP(S)_PROXY
+	// (a raw socket, `curl --noproxy '*'`, its own resolver) is not stopped.
+	// On the docker provider in the Compose deployment the crew network is
+	// internal and has no such route; here nothing below the proxy holds. So a
+	// restricted crew is reported as degraded even with the binary mounted:
+	// the mode applies to tools that use the proxy, and the agent and the
+	// operator are told which part is missing.
+	if strings.EqualFold(strings.TrimSpace(cfg.NetworkMode), "restricted") && p.cfg.SidecarBinaryPath != "" {
+		s.Degraded = append(s.Degraded, provider.DroppedField{
+			Field: "NetworkMode", Value: cfg.NetworkMode,
+			Detail: "egress is restricted only for tools that use the crewship-sidecar proxy; the container " +
+				"network on this provider has a direct route out, so a process that ignores HTTP_PROXY and " +
+				"HTTPS_PROXY is not stopped. Use the docker provider for an enforced network fence.",
+		})
+	}
 	if strings.EqualFold(strings.TrimSpace(cfg.NetworkMode), "restricted") && p.cfg.SidecarBinaryPath == "" {
 		detail := "egress is enforced by the in-container crewship-sidecar proxy, and this deployment has " +
 			"no sidecar binary configured for the provider to mount, so this crew's network is " +

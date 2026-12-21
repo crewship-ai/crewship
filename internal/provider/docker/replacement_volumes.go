@@ -62,6 +62,7 @@ func (p *Provider) replacementContext(ctx context.Context, crewID string, inspec
 	var drift string
 	switch {
 	case team == nil:
+		drift = privilegeDrift(inspect, nil)
 		for _, m := range inspect.Mounts {
 			if m.Type != mount.TypeVolume || m.Name == "" || underRuntimeTarget(m.Destination) ||
 				devcontainer.IsReservedVolumeName(m.Name, p.namePrefix()) ||
@@ -76,6 +77,7 @@ func (p *Provider) replacementContext(ctx context.Context, crewID string, inspec
 			// Preserve the repair detail and the restart safety classification.
 			return ctx, "", fmt.Errorf("%w: %w", provider.ErrRuntimeStorageUnverified, err)
 		}
+		drift = privilegeDrift(inspect, team)
 	default:
 		// Validates the configuration first: an invalid legacy mount fails
 		// here with its repair message, not later as unverified storage.

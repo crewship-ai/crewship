@@ -93,19 +93,21 @@ func buildCrewRuntimeConfig(ctx context.Context, db *sql.DB, crewID, workspaceID
 		devcontainerCfg            sql.NullString
 		servicesJSON               sql.NullString
 		allowPrivateEndpoints      sql.NullBool
+		privilegedAllowed          bool
 	)
 	err := db.QueryRowContext(ctx, `
 		SELECT slug, network_mode, COALESCE(network_runtime_domains, allowed_domains), allow_private_endpoints,
 		       container_memory_mb, container_cpus, container_ttl_hours,
 		       runtime_image, cached_image, cached_requirements,
-		       devcontainer_config, services_json
+		       devcontainer_config, services_json,
+		       COALESCE((SELECT allow_privileged_credentials FROM workspaces w WHERE w.id = crews.workspace_id AND w.deleted_at IS NULL), 0)
 		FROM crews
 		WHERE id = ? AND (? = '' OR workspace_id = ?) AND deleted_at IS NULL`,
 		crewID, workspaceID, workspaceID,
 	).Scan(&slug, &networkMode, &allowedDomain, &allowPrivateEndpoints,
 		&memoryMB, &cpus, &ttlHours,
 		&runtimeImage, &cachedImage, &cachedRequirements,
-		&devcontainerCfg, &servicesJSON)
+		&devcontainerCfg, &servicesJSON, &privilegedAllowed)
 	if err != nil {
 		return provider.CrewConfig{}, fmt.Errorf("load crew runtime config: %w", err)
 	}
@@ -194,6 +196,7 @@ func buildCrewRuntimeConfig(ctx context.Context, db *sql.DB, crewID, workspaceID
 	if reqs != nil {
 		cfg.LoginPath = reqs.LoginPath
 		cfg.Privileged = reqs.Privileged
+		cfg.PrivilegedAllowed = privilegedAllowed
 		// reqs.Init is deliberately NOT plumbed (#1636). The docker provider
 		// sets HostConfig.Init unconditionally for every crew container
 		// (#1630) because PID 1 is `exec sleep infinity`, which never calls

@@ -1,6 +1,9 @@
 package api
 
 import (
+	"database/sql"
+	"encoding/json"
+	"net/http"
 	"sort"
 	"strings"
 
@@ -34,4 +37,39 @@ func crewPrivilegeAudit(raw string) map[string]any {
 	})
 	facts["privileged"], facts["cap_add"], facts["init"], facts["mounts"] = cfg.Privileged, capabilities, cfg.Init, mounts
 	return facts
+}
+
+// crewEscalation is the part of crewPrivilegeAudit that grants the crew
+// container more than the default: privileged mode, added capabilities and
+// mounts. init is left out; every crew container runs with an init process.
+func crewEscalation(raw string) (string, bool) {
+	facts := crewPrivilegeAudit(raw)
+	delete(facts, "init")
+	empty := facts["privileged"] == false
+	if caps, ok := facts["cap_add"].([]string); !ok || len(caps) != 0 {
+		empty = false
+	}
+	if mounts, ok := facts["mounts"].([]devcontainer.FeatureMount); !ok || len(mounts) != 0 {
+		empty = false
+	}
+	encoded, _ := json.Marshal(facts)
+	return string(encoded), empty
+}
+
+// canSetCrewEscalation reports whether the caller may store a configuration
+// whose privileged mode, capabilities or mounts differ from previous (the
+// stored configuration, "" for a new crew). Removing them, or leaving them
+// unchanged, needs no more than the crew edit itself. Adding or changing them
+// is reserved to the workspace OWNER and instance administrators: a crew
+// Manage grant or the ADMIN role is not enough, because privileged mode
+// reaches beyond the workspace.
+func canSetCrewEscalation(r *http.Request, db *sql.DB, previous, next string) bool {
+	want, empty := crewEscalation(next)
+	if empty {
+		return true
+	}
+	if have, _ := crewEscalation(previous); previous != "" && have == want {
+		return true
+	}
+	return RoleFromContext(r.Context()) == "OWNER" || isInstanceAdmin(r, db)
 }

@@ -71,6 +71,7 @@ func (i *ChatInfo) CrewRuntimeConfig(defaultMemoryMB int, defaultCPUs float64) (
 	if i.CachedRequirements != nil {
 		cfg.LoginPath = i.CachedRequirements.LoginPath
 		cfg.Privileged = i.CachedRequirements.Privileged
+		cfg.PrivilegedAllowed = i.PrivilegedAllowed
 		cfg.Init = i.CachedRequirements.Init
 		cfg.CapAdd = append(cfg.CapAdd, i.CachedRequirements.CapAdd...)
 		cfg.SecurityOpt = append(cfg.SecurityOpt, i.CachedRequirements.SecurityOpt...)

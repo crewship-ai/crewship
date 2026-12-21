@@ -588,6 +588,10 @@ func (h *CrewHandler) update(w http.ResponseWriter, r *http.Request, decision *n
 			return
 		}
 		previousSecurity = crewPrivilegeAudit(previous.String)
+		if !canSetCrewEscalation(r, h.db, previous.String, *req.DevcontainerConfig) {
+			replyError(w, http.StatusForbidden, "Only the workspace owner or an instance administrator can add privileged mode, capabilities or mounts to a crew")
+			return
+		}
 	}
 	// Recheck the workspace privilege ceiling on the same writer snapshot.
 	if req.DevcontainerConfig != nil && *req.DevcontainerConfig != "" {

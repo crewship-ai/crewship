@@ -426,6 +426,11 @@ func mergeConfig(base, resolved provider.CrewConfig) provider.CrewConfig {
 	}
 	if !out.Privileged {
 		out.Privileged = resolved.Privileged
+		out.PrivilegedAllowed = resolved.PrivilegedAllowed
+	} else if !out.PrivilegedAllowed {
+		// The completer reads the workspace flag from the database; a caller
+		// that set Privileged without the flag gets the stored answer.
+		out.PrivilegedAllowed = resolved.PrivilegedAllowed
 	}
 	if !out.Init {
 		out.Init = resolved.Init
