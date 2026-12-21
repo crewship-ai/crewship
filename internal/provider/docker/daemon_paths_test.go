@@ -27,7 +27,7 @@ const (
 
 func composeMap() *daemonPathMap {
 	return newDaemonPathMap([]pathPair{
-		{server: testServerRoot, daemon: testDaemonRoot},
+		{server: testServerRoot, daemon: testDaemonRoot, volume: "crewship_crewship-data"},
 		{server: "/etc/hostname", daemon: "/var/lib/docker/containers/abc/hostname"},
 	}, []string{testServerRoot})
 }
@@ -173,13 +173,71 @@ func TestDaemonPathMapMatchesOwnMounts(t *testing.T) {
 	}{
 		"same volume":                {"3 1 8:1 " + testDaemonRoot + " /var/lib/crewship rw - ext4 /dev/sda1 rw", true},
 		"docker on its own fs":       {"3 1 8:2 /volumes/crewship_crewship-data/_data /var/lib/crewship rw - ext4 /dev/sdb1 rw", true},
+		"volumes dir on its own fs":  {"3 1 8:3 /crewship_crewship-data/_data /var/lib/crewship rw - ext4 /dev/sdc1 rw", true},
+		"volumes dir fs, other name": {"3 1 8:3 /other/_data /var/lib/crewship rw - ext4 /dev/sdc1 rw", false},
 		"whole filesystem (no info)": {"3 1 0:50 / /var/lib/crewship rw - tmpfs tmpfs rw", true},
 		"another volume, same path":  {"3 1 8:1 /var/lib/docker/volumes/other/_data /var/lib/crewship rw - ext4 /dev/sda1 rw", false},
-		"no mount at the root":       {"1 0 8:1 / / rw - ext4 /dev/sda1 rw", false},
+		// Real line from an OrbStack VM (Docker 29, /var/lib/docker on a btrfs
+		// subvolume): rootfs is a directory inside the subvolume, so the root
+		// ends with the source only after the subvol prefix is dropped.
+		"btrfs orbstack":                 {"573 560 0:38 /scon/containers/01MAAZPN9VGTV28CPTCGRHAYS0/rootfs/var/lib/docker/volumes/crewship_crewship-data/_data /var/lib/crewship rw,noatime master:81 - btrfs /dev/vdb1 rw,nodatasum,nodatacow,ssd,discard,space_cache=v2,subvolid=291,subvol=/scon/containers/01MAAZPN9VGTV28CPTCGRHAYS0", true},
+		"btrfs orbstack, another volume": {"573 560 0:38 /scon/containers/01MAAZPN9VGTV28CPTCGRHAYS0/rootfs/var/lib/docker/volumes/other/_data /var/lib/crewship rw,noatime master:81 - btrfs /dev/vdb1 rw,subvolid=291,subvol=/scon/containers/01MAAZPN9VGTV28CPTCGRHAYS0", false},
+		// btrfs: the root starts with the subvolume named by subvol=.
+		"btrfs subvolume": {"3 1 0:31 /scon/containers/docker/var/lib/docker/volumes/crewship_crewship-data/_data /var/lib/crewship rw,relatime - btrfs /dev/vdb1 rw,compress=zstd:3,space_cache=v2,subvolid=258,subvol=/scon/containers/docker", true},
+		// btrfs without a usable subvol option: the root is longer than the source.
+		"btrfs root longer":     {"3 1 0:31 /@/var/lib/docker/volumes/crewship_crewship-data/_data /var/lib/crewship rw - btrfs /dev/vdb1 rw,subvolid=5", true},
+		"btrfs, another volume": {"3 1 0:31 /scon/containers/docker/var/lib/docker/volumes/other/_data /var/lib/crewship rw - btrfs /dev/vdb1 rw,subvolid=258,subvol=/scon/containers/docker", false},
+		// A look-alike that only matches inside a component is refused.
+		"suffix inside a component": {"3 1 8:1 /x_data /var/lib/crewship rw - ext4 /dev/sda1 rw", false},
+		"no mount at the root":      {"1 0 8:1 / / rw - ext4 /dev/sda1 rw", false},
 	} {
 		err := m.matchesOwnMounts(mountinfoRoots([]byte(tc.mountinfo + "\n")))
 		if (err == nil) != tc.ok {
 			t.Errorf("%s: err = %v, want ok=%v", name, err, tc.ok)
+		}
+	}
+	// Rootless Podman on a btrfs home subvolume.
+	podman := newDaemonPathMap([]pathPair{{server: testServerRoot, daemon: "/home/u/.local/share/containers/storage/volumes/crewship-data/_data", volume: "crewship-data"}}, []string{testServerRoot})
+	line := "3 1 0:40 /home/u/.local/share/containers/storage/volumes/crewship-data/_data /var/lib/crewship rw - btrfs /dev/sda2 rw,subvolid=257,subvol=/home\n"
+	if err := podman.matchesOwnMounts(mountinfoRoots([]byte(line))); err != nil {
+		t.Errorf("rootless Podman on a btrfs home subvolume: %v", err)
+	}
+
+	// Candidates whose inspected mount is not this process's, from review:
+	// a common end that names no particular data is not enough.
+	for name, tc := range map[string]struct {
+		pair pathPair
+		line string
+	}{
+		"bind /data under /a/data": {
+			pathPair{server: testServerRoot, daemon: "/data"},
+			"3 1 8:1 /a/data /var/lib/crewship rw - ext4 /dev/sda1 rw"},
+		"btrfs volume, source /_data": {
+			pathPair{server: testServerRoot, daemon: "/_data", volume: "crewship-data"},
+			"3 1 0:31 /sub/var/lib/docker/volumes/crewship-data/_data /var/lib/crewship rw - btrfs /dev/vdb1 rw,subvolid=258,subvol=/sub"},
+		"root /_data, another volume": {
+			pathPair{server: testServerRoot, daemon: "/var/lib/docker/volumes/other/_data", volume: "other"},
+			"3 1 8:2 /_data /var/lib/crewship rw - ext4 /dev/sdb1 rw"},
+		"volume of another name, same tail": {
+			pathPair{server: testServerRoot, daemon: "/var/lib/docker/volumes/other/_data", volume: "other"},
+			"3 1 8:1 /var/lib/docker/volumes/crewship_crewship-data/_data /var/lib/crewship rw - ext4 /dev/sda1 rw"},
+	} {
+		m := newDaemonPathMap([]pathPair{tc.pair}, []string{testServerRoot})
+		if err := m.matchesOwnMounts(mountinfoRoots([]byte(tc.line + "\n"))); err == nil {
+			t.Errorf("%s: accepted, want refused", name)
+		}
+	}
+	// A bind mount matches on a common end of two or more components.
+	bind := newDaemonPathMap([]pathPair{{server: testServerRoot, daemon: "/srv/crewship/data"}}, []string{testServerRoot})
+	for line, ok := range map[string]bool{
+		"3 1 8:1 /srv/crewship/data /var/lib/crewship rw - ext4 /dev/sda1 rw":                true,
+		"3 1 0:31 /@/srv/crewship/data /var/lib/crewship rw - btrfs /dev/vdb1 rw,subvolid=5": true,
+		"3 1 8:2 /crewship/data /var/lib/crewship rw - ext4 /dev/sdb1 rw":                    true,
+		"3 1 8:2 /data /var/lib/crewship rw - ext4 /dev/sdb1 rw":                             false,
+		"3 1 8:1 /srv/other/data /var/lib/crewship rw - ext4 /dev/sda1 rw":                   false,
+	} {
+		if err := bind.matchesOwnMounts(mountinfoRoots([]byte(line + "\n"))); (err == nil) != ok {
+			t.Errorf("bind %q: err = %v, want ok=%v", line, err, ok)
 		}
 	}
 	if got := mountinfoRoots([]byte("3 1 8:1 /a\\040b /c\\040d rw - ext4 /dev/sda1 rw\n")); got["/c d"] != "/a b" {
@@ -258,9 +316,9 @@ func (d *pathDaemon) handler(t *testing.T) http.Handler {
 				`"Mounts":[{"Type":"bind","Source":"`+testDaemonRoot+`/.runtime/crewship-sidecar","Destination":"/usr/local/bin/crewship-sidecar"},`+
 				`{"Type":"bind","Source":"/srv/shared","Destination":"/shared"}]}`)
 		case r.Method == http.MethodGet && strings.HasPrefix(path, "/containers/") && strings.HasSuffix(path, "/json") && strings.Contains(path, selfID[:12]):
-			_, _ = io.WriteString(w, `{"Id":"`+selfID+`","Mounts":[{"Type":"volume","Source":"`+testDaemonRoot+`","Destination":"`+testServerRoot+`"}]}`)
+			_, _ = io.WriteString(w, `{"Id":"`+selfID+`","Mounts":[{"Type":"volume","Name":"crewship_crewship-data","Source":"`+testDaemonRoot+`","Destination":"`+testServerRoot+`"}]}`)
 		case r.Method == http.MethodGet && strings.HasPrefix(path, "/containers/") && strings.HasSuffix(path, "/json") && strings.Contains(path, foreignID[:12]):
-			_, _ = io.WriteString(w, `{"Id":"`+foreignID+`","Mounts":[{"Type":"volume","Source":"/var/lib/docker/volumes/other/_data","Destination":"/data"}]}`)
+			_, _ = io.WriteString(w, `{"Id":"`+foreignID+`","Mounts":[{"Type":"volume","Name":"other","Source":"/var/lib/docker/volumes/other/_data","Destination":"/data"}]}`)
 		case r.Method == http.MethodGet && strings.HasPrefix(path, "/containers/") && strings.HasSuffix(path, "/json") && path != "/containers/c1/json" && path != "/containers/json":
 			w.WriteHeader(http.StatusNotFound)
 			_, _ = io.WriteString(w, `{"message":"No such container"}`)

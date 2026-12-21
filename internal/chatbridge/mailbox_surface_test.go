@@ -522,7 +522,10 @@ func TestAgentMailbox_WakeDoesNotResolveForLosers(t *testing.T) {
 		}
 	}
 	close(ctr.proceed)
-	waitFor(t, "the queue to settle", func() bool { return settled(b, chats...) })
+	// The waker starts the next chat after each failed one; between two
+	// starts the agent and every chat can look free. Wait for the waker to
+	// stop, or its last run outlives the test and its database.
+	waitFor(t, "the queue to settle", func() bool { return mailboxSettled(b, chats...) })
 	if resolving > 1 {
 		t.Fatalf("one release resolved %d chats (credentials decrypted for every loser), want 1", resolving)
 	}
@@ -611,7 +614,7 @@ func TestAgentMailbox_AssignmentWaiterNotStarvedByChatMailbox(t *testing.T) {
 			return chatUserTurns(conv, chat, "question "+chat) == 1 && len(items) == 0
 		})
 	}
-	waitFor(t, "the agent to be free", func() bool { return settled(b, chats...) })
+	waitFor(t, "the agent to be free", func() bool { return mailboxSettled(b, chats...) })
 	if got := ctr.runs.Load(); got != 3 {
 		t.Fatalf("%d chat runs, want 3", got)
 	}
