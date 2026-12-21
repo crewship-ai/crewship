@@ -1760,7 +1760,8 @@ teaches the operator to ignore the report.
 | `model_credential.delivery` | string | The channel the runtime uses: `sidecar` (the proxy injects it; the env holds a dummy), `login_env` (`CLAUDE_CODE_OAUTH_TOKEN`), `login_file` (Codex `auth.json`, Gemini `oauth_creds.json`), `env` (the real key in the env, for a CLI the proxy cannot inject into). Only when `ready` |
 | `notes` | string[] | Operator-facing reasons: why an unknown is unknown, what a missing is missing. Never `null` |
 | `host_bound_withheld` | object[] | Credentials withheld because the crew's egress allowlist cannot satisfy their approved hosts. Never `null` |
-| `not_delivered` | object[] | Credentials granted or shared with the agent that delivery drops: `credential_id`, `credential_name` (withheld below the `manage` role), `requested_env_var_name` (the variable asked for) and `reason` (not a legal variable and nothing to derive, or the variable is taken by another credential). Never `null` |
+| `not_delivered` | object[] | Credentials granted or shared with the agent that delivery drops: `credential_id`, `credential_name` and `requested_env_var_name` (the variable asked for; both withheld below the `manage` role), `source` (`agent_grant`, `crew_link`, …), `provider`, and `reason` (not a legal variable and nothing to derive, or the variable is taken by another credential). Never `null` |
+| `shared_env_vars` | object[] | Variables more than one delivered credential asks for: `env_var_name`, `used` (the credential the run reads, first in delivery order: priority, then source, then id) and `unused`. Never `null` |
 
 | Status | Condition |
 |---|---|

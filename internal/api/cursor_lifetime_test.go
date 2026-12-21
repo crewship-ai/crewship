@@ -102,7 +102,9 @@ func TestListAllCrewIntegrations_MigratesAfterTheCursorCloses(t *testing.T) {
 func TestAutoAssignCredentials_InsertsAfterTheCursorCloses(t *testing.T) {
 	setTestEncryptionKey(t)
 	r := newPersonaTestRig(t)
-	covPSTSeedAnthropicCred(t, r, "c-key", "ANTHROPIC_API_KEY", "API_KEY", "sk-ant-x")
+	// Two logins: a metered key next to a login is left out (#5991), and
+	// this test is about inserting more than one row after the cursor.
+	covPSTSeedAnthropicCred(t, r, "c-key", "CLAUDE_CODE_OAUTH_TOKEN", "AI_CLI_TOKEN", "oauth-x")
 	covPSTSeedAnthropicCred(t, r, "c-oauth", "ANTHROPIC_OAUTH", "AI_CLI_TOKEN", "oauth-y")
 	emitter := &covPSTRecordingEmitter{}
 	ctx, finished := oneConnection(t, r.h.db)

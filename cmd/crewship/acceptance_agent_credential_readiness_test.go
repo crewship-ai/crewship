@@ -80,6 +80,15 @@ func startAgentReadinessServer(t *testing.T) string {
 	mustExec(`INSERT INTO agent_credentials (id, agent_id, credential_id, env_var_name, priority, created_at)
 		VALUES ('ac-stale', 'agent-stale', 'cred-stale', 'Claude key', 0, datetime('now'))`)
 
+	// shared sits in a crew that shares a model key under its display name.
+	mustExec(`INSERT INTO crews (id, workspace_id, name, slug, network_mode, container_memory_mb, container_cpus, created_at)
+		VALUES ('crew-share', ?, 'Share', 'share', 'free', 4096, 2.0, '2026-01-01T00:00:01Z')`, acrWorkspaceID)
+	mustExec(`INSERT INTO agents (id, workspace_id, crew_id, name, slug, agent_role, status, cli_adapter, llm_provider, llm_model, tool_profile, timeout_seconds, memory_enabled, created_at)
+		VALUES ('agent-shared', ?, 'crew-share', 'shared', 'shared', 'AGENT', 'IDLE', 'CLAUDE_CODE', 'ANTHROPIC', 'claude-sonnet-4-5', 'CODING', 1800, 0, '2026-01-01T00:00:01Z')`, acrWorkspaceID)
+	mustExec(`INSERT INTO credentials (id, workspace_id, name, encrypted_value, type, provider, scope, status, created_by, created_at, updated_at)
+		VALUES ('cred-crewkey', ?, 'Crew key', 'opaque', 'API_KEY', 'ANTHROPIC', 'CREW', 'ACTIVE', 'acr-owner', '2026-01-01 00:00:01', '2026-01-01 00:00:01')`, acrWorkspaceID)
+	mustExec(`INSERT INTO credential_crews (credential_id, crew_id) VALUES ('cred-crewkey', 'crew-share')`)
+
 	router, err := api.NewRouter(db, "this-is-a-32-char-test-secret-pad", logger)
 	if err != nil {
 		t.Fatalf("NewRouter: %v", err)
@@ -211,7 +220,7 @@ func TestAcceptance_AgentCredentialReadiness_StaleGrant(t *testing.T) {
 	if err != nil {
 		t.Fatalf("agent credential-readiness: %v\n%s", err, out)
 	}
-	for _, want := range []string{"Granted but not delivered", "Claude key", "crewship credential unassign 'Claude key' stale && crewship credential assign 'Claude key' stale"} {
+	for _, want := range []string{"Not delivered", "Claude key", "agent_grant", "crewship credential unassign 'Claude key' stale && crewship credential assign 'Claude key' stale"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("output missing %q:\n%s", want, out)
 		}
@@ -231,5 +240,23 @@ func TestAcceptance_AgentCredentialReadiness_StaleGrant(t *testing.T) {
 	}
 	if strings.Contains(out, "opaque") {
 		t.Errorf("a credential value reached the output:\n%s", out)
+	}
+}
+
+// A crew share that is not delivered gets an explanation, not commands: there
+// is no grant to unassign, and assigning a model key bills it.
+func TestAcceptance_AgentCredentialReadiness_CrewShareNotDelivered(t *testing.T) {
+	cfgPath := startAgentReadinessServer(t)
+	out, err := runAgentReadinessCLI(t, cfgPath, "agent", "credential-readiness", "shared")
+	if err != nil {
+		t.Fatalf("agent credential-readiness: %v\n%s", err, out)
+	}
+	for _, want := range []string{"Not delivered", "Crew key", "crew_link", "shared with the crew", "billed"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("output missing %q:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "credential unassign") {
+		t.Errorf("a crew share was offered an unassign:\n%s", out)
 	}
 }
