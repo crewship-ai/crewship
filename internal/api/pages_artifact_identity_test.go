@@ -99,17 +99,18 @@ func TestArtifactIdentityErasureForgetsFileOriginsAndKeepsFiles(t *testing.T) {
 		mustExec(t, db, `UPDATE artifact_version_heads SET latest_version=3 WHERE page_id=?`, scope.page)
 		mustExec(t, db, `INSERT INTO artifact_file_blobs(workspace_id,page_id,sha256,size_bytes) VALUES(?,?,?,7)`, scope.ws, scope.page, sha)
 		for _, version := range []int{2, 3} {
-			mustExec(t, db, `INSERT INTO artifact_version_files(workspace_id,page_id,version,path,sha256,media_type,source_crew_id,source_path) VALUES(?,?,?,'photos/a.jpg',?,'image/jpeg','crew-x',?)`, scope.ws, scope.page, version, sha, named)
+			mustExec(t, db, `INSERT INTO artifact_version_files(workspace_id,page_id,version,path,sha256,media_type,source_crew_id,source_path,source_user_id) VALUES(?,?,?,'photos/a.jpg',?,'image/jpeg','crew-x',?,?)`, scope.ws, scope.page, version, sha, named, user)
 		}
 	}
-	// Only the version's actor ties the file to the person.
+	// An agent published every version: only the file names the person.
+	mustExec(t, db, `UPDATE artifact_versions SET actor='agent:a:run'`)
 	mustExec(t, db, `DELETE FROM artifact_project_origins`)
 	eraser := NewAdminGDPRHandler(db, newTestLogger(), t.TempDir())
 	if _, err := eraser.eraseSubjectIdentity(t.Context(), "artifact-files-erasure", user, ws, user); err != nil {
 		t.Fatal(err)
 	}
 	var origins, files, foreign int
-	if err := db.QueryRow(`SELECT count(source_path)+count(source_crew_id),count(*) FROM artifact_version_files f JOIN artifact_file_blobs b USING(workspace_id,page_id,sha256)
+	if err := db.QueryRow(`SELECT count(source_path)+count(source_crew_id)+count(source_user_id),count(*) FROM artifact_version_files f JOIN artifact_file_blobs b USING(workspace_id,page_id,sha256)
 		WHERE workspace_id=? AND f.path='photos/a.jpg' AND b.size_bytes=7`, ws).Scan(&origins, &files); err != nil || origins != 0 || files != 2 {
 		t.Fatalf("origins=%d files=%d: %v", origins, files, err)
 	}

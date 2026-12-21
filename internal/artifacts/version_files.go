@@ -34,6 +34,8 @@ type AttachedFile struct {
 	MediaType    string `json:"media_type"`
 	SourceCrewID string `json:"-"`
 	SourcePath   string `json:"-"`
+	// SourceUserID is the person who added the file, or for whom an agent did.
+	SourceUserID string `json:"-"`
 }
 
 func (f AttachedFile) sameContent(o AttachedFile) bool {
@@ -119,15 +121,15 @@ func checkSourcesAgainstFiles(ctx context.Context, tx *sql.Tx, k VersionKey, ver
 
 // carryVersionFiles gives version to the same attached files as from.
 func carryVersionFiles(ctx context.Context, tx *sql.Tx, k VersionKey, from, version int64) error {
-	_, err := tx.ExecContext(ctx, `INSERT INTO artifact_version_files(workspace_id,page_id,version,path,sha256,media_type,source_crew_id,source_path)
-		SELECT workspace_id,page_id,?,path,sha256,media_type,source_crew_id,source_path FROM artifact_version_files WHERE workspace_id=? AND page_id=? AND version=?`,
+	_, err := tx.ExecContext(ctx, `INSERT INTO artifact_version_files(workspace_id,page_id,version,path,sha256,media_type,source_crew_id,source_path,source_user_id)
+		SELECT workspace_id,page_id,?,path,sha256,media_type,source_crew_id,source_path,source_user_id FROM artifact_version_files WHERE workspace_id=? AND page_id=? AND version=?`,
 		version, k.WorkspaceID, k.PageID, from)
 	return err
 }
 
 func versionFiles(ctx context.Context, tx *sql.Tx, k VersionKey, version int64) ([]AttachedFile, error) {
 	out := []AttachedFile{}
-	rows, err := tx.QueryContext(ctx, `SELECT f.path,f.sha256,b.size_bytes,f.media_type,coalesce(f.source_crew_id,''),coalesce(f.source_path,'')
+	rows, err := tx.QueryContext(ctx, `SELECT f.path,f.sha256,b.size_bytes,f.media_type,coalesce(f.source_crew_id,''),coalesce(f.source_path,''),coalesce(f.source_user_id,'')
 		FROM artifact_version_files f JOIN artifact_file_blobs b ON b.workspace_id=f.workspace_id AND b.page_id=f.page_id AND b.sha256=f.sha256
 		WHERE f.workspace_id=? AND f.page_id=? AND f.version=? ORDER BY f.path`, k.WorkspaceID, k.PageID, version)
 	if err != nil {
@@ -136,7 +138,7 @@ func versionFiles(ctx context.Context, tx *sql.Tx, k VersionKey, version int64) 
 	defer rows.Close()
 	for rows.Next() {
 		var f AttachedFile
-		if err = rows.Scan(&f.Path, &f.SHA256, &f.Size, &f.MediaType, &f.SourceCrewID, &f.SourcePath); err != nil {
+		if err = rows.Scan(&f.Path, &f.SHA256, &f.Size, &f.MediaType, &f.SourceCrewID, &f.SourcePath, &f.SourceUserID); err != nil {
 			return nil, err
 		}
 		out = append(out, f)
@@ -266,8 +268,8 @@ func (s *VersionStore) appendFilesVersion(ctx context.Context, tx *sql.Tx, k Ver
 		if _, err = tx.ExecContext(ctx, `INSERT OR IGNORE INTO artifact_file_blobs(workspace_id,page_id,sha256,size_bytes) VALUES(?,?,?,?)`, k.WorkspaceID, k.PageID, f.SHA256, f.Size); err != nil {
 			return err
 		}
-		if _, err = tx.ExecContext(ctx, `INSERT INTO artifact_version_files(workspace_id,page_id,version,path,sha256,media_type,source_crew_id,source_path) VALUES(?,?,?,?,?,?,nullif(?,''),nullif(?,''))`,
-			k.WorkspaceID, k.PageID, version, f.Path, f.SHA256, f.MediaType, f.SourceCrewID, f.SourcePath); err != nil {
+		if _, err = tx.ExecContext(ctx, `INSERT INTO artifact_version_files(workspace_id,page_id,version,path,sha256,media_type,source_crew_id,source_path,source_user_id) VALUES(?,?,?,?,?,?,nullif(?,''),nullif(?,''),nullif(?,''))`,
+			k.WorkspaceID, k.PageID, version, f.Path, f.SHA256, f.MediaType, f.SourceCrewID, f.SourcePath, f.SourceUserID); err != nil {
 			return err
 		}
 	}

@@ -14,8 +14,11 @@ CREATE TABLE artifact_file_blobs (
 );
 CREATE INDEX idx_artifact_file_blobs_digest ON artifact_file_blobs(workspace_id,sha256);
 -- source_crew_id and source_path record where a file was copied from. They are
--- shown only to the artifact's owner and workspace administrators; the crew is
--- a soft reference, so deleting it does not touch published versions.
+-- shown only to the artifact's owner and workspace administrators.
+-- source_user_id is the person who added the file or for whom an agent did; an
+-- identity erasure finds the origin by it, and no response carries it. Both ids
+-- are soft references, so deleting the crew or the person does not touch
+-- published versions.
 CREATE TABLE artifact_version_files (
  workspace_id TEXT NOT NULL,
  page_id TEXT NOT NULL,
@@ -25,6 +28,7 @@ CREATE TABLE artifact_version_files (
  media_type TEXT NOT NULL CHECK(length(media_type) BETWEEN 1 AND 255),
  source_crew_id TEXT,
  source_path TEXT,
+ source_user_id TEXT,
  PRIMARY KEY(workspace_id,page_id,version,path),
  FOREIGN KEY(workspace_id,page_id,version) REFERENCES artifact_versions(workspace_id,page_id,version) ON DELETE CASCADE,
  FOREIGN KEY(workspace_id,page_id,sha256) REFERENCES artifact_file_blobs(workspace_id,page_id,sha256)
@@ -37,7 +41,7 @@ BEGIN SELECT RAISE(ABORT,'artifact files are immutable'); END;
 -- The one permitted change is forgetting where a file came from, which an
 -- identity erasure needs. What a version contains never changes.
 CREATE TRIGGER artifact_version_file_immutable BEFORE UPDATE ON artifact_version_files
-WHEN NEW.source_crew_id IS NOT NULL OR NEW.source_path IS NOT NULL
+WHEN NEW.source_crew_id IS NOT NULL OR NEW.source_path IS NOT NULL OR NEW.source_user_id IS NOT NULL
  OR NEW.workspace_id IS NOT OLD.workspace_id OR NEW.page_id IS NOT OLD.page_id OR NEW.version IS NOT OLD.version
  OR NEW.path IS NOT OLD.path OR NEW.sha256 IS NOT OLD.sha256 OR NEW.media_type IS NOT OLD.media_type
 BEGIN SELECT RAISE(ABORT,'artifact version files are immutable'); END;
@@ -46,6 +50,6 @@ BEGIN SELECT RAISE(ABORT,'artifact version files are immutable'); END;
 -- are storageLaterSourcesSQL's. Blob rows are never updated.
 CREATE TRIGGER artifact_file_blobs_storage_insert AFTER INSERT ON artifact_file_blobs BEGIN INSERT INTO artifact_storage_charge VALUES('i',NULL,NEW.workspace_id,0,coalesce(NEW.size_bytes,0)+coalesce(length(CAST(NEW.sha256 AS BLOB)),0)+128); END;
 CREATE TRIGGER artifact_file_blobs_storage_delete AFTER DELETE ON artifact_file_blobs BEGIN INSERT INTO artifact_storage_charge VALUES('d',OLD.workspace_id,NULL,coalesce(OLD.size_bytes,0)+coalesce(length(CAST(OLD.sha256 AS BLOB)),0)+128,0); END;
-CREATE TRIGGER artifact_version_files_storage_insert AFTER INSERT ON artifact_version_files BEGIN INSERT INTO artifact_storage_charge VALUES('i',NULL,NEW.workspace_id,0,coalesce(length(CAST(NEW.path AS BLOB)),0)+coalesce(length(CAST(NEW.sha256 AS BLOB)),0)+coalesce(length(CAST(NEW.media_type AS BLOB)),0)+coalesce(length(CAST(NEW.source_crew_id AS BLOB)),0)+coalesce(length(CAST(NEW.source_path AS BLOB)),0)+128); END;
-CREATE TRIGGER artifact_version_files_storage_delete AFTER DELETE ON artifact_version_files BEGIN INSERT INTO artifact_storage_charge VALUES('d',OLD.workspace_id,NULL,coalesce(length(CAST(OLD.path AS BLOB)),0)+coalesce(length(CAST(OLD.sha256 AS BLOB)),0)+coalesce(length(CAST(OLD.media_type AS BLOB)),0)+coalesce(length(CAST(OLD.source_crew_id AS BLOB)),0)+coalesce(length(CAST(OLD.source_path AS BLOB)),0)+128,0); END;
-CREATE TRIGGER artifact_version_files_storage_update AFTER UPDATE ON artifact_version_files BEGIN INSERT INTO artifact_storage_charge VALUES('u',OLD.workspace_id,NEW.workspace_id,coalesce(length(CAST(OLD.path AS BLOB)),0)+coalesce(length(CAST(OLD.sha256 AS BLOB)),0)+coalesce(length(CAST(OLD.media_type AS BLOB)),0)+coalesce(length(CAST(OLD.source_crew_id AS BLOB)),0)+coalesce(length(CAST(OLD.source_path AS BLOB)),0)+128,coalesce(length(CAST(NEW.path AS BLOB)),0)+coalesce(length(CAST(NEW.sha256 AS BLOB)),0)+coalesce(length(CAST(NEW.media_type AS BLOB)),0)+coalesce(length(CAST(NEW.source_crew_id AS BLOB)),0)+coalesce(length(CAST(NEW.source_path AS BLOB)),0)+128); END;
+CREATE TRIGGER artifact_version_files_storage_insert AFTER INSERT ON artifact_version_files BEGIN INSERT INTO artifact_storage_charge VALUES('i',NULL,NEW.workspace_id,0,coalesce(length(CAST(NEW.path AS BLOB)),0)+coalesce(length(CAST(NEW.sha256 AS BLOB)),0)+coalesce(length(CAST(NEW.media_type AS BLOB)),0)+coalesce(length(CAST(NEW.source_crew_id AS BLOB)),0)+coalesce(length(CAST(NEW.source_path AS BLOB)),0)+coalesce(length(CAST(NEW.source_user_id AS BLOB)),0)+128); END;
+CREATE TRIGGER artifact_version_files_storage_delete AFTER DELETE ON artifact_version_files BEGIN INSERT INTO artifact_storage_charge VALUES('d',OLD.workspace_id,NULL,coalesce(length(CAST(OLD.path AS BLOB)),0)+coalesce(length(CAST(OLD.sha256 AS BLOB)),0)+coalesce(length(CAST(OLD.media_type AS BLOB)),0)+coalesce(length(CAST(OLD.source_crew_id AS BLOB)),0)+coalesce(length(CAST(OLD.source_path AS BLOB)),0)+coalesce(length(CAST(OLD.source_user_id AS BLOB)),0)+128,0); END;
+CREATE TRIGGER artifact_version_files_storage_update AFTER UPDATE ON artifact_version_files BEGIN INSERT INTO artifact_storage_charge VALUES('u',OLD.workspace_id,NEW.workspace_id,coalesce(length(CAST(OLD.path AS BLOB)),0)+coalesce(length(CAST(OLD.sha256 AS BLOB)),0)+coalesce(length(CAST(OLD.media_type AS BLOB)),0)+coalesce(length(CAST(OLD.source_crew_id AS BLOB)),0)+coalesce(length(CAST(OLD.source_path AS BLOB)),0)+coalesce(length(CAST(OLD.source_user_id AS BLOB)),0)+128,coalesce(length(CAST(NEW.path AS BLOB)),0)+coalesce(length(CAST(NEW.sha256 AS BLOB)),0)+coalesce(length(CAST(NEW.media_type AS BLOB)),0)+coalesce(length(CAST(NEW.source_crew_id AS BLOB)),0)+coalesce(length(CAST(NEW.source_path AS BLOB)),0)+coalesce(length(CAST(NEW.source_user_id AS BLOB)),0)+128); END;

@@ -46,7 +46,7 @@ func artifactFilesBundle(t *testing.T, write bool, contents []string) (path, ws,
 			t.Fatal(err)
 		}
 	}
-	if _, err := store.ApplyFiles(t.Context(), key, artifacts.FilesRequest{BaseVersion: 1, Add: []artifacts.AttachedFile{{Path: "photos/a.jpg", SHA256: sha, Size: int64(len(content)), MediaType: "image/jpeg", SourceCrewID: "c_alpha", SourcePath: "shared/a.jpg"}}}, auth); err != nil {
+	if _, err := store.ApplyFiles(t.Context(), key, artifacts.FilesRequest{BaseVersion: 1, Add: []artifacts.AttachedFile{{Path: "photos/a.jpg", SHA256: sha, Size: int64(len(content)), MediaType: "image/jpeg", SourceCrewID: "c_alpha", SourcePath: "shared/a.jpg", SourceUserID: "u_admin"}}}, auth); err != nil {
 		t.Fatal(err)
 	}
 	created, err := backup.CreateBackup(t.Context(), source, backup.CreateOptions{Scope: backup.ScopeWorkspace, WorkspaceID: ws, OutputDir: t.TempDir(), Passphrase: "artifact-files-roundtrip-passphrase", Actor: artifactFilesActor, AttachmentRoot: root, Categories: contents})
