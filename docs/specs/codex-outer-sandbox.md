@@ -41,7 +41,8 @@ IDs. There is no separate per-run audit record, as for other adapters.
 
 The crew field `allow_codex_outer_sandbox` and the CLI flag
 `--allow-codex-outer-sandbox` are deprecated. They are still accepted and
-stored, and have no effect. `CREWSHIP_CODEX_SANDBOX_MODE` is no longer read.
+stored, and have no effect. The former global Codex sandbox override is no
+longer read.
 `codex_readiness` on the crew read reports `state: supported`. Clients keep
 handling `blocked` from servers released before this change.
 
