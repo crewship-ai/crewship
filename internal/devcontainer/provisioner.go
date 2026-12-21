@@ -669,8 +669,16 @@ func (p *Provisioner) Provision(ctx context.Context, baseImage string, cfg *Conf
 		podman = p.podmanFeatureBuilder
 	}
 	useBuildKit := podman == nil && len(resolvedFeatures) > 0 && p.builder != nil && p.builder.Available()
+	// The choice is made here, before any build command runs: through a
+	// socket proxy, a remote daemon or a CLI without Buildx the features
+	// install in the temporary container below (#5420). See
+	// localDaemonEndpoint for why an address, not a probe, decides.
 	if builder, ok := p.builder.(*DockerBuildKitBuilder); useBuildKit && ok {
-		useBuildKit = builder.supportsCommitDaemon(ctx, p.docker)
+		var reason string
+		useBuildKit, reason = builder.featureBuildRoute(ctx, p.docker)
+		if !useBuildKit {
+			p.logger.Info("installing devcontainer features in a temporary container", "reason", reason, "tag", tag)
+		}
 	}
 	useImageBuilder := podman != nil || useBuildKit
 	if useImageBuilder {

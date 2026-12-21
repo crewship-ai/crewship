@@ -152,6 +152,114 @@ func (b *DockerBuildKitBuilder) Available() bool {
 	return b != nil && b.bin != ""
 }
 
+// featureBuilderEnv lets an operator keep feature installs in the temporary
+// container even on a local socket, for example when that socket is itself a
+// filtering proxy that denies POST /grpc. The only recognised value is
+// "container"; anything else leaves the automatic choice in place.
+const featureBuilderEnv = "CREWSHIP_DEVCONTAINER_FEATURE_BUILDER"
+
+// endpoint is the daemon address the CLI will talk to: the pinned provider
+// endpoint, else the inherited DOCKER_HOST. Empty means the CLI default, which
+// only hand-built (unpinned) callers reach.
+func (b *DockerBuildKitBuilder) endpoint() string {
+	if b.host != "" {
+		return b.host
+	}
+	return strings.TrimSpace(os.Getenv("DOCKER_HOST"))
+}
+
+// localDaemonEndpoint reports whether host names a local socket (unix:// or
+// npipe://) or the CLI default.
+//
+// The Docker CLI builder only runs on a local socket. Through anything else —
+// the production Compose socket proxy on tcp://, an alias for it, another
+// filtering proxy, a remote daemon over tcp:// or ssh:// — Crewship cannot
+// know whether POST /grpc is allowed, and when it is denied Buildx 0.30.1
+// falls back to the docker-container driver and bootstraps a privileged
+// builder through POST /containers/create, which such proxies do allow. A
+// probe cannot pin Buildx's later driver choice, so the decision is made from
+// the address before the CLI runs. A remote daemon loses BuildKit layer
+// caching (slower installs), not functionality: features then install in the
+// temporary container, the same path Podman uses. A filtering proxy exposed
+// as a local unix socket is not detectable here; featureBuilderEnv covers it.
+func localDaemonEndpoint(host string) bool {
+	if host == "" {
+		return true
+	}
+	scheme, _, ok := strings.Cut(host, "://")
+	if !ok {
+		return false
+	}
+	switch strings.ToLower(scheme) {
+	case "unix", "npipe":
+		return true
+	}
+	return false
+}
+
+// endpointScheme names an endpoint by its scheme only, for errors and logs:
+// an ssh:// or tcp:// address can carry a user or an internal host name.
+func endpointScheme(host string) string {
+	if scheme, _, ok := strings.Cut(host, "://"); ok {
+		return scheme + "://"
+	}
+	return "an unrecognised address"
+}
+
+// buildxProbeCache remembers per CLI binary and endpoint whether
+// `docker buildx version` succeeded. Process-wide so every builder pinned to
+// the same pair shares one probe; keyed by both so a different binary or
+// daemon is probed again.
+var buildxProbeCache = struct {
+	sync.Mutex
+	m map[string]bool
+}{m: map[string]bool{}}
+
+// hasBuildx reports whether the CLI has the Buildx plugin. Without it
+// `DOCKER_BUILDKIT=1 docker build` fails before building (the stock Docker CLI
+// in the server image ships without Buildx). A probe cut off by the context is
+// not cached.
+func (b *DockerBuildKitBuilder) hasBuildx(ctx context.Context) bool {
+	key := b.bin + "\x00" + b.endpoint()
+	buildxProbeCache.Lock()
+	defer buildxProbeCache.Unlock()
+	if ok, cached := buildxProbeCache.m[key]; cached {
+		return ok
+	}
+	probeCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	// #nosec G204 — PATH-resolved binary and fixed arguments.
+	cmd := exec.CommandContext(probeCtx, b.bin, "buildx", "version")
+	cmd.Env = buildEnv(os.Environ(), b.host)
+	err := cmd.Run()
+	if err != nil && probeCtx.Err() != nil {
+		return false
+	}
+	buildxProbeCache.m[key] = err == nil
+	return err == nil
+}
+
+// featureBuildRoute decides, before any build command runs, whether features
+// are baked with the Docker CLI builder. false sends them to the temporary
+// container installer; reason says why. It never fails a provision: a builder
+// that is not safely usable is simply not chosen, and a real build failure on
+// a usable builder is still returned by the build itself.
+func (b *DockerBuildKitBuilder) featureBuildRoute(ctx context.Context, daemon CommitClient) (bool, string) {
+	if strings.EqualFold(strings.TrimSpace(os.Getenv(featureBuilderEnv)), "container") {
+		return false, featureBuilderEnv + "=container"
+	}
+	if host := b.endpoint(); !localDaemonEndpoint(host) {
+		return false, "daemon endpoint " + endpointScheme(host) + " is not a local socket"
+	}
+	if !b.supportsCommitDaemon(ctx, daemon) {
+		return false, "daemon is not Docker"
+	}
+	if !b.hasBuildx(ctx) {
+		return false, "docker CLI has no Buildx"
+	}
+	return true, ""
+}
+
 // supportsCommitDaemon checks the same API client that will consume the
 // feature image. A pathname named docker may be a Podman shim which ignores
 // DOCKER_HOST and writes to a different store.
@@ -250,6 +358,12 @@ func lastLine(s string) string {
 func (b *DockerBuildKitBuilder) build(ctx context.Context, contextDir, tag string, onLog func(string), noCache bool) error {
 	if !b.Available() {
 		return fmt.Errorf("devcontainer: no BuildKit-capable docker CLI available")
+	}
+	// Second line of defence behind featureBuildRoute, for callers that cannot
+	// fall back (a devcontainer build.dockerfile): never hand Buildx an
+	// endpoint where it could bootstrap a privileged builder.
+	if host := b.endpoint(); !localDaemonEndpoint(host) {
+		return fmt.Errorf("devcontainer: refusing a Docker CLI image build through %s: only a local Docker socket is used for builds, because behind a proxy that denies /grpc Buildx can create a privileged builder; devcontainer features install without a build, a custom Dockerfile needs a local Docker socket", endpointScheme(host))
 	}
 	args := dockerBuildArgs(contextDir, tag, noCache, b.exportsWithZstd(ctx))
 	// #nosec G204 — PATH-resolved binary and discrete build arguments.

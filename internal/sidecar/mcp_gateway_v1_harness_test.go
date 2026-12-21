@@ -308,6 +308,31 @@ func (u *fakeMCPUpstream) allRequests() []upstreamRequest {
 	return append([]upstreamRequest(nil), u.requests...)
 }
 
+// deleted reports whether the upstream saw a DELETE ending session.
+func (u *fakeMCPUpstream) deleted(session string) bool {
+	for _, r := range u.allRequests() {
+		if r.Method == http.MethodDelete && r.Session == session {
+			return true
+		}
+	}
+	return false
+}
+
+// waitDeleted waits up to timeout for a DELETE ending session: the gateway
+// closes upstream sessions in the background.
+func (u *fakeMCPUpstream) waitDeleted(session string, timeout time.Duration) bool {
+	deadline := time.Now().Add(timeout)
+	for {
+		if u.deleted(session) {
+			return true
+		}
+		if time.Now().After(deadline) {
+			return false
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
 // sessions returns the distinct non-empty Mcp-Session-Id values the upstream
 // saw on POSTs.
 func (u *fakeMCPUpstream) sessions() map[string]bool {
@@ -518,14 +543,32 @@ func toolNames(t *testing.T, cs *mcp.ClientSession) []string {
 }
 
 // gwTestLogger routes sidecar logs into the test log (shown with -v or on
-// failure).
+// failure). The gateway closes upstream sessions in the background, so a log
+// line can arrive after the test has finished; it is dropped then, because
+// t.Log panics once the test is complete.
 func gwTestLogger(t *testing.T) *slog.Logger {
-	return slog.New(slog.NewTextHandler(testLogWriter{t}, &slog.HandlerOptions{Level: slog.LevelWarn}))
+	w := &testLogWriter{t: t}
+	t.Cleanup(w.stop)
+	return slog.New(slog.NewTextHandler(w, &slog.HandlerOptions{Level: slog.LevelWarn}))
 }
 
-type testLogWriter struct{ t *testing.T }
+type testLogWriter struct {
+	t    *testing.T
+	mu   sync.Mutex
+	done bool
+}
 
-func (w testLogWriter) Write(p []byte) (int, error) {
-	w.t.Log(strings.TrimSpace(string(p)))
+func (w *testLogWriter) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if !w.done {
+		w.t.Log(strings.TrimSpace(string(p)))
+	}
 	return len(p), nil
+}
+
+func (w *testLogWriter) stop() {
+	w.mu.Lock()
+	w.done = true
+	w.mu.Unlock()
 }

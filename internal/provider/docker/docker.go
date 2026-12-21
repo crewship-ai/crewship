@@ -669,6 +669,18 @@ func Detect(ctx context.Context) (*DetectResult, error) {
 // raw exec status reader. WithHTTPClient clones the transport. Configure
 // both copies with the socket settings used by Moby's WithHost.
 func providerClient(host string) (*client.Client, *http.Transport, error) {
+	return providerClientWith(host, nil)
+}
+
+// providerClientWith wraps the transport when paths is set (#5418). Moby
+// configures only an *http.Transport for the host, so the host goes first and
+// the wrapped client replaces the default one. Moby then dials hijacked
+// streams (attach, exec) itself, to the same unix or tcp endpoint, without
+// the dial context and without TLS: so only a server in a container on a
+// plain daemon endpoint is ever wrapped (see translateDaemonPaths). The
+// returned transport is the wrapper's base; Provider.Close closes its idle
+// connections.
+func providerClientWith(host string, paths *daemonPathMap) (*client.Client, *http.Transport, error) {
 	endpoint, err := client.ParseHostURL(host)
 	if err != nil {
 		return nil, nil, err
@@ -694,9 +706,49 @@ func providerClient(host string) (*client.Client, *http.Transport, error) {
 	if err := sockets.ConfigureTransport(tr, endpoint.Scheme, endpoint.Host); err != nil {
 		return nil, nil, err
 	}
-	opts = append(opts, client.WithHTTPClient(&http.Client{Transport: tr, CheckRedirect: client.CheckRedirect}), client.WithHost(host))
+	if paths != nil {
+		opts = append(opts, client.WithHost(host), client.WithHTTPClient(&http.Client{
+			Transport: &daemonPathTransport{base: tr, m: paths}, CheckRedirect: client.CheckRedirect,
+		}))
+	} else {
+		opts = append(opts, client.WithHTTPClient(&http.Client{Transport: tr, CheckRedirect: client.CheckRedirect}), client.WithHost(host))
+	}
 	cli, err := client.New(opts...)
 	return cli, tr, err
+}
+
+// translateDaemonPaths returns the client to use for a server whose storage
+// the daemon sees under other paths (#5418), and the map it applies. It never
+// fails: whenever the mapping is uncertain (no container ID, an inspection
+// that fails, a container that does not mount the storage root, a TLS
+// daemon, a wrapped client that cannot be built), the original client is kept
+// and paths go out as today; the readiness probe still reports binds the
+// daemon cannot see.
+func translateDaemonPaths(ctx context.Context, cli *client.Client, tr *http.Transport, host string, inContainer bool, roots []string, logger *slog.Logger) (*client.Client, *http.Transport, *daemonPathMap) {
+	paths, err := discoverDaemonPaths(ctx, cli, inContainer, roots, osReadFile, os.Hostname)
+	if err != nil {
+		logger.Warn("container daemon path translation is off; crew containers may not see the server's storage", "error", err)
+		return cli, tr, nil
+	}
+	if paths.identity() {
+		return cli, tr, nil
+	}
+	if tr.TLSClientConfig != nil {
+		logger.Warn("container daemon path translation is off for a TLS daemon; crew containers may not see the server's storage")
+		return cli, tr, nil
+	}
+	wrapped, wrappedTr, err := providerClientWith(host, paths)
+	if err != nil {
+		logger.Warn("container daemon path translation is off", "error", err)
+		return cli, tr, nil
+	}
+	for _, p := range paths.pairs {
+		if paths.underRoot(p.server) || paths.coversPath(p.server) {
+			logger.Info("container daemon sees server storage under another path", "server", p.server, "daemon", p.daemon)
+		}
+	}
+	_ = cli.Close()
+	return wrapped, wrappedTr, paths
 }
 
 // New creates a Provider by auto-detecting the container runtime and
@@ -721,6 +773,8 @@ func New(ctx context.Context, cfg Config, logger *slog.Logger) (*Provider, error
 		cli.Close()
 		return nil, fmt.Errorf("docker ping: %w", err)
 	}
+	cli, inspectTransport, daemonPaths := translateDaemonPaths(ctx, cli, inspectTransport, detected.Host,
+		serverInContainer(), []string{cfg.OutputBasePath}, logger)
 
 	// Repoint the mandatory sidecar/entrypoint binds at copies under the crew
 	// data dir, so the daemon only has to be able to see ONE host subtree
@@ -745,6 +799,11 @@ func New(ctx context.Context, cfg Config, logger *slog.Logger) (*Provider, error
 	if err != nil {
 		_ = cli.Close()
 		return nil, err
+	}
+	if daemonPaths != nil && p.relabelCrewBinds() {
+		// Relabelled crew binds go through dockerutil.NewLocalPodmanClient,
+		// which dials the socket itself and is not translated (#5418).
+		logger.Warn("a containerized server on Podman with SELinux is not supported: relabelled crew binds are sent with the server's own paths")
 	}
 
 	logger.Info("container runtime detected",

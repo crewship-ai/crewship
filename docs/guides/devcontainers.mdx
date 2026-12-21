@@ -570,10 +570,14 @@ Before a cache-miss build, the server checks for at least 1 GiB free on the
 Crewship database filesystem and 4 GiB on measurable local Docker image storage
 (`CREWSHIP_BUILD_MIN_FREE_GB`, `0` disables only the Docker floor). This samples
 free space; it does not reserve space against concurrent builds. Cache reuse
-skips the check. Non-Unix endpoints (including TCP socket proxies), Docker Desktop, containerd stores,
-pool/quota storage drivers and failed probes report unknown measurements in
-server logs and continue. The server does not substitute the host's filesystem
-for an unknown image store or delete anything to make room. Even a visible local
+skips the check. Non-Unix endpoints (including TCP socket proxies), Docker Desktop,
+unsupported snapshotters, pool/quota storage drivers and failed probes report
+unknown measurements in server logs and continue. If the default rootful Podman
+socket reports an overlay store at `/var/lib/containers/storage` and the server
+lacks access, the warning can include free space on the covering mount visible
+to the server. The graph root capacity remains unknown. This diagnostic cannot
+trigger cleanup or enforce the image storage floor. The database floor still
+applies. Even a visible local
 path is a mount-namespace heuristic; filesystem free space does not account for
 all per-container quotas. Docker's
 [containerd storage documentation](https://docs.docker.com/engine/storage/containerd/)
