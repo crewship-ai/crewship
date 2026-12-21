@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/moby/moby/api/types/mount"
 	"github.com/moby/moby/client"
 )
 
@@ -26,7 +27,9 @@ import (
 // boundary: the provider keeps staging, checking and comparing server-local
 // paths, and only the bytes on the wire carry the daemon's view.
 
-type pathPair struct{ server, daemon string }
+// pathPair is one mount of the server's container: its path there, its
+// source as the daemon reports it and, for a named volume, the volume's name.
+type pathPair struct{ server, daemon, volume string }
 
 // daemonPathMap translates between the server's paths and the daemon's. A nil
 // map is the identity: a native server shares the daemon's filesystem.
@@ -41,7 +44,7 @@ func newDaemonPathMap(pairs []pathPair, roots []string) *daemonPathMap {
 		if !filepath.IsAbs(p.server) || !filepath.IsAbs(p.daemon) {
 			continue
 		}
-		m.pairs = append(m.pairs, pathPair{filepath.Clean(p.server), filepath.Clean(p.daemon)})
+		m.pairs = append(m.pairs, pathPair{server: filepath.Clean(p.server), daemon: filepath.Clean(p.daemon), volume: p.volume})
 	}
 	sort.SliceStable(m.pairs, func(i, j int) bool { return len(m.pairs[i].server) > len(m.pairs[j].server) })
 	for _, r := range roots {
@@ -246,7 +249,11 @@ func discoverDaemonPaths(ctx context.Context, cli *client.Client, inContainer bo
 		}
 		var pairs []pathPair
 		for _, mt := range got.Container.Mounts {
-			pairs = append(pairs, pathPair{server: mt.Destination, daemon: mt.Source})
+			pp := pathPair{server: mt.Destination, daemon: mt.Source}
+			if mt.Type == mount.TypeVolume {
+				pp.volume = mt.Name
+			}
+			pairs = append(pairs, pp)
 		}
 		m := newDaemonPathMap(pairs, roots)
 		if !m.coversRoots() {
@@ -303,23 +310,33 @@ func mountinfoSubvol(f []string) string {
 	return ""
 }
 
-// sameTail reports whether one absolute path ends with the other, on a
-// component boundary: a mountinfo root can be longer than the daemon's
-// source (a subvolume or bind prefix the subvol option does not name) or
-// shorter (/var/lib/docker on its own filesystem).
-func sameTail(a, b string) bool {
-	a, b = filepath.Clean(a), filepath.Clean(b)
-	return endsWithPath(a, b) || endsWithPath(b, a)
+// sameMount reports whether the mountinfo root of this process's mount and
+// the daemon's source for the inspected mount name the same data. Either can
+// be the longer one: a btrfs subvolume or OrbStack's rootfs directory stays
+// in front of the root, while /var/lib/docker on its own filesystem leaves
+// the root shorter. So they must share their end, on whole components, and
+// that end must say which data it is:
+//   - a named volume: both end with /volumes/<name>/_data;
+//   - a bind mount: the shorter path is the whole common end and has at
+//     least two components, so /data or /_data alone never matches.
+func sameMount(p pathPair, root string) bool {
+	src, root := filepath.Clean(p.daemon), filepath.Clean(root)
+	if p.volume != "" {
+		tail := "/volumes/" + p.volume + "/_data"
+		return endsWithPath(src, tail) && endsWithPath(root, tail)
+	}
+	short, long := src, root
+	if len(short) > len(long) {
+		short, long = long, short
+	}
+	return strings.Count(short, "/") >= 2 && endsWithPath(long, short)
 }
 
-// endsWithPath reports whether long ends with the absolute path tail, whole
-// components only: /x/volumes/v/_data ends with /volumes/v/_data but not
-// with /v/_data's look-alike /av/_data.
+// endsWithPath reports whether long ends with the clean absolute path tail,
+// whole components only: tail starts with a slash, so /x/volumes/v/_data ends
+// with /volumes/v/_data while /x_data does not end with /_data.
 func endsWithPath(long, tail string) bool {
-	if tail == "/" {
-		return false
-	}
-	return long == tail || strings.HasSuffix(long, tail) && strings.HasSuffix(strings.TrimSuffix(long, tail)+"/", "/")
+	return tail != "/" && strings.HasSuffix(long, tail)
 }
 
 // unescapeMountinfo decodes the octal escapes (\040 for a space) the kernel
@@ -344,10 +361,8 @@ func unescapeMountinfo(s string) string {
 
 // matchesOwnMounts checks that the inspected container's mount of each
 // storage root is the one this process sees: the root field mountinfo gives
-// for that mount point, less a btrfs subvolume prefix, and the inspected
-// source must end with one another on a component boundary (a named
-// volume's .../volumes/<v>/_data; the root is shorter when /var/lib/docker
-// is its own filesystem). It rejects a sibling that shares this server's network
+// for that mount point, less a btrfs subvolume prefix, must name the same
+// data as the inspected source (see sameMount). It rejects a sibling that shares this server's network
 // namespace but mounts another volume at the same path. A root of "/" (the
 // whole filesystem mounted, as for a tmpfs or a dedicated device) says
 // nothing about the source and is accepted on the inspection alone.
@@ -358,7 +373,7 @@ func (m *daemonPathMap) matchesOwnMounts(own map[string]string) error {
 		if !ok {
 			return fmt.Errorf("this process has no mount at %s", p.server)
 		}
-		if root != "/" && !sameTail(p.daemon, root) {
+		if root != "/" && !sameMount(p, root) {
 			return fmt.Errorf("the mount at %s is not this process's mount", p.server)
 		}
 	}
