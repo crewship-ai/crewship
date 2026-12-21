@@ -11,12 +11,15 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/crewship-ai/crewship/internal/auth/internaltoken"
+	"github.com/crewship-ai/crewship/internal/httpsafe"
 	"github.com/crewship-ai/crewship/internal/orchestrator"
 )
 
@@ -339,7 +342,7 @@ func relayWaitFor(t *testing.T, cond func() bool) {
 // than the global cap; the refusal is a 503, and a closed tunnel frees its slot.
 func TestEgressRelayTunnelLimits(t *testing.T) {
 	relay, logs := newTestRelay(t, echoDial(t))
-	relay.limits.perCrew, relay.limits.global = 2, 3
+	relay.limits = egressRelayLimits{perCrew: 2, global: 3}
 	relay.crewLive = func(context.Context, string, string) error { return nil }
 	srv := httptest.NewServer(managedIPCHandlerWithRelay(http.NotFoundHandler(), relay))
 	defer srv.Close()
@@ -547,5 +550,265 @@ func TestSidecarPolicyAllows(t *testing.T) {
 	}
 	if sidecarPolicyAllows(r, "evil.example") == nil || sidecarPolicyAllows(orchestrator.SidecarNetworkPolicy{Mode: "weird"}, "api.anthropic.com") == nil {
 		t.Error("restricted or unknown mode allowed an unlisted host")
+	}
+}
+
+// Review of #5980: a workspace cannot take every slot, and the last slots are
+// kept for model provider hosts so a run still reaches its model.
+func TestEgressRelayAcquireFairness(t *testing.T) {
+	rl := &egressRelay{limits: egressRelayLimits{perCrew: 2, perWorkspace: 3, global: 6, providerReserve: 2}}
+	for i, want := range []string{"", "", "limit_crew"} {
+		if got := rl.acquire("ws1", "crew1", "example.org"); got != want {
+			t.Fatalf("crew1 tunnel %d: %q, want %q", i, got, want)
+		}
+	}
+	if got := rl.acquire("ws1", "crew2", "example.org"); got != "" {
+		t.Fatalf("second crew: %q", got)
+	}
+	if got := rl.acquire("ws1", "crew3", "example.org"); got != "limit_workspace" {
+		t.Fatalf("workspace over its share: %q", got)
+	}
+	// ws1 holds 3, the non-provider ceiling is 6-2 = 4.
+	if got := rl.acquire("ws2", "crew4", "example.org"); got != "" {
+		t.Fatalf("other workspace: %q", got)
+	}
+	if got := rl.acquire("ws2", "crew4", "example.org"); got != "limit_global" {
+		t.Fatalf("non-provider host inside the reserve: %q", got)
+	}
+	for i := 0; i < 2; i++ {
+		if got := rl.acquire("ws3", "crew5", "api.anthropic.com"); got != "" {
+			t.Fatalf("provider host in the reserve %d: %q", i, got)
+		}
+	}
+	if got := rl.acquire("ws3", "crew5", "api.anthropic.com"); got != "limit_crew" && got != "limit_global" {
+		t.Fatalf("over the global limit: %q", got)
+	}
+	if got := rl.acquire("ws4", "crew6", "api.anthropic.com"); got != "limit_global" {
+		t.Fatalf("over the global limit: %q", got)
+	}
+	rl.release("ws1", "crew1")
+	rl.release("ws1", "crew1")
+	rl.release("ws1", "crew2")
+	if rl.openWS["ws1"] != 0 || rl.open["crew1"] != 0 || rl.openAll != 3 {
+		t.Fatalf("release left ws1=%d crew1=%d all=%d", rl.openWS["ws1"], rl.open["crew1"], rl.openAll)
+	}
+	if _, ok := rl.openWS["ws1"]; ok {
+		t.Fatal("empty workspace entry kept")
+	}
+}
+
+func TestRelayLimitsFitOpenFileLimit(t *testing.T) {
+	def := defaultEgressRelayLimits
+	if got := relayLimitsFor(def, 0, nil); got != def {
+		t.Fatalf("unknown limit changed defaults: %+v", got)
+	}
+	if got := relayLimitsFor(def, 1<<20, nil); got != def {
+		t.Fatalf("high limit changed defaults: %+v", got)
+	}
+	got := relayLimitsFor(def, 4096, nil)
+	if got.global != 1024 || got.providerReserve != 128 || got.perCrew != def.perCrew {
+		t.Fatalf("1024-descriptor budget: %+v", got)
+	}
+}
+
+// Review of #5980: the relay tries every checked address in order, and never
+// an address it did not check.
+func TestRelayDialTriesCheckedAddressesInOrder(t *testing.T) {
+	lookup := func(context.Context, string) ([]net.IPAddr, error) {
+		return []net.IPAddr{{IP: net.ParseIP("93.184.215.14")}, {IP: net.ParseIP("93.184.215.15")}}, nil
+	}
+	var tried []string
+	dial := func(_ context.Context, _, addr string) (net.Conn, error) {
+		tried = append(tried, addr)
+		if addr == "93.184.215.15:443" {
+			a, b := net.Pipe()
+			_ = b.Close()
+			return a, nil
+		}
+		return nil, errors.New("unreachable")
+	}
+	conn, err := relayDialVia(lookup, dial, func() []*net.IPNet { return nil })(t.Context(), "tcp", "api.example.com:443", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = conn.Close()
+	if strings.Join(tried, ",") != "93.184.215.14:443,93.184.215.15:443" {
+		t.Fatalf("tried %v", tried)
+	}
+
+	tried = nil
+	mixed := func(context.Context, string) ([]net.IPAddr, error) {
+		return []net.IPAddr{{IP: net.ParseIP("93.184.215.14")}, {IP: net.ParseIP("169.254.169.254")}}, nil
+	}
+	if _, err := relayDialVia(mixed, dial, func() []*net.IPNet { return nil })(t.Context(), "tcp", "api.example.com:443", true); !errors.Is(err, httpsafe.ErrBlocked) || len(tried) != 0 {
+		t.Fatalf("a host resolving to metadata was dialled: %v %v", err, tried)
+	}
+
+	tried = nil
+	if _, err := relayDialVia(lookup, func(_ context.Context, _, addr string) (net.Conn, error) {
+		tried = append(tried, addr)
+		return nil, errors.New("unreachable")
+	}, func() []*net.IPNet { return nil })(t.Context(), "tcp", "api.example.com:443", false); err == nil || len(tried) != 2 {
+		t.Fatalf("all addresses down: %v %v", err, tried)
+	}
+}
+
+// Review of #5980: an open tunnel closes within a recheck once its crew is
+// deleted or its policy stops allowing the destination; a policy lookup that
+// fails keeps it open.
+func TestEgressRelayClosesRevokedTunnels(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		revoke func(*egressRelay)
+		want   string
+	}{
+		{"crew deleted", func(rl *egressRelay) {
+			rl.crewLive = func(context.Context, string, string) error { return errRelayCrewGone }
+		}, "crew_gone"},
+		{"host no longer allowed", func(rl *egressRelay) {
+			rl.check = func(context.Context, string, string) error { return errors.New("not allowed") }
+		}, "policy_revoked"},
+		{"private endpoints withdrawn", func(rl *egressRelay) {
+			rl.private = func(context.Context, string) (bool, error) { return false, nil }
+		}, "policy_revoked"},
+		{"policy lookup failing", func(rl *egressRelay) {
+			rl.check = func(context.Context, string, string) error { return errRelayPolicyUnavailable }
+			rl.crewLive = func(context.Context, string, string) error { return errors.New("database is locked") }
+		}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			relay, logs := newTestRelay(t, echoDial(t))
+			relay.limits.recheck = 20 * time.Millisecond
+			// The echo upstream is on loopback, so the tunnel counts as private.
+			relay.private = func(context.Context, string) (bool, error) { return true, nil }
+			// The recheck runs on the tunnel's own goroutine: swap the
+			// policy functions under a lock.
+			var mu sync.Mutex
+			base := &egressRelay{crewLive: relay.crewLive, check: relay.check, private: relay.private}
+			relay.crewLive = func(ctx context.Context, ws, crew string) error {
+				mu.Lock()
+				defer mu.Unlock()
+				return base.crewLive(ctx, ws, crew)
+			}
+			relay.check = func(ctx context.Context, crew, host string) error {
+				mu.Lock()
+				defer mu.Unlock()
+				return base.check(ctx, crew, host)
+			}
+			relay.private = func(ctx context.Context, crew string) (bool, error) {
+				mu.Lock()
+				defer mu.Unlock()
+				return base.private(ctx, crew)
+			}
+			srv := httptest.NewServer(managedIPCHandlerWithRelay(http.NotFoundHandler(), relay))
+			defer srv.Close()
+			code, conn, _ := connect(t, srv, "api.anthropic.com:443", internaltoken.DeriveCrewToken(relayMaster, "ws1", "crew1"))
+			if code != http.StatusOK {
+				t.Fatalf("tunnel: %d", code)
+			}
+			defer conn.Close()
+			mu.Lock()
+			tc.revoke(base)
+			mu.Unlock()
+			if tc.want == "" {
+				time.Sleep(100 * time.Millisecond)
+				if _, err := conn.Write([]byte("ping")); err != nil {
+					t.Fatalf("tunnel closed on a failing lookup: %v", err)
+				}
+				buf := make([]byte, 4)
+				_ = conn.SetReadDeadline(time.Now().Add(time.Second))
+				if _, err := io.ReadFull(conn, buf); err != nil {
+					t.Fatalf("tunnel closed on a failing lookup: %v", err)
+				}
+				return
+			}
+			relayWaitFor(t, func() bool { return strings.Contains(logs.String(), "outcome="+tc.want) })
+		})
+	}
+}
+
+// A crewless agent's scheduled run uses the "scheduler-<workspace>" stand-in
+// crew, which has no crews row. Its tunnels follow the settled sidecar policy
+// and are refused without one.
+func TestEgressRelaySchedulerStandIn(t *testing.T) {
+	db, err := sql.Open("sqlite", "file::memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	db.SetMaxOpenConns(1)
+	for _, q := range []string{
+		`CREATE TABLE crews (id TEXT, workspace_id TEXT, network_mode TEXT, allowed_domains TEXT, network_runtime_domains TEXT, allow_private_endpoints INTEGER, deleted_at TEXT)`,
+		`CREATE TABLE workspaces (id TEXT, deleted_at TEXT)`,
+		`INSERT INTO workspaces (id) VALUES ('ws1')`,
+	} {
+		if _, err := db.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	settled := map[string]orchestrator.SidecarNetworkPolicy{}
+	relay := newEgressRelay(db, relayMaster, slog.New(slog.NewTextHandler(io.Discard, nil)), func(crew string) (orchestrator.SidecarNetworkPolicy, bool) {
+		p, ok := settled[crew]
+		return p, ok
+	})
+	relay.dial = func(context.Context, string, string, bool) (net.Conn, error) { return nil, errors.New("stop") }
+	srv := httptest.NewServer(managedIPCHandlerWithRelay(http.NotFoundHandler(), relay))
+	defer srv.Close()
+	standIn := internaltoken.DeriveCrewToken(relayMaster, "ws1", "scheduler-ws1")
+	if code, _, _ := connect(t, srv, "api.anthropic.com:443", standIn); code != http.StatusForbidden {
+		t.Fatalf("stand-in without a settled policy: %d", code)
+	}
+	settled["scheduler-ws1"] = orchestrator.SidecarNetworkPolicy{Mode: "free"}
+	if code, _, _ := connect(t, srv, "example.org:443", standIn); code != http.StatusBadGateway {
+		t.Fatalf("stand-in with its settled free policy: %d", code)
+	}
+	other := internaltoken.DeriveCrewToken(relayMaster, "ws1", "scheduler-ws2")
+	settled["scheduler-ws2"] = orchestrator.SidecarNetworkPolicy{Mode: "free"}
+	if code, _, _ := connect(t, srv, "example.org:443", other); code != http.StatusProxyAuthRequired {
+		t.Fatalf("another workspace's stand-in name: %d", code)
+	}
+	if _, err := db.Exec(`UPDATE workspaces SET deleted_at = 'now'`); err != nil {
+		t.Fatal(err)
+	}
+	if code, _, _ := connect(t, srv, "example.org:443", standIn); code != http.StatusProxyAuthRequired {
+		t.Fatalf("stand-in of a deleted workspace: %d", code)
+	}
+}
+
+// The settled policy survives a server restart on the data volume, and only
+// well-formed crew IDs and policies are read or written.
+func TestRelayPolicyStore(t *testing.T) {
+	store := newRelayPolicyStore(t.TempDir(), slog.New(slog.NewTextHandler(io.Discard, nil)))
+	want := orchestrator.SidecarNetworkPolicy{Mode: "restricted", AllowedDomains: []string{"llm.corp.example"}, AllowPrivateEndpoints: true}
+	store.put("crew_1", want)
+	store.put("../escape", want)
+	restarted := settledSidecarPolicy(func(string) (orchestrator.SidecarNetworkPolicy, bool) {
+		return orchestrator.SidecarNetworkPolicy{}, false
+	}, &relayPolicyStore{dir: store.dir})
+	got, ok := restarted("crew_1")
+	if !ok || got.Mode != want.Mode || !got.AllowPrivateEndpoints || len(got.AllowedDomains) != 1 {
+		t.Fatalf("after restart: %+v %v", got, ok)
+	}
+	if _, ok := restarted("../escape"); ok {
+		t.Fatal("path-like crew ID read")
+	}
+	if entries, _ := os.ReadDir(filepath.Dir(store.dir)); len(entries) != 1 {
+		t.Fatalf("store wrote outside its directory: %v", entries)
+	}
+	if err := os.WriteFile(filepath.Join(store.dir, "crew_2.json"), []byte(`{"mode":"open"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := restarted("crew_2"); ok {
+		t.Fatal("unknown mode accepted")
+	}
+	// This process's own record wins over the file.
+	mem := settledSidecarPolicy(func(string) (orchestrator.SidecarNetworkPolicy, bool) {
+		return orchestrator.SidecarNetworkPolicy{Mode: "free"}, true
+	}, store)
+	if p, _ := mem("crew_1"); p.Mode != "free" {
+		t.Fatalf("memory did not win: %+v", p)
+	}
+	if info, err := os.Stat(store.dir); err != nil || info.Mode().Perm() != 0o700 {
+		t.Fatalf("store directory mode: %v %v", info, err)
 	}
 }

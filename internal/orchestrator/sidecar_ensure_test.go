@@ -459,3 +459,17 @@ func TestSettleSidecarRecordsEgressPolicy(t *testing.T) {
 		t.Fatal("policy reported for a crew never settled")
 	}
 }
+
+// The server keeps every recorded policy across its own restarts through the
+// observer.
+func TestSidecarEgressObserverSeesRecordedPolicy(t *testing.T) {
+	o, _ := ensureCrewOrch("")
+	var got []string
+	o.SetSidecarEgressObserver(func(crewID string, p SidecarNetworkPolicy) { got = append(got, crewID+"="+p.Mode) })
+	if _, err := o.settleSidecar(context.Background(), sidecarSettleSpec{containerID: "ctr_1", desiredMode: "free", networkPolicy: &SidecarNetworkPolicy{Mode: "free"}, ipcCfg: &SidecarIPCConfig{CrewID: "crew_1", WorkspaceID: "ws_1"}}); err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0] != "crew_1=free" {
+		t.Fatalf("observer saw %v", got)
+	}
+}

@@ -217,6 +217,16 @@ func (o *Orchestrator) recordSidecarEgress(spec sidecarSettleSpec) {
 	policy := *spec.networkPolicy
 	policy.AllowedDomains = append([]string(nil), policy.AllowedDomains...)
 	o.sidecarEgress.Store(spec.ipcCfg.CrewID, policy)
+	if observe, _ := o.sidecarEgressObserver.Load().(func(string, SidecarNetworkPolicy)); observe != nil {
+		observe(spec.ipcCfg.CrewID, policy)
+	}
+}
+
+// SetSidecarEgressObserver is told every policy recordSidecarEgress records,
+// so the server can keep it across its own restarts while the crew's sidecar
+// keeps running.
+func (o *Orchestrator) SetSidecarEgressObserver(fn func(crewID string, policy SidecarNetworkPolicy)) {
+	o.sidecarEgressObserver.Store(fn)
 }
 
 // SidecarEgressPolicy is the network policy the crew's sidecar was last
@@ -361,7 +371,7 @@ func (o *Orchestrator) EnsureCrewSidecar(ctx context.Context, spec CrewSidecarSp
 	if ipcBaseURL != "" && ipcToken != "" {
 		ipcCfg = &SidecarIPCConfig{
 			InstallationRoot: o.ipcRoot,
-			EgressRelay:      len(o.ipcRoot) != 0,
+			EgressRelay:      len(o.ipcRoot) != 0 && spec.CrewID != "",
 			CrewOnly:         true, BaseURL: ipcBaseURL,
 			Token:  sidecarIPCToken(ipcToken, spec.WorkspaceID, spec.CrewID, o.logger),
 			CrewID: spec.CrewID, WorkspaceID: spec.WorkspaceID, ContainerID: spec.ContainerID,
