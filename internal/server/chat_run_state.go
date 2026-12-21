@@ -10,6 +10,7 @@ import (
 
 	"github.com/crewship-ai/crewship/internal/chatrunstate"
 	"github.com/crewship-ai/crewship/internal/conversation"
+	"github.com/crewship-ai/crewship/internal/work"
 )
 
 // Chat recovery (PRD 6.0, B0): the server-side half of O1, O2 and O5.
@@ -53,6 +54,15 @@ func (s *Server) ChatRunState(ctx context.Context, chatID string, active bool) (
 // and the run journal.
 func (s *Server) deriveChatRunState(ctx context.Context, chatID string, active bool, tail []conversation.Message, revision int64) chatrunstate.State {
 	in := chatrunstate.Inputs{Active: active, Tail: tail, Revision: revision}
+	if s.db != nil && !active {
+		in.HeldTurn = func() chatrunstate.Held {
+			hold, err := work.NewStore(s.db).SessionReconciliationHold(ctx, chatID)
+			if err != nil || hold == nil {
+				return chatrunstate.Held{}
+			}
+			return chatrunstate.Held{WorkID: hold.WorkID, RunID: hold.RunID, Reason: chatrunstate.HeldNeedsReconciliation}
+		}
+	}
 	// An empty transcript has no message to bound the journal search by, and
 	// Derive answers idle or running for it without the journal.
 	if s.db != nil && len(tail) > 0 {
