@@ -86,24 +86,26 @@ type Server struct {
 
 	httpServer    *http.Server
 	managedServer *http.Server
-	ipcServer     *http.Server
-	mux           *http.ServeMux
-	ipcMux        *http.ServeMux
-	spaHandler    http.Handler
-	cfg           *config.Config
-	logger        *slog.Logger
-	wsHub         *ws.Hub
-	orchestrator  *orchestrator.Orchestrator
-	missionEngine *orchestrator.MissionEngine
-	container     provider.ContainerProvider
-	storage       provider.StorageProvider
-	state         provider.StateProvider
-	logWriter     *logcollector.Writer
-	logReader     *logcollector.Reader
-	convStore     *conversation.Store
-	tokenPool     *llmproxy.TokenPool
-	tokenSyncer   *llmproxy.TokenSyncer
-	credMonitor   *llmproxy.CredentialMonitor
+	// managedIPCWarning is reported by /readyz (see Deps.ManagedIPCWarning).
+	managedIPCWarning string
+	ipcServer         *http.Server
+	mux               *http.ServeMux
+	ipcMux            *http.ServeMux
+	spaHandler        http.Handler
+	cfg               *config.Config
+	logger            *slog.Logger
+	wsHub             *ws.Hub
+	orchestrator      *orchestrator.Orchestrator
+	missionEngine     *orchestrator.MissionEngine
+	container         provider.ContainerProvider
+	storage           provider.StorageProvider
+	state             provider.StateProvider
+	logWriter         *logcollector.Writer
+	logReader         *logcollector.Reader
+	convStore         *conversation.Store
+	tokenPool         *llmproxy.TokenPool
+	tokenSyncer       *llmproxy.TokenSyncer
+	credMonitor       *llmproxy.CredentialMonitor
 	// loginRefresher runs standalone ONLY when there is no credMonitor to
 	// tick it (LLM proxy off); otherwise the monitor's tick calls it.
 	loginRefresher   *goapi.ProviderLoginRefresher
@@ -176,8 +178,11 @@ type Server struct {
 // Deps holds the external dependencies injected into the server at startup.
 
 type Deps struct {
-	ManagedIPC       *managedipc.Identity
-	ContainerCleanup *resourcelifecycle.Controller
+	ManagedIPC *managedipc.Identity
+	// ManagedIPCWarning is why CREWSHIP_MANAGED_IPC was requested but not
+	// served; /readyz reports it without failing readiness.
+	ManagedIPCWarning string
+	ContainerCleanup  *resourcelifecycle.Controller
 
 	Container        provider.ContainerProvider
 	Storage          provider.StorageProvider
@@ -240,8 +245,8 @@ func New(cfg *config.Config, logger *slog.Logger, deps *Deps) *Server {
 
 	orch, ipcBase := buildOrchestrator(cfg, logger, ctr, sta)
 	if deps != nil && deps.ManagedIPC != nil {
-		ipcBase = managedipc.Origin
-		orch.SetManagedIPC(deps.ManagedIPC.Trust(), cfg.Auth.InternalToken)
+		ipcBase = deps.ManagedIPC.Endpoint().Origin()
+		orch.SetManagedIPCAt(deps.ManagedIPC.Trust(), cfg.Auth.InternalToken, ipcBase)
 	}
 	logW := logcollector.NewWriter(cfg.Storage.LogPath, logger)
 	logR := logcollector.NewReader(cfg.Storage.LogPath)
@@ -496,6 +501,9 @@ func New(cfg *config.Config, logger *slog.Logger, deps *Deps) *Server {
 	// future header derivation path-traverses a nil request).
 	mainHandler = panicRecoveryMiddleware(logger, mainHandler)
 
+	if deps != nil {
+		s.managedIPCWarning = deps.ManagedIPCWarning
+	}
 	if deps != nil && deps.ManagedIPC != nil {
 		var relay http.Handler
 		var policyStore *relayPolicyStore
@@ -508,7 +516,7 @@ func New(cfg *config.Config, logger *slog.Logger, deps *Deps) *Server {
 		if r := newEgressRelay(deps.DB, cfg.Auth.InternalToken, logger, settledSidecarPolicy(orch.SidecarEgressPolicy, policyStore)); r != nil {
 			relay = r
 		}
-		s.managedServer = &http.Server{Addr: managedipc.Address, Handler: managedIPCHandlerWithRelay(mainHandler, relay), TLSConfig: deps.ManagedIPC.ServerTLS(), ReadTimeout: 15 * time.Second, IdleTimeout: 120 * time.Second}
+		s.managedServer = &http.Server{Addr: deps.ManagedIPC.Endpoint().Address(), Handler: managedIPCHandlerWithRelay(mainHandler, relay), TLSConfig: deps.ManagedIPC.ServerTLS(), ReadTimeout: 15 * time.Second, IdleTimeout: 120 * time.Second}
 		mainHandler = managedPublicHandler(mainHandler)
 	}
 	s.httpServer = &http.Server{

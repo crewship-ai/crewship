@@ -32,6 +32,8 @@ services:
       # process with raw /var/run/docker.sock access -- mounting the raw
       # socket here would give this container full root on the host.
       DOCKER_HOST: tcp://docker-socket-proxy:2375
+      # Crews reach the server on its address on crewship-agents (below).
+      CREWSHIP_MANAGED_IPC: "1"
     volumes:
       - crewship-data:/var/lib/crewship
       - crewship-logs:/var/log/crewship
@@ -41,6 +43,10 @@ services:
     # notifications and e-mail. Only this service joins it -- never the socket
     # proxy, never a crew container. Crews stay on the internal
     # crewship-agents bridge.
+    #
+    # Crews reach the server API and its egress relay only on the server's
+    # own address on crewship-agents, through a TLS endpoint (managed IPC,
+    # port 9443) verified against this installation's root.
     networks:
       - crewship-internal
       - crewship-agents

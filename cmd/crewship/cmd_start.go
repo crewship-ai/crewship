@@ -199,6 +199,9 @@ var startCmd = &cobra.Command{
 			}
 		}
 		var managedIdentity *managedipc.Identity
+		// composeIPCWarning is why CREWSHIP_MANAGED_IPC could not be served;
+		// the server then runs without it and /readyz carries the warning.
+		composeIPC, composeIPCWarning := false, ""
 		if os.Getenv("CREWSHIP_MANAGED_BIND_CHECK") == "1" {
 			if dataDir.Root != "/data" || noDocker || os.Getenv("DATABASE_URL") != "file:/data/crewship.db" {
 				return fmt.Errorf("managed Docker requires /data and the dedicated SQLite configuration")
@@ -209,6 +212,15 @@ var startCmd = &cobra.Command{
 			managedIdentity, err = managedipc.Load(dataDir.Root)
 			if err != nil {
 				return fmt.Errorf("managed IPC: %w", err)
+			}
+		} else if os.Getenv("CREWSHIP_MANAGED_IPC") == "1" {
+			// The production Compose server: crews sit on an internal bridge
+			// and reach the server, and through its egress relay the
+			// internet, only on its address there (#5420). A mismatch never
+			// stops the server.
+			composeIPC = true
+			if managedIdentity, err = newComposeManagedIPC(bootstrapLogger).prepare(cmd.Context(), dataDir.Root, noDocker); err != nil {
+				managedIdentity, composeIPCWarning = nil, err.Error()
 			}
 		}
 		bootCtx, bootCancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -513,10 +525,17 @@ var startCmd = &cobra.Command{
 		}
 
 		if managedIdentity != nil {
-			if cfg.Container.InstanceID == "" || cfg.Auth.InternalToken == "" || cfg.Container.Network != "crewship-agents" || cfg.Container.CrewNetworkAll || len(cfg.Container.CrewNetworkCrews) != 0 {
-				return fmt.Errorf("managed IPC requires a stable installation and only the shared internal crew network")
+			if err := managedIPCConfigError(cfg); err != nil {
+				if !composeIPC {
+					return err
+				}
+				managedIdentity, composeIPCWarning = nil, err.Error()
 			}
 			deps.ManagedIPC = managedIdentity
+		}
+		if composeIPCWarning != "" {
+			logger.Error("managed IPC disabled: crews on the internal bridge cannot reach the server or the internet until the configuration is fixed", "reason", composeIPCWarning)
+			deps.ManagedIPCWarning = composeIPCWarning
 		}
 		srv := server.New(cfg, logger, deps)
 		closeRestricted, err := startRestrictedTextRuntime(ctx, db.DB, db.Path(), srv.APIRouter(), noDocker, logger)

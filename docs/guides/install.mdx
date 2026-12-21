@@ -268,6 +268,19 @@ integration OAuth, webhooks, notifications and e-mail. Only the server
 joins it. The socket proxy and crew containers never do, so crews have
 no direct route to the internet.
 
+Crews reach the server on its own address on `crewship-agents`,
+through a TLS endpoint verified against the installation's own root
+(`/data/managed-ipc`, created on first start and kept with the
+database). A crew's sidecar sends its outbound connections through the
+server's egress relay on that endpoint. The relay re-checks the crew's
+network policy. It reaches private (LAN) addresses only when the crew's
+sidecar may: in free mode, or with the crew's private-endpoint opt-in when
+`CREWSHIP_ALLOW_PRIVATE_ENDPOINTS` is set. It never reaches loopback,
+metadata or the server's own networks
+([egress relay](https://github.com/crewship-ai/crewship/blob/main/docs/specs/compose-egress-relay.md)).
+The network keeps the subnet Docker gave it, and upgrading does not
+recreate it.
+
 ### Defaults
 
 | Setting | Default | Override |

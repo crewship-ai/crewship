@@ -19,6 +19,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/crewship-ai/crewship/internal/managedipc"
 	"github.com/crewship-ai/crewship/internal/provider"
 )
 
@@ -429,6 +430,76 @@ func TestEnsureCrewSidecarRequestsRelayOnlyWithManagedIPC(t *testing.T) {
 	}
 }
 
+// #5420: on Compose the server's crew-bridge address can change when it
+// restarts. A sidecar booted for the old origin is replaced, not refused, and
+// the replacement must authenticate the current endpoint.
+func TestSettleSidecarReplacesSidecarForAnotherManagedOrigin(t *testing.T) {
+	root := []byte("installation")
+	oldFP := managedipc.FingerprintFor("https://172.19.0.2:9443", root)
+	newFP := managedipc.FingerprintFor("https://172.19.0.4:9443", root)
+	var mu sync.Mutex
+	stopped := false
+	c := &covContainer{}
+	c.route = func(cfg provider.ExecConfig) (*provider.ExecResult, error) {
+		script := strings.Join(cfg.Cmd, " ")
+		mu.Lock()
+		defer mu.Unlock()
+		if strings.Contains(script, sidecarBinaryPath+" --stop-sidecar") {
+			stopped = true
+			return nil, nil
+		}
+		if strings.Contains(script, "127.0.0.1:9119/health") {
+			// The old sidecar cannot reach its origin any more.
+			body := `{"status":"ok","network_mode":"free","ipc_fingerprint":"unavailable","ipc_boot_fingerprint":"` + oldFP + `"}`
+			if stopped {
+				body = `{"status":"ok","network_mode":"free","ipc_fingerprint":"` + newFP + `","ipc_boot_fingerprint":"` + newFP + `"}`
+			}
+			return covResult("health", body), nil
+		}
+		return nil, nil
+	}
+	o := &Orchestrator{container: c, logger: covQuietLogger(), sidecarEnabled: true}
+	o.SetManagedIPCAt(root, "fixture-master", "https://172.19.0.4:9443")
+
+	ipcCfg := &SidecarIPCConfig{BaseURL: "https://172.19.0.4:9443", WorkspaceID: "ws_1", CrewID: "crew_1"}
+	started, err := o.settleSidecar(context.Background(), sidecarSettleSpec{
+		containerID: "ctr_1", logID: "agent_1", desiredMode: "free",
+		networkPolicy: &SidecarNetworkPolicy{Mode: "free"}, ipcCfg: ipcCfg,
+	})
+	if err != nil {
+		t.Fatalf("settleSidecar: %v", err)
+	}
+	if !started || !stopped {
+		t.Fatalf("started=%v stopped=%v: the sidecar for the old origin was not replaced", started, stopped)
+	}
+	script, launched := sidecarWasLaunched(c.snapshotScripts())
+	if !launched {
+		t.Fatal("no replacement sidecar launched")
+	}
+	ipc, _ := covDecodeSidecarInput(t, script)["ipc"].(map[string]any)
+	if got, _ := ipc["base_url"].(string); got != "https://172.19.0.4:9443" {
+		t.Errorf("replacement booted for %q", got)
+	}
+}
+
+// A sidecar that cannot verify its own, current origin is a transient outage,
+// not an address change: it is neither reused nor churned.
+func TestSettleSidecarKeepsRefusingUnverifiedCurrentOrigin(t *testing.T) {
+	root := []byte("installation")
+	fp := managedipc.FingerprintFor("https://172.19.0.4:9443", root)
+	c := &covContainer{route: func(cfg provider.ExecConfig) (*provider.ExecResult, error) {
+		if !strings.Contains(strings.Join(cfg.Cmd, " "), "127.0.0.1:9119/health") {
+			t.Fatalf("unexpected start or stop %v", cfg.Cmd)
+		}
+		return covResult("health", `{"status":"ok","network_mode":"free","ipc_fingerprint":"unavailable","ipc_boot_fingerprint":"`+fp+`"}`), nil
+	}}
+	o := &Orchestrator{container: c, logger: covQuietLogger(), sidecarEnabled: true}
+	o.SetManagedIPCAt(root, "fixture-master", "https://172.19.0.4:9443")
+	if _, err := o.settleSidecar(context.Background(), sidecarSettleSpec{containerID: "ctr_1", logID: "agent_1", desiredMode: "free"}); err == nil {
+		t.Fatal("unverified sidecar reused")
+	}
+}
+
 // #5420: the egress relay checks the policy the crew's running sidecar was
 // settled with, recorded whether the sidecar was started or reused.
 func TestSettleSidecarRecordsEgressPolicy(t *testing.T) {
@@ -457,6 +528,70 @@ func TestSettleSidecarRecordsEgressPolicy(t *testing.T) {
 	}
 	if _, ok := reused.SidecarEgressPolicy("crew_other"); ok {
 		t.Fatal("policy reported for a crew never settled")
+	}
+}
+
+// Review of #5981: a sidecar booted without managed IPC is replaced when the
+// server now runs managed IPC (a Compose crew upgraded in place), and a
+// managed sidecar is replaced when the server runs without it (managed IPC
+// disabled after a restart). Neither may fail every run.
+func TestSettleSidecarReplacesSidecarAcrossManagedIPCModes(t *testing.T) {
+	root := []byte("installation")
+	origin := "https://172.19.0.4:9443"
+	fp := managedipc.FingerprintFor(origin, root)
+	for _, tc := range []struct {
+		name        string
+		managed     bool
+		before      string
+		after       string
+		wantRestart bool
+	}{
+		{"upgrade to managed IPC", true, `{"status":"ok","network_mode":"free"}`,
+			`{"status":"ok","network_mode":"free","ipc_fingerprint":"` + fp + `","ipc_boot_fingerprint":"` + fp + `"}`, true},
+		{"managed IPC disabled", false, `{"status":"ok","network_mode":"free","ipc_fingerprint":"unavailable","ipc_boot_fingerprint":"` + fp + `"}`,
+			`{"status":"ok","network_mode":"free"}`, true},
+		{"managed IPC disabled, sidecar still verified", false, `{"status":"ok","network_mode":"free","ipc_fingerprint":"` + fp + `","ipc_boot_fingerprint":"` + fp + `"}`,
+			`{"status":"ok","network_mode":"free"}`, true},
+		{"neither managed", false, `{"status":"ok","network_mode":"free"}`, ``, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var mu sync.Mutex
+			stopped := false
+			c := &covContainer{}
+			c.route = func(cfg provider.ExecConfig) (*provider.ExecResult, error) {
+				script := strings.Join(cfg.Cmd, " ")
+				mu.Lock()
+				defer mu.Unlock()
+				if strings.Contains(script, sidecarBinaryPath+" --stop-sidecar") {
+					stopped = true
+					return nil, nil
+				}
+				if strings.Contains(script, "127.0.0.1:9119/health") {
+					if stopped {
+						return covResult("health", tc.after), nil
+					}
+					return covResult("health", tc.before), nil
+				}
+				return nil, nil
+			}
+			o := &Orchestrator{container: c, logger: covQuietLogger(), sidecarEnabled: true}
+			base := "http://crewship:8080"
+			if tc.managed {
+				o.SetManagedIPCAt(root, "fixture-master", origin)
+				base = origin
+			}
+			started, err := o.settleSidecar(context.Background(), sidecarSettleSpec{
+				containerID: "ctr_1", logID: "agent_1", desiredMode: "free",
+				networkPolicy: &SidecarNetworkPolicy{Mode: "free"},
+				ipcCfg:        &SidecarIPCConfig{BaseURL: base, WorkspaceID: "ws_1", CrewID: "crew_1"},
+			})
+			if err != nil {
+				t.Fatalf("settleSidecar: %v", err)
+			}
+			if started != tc.wantRestart || stopped != tc.wantRestart {
+				t.Fatalf("started=%v stopped=%v, want replaced=%v", started, stopped, tc.wantRestart)
+			}
+		})
 	}
 }
 

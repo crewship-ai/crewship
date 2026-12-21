@@ -112,7 +112,7 @@ func TestManagedIPCClients(t *testing.T) {
 		if c.Timeout != timeout {
 			t.Fatalf("timeout %d = %s", i, c.Timeout)
 		}
-		if c.Transport != (ipcTransport{cfg.transport}) {
+		if c.Transport != (ipcTransport{cfg.transport, managedipc.Address}) {
 			t.Fatalf("client %d lost trust", i)
 		}
 		path := "/redirect"

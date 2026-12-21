@@ -1847,15 +1847,43 @@ func (o *Orchestrator) SetIPCConfig(baseURL, token string) {
 
 // SetManagedIPC installs the public root before any dispatch is accepted.
 func (o *Orchestrator) SetManagedIPC(root []byte, token string) {
+	o.SetManagedIPCAt(root, token, managedipc.Origin)
+}
+
+// SetManagedIPCAt is SetManagedIPC for a managed endpoint on origin
+// (managedipc.Endpoint.Origin), which sidecars dial and verify.
+func (o *Orchestrator) SetManagedIPCAt(root []byte, token, origin string) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	o.ipcRoot = append([]byte(nil), root...)
-	o.ipcBaseURL = managedipc.Origin
+	o.ipcBaseURL = origin
 	o.ipcToken = token
 }
 
+// bootedForOtherIPC reports a sidecar that says it was booted for another
+// managed IPC origin or root — after the server's crew-bridge address changed
+// (#5420). The claim is unverified and only ever leads to a replacement, which
+// must then authenticate the current endpoint; it never admits reuse.
+func (o *Orchestrator) bootedForOtherIPC(health *sidecarHealth) bool {
+	if health == nil {
+		return false
+	}
+	boot := health.IPCBootFingerprint
+	if boot == "" && health.IPCFingerprint != "" {
+		// A managed sidecar from before ipc_boot_fingerprint: its origin is
+		// unknown, so it is never replaced on this evidence alone.
+		return false
+	}
+	// boot == "" with no ipc_fingerprint is a sidecar booted without managed
+	// IPC (a Compose crew from before the upgrade). A non-empty boot names the
+	// managed origin it was booted for, which no longer matches when this
+	// server runs without managed IPC (FingerprintFor returns "") or on
+	// another origin.
+	return boot != managedipc.FingerprintFor(o.ipcBaseURL, o.ipcRoot)
+}
+
 func (o *Orchestrator) matchesIPC(health *sidecarHealth) bool {
-	return health != nil && health.IPCFingerprint == managedipc.Fingerprint(o.ipcRoot)
+	return health != nil && health.IPCFingerprint == managedipc.FingerprintFor(o.ipcBaseURL, o.ipcRoot)
 }
 
 // ContainerProvider returns the underlying container provider.

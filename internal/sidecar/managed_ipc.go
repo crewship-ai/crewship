@@ -23,7 +23,9 @@ func (ipc *IPCConfig) PrepareManagedIPC(ctx context.Context) error {
 	if ipc == nil || (ipc.BaseURL != managedipc.Origin && len(ipc.InstallationRoot) == 0) {
 		return nil
 	}
-	if ipc.BaseURL != managedipc.Origin {
+	// crewshipd names the managed endpoint in BaseURL; only a private IPv4
+	// origin on the managed port is accepted (managedipc.OriginEndpoint).
+	if _, err := managedipc.OriginEndpoint(ipc.BaseURL); err != nil {
 		return errIPCPeer
 	}
 	if err := ipc.configureTrust(); err != nil {
@@ -36,14 +38,19 @@ func (ipc *IPCConfig) PrepareManagedIPC(ctx context.Context) error {
 }
 
 func (ipc *IPCConfig) configureTrust() error {
+	endpoint, err := managedipc.OriginEndpoint(ipc.BaseURL)
+	if err != nil {
+		return errIPCPeer
+	}
+	ipc.endpoint = endpoint
 	root, err := managedipc.ParseRoot(ipc.InstallationRoot, time.Now())
 	if err != nil {
 		return err
 	}
 	roots := x509.NewCertPool()
 	roots.AddCert(root)
-	ipc.transport = &http.Transport{TLSClientConfig: &tls.Config{RootCAs: roots, ServerName: managedipc.IP, MinVersion: tls.VersionTLS13}, TLSHandshakeTimeout: 5 * time.Second, IdleConnTimeout: 30 * time.Second}
-	ipc.trustID = managedipc.Fingerprint(root.Raw)
+	ipc.transport = &http.Transport{TLSClientConfig: &tls.Config{RootCAs: roots, ServerName: ipc.endpoint.IP(), MinVersion: tls.VersionTLS13}, TLSHandshakeTimeout: 5 * time.Second, IdleConnTimeout: 30 * time.Second}
+	ipc.trustID = managedipc.FingerprintFor(ipc.endpoint.Origin(), root.Raw)
 	return nil
 }
 
@@ -53,7 +60,7 @@ func (ipc *IPCConfig) ready(ctx context.Context) bool {
 	}
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, managedipc.Origin+"/healthz", nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, ipc.endpoint.Origin()+"/healthz", nil)
 	if err != nil {
 		return false
 	}
@@ -65,10 +72,13 @@ func (ipc *IPCConfig) ready(ctx context.Context) bool {
 	return resp.StatusCode == http.StatusOK
 }
 
-type ipcTransport struct{ inner *http.Transport }
+type ipcTransport struct {
+	inner   *http.Transport
+	address string
+}
 
 func (t ipcTransport) RoundTrip(r *http.Request) (*http.Response, error) {
-	if t.inner == nil || r.URL.Scheme != "https" || r.URL.Host != managedipc.Address || r.Host != managedipc.Address || r.URL.User != nil {
+	if t.inner == nil || t.address == "" || r.URL.Scheme != "https" || r.URL.Host != t.address || r.Host != t.address || r.URL.User != nil {
 		return nil, errIPCPeer
 	}
 	resp, err := t.inner.RoundTrip(r)
@@ -84,7 +94,16 @@ func (ipc *IPCConfig) client(base *http.Client) *http.Client {
 	if ipc == nil || (ipc.BaseURL != managedipc.Origin && len(ipc.InstallationRoot) == 0 && ipc.transport == nil) {
 		return base
 	}
-	return &http.Client{Timeout: base.Timeout, Transport: ipcTransport{ipc.transport}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	return &http.Client{Timeout: base.Timeout, Transport: ipcTransport{ipc.transport, ipc.managedAddress()}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+}
+
+// bootFingerprint is the managed origin and root this sidecar trusts, whether
+// or not it can reach them now.
+func (ipc *IPCConfig) bootFingerprint() string {
+	if ipc == nil || ipc.transport == nil {
+		return ""
+	}
+	return ipc.trustID
 }
 
 func (ipc *IPCConfig) fingerprint(ctx context.Context) string {
@@ -117,9 +136,19 @@ func (ipc *IPCConfig) relayDial() func(ctx context.Context, network, addr string
 	tlsCfg := ipc.transport.TLSClientConfig.Clone()
 	tlsCfg.NextProtos = []string{"http/1.1"}
 	token := ipc.Token
+	relayAddr := ipc.managedAddress()
 	return func(ctx context.Context, network, addr string) (net.Conn, error) {
-		return dialRelay(ctx, network, addr, managedipc.Address, tlsCfg, token)
+		return dialRelay(ctx, network, addr, relayAddr, tlsCfg, token)
 	}
+}
+
+// managedAddress is the managed endpoint's IP:port, empty before trust is
+// configured.
+func (ipc *IPCConfig) managedAddress() string {
+	if ipc == nil || ipc.transport == nil {
+		return ""
+	}
+	return ipc.endpoint.Address()
 }
 
 // relayDialTimeout bounds the TLS handshake and the CONNECT exchange; the

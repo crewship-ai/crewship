@@ -990,6 +990,9 @@ func writeCredentialFiles(
 // sidecarHealth holds the parsed health response from a running sidecar.
 type sidecarHealth struct {
 	IPCFingerprint string `json:"ipc_fingerprint,omitempty"`
+	// IPCBootFingerprint is the managed origin and root the sidecar was booted
+	// for, reported even when it cannot reach them. Unverified.
+	IPCBootFingerprint string `json:"ipc_boot_fingerprint,omitempty"`
 	// Live counts can shrink after a reaper pass even if the boot fingerprint stays the same.
 	ProviderCreds map[string]int `json:"provider_creds"`
 	Status        string         `json:"status"`
