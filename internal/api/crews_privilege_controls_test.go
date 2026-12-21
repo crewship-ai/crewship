@@ -257,3 +257,31 @@ func TestCrewEscalation_OnlyOwnerAddsOrChanges(t *testing.T) {
 		t.Fatalf("OWNER making the crew privileged: status = %d, want 200; body=%s", pr.Code, pr.Body.String())
 	}
 }
+
+// "Unchanged" is judged on the normalized facts: a different capability
+// spelling or mount order is not an escalation.
+func TestCrewEscalation_EquivalentFormsAreUnchanged(t *testing.T) {
+	h, userID, wsID := covCCHandler(t)
+	if _, err := h.db.Exec(`UPDATE users SET instance_role = 'ADMIN' WHERE id = ?`, userID); err != nil {
+		t.Fatalf("mark instance admin: %v", err)
+	}
+	adminID := seedSecondUser(t, h.db, "ws-admin", wsID)
+	if _, err := h.db.Exec(`UPDATE workspace_members SET role = 'ADMIN' WHERE user_id = ? AND workspace_id = ?`, adminID, wsID); err != nil {
+		t.Fatalf("promote workspace admin: %v", err)
+	}
+	const original = `{"image":"debian:bookworm-slim","capAdd":["NET_BIND_SERVICE"],"mounts":[{"source":"/dev/fuse","target":"/dev/fuse"},{"source":"cache-${devcontainerId}","target":"/mnt/cache","type":"volume"}]}`
+	const reordered = `{"image":"debian:bookworm-slim","capAdd":["cap_net_bind_service"],"mounts":[{"source":"cache-${devcontainerId}","target":"/mnt/cache","type":"volume"},{"source":"/dev/fuse","target":"/dev/fuse"}]}`
+	rr := escalationCreate(h, userID, wsID, "OWNER", "esc-equiv", original)
+	if rr.Code != http.StatusCreated {
+		t.Fatalf("OWNER create: status = %d; body=%s", rr.Code, rr.Body.String())
+	}
+	var created struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(rr.Body.Bytes(), &created); err != nil {
+		t.Fatal(err)
+	}
+	if pr := escalationPatch(h, adminID, wsID, "ADMIN", created.ID, reordered); pr.Code != http.StatusOK {
+		t.Fatalf("ADMIN saving an equivalent form: status = %d, want 200; body=%s", pr.Code, pr.Body.String())
+	}
+}

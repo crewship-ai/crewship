@@ -91,7 +91,12 @@ Privileged mode therefore needs three things:
 3. **The workspace OWNER or an instance administrator sets it on the crew.**
    A workspace ADMIN or a member with a crew Manage grant can remove
    `privileged`, `capAdd` and `mounts`, or keep them unchanged, but not add or
-   change them.
+   change them. Two paths do not go through this rule: a devcontainer
+   feature may still declare `NET_BIND_SERVICE`, `/dev/fuse` or a crew-owned
+   volume (the feature allowlist, open to anyone who can edit the crew's
+   features), and a backup restore writes each crew's configuration as it was
+   saved. Neither can make a crew privileged: that still needs both settings
+   above, checked again at start.
 
 Both settings are checked again every time a crew container starts. A crew
 saved while privileged mode was allowed does not start once either setting is

@@ -9,6 +9,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/api/types/mount"
 
 	"github.com/crewship-ai/crewship/internal/devcontainer"
@@ -286,6 +287,19 @@ func TestEnsureCrewRuntime_ReusePrivilegedDrift(t *testing.T) {
 		}
 	})
 
+	// The completer could not read the crew's configuration: it grants no
+	// privilege, so a privileged container is not handed out.
+	t.Run("running, configuration unknown", func(t *testing.T) {
+		t.Parallel()
+		f, cfg := privilegedReuseFixture(t, "running")
+		p := f.provider(t, cfg)
+		id, err := p.EnsureCrewRuntime(context.Background(), unknownMounts())
+		var pending *provider.RuntimeImageUpdatePendingError
+		if !errors.As(err, &pending) {
+			t.Fatalf("EnsureCrewRuntime = %q, %v; want RuntimeImageUpdatePendingError", id, err)
+		}
+	})
+
 	t.Run("still privileged and allowed", func(t *testing.T) {
 		t.Parallel()
 		f, cfg := privilegedReuseFixture(t, "running")
@@ -296,4 +310,32 @@ func TestEnsureCrewRuntime_ReusePrivilegedDrift(t *testing.T) {
 			t.Fatalf("EnsureCrewRuntime = %q, %v; want reuse", id, err)
 		}
 	})
+}
+
+// privilegeDrift counts only privilege the configuration does not grant, and
+// compares capabilities in any CAP_/case form.
+func TestPrivilegeDrift(t *testing.T) {
+	inspect := func(privileged bool, caps ...string) *container.InspectResponse {
+		return &container.InspectResponse{HostConfig: &container.HostConfig{Privileged: privileged, CapAdd: caps}}
+	}
+	cases := []struct {
+		name    string
+		have    *container.InspectResponse
+		team    *provider.CrewConfig
+		drifted bool
+	}{
+		{"plain", inspect(false), &provider.CrewConfig{}, false},
+		{"granted capability, other form", inspect(false, "CAP_NET_BIND_SERVICE"), &provider.CrewConfig{CapAdd: []string{"net_bind_service"}}, false},
+		{"extra capability", inspect(false, "CAP_SYS_ADMIN"), &provider.CrewConfig{CapAdd: []string{"NET_BIND_SERVICE"}}, true},
+		{"missing capability is not drift", inspect(false), &provider.CrewConfig{CapAdd: []string{"NET_BIND_SERVICE"}}, false},
+		{"privileged, configuration dropped it", inspect(true), &provider.CrewConfig{}, true},
+		{"privileged, workspace no longer allows", inspect(true), &provider.CrewConfig{Privileged: true}, true},
+		{"privileged and allowed", inspect(true), &provider.CrewConfig{Privileged: true, PrivilegedAllowed: true}, false},
+		{"privileged, no configuration", inspect(true), nil, true},
+	}
+	for _, tc := range cases {
+		if got := privilegeDrift(tc.have, tc.team) != ""; got != tc.drifted {
+			t.Errorf("%s: drift = %v, want %v", tc.name, got, tc.drifted)
+		}
+	}
 }
