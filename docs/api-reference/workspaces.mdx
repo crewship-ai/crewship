@@ -172,9 +172,9 @@ Provisions a new workspace and adds the calling user as `OWNER` in a single tran
 
 | Status | Condition |
 |---|---|
-| `400` | Missing/invalid `name`, `slug`, or `preferred_language` |
+| `400` | Missing/invalid `name`, `slug`, or `preferred_language`, or a `slug` that has the form of a workspace id |
 | `401` | Not authenticated |
-| `409` | `slug` already taken |
+| `409` | `slug` already taken, or equal to an existing workspace id (`code: workspace_slug_taken`) |
 
 ### Get workspace
 
@@ -235,9 +235,9 @@ wanting to keep them indefinitely needs a real way to say so. See
 
 | Status | Condition |
 |---|---|
-| `400` | Invalid field values |
+| `400` | Invalid field values, or a new `slug` that has the form of a workspace id |
 | `403` | Caller is not `OWNER`/`ADMIN` |
-| `409` | New `slug` already taken |
+| `409` | New `slug` already taken, or equal to an existing workspace id (`code: workspace_slug_taken`) |
 
 ---
 

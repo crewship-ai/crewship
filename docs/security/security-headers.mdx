@@ -45,7 +45,7 @@ Code of record:
 |---|---|
 | SPA UI (anything outside `/api/`, `/healthz`, `/readyz`, `/metrics`, `/ws`, `/ws/terminal`, `/exposed/`) | `default-src 'self'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://logos.composio.dev; font-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'` |
 | API / health / WebSocket | `default-src 'none'; frame-ancestors 'none'; base-uri 'none'` (reapplied by `api.SecurityHeaders` inside the API router so the lockdown survives even if the outer wrapper is bypassed) |
-| `/exposed/` (port-exposed user apps) | **No CSP header** — and no HSTS / COEP / CORP either. Upstream owns its own policy; the reverse proxy does not stamp ours on arbitrary HTML/JS. |
+| `/exposed/` (port-exposed user apps) | `sandbox allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox allow-modals allow-downloads allow-pointer-lock allow-presentation`, without `allow-same-origin`, so the app runs on an opaque origin and cannot use the viewer's session. The app's own CSP is sent next to it. The proxy removes `Set-Cookie`, `Service-Worker-Allowed` and `Clear-Site-Data` from the app's responses and refuses service worker script fetches. It sets `X-Content-Type-Options: nosniff` and `X-Frame-Options: DENY`, and `Access-Control-Allow-Origin: *` when the app sets no CORS policy of its own. |
 
 The SPA `img-src` allows one extra host, `https://logos.composio.dev`, which serves the managed-integration brand logos (Gmail, GitHub, Slack, …) shown in the connector catalog — scoped to that one host, not a blanket `https:`.
 
@@ -65,32 +65,32 @@ is a separate flow.
 
 | Route family | Limit | Handler |
 |---|---|---|
-| `GET /api/auth/*` (read-only NextAuth: `session`, `csrf`, `providers`, `signin`, `error`) | **120 req/min** per IP | Polled on every dashboard page load (≥2 calls/load). Credential-free reads, so they ride the general bucket — see note below. |
-| `/api/auth/*` (non-GET), `/api/v1/auth/*`, `/api/v1/bootstrap` | **10 req/min** per IP | Credential-submitting auth endpoints (login callback, token refresh, sign-out, pairing) — strict because these gate the entire system. |
-| `POST /api/v1/users/me/password` | **10 req/min** per IP | Same strict bucket, matched by exact path rather than prefix. It verifies the caller's *current* password, so it is a credential-guessing surface wearing a `/users/me/` URL — and the attacker it matters for is holding a session or CLI token, which the general bucket exempts. Failures also advance the account lockout counter (below). |
-| `/api/v1/credentials/test`, stored-credential test paths | **60 req/min** per IP | Credential-test endpoints hit external provider APIs; a tighter bucket keeps them from being used as a free key-validation oracle for stolen secrets. |
+| `GET /api/auth/*` (read-only NextAuth: `session`, `csrf`, `providers`, `signin`, `error`) | **12000 req/min** per IP | Polled on every dashboard page load (≥2 calls/load). Credential-free reads, so they ride the general bucket — see note below. |
+| `/api/auth/*` (non-GET), `/api/v1/auth/*`, `/api/v1/bootstrap` | **600 req/min** per IP | Credential-submitting auth endpoints (login callback, token refresh, sign-out, pairing) — strict because these gate the entire system. |
+| `POST /api/v1/users/me/password` | **600 req/min** per IP | Same strict bucket, matched by exact path rather than prefix. It verifies the caller's *current* password, so it is a credential-guessing surface wearing a `/users/me/` URL — and the attacker it matters for is holding a session or CLI token, which the general bucket exempts. Failures also count toward the sign-in lockout, the same as failed sign-ins. |
+| `/api/v1/credentials/test`, stored-credential test paths | **600 req/min** per IP | Credential-test endpoints hit external provider APIs; a tighter bucket keeps them from being used as a free key-validation oracle for stolen secrets. |
 | `/api/*` (all other), with a **valid CLI token** | **no rate limit** | Authenticated CLI/admin bulk operations (`crewship seed`, template import, bulk-create) exempt from the per-IP bucket — see below. |
-| `/api/*` (all other) | **120 req/min** per IP | Public API endpoints. |
+| `/api/*` (all other) | **12000 req/min** per IP | Public API endpoints. |
 | `/api/v1/internal/*` | **no rate limit** | Sidecar IPC. Authenticated via `X-Internal-Token`, not IP. |
 | Static UI / other paths | **no rate limit** | Served from the embedded Next.js export. |
 
 The limiter can be disabled entirely (dev only) by setting `CREWSHIP_RATELIMIT_DISABLED` — but in production (`CREWSHIP_ENV=prod`/`production`) the toggle is ignored and the limiter always runs.
 
-### Runtime tuning (admin "Rate Limiters")
+### Runtime tuning (admin "Limits")
 
-The per-IP bucket sizes — and every other tunable limiter in the system (login lockout, the notification anti-storm bucket, crew provisioning, agent webhooks) — are **adjustable at runtime** by an OWNER/ADMIN, without a redeploy. The shipped defaults above are unchanged until an operator overrides them.
+The per-IP bucket sizes — and every other tunable limiter in the system (login lockout, the notification anti-storm bucket, crew provisioning, agent webhooks) — are **adjustable at runtime** by an instance administrator, without a redeploy. The shipped defaults above are unchanged until an operator overrides them.
 
-- **UI:** Admin Console → **Infrastructure → Rate Limiters** — a table of every limiter with its current value, default, and an inline editor + reset-to-default.
+- **UI:** Admin Console → **Infrastructure → Limits** — a table of every limiter with its current value, default, and an inline editor + reset-to-default.
 - **CLI:** `crewship admin ratelimits list | set <key> <value> | reset <key>` (see the [admin CLI reference](/cli/admin)).
 - **API:** `GET /api/v1/admin/rate-limits`, `PUT /api/v1/admin/rate-limits/{key}` (`{"value": N}`), `DELETE /api/v1/admin/rate-limits/{key}`.
 
-These admin endpoints require an authenticated workspace context and ADMIN or
-OWNER (`manage`) permission. GET has no body and returns `200` with a
+These admin endpoints require an instance administrator; a workspace ADMIN or
+OWNER is not enough. GET has no body and returns `200` with a
 `limiters` array; PUT takes `{"value": N}` and returns `200` with the updated
 limiter; DELETE has no body and returns `200` with the reset limiter. Invalid
 JSON or out-of-range values return `400`, unknown keys return `404`, and an
 unavailable configuration store returns `503` (all admin routes return `403`
-for an insufficient role). See the [Admin API rate-limit contract](/api-reference/admin#rate-limits).
+to anyone who is not an instance administrator). See the [Admin API rate-limit contract](/api-reference/admin#rate-limits).
 
 Overrides persist in the instance-global `rate_limit_overrides` table and apply immediately: the per-IP HTTP buckets are retuned live (`RateLimiter.SetReqPerMin`); the other limiters read their value on next use. The registry of keys, defaults, and bounds lives in `internal/ratelimitcfg`. A value out of a limiter's `[min, max]` range is rejected (`400`); an unknown key is `404`.
 
@@ -138,11 +138,11 @@ Because the validity check runs *before* the limiter, failed lookups are remembe
 
 ### Read-only auth GETs stay out of the login bucket
 
-The dashboard's auth provider polls `GET /api/auth/session` (and `GET /api/auth/csrf`) on **every** page load. If those reads shared the 10 req/min login bucket, a handful of rapid refreshes would drain it; the resulting `429` was interpreted by the frontend session probe as "logged out", bouncing the user to `/login`.
+The dashboard's auth provider polls `GET /api/auth/session` (and `GET /api/auth/csrf`) on **every** page load. If those reads shared the stricter auth bucket, a handful of rapid refreshes would drain it; the resulting `429` was interpreted by the frontend session probe as "logged out", bouncing the user to `/login`.
 
 Two independent guards close this:
 
-1. **Router split** — `GET /api/auth/*` requests carry no credentials, so they route through the general **120 req/min** bucket. Only credential-*submitting* auth requests (the login callback, token refresh, sign-out — all non-GET) stay on the strict 10/min bucket, so brute-force protection is untouched. See `Router.routeWithRateLimiting` (`internal/api/router.go`).
+1. **Router split** — `GET /api/auth/*` requests carry no credentials, so they route through the general bucket (**12000 req/min** by default). Only credential-*submitting* auth requests (the login callback, token refresh, sign-out — all non-GET) stay on the auth bucket (**600 req/min** by default), so brute-force protection is untouched. See `Router.routeWithRateLimiting` (`internal/api/router.go`).
 2. **Frontend resilience** — the session probe (`hooks/use-auth.tsx`) treats a `429`, a `5xx`/`408`, or a network error as a *transient* failure: it backs off and retries (honouring `Retry-After`) instead of dropping the session. An existing authenticated session is **never** downgraded to logged-out by a transient response — only a definitive `200 {}` (empty), `401`, or `403` unauthenticates.
 
 ### Burst, cleanup, 429 response
@@ -229,7 +229,7 @@ GET /api/v1/oauth/callback?state=<token>&code=<code>
 
 | Symptom | Likely cause |
 |---|---|
-| `429 Too Many Requests` on `/api/auth/login` after 10 attempts | Auth rate limiter (10 req/min). Retry after 60 s or behind a different IP. |
+| `429 Too Many Requests` on `/api/auth/login` | Auth rate limiter (`http.auth_per_min`, 600 req/min by default). Retry after 60 s or behind a different IP. |
 | `400 OAuth state expired` in the credential-connection tab | The stored state is older than 15 minutes. Callback and manual Exchange both check this. Restart the credential connection. |
 | `400 Invalid or expired state token` from the credential callback on back-button replay | Callback could not find the state row, for example because it was already consumed. Restart the credential connection. |
 | Legitimate internal caller rate-limited | Request hit the `/api/*` bucket because it was not sent under `/api/v1/internal/*`. Fix the route prefix; internal callers go through `X-Internal-Token` auth. |

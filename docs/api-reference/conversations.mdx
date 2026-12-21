@@ -353,12 +353,12 @@ generation already in progress is a planned follow-up, not implemented here.
 
 ## Chat attachments
 
-Files attached by an operator to a chat session. The binary is written to the storage provider and the agent's container sees the file under `/output/<agentSlug>/attachments/<chatId>/<attachmentId>/<filename>`.
+Files attached by an operator to a chat session. The binary is written to the server's attachment store, outside every container. The agent is told the attachment id and copies the exact bytes into its run with `crewship agent attachment save`.
 
 Each upload also records a row in `attachments` (`owner_type = 'chat'`) carrying the filename, resolved content type, size, SHA-256 and uploader. The row is written **before** the bytes and promoted after they land, so a `201` always means both exist — a success can never mean "the file is stored and nothing recorded it". An upload that fails part-way leaves an unpublished row, which is never listed and is reclaimed with any bytes it named within about two hours (a one-hour grace period, collected by an hourly sweep). Before #1768 no row was written at all and the file on disk was the entire state; the dead `chat_attachments` table it was supposed to use was dropped in the same change.
 
 <Note>
-The blob is **not** content-addressed the way an issue attachment's is: it stays at `<crewID>/<agentSlug>/attachments/<chatId>/<attachmentId>/<filename>` because that path is the agent-visible contract. `storage_key` on the row is the authority on where any given attachment lives — which is what keeps attachments uploaded before the id segment existed working at their original path. The attachment id in the path is what makes one upload one identity at one location: two different files called `evidence.pdf` are two attachments with two checksums, and neither overwrites the other. Listing and deletion live on the agent route — see [List Chat Attachments](/api-reference/agents#list-chat-attachments) and [Delete Chat Attachment](/api-reference/agents#delete-chat-attachment). There is still no download endpoint for a chat attachment; the agent reads it from its own filesystem.
+A new upload is stored content-addressed, like an issue attachment (`storage: "blob"`). Older uploads keep their file in the agent's output tree (`storage: "output"`). `storage_key` on the row is the authority on where any given attachment lives. The attachment id in the path is what makes one upload one identity at one location: two different files called `evidence.pdf` are two attachments with two checksums, and neither overwrites the other. Listing, download and deletion live on the agent route — see [List Chat Attachments](/api-reference/agents#list-chat-attachments), [Download Chat Attachment](/api-reference/agents#download-chat-attachment) and [Delete Chat Attachment](/api-reference/agents#delete-chat-attachment).
 </Note>
 
 ### Upload attachment
@@ -376,7 +376,7 @@ The path is **agent-and-chat scoped**, not just chat-scoped — the handler veri
 |---|---|---|
 | `file` | yes | Binary file part. Filename and content-type from the multipart envelope. |
 
-**Cap:** 25 MB per upload. Multipart spill files are deferred-cleaned to keep `os.TempDir()` from filling under repeated uploads.
+**Cap:** the instance upload limit, 80 MiB per file by default. An administrator can change it under **Admin → Infrastructure → Limits** (`uploads.file_mib`). Only Excel workbooks (`.xlsx`, `.xlsm`) may go above 80 MiB, up to 256 MiB. Every API response carries the current limit in `X-Crewship-Upload-Limit-MiB`. Multipart spill files are deferred-cleaned to keep `os.TempDir()` from filling under repeated uploads.
 
 **Response:** `201 Created`
 
@@ -385,17 +385,20 @@ The path is **agent-and-chat scoped**, not just chat-scoped — the handler veri
   "filename": "report.pdf",
   "size": 482311,
   "path": "attachments/cht_xyz/att_9f2a1c/report.pdf",
-  "agent_path": "/output/viktor/attachments/cht_xyz/att_9f2a1c/report.pdf"
+  "agent_path": "",
+  "id": "att_9f2a1c",
+  "storage": "blob"
 }
 ```
 
-The `path` is relative — the agent reads it from `/output/<agentSlug>/<path>`. `agent_path` is the same location pre-resolved to its absolute in-container path, handy for the agent prompt.
+The response also carries `id` and `storage`. `path` is the reference a message names. For `storage: "blob"` it is not a file, and `agent_path` is empty. For an older `storage: "output"` row, `agent_path` is the file's absolute path in the container.
 
 **Errors:**
 
 | Status | Condition |
 |---|---|
-| 400 | Missing `file`, invalid multipart, or file > 25 MB. |
+| 400 | Missing `file`, or invalid multipart. |
+| 413 | A file is over the upload limit, the request is over its total, or a file over 80 MiB is not a valid Excel workbook. |
 | 403 | Insufficient role (need `create`), **or** chat exists but is scoped to a different agent. |
 | 404 | Agent not in workspace, or chat not in workspace. |
 

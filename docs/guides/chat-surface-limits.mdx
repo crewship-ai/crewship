@@ -22,8 +22,7 @@ than being described as if it did.
 | Agents given a thread lookup for the conversations column | 12 | `components/features/chat/chat-tree-data.ts` (`AGENT_FANOUT_CAP`) | Agents past the cap keep every other affordance, but their conversations are never fetched and so never appear in the column | **No** — see below |
 | Threads fetched per agent for that lookup | 10 | same file (`PER_AGENT_CHAT_LIMIT`) | Older threads **of the scope you are looking at** are not in the merged list | **No** — see [Kinds](#kinds-are-what-keeps-this-page-limit-honest) |
 | Agents spanned by a workspace-wide conversation search | 400 | `internal/api/conversation_search.go` (`maxWorkspaceSearchAgents`) | The 400 most recently created agents are searched; the rest are not | Documented, but nothing in the response or the log says the scope was cut |
-| Chat attachment size | 25 MB | `internal/api/proxy_attachments.go`, and again in the browser | `400` from the API; the composer refuses the file with a toast naming it | **Yes** |
-| Chat attachment, crew stopped | — | `internal/server/routes_files.go` | `409` with the remedy in the message | **Yes** |
+| Chat attachment size | 80 MiB by default (`uploads.file_mib`); Excel workbooks up to 256 MiB if an administrator allows it | `internal/api/chat_upload.go`, and again in the browser and the CLI | `413` from the API; the composer refuses the file with a toast naming it | **Yes** |
 | Suggested prompts per agent | 8 | `internal/api/agents_suggested_prompts.go` | `400`: `at most 8 prompts are allowed (got 9)` | **Yes** |
 | One suggested prompt | 120 characters | same file | `400`: `prompt 3 exceeds 120 characters (it has 154)` | **Yes** |
 | Ask forms per agent | 4 | `internal/askforms` (`MaxForms`) | `400` naming the form | **Yes** |
@@ -182,17 +181,17 @@ specific older agent searched for certain.
 
 ## Attachments
 
-The 25 MB cap is enforced twice — in the browser before anything is uploaded,
-and again by the API — and both say so. The browser names the file in a
-toast; the API answers `400` with `invalid multipart form or file too large
-(max 25MB)`.
+The size limit is the instance upload limit, 80 MiB per file by default. An
+administrator changes it under **Admin → Infrastructure → Limits**. Only Excel
+workbooks may go above 80 MiB, up to 256 MiB. The limit is enforced in the
+browser before anything is uploaded, and again by the API, and both say so.
+The browser names the file in a toast, for example `big.bin exceeds 80 MiB`.
+The API answers `413`, for example `chat attachments allow 80 MiB per file and
+160 MiB per request`.
 
-The other attachment bound is not a size. The file lands in the agent's
-`/output` tree, which a provisioned crew owns as uid 1001, so the server
-writes it *through the running crew container*. **A stopped crew returns
-`409`** with the remedy in the message. Start the crew and retry; nothing
-partial is left behind and no metadata row is recorded for an upload that did
-not land.
+The file is stored in the server's attachment store, outside every
+container, so the crew does not need to be running. Nothing partial is left
+behind, and no metadata row is published for an upload that did not land.
 
 One thing that is *not* bounded: a chat attachment's blob is not
 content-addressed and sits outside the reclaim machinery on purpose

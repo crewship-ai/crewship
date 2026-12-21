@@ -12,7 +12,7 @@ tag: Stable
 
 Authentication surface in Crewship is split across several flows. The interactive web flow is `/api/auth/*` (NextAuth-compatible -- see [Internal API](/api-reference/internal)); everything covered on this page is the `/api/v1/auth/*` surface that wraps email/password signup, CLI pairing, active session listing/revocation, long-lived CLI tokens, and password recovery. Google sign-in is disabled; only its legacy always-false status metadata remains.
 
-All `/api/v1/auth/*` routes are mounted behind a rate limit of 10 req/min/IP. Routes marked **auth required** read the caller's identity from the session cookie issued by `/api/auth/callback/credentials`; the rest are intentionally unauthenticated because the request body (a state token, pairing code, or reset token) IS the credential.
+All `/api/v1/auth/*` routes are mounted behind the per-IP auth rate limit (`http.auth_per_min`, 600 req/min by default). Routes marked **auth required** read the caller's identity from the session cookie issued by `/api/auth/callback/credentials`; the rest are intentionally unauthenticated because the request body (a state token, pairing code, or reset token) IS the credential.
 
 ## Endpoints
 
@@ -272,7 +272,7 @@ UI polls this every ~2s while showing the code to the user. The row is reported 
 
 ### `POST /api/v1/auth/pair/redeem`
 
-The CLI calls this from the operator's machine to exchange the code for a fresh `cli_tokens` row. **Unauthenticated by design** -- the code IS the credential. Single-use (the UPDATE filters on `status='pending'` so two concurrent redeems can't both win), 10-min TTL, and the route inherits the 10 req/min/IP cap from the auth-tier rate limiter.
+The CLI calls this from the operator's machine to exchange the code for a fresh `cli_tokens` row. **Unauthenticated by design** -- the code IS the credential. Single-use (the UPDATE filters on `status='pending'` so two concurrent redeems can't both win), 10-min TTL, and the route sits on the per-IP auth rate limit. Wrong codes are also capped per client: after 10 invalid codes in 10 minutes from one IPv4 address or IPv6 /64, the client gets `429` until the window ends.
 
 The source session must still belong to the same active account at redemption. Logout and session revocation invalidate outstanding codes. Legacy codes without a recorded source session are rejected; request a new code in the browser. The CLI token, once issued, has its own lifecycle.
 
@@ -305,6 +305,7 @@ The source session must still belong to the same active account at redemption. L
 | Status | Condition |
 |---|---|
 | `400` | Invalid JSON, missing/normalised code, unknown code, status not `pending`, TTL expired, suspended account, or missing, revoked, expired or invalid source session. |
+| `429` | Too many invalid pairing codes from this client. Wait a few minutes, then start a new pairing. |
 | `500` | DB read/write failure (token is not minted on error). |
 
 ---
@@ -562,7 +563,7 @@ have no browser session to preserve, so all browser sessions are revoked.
 |---|---|
 | `400` | `new_password` shorter than 8 chars, or the account has no password set (OAuth-only — use recovery) |
 | `401` | Not authenticated, or `current_password` is incorrect |
-| `423` | The account is locked — too many consecutive wrong `current_password` guesses |
+| `423` | This address or browser is locked out of the account after too many wrong guesses |
 | `429` | Per-IP rate limit; this route sits on the strict auth bucket, not the general one |
 
 <Note>
@@ -575,12 +576,17 @@ have no browser session to preserve, so all browser sessions are revoked.
   - it rides the **strict per-IP bucket** (`/api/v1/auth/*`, `/api/v1/bootstrap`)
     rather than the general API bucket, and unlike the general bucket that one
     does **not** exempt authenticated CLI tokens;
-  - wrong guesses advance the **same per-account lockout counter** as sign-in
-    (`users.failed_login_count`), so once they cross `login.lockout_threshold`
-    the account freezes for `login.lockout_duration_sec` and this endpoint
-    returns `423` — even for the correct password. A successful change clears
-    the counter. Both values are tunable (`crewship admin ratelimits`); an
-    operator can unlock an account with `crewship admin reset-password --local`.
+  - wrong guesses count toward the **same sign-in lockout** as sign-in. After
+    `login.lockout_threshold` failures (50 by default) from one address or
+    browser, that address or browser is locked out of the account for
+    `login.lockout_duration_sec`. Each repeat doubles the time, up to a day.
+    While locked, this endpoint returns `423`, even for the correct password.
+    Failures from all addresses also fill a per-account bucket that slows
+    further guesses; browsers that signed in before skip that bucket. A
+    successful change clears the counter, and a password change or reset lifts
+    the locks. Both values are tunable (`crewship admin ratelimits`). An
+    administrator can lift a lockout with `crewship admin user unlock <email>`,
+    or on the host with `crewship admin reset-password --local`.
 </Note>
 
 Drive it from the CLI with [`crewship auth passwd`](/cli/auth).
@@ -643,7 +649,7 @@ The mailer transport is wired at startup from `RESEND_API_KEY` + `RESEND_FROM`. 
 
 ### `POST /api/v1/auth/forgot`
 
-Issues a single-use, 30-min reset token if the email matches a user **and** a mailer transport is configured. Always returns `200` with the same JSON body regardless -- the endpoint cannot be used to enumerate accounts.
+Issues a single-use, 30-min reset token if the email matches a user **and** a mailer transport is configured. Always returns `200` with the same JSON body regardless -- the endpoint cannot be used to enumerate accounts. The server answers before it looks up the account or sends the mail. It sends at most 5 reset mails per account per hour, at least one minute apart; further requests get the same answer and no mail.
 
 **Auth:** none.
 
@@ -666,7 +672,7 @@ The response body is byte-for-byte identical for "no such email", "mailer disabl
 
 ### `POST /api/v1/auth/reset`
 
-Consumes the reset token and sets a new password. The token row is burned inside a transaction (race-protected: two concurrent calls with the same token serialise on the DELETE, only one wins). On success, **every** active session and **every** live CLI token of the user are revoked, so neither a stolen cookie nor a token minted under the old password outlives the reset. Password, sessions, tokens (each with an `auth.cli_token_revoked` entry) and the `auth.password_reset` audit entry (`cli_tokens_revoked` count in its metadata) commit in one transaction; open streams authenticated by those credentials close after the commit.
+Consumes the reset token and sets a new password. The token row is burned inside a transaction (race-protected: two concurrent calls with the same token serialise on the DELETE, only one wins). On success, **every** active session and **every** live CLI token of the user are revoked, so neither a stolen cookie nor a token minted under the old password outlives the reset. Password, sessions, tokens (each with an `auth.cli_token_revoked` entry) and the `auth.password_reset` audit entry (`cli_tokens_revoked` count in its metadata) commit in one transaction; open streams authenticated by those credentials close after the commit. Setting the password, by reset, password change or host-side recovery, also ends every other outstanding reset and setup link for the account. A setup link for an account that is already claimed is refused with `400` and spent.
 
 **Auth:** none -- the token IS the credential.
 
@@ -717,5 +723,9 @@ Consumes the reset token and sets a new password. The token row is burned inside
 Guest accounts can create their own normal CLI token from a verified browser or
 password-login session. The token retains the account-wide Guest ceiling and
 current object grants. The Guest token-creation entrypoint refuses CLI bearer
-authentication, so a narrower bearer cannot mint a wider successor. Existing
+authentication, so a narrower bearer cannot mint a wider successor. A Guest's
+CLI token stops working 24 hours after it was issued, whatever expiry was asked
+for, and a Guest cannot use the ADMIN tier. When a Guest's last membership is
+removed, the account is suspended and every session and CLI token ends. Only an
+instance administrator can reactivate it. Existing
 OWNER-tier and explicit-scope checks remain in force.

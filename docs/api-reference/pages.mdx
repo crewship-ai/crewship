@@ -574,6 +574,8 @@ still cannot widen who reaches it, not even to another agent in its own crew.
 | `level` | string | `read`, `comment`, `propose`, `produce`, or `write`. The `workspace` subject carries `read`, `comment` or `write`, never `produce`: `produce` names a producer, and everyone is not one. `comment` names people, never an agent. `propose` names an agent, never a person, crew or the workspace, and carries no `panels`. |
 | `panels` | string[] | Optional. Restricts a `produce` grant to named panels; omitted means every panel on the page. |
 
+A Guest can be given `read` only, and only by name (`subject_type: "user"`). Any other level for a Guest returns `409`. Grants to the workspace, a crew or a folder never reach a Guest, and folder access cannot be given to a Guest (`409`). A Guest reads the shared version of a project artifact through `GET /api/v1/pages/{slug}/artifact`, without comments, history or write actions.
+
 ### What each level decides
 
 | Level | Opens the page | Also |

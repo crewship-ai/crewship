@@ -77,7 +77,7 @@ Created` with the full project shape. Missing `name` or malformed JSON returns
 `status` or `priority` outside the allowed set (the error names the field).
 
 The slug is derived from `name`, and `(workspace_id, slug)` is unique. A name
-that slugifies onto an existing project returns `409 Conflict` — including when
+that slugifies onto an existing project returns `409 Conflict` with `code: project_slug_taken` — including when
 the names differ ("Launch Prep" and "launch-prep" share a slug). The constraint
 is per workspace, so the same name in another workspace is created normally.
 Callers that re-run a fixed set of projects, such as `crewship seed`, treat the
@@ -107,7 +107,8 @@ are accepted as optional patch fields. Supplying no accepted field returns
 `400`, and so does a `status`, `priority` or `health` outside its allowed set
 (the error names the field). A changed `name` also updates `slug`; lead changes
 must remain a valid workspace-local `user`/`agent` pair. Returns the updated
-project.
+project. A new `name` whose slug another project already has returns `409`
+(`code: project_slug_taken`).
 
 ### Delete a project
 

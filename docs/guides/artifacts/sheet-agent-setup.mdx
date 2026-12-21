@@ -53,7 +53,11 @@ production build. The editor page needs no build flag.
 A large workbook is uploaded, converted and saved in one request. The proxy
 in front of Crewship must allow it:
 
-- a request body of at least **70 MB** (nginx: `client_max_body_size 70m;`);
+- a request body larger than the largest workbook you allow (nginx:
+  `client_max_body_size`). A workbook upload may be as large as the instance
+  upload limit, 80 MiB by default and at most 256 MiB, and a binary workbook
+  save may be up to 256 MiB. See
+  [Request size and a reverse proxy](/configuration/artifacts#request-size-and-a-reverse-proxy);
 - a read timeout of at least **120 seconds** (nginx: `proxy_read_timeout 120s;`);
 - `/_editor/` passed through unchanged. A proxy that rewrites it shows
   `editor_isolation_failed` in step 3.

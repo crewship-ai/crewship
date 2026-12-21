@@ -306,13 +306,20 @@ back to the in-process engine because of it.
 #### Request size and a reverse proxy
 
 The API refuses request bodies over 16 MiB, except the routes that carry a whole
-Sheet document, which keep their own limit: the xlsx import (64 MiB), `initialize`
-and the document save and reconcile (45 MiB, which holds a workbook of about
-30 MB as JSON; a browser with gzip support sends it compressed, 15:1). A reverse
-proxy in front of Crewship must allow the same: for nginx
-`client_max_body_size 70m;` on the Crewship location (and a `proxy_read_timeout`
-of at least 120 s, because a large workbook is converted and validated for up to
-a few minutes). A proxy that stops a large body answers 413; the editor then
+Sheet document, which keep their own limit:
+
+- the xlsx import: 64 MiB;
+- `initialize` with the original XLSX or XLSM file: the instance upload limit
+  (`uploads.file_mib`, 80 MiB by default, at most 256 MiB);
+- a binary workbook save: up to 256 MiB;
+- `initialize`, save and reconcile as JSON: 45 MiB, which holds a workbook of
+  about 30 MB as JSON (a browser with gzip support sends it compressed, 15:1).
+
+Chat attachments and Files uploads also follow the instance upload limit. A
+reverse proxy in front of Crewship must accept a body larger than the largest
+workbook you allow, for nginx with `client_max_body_size` on the Crewship
+location. Set a `proxy_read_timeout` of at least 120 s, because a large workbook
+is converted and validated for up to a few minutes. A proxy that stops a large body answers 413; the editor then
 says the document is too large to send and keeps your changes in the open tab
 instead of reporting a full version history.
 

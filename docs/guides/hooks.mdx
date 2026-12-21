@@ -168,6 +168,8 @@ The same gate applies on **update**: `PATCH /api/v1/hooks/{id}` refuses a caller
 
 POSTs the event context as JSON to `handler_config.url`. Supports HMAC signing via `handler_config.hmac_secret` (header `X-Crewship-Signature: sha256=<hex>`). Timeout defaults to 30s, overridable via `handler_config.timeout_secs`.
 
+The server dials the hook URL itself and checks every redirect. It refuses loopback, private and CGNAT addresses unless `CREWSHIP_HOOKS_ALLOW_PRIVATE` is set, and always refuses link-local and cloud metadata addresses. Hook requests ignore `HTTP_PROXY` and `HTTPS_PROXY`; set `CREWSHIP_HOOKS_PROXY_URL` to send them through a proxy. A failed hook is recorded in the journal with a fixed message, not the receiver's response. See [Environment variables](/configuration/environment).
+
 ### subagent
 
 Dispatches to an LLM subagent via the orchestrator. Not wired by default -- the orchestrator registers a subagent handler at startup (`RegisterSubagentHandler`) that the dispatcher looks up.
