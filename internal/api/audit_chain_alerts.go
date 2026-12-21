@@ -78,7 +78,7 @@ type auditChainAlerter struct {
 }
 
 // auditResealHint names the OWNER step a refused workspace chain needs.
-const auditResealHint = "an OWNER reads the tail with `crewship audit head` and attests a new segment with `crewship audit reseal --scope workspace --expected-tail-seq <seq> --expected-tail-hash <hash> --reason <why>`"
+const auditResealHint = "an OWNER starts a new segment in Settings › Audit log (Start a new audit segment), or reads the tail with `crewship audit head` and attests a new segment with `crewship audit reseal --scope workspace --expected-tail-seq <seq> --expected-tail-hash <hash> --reason <why>`"
 
 func (a *auditChainAlerter) markResealPending(workspaceID string, pending bool) {
 	if a == nil || workspaceID == "" {

@@ -33,6 +33,11 @@ func (r *Router) registerAdminRoutes() {
 	// Actual OWNER authority is checked inside the read-only snapshot.
 	// openapi: query scope:string workspace_id:string; responses 200,400,401,403,404,500
 	r.authedAdminAny("GET", "/api/v1/admin/audit/head", r.auditHead)
+	// Any member of the workspace sees whether its audit chain needs a new
+	// segment, and who may attest one; the instance chain only its authority.
+	// openapi: query workspace_id:string; responses 200,400,401,403,500,503
+	authed, wsCtx := r.authMw.RequireAuth, r.authMw.RequireWorkspace
+	r.mux.Handle("GET /api/v1/audit/reseal-status", authed(wsCtx(http.HandlerFunc(r.auditResealStatus))))
 	// Every admin READ route flows through authedAdmin (ADMIN+ floor, #865);
 	// every admin MUTATION through authedMut (roleManage). Neither the raw
 	// authed/wsCtx chain nor an inline-only role check is used here anymore —

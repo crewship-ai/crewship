@@ -248,6 +248,11 @@ var inboxListCmd = &cobra.Command{
 				)
 			}
 			fmt.Printf("\n%s%d items · %d unread%s\n", cli.Dim, body.Count, body.UnreadCount, cli.Reset)
+			// The web Inbox shows sites agents asked for next to these
+			// items; they live in their own list, so show them here too.
+			if kind == "" && state != "resolved" {
+				printPendingNetworkRequests(client)
+			}
 		})
 	},
 }
@@ -1188,4 +1193,39 @@ func init() {
 	inboxCmd.AddCommand(inboxCountCmd)
 	inboxCmd.AddCommand(inboxCountsCmd)
 	inboxCmd.AddCommand(inboxBulkCmd)
+}
+
+// printPendingNetworkRequests lists the sites agents asked for that the
+// caller can approve, as the web Inbox does. Best effort: the inbox list
+// does not fail when this list cannot be read.
+func printPendingNetworkRequests(client *cli.Client) {
+	resp, err := client.Get("/api/v1/network-requests")
+	if err != nil {
+		return
+	}
+	if cli.CheckError(resp) != nil {
+		return
+	}
+	var rows []networkRequestRow
+	if cli.ReadJSON(resp, &rows) != nil {
+		return
+	}
+	var pending []networkRequestRow
+	for _, r := range rows {
+		if r.CanApprove && r.State == "pending_approval" {
+			pending = append(pending, r)
+		}
+	}
+	if len(pending) == 0 {
+		return
+	}
+	fmt.Printf("\n%sSites waiting for your approval (%d):%s\n", cli.Bold, len(pending), cli.Reset)
+	for _, r := range pending {
+		who := r.AgentName
+		if who == "" {
+			who = "an agent"
+		}
+		fmt.Printf("  %s:%d  %s asked for it in %s · approve: crewship crew network approve %s %s\n",
+			r.Host, r.Port, truncateString(who, 24), truncateString(r.CrewName, 24), r.CrewID, r.ID)
+	}
 }

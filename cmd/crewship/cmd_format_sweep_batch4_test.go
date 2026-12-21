@@ -267,6 +267,30 @@ func TestInboxListRunE_DefaultStaysHuman(t *testing.T) {
 	}
 }
 
+// The web Inbox shows sites agents asked for; the human list does too, and
+// only those the caller can approve.
+func TestInboxListRunE_ShowsNetworkRequestsToApprove(t *testing.T) {
+	stub := covSetupCli5(t)
+	stub.OnGet("/api/v1/inbox", clitest.JSONResponse(200, map[string]any{"rows": []map[string]any{}, "count": 0, "unread_count": 0}))
+	stub.OnGet("/api/v1/network-requests", clitest.JSONResponse(200, []map[string]any{
+		{"id": "req1", "crew_id": "crew1", "crew_name": "Alpha", "host": "example.com", "port": 443, "state": "pending_approval", "can_approve": true, "agent_name": "Claude Dev"},
+		{"id": "req2", "crew_id": "crew1", "crew_name": "Alpha", "host": "other.example", "port": 443, "state": "pending_approval", "can_approve": false},
+	}))
+	var err error
+	out := covCaptureStdoutCli5(t, func() { err = inboxListCmd.RunE(inboxListCmd, nil) })
+	if err != nil {
+		t.Fatalf("RunE: %v", err)
+	}
+	for _, want := range []string{"Sites waiting for your approval (1)", "example.com:443", "Claude Dev", "crewship crew network approve crew1 req1"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("human output missing %q; got:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "other.example") {
+		t.Errorf("a request the caller cannot approve is listed:\n%s", out)
+	}
+}
+
 // TestInboxListRunE_YAMLAndNDJSON is the flip side of DefaultStaysHuman:
 // inboxListCmd routes body.Rows (a slice) through f.AutoHuman now, so
 // --format yaml/ndjson must carry the rows instead of the colored feed

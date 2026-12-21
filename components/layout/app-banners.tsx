@@ -9,8 +9,9 @@ import { Button } from "@/components/ui/button"
 
 /**
  * App banners (Harbor 2): the state of the whole app, under the top bar.
- * There are only two kinds — the realtime connection and the container
- * runtime — and at most ONE shows at a time. (An available update was the
+ * There are three kinds — the realtime connection, the container runtime and
+ * an audit record that needs a new segment (#5985) — and at most ONE shows
+ * at a time. (An available update was the
  * third until #5552 moved it onto the Crewship sail in the top bar.) A page's own
  * offline banner (`OfflineBanner` in page-state.tsx) joins the same queue, so
  * "Reconnecting…" is never said twice on one screen.
@@ -19,10 +20,10 @@ import { Button } from "@/components/ui/button"
  * renders only while it holds it. The highest priority wins; two claims of
  * the same priority keep the order they were made in.
  */
-export type AppBannerKind = "realtime" | "offline" | "runtime"
+export type AppBannerKind = "realtime" | "offline" | "runtime" | "audit"
 
 /**
- * Realtime > a page's offline banner > Runtime. The app's realtime
+ * Realtime > a page's offline banner > Runtime > Audit. The app's realtime
  * banner outranks the page's (and the chat's reconnect banner, which claims
  * the "offline" kind): they say the same thing, so the app's one speaks.
  */
@@ -30,6 +31,9 @@ export const APP_BANNER_PRIORITY: Record<AppBannerKind, number> = {
   realtime: 4,
   offline: 3,
   runtime: 2,
+  // A workspace whose audit record needs a new segment (#5985): it stays
+  // until an OWNER acts, so a passing outage may speak over it.
+  audit: 1,
 }
 
 interface Claim {

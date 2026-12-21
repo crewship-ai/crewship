@@ -486,10 +486,15 @@ Customer pins, locks and feature choices keep their existing rules. A customer
 selection does not establish catalog qualification. Droid uses its vendor installer.
 
 If a version check fails, check the installer and the agent's PATH, then rebuild
-without cache. The failed candidate does not become the selected revision, and
-the build reports the expected and observed versions. A later chat can request
-another build of the same inputs. The optional required offline startup check
-still applies.
+without cache (`crewship crew rebuild <crew>`, or **Rebuild** in the crew's
+environment). The failed candidate does not become the selected revision, and
+the build reports the expected and observed versions. Crewship records the
+rejection for those inputs: until the environment definition or the catalog
+selection changes, chat keeps running on the selected revision instead of
+requesting the same build again. This applies only when the selected image
+already has the agent's CLI and its release is still inside the supported
+range; otherwise chat requests a build. On a crew's first build there is no
+earlier revision to keep, so the next message tries the build again. The optional required offline startup check still applies.
 
 Crewship disables Claude Code's background updater with `DISABLE_AUTOUPDATER=1`
 and Codex's startup update check with `check_for_update_on_startup=false`.

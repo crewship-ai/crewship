@@ -545,6 +545,25 @@ func (c *Client) handleCancelMessage(msg ClientMessage) {
 		c.hub.logger.Info("cancelling run", "session_id", payload.ChatID, "user_id", c.userID)
 		cancel()
 	}
+	if !ok && !payload.OriginOnly && c.hub.detachedChatStopper != nil {
+		// No run of this process answers for the chat. A turn left behind by
+		// a server restart still holds it; stopping it is the user's way out.
+		// The probe and stop run off the read loop.
+		go func() {
+			ctx, cancelStop := context.WithTimeout(context.Background(), detachedChatStopTimeout)
+			defer cancelStop()
+			stopped := c.hub.detachedChatStopper(ctx, c.userID, payload.ChatID)
+			if payload.RequestID == "" {
+				return
+			}
+			reason := cancelReasonNoActiveRun
+			if stopped {
+				reason = ""
+			}
+			c.sendCancelResult(payload.ChatID, payload.RequestID, stopped, reason)
+		}()
+		return
+	}
 	// Legacy clients do not request a confirmation. A confirmation is private
 	// to its requesting socket and cannot be confused with another user's done.
 	if payload.RequestID == "" {
@@ -556,6 +575,9 @@ func (c *Client) handleCancelMessage(msg ClientMessage) {
 	}
 	c.awaitCancelResult(done, payload.ChatID, payload.RequestID)
 }
+
+// detachedChatStopTimeout bounds stopping a turn a restart left behind.
+const detachedChatStopTimeout = 15 * time.Second
 
 // Reasons carried by a cancel_result that reports cancelled:false.
 const (

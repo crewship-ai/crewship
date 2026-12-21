@@ -420,8 +420,8 @@ crewship crew network show ops                      # access, allowed hosts, pri
 crewship crew network allow ops httpbin.org "*.github.com"
 crewship crew network remove ops httpbin.org        # applies at once; running work stops
 crewship crew network access ops providers          # Provider APIs only, clears the list
-crewship crew network access ops hosts              # Selected hosts, keeps the list
-crewship crew network access ops open               # Open internet (owner or admin)
+crewship crew network access ops hosts              # Selected hosts; needs at least one allowed host
+crewship crew network access ops open               # Open internet (owner or admin); removes and lists the hosts
 crewship crew network private ops on                # private and LAN addresses (owner or admin)
 crewship crew network requests                      # requests you can approve (your Inbox)
 crewship crew network requests ops                  # every request for one crew
@@ -431,6 +431,12 @@ crewship crew network reply <chat-id> <request-id> --remind
 ```
 
 Adding a site or approving a request needs an owner, admin or a manager of the crew. Removing a site or narrowing access is open to anyone who can change the crew. An approved site stays allowed for every agent of the crew, on every port, until someone removes it. It applies once the crew's current work finishes, and the waiting chat continues by itself.
+
+A command that changes access waits up to 20 seconds for the change to apply, then prints the
+**Last change** state: `in effect`; `in effect; no crew work is running, the next run uses it`;
+`saved; applies when the crew's current work finishes`; or, if it is still being applied,
+`saved; Crewship is still applying it to the running crew`. `crewship inbox list` also lists the
+sites waiting for your approval.
 
 To keep the list in a file, put it in the crew's manifest and run `crewship apply`:
 

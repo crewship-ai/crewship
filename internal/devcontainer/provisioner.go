@@ -344,6 +344,9 @@ type ProvisionResult struct {
 // devcontainer spec where user customizations override feature defaults.
 
 type AggregatedRequirements struct {
+	// CatalogRejected is set after a catalog CLI update failed its version
+	// check, to CatalogRejectionKey of the inputs that build used.
+	CatalogRejected   string            `json:"catalogRejected,omitempty"`
 	ContainerEnv      map[string]string `json:"containerEnv,omitempty"`
 	Mounts            []FeatureMount    `json:"mounts,omitempty"`
 	Privileged        bool              `json:"privileged,omitempty"`
@@ -835,7 +838,11 @@ func (p *Provisioner) Provision(ctx context.Context, baseImage string, cfg *Conf
 	// prepending the well-known dirs, so this can never break provisioning.
 	requirements.LoginPath = p.captureLoginPath(ctx, containerID)
 
-	if err := writeToolchainInventory(ctx, containerID, o.requiredBinaries, requirements.ContainerEnv, p.installer.execInContainerAsUser, expectedClaudeFeatureVersion(cfg, miseConfig, o.requiredBinaries)); err != nil {
+	expectedClaude := expectedClaudeFeatureVersion(cfg, miseConfig, o.requiredBinaries)
+	if err := writeToolchainInventory(ctx, containerID, o.requiredBinaries, requirements.ContainerEnv, p.installer.execInContainerAsUser, expectedClaude); err != nil {
+		if expectedClaude != "" && includesSelection(o.catalog, AdapterCLI{Binary: "claude", Version: expectedClaude}) {
+			err = &CatalogVersionError{Err: err}
+		}
 		return fail("toolchain_inventory", err)
 	}
 

@@ -5,6 +5,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/spf13/cobra"
 
@@ -50,11 +51,30 @@ func networkAccessLabel(mode string, domains []string) string {
 }
 
 var networkApplyLabels = map[string]string{
-	"saved":                 "saved",
-	"pending_idle":          "saved, applies when the crew's current work finishes",
-	"applied_on_next_start": "applies when the crew next starts",
-	"active":                "active",
+	"saved":                 "saved; Crewship is still applying it to the running crew",
+	"pending_idle":          "saved; applies when the crew's current work finishes",
+	"applied_on_next_start": "in effect; no crew work is running, the next run uses it",
+	"active":                "in effect",
 	"apply_failed":          "not applied",
+}
+
+// networkSettleWait bounds how long a change command waits for the server to
+// apply a saved change before it prints the state. Applying to a running
+// crew restarts its sidecar, which takes a few seconds.
+var networkSettleWait = 20 * time.Second
+
+// waitNetworkSettled polls the crew while its last network change is still
+// being applied ("saved"), so the printed state says what is true now
+// instead of "saved" for a change that is about to take effect.
+func waitNetworkSettled(client *cli.Client, crewID string) {
+	deadline := time.Now().Add(networkSettleWait)
+	for time.Now().Before(deadline) {
+		crew, err := fetchCrewNetwork(client, crewID)
+		if err != nil || crew.NetworkApplyState != "saved" {
+			return
+		}
+		time.Sleep(time.Second)
+	}
 }
 
 func fetchCrewNetwork(client *cli.Client, ref string) (crewNetworkRecord, error) {
@@ -196,6 +216,7 @@ var crewNetworkAllowCmd = &cobra.Command{
 				return fmt.Errorf("allow %s: %w", host, err)
 			}
 		}
+		waitNetworkSettled(client, crew.ID)
 		return printCrewNetwork(cmd, client, crew.ID)
 	},
 }
@@ -235,6 +256,7 @@ var crewNetworkRemoveCmd = &cobra.Command{
 		if err := patchCrewNetwork(client, crew.ID, map[string]any{"allowed_domains": kept}); err != nil {
 			return err
 		}
+		waitNetworkSettled(client, crew.ID)
 		return printCrewNetwork(cmd, client, crew.ID)
 	},
 }
@@ -244,9 +266,10 @@ var crewNetworkAccessCmd = &cobra.Command{
 	Short: "Switch between Open internet, Provider APIs only and Selected hosts",
 	Long: `Switch a crew's network access.
 
-  open       Open internet (owner or admin)
+  open       Open internet (owner or admin); removes the allowed hosts, which
+             Open internet does not use, and lists them so you can add them back
   providers  Provider APIs only; clears the allowed hosts
-  hosts      Selected hosts; keeps the allowed hosts (add them with "allow")`,
+  hosts      Selected hosts; needs at least one allowed host (add them with "allow")`,
 	Args:      cobra.ExactArgs(2),
 	ValidArgs: []string{"open", "providers", "hosts"},
 	RunE: func(cmd *cobra.Command, args []string) error {
@@ -265,13 +288,24 @@ var crewNetworkAccessCmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
-		crewID, err := resolveCrewID(client, args[0])
+		crew, err := fetchCrewNetwork(client, args[0])
 		if err != nil {
 			return err
+		}
+		crewID := crew.ID
+		// Selected hosts with no host is Provider APIs only: say so instead
+		// of printing a state that looks unchanged.
+		if args[1] == "hosts" && (crew.NetworkMode == "free" || len(crew.AllowedDomains) == 0) {
+			return cli.WithExitCode(fmt.Errorf("selected hosts needs at least one allowed host: run `crewship crew network allow %s <host>`", args[0]), cli.ExitValidation)
 		}
 		if err := patchCrewNetwork(client, crewID, body); err != nil {
 			return err
 		}
+		if args[1] == "open" && crew.NetworkMode != "free" && len(crew.AllowedDomains) > 0 {
+			fmt.Fprintf(cmd.ErrOrStderr(), "Removed the allowed hosts, which Open internet does not use: %s\nTo restrict the crew to them again: crewship crew network access %s providers && crewship crew network allow %s %s\n",
+				strings.Join(crew.AllowedDomains, ", "), args[0], args[0], strings.Join(crew.AllowedDomains, " "))
+		}
+		waitNetworkSettled(client, crewID)
 		return printCrewNetwork(cmd, client, crewID)
 	},
 }
@@ -297,6 +331,7 @@ var crewNetworkPrivateCmd = &cobra.Command{
 		if err := patchCrewNetwork(client, crewID, map[string]any{"allow_private_endpoints": on}); err != nil {
 			return err
 		}
+		waitNetworkSettled(client, crewID)
 		return printCrewNetwork(cmd, client, crewID)
 	},
 }

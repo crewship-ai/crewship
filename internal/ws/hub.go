@@ -198,6 +198,10 @@ type Hub struct {
 	cancelMu            sync.Mutex
 	channelAuth         ChannelAuthorizer
 	streamAuthenticator func(context.Context, *auth.Claims) (context.Context, func(), error)
+	// detachedChatStopper stops a chat turn no in-memory run of this process
+	// owns: one left behind by a server restart. It reports whether the turn
+	// is now stopped and settled.
+	detachedChatStopper func(ctx context.Context, userID, chatID string) bool
 
 	// streams holds per-session replay buffers so an agent run's output can be
 	// resumed by a client that reconnects mid-generation. See session_stream.go.
@@ -1198,6 +1202,12 @@ func wsOriginAllowlisted(origin string) bool {
 		}
 	}
 	return false
+}
+
+// SetDetachedChatStopper is called once during server construction, before
+// the hub accepts connections.
+func (h *Hub) SetDetachedChatStopper(f func(ctx context.Context, userID, chatID string) bool) {
+	h.detachedChatStopper = f
 }
 
 // SetStreamAuthenticator is called once during router construction, before the

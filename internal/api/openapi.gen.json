@@ -74210,6 +74210,182 @@
         "x-crewship-read-only": true
       }
     },
+    "/api/v1/audit/reseal-status": {
+      "get": {
+        "description": "List audit reseal status (GET /api/v1/audit/reseal-status).",
+        "operationId": "get_api_v1_audit_reseal-status",
+        "parameters": [
+          {
+            "description": "Workspace ID or slug.",
+            "in": "header",
+            "name": "X-Workspace-ID",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Whether the workspace's audit chain (and, for the instance authority only, the instance chain) needs an explicit new segment before it admits appends.",
+                  "properties": {
+                    "instance": {
+                      "properties": {
+                        "can_reseal": {
+                          "description": "Whether the caller may attest a new segment of this chain.",
+                          "type": "boolean"
+                        },
+                        "needs_reseal": {
+                          "type": "boolean"
+                        },
+                        "reason": {
+                          "description": "Why appends are refused; omitted when the chain admits them.",
+                          "enum": [
+                            "signing_key_unavailable",
+                            "chain_integrity"
+                          ],
+                          "type": "string"
+                        },
+                        "tail_at": {
+                          "type": "string"
+                        },
+                        "tail_seq": {
+                          "format": "int64",
+                          "minimum": 0,
+                          "type": "integer"
+                        }
+                      },
+                      "required": [
+                        "needs_reseal",
+                        "can_reseal"
+                      ],
+                      "type": "object"
+                    },
+                    "workspace": {
+                      "properties": {
+                        "can_reseal": {
+                          "description": "Whether the caller may attest a new segment of this chain.",
+                          "type": "boolean"
+                        },
+                        "needs_reseal": {
+                          "type": "boolean"
+                        },
+                        "reason": {
+                          "description": "Why appends are refused; omitted when the chain admits them.",
+                          "enum": [
+                            "signing_key_unavailable",
+                            "chain_integrity"
+                          ],
+                          "type": "string"
+                        },
+                        "tail_at": {
+                          "type": "string"
+                        },
+                        "tail_seq": {
+                          "format": "int64",
+                          "minimum": 0,
+                          "type": "integer"
+                        }
+                      },
+                      "required": [
+                        "needs_reseal",
+                        "can_reseal"
+                      ],
+                      "type": "object"
+                    },
+                    "workspace_id": {
+                      "type": "string"
+                    },
+                    "workspace_name": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "workspace_id",
+                    "workspace"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Forbidden"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "sessionCookie": []
+          },
+          {
+            "secureSessionCookie": []
+          }
+        ],
+        "summary": "List audit reseal status",
+        "tags": [
+          "audit"
+        ],
+        "x-crewship-read-only": true
+      }
+    },
     "/api/v1/auth/cli-token": {
       "post": {
         "description": "Submit auth cli token (POST /api/v1/auth/cli-token).",

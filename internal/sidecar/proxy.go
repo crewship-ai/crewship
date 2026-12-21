@@ -1423,13 +1423,17 @@ func isLoopbackIP(s string) bool {
 
 func (p *Proxy) denyNetwork(w http.ResponseWriter, r *http.Request, authority string, defaultPort int) {
 	w.Header().Set("X-Crewship-Denial-Reason", "network_policy")
-	body := "domain not allowed (network_policy)"
+	// The reason in plain words follows the machine-readable prefix, so an
+	// agent that sees the body can tell the user what happened instead of
+	// reporting a broken site.
+	why := " Blocked by this crew's network policy: the host is not on the crew's allowed list. A person who manages the crew can allow it."
+	body := "domain not allowed (network_policy)." + why
 	if p.onNetworkDenial != nil {
 		if id := p.onNetworkDenial(r, authority, defaultPort); id != "" {
 			w.Header().Set("X-Crewship-Network-Request", id)
 			// HTTP clients rarely surface headers of a refused CONNECT, so
 			// the request id is in the body too, where a tool error shows it.
-			body = "domain not allowed (network_policy, request " + id + "). The crew's approvers were asked; a chat message does not change the network."
+			body = "domain not allowed (network_policy, request " + id + ")." + why + " The crew's approvers were asked; a chat message does not change the network."
 		}
 	}
 	http.Error(w, body, http.StatusForbidden)
