@@ -262,7 +262,7 @@ client, a hand-edited config) hits the same gate.
 |---------|----------|-------------------|
 | **Privileged mode** | `privileged` | Nulls `no-new-privileges`, drops the read-only rootfs, grants ~all Linux capabilities and host device access. An agent can escape to the host. **Refused on save and at start (`403`) unless the server sets `CREWSHIP_ALLOW_PRIVILEGED_CREWS=true` and the workspace has `allow_privileged_credentials` set** (the same flag that governs handing credentials to a privileged crew, #1032); only the workspace OWNER or an instance administrator can turn it on for a crew. Prefer adding a single capability instead. |
 | **Added capabilities** | `capAdd` | Re-adds specific Linux capabilities on top of `--cap-drop=ALL`. Only **`NET_BIND_SERVICE`** may be granted directly — it is the *same* allowlist the devcontainer-feature path enforces. Any broader capability (`SYS_ADMIN`, `NET_RAW`, `DAC_OVERRIDE`, …) is **rejected on save with `400`**; if a crew genuinely needs more, that is what privileged mode (workspace-gated) is for, so the escalation stays visible. Names normalize across `CAP_`/case forms. |
-| **Extra mounts** | `mounts` | Bind/volume mounts into the container. The allowlist mirrors `internal/devcontainer/mount_validate.go`: only `/dev/fuse` and valid named volumes are permitted. The Docker socket (`/var/run/docker.sock`), `/var/lib/docker`, `/tmp` and arbitrary host paths are **rejected on save with `400`** — each is a container-escape primitive. The runtime re-filters through the same allowlist (defense in depth). |
+| **Extra mounts** | `mounts` | Bind/volume mounts into the container. The allowlist mirrors `internal/devcontainer/mount_validate.go`: only `/dev/fuse` and crew volumes are permitted: a named volume whose source ends with `${devcontainerId}`, such as `cache-${devcontainerId}`. A bare volume name is refused, because Docker would attach whichever volume of that name exists on the host. The Docker socket (`/var/run/docker.sock`), `/var/lib/docker`, `/tmp` and arbitrary host paths are **rejected on save with `400`** — each is a container-escape primitive. The runtime re-filters through the same allowlist (defense in depth). |
 | **Init process (PID 1)** | `init` | **Ignored — a tiny init always runs as PID 1.** The crew entrypoint ends in `exec sleep infinity`, which never reaps, and every sidecar process is reparented onto it, so a crew without an init leaks zombies until it can no longer fork. The runtime therefore sets docker `--init` unconditionally and neither the stored key nor `--init` changes anything. |
 | **Container environment** | `containerEnv` | Extra env vars injected at start. `CREWSHIP_*` keys are reserved and ignored. |
 | **Start hook (init script)** | `postStartCommand` | Shell commands run on **every** container start as the agent user (UID 1001). Note the crew's `/crew` directory is an agent-writable host bind that **survives container removal** — a script auto-executed from there is a persistence surface, so treat everything it runs as code you wrote or audited. |
@@ -323,7 +323,8 @@ The same controls are drivable from the CLI, and go through the identical
 server-side validation:
 
 ```bash
-# Toggle privileged (needs the workspace allow_privileged_credentials flag, else 403)
+# Toggle privileged (needs CREWSHIP_ALLOW_PRIVILEGED_CREWS=true on the server and the
+# workspace allow_privileged_credentials flag, else 403)
 crewship crew config my-crew --privileged
 
 # Grant a capability (only NET_BIND_SERVICE is accepted; anything else → 400)
@@ -341,18 +342,23 @@ features are preserved) and PATCH it back. Uploading a full config file with
 
 ## Network Policy
 
-Each crew can have a network access policy:
+Each crew has one of three network access settings. The web app (**Crew → Environment → Network**
+and the create-crew wizard) and `crewship crew network access` name them the same way:
+
+| Access | Stored as | What the crew reaches |
+|---|---|---|
+| **Provider APIs only** | `network_mode: restricted`, no allowed hosts | The model provider APIs below, nothing else |
+| **Selected hosts** | `network_mode: restricted`, plus `allowed_domains` | The provider APIs and the hosts you list |
+| **Open network** | `network_mode: free` | Any public host, plus private network and localhost addresses. Cloud metadata stays blocked |
+
+**Which one a new crew gets.** A crew created through the API, the CLI, a manifest or a
+template without a network mode starts **restricted** with no allowed hosts (Provider APIs
+only). The web wizard asks: it proposes **Open network** and offers the other two one click
+away. Upgrading to migration v148 moved every crew that was still `free` to `restricted`;
+re-open a crew that really needs open egress, or allow the hosts it needs.
 
 <Tabs>
-  <Tab title="Free Mode (Default)">
-    All outbound connections are allowed. The sidecar still intercepts and injects credentials for known LLM providers, but does not block unknown domains.
-
-    ```yaml
-    # No explicit network policy = free mode
-    ```
-  </Tab>
-
-  <Tab title="Restricted Mode">
+  <Tab title="Provider APIs only / Selected hosts (restricted)">
     Only connections to allowlisted domains are permitted. Unknown domains are blocked with HTTP 403.
 
     Default allowed domains (`internal/egressallow/allowlist.go` — `DefaultAllowedDomains`, re-exported by `internal/sidecar`):
@@ -424,29 +430,69 @@ Each crew can have a network access policy:
     add it deliberately in crew settings if it is genuinely what you meant.
     </Warning>
   </Tab>
+
+  <Tab title="Open network (free)">
+    All outbound connections are allowed, including private network and loopback
+    addresses (see [Private / LAN endpoints](#private-lan-endpoints)). Cloud metadata and
+    link-local addresses stay blocked. The sidecar still injects credentials for known LLM
+    providers. Only an owner or admin can switch a crew to Open network.
+
+    ```bash
+    crewship crew network access my-crew open
+    ```
+  </Tab>
 </Tabs>
+
+### Changing access and what agents see
+
+- **When a change takes effect.** Adding a host applies once the crew's current work
+  finishes. Removing a host or narrowing access applies at once and stops running work.
+  The CLI waits up to 20 seconds and prints the real state: `in effect`;
+  `in effect; no crew work is running, the next run uses it`;
+  `saved; applies when the crew's current work finishes`; or
+  `saved; Crewship is still applying it to the running crew`.
+- **Open network drops the list.** Switching to Open network removes the allowed hosts,
+  because Open network does not use them. The CLI prints the removed hosts and how to add
+  them back: switch to Provider APIs only first, then `allow` them again.
+- **Selected hosts needs a host.** Selected hosts with an empty list is Provider APIs only.
+  `crewship crew network access <crew> hosts` refuses until at least one host is allowed.
+- **A blocked request says why.** The sidecar answers HTTP 403 with
+  `domain not allowed (network_policy). Blocked by this crew's network policy: the host is not on the crew's allowed list. A person who manages the crew can allow it.`
+  Agents are told that this 403 is a policy refusal, not a site outage.
+- **Agents can ask for a host.** When an agent needs a blocked host, a request appears in
+  the chat and in the Inbox of the people who can approve it (an owner, an admin, or a
+  manager of the crew). The 403 body then names the request. `crewship crew network
+  requests` and `crewship inbox list` show the requests waiting for you; approving one
+  allows the host for every agent of the crew, and the waiting chat continues by itself.
+  See [`crewship crew network`](/cli/crew#crewship-crew-network).
 
 ### Private / LAN endpoints
 
-The SSRF fence blocks RFC1918, loopback and link-local targets in **both** network
-modes, so an on-prem Ollama or a self-hosted model endpoint is unreachable by
-default even for a `free` crew. Opening it takes **two** independent opt-ins:
+What a crew's own traffic (through its sidecar, or the server's egress relay on
+Compose installs) may reach on private addresses depends on its access:
 
-1. **Per crew** — `allow_private_endpoints`. Set it from the crew's **Network
-   policy** panel (admin-only toggle) or with
-   `crewship crew update <crew> --allow-private-endpoints`.
-2. **Per instance** — the operator ceiling `CREWSHIP_ALLOW_PRIVATE_ENDPOINTS`.
+- **Open network** (`free`) reaches RFC1918, loopback, ULA and CGNAT addresses
+  without any further setting. Open network is the explicit opt-out of egress
+  limits.
+- **Provider APIs only** and **Selected hosts** (`restricted`) block them, so an
+  on-prem Ollama or a self-hosted model endpoint is unreachable. Opening them takes
+  **two** independent opt-ins:
+  1. **Per crew** — `allow_private_endpoints`. Turn on **Private network** in the
+     crew's **Network** card (owner or admin; anyone who can change the crew can
+     turn it off), or run `crewship crew network private <crew> on`.
+  2. **Per instance** — the operator ceiling `CREWSHIP_ALLOW_PRIVATE_ENDPOINTS=true`.
 
-They are ANDed (#974 S5), so a workspace admin cannot self-grant private egress on
-a shared or cloud host by flipping the crew flag alone — which is exactly the
-"I set the flag and it's still blocked" case the UI toggle calls out inline.
-Link-local and cloud-metadata addresses (`169.254.169.254`) stay hard-blocked
-regardless of either setting.
+  They are ANDed (#974 S5), so a workspace admin cannot self-grant private egress on
+  a shared or cloud host by flipping the crew flag alone — which is exactly the
+  "I set the flag and it's still blocked" case the UI toggle calls out inline.
+
+Link-local and cloud-metadata addresses (`169.254.169.254`, `fd00:ec2::254`) stay
+hard-blocked in every mode and with either setting.
 
 <Note>
   Unknown network modes default to **restricted** (fail closed). This prevents a typo in the configuration from accidentally allowing unrestricted access.
 
-  New crews are created `restricted` by default, and existing crews still on the legacy `free` default are backfilled to `restricted` on upgrade (migration v148). A crew that genuinely needs open egress can be re-opened to `free`, or granted the specific domains it needs.
+  A crew created without a network mode is `restricted`, and crews still on the legacy `free` default were backfilled to `restricted` on upgrade (migration v148). The web wizard is the one path that proposes Open network, because it asks. A crew that genuinely needs open egress can be re-opened to `free`, or granted the specific domains it needs.
 </Note>
 
 ### One allowlist, every egress path
@@ -462,7 +508,7 @@ A crew's `network_mode` + `allowed_domains` is a **single security dial** enforc
 | **MCP tool calls** | ✓ | ✓ | server-side client |
 | **Hooks (`http` handler)** | ✓ | ✓ | server-side client |
 
-For notify and hooks the boundary is keyed on the crew that **authored** the routine (or owns the hook); the block is applied **before any bytes leave** — a webhook to a non-allowlisted host is never sent, and an MCP server whose endpoint host is outside the allowlist is never connected. A `free` crew (the default) is unaffected: every path allows all hosts, exactly as before.
+For notify and hooks the boundary is keyed on the crew that **authored** the routine (or owns the hook); the block is applied **before any bytes leave** — a webhook to a non-allowlisted host is never sent, and an MCP server whose endpoint host is outside the allowlist is never connected. A `free` crew (Open network) is unaffected: every path allows all public hosts.
 
 <Warning>
   **The two in-container rows are guardrails, not containment.** Nothing on the
@@ -607,6 +653,13 @@ For HTTPS requests, the sidecar:
 1. Checks the domain allowlist (in restricted mode)
 2. Establishes a TCP tunnel
 3. Does **not** inject credentials (the tunnel is opaque)
+
+On the production Compose file the crew bridge is internal, so the sidecar does
+not dial out itself. It sends each outbound connection, MCP gateway upstreams
+included, through the server's egress relay on the managed IPC endpoint. The
+relay re-checks the crew's network policy and its private-address rule, and never
+dials loopback, metadata or the server's own networks. Native and Podman hosts
+dial directly. See [Install → Docker Compose](/guides/install#docker-compose).
 
 Credential injection only works for:
 - Plain HTTP proxy requests (agent sets `HTTP_PROXY`)

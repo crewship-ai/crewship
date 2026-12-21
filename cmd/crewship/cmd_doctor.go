@@ -78,6 +78,10 @@ func (r checkResult) print() {
 var doctorCmd = &cobra.Command{
 	Use:   "doctor",
 	Short: "Check system requirements and health (--fix to attempt safe auto-repair)",
+	// An unknown word must be an error, not a silent run of every check: a
+	// user typing `doctor codex` would otherwise read a full report as the
+	// answer to a question doctor never asked.
+	Args: cobra.NoArgs,
 	Long: `Run a battery of system checks: container runtime, data directory,
 database schema version, server reachability, sidecar binary presence,
 write-perm on the data dir, and the NEXTAUTH_SECRET trap.
@@ -186,6 +190,11 @@ document is written to stdout before the command exits 1.`,
 
 		runProbe(runCheckTelemetryStatus)
 		results = append(results, runCheckDataDirPerms())
+		{
+			ctx, cancel := withTimeout()
+			results = append(results, runCheckDiskSpace(ctx)...)
+			cancel()
+		}
 		runProbe(runCheckUpdateAvailable)
 
 		// CLI-side security audit: server URL scheme (plaintext token
@@ -206,6 +215,17 @@ document is written to stdout before the command exits 1.`,
 		results = append(results, runServerDoctorChecks(parentCtx)...)
 		if crew, _ := cmd.Flags().GetString("codex-crew"); crew != "" {
 			runProbe(func(ctx context.Context) checkResult { return checkCodexCrew(ctx, newAPIClient(), crew) })
+		}
+
+		// Rows about the server's own files describe this machine when the
+		// server runs elsewhere (Compose host, remote server): say so instead
+		// of warning about a database that "has never run".
+		results, _ = applyServerPlacement(results)
+		serverUp := false
+		for _, r := range results {
+			if r.name == "server reachable" && r.status == "PASS" {
+				serverUp = true
+			}
 		}
 
 		var failed, warned int
@@ -232,33 +252,39 @@ document is written to stdout before the command exits 1.`,
 		for _, r := range results {
 			r.print()
 		}
-		fmt.Println()
-		switch {
-		case failed > 0:
-			fmt.Printf("  %s%d failed, %d warned%s — fix the FAILs and re-run.\n",
-				cli.Red, failed, warned, cli.Reset)
-			fmt.Println()
-			fmt.Printf("  %sNeed help?%s  https://docs.crewship.ai/troubleshooting\n", cli.Dim, cli.Reset)
-		case warned > 0:
-			fmt.Printf("  %s%d warned%s — review and re-run.\n", cli.Yellow, warned, cli.Reset)
-			fmt.Println()
-			fmt.Printf("  %sNext steps:%s\n", cli.Bold, cli.Reset)
-			fmt.Printf("    1. crewship start\n")
-			fmt.Printf("    2. open http://localhost:8080\n")
-			fmt.Printf("    3. follow the onboarding wizard (workspace → crew → agent → credentials)\n")
-		default:
-			fmt.Printf("  %sAll checks passed.%s\n", cli.Green, cli.Reset)
-			fmt.Println()
-			fmt.Printf("  %sNext steps:%s\n", cli.Bold, cli.Reset)
-			fmt.Printf("    1. crewship start\n")
-			fmt.Printf("    2. open http://localhost:8080\n")
-			fmt.Printf("    3. follow the onboarding wizard (workspace → crew → agent → credentials)\n")
-			fmt.Println()
-			fmt.Printf("  %sCLI walkthrough:%s  https://docs.crewship.ai/guides/onboarding\n", cli.Dim, cli.Reset)
-		}
+		printDoctorSummary(failed, warned, serverUp)
 		fmt.Println()
 		return doctorFailedErr(failed)
 	},
+}
+
+// printDoctorSummary prints the closing lines. The getting-started steps are
+// advice only when the server does not answer; next to a running server they
+// sent people to start and onboard an instance that was already in use.
+func printDoctorSummary(failed, warned int, serverUp bool) {
+	fmt.Println()
+	switch {
+	case failed > 0:
+		fmt.Printf("  %s%d failed, %d warned%s — fix the FAILs and re-run.\n",
+			cli.Red, failed, warned, cli.Reset)
+		fmt.Println()
+		fmt.Printf("  %sNeed help?%s  https://docs.crewship.ai/troubleshooting\n", cli.Dim, cli.Reset)
+	case warned > 0:
+		fmt.Printf("  %s%d warned%s — review and re-run.\n", cli.Yellow, warned, cli.Reset)
+	default:
+		fmt.Printf("  %sAll checks passed.%s\n", cli.Green, cli.Reset)
+	}
+	// Starting the server is advice only for a server that does not
+	// answer; printed next to a running one it sent people to reinstall.
+	if failed == 0 && !serverUp {
+		fmt.Println()
+		fmt.Printf("  %sNext steps:%s\n", cli.Bold, cli.Reset)
+		fmt.Printf("    1. crewship start\n")
+		fmt.Printf("    2. open http://localhost:8080\n")
+		fmt.Printf("    3. follow the onboarding wizard (workspace → crew → agent → credentials)\n")
+		fmt.Println()
+		fmt.Printf("  %sCLI walkthrough:%s  https://docs.crewship.ai/guides/onboarding\n", cli.Dim, cli.Reset)
+	}
 }
 
 // doctorFailedErr is doctor's exit-code contract: exit 1 (ExitGeneric) when
@@ -282,7 +308,8 @@ var preflightInstalled = preflight.Installed
 // is why this reports Docker first, the same order `container.provider: auto`
 // selects in (#1647).
 func checkContainerRuntime(ctx context.Context) checkResult {
-	if d, err := docker.Detect(ctx); err == nil {
+	d, dockerErr := docker.Detect(ctx)
+	if dockerErr == nil {
 		return checkResult{
 			name:   "container runtime",
 			status: "PASS",
@@ -295,6 +322,14 @@ func checkContainerRuntime(ctx context.Context) checkResult {
 			status: "PASS",
 			detail: fmt.Sprintf("apple %s (host_ip=%s)", a.Version, a.HostIP),
 		}
+	}
+	// A DOCKER_HOST on the network names the one endpoint the server uses.
+	// When it does not answer, that endpoint is the fault, whatever is
+	// installed here: under Docker Compose it is the socket proxy, and
+	// "Docker Engine installed but not running" sent operators to restart an
+	// engine that was running. A local socket keeps the install hints below.
+	if host := os.Getenv("DOCKER_HOST"); networkDockerHost(host) {
+		return dockerHostUnreachable(host, dockerErr)
 	}
 	// No live runtime answered. Distinguish "installed but not running"
 	// (start it) from "not installed" (install one) — the fixes are

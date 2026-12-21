@@ -128,7 +128,7 @@ Returns every workspace the authenticated user belongs to, ordered by `created_a
 | `preferred_language` | string? | Canonical language name (e.g. `"Czech"`, `"English"`) -- see [language list](#preferred_language-values) |
 | `currentUserRole` | string | Caller's role in this workspace (`OWNER` / `ADMIN` / `MANAGER` / `MEMBER` / `VIEWER`) |
 | `currentUserCapabilities` | string[] | Resolved capabilities for the caller. |
-| `allow_privileged_credentials` | boolean | Whether privileged crew sidecars may load workspace credentials. |
+| `allow_privileged_credentials` | boolean | Whether this workspace allows privileged crews and loads credentials into them. Privileged crews also need `CREWSHIP_ALLOW_PRIVILEGED_CREWS=true` on the server. |
 | `run_retention_days` | integer? | Workspace pipeline-run retention override; `null` uses the instance default. Present on Update responses. |
 | `credential_audit_retention_days` | integer? | Days of `credential_audit` history to keep. `null` uses the 90-day default; `0` means keep forever. Present on Update responses. |
 | `audit_log_retention_days` | integer? | Days of `audit_logs` history to keep. `null` **and** `0` both mean keep forever — that is the default, because `audit_logs` is the compliance trail. Present on Update responses. |
@@ -172,9 +172,9 @@ Provisions a new workspace and adds the calling user as `OWNER` in a single tran
 
 | Status | Condition |
 |---|---|
-| `400` | Missing/invalid `name`, `slug`, or `preferred_language` |
+| `400` | Missing/invalid `name`, `slug`, or `preferred_language`, or a `slug` that has the form of a workspace id |
 | `401` | Not authenticated |
-| `409` | `slug` already taken |
+| `409` | `slug` already taken, or equal to an existing workspace id (`code: workspace_slug_taken`) |
 
 ### Get workspace
 
@@ -205,7 +205,7 @@ Partial update -- only provided fields are changed. Setting `preferred_language`
 | `name` | string | 2-100 chars |
 | `slug` | string | 2-50 chars; must remain unique across all workspaces |
 | `preferred_language` | string | Canonical name or ISO code; empty string clears the field |
-| `allow_privileged_credentials` | boolean | Allow privileged runtime configuration and credential delivery. Enabling requires an instance administrator in addition to workspace OWNER/ADMIN, and scoped CLI tokens need `instance:admin` as well as `workspace:admin`. Disabling requires workspace OWNER/ADMIN only. |
+| `allow_privileged_credentials` | boolean | Allow privileged runtime configuration and credential delivery. Enabling requires an instance administrator in addition to workspace OWNER/ADMIN, and scoped CLI tokens need `instance:admin` as well as `workspace:admin`. Disabling requires workspace OWNER/ADMIN only. Privileged crews also need `CREWSHIP_ALLOW_PRIVILEGED_CREWS=true` on the server. |
 | `run_retention_days` | integer | Positive retention override in days. |
 | `credential_audit_retention_days` | integer | Days to keep `credential_audit`. `0` is legal and means keep forever. Negative is rejected. |
 | `audit_log_retention_days` | integer | Days to keep `audit_logs`. `0` is legal and means keep forever. Negative is rejected. |
@@ -235,9 +235,9 @@ wanting to keep them indefinitely needs a real way to say so. See
 
 | Status | Condition |
 |---|---|
-| `400` | Invalid field values |
+| `400` | Invalid field values, or a new `slug` that has the form of a workspace id |
 | `403` | Caller is not `OWNER`/`ADMIN` |
-| `409` | New `slug` already taken |
+| `409` | New `slug` already taken, or equal to an existing workspace id (`code: workspace_slug_taken`) |
 
 ---
 

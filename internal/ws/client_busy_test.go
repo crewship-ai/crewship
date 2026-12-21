@@ -149,3 +149,16 @@ func TestHandleSendMessageServerCapacityNamesItsCode(t *testing.T) {
 		t.Fatalf("agent busy frame = %#v, want no code and the agent notice", busy)
 	}
 }
+
+// A refusal whose agent is held by a work item parked for reconciliation
+// shows that item and its commands instead of "wait until it is free", and
+// keeps the kept-message fields of the agent_busy frame.
+func TestHandleSendMessageHeldForReconciliationNamesTheWorkItem(t *testing.T) {
+	t.Parallel()
+	const notice = "Your message was saved but did not run. The agent is held … `crewship work get w1`"
+	frame := busyFrame(t, &HeldForReconciliation{WorkID: "w1", Notice: notice, Err: &MessageNotRun{MessageID: "m1", Code: "agent_busy", Err: ErrAgentBusy}})
+	meta, _ := frame["metadata"].(map[string]any)
+	if frame["content"] != notice || meta["code"] != HeldForReconciliationCode || meta["work_id"] != "w1" || meta["message_id"] != "m1" || meta["status"] != "not_run" {
+		t.Fatalf("held frame = %#v, want the hold notice, code, work id and the kept message", frame)
+	}
+}

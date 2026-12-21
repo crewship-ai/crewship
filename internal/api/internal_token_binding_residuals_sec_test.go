@@ -271,9 +271,15 @@ func residualCases() []residualCase {
 			},
 			wantCode: http.StatusForbidden,
 			check: func(t *testing.T, env *residualEnv, _ *httptest.ResponseRecorder) {
-				planted := filepath.Join(env.storage, "crews", env.crewB2, "shared", "incoming", env.ids.crewB, "payload.txt")
-				if _, err := os.Stat(planted); err == nil {
-					t.Fatalf("cross-tenant file write landed on disk: %s", planted)
+				for _, folder := range []string{env.ids.crewB, env.mh.incomingFolderName(t.Context(), env.ids.crewB)} {
+					planted := filepath.Join(env.storage, "crews", env.crewB2, "shared", "incoming", folder, "payload.txt")
+					if _, err := os.Stat(planted); err == nil {
+						t.Fatalf("cross-tenant file write landed on disk: %s", planted)
+					}
+				}
+				// A refused delivery must not create the target's folders either.
+				if _, err := os.Stat(filepath.Join(env.storage, "crews", env.crewB2, "shared", "incoming")); err == nil {
+					t.Fatalf("cross-tenant delivery created the target crew's incoming folder")
 				}
 			},
 		},
@@ -301,7 +307,7 @@ func residualCases() []residualCase {
 			check: func(t *testing.T, env *residualEnv, _ *httptest.ResponseRecorder) {
 				rr := httptest.NewRecorder()
 				req := setPathValue(
-					boundReq(http.MethodGet, "/x?path=incoming/"+env.ids.crewA+"/report.txt&requester_crew_id="+env.ids.crewA,
+					boundReq(http.MethodGet, "/x?path=incoming/"+env.mh.incomingFolderName(t.Context(), env.ids.crewA)+"/report.txt&requester_crew_id="+env.ids.crewA,
 						nil, scopeMaster, env.ids.wsA),
 					"crewId", env.crewA2)
 				env.h.requireInternal(http.HandlerFunc(env.mh.ReadFile)).ServeHTTP(rr, req)

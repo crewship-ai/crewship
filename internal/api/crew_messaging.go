@@ -278,7 +278,7 @@ func (h *CrewMessagingHandler) ReadFile(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	if !allowed {
-		replyError(w, http.StatusForbidden, "no active connection to target crew")
+		replyError(w, http.StatusForbidden, h.sharedFilesRefusal(r.Context(), requesterCrewID, targetCrewID, false))
 		return
 	}
 
@@ -423,7 +423,7 @@ func (h *CrewMessagingHandler) WriteFile(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	if !allowed {
-		replyError(w, http.StatusForbidden, "no active connection to target crew")
+		replyError(w, http.StatusForbidden, h.sharedFilesRefusal(r.Context(), requesterCrewID, targetCrewID, true))
 		return
 	}
 
@@ -437,8 +437,19 @@ func (h *CrewMessagingHandler) WriteFile(w http.ResponseWriter, r *http.Request)
 	}
 	defer file.Close()
 
-	// Validate and resolve destination within crew shared directory.
-	incomingSubPath := filepath.Join("incoming", requesterCrewID, destPath)
+	// A crew that has never run has no shared folder yet. The link allows
+	// the delivery, so create the folder the crew's first start would
+	// create, instead of refusing with "file not found".
+	if err := h.ensureCrewSharedDir(targetCrewID); err != nil {
+		h.logger.Error("create crew shared dir for delivery", "crew_id", targetCrewID, "error", err)
+		replyError(w, http.StatusInternalServerError, "internal error")
+		return
+	}
+
+	// Validate and resolve destination within crew shared directory. The
+	// folder is named after the sending crew's slug, so the receiving crew
+	// can tell who delivered it.
+	incomingSubPath := filepath.Join("incoming", h.incomingFolderName(r.Context(), requesterCrewID), destPath)
 	target, pathErr := h.resolveCrewSharedPath(targetCrewID, incomingSubPath, true)
 	defer target.Close()
 	if pathErr != "" {
@@ -758,4 +769,79 @@ func (h *CrewMessagingHandler) resolveCrewSharedPath(crewID, subPath string, mkd
 		}
 	}
 	return target, ""
+}
+
+// ensureCrewSharedDir creates crews/<id>/shared under the storage path when it
+// does not exist yet, through an *os.Root so a planted symlink cannot steer
+// the creation outside the storage tree. Same mode as the provider's own
+// crew directories; the container's init fixes ownership on first start.
+func (h *CrewMessagingHandler) ensureCrewSharedDir(crewID string) error {
+	if _, err := safepath.ValidateComponent(crewID); err != nil {
+		return err
+	}
+	root, err := os.OpenRoot(h.storagePath)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	return root.MkdirAll(filepath.Join("crews", crewID, "shared"), 0o755)
+}
+
+// incomingFolderName is the folder under shared/incoming that holds what a
+// crew delivered: its slug, which the receiving crew can read, or its ID when
+// the slug is not a single safe path element.
+func (h *CrewMessagingHandler) incomingFolderName(ctx context.Context, crewID string) string {
+	var slug string
+	if err := h.db.QueryRowContext(ctx, `SELECT slug FROM crews WHERE id = ? AND deleted_at IS NULL`, crewID).Scan(&slug); err != nil {
+		return crewID
+	}
+	if clean, err := safepath.ValidateComponent(slug); err != nil || clean != slug || strings.HasPrefix(slug, ".") {
+		return crewID
+	}
+	return slug
+}
+
+// sharedFilesRefusal explains why a crew may not read or deliver another
+// crew's shared files: no link, a one-way link the other way, or a link whose
+// file access does not reach that far. Both crews are already proven to be in
+// the caller's workspace, so naming them discloses nothing new.
+func (h *CrewMessagingHandler) sharedFilesRefusal(ctx context.Context, from, to string, write bool) string {
+	var fromName, toName, linkFrom, direction, forward, reverse string
+	err := h.db.QueryRowContext(ctx, `SELECT a.name, b.name, cc.from_crew_id, cc.direction, cc.forward_file_access, cc.reverse_file_access
+		FROM crew_connections cc
+		JOIN crews a ON a.id = ? AND a.deleted_at IS NULL
+		JOIN crews b ON b.id = ? AND b.deleted_at IS NULL
+		WHERE cc.status = 'active' AND cc.workspace_id = a.workspace_id AND a.workspace_id = b.workspace_id
+		  AND ((cc.from_crew_id = ? AND cc.to_crew_id = ?) OR (cc.from_crew_id = ? AND cc.to_crew_id = ?))
+		LIMIT 1`, from, to, from, to, to, from).Scan(&fromName, &toName, &linkFrom, &direction, &forward, &reverse)
+	action := "read files shared by"
+	if write {
+		action = "deliver files to"
+	}
+	if err != nil {
+		// The callers already proved both crews are in the caller's
+		// workspace; the join repeats that, so a name from another
+		// workspace can never reach the message.
+		var a, b string
+		_ = h.db.QueryRowContext(ctx, `SELECT a.name, b.name FROM crews a
+			JOIN crews b ON b.id = ? AND b.workspace_id = a.workspace_id AND b.deleted_at IS NULL
+			WHERE a.id = ? AND a.deleted_at IS NULL`, to, from).Scan(&a, &b)
+		if a == "" || b == "" {
+			return "no active link to the target crew"
+		}
+		return fmt.Sprintf("%s is not linked to %s, so it cannot %s %s. A workspace admin can link the crews in Settings > Crew links.", a, b, action, b)
+	}
+	level := forward
+	if linkFrom != from {
+		if direction != "bidirectional" {
+			return fmt.Sprintf("The link between %s and %s is one-way, from %s to %s, so %s cannot %s %s.", fromName, toName, toName, fromName, fromName, action, toName)
+		}
+		level = reverse
+	}
+	allows := "work only"
+	if level == "read" {
+		allows = "viewing files"
+	}
+	return fmt.Sprintf("The link from %s to %s allows %s, so %s cannot %s %s. A workspace admin can change it to %s in Settings > Crew links, or with `crewship crew file-access`.",
+		fromName, toName, allows, fromName, action, toName, map[bool]string{true: "Deliver files", false: "View files"}[write])
 }

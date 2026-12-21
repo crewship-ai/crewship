@@ -76,8 +76,9 @@ services:
   # Read docs/guides/docker-socket-proxy.mdx before relying on this. The
   # short version: the proxy filters by URL path, never by request body, so
   # it CANNOT stop a `Privileged: true` container being created -- we need
-  # ContainerCreate and exec to do our job at all. The workspace
-  # allow_privileged_credentials flag is the fence for that, not this file.
+  # ContainerCreate and exec to do our job at all. CREWSHIP_ALLOW_PRIVILEGED_CREWS
+  # (off, not set here) and the workspace allow_privileged_credentials flag
+  # are the fence for that, not this file.
   #
   # The list below is derived from the source and gated in CI:
   #

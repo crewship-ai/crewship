@@ -515,6 +515,7 @@ func init() {
 	crewListCmd.Flags().String("q", "", "Server-side search on name and slug (case-insensitive substring)")
 
 	crewConnectCmd.Flags().String("direction", "bidirectional", "Connection direction: bidirectional or unidirectional")
+	crewConnectCmd.Flags().String("file-access", "none", "Shared-file access in each direction the link allows: none (Work only), read (View files) or read_write (Deliver files)")
 
 	crewStatusCmd.Flags().String("assigned-to", "", "Only assignments to this agent (slug or id, in this workspace)")
 	crewStatusCmd.Flags().String("status", "", "Only assignments in these statuses, comma-separated (PENDING, QUEUED, RUNNING, COMPLETED, FAILED, CANCELLED)")

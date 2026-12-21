@@ -170,10 +170,10 @@ The sidecar (`internal/sidecar/`) is an HTTP proxy running inside each crew cont
 
 | Mode | Behavior |
 |------|----------|
-| **restricted** (default for new crews) | Only allow connections to allowlisted domains (the default allowed domains below + any the crew adds) |
-| **free** | Allow all outbound connections (opt in per crew) |
+| **restricted** (*Provider APIs only*, or *Selected hosts* with an allowlist) | Only allow connections to allowlisted domains (the default allowed domains below + any the crew adds) |
+| **free** (*Open network*) | Allow all outbound connections, including private network and localhost addresses; cloud metadata stays blocked |
 
-New crews default to **restricted** with an empty allowlist (fail-safe defaults) — the default allowed domains below still make LLM/CLI providers reachable, so agents work out of the box while arbitrary egress is denied. This default applies to **every** creation path (dashboard wizard, API/CLI, recipes, crew-template deploy, onboarding, internal) via a single shared default, so no path silently creates a `free` crew. A denied request emits a `network.egress` journal entry (visible in Crow's Nest) naming the policy, so the operator can add the host to `allowed_domains`. Crews created before this change keep their existing `free` mode (grandfathered).
+A crew created without a network mode gets **restricted** with an empty allowlist (fail-safe default) — the default allowed domains below still make LLM/CLI providers reachable, so agents work out of the box while arbitrary egress is denied. API, CLI, manifests, recipes, crew-template deploy, onboarding and internal paths share this one default. The web wizard asks instead and proposes **Open network**. A denied request emits a `network.egress` journal entry (visible in Crow's Nest) naming the policy, so the operator can add the host to `allowed_domains`. Crews that were still `free` from before were moved to `restricted` on upgrade (migration v148). See [Container isolation](/security/container-isolation#network-policy).
 
 **Externally-triggered runs are always confined:** a webhook-initiated run executes under `restricted` egress regardless of the crew's own mode (the payload comes from outside the trust boundary), while the crew's `allowed_domains` still apply.
 

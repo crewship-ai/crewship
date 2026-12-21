@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
@@ -10,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/crewship-ai/crewship/internal/keeper/gatekeeper"
+	"github.com/crewship-ai/crewship/internal/llm"
 )
 
 func TestPhase2VaultCredentialBoot(t *testing.T) {
@@ -33,16 +35,25 @@ func TestPhase2VaultCredentialBoot(t *testing.T) {
 		io.WriteString(w, `{"content":[{"type":"text","text":"{\"decision\":\"ALLOW\",\"reason\":\"fixture\",\"risk_score\":1}"}]}`)
 	}))
 	defer fake.Close()
-	// The hosted provider fixes its URL. Route its test connection directly
-	// to the in-process fixture, preserving the provider's request headers.
-	old := http.DefaultTransport
-	tr := old.(*http.Transport).Clone()
+	// The hosted provider fixes its URL. Give the override a client of its own
+	// that dials the in-process fixture, keeping the provider's request headers.
+	// Redirecting http.DefaultTransport instead also caught whatever else in the
+	// test binary dialled HTTPS meanwhile, and its key landed in the channel.
+	tr := http.DefaultTransport.(*http.Transport).Clone()
 	tr.Proxy = nil
 	tr.DialTLSContext = func(ctx context.Context, _, _ string) (net.Conn, error) {
 		return (&net.Dialer{}).DialContext(ctx, "tcp", fake.Listener.Addr().String())
 	}
-	http.DefaultTransport = tr
-	t.Cleanup(func() { http.DefaultTransport = old })
+	client := &http.Client{Transport: tr}
+	t.Cleanup(tr.CloseIdleConnections)
+	old := buildAuxProvider
+	buildAuxProvider = func(m llm.AuxModel, _ string, apiKey string) (llm.Provider, error) {
+		if m.Provider != "anthropic" || apiKey == "" {
+			return nil, fmt.Errorf("unexpected aux build %s with key set=%t", m.Provider, apiKey != "")
+		}
+		return llm.NewAnthropicWith(llm.AnthropicConfig{APIKey: apiKey, Client: client}), nil
+	}
+	t.Cleanup(func() { buildAuxProvider = old })
 	ev := build()
 	if ev.behavior == nil || ev.skillReview == nil || vault.callCount() != 0 {
 		t.Fatal("named vault slots must boot without reading their keys")

@@ -61,6 +61,29 @@ type State struct {
 	// message can stop it (the hub keys cancels by user and chat), so this is
 	// that message's author.
 	StoppedBy string `json:"stopped_by,omitempty"`
+	// HeldReason is set while the work ledger still holds the chat's turn
+	// although no run streams on this server: "needs_reconciliation" when the
+	// server lost track of the run (a restart while its runtime may still
+	// exist). Status is then running, because the turn still occupies the
+	// chat and its agent; it is never reported as finished.
+	HeldReason string `json:"held_reason,omitempty"`
+	// WorkID is the work item that holds the turn (HeldReason), so a reader
+	// can run `crewship work get <work_id>`.
+	WorkID string `json:"work_id,omitempty"`
+}
+
+// HeldNeedsReconciliation is the HeldReason of a turn whose work item waits
+// for reconciliation.
+const HeldNeedsReconciliation = "needs_reconciliation"
+
+// Held is a chat turn the work ledger still holds.
+type Held struct {
+	// WorkID is the holding work item; empty means nothing holds the chat.
+	WorkID string
+	// RunID is the run of its current attempt, when known.
+	RunID string
+	// Reason is the HeldReason to report.
+	Reason string
 }
 
 // Cause is why a run ended without finishing.
@@ -143,6 +166,9 @@ type Inputs struct {
 	// user message and returns its id and outcome. Optional; used only when
 	// the transcript ends with a user message that has no reply.
 	LatestRun func() (string, Outcome)
+	// HeldTurn reports a turn of this chat the work ledger still holds
+	// (needs reconciliation). Optional. Asked only when no run streams here.
+	HeldTurn func() Held
 }
 
 // RecoveryMessagePrefix is the id prefix of the system turn that boot
@@ -160,6 +186,19 @@ func Derive(in Inputs) State {
 		st.Status = Running
 		st.RunID = in.ActiveRunID
 		return st
+	}
+	if in.HeldTurn != nil {
+		// The ledger is the truth about a turn the server lost track of:
+		// the transcript may end with anything (an error turn, a stale
+		// answer), and reading it would say "finished" while the agent
+		// and the chat stay held.
+		if held := in.HeldTurn(); held.WorkID != "" {
+			st.Status = Running
+			st.RunID = held.RunID
+			st.WorkID = held.WorkID
+			st.HeldReason = held.Reason
+			return st
+		}
 	}
 	if len(in.Tail) == 0 {
 		return st

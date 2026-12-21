@@ -119,7 +119,7 @@ PUT /api/v1/agents/{agentId}/files/save?path={filePath}
 PUT /api/v1/crews/{crewId}/files/save?path={filePath}
 ```
 
-The request body contains the raw file content. The `path` query parameter specifies the destination path inside the container.
+The request body contains the raw file content. The `path` query parameter specifies the destination path inside the container. A file may be up to the instance upload limit, 80 MiB by default (`uploads.file_mib`, set under **Admin → Infrastructure → Limits**). Only Excel workbooks may go above 80 MiB, up to 256 MiB. Every API response carries the current limit in `X-Crewship-Upload-Limit-MiB`.
 
 <Note>
   File save operations require the `create` permission (MANAGER role or above). MEMBER and VIEWER role users cannot upload files.

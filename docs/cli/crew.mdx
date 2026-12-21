@@ -421,7 +421,7 @@ crewship crew network allow ops httpbin.org "*.github.com"
 crewship crew network remove ops httpbin.org        # applies at once; running work stops
 crewship crew network access ops providers          # Provider APIs only, clears the list
 crewship crew network access ops hosts              # Selected hosts; needs at least one allowed host
-crewship crew network access ops open               # Open internet (owner or admin); removes and lists the hosts
+crewship crew network access ops open               # Open network (owner or admin); removes and lists the hosts
 crewship crew network private ops on                # private and LAN addresses (owner or admin)
 crewship crew network requests                      # requests you can approve (your Inbox)
 crewship crew network requests ops                  # every request for one crew
@@ -730,11 +730,15 @@ Create a connection between two crews.
 ```bash
 crewship crew connect <crew-slug-A> <crew-slug-B>
 crewship crew connect backend-team frontend-team --direction unidirectional
+crewship crew connect backend-team frontend-team --file-access read_write
 ```
+
+A new link starts at **Work only** (`none`) shared-file access, as in Settings.
 
 | Flag | Type | Default | Description |
 |------|------|---------|-------------|
 | `--direction` | `string` | `bidirectional` | Connection direction: `bidirectional` or `unidirectional`. |
+| `--file-access` | `string` | `none` | Shared-file access in each direction the link allows: `none` (Work only), `read` (View files) or `read_write` (Deliver files). |
 
 ### `crewship crew disconnect`
 
@@ -751,7 +755,9 @@ crewship crew connections --format json
 crewship crew file-access <connection-id> <requester-crew-slug> read <access-version>
 ```
 
-Levels: `none`, `read`, `read_write` (read plus delivery into the recipient’s incoming folder).
+Levels: `none`, `read`, `read_write` (read plus delivery into the recipient’s
+`shared/incoming/<sending crew slug>/` folder). Agents deliver with `curl -sS -F path=<name> -F file=@<file> http://localhost:9119/connections/<crew slug>/files` from inside the crew.
+The folder takes the sending crew's slug at delivery time: after a crew's slug changes, new deliveries go to a new folder and earlier ones stay where they are.
 Requires MANAGER+ and the current `access_version` from the connection. A stale version is rejected;
 reload instead of overwriting another administrator’s change. This does not grant shell or credential
 access and does not change task/message permissions. Existing connections retain their historical
@@ -961,8 +967,9 @@ every one on save — see
 [Container isolation → Runtime escape hatches](/security/container-isolation).
 
 ```bash
-# Run the crew container privileged (403 unless the workspace has
-# allow_privileged_credentials set — this is deliberately hard to do)
+# Run the crew container privileged (403 unless the server sets
+# CREWSHIP_ALLOW_PRIVILEGED_CREWS=true and the workspace has
+# allow_privileged_credentials; workspace OWNER or instance admin only)
 crewship crew config <slug-or-id> --privileged
 
 # Add a single capability instead. Only NET_BIND_SERVICE is grantable
@@ -978,8 +985,8 @@ crewship crew config <slug-or-id> --init-hook ""
 
 | Flag | Type | Default | Description |
 |------|------|---------|-------------|
-| `--privileged` | `bool` | `false` | Run the container privileged. Nulls `no-new-privileges`, drops the read-only rootfs, grants host device access. **Refused with `403`** unless the workspace has `allow_privileged_credentials` set. |
-| `--cap-add` | `[]string` | | Linux capabilities to add. Names normalize across `CAP_`/case forms. Only `NET_BIND_SERVICE` is accepted; broader caps are **refused with `400`** — use privileged mode so the escalation stays visible. Pass no values to clear. |
+| `--privileged` | `bool` | `false` | Run the container privileged. Nulls `no-new-privileges`, drops the read-only rootfs, grants host device access. **Refused with `403`** unless the server sets `CREWSHIP_ALLOW_PRIVILEGED_CREWS=true` and the workspace has `allow_privileged_credentials`. Only the workspace OWNER or an instance administrator can turn it on. Both settings are checked again at every container start. |
+| `--cap-add` | `[]string` | | Linux capabilities to add. Names normalize across `CAP_`/case forms. Only `NET_BIND_SERVICE` is accepted; broader caps are **refused with `400`** — use privileged mode so the escalation stays visible. Only the workspace OWNER or an instance administrator can add or change capabilities. Pass no values to clear. |
 | `--init` | `bool` | | **Deprecated no-op.** A tiny init as PID 1 (docker `--init`) is always enabled for crew containers, so there is nothing to switch. The flag is still accepted — it prints a warning and changes nothing — and will be removed in a future release. |
 | `--init-hook` | `string` | | Path to a shell script stored as `postStartCommand` and run on **every** container start as the agent user. Pass an empty value (`--init-hook ""`) to remove it. |
 
@@ -1130,7 +1137,7 @@ and any required CLI startup checks still run during provisioning.
 
 ## `crewship crew rebuild`
 
-Force a new build without reusing the build cache. The previous selected image remains available until the new build succeeds. An input mise lock still pins dependencies; update the lock explicitly to change those versions. This command does not replace a running container. Streams live progress unless `--no-watch` is passed. The watcher retries timed-out status reads up to twice in a row.
+Force a new build without reusing the build cache. The previous selected image remains available until the new build succeeds. An input mise lock still pins dependencies; update the lock explicitly to change those versions. This command does not replace a running container. After a rejected catalog CLI version check the crew keeps its selected revision until its environment definition or the catalog selection changes; `crewship crew rebuild` retries. Streams live progress unless `--no-watch` is passed. The watcher retries timed-out status reads up to twice in a row.
 
 ```bash
 crewship crew rebuild <slug-or-id>

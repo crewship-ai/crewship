@@ -61,16 +61,9 @@ something to find. Everything else here runs without a model: chips, the form
 sheet, the rendered preview, the upload, the provenance line and every CLI
 command are client-and-server work.
 
-**An agent with a crew, and a writable output tree.** An attachment lands in
-`/output/<agent-slug>/attachments/…`, so the agent must have a `crew_id` — an
-agent with none answers `404 Agent not found` on upload, not a friendlier error.
-It does **not** need a running crew. The server writes the bytes host-side
-first, and only replays the write through the crew container when the host write
-comes back with a permission error — which is what happens once a crew has been
-provisioned and chowned its trees to uid 1001. So a never-provisioned crew
-uploads fine, and a provisioned-then-stopped crew answers `409` with the remedy
-in the message. Know which of the two you are standing on before you promise
-either.
+**An agent.** An attachment is stored in the server's attachment store,
+outside every container, so the crew does not need to be running. The agent
+gets the attachment id and saves the file with `crewship agent attachment save`.
 
 **A form configured on the agent.** The questionnaire step has nothing to show
 until one exists. Step 0 checks.
@@ -654,27 +647,25 @@ The sheet surfaces one problem at a time; the CLI prints them all.
 Make something over the cap and try to attach it in the browser:
 
 ```bash
-head -c 27000000 /dev/urandom > big.bin   # the cap is 25 MiB = 26,214,400 bytes
+head -c 90000000 /dev/urandom > big.bin   # the default limit is 80 MiB = 83,886,080 bytes
 ```
 
 The composer refuses it before anything is uploaded, with a toast reading
-`big.bin exceeds 25 MB` — and **no chip appears**, because nothing was attached.
-The same bound is enforced again server-side, which is what the CLI meets:
+`big.bin exceeds 80 MiB` — and **no chip appears**, because nothing was attached.
+The CLI checks the same bound before it sends anything, and the server checks it again:
 
 ```bash
 crewship chat attach cht_abc123 ./big.bin
-# Error: API error (400): invalid multipart form or file too large (max 25MB)
+# Error: big.bin exceeds the 80 MiB limit
 ```
 
-One bound, enforced twice, and both say so.
+One bound, checked before and after sending, and every check says so.
 
-Contrast it with an upload that fails *after* reaching the network — a
-provisioned-but-stopped crew answers `409` with the remedy in the message. That
-one leaves an error chip on screen with a **Retry**, keeps the bytes in the
+Contrast it with an upload that fails *after* reaching the network, for
+example when the connection drops. That one leaves an error chip on screen with a **Retry**, keeps the bytes in the
 browser so Retry has something to send, and refuses the Send while it is there:
 a composer that visibly holds a file and does nothing when you press Send was
-the original defect. It needs a stopped crew to produce and is not scripted
-here.
+the original defect. It is not scripted here.
 
 </Step>
 

@@ -14,7 +14,13 @@ before I file an issue?" workflow.
 
 ```bash
 crewship doctor [--codex-crew ID] [--fix] [--json] [--no-color]
+crewship doctor cleanup
+crewship doctor execution-origins
 ```
+
+Any other word after `doctor` is an error (`unknown command`). Earlier
+versions ignored it and ran every check, so `crewship doctor codex` looked
+like an answer about Codex.
 
 | Flag | Type | Default | Description |
 |------|------|---------|-------------|
@@ -35,6 +41,31 @@ into a healthcheck without false alarms on transient external state
 (for example, GitHub Releases temporarily unavailable). FAIL means a core
 requirement for starting Crewship is missing or broken; treat the
 non-zero exit as a hard gate.
+
+## When the server runs elsewhere
+
+The CLI often runs where the server does not keep its data: on a Docker
+Compose host (the server is in the `crewship` container), on a laptop pointed
+at a remote server, or as your own user next to a deb/rpm service that keeps
+its data in `/var/lib/crewship`. When the configured server answers and this
+CLI sees no Crewship database, the rows that read the server's own files
+(*data directory*, *data dir writable*, *db migration version*, *sidecar
+binary*, *NEXTAUTH_SECRET*, *data dir perms*, *telemetry status*, *disk
+space (data)*) show **INFO** instead of a
+warning such as "database file does not exist (crewshipd has never run)",
+and point to where they can be checked:
+
+```bash
+docker compose exec crewship crewship doctor                     # Docker Compose
+sudo -u crewship CREWSHIP_DATA_DIR=/var/lib/crewship crewship doctor   # deb/rpm
+```
+
+A PASS stays as it is. A container runtime fault becomes INFO only when the
+server is on another machine; with a server on this machine's loopback it
+stays a FAIL, because the runtime may be the server's own.
+
+The *Next steps* footer (`crewship start`, open the browser, onboarding) is
+printed only when the server does not answer and nothing failed.
 
 ## Check categories
 
@@ -72,6 +103,25 @@ each candidate socket; the first reachable one wins.
 - **PASS** — runtime detected; agents can run.
 - **FAIL** — no runtime found. Install one; see [Install — container
   runtime requirement](/guides/install).
+- **FAIL** with `Docker API at tcp://… did not answer` — `DOCKER_HOST` names a
+  daemon on the network and it did not answer. Under Docker Compose that is
+  the socket proxy, not the Docker Engine: check it with
+  `docker compose ps docker-socket-proxy` and start it with
+  `docker compose up -d docker-socket-proxy`.
+
+### Disk space
+
+Free space where Crewship keeps its data and, when the Docker daemon stores
+images on this machine's filesystem, where it keeps images. A full disk
+stops SQLite writes, image pulls and crew builds in ways that read like other
+faults.
+
+- **PASS** — at least 5 GB free and under 90 % used.
+- **WARN** — under 5 GB free or 90 % used or more.
+- **FAIL** — under 1 GB free or 98 % used or more.
+
+The images row is left out when the daemon runs in a VM, behind a socket
+proxy or on another host: its storage is not on this machine's disk.
 
 ### Container runtime gaps
 
@@ -347,7 +397,7 @@ and `SERVER_NO_CHECKS`, all INFO.
 
 ## Example output
 
-PR #441 added a version + OS/arch header banner and a "Next steps" footer that points the operator at the three commands that actually move them forward (or at the troubleshooting page on FAIL). Presentation-only — no check behaviour changes.
+A version + OS/arch header banner, then one row per check. On FAIL the footer points at the troubleshooting page. The *Next steps* footer appears only when the server does not answer (a fresh install).
 
 ```
 $ crewship doctor

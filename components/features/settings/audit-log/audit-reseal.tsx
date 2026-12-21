@@ -169,7 +169,7 @@ function ChainBlock({ scope, chain, workspaceName }: { scope: ResealScope; chain
         <p className="text-muted-foreground">
           {scope === "workspace"
             ? "A workspace OWNER can start the new segment in Settings › Audit log."
-            : "The instance owner can start the new segment."}
+            : "The instance owner can start the new segment, or an instance administrator when the server names no owner."}
         </p>
       )}
     </div>
