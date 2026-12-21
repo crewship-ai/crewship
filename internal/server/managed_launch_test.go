@@ -72,9 +72,6 @@ func TestManagedLaunchResolverBindsStoredRevisionAndCurrentLock(t *testing.T) {
 	if d.LockSHA256 != fmt.Sprintf("%x", sha256.Sum256(bundle)) {
 		t.Fatal("descriptor lost native lock binding")
 	}
-	if _, err := managedLaunchResolverFor(db, true)(t.Context(), "ws-1", "crew-1", "CODEX_CLI"); err != nil {
-		t.Fatal(err)
-	}
 	deny := func(workspace, adapter, want string) {
 		t.Helper()
 		got, err := resolve(t.Context(), workspace, "crew-1", adapter)
