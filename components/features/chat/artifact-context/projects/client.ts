@@ -209,6 +209,15 @@ export function fetchArtifactProject(workspaceId: string, slug: string, version?
   return artifactRequest(pagePath(slug, "", params), parseArtifactProject, { signal })
 }
 
+/** The files attached to one version. A list with anything unreadable in it is an error, never a shorter list. */
+export function fetchAttachedFiles(workspaceId: string, slug: string, version: number, signal?: AbortSignal): Promise<VersionFile[]> {
+  return artifactRequest(pagePath(slug, "", { workspace_id: workspaceId, version: String(version) }), raw => {
+    if (!object(raw) || !object(raw.manifest) || raw.manifest.version !== version || !Array.isArray(raw.attached_files)) return null
+    const files = raw.attached_files.map(parseVersionFile)
+    return files.every((file): file is VersionFile => file !== null) ? files : null
+  }, { signal })
+}
+
 export function restoreArtifactVersion(workspaceId: string, slug: string, body: { base_version: number; version: number }): Promise<{ version: number; actor?: string }> {
   return artifactRequest(pagePath(slug, "/restore", { workspace_id: workspaceId }), raw => object(raw) && int(raw.version) ? { version: raw.version, ...(str(raw.actor) ? { actor: raw.actor } : {}) } : null, { method: "POST", body })
 }

@@ -1,0 +1,57 @@
+// Nobody shares files they were not told about.
+import { cleanup, fireEvent, render, screen } from "@testing-library/react"
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
+import { afterEach, expect, it, vi } from "vitest"
+import { ShareVersionConfirm } from "../sharing/share-files"
+
+const request = vi.hoisted(() => vi.fn())
+vi.mock("@/lib/api-fetch", () => ({ apiFetch: request }))
+vi.mock("@/hooks/use-auth", () => ({ useSessionSafe: () => ({ data: { user: { id: "me" } }, status: "authenticated" }) }))
+afterEach(() => { cleanup(); request.mockReset() })
+
+const file = (path: string, size: number) => ({ path, sha256: "a".repeat(64), size, media_type: "application/pdf", inline: true })
+const answer = (attached_files: unknown, version = 3) => async () => Response.json({ manifest: { version }, attached_files })
+const ask = () => {
+  const onShare = vi.fn()
+  render(<QueryClientProvider client={new QueryClient()}>
+    <ShareVersionConfirm workspaceId="w" slug="site" version={3} pending={false} onShare={onShare} onCancel={() => {}} />
+  </QueryClientProvider>)
+  return onShare
+}
+const share = () => screen.getByRole("button", { name: "Share v3" })
+
+it("names the version's files with their sizes and who can download them", async () => {
+  request.mockImplementation(answer([file("docs/plan.pdf", 2048), file("a.pdf", 10), file("b.pdf", 20)]))
+  const onShare = ask()
+  expect(share()).toBeDisabled()
+  expect(await screen.findByText("Includes 3 attached files")).toBeInTheDocument()
+  expect(screen.getByText("Everyone who can open this artifact can download them.")).toBeInTheDocument()
+  expect(screen.getByText("docs/plan.pdf").closest("li")).toHaveTextContent("2")
+  expect(screen.getByText("docs/plan.pdf").closest("details")).not.toHaveAttribute("open")
+  expect(request.mock.calls[0][0]).toBe("/api/v1/pages/site/artifact?workspace_id=w&version=3")
+  fireEvent.click(share()); fireEvent.click(share())
+  expect(onShare).toHaveBeenCalledTimes(1)
+})
+
+it("says nothing about files when the version has none", async () => {
+  request.mockImplementation(answer([]))
+  ask()
+  await vi.waitFor(() => expect(share()).toBeEnabled())
+  expect(screen.queryByText(/attached/)).toBeNull()
+})
+
+it.each([
+  ["the server fails", async () => new Response("{}", { status: 500 })],
+  ["the list is missing", answer(undefined)],
+  ["an entry cannot be read", answer([file("a.pdf", 1), { path: "b.pdf" }])],
+  ["it is another version's list", answer([], 2)],
+])("does not share when %s, until a new try lists the files", async (_, broken) => {
+  request.mockImplementation(broken)
+  ask()
+  expect(await screen.findByRole("alert")).toHaveTextContent("could not be listed")
+  expect(share()).toBeDisabled()
+  request.mockImplementation(answer([file("a.pdf", 1)]))
+  fireEvent.click(screen.getByRole("button", { name: "Try again" }))
+  expect(await screen.findByText("Includes 1 attached file")).toBeInTheDocument()
+  expect(share()).toBeEnabled()
+})

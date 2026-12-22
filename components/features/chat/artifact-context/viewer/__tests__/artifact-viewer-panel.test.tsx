@@ -3,7 +3,9 @@ vi.mock("@/lib/local-draft-seal", () => ({
  createLocalDraftCipher: async () => ({ seal: async (text:string) => text, open: async (text:string) => text, close() {} }),
  forgetLocalDraftPage() {}, isSealedLocalDraft: () => true, LocalDraftReadRevoked: class extends Error {},
 }))
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
+import { act, cleanup, fireEvent, render as renderPlain, screen, waitFor, within } from "@testing-library/react"
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
+import type { ReactElement } from "react"
 import { purgeOtherArtifactDrafts, setArtifactDraftStore } from "@/lib/artifact-drafts"
 import { afterEach, beforeEach, expect, it, vi } from "vitest"
 import type { ArtifactComment, ArtifactProjectSnapshot } from "../../projects/types"
@@ -39,7 +41,16 @@ vi.mock("../artifact-slides-preview", () => ({ ArtifactSlidesPreview: () => <div
 vi.mock("../artifact-interactive-preview", () => ({ ArtifactInteractivePreview: (props: { canWrite: boolean; codeVersion: number; rememberViewerPrefs?: boolean }) => <div data-viewer-filters={String(Boolean(props.rememberViewerPrefs))}>Interactive runtime canWrite={String(props.canWrite)} v{props.codeVersion}</div> }))
 
 import { ArtifactViewerPanel, commentQueueChip } from "../artifact-viewer-panel"
-import { parseArtifactProject } from "../../projects/client"
+import * as projectClient from "../../projects/client"
+
+const { parseArtifactProject } = projectClient
+const render = (view: ReactElement) => renderPlain(view, { wrapper: ({ children }) => <QueryClientProvider client={new QueryClient()}>{children}</QueryClientProvider> })
+/** The attached files are listed before Share can be pressed. */
+async function confirmShare() {
+  await waitFor(() => expect(screen.getByRole("button", { name: "Share v3" })).toBeEnabled())
+  expect(projectClient.fetchAttachedFiles).toHaveBeenCalledWith("ws1", "launch", 3, expect.anything())
+  fireEvent.click(screen.getByRole("button", { name: "Share v3" }))
+}
 
 const html = (name: string) => ({ path: name, content: `<body><h1 id="hero">Big  idea</h1>${name}</body>`, media_type: "text/html" })
 function snap(patch: Partial<ArtifactProjectSnapshot> = {}): ArtifactProjectSnapshot {
@@ -60,6 +71,7 @@ const err = (status: number, code: string) => Object.assign(new Error(code), { s
 beforeEach(() => {
   // Only desktop Chrome runs an App; elsewhere it shows its static view.
   vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Chrome/130.0")
+  vi.spyOn(projectClient, "fetchAttachedFiles").mockResolvedValue([])
   state.userId = "user-me"
   state.target = { slug: "launch" }
   state.snapshot = { data: snap(), isLoading: false, error: null, refetch: vi.fn() }
@@ -114,7 +126,9 @@ it("switches to the shared version and offers to share the latest", async () => 
   render(<ArtifactViewerPanel />)
   expect(screen.getByText(/You see the shared version v2, the one people with the link get. Latest is v3./)).toBeInTheDocument()
   expect(screen.queryByRole("button", { name: "Select" })).toBeNull()
-  fireEvent.click(screen.getByRole("button", { name: "Share v3" }))
+  fireEvent.click(screen.getByRole("button", { name: "Share v3…" }))
+  expect(state.share).not.toHaveBeenCalled()
+  await confirmShare()
   expect(state.share).toHaveBeenCalledWith({ base_version: 3, version: 3 }, expect.anything())
 })
 
@@ -332,7 +346,7 @@ it("shares only when the viewer can write, after confirming", async () => {
   render(<ArtifactViewerPanel />)
   fireEvent.click(screen.getByRole("button", { name: "Share" }))
   expect(screen.getByText(/People with access will see v3. Later versions stay private until you share them./)).toBeInTheDocument()
-  fireEvent.click(screen.getByRole("button", { name: "Share v3" }))
+  await confirmShare()
   expect(state.share).toHaveBeenCalledWith({ base_version: 3, version: 3 }, expect.anything())
   cleanup()
   state.snapshot.data = snap({ can_write: false, versions: [] })

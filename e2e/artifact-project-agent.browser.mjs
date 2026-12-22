@@ -97,6 +97,7 @@ try {
  await page.getByLabel("Version",{exact:true}).selectOption("2")
  const shareResponse=page.waitForResponse(response=>response.url().includes("/artifact/share")&&response.request().method()==="POST")
  await page.getByRole("button",{name:"Share version 2",exact:true}).click()
+ await page.getByRole("button",{name:"Share v2",exact:true}).click()
  assert.equal((await shareResponse).status(),200)
  response=await owner.request.post(`${fixture.server}/__fixture/reader`,{headers:{"X-Fixture-Control":"synthetic-project-control"}})
  assert.equal(response.status(),204)
