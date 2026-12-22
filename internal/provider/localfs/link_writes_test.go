@@ -87,16 +87,69 @@ func TestChangesDoNotFollowLinks(t *testing.T) {
 	}
 }
 
-// Deleting a link removes the link and leaves what it leads to.
+// Deleting a link removes the link and leaves what it leads to, wherever that
+// is.
 func TestDeleteRemovesTheLinkItself(t *testing.T) {
-	for _, name := range []string{"file", "absolute", "folder", "dangling"} {
+	outside := filepath.Join(t.TempDir(), "outside.txt")
+	if err := os.WriteFile(outside, []byte("outside"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"file", "absolute", "folder", "dangling", "other crew", "other crew folder", "outside", "outside folder", "loop"} {
 		p, base := linkedTree(t)
-		if err := p.Delete(context.Background(), "crewA/alex/"+name); err != nil {
+		other := filepath.Join(base, "crewB/sam")
+		if err := os.MkdirAll(other, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(other, "b.txt"), []byte("other"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		for link, target := range map[string]string{
+			"other crew": "../../crewB/sam/b.txt", "other crew folder": "../../crewB/sam",
+			"outside": outside, "outside folder": filepath.Dir(outside), "loop": "loop",
+		} {
+			if err := os.Symlink(target, filepath.Join(base, "crewA/alex", link)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		ctx, path := context.Background(), "crewA/alex/"+name
+		if err := p.Write(ctx, path, strings.NewReader("new")); !errors.Is(err, safepath.ErrLink) {
+			t.Errorf("%s: write %v, want ErrLink", name, err)
+		}
+		if !p.IsLink(ctx, path) || p.IsLink(ctx, "crewA/alex/own.txt") {
+			t.Errorf("%s: a link and a file are not told apart", name)
+		}
+		if err := p.Delete(ctx, path); err != nil {
 			t.Errorf("%s: %v", name, err)
 		}
-		if _, err := os.Lstat(filepath.Join(base, "crewA/alex", name)); !errors.Is(err, os.ErrNotExist) {
+		if _, err := os.Lstat(filepath.Join(base, path)); !errors.Is(err, os.ErrNotExist) {
 			t.Errorf("%s is still there: %v", name, err)
 		}
 		docsUntouched(t, base, "delete "+name)
+		for file, want := range map[string]string{outside: "outside", filepath.Join(other, "b.txt"): "other"} {
+			if body, err := os.ReadFile(file); err != nil || string(body) != want {
+				t.Errorf("delete %s changed %s: %q %v", name, file, body, err)
+			}
+		}
+	}
+}
+
+// Only the last element may lead out: a folder on the way still may not.
+func TestDeleteBehindALinkOutIsRefused(t *testing.T) {
+	p, base := linkedTree(t)
+	outside := t.TempDir()
+	victim := filepath.Join(outside, "victim.txt")
+	if err := os.WriteFile(victim, []byte("keep"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(base, "crewA/alex/out")); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{"crewA/alex/out/victim.txt", "..", "../x", "crewA/../.."} {
+		if err := p.Delete(context.Background(), path); err == nil {
+			t.Errorf("%s: accepted", path)
+		}
+	}
+	if _, err := os.Stat(victim); err != nil {
+		t.Error(err)
 	}
 }
