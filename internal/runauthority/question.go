@@ -42,7 +42,11 @@ type OriginWriter interface {
 	ExecContext(context.Context, string, ...any) (sql.Result, error)
 }
 
-func isPageQuestion(ctx context.Context, q Queryer, id, workspace string) (asked bool, err error) {
+// IsPageQuestion reports whether origin id carries a question about a page.
+func IsPageQuestion(ctx context.Context, q Queryer, id, workspace string) (asked bool, err error) {
+	if id == "" {
+		return false, nil
+	}
 	err = q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM execution_origins o`+OriginSourcesJoinSQL+`
  WHERE o.id=? AND o.workspace_id=? AND q.trigger_message_id<>'' AND (
   EXISTS(SELECT 1 FROM craft_agent_message_documents d WHERE d.message_id=q.trigger_message_id AND d.workspace_id=q.workspace_id AND d.source=?)
@@ -67,7 +71,7 @@ func KeepPageQuestions(ctx context.Context, db OriginWriter, id, workspace strin
 		if other == "" || slices.Contains(sources, other) {
 			continue
 		}
-		asked, err := isPageQuestion(ctx, db, other, workspace)
+		asked, err := IsPageQuestion(ctx, db, other, workspace)
 		if err != nil {
 			return "", err
 		}
@@ -102,7 +106,7 @@ func DropPageQuestions(ctx context.Context, db OriginWriter, id, workspace strin
 	if id == "" {
 		return "", nil
 	}
-	asked, err := isPageQuestion(ctx, db, id, workspace)
+	asked, err := IsPageQuestion(ctx, db, id, workspace)
 	if err != nil || !asked {
 		return id, err
 	}

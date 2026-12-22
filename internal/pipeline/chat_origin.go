@@ -19,28 +19,21 @@ func bindSaveOrigin(ctx context.Context, tx *sql.Tx, in *SaveInput, pipelineID s
 		}
 		in.ChatOriginID = o.ID
 	}
-	var bound string
-	if pipelineID != "" {
-		err := tx.QueryRowContext(ctx, `SELECT COALESCE(chat_origin_id,'') FROM pipelines WHERE id=?`, pipelineID).Scan(&bound)
-		if err != nil && !errors.Is(err, sql.ErrNoRows) {
-			return err
-		}
-		if in.ChatOriginID == "" {
-			in.ChatOriginID = bound
-			if savedByPerson(in) {
-				if in.ChatOriginID, err = runauthority.DropPageQuestions(ctx, tx, bound, in.WorkspaceID); err != nil {
-					return err
-				}
-			}
-		}
-	}
+	// Whose content this is: a person's, or an agent's from a known message. An
+	// agent whose run is unknown or has no person says nothing about it.
+	known := in.ChatOriginID != "" || savedByPerson(in)
+	person := savedByPerson(in)
 	if in.SourceRunID == "" && in.Publication != nil {
-		var origin string
-		if err := tx.QueryRowContext(ctx, `SELECT COALESCE(chat_origin_id,'') FROM pipeline_drafts WHERE id=? AND workspace_id=? AND revision=?`, in.Publication.ID, in.WorkspaceID, in.Publication.Revision).Scan(&origin); err != nil {
+		var origin, savedBy string
+		if err := tx.QueryRowContext(ctx, `SELECT COALESCE(chat_origin_id,''),updated_by FROM pipeline_drafts WHERE id=? AND workspace_id=? AND revision=?`, in.Publication.ID, in.WorkspaceID, in.Publication.Revision).Scan(&origin, &savedBy); err != nil {
 			if errors.Is(err, sql.ErrNoRows) {
 				return ErrDraftConflict
 			}
 			return err
+		}
+		// Publishing a draft is not saving it: the content is its last editor's.
+		if draftSavedByAgent(savedBy) {
+			known, person = false, false
 		}
 		if origin != "" {
 			in.ChatOriginID = origin
@@ -49,13 +42,43 @@ func bindSaveOrigin(ctx context.Context, tx *sql.Tx, in *SaveInput, pipelineID s
 			}
 		}
 	}
+	var bound string
 	if pipelineID != "" {
-		if _, err := tx.ExecContext(ctx, `UPDATE pipelines SET chat_origin_id=? WHERE id=?`, nullableStr(in.ChatOriginID), pipelineID); err != nil {
+		err := tx.QueryRowContext(ctx, `SELECT COALESCE(chat_origin_id,'') FROM pipelines WHERE id=?`, pipelineID).Scan(&bound)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return err
 		}
-		return releaseSchedules(ctx, tx, in, pipelineID, bound)
+		if in.ChatOriginID == "" {
+			in.ChatOriginID = bound
+			if person {
+				if in.ChatOriginID, err = runauthority.DropPageQuestions(ctx, tx, bound, in.WorkspaceID); err != nil {
+					return err
+				}
+			}
+		}
 	}
-	return nil
+	asked, err := runauthority.IsPageQuestion(ctx, tx, in.ChatOriginID, in.WorkspaceID)
+	if err != nil {
+		return err
+	}
+	in.leavesQuestion = known && !asked
+	if pipelineID == "" {
+		return nil
+	}
+	if asked {
+		// A question about another page adds to the one the routine is from.
+		if in.ChatOriginID, err = runauthority.KeepPageQuestions(ctx, tx, in.ChatOriginID, in.WorkspaceID, bound); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE pipelines SET chat_origin_id=? WHERE id=?`, nullableStr(in.ChatOriginID), pipelineID); err != nil {
+		return err
+	}
+	// A published draft with another origin was saved outside the question.
+	if bound == "" || asked || (!in.leavesQuestion && in.ChatOriginID == bound) {
+		return nil
+	}
+	return releaseSchedulesOf(ctx, tx, in.WorkspaceID, pipelineID, bound)
 }
 
 // savedByPerson: a person saves the routine, not an agent whose run is unknown.
@@ -63,18 +86,36 @@ func savedByPerson(in *SaveInput) bool {
 	return in.SourceRunID == "" && (in.Author.Via == AuthoredViaUser || in.Author.Via == AuthoredViaImported)
 }
 
-// releaseSchedules lets the schedules saved together with a routine from a
-// question about a page follow it when the routine is saved again outside that
-// question.
-func releaseSchedules(ctx context.Context, tx *sql.Tx, in *SaveInput, pipelineID, bound string) error {
-	if bound == "" {
-		return nil
+// bindVersionOrigin: the save repeats the content of a version. When it takes the
+// content out of a question about a page, the version leaves it too. Otherwise
+// the routine is again from the question the version came from.
+func bindVersionOrigin(ctx context.Context, tx *sql.Tx, in SaveInput, pipelineID string, version int) error {
+	if in.leavesQuestion {
+		return releaseVersion(ctx, tx, in.WorkspaceID, pipelineID, version, in.ChatOriginID)
 	}
-	// Still a question: the same one, or the routine was saved from another.
-	if kept, err := runauthority.DropPageQuestions(ctx, tx, in.ChatOriginID, in.WorkspaceID); err != nil || kept != in.ChatOriginID {
+	var stored string
+	if err := tx.QueryRowContext(ctx, `SELECT COALESCE(chat_origin_id,'') FROM pipeline_versions WHERE pipeline_id=? AND version=?`, pipelineID, version).Scan(&stored); err != nil {
 		return err
 	}
-	return releaseSchedulesOf(ctx, tx, in.WorkspaceID, pipelineID, bound)
+	origin, err := withVersionQuestion(ctx, tx, in.WorkspaceID, in.ChatOriginID, stored)
+	if err != nil || origin == in.ChatOriginID {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, `UPDATE pipelines SET chat_origin_id=? WHERE id=?`, origin, pipelineID)
+	return err
+}
+
+// withVersionQuestion is binding origin with the question about a page that a
+// version was saved from. A routine without a binding takes the version's.
+func withVersionQuestion(ctx context.Context, tx *sql.Tx, workspace, origin, version string) (string, error) {
+	if origin != "" {
+		return runauthority.KeepPageQuestions(ctx, tx, origin, workspace, version)
+	}
+	asked, err := runauthority.IsPageQuestion(ctx, tx, version, workspace)
+	if err != nil || !asked {
+		return "", err
+	}
+	return version, nil
 }
 
 // releaseSchedulesOf takes the routine's schedules out of the questions the
@@ -119,10 +160,13 @@ func releaseSchedulesOf(ctx context.Context, tx *sql.Tx, workspace, pipelineID, 
 // off and an agent's edit do not.
 func scheduleOrigin(ctx context.Context, x runauthority.OriginWriter, in SaveScheduleInput, stored string) (string, error) {
 	if in.CreatorKind == ScheduleCreatorHuman && !in.KeepCreator {
-		if in.ChatOriginID != "" {
-			return in.ChatOriginID, nil
+		if in.ChatOriginID == "" {
+			return runauthority.DropPageQuestions(ctx, x, stored, in.WorkspaceID)
 		}
-		return runauthority.DropPageQuestions(ctx, x, stored, in.WorkspaceID)
+		// A draft an agent wrote for a question can carry the schedule.
+		if asked, err := runauthority.IsPageQuestion(ctx, x, in.ChatOriginID, in.WorkspaceID); err != nil || !asked {
+			return in.ChatOriginID, err
+		}
 	}
 	if in.ChatOriginID == "" {
 		return stored, nil
@@ -130,28 +174,35 @@ func scheduleOrigin(ctx context.Context, x runauthority.OriginWriter, in SaveSch
 	return runauthority.KeepPageQuestions(ctx, x, in.ChatOriginID, in.WorkspaceID, stored)
 }
 
-// releaseVersion: the same content was saved again with origin next. A version
-// from a question about a page leaves it when next is not one; a version that is
-// from none never becomes one.
+// onceTriggerOrigin is the origin of the routine's one-time start id, which a new
+// save replaces. The rule is the one of a schedule.
+func onceTriggerOrigin(ctx context.Context, tx *sql.Tx, in SaveInput, trigger *TriggerInput, id string) (string, error) {
+	var stored string
+	if err := tx.QueryRowContext(ctx, `SELECT COALESCE(chat_origin_id,'') FROM pending_runs WHERE id=?`, id).Scan(&stored); err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return "", err
+	}
+	return scheduleOrigin(ctx, tx, SaveScheduleInput{WorkspaceID: in.WorkspaceID, ChatOriginID: in.ChatOriginID, CreatorKind: trigger.CreatorKind}, stored)
+}
+
+// releaseVersion: the content of the version was saved again outside a question
+// about a page, with origin next. A version from a question leaves it, and so do
+// the schedules pinned to it that were saved from the same one.
 func releaseVersion(ctx context.Context, tx *sql.Tx, workspace, pipelineID string, version int, next string) error {
 	var stored string
 	if err := tx.QueryRowContext(ctx, `SELECT COALESCE(chat_origin_id,'') FROM pipeline_versions WHERE pipeline_id=? AND version=?`, pipelineID, version).Scan(&stored); err != nil {
 		return err
 	}
-	if stored == "" || stored == next {
-		return nil
-	}
 	released, err := runauthority.DropPageQuestions(ctx, tx, stored, workspace)
 	if err != nil || released == stored {
-		return err
-	}
-	if kept, err := runauthority.DropPageQuestions(ctx, tx, next, workspace); err != nil || kept != next {
 		return err
 	}
 	if next == "" {
 		next = released
 	}
-	_, err = tx.ExecContext(ctx, `UPDATE pipeline_versions SET chat_origin_id=? WHERE pipeline_id=? AND version=?`, next, pipelineID, version)
+	if _, err = tx.ExecContext(ctx, `UPDATE pipeline_versions SET chat_origin_id=? WHERE pipeline_id=? AND version=?`, next, pipelineID, version); err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, `UPDATE pipeline_schedules SET chat_origin_id=? WHERE target_pipeline_id=? AND target_pipeline_version=? AND chat_origin_id=?`, released, pipelineID, version, stored)
 	return err
 }
 
@@ -163,17 +214,24 @@ func rollbackOrigin(ctx context.Context, tx *sql.Tx, pipelineID, target string) 
 	if err := tx.QueryRowContext(ctx, `SELECT workspace_id,COALESCE(chat_origin_id,'') FROM pipelines WHERE id=?`, pipelineID).Scan(&workspace, &bound); err != nil {
 		return err
 	}
-	if bound == "" || bound == target {
+	if bound == target {
 		return nil
 	}
-	if err := releaseSchedulesOf(ctx, tx, workspace, pipelineID, bound); err != nil {
+	asked, err := runauthority.IsPageQuestion(ctx, tx, target, workspace)
+	if err != nil {
 		return err
+	}
+	// A version from another question does not take a schedule out of its own.
+	if bound != "" && !asked {
+		if err := releaseSchedulesOf(ctx, tx, workspace, pipelineID, bound); err != nil {
+			return err
+		}
 	}
 	next, err := runauthority.DropPageQuestions(ctx, tx, bound, workspace)
 	if err != nil {
 		return err
 	}
-	if next, err = runauthority.KeepPageQuestions(ctx, tx, next, workspace, target); err != nil || next == bound {
+	if next, err = withVersionQuestion(ctx, tx, workspace, next, target); err != nil || next == bound {
 		return err
 	}
 	_, err = tx.ExecContext(ctx, `UPDATE pipelines SET chat_origin_id=? WHERE id=?`, next, pipelineID)

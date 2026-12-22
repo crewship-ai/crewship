@@ -64,15 +64,32 @@ const recipeAgentStep = `{"id":"write","type":"agent_run","agent_slug":"first","
 // save saves the routine from this agent run, or by a person when run is empty.
 func (f *recipeFixture) save(t *testing.T, slug, run, steps string) *pipeline.Pipeline {
 	t.Helper()
-	now := time.Now()
-	in := pipeline.SaveInput{WorkspaceID: f.ws, Slug: slug, Name: slug, LastTestRunAt: &now, LastTestRunPassed: true,
-		DefinitionJSON: `{"dsl_version":"1.0","name":"` + slug + `","steps":[` + steps + `]}`,
-		Author:         pipeline.AuthorMeta{CrewID: f.crew, UserID: "insider", Via: pipeline.AuthoredViaUser}}
+	in := f.saving(slug, steps)
 	if run != "" {
 		in.Author = pipeline.AuthorMeta{CrewID: f.crew, AgentID: "first", Via: pipeline.AuthoredViaAgent}
 		in.SourceRunID, in.SourceAgentID = run, "first"
 	}
-	p, err := f.store.Save(t.Context(), in)
+	return f.saveWith(t, in, nil)
+}
+
+// saveUnknown saves the routine by an agent whose run is not known.
+func (f *recipeFixture) saveUnknown(t *testing.T, slug, steps string) *pipeline.Pipeline {
+	t.Helper()
+	in := f.saving(slug, steps)
+	in.Author = pipeline.AuthorMeta{CrewID: f.crew, AgentID: "first", Via: pipeline.AuthoredViaAgent}
+	return f.saveWith(t, in, nil)
+}
+
+func (f *recipeFixture) saving(slug, steps string) pipeline.SaveInput {
+	now := time.Now()
+	return pipeline.SaveInput{WorkspaceID: f.ws, Slug: slug, Name: slug, LastTestRunAt: &now, LastTestRunPassed: true,
+		DefinitionJSON: `{"dsl_version":"1.0","name":"` + slug + `","steps":[` + steps + `]}`,
+		Author:         pipeline.AuthorMeta{CrewID: f.crew, UserID: "insider", Via: pipeline.AuthoredViaUser}}
+}
+
+func (f *recipeFixture) saveWith(t *testing.T, in pipeline.SaveInput, trigger *pipeline.TriggerInput) *pipeline.Pipeline {
+	t.Helper()
+	p, _, err := f.store.SaveWithTrigger(t.Context(), in, trigger)
 	if err != nil {
 		t.Fatal(err)
 	}

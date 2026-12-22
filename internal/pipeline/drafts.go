@@ -139,13 +139,7 @@ func (s *Store) SaveDraftIn(ctx context.Context, tx *sql.Tx, d Draft) (*Draft, e
 		}
 		d.ChatOriginID = o.ID
 	}
-	if d.ChatOriginID == "" && d.ID == "" {
-		e := tx.QueryRowContext(ctx, `SELECT COALESCE(chat_origin_id,'') FROM pipelines WHERE workspace_id=? AND slug=? AND deleted_at IS NULL`, d.WorkspaceID, d.Slug).Scan(&d.ChatOriginID)
-		if e != nil && !errors.Is(e, sql.ErrNoRows) {
-			return nil, e
-		}
-	}
-	if err := releaseDraft(ctx, tx, &d); err != nil {
+	if err := bindDraftOrigin(ctx, tx, &d); err != nil {
 		return nil, err
 	}
 	now := tsformat.Format(s.now().UTC())
@@ -177,28 +171,37 @@ func (s *Store) SaveDraftIn(ctx context.Context, tx *sql.Tx, d Draft) (*Draft, e
 	return saved, nil
 }
 
-// releaseDraft: a person who saves the draft takes it out of the question about a
-// page it was written in. An agent's save without a run changes nothing.
-func releaseDraft(ctx context.Context, tx *sql.Tx, d *Draft) error {
-	if d.SourceRunID != "" || d.SourceAgentID != "" || strings.HasPrefix(d.UpdatedBy, "crew:") || strings.HasPrefix(d.UpdatedBy, "agent:") {
-		return nil
-	}
-	origin := d.ChatOriginID
+// bindDraftOrigin is the origin a draft is saved with. One without its own keeps
+// what it is edited from: the stored draft, or the routine a new draft is for. A
+// person who saves it takes it out of a question about a page. An agent in a
+// question adds that question to the one it is from.
+func bindDraftOrigin(ctx context.Context, tx *sql.Tx, d *Draft) error {
+	query, args := `SELECT COALESCE(chat_origin_id,'') FROM pipelines WHERE workspace_id=? AND slug=? AND deleted_at IS NULL`, []any{d.WorkspaceID, d.Slug}
 	if d.ID != "" {
-		var stored string
-		if err := tx.QueryRowContext(ctx, `SELECT COALESCE(chat_origin_id,'') FROM pipeline_drafts WHERE id=? AND workspace_id=?`, d.ID, d.WorkspaceID).Scan(&stored); err != nil && !errors.Is(err, sql.ErrNoRows) {
-			return err
-		}
-		if origin == "" {
-			origin = stored
-		}
+		query, args = `SELECT COALESCE(chat_origin_id,'') FROM pipeline_drafts WHERE id=? AND workspace_id=?`, []any{d.ID, d.WorkspaceID}
 	}
-	released, err := runauthority.DropPageQuestions(ctx, tx, origin, d.WorkspaceID)
-	if err != nil || released == origin {
+	var stored string
+	err := tx.QueryRowContext(ctx, query, args...).Scan(&stored)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
-	d.ChatOriginID = released
-	return nil
+	if d.ChatOriginID == "" {
+		d.ChatOriginID = stored
+	}
+	if d.SourceRunID == "" && d.SourceAgentID == "" && !draftSavedByAgent(d.UpdatedBy) {
+		d.ChatOriginID, err = runauthority.DropPageQuestions(ctx, tx, d.ChatOriginID, d.WorkspaceID)
+		return err
+	}
+	asked, err := runauthority.IsPageQuestion(ctx, tx, d.ChatOriginID, d.WorkspaceID)
+	if err != nil || !asked {
+		return err
+	}
+	d.ChatOriginID, err = runauthority.KeepPageQuestions(ctx, tx, d.ChatOriginID, d.WorkspaceID, stored)
+	return err
+}
+
+func draftSavedByAgent(updatedBy string) bool {
+	return strings.HasPrefix(updatedBy, "crew:") || strings.HasPrefix(updatedBy, "agent:")
 }
 
 func (s *Store) DeleteDraft(ctx context.Context, ws, slug, id string, revision int) error {
