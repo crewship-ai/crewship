@@ -1,12 +1,15 @@
 package api
 
 import (
+	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/crewship-ai/crewship/internal/journal"
 	"github.com/crewship-ai/crewship/internal/tsformat"
 )
 
@@ -117,5 +120,79 @@ func TestAskInChat_QuestionDuringADraftSave(t *testing.T) {
 		if !about && (w.Code != 200 || revision() != before+1) {
 			t.Errorf("without a question: %d %s", w.Code, w.Body)
 		}
+	}
+}
+
+// refusalJournal calls emit for each entry, as a journal with its own database
+// connection would.
+type refusalJournal struct {
+	pagesJournalSpy
+	emit func(context.Context) error
+}
+
+func (j *refusalJournal) Emit(ctx context.Context, e journal.Entry) (string, error) {
+	if err := j.emit(ctx); err != nil {
+		return "", err
+	}
+	return j.pagesJournalSpy.Emit(ctx, e)
+}
+
+// A refusal found in the write transaction is recorded after its rollback.
+func TestPagesRefusalIsJournaledOutsideTheTransaction(t *testing.T) {
+	f := newLiveRunFixture(t)
+	spy := &refusalJournal{emit: func(ctx context.Context) error {
+		ctx, cancel := context.WithTimeout(ctx, time.Second)
+		defer cancel()
+		conn, err := f.h.db.Conn(ctx)
+		if err != nil {
+			return err
+		}
+		defer conn.Close()
+		if _, err := conn.ExecContext(ctx, `PRAGMA busy_timeout=50`); err != nil {
+			return err
+		}
+		defer func() { _, _ = conn.ExecContext(context.Background(), `PRAGMA busy_timeout=5000`) }()
+		_, err = conn.ExecContext(ctx, `UPDATE pages SET slug=slug`)
+		return err
+	}}
+	f.h.SetJournal(spy)
+	f.run(t, "person", "insider")
+	reached := false
+	f.h.SetClockForTesting(pagesClockFunc(func() {
+		if !reached {
+			reached = true
+			f.end(t, "person")
+		}
+	}))
+	w := f.containerCall(f.h.InternalSave, "", "", livePageBody("Late"))
+	if !reached || w.Code != http.StatusForbidden || !strings.Contains(w.Body.String(), errCodeNoLiveRun) {
+		t.Fatalf("reached %v: %d %s", reached, w.Code, w.Body)
+	}
+	if n := f.refusedEntries(&spy.pagesJournalSpy, errCodeNoLiveRun); n != 1 {
+		t.Errorf("%d entries, want one: the journal waited for the save's own transaction", n)
+	}
+}
+
+// A refusal the journal did not take is recorded the next time.
+func TestPagesRefusalIsJournaledAgainAfterAFailure(t *testing.T) {
+	f := newLiveRunFixture(t)
+	fail := errors.New("journal unavailable")
+	spy := &refusalJournal{emit: func(context.Context) error { return fail }}
+	f.h.SetJournal(spy)
+	call := func() int {
+		if w := f.containerCall(f.h.InternalSave, "", "", livePageBody("Refused")); w.Code != http.StatusForbidden {
+			t.Fatalf("%d %s", w.Code, w.Body)
+		}
+		return f.refusedEntries(&spy.pagesJournalSpy, errCodeNoLiveRun)
+	}
+	if n := call(); n != 0 {
+		t.Fatalf("%d entries from a failing journal", n)
+	}
+	fail = nil
+	if n := call(); n != 1 {
+		t.Errorf("%d entries after the journal recovered, want one", n)
+	}
+	if n := call(); n != 1 {
+		t.Errorf("%d entries after another refusal, want one", n)
 	}
 }

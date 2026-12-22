@@ -20,9 +20,10 @@ const journalPageCallRefused = journal.EntryType("page.agent_call_refused")
 var pageQuestionSourceRefusal = &pagePushRefusal{code: "question_read_only", reason: pageQuestionSourceText}
 
 // journalAgentCallRefused writes one entry per agent, kind of call and reason,
-// and again after about two hours: a script may retry every second. Every
-// member can read the journal, so the page is not named. An agent of another
-// crew is not named either, it is only what the caller claimed.
+// and again after about two hours: a script may retry every second. It must not
+// run inside a transaction. Every member can read the journal, so the page is
+// not named. An agent of another crew is not named either, it is only what the
+// caller claimed.
 func (h *PageHandler) journalAgentCallRefused(ctx context.Context, code, operation, workspace, crew, agent string) {
 	if h.journal == nil {
 		return
@@ -31,7 +32,8 @@ func (h *PageHandler) journalAgentCallRefused(ctx context.Context, code, operati
 	if agent = strings.TrimSpace(agent); code == errCodeAgentNotInCrew || code == errCodeInvalidRunToken {
 		agent = ""
 	}
-	if !h.refusedCallJournaled.First(strings.Join([]string{workspace, crew, agent, call, code}, "\x00")) {
+	key := strings.Join([]string{workspace, crew, agent, call, code}, "\x00")
+	if !h.refusedCallJournaled.First(key) {
 		return
 	}
 	if _, err := h.journal.Emit(ctx, journal.Entry{
@@ -44,8 +46,11 @@ func (h *PageHandler) journalAgentCallRefused(ctx context.Context, code, operati
 		ActorID:     "pages",
 		Summary:     "an agent's page call was refused",
 		Payload:     map[string]any{"code": code, "call": call},
-	}); err != nil && h.logger != nil {
-		h.logger.Warn("pages: journaling a refused agent call failed", "code", code, "error", err)
+	}); err != nil {
+		h.refusedCallJournaled.Forget(key) // the next refusal tries again
+		if h.logger != nil {
+			h.logger.Warn("pages: journaling a refused agent call failed", "code", code, "error", err)
+		}
 	}
 }
 

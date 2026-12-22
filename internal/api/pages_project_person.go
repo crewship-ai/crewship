@@ -204,10 +204,16 @@ func (h *PageHandler) agentCallRefusal(ctx context.Context, workspace, crew, age
 	return &pagePushRefusal{code: errCodeNoLiveRun, reason: pageNoLiveRunText}, nil
 }
 
-// requireAgentCallLive answers the request when agentCallRefusal has one. ctx
-// is the request's own, or the one that carries the write transaction.
+// requireAgentCallLive answers the request when agentCallRefusal has one. It
+// must not run inside a transaction: the refusal is recorded on another
+// connection.
 func (h *PageHandler) requireAgentCallLive(ctx context.Context, w http.ResponseWriter, workspace, crew, agent, run string) bool {
 	refusal, err := h.agentCallRefusal(ctx, workspace, crew, agent, run)
+	return h.agentCallMayGoOn(ctx, w, refusal, err, workspace, crew, agent)
+}
+
+// agentCallMayGoOn answers what agentCallRefusal said, unless the call may go on.
+func (h *PageHandler) agentCallMayGoOn(ctx context.Context, w http.ResponseWriter, refusal *pagePushRefusal, err error, workspace, crew, agent string) bool {
 	if err != nil {
 		replyInternalError(w, h.logger, "read the agent's live run", err)
 		return false

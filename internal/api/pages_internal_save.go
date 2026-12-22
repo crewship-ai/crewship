@@ -277,7 +277,11 @@ func (h *PageHandler) InternalSave(w http.ResponseWriter, r *http.Request) {
 	}
 	defer func() { _ = tx.Rollback() }()
 	// Asked again in the transaction that writes: the run may have ended.
-	if !h.requireAgentCallLive(context.WithValue(r.Context(), pageAuthReaderKey{}, tx), w, req.WorkspaceID, actorCrewID, makerAgent, id) {
+	// It is recorded and answered after the rollback: the journal has its own
+	// connection, and this one holds the write lock.
+	if refusal, err := h.agentCallRefusal(context.WithValue(r.Context(), pageAuthReaderKey{}, tx), req.WorkspaceID, actorCrewID, makerAgent, id); err != nil || refusal != nil {
+		_ = tx.Rollback()
+		h.agentCallMayGoOn(r.Context(), w, refusal, err, req.WorkspaceID, actorCrewID, makerAgent)
 		return
 	}
 
