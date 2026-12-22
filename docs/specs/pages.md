@@ -328,7 +328,12 @@ the limit until its routine, or the version it is pinned to, is saved again
 outside that question, the routine is rolled back to a version that is from no
 question, or a person sets what the schedule runs; turning it on or off, or an
 agent's edit, does not end it. A one-time start keeps it until a person sets that
-start again. A save of the project source checks
+start again. After an administrator cleared a routine's binding, a save without a
+person does not bring such content back. An issue carries the limit too once an
+agent answering such a question hands it off, comments on it, assigns work in it or
+its result is written there, because that text is in the next worker's brief. The
+issue's own rights stay, and a person who starts the issue or hands it to an agent
+ends the limit. A save of the project source checks
 for such a question again in the transaction that stores it. A routine a person started
 follows that person in each step; the host records them with the step's start.
 In both cases, when that person can no longer be confirmed the

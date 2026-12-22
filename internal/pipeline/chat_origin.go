@@ -97,7 +97,15 @@ func bindVersionOrigin(ctx context.Context, tx *sql.Tx, in SaveInput, pipelineID
 	if err := tx.QueryRowContext(ctx, `SELECT COALESCE(chat_origin_id,'') FROM pipeline_versions WHERE pipeline_id=? AND version=?`, pipelineID, version).Scan(&stored); err != nil {
 		return err
 	}
-	origin, err := withVersionQuestion(ctx, tx, in.WorkspaceID, in.ChatOriginID, stored)
+	if in.ChatOriginID == "" {
+		// The routine has no binding, and only a person brings one back.
+		asked, err := runauthority.IsPageQuestion(ctx, tx, stored, in.WorkspaceID)
+		if err == nil && asked {
+			err = ErrOriginBindingCleared
+		}
+		return err
+	}
+	origin, err := runauthority.KeepPageQuestions(ctx, tx, in.ChatOriginID, in.WorkspaceID, stored)
 	if err != nil || origin == in.ChatOriginID {
 		return err
 	}
@@ -105,18 +113,9 @@ func bindVersionOrigin(ctx context.Context, tx *sql.Tx, in SaveInput, pipelineID
 	return err
 }
 
-// withVersionQuestion is binding origin with the question about a page that a
-// version was saved from. A routine without a binding takes the version's.
-func withVersionQuestion(ctx context.Context, tx *sql.Tx, workspace, origin, version string) (string, error) {
-	if origin != "" {
-		return runauthority.KeepPageQuestions(ctx, tx, origin, workspace, version)
-	}
-	asked, err := runauthority.IsPageQuestion(ctx, tx, version, workspace)
-	if err != nil || !asked {
-		return "", err
-	}
-	return version, nil
-}
+// ErrOriginBindingCleared refuses to save content from a question about a page
+// into a routine whose binding an administrator cleared, when no person saves it.
+var ErrOriginBindingCleared = errors.New("an administrator cleared this routine's binding, and this content was written while a question about a page was answered; nothing was saved. A person can save the routine, or its draft, themselves")
 
 // releaseSchedulesOf takes the routine's schedules out of the questions the
 // routine itself was saved from: bound and those of its versions. What the
@@ -208,34 +207,42 @@ func releaseVersion(ctx context.Context, tx *sql.Tx, workspace, pipelineID strin
 
 // rollbackOrigin is the binding of a routine whose head goes back to a version
 // saved with origin target. Its rights stay. Whether it came from a question
-// about a page is up to that version.
-func rollbackOrigin(ctx context.Context, tx *sql.Tx, pipelineID, target string) error {
+// about a page is up to that version. A routine without a binding takes the
+// question's; restored is then that binding.
+func rollbackOrigin(ctx context.Context, tx *sql.Tx, pipelineID, target string) (restored string, err error) {
 	var workspace, bound string
 	if err := tx.QueryRowContext(ctx, `SELECT workspace_id,COALESCE(chat_origin_id,'') FROM pipelines WHERE id=?`, pipelineID).Scan(&workspace, &bound); err != nil {
-		return err
+		return "", err
 	}
 	if bound == target {
-		return nil
+		return "", nil
 	}
 	asked, err := runauthority.IsPageQuestion(ctx, tx, target, workspace)
 	if err != nil {
-		return err
+		return "", err
 	}
-	// A version from another question does not take a schedule out of its own.
-	if bound != "" && !asked {
-		if err := releaseSchedulesOf(ctx, tx, workspace, pipelineID, bound); err != nil {
-			return err
+	next := target
+	if bound == "" {
+		if !asked {
+			return "", nil
+		}
+		restored = target
+	} else {
+		// A version from another question does not take a schedule out of its own.
+		if !asked {
+			if err := releaseSchedulesOf(ctx, tx, workspace, pipelineID, bound); err != nil {
+				return "", err
+			}
+		}
+		if next, err = runauthority.DropPageQuestions(ctx, tx, bound, workspace); err != nil {
+			return "", err
+		}
+		if next, err = runauthority.KeepPageQuestions(ctx, tx, next, workspace, target); err != nil || next == bound {
+			return "", err
 		}
 	}
-	next, err := runauthority.DropPageQuestions(ctx, tx, bound, workspace)
-	if err != nil {
-		return err
-	}
-	if next, err = withVersionQuestion(ctx, tx, workspace, next, target); err != nil || next == bound {
-		return err
-	}
 	_, err = tx.ExecContext(ctx, `UPDATE pipelines SET chat_origin_id=? WHERE id=?`, next, pipelineID)
-	return err
+	return restored, err
 }
 
 // recipeOrigin is the origin the recipe p was saved with. A head edited since p

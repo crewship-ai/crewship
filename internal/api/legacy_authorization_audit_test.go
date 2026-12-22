@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+
+	"github.com/crewship-ai/crewship/internal/runauthority"
 )
 
 // F1: access-affecting writes that used to land only in the unchained
@@ -72,6 +74,15 @@ func TestLegacyAuthorizationWritesAuditAtomically(t *testing.T) {
 			execOrFatal(t, f.db, `INSERT INTO credential_folders(id,workspace_id,name,created_at,updated_at) VALUES('f1-folder',?,'Vault','2026-01-01T00:00:00Z','2026-01-01T00:00:00Z')`, f.workspace)
 			return operation{"PATCH", "/api/v1/credential-folders/f1-folder", `{"reveal_policy":"admins","min_security_level":2}`,
 				"credential_folder.update", "CREDENTIAL_FOLDER", scalar(`SELECT reveal_policy FROM credential_folders WHERE id='f1-folder'`), "inherit", "admins", true}
+		},
+		"routine_origin_binding_restore": func(t *testing.T, f *authorizationAuditFixture) operation {
+			execOrFatal(t, f.db, `INSERT INTO execution_origins(id,workspace_id,root_run_id,chat_id,trigger_message_id,human_authority,created_at) VALUES('f1-origin',?,'f1-root','f1-chat','f1-message','{}','2026-10-19T00:00:00Z')`, f.workspace)
+			execOrFatal(t, f.db, `INSERT INTO pages(id,workspace_id,slug,name,owner_user_id,spec_json) SELECT 'f1-page',?,'f1-page','Page',id,'{}' FROM users LIMIT 1`, f.workspace)
+			execOrFatal(t, f.db, `INSERT INTO page_question_holds(message_id,workspace_id,chat_id,page_id,source) VALUES('f1-message',?,'f1-chat','f1-page',?)`, f.workspace, runauthority.PageQuestionSource)
+			execOrFatal(t, f.db, `INSERT INTO pipelines(id,workspace_id,slug,name,definition_json,definition_hash,head_version) VALUES('f1-routine',?,'f1-routine','Routine','{"name":"Routine","steps":[]}','h',2)`, f.workspace)
+			execOrFatal(t, f.db, `INSERT INTO pipeline_versions(id,pipeline_id,version,definition_json,definition_hash,author_type,author_id,created_at,chat_origin_id) VALUES('f1-version','f1-routine',1,'{"name":"Before","steps":[]}','h1','agent','a','2026-10-19T00:00:00Z','f1-origin')`)
+			return operation{"POST", "/pipelines/f1-routine/rollback", `{"target_version":1}`,
+				"routine.origin_binding.restore", "pipeline", scalar(`SELECT COALESCE(chat_origin_id,'') FROM pipelines WHERE id='f1-routine'`), "", "f1-origin", true}
 		},
 		"routine_origin_binding_clear": func(t *testing.T, f *authorizationAuditFixture) operation {
 			execOrFatal(t, f.db, `INSERT INTO execution_origins(id,workspace_id,root_run_id,chat_id,trigger_message_id,human_authority,created_at) VALUES('f1-origin',?,'f1-root','f1-chat','f1-message','{}','2026-10-19T00:00:00Z')`, f.workspace)

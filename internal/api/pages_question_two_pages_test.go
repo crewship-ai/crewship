@@ -2,6 +2,9 @@ package api
 
 import (
 	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
@@ -234,4 +237,39 @@ func TestQuestionRecipe_RollbackAfterTheBindingWasCleared(t *testing.T) {
 	}
 	f.rollback(t, p, 2)
 	f.wantPages(t, "from the question", f.start(t, p, "", nil), true, false)
+}
+
+// Only a person brings back a binding an administrator cleared: repeating the
+// content from the question without one is refused and changes nothing.
+func TestQuestionRecipe_UnknownAgentAfterTheBindingWasCleared(t *testing.T) {
+	f := newTwoPages(t)
+	f.work(t, "hook", "first", "")
+	p := f.save(t, "fill", "a", prompt("one"))
+	mustExec(t, f.h.db, `UPDATE pipelines SET chat_origin_id=NULL WHERE id=?`, p.ID)
+	agent := f.saving("fill", prompt("one"))
+	agent.Author = pipeline.AuthorMeta{CrewID: f.crew, AgentID: "first", Via: pipeline.AuthoredViaAgent}
+	ran := agent
+	ran.SourceRunID, ran.SourceAgentID = "hook", "first"
+	d := f.draft(t, "fill", nil, "crew:"+f.crew, "", "one")
+	draft := f.saving("fill", prompt("one"))
+	draft.Publication = &pipeline.DraftPublication{ID: d.ID, Revision: d.Revision, Document: string(d.Document)}
+	for what, in := range map[string]pipeline.SaveInput{"no run": agent, "no person": ran, "an agent's draft": draft} {
+		_, err := f.store.Save(t.Context(), in)
+		if !errors.Is(err, pipeline.ErrOriginBindingCleared) {
+			t.Errorf("%s: %v", what, err)
+		}
+		w := httptest.NewRecorder()
+		if !writeRoutineOriginError(w, err) || w.Code != http.StatusConflict {
+			t.Errorf("%s: answered %d %s", what, w.Code, w.Body)
+		}
+		if got := f.origin(t, `SELECT COALESCE(chat_origin_id,'') FROM pipelines WHERE id=?`, p.ID); got != "" {
+			t.Errorf("%s: the routine is bound to %q again", what, got)
+		}
+	}
+	// Other content, and a person, save as before.
+	f.saveUnknown(t, "fill", prompt("two"))
+	f.save(t, "fill", "", prompt("one"))
+	if got := f.start(t, p, "", nil); got != "" {
+		t.Errorf("saved by a person: the run has origin %q", got)
+	}
 }

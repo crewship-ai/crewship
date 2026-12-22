@@ -608,7 +608,11 @@ func (h *PipelineHandler) Rollback(w http.ResponseWriter, r *http.Request) {
 		replyError(w, http.StatusInternalServerError, "load pipeline")
 		return
 	}
-	rolled, err := h.store.Rollback(r.Context(), p.ID, body.Version)
+	var notify func()
+	rolled, err := h.store.RollbackAudited(r.Context(), p.ID, body.Version, func(tx *sql.Tx, origin string) (err error) {
+		notify, err = appendSettingsAudit(r, tx, h.policyJournal, "routine.origin_binding.restore", "pipeline", p.ID, map[string]any{"version": body.Version, "previous": map[string]any{"chat_origin_id": nil}, "current": map[string]any{"chat_origin_id": origin}})
+		return err
+	})
 	if replyScheduleConflict(w, err) {
 		return
 	}
@@ -620,6 +624,9 @@ func (h *PipelineHandler) Rollback(w http.ResponseWriter, r *http.Request) {
 		h.logger.Error("pipeline rollback", "error", err)
 		replyError(w, http.StatusInternalServerError, "Failed to roll back pipeline")
 		return
+	}
+	if notify != nil {
+		notify()
 	}
 	recordRoutineHTTPCredentialApprovals(r, h.db, h.logger, workspaceID, rolled, "rollback")
 	writeJSON(w, http.StatusOK, toPipelineResponse(rolled, true))
