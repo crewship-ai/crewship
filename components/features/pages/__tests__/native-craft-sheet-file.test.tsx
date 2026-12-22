@@ -914,6 +914,17 @@ describe('a Sheet that could not be calculated',()=>{
   expect(client.leaseAction).toHaveBeenLastCalledWith('release',{generation:'7'},expect.any(AbortSignal))
   expect(mock.client).toHaveBeenCalledOnce()
  })
+ it('starts editing after Edit anyway once the server has prepared the file',async()=>{
+  const asked={state:'incomplete' as const,version:'3',canEdit:false,confirmed:false,canRetry:false,canConfirm:true,message:'This workbook uses functions Crewship can\'t calculate.'},prepared={...asked,version:'4',canEdit:true,confirmed:true,canConfirm:false},preparing={...asked,state:'pending' as const,canConfirm:false}
+  calculation=vi.fn<NonNullable<NativeDocumentClient['calculation']>>().mockResolvedValue(asked)
+  await mount()
+  Object.assign(client,{decideCalculation:vi.fn(async()=>{calculation!.mockResolvedValueOnce(preparing).mockResolvedValue(prepared);return preparing})})
+  fireEvent.click(screen.getByRole('button',{name:'Edit anyway'}));await settle()
+  expect(client.leaseAction).not.toHaveBeenCalled()
+  await settle(4000)
+  expect(client.open).toHaveBeenCalledTimes(2)
+  expect(client.leaseAction).toHaveBeenCalledWith('acquire',{},expect.any(AbortSignal))
+ })
  it('offers no restore to somebody who may not edit it',async()=>{
   calculation=vi.fn<NonNullable<NativeDocumentClient['calculation']>>().mockResolvedValue(failure)
   await mount('xlsx',undefined,undefined,undefined,versions);await openHistory()
