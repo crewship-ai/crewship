@@ -15,7 +15,7 @@ import {
   PromptInputFooter,
   PromptInputSubmit,
 } from "@/components/ai-elements/prompt-input"
-import { useComposerStore, type ComposerAttachment } from "@/stores/composer-store"
+import { composerDraftKey, useComposerStore, type ComposerAttachment } from "@/stores/composer-store"
 import { noteUnsentDraft } from "@/lib/signed-out"
 import { useAttachmentScope } from "@/hooks/use-attachment-scope"
 import { useSessionSafe } from "@/hooks/use-auth"
@@ -190,7 +190,7 @@ export function ChatComposer({
   const userId = session.data?.user?.id
   // Never adopt legacy session-only drafts: another person may have written
   // them in this browser. Anonymous/embedded composers keep text in memory.
-  const draftKey = userId ? JSON.stringify(["user", userId, sessionId]) : null
+  const draftKey = userId ? composerDraftKey(userId, sessionId) : null
   const inputScope = draftKey ?? JSON.stringify(["anonymous", sessionId])
   const creationScope = JSON.stringify([userId, agentId, sessionId])
   const canCreateDocument = documentCreationEnabled && Boolean(userId)
