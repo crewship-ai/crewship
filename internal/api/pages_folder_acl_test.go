@@ -608,7 +608,7 @@ func TestPageFolderACL_RevocationBoundary(t *testing.T) {
 		f.createFolder(t, "engine-ops", "Engine ops", "crew/engine")
 		f.share(t, "engine-ops", "user", "alice", true)
 		production := f.h.db
-		hook := &reviewQueryHook{match: "UPDATE pages SET folder_id", nth: 1, run: func() {
+		hook := &reviewQueryHook{match: "FROM page_panels", nth: 1, run: func() {
 			f.share(t, "engine-ops", "user", "frank", false)
 		}}
 		f.h.db = reviewHookedDB(t, reviewDBPath(t, production), hook)

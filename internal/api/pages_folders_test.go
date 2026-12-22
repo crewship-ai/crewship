@@ -375,6 +375,7 @@ func TestPageFolders_MoveNeedsBothAuthoritiesInOneCaller(t *testing.T) {
 	})
 	t.Run("the page owner who is a MANAGER in the target crew moves it between folders (A4)", func(t *testing.T) {
 		pagesJoinCrew(t, f.h, "alice", "crew-engine")
+		mustExec(t, f.h.db, `UPDATE workspace_members SET role='MANAGER' WHERE user_id='alice'`)
 		rr := f.call(t, "POST", "/api/v1/page-folders/engine-two/pages", "alice", "MANAGER", f.moveBody(t, "engine-two", "fleet-201"))
 		expectStatus(t, rr, http.StatusOK, `"slug":"engine-two"`)
 		if v := f.pagesVersion(t, "fleet-201"); v != 2 {
