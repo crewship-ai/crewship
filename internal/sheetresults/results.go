@@ -1,0 +1,599 @@
+// Package sheetresults finds the formula results a workbook file does not hold,
+// and writes calculated ones into it.
+//
+// Programs that write workbooks do not calculate them. They leave the result of
+// a formula out, or store 0, and ask the reader to calculate the whole workbook
+// when it opens (fullCalcOnLoad). An editor that trusts the stored results
+// shows wrong totals after the first change.
+package sheetresults
+
+import (
+	"archive/zip"
+	"bytes"
+	"encoding/xml"
+	"errors"
+	"fmt"
+	"io"
+	"math"
+	"path"
+	"strconv"
+	"strings"
+)
+
+// ErrUnreadable: the file is not a workbook this package can read.
+var ErrUnreadable = errors.New("sheetresults: unreadable workbook")
+
+const mainNS = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+
+// Sheet is one worksheet and the cells whose results have to be calculated.
+type Sheet struct {
+	Name  string
+	Cells []string // A1 addresses, in file order
+}
+
+// Report says what a workbook needs.
+type Report struct {
+	// Requested: the file asks for a full calculation, so no stored result counts.
+	Requested bool
+	// Formulas is the number of cells with a formula or a part of an array result.
+	Formulas int
+	// Missing is how many of them have no stored result.
+	Missing int
+	// Sheets lists the cells to calculate: all of them when Requested, else the missing ones.
+	Sheets []Sheet
+}
+
+// Needed reports whether the stored results cannot be used as they are.
+func (r Report) Needed() bool { return r.Missing > 0 || r.Requested && r.Formulas > 0 }
+
+// Kind is the type of a result.
+type Kind byte
+
+const (
+	Number Kind = iota + 1
+	Text
+	Bool
+	Error
+)
+
+// Value is one calculated result. Text holds a text or an error such as #DIV/0!.
+type Value struct {
+	Kind   Kind
+	Number float64
+	Text   string
+	Bool   bool
+}
+
+// Written says what Write did.
+type Written struct {
+	Changed int // results that differ from the stored ones, or had none
+	Kept    int // cells without a calculated result, left as they were
+}
+
+// Scan reads what the workbook needs. The caller has checked the archive's limits.
+func Scan(file []byte) (Report, error) {
+	book, err := openBook(file)
+	if err != nil {
+		return Report{}, err
+	}
+	out := Report{Requested: book.requested}
+	for _, sheet := range book.sheets {
+		found := Sheet{Name: sheet.name}
+		err := walk(sheet.part, io.Discard, func(ref string, stored bool) (Value, bool) {
+			out.Formulas++
+			if !stored {
+				out.Missing++
+			}
+			if book.requested || !stored {
+				found.Cells = append(found.Cells, ref)
+			}
+			return Value{}, false
+		}, nil)
+		if err != nil {
+			return Report{}, err
+		}
+		if len(found.Cells) > 0 {
+			out.Sheets = append(out.Sheets, found)
+		}
+	}
+	return out, nil
+}
+
+// Write returns the workbook with the results that result gives for the cells
+// Scan lists. A cell without one keeps what it has. The request for a full
+// calculation is removed only when every cell got its result. Nothing else in
+// the file changes.
+func Write(file []byte, result func(sheet, ref string) (Value, bool)) ([]byte, Written, error) {
+	book, err := openBook(file)
+	if err != nil {
+		return nil, Written{}, err
+	}
+	var done Written
+	changed := map[string][]byte{}
+	for _, sheet := range book.sheets {
+		var body bytes.Buffer
+		before := done.Changed
+		err := walk(sheet.part, &body, func(ref string, stored bool) (Value, bool) {
+			if stored && !book.requested {
+				return Value{}, false
+			}
+			v, ok := result(sheet.name, ref)
+			if !ok || !v.valid() {
+				done.Kept++
+				return Value{}, false
+			}
+			return v, true
+		}, &done.Changed)
+		if err != nil {
+			return nil, Written{}, err
+		}
+		if done.Changed != before {
+			changed[sheet.part.Name] = body.Bytes()
+		}
+	}
+	if book.requested && done.Kept == 0 {
+		body, err := book.withoutRequest()
+		if err != nil {
+			return nil, Written{}, err
+		}
+		changed[book.part.Name] = body
+	}
+	if len(changed) == 0 {
+		return file, done, nil
+	}
+	var out bytes.Buffer
+	zw := zip.NewWriter(&out)
+	for _, part := range book.archive.File {
+		body, ok := changed[part.Name]
+		if !ok {
+			if err := zw.Copy(part); err != nil {
+				return nil, Written{}, err
+			}
+			continue
+		}
+		w, err := zw.CreateHeader(&zip.FileHeader{Name: part.Name, Method: zip.Deflate, Modified: part.Modified})
+		if err != nil {
+			return nil, Written{}, err
+		}
+		if _, err := w.Write(body); err != nil {
+			return nil, Written{}, err
+		}
+	}
+	if err := zw.Close(); err != nil {
+		return nil, Written{}, err
+	}
+	return out.Bytes(), done, nil
+}
+
+func (v Value) valid() bool {
+	switch v.Kind {
+	case Number:
+		return !math.IsNaN(v.Number) && !math.IsInf(v.Number, 0)
+	case Error:
+		return strings.HasPrefix(v.Text, "#")
+	case Text, Bool:
+		return true
+	}
+	return false
+}
+
+// stored is the value as a cell holds it: its type and its text.
+func (v Value) stored() (kind, text string) {
+	switch v.Kind {
+	case Text:
+		return "str", v.Text
+	case Error:
+		return "e", v.Text
+	case Bool:
+		if v.Bool {
+			return "b", "1"
+		}
+		return "b", "0"
+	}
+	return "", strconv.FormatFloat(v.Number, 'g', -1, 64)
+}
+
+type bookSheet struct {
+	name string
+	part *zip.File
+}
+
+type book struct {
+	archive   *zip.Reader
+	part      *zip.File
+	body      []byte
+	requested bool
+	calc      [2]int64 // the calcPr tag in body
+	sheets    []bookSheet
+}
+
+func openBook(file []byte) (*book, error) {
+	archive, err := zip.NewReader(bytes.NewReader(file), int64(len(file)))
+	if err != nil {
+		return nil, ErrUnreadable
+	}
+	parts := make(map[string]*zip.File, len(archive.File))
+	for _, part := range archive.File {
+		if parts[part.Name] != nil {
+			return nil, ErrUnreadable
+		}
+		parts[part.Name] = part
+	}
+	main, err := relations(parts["_rels/.rels"], "")
+	if err != nil {
+		return nil, err
+	}
+	out := &book{archive: archive}
+	for _, r := range main {
+		if strings.HasSuffix(r.kind, "/officeDocument") {
+			out.part = parts[r.target]
+		}
+	}
+	if out.part == nil {
+		return nil, ErrUnreadable
+	}
+	dir, base := path.Split(out.part.Name)
+	targets, err := relations(parts[dir+"_rels/"+base+".rels"], dir)
+	if err != nil {
+		return nil, err
+	}
+	if out.body, err = read(out.part); err != nil {
+		return nil, err
+	}
+	d := xml.NewDecoder(bytes.NewReader(out.body))
+	for {
+		from := d.InputOffset()
+		token, err := d.Token()
+		if err == io.EOF {
+			return out, nil
+		}
+		if err != nil {
+			return nil, ErrUnreadable
+		}
+		start, ok := token.(xml.StartElement)
+		if !ok {
+			continue
+		}
+		switch start.Name.Local {
+		case "calcPr":
+			if on := attribute(start, "fullCalcOnLoad"); on == "1" || on == "true" {
+				out.requested, out.calc = true, [2]int64{from, d.InputOffset()}
+			}
+		case "sheet":
+			for _, a := range start.Attr {
+				// The relationship id is the only attribute named id with a namespace.
+				if a.Name.Local != "id" || a.Name.Space == "" {
+					continue
+				}
+				r, ok := targets[a.Value]
+				if !ok {
+					return nil, ErrUnreadable
+				}
+				if !strings.HasSuffix(r.kind, "/worksheet") {
+					continue // a chart or macro sheet has no cells
+				}
+				part := parts[r.target]
+				if part == nil {
+					return nil, ErrUnreadable
+				}
+				out.sheets = append(out.sheets, bookSheet{attribute(start, "name"), part})
+			}
+		}
+	}
+}
+
+func (b *book) withoutRequest() ([]byte, error) {
+	tag, ok := withoutAttribute(b.body[b.calc[0]:b.calc[1]], "fullCalcOnLoad")
+	if !ok {
+		return nil, ErrUnreadable
+	}
+	return bytes.Join([][]byte{b.body[:b.calc[0]], tag, b.body[b.calc[1]:]}, nil), nil
+}
+
+type relation struct{ kind, target string }
+
+func relations(part *zip.File, dir string) (map[string]relation, error) {
+	if part == nil {
+		return nil, ErrUnreadable
+	}
+	body, err := read(part)
+	if err != nil {
+		return nil, err
+	}
+	var list struct {
+		Items []struct {
+			ID     string `xml:"Id,attr"`
+			Type   string `xml:"Type,attr"`
+			Target string `xml:"Target,attr"`
+		} `xml:"Relationship"`
+	}
+	if xml.Unmarshal(body, &list) != nil {
+		return nil, ErrUnreadable
+	}
+	out := make(map[string]relation, len(list.Items))
+	for _, item := range list.Items {
+		target := item.Target
+		if strings.HasPrefix(target, "/") {
+			target = target[1:]
+		} else {
+			target = path.Join(dir, target)
+		}
+		out[item.ID] = relation{item.Type, target}
+	}
+	return out, nil
+}
+
+func read(part *zip.File) ([]byte, error) {
+	r, err := part.Open()
+	if err != nil {
+		return nil, ErrUnreadable
+	}
+	defer r.Close()
+	body, err := io.ReadAll(r)
+	if err != nil {
+		return nil, ErrUnreadable
+	}
+	return body, nil
+}
+
+func attribute(el xml.StartElement, name string) string {
+	for _, a := range el.Attr {
+		if a.Name.Space == "" && a.Name.Local == name {
+			return a.Value
+		}
+	}
+	return ""
+}
+
+// walk copies a worksheet to out and asks result for every cell that holds the
+// result of a formula. stored says whether the cell has one now. changed counts
+// the results that are not what the cell had.
+func walk(part *zip.File, out io.Writer, result func(ref string, stored bool) (Value, bool), changed *int) error {
+	body, err := read(part)
+	if err != nil {
+		return err
+	}
+	d := xml.NewDecoder(bytes.NewReader(body))
+	var copied int64
+	var arrays []area
+	row, column := 0, 0
+	for {
+		from := d.InputOffset()
+		token, err := d.Token()
+		if err == io.EOF {
+			_, err = out.Write(body[copied:])
+			return err
+		}
+		if err != nil {
+			return ErrUnreadable
+		}
+		start, ok := token.(xml.StartElement)
+		if !ok || start.Name.Space != mainNS {
+			continue
+		}
+		switch start.Name.Local {
+		case "row":
+			row, column = row+1, 0
+			if n, err := strconv.Atoi(attribute(start, "r")); err == nil {
+				row = n
+			}
+		case "c":
+			column++
+			if ref := attribute(start, "r"); ref != "" {
+				if column, row, ok = position(ref); !ok {
+					return ErrUnreadable
+				}
+			}
+			c, err := readCell(d, start, from)
+			if err != nil {
+				return err
+			}
+			if c.array != "" {
+				a, ok := parseArea(c.array)
+				if !ok {
+					return ErrUnreadable
+				}
+				arrays = append(arrays, a)
+			}
+			if !c.formula && !inside(arrays, column, row) {
+				continue
+			}
+			v, ok := result(address(column, row), c.value != "" || c.kind == "str" && c.formula)
+			if !ok {
+				continue
+			}
+			kind, text := v.stored()
+			if kind == c.kind && text == c.value || kind == "" && c.sameNumber(v.Number) {
+				continue
+			}
+			*changed++
+			cell, err := c.with(body, kind, text)
+			if err != nil {
+				return err
+			}
+			if _, err := out.Write(body[copied:from]); err != nil {
+				return err
+			}
+			if _, err := out.Write(cell); err != nil {
+				return err
+			}
+			copied = c.end
+		}
+	}
+}
+
+// cellXML is a cell and where its pieces are in the worksheet.
+type cellXML struct {
+	kind, value          string
+	formula              bool
+	array                string // the range of an array formula
+	start, inner, end    int64  // the cell, the end of its opening tag, the end of the cell
+	formulaEnd           int64
+	valueStart, valueEnd int64 // both 0 without a value element
+}
+
+func readCell(d *xml.Decoder, el xml.StartElement, from int64) (cellXML, error) {
+	c := cellXML{kind: attribute(el, "t"), start: from, inner: d.InputOffset()}
+	if c.kind == "n" {
+		c.kind = ""
+	}
+	for {
+		at := d.InputOffset()
+		token, err := d.Token()
+		if err != nil {
+			return c, ErrUnreadable
+		}
+		switch token := token.(type) {
+		case xml.EndElement:
+			c.end = d.InputOffset()
+			return c, nil
+		case xml.StartElement:
+			switch token.Name.Local {
+			case "f":
+				c.formula = true
+				if attribute(token, "t") == "array" {
+					c.array = attribute(token, "ref")
+				}
+				if d.Skip() != nil {
+					return c, ErrUnreadable
+				}
+				c.formulaEnd = d.InputOffset()
+			case "v":
+				if d.DecodeElement(&c.value, &token) != nil {
+					return c, ErrUnreadable
+				}
+				c.valueStart, c.valueEnd = at, d.InputOffset()
+			default:
+				if d.Skip() != nil {
+					return c, ErrUnreadable
+				}
+			}
+		}
+	}
+}
+
+func (c cellXML) sameNumber(n float64) bool {
+	if c.kind != "" {
+		return false
+	}
+	old, err := strconv.ParseFloat(strings.TrimSpace(c.value), 64)
+	return err == nil && old == n
+}
+
+// with returns the cell with another result. Its style, formula and any other
+// content keep their bytes.
+func (c cellXML) with(body []byte, kind, text string) ([]byte, error) {
+	open := body[c.start:c.inner]
+	if c.inner == c.end || bytes.HasSuffix(open, []byte("/>")) {
+		// A part of an array result without a value yet.
+		open = append(bytes.TrimRight(bytes.TrimSuffix(open, []byte("/>")), " "), '>')
+	}
+	name := open[1:]
+	if i := bytes.IndexAny(name, " \t\r\n>"); i > 0 {
+		name = name[:i]
+	}
+	if tag, ok := withoutAttribute(open, "t"); ok {
+		open = tag
+	}
+	if kind != "" {
+		open = fmt.Appendf(bytes.TrimSuffix(bytes.Clone(open), []byte(">")), ` t="%s">`, kind)
+	}
+	prefix := ""
+	if i := bytes.IndexByte(name, ':'); i >= 0 {
+		prefix = string(name[:i+1])
+	}
+	var out bytes.Buffer
+	out.Write(open)
+	before, after := c.valueStart, c.valueEnd
+	if after == 0 {
+		before = max(c.formulaEnd, c.inner)
+		after = before
+	}
+	if before > c.inner {
+		out.Write(body[c.inner:before])
+	}
+	fmt.Fprintf(&out, "<%sv>", prefix)
+	if err := xml.EscapeText(&out, []byte(text)); err != nil {
+		return nil, err
+	}
+	fmt.Fprintf(&out, "</%sv>", prefix)
+	if rest := body[after:c.end]; after < c.end && len(rest) > 0 {
+		out.Write(rest)
+	} else {
+		fmt.Fprintf(&out, "</%s>", name)
+	}
+	return out.Bytes(), nil
+}
+
+// withoutAttribute removes an attribute without a namespace from a raw tag.
+func withoutAttribute(tag []byte, name string) ([]byte, bool) {
+	var quote byte
+	for i := 0; i < len(tag); i++ {
+		switch b := tag[i]; {
+		case quote != 0:
+			if b == quote {
+				quote = 0
+			}
+		case b == '"' || b == '\'':
+			quote = b
+		case b == ' ' || b == '\t' || b == '\r' || b == '\n':
+			rest := bytes.TrimLeft(tag[i:], " \t\r\n")
+			if !bytes.HasPrefix(rest, []byte(name)) {
+				continue
+			}
+			value := bytes.TrimLeft(rest[len(name):], " \t\r\n")
+			if len(value) == 0 || value[0] != '=' {
+				continue
+			}
+			value = bytes.TrimLeft(value[1:], " \t\r\n")
+			if len(value) == 0 {
+				return nil, false
+			}
+			end := bytes.IndexByte(value[1:], value[0])
+			if end < 0 {
+				return nil, false
+			}
+			return append(bytes.Clone(tag[:i]), value[end+2:]...), true
+		}
+	}
+	return nil, false
+}
+
+type area struct{ left, top, right, bottom int }
+
+func parseArea(s string) (area, bool) {
+	from, to, two := strings.Cut(s, ":")
+	if !two {
+		to = from
+	}
+	left, top, ok := position(from)
+	right, bottom, ok2 := position(to)
+	return area{left, top, right, bottom}, ok && ok2
+}
+
+func inside(areas []area, column, row int) bool {
+	for _, a := range areas {
+		if column >= a.left && column <= a.right && row >= a.top && row <= a.bottom {
+			return true
+		}
+	}
+	return false
+}
+
+// position reads an address such as AB12.
+func position(ref string) (column, row int, ok bool) {
+	i := 0
+	for ; i < len(ref) && i < 4 && ref[i] >= 'A' && ref[i] <= 'Z'; i++ {
+		column = column*26 + int(ref[i]-'A') + 1
+	}
+	row, err := strconv.Atoi(ref[i:])
+	return column, row, err == nil && row > 0 && row <= 1<<20 && column > 0 && column <= 1<<14
+}
+
+func address(column, row int) string {
+	var letters []byte
+	for ; column > 0; column = (column - 1) / 26 {
+		letters = append([]byte{byte('A' + (column-1)%26)}, letters...)
+	}
+	return string(letters) + strconv.Itoa(row)
+}

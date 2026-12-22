@@ -1,0 +1,171 @@
+package sheetresults
+
+import (
+	"archive/zip"
+	"bytes"
+	"io"
+	"maps"
+	"reflect"
+	"strings"
+	"testing"
+)
+
+const (
+	testRels  = `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">`
+	testTypes = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/"
+	flagged   = `<calcPr calcId="124519" fullCalcOnLoad="1" />`
+)
+
+func testFile(t *testing.T, calc, cells string) []byte {
+	t.Helper()
+	parts := []struct{ name, body string }{
+		{"_rels/.rels", testRels + `<Relationship Id="rId1" Type="` + testTypes + `officeDocument" Target="xl/workbook.xml"/></Relationships>`},
+		{"xl/workbook.xml", `<workbook xmlns="` + mainNS + `" xmlns:r="` + testTypes[:len(testTypes)-1] + `"><sheets><sheet name="Q4 &amp; more" sheetId="1" r:id="rId1"/><sheet name="Chart" sheetId="2" r:id="rId2"/></sheets>` + calc + `</workbook>`},
+		{"xl/_rels/workbook.xml.rels", testRels + `<Relationship Id="rId1" Type="` + testTypes + `worksheet" Target="/xl/worksheets/sheet1.xml"/><Relationship Id="rId2" Type="` + testTypes + `chartsheet" Target="chartsheets/sheet1.xml"/></Relationships>`},
+		{"xl/worksheets/sheet1.xml", `<worksheet xmlns="` + mainNS + `"><sheetData>` + cells + `</sheetData></worksheet>`},
+		{"xl/vbaProject.bin", "kept as it is"},
+	}
+	var out bytes.Buffer
+	zw := zip.NewWriter(&out)
+	for _, part := range parts {
+		w, err := zw.Create(part.name)
+		if err == nil {
+			_, err = io.WriteString(w, part.body)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return out.Bytes()
+}
+
+func testParts(t *testing.T, file []byte) map[string]string {
+	t.Helper()
+	zr, err := zip.NewReader(bytes.NewReader(file), int64(len(file)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := map[string]string{}
+	for _, part := range zr.File {
+		body, err := read(part)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out[part.Name] = string(body)
+	}
+	return out
+}
+
+func testCells(t *testing.T, file []byte) string {
+	t.Helper()
+	body := testParts(t, file)["xl/worksheets/sheet1.xml"]
+	_, body, _ = strings.Cut(body, "<sheetData>")
+	body, _, _ = strings.Cut(body, "</sheetData>")
+	return body
+}
+
+func from(values map[string]Value) func(string, string) (Value, bool) {
+	return func(sheet, ref string) (Value, bool) {
+		v, ok := values[ref]
+		return v, ok && sheet == "Q4 & more"
+	}
+}
+
+func number(n float64) Value { return Value{Kind: Number, Number: n} }
+
+func TestScan(t *testing.T) {
+	const cells = `<row r="1"><c r="A1"><v>2</v></c><c r="B1" s="3"><f>A1*3</f><v /></c><c r="C1"><f>A1</f></c><c r="D1"><f>A1</f><v>2</v></c><c r="E1" t="str"><f>""</f><v></v></c></row>`
+	for name, tc := range map[string]struct {
+		calc, cells string
+		want        Report
+	}{
+		"missing results":       {`<calcPr calcId="191029"/>`, cells, Report{Formulas: 4, Missing: 2, Sheets: []Sheet{{"Q4 & more", []string{"B1", "C1"}}}}},
+		"asks to be calculated": {flagged, cells, Report{Requested: true, Formulas: 4, Missing: 2, Sheets: []Sheet{{"Q4 & more", []string{"B1", "C1", "D1", "E1"}}}}},
+		"zeros":                 {flagged, `<row r="1"><c r="A1"><f>1+1</f><v>0</v></c></row>`, Report{Requested: true, Formulas: 1, Sheets: []Sheet{{"Q4 & more", []string{"A1"}}}}},
+		"nothing to do":         {"", `<row r="1"><c r="A1"><f>1+1</f><v>2</v></c><c r="B1" s="2"/></row>`, Report{Formulas: 1}},
+		"no formulas":           {flagged, `<row r="1"><c r="A1"><v>2</v></c></row>`, Report{Requested: true}},
+		"without addresses":     {"", `<row><c><v>2</v></c><c><f>A1</f></c></row><row><c><f>A1</f></c></row>`, Report{Formulas: 2, Missing: 2, Sheets: []Sheet{{"Q4 & more", []string{"B1", "A2"}}}}},
+		"array and shared":      {"", `<row r="1"><c r="A1"><f t="array" ref="A1:A2">B1:B2</f><v>1</v></c><c r="C1"><f t="shared" ref="C1:C2" si="0">B1</f><v>1</v></c></row><row r="2"><c r="A2"/><c r="C2"><f t="shared" si="0"/><v/></c></row>`, Report{Formulas: 4, Missing: 2, Sheets: []Sheet{{"Q4 & more", []string{"A2", "C2"}}}}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got, err := Scan(testFile(t, tc.calc, tc.cells))
+			if err != nil || !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("%+v %v, want %+v", got, err, tc.want)
+			}
+			if got.Needed() != (len(tc.want.Sheets) > 0) {
+				t.Fatalf("needed: %t", got.Needed())
+			}
+		})
+	}
+}
+
+func TestWriteFillsOnlyMissingResults(t *testing.T) {
+	file := testFile(t, `<calcPr calcId="191029"/>`, `<row r="1"><c r="A1"><v>2</v></c><c r="B1" s="3"><f>A1*3</f><v /></c><c r="C1" t="n"><f>A1&gt;1</f></c><c r="D1"><f>NOW()</f><v>45000</v></c><c r="E1" s="1" t="e"><f>1/0</f><v/></c></row>`)
+	out, done, err := Write(file, from(map[string]Value{"B1": number(6), "C1": {Kind: Bool, Bool: true}, "D1": number(46000), "E1": {Kind: Error, Text: "#DIV/0!"}}))
+	if err != nil || done != (Written{Changed: 3}) {
+		t.Fatalf("%+v %v", done, err)
+	}
+	const want = `<row r="1"><c r="A1"><v>2</v></c><c r="B1" s="3"><f>A1*3</f><v>6</v></c><c r="C1" t="b"><f>A1&gt;1</f><v>1</v></c><c r="D1"><f>NOW()</f><v>45000</v></c><c r="E1" s="1" t="e"><f>1/0</f><v>#DIV/0!</v></c></row>`
+	if got := testCells(t, out); got != want {
+		t.Fatalf("cells:\n%s\nwant\n%s", got, want)
+	}
+	before, after := testParts(t, file), testParts(t, out)
+	delete(before, "xl/worksheets/sheet1.xml")
+	delete(after, "xl/worksheets/sheet1.xml")
+	if !maps.Equal(before, after) {
+		t.Fatal("another part changed")
+	}
+	if report, err := Scan(out); err != nil || report.Needed() {
+		t.Fatalf("after: %+v %v", report, err)
+	}
+}
+
+func TestWriteReplacesEveryResultOnRequest(t *testing.T) {
+	file := testFile(t, flagged, `<row r="1"><c r="A1"><f>1+1</f><v>0</v></c><c r="B1"><f>2+2</f><v>4.0</v></c><c r="C1"><f>"a&amp;b"</f><v>0</v></c></row>`)
+	values := map[string]Value{"A1": number(2), "B1": number(4), "C1": {Kind: Text, Text: "a&b"}}
+	out, done, err := Write(file, from(values))
+	if err != nil || done != (Written{Changed: 2}) {
+		t.Fatalf("%+v %v", done, err)
+	}
+	if got := testCells(t, out); got != `<row r="1"><c r="A1"><f>1+1</f><v>2</v></c><c r="B1"><f>2+2</f><v>4.0</v></c><c r="C1" t="str"><f>"a&amp;b"</f><v>a&amp;b</v></c></row>` {
+		t.Fatalf("cells: %s", got)
+	}
+	if book := testParts(t, out)["xl/workbook.xml"]; !strings.Contains(book, `<calcPr calcId="124519" />`) {
+		t.Fatalf("workbook: %s", book)
+	}
+
+	// A function without a result keeps its stored value, and the request stays.
+	delete(values, "A1")
+	out, done, err = Write(file, from(values))
+	if err != nil || done != (Written{Changed: 1, Kept: 1}) {
+		t.Fatalf("%+v %v", done, err)
+	}
+	if got := testCells(t, out); !strings.Contains(got, `<c r="A1"><f>1+1</f><v>0</v></c>`) {
+		t.Fatalf("cells: %s", got)
+	}
+	if report, err := Scan(out); err != nil || !report.Requested || !report.Needed() {
+		t.Fatalf("after: %+v %v", report, err)
+	}
+}
+
+func TestWriteArrayResultsAndPrefixes(t *testing.T) {
+	file := testFile(t, "", `<row r="1"><c r="A1"><f t="array" ref="A1:A3">B1:B3</f></c></row><row r="2"><c r="A2" s="1" /></row><row r="3"><c r="A3" s="1"></c></row><x:row xmlns:x="`+mainNS+`" r="4"><x:c r="A4"><x:f>1</x:f></x:c></x:row>`)
+	out, done, err := Write(file, from(map[string]Value{"A1": number(1), "A2": number(2), "A3": number(3), "A4": number(4)}))
+	if err != nil || done.Changed != 4 {
+		t.Fatalf("%+v %v", done, err)
+	}
+	if got := testCells(t, out); got != `<row r="1"><c r="A1"><f t="array" ref="A1:A3">B1:B3</f><v>1</v></c></row><row r="2"><c r="A2" s="1"><v>2</v></c></row><row r="3"><c r="A3" s="1"><v>3</v></c></row><x:row xmlns:x="`+mainNS+`" r="4"><x:c r="A4"><x:f>1</x:f><x:v>4</x:v></x:c></x:row>` {
+		t.Fatalf("cells: %s", got)
+	}
+}
+
+func TestUnreadable(t *testing.T) {
+	for name, file := range map[string][]byte{"not an archive": []byte("PK"), "damaged sheet": testFile(t, "", `<row r="1"><c r="A1"><f>`), "bad address": testFile(t, "", `<row r="1"><c r="1A"><f>1</f></c></row>`)} {
+		if _, err := Scan(file); err != ErrUnreadable {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
