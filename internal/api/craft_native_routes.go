@@ -123,6 +123,7 @@ func (r *Router) registerCraftNativeRoutes() {
 	d.trusted = r.craftNativeHTTPConfig.SheetTrusted
 	if r.pages != nil {
 		d.recalculations = newSheetRecalculations(d, r.pages.db, r.logger, r.craftNativeHTTPConfig.SheetRecalculate)
+		m.recalculations = d.recalculations
 	}
 	d.requireWordCompatibility = r.craftNativeHTTPConfig.RequireWordCompatibility
 	for _, p := range r.craftNativeHTTPConfig.RetainedWordProfiles {

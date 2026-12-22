@@ -156,6 +156,11 @@ func (m *craftNativeAgentManager) authorize(ctx context.Context, tx *sql.Tx, sco
 		if err := m.human.checkChatSheetWrite(ctx, tx, scope, c.entry.grant.Application); err != nil {
 			return mooring.EditLeasePrincipal{}, err
 		}
+		if c.entry.grant.Application == craftapps.Sheet {
+			if err := m.human.recalculations.fence(ctx, tx, scope); err != nil {
+				return mooring.EditLeasePrincipal{}, err
+			}
+		}
 	}
 	// A direct save is authorized against the document's current location in
 	// the publishing transaction itself, so a move out of the personal space

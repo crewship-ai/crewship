@@ -137,6 +137,11 @@ func craftNativeHTTPError(w http.ResponseWriter, err error) {
 	if artifactStorageRefusal(w, err) {
 		return
 	}
+	var notCalculated *sheetNotCalculated
+	if errors.As(err, &notCalculated) {
+		replySheetNotCalculated(w, notCalculated)
+		return
+	}
 	if errors.Is(err, mooring.ErrEditLeaseBusy) || errors.Is(err, mooring.ErrEditLeaseStale) {
 		replyError(w, 409, "native editor lease changed")
 		return
@@ -298,6 +303,12 @@ func (m *craftNativeHTTP) mutateLease(w http.ResponseWriter, r *http.Request, op
 			return
 		}
 		l = mooring.EditLease{Scope: entry.scope, Holder: p, Generation: generation}
+	}
+	if operation == "acquire" || operation == "request" {
+		if err = m.recalculations.gate(r.Context(), entry.scope); err != nil {
+			craftNativeHTTPError(w, err)
+			return
+		}
 	}
 	switch operation {
 	case "acquire":

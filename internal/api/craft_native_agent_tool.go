@@ -267,6 +267,13 @@ func (m *craftNativeAgentManager) serveToolCall(w http.ResponseWriter, r *http.R
 	cfg.Published = m.human.versionPublished()
 	store := mooring.NewNativeStore(m.human.pages.db, cfg)
 	switch input.Operation {
+	case "acquire", "read", "apply", "propose":
+		if _, err = m.sheetGate(bound.Context(), e); err != nil {
+			craftNativeDocumentError(w, err)
+			return
+		}
+	}
+	switch input.Operation {
 	case "acquire":
 		// A proposing task never needs the editor; holding it would only
 		// lock the person out of their own shared document.

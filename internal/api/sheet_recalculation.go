@@ -54,13 +54,15 @@ type sheetRecalculations struct {
 	// queued holds what is in the queue, so repeated requests for one Sheet
 	// take one place.
 	queued sync.Map
+	// checks bounds how many files are read at once to see whether they need work.
+	checks chan struct{}
 }
 
 func newSheetRecalculations(d *craftNativeDocumentsHTTP, db *sql.DB, logger *slog.Logger, calculate CraftSheetRecalculate) *sheetRecalculations {
-	if calculate == nil || db == nil {
+	if db == nil {
 		return nil
 	}
-	return &sheetRecalculations{d: d, db: db, logger: logger, calculate: calculate, timeout: sheetRecalculationTimeout, queue: make(chan mooring.EditLeaseScope, sheetRecalculationQueue)}
+	return &sheetRecalculations{d: d, db: db, logger: logger, calculate: calculate, timeout: sheetRecalculationTimeout, queue: make(chan mooring.EditLeaseScope, sheetRecalculationQueue), checks: make(chan struct{}, 2)}
 }
 
 // request asks the worker to look at a Sheet's current file. It never blocks.
@@ -127,10 +129,14 @@ func (p *sheetRecalculations) exec(ctx context.Context, query string, args ...an
 }
 
 // sheetHeadFile selects a Sheet's current workbook file.
-const sheetHeadFile = ` FROM artifact_version_heads h
+const sheetHeadFile = sheetHeadFrom + sheetHeadWhere
+
+const sheetHeadFrom = ` FROM artifact_version_heads h
 	JOIN artifact_versions v ON v.workspace_id=h.workspace_id AND v.page_id=h.page_id AND v.version=h.latest_version
 	JOIN json_each(v.manifest_json,'$.files') f ON f.key=json_extract(v.manifest_json,'$.entry_point')
-	JOIN artifact_version_blobs b ON b.workspace_id=v.workspace_id AND b.page_id=v.page_id AND b.hash=json_extract(f.value,'$.hash')
+	JOIN artifact_version_blobs b ON b.workspace_id=v.workspace_id AND b.page_id=v.page_id AND b.hash=json_extract(f.value,'$.hash')`
+
+const sheetHeadWhere = `
 	WHERE h.content_type='gridcraft' AND f.key IN ('workbook.xlsx','workbook.xlsm')`
 
 // sweep forgets every file that is no longer a Sheet's current one.
@@ -258,9 +264,9 @@ func (p *sheetRecalculations) recalculate(ctx context.Context, job sheetRecalcul
 	if err != nil || !report.Needed() {
 		return "", err
 	}
-	application, ok := p.d.application(craftapps.Sheet)
-	profile, known := p.d.profile(craftapps.Sheet)
-	if !ok || !known || !profile.Workbook || !p.d.human.apps.allows(ctx, craftapps.Sheet, craftapps.OpContinue) {
+	application, _ := p.d.application(craftapps.Sheet)
+	profile, _ := p.d.profile(craftapps.Sheet)
+	if !p.available(ctx) {
 		return "", errSheetRecalculationWait
 	}
 	store := p.store(application)

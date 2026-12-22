@@ -60,6 +60,8 @@ const (
 	CraftSheetReasonEngineFailed    = "engine_failed"
 	CraftSheetReasonFidelityLoss    = "fidelity_loss"
 	CraftSheetReasonBusy            = "busy"
+	CraftSheetReasonCalculating     = "calculating"
+	CraftSheetReasonNotCalculated   = "not_calculated"
 	CraftSheetReasonConsentStale    = "consent_stale"
 	CraftSheetReasonNotUndoable     = "not_undoable"
 	craftSheetReasonUnavailableText = "Native Craft agents are not available."
@@ -83,6 +85,8 @@ var craftSheetReasonText = map[string]string{
 	CraftSheetReasonInvalid:      "The request is not a valid Sheet operation.",
 	CraftSheetReasonEngineFailed: "The Sheet engine could not complete the request.",
 	CraftSheetReasonBusy:         "The Sheet engine stayed busy with other Sheets while this waited for its turn; nothing was changed. Tell the person the Sheet is waiting for the engine, then send the same request again (same request_id) shortly.",
+	CraftSheetReasonCalculating:  "Crewship is still calculating this Sheet, so its totals are not known yet. Nothing was read or changed. Tell the person, then send the same request again in a minute. Do not calculate the totals yourself.",
+	CraftSheetReasonNotCalculated: "Crewship could not calculate every formula in this Sheet, so its totals could be wrong. Nothing was read or changed. Tell the person; they see the reason when they open the Sheet.",
 	CraftSheetReasonConsentStale: "The Sheet changed after the person allowed you to change it; nothing was changed. Ask them to allow it again.",
 }
 
@@ -516,6 +520,8 @@ func craftNativeChatReason(status int, body []byte, input craftNativeAgentToolRe
 		return CraftSheetReasonHolderHuman
 	case status == http.StatusConflict && answer.Reason == "proposal_required":
 		return CraftSheetReasonProposal
+	case status == http.StatusConflict && (answer.Reason == CraftSheetReasonCalculating || answer.Reason == CraftSheetReasonNotCalculated):
+		return answer.Reason
 	case status == http.StatusConflict && (answer.Reason == CraftSheetReasonConsentStale || answer.Reason == CraftSheetReasonNotUndoable):
 		return answer.Reason
 	case status == http.StatusConflict && answer.Code == CraftSheetReasonLeaseExpired:
@@ -924,6 +930,10 @@ func (m *craftNativeAgentManager) prewarmChatRun(w http.ResponseWriter, bound *h
 		return
 	}
 	if m.chatRunUsesHostedGridCraft(bound.Context(), e) {
+		writeJSON(w, http.StatusAccepted, map[string]string{"state": "skipped"})
+		return
+	}
+	if reason, _ := m.sheetGate(bound.Context(), e); reason != "" {
 		writeJSON(w, http.StatusAccepted, map[string]string{"state": "skipped"})
 		return
 	}
