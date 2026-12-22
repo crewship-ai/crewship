@@ -132,3 +132,11 @@ it('tells a reader when results in the shared version may be wrong',async()=>{
  render(<NativeCraftPreview humanId="h" workspaceId="w" pageId="p"/>)
  expect(await screen.findByText('Some totals in this version may be missing or wrong.')).toBeInTheDocument()
 })
+it('reads again at once when presence names a newer version',async()=>{
+ const mounted=render(<NativeCraftPreview humanId="h" workspaceId="w" pageId="p" revision="/2"/>)
+ await screen.findByText('Shared preview · version 2')
+ expect(m.read).toHaveBeenCalledOnce()
+ m.read.mockResolvedValue({...snapshot(),version:'3'})
+ mounted.rerender(<NativeCraftPreview humanId="h" workspaceId="w" pageId="p" revision="/3"/>)
+ await screen.findByText('Shared preview · version 3')
+})

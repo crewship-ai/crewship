@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest"
 import type { DashboardCollection, DashboardDataset } from "@/lib/pages/artifact-dashboard"
 import type { DashboardRunSummary } from "@/lib/pages/artifact-dashboard-runs"
-import { appCapabilities, appFrameStatus, runtimeMissing } from "../app/app-status"
+import { appCapabilities, appFrameStatus } from "../app/app-status"
 import { dashboardFrameStatus, dashboardFreshness, freshnessLabel } from "../dashboard/freshness"
 
 const runtime = { runtime_url: "https://apps.example/runtime", development_same_origin: false, collections: ["quotes"] }
@@ -16,18 +16,12 @@ describe("App capabilities", () => {
     expect(caps[1].detail).toContain("Reads this artifact's shared data (quotes)")
     expect(appCapabilities(runtime, true)[1].detail).toContain("Reads and saves")
   })
-  it("treats an empty runtime URL as a missing runtime origin", () => {
-    expect(runtimeMissing({ ...runtime, runtime_url: "" })).toBe(true)
-    expect(runtimeMissing(runtime)).toBe(false)
-    expect(runtimeMissing(undefined)).toBe(false)
-  })
 })
 
 describe("App status", () => {
   const base = { canWrite: true, canComment: true, viewingOld: false, shown: 4 }
   it.each([
     [{ ...base, viewingOld: true }, "readonly", "Viewing v4"],
-    [{ ...base, interactive: { ...runtime, runtime_url: "" } }, "error", "Can't run here"],
     [{ ...base, canWrite: false }, "readonly", "Can comment"],
     [{ ...base, canWrite: false, canComment: false }, "readonly", undefined],
     [{ ...base, interactive: runtime }, "live", "Running"],

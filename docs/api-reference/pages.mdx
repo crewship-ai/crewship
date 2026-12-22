@@ -3180,9 +3180,13 @@ commands are `page artifact comments`, `comment`, `reply`, `restore` and `share`
 
 ## Collaborative Design (disabled by default)
 
-Every route below answers 404 unless Design is enabled: either the server
-environment variable `CREWSHIP_ARTIFACTS_DESIGN_ENABLED=true` or the
-workspace-scoped `artifacts_design` feature flag (seeded off). The browser
+Design is enabled by either the server environment variable
+`CREWSHIP_ARTIFACTS_DESIGN_ENABLED=true` or the workspace-scoped
+`artifacts_design` feature flag (seeded off). Without it, an existing Design can
+only be read: `GET .../design`, `GET .../design/versions` and
+`GET .../design/comments` answer whoever could read it before, with
+`read_only: true` and every `can_*` right false. Every other route below
+answers 404. The browser
 editor additionally needs the build-time `NEXT_PUBLIC_ARTIFACTS_DESIGN=true`.
 The flag enables standard Yjs sync and awareness.
 Slugs and immutable `@page_id` references use existing workspace Page grants.
@@ -3225,9 +3229,10 @@ body; optional positive `version` selects a retained snapshot. Editors may read
 history; shared-only readers may select only the shared pin. Without `version`,
 Edit authority or the separately audited administrative read path exposes the
 live canvas; shared-only readers still receive the shared snapshot. **Response:** `{page_id,nodes,order,can_edit,
-can_share,can_comment,version,latest_version,shared_version,authority_revision,actor,origin}`.
+can_share,can_comment,read_only,version,latest_version,shared_version,authority_revision,actor,origin}`.
 `can_share` is true only for the Page's owner with write rights, the same rule
 the share endpoint enforces; Edit and workspace roles do not qualify.
+`read_only` is true while Design is off for the workspace.
 `authority_revision` is an opaque string; a fresh authorized read establishes
 a new connection after rights change. `origin` is null unless available to
 the authorized editor. When `version` is supplied, the current
@@ -3376,9 +3381,10 @@ upgrade, 401 unauthenticated, 403 invalid origin or scope, 404 unavailable Page,
 500 internal failure, 503 engine unavailable. Invalid protocol messages or
 revoked authority close the socket with code 1008.
 
-## Dashboard JSON collections (disabled by default)
+## Dashboard JSON collections
 
-These routes require both `artifact_projects` and `artifact_dashboard_data`.
+These routes require both `artifact_projects` and `artifact_dashboard_data`,
+which are on by default.
 Select the workspace with `workspace_id`; `{slug}` also accepts `@page_id`.
 
 | Method | Route | Request / result |
@@ -3539,9 +3545,10 @@ decided by the interactive runtime switches, not by the profile.
 
 ### Authored Slides and PDF export
 
-The `artifact_slides` workspace flag is disabled by default and requires
-`artifact_projects`. `CREWSHIP_ARTIFACT_SLIDES_ENABLED=true` enables the backend
-explicitly; the separate build-time UI flag is `NEXT_PUBLIC_ARTIFACT_SLIDES=true`.
+Reading and exporting a stored deck needs only `artifact_projects`. Creating a
+new one also needs the `artifact_slides` workspace flag, off by default, or
+`CREWSHIP_ARTIFACT_SLIDES_ENABLED=true`; otherwise the create answers
+`403 artifact_slides_disabled`.
 The existing artifact VersionStore and CommentQueue retain code, sharing pins,
 restores and anchored comments. No native Slides editor or storage is created.
 

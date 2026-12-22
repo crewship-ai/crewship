@@ -31,13 +31,14 @@ crewship workspace artifact-policy show|set [flags]
 Each group of commands needs a workspace feature flag, which an OWNER or
 ADMIN turns on with [`crewship feature-flag enable`](/cli/feature-flag), or an
 instance switch set to `true` in the server environment. `artifact_projects`
-is on by default; `artifact_dashboard_data` and `artifact_slides` are off:
+and `artifact_dashboard_data` are on by default; `artifact_slides` is off:
 
 | Commands | Workspace flag | Instance switch |
 |---|---|---|
 | All `page artifact` commands except `archive`/`unarchive` | `artifact_projects` | `CREWSHIP_ARTIFACT_PROJECTS_ENABLED` |
 | `page artifact data …` | `artifact_projects` and `artifact_dashboard_data` | `CREWSHIP_ARTIFACT_DASHBOARD_DATA_ENABLED` |
-| `page artifact slides`, `page artifact export-pdf` | `artifact_projects` and `artifact_slides` | `CREWSHIP_ARTIFACT_SLIDES_ENABLED` |
+| `page artifact slides`, `page artifact export-pdf` | `artifact_projects` | `CREWSHIP_ARTIFACT_PROJECTS_ENABLED` |
+| `page artifact create` with a new Slides deck | `artifact_projects` and `artifact_slides` | `CREWSHIP_ARTIFACT_SLIDES_ENABLED` |
 
 The `CREWSHIP_ARTIFACT_DASHBOARD_DATA_ENABLED` and
 `CREWSHIP_ARTIFACT_SLIDES_ENABLED` switches replace only the
@@ -45,7 +46,6 @@ The `CREWSHIP_ARTIFACT_DASHBOARD_DATA_ENABLED` and
 need `artifact_projects` (or `CREWSHIP_ARTIFACT_PROJECTS_ENABLED`) to be on.
 
 ```bash
-crewship feature-flag enable artifact_dashboard_data
 crewship feature-flag enable artifact_slides
 crewship feature-flag disable artifact_projects   # turn Projects off for this workspace
 ```
@@ -712,7 +712,8 @@ crewship page artifact data collections sales-dashboard --version 1 -f ndjson
 
 ## Slides
 
-Requires `artifact_slides` as well as `artifact_projects`. A deck is an
+Requires `artifact_projects`; creating a new deck also needs `artifact_slides`.
+A deck is an
 ordinary artifact version that follows a closed Slides profile. Content
 outside the profile returns `422 artifact_slides_unsupported`. Both commands
 need an exact `--version` (at most 9007199254740991); owners can read any

@@ -383,6 +383,7 @@ POST /api/v1/pages/{slug}/artifact/comments/{commentId}/reply roleInline
 POST /api/v1/pages/{slug}/artifact/data/{collection} roleInline
 POST /api/v1/pages/{slug}/artifact/data/{collection}/runs roleInline
 POST /api/v1/pages/{slug}/artifact/data/{collection}/runs/{run} roleInline
+POST /api/v1/pages/{slug}/artifact/files roleInline
 POST /api/v1/pages/{slug}/artifact/library/publish roleInline
 POST /api/v1/pages/{slug}/artifact/restore roleInline
 POST /api/v1/pages/{slug}/artifact/share roleInline
@@ -404,6 +405,7 @@ POST /api/v1/pages/{slug}/craft/lease/handoff roleSelf
 POST /api/v1/pages/{slug}/craft/lease/release roleSelf
 POST /api/v1/pages/{slug}/craft/lease/renew roleSelf
 POST /api/v1/pages/{slug}/craft/lease/request-handoff roleSelf
+POST /api/v1/pages/{slug}/craft/presence roleSelf
 POST /api/v1/pages/{slug}/craft/proposals/{proposalID}/accept roleSelf
 POST /api/v1/pages/{slug}/craft/proposals/{proposalID}/reject roleSelf
 POST /api/v1/pages/{slug}/craft/sessions roleSelf

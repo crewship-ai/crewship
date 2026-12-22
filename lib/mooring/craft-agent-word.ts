@@ -85,23 +85,25 @@ export function createWordCraftAgentTarget(host: WordCraftAgentHost): CraftAgent
 export interface WordCraftHandoffRequest { request_id: string; display_name: string; kind: "human" | "agent" }
 
 /**
- * The agent's request this editor shows as "… wants to edit": only while this person holds the lease and edits
- * here, the oldest agent request the person has not answered with Keep editing. undefined: nothing to ask.
+ * The request this editor shows as "… wants to edit": only while this person holds the lease and edits here, the
+ * oldest request of the given kinds the person has not answered with Keep editing. undefined: nothing to ask.
  */
-export function agentHandoverRequest(
+export function handoverRequest(
   view: { mine: boolean; generation: string | null; handoff_requested_by: readonly WordCraftHandoffRequest[] },
   editingHere: boolean,
   keptEditing: ReadonlySet<string>,
-): { requestId: string; generation: string; name: string } | undefined {
+  kinds: readonly ("human" | "agent")[],
+): { requestId: string; generation: string; name: string; kind: "human" | "agent" } | undefined {
   if (!view.mine || !editingHere || !view.generation) return undefined
-  const request = view.handoff_requested_by.find(r => r.kind === "agent" && !keptEditing.has(r.request_id))
+  const request = view.handoff_requested_by.find(r => kinds.includes(r.kind) && !keptEditing.has(r.request_id))
   if (!request) return undefined
-  return { requestId: request.request_id, generation: view.generation, name: request.display_name.trim() || "The agent" }
+  return { requestId: request.request_id, generation: view.generation, name: request.display_name.trim() || (request.kind === "agent" ? "The agent" : "Someone"), kind: request.kind }
 }
 
 export const WORD_HANDOVER = {
   wants: (name: string) => `${name} wants to edit`,
   detail: "Your changes are saved first. The agent then edits, and its version opens here.",
+  detailHuman: "Your changes are saved first. They then edit, and you keep reading.",
   handOver: "Save and hand over",
   keepEditing: "Keep editing",
 }

@@ -17,16 +17,16 @@ The chat shows the artifacts that this conversation produced. The full
 catalogue of your artifacts lives under **Artifacts** in the left navigation.
 
 <Note>
-Apart from the workspace flag `artifact_projects`, which is on by default,
-everything on this page is off by default. Each surface needs these switches:
+The workspace flags `artifact_projects` and `artifact_dashboard_data` are on by
+default; everything else on this page is off by default. Each surface needs these switches:
 
 | Surface | Needs |
 | --- | --- |
 | **Create artifact project** in the composer | Workspace flag `artifact_projects`, on by default. A workspace manager can turn it off with `crewship feature-flag disable artifact_projects`; `CREWSHIP_ARTIFACT_PROJECTS_ENABLED=true` forces it on for every workspace. |
-| Progress cards, artifact cards and the side viewer | Build-time `NEXT_PUBLIC_CHAT_ARTIFACT_PROJECTS=true`, plus the workspace flag `artifact_projects`. The default production build sets `NEXT_PUBLIC_CHAT_ARTIFACT_PROJECTS=false`. |
-| **Dashboard** on a card | Build-time `NEXT_PUBLIC_ARTIFACT_DASHBOARDS=true`. Without it a dashboard shows as **Project**. |
-| **Slides** on a card | Build-time `NEXT_PUBLIC_ARTIFACT_SLIDES=true`, plus the workspace flag `artifact_slides` (`crewship feature-flag enable artifact_slides`) or the instance switch `CREWSHIP_ARTIFACT_SLIDES_ENABLED=true`. With only the build-time variable, a slide deck shows as **Artifact** with **Can't show this version here**. Without the build-time variable, it shows as **Project**. |
-| **+** › **New artifact** in the composer | Build-time `NEXT_PUBLIC_CHAT_ARTIFACT_PROJECTS=true` and the document engine on the instance: `CREWSHIP_DOCUMENTS_ENABLED=true` with its sockets (off by default; see [Private document engine](/configuration/environment#private-document-engine)). It offers **Word** only. |
+| Progress cards, artifact cards and the side viewer | The workspace flag `artifact_projects`. |
+| **Dashboard** on a card | Nothing more. Its live data needs the workspace flag `artifact_dashboard_data`, on by default. |
+| **Slides** on a card | Nothing more. A deck whose format is not supported shows as **Artifact** with **Can't show this version here**. |
+| **+** › **New artifact** in the composer | The document engine on the instance: `CREWSHIP_DOCUMENTS_ENABLED=true` with its sockets (off by default; see [Private document engine](/configuration/environment#private-document-engine)). It offers **Word** only. |
 | **Saved documents** in a conversation | The document engine on the instance (`CREWSHIP_DOCUMENTS_ENABLED=true`, off by default). |
 | An agent creating or publishing an artifact | The workspace artifact policy must be on and list the agent's crew (workspace owner or admin); see [Turn on the artifact policy](#turn-on-the-artifact-policy). |
 | The Craft lock bar | Build-time `NEXT_PUBLIC_CHAT_CRAFT_LEASE=true` (the default production build sets it to `false`) and native Craft on the instance (`CREWSHIP_CRAFT_NATIVE_ENABLED=true`). |
@@ -158,6 +158,12 @@ the source editor. Only the owner gets **Share** (when the version you look at
 is not the shared one), **Restore as new version** and **Send to agent**; an
 editor who is not the owner sees none of them. **Share** asks for confirmation: "People with access will see vN. Later
 versions stay private until you share them." Click **Share vN** to confirm.
+
+If the version has attached files, such as photos or PDFs, the confirmation says
+**Includes 3 attached files**; select it to see their names and sizes. Everyone
+who can open the artifact can download them. You can't share until the files are
+listed; if that fails, click **Try again**. The **Share** dialog in **Artifacts**
+shows the same list once you choose who to add.
 
 ### Comment on a screen and send it to the agent
 

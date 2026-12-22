@@ -36,10 +36,10 @@ import {registerSheetUndo} from "@/lib/mooring/native-undo"
 import {takeUnreleasedCreation} from "@/lib/mooring/creation-custody"
 import {decideCraftAgentLeaseWanted,subscribeCraftAgentLeaseWanted,type CraftAgentAdoptOutcome,type CraftAgentEditorTarget,type CraftAgentLeaseWanted} from "@/lib/mooring/craft-agent-tools"
 import {createGridCraftAgentTarget,GRID_AGENT_ADOPTED} from "@/lib/mooring/craft-agent-grid"
-import {agentHandoverRequest,createWordCraftAgentTarget,wordImportDropped,WORD_AGENT_RELOAD,WORD_AGENT_WAITING,type WordDroppedMarkup} from "@/lib/mooring/craft-agent-word"
+import {handoverRequest,createWordCraftAgentTarget,wordImportDropped,WORD_AGENT_RELOAD,WORD_AGENT_WAITING,type WordDroppedMarkup} from "@/lib/mooring/craft-agent-word"
 import {SheetNotCalculatedError} from "@/lib/mooring/sheet-calculation"
 import {SheetCalculationMark,SheetCalculationNotice,useSheetCalculation,type SheetCalculationSource} from "./sheet-calculation-notice"
-import {WordHandoverBar,WordImportDroppedNotice} from "./native-craft-word-notices"
+import {HandoverBar,WordImportDroppedNotice} from "./native-craft-word-notices"
 import {LEASE_LABELS,NativeCraftLeaseBar,TAKE_OVER_HINT,useNativeLeaseStatus,type NativeCraftLeaseAction,type NativeCraftLeaseView} from "./native-craft-lease-bar"
 import {CraftStatusBar,type CraftStatusMenuItem,type CraftStatusTone} from "./craft-status-bar"
 import {confirmRestoreOverNewer,confirmStopEditingUnsaved} from "@/components/features/chat/artifact-context/sheet/confirm-unsaved-sheet"
@@ -2093,13 +2093,20 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
  const mayEditLease=readVerified&&!retainedBuffer&&view.can_edit===true&&!connectionRetired&&!notCalculated&&!(appOff&&!view.mine)
  // "Edit anyway" starts editing itself once the Sheet is open again.
  React.useEffect(()=>{if(mayEditLease&&!busy&&editAfterOpen.current){editAfterOpen.current=false;control.current('acquire',{})}},[mayEditLease,busy])
- // Word: the agent asks while this person edits here. Save and hand over goes through the same hand-over as the lease bar.
+ // Someone asks while this person edits here (the agent only in Word). Save and hand over goes through the same hand-over as the lease bar.
  const waitingAgent=applicationId==='wordcraft'&&!connectionRetired&&ownsEditor&&leaseWanted&&view.mine&&view.generation===leaseWanted.generation&&!keptEditing.has(`${leaseWanted.runId}:${leaseWanted.generation}`)?leaseWanted:undefined
- const wordHandover=waitingAgent?{requestId:`${waitingAgent.runId}:${waitingAgent.generation}`,generation:waitingAgent.generation,name:waitingAgent.agentName.trim()||'The agent',action:'release' as const}
-  :applicationId==='wordcraft'&&!connectionRetired?(h=>h&&{...h,action:'handoff' as const})(agentHandoverRequest(view,ownsEditor,keptEditing)):undefined
+ const handover=waitingAgent?{requestId:`${waitingAgent.runId}:${waitingAgent.generation}`,generation:waitingAgent.generation,name:waitingAgent.agentName.trim()||'The agent',kind:'agent' as const,action:'release' as const}
+  :!connectionRetired?(h=>h&&{...h,action:'handoff' as const})(handoverRequest(view,ownsEditor,keptEditing,applicationId==='wordcraft'?['human','agent']:['human'])):undefined
  const leaseRequested=Boolean(handoffRequest&&!connectionRetired&&!view.mine&&view.generation===handoffRequest.generation&&view.holder?.actor_id===handoffRequest.holder)
  // The lease is this person's, but this editor does not write yet (a reload, a reconnect): Edit binds it here.
  const reacquire=readVerified&&!retainedBuffer&&!connectionRetired&&view.can_edit===true&&view.mine&&view.can_write&&!ownsEditor&&!appOff
+ // The holder said yes to this tab's request: it starts editing by itself, no second click.
+ React.useEffect(()=>{
+  if(!handoffRequest)return
+  if(ownsEditor){setHandoffRequest(undefined);return}
+  if(busy||!reacquire||view.generation===handoffRequest.generation)return
+  setHandoffRequest(undefined);control.current('acquire',{})
+ },[handoffRequest,ownsEditor,busy,reacquire,view.generation])
  const lease=useNativeLeaseStatus({view,self:humanId,mayEdit:mayEditLease,pending:busy||resuming,requested:leaseRequested,onAction:(action,body)=>control.current(action,body),onStopAgent:()=>stopAgent.current()})
  const [savedAt,setSavedAt]=React.useState<string>()
  React.useEffect(()=>{if(label==='Saved')setSavedAt(new Date().toLocaleTimeString(undefined,{hour:'2-digit',minute:'2-digit'}))},[label,savedVersion])
@@ -2211,7 +2218,7 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
   {retainedBuffer&&<div role="group" aria-label="Local copy recovery" className="space-y-2 border-y px-3 py-2"><p>The last changes were not captured with confirmation. The original editor stays locked; its content is not overwritten by a new document.</p>{readVerified&&!offerWithdrawn?<Button disabled={busy} variant="outline" onClick={()=>downloadDraft.current()}>Download the local copy</Button>:<Button disabled={busy||authEnded} variant="outline" onClick={()=>retryRead.current()}>Check access again</Button>}</div>}
   {uncertain&&!offlineText&&<Button variant="outline" onClick={()=>reconcile.current(true)}>{realtimeSheet?'Check save':'Check the result'}</Button>}
   {legacySource&&<Button type="button" variant="outline" className="mx-3 self-start" onClick={()=>downloadOriginalWorkbook.current()}>Download original Sheet</Button>}
-  {wordHandover&&<WordHandoverBar name={wordHandover.name} pending={busy} onHandOver={()=>control.current(wordHandover.action,wordHandover.action==='handoff'?{generation:wordHandover.generation,request_id:wordHandover.requestId}:{generation:wordHandover.generation})} onKeepEditing={()=>setKeptEditing(kept=>new Set(kept).add(wordHandover.requestId))}/>}
+  {handover&&<HandoverBar name={handover.name} kind={handover.kind} pending={busy} onHandOver={()=>control.current(handover.action,handover.action==='handoff'?{generation:handover.generation,request_id:handover.requestId}:{generation:handover.generation})} onKeepEditing={()=>setKeptEditing(kept=>new Set(kept).add(handover.requestId))}/>}
   {applicationId==='wordcraft'&&<WordImportDroppedNotice dropped={importDropped}/>}
   {!realtimeSheet&&agentNotice&&<p role="status" data-testid="agent-changed-notice" className="px-3 py-2">{agentNotice}</p>}
   {rebaseNote&&<RebaseNote key={`${rebaseNote.kind}:${rebaseNote.kind==='layout'?rebaseNote.head:rebaseNote.kind==='rebased'?rebaseNote.version:''}`} note={rebaseNote} historyHref={historyHref} onDismiss={()=>setRebaseNote(undefined)} onKeepMine={layout=>{const c=keepMine.current;return Boolean(c&&keepLocalOver(layout,c))}}/>}

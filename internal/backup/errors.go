@@ -76,6 +76,11 @@ var (
 	// re-run with --as-workspace.
 	ErrNoOpRestore = errors.New("backup: restore inserted zero rows despite non-empty bundle")
 
+	// ErrRestoredFilesMissing is returned when attachment files a restore
+	// wrote, or found already in place, are gone before it finishes. The
+	// database part is rolled back. Maps to HTTP 500.
+	ErrRestoredFilesMissing = errors.New("backup: restored attachment files are not on disk")
+
 	// ErrRestoreBackfillFailed is returned when a per-migration
 	// restoreBackfill hook returned an error. At the point this fires
 	// the main restore transaction has already committed, so rolling

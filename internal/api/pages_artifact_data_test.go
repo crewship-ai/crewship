@@ -164,6 +164,7 @@ func TestDashboardDataAPIAtomicCASAndCodeIndependence(t *testing.T) {
 		}
 	}
 	t.Setenv("CREWSHIP_ARTIFACT_DASHBOARD_DATA_ENABLED", "false")
+	mustExec(t, h.db, `UPDATE feature_flags SET enabled=0 WHERE key='artifact_dashboard_data'`)
 	if w := dashboardRequest(t, h, ws, owner, "GET", "sales", "?version=1", ""); w.Code != 404 {
 		t.Errorf("disabled: %d %s", w.Code, w.Body)
 	}

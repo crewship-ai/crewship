@@ -9,9 +9,9 @@ import { kindAccent, KINDS, type ArtifactKind } from "./kinds"
  * render of the content: nothing private is fetched or drawn, and no author
  * code runs for it. Because the drawing could pass for a picture of the
  * content (dashboard bars, a slide), it carries a visible "<Kind> · no preview"
- * label (#5154). A safe thumbnail of one exact version, rendered outside the
- * host origin and checked against the reader's access, can replace it per
- * kind once the API serves one.
+ * label (#5154), left out only while it is not known yet (`quiet`). For a
+ * Sheet, ContentPreview draws the first cells over it: text the server checks
+ * against the reader's access.
  */
 
 const line = (width = "100%", strong = false) =>
@@ -71,13 +71,13 @@ function Drawing({ kind, mode }: { kind: ArtifactKind; mode?: string }) {
   }
 }
 
-export function KindThumb({ kind, mode, empty, className }: { kind: ArtifactKind; mode?: string; empty?: boolean; className?: string }) {
+export function KindThumb({ kind, mode, empty, quiet, className }: { kind: ArtifactKind; mode?: string; empty?: boolean; quiet?: boolean; className?: string }) {
   const style = { "--kind": kindAccent(kind).tint } as CSSProperties
   return <div aria-hidden="true" data-thumb={kind} data-thumb-fallback="kind" style={style}
     className={cn("relative h-[104px] overflow-hidden rounded-md bg-[color-mix(in_srgb,var(--kind)_12%,var(--muted))]", className)}>
     {empty ? <span className="absolute inset-0 grid place-items-center text-xs text-muted-foreground">Nothing here yet</span> : <>
       <Drawing kind={kind} mode={mode} />
-      <span className="absolute bottom-1.5 left-1.5 rounded-[var(--radius-row)] bg-card/90 px-1.5 py-0.5 text-micro font-medium leading-none text-muted-foreground shadow-xs">{KINDS[kind].label} · no preview</span>
+      {!quiet && <span className="absolute bottom-1.5 left-1.5 rounded-[var(--radius-row)] bg-card/90 px-1.5 py-0.5 text-micro font-medium leading-none text-muted-foreground shadow-xs">{KINDS[kind].label} · no preview</span>}
     </>}
   </div>
 }

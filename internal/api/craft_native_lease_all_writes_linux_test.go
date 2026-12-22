@@ -59,6 +59,7 @@ var craftNativeWriteRoutes = map[string]craftLeaseClass{
 	"POST /api/v1/pages/{slug}/craft/import":                        craftNoDocumentWrite, // converts into server memory, writes no version; empty owned Page only
 	"POST /api/v1/pages/{slug}/craft/import/{id}/initialize":        craftNoDocumentWrite, // initialize of the converted document: empty Page only, refused once native
 	"POST /api/v1/pages/{slug}/craft/proposals/{proposalID}/reject": craftNoDocumentWrite,
+	"POST /api/v1/pages/{slug}/craft/presence":                      craftNoDocumentWrite, // heartbeat in memory; TestCraftPresence*
 	"POST /api/v1/pages/{slug}/craft/sessions":                      craftNoDocumentWrite,
 	"POST /api/v1/pages/{slug}/craft/sessions/reauthorize":          craftNoDocumentWrite,
 	"POST /api/v1/pages/{slug}/craft/tasks":                         craftNoDocumentWrite,

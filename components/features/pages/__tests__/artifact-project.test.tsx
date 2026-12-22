@@ -5,6 +5,7 @@ vi.mock("@/lib/local-draft-seal", () => ({
 }))
 import React from "react"
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { afterEach, beforeEach, expect, it, vi } from "vitest"
 import { setArtifactDraftStore } from "@/lib/artifact-drafts"
 const state = vi.hoisted(() => ({ user: "owner", token: "", save: vi.fn(), comment: vi.fn(), dispatch: vi.fn(), data: { page_id:"demo", can_write: true, can_comment: false, can_share: true, can_restore: true, can_send_to_agent: true, latest_version: 2, shared_version: 1, manifest: { version: 2, entrypoint: "index.html", files: [{ path: "index.html", content: "<h1>Hello</h1>", media_type: "text/html" }, { path: "details.html", content: "<h1>Details</h1>", media_type: "text/html" }] }, versions: [{ version: 2 }, { version: 1 }], quota: { used_bytes: 10, limit_bytes: 100, warning: false }, comments: [] }, restore: vi.fn(), share: vi.fn() }))
@@ -42,13 +43,18 @@ async function editSource() {
 }
 afterEach(() => { cleanup(); vi.clearAllMocks(); state.data.can_write = true; state.user = "owner"; localStorage.clear(); setArtifactDraftStore(undefined) })
 it("switches screens, restores with the latest base and shares only the selected version", async () => {
- render(<ArtifactProject workspaceId="w" slug="demo" />)
+ vi.mocked(apiFetch).mockImplementation(async () => Response.json({ manifest: { version: 1 }, attached_files: [{ path: "photos/team.jpg", sha256: "a".repeat(64), size: 2048, media_type: "image/jpeg", inline: true }] }))
+ render(<QueryClientProvider client={new QueryClient()}><ArtifactProject workspaceId="w" slug="demo" /></QueryClientProvider>)
  fireEvent.click(screen.getByRole("button", { name: "details.html" }))
  expect(screen.getByTitle("Artifact preview")).toHaveAttribute("data-screen", "details.html")
  fireEvent.change(screen.getByLabelText("Version"), { target: { value: "1" } })
  fireEvent.click(screen.getByRole("button", { name: "Restore version 1" }))
  expect(state.restore).toHaveBeenCalledWith({ version: 1, base_version: 2 }, expect.objectContaining({ onSuccess: expect.any(Function) }))
  fireEvent.click(screen.getByRole("button", { name: "Share version 1" }))
+ expect(await screen.findByText("Includes 1 attached file")).toBeInTheDocument()
+ expect(vi.mocked(apiFetch).mock.calls.map(call => call[0])).toEqual(["/api/v1/pages/%40demo/artifact?workspace_id=w&version=1"])
+ expect(state.share).not.toHaveBeenCalled()
+ fireEvent.click(screen.getByRole("button", { name: "Share v1" }))
  expect(state.share).toHaveBeenCalledWith({ version: 1, base_version: 2 })
 })
 it("keeps all write controls unavailable to a reader", async () => {
@@ -91,28 +97,14 @@ it("retains 500 Unicode codepoints in a normalized selected quote sent to the ag
  expect(state.comment.mock.calls[0][0].send_to_agent).toBe(true)
 })
 
-it("keeps the Page Project preview when the Dashboard flag is off and dashboard.json is only an asset", async () => {
- vi.stubEnv("NEXT_PUBLIC_ARTIFACT_DASHBOARDS", "false")
- state.data.manifest.files.push({ path: "dashboard.json", media_type: "application/json", content: '{"schema_version":1,"collections":["sales"]}' })
- try {
-  render(<ArtifactProject workspaceId="w" slug="demo" />)
-  expect(screen.getByTitle("Artifact preview")).toHaveAttribute("srcdoc", "safe document")
-  expect(screen.queryByText("Dashboard preview is unavailable.")).toBeNull()
- } finally { state.data.manifest.files.pop(); vi.unstubAllEnvs() }
-})
-
-it.each([["true", "slides", "typed"], ["true", undefined, "unsupported"], ["false", "slides", "legacy"]] as const)("keeps the Pages Slides route safe with flag %s", async (flag, kind, mode) => {
- vi.stubEnv("NEXT_PUBLIC_ARTIFACT_SLIDES", flag)
+it.each([["slides", "typed"], [undefined, "unsupported"]] as const)("keeps the Pages Slides route safe with kind %s", async (kind, mode) => {
  const previous = state.data
  state.data = Object.assign({}, previous, { artifact_kind: kind, page_id: "page", manifest: { ...previous.manifest, files: [...previous.manifest.files, { path: "deck.json", media_type: "application/json", content: '{}' }] } })
  try {
   render(<ArtifactProject workspaceId="w" slug="demo" />)
-  if (mode === "legacy") expect(screen.getByTitle("Artifact preview")).toHaveAttribute("srcdoc", "safe document")
-  else {
-   expect(screen.getByText(mode === "typed" ? "Typed Page Slides" : "This Slides format is unsupported.")).toBeInTheDocument()
-   expect(screen.queryByTitle("Artifact preview")).toBeNull()
-   expect(artifactProjectDocument).not.toHaveBeenCalled()
-  }
+  expect(screen.getByText(mode === "typed" ? "Typed Page Slides" : "This Slides format is unsupported.")).toBeInTheDocument()
+  expect(screen.queryByTitle("Artifact preview")).toBeNull()
+  expect(artifactProjectDocument).not.toHaveBeenCalled()
  } finally { state.data = previous; vi.unstubAllEnvs() }
 })
 
@@ -172,7 +164,6 @@ it.each(["revoke","user","workspace","slug"])("retires selected comment anchors 
 
 it.each(["slides","dashboard"])("allows shared Comment selection in the typed %s preview", async kind => {
  const previous=state.data
- vi.stubEnv(kind==="slides"?"NEXT_PUBLIC_ARTIFACT_SLIDES":"NEXT_PUBLIC_ARTIFACT_DASHBOARDS","true")
  try {
   sharedCommenter()
   state.data=Object.assign({},state.data,{artifact_kind:kind==="slides"?"slides":undefined,manifest:{...state.data.manifest,files:[...state.data.manifest.files,{path:kind==="slides"?"deck.json":"dashboard.json",media_type:"application/json",content:"{}"}]}})
@@ -481,7 +472,9 @@ it.each([
   if (!owner || version !== 2) return
   expect(screen.getByTitle("Artifact preview")).not.toHaveAttribute("srcdoc")
   fireEvent.click(screen.getByRole("button", { name: "Select an element" }))
-  expect(screen.getByTitle("Artifact preview")).toHaveAttribute("srcdoc")
+  // Selecting shows the inert bound Dashboard, never the running app.
+  expect(screen.queryByTitle("Artifact preview")).toBeNull()
+  expect(screen.getByRole("button", { name: "Pick typed element" })).toBeEnabled()
   fireEvent.click(screen.getByRole("button", { name: "Cancel selection" }))
   expect(screen.getByTitle("Artifact preview")).toHaveAttribute("src", runtime.runtime_url)
  } finally {

@@ -168,6 +168,7 @@ func TestArtifactProjectCannotAttachToExistingPageAndAnchorsFailClosed(t *testin
 		{`<h1 id="hero">Original title</h1>`, "#hero", "Original title", true},
 		{`<h1 id="hero">Changed title</h1>`, "#hero", "Original title", false},
 		{`<h1 id="hero">Original title</h1><p id="hero">Original title</p>`, "#hero", "Original title", false},
+		{`<p id="hero">Shown<noscript>Turn on <b>scripts</b></noscript><template>later</template><iframe>old</iframe></p>`, "#hero", "Shown", true},
 		{`<h1 id="other">Original title</h1>`, "#hero", "Original title", false},
 		{`<h1 id="hero">Original title</h1>`, "body > h1:nth-child(1)", "Original title", false},
 	} {

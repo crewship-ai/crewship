@@ -13,8 +13,8 @@ A Slides artifact is a deck: one index file and one HTML file per slide, on a
 fixed 1920x1080 canvas. The deck is a versioned artifact; every publish is a
 new retained version. Use `artifact_publish`, `artifact_versions`,
 `artifact_slides_read`, `artifact_comments` and `artifact_reply` (CLI
-`crewship page artifact ...`). Slides need the `artifact_projects` and
-`artifact_slides` features.
+`crewship page artifact ...`). Slides need the `artifact_projects`
+feature; creating a new deck also needs `artifact_slides`.
 
 ## Data shape
 

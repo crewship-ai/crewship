@@ -14,6 +14,7 @@ import (
 	"github.com/crewship-ai/crewship/internal/appengine"
 	"github.com/crewship-ai/crewship/internal/artifacts"
 	"github.com/crewship-ai/crewship/internal/artifacts/kindguide"
+	"github.com/crewship-ai/crewship/internal/contentpreview"
 	"github.com/crewship-ai/crewship/internal/costvis"
 	"github.com/crewship-ai/crewship/internal/devcontainer"
 	"github.com/crewship-ai/crewship/internal/documents"
@@ -105,9 +106,13 @@ var responseShapeContracts = []struct {
 	{name: "NativeCraftAgentAccess", pointer: "/components/schemas/NativeCraftAgentAccess", value: craftNativeAgentAccessResponse{}},
 	{name: "ChatArtifactReferencePage", pointer: "/components/schemas/ChatArtifactReferencePage", value: chatArtifactRefsPage{}},
 	{name: "ChatArtifactReference", pointer: "/components/schemas/ChatArtifactReference", value: chatArtifactRef{}},
+	{name: "ContentPreview", pointer: "/components/schemas/ContentPreview", value: contentPreviewResponse{}},
+	{name: "ContentPreviewSheet", pointer: "/components/schemas/ContentPreviewSheet", value: contentpreview.Sheet{}},
 	{name: "NativeCraftRenewal", pointer: "/components/schemas/NativeCraftRenewal", value: craftNativeRenewalResponse{}},
 	{name: "NativeCraftLease", pointer: "/components/schemas/NativeCraftLease", value: craftNativeLeaseResponse{}},
 	{name: "NativeCraftHolder", pointer: "/components/schemas/NativeCraftHolder", value: craftNativeHolderResponse{}},
+	{name: "NativeCraftPresence", pointer: "/components/schemas/NativeCraftPresence", value: craftPresenceResponse{}},
+	{name: "NativeCraftPresencePeer", pointer: "/components/schemas/NativeCraftPresencePeer", value: craftPresencePeer{}},
 	{name: "NativeCraftProposal", pointer: "/components/schemas/NativeCraftProposal", value: craftNativeProposalResponse{}},
 	{name: "NativeCraftProposalList", pointer: "/components/schemas/NativeCraftProposalList", value: craftNativeProposalListResponse{}},
 	{name: "NativeCraftVersionList", pointer: "/components/schemas/NativeCraftVersionList", value: craftNativeVersionsResponse{}},
@@ -168,6 +173,11 @@ var responseShapeContracts = []struct {
 	{name: "DocumentComment", pointer: "/components/schemas/DocumentComment", value: documents.Comment{}},
 	{name: "ArtifactProjectAvailability", pointer: "/components/schemas/ArtifactProjectAvailability", value: artifactProjectAvailabilityResponse{}},
 	{name: "ArtifactStorageUsage", pointer: "/components/schemas/ArtifactStorageUsage", value: artifacts.WorkspaceStorageUsage{}},
+	{name: "ArtifactFiles", pointer: "/components/schemas/ArtifactFiles", value: artifactFilesResponse{}},
+	{name: "ArtifactFile", pointer: "/components/schemas/ArtifactFile", value: artifactFileEntry{}},
+	{name: "ArtifactFileSource", pointer: "/components/schemas/ArtifactFile/properties/source", value: artifactFileSourceKey{}},
+	{name: "ArtifactFilesDiff", pointer: "/components/schemas/ArtifactFilesDiff", value: artifacts.FilesDiff{}},
+	{name: "ArtifactFilesReceipt", pointer: "/components/schemas/ArtifactFilesReceipt", value: artifactFilesReceipt{}},
 	{name: "ArtifactProjectSnapshot", pointer: "/components/schemas/ArtifactProjectSnapshot", value: artifactProjectSnapshotResponse{}},
 	{name: "ArtifactProjectMutationResponse", pointer: "/components/schemas/ArtifactProjectMutationResponse", value: artifactProjectMutationResponse{}},
 	{name: "ArtifactProjectShareResponse", pointer: "/components/schemas/ArtifactProjectShareResponse", value: artifactProjectShareResponse{}},

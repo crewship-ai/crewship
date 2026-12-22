@@ -2,7 +2,7 @@
 
 import { useId, useRef, useState } from "react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
-import { Bot, FileText, Table2 } from "lucide-react"
+import { Bot, FileText, Table2, Users } from "lucide-react"
 import { SettingsCard, SettingsRow } from "@/components/features/settings/shared"
 import { PageError, PageLoading } from "@/components/layout/page-state"
 import { Button } from "@/components/ui/button"
@@ -53,6 +53,8 @@ interface ApplicationSettings {
   applications: Application[]
   agents: Application
   editor: string
+  /** Live co-editing, turned on only in the server configuration. Older servers do not report it. */
+  mooring?: { state: "ready" | "disabled" | "unavailable"; reason?: string; message?: string }
 }
 
 interface Diagnostics {
@@ -151,7 +153,7 @@ export function ArtifactsTab() {
     return <PageLoading variant="cards" rows={3} />
   }
 
-  const { applications, agents, editor } = query.data
+  const { applications, agents, editor, mooring } = query.data
   const current = confirm && [agents, ...applications].find(({ id }) => id === confirm.id)
   return (
     <div className="space-y-4">
@@ -184,6 +186,13 @@ export function ArtifactsTab() {
           onDiagnose={() => diagnose.mutate(app.id)}
         />
       ))}
+      {mooring && mooring.state !== "disabled" && (
+        <SettingsCard title="Live co-editing (experimental)" icon={Users} actions={<StatusPill {...STATUS[mooring.state]} />}>
+          <p className="px-4 py-3 text-label text-muted-foreground">
+            {mooring.message ?? "Managed by server configuration. This setting can only be changed on the server."}
+          </p>
+        </SettingsCard>
+      )}
       <ConfirmDialog
         open={Boolean(confirm)}
         onOpenChange={(open) => { if (!open) setConfirm(null) }}

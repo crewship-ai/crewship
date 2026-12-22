@@ -15,10 +15,10 @@ import { useSessionSafe } from "@/hooks/use-auth"
 import { useUserPreference } from "@/hooks/use-user-preference"
 import { NewDocumentDialog } from "@/components/features/pages/new-document-dialog"
 import { formatRelativeShort } from "@/lib/time"
-import { artifactsDesign, artifactsServerCatalog, artifactsSharingMock } from "@/lib/feature-flags"
+import { artifactsServerCatalog, artifactsSharingMock } from "@/lib/feature-flags"
 import { cn } from "@/lib/utils"
 import { readLocalDraft } from "@/components/features/chat/artifact-context/craft/local-draft"
-import { ARTIFACT_KINDS } from "@/components/features/chat/artifact-context/new-artifact/artifact-kinds"
+import { creatableKinds } from "@/components/features/chat/artifact-context/new-artifact/artifact-kinds"
 import { useArtifactCapabilities } from "@/components/features/chat/artifact-context/new-artifact/use-artifact-capabilities"
 import { NewArtifactDialog } from "./new-artifact-dialog"
 import { libraryItems, withLibraryState, type LibraryItem } from "./library-items"
@@ -40,6 +40,7 @@ import { NewArtifactButton, NewArtifactGuide, newArtifactReasons, useNewArtifact
 import type { KindFamily } from "./kinds"
 import { ArtifactLevelPanel, LibraryPanel } from "./library-panel"
 import { KindThumb } from "./kind-thumb"
+import { ContentPreview } from "./content-preview"
 import { useArtifactAccess } from "./use-artifact-access"
 import { UnfinishedImportsNotice } from "./unfinished-imports-notice"
 
@@ -64,11 +65,20 @@ const CATALOG: PageCatalogFilter = { archived: "include", testItems: "include" }
 
 const meta = (item: LibraryItem) => [item.ownerLabel, item.folder?.name, item.updatedAt ? formatRelativeShort(item.updatedAt.toISOString()) : null].filter(Boolean).join(" · ")
 
-function GalleryCard({ item, onOpen }: { item: LibraryItem; onOpen: () => void }) {
+/** The first cells of a Sheet; every other kind, and a Sheet without a preview, keeps its drawing. `className` sizes the frame. */
+function ItemThumb({ workspaceId, item, className }: { workspaceId: string; item: LibraryItem; className: string }) {
+  const { kind, mode } = kindOf(item)
+  if (kind !== "sheet" || item.empty) return <KindThumb kind={kind} mode={mode} empty={item.empty} className={className} />
+  const drawing = (quiet: boolean) => <KindThumb kind={kind} mode={mode} quiet={quiet} className="h-full rounded-none" />
+  return <ContentPreview workspaceId={workspaceId} pageRef={item.pageId ? `@${item.pageId}` : item.slug} revision={item.updatedAt?.toISOString()}
+    fallback={drawing(false)} waiting={drawing(true)} className={cn("h-[104px]", className)} />
+}
+
+function GalleryCard({ workspaceId, item, onOpen }: { workspaceId: string; item: LibraryItem; onOpen: () => void }) {
   return <li className="min-w-0">
     <button type="button" aria-label={`Open ${item.name}`} onClick={onOpen} data-library-item={item.slug}
       className="grid h-full w-full min-w-0 content-start overflow-hidden rounded-card border bg-card text-left transition-colors hover:border-foreground/20 focus-visible:outline-2 focus-visible:outline-primary">
-      <KindThumb kind={kindOf(item).kind} mode={kindOf(item).mode} empty={item.empty} className="rounded-none border-b" />
+      <ItemThumb workspaceId={workspaceId} item={item} className="rounded-none border-b" />
       <span className="grid min-w-0 gap-2 p-3">
         <span className="flex min-w-0 items-center gap-2.5">
           <KindTile kind={kindOf(item).kind} neutral />
@@ -124,7 +134,7 @@ function ArtifactRow({ workspaceId, item, open, onToggle, onOpen, selection, fav
       open={open} onToggle={onToggle}
       select={selection ? { checked: selection.has(item.slug), shown: selection.any, label: `Select ${item.name}`, onToggle: range => selection.toggle(item.slug, range) } : undefined}>
       <div className="grid gap-3 pt-1 sm:grid-cols-[160px_1fr]">
-        <KindThumb kind={kindOf(item).kind} mode={kindOf(item).mode} empty={item.empty} className="h-[100px] rounded-card border" />
+        <ItemThumb workspaceId={workspaceId} item={item} className="h-[100px] rounded-card border" />
         <div className="grid min-w-0 content-start gap-2.5">
           <dl className="m-0 grid grid-cols-[6.5rem_1fr] gap-x-3 gap-y-1.5 text-xs">
             {facts.map(([term, value]) => <div key={term} className="contents">
@@ -188,7 +198,7 @@ function ItemsView({ items, layout, onOpen, selection, rows }: {
 }) {
   if (layout === "table") return <LibraryTable items={items} onOpen={onOpen} />
   if (layout === "gallery") return <ul aria-label="Artifacts" className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,220px),1fr))] gap-3">
-    {items.map(entry => <GalleryCard key={entry.slug} item={entry} onOpen={() => onOpen(entry.slug)} />)}
+    {items.map(entry => <GalleryCard key={entry.slug} workspaceId={rows.workspaceId} item={entry} onOpen={() => onOpen(entry.slug)} />)}
   </ul>
   return <QuietList label="Artifacts">
     {items.map(entry => <ArtifactRow key={entry.slug} workspaceId={rows.workspaceId} item={entry} open={rows.openId === entry.slug} onToggle={() => rows.onToggle(entry.slug)}
@@ -328,13 +338,12 @@ export function ArtifactsLibrary({ workspaceId, item, version, bySlug, onSelect,
   const { pages, loading, error, refresh } = usePages(workspaceId, undefined, CATALOG)
   const { folders } = usePageFolders(workspaceId)
   const caps = useArtifactCapabilities(workspaceId)
-  const canCreateDocs = caps.pages && caps.docs === true
+  const canCreateDocs = creatableKinds(caps).some(kind => kind.key === "docs")
   const sharing = useSharingApi(workspaceId)
   // Archive, test origin and mock moves; re-read whenever a sharing write settles.
   const stateTick = useQuery({ queryKey: sharingKeys.state(workspaceId), queryFn: () => Date.now(), staleTime: Infinity }).data
   const items = useMemo(() => {
-    // A design system is a Design too (#5152): without the Design switch it is left out, as the server catalog does.
-    const base = libraryItems(pages).filter(entry => kindOf(entry).kind !== "design" || artifactsDesign())
+    const base = libraryItems(pages)
     return withLibraryState(base, sharing.libraryState(base))
   }, [pages, sharing, stateTick]) // eslint-disable-line react-hooks/exhaustive-deps -- stateTick is the re-read signal
   const [picked, setPicked] = useState<ReadonlySet<string>>(new Set())
@@ -347,7 +356,7 @@ export function ArtifactsLibrary({ workspaceId, item, version, bySlug, onSelect,
   const [group, setGroup] = useState<GroupKey>("none")
   const [layout, setLayout] = useState<Layout>("list")
   const [newKind, setNewKind] = useState<LibraryCreationFlow | null | undefined>(undefined)
-  const creatable = ARTIFACT_KINDS.filter(kind => kind.live(caps)).map(kind => kind.key)
+  const creatable = creatableKinds(caps).map(kind => kind.key)
   // The New artifact button: what this person can make, as UI kinds, and what they pinned and made last.
   const newEntries = creatableUiKinds(creatable, canCreateDocs)
   const newPrefs = useNewArtifactPrefs(workspaceId, newEntries.map(entry => entry.kind))
@@ -383,7 +392,7 @@ export function ArtifactsLibrary({ workspaceId, item, version, bySlug, onSelect,
   // while such a Page exists rather than dropping it from the list and count.
   const keptBlank = items.some(entry => entry.empty && !hiddenAsEmpty(entry, personal))
   const serverParams = artifactsServerCatalog() && !artifactsSharingMock() && item === null && !keptBlank
-    ? serverCatalogParams(filters, sort, { design: artifactsDesign() }) : null
+    ? serverCatalogParams(filters, sort) : null
   const serverKey = serverParams?.toString() ?? null
   const [serverWindow, setServerWindow] = useState<{ key: string | null; page: number }>({ key: null, page: 0 })
   const serverPage = serverWindow.key === serverKey ? serverWindow.page : 0

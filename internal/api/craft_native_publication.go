@@ -82,12 +82,19 @@ func (m *craftNativeHTTP) boundNativeRequest(r *http.Request) (*http.Request, er
 	return r.WithContext(context.WithValue(r.Context(), craftNativeContextKey{}, entry)), nil
 }
 
-// versionPublished is the Published hook every writing Craft store carries:
-// a committed version of a chat file's document refreshes that chat's
+// versionPublished is the Published hook every writing Craft store carries: a
+// committed version wakes the document's open editor streams, so everyone else
+// reads it at once, and a chat file's document also refreshes that chat's
 // attachments list for its audience (chatAttachmentVersionPublished).
 func (m *craftNativeHTTP) versionPublished() func(context.Context, artifacts.VersionKey, artifacts.VersionReceipt) {
 	if m == nil || m.pages == nil {
 		return nil
 	}
-	return chatAttachmentVersionPublished(m.pages.db, m.pages.hub)
+	attachments := chatAttachmentVersionPublished(m.pages.db, m.pages.hub)
+	return func(ctx context.Context, k artifacts.VersionKey, r artifacts.VersionReceipt) {
+		m.agentVersions.signal(mooring.EditLeaseScope{WorkspaceID: k.WorkspaceID, ArtifactID: k.PageID})
+		if attachments != nil {
+			attachments(ctx, k, r)
+		}
+	}
 }

@@ -34,6 +34,15 @@ export interface PresencePeer {
   anchor?: Y.RelativePosition
   head?: Y.RelativePosition
   canvas?: CanvasPresence
+  /** Word and Sheet: a person or an agent, and whether they edit now. Absent in Docs, where everyone may type. */
+  kind?: "human" | "agent"
+  editing?: boolean
+}
+
+/** One open tab's id for its heartbeats. */
+export function presenceTabId(): string {
+  const random = typeof crypto !== "undefined" && "randomUUID" in crypto ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(36).slice(2)}`
+  return `tab-${random}`.replace(/[^A-Za-z0-9_-]/g, "").slice(0, 64)
 }
 
 /** The server's bounds: the surface's coordinate limit and at most 8 selected cards with surface IDs. */
@@ -67,6 +76,8 @@ export interface PresenceReply {
   peers: PresencePeer[]
   color?: string
   intervalMs: number
+  /** How long the server keeps a tab it no longer hears from; a list this old says nothing. */
+  ttlMs: number
 }
 
 const toBase64 = (bytes: Uint8Array) => { let text = ""; for (const byte of bytes) text += String.fromCharCode(byte); return btoa(text) }
@@ -92,10 +103,12 @@ export function parsePresenceReply(value: unknown): PresenceReply {
     const peer = raw as Record<string, unknown>
     if (typeof peer.client !== "string" || typeof peer.user_id !== "string" || typeof peer.name !== "string" || !peer.name.trim()) continue
     const anchor = decodePosition(peer.anchor), head = decodePosition(peer.head), canvas = parseCanvasPresence(peer.canvas)
-    peers.push({ client: peer.client, userId: peer.user_id, name: peer.name.trim().slice(0, 80), color: peerColor(Number(peer.color)), tabs: Number.isSafeInteger(peer.tabs) && Number(peer.tabs) > 0 ? Number(peer.tabs) : 1, ...(anchor && head ? { anchor, head } : {}), ...(canvas ? { canvas } : {}) })
+    peers.push({ client: peer.client, userId: peer.user_id, name: peer.name.trim().slice(0, 80), color: peerColor(Number(peer.color)), tabs: Number.isSafeInteger(peer.tabs) && Number(peer.tabs) > 0 ? Number(peer.tabs) : 1, ...(anchor && head ? { anchor, head } : {}), ...(canvas ? { canvas } : {}),
+      ...(peer.kind === "agent" || peer.kind === "human" ? { kind: peer.kind } : {}), ...(peer.editing === true ? { editing: true } : {}) })
   }
-  const interval = Number(reply.interval_ms)
-  return { peers, color: typeof reply.color === "number" ? peerColor(reply.color) : undefined, intervalMs: Number.isFinite(interval) ? Math.min(Math.max(interval, 500), 5000) : 1000 }
+  const interval = Number(reply.interval_ms), ttl = Number(reply.ttl_ms)
+  return { peers, color: typeof reply.color === "number" ? peerColor(reply.color) : undefined, intervalMs: Number.isFinite(interval) ? Math.min(Math.max(interval, 500), 5000) : 1000,
+    ttlMs: Number.isFinite(ttl) && ttl > 0 ? Math.min(Math.max(ttl, 1000), 60_000) : 6000 }
 }
 
 /** One line per person (a person with two tabs is one entry), in the server's order. */

@@ -211,16 +211,12 @@ export const SERVER_PAGE_SIZE = 50
  * derivation (`kindOf`) in the browser (#5152). Archived and test items stay
  * out by the server's defaults, empty ones by `empty=exclude`, as in `inView`.
  */
-export function serverCatalogParams(filters: LibraryFilters, sort: SortKey, options: { design: boolean }): URLSearchParams | null {
+export function serverCatalogParams(filters: LibraryFilters, sort: SortKey): URLSearchParams | null {
   if (filters.view !== "all" || filters.owners.length || filters.kinds.length || sort === "kind") return null
   const query = parseQuery(filters.q)
   if (query.kinds.length || query.is.length || query.owner.length) return null
-  // Without the Design switch, the server leaves Design storage out, as the browser does.
-  // The server names a Docs document `docs` and native Word alone `word` (#5597).
-  const kinds = options.design ? [] : ["docs", ...LIBRARY_KINDS.map(entry => entry.kind).filter(kind => kind !== "design")]
   const params = new URLSearchParams({ empty: "exclude", sort })
   if (query.text) params.set("q", query.text)
-  if (kinds.length) params.set("kind", kinds.join(","))
   if (filters.access.length) params.set("access", filters.access.join(","))
   if (filters.version.length) params.set("version", filters.version.join(","))
   if (filters.folder !== null) params.set("folder", filters.folder === "" ? UNFILED : filters.folder)

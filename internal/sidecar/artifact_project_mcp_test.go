@@ -242,8 +242,8 @@ func TestArtifactProjectMCPDescriptionsStateRecoveryContract(t *testing.T) {
 		"artifact_versions":    {"page_id", "Omit version", "sharing, creating comments", "no agent tool", "403"},
 		"artifact_comments":    {"needs_clarification", "no agent tool"},
 		"artifact_reply":       {"needs_clarification", "newer than the comment", "404"},
-		"artifact_slides_read": {"@", "page_id", "artifact_projects", "artifact_slides"},
-		"artifact_export_pdf":  {"@", "artifact_projects", "artifact_slides", "413 artifact_slides_limit"},
+		"artifact_slides_read": {"@", "page_id", "artifact_projects"},
+		"artifact_export_pdf":  {"@", "artifact_projects", "413 artifact_slides_limit"},
 		"artifact_data_read":   {"artifact_dashboard_data", "ifVersion"},
 	} {
 		for _, text := range required {

@@ -234,6 +234,8 @@ func (s *Server) Start(ctx context.Context) error {
 		s.apiRouter.StartGridCraftOutbox(ctx)
 		// Sheets without usable formula results: one at a time, in its own process.
 		s.apiRouter.StartSheetRecalculations(ctx)
+		// Card previews: one job at a time; CREWSHIP_CONTENT_PREVIEWS=0 turns it off.
+		s.apiRouter.StartContentPreviews(ctx)
 		// Escalation expiry sweeper: the net for questions whose agent is no
 		// longer waiting. The long poll expires its own escalation at the
 		// deadline (internal/api/escalation_lifecycle.go), so this only ever

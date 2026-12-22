@@ -29,7 +29,7 @@ function mount() {
     <DesignLibraryProjectView onFrame={vi.fn()} parts={{
       data: state.snapshot!, previewKind: "design-system", canWrite: true, canComment: true, maySend: false,
       version: { latest: 1, shared: 0, shown: 1, viewingOld: false, pick: vi.fn() }, screens: [], screen: "", labelOf: path => path, setScreen: vi.fn(),
-      select: { on: false, available: false, toggle: vi.fn(), hint: null }, preview: null, pinCard: null, canvasRef: { current: null },
+      select: { on: false, available: false, toggle: vi.fn(), hint: null }, preview: null, staticPreview: null, pinCard: null, canvasRef: { current: null },
       banners: null, history: null, queue: null, sendBar: null, waiting: 0, share: null, editSourceHref: null,
     }} />
   </ArtifactFrame>)

@@ -21,8 +21,8 @@ const craftAgentVersionEvent = "agent_version"
 // follow on the next wake or heartbeat.
 const craftAgentVersionAnnounceMax = 20
 
-// craftAgentVersionSignal wakes the streams of one document. The zero value is
-// ready. A waiter takes the channel before it reads the ledger, so a save that
+// craftAgentVersionSignal wakes the streams of one document: a version anyone
+// saved, or a change of who edits or asks to edit. The zero value is ready. A waiter takes the channel before it reads the ledger, so a save that
 // commits in between still wakes it.
 type craftAgentVersionSignal struct {
 	mu sync.Mutex
@@ -76,6 +76,14 @@ func (m *craftNativeHTTP) agentVersionCursor(ctx context.Context, scope mooring.
 	return c
 }
 
+// arm takes the next wake. A stream arms before it reads the lease and the
+// ledger, so a change that commits while it reads still wakes it.
+func (c *craftAgentVersionCursor) arm() {
+	if c != nil {
+		c.ch = c.m.agentVersions.wait(c.scope)
+	}
+}
+
 func (c *craftAgentVersionCursor) wake() <-chan struct{} {
 	if c == nil {
 		return nil
@@ -84,13 +92,12 @@ func (c *craftAgentVersionCursor) wake() <-chan struct{} {
 }
 
 // announce sends every agent version committed since the last one announced.
-// The caller has just repeated the stream's authority. It returns false only
-// when the stream is gone.
+// send repeats the stream's authority before each frame. It returns false only
+// when the stream is gone or its authority ended.
 func (c *craftAgentVersionCursor) announce(ctx context.Context, send func(string, any) bool) bool {
 	if c == nil || c.m.pages == nil || c.m.pages.db == nil {
 		return true
 	}
-	c.ch = c.m.agentVersions.wait(c.scope)
 	if !c.announceWaiting(ctx, send) {
 		return false
 	}

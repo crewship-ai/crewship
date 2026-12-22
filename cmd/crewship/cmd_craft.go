@@ -66,6 +66,7 @@ func newCraftCommand() *cobra.Command {
 	_ = imp.MarkFlagRequired("file")
 	craft.AddCommand(imp)
 	craft.AddCommand(newCraftAgentTaskCommand())
+	craft.AddCommand(newCraftPresenceCommand())
 	return craft
 }
 

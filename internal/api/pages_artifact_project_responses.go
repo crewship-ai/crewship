@@ -6,6 +6,8 @@ import "github.com/crewship-ai/crewship/internal/artifacts"
 // availability endpoint, including its explicit disabled state.
 type artifactProjectAvailabilityResponse struct {
 	Enabled bool `json:"enabled"`
+	// Dashboards reports that Dashboard data is served in this workspace too.
+	Dashboards bool `json:"dashboards"`
 	// CanCreate and Code are present only when the caller scoped the request
 	// with agent_id. CanCreate is false with Code "artifact_crew_not_allowed"
 	// when that agent's crew is outside the workspace creation policy.
@@ -33,6 +35,7 @@ type artifactProjectSnapshotResponse struct {
 	SharedVersion  int64                       `json:"shared_version"`
 	Manifest       map[string]any              `json:"manifest"`
 	Versions       []map[string]any            `json:"versions"`
+	AttachedFiles  []artifactFileEntry         `json:"attached_files"`
 	Quota          artifacts.VersionQuota      `json:"quota"`
 	Comments       []artifactProjectComment    `json:"comments"`
 

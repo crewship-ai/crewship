@@ -84,7 +84,7 @@ const it_ = it.skipIf(!existsSync(chromium.executablePath()))
 type Open = (room?: Y.Doc) => Promise<Page>
 async function withTabs(run: (open: Open, edit: (page: Page, change: () => void) => Promise<void>, access: { readable: boolean; human: string; person: string }) => Promise<void>) {
  const access = { readable: true, human: "alice", person: "alice" }
- const built = buildSync({ stdin: { contents: fixture, loader: "tsx", resolveDir: process.cwd() }, bundle: true, write: false, platform: "browser", format: "iife", define: { "process.env.NODE_ENV": '"test"' } })
+ const built = buildSync({ stdin: { contents: fixture, loader: "tsx", resolveDir: process.cwd() }, bundle: true, write: false, platform: "browser", format: "iife", define: { "process.env.NODE_ENV": '"test"', "process.env.NEXT_PUBLIC_ARTIFACTS_DESIGN": '"true"' } })
  const browser = await chromium.launch({ headless: true })
  try {
   const context = await browser.newContext()

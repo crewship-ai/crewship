@@ -5,7 +5,6 @@ import dynamic from "next/dynamic"
 import { Skeleton } from "@/components/ui/skeleton"
 import { usePageWorkspace } from "@/hooks/use-page-workspace"
 import { useAccessMode } from "@/hooks/use-access-mode"
-import { artifactsDesign } from "@/lib/feature-flags"
 import { useAccessContext } from "@/components/features/restricted/access-notice"
 import { ArtifactsLibrary } from "./artifacts-library"
 import { RestrictedArtifacts } from "./restricted-artifacts"
@@ -28,7 +27,6 @@ export function artifactHref(id: string, params: URLSearchParams) {
 export function ArtifactsRoute({ item, bySlug }: { item: string | null; bySlug?: boolean }) {
   const params = useSearchParams()
   const router = useRouter()
-  const design = artifactsDesign()
   const { workspaceId, loading, linkUnavailable } = usePageWorkspace()
   // Session-level: one restricted membership restricts every request (#2861).
   const accessMode = useAccessMode()
@@ -82,7 +80,7 @@ export function ArtifactsRoute({ item, bySlug }: { item: string | null; bySlug?:
     if (next) query.set("edit", "1"); else query.delete("edit")
     router.replace(`${window.location.pathname}${query.size ? `?${query}` : ""}`)
   }
-  const designSlug = design && params?.get("design") === "1" ? params.get("item") : null
+  const designSlug = params?.get("design") === "1" ? params.get("item") : null
   if (designSlug) return <div className="h-full p-4"><DesignEditor workspaceId={workspaceId} slug={designSlug} initialVersion={pinned} /></div>
   return <ArtifactsLibrary workspaceId={workspaceId} item={item} version={item ? pinned : undefined} bySlug={bySlug} onSelect={select} onCanonical={canonical} filters={filters} onFiltersChange={filter}
     edit={edit} onEditChange={editChange} onList={list} />

@@ -17,32 +17,20 @@ version; earlier versions stay as they were.
 
 ## Before you start
 
-Slides is off by default. It needs both switches below.
-
-**Server, per workspace.** Slides builds on the workspace flag
-`artifact_projects`, the base for every versioned artifact, which is on unless
-someone turned it off. A workspace owner or admin enables `artifact_slides`,
-which adds the deck view and PDF export:
+An existing deck opens wherever versioned artifacts are on: the workspace flag
+`artifact_projects`, which is on unless someone turned it off. **New artifact**
+does not offer new decks at present. An agent, the API or the CLI can create one
+only after a workspace owner or admin enables `artifact_slides`:
 
 ```bash
 crewship feature-flag enable artifact_slides
 ```
 
-An operator can instead switch Slides on for every workspace on the instance
-with `CREWSHIP_ARTIFACT_SLIDES_ENABLED=true` in the server environment. See
+An operator can instead allow new decks for every workspace on the instance
+with `CREWSHIP_ARTIFACT_SLIDES_ENABLED=true` in the server environment. Without
+either, creating a deck answers `403 artifact_slides_disabled`. See
 [`crewship feature-flag`](/cli/feature-flag) for overrides and how to revert
 them.
-
-**Web app, at build time.** The browser screens are compiled in only when the web
-app is built with these variables set to `true`:
-
-| Variable | What it adds |
-|---|---|
-| `NEXT_PUBLIC_CHAT_ARTIFACT_PROJECTS` | Versioned artifacts in the web app: the **Create artifact project** switch in chat and the version view in the library. The **Slide deck** kind and the deck view need it too. |
-| `NEXT_PUBLIC_ARTIFACT_SLIDES` | The **Slide deck** kind in **New artifact** and the deck view with **Present** and **Download PDF**. |
-
-A default build sets none of them. With the server flags on and the build variables
-off, the [CLI](#read-and-export-from-the-cli) still reads decks and exports PDFs.
 
 ## Create a slide deck
 

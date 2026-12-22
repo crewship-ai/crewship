@@ -14,7 +14,7 @@ function mount() {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } })
   return { client, ...render(<QueryClientProvider client={client}><textarea aria-label="Comment draft" defaultValue="Keep this draft" /><ArtifactDashboardPreview {...props} /></QueryClientProvider>) }
 }
-beforeEach(() => { vi.stubEnv("NEXT_PUBLIC_ARTIFACT_DASHBOARDS", "true"); mock.send.mockReset().mockImplementation(() => Promise.resolve(new Response(JSON.stringify(data())))); props.onSelect.mockReset() })
+beforeEach(() => { mock.send.mockReset().mockImplementation(() => Promise.resolve(new Response(JSON.stringify(data())))); props.onSelect.mockReset() })
 afterEach(() => vi.unstubAllEnvs())
 it("keeps the same physical opaque frame and comment draft across a data-only update", async () => {
   const view = mount(), frame = await screen.findByTitle("Dashboard") as HTMLIFrameElement, source = frame.srcdoc

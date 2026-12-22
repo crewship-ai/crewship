@@ -4,7 +4,7 @@ import * as React from "react"
 import { createPortal } from "react-dom"
 import { History } from "lucide-react"
 import { useSessionSafe } from "@/hooks/use-auth"
-import { useDocumentViewerRead } from "@/hooks/use-document-viewer-read"
+import { useDocumentViewerRead, type SavedDocumentBody } from "@/hooks/use-document-viewer-read"
 import { DocumentReadonly } from "@/components/features/pages/document-readonly/document-readonly"
 import type { NativeCraftHostStatus } from "@/components/features/pages/native-craft-editor-host"
 import { ArtifactSlot, useArtifactFrame } from "../../frame"
@@ -76,17 +76,25 @@ function HistoryPresence({ onChange }: { onChange: (present: boolean) => void })
  * A Word on a phone, while this person is not editing it: the saved version as
  * reflowed text (the same current-version read the library preview uses). It
  * opens no editor surface and writes nothing; editing starts from the popover.
+ * While a newer version loads, the text already on screen stays, so the reader
+ * keeps their place. Any answer but a new text (access ended, a failed read)
+ * replaces it, and another person or document never sees it.
  */
-function WordReader({ workspaceId, item }: { workspaceId: string; item: LibraryItem }) {
+function WordReader({ workspaceId, item, version }: { workspaceId: string; item: LibraryItem; version?: string }) {
   const userId = useSessionSafe()?.data?.user?.id ?? null
   const target = React.useMemo(() => item.pageId ? { workspaceId, pageId: item.pageId, type: "document" as const, mode: "latest" as const } : null, [workspaceId, item.pageId])
-  const { read } = useDocumentViewerRead({ workspaceId, chatId: "artifacts-library", currentUserId: userId, activationKey: `library:${item.slug}:phone`, target, enabled: target !== null })
-  if (read.status === "loading") return <div aria-busy="true" className="m-3 h-40 animate-pulse rounded-card border bg-muted/40" />
-  if (read.status !== "ready") return <p role="status" className="m-3 rounded-card border border-dashed p-4 text-sm text-muted-foreground">
+  const { read } = useDocumentViewerRead({ workspaceId, chatId: "artifacts-library", currentUserId: userId, activationKey: `library:${item.slug}:phone:${version ?? ""}`, target, enabled: target !== null })
+  const scope = JSON.stringify([userId, workspaceId, item.pageId])
+  const shown = React.useRef<{ scope: string; content: SavedDocumentBody } | null>(null)
+  if (read.status === "ready") shown.current = { scope, content: read.content }
+  else if (read.status !== "loading" || shown.current?.scope !== scope) shown.current = null
+  const content = shown.current?.content
+  if (!content && read.status === "loading") return <div aria-busy="true" className="m-3 h-40 animate-pulse rounded-card border bg-muted/40" />
+  if (!content) return <p role="status" className="m-3 rounded-card border border-dashed p-4 text-sm text-muted-foreground">
     {read.status === "denied" ? "You can't read this document." : "The document could not be loaded. Nothing was changed."}
   </p>
-  return <div data-craft-reader className="px-4 pb-6 pt-1 text-base leading-relaxed">
-    <DocumentReadonly schema={read.content.schema} content={read.content.content} accessibleLabel={`${item.name}, saved version`} />
+  return <div data-craft-reader aria-busy={read.status === "loading"} className="px-4 pb-6 pt-1 text-base leading-relaxed">
+    <DocumentReadonly schema={content.schema} content={content.content} accessibleLabel={`${item.name}, saved version`} />
   </div>
 }
 
@@ -98,21 +106,23 @@ export interface CraftBodyProps {
   onStatus: (status: NativeCraftHostStatus) => void
   onAvailability: (state: NativeAvailability) => void
   placeLease: (controls: React.ReactNode) => React.ReactNode
+  /** From presence: changes with the version this person may see. */
+  revision?: string
   /** Shown when the editor is not confirmed (the saved Word preview). */
   fallback: React.ReactNode
 }
 
 /** The stage of a native Word or Sheet. */
-export function CraftBody({ workspaceId, item, craft, onStatus, onAvailability, placeLease, fallback }: CraftBodyProps) {
+export function CraftBody({ workspaceId, item, craft, onStatus, onAvailability, placeLease, revision, fallback }: CraftBodyProps) {
   const frame = useArtifactFrame()
   const kind = item.kind === "sheet" ? "sheet" : "word"
   const [history, setHistory] = React.useState(false)
   // A phone reads a Word reflowed; the editor surface appears once this person holds the lock.
   const reading = kind === "word" && frame?.layout === "phone" && craft?.ready === true && !craft.editing
   return <div data-craft-body={kind} data-craft-reading={reading ? "" : undefined} className="flex min-h-0 flex-1 flex-col pt-12">
-    {reading && <WordReader workspaceId={workspaceId} item={item} />}
+    {reading && <WordReader workspaceId={workspaceId} item={item} version={craft?.version} />}
     <ArtifactNativeEditor workspaceId={workspaceId} pageId={item.pageId!} onStatus={onStatus} onAvailability={onAvailability}
-      placeLease={placeLease} editorHidden={reading} fallback={fallback} historyPresence={<HistoryPresence onChange={setHistory} />} />
+      placeLease={placeLease} revision={revision} editorHidden={reading} fallback={fallback} historyPresence={<HistoryPresence onChange={setHistory} />} />
     <CraftViewSlot name={item.name} kind={kind} version={craft?.ready ? craft.version : undefined} history={history} />
   </div>
 }

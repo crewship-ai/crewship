@@ -13,7 +13,10 @@ import (
 	"io"
 	"io/fs"
 	"net/http"
+	"net/url"
+	"path"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -21,6 +24,7 @@ import (
 	"github.com/crewship-ai/crewship/internal/provider"
 	"github.com/crewship-ai/crewship/internal/provider/localfs"
 	"github.com/crewship-ai/crewship/internal/ratelimitcfg"
+	"github.com/crewship-ai/crewship/internal/safepath"
 )
 
 // execProbeTimeout bounds waiting for a crew-file exec to report its status.
@@ -206,29 +210,64 @@ func withPending(files, pending []provider.FileInfo) []listedFile {
 
 var errProtectedConfig = errors.New("protected agent configuration")
 
-// guardedReader is implemented by storage that can refuse a file by identity
-// (localfs.Provider.ReadGuarded).
-type guardedReader interface {
-	ReadGuarded(ctx context.Context, path string, names []string) (io.ReadCloser, error)
+// plainReader is implemented by storage that can refuse links
+// (localfs.Provider.ReadPlain).
+type plainReader interface {
+	ReadPlain(ctx context.Context, path string, names []string) (io.ReadCloser, error)
 }
 
-// readDownload opens a file for download. The protected-configuration check on
-// the requested name is not enough on its own: a symbolic or hard link inside
-// the crew can reach a protected file under another name. For the output tree,
-// which holds each agent's generated configuration, the file that was opened
-// is therefore compared with every agent's protected files.
-func (s *Server) readDownload(ctx context.Context, crewID, storageKey string) (io.ReadCloser, error) {
-	gr, ok := s.storage.(guardedReader)
-	if !ok || !strings.HasPrefix(storageKey, crewID+"/") {
-		return s.storage.Read(ctx, storageKey)
+// readPlainDownload is openStored that refuses hard links as well. Storage that
+// cannot promise that serves nothing.
+func (s *Server) readPlainDownload(ctx context.Context, crewID, storageKey string) (io.ReadCloser, error) {
+	pr, ok := s.storage.(plainReader)
+	if !ok {
+		return nil, errors.New("storage cannot refuse links")
 	}
-	reader, err := gr.ReadGuarded(ctx, storageKey, api.ProtectedAgentConfigRelPaths())
+	var names []string
+	if strings.HasPrefix(storageKey, crewID+"/") {
+		names = api.ProtectedAgentConfigRelPaths()
+	}
+	reader, err := pr.ReadPlain(ctx, storageKey, names)
 	if errors.Is(err, localfs.ErrGuardedFile) {
 		return nil, errProtectedConfig
 	}
 	return reader, err
 }
 
+// linkTargetHeader names, on the internal socket only, where a refused link
+// leads: a storage key, percent-encoded. The API decides whether the caller may
+// read that key and asks for it by name; it never passes the header on.
+const linkTargetHeader = api.LinkTargetHeader
+
+// linkResolver is implemented by storage that can name a link's target
+// (localfs.Provider.LinkTarget).
+type linkResolver interface {
+	LinkTarget(path string) (string, bool)
+}
+
+// containerLinkError is a link the container's reader found, with the storage
+// key it leads to, or "" when it leads to nothing that can be served.
+type containerLinkError struct{ target string }
+
+func (containerLinkError) Error() string { return safepath.ErrLink.Error() }
+func (containerLinkError) Unwrap() error { return safepath.ErrLink }
+
+// linkTarget is the storage key the linked storageKey leads to, or "".
+func (s *Server) linkTarget(err error, storageKey string) string {
+	var found containerLinkError
+	if errors.As(err, &found) {
+		return found.target
+	}
+	if lr, ok := s.storage.(linkResolver); ok {
+		target, _ := lr.LinkTarget(storageKey)
+		return target
+	}
+	return ""
+}
+
+// handleFileDownload serves the file its path names. It never follows a
+// symbolic link: the answer is then 422 without content, and unless the caller
+// asked for plain, with the target's key in linkTargetHeader.
 func (s *Server) handleFileDownload(w http.ResponseWriter, r *http.Request) {
 	crewID := r.PathValue("id")
 	filePath := r.URL.Query().Get("path")
@@ -273,6 +312,20 @@ func (s *Server) handleFileDownload(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/octet-stream")
 	}
 
+	// plain: the caller decided access by this path and will show the bytes to
+	// others, so attached files must be regular files, not links.
+	plain := r.URL.Query().Get("plain") == "1"
+	refuseLink := func(err error) {
+		if !plain {
+			if target := s.linkTarget(err, storageKey); target != "" {
+				w.Header().Set(linkTargetHeader, url.PathEscape(target))
+			}
+			// The file keeps the name it was asked for by.
+			setDownloadHeaders()
+		}
+		http.Error(w, "links are not served", http.StatusUnprocessableEntity)
+	}
+
 	// A staged copy is the newest accepted version (it waits for an idle
 	// crew's runtime), so it is what a download returns — whether the file
 	// is new or replaces one that is still in the tree.
@@ -281,12 +334,29 @@ func (s *Server) handleFileDownload(w http.ResponseWriter, r *http.Request) {
 		err    = fs.ErrNotExist
 	)
 	if stagedKey, ok := stagedupload.Key(crewID, storageKey); ok {
-		if staged, serr := s.storage.Read(r.Context(), stagedKey); serr == nil {
+		read := s.storage.Read
+		if plain {
+			read = func(ctx context.Context, key string) (io.ReadCloser, error) {
+				return s.readPlainDownload(ctx, crewID, key)
+			}
+		}
+		staged, serr := read(r.Context(), stagedKey)
+		if serr == nil {
 			reader, err = staged, nil
+		} else if errors.Is(serr, safepath.ErrLink) {
+			err = serr
 		}
 	}
-	if err != nil {
-		reader, err = s.readDownload(r.Context(), crewID, storageKey)
+	if err != nil && !errors.Is(err, safepath.ErrLink) {
+		if plain {
+			reader, err = s.readPlainDownload(r.Context(), crewID, storageKey)
+		} else {
+			reader, err = s.openStored(r.Context(), crewID, storageKey)
+		}
+	}
+	if errors.Is(err, safepath.ErrLink) {
+		refuseLink(err)
+		return
 	}
 	if errors.Is(err, errProtectedConfig) {
 		http.Error(w, "file contains protected agent configuration", http.StatusForbidden)
@@ -295,6 +365,13 @@ func (s *Server) handleFileDownload(w http.ResponseWriter, r *http.Request) {
 	if err == nil {
 		defer reader.Close()
 		setDownloadHeaders()
+		// With a declared length a read that fails halfway breaks the response
+		// instead of ending it like a complete, shorter file.
+		if f, ok := reader.(interface{ Stat() (fs.FileInfo, error) }); ok {
+			if info, serr := f.Stat(); serr == nil && info.Mode().IsRegular() {
+				w.Header().Set("Content-Length", strconv.FormatInt(info.Size(), 10))
+			}
+		}
 		if _, cerr := io.Copy(w, reader); cerr != nil {
 			s.logger.Error("file download stream error", "path", sanitizeLogPath(filePath), "error", cerr)
 		}
@@ -329,7 +406,7 @@ func (s *Server) handleFileDownload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	content, rerr := s.readCrewFileViaContainer(r.Context(), crewID, cpath, fence)
+	content, rerr := s.readCrewFileViaContainer(r.Context(), crewID, cpath, fence, plain)
 	if rerr != nil {
 		if errors.Is(rerr, errCrewFileNotFound) {
 			http.Error(w, "file not found", http.StatusNotFound)
@@ -337,6 +414,18 @@ func (s *Server) handleFileDownload(w http.ResponseWriter, r *http.Request) {
 		}
 		if errors.Is(rerr, errProtectedConfig) {
 			http.Error(w, "file contains protected agent configuration", http.StatusForbidden)
+			return
+		}
+		if errors.Is(rerr, safepath.ErrLink) {
+			refuseLink(rerr)
+			return
+		}
+		if plain && errors.Is(rerr, errCrewFileTooLarge) {
+			http.Error(w, "file is too large to read through the crew container", http.StatusRequestEntityTooLarge)
+			return
+		}
+		if plain && errors.Is(rerr, errCrewSidecarOutdated) {
+			http.Error(w, "the crew runs an older sidecar; restart the crew", http.StatusNotImplemented)
 			return
 		}
 		// Do NOT collapse this into 404. The bytes exist and we could not get
@@ -369,9 +458,27 @@ const maxCrewFileReadBytes = 32 << 20 // 32 MiB
 var crewFileReadSem = make(chan struct{}, 4)
 var workbookReadSem = make(chan struct{}, 1)
 
-var errCrewFileNotFound = errors.New("crew file not found")
+var (
+	errCrewFileNotFound = errors.New("crew file not found")
+	errCrewFileTooLarge = errors.New("crew file exceeds the read limit")
+	// errCrewSidecarOutdated: the running container's sidecar predates the
+	// reads that refuse links. A new container brings the current one.
+	errCrewSidecarOutdated = errors.New("crew sidecar is older than the server; restart the crew")
+)
 
-func (s *Server) readCrewFileViaContainer(ctx context.Context, crewID, containerPath, fence string) ([]byte, error) {
+// containerLinkKey is the storage key of relative, a path below fence that the
+// container's reader printed as a link's target, or "" when it is not one.
+func containerLinkKey(crewID, fence, relative string) string {
+	if relative == "" || path.Clean(relative) != relative || !filepath.IsLocal(relative) {
+		return ""
+	}
+	if fence == containerCrewSharedRoot {
+		return "crews/" + crewID + "/shared/" + relative
+	}
+	return crewID + "/" + relative
+}
+
+func (s *Server) readCrewFileViaContainer(ctx context.Context, crewID, containerPath, fence string, plain bool) ([]byte, error) {
 	// resolveCrewContainer dereferences s.container (its doc comment says
 	// callers must have checked), and a nil provider is a supported state —
 	// handleContainerStatus reports it as "not_configured". Without this the
@@ -392,11 +499,13 @@ func (s *Server) readCrewFileViaContainer(ctx context.Context, crewID, container
 	if !ok {
 		return nil, errCrewFileNotFound
 	}
-	cmd := []string{"/usr/local/bin/crewship-sidecar", "--crew-file-read", fence, relative}
+	// Retained runtimes can have an older sidecar. It rejects either flag, so
+	// nothing is served rather than a file behind a link.
+	cmd := []string{"/usr/local/bin/crewship-sidecar", "--crew-file-read-direct", fence, relative}
+	if plain {
+		cmd[1] = "--crew-file-read-plain"
+	}
 	if fence == containerOutputRoot {
-		// Retained runtimes can have an older sidecar. Require the protocol
-		// that protects run directories before serving bytes from /output.
-		cmd[1] = "--crew-file-read-v2"
 		cmd = append(cmd, api.ProtectedAgentConfigRelPaths()...)
 	}
 
@@ -429,7 +538,7 @@ func (s *Server) readCrewFileViaContainer(ctx context.Context, crewID, container
 		return nil, fmt.Errorf("read container file stream: %w", rerr)
 	}
 	if int64(len(content)) > limit {
-		return nil, fmt.Errorf("file exceeds %d bytes", limit)
+		return nil, fmt.Errorf("%w: %d bytes", errCrewFileTooLarge, limit)
 	}
 
 	code, ierr := provider.WaitExecExit(ctx, s.container, result.ExecID, execProbeTimeout)
@@ -439,10 +548,18 @@ func (s *Server) readCrewFileViaContainer(ctx context.Context, crewID, container
 	switch code {
 	case 0:
 		return content, nil
+	case 2:
+		// Not a reader's own code: the flag package's, for an unknown flag.
+		return nil, errCrewSidecarOutdated
 	case 4:
 		return nil, errCrewFileNotFound
 	case 5:
 		return nil, errProtectedConfig
+	case 6:
+		if plain {
+			return nil, safepath.ErrLink
+		}
+		return nil, containerLinkError{target: containerLinkKey(crewID, fence, string(content))}
 	default:
 		return nil, fmt.Errorf("container read exited %d", code)
 	}
@@ -483,6 +600,9 @@ func (s *Server) handleFileSave(w http.ResponseWriter, r *http.Request) {
 	// covers this path only, so other paths and the crew's start never wait
 	// for this upload.
 	defer stagedupload.LockPath(crewID, storageKey)()
+	if s.refuseLinkedPath(w, r, storageKey) {
+		return
+	}
 
 	// Replace binds to the version the person saw (If-Match, else 412); a new
 	// file never lands on a taken name (If-None-Match: *, else 409).
@@ -516,6 +636,10 @@ func (s *Server) handleFileSave(w http.ResponseWriter, r *http.Request) {
 		if werr == nil {
 			s.dropStaged(r.Context(), crewID, storageKey)
 			writeJSON(w, http.StatusOK, map[string]string{"status": "saved", "path": filePath})
+			return
+		}
+		if errors.Is(werr, safepath.ErrLink) {
+			replyLinkedPath(w)
 			return
 		}
 		if !replayable || !errors.Is(werr, fs.ErrPermission) {
@@ -556,7 +680,7 @@ func (s *Server) handleFileSave(w http.ResponseWriter, r *http.Request) {
 	// body buffer on a match would mean reconstructing the matched prefix from
 	// the existing file on divergence — not worth the complexity for the
 	// KB-scale scripts this path carries, capped at 32 MiB regardless.)
-	if existing, rerr := s.storage.Read(r.Context(), storageKey); rerr == nil {
+	if existing, rerr := s.openStored(r.Context(), crewID, storageKey); rerr == nil {
 		equal, cmpErr := readerEqualsBytes(existing, body)
 		existing.Close()
 		if cmpErr == nil && equal {
@@ -567,6 +691,10 @@ func (s *Server) handleFileSave(w http.ResponseWriter, r *http.Request) {
 	}
 
 	werr := s.storage.Write(r.Context(), storageKey, bytes.NewReader(body))
+	if errors.Is(werr, safepath.ErrLink) {
+		replyLinkedPath(w)
+		return
+	}
 	if werr != nil {
 		// #922: after a crew is provisioned, the entrypoint chowns /crew (the
 		// bind source of "crews/<id>/shared/...") to the agent UID 1001, so a
@@ -776,8 +904,19 @@ func (s *Server) handleFileDelete(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": msg})
 		return
 	}
-	if s.holdsRunRecords(r.Context(), crewID, storageKey) {
+	// A link holds nothing itself, whatever it leads to. It is removed by an
+	// operation that cannot remove a folder, so nothing put in its place after
+	// this check can take run records with it.
+	remove := s.storage.Delete
+	lr, ok := s.storage.(linkRemover)
+	link := ok && lr.IsLink(r.Context(), storageKey)
+	if link {
+		remove = lr.DeleteLink
+	} else if s.holdsRunRecords(r.Context(), crewID, storageKey) {
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "This folder holds run records, which are removed by the runtime only."})
+		return
+	}
+	if s.refuseLinkedPath(w, r, storageKey) {
 		return
 	}
 
@@ -805,7 +944,11 @@ func (s *Server) handleFileDelete(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	err := s.storage.Delete(r.Context(), storageKey)
+	err := remove(r.Context(), storageKey)
+	if errors.Is(err, safepath.ErrLink) {
+		replyLinkedPath(w)
+		return
+	}
 	if err == nil {
 		writeJSON(w, http.StatusOK, map[string]string{"status": "deleted", "path": filePath})
 		return
@@ -820,7 +963,7 @@ func (s *Server) handleFileDelete(w http.ResponseWriter, r *http.Request) {
 	// a file the host cannot unlink either.
 	cpath, fence, replayable := crewContainerPath(crewID, storageKey)
 	if replayable && s.container != nil && errors.Is(err, fs.ErrPermission) {
-		if cerr := s.deleteCrewFileViaContainer(r.Context(), crewID, cpath, fence); cerr != nil {
+		if cerr := s.deleteCrewFileViaContainer(r.Context(), crewID, cpath, fence, link); cerr != nil {
 			s.logger.Error("file delete via container failed", "path", sanitizeLogPath(filePath), "error", cerr)
 			status, msg := containerDeleteErrorResponse(cerr, fence)
 			writeJSON(w, status, map[string]string{"error": msg})
@@ -869,7 +1012,7 @@ func (s *Server) holdsRunRecords(ctx context.Context, crewID, storageKey string)
 // resolveCrewFileKey fence) so a symlinked path component can't redirect the
 // removal outside fence. Paths pass via env so a crafted destination can't
 // break out of the shell command.
-func (s *Server) deleteCrewFileViaContainer(ctx context.Context, crewID, containerPath, fence string) error {
+func (s *Server) deleteCrewFileViaContainer(ctx context.Context, crewID, containerPath, fence string, link bool) error {
 	containerName, _, ok := s.resolveCrewContainer(ctx, crewID, false)
 	if !ok {
 		return errCrewNotFound
@@ -878,9 +1021,13 @@ func (s *Server) deleteCrewFileViaContainer(ctx context.Context, crewID, contain
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 
+	script := crewFileDeleteScript
+	if link {
+		script = crewLinkDeleteScript
+	}
 	result, err := s.container.Exec(ctx, provider.ExecConfig{
 		ContainerID: containerName,
-		Cmd:         []string{"sh", "-c", crewFileDeleteScript},
+		Cmd:         []string{"sh", "-c", script},
 		Env:         []string{"DEST=" + containerPath, "FENCE=" + fence},
 		User:        "1001:1001",
 	})
@@ -893,6 +1040,9 @@ func (s *Server) deleteCrewFileViaContainer(ctx context.Context, crewID, contain
 	code, ierr := provider.WaitExecExit(ctx, s.container, result.ExecID, execProbeTimeout)
 	if ierr != nil {
 		return fmt.Errorf("inspect container delete: %w", ierr)
+	}
+	if code == stagedupload.LinkExit {
+		return safepath.ErrLink
 	}
 	if code != 0 {
 		return fmt.Errorf("container delete exited %d", code)
@@ -1013,6 +1163,9 @@ func (s *Server) writeCrewFileViaContainer(ctx context.Context, crewID, containe
 	if ierr != nil {
 		return fmt.Errorf("inspect container write: %w", ierr)
 	}
+	if code == stagedupload.LinkExit {
+		return safepath.ErrLink
+	}
 	if code != 0 {
 		return fmt.Errorf("container write exited %d", code)
 	}
@@ -1051,12 +1204,16 @@ const crewFileWriteScript = stagedupload.WriteScript
 // Resolving it costs nothing in containment: FENCE is ours, not the caller's,
 // and DEST is still judged by where its parent actually lands. DEST itself is
 // never resolved — it is allowed not to exist, and `set -eu` would turn that
-// into an error rather than the success "already gone" has to be.
-const crewFileDeleteScript = `set -eu; f=$(realpath "$FENCE"); d=$(dirname "$DEST"); ` +
-	`rp=$(realpath "$d"); case "$rp" in "$f"|"$f"/*) ;; ` +
-	`*) echo "refuse: destination escapes $FENCE" >&2; exit 3 ;; esac; ` +
+// into an error rather than the success "already gone" has to be. A DEST that
+// is a symbolic link is removed itself, not what it leads to.
+const crewFileDeleteScript = `set -eu; ` + stagedupload.PlainScript + `plain "$DEST" "$FENCE"; ` +
 	`case "$DEST" in "$FENCE"|"$FENCE"/|"$f"|"$f"/) echo "refuse: will not remove the tree root $FENCE" >&2; exit 4 ;; esac; ` +
 	`rm -rf "$DEST"`
+
+// crewLinkDeleteScript removes $DEST only while it is a symbolic link. rm
+// without -r cannot take a folder that replaced the link after the check.
+const crewLinkDeleteScript = `set -eu; ` + stagedupload.PlainScript + `plain "$DEST" "$FENCE"; ` +
+	`if [ ! -L "$DEST" ]; then echo "refuse: not a link" >&2; exit 5; fi; rm -f "$DEST"`
 
 // containerSaveErrorResponse maps a container-write failure to an HTTP status
 // and a message the CLI (and the chat composer, which forwards it) can relay.
@@ -1066,6 +1223,8 @@ func containerSaveErrorResponse(err error, fence string) (int, string) {
 	switch {
 	case errors.Is(err, errCrewNotFound):
 		return http.StatusNotFound, "crew not found"
+	case errors.Is(err, safepath.ErrLink):
+		return http.StatusConflict, linkedPathMsg
 	case errors.Is(err, errCrewContainerUnavailable):
 		if fence == containerOutputRoot {
 			return http.StatusConflict,

@@ -96,6 +96,7 @@ var workspaceTablesNotBundled = map[string]string{
 	// --- Migration artefacts / archives (derived, never read by the app) ---
 	"agent_runs_archive":       "one-off snapshot taken by v61 drop_agent_runs; the live data was folded into journal_entries, which rides the bundle",
 	"journal_entries_archived": "compaction archive; BLOB/vector shape would corrupt under the TEXT-only round-trip path (see dbdump.go)",
+	"content_previews":         "derived card previews; made again from the stored versions, which ride the bundle",
 	"journal_embeddings":       "derived vector index over journal_entries; rebuilt by the embedder, BLOB round-trip unsafe",
 
 	// --- This instance's own backup / audit bookkeeping ---

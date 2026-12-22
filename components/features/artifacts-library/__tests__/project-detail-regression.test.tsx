@@ -119,10 +119,9 @@ it("opens History and Comments in the frame drawer without losing an unsent anch
   expect(state.comment).not.toHaveBeenCalled()
 })
 
-it("lays a static project out as an App: version in view, Static under it, Propose in the Agent drawer", async () => {
+it("lays a static project out as an App: version in view, Propose in the Agent drawer", async () => {
   open()
   expect(await screen.findByRole("button", { name: "Version: v3 · Latest" })).toBeInTheDocument()
-  expect(screen.getByRole("group", { name: "Capabilities" })).toHaveTextContent("Static · no capabilities")
   expect(screen.queryByRole("tab", { name: "Preview" })).toBeNull()
   fireEvent.click(screen.getByRole("button", { name: "Agent" }))
   expect(screen.getByRole("radio", { name: "Propose" })).not.toBeDisabled()
@@ -180,30 +179,19 @@ it("never reports agent delivery when the server provides no source chat", async
   expect(screen.queryByText("Comment sent to the agent")).toBeNull()
 })
 
-it.each(["true", "false"])("routes explicit server-typed Slides with flag %s while keeping a reader inert", flag => {
-  vi.stubEnv("NEXT_PUBLIC_ARTIFACT_SLIDES", flag)
-  try {
-    state.pages = [toPageView({ id: "page-1", slug: "launch", name: "Launch", owner: "user/owner", artifact_kind: "slides", artifact_shared_version: 2 })]
-    state.snapshot!.artifact_kind = "slides"
-    state.snapshot!.can_write = false
-    state.snapshot!.versions = []
-    state.snapshot!.manifest.version = 2
-    state.snapshot!.manifest.files.push({ path: "deck.json", media_type: "application/json", content: '{"schema_version":1,"order":["intro"]}' })
-    open()
-    if (flag === "true") {
-      expect(document.querySelector('[data-artifact-frame="slides"]')).not.toBeNull()
-      expect(screen.getByLabelText("Loading slides")).toBeInTheDocument()
-      expect(screen.queryByRole("button", { name: /Select on the slide/ })).toBeNull()
-      expect(screen.queryByRole("textbox", { name: "Comment on the slide" })).toBeNull()
-      expect(screen.getByRole("button", { name: /^Status:/ })).toHaveAttribute("data-status", "readonly")
-    } else {
-      // Its own Slides view is switched off: the generic project viewer shows it in the frame, never a link to Pages.
-      expect(document.querySelector('[data-artifact-frame="slides"]')).not.toBeNull()
-      expect(screen.queryByRole("link", { name: "Open full view" })).toBeNull()
-      expect(document.querySelector('a[href^="/pages"]')).toBeNull()
-      expect(screen.queryByRole("textbox", { name: "Comment on the slide" })).toBeNull()
-    }
-  } finally { vi.unstubAllEnvs() }
+it("routes explicit server-typed Slides while keeping a reader inert", () => {
+  state.pages = [toPageView({ id: "page-1", slug: "launch", name: "Launch", owner: "user/owner", artifact_kind: "slides", artifact_shared_version: 2 })]
+  state.snapshot!.artifact_kind = "slides"
+  state.snapshot!.can_write = false
+  state.snapshot!.versions = []
+  state.snapshot!.manifest.version = 2
+  state.snapshot!.manifest.files.push({ path: "deck.json", media_type: "application/json", content: '{"schema_version":1,"order":["intro"]}' })
+  open()
+  expect(document.querySelector('[data-artifact-frame="slides"]')).not.toBeNull()
+  expect(screen.getByLabelText("Loading slides")).toBeInTheDocument()
+  expect(screen.queryByRole("button", { name: /Select on the slide/ })).toBeNull()
+  expect(screen.queryByRole("textbox", { name: "Comment on the slide" })).toBeNull()
+  expect(screen.getByRole("button", { name: /^Status:/ })).toHaveAttribute("data-status", "readonly")
 })
 
 it("opens the version an address pins (a shared-version link), not Latest (#4995)", () => {
@@ -244,10 +232,9 @@ it("explains an interactive App without server admission instead of labeling it 
     { path: "dashboard.json", media_type: "application/json", content: '{"schema_version":1,"collections":["orders"]}' },
   )
   open()
-  expect(await screen.findByText(/server did not enable interactive preview/i)).toBeVisible()
+  expect(await screen.findByText(/This is a static view: the \w+.s own code can.t run here/)).toBeVisible()
+  expect(screen.getByText(/server did not enable interactive preview/i)).toBeInTheDocument()
   expect(screen.queryByText("Runs isolated")).toBeNull()
-  expect(screen.queryByText(/Static · no capabilities/)).toBeNull()
-  expect(screen.queryByTitle(/Preview of/)).toBeNull()
 })
 
 it.each([390, 1440])("shows the missing domain directly in the hosted library at %i px with projects off", async width => {
@@ -260,7 +247,8 @@ it.each([390, 1440])("shows the missing domain directly in the hosted library at
     { path: "dashboard.json", media_type: "application/json", content: '{"schema_version":1,"collections":["orders"]}' },
   ]
   open()
-  expect(await screen.findByText(/CREWSHIP_PAGE_RUNTIME_ORIGIN/)).toBeVisible()
+  expect(await screen.findByText(/This is a static view/)).toBeVisible()
+  expect(screen.getByText(/CREWSHIP_PAGE_RUNTIME_ORIGIN/)).toBeInTheDocument()
   expect(screen.queryByTitle("Artifact preview")).toBeNull()
   expect(screen.queryByText("Edit source")).toBeNull()
 })

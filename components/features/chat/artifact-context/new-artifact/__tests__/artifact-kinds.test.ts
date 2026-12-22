@@ -23,20 +23,19 @@ describe("artifact kind registry", () => {
   })
 
   it("creates only kinds that work today, in registry order", () => {
-    expect(creatableKinds(ALL).map(k => k.key)).toEqual(["project", "dashboard", "page", "word", "sheet", "slides", "pdf", "cad", "fig"])
+    expect(creatableKinds(ALL).map(k => k.key)).toEqual(["project", "dashboard", "page", "word", "sheet", "pdf", "cad", "fig"])
     expect(creatableKinds(NO_CAPABILITIES)).toEqual([])
     expect(creatableKinds({ ...NO_CAPABILITIES, documents: true, pages: true }).map(k => k.key)).toEqual(["page", "word"])
   })
 
-  // G03 (#5153): Docs are the collaborative Doc format, created blank by a person.
-  it("offers Docs only when the server confirms the Doc format and the caller may create Pages", () => {
-    expect(artifactKind("docs").make).toBe("edit")
-    expect(artifactKind("docs").label).toBe("Docs")
-    expect(artifactKind("docs").live(ALL)).toBe(false)
-    expect(artifactKind("docs").live({ ...ALL, docs: true })).toBe(true)
-    expect(artifactKind("docs").live({ ...ALL, docs: true, pages: false })).toBe(false)
-    expect(comingKinds(ALL).map(k => k.key)).not.toContain("docs")
-    expect(creatableKinds({ ...ALL, docs: true }).map(k => k.key)).toEqual(["project", "dashboard", "page", "docs", "word", "sheet", "slides", "pdf", "cad", "fig"])
+  it("neither offers nor announces the parked kinds, and still names an existing one", () => {
+    const every = { ...ALL, docs: true, designs: true }
+    for (const key of ["docs", "slides", "design"] as const) {
+      expect(artifactKind(key).live(every)).toBe(false)
+      expect(comingKinds(every).map(k => k.key)).not.toContain(key)
+      expect(artifactKind(key).label).toBeTruthy()
+    }
+    expect(artifactKindOfPage(toPageView({ id: "canvas", slug: "canvas", name: "Canvas", artifact_kind: "design" } as WirePage))).toBe("design")
   })
 
   it("offers Word only for a Word editor, never for the Doc format that opens as Docs", () => {
@@ -44,14 +43,6 @@ describe("artifact kind registry", () => {
     expect(artifactKind("word").live({ ...ALL, docs: true, words: true })).toBe(true)
     // An older capability source without the split keeps offering Word.
     expect(artifactKind("word").live(ALL)).toBe(true)
-  })
-
-  it("creates Slides through an agent only with projects and the Slides flag", () => {
-    expect(artifactKind("slides").make).toBe("agent")
-    expect(artifactKind("slides").live(ALL)).toBe(true)
-    expect(artifactKind("slides").live({ ...ALL, slides: false })).toBe(false)
-    expect(artifactKind("slides").live({ ...ALL, projects: false })).toBe(false)
-    expect(comingKinds({ ...ALL, slides: false }).map(k => k.key)).toEqual(["slides"])
   })
 
   it("needs page creation for every direct kind and the server's project availability for agent kinds", () => {
@@ -69,16 +60,7 @@ describe("artifact kind registry", () => {
     expect(artifactKind("dashboard").live(viewer)).toBe(false)
     expect(artifactKind("slides").live(viewer)).toBe(false)
     expect(creatableKinds(viewer)).toEqual([])
-    expect(creatableKinds({ ...ALL, designs: true }).map(k => k.key)).toEqual(["project", "dashboard", "page", "word", "sheet", "slides", "design", "pdf", "cad", "fig"])
-  })
-
-  it("offers Design only with its build capability and Page creation access", () => {
-    expect(artifactKind("design").make).toBe("canvas")
-    expect(artifactKind("design").live(ALL)).toBe(false)
-    expect(artifactKind("design").live({ ...ALL, designs: true })).toBe(true)
-    expect(artifactKind("design").live({ ...ALL, designs: true, pages: false })).toBe(false)
-    expect(comingKinds(NO_CAPABILITIES).map(k => k.key)).not.toContain("design")
-    expect(artifactKindOfPage(toPageView({ id: "canvas", slug: "canvas", name: "Canvas", artifact_kind: "design" } as WirePage))).toBe("design")
+    expect(creatableKinds({ ...ALL, designs: true }).map(k => k.key)).toEqual(["project", "dashboard", "page", "word", "sheet", "pdf", "cad", "fig"])
   })
 
   it("reads a Page's kind from what the server says it stores", () => {

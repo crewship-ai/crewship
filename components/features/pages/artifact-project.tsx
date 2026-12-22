@@ -8,9 +8,10 @@ import { cn } from "@/lib/utils"
 import { useArtifactAgentDispatch } from "@/hooks/use-artifact-agent-dispatch"
 import { useSessionSafe } from "@/hooks/use-auth"
 import { Button } from "@/components/ui/button"
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
+import { ShareVersionConfirm } from "@/components/features/artifacts-library/sharing/share-files"
 import { useArtifactProject, type ArtifactAnchor, type ArtifactProjectSave } from "@/hooks/use-artifact-project"
 import { artifactProjectDocument, artifactProjectQuote } from "@/lib/pages/artifact-project-preview"
-import { artifactDashboards } from "@/lib/feature-flags"
 import { parseInteractive } from "@/components/features/chat/artifact-context/projects/client"
 import { ArtifactInteractivePreview } from "@/components/features/chat/artifact-context/viewer/artifact-interactive-preview"
 import { missingInteractiveRuntime } from "@/lib/pages/interactive-artifact"
@@ -57,6 +58,7 @@ export function ArtifactProject({ workspaceId, slug, initialVersion, hosted }: {
  const [readDeniedScope, setReadDeniedScope] = useState<string>()
  const readDenied = readDeniedScope === pageScope
  const [screenPath, setScreenPath] = useState("")
+ const [sharing, setSharing] = useState(false)
  const [selection, setSelection] = useState<{scope:string; selecting:boolean; anchor?:ArtifactAnchor}>()
  const draftKey = artifactDraftKey("artifact-comment", human, workspaceId, !query.isError && !readDenied ? data?.page_id : undefined)
  const [draftState, setDraftState] = useState<{key:string;text:string} | null>(null)
@@ -288,7 +290,11 @@ export function ArtifactProject({ workspaceId, slug, initialVersion, hosted }: {
    {hosted ? <span className="mr-auto" /> : <h1 className="mr-auto text-lg font-semibold">{slug} · {slidesMode === "slides" ? "Slides" : "Artifact project"}</h1>}
    {!data.can_write && <span className="text-sm text-muted-foreground">Read only</span>}
    <label className="flex items-center gap-2 text-sm">Version<select aria-label="Version" className="rounded border bg-background p-2 coarse:min-h-[44px]" value={viewedVersion} onChange={event => selectVersion(Number(event.target.value))}>{data.versions.map(item => <option key={item.version} value={item.version}>Version {item.version}{item.version === data.shared_version ? " · shared" : ""}</option>)}</select></label>
-   {changes && data.can_write === true && data.can_restore === true && <Button variant="outline" disabled={restore.isPending} onClick={() => restore.mutate({ version: viewedVersion, base_version: data.latest_version }, { onSuccess: () => { setVersion(undefined); setAnchor(undefined) } })}>Restore version {viewedVersion}</Button>}{changes && data.can_write === true && data.can_share === true && <Button variant="outline" disabled={share.isPending} onClick={() => share.mutate({ version: viewedVersion, base_version: data.latest_version })}>Share version {viewedVersion}</Button>}
+   {changes && data.can_write === true && data.can_restore === true && <Button variant="outline" disabled={restore.isPending} onClick={() => restore.mutate({ version: viewedVersion, base_version: data.latest_version }, { onSuccess: () => { setVersion(undefined); setAnchor(undefined) } })}>Restore version {viewedVersion}</Button>}{changes && data.can_write === true && data.can_share === true && <Popover open={sharing} onOpenChange={setSharing}>
+    <PopoverTrigger asChild><Button variant="outline" disabled={share.isPending}>Share version {viewedVersion}</Button></PopoverTrigger>
+    <PopoverContent align="end" className="w-72"><ShareVersionConfirm key={viewedVersion} workspaceId={workspaceId} slug={`@${data.page_id}`} version={viewedVersion} pending={share.isPending} onCancel={() => setSharing(false)}
+     onShare={() => { setSharing(false); share.mutate({ version: viewedVersion, base_version: data.latest_version }) }} /></PopoverContent>
+   </Popover>}
   </header>
   {changes && data.can_write && <div className="border-b px-4 py-2 text-xs text-muted-foreground" role="status">Storage: {data.quota.used_bytes.toLocaleString()} / {data.quota.limit_bytes.toLocaleString()} bytes. All versions retained; history is never deleted automatically.{data.quota.warning && <strong className="ml-2 text-destructive">Storage is nearly full. Existing versions remain safe.</strong>}</div>}
   {slugNotice&&<p role="status" className="border-b px-4 py-2 text-sm">{slugNotice}</p>}
@@ -330,8 +336,8 @@ export function ArtifactProject({ workspaceId, slug, initialVersion, hosted }: {
      : runtime && manifest
      ? <ArtifactInteractivePreview key={JSON.stringify([initialVersion, version, writable])} workspaceId={workspaceId} pageId={data.page_id} codeVersion={manifest.version} files={manifest.files} path={path} title="Artifact preview"
        runtime={runtime} canWrite={changes && writable && manifest.version === data.latest_version}
-       rememberViewerPrefs={artifactDashboards() && runtime.viewer_filters === true && manifest.version === data.latest_version} />
-     : artifactDashboards() && manifest?.files.some(file => file.path === "dashboard.json")
+       rememberViewerPrefs={runtime.viewer_filters === true && manifest.version === data.latest_version} />
+     : manifest?.files.some(file => file.path === "dashboard.json")
      ? <ArtifactDashboardPreview workspaceId={workspaceId} pageId={data.page_id} codeVersion={manifest.version} files={manifest.files} path={path} title="Artifact preview" selectMode={selecting && canComment}
        className="min-h-72 flex-1" onSelect={selection => { if (!canComment || !selecting) return; setAnchor({ version: manifest.version, path, ...selection }); setSelecting(false) }} onNavigate={next => { setScreenPath(next); setAnchor(undefined) }} />
      : <iframe ref={frame} key={`${manifest?.version}:${path}:${token}`} title="Artifact preview" data-screen={path} className="min-h-72 w-full flex-1 border-0 bg-white" sandbox="allow-scripts" referrerPolicy="no-referrer" srcDoc={source} />}

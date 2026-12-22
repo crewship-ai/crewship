@@ -44,6 +44,8 @@ describe("RESTRICTED_FE_ENDPOINTS", () => {
     ["GET", "/api/v1/pages/private-page/project/history"],
     ["GET", "/api/v1/pages/private-page/project/history/rev"],
     ["GET", "/api/v1/pages/private-page/project/history/rev/source"],
+    ["GET", "/api/v1/pages/shared-artifact/artifact/files"],
+    ["GET", "/api/v1/pages/shared-artifact/artifact/files/0a1b"],
 
     ["GET", "/api/v1/workspaces"],
     ["POST", "/api/v1/workspaces/ws-1/restricted-routine-library/routine-1/draft/validate"],
@@ -81,6 +83,7 @@ describe("RESTRICTED_FE_ENDPOINTS", () => {
     ["POST", "/api/v1/pages/private-page/document/patch"],
     ["POST", "/internal/docs/v1/private-page/state"],
     ["GET", "/api/v1/pages/private-page/project/review"],
+    ["POST", "/api/v1/pages/shared-artifact/artifact/files"],
   ])("refuses %s %s", (method, url) => {
     expect(serverAllowsRestricted(method, url)).toBe(false)
   })

@@ -36,9 +36,8 @@ const project = (extra: Record<string, unknown> = {}) => ({ id: "page-brief", sl
 beforeEach(() => {
   Object.assign(state, { query: "artifact=1&workspace_id=ws1", slug: "brief", wire: project(), loading: false, error: null, denied: false })
   state.replace.mockReset(); state.read.mockReset()
-  vi.stubEnv("NEXT_PUBLIC_CHAT_ARTIFACT_PROJECTS", "true")
 })
-afterEach(() => { cleanup(); vi.unstubAllEnvs() })
+afterEach(() => { cleanup() })
 
 it.each([
   ["a latest link", "artifact=1&workspace_id=ws1", "/artifacts/page-brief?workspace_id=ws1"],
@@ -93,14 +92,6 @@ it("follows the address: a later link is resolved for its own page, never the fi
   expect(state.read).toHaveBeenLastCalledWith("ws1", "second")
   expect(state.replace).toHaveBeenCalledWith("/artifacts/page-second?workspace_id=ws1")
   expect(state.replace).not.toHaveBeenCalledWith("/artifacts/page-brief?workspace_id=ws1")
-})
-
-it("moves to the frame even when the build has no project viewer: the frame shows the project read-only", () => {
-  vi.stubEnv("NEXT_PUBLIC_CHAT_ARTIFACT_PROJECTS", "false")
-  state.query = "artifact=1&version=1&workspace_id=ws1"
-  render(<PageDetailClient />)
-  expect(state.replace).toHaveBeenCalledWith("/artifacts/page-brief?workspace_id=ws1&version=1")
-  expect(screen.queryByTestId("legacy")).toBeNull()
 })
 
 it.each([

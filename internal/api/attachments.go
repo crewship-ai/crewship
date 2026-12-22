@@ -92,6 +92,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/crewship-ai/crewship/internal/blobhold"
 	"github.com/crewship-ai/crewship/internal/safepath"
 )
 
@@ -495,6 +496,18 @@ func attachmentBlobIsUnreferenced(ctx context.Context, db *sql.DB, workspaceID, 
 			return false, err
 		}
 	}
+	if refs > 0 {
+		return false, nil
+	}
+	// Files attached to artifact versions share the tree.
+	if err := db.QueryRowContext(ctx, `SELECT count(*) FROM sqlite_master WHERE name='artifact_file_blobs'`).Scan(&present); err != nil {
+		return false, err
+	}
+	if present > 0 {
+		if err := db.QueryRowContext(ctx, `SELECT count(*) FROM artifact_file_blobs WHERE workspace_id=? AND sha256=?`, workspaceID, sha).Scan(&refs); err != nil {
+			return false, err
+		}
+	}
 	return refs == 0, nil
 }
 
@@ -524,6 +537,12 @@ func unlinkAttachmentBlobIfUnreferenced(
 		return
 	}
 	defer lockAttachmentBlob(workspaceID, sha)()
+	done, ok := blobhold.BeginRemoval()
+	if !ok {
+		// A restore may rely on this file; the hourly sweep collects it later.
+		return
+	}
+	defer done()
 
 	unreferenced, err := attachmentBlobIsUnreferenced(ctx, db, workspaceID, sha)
 	if err != nil {
@@ -689,6 +708,9 @@ const attachmentTempReclaimAge = time.Hour
 // cannot be locked because their name says nothing about which key is being
 // written, are removed only when older than attachmentTempReclaimAge.
 //
+// A restore writes its files outside these locks and commits their rows later;
+// while one is landing, blobhold makes the sweep leave every blob alone.
+//
 // Still racy, plainly:
 //
 //   - ACROSS PROCESSES. Two crewshipd instances on one storage root do not share
@@ -751,6 +773,11 @@ func reclaimAttachmentBlobs(ctx context.Context, db *sql.DB, root, workspaceID s
 
 		unlock := lockAttachmentBlob(workspaceID, name)
 		defer unlock()
+		done, ok := blobhold.BeginRemoval()
+		if !ok {
+			return nil
+		}
+		defer done()
 		unreferenced, qErr := attachmentBlobIsUnreferenced(ctx, db, workspaceID, name)
 		if qErr != nil {
 			if firstErr == nil {

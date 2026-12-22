@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net/http"
 	"reflect"
+	"strconv"
 	"sync"
 	"time"
 
@@ -19,9 +20,11 @@ type designAdminAuditKey struct{}
 type designAdminAuditScope struct {
 	id, created, operation string
 	action                 string
-	mu                     sync.Mutex
-	chain                  []any
-	notify                 func()
+	// version, when set, is named in the record's metadata.
+	version int64
+	mu      sync.Mutex
+	chain   []any
+	notify  func()
 }
 
 func newDesignAdminAuditRequest(r *http.Request, operation string) *http.Request {
@@ -65,6 +68,9 @@ func (h *PageHandler) recordWorkspaceAdminArtifactAccess(ctx context.Context, tx
 	scope.mu.Lock()
 	defer scope.mu.Unlock()
 	metadata := map[string]string{"operation": scope.operation, "owner_user_id": ownerUser, "owner_crew_id": ownerCrew, "actor": actor}
+	if scope.version > 0 {
+		metadata["version"] = strconv.FormatInt(scope.version, 10)
+	}
 	raw, err := json.Marshal(metadata)
 	if err != nil {
 		return err

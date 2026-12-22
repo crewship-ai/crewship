@@ -6,7 +6,7 @@ import { buildProfile, checkProfile, PREVIEW_PROFILE_DIR, previewProfile, refTar
 // Gating policy (#5261): the checked-in .env.production is main, release, or a
 // declared preview of a shared dev slot. Anything bound for main is main.
 const env = (lines: Record<string, string>) => ({ ...lines })
-const mainEnv = env({ CREWSHIP_BUILD_PROFILE: "main", NEXT_PUBLIC_CHAT_ARTIFACT_PROJECTS: "false", NEXT_PUBLIC_CHAT_CRAFT_LEASE: "false" })
+const mainEnv = env({ CREWSHIP_BUILD_PROFILE: "main", NEXT_PUBLIC_CHAT_CRAFT_LEASE: "false" })
 const releaseEnv = env({ CREWSHIP_BUILD_PROFILE: "release", ...Object.fromEntries(RELEASE_FLAGS.map(f => [f, "true"])) })
 
 describe("refTargetsMain fails closed", () => {
@@ -34,12 +34,12 @@ describe("checkProfile", () => {
   })
   it("accepts main with every release and unaccepted flag off, and refuses one on", () => {
     expect(checkProfile({ name: "main", env: mainEnv }, { targetsMain: true })).toEqual([])
-    expect(checkProfile({ name: "main", env: { ...mainEnv, NEXT_PUBLIC_ARTIFACT_SLIDES: "true" } }, { targetsMain: false })).not.toEqual([])
+    expect(checkProfile({ name: "main", env: { ...mainEnv, NEXT_PUBLIC_ARTIFACT_DESIGN_SYSTEM: "true" } }, { targetsMain: false })).not.toEqual([])
     expect(checkProfile({ name: "main", env: { ...mainEnv, NEXT_PUBLIC_ARTIFACTS_DESIGN: "true" } }, { targetsMain: false })).not.toEqual([])
   })
   it("accepts release with every release flag on and no unaccepted flag, never for main", () => {
     expect(checkProfile({ name: "release", env: releaseEnv }, { targetsMain: false })).toEqual([])
-    expect(checkProfile({ name: "release", env: { ...releaseEnv, NEXT_PUBLIC_ARTIFACT_DASHBOARDS: "true" } }, { targetsMain: false })).not.toEqual([])
+    expect(checkProfile({ name: "release", env: { ...releaseEnv, NEXT_PUBLIC_ARTIFACT_DESIGN_SYSTEM: "true" } }, { targetsMain: false })).not.toEqual([])
     expect(checkProfile({ name: "release", env: releaseEnv }, { targetsMain: true })).not.toEqual([])
   })
   it("refuses a preview bound for main, even when it matches its declaration", () => {
