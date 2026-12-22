@@ -1575,8 +1575,9 @@ crewship page rule approve flotila --panel sluzby --hash 5f0c1d2e3f405162738495a
 
 ### `crewship page rule list <slug>`
 
-`list` shows, for each rule on hold, the panel, what the rule does, who can allow
-it and its hash. You have to be able to edit the page; a rule on a panel you
+`list` shows, for each rule on hold, the panel, what the rule does, why it waits,
+who can allow it and its hash. If the server cannot read the list, the command
+fails instead of reporting no rules. You have to be able to edit the page; a rule on a panel you
 cannot open is not listed.
 
 ### `crewship page rule approve <slug>`
@@ -1587,7 +1588,8 @@ what it does; otherwise the answer is a 403 (exit `4`) naming who can. If the
 rule has changed since the list, or is no longer on hold, nothing is approved
 (exit `5`). Editing a rule that is on hold keeps it on hold under a new hash. A
 command-line token acts as the person it belongs to, so an approval made with it
-is recorded as theirs.
+is recorded as theirs. A token limited to scopes needs `workspace:admin` for
+`refresh` and `public`, or `crews:write` for `wake` and `on_failure`.
 
 | Flag | Purpose |
 |---|---|

@@ -309,7 +309,7 @@ function PageOwnContent({
         onDirtyChange={onDirtyChange}
       />
 
-      <PageRulesOnHold workspaceId={workspaceId} slug={slug} rules={page?.rules_on_hold} />
+      <PageRulesOnHold workspaceId={workspaceId} slug={slug} rules={page?.rules_on_hold} unavailable={page?.rules_on_hold_unavailable} />
 
       <PanelListCard
         workspaceId={workspaceId}

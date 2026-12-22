@@ -6,6 +6,7 @@ import { usePage } from "@/hooks/use-pages"
 import { cn } from "@/lib/utils"
 import { PageApplicationView } from "@/components/features/pages/page-application"
 import { PageView } from "@/components/features/pages/page-view"
+import { PageRulesWaiting } from "@/components/features/pages/page-rules-on-hold"
 import { ArtifactSlot, ArtifactTool, ArtifactToolSeparator, useArtifactFrame } from "./frame"
 import { APP_DEVICES, APP_ZOOMS, CapabilityChips, deviceStyle, stepZoom, type AppDevice, type AppZoom } from "./kinds/app/app-view"
 import type { AppCapability } from "./kinds/app/app-status"
@@ -38,6 +39,7 @@ export function ArtifactPageContent({ workspaceId, pageId, onBack, onReport }: {
   const loaded = detail.page && !detail.loading && !detail.error && !detail.accessDenied
   return <div ref={stage} className={cn("relative flex min-h-[520px] flex-1 flex-col overflow-hidden", running && "bg-muted", running && (phone ? "pt-14" : "px-4 pb-16 pt-16"))}>
     <div className={cn("flex min-h-0 flex-1 flex-col", running && "items-center")}>
+      {loaded && <PageRulesWaiting page={detail.raw} />}
       <div data-app-frame={running ? "" : undefined} style={running ? deviceStyle(device, zoom, phone) : undefined}
         className={cn("flex min-h-0 w-full flex-1 flex-col overflow-hidden", running && !phone && "rounded-lg border bg-card shadow-sm")}>
         {loaded ? <PageApplicationView workspaceId={workspaceId} slug={slug} page={detail.raw} fallback={view} onAvailableChange={setRunning} /> : view}

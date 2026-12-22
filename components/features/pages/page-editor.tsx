@@ -1073,6 +1073,7 @@ export function PageEditor({
             workspaceId={workspaceId}
             slug={page.slug}
             rules={page.rules_on_hold}
+            unavailable={page.rules_on_hold_unavailable}
             className="max-h-[35%] shrink-0 overflow-y-auto rounded-none border-0 border-b"
           />
         )}

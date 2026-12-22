@@ -140,6 +140,8 @@ export interface WirePage {
   authored?: boolean
   /** Rules that wait for somebody to allow them; only for a caller who may edit the page. */
   rules_on_hold?: readonly PageRuleOnHoldWire[]
+  /** The server could not read that list, so its absence does not mean that no rule waits. */
+  rules_on_hold_unavailable?: boolean
   native_craft_application?: string
   /** Explicit server classification, independent of folder or owner. */
   private_audience?: boolean

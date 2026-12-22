@@ -55,6 +55,7 @@ export interface PagePublicationReceiptWire {
   readonly created_at?: string
   /** Rules on the live page that still wait for somebody to allow them. */
   readonly rules_on_hold?: readonly PageRuleOnHoldWire[]
+  readonly rules_on_hold_unavailable?: boolean
 }
 
 /**

@@ -71,12 +71,16 @@ func pageRulesOnHold(client *cli.Client, slug string) (pageRulesOnHoldJSON, erro
 	var page struct {
 		Authored bool                 `json:"authored" yaml:"authored"`
 		Rules    []pageRuleOnHoldJSON `json:"rules_on_hold" yaml:"rules_on_hold"`
+		Missing  bool                 `json:"rules_on_hold_unavailable" yaml:"rules_on_hold_unavailable"`
 	}
 	if err := json.Unmarshal(raw, &page); err != nil {
 		return out, fmt.Errorf("decode response: %w", err)
 	}
 	if !page.Authored {
 		return out, cli.WithExitCode(fmt.Errorf("only somebody who can edit page %s can see its rules", slug), cli.ExitAuth)
+	}
+	if page.Missing {
+		return out, fmt.Errorf("the server could not list the rules on hold of page %s; try again later", slug)
 	}
 	if page.Rules != nil {
 		out.Rules = page.Rules
@@ -86,7 +90,7 @@ func pageRulesOnHold(client *cli.Client, slug string) (pageRulesOnHoldJSON, erro
 
 var pageRuleListCmd = &cobra.Command{
 	Use:   "list <slug>",
-	Short: "List the rules that are on hold: what each would do, and who can allow it",
+	Short: "List the rules that are on hold: what each would do, why it waits, and who can allow it",
 	Long: `List the page's rules that are on hold. A rule on a panel you cannot open is
 not listed.
 
@@ -126,9 +130,9 @@ refused.`,
 			if !r.CanApprove {
 				who = r.WhoCanApprove
 			}
-			rows = append(rows, []string{r.Panel, r.Rule, r.Effect, who, r.Hash})
+			rows = append(rows, []string{r.Panel, r.Rule, r.Effect, r.Reason, who, r.Hash})
 		}
-		f.Table([]string{"PANEL", "RULE", "WHAT IT DOES", "WHO CAN ALLOW IT", "HASH"}, rows)
+		f.Table([]string{"PANEL", "RULE", "WHAT IT DOES", "WHY IT WAITS", "WHO CAN ALLOW IT", "HASH"}, rows)
 		return nil
 	},
 }
@@ -173,7 +177,7 @@ on the page changes.`,
 				cli.ExitConflict)
 		}
 		if err := confirmAction(cmd, fmt.Sprintf(
-			"Allow the %s rule on panel %s? %s It will act with your rights.", rule.Rule, panel, rule.Effect)); err != nil {
+			"Allow the %s rule on panel %s? %s Now %s. It will act with your rights.", rule.Rule, panel, rule.Effect, rule.Reason)); err != nil {
 			return err
 		}
 		resp, err := client.Patch("/api/v1/pages/"+pagePathEscape(args[0]),
@@ -201,6 +205,9 @@ on the page changes.`,
 
 // pagePrintRulesOnHold says after a save that it allowed nothing.
 func pagePrintRulesOnHold(page pageJSON) {
+	if page.RulesOnHoldUnavailable {
+		fmt.Printf("The server could not list the rules on hold. See: crewship page rule list %s\n", page.Slug)
+	}
 	if n := len(page.RulesOnHold); n > 0 {
 		fmt.Printf("%d rule(s) on hold; saving approved nothing. See: crewship page rule list %s\n", n, page.Slug)
 	}

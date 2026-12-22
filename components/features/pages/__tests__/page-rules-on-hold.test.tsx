@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
 
-import { PageRulesOnHold, rulesStillOnHold } from "@/components/features/pages/page-rules-on-hold"
+import { PageRulesOnHold, PageRulesWaiting, rulesStillOnHold } from "@/components/features/pages/page-rules-on-hold"
 import type { PageRuleOnHoldWire } from "@/lib/pages/editor-contract"
 
 const WAKE: PageRuleOnHoldWire = {
@@ -59,6 +59,7 @@ describe("<PageRulesOnHold>", () => {
     const [wake, shown] = screen.getAllByRole("listitem")
     expect(wake.textContent).toContain("Services")
     expect(wake.textContent).toContain(WAKE.effect)
+    expect(wake.textContent).toContain("nobody approved it")
     expect(wake.textContent).toContain("it will act with your rights")
     expect(shown.textContent).toContain("memory")
     expect(shown.textContent).toContain("It can be allowed by the page's owner or a workspace admin.")
@@ -80,6 +81,39 @@ describe("<PageRulesOnHold>", () => {
     fireEvent.click(screen.getByRole("button", { name: /^Allow/ }))
     expect((await screen.findByRole("alert")).textContent).toContain("Nothing was saved.")
     expect(invalidated).not.toHaveBeenCalled()
+  })
+})
+
+describe("a list the server could not read", () => {
+  it("is not shown as no rules on hold", () => {
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <PageRulesOnHold workspaceId="ws-1" slug="fleet" rules={undefined} unavailable />
+      </QueryClientProvider>,
+    )
+    expect(screen.getByRole("status").textContent).toContain("could not be loaded")
+    expect(rulesStillOnHold({ rules_on_hold_unavailable: true })).toContain("could not be loaded")
+  })
+})
+
+describe("<PageRulesWaiting>", () => {
+  it("is absent for a page without waiting rules and for a reader", () => {
+    render(<><PageRulesWaiting page={null} /><PageRulesWaiting page={{ slug: "fleet" }} /><PageRulesWaiting page={{ slug: "fleet", rules_on_hold: [] }} /></>)
+    expect(screen.queryByRole("status")).toBeNull()
+  })
+
+  it("links to the editor", () => {
+    render(<PageRulesWaiting page={{ slug: "fleet", rules_on_hold: [WAKE, PUBLIC] }} />)
+    expect(screen.getByRole("status").textContent).toContain("2 rules on this page are waiting to be allowed.")
+    expect(screen.getByRole("link", { name: "Review rules" }).getAttribute("href")).toBe("/pages/fleet?mode=edit")
+  })
+
+  it("opens the editor in place when it can, also when the list is missing", () => {
+    const open = vi.fn()
+    render(<PageRulesWaiting page={{ slug: "fleet", rules_on_hold_unavailable: true }} onOpen={open} />)
+    expect(screen.getByRole("status").textContent).toContain("could not be loaded")
+    fireEvent.click(screen.getByRole("button", { name: "Review rules" }))
+    expect(open).toHaveBeenCalledOnce()
   })
 })
 

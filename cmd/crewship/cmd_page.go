@@ -165,7 +165,8 @@ type pageJSON struct {
 	Panels        []pagePanelJSON `json:"panels" yaml:"panels"`
 	UpdatedAt     string          `json:"updated_at" yaml:"updated_at"`
 	// RulesOnHold is there for a caller who may edit the page.
-	RulesOnHold []pageRuleOnHoldJSON `json:"rules_on_hold,omitempty" yaml:"rules_on_hold,omitempty"`
+	RulesOnHold            []pageRuleOnHoldJSON `json:"rules_on_hold,omitempty" yaml:"rules_on_hold,omitempty"`
+	RulesOnHoldUnavailable bool                 `json:"rules_on_hold_unavailable,omitempty" yaml:"rules_on_hold_unavailable,omitempty"`
 }
 
 // pageListRowJSON is one index row. `panel_count` is what the server sends;

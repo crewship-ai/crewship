@@ -17,7 +17,7 @@ import (
 const (
 	pageRuleRoute = "/api/v1/pages/flotila"
 	pageRuleHeld  = `"rules_on_hold":[{"panel":"sluzby","rule":"wake","hash":"abc123","effect":"Creates an issue for crew/devops when this is true: value > 1.",
-		"reason":"nobody","can_approve":true,"who_can_approve":"a workspace admin"},
+		"reason":"nobody approved it","can_approve":true,"who_can_approve":"a workspace admin"},
 		{"panel":"incident","rule":"public","hash":"def456","effect":"Shows this panel's data.","reason":"nobody","can_approve":false,"who_can_approve":"the page's owner"}]`
 )
 
@@ -47,7 +47,7 @@ func TestPageCLI_RuleList(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"sluzby", "wake", "Creates an issue for crew/devops", "abc123", "the page's owner"} {
+	for _, want := range []string{"sluzby", "wake", "Creates an issue for crew/devops", "abc123", "the page's owner", "nobody approved it"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("the list lacks %q:\n%s", want, out)
 		}
@@ -55,6 +55,20 @@ func TestPageCLI_RuleList(t *testing.T) {
 	pageRuleStub(t, `"panels":[]`)
 	if out, err := runPageRuleCLI(t, "page", "rule", "list", "flotila"); err == nil || !strings.Contains(err.Error(), "can edit page flotila") {
 		t.Fatalf("a reader is told %v:\n%s", err, out)
+	}
+}
+
+// A list the server could not read is not an empty one.
+func TestPageCLI_RuleListUnavailable(t *testing.T) {
+	stub := pageRuleStub(t, `"authored":true,"rules_on_hold_unavailable":true`)
+	for _, args := range [][]string{{"list", "flotila"}, {"approve", "flotila", "--panel", "sluzby", "--hash", "abc123", "--yes"}} {
+		out, err := runPageRuleCLI(t, append([]string{"page", "rule"}, args...)...)
+		if err == nil || !strings.Contains(err.Error(), "could not list") || strings.Contains(out, "no rules on hold") {
+			t.Fatalf("%s: %v:\n%s", args[0], err, out)
+		}
+	}
+	if n := len(stub.CallsFor("PATCH", pageRuleRoute)); n != 0 {
+		t.Fatalf("%d approvals were sent", n)
 	}
 }
 
