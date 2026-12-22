@@ -28,8 +28,11 @@ export const RESTRICTED_FE_ENDPOINTS = [
   "GET /api/v1/pages/{slug}/project/history",
   "GET /api/v1/pages/{slug}/project/history/{revision}",
   "GET /api/v1/pages/{slug}/project/history/{revision}/source",
-  // The shared version of an artifact shared with this Guest by name.
+  // The shared version of an artifact shared with this Guest by name, with its
+  // attached files.
   "GET /api/v1/pages/{slug}/artifact",
+  "GET /api/v1/pages/{slug}/artifact/files",
+  "GET /api/v1/pages/{slug}/artifact/files/{sha256}",
 
  "GET /api/v1/workspaces/{workspaceId}/restricted-routine-library/{routineId}/draft",
  "PUT /api/v1/workspaces/{workspaceId}/restricted-routine-library/{routineId}/draft",
