@@ -62,7 +62,8 @@ export function markVersionFiles(purifier: DOMPurify, path: string, files: reado
  * Runs inside the frame. An image is asked for when it comes near the screen,
  * once per path; its address is made here, because a host `blob:` address does
  * not work in an opaque origin, and released once the image has it. A failed
- * image shows its alt text.
+ * image shows its alt text until the host sends its bytes on a retry. The
+ * second click of a double click opens nothing.
  */
 export const VERSION_FILES_BRIDGE = `(function(){
 var asked=new Set();
@@ -78,7 +79,7 @@ window.addEventListener("message",function(e){
 });
 document.addEventListener("click",function(e){
   var a=e.target&&e.target.closest?e.target.closest("a[${LINK_ATTR}]"):null;if(!a)return;
-  e.preventDefault();if(e.isTrusted)parent.postMessage({type:"${FILE_OPEN_MESSAGE}",path:a.getAttribute("${LINK_ATTR}")},"*");
+  e.preventDefault();if(e.isTrusted&&e.detail<2)parent.postMessage({type:"${FILE_OPEN_MESSAGE}",path:a.getAttribute("${LINK_ATTR}")},"*");
 },true);
 var seen=new IntersectionObserver(function(es){es.forEach(function(e){if(e.isIntersecting){seen.unobserve(e.target);ask(e.target)}})},{root:document,rootMargin:"600px"});
 document.querySelectorAll("img[${IMAGE_ATTR}]").forEach(function(i){seen.observe(i)});

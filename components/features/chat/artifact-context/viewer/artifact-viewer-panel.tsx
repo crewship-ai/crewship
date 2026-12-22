@@ -231,7 +231,7 @@ function ViewerBody({ workspaceId, target, onClose, className, variant, render, 
       <Skeleton className="h-8 w-full" /><Skeleton className="min-h-40 flex-1" />
     </div>)
   }
-  const props = { data, target, setViewing, refetch: () => void snapshot.refetch(), workspaceId, shell, fullscreen, writeEnabled: !snapshot.error && data.can_write === true, commentEnabled: !snapshot.error && (data.can_write === true || data.can_comment === true), readForRetry: async () => { const fresh = await snapshot.refetch(); return fresh && !fresh.error ? fresh.data : undefined }, render, onSection }
+  const props = { data, target, setViewing, refetch: () => void snapshot.refetch({ cancelRefetch: false }), workspaceId, shell, fullscreen, writeEnabled: !snapshot.error && data.can_write === true, commentEnabled: !snapshot.error && (data.can_write === true || data.can_comment === true), readForRetry: async () => { const fresh = await snapshot.refetch(); return fresh && !fresh.error ? fresh.data : undefined }, render, onSection }
   return variant === "library"
     ? <LibraryLoadedViewer {...props} dispatchEnabled={props.writeEnabled && data.can_send_to_agent === true} />
     : <LoadedViewer {...props} />
@@ -262,7 +262,7 @@ function LibraryLoadedViewer(props: LoadedProps & { dispatchEnabled: boolean }) 
   return <LoadedViewer {...props} library sendToOrigin={data.origin && dispatchEnabled ? request => agent.dispatch(request.comment) : undefined} />
 }
 
-function LoadedViewer({ data, target, setViewing, readForRetry, workspaceId, shell, fullscreen, writeEnabled, commentEnabled, library = false, sendToOrigin, render, onSection }: LoadedProps) {
+function LoadedViewer({ data, target, setViewing, readForRetry, refetch, workspaceId, shell, fullscreen, writeEnabled, commentEnabled, library = false, sendToOrigin, render, onSection }: LoadedProps) {
   const me = useSessionSafe()?.data?.user?.id
   const canWrite = writeEnabled && data.can_write === true
   const mayShare=canWrite && data.can_share === true
@@ -676,7 +676,7 @@ function LoadedViewer({ data, target, setViewing, readForRetry, workspaceId, she
   const previewKind: ArtifactPreviewKind = slidesMode === "unsupported" ? "unsupported" : slidesMode === "slides" ? "slides"
     : (unavailable || (data.interactive && !selectingElement)) ? "interactive" : designSystem ? "design-system"
       : hasDashboard ? "dashboard" : "static"
-  const versionFiles = { workspaceId, slug: target.slug, version: shown, files: data.attached_files }
+  const versionFiles = { workspaceId, slug: target.slug, version: shown, files: data.attached_files, onRefused: refetch }
   const boundPreview = <ArtifactDashboardPreview versionFiles={versionFiles} workspaceId={workspaceId} pageId={data.page_id} codeVersion={shown} files={data.manifest.files} path={screen} selectMode={canComment && selectMode && !viewingOld} title={`Preview of ${labelOf(screen)}`} onSelect={select} onNavigate={setScreenPath} />
   const filePreview = <ArtifactPreviewFrame versionFiles={versionFiles} html={themedHtml} files={data.manifest.files} screens={screens} path={screen} selectMode={canComment && selectMode && !viewingOld} title={`Preview of ${labelOf(screen)}`}
           highlight={highlight} onSelect={select} onNavigate={setScreenPath} />

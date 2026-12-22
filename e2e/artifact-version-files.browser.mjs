@@ -25,22 +25,28 @@ import * as React from "react"; import { createRoot } from "react-dom/client"
 import { ArtifactPreviewFrame } from "./components/features/chat/artifact-context/viewer/artifact-preview-frame"
 import { useVersionFiles } from "./components/features/chat/artifact-context/viewer/use-version-files"
 import { artifactProjectDocument } from "./lib/pages/artifact-project-preview"
-const { html, files, path } = (window as any).FIXTURE
+const { html, files, path, select } = (window as any).FIXTURE; const css = [{ path: "pages/s.css", content: "h1{color:rgb(1,2,3)}", media_type: "text/css" }]; (window as any).seen = []
 function Dash({ source }: any) { const ref = React.useRef<HTMLIFrameElement>(null); const a = useVersionFiles(ref, source, false)
   const doc = React.useMemo(() => artifactProjectDocument([{ path: "pages/i.html", content: html, media_type: "text/html" }], "pages/i.html", "t", false, undefined, a.files), [a.files])
   return <><iframe ref={ref} sandbox="allow-scripts" srcDoc={doc} style={{ width: 800, height: 500 }} />{a.viewer}</> }
 function App() { const [version, setVersion] = React.useState(3); (window as any).setVersion = setVersion
   const source = { workspaceId: "ws", slug: "trip", version, files }
-  return <div style={{ position: "relative", width: 800, height: 500 }}>{location.search === "?dashboard" ? <Dash source={source} /> : <ArtifactPreviewFrame title="p" html={html} screens={[path]} path={path} selectMode={false} onSelect={() => {}} onNavigate={() => {}} versionFiles={source} />}</div> }
+  return <div style={{ position: "relative", width: 800, height: 500 }}>{location.search.includes("dashboard") ? <Dash source={source} /> : <ArtifactPreviewFrame title="p" html={html} files={css} screens={[path, "pages/b.html"]} path={path} selectMode={Boolean(select)} onSelect={item => (window as any).seen.push(item.selector)} onNavigate={item => (window as any).seen.push(item)} versionFiles={source} />}</div> }
 createRoot(document.getElementById("root")!).render(<App />)`
 const bundle = await build({
   stdin: { resolveDir: process.cwd(), loader: "tsx", contents }, bundle: true, format: "esm", splitting: false, write: false, tsconfig: "tsconfig.json", jsx: "automatic",
   define: { "process.env.NODE_ENV": '"production"', "process.env": "{}" }, loader: { ".css": "empty" }, logLevel: "error",
 })
+// Names that replace what the preview's own scripts call, on document and on a form around a link.
+const METHODS = ["addEventListener", "querySelectorAll", "closest", "getAttribute", "parentNode", "getElementById", "createElement", "documentElement"]
+const hostile = `<!doctype html><title>T</title><link rel="stylesheet" href="s.css"><h1 id="title">Trip</h1><img id="near" src="../photos/a%20b.jpg" alt="Near">
+  ${METHODS.map(name => `<img name="${name}" alt=""><img id="${name}" name="x" alt=""><form name="${name}"></form>`).join("")}
+  <a id="pdf" href="../docs/a.pdf"><form id="contact"><button type="button" id="inside">PDF</button>${[...METHODS, "id"].map(name => `<input type="hidden" name="${name}"><input type="hidden" id="${name}">`).join("")}</form></a>
+  <a id="zip" href="../docs/t.zip">ZIP</a> <a id="screen" href="b.html"><form><input type="hidden" name="getAttribute"><button type="button" id="go">Next</button></form></a>`
 let reads = []
 const server = createServer(async (req, res) => {
   const url = new URL(req.url, "http://x")
-  if (url.pathname === "/") { res.setHeader("content-type", "text/html"); res.end(`<div id="root"></div><script>window.FIXTURE=${JSON.stringify(url.search === "?guide" ? { html: example, files: GUIDE_FILES, path: "index.html" } : { html, files: FILES, path: "pages/i.html" }).replaceAll("<", "\\u003c")}</script><script type="module" src="/app.js"></script>`) }
+  if (url.pathname === "/") { res.setHeader("content-type", "text/html"); res.end(`<div id="root"></div><script>window.FIXTURE=${JSON.stringify(url.search === "?guide" ? { html: example, files: GUIDE_FILES, path: "index.html" } : url.search.startsWith("?hostile") ? { html: hostile, files: FILES, path: "pages/i.html", select: url.search.includes("select") } : { html, files: FILES, path: "pages/i.html" }).replaceAll("<", "\\u003c")}</script><script type="module" src="/app.js"></script>`) }
   else if (url.pathname === "/app.js") { res.setHeader("content-type", "text/javascript"); res.end(bundle.outputFiles[0].text) }
   else if (url.pathname.startsWith("/api/v1/pages/")) {
     reads.push(`${url.pathname.split("/").pop()[0]}@${url.searchParams.get("version")}`)
@@ -84,6 +90,37 @@ try {
     await page.evaluate(() => window.setVersion(4))
     await page.waitForTimeout(500)
     if (reads.length) assert.ok(reads.every(read => read.endsWith("@4")), `${mode}: a new version reads its own files`)
+    await page.close()
+  }
+  for (const mode of ["?hostile", "?hostile-dashboard", "?hostile-select"]) {
+    const page = await browser.newPage()
+    page.setDefaultTimeout(10_000)
+    const errors = []
+    page.on("pageerror", error => errors.push(error.message))
+    await page.goto(`http://127.0.0.1:${server.address().port}/${mode}`)
+    const frame = page.frameLocator("iframe")
+    const near = frame.locator("#near")
+    for (let i = 0; i < 50 && !(await near.evaluate(node => node.naturalWidth)); i++) await page.waitForTimeout(100)
+    assert.ok(await near.evaluate(node => node.naturalWidth), `${mode}: the image loads`)
+    if (mode === "?hostile-select") {
+      await frame.locator("#title").click(); await frame.locator("#contact").evaluate(node => node.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true })))
+      await page.waitForFunction(() => window.seen.length === 2)
+      assert.deepEqual(await page.evaluate(() => window.seen), ["#title", "#contact"], `${mode}: comments anchor as before`)
+    } else {
+      // The dashboard document drops the forms' own markup rules differently; its links are covered by #zip.
+      if (mode === "?hostile") {
+        assert.equal(await frame.locator("#title").evaluate(node => getComputedStyle(node).color), "rgb(1, 2, 3)", "the project's stylesheet applies")
+        await frame.locator("#go").evaluate(node => { node.parentElement.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true })) })
+        await page.waitForFunction(() => window.seen.includes("pages/b.html"))
+        const kept = await frame.locator("#contact").evaluate(node => { const event = new MouseEvent("click", { bubbles: true, cancelable: true }); node.dispatchEvent(event); return event.defaultPrevented })
+        assert.equal(kept, true, "a click inside a link never leaves the preview")
+      }
+      reads = []; let downloads = 0; page.on("download", () => downloads++)
+      await frame.locator("#zip").dblclick(); await page.waitForTimeout(700)
+      assert.deepEqual([downloads, reads.length], [1, 1], `${mode}: a double click downloads once`)
+    }
+    assert.equal(page.frames()[1].url(), "about:srcdoc")
+    assert.deepEqual(errors, [], mode)
     await page.close()
   }
   const page = await browser.newPage()

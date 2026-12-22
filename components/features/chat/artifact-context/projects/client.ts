@@ -22,11 +22,12 @@ export class ArtifactRequestError extends Error {
   }
 }
 
-const CODES: ArtifactErrorCode[] = ["artifact_version_conflict", "artifact_anchor_mismatch", "artifact_history_quota", "pages_limit", "forbidden", "not_found", "invalid", "unavailable"]
+const CODES: ArtifactErrorCode[] = ["artifact_version_conflict", "artifact_anchor_mismatch", "artifact_history_quota", "artifact_file_missing", "pages_limit", "forbidden", "not_found", "invalid", "unavailable"]
 const GENERIC: Record<ArtifactErrorCode, string> = {
   artifact_version_conflict: "A newer version exists. Reload to see it.",
   artifact_anchor_mismatch: "The selected element changed. Pick it again.",
   artifact_history_quota: "Version history is full.",
+  artifact_file_missing: "This file is missing from the server's storage.",
   pages_limit: "This workspace has reached its page limit. Nothing was created.",
   forbidden: "You do not have access to this artifact.",
   not_found: "This artifact is not available.",
@@ -198,7 +199,7 @@ export function artifactFileUrl(workspaceId: string, slug: string, version: numb
 /** One file's bytes. The server checks access on every read, so the browser may keep a copy but always asks first. */
 export async function fetchArtifactFile(workspaceId: string, slug: string, version: number, sha256: string, signal?: AbortSignal): Promise<ArrayBuffer> {
   const response = await apiFetch(artifactFileUrl(workspaceId, slug, version, sha256), { signal })
-  if (!response.ok) { const code = codeFor(response.status, undefined); throw new ArtifactRequestError(response.status, code, GENERIC[code]) }
+  if (!response.ok) { const code = codeFor(response.status, await response.json().catch(() => undefined)); throw new ArtifactRequestError(response.status, code, GENERIC[code]) }
   return response.arrayBuffer()
 }
 

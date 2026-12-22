@@ -103,6 +103,7 @@ export type ArtifactErrorCode =
   | "artifact_version_conflict"
   | "artifact_anchor_mismatch"
   | "artifact_history_quota"
+  | "artifact_file_missing"
   | "pages_limit"
   | "forbidden"
   | "not_found"
