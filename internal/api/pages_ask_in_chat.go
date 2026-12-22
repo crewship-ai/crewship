@@ -33,7 +33,8 @@ import (
 // Either way the run only reads the artifact, whatever wider grant the agent
 // holds, and only in the version the question is about. A question about a
 // version that is gone or no longer the person's to read is refused; no other
-// version is read in its place.
+// version is read in its place. Work the answer hands on, to another agent or
+// to a routine, does not write the artifact either, however far it is handed.
 //
 // The message's artifact is kept in craft_agent_message_documents (source
 // open_document: what the message is about, read only), which goes with the
@@ -434,18 +435,37 @@ func (h *PageHandler) questionToolPayload(ctx context.Context, a *artifactRunAut
 }
 
 // pageQuestionLive: a live run of this agent answers a question about the
-// page, so the agent does not write it now. The panel and source routes carry
-// no run identity, so this holds for everything the agent does meanwhile; an
-// empty agent stands for any agent of the crew.
-func (h *PageHandler) pageQuestionLive(ctx context.Context, workspace, crew, agent, page string) (bool, error) {
+// page, or does work that came from such an answer, so the agent does not
+// write it now. An empty agent stands for any agent of the crew. The panel
+// route carries no run identity, so there this holds for everything the agent
+// does meanwhile. run is the calling run when its token proved it: work handed
+// on from a question then holds only itself, not the agent's other work.
+func (h *PageHandler) pageQuestionLive(ctx context.Context, workspace, crew, agent, run, page string) (bool, error) {
 	agent, crew = strings.TrimSpace(agent), strings.TrimSpace(crew)
 	if agent == "" && crew == "" {
 		return false, nil
 	}
 	var live bool
-	err := h.pageAuthReader(ctx).QueryRowContext(ctx, pageQuestionLiveSQL,
-		workspace, page, craftMessageDocumentOpen, agent, agent, agent, crew, int64(pageQuestionRunMargin/time.Second)).Scan(&live)
+	args := []any{workspace, page, craftMessageDocumentOpen, agent, agent, agent, crew, int64(pageQuestionRunMargin / time.Second)}
+	q := h.pageAuthReader(ctx)
+	if err := q.QueryRowContext(ctx, pageQuestionLiveSQL, args...).Scan(&live); err != nil || live {
+		return live, err
+	}
+	err := q.QueryRowContext(ctx, pageQuestionHandedOnSQL, append(args, run)...).Scan(&live)
 	return live, err
+}
+
+// pageQuestionRoutine: the routine run that makes this call came from a
+// question about the page. Such a routine does not write the page, even as its
+// panel's producer. origin is what the host sent with the call; a nested
+// routine has no row of its own to read it from.
+func (h *PageHandler) pageQuestionRoutine(ctx context.Context, workspace, origin, run, page string) (bool, error) {
+	var asked bool
+	err := h.pageAuthReader(ctx).QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM execution_origins o
+ JOIN craft_agent_message_documents d ON `+pageQuestionOriginSQL+`
+ WHERE o.workspace_id=?1 AND o.id IN (?4,(SELECT p.chat_origin_id FROM pipeline_runs p WHERE p.id=?5 AND p.workspace_id=?1)))`,
+		workspace, page, craftMessageDocumentOpen, origin, strings.TrimSpace(run)).Scan(&asked)
+	return asked, err
 }
 
 // pageQuestionLiveSQL starts from the page's questions (CROSS JOIN keeps that
@@ -462,21 +482,50 @@ const pageQuestionLiveSQL = `SELECT EXISTS(SELECT 1 FROM craft_agent_message_doc
  WHERE d.page_id=?2 AND d.workspace_id=?1 AND d.source=?3
   AND s.entry_type='run.started' AND json_valid(s.payload) AND json_extract(s.payload, '$.chat_id')=+d.chat_id
   AND s.workspace_id=d.workspace_id AND json_extract(s.payload,'$.trigger_message_id')=d.message_id
-  AND ((?4<>'' AND s.agent_id=?5) OR (?6='' AND s.crew_id=?7))
+  AND ` + pageQuestionRunSQL + `
+  AND ` + pageQuestionNotAttachedSQL + `)`
+
+// pageQuestionRunSQL: s is a live run of the agent (or crew) that is asked for.
+const pageQuestionRunSQL = `((?4<>'' AND s.agent_id=?5) OR (?6='' AND s.crew_id=?7))
   AND unixepoch(s.ts) + ?8 + COALESCE((SELECT NULLIF(MAX(a.timeout_seconds,0),0) FROM agents a WHERE a.id=s.agent_id),1800) >= unixepoch('now')
-  AND NOT EXISTS(SELECT 1 FROM artifact_message_refs r WHERE r.message_id=d.message_id AND r.workspace_id=d.workspace_id AND r.page_id=d.page_id)
   AND NOT EXISTS(SELECT 1 FROM journal_entries e WHERE e.trace_id=s.trace_id AND e.workspace_id=s.workspace_id
-   AND e.entry_type IN ('run.completed','run.failed','run.cancelled','run.timeout','run.recovered_stop')))`
+   AND e.entry_type IN ('run.completed','run.failed','run.cancelled','run.timeout','run.recovered_stop'))`
+
+// pageQuestionNotAttachedSQL: the message did not also attach the page to be
+// worked on.
+const pageQuestionNotAttachedSQL = `NOT EXISTS(SELECT 1 FROM artifact_message_refs r WHERE r.message_id=d.message_id AND r.workspace_id=d.workspace_id AND r.page_id=d.page_id)`
+
+// pageQuestionOriginSQL: d is the question about the page that work with
+// origin o came from. An origin is kept through every further handover.
+const pageQuestionOriginSQL = `d.message_id=o.trigger_message_id AND d.workspace_id=o.workspace_id AND d.chat_id=o.chat_id
+  AND d.page_id=?2 AND d.source=?3 AND ` + pageQuestionNotAttachedSQL
+
+// pageQuestionHandedOnSQL finds live work that came from a question about the
+// page. A run records only its origin, so this reads the workspace's runs
+// started within the longest time an agent may run, and only for a page with a
+// question: the first row source is empty for every other page, which ends the
+// query there. ?9 is the proven calling run: while it is live, only it counts.
+const pageQuestionHandedOnSQL = `SELECT EXISTS(SELECT 1 FROM
+  (SELECT 1 FROM craft_agent_message_documents WHERE page_id=?2 AND workspace_id=?1 AND source=?3 LIMIT 1) asked
+ CROSS JOIN journal_entries s INDEXED BY idx_journal_ws_type_ts
+ CROSS JOIN execution_origins o ON o.id=CASE WHEN json_valid(s.payload) THEN json_extract(s.payload,'$.chat_origin_id') END AND o.workspace_id=s.workspace_id
+ CROSS JOIN craft_agent_message_documents d ON ` + pageQuestionOriginSQL + `
+ WHERE s.workspace_id=?1 AND s.entry_type='run.started'
+  AND s.ts>=strftime('%Y-%m-%dT%H:%M:%S','now','-'||(?8+(SELECT MAX(1800,COALESCE(MAX(timeout_seconds),0)) FROM agents WHERE workspace_id=?1))||' seconds')
+  AND ` + pageQuestionRunSQL + `
+  AND (?9='' OR s.trace_id=?9 OR NOT EXISTS(SELECT 1 FROM journal_entries c WHERE c.trace_id=?9 AND c.workspace_id=?1 AND c.agent_id=?4 AND c.entry_type='run.started'
+   AND NOT EXISTS(SELECT 1 FROM journal_entries e WHERE e.trace_id=c.trace_id AND e.workspace_id=c.workspace_id
+    AND e.entry_type IN ('run.completed','run.failed','run.cancelled','run.timeout','run.recovered_stop')))))`
 
 // pageQuestionRunMargin is the time a run may need outside its own timeout:
 // preparing the container and its environment.
 const pageQuestionRunMargin = 15 * time.Minute
 
 // pageQuestionSourceText refuses the unpublished source of a Page while the
-// agent answers a question about it.
-const pageQuestionSourceText = "The person's message asks about this Page as it is shown, so its source and unpublished draft are not read or changed until that answer is finished. Answer from the Page itself; to work on the source they send a message that asks for it."
+// agent answers a question about it or does work that came from the answer.
+const pageQuestionSourceText = "The person's message asks about this Page as it is shown, so its source and unpublished draft are not read or changed for that answer or for work handed on from it. Answer from the Page itself; to work on the source they send a message that asks for it."
 
-const pageQuestionReadOnlyText = "The person's message asks about this Page, so it is read only until that answer is finished. Nothing was changed. Answer the question; to change the Page they send a message that asks for the change."
+const pageQuestionReadOnlyText = "The person's message asks about this Page, so it is read only for that answer and for work handed on from it. Nothing was changed. Answer the question; to change the Page they send a message that asks for the change."
 
 // ResolvePageAsk admits a question about an artifact, with the agent's own
 // grant or with the asking person's own read access.

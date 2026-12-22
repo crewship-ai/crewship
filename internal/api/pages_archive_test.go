@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
@@ -141,4 +142,76 @@ func TestPageArchiveFinalFenceRejectsABAAndRetainsArtifactHistory(t *testing.T) 
 		t.Fatal("archive altered VersionStore history/pins")
 	}
 	expectStatus(t, call(owner, "GET", "three-screens/artifact", ""), 200, "Kept")
+}
+
+// Archiving and restoring are recorded with the change: who, which page and
+// what. The journal, which every member reads, leaves private pages out.
+func TestPageArchiveIsAudited(t *testing.T) {
+	const audits = `SELECT count(*) FROM audit_logs a JOIN pages p ON p.id=a.entity_id WHERE p.slug='fleet-201' AND a.entity_type='page' AND a.user_id='alice' AND a.action=?`
+	const journaled = `SELECT count(*) FROM journal_entries j JOIN pages p ON p.id=json_extract(j.payload,'$.entity_id') WHERE p.slug='fleet-201' AND j.actor_id='alice' AND json_extract(j.payload,'$.action')=?`
+	for _, private := range []bool{false, true} {
+		t.Run(fmt.Sprintf("private %v", private), func(t *testing.T) {
+			f := newFoldersFixture(t)
+			if private {
+				execOrFatal(t, f.h.db, `DELETE FROM page_grants WHERE page_id=(SELECT id FROM pages WHERE slug='fleet-201')`)
+				execOrFatal(t, f.h.db, `UPDATE pages SET private_audience=1 WHERE slug='fleet-201'`)
+			}
+			want := func(when string, archived, restored int) {
+				t.Helper()
+				for action, n := range map[string]int{"artifact.archived": archived, "artifact.unarchived": restored} {
+					if got := pageAuthorityCount(t, f.h.db, audits, action); got != n {
+						t.Errorf("%s: %d audit rows of %s, want %d", when, got, action, n)
+					}
+					if private {
+						n = 0
+					}
+					if got := pageAuthorityCount(t, f.h.db, journaled, action); got != n {
+						t.Errorf("%s: %d journal rows of %s, want %d", when, got, action, n)
+					}
+				}
+			}
+			confirm := func(op string) *httptest.ResponseRecorder {
+				t.Helper()
+				preview := archivePreview(t, f, op)
+				body, _ := json.Marshal(map[string]any{"confirm": true, "pages_version": f.pagesVersion(t, "fleet-201"), "review_token": preview["review_token"]})
+				return archiveCall(t, f, "fleet-201", "alice", "MEMBER", op, string(body))
+			}
+			archivePreview(t, f, "archive")
+			want("preview", 0, 0)
+			expectStatus(t, confirm("unarchive"), 200)
+			want("no change", 0, 0)
+
+			v := f.pagesVersion(t, "fleet-201")
+			execOrFatal(t, f.h.db, `CREATE TRIGGER test_no_archive_audit BEFORE INSERT ON audit_logs WHEN NEW.action='artifact.archived' BEGIN SELECT RAISE(ABORT,'no audit'); END`)
+			expectStatus(t, confirm("archive"), 500)
+			if f.pagesVersion(t, "fleet-201") != v {
+				t.Error("archived without a record")
+			}
+			execOrFatal(t, f.h.db, `DROP TRIGGER test_no_archive_audit`)
+
+			expectStatus(t, confirm("archive"), 200)
+			want("archived", 1, 0)
+			expectStatus(t, confirm("unarchive"), 200)
+			want("restored", 1, 1)
+			if n := pageAuthorityCount(t, f.h.db, `SELECT count(*) FROM audit_logs a JOIN pages p ON instr(a.metadata,p.name)>0 WHERE a.action LIKE 'artifact.%archived'`); n != 0 {
+				t.Error("the record carries the page title")
+			}
+			if !private {
+				return
+			}
+			// Other administrators do not learn of a private page here, also
+			// after it is gone.
+			pageAuthorityUser(t, f.h.db, f.wsID, "other-admin", "ADMIN")
+			for _, when := range []string{"while the page exists", "after it is deleted"} {
+				for user, role := range map[string]string{"other-admin": "ADMIN", f.owner: "OWNER"} {
+					w := httptest.NewRecorder()
+					NewAuditHandler(f.h.db, newTestLogger()).List(w, withWorkspaceUser(httptest.NewRequest("GET", "/api/v1/audit?workspace_id="+f.wsID, nil), user, f.wsID, role))
+					if sees := strings.Contains(w.Body.String(), "artifact.archived"); sees != (role == "OWNER") {
+						t.Errorf("%s, %s sees it: %v", when, role, sees)
+					}
+				}
+				execOrFatal(t, f.h.db, `DELETE FROM pages WHERE slug='fleet-201'`)
+			}
+		})
+	}
 }

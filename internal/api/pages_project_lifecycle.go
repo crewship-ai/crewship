@@ -67,8 +67,7 @@ func (h *PageHandler) PublicationHistory(w http.ResponseWriter, r *http.Request)
 		items = items[:50]
 		next = items[49].Version
 	}
-	user := UserFromContext(r.Context())
-	canPublish := user != nil && h.mayAdministerGrants(r.Context(), WorkspaceIDFromContext(r.Context()), user.ID, RoleFromContext(r.Context()), rec)
+	canPublish := h.requestMayPublishPage(r.Context(), rec)
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, 200, map[string]any{"publications": items, "publication_version": live, "published": published, "next_before": next, "can_publish": canPublish})
 }

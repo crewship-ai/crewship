@@ -2434,7 +2434,9 @@ also lists the routines that moved.
 unpublished Page returns `publication:null`. A published response includes the
 immutable receipt and compiled artifact, never the source project. **304** is
 returned for an unchanged ETag only after current authorization is checked;
-no artifact bytes are read or retransmitted. The tag includes publication,
+no artifact bytes are read or retransmitted. `can_publish` is true only for a
+caller whose publish and withdraw requests would be accepted: Page ownership or
+workspace administration, together with Edit. The tag includes publication,
 runtime and publishing authority. Responses are `no-store`; the page in the
 browser keeps the active artifact in memory and sends its ETag for
 revalidation. The response also carries `publication_version` — the live
@@ -2497,7 +2499,7 @@ its exact source revision/build, original publisher, rollback target and any
 withdrawal time. Source inspection uses the existing project-history endpoint.
 
 `POST /api/v1/pages/{slug}/project/unpublish` requires Page ownership or workspace
-administration and a body `{"expected_publication":3}`. A stale version returns
+administration together with Edit, and a body `{"expected_publication":3}`. A stale version returns
 409. Withdrawal hides the application, preserves panels and history, and keeps
 the version counter for future publication. Repeating the same withdrawal is
 idempotent; an old successful publish retry cannot reactivate withdrawn code.
