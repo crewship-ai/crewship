@@ -192,3 +192,11 @@ func (h *PageHandler) requestMayEditPage(ctx context.Context, rec *pageRecord) b
 	}
 	return h.mayEditSpec(ctx, WorkspaceIDFromContext(ctx), user.ID, RoleFromContext(ctx), rec) && workbookPageOwnerOnly(rec, user.ID)
 }
+
+// requestMayPublishPage tells the web whether to offer publishing and
+// withdrawing. Both need the authority over the page and Edit: an
+// administrator who only reads is refused.
+func (h *PageHandler) requestMayPublishPage(ctx context.Context, rec *pageRecord) bool {
+	return h.requestMayEditPage(ctx, rec) &&
+		h.mayAdministerGrants(ctx, WorkspaceIDFromContext(ctx), UserFromContext(ctx).ID, RoleFromContext(ctx), rec)
+}

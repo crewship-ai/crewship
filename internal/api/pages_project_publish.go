@@ -834,7 +834,7 @@ func (h *PageHandler) PageApplication(w http.ResponseWriter, r *http.Request) {
 	var published bool
 	err = h.db.QueryRowContext(r.Context(), `SELECT p.version,p.build_id,p.source_revision,p.source_digest,p.git_commit,p.artifact_digest,p.created_at,l.published FROM page_project_live l JOIN page_project_publications p ON p.page_id=l.page_id AND p.version=l.version WHERE l.page_id=?`, rec.ID).Scan(&publication.Version, &publication.BuildID, &publication.SourceRevision, &publication.SourceDigest, &publication.GitCommit, &publication.ArtifactDigest, &publication.CreatedAt, &published)
 	if errors.Is(err, sql.ErrNoRows) {
-		writeJSON(w, 200, map[string]any{"publication": nil, "publication_version": 0, "can_publish": h.mayAdministerGrants(r.Context(), ws, user.ID, RoleFromContext(r.Context()), rec)})
+		writeJSON(w, 200, map[string]any{"publication": nil, "publication_version": 0, "can_publish": h.requestMayPublishPage(r.Context(), rec)})
 		return
 	}
 	if err != nil {
@@ -842,7 +842,7 @@ func (h *PageHandler) PageApplication(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !published {
-		writeJSON(w, 200, map[string]any{"publication": nil, "publication_version": publication.Version, "can_publish": h.mayAdministerGrants(r.Context(), ws, user.ID, RoleFromContext(r.Context()), rec)})
+		writeJSON(w, 200, map[string]any{"publication": nil, "publication_version": publication.Version, "can_publish": h.requestMayPublishPage(r.Context(), rec)})
 		return
 	}
 	if !h.replyIfPublicationUnconfigured(w, r) {
@@ -859,7 +859,7 @@ func (h *PageHandler) PageApplication(w http.ResponseWriter, r *http.Request) {
 	// Reauthorize before conditional delivery. The browser retains the immutable
 	// artifact in its active query, not a public HTTP cache; revocation still
 	// fails the reach gate above instead of serving an unconditional 304.
-	canPublish := h.mayAdministerGrants(r.Context(), ws, user.ID, RoleFromContext(r.Context()), rec)
+	canPublish := h.requestMayPublishPage(r.Context(), rec)
 	identity, _ := json.Marshal([]any{ws, rec.ID, publication, h.pageRuntimeOrigin, canPublish, h.pageRuntimeDevelopmentSameOrigin})
 	etag := fmt.Sprintf("\"%x\"", sha256.Sum256(identity))
 	w.Header().Set("ETag", etag)
