@@ -217,6 +217,19 @@ describe('native shared preview publication',()=>{
   expect(new Headers(send.mock.calls[1][1].headers).get('X-Craft-Session')).toBe('b'.repeat(64))
   expect(send.mock.calls[1][1].body).not.toContain('b'.repeat(64))
  })
+ it.each([['share_unconfirmed','SheetShareUnconfirmedError'],['calculating','SheetNotCalculatedError'],['not_calculated','SheetNotCalculatedError'],['restore_first','SheetNotCalculatedError']])('says why a Sheet version is not shared (%s)',async(code,name)=>{
+  const send=vi.fn().mockResolvedValueOnce(admission()).mockResolvedValueOnce(Response.json({code,error:'Because.'},{status:409}))
+  const client=createNativeDocumentClient({workspaceId:'ws',pageId:'page',fetch:send});await client.open(signal())
+  await expect(client.share(share,signal())).rejects.toMatchObject({name,message:'Because.'});expect(send).toHaveBeenCalledTimes(2)
+ })
+ it('continues the same editor after a closed client, also past one that never opened',async()=>{
+  const send=vi.fn().mockResolvedValueOnce(admission()).mockRejectedValueOnce(Error('offline')).mockResolvedValueOnce(admission())
+  const make=(previous?:ReturnType<typeof createNativeDocumentClient>)=>createNativeDocumentClient({workspaceId:'ws',pageId:'page',fetch:send,previous})
+  const first=make();await first.open(signal());first.close()
+  const second=make(first);await expect(second.open(signal())).rejects.toThrow();second.close()
+  await make(second).open(signal())
+  expect(send.mock.calls.map(call=>new Headers(call[1].headers).get('X-Craft-Session'))).toEqual([null,'b'.repeat(64),'b'.repeat(64)])
+ })
  it.each(['network','403','409','wrong-version'])('does not retry or accept unconfirmed preview publication %s',async(reason)=>{
   const send=vi.fn().mockResolvedValueOnce(admission())
   if(reason==='network')send.mockRejectedValueOnce(Error('lost publication'))

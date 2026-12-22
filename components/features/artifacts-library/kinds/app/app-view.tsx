@@ -3,7 +3,7 @@
 import * as React from "react"
 import { Monitor, RotateCw, Smartphone, Tablet, type LucideIcon } from "lucide-react"
 import type { ArtifactViewerParts } from "@/components/features/chat/artifact-context/viewer/artifact-viewer-panel"
-import { staticReason, staticStatus } from "@/components/features/chat/artifact-context/viewer/static-view-note"
+import { staticReason, staticStatus, StaticViewNote } from "@/components/features/chat/artifact-context/viewer/static-view-note"
 import { useArtifactFrame, type FrameAction } from "../../frame"
 import { PageStage, ProjectDrawer, ProjectHeader, shareState, useKindReport, type KindReport } from "../project-parts"
 import { appCapabilities, appFrameStatus, capabilityNote } from "./app-status"
@@ -62,7 +62,7 @@ export function AppProjectView({ parts, onReport }: { parts: ArtifactViewerParts
     canEdit: parts.canWrite && parts.maySend, canWrite: parts.canWrite, version: version.shown, share: shareState(parts),
   })
   return <>
-    <PageStage parts={parts} page={page} frameStyle={size.style} frameClass={!phone && size.device !== "desktop" ? "border-x" : undefined} data-app-stage="" data-device={phone ? "phone" : size.device}>
+    <PageStage parts={parts} page={page} note={gate && <StaticViewNote noun="app" reason={gate} />} frameStyle={size.style} frameClass={!phone && size.device !== "desktop" ? "border-x" : undefined} data-app-stage="" data-device={phone ? "phone" : size.device}>
       <div key={reloads} ref={parts.canvasRef} className="relative min-h-0 flex-1 bg-background">{gate ? parts.staticPreview : parts.preview}</div>
     </PageStage>
     <ProjectHeader parts={parts} page={page} actions={[...size.menu, { id: "reload", label: "Reload page", icon: RotateCw, onSelect: () => setReloads(count => count + 1) }]} />

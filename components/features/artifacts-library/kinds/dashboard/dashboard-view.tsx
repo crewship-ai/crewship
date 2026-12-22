@@ -8,7 +8,7 @@ import { useArtifactDashboardData } from "@/components/features/chat/artifact-co
 import { useArtifactDashboardRuns } from "@/components/features/chat/artifact-context/projects/use-artifact-dashboard-runs"
 import { ArtifactDrawerSection } from "../../frame"
 import { PageStage, ProjectDrawer, ProjectHeader, shareState, useKindReport, type KindReport } from "../project-parts"
-import { staticReason, staticStatus } from "@/components/features/chat/artifact-context/viewer/static-view-note"
+import { staticReason, staticStatus, StaticViewNote } from "@/components/features/chat/artifact-context/viewer/static-view-note"
 import { parseDashboardDatasets } from "@/lib/pages/artifact-dashboard"
 import { DATASET_MODE_LABEL, dashboardFrameStatus, dashboardFreshness, freshnessLabel, freshnessTime, maxAgeLabel, type DashboardFreshness } from "./freshness"
 
@@ -94,7 +94,7 @@ export function DashboardProjectView({ workspaceId, parts, onReport }: { workspa
   useKindReport(onReport, { status, canEdit: parts.canWrite && parts.maySend, canWrite: parts.canWrite, version: version.shown, share: shareState(parts) })
 
   return <>
-    <PageStage parts={parts} page={page} data-dashboard-stage="">
+    <PageStage parts={parts} page={page} note={gate && <StaticViewNote noun="dashboard" reason={gate} />} data-dashboard-stage="">
       <div ref={parts.canvasRef} className="relative min-h-0 flex-1 bg-background">{gate ? parts.staticPreview : parts.preview}</div>
     </PageStage>
     <ProjectHeader parts={parts} page={page} />

@@ -267,11 +267,11 @@ func craftNativeDocumentSchemaCatalog() (map[string]DomainSchema, map[string]any
 		"cell":       map[string]any{"type": "string", "description": "The first formula without a result, with its sheet."},
 		"count":      map[string]any{"type": "integer", "minimum": 0, "description": "How many formulas have no result."},
 		"canEdit":    map[string]any{"type": "boolean", "description": "The results do not stand in the way of editing. Says nothing about the caller's rights."},
-		"confirmed":  map[string]any{"type": "boolean", "description": "A person decided to edit the Sheet anyway."},
+		"confirmed":  map[string]any{"type": "boolean", "description": "This person decided to edit the Sheet anyway, in this editor."},
 		"canRetry":   map[string]any{"type": "boolean"},
 		"canConfirm": map[string]any{"type": "boolean"},
 	}, "state", "version", "canEdit")
-	schemas["NativeCraftSheetCalculationRequest"] = obj(map[string]any{"action": map[string]any{"type": "string", "enum": []string{"retry", "edit_anyway"}}, "version": version(false)}, "action", "version")
+	schemas["NativeCraftSheetCalculationRequest"] = obj(map[string]any{"action": map[string]any{"type": "string", "enum": []string{"retry", "edit_anyway", "share_anyway"}}, "version": version(false)}, "action", "version")
 	add("GET", "/calculation", "", "NativeCraftSheetCalculation")
 	add("POST", "/calculation", "NativeCraftSheetCalculationRequest", "NativeCraftSheetCalculation")
 	opsVersion := obj(map[string]any{

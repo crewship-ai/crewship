@@ -18,7 +18,7 @@ crewship craft preview <page>
 crewship craft versions <page>
 crewship craft version <page> <version> [--output FILE]
 crewship craft original-workbook <page> [--output FILE]
-crewship craft calculation <page> [--retry | --edit-anyway]
+crewship craft calculation <page> [--retry]
 crewship craft agent-access <page> --chat <chat-id>
 crewship craft presence <page> [--client ID] [--leave]
 crewship craft connect <page>
@@ -45,9 +45,9 @@ The default is raw stdout. `--output FILE` writes a private file atomically.
 `calculation` reads `GET /api/v1/pages/{slug}/craft/document/calculation`: whether
 the formula results in the Sheet's current file can be used. A Sheet made by a
 script often has none, and Crewship calculates it before anybody can edit it.
-`--retry` calculates it again after a failure. `--edit-anyway` allows editing
-although some results may be wrong; the decision is recorded and also applies to
-agents allowed to edit the Sheet.
+`--retry` calculates it again after a failure. When Crewship does not know a
+function in the Sheet, a person can accept that inside `crewship craft connect`
+(see below). Agents can read such a Sheet, but not change it.
 
 `agent-access` reads `GET /api/v1/pages/{slug}/craft/agent-access`: whether the
 agent of your private chat may change this Sheet if you attach it to your next
@@ -121,7 +121,16 @@ lease row's `can_share` says whether this connection may share.
 {"action":"watch"}
 {"action":"proposals"}
 {"action":"accept-proposal","proposal_id":"ncp_0123456789abcdef01234567","generation":"9007199254740993"}
+{"action":"calculation"}
+{"action":"edit-anyway","version":"7"}
+{"action":"share-anyway","version":"7"}
 ```
+
+`calculation` prints the state of the Sheet's formula results. `edit-anyway` and
+`share-anyway` accept, for the version you name, that some results may be wrong.
+Each is recorded and holds only in this connection. `edit-anyway` also covers the
+versions you save here until another formula has no result; `share-anyway` covers
+one version and needs the page's owner.
 
 ### Version history
 

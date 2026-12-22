@@ -89,7 +89,7 @@ var craftSheetReasonText = map[string]string{
 	CraftSheetReasonEngineFailed:    "The Sheet engine could not complete the request.",
 	CraftSheetReasonBusy:            "The Sheet engine stayed busy with other Sheets while this waited for its turn; nothing was changed. Tell the person the Sheet is waiting for the engine, then send the same request again (same request_id) shortly.",
 	CraftSheetReasonCalculating:     "Crewship is still calculating this Sheet, so its totals are not known yet. Nothing was read or changed. Tell the person, then send the same request again in a minute. Do not calculate the totals yourself.",
-	CraftSheetReasonNotCalculated:   "Crewship could not calculate every formula in this Sheet, so its totals could be wrong. Nothing was read or changed. Tell the person; they can open the Sheet and choose Edit anyway or Try again.",
+	CraftSheetReasonNotCalculated:   "Crewship could not calculate every formula in this Sheet, so its totals could be wrong and you cannot change it or propose a change. Nothing was changed. Tell the person; they can open the Sheet to edit it themselves or to calculate it again.",
 	CraftSheetReasonConsentStale:    "The Sheet changed after the person allowed you to change it; nothing was changed. Ask them to allow it again.",
 	CraftSheetReasonCellsChanged:    "The person changed some of these cells after you read them, so their values were kept and the whole request was refused: nothing of it was saved, not even in the cells the person did not change. Tell the person that, which cells they changed (ranges) and what you wanted to write there, and ask which value to keep. Read the cells again before you send another change.",
 }
@@ -946,7 +946,7 @@ func (m *craftNativeAgentManager) prewarmChatRun(w http.ResponseWriter, bound *h
 		writeJSON(w, http.StatusAccepted, map[string]string{"state": "skipped"})
 		return
 	}
-	if reason, _ := m.sheetGate(bound.Context(), e); reason != "" {
+	if reason, _ := m.sheetGate(bound.Context(), e, false); reason != "" {
 		writeJSON(w, http.StatusAccepted, map[string]string{"state": "skipped"})
 		return
 	}

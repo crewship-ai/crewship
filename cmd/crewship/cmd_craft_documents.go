@@ -232,22 +232,17 @@ func craftVersion(cmd *cobra.Command, args []string) error {
 	return craftEmit(cmd, meta, token)
 }
 
-// craftCalculation reads the state of a Sheet's formula results and, with a
-// flag, answers for the version it just read.
+// craftCalculation reads the state of a Sheet's formula results and, with
+// --retry, asks to calculate the version it just read again. A decision to go on
+// without them belongs to one editor, so craft connect takes it.
 func craftCalculation(cmd *cobra.Command, args []string) error {
-	action := ""
-	if retry, _ := cmd.Flags().GetBool("retry"); retry {
-		action = "retry"
-	}
-	if anyway, _ := cmd.Flags().GetBool("edit-anyway"); anyway {
-		action = "edit_anyway"
-	}
+	retry, _ := cmd.Flags().GetBool("retry")
 	c, token, err := craftReadOnlyAdmission(cmd, args[0])
 	if err != nil {
 		return err
 	}
 	response, err := c.Get("/api/v1/pages/" + pagePathEscape(args[0]) + "/craft/document/calculation")
-	if err != nil || action == "" || response.StatusCode != http.StatusOK {
+	if err != nil || !retry || response.StatusCode != http.StatusOK {
 		return craftResponse(cmd, response, err, token)
 	}
 	defer response.Body.Close()
@@ -261,7 +256,7 @@ func craftCalculation(cmd *cobra.Command, args []string) error {
 	if json.Unmarshal(raw, &state) != nil || !craftPositiveVersion(state.Version) {
 		return fmt.Errorf("invalid Sheet calculation response")
 	}
-	response, err = c.Post("/api/v1/pages/"+pagePathEscape(args[0])+"/craft/document/calculation", map[string]string{"action": action, "version": state.Version})
+	response, err = c.Post("/api/v1/pages/"+pagePathEscape(args[0])+"/craft/document/calculation", map[string]string{"action": "retry", "version": state.Version})
 	return craftResponse(cmd, response, err, token)
 }
 

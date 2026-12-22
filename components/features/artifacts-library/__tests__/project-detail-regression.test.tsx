@@ -240,9 +240,10 @@ it("explains an interactive App without server admission instead of labeling it 
     { path: "dashboard.json", media_type: "application/json", content: '{"schema_version":1,"collections":["orders"]}' },
   )
   open()
-  fireEvent.click(await screen.findByRole("button", { name: "Status: Static view" }))
+  // Said on the page itself, and again with the status.
   expect(await screen.findByText(/This is a static view: the \w+.s own code can.t run here/)).toBeVisible()
-  expect(screen.getByText(/server did not enable interactive preview/i)).toBeInTheDocument()
+  fireEvent.click(screen.getByRole("button", { name: "Status: Static view" }))
+  expect(await screen.findByRole("dialog", { name: "Status" })).toHaveTextContent(/This is a static view.*server did not enable interactive preview/i)
   expect(screen.queryByText("Runs isolated")).toBeNull()
 })
 
@@ -256,9 +257,9 @@ it.each([390, 1440])("shows the missing domain directly in the hosted library at
     { path: "dashboard.json", media_type: "application/json", content: '{"schema_version":1,"collections":["orders"]}' },
   ]
   open()
-  fireEvent.click(await screen.findByRole("button", { name: "Status: Static view" }))
   expect(await screen.findByText(/This is a static view/)).toBeVisible()
-  expect(screen.getByText(/CREWSHIP_PAGE_RUNTIME_ORIGIN/)).toBeInTheDocument()
+  fireEvent.click(screen.getByRole("button", { name: "Status: Static view" }))
+  expect(await screen.findByRole("dialog", { name: "Status" })).toHaveTextContent("CREWSHIP_PAGE_RUNTIME_ORIGIN")
   expect(screen.queryByTitle("Artifact preview")).toBeNull()
   expect(screen.queryByText("Edit source")).toBeNull()
 })

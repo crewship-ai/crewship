@@ -8,7 +8,7 @@ import {SheetCalculationMark,SheetCalculationNotice,useSheetCalculation,type She
 const at=(over:Partial<SheetCalculation>):SheetCalculation=>({state:"current",version:"1",canEdit:true,confirmed:false,canRetry:false,canConfirm:false,...over})
 const pending=at({state:"pending",canEdit:false,message:"Calculating this Sheet. You can edit it when that is done."})
 const incomplete=at({state:"incomplete",canEdit:false,canConfirm:true,message:"Crewship cannot calculate Sheet1!C5. Cells that use it may show wrong results."})
-const failure=at({state:"failed",canEdit:false,canRetry:true,canConfirm:true,message:"Crewship could not calculate this Sheet. Its totals may be wrong."})
+const failure=at({state:"failed",canEdit:false,canRetry:true,message:"Crewship could not calculate this Sheet. Its totals may be wrong."})
 let source:{read:ReturnType<typeof vi.fn<SheetCalculationSource["read"]>>;decide:ReturnType<typeof vi.fn<SheetCalculationSource["decide"]>>}
 const onReady=vi.fn(),onDownload=vi.fn()
 
@@ -52,7 +52,7 @@ it("names the cell and lets the person edit anyway; the mark stays",async()=>{
 it("calculates again after a failure",async()=>{
  source.read.mockResolvedValueOnce(failure).mockResolvedValueOnce(pending).mockResolvedValue(at({version:"2"}));source.decide.mockResolvedValue(pending)
  render(<Host/>);await wait()
- expect(screen.getByRole("button",{name:"Edit anyway"})).toBeInTheDocument()
+ expect(screen.getAllByRole("button").map(button=>button.textContent)).toEqual(["Try again","Download"])
  fireEvent.click(screen.getByRole("button",{name:"Try again"}));await wait()
  expect(screen.getByRole("status")).toHaveTextContent("Calculating this Sheet")
  await wait(3000);expect(onReady).toHaveBeenCalledExactlyOnceWith(false)
@@ -65,7 +65,7 @@ it("keeps the choice when the answer did not arrive",async()=>{
  expect(screen.getByRole("button",{name:"Try again"})).toBeEnabled()
 })
 it("offers a reader no choice",async()=>{
- source.read.mockResolvedValue({...failure,canRetry:false,canConfirm:false})
+ source.read.mockResolvedValue({...failure,canRetry:false})
  render(<Host/>);await wait()
  expect(screen.getAllByRole("button").map(button=>button.textContent)).toEqual(["Download"])
 })

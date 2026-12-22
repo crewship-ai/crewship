@@ -169,7 +169,7 @@ mutation is disabled or unavailable. A generic denial does not prove read loss.
 | POST | `/api/v1/pages/{slug}/craft/initialize` | Existing empty personal Page owner, original human `pages:write`; Qualified Word or Grid native bytes. | Atomic native profile, lease and version1, with private admission, 201. |
 | GET | `/api/v1/pages/{slug}/craft/document` | Craft admission header; private read (see Shared previews). | Complete native bytes (base64 or binary workbook), version and pinned editor/engine metadata, 200. |
 | GET | `/api/v1/pages/{slug}/craft/document/calculation` | Craft admission and private read. | State of the Sheet's formula results: `current`, `pending`, `incomplete` or `failed`, with a message and the first formula without a result, 200. |
-| POST | `/api/v1/pages/{slug}/craft/document/calculation` | Craft admission and Edit authority; `{action: "retry" or "edit_anyway", version}`. | The new state, 200. 409 when the Sheet or its state changed. |
+| POST | `/api/v1/pages/{slug}/craft/document/calculation` | Craft admission and Edit authority; `{action: "retry", "edit_anyway" or "share_anyway", version}`; `share_anyway` needs the Page owner. | The new state, 200. 409 when the Sheet or its state changed. |
 | POST | `/api/v1/pages/{slug}/craft/document/migrate-workbook` | Craft admission and Edit authority. | `{version: "2"}`, 200, or 422 when fidelity cannot be confirmed. |
 | GET | `/api/v1/pages/{slug}/craft/document/original-workbook` | Craft admission and private read authority. | Exact original Sheet JSON as an attachment, 200. |
 | POST | `/api/v1/pages/{slug}/craft/document/save` | Bound JSON or binary workbook snapshot. Workbook Sheets accept `X-Craft-Touched` and `X-Craft-Rebase` headers. | Exact snapshot receipt or a real-time chat merge receipt, 200. Ordinary workbook sessions receive 409 `moved` with the head version and operations URL when their base moved. |
@@ -433,6 +433,17 @@ caller's original credential is `pages.owner_user_id`, and anyone else gets 403
 `only the page owner may share a version`, whatever their Edit grant, folder ACL
 or workspace role. A crew-owned Page names no person, so nobody can publish it
 until a person owns it again. The lease response reports this as `can_share`.
+A Sheet version whose formula results are not known is refused with 409 and a
+`code`: `calculating` (wait), `not_calculated` (the calculation did not finish),
+`restore_first` (an earlier version without results: restore it, Crewship then
+calculates it) or `share_unconfirmed` (formulas Crewship cannot calculate: the
+owner answers `share_anyway` for this version, then shares it). A decision
+belongs to one person, file and editor. `edit_anyway` moves on to the versions
+that person saves from the same editor until another formula has no result;
+`share_anyway` never does. Sending the previous admission in `X-Craft-Session`
+when opening a new one continues the same editor. An agent can read such a Sheet,
+with a warning, but not change it. A version that is already shared stays shared
+and its readers see a warning.
 The same transaction records the original human actor, selected version and
 Page in the authorization audit and journal. Unsupported or failed audit writes
 roll back publication. It cannot create content or grant access. Rejected publication preserves both
