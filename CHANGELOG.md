@@ -9,8 +9,6 @@ Pre-1.0 releases may introduce breaking changes in minor versions
 
 ## [Unreleased]
 
-- **A question asked from an artifact could open in another chat.** "Ask in chat" now always starts a new chat, and the panel says beforehand which agents can read the artifact, or why none can. An agent without its own grant reads it only with the asking person's access, for that one question, and cannot change it. Opening Chat without naming one shows a chat you started or were added to, otherwise a new one.
-
 - Docker operators can opt into a dedicated server identity and matching host storage paths for managed launch. The overlay publishes on loopback by default and authenticates internal sidecar requests with an installation-specific TLS root. The default Compose volumes and socket proxy permissions stay unchanged.
 
 - ⚠️ **Behaviour change:** Codex runs now report unresolved approval, sandbox and proxy failures even when the CLI exits successfully. Inspect shows chat tool outcomes. The built-in artifact creation tool uses Crewship consent, and subscription usage no longer incurs a second metered charge. Starting a busy crew after an image change returns a retryable conflict.
