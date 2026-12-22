@@ -116,7 +116,8 @@ func (h *PageHandler) InternalProject(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	asking, err := h.pageQuestionLive(r.Context(), req.WorkspaceID, req.CrewID, req.AgentID, rec.ID)
+	run := h.projectAgentCallingRun(r, req.WorkspaceID, req.CrewID, req.AgentID)
+	asking, err := h.pageQuestionLive(r.Context(), req.WorkspaceID, req.CrewID, req.AgentID, run, rec.ID)
 	if err != nil {
 		replyInternalError(w, h.logger, "resolve page question", err)
 		return
@@ -125,7 +126,7 @@ func (h *PageHandler) InternalProject(w http.ResponseWriter, r *http.Request) {
 		replyCode(w, http.StatusForbidden, "question_read_only", pageQuestionSourceText)
 		return
 	}
-	if actor.runs, err = h.projectAgentRuns(r.Context(), req.WorkspaceID, req.AgentID, h.projectAgentCallingRun(r, req.WorkspaceID, req.CrewID, req.AgentID)); err != nil {
+	if actor.runs, err = h.projectAgentRuns(r.Context(), req.WorkspaceID, req.AgentID, run); err != nil {
 		replyInternalError(w, h.logger, "resolve the people a Page project call works for", err)
 		return
 	}

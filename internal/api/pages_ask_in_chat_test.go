@@ -410,7 +410,7 @@ func TestAskInChat_LiveQuestionLookup(t *testing.T) {
 	}
 	live := func(page string) bool {
 		t.Helper()
-		on, err := h.pageQuestionLive(t.Context(), ws, "crew-lookout", "q-agent", page)
+		on, err := h.pageQuestionLive(t.Context(), ws, "crew-lookout", "q-agent", "", page)
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -53,6 +53,7 @@ import (
 	"github.com/crewship-ai/crewship/internal/inbox"
 	"github.com/crewship-ai/crewship/internal/journal"
 	"github.com/crewship-ai/crewship/internal/pages"
+	"github.com/crewship-ai/crewship/internal/runauthority"
 )
 
 // registerInternalPageRoutes mounts the routine write path.
@@ -207,18 +208,22 @@ func (h *PageHandler) PushDataInternal(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// A routine writes as itself; an agent answering a question about this
-	// page does not write it, whatever it may otherwise produce.
-	routine, err := h.runRoutineSlug(r.Context(), req.WorkspaceID, req.AuthorRunID)
-	if err == nil && routine == "" {
-		var asking bool
-		if asking, err = h.pageQuestionLive(r.Context(), req.WorkspaceID, req.CrewID, req.AgentID, rec.ID); err == nil && asking {
-			replyCode(w, http.StatusForbidden, "question_read_only", pageQuestionReadOnlyText)
-			return
+	// A routine writes as itself, unless a question about this page started it;
+	// an agent answering one, or doing work that came from the answer, does not
+	// write the page, whatever it may otherwise produce.
+	asking, err := h.pageQuestionRoutine(r.Context(), req.WorkspaceID, runauthority.OriginIDFromContext(r.Context()), req.AuthorRunID, rec.ID)
+	if err == nil && !asking {
+		var routine string
+		if routine, err = h.runRoutineSlug(r.Context(), req.WorkspaceID, req.AuthorRunID); err == nil && routine == "" {
+			asking, err = h.pageQuestionLive(r.Context(), req.WorkspaceID, req.CrewID, req.AgentID, "", rec.ID)
 		}
 	}
 	if err != nil {
 		replyInternalError(w, h.logger, "resolve page question", err)
+		return
+	}
+	if asking {
+		replyCode(w, http.StatusForbidden, "question_read_only", pageQuestionReadOnlyText)
 		return
 	}
 

@@ -1,10 +1,19 @@
 package api
 
 import (
+	"context"
+	"database/sql"
+	"encoding/json"
 	"net/http"
 	"time"
 
+	"github.com/crewship-ai/crewship/internal/journal"
 	"github.com/crewship-ai/crewship/internal/tsformat"
+)
+
+const (
+	auditActionPageArchived   = "artifact.archived"
+	auditActionPageUnarchived = "artifact.unarchived"
 )
 
 type pageArchiveRequest struct {
@@ -95,6 +104,7 @@ func (h *PageHandler) setPageArchived(w http.ResponseWriter, r *http.Request, ar
 		replyInternalError(w, h.logger, "prepare archive review", err)
 		return
 	}
+	var notify func()
 	if req.DryRun {
 		out.ReviewToken = token
 	} else {
@@ -122,6 +132,10 @@ func (h *PageHandler) setPageArchived(w http.ResponseWriter, r *http.Request, ar
 				replyError(w, 409, "page authority changed; preview again")
 				return
 			}
+			if notify, err = h.auditPageArchive(r.Context(), read.tx, wsID, viewer, current, archived); err != nil {
+				replyInternalError(w, h.logger, "record archive", err)
+				return
+			}
 			out.PagesVersion++
 			out.Changed = true
 		}
@@ -129,5 +143,37 @@ func (h *PageHandler) setPageArchived(w http.ResponseWriter, r *http.Request, ar
 	if !h.finishMetadataRead(w, r, read) {
 		return
 	}
+	if notify != nil {
+		notify()
+	}
 	writeJSON(w, 200, out)
+}
+
+// auditPageArchive records who archived or restored the page, in the
+// transaction that changes it. Like a deletion, a private page stays out of the
+// journal, which every member reads.
+func (h *PageHandler) auditPageArchive(ctx context.Context, tx *sql.Tx, workspace string, viewer *pageViewer, rec *pageRecord, archived bool) (func(), error) {
+	action, summary := auditActionPageUnarchived, "Artifact restored from the archive"
+	if archived {
+		action, summary = auditActionPageArchived, "Artifact archived"
+	}
+	fields := map[string]any{"owner_user_id": rec.OwnerUserID, "owner_crew_id": rec.OwnerCrewID, "actor_role": viewer.Role, "private_audience": rec.PrivateAudience, "pages_version": rec.PagesVersion}
+	metadata, err := json.Marshal(fields)
+	if err != nil {
+		return nil, err
+	}
+	if err := execOneRow(ctx, tx, `INSERT INTO audit_logs(id,workspace_id,user_id,action,entity_type,entity_id,metadata,created_at) VALUES(?,?,?,?,?,?,?,?)`,
+		generateCUID(), workspace, viewer.UserID, action, "page", rec.ID, string(metadata), tsformat.Format(time.Now())); err != nil {
+		return nil, err
+	}
+	if rec.PrivateAudience {
+		return nil, nil
+	}
+	return appendAuthorizationAudit(ctx, tx, h.journal, journal.Entry{
+		WorkspaceID: workspace, Type: classifyAuditAction(action), Severity: journal.SeverityNotice,
+		ActorType: journal.ActorUser, ActorID: viewer.UserID,
+		Summary: summary,
+		Payload: map[string]any{"action": action, "entity_type": "page", "entity_id": rec.ID, "metadata": fields},
+		Refs:    map[string]any{"entity_type": "page", "entity_id": rec.ID},
+	})
 }

@@ -932,8 +932,12 @@ func (h *PageHandler) artifactAdminReader(ctx context.Context, workspace, user s
 
 // artifactEditorReads is the one rule for which versions Edit opens: the
 // latest, and for a person also the one shared right now, which every reader
-// sees. An agent run gets nothing beyond the latest from its human's Edit.
+// sees. An agent run gets nothing beyond the latest from its human's Edit,
+// except the one version its human's question is about.
 func artifactEditorReads(ctx context.Context, version, latest, shared int64) bool {
+	if asked, ok := ctx.Value(questionReadKey{}).(questionRead); ok {
+		return version == asked.version && (version == latest || shared > 0 && version == shared)
+	}
 	if version == latest {
 		return true
 	}

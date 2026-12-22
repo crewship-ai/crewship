@@ -172,7 +172,10 @@ state. No legacy rows are automatically retagged.
 impact, then confirm with `--yes --pages-version N --review-token TOKEN`.
 A changed version or authority requires another preview. Archiving changes
 catalog discovery only; content, history, grants and direct authorized reads
-remain available. Neither operation deletes data.
+remain available. Neither operation deletes data. Each change is recorded in the
+audit log as `artifact.archived` or `artifact.unarchived` with the person and the
+Page ID, and in the journal unless the Page is private. A preview, or a
+confirmation that changes nothing, records nothing.
 
 `crewship page folder add <folder> <page> --dry-run` previews the full effective
 access before and after filing, using the current Page and folder ACL versions.

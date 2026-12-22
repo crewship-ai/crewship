@@ -530,7 +530,7 @@ defaults and clamps are unchanged. Filtering and sorting add no per-row queries.
 Archive/unarchive requests first use `dry_run=true` with `pages_version`.
 Confirmation requires `confirm=true`, the matching `review_token` and the same
 version and live authority. Preview does not mutate; archive retains content,
-ACLs and history. Folder filing supports the same review fields plus the target
+ACLs and history, and is recorded in the audit log in the same transaction. Folder filing supports the same review fields plus the target
 `acl_version`, with before/after effective access and changes. Changed versions,
 authority or access invalidate the token. Hidden ACL identities remain withheld.
 The existing legacy fenced folder request remains supported; unsupported bulk
