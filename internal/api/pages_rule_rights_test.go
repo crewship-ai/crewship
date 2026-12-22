@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/crewship-ai/crewship/internal/journal"
 	"github.com/crewship-ai/crewship/internal/pages"
 	"github.com/crewship-ai/crewship/internal/pipeline"
 )
@@ -487,6 +488,13 @@ func TestPageRuleRights_OnFailureStillReportsTheLapse(t *testing.T) {
 	}
 	if n := ruleInboxNotices(t, rig.h); n != 1 {
 		t.Fatalf("owner notices = %d, want 1", n)
+	}
+	stale := rig.spy.firstOfType(journal.EntryPagePanelStale)
+	if stale == nil {
+		t.Fatal("the lapse was not journalled")
+	}
+	if _, named := stale.Payload["issue_held"]; named {
+		t.Error("the journal entry of the lapse tells about the rule")
 	}
 	var body string
 	if err := rig.h.db.QueryRow(`SELECT body_md FROM inbox_items WHERE source_id LIKE 'page-rule-held:%'`).Scan(&body); err != nil || !strings.Contains(body, "the rule acts on the next failure, not this one") {

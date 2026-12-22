@@ -335,6 +335,10 @@ func (c *crewshipActions) Do(ctx context.Context, req pipeline.CrewshipRequest) 
 	if err != nil {
 		return "", fmt.Errorf("crewship %s: read response: %w", req.Verb, err)
 	}
+	if resp.StatusCode == http.StatusForbidden && req.Verb == "page.create" {
+		// A step's error goes to the journal, which every member reads.
+		return "", fmt.Errorf("crewship %s: %s %s returned 403: the page was not saved; this run may not save it, or an admin has to approve it first (see the inbox)", req.Verb, method, path)
+	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return "", fmt.Errorf("crewship %s: %s %s returned %d: %s",
 			req.Verb, method, path, resp.StatusCode, strings.TrimSpace(string(respBody)))

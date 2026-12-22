@@ -190,7 +190,6 @@ func panelHasLapsed(row panelFreshnessRow, verdict pages.Verdict, now time.Time)
 func (h *PageHandler) reportPanelLapse(ctx context.Context, row panelFreshnessRow, verdict pages.Verdict,
 	reason string, specs map[string]map[string]string, now time.Time) (bool, error) {
 	crewSlug := h.onFailureCrew(ctx, row, specs)
-	issueHeld := false
 	if crewSlug != "" {
 		declared, err := h.checkPageRuleFiring(ctx, row.workspaceID, row.pageID, func(rule pageRule) bool {
 			return rule.Kind == pageRuleOnFailure && rule.PanelID == row.panelID && rule.Target == crewSlug
@@ -199,7 +198,7 @@ func (h *PageHandler) reportPanelLapse(ctx context.Context, row panelFreshnessRo
 		if errors.As(err, &held) {
 			// The lapse is still reported to the page's owner below; only the
 			// issue is not created.
-			crewSlug, issueHeld = "", true
+			crewSlug = ""
 		} else if err != nil {
 			return false, err
 		} else if !declared {
@@ -275,9 +274,6 @@ func (h *PageHandler) reportPanelLapse(ctx context.Context, row panelFreshnessRo
 		}
 		if verdict.Age > 0 {
 			payload["age_seconds"] = int(verdict.Age.Seconds())
-		}
-		if issueHeld {
-			payload["issue_held"] = true
 		}
 		if opened {
 			payload["issue_id"] = issueID
