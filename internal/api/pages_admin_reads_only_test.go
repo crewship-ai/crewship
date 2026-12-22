@@ -14,7 +14,6 @@ func projectSave(revision int) string {
 	return string(body)
 }
 
-
 // The workspace OWNER and ADMIN read other people's pages, audited, and change
 // them only with Edit. Every read of the list keeps working without Edit;
 // every write is refused without it and works with it.
