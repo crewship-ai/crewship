@@ -37,8 +37,13 @@ try {
     <iframe srcdoc="<script>parent.parent.postMessage('author-ran','*')</script>"></iframe><svg><script>parent.postMessage("author-ran","*")</script></svg>
     <img src="${origin}/leak.png" onerror="parent.postMessage('author-ran','*')"><form action="${origin}/form"><button id="send">Send</button></form></body></html>`
   const source = await page.evaluate(({ hostile }) => {
-    window.messages = []
-    addEventListener("message", event => window.messages.push(event.data))
+    window.messages = []; window.strays = []
+    // Only the preview's own window may talk to the host; anything else (a nested frame) is kept apart, not lost.
+    addEventListener("message", event => {
+      const preview = document.querySelector("iframe")?.contentWindow
+      if (!preview || event.source !== preview) { window.strays.push(event.data); return }
+      window.messages.push(event.data)
+    })
     const files = [{ path: "styles.css", media_type: "text/css", content: "h1{color:rgb(1, 2, 3)}" }, { path: "script.js", media_type: "text/javascript", content: 'parent.postMessage("author-ran","*")' }]
     window.show = selectMode => {
       document.querySelector("iframe")?.remove()
@@ -67,7 +72,7 @@ try {
   }
   await press("cleaned")
   for (const id of ["next", "svg-next"]) {
-    await page.evaluate(() => { window.messages.length = 0 })
+    await page.evaluate(() => { window.messages = window.messages.filter(message => message === "author-ran") })
     await frame.locator(`#${id}`).click()
     await page.waitForFunction(() => window.messages.some(message => message?.type === "crewship-artifact-navigate" && message.path === "next.html"))
   }
@@ -83,7 +88,7 @@ try {
   await frame.locator("#title").click()
   await page.waitForFunction(() => window.messages.some(message => message?.type === "crewship-artifact-select" && message.selector === "#title" && message.quote === "Kept"))
   await page.waitForTimeout(500)
-  assert.equal((await page.evaluate(() => window.messages)).includes("author-ran"), false, "no author code ran")
+  assert.equal((await page.evaluate(() => [...window.messages, ...window.strays])).includes("author-ran"), false, "no author code ran")
   // The policy alone must hold too, should the cleaning ever miss something.
   await page.evaluate(() => {
     const clean = window.show(false)
@@ -91,7 +96,7 @@ try {
     frame.srcdoc = clean.replace("</body>", '<script>parent.postMessage("author-ran","*")</script><img src=x onerror="parent.postMessage(\'author-ran\',\'*\')"></body>')
   })
   await frame.locator("#title").waitFor(); await page.waitForTimeout(500)
-  assert.equal((await page.evaluate(() => window.messages)).includes("author-ran"), false, "the document policy blocks author code by itself")
+  assert.equal((await page.evaluate(() => [...window.messages, ...window.strays])).includes("author-ran"), false, "the document policy blocks author code by itself")
   assert.deepEqual(requests.filter(url => !["/", "/app.js", "/favicon.ico"].includes(url)), [], "nothing was requested")
   console.log(`${engine}: static preview is inert; links and element select work`)
 } finally { await browser.close(); server.close() }

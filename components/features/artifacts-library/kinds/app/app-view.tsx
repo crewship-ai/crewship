@@ -92,7 +92,7 @@ export function AppProjectView({ parts, onReport }: { parts: ArtifactViewerParts
       <ScreenMenu parts={parts} />
       {parts.share}
       {/* Only a running App has something to declare; on a narrow stage its status chip says it alone. */}
-      {!gate && capabilities.length > 0 && <div role="group" aria-label="Capabilities" className="hidden items-center gap-1 px-1 min-[1440px]:flex">
+      {!gate && capabilities.length > 0 && <div role="group" aria-label="Capabilities" className="hidden items-center gap-1 px-1 2xl:flex">
         <CapabilityChips capabilities={capabilities} />
         {!parts.select.on && !data.interactive?.development_same_origin && <span className="inline-flex shrink-0 items-center gap-1 text-xs text-muted-foreground" title="Own origin. No access to your Crewship session, cookies or credentials."><ShieldCheck aria-hidden className="size-3" />Runs isolated</span>}
       </div>}

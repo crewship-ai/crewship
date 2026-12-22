@@ -26,7 +26,8 @@ describe("buildPreviewDocument", () => {
     const doc = buildPreviewDocument(page, { selectMode: true, screens: ["index.html"] })
     const nonce = /script-src 'nonce-([0-9a-f]{32})'/.exec(doc)![1]
     expect(doc.indexOf("Content-Security-Policy")).toBeLessThan(doc.indexOf("<html"))
-    expect(doc.match(/<script\b[^>]*>/g)).toEqual([`<script nonce="${nonce}">`, `<script nonce="${nonce}">`])
+    const scripts = [...new DOMParser().parseFromString(doc, "text/html").querySelectorAll("script")]
+    expect(scripts.map(script => script.getAttributeNames().map(name => [name, script.getAttribute(name)]))).toEqual([[["nonce", nonce]], [["nonce", nonce]]])
     expect(buildPreviewDocument(page, { selectMode: true, screens: [] })).not.toContain(nonce)
   })
   it("cannot be broken out of through a screen name", () => {
