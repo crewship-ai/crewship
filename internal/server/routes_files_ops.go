@@ -146,10 +146,11 @@ type pathChecker interface {
 	CheckPath(ctx context.Context, path string) error
 }
 
-// linkChecker is implemented by storage that can tell a link from what it
-// leads to (localfs.Provider.IsLink).
-type linkChecker interface {
+// linkRemover is implemented by storage that can tell a link from what it
+// leads to and remove just the link (localfs.Provider).
+type linkRemover interface {
 	IsLink(ctx context.Context, path string) bool
+	DeleteLink(ctx context.Context, path string) error
 }
 
 // refuseLinkedPath answers a request whose path goes through a link, before

@@ -3,6 +3,7 @@
 package server
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"os"
@@ -10,6 +11,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/crewship-ai/crewship/internal/provider/localfs"
 )
 
 // linkedCrew has a chat file, a run record and links to them in an agent's
@@ -182,6 +185,56 @@ func TestCrewFileOps_RefuseLinks(t *testing.T) {
 	}
 }
 
+// swappedStorage puts an agent's home where a link was, right after the
+// server saw the link.
+type swappedStorage struct {
+	*localfs.Provider
+	swap func()
+}
+
+func (s swappedStorage) IsLink(ctx context.Context, path string) bool {
+	link := s.Provider.IsLink(ctx, path)
+	s.swap()
+	return link
+}
+
+// Run records stay: only a link in the crew's root may be removed there, never
+// a home or its runs folder, whatever takes the link's place.
+func TestCrewFileOps_RunRecordsSurviveALinkInTheCrewRoot(t *testing.T) {
+	del := func(c opsClient, p string) int {
+		return c.do("DELETE", "/crews/crewX/files/delete?path="+p, "", nil).Code
+	}
+	c, dir := linkedCrew(t)
+	if err := os.Symlink("alex", filepath.Join(dir, "crewX/home")); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{"crewX/alex", "crewX/alex/runs", "crewX/alex/runs/r1", "crewX/alex/runs/r1/out.txt"} {
+		if code := del(c, p); code != http.StatusForbidden {
+			t.Errorf("%s: %d, want 403", p, code)
+		}
+	}
+	if code := del(c, "crewX/home/runs/r1/out.txt"); code == http.StatusOK {
+		t.Error("a run record was removed through a link")
+	}
+	if rr := c.move("crewX/home", "crewX/alex/home", false); rr.Code < 400 {
+		t.Errorf("a link in the crew root was moved: %d", rr.Code)
+	}
+	targetsUntouched(t, dir, "refused deletes")
+
+	c.s.storage = swappedStorage{Provider: c.s.storage.(*localfs.Provider), swap: func() {
+		_ = os.Remove(filepath.Join(dir, "crewX/home"))
+		if err := os.Rename(filepath.Join(dir, "crewX/alex"), filepath.Join(dir, "crewX/home")); err != nil {
+			t.Error(err)
+		}
+	}}
+	if code := del(c, "crewX/home"); code == http.StatusOK {
+		t.Error("a home that replaced the link was reported deleted")
+	}
+	if body, err := os.ReadFile(filepath.Join(dir, "crewX/home/runs/r1/out.txt")); err != nil || string(body) != "original" {
+		t.Errorf("run record: %q %v", body, err)
+	}
+}
+
 // The same rule inside the crew container, where the scripts do the work.
 func TestCrewFileScriptsRefuseLinks(t *testing.T) {
 	requireShellTools(t)
@@ -212,6 +265,11 @@ func TestCrewFileScriptsRefuseLinks(t *testing.T) {
 		{"delete a link", crewFileDeleteScript, "", "alex/file.txt", 0},
 		{"delete a link out", crewFileDeleteScript, "", "alex/out", 0},
 		{"delete a link to a folder", crewFileDeleteScript, "", "alex/folder", 0},
+		{"delete only a link", crewLinkDeleteScript, "", "alex/file.txt", 0},
+		{"delete only a link out", crewLinkDeleteScript, "", "alex/out", 0},
+		{"delete only a link, a folder", crewLinkDeleteScript, "", "alex/pack", 5},
+		{"delete only a link, a file", crewLinkDeleteScript, "", "alex/own.txt", 5},
+		{"delete only a link in a linked folder", crewLinkDeleteScript, "", "alex/folder/x.txt", 7},
 		{"delete a missing file", crewFileDeleteScript, "", "alex/none.txt", 0},
 		{"mkdir", crewFileOpScript + "\n# mkdir", "", "alex/new/deep", 0},
 		{"mkdir in a linked folder", crewFileOpScript + "\n# mkdir", "", "alex/folder/new", 7},

@@ -904,7 +904,15 @@ func (s *Server) handleFileDelete(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": msg})
 		return
 	}
-	if s.holdsRunRecords(r.Context(), crewID, storageKey) {
+	// A link holds nothing itself, whatever it leads to. It is removed by an
+	// operation that cannot remove a folder, so nothing put in its place after
+	// this check can take run records with it.
+	remove := s.storage.Delete
+	lr, ok := s.storage.(linkRemover)
+	link := ok && lr.IsLink(r.Context(), storageKey)
+	if link {
+		remove = lr.DeleteLink
+	} else if s.holdsRunRecords(r.Context(), crewID, storageKey) {
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "This folder holds run records, which are removed by the runtime only."})
 		return
 	}
@@ -936,7 +944,7 @@ func (s *Server) handleFileDelete(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	err := s.storage.Delete(r.Context(), storageKey)
+	err := remove(r.Context(), storageKey)
 	if errors.Is(err, safepath.ErrLink) {
 		replyLinkedPath(w)
 		return
@@ -955,7 +963,7 @@ func (s *Server) handleFileDelete(w http.ResponseWriter, r *http.Request) {
 	// a file the host cannot unlink either.
 	cpath, fence, replayable := crewContainerPath(crewID, storageKey)
 	if replayable && s.container != nil && errors.Is(err, fs.ErrPermission) {
-		if cerr := s.deleteCrewFileViaContainer(r.Context(), crewID, cpath, fence); cerr != nil {
+		if cerr := s.deleteCrewFileViaContainer(r.Context(), crewID, cpath, fence, link); cerr != nil {
 			s.logger.Error("file delete via container failed", "path", sanitizeLogPath(filePath), "error", cerr)
 			status, msg := containerDeleteErrorResponse(cerr, fence)
 			writeJSON(w, status, map[string]string{"error": msg})
@@ -984,10 +992,6 @@ func (s *Server) holdsRunRecords(ctx context.Context, crewID, storageKey string)
 	if strings.Contains(rel, "/") {
 		return false
 	}
-	// A link holds nothing: a delete removes the link, a move refuses it.
-	if lc, ok := s.storage.(linkChecker); ok && lc.IsLink(ctx, storageKey) {
-		return false
-	}
 	children, err := s.storage.List(ctx, storageKey)
 	if err != nil {
 		// Unknown: refuse rather than risk the records.
@@ -1008,7 +1012,7 @@ func (s *Server) holdsRunRecords(ctx context.Context, crewID, storageKey string)
 // resolveCrewFileKey fence) so a symlinked path component can't redirect the
 // removal outside fence. Paths pass via env so a crafted destination can't
 // break out of the shell command.
-func (s *Server) deleteCrewFileViaContainer(ctx context.Context, crewID, containerPath, fence string) error {
+func (s *Server) deleteCrewFileViaContainer(ctx context.Context, crewID, containerPath, fence string, link bool) error {
 	containerName, _, ok := s.resolveCrewContainer(ctx, crewID, false)
 	if !ok {
 		return errCrewNotFound
@@ -1017,9 +1021,13 @@ func (s *Server) deleteCrewFileViaContainer(ctx context.Context, crewID, contain
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 
+	script := crewFileDeleteScript
+	if link {
+		script = crewLinkDeleteScript
+	}
 	result, err := s.container.Exec(ctx, provider.ExecConfig{
 		ContainerID: containerName,
-		Cmd:         []string{"sh", "-c", crewFileDeleteScript},
+		Cmd:         []string{"sh", "-c", script},
 		Env:         []string{"DEST=" + containerPath, "FENCE=" + fence},
 		User:        "1001:1001",
 	})
@@ -1201,6 +1209,11 @@ const crewFileWriteScript = stagedupload.WriteScript
 const crewFileDeleteScript = `set -eu; ` + stagedupload.PlainScript + `plain "$DEST" "$FENCE"; ` +
 	`case "$DEST" in "$FENCE"|"$FENCE"/|"$f"|"$f"/) echo "refuse: will not remove the tree root $FENCE" >&2; exit 4 ;; esac; ` +
 	`rm -rf "$DEST"`
+
+// crewLinkDeleteScript removes $DEST only while it is a symbolic link. rm
+// without -r cannot take a folder that replaced the link after the check.
+const crewLinkDeleteScript = `set -eu; ` + stagedupload.PlainScript + `plain "$DEST" "$FENCE"; ` +
+	`if [ ! -L "$DEST" ]; then echo "refuse: not a link" >&2; exit 5; fi; rm -f "$DEST"`
 
 // containerSaveErrorResponse maps a container-write failure to an HTTP status
 // and a message the CLI (and the chat composer, which forwards it) can relay.
