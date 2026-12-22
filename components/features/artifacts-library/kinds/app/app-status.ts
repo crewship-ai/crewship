@@ -1,7 +1,7 @@
 import type { ArtifactInteractiveRuntime } from "@/components/features/chat/artifact-context/projects/types"
 import type { FrameStatus } from "../../frame"
 
-/** One capability chip under the view slot, from the app's real declaration. */
+/** One thing a running app may use, from its real declaration. */
 export interface AppCapability {
   id: "user" | "data" | "actions"
   label: string
@@ -22,6 +22,9 @@ export function appCapabilities(interactive: ArtifactInteractiveRuntime | undefi
     { id: "data", label: "Data", detail: `${canWrite ? "Reads and saves" : "Reads"} this artifact's shared data (${collections}). Every call is checked on the server with your access.` },
   ]
 }
+
+/** The same in one sentence, for the status popover. */
+export const capabilityNote = (capabilities: AppCapability[]): string => capabilities.length ? `It uses: ${capabilities.map(({ detail }) => detail).join(" ")}` : ""
 
 /**
  * The chip for an App, strongest first. Only what the snapshot proves:

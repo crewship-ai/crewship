@@ -38,7 +38,7 @@ import {decideCraftAgentLeaseWanted,subscribeCraftAgentLeaseWanted,type CraftAge
 import {createGridCraftAgentTarget,GRID_AGENT_ADOPTED} from "@/lib/mooring/craft-agent-grid"
 import {handoverRequest,createWordCraftAgentTarget,wordImportDropped,WORD_AGENT_RELOAD,WORD_AGENT_WAITING,type WordDroppedMarkup} from "@/lib/mooring/craft-agent-word"
 import {HandoverBar,WordImportDroppedNotice} from "./native-craft-word-notices"
-import {LEASE_LABELS,NativeCraftLeaseBar,TAKE_OVER_HINT,useNativeLeaseStatus,type NativeCraftLeaseAction,type NativeCraftLeaseView} from "./native-craft-lease-bar"
+import {LEASE_LABELS,NativeCraftLeaseBar,TAKE_OVER_HINT,useNativeLeaseStatus,type LeaseEdit,type NativeCraftLeaseAction,type NativeCraftLeaseView,type PlaceLease} from "./native-craft-lease-bar"
 import {CraftStatusBar,type CraftStatusMenuItem,type CraftStatusTone} from "./craft-status-bar"
 import {confirmRestoreOverNewer,confirmStopEditingUnsaved} from "@/components/features/chat/artifact-context/sheet/confirm-unsaved-sheet"
 import {NativeCraftVersionHistory} from "./native-craft-version-history"
@@ -220,8 +220,8 @@ interface Props {workspaceId:string;pageId:string;humanId:string;enabled?:boolea
  prepareLeaveRef?:React.MutableRefObject<(()=>Promise<boolean>)|null>
  /** The same leave routine, answering what it came to. */
  leaveRef?:React.MutableRefObject<(()=>Promise<NativeLeaveOutcome>)|null>
- /** Where the lock controls render (who edits since when, take over, request, hand back); inline by default. The Artifacts frame puts them in its status chip. */
- placeLease?:(controls:React.ReactNode)=>React.ReactNode
+ /** Where the lock controls render (who edits since when, take over, request, hand back); inline by default. The Artifacts frame puts them in its status chip, and Edit in its header. */
+ placeLease?:PlaceLease
  /** Hides only the editor surface, never its notices, while the body shows a reflowed read-only view instead (Word on a phone). */
  editorHidden?:boolean
  /** The bar above the grid in the panel beside the chat: who edits, the saved-values badge and a menu (downloads, history, publish) render there, compact, instead of rows above the editor. Notices stay above the editor. */
@@ -2105,6 +2105,9 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
  // A realtime Sheet edits from the start, so a kept draft is offered beside the editing one (never a conflict copy, those go to Compare).
  const restorable=(realtimeSheet||!ownsEditor)&&applicationId?shownRecoveries.filter(row=>!(realtimeSheet&&row.overlap)&&restorableDraft(row,{applicationId,format:openedFile?.format})):[]
  const newestDraft=restorable.reduce<NativeRecovery|undefined>((newest,row)=>!newest||(row.savedAt??0)>=(newest.savedAt??0)?row:newest,undefined)
+ const takeOver=lease.actions.find(action=>action.key==='acquire')
+ // Taking a free document over is the main action of the frame, so it gets it apart from the other lock controls.
+ const leaseEdit:LeaseEdit|null=takeOver||reacquire?{label:LEASE_LABELS.acquire,hint:TAKE_OVER_HINT,disabled:takeOver?Boolean(takeOver.disabled):busy,onEdit:()=>control.current('acquire',{})}:null
  const mayRestore=mayEditLease&&!busy&&!resuming&&(!view.holder||view.mine||ownOtherSession&&view.holder.live===false)
  const draftText=newestDraft?.savedAt?`You have unsaved changes from ${new Date(newestDraft.savedAt).toLocaleString(undefined,{hour:'2-digit',minute:'2-digit',...(Date.now()-newestDraft.savedAt>20*3600_000?{day:'numeric',month:'short'}:{})})}`:'You have unsaved changes from your last session'
  // D12: "kept in this browser" only once the draft journal holds every edit; until then it is not saved anywhere.
@@ -2133,7 +2136,7 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
  ]
  const statusBar=<CraftStatusBar tone={status.tone} text={status.text} note={<>{!placeLease&&lease.note}{quotaNote&&<span>{quotaNote}</span>}</>}
   actions={placeLease?[]:[...(newestDraft&&mayRestore?[{key:'restore',label:'Restore',variant:'outline' as const,hint:'Opens your unsaved changes in the editor and saves them.',onClick:()=>restoreDraft.current(newestDraft)}]:[]),...(reacquire?[{key:'reacquire',label:LEASE_LABELS.acquire,variant:'primary' as const,disabled:busy||resuming,hint:TAKE_OVER_HINT,onClick:()=>control.current('acquire',{})}]:[]),...lease.actions]}
-  info={savedValues?<p>{SAVED_VALUES_HINT}</p>:undefined} infoLabel={SAVED_VALUES} menu={menu} busy={busy} label={placeLease?'Document status':undefined}/>
+  info={savedValues?<p>{SAVED_VALUES_HINT}</p>:undefined} infoLabel={SAVED_VALUES} menu={placeLease?[]:menu} busy={busy} label={placeLease?'Document status':undefined}/>
  // Who works on the Sheet now: the agent's current operation, else its run that was given this Sheet.
  const shownPresence=realtimeSheet?presenceNotice??(agentActive&&readVerified&&!connectionRetired?`${agentName?.trim()||'The agent'} is editing…`:undefined):undefined
  const bar=toolbar&&stateScope===identityKey&&enabled?createPortal(<TooltipProvider><div className="flex w-full min-w-0 flex-wrap items-center gap-1.5">
@@ -2157,8 +2160,9 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
  return <section className={editorHidden?'flex flex-col':'flex h-full min-h-[600px] flex-col'} aria-label={applicationId==='gridcraft'?'GridCraft workbook':'WordCraft document'}>
   {bar}
   {/* The frame keeps the lock controls in its status popover; the route and the chat's Files get them in the one status bar. */}
-  {placeLease&&!compact&&!realtimeSheet&&placeLease(<><NativeCraftLeaseBar variant="popover" view={view} self={humanId} mayEdit={mayEditLease} pending={busy} requested={leaseRequested} onAction={(action,body)=>control.current(action,body)} onStopAgent={()=>stopAgent.current()}/>{reacquire&&<HintTooltip hint={TAKE_OVER_HINT}><Button disabled={busy} onClick={()=>control.current('acquire',{})}>{LEASE_LABELS.acquire}</Button></HintTooltip>}</>)}
-  {!compact&&!realtimeSheet&&statusBar}
+  {placeLease&&!compact&&!realtimeSheet&&placeLease(<><NativeCraftLeaseBar variant="popover" view={view} self={humanId} mayEdit={mayEditLease} pending={busy} requested={leaseRequested} onAction={(action,body)=>control.current(action,body)} onStopAgent={()=>stopAgent.current()}/>{reacquire&&<HintTooltip hint={TAKE_OVER_HINT}><Button disabled={busy} onClick={()=>control.current('acquire',{})}>{LEASE_LABELS.acquire}</Button></HintTooltip>}{savedValues&&<p className="text-xs text-muted-foreground">{SAVED_VALUES_HINT}</p>}</>,leaseEdit,menu)}
+  {/* The frame's header says who edits and holds the menu, so there the row is drawn only for what the header cannot say: something was not saved. */}
+  {!compact&&!realtimeSheet&&(!placeLease||status.tone==='error'||quotaNote)&&statusBar}
   <NativeCraftAgentTaskStatus workspaceId={workspaceId} pageId={pageId} humanId={humanId} enabled={readVerified&&!retainedBuffer&&view.can_edit===true&&!connectionRetired} workId={agentWork}/>
   <NativeCraftAgentStart workspaceId={workspaceId} pageId={pageId} humanId={humanId} enabled={readVerified&&!retainedBuffer&&view.can_edit===true&&!connectionRetired&&applicationId!==undefined&&!hostBlocked&&!hostRetiring} holder={view.holder?.kind??null} onStarted={agentStarted} place={placeAgentStart}/>
   {publishedVersion&&<p className="px-3 py-2">Shared preview · version {publishedVersion}</p>}

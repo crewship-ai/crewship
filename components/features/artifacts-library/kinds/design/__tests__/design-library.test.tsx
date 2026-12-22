@@ -35,7 +35,7 @@ function parts(over: Partial<ArtifactViewerParts> = {}): ArtifactViewerParts {
     select: { on: false, available: false, toggle: vi.fn(), hint: null },
     preview: <p>legacy design-system preview</p>, staticPreview: null, pinCard: null, canvasRef: { current: null },
     banners: null, history: <div role="region" aria-label="Version history">versions</div>, queue: <div role="region" aria-label="Comment queue">queue</div>,
-    sendBar: null, waiting: 0, share: null, editSourceHref: null, ...over,
+    sendBar: null, waiting: 0, share: null, editSourceHref: null, notice: "", ...over,
   }
 }
 const report = vi.fn()
@@ -89,7 +89,7 @@ describe("Design library", () => {
   })
 
   it("keeps version, share, edit source, history and comments reachable through the frame's slots and drawer", () => {
-    mount("desktop", { editSourceHref: "/artifacts/page?edit=1", share: <button type="button">Share v2</button> })
+    mount("desktop", { canWrite: true, editSourceHref: "/artifacts/page?edit=1", share: <button type="button">Share v2</button> })
     expect(within(slot("view")!).getByRole("button", { name: "Version: v2 · Latest" })).toBeInTheDocument()
     expect(within(slot("view")!).getByRole("button", { name: "Share v2" })).toBeInTheDocument()
     expect(within(slot("output")!).getByRole("link", { name: "Edit source" })).toHaveAttribute("href", "/artifacts/page?edit=1")

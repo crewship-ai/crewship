@@ -4,6 +4,7 @@ import { useEffect, useMemo, useState } from "react"
 import { Check, Code2, FolderInput, Pencil, Star } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { StatusPill } from "@/components/ui/status-pill"
+import { useWorkspace } from "@/hooks/use-workspace"
 import { useSessionSafe } from "@/hooks/use-auth"
 import { useDocumentViewerRead } from "@/hooks/use-document-viewer-read"
 import { DocumentReadonly } from "@/components/features/pages/document-readonly/document-readonly"
@@ -30,6 +31,7 @@ import { KINDS, kindOf } from "./kinds"
 import { KindBadge } from "./kind-tile"
 import { DocsBody, type DocsFrameReport } from "./kinds/docs/docs-view"
 import { ShareDialog } from "./sharing/share-dialog"
+import { mayChangeAccess } from "./sharing/access-reason"
 import { AccessTab } from "./sharing/access-tab"
 import { MoveToFolderDialog } from "./sharing/bulk-actions"
 import { DesignBody, type KindFrameReport } from "./kinds/design/design-detail"
@@ -112,7 +114,7 @@ function catalogStatus(item: LibraryItem): FrameStatus | null {
   return null
 }
 
-function ArtifactInfo({ workspaceId, item, onShare }: { workspaceId: string; item: LibraryItem; onShare: () => void }) {
+function ArtifactInfo({ workspaceId, item, onShare }: { workspaceId: string; item: LibraryItem; onShare?: () => void }) {
   const resolved = kindOf(item)
   const facts: [string, React.ReactNode][] = [
     ["Kind", <KindBadge key="kind" resolved={resolved} />],
@@ -186,6 +188,8 @@ export function ArtifactDetail({ workspaceId, item, version, folders, onBack, fa
   const legacyWorkbook = item.kind === "sheet" && !item.native && Boolean(item.pageId)
   // A pinned address (a shared-version link) opens that version, not Latest.
   const target = useMemo(() => ({ slug: item.slug, tab: "preview" as const, ...(version === undefined ? {} : { version }) }), [item.slug, version])
+  const { role } = useWorkspace()
+  const onShare = mayChangeAccess(item, role) ? () => setDialog("share") : undefined
   const projectRef = item.pageId ? "@" + item.pageId : item.slug
   const versionHref = (pinned: number) => artifactsProjectHref(item.pageId ?? "", workspaceId, pinned)
 
@@ -224,7 +228,7 @@ export function ArtifactDetail({ workspaceId, item, version, folders, onBack, fa
   // A project whose manifest is a design system opens as a Design library. The catalog calls it an App until
   // it is read, so the gate comes before the App and Dashboard views; any other project keeps its view.
   else if (projectPreview) body = <DesignLibraryGate workspaceId={workspaceId} target={target} onBack={onBack} onFrame={setKindFrame}>
-    <ProjectKindView workspaceId={workspaceId} target={target} kind={resolved.kind === "dashboard" ? "dashboard" : "app"} onBack={onBack} onReport={setKindReport} />
+    <ProjectKindView workspaceId={workspaceId} target={target} kind={resolved.kind === "dashboard" ? "dashboard" : "app"} onBack={onBack} onReport={setKindReport} onFrame={setKindFrame} />
   </DesignLibraryGate>
   else if (pageEditor) body = <FramePageEditor workspaceId={workspaceId} pageId={item.pageId!} onLeave={reason => reason === "deleted" ? onBack() : setEditing(false)} />
   else if (pageContent) body = <ArtifactPageContent workspaceId={workspaceId} pageId={item.pageId!} onBack={onBack} onReport={setKindReport} />
@@ -244,12 +248,12 @@ export function ArtifactDetail({ workspaceId, item, version, folders, onBack, fa
   </>)
 
   return <ArtifactFrame name={item.name} kind={kindFrame?.kind ?? resolved} folder={item.folder?.name ?? null} trail={trail} caps={caps} onHome={onBack}
-    href={item.pageId ? `/artifacts/${encodeURIComponent(item.pageId)}` : undefined} onShare={() => setDialog("share")} presence={kindFrame?.presence ?? (docsPage ? docs?.presence : craftPresence.peers.length ? <DocsPresence peers={craftPresence.peers} /> : undefined)}
+    href={item.pageId ? `/artifacts/${encodeURIComponent(item.pageId)}` : undefined} onShare={onShare} presence={kindFrame?.presence ?? (docsPage ? docs?.presence : craftPresence.peers.length ? <DocsPresence peers={craftPresence.peers} /> : undefined)}
     statusActions={docsPage ? docs?.statusActions : nativeEditor ? craftLease.statusActions : undefined}
     statusFoot={docsPage && docs?.statusFoot ? docs.statusFoot : item.kind === "word" || item.kind === "sheet" ? CRAFT_LOCK_RULE : `${KINDS[resolved.kind].label}${item.sharedVersion ? ` · shared v${item.sharedVersion}` : ""}${item.ownerLabel ? ` · owned by ${item.ownerLabel}` : ""}`}
-    info={<ArtifactInfo workspaceId={workspaceId} item={item} onShare={() => setDialog("share")} />}>
+    info={<ArtifactInfo workspaceId={workspaceId} item={item} onShare={onShare} />}>
     {body}
-    {dialog === "share" && <ShareDialog workspaceId={workspaceId} item={item} open onOpenChange={open => { if (!open) setDialog(null) }} />}
+    {dialog === "share" && <ShareDialog workspaceId={workspaceId} item={item} versions={kindReport?.share} open onOpenChange={open => { if (!open) setDialog(null) }} />}
     {dialog === "move" && <MoveToFolderDialog workspaceId={workspaceId} item={item} folders={folders} open
       onOpenChange={open => { if (!open) setDialog(null) }} onDone={() => setDialog(null)} />}
   </ArtifactFrame>

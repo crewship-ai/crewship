@@ -25,6 +25,7 @@ import "@/components/features/chat/artifact-context/viewer/artifact-slides-previ
 import { ArtifactAgentMode, ArtifactDrawerSection, ArtifactSlot, ArtifactTool, ArtifactToolSeparator, useArtifactFrame } from "../../frame"
 import { enterFullscreen, exitFullscreen } from "../canvas-fullscreen"
 import type { KindFrameReport } from "../design/design-detail"
+import type { ResolvedKind } from "../../kinds"
 import { slidesFrameStatus } from "./slides-status"
 
 const ZOOM_STEPS = [0.1, 0.25, 0.33, 0.5, 0.75, 1, 1.25, 1.5, 2]
@@ -43,7 +44,7 @@ export function slideLabel(slide: Slide | undefined, index: number): string {
  * grid, filmstrip and n / N (nav). Comments and History are drawer tabs over
  * the existing artifact routes; nothing here writes the deck.
  */
-export function SlidesBody({ workspaceId, slug, version, onFrame }: { workspaceId: string; slug: string; version?: number; onFrame: (report: KindFrameReport) => void }) {
+export function SlidesBody({ workspaceId, slug, version, kind, onFrame }: { workspaceId: string; slug: string; version?: number; /** For a deck the list still calls something else. */ kind?: ResolvedKind; onFrame: (report: KindFrameReport) => void }) {
   const [viewing, setViewing] = React.useState<number | undefined>(version)
   const snapshot = useArtifactProjectSnapshot(workspaceId, slug, viewing)
   const data = snapshot.data
@@ -52,7 +53,7 @@ export function SlidesBody({ workspaceId, slug, version, onFrame }: { workspaceI
   const key = JSON.stringify([status, canEdit])
   const report = React.useRef(onFrame); report.current = onFrame
   // eslint-disable-next-line react-hooks/exhaustive-deps -- the key holds everything reported
-  React.useEffect(() => { report.current({ canEdit, status }) }, [key])
+  React.useEffect(() => { report.current({ canEdit, status, ...(kind ? { kind } : {}) }) }, [key])
   const errorStatus = (snapshot.error as { status?: number } | null)?.status
   if (snapshot.error && (errorStatus === 403 || errorStatus === 404)) return <SlidesMessage alert text={errorStatus === 403 ? "You can't open this deck. Ask the owner for access." : "This deck isn't available. It was archived, or the link points to a private version."} />
   if (!data) {

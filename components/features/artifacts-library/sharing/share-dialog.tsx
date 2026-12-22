@@ -13,10 +13,10 @@ import { opensAsProject, type LibraryItem } from "../library-items"
 import { accessVia, AGENT_LEVELS_DESC, byAccess, LEVEL_TONE, LEVELS_DESC, lockedReason } from "./access-reason"
 import {
   ACCESS_LEVEL_LABEL, entryKey, SHARE_LEVEL_LABEL, SHARE_LEVEL_MEANING, useAccess, useSharingHuman, useSharingMutation,
-  type AccessEntry, type AccessLevel, type ShareInput, type ShareLevel,
-} from "./sharing-api"
+  type AccessEntry, type AccessLevel, type ShareInput, type ShareLevel, sharingMessage } from "./sharing-api"
 import { shownLabel } from "./share-controls"
 import { useShareFiles } from "./share-files"
+import { ShareVersion, type ShareVersionState } from "./share-version"
 
 const SELECT = "h-8 rounded-md border bg-transparent px-2 text-xs disabled:opacity-50"
 const EVERYONE = "workspace:"
@@ -26,19 +26,24 @@ export interface ShareDialogProps {
   item: LibraryItem
   open: boolean
   onOpenChange: (open: boolean) => void
+  /** An open project's versions: the dialog then also says which one readers see and can give them a newer one. */
+  versions?: ShareVersionState
 }
 
 /** The kit's form surface (dialogs-through-kit guard): each change saves as it is made, so the footer only closes. */
-export function ShareDialog({ workspaceId, item, open, onOpenChange }: ShareDialogProps) {
+export function ShareDialog({ workspaceId, item: listed, open, onOpenChange, versions }: ShareDialogProps) {
   // A new session or item starts a new form: nothing typed or read for the previous one carries over.
   const { humanId } = useSharingHuman()
+  // The open project knows its shared version sooner than the library's list does.
+  const item = versions ? { ...listed, sharedVersion: versions.shared || null } : listed
   const app = item.projectBacked && kindOf(item).kind === "app"
   const close = () => onOpenChange(false)
   return <CreateSurface open={open} onOpenChange={onOpenChange} size="md" restoreOpenerFocus>
     <CreateSurfaceHeader icon={Share2} title={`Share “${item.name}”`} description="Choose who in this workspace can open it, and how." onClose={close} />
     <CreateSurfaceBody>
+      {open && versions && <ShareVersion workspaceId={workspaceId} slug={item.pageId ? `@${item.pageId}` : item.slug} versions={versions} />}
       {open && app && <p className="mb-3 text-xs text-muted-foreground">
-        {item.sharedVersion ? `Readers see only the shared version (v${item.sharedVersion}).` : "The owner must share a version before readers can open it."}{" "}
+        {!versions && <>{item.sharedVersion ? `Readers see only the shared version (v${item.sharedVersion}).` : "The owner must share a version before readers can open it."}{" "}</>}
         {item.private ? "Guests can’t access private apps." : "For guest access, select the guest by name and choose Read. Guests see a static view: an app’s own code doesn’t run for them."}
       </p>}
       {open && <ShareBody key={`${humanId ?? ""}:${workspaceId}:${item.slug}`} workspaceId={workspaceId} item={item} />}
@@ -90,14 +95,14 @@ function ShareBody({ workspaceId, item }: { workspaceId: string; item: LibraryIt
       </div>
       <p className="text-micro text-muted-foreground">{SHARE_LEVEL_LABEL[level]}: {SHARE_LEVEL_MEANING[level]}</p>
       {files.notice}
-      {add.error && <p role="alert" className="text-xs text-destructive">{add.error.message}</p>}
+      {add.error && <p role="alert" className="text-xs text-destructive">{sharingMessage(add.error)}</p>}
     </form>
 
     <section aria-label="People with access" className="flex flex-col gap-1">
       <h3 className="text-xs font-semibold text-muted-foreground">Who has access</h3>
       {item.private && <p className="flex items-center gap-1.5 text-micro text-muted-foreground"><Lock aria-hidden className="size-3" />Personal: admins can open it, and every open is logged.</p>}
       {access.isPending ? <p role="status" className="text-xs text-muted-foreground">Loading access…</p>
-        : access.error ? <p role="alert" className="text-xs text-destructive">{access.error.message}</p>
+        : access.error ? <p role="alert" className="text-xs text-destructive">{sharingMessage(access.error)}</p>
         : entries.length === 0 ? <p className="text-xs text-muted-foreground">Nobody yet.</p>
         : <ul className="flex flex-col divide-y">
           {entries.map(entry => {
@@ -124,7 +129,7 @@ function ShareBody({ workspaceId, item }: { workspaceId: string; item: LibraryIt
             </li>
           })}
         </ul>}
-      {change.error && <p role="alert" className="text-xs text-destructive">{change.error.message}</p>}
+      {change.error && <p role="alert" className="text-xs text-destructive">{sharingMessage(change.error)}</p>}
     </section>
   </div>
 }

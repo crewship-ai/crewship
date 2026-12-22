@@ -152,7 +152,7 @@ export const ARTIFACT_KINDS: readonly ArtifactKindEntry[] = [
     live: caps => caps.pages && caps.craftFiles?.pdfcraft === true,
   },
   {
-    key: "cad", drafted: false, family: "document", accent: "amber", label: "CAD", newLabel: "CAD drawing", plural: "CAD drawings", icon: DraftingCompass,
+    key: "cad", drafted: false, family: "document", accent: "teal", label: "CAD", newLabel: "CAD drawing", plural: "CAD drawings", icon: DraftingCompass,
     description: "Draw and edit a DXF drawing in CADCraft", viewer: "CADCraft", make: "upload", craftApp: "cadcraft",
     placeholder: "Site plan", templates: [], uploadExtensions: [".dxf"], starterPrompts: [],
     sample: { path: "/craft-samples/apartment.dxf", name: "apartment.dxf" },

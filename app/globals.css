@@ -1056,6 +1056,25 @@ body {
     font-variant-numeric: tabular-nums;
   }
 
+  /* A Dashboard in the Artifacts frame (`panels/panel-look.tsx`): the same
+     roles on a page without cards. Labels are read as words, the number leads. */
+  [data-panel-look="page"] .type-page-label {
+    font-size: var(--typo-body);
+    line-height: var(--typo-body-lh);
+    font-weight: 400;
+    text-transform: none;
+    letter-spacing: normal;
+  }
+  [data-panel-look="page"] .type-page-metric {
+    font-size: calc(var(--typo-display) * 1.5);
+    font-weight: 700;
+    letter-spacing: -0.03em;
+  }
+  /* Without a card the table lines up with its heading, and the row's name leads. */
+  [data-panel-look="page"] [data-slot="panel-container"] :is(th, td):first-child { padding-left: 0; }
+  [data-panel-look="page"] [data-slot="panel-container"] td:first-child { font-weight: 600; }
+  [data-panel-look="page"] [data-slot="panel-actions"] { border-top: 0; padding-top: 0; }
+
   /* Hairline: 211 uses of border-white/10 and 53 of border-white/8 existed
      because the divider inside a card had no name — only the card's own
      border did. Now it has one. */
@@ -1455,6 +1474,9 @@ body {
      item's name; the area's name gives way while a page puts a back control
      in the bar (SubBar `leading`, marked data-phone-back). */
   header:has([data-phone-back]) [data-slot="area-crumb"] { display: none; }
+  /* An open artifact needs the row for its own name: the list and Search are
+     one step back, on the list itself. */
+  header:has([data-phone-item]) [data-phone-list] { display: none; }
   .secondary-panel-phone { display: flex; flex-direction: column; flex: 1; min-height: 0; width: 100%; background: var(--background); }
   .secondary-panel-toolbar {
     display: flex;

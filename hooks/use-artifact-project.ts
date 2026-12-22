@@ -6,6 +6,7 @@ import type { ArtifactOrigin } from "@/hooks/use-artifact-agent-dispatch"
 import { useSessionSafe } from "@/hooks/use-auth"
 import { apiFetch, tryRefresh } from "@/lib/api-fetch"
 import { getBearerToken } from "@/lib/server-base"
+import type { VersionFile } from "@/lib/pages/version-files"
 import { assertWorkspaceRequest, captureWorkspaceRequest } from "@/lib/workspace-availability"
 
 export interface ArtifactFile { path: string; content: string; media_type: string }
@@ -24,6 +25,7 @@ export interface ArtifactProjectSnapshot {
  latest_version: number
  shared_version: number
  manifest: { version: number; entrypoint: string; files: ArtifactFile[] }
+ attached_files?: VersionFile[]
  versions: { version: number; created_at?: string; message?: string }[]
  quota: { used_bytes: number; limit_bytes: number; warning: boolean }
  comments: ArtifactComment[]
