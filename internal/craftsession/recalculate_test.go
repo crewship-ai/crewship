@@ -67,6 +67,8 @@ func recalculateRow(formulas ...string) string {
 	return out.String() + `</row>`
 }
 
+func everyFormula(string, bool) bool { return true }
+
 func TestRecalculate(t *testing.T) {
 	m := NewManager(Config{Launch: fakeLauncher(1 << 20), TempRoot: t.TempDir(), MaxSessions: 1, OpenTimeout: 20 * time.Second})
 	defer m.Close()
@@ -77,7 +79,7 @@ func TestRecalculate(t *testing.T) {
 		t.Fatal(err)
 	}
 	for range 2 { // the worker of one call is gone before the next
-		out, done, err := m.Recalculate(t.Context(), file, report)
+		out, done, err := m.Recalculate(t.Context(), file, report, everyFormula)
 		if err != nil || !reflect.DeepEqual(done, sheetresults.Written{Changed: 2}) {
 			t.Fatalf("%+v %v", done, err)
 		}
@@ -86,16 +88,16 @@ func TestRecalculate(t *testing.T) {
 		}
 	}
 
-	file = recalculateBook(t, "It's", recalculateRow("text", "logical", "1/0", "held", "unknown"))
+	file = recalculateBook(t, "It's", recalculateRow("LOWER(1)", "NOT(0)", "1/0", "held", "unknown"))
 	if report, err = sheetresults.Scan(file); err != nil {
 		t.Fatal(err)
 	}
-	out, done, err := m.Recalculate(t.Context(), file, report)
+	out, done, err := m.Recalculate(t.Context(), file, report, everyFormula)
 	if err != nil || !reflect.DeepEqual(done, sheetresults.Written{Changed: 3, Kept: []string{"'It''s'!D1", "'It''s'!E1"}}) {
 		t.Fatalf("%+v %v", done, err)
 	}
 	got := recalculateCells(t, out)
-	for _, want := range []string{`t="str"><f>text</f><v>a&amp;b</v>`, `t="b"><f>logical</f><v>1</v>`, `t="e"><f>1/0</f><v>#DIV/0!</v>`, `<f>held</f><v>0</v>`, `<f>unknown</f><v>0</v>`} {
+	for _, want := range []string{`t="str"><f>LOWER(1)</f><v>a&amp;b</v>`, `t="b"><f>NOT(0)</f><v>1</v>`, `t="e"><f>1/0</f><v>#DIV/0!</v>`, `<f>held</f><v>0</v>`, `<f>unknown</f><v>0</v>`} {
 		if !strings.Contains(got, want) {
 			t.Errorf("missing %s in %s", want, got)
 		}
@@ -103,7 +105,32 @@ func TestRecalculate(t *testing.T) {
 
 	// An answer for another range must not land in the wrong cells.
 	report.Sheets[0].Cells = []string{"C3"}
-	if _, _, err = m.Recalculate(t.Context(), file, report); !errors.Is(err, ErrRefused) {
+	if _, _, err = m.Recalculate(t.Context(), file, report, everyFormula); !errors.Is(err, ErrRefused) {
 		t.Fatalf("another range: %v", err)
+	}
+}
+
+// The engine answers 1 and 2. The first is what IFERROR says about a function
+// it does not know, and the second is made from it.
+func TestRecalculateDoesNotTrustAHiddenFailure(t *testing.T) {
+	m := NewManager(Config{Launch: fakeLauncher(1 << 20), TempRoot: t.TempDir(), MaxSessions: 1, OpenTimeout: 20 * time.Second})
+	defer m.Close()
+	known := func(formula string, _ bool) bool { return !strings.Contains(formula, "MYUDF") }
+	for _, tc := range []struct {
+		formulas []string
+		want     sheetresults.Written
+	}{
+		{[]string{"IFERROR(MYUDF(C1),0)", "SUM(A1:A1)"}, sheetresults.Written{Kept: []string{"Sheet1!A1", "Sheet1!B1"}}},
+		{[]string{"IFERROR(MYUDF(C1),0)", "SUM(C1:C9)"}, sheetresults.Written{Changed: 1, Kept: []string{"Sheet1!A1"}}},
+		{[]string{"IFERROR(C1/D1,0)", "SUM(A1:A1)"}, sheetresults.Written{Changed: 2}},
+	} {
+		file := recalculateBook(t, "Sheet1", recalculateRow(tc.formulas...))
+		report, err := sheetresults.Scan(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, done, err := m.Recalculate(t.Context(), file, report, known); err != nil || !reflect.DeepEqual(done, tc.want) {
+			t.Errorf("%v: %+v %v, want %+v", tc.formulas, done, err, tc.want)
+		}
 	}
 }

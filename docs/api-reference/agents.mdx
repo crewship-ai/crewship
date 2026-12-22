@@ -2145,7 +2145,10 @@ with their own `Content-Type` and `Content-Disposition: inline`; every other
 type as `application/octet-stream` with `Content-Disposition: attachment`.
 `filename` carries the stored name. Always `X-Content-Type-Options: nosniff`,
 `Content-Security-Policy: sandbox; default-src 'none'` and
-`Cache-Control: private, no-store`.
+`Cache-Control: private, no-store`. For a workbook opened as a Sheet,
+`X-Craft-Calculation` says whether its formula results can be used: `current`,
+`unchecked`, `pending`, `incomplete` or `failed`. It is absent for other files,
+and for an upload whose results are not in doubt.
 
 **Status:** `400` when a path id is missing, `401` unauthenticated, `403`
 without read access, `404` for an unknown, mis-nested, cross-tenant or not yet

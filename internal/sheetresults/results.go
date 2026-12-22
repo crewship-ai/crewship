@@ -22,6 +22,11 @@ import (
 	"strings"
 )
 
+// Version is raised with every change that can turn an unreadable workbook, or a
+// formula that counts as not calculated, into another answer. What was found out
+// about a workbook by another version is found out again.
+const Version = 1
+
 // ErrUnreadable: the file is not a workbook this package can read.
 var ErrUnreadable = errors.New("sheetresults: unreadable workbook")
 
@@ -220,6 +225,7 @@ type book struct {
 	requested bool
 	calc      [2]int64 // the calcPr tag in body
 	sheets    []bookSheet
+	names     []definedName
 }
 
 func openBook(file []byte) (*book, error) {
@@ -276,6 +282,12 @@ func openBook(file []byte) (*book, error) {
 			if on := attribute(start, "fullCalcOnLoad"); on == "1" || on == "true" {
 				out.requested, out.calc = true, [2]int64{from, d.InputOffset()}
 			}
+		case "definedName":
+			name, err := readName(d, start)
+			if err != nil {
+				return nil, err
+			}
+			out.names = append(out.names, name)
 		case "sheet":
 			for _, a := range start.Attr {
 				// The relationship id is the only attribute named id with a namespace.
@@ -457,6 +469,8 @@ func walk(part *zip.File, out io.Writer, result func(ref string, c cellXML) (Val
 type cellXML struct {
 	kind, value          string
 	formula              bool
+	formulaTag           xml.StartElement
+	text                 string // the formula, empty for a copy of a shared one
 	array                string // the range of an array formula
 	start, inner, end    int64  // the cell, the end of its opening tag, the end of the cell
 	formulaEnd           int64
@@ -485,7 +499,7 @@ func readCell(d *xml.Decoder, el xml.StartElement, from int64) (cellXML, error) 
 				if attribute(token, "t") == "array" {
 					c.array = attribute(token, "ref")
 				}
-				if d.Skip() != nil {
+				if c.formulaTag = token; d.DecodeElement(&c.text, &token) != nil {
 					return c, ErrUnreadable
 				}
 				c.formulaEnd = d.InputOffset()

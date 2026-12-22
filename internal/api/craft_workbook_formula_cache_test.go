@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/crewship-ai/crewship/internal/sheetresults"
 )
 
 // formulaCacheBook is a real xlsx package: Inputs feeds Calc, Calc feeds Summary, so a person's
@@ -316,11 +318,11 @@ func TestCraftFormulaComputedScansFormulaText(t *testing.T) {
 		`"unterminated`:                                    false,
 		`Table1[Qty`:                                       false,
 	} {
-		if got := craftFormulaComputed(formula, false); got != computed {
+		if got := CraftFormulaComputed(formula, false); got != computed {
 			t.Errorf("%s: computed=%t, want %t", formula, got, computed)
 		}
 	}
-	if !craftFormulaComputed(`Rate*2`, true) || !craftFormulaComputed(`Sheet1:Sheet3!A1`, true) {
+	if !CraftFormulaComputed(`Rate*2`, true) || !CraftFormulaComputed(`Sheet1:Sheet3!A1`, true) {
 		t.Fatal("a name is trusted when every defined name is")
 	}
 }
@@ -346,6 +348,26 @@ func TestCraftComputedFunctionsMirrorTheEngine(t *testing.T) {
 	for _, name := range []string{"WEBSERVICE", "FILTERXML", "CUBEVALUE", "INFO", "RTD", "STOCKHISTORY", "COPILOT", "_XLUDF.SUM"} {
 		if craftComputedFunction(name) {
 			t.Errorf("%s is not calculated by the engine", name)
+		}
+	}
+}
+
+// A result that hides a function the engine lacks is not a calculated one, nor
+// is anything made from it. Ordinary error handling is.
+func TestSheetResultsHiddenByErrorHandling(t *testing.T) {
+	for formula, trusted := range map[string]bool{
+		`IFERROR(CUBEVALUE("c","m"),0)`: false,
+		`IFERROR(MYUDF(A1),0)`:          false,
+		`IFERROR(A1/D1,0)`:              true,
+		`IFERROR(VLOOKUP(A1,A:A,1),"")`: true,
+	} {
+		book := migrationTestWorkbook(t, `<row r="1"><c r="A1"><v>21</v></c><c r="B1"><f>`+formula+`</f></c><c r="C1"><f>SUM(B1:B1)</f></c></row>`)
+		uncalculated, err := sheetresults.Uncalculated(t.Context(), book, CraftFormulaComputed, func(string, string) bool { return false })
+		if err != nil {
+			t.Fatal(err)
+		}
+		if uncalculated("Sheet1", "B1") == trusted || uncalculated("Sheet1", "C1") == trusted {
+			t.Errorf("%s: want trusted=%t for it and for the sum", formula, trusted)
 		}
 	}
 }

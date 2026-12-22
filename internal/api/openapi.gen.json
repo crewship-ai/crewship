@@ -64729,6 +64729,19 @@
             },
             "description": "OK",
             "headers": {
+              "X-Craft-Calculation": {
+                "description": "For a file opened as a Sheet: whether its formula results can be used; unchecked when that could not be found out. Absent for other files, and for an upload whose results are not in doubt.",
+                "schema": {
+                  "enum": [
+                    "current",
+                    "unchecked",
+                    "pending",
+                    "incomplete",
+                    "failed"
+                  ],
+                  "type": "string"
+                }
+              },
               "X-Crewship-Attachment-Source": {
                 "description": "Where the bytes come from: the upload, or the latest saved version of the file's Craft document.",
                 "schema": {

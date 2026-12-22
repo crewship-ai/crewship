@@ -445,6 +445,16 @@ calculated by itself: its state is `failed` until a person with Edit answers
 `calculate_signed`. The results are then saved as a new version, recorded as no
 longer matching the signature, and the signed file stays unchanged in its own
 version. Once a person has changed the workbook, it is calculated like any other.
+A formula that calls a function Crewship does not know has no result even when
+the formula hides that, as `IFERROR(…,0)` does, and neither has any formula that
+reads it. Where such a workbook has formulas that do not say which cells they
+read (`INDIRECT`, `OFFSET`, a table), they count as reading one of them.
+The version the server saves with the results is nobody's change: an agent keeps
+the permission to edit that a person gave for the version before it, and a chat
+editor's save is merged into it. After `edit_anyway` in a chat the Sheet is
+calculated again once nobody has saved for a minute. A file that could not be
+read, or whose formulas had no result, is tried again when the engine or the
+reader changes.
 Sending the previous admission in `X-Craft-Session`
 when opening a new one continues the same editor. An agent can read such a Sheet,
 with a warning, but not change it. A version that is already shared stays shared
