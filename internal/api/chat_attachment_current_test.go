@@ -25,7 +25,7 @@ func (g *crewDocRig) downloadChatDoc(ctx context.Context, attachmentID, query st
 	req.SetPathValue("chatId", "chat-doc")
 	req.SetPathValue("attachmentId", attachmentID)
 	w := httptest.NewRecorder()
-	g.d.sharedFiles.chatDocumentExport = g.d.chatDocumentExport
+	g.d.sharedFiles.chatDocumentExport, g.d.sharedFiles.sheetFile = g.d.chatDocumentExport, g.d.chatSheetFile
 	g.d.sharedFiles.DownloadAgentChatAttachment(w, req)
 	return w
 }
@@ -250,4 +250,29 @@ func TestInternalChatAttachmentRead_LatestSavedVersion(t *testing.T) {
 	if rr := otherDoor.content(t, "cur-book"); rr.Code != http.StatusNotFound {
 		t.Fatalf("another chat's run, original: %d %s", rr.Code, rr.Body)
 	}
+}
+
+// A workbook opened as a Sheet says on the download whether its results can be
+// used, as the Sheet's own download does.
+func TestChatAttachmentDownloadSaysWhetherTheSheetIsCalculated(t *testing.T) {
+	g := newCrewDocRig(t)
+	g.d.recalculations = newSheetRecalculations(g.d, g.f.db, newTestLogger(), nil)
+	expect := func(query, want string) {
+		t.Helper()
+		if w := g.downloadChatDoc(g.upload, "att-doc", query); w.Code != http.StatusOK || w.Header().Get(craftSheetCalculationHeader) != want {
+			t.Fatalf("%q: %d, state %q, want %q", query, w.Code, w.Header().Get(craftSheetCalculationHeader), want)
+		}
+	}
+	expect("", "") // never opened as a Sheet
+	pageID := g.openChatDocPage(t)
+	g.saveChatDocVersion(t, pageID, "user:"+g.f.userID, 1, "workbook.xlsx", recalculationBook(t, "", false), nil)
+	expect("", "pending")
+	mustExec(t, g.f.db, `UPDATE sheet_recalculations SET state='incomplete',reason='functions',cells='["Sheet1!B1"]',kept=1 WHERE state='pending'`)
+	expect("", "incomplete")
+	g.saveChatDocVersion(t, pageID, "user:"+g.f.userID, 2, "workbook.xlsx", recalculationBook(t, "<v>42</v>", false), nil)
+	expect("", "current")
+	mustExec(t, g.f.db, `INSERT INTO sheet_recalculations(page_id,workspace_id,source_sha256,state,reason,created_at,updated_at)
+		SELECT page_id,workspace_id,json_extract(f.value,'$.hash'),'failed','unreadable','','' FROM artifact_versions v, json_each(v.manifest_json,'$.files') f WHERE v.page_id=? AND v.version=1
+		ON CONFLICT DO UPDATE SET state=excluded.state,reason=excluded.reason`, pageID)
+	expect("version=original", "failed")
 }
