@@ -8,7 +8,12 @@ let searchParams = new URLSearchParams()
 vi.mock("next/navigation", () => ({ useSearchParams: () => searchParams }))
 const role = vi.hoisted(() => ({ value: "ADMIN" }))
 vi.mock("@/hooks/use-workspace", () => ({ useWorkspace: () => ({ workspaceId: "ws-1", loading: false, role: role.value }) }))
-vi.mock("@/hooks/use-auth", () => ({ useSessionSafe: () => ({ data: { user: { id: "me" } }, status: "authenticated" }) }))
+const { session, warning, SIGNED_IN } = vi.hoisted(() => {
+  const SIGNED_IN: { data: { user: { id: string } } | null; status: string } = { data: { user: { id: "me" } }, status: "authenticated" }
+  return { SIGNED_IN, session: { value: SIGNED_IN }, warning: vi.fn() }
+})
+vi.mock("sonner", () => ({ toast: { warning, error: vi.fn(), success: vi.fn(), info: vi.fn(), message: vi.fn() } }))
+vi.mock("@/hooks/use-auth", () => ({ useSessionSafe: () => session.value }))
 vi.mock("@/hooks/use-realtime", () => ({ useRealtimeEventSafe: () => {} }))
 vi.mock("@/lib/telemetry", () => ({ emitChatEvent: vi.fn() }))
 vi.mock("@/components/features/chat/v5/list/v5-conversation-list", () => ({
@@ -55,6 +60,8 @@ const panel = async () => { const p = await screen.findByTestId("panel"); await 
 const ASK = "page=header-app&version=3&ask=k-1"
 
 beforeEach(() => {
+  session.value = SIGNED_IN
+  warning.mockReset()
   mounted.length = 0
   keepAskDraft("k-1", "What is this?", "me")
   threads = { "a-riley": [chat("colleague", 25, COLLEAGUE), chat("mine", 20)], "a-morgan": [] }
@@ -163,7 +170,34 @@ it("takes the question from this tab once, for the person who typed it, with the
   const p = await panel()
   expect(p.dataset).toMatchObject({ agent: "morgan", initial: "What is this?", page: "header-app", version: "3" })
   expect(mounted.every((m) => !m.auto)).toBe(true)
-  expect(takeAskDraft("k-1", "me")).toBeNull()
-  keepAskDraft("k-2", "What is this?", "someone-else")
-  expect(takeAskDraft("k-2", "me")).toBeNull()
+  expect(warning).not.toHaveBeenCalled()
+  expect(takeAskDraft("k-1", "me")).toEqual({ lost: "missing" })
+})
+
+it("says so when the question is gone, and still attaches the artifact", async () => {
+  takeAskDraft("k-1", "me")
+  open("/chat/morgan", `new=1&${ASK}`)
+  const p = await panel()
+  expect(p.dataset).toMatchObject({ page: "header-app", version: "3" })
+  expect(p.dataset.initial ?? "").toBe("")
+  expect(warning).toHaveBeenCalledTimes(1)
+  expect(warning).toHaveBeenCalledWith(expect.stringContaining("did not come across"))
+})
+
+it("does not show or delete a question somebody else typed in this tab", async () => {
+  keepAskDraft("k-1", "What is this?", "someone-else")
+  open("/chat/morgan", `new=1&${ASK}`)
+  const p = await panel()
+  expect(p.dataset.page).toBe("header-app")
+  expect(p.dataset.initial ?? "").toBe("")
+  expect(warning).toHaveBeenCalledWith(expect.stringContaining("typed by someone else"))
+  expect(takeAskDraft("k-1", "someone-else")).toEqual({ text: "What is this?" })
+})
+
+it("keeps the question until the person has signed in again", async () => {
+  session.value = { data: null, status: "unauthenticated" }
+  open("/chat/morgan", `new=1&${ASK}`)
+  await settle()
+  expect(warning).not.toHaveBeenCalled()
+  expect(takeAskDraft("k-1", "me")).toEqual({ text: "What is this?" })
 })

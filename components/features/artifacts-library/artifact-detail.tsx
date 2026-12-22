@@ -232,7 +232,9 @@ export function ArtifactDetail({ workspaceId, item, version, folders, onBack, fa
         keepDraft: (key, text) => keepAskDraft(key, text, userId),
         advice: signal => readAskAdvice(workspaceId, projectRef, signal),
       },
-      permission: "The agent can read this artifact only as far as you can. Ask changes nothing.",
+      permission: docsPage
+        ? "The agent can read this document only as far as you can, always in its newest text, even if it changes after you ask. Ask changes nothing."
+        : "The agent can read this artifact only as far as you can. Ask changes nothing.",
     },
     actions: [...actions, ...(kindFrame?.actions ?? [])],
   }
