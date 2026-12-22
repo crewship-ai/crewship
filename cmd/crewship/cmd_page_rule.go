@@ -69,14 +69,14 @@ func pageRulesOnHold(client *cli.Client, slug string) (pageRulesOnHoldJSON, erro
 		return out, fmt.Errorf("read response: %w", err)
 	}
 	var page struct {
-		Authored bool                 `json:"authored" yaml:"authored"`
-		Rules    []pageRuleOnHoldJSON `json:"rules_on_hold" yaml:"rules_on_hold"`
-		Missing  bool                 `json:"rules_on_hold_unavailable" yaml:"rules_on_hold_unavailable"`
+		CanEdit bool                 `json:"can_edit" yaml:"can_edit"`
+		Rules   []pageRuleOnHoldJSON `json:"rules_on_hold" yaml:"rules_on_hold"`
+		Missing bool                 `json:"rules_on_hold_unavailable" yaml:"rules_on_hold_unavailable"`
 	}
 	if err := json.Unmarshal(raw, &page); err != nil {
 		return out, fmt.Errorf("decode response: %w", err)
 	}
-	if !page.Authored {
+	if !page.CanEdit {
 		return out, cli.WithExitCode(fmt.Errorf("only somebody who can edit page %s can see its rules", slug), cli.ExitAuth)
 	}
 	if page.Missing {

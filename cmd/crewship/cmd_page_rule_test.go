@@ -42,7 +42,7 @@ func pageRuleStub(t *testing.T, body string) *clitest.StubServer {
 }
 
 func TestPageCLI_RuleList(t *testing.T) {
-	pageRuleStub(t, `"authored":true,`+pageRuleHeld)
+	pageRuleStub(t, `"can_edit":true,`+pageRuleHeld)
 	out, err := runPageRuleCLI(t, "page", "rule", "list", "flotila")
 	if err != nil {
 		t.Fatal(err)
@@ -52,7 +52,7 @@ func TestPageCLI_RuleList(t *testing.T) {
 			t.Errorf("the list lacks %q:\n%s", want, out)
 		}
 	}
-	pageRuleStub(t, `"panels":[]`)
+	pageRuleStub(t, `"authored":true,"can_edit":false,"panels":[]`)
 	if out, err := runPageRuleCLI(t, "page", "rule", "list", "flotila"); err == nil || !strings.Contains(err.Error(), "can edit page flotila") {
 		t.Fatalf("a reader is told %v:\n%s", err, out)
 	}
@@ -60,7 +60,7 @@ func TestPageCLI_RuleList(t *testing.T) {
 
 // A list the server could not read is not an empty one.
 func TestPageCLI_RuleListUnavailable(t *testing.T) {
-	stub := pageRuleStub(t, `"authored":true,"rules_on_hold_unavailable":true`)
+	stub := pageRuleStub(t, `"can_edit":true,"rules_on_hold_unavailable":true`)
 	for _, args := range [][]string{{"list", "flotila"}, {"approve", "flotila", "--panel", "sluzby", "--hash", "abc123", "--yes"}} {
 		out, err := runPageRuleCLI(t, append([]string{"page", "rule"}, args...)...)
 		if err == nil || !strings.Contains(err.Error(), "could not list") || strings.Contains(out, "no rules on hold") {
@@ -73,7 +73,7 @@ func TestPageCLI_RuleListUnavailable(t *testing.T) {
 }
 
 func TestPageCLI_RuleApprove(t *testing.T) {
-	stub := pageRuleStub(t, `"authored":true,`+pageRuleHeld)
+	stub := pageRuleStub(t, `"can_edit":true,`+pageRuleHeld)
 	if _, err := runPageRuleCLI(t, "page", "rule", "approve", "flotila", "--panel", "sluzby", "--yes"); err == nil || !strings.Contains(err.Error(), "--hash") {
 		t.Fatalf("without --hash: %v", err)
 	}

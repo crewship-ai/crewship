@@ -8,7 +8,7 @@ import { cn } from "@/lib/utils"
 import { parseDashboardManifest } from "@/lib/pages/artifact-dashboard"
 import { artifactSlidesMode } from "@/lib/pages/artifact-slides"
 import type { ArtifactKindKey } from "../new-artifact/artifact-kinds"
-import { ArtifactKindBadge, ArtifactKindTile } from "./artifact-kind-tile"
+import { ArtifactKindBadge, ArtifactKindThumb, ArtifactKindTile } from "./artifact-kind-tile"
 import { useArtifactViewer } from "./artifact-viewer-context"
 import { useArtifactProjectSnapshot } from "./use-artifact-project-data"
 import type { ArtifactToolActivity } from "./tool-result"
@@ -100,7 +100,7 @@ export function ArtifactChatCard({ slug, fallbackName, activity, source }: Artif
   const kind = chatCardKind(data)
   return <article aria-label={title} data-open={isOpen || undefined}
     className={cn(CARD, isOpen && "ring-2 ring-primary")}>
-    <ArtifactKindTile kind={kind} />
+    <ArtifactKindThumb kind={kind} />
     <div className="grid min-w-0 flex-[1_1_140px] gap-0.5">
       <p className="flex min-w-0 items-center gap-1.5 text-sm font-semibold">
         <span className="truncate">{title}</span>

@@ -1,0 +1,1 @@
+- **Totals in the sample Sheets are visible right away.** The sample price quote, budget and sales pipeline now store the results of their formulas, so previews and viewers show them before anyone edits the Sheet.

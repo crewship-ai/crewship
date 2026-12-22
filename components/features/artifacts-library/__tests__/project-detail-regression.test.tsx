@@ -1,5 +1,6 @@
 // UI lifecycle tests use a cipher seam (as in artifact-viewer-panel.test.tsx);
 // real-browser tests cover draft encryption and server admission.
+vi.mock("@/hooks/use-workspace", async original => ({ ...await original<object>(), useWorkspace: () => ({ workspaceId: "ws1", role: "ADMIN", capabilities: null, loading: false }) }))
 vi.mock("@/lib/local-draft-seal", () => ({
  createLocalDraftCipher: async () => ({ seal: async (text: string) => text, open: async (text: string) => text, close() {} }),
  forgetLocalDraftPage() {}, isSealedLocalDraft: () => true, LocalDraftReadRevoked: class extends Error {},
@@ -107,12 +108,19 @@ async function compose() {
   fireEvent.change(box, { target: { value: saved.text } })
 }
 
+/** Opens the header's one menu and returns the entry with this name. */
+async function menuItem(name: string | RegExp) {
+  const menu = screen.getByRole("button", { name: /, artifact menu$/ })
+  await act(async () => { menu.focus(); fireEvent.keyDown(menu, { key: "Enter" }) })
+  return screen.findByRole("menuitem", { name })
+}
+
 it("opens History and Comments in the frame drawer without losing an unsent anchored comment", async () => {
   open()
   await compose()
-  fireEvent.click(screen.getByRole("button", { name: "History" }))
+  fireEvent.click(await menuItem("Version history"))
   expect(screen.getByRole("region", { name: "Version history" })).toBeVisible()
-  fireEvent.click(screen.getByRole("button", { name: "Comments" }))
+  fireEvent.click(await menuItem("Comments"))
   expect(screen.getByRole("region", { name: "Comment queue" })).toBeVisible()
   expect(screen.getByRole("textbox", { name: "Comment" })).toHaveValue(saved.text)
   expect(state.version).toBeUndefined()
@@ -232,8 +240,10 @@ it("explains an interactive App without server admission instead of labeling it 
     { path: "dashboard.json", media_type: "application/json", content: '{"schema_version":1,"collections":["orders"]}' },
   )
   open()
+  // Said on the page itself, and again with the status.
   expect(await screen.findByText(/This is a static view: the \w+.s own code can.t run here/)).toBeVisible()
-  expect(screen.getByText(/server did not enable interactive preview/i)).toBeInTheDocument()
+  fireEvent.click(screen.getByRole("button", { name: "Status: Static view" }))
+  expect(await screen.findByRole("dialog", { name: "Status" })).toHaveTextContent(/This is a static view.*server did not enable interactive preview/i)
   expect(screen.queryByText("Runs isolated")).toBeNull()
 })
 
@@ -248,7 +258,8 @@ it.each([390, 1440])("shows the missing domain directly in the hosted library at
   ]
   open()
   expect(await screen.findByText(/This is a static view/)).toBeVisible()
-  expect(screen.getByText(/CREWSHIP_PAGE_RUNTIME_ORIGIN/)).toBeInTheDocument()
+  fireEvent.click(screen.getByRole("button", { name: "Status: Static view" }))
+  expect(await screen.findByRole("dialog", { name: "Status" })).toHaveTextContent("CREWSHIP_PAGE_RUNTIME_ORIGIN")
   expect(screen.queryByTitle("Artifact preview")).toBeNull()
   expect(screen.queryByText("Edit source")).toBeNull()
 })

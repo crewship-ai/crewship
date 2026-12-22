@@ -14,6 +14,8 @@ import type { V5ThreadState } from "@/components/features/chat/v5/list/thread-st
 import { V5NewChatHost, newChatHref, readNewChatRoute } from "@/components/features/chat/v5/v5-new-chat-host"
 import { SESSION_APPROVAL, type SessionAttention } from "@/components/features/chat/v5/cards"
 import {
+  mayAutoOpen,
+  mayTakeHandoff,
   useChatCompactLayout,
   useChatTreeData,
   type ChatTreeAgent,
@@ -39,6 +41,9 @@ import type { BreadcrumbItem } from "@/lib/store"
 import { chatSubbarDescription } from "@/components/features/chat/chat-breadcrumbs"
 import { useRealtimeEventSafe } from "@/hooks/use-realtime"
 import { useWorkspace } from "@/hooks/use-workspace"
+import { useSessionSafe } from "@/hooks/use-auth"
+import { toast } from "@/lib/toast"
+import { ASK_DRAFT_PARAM, takeAskDraft } from "@/components/features/chat/ask-draft"
 import { apiFetch } from "@/lib/api-fetch"
 import { parseSessionTimestamp } from "@/components/features/chat/session-sort"
 import { randomUUIDv4 } from "@/lib/random-id"
@@ -381,21 +386,34 @@ function ChatClientBody() {
    * that survives a re-render would send twice.
    */
   const [handoff, setHandoff] = useState<{ prompt: string; draft: boolean } | null>(null)
-  const [pageHandoff, setPageHandoff] = useState<string | null>(null)
+  // "Ask in chat" and "Ask about this Page": a question about one Page, in the version the person had open.
+  const [pageHandoff, setPageHandoff] = useState<{ slug: string; version?: number } | null>(null)
   // A Docs "Ask for a proposal" handoff: one schema-4 target, never with Page context.
   const [proposalHandoff, setProposalHandoff] = useState<ProposalRequestTarget | null>(null)
   const handoffConsumedRef = useRef(false)
+  const authSession = useSessionSafe()
   useEffect(() => {
     if (handoffConsumedRef.current) return
     const page = searchParams.get("page")
     const p = searchParams.get("prompt")
     const propose = parseProposalRequest(searchParams.get("propose"))
+    const askKey = searchParams.get(ASK_DRAFT_PARAM)
     if (!p && !page && !propose) return
+    // The question is handed over only to the person who typed it.
+    if (page && askKey && authSession?.status !== "authenticated") return
     handoffConsumedRef.current = true
     if (propose) setProposalHandoff(propose)
-    else if (page && page.length <= 128) setPageHandoff(page)
+    else if (page && page.length <= 128) {
+      const version = Number(searchParams.get("version"))
+      setPageHandoff({ slug: page, ...(Number.isSafeInteger(version) && version > 0 ? { version } : {}) })
+      const question = askKey ? takeAskDraft(askKey, authSession?.data?.user?.id) : null
+      if (question && "text" in question) { setHandoff({ prompt: question.text, draft: true }); return }
+      if (question) toast.warning(question.lost === "someone-else"
+        ? "The question was typed by someone else in this tab, so it is not shown here. Type yours."
+        : "The question you typed did not come across. Type it again; the artifact is attached.")
+    }
     if (p) setHandoff({ prompt: p, draft: searchParams.get("draft") === "1" })
-  }, [searchParams])
+  }, [searchParams, authSession?.status, authSession?.data?.user?.id])
 
   /**
    * The conversation the handoff belongs to.
@@ -414,17 +432,23 @@ function ChatClientBody() {
    */
   const handoffSessionRef = useRef<string | null>(null)
   const pageHandoffSessionRef = useRef<string | null>(null)
-  if (handoff !== null && handoffSessionRef.current === null && sessionId) {
+  const proposalHandoffSessionRef = useRef<string | null>(null)
+  // Only a chat minted here or the reader's own private chat may take it, a
+  // direct link included: an ADMIN or OWNER can also open a colleague's chat.
+  // Any other named session is replaced by a new chat (effect below).
+  const ownSession = Boolean(sessionId) && (draftConversation?.id === sessionId || Object.values(tree.threadsByAgent).some((list) => list.some((t) => t.id === sessionId && mayTakeHandoff(t))))
+  const handoffPending = (handoff !== null && handoffSessionRef.current === null) || (pageHandoff !== null && pageHandoffSessionRef.current === null) ||
+    (proposalHandoff !== null && proposalHandoffSessionRef.current === null)
+  if (ownSession && handoff !== null && handoffSessionRef.current === null && sessionId) {
     handoffSessionRef.current = sessionId
   }
   const handoffForThisSession =
     handoff !== null && handoffSessionRef.current === sessionId
-  if (pageHandoff !== null && pageHandoffSessionRef.current === null && sessionId) {
+  if (ownSession && pageHandoff !== null && pageHandoffSessionRef.current === null && sessionId) {
     pageHandoffSessionRef.current = sessionId
   }
   const pageHandoffForThisSession = pageHandoff !== null && pageHandoffSessionRef.current === sessionId
-  const proposalHandoffSessionRef = useRef<string | null>(null)
-  if (proposalHandoff !== null && proposalHandoffSessionRef.current === null && sessionId) {
+  if (ownSession && proposalHandoff !== null && proposalHandoffSessionRef.current === null && sessionId) {
     proposalHandoffSessionRef.current = sessionId
   }
   const proposalHandoffForThisSession = proposalHandoff !== null && proposalHandoffSessionRef.current === sessionId
@@ -516,6 +540,9 @@ function ChatClientBody() {
   const selectThread = useCallback(
     (a: ChatTreeAgent, t: ChatTreeThread, push = true) => {
       const select = () => {
+        // Picked by hand while a link's prompt or artifact still waits for its
+        // chat: a colleague's chat drops it, now and for the next chat opened.
+        if (push && !mayTakeHandoff(t)) { setHandoff(null); setPageHandoff(null); setProposalHandoff(null) }
         setAgentSlug(a.slug)
         setSessionId(t.id)
         setPickedThread({ workspaceId, agentId: a.id, thread: t })
@@ -651,21 +678,36 @@ function ChatClientBody() {
    * Two arrivals, two answers, and neither of them creates a row merely
    * because somebody opened a link:
    *
-   *  · `/chat` — the freshest conversation anywhere. The reader wants to pick
-   *    up where they left off, and the newest thread is where that was.
-   *    Except Chat v5 on a phone, where `/chat` is the list step.
+   *  · `/chat` — the reader's freshest conversation. They want to pick up
+   *    where they left off, and the newest thread is where that was. With
+   *    none of their own, a new chat. Except Chat v5 on a phone, where
+   *    `/chat` is the list step.
    *  · `/chat/<slug>` with no `?session=` — that agent's freshest, and a
    *    DRAFT when they have none. This is the shape `crewship open <agent>`
    *    and every crews/dashboard link produce, and landing them on "pick a
    *    conversation" when they named the agent is answering a question they
    *    already answered.
    *
+   * Neither ever lands in a chat the reader can open only through the ADMIN or
+   * OWNER role: that takes a choice in the list or a link that names it. A
+   * link's prompt goes only into the reader's own private chat, and an
+   * artifact ("Ask in chat") always into a new one.
+   *
    * A draft id is minted locally rather than POSTed; the row appears when the
    * first message is sent.
    */
+  const openedNewChatRef = useRef(false)
   useEffect(() => {
-    if (humanConversationId || sessionId || !tree.threadsLoaded || !agents) return
-    if (readNewChatRoute(window.location.search, null)) return
+    if (humanConversationId || !tree.threadsLoaded || !agents) return
+    if (sessionId) {
+      // A link named a session its prompt or artifact may not go into.
+      const named = handoffPending && !ownSession ? agents.find((a) => a.slug === agentSlug) : undefined
+      if (named) startConversation(named, false)
+      return
+    }
+    if (v5NewChat || readNewChatRoute(window.location.search, null)) return
+    const candidates = (list: ChatTreeThread[] | undefined) => (list ?? []).filter(handoffPending ? mayTakeHandoff : mayAutoOpen)
+    const asksAboutPage = handoffPending && pageHandoff !== null
 
     const freshestOf = (list: ChatTreeThread[]) =>
       list.reduce<ChatTreeThread | null>((best, t) => {
@@ -680,7 +722,7 @@ function ChatClientBody() {
       if (!named) return
       // This explicit request does not depend on loading old history. A
       // failed history fetch must not turn `new=1` into a silent no-op.
-      if (new URLSearchParams(window.location.search).get("new") === "1") {
+      if (new URLSearchParams(window.location.search).get("new") === "1" || asksAboutPage) {
         startConversation(named, false)
         return
       }
@@ -691,7 +733,7 @@ function ChatClientBody() {
       // the same wrong write, reached through a 500 instead of through the
       // fan-out cap. The sidebar names the failure and offers the retry.
       if (tree.threadErrors[named.id]) return
-      const thread = freshestOf(threadsByAgent[named.id] ?? [])
+      const thread = freshestOf(candidates(threadsByAgent[named.id]))
       if (thread) selectThread(named, thread, false)
       // The same wrong write once more, reached through the SCOPE this time.
       // Under Routines the fan-out asked for routine chats, so an agent with
@@ -706,18 +748,31 @@ function ChatClientBody() {
     // Chat v5 in the compact (phone) layout: `/chat` is the list step (PRD L7,
     // Harbor 4 frame 09). The list and the thread are two steps there, and
     // opening the freshest thread would skip the list the person came for.
-    if (isMobile) return
+    if (isMobile && !asksAboutPage) return
 
-    let best: { agent: ChatTreeAgent; thread: ChatTreeThread; at: number } | null = null
-    for (const a of agents) {
-      for (const t of threadsByAgent[a.id] ?? []) {
-        const at = parseSessionTimestamp(t.last_activity_at ?? t.started_at)
-        if (!best || at > best.at) best = { agent: a, thread: t, at }
-      }
+    const best = agents
+      .flatMap((a) => candidates(threadsByAgent[a.id]).map((t) => ({ agent: a, thread: t, at: parseSessionTimestamp(t.last_activity_at ?? t.started_at) })))
+      .reduce<{ agent: ChatTreeAgent; thread: ChatTreeThread; at: number } | null>((top, next) => (!top || next.at > top.at ? next : top), null)
+    if (best && !asksAboutPage) {
+      selectThread(best.agent, best.thread, false)
+      return
     }
-    if (best) selectThread(best.agent, best.thread, false)
+    // A list that failed to load is unknown, not empty.
+    if (!handoffPending && Object.keys(tree.threadErrors).length > 0) return
+    const chattable = agents.filter((a) => a.current_user_can_chat !== false)
+    if (chattable.length === 0) return
+    if (handoffPending) startConversation(chattable.find((a) => a.id === best?.agent.id) ?? chattable[0], false)
+    else if (!openedNewChatRef.current) {
+      openedNewChatRef.current = true
+      setV5NewChat({ agent: null })
+      window.history.replaceState(null, "", newChatHref(null, window.location.search))
+    }
   }, [
     humanConversationId,
+    handoffPending,
+    ownSession,
+    pageHandoff,
+    v5NewChat,
     sessionId,
     agentSlug,
     tree.threadsLoaded,
@@ -845,7 +900,12 @@ function ChatClientBody() {
     : null
 
   const conversation =
-    unified?.selectedId ? <UnifiedConversationPanel onBack={() => setV5Step("list")} /> : agent && sessionId ? (
+    unified?.selectedId ? <UnifiedConversationPanel onBack={() => setV5Step("list")} /> : agent && sessionId && handoffPending && !ownSession ? (
+      // The panel reads its prompt once, on mount: wait until it is known whose chat this is.
+      <div className="h-full p-6">
+        <Skeleton className="h-full w-full rounded-xl" />
+      </div>
+    ) : agent && sessionId ? (
       <ChatAgentProvider agent={chatAgent}>
         <ChatPanel
           key={`${workspaceId}:${agent.id}:${sessionId}`}
@@ -876,7 +936,8 @@ function ChatClientBody() {
           draft={draftConversation?.id === sessionId && !sentDraftsRef.current.has(sessionId) && !threadsByAgent[agent.id]?.some((t) => t.id === sessionId)}
           initialInput={handoffForThisSession ? handoff?.prompt : undefined}
           autoSendInitial={handoffForThisSession && !handoff?.draft}
-          pageContextSlug={pageHandoffForThisSession ? pageHandoff : undefined}
+          pageContextSlug={pageHandoffForThisSession ? pageHandoff?.slug : undefined}
+          pageContextVersion={pageHandoffForThisSession ? pageHandoff?.version : undefined}
           proposalRequest={proposalHandoffForThisSession ? proposalHandoff : undefined}
           design="v5"
           onSessionAttention={onSessionAttention}

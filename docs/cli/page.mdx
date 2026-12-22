@@ -491,11 +491,12 @@ personal page and wrong for a team's board, because **page ownership is what
 decides who may hand-write a `script`- or `webhook`-produced panel** — and
 ownership of a crew-owned page counts every member of that crew. Hand the page
 to `crew/ops` and anyone in ops can correct a panel by hand, without a grant and
-without stopping the producer that normally writes it. (A workspace admin can do
-that on any page, owned or not.)
+without stopping the producer that normally writes it. A workspace admin's role
+does not count here: on somebody else's page an admin needs a `produce` grant
+like anyone else.
 
 Note the two different owners. A *panel's* `owner:` decides who may **see** it.
-The *page's* owner — and a workspace admin — may hand-write a `script`- or
+The *page's* owner may hand-write a `script`- or
 `webhook`-produced panel and edit the spec. A panel produced by a **routine** or
 an **agent** is writable only by that producer, or by a subject holding an
 explicit `produce` grant, no matter who owns the page. The two owners are set in
@@ -1836,8 +1837,8 @@ proposed definition alike; a refused save leaves the draft revision unchanged.
 `get --source-only` omits the definition and is not gated this way. `review`
 is not refused either: it withholds the panels you cannot read from both
 documents and reports `excluded_panels` and `withheld_changed` instead (see
-below). Publishing, rolling back and withdrawing require Page ownership or
-workspace administration. `application`, `action-status` and `panel-history`
+below). Publishing, rolling back and withdrawing require Page ownership, or
+workspace administration together with `write`. `application`, `action-status` and `panel-history`
 are reader operations: they need the page to be visible to you and, for the
 last two, the panel too.
 
@@ -2046,7 +2047,7 @@ the first publication. Exact retries return the original receipt.
 | `--acknowledge-unavailable-baseline` | | Publish although the live publication's retained source cannot be read back. Never filled in for you; see below. |
 | `--approve-rule <panel>/<rule>/<hash>` | | Allow a rule the review lists in `rules_on_hold`. **Repeatable**. Never filled in for you; see below. |
 
-Publication requires Page owner/workspace admin authority. An ordinary write
+Publication requires the Page owner, or a workspace admin who also holds `write`. An ordinary write
 grant does not grant permission to publish executable code for readers.
 
 **The fence.** `publish` and `rollback` send two fence values.

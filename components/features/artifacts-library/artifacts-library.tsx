@@ -1,8 +1,11 @@
 "use client"
 import { useEffect, useMemo, useRef, useState } from "react"
 import { useQuery } from "@tanstack/react-query"
-import { ArrowLeft, LayoutGrid, Library, List, Lock, Maximize2, Plus, Share2, Star, Table2 } from "lucide-react"
+import { ArrowLeft, ArrowUpDown, LayoutGrid, Library, List, Lock, Maximize2, Plus, Share2, Star, Table2 } from "lucide-react"
 import { Button } from "@/components/ui/button"
+import {
+  DropdownMenu, DropdownMenuContent, DropdownMenuLabel, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuSeparator, DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu"
 import { Segmented } from "@/components/ui/segmented"
 import { StatusPill } from "@/components/ui/status-pill"
 import { SubBar } from "@/components/layout/sub-bar"
@@ -33,64 +36,76 @@ import {
 import { attentionItems, attentionReason } from "./attention"
 import { ArtifactDetail } from "./artifact-detail"
 import { ArtifactFrame, NO_FRAME_CAPABILITIES } from "./frame"
-import { kindOf, kindText } from "./kinds"
+import { kindAccent, kindOf, KINDS, kindText, uiKindCounts, type ArtifactKind } from "./kinds"
 import { KindBadge, KindTile } from "./kind-tile"
 import { creatableUiKinds, type LibraryCreationFlow } from "./library-home"
 import { NewArtifactButton, NewArtifactGuide, newArtifactReasons, useNewArtifactPrefs } from "./new-artifact-button"
 import type { KindFamily } from "./kinds"
 import { ArtifactLevelPanel, LibraryPanel } from "./library-panel"
 import { KindThumb } from "./kind-thumb"
+import { AppPreview } from "./app-preview"
 import { ContentPreview } from "./content-preview"
 import { useArtifactAccess } from "./use-artifact-access"
 import { UnfinishedImportsNotice } from "./unfinished-imports-notice"
-
-function KindLabel({ item }: { item: LibraryItem }) {
-  return <KindBadge resolved={kindOf(item)} />
-}
-
-function StateChips({ item }: { item: LibraryItem }) {
-  return <>
-    {versioned(item) && (item.sharedVersion
-      ? <StatusPill tone="success" label={`Shared v${item.sharedVersion}`} />
-      : <StatusPill tone="muted" label="Not shared" />)}
-    {item.private && <StatusPill tone="muted" label="Private" icon={<Lock aria-hidden className="size-2.5" />} />}
-    {item.empty && <StatusPill tone="muted" label="Empty" />}
-    {item.test && <StatusPill tone="muted" label="Test" />}
-    {item.archived && <StatusPill tone="muted" label="Archived" />}
-  </>
-}
 
 /** The server leaves archived and test-made Pages out unless asked (#4444); the Archive and Test items views need them. */
 const CATALOG: PageCatalogFilter = { archived: "include", testItems: "include" }
 
 const meta = (item: LibraryItem) => [item.ownerLabel, item.folder?.name, item.updatedAt ? formatRelativeShort(item.updatedAt.toISOString()) : null].filter(Boolean).join(" · ")
 
-/** The first cells of a Sheet; every other kind, and a Sheet without a preview, keeps its drawing. `className` sizes the frame. */
-function ItemThumb({ workspaceId, item, className }: { workspaceId: string; item: LibraryItem; className: string }) {
-  const { kind, mode } = kindOf(item)
-  if (kind !== "sheet" || item.empty) return <KindThumb kind={kind} mode={mode} empty={item.empty} className={className} />
-  const drawing = (quiet: boolean) => <KindThumb kind={kind} mode={mode} quiet={quiet} className="h-full rounded-none" />
-  return <ContentPreview workspaceId={workspaceId} pageRef={item.pageId ? `@${item.pageId}` : item.slug} revision={item.updatedAt?.toISOString()}
-    fallback={drawing(false)} waiting={drawing(true)} className={cn("h-[104px]", className)} />
+/** A picture of the content where there is one: a Sheet's first cells, an App's first page without its code. Every other item shows its kind's drawing. */
+function ItemThumb({ workspaceId, item, className }: { workspaceId: string; item: LibraryItem; className?: string }) {
+  const { kind } = kindOf(item)
+  const drawing = <KindThumb kind={kind} className="absolute inset-0 aspect-auto" />
+  const source = { workspaceId, pageRef: item.pageId ? `@${item.pageId}` : item.slug, revision: item.updatedAt?.toISOString() }
+  if (!item.empty && !item.roleOnly && kind === "sheet") return <ContentPreview {...source} fallback={drawing} className={cn("aspect-[16/10]", className)} />
+  if (!item.empty && item.previewable && (item.kind === "project" || item.kind === "dashboard")) return <AppPreview {...source} fallback={drawing} className={className} />
+  return <KindThumb kind={kind} empty={item.empty} className={className} />
 }
 
-function GalleryCard({ workspaceId, item, onOpen }: { workspaceId: string; item: LibraryItem; onOpen: () => void }) {
+/** The one state a card names; everything else stays in the item itself. */
+function CardState({ item, drafts }: { item: LibraryItem; drafts?: ReadonlySet<string> }) {
+  const reason = attentionReason(item, { drafts })
+  if (reason) return <StatusPill tone="warn" label={reason === "draft" ? "Recovered draft" : reason === "failed" ? "Refresh failed" : "Stale data"} />
+  if (item.archived) return <StatusPill tone="muted" label="Archived" />
+  if (item.test) return <StatusPill tone="muted" label="Test" />
+  if (versioned(item)) return item.sharedVersion
+    ? <span className="text-xs text-muted-foreground" title={`People with access see version ${item.sharedVersion}`}>Shared v{item.sharedVersion}</span>
+    : <span className="text-xs text-muted-foreground" title="No version is shared yet">Not shared</span>
+  return item.private ? <span title="Private"><Lock aria-hidden className="size-3.5 text-muted-foreground" /><span className="sr-only">Private</span></span> : null
+}
+
+function GalleryCard({ workspaceId, item, onOpen, drafts }: { workspaceId: string; item: LibraryItem; onOpen: () => void; drafts?: ReadonlySet<string> }) {
   return <li className="min-w-0">
     <button type="button" aria-label={`Open ${item.name}`} onClick={onOpen} data-library-item={item.slug}
-      className="grid h-full w-full min-w-0 content-start overflow-hidden rounded-card border bg-card text-left transition-colors hover:border-foreground/20 focus-visible:outline-2 focus-visible:outline-primary">
-      <ItemThumb workspaceId={workspaceId} item={item} className="rounded-none border-b" />
-      <span className="grid min-w-0 gap-2 p-3">
-        <span className="flex min-w-0 items-center gap-2.5">
-          <KindTile kind={kindOf(item).kind} neutral />
-          <span className="grid min-w-0 gap-0.5">
-            <h3 className="truncate text-sm font-semibold">{item.name}</h3>
-            <small className="truncate text-xs text-muted-foreground">{meta(item)}</small>
-          </span>
+      className="block h-full w-full min-w-0 overflow-hidden rounded-xl border bg-card text-left transition-[border-color,box-shadow,transform] hover:-translate-y-0.5 hover:border-foreground/20 hover:shadow-md focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary motion-reduce:transition-none motion-reduce:hover:translate-y-0">
+      <ItemThumb workspaceId={workspaceId} item={item} />
+      <span className="grid min-w-0 gap-1.5 border-t px-3 pb-3 pt-2.5">
+        <span className="flex min-h-5 min-w-0 items-center gap-2.5">
+          <h3 className="min-w-0 flex-1 truncate text-sm font-semibold">{item.name}</h3>
+          <span className="flex shrink-0 items-center"><CardState item={item} drafts={drafts} /></span>
         </span>
-        <span className="flex min-w-0 flex-wrap items-center gap-1.5"><KindLabel item={item} /><StateChips item={item} /></span>
+        <span className="flex min-w-0 items-center gap-2">
+          <KindBadge resolved={{ kind: kindOf(item).kind }} pill />
+          <small className="truncate text-xs text-muted-foreground">{meta(item)}</small>
+        </span>
       </span>
     </button>
   </li>
+}
+
+/** The kinds in this list, as one row of choices. */
+function KindChips({ counts, kinds, onKinds }: { counts: readonly [ArtifactKind, number][]; kinds: readonly ArtifactKind[]; onKinds: (kinds: ArtifactKind[]) => void }) {
+  const chip = "inline-flex h-8 shrink-0 items-center gap-1.5 rounded-full border px-3 text-sm text-muted-foreground hover:bg-accent hover:text-foreground aria-pressed:border-foreground aria-pressed:bg-foreground aria-pressed:text-background coarse:h-[44px]"
+  return <div role="group" aria-label="Show kind" className="-mx-1 flex gap-1.5 overflow-x-auto px-1 py-0.5 [scrollbar-width:none]">
+    <button type="button" className={chip} aria-pressed={!kinds.length} onClick={() => onKinds([])}>All</button>
+    {counts.map(([kind]) => {
+      const Icon = KINDS[kind].icon, on = kinds.length === 1 && kinds[0] === kind
+      return <button key={kind} type="button" className={chip} aria-pressed={on} onClick={() => onKinds(on ? [] : [kind])}>
+        <Icon aria-hidden className={cn("size-3.5", !on && kindAccent(kind).fg)} />{KINDS[kind].plural}
+      </button>
+    })}
+  </div>
 }
 
 type Selection = { has: (slug: string) => boolean; toggle: (slug: string, range: boolean) => void; any: boolean }
@@ -134,7 +149,7 @@ function ArtifactRow({ workspaceId, item, open, onToggle, onOpen, selection, fav
       open={open} onToggle={onToggle}
       select={selection ? { checked: selection.has(item.slug), shown: selection.any, label: `Select ${item.name}`, onToggle: range => selection.toggle(item.slug, range) } : undefined}>
       <div className="grid gap-3 pt-1 sm:grid-cols-[160px_1fr]">
-        <ItemThumb workspaceId={workspaceId} item={item} className="h-[100px] rounded-card border" />
+        <ItemThumb workspaceId={workspaceId} item={item} className="rounded-card border" />
         <div className="grid min-w-0 content-start gap-2.5">
           <dl className="m-0 grid grid-cols-[6.5rem_1fr] gap-x-3 gap-y-1.5 text-xs">
             {facts.map(([term, value]) => <div key={term} className="contents">
@@ -197,8 +212,8 @@ function ItemsView({ items, layout, onOpen, selection, rows }: {
   items: LibraryItem[]; layout: Layout; onOpen: (slug: string) => void; selection?: Selection; rows: RowState
 }) {
   if (layout === "table") return <LibraryTable items={items} onOpen={onOpen} />
-  if (layout === "gallery") return <ul aria-label="Artifacts" className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,220px),1fr))] gap-3">
-    {items.map(entry => <GalleryCard key={entry.slug} workspaceId={rows.workspaceId} item={entry} onOpen={() => onOpen(entry.slug)} />)}
+  if (layout === "gallery") return <ul aria-label="Artifacts" className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,230px),1fr))] gap-4">
+    {items.map(entry => <GalleryCard key={entry.slug} workspaceId={rows.workspaceId} item={entry} drafts={rows.drafts} onOpen={() => onOpen(entry.slug)} />)}
   </ul>
   return <QuietList label="Artifacts">
     {items.map(entry => <ArtifactRow key={entry.slug} workspaceId={rows.workspaceId} item={entry} open={rows.openId === entry.slug} onToggle={() => rows.onToggle(entry.slug)}
@@ -206,28 +221,38 @@ function ItemsView({ items, layout, onOpen, selection, rows }: {
   </QuietList>
 }
 
-/** Sort, group and layout over the list, never in the panel (Harbor 2 Display row). */
+const SORTS: readonly [SortKey, string][] = [["updated", "Last edited"], ["name", "Name"], ["kind", "Kind"]]
+const GROUPS: readonly [GroupKey, string][] = [["none", "None"], ["kind", "Kind"], ["folder", "Folder"]]
+
+/** The layout over the list, and one menu with its order; never in the panel (Harbor 2 Display row). */
 function DisplayRow({ count, sort, group, layout, onSort, onGroup, onLayout }: {
   count: number; sort: SortKey; group: GroupKey; layout: Layout
   onSort: (sort: SortKey) => void; onGroup: (group: GroupKey) => void; onLayout: (layout: Layout) => void
 }) {
-  const select = "h-[var(--control-sm)] rounded-md border border-border bg-card px-2 text-xs text-foreground coarse:min-h-[44px]"
-  return <div role="toolbar" aria-label="Display" className="flex min-w-0 flex-wrap items-center gap-2">
-    <span className="mr-auto text-xs tabular-nums text-muted-foreground">{count} {count === 1 ? "artifact" : "artifacts"}</span>
-    <label className="flex items-center gap-1.5 text-xs text-muted-foreground">Sort
-      <select aria-label="Sort" className={select} value={sort} onChange={event => onSort(event.target.value as SortKey)}>
-        <option value="updated">Last edited</option><option value="name">Name</option><option value="kind">Kind</option>
-      </select>
-    </label>
-    <label className="flex items-center gap-1.5 text-xs text-muted-foreground">Group
-      <select aria-label="Group" className={select} value={group} onChange={event => onGroup(event.target.value as GroupKey)}>
-        <option value="none">None</option><option value="kind">Kind</option><option value="folder">Folder</option>
-      </select>
-    </label>
+  return <div role="toolbar" aria-label="Display" className="flex min-w-0 items-center gap-2">
+    <span className="mr-auto truncate text-xs tabular-nums text-muted-foreground">{count} {count === 1 ? "artifact" : "artifacts"}</span>
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <Button type="button" variant="ghost" size="icon-sm" aria-label="Sort and group" title="Sort and group" className="text-muted-foreground coarse:size-[44px]">
+          <ArrowUpDown aria-hidden />
+        </Button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end" className="min-w-44">
+        <DropdownMenuLabel>Sort by</DropdownMenuLabel>
+        <DropdownMenuRadioGroup aria-label="Sort by" value={sort} onValueChange={value => onSort(value as SortKey)}>
+          {SORTS.map(([value, label]) => <DropdownMenuRadioItem key={value} value={value}>{label}</DropdownMenuRadioItem>)}
+        </DropdownMenuRadioGroup>
+        <DropdownMenuSeparator />
+        <DropdownMenuLabel>Group by</DropdownMenuLabel>
+        <DropdownMenuRadioGroup aria-label="Group by" value={group} onValueChange={value => onGroup(value as GroupKey)}>
+          {GROUPS.map(([value, label]) => <DropdownMenuRadioItem key={value} value={value}>{label}</DropdownMenuRadioItem>)}
+        </DropdownMenuRadioGroup>
+      </DropdownMenuContent>
+    </DropdownMenu>
     <Segmented<Layout> ariaLabel="View" value={layout} onChange={onLayout} options={[
-      { value: "list", label: "List", icon: List, ariaLabel: "List" },
-      { value: "gallery", label: "Gallery", icon: LayoutGrid, ariaLabel: "Gallery" },
-      { value: "table", label: "Table", icon: Table2, ariaLabel: "Table" },
+      { value: "gallery", label: "", icon: LayoutGrid, ariaLabel: "Gallery" },
+      { value: "list", label: "", icon: List, ariaLabel: "List" },
+      { value: "table", label: "", icon: Table2, ariaLabel: "Table" },
     ]} />
   </div>
 }
@@ -354,7 +379,7 @@ export function ArtifactsLibrary({ workspaceId, item, version, bySlug, onSelect,
   const setFilters = (next: LibraryFilters) => { setOwn(next); onFiltersChange?.(next) }
   const [sort, setSort] = useState<SortKey>("updated")
   const [group, setGroup] = useState<GroupKey>("none")
-  const [layout, setLayout] = useState<Layout>("list")
+  const [layout, setLayout] = useState<Layout>("gallery")
   const [newKind, setNewKind] = useState<LibraryCreationFlow | null | undefined>(undefined)
   const creatable = creatableKinds(caps).map(kind => kind.key)
   // The New artifact button: what this person can make, as UI kinds, and what they pinned and made last.
@@ -507,14 +532,20 @@ export function ArtifactsLibrary({ workspaceId, item, version, bySlug, onSelect,
     const rows: RowState = { workspaceId, openId: rowOpen.openId, onToggle: rowOpen.toggle, favorites: personal.favorites, onFavorite: toggleFavorite, drafts,
       context: { kind: filters.kinds.length === 1, folder: filters.folder !== null } }
     const note = VIEW_NOTE[filters.view]
+    const kindCounts = uiKindCounts(applyFilters(items, { ...filters, kinds: [] }, personal))
+    // Previews are read as two shelves: what the crew builds, then the files with their own editors.
+    const shelves = layout === "gallery" && group === "none"
+      ? (["Artifact", "Craft"] as const).map(family => ({ key: family, label: family === "Artifact" ? "Artifacts" : "Craft files", items: shown.filter(entry => KINDS[kindOf(entry).kind].family === family) })).filter(shelf => shelf.items.length)
+      : []
+    const groups = shelves.length > 1 ? shelves : groupItems(shown, group)
     // The first-run guide to New artifact sits over All artifacts until dismissed (there is no Home).
-    const guide = filters.view === "all" && filters.folder === null && !filters.kinds.length && !filters.q && newEntries.length > 0 && newPrefs.guide ? <NewArtifactGuide available={newEntries.map(entry => entry.kind)} reasons={newReasons}
-      onNew={kind => { const flow = newEntries.find(entry => entry.kind === kind)?.flow; if (flow) { newPrefs.record(kind); startNew(flow) } }}
-      onBrowse={family => setNewMenu({ open: true, family })} onDismiss={() => newPrefs.setGuide(false)} /> : null
-    content = <div className="grid content-start gap-3">
+    const guide = filters.view === "all" && filters.folder === null && !filters.kinds.length && !filters.q && newEntries.length > 0 && newPrefs.guide ? <NewArtifactGuide counts={kindCounts} available={newEntries.map(entry => entry.kind)}
+      onPick={kind => setFilters({ ...filters, kinds: [kind] })} onDismiss={() => newPrefs.setGuide(false)} /> : null
+    content = <div className="grid content-start gap-4">
       <h1 className="sr-only">{trail.map(step => step.label).join(" › ")}</h1>
       {guide}
       <DisplayRow count={total} sort={sort} group={group} layout={layout} onSort={setSort} onGroup={setGroup} onLayout={setLayout} />
+      {(kindCounts.length > 1 || filters.kinds.length > 0) && <KindChips counts={kindCounts} kinds={filters.kinds} onKinds={kinds => setFilters({ ...filters, kinds })} />}
       {note && <div className="flex min-w-0 flex-wrap items-center gap-2 rounded-card border border-dashed p-3 text-sm text-muted-foreground">
         <span className="min-w-0 flex-[1_1_260px]">{note}</span>
         {shown.length > 0 && <Button type="button" size="sm" variant="outline" onClick={() => setPicked(new Set(shown.map(entry => entry.slug)))}>Select all {shown.length}</Button>}
@@ -523,8 +554,8 @@ export function ArtifactsLibrary({ workspaceId, item, version, bySlug, onSelect,
         onClear={() => setPicked(new Set())} onDone={() => setPicked(new Set())} />}
       {shown.length === 0
         ? <PageNoResults onClear={() => setFilters({ ...EMPTY_FILTERS, view: filters.view })} />
-        : groupItems(shown, group).map(entry => <section key={entry.key} aria-label={entry.label || undefined} className="grid gap-2">
-          {entry.label && <h2 className="text-xs font-semibold text-muted-foreground">{entry.label} <span className="tabular-nums">{entry.items.length}</span></h2>}
+        : groups.map(entry => <section key={entry.key} aria-label={entry.label || undefined} className="grid gap-2">
+          {entry.label && <h2 className="text-sm font-semibold">{entry.label} <span className="ml-1 font-normal tabular-nums text-muted-foreground">{entry.items.length}</span></h2>}
           <ItemsView items={entry.items} layout={layout} onOpen={open} selection={layout === "list" ? selection : undefined} rows={rows} />
         </section>)}
       {serverParams && (total > SERVER_PAGE_SIZE || serverPage > 0) && <nav aria-label="Artifact pages" className="flex items-center justify-end gap-2 text-sm text-muted-foreground">

@@ -55,6 +55,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"os"
 	"strconv"
 
@@ -77,6 +78,9 @@ type InternalChatAttachmentHandler struct {
 	// (chat_attachment_current.go). Nil: such a version is refused, not
 	// replaced by the upload.
 	chatDocumentExport chatDocumentExporter
+	// sheetFile applies the rule of the agent's Sheet tools to a chat file
+	// that is a Sheet (chat_attachment_sheet.go).
+	sheetFile chatSheetFile
 }
 
 // NewInternalChatAttachmentHandler wires the door.
@@ -111,19 +115,54 @@ type chatAgentAttachmentContent struct {
 	agentAttachmentContent
 	Source  string `json:"source"`
 	Version int64  `json:"version,omitempty"`
+	// Warning: results in this Sheet may be wrong, and what to say about it.
+	Warning string `json:"warning,omitempty"`
 }
 
 // currentForRun is the latest saved version of the attachment the run was
 // admitted to, unless the run asked for the upload (?version=original). On a
-// failure it has written the answer and returns ok=false.
-func (h *InternalChatAttachmentHandler) currentForRun(w http.ResponseWriter, r *http.Request, att attachmentResponse, workspaceID string) (*chatAttachmentCurrent, bool) {
+// failure it has written the answer and returns ok=false. A Sheet that is not
+// calculated is refused as by the agent's Sheet tools; one with formulas
+// Crewship cannot calculate, and an upload the run asked for, come with a warning.
+func (h *InternalChatAttachmentHandler) currentForRun(w http.ResponseWriter, r *http.Request, att attachmentResponse, workspaceID string) (current *chatAttachmentCurrent, warning string, ok bool) {
 	original, ok := chatAttachmentWantsOriginal(w, r)
 	if !ok {
-		return nil, false
+		return nil, "", false
 	}
-	if original {
-		return nil, true
+	version := int64(1) // the upload
+	if !original {
+		if current, ok = h.savedForRun(w, r, att, workspaceID); !ok {
+			return nil, "", false
+		}
+		if current != nil {
+			version = current.version
+		}
 	}
+	if h.sheetFile == nil {
+		return current, "", true
+	}
+	found, err := h.sheetFile(r.Context(), workspaceID, att.OwnerID, att.ID, version)
+	switch {
+	case err != nil:
+		replyInternalError(w, h.logger, "check chat attachment Sheet for run", err)
+		return nil, "", false
+	case found == nil:
+		return current, "", true
+	case original || found.mayConfirm():
+		return current, found.agentFileWarning(), true
+	}
+	message := "Crewship could not calculate this Sheet, so its totals may be missing or wrong. Ask a person to open it."
+	if found.calculating() {
+		message = "This Sheet is being calculated. Try again in a minute."
+	}
+	w.Header().Set("Cache-Control", "private, no-store")
+	writeJSON(w, http.StatusConflict, map[string]string{"error": message, "code": found.agentReason(), "reason": found.agentReason()})
+	return nil, "", false
+}
+
+// savedForRun is the latest saved version of the attachment, nil when that is
+// the upload.
+func (h *InternalChatAttachmentHandler) savedForRun(w http.ResponseWriter, r *http.Request, att attachmentResponse, workspaceID string) (*chatAttachmentCurrent, bool) {
 	current, err := loadChatAttachmentCurrent(r.Context(), h.db, workspaceID, att.OwnerID, att.ID, h.chatDocumentExport)
 	if errors.Is(err, mooring.ErrEnginePreparing) {
 		// Word's engine is still being prepared: the file can be fetched again shortly.
@@ -161,13 +200,13 @@ func (h *InternalChatAttachmentHandler) Read(w http.ResponseWriter, r *http.Requ
 	if !ok {
 		return
 	}
-	current, ok := h.currentForRun(w, r, att, workspaceID)
+	current, warning, ok := h.currentForRun(w, r, att, workspaceID)
 	if !ok {
 		return
 	}
 	if current != nil {
 		w.Header().Set("Cache-Control", "private, no-store")
-		writeJSON(w, http.StatusOK, chatAgentAttachmentContent{agentAttachmentContentFor(current.describe(att), current.content), chatAttachmentSourceDocument, current.version})
+		writeJSON(w, http.StatusOK, chatAgentAttachmentContent{agentAttachmentContentFor(current.describe(att), current.content), chatAttachmentSourceDocument, current.version, warning})
 		return
 	}
 	data, err := readAttachmentBlob(h.storagePath, workspaceID, att.SHA256)
@@ -179,7 +218,7 @@ func (h *InternalChatAttachmentHandler) Read(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	w.Header().Set("Cache-Control", "private, no-store")
-	writeJSON(w, http.StatusOK, chatAgentAttachmentContent{agentAttachmentContentFor(att, data), chatAttachmentSourceUpload, 0})
+	writeJSON(w, http.StatusOK, chatAgentAttachmentContent{agentAttachmentContentFor(att, data), chatAttachmentSourceUpload, 0, warning})
 }
 
 // Content streams one attachment's exact bytes to the run that asked, under
@@ -198,9 +237,13 @@ func (h *InternalChatAttachmentHandler) Content(w http.ResponseWriter, r *http.R
 	if !ok {
 		return
 	}
-	current, ok := h.currentForRun(w, r, att, workspaceID)
+	current, warning, ok := h.currentForRun(w, r, att, workspaceID)
 	if !ok {
 		return
+	}
+	if warning != "" {
+		// Escaped: a sheet's name can hold any character.
+		w.Header().Set(chatAttachmentWarningHeader, url.PathEscape(warning))
 	}
 	if current != nil {
 		described := current.describe(att)

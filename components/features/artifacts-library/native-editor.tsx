@@ -8,6 +8,7 @@ import { apiFetch } from "@/lib/api-fetch"
 import { verifyNativeReadLoss } from "@/lib/mooring/native-read-loss"
 import { appOffText, nativeAppOff } from "@/lib/mooring/native-app-off"
 import { NativeCraftEditorHost, type NativeCraftHandBack, type NativeCraftHostStatus, type NativeLeaveOutcome } from "@/components/features/pages/native-craft-editor-host"
+import type { PlaceLease } from "@/components/features/pages/native-craft-lease-bar"
 import { NativeCraftPreview } from "@/components/features/pages/native-craft-preview"
 import { FileCraftEditorHost } from "@/components/features/pages/file-craft-editor-host"
 import { isCraftFileApp } from "@/lib/mooring/craft-apps"
@@ -59,7 +60,7 @@ export function ArtifactNativeEditor({ workspaceId, pageId, fallback, onStatus, 
   /** The version history link in that bar's menu. */
   historyHref?: string
   /** Where the lock controls render: the frame's status popover. */
-  placeLease?: (controls: ReactNode) => ReactNode
+  placeLease?: PlaceLease
   /** The body shows a reflowed read-only view instead of the editor surface (Word on a phone). */
   editorHidden?: boolean
   /** Rendered inside the History tab while it exists, so the body knows it can open it. */

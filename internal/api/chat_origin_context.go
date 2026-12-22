@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"database/sql"
 	"net/http"
 	"strings"
 
@@ -9,6 +10,33 @@ import (
 )
 
 type hostPipelineRunKey struct{}
+
+// routineStarterHeader names the person who started the pipeline run a host
+// call belongs to. Like the run itself, only the host may supply it.
+const routineStarterHeader = "X-Crewship-Routine-Starter"
+
+type hostRoutineStarterKey struct{}
+
+// hostWorkOrigin is whom work a routine's own step creates is for: the person
+// who started the routine, else the origin the routine carries, else nobody.
+func hostWorkOrigin(ctx context.Context, tx *sql.Tx, workspace string) (string, error) {
+	origin := runauthority.OriginIDFromContext(ctx)
+	user, _ := ctx.Value(hostRoutineStarterKey{}).(string)
+	if user == "" {
+		return origin, nil
+	}
+	if origin != "" {
+		from, err := runauthority.ValidateOriginReceipt(ctx, tx, origin, workspace)
+		if err != nil {
+			return "", err
+		}
+		if from.HumanAuthority.UserID == user {
+			return origin, nil
+		}
+	}
+	started, err := runauthority.CaptureRoutineOrigin(ctx, tx, runauthority.Starter{UserID: user, RoutineRunID: hostPipelineRunID(ctx)}, workspace)
+	return started.ID, err
+}
 
 func hostPipelineRunID(ctx context.Context) string {
 	id, _ := ctx.Value(hostPipelineRunKey{}).(string)
@@ -30,6 +58,17 @@ func withHostChatOrigin(next http.Handler) http.Handler {
 				return
 			}
 			r = r.WithContext(context.WithValue(r.Context(), hostPipelineRunKey{}, pipelineRun))
+		}
+		if starter := r.Header.Get(routineStarterHeader); starter != "" {
+			if pipelineRun == "" {
+				replyError(w, 403, "routine_starter_requires_pipeline_run")
+				return
+			}
+			if len(starter) > 128 {
+				replyError(w, 400, "routine_starter_invalid")
+				return
+			}
+			r = r.WithContext(context.WithValue(r.Context(), hostRoutineStarterKey{}, starter))
 		}
 		id := r.Header.Get("X-Crewship-Chat-Origin")
 		if id != "" {

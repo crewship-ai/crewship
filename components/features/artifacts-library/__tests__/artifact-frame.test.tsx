@@ -9,7 +9,8 @@ import {
 afterEach(cleanup)
 
 const caps = (over: Partial<FrameCapabilities> = {}): FrameCapabilities => ({ ...NO_FRAME_CAPABILITIES, ...over })
-const ask = { ask: { chatHref: (prompt: string) => `/chat?page=brief&prompt=${encodeURIComponent(prompt)}&draft=1` } }
+const keepDraft = vi.fn()
+const ask = { ask: { chatHref: (_agent?: string, key?: string) => `/chat?page=brief${key ? `&ask=${key}` : ""}`, keepDraft } }
 
 function frame(props: { caps?: FrameCapabilities; layout?: FrameLayout; children?: React.ReactNode; onShare?: () => void } = {}) {
   return render(<ArtifactFrame name="Partner brief" kind={{ kind: "word" }} folder="Demo Lab" caps={props.caps ?? caps()} onHome={vi.fn()}
@@ -19,7 +20,7 @@ function frame(props: { caps?: FrameCapabilities; layout?: FrameLayout; children
 }
 
 describe("ArtifactFrame", () => {
-  it("renders one header row: folder crumb, kind tile + name menu, status chip and Share", () => {
+  it("renders one header row: folder crumb, name, status, one menu and one Share", () => {
     frame({ caps: caps({ status: { key: "saving" } }), onShare: vi.fn() })
     expect(screen.getByText("Demo Lab")).toBeTruthy()
     expect(screen.getByRole("button", { name: "Partner brief, artifact menu" })).toBeTruthy()
@@ -28,13 +29,25 @@ describe("ArtifactFrame", () => {
     expect(screen.getByText("body")).toBeTruthy()
   })
 
-  it("drops the folder crumb and shows only title and status on a phone", () => {
-    frame({ caps: caps({ status: { key: "readonly" }, agent: ask }), layout: "phone", onShare: vi.fn() })
+  it("keeps the name, one menu and an icon Share on a phone; the menu has the rest", async () => {
+    const onShare = vi.fn()
+    frame({ caps: caps({ status: { key: "readonly" }, agent: ask }), layout: "phone", onShare })
     expect(screen.queryByText("Demo Lab")).toBeNull()
     expect(screen.getByRole("button", { name: "Status: Read-only" })).toBeTruthy()
+    expect(screen.queryByRole("button", { name: "Agent" })).toBeNull()
+    const share = screen.getByRole("button", { name: "Share" })
+    expect(share).toHaveTextContent("")
+    fireEvent.click(share)
+    expect(onShare).toHaveBeenCalledOnce()
+    const menu = screen.getByRole("button", { name: "Partner brief, artifact menu" })
+    await act(async () => { menu.focus(); fireEvent.keyDown(menu, { key: "Enter" }) })
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Ask an agent" }))
+    expect(screen.getByRole("complementary", { name: "Agent" })).toBeTruthy()
+  })
+
+  it("offers no Share to a person who may not share", () => {
+    frame({ caps: caps({ status: { key: "readonly" } }) })
     expect(screen.queryByRole("button", { name: "Share" })).toBeNull()
-    expect(screen.getByRole("button", { name: "Agent" })).toBeTruthy()
-    expect(screen.getByRole("button", { name: "Artifact menu" })).toBeTruthy()
   })
 
   it("hides an agent mode the backend does not support and disables one that needs edit access", () => {
@@ -43,7 +56,11 @@ describe("ArtifactFrame", () => {
     // Ask only: no mode control at all, and Ask opens the existing chat with the artifact as context.
     expect(screen.queryByRole("radiogroup", { name: "Agent mode" })).toBeNull()
     fireEvent.change(screen.getByRole("textbox", { name: "What should the agent do?" }), { target: { value: "What changed?" } })
-    expect(screen.getByRole("link", { name: "Ask in chat" }).getAttribute("href")).toBe("/chat?page=brief&prompt=What%20changed%3F&draft=1")
+    expect(screen.getByRole("link", { name: "Ask in chat" }).getAttribute("href")).toMatch(/^\/chat\?page=brief&ask=[0-9a-f-]{36}$/)
+    // The question is kept in this tab when the link is followed; the address never carries it.
+    expect(keepDraft).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole("link", { name: "Ask in chat" }))
+    expect(keepDraft).toHaveBeenCalledExactlyOnceWith(expect.stringMatching(/^[0-9a-f-]{36}$/), "What changed?")
     unmount()
 
     frame({ caps: caps({ canEdit: false, agent: { ...ask, edit: { path: "test", send: vi.fn() } } }) })
@@ -53,7 +70,43 @@ describe("ArtifactFrame", () => {
     expect(within(modes).getByRole("radio", { name: "Edit" })).toBeDisabled()
   })
 
-  it.each([["word", "document"], ["docs", "document"], ["sheet", "sheet"], ["slides", "deck"], ["dashboard", "dashboard"], ["app", "app"], ["design", "design"]] as const)(
+  const advised = (advice: () => Promise<{ agents: { slug: string; name: string }[]; refusal: string | null }>) => ({
+    ask: { chatHref: (agent?: string) => `/chat/${agent}?new=1&page=brief`, advice },
+    permission: "The agent can read this artifact only as far as you can.",
+  })
+
+  it("asks an agent the server says can read the artifact", async () => {
+    const advice = vi.fn().mockResolvedValue({ agents: [{ slug: "riley", name: "Riley" }, { slug: "morgan", name: "Morgan" }], refusal: null })
+    frame({ caps: caps({ agent: advised(advice) }) })
+    expect(advice).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole("button", { name: "Agent" }))
+    expect(screen.getByRole("button", { name: "Checking access…" })).toBeDisabled()
+    expect(screen.queryByText(/only as far as you can/)).toBeNull()
+    expect((await screen.findByRole("link", { name: "Ask in chat" })).getAttribute("href")).toMatch(/^\/chat\/riley\?new=1&page=brief/)
+    expect(screen.getByText(/only as far as you can/)).toBeTruthy()
+    fireEvent.click(screen.getByRole("combobox", { name: "Agent to ask" }))
+    fireEvent.click(await screen.findByRole("option", { name: /Morgan/ }))
+    expect(screen.getByRole("link", { name: "Ask in chat" }).getAttribute("href")).toMatch(/^\/chat\/morgan\?new=1/)
+  })
+
+  it("says why no agent can read the artifact and promises nothing", async () => {
+    frame({ caps: caps({ agent: advised(() => Promise.resolve({ agents: [], refusal: "Agent access is off here." })) }) })
+    fireEvent.click(screen.getByRole("button", { name: "Agent" }))
+    expect(await screen.findByText("Agent access is off here.")).toBeTruthy()
+    expect(screen.queryByRole("link", { name: "Ask in chat" })).toBeNull()
+    expect(screen.queryByText(/only as far as you can/)).toBeNull()
+  })
+
+  it("offers a retry when access could not be checked", async () => {
+    const advice = vi.fn().mockRejectedValueOnce(new Error("down")).mockResolvedValue({ agents: [{ slug: "riley", name: "Riley" }], refusal: null })
+    frame({ caps: caps({ agent: advised(advice) }) })
+    fireEvent.click(screen.getByRole("button", { name: "Agent" }))
+    fireEvent.click(await screen.findByRole("button", { name: "Try again" }))
+    expect(await screen.findByRole("link", { name: "Ask in chat" })).toBeTruthy()
+    expect(advice).toHaveBeenCalledTimes(2)
+  })
+
+  it.each([["word", "document"], ["docs", "document"], ["sheet", "sheet"], ["slides", "deck"], ["app", "app"], ["design", "design"]] as const)(
     "asks about a %s in plain English: this %s", (kind, noun) => {
       render(<ArtifactFrame name="Item" kind={{ kind }} caps={caps({ agent: ask })} onHome={vi.fn()} layout="desktop"><p>body</p></ArtifactFrame>)
       fireEvent.click(screen.getByRole("button", { name: "Agent" }))
@@ -156,7 +209,7 @@ describe("ArtifactFrame", () => {
     expect(screen.queryByRole("button", { name: "Agent" })).toBeNull()
   })
 
-  it("keeps a disabled title-menu action visible with its reason", async () => {
+  it("keeps a disabled menu action visible with its reason", async () => {
     frame({ caps: caps({ actions: [{ id: "move", label: "Move to folder…", disabledReason: "Only the owner can move it" }] }) })
     await act(async () => {
       fireEvent.pointerDown(screen.getByRole("button", { name: "Partner brief, artifact menu" }), { button: 0, ctrlKey: false })
@@ -171,6 +224,8 @@ describe("craftFrameStatus", () => {
   const base: CraftHostState = { ready: true, dirty: false, canEdit: true, editing: true, holder: null, holderIsMe: true, openProposals: 0, recoveredDrafts: 0 }
   it.each<[string, Partial<CraftHostState>, string | null]>([
     ["nothing before the editor opens", { ready: false }, null],
+    ["offline before a kept draft, also once the session ended", { ready: false, recoveredDrafts: 1, offlineText: "Offline · your changes are kept in this browser" }, "offline"],
+    ["editing being taken again", { ready: false, editing: false, resuming: true }, "refreshing"],
     ["Saving… while the save is in flight", { phase: "saving", dirty: true }, "saving"],
     ["never Saved before the server acknowledged a version", { phase: "saved", savedVersion: undefined, dirty: true }, "unconfirmed"],
     ["Saved once acknowledged", { phase: "saved", savedVersion: "4" }, "saved"],
@@ -180,8 +235,14 @@ describe("craftFrameStatus", () => {
     ["a recovered draft", { recoveredDrafts: 1 }, "draft"],
     ["read-only", { editing: false, canEdit: false }, "readonly"],
     ["free to take", { editing: false }, "free"],
+    ["a Sheet being calculated", { editing: false, canEdit: false, calculation: { state: "calculating" } }, "refreshing"],
+    ["a Sheet that could not be calculated", { editing: false, canEdit: false, calculation: { state: "blocked" } }, "stale"],
+    ["Saved in a Sheet edited anyway", { phase: "saved", savedVersion: "4", calculation: { state: "confirmed" } }, "saved"],
   ])("%s", (_name, over, key) => {
     expect(craftFrameStatus({ ...base, ...over })?.key ?? null).toBe(key)
+  })
+  it("keeps a small mark on a Sheet edited anyway", () => {
+    expect(craftFrameStatus({ ...base, phase: "saved", savedVersion: "4", calculation: { state: "confirmed", message: "Why" } })).toMatchObject({ label: "Saved · v4 · check totals", detail: "Why", warn: true })
   })
   it("names who holds the lock", () => {
     expect(craftFrameStatus({ ...base, editing: false, holderIsMe: false, holder: { kind: "human", name: "Jana" } })?.label).toBe("Jana is editing")

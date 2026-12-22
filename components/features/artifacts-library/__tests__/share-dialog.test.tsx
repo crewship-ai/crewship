@@ -100,14 +100,14 @@ const serve = (grants: unknown[], write?: (method: string, url: string) => Respo
   return new Response(JSON.stringify(url.includes("/grants") ? { page: "brief", grants } : { page: "brief", page_id: "p1", pages_version: 3, subjects: [OWNER] }), { status: 200 })
 })
 
-it("shows the server's message when sharing fails", async () => {
+it("says in plain words that sharing was refused, not in the server's", async () => {
   flags.mock = false
-  serve([], method => method === "PUT" ? new Response(JSON.stringify({ error: "Only the owner can share this artifact." }), { status: 403 }) : undefined)
+  serve([], method => method === "PUT" ? new Response(JSON.stringify({ error: "page \"brief\" write denied" }), { status: 403 }) : undefined)
   renderDialog()
   await within(list()).findByText("You")
   fireEvent.change(screen.getByRole("combobox", { name: "Share with" }), { target: { value: "workspace:" } })
   fireEvent.click(screen.getByRole("button", { name: "Share" }))
-  expect((await screen.findByRole("alert")).textContent).toBe("Only the owner can share this artifact.")
+  expect((await screen.findByRole("alert")).textContent).toBe("You can't change who opens this artifact. Ask its owner.")
   expect(JSON.parse(flags.fetch.mock.calls.find(([, init]) => init?.method === "PUT")![1].body)).toEqual({ subject_type: "workspace", level: "read" })
 })
 
@@ -215,7 +215,7 @@ it("distinguishes workspace access from sharing a version of a private App", () 
 })
 
 it.each([
-  { kind: "dashboard" }, { kind: "slides" }, { kind: "design" }, { kind: "project", designSystem: true },
+  { kind: "slides" }, { kind: "design" }, { kind: "project", designSystem: true },
 ] as const)("keeps the existing Share dialog for $kind outside Apps", over => {
   renderDialog(item({ projectBacked: true, ...over }))
   expect(screen.getByText("Only people in this workspace. No public links.")).toBeTruthy()
@@ -257,6 +257,14 @@ it("asks nothing about attached files for a Design, which has none", async () =>
   fireEvent.change(screen.getByRole("combobox", { name: "Share with" }), { target: { value: "user:u2" } })
   expect(screen.getByRole("button", { name: "Share" })).toBeEnabled()
   expect(flags.fetch).not.toHaveBeenCalled()
+})
+
+it("never shows the server's own text when the access list cannot be read", async () => {
+  flags.mock = false
+  flags.fetch.mockImplementation(async () => new Response(JSON.stringify({ error: "page \"brief\" not found" }), { status: 404 }))
+  renderDialog()
+  expect(await screen.findByText("This artifact isn't available to you for sharing. Ask its owner.")).toBeInTheDocument()
+  expect(screen.queryByText(/not found/)).toBeNull()
 })
 
 it("keeps a late answer of a finished test out of the next one's store", async () => {

@@ -232,6 +232,9 @@ func (m *craftNativeAgentManager) bindCraftAgentDocument(ctx context.Context, e 
 	if manager == nil {
 		return nil, none, nil, craftagent.Refuse(craftagent.ReasonFeatureOff, nil)
 	}
+	if reason, err := m.sheetGate(ctx, e, false); err != nil {
+		return nil, none, nil, sheetGateRefusal(reason, err)
+	}
 	cfg := qualified.application.Store
 	cfg.Enabled, cfg.Leases, cfg.Authorize = m.human.enabled, m.human.leases, m.human.authorizeNative
 	cfg.Published = m.human.versionPublished()
@@ -255,6 +258,7 @@ func (m *craftNativeAgentManager) bindCraftAgentDocument(ctx context.Context, e 
 	}
 	b := craftagent.Binding{
 		WorkspaceID: a.WorkspaceID, UserID: a.HumanUserID, AgentID: a.AgentID, CrewID: a.CrewID, RunID: a.RunID, ChatID: a.ChatID, MessageID: a.MessageID,
+		Warnings: m.sheetWarnings(ctx, e),
 		Document: craftagent.Document{WorkspaceID: a.WorkspaceID, PageID: e.grant.Scope.ArtifactID, App: craftapps.Sheet, Format: format, Name: title, Head: versions[0].Version, EnginePin: store.EnginePin()},
 		Source:   source, Write: write, ConsentVersion: e.chat.consentVersion,
 	}
@@ -269,6 +273,23 @@ func (m *craftNativeAgentManager) bindCraftAgentDocument(ctx context.Context, e 
 	return svc, b, adapter, nil
 }
 
+// sheetGateRefusal is sheetGate's refusal with the formula that has no result.
+func sheetGateRefusal(reason string, err error) *craftagent.Refusal {
+	detail := map[string]string{"host_reason": reason}
+	var refusal *sheetNotCalculated
+	if errors.As(err, &refusal) && len(refusal.Cells) > 0 {
+		detail["cell"] = refusal.Cells[0]
+	}
+	mapped := craftagent.ReasonEngine
+	switch reason {
+	case CraftSheetReasonCalculating:
+		mapped = craftagent.ReasonCalculating
+	case CraftSheetReasonNotCalculated:
+		mapped = craftagent.ReasonNotCalculated
+	}
+	return craftagent.Refuse(mapped, detail)
+}
+
 // gridCraftAgentRefusal maps the GridCraft host's own reasons onto the
 // contract's reasons; the original stays in the detail.
 func gridCraftAgentRefusal(reason string) *craftagent.Refusal {
@@ -281,6 +302,8 @@ func gridCraftAgentRefusal(reason string) *craftagent.Refusal {
 		CraftSheetReasonConsentStale:      craftagent.ReasonConsentStale,
 		CraftSheetReasonProposal:          craftagent.ReasonProposal,
 		CraftSheetReasonBusy:              craftagent.ReasonBusy,
+		CraftSheetReasonCalculating:       craftagent.ReasonCalculating,
+		CraftSheetReasonNotCalculated:     craftagent.ReasonNotCalculated,
 		gridCraftMCPPending:               craftagent.ReasonInFlight,
 		"invocation_conflict":             craftagent.ReasonRequestReused,
 		CraftSheetReasonNotUndoable:       craftagent.ReasonNotUndoable,
@@ -291,6 +314,7 @@ func gridCraftAgentRefusal(reason string) *craftagent.Refusal {
 		CraftSheetReasonFeatureOff:        craftagent.ReasonFeatureOff,
 		CraftSheetReasonNotAttached:       craftagent.ReasonNotBound,
 		CraftSheetReasonAuthExpired:       craftagent.ReasonNotBound,
+		CraftSheetReasonQuestionVersion:   craftagent.ReasonQuestionVersion,
 		CraftSheetReasonAgentPolicy:       craftagent.ReasonAgentPolicy,
 		artifactStorageHeadroomCode:       craftagent.ReasonStorage,
 		gridCraftMCPClaimExpired:          craftagent.ReasonUncertain,

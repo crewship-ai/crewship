@@ -259,8 +259,8 @@ func withHistory(x rbacWant, n int) rbacWant { x.history = n; return x }
 //     for any version the caller is not entitled to; v1 and the absent v99
 //     answer identically, so the 409 carries no existence signal and no rows.
 //     The matrix pins that today's code is a uniform refusal, not 404.
-//   - An editor reads the latest only; the shared pin by number is outside
-//     the editor's mandate (artifactVersionCoveredWithoutAdmin) and is 404.
+//   - An editor reads the latest and, by number, the shared pin that every
+//     reader sees (artifactEditorReads); any other version is 404.
 //   - Page export (/pages/{slug}/export) is the Page bundle (spec and panels).
 //     It carries no Project version bytes; it needs Page edit authority, so a
 //     read/comment grantee gets 403 (they already know the Page exists) and
@@ -274,7 +274,7 @@ func withHistory(x rbacWant, n int) rbacWant { x.history = n; return x }
 //     matrix below).
 //   - "History" (/artifact/versions) lists every retained version only to
 //     the owner and the administrator read; a grantee's list carries exactly
-//     the one version it may read (the pin, or the latest for an editor).
+//     the one version it may read (the pin, or the latest or the pin for an editor).
 //   - Administrator audit: one row per read request. Two deliberate
 //     exceptions are pinned: a read of an absent version (v99) still writes
 //     its row (the attempt is recorded, nothing is released), and an
@@ -294,7 +294,7 @@ func TestArtifactRBACMatrixSharedProject(t *testing.T) {
 		"current": withHistory(w(200, "3", 1), 3), "pin-v2": w(200, "2", 1), "older-v1": w(200, "1", 1), "newer-v3": w(200, "3", 1),
 		"absent-v99": w(404, "", 0), "history": withHistory(w(200, "3", 1), 3), "comments": w(200, "3", 1), "export": w(200, "", 1),
 		"data-pin-v2": w(200, "", 1), "data-older-v1": w(200, "", 1), "data-absent-v99": w(404, "", 1),
-		"comment-create": w(201, "", atLeastOne), "comment-latest": w(409, "", atLeastOne), "grant-put": w(200, "", 0),
+		"comment-create": w(403, "", 0), "comment-latest": w(403, "", 0), "grant-put": w(200, "", 0),
 		"share": w(403, "", 0), "restore": w(403, "", 0), "publish": w(403, "", 0),
 	}
 	grantee := func(comment int) map[string]rbacWant {
@@ -334,9 +334,9 @@ func TestArtifactRBACMatrixSharedProject(t *testing.T) {
 		"reader":    reader,
 		"commenter": commenter,
 		"editor": {
-			"current": withHistory(w(200, "3", 0), 1), "pin-v2": none, "older-v1": none, "newer-v3": w(200, "3", 0),
+			"current": withHistory(w(200, "3", 0), 1), "pin-v2": withHistory(w(200, "2", 0), 1), "older-v1": none, "newer-v3": w(200, "3", 0),
 			"absent-v99": none, "history": withHistory(w(200, "3", 0), 1), "comments": w(200, "3", 0), "export": w(200, "", 0),
-			"data-pin-v2": w(409, "", 0), "data-older-v1": w(409, "", 0), "data-absent-v99": w(409, "", 0),
+			"data-pin-v2": w(200, "", 0), "data-older-v1": w(409, "", 0), "data-absent-v99": w(409, "", 0),
 			"comment-create": w(409, "", 0), "comment-latest": w(201, "", 0), "grant-put": w(403, "", 0),
 			"share": w(403, "", 0), "restore": w(403, "", 0), "publish": w(200, "", 0),
 		},

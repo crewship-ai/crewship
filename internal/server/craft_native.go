@@ -35,6 +35,7 @@ func nativeCraftHTTPConfigWith(cfg *config.Config, craft *craftApps, editor *edi
 		out.AgentApply, out.AgentInspect = nativeCraftAgentEngine(sessions)
 		out.SheetComputed = sessions.computed
 		out.SheetTrusted = sessions.trusted
+		out.SheetRecalculate = sessions.recalculate
 	}
 	for key, p := range craft.operator {
 		if editor == nil || !editor.HasBundle(p.EditorBundle) || editor.IndexURL(p.EditorBundle) != p.EditorURL {

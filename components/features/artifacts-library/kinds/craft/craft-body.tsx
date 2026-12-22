@@ -2,20 +2,23 @@
 
 import * as React from "react"
 import { createPortal } from "react-dom"
-import { History } from "lucide-react"
+import { Pencil } from "lucide-react"
 import { useSessionSafe } from "@/hooks/use-auth"
 import { useDocumentViewerRead, type SavedDocumentBody } from "@/hooks/use-document-viewer-read"
 import { DocumentReadonly } from "@/components/features/pages/document-readonly/document-readonly"
 import type { NativeCraftHostStatus } from "@/components/features/pages/native-craft-editor-host"
-import { ArtifactSlot, useArtifactFrame } from "../../frame"
-import { KINDS } from "../../kinds"
+import type { LeaseEdit, PlaceLease } from "@/components/features/pages/native-craft-lease-bar"
+import type { CraftStatusMenuItem } from "@/components/features/pages/craft-status-bar"
+import { Button } from "@/components/ui/button"
+import { ArtifactHeader, useArtifactFrame, useFrameMenu, type FrameAction } from "../../frame"
 import { ArtifactNativeEditor, type NativeAvailability } from "../../native-editor"
 import type { LibraryItem } from "../../library-items"
 
 /**
  * Word and Sheet (the Craft family) inside the ArtifactFrame, Harbor 2 v87:
- * the lock lives only in the status chip and its popover; history is a drawer
- * tab; the agent is the drawer's Edit mode; the view slot names the file and
+ * the lock lives in the status chip and its popover, a free file's Edit in the
+ * header; history is a drawer
+ * tab; the agent is the drawer's Edit mode; the header names the file and
  * its version. The native editor's own ribbon and grid run inside its isolated
  * frame and stay where they are: they are the "tools" area.
  *
@@ -30,9 +33,36 @@ import type { LibraryItem } from "../../library-items"
  */
 export function useCraftLeaseTarget() {
   const [target, setTarget] = React.useState<HTMLElement | null>(null)
-  const place = React.useCallback((controls: React.ReactNode) => target ? createPortal(controls, target) : null, [target])
+  const place = React.useCallback<PlaceLease>((controls, edit, menu) => <>
+    {target && createPortal(controls, target)}
+    {edit && <CraftEdit edit={edit} />}
+    <CraftFileMenu menu={menu} />
+  </>, [target])
   const statusActions = <div ref={setTarget} data-craft-lock className="w-full" />
   return { statusActions, place }
+}
+
+/** The free document's Edit, in the header itself: a person who may edit never has to find it behind the status. A phone has it first in the menu. */
+function CraftEdit({ edit }: { edit: LeaseEdit }) {
+  const phone = useArtifactFrame()?.layout === "phone"
+  useFrameMenu("craft-edit", phone && !edit.disabled ? [{ id: "edit", label: edit.label, icon: Pencil, onSelect: edit.onEdit }] : [])
+  return <ArtifactHeader place="tools">
+    <Button type="button" size="sm" variant="outline" data-craft-edit title={edit.hint} disabled={edit.disabled} onClick={edit.onEdit} className="coarse:min-h-[44px]"><Pencil aria-hidden />{edit.label}</Button>
+  </ArtifactHeader>
+}
+
+/** The file's own actions (download, publish) in the header's one menu. */
+function CraftFileMenu({ menu }: { menu: CraftStatusMenuItem[] }) {
+  const actions: FrameAction[] = []
+  let separated = false
+  for (const item of menu) {
+    if (item.separator) { separated = actions.length > 0; continue }
+    actions.push({ id: `file-${item.key}`, label: item.label, detail: item.detail, separated, ...(item.disabled ? { disabledReason: item.detail ?? "Not available right now" } : {}),
+      onSelect: () => item.href ? void window.open(item.href, "_blank", "noopener,noreferrer") : item.onSelect?.() })
+    separated = false
+  }
+  useFrameMenu("craft-file", actions)
+  return null
 }
 
 /** The popover's foot: the one rule of a Craft file. */
@@ -41,29 +71,19 @@ export const CRAFT_LOCK_RULE = "One editor at a time. The lock is a server lease
 /** "v3" for the version the editor shows; nothing until the server named one. */
 export const versionLabel = (version?: string) => version && /^\d+$/.test(version) ? `v${version}` : null
 
-/**
- * What am I looking at: the artifact's name and the version shown. Never a
- * storage file name. Opens the History drawer when the body mounted one.
- */
-export function CraftViewSlot({ name, kind, version, history }: { name: string; kind: "word" | "sheet"; version?: string; history: boolean }) {
+/** The saved version the editor shows, in the header; it opens the History drawer when the body mounted one. */
+export function CraftVersion({ version, history }: { version?: string; history: boolean }) {
   const frame = useArtifactFrame()
-  const Icon = KINDS[kind].icon
   const shown = versionLabel(version)
-  const content = <>
-    <Icon aria-hidden className="size-4 shrink-0" />
-    <span className="max-w-[14rem] truncate text-foreground">{name}</span>
-    {shown && <span className="font-mono text-xs">{shown}</span>}
-    {shown && <span className="text-xs">Latest</span>}
-  </>
-  const className = "inline-flex h-[30px] items-center gap-1.5 rounded-[var(--radius-row)] px-2 text-sm text-muted-foreground coarse:min-h-[44px]"
-  return <ArtifactSlot name="view" label={`${KINDS[kind].label} view`}>
+  useFrameMenu("craft", [], { history: Boolean(shown) && history })
+  if (!shown) return null
+  const content = <><span className="font-mono text-xs">{shown}</span><span className="hidden text-xs @4xl/bar:inline">Latest</span></>
+  const className = "inline-flex h-[30px] items-center gap-1.5 rounded-[var(--radius-row)] px-2 text-muted-foreground coarse:min-h-[44px]"
+  return <ArtifactHeader place="version">
     {history && frame
-      ? <button type="button" data-craft-version aria-label={`${name}${shown ? `, ${shown}, latest` : ""}. Version history`} title="Version history"
-        onClick={() => frame.openDrawer("history")} className={`${className} transition-colors hover:bg-accent hover:text-foreground`}>
-        {content}<History aria-hidden className="size-3.5 shrink-0" />
-      </button>
+      ? <button type="button" data-craft-version aria-label={`${shown}, latest. Version history`} title="Version history" onClick={() => frame.openDrawer("history")} className={`${className} hover:bg-accent hover:text-foreground`}>{content}</button>
       : <span data-craft-version className={className}>{content}</span>}
-  </ArtifactSlot>
+  </ArtifactHeader>
 }
 
 /** Mounted inside the History section: tells the body that the drawer has a History tab to open. */
@@ -78,9 +98,10 @@ function HistoryPresence({ onChange }: { onChange: (present: boolean) => void })
  * opens no editor surface and writes nothing; editing starts from the popover.
  * While a newer version loads, the text already on screen stays, so the reader
  * keeps their place. Any answer but a new text (access ended, a failed read)
- * replaces it, and another person or document never sees it.
+ * replaces it, and another person or document never sees it. A Word file has no
+ * such text, only its own format: `onNoText` then lets the body show the editor.
  */
-function WordReader({ workspaceId, item, version }: { workspaceId: string; item: LibraryItem; version?: string }) {
+function WordReader({ workspaceId, item, version, onNoText }: { workspaceId: string; item: LibraryItem; version?: string; onNoText: () => void }) {
   const userId = useSessionSafe()?.data?.user?.id ?? null
   const target = React.useMemo(() => item.pageId ? { workspaceId, pageId: item.pageId, type: "document" as const, mode: "latest" as const } : null, [workspaceId, item.pageId])
   const { read } = useDocumentViewerRead({ workspaceId, chatId: "artifacts-library", currentUserId: userId, activationKey: `library:${item.slug}:phone:${version ?? ""}`, target, enabled: target !== null })
@@ -89,11 +110,13 @@ function WordReader({ workspaceId, item, version }: { workspaceId: string; item:
   if (read.status === "ready") shown.current = { scope, content: read.content }
   else if (read.status !== "loading" || shown.current?.scope !== scope) shown.current = null
   const content = shown.current?.content
-  if (!content && read.status === "loading") return <div aria-busy="true" className="m-3 h-40 animate-pulse rounded-card border bg-muted/40" />
+  const noText = userId !== null && target !== null && (read.status === "unavailable" || read.status === "error")
+  React.useEffect(() => { if (noText) onNoText() }, [noText, onNoText])
+  if (!content && (read.status === "loading" || noText)) return <div aria-busy="true" className="m-3 h-40 animate-pulse rounded-card border bg-muted/40" />
   if (!content) return <p role="status" className="m-3 rounded-card border border-dashed p-4 text-sm text-muted-foreground">
-    {read.status === "denied" ? "You can't read this document." : "The document could not be loaded. Nothing was changed."}
+    You can&apos;t read this document.
   </p>
-  return <div data-craft-reader aria-busy={read.status === "loading"} className="px-4 pb-6 pt-1 text-base leading-relaxed">
+  return <div data-craft-reader aria-busy={read.status === "loading"} className="px-4 pb-6 pt-4 text-base leading-relaxed">
     <DocumentReadonly schema={content.schema} content={content.content} accessibleLabel={`${item.name}, saved version`} />
   </div>
 }
@@ -105,7 +128,7 @@ export interface CraftBodyProps {
   craft: NativeCraftHostStatus | null
   onStatus: (status: NativeCraftHostStatus) => void
   onAvailability: (state: NativeAvailability) => void
-  placeLease: (controls: React.ReactNode) => React.ReactNode
+  placeLease: PlaceLease
   /** From presence: changes with the version this person may see. */
   revision?: string
   /** Shown when the editor is not confirmed (the saved Word preview). */
@@ -117,12 +140,16 @@ export function CraftBody({ workspaceId, item, craft, onStatus, onAvailability, 
   const frame = useArtifactFrame()
   const kind = item.kind === "sheet" ? "sheet" : "word"
   const [history, setHistory] = React.useState(false)
-  // A phone reads a Word reflowed; the editor surface appears once this person holds the lock.
-  const reading = kind === "word" && frame?.layout === "phone" && craft?.ready === true && !craft.editing
-  return <div data-craft-body={kind} data-craft-reading={reading ? "" : undefined} className="flex min-h-0 flex-1 flex-col pt-12">
-    {reading && <WordReader workspaceId={workspaceId} item={item} version={craft?.version} />}
+  // The page whose reflowed text is not there to read.
+  const [textless, setTextless] = React.useState<string | null>(null)
+  const pageId = item.pageId ?? null
+  const onNoText = React.useCallback(() => setTextless(pageId), [pageId])
+  // A phone reads a Word reflowed; the editor surface appears once this person holds the lock, or at once, read-only, when there is no text.
+  const reading = textless !== pageId && kind === "word" && frame?.layout === "phone" && craft?.ready === true && !craft.editing
+  return <div data-craft-body={kind} data-craft-reading={reading ? "" : undefined} className="flex min-h-0 flex-1 flex-col">
+    {reading && <WordReader workspaceId={workspaceId} item={item} version={craft?.version} onNoText={onNoText} />}
     <ArtifactNativeEditor workspaceId={workspaceId} pageId={item.pageId!} onStatus={onStatus} onAvailability={onAvailability}
       placeLease={placeLease} revision={revision} editorHidden={reading} fallback={fallback} historyPresence={<HistoryPresence onChange={setHistory} />} />
-    <CraftViewSlot name={item.name} kind={kind} version={craft?.ready ? craft.version : undefined} history={history} />
+    <CraftVersion version={craft?.ready ? craft.version : undefined} history={history} />
   </div>
 }

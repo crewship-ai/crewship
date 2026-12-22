@@ -5,7 +5,8 @@ import { ChevronRight, Lock } from "lucide-react"
 
 import { apiFetch } from "@/lib/api-fetch"
 import { fetchChatArtifactsAudience, type ChatArtifactsAudience } from "@/lib/chat-v5-api"
-import { cn } from "@/lib/utils"
+import { KindArt } from "@/components/features/artifacts-library/kind-art"
+import type { ArtifactKind } from "@/components/features/artifacts-library/kinds"
 import { usePage } from "@/hooks/use-pages"
 import { useRealtimeEventSafe } from "@/hooks/use-realtime"
 import { useArtifactStore } from "@/stores/artifact-store"
@@ -25,15 +26,12 @@ export const artifactsEmptyShared = (agentName: string) => `Files ${agentName} m
 export const ARTIFACTS_NEUTRAL_FOOTER = "Each item keeps its own sharing. Open it to see who can open it."
 export const artifactsAudienceFooter = (crewName: string) => `Only people in this chat and ${crewName} can open these.`
 
-/** A small page-shaped thumbnail, tinted by kind with design-system tokens. */
-function Thumb({ kind }: { kind: "sheet" | "doc" | "file" }) {
-  return <span aria-hidden className="grid h-12 w-10 shrink-0 grid-cols-2 content-start gap-[3px] rounded-md bg-background px-1.5 py-[7px] shadow-[0_0_0_0.5px_var(--border)]">
-    {Array.from({ length: kind === "sheet" ? 6 : 4 }, (_, i) => <i key={i} className={cn("h-1 rounded-sm", kind === "sheet" ? "bg-sheet/40" : "col-span-2 bg-border")} />)}
-  </span>
-}
+const FILE_KIND: readonly [RegExp, ArtifactKind][] = [[/^(XLSX|XLSM|XLS|CSV|TSV)$/, "sheet"], [/^(DOCX|DOC)$/, "word"], [/^PDF$/, "pdf"], [/^DXF$/, "cad"], [/^FIGCRAFT$/, "fig"]]
+/** The drawing for a file, by its extension; anything else is a plain page. */
+const kindOfFile = (extension: string): ArtifactKind => FILE_KIND.find(([pattern]) => pattern.test(extension))?.[1] ?? "file"
 
-function Row({ kind, title, meta, onOpen, busy }: { kind: "sheet" | "doc" | "file"; title: string; meta: React.ReactNode; onOpen?: () => void; busy?: boolean }) {
-  const body = <><Thumb kind={kind} /><span className="flex min-w-0 flex-1 flex-col"><b className="truncate text-body font-semibold">{title}</b><small className="truncate text-xs text-muted-foreground">{meta}</small></span></>
+function Row({ kind, title, meta, onOpen, busy }: { kind: ArtifactKind; title: string; meta: React.ReactNode; onOpen?: () => void; busy?: boolean }) {
+  const body = <><KindArt kind={kind} className="aspect-[16/10] w-16 shrink-0 rounded-lg border" /><span className="flex min-w-0 flex-1 flex-col"><b className="truncate text-body font-semibold">{title}</b><small className="truncate text-xs text-muted-foreground">{meta}</small></span></>
   return <li data-v5-artifact-item="">
     {onOpen && !busy
       ? <button type="button" onClick={onOpen} className="flex w-full items-center gap-3 rounded-xl border bg-background p-2.5 text-left outline-none transition-colors hover:border-line-strong focus-visible:ring-2 focus-visible:ring-ring">
@@ -127,7 +125,7 @@ export function V5ArtifactsTab({ agentId, agentName, crewName, workspaceId, chat
     <section aria-labelledby="v5-art-made">
       <h3 id="v5-art-made" className={heading}>Made in this chat</h3>
       {made > 0 ? <ul className="flex flex-col gap-2">
-        {shownDrafts.map(title => <Row key={`draft:${title}`} kind="doc" title={title} meta={<span className="motion-safe:animate-pulse">Drafting…</span>} busy />)}
+        {shownDrafts.map(title => <Row key={`draft:${title}`} kind="docs" title={title} meta={<span className="motion-safe:animate-pulse">Drafting…</span>} busy />)}
         {workspaceId && sheetIds.map(id => <SheetRow key={id} workspaceId={workspaceId} pageId={id} />)}
       </ul> : nothingYet && <p data-testid="v5-artifacts-empty-made" className={hint}>{ARTIFACTS_EMPTY_MADE}</p>}
     </section>
@@ -137,7 +135,7 @@ export function V5ArtifactsTab({ agentId, agentName, crewName, workspaceId, chat
         : outputs.failed ? <p role="alert" className={hint}>These files could not be loaded.</p>
         : shared ? <ul className="flex flex-col gap-2">{outputs.files.map(file => {
           const ext = file.name.split(".").pop()?.toUpperCase() ?? ""
-          return <Row key={file.path} kind={/^(XLSX|XLS|CSV|TSV)$/.test(ext) ? "sheet" : "file"} title={file.name}
+          return <Row key={file.path} kind={kindOfFile(ext)} title={file.name}
             meta={[ext, formatFileSize(file.size)].filter(Boolean).join(" · ")}
             onOpen={() => {
               if (!viewerId || !workspaceId) return

@@ -131,7 +131,8 @@ never gates a successful action: a declared producer or an agent whose
 authority is crew-bound pushes or writes sources without holding any human
 read path to the page. An agent working through its `page_project` tool
 (the internal path, not these routes) is refused with `404` whenever its
-crew-bound gate fails, since no human viewer stands behind it.
+crew-bound gate fails, since no human viewer stands behind it. When it works for
+a person who may not edit the page, it is refused with `403`.
 
 ---
 
@@ -1464,8 +1465,25 @@ open the page may ask; the answer describes them and nobody else.
 
 ```json
 { "page": "fleet-201", "subject_type": "user", "subject_id": "user_01…", "label": "ada@example.com",
-  "paths": ["folder:ops-board", "grant"], "folder": "ops-board", "shared": "crews" }
+  "paths": ["folder:ops-board", "grant"], "folder": "ops-board", "shared": "crews",
+  "ask": { "agents": [{ "id": "agent_01…", "slug": "riley", "name": "Riley" }] } }
 ```
+
+`ask.agents` lists the agents that could answer a question about this page in a
+new private chat of the caller. An agent with its own grant is always listed.
+Any other agent reads the page with the caller's access only, for that one
+question, and cannot change it; this needs agent access to artifacts in the
+workspace. The list is advice: sending the question checks everything again.
+When the list is empty, `ask.reason` says why:
+
+| `reason` | Meaning |
+|---|---|
+| `agent_access_off` | Agents may not use this kind of artifact from chat in this workspace. |
+| `agent_policy` | The workspace policy allows none of the agents' crews. |
+| `unsupported` | An agent reads this kind of page only with its own grant. |
+| `personal_only` | Agents open this document only from its owner's Personal space. |
+| `role_only` | The caller reads the page only through the ADMIN or OWNER role, which is never passed to an agent. |
+| `no_agents` | The caller has no agent to ask. |
 
 **Statuses:**
 
@@ -3125,8 +3143,9 @@ storage. Retain the candidate after a refusal. CLI:
 Publication requires current `pages:write` authority and either the human owner
 or a human with a live Edit entitlement: an explicit Page `write` grant or
 folder write access, on a Page that is no longer private. The version records
-the editor's own identity. An editor reads only the latest manifest: no
-retained history, no `version` other than the latest, and a `quota` with
+the editor's own identity. An editor reads the latest manifest and, with
+`version`, the one shared right now: no retained history, no other `version`,
+and a `quota` with
 `retention: "latest-version-only"` and zero usage figures. A read-scoped owner
 can read history with `can_write: false`. Other authorized readers, including
 Comment grantees, receive only the shared pin, no private history, and a `quota`
@@ -3454,8 +3473,9 @@ or digit. `value` is a JSON object. Each document response includes `id`,
 account and run IDs are omitted for every reader, including owners.
 
 **Authority:** reads require current Page read access and `pages:read` scope.
-Owners may select retained code versions. Other readers must select the current
-shared pin and can read only collections declared there. Pin selection,
+Owners may select retained code versions, people with Edit the latest version or
+the current shared pin. Other readers must select the current shared pin. Only
+collections declared in the selected version can be read. Pin selection,
 declaration and current ACL are checked together in the data transaction and
 again before commit. Writes require the owner, a human with a current Edit share or inherited folder
 write access, or an admitted owner-consented agent run with the exact Page
@@ -3611,8 +3631,8 @@ restores and anchored comments. No native Slides editor or storage is created.
 | GET | `/api/v1/pages/{slug}/artifact/export.pdf?version=N` | Vector `application/pdf` attachment; at most 8 MiB. |
 
 Both operations require an explicit canonical positive version at most
-9007199254740991. Owners can select retained code versions; readers can select
-only the current shared version. Current Page credentials, workspace rights,
+9007199254740991. Owners can select retained code versions, people with Edit the latest or
+the current shared version; readers can select only the current shared version. Current Page credentials, workspace rights,
 run consent, feature flags, selection mode and selected source bytes are checked
 again after parsing, rendering and response encoding, before delivery. Missing
 or private reader pins return 404. Unsupported source and text overflow return

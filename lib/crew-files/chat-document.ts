@@ -63,11 +63,19 @@ export async function openChatDocument(args: { workspaceId: string; agentId: str
   }
 }
 
-/** "Share as artifact": the one action that puts a chat file's document into Artifacts. */
-export async function shareChatDocument(args: { workspaceId: string; agentId: string; chatId: string; attachmentId: string }): Promise<{ pageId: string } | { error: string }> {
-  const res = await apiFetch(href(args.workspaceId, args.agentId, args.chatId, args.attachmentId, "/share"), { method: "POST", cache: "no-store" })
-  const body: { page_id?: unknown; error?: unknown } = await res.json().catch(() => ({}))
+/**
+ * "Share as artifact": the one action that puts a chat file's document into Artifacts.
+ * `confirm` asks the person about a Sheet with formulas Crewship cannot calculate; the
+ * error is empty when they decided not to share it.
+ */
+export async function shareChatDocument(args: { workspaceId: string; agentId: string; chatId: string; attachmentId: string; confirm?: (message: string) => Promise<boolean> }, anyway?: string): Promise<{ pageId: string } | { error: string }> {
+  const res = await apiFetch(href(args.workspaceId, args.agentId, args.chatId, args.attachmentId, "/share"), { method: "POST", cache: "no-store",
+    ...(anyway ? { headers: { "Content-Type": "application/json" }, body: JSON.stringify({ share_anyway: anyway }) } : {}) })
+  const body: { page_id?: unknown; error?: unknown; code?: unknown; version?: unknown } = await res.json().catch(() => ({}))
   if (res.ok && typeof body.page_id === "string") return { pageId: body.page_id }
+  // A version saved while the person decided is asked about again.
+  if (args.confirm && res.status === 409 && body.code === "share_unconfirmed" && typeof body.error === "string" && typeof body.version === "string" && body.version !== anyway)
+    return await args.confirm(body.error) ? shareChatDocument(args, body.version) : { error: "" }
   return { error: typeof body.error === "string" && body.error ? body.error : "It couldn’t be shared as an artifact." }
 }
 

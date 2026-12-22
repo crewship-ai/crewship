@@ -431,10 +431,23 @@ func (s *NativeStore) Restore(ctx context.Context, l EditLease, base, target int
 // RestoreRecorded is Restore with a record of the appended version (native is
 // the restored document).
 func (s *NativeStore) RestoreRecorded(ctx context.Context, l EditLease, base, target int64, record NativeRecord) (artifacts.VersionReceipt, error) {
+	return s.restore(ctx, l, base, target, s.authority(l.Scope, &l, "write"), record)
+}
+
+// RestoreConcurrentWorkbook is RestoreRecorded for a concurrent Workbook
+// session, which holds no lease: the exact base version alone orders its
+// writes, as in SaveConcurrentWorkbook. The caller admits the principal.
+func (s *NativeStore) RestoreConcurrentWorkbook(ctx context.Context, l EditLease, base, target int64, record NativeRecord) (artifacts.VersionReceipt, error) {
+	if s.ready() == nil && !s.Workbook() {
+		return artifacts.VersionReceipt{}, ErrNativeProfile
+	}
+	return s.restore(ctx, l, base, target, s.holderAuthority(l, "write"), record)
+}
+
+func (s *NativeStore) restore(ctx context.Context, l EditLease, base, target int64, a artifacts.VersionAuthorize, record NativeRecord) (artifacts.VersionReceipt, error) {
 	if err := s.ready(); err != nil {
 		return artifacts.VersionReceipt{}, err
 	}
-	a := s.authority(l.Scope, &l, "write")
 	m, err := s.versions.ReadVersion(ctx, nativeVersionKey(l.Scope), target, a)
 	if err != nil {
 		return artifacts.VersionReceipt{}, err

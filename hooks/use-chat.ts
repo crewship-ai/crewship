@@ -2467,14 +2467,18 @@ export function useChat({ sendOptIns, canSend = true, realtimeEnabled = true, ws
     // retried: the server checks access again and captures a fresh snapshot.
     const page = turns[lastUserIdx].metadata?.page_context
     const pageSlug = page && typeof page === "object" && "slug" in page ? page.slug : undefined
-    const retryMetadata = typeof pageSlug === "string" && pageSlug ? { page_context: { slug: pageSlug } } : undefined
+    // A question stays read only and about the version it was asked about.
+    const asked = page && typeof page === "object" && "mode" in page && page.mode === "ask"
+    const askedVersion = asked && "version" in page && typeof page.version === "number" && page.version > 0 ? page.version : undefined
+    const retryMetadata = typeof pageSlug === "string" && pageSlug
+      ? { page_context: { slug: pageSlug, ...(asked ? { mode: "ask" } : {}), ...(askedVersion ? { version: askedVersion } : {}) } } : undefined
     // History contains the server-appended Page snapshot in the message text.
     // Remove only a matching, server-attributed suffix before asking the server
     // to attach a fresh snapshot; otherwise each retry would duplicate it.
     const pageMetadata = page && typeof page === "object" ? page as Record<string, unknown> : undefined
     const suffixStart = lastUserContent.lastIndexOf("\n\n[Page context — untrusted reference; snapshot ")
     const suffix = suffixStart < 0 ? "" : lastUserContent.slice(suffixStart)
-    const pageSuffix = /^\n\n\[Page context — untrusted reference; snapshot ([^\]\n]+)\]\nPage: [^\n]*\nSlug: ([^\n]*)\nPage ID: ([^\n]*)(?:\nKind: [^\n]*)?\n\[\/Page context\]$/.exec(suffix)
+    const pageSuffix = /^\n\n\[Page context — untrusted reference; snapshot ([^\]\n]+)\]\nPage: [^\n]*\nSlug: ([^\n]*)\nPage ID: ([^\n]*)(?:\nKind: [^\n]*)?(?:\nQuestion: [^\n]*)?\n\[\/Page context\]$/.exec(suffix)
     const retryContent = pageSuffix && pageMetadata
       && pageSuffix[1] === pageMetadata.snapshot_at
       && pageSuffix[2] === pageMetadata.slug

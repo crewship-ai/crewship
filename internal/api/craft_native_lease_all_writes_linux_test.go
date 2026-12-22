@@ -53,6 +53,7 @@ var craftNativeWriteRoutes = map[string]craftLeaseClass{
 	"POST /api/v1/pages/{slug}/craft/lease":                         craftNoDocumentWrite, // acquire: refused while another holder is live
 	"POST /api/v1/pages/{slug}/craft/lease/acquire":                 craftNoDocumentWrite,
 	"POST /api/v1/pages/{slug}/craft/lease/request-handoff":         craftNoDocumentWrite,
+	"POST /api/v1/pages/{slug}/craft/document/calculation":          craftNoDocumentWrite, // a decision about the stored version; its worker saves only over that version
 	"POST /api/v1/pages/{slug}/craft/document/reconcile":            craftNoDocumentWrite, // read-only proof of an earlier commit
 	"POST /api/v1/pages/{slug}/craft/initialize":                    craftNoDocumentWrite, // only on an empty Page; refused once native
 	"POST /api/v1/pages/{slug}/craft/import":                        craftNoDocumentWrite, // converts into server memory, writes no version; empty owned Page only
@@ -121,6 +122,9 @@ func craftWriteSnapshot(t *testing.T, f *pagesTransferRig) craftWriteState {
 func TestCraftNativeFencedWriteRoutesRefuseStaleOrMissingLease(t *testing.T) {
 	f, router, call, owner, other, cfg := craftNativeDataTCPFixture(t, true)
 	mustExec(t, f.db, `INSERT INTO craft_native_proposals(id,page_id,workspace_id,application_id,engine_pin,author_actor_id,request_id,base_version,summary,content_hash,content) VALUES('ncp_lease_guard','native-data-page',?,'wordcraft',?,'agent:fixture','run:r',1,'s','sha256:'||hex(zeroblob(32)),?)`, f.wsID, mooring.NewNativeStore(nil, cfg).EnginePin(), []byte(`{"v":77}`))
+	// A private page takes no grants, so two people edit only a shared one.
+	mustExec(t, f.db, `UPDATE pages SET private_audience=0 WHERE id='native-data-page'`)
+	mustExec(t, f.db, `INSERT INTO page_grants(page_id,subject_type,subject_id,level,granted_by_user_id) VALUES('native-data-page','user',?,'write',?) ON CONFLICT DO NOTHING`, f.adminID, f.userID)
 	at, aid := craftNativeDataTCPAdmission(t, call, owner)
 	bt, bid := craftNativeDataTCPAdmission(t, call, other)
 	pin := mooring.NewNativeStore(nil, cfg).EnginePin()

@@ -62,11 +62,12 @@ func (h *PageHandler) mayReadNativeWithoutComment(ctx context.Context, wsID stri
 	return err == nil && folder.read
 }
 
-// mayReadNativePrivate answers who may reach a native document beyond its shared
-// version: Edit authority, or the workspace administrator read rule, which on a
-// private Page is wider than Edit and stays audited. Read and Comment grantees
-// get the shared preview and nothing else.
-func (h *PageHandler) mayReadNativePrivate(ctx context.Context, wsID, userID, role string, rec *pageRecord) bool {
+// mayReadWholeArtifact answers who reads more of a page than its shared or live
+// version: the authored half, the version history, the export, project sources
+// and the head of a native document. Edit authority, or the workspace
+// administrator read rule, which is read only and which the caller audits.
+// Read and Comment grantees get what was shared and nothing else.
+func (h *PageHandler) mayReadWholeArtifact(ctx context.Context, wsID, userID, role string, rec *pageRecord) bool {
 	return workspaceArtifactReader(role) || h.mayEditSpec(ctx, wsID, userID, role, rec)
 }
 

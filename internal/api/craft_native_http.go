@@ -21,13 +21,25 @@ type craftNativeSession struct {
 	memberRevision        int64
 	chatID                string
 	realtimeWrite         bool
+	realtimeRestore       bool // may write, whatever the state of the Sheet's results
 	realtimeDeadline      time.Duration
 	pin                   craftNativeDocumentPin
 	// Author-relevant user/Page generations, not the broad workspace epoch.
 	generations craftNativeGenerations
 	boot        string
 	deadline    time.Duration
+	// editor names the editor this admission belongs to when it continues an
+	// earlier one, as after a lost connection. Read it through editorID.
+	editor string
 }
+
+func (s *craftNativeSession) editorID() string {
+	if s.editor != "" {
+		return s.editor
+	}
+	return s.id
+}
+
 type craftNativeRequest struct {
 	id, target string
 	generation int64
@@ -52,6 +64,8 @@ type craftNativeHTTP struct {
 	// agentVersions wakes a document's open event streams when an agent
 	// saves a version through the Craft agent tools (craft_agent_events.go).
 	agentVersions craftAgentVersionSignal
+	// recalculations knows which Sheets wait for their formula results.
+	recalculations *sheetRecalculations
 	// agentWaiting names the agent waiting for a person's lease on a document
 	// (craft_agent_lease_wait.go); the holder's stream announces it.
 	agentWaiting craftAgentWaiting

@@ -5,13 +5,14 @@ import { Button } from "@/components/ui/button"
 import { StatusPill } from "@/components/ui/status-pill"
 import type { LibraryItem } from "../library-items"
 import { ACCESS_LEVELS_DESC, accessVia, byAccess, LEVEL_TONE, lockedReason } from "./access-reason"
-import { ACCESS_LEVEL_LABEL, ACCESS_LEVEL_MEANING, entryKey, SharingError, useAccess, useSharingHuman } from "./sharing-api"
+import { ACCESS_LEVEL_LABEL, ACCESS_LEVEL_MEANING, entryKey, SharingError, sharingMessage, useAccess, useSharingHuman } from "./sharing-api"
 import { shownLabel } from "./share-controls"
 
 export interface AccessTabProps {
   workspaceId: string
   item: LibraryItem
-  onShare: () => void
+  /** Missing for a person who may not change who opens it. */
+  onShare?: () => void
 }
 
 export function AccessTab({ workspaceId, item, onShare }: AccessTabProps) {
@@ -29,12 +30,12 @@ export function AccessTab({ workspaceId, item, onShare }: AccessTabProps) {
           {groups.length > 0 && ` · ${groups.map(g => `${g.entries.length} ${ACCESS_LEVEL_LABEL[g.level]}`).join(", ")}`}
         </p>}
       </div>
-      <Button type="button" size="sm" variant="secondary" className="h-7 text-xs" onClick={onShare}><Share2 aria-hidden className="size-3.5" />Share…</Button>
+      {onShare && <Button type="button" size="sm" variant="secondary" className="h-7 text-xs" onClick={onShare}><Share2 aria-hidden className="size-3.5" />Share…</Button>}
     </div>
 
     {access.isPending ? <p role="status" className="text-xs text-muted-foreground">Loading access…</p>
       : access.error ? <p role="alert" className="text-xs text-muted-foreground">
-        {access.error instanceof SharingError && access.error.status === 403 ? "Only people who can share this artifact see its access list." : access.error.message}
+        {access.error instanceof SharingError && access.error.status === 403 ? "Only people who can share this artifact see its access list." : sharingMessage(access.error)}
       </p>
       : groups.length === 0 ? <p className="text-xs text-muted-foreground">Nobody else can open it yet.</p>
       : groups.map(({ level, entries }) => <div key={level} role="group" aria-label={`${ACCESS_LEVEL_LABEL[level]} access`} data-level={level} className="flex flex-col gap-1">

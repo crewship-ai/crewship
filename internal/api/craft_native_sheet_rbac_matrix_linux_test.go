@@ -238,13 +238,13 @@ func sheetRBACRow(t *testing.T, codes string) map[string]int {
 func TestCraftSheetRBACMatrix(t *testing.T) {
 	//                  session read versions version proposals preview acquire reject accept save restore share release import initialize
 	const (
-		owner       = "201 200 200 200 200 404 200 200 200 200 200 200 200 202 201"
-		editor      = "201 200 200 200 200 200 200 200 200 200 200 403 200 403 403"
-		editPrivate = "201 200 200 200 200 404 200 200 200 200 200 403 200 403 403"
-		adminReads  = "201 200 200 200 200 404 403 403 403 403 403 403 403 403 403"
-		previewOnly = "201 403 403 403 403 200 403 403 403 403 403 403 403 403 403"
-		nothing     = "403 403 403 403 403 403 403 403 403 403 403 403 403 403 403"
-		guest       = "404 404 404 404 404 404 404 404 404 404 404 404 404 404 404"
+		owner           = "201 200 200 200 200 404 200 200 200 200 200 200 200 202 201"
+		editor          = "201 200 200 200 200 200 200 200 200 200 200 403 200 403 403"
+		adminReads      = "201 200 200 200 200 404 403 403 403 403 403 403 403 403 403"
+		adminSharedRead = "201 200 200 200 200 200 403 403 403 403 403 403 403 403 403"
+		previewOnly     = "201 403 403 403 403 200 403 403 403 403 403 403 403 403 403"
+		nothing         = "403 403 403 403 403 403 403 403 403 403 403 403 403 403 403"
+		guest           = "404 404 404 404 404 404 404 404 404 404 404 404 404 404 404"
 	)
 	type cell struct {
 		role, mode, state, want string
@@ -255,17 +255,11 @@ func TestCraftSheetRBACMatrix(t *testing.T) {
 	for _, role := range []string{"OWNER", "ADMIN", "MANAGER", "MEMBER", "VIEWER"} {
 		manages := role == "OWNER" || role == "ADMIN"
 		others, sharedRead := cell{role, "trusted", sheetOthers, nothing, false}, cell{role, "trusted", sheetSharedRead, previewOnly, false}
-		if role == "ADMIN" {
-			others.want, others.readAudited = adminReads, true
-		}
-		if role == "OWNER" {
-			// Today's behaviour: the workspace OWNER is a custodian of every private
-			// page for writing too (privatePageCustodian).
-			others.want, others.readAudited = editPrivate, true
-		}
 		if manages {
-			// A manager of the workspace edits every shared page.
-			sharedRead.want = editor
+			// The OWNER and ADMIN roles read, audited, and change nothing without
+			// Edit. A Read grant changes only the preview of the shared version.
+			others.want, others.readAudited = adminReads, true
+			sharedRead.want, sharedRead.readAudited = adminSharedRead, true
 		}
 		cells = append(cells,
 			cell{role, "trusted", sheetOwn, owner, false},

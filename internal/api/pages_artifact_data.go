@@ -100,7 +100,7 @@ func (h *PageHandler) artifactDataAuthority(r *http.Request, k artifacts.Version
 				}
 			}
 		}
-		if write && latest != version || !isOwner && !isAdmin && ((!isEditor && shared != version) || (isEditor && latest != version)) {
+		if write && latest != version || !isOwner && !isAdmin && ((!isEditor && shared != version) || (isEditor && !artifactEditorReads(ctx, version, latest, shared))) {
 			return "", artifacts.ErrVersionConflict
 		}
 		collections, err := artifacts.DashboardCollectionsTx(ctx, tx, k, version)

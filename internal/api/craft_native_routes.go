@@ -43,6 +43,9 @@ type CraftNativeHTTPConfig struct {
 	// SheetTrusted reports whether a Sheet document's bytes are exactly ones
 	// the server's own engine wrote with every value computed. Nil trusts none.
 	SheetTrusted func(CraftNativeDocumentProfile, []byte) bool
+	// SheetRecalculate fills in formula results a workbook does not hold. Nil
+	// leaves such Sheets as they are.
+	SheetRecalculate CraftSheetRecalculate
 	// Policy applies the instance administrator's Word, Sheet and agent
 	// settings. Nil allows everything the profiles allow (package tests).
 	Policy *craftapps.Policy
@@ -118,6 +121,10 @@ func (r *Router) registerCraftNativeRoutes() {
 	}
 	d.computed = r.craftNativeHTTPConfig.SheetComputed
 	d.trusted = r.craftNativeHTTPConfig.SheetTrusted
+	if r.pages != nil {
+		d.recalculations = newSheetRecalculations(d, r.pages.db, r.logger, r.craftNativeHTTPConfig.SheetRecalculate)
+		m.recalculations = d.recalculations
+	}
 	d.previews = newContentPreviews(r.db, r.logger)
 	d.requireWordCompatibility = r.craftNativeHTTPConfig.RequireWordCompatibility
 	for _, p := range r.craftNativeHTTPConfig.RetainedWordProfiles {
@@ -199,7 +206,7 @@ func (r *Router) registerCraftNativeRoutes() {
 	// out of the Artifacts library until it is shared as an artifact.
 	// openapi: responses 200,201,401,403,404,409,413,422,502,503,507
 	r.authedMut("POST", "/api/v1/agents/{agentId}/chats/{chatId}/attachments/{attachmentId}/document", roleSelf, d.chatAttachmentDocument)
-	// openapi: responses 200,401,403,404,503
+	// openapi: responses 200,400,401,403,404,409,503
 	r.authedMut("POST", "/api/v1/agents/{agentId}/chats/{chatId}/attachments/{attachmentId}/document/share", roleSelf, d.chatAttachmentDocumentShare)
 	// The person's answer to an agent write that changes a document's original
 	// content (craft_call needs_confirmation).
@@ -222,6 +229,12 @@ func (r *Router) registerCraftNativeRoutes() {
 	r.authedMut("POST", "/api/v1/pages/{slug}/craft/document/share", roleSelf, d.shareSnapshot)
 	// openapi: responses 200,401,403,409,422,503
 	r.mux.Handle("GET /api/v1/pages/{slug}/craft/document", authed(wsCtx(r.providerAccountPolicy(http.HandlerFunc(d.readSnapshot)))))
+	// Whether the formula results in the Sheet's current file can be used, and
+	// a person's answer when they cannot: calculate again, or edit anyway.
+	// openapi: responses 200,401,403,503
+	r.mux.Handle("GET /api/v1/pages/{slug}/craft/document/calculation", authed(wsCtx(r.providerAccountPolicy(http.HandlerFunc(d.calculation)))))
+	// openapi: responses 200,400,401,403,404,409,503
+	r.authedMut("POST", "/api/v1/pages/{slug}/craft/document/calculation", roleSelf, d.decideCalculation)
 	// openapi: responses 200,401,403,409,413,422,500,503,507
 	r.authedMut("POST", "/api/v1/pages/{slug}/craft/document/migrate-workbook", roleSelf, d.migrateWorkbook)
 	// openapi: responses 200,401,403,503

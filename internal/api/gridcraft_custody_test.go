@@ -341,6 +341,10 @@ func TestGridCraftAuthorizationAuditFailureRollsBack(t *testing.T) {
 			legacyBefore := gridcraftCount(t, f, `SELECT count(*) FROM audit_logs`)
 			chainBefore := gridcraftCount(t, f, `SELECT count(*) FROM journal_entries`)
 			mustExec(t, f.db, `CREATE TRIGGER reject_workbook_audit BEFORE INSERT ON journal_entries BEGIN SELECT RAISE(ABORT, 'audit unavailable'); END`)
+			if action == "delete" {
+				// This workbook is private, so its deletion is only in audit_logs.
+				mustExec(t, f.db, `CREATE TRIGGER reject_workbook_deletion BEFORE INSERT ON audit_logs WHEN NEW.action='artifact.orphaned_workbook_deleted' BEGIN SELECT RAISE(ABORT, 'audit unavailable'); END`)
+			}
 			switch action {
 			case "publication":
 				wantCode(t, f.do(ann, "POST", "/api/v1/pages/custody-book/workbook/editors?workspace_id=ws-old", `{"editor":"bob@ex.com","publish":true}`), 500, "publication audit fails closed")

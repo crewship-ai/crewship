@@ -73,6 +73,9 @@ type craftNativeLeaseResponse struct {
 type craftNativeLeaseBody struct {
 	Generation string `json:"generation"`
 	RequestID  string `json:"request_id"`
+	// Purpose "restore" acquires the lease of a Sheet that cannot be edited
+	// because it could not be calculated. Only a restore or an import goes through.
+	Purpose string `json:"purpose"`
 }
 
 func craftNativeGeneration(raw string) (int64, error) {
@@ -139,6 +142,11 @@ func (m *craftNativeHTTP) availability(w http.ResponseWriter, r *http.Request) {
 }
 func craftNativeHTTPError(w http.ResponseWriter, err error) {
 	if artifactStorageRefusal(w, err) {
+		return
+	}
+	var notCalculated *sheetNotCalculated
+	if errors.As(err, &notCalculated) {
+		replySheetNotCalculated(w, notCalculated)
 		return
 	}
 	if errors.Is(err, mooring.ErrEditLeaseBusy) || errors.Is(err, mooring.ErrEditLeaseStale) {
@@ -303,12 +311,28 @@ func (m *craftNativeHTTP) mutateLease(w http.ResponseWriter, r *http.Request, op
 		}
 		l = mooring.EditLease{Scope: entry.scope, Holder: p, Generation: generation}
 	}
+	if body.Purpose != "" && (body.Purpose != "restore" || operation != "acquire") {
+		replyError(w, 400, "invalid native lease request")
+		return
+	}
+	ctx := r.Context()
+	if body.Purpose == "restore" {
+		if ctx, err = m.recalculations.replacing(ctx, entry.scope, sheetPersonOf(entry)); err != nil {
+			craftNativeHTTPError(w, err)
+			return
+		}
+	} else if operation == "acquire" || operation == "request" {
+		if err = m.recalculations.gate(r.Context(), entry.scope, sheetPersonOf(entry)); err != nil {
+			craftNativeHTTPError(w, err)
+			return
+		}
+	}
 	switch operation {
 	case "acquire":
 		// The same person's earlier editor whose admission ended is replaced
 		// at the next generation. One whose stream only closed stays busy
 		// until its lease lapses, then this is an ordinary acquire.
-		l, err = m.leases.AcquireReplacingGone(r.Context(), entry.scope, p, m.sessionGone)
+		l, err = m.leases.AcquireReplacingGone(ctx, entry.scope, p, m.sessionGone)
 	case "renew":
 		l, err = m.leases.Renew(r.Context(), l)
 	case "release":

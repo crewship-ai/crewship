@@ -78,6 +78,7 @@ func (r *Router) registerInternalRoutes(pipes *PipelineHandler, oh orchestration
 	// run and that attachment (chat_attachments_internal.go).
 	chatAttach := NewInternalChatAttachmentHandler(r.db, r.logger, r.internalToken, r.storagePath)
 	chatAttach.chatDocumentExport = r.chatDocumentExport
+	chatAttach.sheetFile = r.chatSheetFile
 	r.mux.Handle("GET /api/v1/internal/agent-attachments/{attachmentId}", internalAuth(http.HandlerFunc(chatAttach.Read)))
 	r.mux.Handle("GET /api/v1/internal/agent-attachments/{attachmentId}/content", internalAuth(http.HandlerFunc(chatAttach.Content)))
 	// The run lists the files of its chat it may read (chat_attachments_list_internal.go).

@@ -9,6 +9,7 @@ import (
 
 	"github.com/crewship-ai/crewship/internal/artifactrun"
 	"github.com/crewship-ai/crewship/internal/journal"
+	"github.com/crewship-ai/crewship/internal/runauthority"
 	"github.com/crewship-ai/crewship/internal/tsformat"
 )
 
@@ -32,7 +33,8 @@ import (
 // is no human whose role could lend it), and at most run_read_limit distinct
 // artifacts per run. It writes only through a live `write` grant on the
 // artifact itself that the artifact's owner issued, re-checked on every write;
-// never through a folder. It reads (artifact_versions,
+// never through a folder. A routine a person started also needs that person's
+// own access to the artifact, asked on every use. It reads (artifact_versions,
 // artifact_files_list), publishes (artifact_publish) and removes attached files
 // (artifact_files_remove); it does not create, share, restore, comment, reply or
 // touch dashboard data or slides. It cannot add files, which needs a person's
@@ -120,6 +122,13 @@ func (h *PageHandler) lookupUnattendedRun(ctx context.Context, ws, crew, agent, 
 	err := h.db.QueryRowContext(ctx, `SELECT capability_sha256,trigger_type,source_ref FROM artifact_unattended_runs WHERE run_id=? AND workspace_id=? AND crew_id=? AND agent_id=?`, run, ws, crew, agent).Scan(&digest, &a.Trigger, &a.Source)
 	if err != nil || !artifactrun.Matches(capability, digest) {
 		return nil
+	}
+	if a.Trigger == artifactrun.TriggerRoutine {
+		starter, err := runauthority.ReadRoutineStarter(ctx, h.db, run, agent, ws)
+		if err != nil {
+			return nil
+		}
+		a.StartedBy = starter.UserID
 	}
 	return a
 }
@@ -230,10 +239,23 @@ WHERE p.id=? AND p.workspace_id=? AND p.private_audience=0 AND f.agent_access IN
 		}
 		reach = runReachFolder
 	}
+	// A routine a person started never reaches more than that person: they
+	// must read the artifact themselves, as an ordinary member. Refused like
+	// a miss, so the run learns nothing about it.
+	if ok, err := h.unattendedStarterMay(ctx, a, rec, false); err != nil {
+		return "", err
+	} else if !ok {
+		return "", errArtifactRefNotFound
+	}
 	if share {
 		return "", errArtifactProjectAccess
 	}
 	if write {
+		if ok, err := h.unattendedStarterMay(ctx, a, rec, true); err != nil {
+			return "", err
+		} else if !ok {
+			return "", errArtifactProjectAccess
+		}
 		owned, err := h.unattendedOwnerWriteGrant(ctx, a, rec)
 		if err != nil {
 			return "", err
@@ -272,6 +294,17 @@ WHERE p.id=? AND p.workspace_id=? AND p.private_audience=0 AND f.agent_access IN
 		return "", err
 	}
 	return "agent:" + a.AgentID + ":" + a.RunID, nil
+}
+
+// unattendedStarterMay: a routine a person started also needs that person's own
+// access. A webhook or a schedule has no such person and is decided by the
+// agent's access alone.
+func (h *PageHandler) unattendedStarterMay(ctx context.Context, a *artifactRunAuthority, rec *pageRecord, edit bool) (bool, error) {
+	if a.Trigger != artifactrun.TriggerRoutine {
+		return true, nil
+	}
+	may, _, err := h.routineStarterMay(ctx, a.WorkspaceID, a.RunID, a.StartedBy, rec, edit)
+	return may, err
 }
 
 // unattendedRunFrom returns the run without a human on ctx, if any.

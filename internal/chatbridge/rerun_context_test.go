@@ -59,7 +59,7 @@ func TestRerun_PageContextIsResolvedAgain(t *testing.T) {
 	}
 
 	plan, err := b.planRerun(context.Background(), baseInfo(), "user-1", chat, &ws.RerunRequest{Kind: ws.RerunAnswerAgain, TurnID: answer})
-	if err != nil || plan.pageSlug != "fleet" || plan.question != "What changed?" {
+	if err != nil || plan.page == nil || *plan.page != (pageRequest{slug: "fleet"}) || plan.question != "What changed?" {
 		t.Fatalf("the plan must split the question from its saved Page block: %+v, %v", plan, err)
 	}
 

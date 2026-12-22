@@ -23,7 +23,7 @@ import (
 
 // SheetRenderer names this renderer and its version. A change of what it
 // produces needs a new number, so that older rows are made again.
-const SheetRenderer = "sheet/1"
+const SheetRenderer = "sheet/2"
 
 const (
 	// MaxSource is the largest file a preview is made from.
@@ -51,7 +51,8 @@ var (
 
 // Sheet is the top left corner of a workbook's first visible worksheet. Every
 // cell is text as its number format shows it, in English and with a decimal
-// point; formulas show the value saved with the file.
+// point. A formula shows the value saved with the file, or its own text when the
+// file has none: programs that write workbooks often leave it out.
 type Sheet struct {
 	Sheet     string     `json:"sheet"`
 	Rows      [][]string `json:"rows"`
@@ -260,8 +261,9 @@ func readCells(f *zip.File) (*grid, bool, error) {
 				column = n
 			}
 			var stored struct {
-				Value  cellText `xml:"v"`
-				Inline richText `xml:"is"`
+				Value   cellText  `xml:"v"`
+				Inline  richText  `xml:"is"`
+				Formula *cellText `xml:"f"`
 			}
 			if err := d.DecodeElement(&stored, &start); err != nil {
 				return nil, false, part.fail()
@@ -271,6 +273,13 @@ func readCells(f *zip.File) (*grid, bool, error) {
 				value.value = stored.Inline.text()
 			} else {
 				value.value = string(stored.Value)
+			}
+			// An empty text ("str") is a result of its own.
+			if value.value == "" && stored.Formula != nil && value.kind != "str" {
+				value.kind, value.value = "str", "="+string(*stored.Formula)
+				if value.value == "=" {
+					value.value = "=…" // the text is with another cell of the same formula
+				}
 			}
 			if value.value == "" {
 				continue // only a format

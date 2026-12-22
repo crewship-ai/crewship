@@ -5,6 +5,7 @@ import { toPageView, type PageView, type WirePage } from "@/hooks/use-pages"
 // A native Word whose Craft lock was lost while edits were unsaved: the detail
 // offers the browser's local draft back, never saves it over the holder's work.
 const state = vi.hoisted(() => ({ pages: [] as PageView[], holder: null as null | { actor_id: string; display_name: string; kind: "human" }, userId: "u1" }))
+vi.mock("@/hooks/use-workspace", async original => ({ ...await original<object>(), useWorkspace: () => ({ workspaceId: "ws1", role: "ADMIN", capabilities: null, loading: false }) }))
 vi.mock("@/hooks/use-pages", async importOriginal => ({
   ...(await importOriginal<typeof import("@/hooks/use-pages")>()),
   usePages: () => ({ pages: state.pages, loading: false, error: null, refresh: vi.fn() }),

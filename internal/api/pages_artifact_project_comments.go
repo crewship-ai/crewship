@@ -242,12 +242,12 @@ func (h *PageHandler) artifactProjectComments(r *http.Request, k artifacts.Versi
 			if e != nil {
 				return e
 			}
-			latestEditor := h.artifactProjectHumanEditor(ctx, k, rec, viewer)
+			editor := h.artifactProjectHumanEditor(ctx, k, rec, viewer)
 			var latest int64
 			if e := tx.QueryRowContext(ctx, `SELECT latest_version FROM artifact_version_heads WHERE workspace_id=? AND page_id=?`, k.WorkspaceID, k.PageID).Scan(&latest); e != nil {
 				return e
 			}
-			if (!latestEditor && version != pin) || (latestEditor && version != latest) {
+			if (!editor && version != pin) || (editor && !artifactEditorReads(ctx, version, latest, pin)) {
 				return artifacts.ErrVersionNotFound
 			}
 		}

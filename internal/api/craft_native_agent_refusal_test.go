@@ -48,6 +48,7 @@ func TestCraftNativeAgentTaskRefusalNamesReason(t *testing.T) {
 		{craftNativeAgentReasonNotOwnerOrDelegated, func(t *testing.T, f fixture, _ *craftNativeAgentManager, _ *craftNativeAgentTaskRequest, _ context.Context) {
 			mustExec(t, f.rig.db, `UPDATE workspace_members SET role='ADMIN' WHERE workspace_id=? AND user_id=?`, f.a.WorkspaceID, f.a.HumanUserID)
 			mustExec(t, f.rig.db, `UPDATE pages SET owner_user_id=? WHERE id='native-agent-page'`, f.rig.adminID)
+			mustExec(t, f.rig.db, `INSERT INTO page_grants(page_id,subject_type,subject_id,level,granted_by_user_id) VALUES('native-agent-page','user',?,'write',?)`, f.a.HumanUserID, f.rig.adminID)
 		}},
 		{craftNativeAgentReasonDuplicateTask, func(t *testing.T, _ fixture, m *craftNativeAgentManager, input *craftNativeAgentTaskRequest, ctx context.Context) {
 			if _, err := m.produceTask(ctx, "@native-agent-page", *input); err != nil {

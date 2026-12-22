@@ -29,7 +29,7 @@ import (
 
 // pageSuffixRE matches the block chatbridge.pageContextBlock appends, anchored
 // at the end of the message. Same expression as use-chat.ts regenerateLastTurn.
-var pageSuffixRE = regexp.MustCompile(`^\n\n\[Page context — untrusted reference; snapshot ([^\]\n]+)\]\nPage: [^\n]*\nSlug: ([^\n]*)\nPage ID: ([^\n]*)(?:\nKind: [^\n]*)?\n\[/Page context\]$`)
+var pageSuffixRE = regexp.MustCompile(`^\n\n\[Page context — untrusted reference; snapshot ([^\]\n]+)\]\nPage: [^\n]*\nSlug: ([^\n]*)\nPage ID: ([^\n]*)(?:\nKind: [^\n]*)?(?:\nQuestion: [^\n]*)?\n\[/Page context\]$`)
 
 // retryContent derives what regenerateLastTurn resends from a stored user
 // message: its text without a matching, server-attributed Page suffix, and the
@@ -47,6 +47,20 @@ func retryContent(m map[string]any) (content, pageSlug string) {
 		content = content[:idx]
 	}
 	return content, pageSlug
+}
+
+// retryPageContext is the Page request a resend carries. A question stays read
+// only and about the version it was asked about.
+func retryPageContext(m map[string]any, slug string) map[string]any {
+	request := map[string]any{"slug": slug}
+	page := eventMeta(eventMeta(m["metadata"])["page_context"])
+	if metaStr(page, "mode") == "ask" {
+		request["mode"] = "ask"
+		if version, ok := page["version"].(float64); ok && version > 0 {
+			request["version"] = version
+		}
+	}
+	return request
 }
 
 // lastUserMessage returns the caller's newest user turn. A turn attributed to
@@ -210,7 +224,7 @@ Examples:
 		}
 		var metadata map[string]any
 		if slug != "" {
-			metadata = map[string]any{"page_context": map[string]any{"slug": slug}}
+			metadata = map[string]any{"page_context": retryPageContext(last, slug)}
 		}
 		return resendToChat(cmd, client, chatID, transcriptAgentID(messages), content, metadata)
 	},

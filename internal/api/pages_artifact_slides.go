@@ -116,7 +116,7 @@ func (h *PageHandler) artifactSlidesAuthority(r *http.Request, k artifacts.Versi
 				}
 			}
 		}
-		if !isOwner && !isAdmin && ((!isEditor && shared != version) || (isEditor && latest != version)) {
+		if !isOwner && !isAdmin && ((!isEditor && shared != version) || (isEditor && !artifactEditorReads(ctx, version, latest, shared))) {
 			return "", artifacts.VersionSelection{}, artifacts.ErrVersionNotFound
 		}
 		if lastTx != tx {

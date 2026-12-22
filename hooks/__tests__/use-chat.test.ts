@@ -527,6 +527,20 @@ describe("useChat", () => {
     expect(JSON.parse(sent.payload)).toMatchObject({ content: "Tighten the intro", metadata: { page_context: { slug: "plan" } } })
   })
 
+  it("keeps a question read only and on its version when regenerating", () => {
+    const { result } = renderHook(() =>
+      useChat({ wsUrl: "ws://localhost:8080/ws", getToken, sessionId: "s1" }),
+    )
+    const oldContent = "Why?\n\n[Page context — untrusted reference; snapshot 2026-11-08T00:00:00Z]\nPage: Plan\nSlug: plan\nPage ID: pg-1\nQuestion: about version 3; read only\n[/Page context]"
+    act(() => result.current.loadHistory([{
+      id: "old", role: "user", content: oldContent, timestamp: new Date(),
+      metadata: { page_context: { slug: "plan", page_id: "pg-1", snapshot_at: "2026-11-08T00:00:00Z", mode: "ask", version: 3 } },
+    }]))
+    act(() => result.current.regenerateLastTurn())
+    const sent = mockSend.mock.calls.map(([message]) => message).find((message) => message.type === "send_message")
+    expect(JSON.parse(sent.payload)).toMatchObject({ content: "Why?", metadata: { page_context: { slug: "plan", mode: "ask", version: 3 } } })
+  })
+
   it("sizes a Page retry with its metadata before changing the transcript", () => {
     const text = "x".repeat(60 * 1024 - checkChatMessageSize("s1", "").sizeBytes - 8)
     expect(checkChatMessageSize("s1", text).ok).toBe(true)

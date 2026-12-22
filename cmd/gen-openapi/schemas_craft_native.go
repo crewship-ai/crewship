@@ -27,10 +27,13 @@ func craftNativeSchemaCatalog() (map[string]DomainSchema, map[string]any) {
 	generationRequest["additionalProperties"] = false
 	handoffRequest := obj(map[string]any{"generation": generation(false), "request_id": str()}, "generation", "request_id")
 	handoffRequest["additionalProperties"] = false
+	acquireRequest := obj(map[string]any{"purpose": map[string]any{"type": "string", "enum": []string{"restore"}, "description": "Acquire the lease of a Sheet that cannot be edited because it could not be calculated. Only a restore or an import goes through with it."}})
+	acquireRequest["additionalProperties"] = false
 	schemas := map[string]any{
 		"NativeCraftHolder":            holder,
 		"NativeCraftRequest":           request,
 		"NativeCraftEmptyRequest":      empty,
+		"NativeCraftAcquireRequest":    acquireRequest,
 		"NativeCraftSessionRequest":    sessionRequest,
 		"NativeCraftGenerationRequest": generationRequest,
 		"NativeCraftHandoffRequest":    handoffRequest,
@@ -41,7 +44,7 @@ func craftNativeSchemaCatalog() (map[string]DomainSchema, map[string]any) {
 		"NativeCraftLease":             obj(map[string]any{"realtime_sheet": boolean(), "can_stop_agent": boolean(), "holder": nullableHolder, "mine": boolean(), "generation": generation(true), "expires_at": map[string]any{"type": "string", "format": "date-time", "nullable": true}, "can_write": boolean(), "can_share": boolean(), "can_edit": boolean(), "acquired_at": map[string]any{"type": "string", "nullable": true, "description": "Currently always null: acquisition wall time is not persisted."}, "handoff_requested_kind": map[string]any{"type": "string", "nullable": true, "enum": []any{"human", nil}}, "handoff_requested_by": map[string]any{"type": "array", "items": ref("NativeCraftRequest")}}, "holder", "mine", "generation", "expires_at", "can_stop_agent", "can_write", "can_edit", "acquired_at", "handoff_requested_kind", "handoff_requested_by", "can_share"),
 	}
 
-	schemas["NativeCraftPreview"] = obj(map[string]any{"version": generation(false), "bytes": craftDocumentResponseBytes(), "applicationId": map[string]any{"type": "string", "enum": []string{"wordcraft", "gridcraft"}}, "enginePin": str(), "editorBundle": str(), "editorURL": str(), "format": map[string]any{"type": "string", "enum": []string{"xlsx", "xlsm", "native"}}, "latest": map[string]any{"type": "boolean", "description": "Set only for a crew reader of the crew's document: the bytes are the latest saved version, not a published one."}}, "version", "bytes", "applicationId", "enginePin", "editorBundle", "editorURL")
+	schemas["NativeCraftPreview"] = obj(map[string]any{"version": generation(false), "bytes": craftDocumentResponseBytes(), "applicationId": map[string]any{"type": "string", "enum": []string{"wordcraft", "gridcraft"}}, "enginePin": str(), "editorBundle": str(), "editorURL": str(), "format": map[string]any{"type": "string", "enum": []string{"xlsx", "xlsm", "native"}}, "latest": map[string]any{"type": "boolean", "description": "Set only for a crew reader of the crew's document: the bytes are the latest saved version, not a published one."}, "calculationWarning": map[string]any{"type": "string", "description": "Sheets only: results in this version may be missing or wrong."}}, "version", "bytes", "applicationId", "enginePin", "editorBundle", "editorURL")
 	schemas["NativeCraftShareRequest"] = obj(map[string]any{"workspaceId": str(), "pageId": str(), "applicationId": str(), "enginePin": str(), "sessionId": str(), "generation": generation(false), "baseVersion": generation(false), "targetVersion": generation(false)}, "workspaceId", "pageId", "applicationId", "enginePin", "sessionId", "generation", "baseVersion", "targetVersion")
 	schemas["NativeCraftShareRequest"].(map[string]any)["additionalProperties"] = false
 	schemas["NativeCraftShareReceipt"] = obj(map[string]any{"version": generation(false), "durability": map[string]any{"type": "string", "enum": []string{"node"}}, "issuedBy": map[string]any{"type": "string", "enum": []string{"crewship"}}, "phase": map[string]any{"type": "string", "enum": []string{"shared"}}}, "version", "durability", "issuedBy", "phase")
@@ -141,7 +144,7 @@ func craftNativeSchemaCatalog() (map[string]DomainSchema, map[string]any) {
 	add("POST", "/presence", "NativeCraftPresenceRequest", "NativeCraftPresence", "200", false)
 	add("GET", "/lease", "", "NativeCraftLease", "200", true)
 	for _, suffix := range []string{"/lease", "/lease/acquire"} {
-		add("POST", suffix, "NativeCraftEmptyRequest", "NativeCraftLease", "200", true)
+		add("POST", suffix, "NativeCraftAcquireRequest", "NativeCraftLease", "200", true)
 	}
 	for _, suffix := range []string{"/lease/renew", "/lease/release"} {
 		add("POST", suffix, "NativeCraftGenerationRequest", "NativeCraftLease", "200", true)

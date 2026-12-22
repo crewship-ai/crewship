@@ -323,6 +323,7 @@ func chatAttachmentRecord(inner mooring.NativeRecord, p *chatAttachmentPublicati
 // chatAttachmentDocumentShare puts a chat file's document into the Artifacts
 // library ("Share as artifact"). Nothing else ever does. The person who made
 // it decides; it then follows the library's own sharing like any Page.
+// A Sheet follows the rule of sharing a version (shareChatDocument).
 //
 // POST /api/v1/agents/{agentId}/chats/{chatId}/attachments/{attachmentId}/document/share
 func (d *craftNativeDocumentsHTTP) chatAttachmentDocumentShare(w http.ResponseWriter, r *http.Request) {
@@ -360,8 +361,15 @@ func (d *craftNativeDocumentsHTTP) chatAttachmentDocumentShare(w http.ResponseWr
 		replyCode(w, http.StatusForbidden, "chat_owner_only", "Only the person who opened this file can share it as an artifact.")
 		return
 	}
-	if _, err = db.ExecContext(r.Context(), `UPDATE chat_attachment_documents SET shared_at = ? WHERE page_id = ? AND workspace_id = ? AND shared_at IS NULL`,
-		tsformat.Format(time.Now()), out.PageID, ws); err != nil {
+	anyway, err := readChatDocumentShare(w, r)
+	if err != nil {
+		replyError(w, http.StatusBadRequest, "invalid share request")
+		return
+	}
+	if err = d.shareChatDocument(r.Context(), mooring.EditLeaseScope{WorkspaceID: ws, ArtifactID: out.PageID}, out.Application, source.UserID, anyway); err != nil {
+		if replyChatSheetShare(w, err) {
+			return
+		}
 		replyInternalError(w, d.sharedFiles.logger, "share chat attachment document", err)
 		return
 	}

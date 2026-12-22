@@ -492,6 +492,13 @@ func (h *PageHandler) PublishProject(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer tx.Rollback()
+	if ctx, live, err := h.pageEditAuthority(r, tx, rec.ID); err != nil {
+		h.replyPageWriteRefused(w, r, tx, rec, err, "Publishing requires Page ownership or workspace administration")
+		return
+	} else if !h.mayAdministerGrants(ctx, ws, user.ID, RoleFromContext(ctx), live) {
+		h.replyPageWriteRefused(w, r, tx, rec, errPageWriteRefused, "Publishing requires Page ownership or workspace administration")
+		return
+	}
 	// The fence, before any write and inside the transaction that will do the
 	// writing. Reading `before` here rather than earlier in the request is the
 	// point: the pre-existing `WHERE spec_json=?` CAS only fenced the window

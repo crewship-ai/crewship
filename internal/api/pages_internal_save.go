@@ -31,6 +31,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -159,6 +160,17 @@ func (h *PageHandler) InternalSave(w http.ResponseWriter, r *http.Request) {
 	run, tokenless, ok := h.internalSaveRun(w, r, req.WorkspaceID, actorCrewID, req.AgentID)
 	if !ok {
 		return
+	}
+	// With the modes on, the run's own bookkeeping records the creation.
+	var makers []projectAgentRun
+	makerAgent := req.AgentID
+	if id := h.projectAgentCallingRun(r, req.WorkspaceID, actorCrewID, makerAgent); run == nil && id != "" {
+		var err error
+		if makers, err = h.projectAgentRuns(r.Context(), req.WorkspaceID, makerAgent, id); err != nil {
+			replyInternalError(w, h.logger, "resolve who a page is made for", err)
+			return
+		}
+		makers = slices.DeleteFunc(makers, func(m projectAgentRun) bool { return m.id != id })
 	}
 	if !resolveDelegatedAuthorCrew(w, r, h.db, h.logger, req.WorkspaceID, req.TargetCrewSlug, &req.CrewID) {
 		return
@@ -292,6 +304,10 @@ func (h *PageHandler) InternalSave(w http.ResponseWriter, r *http.Request) {
 			replyInternalError(w, h.logger, "record agent page create for its run", err)
 			return
 		}
+	}
+	if err := recordProjectPageCreation(r.Context(), tx, req.WorkspaceID, actorCrewID, makerAgent, pageID, makers); err != nil {
+		replyInternalError(w, h.logger, "record agent page create", err)
+		return
 	}
 	for i := range doc.Spec.Panels {
 		if err := insertPanel(r.Context(), tx, pageID, &doc.Spec.Panels[i], resolved[doc.Spec.Panels[i].ID], now, ""); err != nil {

@@ -70,6 +70,8 @@ func (e *Executor) runOutcomesGrader(ctx context.Context, step Step, workerOutpu
 		StepID:          step.ID + ":grader",
 		InvokingCrewID:  in.InvokingCrewID,
 		InvokingAgentID: in.InvokingAgentID,
+		ChatOriginID:    in.ChatOriginID,
+		StartedByUserID: in.startedByUser(),
 	}
 
 	// Resolve grader's tier ourselves so the worker's escalation

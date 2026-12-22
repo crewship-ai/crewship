@@ -4,6 +4,7 @@ import { useEffect, useMemo, useState } from "react"
 import { Check, Code2, FolderInput, Pencil, Star } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { StatusPill } from "@/components/ui/status-pill"
+import { useWorkspace } from "@/hooks/use-workspace"
 import { useSessionSafe } from "@/hooks/use-auth"
 import { useDocumentViewerRead } from "@/hooks/use-document-viewer-read"
 import { DocumentReadonly } from "@/components/features/pages/document-readonly/document-readonly"
@@ -14,6 +15,8 @@ import { useCraftLeaseState } from "@/components/features/chat/artifact-context/
 import { readLocalDraft, type LocalDraft } from "@/components/features/chat/artifact-context/craft/local-draft"
 import { LocalDraftBanner } from "@/components/features/chat/artifact-context/craft/local-draft-banner"
 import { ArtifactFrame, craftFrameStatus, type FrameAction, type FrameCrumb, type FrameCapabilities, type FrameStatus } from "./frame"
+import { ASK_DRAFT_PARAM, keepAskDraft } from "@/components/features/chat/ask-draft"
+import { readAskAdvice } from "./ask-advice"
 import { ArtifactPageContent } from "./page-content"
 import { ArtifactProject } from "@/components/features/pages/artifact-project"
 import { FramePageEditor } from "./edit/frame-page-editor"
@@ -30,6 +33,7 @@ import { KINDS, kindOf } from "./kinds"
 import { KindBadge } from "./kind-tile"
 import { DocsBody, type DocsFrameReport } from "./kinds/docs/docs-view"
 import { ShareDialog } from "./sharing/share-dialog"
+import { mayChangeAccess } from "./sharing/access-reason"
 import { AccessTab } from "./sharing/access-tab"
 import { MoveToFolderDialog } from "./sharing/bulk-actions"
 import { DesignBody, type KindFrameReport } from "./kinds/design/design-detail"
@@ -98,11 +102,16 @@ function RecoveredDraft({ userId, workspaceId, slug }: { userId: string; workspa
   </>
 }
 
-/** The existing chat, with this artifact as its context and the prompt as an unsent draft (chat-client `?page=`). */
-export function chatAskHref(workspaceId: string, slug: string, prompt: string): string {
-  const query = new URLSearchParams({ workspace_id: workspaceId, page: slug })
-  if (prompt) { query.set("prompt", prompt); query.set("draft", "1") }
-  return `/chat?${query}`
+/**
+ * A new chat with that agent and a question about this artifact, in the version
+ * on screen (chat-client `?new=1&page=`). The typed question is only named by
+ * its draft key (ask-draft.ts): question text never goes into a URL.
+ */
+export function chatAskHref(workspaceId: string, slug: string, { version, agentSlug, draftKey }: { version?: number; agentSlug?: string; draftKey?: string } = {}): string {
+  const query = new URLSearchParams({ new: "1", workspace_id: workspaceId, page: slug })
+  if (version) query.set("version", String(version))
+  if (draftKey) query.set(ASK_DRAFT_PARAM, draftKey)
+  return `/chat${agentSlug ? `/${encodeURIComponent(agentSlug)}` : ""}?${query}`
 }
 
 /** Stale or failed panels from the catalog: the only status a non-Craft item can report today. */
@@ -112,7 +121,7 @@ function catalogStatus(item: LibraryItem): FrameStatus | null {
   return null
 }
 
-function ArtifactInfo({ workspaceId, item, onShare }: { workspaceId: string; item: LibraryItem; onShare: () => void }) {
+function ArtifactInfo({ workspaceId, item, onShare }: { workspaceId: string; item: LibraryItem; onShare?: () => void }) {
   const resolved = kindOf(item)
   const facts: [string, React.ReactNode][] = [
     ["Kind", <KindBadge key="kind" resolved={resolved} />],
@@ -186,15 +195,24 @@ export function ArtifactDetail({ workspaceId, item, version, folders, onBack, fa
   const legacyWorkbook = item.kind === "sheet" && !item.native && Boolean(item.pageId)
   // A pinned address (a shared-version link) opens that version, not Latest.
   const target = useMemo(() => ({ slug: item.slug, tab: "preview" as const, ...(version === undefined ? {} : { version }) }), [item.slug, version])
+  const { role } = useWorkspace()
+  const userId = useSessionSafe()?.data?.user?.id ?? null
+  const onShare = mayChangeAccess(item, role) ? () => setDialog("share") : undefined
   const projectRef = item.pageId ? "@" + item.pageId : item.slug
   const versionHref = (pinned: number) => artifactsProjectHref(item.pageId ?? "", workspaceId, pinned)
+
+  // The version on screen, which a question is about. Content without versions
+  // (Docs, a legacy Page) and the live Design canvas name none.
+  const craftVersion = Number(craft?.version)
+  const shownVersion = kindFrame ? kindFrame.version : nativeEditor ? (Number.isSafeInteger(craftVersion) && craftVersion > 0 ? craftVersion : version)
+    : docsPage ? undefined : kindReport?.version ?? version
 
   const nativeStatus = nativeEditor && availability === "enabled" && craft ? craftFrameStatus(craft)
     : nativeEditor && (availability === "readonly" || availability === "preview") ? { key: "readonly" as const } : null
   const editAction: FrameAction[] = sourceEditor || pageEditor
     ? [{ id: "done-editing", label: "Done editing", icon: Check, onSelect: () => setEditing(false), separated: true }]
     : projectPreview && kindReport?.canWrite ? [{ id: "edit-source", label: "Edit source", icon: Code2, onSelect: () => setEditing(true), separated: true }]
-      : pageContent ? [{ id: "edit", label: "Edit", icon: Pencil, onSelect: () => setEditing(true), separated: true }]
+      : pageContent && kindReport?.canWrite ? [{ id: "edit", label: "Edit", icon: Pencil, onSelect: () => setEditing(true), separated: true }]
         : []
   const actions: FrameAction[] = [
     { id: "move", label: "Move to folder…", icon: FolderInput, onSelect: () => setDialog("move"),
@@ -209,8 +227,14 @@ export function ArtifactDetail({ workspaceId, item, version, folders, onBack, fa
     status: kindFrame ? kindFrame.status : docsPage ? docs?.status ?? null : nativeStatus ?? kindReport?.status
       ?? (sourceEditor ? null : catalogStatus(item)),
     agent: {
-      ask: { chatHref: prompt => chatAskHref(workspaceId, item.slug, prompt) },
-      permission: "The agent reads this artifact with your access. Ask changes nothing.",
+      ask: {
+        chatHref: (agentSlug, draftKey) => chatAskHref(workspaceId, item.slug, { version: shownVersion, agentSlug, draftKey }),
+        keepDraft: (key, text) => keepAskDraft(key, text, userId),
+        advice: signal => readAskAdvice(workspaceId, projectRef, signal),
+      },
+      permission: docsPage
+        ? "The agent can read this document only as far as you can, always in its newest text, even if it changes after you ask. Ask changes nothing."
+        : "The agent can read this artifact only as far as you can. Ask changes nothing.",
     },
     actions: [...actions, ...(kindFrame?.actions ?? [])],
   }
@@ -222,9 +246,9 @@ export function ArtifactDetail({ workspaceId, item, version, folders, onBack, fa
     hosted={{ readOnly: false, versionHref, onCanWrite: setProjectWrite }} />
   else if (projectPreview && item.kind === "slides") body = <SlidesBody workspaceId={workspaceId} slug={item.slug} version={version} onFrame={setKindFrame} />
   // A project whose manifest is a design system opens as a Design library. The catalog calls it an App until
-  // it is read, so the gate comes before the App and Dashboard views; any other project keeps its view.
+  // it is read, so the gate comes before the App view; any other project keeps its view.
   else if (projectPreview) body = <DesignLibraryGate workspaceId={workspaceId} target={target} onBack={onBack} onFrame={setKindFrame}>
-    <ProjectKindView workspaceId={workspaceId} target={target} kind={resolved.kind === "dashboard" ? "dashboard" : "app"} onBack={onBack} onReport={setKindReport} />
+    <ProjectKindView workspaceId={workspaceId} target={target} onBack={onBack} onReport={setKindReport} onFrame={setKindFrame} />
   </DesignLibraryGate>
   else if (pageEditor) body = <FramePageEditor workspaceId={workspaceId} pageId={item.pageId!} onLeave={reason => reason === "deleted" ? onBack() : setEditing(false)} />
   else if (pageContent) body = <ArtifactPageContent workspaceId={workspaceId} pageId={item.pageId!} onBack={onBack} onReport={setKindReport} />
@@ -244,12 +268,12 @@ export function ArtifactDetail({ workspaceId, item, version, folders, onBack, fa
   </>)
 
   return <ArtifactFrame name={item.name} kind={kindFrame?.kind ?? resolved} folder={item.folder?.name ?? null} trail={trail} caps={caps} onHome={onBack}
-    href={item.pageId ? `/artifacts/${encodeURIComponent(item.pageId)}` : undefined} onShare={() => setDialog("share")} presence={kindFrame?.presence ?? (docsPage ? docs?.presence : craftPresence.peers.length ? <DocsPresence peers={craftPresence.peers} /> : undefined)}
+    href={item.pageId ? `/artifacts/${encodeURIComponent(item.pageId)}` : undefined} onShare={onShare} presence={kindFrame?.presence ?? (docsPage ? docs?.presence : craftPresence.peers.length ? <DocsPresence peers={craftPresence.peers} /> : undefined)}
     statusActions={docsPage ? docs?.statusActions : nativeEditor ? craftLease.statusActions : undefined}
     statusFoot={docsPage && docs?.statusFoot ? docs.statusFoot : item.kind === "word" || item.kind === "sheet" ? CRAFT_LOCK_RULE : `${KINDS[resolved.kind].label}${item.sharedVersion ? ` · shared v${item.sharedVersion}` : ""}${item.ownerLabel ? ` · owned by ${item.ownerLabel}` : ""}`}
-    info={<ArtifactInfo workspaceId={workspaceId} item={item} onShare={() => setDialog("share")} />}>
+    info={<ArtifactInfo workspaceId={workspaceId} item={item} onShare={onShare} />}>
     {body}
-    {dialog === "share" && <ShareDialog workspaceId={workspaceId} item={item} open onOpenChange={open => { if (!open) setDialog(null) }} />}
+    {dialog === "share" && <ShareDialog workspaceId={workspaceId} item={item} versions={kindReport?.share} open onOpenChange={open => { if (!open) setDialog(null) }} />}
     {dialog === "move" && <MoveToFolderDialog workspaceId={workspaceId} item={item} folders={folders} open
       onOpenChange={open => { if (!open) setDialog(null) }} onDone={() => setDialog(null)} />}
   </ArtifactFrame>

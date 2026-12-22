@@ -27,6 +27,7 @@ import { usePageFolderMutations, usePageFolders, type PageFolderView } from "@/h
 import { useWordDocumentCreation } from "@/components/features/pages/use-word-document-creation"
 import {
   ARTIFACT_KINDS,
+  artifactKind,
   artifactKindOfPage,
   comingKinds,
   creatableKinds,
@@ -50,9 +51,9 @@ const SEARCH_FROM = 12
 function startOptions(kind: ArtifactKindEntry): SegmentedOption<Start>[] {
   if (kind.make === "canvas") return [{ value: "blank", label: "Blank canvas" }]
   if (kind.make === "upload") return [{ value: "upload", label: "Upload a file" }, ...(kind.sample ? [{ value: "sample" as const, label: "Sample file" }] : [])]
-  if (kind.make === "agent") return [{ value: "describe", label: "Describe it" }, { value: "tmpl", label: "From template" }]
+  if (kind.make === "agent") return [{ value: "describe", label: "Describe it" }, { value: "tmpl", label: "From template" }, ...(kind.key === "project" ? [{ value: "blank" as const, label: "Empty, with panels" }] : [])]
   const tmpl: SegmentedOption<Start> = { value: "tmpl", label: "From template", disabled: true, title: "Coming" }
-  if (kind.make === "panels") return [{ value: "blank", label: "Empty page" }, tmpl]
+  if (kind.make === "panels") return [{ value: "blank", label: "Empty, with panels" }, tmpl]
   return [
     { value: "blank", label: "Blank" },
     tmpl,
@@ -79,8 +80,10 @@ function freeSlug(name: string, fallback: string, pages: readonly PageView[]): s
 function agentPrompt(kind: ArtifactKindEntry, start: Start, name: string, prompt: string, template: string): string {
   const noun = (kind.newLabel ?? kind.label).toLowerCase()
   const named = name ? ` "${name}"` : ""
-  if (start === "tmpl") return `Create a ${noun} from the ${template} template${name ? ` named "${name}"` : ""}`
-  return prompt ? `Create a ${noun}${named}: ${prompt}` : `Create a ${noun}${named}`
+  const a = /^[aeiou]/.test(noun) ? "an" : "a"
+  if (start === "tmpl" && kind.dataTemplates?.includes(template)) return `Create ${a} ${noun} with live data from the ${template} template${name ? ` named "${name}"` : ""}`
+  if (start === "tmpl") return `Create ${a} ${noun} from the ${template} template${name ? ` named "${name}"` : ""}`
+  return prompt ? `Create ${a} ${noun}${named}: ${prompt}` : `Create ${a} ${noun}${named}`
 }
 
 interface Created { slug: string; pagesVersion: number; /** The Page ID when the server confirmed it. */ id?: string }
@@ -151,7 +154,7 @@ function NewArtifactForm({ workspaceId, onOpenChange, defaultFolderSlug, default
     return creatable.filter(k => [k.label, k.newLabel ?? "", k.description, ...k.templates].join(" ").toLowerCase().includes(q))
   }, [creatable, query])
 
-  const duplicate = trimmed && kind ? pages.find(p => artifactKindOfPage(p) === kind.key && (p.folder?.slug ?? "") === (folder?.slug ?? "") && p.name.trim().toLowerCase() === trimmed.toLowerCase()) : undefined
+  const duplicate = trimmed && kind ? pages.find(p => artifactKind(artifactKindOfPage(p)).label === kind.label && (p.folder?.slug ?? "") === (folder?.slug ?? "") && p.name.trim().toLowerCase() === trimmed.toLowerCase()) : undefined
 
   // Word never sends the Doc format: that opens as Docs. With only the Doc
   // format and commands confirmed, Word uses commands (#5153 review).
@@ -247,7 +250,8 @@ function NewArtifactForm({ workspaceId, onOpenChange, defaultFolderSlug, default
   const canSubmit = Boolean(kind) && !busy && (created ? true
     : kind?.live(caps) === true && (handoff ? start === "tmpl" || Boolean(prompt.trim() || trimmed)
     : Boolean(trimmed) && (!kind?.craftApp || start === "sample" || (Boolean(file) && Boolean(file && craftFileAppFor(file.name)?.id === kind.craftApp) && (file?.size ?? 0) <= 32 * 1024 * 1024)) && (kind?.key !== "word" || (word.allowed && wordFormatAvailable)) && (kind?.key !== "sheet" || (word.allowed && word.availability.gridcraftNative === true && (start !== "upload" || (Boolean(file) && (file?.size ?? 0) <= workbookUploadLimitBytes())))) && (kind?.key !== "docs" || (word.allowed && word.availability.data === true))))
-  const primaryLabel = created ? "Open it" : start === "upload" && busy ? "Uploading…" : start === "upload" && !word.retrying ? "Upload and open" : handoff ? "Continue in chat" : busy ? "Creating…" : word.retrying && (kind?.key === "word" || kind?.key === "sheet" || kind?.key === "docs") ? "Retry initialization" : kind?.make === "panels" ? "Create page" : "Create and edit"
+  const panels = kind?.make === "panels" || kind?.make === "agent" && start === "blank"
+  const primaryLabel = created ? "Open it" : start === "upload" && busy ? "Uploading…" : start === "upload" && !word.retrying ? "Upload and open" : handoff ? "Continue in chat" : busy ? "Creating…" : word.retrying && (kind?.key === "word" || kind?.key === "sheet" || kind?.key === "docs") ? "Retry initialization" : panels ? "Create app" : "Create and edit"
   const cancelled = create.error?.name === "AbortError"
   const refusal = cancelled ? "The upload was cancelled. The empty Sheet was created: choose the file again to continue, or open it from the library." : created ? `${created.name} was created but not put in ${created.folder}: ${created.error}` : create.error?.message ?? null
 
@@ -301,7 +305,7 @@ function NewArtifactForm({ workspaceId, onOpenChange, defaultFolderSlug, default
         </div>
 
         {start === "describe" && <CreateSurfaceField label={kind.make === "edit" ? "What should the first draft contain?" : "What should it contain?"} htmlFor="new-artifact-prompt"
-          hint={`Opens chat with this as a draft. Send it with New ${kind.make === "edit" ? "Word" : "Project"} picked under + › New artifact.`}>
+          hint={`Opens chat with this as a draft. Send it with New ${kind.make === "edit" ? "Word" : "App"} picked under + › New artifact.`}>
           <Textarea id="new-artifact-prompt" rows={3} value={prompt} placeholder={kind.starterPrompts[0]} onChange={e => setPrompt(e.target.value)} />
         </CreateSurfaceField>}
         {start === "tmpl" && <div role="group" aria-label="Templates" className="flex flex-wrap gap-1.5">
@@ -339,8 +343,8 @@ function NewArtifactForm({ workspaceId, onOpenChange, defaultFolderSlug, default
             <Button type="button" size="sm" variant="outline" className="h-7 text-xs" onClick={() => importAbort.current?.abort()}>Cancel</Button>
           </div>}
         </div>}
-        {start === "blank" && <p className="text-micro text-muted-foreground-soft">{kind.make === "panels"
-          ? "An empty Page. Crews add panels on their next run."
+        {start === "blank" && <p className="text-micro text-muted-foreground-soft">{panels
+          ? "An empty App. Crews add panels on their next run."
           : kind.make === "canvas" ? "A shared canvas with live presence and retained versions."
           : kind.key === "docs" ? "A blank document. Share it to write together."
           : `Opens with you holding the lock. Nobody else sees it until you share a version.`}</p>}
@@ -352,7 +356,7 @@ function NewArtifactForm({ workspaceId, onOpenChange, defaultFolderSlug, default
       <Button type="button" size="sm" variant="outline" className="h-7 text-xs" disabled={discarding} onClick={() => void discardEmpty()}>{discarding ? "Deleting…" : "Delete the empty Sheet"}</Button>
     </div>}
     <CreateSurfaceFooter
-      hint={kind?.key === "docs" ? "Write together · versions" : kind?.make === "canvas" ? "Collaborative canvas · versions" : kind?.make === "edit" ? "One editor at a time · versions" : kind?.make === "panels" ? "Panels · no versions" : "Versions · comments for the agent"}
+      hint={kind?.key === "docs" ? "Write together · versions" : kind?.make === "canvas" ? "Collaborative canvas · versions" : kind?.make === "edit" ? "One editor at a time · versions" : panels ? "Panels · no versions" : "Versions · comments for the agent"}
       onCancel={busy ? undefined : close} guardCancel={false}
       primaryLabel={primaryLabel} primaryDisabled={!canSubmit} busy={busy} onPrimary={() => void submit()} />
   </CreateSurface>

@@ -67,7 +67,7 @@ func artifactFilesSchemaCatalog() (map[string]DomainSchema, map[string]any) {
 			"required_free_bytes": integer(0, "Free disk space the server needs for artifact_files_disk."),
 		}, "error"),
 	}
-	version := map[string]any{"name": "version", "in": "query", "schema": integer(1, ""), "description": "Exact version. The owner and workspace administrators may read any, an editor the latest, other readers and Guests the shared one. Without it the caller's default version is used."}
+	version := map[string]any{"name": "version", "in": "query", "schema": integer(1, ""), "description": "Exact version. The owner and workspace administrators may read any, an editor the latest or the shared one, other readers and Guests the shared one. Without it the caller's default version is used."}
 	errorStatuses := []string{"400", "401", "403", "404", "500", "503"}
 	const base = "/api/v1/pages/{slug}/artifact/files"
 	routes := map[string]DomainSchema{

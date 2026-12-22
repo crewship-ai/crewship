@@ -166,8 +166,13 @@ func pagesSchemaCatalog() map[string]DomainSchema {
 			"description": "The CALLER's paths to the page, in the index's vocabulary and order: `owner`, `role`, `crew:<slug>`, `panel_crew:<slug>`, `folder:<slug>`, `grant`. Never empty — no path is the 404."},
 		"folder": map[string]any{"type": "string", "description": "The slug of the folder the page is in; absent when unfiled."},
 		"shared": map[string]any{"type": "string", "enum": []string{"none", "people", "crews", "people_and_crews", "workspace"}, "description": "The folder's sharing label; absent when unfiled."},
+		"ask": obj(map[string]any{
+			"agents": map[string]any{"type": "array", "items": obj(map[string]any{"id": str(), "slug": str(), "name": str()}),
+				"description": "Agents that could read this page for the caller, read only, from the caller's own new chat. Checked again when the message is sent."},
+			"reason": map[string]any{"type": "string", "enum": []string{"agent_access_off", "agent_policy", "unsupported", "personal_only", "role_only", "no_agents"}, "description": "Why `agents` is empty; absent otherwise."},
+		}),
 	})
-	accessMe["required"] = []string{"page", "subject_type", "subject_id", "label", "paths"}
+	accessMe["required"] = []string{"page", "subject_type", "subject_id", "label", "paths", "ask"}
 
 	// The page's own icon and colour (#2563): the folder's vocabulary exactly,
 	// stored on the row, never in the spec — a rollback restores the contract,

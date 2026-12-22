@@ -510,7 +510,7 @@ func (r *OrchestratorRunner) RunStep(ctx context.Context, req AgentStepRequest) 
 	childRunID := generateRunID()
 	runReq.RunID = childRunID
 	ctx = runauthority.WithOriginID(ctx, req.ChatOriginID)
-	if err := r.resolver.CreateRun(ctx, childRunID, agentID, chatID, req.WorkspaceID, "ROUTINE", map[string]interface{}{"pipeline_id": req.PipelineID, "pipeline_run_id": req.PipelineRunID, "step_id": req.StepID}); err != nil {
+	if err := r.resolver.CreateRun(ctx, childRunID, agentID, chatID, req.WorkspaceID, "ROUTINE", routineStepMetadata(req)); err != nil {
 		return AgentStepResult{}, fmt.Errorf("admit routine child: %w", err)
 	}
 	// #5339: record this run without a human before its agent starts (see

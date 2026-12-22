@@ -253,6 +253,24 @@ func (h *PageHandler) ArtifactProjectTool(w http.ResponseWriter, r *http.Request
 		replyError(w, 403, "current artifact run authority required")
 		return
 	}
+	if scoped && questionToolReads[body.Operation] {
+		if body.Payload, err = h.questionToolPayload(r.Context(), a, body.Slug, body.Payload); err != nil {
+			if !replyQuestionVersion(w, err) {
+				artifactProjectError(w, err)
+			}
+			return
+		}
+		var asked struct {
+			Version int64 `json:"version"`
+		}
+		_ = json.Unmarshal(body.Payload, &asked) // the operation's own decoder refuses a malformed one
+		ctx, err := h.withQuestionRead(r.Context(), a, body.Slug, asked.Version)
+		if err != nil {
+			artifactProjectError(w, err)
+			return
+		}
+		r = r.WithContext(ctx)
+	}
 	forward := r.Clone(r.Context())
 	forward.Body = io.NopCloser(bytes.NewReader(body.Payload))
 	forward.ContentLength = int64(len(body.Payload))

@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/crewship-ai/crewship/internal/mooring"
 	"github.com/crewship-ai/crewship/internal/tsformat"
 )
 
@@ -32,6 +33,8 @@ const (
 	craftSheetSavedByRestore    = "restore"
 	craftSheetSavedByImport     = "import"
 	craftSheetSavedByInitialize = "initialize"
+	// the server filled in formula results; no person or agent (sheet_recalculation.go)
+	craftSheetSavedByRecalculation = "recalculation"
 	// a person accepted an agent's proposal: the agent and the proposal's request
 	// (a proposal does not keep its run)
 	craftSheetSavedByAcceptedProposal = "agent_proposal_accepted"
@@ -65,6 +68,10 @@ func recordCraftSheetSaved(ctx context.Context, tx *sql.Tx, s craftSheetSaved) e
 		}
 	case craftSheetSavedByAcceptedProposal:
 		if s.AgentID == "" || s.RequestID == "" || s.RunID != "" {
+			return errors.New("sheet audit: incomplete record")
+		}
+	case craftSheetSavedByRecalculation:
+		if s.UserID != "" || s.AgentID != "" || s.RunID != "" || s.RequestID != "" {
 			return errors.New("sheet audit: incomplete record")
 		}
 	case craftSheetSavedByEditor, craftSheetSavedByKeepLocal, craftSheetSavedByUndo, craftSheetSavedByRestore, craftSheetSavedByImport, craftSheetSavedByInitialize:
@@ -108,5 +115,21 @@ func recordCraftSheetSaved(ctx context.Context, tx *sql.Tx, s craftSheetSaved) e
 	key := sha256.Sum256([]byte(s.PageID + "\x00" + strconv.FormatInt(s.Version, 10)))
 	_, err = tx.ExecContext(ctx, `INSERT INTO audit_logs(id,workspace_id,user_id,action,entity_type,entity_id,metadata,created_at) VALUES(?,?,?,?,'page',?,?,?)`,
 		prefix+hex.EncodeToString(key[:16]), s.WorkspaceID, user, action, s.PageID, string(meta), tsformat.Format(time.Now().UTC()))
-	return err
+	if err != nil {
+		return err
+	}
+	switch s.Source {
+	case craftSheetSavedByEditor, craftSheetSavedByKeepLocal, craftSheetSavedByUndo, craftSheetSavedByAgent, craftSheetSavedByAcceptedProposal:
+		// Saved from the version before it, so what that one could not calculate is still there.
+		scope := mooring.EditLeaseScope{WorkspaceID: s.WorkspaceID, ArtifactID: s.PageID}
+		if err := carrySheetCalculation(ctx, tx, scope, s.Version); err != nil {
+			return err
+		}
+		if s.AgentID == "" {
+			return carrySheetConfirmation(ctx, tx, scope, s.Version)
+		}
+	case craftSheetSavedByRestore, craftSheetSavedByImport:
+		return recordSheetReplacement(ctx, tx, mooring.EditLeaseScope{WorkspaceID: s.WorkspaceID, ArtifactID: s.PageID}, s.Version)
+	}
+	return nil
 }

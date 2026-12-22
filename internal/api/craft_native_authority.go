@@ -116,7 +116,7 @@ func (m *craftNativeHTTP) pageAuthorityForView(ctx context.Context, tx *sql.Tx, 
 	result.record = rec
 	result.expiry = expiry
 	result.crewRead = crewRead
-	result.privateRead = write || crewRead || m.pages.mayReadNativePrivate(ctx, scope.WorkspaceID, source.UserID, role, rec)
+	result.privateRead = write || crewRead || m.pages.mayReadWholeArtifact(ctx, scope.WorkspaceID, source.UserID, role, rec)
 	return result, nil
 }
 

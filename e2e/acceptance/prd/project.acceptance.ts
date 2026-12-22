@@ -286,11 +286,11 @@ test.describe("project", () => {
         await page.goto(`/chat?agent=${encodeURIComponent(agent.slug)}&${wsQuery(wsId)}`)
         await page.getByRole("button", { name: `New session with ${name}` }).first().click()
         // The composer has a "+ > New artifact"
-        // menu and a removable "New Project" chip; without it the old toggle button.
+        // menu and a removable "New App" chip; without it the old toggle button.
         // Detect which one this build renders instead of assuming.
         const toggle = page.getByRole("button", { name: "Create artifact project" })
         const menu = page.getByRole("button", { name: "New artifact", exact: true })
-        const chip = page.getByRole("button", { name: "Remove New Project" })
+        const chip = page.getByRole("button", { name: "Remove New App" })
         const control = await waitFor("a project creation control in the composer", 60_000, 1_000, async () => {
           if (await menu.isVisible()) return "menu" as const
           if (await toggle.isVisible()) return "toggle" as const

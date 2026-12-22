@@ -3,8 +3,8 @@ import { test, expect, type Page } from "@playwright/test"
 // Harbor 4 acceptance for Artifacts on a real server: the section opens on All
 // artifacts (no Home); Kinds in the panel filter the list; a row opens its
 // detail under the row (no side peek) and Open there opens the artifact; the
-// open artifact is a level of the panel ("‹ Dashboards", its name, the list it
-// came from) and the top bar reads Artifacts › Dashboards › name with every
+// open artifact is a level of the panel ("‹ Apps", its name, the list it
+// came from) and the top bar reads Artifacts › Apps › name with every
 // crumb a link. The spec makes two throwaway dashboards and deletes them.
 // Run against a dev server:
 //   PLAYWRIGHT_BASE_URL=https://crewship-devN.example E2E_EMAIL=… E2E_PASSWORD=… \
@@ -77,9 +77,9 @@ test.describe("Harbor 4 Artifacts", () => {
       await expect(panel(page).getByRole("tab", { name: /^Home/ })).toHaveCount(0)
 
       // Kinds filter the list from the panel.
-      await panel(page).getByRole("button", { name: /^Dashboards/ }).click()
-      await expect(page).toHaveURL(/kind=dashboard/)
-      await expect(crumbs(page)).toHaveText(["Dashboards"])
+      await panel(page).getByRole("button", { name: /^Apps/ }).click()
+      await expect(page).toHaveURL(/kind=app/)
+      await expect(crumbs(page)).toHaveText(["Apps"])
       const list = page.getByRole("list", { name: "Artifacts" })
       await expect(list.getByRole("button", { name: new RegExp(alpha.name) })).toBeVisible()
 
@@ -89,27 +89,27 @@ test.describe("Harbor 4 Artifacts", () => {
       await expect(detail).toBeVisible()
       await expect(page.getByRole("complementary", { name: "Preview" })).toHaveCount(0)
       await detail.getByRole("button", { name: /^Open$/ }).click()
-      await expect(page).toHaveURL((u) => u.pathname === `/artifacts/${alpha.id}` && u.searchParams.get("kind") === "dashboard")
+      await expect(page).toHaveURL((u) => u.pathname === `/artifacts/${alpha.id}` && u.searchParams.get("kind") === "app")
 
-      // The open artifact is a level of the panel: ‹ Dashboards, its name, the list to move along.
+      // The open artifact is a level of the panel: ‹ Apps, its name, the list to move along.
       const level = panel(page).locator("[data-slot=artifact-level]")
       await expect(level.getByRole("heading", { name: alpha.name })).toBeVisible()
-      await expect(level.getByRole("button", { name: "Back to Dashboards" })).toBeVisible()
-      await expect(crumbs(page)).toHaveText(["Dashboards"])
+      await expect(level.getByRole("button", { name: "Back to Apps" })).toBeVisible()
+      await expect(crumbs(page)).toHaveText(["Apps"])
       await expect(page.getByRole("button", { name: `${alpha.name}, artifact menu` })).toBeVisible()
-      await level.getByRole("navigation", { name: "Dashboards" }).getByRole("button", { name: new RegExp(beta.name) }).click()
+      await level.getByRole("navigation", { name: "Apps" }).getByRole("button", { name: new RegExp(beta.name) }).click()
       await expect(page).toHaveURL((u) => u.pathname === `/artifacts/${beta.id}`)
       await expect(level.getByRole("heading", { name: beta.name })).toBeVisible()
 
       // The crumb leads back to the filtered list; Back returns to the artifact.
-      await page.locator("[data-slot=frame-crumb]", { hasText: "Dashboards" }).click()
-      await expect(page).toHaveURL((u) => u.pathname === "/artifacts" && u.searchParams.get("kind") === "dashboard")
+      await page.locator("[data-slot=frame-crumb]", { hasText: "Apps" }).click()
+      await expect(page).toHaveURL((u) => u.pathname === "/artifacts" && u.searchParams.get("kind") === "app")
       await page.goBack()
       await expect(page).toHaveURL((u) => u.pathname === `/artifacts/${beta.id}`)
       // ‹ in the panel does the same.
-      await level.getByRole("button", { name: "Back to Dashboards" }).click()
-      await expect(page).toHaveURL((u) => u.pathname === "/artifacts" && u.searchParams.get("kind") === "dashboard")
-      await expect(crumbs(page)).toHaveText(["Dashboards"])
+      await level.getByRole("button", { name: "Back to Apps" }).click()
+      await expect(page).toHaveURL((u) => u.pathname === "/artifacts" && u.searchParams.get("kind") === "app")
+      await expect(crumbs(page)).toHaveText(["Apps"])
 
       // The section's name in the top bar opens its first list.
       await expect(page.locator("[data-slot=area-crumb-link]")).toHaveAttribute("href", "/artifacts")

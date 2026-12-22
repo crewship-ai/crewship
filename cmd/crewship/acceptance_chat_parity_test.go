@@ -502,7 +502,7 @@ func TestAcceptance_Run_PageSendsOnlyTheSlug(t *testing.T) {
 	}
 	page, _ := m.Metadata["page_context"].(map[string]any)
 	if len(page) != 1 || page["slug"] != "fleet" {
-		t.Errorf("page_context = %v, want exactly {slug: fleet} (chatbridge.requestedPageSlug refuses anything else)", m.Metadata["page_context"])
+		t.Errorf("page_context = %v, want exactly {slug: fleet} (chatbridge.requestedPage refuses anything else)", m.Metadata["page_context"])
 	}
 }
 

@@ -221,5 +221,7 @@ describe("phone detail header", () => {
     expect(src).toMatch(/data-phone-back/)
     expect(toolbar).toMatch(/data-slot="area-crumb"/)
     expect(css).toMatch(/header:has\(\[data-phone-back\]\) \[data-slot="area-crumb"\]\s*\{\s*display:\s*none/)
+    // An open artifact also takes the room of the list button and Search, or its name has none.
+    expect(css).toMatch(/header:has\(\[data-phone-item\]\) \[data-phone-list\]\s*\{\s*display:\s*none/)
   })
 })

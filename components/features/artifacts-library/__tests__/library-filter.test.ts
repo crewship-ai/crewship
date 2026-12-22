@@ -66,7 +66,8 @@ describe("library filters", () => {
   })
 
   it("filters by facets and folder, Unfiled as an empty slug", () => {
-    expect(filter({ kinds: ["dashboard"] })).toEqual(["weekly"])
+    expect(filter({ q: "kind:dashboard" })).toEqual(["weekly"])
+    expect(filter({ kinds: ["app"] })).toContain("weekly")
     expect(filter({ access: ["private"] })).toEqual(["draft"])
     expect(filter({ version: ["shared"], folder: "sales" })).toEqual(["site"])
     expect(filter({ folder: "", kinds: ["word"] })).toEqual(["brief"])
@@ -89,8 +90,8 @@ describe("library filters", () => {
 
   it("counts a facet's values with the other facets applied", () => {
     const counts = facetCounts(items, { ...EMPTY_FILTERS, view: "all", kinds: ["app"] })
-    expect(counts.kinds).toEqual([["dashboard", 1], ["app", 5], ["word", 1]])
-    expect(counts.access).toEqual([["open", 4], ["private", 1]])
+    expect(counts.kinds).toEqual([["app", 6], ["word", 1]])
+    expect(counts.access).toEqual([["open", 5], ["private", 1]])
   })
 
   it("sorts and groups", () => {
@@ -109,26 +110,35 @@ describe("kinds from the selected version's profile", () => {
   ].map(toPageView))
   const only = (kinds: LibraryFilters["kinds"]) => applyFilters(profiled, { ...EMPTY_FILTERS, view: "all", kinds }).map(item => item.slug).sort()
 
-  it("files an interactive app under Apps and a design system under Designs, never Dashboards", () => {
-    expect(only(["app"])).toEqual(["showcase", "site"])
+  it("files every app under Apps and a design system under Designs; kind:dashboard finds the apps with data", () => {
+    expect(only(["app"])).toEqual(["sales", "showcase", "site"])
     expect(only(["design"])).toEqual(["tokens"])
-    expect(only(["dashboard"])).toEqual(["sales"])
-    expect(facetCounts(profiled, { ...EMPTY_FILTERS, view: "all" }).kinds).toEqual([["dashboard", 1], ["design", 1], ["app", 2]])
+    const search = (q: string) => applyFilters(profiled, { ...EMPTY_FILTERS, view: "all", q }).map(item => item.slug).sort()
+    expect(search("kind:dashboard")).toEqual(["sales"])
+    expect(search("kind:dashboards")).toEqual(["sales"])
+    expect(search("kind:dashboard kind:design")).toEqual(["sales", "tokens"])
+    expect(facetCounts(profiled, { ...EMPTY_FILTERS, view: "all" }).kinds).toEqual([["design", 1], ["app", 3]])
     expect(applyFilters(profiled, { ...EMPTY_FILTERS, view: "all", q: "kind:designs" }).map(item => item.slug)).toEqual(["tokens"])
-    expect(groupItems(profiled, "kind").map(group => [group.label, group.items.map(item => item.slug).sort()])).toEqual([["Apps", ["showcase", "site"]], ["Designs", ["tokens"]], ["Dashboards", ["sales"]]])
+    expect(groupItems(profiled, "kind").map(group => [group.label, group.items.map(item => item.slug).sort()])).toEqual([["Apps", ["sales", "showcase", "site"]], ["Designs", ["tokens"]]])
   })
 
   it("reads older storage words in a saved link as the kind they show as", () => {
-    expect(filtersFromParams(new URLSearchParams("kind=project,page,dashboard")).kinds).toEqual(["app", "dashboard"])
+    expect(filtersFromParams(new URLSearchParams("kind=project,page,dashboard")).kinds).toEqual(["app"])
     expect(filtersFromParams(new URLSearchParams("kind=apps,design")).kinds).toEqual(["app", "design"])
-    // A Page with panels and a Dashboard both show as Dashboards: one kind, not two.
-    expect(filtersFromParams(new URLSearchParams("kind=page,dashboard")).kinds).toEqual(["dashboard"])
+    // A link to Dashboards alone still lists only the apps with data, as a search the person can clear.
+    for (const kind of ["dashboard", "page,dashboard"]) {
+      const old = filtersFromParams(new URLSearchParams({ kind, q: "sales" }))
+      expect(old).toMatchObject({ kinds: [], q: "kind:dashboard sales" })
+      expect(filtersFromParams(filtersToParams(old))).toEqual(old)
+      expect(applyFilters(profiled, { ...old, view: "all" }).map(item => item.slug)).toEqual(["sales"])
+      expect(serverCatalogParams({ ...old, view: "all" }, "updated")).toBeNull()
+    }
   })
 })
 
 describe("filters in the URL", () => {
   it("round-trips every filter and leaves defaults and other parameters alone", () => {
-    const filters: LibraryFilters = { view: "all", q: "kind:word plan", kinds: ["word", "dashboard"], access: ["private"], version: ["unshared"], owners: ["You"], folder: "" }
+    const filters: LibraryFilters = { view: "all", q: "kind:word plan", kinds: ["word", "app"], access: ["private"], version: ["unshared"], owners: ["You"], folder: "" }
     const params = filtersToParams(filters, new URLSearchParams("workspace_id=ws1&item=brief"))
     expect(params.get("workspace_id")).toBe("ws1")
     expect(params.get("item")).toBe("brief")
@@ -201,9 +211,9 @@ describe("Harbor 4 path", () => {
 
   it("names the view, the folder and one kind, each step opening its own level", () => {
     expect(libraryTrail(EMPTY_FILTERS, name).map(step => step.label)).toEqual(["All artifacts"])
-    const deep: LibraryFilters = { ...EMPTY_FILTERS, view: "mine", folder: "lab", kinds: ["dashboard"], q: "q3" }
+    const deep: LibraryFilters = { ...EMPTY_FILTERS, view: "mine", folder: "lab", kinds: ["app"], q: "q3" }
     const trail = libraryTrail(deep, name)
-    expect(trail.map(step => step.label)).toEqual(["Mine", "Lab", "Dashboards"])
+    expect(trail.map(step => step.label)).toEqual(["Mine", "Lab", "Apps"])
     expect(trail[0].filters).toEqual({ ...EMPTY_FILTERS, view: "mine" })
     expect(trail[1].filters).toEqual({ ...EMPTY_FILTERS, view: "mine", folder: "lab" })
     // The last step is where you are: it keeps the search and facets.

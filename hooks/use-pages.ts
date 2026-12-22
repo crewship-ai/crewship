@@ -134,6 +134,8 @@ export interface WirePanel {
 
 export interface WirePage {
   created_by_test?: boolean
+  /** This person may change the Page (detail only); an administrator who only reads it gets false. */
+  can_edit?: boolean
   archived?: boolean
   archived_at?: string
   /** The panels carry their authored half: rules, actions and `public`. */

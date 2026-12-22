@@ -61,6 +61,6 @@ describe("native Craft lease controls",()=>{
  it("explains Stop editing in one sentence, on keyboard focus",()=>{
   render(<NativeCraftLeaseBar variant="inline" view={{...view,mine:true,can_write:true}} mayEdit onAction={vi.fn()}/>)
   act(()=>screen.getByRole("button",{name:"Stop editing"}).focus())
-  expect(screen.getByRole("tooltip")).toHaveTextContent("You stop editing and the agent may change the workbook again.")
+  expect(screen.getByRole("tooltip")).toHaveTextContent("You stop editing and the agent may change the file again.")
  })
 })

@@ -66,7 +66,8 @@ export function useArtifactProjectMutations(workspaceId: string, slug: string): 
   const restore = useMutation<{ version: number; actor?: string }, ArtifactRequestError, VersionBody>({ mutationFn: body => restoreArtifactVersion(workspaceId, slug, body), onSuccess })
   const share = useMutation<{ shared_version: number; url?: string }, ArtifactRequestError, VersionBody>({
     mutationFn: body => shareArtifactVersion(workspaceId, slug, body),
-    onSuccess: () => Promise.all([onSuccess(), client.invalidateQueries({ queryKey: ["pages", workspaceId] })]),
+    // The same project may be open under its slug and under @<page id>; both must show what readers now see.
+    onSuccess: () => Promise.all([client.invalidateQueries({ queryKey: [ROOT, "snapshot", workspaceId, userId] }), client.invalidateQueries({ queryKey: ["pages", workspaceId] })]),
   })
   const comment = useMutation<ArtifactComment, ArtifactRequestError, CreateArtifactCommentBody>({ mutationFn: body => createArtifactComment(workspaceId, slug, body), onSuccess })
   return { restore, share, comment }

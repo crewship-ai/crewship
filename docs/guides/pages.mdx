@@ -312,7 +312,7 @@ code runs, then declare the producer that door can prove.
 
 | Your producer is | It pushes through | Identity comes from | The panel must declare |
 |---|---|---|---|
-| a script on a host you control | `crewship page set <page>/<panel>` | a CLI token | `producer: script/<name>`, and the pusher is the page's owner or a workspace admin |
+| a script on a host you control | `crewship page set <page>/<panel>` | a CLI token | `producer: script/<name>`, and the pusher is the page's owner or holds a `produce` grant |
 | a step in a routine | the `page.write` verb | the run the dispatcher injected | `producer: routine/<slug>` — the routine that is running |
 | an agent inside a crew container | `PUT /pages/{page}/{panel}` on the sidecar | the agent's own token, held by the sidecar | `producer: agent/<slug>` — the agent that pushes, named by the page's owner |
 | a third-party system | a panel webhook | the webhook token, bound to one panel | whatever the human who minted the token could push themselves |
@@ -1150,6 +1150,19 @@ panels anyway, since an admin's effective role is already the max of their
 workspace and crew role — so this rule costs an admin nothing, and it closes
 the escalation path for everyone else.)
 
+### Administrators read, and edit only with Edit
+
+A workspace ADMIN or OWNER opens every page and artifact in the workspace, and
+reading somebody else's artifact is recorded in the audit log. The role alone
+does not change it: the page's name, panels and layout, its project source, a
+Document, Word file, Sheet or Design, restoring a version and accepting or
+rejecting a proposal are for the owner, the owning crew and people with
+`write`. An administrator who needs to edit gives themselves `write` in
+**Access**, and that grant is recorded like any other. A private artifact takes
+no grants: an administrator only reads it, and edits it after its ownership is
+transferred to them. Managing access, deleting, public links and transferring
+ownership stay with the administrator.
+
 The visible consequence: grant somebody `read` on a page whose panels all
 belong to crews they are not in, and they get the page with **every panel
 sealed**. That is the grant working. They were given the board, not the numbers
@@ -1161,7 +1174,10 @@ sensitive, move it to its own page.
 
 Being able to *see* a panel does not mean you can *write* it. Only the
 declared producer for a panel may push its payload — see
-[`crewship page set`](/cli/page#crewship-page-set).
+[`crewship page set`](/cli/page#crewship-page-set). For a `script` or `webhook`
+panel, the page's owner may push by hand too. Anyone else, a workspace ADMIN or
+OWNER included, needs a `produce` grant to push by hand or to issue a webhook
+for the panel. Webhooks an administrator issued earlier keep working.
 
 ### Only the owner delegates Edit to an agent
 
@@ -1185,7 +1201,7 @@ grant instead.
 The same rule covers an agent you start from a chat or from a document. The
 agent edits an artifact with your rights only while you own it. You may be able
 to edit someone else's Document, Design, Slides, Dashboard or Library project
-through a workspace admin role or an Edit grant. Even so, your agent cannot
+through an Edit grant. Even so, your agent cannot
 write it, propose changes to it or save a new version of it unless the owner
 gave that agent `write`. Your own edits are unaffected.
 

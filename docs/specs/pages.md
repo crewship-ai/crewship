@@ -295,12 +295,44 @@ architecture and reuses two systems that already exist here.
 
 ## 7. Permission model
 
+On every Page and artifact, the workspace ADMIN and OWNER roles read and do not
+write (owner decision 2026-12-22). `write` comes from owning the Page, from the
+owning crew, or from a `write` grant or folder edit; an administrator may give
+themselves that grant, which is audited. This covers the spec, rollback, project
+source, Documents, Word, Sheet, Design, restoring a version and deciding a
+proposal. An administrator's read of what only the role opens is audited.
+Granting access, deleting, public links, folders and ownership transfer keep
+their administrator guards. The Page detail carries `can_edit` for the caller.
+
+The right to write is decided twice: when the request arrives, and again in the
+transaction that stores the change. A write whose `write` was taken away in
+between is refused with 403 and stores nothing (A10).
+
+An agent reaches the project source of a Page through the crew that owns it.
+When it works for a person, that person must also be able to edit the Page, or
+the agent made the Page in the same chat or routine run and no person has edited
+it. When the chat that made it cannot be told apart from another live one, it
+does not count. The access is audited as `artifact.agent_run_accessed` with
+reach `crew`. Work handed on to another agent or a routine stays the work of the
+person who asked: the run carries where it came from. A routine a person started
+follows that person in each step; the host records them with the step's start.
+In both cases, when that person can no longer be confirmed the
+source stays closed. A run no person asked for keeps the crew's authority.
+
+A person who gives themselves Edit is named in the record of the change that did
+it: `actor_gains_edit` is true and `actor_edit_via` is `user`, `crew`,
+`workspace`, `folder` or `transfer`. This covers page grants, folder
+permissions, moving a Page into a folder and an administrator transferring a
+private artifact to themselves. A folder move and its record are one transaction: without
+the record the Page does not move.
+
 Private chat artifacts are an explicit exception to the ordinary Page role and
-grant paths described below. Their custody (write, administration) belongs only
-to the human custodian and the workspace OWNER. Their read audience is the
+grant paths described below. Only the human custodian writes them; their
+administration belongs to the custodian and the workspace OWNER. Their read audience is the
 custodian plus workspace OWNERs and ADMINs (owner decision 2026-10-30): an
-ADMIN's read is read-only and never becomes write, share, publish or custody
-power. Unauthorized reads return 404 and catalogs omit the name and entry. An
+ADMIN's or OWNER's read is read-only and never becomes write, share or publish
+power, and an ADMIN's never becomes custody. An OWNER edits a private artifact only after its
+ownership is transferred to them. Unauthorized reads return 404 and catalogs omit the name and entry. An
 OWNER or ADMIN opening another human's private output writes a content-free
 audit before metadata or content is released; unavailable audit storage refuses
 that access. Neither role's reach passes to an agent (§7.1c). Ordinary grants,
@@ -448,7 +480,7 @@ granted `produce` on one panel cannot overwrite another agent's panel on the sam
 Human artifact Project editors with a live `write` grant can read the latest
 manifest and save a complete new version using its exact `base_version`. The
 server records the editor's own identity; a competing save returns 409 without
-changing existing data. Editor reads expose only that latest manifest, not the
+changing existing data. Editor reads expose that latest manifest and, by number, the shared one, not the
 owner's history, quota or source chat. Read and Comment remain pinned to the
 shared version. Restore, selecting a shared pin and sending an owner agent task
 are separately authorized owner operations, advertised by `can_restore`,
@@ -924,7 +956,9 @@ owner on 2026-11-13.
    recorded again. Every create is recorded. If the row cannot be written, or
    is silently dropped, the access is refused. Pre-checks and capability
    probes record nothing; only the transaction that performs the access does,
-   so refused accesses and the flag off record nothing. Like admin reads of
+   so refused accesses record nothing. With the flag off, an access under an
+   exact-run consent or mandate is recorded with reach `consented`. A routine a
+   person started names them as `started_by_user_id`. Like admin reads of
    private artifacts, these rows live only in the audit log, never the
    workspace journal, so the audit listing's private-artifact audience filter
    applies: `crewship audit --action artifact.agent_run_accessed -f json`

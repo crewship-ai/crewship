@@ -297,13 +297,15 @@ func (h *PageHandler) isPageOwner(ctx context.Context, wsID, userID string, rec 
 	return err == nil
 }
 
-// mayEditSpec answers the `write` verb: add, remove and re-arrange panels.
+// mayEditSpec answers the `write` verb for every kind of page and artifact:
+// its owner, the members of its owning crew, and whoever holds Edit through a
+// page grant or a folder. The workspace OWNER and ADMIN roles are not Edit:
+// they read other people's artifacts, audited (mayReadWholeArtifact), and an
+// administrator who needs to change one gives themselves Edit, which is
+// recorded. A private page takes no grants, so only its owner edits it.
 func (h *PageHandler) mayEditSpec(ctx context.Context, wsID, userID, role string, rec *pageRecord) bool {
 	if rec.PrivateAudience {
-		return privatePageCustodian(rec, &pageViewer{UserID: userID, Role: role})
-	}
-	if canRole(role, "manage") {
-		return true
+		return rec.OwnerUserID != "" && rec.OwnerUserID == userID
 	}
 	if h.isPageOwner(ctx, wsID, userID, rec) {
 		return true
@@ -312,6 +314,7 @@ func (h *PageHandler) mayEditSpec(ctx context.Context, wsID, userID, role string
 	if err != nil {
 		return false
 	}
+	viewer.Role = role
 	grants, err := h.grantsFor(ctx, wsID, rec, viewer)
 	if err != nil {
 		return false
@@ -349,8 +352,9 @@ func (h *PageHandler) mayEditSpec(ctx context.Context, wsID, userID, role string
 //     against: `script/watch-services.sh` is a name, not a principal, and the
 //     script runs under whichever human's CLI token invoked it. The honest
 //     gate is therefore "who may act as this page's producer at all" — the
-//     page's owner, or a workspace ADMIN/OWNER, who can issue themselves the
-//     grant in one call anyway.
+//     page's owner, or, for a webhook they issued earlier, a workspace
+//     ADMIN/OWNER. What a person sends or sets up themselves is decided by
+//     mayProduceByHand, which has no role arm.
 //
 // Returns the reason on refusal so the 403, the journal entry and the owner's
 // notification all say the same thing.
@@ -384,6 +388,14 @@ func (h *PageHandler) mayProduce(ctx context.Context, wsID, userID, role string,
 		return false, "panel " + panel.PanelID + " is produced by " + panel.producerRef() +
 			"; only that producer may write it, and a human push needs an explicit produce grant"
 	}
+}
+
+// mayProduceByHand is mayProduce for a person who pushes data themselves or
+// issues a webhook that will. A workspace role reads other people's pages and
+// does not write them, so an ADMIN or OWNER needs what anybody else needs: to
+// own the page, or a produce grant.
+func (h *PageHandler) mayProduceByHand(ctx context.Context, wsID, userID string, rec *pageRecord, panel *panelRecord) (bool, string) {
+	return h.mayProduce(ctx, wsID, userID, "MEMBER", rec, panel)
 }
 
 // pageOwnerUserID returns the user to notify about something that happened to
