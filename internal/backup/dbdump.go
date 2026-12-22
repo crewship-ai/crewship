@@ -387,6 +387,7 @@ var BackupTables = []string{
 	"page_panel_data",           // FK panel_id → page_panels; FK producer_run_id → pipeline_runs
 	"page_versions",             // FK page_id → pages
 	"page_rule_authors",         // FK page_id → pages; nullable set_by_user_id → users, set_by_agent_id → agents, target_crew_id → crews
+	"page_question_holds",       // FK page_id → pages; historical message_id and chat_id
 	"page_project_builds",       // FK page_id → pages; nullable requested_by → users
 	"page_project_publications", // Build and Page rows precede immutable publications.
 	"page_project_live",
@@ -878,6 +879,9 @@ func DumpWorkspace(ctx context.Context, db *sql.DB, workspaceID string) (*DBDump
 	}
 	if dump.scope, err = reconcileWorkspaceScopeTx(ctx, tx, workspaceID, dump, filters); err != nil {
 		dump.scope = &ScopeReconciliation{SkipReason: err.Error()}
+	}
+	if err := addPageQuestionHolds(ctx, tx, workspaceID, dump); err != nil {
+		return nil, err
 	}
 	return normalizeWaitpointIdentities(dump, false), nil
 }
