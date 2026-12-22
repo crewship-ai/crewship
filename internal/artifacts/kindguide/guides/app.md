@@ -52,6 +52,8 @@ Attach binary files to the version; never embed them as base64 or link to
 
 - The App view does not display attached files yet: do not reference them from
   the HTML. Give the person the file names; `artifact_files_list` returns them.
+- A run that no person started, such as a scheduled or webhook run, cannot add
+  files (`403 person_required`). Ask a person to request it in a chat with you.
 - Attached files stay when you publish the sources. Remove one with
   `artifact_files_remove`; earlier versions keep it, so this frees no space.
 - Limits: 32 MiB per file, 64 MiB per call, 256 files and 256 MiB per version,
