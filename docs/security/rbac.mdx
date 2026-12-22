@@ -345,6 +345,7 @@ addition to the right to edit the page:
 |---|---|
 | `refresh:` | MANAGER or above, or the `routine.run` capability |
 | `wake:`, `on_failure:` | MANAGER or above, or the `issue.create` capability |
+| `public: true`, or the owner, producer or schema of a public panel | The page's owner, a MANAGER or above in the crew that owns it, a holder of that crew's Manage grant, or a workspace ADMIN or OWNER |
 
 Anyone who may edit the page may change everything else on it, and may remove a
 rule. A rule acts for the person who set it, and only while they are an active
@@ -353,7 +354,11 @@ is told why. For a page an agent saved, the person behind the run is asked. With
 no person, the crew's autonomy level decides whether the page is saved, and its
 rules may run workspace routines and create issues in the owning crew only.
 
-Specification: `docs/specs/pages.md` §7.1d.
+A public link shows a panel only while the person who marked it public may still
+publish the page and can see the panel. An agent can mark a panel, but it stays
+off public links until a person with the right approves it.
+
+Specification: `docs/specs/pages.md` §7.1d and §7.3.2.
 
 ## Internal API Authentication
 

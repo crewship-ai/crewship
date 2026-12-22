@@ -4,7 +4,7 @@ package api
 // keeps acting (docs/specs/pages.md §7.1d).
 //
 // `refresh:` runs a routine; `wake:` and `on_failure:` create an issue in a
-// crew. Setting one needs the right its author would need to do the same thing
+// crew; `public: true` shows the panel on public links. Setting one needs the right its author would need to do the same thing
 // directly, and the rule acts only while that person still holds it. Every path
 // that saves a page calls authorizePageRules before its transaction and
 // recordPageRules inside it.
@@ -38,6 +38,10 @@ const (
 	pageRuleRefresh   = "refresh"
 	pageRuleWake      = "wake"
 	pageRuleOnFailure = "on_failure"
+	// pageRulePublic is `public: true`: the panel's payload leaves the
+	// workspace on every public link of the page (§7.3.2). It never fires; who
+	// approved it is asked when a link is opened (publicPanelIDs).
+	pageRulePublic = "public"
 )
 
 // journalPageRuleHeld records a rule that matched and did not act.
@@ -62,7 +66,12 @@ func (r pageRule) key() pageRuleKey { return pageRuleKey{r.PanelID, r.Kind, r.Fi
 
 // pageRuleAuthor is who a rule acts for: a person, or the crew whose agent
 // saved it with no person behind the run. The zero value is nobody.
-type pageRuleAuthor struct{ UserID, CrewID string }
+type pageRuleAuthor struct {
+	UserID, CrewID string
+	// ByAgent marks a save made by an agent, whoever it acts for. It is never
+	// stored: an agent may mark a panel public but not approve it.
+	ByAgent bool
+}
 
 func pageRuleFingerprint(parts ...string) string {
 	raw, _ := json.Marshal(parts) // strings always marshal
@@ -76,6 +85,10 @@ func pageRulesOf(doc *pages.Document) []pageRule {
 	}
 	var out []pageRule
 	for _, p := range doc.Spec.Panels {
+		if p.Public {
+			out = append(out, pageRule{PanelID: p.ID, Kind: pageRulePublic,
+				Fingerprint: pageRuleFingerprint(p.Owner, p.Producer, string(p.Schema))})
+		}
 		if gates, err := pages.CompileWakeGates(p); err == nil {
 			for _, g := range gates {
 				out = append(out, pageRule{PanelID: p.ID, Kind: pageRuleWake, Target: g.CrewSlug, Gate: g.Index,
@@ -176,6 +189,8 @@ func (h *PageHandler) authorizePageRules(ctx context.Context, wsID string, rec *
 					}
 				}
 			}
+		} else if r.Kind == pageRulePublic && author.ByAgent {
+			planned.author = pageRuleAuthor{}
 		} else {
 			allowed, err := h.pageRuleAuthorHolds(ctx, wsID, rec, author, r)
 			if err != nil {
@@ -212,7 +227,7 @@ func (h *PageHandler) admitPageRules(w http.ResponseWriter, r *http.Request, wsI
 // token. A person whose run record has gone stale (demoted or suspended since)
 // is still the one asked about, so the save does not fall back to the crew.
 func (h *PageHandler) internalSaveRuleAuthor(r *http.Request, wsID, actorCrewID, ownerCrewID string) (pageRuleAuthor, error) {
-	crew := pageRuleAuthor{CrewID: ownerCrewID}
+	crew := pageRuleAuthor{CrewID: ownerCrewID, ByAgent: true}
 	fields := strings.Fields(r.Header.Get("Authorization"))
 	if len(fields) != 2 || h.artifactMasterToken == "" || !h.artifactRunModesOn(r.Context(), wsID) {
 		return crew, nil
@@ -228,10 +243,14 @@ func (h *PageHandler) internalSaveRuleAuthor(r *http.Request, wsID, actorCrewID,
 	if errors.Is(err, sql.ErrNoRows) || (err == nil && human == "") {
 		return crew, nil
 	}
-	return pageRuleAuthor{UserID: human}, err
+	return pageRuleAuthor{UserID: human, ByAgent: true}, err
 }
 
 func pageRuleRefusal(r pageRule) string {
+	if r.Kind == pageRulePublic {
+		return fmt.Sprintf("You cannot make panel %q public, or change the source of a public panel. "+
+			"Ask the page's owner, a manager of the crew that owns it, or a workspace admin, or save the panel without `public`.", r.PanelID)
+	}
 	if r.Kind == pageRuleRefresh {
 		return fmt.Sprintf("You cannot run routine %q, so you cannot add or change the refresh rule on panel %q. "+
 			"Ask a workspace manager or admin to do it.", r.Target, r.PanelID)
@@ -373,15 +392,23 @@ func (h *PageHandler) pageRuleHistory(ctx context.Context, pageID string) ([]pag
 // rule: the oldest of the unbroken run of versions, ending at the newest, that
 // declare it. When that run reaches the end of a trimmed history the
 // introduction itself is gone, and nobody can be named.
+//
+// A public mark reads the versions people saved, since an agent cannot approve
+// one, and keeps the oldest person still on record: a link given to somebody
+// outside keeps showing its panel, as long as that person may publish it.
 func pageRuleAuthorFromHistory(versions []pageRuleVersion, key pageRuleKey) pageRuleAuthor {
 	var author pageRuleAuthor
+	public := key.Kind == pageRulePublic
 	for _, v := range versions {
+		if public && v.author.UserID == "" {
+			continue
+		}
 		if !v.rules[key] {
 			return author
 		}
 		author = v.author
 	}
-	if len(versions) > 0 && versions[len(versions)-1].seq > 1 {
+	if !public && len(versions) > 0 && versions[len(versions)-1].seq > 1 {
 		return pageRuleAuthor{}
 	}
 	return author
@@ -392,12 +419,15 @@ func pageRuleAuthorFromHistory(versions []pageRuleVersion, key pageRuleKey) page
 // pageRuleAuthorHolds asks whether author could, right now, do what the rule
 // does.
 //
-// A person: an active member (liveContentHumanRole) who may run routines or
-// create issues — the same gates those two actions have. A crew, for a page an
+// A person: an active member (liveContentHumanRole) who may run routines,
+// create issues or publish the page — the same gates those actions have. A crew, for a page an
 // agent saved: agents run workspace routines and create issues in their own
 // crew only, so the rule may do that and no more.
 func (h *PageHandler) pageRuleAuthorHolds(ctx context.Context, wsID string, rec *pageRecord, author pageRuleAuthor, r pageRule) (bool, error) {
 	if author.CrewID != "" {
+		if r.Kind == pageRulePublic {
+			return false, nil // only a person publishes
+		}
 		var slug string
 		err := h.db.QueryRowContext(ctx,
 			`SELECT slug FROM crews WHERE id = ? AND workspace_id = ? AND deleted_at IS NULL`, author.CrewID, wsID).Scan(&slug)
@@ -415,6 +445,9 @@ func (h *PageHandler) pageRuleAuthorHolds(ctx context.Context, wsID string, rec 
 	}
 	if err != nil {
 		return false, err
+	}
+	if r.Kind == pageRulePublic {
+		return h.mayPublishPage(ctx, wsID, author.UserID, role, rec)
 	}
 	capability := CapabilityIssueCreate
 	if r.Kind == pageRuleRefresh {

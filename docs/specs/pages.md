@@ -933,7 +933,8 @@ owner on 2026-11-13.
 ### 7.1d Rules that act outside the page
 
 Three panel fields do something outside the page: `refresh:` runs a routine, `wake:` and
-`on_failure:` create an issue in a crew. Editing the page is authority over its arrangement; these
+`on_failure:` create an issue in a crew. (`public:` is the fourth declaration with its own right;
+§7.3.2 rule 2 has its terms.) Editing the page is authority over its arrangement; these
 fields also need the right to do the same thing directly.
 
 - **To add or change one**, a person needs what the action itself needs: `routine.run` for a
@@ -1002,7 +1003,12 @@ makes it auditable.
    before serialisation, not hidden in CSS.
 2. **Opt-in per panel, not per page.** Publishing a page publishes only the panels explicitly
    marked `public: true`. Default deny. Publishing must never be a bulk action over panels the
-   author has not looked at.
+   author has not looked at. Marking a panel, on any path that saves the page, takes the same
+   authority as creating a link (rule 3). The mark covers the panel's owner, producer and schema:
+   changing one of them needs that authority again, or `public` removed. A link shows a panel only
+   while the person who marked it holds the authority and can see the panel. A rename or an edit of
+   something else neither publishes nor unpublishes; who marked the panel is kept as in §7.1d, and
+   is taken over the same way.
 3. **Only a human publishes.** An agent can build the page; it cannot make it public, and it
    cannot add a panel to an already-public page without that panel being separately marked by a
    human. This is §7.1b rule 1 taken to its conclusion — an agent may not widen reach, and

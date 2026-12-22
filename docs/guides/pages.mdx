@@ -1314,7 +1314,11 @@ Six rules govern it:
    response is built — not merely hidden in CSS.
 2. **Opt-in per panel, not per page.** Publishing a page only publishes the
    panels an author explicitly marked `public: true`. The default is deny;
-   publishing is never a bulk action over panels nobody has looked at.
+   publishing is never a bulk action over panels nobody has looked at. Only
+   someone who may create the link can mark a panel public, or change the
+   owner, producer or schema of a public one. The panel leaves the link when
+   that person can no longer publish the page, and stays through edits by
+   others that do not touch it.
 3. **Only a human publishes.** An agent can build the page, but it cannot
    make it public, and it cannot add a panel to an already-public page
    without a human separately marking that panel public too. "Public" is the

@@ -45,7 +45,6 @@ import (
 
 	"github.com/crewship-ai/crewship/internal/access"
 	"github.com/crewship-ai/crewship/internal/journal"
-	"github.com/crewship-ai/crewship/internal/pages"
 )
 
 // ── The two constants §7.3.2 rule 4 asks for ───────────────────────────────
@@ -243,7 +242,8 @@ func (h *PageHandler) Publish(w http.ResponseWriter, r *http.Request) {
 	if len(public) == 0 {
 		replyError(w, http.StatusBadRequest,
 			"no panel on this page is marked `public: true`, so publishing it would expose nothing (§7.3.2 rule 2: "+
-				"publishing is opt-in per panel and never a bulk action over panels nobody looked at)")
+				"publishing is opt-in per panel and never a bulk action over panels nobody looked at). If a panel is marked "+
+				"already, the person who marked it may no longer publish it: save the page's panels again to approve it")
 		return
 	}
 
@@ -557,159 +557,78 @@ func (h *PageHandler) RevokePublicLink(w http.ResponseWriter, r *http.Request) {
 
 // ── The human-attested public panel set ────────────────────────────────────
 
-// publicPanelIDs is §7.3.2 rules 2 and 3 as one query pair, and it is the only
-// function in the codebase that decides what a public link exposes.
+// publicPanelIDs is §7.3.2 rules 2 and 3, and it is the only function in the
+// codebase that decides what a public link exposes.
 //
-// A panel is public when BOTH are true:
+// A panel is public when the CURRENT spec marks it `public: true`, and the
+// person who marked it, as it is now (same owner, producer and schema), is an
+// active member who may publish this page and can see this panel. An agent's
+// mark has no such person, so it shows on the internal page and never on the
+// public one until a human approves it.
 //
-//  1. the CURRENT spec marks it `public: true` — rule 2, opt-in per panel,
-//     default deny;
-//  2. the newest HUMAN-authored version of the spec marks it public too.
+// Who marked it is kept per panel (pages_rule_rights.go), so renaming a page or
+// editing another panel changes nothing here. Everything is read as it stands
+// NOW: a person who lost the right stops publishing, and a page nobody has
+// approved a panel on exposes nothing.
 //
-// The second condition is rule 3's second half — "[an agent] cannot add a panel
-// to an already-public page without that panel being separately marked by a
-// human" — and it is enforced at read time rather than at write time on
-// purpose. A write-time check would have to be remembered by every future code
-// path that can save a spec (the editor, import, rollback, an agent through the
-// sidecar); a read-time check is enforced by the one function that answers
-// "what does this link show", which is a place nobody can route around. If an
-// agent rewrites the page and marks a new panel public, the panel appears on
-// the INTERNAL page immediately and on the public one not at all, until a human
-// saves the spec — at which point they have, by definition, marked it
-// themselves.
-//
-// A page with no human-authored version exposes nothing, which is the same rule
-// read from the other end.
+// The order is the spec's, so the public grid reads the way the author arranged
+// it.
 func (h *PageHandler) publicPanelIDs(ctx context.Context, pageID string) ([]string, error) {
-	// The live spec, read once — it supplies both the marked set AND the ORDER,
-	// so the public grid reads the way the author arranged it rather than the
-	// way a map iterated.
-	current, err := h.specPanelPublicSet(ctx, `SELECT spec_json FROM pages WHERE id = ?`, pageID)
+	rec := &pageRecord{ID: pageID}
+	var wsID, specJSON string
+	if err := h.db.QueryRowContext(ctx, `
+		SELECT workspace_id, slug, COALESCE(owner_user_id, ''), COALESCE(owner_crew_id, ''), spec_json
+		  FROM pages WHERE id = ?`, pageID).
+		Scan(&wsID, &rec.Slug, &rec.OwnerUserID, &rec.OwnerCrewID, &specJSON); err != nil {
+		return nil, err
+	}
+	all, err := pageRulesOfSpec(specJSON)
 	if err != nil {
 		return nil, err
 	}
-	if len(current.public) == 0 {
+	var marked []pageRule
+	for _, r := range all {
+		if r.Kind == pageRulePublic {
+			marked = append(marked, r)
+		}
+	}
+	if len(marked) == 0 {
 		return nil, nil
 	}
-	attested, err := h.specPanelPublicSet(ctx, `
-		SELECT spec_json FROM page_versions
-		 WHERE page_id = ? AND author_user_id IS NOT NULL
-		 ORDER BY seq DESC LIMIT 1`, pageID)
+	authors, err := h.pageRuleAuthors(ctx, pageID, marked)
 	if err != nil {
 		return nil, err
 	}
-
-	// Who attested, and what they were allowed to look at.
-	//
-	// The intersection above answers "did a human mark this public". It does
-	// not answer "was that human allowed to SEE it", and those are different
-	// questions because mayEditSpec is page-level: a MEMBER holding `write` may
-	// edit a page carrying a panel that is sealed to them. Marking that panel
-	// public served its payload to anyone holding the link, with no auth —
-	// the seal defeated by the one path that leads outside the workspace.
-	//
-	// A panel nobody who could see it has published is not published.
-	visible, err := h.attesterVisiblePanels(ctx, pageID)
+	records, err := h.loadPanels(ctx, wsID, pageID)
 	if err != nil {
 		return nil, err
 	}
-
-	out := make([]string, 0, len(current.public))
-	for _, id := range current.order {
-		if current.public[id] && attested.public[id] && visible[id] {
-			out = append(out, id)
-		}
-	}
-	return out, nil
-}
-
-// attesterVisiblePanels answers, per panel, whether the human who PUBLISHED it
-// could see it.
-//
-// The first version of this asked a simpler question — could the author of the
-// page's newest human version see the panel — and that was wrong in a way that
-// only shows up later. `pagePatchBody` drops `panels`, so renaming a page
-// leaves every panel's `public: true` in place while making the renamer the
-// newest author. A MEMBER with a `write` grant renaming a page would therefore
-// have silently unpublished a panel an admin had published weeks earlier, with
-// nothing said to anyone and a live external link going blank.
-//
-// So the attester for a panel is the author of the version in which that panel
-// BECAME public — found by walking human-authored versions newest-first while
-// the flag holds, and taking the author of the oldest one in that unbroken run.
-// Publishing is a per-panel human act (§7.3.2 rule 2); who may vouch for it is
-// therefore also per-panel.
-//
-// Membership is read as it stands NOW rather than as it stood at the save: an
-// author who has since left the crew stops publishing its panel, which fails
-// closed and matches §7.1b's use-time narrowing of grants.
-func (h *PageHandler) attesterVisiblePanels(ctx context.Context, pageID string) (map[string]bool, error) {
-	var wsID string
-	if err := h.db.QueryRowContext(ctx,
-		`SELECT workspace_id FROM pages WHERE id = ?`, pageID).Scan(&wsID); err != nil {
-		return nil, err
+	panels := make(map[string]*panelRecord, len(records))
+	for _, p := range records {
+		panels[p.PanelID] = p
 	}
 
-	rows, err := h.db.QueryContext(ctx, `
-		SELECT v.author_user_id, v.spec_json
-		  FROM page_versions v
-		 WHERE v.page_id = ? AND v.author_user_id IS NOT NULL
-		 ORDER BY v.seq DESC`, pageID)
-	if err != nil {
-		return nil, err
-	}
-	type humanVersion struct {
-		author string
-		public map[string]bool
-	}
-	var versions []humanVersion
-	for rows.Next() {
-		var author, specJSON string
-		if err := rows.Scan(&author, &specJSON); err != nil {
-			_ = rows.Close()
-			return nil, err
-		}
-		versions = append(versions, humanVersion{author: author, public: publicSetFromSpecJSON(specJSON)})
-	}
-	if err := rows.Err(); err != nil {
-		_ = rows.Close()
-		return nil, err
-	}
-	_ = rows.Close()
-	if len(versions) == 0 {
-		return map[string]bool{}, nil
-	}
-
-	panels, err := h.loadPanels(ctx, wsID, pageID)
-	if err != nil {
-		return nil, err
-	}
-
-	viewers := map[string]*pageViewer{}
-	out := make(map[string]bool, len(panels))
-	for _, p := range panels {
-		// Walk back while this panel is public; the last one still marking it
-		// is where it was published.
-		publisher := ""
-		for _, v := range versions {
-			if !v.public[p.PanelID] {
-				break
-			}
-			publisher = v.author
-		}
-		if publisher == "" {
+	out := make([]string, 0, len(marked))
+	for _, r := range marked {
+		author, panel := authors[r.key()], panels[r.PanelID]
+		if author.UserID == "" || panel == nil {
 			continue
 		}
-		viewer, ok := viewers[publisher]
-		if !ok {
-			viewer, err = h.publishingViewer(ctx, wsID, publisher)
-			if err != nil {
-				return nil, err
-			}
-			viewers[publisher] = viewer
+		holds, err := h.pageRuleAuthorHolds(ctx, wsID, rec, author, r)
+		if err != nil {
+			return nil, err
 		}
-		// nil viewer = the publisher has left the workspace. Fail closed.
-		out[p.PanelID] = viewer != nil && h.canSeePanel(viewer, p)
+		if !holds {
+			continue
+		}
+		viewer, err := h.publishingViewer(ctx, wsID, author.UserID)
+		if err != nil {
+			return nil, err
+		}
+		// nil viewer = no longer an active member. Fail closed.
+		if viewer != nil && h.canSeePanel(viewer, panel) {
+			out = append(out, r.PanelID)
+		}
 	}
 	return out, nil
 }
@@ -721,12 +640,9 @@ func (h *PageHandler) attesterVisiblePanels(ctx context.Context, pageID string) 
 // would apply the current caller's role to a different person, and is wrong in
 // both directions: an admin opening a public link would publish panels its
 // author could never see, and an anonymous reader would unpublish panels the
-// author legitimately marked. Returns nil when they are no longer a member.
+// author legitimately marked. Returns nil when they are not an active member.
 func (h *PageHandler) publishingViewer(ctx context.Context, wsID, userID string) (*pageViewer, error) {
-	var role string
-	err := h.db.QueryRowContext(ctx,
-		`SELECT role FROM workspace_members WHERE workspace_id = ? AND user_id = ?`,
-		wsID, userID).Scan(&role)
+	role, err := h.liveContentHumanRole(ctx, wsID, userID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -750,64 +666,6 @@ func (h *PageHandler) publishingViewer(ctx context.Context, wsID, userID string)
 		v.Crews[id] = true
 	}
 	return v, rows.Err()
-}
-
-// publicSetFromSpecJSON reads which panels one stored spec marks public.
-func publicSetFromSpecJSON(specJSON string) map[string]bool {
-	out := map[string]bool{}
-	var doc struct {
-		Spec struct {
-			Panels []struct {
-				ID     string `json:"id"`
-				Public bool   `json:"public"`
-			} `json:"panels"`
-		} `json:"spec"`
-	}
-	if err := json.Unmarshal([]byte(specJSON), &doc); err != nil {
-		return out
-	}
-	for _, p := range doc.Spec.Panels {
-		if p.Public {
-			out[p.ID] = true
-		}
-	}
-	return out
-}
-
-// specPublicPanels is one spec's answer to "which panels are marked public",
-// plus the order they are declared in.
-type specPublicPanels struct {
-	public map[string]bool
-	order  []string
-}
-
-// specPanelPublicSet runs a query returning one spec_json and reads it.
-//
-// A query returning no row yields an empty set, never an error: a page with no
-// human-authored version has attested nothing, which is a decision (rule 3
-// again — nothing is public until a human saves a spec saying so) and not a
-// failure.
-func (h *PageHandler) specPanelPublicSet(ctx context.Context, query, pageID string) (specPublicPanels, error) {
-	out := specPublicPanels{public: map[string]bool{}}
-	var specJSON string
-	err := h.db.QueryRowContext(ctx, query, pageID).Scan(&specJSON)
-	if errors.Is(err, sql.ErrNoRows) {
-		return out, nil
-	}
-	if err != nil {
-		return out, err
-	}
-	var doc pages.Document
-	if err := json.Unmarshal([]byte(specJSON), &doc); err != nil {
-		return out, err
-	}
-	for _, p := range doc.Spec.Panels {
-		out.order = append(out.order, p.ID)
-		if p.Public {
-			out.public[p.ID] = true
-		}
-	}
-	return out, nil
 }
 
 // ── Journal ────────────────────────────────────────────────────────────────
