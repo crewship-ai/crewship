@@ -72,6 +72,12 @@ func TestRenderSheetShowsStoredValues(t *testing.T) {
 	}
 }
 
+func TestRenderSheetWritesNegativeZeroAsZero(t *testing.T) {
+	if out := rendered(t, testBook(t, map[string]string{"xl/worksheets/sheet1.xml": testSheet(`<row r="1"><c r="A1"><v>-0</v></c></row>`)})); out.Rows[0][0] != "0" {
+		t.Fatalf("%+v", out)
+	}
+}
+
 func TestRenderSheetStopsBelowTheCorner(t *testing.T) {
 	var rows strings.Builder
 	for i := 1; i <= 12; i++ {

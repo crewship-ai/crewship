@@ -485,6 +485,9 @@ func (c cell) display(formats map[int]string, date1904 bool) string {
 			if text, ok := formatNumber(number, formats[c.style], date1904); ok {
 				return clip(text, sheetCellText)
 			}
+			if number == 0 {
+				number = 0 // the file may store -0
+			}
 			return clip(strconv.FormatFloat(number, 'g', 15, 64), sheetCellText)
 		}
 		return clip(v, sheetCellText)

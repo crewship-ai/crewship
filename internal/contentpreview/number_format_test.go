@@ -33,6 +33,9 @@ func TestFormatNumber(t *testing.T) {
 		{12, `_-"$"* #,##0.00_-;\-"$"* #,##0.00_-;_-"$"* "-"??_-`, "$ 12.00"},
 		{0, `_-"$"* #,##0.00_-;\-"$"* #,##0.00_-;_-"$"* "-"??_-`, "$ -"},
 		{5, ";;;", ""},
+		{-0.001, "0.00", "0.00"},
+		{math.Copysign(0, -1), "0.0", "0.0"},
+		{-0.001, "0.00;(0.00)", "(0.00)"},
 		{1e300, "0%", "1" + strings.Repeat("0", 302) + "%"},
 
 		{46013, "yyyy-mm-dd", "2025-12-22"},
@@ -50,6 +53,9 @@ func TestFormatNumber(t *testing.T) {
 		{1.5, "[h]:mm", "36:00"},
 		{0.0010420139, "mm:ss.0", "01:30.0"},
 		{46013.9999999, "yyyy-mm-dd hh:mm", "2025-12-23 00:00"},
+		{0.9999999, "hh:mm:ss", "00:00:00"},
+		{0.9999999, "[h]:mm", "24:00"},
+		{0.99999, "hh:mm", "23:59"},
 	} {
 		got, ok := formatNumber(tc.v, tc.code, false)
 		if got = clip(got, 400); !ok || got != tc.want {
@@ -82,6 +88,14 @@ func TestFormatNumber(t *testing.T) {
 func FuzzFormatNumber(f *testing.F) {
 	f.Add(46013.5, `[$-409]d.m.yyyy h:mm:ss.000;"x"0`, true)
 	f.Add(-0.5, "#,##0.00_);(#,##0.00%);?", false)
+	for _, damaged := range []string{
+		"", ";", ";;;;;;;;", `"`, `\`, "_", "*", "[", "]", "[]", "[$", "[$]", "[$-", "[h", "[é]", "[hé]", "\xff", "\\\xff", "0\xff0", ".", ",", ",,,", ".,.", "0.0.0", "%", "%%%%0",
+		"?/?", "A/", "am/pm", "a/p", ".0", "s.", "s.0000", "[s].000", "mmmmmmmm", "yyyyyyyyy", strings.Repeat("%", 255), strings.Repeat("0", 255), strings.Repeat("0,", 127),
+	} {
+		for _, v := range []float64{0, -1, 0.9999999, 60, 46013.5, 2958465.9999999, 1e308, -1e-308} {
+			f.Add(v, damaged, v > 1)
+		}
+	}
 	f.Fuzz(func(t *testing.T, v float64, code string, date1904 bool) {
 		if !math.IsNaN(v) && !math.IsInf(v, 0) { // as the caller makes sure
 			formatNumber(v, code, date1904)
