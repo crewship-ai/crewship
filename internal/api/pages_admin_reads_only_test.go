@@ -26,7 +26,7 @@ func TestWorkspaceAdministratorReadsWithoutEditAndWritesWithIt(t *testing.T) {
 	writes := []call{
 		{"update", "PATCH", `{"name":"Changed"}`, func(h *PageHandler) http.HandlerFunc { return h.Update }},
 		{"rollback", "POST", `{"to":1}`, func(h *PageHandler) http.HandlerFunc { return h.Rollback }},
-		{"project save", "PUT", `{"expected_revision":1,"project":{"files":[{"path":"src/main.tsx","encoding":"utf8","content":"export default 2"}]}}`, func(h *PageHandler) http.HandlerFunc { return h.PutProject }},
+		{"project save", "PUT", `{"expected_revision":1,"project":{"format":"crewship-page-source/v1","runtime":"react-vite-typescript/v1","files":[{"path":"src/main.tsx","encoding":"utf8","content":"export default 2"}]}}`, func(h *PageHandler) http.HandlerFunc { return h.PutProject }},
 	}
 	for _, role := range []string{"OWNER", "ADMIN"} {
 		for _, edit := range []bool{false, true} {
@@ -53,7 +53,7 @@ func TestWorkspaceAdministratorReadsWithoutEditAndWritesWithIt(t *testing.T) {
 				if created.Code != http.StatusCreated {
 					t.Fatalf("create: %d %s", created.Code, created.Body)
 				}
-				first := call{"", "PUT", `{"expected_revision":0,"project":{"files":[{"path":"src/main.tsx","encoding":"utf8","content":"export default 1"}]}}`, func(h *PageHandler) http.HandlerFunc { return h.PutProject }}
+				first := call{"", "PUT", `{"expected_revision":0,"project":{"format":"crewship-page-source/v1","runtime":"react-vite-typescript/v1","files":[{"path":"src/main.tsx","encoding":"utf8","content":"export default 1"}]}}`, func(h *PageHandler) http.HandlerFunc { return h.PutProject }}
 				if w := do("author", "MANAGER", first); w.Code != http.StatusOK {
 					t.Fatalf("author's project: %d %s", w.Code, w.Body)
 				}

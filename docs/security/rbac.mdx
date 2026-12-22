@@ -338,7 +338,9 @@ starts already-referenced runs the ordinary way, binding nothing.
   A run without a human has no user on the record; its metadata names the
   trigger and source, and a scheduled run also its `schedule_id`.
   Reads and writes are recorded once per run and artifact, creates every
-  time. Native Craft tasks are not covered. Read them with
+  time. Native Craft tasks are not covered. An agent opening the project source
+  of its crew's Page for a person is recorded the same way, with reach `crew`,
+  and is refused when that person may not edit the Page. Read them with
   `crewship audit --action artifact.agent_run_accessed -f json`.
 
 Specification: `docs/specs/pages.md` §7.1c.

@@ -45,6 +45,14 @@ func (h *PageHandler) livePageAuthority(r *http.Request, tx *sql.Tx, pageID stri
 	if errors.Is(err, sql.ErrNoRows) {
 		return ctx, nil, "", errPageWriteRefused
 	}
+	if actor := projectAgentFrom(ctx); actor != nil && err == nil {
+		// The people the agent works for may have lost Edit since the call began.
+		if allowed, err := h.projectAgentMay(ctx, actor, rec); err != nil {
+			return ctx, nil, "", err
+		} else if !allowed {
+			return ctx, nil, "", errPageWriteRefused
+		}
+	}
 	return ctx, rec, role, err
 }
 

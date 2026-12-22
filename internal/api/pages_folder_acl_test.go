@@ -150,7 +150,7 @@ func TestPageFolderACL_WriteHolderArrangesAndEditsButNeverMovesDeletesOrShares(t
 	f.share(t, "engine-ops", "user", "frank", true)
 	f.share(t, "engine-ops", "crew", "engine", false)
 	f.share(t, "engine-two", "user", "frank", true)
-	if rr := projectPut(t, f.h, f.wsID, "erin", "ADMIN", "fleet-201", 0, projectTestSource()); rr.Code != http.StatusOK {
+	if rr := projectPut(t, f.h, f.wsID, "alice", "MEMBER", "fleet-201", 0, projectTestSource()); rr.Code != http.StatusOK {
 		t.Fatalf("seed project: %d %s", rr.Code, rr.Body.String())
 	}
 
@@ -579,7 +579,7 @@ func TestPageFolderACL_RevocationBoundary(t *testing.T) {
 		f.share(t, "engine-ops", "user", "frank", true)
 		// frank sees every panel, so #2502 is not what refuses him.
 		pagesJoinCrew(t, f.h, "frank", "crew-lookout")
-		if rr := projectPut(t, f.h, f.wsID, "erin", "ADMIN", "fleet-201", 0, projectTestSource()); rr.Code != http.StatusOK {
+		if rr := projectPut(t, f.h, f.wsID, "alice", "MEMBER", "fleet-201", 0, projectTestSource()); rr.Code != http.StatusOK {
 			t.Fatalf("seed project: %d %s", rr.Code, rr.Body.String())
 		}
 		production := f.h.db
