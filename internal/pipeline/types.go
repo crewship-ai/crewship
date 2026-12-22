@@ -1132,6 +1132,7 @@ type AgentRunner interface {
 // row in the author crew (this is where author-crew-context
 // execution actually takes effect).
 type AgentStepRequest struct {
+	ActingFor     string `json:"-"` // Who started the run (actingFor).
 	ChatOriginID  string `json:"-"` // Server-owned inherited chat authority; never authored metadata.
 	WorkspaceID   string
 	AuthorCrewID  string

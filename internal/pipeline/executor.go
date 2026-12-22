@@ -1238,6 +1238,8 @@ type RunInput struct {
 	ChainOrigin string
 	pipeline    *Pipeline
 	dsl         *DSL
+	// caller is the run that called this one through call_pipeline.
+	caller *RunInput
 
 	// remainingBudget bounds how many additional USD this run (and its
 	// call_pipeline subtree) may spend, as dictated by an ANCESTOR run's
@@ -2311,6 +2313,7 @@ func (e *Executor) runAgentStep(
 			AuthorAgentID:       in.AuthorAgentID,
 			TriggeredByID:       in.TriggeredByID,
 			ArtifactScheduleID:  in.ArtifactScheduleID,
+			ActingFor:           actingFor(in),
 		}
 		res, err := e.runRunnerWithTransientRetry(ctx, req, step, emit)
 		totalCost += res.CostUSD
@@ -2673,6 +2676,7 @@ func buildNestedRunInput(parent RunInput, target *Pipeline, dsl *DSL, nestedInpu
 		callPath:              callPath,
 		pipeline:              target,
 		dsl:                   dsl,
+		caller:                &parent,
 	}
 }
 

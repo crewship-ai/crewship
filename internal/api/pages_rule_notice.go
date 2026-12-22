@@ -15,32 +15,38 @@ import (
 )
 
 // reportPageRuleHeld says why a rule does not act and returns the reason. The
-// journal gets an entry each time a rule matched. The inbox gets one message per
-// person for each approval of the rule: approving it again starts a new one, so
-// a second stop is reported again.
+// journal and the audit log get an entry each time a rule matched. The inbox gets
+// one message per person for each stop: approving the rule again, or its author
+// getting the right back and losing it, starts a new one.
 //
-// A public mark is asked about on every view of a link, so its journal entry is
-// written once too, with the message.
+// A public mark is asked about on every view of a link, so it is reported once
+// per stop everywhere, and a message that could not be written then is not tried
+// again. For the other rules the next match tries it again.
 func (h *PageHandler) reportPageRuleHeld(ctx context.Context, wsID string, rec *pageRecord, r pageRule, record pageRuleRecord) string {
 	reason := pageRuleHeldReason(r, record.author)
-	source := strings.Join([]string{"page-rule-held", rec.ID, r.PanelID, r.Kind, r.Fingerprint, record.setAt, record.author.UserID}, ":")
+	standing, err := h.pageRuleAuthorStanding(ctx, wsID, rec, record.author)
+	if err != nil {
+		h.warnRuleNotice(rec, r, err)
+		return reason
+	}
+	source := strings.Join([]string{"page-rule-held", rec.ID, r.PanelID, r.Kind, r.Fingerprint, record.setAt, record.author.UserID, standing}, ":")
 	panelCrewID, err := h.panelOwnerCrew(ctx, rec.ID, r.PanelID)
 	if err != nil {
 		h.warnRuleNotice(rec, r, err)
 	}
-	var told bool
-	if err := h.db.QueryRowContext(ctx, `
-		SELECT EXISTS(SELECT 1 FROM inbox_items
-		 WHERE workspace_id = ? AND kind = ? AND substr(source_id, 1, length(?)) = ?)`,
-		wsID, inbox.KindMessage, source, source).Scan(&told); err != nil {
-		h.warnRuleNotice(rec, r, err)
+	if r.Kind == pageRulePublic {
+		var told bool
+		if err := h.db.QueryRowContext(ctx, `
+			SELECT EXISTS(SELECT 1 FROM inbox_items
+			 WHERE workspace_id = ? AND kind = ? AND substr(source_id, 1, length(?)) = ?)`,
+			wsID, inbox.KindMessage, source, source).Scan(&told); err != nil {
+			h.warnRuleNotice(rec, r, err)
+		}
+		if told {
+			return reason
+		}
 	}
-	if !told || r.Kind != pageRulePublic {
-		h.journalPageRuleHeld(ctx, wsID, panelCrewID, rec, r, reason)
-	}
-	if told {
-		return reason
-	}
+	h.recordPageRuleHeld(ctx, wsID, rec, r, reason)
 	recipients, err := h.pageRuleNoticeRecipients(ctx, wsID, rec)
 	if err != nil {
 		h.warnRuleNotice(rec, r, err)
@@ -74,25 +80,43 @@ func (h *PageHandler) warnRuleNotice(rec *pageRecord, r pageRule, err error) {
 	}
 }
 
-func (h *PageHandler) journalPageRuleHeld(ctx context.Context, wsID, panelCrewID string, rec *pageRecord, r pageRule, reason string) {
+// recordPageRuleHeld writes the journal entry, which every member of the
+// workspace can read, without naming the panel, its target or the reason. Those
+// go to the audit log, which workspace admins read.
+func (h *PageHandler) recordPageRuleHeld(ctx context.Context, wsID string, rec *pageRecord, r pageRule, reason string) {
+	WriteAuditLog(ctx, h.db, nil, string(journalPageRuleHeld), "page", rec.ID, "", wsID, map[string]any{
+		"page": rec.Slug, "panel": r.PanelID, "rule": r.Kind, "target": r.Target, "reason": reason,
+	})
 	if h.journal == nil {
 		return
 	}
 	if _, err := h.journal.Emit(ctx, journal.Entry{
 		WorkspaceID: wsID,
-		CrewID:      panelCrewID,
 		Type:        journalPageRuleHeld,
 		Severity:    journal.SeverityWarn,
 		ActorType:   journal.ActorSystem,
 		ActorID:     "pages",
-		Summary:     fmt.Sprintf("page %s: %s", rec.Slug, reason),
-		Payload: map[string]any{
-			"page": rec.Slug, "page_id": rec.ID, "panel": r.PanelID,
-			"rule": r.Kind, "target": r.Target, "reason": reason,
-		},
+		Summary:     "a page rule is on hold",
+		Payload:     map[string]any{"page_id": rec.ID, "rule": r.Kind},
 	}); err != nil {
 		h.warnRuleNotice(rec, r, err)
 	}
+}
+
+// pageRuleAuthorStanding changes whenever the author's standing does, so two
+// stops with a recovery between them can be told apart.
+func (h *PageHandler) pageRuleAuthorStanding(ctx context.Context, wsID string, rec *pageRecord, author pageRuleAuthor) (string, error) {
+	query, args := `SELECT m.access_revision || '/' || COALESCE(u.suspended_at, '') FROM workspace_members m JOIN users u ON u.id = m.user_id
+		WHERE m.workspace_id = ? AND m.user_id = ?`, []any{wsID, author.UserID}
+	if author.CrewID != "" {
+		query, args = `SELECT ? || '/' || COALESCE(autonomy_set_at, '') FROM crews WHERE id = ?`, []any{rec.OwnerCrewID, author.CrewID}
+	}
+	var standing string
+	err := h.db.QueryRowContext(ctx, query, args...).Scan(&standing)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	return standing, err
 }
 
 // panelOwnerCrew is the crew whose members may read the panel, "" when the panel
@@ -186,7 +210,7 @@ func pageRuleHeldReason(r pageRule, author pageRuleAuthor) string {
 	who := "the person who set it is not an active member who may " + action
 	switch {
 	case author.CrewID != "":
-		who = "the crew whose agent set it may not " + action
+		who = "the crew that set it no longer owns the page, or may no longer save pages or " + action + " on its own"
 	case author.UserID == "":
 		who = "there is no record of a person who set it"
 	}
@@ -206,11 +230,15 @@ func pageRuleNotice(rec *pageRecord, r pageRule, reason string) inbox.Item {
 		title = fmt.Sprintf("Panel %s/%s is not on public links", rec.Slug, r.PanelID)
 		who = "publish this page"
 	}
+	body := fmt.Sprintf("On page **%s**, %s.\n\nTo turn it on again, someone who may %s can save the page's panels "+
+		"once more without changing them (`crewship page update %s --file page.yaml`), or remove the setting and add it back.",
+		rec.Slug, reason, who, rec.Slug)
+	if r.Kind == pageRuleOnFailure {
+		body += "\n\nAfter that, the rule acts on the next failure, not this one."
+	}
 	return inbox.Item{
-		Title: title,
-		BodyMD: fmt.Sprintf("On page **%s**, %s.\n\nTo turn it on again, someone who may %s can save the page's panels "+
-			"once more without changing them (`crewship page update %s --file page.yaml`), or remove the setting and add it back.",
-			rec.Slug, reason, who, rec.Slug),
+		Title:  title,
+		BodyMD: body,
 		Payload: map[string]any{
 			"page": rec.Slug, "page_id": rec.ID, "panel": r.PanelID,
 			"rule": r.Kind, "target": r.Target, "reason": reason,

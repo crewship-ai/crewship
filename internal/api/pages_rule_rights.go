@@ -30,6 +30,7 @@ import (
 	"github.com/crewship-ai/crewship/internal/journal"
 	"github.com/crewship-ai/crewship/internal/pages"
 	"github.com/crewship-ai/crewship/internal/pipeline"
+	"github.com/crewship-ai/crewship/internal/policy"
 )
 
 const (
@@ -63,10 +64,14 @@ type pageRuleKey struct{ PanelID, Kind, Fingerprint string }
 
 func (r pageRule) key() pageRuleKey { return pageRuleKey{r.PanelID, r.Kind, r.Fingerprint} }
 
-// pageRuleAuthor is who a rule acts for: a person, or the crew whose agent
-// saved it with no person behind the run. The zero value is nobody.
+// pageRuleAuthor is who a rule acts for: a person, or the crew whose work saved
+// it with nobody behind the run. The zero value is nobody.
 type pageRuleAuthor struct {
 	UserID, CrewID string
+	// RequesterID is the person whose chat asked for the work when somebody else
+	// started the routine that did it. A save needs both to hold the right; the
+	// rule then acts for UserID. Never stored.
+	RequesterID string
 	// ByAgent marks a save made by an agent, whoever it acts for. It is never
 	// stored: an agent may mark a panel public but not approve it.
 	ByAgent bool
@@ -229,24 +234,6 @@ func (h *PageHandler) admitPageRules(w http.ResponseWriter, r *http.Request, wsI
 		return nil, false
 	}
 	return plan, true
-}
-
-// internalSaveRuleAuthor is who the rules of an agent-saved page act for.
-//
-// With agent access modes on, that is the person of the run internalSaveRun has
-// just verified as live. A save without a token, or whose run is over or
-// answers to nobody, names no one, and nobody holds a right: it may save a page,
-// not a rule. Where a save cannot name a person at all, the crew's autonomy
-// level, which admitted the page, governs its rules too: with the modes off, and
-// for a routine's page.create, which the host sends itself with the master token.
-func (h *PageHandler) internalSaveRuleAuthor(ctx context.Context, wsID, ownerCrewID string, run *artifactRunAuthority) pageRuleAuthor {
-	switch {
-	case run != nil:
-		return pageRuleAuthor{UserID: run.HumanUserID, ByAgent: true}
-	case h.artifactRunModesOn(ctx, wsID) && !internalTokenIsMaster(ctx):
-		return pageRuleAuthor{ByAgent: true}
-	}
-	return pageRuleAuthor{CrewID: ownerCrewID, ByAgent: true}
 }
 
 func pageRuleRefusal(r pageRule, author pageRuleAuthor) string {
@@ -485,12 +472,24 @@ func (h *PageHandler) pageRuleRecordFromHistory(ctx context.Context, wsID string
 // routines and create issues in their own crew only, so the rule may do that
 // and no more.
 func (h *PageHandler) pageRuleAuthorHolds(ctx context.Context, wsID string, rec *pageRecord, author pageRuleAuthor, r pageRule) (bool, error) {
+	if author.RequesterID != "" {
+		if holds, err := h.pageRuleAuthorHolds(ctx, wsID, rec, pageRuleAuthor{UserID: author.RequesterID}, r); err != nil || !holds {
+			return false, err
+		}
+	}
 	if author.CrewID != "" {
-		if r.Kind == pageRulePublic {
-			return false, nil // only a person publishes
+		// Only a person publishes, and a crew's rule is for its own page.
+		if r.Kind == pageRulePublic || author.CrewID != rec.OwnerCrewID {
+			return false, nil
+		}
+		// The policy that lets the crew's agents save a page on their own. Read
+		// fresh: a resolver kept here would not hear that the level changed.
+		d, err := decideInternalAction(ctx, policy.NewResolver(h.db), h.logger, author.CrewID, policy.ActionPageCreate)
+		if err != nil || d.held() {
+			return false, err
 		}
 		var slug string
-		err := h.db.QueryRowContext(ctx,
+		err = h.db.QueryRowContext(ctx,
 			`SELECT slug FROM crews WHERE id = ? AND workspace_id = ? AND deleted_at IS NULL`, author.CrewID, wsID).Scan(&slug)
 		if errors.Is(err, sql.ErrNoRows) {
 			return false, nil

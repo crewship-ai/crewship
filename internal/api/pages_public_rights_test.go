@@ -192,6 +192,20 @@ func TestPublicRights_TrimmedHistoryFollowsAnyoneWhoMayPublish(t *testing.T) {
 	if got := ruleNoticeTargets(t, rig.h); got != rig.userID {
 		t.Fatalf("notice went to %q, want once to %q", got, rig.userID)
 	}
+	if n := pagesCountIn(t, rig.h, `SELECT COUNT(*) FROM audit_logs WHERE action = 'page.rule_held'`); n != 1 {
+		t.Fatalf("audit entries = %d, want one for the stop", n)
+	}
+	if spy, ok := rig.h.journal.(*pagesJournalSpy); !ok || spy.firstOfType(journalPageRuleHeld) == nil {
+		t.Fatal("a public panel that stopped counting left no journal entry")
+	}
+	// Back and gone again is a second stop.
+	pagesExec(t, rig.h, `UPDATE users SET suspended_at = NULL WHERE id = 'mia'`)
+	wantShown(t, "back", shown, true, false)
+	pagesExec(t, rig.h, `UPDATE users SET suspended_at = '2030-01-01T00:00:00Z' WHERE id = 'mia'`)
+	wantShown(t, "gone again", shown, false, false)
+	if n := ruleInboxNotices(t, rig.h); n != 2 {
+		t.Fatalf("notices for two stops = %d, want 2", n)
+	}
 }
 
 func TestPublicRights_AgentMarkWaitsForAPerson(t *testing.T) {

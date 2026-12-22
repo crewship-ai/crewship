@@ -317,6 +317,9 @@ func (c *crewshipActions) Do(ctx context.Context, req pipeline.CrewshipRequest) 
 	if req.ChatOriginID != "" {
 		httpReq.Header.Set("X-Crewship-Chat-Origin", req.ChatOriginID)
 	}
+	if req.ActingFor != "" {
+		httpReq.Header.Set(actingForHeader, req.ActingFor)
+	}
 	if routineStepKeyApplies(req, body) {
 		httpReq.Header.Set(routineStepKeyHeader, req.OperationKey)
 	}

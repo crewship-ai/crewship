@@ -948,9 +948,12 @@ fields also need the right to do the same thing directly.
 - **The rule acts for whoever set its current content**, kept per rule in `page_rule_authors`. A
   later edit of anything else does not change that person.
 - **When it fires**, that person must still be an active member (not suspended, not restricted) with
-  the right. Otherwise it does not act: a `page.rule_held` journal entry gives the reason, and the
-  people who look after the page get one inbox message each. Approving the rule again starts a new
-  message, so a later stop is reported too. When the person's standing returns, the rule works again.
+  the right. Otherwise it does not act, and the people who look after the page get one inbox message
+  each with the reason. Approving the rule again, or the person's right returning, ends that stop; a
+  later one is reported again. When the person's standing returns, the rule works again.
+- **What is recorded.** The `page.rule_held` journal entry, which every member can read, names only
+  the page's id and the kind of rule. The panel, the target and the reason are in the audit log entry
+  of the same name, which workspace admins read.
 - **Who gets the message.** A page's user owner; for a crew's page, each person who may publish it as
   a manager of that crew; if none of them is an active member, workspace admins (the workspace OWNER
   for a private page). It names the panel and the target only to someone who may open the panel.
@@ -961,12 +964,20 @@ fields also need the right to do the same thing directly.
   changing anything (`crewship page update <slug> --file page.yaml`), or removes the rule and adds it
   back. A rename, any other edit, a rollback to the same definition or publishing it again does not
   take a rule over.
-- **Agents.** With agent access modes on, the right of the person behind the live run decides. A save
-  without a run token, or whose run has ended, expired or answers to no person, may create the page
-  but set none of these rules. With the modes off, and for a routine's `page.create` step, no person
-  can be named: the crew's autonomy level admits the page (`page_create`) and a rule may do what that
-  crew's agents may do themselves: run a workspace routine, create an issue in the crew that owns the
-  page.
+- **Agents.** Whenever a person is behind the work, that person's right decides, at the save and when
+  the rule fires, whether agent access modes are on or off. That is the person behind the agent's
+  live run, the person whose chat the routine came from, or the person who started the routine from
+  the app, the CLI or the API. If one person's chat asked for a routine and another started it, both
+  need the right and the rule acts for the one who started it.
+- **Work with nobody behind it** is an agent's own schedule or webhook, or a routine a person wrote
+  that a schedule or webhook starts. There the crew's autonomy level admits the page (`page_create`)
+  and a rule may do what that crew's agents may do themselves: run a workspace routine, create an
+  issue in the crew that owns the page. The rule acts only while that crew owns the page and its
+  autonomy level still lets it save pages on its own.
+- **When neither can be shown**, the save may create the page but set none of these rules: no usable
+  run token, an ended or expired run, a chat that can no longer be verified, or a run started by an
+  automation, an issue or another agent without a known person. The same goes for a routine an agent
+  saved without a recorded chat, when a schedule or webhook starts it.
 - **Rules saved before the author was recorded** act for the author of the page version that
   introduced them. An agent's version counts for the crew that owns the page only while the agent is
   still in it. If the version is no longer retained, its author was erased or no crew can be named,

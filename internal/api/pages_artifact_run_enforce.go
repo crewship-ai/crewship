@@ -59,15 +59,21 @@ func loadArtifactRunLimits(ctx context.Context, q pageAuthQueryer, workspace str
 // artifactRunModesOn reports the workspace flag through the caller's reader,
 // so a check inside a writer transaction sees the same snapshot.
 func (h *PageHandler) artifactRunModesOn(ctx context.Context, workspace string) bool {
+	on, err := h.artifactRunModes(ctx, workspace)
+	return err == nil && on
+}
+
+// artifactRunModes is artifactRunModesOn for a caller that must not take a
+// failed read for "off".
+func (h *PageHandler) artifactRunModes(ctx context.Context, workspace string) (bool, error) {
 	if workspace == "" {
-		return false
+		return false, nil
 	}
 	// Only inside the craft chat-run path, for its one checked Sheet.
 	if chatSheetRunFor(ctx, workspace) {
-		return true
+		return true, nil
 	}
-	on, err := featureflags.IsEnabledWith(ctx, h.pageAuthReader(ctx), workspace, ArtifactAgentAccessModesFlag)
-	return err == nil && on
+	return featureflags.IsEnabledWith(ctx, h.pageAuthReader(ctx), workspace, ArtifactAgentAccessModesFlag)
 }
 
 // artifactRunModesRun returns the run when the request is an agent run in a

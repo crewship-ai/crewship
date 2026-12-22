@@ -265,12 +265,13 @@ func TestExecutor_CrewshipStep_DispatchesRenderedArgs(t *testing.T) {
 		}},
 	}
 	res, err := exec.RunDefinition(context.Background(), dsl, RunInput{
-		WorkspaceID:   "ws_test",
-		AuthorCrewID:  "crew_author",
-		AuthorAgentID: "agent_author",
-		Mode:          ModeRun,
-		Inputs:        map[string]any{"summary": "disk full"},
-		ChainDepth:    3,
+		WorkspaceID:    "ws_test",
+		AuthorCrewID:   "crew_author",
+		AuthorAgentID:  "agent_author",
+		Mode:           ModeRun,
+		Inputs:         map[string]any{"summary": "disk full"},
+		ChainDepth:     3,
+		InvokingUserID: "u_mia",
 	})
 	if err != nil {
 		t.Fatalf("Run returned transport error: %v", err)
@@ -282,6 +283,9 @@ func TestExecutor_CrewshipStep_DispatchesRenderedArgs(t *testing.T) {
 		t.Fatalf("dispatched %d times, want 1", len(actions.seen))
 	}
 	got := actions.seen[0]
+	if got.ActingFor != "user:u_mia" {
+		t.Errorf("ActingFor = %q, want the person who started the run", got.ActingFor)
+	}
 	if got.Verb != "issue.create" {
 		t.Errorf("Verb = %q", got.Verb)
 	}

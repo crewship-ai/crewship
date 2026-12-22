@@ -54,7 +54,7 @@ func (r *Router) registerInternalPageSaveRoute(internalAuth func(http.Handler) h
 	r.pages.SetPolicyResolver(r.PolicyResolver())
 	r.mux.Handle("POST /api/v1/internal/pages/project", internalAuth(http.HandlerFunc(r.pages.InternalProject)))
 	r.mux.Handle("POST /api/v1/internal/pages/save",
-		internalAuth(http.HandlerFunc(p.InternalSave)))
+		internalAuth(withHostChatOrigin(http.HandlerFunc(p.InternalSave))))
 }
 
 // pageInternalSaveEnvelopeSlack bounds the identity fields (workspace_id,
@@ -150,6 +150,7 @@ func (h *PageHandler) InternalSave(w http.ResponseWriter, r *http.Request) {
 	// #5336: with agent access modes on, the agent run token binds the save
 	// to its run. This is accounting, not a boundary between agents of one
 	// crew: they share the container, so a token can be omitted or borrowed.
+	actorAgentID := req.AgentID
 	run, tokenless, ok := h.internalSaveRun(w, r, req.WorkspaceID, actorCrewID, req.AgentID)
 	if !ok {
 		return
@@ -237,7 +238,11 @@ func (h *PageHandler) InternalSave(w http.ResponseWriter, r *http.Request) {
 	}
 
 	pageID := generateCUID()
-	author := h.internalSaveRuleAuthor(r.Context(), req.WorkspaceID, req.CrewID, run)
+	author, err := h.internalSaveRuleAuthor(r, req.WorkspaceID, actorCrewID, actorAgentID, req.CrewID)
+	if err != nil {
+		replyInternalError(w, h.logger, "resolve whom the page save is for", err)
+		return
+	}
 	rules, ok := h.admitPageRules(w, r, req.WorkspaceID, &pageRecord{ID: pageID, OwnerCrewID: req.CrewID}, "", doc, author, true)
 	if !ok {
 		return
@@ -466,7 +471,12 @@ func PageSaveWithoutRunTokenTotal() int64 { return pageSaveWithoutRunToken.Load(
 // Neither falls back to "no token".
 func (h *PageHandler) internalSaveRun(w http.ResponseWriter, r *http.Request, workspace, crew, agent string) (run *artifactRunAuthority, tokenless, ok bool) {
 	ctx := r.Context()
-	if !h.artifactRunModesOn(ctx, workspace) {
+	on, err := h.artifactRunModes(ctx, workspace)
+	if err != nil {
+		replyInternalError(w, h.logger, "read agent access modes", err)
+		return nil, false, false
+	}
+	if !on {
 		return nil, false, true
 	}
 	header := strings.TrimSpace(r.Header.Get("Authorization"))
@@ -503,7 +513,7 @@ func (h *PageHandler) internalSaveRun(w http.ResponseWriter, r *http.Request, wo
 		return invalid()
 	}
 	a := &artifactRunAuthority{WorkspaceID: workspace, CrewID: crew, AgentID: tokenAgent, RunID: runID}
-	err := h.db.QueryRowContext(ctx, `SELECT human_user_id FROM artifact_run_principals WHERE run_id=? AND workspace_id=? AND agent_id=? AND crew_id=?`, runID, workspace, tokenAgent, crew).Scan(&a.HumanUserID)
+	err = h.db.QueryRowContext(ctx, `SELECT human_user_id FROM artifact_run_principals WHERE run_id=? AND workspace_id=? AND agent_id=? AND crew_id=?`, runID, workspace, tokenAgent, crew).Scan(&a.HumanUserID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, false, true
 	}
