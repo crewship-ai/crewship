@@ -10,7 +10,8 @@ A **Project** is an artifact made of linked HTML screens, for example an order
 list, an order detail and a settings screen. An agent writes it from a chat. You
 review it in **Artifacts**, click the part you want changed, and the agent
 publishes a new version and answers your comment. Every save is a numbered
-version; nothing in the history is deleted automatically.
+version; nothing in the history is deleted automatically. The app calls a
+Project an **App**.
 
 <Note>
 Projects are on by default. Each surface on this page needs these switches:
@@ -19,7 +20,7 @@ Projects are on by default. Each surface on this page needs these switches:
 | --- | --- |
 | Projects at all (create, view, comment, agent tools) | Workspace flag `artifact_projects`, on by default. A workspace manager can turn it off with `crewship feature-flag disable artifact_projects`; `CREWSHIP_ARTIFACT_PROJECTS_ENABLED=true` forces it on for every workspace. |
 | **New artifact** › **App**, the preview in **Artifacts**, and the cards and side viewer in chat | Workspace flag `artifact_projects` only |
-| **Create artifact project** in a chat | Workspace flag `artifact_projects` only |
+| **+** › **New artifact…** › **App** in a chat | Workspace flag `artifact_projects` only |
 | An agent creating or publishing | The workspace artifact policy must be on and list the agent's crew: `crewship workspace artifact-policy show` and `crewship workspace artifact-policy set` (workspace owner or admin) |
 
 Live data and Slides are Projects with extra files and have their own flags
@@ -52,20 +53,22 @@ for one message.
 2. **App** ("A dashboard with live data, a site or a tool") is selected. Under **Start with**
    choose **Describe it** and write what the screens should contain, or choose
    **From template** (Pricing site, Sign-up flow, Landing page, Status page).
-3. Click **Continue in chat**. Chat opens on the conversation you were last in,
-   with your description already in the composer as an unsent draft, for
-   example "Create a project: …". Nothing is sent yet.
+3. Click **Continue in chat**. Chat opens with your description already in the
+   composer as an unsent draft, for example "Create an app: …". Nothing is
+   sent yet.
 4. Check the agent name at the top of the chat. If it is the agent who should
    build the Project, go on. If you have several agents or want a different
    one, copy the draft text, open that agent under **Agents** in the sidebar,
    start a chat with it and paste the text into its composer. The draft does
    not move with you to another conversation.
-5. Turn on **Create artifact project** under the composer. It reads
-   "Private project · Sharing requires your approval".
+5. In the composer, click **+**, then **New artifact…**, then **App**, and
+   pick a starter prompt. The message now carries **New App** with **Private
+   project · Sharing requires your approval**. The starter text is added in
+   front of your draft; delete it if you don't want it.
 6. Send the message.
 
-You can also skip the dialog: in any private chat with an agent, turn on
-**Create artifact project** and describe the screens yourself.
+You can also skip the dialog: in any private chat with an agent, pick **App**
+the same way and describe the screens yourself.
 
 People with permission to create pages can also create a Project from the
 command line, without an agent, by supplying all files in one manifest:
@@ -80,25 +83,23 @@ pick an audience.
 
 ## Share a version
 
-After reviewing the latest version, the owner opens **Share** above the preview,
-chooses the version and confirms **Share vN**. This selects the version readers
-can see; publishing another version later does not move it. Grant people
-access separately in the artifact’s **Access** or **Share** dialog. Agents
-cannot share a version.
+After reviewing the latest version, the owner clicks **Share** in the header.
+Under **Shared version**, click **Share vN…** and confirm with **Share vN**.
+This selects the version readers can see; publishing another version later
+does not move it. The same dialog gives people access. Agents cannot share a
+version.
 
 ## Switch between screens
 
-Open the Project from **Artifacts**. The detail has three tabs: **Preview**,
-**History** and **Comments**.
-
-On **Preview**, the bar above the canvas lists every HTML file of the Project as
-a screen. The entry file comes first, then the others in file-name order.
+Open the Project from **Artifacts**. The page fills the frame below the header.
+When the Project has more than one HTML file, open **…** and choose
+**Page: …** to pick another screen. The entry file comes first, then the
+others in file-name order. Versions are in the header, and the version history
+and comments are in the panel on the right.
 
 - A screen is named after its `<title>` when every screen has a different title
   of at most 24 characters. Otherwise it is named after the file, so
   `detail.html` shows as **Detail** and `faq.html` as **FAQ**.
-- Up to four screens show as buttons. With more, a viewer narrower than
-  448 px shows a **Screen** drop-down instead.
 - Links between screens work inside the preview. Clicking
   `<a href="settings.html">` on one screen opens the **Settings** screen.
   Links to anything outside the Project do nothing.
@@ -138,11 +139,12 @@ is not a screen itself.
 You comment on an exact element of an exact version, so the agent knows what to
 change.
 
-1. On **Preview**, open the screen and make sure **Latest** is selected in the
-   version switch. Older versions take no comments.
-2. Click **Select**. Elements that can take a comment get a dashed outline;
+1. Open the screen and make sure the header shows the **Latest** version. Older
+   versions take no comments.
+2. Click **Add a comment** in the header (on a phone, **…** ›
+   **Add a comment**). Elements that can take a comment get a dashed outline;
    everything else shows a not-allowed cursor.
-3. Click the element. A numbered card opens on the canvas, titled with the
+3. Click the element. A numbered card opens over the page, titled with the
    element and version, for example
    "On #artifact-settings-email · "Email me when an order ships." · v1".
 4. Type the change in the box (its placeholder reads "What should change here?").
@@ -163,8 +165,8 @@ element.
 
 While you type, the comment is saved in this browser for you, this workspace
 and this Project. If the tab closes or the browser crashes, open the Project
-again: the text is back in the comment card. Click **Select** and pick the
-element again, because the selection is not kept.
+again: the text is back in the comment card. Click **Add a comment** and pick
+the element again, because the selection is not kept.
 
 The draft is cleared when the comment is saved. If the browser blocks storage,
 nothing is kept; copy long comments before you leave.
@@ -185,7 +187,7 @@ from:
   task; it does not confirm that the agent run has started.
 - **Add to queue** saves the task without starting the agent ("Added to the
   queue. The agent starts when you send it."). When you are ready, open
-  **Comments** and click **Send N to agent**. Waiting tasks go out one by one;
+  **…** › **Comments** (or the **Comments** tab of the panel) and click **Send N to agent**. Waiting tasks go out one by one;
   the first delivery failure stops the rest.
 - **Save comment** only records the comment. It never starts an agent.
 
@@ -211,10 +213,8 @@ for example "v2: Added the shipping date". When you see **Needs a new
 selection**, read the reply, select the element on the latest version and send
 a new comment.
 
-The number on the **Comments** tab counts tasks whose status is `pending`
-(**Waiting**), including requests already delivered but whose runs have not
-started. Ordinary saved comments and tasks with other statuses are not counted,
-so the tab can show no number while it holds comments. On a wide window the same list also sits beside the preview.
+The top of **Comments** says how many comments there are and how many are
+waiting.
 
 ### When something changed meanwhile
 
@@ -228,28 +228,26 @@ so the tab can show no number while it holds comments. On a wide window the same
 
 ## Edit the source yourself
 
-People who can edit a Project see an **Edit source** link above the preview.
-Editing takes two clicks:
+People who can edit a Project find **Edit source** in the **…** menu.
 
-1. Click **Edit source** in **Artifacts**. This opens the full project view, a
-   separate page.
-2. Click **Edit source** again in that view. Choose a file under **Source file
+1. Open the Project in **Artifacts** and choose **…** › **Edit source**. The
+   source view opens inside the same frame.
+2. Click **Edit source** in that view. Choose a file under **Source file
    path** and edit it.
 3. Click **Save project**. The save becomes a new version.
 4. **Discard source draft** throws your changes away.
+5. To return to the page, choose **…** › **Done editing**.
 
-The full project view is meant for editing source. It differs from **Preview**:
+The source view differs from the page:
 
 - Its screens are buttons named after their files (for example `detail.html`,
   `index.html`, `settings.html`), not after their titles.
 - It has its own **Version** select with **Restore version N** and **Share
   version N** buttons for the version you pick (owner only).
 - It has its own simpler comment pane (**Select an element**, "What should
-  change?", **Post comment** or **Send to agent**). Use the comment card in
-  **Preview** instead: it shows the comment states described above and offers
+  change?", **Post comment** or **Send to agent**). Use **Add a comment** on
+  the page instead: it shows the comment states described above and offers
   **Add to queue**.
-- **Back to Page** leaves the view. To return to the Project in Artifacts, open
-  **Artifacts** again.
 
 Your unsaved source draft is kept in this browser. When you come back you see
 "Unsaved source draft from version N was kept in this browser" with **Restore
@@ -272,7 +270,7 @@ Agents work on Projects through these tools:
 Rules the server enforces:
 
 - **One run, one permission.** An agent may create a Project only in the run
-  started by your message with **Create artifact project** on. It may change a
+  started by your message with **New App** picked. It may change a
   Project only in the run that created it, or in a run started by **Send to
   agent** on that Project, and only in a private chat that you started. The
   permission ends with the run.
