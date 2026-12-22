@@ -112,7 +112,7 @@ func (d *craftNativeDocumentsHTTP) listProposals(w http.ResponseWriter, r *http.
 		craftNativeProposalError(w, err)
 		return
 	}
-	if !d.auditRead(w, r, entry) {
+	if !d.auditRead(w, r, entry, 0) {
 		return
 	}
 	out := make([]craftNativeProposalResponse, 0, len(list))
@@ -136,7 +136,7 @@ func (d *craftNativeDocumentsHTTP) proposalDocument(w http.ResponseWriter, r *ht
 		craftNativeProposalError(w, err)
 		return
 	}
-	if !d.auditRead(w, r, entry) {
+	if !d.auditRead(w, r, entry, 0) {
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")

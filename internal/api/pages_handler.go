@@ -1293,7 +1293,7 @@ func (h *PageHandler) Update(w http.ResponseWriter, r *http.Request) {
 	}
 	// `write` is authority over ARRANGEMENT, never over content (§7.1b rule 2).
 	if !h.mayEditSpec(r.Context(), wsID, user.ID, RoleFromContext(r.Context()), rec) {
-		h.refusePageAction(w, r, rec, "only the page owner, a workspace admin, or a write grantee may edit this page", "")
+		h.refusePageAction(w, r, rec, pageEditRefusal, "")
 		return
 	}
 	if !workbookPageOwnerOnly(rec, user.ID) {
@@ -1330,6 +1330,12 @@ func (h *PageHandler) Update(w http.ResponseWriter, r *http.Request) {
 	// of what is saved is what makes `refresh: on:panels-changed` fire on an
 	// edit to the panels and stay quiet on a rename (pages_refresh.go).
 	beforeArrangement := pageArrangementFingerprint(base)
+	var stored pages.Document
+	if err := json.Unmarshal([]byte(originalSpec), &stored); err != nil {
+		replyInternalError(w, h.logger, "decode stored page spec", err)
+		return
+	}
+	before := &stored
 	if req.Name != nil {
 		base.Metadata.Name = *req.Name
 	}
@@ -1430,6 +1436,15 @@ func (h *PageHandler) Update(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer func() { _ = tx.Rollback() }()
+	// The body may have taken long to arrive: decide the right to edit again.
+	var replaced []*pages.Document
+	if req.Panels != nil {
+		replaced = append(replaced, before, base)
+	}
+	if _, _, err := h.pageEditAuthority(r, tx, rec.ID, replaced...); err != nil {
+		h.replyPageWriteRefused(w, r, tx, rec, err, pageEditRefusal)
+		return
+	}
 
 	// An edit that left the DOCUMENT as it was — an icon or a colour picked
 	// from the header tile, or an empty patch — is not a save of the spec
@@ -1596,7 +1611,7 @@ func (h *PageHandler) Delete(w http.ResponseWriter, r *http.Request) {
 	// Deleting is not editing: a `write` grant rearranges the page, it does not
 	// remove it. Owner or workspace ADMIN/OWNER only.
 	if !h.isPageOwner(r.Context(), wsID, user.ID, rec) && !canRole(RoleFromContext(r.Context()), "manage") {
-		h.refusePageAction(w, r, rec, "only the page owner or a workspace admin may delete this page", "")
+		h.refusePageAction(w, r, rec, pageDeleteRefusal, "")
 		return
 	}
 	// Classify an uninitialized human output shell before its panels cascade.
@@ -1619,24 +1634,14 @@ func (h *PageHandler) Delete(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	} else {
-		// Content attached after the Page was loaded is never deleted
-		// through the ordinary Page path. The writer checks both types.
-		deleted, err := h.db.ExecContext(r.Context(), `DELETE FROM pages WHERE id = ? AND NOT EXISTS(SELECT 1 FROM gridcraft_heads WHERE page_id = pages.id) AND NOT EXISTS(SELECT 1 FROM mooring_collab_documents WHERE page_id = pages.id)`, rec.ID)
+		refusal, err := h.deleteOrdinaryPage(r, rec.ID)
 		if err != nil {
 			replyInternalError(w, h.logger, "delete page", err)
 			return
 		}
-		if n, err := deleted.RowsAffected(); err == nil && n == 0 {
-			var collaboration bool
-			if h.db.QueryRowContext(r.Context(), `SELECT EXISTS(SELECT 1 FROM mooring_collab_documents WHERE page_id=?)`, rec.ID).Scan(&collaboration) != nil || collaboration {
-				h.refusePageAction(w, r, rec, "collaboration documents cannot be deleted yet", "")
-				return
-			}
-			var workbook bool
-			if h.db.QueryRowContext(r.Context(), `SELECT EXISTS(SELECT 1 FROM gridcraft_heads WHERE page_id=?)`, rec.ID).Scan(&workbook) == nil && workbook {
-				h.refusePageAction(w, r, rec, workbookPageRefusal, "")
-				return
-			}
+		if refusal != "" {
+			h.refusePageAction(w, r, rec, refusal, "")
+			return
 		}
 	}
 	// Panels, data, versions and grants cascade from the page row; the wake

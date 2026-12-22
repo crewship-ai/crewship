@@ -107,7 +107,7 @@ func (d *craftNativeDocumentsHTTP) listVersions(w http.ResponseWriter, r *http.R
 	// PRD §5: history (times, authors) is content of the artifact; an
 	// administrator's read of someone else's document is audited exactly like
 	// the document read, and a failed audit releases nothing.
-	if !d.auditRead(w, r, entry) {
+	if !d.auditRead(w, r, entry, 0) {
 		return
 	}
 	out := craftNativeVersionsResponse{Versions: make([]craftNativeVersionResponse, 0, len(versions)), Truncated: truncated}
@@ -218,7 +218,7 @@ func (d *craftNativeDocumentsHTTP) readVersion(w http.ResponseWriter, r *http.Re
 		craftNativeDocumentError(w, err)
 		return
 	}
-	if !d.auditRead(w, r, entry) {
+	if !d.auditRead(w, r, entry, m.Version) {
 		return
 	}
 	file, err := s.DocumentFile(m)
