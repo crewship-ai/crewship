@@ -83,7 +83,7 @@ vi.mock("../reactions/turn-reactions", () => ({ TurnReactions: () => null }))
 
 vi.mock("../artifact/inline-run-images", () => ({ InlineRunImages: ({ agentId, workspaceId, runId }: { agentId: string; workspaceId: string; runId: string }) => <div data-testid="run-images">{`${agentId}:${workspaceId}:${runId}`}</div> }))
 const bus = vi.hoisted(() => ({ publish: vi.fn(), audit: vi.fn() }))
-vi.mock("@/lib/api-fetch", () => ({ apiFetch: bus.audit }))
+vi.mock("@/lib/api-fetch", () => ({ apiFetch: bus.audit, broadcastSessionExpired: vi.fn() }))
 vi.mock("@/lib/mooring/native-agent-version", async () => ({ ...await vi.importActual("@/lib/mooring/native-agent-version"), publishAgentVersion: bus.publish }))
 vi.mock("@/hooks/use-pages", () => ({ usePage: (workspaceId?: string) => workspaceId ? { page: { id: "pg_1", slug: "plan", name: "Quarterly plan", artifactKind: "sheet" }, loading: false, notFound: false } : { page: null, loading: false, notFound: false } }))
 
