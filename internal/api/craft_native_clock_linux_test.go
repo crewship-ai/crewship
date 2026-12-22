@@ -157,6 +157,7 @@ func TestCraftNativeRoutesTwoHumansSeeNamedHolderAndHandoff(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer router.Shutdown()
+	mustExec(t, f.db, `INSERT INTO page_grants(page_id,subject_type,subject_id,level,granted_by_user_id) SELECT id,'user',?,'write',owner_user_id FROM pages WHERE id='native-page'`, f.adminID)
 	server := httptest.NewServer(router)
 	defer server.Close()
 	call := func(method, path, bearer, admission, body string) (int, map[string]any) {

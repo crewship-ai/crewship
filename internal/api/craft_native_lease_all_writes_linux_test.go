@@ -123,6 +123,7 @@ func TestCraftNativeFencedWriteRoutesRefuseStaleOrMissingLease(t *testing.T) {
 	f, router, call, owner, other, cfg := craftNativeDataTCPFixture(t, true)
 	mustExec(t, f.db, `INSERT INTO craft_native_proposals(id,page_id,workspace_id,application_id,engine_pin,author_actor_id,request_id,base_version,summary,content_hash,content) VALUES('ncp_lease_guard','native-data-page',?,'wordcraft',?,'agent:fixture','run:r',1,'s','sha256:'||hex(zeroblob(32)),?)`, f.wsID, mooring.NewNativeStore(nil, cfg).EnginePin(), []byte(`{"v":77}`))
 	at, aid := craftNativeDataTCPAdmission(t, call, owner)
+	mustExec(t, f.db, `INSERT INTO page_grants(page_id,subject_type,subject_id,level,granted_by_user_id) SELECT id,'user',?,'write',owner_user_id FROM pages WHERE id='native-page'`, f.adminID)
 	bt, bid := craftNativeDataTCPAdmission(t, call, other)
 	pin := mooring.NewNativeStore(nil, cfg).EnginePin()
 

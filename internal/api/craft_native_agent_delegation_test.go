@@ -49,7 +49,7 @@ func TestCraftNativeAgentTaskNeedsOwnerOrOwnerDelegation(t *testing.T) {
 			}
 			// A private document may already be refused as unreachable; any
 			// refusal that admits nothing is the rule holding.
-			if err == nil || accepted.WorkID != "" || !strings.HasPrefix(tc.name, "private") && !errors.Is(err, errCraftNativeAgentDenied) {
+			if err == nil || accepted.WorkID != "" || !strings.HasPrefix(tc.name, "private") && !errors.Is(err, errCraftNativeAgentDenied) && (tc.humanEdit || !errors.Is(err, errCraftNativeAccess)) {
 				t.Fatalf("undelegated agent task admitted: %+v %v", accepted, err)
 			}
 			var items int

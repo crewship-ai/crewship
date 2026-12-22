@@ -163,6 +163,7 @@ func craftNativeDataTCPBody(f *pagesTransferRig, cfg mooring.NativeStoreConfig, 
 }
 func TestCraftNativeDocumentRoutesTwoHumansSaveLostACKRestoreAndStaleGeneration(t *testing.T) {
 	f, _, call, owner, other, cfg := craftNativeDataTCPFixture(t, true)
+	mustExec(t, f.db, `INSERT INTO page_grants(page_id,subject_type,subject_id,level,granted_by_user_id) SELECT id,'user',?,'write',owner_user_id FROM pages WHERE id='native-page'`, f.adminID)
 	at, aid := craftNativeDataTCPAdmission(t, call, owner)
 	bt, bid := craftNativeDataTCPAdmission(t, call, other)
 	if status, raw := call("POST", "lease", owner, at, struct{}{}); status != 200 {

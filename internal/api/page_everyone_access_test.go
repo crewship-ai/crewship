@@ -337,8 +337,8 @@ func TestEveryoneGrantOnDesignOpensOnlyTheSharedVersionToMembers(t *testing.T) {
 	refused("after removal", people...)
 }
 
-// Design's share rule, measured: Edit and the workspace roles may change the
-// canvas but not the shared pin.
+// Design's share rule, measured: neither Edit nor a workspace role moves the
+// shared pin, and a role alone does not change the canvas either.
 func TestDesignShareIsRefusedToEveryoneButThePageOwner(t *testing.T) {
 	f := newDesignAuthorityFixture(t)
 	for _, tc := range []struct{ user, role string }{{"design-edit", "MEMBER"}, {"design-admin", "ADMIN"}, {"design-wsowner", "OWNER"}} {
@@ -358,23 +358,23 @@ func TestDesignShareIsRefusedToEveryoneButThePageOwner(t *testing.T) {
 		}
 		return n
 	}
-	canShare := func(user string) bool {
+	canShare := func(user string, edits bool) bool {
 		t.Helper()
 		got := f.call(t, user, "get", "")
 		var view struct {
 			CanEdit  bool  `json:"can_edit"`
 			CanShare *bool `json:"can_share"`
 		}
-		if got.Code != 200 || json.Unmarshal(got.Body.Bytes(), &view) != nil || !view.CanEdit || view.CanShare == nil {
+		if got.Code != 200 || json.Unmarshal(got.Body.Bytes(), &view) != nil || view.CanEdit != edits || view.CanShare == nil {
 			t.Fatalf("%s snapshot must carry can_edit and can_share: %d %s", user, got.Code, got.Body)
 		}
 		return *view.CanShare
 	}
-	if !canShare(f.owner) {
+	if !canShare(f.owner, true) {
 		t.Fatal("the owner's snapshot must offer share")
 	}
 	for _, user := range []string{"design-edit", "design-admin", "design-wsowner"} {
-		if canShare(user) {
+		if canShare(user, user == "design-edit") {
 			t.Errorf("%s snapshot offers share", user)
 		}
 		if w := f.call(t, user, "share", `{"version":2}`); w.Code != 403 {
