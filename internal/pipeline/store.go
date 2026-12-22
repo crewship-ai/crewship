@@ -570,6 +570,12 @@ func (s *Store) saveVersionTx(ctx context.Context, tx *sql.Tx, pipelineID string
 		); err != nil {
 			return fmt.Errorf("repoint head (dedup): %w", err)
 		}
+		// An agent's save without a run says nothing about where it comes from.
+		if savedByPerson(&in) || in.SourceRunID != "" {
+			if err := releaseVersion(ctx, tx, in.WorkspaceID, pipelineID, existingVersion, in.ChatOriginID); err != nil {
+				return fmt.Errorf("version origin (dedup): %w", err)
+			}
+		}
 		return nil
 	} else if !errors.Is(err, sql.ErrNoRows) {
 		// Likely "no such table: pipeline_versions" on pre-v79

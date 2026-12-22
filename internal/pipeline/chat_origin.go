@@ -65,17 +65,93 @@ func savedByPerson(in *SaveInput) bool {
 
 // releaseSchedules lets the schedules saved together with a routine from a
 // question about a page follow it when the routine is saved again outside that
-// question. A schedule pinned to a version stays with that version.
+// question.
 func releaseSchedules(ctx context.Context, tx *sql.Tx, in *SaveInput, pipelineID, bound string) error {
-	released, err := runauthority.DropPageQuestions(ctx, tx, bound, in.WorkspaceID)
-	if err != nil || released == bound {
-		return err
+	if bound == "" {
+		return nil
 	}
 	// Still a question: the same one, or the routine was saved from another.
 	if kept, err := runauthority.DropPageQuestions(ctx, tx, in.ChatOriginID, in.WorkspaceID); err != nil || kept != in.ChatOriginID {
 		return err
 	}
-	_, err = tx.ExecContext(ctx, `UPDATE pipeline_schedules SET chat_origin_id=? WHERE target_pipeline_id=? AND chat_origin_id=? AND target_pipeline_version IS NULL`, released, pipelineID, bound)
+	return releaseSchedulesOf(ctx, tx, in.WorkspaceID, pipelineID, bound)
+}
+
+// releaseSchedulesOf takes the routine's schedules out of the questions the
+// routine itself was saved from: bound and those of its versions. What the
+// version they run was saved from is added when they run. A schedule pinned to
+// a version stays with it, and one made from another question stays with that.
+func releaseSchedulesOf(ctx context.Context, tx *sql.Tx, workspace, pipelineID, bound string) error {
+	rows, err := tx.QueryContext(ctx, `SELECT DISTINCT chat_origin_id FROM pipeline_schedules WHERE target_pipeline_id=?1 AND target_pipeline_version IS NULL
+ AND (chat_origin_id=?2 OR chat_origin_id IN (SELECT chat_origin_id FROM pipeline_versions WHERE pipeline_id=?1))`, pipelineID, bound)
+	if err != nil {
+		return err
+	}
+	var origins []string
+	for rows.Next() {
+		var origin string
+		if err := rows.Scan(&origin); err != nil {
+			_ = rows.Close()
+			return err
+		}
+		origins = append(origins, origin)
+	}
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+		return err
+	}
+	for _, origin := range origins {
+		released, err := runauthority.DropPageQuestions(ctx, tx, origin, workspace)
+		if err != nil {
+			return err
+		}
+		if released == origin {
+			continue
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE pipeline_schedules SET chat_origin_id=? WHERE target_pipeline_id=? AND chat_origin_id=? AND target_pipeline_version IS NULL`, released, pipelineID, origin); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// scheduleOrigin is the origin of a schedule that is saved again. A person who
+// sets what it runs takes it out of a question about a page. Turning it on or
+// off and an agent's edit do not.
+func scheduleOrigin(ctx context.Context, x runauthority.OriginWriter, in SaveScheduleInput, stored string) (string, error) {
+	if in.CreatorKind == ScheduleCreatorHuman && !in.KeepCreator {
+		if in.ChatOriginID != "" {
+			return in.ChatOriginID, nil
+		}
+		return runauthority.DropPageQuestions(ctx, x, stored, in.WorkspaceID)
+	}
+	if in.ChatOriginID == "" {
+		return stored, nil
+	}
+	return runauthority.KeepPageQuestions(ctx, x, in.ChatOriginID, in.WorkspaceID, stored)
+}
+
+// releaseVersion: the same content was saved again with origin next. A version
+// from a question about a page leaves it when next is not one; a version that is
+// from none never becomes one.
+func releaseVersion(ctx context.Context, tx *sql.Tx, workspace, pipelineID string, version int, next string) error {
+	var stored string
+	if err := tx.QueryRowContext(ctx, `SELECT COALESCE(chat_origin_id,'') FROM pipeline_versions WHERE pipeline_id=? AND version=?`, pipelineID, version).Scan(&stored); err != nil {
+		return err
+	}
+	if stored == "" || stored == next {
+		return nil
+	}
+	released, err := runauthority.DropPageQuestions(ctx, tx, stored, workspace)
+	if err != nil || released == stored {
+		return err
+	}
+	if kept, err := runauthority.DropPageQuestions(ctx, tx, next, workspace); err != nil || kept != next {
+		return err
+	}
+	if next == "" {
+		next = released
+	}
+	_, err = tx.ExecContext(ctx, `UPDATE pipeline_versions SET chat_origin_id=? WHERE pipeline_id=? AND version=?`, next, pipelineID, version)
 	return err
 }
 
@@ -89,6 +165,9 @@ func rollbackOrigin(ctx context.Context, tx *sql.Tx, pipelineID, target string) 
 	}
 	if bound == "" || bound == target {
 		return nil
+	}
+	if err := releaseSchedulesOf(ctx, tx, workspace, pipelineID, bound); err != nil {
+		return err
 	}
 	next, err := runauthority.DropPageQuestions(ctx, tx, bound, workspace)
 	if err != nil {

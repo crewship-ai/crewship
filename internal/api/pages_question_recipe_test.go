@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/crewship-ai/crewship/internal/access"
 	"github.com/crewship-ai/crewship/internal/pipeline"
 	"github.com/crewship-ai/crewship/internal/runauthority"
 )
@@ -86,6 +87,26 @@ func (f *recipeFixture) start(t *testing.T, p *pipeline.Pipeline, origin string,
 		t.Fatalf("run: %+v %v", res, err)
 	}
 	return <-f.steps
+}
+
+// deferred runs the version through the queue of deferred starts and returns the
+// origin its agent step got.
+func (f *recipeFixture) deferred(t *testing.T, p *pipeline.Pipeline, id string, pin *int) string {
+	t.Helper()
+	pending := pipeline.NewPendingRunStore(f.h.db)
+	if _, _, err := pending.Enqueue(t.Context(), pipeline.PendingRun{ID: "pending-" + id, WorkspaceID: f.ws, PipelineID: p.ID, PipelineSlug: p.Slug, FireAt: time.Now().Add(-time.Second), PinnedVersion: pin}); err != nil {
+		t.Fatal(err)
+	}
+	dispatcher := pipeline.NewPendingRunDispatcher(pending, f.exec, newTestLogger())
+	dispatcher.Start(t.Context())
+	defer dispatcher.Stop()
+	select {
+	case origin := <-f.steps:
+		return origin
+	case <-time.After(10 * time.Second):
+		t.Fatal("the deferred run did not start")
+		return ""
+	}
 }
 
 // wantHeld checks what the host asks for a routine's own page step, and what an
@@ -173,9 +194,25 @@ func TestQuestionRecipe_SavedAgainFromAnOrdinaryChat(t *testing.T) {
 // ends it too. Publishing a draft as the agent left it does not.
 func TestQuestionRecipe_DraftsAndUnchangedText(t *testing.T) {
 	f := newRecipeFixture(t)
-	p := f.save(t, "fill", "a", prompt("one"))
+	p, one := f.save(t, "fill", "a", prompt("one")), 1
+	f.wantHeld(t, "deferred before", f.deferred(t, p, "before", &one), true)
 	f.save(t, "fill", "", prompt("one"))
 	f.wantHeld(t, "saved unchanged", f.start(t, p, "", nil), false)
+	f.wantHeld(t, "saved unchanged and pinned", f.start(t, p, "", &one), false)
+	f.wantHeld(t, "saved unchanged and deferred", f.deferred(t, p, "after", &one), false)
+	// The question does not come back to a version somebody saved.
+	f.save(t, "fill", "a", prompt("one"))
+	f.wantHeld(t, "asked again, pinned", f.start(t, p, "", &one), false)
+	// An agent's save that names no run says nothing about its origin.
+	f.save(t, "quiet", "a", prompt("quiet"))
+	now := time.Now()
+	quiet, err := f.store.Save(t.Context(), pipeline.SaveInput{WorkspaceID: f.ws, Slug: "quiet", Name: "quiet", LastTestRunAt: &now, LastTestRunPassed: true,
+		DefinitionJSON: `{"dsl_version":"1.0","name":"quiet","steps":[` + prompt("quiet") + `]}`, Author: pipeline.AuthorMeta{CrewID: f.crew, AgentID: "first", Via: pipeline.AuthoredViaAgent}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.wantHeld(t, "agent without a run", f.start(t, quiet, "", nil), true)
+	f.wantHeld(t, "agent without a run, pinned", f.start(t, quiet, "", &one), true)
 
 	document := func(text string) json.RawMessage {
 		raw, err := json.Marshal(map[string]any{"slug": "draft", "name": "Draft", "definition": json.RawMessage(`{"dsl_version":"1.0","name":"draft","steps":[` + prompt(text) + `]}`)})
@@ -297,8 +334,166 @@ func TestQuestionRecipe_Schedules(t *testing.T) {
 	f.wantHeld(t, "schedule after", f.start(t, p, f.origin(t, `SELECT chat_origin_id FROM pipeline_schedules WHERE id=?`, unpinned.ID), nil), false)
 	f.wantHeld(t, "pinned schedule", f.start(t, p, f.origin(t, `SELECT chat_origin_id FROM pipeline_schedules WHERE id=?`, pinned.ID), &one), true)
 	in.ID, in.Name, in.TargetPipelineVersion, in.ChatOriginID = pinned.ID, "Pinned", &two, ""
+	in.CreatorKind, in.CreatorUserID = pipeline.ScheduleCreatorHuman, "insider"
 	if pinned, err = schedules.Save(t.Context(), in); err != nil {
 		t.Fatal(err)
 	}
 	f.wantHeld(t, "pinned to the next version", f.start(t, p, pinned.ChatOriginID, &two), false)
+}
+
+func (f *recipeFixture) scheduleOrigin(t *testing.T, id string) string {
+	t.Helper()
+	return f.origin(t, `SELECT COALESCE(chat_origin_id,'') FROM pipeline_schedules WHERE id=?`, id)
+}
+
+func (f *recipeFixture) schedule(t *testing.T, in pipeline.SaveScheduleInput) *pipeline.Schedule {
+	t.Helper()
+	in.WorkspaceID, in.Timezone = f.ws, "UTC"
+	if in.CronExpr == "" {
+		in.CronExpr = "0 9 * * *"
+	}
+	saved, err := pipeline.NewScheduleStore(f.h.db).SaveValidated(t.Context(), in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return saved
+}
+
+// The schedule saved with a version from a question is free as soon as the
+// routine leaves the question, by a rollback or by a save, however many times it
+// was asked about in between.
+func TestQuestionRecipe_ScheduleAfterRollback(t *testing.T) {
+	f := newRecipeFixture(t)
+	first := f.save(t, "fill", "", prompt("one"))
+	f.save(t, "fill", "a", prompt("two"))
+	s := f.schedule(t, pipeline.SaveScheduleInput{Name: "With it", TargetPipelineID: first.ID, ChatOriginID: f.capture(t, "a"), CreatorKind: pipeline.ScheduleCreatorAgent})
+	f.wantHeld(t, "before", f.start(t, first, f.scheduleOrigin(t, s.ID), nil), true)
+	rollback := func(version int) *pipeline.Pipeline {
+		p, err := f.store.Rollback(t.Context(), first.ID, version)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	f.wantHeld(t, "rolled back", f.start(t, rollback(1), f.scheduleOrigin(t, s.ID), nil), false)
+	f.wantHeld(t, "forward again", f.start(t, rollback(2), f.scheduleOrigin(t, s.ID), nil), true)
+	rollback(1)
+	p := f.save(t, "fill", "", prompt("three"))
+	f.wantHeld(t, "saved after a rollback", f.start(t, p, f.scheduleOrigin(t, s.ID), nil), false)
+
+	f.question(t, "a2", f.pageID)
+	p = f.save(t, "twice", "a", prompt("one"))
+	s = f.schedule(t, pipeline.SaveScheduleInput{Name: "Twice", TargetPipelineID: p.ID, ChatOriginID: f.capture(t, "a"), CreatorKind: pipeline.ScheduleCreatorAgent})
+	p = f.save(t, "twice", "a2", prompt("two"))
+	f.wantHeld(t, "asked twice", f.start(t, p, f.scheduleOrigin(t, s.ID), nil), true)
+	p = f.save(t, "twice", "", prompt("three"))
+	f.wantHeld(t, "asked twice then saved", f.start(t, p, f.scheduleOrigin(t, s.ID), nil), false)
+}
+
+// A schedule made from a question for a routine that is not from it is free once
+// a person sets what it runs. Turning it off and on, or an agent's edit, is not
+// that.
+func TestQuestionRecipe_ScheduleOfAnotherRoutine(t *testing.T) {
+	f := newRecipeFixture(t)
+	p := f.save(t, "plain", "", prompt("one"))
+	asked, other := f.capture(t, "a"), f.capture(t, "x")
+	in := pipeline.SaveScheduleInput{Name: "Asked", TargetPipelineID: p.ID, ChatOriginID: asked, CreatorKind: pipeline.ScheduleCreatorAgent, Enabled: true}
+	s := f.schedule(t, in)
+	in.ID = s.ID
+	edit := func(what string, want bool, change func(*pipeline.SaveScheduleInput)) {
+		t.Helper()
+		next := in
+		next.ChatOriginID = ""
+		change(&next)
+		f.schedule(t, next)
+		f.wantHeld(t, what, f.start(t, p, f.scheduleOrigin(t, s.ID), nil), want)
+	}
+	person := func(next *pipeline.SaveScheduleInput) {
+		next.CreatorKind, next.CreatorUserID = pipeline.ScheduleCreatorHuman, "insider"
+	}
+	edit("off", true, func(n *pipeline.SaveScheduleInput) { person(n); n.KeepCreator, n.Enabled = true, false })
+	edit("on", true, func(n *pipeline.SaveScheduleInput) { person(n); n.KeepCreator = true })
+	edit("agent", true, func(n *pipeline.SaveScheduleInput) { n.CronExpr = "0 10 * * *" })
+	edit("agent from another chat", true, func(n *pipeline.SaveScheduleInput) { n.CronExpr, n.ChatOriginID = "0 11 * * *", other })
+	f.save(t, "plain", "", prompt("two"))
+	f.wantHeld(t, "the routine is saved", f.start(t, p, f.scheduleOrigin(t, s.ID), nil), true)
+	edit("person", false, func(n *pipeline.SaveScheduleInput) { person(n); n.CronExpr = "0 12 * * *" })
+}
+
+// Without an origin nothing is written anywhere: no copy, no binding.
+func TestQuestionRecipe_WithoutAnOriginNothingChanges(t *testing.T) {
+	f := newRecipeFixture(t)
+	p := f.save(t, "plain", "", prompt("one"))
+	f.save(t, "plain", "", prompt("two"))
+	f.save(t, "plain", "", prompt("one"))
+	in := pipeline.SaveScheduleInput{Name: "Plain", TargetPipelineID: p.ID, CreatorKind: pipeline.ScheduleCreatorHuman, CreatorUserID: "insider"}
+	s := f.schedule(t, in)
+	in.ID, in.CronExpr = s.ID, "0 10 * * *"
+	f.schedule(t, in)
+	if _, err := f.store.Rollback(t.Context(), p.ID, 2); err != nil {
+		t.Fatal(err)
+	}
+	if origin := f.start(t, p, "", nil); origin != "" {
+		t.Errorf("the run got origin %q", origin)
+	}
+	if n := pageAuthorityCount(t, f.h.db, `SELECT (SELECT COUNT(*) FROM execution_origins)+(SELECT COUNT(*) FROM pipelines WHERE chat_origin_id IS NOT NULL)
+		+(SELECT COUNT(*) FROM pipeline_versions WHERE chat_origin_id IS NOT NULL)+(SELECT COUNT(*) FROM pipeline_schedules WHERE chat_origin_id IS NOT NULL)`); n != 0 {
+		t.Errorf("%d origins or bindings, want none", n)
+	}
+}
+
+// Publishing a draft that a person took out of the question takes the routine
+// out of it too: the published version and the routine have the draft's origin.
+func TestQuestionRecipe_PublishedSharedDraft(t *testing.T) {
+	f := newRecipeFixture(t)
+	p := f.save(t, "shared", "a", prompt("one"))
+	bound := f.origin(t, `SELECT chat_origin_id FROM pipelines WHERE id=?`, p.ID)
+	var revision int
+	if err := f.h.db.QueryRow(`SELECT publication_revision FROM pipelines WHERE id=?`, p.ID).Scan(&revision); err != nil {
+		t.Fatal(err)
+	}
+	definition := `{"dsl_version":"1.0","name":"shared","steps":[` + prompt("two") + `]}`
+	draft, err := f.store.SaveDraft(t.Context(), pipeline.Draft{WorkspaceID: f.ws, Slug: "shared", BasePipelineID: p.ID, BaseRevision: revision, ChatOriginID: bound, UpdatedBy: "insider",
+		Document: json.RawMessage(`{"slug":"shared","name":"Shared","definition":` + definition + `}`)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if draft.ChatOriginID == bound {
+		t.Fatal("the draft did not leave the question")
+	}
+	tx, err := f.h.db.BeginTx(t.Context(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err := f.store.AdoptDraftOriginIn(t.Context(), tx, *draft); err != nil {
+		t.Fatal(err)
+	}
+	var origin string
+	if err := tx.QueryRow(`SELECT chat_origin_id FROM pipelines WHERE id=?`, p.ID).Scan(&origin); err != nil || origin != draft.ChatOriginID {
+		t.Fatalf("the routine has origin %q, %v; want the draft's %q", origin, err, draft.ChatOriginID)
+	}
+	grant := access.PublicationGrantBinding{WorkspaceID: f.ws, PublisherID: "insider", PublisherMembershipID: "member", Right: access.Right{Kind: "agent", ID: "first", Operation: "run"}, GrantID: "grant", IssuerID: "issuer", IssuerMembershipID: "issuer-member"}
+	canonical, fingerprint, err := access.CanonicalPublicationAuthority(access.PublicationAuthority{Schema: access.PublicationAuthoritySchema, WorkspaceID: f.ws, PipelineID: p.ID, PublisherID: "insider", PublisherMembershipID: "member",
+		RootCrewID: f.crew, ActingAgentID: "first", RootOriginID: origin, Execution: []access.PublicationGrantBinding{grant},
+		Agents: []access.PublicationAgentBinding{{StepID: "write", AgentID: "first", CrewID: f.crew, Profile: "responses_text", PolicyHash: strings.Repeat("c", 64), CredentialID: "credential", GrantID: "provider-grant", CredentialRevision: strings.Repeat("d", 64), Model: "gpt-test", MaxOutputTokens: 4096}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	version, err := f.store.PublishDraftIn(t.Context(), tx, "insider", *draft, canonical, fingerprint)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	for what, got := range map[string]string{
+		"the routine": f.origin(t, `SELECT chat_origin_id FROM pipelines WHERE id=?`, p.ID),
+		"the version": f.origin(t, `SELECT chat_origin_id FROM pipeline_versions WHERE pipeline_id=? AND version=?`, p.ID, version),
+	} {
+		if got != draft.ChatOriginID {
+			t.Errorf("%s has origin %q, want the draft's %q", what, got, draft.ChatOriginID)
+		}
+		f.wantHeld(t, "published "+what, got, false)
+	}
 }

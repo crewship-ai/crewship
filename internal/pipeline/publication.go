@@ -20,6 +20,26 @@ var ErrPublicationHasTriggers = errors.New("publication requires removing existi
 // already reach through call_pipeline; nested calls cannot run bounded authority.
 var ErrPublicationHasCallers = errors.New("publication requires removing call_pipeline steps that target this routine")
 
+// AdoptDraftOriginIn gives the routine the origin of the draft that is about to
+// be published, when the draft left a question about a page the routine is still
+// in. The publication's authority names the routine's origin, so this comes
+// before it is compiled. Any other difference is PublishDraftIn's conflict.
+func (s *Store) AdoptDraftOriginIn(ctx context.Context, tx *sql.Tx, draft Draft) error {
+	var origin string
+	if err := tx.QueryRowContext(ctx, `SELECT COALESCE(chat_origin_id,'') FROM pipelines WHERE id=? AND workspace_id=? AND deleted_at IS NULL`, draft.BasePipelineID, draft.WorkspaceID).Scan(&origin); err != nil {
+		return err
+	}
+	if origin == draft.ChatOriginID {
+		return nil
+	}
+	released, err := runauthority.DropPageQuestions(ctx, tx, origin, draft.WorkspaceID)
+	if err != nil || released == origin || released != draft.ChatOriginID {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, `UPDATE pipelines SET chat_origin_id=? WHERE id=?`, released, draft.BasePipelineID)
+	return err
+}
+
 // PublishDraftIn consumes an authorized draft; its caller owns the writer, live
 // authorization, audit and commit. The stored identity cannot authorize execution.
 func (s *Store) PublishDraftIn(ctx context.Context, tx *sql.Tx, publisher string, draft Draft, canonical []byte, fingerprint string) (int, error) {
@@ -44,12 +64,7 @@ func (s *Store) PublishDraftIn(ctx context.Context, tx *sql.Tx, publisher string
 	if err != nil {
 		return 0, err
 	}
-	// The draft may have left a question about a page its routine is still in.
-	released, err := runauthority.DropPageQuestions(ctx, tx, origin.String, draft.WorkspaceID)
-	if err != nil {
-		return 0, err
-	}
-	if revision != draft.BaseRevision || origin.String != draft.ChatOriginID && released != draft.ChatOriginID {
+	if revision != draft.BaseRevision || origin.String != draft.ChatOriginID {
 		return 0, ErrDraftConflict
 	}
 	// Existing triggers must not silently acquire a new executable authority.

@@ -160,6 +160,10 @@ func (r *Router) routinePublicationPublish(w http.ResponseWriter, req *http.Requ
 		fail(err)
 		return
 	}
+	if err = pipeline.NewStore(r.db).AdoptDraftOriginIn(req.Context(), tx, *draft); err != nil {
+		fail(err)
+		return
+	}
 	authority, canonical, fingerprint, err := restrictedworkflow.CompilePublicationIn(req.Context(), r.db, tx, user.ID, workspace, draft.BasePipelineID, string(content.Definition))
 	if err != nil {
 		fail(err)
