@@ -968,16 +968,25 @@ fields also need the right to do the same thing directly.
   the rule fires, whether agent access modes are on or off. That is the person behind the agent's
   live run, the person whose chat the routine came from, or the person who started the routine from
   the app, the CLI or the API. If one person's chat asked for a routine and another started it, both
-  need the right and the rule acts for the one who started it.
-- **Work with nobody behind it** is an agent's own schedule or webhook, or a routine a person wrote
-  that a schedule or webhook starts. There the crew's autonomy level admits the page (`page_create`)
-  and a rule may do what that crew's agents may do themselves: run a workspace routine, create an
-  issue in the crew that owns the page. The rule acts only while that crew owns the page and its
-  autonomy level still lets it save pages on its own.
-- **When neither can be shown**, the save may create the page but set none of these rules: no usable
-  run token, an ended or expired run, a chat that can no longer be verified, or a run started by an
-  automation, an issue or another agent without a known person. The same goes for a routine an agent
-  saved without a recorded chat, when a schedule or webhook starts it.
+  need the right and the rule acts for the one who started it. A run carries one chat: when a called
+  routine or the routine a chat starts came from a different person's chat, the server cannot name
+  everybody.
+- **Work with nobody behind it** is an agent's own schedule or webhook, or a routine started by a
+  webhook or by a schedule a person saved. The version that runs, pinned or current, must be one a
+  person saved or imported; the same goes for each routine it calls. There the crew's autonomy level
+  admits the page (`page_create`) and a rule may do what that crew's agents may do themselves: run a
+  workspace routine, create an issue in the crew that owns the page. The rule acts only while that
+  crew owns the page and its autonomy level still lets it save pages on its own.
+- **When neither can be shown**, nobody holds the right: no usable run token, an ended or expired
+  run, a chat that can no longer be verified, more people than the run can name, or a run started by
+  an automation, an issue or another agent without a known person. The same goes for a version an
+  agent saved without a recorded chat, one whose author is not recorded, and a schedule an agent
+  created without a recorded chat or whose creator is not recorded. An occurrence that came due
+  before a person saved the schedule counts as the earlier creator's.
+- **An agent's or a routine's save without the right** still creates the page. The rule is stored
+  with nobody as its author and is on hold; the people who look after the page get the usual message
+  at once. It does not start acting when somebody gains the right later, only when someone who holds
+  it takes it over as above. A person who saves directly gets the 403.
 - **Rules saved before the author was recorded** act for the author of the page version that
   introduced them. An agent's version counts for the crew that owns the page only while the agent is
   still in it. If the version is no longer retained, its author was erased or no crew can be named,

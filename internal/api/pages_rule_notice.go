@@ -74,6 +74,17 @@ func (h *PageHandler) reportPageRuleHeld(ctx context.Context, wsID string, rec *
 	return reason
 }
 
+// reportPageRulesOnHold tells the people who look after a page an agent or a
+// routine saved which of its rules nobody approved. It is the message the rule's
+// first match would send, so that one adds nothing to the inbox.
+func (h *PageHandler) reportPageRulesOnHold(ctx context.Context, wsID string, rec *pageRecord, plan *pageRulePlan, setAt string) {
+	for _, r := range plan.rules {
+		if r.onHold {
+			h.reportPageRuleHeld(ctx, wsID, rec, r.pageRule, pageRuleRecord{setAt: setAt})
+		}
+	}
+}
+
 func (h *PageHandler) warnRuleNotice(rec *pageRecord, r pageRule, err error) {
 	if h.logger != nil {
 		h.logger.Warn("pages: reporting a held rule failed", "page", rec.Slug, "panel", r.PanelID, "error", err)
@@ -212,16 +223,16 @@ func pageRuleHeldReason(r pageRule, author pageRuleAuthor) string {
 	case author.CrewID != "":
 		who = "the crew that set it no longer owns the page, or may no longer save pages or " + action + " on its own"
 	case author.UserID == "":
-		who = "there is no record of a person who set it"
+		who = "there is no record that someone who may set it approved it"
 	}
 	if r.Kind == pageRulePublic {
 		return fmt.Sprintf("panel %q is marked public but is not shown on public links: %s", r.PanelID, who)
 	}
-	return fmt.Sprintf("the %s rule on panel %q did not act: %s", r.Kind, r.PanelID, who)
+	return fmt.Sprintf("the %s rule on panel %q is on hold: %s", r.Kind, r.PanelID, who)
 }
 
 func pageRuleNotice(rec *pageRecord, r pageRule, reason string) inbox.Item {
-	title := fmt.Sprintf("A rule on %s/%s did not act", rec.Slug, r.PanelID)
+	title := fmt.Sprintf("A rule on %s/%s is on hold", rec.Slug, r.PanelID)
 	who := "create issues"
 	switch r.Kind {
 	case pageRuleRefresh:

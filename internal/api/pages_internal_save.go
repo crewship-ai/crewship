@@ -337,6 +337,7 @@ func (h *PageHandler) InternalSave(w http.ResponseWriter, r *http.Request) {
 	}
 	h.refreshAutomations(r.Context())
 	h.emitPageSpecChanged(r.Context(), req.WorkspaceID, rec, doc, true, pageArrangementFingerprint(doc))
+	h.reportPageRulesOnHold(r.Context(), req.WorkspaceID, rec, rules, now)
 	broadcastWorkspaceEvent(h.hub, req.WorkspaceID, "page.updated", map[string]any{"page_id": rec.ID, "slug": rec.Slug})
 
 	// Full autonomy (the only non-held decision this action's matrix cell

@@ -143,6 +143,8 @@ type plannedPageRule struct {
 	// set: this save decides the author. Otherwise the stored row stands,
 	// unless the record was read from history because no row covers the rule.
 	set bool
+	// onHold: this save stores the rule without an author, to be reported.
+	onHold bool
 }
 
 // pageRuleRecord is who set a rule and when.
@@ -211,8 +213,15 @@ func (h *PageHandler) authorizePageRules(ctx context.Context, wsID string, rec *
 			if err != nil {
 				return nil, err
 			}
-			if !allowed && plan.refusal == "" {
-				plan.refusal = pageRuleRefusal(r, author)
+			switch {
+			case allowed:
+			case author.ByAgent:
+				// The page is worth having without its rule. Nobody is recorded
+				// as having set it, so it stays on hold, whoever gains the right
+				// later, until somebody who holds it saves the page.
+				planned.author, planned.onHold = pageRuleAuthor{}, true
+			case plan.refusal == "":
+				plan.refusal = pageRuleRefusal(r)
 			}
 		}
 		plan.rules = append(plan.rules, planned)
@@ -236,11 +245,7 @@ func (h *PageHandler) admitPageRules(w http.ResponseWriter, r *http.Request, wsI
 	return plan, true
 }
 
-func pageRuleRefusal(r pageRule, author pageRuleAuthor) string {
-	if author.ByAgent && author.UserID == "" && author.CrewID == "" {
-		return fmt.Sprintf("This save does not come from a live run started by a person, so it cannot set the %s rule on panel %q. "+
-			"Save the page without the rule. Ask a workspace manager or admin to add it.", r.Kind, r.PanelID)
-	}
+func pageRuleRefusal(r pageRule) string {
 	if r.Kind == pageRulePublic {
 		return fmt.Sprintf("You cannot make panel %q public, or change the source of a public panel. "+
 			"Ask the page's owner, a manager of the crew that owns it, or a workspace admin, or save the panel without `public`.", r.PanelID)

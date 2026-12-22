@@ -24,7 +24,7 @@ const actingForHeader = "X-Crewship-Acting-For"
 // Whenever a person is behind the work, it is that person. The crew that owns
 // the page stands in only for work known to have nobody behind it: a schedule
 // or a webhook. A save that cannot show either names nobody, and nobody holds a
-// right: it may save the page, not a rule.
+// right: the page is saved and its rules are on hold.
 func (h *PageHandler) internalSaveRuleAuthor(r *http.Request, wsID, actorCrewID, actorAgentID, ownerCrewID string) (pageRuleAuthor, error) {
 	ctx := r.Context()
 	if internalTokenIsMaster(ctx) {
@@ -59,6 +59,9 @@ func (h *PageHandler) internalSaveRuleAuthor(r *http.Request, wsID, actorCrewID,
 // chat asked for it and the one who started the routine doing it.
 func agentRuleAuthor(ownerCrewID, requester, actingFor string) pageRuleAuthor {
 	author := pageRuleAuthor{UserID: pipeline.ActingForUser(actingFor), ByAgent: true}
+	if actingFor == pipeline.ActingForUnknown {
+		return author
+	}
 	switch {
 	case author.UserID == "":
 		author.UserID = requester
