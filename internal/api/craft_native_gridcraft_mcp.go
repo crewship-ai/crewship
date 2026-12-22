@@ -421,7 +421,7 @@ func (m *craftNativeAgentManager) gridCraftHostedRead(ctx context.Context, e *cr
 	if err != nil {
 		return nil, 0, CraftSheetReasonEngineFailed
 	}
-	if reason, _ := m.sheetGate(ctx, e); reason != "" {
+	if reason, _ := m.sheetGate(ctx, e, false); reason != "" {
 		return nil, 0, reason
 	}
 	key := craftsession.HostedWorkbookKey{

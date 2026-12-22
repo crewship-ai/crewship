@@ -12,7 +12,7 @@ import {MAX_NATIVE_BYTES,validNativeDraft,validNativeVersion,type NativeFileForm
 import {NativeSaveError,type NativeRefusedPart,type NativeSaveRequest,type SaveProgress} from "./single-editor-save"
 import {uploadWithProgress,type NativeUpload} from "./native-upload"
 import {nativeAppOffFrom} from "./native-app-off"
-import {parseSheetCalculation,sheetNotCalculatedFrom,type SheetCalculation,type SheetCalculationAction} from "./sheet-calculation"
+import {parseSheetCalculation,sheetNotCalculatedFrom,sheetShareRefusedFrom,type SheetCalculation,type SheetCalculationAction} from "./sheet-calculation"
 import {NATIVE_REAUTHORIZE_DEADLINE_MS} from "./native-revocation-bounds"
 import {parseNativeRestoreReceipt,parseNativeVersionDocument,parseNativeVersionList,type NativeRestoreReceipt,type NativeRestoreRequest,type NativeVersionDocument,type NativeVersionList} from "./native-versions"
 
@@ -23,6 +23,8 @@ export interface NativeDocumentClientOptions {
  /** How a save is sent when its upload progress is wanted. Default: XMLHttpRequest (fetch reports no upload
   * progress), unless `fetch` is supplied, which then carries every request. */
  upload?:NativeUpload
+ /** The client this editor used before, as after a lost connection: what the person decided in it still holds. */
+ previous?:NativeDocumentClient
 }
 export interface NativeDocumentSnapshot {
  version:string;bytes:Uint8Array;legacySource?:boolean;applicationId:string;enginePin:string;editorBundle:string;editorURL:string
@@ -169,6 +171,8 @@ const identifier=(value:unknown):value is string=>typeof value==="string"&&value
 const nativeBase64=(bytes:Uint8Array)=>{
  let binary="";for(let i=0;i<bytes.length;i+=32768)binary+=String.fromCharCode(...bytes.subarray(i,i+32768));return btoa(binary)
 }
+// The last admission of each client, kept past close() so the same editor can continue. In memory only.
+const lastAdmissions=new WeakMap<NativeDocumentClient,string>()
 /** Admission tokens stay in this one mounted lifecycle, never in draft data or
  * iframe messages. Ambiguous mutations are never retried by this transport. */
 export function createNativeDocumentClient(options: NativeDocumentClientOptions): NativeDocumentClient {
@@ -282,19 +286,21 @@ export function createNativeDocumentClient(options: NativeDocumentClientOptions)
   if(!response.ok)throw new Error("native_snapshot_unconfirmed")
   const value:unknown=request.format?await readCraftResponse(response):await response.json();ready();return value
  }
+ const continued=options.previous&&lastAdmissions.get(options.previous)
  const client:NativeDocumentClient={
   open(signal){
    if(!active)return Promise.reject(new Error("native_client_unavailable"))
    if(!opening)opening=(async()=>{
     await freshCookie(signal)
     if(!active||signal.aborted)throw new Error('native_client_unavailable')
-    const response=await send(`${base}sessions?${query}`,{method:"POST",cache:"no-store",signal,headers:{"Content-Type":"application/json"},body:options.chatId ? JSON.stringify({chat_id:options.chatId}) : "{}"})
+    const response=await send(`${base}sessions?${query}`,{method:"POST",cache:"no-store",signal,headers:{"Content-Type":"application/json",...(continued?{"X-Craft-Session":continued}:{})},body:options.chatId ? JSON.stringify({chat_id:options.chatId}) : "{}"})
     if(!active||!response.ok)throw new Error("native_session_unavailable")
     const value:unknown=await response.json()
     if(!active||!value||typeof value!=="object")throw new Error("invalid_native_session")
     const v=value as Record<string,unknown>
     if(typeof v.session_token!=="string"||!/^[a-f0-9]{64}$/.test(v.session_token)||!identifier(v.session_id)||v.page_id!==options.pageId||!isCraftApp(v.application_id))throw new Error("invalid_native_session")
     token=v.session_token;sessionId=v.session_id;applicationId=v.application_id
+    lastAdmissions.set(client,token)
     realtime=Boolean(options.chatId)&&v.realtime_sheet===true&&applicationId==="gridcraft"
     const generation=validNativeVersion(v.generation)&&v.generation!=="0"?v.generation:undefined
     return {sessionId,applicationId,...(realtime?{realtime:{canWrite:v.can_write===true&&Boolean(generation),generation}}:{})}
@@ -312,6 +318,7 @@ export function createNativeDocumentClient(options: NativeDocumentClientOptions)
    if(!request||Object.keys(request).length!==8||request.workspaceId!==options.workspaceId||request.pageId!==options.pageId||request.applicationId!==applicationId||request.sessionId!==sessionId||!/^[a-f0-9]{64}$/.test(request.enginePin)||![request.generation,request.baseVersion,request.targetVersion].every(v=>validNativeVersion(v)&&v!=='0'))throw new Error('invalid_native_share_binding')
    const response=await send(`${base}document/share?${query}`,{method:'POST',cache:'no-store',signal,headers:{'Content-Type':'application/json','X-Craft-Session':token!},body:JSON.stringify({...request})})
    ready()
+   const refused=await sheetShareRefusedFrom(response);ready();if(refused)throw refused
    if(response.status===409)throw new NativeSaveError('conflict')
    if(response.status===401||response.status===403)throw new NativeSaveError('write_revoked')
    if(!response.ok)throw new Error('native_share_unconfirmed')
@@ -621,5 +628,7 @@ export function createNativeDocumentClient(options: NativeDocumentClientOptions)
   },
   close(){active=false;const reason=new Error('native_client_unavailable');eventAbort?.abort(reason);reauthorizeAbort?.abort(reason);token=undefined;sessionId=undefined;applicationId=undefined},
  }
+ // Until this one is admitted, the editor is still known by the admission before it.
+ if(continued)lastAdmissions.set(client,continued)
  return client
 }

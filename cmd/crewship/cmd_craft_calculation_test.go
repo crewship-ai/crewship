@@ -18,20 +18,32 @@ func TestCraftCLICalculation(t *testing.T) {
 		if req.Header.Get("X-Craft-Session") != admission {
 			t.Error("no private admission")
 		}
-		return 200, []byte(`{"state":"incomplete","version":"7","canEdit":false,"canConfirm":true}`), "application/json"
+		return 200, []byte(`{"state":"failed","version":"7","canEdit":false,"canRetry":true}`), "application/json"
 	})
 	var sent []byte
 	stub.OnPost(base+"/document/calculation", func(_ *http.Request, body []byte) (int, []byte, string) {
 		sent = body
-		return 200, []byte(`{"state":"incomplete","version":"7","canEdit":true,"confirmed":true}`), "application/json"
+		return 200, []byte(`{"state":"pending","version":"7","canEdit":false}`), "application/json"
 	})
 	out, err := runPageCLI(t, "", "craft", "calculation", "health")
-	if err != nil || !strings.Contains(out, "canConfirm") || sent != nil {
+	if err != nil || !strings.Contains(out, "canRetry") || sent != nil {
 		t.Fatalf("%q %v %s", out, err, sent)
 	}
-	out, err = runPageCLI(t, "", "craft", "calculation", "health", "--edit-anyway")
+	out, err = runPageCLI(t, "", "craft", "calculation", "health", "--retry")
 	var body map[string]string
-	if err != nil || json.Unmarshal(sent, &body) != nil || body["action"] != "edit_anyway" || body["version"] != "7" || !strings.Contains(out, "confirmed") {
+	if err != nil || json.Unmarshal(sent, &body) != nil || body["action"] != "retry" || body["version"] != "7" || !strings.Contains(out, "pending") {
 		t.Fatalf("%q %v %s", out, err, sent)
+	}
+	// A decision holds only in the connection it was made in.
+	for action, want := range map[string]string{"edit-anyway": "edit_anyway", "share-anyway": "share_anyway"} {
+		if out, err = runPageCLI(t, `{"action":"`+action+`","version":"7"}`+"\n", "craft", "connect", "health"); err != nil || json.Unmarshal(sent, &body) != nil || body["action"] != want || body["version"] != "7" {
+			t.Fatalf("%s: %q %v %s", action, out, err, sent)
+		}
+		if _, err = runPageCLI(t, `{"action":"`+action+`"}`+"\n", "craft", "connect", "health"); err == nil {
+			t.Fatal("no version:", action)
+		}
+	}
+	if out, err = runPageCLI(t, `{"action":"calculation"}`+"\n", "craft", "connect", "health"); err != nil || !strings.Contains(out, "canRetry") {
+		t.Fatalf("%q %v", out, err)
 	}
 }

@@ -189,7 +189,7 @@ func (m *craftNativeAgentManager) runGridCraftMCPWrite(ctx context.Context, e *c
 	if base < 1 {
 		return zero, artifacts.ErrVersionConflict
 	}
-	if _, err := m.sheetGate(ctx, e); err != nil {
+	if _, err := m.sheetGate(ctx, e, true); err != nil {
 		return zero, err
 	}
 	if err := m.directMandate(ctx, e); err != nil {

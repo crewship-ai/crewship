@@ -309,7 +309,7 @@ func (m *craftNativeHTTP) mutateLease(w http.ResponseWriter, r *http.Request, op
 		l = mooring.EditLease{Scope: entry.scope, Holder: p, Generation: generation}
 	}
 	if operation == "acquire" || operation == "request" {
-		if err = m.recalculations.gate(r.Context(), entry.scope); err != nil {
+		if err = m.recalculations.gate(r.Context(), entry.scope, sheetPersonOf(entry)); err != nil {
 			craftNativeHTTPError(w, err)
 			return
 		}

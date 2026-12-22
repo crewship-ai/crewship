@@ -63,7 +63,7 @@ func (rig *gateRig) refused(t *testing.T, code string) {
 	if w.Code != 409 || !strings.Contains(w.Body.String(), `"code":"`+code+`"`) {
 		t.Fatalf("acquire: %d %s, want %s", w.Code, w.Body, code)
 	}
-	if reason, err := rig.agent().sheetGate(rig.ctx, rig.entry()); err == nil || reason != code {
+	if reason, err := rig.agent().sheetGate(rig.ctx, rig.entry(), true); err == nil || reason != code {
 		t.Fatalf("agent: %q %v, want %s", reason, err, code)
 	}
 }
@@ -137,7 +137,7 @@ func TestSheetGateChecksAFileNobodyChecked(t *testing.T) {
 			rig.work(t)
 			rig.expect(t, 2, "current", "")
 			rig.acquired(t)
-			if reason, err := rig.agent().sheetGate(rig.ctx, rig.entry()); reason != "" || err != nil {
+			if reason, err := rig.agent().sheetGate(rig.ctx, rig.entry(), true); reason != "" || err != nil {
 				t.Fatal(reason, err)
 			}
 			if got := rig.state(t); got.State != "current" || !got.CanEdit {
@@ -192,10 +192,6 @@ func TestSheetGateEditAnyway(t *testing.T) {
 		t.Fatal(audited, err)
 	}
 	generation := rig.acquired(t)
-	warnings := rig.agent().sheetWarnings(rig.ctx, rig.entry())
-	if len(warnings) != 1 || !strings.Contains(warnings[0], "Sheet1!B1") {
-		t.Fatal(warnings)
-	}
 
 	// The saved file has the same formula: still allowed, still marked, and
 	// calculated again when the editing ends.
@@ -226,13 +222,20 @@ func TestSheetGateOffersWhatCanHelp(t *testing.T) {
 	rig.save(t, 0, recalculationBook(t, "<v>0</v>", true))
 	rig.refused(t, "calculating")
 	mustExec(t, rig.db, `UPDATE sheet_recalculations SET state='failed',reason='timeout'`)
-	if got := rig.state(t); !got.CanRetry || !got.CanConfirm {
-		t.Fatalf("%+v", got)
-	}
-	// Without room to save, editing would not help either.
-	mustExec(t, rig.db, `UPDATE sheet_recalculations SET reason='storage'`)
-	if got := rig.state(t); !got.CanRetry || got.CanConfirm {
-		t.Fatalf("%+v", got)
+	// A calculation that did not finish says nothing about any total, so there
+	// is nothing a person could judge: try again or download.
+	for _, reason := range []string{"timeout", "engine", "attempts", "storage"} {
+		mustExec(t, rig.db, `UPDATE sheet_recalculations SET reason=?`, reason)
+		if got := rig.state(t); !got.CanRetry || got.CanConfirm || got.CanEdit {
+			t.Fatalf("%s: %+v", reason, got)
+		}
+		if rig.decide(t, "edit_anyway", "1") != 409 || rig.decide(t, "share_anyway", "1") != 409 {
+			t.Fatal("confirmed after a failure:", reason)
+		}
+		rig.refused(t, CraftSheetReasonNotCalculated)
+		if reason, err := rig.agent().sheetGate(rig.ctx, rig.entry(), false); err == nil || reason != CraftSheetReasonNotCalculated {
+			t.Fatal("an agent reads it:", reason, err)
+		}
 	}
 }
 
@@ -274,7 +277,7 @@ func TestSheetGateRefusesASaveOverAFileNobodyChecked(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer tx.Rollback()
-		if err := rig.p.fence(rig.ctx, tx, rig.scope, true); err == nil {
+		if err := rig.p.fence(rig.ctx, tx, rig.scope, true, sheetPerson{}); err == nil {
 			t.Fatal("saved over a file nobody checked")
 		}
 	})
@@ -319,7 +322,7 @@ func TestSheetGateStateOnlyReads(t *testing.T) {
 	t.Run("one connection", func(t *testing.T) {
 		rig.db.SetMaxOpenConns(1)
 		defer rig.db.SetMaxOpenConns(5)
-		if got := rig.state(t); !got.CanRetry || !got.CanConfirm {
+		if got := rig.state(t); !got.CanRetry {
 			t.Fatalf("%+v", got)
 		}
 	})
@@ -357,7 +360,7 @@ func TestSheetGateTryAgain(t *testing.T) {
 	rig.refused(t, "calculating")
 	rig.work(t)
 	rig.refused(t, CraftSheetReasonNotCalculated)
-	if got := rig.state(t); got.State != "failed" || !got.CanRetry || !got.CanConfirm {
+	if got := rig.state(t); got.State != "failed" || !got.CanRetry || got.CanConfirm {
 		t.Fatalf("%+v", got)
 	}
 	rig.p.timeout, rig.during = time.Minute, nil
@@ -388,21 +391,28 @@ func TestSheetGateUnreadableOffersNothing(t *testing.T) {
 func TestSheetGateSharing(t *testing.T) {
 	rig := newGateRig(t)
 	rig.save(t, 0, recalculationBook(t, "<v>0</v>", true))
-	if err := rig.p.shareGate(rig.ctx, rig.scope, 1); err == nil {
-		t.Fatal("shared before it was calculated")
+	if code := shareCode(rig.p.shareGate(rig.ctx, rig.scope, 1, sheetPerson{})); code != CraftSheetReasonCalculating {
+		t.Fatal("shared before it was calculated", code)
 	}
 	mustExec(t, rig.db, `UPDATE artifact_version_heads SET shared_version=1`)
 	rig.work(t)
 	rig.expect(t, 2, "current", "")
-	// The version shared before stays shared as it is, and sharing it again is
-	// possible with a warning to its readers.
+	// The version shared before stays shared as it is, with a warning to its
+	// readers. Sharing one anew takes its results: restore it first.
 	var shared int
 	if err := rig.db.QueryRow(`SELECT shared_version FROM artifact_version_heads WHERE page_id='native-page'`).Scan(&shared); err != nil || shared != 1 {
 		t.Fatal(shared, err)
 	}
-	mustExec(t, rig.db, `DELETE FROM sheet_recalculations`)
-	if err := rig.p.shareGate(rig.ctx, rig.scope, 1); err != nil {
-		t.Fatal(err)
+	for _, known := range []bool{true, false} {
+		if !known {
+			mustExec(t, rig.db, `DELETE FROM sheet_recalculations`)
+		}
+		if text, err := rig.p.warning(rig.ctx, rig.scope, 1); err != nil || text == "" {
+			t.Fatalf("no warning to the readers of the shared version: %q %v", text, err)
+		}
+		if code := shareCode(rig.p.shareGate(rig.ctx, rig.scope, 1, sheetPerson{})); code != sheetShareRestore {
+			t.Fatal(known, code)
+		}
 	}
 	if err := rig.p.sweep(rig.ctx); err != nil {
 		t.Fatal(err)

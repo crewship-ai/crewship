@@ -21,11 +21,17 @@ import (
 // While a Sheet's current file has no usable formula results, nobody may change
 // it and an agent may not read it: an editor would calculate from the results
 // the file has and save a wrong total. Reading, history and download stay open
-// to people. Where a calculation cannot help, a person who may edit the Sheet
-// can decide to edit it anyway; the warning stays.
+// to people. Where Crewship does not know a function, a person who may edit the
+// Sheet can decide to edit it anyway, and its owner to share it; the warning
+// stays, and an agent may only read it. A calculation that did not finish leaves
+// nothing to decide: the person tries again or downloads the file.
 
 const (
-	auditActionSheetEditAnyway = "artifact.sheet_edit_anyway"
+	auditActionSheetEditAnyway  = "artifact.sheet_edit_anyway"
+	auditActionSheetShareAnyway = "artifact.sheet_share_anyway"
+	// What a person's decision is for.
+	sheetToEdit  = "edit"
+	sheetToShare = "share"
 	// sheetEarlierVersion marks a version that was shared without its results
 	// and is not the current one, so it is never calculated.
 	sheetEarlierVersion = "earlier_version"
@@ -41,8 +47,16 @@ type sheetNotCalculated struct {
 	Reason string   // why there is no result; see message
 	Cells  []string // the formulas without one, when known
 	Kept   int      // how many there are; Cells may name fewer
-	// Confirmed: a person decided to edit the Sheet although this is so.
+	// Confirmed: this person, in this editor, decided to go on although this is so.
 	Confirmed bool
+}
+
+// sheetPerson is who a decision belongs to: a person in one editor. The zero
+// value is an agent, or anybody else who never decided anything.
+type sheetPerson struct{ user, editor string }
+
+func sheetPersonOf(entry *craftNativeSession) sheetPerson {
+	return sheetPerson{user: entry.source.UserID, editor: entry.editorID()}
 }
 
 func (e *sheetNotCalculated) Error() string { return "Sheet results are not calculated: " + e.State }
@@ -58,15 +72,10 @@ func (e *sheetNotCalculated) mayRetry() bool {
 	return false
 }
 
-// mayConfirm: the workbook can be opened, only its results are in doubt.
+// mayConfirm: everything is calculated but the formulas named here, so a
+// person can judge what is in doubt.
 func (e *sheetNotCalculated) mayConfirm() bool {
-	switch e.Reason {
-	case "timeout", "engine", "attempts":
-		return e.State == "failed"
-	case "functions":
-		return e.State == "incomplete"
-	}
-	return false
+	return e.State == "incomplete" && e.Reason == "functions"
 }
 
 // formulas names the formulas without a result: "Sheet1!C5 and 2 more cells".
@@ -110,14 +119,13 @@ func (e *sheetNotCalculated) agentReason() string {
 	return CraftSheetReasonNotCalculated
 }
 
-// agentWarning goes with every answer about a Sheet a person decided to edit
-// anyway.
+// agentWarning goes with every answer about a Sheet with such formulas.
 func (e *sheetNotCalculated) agentWarning() string {
 	what := "Crewship could not calculate this Sheet, so any result in it may be wrong."
 	if len(e.Cells) > 0 {
 		what = "Crewship cannot calculate " + e.formulas() + ". The results of cells that use it may be wrong."
 	}
-	return what + " Say so whenever you report a result from this Sheet."
+	return what + " Say so whenever you report a result from this Sheet. You can read it, but not change it or propose a change."
 }
 
 func replySheetNotCalculated(w http.ResponseWriter, e *sheetNotCalculated) {
@@ -137,7 +145,12 @@ type sheetQuery interface {
 // the current one. known is false when the file was never checked; that is not
 // a healthy one. A healthy or a foreign one gives nil.
 func sheetResultsKnown(ctx context.Context, q sheetQuery, scope mooring.EditLeaseScope, version int64) (found *sheetNotCalculated, known bool, err error) {
-	found, record, err := sheetResults(ctx, q, scope, version)
+	return sheetResultsFor(ctx, q, scope, version, sheetPerson{}, sheetToEdit)
+}
+
+// sheetResultsFor is sheetResultsKnown with what the person decided.
+func sheetResultsFor(ctx context.Context, q sheetQuery, scope mooring.EditLeaseScope, version int64, by sheetPerson, purpose string) (found *sheetNotCalculated, known bool, err error) {
+	found, record, err := sheetResults(ctx, q, scope, version, by, purpose)
 	return found, record == sheetRecordChecked, err
 }
 
@@ -149,13 +162,15 @@ const (
 	sheetRecordChecked
 )
 
-func sheetResults(ctx context.Context, q sheetQuery, scope mooring.EditLeaseScope, version int64) (found *sheetNotCalculated, record sheetRecord, err error) {
-	var state, reason, cells, seenReason, seenCells sql.NullString
+func sheetResults(ctx context.Context, q sheetQuery, scope mooring.EditLeaseScope, version int64, by sheetPerson, purpose string) (found *sheetNotCalculated, record sheetRecord, err error) {
+	var state, reason, cells, seenCells sql.NullString
 	var kept, seenKept sql.NullInt64
-	err = q.QueryRowContext(ctx, `SELECT r.state,r.reason,r.cells,r.kept,c.reason,c.cells,c.kept`+sheetVersionFrom+`
+	var current bool
+	err = q.QueryRowContext(ctx, `SELECT r.state,r.reason,r.cells,r.kept,c.cells,c.kept,v.version=h.latest_version`+sheetVersionFrom+`
 		LEFT JOIN sheet_recalculations r ON r.page_id=h.page_id AND r.source_sha256=json_extract(f.value,'$.hash')
-		LEFT JOIN sheet_calculation_confirmations c ON c.page_id=h.page_id AND c.workspace_id=h.workspace_id`+sheetHeadWhere+` AND h.page_id=? AND h.workspace_id=?`,
-		version, scope.ArtifactID, scope.WorkspaceID).Scan(&state, &reason, &cells, &kept, &seenReason, &seenCells, &seenKept)
+		LEFT JOIN sheet_calculation_confirmations c ON c.page_id=h.page_id AND c.workspace_id=h.workspace_id AND c.source_sha256=json_extract(f.value,'$.hash')
+			AND c.user_id=? AND c.editor=? AND c.purpose=? AND (c.purpose='edit' OR c.version=v.version)`+sheetHeadWhere+` AND h.page_id=? AND h.workspace_id=?`,
+		version, by.user, by.editor, purpose, scope.ArtifactID, scope.WorkspaceID).Scan(&state, &reason, &cells, &kept, &seenCells, &seenKept, &current)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, sheetRecordChecked, nil // not a workbook
 	}
@@ -172,29 +187,25 @@ func sheetResults(ctx context.Context, q sheetQuery, scope mooring.EditLeaseScop
 	if err := json.Unmarshal([]byte(cells.String), &found.Cells); err != nil {
 		return nil, sheetRecordNone, err
 	}
-	if seenReason.Valid {
+	if found.State == "pending" && !current {
+		// Only the current file is calculated; this one was replaced before that.
+		found.State, found.Reason = "failed", sheetEarlierVersion
+	}
+	if seenCells.Valid {
 		var seen []string
 		if err := json.Unmarshal([]byte(seenCells.String), &seen); err != nil {
 			return nil, sheetRecordNone, err
 		}
-		found.Confirmed = found.confirmedBy(seenReason.String, seen, int(seenKept.Int64))
+		found.Confirmed = found.confirmedBy(seen, int(seenKept.Int64)) && (purpose == sheetToEdit || found.mayConfirm())
 	}
 	return found, sheetRecordChecked, nil
 }
 
-// confirmedBy reports whether a person who was shown reason and cells was shown
-// all of this. A file saved from a confirmed one waits to be calculated again
-// with the cells of the file before it.
-func (e *sheetNotCalculated) confirmedBy(reason string, cells []string, kept int) bool {
-	switch {
-	case e.mayConfirm():
-		if e.Reason != reason {
-			return false
-		}
-	case e.State != "pending" || reason != "functions" || len(e.Cells) == 0:
-		return false
-	}
-	if e.Kept > kept {
+// confirmedBy reports whether a person who was shown cells was shown all of
+// this. A file saved from a confirmed one waits to be calculated again with the
+// cells of the file before it.
+func (e *sheetNotCalculated) confirmedBy(cells []string, kept int) bool {
+	if !e.mayConfirm() && (e.State != "pending" || len(e.Cells) == 0) || e.Kept > kept {
 		return false
 	}
 	seen := make(map[string]bool, len(cells))
@@ -229,15 +240,33 @@ func carrySheetCalculation(ctx context.Context, tx *sql.Tx, scope mooring.EditLe
 	return err
 }
 
+// carrySheetConfirmation moves a person's decision to edit to the version they
+// just saved from the same editor. A version from anywhere else asks again:
+// another editor, a restored version, an agent.
+func carrySheetConfirmation(ctx context.Context, tx *sql.Tx, scope mooring.EditLeaseScope, version int64) error {
+	entry, _ := ctx.Value(craftNativeContextKey{}).(*craftNativeSession)
+	if entry == nil || entry.scope != scope {
+		return nil
+	}
+	_, err := tx.ExecContext(ctx, `UPDATE sheet_calculation_confirmations SET version=?1,source_sha256=(
+			SELECT json_extract(f.value,'$.hash') FROM artifact_versions v JOIN json_each(v.manifest_json,'$.files') f ON f.key=json_extract(v.manifest_json,'$.entry_point')
+			WHERE v.workspace_id=?2 AND v.page_id=?3 AND v.version=?1)
+		WHERE workspace_id=?2 AND page_id=?3 AND user_id=?4 AND editor=?5 AND purpose='edit' AND source_sha256=(
+			SELECT json_extract(f.value,'$.hash') FROM artifact_versions v JOIN json_each(v.manifest_json,'$.files') f ON f.key=json_extract(v.manifest_json,'$.entry_point')
+			WHERE v.workspace_id=?2 AND v.page_id=?3 AND v.version=?1-1)`,
+		version, scope.WorkspaceID, scope.ArtifactID, entry.source.UserID, entry.editorID())
+	return err
+}
+
 // gate checks a Sheet before somebody starts to change it, or an agent reads
 // it. A file nobody checked yet is checked here: a request can be lost to a
 // full queue or a restart, so a missing record never counts as healthy. The
 // error is a *sheetNotCalculated, or a fault.
-func (p *sheetRecalculations) gate(ctx context.Context, scope mooring.EditLeaseScope) error {
+func (p *sheetRecalculations) gate(ctx context.Context, scope mooring.EditLeaseScope, by sheetPerson) error {
 	if p == nil {
 		return nil
 	}
-	found, known, err := sheetResultsKnown(ctx, p.db, scope, 0)
+	found, known, err := sheetResultsFor(ctx, p.db, scope, 0, by, sheetToEdit)
 	if err == nil && !known {
 		found, err = p.check(ctx, scope, 0)
 	}
@@ -261,11 +290,11 @@ func (p *sheetRecalculations) gate(ctx context.Context, scope mooring.EditLeaseS
 // over a file without a record: whoever saves passed gate before, unless the
 // file was replaced since or the lease is older than the records. Everything
 // else lets such a file pass, so that looking at a Sheet does not hide Edit.
-func (p *sheetRecalculations) fence(ctx context.Context, tx *sql.Tx, scope mooring.EditLeaseScope, saving bool) error {
+func (p *sheetRecalculations) fence(ctx context.Context, tx *sql.Tx, scope mooring.EditLeaseScope, saving bool, by sheetPerson) error {
 	if p == nil {
 		return nil
 	}
-	found, record, err := sheetResults(ctx, tx, scope, 0)
+	found, record, err := sheetResults(ctx, tx, scope, 0, by, sheetToEdit)
 	if err != nil {
 		return err
 	}
@@ -282,7 +311,7 @@ func (p *sheetRecalculations) fence(ctx context.Context, tx *sql.Tx, scope moori
 // replaced checks a Sheet whose file was replaced by one from elsewhere, before
 // the answer, so the editor that did it can go on when the file is healthy.
 func (p *sheetRecalculations) replaced(ctx context.Context, scope mooring.EditLeaseScope) {
-	err := p.gate(ctx, scope)
+	err := p.gate(ctx, scope, sheetPerson{})
 	if err == nil {
 		return
 	}
@@ -348,23 +377,64 @@ func (p *sheetRecalculations) check(ctx context.Context, scope mooring.EditLease
 	return &sheetNotCalculated{State: state, Reason: reason}, nil
 }
 
-// shareGate refuses to share a version whose results are being calculated.
-// Readers of a version with results in doubt see a warning instead.
-func (p *sheetRecalculations) shareGate(ctx context.Context, scope mooring.EditLeaseScope, version int64) error {
+// Why a version cannot be shared now. The person decides about the first one.
+const (
+	sheetShareUnconfirmed = "share_unconfirmed"
+	sheetShareRestore     = "restore_first"
+)
+
+// sheetShareRefused is the refusal to share a version, with what to do.
+type sheetShareRefused struct{ code, message string }
+
+func (e *sheetShareRefused) Error() string { return e.message }
+
+func (e *sheetNotCalculated) sharing() error {
+	switch {
+	case e.mayConfirm() && e.Confirmed:
+		return nil
+	case e.mayConfirm():
+		return &sheetShareRefused{sheetShareUnconfirmed, "Crewship cannot calculate " + e.formulas() + ". People you share this version with may see wrong totals."}
+	case e.Reason == sheetEarlierVersion:
+		return &sheetShareRefused{sheetShareRestore, "The totals in this version are not calculated, so it cannot be shared. Restore it first: Crewship then calculates it, and you can share the result."}
+	case e.State == "pending":
+		return &sheetShareRefused{CraftSheetReasonCalculating, "This Sheet has to be calculated before it can be shared. Finish editing, then share it when that is done."}
+	}
+	return &sheetShareRefused{CraftSheetReasonNotCalculated, "Crewship could not calculate this Sheet, so it cannot be shared. Try again, or download it."}
+}
+
+// shareGate refuses to share a version whose results are not known. Where only
+// a function is unknown its owner decides, for this version alone. A version
+// that is shared already stays shared, and its readers see a warning.
+func (p *sheetRecalculations) shareGate(ctx context.Context, scope mooring.EditLeaseScope, version int64, by sheetPerson) error {
 	if p == nil {
 		return nil
 	}
-	found, known, err := sheetResultsKnown(ctx, p.db, scope, version)
+	found, known, err := sheetResultsFor(ctx, p.db, scope, version, by, sheetToShare)
 	if err == nil && !known {
 		found, err = p.check(ctx, scope, version)
 	}
+	if err != nil || found == nil {
+		return err
+	}
+	return found.sharing()
+}
+
+// shareFence is shareGate inside the transaction that shares.
+func (p *sheetRecalculations) shareFence(ctx context.Context, tx *sql.Tx, scope mooring.EditLeaseScope, version int64, by sheetPerson) error {
+	if p == nil {
+		return nil
+	}
+	found, known, err := sheetResultsFor(ctx, tx, scope, version, by, sheetToShare)
 	if err != nil {
 		return err
 	}
-	if found != nil && found.calculating() && !found.Confirmed {
-		return found
+	if !known {
+		found = &sheetNotCalculated{State: "pending"}
 	}
-	return nil
+	if found == nil {
+		return nil
+	}
+	return found.sharing()
 }
 
 // warning is what a reader of a version sees when its results are in doubt.
@@ -372,7 +442,11 @@ func (p *sheetRecalculations) warning(ctx context.Context, scope mooring.EditLea
 	if p == nil {
 		return "", nil
 	}
-	found, _, err := sheetResultsKnown(ctx, p.db, scope, version)
+	found, known, err := sheetResultsKnown(ctx, p.db, scope, version)
+	if err == nil && !known {
+		// Also a version shared before anybody looked at its results.
+		found, err = p.check(ctx, scope, version)
+	}
 	if err != nil || found == nil {
 		return "", err
 	}
@@ -422,7 +496,7 @@ func (d *craftNativeDocumentsHTTP) replyCalculation(w http.ResponseWriter, r *ht
 		return
 	}
 	version := versions[0].Version
-	found, _, err := sheetResultsKnown(r.Context(), d.human.pages.db, entry.scope, version)
+	found, _, err := sheetResultsFor(r.Context(), d.human.pages.db, entry.scope, version, sheetPersonOf(entry), sheetToEdit)
 	if err != nil {
 		replyError(w, 503, "Sheet calculation state unavailable")
 		return
@@ -475,7 +549,7 @@ type sheetCalculationBypassKey struct{}
 type sheetSavingKey struct{}
 
 // decideCalculation is a person's answer to a Sheet that could not be
-// calculated: calculate again, or edit it anyway.
+// calculated: calculate again, edit it anyway, or share this version anyway.
 func (d *craftNativeDocumentsHTTP) decideCalculation(w http.ResponseWriter, r *http.Request) {
 	r, entry, store, _, err := d.bind(r)
 	if err != nil {
@@ -494,7 +568,7 @@ func (d *craftNativeDocumentsHTTP) decideCalculation(w http.ResponseWriter, r *h
 	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096))
 	decoder.DisallowUnknownFields()
 	var trailing any
-	if decoder.Decode(&body) != nil || decoder.Decode(&trailing) != io.EOF || body.Action != "retry" && body.Action != "edit_anyway" {
+	if decoder.Decode(&body) != nil || decoder.Decode(&trailing) != io.EOF || body.Action != "retry" && body.Action != "edit_anyway" && body.Action != "share_anyway" {
 		replyError(w, 400, "invalid Sheet calculation request")
 		return
 	}
@@ -506,6 +580,10 @@ func (d *craftNativeDocumentsHTTP) decideCalculation(w http.ResponseWriter, r *h
 	if err = d.decide(r.Context(), entry, version, body.Action); err != nil {
 		if errors.Is(err, errSheetCalculationMoved) {
 			replyCode(w, 409, "conflict", err.Error())
+			return
+		}
+		if errors.Is(err, errCraftNativeShareOwner) {
+			replyError(w, 403, errCraftNativeShareOwner.Error())
 			return
 		}
 		craftNativeDocumentError(w, err)
@@ -525,19 +603,26 @@ func (d *craftNativeDocumentsHTTP) decide(ctx context.Context, entry *craftNativ
 		return err
 	}
 	defer tx.Rollback()
-	if _, err = d.human.authorizeNative(context.WithValue(ctx, sheetCalculationBypassKey{}, true), tx, entry.scope, "write"); err != nil {
+	purpose, audited, summary := sheetToEdit, auditActionSheetEditAnyway, "Chose to edit a Sheet with formulas Crewship cannot calculate"
+	authority := context.WithValue(ctx, sheetCalculationBypassKey{}, true)
+	if action == "share_anyway" {
+		purpose, audited, summary = sheetToShare, auditActionSheetShareAnyway, "Chose to share a Sheet version with formulas Crewship cannot calculate"
+		authority = context.WithValue(authority, craftNativeShareIntentKey{}, true)
+	}
+	if _, err = d.human.authorizeNative(authority, tx, entry.scope, "write"); err != nil {
 		return err
 	}
 	var latest int64
 	if err = tx.QueryRowContext(ctx, `SELECT latest_version FROM artifact_version_heads WHERE page_id=? AND workspace_id=?`, entry.scope.ArtifactID, entry.scope.WorkspaceID).Scan(&latest); err != nil {
 		return err
 	}
-	found, _, err := sheetResultsKnown(ctx, tx, entry.scope, 0)
+	// An earlier version can be shared; everything else is about the current one.
+	found, _, err := sheetResultsKnown(ctx, tx, entry.scope, version)
 	if err != nil {
 		return err
 	}
-	allowed := found != nil && (action == "retry" && found.mayRetry() || action == "edit_anyway" && found.mayConfirm())
-	if latest != version || !allowed {
+	allowed := found != nil && (action == "retry" && found.mayRetry() || action != "retry" && found.mayConfirm())
+	if latest != version && purpose != sheetToShare || !allowed {
 		return errSheetCalculationMoved
 	}
 	now := tsformat.Format(time.Now())
@@ -549,9 +634,10 @@ func (d *craftNativeDocumentsHTTP) decide(ctx context.Context, entry *craftNativ
 		}
 		return tx.Commit()
 	}
-	if _, err = tx.ExecContext(ctx, `INSERT INTO sheet_calculation_confirmations(page_id,workspace_id,user_id,reason,cells,kept,created_at) VALUES(?,?,?,?,?,?,?)
-		ON CONFLICT(page_id) DO UPDATE SET workspace_id=excluded.workspace_id,user_id=excluded.user_id,reason=excluded.reason,cells=excluded.cells,kept=excluded.kept,created_at=excluded.created_at`,
-		entry.scope.ArtifactID, entry.scope.WorkspaceID, entry.source.UserID, found.Reason, sheetRecalculationList(found.Cells), found.Kept, now); err != nil {
+	if _, err = tx.ExecContext(ctx, `INSERT INTO sheet_calculation_confirmations(page_id,workspace_id,user_id,editor,purpose,source_sha256,version,cells,kept,created_at)
+		SELECT h.page_id,h.workspace_id,?,?,?,json_extract(f.value,'$.hash'),v.version,?,?,?`+sheetVersionFrom+sheetHeadWhere+` AND h.page_id=? AND h.workspace_id=?
+		ON CONFLICT(page_id,user_id,editor,purpose) DO UPDATE SET source_sha256=excluded.source_sha256,version=excluded.version,cells=excluded.cells,kept=excluded.kept,created_at=excluded.created_at`,
+		entry.source.UserID, entry.editorID(), purpose, sheetRecalculationList(found.Cells), found.Kept, now, version, entry.scope.ArtifactID, entry.scope.WorkspaceID); err != nil {
 		return err
 	}
 	auditID, metadata := generateCUID(), map[string]any{"version": version, "reason": found.Reason, "cells": found.Kept}
@@ -560,7 +646,7 @@ func (d *craftNativeDocumentsHTTP) decide(ctx context.Context, entry *craftNativ
 		return err
 	}
 	if _, err = tx.ExecContext(ctx, `INSERT INTO audit_logs(id,workspace_id,user_id,action,entity_type,entity_id,metadata,created_at) VALUES(?,?,?,?,'page',?,?,?)`,
-		auditID, entry.scope.WorkspaceID, entry.source.UserID, auditActionSheetEditAnyway, entry.scope.ArtifactID, string(meta), now); err != nil {
+		auditID, entry.scope.WorkspaceID, entry.source.UserID, audited, entry.scope.ArtifactID, string(meta), now); err != nil {
 		return err
 	}
 	// Any member reads the journal, so a private Sheet stays out of it, as in
@@ -573,10 +659,10 @@ func (d *craftNativeDocumentsHTTP) decide(ctx context.Context, entry *craftNativ
 	if !private {
 		if notify, err = appendAuthorizationAudit(ctx, tx, d.human.pages.journal, journal.Entry{
 			ID: auditID, WorkspaceID: entry.scope.WorkspaceID,
-			Type: classifyAuditAction(auditActionSheetEditAnyway), Severity: journal.SeverityNotice,
+			Type: classifyAuditAction(audited), Severity: journal.SeverityNotice,
 			ActorType: journal.ActorUser, ActorID: entry.source.UserID,
-			Summary: "Chose to edit a Sheet whose formulas are not all calculated",
-			Payload: map[string]any{"action": auditActionSheetEditAnyway, "entity_type": "page", "entity_id": entry.scope.ArtifactID, "metadata": metadata},
+			Summary: summary,
+			Payload: map[string]any{"action": audited, "entity_type": "page", "entity_id": entry.scope.ArtifactID, "metadata": metadata},
 			Refs:    map[string]any{"entity_type": "page", "entity_id": entry.scope.ArtifactID},
 		}); err != nil {
 			return err
@@ -591,14 +677,19 @@ func (d *craftNativeDocumentsHTTP) decide(ctx context.Context, entry *craftNativ
 	return nil
 }
 
-// sheetGate is gate for the agent paths: the reason an agent gets, or "".
-func (m *craftNativeAgentManager) sheetGate(ctx context.Context, e *craftNativeAgentEntry) (string, error) {
+// sheetGate is gate for the agent paths: the reason an agent gets, or "". A
+// Sheet with formulas Crewship cannot calculate can be read, with a warning;
+// what a person decided about it does not count for an agent.
+func (m *craftNativeAgentManager) sheetGate(ctx context.Context, e *craftNativeAgentEntry, change bool) (string, error) {
 	if m.documents == nil || e.grant.Application != craftapps.Sheet {
 		return "", nil
 	}
-	err := m.documents.recalculations.gate(ctx, e.grant.Scope)
+	err := m.documents.recalculations.gate(ctx, e.grant.Scope, sheetPerson{})
 	var refusal *sheetNotCalculated
 	if errors.As(err, &refusal) {
+		if !change && refusal.mayConfirm() {
+			return "", nil
+		}
 		return refusal.agentReason(), err
 	}
 	if err != nil {
@@ -607,8 +698,8 @@ func (m *craftNativeAgentManager) sheetGate(ctx context.Context, e *craftNativeA
 	return "", nil
 }
 
-// sheetWarnings is what an agent is told with an answer about a Sheet a person
-// decided to edit although it is not calculated.
+// sheetWarnings is what an agent is told with an answer about a Sheet that is
+// not calculated.
 func (m *craftNativeAgentManager) sheetWarnings(ctx context.Context, e *craftNativeAgentEntry) []string {
 	if m.documents == nil || m.documents.recalculations == nil || e.grant.Application != craftapps.Sheet {
 		return nil
