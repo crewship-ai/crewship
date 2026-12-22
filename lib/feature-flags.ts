@@ -9,11 +9,6 @@ export function crewsUnifiedUI(): boolean {
   return process.env.NEXT_PUBLIC_CREWS_UNIFIED_UI === "true"
 }
 
-/** Typed VersionStore Slides previews; requires the backend artifact_slides capability. */
-export function artifactSlides(): boolean {
-  return process.env.NEXT_PUBLIC_ARTIFACT_SLIDES === "true"
-}
-
 /**
  * Gates the legacy self-hosted MCP-server Integrations UI.
  *
@@ -114,18 +109,6 @@ export function slidesEditorMount(): boolean {
 }
 
 /**
- * Gates artifact project cards and the side viewer in chat (multi-screen
- * HTML projects with versions and anchored comments).
- *
- * Default OFF: the `/pages/{slug}/artifact` routes are still in review. Even
- * with the flag on, nothing renders until the server reports the feature
- * available for the workspace.
- */
-export function chatArtifactProjects(): boolean {
-  return process.env.NEXT_PUBLIC_CHAT_ARTIFACT_PROJECTS === "true"
-}
-
-/**
  * P2a: a workbook opened from the chat's Files, in the person's own private
  * chat, opens in the Sheet panel beside the chat (the realtime Sheet the
  * composer uses), so the agent can change it live with "Allow agent edits".
@@ -163,12 +146,7 @@ export function artifactsSharingMock(): boolean {
   return process.env.NEXT_PUBLIC_ARTIFACTS_SHARING_MOCK === "true"
 }
 
-/** Inert live-data Dashboard previews. Opt-in at build time; no data requests while off. */
-export function artifactDashboards(): boolean {
-  return process.env.NEXT_PUBLIC_ARTIFACT_DASHBOARDS === "true"
-}
-
-/** Collaborative Design canvas. Default off. */
+/** Creating a Design and its live canvas. Default off; a Design that exists opens read-only without it. */
 export function artifactsDesign(): boolean {
   return process.env.NEXT_PUBLIC_ARTIFACTS_DESIGN === "true"
 }

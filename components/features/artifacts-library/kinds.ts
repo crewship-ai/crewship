@@ -52,6 +52,11 @@ export const KIND_ORDER: readonly ArtifactKind[] = ["docs", "dashboard", "slides
 export const kindDef = (kind: ArtifactKind): KindDef => KINDS[kind]
 export const kindAccent = (kind: ArtifactKind): Accent => ACCENT[KINDS[kind].accent]
 
+/** Parked kinds open when they exist, but nothing offers to make a new one. */
+const PARKED: ReadonlySet<ArtifactKind> = new Set(["docs", "slides", "design"])
+/** The kinds the New artifact button and the Home guide show. */
+export const OFFERED_KINDS: readonly ArtifactKind[] = KIND_ORDER.filter(kind => !PARKED.has(kind))
+
 /** A view of one kind: Docs as a Page or a Canvas, Design as artboards or a Library. */
 export type KindMode = "page" | "canvas" | "library"
 

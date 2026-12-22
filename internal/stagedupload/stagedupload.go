@@ -53,12 +53,26 @@ const sharedSegment = ".crew-shared"
 // output tree (orchestrator.ContainerRunOutputSegment).
 const RunsSegment = "runs"
 
+// PlainScript defines plain PATH FENCE for the scripts that change crew files
+// inside the container. It exits 3 when the folder of PATH lies outside FENCE
+// and 7 when it is reached through a symbolic link. Folders that do not exist
+// yet are judged by the nearest one that does.
+const PlainScript = `plain() { f=$(realpath "$2"); a=$(dirname "$1"); ` +
+	`while [ ! -e "$a" ] && [ ! -L "$a" ]; do a=$(dirname "$a"); done; ` +
+	`r=$(realpath "$a") || exit 7; case "$r" in "$f"|"$f"/*) ;; ` +
+	`*) echo "refuse: destination escapes $2" >&2; exit 3 ;; esac; ` +
+	`if [ "$r" != "$f${a#"$2"}" ]; then echo "refuse: path goes through a link" >&2; exit 7; fi; }; `
+
+// LinkExit is the exit code of the scripts for a path that is a link or goes
+// through one.
+const LinkExit = 7
+
 // WriteScript writes stdin to $DEST atomically as the exec user, refusing a
-// destination whose real directory leaves $FENCE. Shared with the server's
-// direct container save.
-const WriteScript = `set -eu; d=$(dirname "$DEST"); mkdir -p "$d"; ` +
-	`rp=$(realpath "$d"); case "$rp" in "$FENCE"|"$FENCE"/*) ;; ` +
-	`*) echo "refuse: destination escapes $FENCE" >&2; exit 3 ;; esac; ` +
+// destination whose real directory leaves $FENCE and one that is, or is
+// reached through, a symbolic link. Shared with the server's direct container
+// save.
+const WriteScript = `set -eu; ` + PlainScript + `plain "$DEST" "$FENCE"; d=$(dirname "$DEST"); mkdir -p "$d"; plain "$DEST" "$FENCE"; ` +
+	`if [ -L "$DEST" ]; then echo "refuse: destination is a link" >&2; exit 7; fi; ` +
 	`tmp=$(mktemp "$d/.crewship-save.XXXXXX"); cat > "$tmp"; ` +
 	`chmod 0664 "$tmp"; mv -f "$tmp" "$DEST"`
 

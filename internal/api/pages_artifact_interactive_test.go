@@ -29,14 +29,17 @@ func TestArtifactInteractiveSnapshotProjection(t *testing.T) {
 		marker      string
 		interactive bool
 		data        bool
-		runtime     string
-		reader      bool
-		want        bool
-		wantURL     string
-		prefs       string
-		wantPrefs   bool
+		// dataByDefault leaves artifact_dashboard_data at its shipped default (on).
+		dataByDefault bool
+		runtime       string
+		reader        bool
+		want          bool
+		wantURL       string
+		prefs         string
+		wantPrefs     bool
 	}{
 		{name: "flag off keeps snapshot unchanged", marker: marker, data: true, runtime: "https://pages.example.net"},
+		{name: "Dashboard data on by default runs no author script", marker: marker, dataByDefault: true, runtime: "https://pages.example.net"},
 		{name: "flag on exposes runtime and collections", marker: marker, interactive: true, data: true, runtime: "https://pages.example.net", want: true, wantURL: "https://pages.example.net/api/v1/pages/runtime/bootstrap"},
 		{name: "shared reader gets the same runtime", marker: marker, interactive: true, data: true, runtime: "https://pages.example.net", reader: true, want: true, wantURL: "https://pages.example.net/api/v1/pages/runtime/bootstrap"},
 		{name: "declared filters", marker: marker, prefs: `{ "schema_version": 1 }`, wantPrefs: true, interactive: true, data: true, want: true},
@@ -51,6 +54,9 @@ func TestArtifactInteractiveSnapshotProjection(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			h, ws, owner, call := artifactProjectFixture(t)
 			t.Setenv("CREWSHIP_ARTIFACT_DASHBOARD_DATA_ENABLED", map[bool]string{true: "true"}[tc.data])
+			if !tc.data && !tc.dataByDefault {
+				mustExec(t, h.db, `UPDATE feature_flags SET enabled=0 WHERE key='artifact_dashboard_data'`)
+			}
 			h.pageRuntimeOrigin = tc.runtime
 			h.pageStudioOrigin = "https://example.com"
 			body := interactiveArtifactBody(0, tc.marker)

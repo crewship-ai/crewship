@@ -26,6 +26,23 @@ then waits for verified host confirmation. An adapter's failed member must pass
 `PreparedFailure::qualify`; foreign/ambiguous members and uncertain outcomes
 remain nonterminal errors instead of guessed persisted rejections.
 
+`mooring-gridcraft` is the same boundary for worksheet cells. **Nothing uses it
+yet:** no session, runtime or editor links it. Its checkpoint names one saved
+workbook and holds only the cell inputs changed since. Collisions are decided
+cell by cell:
+
+- An agent's operation carries no condition on the cell it writes, so it replaces
+  a person's concurrent input and reports what it replaced.
+- A person's operation carries the cell version its author saw. If an agent saved
+  the cell since, it is refused with `cell_taken_by_agent`.
+- Two people: the first saved input stays and the later one is refused with
+  `cell_changed`. `HUMAN_COLLISION` in `src/collision.rs` is the only place that
+  sets this rule.
+- Both name the sheet layout they saw. After a layout change an old position is
+  refused instead of reaching another cell.
+
+Inserting rows, formats, saving to a workbook and the editor are not covered.
+
 `mooring-core` begins with bounded batches of atomic changes: 100 ms from the
 first operation, 256 operations, or 256 KiB, whichever comes first. These are
 initial defaults, configurable by the runtime. Oversized atomic changes return

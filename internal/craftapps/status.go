@@ -37,6 +37,8 @@ const (
 	ReasonAgentEngineMissing      Reason = "agent_engine_missing"
 	ReasonSheetEngineNotPinned    Reason = "sheet_engine_not_pinned"
 	ReasonAgentDispatcherMissing  Reason = "agent_dispatcher_missing"
+	// Live co-editing (Mooring) is on, but this build has no runtime for it.
+	ReasonLiveRuntimeMissing Reason = "live_runtime_missing"
 )
 
 // Message is the one sentence Admin shows next to a reason.
@@ -78,6 +80,8 @@ func (r Reason) Message() string {
 		return "No Sheet engine is installed and pinned, so an agent cannot read or change a Sheet in chat."
 	case ReasonAgentDispatcherMissing:
 		return "Background document tasks cannot be started: the task dispatcher is not set up."
+	case ReasonLiveRuntimeMissing:
+		return "Turned on in the server configuration, but this Crewship build does not include its runtime. Everything else works as usual."
 	}
 	return ""
 }

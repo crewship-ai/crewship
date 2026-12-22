@@ -108,7 +108,9 @@ func (m *craftNativeHTTP) bound(r *http.Request) (*craftNativeSession, error) {
 	if source.UserID != original.UserID || source.Kind != original.Kind || source.ID != original.ID || source.Binding != original.Binding || source.UserAuthorityRevision != original.UserAuthorityRevision || WorkspaceIDFromContext(r.Context()) != entry.scope.WorkspaceID {
 		return nil, errCraftNativeAccess
 	}
-	tx, err := m.pages.db.BeginTx(r.Context(), nil)
+	// This check only reads and always rolls back. ReadOnly keeps it from taking
+	// the write lock; its snapshot starts here, so it sees every committed revoke.
+	tx, err := m.pages.db.BeginTx(r.Context(), &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return nil, err
 	}

@@ -23,18 +23,14 @@ export function appCapabilities(interactive: ArtifactInteractiveRuntime | undefi
   ]
 }
 
-/** An interactive app whose server has no isolating runtime origin cannot run here; it never falls back to this site. */
-export const runtimeMissing = (interactive: ArtifactInteractiveRuntime | undefined): boolean => Boolean(interactive && !interactive.runtime_url)
-
 /**
  * The chip for an App, strongest first. Only what the snapshot proves:
- * an older version is read-only, an app that cannot run says so, a reader is
+ * an older version is read-only, a reader is
  * read-only, and a running interactive app is live. A static app on its
  * latest version reports nothing, so the chip stays hidden.
  */
 export function appFrameStatus(input: { interactive?: ArtifactInteractiveRuntime; canWrite: boolean; canComment: boolean; viewingOld: boolean; shown: number }): FrameStatus | null {
   if (input.viewingOld) return { key: "readonly", label: `Viewing v${input.shown}`, detail: "An older version, read-only. Restoring it adds it as a new version." }
-  if (runtimeMissing(input.interactive)) return { key: "error", label: "Can't run here", detail: "This installation has no separate application domain, so the app's own code does not run. Nothing was loaded." }
   if (!input.canWrite) return { key: "readonly", ...(input.canComment ? { label: "Can comment", detail: "You can read this app and comment on it. Changing it needs edit access." } : {}) }
   if (input.interactive) return { key: "live", label: "Running", detail: "The app runs isolated on its own origin. Its shared data is the same for everyone who can open it." }
   return null

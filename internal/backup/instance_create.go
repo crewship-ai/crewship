@@ -1239,9 +1239,11 @@ func checkStagedAttachments(ctx context.Context, db *sql.DB, out *stagedStore) (
 	}
 	// Every row is read so each missing one can be named; counts stay per
 	// distinct (workspace, blob, output key) as before.
-	rows, err := db.QueryContext(ctx, `SELECT COALESCE(id, ''), workspace_id, sha256,
-		CASE WHEN `+outputChatAttachmentSQL(hasStorage)+` THEN COALESCE(storage_key, '') ELSE '' END
-		FROM attachments ORDER BY workspace_id, id`)
+	hasFiles, err := hasArtifactFileBlobs(ctx, db)
+	if err != nil {
+		return 0, missingAttachments{}, fmt.Errorf("backup: inspect artifact files: %w", err)
+	}
+	rows, err := db.QueryContext(ctx, blobReferencesSQL(hasStorage, hasFiles))
 	if err != nil {
 		if strings.Contains(strings.ToLower(err.Error()), "no such table") {
 			return 0, missing, nil
@@ -1252,10 +1254,10 @@ func checkStagedAttachments(ctx context.Context, db *sql.DB, out *stagedStore) (
 	included := 0
 	seen := map[attachmentKey]bool{} // distinct reference -> file missing
 	for rows.Next() {
-		var id string
+		var id, chatID string
 		var ws, sha sql.NullString
 		var chatKey string
-		if err := rows.Scan(&id, &ws, &sha, &chatKey); err != nil {
+		if err := rows.Scan(&id, &ws, &chatID, &sha, &chatKey); err != nil {
 			return 0, missingAttachments{}, err
 		}
 		key := attachmentKey{ws.String, sha.String, chatKey}

@@ -117,6 +117,13 @@ func artifactCLIRequestWithResultTransport(cmd *cobra.Command, method, path stri
 			}
 		case method == "GET" && suffix == "":
 			operation = "artifact_versions"
+		case method == "GET" && suffix == "files":
+			operation = "artifact_files_list"
+		case method == "POST" && suffix == "files":
+			operation = "artifact_files_remove"
+			if arguments["add"] != nil {
+				operation = "artifact_files_add"
+			}
 		case method == "GET" && suffix == "comments":
 			operation = "artifact_comments"
 		case method == "POST" && suffix == "versions":
@@ -131,12 +138,14 @@ func artifactCLIRequestWithResultTransport(cmd *cobra.Command, method, path stri
 	if operation == "" {
 		return errors.New("artifact or Design operation unavailable to an agent run")
 	}
-	if version := parsed.Query().Get("version"); version != "" {
-		number, e := strconv.ParseInt(version, 10, 64)
-		if e != nil {
-			return e
+	for _, name := range []string{"version", "since"} {
+		if version := parsed.Query().Get(name); version != "" {
+			number, e := strconv.ParseInt(version, 10, 64)
+			if e != nil {
+				return e
+			}
+			arguments[name] = number
 		}
-		arguments["version"] = number
 	}
 	if operation == "artifact_slides_read" || operation == "artifact_export_pdf" {
 		version, err := strconv.ParseInt(parsed.Query().Get("version"), 10, 64)
@@ -165,12 +174,17 @@ func artifactCLIRequestWithResultTransport(cmd *cobra.Command, method, path stri
 	}
 	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("Content-Type", "application/json")
+	headerTimeout, timeout := 10*time.Second, 30*time.Second
+	if operation == "artifact_files_add" {
+		// The server copies the files before it answers.
+		headerTimeout, timeout = 125*time.Second, artifactFilesAddWait
+	}
 	if transport == nil {
-		owned := &http.Transport{Proxy: nil, DisableKeepAlives: true, ResponseHeaderTimeout: 10 * time.Second}
+		owned := &http.Transport{Proxy: nil, DisableKeepAlives: true, ResponseHeaderTimeout: headerTimeout}
 		defer owned.CloseIdleConnections()
 		transport = owned
 	}
-	client := &http.Client{Transport: transport, Timeout: 30 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error {
+	client := &http.Client{Transport: transport, Timeout: timeout, CheckRedirect: func(*http.Request, []*http.Request) error {
 		return errors.New("protected artifact redirects are forbidden")
 	}}
 	response, err := client.Do(req)

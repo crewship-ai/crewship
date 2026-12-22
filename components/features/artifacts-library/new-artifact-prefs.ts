@@ -1,4 +1,4 @@
-import { KIND_ORDER, KINDS, type ArtifactKind } from "./kinds"
+import { OFFERED_KINDS, KINDS, type ArtifactKind } from "./kinds"
 
 /**
  * What the New artifact button remembers per person: pinned kinds (first in its
@@ -15,14 +15,14 @@ export const KIND_EDITOR: Partial<Record<ArtifactKind, { app: string; extensions
   sheet: { app: "GridCraft", extensions: ".xlsx .csv" },
 }
 
-const isKind = (value: unknown): value is ArtifactKind => typeof value === "string" && (KIND_ORDER as readonly string[]).includes(value)
+const isKind = (value: unknown): value is ArtifactKind => typeof value === "string" && (OFFERED_KINDS as readonly string[]).includes(value)
 
 const unique = (list: readonly ArtifactKind[]) => [...new Set(list)]
 
 /** The pins in force: what the person stored, or the first five kinds they can make until they change it. */
 export function effectivePins(stored: readonly unknown[] | null | undefined, available: readonly ArtifactKind[]): ArtifactKind[] {
   if (Array.isArray(stored)) return unique(stored.filter(isKind)).slice(0, PIN_MAX)
-  return KIND_ORDER.filter(kind => available.includes(kind)).slice(0, PIN_MAX)
+  return OFFERED_KINDS.filter(kind => available.includes(kind)).slice(0, PIN_MAX)
 }
 
 export type PinResult = "pinned" | "unpinned" | "full" | "unavailable"
@@ -52,7 +52,7 @@ export function pushRecent(recent: readonly unknown[] | null | undefined, kind: 
 /** What the main button makes: the newest kind still available, else the first available one. */
 export function lastKind(recent: readonly unknown[] | null | undefined, available: readonly ArtifactKind[]): ArtifactKind | undefined {
   const list = Array.isArray(recent) ? recent.filter(isKind) : []
-  return list.find(kind => available.includes(kind)) ?? KIND_ORDER.find(kind => available.includes(kind))
+  return list.find(kind => available.includes(kind)) ?? OFFERED_KINDS.find(kind => available.includes(kind))
 }
 
 export function matchesKind(kind: ArtifactKind, query: string): boolean {

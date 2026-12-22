@@ -61,6 +61,8 @@ var BackupTableIntent = map[string]ScopedTableIntent{
 	"artifact_version_heads": IntentInclude, // immutable storage family and separate latest/shared pins
 	"artifact_version_blobs": IntentInclude, // binary project assets, encoded losslessly
 	"artifact_versions":      IntentInclude, // all retained whole-project manifests
+	"artifact_file_blobs":    IntentInclude, // digests of attached files; the bytes ride attachment-blobs/
+	"artifact_version_files": IntentInclude, // immutable attached file list of every version
 
 	"artifact_library_publications": IntentInclude, // owner-selected published library version
 	"artifact_library_pins":         IntentInclude, // consumer's self-contained design-system copy
@@ -97,6 +99,7 @@ var BackupTableIntent = map[string]ScopedTableIntent{
 	"craft_workbook_migrations":      IntentInclude,        // durable Sheet conversion and exact source references
 	"craft_native_documents":         IntentInclude,        // immutable native compatibility pins, never runtime authority
 	"craft_native_import_losses":     IntentInclude,        // what a Word import left out, the page's lasting record
+	"content_previews":               IntentExcludeRuntime, // card previews, made again from the stored versions
 	"crew_shared_documents":          IntentInclude,        // the crew's content access to a shared chat file's document
 	"craft_native_proposals":         IntentInclude,        // reviewable document DATA; accept re-checks live rights and lease
 	"craft_native_retired_attempts":  IntentExcludeRuntime, // fences in-flight save attempts of live admissions; never portable

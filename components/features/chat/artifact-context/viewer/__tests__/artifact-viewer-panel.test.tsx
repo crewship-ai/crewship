@@ -3,7 +3,9 @@ vi.mock("@/lib/local-draft-seal", () => ({
  createLocalDraftCipher: async () => ({ seal: async (text:string) => text, open: async (text:string) => text, close() {} }),
  forgetLocalDraftPage() {}, isSealedLocalDraft: () => true, LocalDraftReadRevoked: class extends Error {},
 }))
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
+import { act, cleanup, fireEvent, render as renderPlain, screen, waitFor, within } from "@testing-library/react"
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
+import type { ReactElement } from "react"
 import { purgeOtherArtifactDrafts, setArtifactDraftStore } from "@/lib/artifact-drafts"
 import { afterEach, beforeEach, expect, it, vi } from "vitest"
 import type { ArtifactComment, ArtifactProjectSnapshot } from "../../projects/types"
@@ -39,7 +41,16 @@ vi.mock("../artifact-slides-preview", () => ({ ArtifactSlidesPreview: () => <div
 vi.mock("../artifact-interactive-preview", () => ({ ArtifactInteractivePreview: (props: { canWrite: boolean; codeVersion: number; rememberViewerPrefs?: boolean }) => <div data-viewer-filters={String(Boolean(props.rememberViewerPrefs))}>Interactive runtime canWrite={String(props.canWrite)} v{props.codeVersion}</div> }))
 
 import { ArtifactViewerPanel, commentQueueChip } from "../artifact-viewer-panel"
-import { parseArtifactProject } from "../../projects/client"
+import * as projectClient from "../../projects/client"
+
+const { parseArtifactProject } = projectClient
+const render = (view: ReactElement) => renderPlain(view, { wrapper: ({ children }) => <QueryClientProvider client={new QueryClient()}>{children}</QueryClientProvider> })
+/** The attached files are listed before Share can be pressed. */
+async function confirmShare() {
+  await waitFor(() => expect(screen.getByRole("button", { name: "Share v3" })).toBeEnabled())
+  expect(projectClient.fetchAttachedFiles).toHaveBeenCalledWith("ws1", "launch", 3, expect.anything())
+  fireEvent.click(screen.getByRole("button", { name: "Share v3" }))
+}
 
 const html = (name: string) => ({ path: name, content: `<body><h1 id="hero">Big  idea</h1>${name}</body>`, media_type: "text/html" })
 function snap(patch: Partial<ArtifactProjectSnapshot> = {}): ArtifactProjectSnapshot {
@@ -58,6 +69,9 @@ function snap(patch: Partial<ArtifactProjectSnapshot> = {}): ArtifactProjectSnap
 const err = (status: number, code: string) => Object.assign(new Error(code), { status, code })
 
 beforeEach(() => {
+  // Only desktop Chrome runs an App; elsewhere it shows its static view.
+  vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Chrome/130.0")
+  vi.spyOn(projectClient, "fetchAttachedFiles").mockResolvedValue([])
   state.userId = "user-me"
   state.target = { slug: "launch" }
   state.snapshot = { data: snap(), isLoading: false, error: null, refetch: vi.fn() }
@@ -65,7 +79,7 @@ beforeEach(() => {
   for (const fn of [state.restore, state.share, state.comment, state.close]) fn.mockReset()
   state.sendToAgent = undefined
 })
-afterEach(cleanup)
+afterEach(() => { cleanup(); vi.restoreAllMocks() })
 
 function selectHero() {
   fireEvent.click(screen.getByRole("button", { name: "Select" }))
@@ -112,7 +126,9 @@ it("switches to the shared version and offers to share the latest", async () => 
   render(<ArtifactViewerPanel />)
   expect(screen.getByText(/You see the shared version v2, the one people with the link get. Latest is v3./)).toBeInTheDocument()
   expect(screen.queryByRole("button", { name: "Select" })).toBeNull()
-  fireEvent.click(screen.getByRole("button", { name: "Share v3" }))
+  fireEvent.click(screen.getByRole("button", { name: "Share v3…" }))
+  expect(state.share).not.toHaveBeenCalled()
+  await confirmShare()
   expect(state.share).toHaveBeenCalledWith({ base_version: 3, version: 3 }, expect.anything())
 })
 
@@ -330,7 +346,7 @@ it("shares only when the viewer can write, after confirming", async () => {
   render(<ArtifactViewerPanel />)
   fireEvent.click(screen.getByRole("button", { name: "Share" }))
   expect(screen.getByText(/People with access will see v3. Later versions stay private until you share them./)).toBeInTheDocument()
-  fireEvent.click(screen.getByRole("button", { name: "Share v3" }))
+  await confirmShare()
   expect(state.share).toHaveBeenCalledWith({ base_version: 3, version: 3 }, expect.anything())
   cleanup()
   state.snapshot.data = snap({ can_write: false, versions: [] })
@@ -422,22 +438,7 @@ it("keeps a failed pending delivery Retry when another task is answered, then cl
  expect(state.sendToAgent).toHaveBeenCalledTimes(1)
 })
 
-it("preserves a legacy Project's ordinary preview with a dashboard.json asset when Dashboard is off", async () => {
-  vi.stubEnv("NEXT_PUBLIC_ARTIFACT_DASHBOARDS", "false")
-  try {
-    const snapshot = snap()
-    snapshot.manifest.files.push({ path: "dashboard.json", content: '{"schema_version":1,"collections":["sales"]}', media_type: "application/json" })
-    snapshot.manifest.files.find(file => file.path === "home.html")!.content += '<script>window.ordinaryProject=true</script>'
-    state.snapshot.data = snapshot
-    render(<ArtifactViewerPanel />)
-    expect(screen.getByTitle(/Preview of/)).toHaveAttribute("srcdoc", expect.stringContaining("window.ordinaryProject=true"))
-    expect(screen.queryByText("Dashboard preview is unavailable.")).toBeNull()
-  } finally { vi.unstubAllEnvs() }
-})
-
-
-it.each([["true", true, "Dashboard"], ["false", true, "Project"], ["true", false, "Project"]] as const)("labels only the opted-in selected valid Dashboard (%s/%s)", async (flag, valid, label) => {
-  vi.stubEnv("NEXT_PUBLIC_ARTIFACT_DASHBOARDS", flag)
+it.each([[true, "Dashboard"], [false, "Project"]] as const)("labels only a selected valid Dashboard (%s)", async (valid, label) => {
   try {
     const snapshot = snap()
     snapshot.manifest.files.push({ path: "dashboard.json", media_type: "application/json", content: valid ? '{"schema_version":1,"collections":["sales"]}' : '{}' })
@@ -541,8 +542,7 @@ it.each([false, true])("fences a pending comment only when refresh loses authori
   })
 })
 
-it.each([["true", "slides", "typed"], ["true", undefined, "unsupported"], ["false", "slides", "legacy"]] as const)("routes the selected deck safely with Slides flag %s and kind %s", async (flag, kind, mode) => {
-  vi.stubEnv("NEXT_PUBLIC_ARTIFACT_SLIDES", flag)
+it.each([["slides", "typed"], [undefined, "unsupported"]] as const)("routes the selected deck safely with kind %s", async (kind, mode) => {
   try {
     const data = Object.assign(snap(), { artifact_kind: kind })
     data.manifest.files.push({ path: "deck.json", media_type: "application/json", content: '{"schema_version":1,"order":["intro"]}' })
@@ -551,24 +551,25 @@ it.each([["true", "slides", "typed"], ["true", undefined, "unsupported"], ["fals
     if (mode === "typed") {
       expect(screen.getByText("Typed slides preview")).toBeInTheDocument()
       expect(screen.getByText("Slides", { exact: true })).toBeInTheDocument()
-    } else if (mode === "unsupported") expect(screen.getByText("This Slides format is unsupported.")).toBeInTheDocument()
-    else expect(screen.getByTitle(/Preview of/)).toHaveAttribute("srcdoc", expect.stringContaining("Big  idea"))
-    if (mode !== "legacy") expect(screen.queryByTitle(/Preview of/)).toBeNull()
+      expect(screen.queryByTitle(/Preview of/)).toBeNull()
+    } else {
+      // Still legible: its pages, inert, under the reason.
+      expect(screen.getByText(/This Slides format is unsupported/)).toBeInTheDocument()
+      expect(screen.getByTitle(/Preview of/)).toHaveAttribute("srcdoc")
+    }
   } finally { vi.unstubAllEnvs() }
 })
 
-it("refuses ambiguous deck and dashboard source without either preview", async () => {
-  vi.stubEnv("NEXT_PUBLIC_ARTIFACT_SLIDES", "true")
-  vi.stubEnv("NEXT_PUBLIC_ARTIFACT_DASHBOARDS", "true")
+it("shows ambiguous deck and dashboard source as plain pages, in neither typed preview", async () => {
   try {
     const data = Object.assign(snap(), { artifact_kind: "slides" })
     data.manifest.files.push({ path: "deck.json", media_type: "application/json", content: '{}' }, { path: "dashboard.json", media_type: "application/json", content: '{"schema_version":1,"collections":["sales"]}' })
     state.snapshot.data = data
     render(<ArtifactViewerPanel />)
-    expect(screen.getByText("This Slides format is unsupported.")).toBeInTheDocument()
+    expect(screen.getByText(/This Slides format is unsupported/)).toBeInTheDocument()
     expect(screen.queryByText("Typed slides preview")).toBeNull()
     expect(screen.queryByText("Bound dashboard")).toBeNull()
-    expect(screen.queryByTitle(/Preview of/)).toBeNull()
+    expect(screen.getByTitle(/Preview of/)).toHaveAttribute("srcdoc")
   } finally { vi.unstubAllEnvs() }
 })
 
@@ -786,14 +787,42 @@ it.each([
   ['{"schema_version":1}', "dashboard.json"],
   ['{"schema_version":2}', "invalid interactive.json"],
   ['{"schema_version":1,"schema_version":1}', "invalid interactive.json"],
-])("explains a rejected declaration %s instead of silently showing an inert App", (content, reason) => {
+])("explains a rejected declaration %s above its static view", (content, reason) => {
   const snapshot = snap()
   snapshot.manifest.files.push({ path: "interactive.json", media_type: "application/json", content })
   state.snapshot.data = snapshot
   render(<ArtifactViewerPanel />)
   expect(screen.queryByText(/Interactive runtime/)).toBeNull()
-  expect(screen.queryByTitle(/Preview of/)).toBeNull()
-  expect(screen.getByRole("alert")).toHaveTextContent(reason)
+  expect(screen.getByText(/This is a static view: the app.s own code can.t run here/)).toHaveTextContent(reason)
+  expect(screen.getByTitle(/Preview of/)).toHaveAttribute("srcdoc")
+})
+
+it("shows an interactive App's own screens when its code cannot run, without reading Dashboard data", () => {
+  const snapshot = snap()
+  snapshot.manifest.files.push({ path: "interactive.json", media_type: "application/json", content: '{"schema_version":1}' }, { path: "dashboard.json", media_type: "application/json", content: '{"schema_version":1,"collections":["sales"]}' })
+  state.snapshot.data = snapshot
+  render(<ArtifactViewerPanel />)
+  expect(screen.getByText(/This is a static view: the app.s own code can.t run here/)).toBeInTheDocument()
+  expect(screen.queryByText("Bound dashboard")).toBeNull()
+  expect(screen.getByTitle(/Preview of/)).toHaveAttribute("srcdoc")
+})
+
+it("never runs the code of an App that only has Dashboard data on, and says so", () => {
+  const snapshot = snap()
+  snapshot.manifest.files.find(file => file.path === "home.html")!.content += "<script>window.authorRan=true</script>"
+  state.snapshot.data = snapshot
+  render(<ArtifactViewerPanel />)
+  expect(screen.getByText(/This is a static view/)).toBeInTheDocument()
+  expect(screen.getByTitle(/Preview of/)).toHaveAttribute("srcdoc", expect.stringMatching(/^<!doctype html><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'nonce-/))
+})
+
+it("shows the static view and the sentence in a browser that cannot run Apps", () => {
+  vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Version/19.0 Safari/605.1.15")
+  state.snapshot.data = Object.assign(snap(), { interactive: { runtime_url: "https://pages.example.net/api/v1/pages/runtime/bootstrap", development_same_origin: false, collections: ["votes"] } })
+  render(<ArtifactViewerPanel />)
+  expect(screen.queryByText(/Interactive runtime/)).toBeNull()
+  expect(screen.getByText(/This is a static view/)).toHaveTextContent("desktop Chrome or Edge")
+  expect(screen.getByTitle(/Preview of/)).toHaveAttribute("srcdoc")
 })
 
 it("runs an interactive artifact only when the server advertises its runtime, and keeps Select on the inert preview", async () => {
@@ -817,7 +846,6 @@ it("gives a reader of an interactive artifact a read-only broker", async () => {
 const SERVER_INTERACTIVE_SNAPSHOT = `{"interactive":{"runtime_url":"http://127.0.0.1:18620/api/v1/pages/runtime/bootstrap","development_same_origin":false,"collections":["votes"]},"page_id":"cmvx368b704a92cd67b2e","name":"Lunch poll","slug":"lunch-poll","origin":null,"enabled":true,"can_comment":true,"can_share":true,"can_restore":true,"can_send_to_agent":false,"can_write":true,"latest_version":1,"shared_version":0,"manifest":{"created_at":"2026-11-07T15:02:11.900739637Z","entrypoint":"index.html","files":[{"path":"dashboard.json","content":"{\\"schema_version\\":1,\\"collections\\":[\\"votes\\"]}","media_type":"application/json"},{"path":"index.html","content":"\\u003ch1 id=\\"artifact-title\\"\\u003eLunch poll\\u003c/h1\\u003e\\u003cscript\\u003ecrewship.data.get(\\"votes\\")\\u003c/script\\u003e","media_type":"text/html"},{"path":"interactive.json","content":"{\\"schema_version\\":1}","media_type":"application/json"}],"message":"","restored_from":0,"version":1},"versions":[{"actor":"test-user-id","created_at":"2026-11-07T15:02:11.900739637Z","entrypoint":"index.html","message":"","restored_from":0,"version":1}],"quota":{"used_bytes":741,"limit_bytes":268435456,"warning":false,"retention":"keep-all","level":"none","storage_level":"none"},"comments":[],"retention_preview":{"policy":"recent-14d-then-daily","recent_days":14,"dry_run":true,"evaluated_at":"2026-11-07T15:02:12Z","total":1,"retained":1,"would_thin":[]}}`
 
 it("keeps the server's interactive runtime through the real parser and runs the artifact (#4720 walk)", async () => {
-  vi.stubEnv("NEXT_PUBLIC_ARTIFACT_DASHBOARDS", "true")
   try {
     const parsed = parseArtifactProject(JSON.parse(SERVER_INTERACTIVE_SNAPSHOT))
     expect(parsed?.interactive).toEqual({ runtime_url: "http://127.0.0.1:18620/api/v1/pages/runtime/bootstrap", development_same_origin: false, collections: ["votes"] })
@@ -829,12 +857,10 @@ it("keeps the server's interactive runtime through the real parser and runs the 
 })
 
 it.each([
-  ["true", true, true],
-  ["true", undefined, false],
-  ["true", "true", false],
-  ["false", true, false],
-] as const)("admits viewer filters with Dashboard flag %s and wire declaration %s", (flag, declaration, enabled) => {
-  vi.stubEnv("NEXT_PUBLIC_ARTIFACT_DASHBOARDS", flag)
+  [true, true],
+  [undefined, false],
+  ["true", false],
+] as const)("admits viewer filters only for the wire declaration true (%s)", (declaration, enabled) => {
   try {
     const wire = JSON.parse(SERVER_INTERACTIVE_SNAPSHOT)
     wire.interactive.viewer_filters = declaration

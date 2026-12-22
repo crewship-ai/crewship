@@ -106,8 +106,8 @@ import { SheetSidePanel } from "./artifact-context/sheet/sheet-side-panel"
 import { useCurrentOpenDocument, withOpenDocument } from "./artifact-context/open-document"
 import { confirmLeaveUnsavedSheet } from "./artifact-context/sheet/confirm-unsaved-sheet"
 import { artifactCommentMessage, type ArtifactAgentRequest } from "./artifact-context/viewer/agent-dispatch"
-import { ArtifactViewerPanel } from "./artifact-context/viewer"
-import { chatArtifactProjects, chatFilesRealtimeSheet } from "@/lib/feature-flags"
+import { ChatArtifactPanel } from "@/components/features/artifacts-library/kinds/chat-artifact-panel"
+import { chatFilesRealtimeSheet } from "@/lib/feature-flags"
 import { chatColumnClass, viewerAsideClass } from "./artifact-context/viewer/viewer-placement"
 import { PanelResizer, useSplitWidth } from "./split/panel-resizer"
 import { ComposerArtifactContextStrip } from "./artifact-context/composer/composer-artifact-context"
@@ -1516,8 +1516,8 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
     setDocumentExpanded(false)
     setLinked({ target, title, scope: artifactScope, activation: ++documentActivation.current })
   }, [artifactContextOn, workspaceId, artifactScope])
-  // Artifact project cards and their side viewer (build flag + server availability, both default off).
-  const artifactProjectsOn = chatArtifactProjects() && verifiedChatReadScope && Boolean(workspaceId && currentUserId)
+  // Artifact project cards and their side viewer (the server says whether the workspace has them).
+  const artifactProjectsOn = verifiedChatReadScope && Boolean(workspaceId && currentUserId)
   const [project, setProject] = useState<{ target: ArtifactViewerTarget; scope: string } | null>(null)
   const projectTarget = artifactProjectsOn && project?.scope === artifactScope ? project.target : null
   const changeProject = useCallback((target: ArtifactViewerTarget | null) => {
@@ -1789,9 +1789,7 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
   const sheetPanelValue = sheetSession ? { open: openSheet, noteChanged: noteSheetChanged, activePageId: sheetTarget?.shown ? sheetTarget.pageId : null,
     editingPageId: sheetTarget && sheetStatus?.editing ? sheetTarget.pageId : null, chatId: sheetChat ?? null,
     mountedPageId: sheetTarget?.pageId ?? null, realtimeFiles, openFile: openSheetFile } : null
-  const withProjects = (node: ReactNode) => <SheetPanelProvider value={sheetPanelValue} pick={sheetPickValue} workspaceId={verifiedChatReadScope && workspaceId ? workspaceId : null}><SheetIntakeProvider value={sheetIntakeOn || sheetIntakeDraft ? takeSheetFiles : null}>{chatArtifactProjects()
-    ? <ArtifactViewerProvider workspaceId={workspaceId ?? ""} enabled={artifactProjectsOn} target={projectTarget} onTargetChange={changeProject} sendToAgent={sendCommentToAgent}>{node}</ArtifactViewerProvider>
-    : node}</SheetIntakeProvider></SheetPanelProvider>
+  const withProjects = (node: ReactNode) => <SheetPanelProvider value={sheetPanelValue} pick={sheetPickValue} workspaceId={verifiedChatReadScope && workspaceId ? workspaceId : null}><SheetIntakeProvider value={sheetIntakeOn || sheetIntakeDraft ? takeSheetFiles : null}><ArtifactViewerProvider workspaceId={workspaceId ?? ""} enabled={artifactProjectsOn} target={projectTarget} onTargetChange={changeProject} sendToAgent={sendCommentToAgent}>{node}</ArtifactViewerProvider></SheetIntakeProvider></SheetPanelProvider>
   const sheetShown = Boolean(sheetTarget?.shown) && !(documentTarget || linkedTarget || projectTarget)
   // An expanded Sheet is the surface; the chat stays beside it as a narrow column that can be folded.
   const sheetBeside = sheetShown && documentExpanded
@@ -1801,7 +1799,7 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
   useEffect(() => () => onSheetExpandedChange?.(false), [onSheetExpandedChange])
   const viewerOpen = Boolean(documentTarget || linkedTarget || projectTarget || sheetShown)
   const viewerPanel = projectTarget
-    ? <ArtifactViewerPanel variant={mobilePanel === "chat" ? "fullscreen" : "pane"} />
+    ? <ChatArtifactPanel covers={mobilePanel === "chat"} />
     : linkedTarget && workspaceId && sessionId && currentUserId
     ? <LinkedArtifactPanel workspaceId={workspaceId} chatId={sessionId} currentUserId={currentUserId} active={linkedTarget} links={conversationLinks.links}
       layout={mobilePanel === "chat" ? "mobile" : "side"} expanded={documentExpanded} onExpandedChange={setDocumentExpanded} openerRef={documentOpener}
@@ -2709,7 +2707,7 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
       </button>}
       <aside id="chat-right-panel" aria-label={projectTarget ? "Artifact viewer" : sheetShown ? "Sheet panel" : viewerOpen ? "Saved document panel" : undefined} hidden={!viewerOpen}
         style={{ "--chat-panel-width": `${panelWidth}%` } as CSSProperties}
-        className={viewerAsideClass({ expanded: documentExpanded, overlay: chatArtifactProjects(), beside: sheetBeside })}>
+        className={viewerAsideClass({ expanded: documentExpanded, beside: sheetBeside })}>
         {sheetShown ? null : viewerPanel}
         {sheetTarget && workspaceId && <SheetSidePanel key={`${artifactScope}:${sheetTarget.pageId}`} workspaceId={workspaceId} pageId={sheetTarget.pageId} hidden={!sheetShown} dirtyRef={sheetDirty} prepareLeaveRef={prepareSheetLeave} realtimeChatId={sheetChat ?? sessionId ?? undefined} onStatus={status => setSheetEditor(status ? { pageId: sheetTarget.pageId, scope: artifactScope, status } : undefined)} chatFile={sheetTarget.file} agentName={chatAgent?.name || agentName || undefined} agentRunning={isStreaming && sheetRunPage === sheetTarget.pageId}
           expanded={documentExpanded} onExpandedChange={setDocumentExpanded} onClose={() => { setSheet(null); const opener = sheetOpener.current; requestAnimationFrame(() => { if (opener instanceof HTMLElement && opener.isConnected) opener.focus(); else focusComposer() }) }} opener={sheetOpener.current} />}

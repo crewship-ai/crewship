@@ -1380,7 +1380,7 @@ File operations are proxied through the crewshipd sidecar to the crew's containe
 | `GET /api/v1/crews/{crewId}/files/download?path=...` | GET | Download a file |
 | `PUT /api/v1/crews/{crewId}/files/save` | PUT | Save/upload a file |
 
-Listing rows carry `id`, `place`, `actions` and `etag`; the listing sets `X-Crewship-Folder-Actions` and `X-Crewship-Folder-Place` for the listed folder. `files/save` honours `If-Match` (412 `version_changed`) and `If-None-Match: *` (409 `name_taken`). Every mutation below accepts an `Idempotency-Key` header; a repeated key answers with the first response and `Idempotent-Replayed: true`. Paths in bodies are content paths: `<crewId>/…` or `shared/…`. The access rules are in [`docs/specs/crew-files.md`](https://github.com/crewship-ai/crewship/blob/main/docs/specs/crew-files.md).
+Listing rows carry `id`, `place`, `actions` and `etag`; the listing sets `X-Crewship-Folder-Actions` and `X-Crewship-Folder-Place` for the listed folder. `files/save` honours `If-Match` (412 `version_changed`) and `If-None-Match: *` (409 `name_taken`). A change to a path that is a symbolic link, or goes through one, is refused with `409`; `files/delete` on a link removes the link itself. Every mutation below accepts an `Idempotency-Key` header; a repeated key answers with the first response and `Idempotent-Replayed: true`. Paths in bodies are content paths: `<crewId>/…` or `shared/…`. The access rules are in [`docs/specs/crew-files.md`](https://github.com/crewship-ai/crewship/blob/main/docs/specs/crew-files.md).
 
 ### Create a folder
 

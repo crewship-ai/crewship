@@ -5,6 +5,8 @@ import type { DesignConnection } from "@/components/features/artifacts-design/de
 export interface DesignFrameState {
   /** The canvas has loaded (the server answered the read). */
   ready: boolean
+  /** Design is off here (the workspace's flag, or this build). */
+  readOnly?: boolean
   /** A pinned historical version is shown instead of the live canvas. */
   version?: number
   connection: DesignConnection
@@ -30,6 +32,7 @@ export interface DesignFrameState {
 export function designFrameStatus(state: DesignFrameState): FrameStatus | null {
   if (!state.ready) return null
   if (state.version) return { key: "readonly", label: `Version ${state.version}`, detail: "You are looking at a saved version. Open History to return to the live canvas." }
+  if (state.readOnly) return { key: "readonly", detail: "Design editing is turned off in this workspace. You can read the design, its versions and comments." + (state.unsynced ? " Unsent changes stay in this browser and come back when editing is turned on again." : "") }
   if (state.historyFull) return { key: "unconfirmed", label: "History full", detail: "Another version could not be saved. Your changes stay in this browser; History has the recovery choices." }
   if (state.connection === "denied") return { key: "error", label: "Access changed", detail: "Your access to this Design changed. Reopen it to continue." }
   if (state.connection === "rejected") return { key: "error", label: "Changes refused", detail: "The server refused changes made in this browser (too large or invalid). They will not sync." }

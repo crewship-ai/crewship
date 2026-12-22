@@ -20,6 +20,7 @@ import (
 	"github.com/crewship-ai/crewship/internal/buildinfo"
 	"github.com/crewship-ai/crewship/internal/config"
 	"github.com/crewship-ai/crewship/internal/consolidate"
+	"github.com/crewship-ai/crewship/internal/craftapps"
 	"github.com/crewship-ai/crewship/internal/devcontainer"
 	"github.com/crewship-ai/crewship/internal/documents"
 	"github.com/crewship-ai/crewship/internal/episodic"
@@ -81,6 +82,7 @@ type Router struct {
 	craftInstallLoop       sync.WaitGroup
 	mooringStartupErr      error
 	mooringHTTPConfig      MooringHTTPConfig
+	mooringUnavailable     craftapps.Reason
 	mooringHTTP            *collaborationHTTPManager
 	skillGitImportPolicy   skills.GitImportPolicy
 	diffLimits             config.DiffConfig

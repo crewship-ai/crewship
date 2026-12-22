@@ -127,3 +127,11 @@ it('rereads after the realtime connection was re-established',async()=>{
  await push('realtime.reconnected',{})
  expect(m.read).toHaveBeenCalledOnce();expect(document.querySelector('iframe')).toBeNull()
 })
+it('reads again at once when presence names a newer version',async()=>{
+ const mounted=render(<NativeCraftPreview humanId="h" workspaceId="w" pageId="p" revision="/2"/>)
+ await screen.findByText('Shared preview · version 2')
+ expect(m.read).toHaveBeenCalledOnce()
+ m.read.mockResolvedValue({...snapshot(),version:'3'})
+ mounted.rerender(<NativeCraftPreview humanId="h" workspaceId="w" pageId="p" revision="/3"/>)
+ await screen.findByText('Shared preview · version 3')
+})

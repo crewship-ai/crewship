@@ -146,8 +146,11 @@ func TestArtifactProjectsOnForFreshInstallWorkspace(t *testing.T) {
 	if err != nil || !got {
 		t.Fatalf("fresh workspace artifact_projects=%v err=%v, want on", got, err)
 	}
-	// Only Projects becomes a default; the other Artifact surfaces stay opt-in.
-	for _, key := range []string{"artifacts_design", "artifact_slides", "artifact_dashboard_data", "gridcraft_editor"} {
+	// Projects and Dashboard data are defaults; the other Artifact surfaces stay opt-in.
+	if on, err := featureflags.IsEnabled(ctx, db.DB, "fresh", "artifact_dashboard_data"); err != nil || !on {
+		t.Errorf("artifact_dashboard_data=%v err=%v, want on", on, err)
+	}
+	for _, key := range []string{"artifacts_design", "artifact_slides", "gridcraft_editor"} {
 		on, err := featureflags.IsEnabled(ctx, db.DB, "fresh", key)
 		if err != nil || on {
 			t.Errorf("%s=%v err=%v, want off", key, on, err)

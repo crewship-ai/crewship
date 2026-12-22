@@ -1,0 +1,1 @@
+- **Groundwork for editing one worksheet together; nothing changes for users yet.** A new, unconnected Mooring adapter decides cell by cell who keeps an input when people and an agent change a sheet at the same time: a concurrent agent keeps the cell, the person's input is returned as unsaved, and changes to other cells stay. No session, setting or editor uses it.

@@ -26,7 +26,7 @@ function parts(over: Partial<ArtifactViewerParts> = {}): ArtifactViewerParts {
     version: { latest: 4, shared: 3, shown: 4, viewingOld: false, pick: vi.fn() },
     screens: ["index.html", "pricing.html"], screen: "pricing.html", labelOf: path => path, setScreen: vi.fn(),
     select: { on: false, available: true, toggle: vi.fn(), hint: null },
-    preview: <iframe title="Preview of pricing.html" />, pinCard: null, canvasRef: { current: null },
+    preview: <iframe title="Preview of pricing.html" />, staticPreview: <div data-testid="static-preview" />, pinCard: null, canvasRef: { current: null },
     banners: null, history: <div role="region" aria-label="Version history">versions</div>, queue: <div role="region" aria-label="Comment queue">queue</div>,
     sendBar: null, waiting: 0, share: null, editSourceHref: null, ...over,
   }
@@ -37,58 +37,60 @@ function inFrame(body: React.ReactNode, layout: FrameLayout = "desktop", canEdit
 }
 
 describe("App view", () => {
-  it("puts Preview, version and page in view with Static under it, and no Source, Compare or Export", async () => {
+  it("puts version and page in view, and no Source, Compare or Export", async () => {
     inFrame(<AppProjectView parts={parts()} />)
-    expect(await screen.findByRole("button", { name: "Preview" })).toHaveAttribute("aria-pressed", "true")
-    expect(screen.getByRole("button", { name: "Version: v4 · Latest" })).toBeInTheDocument()
+    expect(await screen.findByRole("button", { name: "Version: v4 · Latest" })).toBeInTheDocument()
     expect(screen.getByRole("button", { name: "Page: pricing.html" })).toBeInTheDocument()
-    expect(screen.getByRole("group", { name: "Capabilities" })).toHaveTextContent("Static · no capabilities")
+    expect(screen.queryByRole("group", { name: "Capabilities" })).toBeNull()
     for (const name of ["Source", "Compare", "Export"]) expect(screen.queryByRole("button", { name })).toBeNull()
     expect(screen.getByRole("button", { name: "Reload app" })).toBeInTheDocument()
     expect(screen.getByTitle("Preview of pricing.html")).toBeInTheDocument()
   })
 
-  it("shows the declared capabilities of an interactive app and gates a missing runtime origin", async () => {
+  it("shows the static view with one plain sentence when an interactive app has no runtime origin", async () => {
     const data = snapshot({ interactive: { runtime_url: "", development_same_origin: false, collections: ["quotes"] } })
     const reports: (KindReport | null)[] = []
     inFrame(<AppProjectView parts={parts({ data, previewKind: "interactive" })} onReport={report => reports.push(report)} />)
-    const caps = await screen.findByRole("group", { name: "Capabilities" })
-    expect(caps).toHaveTextContent("User")
-    expect(caps).toHaveTextContent("Data")
-    expect(screen.getByRole("alert")).toHaveTextContent("This app can't run here yet")
+    expect(await screen.findByText(/This is a static view: the app.s own code can.t run here/)).toBeInTheDocument()
+    expect(screen.getByTestId("static-preview")).toBeInTheDocument()
     expect(screen.queryByTitle("Preview of pricing.html")).toBeNull()
-    await waitFor(() => expect(reports.at(-1)?.status).toMatchObject({ key: "error", label: "Can't run here" }))
+    await waitFor(() => expect(reports.at(-1)?.status).toMatchObject({ key: "readonly", label: "Static view" }))
   })
 
-  it("says Runs isolated only of an app that runs, never beside the can't-run gate", async () => {
+  it("says Runs isolated only of an app that runs, never beside its static view", async () => {
     const gated = snapshot({ interactive: { runtime_url: "", development_same_origin: false, collections: ["quotes"] } })
     inFrame(<AppProjectView parts={parts({ data: gated, previewKind: "interactive" })} />)
-    await screen.findByRole("alert")
+    await screen.findByText(/This is a static view/)
     expect(screen.queryByText("Runs isolated")).toBeNull()
     cleanup()
     const browser = vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Chrome/130.0")
     const running = snapshot({ interactive: { runtime_url: "https://apps.example.net/api/v1/pages/runtime/bootstrap", development_same_origin: false, collections: ["quotes"] } })
     inFrame(<AppProjectView parts={parts({ data: running, previewKind: "interactive" })} />)
-    try { expect(await screen.findByText("Runs isolated")).toBeInTheDocument() } finally { browser.mockRestore() }
-    expect(screen.queryByRole("alert")).toBeNull()
+    try { expect(await screen.findByText("Runs isolated")).toBeInTheDocument(); expect(screen.getByRole("group", { name: "Capabilities" })).toHaveTextContent(/User.*Data/) } finally { browser.mockRestore() }
+    expect(screen.queryByText(/This is a static view/)).toBeNull()
   })
 
   it("applies device width and zoom to the preview frame on a wide stage", async () => {
     const { container } = inFrame(<AppProjectView parts={parts()} />)
-    fireEvent.click(await screen.findByRole("button", { name: "Phone · 390" }))
+    const pick = async (item: string) => {
+      fireEvent.keyDown(await screen.findByRole("button", { name: /^Preview size:/ }), { key: "Enter" })
+      fireEvent.click(await screen.findByRole("menuitemradio", { name: item }))
+    }
     const frame = container.querySelector<HTMLElement>("[data-app-frame]")!
+    expect(frame.getAttribute("style") ?? "").toBe("")
+    await pick("Phone · 390")
     expect(frame.style.width).toBe("390px")
-    fireEvent.click(screen.getByRole("button", { name: "Zoom in" }))
+    await pick("125 %")
     expect(frame.style.zoom).toBe("1.25")
-    fireEvent.click(screen.getByRole("button", { name: "Fit width" }))
+    await pick("Fit")
     expect(frame.style.zoom).toBe("")
   })
 
-  it("fills the width on a phone, with no viewport controls", async () => {
+  it("fills the width on a phone, with no size control", async () => {
     const { container } = inFrame(<AppProjectView parts={parts()} />, "phone")
-    await screen.findByRole("group", { name: "Capabilities" })
+    await screen.findByRole("button", { name: "Reload app" })
     expect(container.querySelector<HTMLElement>("[data-app-frame]")!.getAttribute("style") ?? "").toBe("")
-    expect(document.querySelector('[data-artifact-slot="viewport"]')).toHaveClass("hidden")
+    expect(screen.queryByRole("button", { name: /^Preview size:/ })).toBeNull()
   })
 
   it("moves the queue and history into the drawer and registers Propose only with the agent path", async () => {
@@ -109,12 +111,20 @@ describe("App view", () => {
 
   it("hides Comment when this person cannot comment", async () => {
     inFrame(<AppProjectView parts={parts({ canWrite: false, canComment: false, select: { on: false, available: false, toggle: vi.fn(), hint: null } })} />)
-    await screen.findByRole("group", { name: "Capabilities" })
+    await screen.findByRole("button", { name: "Reload app" })
     expect(screen.queryByRole("button", { name: "Add a comment" })).toBeNull()
   })
 })
 
 describe("Dashboard view", () => {
+  it("shows its bound static view with one plain sentence when its own code cannot run", async () => {
+    const data = snapshot({ interactive: { runtime_url: "", development_same_origin: false, collections: ["deals"] } })
+    inFrame(<DashboardProjectView workspaceId="w" parts={parts({ data, previewKind: "interactive" })} />)
+    expect(await screen.findByText(/This is a static view: the dashboard.s own code can.t run here/)).toBeInTheDocument()
+    expect(screen.getByTestId("static-preview")).toBeInTheDocument()
+    expect(screen.queryByTitle("Preview of pricing.html")).toBeNull()
+  })
+
   const collections = [{ collection: "deals", code_version: 4, documents: [{ id: "d1", version: 1, value: {}, updated_at: new Date().toISOString(), source_label: "HubSpot", source_kind: "agent" }] }]
 
   it("reports Live with freshness from the data read and lists sources in the drawer", async () => {
@@ -150,14 +160,16 @@ describe("Dashboard view", () => {
   })
 
   it("does not promise hover citations on an interactive dashboard and says when dataset details are invalid", async () => {
+    const browser = vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Chrome/130.0")
     read.value = { pending: false, error: false, limitExceeded: false, collections, manifest: declared }
-    const data = snapshot({ interactive: { runtime_url: "https://apps.example.test/run", development_same_origin: false, collections: ["deals"] }, manifest: { version: 4, entrypoint: "index.html", files: files('{"schema_version":1,"datasets":{"sales":{"mode":"fixed"}}}') } })
+    const data = snapshot({ interactive: { runtime_url: "https://apps.example.net/api/v1/pages/runtime/bootstrap", development_same_origin: false, collections: ["deals"] }, manifest: { version: 4, entrypoint: "index.html", files: files('{"schema_version":1,"datasets":{"sales":{"mode":"fixed"}}}') } })
     inFrame(<DashboardProjectView workspaceId="w" parts={parts({ data, previewKind: "interactive" })} />)
     fireEvent.click(await screen.findByRole("button", { name: "Sources" }))
     expect(screen.queryByText(/hover/)).toBeNull()
     expect(screen.getByText(/values carry no per-number citation/)).toBeInTheDocument()
     expect(screen.getByText(/shows declared datasets and their stored values/)).toBeInTheDocument()
     expect(screen.getAllByRole("alert").some(node => /datasets\.json are invalid/.test(node.textContent ?? ""))).toBe(true)
+    browser.mockRestore()
   })
 
   it("turns Stale while the dashboard stays open and the data does not change", async () => {

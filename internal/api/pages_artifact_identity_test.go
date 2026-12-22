@@ -3,6 +3,7 @@ package api
 import (
 	"database/sql"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
@@ -84,6 +85,40 @@ func TestArtifactProjectIdentityErasurePreservesHistoryAndWorkspaceScope(t *test
 	}
 	if err := db.QueryRow(`SELECT count(*) FROM artifact_version_blobs WHERE workspace_id=? AND content=x'00ff80'`, ws).Scan(&blobs); err != nil || blobs != 1 {
 		t.Errorf("binary content changed: %d: %v", blobs, err)
+	}
+}
+
+// A file's origin can name the person who added it. Erasure forgets it in every
+// version the file was carried to, and the files stay readable.
+func TestArtifactIdentityErasureForgetsFileOriginsAndKeepsFiles(t *testing.T) {
+	db, ws, user := artifactIdentityDataFixture(t)
+	sha := strings.Repeat("a", 64)
+	const named = "shared/jana-novakova/a.jpg"
+	for _, scope := range []struct{ ws, page string }{{ws, "identity-page"}, {"identity-other-ws", "identity-other-page"}} {
+		mustExec(t, db, `INSERT INTO artifact_versions(workspace_id,page_id,version,manifest_json,actor,created_at) VALUES(?,?,3,'{"entry_point":"index.html","files":{}}','colleague',datetime('now'))`, scope.ws, scope.page)
+		mustExec(t, db, `UPDATE artifact_version_heads SET latest_version=3 WHERE page_id=?`, scope.page)
+		mustExec(t, db, `INSERT INTO artifact_file_blobs(workspace_id,page_id,sha256,size_bytes) VALUES(?,?,?,7)`, scope.ws, scope.page, sha)
+		for _, version := range []int{2, 3} {
+			mustExec(t, db, `INSERT INTO artifact_version_files(workspace_id,page_id,version,path,sha256,media_type,source_crew_id,source_path,source_user_id) VALUES(?,?,?,'photos/a.jpg',?,'image/jpeg','crew-x',?,?)`, scope.ws, scope.page, version, sha, named, user)
+		}
+	}
+	// An agent published every version: only the file names the person.
+	mustExec(t, db, `UPDATE artifact_versions SET actor='agent:a:run'`)
+	mustExec(t, db, `DELETE FROM artifact_project_origins`)
+	eraser := NewAdminGDPRHandler(db, newTestLogger(), t.TempDir())
+	if _, err := eraser.eraseSubjectIdentity(t.Context(), "artifact-files-erasure", user, ws, user); err != nil {
+		t.Fatal(err)
+	}
+	var origins, files, foreign int
+	if err := db.QueryRow(`SELECT count(source_path)+count(source_crew_id)+count(source_user_id),count(*) FROM artifact_version_files f JOIN artifact_file_blobs b USING(workspace_id,page_id,sha256)
+		WHERE workspace_id=? AND f.path='photos/a.jpg' AND b.size_bytes=7`, ws).Scan(&origins, &files); err != nil || origins != 0 || files != 2 {
+		t.Fatalf("origins=%d files=%d: %v", origins, files, err)
+	}
+	if err := db.QueryRow(`SELECT count(*) FROM artifact_version_files WHERE workspace_id='identity-other-ws' AND source_path=?`, named).Scan(&foreign); err != nil || foreign != 2 {
+		t.Fatalf("foreign workspace changed: %d: %v", foreign, err)
+	}
+	if err := db.QueryRow(`SELECT count(*) FROM artifact_storage_global WHERE used_bytes<0`).Scan(&foreign); err != nil || foreign != 0 {
+		t.Fatalf("storage charge: %d: %v", foreign, err)
 	}
 }
 

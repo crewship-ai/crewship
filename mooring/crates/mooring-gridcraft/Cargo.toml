@@ -1,0 +1,16 @@
+[package]
+name = "mooring-gridcraft"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+mooring-core = { path = "../mooring-core" }
+mooring-protocol = { path = "../mooring-protocol" }
+serde = { version = "=1.0.229", features = ["derive"] }
+serde_json = "=1.0.154"
+
+[dev-dependencies]
+mooring-collab = { path = "../mooring-collab" }

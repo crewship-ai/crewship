@@ -85,6 +85,9 @@ them:
   who holds the lock and since when, and the lock actions this page describes
   below: **Take over editing**, **Request edit**, **Hand back** and
   **Hand over to *name***. There is no separate lock bar above the editor.
+- **Who is here** is next to the name: one mark for each other person who has the
+  document open. The one who edits comes first with a ring, and an agent has its
+  own icon. You see it only while you may read the document.
 - **History** is a tab of the right panel. The pill at the top left shows the
   artifact's name and the version you see (for example **v5 · Latest**); select
   it to open the History tab.
@@ -117,6 +120,9 @@ use **Open full view**.
 
 A document result in chat has the same bar in its side panel. There, **Edit**
 also opens the editor in a new tab. Chat never takes the lease itself.
+
+A new version opens by itself for everyone who only reads: nobody reloads the
+page.
 
 People who can read the document but not edit it don't get the editor. They
 see the last shared version, labelled *Shared preview · version N* ("Shared
@@ -177,23 +183,24 @@ When someone else is editing:
    generation. This confirms the request, not editing access. If the next status
    read fails, the confirmation remains and a separate message explains that the
    current editing status could not be read.
-2. The editor of the person holding the lease shows a button
-   **Hand over to *your name*** (Hand over to *your name*).
-3. When they choose it, their last change is saved and their editor becomes
-   read-only. The lease is now yours: in your editor the bar changes to
-   ***your name* is editing**, with **Hand back**, and a
-   **Take over editing** button appears under the bar.
-4. Choose that **Take over editing** to start typing. You don't wait for the bar
-   to show **Free**; the lease is already yours. The editor loads the latest
-   saved version first.
+2. The person who edits sees ***your name* wants to edit** above their document,
+   with **Save and hand over** and **Keep editing**.
+3. When they choose **Save and hand over**, their last change is saved first and
+   their editor becomes read-only. If that save can't be confirmed, nothing is
+   handed over.
+4. Your editor opens the version they saved and you can type. You don't select
+   anything else.
+
+If several people ask, the holder answers one at a time and one person gets the
+lease. The others can ask the new holder.
 
 An agent holder does not perform this human handoff flow. Its confirmation says
 that the request was recorded and that the agent does not hand over on its own.
 **Stop agent** appears only when the server authorizes you to
 stop that agent; recording a handoff request does not grant this permission.
 
-The holder doesn't get a decline button: if they never hand over, your
-request lapses when the lease changes hands or ends. A request made for one
+**Keep editing** only closes the question for the holder. You aren't told, and
+your request lapses when the lease changes hands or ends. A request made for one
 lease doesn't carry over to the next holder.
 
 <Warning>

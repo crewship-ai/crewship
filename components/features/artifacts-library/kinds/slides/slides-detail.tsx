@@ -1,6 +1,7 @@
 "use client"
 
 import * as React from "react"
+import { ShareVersionConfirm } from "../../sharing/share-files"
 import { ChevronDown, Download, Film, LayoutGrid, MonitorSpeaker, MousePointerClick, NotebookText, Play, Presentation, Square, ZoomIn, ZoomOut } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
@@ -513,8 +514,8 @@ export function ProjectVersionHistory({ data, workspaceId, slug, canWrite, setVi
             {mayRestore && entry.version !== latest && <Button type="button" size="sm" variant="ghost" disabled={restore.isPending}
               onClick={() => restore.mutate({ base_version: latest, version: entry.version }, { onSuccess: result => { setNotice(`Restored v${entry.version} as v${result.version} · nothing deleted`); setViewing(undefined) }, onError: fail })}>Restore as new version</Button>}
             {mayShare && entry.version !== data.shared_version && (confirmShare === entry.version
-              ? <Button type="button" size="sm" variant="secondary" disabled={share.isPending}
-                onClick={() => share.mutate({ base_version: latest, version: entry.version }, { onSuccess: result => { setConfirmShare(null); setNotice(`Shared v${result.shared_version}`) }, onError: error => { setConfirmShare(null); fail(error) } })}>Share v{entry.version} with readers</Button>
+              ? <div className="basis-full"><ShareVersionConfirm key={entry.version} workspaceId={workspaceId} slug={slug} version={entry.version} pending={share.isPending} onCancel={() => setConfirmShare(null)}
+                onShare={() => share.mutate({ base_version: latest, version: entry.version }, { onSuccess: result => { setConfirmShare(null); setNotice(`Shared v${result.shared_version}`) }, onError: error => { setConfirmShare(null); fail(error) } })} /></div>
               : <Button type="button" size="sm" variant="ghost" onClick={() => setConfirmShare(entry.version)}>Share…</Button>)}
           </div>
         </li>)}

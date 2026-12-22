@@ -81,7 +81,7 @@ func (p *Provider) resolve(path string) (string, error) {
 		realProbe, evalErr := filepath.EvalSymlinks(probe)
 		if evalErr == nil {
 			if !strings.HasPrefix(realProbe, realBase+string(os.PathSeparator)) && realProbe != realBase {
-				return "", fmt.Errorf("path traversal detected (symlink): %s", path)
+				return "", fmt.Errorf("path traversal detected (symlink): %s: %w", path, safepath.ErrLink)
 			}
 			// Every path belongs to one crew (or one server-owned area). An
 			// agent can plant a link in its own directory, so a link must
@@ -89,7 +89,7 @@ func (p *Provider) resolve(path string) (string, error) {
 			// which the base-wide check above would allow.
 			if unit, uerr := filepath.EvalSymlinks(filepath.Join(p.basePath, storageUnit(rel))); uerr == nil {
 				if realProbe != unit && !strings.HasPrefix(realProbe, unit+string(os.PathSeparator)) {
-					return "", fmt.Errorf("path traversal detected (link leaves its directory): %s", path)
+					return "", fmt.Errorf("path traversal detected (link leaves its directory): %s: %w", path, safepath.ErrLink)
 				}
 			}
 			if probe == full {
@@ -160,16 +160,22 @@ func (p *Provider) openRoot(path string, create bool) (*scopedRoot, string, erro
 	if err != nil {
 		return nil, "", err
 	}
+	root, err := p.openUnit(rel, create)
+	return root, rel, err
+}
+
+// openUnit opens the storage unit that holds rel.
+func (p *Provider) openUnit(rel string, create bool) (*scopedRoot, error) {
 	// One root per storage unit, never one on the whole base: a link an
 	// agent planted inside its own directory is then confined to it by the
 	// root itself, for existing and not-yet-existing targets alike.
 	unit := storageUnit(rel)
 	base, err := os.OpenRoot(p.basePath)
 	if err != nil {
-		return nil, "", fmt.Errorf("open storage root: %w", err)
+		return nil, fmt.Errorf("open storage root: %w", err)
 	}
 	if unit == "." {
-		return &scopedRoot{root: base, unit: unit}, rel, nil
+		return &scopedRoot{root: base, unit: unit}, nil
 	}
 	defer base.Close()
 	if beforeUnitCreate != nil {
@@ -179,19 +185,138 @@ func (p *Provider) openRoot(path string, create bool) (*scopedRoot, string, erro
 	// the way can carry either step out of the storage tree.
 	if create {
 		if err := base.MkdirAll(unit, 0775); err != nil {
-			return nil, "", fmt.Errorf("create parent dir: %w", err)
+			return nil, fmt.Errorf("create parent dir: %w", err)
 		}
 	}
 	root, err := base.OpenRoot(unit)
 	if err != nil {
-		return nil, "", fmt.Errorf("open storage root: %w", err)
+		return nil, fmt.Errorf("open storage root: %w", err)
 	}
-	return &scopedRoot{root: root, unit: unit}, rel, nil
+	return &scopedRoot{root: root, unit: unit}, nil
+}
+
+// openPlace opens the storage unit of path for a change and returns path
+// relative to it. Unlike openRoot it keeps the path as the caller spelled it:
+// a change lands at the path that was authorized or not at all, so nothing
+// below the unit may be a symbolic link (safepath.ErrLink).
+func (p *Provider) openPlace(path string, create bool) (*scopedRoot, string, error) {
+	// resolve names a link that leaves the unit.
+	if _, err := p.resolve(path); err != nil {
+		return nil, "", err
+	}
+	rel := cleanRel(path)
+	unit, err := p.openUnit(rel, create)
+	if err != nil {
+		return nil, "", err
+	}
+	return unit, unit.in(rel), nil
+}
+
+// cleanRel is path relative to the storage base; resolve has refused one that
+// leaves it.
+func cleanRel(path string) string {
+	return filepath.Clean(strings.TrimLeft(filepath.Clean(path), string(os.PathSeparator)))
+}
+
+// IsLink reports whether path itself is a symbolic link.
+func (p *Provider) IsLink(_ context.Context, path string) bool {
+	dir, leaf, err := p.openParent(path, false)
+	if err != nil {
+		return false
+	}
+	defer dir.Close()
+	st, err := dir.Lstat(leaf)
+	return err == nil && st.Mode()&os.ModeSymlink != 0
+}
+
+// DeleteLink removes the symbolic link at path and refuses anything else. A
+// folder that takes the link's place after the check stays with everything it
+// holds; only a single file or an empty folder could still be removed then.
+func (p *Provider) DeleteLink(_ context.Context, path string) error {
+	dir, leaf, err := p.openParent(path, false)
+	if err != nil {
+		return err
+	}
+	defer dir.Close()
+	st, err := dir.Lstat(leaf)
+	if err != nil {
+		return err
+	}
+	if st.Mode()&os.ModeSymlink == 0 {
+		return fmt.Errorf("not a link: %s", path)
+	}
+	return dir.Remove(leaf)
+}
+
+// newDirMode is the mode of folders created here: the agent's group writes
+// into them too.
+const newDirMode = 0775
+
+// openParent opens the folder that holds path, creating it when create is set,
+// and returns the last element of path. It says nothing about that element: it
+// may be a link that leads anywhere, and the caller decides what to do with it.
+func (p *Provider) openParent(path string, create bool) (*os.Root, string, error) {
+	rel := cleanRel(path)
+	if !filepath.IsLocal(rel) {
+		return nil, "", fmt.Errorf("path traversal detected: %s", path)
+	}
+	if _, err := p.resolve(filepath.Dir(rel)); err != nil {
+		return nil, "", err
+	}
+	unit, err := p.openUnit(rel, create)
+	if err != nil {
+		return nil, "", err
+	}
+	defer unit.Close()
+	name := unit.in(rel)
+	var mode fs.FileMode
+	if create {
+		mode = newDirMode
+	}
+	dir, err := safepath.OpenPlainDir(unit.root, filepath.Dir(name), mode)
+	if err != nil {
+		if create {
+			err = fmt.Errorf("create parent dir: %w", err)
+		}
+		return nil, "", err
+	}
+	return dir, filepath.Base(name), nil
+}
+
+// CheckPath returns safepath.ErrLink when a folder on the way to path is a
+// symbolic link; path itself may be one. A folder that is missing or cannot be read is no objection.
+func (p *Provider) CheckPath(_ context.Context, path string) error {
+	dir, _, err := p.openParent(path, false)
+	if err == nil {
+		return dir.Close()
+	}
+	if errors.Is(err, safepath.ErrLink) {
+		return err
+	}
+	return nil
 }
 
 // beforeUnitCreate is a test seam: it runs after the path check and before
 // the unit is created or opened.
 var beforeUnitCreate func()
+
+// openRegular opens a regular file and nothing else. An agent can put a named
+// pipe or a device in its tree, and reading one would hold the request.
+func openRegular(root *scopedRoot, rel, path string) (*os.File, error) {
+	f, err := root.OpenFile(rel, os.O_RDONLY|openNonblock, 0)
+	if err != nil {
+		return nil, fmt.Errorf("open %s: %w", path, err)
+	}
+	info, err := f.Stat()
+	if err == nil && !info.Mode().IsRegular() {
+		err = errors.New("not a regular file")
+	}
+	if err != nil {
+		_ = f.Close()
+		return nil, fmt.Errorf("open %s: %w", path, err)
+	}
+	return f, nil
+}
 
 // Read opens the file at the given path for reading.
 func (p *Provider) Read(_ context.Context, path string) (io.ReadCloser, error) {
@@ -200,45 +325,93 @@ func (p *Provider) Read(_ context.Context, path string) (io.ReadCloser, error) {
 		return nil, err
 	}
 	defer root.Close()
-	f, err := root.Open(rel)
+	// A plain return would hand the caller a non-nil reader holding a nil file.
+	f, err := openRegular(root, rel, path)
 	if err != nil {
-		return nil, fmt.Errorf("open %s: %w", path, err)
+		return nil, err
 	}
 	return f, nil
 }
 
-// ErrGuardedFile is returned by ReadGuarded when the opened file is one of the
-// guarded files.
+// ErrGuardedFile is returned by ReadDirect and ReadPlain when the opened file
+// is one of the guarded files.
 var ErrGuardedFile = errors.New("guarded file")
 
-// ReadGuarded opens the file at path like Read, then refuses it with
-// ErrGuardedFile when it matches the identity of a protected name at an agent
-// root or a run's output directory.
-//
-// The comparison is by file identity (device and inode) of the descriptor
-// that was opened, so it holds whatever name reached the file: the guarded
-// name, a symbolic link, a hard link, or a link swapped in between the path
-// check and the open. A failure to inspect the protected directories or their
-// candidates stops the read.
-func (p *Provider) ReadGuarded(ctx context.Context, path string, names []string) (io.ReadCloser, error) {
-	root, rel, err := p.openRoot(path, false)
+// ReadPlain is ReadDirect for a caller that hands the bytes to a wider
+// audience than the crew: a file with another name (a hard link) is refused as
+// well, so the file served is the one the path names.
+func (p *Provider) ReadPlain(ctx context.Context, path string, names []string) (io.ReadCloser, error) {
+	base, err := os.OpenRoot(p.basePath)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("open storage root: %w", err)
 	}
-	defer root.Close()
-	f, err := root.Open(rel)
+	defer base.Close()
+	f, err := safepath.OpenPlainFile(base, filepath.FromSlash(path))
 	if err != nil {
 		return nil, fmt.Errorf("open %s: %w", path, err)
 	}
+	if len(names) > 0 {
+		root, _, err := p.openRoot(path, false)
+		if err == nil {
+			err = refuseGuarded(ctx, root, f, names)
+			_ = root.Close()
+		}
+		if err != nil {
+			_ = f.Close()
+			return nil, err
+		}
+	}
+	return f, nil
+}
+
+// ReadDirect opens the file at path without following a symbolic link: one at
+// path or on the way to it is refused with safepath.ErrLink. It then refuses
+// the file with ErrGuardedFile when it matches the identity of a protected
+// name at an agent root or a run's output directory.
+//
+// That comparison is by file identity (device and inode) of the descriptor
+// that was opened, so it holds for a hard link too. A failure to inspect the
+// protected directories or their candidates stops the read.
+func (p *Provider) ReadDirect(ctx context.Context, path string, names []string) (io.ReadCloser, error) {
+	unit, name, err := p.openPlace(path, false)
+	if err != nil {
+		return nil, err
+	}
+	defer unit.Close()
+	f, err := safepath.OpenUnlinkedPath(unit.root, name)
+	if err != nil {
+		return nil, fmt.Errorf("open %s: %w", path, err)
+	}
+	if len(names) > 0 {
+		if err := refuseGuarded(ctx, unit, f, names); err != nil {
+			_ = f.Close()
+			return nil, err
+		}
+	}
+	return f, nil
+}
+
+// LinkTarget returns the path that path leads to through symbolic links, when
+// it exists and lies in the same storage unit. Who may read it is a separate
+// decision: the answer is a name, not a permission.
+func (p *Provider) LinkTarget(path string) (string, bool) {
+	rel, err := p.resolve(path)
+	if err != nil || rel == cleanRel(path) {
+		return "", false
+	}
+	return filepath.ToSlash(rel), true
+}
+
+// refuseGuarded returns ErrGuardedFile when f is one of the guarded files.
+func refuseGuarded(ctx context.Context, root *scopedRoot, f *os.File, names []string) error {
 	opened, err := f.Stat()
 	if err != nil {
-		_ = f.Close()
-		return nil, fmt.Errorf("stat %s: %w", path, err)
+		return fmt.Errorf("stat %s: %w", f.Name(), err)
 	}
 	ctx, cancel := context.WithTimeout(ctx, safepath.CrewConfigScanTimeout)
 	defer cancel()
 	open := func(name string) (*os.File, error) { return safepath.OpenCrewConfigDirectory(root.root, name) }
-	err = safepath.VisitCrewConfigDirs(ctx, open, root.root.Stat, func(dir string) error {
+	return safepath.VisitCrewConfigDirs(ctx, open, root.root.Stat, func(dir string) error {
 		for _, name := range names {
 			guarded, err := root.root.Stat(filepath.Join(dir, filepath.FromSlash(name)))
 			if safepath.MissingConfigCandidate(err) {
@@ -253,11 +426,6 @@ func (p *Provider) ReadGuarded(ctx context.Context, path string, names []string)
 		}
 		return nil
 	})
-	if err != nil {
-		_ = f.Close()
-		return nil, err
-	}
-	return f, nil
 }
 
 // Write creates or overwrites the file at path with content from r.
@@ -266,56 +434,45 @@ func (p *Provider) ReadGuarded(ctx context.Context, path string, names []string)
 // uid (e.g. the agent container at uid 1001 while crewshipd runs as
 // uid 1000), os.Create can fail with EACCES on an existing file even
 // though the calling process has group-write via the bind-mount setgid
-// + group-shared layout. Retry path:
-//  1. Best-effort chmod 0664 — opens up the file if we own it OR if
-//     it's group-writable already (no-op in those cases).
-//  2. If create still fails with EACCES, try unlink + create — works
-//     when the parent dir is writable for our uid/gid.
+// + group-shared layout. The retry is unlink + create, which works when the
+// parent dir is writable for our uid/gid.
+//
+// The file written is the one path names: a symbolic link at path or on the
+// way to it is refused with safepath.ErrLink before anything changes.
 func (p *Provider) Write(_ context.Context, path string, r io.Reader) error {
-	root, rel, err := p.openRoot(path, true)
+	dir, leaf, err := p.openParent(path, true)
 	if err != nil {
 		return err
 	}
-	defer root.Close()
-	if err := root.MkdirAll(filepath.Dir(rel), 0775); err != nil {
-		return fmt.Errorf("create parent dir: %w", err)
-	}
-	// Reject writes that would land on a symlink. The Root already blocks
-	// symlink-escape on every component, but a symlink that stays *inside*
-	// the base is still a redirect this call should not follow silently
-	// (agent A pointing at agent B's output). lstat (no follow) before each
-	// touch and bail if the path is a symlink or non-regular.
-	if st, statErr := root.Lstat(rel); statErr == nil {
+	defer dir.Close()
+	if st, statErr := dir.Lstat(leaf); statErr == nil {
 		if st.Mode()&os.ModeSymlink != 0 {
-			return fmt.Errorf("refuse symlink target: %s", path)
+			return fmt.Errorf("refuse symlink target: %s: %w", path, safepath.ErrLink)
 		}
 		if !st.Mode().IsRegular() {
 			return fmt.Errorf("unsupported file type at %s", path)
 		}
-		// Best-effort: relax mode on the existing file before re-opening
-		// it for write. Ignore failures (we may not own it — Create
-		// will report the real problem).
-		_ = root.Chmod(rel, 0664)
 	}
-	f, err := root.Create(rel)
-	if err != nil && os.IsPermission(err) {
-		// Re-check before destructive Remove — another process could
-		// have raced a symlink into place between Create and Remove.
-		if st, statErr := root.Lstat(rel); statErr == nil && st.Mode()&os.ModeSymlink != 0 {
-			return fmt.Errorf("refuse symlink target: %s", path)
-		}
+	f, existed, err := safepath.CreatePlainFile(dir, leaf, 0666)
+	if existed && errors.Is(err, fs.ErrPermission) {
 		// Last-resort: unlink and recreate. Works when the parent dir
 		// is group-writable to us. Files we recreate this way drop
 		// previous ownership; the entrypoint sets umask 0002 so
 		// future writes from agent-side land at 0664 instead of 0644.
-		if rmErr := root.Remove(rel); rmErr == nil {
-			f, err = root.Create(rel)
+		// Neither step follows a link.
+		if rmErr := dir.Remove(leaf); rmErr == nil {
+			f, existed, err = safepath.CreatePlainFile(dir, leaf, 0666)
 		}
 	}
 	if err != nil {
 		return fmt.Errorf("create %s: %w", path, err)
 	}
 	defer f.Close()
+	if existed {
+		// Best-effort: keep the file writable for the agent's group. We may
+		// not own it.
+		_ = f.Chmod(0664)
+	}
 	if _, err := io.Copy(f, r); err != nil {
 		return fmt.Errorf("write %s: %w", path, err)
 	}
@@ -418,19 +575,22 @@ func (p *Provider) ListRecursive(_ context.Context, dir string) ([]provider.File
 // Deleting the base directory itself is refused: a caller that reaches here
 // with an empty or "." path has lost track of what it is removing, and the
 // old behaviour (os.RemoveAll(basePath)) wiped every crew's output.
+//
+// A symbolic link at path is removed itself, never what it leads to; one on
+// the way to path is refused with safepath.ErrLink.
 func (p *Provider) Delete(_ context.Context, path string) error {
-	root, rel, err := p.openRoot(path, false)
+	if cleanRel(path) == "." {
+		return fmt.Errorf("refuse to delete the storage root: %s", path)
+	}
+	dir, leaf, err := p.openParent(path, false)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			return nil
 		}
 		return err
 	}
-	defer root.Close()
-	if rel == "." {
-		return fmt.Errorf("refuse to delete the storage root: %s", path)
-	}
-	return root.RemoveAll(rel)
+	defer dir.Close()
+	return dir.RemoveAll(leaf)
 }
 
 // ErrCrossUnit is Rename's answer for two paths in different storage units
@@ -438,37 +598,48 @@ func (p *Provider) Delete(_ context.Context, path string) error {
 var ErrCrossUnit = errors.New("rename across storage units")
 
 // Rename moves from to to inside one storage unit, never over an existing
-// name (fs.ErrExist) and never onto or through a symbolic link.
+// name (fs.ErrExist). A symbolic link at from, or on the way to either path,
+// is refused with safepath.ErrLink.
+//
+// The folders are checked before the rename, which then runs by path. A link
+// swapped in between can redirect it only within the same storage unit.
 func (p *Provider) Rename(_ context.Context, from, to string) error {
-	src, relFrom, err := p.openRoot(from, false)
+	if cleanRel(from) == "." || cleanRel(to) == "." {
+		return fmt.Errorf("refuse to rename the storage root")
+	}
+	unit, nameFrom, err := p.openPlace(from, false)
+	if err != nil {
+		return err
+	}
+	defer unit.Close()
+	if _, err := p.resolve(to); err != nil {
+		return err
+	}
+	if storageUnit(cleanRel(to)) != unit.unit {
+		return ErrCrossUnit
+	}
+	nameTo := unit.in(cleanRel(to))
+	src, err := safepath.OpenPlainDir(unit.root, filepath.Dir(nameFrom), 0)
 	if err != nil {
 		return err
 	}
 	defer src.Close()
-	relTo, err := p.resolve(to)
-	if err != nil {
-		return err
-	}
-	if storageUnit(relTo) != src.unit {
-		return ErrCrossUnit
-	}
-	if relFrom == "." || relTo == "." {
-		return fmt.Errorf("refuse to rename the storage root")
-	}
-	if st, err := src.Lstat(relFrom); err != nil {
+	if st, err := src.Lstat(filepath.Base(nameFrom)); err != nil {
 		return err
 	} else if st.Mode()&os.ModeSymlink != 0 {
-		return fmt.Errorf("refuse symlink source: %s", from)
+		return fmt.Errorf("refuse symlink source: %s: %w", from, safepath.ErrLink)
 	}
-	if _, err := src.Lstat(relTo); err == nil {
+	dst, err := safepath.OpenPlainDir(unit.root, filepath.Dir(nameTo), newDirMode)
+	if err != nil {
+		return fmt.Errorf("create parent dir: %w", err)
+	}
+	defer dst.Close()
+	if _, err := dst.Lstat(filepath.Base(nameTo)); err == nil {
 		return fs.ErrExist
 	} else if !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
-	if err := src.MkdirAll(filepath.Dir(relTo), 0775); err != nil {
-		return fmt.Errorf("create parent dir: %w", err)
-	}
-	return src.Rename(relFrom, relTo)
+	return unit.root.Rename(nameFrom, nameTo)
 }
 
 // Exists reports whether a file or directory exists at the given path.
@@ -491,14 +662,19 @@ func (p *Provider) Exists(_ context.Context, path string) (bool, error) {
 	return true, nil
 }
 
-// EnsureDir creates the directory at path if it does not already exist.
+// EnsureDir creates the directory at path if it does not already exist. A
+// symbolic link at path or on the way to it is refused with safepath.ErrLink.
 func (p *Provider) EnsureDir(_ context.Context, path string) error {
-	root, rel, err := p.openRoot(path, true)
+	unit, name, err := p.openPlace(path, true)
 	if err != nil {
 		return err
 	}
-	defer root.Close()
-	return root.MkdirAll(rel, 0775)
+	defer unit.Close()
+	dir, err := safepath.OpenPlainDir(unit.root, name, newDirMode)
+	if err != nil {
+		return err
+	}
+	return dir.Close()
 }
 
 // WaitWatchers blocks until every goroutine started by Watch has observed its

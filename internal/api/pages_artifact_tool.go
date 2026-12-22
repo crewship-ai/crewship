@@ -274,6 +274,45 @@ func (h *PageHandler) ArtifactProjectTool(w http.ResponseWriter, r *http.Request
 		h.CreateArtifactProject(w, forward)
 	case "artifact_publish":
 		h.PublishArtifactProject(w, forward)
+	case "artifact_files_add", "artifact_files_remove":
+		var payload struct {
+			BaseVersion *int64 `json:"base_version"`
+			Add         []struct {
+				Path   string `json:"path"`
+				Source string `json:"source"`
+				SHA256 string `json:"sha256,omitempty"`
+			} `json:"add,omitempty"`
+			Remove  []string `json:"remove,omitempty"`
+			Message string   `json:"message,omitempty"`
+		}
+		if decodeArtifactProjectJSONBytes(body.Payload, &payload) != nil || (body.Operation == "artifact_files_add") != (len(payload.Add) > 0) {
+			replyError(w, 400, "invalid artifact files payload")
+			return
+		}
+		change := artifactFilesChange{BaseVersion: payload.BaseVersion, Remove: payload.Remove, Message: payload.Message}
+		for _, f := range payload.Add {
+			change.Add = append(change.Add, artifactFileAdd{Path: f.Path, Source: artifactFileSource{Path: f.Source, SHA256: f.SHA256}})
+		}
+		raw, _ := json.Marshal(change)
+		forward.Body, forward.ContentLength = io.NopCloser(bytes.NewReader(raw)), int64(len(raw))
+		h.ChangeArtifactFiles(w, forward)
+	case "artifact_files_list":
+		var payload struct {
+			Version int64 `json:"version"`
+			Since   int64 `json:"since"`
+		}
+		if decodeArtifactProjectJSONBytes(body.Payload, &payload) != nil || payload.Version < 0 || payload.Since < 0 {
+			replyError(w, 400, "invalid artifact read")
+			return
+		}
+		query := forward.URL.Query()
+		for name, n := range map[string]int64{"version": payload.Version, "since": payload.Since} {
+			if n > 0 {
+				query.Set(name, strconv.FormatInt(n, 10))
+			}
+		}
+		forward.URL.RawQuery, forward.Method = query.Encode(), http.MethodGet
+		h.ListArtifactFiles(w, forward)
 	case "artifact_restore":
 		h.RestoreArtifactProject(w, forward)
 	case "artifact_data_batch":

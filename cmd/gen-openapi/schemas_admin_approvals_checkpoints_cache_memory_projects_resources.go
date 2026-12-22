@@ -276,7 +276,9 @@ func schemaCatalogAdminApprovalsCheckpointsCacheMemoryProjectsResources() map[st
 		"id": str(), "label": str(), "desired": str(), "source": str(), "locked": boolean(), "state": str(), "reason": str(),
 		"message": str(), "drain_until": str(), "updated_by": str(), "updated_at": str(), "component": craftComponent, "documents": integer(),
 	}, "id", "label", "desired", "source", "locked", "state")
-	craftApps := object(map[string]any{"applications": array(craftApp), "agents": craftApp, "editor": str()}, "applications", "agents", "editor")
+	craftApps := object(map[string]any{"applications": array(craftApp), "agents": craftApp, "editor": str(),
+		"mooring": object(map[string]any{"state": str(), "reason": str(), "message": str()}, "state"),
+	}, "applications", "agents", "editor", "mooring")
 	artifactStorageAdmin := object(map[string]any{
 		"workspace_limit_bytes": integer(), "instance_limit_bytes": integer(), "used_bytes": integer(), "reserved_bytes": integer(),
 		"level": str(), "workspaces": integer(), "retention": str(),

@@ -24,6 +24,14 @@ func TestIssueDeliverables_PublishDeduplicatesAndConfinesReads(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(shared, "report.md"), []byte("Verified result"), 0600); err != nil {
 		t.Fatal(err)
 	}
+	for _, dir := range []string{".memory", "x"} {
+		if err := os.MkdirAll(filepath.Join(shared, dir), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(shared, ".memory", "a.md"), []byte("Notes"), 0600); err != nil {
+		t.Fatal(err)
+	}
 	outside := filepath.Join(root, "private.md")
 	os.WriteFile(outside, []byte("Private"), 0600)
 	if err := os.Symlink(outside, filepath.Join(shared, "escape.md")); err != nil {
@@ -32,7 +40,7 @@ func TestIssueDeliverables_PublishDeduplicatesAndConfinesReads(t *testing.T) {
 	att := NewAttachmentHandler(h.db, nil, h.logger)
 	att.SetStoragePath(root)
 	ah := &AssignmentHandler{db: h.db, logger: h.logger, attachments: att}
-	result := "---HANDOFF---\nsummary: verified\nconfidence: high\nartifacts: /crew/shared/report.md, /crew/shared/escape.md, /etc/passwd\noutcome: SUCCEEDED\n---END HANDOFF---"
+	result := "---HANDOFF---\nsummary: verified\nconfidence: high\nartifacts: /crew/shared/report.md, /crew/shared/escape.md, /crew/shared/./.memory/a.md, /crew/shared/.memory//a.md, /crew/shared/x/../.memory/a.md, /etc/passwd\noutcome: SUCCEEDED\n---END HANDOFF---"
 	// The escaping symlink and the non-crew path are rejected deliverables, not
 	// a projection failure: publishing still succeeds for the valid one.
 	for range 2 {

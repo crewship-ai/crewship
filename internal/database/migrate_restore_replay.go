@@ -73,6 +73,8 @@ func NewRestoreReplayScope(workspaceIDs []string, versions []int) RestoreReplayS
 			for _, table := range []string{"agent_credentials", "credential_bindings", "credential_crews", "agent_mcp_bindings"} {
 				scope.Inserted[table] = nil
 			}
+		case 20261222003000:
+			scope.Inserted["pipeline_run_artifacts"] = nil
 		}
 	}
 	return scope
@@ -117,6 +119,7 @@ var restoreReplays = map[int]RestoreReplayFunc{
 	20261211090401: replayPipelineRunsInterruptedTSFormat,
 	20261211100200: replayDeletedCredentialBindings,
 	20261217183356: replaySkillWorkspaceOwner,
+	20261222003000: replayRoutineOutputCrew,
 }
 
 // RestoreReplayFor returns the scoped restore replay registered for the given
@@ -363,6 +366,43 @@ func replayPipelineRunsInterruptedTSFormat(ctx context.Context, tx *sql.Tx, scop
 		  AND strftime('%Y-%m-%dT%H:%M:%f', updated_at) IS NOT NULL
 		  AND rowid IN (SELECT value FROM json_each(?2))
 		  AND workspace_id IN (SELECT value FROM json_each(?1))`,
+	)
+}
+
+// replayRoutineOutputCrew restates 20261222003000_routine_output_crew: a file
+// output from a bundle that predates the column gets the crew its run's start
+// records name, when they leave no doubt; otherwise it stays unknown and only
+// an OWNER or ADMIN can open it. A fork gives runs and crews new ids that the
+// journal payload does not follow, so nothing matches there and the rows stay
+// unknown.
+//
+// Scope: inserted file outputs of runs in a restored workspace. Idempotent:
+// only rows without a crew match.
+func replayRoutineOutputCrew(ctx context.Context, tx *sql.Tx, scope RestoreReplayScope) error {
+	return scope.runInserted(ctx, tx, "pipeline_run_artifacts",
+		`UPDATE pipeline_run_artifacts SET crew_id = started.crew_id
+		FROM (
+		    SELECT r.id AS run_id, r.workspace_id AS workspace_id,
+		           MAX(COALESCE(json_extract(j.payload, '$.author_crew_id'), '')) AS crew_id
+		    FROM pipeline_runs r
+		    JOIN journal_entries j ON j.workspace_id = r.workspace_id AND j.run_id = r.id
+		    WHERE j.entry_type = 'pipeline.run.started' AND j.actor_type = 'orchestrator'
+		      AND r.workspace_id IN (SELECT value FROM json_each(?1))
+		      AND EXISTS (SELECT 1 FROM pipeline_run_artifacts f WHERE f.run_id = r.id AND f.kind = 'file')
+		    GROUP BY r.id, r.workspace_id
+		    HAVING COUNT(DISTINCT COALESCE(json_extract(j.payload, '$.author_crew_id'), '')) = 1
+		       AND SUM(json_extract(j.payload, '$.resumed') IS NULL) > 0
+		) AS started
+		JOIN crews c ON c.id = started.crew_id AND c.workspace_id = started.workspace_id
+		WHERE pipeline_run_artifacts.run_id = started.run_id
+		  AND pipeline_run_artifacts.rowid IN (SELECT value FROM json_each(?2))
+		  AND pipeline_run_artifacts.kind = 'file'
+		  AND pipeline_run_artifacts.crew_id IS NULL
+		  AND NOT EXISTS (
+		    SELECT 1 FROM pipeline_step_executions own
+		    JOIN pipeline_step_executions caller ON caller.run_id = own.run_id AND caller.kind = 'call_pipeline'
+		    WHERE own.id = pipeline_run_artifacts.step_execution_id
+		      AND substr(own.execution_path, 1, length(caller.execution_path) + 1) = caller.execution_path || '/')`,
 	)
 }
 

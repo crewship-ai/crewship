@@ -10,10 +10,6 @@ import { DocumentReadonly } from "@/components/features/pages/document-readonly/
 import { createDocumentPeople } from "@/lib/documents/people"
 import type { NativeCraftHostStatus } from "@/components/features/pages/native-craft-editor-host"
 import { formatRelativeShort } from "@/lib/time"
-import { artifactDashboards, artifactSlides, artifactsDesign } from "@/lib/feature-flags"
-import { ArtifactViewerProvider } from "@/components/features/chat/artifact-context/projects/artifact-viewer-context"
-import { useArtifactProjectsAvailable } from "@/components/features/chat/artifact-context/projects/use-artifact-project-data"
-import { ArtifactViewerPanel } from "@/components/features/chat/artifact-context/viewer/artifact-viewer-panel"
 import { useCraftLeaseState } from "@/components/features/chat/artifact-context/craft/use-craft-lease"
 import { readLocalDraft, type LocalDraft } from "@/components/features/chat/artifact-context/craft/local-draft"
 import { LocalDraftBanner } from "@/components/features/chat/artifact-context/craft/local-draft-banner"
@@ -23,6 +19,8 @@ import { ArtifactProject } from "@/components/features/pages/artifact-project"
 import { FramePageEditor } from "./edit/frame-page-editor"
 import { LegacyDeckBody, LegacyWorkbookBody } from "./kinds/legacy/legacy-views"
 import type { NativeAvailability } from "./native-editor"
+import { DocsPresence } from "./kinds/docs/docs-presence"
+import { useCraftPresence } from "@/hooks/use-craft-presence"
 import { CRAFT_LOCK_RULE, CraftBody, useCraftLeaseTarget } from "./kinds/craft/craft-body"
 import { ProjectKindView } from "./kinds/project-kind-view"
 import type { KindReport } from "./kinds/project-parts"
@@ -142,8 +140,7 @@ function ArtifactInfo({ workspaceId, item, onShare }: { workspaceId: string; ite
  * One artifact inside the ArtifactFrame. The CURRENT body of each kind sits in
  * the stage unchanged (design editor, native Craft editor, project viewer,
  * Page content, Word preview); per-kind views move their controls into slots.
- * Nothing links out to /pages (owner, 8 Nov 2026): a kind whose own view is
- * behind a build switch opens read-only in the view Pages used to show, and
+ * Nothing links out to /pages (owner, 8 Nov 2026), and
  * `edit` (`/artifacts/<id>?edit=1`) hosts the editor Pages used to open.
  */
 export function ArtifactDetail({ workspaceId, item, version, folders, onBack, favorite, onFavorite, edit = false, onEditChange, trail }: {
@@ -162,20 +159,15 @@ export function ArtifactDetail({ workspaceId, item, version, folders, onBack, fa
   // Status, edit right, presence and actions a kind body reports (Design, Slides).
   const [kindFrame, setKindFrame] = useState<KindFrameReport | null>(null)
   const craftLease = useCraftLeaseTarget()
-  const projects = useArtifactProjectsAvailable(workspaceId)
   const [editing, setEditingState] = useState(edit)
   useEffect(() => { setEditingState(edit) }, [edit])
   const setEditing = (next: boolean) => { setEditingState(next); onEditChange?.(next) }
-  const design = item.kind === "design" && artifactsDesign()
+  const design = item.kind === "design"
   const project = opensAsProject(item) && Boolean(item.pageId)
   // The App source editor: the project's own view with its source, restore and share controls.
   const sourceEditor = project && editing
-  // The kind's own project viewer, where the server serves it; a Dashboard and Slides only behind their switches.
-  const projectPreview = project && !sourceEditor && projects
-  // An App or Dashboard project lays itself out in the frame and reports its chip and edit right.
-  const dataApp = projectPreview && (resolved.kind === "app" || resolved.kind === "dashboard" && artifactDashboards())
-  // Without the project viewer, the project's own view, read-only: never a link to its old Pages view.
-  const projectReadOnly = project && !sourceEditor && !projectPreview
+  // The kind's own view. Its read of the project is the server's answer: a refusal shows there, never an older viewer.
+  const projectPreview = project && !sourceEditor
   const [projectWrite, setProjectWrite] = useState(false)
   const [kindReport, setKindReport] = useState<KindReport | null>(null)
   // A legacy Page shows its own content here, with the views Pages draws; `edit` opens its panel editor.
@@ -184,6 +176,7 @@ export function ArtifactDetail({ workspaceId, item, version, folders, onBack, fa
   // A native Word or Sheet is edited here, in the one Craft editor and its
   // lease; /pages/<slug> sends it back here.
   const nativeEditor = item.native && (item.kind === "word" || item.kind === "sheet" || item.kind === "file") && Boolean(item.pageId)
+  const craftPresence = useCraftPresence({ workspaceId, pageId: item.pageId ?? "", enabled: nativeEditor && (availability === "enabled" || availability === "preview" || availability === "readonly") })
   // A Docs page (a native Tiptap/Yjs document) opens in its Docs view here, whose Canvas view
   // appears at content schema 6; a legacy board (Canvas-only storage) has no Docs document behind it yet.
   const docsPage = resolved.kind === "docs" && resolved.mode !== "canvas" && Boolean(item.pageId)
@@ -200,7 +193,7 @@ export function ArtifactDetail({ workspaceId, item, version, folders, onBack, fa
     : nativeEditor && (availability === "readonly" || availability === "preview") ? { key: "readonly" as const } : null
   const editAction: FrameAction[] = sourceEditor || pageEditor
     ? [{ id: "done-editing", label: "Done editing", icon: Check, onSelect: () => setEditing(false), separated: true }]
-    : projectReadOnly && projectWrite ? [{ id: "edit-source", label: "Edit source", icon: Code2, onSelect: () => setEditing(true), separated: true }]
+    : projectPreview && kindReport?.canWrite ? [{ id: "edit-source", label: "Edit source", icon: Code2, onSelect: () => setEditing(true), separated: true }]
       : pageContent ? [{ id: "edit", label: "Edit", icon: Pencil, onSelect: () => setEditing(true), separated: true }]
         : []
   const actions: FrameAction[] = [
@@ -212,9 +205,9 @@ export function ArtifactDetail({ workspaceId, item, version, folders, onBack, fa
   const caps: FrameCapabilities = {
     access: "ok",
     canEdit: kindFrame ? kindFrame.canEdit : nativeEditor && availability === "enabled" ? craft?.canEdit === true : docsPage ? docs?.canEdit === true
-      : sourceEditor || projectReadOnly ? projectWrite : kindReport?.canEdit === true,
+      : sourceEditor ? projectWrite : kindReport?.canEdit === true,
     status: kindFrame ? kindFrame.status : docsPage ? docs?.status ?? null : nativeStatus ?? kindReport?.status
-      ?? (projectReadOnly ? { key: "readonly" as const } : sourceEditor ? null : catalogStatus(item)),
+      ?? (sourceEditor ? null : catalogStatus(item)),
     agent: {
       ask: { chatHref: prompt => chatAskHref(workspaceId, item.slug, prompt) },
       permission: "The agent reads this artifact with your access. Ask changes nothing.",
@@ -223,21 +216,16 @@ export function ArtifactDetail({ workspaceId, item, version, folders, onBack, fa
   }
 
   const documentColumn = (children: React.ReactNode) => <div className="mx-auto grid w-full max-w-5xl content-start gap-3 p-4 md:p-6">{children}</div>
-  const hostedProject = (readOnly: boolean) => <ArtifactProject key={`${workspaceId}:${projectRef}:${readOnly ? "read" : "edit"}`} workspaceId={workspaceId} slug={projectRef} initialVersion={version}
-    hosted={{ readOnly, versionHref, onCanWrite: setProjectWrite }} />
   let body: React.ReactNode
   if (design) body = <DesignBody workspaceId={workspaceId} slug={item.pageId ? "@" + item.pageId : item.slug} version={version} onFrame={setKindFrame} />
-  else if (sourceEditor) body = hostedProject(false)
-  else if (projectPreview && item.kind === "slides" && artifactSlides()) body = <SlidesBody workspaceId={workspaceId} slug={item.slug} version={version} onFrame={setKindFrame} />
+  else if (sourceEditor) body = <ArtifactProject key={`${workspaceId}:${projectRef}`} workspaceId={workspaceId} slug={projectRef} initialVersion={version}
+    hosted={{ readOnly: false, versionHref, onCanWrite: setProjectWrite }} />
+  else if (projectPreview && item.kind === "slides") body = <SlidesBody workspaceId={workspaceId} slug={item.slug} version={version} onFrame={setKindFrame} />
   // A project whose manifest is a design system opens as a Design library. The catalog calls it an App until
   // it is read, so the gate comes before the App and Dashboard views; any other project keeps its view.
   else if (projectPreview) body = <DesignLibraryGate workspaceId={workspaceId} target={target} onBack={onBack} onFrame={setKindFrame}>
-    {dataApp ? <ProjectKindView workspaceId={workspaceId} target={target} kind={resolved.kind as "app" | "dashboard"} onBack={onBack} onReport={setKindReport} />
-      : <ArtifactViewerProvider workspaceId={workspaceId} target={target} onTargetChange={next => { if (!next) onBack() }}>
-        <div className="flex min-h-[520px] flex-1 overflow-hidden"><ArtifactViewerPanel variant="library" /></div>
-      </ArtifactViewerProvider>}
+    <ProjectKindView workspaceId={workspaceId} target={target} kind={resolved.kind === "dashboard" ? "dashboard" : "app"} onBack={onBack} onReport={setKindReport} />
   </DesignLibraryGate>
-  else if (projectReadOnly) body = hostedProject(true)
   else if (pageEditor) body = <FramePageEditor workspaceId={workspaceId} pageId={item.pageId!} onLeave={reason => reason === "deleted" ? onBack() : setEditing(false)} />
   else if (pageContent) body = <ArtifactPageContent workspaceId={workspaceId} pageId={item.pageId!} onBack={onBack} onReport={setKindReport} />
   else if (docsPage) body = <DocsBody workspaceId={workspaceId} item={item} version={version} onFrame={setDocs}
@@ -245,7 +233,7 @@ export function ArtifactDetail({ workspaceId, item, version, folders, onBack, fa
   else if (nativeEditor) body = <div className="flex min-h-0 flex-1 flex-col">
     {item.kind === "word" && <LockLostDraft workspaceId={workspaceId} slug={"@" + item.pageId} />}
     {/* Without the editor here there is none elsewhere either: the fallback offers no Edit, only the saved version. */}
-    <CraftBody workspaceId={workspaceId} item={item} craft={craft} onStatus={setCraft} onAvailability={setAvailability} placeLease={craftLease.place}
+    <CraftBody workspaceId={workspaceId} item={item} craft={craft} onStatus={setCraft} onAvailability={setAvailability} placeLease={craftLease.place} revision={craftPresence.revision}
       fallback={item.kind === "word" && !item.empty ? documentColumn(<WordPreview workspaceId={workspaceId} item={item} />) : null} />
   </div>
   else if (legacyDeck) body = <LegacyDeckBody workspaceId={workspaceId} pageId={item.pageId!} name={item.name} />
@@ -256,7 +244,7 @@ export function ArtifactDetail({ workspaceId, item, version, folders, onBack, fa
   </>)
 
   return <ArtifactFrame name={item.name} kind={kindFrame?.kind ?? resolved} folder={item.folder?.name ?? null} trail={trail} caps={caps} onHome={onBack}
-    href={item.pageId ? `/artifacts/${encodeURIComponent(item.pageId)}` : undefined} onShare={() => setDialog("share")} presence={kindFrame?.presence ?? (docsPage ? docs?.presence : undefined)}
+    href={item.pageId ? `/artifacts/${encodeURIComponent(item.pageId)}` : undefined} onShare={() => setDialog("share")} presence={kindFrame?.presence ?? (docsPage ? docs?.presence : craftPresence.peers.length ? <DocsPresence peers={craftPresence.peers} /> : undefined)}
     statusActions={docsPage ? docs?.statusActions : nativeEditor ? craftLease.statusActions : undefined}
     statusFoot={docsPage && docs?.statusFoot ? docs.statusFoot : item.kind === "word" || item.kind === "sheet" ? CRAFT_LOCK_RULE : `${KINDS[resolved.kind].label}${item.sharedVersion ? ` · shared v${item.sharedVersion}` : ""}${item.ownerLabel ? ` · owned by ${item.ownerLabel}` : ""}`}
     info={<ArtifactInfo workspaceId={workspaceId} item={item} onShare={() => setDialog("share")} />}>

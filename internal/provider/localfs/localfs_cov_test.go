@@ -89,19 +89,18 @@ func TestWrite_RefusesSymlinkTarget(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// resolve() follows the symlink (still in-base), so to reach the Lstat
-	// guard we exercise the path through a freshly-swapped symlink whose
-	// target does not exist — EvalSymlinks fails, resolve returns the raw
-	// path, and Write's Lstat sees the symlink.
+	// The same for a link whose target does not exist.
 	if err := os.Symlink("missing-target.txt", filepath.Join(p.basePath, "dangling.txt")); err != nil {
 		t.Fatal(err)
 	}
-	err := p.Write(ctx, "dangling.txt", bytes.NewReader([]byte("x")))
-	if err == nil {
-		t.Fatal("expected Write to refuse symlink target")
-	}
-	if !strings.Contains(err.Error(), "refuse symlink target") {
-		t.Errorf("error %q should mention symlink refusal", err)
+	for _, name := range []string{"link.txt", "dangling.txt"} {
+		err := p.Write(ctx, name, bytes.NewReader([]byte("x")))
+		if err == nil {
+			t.Fatalf("expected Write to refuse the symlink target %s", name)
+		}
+		if !strings.Contains(err.Error(), "refuse symlink target") {
+			t.Errorf("error %q should mention symlink refusal", err)
+		}
 	}
 }
 

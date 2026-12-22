@@ -170,27 +170,23 @@ describe("serverCatalogParams", () => {
   const asObject = (params: URLSearchParams | null) => params && Object.fromEntries(params)
 
   it("maps the All view's plain filters to the server catalog, leaving empty items out as the view does", () => {
-    expect(asObject(serverCatalogParams({ ...all, q: "  Pricing   Site ", access: ["private"], version: ["unshared"], folder: "" }, "name", { design: true })))
+    expect(asObject(serverCatalogParams({ ...all, q: "  Pricing   Site ", access: ["private"], version: ["unshared"], folder: "" }, "name")))
       .toEqual({ empty: "exclude", sort: "name", q: "pricing site", access: "private", version: "unshared", folder: "~unfiled" })
-    expect(asObject(serverCatalogParams(all, "updated", { design: true }))).toEqual({ empty: "exclude", sort: "updated" })
-  })
-
-  it("keeps Design out of the server request while Design is off, as the browser list does", () => {
-    expect(serverCatalogParams(all, "updated", { design: false })?.get("kind")).toBe("docs,project,dashboard,page,word,sheet,slides,file")
+    expect(asObject(serverCatalogParams(all, "updated"))).toEqual({ empty: "exclude", sort: "updated" })
   })
 
   // #5152: the server's kind is storage; UI kinds are derived once, in the browser.
   it("leaves a kind filter and the kind sort to the browser", () => {
-    expect(serverCatalogParams({ ...all, kinds: ["app"] }, "updated", { design: true })).toBeNull()
-    expect(serverCatalogParams({ ...all, kinds: ["word"] }, "updated", { design: false })).toBeNull()
-    expect(serverCatalogParams(all, "kind", { design: true })).toBeNull()
+    expect(serverCatalogParams({ ...all, kinds: ["app"] }, "updated")).toBeNull()
+    expect(serverCatalogParams({ ...all, kinds: ["word"] }, "updated")).toBeNull()
+    expect(serverCatalogParams(all, "kind")).toBeNull()
   })
 
   it("leaves what only the browser can express to the browser", () => {
-    expect(serverCatalogParams({ ...EMPTY_FILTERS, view: "home" }, "updated", { design: true })).toBeNull()
-    for (const view of ["attention", "opened", "mine", "favorites", "empty", "series", "test", "archive"] as const) expect(serverCatalogParams({ ...all, view }, "updated", { design: true })).toBeNull()
-    expect(serverCatalogParams({ ...all, owners: ["You"] }, "updated", { design: true })).toBeNull()
-    for (const q of ["kind:word", "is:private", "owner:you plan"]) expect(serverCatalogParams({ ...all, q }, "updated", { design: true })).toBeNull()
+    expect(serverCatalogParams({ ...EMPTY_FILTERS, view: "home" }, "updated")).toBeNull()
+    for (const view of ["attention", "opened", "mine", "favorites", "empty", "series", "test", "archive"] as const) expect(serverCatalogParams({ ...all, view }, "updated")).toBeNull()
+    expect(serverCatalogParams({ ...all, owners: ["You"] }, "updated")).toBeNull()
+    for (const q of ["kind:word", "is:private", "owner:you plan"]) expect(serverCatalogParams({ ...all, q }, "updated")).toBeNull()
   })
 })
 

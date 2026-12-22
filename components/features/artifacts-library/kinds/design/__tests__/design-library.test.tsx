@@ -33,7 +33,7 @@ function parts(over: Partial<ArtifactViewerParts> = {}): ArtifactViewerParts {
     version: { latest: data.latest_version, shared: data.shared_version, shown: data.manifest.version, viewingOld: false, pick: vi.fn() },
     screens: ["index.html"], screen: "index.html", labelOf: path => path, setScreen: vi.fn(),
     select: { on: false, available: false, toggle: vi.fn(), hint: null },
-    preview: <p>legacy design-system preview</p>, pinCard: null, canvasRef: { current: null },
+    preview: <p>legacy design-system preview</p>, staticPreview: null, pinCard: null, canvasRef: { current: null },
     banners: null, history: <div role="region" aria-label="Version history">versions</div>, queue: <div role="region" aria-label="Comment queue">queue</div>,
     sendBar: null, waiting: 0, share: null, editSourceHref: null, ...over,
   }

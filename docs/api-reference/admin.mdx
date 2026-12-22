@@ -1190,7 +1190,9 @@ server configuration fixes it), the resulting `state` (`ready`, `draining`,
 `disabled`, `unavailable`) with `reason` and `message`, `drain_until` while
 draining, the installed `component` (with `detail`, the last installation error)
 and the number of `documents`. `editor` is
-the editor origin's isolation check.
+the editor origin's isolation check. `mooring` is experimental live co-editing,
+which only the server configuration turns on: `state` is `disabled`, `ready`, or
+`unavailable` with a `reason` when it is on but this build has no runtime for it.
 
 **Auth:** instance administrator. **Request:** no body. **Response:**
 
@@ -1207,14 +1209,16 @@ the editor origin's isolation check.
   ],
   "agents": { "id": "agents", "label": "Agents in Word and Sheet", "desired": "disabled", "source": "default",
     "locked": false, "state": "disabled", "reason": "app_disabled" },
-  "editor": "ok"
+  "editor": "ok",
+  "mooring": { "state": "disabled" }
 }
 ```
 
 Reasons: `app_disabled`, `app_draining`, `component_not_installed`,
 `component_installing`, `component_install_failed`, `component_missing`,
 `component_integrity`, `clock_unsupported`, `engine_start_failed`,
-`engine_selftest_failed`, `editor_isolation_failed`, `agents_need_application`.
+`engine_selftest_failed`, `editor_isolation_failed`, `agents_need_application`; for `mooring`,
+`live_runtime_missing`.
 
 | Status | Meaning |
 |---|---|

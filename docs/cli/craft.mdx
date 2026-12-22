@@ -19,11 +19,17 @@ crewship craft versions <page>
 crewship craft version <page> <version> [--output FILE]
 crewship craft original-workbook <page> [--output FILE]
 crewship craft agent-access <page> --chat <chat-id>
+crewship craft presence <page> [--client ID] [--leave]
 crewship craft connect <page>
 crewship craft initialize <page> [--application word|sheet] --file <file|->
 crewship craft import <page> --file <workbook.xlsx> [--wait 10m]
 crewship craft task instruction|start|status|stop ...
 ```
+
+`presence` sends one heartbeat to `POST /api/v1/pages/{slug}/craft/presence` and
+prints who else has the document open and who edits it now, a person or an
+agent. It takes no lease. Without read access it answers 404. `--leave` removes
+the tab named by `--client`.
 
 `preview` reads only `GET /api/v1/pages/{slug}/craft/preview` under ordinary
 human authentication, without opening a native admission or acquiring a lease.

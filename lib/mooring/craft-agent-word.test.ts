@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest"
-import { agentHandoverRequest, createWordCraftAgentTarget, wordDroppedList, wordImportDropped, wordImportDroppedText } from "./craft-agent-word"
+import { handoverRequest, createWordCraftAgentTarget, wordDroppedList, wordImportDropped, wordImportDroppedText } from "./craft-agent-word"
 import type { CraftAgentVersionEvent } from "./craft-agent-tools"
 
 const event = (version: string, extra: Partial<CraftAgentVersionEvent> = {}): CraftAgentVersionEvent => ({
@@ -73,26 +73,32 @@ describe("WordCraft agent hand-off", () => {
   })
 })
 
-describe("the agent asks to edit while the person edits", () => {
+describe("someone asks to edit while the person edits", () => {
   const agent = { request_id: "rq-1", display_name: " Riley ", kind: "agent" as const }
   const person = { request_id: "rq-0", display_name: "Ana", kind: "human" as const }
   const view = { mine: true, generation: "7", handoff_requested_by: [person, agent] }
 
   it("shows the agent's request to the person who edits here", () => {
-    expect(agentHandoverRequest(view, true, new Set())).toEqual({ requestId: "rq-1", generation: "7", name: "Riley" })
+    expect(handoverRequest(view, true, new Set(), ["agent"])).toEqual({ requestId: "rq-1", generation: "7", name: "Riley", kind: "agent" })
   })
 
   it("not when someone else holds the lease, this tab doesn't edit, or the person kept editing", () => {
-    expect(agentHandoverRequest({ ...view, mine: false }, true, new Set())).toBeUndefined()
-    expect(agentHandoverRequest(view, false, new Set())).toBeUndefined()
-    expect(agentHandoverRequest({ ...view, generation: null }, true, new Set())).toBeUndefined()
-    expect(agentHandoverRequest(view, true, new Set(["rq-1"]))).toBeUndefined()
-    // Only a person asked: the lease bar's own Hand over covers that.
-    expect(agentHandoverRequest({ ...view, handoff_requested_by: [person] }, true, new Set())).toBeUndefined()
+    expect(handoverRequest({ ...view, mine: false }, true, new Set(), ["agent"])).toBeUndefined()
+    expect(handoverRequest(view, false, new Set(), ["agent"])).toBeUndefined()
+    expect(handoverRequest({ ...view, generation: null }, true, new Set(), ["agent"])).toBeUndefined()
+    expect(handoverRequest(view, true, new Set(["rq-1"]), ["agent"])).toBeUndefined()
+    expect(handoverRequest({ ...view, handoff_requested_by: [person] }, true, new Set(), ["agent"])).toBeUndefined()
+  })
+
+  it("shows a person's request, the oldest first, until it is answered with Keep editing", () => {
+    const both = ["human", "agent"] as const
+    expect(handoverRequest(view, true, new Set(), both)).toEqual({ requestId: "rq-0", generation: "7", name: "Ana", kind: "human" })
+    expect(handoverRequest(view, true, new Set(["rq-0"]), both)?.requestId).toBe("rq-1")
+    expect(handoverRequest(view, true, new Set(["rq-0"]), ["human"])).toBeUndefined()
   })
 
   it("names an unnamed agent", () => {
-    expect(agentHandoverRequest({ ...view, handoff_requested_by: [{ ...agent, display_name: "" }] }, true, new Set())?.name).toBe("The agent")
+    expect(handoverRequest({ ...view, handoff_requested_by: [{ ...agent, display_name: "" }] }, true, new Set(), ["agent"])?.name).toBe("The agent")
   })
 })
 

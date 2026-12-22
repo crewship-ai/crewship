@@ -2,11 +2,14 @@ package localfs
 
 import (
 	"context"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/crewship-ai/crewship/internal/safepath"
 )
 
 // An agent plants a relative link, inside the storage tree, to another
@@ -49,10 +52,10 @@ func TestCrewLinkInsideBaseDoesNotReachAnotherCrew(t *testing.T) {
 	})
 }
 
-// A link that stays inside the crew's own directory keeps working, and so
-// does a link to a server-owned area being refused: a link may not change
-// which crew, workspace or area a path belongs to.
-func TestLinkInsideOwnCrewDirectoryStillWorks(t *testing.T) {
+// A link that stays inside the crew's own directory can be read through but
+// not written through. A link to a server-owned area is refused for both: a
+// link may not change which crew, workspace or area a path belongs to.
+func TestLinkInsideOwnCrewDirectoryIsReadOnly(t *testing.T) {
 	base := t.TempDir()
 	p, err := New(base)
 	if err != nil {
@@ -85,8 +88,8 @@ func TestLinkInsideOwnCrewDirectoryStillWorks(t *testing.T) {
 	if string(b) != "mine" {
 		t.Fatalf("read %q", b)
 	}
-	if err := p.Write(ctx, "crewA/slug/alias/new.txt", strings.NewReader("ok")); err != nil {
-		t.Fatalf("write through an in-crew link refused: %v", err)
+	if err := p.Write(ctx, "crewA/slug/alias/new.txt", strings.NewReader("ok")); !errors.Is(err, safepath.ErrLink) {
+		t.Fatalf("write through an in-crew link: %v, want ErrLink", err)
 	}
 	if rc, err := p.Read(ctx, "crewA/slug/server/blob"); err == nil {
 		rc.Close()

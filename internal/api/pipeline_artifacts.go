@@ -79,9 +79,11 @@ func NewRoutineArtifactPublisher(db *sql.DB, storageRoot string) pipeline.Artifa
 				label = kind
 			}
 			artifactState, reason, sha, contentType := state, "", "", ""
-			source := artifact.URL
+			// fileCrew is the crew whose storage the file is read from; opening
+			// it later requires access to that crew.
+			source, fileCrew := artifact.URL, ""
 			if kind == "file" {
-				source = artifact.Path
+				source, fileCrew = artifact.Path, crewID
 			}
 			content := string(artifact.Content)
 			unlock := func() {}
@@ -110,14 +112,14 @@ func NewRoutineArtifactPublisher(db *sql.DB, storageRoot string) pipeline.Artifa
 			// UNRELATED steps naming the same file still keep separate rows.
 			// A failed parent records its own draft. A later shared-file
 			// write must not replace the child's earlier snapshot.
-			promoted, err := db.ExecContext(persistCtx, `UPDATE pipeline_run_artifacts SET state=?,content_type=?,sha256=?,content=?,error=?
+			promoted, err := db.ExecContext(persistCtx, `UPDATE pipeline_run_artifacts SET state=?,content_type=?,sha256=?,content=?,error=?,crew_id=(SELECT id FROM crews WHERE id=? AND workspace_id=?)
               WHERE ?='available' AND run_id=? AND kind=? AND label=? AND source=? AND state='draft' AND step_execution_id IN (
                 SELECT child.id FROM pipeline_step_executions child JOIN pipeline_step_executions parent ON parent.id=?
                 WHERE child.run_id=parent.run_id
                   AND child.parent_execution_id=parent.id
                   AND child.kind='agent_attempt' AND child.status='completed'
                 ORDER BY child.attempt DESC,child.started_at DESC LIMIT 1)`,
-				artifactState, contentType, sha, content, reason, state, runID, kind, label, source, executionID)
+				artifactState, contentType, sha, content, reason, fileCrew, workspaceID, state, runID, kind, label, source, executionID)
 			if err != nil {
 				unlock()
 				return fmt.Errorf("promote child artifact: %w", err)
@@ -126,8 +128,8 @@ func NewRoutineArtifactPublisher(db *sql.DB, storageRoot string) pipeline.Artifa
 				unlock()
 				continue
 			}
-			_, err = db.ExecContext(persistCtx, `INSERT INTO pipeline_run_artifacts(id,run_id,step_execution_id,kind,label,state,content_type,sha256,content,source,error,created_at)
-              VALUES (?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(step_execution_id,kind,label,source) DO NOTHING`, "art_"+generateCUID(), runID, executionID, kind, label, artifactState, contentType, sha, content, source, reason, tsformat.Format(time.Now()))
+			_, err = db.ExecContext(persistCtx, `INSERT INTO pipeline_run_artifacts(id,run_id,step_execution_id,kind,label,state,content_type,sha256,content,source,error,created_at,crew_id)
+              VALUES (?,?,?,?,?,?,?,?,?,?,?,?,(SELECT id FROM crews WHERE id=? AND workspace_id=?)) ON CONFLICT(step_execution_id,kind,label,source) DO NOTHING`, "art_"+generateCUID(), runID, executionID, kind, label, artifactState, contentType, sha, content, source, reason, tsformat.Format(time.Now()), fileCrew, workspaceID)
 			unlock()
 			if err != nil {
 				return err
@@ -136,12 +138,26 @@ func NewRoutineArtifactPublisher(db *sql.DB, storageRoot string) pipeline.Artifa
 		return nil
 	})
 }
-func readRoutineArtifact(storageRoot, crewID, path string) ([]byte, error) {
-	if storageRoot == "" || !safeIDPattern.MatchString(crewID) || !strings.HasPrefix(path, "/crew/shared/") {
-		return nil, errors.New("invalid shared file")
+
+// declaredSharedPath resolves a "/crew/shared/..." path an agent declared as an
+// output to a path relative to the crew's shared folder. It refuses a path that
+// leaves the folder and the crew's memory folder. The path is cleaned first, so
+// every spelling of the same file gets the same answer.
+func declaredSharedPath(path string) (string, bool) {
+	rest, ok := strings.CutPrefix(path, "/crew/shared/")
+	if !ok {
+		return "", false
 	}
-	relative := strings.TrimPrefix(path, "/crew/shared/")
-	if !filepath.IsLocal(relative) || strings.HasPrefix(relative, ".memory/") {
+	relative := filepath.Clean(rest)
+	if relative == ".memory" || strings.HasPrefix(relative, ".memory/") || !filepath.IsLocal(relative) {
+		return "", false
+	}
+	return relative, true
+}
+
+func readRoutineArtifact(storageRoot, crewID, path string) ([]byte, error) {
+	relative, ok := declaredSharedPath(path)
+	if storageRoot == "" || !safeIDPattern.MatchString(crewID) || !ok {
 		return nil, errors.New("invalid shared file")
 	}
 	root, err := os.OpenRoot(filepath.Join(storageRoot, "crews", crewID, "shared"))
@@ -187,10 +203,13 @@ func (h *PipelineHandler) RunArtifacts(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if id := r.URL.Query().Get("download"); id != "" {
-		var sha, label, contentType string
-		err := h.db.QueryRowContext(r.Context(), `SELECT sha256,label,content_type FROM pipeline_run_artifacts WHERE id=? AND run_id=? AND kind='file'`, id, runID).Scan(&sha, &label, &contentType)
+		var sha, label, contentType, crewID string
+		err := h.db.QueryRowContext(r.Context(), `SELECT sha256,label,content_type,COALESCE(crew_id,'') FROM pipeline_run_artifacts WHERE id=? AND run_id=? AND kind='file'`, id, runID).Scan(&sha, &label, &contentType, &crewID)
 		if err != nil || sha == "" {
 			replyError(w, 404, "artifact unavailable")
+			return
+		}
+		if !requireCrewReach(w, r, h.db, crewID) {
 			return
 		}
 		data, err := readAttachmentBlob(h.storagePath, ws, sha)
@@ -206,14 +225,19 @@ func (h *PipelineHandler) RunArtifacts(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if id := r.URL.Query().Get("artifact_id"); id != "" {
-		var content string
-		err := h.db.QueryRowContext(r.Context(), `SELECT content FROM pipeline_run_artifacts WHERE id=? AND run_id=?`, id, runID).Scan(&content)
+		var content, kind, crewID string
+		err := h.db.QueryRowContext(r.Context(), `SELECT content,kind,COALESCE(crew_id,'') FROM pipeline_run_artifacts WHERE id=? AND run_id=?`, id, runID).Scan(&content, &kind, &crewID)
 		if errors.Is(err, sql.ErrNoRows) {
 			replyError(w, 404, "artifact not found")
 			return
 		}
 		if err != nil {
 			replyError(w, 500, "load artifact content")
+			return
+		}
+		// Only files come from crew storage; the other kinds are part of the
+		// run record every reader of the run may see.
+		if kind == "file" && !requireCrewReach(w, r, h.db, crewID) {
 			return
 		}
 		writeJSON(w, 200, pipelineRunArtifactContent{ID: id, Content: content})
@@ -227,20 +251,21 @@ func (h *PipelineHandler) RunArtifacts(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	rows, err := h.db.QueryContext(r.Context(), `SELECT a.rowid,a.id,a.step_execution_id,a.kind,a.label,a.state,a.content_type,a.sha256,length(a.content),a.source,a.error,a.created_at,e.execution_path,e.attempt FROM pipeline_run_artifacts a JOIN pipeline_step_executions e ON e.id=a.step_execution_id WHERE a.run_id=? AND a.rowid>? ORDER BY a.rowid LIMIT 51`, runID, after)
+	rows, err := h.db.QueryContext(r.Context(), `SELECT a.rowid,a.id,a.step_execution_id,a.kind,a.label,a.state,a.content_type,a.sha256,length(a.content),a.source,a.error,a.created_at,e.execution_path,e.attempt,COALESCE(a.crew_id,'') FROM pipeline_run_artifacts a JOIN pipeline_step_executions e ON e.id=a.step_execution_id WHERE a.run_id=? AND a.rowid>? ORDER BY a.rowid LIMIT 51`, runID, after)
 	if err != nil {
 		replyError(w, 500, "load artifacts")
 		return
 	}
 	defer rows.Close()
 	artifacts := make([]pipelineRunArtifact, 0)
+	crews := make([]string, 0) // crews[i] is the storage crew of artifacts[i]
 	truncated := false
 	var next int64
 	for rows.Next() {
-		var id, execution, kind, label, state, media, sha, source, reason, at, path string
+		var id, execution, kind, label, state, media, sha, source, reason, at, path, crewID string
 		var attempt, contentSize int
 		var seq int64
-		if err := rows.Scan(&seq, &id, &execution, &kind, &label, &state, &media, &sha, &contentSize, &source, &reason, &at, &path, &attempt); err != nil {
+		if err := rows.Scan(&seq, &id, &execution, &kind, &label, &state, &media, &sha, &contentSize, &source, &reason, &at, &path, &attempt, &crewID); err != nil {
 			replyError(w, 500, "read artifacts")
 			return
 		}
@@ -254,10 +279,30 @@ func (h *PipelineHandler) RunArtifacts(w http.ResponseWriter, r *http.Request) {
 			MediaType: media, SHA256: sha, ContentBytes: contentSize, Source: source,
 			Error: reason, CreatedAt: at, ExecutionPath: path, Attempt: attempt,
 		})
+		crews = append(crews, crewID)
 	}
 	if err := rows.Err(); err != nil {
 		replyError(w, 500, fmt.Sprint("read artifacts: ", err))
 		return
+	}
+	// Release the connection before the access lookups below need one.
+	_ = rows.Close()
+	reach := map[string]bool{}
+	for i := range artifacts {
+		if artifacts[i].Kind != "file" {
+			continue
+		}
+		allowed, known := reach[crews[i]]
+		if !known {
+			if allowed, err = callerReachesCrew(r, h.db, crews[i]); err != nil {
+				replyError(w, 500, "check crew access")
+				return
+			}
+			reach[crews[i]] = allowed
+		}
+		if !allowed {
+			artifacts[i].Source = ""
+		}
 	}
 	var cursor *string
 	if truncated {
