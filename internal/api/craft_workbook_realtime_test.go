@@ -402,12 +402,21 @@ func TestSheetITRealtimePresenceAndChatDetachment(t *testing.T) {
 	case <-time.After(8 * time.Second):
 		t.Fatal("agent did not finish")
 	}
-	event, ended := next()
-	if event != "sheet_agent_presence" || ended["phase"] != "ended" || ended["kind"] != "write" || ended["op_id"] != started["op_id"] || !reflect.DeepEqual(ended["ranges"], []any{}) {
-		t.Fatalf("end presence: %s %v", event, ended)
-	}
-	if event, data := next(); event != "sheet_agent_presence_snapshot" || data["committed_version"] != "2" {
-		t.Fatalf("committed Sheet head: %s %v", event, data)
+	// The saved version wakes the stream before the write's presence ends, so the
+	// write may be repeated once more and the version may come before its end.
+	for ended, committed := false, false; !ended || !committed; {
+		event, data := next()
+		switch {
+		case event == "sheet_agent_presence_snapshot" && data["committed_version"] == "2" && !committed:
+			committed = true
+		case event == "sheet_agent_presence" && data["op_id"] == started["op_id"] && data["kind"] == "write" && !ended:
+			ended = data["phase"] == "ended"
+			if ended != reflect.DeepEqual(data["ranges"], []any{}) || !ended && data["phase"] != "updated" {
+				t.Fatalf("write presence: %v", data)
+			}
+		default:
+			t.Fatalf("after the write: %s %v", event, data)
+		}
 	}
 	mustExec(t, s.f.rig.db, `DELETE FROM artifact_message_refs WHERE chat_id=? AND page_id='sheet-own'`, s.f.a.ChatID)
 	if w := s.humanRequest(http.MethodGet, "", admission.SessionToken, nil, s.m.human.lease); w.Code != 403 {

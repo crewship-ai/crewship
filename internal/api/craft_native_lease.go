@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -88,12 +89,15 @@ func (m *craftNativeHTTP) availability(w http.ResponseWriter, r *http.Request) {
 	agentsEnabled := false
 	application := ""
 	var refusal craftapps.Reason
+	apps := m.apps
 	if m.enabled && m.pages != nil {
 		source, err := craftNativeHuman(r.Context())
 		if err == nil {
-			tx, e := m.pages.db.BeginTx(r.Context(), nil)
+			// It only reads. ReadOnly keeps it from taking the write lock.
+			tx, e := m.pages.db.BeginTx(r.Context(), &sql.TxOptions{ReadOnly: true})
 			if e == nil {
 				defer tx.Rollback()
+				apps = m.apps.in(tx)
 				ctx := context.WithValue(r.Context(), pageAuthReaderKey{}, tx)
 				ws := WorkspaceIDFromContext(ctx)
 				rec, e := m.pages.loadPageForRead(ctx, ws, r.PathValue("slug"))
@@ -108,9 +112,9 @@ func (m *craftNativeHTTP) availability(w http.ResponseWriter, r *http.Request) {
 					_, writeErr := m.pageAuthority(ctx, tx, source, mooring.EditLeaseScope{WorkspaceID: ws, ArtifactID: rec.ID}, true)
 					canEdit = writeErr == nil && m.checkChatSheetWrite(ctx, tx, mooring.EditLeaseScope{WorkspaceID: ws, ArtifactID: rec.ID}, application) == nil
 					// Never offer editing that lease/acquire would refuse (#5381).
-					if canEdit && application != "" && !m.apps.allows(r.Context(), application, craftLeaseOperation("acquire")) {
+					if canEdit && application != "" && !apps.allows(r.Context(), application, craftLeaseOperation("acquire")) {
 						canEdit = false
-						refusal = m.apps.reason(r.Context(), application)
+						refusal = apps.reason(r.Context(), application)
 					}
 					agentsEnabled = enabled && canEdit && m.agents != nil && m.agents.runtimeReady()
 					if agentsEnabled && m.agents.documents != nil {
@@ -126,9 +130,9 @@ func (m *craftNativeHTTP) availability(w http.ResponseWriter, r *http.Request) {
 	if m.enabled {
 		modes = make(map[string]craftapps.Mode, len(craftapps.Applications))
 		for _, app := range craftapps.Applications {
-			modes[app] = m.apps.mode(r.Context(), app)
+			modes[app] = apps.mode(r.Context(), app)
 		}
-		agentsEnabled = agentsEnabled && m.apps.mode(r.Context(), craftapps.Agents) == craftapps.ModeOpen
+		agentsEnabled = agentsEnabled && apps.mode(r.Context(), craftapps.Agents) == craftapps.ModeOpen
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, 200, craftNativeAvailabilityResponse{Enabled: enabled, CanEdit: canEdit, PreviewEnabled: previewEnabled, AgentsEnabled: agentsEnabled, Applications: modes, Application: application, EditRefusal: refusal})
