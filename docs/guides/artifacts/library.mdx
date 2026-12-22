@@ -17,10 +17,10 @@ The library at `/artifacts`, where the sidebar **Artifacts** link points, is alw
 
 | What | Needs |
 |---|---|
-| Projects: the project viewer, versions, history and restore | build-time `NEXT_PUBLIC_CHAT_ARTIFACT_PROJECTS=true`, and the workspace flag `artifact_projects` (on by default, unless a manager turned it off; `CREWSHIP_ARTIFACT_PROJECTS_ENABLED=true` forces it on) |
-| Dashboards in the viewer, and creating one | the project switches above, plus build-time `NEXT_PUBLIC_ARTIFACT_DASHBOARDS=true`, and the workspace flag `artifact_dashboard_data` (or `CREWSHIP_ARTIFACT_DASHBOARD_DATA_ENABLED=true`). Without the server switch, a dashboard is listed as a Project. |
-| Slide decks in the viewer, and creating one | the project switches above, plus build-time `NEXT_PUBLIC_ARTIFACT_SLIDES=true`, and the workspace flag `artifact_slides` (or `CREWSHIP_ARTIFACT_SLIDES_ENABLED=true`). Without the server switch, a slide deck is listed as a Project. |
-| Designs: listing, creating and the canvas | build-time `NEXT_PUBLIC_ARTIFACTS_DESIGN=true`, and the workspace flag `artifacts_design` (or `CREWSHIP_ARTIFACTS_DESIGN_ENABLED=true`) |
+| Projects: the project viewer, versions, history and restore | the workspace flag `artifact_projects` (on by default, unless a manager turned it off; `CREWSHIP_ARTIFACT_PROJECTS_ENABLED=true` forces it on) |
+| Dashboards in the viewer, and creating one | the project switch above, plus the workspace flag `artifact_dashboard_data` (on by default; `CREWSHIP_ARTIFACT_DASHBOARD_DATA_ENABLED=true` forces it on). Without it, a dashboard is listed as a Project. |
+| Slide decks in the viewer | the project switch above. **New artifact** does not offer new decks at present. |
+| Designs: creating and editing. An existing Design is listed and opens read-only without them | build-time `NEXT_PUBLIC_ARTIFACTS_DESIGN=true`, and the workspace flag `artifacts_design` (or `CREWSHIP_ARTIFACTS_DESIGN_ENABLED=true`) |
 | The Craft lease bar for Word in the detail view | build-time `NEXT_PUBLIC_CHAT_CRAFT_LEASE=true` |
 
 The default production build leaves the build-time switches above off. Enable a workspace
@@ -436,7 +436,7 @@ archived items, except a blank item you created yourself.
 
 | You see | Why | What to do |
 |---|---|---|
-| A project shows only its name and **Open full view** | The project viewer is off: `NEXT_PUBLIC_CHAT_ARTIFACT_PROJECTS` is not `true`, or the server reports projects unavailable for this workspace | Set the build flag; if `artifact_projects` was turned off, run `crewship feature-flag inherit artifact_projects` (or `enable`) |
+| A project does not open | Projects are turned off for this workspace | Run `crewship feature-flag inherit artifact_projects` (or `enable`) |
 | The **New artifact** menu lacks a kind | That kind's build flag or workspace switch is off, or you can't create artifacts | See the table at the top of this page |
 | **This artifact isn't available** | The artifact was archived, or you are not allowed to see that version | Ask the owner to share it with you |
 | **Saving is paused** | The history or a single version reached its limit | Ask an agent to make the artifact smaller, or save a copy |
@@ -564,11 +564,10 @@ Projects. It is separate from the collaborative Design canvas and does not
 apply tokens to another artifact automatically.
 
 The read-only preview needs `NEXT_PUBLIC_ARTIFACT_DESIGN_SYSTEM=true` in the
-web build, plus the Project server flag and a library or chat viewer enabled
-as described above. For example, build from source with:
+web build, plus the Project server flag described above. For example, build from source with:
 
 ```bash
-NEXT_PUBLIC_CHAT_ARTIFACT_PROJECTS=true NEXT_PUBLIC_ARTIFACT_DESIGN_SYSTEM=true make build
+NEXT_PUBLIC_ARTIFACT_DESIGN_SYSTEM=true make build
 ```
 
 1. Ask an authorized agent to create a Project containing `index.html` and the

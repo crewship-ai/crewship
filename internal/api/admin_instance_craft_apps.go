@@ -56,6 +56,19 @@ type craftAppsView struct {
 	// Editor is the editor origin's isolation check ("ok", "pending",
 	// "failed", "disabled" or "off").
 	Editor string `json:"editor"`
+	// Mooring is live co-editing, which only the server configuration turns on.
+	Mooring craftAgentPathView `json:"mooring"`
+}
+
+// mooring reports what startup decided: off, running, or on but unable to run.
+func (h *CraftAppsAdminHandler) mooring() craftAgentPathView {
+	if reason := h.r.mooringUnavailable; reason != craftapps.ReasonNone {
+		return craftAgentPathView{State: craftapps.StateUnavailable, Reason: reason, Message: reason.Message()}
+	}
+	if h.r.mooringHTTPConfig.Enabled {
+		return craftAgentPathView{State: craftapps.StateReady}
+	}
+	return craftAgentPathView{State: craftapps.StateDisabled}
 }
 
 func (h *CraftAppsAdminHandler) policy() *craftapps.Policy {
@@ -272,7 +285,7 @@ func (h *CraftAppsAdminHandler) view(ctx context.Context) (craftAppsView, error)
 	if p.Now != nil {
 		now = p.Now()
 	}
-	out := craftAppsView{Editor: h.editorState()}
+	out := craftAppsView{Editor: h.editorState(), Mooring: h.mooring()}
 	anyOpen := false
 	for _, app := range craftapps.Applications {
 		s, err := p.Get(ctx, h.r.db, app)

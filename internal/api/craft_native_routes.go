@@ -165,6 +165,10 @@ func (r *Router) registerCraftNativeRoutes() {
 	r.mux.Handle("GET /api/v1/pages/{slug}/craft/lease", authed(wsCtx(r.providerAccountPolicy(http.HandlerFunc(m.lease)))))
 	// openapi: responses 200,401,403,409,503
 	r.mux.Handle("GET /api/v1/pages/{slug}/craft/events", authed(wsCtx(r.providerAccountPolicy(http.HandlerFunc(m.events)))))
+	// Who has the document open and who edits it: live read authority on every
+	// heartbeat, memory only.
+	// openapi: responses 200,400,401,403,404,429,503
+	r.authedMut("POST", "/api/v1/pages/{slug}/craft/presence", roleSelf, m.presence(r.documentPresenceHub))
 	// openapi: responses 200,400,401,403,409,503
 	r.authedMut("POST", "/api/v1/pages/{slug}/craft/lease", roleSelf, m.acquire)
 	// openapi: responses 200,400,401,403,409,503

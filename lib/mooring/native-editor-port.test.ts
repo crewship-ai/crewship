@@ -539,15 +539,17 @@ it("a Word editor has no write-attempt messages", async () => {
 })
 
 // Only the deadlines are fake; the snapshot hash (webcrypto) and other real async work still run, so each step
-// waits for the exact message it needs instead of assuming the port answered within a microtask.
+// waits for the exact message it needs instead of assuming the port answered within a microtask. The wait is bounded
+// by real time, not by turns of the event loop: on a busy machine the hash can take longer than many turns.
 const deadlinesOnly = () => vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] })
 async function posted(r: ReturnType<typeof rig>, type: string, after = 0) {
-  for (let i = 0; i < 1000; i++) {
+  const deadline = performance.now() + 10_000
+  while (true) {
     const found = r.port.postMessage.mock.calls.slice(after).map(call => call[0] as Record<string, unknown>).find(message => message.type === type)
     if (found) return found
+    if (performance.now() > deadline) throw new Error(`the port never posted ${type}`)
     await new Promise(resolve => setImmediate(resolve))
   }
-  throw new Error(`the port never posted ${type}`)
 }
 it("gives a large bootstrap its own deadline and keeps every later request on the port's", async () => {
   const r = rig("gridcraft"); r.adapter.loaded(); r.adapter.handleWindowMessage(r.hello)

@@ -16,6 +16,7 @@ vi.mock("@/lib/local-draft-seal", () => ({
   createLocalDraftCipher: async () => ({ seal: async (text: string) => text, open: async (text: string) => text, close() {} }),
   forgetLocalDraftPage() {}, isSealedLocalDraft: () => true, LocalDraftReadRevoked: class extends Error {},
 }))
+vi.mock("../../viewer/artifact-dashboard-preview", () => ({ ArtifactDashboardPreview: () => <div>Bound dashboard</div> }))
 vi.mock("@/hooks/use-auth", () => ({ useSessionSafe: () => ({ data: { user: { id: "owner" } } }) }))
 vi.mock("@/hooks/use-artifact-agent-dispatch", () => ({ useArtifactAgentDispatch: () => ({ ready: false }) }))
 import { ArtifactViewerPanel } from "../../viewer/artifact-viewer-panel"
@@ -148,12 +149,10 @@ it("refetches when the step reports a newer version than the cached snapshot", (
 
 
 it.each([
-  ["true", "valid", "Dashboard"],
-  ["true", "ordinary", "Project"],
-  ["false", "valid", "Project"],
-  ["true", "invalid", "Project"],
-] as const)("labels the actual authorized manifest with Dashboard flag %s and %s files", (flag, kind, label) => {
-  vi.stubEnv("NEXT_PUBLIC_ARTIFACT_DASHBOARDS", flag)
+  ["valid", "Dashboard"],
+  ["ordinary", "Project"],
+  ["invalid", "Project"],
+] as const)("labels the actual authorized manifest with %s files", (kind, label) => {
   const data = snapshot({ name: "Dashboard from tool text" })
   if (kind !== "ordinary") data.manifest.files.push({ path: "dashboard.json", media_type: "application/json", content: kind === "valid" ? '{"schema_version":1,"collections":["sales"]}' : '{}' })
   h.result = query({ data })
@@ -162,8 +161,7 @@ it.each([
   expect(container.querySelector("[data-kind]")!.getAttribute("data-kind")).toBe(label.toLowerCase())
 })
 
-it.each([["true", "slides", "Slides"], ["false", "slides", "Project"], ["true", undefined, "Artifact"]] as const)("labels Slides only from selected typed metadata with flag %s", (flag, kind, label) => {
-  vi.stubEnv("NEXT_PUBLIC_ARTIFACT_SLIDES", flag)
+it.each([["slides", "Slides"], [undefined, "Artifact"]] as const)("labels Slides only from selected typed metadata (%s)", (kind, label) => {
   const data = Object.assign(snapshot({ name: "Slides from tool text" }), { artifact_kind: kind })
   data.manifest.files.push({ path: "deck.json", media_type: "application/json", content: '{"schema_version":1,"order":["intro"]}' })
   h.result = query({ data })
@@ -173,8 +171,6 @@ it.each([["true", "slides", "Slides"], ["false", "slides", "Project"], ["true", 
 })
 
 it("labels ambiguous deck and Dashboard markers as an Artifact rather than a positive type", () => {
-  vi.stubEnv("NEXT_PUBLIC_ARTIFACT_SLIDES", "true")
-  vi.stubEnv("NEXT_PUBLIC_ARTIFACT_DASHBOARDS", "true")
   const data = Object.assign(snapshot(), { artifact_kind: "slides" })
   data.manifest.files.push({ path: "deck.json", media_type: "application/json", content: '{}' }, { path: "dashboard.json", media_type: "application/json", content: '{"schema_version":1,"collections":["sales"]}' })
   h.result = query({ data })
@@ -198,6 +194,5 @@ it("opens the viewer from an agent create card and explains a missing runtime do
   </>)
   fireEvent.click(screen.getByRole("button", { name: "Open Onboarding flow" }))
   expect(screen.getByRole("article")).toHaveAttribute("data-open", "true")
-  expect(screen.getByRole("alert")).toHaveTextContent("CREWSHIP_PAGE_RUNTIME_ORIGIN")
-  expect(screen.queryByTitle(/Preview of/)).toBeNull()
+  expect(screen.getByText(/This is a static view/)).toHaveTextContent("CREWSHIP_PAGE_RUNTIME_ORIGIN")
 })

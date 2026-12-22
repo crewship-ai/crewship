@@ -32,14 +32,20 @@ import (
 // is no human whose role could lend it), and at most run_read_limit distinct
 // artifacts per run. It writes only through a live `write` grant on the
 // artifact itself that the artifact's owner issued, re-checked on every write;
-// never through a folder. It reads (artifact_versions) and publishes
-// (artifact_publish); it does not create, share, restore, comment, reply or
-// touch dashboard data or slides. Every first read and write per artifact is
+// never through a folder. It reads (artifact_versions,
+// artifact_files_list), publishes (artifact_publish) and removes attached files
+// (artifact_files_remove); it does not create, share, restore, comment, reply or
+// touch dashboard data or slides. It cannot add files, which needs a person's
+// right to the source: artifact_files_add is let through only to answer that
+// (artifactSourceResolver.resolveForRun). Every first read and write per artifact is
 // audited as artifact.agent_run_accessed with no user (no human acted).
 
 // unattendedArtifactOperations are the tool operations a run without a human
 // may use. Everything else is refused before any artifact is looked up.
-var unattendedArtifactOperations = map[string]bool{"artifact_versions": true, "artifact_publish": true}
+var unattendedArtifactOperations = map[string]bool{
+	"artifact_versions": true, "artifact_publish": true,
+	"artifact_files_list": true, "artifact_files_add": true, "artifact_files_remove": true,
+}
 
 var errUnattendedRun = errors.New("unattended artifact run not current")
 

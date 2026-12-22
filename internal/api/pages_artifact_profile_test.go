@@ -49,7 +49,7 @@ func TestArtifactProfileFromSelectedManifest(t *testing.T) {
 		{name: "design system with slides switched on", files: map[string]string{"design-system.json": designSys}, slides: true, wantKind: "project", wantProfile: "design_system"},
 		{name: "design system with a data collection is a library", files: map[string]string{"design-system.json": designSys, "dashboard.json": dashboard}, wantKind: "project", wantProfile: "design_system"},
 		{name: "design system wins over a runtime marker", files: map[string]string{"design-system.json": designSys, "interactive.json": interactive}, wantKind: "project", wantProfile: "design_system"},
-		{name: "a deck file decides nothing while Slides is off", files: map[string]string{"deck.json": `{"schema_version":1,"order":["intro"]}`, "dashboard.json": dashboard, "interactive.json": interactive}, wantKind: "project", wantProfile: "interactive"},
+		{name: "a deck file claims no App profile while new decks are off", files: map[string]string{"deck.json": `{"schema_version":1,"order":["intro"]}`, "dashboard.json": dashboard, "interactive.json": interactive}, wantKind: "project"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

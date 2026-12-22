@@ -195,6 +195,13 @@ A run outside `{workspaceId}` is `404`, as is a named execution or artifact
 that does not belong to the run. A malformed cursor, a missing or unparseable
 `from`/`to`, and a calendar window outside zero to 32 days are all `400`.
 
+A file output is read from the storage of the crew the routine ran as. Opening
+it (`?download=`, or `?artifact_id=` on a file) needs OWNER, ADMIN, or
+membership of that crew; anyone else gets `403` with code `crew_members_only`.
+The list still names the file but leaves its `source` empty for them. When the
+crew of an older output is not known, only OWNER and ADMIN can open it. Text,
+JSON and record outputs are readable by every member.
+
 ## Webhooks
 
 | Method | Path | Auth | Request | Response | Status |

@@ -35,7 +35,7 @@ try {
       createRoot(document.querySelector('#root')).render(<App/>);
     ` },
     bundle: true, minify: true, format: "iife", platform: "browser", outfile: bundle, external: ["/fonts/*"],
-    define: { "process.env.NEXT_PUBLIC_ARTIFACT_SLIDES": '"true"', "process.env.NODE_ENV": '"production"' },
+    define: { "process.env.NODE_ENV": '"production"' },
     plugins: [{ name: "fixture-human-authority", setup(build) {
       build.onResolve({ filter: /^@\/hooks\/use-auth$/ }, () => ({ path: "auth", namespace: "fixture" }))
       build.onResolve({ filter: /^@\/lib\/api-fetch$/ }, () => ({ path: "api", namespace: "fixture" }))

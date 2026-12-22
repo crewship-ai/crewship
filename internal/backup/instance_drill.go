@@ -260,9 +260,12 @@ func drillAttachments(ctx context.Context, db *sql.DB, outputDir string) DrillCh
 	// Every row is read so each attachment whose file fails can be named;
 	// Checked and Failed still count distinct (workspace, blob, output key)
 	// references, each opened once.
-	rows, err := db.QueryContext(ctx, `SELECT COALESCE(id, ''), workspace_id, COALESCE(chat_id, ''), sha256,
-		CASE WHEN `+outputChatAttachmentSQL(hasStorage)+` THEN COALESCE(storage_key, '') ELSE '' END
-		FROM attachments ORDER BY workspace_id, id`)
+	hasFiles, err := hasArtifactFileBlobs(ctx, db)
+	if err != nil {
+		c.Status, c.Detail = DrillStatusFailed, err.Error()
+		return c
+	}
+	rows, err := db.QueryContext(ctx, blobReferencesSQL(hasStorage, hasFiles))
 	if err != nil {
 		if strings.Contains(err.Error(), "no such table") {
 			c.Status, c.Detail = DrillStatusOK, "no attachments"

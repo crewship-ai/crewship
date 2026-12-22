@@ -70,7 +70,8 @@ type AttachmentBlobsResult struct {
 }
 
 // attachmentRefs returns, per distinct valid sha256 referenced by the dump's
-// attachments rows, the workspace ids whose rows reference it — first-seen
+// attachments and artifact_file_blobs rows, the workspace ids whose rows
+// reference it — first-seen
 // order for both. Rows with an invalid sha or an unsafe workspace component
 // are reported in invalid (they can never resolve to a file).
 func attachmentRefs(dump *DBDump) (order []string, byWorkspace map[string][]string, invalid []string) {
@@ -79,22 +80,16 @@ func attachmentRefs(dump *DBDump) (order []string, byWorkspace map[string][]stri
 		return nil, byWorkspace, nil
 	}
 	seenPair := map[string]bool{}
-	for _, row := range dump.Tables["attachments"] {
-		if isChatAttachmentRow(row) {
-			// An output chat attachment is not content-addressed: the bytes
-			// ride in the crew's /output section at storage_key (#5588). A
-			// blob-stored chat attachment rides here like any other owner.
-			continue
-		}
+	note := func(row map[string]any) {
 		sha, _ := row["sha256"].(string)
 		ws, _ := row["workspace_id"].(string)
 		if !validSha256Hex(sha) {
 			invalid = append(invalid, sha)
-			continue
+			return
 		}
 		if _, err := safepath.ValidateComponent(ws); err != nil || ws == "" {
 			invalid = append(invalid, sha)
-			continue
+			return
 		}
 		if _, ok := byWorkspace[sha]; !ok {
 			order = append(order, sha)
@@ -103,6 +98,17 @@ func attachmentRefs(dump *DBDump) (order []string, byWorkspace map[string][]stri
 			seenPair[ws+"/"+sha] = true
 			byWorkspace[sha] = append(byWorkspace[sha], ws)
 		}
+	}
+	for _, row := range dump.Tables["attachments"] {
+		// An output chat attachment is not content-addressed: the bytes
+		// ride in the crew's /output section at storage_key (#5588). A
+		// blob-stored chat attachment rides here like any other owner.
+		if !isChatAttachmentRow(row) {
+			note(row)
+		}
+	}
+	for _, row := range dump.Tables["artifact_file_blobs"] {
+		note(row)
 	}
 	return order, byWorkspace, invalid
 }
@@ -140,6 +146,29 @@ func outputChatAttachmentSQL(hasStorage bool) string {
 		return "owner_type = '" + attachmentOwnerChat + "'"
 	}
 	return "(owner_type = '" + attachmentOwnerChat + "' AND storage <> '" + attachmentStorageBlob + "')"
+}
+
+// blobReferencesSQL selects every blob reference of an instance database as
+// (attachment id, workspace, chat id, sha256, output key). Files attached to
+// artifact versions have no attachment id, so a gap counts them unnamed.
+// hasStorage and hasArtifactFiles describe the database being read, which may
+// predate either.
+func blobReferencesSQL(hasStorage, hasArtifactFiles bool) string {
+	q := `SELECT COALESCE(id, '') AS id, workspace_id, COALESCE(chat_id, '') AS chat_id, sha256,
+		CASE WHEN ` + outputChatAttachmentSQL(hasStorage) + ` THEN COALESCE(storage_key, '') ELSE '' END
+		FROM attachments`
+	if hasArtifactFiles {
+		q += ` UNION ALL SELECT DISTINCT '', workspace_id, '', sha256, '' FROM artifact_file_blobs`
+	}
+	return q + ` ORDER BY workspace_id, id`
+}
+
+// hasArtifactFileBlobs reports whether db has files attached to artifact
+// versions (migration 20261222020000).
+func hasArtifactFileBlobs(ctx context.Context, db *sql.DB) (bool, error) {
+	var n int
+	err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='artifact_file_blobs'`).Scan(&n)
+	return n > 0, err
 }
 
 // attachmentsHaveStorageColumn reports whether db's attachments table has the
@@ -321,6 +350,9 @@ type AttachmentRestoreStats struct {
 
 	// missing holds the (workspace, sha256) destinations counted in Missing.
 	missing map[[2]string]bool
+	// landed holds the (workspace, sha256) destinations whose file is in
+	// place: written by this restore, or already there with the same bytes.
+	landed [][2]string
 }
 
 // noteMissing counts one destination that did not get its file.
@@ -387,6 +419,30 @@ func RestoreAttachmentBlobs(ctx context.Context, root string, payload *Extracted
 	}
 	st.MissingIDs = missingAttachmentRowIDs(dump, func(ws, sha string) bool { return st.missing[[2]string{ws, sha}] })
 	return st, nil
+}
+
+// verifyLanded checks that every file these stats count as in place still is.
+// The error names the affected attachment rows by id, never by file name.
+func (s AttachmentRestoreStats) verifyLanded(root string, dump *DBDump) error {
+	gone := map[[2]string]bool{}
+	for _, dst := range s.landed {
+		p, err := safepath.JoinUnder(root, "attachments", dst[0], dst[1][:2], dst[1])
+		if err != nil {
+			return fmt.Errorf("backup: check restored attachment blob %s: %w", dst[1], err)
+		}
+		info, err := os.Stat(p)
+		if err != nil && !os.IsNotExist(err) {
+			return fmt.Errorf("backup: check restored attachment blob %s: %w", dst[1], err)
+		}
+		if err != nil || !info.Mode().IsRegular() {
+			gone[dst] = true
+		}
+	}
+	if len(gone) == 0 {
+		return nil
+	}
+	ids := missingAttachmentRowIDs(dump, func(ws, sha string) bool { return gone[[2]string{ws, sha}] })
+	return fmt.Errorf("%w: %d file(s)%s", ErrRestoredFilesMissing, len(gone), namedAttachmentIDs(ids))
 }
 
 // pendingBlob is one blob the dump references. sha is the dump's own copy
@@ -459,6 +515,7 @@ func restoreOneAttachmentBlob(ctx context.Context, root, sha string, wss []strin
 			} else if exists {
 				if same {
 					st.AlreadyPresent++
+					st.landed = append(st.landed, [2]string{ws, sha})
 				} else {
 					st.Conflicts++
 					slog.Warn("backup restore: attachment blob path already holds different content; left untouched", "sha256", sha, "workspace_id", ws)
@@ -498,6 +555,7 @@ func restoreOneAttachmentBlob(ctx context.Context, root, sha string, wss []strin
 		}
 		written = dst
 		st.Restored++
+		st.landed = append(st.landed, [2]string{ws, sha})
 	}
 	// An unread remainder of the entry is skipped by the next tr.Next().
 	return nil

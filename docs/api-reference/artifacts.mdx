@@ -38,8 +38,8 @@ default. A route family answers only when its switch is on for the workspace
 |---|---|---|---|
 | Projects (versions, sharing, comments) | `artifact_projects` | `CREWSHIP_ARTIFACT_PROJECTS_ENABLED=true` | `404` "artifact projects are not enabled" |
 | Dashboard data | `artifact_dashboard_data`, plus `artifact_projects` | `CREWSHIP_ARTIFACT_DASHBOARD_DATA_ENABLED=true` | `404` "dashboard data is disabled" |
-| Slides projection and PDF | `artifact_slides`, plus `artifact_projects` | `CREWSHIP_ARTIFACT_SLIDES_ENABLED=true` | `404` |
-| Design | `artifacts_design` (independent of `artifact_projects`) | `CREWSHIP_ARTIFACTS_DESIGN_ENABLED=true` | `404` "design not found" |
+| Creating a new Slides deck | `artifact_slides`, plus `artifact_projects` | `CREWSHIP_ARTIFACT_SLIDES_ENABLED=true` | `403` `artifact_slides_disabled`; reading and exporting an existing deck needs only `artifact_projects` |
+| Design | `artifacts_design` (independent of `artifact_projects`) | `CREWSHIP_ARTIFACTS_DESIGN_ENABLED=true` | `404` "design not found"; reading an existing Design, its versions and comments needs neither |
 | Craft (native Word and Sheet) | none | `CREWSHIP_CRAFT_NATIVE_ENABLED=true` (YAML `craft_native.enabled`), plus a qualified Word or Sheet profile for a usable editor | Mutations return `503` "native Craft unavailable" |
 | Craft agent tasks | none | `CREWSHIP_CRAFT_NATIVE_AGENTS_ENABLED=true`, in addition to Craft | `503` "native Craft agents unavailable" |
 
@@ -49,16 +49,14 @@ Turn a workspace flag on with
 `ADMIN`. A server-wide switch is an environment variable read by the server; it
 turns the family on for every workspace. See [Feature flags](/api-reference/feature-flags).
 
-The web UI has its own build-time switches. They only decide what the browser
+The web UI follows the server for projects, Dashboards and Slides. Two other
+surfaces have build-time switches. They only decide what the browser
 shows; the server still enforces the flags above. The Artifacts library at
 `/artifacts`, where old `/pages` addresses lead, needs none: it is always on.
 
 | Build-time variable | What it shows |
 |---|---|
-| `NEXT_PUBLIC_ARTIFACT_DASHBOARDS` | Live Dashboard previews. |
-| `NEXT_PUBLIC_ARTIFACT_SLIDES` | Slides previews of a project. |
-| `NEXT_PUBLIC_ARTIFACTS_DESIGN` | The Design canvas. |
-| `NEXT_PUBLIC_CHAT_ARTIFACT_PROJECTS` | Artifact cards and the side viewer in chat. |
+| `NEXT_PUBLIC_ARTIFACTS_DESIGN` | Creating and editing on the Design canvas. Without it a Design opens read-only. |
 | `NEXT_PUBLIC_CHAT_CRAFT_LEASE` | The Craft lease bar and local draft recovery in chat. |
 
 Each variable must equal `true` at build time.
@@ -194,6 +192,9 @@ Too many concurrent uploads answer `503 artifact_storage_busy` with
 | GET | `/api/v1/pages/{slug}/artifact` | Current version, files and quota |
 | GET | `/api/v1/pages/{slug}/artifact/versions` | Same view including version history |
 | POST | `/api/v1/pages/{slug}/artifact/versions` | Publish a new version against `base_version` |
+| GET | `/api/v1/pages/{slug}/artifact/files` | List the files attached to a version; `since` compares two versions |
+| GET | `/api/v1/pages/{slug}/artifact/files/{sha256}` | Read one attached file |
+| POST | `/api/v1/pages/{slug}/artifact/files` | Copy files from a crew, or remove attached files, as a new version. An agent run that no person started cannot add files (`403 person_required`) |
 | POST | `/api/v1/pages/{slug}/artifact/restore` | Restore an old version as a new one |
 | POST | `/api/v1/pages/{slug}/artifact/share` | Move the shared version |
 | GET | `/api/v1/pages/{slug}/artifact/library` | Published Library version and `can_publish` |
@@ -266,6 +267,7 @@ documented in [`crewship craft`](/cli/craft).
 | POST | `/api/v1/pages/{slug}/craft/sessions` | Open an editing session |
 | POST | `/api/v1/pages/{slug}/craft/sessions/reauthorize` | Refresh the session's credential |
 | GET | `/api/v1/pages/{slug}/craft/events` | Server-sent heartbeat that keeps the lease alive |
+| POST | `/api/v1/pages/{slug}/craft/presence` | One heartbeat of a tab: body `client` (the tab's id, 8–64 of `A-Z a-z 0-9 - _`) and optional `leave: true`. Returns `peers` (everyone else who has the document open, plus the lease holder: `user_id`, `name`, `color`, `tabs`, `kind` of `human` or `agent`, `editing`), whether you are `editing`, `shared_version`, and `version` (the latest) only if you may read it. Send it every `interval_ms`; a tab is forgotten after `ttl_ms`. Kept in memory only. Needs `pages:read`. 404 without read access, and the caller is removed at once; 429 with too many tabs; 503 when the server cannot tell right now, ask again |
 | GET | `/api/v1/pages/{slug}/craft/lease` | Current holder, `generation` and expiry |
 | POST | `/api/v1/pages/{slug}/craft/lease` | Acquire the lease (same as `/acquire`) |
 | POST | `/api/v1/pages/{slug}/craft/lease/acquire` | Acquire the lease |

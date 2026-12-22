@@ -83,7 +83,6 @@ it.each(["workspace_id=ws1", "artifact=1&version=2&workspace_id=ws1", "version=2
 })
 
 it("moves a pinned project address without artifact=1 to the pinned Artifacts detail", () => {
-  vi.stubEnv("NEXT_PUBLIC_CHAT_ARTIFACT_PROJECTS", "true")
   state.wire = wire({ artifact_kind: "project" })
   state.query = "version=2&workspace_id=ws1"
   render(<PageDetailClient />)

@@ -76,6 +76,8 @@ type adminCraftApplications struct {
 	Applications []adminCraftApplication `json:"applications" yaml:"applications"`
 	Agents       adminCraftApplication   `json:"agents" yaml:"agents"`
 	Editor       string                  `json:"editor" yaml:"editor"`
+	// Mooring is live co-editing; an older server does not report it.
+	Mooring *adminCraftAgentPath `json:"mooring,omitempty" yaml:"mooring,omitempty"`
 }
 
 type adminCraftDiagnostics struct {
@@ -202,6 +204,9 @@ func printAdminApplications(cmd *cobra.Command, out adminCraftApplications) erro
 		}
 		line(out.Agents)
 		fmt.Fprintf(w, "Editor isolation: %s\n", out.Editor)
+		if m := out.Mooring; m != nil && m.State != "disabled" {
+			fmt.Fprint(w, strings.TrimPrefix(m.line("Live co-editing"), "  "))
+		}
 	})
 }
 

@@ -27,10 +27,10 @@ variable is on shows nothing until the server reports the feature available.
 
 | Screen | Build-time UI variable | Workspace flag | Instance switch |
 |---|---|---|---|
-| Artifact project cards and the side viewer in chat | `NEXT_PUBLIC_CHAT_ARTIFACT_PROJECTS` | `artifact_projects` | — |
-| Dashboard with live data | `NEXT_PUBLIC_ARTIFACT_DASHBOARDS` and `NEXT_PUBLIC_CHAT_ARTIFACT_PROJECTS` | `artifact_projects` and `artifact_dashboard_data` | — |
-| Slides artifact preview and PDF export | `NEXT_PUBLIC_ARTIFACT_SLIDES` and `NEXT_PUBLIC_CHAT_ARTIFACT_PROJECTS` | `artifact_projects` and `artifact_slides` | — |
-| Design canvas | `NEXT_PUBLIC_ARTIFACTS_DESIGN` | `artifacts_design` | — |
+| Apps and other projects: the library view, and the cards and side viewer in chat | — | `artifact_projects` | — |
+| Dashboard with live data | — | `artifact_projects` and `artifact_dashboard_data` | — |
+| Slides artifact preview and PDF export | — | `artifact_projects` | — |
+| Design canvas, for creating and editing (reading an existing Design needs none of these) | `NEXT_PUBLIC_ARTIFACTS_DESIGN` | `artifacts_design` | — |
 | Design prototype playback (**Play**, **Link to screen**) | `NEXT_PUBLIC_ARTIFACTS_DESIGN` and `NEXT_PUBLIC_ARTIFACTS_DESIGN_PROTOTYPE` | `artifacts_design` | — |
 | Design text style controls in **Properties** | `NEXT_PUBLIC_ARTIFACTS_DESIGN` and `NEXT_PUBLIC_ARTIFACTS_DESIGN_TEXT_STYLE` | `artifacts_design` | — |
 | Design hide and lock buttons in **Layers** | `NEXT_PUBLIC_ARTIFACTS_DESIGN` and `NEXT_PUBLIC_ARTIFACTS_DESIGN_HIDE_LOCK` | `artifacts_design` | — |
@@ -41,9 +41,8 @@ variable is on shows nothing until the server reports the feature available.
 | Live workbook editing | — | `gridcraft_editor` | `gridcraft.enabled` and `gridcraft.editor_enabled` |
 | Native Slides editor on a Page | `NEXT_PUBLIC_SLIDES_EDITOR` | — | `slides.enabled` |
 
-Dashboard and Slides project-backed previews need
-`NEXT_PUBLIC_CHAT_ARTIFACT_PROJECTS` as well as their own UI variable. The
-Artifacts library itself needs no variable: it is always part of the web build,
+Projects, Dashboards and Slides have no build variable: the web app asks the
+server. The Artifacts library itself needs none either: it is always part of the web build,
 and the **Artifacts** sidebar link opens `/artifacts`. Artifacts is the main
 place for this work: old `/pages` addresses lead there too (see
 [Pages addresses](/guides/artifacts#one-address-per-artifact)).
@@ -52,16 +51,16 @@ place for this work: old `/pages` addresses lead there too (see
 
 These flags are stored in the database. Each one is created by a migration with
 its instance default **off**, so upgrading an existing instance never turns a
-surface on. A migration that runs again leaves a changed default alone. The one
-exception is `artifact_projects`: Projects are a supported default, and a later
-migration turns its instance default **on** unless an administrator had already
-changed it (see [Turning Projects off](#turning-projects-off)).
+surface on. A migration that runs again leaves a changed default alone. The two
+exceptions are `artifact_projects` and `artifact_dashboard_data`: both are
+supported defaults, and a later migration turns each instance default **on**
+unless an administrator had already changed it (see [Turning Projects off](#turning-projects-off)).
 
 | Key | Instance default | Turns on | Also needs |
 |---|---|---|---|
 | `artifact_projects` | **on** | Multi-screen HTML artifact projects with immutable versions and anchored comments, their availability check, and the artifact project cards in chat | — |
-| `artifact_dashboard_data` | off | Dashboard datasets and reader-scoped data for Dashboard artifacts | `artifact_projects` |
-| `artifact_slides` | off | Read-only Slides projections of an artifact version and vector PDF export | `artifact_projects` |
+| `artifact_dashboard_data` | **on** | Dashboard datasets and reader-scoped data for Dashboard artifacts | `artifact_projects` |
+| `artifact_slides` | off | Creating new Slides decks. Existing decks open and export to PDF without it | `artifact_projects` |
 | `artifacts_design` | off | Collaborative Design artifacts | — |
 | `gridcraft_editor` | off | Live workbook editing: editor sessions, cell edits and the commits feed | Instance switches `gridcraft.enabled` and `gridcraft.editor_enabled` |
 
@@ -76,7 +75,6 @@ workspace with `--workspace <workspace-id>` or `CREWSHIP_WORKSPACE`:
 
 ```bash
 crewship feature-flag enable artifact_slides
-crewship feature-flag enable artifact_dashboard_data
 ```
 
 Return the workspace to the instance default, or turn it off explicitly:
@@ -218,7 +216,7 @@ craft_native:
 | `gridcraft.enabled` | `CREWSHIP_GRIDCRAFT_ENABLED` | off | The workbook (Sheet) engine; requires `service_socket` and `service_token_file` |
 | `gridcraft.editor_enabled` | `CREWSHIP_GRIDCRAFT_EDITOR_ENABLED` | off | The live workbook editor. Requires `gridcraft.enabled` and the `gridcraft_editor` workspace flag. |
 | `slides.enabled` | `CREWSHIP_SLIDES_ENABLED` | off | Native Slides read and initialize routes. See [Native Slides](/guides/slides-native). |
-| `mooring.enabled` | `CREWSHIP_MOORING_ENABLED` | off | Live collaborative editing transport. Not included in published releases: a release server does not start with it on. See [the Mooring spec](/specs/mooring-session-transport). |
+| `mooring.enabled` | `CREWSHIP_MOORING_ENABLED` | off | Live collaborative editing transport. Not included in published releases: a release server starts with it off and Admin › Artifacts says why. See [the Mooring spec](/specs/mooring-session-transport). |
 | `mooring.commands_enabled` | `CREWSHIP_MOORING_COMMANDS_ENABLED` | off | Command delivery over Mooring. Requires `mooring.enabled`. |
 
 ### Native Craft profiles
@@ -435,11 +433,8 @@ only when its value is exactly `true`.
 | Variable | Default | Shows |
 |---|---|---|
 | `NEXT_PUBLIC_ARTIFACTS_SERVER_CATALOG` | off | Pages the library's All view on the server (search, kind, privacy, version and folder filters, sort and paging of `GET /api/v1/pages`). Views and owner filters the server cannot express stay in the browser. |
-| `NEXT_PUBLIC_CHAT_ARTIFACT_PROJECTS` | off (`false` in `.env.production`) | Artifact project cards and the side viewer in chat |
 | `NEXT_PUBLIC_CHAT_CRAFT_LEASE` | off (`false` in `.env.production`) | The Craft edit lease bar and local draft recovery in chat |
-| `NEXT_PUBLIC_ARTIFACT_DASHBOARDS` | off | Live data previews in Dashboard artifacts, inside the library or the chat and Page viewer. No data requests while off. |
-| `NEXT_PUBLIC_ARTIFACT_SLIDES` | off | Slides previews of artifact versions, inside the library or the chat and Page viewer |
-| `NEXT_PUBLIC_ARTIFACTS_DESIGN` | off | The Design canvas |
+| `NEXT_PUBLIC_ARTIFACTS_DESIGN` | off | Creating and editing on the Design canvas; without it a Design opens read-only |
 | `NEXT_PUBLIC_ARTIFACTS_DESIGN_PROTOTYPE` | off | Prototype playback of linked Design screens: the **Play** button and the **Link to screen** field. Needs `NEXT_PUBLIC_ARTIFACTS_DESIGN`. |
 | `NEXT_PUBLIC_ARTIFACTS_DESIGN_TEXT_STYLE` | off | Text style controls (font, weight, size, line height, alignment, wrap, clip) in Design **Properties**. Needs `NEXT_PUBLIC_ARTIFACTS_DESIGN` and a server with #5161; stored text style is drawn either way. |
 | `NEXT_PUBLIC_ARTIFACTS_DESIGN_HIDE_LOCK` | off | Hide and lock buttons per layer in Design **Layers**. Needs `NEXT_PUBLIC_ARTIFACTS_DESIGN` and a server with #5218; stored hidden and locked layers are honoured either way. |
@@ -452,8 +447,8 @@ only when its value is exactly `true`.
 | `NEXT_PUBLIC_STATIC_APP_PREVIEW` | off | Development only. Leave off. |
 | `NEXT_PUBLIC_ARTIFACTS_SHARING_MOCK` | off | Development only: runs library sharing against an in-browser mock. Never enable in a deployment. |
 
-The repository’s `.env.production` sets `NEXT_PUBLIC_CHAT_ARTIFACT_PROJECTS`
-and `NEXT_PUBLIC_CHAT_CRAFT_LEASE` to `false`. The other variables in the table are unset by default.
+The repository’s `.env.production` sets `NEXT_PUBLIC_CHAT_CRAFT_LEASE` to
+`false`. The other variables in the table are unset by default.
 
 The build-profile line of that file names the profile, and the tests in
 `lib/__tests__/build-profile.test.ts` and `lib/__tests__/feature-flags.test.ts`
@@ -462,7 +457,7 @@ hold it to one of three shapes:
 | Profile | Where | Rule |
 |---|---|---|
 | `main` | `main`, every pull request to `main` and the merge queue | Release and unaccepted flags off |
-| `release` | A release branch | Release flags on, unaccepted flags (Dashboards, Slides, Design System) off |
+| `release` | A release branch | Release flags on, unaccepted flags (Design System) off |
 | `preview:<name>` | A shared development slot, never `main` | `.env.production` equals the declared `e2e/preview-profiles/<name>.env`, key for key and value for value |
 
 A declared preview is reviewed like any other change. A branch built for the
@@ -477,9 +472,6 @@ environment take precedence over that file, so a build that exports flags is
 outside them:
 
 ```bash
-export NEXT_PUBLIC_CHAT_ARTIFACT_PROJECTS=true
-export NEXT_PUBLIC_ARTIFACT_DASHBOARDS=true
-export NEXT_PUBLIC_ARTIFACT_SLIDES=true
 export NEXT_PUBLIC_ARTIFACTS_DESIGN=true
 make build
 ```
@@ -495,7 +487,7 @@ crewship feature-flag list
 
 ```text
 KEY                      DEFAULT  WORKSPACE  EFFECTIVE
-artifact_dashboard_data  off      on         on
+artifact_dashboard_data  on       inherit    on
 artifact_projects        on       inherit    on
 artifact_slides          off      on         on
 artifacts_design         off      on         on
@@ -511,8 +503,10 @@ crewship page artifact availability
 ```
 
 ```json
-{ "enabled": true }
+{ "enabled": true, "dashboards": true }
 ```
+
+`dashboards` says whether Dashboard data is on as well.
 
 Add `--agent <id>` (query `agent_id`) to ask whether that agent's crew may
 create artifact projects under the workspace artifact-creation policy. The
@@ -525,7 +519,7 @@ crewship page artifact availability --agent <agent-id>
 ```
 
 ```json
-{ "enabled": true, "can_create": false, "code": "artifact_crew_not_allowed" }
+{ "enabled": true, "dashboards": true, "can_create": false, "code": "artifact_crew_not_allowed" }
 ```
 
 Ask which document engines the instance serves (`GET /api/v1/documents/status`):

@@ -3,8 +3,10 @@
 import { useEffect, useMemo, useState } from "react"
 
 import { ArtifactRequestError, fetchArtifactProject } from "@/components/features/chat/artifact-context/projects/client"
-import type { ArtifactManifest } from "@/components/features/chat/artifact-context/projects/types"
+import type { ArtifactManifest, ArtifactProjectSnapshot } from "@/components/features/chat/artifact-context/projects/types"
 import { ArtifactPreviewFrame } from "@/components/features/chat/artifact-context/viewer/artifact-preview-frame"
+import { hasOwnCode, StaticViewNote } from "@/components/features/chat/artifact-context/viewer/static-view-note"
+import type { VersionFilesSource } from "@/components/features/chat/artifact-context/viewer/use-version-files"
 import { screenLabels } from "@/components/features/chat/artifact-context/viewer/element-select"
 
 // The full viewer also loads comments, libraries, data and local drafts.
@@ -17,7 +19,7 @@ export function SharedArtifactPreview({ workspaceId, id, name, version, onDenied
   version: number
   onDenied: (id: string, version: number) => void
 }) {
-  const [view, setView] = useState<ArtifactManifest | "loading" | "unavailable" | "unsupported" | "interactive">("loading")
+  const [view, setView] = useState<ArtifactProjectSnapshot | "loading" | "unavailable" | "unsupported">("loading")
   useEffect(() => {
     const controller = new AbortController()
     const { signal } = controller
@@ -27,17 +29,12 @@ export function SharedArtifactPreview({ workspaceId, id, name, version, onDenied
         onDenied(id, version)
         return
       }
-      // These previews need a separate runtime or a typed server projection
-      // that the Guest grant does not include.
+      // Slides need a typed server projection that the Guest grant does not include.
       if (project.artifact_kind === "slides" || project.manifest.files.some(file => file.path === "deck.json")) {
         setView("unsupported")
         return
       }
-      if (project.interactive || project.manifest.files.some(file => file.path === "interactive.json")) {
-        setView("interactive")
-        return
-      }
-      setView(project.manifest)
+      setView(project)
     }).catch(error => {
       if (signal.aborted) return
       if (error instanceof ArtifactRequestError && [401, 403, 404].includes(error.status)) onDenied(id, version)
@@ -46,23 +43,28 @@ export function SharedArtifactPreview({ workspaceId, id, name, version, onDenied
     return () => controller.abort()
   }, [workspaceId, id, version, onDenied])
 
+  // A refused file asks again whether this version is still shared, before the next directory read does.
+  const recheck = () => void fetchArtifactProject(workspaceId, "@" + id, version).then(project => {
+    if (project.page_id !== id || project.shared_version !== version) onDenied(id, version)
+  }, error => { if (error instanceof ArtifactRequestError && [401, 403, 404].includes(error.status)) onDenied(id, version) })
+
   if (view === "loading") return <p role="status" className="text-sm text-muted-foreground">Opening shared version…</p>
   if (view === "unavailable") return <p role="alert" className="text-sm">The preview could not be loaded. Select Check again to retry.</p>
-  if (view === "interactive") return <p role="status" className="rounded-card border p-4 text-sm text-muted-foreground">Version {version} is shared with you. Guests can’t preview interactive apps.</p>
   if (view === "unsupported") return <PreviewUnavailable />
-  return <SharedScreens manifest={view} name={name} />
+  return <SharedScreens manifest={view.manifest} name={name} versionFiles={{ workspaceId, slug: "@" + id, version, files: view.attached_files, onRefused: recheck }} />
 }
 
 function PreviewUnavailable() {
   return <p role="status" className="rounded-card border p-4 text-sm text-muted-foreground">This artifact has no preview available for guests.</p>
 }
 
-function SharedScreens({ manifest, name }: { manifest: ArtifactManifest; name: string }) {
+function SharedScreens({ manifest, name, versionFiles }: { manifest: ArtifactManifest; name: string; versionFiles: VersionFilesSource }) {
   const labels = useMemo(() => screenLabels(manifest), [manifest])
   const screens = useMemo(() => [...labels.keys()], [labels])
   const [path, setPath] = useState(screens[0])
   const screen = manifest.files.find(file => file.path === path)
   if (!screen) return <PreviewUnavailable />
+  const inert = manifest.files.some(file => file.path === "interactive.json") || hasOwnCode(manifest.files)
   return <div className="grid min-w-0 gap-2">
     <div className="flex flex-wrap items-center justify-between gap-2">
       <span className="text-sm text-muted-foreground">Read only · Version {manifest.version}</span>
@@ -70,8 +72,9 @@ function SharedScreens({ manifest, name }: { manifest: ArtifactManifest; name: s
         {screens.map(file => <option key={file} value={file}>{labels.get(file)}</option>)}
       </select>}
     </div>
-    <div className="h-[60dvh] min-h-60 overflow-hidden rounded-card border">
-      <ArtifactPreviewFrame title={`Preview of ${name}`} path={path} screens={screens} files={manifest.files}
+    {inert && <StaticViewNote noun="app" />}
+    <div className="relative h-[60dvh] min-h-60 overflow-hidden rounded-card border">
+      <ArtifactPreviewFrame versionFiles={versionFiles} title={`Preview of ${name}`} path={path} screens={screens} files={manifest.files}
         html={screen.content} selectMode={false} onSelect={() => {}} onNavigate={setPath} />
     </div>
   </div>

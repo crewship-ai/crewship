@@ -31,8 +31,8 @@ Everything on this page is off by default.
 
 | Surface | What turns it on | Off behaviour |
 |---|---|---|
-| Design API and CLI | Workspace flag `artifacts_design`: `crewship feature-flag enable artifacts_design`. Operators can force it on for every workspace with `CREWSHIP_ARTIFACTS_DESIGN_ENABLED=true`. | Every `page design` call returns `404 design not found`. |
-| Design canvas in the web app | Build-time `NEXT_PUBLIC_ARTIFACTS_DESIGN=true`. | The CLI still works; the canvas is hidden. |
+| Design API and CLI | Workspace flag `artifacts_design`: `crewship feature-flag enable artifacts_design`. Operators can force it on for every workspace with `CREWSHIP_ARTIFACTS_DESIGN_ENABLED=true`. | `page design get`, `versions` and `comments` read an existing Design. Every other call returns `404 design not found`. |
+| Design canvas in the web app | Build-time `NEXT_PUBLIC_ARTIFACTS_DESIGN=true`. | The CLI still works; the web app shows a Design read-only. |
 | Native Craft sessions, lease, preview, initialize | Instance switch `CREWSHIP_CRAFT_NATIVE_ENABLED=true` plus a qualified Word profile (`CREWSHIP_CRAFT_NATIVE_WORD_*`). | `craft availability` reports `enabled: false`; human native operations return HTTP 503 with the server error text (for example, `API error (503): native Craft unavailable`). |
 | Native Craft agent tasks | `CREWSHIP_CRAFT_NATIVE_AGENTS_ENABLED=true` in addition to the above and a configured agent runtime. | `craft task …` fails with `native HTTP 503`. |
 | Craft lease bar in chat | Build-time `NEXT_PUBLIC_CHAT_CRAFT_LEASE=true`. | No lease controls in chat; the CLI is unaffected. |

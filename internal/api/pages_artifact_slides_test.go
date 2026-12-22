@@ -139,18 +139,13 @@ func TestArtifactSlidesWithLibraryBindingProjectsAndExports(t *testing.T) {
 }
 
 func TestArtifactSlidesRechecksAuthorityAfterActualRender(t *testing.T) {
-	cases := []string{"edit aba", "grant", "token", "member", "shared pin", "owner mode", "flag", "project flag", "retention", "source replacement", "blob corruption"}
+	cases := []string{"edit aba", "grant", "token", "member", "shared pin", "owner mode", "project flag", "retention", "source replacement", "blob corruption"}
 	for _, name := range cases {
 		t.Run(name, func(t *testing.T) {
 			h, ws, owner, reader, page := slidesAPIFixture(t)
 			user := reader
 			if name == "owner mode" || name == "retention" {
 				user = owner
-			}
-			if name == "flag" {
-				t.Setenv("CREWSHIP_ARTIFACT_SLIDES_ENABLED", "")
-				mustExec(t, h.db, `INSERT OR IGNORE INTO feature_flags(id,key,description,enabled,created_at,updated_at) VALUES('ff_artifact_slides','artifact_slides','Slides',0,datetime('now'),datetime('now'))`)
-				mustExec(t, h.db, `INSERT INTO feature_flag_overrides(id,flag_id,workspace_id,enabled) VALUES('slides-enabled','ff_artifact_slides',?,1)`, ws)
 			}
 			version := "1"
 			if name == "edit aba" {
@@ -184,8 +179,6 @@ func TestArtifactSlidesRechecksAuthorityAfterActualRender(t *testing.T) {
 				case "owner mode":
 					mustExec(t, h.db, `UPDATE pages SET owner_user_id=? WHERE id=?`, reader, page)
 					mustExec(t, h.db, `INSERT INTO page_grants(page_id,subject_type,subject_id,level,granted_by_user_id,granted_at) VALUES(?,'user',?,'read',?,datetime('now'))`, page, owner, reader)
-				case "flag":
-					mustExec(t, h.db, `UPDATE feature_flag_overrides SET enabled=0 WHERE id='slides-enabled'`)
 				case "project flag":
 					t.Setenv("CREWSHIP_ARTIFACT_PROJECTS_ENABLED", "")
 					// Projects are on by default (#4994); the instance switch turns them off.
@@ -238,7 +231,22 @@ func TestArtifactSlidesRechecksAuthorityAfterActualRender(t *testing.T) {
 	}
 }
 
-func TestArtifactSlidesDefaultOffAndWorkspaceOverride(t *testing.T) {
+// A new deck needs artifact_slides; an ordinary Project does not.
+func TestArtifactSlidesCreationNeedsFlag(t *testing.T) {
+	_, _, owner, call := artifactProjectFixture(t)
+	t.Setenv("CREWSHIP_ARTIFACT_SLIDES_ENABLED", "")
+	deck := `{"slug":"three-screens","name":"Slides",` + strings.TrimPrefix(slidesArtifactBody(0, "Deck"), "{")
+	if w := call(owner, "POST", "artifacts", deck); w.Code != 403 || !strings.Contains(w.Body.String(), "artifact_slides_disabled") {
+		t.Fatalf("new deck with the flag off: %d %s", w.Code, w.Body)
+	}
+	project := `{"slug":"three-screens","name":"Project",` + strings.TrimPrefix(artifactProjectBody(0, "Default"), "{")
+	if w := call(owner, "POST", "artifacts", project); w.Code != 201 {
+		t.Fatalf("ordinary project: %d %s", w.Code, w.Body)
+	}
+}
+
+// The flag admits new decks only; a stored deck opens wherever Projects do.
+func TestArtifactSlidesReadableWithFlagOff(t *testing.T) {
 	h, ws, owner, _, page := slidesAPIFixture(t)
 	t.Setenv("CREWSHIP_ARTIFACT_SLIDES_ENABLED", "")
 	var enabled bool
@@ -250,12 +258,8 @@ func TestArtifactSlidesDefaultOffAndWorkspaceOverride(t *testing.T) {
 		h.GetArtifactSlides(w, slidesAPIRequest(t, h, ws, owner, page, "slides?version=1"))
 		return w.Code
 	}
-	if got := request(); got != 404 {
-		t.Fatalf("default off %d", got)
-	}
-	mustExec(t, h.db, `INSERT INTO feature_flag_overrides(id,flag_id,workspace_id,enabled) SELECT 'slides-on',id,?,1 FROM feature_flags WHERE key='artifact_slides'`, ws)
 	if got := request(); got != 200 {
-		t.Fatalf("workspace override %d", got)
+		t.Fatalf("stored deck with the flag off %d", got)
 	}
 	t.Setenv("CREWSHIP_ARTIFACT_PROJECTS_ENABLED", "")
 	mustExec(t, h.db, `UPDATE feature_flags SET enabled=0 WHERE key='artifact_projects'`)

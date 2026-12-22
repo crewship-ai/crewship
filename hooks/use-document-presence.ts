@@ -5,16 +5,11 @@ import type { Editor } from "@tiptap/core"
 import { TextSelection } from "@tiptap/pm/state"
 import { absolutePositionToRelativePosition, ySyncPluginKey, type ProsemirrorBinding } from "@tiptap/y-tiptap"
 import { apiFetch } from "@/lib/api-fetch"
-import { canvasPresenceBody, encodePosition, parsePresenceReply, type CanvasPresence, type PresencePeer } from "@/lib/documents/presence"
+import { canvasPresenceBody, encodePosition, parsePresenceReply, presenceTabId, type CanvasPresence, type PresencePeer } from "@/lib/documents/presence"
 import { setRemoteCarets } from "@/components/features/pages/document-remote-carets"
 
 /** A selection change is shared this soon at most; the heartbeat repeats it anyway. */
 const SELECTION_THROTTLE_MS = 150
-
-function tabId(): string {
-  const random = typeof crypto !== "undefined" && "randomUUID" in crypto ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(36).slice(2)}`
-  return `tab-${random}`.replace(/[^A-Za-z0-9_-]/g, "").slice(0, 64)
-}
 
 /** This editor's caret and range as encoded Yjs relative positions, or nothing when it has none to share. */
 function caretOf(editor: Editor): { anchor: string; head: string } | Record<string, never> {
@@ -45,7 +40,7 @@ export interface CanvasPresenceChannel {
 export function useDocumentPresence({ workspaceId, slug, editor, enabled, canvas }: { workspaceId: string; slug: string; editor: Editor | null; enabled: boolean; canvas?: CanvasPresenceChannel }) {
   const [peers, setPeers] = useState<PresencePeer[]>([])
   const client = useRef<string>("")
-  if (!client.current) client.current = tabId()
+  if (!client.current) client.current = presenceTabId()
   useEffect(() => {
     if (!enabled || !editor || !workspaceId || !slug) { setPeers([]); return }
     const url = `/api/v1/pages/${encodeURIComponent(slug)}/document/presence?workspace_id=${encodeURIComponent(workspaceId)}`

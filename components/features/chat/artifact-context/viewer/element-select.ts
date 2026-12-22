@@ -1,8 +1,10 @@
+import DOMPurify from "dompurify"
+import { markVersionFiles, projectPath, VERSION_FILES_BRIDGE, type VersionFile } from "@/lib/pages/version-files"
 import type { ArtifactFile, ArtifactManifest } from "../projects/types"
 
 /**
- * The preview runs the artifact's own HTML in an opaque-origin sandbox
- * (`allow-scripts` only). The parent cannot reach into it, so selection,
+ * The preview shows the artifact's own HTML, without its code, in an
+ * opaque-origin sandbox where only this module's scripts run. The parent cannot reach into it, so selection,
  * screen links and highlighting travel as postMessage. Messages go out with
  * targetOrigin "*" because an opaque origin has no name; the receiver checks
  * `event.source` instead.
@@ -29,9 +31,12 @@ export function normalizeQuote(text: string): string {
   return text.replace(SPACES, " ").replace(EDGES, "")
 }
 
+const UNREAD = ["script", "style", "noscript", "iframe", "template", "noembed", "noframes", "xmp", "plaintext", "foreignobject", "annotation-xml"]
+
 /**
  * The server's anchor text, as source for the frame: every descendant text
- * node in document order, skipping <script> and <style> subtrees, joined with
+ * node in document order, skipping the subtrees of UNREAD (what the preview
+ * removes or never shows, artifactAnchorUnread on the server), joined with
  * nothing (no space between adjacent tags), then normalized. Not textContent,
  * which includes script and style text. Exported so tests run the same code.
  */
@@ -39,7 +44,7 @@ export const ANCHOR_QUOTE_SOURCE = `function quoteOf(root){
 var parts=[],sp=${JSON.stringify(SPACE)};
 (function walk(n){for(var c=n.firstChild;c;c=c.nextSibling){
   if(c.nodeType===3)parts.push(c.nodeValue);
-  else if(c.nodeType===1&&c.localName!=="script"&&c.localName!=="style")walk(c)}})(root);
+  else if(c.nodeType===1&&!/^(?:${UNREAD.join("|")})$/i.test(c.localName))walk(c)}})(root);
 return parts.join("").replace(new RegExp(sp,"g")," ").replace(new RegExp("^"+sp+"|"+sp+"$","g"),"")}`
 
 /** `CSS.escape` per CSSOM, inlined: jsdom and older engines lack it, and the selector must match what the frame posts. */
@@ -112,18 +117,26 @@ function scriptJson(value: unknown): string {
 }
 
 // Runs inside the frame in both modes: screen links become navigate messages
-// (a sandboxed frame must never leave for another URL), and the parent can
+// (a sandboxed frame must never leave for another URL), a link inside the page
+// scrolls to its target without navigating at all, and the parent can
 // ask for an element to be outlined.
 const BASE_SCRIPT = `(function(){
 var screens=__SCREENS__,current=__PATH__;
 function post(m){parent.postMessage(m,"*")}
-document.addEventListener("click",function(e){
-  var a=e.target&&e.target.closest?e.target.closest("a[href]"):null;if(!a)return;
-  var href=a.getAttribute("href")||"";if(href.charAt(0)==="#")return;
+function toFragment(id){
+  try{id=decodeURIComponent(id)}catch(_){}
+  var el=id&&document.getElementById(id);if(el)el.scrollIntoView();else if(!id||id==="top")window.scrollTo(0,0)}
+function follow(e){
+  var a=e.target,href=null;
+  while(a&&a.getAttribute){href=a.getAttribute("href");if(href===null)href=a.getAttribute("xlink:href");if(href!==null)break;a=a.parentNode}
+  if(href===null)return;
   e.preventDefault();
+  if(a.hasAttribute("data-crewship-open"))return;
+  if(/^[\\x00-\\x20]*#/.test(href)){if(e.type==="click")toFragment(href.slice(href.indexOf("#")+1));return}
   try{var u=new URL(href,"https://artifact.invalid/"+current);
     if(u.origin==="https://artifact.invalid"){var p=decodeURIComponent(u.pathname.slice(1));if(screens.indexOf(p)>=0)post({type:"${NAVIGATE_MESSAGE}",path:p})}}catch(_){}
-},true);
+}
+document.addEventListener("click",follow,true);document.addEventListener("auxclick",follow,true);
 var st=document.createElement("style");
 st.textContent="[data-crewship-highlight]{outline:2px solid #f59e0b!important;outline-offset:2px;transition:outline-color .3s}";
 (document.head||document.documentElement).appendChild(st);
@@ -165,21 +178,41 @@ document.addEventListener("click",function(e){
 },true);
 })();`
 
-/** A relative reference from the screen at `from`, as a manifest path; null when it leaves the project. */
-function projectPath(from: string, ref: string): string | null {
-  if (/^[a-z][a-z0-9+.-]*:|^\/\//i.test(ref) || ref.startsWith("/")) return null
-  const parts = from.split("/").slice(0, -1)
-  for (const segment of ref.split(/[?#]/)[0].split("/")) {
-    if (segment === "..") { if (!parts.length) return null; parts.pop() }
-    else if (segment && segment !== ".") parts.push(segment)
+/** What this module's scripts and the sanitizer read from `document` or from an element that may be a form. */
+export const READ_FROM_DOCUMENT = new Set([
+  "addEventListener", "appendChild", "attributes", "childNodes", "children", "closest", "contains", "createElement", "doctype", "documentElement",
+  "firstChild", "getAttribute", "getAttributeNode", "getElementById", "hasAttribute", "hasChildNodes", "head", "body", "id", "insertBefore", "length",
+  "localName", "namespaceURI", "nextSibling", "nodeName", "nodeType", "nodeValue", "onerror", "onload", "ownerDocument", "parentNode", "querySelector", "querySelectorAll",
+  "removeAttribute", "removeAttributeNode", "removeChild", "scrollIntoView", "scrollTo", "setAttribute", "style", "tagName", "target", "textContent",
+])
+
+const NAMED = "button,embed,fieldset,form,iframe,img,input,object,output,select,textarea"
+
+/** Methods come from the prototype: on a form, the node's own may already be a field. */
+function dropReplacingNames(element: Element): void {
+  if (!Element.prototype.matches.call(element, NAMED)) return
+  for (const name of ["id", "name"]) {
+    const value = Element.prototype.getAttribute.call(element, name)
+    if (value !== null && READ_FROM_DOCUMENT.has(value)) Element.prototype.removeAttribute.call(element, name)
   }
-  return parts.join("/")
 }
 
 /**
- * The screen with the project's own stylesheets and scripts written into it.
+ * The author's document, safe to read. A form or an image becomes a property of
+ * `document`, and a field or an image a property of its form, under its name or
+ * id: `<img name="querySelectorAll">` would replace the method. Such a name goes,
+ * on these elements only; every other id stays for comments and page links.
+ */
+function parseAuthor(html: string): Document {
+  const doc = new DOMParser().parseFromString(html, "text/html")
+  for (const element of Document.prototype.querySelectorAll.call(doc, NAMED)) dropReplacingNames(element)
+  return doc
+}
+
+/**
+ * The screen with the project's own stylesheets written into it.
  * The frame has an opaque origin and no URL of its own, so a relative
- * `styles.css` or `script.js` could never load. References outside the
+ * `styles.css` could never load. References outside the
  * project stay as they are.
  */
 export function inlineProjectAssets(html: string, path: string, files: Pick<ArtifactFile, "path" | "content" | "media_type">[]): string {
@@ -191,7 +224,7 @@ export function inlineProjectAssets(html: string, path: string, files: Pick<Arti
     const file = target == null ? undefined : byPath.get(target)
     return file && (mediaType.test(file.media_type) || extension.test(file.path)) ? file : undefined
   }
-  const doc = new DOMParser().parseFromString(html, "text/html")
+  const doc = parseAuthor(html)
   let changed = false
   for (const link of doc.querySelectorAll("link[href]")) {
     if (!/(^|\s)stylesheet(\s|$)/i.test(link.getAttribute("rel") ?? "")) continue
@@ -200,17 +233,6 @@ export function inlineProjectAssets(html: string, path: string, files: Pick<Arti
     const style = doc.createElement("style")
     style.textContent = file.content
     link.replaceWith(style)
-    changed = true
-  }
-  for (const script of doc.querySelectorAll("script[src]")) {
-    const file = fileFor(script.getAttribute("src"), /^(text|application)\/(javascript|ecmascript)\s*(;|$)/i, /\.m?js$/i)
-    if (!file) continue
-    const inline = doc.createElement("script")
-    for (const attr of script.attributes) if (attr.name !== "src" && attr.name !== "defer" && attr.name !== "async") inline.setAttribute(attr.name, attr.value)
-    inline.textContent = file.content
-    // An inline script ignores defer; running it after the parsed body keeps the order it expects.
-    if (script.hasAttribute("defer") && !script.hasAttribute("async")) { script.remove(); doc.body.append(inline) }
-    else script.replaceWith(inline)
     changed = true
   }
   if (!changed) return html
@@ -223,12 +245,63 @@ export interface PreviewDocumentOptions {
   screens: string[]
   /** Path of the screen being shown, so relative links resolve as on the server. Defaults to the first screen. */
   path?: string
+  /** This version's attached files: images and links that name one work, through the host. */
+  versionFiles?: readonly VersionFile[]
 }
 
-/** The artifact HTML with the frame bridge appended before </body> (or at the end). */
+/** What the author's page can never do here, however it was written: run code, load or send anything, or leave the frame. */
+const inertPolicy = (nonce: string) => `default-src 'none'; script-src 'nonce-${nonce}'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; connect-src 'none'; frame-src 'none'; object-src 'none'; form-action 'none'; base-uri 'none'`
+
+/** Only what a URL parser itself skips may precede the #: after a no-break space the rest would be a path. */
+const FRAGMENT = /^[\0- ]*#/
+const RASTER_DATA = /^data:image\/(?:png|jpeg|gif|webp)[;,]/i
+
+/** Resolved like the browser would, so odd spellings of a scheme or host cannot pass as a path. */
+function isRelativeRef(ref: string): boolean {
+  try { return new URL(ref, "https://artifact.invalid/").origin === "https://artifact.invalid" } catch { return false }
+}
+
+/** The author's document without anything active; its layout, styles, ids and text stay. Null when it cannot be cleaned. */
+function inertHtml(html: string, path: string, opts: PreviewDocumentOptions): string | null {
+  if (typeof window === "undefined" || !DOMPurify.isSupported) return null
+  const purifier = DOMPurify(window)
+  // The sanitizer parses again and may see elements parseAuthor saw as text. This is the tree it writes out.
+  purifier.addHook("afterSanitizeAttributes", dropReplacingNames)
+  // Any element can carry a link (area, SVG a, MathML), as href or xlink:href. Only a fragment, or an
+  // <a> to a path of this project, stays (and a picture inside an SVG as data); the frame bridge turns the latter into a message.
+  purifier.addHook("afterSanitizeAttributes", node => {
+    for (const name of ["href", "xlink:href"]) {
+      const value = Element.prototype.getAttribute.call(node, name)
+      if (value == null || FRAGMENT.test(value) || node.localName === "image" && RASTER_DATA.test(value)) continue
+      Element.prototype.removeAttribute.call(node, name)
+      if (node.localName === "a" && isRelativeRef(value)) node.setAttribute("href", value)
+    }
+  })
+  markVersionFiles(purifier, path, opts.versionFiles ?? [], opts.screens)
+  try { return purifier.sanitize(parseAuthor(html).documentElement.outerHTML, {
+    WHOLE_DOCUMENT: true,
+    // <use> draws an icon of this same document: the hook above leaves it fragments only.
+    ADD_TAGS: ["style", "use"],
+    FORBID_TAGS: ["script", "iframe", "frame", "object", "embed", "meta", "base", "link", "template"],
+    FORBID_ATTR: ["srcset", "action", "formaction", "target", "download", "ping"],
+    // This would drop ids such as #title that comments anchor to. dropReplacingNames removes those that would reach the bridge.
+    SANITIZE_DOM: false,
+  }) } catch { return null }
+}
+
+/**
+ * The artifact as an inert document plus the frame bridge. Author code never
+ * runs: it is removed, and the document's own policy admits only the scripts
+ * carrying this document's nonce.
+ */
 export function buildPreviewDocument(html: string, opts: PreviewDocumentOptions): string {
-  const base = BASE_SCRIPT.replace("__SCREENS__", () => scriptJson(opts.screens)).replace("__PATH__", () => scriptJson(opts.path ?? opts.screens[0] ?? ""))
-  const injected = `<script>${base}</script>${opts.selectMode ? `<script>${SELECT_SCRIPT}</script>` : ""}`
-  const close = html.search(/<\/body\s*>(?![\s\S]*<\/body\s*>)/i)
-  return close >= 0 ? html.slice(0, close) + injected + html.slice(close) : html + injected
+  const path = opts.path ?? opts.screens[0] ?? ""
+  const clean = inertHtml(html, path, opts)
+  if (clean === null) return "<!doctype html><p>Preview unavailable.</p>"
+  const nonce = Array.from(crypto.getRandomValues(new Uint8Array(16)), value => value.toString(16).padStart(2, "0")).join("")
+  const base = BASE_SCRIPT.replace("__SCREENS__", () => scriptJson(opts.screens)).replace("__PATH__", () => scriptJson(path))
+  const injected = `<script nonce="${nonce}">${base}</script>${opts.versionFiles?.length ? `<script nonce="${nonce}">${VERSION_FILES_BRIDGE}</script>` : ""}${opts.selectMode ? `<script nonce="${nonce}">${SELECT_SCRIPT}</script>` : ""}`
+  const close = clean.search(/<\/body\s*>(?![\s\S]*<\/body\s*>)/i)
+  // The policy comes before every byte the author wrote.
+  return `<!doctype html><meta http-equiv="Content-Security-Policy" content="${inertPolicy(nonce)}">` + (close >= 0 ? clean.slice(0, close) + injected + clean.slice(close) : clean + injected)
 }

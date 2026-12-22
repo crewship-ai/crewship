@@ -12,13 +12,13 @@ import { ArtifactFrame, NO_FRAME_CAPABILITIES, type FrameCapabilities, type Fram
 import { DesignPresence } from "../design-detail"
 import { designFrameStatus } from "../design-status"
 
-const state = vi.hoisted(() => ({ editable: true, origin: null as null | { chat_id: string; agent_id: string }, doc: null as Y.Doc | null, unsynced: false, saveData: undefined as undefined | { version: number }, saveSuccess: false }))
+const state = vi.hoisted(() => ({ readOnly: false, editable: true, origin: null as null | { chat_id: string; agent_id: string }, doc: null as Y.Doc | null, unsynced: false, saveData: undefined as undefined | { version: number }, saveSuccess: false }))
 vi.mock("@/hooks/use-auth", () => ({ useSessionSafe: () => ({ data: { user: { id: "person" } } }) }))
 vi.mock("@/hooks/use-artifact-agent-dispatch", () => ({ useArtifactAgentDispatch: () => ({ ready: false, dispatch: vi.fn() }) }))
 vi.mock("@/components/features/artifacts-design/use-design", () => ({ useDesign: (_workspace: string, _slug: string, selectedVersion?: number) => {
   const mutation = { mutate: vi.fn(), mutateAsync: vi.fn(), isPending: false, isSuccess: false, error: null }
   return {
-    query: { data: { page_id: "page", can_edit: state.editable, can_share: true, can_comment: true, latest_version: 2, origin: state.origin, comments: [] }, isError: false },
+    query: { data: { page_id: "page", read_only: state.readOnly, can_edit: state.editable, can_share: !state.readOnly, can_comment: !state.readOnly, latest_version: 2, origin: state.origin, comments: [] }, isError: false },
     comments: { data: { comments: [] }, isError: false },
     versions: { data: { versions: [{ version: 1 }, { version: 2 }], shared_version: 1 }, isError: false },
     doc: state.doc, nodes: designNodes(state.doc!), peers: [{ clientId: 2, name: "Marie", color: "#2563eb", cursor: { x: 12, y: 24 } }],
@@ -39,7 +39,7 @@ const slot = (name: string) => document.querySelector(`[data-artifact-slot="${na
 
 beforeEach(() => {
   vi.stubEnv("NEXT_PUBLIC_ARTIFACTS_DESIGN", "true"); vi.stubEnv("NEXT_PUBLIC_ARTIFACTS_DESIGN_PROTOTYPE", "true"); vi.stubEnv("NEXT_PUBLIC_ARTIFACTS_DESIGN_EXPORT", "true")
-  state.editable = true; state.origin = null; state.unsynced = false; state.saveData = undefined; state.saveSuccess = false
+  state.readOnly = false; state.editable = true; state.origin = null; state.unsynced = false; state.saveData = undefined; state.saveSuccess = false
   state.doc = new Y.Doc()
   upsertDesignNode(state.doc, { id: "desk", type: "frame", name: "Landing · Desktop", x: 64, y: 64, width: 1440, height: 1100, fill: "#ffffff" })
   upsertDesignNode(state.doc, { id: "mob", type: "frame", name: "Landing · Mobile", x: 1600, y: 64, width: 390, height: 844, fill: "#ffffff" })
@@ -63,6 +63,23 @@ describe("Design in the artifact frame", () => {
     expect(screen.getByRole("button", { name: "Properties" })).toBeInTheDocument()
     expect(screen.getByRole("button", { name: "Comments" })).toBeInTheDocument()
     expect(screen.getByRole("button", { name: "History" })).toBeInTheDocument()
+  })
+
+  it("only shows the design, its versions and comments while Design is off", () => {
+    state.readOnly = true; state.editable = false
+    const onFrame = vi.fn()
+    mount("desktop", onFrame)
+    expect(within(slot("view")!).getByRole("button", { name: "Artboard: Landing · Desktop" })).toBeInTheDocument()
+    expect(slot("tools")).toBeNull()
+    expect(screen.queryByRole("button", { name: /Export HTML/ })).toBeNull()
+    fireEvent.click(screen.getByRole("button", { name: "Comments" }))
+    expect(screen.queryByRole("textbox")).toBeNull()
+    fireEvent.click(screen.getByRole("button", { name: "History" }))
+    expect(screen.getByRole("button", { name: "Current view" })).toBeInTheDocument()
+    expect(screen.queryByRole("button", { name: /^(Share|Restore|Save version)/ })).toBeNull()
+    expect(onFrame).toHaveBeenLastCalledWith(expect.objectContaining({ readOnly: true, canEdit: false }))
+    expect(designFrameStatus(onFrame.mock.lastCall![0])).toEqual({ key: "readonly", detail: "Design editing is turned off in this workspace. You can read the design, its versions and comments." })
+    expect(designFrameStatus({ ...onFrame.mock.lastCall![0], unsynced: true })?.detail).toContain("Unsent changes stay in this browser")
   })
 
   it("hides what the backend does not serve: Library, Publish, library updates and token usage", () => {

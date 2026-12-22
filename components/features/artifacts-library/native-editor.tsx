@@ -44,9 +44,11 @@ type State = "loading" | "enabled" | "preview" | "readonly" | "off" | "disabled"
  */
 export type NativeAvailability = Exclude<State, "off">
 
-export function ArtifactNativeEditor({ workspaceId, pageId, fallback, onStatus, onSaved, onAvailability, placeLease, editorHidden, historyPresence, handBackRef, prepareLeaveRef, leaveRef, toolbar, historyHref, realtimeChatId, agentName, agentActive, fileName }: { workspaceId: string; pageId: string; fallback: ReactNode
+export function ArtifactNativeEditor({ workspaceId, pageId, fallback, onStatus, onSaved, onAvailability, placeLease, editorHidden, historyPresence, handBackRef, prepareLeaveRef, leaveRef, toolbar, historyHref, realtimeChatId, agentName, agentActive, fileName, revision }: { workspaceId: string; pageId: string; fallback: ReactNode
   /** The file's own name (a chat attachment), shown by the editor when the stored document carries none. */
   fileName?: string
+  /** From presence: a newer version is there, so a read-only preview reads it now. */
+  revision?: string
   /** The chat's agent, as a realtime Sheet's conflict notice names it. */
   agentName?: string
   /** A realtime Sheet: the chat's agent is running a turn that was given this Sheet. */
@@ -123,7 +125,7 @@ export function ArtifactNativeEditor({ workspaceId, pageId, fallback, onStatus, 
   </div>
   if (state === "preview") return <div className="flex min-h-[520px] flex-1 flex-col overflow-hidden">
     {inHistory(<NativeCraftReaderHistory key={scope} humanId={humanId} workspaceId={workspaceId} pageId={pageId} embedded />, historyPresence)}
-    <NativeCraftPreview key={scope} humanId={humanId} workspaceId={workspaceId} pageId={pageId} />
+    <NativeCraftPreview key={scope} humanId={humanId} workspaceId={workspaceId} pageId={pageId} revision={revision} />
   </div>
   return <>
     {state === "error" ? <p role="status" className="flex flex-wrap items-center gap-2 text-sm text-muted-foreground">

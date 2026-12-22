@@ -7,7 +7,7 @@ import * as Y from "yjs"
 import { useArtifactAgentDispatch } from "@/hooks/use-artifact-agent-dispatch"
 import { useSessionSafe } from "@/hooks/use-auth"
 import { artifactDraftKey, loadArtifactDraft, writeArtifactDraft, clearArtifactDraft, artifactDraftRevision } from "@/lib/artifact-drafts"
-import { artifactsDesign, artifactsDesignHideLock, artifactsDesignPrototype, artifactsDesignShapeStyle, artifactsDesignTextStyle } from "@/lib/feature-flags"
+import { artifactsDesignHideLock, artifactsDesignPrototype, artifactsDesignShapeStyle, artifactsDesignTextStyle } from "@/lib/feature-flags"
 import { Button } from "@/components/ui/button"
 import { CreateSurface, CreateSurfaceBody, CreateSurfaceField, CreateSurfaceFooter, CreateSurfaceHeader } from "@/components/layout/create-surface"
 import { apiFetch } from "@/lib/api-fetch"
@@ -39,6 +39,8 @@ const DesignAccessDialog = dynamic(() => import("./design-access-dialog").then(m
 /** What the editor reports to the artifact frame around it: the chip, presence and who may edit. */
 export interface DesignEditorFrameState {
  ready: boolean
+ /** Design is off here: the saved document is shown and nothing can be changed. */
+ readOnly?: boolean
  version?: number
  connection: DesignConnection
  canEdit: boolean
@@ -562,7 +564,7 @@ export function DesignEditor({ workspaceId, slug, initialVersion, onFrameState }
  const checkpointVersion = design.save.isSuccess && !design.dirty ? (design.save.data as { version?: number } | undefined)?.version : undefined
  const historyFullNow = Boolean(reportData?.can_edit && [design.save.error, design.restore.error].some(error => (error as (Error & { status?: number }) | null)?.status === 413))
  const frameState: DesignEditorFrameState = {
-  ready: Boolean(reportData) && !design.query.isError && !design.readRevoked, ...(version ? { version } : {}), connection: design.connection,
+  ready: Boolean(reportData) && !design.query.isError && !design.readRevoked, ...(reportData?.read_only ? { readOnly: true } : {}), ...(version ? { version } : {}), connection: design.connection,
   canEdit: reportData?.can_edit === true, editable: design.editable, unsynced: Boolean(design.unsynced), checkpointPending: design.save.isPending,
   ...(checkpointVersion ? { checkpointVersion } : {}), historyFull: historyFullNow,
   peers: design.peers.map(peer => ({ clientId: peer.clientId, name: peer.name, color: peer.color })),
@@ -571,7 +573,6 @@ export function DesignEditor({ workspaceId, slug, initialVersion, onFrameState }
  const report = useRef(onFrameState); report.current = onFrameState
  // eslint-disable-next-line react-hooks/exhaustive-deps -- the key is the whole state
  useEffect(() => { report.current?.(frameState) }, [frameKey])
- if (!artifactsDesign()) return <p className="p-6" role="status">Design is not enabled.</p>
  if (design.readRevoked) return <p className="p-6" role="alert">{design.everRead
   ? "Page read access was removed. The local draft has been deleted where this browser could reach it."
   : "This design is not available to you. Its owner may not have shared a version with you yet, or your access changed."}</p>
@@ -642,7 +643,7 @@ export function DesignEditor({ workspaceId, slug, initialVersion, onFrameState }
    }
   } catch (error) { setCommentError(error instanceof Error ? error.message : "Comment could not be saved.") }
  }
- const statusText = version ? `Version ${version}` : historyFull ? "History full · changes kept in this browser" : design.unsynced && data.can_edit === false ? "Read only · unsent changes stay in this browser and come back when you can edit again" : design.connection === "connected" ? design.unsynced ? "Live · sending changes…" : !design.editable ? "Connected · read only" : design.dirty ? "Live · changes saved as you work" : "Live · up to date" : design.connection === "denied" ? "Access changed · reopen to continue" : design.connection === "rejected" ? "The server refused changes made in this browser (too large or invalid) · they will not sync" : design.connection === "connecting" ? "Connecting…" : "Offline · changes kept in this browser"
+ const statusText = version ? `Version ${version}` : data.read_only ? design.unsynced ? "Read only · Design editing is turned off · unsent changes stay in this browser" : "Read only · Design editing is turned off" : historyFull ? "History full · changes kept in this browser" : design.unsynced && data.can_edit === false ? "Read only · unsent changes stay in this browser and come back when you can edit again" : design.connection === "connected" ? design.unsynced ? "Live · sending changes…" : !design.editable ? "Connected · read only" : design.dirty ? "Live · changes saved as you work" : "Live · up to date" : design.connection === "denied" ? "Access changed · reopen to continue" : design.connection === "rejected" ? "The server refused changes made in this browser (too large or invalid) · they will not sync" : design.connection === "connecting" ? "Connecting…" : "Offline · changes kept in this browser"
  const sendsToAgent = Boolean(data.origin && data.can_edit)
  const banners = <>
   {historyFull && <div role="alert" className="space-y-2 border-b px-4 py-3 text-sm"><p><b>History capacity is full.</b> Another version could not be saved. Existing versions are retained and your pending work stays in this browser.</p><p>Download your local canvas and unsent feedback as a draft file to keep a copy. History is not deleted automatically.</p>{version && <Button variant="outline" onClick={() => setVersion(undefined)}>Return to live canvas</Button>}<Button variant="outline" disabled={!design.doc || Boolean(version)} onClick={downloadDraft}><Download className="size-4" />Download draft</Button><Button variant="outline" disabled={!design.doc||Boolean(version)||!human||continuing} onClick={()=>{setContinueName(`${slug} (continued)`);setContinueSlug(`design-${crypto.randomUUID().replaceAll("-","").slice(0,24)}`);setContinueError("");setContinueOpen(true)}}>Continue in a new Design</Button>{downloadError && <p className="text-destructive">{downloadError}</p>}</div>}
@@ -830,7 +831,7 @@ export function DesignEditor({ workspaceId, slug, initialVersion, onFrameState }
    </ArtifactSlot>
    <ArtifactSlot name="output" label="Output">
     {prototype && artboards.length > 0 && <ArtifactTool ref={playButton} icon={Play} label="Play prototype" text={phone ? undefined : "Play"} onClick={play} />}
-    {!phone && <DesignExportButton workspaceId={workspaceId} pageId={data.page_id} version={viewedVersion} variant="tool" />}
+    {!phone && !data.read_only && <DesignExportButton workspaceId={workspaceId} pageId={data.page_id} version={viewedVersion} variant="tool" />}
    </ArtifactSlot>
    {canChange && <ArtifactSlot name="tools" label="Design tools">
     <ArtifactTool icon={MousePointer2} label="Select and move" on />
@@ -863,7 +864,7 @@ export function DesignEditor({ workspaceId, slug, initialVersion, onFrameState }
    {layersOpen && !phone && <ArtifactSlot name="panel" label="Layers">
     <div className="flex items-center gap-2 border-b px-3 py-2 text-xs font-semibold text-muted-foreground">Layers <span className="ml-auto font-normal">{design.nodes.length}</span></div>
     <div className="flex min-h-0 flex-1 flex-col overflow-auto py-1">
-     {frames.length === 0 && <p className="px-3 py-2 text-xs text-muted-foreground">Add a screen to start designing.</p>}
+     {frames.length === 0 && <p className="px-3 py-2 text-xs text-muted-foreground">{canChange ? "Add a screen to start designing." : "No screens yet."}</p>}
      {layerList}
     </div>
    </ArtifactSlot>}
@@ -887,16 +888,16 @@ export function DesignEditor({ workspaceId, slug, initialVersion, onFrameState }
    {!design.editable && <span className="rounded bg-muted px-2 py-1 text-xs">{version ? "History" : "Read only"}</span>}
    <div className="flex -space-x-1" aria-label="People on this canvas">{design.peers.map(peer => <span key={peer.clientId} title={peer.name} className="flex size-7 items-center justify-center rounded-full border-2 border-background text-xs font-medium text-white" style={{ backgroundColor: readablePeerFill(peer.color) }}>{peer.name.slice(0, 2).toUpperCase()}</span>)}</div>
    {prototype && artboards.length > 0 && <Button ref={playButton} variant="outline" onClick={play}><Play className="size-4" />Play</Button>}
-   <Button variant="outline" onClick={() => setAccessOpen(true)}>Access</Button>
+   {!data.read_only && <Button variant="outline" onClick={() => setAccessOpen(true)}>Access</Button>}
    <Button variant="outline" onClick={() => setPanel(panel === "history" ? "properties" : "history")}>History{viewedVersion ? ` · v${viewedVersion}` : ""}</Button>
-   <DesignExportButton workspaceId={workspaceId} pageId={data.page_id} version={viewedVersion} />
+   {!data.read_only && <DesignExportButton workspaceId={workspaceId} pageId={data.page_id} version={viewedVersion} />}
    {design.editable && <Button disabled={design.save.isPending || design.connection !== "connected"} onClick={() => design.save.mutate("Saved from Design editor")}><Save className="size-4" /> Save version</Button>}
   </header>
   {banners}
   <div className="flex min-h-0 flex-1 flex-col md:flex-row">
    <aside className="flex max-h-40 shrink-0 flex-col overflow-auto border-b md:max-h-none md:w-48 md:border-b-0 md:border-r" aria-label="Layers">
     <div className="flex items-center gap-2 px-3 py-3 text-xs font-semibold uppercase tracking-wide text-muted-foreground">Screens <span className="ml-auto">{frames.length}</span></div>
-    {frames.length === 0 && <p className="px-3 pb-3 text-xs text-muted-foreground">Add a screen to start designing.</p>}
+    {frames.length === 0 && <p className="px-3 pb-3 text-xs text-muted-foreground">{canChange ? "Add a screen to start designing." : "No screens yet."}</p>}
     {layerList}
    </aside>
    <div className="relative flex min-h-96 min-w-0 flex-1 flex-col">

@@ -94,7 +94,7 @@ func TestRestoreReplayFor_RegistersTheFileMigrationsThatRewriteRows(t *testing.T
 	known := knownMigrationVersionSet()
 	for _, v := range []int{20261119163553, 20261119175019, 20261205151434, 20261205185757,
 		20261211090100, 20261211090200, 20261211090301, 20261211090401, 20261211100200,
-		20261217183356} {
+		20261217183356, 20261222003000} {
 		if RestoreReplayFor(v) == nil {
 			t.Errorf("v%d has no restore replay", v)
 		}
@@ -343,6 +343,7 @@ var restoreReplayExemptions = map[int]string{
 	20261218140810: "updates only untouched global Craft flags outside workspace bundles",
 	20261218140808: "global Craft tool defaults for an empty installation are outside workspace bundles",
 	20261218140805: "rebuilds craft_agent_message_documents to add its keys; the table is excluded from bundles (IntentExcludeRuntime), so a restore brings no rows to rewrite",
+	20261222010000: "turns on a global feature_flags default; global flag defaults are not part of a workspace bundle",
 }
 
 var (

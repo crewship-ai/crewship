@@ -82,7 +82,7 @@ packages does not revert document versions.
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `CREWSHIP_MOORING_ENABLED` | `false` | Opt in to the experimental Rust-backed human session HTTP/WS profile. Disabled registers neither session route. Published releases do not include the runtime (checked in v0.1.0-rc.4 for Linux amd64), so a server from a release does not start with this on; leave it off unless you built the runtime yourself. Startup also requires Linux suspend-aware timing; invalid enabled configuration fails closed. This flag does not grant Page access or qualify multiuser/agent acceptance. |
+| `CREWSHIP_MOORING_ENABLED` | `false` | Opt in to the experimental Rust-backed human session HTTP/WS profile. Disabled registers neither session route. Published releases do not include the runtime (checked in v0.1.0-rc.4 for Linux amd64), so on a server from a release this has no effect: the server starts with Mooring off, logs a warning, and Admin › Artifacts says why. Leave it off unless you built the runtime yourself. Startup also requires Linux suspend-aware timing; invalid enabled configuration, or a runtime that is present but fails verification, still stops startup. This flag does not grant Page access or qualify multiuser/agent acceptance. |
 | `CREWSHIP_MOORING_DELIVERY_LEASE_MS` | `5000` | Delivery authorization lease in milliseconds. Zero selects the default; explicit nonzero values must be 1–5000. A grant is timed from sending its request, so a late reply cannot extend the horizon. This operator policy cannot grant participant authority. |
 
 See the [session transport contract](/specs/mooring-session-transport) for the
@@ -1030,7 +1030,7 @@ computation is still running. Limits are per process, not shared across replicas
 | Variable | Default | Description |
 |----------|---------|-------------|
 | `CREWSHIP_ARTIFACT_PROJECTS_ENABLED` | unset | `true` forces artifact projects on for every workspace, over any workspace override or instance default. Unset or `false` does not turn them off: the `artifact_projects` feature flag decides, and it is on by default (see [Turning Projects off](/configuration/artifacts#turning-projects-off)). Existing creation policy, current credentials and Page access still apply. |
-| `CREWSHIP_ARTIFACT_DASHBOARD_DATA_ENABLED` | `false` | Enable Dashboard collection data API and original-run tools. Requires artifact projects; workspace `artifact_dashboard_data` also enables it. Current Page authority and code-manifest collection declarations still apply. |
+| `CREWSHIP_ARTIFACT_DASHBOARD_DATA_ENABLED` | `false` | Enable Dashboard collection data API and original-run tools. Requires artifact projects. The workspace flag `artifact_dashboard_data`, on by default, also enables it; `true` here forces it on for every workspace. Current Page authority and code-manifest collection declarations still apply. |
 | `CREWSHIP_ARTIFACT_DATA_RUNS_KEPT` | `20` | Finished Dashboard producer runs kept per collection (1–1000), plus the newest success and at most one extra overlapping partial failure. Running runs are never pruned, whatever the value. |
 | `CREWSHIP_ARTIFACT_DATA_RUNS_ACTIVE` | `4` | Running producer runs allowed per collection (1–64); more are refused with `409 artifact_data_run_busy`. |
 | `CREWSHIP_ARTIFACT_DATA_RUN_KEY_TTL` | `24h` | How long a finished run's idempotency key stays reserved, as a Go duration (1m–720h), unless the run is pruned first. A running run's key never expires. |

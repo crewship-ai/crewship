@@ -116,7 +116,7 @@ func TestHandleFileDownload_PermissionDeniedReplaysThroughContainer(t *testing.T
 	if got := ctr.gotCfg.User; got != "1001:1001" {
 		t.Errorf("exec user = %q, want 1001:1001 — the UID that owns the tree", got)
 	}
-	wantCmd := []string{"/usr/local/bin/crewship-sidecar", "--crew-file-read", "/crew/shared", "scripts/parse_check.sh"}
+	wantCmd := []string{"/usr/local/bin/crewship-sidecar", "--crew-file-read-direct", "/crew/shared", "scripts/parse_check.sh"}
 	if !slices.Equal(ctr.gotCfg.Cmd, wantCmd) {
 		t.Errorf("exec command = %v, want %v", ctr.gotCfg.Cmd, wantCmd)
 	}
@@ -253,7 +253,7 @@ func TestHandleFileDownload_ProtectedOutputRequiresCurrentReader(t *testing.T) {
 	if rec.Code != http.StatusConflict || strings.Contains(rec.Body.String(), "unused fixture bytes") {
 		t.Fatalf("unsupported protected read protocol served content: %d %q", rec.Code, rec.Body.String())
 	}
-	const currentCommand = "--crew-file-read-v2"
+	const currentCommand = "--crew-file-read-direct"
 	if ctr.execs != 1 || len(ctr.gotCfg.Cmd) < 2 || ctr.gotCfg.Cmd[1] != currentCommand {
 		t.Fatalf("got %d calls with %v, want one %s call", ctr.execs, ctr.gotCfg.Cmd, currentCommand)
 	}

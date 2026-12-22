@@ -6,7 +6,8 @@ import type { LibraryItem } from "../../../library-items"
 
 // The host is the real lease, save and admission owner; here it only shows
 // where it was asked to put its controls, and reports the status it is given.
-const state = vi.hoisted(() => ({ status: null as NativeCraftHostStatus | null, availability: { enabled: true, can_edit: true } as unknown, history: true }))
+const state = vi.hoisted(() => ({ status: null as NativeCraftHostStatus | null, availability: { enabled: true, can_edit: true } as unknown, history: true, read: null as unknown }))
+const ready = (text: string) => ({ status: "ready", title: "Brief", content: { schema: 3, rev: 2, content: { type: "doc", text } } })
 vi.mock("@/components/features/pages/native-craft-editor-host", async () => {
   const { useEffect } = await import("react")
   return { NativeCraftEditorHost: (props: { placeLease?: (n: React.ReactNode) => React.ReactNode; placeHistory?: (n: React.ReactNode) => React.ReactNode; onStatus?: (s: NativeCraftHostStatus) => void; editorHidden?: boolean }) => {
@@ -25,9 +26,9 @@ vi.mock("@/lib/mooring/native-read-loss", () => ({ verifyNativeReadLoss: () => P
 vi.mock("@/lib/api-fetch", () => ({ apiFetch: () => Promise.resolve({ ok: true, json: () => Promise.resolve(state.availability) }), broadcastSessionExpired: vi.fn() }))
 vi.mock("@/hooks/use-auth", () => ({ useSessionSafe: () => ({ status: "authenticated", data: { user: { id: "u1" } } }) }))
 vi.mock("@/hooks/use-document-viewer-read", () => ({
-  useDocumentViewerRead: () => ({ scopeKey: "k", refresh: vi.fn(), read: { status: "ready", title: "Brief", content: { schema: 3, rev: 2, content: { type: "doc" } } } }),
+  useDocumentViewerRead: () => ({ scopeKey: "k", refresh: vi.fn(), read: state.read }),
 }))
-vi.mock("@/components/features/pages/document-readonly/document-readonly", () => ({ DocumentReadonly: ({ accessibleLabel }: { accessibleLabel: string }) => <article aria-label={accessibleLabel}>reflowed text</article> }))
+vi.mock("@/components/features/pages/document-readonly/document-readonly", () => ({ DocumentReadonly: ({ accessibleLabel, content }: { accessibleLabel: string; content: { text: string } }) => <article aria-label={accessibleLabel}>{content.text}</article> }))
 
 import { ArtifactFrame, craftFrameStatus, NO_FRAME_CAPABILITIES, type FrameLayout } from "../../../frame"
 import { CRAFT_LOCK_RULE, CraftBody, useCraftLeaseTarget, versionLabel } from "../craft-body"
@@ -50,7 +51,7 @@ const mount = async (kind: "word" | "sheet" = "word", layout: FrameLayout = "des
   await act(async () => {})
 }
 
-beforeEach(() => { state.status = host(); state.availability = { enabled: true, can_edit: true }; state.history = true })
+beforeEach(() => { state.status = host(); state.availability = { enabled: true, can_edit: true }; state.history = true; state.read = ready("reflowed text") })
 afterEach(cleanup)
 
 describe("Craft body in the ArtifactFrame", () => {
@@ -109,6 +110,25 @@ describe("Craft body in the ArtifactFrame", () => {
     await mount("word", "phone")
     expect(screen.getByRole("article", { name: "Partner brief, saved version" })).toBeInTheDocument()
     expect(screen.getByTestId("native-host").dataset.editorHidden).toBe("true")
+  })
+
+  it("keeps the text and its place on a phone while a new version loads, and drops it when access ends", async () => {
+    const view = render(<Harness kind="word" layout="phone" />)
+    const name = "Partner brief, saved version"
+    const before = await screen.findByRole("article", { name })
+    const load = (read: unknown) => { state.read = read; view.rerender(<Harness kind="word" layout="phone" />) }
+    load({ status: "loading" })
+    // The same element, not a copy: nothing was unmounted, so the scroll position stays.
+    expect(screen.getByRole("article", { name })).toBe(before)
+    expect(before).toHaveTextContent("reflowed text")
+    load(ready("second version"))
+    expect(screen.getByRole("article", { name })).toBe(before)
+    expect(before).toHaveTextContent("second version")
+    load({ status: "denied" })
+    expect(screen.queryByRole("article", { name })).toBeNull()
+    expect(screen.getByText("You can't read this document.")).toBeInTheDocument()
+    load({ status: "loading" })
+    expect(screen.queryByText("second version")).toBeNull()
   })
 
   it("shows the editor on a phone once this person holds the lock", async () => {

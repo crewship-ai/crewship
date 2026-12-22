@@ -2344,6 +2344,40 @@ For a clarification reply against the original comment version:
 crewship page artifact reply demo COMMENT_ID --version 1 --text "Please select the current heading again" --needs-clarification
 ```
 
+### `crewship page artifact files`
+
+Photos, PDFs and other binary files are attached to a version separately from
+the manifest. The server copies them from a crew, so an artifact keeps working
+when the source changes or the crew stops. Publishing sources keeps them.
+
+```bash
+crewship page artifact files add demo --base-version 3 --crew travel --to photos --message "Trip photos" shared/trip/a.jpg shared/trip/b.jpg
+crewship page artifact files list demo
+crewship page artifact files list demo --version 4 --since 2
+crewship page artifact files status demo --to photos ./trip/a.jpg ./trip/b.jpg
+crewship page artifact files remove demo --base-version 4 --message "Drop b" photos/b.jpg
+crewship page artifact files get demo photos/a.jpg --version 4 --out a.jpg
+```
+
+- `add` copies files into a new version. A person names the source crew with
+  `--crew` and needs read access to every file. Paths are `shared/...` or
+  `<crew-id>/<agent>/...`. In an agent run, pass container paths under the
+  agent's own `/output/<agent>/` or `/crew/shared/` and no `--crew`. Files
+  must be regular files, not links.
+- `remove` drops files from a new version. Earlier versions keep them, so this
+  does not free storage.
+- `--message` names the version that `add` or `remove` makes.
+- `list` prints path, type, size and SHA-256. `--since` needs the owner or a
+  workspace administrator.
+- `get` saves one file to `--out` after checking its SHA-256. It is not
+  available in an agent run.
+- `status` compares local files with the latest version you may read and prints
+  `new`, `changed` and `same`.
+
+Limits are 32 MiB per file, 64 MiB per call, 256 files and 256 MiB per version,
+and 1 GiB per artifact across all versions. Refer to a file from a screen by its
+relative path, for example `<img src="photos/a.jpg">`.
+
 ### `crewship page artifact availability`
 
 Read whether the current workspace enables artifact projects. An unavailable or
@@ -2514,7 +2548,7 @@ running run is never removed, and a finished run's key stays reserved until 24
 hours pass or the run is pruned, whichever comes first. Agent runs that use the artifact tools cannot record runs yet; call
 these commands with a CLI token.
 
-In the Dashboard preview (`NEXT_PUBLIC_ARTIFACT_DASHBOARDS`), every value bound
+In the Dashboard preview, every value bound
 with `data-field` shows that provenance on mouse hover and keyboard focus, for
 example `Source: sales/north.revenue · Agent · updated 2026-10-28 08:00 UTC`.
 The same text is the value's accessible description (`aria-describedby`) and is
@@ -2578,8 +2612,8 @@ Schema 1 files are read unchanged. See
 
 ### `crewship page artifact slides <slug-or-id>`
 
-Read the authorized Slides projection and authored comment anchors. Both
-`artifact_projects` and `artifact_slides` must be enabled for the workspace.
+Read the authorized Slides projection and authored comment anchors.
+`artifact_projects` must be enabled for the workspace.
 The required `--version` selects an exact positive immutable code version
 (at most 9007199254740991); it never follows the latest version implicitly.
 Owners can read retained versions; shared readers can read only the current
@@ -2610,7 +2644,9 @@ accept only `slug` and the required positive `version`, without an output path.
 
 ## Design canvases (disabled by default)
 
-Design requires the server `artifacts_design` feature. Commands use current Page
+Design requires the server `artifacts_design` feature. Without it, `get`,
+`versions` and `comments` still read an existing Design and every other command
+answers `design not found`. Commands use current Page
 permissions. Agent runs use the original scoped MCP capability for read, apply,
 snapshot, versions and restore; human-only operations (create, watch, export)
 never fall back from an agent token to a saved human profile.

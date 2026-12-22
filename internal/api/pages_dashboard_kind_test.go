@@ -61,5 +61,6 @@ func TestDashboardKindUsesOwnerLatestAndReaderSharedManifest(t *testing.T) {
 	assertKind(owner, "project")
 	assertKind(reader, "dashboard")
 	t.Setenv("CREWSHIP_ARTIFACT_DASHBOARD_DATA_ENABLED", "false")
+	mustExec(t, h.db, `UPDATE feature_flags SET enabled=0 WHERE key='artifact_dashboard_data'`)
 	assertKind(reader, "project")
 }

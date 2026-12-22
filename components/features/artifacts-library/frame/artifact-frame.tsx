@@ -1,7 +1,8 @@
 "use client"
 
 import * as React from "react"
-import { ArrowLeft, Bot, ChevronDown, ChevronRight, History, Info, Link2, MessageSquare, MoreHorizontal, Share2, X } from "lucide-react"
+import Link from "next/link"
+import { ArrowLeft, ArrowUpRight, Bot, ChevronDown, ChevronRight, History, Info, Link2, MessageSquare, MoreHorizontal, Share2, X } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuShortcut, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
@@ -20,6 +21,15 @@ import { COMMON_TABS, type FrameAction, type FrameCapabilities, type FrameLayout
 
 /** One step of the path before the artifact's name (Harbor 4: every crumb a link to its level). */
 export interface FrameCrumb { label: string; onClick: () => void }
+
+/** The frame inside another page's panel (the chat): its header stays in the panel, and its layout follows the panel's width. */
+export interface FramePanel {
+  onClose: () => void
+  /** It covers the page it was opened from, so closing is the way back. */
+  covers?: boolean
+  /** The artifact's own page in Artifacts. */
+  openHref?: string
+}
 
 export interface ArtifactFrameProps {
   name: string
@@ -47,6 +57,8 @@ export interface ArtifactFrameProps {
   defaultDrawer?: string | null
   /** Tests and stories pin the layout; the app follows the viewport. */
   layout?: FrameLayout
+  /** Set by a host that shows the frame beside its own content. */
+  panel?: FramePanel
   children: React.ReactNode
 }
 
@@ -57,9 +69,23 @@ const COMMON_META: Record<(typeof COMMON_TABS)[number], { label: string; icon: t
   info: { label: "Info", icon: Info },
 }
 
-function useFrameLayout(pinned?: FrameLayout): FrameLayout {
+/** A panel's layout by its own width: below 640 px the view and output controls no longer fit beside each other. */
+export const panelLayout = (width: number): FrameLayout => width < 640 ? "phone" : width < 1024 ? "tablet" : "desktop"
+
+function useFrameLayout(pinned: FrameLayout | undefined, panel: HTMLElement | null, inPanel: boolean): FrameLayout {
   const band = useLayoutBreakpoint()
+  const [measured, setMeasured] = React.useState<FrameLayout>("phone")
+  React.useLayoutEffect(() => {
+    if (!panel) return
+    const measure = () => { if (panel.clientWidth > 0) setMeasured(panelLayout(panel.clientWidth)) }
+    measure()
+    if (typeof ResizeObserver === "undefined") return
+    const observer = new ResizeObserver(measure)
+    observer.observe(panel)
+    return () => observer.disconnect()
+  }, [panel])
   if (pinned) return pinned
+  if (inPanel) return measured
   return band === "phone" ? "phone" : band === "tablet" ? "tablet" : "desktop"
 }
 
@@ -86,12 +112,12 @@ export function StatusChip({ status, actions, foot, compact }: { status: FrameSt
   </Popover>
 }
 
-function TitleMenu({ name, kind, actions, compact, restricted }: { name: string; kind: ResolvedKind; actions: FrameAction[]; compact: boolean; restricted?: boolean }) {
+function TitleMenu({ name, kind, actions, compact, restricted, fill }: { name: string; kind: ResolvedKind; actions: FrameAction[]; compact: boolean; restricted?: boolean; /** Take the room the header has, not a share of the window. */ fill?: boolean }) {
   const label = restricted ? "Restricted artifact" : name
   return <DropdownMenu>
     <DropdownMenuTrigger asChild>
       <button type="button" aria-label={`${label}, artifact menu`} title={`${KINDS[kind.kind].label} · ${label}`}
-        className="-ml-1 inline-flex min-w-0 max-w-[44vw] items-center gap-1.5 rounded-md py-0.5 pl-1 pr-1.5 text-sm font-semibold text-foreground hover:bg-accent data-[state=open]:bg-accent coarse:min-h-[44px] md:max-w-[36vw]">
+        className={cn("-ml-1 inline-flex min-w-0 items-center gap-1.5 rounded-md py-0.5 pl-1 pr-1.5 text-sm font-semibold text-foreground hover:bg-accent data-[state=open]:bg-accent coarse:min-h-[44px]", fill ? "max-w-full" : "max-w-[44vw] md:max-w-[36vw]")}>
         {!compact && <KindTile kind={kind.kind} size="sm" neutral />}
         <span className="truncate">{label}</span>
         <ChevronDown aria-hidden className="size-3 shrink-0 text-muted-foreground" />
@@ -124,8 +150,9 @@ function TitleMenu({ name, kind, actions, compact, restricted }: { name: string;
  * edge to edge with slots floating in it, and one right drawer. What shows
  * comes from `caps` and from the drawer sections the body mounts. See FRAME.md.
  */
-export function ArtifactFrame({ name, kind, folder, trail, caps, onHome, href, onShare, presence, info, statusFoot, statusActions, signInHref, defaultDrawer = null, layout: pinned, children }: ArtifactFrameProps) {
-  const layout = useFrameLayout(pinned)
+export function ArtifactFrame({ name, kind, folder, trail, caps, onHome, href, onShare, presence, info, statusFoot, statusActions, signInHref, defaultDrawer = null, layout: pinned, panel, children }: ArtifactFrameProps) {
+  const [panelNode, setPanelNode] = React.useState<HTMLElement | null>(null)
+  const layout = useFrameLayout(pinned, panelNode, Boolean(panel))
   const phone = layout === "phone"
   const [sections, setSections] = React.useState<ReadonlyMap<string, SectionMeta>>(new Map())
   const [targets, setTargets] = React.useState<ReadonlyMap<string, HTMLElement>>(new Map())
@@ -184,7 +211,7 @@ export function ArtifactFrame({ name, kind, folder, trail, caps, onHome, href, o
   ] : []
 
   const chip = ok && caps.status ? <StatusChip status={caps.status} compact={phone} actions={statusActions} foot={statusFoot} /> : null
-  const title = <TitleMenu name={name} kind={kind} actions={actions} compact={phone} restricted={caps.access === "denied"} />
+  const title = <TitleMenu name={name} kind={kind} actions={actions} compact={phone} restricted={caps.access === "denied"} fill={Boolean(panel)} />
   const known = caps.access === "ok" || caps.access === "denied"
   const crumbs = <span className="flex min-w-0 items-center gap-1.5">
     {/* The way back on desktop and tablet: the folder the artifact lives in, or All artifacts. A phone has its back button. */}
@@ -226,9 +253,21 @@ export function ArtifactFrame({ name, kind, folder, trail, caps, onHome, href, o
   const drawerClass = layout === "desktop" ? "w-[320px] shrink-0 border-l"
     : layout === "tablet" ? "absolute inset-y-0 right-0 z-30 w-[min(360px,100%)] border-l shadow-lg" : "absolute inset-0 z-30 w-full"
 
-  return <FrameContext.Provider value={context}>
-    <SubBar title="Artifacts" ariaLabel="Artifact" section={crumbs} sectionText={caps.access === "denied" ? "Restricted artifact" : known ? name : "Artifact"} meta={phone ? undefined : chip ?? undefined} actions={headerActions}
-      leading={phone ? <Button type="button" variant="ghost" size="icon-sm" aria-label="All artifacts" onClick={onHome} className="coarse:min-h-[44px] coarse:min-w-[44px]"><ArrowLeft aria-hidden className="size-4" /></Button> : undefined} />
+  const header = panel ? <header data-slot="frame-panel-header" className="flex shrink-0 items-center gap-1 border-b px-2 py-1.5 coarse:min-h-[44px]">
+    {panel.covers && <Button type="button" variant="ghost" size="icon-sm" aria-label="Back to chat" title="Back to chat" onClick={panel.onClose} className="coarse:min-h-[44px] coarse:min-w-[44px]"><ArrowLeft aria-hidden className="size-4" /></Button>}
+    <div className="flex min-w-0 flex-1 items-center pl-1">{known ? title : <span className="font-semibold">Artifact</span>}{chip}</div>
+    <div className="flex shrink-0 items-center gap-1">
+      {headerActions}
+      {panel.openHref && <Button asChild variant="ghost" size="icon-sm" className="coarse:min-h-[44px] coarse:min-w-[44px]">
+        <Link href={panel.openHref} aria-label="Open in Artifacts" title="Open in Artifacts"><ArrowUpRight aria-hidden className="size-4" /></Link>
+      </Button>}
+      {!panel.covers && <Button type="button" variant="ghost" size="icon-sm" aria-label="Close viewer" title="Close viewer" onClick={panel.onClose} className="coarse:min-h-[44px] coarse:min-w-[44px]"><X aria-hidden className="size-4" /></Button>}
+    </div>
+  </header> : null
+
+  const frame = <>
+    {header ?? <SubBar title="Artifacts" ariaLabel="Artifact" section={crumbs} sectionText={caps.access === "denied" ? "Restricted artifact" : known ? name : "Artifact"} meta={phone ? undefined : chip ?? undefined} actions={headerActions}
+      leading={phone ? <Button type="button" variant="ghost" size="icon-sm" aria-label="All artifacts" onClick={onHome} className="coarse:min-h-[44px] coarse:min-w-[44px]"><ArrowLeft aria-hidden className="size-4" /></Button> : undefined} />}
     <div data-artifact-frame={kind.kind} data-kind-mode={kind.mode} data-layout={layout} className="relative flex min-h-0 flex-1 overflow-hidden">
       <div data-artifact-stage className="relative flex min-h-0 min-w-0 flex-1 flex-col">
         <div className="flex min-h-0 flex-1 flex-col overflow-auto">
@@ -261,5 +300,8 @@ export function ArtifactFrame({ name, kind, folder, trail, caps, onHome, href, o
         </div>
       </aside>}
     </div>
+  </>
+  return <FrameContext.Provider value={context}>
+    {panel ? <section ref={setPanelNode} aria-label="Artifact viewer" className="flex h-full w-full min-w-0 flex-col overflow-hidden bg-background">{frame}</section> : frame}
   </FrameContext.Provider>
 }

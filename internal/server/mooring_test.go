@@ -47,9 +47,21 @@ func TestMooringServerRuntimeAssetsGate(t *testing.T) {
 				return
 			}
 			_, embeddedErr := mooringassets.Inspect()
+			if errors.Is(embeddedErr, mooringassets.ErrUnavailable) {
+				// This build has no runtime: the server runs, only Mooring is off.
+				if s.mooringStartupErr != nil || !s.mooringMissing || s.mooringAssets != nil || s.apiRouter == nil || s.cfg.Mooring.Enabled {
+					t.Fatalf("missing runtime did not just turn Mooring off: %v", s.mooringStartupErr)
+				}
+				w := httptest.NewRecorder()
+				s.mux.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/v1/pages/hidden/mooring/session", nil))
+				if w.Code != http.StatusNotFound && w.Code != http.StatusMethodNotAllowed {
+					t.Fatalf("Mooring route answers without a runtime: %d", w.Code)
+				}
+				return
+			}
 			if embeddedErr != nil {
 				if s.mooringStartupErr == nil {
-					t.Fatal("enabled server accepted missing/corrupt runtime assets")
+					t.Fatal("enabled server accepted corrupt runtime assets")
 				}
 				if err := s.Start(context.Background()); err == nil || !strings.Contains(err.Error(), "Mooring runtime startup") {
 					t.Fatalf("startup did not fail before listeners: %v", err)

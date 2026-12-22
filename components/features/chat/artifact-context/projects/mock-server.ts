@@ -145,10 +145,11 @@ export function createArtifactMockServer(initial: ArtifactMockInitial): Artifact
       slug: state.slug,
       ...(state.origin !== undefined ? { origin: state.origin } : {}),
       enabled: state.enabled,
-      can_write: state.canWrite,
+      can_write: state.canWrite, can_share: state.canWrite, can_restore: state.canWrite, can_send_to_agent: state.canWrite,
       latest_version: latest().version,
       shared_version: state.sharedVersion,
       manifest: { version: shown.version, entrypoint: shown.entrypoint, files: shown.files, created_at: shown.created_at, message: shown.message, restored_from: shown.restored_from },
+      attached_files: [],
       versions: state.canWrite ? [...state.versions].reverse().map(({ version: v, entrypoint, message, actor, created_at, restored_from }) => ({ version: v, entry_point: entrypoint, message, actor, created_at, restored_from })) : [],
       comments: state.comments.map(comment => ({ ...comment, replies: comment.replies?.map(reply => ({ ...reply })) })),
     }

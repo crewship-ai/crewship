@@ -31,7 +31,6 @@ import { ChatPanel } from "../chat-panel"
 const json = (value: unknown) => new Response(JSON.stringify(value), { status: 200, headers: { "content-type": "application/json" } })
 
 beforeEach(() => {
-  vi.stubEnv("NEXT_PUBLIC_CHAT_ARTIFACT_PROJECTS", "true")
   host.sendToAgent = undefined
   chat.sendMessage.mockReset()
   global.fetch = vi.fn((input: RequestInfo | URL) => {

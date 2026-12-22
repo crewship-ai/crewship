@@ -1,0 +1,1 @@
+- **Open Word and Sheet documents no longer queue behind other writes to check access.** The server repeats that check for every open editor. It now runs as a read-only transaction and does not take the database's write lock.

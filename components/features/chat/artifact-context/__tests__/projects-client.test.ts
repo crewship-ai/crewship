@@ -53,13 +53,18 @@ describe("artifact project client", () => {
   })
 
   it("availability is true only for an explicit enabled answer", async () => {
+    const off = { enabled: false, dashboards: false }
     const spy = respond(200, { enabled: true })
-    expect(await fetchArtifactAvailability("w")).toBe(true)
+    expect(await fetchArtifactAvailability("w")).toEqual({ enabled: true, dashboards: false })
     expect(String(spy.mock.calls[0][0])).toBe("/api/v1/pages/artifacts/availability?workspace_id=w")
     respond(200, { enabled: "yes" })
-    expect(await fetchArtifactAvailability("w")).toBe(false)
+    expect(await fetchArtifactAvailability("w")).toEqual(off)
+    respond(200, { enabled: true, dashboards: true })
+    expect(await fetchArtifactAvailability("w")).toEqual({ enabled: true, dashboards: true })
+    respond(200, { enabled: false, dashboards: true })
+    expect(await fetchArtifactAvailability("w")).toEqual(off)
     respond(404, "404 page not found", "text/plain")
-    expect(await fetchArtifactAvailability("w")).toBe(false)
+    expect(await fetchArtifactAvailability("w")).toEqual(off)
   })
 
   it.each([

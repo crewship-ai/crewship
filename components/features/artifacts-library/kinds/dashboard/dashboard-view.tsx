@@ -9,8 +9,7 @@ import { useArtifactDashboardData } from "@/components/features/chat/artifact-co
 import { useArtifactDashboardRuns } from "@/components/features/chat/artifact-context/projects/use-artifact-dashboard-runs"
 import { ArtifactDrawerSection, ArtifactSlot, ArtifactTool, ArtifactToolSeparator, useArtifactFrame } from "../../frame"
 import { FullScreenTool, ProjectDrawer, VersionMenu, useKindReport, type KindReport } from "../project-parts"
-import { RuntimeGate } from "../app/app-view"
-import { runtimeMissing } from "../app/app-status"
+import { StaticViewNote, staticReason } from "@/components/features/chat/artifact-context/viewer/static-view-note"
 import { parseDashboardDatasets } from "@/lib/pages/artifact-dashboard"
 import { DATASET_MODE_LABEL, dashboardFrameStatus, dashboardFreshness, freshnessLabel, freshnessTime, maxAgeLabel, type DashboardFreshness } from "./freshness"
 
@@ -88,19 +87,25 @@ export function DashboardProjectView({ workspaceId, parts, onReport }: { workspa
   const freshness = React.useMemo(() => read.collections ? dashboardFreshness(read.collections, datasets, now, runs) : null, [read.collections, datasets, now, runs])
   // Host bindings (data-field) attribute each value; an interactive page draws its own numbers, so no per-value citation exists there.
   // Decided by what is drawn: an interactive project in comment-select mode shows the bound preview, with citations.
-  const citations = parts.previewKind === "dashboard"
+  const citations = parts.previewKind === "dashboard" || staticReason(parts) !== null
   const error = Boolean(read.error)
   useKindReport(onReport, {
     status: dashboardFrameStatus({ pending: read.pending, error, limitExceeded: read.limitExceeded, freshness, viewingOld: version.viewingOld, shown: version.shown, now }),
     canEdit: parts.canWrite && parts.maySend,
+    canWrite: parts.canWrite,
   })
-  const gate = parts.previewKind === "interactive" && runtimeMissing(data.interactive)
+  const gate = staticReason(parts)
   const label = error ? "Data unavailable" : freshness ? freshnessLabel(freshness) : "Loading data…"
 
-  return <div ref={stage} data-dashboard-stage className={cn("@container flex min-h-0 flex-1 flex-col bg-muted", phone ? "pb-28 pt-14" : "px-4 pb-6 pt-16")}>
-    <div className={cn("grid w-full gap-2 empty:hidden", phone ? "px-2" : "mx-auto max-w-6xl")}>{parts.banners}{parts.select.hint}</div>
-    <div className={cn("relative flex min-h-[480px] w-full min-w-0 flex-1 flex-col overflow-hidden bg-white", !phone && "mx-auto mt-2 max-w-6xl rounded-lg border shadow-sm")}>
-      <div ref={parts.canvasRef} className="relative min-h-0 flex-1">{gate ? <RuntimeGate /> : parts.preview}</div>
+  return <div ref={stage} data-dashboard-stage className="@container flex min-h-0 flex-1 flex-col bg-background">
+    {/* The frame's controls float in this band, so they never cover the dashboard itself. */}
+    <div aria-hidden className="h-14 shrink-0 coarse:h-[68px]" />
+    <div className="grid w-full shrink-0 gap-2 px-3 pb-2 empty:hidden">
+      {parts.banners}{parts.select.hint}
+      {gate && <StaticViewNote noun="dashboard" reason={gate} />}
+    </div>
+    <div className="relative flex min-h-0 w-full min-w-0 flex-1 flex-col overflow-hidden">
+      <div ref={parts.canvasRef} className="relative min-h-0 flex-1 bg-background">{gate ? parts.staticPreview : parts.preview}</div>
       {parts.pinCard}
     </div>
 
@@ -112,6 +117,7 @@ export function DashboardProjectView({ workspaceId, parts, onReport }: { workspa
       {parts.share}
     </ArtifactSlot>
     <ArtifactSlot name="output" label="Output">
+      {parts.select.available && <ArtifactTool icon={MessageSquarePlus} label={parts.select.on ? "Stop selecting" : "Add a comment"} text={phone ? undefined : "Comment"} on={parts.select.on} onClick={parts.select.toggle} />}
       <Popover>
         <PopoverTrigger asChild>
           <ArtifactTool icon={Clock} label={`Data freshness: ${label}`} text={<span className="inline-flex items-center gap-1">{label}<ChevronDown aria-hidden className="size-3" /></span>} />
@@ -123,9 +129,6 @@ export function DashboardProjectView({ workspaceId, parts, onReport }: { workspa
       </Popover>
       <FullScreenTool target={stage} />
     </ArtifactSlot>
-    {parts.select.available && <ArtifactSlot name="tools" label="Comment tools">
-      <ArtifactTool icon={MessageSquarePlus} label={parts.select.on ? "Stop selecting" : "Add a comment"} text={phone ? undefined : "Comment"} on={parts.select.on} onClick={parts.select.toggle} />
-    </ArtifactSlot>}
     {freshness && <ArtifactDrawerSection tab="sources" label="Sources" icon={Database} order={0}>
       <p className="px-3.5 pb-1 pt-3 text-xs text-muted-foreground">{citations
         ? "Each bound value carries its source; hover or focus a number in the dashboard to see it."

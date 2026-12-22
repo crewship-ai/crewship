@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"fmt"
@@ -83,6 +84,49 @@ func (h *ProxyHandler) AgentFiles(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, []interface{}{})
 }
 
+// LinkTargetHeader carries, from crewshipd to this package, the storage key a
+// refused link leads to (percent-encoded). It never reaches a client.
+const LinkTargetHeader = "X-Crewship-Link-Target"
+
+// openDownload asks crewshipd for the file at p, a content-route path the
+// caller may read. crewshipd never follows a symbolic link; for one it names
+// the target, which is served only when the caller may read that path too.
+// Every other outcome of a link is the 404 of a missing file, so the answer
+// does not tell where it leads.
+func (h *ProxyHandler) openDownload(ctx context.Context, fa *fileAccess, p string) (*http.Response, error) {
+	get := func(p string) (*http.Response, error) {
+		return h.ipcGet(ctx, fmt.Sprintf("/crews/%s/files/download?path=%s", url.PathEscape(fa.crewID), url.QueryEscape(p)))
+	}
+	resp, err := get(p)
+	if err != nil || resp.StatusCode != http.StatusUnprocessableEntity {
+		return resp, err
+	}
+	_ = resp.Body.Close()
+	missing := &http.Response{StatusCode: http.StatusNotFound, Header: http.Header{}, Body: http.NoBody}
+	target, err := url.PathUnescape(resp.Header.Get(LinkTargetHeader))
+	if err != nil || target == "" {
+		return missing, nil
+	}
+	d, err := fa.decide(authz.Read, target, false)
+	if err != nil {
+		return nil, err
+	}
+	if !d.Allow {
+		return missing, nil
+	}
+	file, err := get(ipcPath(fa.crewID, target))
+	if err != nil {
+		return nil, err
+	}
+	if file.StatusCode == http.StatusForbidden {
+		_ = file.Body.Close()
+		return missing, nil
+	}
+	// The file keeps the name it was asked for by.
+	file.Header.Set("Content-Disposition", resp.Header.Get("Content-Disposition"))
+	return file, nil
+}
+
 // forwardFileDownloadError maps crewshipd's download status onto the public
 // API's, preserving the distinction between absent and unreadable. Anything
 // unrecognised stays 404, which is the historical answer.
@@ -92,7 +136,7 @@ func forwardFileDownloadError(w http.ResponseWriter, status int) {
 		replyError(w, http.StatusForbidden, "File is not readable by the server")
 	case http.StatusConflict:
 		replyError(w, http.StatusConflict,
-			"File exists but could not be read — the crew container is not running")
+			"File exists but could not be read. Start or restart the crew and try again.")
 	default:
 		replyError(w, http.StatusNotFound, "File not found")
 	}
@@ -243,9 +287,7 @@ func (h *ProxyHandler) AgentFileDownload(w http.ResponseWriter, r *http.Request)
 	if !fa.require(w, authz.Read, fullPath, false) {
 		return
 	}
-	ipcPath := fmt.Sprintf("/crews/%s/files/download?path=%s", url.PathEscape(crewID.String), url.QueryEscape(fullPath))
-
-	resp, err := h.ipcGet(r.Context(), ipcPath)
+	resp, err := h.openDownload(r.Context(), fa, fullPath)
 	if err != nil {
 		replyError(w, http.StatusNotFound, "File not found")
 		return
@@ -443,8 +485,7 @@ func (h *ProxyHandler) CrewFileDownload(w http.ResponseWriter, r *http.Request) 
 	if !fa.requireContent(w, authz.Read, cleanPath) {
 		return
 	}
-	ipcPath := fmt.Sprintf("/crews/%s/files/download?path=%s", url.PathEscape(crewID), url.QueryEscape(cleanPath))
-	resp, err := h.ipcGet(r.Context(), ipcPath)
+	resp, err := h.openDownload(r.Context(), fa, cleanPath)
 	if err != nil {
 		replyError(w, http.StatusNotFound, "File not found")
 		return
