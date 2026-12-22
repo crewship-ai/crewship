@@ -56,7 +56,10 @@ For photos and documents put the files in your own `/output/<slug>/` or in
 `artifact_files_add` (paths, not bytes). Never embed them as base64. The App
 view does not display attached files yet, so do not reference them from the
 HTML. They stay when you publish sources; `artifact_files_list` shows them and
-`artifact_files_remove` drops them from a new version.
+`artifact_files_remove` drops them from a new version. A run that no person
+started, such as a scheduled or webhook run, cannot add files
+(`403 person_required`): leave the files in your folder and ask a person to
+request it in a chat with you.
 
 ## Versioned edits and comments
 

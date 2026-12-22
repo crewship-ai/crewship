@@ -321,6 +321,11 @@ func (s *artifactSourceResolver) resolveForPerson(src artifactFileSource) (resol
 func (s *artifactSourceResolver) resolveForRun(run *artifactRunAuthority, src artifactFileSource) (resolvedArtifactSource, error) {
 	none := resolvedArtifactSource{}
 	ctx := s.r.Context()
+	if unattendedRunFrom(ctx) != nil {
+		// Files need the agent's right and its person's. Nobody stands behind
+		// this run, so there is no second right to check.
+		return none, &artifactSourceError{http.StatusForbidden, "person_required", src.Path, "This run was not started by a person, so it can't add files. Nothing was saved. Ask a person to request it in a chat with you."}
+	}
 	if s.agent == "" {
 		if err := s.reader.QueryRowContext(ctx, `SELECT slug FROM agents WHERE id=? AND crew_id=? AND workspace_id=? AND deleted_at IS NULL`, run.AgentID, run.CrewID, WorkspaceIDFromContext(ctx)).Scan(&s.agent); err != nil || s.agent == "" {
 			return none, errArtifactProjectAccess
@@ -341,10 +346,6 @@ func (s *artifactSourceResolver) resolveForRun(run *artifactRunAuthority, src ar
 	key := contentKey(run.CrewID, out.file)
 	if err := artifactSourcePlace(run.CrewID, key, src.Path); err != nil {
 		return none, err
-	}
-	if unattendedRunFrom(ctx) != nil {
-		// No person stands behind this run; its own folders are the limit.
-		return out, nil
 	}
 	access, err := s.personAccess(run.CrewID)
 	if err != nil {
@@ -532,10 +533,15 @@ func (h *PageHandler) ChangeArtifactFiles(w http.ResponseWriter, r *http.Request
 // errArtifactFilesReplied: the response is already written.
 var errArtifactFilesReplied = errors.New("response already written")
 
-// artifactFilesImportTimeout bounds the copying of one request, which holds one
-// of the server's few upload slots. It is shorter than the 120 seconds an
-// agent's call waits, so that the agent gets this answer. A test seam.
+// artifactFilesImportTimeout bounds one import: waiting for a place and
+// copying. It is shorter than the 120 seconds an agent's call waits, so that
+// the agent gets this answer. A test seam.
 var artifactFilesImportTimeout = 100 * time.Second
+
+// artifactFilesImportSlots are the imports that copy at the same time. They are
+// apart from artifactUploadSlots, so a long copy does not hold up the creation
+// of documents or the saving of drafts.
+var artifactFilesImportSlots = make(chan struct{}, 2)
 
 func (h *PageHandler) importArtifactFiles(w http.ResponseWriter, r *http.Request, k artifacts.VersionKey, p artifactFilesChange, apply func([]artifacts.AttachedFile) error) error {
 	if h.crewFiles == nil || h.storagePath == "" {
@@ -554,13 +560,19 @@ func (h *PageHandler) importArtifactFiles(w http.ResponseWriter, r *http.Request
 	if err = h.artifactProjectStore(r.Context()).CheckFiles(r.Context(), k, targets, artifactAuditProbe(h.artifactProjectAuthority(r, k, true, false))); err != nil {
 		return err
 	}
-	release, ok := acquireArtifactUpload(w, r)
-	if !ok {
-		return errArtifactFilesReplied
-	}
-	defer release()
 	ctx, cancel := context.WithTimeout(r.Context(), artifactFilesImportTimeout)
 	defer cancel()
+	// Out of time, as opposed to a caller who left.
+	late := func() bool { return r.Context().Err() == nil && errors.Is(ctx.Err(), context.DeadlineExceeded) }
+	select {
+	case artifactFilesImportSlots <- struct{}{}:
+		defer func() { <-artifactFilesImportSlots }()
+	case <-ctx.Done():
+		if late() {
+			return &artifactSourceError{http.StatusGatewayTimeout, "artifact_files_timeout", "", "The server is still copying files for other artifacts, so nothing was saved. Try again in a few minutes."}
+		}
+		return ctx.Err()
+	}
 	stage, err := newArtifactFileStage(h.db, h.logger, h.storagePath, k.WorkspaceID)
 	if err != nil {
 		return err
@@ -568,7 +580,7 @@ func (h *PageHandler) importArtifactFiles(w http.ResponseWriter, r *http.Request
 	defer stage.discard()
 	for i, f := range p.Add {
 		if err = h.stageArtifactFile(ctx, stage, f, sources[i]); err != nil {
-			if r.Context().Err() == nil && errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			if late() {
 				return &artifactSourceError{http.StatusGatewayTimeout, "artifact_files_timeout", f.Source.Path, "Copying the files took too long, so nothing was saved. Try again with fewer files at once."}
 			}
 			return err
