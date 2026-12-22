@@ -32,6 +32,9 @@ The server keeps a Sheet as an xlsx workbook, so the seed uploads
 `sheet/*.xlsx`. Convert each native document with openpyxl (values, formulas,
 bold text, number formats and column widths); a native document whose cell
 indices are zero-based starts at B2 when its first cell is (1, 1).
+openpyxl leaves the result of a formula empty and a viewer does not calculate
+it, so copy each result from the native document into the cell's `<v>`.
+`TestShowcaseSheetsStoreFormulaResults` compares the two.
 
 Artifact manifests, data batches and Design operations are authored by hand.
 
