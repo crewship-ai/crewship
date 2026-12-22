@@ -409,7 +409,7 @@ func TestFolderPropose_AcceptOnlyByAHumanEditor(t *testing.T) {
 }
 
 // Flag off: a folder's propose level is ignored, and a page grant's propose
-// works as before with no agent-run audit.
+// works as before, recorded under its consent.
 func TestFolderPropose_FlagOffPageGrantUnchanged(t *testing.T) {
 	f, h, token, intent := iterationFixtureFor(t, func(f *artifactPrincipalFixture, intent *documents.IterationIntent) {
 		mustExec(t, f.rig.db, `UPDATE documents SET schema_version=? WHERE page_id=?`, documents.FormattedSchema, intent.PageID)
@@ -422,9 +422,7 @@ func TestFolderPropose_FlagOffPageGrantUnchanged(t *testing.T) {
 	if w := folderPropose(t, f, h, token, intent.PageID, "grant-proposal"); w.Code != 200 {
 		t.Fatalf("flag off page-grant proposal: %d %s", w.Code, w.Body)
 	}
-	if rows := kindAuditRows(t, f); len(rows) != 0 {
-		t.Fatalf("flag off audited: %+v", rows)
-	}
+	wantKindAudit(t, f, map[string]string{intent.PageID + "/propose": "consented"})
 	if n := runAccessRows(t, f); n != 0 {
 		t.Fatalf("flag off charged the run read limit: %d", n)
 	}

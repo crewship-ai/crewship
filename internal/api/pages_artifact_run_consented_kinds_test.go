@@ -22,7 +22,7 @@ import (
 // iteration consent) with the flag on, because that consent binds the targets,
 // base revision and lease of every write. With the flag on each access is
 // still audited as artifact.agent_run_accessed with its human, in the access's
-// own transaction and failing closed; with the flag off nothing changes.
+// own transaction and failing closed, with the flag off too.
 
 func agentAccessModesOn(t *testing.T, f *artifactPrincipalFixture) {
 	t.Helper()
@@ -166,13 +166,11 @@ func TestRunScopeSheet_AuditFailsClosed(t *testing.T) {
 	}
 }
 
-func TestRunScopeSheet_FlagOffUnchanged(t *testing.T) {
+func TestRunScopeSheet_FlagOffIsAuditedToo(t *testing.T) {
 	g := newSheetRunRig(t, false)
 	wantCode(t, g.call(sheetRunRead), 200, "mandated read")
 	wantCode(t, g.call(sheetRunApply), 200, "mandated write")
-	if rows := kindAuditRows(t, g.f); len(rows) != 0 {
-		t.Fatalf("flag off wrote agent-run audit records: %+v", rows)
-	}
+	wantKindAudit(t, g.f, map[string]string{"grid-run-page/read": "consented", "grid-run-page/write": "consented"})
 }
 
 func newMooringRunRig(t *testing.T, flagOn bool) (*artifactPrincipalFixture, func(string) *httptest.ResponseRecorder) {
@@ -242,13 +240,11 @@ func TestRunScopeMooring_AuditFailsClosed(t *testing.T) {
 	}
 }
 
-func TestRunScopeMooring_FlagOffUnchanged(t *testing.T) {
+func TestRunScopeMooring_FlagOffIsAuditedToo(t *testing.T) {
 	f, call := newMooringRunRig(t, false)
 	wantCode(t, call(mooringRunRead), 200, "mandated read")
 	wantCode(t, call(mooringRunCommand), 200, "mandated command")
-	if rows := kindAuditRows(t, f); len(rows) != 0 {
-		t.Fatalf("flag off wrote agent-run audit records: %+v", rows)
-	}
+	wantKindAudit(t, f, map[string]string{"mooring-run-page/read": "consented", "mooring-run-page/write": "consented"})
 }
 
 // A Document (Word) created and drafted under its creation consent: the

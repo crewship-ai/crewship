@@ -100,3 +100,19 @@ func TestAgentFileNeverReplacesTheMessagesDocument(t *testing.T) {
 		})
 	}
 }
+
+// Without its record the read gives nothing away.
+func TestAgentFileReadWithoutItsRecordReturnsNothing(t *testing.T) {
+	s := newSheetITScenario(t)
+	mustExec(t, s.f.rig.db, `INSERT OR IGNORE INTO agent_files(agent_id,page_id,workspace_id,added_by,added_at) VALUES(?,?,?,?,'2026-11-26T00:00:00Z')`, s.f.a.AgentID, "sheet-own", s.f.a.WorkspaceID, s.f.a.HumanUserID)
+	s.send("What is in my strategy Sheet?", false)
+	call := s.agent()
+	mustExec(t, s.f.rig.db, `CREATE TRIGGER no_read_record BEFORE INSERT ON journal_entries WHEN NEW.entry_type='`+string(journal.EntryArtifactSheetRead)+`' BEGIN SELECT RAISE(ABORT,'audit unavailable'); END`)
+	if text, refused := s.read(call, map[string]any{"command": "document.inspect", "params": map[string]any{}}); !refused || strings.Contains(text, `"name":"L"`) {
+		t.Fatalf("read without a record: %v %s", refused, text)
+	}
+	mustExec(t, s.f.rig.db, `DROP TRIGGER no_read_record`)
+	if text, refused := s.read(call, map[string]any{"command": "document.inspect", "params": map[string]any{}}); refused || !strings.Contains(text, `"name":"L"`) {
+		t.Fatalf("the next read: %s", text)
+	}
+}

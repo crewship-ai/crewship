@@ -299,7 +299,7 @@ func TestRunScopeDesign_AuditFailsClosed(t *testing.T) {
 }
 
 // Flag off: an attached Design is unreachable without the exact-run consent,
-// as today, and nothing is audited.
+// as today; a read under that consent is audited.
 func TestRunScopeDesign_FlagOffUnchanged(t *testing.T) {
 	g := newDesignRunRig(t)
 	id := g.design(t, g.f.a.HumanUserID, "MEMBER", "design-flag-off")
@@ -312,9 +312,11 @@ func TestRunScopeDesign_FlagOffUnchanged(t *testing.T) {
 	if w := g.designTool("design_get", "@"+id, `{}`); w.Code != 200 {
 		t.Fatalf("flag off consent read: %d %s", w.Code, w.Body)
 	}
-	if rows := runAuditRows(t, g); len(rows) != 0 {
-		t.Fatalf("flag off wrote agent-run audit records: %+v", rows)
+	rows := runAuditRows(t, g)
+	if len(rows) != 1 {
+		t.Fatalf("flag off consent read: %+v", rows)
 	}
+	g.wantAudit(t, rows[0], id, runReachConsented, "read")
 }
 
 // Amendment 7 with role-only edit: a workspace ADMIN who holds only a read

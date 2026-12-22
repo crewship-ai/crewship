@@ -141,3 +141,59 @@ func TestPageProjectMadeInOneOfTwoLiveChats(t *testing.T) {
 		}
 	}
 }
+
+// step starts one step of a routine; person is who started the routine.
+func (f *pageProjectPersonFixture) step(t *testing.T, id, routine, person string) {
+	t.Helper()
+	metadata := map[string]any{"pipeline_run_id": routine, "step_id": id}
+	if person != "" {
+		metadata[runauthority.StarterKey] = person
+	}
+	f.journal(t, id, "run.started", map[string]any{"trigger_type": "ROUTINE", "host_admitted": true, "chat_id": "step-" + id, "metadata": metadata})
+}
+
+// A routine a person starts opens a page's source only when that person may
+// edit it. A schedule or a webhook has no such person.
+func TestPageProjectFollowsThePersonWhoStartedTheRoutine(t *testing.T) {
+	for person, want := range map[string]int{"insider": 200, "editor": 200, "outsider": 403, "boss": 403, "": 200} {
+		t.Run("starter "+person, func(t *testing.T) {
+			f := newPageProjectPersonFixture(t)
+			f.step(t, "s1", "routine", person)
+			read, save := f.call("read", "health", 0), f.call("save", "health", 1)
+			if read.Code != want || save.Code != want {
+				t.Errorf("read %d, save %d, want %d: %s %s", read.Code, save.Code, want, read.Body, save.Body)
+			}
+			if audits := f.audited(t, person, "write"); person != "" && (audits == 1) != (want == 200) {
+				t.Errorf("recorded %d writes", audits)
+			}
+		})
+	}
+	t.Run("access revoked while it runs", func(t *testing.T) {
+		f := newPageProjectPersonFixture(t)
+		f.step(t, "s1", "routine", "insider")
+		mustExec(t, f.h.db, `UPDATE users SET access_revoked_at='2999-01-01T00:00:00Z' WHERE id='insider'`)
+		if w := f.call("read", "health", 0); w.Code != 403 {
+			t.Fatalf("%d %s", w.Code, w.Body)
+		}
+	})
+}
+
+// A later step finishes the page an earlier step of the same routine run made;
+// another run of the routine does not.
+func TestPageProjectMadeInAnEarlierStep(t *testing.T) {
+	f := newPageProjectPersonFixture(t)
+	f.step(t, "s1", "routine-1", "outsider")
+	f.create(t, "Fresh")
+	f.end(t, "s1")
+	mustExec(t, f.h.db, `UPDATE pages SET created_at=? WHERE slug='fresh'`, tsformat.Format(time.Now().Add(-time.Second)))
+	mustExec(t, f.h.db, `UPDATE journal_entries SET ts=? WHERE trace_id='s1' AND entry_type='run.started'`, tsformat.Format(time.Now().Add(-time.Minute)))
+	f.step(t, "s2", "routine-1", "outsider")
+	if w := f.call("init", "fresh", 0); w.Code != 200 {
+		t.Fatalf("the same routine run: %d %s", w.Code, w.Body)
+	}
+	f.end(t, "s2")
+	f.step(t, "s3", "routine-2", "outsider")
+	if w := f.call("read", "fresh", 0); w.Code != 403 {
+		t.Fatalf("another routine run: %d %s", w.Code, w.Body)
+	}
+}

@@ -292,7 +292,14 @@ starts already-referenced runs the ordinary way, binding nothing.
   that derives run tokens for any agent and run of the crew. Such a run reads
   only artifacts its agent holds its own live grant on, or non-private pages
   of a folder that lets its crew's agents read, never Personal artifacts and
-  never anything through a role, at most `run_read_limit` distinct artifacts
+  never anything through a role. A routine a person started also needs that
+  person's own access, checked on every use: they must be able to read the
+  artifact as an ordinary member (access held only through the ADMIN or OWNER
+  role does not count), and to edit it for a write or for an unshared latest
+  version. It ends when they lose that access, leave, are suspended, become
+  restricted or have their access revoked. For a schedule only the creator's
+  standing above is checked, not their access to each artifact. Such a run
+  reaches at most `run_read_limit` distinct artifacts
   per run (429 `artifact_run_limit`). It writes only through a live `write`
   grant the artifact's owner gave the agent on that artifact, never through a
   folder, and it does not create, share, restore, comment or touch dashboard
@@ -336,7 +343,10 @@ starts already-referenced runs the ordinary way, binding nothing.
   a folder with `folder`). A Docs proposal is recorded with operation
   `propose`, never `write`.
   A run without a human has no user on the record; its metadata names the
-  trigger and source, and a scheduled run also its `schedule_id`.
+  trigger and source, a scheduled run also its `schedule_id`, and a routine a
+  person started that person as `started_by_user_id`.
+  With the flag off, an access under an exact-run consent or mandate is
+  recorded the same way.
   Reads and writes are recorded once per run and artifact, creates every
   time. Native Craft tasks are not covered. An agent opening the project source
   of its crew's Page for a person is recorded the same way, with reach `crew`,

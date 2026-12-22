@@ -113,13 +113,14 @@ func artifactAuditProbeContext(ctx context.Context) context.Context {
 	return context.WithValue(ctx, artifactAuditProbeKey{}, true)
 }
 
-// recordConsentedRunAccess audits a flag-on chat run's access to an artifact
+// recordConsentedRunAccess audits a chat run's access to an artifact
 // that it reaches only through its kind's own exact-run consent: a GridCraft
 // (Sheet) or Mooring mandate, or a Document drafting or iteration consent.
 // Those kinds keep their consent path with the flag on, because their writes
 // are bound to a mandate's targets, base revision and lease; the access is
-// still intersected with the human as an ordinary member and audited in the
-// access's own transaction, failing closed. With the flag off it does nothing.
+// audited in its own transaction, failing closed. With the flag on it is also
+// intersected with the human as an ordinary member; with it off the consent
+// alone decides, as before, and the access is recorded all the same.
 func (h *PageHandler) recordConsentedRunAccess(ctx context.Context, tx *sql.Tx, a *artifactRunAuthority, pageID, operation string) error {
 	return h.recordKindRunAccess(ctx, tx, a, pageID, runReachConsented, operation)
 }
@@ -130,11 +131,17 @@ func (h *PageHandler) recordKindRunAccess(ctx context.Context, tx *sql.Tx, a *ar
 	if tx != nil {
 		ctx = context.WithValue(ctx, pageAuthReaderKey{}, tx)
 	}
-	if a == nil || !h.artifactRunModesOn(ctx, a.WorkspaceID) {
+	if a == nil {
 		return nil
 	}
 	if tx == nil {
 		return errors.New("agent run artifact audit needs the access transaction")
+	}
+	if !h.artifactRunModesOn(ctx, a.WorkspaceID) {
+		if reach == runReachCreated {
+			return nil // document_creations already names the run and its human
+		}
+		return recordAgentRunArtifactAccess(ctx, tx, a, pageID, reach, operation)
 	}
 	viewer, err := h.delegableViewer(ctx, a.WorkspaceID, a.HumanUserID)
 	if err != nil {

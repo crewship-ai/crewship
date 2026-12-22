@@ -10,6 +10,7 @@ import (
 	"github.com/crewship-ai/crewship/internal/artifactrun"
 	"github.com/crewship-ai/crewship/internal/featureflags"
 	"github.com/crewship-ai/crewship/internal/journal"
+	"github.com/crewship-ai/crewship/internal/runauthority"
 )
 
 // EntryArtifactRunCapabilityWithheld records that a scheduled routine step
@@ -43,7 +44,8 @@ var withheldJournaled artifactrun.Once
 // when an agent invoked the run or authored the routine. Otherwise:
 //
 //   - a person's own start (UI, CLI or API, admitted as routine.run or
-//     routine.batch, trigger manual): yes, as a routine run;
+//     routine.batch, trigger manual): yes, as a routine run that also needs
+//     this person's own access to each artifact;
 //   - the host's own fire of a schedule (the cron scheduler or the
 //     schedule's "run now"): yes, as a scheduled run, only when a person
 //     created or last changed what the schedule runs and, checked now at
@@ -217,6 +219,18 @@ func revokedSince(revokedAt, setAt string) bool {
 	r, err1 := time.Parse(time.RFC3339Nano, revokedAt) // tsformat:allow: comparing two stored instants; nothing is written
 	s, err2 := time.Parse(time.RFC3339Nano, setAt)     // tsformat:allow: comparing two stored instants; nothing is written
 	return err1 != nil || err2 != nil || !r.Before(s)
+}
+
+// routineStepMetadata is what the host records with a step's run start. It
+// names the person who started the routine, whose own access then bounds what
+// the step's agent reaches (runauthority.RoutineStarter). A schedule's fire is
+// nobody's own start, also when a person pressed "run now".
+func routineStepMetadata(req AgentStepRequest) map[string]interface{} {
+	metadata := map[string]interface{}{"pipeline_id": req.PipelineID, "pipeline_run_id": req.PipelineRunID, "step_id": req.StepID}
+	if req.InvokingUserID != "" && req.TriggeredVia != TriggeredViaSchedule {
+		metadata[runauthority.StarterKey] = req.InvokingUserID
+	}
+	return metadata
 }
 
 // recordRoutineArtifactRun records a routine step's run as a run without a

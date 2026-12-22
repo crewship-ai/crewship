@@ -12,6 +12,7 @@ import (
 
 	"github.com/crewship-ai/crewship/internal/database"
 	"github.com/crewship-ai/crewship/internal/journal"
+	"github.com/crewship-ai/crewship/internal/runauthority"
 	"github.com/crewship-ai/crewship/internal/testutil"
 )
 
@@ -641,4 +642,19 @@ type countingQuerier struct {
 func (c countingQuerier) QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row {
 	*c.n++
 	return c.q.QueryRowContext(ctx, query, args...)
+}
+
+// The step's recorded start names the person who started the routine, and
+// nobody for a schedule's fire, whoever pressed "run now".
+func TestRoutineStepMetadataNamesTheStarter(t *testing.T) {
+	for _, tc := range []struct {
+		via  TriggeredVia
+		user string
+		want any
+	}{{TriggeredViaManual, "person", "person"}, {TriggeredViaCallPipeline, "person", "person"}, {TriggeredViaSchedule, "person", nil}, {TriggeredViaWebhook, "", nil}} {
+		got := routineStepMetadata(AgentStepRequest{PipelineID: "p", PipelineRunID: "r", StepID: "s", TriggeredVia: tc.via, InvokingUserID: tc.user})
+		if got[runauthority.StarterKey] != tc.want || got["pipeline_run_id"] != "r" {
+			t.Errorf("%s: %v", tc.via, got)
+		}
+	}
 }

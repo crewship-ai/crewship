@@ -22,12 +22,15 @@ const runReachCrew = "crew"
 const pageProjectPersonText = "The person you are working for may not edit this Page, so its source and unpublished draft are not read or changed for them. Its owner or a workspace admin can give them Edit."
 
 // projectAgentRun is one live run of the agent that works for a person: they
-// started it, or it was handed on from a run they started, which origin names.
+// started it, it is a step of a routine they started, which routine names, or
+// it was handed on from a run they started, which origin names.
 // Runs no person asked for (a schedule, a webhook) are not here: they act with
 // the crew's own authority. A run that came from a person who can no longer be
 // confirmed has no person and may do nothing.
 type projectAgentRun struct {
-	id, person, chat, origin string
+	id, person, chat, origin, routine string
+	// starter: person started the routine, rather than asked in a chat.
+	starter bool
 }
 
 // projectAgentRunSQL reads the agent's started runs that have no recorded end.
@@ -81,6 +84,10 @@ func (h *PageHandler) projectAgentRuns(ctx context.Context, workspace, agent, ru
 			}
 			if r.person == "" && payload.Missing {
 				r.person = payload.Creator
+			}
+			if r.person == "" && r.origin == "" {
+				starter := runauthority.RoutineStarter([]byte(raw))
+				r.person, r.routine, r.starter = starter.UserID, starter.RoutineRunID, starter.UserID != ""
 			}
 			if r.person != "" || r.origin != "" || payload.Missing {
 				out = append(out, r)
@@ -141,27 +148,30 @@ func (h *PageHandler) projectAgentCallingRun(r *http.Request, workspace, crew, a
 
 // projectAgentMay decides whether the agent may open or change this page's
 // source for the people it works for: each of them edits the page themselves,
-// or the agent made the page in the same chat and nobody has edited it since.
+// or the agent made the page in the same chat or routine run and nobody has edited it since.
 func (h *PageHandler) projectAgentMay(ctx context.Context, actor *projectAgent, rec *pageRecord) (bool, error) {
 	for _, run := range actor.runs {
 		if run.person == "" {
 			return false, nil
 		}
-		role, err := h.liveContentHumanRole(ctx, actor.WorkspaceID, run.person)
-		if errors.Is(err, sql.ErrNoRows) {
-			return false, nil
+		var may, live bool
+		var err error
+		if run.starter {
+			may, live, err = h.routineStarterMay(ctx, actor.WorkspaceID, run.id, run.person, rec, true)
+		} else {
+			may, live, err = h.runPersonMay(ctx, actor.WorkspaceID, run.person, rec, true)
 		}
 		if err != nil {
 			return false, err
 		}
-		if h.mayEditSpec(context.WithValue(ctx, ctxRole, role), actor.WorkspaceID, run.person, role, rec) {
+		if may {
 			continue
 		}
-		if role == "" {
+		if !live {
 			return false, nil
 		}
 		var made bool
-		if err := h.pageAuthReader(ctx).QueryRowContext(ctx, projectMadeInChatSQL, rec.ID, actor.WorkspaceID, run.chat, actor.AgentID, run.id, run.origin).Scan(&made); err != nil {
+		if err := h.pageAuthReader(ctx).QueryRowContext(ctx, projectMadeInChatSQL, rec.ID, actor.WorkspaceID, run.chat, actor.AgentID, run.id, run.origin, run.routine).Scan(&made); err != nil {
 			return false, err
 		}
 		if !made {
@@ -173,17 +183,19 @@ func (h *PageHandler) projectAgentMay(ctx context.Context, actor *projectAgent, 
 
 // projectMadeInChatSQL: no person has authored the page, this agent did (or
 // the setup agent, which is not recorded on a page it makes for another crew),
-// and it did so for this chat, or for the request the work was handed on from.
+// and it did so for this chat or routine run, or for the request the work was handed on from.
 // The record of the page's creation names the chat. A page without that record
 // (an older sidecar) counts only when this was the agent's one live run at the
 // moment the page was created: with two, nothing says which of them made it.
-// Arguments: page, workspace, chat, agent, run, origin.
+// Arguments: page, workspace, chat, agent, run, origin, routine run.
 var projectMadeInChatSQL = `WITH mine(id) AS (
   SELECT ?5
   UNION SELECT c.trace_id FROM journal_entries c INDEXED BY idx_journal_run_started_chat
    WHERE ?3<>'' AND c.entry_type='run.started' AND json_valid(c.payload) AND json_extract(c.payload, '$.chat_id')=?3 AND c.trace_id IS NOT NULL
   UNION SELECT o.trace_id FROM journal_entries o
-   WHERE ?6<>'' AND o.agent_id=?4 AND o.entry_type='run.started' AND json_valid(o.payload) AND json_extract(o.payload, '$.chat_origin_id')=?6 AND o.trace_id IS NOT NULL),
+   WHERE ?6<>'' AND o.agent_id=?4 AND o.entry_type='run.started' AND json_valid(o.payload) AND json_extract(o.payload, '$.chat_origin_id')=?6 AND o.trace_id IS NOT NULL
+  UNION SELECT s.trace_id FROM journal_entries s
+   WHERE ?7<>'' AND s.agent_id=?4 AND s.entry_type='run.started' AND json_valid(s.payload) AND json_extract(s.payload, '$.host_admitted') AND json_extract(s.payload, '$.metadata.pipeline_run_id')=?7 AND s.trace_id IS NOT NULL),
  made(run,chat) AS (
   SELECT json_extract(a.metadata,'$.run_id'),json_extract(a.metadata,'$.chat_id') FROM audit_logs a
    WHERE a.entity_type='page' AND a.entity_id=?1 AND a.workspace_id=?2 AND a.action='` + auditActionAgentRunArtifactAccess + `'

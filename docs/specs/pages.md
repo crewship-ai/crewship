@@ -307,12 +307,13 @@ between is refused with 403 and stores nothing (A10).
 
 An agent reaches the project source of a Page through the crew that owns it.
 When it works for a person, that person must also be able to edit the Page, or
-the agent made the Page in the same chat and no person has edited it. When the
-chat that made it cannot be told apart from another live one, it does not count.
-The access
-is audited as `artifact.agent_run_accessed` with reach `crew`. Work handed on to
-another agent or a routine stays the work of the person who asked: the run
-carries where it came from, and when that person can no longer be confirmed the
+the agent made the Page in the same chat or routine run and no person has edited
+it. When the chat that made it cannot be told apart from another live one, it
+does not count. The access is audited as `artifact.agent_run_accessed` with
+reach `crew`. Work handed on to another agent or a routine stays the work of the
+person who asked: the run carries where it came from. A routine a person started
+follows that person in each step; the host records them with the step's start.
+In both cases, when that person can no longer be confirmed the
 source stays closed. A run no person asked for keeps the crew's authority.
 
 A person who gives themselves Edit is named in the record of the change that did
@@ -952,7 +953,9 @@ owner on 2026-11-13.
    recorded again. Every create is recorded. If the row cannot be written, or
    is silently dropped, the access is refused. Pre-checks and capability
    probes record nothing; only the transaction that performs the access does,
-   so refused accesses and the flag off record nothing. Like admin reads of
+   so refused accesses record nothing. With the flag off, an access under an
+   exact-run consent or mandate is recorded with reach `consented`. A routine a
+   person started names them as `started_by_user_id`. Like admin reads of
    private artifacts, these rows live only in the audit log, never the
    workspace journal, so the audit listing's private-artifact audience filter
    applies: `crewship audit --action artifact.agent_run_accessed -f json`
