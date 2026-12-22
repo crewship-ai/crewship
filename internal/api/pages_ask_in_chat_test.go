@@ -1,14 +1,19 @@
 package api
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/crewship-ai/crewship/internal/chatbridge"
+	"github.com/crewship-ai/crewship/internal/pages"
+	"github.com/crewship-ai/crewship/internal/tsformat"
 )
 
 // A question about the person's own artifact needs no grant to the agent: the
@@ -22,12 +27,12 @@ func TestAskInChat_RunReadsTheAskedArtifactOnly(t *testing.T) {
 	if _, err := pages.ResolvePageChatContext(t.Context(), g.f.a.WorkspaceID, g.f.a.HumanUserID, g.f.a.AgentID, "ask-own"); !errors.Is(err, chatbridge.ErrPageChatAccess) {
 		t.Fatalf("baseline: the agent has no grant of its own, got %v", err)
 	}
-	page, err := pages.ResolvePageAsk(t.Context(), g.f.receipt, "ask-own")
+	page, err := pages.ResolvePageAsk(t.Context(), g.f.receipt, "ask-own", 0)
 	if err != nil || page.PageID != asked || page.Slug != "ask-own" || page.WorkspaceID != g.f.a.WorkspaceID {
 		t.Fatalf("own artifact refused: %+v %v", page, err)
 	}
 	for i := 0; i < 2; i++ { // an exact retry is the same question
-		if err := pages.RecordPageAsk(t.Context(), g.f.receipt, g.f.a.MessageID, asked); err != nil {
+		if err := pages.RecordPageAsk(t.Context(), g.f.receipt, g.f.a.MessageID, asked, 1); err != nil {
 			t.Fatal("record", i, err)
 		}
 	}
@@ -81,10 +86,10 @@ func TestAskInChat_Refusals(t *testing.T) {
 			g := newRunScopeRig(t)
 			id := g.create(t, g.f.a.HumanUserID, "MEMBER", "ask-own")
 			tc.setup(t, g)
-			if _, err := g.router.pages.ResolvePageAsk(t.Context(), g.f.receipt, "ask-own"); !errors.Is(err, chatbridge.ErrPageChatAccess) {
+			if _, err := g.router.pages.ResolvePageAsk(t.Context(), g.f.receipt, "ask-own", 0); !errors.Is(err, chatbridge.ErrPageChatAccess) {
 				t.Fatalf("resolve: %v", err)
 			}
-			if err := g.router.pages.RecordPageAsk(t.Context(), g.f.receipt, g.f.a.MessageID, id); !errors.Is(err, chatbridge.ErrPageChatAccess) {
+			if err := g.router.pages.RecordPageAsk(t.Context(), g.f.receipt, g.f.a.MessageID, id, 1); !errors.Is(err, chatbridge.ErrPageChatAccess) {
 				t.Fatalf("record: %v", err)
 			}
 			if got := artifactRefRows(t, g.f, `SELECT page_id FROM craft_agent_message_documents`); len(got) != 0 {
@@ -103,7 +108,7 @@ func TestAskInChat_RoleOnlyReachIsNotPassedOn(t *testing.T) {
 			})
 			id := g.create(t, g.f.rig.adminID, "OWNER", "ask-others")
 			mustExec(t, g.f.rig.db, `UPDATE pages SET private_audience=0 WHERE id=?`, id)
-			if _, err := g.router.pages.ResolvePageAsk(t.Context(), g.f.receipt, "ask-others"); !errors.Is(err, chatbridge.ErrPageChatAccess) {
+			if _, err := g.router.pages.ResolvePageAsk(t.Context(), g.f.receipt, "ask-others", 0); !errors.Is(err, chatbridge.ErrPageChatAccess) {
 				t.Fatalf("role-only reach was handed to the agent: %v", err)
 			}
 			if ask := askInChatAdvice(t, g, role, "ask-others"); len(ask.Agents) != 0 || ask.Reason != pageAskRoleOnly {
@@ -111,7 +116,7 @@ func TestAskInChat_RoleOnlyReachIsNotPassedOn(t *testing.T) {
 			}
 			// Their own artifact works as for anybody else.
 			g.create(t, g.f.a.HumanUserID, role, "ask-own")
-			if _, err := g.router.pages.ResolvePageAsk(t.Context(), g.f.receipt, "ask-own"); err != nil {
+			if _, err := g.router.pages.ResolvePageAsk(t.Context(), g.f.receipt, "ask-own", 0); err != nil {
 				t.Fatalf("own artifact: %v", err)
 			}
 		})
@@ -199,5 +204,221 @@ func TestListChats_CallerParticipates(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// ask records the run's message as a question about version (0: the default).
+func (g *runScopeRig) ask(t *testing.T, id string, version int64) {
+	t.Helper()
+	page, err := g.router.pages.ResolvePageAsk(t.Context(), g.f.receipt, "@"+id, version)
+	if err != nil || page.Mode != chatbridge.PageModeAsk {
+		t.Fatalf("resolve: %+v %v", page, err)
+	}
+	if err := g.router.pages.RecordPageAsk(t.Context(), g.f.receipt, g.f.a.MessageID, page.PageID, page.Version); err != nil {
+		t.Fatal("record", err)
+	}
+}
+
+// publishTo adds Project versions as the owner until the head is latest.
+func (g *runScopeRig) publishTo(t *testing.T, slug string, latest int) {
+	t.Helper()
+	for base := 1; base < latest; base++ {
+		w := g.human(t, g.router.pages.PublishArtifactProject, "/api/v1/pages/"+slug+"/artifact/versions", slug, artifactProjectBody(base, fmt.Sprintf("body-of-v%d", base+1)))
+		if w.Code != 200 {
+			t.Fatalf("publish v%d: %d %s", base+1, w.Code, w.Body)
+		}
+	}
+}
+
+// A question only reads the artifact, whatever the agent was granted itself.
+func TestAskInChat_ReadOnlyWhateverTheAgentHolds(t *testing.T) {
+	for _, level := range []string{"none", "read", "write"} {
+		t.Run(level, func(t *testing.T) {
+			g := newRunScopeRig(t)
+			id := g.create(t, g.f.a.HumanUserID, "MEMBER", "ask-own")
+			if level != "none" {
+				g.grant(t, id, "agent", g.f.a.AgentID, level)
+			}
+			g.ask(t, id, 1)
+			g.start(t)
+			if w := g.tool("artifact_versions", "ask-own", `{}`); w.Code != 200 {
+				t.Fatalf("read: %d %s", w.Code, w.Body)
+			}
+			for operation, payload := range map[string]string{
+				"artifact_publish":      artifactProjectBody(1, "changed"),
+				"artifact_restore":      `{"base_version":1,"version":1}`,
+				"artifact_files_remove": `{"base_version":1,"remove":["details.html"]}`,
+			} {
+				if w := g.tool(operation, "ask-own", payload); w.Code < 400 {
+					t.Fatalf("%s: %d %s", operation, w.Code, w.Body)
+				}
+			}
+			var head int
+			if err := g.f.rig.db.QueryRow(`SELECT latest_version FROM artifact_version_heads WHERE page_id=?`, id).Scan(&head); err != nil || head != 1 {
+				t.Fatalf("head %d %v", head, err)
+			}
+		})
+	}
+}
+
+// The run reads the version the person had open, not the newest one.
+func TestAskInChat_ReadsTheVersionAskedAbout(t *testing.T) {
+	g := newRunScopeRig(t)
+	id := g.create(t, g.f.a.HumanUserID, "MEMBER", "ask-own")
+	g.publishTo(t, "ask-own", 5)
+	g.ask(t, id, 3)
+	g.start(t)
+	for _, payload := range []string{`{}`, `{"version":3}`} {
+		if w := g.tool("artifact_versions", "ask-own", payload); w.Code != 200 || !strings.Contains(w.Body.String(), "body-of-v3") || strings.Contains(w.Body.String(), "body-of-v5") {
+			t.Fatalf("%s: %d %s", payload, w.Code, w.Body)
+		}
+	}
+	for _, call := range [][2]string{{"artifact_versions", `{"version":5}`}, {"artifact_files_list", `{"version":5}`}, {"artifact_files_list", `{"since":2}`}, {"artifact_comments", `{"version":4}`}} {
+		if w := g.tool(call[0], "ask-own", call[1]); w.Code != 409 || !strings.Contains(w.Body.String(), "question_version") || !strings.Contains(w.Body.String(), "about version 3") {
+			t.Fatalf("%v: %d %s", call, w.Code, w.Body)
+		}
+	}
+	// The version goes away mid run: nothing is read in its place.
+	mustExec(t, g.f.rig.db, `PRAGMA foreign_keys=OFF`)
+	mustExec(t, g.f.rig.db, `DELETE FROM artifact_versions WHERE page_id=? AND version=3`, id)
+	if w := g.tool("artifact_versions", "ask-own", `{}`); w.Code != 409 || !strings.Contains(w.Body.String(), "can't be read any more") {
+		t.Fatalf("gone: %d %s", w.Code, w.Body)
+	}
+}
+
+func TestAskInChat_VersionsThePersonMayNotAskAbout(t *testing.T) {
+	g := newRunScopeRig(t)
+	own := g.create(t, g.f.a.HumanUserID, "MEMBER", "ask-own")
+	g.publishTo(t, "ask-own", 2)
+	theirs := g.create(t, g.f.rig.adminID, "OWNER", "ask-theirs")
+	g.grant(t, theirs, "user", g.f.a.HumanUserID, "read")
+	h := g.router.pages
+	for _, tc := range []struct {
+		slug    string
+		version int64
+		err     error
+		want    int64
+	}{
+		{slug: "ask-own", version: 0, want: 2}, {slug: "ask-own", version: 1, want: 1},
+		{slug: "ask-own", version: 9, err: chatbridge.ErrPageAskVersion},
+		{slug: "ask-theirs", version: 0, want: 1}, {slug: "ask-theirs", version: 7, err: chatbridge.ErrPageAskVersion},
+		{slug: "ask-nowhere", version: 1, err: chatbridge.ErrPageChatAccess},
+	} {
+		page, err := h.ResolvePageAsk(t.Context(), g.f.receipt, tc.slug, tc.version)
+		if !errors.Is(err, tc.err) || page.Version != tc.want {
+			t.Errorf("%s v%d: %+v %v", tc.slug, tc.version, page, err)
+		}
+	}
+	// The exact retry keeps its version; the message is about no other one.
+	for i := 0; i < 2; i++ {
+		if err := h.RecordPageAsk(t.Context(), g.f.receipt, g.f.a.MessageID, own, 1); err != nil {
+			t.Fatal(i, err)
+		}
+	}
+	if err := h.RecordPageAsk(t.Context(), g.f.receipt, g.f.a.MessageID, own, 2); !errors.Is(err, chatbridge.ErrPageChatAccess) {
+		t.Fatalf("another version for the same message: %v", err)
+	}
+}
+
+// Access taken from the person while the run works ends its reads.
+func TestAskInChat_AccessRevokedMidRun(t *testing.T) {
+	g := newRunScopeRig(t)
+	id := g.create(t, g.f.rig.adminID, "OWNER", "ask-theirs")
+	g.grant(t, id, "user", g.f.a.HumanUserID, "read")
+	g.ask(t, id, 1)
+	g.start(t)
+	if w := g.tool("artifact_versions", "ask-theirs", `{}`); w.Code != 200 {
+		t.Fatalf("read: %d %s", w.Code, w.Body)
+	}
+	mustExec(t, g.f.rig.db, `DELETE FROM page_grants WHERE page_id=?`, id)
+	gone, missing := g.tool("artifact_versions", "ask-theirs", `{}`), g.tool("artifact_versions", "ask-nowhere", `{}`)
+	if gone.Code == 200 || gone.Code != missing.Code || gone.Body.String() != missing.Body.String() {
+		t.Fatalf("revoked %d %s, missing %d %s", gone.Code, gone.Body, missing.Code, missing.Body)
+	}
+}
+
+// A Design is read in the version asked about and never changed.
+func TestAskInChat_Design(t *testing.T) {
+	g := newDesignRunRig(t)
+	id := g.design(t, g.f.a.HumanUserID, "MEMBER", "ask-design")
+	g.grant(t, id, "agent", g.f.a.AgentID, "write")
+	g.ask(t, id, 0)
+	g.start(t)
+	if w := g.designTool("design_get", "ask-design", `{}`); w.Code != 200 {
+		t.Fatalf("read: %d %s", w.Code, w.Body)
+	}
+	if w := g.designTool("design_apply", "ask-design", designRunOp); w.Code < 400 {
+		t.Fatalf("write: %d %s", w.Code, w.Body)
+	}
+}
+
+// A Panel Page: the agent that produces and edits it does neither while it
+// answers a question about it, and does both again afterwards.
+func TestAskInChat_PanelPageIsReadOnlyWhileAnswering(t *testing.T) {
+	h, ws, crew, agent := pageInternalSaveFixture(t)
+	h.SetProjectStore(&pages.ProjectStore{Directory: t.TempDir()})
+	mustExec(t, h.db, `UPDATE crews SET autonomy_level='full' WHERE id=?`, crew)
+	w := httptest.NewRecorder()
+	h.InternalSave(w, httptest.NewRequest("POST", "/", strings.NewReader(`{"workspace_id":"`+ws+`","crew_id":"`+crew+`","agent_id":"`+agent+`","name":"Health","panels":[{"id":"p1","schema":"status.v1","owner":"crew/eng-pages","producer":"agent/lead-pages","sla_seconds":30,"span":4}]}`)))
+	if w.Code != 201 {
+		t.Fatal(w.Body.String())
+	}
+	var id, user string
+	if err := h.db.QueryRow(`SELECT id,(SELECT user_id FROM workspace_members WHERE workspace_id=pages.workspace_id LIMIT 1) FROM pages WHERE slug='health'`).Scan(&id, &user); err != nil {
+		t.Fatal(err)
+	}
+	mustExec(t, h.db, `INSERT INTO chats(id,workspace_id,agent_id,created_by,visibility) VALUES('q-chat',?,?,?,'private')`, ws, agent, user)
+	mustExec(t, h.db, `INSERT INTO conversation_messages(id,session_id,agent_id,role,content,ts,author_user_id) VALUES('q-msg','q-chat',?,'user','why?',?,?)`, agent, tsformat.Format(time.Now()), user)
+	mustExec(t, h.db, `INSERT INTO craft_agent_message_documents(message_id,workspace_id,chat_id,human_user_id,page_id,source,created_at) VALUES('q-msg',?,'q-chat',?,?,'open_document',?)`, ws, user, id, tsformat.Format(time.Now()))
+	project := func(operation string) *httptest.ResponseRecorder {
+		body, _ := json.Marshal(map[string]any{"workspace_id": ws, "crew_id": crew, "agent_id": agent, "operation": operation, "slug": "health", "expected_revision": 0})
+		r := httptest.NewRequest("POST", "/", bytes.NewReader(body))
+		w := httptest.NewRecorder()
+		h.InternalProject(w, r.WithContext(crewBoundCtx1222(ws, crew)))
+		return w
+	}
+	push := func(by string) *httptest.ResponseRecorder {
+		return pagesInternalPush(t, h, "health", map[string]any{"workspace_id": ws, "crew_id": crew, "agent_id": by, "panel": "p1", "data": map[string]any{"items": []any{map[string]any{"label": "API", "state": "ok"}}}})
+	}
+	run := func(entry string) {
+		mustExec(t, h.db, `INSERT INTO journal_entries(id,workspace_id,crew_id,agent_id,ts,entry_type,actor_type,summary,payload,trace_id) VALUES(?,?,?,?,?,?,'system','test','{"chat_id":"q-chat","trigger_message_id":"q-msg"}','q-run')`, entry, ws, crew, agent, tsformat.Format(time.Now()), entry)
+	}
+	run("run.started")
+	for name, got := range map[string]*httptest.ResponseRecorder{"push": push(agent), "push without an agent": push(""), "project init": project("init")} {
+		if got.Code != 403 || !strings.Contains(got.Body.String(), "question_read_only") {
+			t.Errorf("%s while answering: %d %s", name, got.Code, got.Body)
+		}
+	}
+	run("run.completed")
+	if got := project("init"); got.Code != 200 {
+		t.Fatalf("init after the answer: %d %s", got.Code, got.Body)
+	}
+	if got := push(agent); got.Code == 403 {
+		t.Fatalf("push after the answer: %d %s", got.Code, got.Body)
+	}
+}
+
+// A Craft question is answered from the version it names, or not at all.
+func TestAskInChat_CraftVersion(t *testing.T) {
+	r := newChatRunSheetRigBefore(t, true, func(f *artifactPrincipalFixture) {
+		page, err := f.pages.ResolvePageAsk(t.Context(), f.receipt, "@sheet-own", 1)
+		if err != nil || page.Version != 1 {
+			t.Fatalf("resolve: %+v %v", page, err)
+		}
+		if err := f.pages.RecordPageAsk(t.Context(), f.receipt, f.a.MessageID, "sheet-own", 1); err != nil {
+			t.Fatal(err)
+		}
+	})
+	e, err := r.attach(t)
+	if err != nil || e.grant.Scope.ArtifactID != "sheet-own" || !e.chat.viaAgentFiles {
+		t.Fatalf("attach: %+v %v", e, err)
+	}
+	if err := r.check(e); err != nil {
+		t.Fatal(err)
+	}
+	mustExec(t, r.f.rig.db, `UPDATE artifact_version_heads SET latest_version=2 WHERE page_id='sheet-own'`)
+	var refused craftNativeChatRefusal
+	if err := r.check(e); !errors.As(err, &refused) || refused.reason != CraftSheetReasonQuestionVersion {
+		t.Fatalf("a newer version was served: %v", err)
 	}
 }

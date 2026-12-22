@@ -132,11 +132,11 @@ describe("ChatPanel — chip double-click during session create (#2121)", () => 
     expect(await screen.findByText(/Page: Fleet/)).toBeInTheDocument()
     fireEvent.click(await firstChip())
     await waitFor(() => expect(sendMessage).toHaveBeenCalledTimes(1))
-    expect(sendMessage.mock.calls[0][1]).toEqual({ page_context: { slug: "fleet" } })
+    expect(sendMessage.mock.calls[0][1]).toEqual({ page_context: { slug: "fleet", mode: "ask" } })
     expect(screen.getByTestId("page-context-chip")).toBeInTheDocument()
     fireEvent.click(await firstChip()) // first send was refused; retry the same Page request
     await waitFor(() => expect(sendMessage).toHaveBeenCalledTimes(2))
-    expect(sendMessage.mock.calls[1][1]).toEqual({ page_context: { slug: "fleet" } })
+    expect(sendMessage.mock.calls[1][1]).toEqual({ page_context: { slug: "fleet", mode: "ask" } })
     act(() => ownMessageSaved?.(`${sendMessage.mock.calls[1][0]}\n\n[Page context]`, { page_context: { slug: "fleet" } }))
     expect(screen.queryByTestId("page-context-chip")).not.toBeInTheDocument()
   })

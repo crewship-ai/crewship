@@ -8,6 +8,7 @@ let searchParams = new URLSearchParams()
 vi.mock("next/navigation", () => ({ useSearchParams: () => searchParams }))
 const role = vi.hoisted(() => ({ value: "ADMIN" }))
 vi.mock("@/hooks/use-workspace", () => ({ useWorkspace: () => ({ workspaceId: "ws-1", loading: false, role: role.value }) }))
+vi.mock("@/hooks/use-auth", () => ({ useSessionSafe: () => ({ data: { user: { id: "me" } }, status: "authenticated" }) }))
 vi.mock("@/hooks/use-realtime", () => ({ useRealtimeEventSafe: () => {} }))
 vi.mock("@/lib/telemetry", () => ({ emitChatEvent: vi.fn() }))
 vi.mock("@/components/features/chat/v5/list/v5-conversation-list", () => ({
@@ -24,13 +25,14 @@ vi.mock("@/components/features/chat/v5/v5-new-chat-host", async (original) => ({
 const mounted = vi.hoisted(() => [] as { session: string; initial?: string; page?: string; auto: boolean }[])
 vi.mock("@/components/features/chat/chat-panel", async () => {
   const { useEffect } = await import("react")
-  return { ChatPanel: ({ sessionId, agentSlug, draft, initialInput, autoSendInitial, pageContextSlug }: { sessionId: string; agentSlug: string; draft?: boolean; initialInput?: string; autoSendInitial?: boolean; pageContextSlug?: string }) => {
+  return { ChatPanel: ({ sessionId, agentSlug, draft, initialInput, autoSendInitial, pageContextSlug, pageContextVersion }: { pageContextVersion?: number; sessionId: string; agentSlug: string; draft?: boolean; initialInput?: string; autoSendInitial?: boolean; pageContextSlug?: string }) => {
     useEffect(() => { mounted.push({ session: sessionId, initial: initialInput, page: pageContextSlug, auto: Boolean(autoSendInitial) }) }, []) // eslint-disable-line react-hooks/exhaustive-deps
-    return <div data-testid="panel" data-session={sessionId} data-agent={agentSlug} data-draft={String(!!draft)} data-initial={initialInput ?? ""} data-page={pageContextSlug ?? ""} />
+    return <div data-testid="panel" data-session={sessionId} data-agent={agentSlug} data-draft={String(!!draft)} data-initial={initialInput ?? ""} data-page={pageContextSlug ?? ""} data-version={pageContextVersion ?? ""} />
   } }
 })
 
 import { ChatClient } from "../chat-client"
+import { keepAskDraft, takeAskDraft } from "@/components/features/chat/ask-draft"
 
 const riley = { id: "a-riley", name: "Riley", slug: "riley", status: "IDLE", crew_id: "c1" }
 const morgan = { id: "a-morgan", name: "Morgan", slug: "morgan", status: "IDLE", crew_id: "c1" }
@@ -50,10 +52,11 @@ function open(pathname: string, search = "", width = 1280) {
 }
 const settle = () => act(async () => { await new Promise((resolve) => setTimeout(resolve, 50)) })
 const panel = async () => { const p = await screen.findByTestId("panel"); await settle(); return screen.getByTestId("panel") ?? p }
-const ASK = "page=header-app&prompt=What%20is%20this%3F&draft=1"
+const ASK = "page=header-app&version=3&ask=k-1"
 
 beforeEach(() => {
   mounted.length = 0
+  keepAskDraft("k-1", "What is this?", "me")
   threads = { "a-riley": [chat("colleague", 25, COLLEAGUE), chat("mine", 20)], "a-morgan": [] }
   window.history.replaceState = vi.fn()
   window.history.pushState = vi.fn()
@@ -153,4 +156,14 @@ it("on a phone drops a waiting prompt when a colleague's chat is picked", async 
 it("on a phone an artifact link opens its new chat instead of the list", async () => {
   open("/chat", `?${ASK}`, 390)
   expect((await panel()).dataset).toMatchObject({ draft: "true", page: "header-app" })
+})
+
+it("takes the question from this tab once, for the person who typed it, with the version they had open", async () => {
+  open("/chat/morgan", `new=1&${ASK}`)
+  const p = await panel()
+  expect(p.dataset).toMatchObject({ agent: "morgan", initial: "What is this?", page: "header-app", version: "3" })
+  expect(mounted.every((m) => !m.auto)).toBe(true)
+  expect(takeAskDraft("k-1", "me")).toBeNull()
+  keepAskDraft("k-2", "What is this?", "someone-else")
+  expect(takeAskDraft("k-2", "me")).toBeNull()
 })

@@ -23,9 +23,9 @@ import (
 //
 //   - referenced: the human attached it to the message that started the run
 //     (artifact_run_scope, written only by trusted human-message admission);
-//   - created: the run created it in this chat, and the human still owns it;
 //   - asked: the human's message that started the run asks about it
-//     (pages_ask_in_chat.go), read only;
+//     (pages_ask_in_chat.go), read only even where a way below would write;
+//   - created: the run created it in this chat, and the human still owns it;
 //   - standing: the agent holds its own live grant on it (amendment 1).
 //
 // Whatever the way, the human must still be able to read the artifact as an
@@ -139,6 +139,14 @@ func (h *PageHandler) artifactRunReach(ctx context.Context, a *artifactRunAuthor
 	if bound, e := h.artifactProjectRunPage(ctx, a); e == nil && bound.Valid && bound.String == rec.ID && h.checkArtifactProjectRunConsent(ctx, a, rec.ID) == nil {
 		return runReachConsented, false, nil
 	}
+	// A question is read only: it is decided before the wider ways below.
+	asked, _, err := messageAsksAbout(ctx, q, a.WorkspaceID, a.ChatID, a.HumanUserID, a.MessageID, rec.ID)
+	if err != nil {
+		return runReachNone, false, err
+	}
+	if asked {
+		return runReachAsked, false, nil
+	}
 	// Created in this chat by this agent and still owned by the human
 	// (amendment 4): it stays in reach for later messages of the chat.
 	if err = q.QueryRowContext(ctx, `SELECT count(*) FROM artifact_project_origins o JOIN pages p ON p.id=o.page_id AND p.workspace_id=o.workspace_id AND p.owner_user_id=o.human_user_id AND p.owner_crew_id IS NULL
@@ -147,13 +155,6 @@ WHERE o.page_id=? AND o.workspace_id=? AND o.human_user_id=? AND o.chat_id=? AND
 	}
 	if n == 1 {
 		return runReachCreated, false, nil
-	}
-	asked, err := messageAsksAbout(ctx, q, a.WorkspaceID, a.ChatID, a.HumanUserID, a.MessageID, rec.ID)
-	if err != nil {
-		return runReachNone, false, err
-	}
-	if asked {
-		return runReachAsked, false, nil
 	}
 	grants, err := h.agentGrants(ctx, a.WorkspaceID, rec, a.AgentID)
 	if err != nil {

@@ -59,7 +59,7 @@ export function AppProjectView({ parts, onReport }: { parts: ArtifactViewerParts
   const uses = gate ? "" : capabilityNote(appCapabilities(data.interactive, parts.canWrite && !version.viewingOld))
   useKindReport(onReport, {
     status: status && uses ? { ...status, detail: [status.detail, uses].filter(Boolean).join(" ") } : status,
-    canEdit: parts.canWrite && parts.maySend, canWrite: parts.canWrite, share: shareState(parts),
+    canEdit: parts.canWrite && parts.maySend, canWrite: parts.canWrite, version: version.shown, share: shareState(parts),
   })
   return <>
     <PageStage parts={parts} page={page} frameStyle={size.style} frameClass={!phone && size.device !== "desktop" ? "border-x" : undefined} data-app-stage="" data-device={phone ? "phone" : size.device}>

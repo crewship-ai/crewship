@@ -85,6 +85,16 @@ func (h *PageHandler) DesignTool(w http.ResponseWriter, r *http.Request) {
 			replyError(w, 400, "invalid Design version")
 			return
 		}
+		if scoped {
+			version, err := h.questionVersion(forward.Context(), run, "@"+k.PageID, payload.Version)
+			if err != nil {
+				if !replyQuestionVersion(w, err) {
+					designError(w, err)
+				}
+				return
+			}
+			payload.Version = version
+		}
 		copiedURL := *forward.URL
 		forward.URL = &copiedURL
 		if payload.Version > 0 {

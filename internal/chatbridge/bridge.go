@@ -684,9 +684,10 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 		if messageRecordedAttachments(rerun.user.Metadata) {
 			msgOpt.NativeAttachments = true
 		}
-		if rerun.pageSlug != "" {
-			// Resolved again below with a new send's access checks.
-			msgOpt.Metadata = map[string]any{"page_context": map[string]any{"slug": rerun.pageSlug}}
+		if rerun.page != nil {
+			// Resolved again below with a new send's access checks; a question
+			// stays a question about the same version.
+			msgOpt.Metadata = map[string]any{"page_context": rerun.page.metadata()}
 		}
 		// The document the message was sent beside stays its document,
 		// verified again like a new send's.
@@ -724,7 +725,7 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 		return err
 	}
 	b.logger.Debug("chat resolved", "agent_id", info.AgentID, "crew_id", info.CrewID)
-	pageSlug, hasPage, pageErr := requestedPageSlug(msgOpt.Metadata)
+	pageRequested, hasPage, pageErr := requestedPage(msgOpt.Metadata)
 	if pageErr != nil {
 		streamFn(ws.ChatEvent{Type: "error", Content: "Page context is invalid"})
 		return pageErr
@@ -869,18 +870,16 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 	// context is rebuilt only after current form and access checks run again.
 	originalContent := content
 	var pageContext *PageChatContext
-	pageAsked := false
 	if hasPage {
 		if b.pageContextResolver == nil {
 			streamFn(ws.ChatEvent{Type: "error", Content: "Page context is unavailable"})
 			return ErrPageChatAccess
 		}
-		page, asked, err := b.resolvePageContext(ctx, info, userID, pageSlug)
+		page, err := b.resolvePageContext(ctx, info, userID, pageRequested)
 		if err != nil {
-			streamFn(ws.ChatEvent{Type: "error", Content: "This agent can't read this Page for you. Your message was not sent."})
+			streamFn(ws.ChatEvent{Type: "error", Content: pageRefusalText(err, pageRequested.version)})
 			return fmt.Errorf("resolve Page chat context: %w", err)
 		}
-		pageAsked = asked
 		pageContext = &page
 		block := pageContextBlock(page)
 		if len(content)+len(block) > 64*1024 {
@@ -988,6 +987,28 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 	// The human turn is recorded and emitted regardless of whether the agent
 	// will respond. The sender also receives the event, which acknowledges
 	// persistence; its UI suppresses the duplicate optimistic turn.
+	pageQuestion := pageContext
+	if resend && !hasPage {
+		// "Send again" runs the saved turn: what it asked about stays read only.
+		if meta, ok := resendOf.Metadata.(map[string]any); ok {
+			if page, ok := savedPageContext(meta["page_context"]); ok {
+				pageQuestion = &page
+			}
+		}
+	}
+	if pageQuestion != nil && pageQuestion.Mode != PageModeAsk {
+		pageQuestion = nil
+	}
+	recordPageQuestion := func() error {
+		asks, ok := b.pageContextResolver.(PageAskResolver)
+		if !ok || info.HumanAuthority == nil {
+			return ErrPageChatAccess
+		}
+		if err := asks.RecordPageAsk(ctx, info.HumanAuthority, triggerMessageID, pageQuestion.PageID, pageQuestion.Version); err != nil {
+			return fmt.Errorf("record Page question: %w", err)
+		}
+		return nil
+	}
 	persistUserMsgOnce := func() error {
 		message := conversation.Message{
 			ID:                     triggerMessageID,
@@ -1027,10 +1048,9 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 				return ErrArtifactRefUnavailable
 			}
 		}
-		if pageAsked {
-			if err := b.pageContextResolver.(PageAskResolver).RecordPageAsk(ctx, info.HumanAuthority, triggerMessageID, pageContext.PageID); err != nil {
-				return fmt.Errorf("record Page question: %w", err)
-			}
+		if pageQuestion != nil {
+			// The question's own document is the only one its run is about.
+			return recordPageQuestion()
 		}
 		b.recordCraftMessageDocument(ctx, info, triggerMessageID, openDocument, openDocumentClaim(msgOpt.Metadata), namedDocument)
 		if artifactProject != nil {
@@ -1723,6 +1743,11 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 	if !alreadySaved {
 		persistErr = persistUserMsg()
 		userTurnSaved = persistErr == nil
+	} else if pageQuestion != nil {
+		// A repeated run of a saved question is bound to it again.
+		persistErr = recordPageQuestion()
+	} else if answerAgain && openDocument != nil {
+		b.recordCraftMessageDocument(ctx, info, triggerMessageID, openDocument, nil, nil)
 	}
 	if err := persistErr; err != nil {
 		if errors.Is(err, ErrArtifactConsentStale) {
@@ -1739,6 +1764,10 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 		if errors.Is(err, artifacts.ErrCrewNotAllowed) {
 			b.logger.Warn("artifact project refused by crew policy", "chat_id", chatID)
 			streamFn(ws.ChatEvent{Type: "error", Content: artifacts.CrewNotAllowedMessage, Metadata: map[string]any{"code": artifacts.CodeCrewNotAllowed}})
+			return fmt.Errorf("persist user message: %w", err)
+		}
+		if pageQuestion != nil && (errors.Is(err, ErrPageChatAccess) || errors.Is(err, ErrPageAskVersion)) {
+			streamFn(ws.ChatEvent{Type: "error", Content: pageRefusalText(err, pageQuestion.Version)})
 			return fmt.Errorf("persist user message: %w", err)
 		}
 		b.logger.Error("failed to persist user message", "error", err)

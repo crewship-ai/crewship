@@ -100,7 +100,7 @@ func TestPageChatContextIsServerBuiltAndRecheckedBeforePersist(t *testing.T) {
 
 func TestRequestedPageSlugRejectsClientAuthorship(t *testing.T) {
 	for _, raw := range []any{"fleet", map[string]any{}, map[string]any{"slug": "fleet", "name": "Forged"}, map[string]any{"slug": "bad\nline"}} {
-		if _, _, err := requestedPageSlug(map[string]any{"page_context": raw}); !errors.Is(err, ErrPageChatAccess) {
+		if _, _, err := requestedPage(map[string]any{"page_context": raw}); !errors.Is(err, ErrPageChatAccess) {
 			t.Errorf("%#v: %v", raw, err)
 		}
 	}

@@ -9,7 +9,8 @@ import {
 afterEach(cleanup)
 
 const caps = (over: Partial<FrameCapabilities> = {}): FrameCapabilities => ({ ...NO_FRAME_CAPABILITIES, ...over })
-const ask = { ask: { chatHref: (prompt: string) => `/chat?page=brief&prompt=${encodeURIComponent(prompt)}&draft=1` } }
+const keepDraft = vi.fn()
+const ask = { ask: { chatHref: (_agent?: string, key?: string) => `/chat?page=brief${key ? `&ask=${key}` : ""}`, keepDraft } }
 
 function frame(props: { caps?: FrameCapabilities; layout?: FrameLayout; children?: React.ReactNode; onShare?: () => void } = {}) {
   return render(<ArtifactFrame name="Partner brief" kind={{ kind: "word" }} folder="Demo Lab" caps={props.caps ?? caps()} onHome={vi.fn()}
@@ -55,7 +56,11 @@ describe("ArtifactFrame", () => {
     // Ask only: no mode control at all, and Ask opens the existing chat with the artifact as context.
     expect(screen.queryByRole("radiogroup", { name: "Agent mode" })).toBeNull()
     fireEvent.change(screen.getByRole("textbox", { name: "What should the agent do?" }), { target: { value: "What changed?" } })
-    expect(screen.getByRole("link", { name: "Ask in chat" }).getAttribute("href")).toBe("/chat?page=brief&prompt=What%20changed%3F&draft=1")
+    expect(screen.getByRole("link", { name: "Ask in chat" }).getAttribute("href")).toMatch(/^\/chat\?page=brief&ask=[0-9a-f-]{36}$/)
+    // The question is kept in this tab when the link is followed; the address never carries it.
+    expect(keepDraft).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole("link", { name: "Ask in chat" }))
+    expect(keepDraft).toHaveBeenCalledExactlyOnceWith(expect.stringMatching(/^[0-9a-f-]{36}$/), "What changed?")
     unmount()
 
     frame({ caps: caps({ canEdit: false, agent: { ...ask, edit: { path: "test", send: vi.fn() } } }) })
@@ -66,7 +71,7 @@ describe("ArtifactFrame", () => {
   })
 
   const advised = (advice: () => Promise<{ agents: { slug: string; name: string }[]; refusal: string | null }>) => ({
-    ask: { chatHref: (prompt: string, agent?: string) => `/chat/${agent}?new=1&page=brief&prompt=${encodeURIComponent(prompt)}&draft=1`, advice },
+    ask: { chatHref: (agent?: string) => `/chat/${agent}?new=1&page=brief`, advice },
     permission: "The agent can read this artifact only as far as you can.",
   })
 

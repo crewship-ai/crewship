@@ -23,11 +23,13 @@ export interface AskAdvice { agents: { slug: string; name: string }[]; refusal: 
 
 export interface AgentSupport {
   /**
-   * Ask: opens a NEW chat with this artifact as context (`?new=1&page=`), the
-   * prompt as an unsent draft. `advice` is the server's answer, read when the
+   * Ask: opens a NEW chat with this artifact as context (`?new=1&page=`) in
+   * the version on screen. `keepDraft` keeps the typed question in this tab
+   * under the key `chatHref` names; the text itself is never in the URL.
+   * `advice` is the server's answer, read when the
    * drawer opens, so the drawer never offers what the send would refuse.
    */
-  ask?: { chatHref: (prompt: string, agentSlug?: string) => string; advice?: (signal: AbortSignal) => Promise<AskAdvice> }
+  ask?: { chatHref: (agentSlug?: string, draftKey?: string) => string; keepDraft?: (key: string, text: string) => void; advice?: (signal: AbortSignal) => Promise<AskAdvice> }
   propose?: AgentSend
   edit?: AgentSend
   /** Scope chips; the first is the default. */

@@ -457,12 +457,19 @@ it**; an existing unsent draft in the selected session takes precedence. The
 legacy `?prompt=<text>` link still sends once automatically, so use the draft
 form when a person must review the message. Query text is visible in browser
 history and should not contain secrets. **Ask about this Page** opens a new,
-unsent agent session with `?new=1&page=<slug>`; the URL contains only the Page
-reference. The Page chip can be removed before sending. At send time the server
+unsent agent session with `?new=1&page=<slug>`, and **Ask in chat** beside an
+artifact adds the version on screen (`&version=<n>`). The URL contains only
+that reference: a question typed beside the artifact is handed over inside the
+browser tab under a one-time key (`&ask=<key>`), never as URL text. The Page
+chip can be removed before sending. At send time the server
 rechecks that the person can read the Page and that the agent may: through its
 own current grant or, in the person's own private chat and where the workspace
-lets agents use artifacts, with that person's access. In the second case the
-agent reads that one Page for that one message and cannot change it. It then appends a bounded, explicitly untrusted snapshot of the
+lets agents use artifacts, with that person's access. Either way the message is a question: until its
+answer is finished the agent reads that Page and cannot change it, even when
+the agent holds a wider grant, and it reads only the version the question
+names. If that version is gone or no longer readable for the person, the send
+or the read is refused in words and no other version is read instead. The
+server then appends a bounded, explicitly untrusted snapshot of the
 Page's identity (name, slug and ID) to the message and records server-derived
 `page_context` provenance. Panel payloads and application data are not copied.
 If either reader loses access, the send is refused without persisting the
@@ -470,7 +477,8 @@ message. Opening the draft or sending it never issues a grant. The transcript sh
 Page chip is one-shot and is consumed only when the server confirms the message
 was saved: a send that is refused or disconnects keeps the draft *and* the Page
 reference, so the person can retry without re-adding it. **Regenerate** on a
-Page-attributed reply requests a fresh snapshot — access is rechecked and the
+Page-attributed reply requests a fresh snapshot of the same
+version — access is rechecked and the
 old server-attributed suffix is stripped rather than copied — and never replays
 an ask-form submission.
 

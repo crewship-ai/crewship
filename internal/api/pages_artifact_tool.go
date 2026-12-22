@@ -253,6 +253,14 @@ func (h *PageHandler) ArtifactProjectTool(w http.ResponseWriter, r *http.Request
 		replyError(w, 403, "current artifact run authority required")
 		return
 	}
+	if scoped && questionToolReads[body.Operation] {
+		if body.Payload, err = h.questionToolPayload(r.Context(), a, body.Slug, body.Payload); err != nil {
+			if !replyQuestionVersion(w, err) {
+				artifactProjectError(w, err)
+			}
+			return
+		}
+	}
 	forward := r.Clone(r.Context())
 	forward.Body = io.NopCloser(bytes.NewReader(body.Payload))
 	forward.ContentLength = int64(len(body.Payload))

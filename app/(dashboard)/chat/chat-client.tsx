@@ -41,6 +41,8 @@ import type { BreadcrumbItem } from "@/lib/store"
 import { chatSubbarDescription } from "@/components/features/chat/chat-breadcrumbs"
 import { useRealtimeEventSafe } from "@/hooks/use-realtime"
 import { useWorkspace } from "@/hooks/use-workspace"
+import { useSessionSafe } from "@/hooks/use-auth"
+import { ASK_DRAFT_PARAM, takeAskDraft } from "@/components/features/chat/ask-draft"
 import { apiFetch } from "@/lib/api-fetch"
 import { parseSessionTimestamp } from "@/components/features/chat/session-sort"
 import { randomUUIDv4 } from "@/lib/random-id"
@@ -383,21 +385,31 @@ function ChatClientBody() {
    * that survives a re-render would send twice.
    */
   const [handoff, setHandoff] = useState<{ prompt: string; draft: boolean } | null>(null)
-  const [pageHandoff, setPageHandoff] = useState<string | null>(null)
+  // "Ask in chat" and "Ask about this Page": a question about one Page, in the version the person had open.
+  const [pageHandoff, setPageHandoff] = useState<{ slug: string; version?: number } | null>(null)
   // A Docs "Ask for a proposal" handoff: one schema-4 target, never with Page context.
   const [proposalHandoff, setProposalHandoff] = useState<ProposalRequestTarget | null>(null)
   const handoffConsumedRef = useRef(false)
+  const authSession = useSessionSafe()
   useEffect(() => {
     if (handoffConsumedRef.current) return
     const page = searchParams.get("page")
     const p = searchParams.get("prompt")
     const propose = parseProposalRequest(searchParams.get("propose"))
+    const askKey = searchParams.get(ASK_DRAFT_PARAM)
     if (!p && !page && !propose) return
+    // The question is handed over only to the person who typed it.
+    if (page && askKey && authSession?.status === "loading") return
     handoffConsumedRef.current = true
     if (propose) setProposalHandoff(propose)
-    else if (page && page.length <= 128) setPageHandoff(page)
+    else if (page && page.length <= 128) {
+      const version = Number(searchParams.get("version"))
+      setPageHandoff({ slug: page, ...(Number.isSafeInteger(version) && version > 0 ? { version } : {}) })
+      const question = askKey ? takeAskDraft(askKey, authSession?.data?.user?.id) : null
+      if (question) { setHandoff({ prompt: question, draft: true }); return }
+    }
     if (p) setHandoff({ prompt: p, draft: searchParams.get("draft") === "1" })
-  }, [searchParams])
+  }, [searchParams, authSession?.status, authSession?.data?.user?.id])
 
   /**
    * The conversation the handoff belongs to.
@@ -920,7 +932,8 @@ function ChatClientBody() {
           draft={draftConversation?.id === sessionId && !sentDraftsRef.current.has(sessionId) && !threadsByAgent[agent.id]?.some((t) => t.id === sessionId)}
           initialInput={handoffForThisSession ? handoff?.prompt : undefined}
           autoSendInitial={handoffForThisSession && !handoff?.draft}
-          pageContextSlug={pageHandoffForThisSession ? pageHandoff : undefined}
+          pageContextSlug={pageHandoffForThisSession ? pageHandoff?.slug : undefined}
+          pageContextVersion={pageHandoffForThisSession ? pageHandoff?.version : undefined}
           proposalRequest={proposalHandoffForThisSession ? proposalHandoff : undefined}
           design="v5"
           onSessionAttention={onSessionAttention}

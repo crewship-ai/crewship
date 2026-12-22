@@ -235,6 +235,8 @@ interface ChatPanelProps {
   autoSendInitial?: boolean
   /** A Page reference is resolved and authorized by the server on send. */
   pageContextSlug?: string
+  /** The version the question is about; the server refuses rather than reads another. */
+  pageContextVersion?: number
   /** A Docs proposal request (#5137): the next message asks the agent to propose on this schema-4 Doc. */
   proposalRequest?: ProposalRequestTarget
   /** Mobile-only: which panel to show full-screen. Undefined = desktop mode. */
@@ -314,7 +316,7 @@ export function ChatPanel(props: ChatPanelProps) {
   return parent ? <ChatPanelBody {...props} /> : <QueryClientProvider client={client}><ChatPanelBody {...props} /></QueryClientProvider>
 }
 
-function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentRole, suggestedPrompts, askForms, sessionOrigin, agentMeta, sessionKind = "direct", initialInput, autoSendInitial, pageContextSlug, proposalRequest, mobilePanel, onSend, onSheetFromFile, onSheetExpandedChange, onReplySettled, onNewConversation, onMobilePanelChange, design, sessionTitle, onSessionRenamed, onOpenAttachment, onSessionAttention, onSessionRunning, onSessionHeld, recoveryStates = false, onBackToChats }: ChatPanelProps) {
+function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentRole, suggestedPrompts, askForms, sessionOrigin, agentMeta, sessionKind = "direct", initialInput, autoSendInitial, pageContextSlug, pageContextVersion, proposalRequest, mobilePanel, onSend, onSheetFromFile, onSheetExpandedChange, onReplySettled, onNewConversation, onMobilePanelChange, design, sessionTitle, onSessionRenamed, onOpenAttachment, onSessionAttention, onSessionRunning, onSessionHeld, recoveryStates = false, onBackToChats }: ChatPanelProps) {
   const queryClient = useQueryClient()
   const suggestionPack = getSuggestions(agentRole, suggestedPrompts)
   const defaultSuggestions = suggestionPack.empty
@@ -665,7 +667,7 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
     metadata = withOpenDocument(sessionId, metadata)
     if (executionProfileRef.current === "restricted" && selectedProjectInputs.length) { metadata = { ...metadata, project_file_versions: [...selectedProjectInputs] } }
     if (pageContextSlug && !pageContextRemoved && !pageContextError) {
-      const withPage = { ...metadata, page_context: { slug: pageContextSlug } }
+      const withPage = { ...metadata, page_context: { slug: pageContextSlug, mode: "ask", ...(pageContextVersion ? { version: pageContextVersion } : {}) } }
       const sizeCheck = checkChatMessageSize(sessionId, text, withPage)
       if (!sizeCheck.ok) {
         toast.error(sizeCheck.message)
@@ -705,7 +707,7 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
       if (sent === false) toast.error(NOT_CONNECTED_KEPT)
       return sent
     }
-  }, [canChat, waitingForSignIn, sendMessage, pageContextSlug, pageContextRemoved, pageContextError, sessionId, selectedProjectInputs, proposalRequest, proposalActive])
+  }, [canChat, waitingForSignIn, sendMessage, pageContextSlug, pageContextVersion, pageContextRemoved, pageContextError, sessionId, selectedProjectInputs, proposalRequest, proposalActive])
 
   // Reply-settled hook: when a stream the user watched in THIS session
   // finishes (isStreaming true→false), tell the parent so it can re-fire
@@ -1256,7 +1258,7 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
     <div className="mx-auto flex w-full max-w-3xl items-center gap-2 px-4 py-1 text-xs" data-testid="page-context-chip">
       <span className="min-w-0 flex-1 truncate">
         {pageContextError ? "This Page is no longer accessible; it will not be included" :
-          pageContext ? `Page: ${pageContext.name} · access rechecked when sent` : "Checking Page…"}
+          pageContext ? `Page: ${pageContext.name}${pageContextVersion ? ` · v${pageContextVersion}` : ""} · read only · access rechecked when sent` : "Checking Page…"}
       </span>
       <button type="button" className="rounded px-2 py-1 text-muted-foreground hover:text-foreground coarse:min-h-[44px]" onClick={() => { pendingPageSendRef.current = null; setPageContextRemoved(true) }} aria-label="Remove Page context">Remove</button>
     </div>
