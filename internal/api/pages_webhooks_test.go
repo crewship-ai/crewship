@@ -390,6 +390,38 @@ func TestPageWebhook_NarrowsWhenItsIssuerLeaves(t *testing.T) {
 	}
 }
 
+// TestPageWebhook_StopsWhileItsIssuerIsSuspended: a token speaks for the person
+// who issued it, so it works exactly while they are an active member. Nothing is
+// revoked, and lifting the suspension brings it back.
+func TestPageWebhook_StopsWhileItsIssuerIsSuspended(t *testing.T) {
+	h, spy, clock, wsID, userID := newPagesWebhookFixture(t, "uzaverka")
+	token := pagesWebhookToken(t, pagesWebhookCreate(t, h, wsID, userID, "uzaverka", "cron"))
+	// The list is read by somebody else: a suspended person cannot sign in.
+	pagesMember(t, h, wsID, "colleague", "OWNER")
+
+	check := func(when string, wantStatus int, wantLive bool) {
+		t.Helper()
+		clock.advance(time.Hour)
+		if rr := pagesWebhookFire(t, h, token, pagesWebhookPayload); rr.Code != wantStatus {
+			t.Fatalf("%s: fire = %d, want %d; body: %s", when, rr.Code, wantStatus, rr.Body.String())
+		}
+		list := pagesWebhookList(t, h, wsID, "colleague", "uzaverka")
+		if len(list.Webhooks) != 1 || list.Webhooks[0].Live != wantLive || list.Webhooks[0].RevokedAt != "" {
+			t.Fatalf("%s: list = %+v, want one unrevoked token with live=%v", when, list.Webhooks, wantLive)
+		}
+	}
+	check("active issuer", http.StatusOK, true)
+
+	pagesExec(t, h, `UPDATE users SET suspended_at = datetime('now') WHERE id = ?`, userID)
+	check("suspended issuer", http.StatusForbidden, false)
+	if e := spy.firstOfType(EntryPageProduceDenied); e == nil {
+		t.Error("the refused push wrote no journal entry")
+	}
+
+	pagesExec(t, h, `UPDATE users SET suspended_at = NULL WHERE id = ?`, userID)
+	check("reinstated issuer", http.StatusOK, true)
+}
+
 // ── Rate limited per panel ─────────────────────────────────────────────────
 
 // TestPageWebhook_ObeysThePanelIntervalFloor — §10b.3 layer 2, the one enforced
@@ -666,5 +698,19 @@ func TestPageWebhook_StateRidesOnTheQueryString(t *testing.T) {
 
 	if rr := pagesWebhookFireTarget(t, h, token, "?state=fresh", pagesWebhookPayload); rr.Code != http.StatusBadRequest {
 		t.Errorf("state=fresh: status = %d, want 400 — fresh is the server's arithmetic, not a sender's claim", rr.Code)
+	}
+}
+
+// pagesMember adds an active person with a workspace role.
+func pagesMember(t *testing.T, h *PageHandler, wsID, id, role string) {
+	t.Helper()
+	pagesExec(t, h, `INSERT INTO users (id, email, full_name) VALUES (?, ?, ?)`, id, id+"@example.com", id)
+	pagesExec(t, h, `INSERT INTO workspace_members (id, workspace_id, user_id, role) VALUES (?, ?, ?, ?)`, "wm-"+id, wsID, id, role)
+}
+
+func pagesExec(t *testing.T, h *PageHandler, query string, args ...any) {
+	t.Helper()
+	if _, err := h.db.Exec(query, args...); err != nil {
+		t.Fatalf("%s: %v", query, err)
 	}
 }

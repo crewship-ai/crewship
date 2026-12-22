@@ -359,8 +359,9 @@ func pageWebhookNotFound(w http.ResponseWriter) {
 //
 // Two questions, in order:
 //
-//  1. IS THE ISSUER STILL A MEMBER OF THIS WORKSPACE? On the CLI path this is
-//     guaranteed by RequireWorkspace before any handler runs; here there is no
+//  1. IS THE ISSUER STILL AN ACTIVE MEMBER OF THIS WORKSPACE? Not suspended,
+//     not restricted, not gone (liveContentHumanRole). On the CLI path this is
+//     guaranteed by the auth middleware before any handler runs; here there is no
 //     middleware and no session, so it has to be asked explicitly. Missing it
 //     would mean a token minted by somebody who has since left the company
 //     keeps writing — which is the single most likely way this feature could
@@ -375,12 +376,9 @@ func pageWebhookNotFound(w http.ResponseWriter) {
 //     that a token exists.
 func (h *PageHandler) webhookIssuerMayProduce(ctx context.Context, bind *pageWebhookBinding,
 	rec *pageRecord, panel *panelRecord) (bool, string) {
-	var role string
-	err := h.db.QueryRowContext(ctx,
-		`SELECT role FROM workspace_members WHERE workspace_id = ? AND user_id = ?`,
-		bind.WorkspaceID, bind.IssuerID).Scan(&role)
+	role, err := h.liveContentHumanRole(ctx, bind.WorkspaceID, bind.IssuerID)
 	if errors.Is(err, sql.ErrNoRows) {
-		return false, "the human who issued this webhook is no longer a member of this workspace, " +
+		return false, "the human who issued this webhook is suspended or no longer a member of this workspace, " +
 			"so the token holds nothing (§7.1b: a delegated authority is evaluated against its issuer's own rights at use time); " +
 			"ask a current member to issue a new one"
 	}

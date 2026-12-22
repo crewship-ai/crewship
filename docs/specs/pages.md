@@ -1606,7 +1606,10 @@ bound to exactly one panel — so a leaked token can write one panel and nothing
 
 The webhook is a `produce` grant in a different coat, and it obeys every rule that grant does:
 issued only by a human, rate limited per panel, revocable, and every write journalled with the
-token id as the actor.
+token id as the actor. A token works only while its issuer is an active member of the workspace
+(not suspended, not restricted) and may still push the panel. While the issuer is not active, the
+token list shows it with `live: false`; it is not revoked and works again when their standing
+returns.
 
 ### 10b.5d The Dashboard strip
 
