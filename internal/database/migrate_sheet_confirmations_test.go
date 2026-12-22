@@ -62,7 +62,7 @@ func TestSheetConfirmationsMigrationUpgradesAStoredDecision(t *testing.T) {
 	if _, err := db.ExecContext(ctx, `INSERT INTO sheet_calculation_confirmations(page_id,workspace_id,user_id,editor,purpose,source_sha256,version,created_at) VALUES('sc-page','sc-ws','sc-b','one','other','0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',1,'2026-12-22T13:00:00Z')`); err == nil {
 		t.Fatal("an unknown purpose was stored")
 	}
-	exec(`UPDATE artifact_unattended_runs SET ended_at='2026-12-22T07:00:00Z' WHERE run_id='sc-run' AND started_by_user_id IS NULL`)
+	exec(`UPDATE artifact_unattended_runs SET ended_at='2026-12-22T07:00:00Z' WHERE run_id='sc-run'`)
 	exec(`DELETE FROM pages WHERE id='sc-page'`)
 	if err := db.QueryRowContext(ctx, `SELECT count(*) FROM sheet_calculation_confirmations`).Scan(&n); err != nil || n != 0 {
 		t.Fatalf("decisions outlived their Sheet: %d %v", n, err)

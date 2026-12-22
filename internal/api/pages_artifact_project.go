@@ -692,7 +692,7 @@ func (h *PageHandler) artifactProjectView(r *http.Request, k artifacts.VersionKe
 				return "", artifacts.VersionSelection{}, e
 			}
 			if out.editor {
-				if out.editor, e = h.routineStarterMay(context.WithValue(ctx, pageAuthReaderKey{}, tx), u, rec, true); e != nil {
+				if out.editor, e = h.unattendedStarterMay(context.WithValue(ctx, pageAuthReaderKey{}, tx), u, rec, true); e != nil {
 					return "", artifacts.VersionSelection{}, e
 				}
 			}

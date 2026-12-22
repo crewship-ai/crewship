@@ -10,6 +10,7 @@ import (
 	"github.com/crewship-ai/crewship/internal/artifactrun"
 	"github.com/crewship-ai/crewship/internal/featureflags"
 	"github.com/crewship-ai/crewship/internal/journal"
+	"github.com/crewship-ai/crewship/internal/runauthority"
 )
 
 // EntryArtifactRunCapabilityWithheld records that a scheduled routine step
@@ -220,6 +221,18 @@ func revokedSince(revokedAt, setAt string) bool {
 	return err1 != nil || err2 != nil || !r.Before(s)
 }
 
+// routineStepMetadata is what the host records with a step's run start. It
+// names the person who started the routine, whose own access then bounds what
+// the step's agent reaches (runauthority.RoutineStarter). A schedule's fire is
+// nobody's own start, also when a person pressed "run now".
+func routineStepMetadata(req AgentStepRequest) map[string]interface{} {
+	metadata := map[string]interface{}{"pipeline_id": req.PipelineID, "pipeline_run_id": req.PipelineRunID, "step_id": req.StepID}
+	if req.InvokingUserID != "" && req.TriggeredVia != TriggeredViaSchedule {
+		metadata[runauthority.StarterKey] = req.InvokingUserID
+	}
+	return metadata
+}
+
 // recordRoutineArtifactRun records a routine step's run as a run without a
 // human (#5339) before its agent starts and returns its artifact capability
 // plus a function that ends it. "" means the step reaches no artifact. With
@@ -246,10 +259,6 @@ func recordRoutineArtifactRun(ctx context.Context, db *sql.DB, logger *slog.Logg
 		}
 		return "", noop
 	}
-	startedBy := ""
-	if trigger == artifactrun.TriggerRoutine {
-		startedBy = req.InvokingUserID
-	}
 	source := "routine:" + req.PipelineID + "/" + req.StepID
 	if trigger == artifactrun.TriggerScheduled {
 		source = "schedule:" + req.ArtifactScheduleID + "/" + source
@@ -257,7 +266,7 @@ func recordRoutineArtifactRun(ctx context.Context, db *sql.DB, logger *slog.Logg
 	if len(source) > 500 {
 		source = source[:500]
 	}
-	capability, err := artifactrun.Record(ctx, db, artifactrun.Run{WorkspaceID: req.WorkspaceID, CrewID: crewID, AgentID: agentID, RunID: runID, Trigger: trigger, Source: source, StartedBy: startedBy}, artifactrun.TTLFor(timeout))
+	capability, err := artifactrun.Record(ctx, db, artifactrun.Run{WorkspaceID: req.WorkspaceID, CrewID: crewID, AgentID: agentID, RunID: runID, Trigger: trigger, Source: source}, artifactrun.TTLFor(timeout))
 	if err != nil {
 		if logger != nil {
 			logger.Warn("unattended artifact run not recorded; the step reaches no artifact", "run_id", runID, "error", err)

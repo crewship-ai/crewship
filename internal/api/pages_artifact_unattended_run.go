@@ -9,6 +9,7 @@ import (
 
 	"github.com/crewship-ai/crewship/internal/artifactrun"
 	"github.com/crewship-ai/crewship/internal/journal"
+	"github.com/crewship-ai/crewship/internal/runauthority"
 	"github.com/crewship-ai/crewship/internal/tsformat"
 )
 
@@ -118,9 +119,16 @@ func (h *PageHandler) unattendedCapabilityLost(r *http.Request, ws, crew, agent,
 func (h *PageHandler) lookupUnattendedRun(ctx context.Context, ws, crew, agent, run, capability string) *artifactRunAuthority {
 	a := &artifactRunAuthority{WorkspaceID: ws, CrewID: crew, AgentID: agent, RunID: run, Unattended: true}
 	var digest string
-	err := h.db.QueryRowContext(ctx, `SELECT capability_sha256,trigger_type,source_ref,COALESCE(started_by_user_id,'') FROM artifact_unattended_runs WHERE run_id=? AND workspace_id=? AND crew_id=? AND agent_id=?`, run, ws, crew, agent).Scan(&digest, &a.Trigger, &a.Source, &a.StartedBy)
+	err := h.db.QueryRowContext(ctx, `SELECT capability_sha256,trigger_type,source_ref FROM artifact_unattended_runs WHERE run_id=? AND workspace_id=? AND crew_id=? AND agent_id=?`, run, ws, crew, agent).Scan(&digest, &a.Trigger, &a.Source)
 	if err != nil || !artifactrun.Matches(capability, digest) {
 		return nil
+	}
+	if a.Trigger == artifactrun.TriggerRoutine {
+		starter, err := runauthority.ReadRoutineStarter(ctx, h.db, run, agent, ws)
+		if err != nil {
+			return nil
+		}
+		a.StartedBy = starter.UserID
 	}
 	return a
 }
@@ -234,7 +242,7 @@ WHERE p.id=? AND p.workspace_id=? AND p.private_audience=0 AND f.agent_access IN
 	// A routine a person started never reaches more than that person: they
 	// must read the artifact themselves, as an ordinary member. Refused like
 	// a miss, so the run learns nothing about it.
-	if ok, err := h.routineStarterMay(ctx, a, rec, false); err != nil {
+	if ok, err := h.unattendedStarterMay(ctx, a, rec, false); err != nil {
 		return "", err
 	} else if !ok {
 		return "", errArtifactRefNotFound
@@ -243,7 +251,7 @@ WHERE p.id=? AND p.workspace_id=? AND p.private_audience=0 AND f.agent_access IN
 		return "", errArtifactProjectAccess
 	}
 	if write {
-		if ok, err := h.routineStarterMay(ctx, a, rec, true); err != nil {
+		if ok, err := h.unattendedStarterMay(ctx, a, rec, true); err != nil {
 			return "", err
 		} else if !ok {
 			return "", errArtifactProjectAccess
@@ -288,42 +296,15 @@ WHERE p.id=? AND p.workspace_id=? AND p.private_audience=0 AND f.agent_access IN
 	return "agent:" + a.AgentID + ":" + a.RunID, nil
 }
 
-// routineStarterMay reports whether the person who started the routine may read
-// the artifact now, or edit it, as an ordinary member: access held only through
-// the ADMIN or OWNER role does not count, as in a chat run. A person who signed
-// out everywhere or was revoked since the start lends nothing. A webhook or a
-// schedule has no such person and is decided by the agent's access alone.
-func (h *PageHandler) routineStarterMay(ctx context.Context, a *artifactRunAuthority, rec *pageRecord, edit bool) (bool, error) {
+// unattendedStarterMay: a routine a person started also needs that person's own
+// access. A webhook or a schedule has no such person and is decided by the
+// agent's access alone.
+func (h *PageHandler) unattendedStarterMay(ctx context.Context, a *artifactRunAuthority, rec *pageRecord, edit bool) (bool, error) {
 	if a.Trigger != artifactrun.TriggerRoutine {
 		return true, nil
 	}
-	if a.StartedBy == "" {
-		return false, nil
-	}
-	var started string
-	var revoked sql.NullString
-	err := h.pageAuthReader(ctx).QueryRowContext(ctx, `SELECT r.created_at,u.access_revoked_at FROM artifact_unattended_runs r JOIN users u ON u.id=r.started_by_user_id WHERE r.run_id=? AND r.started_by_user_id=?`, a.RunID, a.StartedBy).Scan(&started, &revoked)
-	if errors.Is(err, sql.ErrNoRows) {
-		return false, nil
-	}
-	if err != nil {
-		return false, err
-	}
-	if revoked.Valid {
-		at, e1 := time.Parse(time.RFC3339Nano, revoked.String) // tsformat:allow: comparing two stored instants; nothing is written
-		since, e2 := time.Parse(time.RFC3339Nano, started)     // tsformat:allow: comparing two stored instants; nothing is written
-		if e1 != nil || e2 != nil || !at.Before(since) {
-			return false, nil
-		}
-	}
-	if edit {
-		return h.delegableEdit(ctx, a.WorkspaceID, a.StartedBy, rec)
-	}
-	viewer, err := h.delegableViewer(ctx, a.WorkspaceID, a.StartedBy)
-	if err != nil {
-		return false, err
-	}
-	return h.delegableRead(ctx, a.WorkspaceID, rec.ID, viewer)
+	may, _, err := h.routineStarterMay(ctx, a.WorkspaceID, a.RunID, a.StartedBy, rec, edit)
+	return may, err
 }
 
 // unattendedRunFrom returns the run without a human on ctx, if any.

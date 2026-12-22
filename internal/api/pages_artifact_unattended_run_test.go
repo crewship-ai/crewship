@@ -14,6 +14,7 @@ import (
 	"github.com/crewship-ai/crewship/internal/artifactrun"
 	"github.com/crewship-ai/crewship/internal/auth/internaltoken"
 	"github.com/crewship-ai/crewship/internal/journal"
+	"github.com/crewship-ai/crewship/internal/runauthority"
 )
 
 // #5317 step 5 (#5339): a run without a human (routine, webhook, scheduled)
@@ -56,13 +57,17 @@ func (g *runScopeRig) unattendedStarted(t *testing.T, runID, agentID, trigger, s
 	t.Cleanup(func() { _ = writer.Close() })
 	h := NewInternalHandler(g.f.rig.db, unattendedRunMaster, newTestLogger())
 	h.SetJournal(writer)
-	raw, _ := json.Marshal(map[string]any{"id": runID, "workspace_id": g.f.a.WorkspaceID, "agent_id": agentID, "trigger_type": trigger})
+	metadata := map[string]any{"step_id": "step"}
+	if person != "" {
+		metadata[runauthority.StarterKey] = person
+	}
+	raw, _ := json.Marshal(map[string]any{"id": runID, "workspace_id": g.f.a.WorkspaceID, "agent_id": agentID, "trigger_type": trigger, "metadata": metadata})
 	w := httptest.NewRecorder()
 	h.CreateRun(w, httptest.NewRequest("POST", "/api/v1/internal/runs", bytes.NewReader(raw)))
 	if w.Code != 201 {
 		t.Fatalf("unattended run record: %d %s", w.Code, w.Body)
 	}
-	capability, err := artifactrun.Record(t.Context(), g.f.rig.db, artifactrun.Run{WorkspaceID: g.f.a.WorkspaceID, CrewID: g.f.a.CrewID, AgentID: agentID, RunID: runID, Trigger: trigger, Source: source, StartedBy: person}, time.Hour)
+	capability, err := artifactrun.Record(t.Context(), g.f.rig.db, artifactrun.Run{WorkspaceID: g.f.a.WorkspaceID, CrewID: g.f.a.CrewID, AgentID: agentID, RunID: runID, Trigger: trigger, Source: source}, time.Hour)
 	if err != nil {
 		t.Fatal("record unattended run", err)
 	}
