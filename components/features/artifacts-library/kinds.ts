@@ -40,7 +40,7 @@ export const KINDS: Record<ArtifactKind, KindDef> = {
   word: { id: "word", label: "Word", plural: "Word", icon: FileText, accent: "sky", family: "Craft", noun: "document", description: "A .docx file with one editor at a time." },
   sheet: { id: "sheet", label: "Sheet", plural: "Sheets", icon: FileSpreadsheet, accent: "green", family: "Craft", noun: "sheet", description: "An .xlsx file with one editor at a time." },
   pdf: { id: "pdf", label: "PDF", plural: "PDFs", icon: FileType, accent: "red", family: "Craft", noun: "document", description: "A PDF in PdfCraft with one editor at a time." },
-  cad: { id: "cad", label: "CAD", plural: "CAD drawings", icon: DraftingCompass, accent: "amber", family: "Craft", noun: "drawing", description: "A DXF drawing in CADCraft with one editor at a time." },
+  cad: { id: "cad", label: "CAD", plural: "CAD drawings", icon: DraftingCompass, accent: "teal", family: "Craft", noun: "drawing", description: "A DXF drawing in CADCraft with one editor at a time." },
   fig: { id: "fig", label: "FigCraft", plural: "FigCraft designs", icon: Shapes, accent: "purple", family: "Craft", noun: "design", description: "A .figcraft design in FigCraft with one editor at a time." },
   // A file Page whose application the catalog did not name.
   file: { id: "file", label: "File", plural: "Files", icon: File, accent: "slate", family: "Craft", noun: "file", description: "A file with its Craft editor, one editor at a time." },
