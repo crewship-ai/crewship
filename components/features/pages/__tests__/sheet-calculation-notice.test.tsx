@@ -49,6 +49,20 @@ it("names the cell and lets the person edit anyway; the mark stays",async()=>{
  expect(screen.queryByRole("status")).toBeNull()
  expect(screen.getByRole("button",{name:"Totals may be wrong"})).toBeInTheDocument()
 })
+it("starts editing by itself once the file is prepared for it",async()=>{
+ source.read.mockResolvedValueOnce(incomplete).mockResolvedValueOnce(pending).mockResolvedValue(at({state:"incomplete",version:"2",confirmed:true,message:incomplete.message}));source.decide.mockResolvedValue(pending)
+ render(<Host/>);await wait()
+ fireEvent.click(screen.getByRole("button",{name:"Edit anyway"}));await wait()
+ expect(screen.getByRole("status")).toHaveTextContent("Calculating this Sheet");expect(onReady).not.toHaveBeenCalled()
+ await wait(3000);expect(onReady).toHaveBeenCalledExactlyOnceWith(true)
+})
+it("does not start editing after the preparation failed",async()=>{
+ source.read.mockResolvedValueOnce(incomplete).mockResolvedValueOnce(pending).mockResolvedValueOnce(failure).mockResolvedValueOnce(pending).mockResolvedValue(at({version:"2"}));source.decide.mockResolvedValue(pending)
+ render(<Host/>);await wait()
+ fireEvent.click(screen.getByRole("button",{name:"Edit anyway"}));await wait();await wait(3000)
+ fireEvent.click(screen.getByRole("button",{name:"Try again"}));await wait();await wait(3000)
+ expect(onReady).toHaveBeenCalledExactlyOnceWith(false)
+})
 it("calculates again after a failure",async()=>{
  source.read.mockResolvedValueOnce(failure).mockResolvedValueOnce(pending).mockResolvedValue(at({version:"2"}));source.decide.mockResolvedValue(pending)
  render(<Host/>);await wait()

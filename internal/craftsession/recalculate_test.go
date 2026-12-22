@@ -79,7 +79,7 @@ func TestRecalculate(t *testing.T) {
 		t.Fatal(err)
 	}
 	for range 2 { // the worker of one call is gone before the next
-		out, done, err := m.Recalculate(t.Context(), file, report, everyFormula)
+		out, done, err := m.Recalculate(t.Context(), file, report, everyFormula, everyFormula)
 		if err != nil || !reflect.DeepEqual(done, sheetresults.Written{Changed: 2}) {
 			t.Fatalf("%+v %v", done, err)
 		}
@@ -92,8 +92,8 @@ func TestRecalculate(t *testing.T) {
 	if report, err = sheetresults.Scan(file); err != nil {
 		t.Fatal(err)
 	}
-	out, done, err := m.Recalculate(t.Context(), file, report, everyFormula)
-	if err != nil || !reflect.DeepEqual(done, sheetresults.Written{Changed: 3, Kept: []string{"'It''s'!D1", "'It''s'!E1"}}) {
+	out, done, err := m.Recalculate(t.Context(), file, report, everyFormula, everyFormula)
+	if err != nil || !reflect.DeepEqual(done, sheetresults.Written{Changed: 3, Kept: []string{"'It''s'!D1", "'It''s'!E1"}, Unsaved: []string{"'It''s'!E1"}}) {
 		t.Fatalf("%+v %v", done, err)
 	}
 	got := recalculateCells(t, out)
@@ -105,7 +105,7 @@ func TestRecalculate(t *testing.T) {
 
 	// An answer for another range must not land in the wrong cells.
 	report.Sheets[0].Cells = []string{"C3"}
-	if _, _, err = m.Recalculate(t.Context(), file, report, everyFormula); !errors.Is(err, ErrRefused) {
+	if _, _, err = m.Recalculate(t.Context(), file, report, everyFormula, everyFormula); !errors.Is(err, ErrRefused) {
 		t.Fatalf("another range: %v", err)
 	}
 }
@@ -129,7 +129,7 @@ func TestRecalculateDoesNotTrustAHiddenFailure(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, done, err := m.Recalculate(t.Context(), file, report, known); err != nil || !reflect.DeepEqual(done, tc.want) {
+		if _, done, err := m.Recalculate(t.Context(), file, report, known, everyFormula); err != nil || !reflect.DeepEqual(done, tc.want) {
 			t.Errorf("%v: %+v %v, want %+v", tc.formulas, done, err, tc.want)
 		}
 	}

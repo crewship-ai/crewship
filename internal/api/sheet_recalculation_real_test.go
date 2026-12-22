@@ -71,7 +71,7 @@ func exerciseAgentSaveAfterRecalculation(t *testing.T, stored string) {
 	d := s.m.documents
 	d.profiles["gridcraft"] = CraftNativeDocumentProfile{Application: "gridcraft", Workbook: true}
 	p := newSheetRecalculations(d, s.f.rig.db, newTestLogger(), func(ctx context.Context, _ CraftNativeDocumentProfile, file []byte, report sheetresults.Report) ([]byte, sheetresults.Written, error) {
-		return calculator.Recalculate(ctx, file, report, CraftFormulaComputed)
+		return calculator.Recalculate(ctx, file, report, CraftFormulaComputed, CraftFormulaKnown)
 	})
 	d.recalculations, s.m.human.recalculations = p, p
 	scope := mooring.EditLeaseScope{WorkspaceID: s.f.a.WorkspaceID, ArtifactID: "sheet-own"}
