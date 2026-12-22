@@ -398,7 +398,7 @@ func (s *Server) handleFileDownload(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, linkRefused, http.StatusUnprocessableEntity)
 			return
 		}
-		if errors.Is(rerr, errCrewFileTooLarge) {
+		if plain && errors.Is(rerr, errCrewFileTooLarge) {
 			http.Error(w, "file is too large to read through the crew container", http.StatusRequestEntityTooLarge)
 			return
 		}
