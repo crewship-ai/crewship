@@ -41,6 +41,22 @@ func (rig *gateRig) upload(t *testing.T, file []byte, chat string) craftNativeIn
 	return made
 }
 
+// original downloads the uploaded file as a workspace with default settings
+// does, both as the current file and as the original.
+func (rig *gateRig) original(t *testing.T, file []byte, calculation string) {
+	t.Helper()
+	r := httptest.NewRequest(http.MethodGet, "/api/v1/pages/native-page/craft/document/export.xlsx", nil).WithContext(rig.ctx)
+	r.SetPathValue("slug", "native-page")
+	r.Header.Set("X-Craft-Session", rig.token)
+	head := httptest.NewRecorder()
+	rig.d.exportXLSX(head, r)
+	for name, w := range map[string]*httptest.ResponseRecorder{"current": head, "original": rig.export(t, "1")} {
+		if w.Code != 200 || !bytes.Equal(w.Body.Bytes(), file) || w.Header().Get(craftSheetCalculationHeader) != calculation {
+			t.Fatalf("download the %s file: %d %v", name, w.Code, w.Header())
+		}
+	}
+}
+
 func (rig *gateRig) sheetXML(t *testing.T) string {
 	t.Helper()
 	return recalculationPart(t, rig.head(t).Manifest.Files["workbook.xlsx"].Content, "xl/worksheets/sheet1.xml")
@@ -94,9 +110,7 @@ func TestSheetImportOfAFileWithoutResults(t *testing.T) {
 				t.Fatalf("saved before the calculation: %d %s", w.Code, w.Body)
 			}
 			// The uploaded file can always be taken back, with a warning.
-			if w := rig.export(t, "1"); w.Code != 200 || w.Header().Get(craftSheetCalculationHeader) != "pending" {
-				t.Fatalf("download: %d %v", w.Code, w.Header())
-			}
+			rig.original(t, file, "pending")
 			if tc.restart {
 				rig.restart(t)
 			} else {
@@ -105,6 +119,9 @@ func TestSheetImportOfAFileWithoutResults(t *testing.T) {
 			rig.expect(t, 2, "current", "")
 			if !strings.Contains(rig.sheetXML(t), "<v>42</v>") || rig.calls != 1 {
 				t.Fatalf("%d calculations: %s", rig.calls, rig.sheetXML(t))
+			}
+			if w := rig.export(t, "1"); w.Code != 200 || !bytes.Equal(w.Body.Bytes(), file) {
+				t.Fatalf("the original after the calculation: %d", w.Code)
 			}
 			rig.edit(t, rig.acquired(t), "<v>21</v>", "<v>22</v>")
 		})
@@ -142,9 +159,7 @@ func TestSheetImportOfAFileTheEngineFailsOn(t *testing.T) {
 	}
 	rig.expect(t, 1, "failed", "engine")
 	rig.refused(t, CraftSheetReasonNotCalculated)
-	if w := rig.export(t, "1"); w.Code != 200 || w.Header().Get(craftSheetCalculationHeader) != "failed" {
-		t.Fatalf("download: %d %v", w.Code, w.Header())
-	}
+	rig.original(t, file, "failed")
 	rig.during = nil
 	if code := rig.decide(t, "retry", "1"); code != 200 {
 		t.Fatal(code)

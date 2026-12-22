@@ -108,11 +108,8 @@ func (rig *gateRig) tryEdit(t *testing.T, generation, from, to string) *httptest
 		}
 		return b
 	}, nil)
-	if generation != "1" {
-		t.Fatalf("lease generation %s", generation)
-	}
 	application, _ := rig.d.application("gridcraft")
-	editor := &workbookRig{d: rig.d, ctx: rig.ctx, token: rig.token, session: rig.session, pin: mooring.NewNativeStore(nil, application.Store).EnginePin(), db: rig.db, ws: rig.wsID}
+	editor := &workbookRig{d: rig.d, ctx: rig.ctx, token: rig.token, session: rig.session, generation: generation, pin: mooring.NewNativeStore(nil, application.Store).EnginePin(), db: rig.db, ws: rig.wsID}
 	return editor.save(file, strconv.FormatInt(head.LatestVersion, 10), workbookHash(file))
 }
 

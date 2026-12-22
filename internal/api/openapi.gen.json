@@ -160363,7 +160363,7 @@
             }
           },
           {
-            "description": "Saved version to export; omitted, the confirmed head. Needs the `craft_version_history` workspace flag, like Read Craft document version.",
+            "description": "Saved version to export; omitted, the confirmed head. Needs the `craft_version_history` workspace flag, like Read Craft document version, except version 1 of a workbook Sheet: the file it was started from.",
             "in": "query",
             "name": "version",
             "required": false,

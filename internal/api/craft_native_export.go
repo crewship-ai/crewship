@@ -35,7 +35,7 @@ const (
 )
 
 // exportXLSX is GET /api/v1/pages/{slug}/craft/document/export.xlsx[?version=N]: the Sheet's
-// confirmed head (or version N, behind the version-history flag like the version read) as an
+// confirmed head (or version N, see exportSource for the version-history flag) as an
 // xlsx written by the Sheet engine. It has exactly the document read's admission and authority
 // (bind, the read's own authorization, the administrator read audit); the issue is audited as
 // artifact.sheet_exported. Nothing is handed out unless the conversion and both audits succeeded.
@@ -127,14 +127,21 @@ func (d *craftNativeDocumentsHTTP) exportXLSX(w http.ResponseWriter, r *http.Req
 }
 
 // exportSource reads the native bytes the export converts: the head, or ?version=N with the
-// version read's gate and answers (404 history off or version absent, 400 malformed).
+// version read's gate and answers (404 history off or version absent, 400 malformed). The
+// original file, version 1 of a workbook Sheet, does not need the history flag.
 func (d *craftNativeDocumentsHTTP) exportSource(w http.ResponseWriter, r *http.Request, entry *craftNativeSession, s *mooring.NativeStore) (mooring.NativeFile, int64, bool) {
 	var m artifacts.VersionManifest
 	if raw, asked := r.URL.Query()["version"]; asked {
-		if !d.craftVersionHistoryReadable(w, r, entry) {
+		if !d.craftNativeHistoryReadable(w, r, entry) {
 			return mooring.NativeFile{}, 0, false
 		}
 		v, err := craftNativeVersion(strings.Join(raw, ","))
+		// Version 1 of a workbook Sheet is the file it was started from. Whoever may read the
+		// Sheet can always take that back, whether or not the history is shown.
+		original := err == nil && v == 1 && s.Workbook()
+		if !original && !craftVersionHistoryEnabled(w, r, d, entry) {
+			return mooring.NativeFile{}, 0, false
+		}
 		if err != nil {
 			replyError(w, 400, "invalid version")
 			return mooring.NativeFile{}, 0, false
