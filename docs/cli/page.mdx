@@ -41,6 +41,7 @@ exception in the other direction: it prints YAML unless you ask for
 |---|---|
 | `list [--audience all\|personal] [--limit <1-500>] [--offset <n>]` | List authorized pages; personal includes only your explicitly private Pages, excluding foreign OWNER custody |
 | `get <slug>` | Show one page's definition and panels; `get @<page-id>` reads an immutable identity with the same access checks |
+| `preview <slug>` | Show the first cells of a Sheet, as its library card does |
 | `create --file <file>` | Create a page from a YAML definition |
 | `update <slug>` | Change an existing page's definition, or its icon and colour |
 | `delete <slug> --yes` | Delete a page |
@@ -359,6 +360,31 @@ for every reader. In the human output that is one line:
 In `--format json` the panel carries `"sealed": true`. Key on that field being
 present rather than on other fields being absent: a serialisation bug and a
 permission decision are opposite failures, and only one of them is safe.
+
+---
+
+## `crewship page preview <slug>`
+
+```bash
+crewship page preview budget-2026
+```
+
+Backed by `GET /api/v1/pages/{slug}/preview`. Prints up to 12 rows and 6 columns
+from the top left of a Sheet's first visible worksheet, as text. You see the
+latest version if you may read it, otherwise the shared one.
+
+The server prepares a preview when it is first asked for. The command asks once
+and does not wait:
+
+| State | What it means |
+|---|---|
+| `ready` | The cells are printed. |
+| `pending` | The preview is being prepared. Run the command again in a few seconds. |
+| `unsupported` | There is no preview, for example because the page is not a Sheet. |
+| `failed` | The preview could not be prepared from this version. |
+
+All four exit 0. `--format json` prints the server's response, and
+`--format quiet` prints only the state. A page you cannot open is exit 3 (404).
 
 ---
 
