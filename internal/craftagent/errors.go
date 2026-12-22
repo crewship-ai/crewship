@@ -23,6 +23,8 @@ const (
 	ReasonVersionMoved  = "version_moved"    // the head is not base_version; read again
 	ReasonHolderHuman   = "holder_human"     // the person holds the edit lease (lease hand-off apps)
 	ReasonLeaseLost     = "lease_lost"       // the agent's lease expired or was taken over
+	ReasonCalculating   = "calculating"      // the host is still calculating the document's formulas
+	ReasonNotCalculated = "not_calculated"   // some formulas have no result; the person decides
 	ReasonBusy          = "engine_busy"      // the engine queue is full; same request_id later
 	ReasonInFlight      = "in_flight"        // the same request_id is still running
 	ReasonRequestReused = "request_conflict" // request_id reused with different params
@@ -82,6 +84,8 @@ var reasonText = map[string]reasonInfo{
 	ReasonVersionMoved:    {409, "The document changed since the version you read.", "Read it again, then send the change with the new base_version and a new request_id.", RetryAfterRead},
 	ReasonHolderHuman:     {409, "The person is editing this document right now.", "Do not retry now; tell the person. Their editor was asked to hand over (detail.asked) and does when they save; then read again and call with the new base_version and a NEW request_id.", RetryAskPerson},
 	ReasonLeaseLost:       {409, "Your hold on the document ended; nothing was changed.", "Read it again, then send the change.", RetryAfterRead},
+	ReasonCalculating:     {409, "Crewship is still calculating this document, so its totals are not known yet. Nothing was read or changed.", "Tell the person, then send the same call again in a minute. Do not calculate the totals yourself.", RetrySameRequest},
+	ReasonNotCalculated:   {409, "Crewship could not calculate every formula in this document, so its totals could be wrong. Nothing was read or changed.", "Tell the person, naming detail.cell when there is one. They can open the document and choose Edit anyway or Try again.", RetryAskPerson},
 	ReasonBusy:            {503, "The engine is busy; nothing was changed.", "Send the same call again shortly with the same request_id.", RetrySameRequest},
 	ReasonInFlight:        {409, "This request is still running.", "Wait, then send the same call with the same request_id.", RetrySameRequest},
 	ReasonRequestReused:   {409, "This request_id was used for a different change.", "Use a new request_id for a new change.", RetryFix},

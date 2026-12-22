@@ -210,6 +210,8 @@ type Binding struct {
 	// as consent_stale unless the agent itself made the later versions.
 	Write          bool  `json:"write"`
 	ConsentVersion int64 `json:"consent_version,omitempty"`
+	// Warnings go with every answer about this document.
+	Warnings []string `json:"-"`
 }
 
 // Call is one tool call of the agent, after the host parsed it.

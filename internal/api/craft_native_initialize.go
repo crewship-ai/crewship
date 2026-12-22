@@ -476,6 +476,12 @@ func (d *craftNativeDocumentsHTTP) initializeFrom(w http.ResponseWriter, r *http
 	if profile.Store.Format == mooring.NativeFormatWorkbook {
 		response.ContentHash = craftContentHash(body.Bytes)
 		response.Format, _ = mooring.DetectWorkbook(body.Bytes)
+		// The creator's editor would hold the lease a recalculation waits for.
+		if d.recalculations.gate(r.Context(), scope) != nil {
+			if err := m.leases.Release(nativeCtx, lease); err != nil {
+				craftNativeInitializeLog("recalculation_release", err)
+			}
+		}
 	}
 	response.ChatRef = chatNamed
 	writeJSON(w, http.StatusCreated, response)

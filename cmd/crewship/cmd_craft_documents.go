@@ -232,6 +232,39 @@ func craftVersion(cmd *cobra.Command, args []string) error {
 	return craftEmit(cmd, meta, token)
 }
 
+// craftCalculation reads the state of a Sheet's formula results and, with a
+// flag, answers for the version it just read.
+func craftCalculation(cmd *cobra.Command, args []string) error {
+	action := ""
+	if retry, _ := cmd.Flags().GetBool("retry"); retry {
+		action = "retry"
+	}
+	if anyway, _ := cmd.Flags().GetBool("edit-anyway"); anyway {
+		action = "edit_anyway"
+	}
+	c, token, err := craftReadOnlyAdmission(cmd, args[0])
+	if err != nil {
+		return err
+	}
+	response, err := c.Get("/api/v1/pages/" + pagePathEscape(args[0]) + "/craft/document/calculation")
+	if err != nil || action == "" || response.StatusCode != http.StatusOK {
+		return craftResponse(cmd, response, err, token)
+	}
+	defer response.Body.Close()
+	raw, err := craftReadJSON(response.Body)
+	if err != nil {
+		return err
+	}
+	var state struct {
+		Version string `json:"version" yaml:"version"`
+	}
+	if json.Unmarshal(raw, &state) != nil || !craftPositiveVersion(state.Version) {
+		return fmt.Errorf("invalid Sheet calculation response")
+	}
+	response, err = c.Post("/api/v1/pages/"+pagePathEscape(args[0])+"/craft/document/calculation", map[string]string{"action": action, "version": state.Version})
+	return craftResponse(cmd, response, err, token)
+}
+
 func craftOriginalWorkbook(cmd *cobra.Command, args []string) error {
 	output, _ := cmd.Flags().GetString("output")
 	if output == "" {

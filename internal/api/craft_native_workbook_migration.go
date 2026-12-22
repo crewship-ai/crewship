@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"strconv"
@@ -25,7 +26,10 @@ func (d *craftNativeDocumentsHTTP) migrateWorkbook(w http.ResponseWriter, r *htt
 		craftNativeDocumentError(w, err)
 		return
 	}
-	source, err := store.LegacyWorkbook(r.Context(), entry.scope, true)
+	// The file comes from the old format, not from results somebody saw, so
+	// their state does not stop it. The first editor or agent checks it.
+	ctx := context.WithValue(r.Context(), sheetCalculationBypassKey{}, true)
+	source, err := store.LegacyWorkbook(ctx, entry.scope, true)
 	if err != nil {
 		craftNativeDocumentError(w, err)
 		return
@@ -57,7 +61,7 @@ func (d *craftNativeDocumentsHTTP) migrateWorkbook(w http.ResponseWriter, r *htt
 			replyError(w, 500, "Sheet conversion could not be completed")
 			return
 		}
-		converted, err = store.MigrateLegacyWorkbook(r.Context(), entry.scope, source, workbook)
+		converted, err = store.MigrateLegacyWorkbook(ctx, entry.scope, source, workbook)
 		if errors.Is(err, artifacts.ErrVersionConflict) || errors.Is(err, mooring.ErrEditLeaseBusy) {
 			writeJSON(w, 409, map[string]string{"code": "legacy_workbook_busy", "error": "The Sheet changed or is being edited. Reopen it to try again."})
 			return

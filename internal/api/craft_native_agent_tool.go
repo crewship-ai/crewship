@@ -267,6 +267,13 @@ func (m *craftNativeAgentManager) serveToolCall(w http.ResponseWriter, r *http.R
 	cfg.Published = m.human.versionPublished()
 	store := mooring.NewNativeStore(m.human.pages.db, cfg)
 	switch input.Operation {
+	case "acquire", "read", "apply", "propose":
+		if _, err = m.sheetGate(bound.Context(), e); err != nil {
+			craftNativeDocumentError(w, err)
+			return
+		}
+	}
+	switch input.Operation {
 	case "acquire":
 		// A proposing task never needs the editor; holding it would only
 		// lock the person out of their own shared document.
@@ -403,6 +410,9 @@ func (m *craftNativeAgentManager) serveToolCall(w http.ResponseWriter, r *http.R
 			return
 		}
 		result := map[string]any{"application": e.grant.Application, "version": strconv.FormatInt(state.LatestVersion, 10), "engine_pin": store.EnginePin()}
+		if warnings := m.sheetWarnings(bound.Context(), e); len(warnings) > 0 {
+			result["warnings"] = warnings
+		}
 		var activity craftSheetPresenceHandle
 		if store.Workbook() {
 			activity = m.sheetPresence(bound.Context(), e, craftSheetPresenceRead, craftSheetPresenceReadRanges(input.Query))
