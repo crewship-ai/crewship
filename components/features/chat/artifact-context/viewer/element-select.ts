@@ -1,8 +1,9 @@
+import DOMPurify from "dompurify"
 import type { ArtifactFile, ArtifactManifest } from "../projects/types"
 
 /**
- * The preview runs the artifact's own HTML in an opaque-origin sandbox
- * (`allow-scripts` only). The parent cannot reach into it, so selection,
+ * The preview shows the artifact's own HTML, without its code, in an
+ * opaque-origin sandbox where only this module's scripts run. The parent cannot reach into it, so selection,
  * screen links and highlighting travel as postMessage. Messages go out with
  * targetOrigin "*" because an opaque origin has no name; the receiver checks
  * `event.source` instead.
@@ -118,8 +119,9 @@ const BASE_SCRIPT = `(function(){
 var screens=__SCREENS__,current=__PATH__;
 function post(m){parent.postMessage(m,"*")}
 document.addEventListener("click",function(e){
-  var a=e.target&&e.target.closest?e.target.closest("a[href]"):null;if(!a)return;
-  var href=a.getAttribute("href")||"";if(href.charAt(0)==="#")return;
+  var a=e.target,href=null;
+  while(a&&a.getAttribute){href=a.getAttribute("href");if(href===null)href=a.getAttribute("xlink:href");if(href!==null)break;a=a.parentNode}
+  if(href===null||href.trim().charAt(0)==="#")return;
   e.preventDefault();
   try{var u=new URL(href,"https://artifact.invalid/"+current);
     if(u.origin==="https://artifact.invalid"){var p=decodeURIComponent(u.pathname.slice(1));if(screens.indexOf(p)>=0)post({type:"${NAVIGATE_MESSAGE}",path:p})}}catch(_){}
@@ -177,9 +179,9 @@ function projectPath(from: string, ref: string): string | null {
 }
 
 /**
- * The screen with the project's own stylesheets and scripts written into it.
+ * The screen with the project's own stylesheets written into it.
  * The frame has an opaque origin and no URL of its own, so a relative
- * `styles.css` or `script.js` could never load. References outside the
+ * `styles.css` could never load. References outside the
  * project stay as they are.
  */
 export function inlineProjectAssets(html: string, path: string, files: Pick<ArtifactFile, "path" | "content" | "media_type">[]): string {
@@ -202,17 +204,6 @@ export function inlineProjectAssets(html: string, path: string, files: Pick<Arti
     link.replaceWith(style)
     changed = true
   }
-  for (const script of doc.querySelectorAll("script[src]")) {
-    const file = fileFor(script.getAttribute("src"), /^(text|application)\/(javascript|ecmascript)\s*(;|$)/i, /\.m?js$/i)
-    if (!file) continue
-    const inline = doc.createElement("script")
-    for (const attr of script.attributes) if (attr.name !== "src" && attr.name !== "defer" && attr.name !== "async") inline.setAttribute(attr.name, attr.value)
-    inline.textContent = file.content
-    // An inline script ignores defer; running it after the parsed body keeps the order it expects.
-    if (script.hasAttribute("defer") && !script.hasAttribute("async")) { script.remove(); doc.body.append(inline) }
-    else script.replaceWith(inline)
-    changed = true
-  }
   if (!changed) return html
   return (doc.doctype?.name.toLowerCase() === "html" ? "<!DOCTYPE html>\n" : "") + doc.documentElement.outerHTML
 }
@@ -225,10 +216,50 @@ export interface PreviewDocumentOptions {
   path?: string
 }
 
-/** The artifact HTML with the frame bridge appended before </body> (or at the end). */
+/** What the author's page can never do here, however it was written: run code, load or send anything, or leave the frame. */
+const inertPolicy = (nonce: string) => `default-src 'none'; script-src 'nonce-${nonce}'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; connect-src 'none'; frame-src 'none'; object-src 'none'; form-action 'none'; base-uri 'none'`
+
+/** Resolved like the browser would, so odd spellings of a scheme or host cannot pass as a path. */
+function isRelativeRef(ref: string): boolean {
+  try { return new URL(ref, "https://artifact.invalid/").origin === "https://artifact.invalid" } catch { return false }
+}
+
+/** The author's document without anything active; its layout, styles, ids and text stay. Null when it cannot be cleaned. */
+function inertHtml(html: string): string | null {
+  if (typeof window === "undefined" || !DOMPurify.isSupported) return null
+  const purifier = DOMPurify(window)
+  // Any element can carry a link (area, SVG a, MathML), as href or xlink:href. Only a fragment, or an
+  // <a> to a path of this project, stays; the frame bridge turns the latter into a message.
+  purifier.addHook("afterSanitizeAttributes", node => {
+    for (const name of ["href", "xlink:href"]) {
+      const value = node.getAttribute?.(name)
+      if (value == null || value.trim().startsWith("#")) continue
+      node.removeAttribute(name)
+      if (node.localName === "a" && isRelativeRef(value)) node.setAttribute("href", value)
+    }
+  })
+  return purifier.sanitize(html, {
+    WHOLE_DOCUMENT: true,
+    ADD_TAGS: ["style"],
+    FORBID_TAGS: ["script", "iframe", "frame", "object", "embed", "meta", "base", "link", "template"],
+    FORBID_ATTR: ["srcset", "action", "formaction", "target", "download", "ping"],
+    // Comments anchor to ids such as #title, so none may be dropped as a clobbering name; no author code runs to be fooled by one.
+    SANITIZE_DOM: false,
+  })
+}
+
+/**
+ * The artifact as an inert document plus the frame bridge. Author code never
+ * runs: it is removed, and the document's own policy admits only the scripts
+ * carrying this document's nonce.
+ */
 export function buildPreviewDocument(html: string, opts: PreviewDocumentOptions): string {
+  const clean = inertHtml(html)
+  if (clean === null) return "<!doctype html><p>Preview unavailable.</p>"
+  const nonce = Array.from(crypto.getRandomValues(new Uint8Array(16)), value => value.toString(16).padStart(2, "0")).join("")
   const base = BASE_SCRIPT.replace("__SCREENS__", () => scriptJson(opts.screens)).replace("__PATH__", () => scriptJson(opts.path ?? opts.screens[0] ?? ""))
-  const injected = `<script>${base}</script>${opts.selectMode ? `<script>${SELECT_SCRIPT}</script>` : ""}`
-  const close = html.search(/<\/body\s*>(?![\s\S]*<\/body\s*>)/i)
-  return close >= 0 ? html.slice(0, close) + injected + html.slice(close) : html + injected
+  const injected = `<script nonce="${nonce}">${base}</script>${opts.selectMode ? `<script nonce="${nonce}">${SELECT_SCRIPT}</script>` : ""}`
+  const close = clean.search(/<\/body\s*>(?![\s\S]*<\/body\s*>)/i)
+  // The policy comes before every byte the author wrote.
+  return `<!doctype html><meta http-equiv="Content-Security-Policy" content="${inertPolicy(nonce)}">` + (close >= 0 ? clean.slice(0, close) + injected + clean.slice(close) : clean + injected)
 }

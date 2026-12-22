@@ -2,21 +2,21 @@
 
 import { useDocumentsAvailability } from "@/hooks/use-documents-availability"
 import { usePageCreationAccess } from "@/hooks/use-page-creation-access"
-import { artifactDashboards, artifactSlides, artifactsDesign } from "@/lib/feature-flags"
-import { useArtifactProjectsAvailable } from "../projects/use-artifact-project-data"
+import { artifactsDesign } from "@/lib/feature-flags"
+import { useArtifactAvailability } from "../projects/use-artifact-project-data"
 import type { ArtifactCapabilities } from "./artifact-kinds"
 
 /** What this workspace serves right now, for the registry's `live` predicates. Unconfirmed is false. */
 export function useArtifactCapabilities(workspaceId: string): ArtifactCapabilities {
   const pages = usePageCreationAccess(workspaceId)
   const documents = useDocumentsAvailability(workspaceId)
-  const projects = useArtifactProjectsAvailable(workspaceId)
+  const artifacts = useArtifactAvailability(workspaceId)
   return {
     pages,
-    projects,
-    dashboards: artifactDashboards(),
+    projects: artifacts.enabled,
+    dashboards: artifacts.dashboards,
     designs: artifactsDesign(),
-    slides: artifactSlides(),
+    slides: false,
     // Word is offered for any confirmed format, the native WordCraft profile
     // (wordcraft_native) included, exactly as Sheet follows gridcraft_native;
     // unconfirmed or failed reads withdraw it.

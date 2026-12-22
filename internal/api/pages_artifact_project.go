@@ -103,7 +103,7 @@ func (h *PageHandler) ArtifactProjectAvailability(w http.ResponseWriter, r *http
 		replyError(w, http.StatusForbidden, "current artifact project read authority required")
 		return
 	}
-	out := artifactProjectAvailabilityResponse{Enabled: h.artifactProjectEnabled(r.Context())}
+	out := artifactProjectAvailabilityResponse{Enabled: h.artifactProjectEnabled(r.Context()), Dashboards: h.artifactDataEnabled(r.Context())}
 	if agent := strings.TrimSpace(r.URL.Query().Get("agent_id")); agent != "" {
 		ctx := r.Context()
 		workspace := WorkspaceIDFromContext(ctx)
@@ -374,6 +374,13 @@ func (h *PageHandler) CreateArtifactProject(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	k := artifacts.VersionKey{WorkspaceID: WorkspaceIDFromContext(r.Context()), PageID: generateCUID()}
+	// Slides are parked: stored decks open, a new one needs artifact_slides.
+	if !h.artifactSlidesEnabled(r.Context()) {
+		if _, err := artifacts.ParseSlidesArtifact(k.PageID, req.Files); err == nil {
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": "New Slides decks are turned off for this workspace. Existing decks still open.", "code": "artifact_slides_disabled"})
+			return
+		}
+	}
 	raw, _ := json.Marshal(spec)
 	staged := false
 	createdByTest := p.CreatedByTest
@@ -805,7 +812,7 @@ func (h *PageHandler) GetArtifactProject(w http.ResponseWriter, r *http.Request)
 		view.State.Quota = artifacts.VersionQuota{Retention: "latest-version-only"}
 	}
 	kind := ""
-	if h.artifactSlidesEnabled(r.Context()) {
+	if h.artifactSlidesReadable(r.Context()) {
 		if _, err := artifacts.ParseSlidesArtifact(k.PageID, view.State.Manifest.Files); err == nil {
 			kind = "slides"
 		}

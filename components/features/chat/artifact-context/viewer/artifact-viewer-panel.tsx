@@ -17,7 +17,7 @@ import { LocalDraftReadRevoked } from "@/lib/local-draft-seal"
 import { artifactDraftKey, loadArtifactDraft, writeArtifactDraft, clearArtifactDraft, artifactDraftRevision } from "@/lib/artifact-drafts"
 import { useArtifactAgentDispatch } from "@/hooks/use-artifact-agent-dispatch"
 import { cn } from "@/lib/utils"
-import { artifactDashboards, artifactDesignSystem } from "@/lib/feature-flags"
+import { artifactDesignSystem } from "@/lib/feature-flags"
 import { artifactsEditHref, artifactsItemHref } from "../artifacts-href"
 import { missingInteractiveRuntime } from "@/lib/pages/interactive-artifact"
 import { parseDashboardManifest } from "@/lib/pages/artifact-dashboard"
@@ -26,6 +26,7 @@ import { useArtifactViewer, type ArtifactViewerTarget } from "../projects/artifa
 import { useArtifactProjectMutations, useArtifactProjectSnapshot } from "../projects/use-artifact-project-data"
 import type { ArtifactComment, ArtifactProjectSnapshot } from "../projects/types"
 import { ArtifactPreviewFrame, type PreviewSelection } from "./artifact-preview-frame"
+import { StaticViewNote, staticReason } from "./static-view-note"
 import { ArtifactDashboardPreview } from "./artifact-dashboard-preview"
 import { ArtifactInteractivePreview } from "./artifact-interactive-preview"
 import { ArtifactSlidesPreview } from "./artifact-slides-preview"
@@ -61,6 +62,8 @@ export interface ArtifactViewerParts {
   select: { on: boolean; available: boolean; toggle: () => void; hint: React.ReactNode }
   /** The preview itself, sized by its host. */
   preview: React.ReactNode
+  /** The same screen without its own code: sanitized and scriptless; a Dashboard keeps its bound values. */
+  staticPreview: React.ReactNode
   /** The anchored comment composer; it belongs over the preview. */
   pinCard: React.ReactNode
   canvasRef: React.RefObject<HTMLDivElement | null>
@@ -546,7 +549,7 @@ function LoadedViewer({ data, target, setViewing, readForRetry, workspaceId, she
 
   const header = <>
     <h2 className="min-w-0 truncate text-sm font-semibold">{data.name ?? data.slug ?? target.slug}</h2>
-    <Badge variant="outline" className="shrink-0">{slidesMode === "slides" ? "Slides" : slidesMode === "unsupported" ? "Artifact" : designSystem ? "Design System" : artifactDashboards() && parseDashboardManifest(data.manifest.files) ? "Dashboard" : "Project"}</Badge>
+    <Badge variant="outline" className="shrink-0">{slidesMode === "slides" ? "Slides" : slidesMode === "unsupported" ? "Artifact" : designSystem ? "Design System" : parseDashboardManifest(data.manifest.files) ? "Dashboard" : "Project"}</Badge>
     <StatusPill tone={isShared ? "success" : "muted"} label={isShared ? "Shared" : "Draft"} />
     <div className="flex-1" />
     {library && librarySwitch}
@@ -668,20 +671,24 @@ function LoadedViewer({ data, target, setViewing, readForRetry, workspaceId, she
 
   const selectingElement = canComment && selectMode && !viewingOld
   const unavailable = !slidesMode && !data.interactive && !selectingElement ? missingInteractiveRuntime(data.manifest.files) : null
+  const hasDashboard = data.manifest.files.some(file => file.path === "dashboard.json")
   const previewKind: ArtifactPreviewKind = slidesMode === "unsupported" ? "unsupported" : slidesMode === "slides" ? "slides"
     : (unavailable || (data.interactive && !selectingElement)) ? "interactive" : designSystem ? "design-system"
-      : artifactDashboards() && data.manifest.files.some(file => file.path === "dashboard.json") ? "dashboard" : "static"
-  const preview = slidesMode === "unsupported" ? <p role="alert" className="p-4">This Slides format is unsupported.</p>
+      : hasDashboard ? "dashboard" : "static"
+  const boundPreview = <ArtifactDashboardPreview workspaceId={workspaceId} pageId={data.page_id} codeVersion={shown} files={data.manifest.files} path={screen} selectMode={canComment && selectMode && !viewingOld} title={`Preview of ${labelOf(screen)}`} onSelect={select} onNavigate={setScreenPath} />
+  const filePreview = <ArtifactPreviewFrame html={themedHtml} files={data.manifest.files} screens={screens} path={screen} selectMode={canComment && selectMode && !viewingOld} title={`Preview of ${labelOf(screen)}`}
+          highlight={highlight} onSelect={select} onNavigate={setScreenPath} />
+  const staticPreview = parseDashboardManifest(data.manifest.files) ? boundPreview : filePreview
+  const inertReason = staticReason({ data, previewKind })
+  const preview = slidesMode === "unsupported" ? <div className="flex h-full flex-col"><p role="alert" className="px-3 py-2 text-sm">This Slides format is unsupported, so it is shown as plain pages.</p><div className="relative min-h-0 flex-1">{filePreview}</div></div>
         : slidesMode === "slides" ? <ArtifactSlidesPreview workspaceId={workspaceId} pageId={data.page_id} codeVersion={shown} artifactKind={data.artifact_kind} path={screenPath ?? ""} title={`Preview of ${labelOf(screen)}`} selectMode={canComment && selectMode && !viewingOld} onSelect={select} onNavigate={setScreenPath} pinnedFiles={pinned?.files} pinnedTheme={slideTheme} />
         // Select mode keeps the static preview so comments anchor to inert markup.
-        : unavailable ? <p role="alert" className="p-4 text-sm">{unavailable}</p>
+        : inertReason ? <div className="flex h-full flex-col"><div className="px-3 py-2"><StaticViewNote noun={hasDashboard ? "dashboard" : "app"} reason={inertReason} /></div><div className="relative min-h-0 flex-1">{staticPreview}</div></div>
         : data.interactive && !selectingElement
-        ? <ArtifactInteractivePreview workspaceId={workspaceId} pageId={data.page_id} codeVersion={shown} files={data.manifest.files} path={screen} runtime={data.interactive} canWrite={canWrite && !viewingOld} rememberViewerPrefs={artifactDashboards() && data.interactive.viewer_filters === true && !viewingOld} title={`Preview of ${labelOf(screen)}`} />
+        ? <ArtifactInteractivePreview workspaceId={workspaceId} pageId={data.page_id} codeVersion={shown} files={data.manifest.files} path={screen} runtime={data.interactive} canWrite={canWrite && !viewingOld} rememberViewerPrefs={data.interactive.viewer_filters === true && !viewingOld} title={`Preview of ${labelOf(screen)}`} />
         : designSystem ? <ArtifactDesignSystemPreview files={data.manifest.files} title={`Preview of ${data.name ?? data.slug ?? target.slug}`} />
-        : artifactDashboards() && data.manifest.files.some(file => file.path === "dashboard.json")
-        ? <ArtifactDashboardPreview workspaceId={workspaceId} pageId={data.page_id} codeVersion={shown} files={data.manifest.files} path={screen} selectMode={canComment && selectMode && !viewingOld} title={`Preview of ${labelOf(screen)}`} onSelect={select} onNavigate={setScreenPath} />
-        : <ArtifactPreviewFrame html={themedHtml} files={data.manifest.files} screens={screens} path={screen} selectMode={canComment && selectMode && !viewingOld} title={`Preview of ${labelOf(screen)}`}
-          highlight={highlight} onSelect={select} onNavigate={setScreenPath} />
+        : hasDashboard ? boundPreview
+        : filePreview
   const canvas = <div ref={canvasRef} className="relative rounded-card bg-muted p-3.5">
     <div className={cn("overflow-hidden rounded-md border bg-white", fullscreen ? "h-[max(320px,calc(100dvh-14rem))]" : "h-[min(70vh,560px)] min-h-[320px]")}>
       {preview}
@@ -747,7 +754,7 @@ function LoadedViewer({ data, target, setViewing, readForRetry, workspaceId, she
         hint: selectable && selectMode && !anchor && (anchorable
           ? <p className="flex items-center gap-1.5 text-xs text-muted-foreground"><MousePointerClick className="size-3.5" aria-hidden />Click a part of the screen. The comment stays anchored to that element and version.</p>
           : <p role="status" className="flex items-center gap-1.5 text-xs text-muted-foreground"><Info className="size-3.5" aria-hidden />Nothing on this screen can take a comment yet: comments anchor to parts with an id, and this screen has none. Ask the agent in chat to add them.</p>) },
-      preview, pinCard, canvasRef,
+      preview, staticPreview, pinCard, canvasRef,
       banners: <>
         {draftReadError?.key===draftKey&&<p role="alert" className="p-3">Private draft could not be opened. Reconnect and reopen; the stored copy is retained.</p>}
         {banners}

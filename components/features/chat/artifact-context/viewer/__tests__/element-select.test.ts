@@ -19,7 +19,15 @@ describe("buildPreviewDocument", () => {
     }
   })
   it("appends the script when the document has no body tag", () => {
-    expect(buildPreviewDocument("<p id=a>x</p>", { selectMode: true, screens: [] })).toMatch(/^<p id=a>x<\/p><script/)
+    expect(buildPreviewDocument("<p id=a>x</p>", { selectMode: true, screens: [] })).toMatch(/<p id="a">x<\/p><script nonce=/)
+  })
+  // What really runs is checked in Chromium (artifact-static-preview.browser.test.ts): happy-dom cannot run DOMPurify.
+  it("puts its policy before the author's page and gives only the host's scripts its nonce", () => {
+    const doc = buildPreviewDocument(page, { selectMode: true, screens: ["index.html"] })
+    const nonce = /script-src 'nonce-([0-9a-f]{32})'/.exec(doc)![1]
+    expect(doc.indexOf("Content-Security-Policy")).toBeLessThan(doc.indexOf("<html"))
+    expect(doc.match(/<script\b[^>]*>/g)).toEqual([`<script nonce="${nonce}">`, `<script nonce="${nonce}">`])
+    expect(buildPreviewDocument(page, { selectMode: true, screens: [] })).not.toContain(nonce)
   })
   it("cannot be broken out of through a screen name", () => {
     const doc = buildPreviewDocument(page, { selectMode: false, screens: ["</script><script>alert(1)</script>.html"] })
@@ -36,12 +44,11 @@ describe("inlineProjectAssets", () => {
   ]
   const page = '<!doctype html><html><head><link rel="stylesheet" href="styles.css"><link rel="stylesheet" href="https://cdn.example/x.css"></head><body><h1 id="hero">Hi</h1><script src="script.js" defer></script></body></html>'
 
-  it("puts the project's own stylesheets and scripts into the document, as a sandboxed frame cannot fetch them", () => {
+  it("puts the project's own stylesheets into the document and leaves scripts alone, as a sandboxed frame cannot fetch them", () => {
     const out = inlineProjectAssets(page, "index.html", files)
     expect(out).toMatch(/^<!DOCTYPE html>/i)
     expect(out).toContain("<style>h1{color:red}</style>")
-    expect(out).toContain("window.ran=1</script>")
-    expect(out).not.toContain('src="script.js"')
+    expect(out).not.toContain("window.ran=1")
     expect(out).not.toContain('href="styles.css"')
     // Not part of the project: left for the browser to handle.
     expect(out).toContain('href="https://cdn.example/x.css"')
@@ -99,7 +106,7 @@ describe("anchor quote inside the frame", () => {
     expect(ANCHOR_QUOTE_MAX).toBe(5000)
     expect(buildPreviewDocument(page, { selectMode: true, screens: [] })).toContain(String(ANCHOR_QUOTE_MAX))
   })
-  it("inlines only real scripts and stylesheets, not files whose name merely mentions them", () => {
+  it("inlines only real stylesheets, not files whose name merely mentions them", () => {
     const page = '<head><link rel="stylesheet" href="css-notes.txt"></head><body><script src="javascript-notes.txt"></script><script src="app.mjs"></script></body>'
     const out = inlineProjectAssets(page, "index.html", [
       { path: "javascript-notes.txt", content: "notes()", media_type: "text/plain" },
@@ -109,7 +116,7 @@ describe("anchor quote inside the frame", () => {
     expect(out).toContain('<script src="javascript-notes.txt"></script>')
     expect(out).toContain('href="css-notes.txt"')
     expect(out).not.toContain("notes()")
-    expect(out).toContain("run()")
+    expect(out).not.toContain("run()")
   })
 })
 

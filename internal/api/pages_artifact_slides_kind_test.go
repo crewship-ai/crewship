@@ -71,8 +71,8 @@ func TestArtifactSlidesKindSelectedManifestAndStrictSnapshot(t *testing.T) {
 	listKind(owner, "project")
 	listKind(reader, "slides")
 	t.Setenv("CREWSHIP_ARTIFACT_SLIDES_ENABLED", "")
-	listKind(reader, "project")
-	snapshot(reader, "1", "")
+	listKind(reader, "slides")
+	snapshot(reader, "1", "slides")
 }
 
 func TestArtifactSlidesFlagPreservesLargeDashboardClassification(t *testing.T) {

@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, afterEach } from "vitest"
 import { readFileSync } from "node:fs"
 import { buildProfile, previewProfile, refTargetsMain, RELEASE_FLAGS, UNACCEPTED_FLAGS, type BuildProfile } from "../../e2e/build-profile"
-import { artifactDesignSystem, artifactSlides, artifactsServerCatalog, chatArtifactProjects, chatCraftLease, chatFilesRealtimeSheet, crewsUnifiedUI, legacyMcpIntegrations } from "@/lib/feature-flags"
+import { artifactDesignSystem, artifactsServerCatalog, chatCraftLease, chatFilesRealtimeSheet, crewsUnifiedUI, legacyMcpIntegrations } from "@/lib/feature-flags"
 
 // The value a flag must have in the checked-in profile: on in release for release
 // flags, off on main, and exactly the declared value in a preview (#5261).
@@ -11,7 +11,6 @@ function expectedOn(profile: BuildProfile, flag: string, onInRelease: boolean): 
 }
 
 describe.each([
-  ["NEXT_PUBLIC_CHAT_ARTIFACT_PROJECTS", chatArtifactProjects],
   ["NEXT_PUBLIC_CHAT_CRAFT_LEASE", chatCraftLease],
 ] as const)("production %s", (name, enabled) => {
   afterEach(() => vi.unstubAllEnvs())
@@ -85,22 +84,6 @@ describe("legacyMcpIntegrations", () => {
   it("returns false for 'false'", () => {
     vi.stubEnv("NEXT_PUBLIC_LEGACY_MCP_INTEGRATIONS", "false")
     expect(legacyMcpIntegrations()).toBe(false)
-  })
-})
-
-describe("artifactSlides", () => {
-  afterEach(() => vi.unstubAllEnvs())
-  it.each(["", "false", "1", "TRUE", "yes"])("defaults off for %s", value => {
-    vi.stubEnv("NEXT_PUBLIC_ARTIFACT_SLIDES", value)
-    expect(artifactSlides()).toBe(false)
-  })
-  it("requires literal true at build time", () => {
-    vi.stubEnv("NEXT_PUBLIC_ARTIFACT_SLIDES", "true")
-    expect(artifactSlides()).toBe(true)
-  })
-  it("stays off in the checked-in build profile until milestone D is accepted, unless a declared preview turns it on", () => {
-    const profile = buildProfile()
-    expect(profile.env.NEXT_PUBLIC_ARTIFACT_SLIDES === "true").toBe(expectedOn(profile, "NEXT_PUBLIC_ARTIFACT_SLIDES", false))
   })
 })
 

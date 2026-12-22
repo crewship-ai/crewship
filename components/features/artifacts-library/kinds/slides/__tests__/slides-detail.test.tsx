@@ -44,7 +44,6 @@ async function mount(layout: FrameLayout = "desktop") {
 const slot = (name: string) => document.querySelector(`[data-artifact-slot="${name}"]`) as HTMLElement
 
 beforeEach(() => {
-  vi.stubEnv("NEXT_PUBLIC_ARTIFACT_SLIDES", "true")
   Object.defineProperty(document, "fonts", { configurable: true, value: { load: vi.fn(async () => [{ family: "Go Regular" }]), ready: Promise.resolve() } })
   state.snapshot = snapshot(); state.viewing = []; state.projection = fixture
   window.history.replaceState(null, "", "/artifacts/page?workspace_id=workspace")

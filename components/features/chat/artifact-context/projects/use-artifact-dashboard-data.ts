@@ -3,7 +3,6 @@ import { useEffect, useMemo, useState } from "react"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { useSessionSafe } from "@/hooks/use-auth"
 import { apiFetch, AUTH_EVENT } from "@/lib/api-fetch"
-import { artifactDashboards } from "@/lib/feature-flags"
 import { parseDashboardCollection, parseDashboardManifest } from "@/lib/pages/artifact-dashboard"
 import type { ArtifactFile } from "./types"
 
@@ -14,7 +13,7 @@ export function useArtifactDashboardData({ workspaceId, pageId, codeVersion, fil
   const manifest = useMemo(() => parseDashboardManifest(files), [files])
   const scope = JSON.stringify([user, workspaceId, pageId, codeVersion, manifest?.collections])
   const [retired, setRetired] = useState<{ scope: string; limit: boolean }>()
-  const enabled = artifactDashboards() && Boolean(user && workspaceId && pageId && manifest) && Number.isSafeInteger(codeVersion) && codeVersion > 0 && retired?.scope !== scope
+  const enabled = Boolean(user && workspaceId && pageId && manifest) && Number.isSafeInteger(codeVersion) && codeVersion > 0 && retired?.scope !== scope
   const query = useQuery({
     queryKey: ["artifact-dashboard-data", scope], enabled, retry: false, gcTime: 0, staleTime: 0,
     refetchInterval: 5000, refetchIntervalInBackground: false,

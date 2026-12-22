@@ -50,7 +50,8 @@ try {
   await build({
     entryPoints: ["e2e/artifacts-library.fixture.tsx"], bundle: true, outfile: join(output, "bundle.js"), platform: "browser", format: "esm", jsx: "automatic",
     alias: { "@": process.cwd() }, logLevel: "error", external: ["/fonts/*"],
-    define: { "process.env": JSON.stringify({ NODE_ENV: "test", NEXT_PUBLIC_CHAT_ARTIFACT_PROJECTS: "true", NEXT_PUBLIC_CHAT_CRAFT_LEASE: "true", NEXT_PUBLIC_ARTIFACTS_DESIGN: "true", NEXT_PUBLIC_ARTIFACT_DESIGN_SYSTEM: "true", NEXT_PUBLIC_ARTIFACTS_SHARING_MOCK: "true" }) },
+    loader: { ".woff2": "empty", ".woff": "empty", ".ttf": "empty" },
+    define: { "process.env": JSON.stringify({ NODE_ENV: "test", NEXT_PUBLIC_CHAT_CRAFT_LEASE: "true", NEXT_PUBLIC_ARTIFACTS_DESIGN: "true", NEXT_PUBLIC_ARTIFACT_DESIGN_SYSTEM: "true", NEXT_PUBLIC_ARTIFACTS_SHARING_MOCK: "true" }) },
     plugins: [{ name: "fixture-neighbours", setup(b) {
       b.onResolve({ filter: /(?:^@\/hooks\/use-auth$|\/hooks\/use-auth(?:\.tsx?)?$|^@\/hooks\/use-workspace$|^next\/navigation$)/ }, args => ({ path: stubOf(args.path), namespace: "fixture" }))
       b.onLoad({ filter: /.*/, namespace: "fixture" }, args => ({ loader: "js", contents: STUBS[args.path] }))
@@ -249,7 +250,6 @@ try {
 
     await openItem("Pricing site", "app")
     await stage.waitFor()
-    await page.getByRole("group", { name: "Capabilities" }).getByText("Static · no capabilities").waitFor()
     await stage.frameLocator('iframe[title^="Preview of"]').locator("#headline").waitFor()
     await outputClear("Pricing site")
     await shot("07-app-static")
@@ -320,14 +320,12 @@ try {
     const closeStatus = async () => { await page.keyboard.press("Escape"); await statusPopover.waitFor({ state: "detached" }) }
     const lockControls = page.getByRole("toolbar", { name: "Document editing" })
 
-    // Every kind opens in place: nothing links out to /pages (owner, 8 Nov 2026). A typed Dashboard
-    // whose own view waits behind NEXT_PUBLIC_ARTIFACT_DASHBOARDS opens in the generic project viewer;
-    // a legacy deck shows its saved slides read-only while NEXT_PUBLIC_SLIDES_EDITOR is off.
+    // Every kind opens in place: nothing links out to /pages (owner, 8 Nov 2026). A legacy deck shows its saved slides read-only while NEXT_PUBLIC_SLIDES_EDITOR is off.
     const KIND_VIEWS = [
       { name: "Launch notes", kind: "docs", slug: "launch-notes", status: "Live", shot: "07-docs" },
       { name: "Weekly competitor report", kind: "dashboard", slug: "weekly-competitor-report", status: "Stale · 1 panel", shot: "07-dashboard" },
       { name: "Sales pipeline", kind: "dashboard", slug: "sales-pipeline", viewer: true, shot: "07-dashboard-typed" },
-      { name: "Field survey", kind: "app", slug: "field-survey", status: "Can't run here", viewer: true, shot: "07-app-interactive" },
+      { name: "Field survey", kind: "app", slug: "field-survey", status: "Static view", viewer: true, shot: "07-app-interactive" },
       { name: "Q3 board deck", kind: "slides", slug: "q3-board-deck", shot: "07-slides" },
       { name: "Launch landing", kind: "design", slug: "launch-landing", status: "Live", shot: "07-design" },
       { name: "Template Crewship Design System", kind: "design", slug: "ref-design-system", status: "Saved · v1", library: true, shot: "07-design-library" },

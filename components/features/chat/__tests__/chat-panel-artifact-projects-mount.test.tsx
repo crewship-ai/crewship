@@ -33,7 +33,6 @@ const json = (value: unknown) => new Response(JSON.stringify(value), { status: 2
 const calls: string[] = []
 
 beforeEach(() => {
-  vi.stubEnv("NEXT_PUBLIC_CHAT_ARTIFACT_PROJECTS", "true")
   mounts.count = 0
   calls.length = 0
   availability.body = { enabled: true, can_create: true }

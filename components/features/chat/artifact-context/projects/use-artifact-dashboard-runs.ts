@@ -2,7 +2,6 @@
 import { useQuery } from "@tanstack/react-query"
 import { useSessionSafe } from "@/hooks/use-auth"
 import { apiFetch } from "@/lib/api-fetch"
-import { artifactDashboards } from "@/lib/feature-flags"
 import { parseDashboardRuns, type DashboardRunSummary } from "@/lib/pages/artifact-dashboard-runs"
 
 const MAX_RUNS_BYTES = 1024 * 1024
@@ -14,7 +13,7 @@ const MAX_RUNS_BYTES = 1024 * 1024
  */
 export function useArtifactDashboardRuns({ workspaceId, pageId, codeVersion, collections, enabled }: { workspaceId: string; pageId: string; codeVersion: number; collections: readonly string[] | undefined; enabled: boolean }): DashboardRunSummary[] | null {
   const user = useSessionSafe()?.data?.user?.id ?? ""
-  const on = enabled && artifactDashboards() && Boolean(user && workspaceId && pageId && collections?.length) && Number.isSafeInteger(codeVersion) && codeVersion > 0
+  const on = enabled && Boolean(user && workspaceId && pageId && collections?.length) && Number.isSafeInteger(codeVersion) && codeVersion > 0
   const query = useQuery({
     queryKey: ["artifact-dashboard-runs", user, workspaceId, pageId, codeVersion, collections], enabled: on, retry: false, gcTime: 0, staleTime: 0,
     refetchInterval: 5000, refetchIntervalInBackground: false,

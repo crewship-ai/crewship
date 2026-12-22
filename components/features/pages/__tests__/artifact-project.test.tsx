@@ -91,28 +91,14 @@ it("retains 500 Unicode codepoints in a normalized selected quote sent to the ag
  expect(state.comment.mock.calls[0][0].send_to_agent).toBe(true)
 })
 
-it("keeps the Page Project preview when the Dashboard flag is off and dashboard.json is only an asset", async () => {
- vi.stubEnv("NEXT_PUBLIC_ARTIFACT_DASHBOARDS", "false")
- state.data.manifest.files.push({ path: "dashboard.json", media_type: "application/json", content: '{"schema_version":1,"collections":["sales"]}' })
- try {
-  render(<ArtifactProject workspaceId="w" slug="demo" />)
-  expect(screen.getByTitle("Artifact preview")).toHaveAttribute("srcdoc", "safe document")
-  expect(screen.queryByText("Dashboard preview is unavailable.")).toBeNull()
- } finally { state.data.manifest.files.pop(); vi.unstubAllEnvs() }
-})
-
-it.each([["true", "slides", "typed"], ["true", undefined, "unsupported"], ["false", "slides", "legacy"]] as const)("keeps the Pages Slides route safe with flag %s", async (flag, kind, mode) => {
- vi.stubEnv("NEXT_PUBLIC_ARTIFACT_SLIDES", flag)
+it.each([["slides", "typed"], [undefined, "unsupported"]] as const)("keeps the Pages Slides route safe with kind %s", async (kind, mode) => {
  const previous = state.data
  state.data = Object.assign({}, previous, { artifact_kind: kind, page_id: "page", manifest: { ...previous.manifest, files: [...previous.manifest.files, { path: "deck.json", media_type: "application/json", content: '{}' }] } })
  try {
   render(<ArtifactProject workspaceId="w" slug="demo" />)
-  if (mode === "legacy") expect(screen.getByTitle("Artifact preview")).toHaveAttribute("srcdoc", "safe document")
-  else {
-   expect(screen.getByText(mode === "typed" ? "Typed Page Slides" : "This Slides format is unsupported.")).toBeInTheDocument()
-   expect(screen.queryByTitle("Artifact preview")).toBeNull()
-   expect(artifactProjectDocument).not.toHaveBeenCalled()
-  }
+  expect(screen.getByText(mode === "typed" ? "Typed Page Slides" : "This Slides format is unsupported.")).toBeInTheDocument()
+  expect(screen.queryByTitle("Artifact preview")).toBeNull()
+  expect(artifactProjectDocument).not.toHaveBeenCalled()
  } finally { state.data = previous; vi.unstubAllEnvs() }
 })
 
@@ -172,7 +158,6 @@ it.each(["revoke","user","workspace","slug"])("retires selected comment anchors 
 
 it.each(["slides","dashboard"])("allows shared Comment selection in the typed %s preview", async kind => {
  const previous=state.data
- vi.stubEnv(kind==="slides"?"NEXT_PUBLIC_ARTIFACT_SLIDES":"NEXT_PUBLIC_ARTIFACT_DASHBOARDS","true")
  try {
   sharedCommenter()
   state.data=Object.assign({},state.data,{artifact_kind:kind==="slides"?"slides":undefined,manifest:{...state.data.manifest,files:[...state.data.manifest.files,{path:kind==="slides"?"deck.json":"dashboard.json",media_type:"application/json",content:"{}"}]}})
@@ -481,7 +466,9 @@ it.each([
   if (!owner || version !== 2) return
   expect(screen.getByTitle("Artifact preview")).not.toHaveAttribute("srcdoc")
   fireEvent.click(screen.getByRole("button", { name: "Select an element" }))
-  expect(screen.getByTitle("Artifact preview")).toHaveAttribute("srcdoc")
+  // Selecting shows the inert bound Dashboard, never the running app.
+  expect(screen.queryByTitle("Artifact preview")).toBeNull()
+  expect(screen.getByRole("button", { name: "Pick typed element" })).toBeEnabled()
   fireEvent.click(screen.getByRole("button", { name: "Cancel selection" }))
   expect(screen.getByTitle("Artifact preview")).toHaveAttribute("src", runtime.runtime_url)
  } finally {

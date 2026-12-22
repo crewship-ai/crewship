@@ -58,7 +58,7 @@ try {
     ` },
     bundle: true, format: "iife", platform: "browser", outdir: directory, entryNames: "bundle", external: ["/fonts/*"], jsx: "automatic",
     alias: { "@": process.cwd() }, logLevel: "error",
-    define: { "process.env": JSON.stringify({ NODE_ENV: "production", NEXT_PUBLIC_ARTIFACT_SLIDES: "true" }) },
+    define: { "process.env": JSON.stringify({ NODE_ENV: "production" }) },
     plugins: [{ name: "fixture-neighbours", setup(b) {
       b.onResolve({ filter: /.*/ }, args => { const hit = FIXTURE_OF.find(([pattern]) => pattern.test(args.path)); return hit ? { path: hit[1], namespace: "fixture" } : undefined })
       b.onResolve({ filter: /^@\/lib\/pages\/artifact-slides$/, namespace: "fixture" }, () => ({ path: join(process.cwd(), "lib/pages/artifact-slides.ts") }))

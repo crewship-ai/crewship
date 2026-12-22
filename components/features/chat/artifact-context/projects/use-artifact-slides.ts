@@ -3,7 +3,6 @@ import { useCallback, useEffect, useMemo, useState } from "react"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { useSessionSafe } from "@/hooks/use-auth"
 import { apiFetch, AUTH_EVENT } from "@/lib/api-fetch"
-import { artifactSlides } from "@/lib/feature-flags"
 import { parseArtifactSlides } from "@/lib/pages/artifact-slides"
 
 interface Scope { workspaceId: string; pageId: string; codeVersion: number; artifactKind?: string }
@@ -32,7 +31,7 @@ export function useArtifactSlides({ workspaceId, pageId, codeVersion, artifactKi
   const scope = JSON.stringify([user, workspaceId, pageId, codeVersion, artifactKind])
   const generation = useMemo(() => ({ scope, retired: false, downloads: new Set<AbortController>() }), [scope])
   const [retired, setRetired] = useState<string | null>(null)
-  const enabled = artifactSlides() && artifactKind === "slides" && Boolean(user && workspaceId && pageId) && Number.isSafeInteger(codeVersion) && codeVersion > 0 && retired !== scope
+  const enabled = artifactKind === "slides" && Boolean(user && workspaceId && pageId) && Number.isSafeInteger(codeVersion) && codeVersion > 0 && retired !== scope
   const key = useMemo(() => ["artifact-slides", scope], [scope])
   const retire = useCallback(() => {
     generation.retired = true

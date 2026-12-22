@@ -8,7 +8,7 @@ export interface PreviewSelection { selector: string; quote: string }
 
 interface Props {
   html: string
-  /** The project's files, so the screen's own stylesheets and scripts can be written into it. */
+  /** The project's files, so the screen's own stylesheets can be written into it. */
   files?: ArtifactFile[]
   screens: string[]
   /** The screen being shown. */
@@ -23,10 +23,10 @@ interface Props {
 }
 
 /**
- * The artifact in an opaque-origin sandbox: scripts may run, but without
- * allow-same-origin they cannot read the app's cookies or storage, and
- * without forms/popups/top-navigation they cannot leave the frame. The only
- * channel back is postMessage, accepted solely from this frame's window.
+ * The artifact's inert view in an opaque-origin sandbox. `allow-scripts` is
+ * for the host's own select and link bridge only: buildPreviewDocument removes
+ * author code and its policy admits nothing else. The only channel back is
+ * postMessage, accepted solely from this frame's window.
  */
 export function ArtifactPreviewFrame({ html, files, screens, path, selectMode, title, highlight, onSelect, onNavigate, className }: Props) {
   const ref = useRef<HTMLIFrameElement>(null)

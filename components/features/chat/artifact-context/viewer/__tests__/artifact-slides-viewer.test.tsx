@@ -28,7 +28,6 @@ async function typeComment(value: string) {
 afterEach(() => vi.unstubAllEnvs())
 
 it("starts at deck order rather than manifest order and posts the first authored anchor without a thumbnail click", async () => {
-  vi.stubEnv("NEXT_PUBLIC_ARTIFACT_SLIDES", "true")
   const projection = JSON.parse(JSON.stringify(fixture))
   projection.deck.slide_order = ["alpha", "zeta"]
   projection.deck.slides[0].id = "alpha"; projection.deck.slides[1].id = "zeta"

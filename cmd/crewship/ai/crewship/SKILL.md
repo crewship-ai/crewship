@@ -97,14 +97,14 @@ operations through `crewship_search` (for example `artifact versions`). The
 bundled workspace skill `crewship-artifacts` has the authoring rules for
 Project manifests, Dashboard bindings and the Slides profile.
 
-Project is on by default unless an admin turned it off; every other kind is
-off by default. Check before you plan the work:
+Project and Dashboard are on by default unless an admin turned them off; every
+other kind is off by default. Check before you plan the work:
 
 | Kind | Must be enabled | CLI | Tools in a live agent run |
 |---|---|---|---|
 | Project | workspace flag `artifact_projects` (on by default) | `page artifact` | `artifact_create`, `artifact_versions`, `artifact_publish`, `artifact_restore`, `artifact_comments`, `artifact_reply` |
-| Dashboard | `artifact_projects` and `artifact_dashboard_data` | `page artifact data` | `artifact_data_collections`, `artifact_data_read`, `artifact_data_batch` |
-| Slides | `artifact_projects` and `artifact_slides` | `page artifact slides`, `export-pdf` | `artifact_slides_read`, `artifact_export_pdf` |
+| Dashboard | `artifact_projects` and `artifact_dashboard_data` (both on by default) | `page artifact data` | `artifact_data_collections`, `artifact_data_read`, `artifact_data_batch` |
+| Slides | `artifact_projects`; creating a new deck also needs `artifact_slides` | `page artifact slides`, `export-pdf` | `artifact_slides_read`, `artifact_export_pdf` |
 | Design | workspace flag `artifacts_design` | `page design` | `design_get`, `design_apply`, `design_snapshot`, `design_versions`, `design_restore` |
 | Craft Word, Sheet | Admin › Artifacts › Applications (`crewship admin instance applications enable word`, `sheet` or `agents`); agent tasks need agents on too | `craft` | `craft_read`, `craft_acquire`, `craft_renew`, `craft_apply`, `craft_release` |
 
@@ -116,10 +116,9 @@ workspace agent artifact policy to allow their crew (`crewship workspace
 artifact-policy show`). `crewship page artifact availability` reports whether
 Project is on. A disabled kind answers 404 (Craft answers 503). Flags, policy
 and instance config are the admin's decision: report what is missing, do not
-change them to get an operation through. The web screens are build-time
-options (the Artifacts library itself is always on): Dashboard previews `NEXT_PUBLIC_ARTIFACT_DASHBOARDS`, Slides
-`NEXT_PUBLIC_ARTIFACT_SLIDES`, Design `NEXT_PUBLIC_ARTIFACTS_DESIGN` and
-project cards in chat `NEXT_PUBLIC_CHAT_ARTIFACT_PROJECTS`. Do not promise a
+change them to get an operation through. The web app follows
+the same flags; only the Design canvas is also a build-time option,
+`NEXT_PUBLIC_ARTIFACTS_DESIGN`. Do not promise a
 screen you cannot confirm; the slug and version always identify the work.
 
 ### Who may write

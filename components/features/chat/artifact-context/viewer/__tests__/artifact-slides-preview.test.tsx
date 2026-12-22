@@ -14,13 +14,12 @@ function mount(patch: Partial<typeof props> = {}) {
   return { client, tree, ...render(tree()) }
 }
 beforeEach(() => {
-  vi.stubEnv("NEXT_PUBLIC_ARTIFACT_SLIDES", "true")
   mock.user = "reader"; mock.font.mockReset().mockResolvedValue([{ family: "Go Regular" }])
   Object.defineProperty(document, "fonts", { configurable: true, value: { load: mock.font, ready: Promise.resolve() } })
   mock.send.mockReset().mockImplementation(() => Promise.resolve(new Response(JSON.stringify(fixture))))
   props.onSelect.mockReset(); props.onNavigate.mockReset()
 })
-afterEach(() => { vi.unstubAllEnvs(); vi.restoreAllMocks() })
+afterEach(() => { vi.restoreAllMocks() })
 
 it("uses the selected code pin and real typed canvas to send the exact Go-authored anchor", async () => {
   mount()
@@ -47,13 +46,6 @@ it("navigates actual thumbnail canvases and presents existing typed slides witho
   expect(within(dialog).getByText("North")).toBeInTheDocument()
   fireEvent.keyDown(dialog, { key: "Escape" })
   expect(screen.queryByRole("dialog")).toBeNull()
-})
-
-it.each(["", "false", "1", "TRUE"])("makes no projection or PDF request when the build flag is %s", async flag => {
-  vi.stubEnv("NEXT_PUBLIC_ARTIFACT_SLIDES", flag)
-  mount(); await act(async () => {})
-  expect(mock.send).not.toHaveBeenCalled()
-  expect(screen.queryByRole("region", { name: "Slides" })).toBeNull()
 })
 
 it("makes no request without typed selected metadata or a positive code pin", async () => {

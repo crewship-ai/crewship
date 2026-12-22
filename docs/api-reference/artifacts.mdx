@@ -38,7 +38,7 @@ default. A route family answers only when its switch is on for the workspace
 |---|---|---|---|
 | Projects (versions, sharing, comments) | `artifact_projects` | `CREWSHIP_ARTIFACT_PROJECTS_ENABLED=true` | `404` "artifact projects are not enabled" |
 | Dashboard data | `artifact_dashboard_data`, plus `artifact_projects` | `CREWSHIP_ARTIFACT_DASHBOARD_DATA_ENABLED=true` | `404` "dashboard data is disabled" |
-| Slides projection and PDF | `artifact_slides`, plus `artifact_projects` | `CREWSHIP_ARTIFACT_SLIDES_ENABLED=true` | `404` |
+| Creating a new Slides deck | `artifact_slides`, plus `artifact_projects` | `CREWSHIP_ARTIFACT_SLIDES_ENABLED=true` | `403` `artifact_slides_disabled`; reading and exporting an existing deck needs only `artifact_projects` |
 | Design | `artifacts_design` (independent of `artifact_projects`) | `CREWSHIP_ARTIFACTS_DESIGN_ENABLED=true` | `404` "design not found" |
 | Craft (native Word and Sheet) | none | `CREWSHIP_CRAFT_NATIVE_ENABLED=true` (YAML `craft_native.enabled`), plus a qualified Word or Sheet profile for a usable editor | Mutations return `503` "native Craft unavailable" |
 | Craft agent tasks | none | `CREWSHIP_CRAFT_NATIVE_AGENTS_ENABLED=true`, in addition to Craft | `503` "native Craft agents unavailable" |
@@ -49,16 +49,14 @@ Turn a workspace flag on with
 `ADMIN`. A server-wide switch is an environment variable read by the server; it
 turns the family on for every workspace. See [Feature flags](/api-reference/feature-flags).
 
-The web UI has its own build-time switches. They only decide what the browser
+The web UI follows the server for projects, Dashboards and Slides. Two other
+surfaces have build-time switches. They only decide what the browser
 shows; the server still enforces the flags above. The Artifacts library at
 `/artifacts`, where old `/pages` addresses lead, needs none: it is always on.
 
 | Build-time variable | What it shows |
 |---|---|
-| `NEXT_PUBLIC_ARTIFACT_DASHBOARDS` | Live Dashboard previews. |
-| `NEXT_PUBLIC_ARTIFACT_SLIDES` | Slides previews of a project. |
 | `NEXT_PUBLIC_ARTIFACTS_DESIGN` | The Design canvas. |
-| `NEXT_PUBLIC_CHAT_ARTIFACT_PROJECTS` | Artifact cards and the side viewer in chat. |
 | `NEXT_PUBLIC_CHAT_CRAFT_LEASE` | The Craft lease bar and local draft recovery in chat. |
 
 Each variable must equal `true` at build time.

@@ -157,7 +157,6 @@ describe("PagesLayout", () => {
   afterEach(() => { vi.unstubAllGlobals(); vi.unstubAllEnvs() })
 
   it.each(["project", "dashboard", "slides"] as const)("uses current selected %s metadata inside the guarded shell", async kind => {
-    vi.stubEnv("NEXT_PUBLIC_CHAT_ARTIFACT_PROJECTS", "true")
     renderLayout([{...FLEET, artifact_kind: kind, has_application: true}], FLEET.slug!)
     expect(await screen.findByTestId("artifact-reader")).toHaveAttribute("data-page", FLEET.slug)
     expect(screen.queryByTestId("application")).toBeNull()
@@ -176,15 +175,7 @@ describe("PagesLayout", () => {
     expect(screen.getByRole("button", { name: "Collapse sidebar" })).toBeInTheDocument()
   }, 60_000)
 
-  it("preserves legacy application routing with the artifact flag off", async () => {
-    vi.stubEnv("NEXT_PUBLIC_CHAT_ARTIFACT_PROJECTS", "false")
-    renderLayout([{...FLEET, artifact_kind: "dashboard", has_application: true}], FLEET.slug!)
-    await screen.findByTestId("application")
-    expect(screen.queryByTestId("artifact-reader")).toBeNull()
-  })
-
   it.each(["dashboard", "slides", "project", "word", "sheet"] as const)("never says a typed %s with no panels declares none", async kind => {
-    vi.stubEnv("NEXT_PUBLIC_CHAT_ARTIFACT_PROJECTS", "false")
     renderLayout([{...FLEET, panels: [], artifact_kind: kind}], FLEET.slug!)
     // Its own reader where one is mounted, otherwise the explicit state; never the panels empty state.
     await waitFor(() => expect(screen.queryByTestId("artifact-reader") ?? screen.queryByText("Can't show this artifact here")).toBeTruthy())
@@ -192,14 +183,12 @@ describe("PagesLayout", () => {
   })
 
   it("treats a version head without a kind as an artifact, never as empty panels", async () => {
-    vi.stubEnv("NEXT_PUBLIC_CHAT_ARTIFACT_PROJECTS", "false")
     renderLayout([{...FLEET, panels: [], has_artifact_project: true}], FLEET.slug!)
     expect(await screen.findByText("Can't show this artifact here")).toBeTruthy()
     expect(screen.queryByText(/declares no panels/i)).toBeNull()
   })
 
   it("does not mount either content reader before initial selected metadata is authorized", () => {
-    vi.stubEnv("NEXT_PUBLIC_CHAT_ARTIFACT_PROJECTS", "true")
     const qc = newQueryClient()
     vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>(() => {})))
     render(<QueryClientProvider client={qc}><PagesLayout workspaceId="ws-1" slug={FLEET.slug!} now={NOW} /></QueryClientProvider>)
@@ -209,7 +198,6 @@ describe("PagesLayout", () => {
   })
 
   it.each([undefined, 2, 0, -1, 1.5, Number.MAX_SAFE_INTEGER + 1])("applies only valid selected code pin %s", async pin => {
-    vi.stubEnv("NEXT_PUBLIC_CHAT_ARTIFACT_PROJECTS", "true")
     const qc = newQueryClient()
     qc.setQueryData(pagesKeys.detail("ws-1", FLEET.slug!, identity.id), {...FLEET, artifact_kind: "dashboard"})
     vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>(() => {})))
@@ -218,7 +206,6 @@ describe("PagesLayout", () => {
   })
 
   it.each(["keep", "discard"] as const)("keeps the real dirty producer until %s answers navigation to an artifact", async choice => {
-    vi.stubEnv("NEXT_PUBLIC_CHAT_ARTIFACT_PROJECTS", "true")
     window.history.replaceState(null, "", `/pages/${FLEET.slug}`)
     const view = renderLayout([{...FLEET, has_collaboration: true}, {...CLOSE, artifact_kind: "dashboard"}], FLEET.slug!)
     const original = await screen.findByTestId("native-wordcraft")
@@ -241,7 +228,6 @@ describe("PagesLayout", () => {
   })
 
   it.each([403, 404, 500])("does not render stale artifact data or panels after metadata refresh %s", async status => {
-    vi.stubEnv("NEXT_PUBLIC_CHAT_ARTIFACT_PROJECTS", "true")
     const view = renderLayout([{...FLEET, artifact_kind: "dashboard", has_application: true}], FLEET.slug!)
     await screen.findByTestId("artifact-reader")
     view.mockFetch.mockImplementation(async () => new Response(JSON.stringify({error:"unavailable"}), {status}))
