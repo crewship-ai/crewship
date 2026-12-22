@@ -2,15 +2,18 @@ package contentpreview
 
 import (
 	"archive/zip"
+	"encoding/json"
 	"encoding/xml"
 	"errors"
+	"fmt"
 	"io"
 	"runtime"
 	"strings"
 	"testing"
 )
 
-// allocated is how many bytes fn allocates in total.
+// allocated is how many bytes fn allocates in total, so never less than what is
+// alive at any one moment.
 func allocated(fn func()) uint64 {
 	var before, after runtime.MemStats
 	runtime.ReadMemStats(&before)
@@ -43,6 +46,54 @@ func TestRenderSheetBoundsTheWorkOfOnePart(t *testing.T) {
 		}
 		if used > most {
 			t.Errorf("%s: allocated %d MiB", name, used>>20)
+		}
+	}
+}
+
+// A long text in many pieces costs what the cells can show, also when every
+// cell uses it.
+func TestRenderSheetKeepsOnlyTheStartOfALongText(t *testing.T) {
+	const most = 32 << 20
+	corner := func(text string) string {
+		var rows strings.Builder
+		for r := 1; r <= sheetRows; r++ {
+			fmt.Fprintf(&rows, `<row r="%d">`, r)
+			for c := 'A'; c < 'A'+sheetColumns; c++ {
+				fmt.Fprintf(&rows, `<c r="%c%d" %s</c>`, c, r, text)
+			}
+			rows.WriteString(`</row>`)
+		}
+		return testSheet(rows.String())
+	}
+	pieces := func(n, size int) string {
+		return strings.Repeat(strings.Repeat("x", size)+`<!---->`+`<![CDATA[`+strings.Repeat("x", size)+`]]><b/>`, n)
+	}
+	want := strings.Repeat("x", sheetCellText-1) + "…"
+	for name, parts := range map[string]map[string]string{
+		"shared by all cells": {"xl/worksheets/sheet1.xml": corner(`t="s"><v>0</v>`),
+			"xl/sharedStrings.xml": `<sst><si><t>` + pieces(8, 900<<10) + `</t><r><t>y</t></r></si></sst>`},
+		"in one run": {"xl/worksheets/sheet1.xml": corner(`t="s"><v>0</v>`),
+			"xl/sharedStrings.xml": `<sst><si><r><t>` + pieces(8, 900<<10) + `</t></r></si></sst>`},
+		"in every cell":        {"xl/worksheets/sheet1.xml": corner(`t="str"><v>` + pieces(2, 50<<10) + `</v>`)},
+		"in every inline text": {"xl/worksheets/sheet1.xml": corner(`t="inlineStr"><is><t>` + pieces(2, 50<<10) + `</t></is>`)},
+	} {
+		data := testBookAs(t, zip.Store, parts)
+		var body []byte
+		var err error
+		used := allocated(func() { body, err = RenderSheet(t.Context(), data) })
+		if err != nil {
+			t.Errorf("%s: %v", name, err)
+			continue
+		}
+		if used > most {
+			t.Errorf("%s: allocated %d MiB", name, used>>20)
+		}
+		var out Sheet
+		if err := json.Unmarshal(body, &out); err != nil {
+			t.Fatal(err)
+		}
+		if len(out.Rows) != sheetRows || out.Rows[0][0] != want || out.Rows[sheetRows-1][sheetColumns-1] != want {
+			t.Errorf("%s: %q", name, out.Rows)
 		}
 	}
 }
