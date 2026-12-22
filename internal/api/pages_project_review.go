@@ -755,13 +755,16 @@ func (h *PageHandler) ReviewProject(w http.ResponseWriter, r *http.Request) {
 		requested = parsed
 	}
 
+	mayEdit := projectAgentFrom(ctx) != nil || user != nil && h.mayEditSpec(ctx, ws, user.ID, RoleFromContext(ctx), rec)
 	snapshot := reviewSnapshotWire{
 		IssuedAt: h.evaluator().Now().UTC().Format(time.RFC3339),
 		Routines: []reviewRoutineWire{},
 		Blockers: []reviewBlockerWire{},
 		Capabilities: reviewCapabilitiesWire{
-			MayEditSpec: true, // projectPage already proved it.
-			MayPublish:  user != nil && h.mayAdministerGrants(ctx, ws, user.ID, RoleFromContext(ctx), rec),
+			// projectPage admits an administrator who only reads. Publishing
+			// needs Edit too, see PublishProject.
+			MayEditSpec: mayEdit,
+			MayPublish:  user != nil && mayEdit && h.mayAdministerGrants(ctx, ws, user.ID, RoleFromContext(ctx), rec),
 		},
 	}
 	blocked := func(code, message string) {
@@ -915,7 +918,9 @@ func (h *PageHandler) ReviewProject(w http.ResponseWriter, r *http.Request) {
 	case h.runtimeOriginFor(r) == "":
 		blocked(reviewBlockerStorageUnavailable, pageRuntimeOriginMissingText)
 	}
-	if !snapshot.Capabilities.MayPublish {
+	if !mayEdit {
+		blocked(reviewBlockerNotPermitted, "Publishing an application requires Edit on this Page. A workspace admin can give it to themselves in the Page's access settings.")
+	} else if !snapshot.Capabilities.MayPublish {
 		blocked(reviewBlockerNotPermitted, "Publishing an application requires Page ownership or workspace administration.")
 	}
 	w.Header().Set("Cache-Control", "no-store")

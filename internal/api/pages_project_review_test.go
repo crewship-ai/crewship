@@ -492,6 +492,12 @@ func TestPageProjectReviewAuthorization(t *testing.T) {
 	if _, ok := reviewBlockers(snapshot)[reviewBlockerNotPermitted]; !ok {
 		t.Fatalf("missing not_permitted: %+v", snapshot.Blockers)
 	}
+	// An administrator without Edit reads the review and is told they may
+	// neither edit nor publish.
+	pageAuthorityUser(t, h.db, ws, "reading-admin", "ADMIN")
+	if w, read := reviewCall(t, h, ws, "reading-admin", "ADMIN", "health"); w.Code != 200 || read.Capabilities.MayEditSpec || read.Capabilities.MayPublish {
+		t.Fatalf("administrator without Edit: %d %+v", w.Code, read.Capabilities)
+	}
 	// The refusal must not swallow the snapshot.
 	if snapshot.Candidate == nil || snapshot.Candidate.Revision != 1 || snapshot.Baseline.DefinitionDigest == "" {
 		t.Fatalf("not_permitted erased the rest of the review: %+v", snapshot)

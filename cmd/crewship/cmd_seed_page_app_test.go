@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"net/http/httptest"
 	"os"
@@ -19,7 +20,7 @@ import (
 // Real auth/API, SQLite and Git; optional real Docker compilation of the shipped
 // React bundle. Never contacts dev3 or seeds unrelated workspace resources.
 func TestSeedPageAppLifecycle(t *testing.T) {
-	for _, mode := range []string{"disabled-worker", "publish", "custom-page"} {
+	for _, mode := range []string{"disabled-worker", "publish", "custom-page", "outside-the-crew"} {
 		t.Run(mode, func(t *testing.T) {
 			image := os.Getenv("PAGES_TEST_BUILD_IMAGE")
 			if mode == "publish" && image == "" {
@@ -58,6 +59,18 @@ func TestSeedPageAppLifecycle(t *testing.T) {
 			srv := httptest.NewServer(router)
 			defer srv.Close()
 			client := cli.NewClient(srv.URL, token, ws)
+			// The seed adds the person who runs it to every crew before it
+			// makes the crews' pages (seedCrews).
+			if mode != "outside-the-crew" {
+				resp, err := client.Post("/api/v1/crews/pages-seed-crew/members", map[string]string{"user_id": "pages-seed-owner"})
+				if err != nil {
+					t.Fatal(err)
+				}
+				resp.Body.Close()
+				if resp.StatusCode != 201 {
+					t.Fatalf("join the crew: %d", resp.StatusCode)
+				}
+			}
 			var page seeddata.PageDef
 			for _, p := range seeddata.Pages {
 				if p.Slug == "custom-operations" {
@@ -93,6 +106,15 @@ func TestSeedPageAppLifecycle(t *testing.T) {
 				return
 			}
 			err = seed()
+			if mode == "outside-the-crew" {
+				// A workspace OWNER without Edit is refused for that, not told
+				// to enable builds, which would not help them.
+				var refused *seedPageAPIError
+				if _, skip := seedPageAppSkip(err); skip || !errors.As(err, &refused) || !strings.Contains(err.Error(), "403") {
+					t.Fatalf("expected the missing Edit to be named: %v", err)
+				}
+				return
+			}
 			if mode == "disabled-worker" {
 				// The seed branches on the machine-readable code, and the
 				// sentence names the one remedy.
