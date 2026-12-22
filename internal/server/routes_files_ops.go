@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"github.com/crewship-ai/crewship/internal/files/authz"
 	"io"
 	"io/fs"
 	"net/http"
@@ -13,7 +12,11 @@ import (
 	"strings"
 	"time"
 
+	"github.com/crewship-ai/crewship/internal/api"
+	"github.com/crewship-ai/crewship/internal/files/authz"
 	"github.com/crewship-ai/crewship/internal/provider"
+	"github.com/crewship-ai/crewship/internal/provider/localfs"
+	"github.com/crewship-ai/crewship/internal/safepath"
 	"github.com/crewship-ai/crewship/internal/stagedupload"
 )
 
@@ -111,6 +114,9 @@ func (s *Server) handleFileStat(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "storage not configured", http.StatusServiceUnavailable)
 		return
 	}
+	if s.refuseLinkedPath(w, r, key) {
+		return
+	}
 	f, found, err := s.statKey(r.Context(), crewID, key)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to stat file"})
@@ -123,6 +129,62 @@ func (s *Server) handleFileStat(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"path": key, "name": f.Name, "is_dir": f.IsDir, "size": f.Size, "mod_time": f.ModTime, "etag": etagOf(f),
 	})
+}
+
+// linkedPathMsg answers a change to a path that is a symbolic link or goes
+// through one. Who may do what is decided on the path, so a change must land
+// there and nowhere else.
+const linkedPathMsg = "This path is a link or goes through one. Open the original file or folder and try again."
+
+func replyLinkedPath(w http.ResponseWriter) {
+	writeJSON(w, http.StatusConflict, map[string]string{"error": linkedPathMsg})
+}
+
+// pathChecker is implemented by storage that can tell a linked path
+// (localfs.Provider.CheckPath).
+type pathChecker interface {
+	CheckPath(ctx context.Context, path string) error
+}
+
+// refuseLinkedPath answers a request whose path goes through a link, before
+// anything about the folder behind it can be learned. The storage and the
+// container scripts refuse the change itself.
+func (s *Server) refuseLinkedPath(w http.ResponseWriter, r *http.Request, keys ...string) bool {
+	pc, ok := s.storage.(pathChecker)
+	if !ok {
+		return false
+	}
+	for _, key := range keys {
+		if err := pc.CheckPath(r.Context(), key); err != nil {
+			replyLinkedPath(w)
+			return true
+		}
+	}
+	return false
+}
+
+// directReader is implemented by storage that can refuse symbolic links
+// (localfs.Provider.ReadDirect).
+type directReader interface {
+	ReadDirect(ctx context.Context, path string, names []string) (io.ReadCloser, error)
+}
+
+// openStored opens the file key names, never one a symbolic link leads to, and
+// refuses a file that is an agent's generated configuration under another name.
+func (s *Server) openStored(ctx context.Context, crewID, key string) (io.ReadCloser, error) {
+	dr, ok := s.storage.(directReader)
+	if !ok {
+		return s.storage.Read(ctx, key)
+	}
+	var names []string
+	if strings.HasPrefix(key, crewID+"/") {
+		names = api.ProtectedAgentConfigRelPaths()
+	}
+	reader, err := dr.ReadDirect(ctx, key, names)
+	if errors.Is(err, localfs.ErrGuardedFile) {
+		return nil, errProtectedConfig
+	}
+	return reader, err
 }
 
 // layoutRefusal is why key can be neither a source nor a destination of an
@@ -174,6 +236,9 @@ func (s *Server) handleFileMkdir(w http.ResponseWriter, r *http.Request) {
 	}
 	if msg := layoutRefusal(crewID, key); msg != "" {
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": msg})
+		return
+	}
+	if s.refuseLinkedPath(w, r, key) {
 		return
 	}
 	defer stagedupload.LockPath(crewID, key)()
@@ -246,6 +311,9 @@ func (s *Server) handleFileMove(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "This folder holds run records, which are moved by the runtime only."})
 		return
 	}
+	if s.refuseLinkedPath(w, r, from, to) {
+		return
+	}
 	unlockFrom := stagedupload.LockPath(crewID, from)
 	defer unlockFrom()
 	if !strings.HasPrefix(from, to+"/") {
@@ -301,7 +369,7 @@ func (s *Server) handleFileMove(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	err = s.hostFileOp(r.Context(), op, from, to, src.IsDir)
+	err = s.hostFileOp(r.Context(), crewID, op, from, to, src.IsDir)
 	if err != nil && errors.Is(err, fs.ErrPermission) {
 		err = s.fileOpViaContainer(r.Context(), crewID, op, from, to)
 	}
@@ -389,18 +457,25 @@ type renamer interface {
 
 // hostFileOp does op as the server UID. A move renames when the storage can,
 // otherwise copies and removes.
-func (s *Server) hostFileOp(ctx context.Context, op, from, to string, isDir bool) error {
+func (s *Server) hostFileOp(ctx context.Context, crewID, op, from, to string, isDir bool) error {
 	if op == "move" {
 		if rn, ok := s.storage.(renamer); ok {
 			err := rn.Rename(ctx, from, to)
-			if err == nil || errors.Is(err, fs.ErrPermission) || errors.Is(err, fs.ErrExist) {
+			if err == nil || errors.Is(err, fs.ErrPermission) || errors.Is(err, fs.ErrExist) || errors.Is(err, safepath.ErrLink) {
 				return err
 			}
 			// Another storage unit (an agent's home and the shared tree):
 			// copy, then remove.
 		}
 	}
-	if err := s.copyTree(ctx, from, to, isDir); err != nil {
+	if err := s.copyTree(ctx, crewID, from, to, isDir); err != nil {
+		if isDir && errors.Is(err, safepath.ErrLink) {
+			// The folder holds a link. The name was free before this copy, so
+			// what lies there now is the unfinished copy.
+			if derr := s.storage.Delete(ctx, to); derr != nil {
+				s.logger.Warn("remove unfinished copy failed", "path", sanitizeLogPath(to), "error", derr)
+			}
+		}
 		return err
 	}
 	if op == "move" {
@@ -409,9 +484,9 @@ func (s *Server) hostFileOp(ctx context.Context, op, from, to string, isDir bool
 	return nil
 }
 
-func (s *Server) copyTree(ctx context.Context, from, to string, isDir bool) error {
+func (s *Server) copyTree(ctx context.Context, crewID, from, to string, isDir bool) error {
 	if !isDir {
-		return s.copyFile(ctx, from, to)
+		return s.copyFile(ctx, crewID, from, to)
 	}
 	if err := s.storage.EnsureDir(ctx, to); err != nil {
 		return err
@@ -432,15 +507,15 @@ func (s *Server) copyTree(ctx context.Context, from, to string, isDir bool) erro
 			}
 			continue
 		}
-		if err := s.copyFile(ctx, e.Path, dest); err != nil {
+		if err := s.copyFile(ctx, crewID, e.Path, dest); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func (s *Server) copyFile(ctx context.Context, from, to string) error {
-	rc, err := s.storage.Read(ctx, from)
+func (s *Server) copyFile(ctx context.Context, crewID, from, to string) error {
+	rc, err := s.openStored(ctx, crewID, from)
 	if err != nil {
 		return err
 	}
@@ -456,19 +531,20 @@ var (
 )
 
 // crewFileOpScript runs mkdir, move or copy as UID 1001, every path fenced to
-// its tree, never over an existing name. Both trees are mounted in the crew
+// its tree, never over an existing name and never through a symbolic link. Both trees are mounted in the crew
 // container, so a move between an agent's home and the shared tree is one mv.
 const crewFileOpScript = `set -eu
-inside() { case "$1" in "$2"|"$2"/*) ;; *) echo "refuse: path escapes its tree" >&2; exit 3 ;; esac; }
-fence() { f=$(realpath "$2"); d=$(dirname "$1"); a="$d"; while [ ! -e "$a" ]; do a=$(dirname "$a"); done; inside "$(realpath "$a")" "$f"; mkdir -p "$d"; inside "$(realpath "$d")" "$f"; }
-fence "$DEST" "$DEST_FENCE"
+` + stagedupload.PlainScript + `
+plain "$DEST" "$DEST_FENCE"
+mkdir -p "$(dirname "$DEST")"
+plain "$DEST" "$DEST_FENCE"
 [ -e "$DEST" ] || [ -L "$DEST" ] && exit 6
 case "$OP" in
 mkdir) mkdir "$DEST" ;;
 move|copy)
-  fence "$SRC" "$SRC_FENCE"
+  plain "$SRC" "$SRC_FENCE"
+  [ -L "$SRC" ] && { echo "refuse: link source" >&2; exit 7; }
   [ -e "$SRC" ] || exit 5
-  [ -L "$SRC" ] && { echo "refuse: link source" >&2; exit 3; }
   if [ "$OP" = copy ]; then cp -R -P "$SRC" "$DEST"; else mv -n "$SRC" "$DEST"; fi ;;
 *) exit 2 ;;
 esac`
@@ -530,12 +606,18 @@ func (s *Server) fileOpViaContainer(ctx context.Context, crewID, op, from, to st
 		return errNotFoundOp
 	case 6:
 		return errNameTaken
+	case stagedupload.LinkExit:
+		return safepath.ErrLink
 	}
 	return fmt.Errorf("container %s exited %d", op, code)
 }
 
 func (s *Server) replyFileOpError(w http.ResponseWriter, op, key string, err error) {
 	switch {
+	case errors.Is(err, safepath.ErrLink):
+		replyLinkedPath(w)
+	case errors.Is(err, errProtectedConfig):
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "This is the agent's generated configuration; it is written by Crewship only."})
 	case errors.Is(err, errNameTaken), errors.Is(err, fs.ErrExist):
 		writeJSON(w, http.StatusConflict, map[string]string{"error": "name_taken", "detail": "Something with this name already exists there."})
 	case errors.Is(err, errNotFoundOp), errors.Is(err, fs.ErrNotExist):

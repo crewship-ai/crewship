@@ -22,7 +22,7 @@ func TestReadRefusesNamedPipe(t *testing.T) {
 	}
 	done := make(chan error, 2)
 	go func() { _, err := p.Read(t.Context(), "pipe"); done <- err }()
-	go func() { _, err := p.ReadGuarded(t.Context(), "pipe", nil); done <- err }()
+	go func() { _, err := p.ReadDirect(t.Context(), "pipe", nil); done <- err }()
 	for range 2 {
 		select {
 		case err := <-done:

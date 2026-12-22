@@ -63,12 +63,32 @@ func readCrewFile(root *os.Root, tree, name string, protected []string, out io.W
 	return serveCrewFile(root, tree, file, protected, out)
 }
 
-// readPlainCrewFile is readCrewFile without following any link; 6 is a link.
+// readDirectCrewFile is readCrewFile without following a symbolic link. For
+// one it writes no content but the path it leads to below the tree, if any,
+// and returns 6: who may read that file is the server's decision.
+func readDirectCrewFile(root *os.Root, tree, name string, protected []string, out io.Writer) int {
+	file, err := safepath.OpenUnlinkedPath(root, name)
+	if errors.Is(err, safepath.ErrLink) {
+		if target, rerr := resolveCrewFileAlias(tree, name); rerr == nil {
+			_, _ = io.WriteString(out, filepath.ToSlash(target))
+		}
+		return 6
+	}
+	return serveOpened(root, tree, file, err, protected, out)
+}
+
+// readPlainCrewFile refuses hard links as well and names no target; 6 is a
+// link.
 func readPlainCrewFile(root *os.Root, tree, name string, protected []string, out io.Writer) int {
 	file, err := safepath.OpenPlainFile(root, name)
-	switch {
-	case errors.Is(err, safepath.ErrLink):
+	if errors.Is(err, safepath.ErrLink) {
 		return 6
+	}
+	return serveOpened(root, tree, file, err, protected, out)
+}
+
+func serveOpened(root *os.Root, tree string, file *os.File, err error, protected []string, out io.Writer) int {
+	switch {
 	case errors.Is(err, fs.ErrNotExist):
 		return 4
 	case err != nil:
@@ -128,6 +148,10 @@ func serveCrewFile(root *os.Root, tree string, file *os.File, protected []string
 
 func runCrewFileRead(args []string, out io.Writer) int {
 	return runCrewFileReader(args, out, readCrewFile)
+}
+
+func runDirectCrewFileRead(args []string, out io.Writer) int {
+	return runCrewFileReader(args, out, readDirectCrewFile)
 }
 
 func runPlainCrewFileRead(args []string, out io.Writer) int {

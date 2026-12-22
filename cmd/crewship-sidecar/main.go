@@ -56,6 +56,9 @@ func main() {
 	if len(os.Args) > 1 && (os.Args[1] == "--crew-file-read" || os.Args[1] == "--crew-file-read-v2") {
 		os.Exit(runCrewFileRead(os.Args[2:], os.Stdout))
 	}
+	if len(os.Args) > 1 && os.Args[1] == "--crew-file-read-direct" {
+		os.Exit(runDirectCrewFileRead(os.Args[2:], os.Stdout))
+	}
 	if len(os.Args) > 1 && os.Args[1] == "--crew-file-read-plain" {
 		os.Exit(runPlainCrewFileRead(os.Args[2:], os.Stdout))
 	}

@@ -8,6 +8,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/crewship-ai/crewship/internal/safepath"
 )
 
 func tempProvider(t *testing.T) *Provider {
@@ -159,7 +161,7 @@ func TestExists(t *testing.T) {
 
 var guardedTestNames = []string{".codex/auth.json", ".mcp.json"}
 
-func TestReadGuardedRefusesAGuardedFileUnderAnyName(t *testing.T) {
+func TestReadDirectRefusesAGuardedFileUnderAnyName(t *testing.T) {
 	p := tempProvider(t)
 	ctx := context.Background()
 	if err := p.Write(ctx, "crew1/other/.codex/auth.json", bytes.NewReader([]byte("secret"))); err != nil {
@@ -169,14 +171,11 @@ func TestReadGuardedRefusesAGuardedFileUnderAnyName(t *testing.T) {
 		t.Fatal(err)
 	}
 	agentDir := filepath.Join(p.basePath, "crew1", "agent")
-	if err := os.Symlink("../other/.codex/auth.json", filepath.Join(agentDir, "alias.txt")); err != nil {
-		t.Fatal(err)
-	}
 	if err := os.Link(filepath.Join(p.basePath, "crew1", "other", ".codex", "auth.json"), filepath.Join(agentDir, "hard.txt")); err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"crew1/other/.codex/auth.json", "crew1/agent/alias.txt", "crew1/agent/hard.txt"} {
-		r, err := p.ReadGuarded(ctx, name, guardedTestNames)
+	for _, name := range []string{"crew1/other/.codex/auth.json", "crew1/agent/hard.txt"} {
+		r, err := p.ReadDirect(ctx, name, guardedTestNames)
 		if err == nil {
 			r.Close()
 		}
@@ -184,7 +183,7 @@ func TestReadGuardedRefusesAGuardedFileUnderAnyName(t *testing.T) {
 			t.Errorf("%s: err = %v, want ErrGuardedFile", name, err)
 		}
 	}
-	r, err := p.ReadGuarded(ctx, "crew1/agent/report.md", guardedTestNames)
+	r, err := p.ReadDirect(ctx, "crew1/agent/report.md", guardedTestNames)
 	if err != nil {
 		t.Fatalf("ordinary file: %v", err)
 	}
@@ -194,7 +193,7 @@ func TestReadGuardedRefusesAGuardedFileUnderAnyName(t *testing.T) {
 	}
 }
 
-func TestReadGuardedRefusesHistoricRunConfigAndAliases(t *testing.T) {
+func TestReadDirectRefusesHistoricRunConfigAndAliases(t *testing.T) {
 	p := tempProvider(t)
 	ctx := t.Context()
 	const config = "crew1/agent/runs/run-fixture/.mcp.json"
@@ -208,7 +207,7 @@ func TestReadGuardedRefusesHistoricRunConfigAndAliases(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, name := range []string{config, "crew1/alias.json"} {
-		r, err := p.ReadGuarded(ctx, name, guardedTestNames)
+		r, err := p.ReadDirect(ctx, name, guardedTestNames)
 		if r != nil {
 			r.Close()
 		}
@@ -216,14 +215,14 @@ func TestReadGuardedRefusesHistoricRunConfigAndAliases(t *testing.T) {
 			t.Fatalf("%s: got %v, want guarded error", name, err)
 		}
 	}
-	r, err := p.ReadGuarded(ctx, ordinary, guardedTestNames)
+	r, err := p.ReadDirect(ctx, ordinary, guardedTestNames)
 	if err != nil {
 		t.Fatal(err)
 	}
 	r.Close()
 }
 
-func TestReadGuardedCancellationDoesNotServeBytes(t *testing.T) {
+func TestReadDirectCancellationDoesNotServeBytes(t *testing.T) {
 	p := tempProvider(t)
 	ctx, cancel := context.WithCancel(t.Context())
 	const file = "crew1/agent/report.txt"
@@ -231,7 +230,7 @@ func TestReadGuardedCancellationDoesNotServeBytes(t *testing.T) {
 		t.Fatal(err)
 	}
 	cancel()
-	r, err := p.ReadGuarded(ctx, file, guardedTestNames)
+	r, err := p.ReadDirect(ctx, file, guardedTestNames)
 	if r != nil {
 		r.Close()
 	}
@@ -240,44 +239,60 @@ func TestReadGuardedCancellationDoesNotServeBytes(t *testing.T) {
 	}
 }
 
-func TestReadGuardedServesAnOrdinaryFileThroughALink(t *testing.T) {
-	p := tempProvider(t)
-	ctx := context.Background()
-	if err := p.Write(ctx, "crew1/agent/real.txt", bytes.NewReader([]byte("data"))); err != nil {
+// A link is never followed; where it leads is told apart from reading it.
+func TestReadDirectNamesTheTargetOfALink(t *testing.T) {
+	p, base := linkedTree(t)
+	for name, target := range map[string]string{
+		"docs":      "folder",    // a link to a link
+		"gone":      "../none/x", // a folder that is not there
+		"loop":      "loop",
+		"container": "/output/x", // a path only the container has
+	} {
+		if err := os.Symlink(target, filepath.Join(base, "crewA/alex", name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.MkdirAll(filepath.Join(base, "crewB"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink("real.txt", filepath.Join(p.basePath, "crew1", "agent", "alias.txt")); err != nil {
+	if err := os.WriteFile(filepath.Join(base, "crewB/x"), []byte("x"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	r, err := p.ReadGuarded(ctx, "crew1/agent/alias.txt", guardedTestNames)
+	if err := os.Symlink("../../crewB/x", filepath.Join(base, "crewA/alex/out")); err != nil {
+		t.Fatal(err)
+	}
+	for name, want := range map[string]string{
+		"file": "crewA/sam/docs/a.txt", "absolute": "crewA/sam/docs/a.txt", "folder/a.txt": "crewA/sam/docs/a.txt", "docs/a.txt": "crewA/sam/docs/a.txt",
+		"dangling": "", "folder/none.txt": "", "gone": "", "loop": "", "container": "", "out": "",
+	} {
+		r, err := p.ReadDirect(t.Context(), "crewA/alex/"+name, guardedTestNames)
+		if err == nil {
+			r.Close()
+		}
+		if !errors.Is(err, safepath.ErrLink) {
+			t.Errorf("%s: %v, want ErrLink", name, err)
+		}
+		if got, ok := p.LinkTarget("crewA/alex/" + name); got != want || ok != (want != "") {
+			t.Errorf("%s leads to %q %v, want %q", name, got, ok, want)
+		}
+	}
+	if err := os.Link(filepath.Join(base, "crewA/sam/docs/a.txt"), filepath.Join(base, "crewA/alex/hard")); err != nil {
+		t.Fatal(err)
+	}
+	r, err := p.ReadDirect(t.Context(), "crewA/alex/hard", guardedTestNames)
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("hard link: %v", err)
 	}
 	defer r.Close()
-	if b, _ := io.ReadAll(r); string(b) != "data" {
-		t.Fatalf("content = %q", b)
+	if b, _ := io.ReadAll(r); string(b) != "original" {
+		t.Errorf("hard link: %q", b)
+	}
+	if target, ok := p.LinkTarget("crewA/alex/own.txt"); ok {
+		t.Errorf("an ordinary file leads to %q", target)
 	}
 }
 
-func TestReadGuardedRefusesALinkOutOfTheCrew(t *testing.T) {
-	p := tempProvider(t)
-	ctx := context.Background()
-	if err := p.Write(ctx, "crew2/agent/secret.txt", bytes.NewReader([]byte("x"))); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(filepath.Join(p.basePath, "crew1", "agent"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink("../../crew2/agent/secret.txt", filepath.Join(p.basePath, "crew1", "agent", "out.txt")); err != nil {
-		t.Fatal(err)
-	}
-	if r, err := p.ReadGuarded(ctx, "crew1/agent/out.txt", guardedTestNames); err == nil {
-		r.Close()
-		t.Fatal("a link into another crew must be refused")
-	}
-}
-
-func TestReadGuardedHistoricalConfigParentIsFile(t *testing.T) {
+func TestReadDirectHistoricalConfigParentIsFile(t *testing.T) {
 	p := tempProvider(t)
 	ctx := t.Context()
 	const report = "crew1/agent/report.md"
@@ -286,7 +301,7 @@ func TestReadGuardedHistoricalConfigParentIsFile(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	r, err := p.ReadGuarded(ctx, report, guardedTestNames)
+	r, err := p.ReadDirect(ctx, report, guardedTestNames)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -297,7 +312,7 @@ func TestReadGuardedHistoricalConfigParentIsFile(t *testing.T) {
 	}
 }
 
-func TestReadGuardedUnresolvedConfigFailsClosed(t *testing.T) {
+func TestReadDirectUnresolvedConfigFailsClosed(t *testing.T) {
 	p := tempProvider(t)
 	ctx := t.Context()
 	const report = "crew1/agent/runs/prior/report.md"
@@ -307,7 +322,7 @@ func TestReadGuardedUnresolvedConfigFailsClosed(t *testing.T) {
 	if err := os.Symlink(".codex", filepath.Join(p.basePath, "crew1/agent/runs/prior/.codex")); err != nil {
 		t.Fatal(err)
 	}
-	r, err := p.ReadGuarded(ctx, report, guardedTestNames)
+	r, err := p.ReadDirect(ctx, report, guardedTestNames)
 	if r != nil {
 		r.Close()
 		t.Fatal("reader returned after failed config lookup")
