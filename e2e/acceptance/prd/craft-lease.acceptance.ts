@@ -14,7 +14,7 @@ import { headText, inspectDrafts, placeCaret, newTyping, typedMarkers, typeLines
 import { checkDraftCopies, checkNoLines, lineLedger, type LineCheck } from "./craft-session/lines"
 import * as editor from "./drafts-crash/native"
 import { expect, prdRequirement, test } from "./fixtures"
-import { lockControls } from "./craft-session/frame"
+import { lockButton, lockControls } from "./craft-session/frame"
 
 /**
  * Requirements per application. Word keeps the original ids; Sheet has its own
@@ -193,14 +193,14 @@ for (const { application, label } of APPLICATIONS) {
 
           // Owner takes the editor; the peer sees "<owner> is editing".
           const acquiredRes = page.waitForResponse((r) => isCraft(r, "lease/acquire") && r.status() === 200)
-          await ownerBar.getByRole("button", { name: "Edit", exact: true }).click()
+          await (await lockButton(page, "Edit")).click()
           const gOwner = ((await (await acquiredRes).json()) as LeaseView).generation
           await expect(ownerBar.getByRole("button", { name: "Stop editing", exact: true })).toBeVisible()
           const observer = await doc.session(peerCtx)
           const held = await doc.lease(peerCtx, observer)
           expect(held.holder?.actor_id).toBe(`user:${ownerId}`)
           await expect(peerBar).toContainText(`${held.holder?.display_name} is editing`, { timeout: 30_000 })
-          await expect(peerBar.getByRole("button", { name: "Edit", exact: true })).toHaveCount(0)
+          await expect(await lockButton(peerPage, "Edit")).toHaveCount(0)
           const shots: Record<string, Buffer> = { "peer-sees-owner.png": await peerPage.screenshot({ fullPage: true }) }
 
           // Peer asks; owner hands over.

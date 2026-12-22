@@ -282,8 +282,8 @@ export function ArtifactFrame({ name, kind, folder, trail, caps, onHome, href, o
   const known = caps.access === "ok" || caps.access === "denied"
   const path: FrameCrumb[] = trail?.length && ok ? (layout === "desktop" ? trail : trail.slice(-1)) : [{ label: ok && folder && layout === "desktop" ? folder : "All artifacts", onClick: onHome }]
   const crumbs = <span className="flex min-w-0 items-center gap-1.5">
-    {/* The way back on desktop and tablet: the path the artifact was opened from, or All artifacts. A narrow bar leaves the room to the name: the Artifacts link in the top bar leads back there. A phone has its back button. */}
-    {!phone && path.map((crumb, index) => <span key={`${crumb.label}-${index}`} className="hidden min-w-0 shrink-[9] items-center gap-1.5 @4xl/bar:flex">
+    {/* The way back on desktop and tablet: the path the artifact was opened from, or All artifacts. It gives way first, and a narrow bar leaves the room to the name: the Artifacts link in the top bar leads back there. A phone has its back button. */}
+    {!phone && path.map((crumb, index) => <span key={`${crumb.label}-${index}`} className="hidden min-w-0 shrink-[9] items-center gap-1.5 @lg/bar:flex">
       <button type="button" onClick={crumb.onClick} data-slot="frame-crumb"
         className="max-w-[16rem] truncate rounded-sm font-normal text-muted-foreground hover:text-foreground hover:underline focus-visible:outline-2 focus-visible:outline-primary">
         {crumb.label}

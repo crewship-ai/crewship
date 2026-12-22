@@ -7,3 +7,4 @@
 - **Share says which version of a deck or design readers see,** and that they see nothing until one is shared.
 - **A Word document on a phone recovers from a failed read.** It offers another try instead of leaving the readable view for the rest of the visit.
 - **Copy link confirms the copy** and shows the link when the browser refuses it, as it does over plain HTTP.
+- **An open Word document or Sheet shows Edit once,** in its header, not a second time in the status panel. The path back to the list is shown on a laptop-sized window again.
