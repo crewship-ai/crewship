@@ -1,5 +1,5 @@
 "use client"
-import { useCallback, useEffect } from "react"
+import { useCallback, useEffect, useState } from "react"
 import { apiFetch } from "@/lib/api-fetch"
 import { createNativeDocumentClient } from "@/lib/mooring/native-document-client"
 import { requestSheetUndo } from "@/lib/mooring/native-undo"
@@ -13,7 +13,7 @@ import { artifactsItemHref } from "../artifacts-href"
 import { CRAFT_CHAT_CARD, CraftChangeCard } from "../craft-change-card"
 import { useArtifactViewer } from "../projects/artifact-viewer-context"
 import { useSheetCardsWorkspace, useSheetPanel, useSheetPick } from "./sheet-panel-context"
-import { publishAgentVersion } from "@/lib/mooring/native-agent-version"
+import { publishAgentVersion, subscribeAgentVersions } from "@/lib/mooring/native-agent-version"
 import { SHEET_REFUSAL_TEXT, type SheetApplyActivity } from "./sheet-tool-result"
 
 /**
@@ -97,7 +97,10 @@ export function SheetChatCard({ activity, turnStreaming }: { activity: SheetAppl
 
 /** The Sheet's first cells, or its icon in a frame of the same size, so the card never moves. */
 function SheetThumb({ workspaceId, pageId, version }: { workspaceId: string; pageId: string; version?: string }) {
-  return <ContentPreview workspaceId={workspaceId} pageRef={`@${pageId}`} revision={version} className="h-14 w-24 shrink-0 rounded-md border"
+  // Every card of this Sheet shows its current cells, so a later change refreshes the earlier ones too.
+  const [latest, setLatest] = useState(version)
+  useEffect(() => subscribeAgentVersions(pageId, event => setLatest(shown => shown && BigInt(shown) >= BigInt(event.version) ? shown : event.version)), [pageId])
+  return <ContentPreview workspaceId={workspaceId} pageRef={`@${pageId}`} revision={latest} className="h-14 w-24 shrink-0 rounded-md border"
     fallback={<span className="absolute inset-0 grid place-items-center"><SheetIcon /></span>} />
 }
 

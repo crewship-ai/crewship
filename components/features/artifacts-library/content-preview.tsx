@@ -19,8 +19,8 @@ interface ContentPreviewProps {
 }
 
 /**
- * The content of a Page inside a card. It asks the server only once the card
- * is on the screen, and holds no control of its own: the card around it is
+ * The content of a Page inside a card. It asks the server only while the card
+ * is on the screen, and a card that left it holds no content. It has no control of its own: the card around it is
  * what a person opens. It is hidden from assistive technology, which gets the
  * card's name.
  */
@@ -30,22 +30,20 @@ export function ContentPreview({ workspaceId, pageRef, fallback, waiting = fallb
   const [seen, setSeen] = useState<boolean | null>(false)
   useEffect(() => {
     const element = frame.current
-    if (seen || !element) return
+    if (!element) return
     if (typeof IntersectionObserver === "undefined") { setSeen(null); return }
-    const observer = new IntersectionObserver(entries => { if (entries.some(entry => entry.isIntersecting)) setSeen(true) })
+    const observer = new IntersectionObserver(entries => { const last = entries.at(-1); if (last) setSeen(last.isIntersecting) }, { rootMargin: "200px" })
     observer.observe(element)
     return () => observer.disconnect()
-  }, [seen])
+  }, [])
   return <div ref={frame} aria-hidden="true" data-content-preview="" className={cn("relative overflow-hidden", className)}>
     {seen ? <Answer workspaceId={workspaceId} pageRef={pageRef} revision={revision} fallback={fallback} waiting={waiting} /> : seen === null ? fallback : waiting}
   </div>
 }
 
 function Answer({ workspaceId, pageRef, revision, fallback, waiting }: Omit<ContentPreviewProps, "className">) {
-  const { data, isPending, isError } = useContentPreview(workspaceId, pageRef, revision)
-  // A failed request also means access may be gone: earlier content is not kept on the screen.
-  if (isError) return fallback
-  if (isPending || data.state === "pending") return waiting
+  const data = useContentPreview(workspaceId, pageRef, revision)
+  if (!data || data.state === "pending") return waiting
   return data.state === "ready" ? <SheetCorner sheet={data.sheet} /> : fallback
 }
 
