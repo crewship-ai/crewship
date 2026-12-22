@@ -233,7 +233,7 @@ function DisplayRow({ count, sort, group, layout, onSort, onGroup, onLayout }: {
     <span className="mr-auto truncate text-xs tabular-nums text-muted-foreground">{count} {count === 1 ? "artifact" : "artifacts"}</span>
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
-        <Button type="button" variant="ghost" size="icon-sm" aria-label="Sort and group" title="Sort and group" className="text-muted-foreground coarse:size-11">
+        <Button type="button" variant="ghost" size="icon-sm" aria-label="Sort and group" title="Sort and group" className="text-muted-foreground coarse:size-[44px]">
           <ArrowUpDown aria-hidden />
         </Button>
       </DropdownMenuTrigger>

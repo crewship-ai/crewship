@@ -294,7 +294,7 @@ export function NewArtifactGuide({ counts, available, onPick, onDismiss }: {
   onDismiss: () => void
 }) {
   const count = new Map(counts)
-  return <section aria-labelledby="new-guide-heading" className="@container rounded-2xl border bg-card p-4">
+  return <section aria-labelledby="new-guide-heading" className="@container rounded-xl border bg-card p-4">
     <header className="mb-3.5 flex items-start gap-3">
       <div className="min-w-0 flex-1">
         <h2 id="new-guide-heading" className="text-base font-semibold">Two kinds of things live here</h2>
