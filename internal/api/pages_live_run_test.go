@@ -136,3 +136,20 @@ func TestPageProjectRunEndsBeforeTheWrite(t *testing.T) {
 		t.Fatalf("after it ended: %v %v", ok, err)
 	}
 }
+
+// A crew's container does not speak for a routine: only the host names the
+// routine run a push comes from.
+func TestPagesInternalPush_ContainerCannotNameARoutineRun(t *testing.T) {
+	h, _, ws, _, _ := newInternalPagesFixture(t, "fleet-201")
+	mustExec(t, h.db, `INSERT INTO agents(id,workspace_id,crew_id,name,slug) VALUES('agent-writer',?,?,'Writer','writer')`, ws, pagesCrewID)
+	seedScheduledRun(t, h.db, ws, pagesCrewID, "agent-writer", "run-writer")
+	body := pagesInternalBody(ws, "sluzby", pagesStatusData())
+	body["agent_id"] = "agent-writer"
+	r := httptest.NewRequest("PUT", "/", strings.NewReader(mustPagesJSON(t, body)))
+	r.SetPathValue("page", "fleet-201")
+	w := httptest.NewRecorder()
+	h.PushDataInternal(w, r.WithContext(crewBoundCtx1222(ws, pagesCrewID)))
+	if w.Code != 403 {
+		t.Fatalf("%d %s", w.Code, w.Body)
+	}
+}

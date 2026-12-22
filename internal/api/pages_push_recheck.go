@@ -66,11 +66,12 @@ func (h *PageHandler) replyUnattendedPushRefused(w http.ResponseWriter, r *http.
 	replyError(w, http.StatusForbidden, refusal.reason)
 }
 
-// pagePushCallingRun is the agent run a push's token names. The host
-// sends none.
+// pagePushCallingRun is the agent run a push's token names. A container never
+// names a routine run, so what it wrote into author_run_id is dropped.
 func (h *PageHandler) pagePushCallingRun(r *http.Request, req *internalPagePush) string {
 	if internalTokenIsMaster(r.Context()) {
 		return ""
 	}
+	req.AuthorRunID = ""
 	return h.projectAgentCallingRun(r, req.WorkspaceID, req.CrewID, strings.TrimSpace(req.AgentID))
 }

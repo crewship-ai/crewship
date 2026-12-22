@@ -362,7 +362,8 @@ The body of `PUT .../data` is an **envelope**, not the payload: `workspace_id`, 
 `agent_id` and `author_run_id` are injected by the caller (the dispatcher for
 the `page.write` verb, the sidecar for an agent), `panel` names which panel of
 the page to write, `state` carries the producer's own verdict (`ok` or
-`failed`, absent meaning ok), and the payload rides in `data`. `author_run_id` is optional and names a **routine** run. An agent's own run travels as its run token in
+`failed`, absent meaning ok), and the payload rides in `data`. `author_run_id` names a **routine** run and is read only from the host's own
+dispatcher; from a container it is ignored. An agent's own run travels as its run token in
 `Authorization: Bearer`.
 
 A push from a container needs a run of that agent in progress: the one its run
