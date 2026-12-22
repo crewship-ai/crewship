@@ -36,6 +36,7 @@ const (
 	sheetCellText = 80       // characters
 	sheetPart     = 16 << 20 // the worksheet and the shared strings
 	stylesPart    = 4 << 20
+	formatLength  = 255     // of one number format
 	bookPart      = 1 << 20 // the workbook's own list of sheets, and its links
 )
 
@@ -259,7 +260,7 @@ func readCells(f *zip.File) (*grid, bool, error) {
 				column = n
 			}
 			var stored struct {
-				Value  *string  `xml:"v"`
+				Value  cellText `xml:"v"`
 				Inline richText `xml:"is"`
 			}
 			if err := d.DecodeElement(&stored, &start); err != nil {
@@ -268,8 +269,8 @@ func readCells(f *zip.File) (*grid, bool, error) {
 			value := cell{kind: attribute(start, "t"), shared: -1}
 			if value.kind == "inlineStr" {
 				value.value = stored.Inline.text()
-			} else if stored.Value != nil {
-				value.value = *stored.Value
+			} else {
+				value.value = string(stored.Value)
 			}
 			if value.value == "" {
 				continue // only a format
@@ -297,14 +298,43 @@ func readCells(f *zip.File) (*grid, bool, error) {
 	}
 }
 
+// keptText is how much of one text is kept: enough for clip to see that more
+// was there.
+const keptText = 8*sheetCellText*utf8.UTFMax + utf8.UTFMax
+
+// cellText is the start of an element's own text. The decoder would first join
+// all of it, however many pieces it comes in.
+type cellText string
+
+func (t *cellText) UnmarshalXML(d *xml.Decoder, _ xml.StartElement) error {
+	var kept []byte
+	for {
+		token, err := d.Token()
+		if err != nil {
+			return err
+		}
+		switch token := token.(type) {
+		case xml.CharData:
+			kept = append(kept, token[:min(len(token), keptText-len(kept))]...)
+		case xml.StartElement:
+			if err := d.Skip(); err != nil {
+				return err
+			}
+		case xml.EndElement:
+			*t = cellText(kept)
+			return nil
+		}
+	}
+}
+
 // richText is a string item: plain text, or runs with formatting. Phonetic
 // hints (rPh) are not part of the text.
 type richText struct {
-	Text string   `xml:"t"`
+	Text cellText `xml:"t"`
 	Runs textRuns `xml:"r"`
 }
 
-func (t richText) text() string { return t.Text + string(t.Runs) }
+func (t richText) text() string { return string(t.Text) + string(t.Runs) }
 
 // textRuns joins the text of all runs of one string, as far as a cell can show
 // it, instead of keeping every run.
@@ -313,14 +343,12 @@ type textRuns []byte
 // UnmarshalXML adds one run; the decoder calls it for each of them.
 func (t *textRuns) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error {
 	var run struct {
-		Text string `xml:"t"`
+		Text cellText `xml:"t"`
 	}
 	if err := d.DecodeElement(&run, &start); err != nil {
 		return err
 	}
-	if len(*t) <= clipBytes(sheetCellText) {
-		*t = append(*t, run.Text...)
-	}
+	*t = append(*t, run.Text[:min(len(run.Text), keptText-len(*t))]...)
 	return nil
 }
 
@@ -361,8 +389,9 @@ func resolveSharedStrings(f *zip.File, cells *grid) error {
 			if err := d.DecodeElement(&item, &start); err != nil {
 				return part.fail()
 			}
+			text := item.text()
 			for _, at := range users {
-				at.value = item.text()
+				at.value = text
 			}
 			delete(wanted, index)
 		} else if err := d.Skip(); err != nil {
@@ -414,7 +443,11 @@ func readFormats(f *zip.File, cells *grid) map[int]string {
 			list = name
 		case list == "numFmts" && name == "numFmt":
 			if id, err := strconv.Atoi(attribute(start, "numFmtId")); err == nil {
-				custom[id] = attribute(start, "formatCode")
+				code := attribute(start, "formatCode")
+				if len(code) > formatLength {
+					code = "" // shows the plain number, as the long one would
+				}
+				custom[id] = code
 			}
 		case list == "cellXfs" && name == "xf":
 			if wanted[index] {
