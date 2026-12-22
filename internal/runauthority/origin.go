@@ -78,7 +78,15 @@ func CaptureOrigin(ctx context.Context, tx *sql.Tx, activeRunID, actorAgentID, w
 		return Origin{}, err
 	}
 	if starter.UserID != "" && (a.HumanAuthority == nil || a.HumanAuthority.UserID != starter.UserID) {
-		return CaptureRoutineOrigin(ctx, tx, starter, workspaceID)
+		o, err := CaptureRoutineOrigin(ctx, tx, starter, workspaceID)
+		if err != nil {
+			return Origin{}, err
+		}
+		id, err := KeepPageQuestions(ctx, tx, o.ID, workspaceID, a.ChatOriginID)
+		if err != nil || id == o.ID {
+			return o, err
+		}
+		return loadOrigin(ctx, tx, id, workspaceID)
 	}
 	if a.HumanAuthority == nil {
 		return Origin{}, nil

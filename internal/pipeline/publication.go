@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/crewship-ai/crewship/internal/access"
+	"github.com/crewship-ai/crewship/internal/runauthority"
 	"github.com/crewship-ai/crewship/internal/tsformat"
 )
 
@@ -43,7 +44,12 @@ func (s *Store) PublishDraftIn(ctx context.Context, tx *sql.Tx, publisher string
 	if err != nil {
 		return 0, err
 	}
-	if revision != draft.BaseRevision || origin.String != draft.ChatOriginID {
+	// The draft may have left a question about a page its routine is still in.
+	released, err := runauthority.DropPageQuestions(ctx, tx, origin.String, draft.WorkspaceID)
+	if err != nil {
+		return 0, err
+	}
+	if revision != draft.BaseRevision || origin.String != draft.ChatOriginID && released != draft.ChatOriginID {
 		return 0, ErrDraftConflict
 	}
 	// Existing triggers must not silently acquire a new executable authority.

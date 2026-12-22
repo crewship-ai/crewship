@@ -35,7 +35,10 @@ func hostWorkOrigin(ctx context.Context, tx *sql.Tx, workspace string) (string, 
 		}
 	}
 	started, err := runauthority.CaptureRoutineOrigin(ctx, tx, runauthority.Starter{UserID: user, RoutineRunID: hostPipelineRunID(ctx)}, workspace)
-	return started.ID, err
+	if err != nil {
+		return "", err
+	}
+	return runauthority.KeepPageQuestions(ctx, tx, started.ID, workspace, origin)
 }
 
 func hostPipelineRunID(ctx context.Context) string {

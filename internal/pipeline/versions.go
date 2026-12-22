@@ -258,6 +258,9 @@ WHERE id = ? AND deleted_at IS NULL`,
 	if n, _ := res.RowsAffected(); n == 0 {
 		return nil, ErrNotFound
 	}
+	if err := rollbackOrigin(ctx, tx, pipelineID, target.ChatOriginID); err != nil {
+		return nil, fmt.Errorf("Rollback: routine origin: %w", err)
+	}
 	if err := tx.Commit(); err != nil {
 		return nil, fmt.Errorf("Rollback: commit: %w", err)
 	}

@@ -21,6 +21,7 @@ import (
 	"github.com/crewship-ai/crewship/internal/journal"
 	"github.com/crewship-ai/crewship/internal/leader"
 	"github.com/crewship-ai/crewship/internal/quiesce"
+	"github.com/crewship-ai/crewship/internal/runauthority"
 	"github.com/crewship-ai/crewship/internal/tsformat"
 )
 
@@ -579,6 +580,13 @@ func updateSchedule(ctx context.Context, x sqlExecQuerier, in SaveScheduleInput)
 	}
 	if in.ChatOriginID == "" {
 		in.ChatOriginID = existingRow.ChatOriginID
+		// A pinned schedule took its version's origin. Another version answers
+		// for itself when it runs.
+		if pin := existingRow.TargetPipelineVersion; pin != nil && (in.TargetPipelineVersion == nil || *in.TargetPipelineVersion != *pin) {
+			if in.ChatOriginID, gerr = runauthority.DropPageQuestions(ctx, x, in.ChatOriginID, in.WorkspaceID); gerr != nil {
+				return nil, fmt.Errorf("update schedule: routine origin: %w", gerr)
+			}
+		}
 	}
 	creator, err := resolveScheduleCreator(ctx, x, in.WorkspaceID, in.CreatorKind, in.CreatorUserID)
 	if err != nil {

@@ -16,6 +16,7 @@ import (
 	"github.com/crewship-ai/crewship/internal/craftagent"
 	"github.com/crewship-ai/crewship/internal/craftapps"
 	"github.com/crewship-ai/crewship/internal/featureflags"
+	"github.com/crewship-ai/crewship/internal/runauthority"
 	"github.com/crewship-ai/crewship/internal/tsformat"
 )
 
@@ -469,9 +470,9 @@ func pageQuestionOfDeletedMessage(query string) string {
 }
 
 // pageQuestionRoutine: the routine run that makes this call came from a
-// question about the page. Such a routine does not write the page, even as its
-// panel's producer. origin is what the host sent with the call; a nested
-// routine has no row of its own to read it from.
+// question about the page, or the version it runs did. Such a routine does not
+// write the page, even as its panel's producer. origin is what the host sent
+// with the call; a nested routine has no row of its own to read it from.
 func (h *PageHandler) pageQuestionRoutine(ctx context.Context, workspace, origin, run, page string) (bool, error) {
 	var asked bool
 	for _, of := range []func(string) string{pageQuestionOfMessage, pageQuestionOfDeletedMessage} {
@@ -484,7 +485,7 @@ func (h *PageHandler) pageQuestionRoutine(ctx context.Context, workspace, origin
 }
 
 const pageQuestionRoutineSQL = `SELECT EXISTS(SELECT 1 FROM execution_origins o
- JOIN craft_agent_message_documents d ON ` + pageQuestionOriginSQL + `
+ ` + pageQuestionOriginJoinSQL + `
  WHERE o.workspace_id=?1 AND o.id IN (?4,(SELECT p.chat_origin_id FROM pipeline_runs p WHERE p.id=?5 AND p.workspace_id=?1)))`
 
 // pageQuestionLiveSQL starts from the page's questions (CROSS JOIN keeps that
@@ -516,9 +517,11 @@ const pageQuestionRunSQL = `((?4<>'' AND s.agent_id=?5) OR (?6='' AND s.crew_id=
 // worked on.
 const pageQuestionNotAttachedSQL = `NOT EXISTS(SELECT 1 FROM artifact_message_refs r WHERE r.message_id=d.message_id AND r.workspace_id=d.workspace_id AND r.page_id=d.page_id)`
 
-// pageQuestionOriginSQL: d is the question about the page that work with
-// origin o came from. An origin is kept through every further handover.
-const pageQuestionOriginSQL = `d.message_id=o.trigger_message_id AND d.workspace_id=o.workspace_id AND d.chat_id=o.chat_id
+// pageQuestionOriginJoinSQL: d is the question about the page that work with
+// origin o came from, or that the routine doing it was saved from. An origin is
+// kept through every further handover.
+const pageQuestionOriginJoinSQL = runauthority.OriginSourcesJoinSQL + `
+ CROSS JOIN craft_agent_message_documents d ON d.message_id=q.trigger_message_id AND d.workspace_id=q.workspace_id AND d.chat_id=q.chat_id
   AND d.page_id=?2 AND d.source=?3 AND ` + pageQuestionNotAttachedSQL
 
 // pageQuestionHandedOnSQL finds live work that came from a question about the
@@ -530,7 +533,7 @@ const pageQuestionHandedOnSQL = `SELECT EXISTS(SELECT 1 FROM
   (SELECT 1 FROM craft_agent_message_documents WHERE page_id=?2 AND workspace_id=?1 AND source=?3 LIMIT 1) asked
  CROSS JOIN journal_entries s INDEXED BY idx_journal_ws_type_ts
  CROSS JOIN execution_origins o ON o.id=CASE WHEN json_valid(s.payload) THEN json_extract(s.payload,'$.chat_origin_id') END AND o.workspace_id=s.workspace_id
- CROSS JOIN craft_agent_message_documents d ON ` + pageQuestionOriginSQL + `
+ ` + pageQuestionOriginJoinSQL + `
  WHERE s.workspace_id=?1 AND s.entry_type='run.started'
   AND s.ts>=MIN(strftime('%Y-%m-%dT%H:%M:%S','now','-'||(?8+(SELECT MAX(1800,COALESCE(MAX(timeout_seconds),0)) FROM agents WHERE workspace_id=?1))||' seconds'),
    COALESCE((SELECT MIN(j.ts) FROM agent_run_ends n CROSS JOIN journal_entries j INDEXED BY idx_journal_ws_trace ON j.workspace_id=n.workspace_id AND j.trace_id=n.run_id AND j.entry_type='run.started' WHERE n.workspace_id=?1 AND n.ends_at>=strftime('%Y-%m-%dT%H:%M:%S','now')),'9'))

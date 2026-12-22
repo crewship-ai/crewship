@@ -217,6 +217,7 @@ func TestAskInChat_HandedOnLookupPlan(t *testing.T) {
 		"SCAN asked",
 		"SEARCH s USING INDEX idx_journal_ws_type_ts (workspace_id=? AND entry_type=? AND ts>?)",
 		"SEARCH o USING INDEX sqlite_autoindex_execution_origins_1 (id=?)",
+		"SEARCH q USING INDEX sqlite_autoindex_execution_origins_1 (id=?)",
 		"SEARCH d USING INDEX",
 	} {
 		next := strings.Index(text, step)
@@ -225,7 +226,7 @@ func TestAskInChat_HandedOnLookupPlan(t *testing.T) {
 		}
 		at = next
 	}
-	for _, table := range []string{"s", "o", "d", "e", "c", "r", "a", "journal_entries", "agents"} {
+	for _, table := range []string{"s", "o", "q", "d", "e", "c", "r", "a", "journal_entries", "agents"} {
 		if strings.Contains(text, "SCAN "+table+"\n") {
 			t.Errorf("reads all of %s:\n%s", table, text)
 		}

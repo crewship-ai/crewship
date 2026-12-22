@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/crewship-ai/crewship/internal/runauthority"
 	"github.com/crewship-ai/crewship/internal/tsformat"
@@ -144,6 +145,9 @@ func (s *Store) SaveDraftIn(ctx context.Context, tx *sql.Tx, d Draft) (*Draft, e
 			return nil, e
 		}
 	}
+	if err := releaseDraft(ctx, tx, &d); err != nil {
+		return nil, err
+	}
 	now := tsformat.Format(s.now().UTC())
 	var saved *Draft
 	var err error
@@ -171,6 +175,30 @@ func (s *Store) SaveDraftIn(ctx context.Context, tx *sql.Tx, d Draft) (*Draft, e
 		return nil, err
 	}
 	return saved, nil
+}
+
+// releaseDraft: a person who saves the draft takes it out of the question about a
+// page it was written in. An agent's save without a run changes nothing.
+func releaseDraft(ctx context.Context, tx *sql.Tx, d *Draft) error {
+	if d.SourceRunID != "" || d.SourceAgentID != "" || strings.HasPrefix(d.UpdatedBy, "crew:") || strings.HasPrefix(d.UpdatedBy, "agent:") {
+		return nil
+	}
+	origin := d.ChatOriginID
+	if d.ID != "" {
+		var stored string
+		if err := tx.QueryRowContext(ctx, `SELECT COALESCE(chat_origin_id,'') FROM pipeline_drafts WHERE id=? AND workspace_id=?`, d.ID, d.WorkspaceID).Scan(&stored); err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		if origin == "" {
+			origin = stored
+		}
+	}
+	released, err := runauthority.DropPageQuestions(ctx, tx, origin, d.WorkspaceID)
+	if err != nil || released == origin {
+		return err
+	}
+	d.ChatOriginID = released
+	return nil
 }
 
 func (s *Store) DeleteDraft(ctx context.Context, ws, slug, id string, revision int) error {
