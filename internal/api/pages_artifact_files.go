@@ -192,11 +192,13 @@ func (h *PageHandler) artifactFilesError(w http.ResponseWriter, r *http.Request,
 // "<crew>/…"), through the one reader that every download uses.
 type crewFileOpener func(ctx context.Context, crewID, file string) (io.ReadCloser, error)
 
-// openCrewFile asks crewshipd's download funnel, which confines the path to
+// openCrewFile asks crewshipd's download funnel for a regular file. The caller
+// decided access by path, so plain=1 makes the funnel refuse every link: the
+// file read is the file that was decided on. The funnel confines the path to
 // the crew, refuses generated configuration by file identity and falls back to
 // the container for files only the agent's user can read.
 func (h *ProxyHandler) openCrewFile(ctx context.Context, crewID, file string) (io.ReadCloser, error) {
-	resp, err := h.ipcGet(ctx, fmt.Sprintf("/crews/%s/files/download?path=%s", url.PathEscape(crewID), url.QueryEscape(file)))
+	resp, err := h.ipcGet(ctx, fmt.Sprintf("/crews/%s/files/download?plain=1&path=%s", url.PathEscape(crewID), url.QueryEscape(file)))
 	if err != nil {
 		return nil, &artifactSourceError{http.StatusServiceUnavailable, "source_unavailable", "", "The crew's files can't be read right now. Nothing was saved; try again shortly."}
 	}
@@ -207,6 +209,8 @@ func (h *ProxyHandler) openCrewFile(ctx context.Context, crewID, file string) (i
 	switch resp.StatusCode {
 	case http.StatusForbidden:
 		return nil, artifactSourceForbidden("", "This file can't be shared.")
+	case http.StatusUnprocessableEntity:
+		return nil, &artifactSourceError{http.StatusForbidden, "source_link", "", "Links can't be added. Copy the file itself."}
 	case http.StatusConflict:
 		return nil, &artifactSourceError{http.StatusConflict, "source_unavailable", "", "Only the crew's running container can read this file. Start the crew and try again. Nothing was saved."}
 	}

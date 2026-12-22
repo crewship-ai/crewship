@@ -22,6 +22,7 @@ import (
 	"github.com/crewship-ai/crewship/internal/provider"
 	"github.com/crewship-ai/crewship/internal/provider/localfs"
 	"github.com/crewship-ai/crewship/internal/ratelimitcfg"
+	"github.com/crewship-ai/crewship/internal/safepath"
 )
 
 // execProbeTimeout bounds waiting for a crew-file exec to report its status.
@@ -207,6 +208,30 @@ func withPending(files, pending []provider.FileInfo) []listedFile {
 
 var errProtectedConfig = errors.New("protected agent configuration")
 
+// plainReader is implemented by storage that can refuse links
+// (localfs.Provider.ReadPlain).
+type plainReader interface {
+	ReadPlain(ctx context.Context, path string, names []string) (io.ReadCloser, error)
+}
+
+// readPlainDownload is readDownload without following any link. Storage that
+// cannot promise that serves nothing.
+func (s *Server) readPlainDownload(ctx context.Context, crewID, storageKey string) (io.ReadCloser, error) {
+	pr, ok := s.storage.(plainReader)
+	if !ok {
+		return nil, errors.New("storage cannot refuse links")
+	}
+	var names []string
+	if strings.HasPrefix(storageKey, crewID+"/") {
+		names = api.ProtectedAgentConfigRelPaths()
+	}
+	reader, err := pr.ReadPlain(ctx, storageKey, names)
+	if errors.Is(err, localfs.ErrGuardedFile) {
+		return nil, errProtectedConfig
+	}
+	return reader, err
+}
+
 // guardedReader is implemented by storage that can refuse a file by identity
 // (localfs.Provider.ReadGuarded).
 type guardedReader interface {
@@ -274,6 +299,11 @@ func (s *Server) handleFileDownload(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/octet-stream")
 	}
 
+	// plain: the caller decided access by this path and will show the bytes to
+	// others, so attached files must be regular files, not links.
+	plain := r.URL.Query().Get("plain") == "1"
+	const linkRefused = "links are not served"
+
 	// A staged copy is the newest accepted version (it waits for an idle
 	// crew's runtime), so it is what a download returns — whether the file
 	// is new or replaces one that is still in the tree.
@@ -282,12 +312,29 @@ func (s *Server) handleFileDownload(w http.ResponseWriter, r *http.Request) {
 		err    = fs.ErrNotExist
 	)
 	if stagedKey, ok := stagedupload.Key(crewID, storageKey); ok {
-		if staged, serr := s.storage.Read(r.Context(), stagedKey); serr == nil {
+		read := s.storage.Read
+		if plain {
+			read = func(ctx context.Context, key string) (io.ReadCloser, error) {
+				return s.readPlainDownload(ctx, crewID, key)
+			}
+		}
+		staged, serr := read(r.Context(), stagedKey)
+		if serr == nil {
 			reader, err = staged, nil
+		} else if errors.Is(serr, safepath.ErrLink) {
+			err = serr
 		}
 	}
-	if err != nil {
-		reader, err = s.readDownload(r.Context(), crewID, storageKey)
+	if err != nil && !errors.Is(err, safepath.ErrLink) {
+		if plain {
+			reader, err = s.readPlainDownload(r.Context(), crewID, storageKey)
+		} else {
+			reader, err = s.readDownload(r.Context(), crewID, storageKey)
+		}
+	}
+	if errors.Is(err, safepath.ErrLink) {
+		http.Error(w, linkRefused, http.StatusUnprocessableEntity)
+		return
 	}
 	if errors.Is(err, errProtectedConfig) {
 		http.Error(w, "file contains protected agent configuration", http.StatusForbidden)
@@ -337,7 +384,7 @@ func (s *Server) handleFileDownload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	content, rerr := s.readCrewFileViaContainer(r.Context(), crewID, cpath, fence)
+	content, rerr := s.readCrewFileViaContainer(r.Context(), crewID, cpath, fence, plain)
 	if rerr != nil {
 		if errors.Is(rerr, errCrewFileNotFound) {
 			http.Error(w, "file not found", http.StatusNotFound)
@@ -345,6 +392,10 @@ func (s *Server) handleFileDownload(w http.ResponseWriter, r *http.Request) {
 		}
 		if errors.Is(rerr, errProtectedConfig) {
 			http.Error(w, "file contains protected agent configuration", http.StatusForbidden)
+			return
+		}
+		if errors.Is(rerr, safepath.ErrLink) {
+			http.Error(w, linkRefused, http.StatusUnprocessableEntity)
 			return
 		}
 		// Do NOT collapse this into 404. The bytes exist and we could not get
@@ -379,7 +430,7 @@ var workbookReadSem = make(chan struct{}, 1)
 
 var errCrewFileNotFound = errors.New("crew file not found")
 
-func (s *Server) readCrewFileViaContainer(ctx context.Context, crewID, containerPath, fence string) ([]byte, error) {
+func (s *Server) readCrewFileViaContainer(ctx context.Context, crewID, containerPath, fence string, plain bool) ([]byte, error) {
 	// resolveCrewContainer dereferences s.container (its doc comment says
 	// callers must have checked), and a nil provider is a supported state —
 	// handleContainerStatus reports it as "not_configured". Without this the
@@ -406,6 +457,10 @@ func (s *Server) readCrewFileViaContainer(ctx context.Context, crewID, container
 		// that protects run directories before serving bytes from /output.
 		cmd[1] = "--crew-file-read-v2"
 		cmd = append(cmd, api.ProtectedAgentConfigRelPaths()...)
+	}
+	if plain {
+		// An older sidecar rejects the flag, so nothing is served.
+		cmd[1] = "--crew-file-read-plain"
 	}
 
 	// Wait for a slot, or give up if the client goes away — the same shape
@@ -451,6 +506,8 @@ func (s *Server) readCrewFileViaContainer(ctx context.Context, crewID, container
 		return nil, errCrewFileNotFound
 	case 5:
 		return nil, errProtectedConfig
+	case 6:
+		return nil, safepath.ErrLink
 	default:
 		return nil, fmt.Errorf("container read exited %d", code)
 	}

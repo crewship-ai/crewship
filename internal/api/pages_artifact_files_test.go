@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -22,14 +23,14 @@ var (
 	filesPDF = "%PDF-1.7\n" + strings.Repeat("d", 40)
 )
 
-// fakeCrewFiles stands in for crewshipd's download funnel.
-type fakeCrewFiles struct {
+// artifactSourceStub stands in for crewshipd's download funnel.
+type artifactSourceStub struct {
 	files  map[string]string // crew + ":" + file
 	opened []string
 	during func()
 }
 
-func (f *fakeCrewFiles) open(_ context.Context, crew, file string) (io.ReadCloser, error) {
+func (f *artifactSourceStub) open(_ context.Context, crew, file string) (io.ReadCloser, error) {
 	f.opened = append(f.opened, crew+":"+file)
 	if f.during != nil {
 		f.during()
@@ -52,7 +53,7 @@ func plentyOfDisk(t *testing.T) {
 
 // filesMatrix is the shared RBAC Project (pin 2, latest 3) with a crew that
 // author and editor belong to.
-func filesMatrix(t *testing.T) (*rbacMatrix, *fakeCrewFiles) {
+func filesMatrix(t *testing.T) (*rbacMatrix, *artifactSourceStub) {
 	t.Helper()
 	m := guestArtifactMatrix(t)
 	plentyOfDisk(t)
@@ -61,7 +62,7 @@ func filesMatrix(t *testing.T) (*rbacMatrix, *fakeCrewFiles) {
 	for _, u := range []string{"author", "editor"} {
 		mustExec(t, m.f.db, `INSERT INTO crew_members(id,crew_id,user_id,role) VALUES(?,'fcrew',?,'MEMBER')`, "cm-"+u, u)
 	}
-	src := &fakeCrewFiles{files: map[string]string{
+	src := &artifactSourceStub{files: map[string]string{
 		"fcrew:shared/a.jpg": filesPNG, "fcrew:shared/a.png": filesPNG, "fcrew:shared/b.png": filesPNG + "b", "fcrew:shared/plan.pdf": filesPDF,
 		"fcrew:shared/page.html": "<script>1</script>", "foreign:shared/a.png": filesPNG,
 	}}
@@ -322,12 +323,12 @@ func TestArtifactFilesHistoryLimitNamesUsageToTheOwnerOnly(t *testing.T) {
 	}
 }
 
-func artifactFilesRig(t *testing.T) (*runScopeRig, *fakeCrewFiles, string) {
+func artifactFilesRig(t *testing.T) (*runScopeRig, *artifactSourceStub, string) {
 	t.Helper()
 	g := newRunScopeRig(t)
 	plentyOfDisk(t)
 	crew := g.f.a.CrewID
-	src := &fakeCrewFiles{files: map[string]string{
+	src := &artifactSourceStub{files: map[string]string{
 		crew + ":shared/a.png": filesPNG, crew + ":" + crew + "/principal-agent/b.png": filesPNG + "b",
 	}}
 	g.router.pages.crewFiles, g.router.pages.storagePath = src.open, t.TempDir()
@@ -427,5 +428,36 @@ func TestArtifactFileMediaTypeIsTheServersOwn(t *testing.T) {
 	}
 	if artifactFileInlineTypes[artifactFileMediaType("a.svg", bytes.Repeat([]byte("<svg/>"), 2))] {
 		t.Error("SVG would be displayed")
+	}
+}
+
+// The import asks for a plain read, and a refused link reaches both a person
+// and an agent as one clear sentence with nothing saved.
+func TestArtifactFilesRefuseLinks(t *testing.T) {
+	var queries []string
+	sock := newUnixIPCServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		queries = append(queries, r.URL.Query().Get("plain"))
+		http.Error(w, "links are not served", http.StatusUnprocessableEntity)
+	}))
+	check := func(rr *httptest.ResponseRecorder) {
+		t.Helper()
+		if body := wantRefusal(t, rr, 403, "source_link"); body["error"] != "Links can't be added. Copy the file itself." {
+			t.Errorf("message %q", body["error"])
+		}
+	}
+	m, _ := filesMatrix(t)
+	m.f.r.pages.crewFiles = NewProxyHandler(m.f.db, newTestLogger(), sock).openCrewFile
+	check(m.do("author", "POST", artifactFilesURL, filesAddBody(3, "fcrew", "a.png", "shared/a.png")))
+	if got := filesOf(t, m.do("author", "GET", artifactFilesURL, "")); got.Version != 3 {
+		t.Fatalf("a refused link was saved: %+v", got)
+	}
+
+	g, _, _ := artifactFilesRig(t)
+	id := g.create(t, g.f.a.HumanUserID, "MEMBER", "agent-links")
+	g.start(t, id)
+	g.router.pages.crewFiles = NewProxyHandler(g.f.rig.db, newTestLogger(), sock).openCrewFile
+	check(g.tool("artifact_files_add", "agent-links", `{"base_version":1,"add":[{"path":"a.png","source":"/output/principal-agent/a.png"}]}`))
+	if fmt.Sprint(queries) != "[1 1]" {
+		t.Fatalf("plain reads asked for: %v", queries)
 	}
 }

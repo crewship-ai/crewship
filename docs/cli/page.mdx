@@ -2336,7 +2336,8 @@ crewship page artifact files get demo photos/a.jpg --version 4 --out a.jpg
 - `add` copies files into a new version. A person names the source crew with
   `--crew` and needs read access to every file. Paths are `shared/...` or
   `<crew-id>/<agent>/...`. In an agent run, pass container paths under the
-  agent's own `/output/<agent>/` or `/crew/shared/` and no `--crew`.
+  agent's own `/output/<agent>/` or `/crew/shared/` and no `--crew`. Files
+  must be regular files, not links.
 - `remove` drops files from a new version. Earlier versions keep them, so this
   does not free storage.
 - `--message` names the version that `add` or `remove` makes.

@@ -249,15 +249,50 @@ func (p *Provider) ReadGuarded(ctx context.Context, path string, names []string)
 	if err != nil {
 		return nil, err
 	}
+	if err := refuseGuarded(ctx, root, f, names); err != nil {
+		_ = f.Close()
+		return nil, err
+	}
+	return f, nil
+}
+
+// ReadPlain is ReadGuarded for a caller that decided access by path and hands
+// the bytes to a wider audience: every link is refused with safepath.ErrLink,
+// so the file served is the one the path names.
+func (p *Provider) ReadPlain(ctx context.Context, path string, names []string) (io.ReadCloser, error) {
+	base, err := os.OpenRoot(p.basePath)
+	if err != nil {
+		return nil, fmt.Errorf("open storage root: %w", err)
+	}
+	defer base.Close()
+	f, err := safepath.OpenPlainFile(base, filepath.FromSlash(path))
+	if err != nil {
+		return nil, fmt.Errorf("open %s: %w", path, err)
+	}
+	if len(names) > 0 {
+		root, _, err := p.openRoot(path, false)
+		if err == nil {
+			err = refuseGuarded(ctx, root, f, names)
+			_ = root.Close()
+		}
+		if err != nil {
+			_ = f.Close()
+			return nil, err
+		}
+	}
+	return f, nil
+}
+
+// refuseGuarded returns ErrGuardedFile when f is one of the guarded files.
+func refuseGuarded(ctx context.Context, root *scopedRoot, f *os.File, names []string) error {
 	opened, err := f.Stat()
 	if err != nil {
-		_ = f.Close()
-		return nil, fmt.Errorf("stat %s: %w", path, err)
+		return fmt.Errorf("stat %s: %w", f.Name(), err)
 	}
 	ctx, cancel := context.WithTimeout(ctx, safepath.CrewConfigScanTimeout)
 	defer cancel()
 	open := func(name string) (*os.File, error) { return safepath.OpenCrewConfigDirectory(root.root, name) }
-	err = safepath.VisitCrewConfigDirs(ctx, open, root.root.Stat, func(dir string) error {
+	return safepath.VisitCrewConfigDirs(ctx, open, root.root.Stat, func(dir string) error {
 		for _, name := range names {
 			guarded, err := root.root.Stat(filepath.Join(dir, filepath.FromSlash(name)))
 			if safepath.MissingConfigCandidate(err) {
@@ -272,11 +307,6 @@ func (p *Provider) ReadGuarded(ctx context.Context, path string, names []string)
 		}
 		return nil
 	})
-	if err != nil {
-		_ = f.Close()
-		return nil, err
-	}
-	return f, nil
 }
 
 // Write creates or overwrites the file at path with content from r.

@@ -43,7 +43,8 @@ selectable element an explicit, prefixed ID such as `artifact-hero-heading`.
 Attach binary files to the version; never embed them as base64 or link to
 `/output` or `/crew/shared`, which readers cannot open.
 
-1. Put the files under your own `/output/<slug>/` or `/crew/shared/`.
+1. Put the files under your own `/output/<slug>/` or `/crew/shared/`. They
+   must be regular files, not links.
 2. Publish the screens first, then call `artifact_files_add` with the new
    `base_version` and `add: [{path, source}]`, for example
    `{"path":"photos/a.jpg","source":"/crew/shared/trip/a.jpg"}`. You send
