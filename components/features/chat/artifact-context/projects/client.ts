@@ -1,4 +1,5 @@
 import { apiFetch } from "@/lib/api-fetch"
+import type { VersionFile } from "@/lib/pages/version-files"
 import type {
   ArtifactComment, ArtifactCommentReply, ArtifactCommentStatus, ArtifactErrorCode, ArtifactFile, ArtifactInteractiveRuntime, ArtifactManifest,
   ArtifactProjectSnapshot, ArtifactQuota, ArtifactVersionInfo, CreateArtifactCommentBody,
@@ -96,6 +97,12 @@ function parseManifest(raw: unknown): ArtifactManifest | null {
   }
 }
 
+/** Only what the preview needs; where a file was copied from never reaches it. */
+function parseVersionFile(raw: unknown): VersionFile | null {
+  return object(raw) && str(raw.path) && raw.path && str(raw.sha256) && /^[0-9a-f]{64}$/.test(raw.sha256) && int(raw.size) && str(raw.media_type)
+    ? { path: raw.path, sha256: raw.sha256, size: raw.size, media_type: raw.media_type, inline: raw.inline === true } : null
+}
+
 function parseVersion(raw: unknown): ArtifactVersionInfo | null {
   if (!object(raw) || !int(raw.version)) return null
   const entryPoint = entry(raw)
@@ -162,6 +169,7 @@ export function parseArtifactProject(raw: unknown): ArtifactProjectSnapshot | nu
     latest_version: raw.latest_version,
     shared_version: raw.shared_version,
     manifest,
+    ...(Array.isArray(raw.attached_files) ? { attached_files: raw.attached_files.map(parseVersionFile).filter((f): f is VersionFile => f !== null) } : {}),
     versions: Array.isArray(raw.versions) ? raw.versions.map(parseVersion).filter((v): v is ArtifactVersionInfo => v !== null) : [],
     ...(quota ? { quota } : {}),
     comments: Array.isArray(raw.comments) ? raw.comments.map(parseArtifactComment).filter((c): c is ArtifactComment => c !== null) : [],
@@ -181,6 +189,17 @@ export async function fetchArtifactAvailability(workspaceId: string, signal?: Ab
     if ((error as { name?: string })?.name === "AbortError") throw error
     return { enabled: false, dashboards: false }
   }
+}
+
+export function artifactFileUrl(workspaceId: string, slug: string, version: number, sha256: string): string {
+  return pagePath(slug, `/files/${sha256}`, { workspace_id: workspaceId, version: String(version) })
+}
+
+/** One file's bytes. The server checks access on every read, so the browser may keep a copy but always asks first. */
+export async function fetchArtifactFile(workspaceId: string, slug: string, version: number, sha256: string, signal?: AbortSignal): Promise<ArrayBuffer> {
+  const response = await apiFetch(artifactFileUrl(workspaceId, slug, version, sha256), { signal })
+  if (!response.ok) { const code = codeFor(response.status, undefined); throw new ArtifactRequestError(response.status, code, GENERIC[code]) }
+  return response.arrayBuffer()
 }
 
 export function fetchArtifactProject(workspaceId: string, slug: string, version?: number, signal?: AbortSignal): Promise<ArtifactProjectSnapshot> {
