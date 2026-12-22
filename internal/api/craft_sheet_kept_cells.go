@@ -27,8 +27,8 @@ func (e *craftSheetKeptCells) reply(w http.ResponseWriter) {
 	})
 }
 
-// keptCells compares what the person changed after version seen, up to head,
-// with the cells ops write. A change that cannot be traced cell by cell counts
+// keptCells compares the cells the person was the last to change after version
+// seen, up to head, with the cells ops write. A change that cannot be traced cell by cell counts
 // as one the agent was not allowed to pass over.
 func (m *craftNativeAgentManager) keptCells(ctx context.Context, e *craftNativeAgentEntry, store *mooring.NativeStore, seen, head int64, content []byte, ops json.RawMessage) error {
 	reads, ok := craftUndoReads(ops)
@@ -66,7 +66,7 @@ func (m *craftNativeAgentManager) keptCells(ctx context.Context, e *craftNativeA
 	}
 	var cells []craftRealtimeCell
 	for cell, effect := range effects {
-		if effect.base != effect.head && written.includes(strings.ToLower(cell.sheet), cell.col, cell.row) {
+		if !effect.lastAgent && effect.base != effect.head && written.includes(strings.ToLower(cell.sheet), cell.col, cell.row) {
 			cells = append(cells, cell)
 		}
 	}

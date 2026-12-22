@@ -123,6 +123,49 @@ func TestSheetITAgentChangesOtherCells(t *testing.T) {
 	}
 }
 
+// The agent's own earlier change is not the person's: it may write there again
+// from its own version. From an older one it is told to read again, and not
+// that a person changed the cell.
+func TestSheetITAgentChangesItsOwnCellTwice(t *testing.T) {
+	r := newKeptCellsRig(t)
+	r.save("B3", "person")
+	again := map[string]any{"cell": "B8", "input": "second"}
+	if answer, refused := r.apply("1", "own-cell-first", "cell.set", map[string]any{"cell": "B8", "input": "first"}); refused || r.head() != 3 {
+		t.Fatal(answer)
+	}
+	if answer, refused := r.apply("1", "own-cell-from-an-older-read", "cell.set", again); !refused || !strings.Contains(answer, `"reason":"stale"`) || r.head() != 3 {
+		t.Fatal(answer)
+	}
+	if answer, refused := r.apply("3", "own-cell-second", "cell.set", again); refused || r.head() != 4 {
+		t.Fatal(answer)
+	}
+	if got := r.headSheets(r.person.SessionToken)["L"]; got["B3"] != "person" || got["B8"] != "second" {
+		t.Fatal(got)
+	}
+}
+
+// The person changed the cell after the agent did, to a value of their own or
+// back to the one before the agent.
+func TestSheetITAgentKeepsWhatThePersonChangedAfterIt(t *testing.T) {
+	for name, value := range map[string]string{"another value": "secret of the person", "the value before the agent": "open"} {
+		t.Run(name, func(t *testing.T) {
+			r := newKeptCellsRig(t)
+			if answer, refused := r.apply("1", "agent-first", "cell.set", map[string]any{"cell": "B8", "input": "agent"}); refused || r.head() != 2 {
+				t.Fatal(answer)
+			}
+			r.save("B8", value)
+			answer, refused := r.apply("2", "from-its-own-version", "cell.set", map[string]any{"cell": "B8", "input": "agent again"})
+			r.kept(answer, refused, 3, "'L'!B8")
+			if got := r.headSheets(r.person.SessionToken)["L"]["B8"]; got != value {
+				t.Fatal(got)
+			}
+			if answer, refused := r.apply("3", "after-a-new-read", "cell.set", map[string]any{"cell": "B8", "input": "agent again"}); refused || r.head() != 4 {
+				t.Fatal(answer)
+			}
+		})
+	}
+}
+
 // The person's save lands after the comparison, while the engine works.
 func TestSheetITAgentKeepsACellSavedDuringTheChange(t *testing.T) {
 	r := newKeptCellsRig(t)
