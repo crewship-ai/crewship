@@ -60,7 +60,10 @@ const (
 	CraftSheetReasonEngineFailed    = "engine_failed"
 	CraftSheetReasonFidelityLoss    = "fidelity_loss"
 	CraftSheetReasonBusy            = "busy"
+	CraftSheetReasonCalculating     = "calculating"
+	CraftSheetReasonNotCalculated   = "not_calculated"
 	CraftSheetReasonConsentStale    = "consent_stale"
+	CraftSheetReasonCellsChanged    = "cells_changed"
 	CraftSheetReasonNotUndoable     = "not_undoable"
 	CraftSheetReasonQuestionVersion = "question_version"
 	craftSheetReasonUnavailableText = "Native Craft agents are not available."
@@ -85,7 +88,10 @@ var craftSheetReasonText = map[string]string{
 	CraftSheetReasonInvalid:         "The request is not a valid Sheet operation.",
 	CraftSheetReasonEngineFailed:    "The Sheet engine could not complete the request.",
 	CraftSheetReasonBusy:            "The Sheet engine stayed busy with other Sheets while this waited for its turn; nothing was changed. Tell the person the Sheet is waiting for the engine, then send the same request again (same request_id) shortly.",
+	CraftSheetReasonCalculating:     "Crewship is still calculating this Sheet, so its totals are not known yet. Nothing was read or changed. Tell the person, then send the same request again in a minute. Do not calculate the totals yourself.",
+	CraftSheetReasonNotCalculated:   "Crewship could not calculate every formula in this Sheet, so its totals could be wrong. Nothing was read or changed. Tell the person; they can open the Sheet and choose Edit anyway or Try again.",
 	CraftSheetReasonConsentStale:    "The Sheet changed after the person allowed you to change it; nothing was changed. Ask them to allow it again.",
+	CraftSheetReasonCellsChanged:    "The person changed some of these cells after you read them, so their values were kept and the whole request was refused: nothing of it was saved, not even in the cells the person did not change. Tell the person that, which cells they changed (ranges) and what you wanted to write there, and ask which value to keep. Read the cells again before you send another change.",
 }
 
 // craftNativeChatRefusal carries one of the reasons above out of the binding.
@@ -518,7 +524,9 @@ func craftNativeChatReason(status int, body []byte, input craftNativeAgentToolRe
 		return CraftSheetReasonHolderHuman
 	case status == http.StatusConflict && answer.Reason == "proposal_required":
 		return CraftSheetReasonProposal
-	case status == http.StatusConflict && (answer.Reason == CraftSheetReasonConsentStale || answer.Reason == CraftSheetReasonNotUndoable):
+	case status == http.StatusConflict && (answer.Reason == CraftSheetReasonCalculating || answer.Reason == CraftSheetReasonNotCalculated):
+		return answer.Reason
+	case status == http.StatusConflict && (answer.Reason == CraftSheetReasonConsentStale || answer.Reason == CraftSheetReasonCellsChanged || answer.Reason == CraftSheetReasonNotUndoable):
 		return answer.Reason
 	case status == http.StatusConflict && answer.Code == CraftSheetReasonLeaseExpired:
 		return CraftSheetReasonLeaseExpired
@@ -938,6 +946,10 @@ func (m *craftNativeAgentManager) prewarmChatRun(w http.ResponseWriter, bound *h
 		writeJSON(w, http.StatusAccepted, map[string]string{"state": "skipped"})
 		return
 	}
+	if reason, _ := m.sheetGate(bound.Context(), e); reason != "" {
+		writeJSON(w, http.StatusAccepted, map[string]string{"state": "skipped"})
+		return
+	}
 	if !e.chat.prewarmed.CompareAndSwap(false, true) || !m.reservePrewarm(e.chat.authority.ChatID) {
 		writeJSON(w, http.StatusAccepted, map[string]string{"state": "skipped"})
 		return
@@ -1187,11 +1199,15 @@ func craftNativeChatPassThrough(w http.ResponseWriter, status int, reason string
 		Error  string          `json:"error"`
 		Reason string          `json:"reason"`
 		Parts  json.RawMessage `json:"parts"`
+		Ranges []string        `json:"ranges"`
+		Cells  int             `json:"cells"`
 	}
 	if json.Unmarshal(body, &answer) != nil {
 		return false
 	}
 	switch {
+	case reason == CraftSheetReasonCellsChanged && len(answer.Ranges) > 0:
+		writeJSON(w, status, map[string]any{"error": answer.Error, "reason": reason, "ranges": answer.Ranges, "cells": answer.Cells})
 	case reason == CraftSheetReasonFidelityLoss && len(answer.Parts) > 0:
 		writeJSON(w, status, map[string]any{"error": answer.Error, "reason": reason, "parts": answer.Parts})
 	case reason == CraftSheetReasonInvalid && (answer.Error == errCraftNativeSheetNameRequired.Error() || answer.Error == craftSheetInvalidReadQuery):

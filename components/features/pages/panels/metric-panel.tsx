@@ -24,6 +24,7 @@ import {
   PanelValue,
   resolveNow,
 } from "./panel-frame";
+import { usePanelLook } from "./panel-look";
 import type { MetricPayload, PanelProps } from "./types";
 
 /**
@@ -254,6 +255,7 @@ function TargetMeter({
   deltaGood?: "up" | "down" | null;
   dimmed: boolean;
 }) {
+  const fades = usePanelLook() === "card" && dimmed;
   if (
     value === null ||
     typeof target !== "number" ||
@@ -279,7 +281,7 @@ function TargetMeter({
           ? `${value} of a target of ${target}, target reached`
           : `${value} of a target of ${target}`
       }
-      className={cn("flex flex-col gap-1", dimmed && "opacity-60")}
+      className={cn("flex flex-col gap-1", fades && "opacity-60")}
     >
       <div className="h-1.5 w-full overflow-hidden rounded-full bg-muted">
         {/* The fill travels to its new width in CSS rather than in JS: the
@@ -363,6 +365,7 @@ function Sparkline({
   frames: ReadonlyMap<string, TweenFrame>;
   dimmed: boolean;
 }) {
+  const fades = usePanelLook() === "card" && dimmed;
   if (points.length === 0) return null;
 
   // A `null` stays a null all the way to the geometry. The schema calls it "a
@@ -425,7 +428,7 @@ function Sparkline({
         (gaps > 0 ? `, with ${gaps} not measured` : "")
       }
       focusable="false"
-      className={cn("h-7 w-full text-primary", dimmed && "opacity-60")}
+      className={cn("h-7 w-full text-primary", fades && "opacity-60")}
     >
       {/* Only a run of two or more is a LINE. A one-point polyline draws
           nothing at all — it is DOM that says a segment exists where none

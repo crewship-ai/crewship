@@ -1,4 +1,5 @@
 import { useState } from "react"
+import type { CraftStatusMenuItem } from "@/components/features/pages/craft-status-bar"
 import type { LeaseEdit, PlaceLease } from "@/components/features/pages/native-craft-lease-bar"
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
@@ -7,7 +8,7 @@ import type { LibraryItem } from "../../../library-items"
 
 // The host is the real lease, save and admission owner; here it only shows
 // where it was asked to put its controls, and reports the status it is given.
-const state = vi.hoisted(() => ({ status: null as NativeCraftHostStatus | null, availability: { enabled: true, can_edit: true } as unknown, history: true, read: null as unknown, edit: null as LeaseEdit | null }))
+const state = vi.hoisted(() => ({ status: null as NativeCraftHostStatus | null, availability: { enabled: true, can_edit: true } as unknown, history: true, read: null as unknown, edit: null as LeaseEdit | null, menu: [] as CraftStatusMenuItem[] }))
 const ready = (text: string) => ({ status: "ready", title: "Brief", content: { schema: 3, rev: 2, content: { type: "doc", text } } })
 vi.mock("@/components/features/pages/native-craft-editor-host", async () => {
   const { useEffect } = await import("react")
@@ -15,7 +16,7 @@ vi.mock("@/components/features/pages/native-craft-editor-host", async () => {
     useEffect(() => { if (state.status) props.onStatus?.(state.status) }, [props])
     const lease = <div role="toolbar" aria-label="Document editing"><span>Jana is editing · since 10:20</span><button type="button">Request edit</button></div>
     return <section data-testid="native-host" data-editor-hidden={String(Boolean(props.editorHidden))}>
-      {props.placeLease ? props.placeLease(lease, state.edit) : lease}
+      {props.placeLease ? props.placeLease(lease, state.edit, state.menu) : lease}
       {state.history && (props.placeHistory ? props.placeHistory(<ol aria-label="Saved versions"><li>Saved by Jana</li></ol>) : null)}
       <div data-testid="editor-surface" hidden={props.editorHidden} />
     </section>
@@ -53,7 +54,7 @@ const mount = async (kind: "word" | "sheet" = "word", layout: FrameLayout = "des
 }
 
 beforeEach(() => { state.status = host(); state.availability = { enabled: true, can_edit: true }; state.history = true; state.read = ready("reflowed text") })
-afterEach(() => { cleanup(); state.edit = null })
+afterEach(() => { cleanup(); state.edit = null; state.menu = [] })
 
 describe("Craft body in the ArtifactFrame", () => {
   it("keeps the lock out of the stage: the controls render only inside the status popover", async () => {
@@ -82,6 +83,17 @@ describe("Craft body in the ArtifactFrame", () => {
     await act(async () => { menu.focus(); fireEvent.keyDown(menu, { key: "Enter" }) })
     fireEvent.click(await screen.findByRole("menuitem", { name: "Edit" }))
     expect(onEdit).toHaveBeenCalledTimes(2)
+  })
+
+  it("keeps the file's own actions in the header's one menu", async () => {
+    const onSelect = vi.fn()
+    state.menu = [{ key: "download", label: "Download as .xlsx", detail: "Last saved version, without unsaved changes", onSelect }, { separator: true, key: "s" }, { key: "publish", label: "Publish preview", disabled: true }]
+    await mount("sheet")
+    const menu = screen.getByRole("button", { name: "Partner brief, artifact menu" })
+    await act(async () => { menu.focus(); fireEvent.keyDown(menu, { key: "Enter" }) })
+    expect(await screen.findByRole("menuitem", { name: /Publish preview/ })).toHaveAttribute("aria-disabled", "true")
+    fireEvent.click(screen.getByRole("menuitem", { name: /Download as \.xlsx.*without unsaved changes/ }))
+    expect(onSelect).toHaveBeenCalledOnce()
   })
 
   it("offers no Edit in the header while someone else edits", async () => {
@@ -152,6 +164,21 @@ describe("Craft body in the ArtifactFrame", () => {
     expect(screen.getByText("You can't read this document.")).toBeInTheDocument()
     load({ status: "loading" })
     expect(screen.queryByText("second version")).toBeNull()
+  })
+
+  it.each(["unavailable", "error"])("opens the editor, read-only, on a phone when a Word file has no text to reflow (%s)", async status => {
+    state.read = { status }
+    await mount("word", "phone")
+    expect(screen.getByTestId("native-host").dataset.editorHidden).toBe("false")
+    expect(screen.getByTestId("editor-surface")).toBeVisible()
+    expect(screen.queryByText(/could not be loaded|can't read/)).toBeNull()
+  })
+
+  it("keeps the editor hidden on a phone from a person who may not read the document", async () => {
+    state.read = { status: "denied" }
+    await mount("word", "phone")
+    expect(screen.getByText("You can't read this document.")).toBeInTheDocument()
+    expect(screen.getByTestId("native-host").dataset.editorHidden).toBe("true")
   })
 
   it("shows the editor on a phone once this person holds the lock", async () => {

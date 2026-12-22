@@ -51,6 +51,8 @@ export interface FrameAction {
   /** A separator before this entry. */
   separated?: boolean
   shortcut?: string
+  /** A second, quieter line under the label. */
+  detail?: string
   /** The chosen one of a set (a page, a preview size). */
   checked?: boolean
   /** Opens a second level instead of acting itself. */

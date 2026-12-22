@@ -37,6 +37,8 @@ import {takeUnreleasedCreation} from "@/lib/mooring/creation-custody"
 import {decideCraftAgentLeaseWanted,subscribeCraftAgentLeaseWanted,type CraftAgentAdoptOutcome,type CraftAgentEditorTarget,type CraftAgentLeaseWanted} from "@/lib/mooring/craft-agent-tools"
 import {createGridCraftAgentTarget,GRID_AGENT_ADOPTED} from "@/lib/mooring/craft-agent-grid"
 import {handoverRequest,createWordCraftAgentTarget,wordImportDropped,WORD_AGENT_RELOAD,WORD_AGENT_WAITING,type WordDroppedMarkup} from "@/lib/mooring/craft-agent-word"
+import {SheetNotCalculatedError} from "@/lib/mooring/sheet-calculation"
+import {SheetCalculationMark,SheetCalculationNotice,useSheetCalculation,type SheetCalculationSource} from "./sheet-calculation-notice"
 import {HandoverBar,WordImportDroppedNotice} from "./native-craft-word-notices"
 import {LEASE_LABELS,NativeCraftLeaseBar,TAKE_OVER_HINT,useNativeLeaseStatus,type LeaseEdit,type NativeCraftLeaseAction,type NativeCraftLeaseView,type PlaceLease} from "./native-craft-lease-bar"
 import {CraftStatusBar,type CraftStatusMenuItem,type CraftStatusTone} from "./craft-status-bar"
@@ -178,6 +180,10 @@ export interface NativeCraftHostStatus {ready:boolean;phase?:string;savedVersion
  agentConflicts?:number
  /** The network is gone: what became of the unsaved changes, in words ("Offline · not saved yet", "… kept in this browser"). */
  offlineText?:string
+ /** The connection is back and the editing this tab held is being taken again. */
+ resuming?:boolean
+ /** A Sheet whose formulas have no usable results: being calculated, not calculated, or edited anyway. */
+ calculation?:{state:'calculating'|'blocked'|'confirmed';message?:string}
  /** A realtime Sheet the person may edit is read, and its editing is still being started: not yet "Read only". */
  starting?:boolean}
 /** What became of the person's edit access when a message asked to pass it on. */
@@ -282,6 +288,7 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
  const copyRecovery=React.useRef<(scope:string,recovery:NativeRecovery)=>void>(()=>{})
  const publishPreview=React.useRef<()=>void>(()=>{}),[publishedVersion,setPublishedVersion]=React.useState<string>()
  const stopAgent=React.useRef<()=>void>(()=>{})
+ const calculationSource=React.useRef<SheetCalculationSource|null>(null),[calculationAsked,setCalculationAsked]=React.useState(0),[calculationStatus,setCalculationStatus]=React.useState<NativeCraftHostStatus['calculation']>(),editAfterOpen=React.useRef(false)
  const history=React.useRef<{load:(signal:AbortSignal)=>Promise<NativeVersionList|null>;loadVersion:(version:string,signal:AbortSignal)=>Promise<NativeVersionDocument>;restore:(version:string)=>void}>({load:async()=>null,loadVersion:async()=>{throw Error('native_editor_closed')},restore:()=>{}}),[historyKey,setHistoryKey]=React.useState(0),[openedVersion,setOpenedVersion]=React.useState<string>()
  const [sheetHistoryOpen,setSheetHistoryOpen]=React.useState(false)
  // A2: the kept copy being compared (its row in `recoveries`) and what Compare read of both versions.
@@ -356,8 +363,9 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
  const agentConflicts=realtimeSheet?recoveries.filter(row=>row.overlap).length:0
  const offlineText=offlineFor(offline,networkDown,ownsEditor,connectionRetired,dirty,localKept,uncertain,readVerified&&!offerWithdrawn&&recoveries.length>0)
  const conflictShown=saveTrace?.phase==='draft'&&(saveTrace.mergeBlocked||saveTrace.reason==='conflict'||saveTrace.reason==='merge_adoption'||saveTrace.reason==='head_range_conflict'||saveTrace.reason==='too_many_ranges'||saveTrace.reason==='moved'&&movedGaveUp&&rebaseNote?.kind!=='layout')&&!connectionRetired
+ const resumingShown=resuming&&!ownsEditor&&!connectionRetired&&!offlineText
  const starting=realtimeSheet&&readVerified&&!connectionRetired&&!ownsEditor&&view.can_edit===true&&realtimeDetail===undefined&&error===undefined&&!offlineText&&!hostBlocked
- React.useEffect(()=>{statusSink.current?.({ready:readVerified&&!connectionRetired,phase:fidelityLoss?'draft':saveTrace?.phase,savedVersion,dirty:dirty||!!fidelityLoss,canEdit:view.can_edit===true,editing:ownsEditor,holder:view.holder?{kind:view.holder.kind,name:view.holder.display_name}:null,holderIsMe:!realtimeSheet&&view.mine,openProposals,recoveredDrafts:recoveries.length,version:savedVersion??openedVersion,...(conflictShown?{conflict:true}:{}),...(agentConflicts>0?{agentConflicts}:{}),...(offlineText?{offlineText}:{}),...(starting?{starting}:{})})},[readVerified,connectionRetired,fidelityLoss,saveTrace?.phase,savedVersion,openedVersion,dirty,view.can_edit,ownsEditor,view.holder,view.mine,realtimeSheet,openProposals,recoveries.length,conflictShown,agentConflicts,offlineText,starting])
+ React.useEffect(()=>{statusSink.current?.({ready:readVerified&&!connectionRetired,phase:fidelityLoss?'draft':saveTrace?.phase,savedVersion,dirty:dirty||!!fidelityLoss,canEdit:view.can_edit===true,editing:ownsEditor,holder:view.holder?{kind:view.holder.kind,name:view.holder.display_name}:null,holderIsMe:!realtimeSheet&&view.mine,openProposals,recoveredDrafts:recoveries.length,version:savedVersion??openedVersion,...(conflictShown?{conflict:true}:{}),...(agentConflicts>0?{agentConflicts}:{}),...(offlineText?{offlineText}:{}),...(resumingShown?{resuming:true}:{}),...(starting?{starting}:{}),...(calculationStatus?{calculation:calculationStatus}:{})})},[calculationStatus,readVerified,connectionRetired,fidelityLoss,saveTrace?.phase,savedVersion,openedVersion,dirty,view.can_edit,ownsEditor,view.holder,view.mine,realtimeSheet,openProposals,recoveries.length,conflictShown,agentConflicts,offlineText,resumingShown,starting])
  React.useEffect(()=>{
   if(!enabled||!humanId||!workspaceId||!pageId)return
   setOpenedFile(undefined);setFidelityAsk(false);setFidelityLoss(null);setFidelityKept(false);fidelity.current={warnings:0,accepted:false}
@@ -1825,6 +1833,7 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
     setRecoveries(rows=>rows.filter(row=>row!==recovery))
    },
   }
+  calculationSource.current={read:async signal=>{if(!client.calculation)throw Error('sheet_calculation_unavailable');return client.calculation(signal)},decide:async(action,version,signal)=>{if(!client.decideCalculation)throw Error('sheet_calculation_unavailable');return client.decideCalculation(action,version,signal)}}
   history.current={load:signal=>client.versions(signal),loadVersion:(version,signal)=>client.version(version,signal),restore:target=>{void(async()=>{
    const r=current
    if(dead||networkRetired||transition||acquiring||!r?.ready||viewNow.can_edit!==true||!owns(viewNow,r.generation)||!r.writable)return
@@ -1943,6 +1952,8 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
      if(cause instanceof KeepEditing)return
     }
     const off=cause instanceof AcquireFailure?cause.inner:cause
+    // Its formulas have no results yet: the notice says so and follows the calculation.
+    if(!dead&&off instanceof SheetNotCalculatedError){setCalculationAsked(n=>n+1);return}
     if(!dead&&off instanceof NativeAppOffError){setAppOff(off.label);setError(viewNow.mine&&current?.writable?appDrainHolderText(off.label):appOffText(off.label));setSavedVersion(undefined);return}
     if(!dead&&action==='acquire'&&quietAcquire&&!(cause instanceof AcquireFailure&&cause.released!==undefined))return
     if(!dead){setError(cause instanceof AcquireFailure&&cause.released!==undefined?acquireFailure(cause.stage,cause.released):handoffConfirmed?'The request was sent, but the current editing state cannot be loaded. The draft is kept.':'Couldn’t confirm changes.');setSavedVersion(undefined)}
@@ -2064,6 +2075,11 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
  // refusal or failed comparison needs a way out with the live edits.
  const compareResolves=realtimeSheet&&agentConflicts>0&&!compareFailed&&saveTrace?.reason==='head_range_conflict'
  const mayPublish=!connectionRetired&&view.can_edit===true&&view.can_share===true&&ownsEditor
+ // The Sheet opens again once it can be edited: the calculated results are a newer version.
+ const calculation=useSheetCalculation({source:calculationSource,active:applicationId==='gridcraft'&&readVerified&&!connectionRetired,refreshKey:`${reopened}:${calculationAsked}:${savedVersion??''}`,onReady:edit=>{editAfterOpen.current=edit&&!realtimeSheet;setReopened(n=>n+1)}})
+ const calculationKind=!calculation.state?undefined:calculation.state.confirmed?'confirmed' as const:calculation.state.canEdit?undefined:calculation.state.state==='pending'?'calculating' as const:'blocked' as const,calculationText=calculation.state?.message
+ React.useEffect(()=>setCalculationStatus(calculationKind?{state:calculationKind,...(calculationText?{message:calculationText}:{})}:undefined),[calculationKind,calculationText])
+ const notCalculated=calculation.state&&!calculation.state.canEdit?calculation.state:undefined
  const mayDownload=readVerified&&!retainedBuffer&&!connectionRetired&&applicationId==='gridcraft'&&exportRefused?.reason!=='forbidden'
  const downloadBlocked=exporting||(exportRefused?.reason==='too_large'&&exportRefused.version===(savedVersion??openedVersion??''))
  const savedValues=Boolean(openedFile&&readVerified&&!connectionRetired&&!openedFile.calculated)
@@ -2077,7 +2093,9 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
   scope={{humanId,workspaceId,pageId}} refreshKey={`${historyKey}:${savedVersion??''}`}
   canRestore={view.can_edit===true&&ownsEditor} restoreHint={restoreHint} pending={busy}
   onRestore={version=>history.current.restore(version)}/>:null
- const mayEditLease=readVerified&&!retainedBuffer&&view.can_edit===true&&!connectionRetired&&!(appOff&&!view.mine)
+ const mayEditLease=readVerified&&!retainedBuffer&&view.can_edit===true&&!connectionRetired&&!notCalculated&&!(appOff&&!view.mine)
+ // "Edit anyway" starts editing itself once the Sheet is open again.
+ React.useEffect(()=>{if(mayEditLease&&!busy&&editAfterOpen.current){editAfterOpen.current=false;control.current('acquire',{})}},[mayEditLease,busy])
  // Someone asks while this person edits here (the agent only in Word). Save and hand over goes through the same hand-over as the lease bar.
  const waitingAgent=applicationId==='wordcraft'&&!connectionRetired&&ownsEditor&&leaseWanted&&view.mine&&view.generation===leaseWanted.generation&&!keptEditing.has(`${leaseWanted.runId}:${leaseWanted.generation}`)?leaseWanted:undefined
  const handover=waitingAgent?{requestId:`${waitingAgent.runId}:${waitingAgent.generation}`,generation:waitingAgent.generation,name:waitingAgent.agentName.trim()||'The agent',kind:'agent' as const,action:'release' as const}
@@ -2118,6 +2136,7 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
   :label==='Result not confirmed'?{tone:'error',text:'Save not confirmed'}
   :connectionRetired?{tone:'error',text:'Not connected'}:retainedBuffer?{tone:'error',text:'Last changes not confirmed'}
   :resuming&&!ownsEditor?{tone:'other',text:'Reconnecting · resuming editing…'}
+  :notCalculated?{tone:'other',text:notCalculated.state==='pending'?'Calculating…':'Not calculated'}
   :barProposals.length>0?{tone:'proposal',text:barProposals.length===1?`${barProposals[0].authorName} proposed changes`:`${barProposals.length} proposals to review`}
   :shownRecoveries.length>0&&!ownsEditor&&view.holder&&!view.mine?{tone:'other',text:ownOtherSession?`${lease.text} · your changes are kept`:`${holderName} is editing now · your changes are kept`}
   :newestDraft?{tone:'other',text:draftText}
@@ -2131,18 +2150,19 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
   ...(mayDownload&&openedFile?[{key:'original',label:'Download the original',detail:'Version 1, as it was uploaded',disabled:exporting,onSelect:()=>downloadXlsx.current('1')}]:[]),
   ...(historyHref?[{key:'history',label:'Version history',href:historyHref}]:[]),
   {key:'sep',separator:true},
-  ...(mayPublish?[{key:'publish',label:'Publish preview',disabled:busy,onSelect:()=>publishPreview.current()}]:[]),
+  ...(mayPublish?[{key:'publish',label:'Publish preview',detail:calculation.state?.confirmed?'Some totals may be wrong. Readers see a note.':undefined,disabled:busy,onSelect:()=>publishPreview.current()}]:[]),
   ...(keeps?[{key:'keeps',label:'What this editor keeps',onSelect:()=>setKeepsOpen(true)}]:[]),
  ]
- const statusBar=<CraftStatusBar tone={status.tone} text={status.text} note={<>{!placeLease&&lease.note}{quotaNote&&<span>{quotaNote}</span>}</>}
+ const statusBar=<CraftStatusBar tone={status.tone} text={status.text} note={<><SheetCalculationMark state={calculation.state}/>{!placeLease&&lease.note}{quotaNote&&<span>{quotaNote}</span>}</>}
   actions={placeLease?[]:[...(newestDraft&&mayRestore?[{key:'restore',label:'Restore',variant:'outline' as const,hint:'Opens your unsaved changes in the editor and saves them.',onClick:()=>restoreDraft.current(newestDraft)}]:[]),...(reacquire?[{key:'reacquire',label:LEASE_LABELS.acquire,variant:'primary' as const,disabled:busy||resuming,hint:TAKE_OVER_HINT,onClick:()=>control.current('acquire',{})}]:[]),...lease.actions]}
-  info={savedValues?<p>{SAVED_VALUES_HINT}</p>:undefined} infoLabel={SAVED_VALUES} menu={menu} busy={busy} label={placeLease?'Document status':undefined}/>
+  info={savedValues?<p>{SAVED_VALUES_HINT}</p>:undefined} infoLabel={SAVED_VALUES} menu={placeLease?[]:menu} busy={busy} label={placeLease?'Document status':undefined}/>
  // Who works on the Sheet now: the agent's current operation, else its run that was given this Sheet.
  const shownPresence=realtimeSheet?presenceNotice??(agentActive&&readVerified&&!connectionRetired?`${agentName?.trim()||'The agent'} is editing…`:undefined):undefined
  const bar=toolbar&&stateScope===identityKey&&enabled?createPortal(<TooltipProvider><div className="flex w-full min-w-0 flex-wrap items-center gap-1.5">
   {!realtimeSheet&&<NativeCraftLeaseBar variant="inline" view={view} self={humanId} mayEdit={mayEditLease} pending={busy} requested={leaseRequested} onAction={(action,body)=>control.current(action,body)} onStopAgent={()=>stopAgent.current()}/>}
   {!realtimeSheet&&reacquire&&<HintTooltip hint={TAKE_OVER_HINT}><Button size="sm" disabled={busy} onClick={()=>control.current('acquire',{})}>{LEASE_LABELS.acquire}</Button></HintTooltip>}
   {shownPresence&&<span role="status" data-testid="sheet-agent-presence" className="flex min-w-0 items-center gap-1 truncate text-xs text-muted-foreground"><Bot aria-hidden className="size-3.5 shrink-0"/>{shownPresence}</span>}
+  <SheetCalculationMark state={calculation.state}/>
   {/* No badges in the bar; the note about saved values is in the menu, and only until the Sheet is recalculated. */}
   <DropdownMenu><DropdownMenuTrigger asChild><Button variant="ghost" size="icon" className="ml-auto shrink-0" aria-label="More for this Sheet"><MoreHorizontal className="size-4" aria-hidden/></Button></DropdownMenuTrigger>
    <DropdownMenuContent align="end" className="max-w-xs">
@@ -2152,7 +2172,7 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
     {mayDownload&&<DropdownMenuItem disabled={downloadBlocked} onSelect={()=>downloadXlsx.current()}><span>{realtimeSheet?'Download Excel':`Download .${openedFile?.format??'xlsx'}`}{dirty&&<small className="block text-muted-foreground">Last saved version, without unsaved changes</small>}</span></DropdownMenuItem>}
     {mayDownload&&openedFile&&<DropdownMenuItem disabled={exporting} onSelect={()=>downloadXlsx.current('1')}>{realtimeSheet?'Download original':'Download original (version 1)'}</DropdownMenuItem>}
     {historyInSheetPanel?<DropdownMenuItem disabled={!historyReady} onSelect={()=>setSheetHistoryOpen(true)}>Version history</DropdownMenuItem>:historyHref&&<DropdownMenuItem asChild><a href={historyHref} target="_blank" rel="noopener noreferrer">Version history</a></DropdownMenuItem>}
-    {mayPublish&&<DropdownMenuItem disabled={busy} onSelect={()=>publishPreview.current()}>{realtimeSheet?'Share preview':'Publish preview'}</DropdownMenuItem>}
+    {mayPublish&&<DropdownMenuItem disabled={busy} onSelect={()=>publishPreview.current()}><span>{realtimeSheet?'Share preview':'Publish preview'}{calculation.state?.confirmed&&<small className="block text-muted-foreground">Some totals may be wrong. Readers see a note.</small>}</span></DropdownMenuItem>}
    </DropdownMenuContent></DropdownMenu>
  </div></TooltipProvider>,toolbar):null
  if(stateScope!==identityKey)return <p role="status" className="p-6">Connecting…</p>
@@ -2160,14 +2180,15 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
  return <section className={editorHidden?'flex flex-col':'flex h-full min-h-[600px] flex-col'} aria-label={applicationId==='gridcraft'?'GridCraft workbook':'WordCraft document'}>
   {bar}
   {/* The frame keeps the lock controls in its status popover; the route and the chat's Files get them in the one status bar. */}
-  {placeLease&&!compact&&!realtimeSheet&&placeLease(<><NativeCraftLeaseBar variant="popover" view={view} self={humanId} mayEdit={mayEditLease} pending={busy} requested={leaseRequested} onAction={(action,body)=>control.current(action,body)} onStopAgent={()=>stopAgent.current()}/>{reacquire&&<HintTooltip hint={TAKE_OVER_HINT}><Button disabled={busy} onClick={()=>control.current('acquire',{})}>{LEASE_LABELS.acquire}</Button></HintTooltip>}</>,leaseEdit)}
-  {!compact&&!realtimeSheet&&statusBar}
+  {placeLease&&!compact&&!realtimeSheet&&placeLease(<><NativeCraftLeaseBar variant="popover" view={view} self={humanId} mayEdit={mayEditLease} pending={busy} requested={leaseRequested} onAction={(action,body)=>control.current(action,body)} onStopAgent={()=>stopAgent.current()}/>{reacquire&&<HintTooltip hint={TAKE_OVER_HINT}><Button disabled={busy} onClick={()=>control.current('acquire',{})}>{LEASE_LABELS.acquire}</Button></HintTooltip>}{savedValues&&<p className="text-xs text-muted-foreground">{SAVED_VALUES_HINT}</p>}</>,leaseEdit,menu)}
+  {/* The frame's header says who edits and holds the menu, so there the row is drawn only for what the header cannot say: something was not saved. */}
+  {!compact&&!realtimeSheet&&(!placeLease||status.tone==='error'||quotaNote)&&statusBar}
   <NativeCraftAgentTaskStatus workspaceId={workspaceId} pageId={pageId} humanId={humanId} enabled={readVerified&&!retainedBuffer&&view.can_edit===true&&!connectionRetired} workId={agentWork}/>
   <NativeCraftAgentStart workspaceId={workspaceId} pageId={pageId} humanId={humanId} enabled={readVerified&&!retainedBuffer&&view.can_edit===true&&!connectionRetired&&applicationId!==undefined&&!hostBlocked&&!hostRetiring} holder={view.holder?.kind??null} onStarted={agentStarted} place={placeAgentStart}/>
   {publishedVersion&&<p className="px-3 py-2">Shared preview · version {publishedVersion}</p>}
   {largeOpen&&!connectionRetired&&<p aria-live="polite" className="px-3 py-2 text-sm text-muted-foreground">Opening a large {largeOpen}… this can take a few minutes.</p>}
   {exportNote&&(exportNote.alert?<p role="alert" className="px-3 py-2">{exportNote.text}</p>:<p aria-live="polite" className="px-3 py-2 text-sm text-muted-foreground">{exportNote.text}</p>)}
-  <div role="status" className="sr-only" data-save-phase={saveTrace?.phase} data-save-reason={saveTrace?.reason} data-quota-used={quota?.usedBytes} data-quota-limit={quota?.limitBytes} data-quota-level={quota?.level}>{realtimeSheet&&offlineText?<span>{offlineText}</span>:<><span>{label}</span>{savedVersion&&<span> · version {savedVersion}</span>}</>}{(compact||realtimeSheet)&&quota&&(quota.level==='full'||quota.level==='critical'||quota.warning)&&<span className="ml-3 text-muted-foreground">{quota.level==='full'?'Version history is full':quota.level==='critical'?'Version history is almost full':'Version history is nearing its limit'}</span>}</div>
+  <div role="status" className="sr-only" data-save-phase={saveTrace?.phase} data-save-reason={saveTrace?.reason} data-quota-used={quota?.usedBytes} data-quota-limit={quota?.limitBytes} data-quota-level={quota?.level}>{(realtimeSheet||placeLease)&&offlineText?<span>{offlineText}</span>:<><span>{label}</span>{savedVersion&&<span> · version {savedVersion}</span>}</>}{(compact||realtimeSheet)&&quota&&(quota.level==='full'||quota.level==='critical'||quota.warning)&&<span className="ml-3 text-muted-foreground">{quota.level==='full'?'Version history is full':quota.level==='critical'?'Version history is almost full':'Version history is nearing its limit'}</span>}</div>
   {!realtimeSheet&&openedFile&&readVerified&&!connectionRetired&&fidelityAsk&&<div role="alertdialog" aria-labelledby="sheet-fidelity-title" aria-describedby="sheet-fidelity-body" className="space-y-2 border-y px-3 py-3">
    <p id="sheet-fidelity-title" className="font-medium">Before you edit this workbook</p>
    <div id="sheet-fidelity-body" className="space-y-2 text-sm">
@@ -2187,6 +2208,7 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
      <CreateSurfaceBody>{versionHistory}</CreateSurfaceBody>
     </CreateSurface>
    : placeHistory?placeHistory(versionHistory):versionHistory)}
+  <SheetCalculationNotice state={calculation.state} busy={calculation.busy} failed={calculation.failed} onDecide={calculation.decide} onDownload={mayDownload?()=>downloadXlsx.current():undefined}/>
   {saveTrace?.reason==='storage_headroom'&&<div role="alert" className="border-y px-3 py-2">{STORAGE_HEADROOM_MESSAGE} Your draft stays in this editor.</div>}
   {saveTrace?.reason==='document_too_large'&&<div role="alert" className="space-y-2 border-y px-3 py-2"><p><b>The workbook exceeds the save limit. Your changes have not been saved on the server.</b> Your changes stay in this editor. Do not close the tab; remove data or split the workbook, or download it as a file.</p></div>}
   {/* One sentence and two actions; the detail folded, so the grid keeps its room. */}

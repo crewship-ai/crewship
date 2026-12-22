@@ -12,6 +12,7 @@ import {MAX_NATIVE_BYTES,validNativeDraft,validNativeVersion,type NativeFileForm
 import {NativeSaveError,type NativeRefusedPart,type NativeSaveRequest,type SaveProgress} from "./single-editor-save"
 import {uploadWithProgress,type NativeUpload} from "./native-upload"
 import {nativeAppOffFrom} from "./native-app-off"
+import {parseSheetCalculation,sheetNotCalculatedFrom,type SheetCalculation,type SheetCalculationAction} from "./sheet-calculation"
 import {NATIVE_REAUTHORIZE_DEADLINE_MS} from "./native-revocation-bounds"
 import {parseNativeRestoreReceipt,parseNativeVersionDocument,parseNativeVersionList,type NativeRestoreReceipt,type NativeRestoreRequest,type NativeVersionDocument,type NativeVersionList} from "./native-versions"
 
@@ -67,6 +68,9 @@ export interface NativeDocumentClient {
  lease(signal:AbortSignal):Promise<unknown>
  leaseAction(action:"acquire"|"release"|"request-handoff"|"handoff",body:{generation?:string;request_id?:string},signal:AbortSignal):Promise<unknown>
  share(request:NativeShareRequest,signal:AbortSignal):Promise<NativeShareReceipt>
+ /** A Sheet: whether its formula results can be used, and the person's answer when they cannot. */
+ calculation?(signal:AbortSignal):Promise<SheetCalculation>
+ decideCalculation?(action:SheetCalculationAction,version:string,signal:AbortSignal):Promise<SheetCalculation>
  /** Undo of an agent's change under this session and its lease generation: the server's response as it is. */
  undo(operationId:string,generation:string,signal:AbortSignal):Promise<Response>
  proposals(signal:AbortSignal):Promise<NativeProposal[]>
@@ -317,6 +321,16 @@ export function createNativeDocumentClient(options: NativeDocumentClientOptions)
    if(Object.keys(v).length!==4||v.version!==request.targetVersion||v.durability!=='node'||v.issuedBy!=='crewship'||v.phase!=='shared')throw new Error('native_share_unconfirmed')
    return v as unknown as NativeShareReceipt
   },
+  async calculation(signal){
+   ready();const response=await send(`${base}document/calculation?${query}`,{method:"GET",cache:"no-store",signal,headers:{"X-Craft-Session":token!}})
+   ready();if(!response.ok)throw new Error("sheet_calculation_unavailable")
+   const value:unknown=await response.json();ready();return parseSheetCalculation(value)
+  },
+  async decideCalculation(action,version,signal){
+   ready();const response=await send(`${base}document/calculation?${query}`,{method:"POST",cache:"no-store",signal,headers:{"Content-Type":"application/json","X-Craft-Session":token!},body:JSON.stringify({action,version})})
+   ready();if(!response.ok)throw new Error("sheet_calculation_refused")
+   const value:unknown=await response.json();ready();return parseSheetCalculation(value)
+  },
   async lease(signal){
    ready();const response=await send(`${base}lease?${query}`,{method:"GET",cache:"no-store",signal,headers:{"X-Craft-Session":token!}})
    ready();if(!response.ok)throw new Error("native_lease_unavailable")
@@ -329,6 +343,7 @@ export function createNativeDocumentClient(options: NativeDocumentClientOptions)
    ready()
    // The administrator turned the application off or it is draining (#5381).
    const off=await nativeAppOffFrom(response,applicationId);ready();if(off)throw off
+   const uncalculated=await sheetNotCalculatedFrom(response);ready();if(uncalculated)throw uncalculated
    if(response.status===409)throw new NativeSaveError("conflict")
    if(response.status===401||response.status===403)throw new NativeSaveError("write_revoked")
    if(!response.ok)throw new Error("native_lease_unconfirmed")

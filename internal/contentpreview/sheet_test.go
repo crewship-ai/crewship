@@ -77,6 +77,15 @@ func TestRenderSheetShowsStoredValues(t *testing.T) {
 	}
 }
 
+func TestRenderSheetShowsAFormulaWithoutAResult(t *testing.T) {
+	sheet := rendered(t, testBook(t, map[string]string{"xl/worksheets/sheet1.xml": testSheet(`<row r="1">` +
+		`<c r="A1" s="1"><f>SUM(C5:F5)</f><v /></c><c r="B1"><f>A1&amp;"x"</f></c><c r="C1"><f t="shared" si="0"/><v></v></c>` +
+		`<c r="D1" t="str"><f>IF(A1,"","")</f><v></v></c><c r="E1"><f>1+1</f><v>2</v></c><c r="F1" s="1"/></row>`)}))
+	if got := strings.Join(sheet.Rows[0], "|"); got != `=SUM(C5:F5)|=A1&"x"|=…||2|` {
+		t.Fatalf("row: %q", got)
+	}
+}
+
 func TestRenderSheetWritesNegativeZeroAsZero(t *testing.T) {
 	if out := rendered(t, testBook(t, map[string]string{"xl/worksheets/sheet1.xml": testSheet(`<row r="1"><c r="A1"><v>-0</v></c></row>`)})); out.Rows[0][0] != "0" {
 		t.Fatalf("%+v", out)

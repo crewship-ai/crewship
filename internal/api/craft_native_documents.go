@@ -40,6 +40,8 @@ type craftNativeDocumentsHTTP struct {
 	computed func(CraftNativeDocumentProfile, []byte)
 	// trusted vouches for a Sheet the server computed (CraftNativeHTTPConfig.SheetTrusted).
 	trusted func(CraftNativeDocumentProfile, []byte) bool
+	// recalculations fills in missing formula results (sheet_recalculation.go); nil without an engine.
+	recalculations *sheetRecalculations
 	// sharedFiles reads the crew's shared chat files (crew_shared_document_create.go).
 	sharedFiles *ProxyHandler
 	// wordImport replaces the Word engine's conversion of a .docx or .doc in tests
@@ -542,6 +544,9 @@ func (d *craftNativeDocumentsHTTP) mutateSnapshotFrom(w http.ResponseWriter, r *
 		if e != nil {
 			craftNativeDocumentError(w, e)
 			return
+		}
+		if s.Workbook() {
+			d.recalculations.replaced(r.Context(), entry.scope)
 		}
 		writeJSON(w, 200, craftNativeRestoreResponse{Version: strconv.FormatInt(receipt.Version, 10), Durability: "node", IssuedBy: "crewship", Phase: "committed"})
 	}

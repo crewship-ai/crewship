@@ -7,6 +7,18 @@ import { Button } from "@/components/ui/button"
 import { useSessionSafe } from "@/hooks/use-auth"
 import { fmtSize } from "@/lib/file-format"
 
+/** Named at once; the rest is a count that opens. */
+const NAMED = 5
+
+function FileNames({ label, files }: { label: string; files: readonly { path: string; size: number }[] }) {
+  return <ul aria-label={label} className="mt-1.5 grid max-h-40 gap-1 overflow-auto">
+    {files.map(file => <li key={file.path} className="flex min-w-0 gap-2">
+      <span className="min-w-0 flex-1 break-all">{file.path}</span>
+      <span className="shrink-0 text-muted-foreground">{fmtSize(file.size)}</span>
+    </li>)}
+  </ul>
+}
+
 /**
  * The files that readers get with a version. `ready` is false until the server
  * has listed them, so nobody shares files they were not told about. Without a
@@ -30,15 +42,12 @@ export function useShareFiles(workspaceId: string, slug: string, version: number
   const files = query.data
   if (!files.length) return { ready: true, notice: null }
   return { ready: true, notice: <div data-share-files className="rounded-md border p-2 text-xs">
-    <details>
-      <summary className="cursor-pointer font-medium coarse:py-3.5">Includes {files.length} attached {files.length === 1 ? "file" : "files"}</summary>
-      <ul aria-label={`Files attached to v${version}`} className="mt-1.5 grid max-h-40 gap-1 overflow-auto">
-        {files.map(file => <li key={file.path} className="flex min-w-0 gap-2">
-          <span className="min-w-0 flex-1 break-all">{file.path}</span>
-          <span className="shrink-0 text-muted-foreground">{fmtSize(file.size)}</span>
-        </li>)}
-      </ul>
-    </details>
+    <p className="font-medium">Includes {files.length} attached {files.length === 1 ? "file" : "files"}</p>
+    <FileNames label={`Files attached to v${version}`} files={files.slice(0, NAMED)} />
+    {files.length > NAMED && <details>
+      <summary className="cursor-pointer text-muted-foreground coarse:py-3.5">and {files.length - NAMED} more</summary>
+      <FileNames label={`More files attached to v${version}`} files={files.slice(NAMED)} />
+    </details>}
     <p className="mt-1 text-muted-foreground">Everyone who can open this artifact can download them.</p>
   </div> }
 }

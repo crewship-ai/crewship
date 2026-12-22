@@ -44,6 +44,7 @@ export function SheetChatCard({ activity, turnStreaming }: { activity: SheetAppl
   if (activity.state === "failed") {
     // The message did not let the agent change the Sheet: a plain line on how to allow it, never a second Sheet chip.
     if (activity.reason === "not_attached") return <p role="status" data-testid="sheet-refusal" className="max-w-[520px] px-1 text-xs text-muted-foreground">Allow edits in your next message.</p>
+    if (activity.kept) return <SheetKeptCells kept={activity.kept} total={activity.keptCells ?? activity.kept.length} />
     // Say why only when the server gave a reason from its list; otherwise the step shows its own error.
     return activity.reason
       ? <div role="status" data-testid="sheet-refusal" className="max-w-[520px] rounded-xl border bg-muted/30 px-3 py-2 text-xs text-muted-foreground">
@@ -93,6 +94,21 @@ export function SheetChatCard({ activity, turnStreaming }: { activity: SheetAppl
       </Button>}
     {!panel && pick && <Button type="button" size="xs" variant="outline" className="coarse:min-h-[44px]" aria-label={`Use ${title} with the next message`} aria-pressed={pick.chosenPageId === page.id} onClick={() => pick.choose(page.id)}>Use</Button>}
   </article>
+}
+
+const KEPT_SHOWN = 5
+
+/** The person was first: their values stay, and what the agent wanted is still readable here. */
+function SheetKeptCells({ kept, total }: { kept: NonNullable<SheetApplyActivity["kept"]>; total: number }) {
+  const more = total - Math.min(kept.length, KEPT_SHOWN)
+  return <div role="status" data-testid="sheet-refusal" className="max-w-[520px] rounded-xl border bg-muted/30 px-3 py-2 text-xs text-muted-foreground">
+    <p>{SHEET_REFUSAL_TEXT.cells_changed}</p>
+    <p className="mt-1">In the cells you changed, the agent wanted to write:</p>
+    <ul className="ml-4 list-disc">
+      {kept.slice(0, KEPT_SHOWN).map(({ cell, wanted }) => <li key={cell} className="break-words">{cell}: {wanted ?? "see the agent's step"}</li>)}
+      {more > 0 && <li>{more} more {more === 1 ? "cell" : "cells"}</li>}
+    </ul>
+  </div>
 }
 
 /** The Sheet's first cells, or its icon in a frame of the same size, so the card never moves. */

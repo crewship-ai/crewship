@@ -1,0 +1,37 @@
+import {validNativeVersion} from "./native-draft"
+
+/** Whether the formula results in a Sheet's current file can be used, as the server knows it. */
+export interface SheetCalculation {
+ state:"current"|"pending"|"incomplete"|"failed"
+ version:string
+ /** What to tell the person; none when current. */
+ message?:string
+ /** The results do not stand in the way of editing; says nothing about the person's rights. */
+ canEdit:boolean
+ /** Somebody decided to edit it anyway. */
+ confirmed:boolean
+ canRetry:boolean
+ canConfirm:boolean
+}
+export type SheetCalculationAction="retry"|"edit_anyway"
+
+/** The Sheet cannot be edited before its formulas are calculated; `message` says why. */
+export class SheetNotCalculatedError extends Error {
+ constructor(message:string){super(message);this.name="SheetNotCalculatedError"}
+}
+
+export function parseSheetCalculation(raw:unknown):SheetCalculation{
+ if(!raw||typeof raw!=="object"||Array.isArray(raw))throw new Error("invalid_sheet_calculation")
+ const v=raw as Record<string,unknown>
+ if(v.state!=="current"&&v.state!=="pending"&&v.state!=="incomplete"&&v.state!=="failed"||!validNativeVersion(v.version)||v.version==="0"||typeof v.canEdit!=="boolean")throw new Error("invalid_sheet_calculation")
+ return {state:v.state,version:v.version,canEdit:v.canEdit,confirmed:v.confirmed===true,canRetry:v.canRetry===true,canConfirm:v.canConfirm===true,...(typeof v.message==="string"&&v.message?{message:v.message}:{})}
+}
+
+/** The refusal of a 409 answer, or null when it is about something else. */
+export async function sheetNotCalculatedFrom(response:Response):Promise<SheetNotCalculatedError|null>{
+ if(response.status!==409)return null
+ const raw:unknown=await response.clone().json().catch(()=>null)
+ if(!raw||typeof raw!=="object")return null
+ const {code,error}=raw as Record<string,unknown>
+ return code==="calculating"||code==="not_calculated"?new SheetNotCalculatedError(typeof error==="string"?error:""):null
+}

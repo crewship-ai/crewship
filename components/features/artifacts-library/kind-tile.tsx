@@ -16,12 +16,12 @@ export function KindTile({ kind, size = "md", neutral, className }: { kind: Arti
 }
 
 /** The kind's name in its colour, with a neutral qualifier (Static, Canvas, Library) when it has one. */
-export function KindBadge({ resolved, neutral, className }: { resolved: ResolvedKind; neutral?: boolean; className?: string }) {
+export function KindBadge({ resolved, neutral, pill, className }: { resolved: ResolvedKind; neutral?: boolean; /** Round, as on a card. */ pill?: boolean; className?: string }) {
   const def = KINDS[resolved.kind]
   const Icon = def.icon
   const accent = kindAccent(resolved.kind)
   return <span className={cn("inline-flex shrink-0 items-center gap-1.5", className)}>
-    <span className={cn("inline-flex h-5 items-center gap-1 rounded-md px-1.5 text-micro font-medium", neutral ? "bg-muted text-muted-foreground" : [accent.soft, accent.fg])}>
+    <span className={cn("inline-flex h-5 items-center gap-1 px-1.5 text-micro font-medium", pill ? "rounded-full pr-2" : "rounded-md", neutral ? "bg-muted text-muted-foreground" : [accent.soft, accent.fg])}>
       <Icon aria-hidden className="size-3" />{def.label}
     </span>
     {resolved.badge && <span className="rounded-sm border bg-muted px-1 text-micro font-medium leading-[1.6] text-muted-foreground">{resolved.badge}</span>}

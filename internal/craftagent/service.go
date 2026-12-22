@@ -247,6 +247,14 @@ func (s *Service) refused(ctx context.Context, b Binding, t Tool, call Call, r *
 // Call answers craft_call. It never returns an error: every failure is an
 // Outcome with a Refusal, so the agent always gets the same shape.
 func (s *Service) Call(ctx context.Context, a Adapter, b Binding, call Call) Outcome {
+	out := s.call(ctx, a, b, call)
+	if len(b.Warnings) > 0 && out.Refusal == nil {
+		out.Warnings = append(append([]string(nil), b.Warnings...), out.Warnings...)
+	}
+	return out
+}
+
+func (s *Service) call(ctx context.Context, a Adapter, b Binding, call Call) Outcome {
 	none := Tool{}
 	if len(call.Params) == 0 {
 		call.Params = json.RawMessage(`{}`)
