@@ -1,6 +1,7 @@
 package api
 
 import (
+	"slices"
 	"testing"
 	"time"
 
@@ -36,4 +37,35 @@ func TestSheetRecalculationWaitsForAChatEditor(t *testing.T) {
 	savedInChat(time.Now().Add(-2 * time.Minute))
 	rig.work(t)
 	rig.expect(t, 4, "incomplete", "functions")
+}
+
+func TestSheetRecalculationTakesTurnsBetweenWorkspaces(t *testing.T) {
+	rig := newRecalculationRig(t)
+	mustExec(t, rig.db, `INSERT INTO workspaces(id,name,slug) VALUES('turn-a','A','turn-a'),('turn-b','B','turn-b')`)
+	mustExec(t, rig.db, `CREATE TABLE turns(workspace_id TEXT)`)
+	mustExec(t, rig.db, `CREATE TRIGGER turns_taken AFTER UPDATE ON sheet_recalculations WHEN NEW.state='failed' BEGIN INSERT INTO turns VALUES(NEW.workspace_id); END`)
+	for i, workspace := range []string{"turn-a", "turn-a", "turn-a", "turn-b", "turn-b"} {
+		id := "turn-" + string(rune('0'+i))
+		mustExec(t, rig.db, `INSERT INTO pages(id,workspace_id,slug,name,owner_user_id,spec_json) VALUES(?,?,?,'Sheet',?,'{}')`, id, workspace, id, rig.userID)
+		// Tried three times already, so the worker closes each at once.
+		at := "2026-01-01T00:00:0" + string(rune('0'+i)) + "Z"
+		mustExec(t, rig.db, `INSERT INTO sheet_recalculations(page_id,workspace_id,source_sha256,attempts,created_at,updated_at) VALUES(?,?,?,3,?,?)`, id, workspace, craftContentHash([]byte(id))[len("sha256:"):], at, at)
+	}
+	rig.work(t)
+	rows, err := rig.db.Query(`SELECT workspace_id FROM turns ORDER BY rowid`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var got []string
+	for rows.Next() {
+		var workspace string
+		if err := rows.Scan(&workspace); err != nil {
+			t.Fatal(err)
+		}
+		got = append(got, workspace)
+	}
+	if want := []string{"turn-a", "turn-b", "turn-a", "turn-b", "turn-a"}; !slices.Equal(got, want) {
+		t.Fatalf("%v, want %v", got, want)
+	}
 }

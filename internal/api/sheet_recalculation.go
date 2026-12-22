@@ -60,6 +60,9 @@ type sheetRecalculations struct {
 	// queued holds what is in the queue, so repeated requests for one Sheet
 	// take one place.
 	queued sync.Map
+	// turn is the workspace of the last calculation; the others come first. Only
+	// the worker uses it.
+	turn string
 	// checks bounds how many files are read at once to see whether they need work.
 	checks chan struct{}
 }
@@ -191,21 +194,23 @@ type sheetRecalculationJob struct {
 	asked bool
 }
 
-// drain works through what is pending, one Sheet after another. One that was
+// drain works through what is pending, one Sheet after another. The workspaces
+// take turns, so one with many Sheets does not hold up the others. One that was
 // tried already waits sheetRecalculationRetry since its last attempt, one that
 // only had to wait sheetRecalculationWait.
 func (p *sheetRecalculations) drain(ctx context.Context) error {
 	for ctx.Err() == nil {
 		var job sheetRecalculationJob
 		err := p.db.QueryRowContext(ctx, `SELECT workspace_id,page_id,source_sha256,attempts,cells<>'[]',reason='`+sheetAsked+`' FROM sheet_recalculations
-			WHERE state='pending' AND (attempts=0 AND (updated_at=created_at OR updated_at<=?) OR updated_at<=?) ORDER BY updated_at LIMIT 1`,
-			tsformat.Format(time.Now().Add(-sheetRecalculationWait)), tsformat.Format(time.Now().Add(-sheetRecalculationRetry))).Scan(&job.scope.WorkspaceID, &job.scope.ArtifactID, &job.sha256, &job.attempts, &job.known, &job.asked)
+			WHERE state='pending' AND (attempts=0 AND (updated_at=created_at OR updated_at<=?) OR updated_at<=?) ORDER BY workspace_id<=?, workspace_id, updated_at LIMIT 1`,
+			tsformat.Format(time.Now().Add(-sheetRecalculationWait)), tsformat.Format(time.Now().Add(-sheetRecalculationRetry)), p.turn).Scan(&job.scope.WorkspaceID, &job.scope.ArtifactID, &job.sha256, &job.attempts, &job.known, &job.asked)
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil
 		}
 		if err != nil {
 			return err
 		}
+		p.turn = job.scope.WorkspaceID
 		if err := p.process(ctx, job); err != nil {
 			return err
 		}
