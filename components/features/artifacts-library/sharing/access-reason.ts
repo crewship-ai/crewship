@@ -42,8 +42,8 @@ export const byAccess = (a: AccessEntry, b: AccessEntry) =>
 
 /**
  * Whether the server lets this person change who opens an artifact, so Share
- * is offered only where it works: its owner and the workspace owner always, an
- * administrator unless it is personal (they may read that, not administer it).
+ * is offered only where it works: its owner, the members of the crew that owns
+ * it and the workspace owner always, an administrator unless it is personal (they may read that, not administer it).
  */
-export const mayChangeAccess = (item: { ownedByMe?: boolean; private: boolean }, role: string | null): boolean =>
-  item.ownedByMe === true || role === "OWNER" || (role === "ADMIN" && !item.private)
+export const mayChangeAccess = (item: { ownedByMe?: boolean; ownedByMyCrew?: boolean; private: boolean }, role: string | null): boolean =>
+  item.ownedByMe === true || item.ownedByMyCrew === true || role === "OWNER" || (role === "ADMIN" && !item.private)
