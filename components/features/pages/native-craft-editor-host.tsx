@@ -28,6 +28,7 @@ import {createSingleEditorSave,type NativeRefusedPart,type NativeSaveState} from
 import {confirmNativeRead,verifyNativeReadLoss} from "@/lib/mooring/native-read-loss"
 import {NATIVE_ADMISSION_DEADLINE_MS,NATIVE_DETECTION_BOUND_MS,NATIVE_REAUTHORIZE_INTERVAL_MS} from "@/lib/mooring/native-revocation-bounds"
 import {createEditorFrame,editorFrameSupported} from "./workbook-editor-host"
+import {EDITOR_BROWSER_REQUIREMENT,EditorBrowserUnsupportedError} from "@/lib/mooring/editor-browser"
 import {downloadNativeExport} from "@/lib/mooring/native-export-download"
 import {createAgentVersionQueue,subscribeAgentVersions,type AgentVersionHost} from "@/lib/mooring/native-agent-version"
 import {keepLocalOver,rebaseOverLocal,sameEngineBuild,type RebaseOutcome} from "@/lib/mooring/native-rebase"
@@ -849,7 +850,7 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
    if(snapshot.applicationId!==sessionApplication)throw Error('native_application_changed')
    const src=nativeCraftFrameURL(snapshot,window.location.origin)
    if(!src)throw Error('unsafe_native_editor url')
-   if(!editorFrameSupported())throw Error('unsafe_native_editor frame')
+   if(!editorFrameSupported())throw new EditorBrowserUnsupportedError()
    const previous=current
    if(previous){if(previous.writable||previous.blocked||!previous.nativeReadOnly)throw Error('unsaved_editor_replacement');await previous.coordinator?.close();if(!previous.coordinator)await previous.journal?.close();detach(previous)}
    if(dead||lifetime.signal.aborted)throw Error('retired')
@@ -2042,6 +2043,7 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
    void loadProposals();proposalWatch=setInterval(()=>{if(viewNow.can_edit===true)void loadProposals()},5000)
   })().catch(cause=>{
    if(dead)return
+   if(cause instanceof EditorBrowserUnsupportedError){stop(EDITOR_BROWSER_REQUIREMENT);return}
    if(cause instanceof WordProfileUnavailableError){
     stop('This Word document requires a WordCraft package that is unavailable on this server.')
     return
