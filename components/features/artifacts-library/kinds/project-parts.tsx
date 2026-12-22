@@ -3,6 +3,7 @@
 import * as React from "react"
 import { ChevronDown, FileCode2, History, Maximize2, MousePointerClick } from "lucide-react"
 import { Button } from "@/components/ui/button"
+import { cn } from "@/lib/utils"
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
 import type { ArtifactViewerParts } from "@/components/features/chat/artifact-context/viewer/artifact-viewer-panel"
 import { ArtifactAgentMode, ArtifactDrawerSection, ArtifactTool, useArtifactFrame, type FrameStatus } from "../frame"
@@ -27,9 +28,11 @@ export function VersionMenu({ parts }: { parts: ArtifactViewerParts }) {
   const frame = useArtifactFrame()
   const { latest, shared, shown, viewingOld } = parts.version
   const label = `v${shown} · ${!viewingOld ? "Latest" : shown === shared ? "Shared" : "Older"}`
+  // A phone's row has room for the number; the status chip says when an older version is shown.
+  const text = frame?.layout === "phone" ? `v${shown}` : label
   return <DropdownMenu>
     <DropdownMenuTrigger asChild>
-      <ArtifactTool icon={History} label={`Version: ${label}`} text={<span className="inline-flex items-center gap-1 font-mono text-xs">{label}<ChevronDown aria-hidden className="size-3" /></span>} />
+      <ArtifactTool icon={History} label={`Version: ${label}`} text={<span className="inline-flex items-center gap-1 font-mono text-xs">{text}<ChevronDown aria-hidden className="size-3" /></span>} />
     </DropdownMenuTrigger>
     <DropdownMenuContent align="start" className="w-60">
       <DropdownMenuLabel className="text-xs text-muted-foreground">Versions</DropdownMenuLabel>
@@ -47,10 +50,11 @@ export function VersionMenu({ parts }: { parts: ArtifactViewerParts }) {
 
 /** The page or file picker of a multi-file project. */
 export function ScreenMenu({ parts }: { parts: ArtifactViewerParts }) {
+  const phone = useArtifactFrame()?.layout === "phone"
   if (parts.screens.length < 2) return null
   return <DropdownMenu>
     <DropdownMenuTrigger asChild>
-      <ArtifactTool icon={FileCode2} label={`Page: ${parts.labelOf(parts.screen)}`} text={<span className="inline-flex max-w-[12rem] items-center gap-1"><span className="truncate">{parts.labelOf(parts.screen)}</span><ChevronDown aria-hidden className="size-3 shrink-0" /></span>} />
+      <ArtifactTool icon={FileCode2} label={`Page: ${parts.labelOf(parts.screen)}`} text={<span className={cn("inline-flex items-center gap-1", phone ? "max-w-[7rem]" : "max-w-[12rem]")}><span className="truncate">{parts.labelOf(parts.screen)}</span><ChevronDown aria-hidden className="size-3 shrink-0" /></span>} />
     </DropdownMenuTrigger>
     <DropdownMenuContent align="start" className="w-56">
       <DropdownMenuLabel className="text-xs text-muted-foreground">{parts.screens.length} pages</DropdownMenuLabel>

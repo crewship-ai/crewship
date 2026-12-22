@@ -88,6 +88,19 @@ it("keeps the viewer's own layout for Slides", () => {
   expect(screen.getByRole("button", { name: "Close viewer" })).toBeInTheDocument()
 })
 
+it("closes the share dialog when the chat opens another artifact", async () => {
+  state.page.mockReturnValue({ error: null, page: { slug: "launch", name: "Launch site", immutablePageId: "p1", artifactKind: "project", tally: { total: 0, failed: 0, stale: 0 }, updatedAt: null } })
+  const view = render(panel())
+  const menu = screen.getByRole("button", { name: "Artifact menu" })
+  await act(async () => { menu.focus(); fireEvent.keyDown(menu, { key: "Enter" }) })
+  fireEvent.click(await screen.findByRole("menuitem", { name: "Share…" }))
+  await screen.findByRole("dialog")
+  state.snapshot = snapshot({ page_id: "p2", slug: "other", name: "Other site" })
+  view.rerender(panel({ slug: "other" }))
+  expect(await screen.findByRole("button", { name: "Other site, artifact menu" })).toBeInTheDocument()
+  expect(screen.queryByRole("dialog")).toBeNull()
+})
+
 it("reads who has access only when someone shares, and offers it to nobody who may not", async () => {
   render(panel())
   expect(state.page).not.toHaveBeenCalled()

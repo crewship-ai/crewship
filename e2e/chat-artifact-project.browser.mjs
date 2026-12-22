@@ -123,6 +123,13 @@ try {
     }
     const [view, output] = [await viewer.locator("[data-artifact-slot=view]").boundingBox(), await viewer.locator("[data-artifact-slot=output]").boundingBox()]
     assert.ok(view.x + view.width <= output.x + 1, `view and output controls do not overlap: ${JSON.stringify({ view, output })}`)
+    // The row of view controls starts at its beginning, with the version and the page readable without scrolling.
+    const row = await viewer.locator("[data-artifact-slot=view]").evaluate(node => {
+      const box = node.getBoundingClientRect()
+      return { scrolled: node.scrollLeft, left: box.left, right: box.right, controls: [...node.querySelectorAll("button")].slice(0, 2).map(button => { const b = button.getBoundingClientRect(); return [b.left, b.right] }) }
+    })
+    assert.ok(row.scrolled === 0 && row.controls.length === 2 && row.controls.every(([from, to]) => from >= row.left && to <= row.right), `the version and page are whole: ${JSON.stringify(row)}`)
+    await shot("03-viewer")
     assert.equal(await page.locator("body").getByRole("button", { name: "All artifacts" }).count(), 0, "the panel has no way back to a library it did not come from")
     await viewer.getByRole("button", { name: /^Page: / }).click()
     const labels = await page.getByRole("menuitem").allTextContents()
@@ -132,7 +139,6 @@ try {
     const ringed = await page.locator('article[aria-label="Pricing site"][data-open]').count()
     assert.ok(vp.mobile ? ringed <= 1 : ringed === 1, `one card ringed as open, got ${ringed}`)
     step("screens", { viewport: vp.name, layout, labels })
-    await shot("03-viewer")
     await chooseScreen("Compare", "compare.html")
     await frame("Compare").locator("#cmp-table").waitFor()
     await shot("04-compare")
