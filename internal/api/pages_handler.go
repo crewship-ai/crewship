@@ -69,7 +69,11 @@ type PageHandler struct {
 	peopleOnce  sync.Once
 	peopleGuard *documentPeopleGuard
 
-	artifactMasterToken              string
+	artifactMasterToken string
+	// crewFiles and storagePath serve files attached to artifact versions
+	// (pages_artifact_files.go): where they are copied from and kept.
+	crewFiles                        crewFileOpener
+	storagePath                      string
 	documentStoreOptions             documents.Options
 	documentCall                     func(context.Context, string, string, string, string, any) ([]byte, int, error)
 	restrictedWorkflow               func() *restrictedworkflow.Service

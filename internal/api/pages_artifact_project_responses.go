@@ -35,6 +35,7 @@ type artifactProjectSnapshotResponse struct {
 	SharedVersion  int64                       `json:"shared_version"`
 	Manifest       map[string]any              `json:"manifest"`
 	Versions       []map[string]any            `json:"versions"`
+	AttachedFiles  []artifactFileEntry         `json:"attached_files"`
 	Quota          artifacts.VersionQuota      `json:"quota"`
 	Comments       []artifactProjectComment    `json:"comments"`
 

@@ -193,6 +193,24 @@ func (p *Provider) openRoot(path string, create bool) (*scopedRoot, string, erro
 // the unit is created or opened.
 var beforeUnitCreate func()
 
+// openRegular opens a regular file and nothing else. An agent can put a named
+// pipe or a device in its tree, and reading one would hold the request.
+func openRegular(root *scopedRoot, rel, path string) (*os.File, error) {
+	f, err := root.OpenFile(rel, os.O_RDONLY|openNonblock, 0)
+	if err != nil {
+		return nil, fmt.Errorf("open %s: %w", path, err)
+	}
+	info, err := f.Stat()
+	if err == nil && !info.Mode().IsRegular() {
+		err = errors.New("not a regular file")
+	}
+	if err != nil {
+		_ = f.Close()
+		return nil, fmt.Errorf("open %s: %w", path, err)
+	}
+	return f, nil
+}
+
 // Read opens the file at the given path for reading.
 func (p *Provider) Read(_ context.Context, path string) (io.ReadCloser, error) {
 	root, rel, err := p.openRoot(path, false)
@@ -200,9 +218,10 @@ func (p *Provider) Read(_ context.Context, path string) (io.ReadCloser, error) {
 		return nil, err
 	}
 	defer root.Close()
-	f, err := root.Open(rel)
+	// A plain return would hand the caller a non-nil reader holding a nil file.
+	f, err := openRegular(root, rel, path)
 	if err != nil {
-		return nil, fmt.Errorf("open %s: %w", path, err)
+		return nil, err
 	}
 	return f, nil
 }
@@ -226,19 +245,54 @@ func (p *Provider) ReadGuarded(ctx context.Context, path string, names []string)
 		return nil, err
 	}
 	defer root.Close()
-	f, err := root.Open(rel)
+	f, err := openRegular(root, rel, path)
+	if err != nil {
+		return nil, err
+	}
+	if err := refuseGuarded(ctx, root, f, names); err != nil {
+		_ = f.Close()
+		return nil, err
+	}
+	return f, nil
+}
+
+// ReadPlain is ReadGuarded for a caller that decided access by path and hands
+// the bytes to a wider audience: every link is refused with safepath.ErrLink,
+// so the file served is the one the path names.
+func (p *Provider) ReadPlain(ctx context.Context, path string, names []string) (io.ReadCloser, error) {
+	base, err := os.OpenRoot(p.basePath)
+	if err != nil {
+		return nil, fmt.Errorf("open storage root: %w", err)
+	}
+	defer base.Close()
+	f, err := safepath.OpenPlainFile(base, filepath.FromSlash(path))
 	if err != nil {
 		return nil, fmt.Errorf("open %s: %w", path, err)
 	}
+	if len(names) > 0 {
+		root, _, err := p.openRoot(path, false)
+		if err == nil {
+			err = refuseGuarded(ctx, root, f, names)
+			_ = root.Close()
+		}
+		if err != nil {
+			_ = f.Close()
+			return nil, err
+		}
+	}
+	return f, nil
+}
+
+// refuseGuarded returns ErrGuardedFile when f is one of the guarded files.
+func refuseGuarded(ctx context.Context, root *scopedRoot, f *os.File, names []string) error {
 	opened, err := f.Stat()
 	if err != nil {
-		_ = f.Close()
-		return nil, fmt.Errorf("stat %s: %w", path, err)
+		return fmt.Errorf("stat %s: %w", f.Name(), err)
 	}
 	ctx, cancel := context.WithTimeout(ctx, safepath.CrewConfigScanTimeout)
 	defer cancel()
 	open := func(name string) (*os.File, error) { return safepath.OpenCrewConfigDirectory(root.root, name) }
-	err = safepath.VisitCrewConfigDirs(ctx, open, root.root.Stat, func(dir string) error {
+	return safepath.VisitCrewConfigDirs(ctx, open, root.root.Stat, func(dir string) error {
 		for _, name := range names {
 			guarded, err := root.root.Stat(filepath.Join(dir, filepath.FromSlash(name)))
 			if safepath.MissingConfigCandidate(err) {
@@ -253,11 +307,6 @@ func (p *Provider) ReadGuarded(ctx context.Context, path string, names []string)
 		}
 		return nil
 	})
-	if err != nil {
-		_ = f.Close()
-		return nil, err
-	}
-	return f, nil
 }
 
 // Write creates or overwrites the file at path with content from r.

@@ -11,4 +11,10 @@ func (r *Router) registerArtifactProjectVersionRoutes() {
 	r.mux.Handle("GET /api/v1/pages/{slug}/artifact/versions", authed(wsCtx(http.HandlerFunc(r.pages.GetArtifactProject))))
 	// openapi: responses 200,400,401,403,404,409,413,500,503,507
 	r.authedMut("POST", "/api/v1/pages/{slug}/artifact/versions", roleInline, r.pages.PublishArtifactProject)
+	// openapi: query version:integer since:integer; responses 200,400,401,403,404,500,503
+	r.mux.Handle("GET /api/v1/pages/{slug}/artifact/files", authed(wsCtx(http.HandlerFunc(r.pages.ListArtifactFiles))))
+	// openapi: query version:integer; responses 200,206,304,400,401,403,404,416,500,503
+	r.mux.Handle("GET /api/v1/pages/{slug}/artifact/files/{sha256}", authed(wsCtx(http.HandlerFunc(r.pages.GetArtifactFile))))
+	// openapi: responses 200,400,401,403,404,409,413,500,503,507
+	r.authedMut("POST", "/api/v1/pages/{slug}/artifact/files", roleInline, r.pages.ChangeArtifactFiles)
 }

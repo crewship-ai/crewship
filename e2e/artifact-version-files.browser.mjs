@@ -12,6 +12,10 @@ const PDF = Buffer.from("%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n2
 const sha = n => String(n).repeat(64)
 const file = (path, n, media_type, inline = true) => ({ path, sha256: sha(n), size: 1, media_type, inline })
 const FILES = [file("photos/a b.jpg", 1, "image/png"), file("photos/far.png", 2, "image/png"), file("photos/gone.png", 3, "image/png"), file("photos/x.svg", 4, "image/svg+xml"), file("docs/a.pdf", 5, "application/pdf"), file("docs/t.zip", 6, "application/octet-stream", false)]
+const GUIDE_FILES = [file("photos/a.jpg", 1, "image/jpeg"), file("photos/b.jpg", 2, "image/jpeg"), file("docs/plan.pdf", 5, "application/pdf")]
+// What agents are told to write must be what the preview shows.
+const guide = await readFile("internal/artifacts/kindguide/guides/app.md", "utf8")
+const example = /```html\n([\s\S]*?)```/.exec(guide.slice(guide.indexOf("## Photos and documents")))[1]
 const html = `<!doctype html><title>T</title><h1 id="title">Trip</h1>
   <img id="near" src="../photos/a%20b.jpg" alt="Near"><img id="gone" src="../photos/gone.png" alt="Gone photo"><img id="svg" src="../photos/x.svg" alt="svg"><img id="unlisted" src="../photos/secret.png" alt="unlisted"><img id="escape" src="../../photos/far.png" alt="escape"><img id="forged" data-crewship-file="photos/far.png" alt="forged">
   <a id="pdf" href="../docs/a.pdf">PDF</a> <a id="zip" href="../docs/t.zip">ZIP</a> <a id="unknown" href="../docs/b.pdf">?</a> <a id="fakelink" data-crewship-open="docs/a.pdf">fake</a>
@@ -21,13 +25,13 @@ import * as React from "react"; import { createRoot } from "react-dom/client"
 import { ArtifactPreviewFrame } from "./components/features/chat/artifact-context/viewer/artifact-preview-frame"
 import { useVersionFiles } from "./components/features/chat/artifact-context/viewer/use-version-files"
 import { artifactProjectDocument } from "./lib/pages/artifact-project-preview"
-const { html, files } = (window as any).FIXTURE
+const { html, files, path } = (window as any).FIXTURE
 function Dash({ source }: any) { const ref = React.useRef<HTMLIFrameElement>(null); const a = useVersionFiles(ref, source, false)
   const doc = React.useMemo(() => artifactProjectDocument([{ path: "pages/i.html", content: html, media_type: "text/html" }], "pages/i.html", "t", false, undefined, a.files), [a.files])
   return <><iframe ref={ref} sandbox="allow-scripts" srcDoc={doc} style={{ width: 800, height: 500 }} />{a.viewer}</> }
 function App() { const [version, setVersion] = React.useState(3); (window as any).setVersion = setVersion
   const source = { workspaceId: "ws", slug: "trip", version, files }
-  return <div style={{ position: "relative", width: 800, height: 500 }}>{location.search === "?dashboard" ? <Dash source={source} /> : <ArtifactPreviewFrame title="p" html={html} screens={["pages/i.html"]} path="pages/i.html" selectMode={false} onSelect={() => {}} onNavigate={() => {}} versionFiles={source} />}</div> }
+  return <div style={{ position: "relative", width: 800, height: 500 }}>{location.search === "?dashboard" ? <Dash source={source} /> : <ArtifactPreviewFrame title="p" html={html} screens={[path]} path={path} selectMode={false} onSelect={() => {}} onNavigate={() => {}} versionFiles={source} />}</div> }
 createRoot(document.getElementById("root")!).render(<App />)`
 const bundle = await build({
   stdin: { resolveDir: process.cwd(), loader: "tsx", contents }, bundle: true, format: "esm", splitting: false, write: false, tsconfig: "tsconfig.json", jsx: "automatic",
@@ -36,7 +40,7 @@ const bundle = await build({
 let reads = []
 const server = createServer(async (req, res) => {
   const url = new URL(req.url, "http://x")
-  if (url.pathname === "/") { res.setHeader("content-type", "text/html"); res.end(`<div id="root"></div><script>window.FIXTURE=${JSON.stringify({ html, files: FILES }).replaceAll("<", "\\u003c")}</script><script type="module" src="/app.js"></script>`) }
+  if (url.pathname === "/") { res.setHeader("content-type", "text/html"); res.end(`<div id="root"></div><script>window.FIXTURE=${JSON.stringify(url.search === "?guide" ? { html: example, files: GUIDE_FILES, path: "index.html" } : { html, files: FILES, path: "pages/i.html" }).replaceAll("<", "\\u003c")}</script><script type="module" src="/app.js"></script>`) }
   else if (url.pathname === "/app.js") { res.setHeader("content-type", "text/javascript"); res.end(bundle.outputFiles[0].text) }
   else if (url.pathname.startsWith("/api/v1/pages/")) {
     reads.push(`${url.pathname.split("/").pop()[0]}@${url.searchParams.get("version")}`)
@@ -82,5 +86,17 @@ try {
     if (reads.length) assert.ok(reads.every(read => read.endsWith("@4")), `${mode}: a new version reads its own files`)
     await page.close()
   }
+  const page = await browser.newPage()
+  page.setDefaultTimeout(10_000)
+  await page.goto(`http://127.0.0.1:${server.address().port}/?guide`)
+  const frame = page.frameLocator("iframe")
+  for (const id of ["artifact-photo-a", "artifact-photo-b"]) {
+    const image = frame.locator(`#${id} img`)
+    for (let i = 0; i < 50 && !(await image.evaluate(node => node.naturalWidth)); i++) await page.waitForTimeout(100)
+    assert.ok(await image.evaluate(node => node.naturalWidth), `guide example: ${id}`)
+  }
+  await frame.getByRole("link", { name: "Travel plan (PDF)" }).click()
+  await page.getByRole("dialog", { name: "plan.pdf" }).getByText("Page 1 of 1").waitFor()
+  await page.close()
   console.log(`${engine}: attached images and file links work`)
 } finally { await browser.close(); server.close() }

@@ -130,7 +130,7 @@ func artifactProjectDecode(w http.ResponseWriter, r *http.Request, v any) bool {
 }
 
 func artifactProjectError(w http.ResponseWriter, err error) {
-	if artifactStorageRefusal(w, err) {
+	if artifactStorageRefusal(w, err) || artifactFilesRefusal(w, err, false) {
 		return
 	}
 	switch {
@@ -649,30 +649,21 @@ func artifactProjectManifest(m artifacts.VersionManifest) map[string]any {
 	}
 	return map[string]any{"version": m.Version, "entrypoint": m.EntryPoint, "files": files, "created_at": m.CreatedAt, "message": m.Message, "restored_from": m.RestoredFrom}
 }
-func (h *PageHandler) GetArtifactProject(w http.ResponseWriter, r *http.Request) {
-	k, ok := h.artifactProjectStart(w, r)
-	if !ok {
-		return
-	}
-	var selected int64
-	if v := r.URL.Query().Get("version"); v != "" {
-		n, e := strconv.ParseInt(v, 10, 64)
-		if e != nil || n < 1 {
-			artifactProjectError(w, artifacts.ErrVersionInvalid)
-			return
-		}
-		selected = n
-	}
-	r = ensureDesignAdminAuditRequest(r, false)
+
+// artifactProjectReader is what artifactProjectView learned about the caller.
+type artifactProjectReader struct {
+	owner, canWrite, editor, adminRead, guest bool
+	origin                                    any
+	name, slug                                string
+}
+
+// artifactProjectView decides which version the caller reads: the owner and an
+// administrator any, an editor the latest, everyone else the shared one. Every
+// read of a version's content goes through it. r must carry the request's audit
+// scope (ensureDesignAdminAuditRequest); selected 0 is the caller's default.
+func (h *PageHandler) artifactProjectView(r *http.Request, k artifacts.VersionKey, selected int64, out *artifactProjectReader) artifacts.VersionViewAuthorize {
 	auth := h.artifactProjectAuthority(r, k, false, false)
-	owner := false
-	canWrite := false
-	editor := false
-	adminRead := false
-	guest := false
-	var origin any
-	var name, slug string
-	view, err := h.artifactProjectStore(r.Context()).View(r.Context(), k, func(ctx context.Context, tx *sql.Tx) (string, artifacts.VersionSelection, error) {
+	return func(ctx context.Context, tx *sql.Tx) (string, artifacts.VersionSelection, error) {
 		actor, e := auth(ctx, tx)
 		if e != nil {
 			return "", artifacts.VersionSelection{}, e
@@ -681,19 +672,19 @@ func (h *PageHandler) GetArtifactProject(w http.ResponseWriter, r *http.Request)
 			// A run without a human (#5339) reads the shared version, or the
 			// latest when the owner gave its agent a write grant (it must
 			// publish against the latest). Never history, never provenance.
-			owner, adminRead, origin = false, false, nil
-			if e = tx.QueryRowContext(ctx, `SELECT name,slug FROM pages WHERE id=? AND workspace_id=?`, k.PageID, k.WorkspaceID).Scan(&name, &slug); e != nil {
+			out.owner, out.adminRead, out.origin = false, false, nil
+			if e = tx.QueryRowContext(ctx, `SELECT name,slug FROM pages WHERE id=? AND workspace_id=?`, k.PageID, k.WorkspaceID).Scan(&out.name, &out.slug); e != nil {
 				return "", artifacts.VersionSelection{}, e
 			}
 			rec, loadErr := h.loadPageForRead(context.WithValue(ctx, pageAuthReaderKey{}, tx), k.WorkspaceID, "@"+k.PageID)
 			if loadErr != nil {
 				return "", artifacts.VersionSelection{}, loadErr
 			}
-			if editor, e = h.unattendedOwnerWriteGrant(context.WithValue(ctx, pageAuthReaderKey{}, tx), u, rec); e != nil {
+			if out.editor, e = h.unattendedOwnerWriteGrant(context.WithValue(ctx, pageAuthReaderKey{}, tx), u, rec); e != nil {
 				return "", artifacts.VersionSelection{}, e
 			}
-			canWrite = editor
-			if editor && selected != 0 {
+			out.canWrite = out.editor
+			if out.editor && selected != 0 {
 				var latest int64
 				if e = tx.QueryRowContext(ctx, `SELECT latest_version FROM artifact_version_heads WHERE workspace_id=? AND page_id=?`, k.WorkspaceID, k.PageID).Scan(&latest); e != nil {
 					return "", artifacts.VersionSelection{}, e
@@ -702,20 +693,20 @@ func (h *PageHandler) GetArtifactProject(w http.ResponseWriter, r *http.Request)
 					return "", artifacts.VersionSelection{}, artifacts.ErrVersionNotFound
 				}
 			}
-			return actor, artifacts.VersionSelection{Version: selected, SharedOnly: !editor}, nil
+			return actor, artifacts.VersionSelection{Version: selected, SharedOnly: !out.editor}, nil
 		}
 		user := UserFromContext(ctx)
 		if user == nil {
 			return "", artifacts.VersionSelection{}, errArtifactProjectAccess
 		}
-		if e = tx.QueryRowContext(ctx, `SELECT owner_user_id=?,name,slug FROM pages WHERE id=? AND workspace_id=?`, user.ID, k.PageID, k.WorkspaceID).Scan(&owner, &name, &slug); e != nil {
+		if e = tx.QueryRowContext(ctx, `SELECT owner_user_id=?,name,slug FROM pages WHERE id=? AND workspace_id=?`, user.ID, k.PageID, k.WorkspaceID).Scan(&out.owner, &out.name, &out.slug); e != nil {
 			return "", artifacts.VersionSelection{}, e
 		}
 		// Private provenance uses the same fresh owner check and fenced transaction
 		// as the version selection, including the final authorization recheck.
-		origin = nil
-		canWrite = false
-		guest = false
+		out.origin = nil
+		out.canWrite = false
+		out.guest = false
 		rec, loadErr := h.loadPageForRead(context.WithValue(ctx, pageAuthReaderKey{}, tx), k.WorkspaceID, "@"+k.PageID)
 		if loadErr != nil {
 			return "", artifacts.VersionSelection{}, loadErr
@@ -739,19 +730,19 @@ func (h *PageHandler) GetArtifactProject(w http.ResponseWriter, r *http.Request)
 			if !errors.Is(roleErr, sql.ErrNoRows) {
 				return "", artifacts.VersionSelection{}, roleErr
 			}
-			guest = true
+			out.guest = true
 			return actor, artifacts.VersionSelection{Version: selected, SharedOnly: true}, nil
 		}
-		editor = !owner && h.artifactProjectHumanEditor(context.WithValue(ctx, pageAuthReaderKey{}, tx), k, rec, viewer)
+		out.editor = !out.owner && h.artifactProjectHumanEditor(context.WithValue(ctx, pageAuthReaderKey{}, tx), k, rec, viewer)
 		// The administrator read is independent of any grant: an Edit or Read
 		// grant can only add rights, never take full-history read away.
 		if scopedRun == nil {
-			adminRead, e = h.artifactAdminReader(context.WithValue(ctx, pageAuthReaderKey{}, tx), k.WorkspaceID, user.ID, owner)
+			out.adminRead, e = h.artifactAdminReader(context.WithValue(ctx, pageAuthReaderKey{}, tx), k.WorkspaceID, user.ID, out.owner)
 			if e != nil {
 				return "", artifacts.VersionSelection{}, e
 			}
 		}
-		if adminRead {
+		if out.adminRead {
 			// This response carries the whole retained history (and any selected
 			// version), which no grant reaches: only the owner's own standing
 			// does. Record the administrator read; a role-only admission already
@@ -760,24 +751,24 @@ func (h *PageHandler) GetArtifactProject(w http.ResponseWriter, r *http.Request)
 				return "", artifacts.VersionSelection{}, e
 			}
 		}
-		if owner || editor {
+		if out.owner || out.editor {
 			_, writeErr := h.artifactProjectAuthority(r, k, true, false)(context.WithValue(ctx, artifactAuditProbeKey{}, true), tx)
 			if writeErr != nil && !errors.Is(writeErr, errArtifactProjectAccess) {
 				return "", artifacts.VersionSelection{}, writeErr
 			}
-			canWrite = writeErr == nil
+			out.canWrite = writeErr == nil
 		}
-		if owner {
+		if out.owner {
 			var chat, agent sql.NullString
 			e = tx.QueryRowContext(ctx, `SELECT chat_id,agent_id FROM artifact_project_origins WHERE workspace_id=? AND page_id=?`, k.WorkspaceID, k.PageID).Scan(&chat, &agent)
 			if e == nil && chat.Valid && agent.Valid {
-				origin = map[string]string{"chat_id": chat.String, "agent_id": agent.String}
+				out.origin = map[string]string{"chat_id": chat.String, "agent_id": agent.String}
 			}
 			if e != nil && !errors.Is(e, sql.ErrNoRows) {
 				return "", artifacts.VersionSelection{}, e
 			}
 		}
-		if editor && !adminRead && selected != 0 {
+		if out.editor && !out.adminRead && selected != 0 {
 			var latest int64
 			if e = tx.QueryRowContext(ctx, `SELECT latest_version FROM artifact_version_heads WHERE workspace_id=? AND page_id=?`, k.WorkspaceID, k.PageID).Scan(&latest); e != nil {
 				return "", artifacts.VersionSelection{}, e
@@ -786,8 +777,23 @@ func (h *PageHandler) GetArtifactProject(w http.ResponseWriter, r *http.Request)
 				return "", artifacts.VersionSelection{}, artifacts.ErrVersionNotFound
 			}
 		}
-		return actor, artifacts.VersionSelection{Version: selected, SharedOnly: !owner && !editor && !adminRead, IncludeHistory: owner || adminRead}, nil
-	})
+		return actor, artifacts.VersionSelection{Version: selected, SharedOnly: !out.owner && !out.editor && !out.adminRead, IncludeHistory: out.owner || out.adminRead}, nil
+	}
+}
+
+func (h *PageHandler) GetArtifactProject(w http.ResponseWriter, r *http.Request) {
+	k, ok := h.artifactProjectStart(w, r)
+	if !ok {
+		return
+	}
+	selected, err := artifactVersionQuery(r, "version")
+	if err != nil {
+		artifactProjectError(w, err)
+		return
+	}
+	r = ensureDesignAdminAuditRequest(r, false)
+	var reader artifactProjectReader
+	view, err := h.artifactProjectStore(r.Context()).View(r.Context(), k, h.artifactProjectView(r, k, selected, &reader))
 	if err != nil {
 		artifactProjectError(w, err)
 		return
@@ -798,17 +804,17 @@ func (h *PageHandler) GetArtifactProject(w http.ResponseWriter, r *http.Request)
 	commentsReq := r.WithContext(context.WithValue(r.Context(), artifactAuditProbeKey{}, true))
 	unattended := unattendedRunFrom(r.Context()) != nil
 	comments := []artifactProjectComment{}
-	if !unattended && !guest {
+	if !unattended && !reader.guest {
 		// A run without a human gets no comment text: other people's free text
 		// is not offered to a run nobody is watching (#5339). Neither does a
 		// Guest: the discussion and its authors are internal to the workspace.
-		comments, err = h.artifactProjectComments(commentsReq, k, view.State.Manifest.Version, !owner && !adminRead)
+		comments, err = h.artifactProjectComments(commentsReq, k, view.State.Manifest.Version, !reader.owner && !reader.adminRead)
 		if err != nil {
 			artifactProjectError(w, err)
 			return
 		}
 	}
-	if editor && !adminRead {
+	if reader.editor && !reader.adminRead {
 		view.State.Quota = artifacts.VersionQuota{Retention: "latest-version-only"}
 	}
 	kind := ""
@@ -818,13 +824,13 @@ func (h *PageHandler) GetArtifactProject(w http.ResponseWriter, r *http.Request)
 		}
 	}
 	versions := artifactProjectVersionInfos(view.Versions)
-	if guest {
+	if reader.guest {
 		// Who published a version is internal to the workspace.
 		for _, v := range versions {
 			delete(v, "actor")
 		}
 	}
-	writeJSON(w, 200, artifactProjectSnapshotResponse{ArtifactKind: kind, Interactive: h.artifactInteractiveFor(r, view.State.Manifest.Files), PageID: k.PageID, Name: name, Slug: slug, Origin: origin, Enabled: true, CanWrite: canWrite, CanShare: owner && canWrite, CanRestore: owner && canWrite, CanSendToAgent: owner && canWrite && origin != nil, CanComment: !unattended && !guest && h.artifactProjectCanComment(r, k, view.State.Manifest.Version), LatestVersion: view.State.LatestVersion, SharedVersion: view.State.SharedVersion, Manifest: artifactProjectManifest(view.State.Manifest), Versions: versions, Quota: view.State.Quota, RetentionPreview: view.Retention, Comments: comments})
+	writeJSON(w, 200, artifactProjectSnapshotResponse{ArtifactKind: kind, Interactive: h.artifactInteractiveFor(r, view.State.Manifest.Files), PageID: k.PageID, Name: reader.name, Slug: reader.slug, Origin: reader.origin, Enabled: true, CanWrite: reader.canWrite, CanShare: reader.owner && reader.canWrite, CanRestore: reader.owner && reader.canWrite, CanSendToAgent: reader.owner && reader.canWrite && reader.origin != nil, CanComment: !unattended && !reader.guest && h.artifactProjectCanComment(r, k, view.State.Manifest.Version), LatestVersion: view.State.LatestVersion, SharedVersion: view.State.SharedVersion, Manifest: artifactProjectManifest(view.State.Manifest), Versions: versions, AttachedFiles: artifactFileEntries(view.Attached, false), Quota: view.State.Quota, RetentionPreview: view.Retention, Comments: comments})
 }
 
 func (h *PageHandler) artifactProjectAttached(ctx context.Context, page string) (bool, error) {
@@ -934,6 +940,10 @@ func (h *PageHandler) artifactVersionCoveredWithoutAdmin(ctx context.Context, k 
 // audit scope (ensureDesignAdminAuditRequest), so repeated calls in one
 // request re-verify one row.
 func (h *PageHandler) recordArtifactAdminRead(ctx context.Context, tx *sql.Tx, r *http.Request, k artifacts.VersionKey, rec *pageRecord, user string) error {
+	if pending, _ := r.Context().Value(artifactReadAuditKey{}).(*artifactReadAudit); pending != nil {
+		pending.rec, pending.user = rec, user
+		return nil
+	}
 	action := auditActionWorkspaceAdminArtifactRead
 	if rec.PrivateAudience {
 		action = auditActionPrivateArtifactRead

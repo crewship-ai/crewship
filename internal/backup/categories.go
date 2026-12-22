@@ -191,6 +191,8 @@ var TableCategory = map[string]string{
 	"artifact_version_heads":           CategoryPages,
 	"artifact_version_blobs":           CategoryPages,
 	"artifact_versions":                CategoryPages,
+	"artifact_file_blobs":              CategoryPages,
+	"artifact_version_files":           CategoryPages,
 	"artifact_library_publications":    CategoryPages,
 	"artifact_library_pins":            CategoryPages,
 	"artifact_library_pin_files":       CategoryPages,

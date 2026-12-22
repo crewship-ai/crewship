@@ -151,6 +151,9 @@ Files attached to issues, comments and chats live on the host under the storage
 root, one content-addressed file per upload, outside the database and outside
 every crew container. A workspace bundle carries each one its `attachments`
 rows reference, in an `attachment-blobs/` section inside the encrypted payload.
+Photos, PDFs and other files attached to artifacts travel in the same section and
+count in the same totals. They belong to pages, so a bundle limited to pages
+carries them too.
 Bundles written before this section existed carried the rows and none of the
 files: restoring one lands attachments whose downloads fail.
 

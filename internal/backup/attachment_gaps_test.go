@@ -198,3 +198,37 @@ func TestCheckStagedAttachmentsCapsNamedIDs(t *testing.T) {
 		t.Fatalf("items = %+v", items)
 	}
 }
+
+// Files attached to artifact versions are checked in both instance checks. They
+// share the count with attachments but have no attachment id to name.
+func TestInstanceChecksCoverArtifactFiles(t *testing.T) {
+	ctx := context.Background()
+	db := gapsDB(t, true)
+	if _, err := db.Exec(`CREATE TABLE artifact_file_blobs(workspace_id TEXT, page_id TEXT, sha256 TEXT, size_bytes INTEGER)`); err != nil {
+		t.Fatal(err)
+	}
+	present, missing := gapsSHA("present"), gapsSHA("missing")
+	for _, row := range [][2]string{{"p1", present}, {"p2", present}, {"p1", missing}} {
+		if _, err := db.Exec(`INSERT INTO artifact_file_blobs VALUES('ws-1',?,?,7)`, row[0], row[1]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	gapsInsert(t, db, "att-same-file", "ws-1", "issue", "", missing, "unused", "blob")
+	out := t.TempDir()
+	p := filepath.Join(out, "attachments", "ws-1", present[:2], present)
+	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p, []byte("present"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c := drillAttachments(ctx, db, out)
+	if c.Status != DrillStatusFailed || c.Checked != 2 || c.Failed != 1 || len(c.MissingAttachments) != 1 || c.MissingAttachments[0].ID != "att-same-file" {
+		t.Fatalf("drill = %+v", c)
+	}
+	staged := &stagedStore{byPath: map[string]IndexEntry{"attachments/ws-1/" + present[:2] + "/" + present: {SHA256: present}}}
+	included, gaps, err := checkStagedAttachments(ctx, db, staged)
+	if err != nil || included != 1 || gaps.missingByWorkspace["ws-1"] != 1 {
+		t.Fatalf("staged check = %d %+v %v", included, gaps, err)
+	}
+}

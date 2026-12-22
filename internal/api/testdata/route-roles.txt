@@ -383,6 +383,7 @@ POST /api/v1/pages/{slug}/artifact/comments/{commentId}/reply roleInline
 POST /api/v1/pages/{slug}/artifact/data/{collection} roleInline
 POST /api/v1/pages/{slug}/artifact/data/{collection}/runs roleInline
 POST /api/v1/pages/{slug}/artifact/data/{collection}/runs/{run} roleInline
+POST /api/v1/pages/{slug}/artifact/files roleInline
 POST /api/v1/pages/{slug}/artifact/library/publish roleInline
 POST /api/v1/pages/{slug}/artifact/restore roleInline
 POST /api/v1/pages/{slug}/artifact/share roleInline

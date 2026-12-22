@@ -32,6 +32,12 @@ type fileGrant struct {
 // loadFileAccess loads the caller's standing in crewID: workspace role, crew
 // membership and per-crew role, the token's ceiling and unexpired grants.
 func loadFileAccess(r *http.Request, db *sql.DB, crewID string) (*fileAccess, error) {
+	return loadFileAccessFrom(r, db, db, crewID)
+}
+
+// loadFileAccessFrom is loadFileAccess reading through q, which may be a
+// transaction. The audience of chat files is still read from db.
+func loadFileAccessFrom(r *http.Request, db *sql.DB, q pageAuthQueryer, crewID string) (*fileAccess, error) {
 	ctx := r.Context()
 	fa := &fileAccess{
 		crewID: crewID,
@@ -47,7 +53,7 @@ func loadFileAccess(r *http.Request, db *sql.DB, crewID string) (*fileAccess, er
 		return fa, nil
 	}
 	var role sql.NullString
-	err := db.QueryRowContext(ctx,
+	err := q.QueryRowContext(ctx,
 		"SELECT role FROM crew_members WHERE crew_id = ? AND user_id = ? LIMIT 1", crewID, user.ID).Scan(&role)
 	switch {
 	case err == nil:
@@ -56,7 +62,7 @@ func loadFileAccess(r *http.Request, db *sql.DB, crewID string) (*fileAccess, er
 	case !errors.Is(err, sql.ErrNoRows):
 		return nil, err
 	}
-	rows, err := db.QueryContext(ctx,
+	rows, err := q.QueryContext(ctx,
 		`SELECT storage_key, level, expires_at FROM crew_file_grants
 		 WHERE crew_id = ? AND user_id = ? AND workspace_id = ?`, crewID, user.ID, WorkspaceIDFromContext(ctx))
 	if err != nil {

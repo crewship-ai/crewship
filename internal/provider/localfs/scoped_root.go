@@ -30,8 +30,11 @@ func (s *scopedRoot) in(rel string) string {
 	return r
 }
 
-func (s *scopedRoot) Close() error                             { return s.root.Close() }
-func (s *scopedRoot) Open(rel string) (*os.File, error)        { return s.root.Open(s.in(rel)) }
+func (s *scopedRoot) Close() error                      { return s.root.Close() }
+func (s *scopedRoot) Open(rel string) (*os.File, error) { return s.root.Open(s.in(rel)) }
+func (s *scopedRoot) OpenFile(rel string, flag int, m fs.FileMode) (*os.File, error) {
+	return s.root.OpenFile(s.in(rel), flag, m)
+}
 func (s *scopedRoot) Create(rel string) (*os.File, error)      { return s.root.Create(s.in(rel)) }
 func (s *scopedRoot) Stat(rel string) (fs.FileInfo, error)     { return s.root.Stat(s.in(rel)) }
 func (s *scopedRoot) Lstat(rel string) (fs.FileInfo, error)    { return s.root.Lstat(s.in(rel)) }
