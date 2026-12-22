@@ -1924,6 +1924,9 @@ func RestoreDumpTxHooks(ctx context.Context, db *sql.DB, dump *DBDump, hooks *Re
 	if err := retireRestoredPageGrants(ctx, tx, dump); err != nil {
 		return stats, fmt.Errorf("backup: retire restored page grants: %w", err)
 	}
+	if err := clearMissingPageAuthors(ctx, tx, dump); err != nil {
+		return stats, fmt.Errorf("backup: clear missing page authors: %w", err)
+	}
 	if err := assertNoFKViolationsTx(ctx, tx); err != nil {
 		return stats, err
 	}
