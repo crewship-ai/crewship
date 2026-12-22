@@ -5,6 +5,7 @@ import { createNativeDocumentClient } from "@/lib/mooring/native-document-client
 import { requestSheetUndo } from "@/lib/mooring/native-undo"
 import { Lock } from "lucide-react"
 import { SheetIcon } from "./sheet-icon"
+import { ContentPreview } from "@/components/features/artifacts-library/content-preview"
 import { Button } from "@/components/ui/button"
 import { Skeleton } from "@/components/ui/skeleton"
 import { usePage } from "@/hooks/use-pages"
@@ -80,7 +81,7 @@ export function SheetChatCard({ activity, turnStreaming }: { activity: SheetAppl
   const version = activity.saved?.version
   if (activity.summary && version) return <SheetChangeCard key={JSON.stringify([workspaceId, page.id, activity.operationId, version])} workspaceId={workspaceId} pageId={page.id} title={title} version={version} activity={activity} />
   return <article aria-label={title} data-testid="sheet-chat-card" className={CRAFT_CHAT_CARD}>
-    <SheetIcon />
+    <SheetThumb workspaceId={workspaceId} pageId={page.id} />
     <div className="grid min-w-0 flex-[1_1_140px] gap-0.5">
       <p className="truncate text-sm font-semibold">{title}</p>
       <p className="text-xs text-muted-foreground">Sheet · changed by the agent</p>
@@ -92,6 +93,12 @@ export function SheetChatCard({ activity, turnStreaming }: { activity: SheetAppl
       </Button>}
     {!panel && pick && <Button type="button" size="xs" variant="outline" className="coarse:min-h-[44px]" aria-label={`Use ${title} with the next message`} aria-pressed={pick.chosenPageId === page.id} onClick={() => pick.choose(page.id)}>Use</Button>}
   </article>
+}
+
+/** The Sheet's first cells, or its icon in a frame of the same size, so the card never moves. */
+function SheetThumb({ workspaceId, pageId, version }: { workspaceId: string; pageId: string; version?: string }) {
+  return <ContentPreview workspaceId={workspaceId} pageRef={`@${pageId}`} revision={version} className="h-14 w-24 shrink-0 rounded-md border"
+    fallback={<span className="absolute inset-0 grid place-items-center"><SheetIcon /></span>} />
 }
 
 function skippedCells(value: unknown): string[] {
@@ -134,7 +141,7 @@ function SheetChangeCard({ workspaceId, pageId, title, version, activity }: { wo
   const open = panel
     ? <Button type="button" size="xs" variant="outline" onClick={() => panel.open(pageId)}>Open</Button>
     : <Button asChild size="xs" variant="outline"><a href={history}>Open</a></Button>
-  return <CraftChangeCard title={title} icon={<SheetIcon />} testId="sheet-chat-card" open={open}
+  return <CraftChangeCard title={title} icon={<SheetThumb workspaceId={workspaceId} pageId={pageId} version={version} />} testId="sheet-chat-card" open={open}
     version={version} baseVersion={activity.baseVersion} summary={count} details={where} historyHref={history}
     operationId={activity.operationId} undoable={activity.undoable} readUndo={readUndo} sendUndo={sendUndo}
     skippedDetails={skippedCells} onUndone={version => publishAgentVersion({ pageId, version })} />
