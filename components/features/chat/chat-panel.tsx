@@ -106,7 +106,7 @@ import { SheetSidePanel } from "./artifact-context/sheet/sheet-side-panel"
 import { useCurrentOpenDocument, withOpenDocument } from "./artifact-context/open-document"
 import { confirmLeaveUnsavedSheet } from "./artifact-context/sheet/confirm-unsaved-sheet"
 import { artifactCommentMessage, type ArtifactAgentRequest } from "./artifact-context/viewer/agent-dispatch"
-import { ArtifactViewerPanel } from "./artifact-context/viewer"
+import { ChatArtifactPanel } from "@/components/features/artifacts-library/kinds/chat-artifact-panel"
 import { chatFilesRealtimeSheet } from "@/lib/feature-flags"
 import { chatColumnClass, viewerAsideClass } from "./artifact-context/viewer/viewer-placement"
 import { PanelResizer, useSplitWidth } from "./split/panel-resizer"
@@ -1799,7 +1799,7 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
   useEffect(() => () => onSheetExpandedChange?.(false), [onSheetExpandedChange])
   const viewerOpen = Boolean(documentTarget || linkedTarget || projectTarget || sheetShown)
   const viewerPanel = projectTarget
-    ? <ArtifactViewerPanel variant={mobilePanel === "chat" ? "fullscreen" : "pane"} />
+    ? <ChatArtifactPanel covers={mobilePanel === "chat"} />
     : linkedTarget && workspaceId && sessionId && currentUserId
     ? <LinkedArtifactPanel workspaceId={workspaceId} chatId={sessionId} currentUserId={currentUserId} active={linkedTarget} links={conversationLinks.links}
       layout={mobilePanel === "chat" ? "mobile" : "side"} expanded={documentExpanded} onExpandedChange={setDocumentExpanded} openerRef={documentOpener}

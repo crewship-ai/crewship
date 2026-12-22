@@ -9,7 +9,7 @@ import { Message, MessageContent } from "@/components/ai-elements/message"
 import { AssistantTurn } from "../components/features/chat/assistant-turn"
 import { ArtifactViewerProvider, type ArtifactViewerTarget } from "../components/features/chat/artifact-context/projects/artifact-viewer-context"
 import { artifactCommentMessage, type ArtifactAgentRequest } from "../components/features/chat/artifact-context/viewer/agent-dispatch"
-import { ArtifactViewerPanel } from "../components/features/chat/artifact-context/viewer"
+import { ChatArtifactPanel } from "../components/features/artifacts-library/kinds/chat-artifact-panel"
 import { createArtifactMockServer, type ArtifactMockServer } from "../components/features/chat/artifact-context/projects/mock-server"
 import type { ArtifactFile } from "../components/features/chat/artifact-context/projects/types"
 import { CraftPreview } from "../components/features/chat/artifact-context/craft/craft-preview"
@@ -185,12 +185,12 @@ function Fixture() {
       {mobile
         ? <div className="relative flex h-dvh flex-col bg-background text-foreground">
           {chat}
-          <div className="absolute inset-0 z-20 min-h-0 bg-background" hidden={!viewerOpen}><ArtifactViewerPanel variant="fullscreen" /></div>
+          <div className="absolute inset-0 z-20 min-h-0 bg-background" hidden={!viewerOpen}><ChatArtifactPanel covers /></div>
         </div>
         : <div className="relative flex h-dvh bg-background text-foreground">
           {chat}
           <aside aria-label={viewerOpen ? "Artifact viewer" : undefined} hidden={!viewerOpen} className="min-h-0 min-w-0 w-[45%] min-w-[20rem] max-w-full shrink-0 border-l">
-            <ArtifactViewerPanel variant="pane" />
+            <ChatArtifactPanel covers={false} />
           </aside>
         </div>}
     </ArtifactViewerProvider>

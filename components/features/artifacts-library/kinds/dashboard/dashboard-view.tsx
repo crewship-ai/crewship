@@ -99,7 +99,7 @@ export function DashboardProjectView({ workspaceId, parts, onReport }: { workspa
 
   return <div ref={stage} data-dashboard-stage className="@container flex min-h-0 flex-1 flex-col bg-background">
     {/* The frame's controls float in this band, so they never cover the dashboard itself. */}
-    <div aria-hidden className={cn("shrink-0", phone ? "h-[68px]" : "h-14 coarse:h-[68px]")} />
+    <div aria-hidden className="h-14 shrink-0 coarse:h-[68px]" />
     <div className="grid w-full shrink-0 gap-2 px-3 pb-2 empty:hidden">
       {parts.banners}{parts.select.hint}
       {gate && <StaticViewNote noun="dashboard" reason={gate} />}

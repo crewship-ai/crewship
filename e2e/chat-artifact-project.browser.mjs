@@ -19,6 +19,7 @@ const SHOTS = process.env.CHAT_ARTIFACT_SCREENS ?? await mkdtemp(join(tmpdir(), 
 const VIEWPORTS = [
   { name: "desktop", width: 1280, height: 860 },
   { name: "desktop-dark", width: 1280, height: 860, dark: true },
+  { name: "wide", width: 1720, height: 1000 },
   { name: "tablet", width: 834, height: 1112 },
   { name: "phone", width: 390, height: 844, mobile: true },
 ]
@@ -30,9 +31,11 @@ const STUBS = {
   "use-auth": 'export const useSessionSafe = () => ({ data: { user: { id: "fixture-human", name: "Fixture Human", email: "h@example.test" } }, status: "authenticated" }); export const useSession = useSessionSafe;',
   "use-workspace": 'const ws = { id: "ws-fixture", name: "Fixture" }; export const useCurrentWorkspaceId = () => ws.id; export const useWorkspace = () => ({ workspaces: [ws], workspace: ws, workspaceId: ws.id, loading: false, error: null, workspaceUnavailable: false, setWorkspaceId() {} }); export const bindWorkspaceSession = () => {}; export const useWorkspacePagesTheme = () => undefined; export const refreshWorkspaceSettings = async () => {};',
   "next-navigation": 'export const useRouter = () => ({ push() {}, replace() {}, prefetch() {}, back() {}, refresh() {} }); export const usePathname = () => "/chat"; export const useSearchParams = () => new URLSearchParams();',
+  // A comment draft is sealed with a key from the server; this fixture has none, so it is kept as it is.
+  "local-draft-seal": 'export * from "crewship:local-draft-seal"; export const createLocalDraftCipher = async () => ({ seal: async text => text, open: async text => text, close() {} }); export const isSealedLocalDraft = () => true;',
   "turn-reactions": "export const TurnReactions = () => null;",
 }
-const stubOf = path => path.includes("use-auth") ? "use-auth" : path.includes("use-workspace") ? "use-workspace" : path === "next/navigation" ? "next-navigation" : path.includes("turn-reactions") ? "turn-reactions" : null
+const stubOf = path => path.includes("use-auth") ? "use-auth" : path.includes("use-workspace") ? "use-workspace" : path === "next/navigation" ? "next-navigation" : path.includes("local-draft-seal") ? "local-draft-seal" : path.includes("turn-reactions") ? "turn-reactions" : null
 
 const output = await mkdtemp(join(tmpdir(), "crewship-chat-artifact-"))
 let server, browser, current
@@ -46,7 +49,8 @@ try {
     alias: { "@": process.cwd() }, logLevel: "error", external: ["/fonts/*"],
     define: { "process.env": JSON.stringify({ NODE_ENV: "test", NEXT_PUBLIC_CHAT_CRAFT_LEASE: "true" }) },
     plugins: [{ name: "fixture-neighbours", setup(b) {
-      b.onResolve({ filter: /(?:^@\/hooks\/use-auth$|\/hooks\/use-auth(?:\.tsx?)?$|^@\/hooks\/use-workspace$|^next\/navigation$|\/reactions\/turn-reactions$)/ }, args => ({ path: stubOf(args.path), namespace: "fixture" }))
+      b.onResolve({ filter: /(?:^@\/hooks\/use-auth$|\/hooks\/use-auth(?:\.tsx?)?$|^@\/hooks\/use-workspace$|^next\/navigation$|\/reactions\/turn-reactions$|\/local-draft-seal$)/ }, args => ({ path: stubOf(args.path), namespace: "fixture" }))
+      b.onResolve({ filter: /^crewship:local-draft-seal$/ }, () => ({ path: join(process.cwd(), "lib/local-draft-seal.ts") }))
       b.onLoad({ filter: /.*/, namespace: "fixture" }, args => ({ loader: "js", contents: STUBS[args.path] }))
     } }],
   })
@@ -82,12 +86,11 @@ try {
     const viewer = page.locator('section[aria-label="Artifact viewer"]')
     const card = page.getByRole("article", { name: "Pricing site" })
     const backToChat = async () => { if (vp.mobile) { await viewer.getByRole("button", { name: "Back to chat" }).click(); await card.first().waitFor() } }
-    const openViewer = async () => { await card.first().getByRole("button", { name: "Open Pricing site" }).click(); await viewer.getByRole("heading", { name: "Pricing site" }).waitFor() }
+    const openViewer = async () => { await card.first().getByRole("button", { name: "Open Pricing site" }).click(); await viewer.getByRole("button", { name: "Pricing site, artifact menu" }).waitFor() }
     const frame = screen => viewer.frameLocator(`iframe[title="Preview of ${screen}"]`)
     const chooseScreen = async (label, path) => {
-      const segmented = viewer.getByRole("radiogroup", { name: "Screen" })
-      if (await segmented.isVisible()) await segmented.getByRole("radio", { name: label }).click()
-      else await viewer.getByRole("combobox", { name: "Screen (compact)" }).selectOption(path)
+      await viewer.getByRole("button", { name: /^Page: / }).click()
+      await page.getByRole("menuitem", { name: label }).click()
       await frame(label).locator("body").waitFor()
     }
 
@@ -108,16 +111,27 @@ try {
     // 3. Open the viewer; three screens, switch to Compare.
     await openViewer()
     await frame("Plans").locator("#headline").waitFor()
-    const segmentedVisible = await viewer.getByRole("radiogroup", { name: "Screen" }).isVisible()
-    const labels = segmentedVisible
-      ? await viewer.getByRole("radiogroup", { name: "Screen" }).getByRole("radio").allTextContents()
-      : await viewer.getByRole("combobox", { name: "Screen (compact)" }).locator("option").allTextContents()
+    // The same frame as in Artifacts, laid out for the panel: never wider than it, nothing on the app itself.
+    const artifact = viewer.locator("[data-artifact-frame=app]")
+    const layout = await artifact.getAttribute("data-layout")
+    assert.equal(layout, vp.name === "wide" ? "tablet" : "phone", "the layout follows the panel's width, not the window's")
+    const [stage, preview] = [await artifact.boundingBox(), await viewer.locator("iframe").boundingBox()]
+    assert.ok(Math.abs(stage.x + stage.width - preview.x - preview.width) <= 1 && Math.abs(stage.y + stage.height - preview.y - preview.height) <= 1, `the app reaches the panel's edges: ${JSON.stringify({ stage, preview })}`)
+    for (const slot of await viewer.locator("[data-artifact-slot]").all()) {
+      const box = await slot.boundingBox()
+      assert.ok(box.y + box.height <= preview.y + 1, `controls stay above the app: ${JSON.stringify(box)}`)
+    }
+    const [view, output] = [await viewer.locator("[data-artifact-slot=view]").boundingBox(), await viewer.locator("[data-artifact-slot=output]").boundingBox()]
+    assert.ok(view.x + view.width <= output.x + 1, `view and output controls do not overlap: ${JSON.stringify({ view, output })}`)
+    assert.equal(await page.locator("body").getByRole("button", { name: "All artifacts" }).count(), 0, "the panel has no way back to a library it did not come from")
+    await viewer.getByRole("button", { name: /^Page: / }).click()
+    const labels = await page.getByRole("menuitem").allTextContents()
+    await page.keyboard.press("Escape")
     assert.deepEqual(labels, ["Plans", "Compare", "FAQ"], "screen switch lists the three html files by <title>, entrypoint first")
-    assert.ok(segmentedVisible, "three screens keep the segmented control at every width")
     // Create and publish each show a card for the same project; only the one that opened the viewer is ringed.
     const ringed = await page.locator('article[aria-label="Pricing site"][data-open]').count()
     assert.ok(vp.mobile ? ringed <= 1 : ringed === 1, `one card ringed as open, got ${ringed}`)
-    step("screens", { viewport: vp.name, control: segmentedVisible ? "segmented" : "compact-select", labels })
+    step("screens", { viewport: vp.name, layout, labels })
     await shot("03-viewer")
     await chooseScreen("Compare", "compare.html")
     await frame("Compare").locator("#cmp-table").waitFor()
@@ -125,9 +139,9 @@ try {
 
     // 4. Back on Plans, Select, pick #plan-team inside the sandboxed frame, send the comment.
     await chooseScreen("Plans", "plans.html")
-    const select = viewer.getByRole("button", { name: "Select" })
+    const select = viewer.getByRole("button", { name: "Add a comment" })
     await select.click()
-    assert.equal(await select.getAttribute("aria-pressed"), "true")
+    await viewer.getByRole("button", { name: "Stop selecting" }).waitFor()
     await viewer.getByText("Click a part of the screen. The comment stays anchored to that element and version.", { exact: true }).waitFor()
     await frame("Plans").locator("#plan-team h2").click()
     const pin = viewer.getByRole("form", { name: "New comment" })
@@ -135,9 +149,11 @@ try {
     await pin.getByRole("textbox", { name: "Comment" }).fill("Make the Team plan stand out")
     await pin.getByRole("button", { name: "Send to agent" }).click()
     const queue = viewer.getByRole("region", { name: "Comment queue" })
+    await viewer.getByText("Comment sent to the agent").waitFor()
+    const comments = viewer.getByRole("button", { name: "Comments", exact: true })
+    await comments.click()
     await queue.getByText("Make the Team plan stand out").waitFor()
     await queue.getByText("Waiting", { exact: true }).waitFor()
-    await viewer.getByText("Comment sent to the agent").waitFor()
     const posted = await page.evaluate(() => window.__mock.state.comments.map(c => ({ selector: c.selector, quote: c.quote, status: c.status, path: c.path, version: c.version })))
     assert.deepEqual(posted, [{ selector: "#plan-team", quote: "Team$24Unlimited agents, shared crews", status: "pending", path: "plans.html", version: 1 }])
     const dispatched = await page.evaluate(() => window.__dispatched)
@@ -153,14 +169,15 @@ try {
     await page.getByRole("button", { name: "Restore v1" }).waitFor()
     await card.first().getByText("v2", { exact: true }).waitFor()
     if (!vp.mobile) {
-      await queue.getByText("Done → v2").waitFor()
+      await queue.getByText("Done · v2").waitFor()
       await frame("Plans").getByText("Most popular").waitFor()
       assert.equal(await viewer.getByText("Comment sent to the agent").count(), 0, "the sent notice goes once a new version is shown")
     }
     await shot("06-v2")
     if (vp.mobile) {
       await openViewer()
-      await queue.getByText("Done → v2").waitFor()
+      await comments.click()
+      await queue.getByText("Done · v2").waitFor()
       await frame("Plans").getByText("Most popular").waitFor()
       await queue.scrollIntoViewIfNeeded()
       await shot("06b-v2-queue")
@@ -172,8 +189,10 @@ try {
     await page.getByText("Restored v1 as a new version · nothing deleted").waitFor()
     await card.first().getByText("v3", { exact: true }).waitFor()
     if (vp.mobile) { await shot("07a-restore-notice"); await openViewer() }
-    const history = viewer.getByRole("button", { name: "History" })
-    if (await history.getAttribute("aria-pressed") !== "true") await history.click()
+    const uncover = viewer.getByRole("button", { name: "Close panel" })
+    if (await uncover.isVisible()) await uncover.click()
+    await viewer.getByRole("button", { name: "Version: v3 · Latest" }).click()
+    await page.getByRole("menuitem", { name: "Version history" }).click()
     const versions = viewer.getByRole("region", { name: "Version history" })
     const v3 = versions.getByRole("listitem").filter({ hasText: "v3" }).first()
     await v3.getByText("Restored from v1", { exact: false }).waitFor()
@@ -183,7 +202,8 @@ try {
     // The agent's version carries its run id; it must not widen the viewer.
     assert.equal(await versions.getByText(/msg_|cmuxw/).count(), 0, "no raw actor id in the history")
     const overflow = await viewer.evaluate(el => [...el.querySelectorAll("*")].filter(n => n.scrollWidth > n.clientWidth + 1 && /^(auto|scroll)$/.test(getComputedStyle(n).overflowX)).map(n => n.className.toString().slice(0, 60)))
-    assert.deepEqual(overflow, [], "the viewer does not scroll sideways")
+    // Only the phone layout's row of view controls may scroll; it has its own hidden scrollbar.
+    assert.deepEqual(overflow.filter(name => !name.startsWith("pointer-events-auto")), [], "the viewer does not scroll sideways")
     await versions.scrollIntoViewIfNeeded()
     await shot("07-restored")
 

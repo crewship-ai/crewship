@@ -637,7 +637,7 @@ function LoadedViewer({ data, target, setViewing, readForRetry, workspaceId, she
     </ViewerBanner>}
   </>
 
-  const history = (library || historyOpen) && versions.length > 0 && <div ref={historyRef} tabIndex={-1} role="region" aria-label="Version history" className="rounded-card border bg-card focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+  const versionList = versions.length > 0 && <div ref={historyRef} tabIndex={-1} role="region" aria-label="Version history" className="rounded-card border bg-card focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
     <p className="border-b px-3 py-2 text-xs text-muted-foreground">{versions.length} {versions.length === 1 ? "version" : "versions"} · restore makes a new version, nothing is deleted</p>
     <ul>{versions.map(v => <li key={v.version} className="flex flex-wrap items-center gap-2.5 border-t px-3 py-2 first:border-t-0">
       <span data-slot="version-number" className="shrink-0 rounded-sm border bg-muted px-[5px] font-mono text-micro font-semibold text-foreground/80">v{v.version}</span>
@@ -651,6 +651,7 @@ function LoadedViewer({ data, target, setViewing, readForRetry, workspaceId, she
       {mayRestore && v.version !== latest && <Button type="button" size="sm" variant="ghost" className="h-7" disabled={restore.isPending} onClick={() => doRestore(v.version)}>Restore as new version</Button>}
     </li>)}</ul>
   </div>
+  const history = (library || historyOpen) && versionList
 
   const pinNumber = data.comments.length + 1
   const pinCard = canComment && (anchor || draft) && !viewingOld && <form aria-label="New comment" onSubmit={event => { event.preventDefault(); submit(maySend ? "send" : "save") }}
@@ -762,7 +763,8 @@ function LoadedViewer({ data, target, setViewing, readForRetry, workspaceId, she
         {banners}
         <p role="status" aria-live="polite" className="text-xs text-muted-foreground empty:hidden">{notice.text}</p>
       </>,
-      history, queue: <div ref={queueRef} tabIndex={-1} role="region" aria-label="Comment queue" className="focus-visible:outline-none">{queueItems}</div>,
+      // A frame opens History in its own drawer, so it always gets the list.
+      history: versionList, queue: <div ref={queueRef} tabIndex={-1} role="region" aria-label="Comment queue" className="focus-visible:outline-none">{queueItems}</div>,
       sendBar: sendBar || null, waiting: waitingCount,
       share: shareControl || null,
       editSourceHref: canWrite ? editSourceHref : null,

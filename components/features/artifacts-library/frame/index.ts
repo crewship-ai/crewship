@@ -1,4 +1,4 @@
-export { ArtifactFrame, StatusChip, type ArtifactFrameProps, type FrameCrumb } from "./artifact-frame"
+export { ArtifactFrame, panelLayout, StatusChip, type ArtifactFrameProps, type FrameCrumb, type FramePanel } from "./artifact-frame"
 export { ArtifactAgentMode, ArtifactDrawerSection, ArtifactSlot, ArtifactTool, ArtifactToolSeparator, SLOT_POSITION, useArtifactFrame } from "./frame-context"
 export { AccessGate } from "./access-gate"
 export { agentModes } from "./agent-drawer"
