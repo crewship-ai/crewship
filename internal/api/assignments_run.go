@@ -443,7 +443,11 @@ func (h *AssignmentHandler) Create(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	originID := runauthority.OriginIDFromContext(r.Context())
+	originID, err := hostWorkOrigin(r.Context(), tx, body.WorkspaceID)
+	if err != nil {
+		writeChatIssueError(w, err)
+		return
+	}
 	if body.SourceRunID != "" {
 		chat, err := delegationExecutionChat(r.Context(), tx, body.SourceRunID, assignedByID, body.WorkspaceID)
 		if err != nil {

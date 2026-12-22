@@ -297,7 +297,14 @@ starts already-referenced runs the ordinary way, binding nothing.
   artifact as an ordinary member (access held only through the ADMIN or OWNER
   role does not count), and to edit it for a write or for an unshared latest
   version. It ends when they lose that access, leave, are suspended, become
-  restricted or have their access revoked. For a schedule only the creator's
+  restricted or have their access revoked. Work such a routine hands on (a task
+  for another agent, a question to one, or an issue or comment that wakes one)
+  stays that person's: the next agent opens the project source of a Page only
+  if they may edit it, however many times the work is handed on, and nothing
+  once they can no longer be confirmed. "Run now" on a schedule always runs the
+  schedule's saved inputs and is not the start of the person who pressed it;
+  a run started through the run API is always its caller's own start, whatever
+  `triggered_via` says. For a schedule only the creator's
   standing above is checked, not their access to each artifact. Such a run
   reaches at most `run_read_limit` distinct artifacts
   per run (429 `artifact_run_limit`). It writes only through a live `write`

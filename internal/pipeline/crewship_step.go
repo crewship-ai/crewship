@@ -51,10 +51,12 @@ type CrewshipActions interface {
 // instead of starting a fresh one.
 type CrewshipRequest struct {
 	ChatOriginID string `json:"-"` // Server-owned execution lineage.
-	OperationKey string
-	Verb         string
-	Args         map[string]any
-	WorkspaceID  string
+	// StartedByUserID is the person who started the run (RunInput.startedByUser).
+	StartedByUserID string `json:"-"`
+	OperationKey    string
+	Verb            string
+	Args            map[string]any
+	WorkspaceID     string
 	// CrewID is the routine's AUTHOR crew — the principal whose autonomy
 	// level bounds the action, and the crew the created row is attributed to.
 	CrewID  string

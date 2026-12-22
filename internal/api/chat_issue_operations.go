@@ -22,6 +22,25 @@ func chatIssueOriginID(op *chatIssueOperation) string {
 	return op.authority.ChatOriginID
 }
 
+// issueWorkOrigin is whom work that starts from this issue or comment is for.
+// A step of a routine a person started keeps its own reach over issues, but
+// what it hands on through one stays that person's.
+func issueWorkOrigin(ctx context.Context, tx *sql.Tx, op *chatIssueOperation, workspaceID, runID, agentID string) (string, error) {
+	if hostPipelineRunID(ctx) != "" {
+		return hostWorkOrigin(ctx, tx, workspaceID)
+	}
+	origin := chatIssueOriginID(op)
+	if runID == "" || runauthority.OriginIDFromContext(ctx) != "" {
+		return origin, nil
+	}
+	starter, err := runauthority.ReadRoutineStarter(ctx, tx, runID, agentID, workspaceID)
+	if err != nil || starter.UserID == "" {
+		return origin, err
+	}
+	from, err := runauthority.CaptureOrigin(ctx, tx, runID, agentID, workspaceID)
+	return from.ID, err
+}
+
 type issueOperationQueryer interface {
 	QueryRowContext(context.Context, string, ...any) *sql.Row
 }

@@ -1170,6 +1170,9 @@ type AgentStepRequest struct {
 	// schedule's own fire be judged by that schedule's creator.
 	TriggeredByID      string `json:"-"`
 	ArtifactScheduleID string `json:"-"`
+	// StartedByUserID is the person who started this work (see
+	// RunInput.startedByUser). Host-only.
+	StartedByUserID string `json:"-"`
 
 	// InputGuardAction is the lookout.GuardAction value derived from the
 	// routine's DSL.Guardrails.Input.PromptInjection.Action. Plain string

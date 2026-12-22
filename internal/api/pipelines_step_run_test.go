@@ -47,6 +47,7 @@ func TestPipelinesAPI_StepRun_ExecutesSingleStep(t *testing.T) {
 
 	body := strings.NewReader(`{"step_id":"extract","inputs":{"name":"sample.pdf"},"tier_override":"fast"}`)
 	req := withWorkspaceCtx(httptest.NewRequest("POST", "/api/v1/workspaces/ws_smoke/pipelines/parse-invoice/step_run", body), "ws_smoke")
+	req = req.WithContext(withUser(req.Context(), &AuthUser{ID: "tester"}))
 	req.SetPathValue("slug", "parse-invoice")
 	w := httptest.NewRecorder()
 	h.StepRun(w, req)
@@ -70,6 +71,9 @@ func TestPipelinesAPI_StepRun_ExecutesSingleStep(t *testing.T) {
 	// Prompt rendered against the fixture (no upstream steps).
 	if runner.last.Prompt != "Extract from sample.pdf" {
 		t.Errorf("rendered prompt = %q, want fixture-interpolated", runner.last.Prompt)
+	}
+	if runner.last.StartedByUserID != "tester" {
+		t.Errorf("step started by %q", runner.last.StartedByUserID)
 	}
 	// Isolation: no run/step id → no persistence / sub-span capture.
 	if runner.last.PipelineRunID != "" || runner.last.StepID != "" {

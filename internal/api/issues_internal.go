@@ -553,7 +553,12 @@ func (h *InternalIssueHandler) Create(w http.ResponseWriter, r *http.Request) {
 	}
 	// A later autonomous assignment of this issue must retain its requesting
 	// human even when no public Start request supplies a fresh admission.
-	if originID := chatIssueOriginID(op); originID != "" {
+	originID, err := issueWorkOrigin(r.Context(), tx, op, req.WorkspaceID, req.AuthorRunID, req.AuthorAgentID)
+	if err != nil {
+		writeChatIssueError(w, err)
+		return
+	}
+	if originID != "" {
 		if _, err := tx.ExecContext(r.Context(), `UPDATE missions SET chat_origin_id=? WHERE id=?`, originID, id); err != nil {
 			internalError(w, r, h.logger, "persist issue execution origin", err)
 			return
@@ -926,10 +931,15 @@ func (h *InternalIssueHandler) UpdateStatus(w http.ResponseWriter, r *http.Reque
 			// comment door (#1768 item 3) — it carries agent-authored prose
 			// exactly like CreateComment does, so it must parse too.
 			inlineCommentID = generateCUID()
+			originID, err := issueWorkOrigin(r.Context(), tx, op, req.WorkspaceID, req.AuthorRunID, req.AgentID)
+			if err != nil {
+				writeChatIssueError(w, err)
+				return
+			}
 			if _, err := tx.ExecContext(r.Context(), `
 				INSERT INTO mission_comments (id, mission_id, author_type, author_id, body, created_at, updated_at, chat_origin_id)
 				VALUES (?, ?, 'agent', ?, ?, ?, ?, NULLIF(?,''))`,
-				inlineCommentID, missionID, req.AgentID, *req.Comment, now, now, chatIssueOriginID(op)); err != nil {
+				inlineCommentID, missionID, req.AgentID, *req.Comment, now, now, originID); err != nil {
 				internalError(w, r, h.logger, "insert internal comment", err)
 				return
 			}
@@ -1097,11 +1107,16 @@ func (h *InternalIssueHandler) CreateComment(w http.ResponseWriter, r *http.Requ
 	// agent_id presence was validated above — the author is always a real agent.
 	authorType := "agent"
 	authorID := req.AgentID
+	originID, err := issueWorkOrigin(r.Context(), tx, op, req.WorkspaceID, req.AuthorRunID, req.AgentID)
+	if err != nil {
+		writeChatIssueError(w, err)
+		return
+	}
 
 	_, err = tx.ExecContext(r.Context(), `
 		INSERT INTO mission_comments (id, mission_id, author_type, author_id, body, created_at, updated_at, chat_origin_id)
 		VALUES (?, ?, ?, ?, ?, ?, ?, NULLIF(?,''))`,
-		commentID, missionID, authorType, authorID, req.Body, now, now, chatIssueOriginID(op))
+		commentID, missionID, authorType, authorID, req.Body, now, now, originID)
 	if err != nil {
 		internalError(w, r, h.logger, "insert comment", err)
 		return

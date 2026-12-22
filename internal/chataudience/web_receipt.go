@@ -22,6 +22,8 @@ func CaptureWebTrustedQuery(ctx context.Context, q Queryer, kind, resource, user
 		table = "recurring_issues"
 	case "web_channel":
 		return captureChannelTrustedQuery(ctx, q, resource, user, workspace, expected)
+	case "web_routine":
+		return captureRoutineTrustedQuery(ctx, q, resource, user, workspace, expected)
 	default:
 		return nil, nil
 	}
@@ -82,6 +84,29 @@ func captureChannelTrustedQuery(ctx context.Context, q Queryer, job, user, works
 	}
 	if err != nil {
 		return nil, fmt.Errorf("capture channel authority: %w", err)
+	}
+	if r.MemberRevision < 1 || (expected != nil && *expected != r) {
+		return nil, nil
+	}
+	return &r, nil
+}
+
+// captureRoutineTrustedQuery admits work handed on from a routine this person
+// started. The resource is the routine's run, which retention may delete while
+// the work goes on, so only the person is asked about. It names no crew: one
+// routine run may hand work to several.
+func captureRoutineTrustedQuery(ctx context.Context, q Queryer, run, user, workspace string, expected *Receipt) (*Receipt, error) {
+	r := Receipt{Kind: "web_routine", ResourceID: run, UserID: user, WorkspaceID: workspace}
+	err := q.QueryRowContext(ctx, `SELECT wm.id,wm.web_execution_revision FROM workspace_members wm
+ JOIN workspaces w ON w.id=wm.workspace_id AND w.deleted_at IS NULL
+ JOIN users u ON u.id=wm.user_id AND u.suspended_at IS NULL
+ WHERE wm.workspace_id=? AND wm.user_id=? AND wm.access_mode='trusted' AND wm.role IN ('OWNER','ADMIN','MANAGER','MEMBER','VIEWER')
+ AND NOT EXISTS(SELECT 1 FROM workspace_members WHERE user_id=? AND access_mode='restricted')`, workspace, user, user).Scan(&r.MemberID, &r.MemberRevision)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("capture routine authority: %w", err)
 	}
 	if r.MemberRevision < 1 || (expected != nil && *expected != r) {
 		return nil, nil

@@ -644,17 +644,26 @@ func (c countingQuerier) QueryRowContext(ctx context.Context, query string, args
 	return c.q.QueryRowContext(ctx, query, args...)
 }
 
-// The step's recorded start names the person who started the routine, and
-// nobody for a schedule's fire, whoever pressed "run now".
-func TestRoutineStepMetadataNamesTheStarter(t *testing.T) {
-	for _, tc := range []struct {
-		via  TriggeredVia
-		user string
+// The step's recorded start names the person who started the routine. Only the
+// host's own schedule fire has none; a trigger the caller merely claimed, a
+// deferred start and a nested routine keep the person.
+func TestRoutineStepNamesThePersonWhoStartedIt(t *testing.T) {
+	for name, tc := range map[string]struct {
+		in   RunInput
 		want any
-	}{{TriggeredViaManual, "person", "person"}, {TriggeredViaCallPipeline, "person", "person"}, {TriggeredViaSchedule, "person", nil}, {TriggeredViaWebhook, "", nil}} {
-		got := routineStepMetadata(AgentStepRequest{PipelineID: "p", PipelineRunID: "r", StepID: "s", TriggeredVia: tc.via, InvokingUserID: tc.user})
-		if got[runauthority.StarterKey] != tc.want || got["pipeline_run_id"] != "r" {
-			t.Errorf("%s: %v", tc.via, got)
+	}{
+		"own start":        {RunInput{InvokingUserID: "person", TriggeredVia: TriggeredViaManual}, "person"},
+		"claimed schedule": {RunInput{InvokingUserID: "person", TriggeredVia: TriggeredViaSchedule, TriggeredByID: "psch_1"}, "person"},
+		"schedule run now": {RunInput{InvokingUserID: "person", TriggeredVia: TriggeredViaSchedule, TriggeredByID: "psch_1", ArtifactScheduleID: "psch_1"}, nil},
+		"cron":             {RunInput{TriggeredVia: TriggeredViaSchedule, TriggeredByID: "psch_1", ArtifactScheduleID: "psch_1"}, nil},
+		"webhook":          {RunInput{TriggeredVia: TriggeredViaWebhook}, nil},
+	} {
+		nested := buildNestedRunInput(tc.in, &Pipeline{}, nil, nil, "parent", 0, nil, 1)
+		for kind, in := range map[string]RunInput{"direct": tc.in, "nested": nested, "nested twice": buildNestedRunInput(nested, &Pipeline{}, nil, nil, "child", 0, nil, 2)} {
+			got := routineStepMetadata(AgentStepRequest{PipelineRunID: "r", StartedByUserID: in.startedByUser()})
+			if got[runauthority.StarterKey] != tc.want || got["pipeline_run_id"] != "r" {
+				t.Errorf("%s, %s: %v", name, kind, got)
+			}
 		}
 	}
 }
