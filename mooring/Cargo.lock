@@ -243,6 +243,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "mooring-gridcraft"
+version = "0.1.0"
+dependencies = [
+ "mooring-collab",
+ "mooring-core",
+ "mooring-protocol",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "mooring-protocol"
 version = "0.1.0"
 dependencies = [
