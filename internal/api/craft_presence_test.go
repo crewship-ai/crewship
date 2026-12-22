@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/crewship-ai/crewship/internal/craftagent"
 	"github.com/crewship-ai/crewship/internal/mooring"
 )
 
@@ -190,6 +191,73 @@ func TestCraftNativeWakeAfterRevocationDeliversNothingLive(t *testing.T) {
 		craftNativeWakeAfterRevocation(t, s.f.rig, s.m.human, s.human, admission.SessionToken, s.f.a.HumanUserID,
 			mooring.EditLeaseScope{WorkspaceID: s.f.a.WorkspaceID, ArtifactID: "sheet-own"}, "sheet_agent_presence_snapshot")
 	})
+}
+
+// craftNativeFrameHook runs once, right after the named frame was written.
+type craftNativeFrameHook struct {
+	http.ResponseWriter
+	event string
+	after func()
+	once  sync.Once
+}
+
+func (w *craftNativeFrameHook) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+
+func (w *craftNativeFrameHook) Write(p []byte) (int, error) {
+	n, err := w.ResponseWriter.Write(p)
+	if strings.HasPrefix(string(p), "event: "+w.event+"\n") {
+		w.once.Do(w.after)
+	}
+	return n, err
+}
+
+// One pass of a stream can send several frames. Authority that ends after the
+// first one also stops the agent version waiting behind it.
+func TestCraftNativeRevocationBetweenFramesStopsTheAgentVersion(t *testing.T) {
+	run := func(t *testing.T, f *pagesTransferRig, m *craftNativeHTTP, ctx context.Context, token, user, page, first string, revoke bool) {
+		outcome, err := json.Marshal(craftagent.Outcome{Status: craftagent.StatusSaved, PageID: page, Version: 2,
+			Editor: &craftagent.HandoffEvent{Type: craftagent.HandoffEventType, PageID: page, Version: "2", BaseVersion: "1", Mode: craftagent.HandoffLease}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		next := craftNativeOpenStreamHandler(t, f, ctx, token, func(w http.ResponseWriter, r *http.Request) {
+			r.SetPathValue("slug", "@"+page)
+			m.eventsOnTick(&craftNativeFrameHook{ResponseWriter: w, event: first, after: func() {
+				if _, err := f.db.Exec(`INSERT INTO craft_agent_requests(workspace_id,page_id,run_id,request_id,agent_id,tool,call_sha256,state,claim_until,base_version,version,outcome)
+					VALUES(?,?,'run','between-frames','agent','craft_sheet_apply',?,'done',0,1,2,?)`, f.wsID, page, strings.Repeat("a", 64), string(outcome)); err != nil {
+					t.Error(err)
+				}
+				if revoke {
+					if _, err := f.db.Exec(`UPDATE user_sessions SET revoked_at='2026-10-27T00:00:00Z' WHERE user_id=?`, user); err != nil {
+						t.Error(err)
+					}
+				}
+			}}, r, make(chan time.Time))
+		})
+		if event, _ := next(); event != first {
+			t.Fatalf("first frame: %s", event)
+		}
+		want := craftAgentVersionEvent
+		if revoke {
+			want = "session_retired"
+		}
+		if event, data := next(); event != want {
+			t.Fatalf("after %s: %s %v, want %s", first, event, data, want)
+		}
+	}
+	for name, revoke := range map[string]bool{"access holds": false, "access ended": true} {
+		t.Run("document, "+name, func(t *testing.T) {
+			f, m, ctx := craftNativeHTTPFixture(t)
+			token, _ := craftNativeIssued(t, m, ctx)
+			run(t, f, m, ctx, token, f.userID, "native-page", "lease", revoke)
+		})
+		t.Run("Sheet in a chat, "+name, func(t *testing.T) {
+			s := newSheetITScenario(t)
+			s.send("Change B8", true)
+			admission := s.realtimeAdmission()
+			run(t, s.f.rig, s.m.human, s.human, admission.SessionToken, s.f.a.HumanUserID, "sheet-own", "sheet_agent_presence_snapshot", revoke)
+		})
+	}
 }
 
 func TestCraftNativeTakeoverRequestWakesTheHolder(t *testing.T) {

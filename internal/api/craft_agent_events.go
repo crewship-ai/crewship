@@ -92,8 +92,8 @@ func (c *craftAgentVersionCursor) wake() <-chan struct{} {
 }
 
 // announce sends every agent version committed since the last one announced.
-// The caller has just repeated the stream's authority. It returns false only
-// when the stream is gone.
+// send repeats the stream's authority before each frame. It returns false only
+// when the stream is gone or its authority ended.
 func (c *craftAgentVersionCursor) announce(ctx context.Context, send func(string, any) bool) bool {
 	if c == nil || c.m.pages == nil || c.m.pages.db == nil {
 		return true

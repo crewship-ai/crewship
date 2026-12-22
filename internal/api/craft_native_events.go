@@ -117,6 +117,15 @@ func (m *craftNativeHTTP) eventsOnTick(w http.ResponseWriter, r *http.Request, t
 		draft, reason := m.retirementFinding(r.Context(), entry)
 		send("session_retired", map[string]any{"delivery": "stopped", "reason": reason, "draft": draft})
 	}
+	// live repeats the stream's authority immediately before one frame. A pass
+	// may send several, with ledger reads and a slow client in between.
+	live := func(event string, value any) bool {
+		if _, e := m.bound(r); e != nil {
+			retire()
+			return false
+		}
+		return send(event, value)
+	}
 	if ticks == nil {
 		ticker := time.NewTicker(craftNativeEventInterval)
 		defer ticker.Stop()
@@ -124,7 +133,7 @@ func (m *craftNativeHTTP) eventsOnTick(w http.ResponseWriter, r *http.Request, t
 	}
 	agentVersions := m.agentVersionCursor(r.Context(), entry.scope, craftNativePrincipal(entry))
 	if entry.chatID != "" {
-		m.streamSheetPresence(r, entry, ticks, send, retire, agentVersions)
+		m.streamSheetPresence(r, entry, ticks, live, retire, agentVersions)
 		return
 	}
 	for {
@@ -169,7 +178,7 @@ func (m *craftNativeHTTP) eventsOnTick(w http.ResponseWriter, r *http.Request, t
 		if !send("lease", view) {
 			return
 		}
-		if !agentVersions.announce(r.Context(), send) {
+		if !agentVersions.announce(r.Context(), live) {
 			return
 		}
 		select {
@@ -184,6 +193,7 @@ func (m *craftNativeHTTP) eventsOnTick(w http.ResponseWriter, r *http.Request, t
 // streamSheetPresence runs only for admissions with verified private read of
 // the page and its chat. It uses the heartbeat to repeat both reader and run
 // authorization and to refresh the expiry displayed in a connected editor.
+// send repeats the reader's authority before every frame.
 func (m *craftNativeHTTP) streamSheetPresence(r *http.Request, entry *craftNativeSession, ticks <-chan time.Time, send func(string, any) bool, retire func(), agentVersions *craftAgentVersionCursor) {
 	scope := craftSheetPresenceScope{page: entry.scope, chat: entry.chatID}
 	var previous map[string]craftSheetPresenceEvent
