@@ -146,6 +146,12 @@ type pathChecker interface {
 	CheckPath(ctx context.Context, path string) error
 }
 
+// linkChecker is implemented by storage that can tell a link from what it
+// leads to (localfs.Provider.IsLink).
+type linkChecker interface {
+	IsLink(ctx context.Context, path string) bool
+}
+
 // refuseLinkedPath answers a request whose path goes through a link, before
 // anything about the folder behind it can be learned. The storage and the
 // container scripts refuse the change itself.

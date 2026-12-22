@@ -218,18 +218,38 @@ func cleanRel(path string) string {
 	return filepath.Clean(strings.TrimLeft(filepath.Clean(path), string(os.PathSeparator)))
 }
 
+// IsLink reports whether path itself is a symbolic link.
+func (p *Provider) IsLink(_ context.Context, path string) bool {
+	dir, leaf, err := p.openParent(path, false)
+	if err != nil {
+		return false
+	}
+	defer dir.Close()
+	st, err := dir.Lstat(leaf)
+	return err == nil && st.Mode()&os.ModeSymlink != 0
+}
+
 // newDirMode is the mode of folders created here: the agent's group writes
 // into them too.
 const newDirMode = 0775
 
 // openParent opens the folder that holds path, creating it when create is set,
-// and returns the last element of path.
+// and returns the last element of path. It says nothing about that element: it
+// may be a link that leads anywhere, and the caller decides what to do with it.
 func (p *Provider) openParent(path string, create bool) (*os.Root, string, error) {
-	unit, name, err := p.openPlace(path, create)
+	rel := cleanRel(path)
+	if !filepath.IsLocal(rel) {
+		return nil, "", fmt.Errorf("path traversal detected: %s", path)
+	}
+	if _, err := p.resolve(filepath.Dir(rel)); err != nil {
+		return nil, "", err
+	}
+	unit, err := p.openUnit(rel, create)
 	if err != nil {
 		return nil, "", err
 	}
 	defer unit.Close()
+	name := unit.in(rel)
 	var mode fs.FileMode
 	if create {
 		mode = newDirMode
@@ -245,7 +265,7 @@ func (p *Provider) openParent(path string, create bool) (*os.Root, string, error
 }
 
 // CheckPath returns safepath.ErrLink when a folder on the way to path is a
-// symbolic link. A folder that is missing or cannot be read is no objection.
+// symbolic link; path itself may be one. A folder that is missing or cannot be read is no objection.
 func (p *Provider) CheckPath(_ context.Context, path string) error {
 	dir, _, err := p.openParent(path, false)
 	if err == nil {

@@ -984,6 +984,10 @@ func (s *Server) holdsRunRecords(ctx context.Context, crewID, storageKey string)
 	if strings.Contains(rel, "/") {
 		return false
 	}
+	// A link holds nothing: a delete removes the link, a move refuses it.
+	if lc, ok := s.storage.(linkChecker); ok && lc.IsLink(ctx, storageKey) {
+		return false
+	}
 	children, err := s.storage.List(ctx, storageKey)
 	if err != nil {
 		// Unknown: refuse rather than risk the records.

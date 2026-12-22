@@ -148,16 +148,38 @@ func TestCrewFileOps_RefuseLinks(t *testing.T) {
 			}
 		})
 	}
-	t.Run("delete a link", func(t *testing.T) {
-		c, dir := linkedCrew(t)
-		if r := c.do("DELETE", "/crews/crewX/files/delete?path=crewX/alex/file.txt", "", nil); r.Code != http.StatusOK {
-			t.Errorf("%d %s", r.Code, r.Body)
-		}
-		if _, err := os.Lstat(filepath.Join(dir, "crewX/alex/file.txt")); !errors.Is(err, os.ErrNotExist) {
-			t.Errorf("the link is still there: %v", err)
-		}
-		targetsUntouched(t, dir, "delete a link")
-	})
+	// A link can always be removed, also one that leads out of the crew and one
+	// in the crew's root that leads to an agent's home.
+	for name, target := range map[string]string{
+		"crewX/alex/file.txt": "", "crewX/alex/other-crew": "../../crewY/sam/b.txt", "crewX/alex/outside": "/etc/hosts",
+		"crewX/home": "alex", "crewX/other-crew": "../crewY/sam",
+	} {
+		t.Run("delete "+name, func(t *testing.T) {
+			c, dir := linkedCrew(t)
+			other := filepath.Join(dir, "crewY/sam/b.txt")
+			if err := os.MkdirAll(filepath.Dir(other), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(other, []byte("other"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if target != "" {
+				if err := os.Symlink(target, filepath.Join(dir, name)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if r := c.do("DELETE", "/crews/crewX/files/delete?path="+name, "", nil); r.Code != http.StatusOK {
+				t.Errorf("%d %s", r.Code, r.Body)
+			}
+			if _, err := os.Lstat(filepath.Join(dir, name)); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("the link is still there: %v", err)
+			}
+			if body, err := os.ReadFile(other); err != nil || string(body) != "other" {
+				t.Errorf("the other crew's file: %q %v", body, err)
+			}
+			targetsUntouched(t, dir, "delete "+name)
+		})
+	}
 }
 
 // The same rule inside the crew container, where the scripts do the work.
@@ -188,6 +210,8 @@ func TestCrewFileScriptsRefuseLinks(t *testing.T) {
 		{"save below a linked folder", crewFileWriteScript, "", "alex/folder/new/x.txt", 7},
 		{"delete in a linked folder", crewFileDeleteScript, "", "alex/folder/x.txt", 7},
 		{"delete a link", crewFileDeleteScript, "", "alex/file.txt", 0},
+		{"delete a link out", crewFileDeleteScript, "", "alex/out", 0},
+		{"delete a link to a folder", crewFileDeleteScript, "", "alex/folder", 0},
 		{"delete a missing file", crewFileDeleteScript, "", "alex/none.txt", 0},
 		{"mkdir", crewFileOpScript + "\n# mkdir", "", "alex/new/deep", 0},
 		{"mkdir in a linked folder", crewFileOpScript + "\n# mkdir", "", "alex/folder/new", 7},
@@ -203,6 +227,10 @@ func TestCrewFileScriptsRefuseLinks(t *testing.T) {
 			if err := os.Symlink("none", filepath.Join(dir, "crewX/alex/dangling")); err != nil {
 				t.Fatal(err)
 			}
+			outside := t.TempDir()
+			if err := os.Symlink(outside, filepath.Join(dir, "crewX/alex/out")); err != nil {
+				t.Fatal(err)
+			}
 			out := filepath.Join(dir, "crewX")
 			op := c.script[strings.LastIndex(c.script, " ")+1:]
 			code := run(t, c.script, "OP="+op, "DEST="+filepath.Join(out, c.dest), "FENCE="+out, "DEST_FENCE="+out,
@@ -211,6 +239,9 @@ func TestCrewFileScriptsRefuseLinks(t *testing.T) {
 				t.Errorf("exit %d, want %d", code, c.code)
 			}
 			targetsUntouched(t, dir, c.name)
+			if _, err := os.Stat(outside); err != nil {
+				t.Errorf("%s changed a folder outside the crew: %v", c.name, err)
+			}
 		})
 	}
 }
