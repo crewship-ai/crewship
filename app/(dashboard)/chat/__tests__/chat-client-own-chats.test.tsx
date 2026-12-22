@@ -211,7 +211,8 @@ it("keeps the artifact with its unsent question while a colleague's chat is open
   const asked = (await panel()).dataset.session!
   threads["a-morgan"] = [...(threads["a-morgan"] ?? []), chat(asked, 28)]
   fireEvent.click(await screen.findByRole("button", { name: "colleague" }))
-  expect((await panel()).dataset).toMatchObject({ session: "colleague", page: "", initial: "" })
+  const other = (await panel()).dataset
+  expect([other.session, other.page ?? "", other.initial ?? ""]).toEqual(["colleague", "", ""])
   const store = useComposerStore.getState()
   expect(store.pageContexts[composerDraftKey("me", asked)]).toEqual({ slug: "header-app", version: 3 })
   expect(store.drafts[composerDraftKey("me", asked)]).toBe("What is this?")
@@ -227,5 +228,6 @@ it("gives an unsent question its artifact back after a reload, and only to its a
 it("shows nobody else's artifact in the same chat", async () => {
   useComposerStore.getState().setPageContext(composerDraftKey("someone-else", "mine"), { slug: "header-app", version: 3 })
   open("/chat/riley", "?session=mine")
-  expect((await panel()).dataset).toMatchObject({ session: "mine", page: "" })
+  const p = await panel()
+  expect([p.dataset.session, p.dataset.page ?? ""]).toEqual(["mine", ""])
 })

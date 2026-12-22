@@ -12,7 +12,7 @@ function open(width: number, touch: boolean) {
   vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(width)
   vi.spyOn(window, "matchMedia").mockImplementation(query => ({ matches: touch && query === "(pointer: coarse)", media: query, onchange: null, addEventListener: () => {}, removeEventListener: () => {}, addListener: () => {}, removeListener: () => {}, dispatchEvent: () => false }))
   render(<ArtifactFrame name="Quarterly plan" kind={{ kind: "word" }} layout="tablet" onHome={vi.fn()} onShare={vi.fn()}
-    caps={{ ...NO_FRAME_CAPABILITIES, access: "ok", status: { key: "free" }, agent: { ask: true } }}>
+    caps={{ ...NO_FRAME_CAPABILITIES, access: "ok", status: { key: "free" }, agent: { ask: { chatHref: () => "/chat" } } }}>
     <ArtifactHeader place="tools"><button type="button">Edit</button></ArtifactHeader>
     <ArtifactDrawerSection tab="comments" label="Comments"><p>Nothing yet</p></ArtifactDrawerSection>
   </ArtifactFrame>)

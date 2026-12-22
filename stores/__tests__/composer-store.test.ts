@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach } from "vitest"
+import { describe, it, expect, beforeEach, vi } from "vitest"
 import {
   composerDraftKey,
   useComposerStore,
@@ -219,9 +219,10 @@ describe("attachment ownership", () => {
 
 describe("the artifact of an unsent question", () => {
   const key = composerDraftKey("u1", "s1")
-  const stored = () => JSON.parse(localStorage.getItem("crewship-composer") ?? "{}").state
+  // The test setup's localStorage keeps nothing: what was written is read from its calls.
+  const stored = () => JSON.parse(vi.mocked(localStorage.setItem).mock.lastCall![1]).state
 
-  beforeEach(() => { localStorage.clear(); useComposerStore.setState({ drafts: {}, pageContexts: {} }) })
+  beforeEach(() => { useComposerStore.setState({ drafts: {}, pageContexts: {} }) })
 
   it("is stored beside the draft until it is settled", () => {
     useComposerStore.getState().setDraft(key, "What is this?")
@@ -233,7 +234,7 @@ describe("the artifact of an unsent question", () => {
   })
 
   it("reads what an older version of the app stored, which had no artifacts", async () => {
-    localStorage.setItem("crewship-composer", JSON.stringify({ state: { modelId: null, drafts: { [key]: "Hello" } }, version: 0 }))
+    vi.mocked(localStorage.getItem).mockReturnValueOnce(JSON.stringify({ state: { modelId: null, drafts: { [key]: "Hello" } }, version: 0 }))
     await useComposerStore.persist.rehydrate()
     expect(useComposerStore.getState()).toMatchObject({ drafts: { [key]: "Hello" }, pageContexts: {} })
   })
