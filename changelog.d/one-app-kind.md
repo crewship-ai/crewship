@@ -3,3 +3,7 @@
 - **Share lists each person once.** The row shows the strongest access and names the other ways in, such as a workspace role.
 - **An unsupported browser no longer says "Not connected" above a Sheet or Word document.** Only the sentence that names a supported browser is shown.
 - **An App shown as a static view no longer reports the state of data it does not show.** Its header says Static view; Sources still lists the data.
+- **An unsent "Ask in chat" question keeps its artifact.** The artifact, its version and the question stay together through other chats and a reload until the question is sent, so it never goes out as an ordinary message.
+- **Share says which version of a deck or design readers see,** and that they see nothing until one is shared.
+- **A Word document on a phone recovers from a failed read.** It offers another try instead of leaving the readable view for the rest of the visit.
+- **Copy link confirms the copy** and shows the link when the browser refuses it, as it does over plain HTTP.

@@ -7,6 +7,7 @@ import type { DesignEditorFrameState } from "@/components/features/artifacts-des
 import { readablePeerFill } from "@/components/features/artifacts-design/peer-colors"
 import type { FrameAction, FrameStatus } from "../../frame"
 import type { ResolvedKind } from "../../kinds"
+import type { ShareVersionState } from "../../sharing/share-version"
 import { designFrameStatus } from "./design-status"
 
 const DesignEditor = dynamic(() => import("@/components/features/artifacts-design/design-editor").then(module => module.DesignEditor), { ssr: false })
@@ -20,6 +21,10 @@ export interface KindFrameReport {
   version?: number
   presence?: React.ReactNode
   actions?: FrameAction[]
+  /** For Share: the versions, when this person may choose the shared one there. */
+  share?: ShareVersionState
+  /** The version readers see, 0 for none, when the body knows it sooner than the list. */
+  sharedVersion?: number
   /** What the body found the artifact to be, once it read it (a project that is a design system is a Design library). */
   kind?: ResolvedKind
 }
@@ -45,11 +50,11 @@ export function DesignBody({ workspaceId, slug, version, onFrame }: { workspaceI
   const [accessOpen, setAccessOpen] = React.useState(false)
   const status = state ? designFrameStatus(state) : null
   const canEdit = state?.canEdit === true
-  const key = JSON.stringify([status, canEdit, state?.peers ?? [], state?.version])
+  const key = JSON.stringify([status, canEdit, state?.peers ?? [], state?.version, state?.sharedVersion])
   const report = React.useRef(onFrame); report.current = onFrame
   React.useEffect(() => {
     report.current({
-      canEdit, status, version: state?.version,
+      canEdit, status, version: state?.version, sharedVersion: state?.sharedVersion,
       presence: state?.peers.length ? <DesignPresence peers={state.peers} /> : undefined,
       // Only an owner or administrator changes grants; the dialog itself asks the server and says so otherwise.
       actions: state?.ready && !state.readOnly ? [{ id: "design-access", label: "Design access…", icon: UserCog, onSelect: () => setAccessOpen(true) }] : [],

@@ -100,19 +100,29 @@ function HistoryPresence({ onChange }: { onChange: (present: boolean) => void })
  * keeps their place. Any answer but a new text (access ended, a failed read)
  * replaces it, and another person or document never sees it. A Word file has no
  * such text, only its own format: `onNoText` then lets the body show the editor.
+ * A read that failed is not that: it offers another try, and the editor only by choice.
  */
 function WordReader({ workspaceId, item, version, onNoText }: { workspaceId: string; item: LibraryItem; version?: string; onNoText: () => void }) {
   const userId = useSessionSafe()?.data?.user?.id ?? null
   const target = React.useMemo(() => item.pageId ? { workspaceId, pageId: item.pageId, type: "document" as const, mode: "latest" as const } : null, [workspaceId, item.pageId])
-  const { read } = useDocumentViewerRead({ workspaceId, chatId: "artifacts-library", currentUserId: userId, activationKey: `library:${item.slug}:phone:${version ?? ""}`, target, enabled: target !== null })
+  const { read, refresh } = useDocumentViewerRead({ workspaceId, chatId: "artifacts-library", currentUserId: userId, activationKey: `library:${item.slug}:phone:${version ?? ""}`, target, enabled: target !== null })
   const scope = JSON.stringify([userId, workspaceId, item.pageId])
   const shown = React.useRef<{ scope: string; content: SavedDocumentBody } | null>(null)
   if (read.status === "ready") shown.current = { scope, content: read.content }
   else if (read.status !== "loading" || shown.current?.scope !== scope) shown.current = null
   const content = shown.current?.content
-  const noText = userId !== null && target !== null && (read.status === "unavailable" || read.status === "error")
+  const known = userId !== null && target !== null
+  const noText = known && read.status === "unavailable" && read.noDocument === true
+  const failed = known && !noText && (read.status === "unavailable" || read.status === "error")
   React.useEffect(() => { if (noText) onNoText() }, [noText, onNoText])
   if (!content && (read.status === "loading" || noText)) return <div aria-busy="true" className="m-3 h-40 animate-pulse rounded-card border bg-muted/40" />
+  if (!content && failed) return <div role="alert" className="m-3 grid justify-items-start gap-3 rounded-card border border-dashed p-4 text-sm">
+    <p>The saved text could not be loaded. Nothing in the document changed.</p>
+    <div className="flex flex-wrap gap-2">
+      <Button type="button" size="sm" variant="outline" className="coarse:min-h-[44px]" onClick={refresh}>Try again</Button>
+      <Button type="button" size="sm" variant="ghost" className="coarse:min-h-[44px]" onClick={onNoText}>Open the full page view</Button>
+    </div>
+  </div>
   if (!content) return <p role="status" className="m-3 rounded-card border border-dashed p-4 text-sm text-muted-foreground">
     You can&apos;t read this document.
   </p>

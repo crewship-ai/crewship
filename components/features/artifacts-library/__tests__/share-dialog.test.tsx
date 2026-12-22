@@ -233,6 +233,16 @@ it.each([
   expect(screen.queryByText(/interactive apps/)).toBeNull()
 })
 
+it.each([
+  { kind: "slides" }, { kind: "design" }, { kind: "project", designSystem: true },
+] as const)("says which version of $kind readers see, and that without one they see nothing", over => {
+  const { unmount } = renderDialog(item({ projectBacked: true, ownedByMe: true, sharedVersion: 2, ...over }))
+  expect(screen.getByText("Readers see only the shared version (v2).")).toBeTruthy()
+  unmount()
+  renderDialog(item({ projectBacked: true, ownedByMe: true, sharedVersion: null, ...over }))
+  expect(screen.getByText("No version is shared yet, so readers can’t open it. Share one in Version history.")).toBeTruthy()
+})
+
 it("sends a named workspace member’s Read grant for an App without granting workspace access", async () => {
   flags.mock = false
   serve([])

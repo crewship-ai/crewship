@@ -37,6 +37,8 @@ export function ShareDialog({ workspaceId, item: listed, open, onOpenChange, ver
   // The open project knows its shared version sooner than the library's list does.
   const item = versions ? { ...listed, sharedVersion: versions.shared || null } : listed
   const app = item.projectBacked && kindOf(item).kind === "app"
+  // Slides and Designs are read in their shared version too.
+  const pinned = item.projectBacked && !app && !versions
   const close = () => onOpenChange(false)
   return <CreateSurface open={open} onOpenChange={onOpenChange} size="md" restoreOpenerFocus>
     <CreateSurfaceHeader icon={Share2} title={`Share “${item.name}”`} description="Choose who in this workspace can open it, and how." onClose={close} />
@@ -45,6 +47,10 @@ export function ShareDialog({ workspaceId, item: listed, open, onOpenChange, ver
       {open && app && <p className="mb-3 text-xs text-muted-foreground">
         {!versions && <>{item.sharedVersion ? `Readers see only the shared version (v${item.sharedVersion}).` : "The owner must share a version before readers can open it."}{" "}</>}
         {item.private ? "Guests can’t access private apps." : "For guest access, select the guest by name and choose Read. Guests see a static view: an app’s own code doesn’t run for them."}
+      </p>}
+      {open && pinned && <p className="mb-3 text-xs text-muted-foreground">
+        {item.sharedVersion ? `Readers see only the shared version (v${item.sharedVersion}).`
+          : `No version is shared yet, so readers can’t open it. ${item.ownedByMe ? "Share one in Version history." : "Its owner must share one first."}`}
       </p>}
       {open && <ShareBody key={`${humanId ?? ""}:${workspaceId}:${item.slug}`} workspaceId={workspaceId} item={item} />}
     </CreateSurfaceBody>

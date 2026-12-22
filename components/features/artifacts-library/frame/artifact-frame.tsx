@@ -15,6 +15,10 @@ import { KINDS, type ResolvedKind } from "../kinds"
 import { KindTile } from "../kind-tile"
 import { AccessGate } from "./access-gate"
 import { AgentDrawer, agentModes } from "./agent-drawer"
+import { CreateSurface, CreateSurfaceBody, CreateSurfaceFooter, CreateSurfaceHeader } from "@/components/layout/create-surface"
+import { Input } from "@/components/ui/input"
+import { copyToClipboard } from "@/lib/clipboard"
+import { toast } from "@/lib/toast"
 import { FrameContext, type HeaderMenu, type HeaderRoom, type SectionMeta } from "./frame-context"
 import { statusInfo, STATUS_INFO_ICON, type FrameStatus } from "./status"
 import { COMMON_TABS, type FrameAction, type FrameCapabilities, type FrameLayout } from "./types"
@@ -257,11 +261,17 @@ export function ArtifactFrame({ name, kind, folder, trail, caps, onHome, href, o
   const own = [...menus.values()].flatMap(menu => menu.actions)
   const ownComments = [...menus.values()].some(menu => menu.comments)
   const versionOpensHistory = [...menus.values()].some(menu => menu.history)
+  // Over plain HTTP, or with the clipboard refused, the link is shown to copy by hand.
+  const [linkToCopy, setLinkToCopy] = React.useState<string | null>(null)
+  const copyLink = async (link: string) => {
+    if (await copyToClipboard(link)) toast.success("Link copied")
+    else setLinkToCopy(link)
+  }
   // Everything the header row does not show. A short row leaves the drawer's tabs to the menu, so the name keeps its room.
   const actions: FrameAction[] = ok ? [
     ...(short || ownComments ? tabs.filter(tab => short ? tab.id !== "history" && tab.id !== "info" : tab.id === "comments").map(tab => ({ id: `tab-${tab.id}`, label: tab.id === "agent" ? "Ask an agent" : tab.label, icon: tab.icon, onSelect: () => setDrawer(tab.id) })) : []),
     ...own.map((action, index) => index === 0 && (short || ownComments) ? { ...action, separated: true } : action),
-    ...(href ? [{ id: "copy-link", label: "Copy link", icon: Link2, separated: own.length > 0 || short || ownComments, onSelect: () => { void navigator.clipboard?.writeText(new URL(href, window.location.origin).toString()).catch(() => {}) } }] : []),
+    ...(href ? [{ id: "copy-link", label: "Copy link", icon: Link2, separated: own.length > 0 || short || ownComments, onSelect: () => { void copyLink(new URL(href, window.location.origin).toString()) } }] : []),
     ...(caps.actions ?? []).map((action, index) => index === 0 ? { ...action, separated: true } : action),
     ...(sections.has("history") ? [{ id: "history", label: "Version history", icon: History, onSelect: () => setDrawer("history"), separated: !(caps.actions?.length) }] : []),
     ...(tabs.some(tab => tab.id === "info") ? [{ id: "info", label: "Info", icon: Info, onSelect: () => setDrawer("info") }] : []),
@@ -356,5 +366,12 @@ export function ArtifactFrame({ name, kind, folder, trail, caps, onHome, href, o
   </>
   return <FrameContext.Provider value={context}>
     {panel ? <section ref={setPanelNode} aria-label="Artifact viewer" className="flex h-full w-full min-w-0 flex-col overflow-hidden bg-background">{frame}</section> : frame}
+    <CreateSurface open={linkToCopy !== null} onOpenChange={next => { if (!next) setLinkToCopy(null) }} size="sm">
+      <CreateSurfaceHeader icon={Link2} title="Copy link" description="This browser did not let the page copy it. Select the link and copy it." onClose={() => setLinkToCopy(null)} />
+      <CreateSurfaceBody>
+        <Input aria-label="Link to this artifact" readOnly value={linkToCopy ?? ""} onFocus={event => event.currentTarget.select()} />
+      </CreateSurfaceBody>
+      <CreateSurfaceFooter hint={null} onCancel={() => setLinkToCopy(null)} cancelLabel="Done" />
+    </CreateSurface>
   </FrameContext.Provider>
 }
