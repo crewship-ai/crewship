@@ -294,39 +294,13 @@ func (p *Provider) Read(_ context.Context, path string) (io.ReadCloser, error) {
 	return f, nil
 }
 
-// ErrGuardedFile is returned by ReadGuarded when the opened file is one of the
-// guarded files.
+// ErrGuardedFile is returned by ReadDirect and ReadPlain when the opened file
+// is one of the guarded files.
 var ErrGuardedFile = errors.New("guarded file")
 
-// ReadGuarded opens the file at path like Read, then refuses it with
-// ErrGuardedFile when it matches the identity of a protected name at an agent
-// root or a run's output directory.
-//
-// The comparison is by file identity (device and inode) of the descriptor
-// that was opened, so it holds whatever name reached the file: the guarded
-// name, a symbolic link, a hard link, or a link swapped in between the path
-// check and the open. A failure to inspect the protected directories or their
-// candidates stops the read.
-func (p *Provider) ReadGuarded(ctx context.Context, path string, names []string) (io.ReadCloser, error) {
-	root, rel, err := p.openRoot(path, false)
-	if err != nil {
-		return nil, err
-	}
-	defer root.Close()
-	f, err := openRegular(root, rel, path)
-	if err != nil {
-		return nil, err
-	}
-	if err := refuseGuarded(ctx, root, f, names); err != nil {
-		_ = f.Close()
-		return nil, err
-	}
-	return f, nil
-}
-
-// ReadPlain is ReadGuarded for a caller that decided access by path and hands
-// the bytes to a wider audience: every link is refused with safepath.ErrLink,
-// so the file served is the one the path names.
+// ReadPlain is ReadDirect for a caller that hands the bytes to a wider
+// audience than the crew: a file with another name (a hard link) is refused as
+// well, so the file served is the one the path names.
 func (p *Provider) ReadPlain(ctx context.Context, path string, names []string) (io.ReadCloser, error) {
 	base, err := os.OpenRoot(p.basePath)
 	if err != nil {
@@ -351,8 +325,14 @@ func (p *Provider) ReadPlain(ctx context.Context, path string, names []string) (
 	return f, nil
 }
 
-// ReadDirect is ReadGuarded without following a symbolic link: one at path or
-// on the way to it is refused with safepath.ErrLink. A hard link is served.
+// ReadDirect opens the file at path without following a symbolic link: one at
+// path or on the way to it is refused with safepath.ErrLink. It then refuses
+// the file with ErrGuardedFile when it matches the identity of a protected
+// name at an agent root or a run's output directory.
+//
+// That comparison is by file identity (device and inode) of the descriptor
+// that was opened, so it holds for a hard link too. A failure to inspect the
+// protected directories or their candidates stops the read.
 func (p *Provider) ReadDirect(ctx context.Context, path string, names []string) (io.ReadCloser, error) {
 	unit, name, err := p.openPlace(path, false)
 	if err != nil {
@@ -370,6 +350,17 @@ func (p *Provider) ReadDirect(ctx context.Context, path string, names []string) 
 		}
 	}
 	return f, nil
+}
+
+// LinkTarget returns the path that path leads to through symbolic links, when
+// it exists and lies in the same storage unit. Who may read it is a separate
+// decision: the answer is a name, not a permission.
+func (p *Provider) LinkTarget(path string) (string, bool) {
+	rel, err := p.resolve(path)
+	if err != nil || rel == cleanRel(path) {
+		return "", false
+	}
+	return filepath.ToSlash(rel), true
 }
 
 // refuseGuarded returns ErrGuardedFile when f is one of the guarded files.
