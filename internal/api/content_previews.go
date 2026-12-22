@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"sync"
 	"time"
 
 	"github.com/crewship-ai/crewship/internal/contentpreview"
@@ -47,6 +48,9 @@ type contentPreviews struct {
 	logger  *slog.Logger
 	enabled bool
 	queue   chan contentPreviewSource
+	// queued holds what is in the queue or being admitted, so that a gallery
+	// asking again while the worker is busy does not fill it with repeats.
+	queued sync.Map
 	// render and timeout are replaced in tests.
 	render  func(context.Context, []byte) ([]byte, error)
 	timeout time.Duration
@@ -64,9 +68,13 @@ func (p *contentPreviews) request(s contentPreviewSource) {
 	if p == nil || !p.enabled {
 		return
 	}
+	if _, waiting := p.queued.LoadOrStore(s, true); waiting {
+		return
+	}
 	select {
 	case p.queue <- s:
 	default:
+		p.queued.Delete(s)
 	}
 }
 
@@ -123,6 +131,7 @@ func (p *contentPreviews) sweep(ctx context.Context) error {
 
 // admit records a pending preview unless this content already has one.
 func (p *contentPreviews) admit(ctx context.Context, s contentPreviewSource) error {
+	defer p.queued.Delete(s)
 	now := tsformat.Format(time.Now())
 	// The page may be gone by now; then there is nothing to prepare.
 	_, err := p.db.ExecContext(ctx, `INSERT INTO content_previews(workspace_id,source_sha256,renderer,page_id,created_at,updated_at)

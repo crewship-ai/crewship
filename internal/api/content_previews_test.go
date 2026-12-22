@@ -282,6 +282,37 @@ func TestContentPreviewWorkerContinuesAfterARestart(t *testing.T) {
 	}
 }
 
+func TestContentPreviewQueuesEachSourceOnce(t *testing.T) {
+	rig := newContentPreviewRig(t)
+	p := rig.d.previews
+	for range 3 {
+		if code, out := rig.get(t, rig.owner); code != 200 || out.State != "pending" {
+			t.Fatalf("%d %+v", code, out)
+		}
+	}
+	if len(p.queue) != 1 {
+		t.Fatalf("%d queued", len(p.queue))
+	}
+	// A request that found the queue full is not remembered as waiting, and
+	// neither is one the worker has admitted.
+	p.queue = make(chan contentPreviewSource, 1)
+	first, second := contentPreviewSource{"w", "p", "1"}, contentPreviewSource{"w", "p", "2"}
+	p.request(first)
+	p.request(second)
+	if err := p.admit(t.Context(), <-p.queue); err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range []contentPreviewSource{second, first} {
+		p.request(s)
+		if len(p.queue) != 1 {
+			t.Fatalf("%+v was not queued again", s)
+		}
+		if err := p.admit(t.Context(), <-p.queue); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 func TestContentPreviewSweep(t *testing.T) {
 	rig := newContentPreviewRig(t)
 	rig.ready(t, rig.owner, "2", "private")

@@ -19,6 +19,11 @@ const (
 
 func testBook(t *testing.T, parts map[string]string) []byte {
 	t.Helper()
+	return testBookAs(t, zip.Deflate, parts)
+}
+
+func testBookAs(t *testing.T, method uint16, parts map[string]string) []byte {
+	t.Helper()
 	all := map[string]string{
 		"xl/workbook.xml":            `<workbook ` + testMain + `><sheets><sheet name="Budget" sheetId="1" r:id="rId1"/></sheets></workbook>`,
 		"xl/_rels/workbook.xml.rels": `<Relationships><Relationship Id="rId1" Type="` + testRel + `worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="` + testRel + `sharedStrings" Target="sharedStrings.xml"/></Relationships>`,
@@ -29,7 +34,7 @@ func testBook(t *testing.T, parts map[string]string) []byte {
 	var out bytes.Buffer
 	zw := zip.NewWriter(&out)
 	for name, text := range all {
-		w, err := zw.Create(name)
+		w, err := zw.CreateHeader(&zip.FileHeader{Name: name, Method: method})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -123,7 +128,7 @@ func TestRenderSheetBoundsItsOutput(t *testing.T) {
 
 func TestRenderSheetRefusals(t *testing.T) {
 	one := testSheet(`<row r="1"><c r="A1"><v>1</v></c></row>`)
-	stringCell := testSheet(`<row r="1"><c r="A1" t="s"><v>0</v></c></row>`)
+	stringCell := testSheet(`<row r="1"><c r="A1" t="s"><v>9999</v></c></row>`)
 	for name, tc := range map[string]struct {
 		data []byte
 		want error
@@ -137,7 +142,8 @@ func TestRenderSheetRefusals(t *testing.T) {
 		"external sheet": {testBook(t, map[string]string{"xl/worksheets/sheet1.xml": one,
 			"xl/_rels/workbook.xml.rels": `<Relationships><Relationship Id="rId1" TargetMode="External" Type="` + testRel + `worksheet" Target="https://example.test/a.xml"/></Relationships>`}), ErrUnsupported},
 		"zip bomb":       {testBook(t, map[string]string{"xl/worksheets/sheet1.xml": one, "xl/media/a.bin": strings.Repeat("\x00", 80<<20)}), ErrTooLarge},
-		"strings part":   {testBook(t, map[string]string{"xl/worksheets/sheet1.xml": stringCell, "xl/sharedStrings.xml": `<sst><!--` + noise(sheetPart) + `--><si><t>late</t></si></sst>`}), ErrTooLarge},
+		"strings part":   {testBook(t, map[string]string{"xl/worksheets/sheet1.xml": stringCell, "xl/sharedStrings.xml": `<sst>` + strings.Repeat(`<si><t>`+noise(64<<10)+`</t></si>`, sheetPart>>16) + `</sst>`}), ErrTooLarge},
+		"workbook part":  {testBook(t, map[string]string{"xl/worksheets/sheet1.xml": one, "xl/workbook.xml": `<workbook>` + strings.Repeat(`<a>`+noise(1000)+`</a>`, bookPart/1000) + `</workbook>`}), ErrTooLarge},
 		"larger than 20": {make([]byte, MaxSource+1), ErrTooLarge},
 	} {
 		if _, err := RenderSheet(t.Context(), tc.data); !errors.Is(err, tc.want) {
