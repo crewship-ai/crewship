@@ -33,6 +33,9 @@ CREATE TABLE artifact_version_files (
  FOREIGN KEY(workspace_id,page_id,version) REFERENCES artifact_versions(workspace_id,page_id,version) ON DELETE CASCADE,
  FOREIGN KEY(workspace_id,page_id,sha256) REFERENCES artifact_file_blobs(workspace_id,page_id,sha256)
 );
+-- Deleting a Page checks every blob against this table. The digest leads: it is
+-- the one column of that key the primary key cannot narrow by.
+CREATE INDEX idx_artifact_version_files_digest ON artifact_version_files(sha256,workspace_id,page_id);
 CREATE TRIGGER artifact_file_blob_scope BEFORE INSERT ON artifact_file_blobs
 WHEN NOT EXISTS(SELECT 1 FROM pages WHERE id=NEW.page_id AND workspace_id=NEW.workspace_id)
 BEGIN SELECT RAISE(ABORT,'artifact page workspace mismatch'); END;
