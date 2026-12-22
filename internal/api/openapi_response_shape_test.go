@@ -108,6 +108,8 @@ var responseShapeContracts = []struct {
 	{name: "NativeCraftRenewal", pointer: "/components/schemas/NativeCraftRenewal", value: craftNativeRenewalResponse{}},
 	{name: "NativeCraftLease", pointer: "/components/schemas/NativeCraftLease", value: craftNativeLeaseResponse{}},
 	{name: "NativeCraftHolder", pointer: "/components/schemas/NativeCraftHolder", value: craftNativeHolderResponse{}},
+	{name: "NativeCraftPresence", pointer: "/components/schemas/NativeCraftPresence", value: craftPresenceResponse{}},
+	{name: "NativeCraftPresencePeer", pointer: "/components/schemas/NativeCraftPresencePeer", value: craftPresencePeer{}},
 	{name: "NativeCraftProposal", pointer: "/components/schemas/NativeCraftProposal", value: craftNativeProposalResponse{}},
 	{name: "NativeCraftProposalList", pointer: "/components/schemas/NativeCraftProposalList", value: craftNativeProposalListResponse{}},
 	{name: "NativeCraftVersionList", pointer: "/components/schemas/NativeCraftVersionList", value: craftNativeVersionsResponse{}},
