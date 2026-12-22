@@ -10,11 +10,9 @@ import (
 
 // The `slash` block has to survive the manifest, in both directions.
 //
-// RoutineSpec is a closed struct with no inline catch-all — only
-// RoutineStep has one — and the manifest decoder runs with
-// KnownFields(false). So an unmodelled top-level key is not an error and
-// not a warning: it is silently dropped. Two ways that bites, and the
-// second is the worse one:
+// RoutineSpec used to be a closed struct with no inline catch-all, so an
+// unmodelled top-level key was silently dropped. Two ways that bites, and
+// the second is the worse one:
 //
 //   - `crewship apply -f routine.yaml` reports success and the routine
 //     never appears in any palette;

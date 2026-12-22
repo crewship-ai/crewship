@@ -214,9 +214,8 @@ func Load(data []byte) (*Bundle, error) {
 	}
 
 	dec := yaml.NewDecoder(bytes.NewReader(data))
-	dec.KnownFields(false) // tolerate forward-compat fields with a warning later
 	out := &Bundle{}
-	for {
+	for number := 1; ; number++ {
 		// Peek as a raw node first so we can read apiVersion/kind
 		// before committing to a specific Go type — YAML can't
 		// dispatch by sibling field, so this is the canonical
@@ -257,122 +256,122 @@ func Load(data []byte) (*Bundle, error) {
 			}
 			if isLegacyBundle {
 				var doc Document
-				if err := raw.Decode(&doc); err != nil {
+				if err := decodeDocument(&raw, number, head.Kind, &doc); err != nil {
 					return nil, fmt.Errorf("decode Crew bundle document: %w", err)
 				}
 				out.Documents = append(out.Documents, doc)
 			} else {
 				var doc kinds.CrewDocument
-				if err := raw.Decode(&doc); err != nil {
+				if err := decodeDocument(&raw, number, head.Kind, &doc); err != nil {
 					return nil, fmt.Errorf("decode top-level Crew document: %w", err)
 				}
 				out.Crews = append(out.Crews, doc)
 			}
 		case KindAgent:
 			var doc kinds.AgentDocument
-			if err := raw.Decode(&doc); err != nil {
+			if err := decodeDocument(&raw, number, head.Kind, &doc); err != nil {
 				return nil, fmt.Errorf("decode Agent document: %w", err)
 			}
 			out.Agents = append(out.Agents, doc)
 		case KindIntegration:
 			var doc kinds.IntegrationDocument
-			if err := raw.Decode(&doc); err != nil {
+			if err := decodeDocument(&raw, number, head.Kind, &doc); err != nil {
 				return nil, fmt.Errorf("decode Integration document: %w", err)
 			}
 			out.Integrations = append(out.Integrations, doc)
 		case KindWorkspace:
 			var doc WorkspaceDocument
-			if err := raw.Decode(&doc); err != nil {
+			if err := decodeDocument(&raw, number, head.Kind, &doc); err != nil {
 				return nil, fmt.Errorf("decode Workspace document: %w", err)
 			}
 			out.Workspaces = append(out.Workspaces, doc)
 		case KindProject:
 			var doc kinds.ProjectDocument
-			if err := raw.Decode(&doc); err != nil {
+			if err := decodeDocument(&raw, number, head.Kind, &doc); err != nil {
 				return nil, fmt.Errorf("decode Project document: %w", err)
 			}
 			out.Projects = append(out.Projects, doc)
 		case KindLabel:
 			var doc kinds.LabelDocument
-			if err := raw.Decode(&doc); err != nil {
+			if err := decodeDocument(&raw, number, head.Kind, &doc); err != nil {
 				return nil, fmt.Errorf("decode Label document: %w", err)
 			}
 			out.Labels = append(out.Labels, doc)
 		case KindMilestone:
 			var doc kinds.MilestoneDocument
-			if err := raw.Decode(&doc); err != nil {
+			if err := decodeDocument(&raw, number, head.Kind, &doc); err != nil {
 				return nil, fmt.Errorf("decode Milestone document: %w", err)
 			}
 			out.Milestones = append(out.Milestones, doc)
 		case KindWorkflowTemplate:
 			var doc kinds.WorkflowTemplateDocument
-			if err := raw.Decode(&doc); err != nil {
+			if err := decodeDocument(&raw, number, head.Kind, &doc); err != nil {
 				return nil, fmt.Errorf("decode WorkflowTemplate document: %w", err)
 			}
 			out.WorkflowTemplates = append(out.WorkflowTemplates, doc)
 		case KindTriageRule:
 			var doc kinds.TriageRuleDocument
-			if err := raw.Decode(&doc); err != nil {
+			if err := decodeDocument(&raw, number, head.Kind, &doc); err != nil {
 				return nil, fmt.Errorf("decode TriageRule document: %w", err)
 			}
 			out.TriageRules = append(out.TriageRules, doc)
 		case KindRecurringIssue:
 			var doc kinds.RecurringIssueDocument
-			if err := raw.Decode(&doc); err != nil {
+			if err := decodeDocument(&raw, number, head.Kind, &doc); err != nil {
 				return nil, fmt.Errorf("decode RecurringIssue document: %w", err)
 			}
 			out.RecurringIssues = append(out.RecurringIssues, doc)
 		case KindSavedView:
 			var doc kinds.SavedViewDocument
-			if err := raw.Decode(&doc); err != nil {
+			if err := decodeDocument(&raw, number, head.Kind, &doc); err != nil {
 				return nil, fmt.Errorf("decode SavedView document: %w", err)
 			}
 			out.SavedViews = append(out.SavedViews, doc)
 		case KindRoutine:
 			var doc kinds.RoutineDocument
-			if err := raw.Decode(&doc); err != nil {
+			if err := decodeDocument(&raw, number, head.Kind, &doc); err != nil {
 				return nil, fmt.Errorf("decode Routine document: %w", err)
 			}
 			out.Routines = append(out.Routines, doc)
 		case KindFeatureFlag:
 			var doc kinds.FeatureFlagDocument
-			if err := raw.Decode(&doc); err != nil {
+			if err := decodeDocument(&raw, number, head.Kind, &doc); err != nil {
 				return nil, fmt.Errorf("decode FeatureFlag document: %w", err)
 			}
 			out.FeatureFlags = append(out.FeatureFlags, doc)
 		case KindInstanceSetting:
 			var doc kinds.InstanceSettingDocument
-			if err := raw.Decode(&doc); err != nil {
+			if err := decodeDocument(&raw, number, head.Kind, &doc); err != nil {
 				return nil, fmt.Errorf("decode InstanceSetting document: %w", err)
 			}
 			out.InstanceSettings = append(out.InstanceSettings, doc)
 		case KindRecipe:
 			var doc kinds.RecipeDocument
-			if err := raw.Decode(&doc); err != nil {
+			if err := decodeDocument(&raw, number, head.Kind, &doc); err != nil {
 				return nil, fmt.Errorf("decode Recipe document: %w", err)
 			}
 			out.Recipes = append(out.Recipes, doc)
 		case KindCrewTemplate:
 			var doc kinds.CrewTemplateDocument
-			if err := raw.Decode(&doc); err != nil {
+			if err := decodeDocument(&raw, number, head.Kind, &doc); err != nil {
 				return nil, fmt.Errorf("decode CrewTemplate document: %w", err)
 			}
 			out.CrewTemplates = append(out.CrewTemplates, doc)
 		case KindConnector:
 			var doc kinds.ConnectorDocument
-			if err := raw.Decode(&doc); err != nil {
+			if err := decodeDocument(&raw, number, head.Kind, &doc); err != nil {
 				return nil, fmt.Errorf("decode Connector document: %w", err)
 			}
 			out.Connectors = append(out.Connectors, doc)
 		case KindHook:
 			var doc kinds.HookDocument
-			if err := raw.Decode(&doc); err != nil {
+			if err := decodeDocument(&raw, number, head.Kind, &doc); err != nil {
 				return nil, fmt.Errorf("decode Hook document: %w", err)
 			}
 			out.Hooks = append(out.Hooks, doc)
 		case KindSkill:
 			var doc kinds.SkillDocument
-			if err := raw.Decode(&doc); err != nil {
+			if err := decodeDocument(&raw, number, head.Kind, &doc); err != nil {
 				return nil, fmt.Errorf("decode Skill document: %w", err)
 			}
 			// Inline body lands in spec.inline directly; path: bodies
@@ -382,13 +381,13 @@ func Load(data []byte) (*Bundle, error) {
 			out.Skills = append(out.Skills, doc)
 		case KindIssue:
 			var doc kinds.IssueDocument
-			if err := raw.Decode(&doc); err != nil {
+			if err := decodeDocument(&raw, number, head.Kind, &doc); err != nil {
 				return nil, fmt.Errorf("decode Issue document: %w", err)
 			}
 			out.Issues = append(out.Issues, doc)
 		case KindPage:
 			var doc kinds.PageDocument
-			if err := raw.Decode(&doc); err != nil {
+			if err := decodeDocument(&raw, number, head.Kind, &doc); err != nil {
 				return nil, fmt.Errorf("decode Page document: %w", err)
 			}
 			out.Pages = append(out.Pages, doc)

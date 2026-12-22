@@ -19,10 +19,9 @@ kind: Agent
 metadata: { name: A, slug: dup }
 spec:
   crew_slug: x
-  role: AGENT
+  agent_role: AGENT
   cli_adapter: CLAUDE_CODE
-  llm_provider: ANTHROPIC
-  llm_model: claude-haiku-4-5
+  llm: { provider: ANTHROPIC, model: claude-haiku-4-5 }
   tool_profile: CODING
   prompt: a
 ---
@@ -31,10 +30,9 @@ kind: Agent
 metadata: { name: B, slug: dup }
 spec:
   crew_slug: x
-  role: AGENT
+  agent_role: AGENT
   cli_adapter: CLAUDE_CODE
-  llm_provider: ANTHROPIC
-  llm_model: claude-haiku-4-5
+  llm: { provider: ANTHROPIC, model: claude-haiku-4-5 }
   tool_profile: CODING
   prompt: b
 `
@@ -113,10 +111,9 @@ kind: Agent
 metadata: { name: A, slug: alice }
 spec:
   crew_slug: x
-  role: AGENT
+  agent_role: AGENT
   cli_adapter: CLAUDE_CODE
-  llm_provider: ANTHROPIC
-  llm_model: m
+  llm: { provider: ANTHROPIC, model: m }
   tool_profile: CODING
   prompt: a
 ---
@@ -125,10 +122,9 @@ kind: Agent
 metadata: { name: B, slug: bob }
 spec:
   crew_slug: x
-  role: AGENT
+  agent_role: AGENT
   cli_adapter: CLAUDE_CODE
-  llm_provider: ANTHROPIC
-  llm_model: m
+  llm: { provider: ANTHROPIC, model: m }
   tool_profile: CODING
   prompt: b
 `

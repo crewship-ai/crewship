@@ -25,7 +25,7 @@ metadata: { name: My Crew, slug: my-crew }
 spec:
   agents:
     - slug: alice
-      role: AGENT
+      agent_role: AGENT
 `,
 		},
 		{
@@ -58,7 +58,7 @@ kind: Crew
 metadata: { name: My Crew, slug: my-crew }
 spec:
   credentials:
-    - slug: github-token
+    - env: GITHUB_TOKEN
 `,
 		},
 		{
@@ -131,7 +131,7 @@ kind: Agent
 metadata: { name: Alice, slug: alice }
 spec:
   crew_slug: my-crew
-  role: AGENT
+  agent_role: AGENT
 `
 	b, err := Load([]byte(y))
 	if err != nil {
@@ -155,7 +155,7 @@ kind: Integration
 metadata: { name: GitHub, slug: github }
 spec:
   crew_slug: my-crew
-  type: mcp
+  transport: stdio
 `
 	b, err := Load([]byte(y))
 	if err != nil {
@@ -192,14 +192,14 @@ kind: Agent
 metadata: { name: Bob, slug: bob }
 spec:
   crew_slug: legacy
-  role: AGENT
+  agent_role: AGENT
 ---
 apiVersion: crewship/v1
 kind: Integration
 metadata: { name: GitHub, slug: github }
 spec:
   crew_slug: legacy
-  type: mcp
+  transport: stdio
 `
 	b, err := Load([]byte(y))
 	if err != nil {
