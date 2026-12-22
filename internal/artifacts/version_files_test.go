@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -250,5 +251,27 @@ func TestAttachedFilesAreVisibleOnlyInTheSelectedVersion(t *testing.T) {
 	t.Cleanup(func() { _ = reopened.Close() })
 	if got := attachedPaths(t, NewVersionStore(reopened.DB, VersionOptions{Enabled: true}), k, 3); got != "a.jpg:a b.jpg:b" {
 		t.Fatalf("after restart %q", got)
+	}
+}
+
+func TestAttachedPathCharacters(t *testing.T) {
+	for _, name := range []string{"a.jpg", "fotky/Příliš žluťoučký kůň.jpg", "旅行/写真.png", "صورة.png", "🏖️ beach 👨‍👩‍👧.jpg", "a - b (1).pdf"} {
+		if err := checkAttachedPath(name); err != nil {
+			t.Errorf("%q: %v", name, err)
+		}
+	}
+	bad := []rune{0x00, '\t', '\n', '\r', 0x1B, 0x7F, 0x85, 0x061C, 0x200E, 0x200F, 0x202A, 0x202B, 0x202C, 0x202D, 0x202E, 0x2066, 0x2067, 0x2068, 0x2069}
+	for _, r := range bad {
+		for _, name := range []string{"photos/x" + string(r) + "gpj.exe", "dir" + string(r) + "/a.jpg"} {
+			err := checkAttachedPath(name)
+			if !errors.Is(err, ErrVersionInvalid) {
+				t.Errorf("%q: %v, want ErrVersionInvalid", name, err)
+				continue
+			}
+			// The message names the file and does not repeat the character.
+			if !strings.Contains(err.Error(), strconv.Quote(name)) || strings.ContainsRune(err.Error(), r) {
+				t.Errorf("%q: message %q", name, err)
+			}
+		}
 	}
 }
