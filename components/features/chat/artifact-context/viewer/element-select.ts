@@ -178,6 +178,31 @@ document.addEventListener("click",function(e){
 },true);
 })();`
 
+/** What this module's scripts and the sanitizer read from `document` or from an element that may be a form. */
+export const READ_FROM_DOCUMENT = new Set([
+  "addEventListener", "appendChild", "attributes", "childNodes", "children", "closest", "contains", "createElement", "doctype", "documentElement",
+  "firstChild", "getAttribute", "getAttributeNode", "getElementById", "hasAttribute", "hasChildNodes", "head", "body", "id", "insertBefore", "length",
+  "localName", "namespaceURI", "nextSibling", "nodeName", "nodeType", "nodeValue", "onerror", "onload", "ownerDocument", "parentNode", "querySelector", "querySelectorAll",
+  "removeAttribute", "removeAttributeNode", "removeChild", "scrollIntoView", "scrollTo", "setAttribute", "style", "tagName", "target", "textContent",
+])
+
+/**
+ * The author's document, safe to read. A form or an image becomes a property of
+ * `document`, and a field or an image a property of its form, under its name or
+ * id: `<img name="querySelectorAll">` would replace the method. Such a name goes,
+ * on these elements only; every other id stays for comments and page links.
+ */
+function parseAuthor(html: string): Document {
+  const doc = new DOMParser().parseFromString(html, "text/html")
+  for (const element of Document.prototype.querySelectorAll.call(doc, "button,embed,fieldset,form,iframe,img,input,object,output,select,textarea")) {
+    for (const name of ["id", "name"]) {
+      const value = Element.prototype.getAttribute.call(element, name)
+      if (value !== null && READ_FROM_DOCUMENT.has(value)) Element.prototype.removeAttribute.call(element, name)
+    }
+  }
+  return doc
+}
+
 /**
  * The screen with the project's own stylesheets written into it.
  * The frame has an opaque origin and no URL of its own, so a relative
@@ -193,7 +218,7 @@ export function inlineProjectAssets(html: string, path: string, files: Pick<Arti
     const file = target == null ? undefined : byPath.get(target)
     return file && (mediaType.test(file.media_type) || extension.test(file.path)) ? file : undefined
   }
-  const doc = new DOMParser().parseFromString(html, "text/html")
+  const doc = parseAuthor(html)
   let changed = false
   for (const link of doc.querySelectorAll("link[href]")) {
     if (!/(^|\s)stylesheet(\s|$)/i.test(link.getAttribute("rel") ?? "")) continue
@@ -245,15 +270,15 @@ function inertHtml(html: string, path: string, opts: PreviewDocumentOptions): st
     }
   })
   markVersionFiles(purifier, path, opts.versionFiles ?? [], opts.screens)
-  return purifier.sanitize(html, {
+  try { return purifier.sanitize(parseAuthor(html).documentElement.outerHTML, {
     WHOLE_DOCUMENT: true,
     // <use> draws an icon of this same document: the hook above leaves it fragments only.
     ADD_TAGS: ["style", "use"],
     FORBID_TAGS: ["script", "iframe", "frame", "object", "embed", "meta", "base", "link", "template"],
     FORBID_ATTR: ["srcset", "action", "formaction", "target", "download", "ping"],
-    // Comments anchor to ids such as #title, so none may be dropped as a clobbering name; no author code runs to be fooled by one.
+    // This would drop ids such as #title that comments anchor to. parseAuthor has removed the names that would reach the bridge.
     SANITIZE_DOM: false,
-  })
+  }) } catch { return null }
 }
 
 /**

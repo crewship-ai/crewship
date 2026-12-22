@@ -43,10 +43,15 @@ export function SharedArtifactPreview({ workspaceId, id, name, version, onDenied
     return () => controller.abort()
   }, [workspaceId, id, version, onDenied])
 
+  // A refused file asks again whether this version is still shared, before the next directory read does.
+  const recheck = () => void fetchArtifactProject(workspaceId, "@" + id, version).then(project => {
+    if (project.page_id !== id || project.shared_version !== version) onDenied(id, version)
+  }, error => { if (error instanceof ArtifactRequestError && [401, 403, 404].includes(error.status)) onDenied(id, version) })
+
   if (view === "loading") return <p role="status" className="text-sm text-muted-foreground">Opening shared version…</p>
   if (view === "unavailable") return <p role="alert" className="text-sm">The preview could not be loaded. Select Check again to retry.</p>
   if (view === "unsupported") return <PreviewUnavailable />
-  return <SharedScreens manifest={view.manifest} name={name} versionFiles={{ workspaceId, slug: "@" + id, version, files: view.attached_files }} />
+  return <SharedScreens manifest={view.manifest} name={name} versionFiles={{ workspaceId, slug: "@" + id, version, files: view.attached_files, onRefused: recheck }} />
 }
 
 function PreviewUnavailable() {

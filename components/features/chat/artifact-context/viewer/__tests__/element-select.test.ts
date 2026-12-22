@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest"
-import { ANCHOR_QUOTE_MAX, ANCHOR_QUOTE_SOURCE, anchorSelectorForId, buildPreviewDocument, inlineProjectAssets, isValidAnchorSelector, normalizeQuote, screenLabel, screenLabels, screensOf } from "../element-select"
+import { VERSION_FILES_BRIDGE } from "@/lib/pages/version-files"
+import { READ_FROM_DOCUMENT, ANCHOR_QUOTE_MAX, ANCHOR_QUOTE_SOURCE, anchorSelectorForId, buildPreviewDocument, inlineProjectAssets, isValidAnchorSelector, normalizeQuote, screenLabel, screenLabels, screensOf } from "../element-select"
 
 const page = "<!doctype html><html><head><title>x</title></head><body><h1 id=\"hero\">Hi</h1></body></html>"
 
@@ -29,6 +30,13 @@ describe("buildPreviewDocument", () => {
     const scripts = [...new DOMParser().parseFromString(doc, "text/html").querySelectorAll("script")]
     expect(scripts.map(script => script.getAttributeNames().map(name => [name, script.getAttribute(name)]))).toEqual([[["nonce", nonce]], [["nonce", nonce]]])
     expect(buildPreviewDocument(page, { selectMode: true, screens: [] })).not.toContain(nonce)
+  })
+  // A name the scripts start to read must join the list, or a field with that name replaces it.
+  it("protects every property its scripts read", () => {
+    const doc = buildPreviewDocument("<p>x</p>", { selectMode: true, screens: ["index.html"] })
+    const form = document.createElement("form")
+    const read = [...(doc.slice(doc.indexOf("<script")) + VERSION_FILES_BRIDGE).matchAll(/\.([a-zA-Z]+)/g)].map(match => match[1])
+    expect([...new Set(read)].filter(name => (name in document || name in form) && !READ_FROM_DOCUMENT.has(name))).toEqual([])
   })
   it("cannot be broken out of through a screen name", () => {
     const doc = buildPreviewDocument(page, { selectMode: false, screens: ["</script><script>alert(1)</script>.html"] })
