@@ -76,6 +76,8 @@ var fileBytesExemptHandlers = map[string]string{
 		"shared storage using os.Root and declaredSharedPath, which refuses the memory folder",
 	"AttachmentHandler.Download": "reads a content-addressed blob keyed by workspace_id+sha256 " +
 		"(readAttachmentBlob, attachments.go) — never touches the crew/agent output tree at all",
+	"PageHandler.GetArtifactFile": "reads a content-addressed blob of the artifact version the caller may read; the digest must be in " +
+		"that version's file list, and the bytes were copied through the guarded funnel when the file was added",
 	"MemoryPortabilityHandler.Export": "reads through memport.ReadSource(FormatCrewship); readCrewship " +
 		"(memport/read.go) skips every source file whose extension isn't \".md\" — none of the six " +
 		"protected files (.json / .toml) can ever match, regardless of which directory is read",

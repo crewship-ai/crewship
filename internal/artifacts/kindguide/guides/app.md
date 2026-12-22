@@ -1,7 +1,7 @@
 ---
 kind: app
 title: App
-version: 1.1.0
+version: 1.2.0
 modes: [ask, comment, propose]
 capabilities:
   supported: [data.get, data.list, data.batch, viewer, prefs.get, prefs.set]
@@ -12,8 +12,9 @@ capabilities:
 An App is a versioned project: HTML screens, local CSS and, when marked
 interactive, scripts that run in the isolated application runtime. Use
 `artifact_create`, `artifact_versions`, `artifact_publish`,
-`artifact_restore`, `artifact_comments` and `artifact_reply` (CLI
-`crewship page artifact ...`). Apps need the `artifact_projects` feature.
+`artifact_restore`, `artifact_comments` and `artifact_reply`, and
+`artifact_files_add`, `artifact_files_remove` and `artifact_files_list` for
+photos and documents (CLI `crewship page artifact ...`). Apps need the `artifact_projects` feature.
 
 ## Data shape
 
@@ -37,13 +38,35 @@ selectable element an explicit, prefixed ID such as `artifact-hero-heading`.
 - User profiles, presence, model calls, connectors, uploads, downloads and
   in-page comments are not offered to Apps. Do not imitate them.
 
+## Photos and documents
+
+Attach binary files to the version; never embed them as base64 or link to
+`/output` or `/crew/shared`, which readers cannot open.
+
+1. Put the files under your own `/output/<slug>/` or `/crew/shared/`. They
+   must be regular files, not links.
+2. Publish the screens first, then call `artifact_files_add` with the new
+   `base_version` and `add: [{path, source}]`, for example
+   `{"path":"photos/a.jpg","source":"/crew/shared/trip/a.jpg"}`. You send
+   paths, not bytes. Every call makes one version, so add files together.
+
+- The App view does not display attached files yet: do not reference them from
+  the HTML. Give the person the file names; `artifact_files_list` returns them.
+- Attached files stay when you publish the sources. Remove one with
+  `artifact_files_remove`; earlier versions keep it, so this frees no space.
+- Limits: 32 MiB per file, 64 MiB per call, 256 files and 256 MiB per version,
+  1 GiB per artifact across all versions. On 413 tell the person which limit
+  was reached.
+- A copy does not follow its source. To refresh, add the file again under the
+  same path.
+
 ## Limits
 
 - The interactive marker is at most 1 KiB and closed: unknown fields are
   refused.
 - Data limits are those of Dashboard collections: 32 collections, 256 KiB
   per value, 50 writes and 1 MiB per batch.
-- Every publish is the complete file set.
+- Every publish is the complete set of source files; attached files carry over.
 
 ## Write order
 

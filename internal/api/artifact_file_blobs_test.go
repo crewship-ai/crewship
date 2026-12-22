@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -186,7 +187,7 @@ func TestArtifactFilesStageLimitsAndCancellation(t *testing.T) {
 	s := stageOf(t, f)
 	file := artifacts.AttachedFile{Path: "a.bin", MediaType: "application/octet-stream"}
 	zeros := func(n int64) io.Reader { return io.LimitReader(zeroReader{}, n) }
-	if err := s.add(t.Context(), file, zeros(artifacts.MaxAttachedFileBytes+1)); !errors.Is(err, errArtifactFilesTooLarge) {
+	if err := s.add(t.Context(), file, zeros(artifacts.MaxAttachedFileBytes+1)); !errors.Is(err, artifacts.ErrAttachedFileQuota) {
 		t.Fatalf("oversized file: %v", err)
 	}
 	for range 2 {
@@ -194,7 +195,7 @@ func TestArtifactFilesStageLimitsAndCancellation(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := s.add(t.Context(), file, zeros(1)); !errors.Is(err, errArtifactFilesTooLarge) {
+	if err := s.add(t.Context(), file, zeros(1)); !errors.Is(err, artifacts.ErrAttachedFileQuota) {
 		t.Fatalf("import over its total: %v", err)
 	}
 	ctx, cancel := context.WithCancel(t.Context())
@@ -307,3 +308,69 @@ func TestArtifactFilesPublishThroughTheVersionStore(t *testing.T) {
 		t.Fatalf("stored list %+v %v", view, err)
 	}
 }
+
+// A full disk is one answer, whichever step meets it, and leaves nothing.
+func TestArtifactFilesFullDiskAtEveryStep(t *testing.T) {
+	f, commit := artifactFilesFixture(t)
+	file := artifacts.AttachedFile{Path: "a.bin", MediaType: "application/octet-stream"}
+	attach := func(body io.Reader) error {
+		s, err := newArtifactFileStage(f.h.db, nil, f.storage, f.wsID)
+		if err != nil {
+			return err
+		}
+		defer s.discard()
+		if err = s.add(t.Context(), file, body); err != nil {
+			return err
+		}
+		return s.publish(t.Context(), commit(1))
+	}
+	oldMkdir, oldTemp, oldRename := artifactFilesMkdirAll, artifactFilesCreateTemp, artifactFilesRename
+	restore := func() {
+		artifactFilesMkdirAll, artifactFilesCreateTemp, artifactFilesRename = oldMkdir, oldTemp, oldRename
+	}
+	t.Cleanup(restore)
+	for _, cause := range []error{syscall.ENOSPC, syscall.EDQUOT} {
+		full := &os.PathError{Op: "write", Path: "x", Err: cause}
+		for step, fail := range map[string]func() io.Reader{
+			"folder": func() io.Reader {
+				artifactFilesMkdirAll = func(string, os.FileMode) error { return full }
+				return strings.NewReader("a")
+			},
+			"temporary file": func() io.Reader {
+				artifactFilesCreateTemp = func(string, string) (*os.File, error) { return nil, full }
+				return strings.NewReader("a")
+			},
+			"copy": func() io.Reader { return io.MultiReader(strings.NewReader("a"), failingReader{full}) },
+			"blob folder": func() io.Reader {
+				artifactFilesMkdirAll = func(name string, mode os.FileMode) error {
+					if len(filepath.Base(name)) == 2 {
+						return full
+					}
+					return oldMkdir(name, mode)
+				}
+				return strings.NewReader("a")
+			},
+			"rename": func() io.Reader {
+				artifactFilesRename = func(string, string) error { return full }
+				return strings.NewReader("a")
+			},
+		} {
+			body := fail()
+			err := attach(body)
+			restore()
+			if !errors.Is(err, errArtifactFilesDisk) {
+				t.Errorf("%s, %v: %v", step, cause, err)
+			}
+			if blobs, temps := storedNames(t, f); blobs+temps != 0 {
+				t.Errorf("%s, %v: left %d blobs and %d temporary files", step, cause, blobs, temps)
+			}
+		}
+	}
+	if err := attach(strings.NewReader("a")); err != nil {
+		t.Fatalf("with space again: %v", err)
+	}
+}
+
+type failingReader struct{ err error }
+
+func (f failingReader) Read([]byte) (int, error) { return 0, f.err }

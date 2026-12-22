@@ -26,6 +26,7 @@ func newPageArtifactCommand() *cobra.Command {
 		return cli.WithExitCode(err, cli.ExitValidation)
 	})
 	cmd.AddCommand(newArtifactDataCommand())
+	cmd.AddCommand(newArtifactFilesCommand())
 	cmd.AddCommand(newArtifactSlidesCommands()...)
 	cmd.AddCommand(newArtifactLibraryCommands()...)
 	cmd.AddCommand(newPageArchiveCommands()...)

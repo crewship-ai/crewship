@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/crewship-ai/crewship/internal/database"
 )
@@ -215,11 +216,11 @@ func TestAttachedFilesAreVisibleOnlyInTheSelectedVersion(t *testing.T) {
 	if v, err := s.ViewFiles(ctx, k, 0, guest); err != nil || v.Version != 2 || len(v.Files) != 1 {
 		t.Fatalf("shared list %+v %v", v, err)
 	}
-	if f, err := s.ViewFile(ctx, k, strings.Repeat("a", 64), guest); err != nil || f.Path != "a.jpg" {
+	if f, version, err := s.ViewFile(ctx, k, strings.Repeat("a", 64), guest); err != nil || f.Path != "a.jpg" || version != 2 {
 		t.Fatalf("shared file %+v %v", f, err)
 	}
 	for name, sha := range map[string]string{"later version": strings.Repeat("b", 64), "unknown": strings.Repeat("e", 64), "malformed": "../../x"} {
-		if _, err := s.ViewFile(ctx, k, sha, guest); !errors.Is(err, ErrVersionNotFound) {
+		if _, _, err := s.ViewFile(ctx, k, sha, guest); !errors.Is(err, ErrVersionNotFound) {
 			t.Errorf("%s: %v", name, err)
 		}
 	}
@@ -273,5 +274,107 @@ func TestAttachedPathCharacters(t *testing.T) {
 				t.Errorf("%q: message %q", name, err)
 			}
 		}
+	}
+}
+
+// A page of photos reads one database snapshot: a writer that holds the lock
+// for the whole time delays none of 256 files.
+func TestAttachedFilesReadWhileAWriterHoldsTheLock(t *testing.T) {
+	s, k, a, db := versionFixture(t, VersionOptions{})
+	if _, err := s.Apply(t.Context(), k, versionRequest(0, "one"), a); err != nil {
+		t.Fatal(err)
+	}
+	add := make([]AttachedFile, 256)
+	for i := range add {
+		add[i] = attached(fmt.Sprintf("photos/%03d.jpg", i), "a", 1)
+		add[i].SHA256 = fmt.Sprintf("%064x", i+1)
+	}
+	if _, err := s.ApplyFiles(t.Context(), k, FilesRequest{BaseVersion: 1, Add: add}, a); err != nil {
+		t.Fatal(err)
+	}
+	tx, err := db.BeginTx(t.Context(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if _, err = tx.Exec(`UPDATE pages SET name='held' WHERE id='page'`); err != nil {
+		t.Fatal(err)
+	}
+	// Shorter than the database's own wait for the lock.
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	owner, reads := viewAs(VersionSelection{}), s.SnapshotReads()
+	var wait sync.WaitGroup
+	for _, f := range add {
+		wait.Add(1)
+		go func() {
+			defer wait.Done()
+			if got, version, err := reads.ViewFile(ctx, k, f.SHA256, owner); err != nil || version != 2 || got.Path != f.Path {
+				t.Errorf("%s: %+v version %d: %v", f.Path, got, version, err)
+			}
+		}()
+	}
+	wait.Wait()
+	if v, err := reads.ViewFiles(ctx, k, 0, owner); err != nil || len(v.Files) != 256 {
+		t.Fatalf("list: %d files, %v", len(v.Files), err)
+	}
+}
+
+// What the paths alone make impossible is refused before any byte is copied.
+func TestCheckFilesRefusesUnusablePaths(t *testing.T) {
+	s, k, a, _ := versionFixture(t, VersionOptions{MaxAttachedFiles: 2})
+	if _, err := s.Apply(t.Context(), k, versionRequest(0, "one"), a); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.ApplyFiles(t.Context(), k, FilesRequest{BaseVersion: 1, Add: []AttachedFile{attached("a.jpg", "a", 1)}}, a); err != nil {
+		t.Fatal(err)
+	}
+	check := func(base int64, remove []string, paths ...string) error {
+		r := FilesRequest{BaseVersion: base, Remove: remove}
+		for _, p := range paths {
+			r.Add = append(r.Add, AttachedFile{Path: p})
+		}
+		return s.CheckFiles(t.Context(), k, r, a)
+	}
+	for _, paths := range [][]string{{"../a.jpg"}, {"/a.jpg"}, {"x//a.jpg"}, {""}, {"b.jpg", "b.jpg"}, {"index.html"}, {"index.html/b.jpg"}, {"a.jpg/b.jpg"}} {
+		if err := check(2, nil, paths...); !errors.Is(err, ErrVersionInvalid) {
+			t.Errorf("%q: %v", paths, err)
+		}
+	}
+	if err := check(2, []string{"none.jpg"}, "b.jpg"); !errors.Is(err, ErrVersionInvalid) {
+		t.Errorf("removing an absent file: %v", err)
+	}
+	if err := check(2, nil, "b.jpg", "c.jpg"); !errors.Is(err, ErrAttachedFileQuota) {
+		t.Errorf("too many files: %v", err)
+	}
+	if err := check(4, nil, "b.jpg"); !errors.Is(err, ErrVersionConflict) {
+		t.Errorf("stale base: %v", err)
+	}
+	// Usable, and a possible repeat of the request that made version 2.
+	for base, name := range map[int64]string{2: "b.jpg", 1: "a.jpg"} {
+		if err := check(base, nil, name); err != nil {
+			t.Errorf("base %d: %v", base, err)
+		}
+	}
+}
+
+func TestSameBytesUnderTwoNamesKeepTheKnownType(t *testing.T) {
+	s, k, a, _ := versionFixture(t, VersionOptions{})
+	if _, err := s.Apply(t.Context(), k, versionRequest(0, "one"), a); err != nil {
+		t.Fatal(err)
+	}
+	opaque, image := attached("a.bin", "a", 1), attached("b.jpg", "a", 1)
+	opaque.MediaType = "application/octet-stream"
+	if _, err := s.ApplyFiles(t.Context(), k, FilesRequest{BaseVersion: 1, Add: []AttachedFile{opaque, image}}, a); err != nil {
+		t.Fatal(err)
+	}
+	if f, _, err := s.ViewFile(t.Context(), k, image.SHA256, viewAs(VersionSelection{})); err != nil || f.Path != "b.jpg" {
+		t.Fatalf("served as %+v: %v", f, err)
+	}
+	if _, err := s.ApplyFiles(t.Context(), k, FilesRequest{BaseVersion: 2, Remove: []string{"b.jpg"}}, a); err != nil {
+		t.Fatal(err)
+	}
+	if f, _, err := s.ViewFile(t.Context(), k, image.SHA256, viewAs(VersionSelection{})); err != nil || f.Path != "a.bin" {
+		t.Fatalf("the other name lost the bytes: %+v: %v", f, err)
 	}
 }

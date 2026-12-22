@@ -389,6 +389,10 @@ func buildDocument(routes []route) map[string]any {
 	for name, schema := range kindGuideComponents {
 		schemas[name] = schema
 	}
+	_, artifactFilesComponents := artifactFilesSchemaCatalog()
+	for name, schema := range artifactFilesComponents {
+		schemas[name] = schema
+	}
 	_, artifactSlidesComponents := artifactSlidesSchemaCatalog()
 	for name, schema := range artifactSlidesComponents {
 		schemas[name] = schema
@@ -787,6 +791,10 @@ func routeSchemaCatalog() map[string]DomainSchema {
 		result[key] = mergeDomainSchema(result[key], schema)
 	}
 	for key, schema := range artifactProjectCreateSchemaCatalog() {
+		result[key] = mergeDomainSchema(result[key], schema)
+	}
+	artifactFileRoutes, _ := artifactFilesSchemaCatalog()
+	for key, schema := range artifactFileRoutes {
 		result[key] = mergeDomainSchema(result[key], schema)
 	}
 	for key, schema := range artifactProjectVersionSchemaCatalog() {

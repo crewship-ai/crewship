@@ -121,6 +121,20 @@ type VersionState struct {
 type VersionStore struct {
 	db   *sql.DB
 	opts VersionOptions
+	// snapshot: see SnapshotReads.
+	snapshot bool
+}
+
+// SnapshotReads returns the store with ViewFiles and ViewFile reading one
+// database snapshot instead of taking the writer fence, so a page full of
+// photos neither waits for writers nor delays them. The authority is decided
+// in the same snapshot as the file list, and what a version contains never
+// changes. A revocation that commits meanwhile applies from the next read.
+// The authority must not write: a run's authority does, so runs keep the fence.
+func (s *VersionStore) SnapshotReads() *VersionStore {
+	out := *s
+	out.snapshot = true
+	return &out
 }
 
 func NewVersionStore(db *sql.DB, opts VersionOptions) *VersionStore {
@@ -148,7 +162,7 @@ func NewVersionStore(db *sql.DB, opts VersionOptions) *VersionStore {
 	if opts.MaxAttachedHistoryBytes <= 0 {
 		opts.MaxAttachedHistoryBytes = 1 << 30
 	}
-	return &VersionStore{db, opts}
+	return &VersionStore{db: db, opts: opts}
 }
 func (s *VersionStore) transaction(ctx context.Context, k VersionKey, a VersionAuthorize, fn func(*sql.Tx, string) error) error {
 	return s.transactionScope(ctx, k, a, fn, false, false)
@@ -158,16 +172,8 @@ func (s *VersionStore) writeTransaction(ctx context.Context, k VersionKey, a Ver
 }
 func (s *VersionStore) transactionScope(ctx context.Context, k VersionKey, a VersionAuthorize, fn func(*sql.Tx, string) error, allowNewPage, consume bool) (result error) {
 	defer func() { result = StorageBudgetError(result) }()
-	if s == nil || s.db == nil || !s.opts.Enabled {
-		return ErrDisabled
-	}
-	switch {
-	case s.opts.ContentType == "artifact_project", s.opts.ContentType == "design", craftapps.IsApplication(s.opts.ContentType):
-	default:
-		return fmt.Errorf("%w: unsupported content family", ErrVersionInvalid)
-	}
-	if k.WorkspaceID == "" || k.PageID == "" && !allowNewPage || a == nil {
-		return fmt.Errorf("%w: page, workspace and authority required", ErrVersionInvalid)
+	if err := s.admit(k, a, allowNewPage); err != nil {
+		return err
 	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -197,20 +203,8 @@ func (s *VersionStore) transactionScope(ctx context.Context, k VersionKey, a Ver
 	if actor == "" {
 		return fmt.Errorf("%w: empty actor", ErrVersionInvalid)
 	}
-	var exists int
-	if err = tx.QueryRowContext(ctx, `SELECT count(*) FROM pages WHERE id=? AND workspace_id=?`, k.PageID, k.WorkspaceID).Scan(&exists); err != nil {
+	if err = s.checkPage(ctx, tx, k); err != nil {
 		return err
-	}
-	if k.PageID != "" && exists != 1 {
-		return ErrVersionNotFound
-	}
-	var installedType string
-	err = tx.QueryRowContext(ctx, `SELECT content_type FROM artifact_version_heads WHERE workspace_id=? AND page_id=?`, k.WorkspaceID, k.PageID).Scan(&installedType)
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return err
-	}
-	if err == nil && installedType != s.opts.ContentType {
-		return ErrVersionContentType
 	}
 
 	if consume {
@@ -232,6 +226,66 @@ func (s *VersionStore) transactionScope(ctx context.Context, k VersionKey, a Ver
 		return ErrVersionAuthority
 	}
 	return tx.Commit()
+}
+
+// admit checks what a call needs before any transaction.
+func (s *VersionStore) admit(k VersionKey, a VersionAuthorize, allowNewPage bool) error {
+	if s == nil || s.db == nil || !s.opts.Enabled {
+		return ErrDisabled
+	}
+	switch {
+	case s.opts.ContentType == "artifact_project", s.opts.ContentType == "design", craftapps.IsApplication(s.opts.ContentType):
+	default:
+		return fmt.Errorf("%w: unsupported content family", ErrVersionInvalid)
+	}
+	if k.WorkspaceID == "" || k.PageID == "" && !allowNewPage || a == nil {
+		return fmt.Errorf("%w: page, workspace and authority required", ErrVersionInvalid)
+	}
+	return nil
+}
+
+// checkPage refuses a missing Page and one of another content family.
+func (s *VersionStore) checkPage(ctx context.Context, tx *sql.Tx, k VersionKey) error {
+	var exists int
+	if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM pages WHERE id=? AND workspace_id=?`, k.PageID, k.WorkspaceID).Scan(&exists); err != nil {
+		return err
+	}
+	if k.PageID != "" && exists != 1 {
+		return ErrVersionNotFound
+	}
+	var installedType string
+	err := tx.QueryRowContext(ctx, `SELECT content_type FROM artifact_version_heads WHERE workspace_id=? AND page_id=?`, k.WorkspaceID, k.PageID).Scan(&installedType)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	if err == nil && installedType != s.opts.ContentType {
+		return ErrVersionContentType
+	}
+	return nil
+}
+
+// snapshotTransaction is transaction for SnapshotReads: one deferred read
+// transaction, with no writer fence and nothing written.
+func (s *VersionStore) snapshotTransaction(ctx context.Context, k VersionKey, a VersionAuthorize, fn func(*sql.Tx, string) error) error {
+	if err := s.admit(k, a, false); err != nil {
+		return err
+	}
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	actor, err := a(ctx, tx)
+	if err != nil {
+		return err
+	}
+	if actor == "" {
+		return fmt.Errorf("%w: empty actor", ErrVersionInvalid)
+	}
+	if err = s.checkPage(ctx, tx, k); err != nil {
+		return err
+	}
+	return fn(tx, actor)
 }
 func versionHead(ctx context.Context, tx *sql.Tx, k VersionKey) (latest, shared int64, err error) {
 	err = tx.QueryRowContext(ctx, `SELECT latest_version,shared_version FROM artifact_version_heads WHERE workspace_id=? AND page_id=?`, k.WorkspaceID, k.PageID).Scan(&latest, &shared)
@@ -683,6 +737,8 @@ type VersionViewAuthorize func(context.Context, *sql.Tx) (string, VersionSelecti
 type VersionView struct {
 	State    VersionState
 	Versions []VersionInfo
+	// Attached lists the files attached to the selected version.
+	Attached []AttachedFile
 	// Retention is a dry-run preview of DefaultRetentionPolicy, present only
 	// with full owner history. Nothing it lists has been or will be deleted here.
 	Retention *RetentionPreview
@@ -745,6 +801,9 @@ func (s *VersionStore) View(ctx context.Context, k VersionKey, a VersionViewAuth
 		}
 		out.State.Manifest, e = readVersion(ctx, tx, k, selected)
 		if e != nil {
+			return e
+		}
+		if out.Attached, e = versionFiles(ctx, tx, k, selected); e != nil {
 			return e
 		}
 		out.Versions = []VersionInfo{{Version: out.State.Manifest.Version, EntryPoint: out.State.Manifest.EntryPoint, Message: out.State.Manifest.Message, Actor: out.State.Manifest.Actor, CreatedAt: out.State.Manifest.CreatedAt, RestoredFrom: out.State.Manifest.RestoredFrom}}

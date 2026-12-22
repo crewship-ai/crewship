@@ -2318,6 +2318,39 @@ For a clarification reply against the original comment version:
 crewship page artifact reply demo COMMENT_ID --version 1 --text "Please select the current heading again" --needs-clarification
 ```
 
+### `crewship page artifact files`
+
+Photos, PDFs and other binary files are attached to a version separately from
+the manifest. The server copies them from a crew, so an artifact keeps working
+when the source changes or the crew stops. Publishing sources keeps them.
+
+```bash
+crewship page artifact files add demo --base-version 3 --crew travel --to photos --message "Trip photos" shared/trip/a.jpg shared/trip/b.jpg
+crewship page artifact files list demo
+crewship page artifact files list demo --version 4 --since 2
+crewship page artifact files status demo --to photos ./trip/a.jpg ./trip/b.jpg
+crewship page artifact files remove demo --base-version 4 --message "Drop b" photos/b.jpg
+crewship page artifact files get demo photos/a.jpg --version 4 --out a.jpg
+```
+
+- `add` copies files into a new version. A person names the source crew with
+  `--crew` and needs read access to every file. Paths are `shared/...` or
+  `<crew-id>/<agent>/...`. In an agent run, pass container paths under the
+  agent's own `/output/<agent>/` or `/crew/shared/` and no `--crew`. Files
+  must be regular files, not links.
+- `remove` drops files from a new version. Earlier versions keep them, so this
+  does not free storage.
+- `--message` names the version that `add` or `remove` makes.
+- `list` prints path, type, size and SHA-256. `--since` needs the owner or a
+  workspace administrator.
+- `get` saves one file to `--out` after checking its SHA-256. It is not
+  available in an agent run.
+- `status` compares local files with the latest version you may read and prints
+  `new`, `changed` and `same`.
+
+Limits are 32 MiB per file, 64 MiB per call, 256 files and 256 MiB per version,
+and 1 GiB per artifact across all versions.
+
 ### `crewship page artifact availability`
 
 Read whether the current workspace enables artifact projects. An unavailable or

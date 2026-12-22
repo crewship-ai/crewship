@@ -60,6 +60,24 @@ func readCrewFile(root *os.Root, tree, name string, protected []string, out io.W
 	if err != nil {
 		return 3
 	}
+	return serveCrewFile(root, tree, file, protected, out)
+}
+
+// readPlainCrewFile is readCrewFile without following any link; 6 is a link.
+func readPlainCrewFile(root *os.Root, tree, name string, protected []string, out io.Writer) int {
+	file, err := safepath.OpenPlainFile(root, name)
+	switch {
+	case errors.Is(err, safepath.ErrLink):
+		return 6
+	case errors.Is(err, fs.ErrNotExist):
+		return 4
+	case err != nil:
+		return 3
+	}
+	return serveCrewFile(root, tree, file, protected, out)
+}
+
+func serveCrewFile(root *os.Root, tree string, file *os.File, protected []string, out io.Writer) int {
 	defer file.Close()
 	info, err := file.Stat()
 	if err != nil || !info.Mode().IsRegular() {
@@ -109,6 +127,14 @@ func readCrewFile(root *os.Root, tree, name string, protected []string, out io.W
 }
 
 func runCrewFileRead(args []string, out io.Writer) int {
+	return runCrewFileReader(args, out, readCrewFile)
+}
+
+func runPlainCrewFileRead(args []string, out io.Writer) int {
+	return runCrewFileReader(args, out, readPlainCrewFile)
+}
+
+func runCrewFileReader(args []string, out io.Writer, read func(*os.Root, string, string, []string, io.Writer) int) int {
 	if len(args) < 2 || !filepath.IsLocal(args[1]) {
 		return 3
 	}
@@ -120,5 +146,5 @@ func runCrewFileRead(args []string, out io.Writer) int {
 		return 3
 	}
 	defer root.Close()
-	return readCrewFile(root, args[0], args[1], args[2:], out)
+	return read(root, args[0], args[1], args[2:], out)
 }
