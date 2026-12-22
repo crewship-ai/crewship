@@ -2,13 +2,13 @@ import {webcrypto} from 'node:crypto'
 import {render,screen,waitFor,act} from '@testing-library/react'
 import {afterEach,beforeEach,expect,it,vi} from 'vitest'
 import {NativeCraftPreview} from '../native-craft-preview'
-const m=vi.hoisted(()=>({confirmed:vi.fn(),read:vi.fn(),port:vi.fn(),privacy:vi.fn(),unregister:vi.fn(),handlers:new Map<string,Array<(event:{type:string;payload:Record<string,unknown>})=>void>>()}))
+const m=vi.hoisted(()=>({frames:true,confirmed:vi.fn(),read:vi.fn(),port:vi.fn(),privacy:vi.fn(),unregister:vi.fn(),handlers:new Map<string,Array<(event:{type:string;payload:Record<string,unknown>})=>void>>()}))
 vi.mock('@/hooks/use-realtime',()=>({useRealtimeEventSafe:(type:string,cb:(event:{type:string;payload:Record<string,unknown>})=>void)=>{const React=require('react');React.useEffect(()=>{const list=m.handlers.get(type)??[];list.push(cb);m.handlers.set(type,list);return()=>{m.handlers.set(type,(m.handlers.get(type)??[]).filter(h=>h!==cb))}})}}))
 const push=(type:string,payload:Record<string,unknown>)=>act(async()=>{for(const h of [...(m.handlers.get(type)??[])])h({type,payload})})
 vi.mock('@/lib/mooring/native-preview-client',()=>({readNativePreview:m.read,NativePreviewError:class extends Error {status=403}}))
 // The locked DOM harness disables iframe page loading. Use the same inert
 // frame fixture as the native editor host tests; real isolation is browser-tested.
-vi.mock('../workbook-editor-host',()=>({editorFrameSupported:()=>true,createEditorFrame:(doc:Document,src:string,onLoad:()=>void)=>{
+vi.mock('../workbook-editor-host',()=>({editorFrameSupported:()=>m.frames,createEditorFrame:(doc:Document,src:string,onLoad:()=>void)=>{
  const frame=doc.createElement('iframe');frame.setAttribute('sandbox','allow-scripts');frame.setAttribute('credentialless','');frame.setAttribute('referrerpolicy','no-referrer');frame.srcdoc='';frame.src=src;queueMicrotask(onLoad);return frame
 }}))
 vi.mock('@/lib/mooring/native-editor-port',()=>({createNativeEditorPort:m.port}))
@@ -19,6 +19,14 @@ const snapshot=()=>({version:'2',bytes:new Uint8Array([1,2]),applicationId:'word
 let port:{bootstrap:ReturnType<typeof vi.fn>;setReadOnly:ReturnType<typeof vi.fn>;loaded:ReturnType<typeof vi.fn>;handleWindowMessage:ReturnType<typeof vi.fn>;close:ReturnType<typeof vi.fn>}
 beforeEach(()=>{m.handlers.clear();vi.stubGlobal('crypto',webcrypto);m.read.mockReset().mockResolvedValue(snapshot());m.privacy.mockReset().mockReturnValue(m.unregister);m.port.mockReset();port={bootstrap:vi.fn().mockResolvedValue({}),setReadOnly:vi.fn().mockResolvedValue(true),loaded:vi.fn(),handleWindowMessage:vi.fn(),close:vi.fn()};m.port.mockImplementation(options=>{queueMicrotask(()=>options.onReady?.('qualified'));return port})})
 afterEach(()=>{vi.useRealTimers();vi.unstubAllGlobals()})
+it('says where the document opens in a browser without isolated frames',async()=>{
+ m.frames=false
+ try{
+  render(<NativeCraftPreview humanId="h" workspaceId="w" pageId="p"/>)
+  expect(await screen.findByText(/open in Chrome or Edge on a computer/)).toBeInTheDocument()
+  expect(screen.queryByText(/Access was not confirmed/)).toBeNull();expect(document.querySelector('iframe')).toBeNull()
+ }finally{m.frames=true}
+})
 it('bootstraps the shared pin readonly without custody or drafts',async()=>{
  render(<NativeCraftPreview humanId="h" workspaceId="w" pageId="p"/>);
  await screen.findByText('Shared preview · version 2')
