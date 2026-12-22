@@ -334,6 +334,9 @@ func createSchedule(ctx context.Context, x sqlExecQuerier, in SaveScheduleInput)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return nil, fmt.Errorf("insert schedule origin: %w", err)
 		}
+		if err = pinMayBind(ctx, x, in, in.ChatOriginID); err != nil {
+			return nil, err
+		}
 	}
 
 	prepared.in.ChatOriginID = in.ChatOriginID
@@ -583,6 +586,16 @@ func updateSchedule(ctx context.Context, x sqlExecQuerier, in SaveScheduleInput)
 	}
 	if in.ChatOriginID, gerr = scheduleOrigin(ctx, x, in, existingRow.ChatOriginID); gerr != nil {
 		return nil, fmt.Errorf("update schedule: origin: %w", gerr)
+	}
+	if in.ChatOriginID == "" && in.TargetPipelineVersion != nil &&
+		(existingRow.TargetPipelineID != in.TargetPipelineID || existingRow.TargetPipelineVersion == nil || *existingRow.TargetPipelineVersion != *in.TargetPipelineVersion) {
+		var version string
+		if gerr = x.QueryRowContext(ctx, `SELECT COALESCE(chat_origin_id,'') FROM pipeline_versions WHERE pipeline_id=? AND version=?`, in.TargetPipelineID, *in.TargetPipelineVersion).Scan(&version); gerr != nil && !errors.Is(gerr, sql.ErrNoRows) {
+			return nil, fmt.Errorf("update schedule: version origin: %w", gerr)
+		}
+		if gerr = pinMayBind(ctx, x, in, version); gerr != nil {
+			return nil, gerr
+		}
 	}
 	creator, err := resolveScheduleCreator(ctx, x, in.WorkspaceID, in.CreatorKind, in.CreatorUserID)
 	if err != nil {

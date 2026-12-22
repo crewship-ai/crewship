@@ -44,7 +44,8 @@ never accepts a replacement receipt or a caller-selected source run.
 
 After a clear, only a person brings a binding from a question about a page back.
 A save without a person that repeats a version from such a question is refused with
-`409 origin_binding_cleared` and changes nothing. A rollback to that version restores
+`409 origin_binding_cleared` and changes nothing. So is a schedule for such a version,
+new or changed to it, unless a person saves it. A rollback to that version restores
 its binding and records `routine.origin_binding.restore`, with the version and the
 restored origin, in the same transaction.
 

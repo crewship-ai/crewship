@@ -114,8 +114,30 @@ func bindVersionOrigin(ctx context.Context, tx *sql.Tx, in SaveInput, pipelineID
 }
 
 // ErrOriginBindingCleared refuses to save content from a question about a page
-// into a routine whose binding an administrator cleared, when no person saves it.
-var ErrOriginBindingCleared = errors.New("an administrator cleared this routine's binding, and this content was written while a question about a page was answered; nothing was saved. A person can save the routine, or its draft, themselves")
+// into a routine whose binding an administrator cleared, or a schedule for such
+// a version of it, when no person saves it.
+var ErrOriginBindingCleared = errors.New("an administrator cleared this routine's binding, and this content was written while a question about a page was answered; nothing was saved. A person can save it themselves")
+
+// pinMayBind: the schedule is to run a version saved with origin version, and has
+// no origin of its own. After an administrator cleared the routine's binding,
+// only a person makes a schedule for a version from a question about a page.
+func pinMayBind(ctx context.Context, x runauthority.OriginWriter, in SaveScheduleInput, version string) error {
+	if in.CreatorKind == ScheduleCreatorHuman && !in.KeepCreator {
+		return nil
+	}
+	asked, err := runauthority.IsPageQuestion(ctx, x, version, in.WorkspaceID)
+	if err != nil || !asked {
+		return err
+	}
+	var bound string
+	if err := x.QueryRowContext(ctx, `SELECT COALESCE(chat_origin_id,'') FROM pipelines WHERE id=?`, in.TargetPipelineID).Scan(&bound); err != nil {
+		return fmt.Errorf("routine origin: %w", err)
+	}
+	if bound == "" {
+		return ErrOriginBindingCleared
+	}
+	return nil
+}
 
 // releaseSchedulesOf takes the routine's schedules out of the questions the
 // routine itself was saved from: bound and those of its versions. What the

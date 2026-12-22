@@ -273,3 +273,36 @@ func TestQuestionRecipe_UnknownAgentAfterTheBindingWasCleared(t *testing.T) {
 		t.Errorf("saved by a person: the run has origin %q", got)
 	}
 }
+
+// Nor does a schedule for the version from the question, new or changed. One a
+// person makes runs it.
+func TestQuestionRecipe_ScheduleAfterTheBindingWasCleared(t *testing.T) {
+	f := newTwoPages(t)
+	one, two := 1, 2
+	p := f.save(t, "fill", "a", prompt("one"))
+	f.save(t, "fill", "", prompt("two"))
+	bound := f.schedule(t, pipeline.SaveScheduleInput{Name: "bound", TargetPipelineID: p.ID, TargetPipelineVersion: &one, CreatorKind: pipeline.ScheduleCreatorAgent})
+	mustExec(t, f.h.db, `UPDATE pipelines SET chat_origin_id=NULL WHERE id=?`, p.ID)
+	mustExec(t, f.h.db, `UPDATE pipeline_versions SET chat_origin_id=NULL WHERE pipeline_id=? AND version=2`, p.ID)
+	store := pipeline.NewScheduleStore(f.h.db)
+	input := func(id string, version *int, kind, user string) pipeline.SaveScheduleInput {
+		return pipeline.SaveScheduleInput{ID: id, WorkspaceID: f.ws, Name: "S", TargetPipelineID: p.ID, TargetPipelineVersion: version, CronExpr: "0 9 * * *", Timezone: "UTC", CreatorKind: kind, CreatorUserID: user}
+	}
+	agent, human := pipeline.ScheduleCreatorAgent, pipeline.ScheduleCreatorHuman
+	free, pinned := f.schedule(t, input("", nil, agent, "")), f.schedule(t, input("", &two, agent, ""))
+	for what, id := range map[string]string{"new": "", "unpinned": free.ID, "other version": pinned.ID} {
+		_, err := store.SaveValidated(t.Context(), input(id, &one, agent, ""))
+		if !errors.Is(err, pipeline.ErrOriginBindingCleared) {
+			t.Errorf("%s: %v", what, err)
+		}
+	}
+	if n := pageAuthorityCount(t, f.h.db, `SELECT COUNT(*) FROM pipeline_schedules WHERE target_pipeline_version=1`); n != 1 {
+		t.Errorf("%d schedules run the version, want only the one from before", n)
+	}
+	// The one from before, and one a person makes or changes, stay possible.
+	for what, in := range map[string]pipeline.SaveScheduleInput{"from before": input(bound.ID, &one, agent, ""), "a person's": input("", &one, human, "insider"), "changed by a person": input(free.ID, &one, human, "insider")} {
+		if _, err := store.SaveValidated(t.Context(), in); err != nil {
+			t.Errorf("%s: %v", what, err)
+		}
+	}
+}
