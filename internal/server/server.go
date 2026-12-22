@@ -69,6 +69,7 @@ type Server struct {
 	sheetSessions       *sheetSessions
 	documentsStartupErr error
 	mooringStartupErr   error
+	mooringMissing      bool // enabled, but this build has no runtime: off for this process
 	mooringAssets       *mooringassets.Prepared
 	containerCleanup    *resourcelifecycle.Controller
 
@@ -227,6 +228,7 @@ func New(cfg *config.Config, logger *slog.Logger, deps *Deps) *Server {
 	// (or the legacy CREWSHIP_DISABLE_RATELIMIT) leaks from a dev shell into
 	// a prod deploy and silently exposes /api/auth/* to credential stuffing.
 	goapi.MustNotDisableRateLimitInProd()
+	mooringMissing := turnOffMissingMooring(cfg, logger)
 
 	mux := http.NewServeMux()
 	ipcMux := http.NewServeMux()
@@ -370,6 +372,7 @@ func New(cfg *config.Config, logger *slog.Logger, deps *Deps) *Server {
 		fileWatcher:     fileWatcher,
 		statsCollector:  statsCollector,
 		terminalHandler: termHandler,
+		mooringMissing:  mooringMissing,
 	}
 	if deps != nil {
 		s.db = deps.DB

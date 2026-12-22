@@ -2,9 +2,10 @@
 
 This experimental Rust-backed session profile is separately disabled by default.
 The server registers these routes only when trusted configuration enables it and
-verified runtime assets pass startup checks. Invalid enabled configuration fails
-closed. Published releases do not include these assets, so a release server does
-not start with the profile enabled. The [pilot JSON profile](mooring-pilot.md) remains a separate contract.
+verified runtime assets pass startup checks. Invalid enabled configuration and
+assets that fail verification stop startup. A build without these assets, such as
+a published release, starts with the profile off and reports
+`live_runtime_missing` to the instance administrator. The [pilot JSON profile](mooring-pilot.md) remains a separate contract.
 This reference describes implemented handlers, not deployed multiuser or agent
 acceptance. Page revocation currently can close a shared runtime and disconnect
 an unaffected participant; continuity through that event is not qualified.
