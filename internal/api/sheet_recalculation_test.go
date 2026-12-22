@@ -24,6 +24,8 @@ type recalculationRig struct {
 	// during, when set, runs inside the calculation.
 	during func(context.Context) error
 	kept   bool // the engine has no result
+	// unknown is the one cell the engine has no result for.
+	unknown string
 }
 
 func newRecalculationRig(t *testing.T) *recalculationRig {
@@ -43,8 +45,8 @@ func newRecalculationRig(t *testing.T) *recalculationRig {
 				return nil, sheetresults.Written{}, err
 			}
 		}
-		return sheetresults.Write(file, func(string, string) (sheetresults.Value, bool) {
-			return sheetresults.Value{Kind: sheetresults.Number, Number: 42}, !rig.kept
+		return sheetresults.Write(file, func(_, ref string) (sheetresults.Value, bool) {
+			return sheetresults.Value{Kind: sheetresults.Number, Number: 42}, !rig.kept && ref != rig.unknown
 		})
 	})
 	d.recalculations = rig.p
@@ -141,9 +143,9 @@ func (rig *recalculationRig) work(t *testing.T) {
 }
 
 // row is what is known about the current file.
-func (rig *recalculationRig) row(t *testing.T) (state, reason, cell string, attempts int) {
+func (rig *recalculationRig) row(t *testing.T) (state, reason, cells string, attempts int) {
 	t.Helper()
-	if err := rig.db.QueryRow(`SELECT state,reason,cell,attempts FROM sheet_recalculations WHERE source_sha256=(SELECT b.hash`+sheetHeadFile+` AND h.page_id='native-page')`).Scan(&state, &reason, &cell, &attempts); err != nil {
+	if err := rig.db.QueryRow(`SELECT state,reason,cells,attempts FROM sheet_recalculations WHERE source_sha256=(SELECT b.hash`+sheetHeadFile+` AND h.page_id='native-page')`).Scan(&state, &reason, &cells, &attempts); err != nil {
 		t.Fatal(err)
 	}
 	return
@@ -228,8 +230,30 @@ func TestSheetRecalculationWithoutAResultSavesNothing(t *testing.T) {
 	rig.p.request(rig.scope)
 	rig.work(t)
 	rig.expect(t, 1, "incomplete", "functions")
-	if _, _, cell, _ := rig.row(t); cell != "Sheet1!B1" {
-		t.Fatalf("cell %q", cell)
+	if _, _, cells, _ := rig.row(t); cells != `["Sheet1!B1"]` {
+		t.Fatalf("cells %s", cells)
+	}
+}
+
+func TestSheetRecalculationSavesWhatItCould(t *testing.T) {
+	rig := newRecalculationRig(t)
+	rig.unknown = "B1"
+	rig.save(t, 0, recalculationBook(t, `<v>7</v></c><c r="C1"><f>A1*2</f><v>0</v>`, true))
+	rig.p.request(rig.scope)
+	rig.work(t)
+	rig.expect(t, 2, "incomplete", "functions")
+	file := rig.head(t).Manifest.Files["workbook.xlsx"].Content
+	if got := recalculationPart(t, file, "xl/worksheets/sheet1.xml"); !strings.Contains(got, `<c r="B1"><f>A1*2</f><v>7</v></c><c r="C1"><f>A1*2</f><v>42</v></c>`) {
+		t.Fatal(got)
+	}
+	if got := recalculationPart(t, file, "xl/workbook.xml"); !strings.Contains(got, "fullCalcOnLoad") {
+		t.Fatal("the request for a calculation is gone")
+	}
+	rig.p.request(rig.scope)
+	rig.work(t)
+	rig.expect(t, 2, "incomplete", "functions")
+	if rig.calls != 1 {
+		t.Fatalf("%d calculations", rig.calls)
 	}
 }
 

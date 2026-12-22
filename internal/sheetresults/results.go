@@ -77,9 +77,9 @@ type Value struct {
 // Written says what Write did.
 type Written struct {
 	Changed int // results that differ from the stored ones, or had none
-	Kept    int // cells without a calculated result, left as they were
-	// KeptSheet and KeptCell name the first of those cells.
-	KeptSheet, KeptCell string
+	// Kept lists the cells without a calculated result, left as they were,
+	// for example 'Plan 2027'!C5.
+	Kept []string
 }
 
 // Scan reads what the workbook needs. The caller has checked the archive's limits.
@@ -134,10 +134,7 @@ func Write(file []byte, result func(sheet, ref string) (Value, bool)) ([]byte, W
 				return Value{}, false
 			}
 			if !ok || !v.valid() {
-				if done.Kept == 0 {
-					done.KeptSheet, done.KeptCell = sheet.name, ref
-				}
-				done.Kept++
+				done.Kept = append(done.Kept, cellName(sheet.name, ref))
 				return Value{}, false
 			}
 			return v, true
@@ -149,7 +146,7 @@ func Write(file []byte, result func(sheet, ref string) (Value, bool)) ([]byte, W
 			changed[sheet.part.Name] = body.Bytes()
 		}
 	}
-	if book.requested && done.Kept == 0 {
+	if book.requested && len(done.Kept) == 0 {
 		body, err := book.withoutRequest()
 		if err != nil {
 			return nil, Written{}, err
@@ -696,6 +693,17 @@ func (a area) block() Block {
 		ref += ":" + address(a.right, a.bottom)
 	}
 	return Block{ref, a.left, a.top}
+}
+
+// cellName is a cell as a formula on another sheet would write it.
+func cellName(sheet, ref string) string {
+	for i, r := range sheet {
+		if r == '_' || r >= 'A' && r <= 'Z' || r >= 'a' && r <= 'z' || i > 0 && r >= '0' && r <= '9' {
+			continue
+		}
+		return "'" + strings.ReplaceAll(sheet, "'", "''") + "'!" + ref
+	}
+	return sheet + "!" + ref
 }
 
 // Address is the A1 address of a cell; both numbers start at 1.

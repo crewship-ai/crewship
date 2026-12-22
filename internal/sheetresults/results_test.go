@@ -127,7 +127,7 @@ func TestScan(t *testing.T) {
 func TestWriteFillsOnlyMissingResults(t *testing.T) {
 	file := testFile(t, `<calcPr calcId="191029"/>`, `<row r="1"><c r="A1"><v>2</v></c><c r="B1" s="3"><f>A1*3</f><v /></c><c r="C1" t="n"><f>A1&gt;1</f></c><c r="D1"><f>NOW()</f><v>45000</v></c><c r="E1" s="1" t="e"><f>1/0</f><v/></c></row>`)
 	out, done, err := Write(file, from(map[string]Value{"B1": number(6), "C1": {Kind: Bool, Bool: true}, "D1": number(46000), "E1": {Kind: Error, Text: "#DIV/0!"}}))
-	if err != nil || done != (Written{Changed: 3}) {
+	if err != nil || !reflect.DeepEqual(done, Written{Changed: 3}) {
 		t.Fatalf("%+v %v", done, err)
 	}
 	const want = `<row r="1"><c r="A1"><v>2</v></c><c r="B1" s="3"><f>A1*3</f><v>6</v></c><c r="C1" t="b"><f>A1&gt;1</f><v>1</v></c><c r="D1"><f>NOW()</f><v>45000</v></c><c r="E1" s="1" t="e"><f>1/0</f><v>#DIV/0!</v></c></row>`
@@ -149,7 +149,7 @@ func TestWriteReplacesEveryResultOnRequest(t *testing.T) {
 	file := testFile(t, flagged, `<row r="1"><c r="A1"><f>1+1</f><v>0</v></c><c r="B1"><f>2+2</f><v>4.0</v></c><c r="C1"><f>"a&amp;b"</f><v>0</v></c></row>`)
 	values := map[string]Value{"A1": number(2), "B1": number(4), "C1": {Kind: Text, Text: "a&b"}}
 	out, done, err := Write(file, from(values))
-	if err != nil || done != (Written{Changed: 2}) {
+	if err != nil || !reflect.DeepEqual(done, Written{Changed: 2}) {
 		t.Fatalf("%+v %v", done, err)
 	}
 	if got := testCells(t, out); got != `<row r="1"><c r="A1"><f>1+1</f><v>2</v></c><c r="B1"><f>2+2</f><v>4.0</v></c><c r="C1" t="str"><f>"a&amp;b"</f><v>a&amp;b</v></c></row>` {
@@ -162,7 +162,7 @@ func TestWriteReplacesEveryResultOnRequest(t *testing.T) {
 	// A function without a result keeps its stored value, and the request stays.
 	delete(values, "A1")
 	out, done, err = Write(file, from(values))
-	if err != nil || done != (Written{Changed: 1, Kept: 1, KeptSheet: "Q4 & more", KeptCell: "A1"}) {
+	if err != nil || !reflect.DeepEqual(done, Written{Changed: 1, Kept: []string{"'Q4 & more'!A1"}}) {
 		t.Fatalf("%+v %v", done, err)
 	}
 	if got := testCells(t, out); !strings.Contains(got, `<c r="A1"><f>1+1</f><v>0</v></c>`) {
@@ -203,7 +203,7 @@ func TestStrictWorkbook(t *testing.T) {
 		t.Fatalf("%+v %v", report, err)
 	}
 	out, done, err := Write(file, from(map[string]Value{"A1": number(2)}))
-	if err != nil || done != (Written{Changed: 1}) {
+	if err != nil || !reflect.DeepEqual(done, Written{Changed: 1}) {
 		t.Fatalf("%+v %v", done, err)
 	}
 	if got := testCells(t, out); got != `<row r="1"><c r="A1"><f>1+1</f><v>2</v></c></row>` {
@@ -214,7 +214,7 @@ func TestStrictWorkbook(t *testing.T) {
 func TestWriteKeepsWhatTheEngineDoesNotKnow(t *testing.T) {
 	file := testFile(t, flagged, `<row r="1"><c r="A1"><f>NEWFN(1)</f><v>7</v></c><c r="B1" t="e"><f>typo(1)</f><v>#NAME?</v></c></row>`)
 	out, done, err := Write(file, from(map[string]Value{"A1": {Kind: Unknown}, "B1": {Kind: Unknown}}))
-	if err != nil || done != (Written{Kept: 1, KeptSheet: "Q4 & more", KeptCell: "A1"}) || !bytes.Equal(out, file) {
+	if err != nil || !reflect.DeepEqual(done, Written{Kept: []string{"'Q4 & more'!A1"}}) || !bytes.Equal(out, file) {
 		t.Fatalf("%+v %v", done, err)
 	}
 }
