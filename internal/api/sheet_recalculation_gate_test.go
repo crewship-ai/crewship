@@ -329,7 +329,8 @@ func TestSheetGateStateOnlyReads(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer writer.Rollback()
-		if !rig.d.mayDecide(rig.ctx, rig.d.human.sessionsByID[rig.session]) {
+		entry := rig.d.human.sessionsByID[rig.session]
+		if !rig.d.mayDecide(context.WithValue(rig.ctx, craftNativeContextKey{}, entry), entry) {
 			t.Fatal("the check waited for the writer")
 		}
 	})
