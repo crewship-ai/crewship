@@ -16,6 +16,7 @@ import { emptyGridCraftNativeDocument } from "../../lib/mooring/gridcraft-empty"
 import { emptyGridCraftWorkbook } from "../../lib/mooring/gridcraft-empty-workbook"
 import workbookParts from "../../lib/mooring/gridcraft-empty-workbook-parts.json" with { type: "json" }
 import { apiAs, loginStorageState, type StorageState } from "../acceptance/prd/auth"
+import { openMore } from "../acceptance/prd/craft-session/frame"
 import * as N from "../acceptance/prd/outage-lostack/native"
 import { activateWordDefault } from "./word-upgrade"
 
@@ -148,9 +149,10 @@ test("WordCraft upgrade: old editor stays on its profile across live default act
       const frame = await N.acquire(page, "wordcraft")
       expect(frame.url()).toContain(`/b/${oldBundle}/index.html`)
       const previewURL = `/api/v1/pages/${encodeURIComponent("@" + ref.pageId)}/craft/preview?workspace_id=${encodeURIComponent(WORKSPACE)}`
-      // Publish preview is an item of the Craft status bar's More menu.
-      await page.getByTestId("craft-status-bar").getByRole("button", { name: "More", exact: true }).click()
-      await page.getByRole("menuitem", { name: "Publish preview" }).click()
+      await openMore(page)
+      const publish = page.getByRole("menuitem", { name: "Publish preview" })
+      await expect(publish).toBeEnabled({ timeout: 30_000 })
+      await publish.click({ timeout: 30_000 })
       await expect.poll(async () => (await api.get(previewURL)).status(), { timeout: 30_000 }).toBe(200)
       return { heading, table, media, image, original, ref, page, frame, previewURL }
     }, async () => {

@@ -34,6 +34,12 @@ export async function lockButton(page: Page, name: string, timeout = 60_000): Pr
   return name === "Edit" ? button.or(page.locator("[data-craft-edit]")) : button
 }
 
+/** Opens the document's "More" menu (Publish preview, downloads): the "…" of the frame's header, or the route's status bar. */
+export async function openMore(page: Page): Promise<void> {
+  const header = page.getByRole("button", { name: /, artifact menu$/ })
+  await header.or(page.getByTestId("craft-status-bar").getByRole("button", { name: "More", exact: true })).first().click({ timeout: 30_000 })
+}
+
 /** The Craft agent task form ("Edit with an agent"): opened from its toggle on the route, or the Agent drawer's Edit mode in the frame. */
 export async function agentControl(page: Page, timeout = 60_000): Promise<Locator> {
   const control = page.getByRole("group", { name: "Edit with an agent" })
