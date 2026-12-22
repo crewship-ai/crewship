@@ -465,7 +465,7 @@ func (h *PageHandler) PublishProject(w http.ResponseWriter, r *http.Request) {
 		replyInternalError(w, h.logger, "read live Page definition", err)
 		return
 	}
-	rules, err := h.authorizePageRules(r.Context(), ws, rec, liveSpec, candidate.document, pageRuleAuthor{UserID: user.ID}, false)
+	rules, err := h.authorizePageRules(r.Context(), ws, rec, liveSpec, candidate.document, user.ID, false)
 	if err != nil {
 		replyInternalError(w, h.logger, "authorize Page rules", err)
 		return

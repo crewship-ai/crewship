@@ -383,7 +383,7 @@ func TestPageRuleRights_TheJournalNamesNoDetails(t *testing.T) {
 		t.Fatal("no journal entry")
 	}
 	raw, _ := json.Marshal(entry)
-	for _, detail := range []string{"sluzby", "devops", "lookout", "flotila", "member"} {
+	for _, detail := range []string{"sluzby", "devops", "lookout", "flotila", "member", "wake"} {
 		if strings.Contains(string(raw), detail) {
 			t.Errorf("the journal entry names %q: %s", detail, raw)
 		}

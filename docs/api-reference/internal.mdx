@@ -632,7 +632,10 @@ boundary between agents of one crew.
 | `target_crew_slug` | string | Optional. Re-points ownership at the crew this page is being built FOR — accepted only from the onboarding setup crew (see `internal_delegated_crew.go`); when set, `agent_id` is cleared before the author-agent check. |
 
 **Response:** `201 Created` — the created page document (same shape as
-`GET /api/v1/pages/{slug}`).
+`GET /api/v1/pages/{slug}`). When the page has `refresh`, `wake`, `on_failure` or
+`public` declarations, `rules_on_hold` counts them and `rules_on_hold_message`
+says what to tell the user: they do nothing until a person who may set them
+saves the page.
 
 **Autonomy gate.** `page_create` is evaluated against the *acting* crew (the
 authoring crew, before any `target_crew_slug` delegation) before validation

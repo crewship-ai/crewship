@@ -770,9 +770,9 @@ A rule acts for the person who set it. While they are suspended, or after they
 leave or lose the right, it does nothing, and the page's owner (for a crew's page,
 the crew's managers) gets an inbox message with the reason. An `on_failure` that
 was held does not catch up on a failure already reported; it acts at the next one.
-To turn a rule on again, someone with the right removes the
-rule and adds it back, or saves the page's current document once more without
-changing it:
+To turn a rule on, someone with the right opens the page in the editor, checks
+the rule and saves the page without changing anything, or does the same from the
+CLI:
 
 ```bash
 crewship page update flotila --file page.yaml
@@ -781,12 +781,14 @@ crewship page update flotila --file page.yaml
 A rename, a rollback to the same definition or publishing it again does not turn
 a rule on.
 
-When an agent or a routine builds a page with a rule its person may not set, or
-when no person can be named, the page is created and the rule waits for the same
-save. The page's owner gets a message about it.
+When an agent or a routine builds a page, its rules (and `public: true`) always
+wait for that save, whoever asked for the page. The page's owner gets a message
+at once, and the agent is told so it can tell you.
 
 Rules on older pages act for the person who first added them. If the page's
 retained history no longer shows who that was, the rule waits for the same save.
+Rules an agent saved before the upgrade keep acting while its crew owns the page
+and may save pages on its own.
 
 ## Actions — the interactive half
 

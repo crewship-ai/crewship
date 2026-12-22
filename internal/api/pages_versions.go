@@ -351,7 +351,7 @@ func (h *PageHandler) Rollback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	rules, ok := h.admitPageRules(w, r, wsID, rec, originalSpec, &doc, pageRuleAuthor{UserID: user.ID}, false)
+	rules, ok := h.admitPageRules(w, r, wsID, rec, originalSpec, &doc, user.ID, false)
 	if !ok {
 		return
 	}

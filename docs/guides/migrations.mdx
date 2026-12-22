@@ -1054,7 +1054,7 @@ To turn it off after the upgrade, run
 
 `20261222060000_page_rule_authors` adds `page_rule_authors`: one row per
 `refresh:`, `wake:`, `on_failure:` or `public:` declaration in a page's current
-spec, with the person (or, for a page an agent saved on its own, the crew) it
-acts for. Nothing is backfilled. A rule without a row takes its author from
+spec, with the person it acts for, or nobody while it waits for approval. A crew
+is named only for a rule an agent saved before the upgrade. Nothing is backfilled. A rule without a row takes its author from
 `page_versions`, and the next save writes the row. The table rides backups, and
 an older binary ignores it.

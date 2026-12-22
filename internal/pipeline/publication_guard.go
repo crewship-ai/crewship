@@ -25,18 +25,18 @@ func (s *Store) loadGenericSelected(ctx context.Context, id, workspace string, p
 		return nil, ErrPinnedVersionNotFound
 	}
 	var head int
-	var versionID, raw, hash, fingerprint, authorType sql.NullString
+	var versionID, raw, hash, fingerprint sql.NullString
 	var noManifest, fingerprintText, physicalText bool
 	var physical string
 	p, err := scanPipeline(s.db.QueryRowContext(ctx, `SELECT `+pipelineColumns+`,head_version,
- selected_id,selected_raw,selected_hash,selected_fingerprint,selected_manifest IS NULL,typeof(selected_fingerprint)='text',publication_authority_fingerprint,typeof(publication_authority_fingerprint)='text',selected_author_type
+ selected_id,selected_raw,selected_hash,selected_fingerprint,selected_manifest IS NULL,typeof(selected_fingerprint)='text',publication_authority_fingerprint,typeof(publication_authority_fingerprint)='text'
  FROM pipelines LEFT JOIN (
  SELECT pipeline_id,version AS selected_version,id AS selected_id,
  definition_json AS selected_raw,definition_hash AS selected_hash,
- authority_fingerprint AS selected_fingerprint,publication_authority_json AS selected_manifest,author_type AS selected_author_type
+ authority_fingerprint AS selected_fingerprint,publication_authority_json AS selected_manifest
  FROM pipeline_versions) v ON v.pipeline_id=pipelines.id AND v.selected_version=COALESCE(?,head_version)
  WHERE pipelines.id=? AND (?='' OR workspace_id=?) AND deleted_at IS NULL`, pin, id, workspace, workspace),
-		&head, &versionID, &raw, &hash, &fingerprint, &noManifest, &fingerprintText, &physical, &physicalText, &authorType)
+		&head, &versionID, &raw, &hash, &fingerprint, &noManifest, &fingerprintText, &physical, &physicalText)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -52,7 +52,6 @@ func (s *Store) loadGenericSelected(ctx context.Context, id, workspace string, p
 		}
 		return nil, err
 	}
-	p.selectedAuthorType = authorType.String
 	if pin != nil {
 		p.DefinitionJSON = raw.String
 		p.DefinitionHash = hash.String

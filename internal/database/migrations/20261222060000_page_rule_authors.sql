@@ -5,9 +5,10 @@
 -- One row per rule of the page's current spec, written with the save.
 -- fingerprint identifies the rule's content, so a changed rule is a new row
 -- with a new author, and an unrelated edit keeps the old one. set_by_user_id
--- is the person who set the rule; set_by_crew_id is the crew whose agent set
--- it without a person. Both NULL means nobody with the right has approved the
--- rule. A rule with no row predates this table: its author is read from
+-- is the person who set the rule. set_by_crew_id is only for a rule an agent
+-- saved before this table existed: the crew it saved the page for. Both NULL
+-- means nobody with the right has approved the rule, as for every rule an agent
+-- or a routine saves. A rule with no row predates this table: its author is read from
 -- page_versions until the next save.
 --
 -- Additive: an older binary ignores the table.

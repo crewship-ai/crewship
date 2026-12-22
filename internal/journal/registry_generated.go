@@ -143,7 +143,7 @@ var AllEntryTypes = []EntryType{
 	EntryPageProduceDenied,
 	EntryType("page.public_view"), // journalPagePublicView, internal/api/pages_public_tokens.go:667:2
 	EntryType("page.published"),   // journalPagePublished, internal/api/pages_public_tokens.go:663:2
-	EntryType("page.rule_held"),   // journalPageRuleHeld, internal/api/pages_rule_rights.go:47:7
+	EntryType("page.rule_held"),   // journalPageRuleHeld, internal/api/pages_rule_rights.go:50:7
 	EntryPageSpecChanged,
 	EntryPageWakeFired,
 	EntryType("page.webhook_issued"),  // journalPageWebhookIssued, internal/api/pages_webhooks.go:457:2

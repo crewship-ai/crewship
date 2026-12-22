@@ -888,10 +888,7 @@ type Pipeline struct {
 	AuthorChatID  string
 	AuthorRunID   string
 	AuthoredVia   AuthoredVia
-	// selectedAuthorType is the author_type of the version a run executes;
-	// AuthoredVia is the current one's. Set by loadGenericSelected only.
-	selectedAuthorType string
-	ImportedFrom       string
+	ImportedFrom  string
 
 	LastTestRunAt     *time.Time
 	LastTestRunPassed bool
@@ -1135,7 +1132,6 @@ type AgentRunner interface {
 // row in the author crew (this is where author-crew-context
 // execution actually takes effect).
 type AgentStepRequest struct {
-	ActingFor     string `json:"-"` // Who started the run (actingFor).
 	ChatOriginID  string `json:"-"` // Server-owned inherited chat authority; never authored metadata.
 	WorkspaceID   string
 	AuthorCrewID  string

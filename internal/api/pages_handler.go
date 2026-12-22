@@ -1189,7 +1189,7 @@ func (h *PageHandler) Create(w http.ResponseWriter, r *http.Request) {
 
 	pageID := generateCUID()
 	rules, ok := h.admitPageRules(w, r, wsID, &pageRecord{ID: pageID, OwnerUserID: ownerUserID, OwnerCrewID: ownerCrewID},
-		"", doc, pageRuleAuthor{UserID: user.ID}, true)
+		"", doc, user.ID, true)
 	if !ok {
 		return
 	}
@@ -1432,7 +1432,7 @@ func (h *PageHandler) Update(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	dimmed := panelsToDim(base, resolved, live)
-	rules, ok := h.admitPageRules(w, r, wsID, rec, originalSpec, base, pageRuleAuthor{UserID: user.ID}, req.Panels != nil)
+	rules, ok := h.admitPageRules(w, r, wsID, rec, originalSpec, base, user.ID, req.Panels != nil)
 	if !ok {
 		return
 	}

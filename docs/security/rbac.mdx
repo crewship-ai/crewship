@@ -350,16 +350,16 @@ addition to the right to edit the page:
 Anyone who may edit the page may change everything else on it, and may remove a
 rule. A rule acts for the person who set it, and only while they are an active
 member who still holds the right; otherwise it does nothing and the page's
-owner, or the managers of the crew that owns it, are told why. When an agent or a
-routine saves the page, the right of the person behind that work decides. Only
-work with nobody behind it, started by a schedule or a webhook, follows the
-crew's autonomy level; its rules may run workspace routines and create issues in
-the owning crew, for as long as that level lets the crew save pages on its own. A
-save by an agent or a routine without the right still creates the page, but its
-rules stay on hold until someone who holds the right saves the panels.
+owner, or the managers of the crew that owns it, are told why.
+
+A rule in a page an agent or a routine saves never acts by itself, whoever
+started the run and whatever the crew's autonomy level. The page is created, the
+rule is on hold, and it starts after someone who holds the right opens the page,
+checks the rule and saves it. Rules agents saved before the upgrade keep acting
+with the current authority of the crew that owns the page.
 
 A public link shows a panel only while the person who marked it public may still
-publish the page and can see the panel. An agent can mark a panel, but it stays
+publish the page and can see the panel. A panel an agent marked stays
 off public links until a person with the right approves it.
 
 Specification: `docs/specs/pages.md` §7.1d and §7.3.2.

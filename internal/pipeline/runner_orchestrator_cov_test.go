@@ -134,7 +134,6 @@ type orchCovResolver struct {
 	// the conversation store (#1835).
 	messageCounts    map[string]int
 	terminalStatuses []string
-	runMetadata      map[string]interface{}
 }
 
 func (r *orchCovResolver) CreateChat(_ context.Context, req chatbridge.CreateChatRequest) error {
@@ -153,8 +152,7 @@ func (r *orchCovResolver) ResolveAgent(_ context.Context, agentID, workspaceID s
 	info.WorkspaceID = workspaceID
 	return &info, nil
 }
-func (r *orchCovResolver) CreateRun(_ context.Context, _, _, _, _, _ string, metadata map[string]interface{}) error {
-	r.runMetadata = metadata
+func (r *orchCovResolver) CreateRun(_ context.Context, _, _, _, _, _ string, _ map[string]interface{}) error {
 	return nil
 }
 func (r *orchCovResolver) UpdateRun(_ context.Context, _ string, status string, _ *int, _ *string, _ map[string]interface{}) error {
@@ -235,13 +233,9 @@ func TestOrchestratorRunner_RunStep_HappyPath(t *testing.T) {
 		TimeoutSec:   30,
 		PipelineID:   "pln_cov",
 		StepID:       "s1",
-		ActingFor:    ActingForUnattended,
 	})
 	if err != nil {
 		t.Fatalf("RunStep: %v", err)
-	}
-	if resolver.runMetadata["acting_for"] != ActingForUnattended {
-		t.Errorf("run metadata: %v", resolver.runMetadata)
 	}
 	if !strings.Contains(res.Output, "hello from agent") {
 		t.Errorf("output: %q", res.Output)

@@ -64,7 +64,6 @@ func (e *Executor) runCrewshipStep(ctx context.Context, step Step, render Render
 	req := CrewshipRequest{
 		Verb:         step.Action,
 		ChatOriginID: in.ChatOriginID,
-		ActingFor:    actingFor(in),
 		OperationKey: routineOperationKey(ctx, runID, step.ID),
 		StepID:       step.ID,
 		Args:         args,

@@ -75,14 +75,32 @@ func (h *PageHandler) reportPageRuleHeld(ctx context.Context, wsID string, rec *
 }
 
 // reportPageRulesOnHold tells the people who look after a page an agent or a
-// routine saved which of its rules nobody approved. It is the message the rule's
-// first match would send, so that one adds nothing to the inbox.
-func (h *PageHandler) reportPageRulesOnHold(ctx context.Context, wsID string, rec *pageRecord, plan *pageRulePlan, setAt string) {
+// routine saved that its rules wait for them, and returns how many do. It is the
+// message the rule's first match would send, so that one adds nothing to the inbox.
+func (h *PageHandler) reportPageRulesOnHold(ctx context.Context, wsID string, rec *pageRecord, plan *pageRulePlan, setAt string) int {
+	held := 0
 	for _, r := range plan.rules {
 		if r.onHold {
+			held++
 			h.reportPageRuleHeld(ctx, wsID, rec, r.pageRule, pageRuleRecord{setAt: setAt})
 		}
 	}
+	return held
+}
+
+// pageInternalSaveResponse is the saved page with what its author has to pass on.
+type pageInternalSaveResponse struct {
+	pageWire
+	RulesOnHold        int    `json:"rules_on_hold,omitempty"`
+	RulesOnHoldMessage string `json:"rules_on_hold_message,omitempty"`
+}
+
+func pageRulesOnHoldMessage(held int) string {
+	if held == 0 {
+		return ""
+	}
+	return fmt.Sprintf("The page is saved, but %d of its rules (refresh, wake, on_failure or public) are on hold until a person approves them. "+
+		"Tell the user: someone who may set these rules has to open the page in the editor, check them and save it without changes.", held)
 }
 
 func (h *PageHandler) warnRuleNotice(rec *pageRecord, r pageRule, err error) {
@@ -92,8 +110,8 @@ func (h *PageHandler) warnRuleNotice(rec *pageRecord, r pageRule, err error) {
 }
 
 // recordPageRuleHeld writes the journal entry, which every member of the
-// workspace can read, without naming the panel, its target or the reason. Those
-// go to the audit log, which workspace admins read.
+// workspace can read and which says only that a rule of the page is on hold. The
+// rest goes to the audit log, which workspace admins read.
 func (h *PageHandler) recordPageRuleHeld(ctx context.Context, wsID string, rec *pageRecord, r pageRule, reason string) {
 	WriteAuditLog(ctx, h.db, nil, string(journalPageRuleHeld), "page", rec.ID, "", wsID, map[string]any{
 		"page": rec.Slug, "panel": r.PanelID, "rule": r.Kind, "target": r.Target, "reason": reason,
@@ -108,7 +126,7 @@ func (h *PageHandler) recordPageRuleHeld(ctx context.Context, wsID string, rec *
 		ActorType:   journal.ActorSystem,
 		ActorID:     "pages",
 		Summary:     "a page rule is on hold",
-		Payload:     map[string]any{"page_id": rec.ID, "rule": r.Kind},
+		Payload:     map[string]any{"page_id": rec.ID},
 	}); err != nil {
 		h.warnRuleNotice(rec, r, err)
 	}
@@ -223,7 +241,7 @@ func pageRuleHeldReason(r pageRule, author pageRuleAuthor) string {
 	case author.CrewID != "":
 		who = "the crew that set it no longer owns the page, or may no longer save pages or " + action + " on its own"
 	case author.UserID == "":
-		who = "there is no record that someone who may set it approved it"
+		who = "nobody who may set it has approved it yet"
 	}
 	if r.Kind == pageRulePublic {
 		return fmt.Sprintf("panel %q is marked public but is not shown on public links: %s", r.PanelID, who)
@@ -241,8 +259,9 @@ func pageRuleNotice(rec *pageRecord, r pageRule, reason string) inbox.Item {
 		title = fmt.Sprintf("Panel %s/%s is not on public links", rec.Slug, r.PanelID)
 		who = "publish this page"
 	}
-	body := fmt.Sprintf("On page **%s**, %s.\n\nTo turn it on again, someone who may %s can save the page's panels "+
-		"once more without changing them (`crewship page update %s --file page.yaml`), or remove the setting and add it back.",
+	body := fmt.Sprintf("On page **%s**, %s.\n\n**What to do:** open the page in the editor, check the rule and save the page "+
+		"without changing anything. That turns the rule on if you may %s; otherwise ask someone who may. "+
+		"In the CLI: `crewship page update %s --file page.yaml`. If you do not want the rule, remove it.",
 		rec.Slug, reason, who, rec.Slug)
 	if r.Kind == pageRuleOnFailure {
 		body += "\n\nAfter that, the rule acts on the next failure, not this one."
@@ -262,8 +281,8 @@ func pageRuleNotice(rec *pageRecord, r pageRule, reason string) inbox.Item {
 func pageRuleNoticeWithoutDetails(rec *pageRecord) inbox.Item {
 	return inbox.Item{
 		Title: fmt.Sprintf("A rule on page %s is on hold", rec.Slug),
-		BodyMD: fmt.Sprintf("A rule on a panel of **%s** that you cannot open is on hold, because the person who set it "+
-			"may no longer do so. Ask a workspace admin to look at it.", rec.Slug),
+		BodyMD: fmt.Sprintf("A rule on a panel of **%s** that you cannot open is on hold. Someone who can open the panel "+
+			"and may set the rule has to open the page in the editor, check it and save it. Ask a workspace admin.", rec.Slug),
 		Payload: map[string]any{"page": rec.Slug, "page_id": rec.ID},
 	}
 }

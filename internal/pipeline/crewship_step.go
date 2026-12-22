@@ -51,7 +51,6 @@ type CrewshipActions interface {
 // instead of starting a fresh one.
 type CrewshipRequest struct {
 	ChatOriginID string `json:"-"` // Server-owned execution lineage.
-	ActingFor    string `json:"-"` // Who started the run (actingFor).
 	OperationKey string
 	Verb         string
 	Args         map[string]any

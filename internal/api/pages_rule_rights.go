@@ -4,10 +4,13 @@ package api
 // keeps acting (docs/specs/pages.md §7.1d).
 //
 // `refresh:` runs a routine; `wake:` and `on_failure:` create an issue in a
-// crew; `public: true` shows the panel on public links. Setting one needs the right its author would need to do the same thing
-// directly, and the rule acts only while that person still holds it. Every path
-// that saves a page calls authorizePageRules before its transaction and
-// recordPageRules inside it.
+// crew; `public: true` shows the panel on public links. Setting one needs the
+// right its author would need to do the same thing directly, and the rule acts
+// only while that person still holds it. Every path that saves a page calls
+// authorizePageRules before its transaction and recordPageRules inside it.
+//
+// Only a person approves a rule. A page saved by an agent or a routine keeps its
+// rules on hold, with no author, whoever started the run.
 //
 // "Who set it" belongs to the rule, not to the page: it is whoever saved the
 // rule's current content. An edit that leaves the rule as it was keeps its
@@ -64,18 +67,10 @@ type pageRuleKey struct{ PanelID, Kind, Fingerprint string }
 
 func (r pageRule) key() pageRuleKey { return pageRuleKey{r.PanelID, r.Kind, r.Fingerprint} }
 
-// pageRuleAuthor is who a rule acts for: a person, or the crew whose work saved
-// it with nobody behind the run. The zero value is nobody.
-type pageRuleAuthor struct {
-	UserID, CrewID string
-	// RequesterID is the person whose chat asked for the work when somebody else
-	// started the routine that did it. A save needs both to hold the right; the
-	// rule then acts for UserID. Never stored.
-	RequesterID string
-	// ByAgent marks a save made by an agent, whoever it acts for. It is never
-	// stored: an agent may mark a panel public but not approve it.
-	ByAgent bool
-}
+// pageRuleAuthor is the person a rule acts for. The zero value is nobody: the
+// rule is on hold. CrewID is read for rules an agent saved before authors were
+// recorded (pageRuleHistory); no save gives a new rule to a crew.
+type pageRuleAuthor struct{ UserID, CrewID string }
 
 func pageRuleFingerprint(parts ...string) string {
 	raw, _ := json.Marshal(parts) // strings always marshal
@@ -143,7 +138,7 @@ type plannedPageRule struct {
 	// set: this save decides the author. Otherwise the stored row stands,
 	// unless the record was read from history because no row covers the rule.
 	set bool
-	// onHold: this save stores the rule without an author, to be reported.
+	// onHold: an agent or a routine added the rule; its people are told.
 	onHold bool
 }
 
@@ -155,16 +150,19 @@ type pageRuleRecord struct {
 	fromHistory bool
 }
 
-// authorizePageRules decides, before the transaction opens, whether author may
-// save doc over the stored spec base ("" for a new page). panelsSaved says the
+// authorizePageRules decides, before the transaction opens, whether userID may
+// save doc over the stored spec base ("" for a new page). userID is "" for an
+// agent or a routine: its save goes through, with the rules it adds on hold.
+// panelsSaved says the
 // caller submitted the panel list itself, so that saving it unchanged is a
 // deliberate approval; a rename, a rollback or a publication is not one.
 //
 // The answer is in plan.refusal, so a caller with a more important reason to
 // refuse can give that one first.
 func (h *PageHandler) authorizePageRules(ctx context.Context, wsID string, rec *pageRecord, base string,
-	doc *pages.Document, author pageRuleAuthor, panelsSaved bool) (*pageRulePlan, error) {
+	doc *pages.Document, userID string, panelsSaved bool) (*pageRulePlan, error) {
 	plan := &pageRulePlan{base: base}
+	author := pageRuleAuthor{UserID: userID}
 	rules := pageRulesOf(doc)
 	if len(rules) == 0 {
 		return plan, nil
@@ -184,8 +182,7 @@ func (h *PageHandler) authorizePageRules(ctx context.Context, wsID string, rec *
 	if err != nil {
 		return nil, err
 	}
-	confirms := panelsSaved && reflect.DeepEqual(stored.Metadata, doc.Metadata) &&
-		pageArrangementFingerprint(&stored) == pageArrangementFingerprint(doc)
+	confirms := panelsSaved && reflect.DeepEqual(stored.Metadata, doc.Metadata) && samePagePanels(&stored, doc)
 
 	for _, r := range rules {
 		planned := plannedPageRule{pageRule: r, pageRuleRecord: pageRuleRecord{author: author}, set: true}
@@ -206,21 +203,14 @@ func (h *PageHandler) authorizePageRules(ctx context.Context, wsID string, rec *
 					}
 				}
 			}
-		} else if r.Kind == pageRulePublic && author.ByAgent {
-			planned.author = pageRuleAuthor{}
+		} else if userID == "" {
+			planned.onHold = true
 		} else {
 			allowed, err := h.pageRuleAuthorHolds(ctx, wsID, rec, author, r)
 			if err != nil {
 				return nil, err
 			}
-			switch {
-			case allowed:
-			case author.ByAgent:
-				// The page is worth having without its rule. Nobody is recorded
-				// as having set it, so it stays on hold, whoever gains the right
-				// later, until somebody who holds it saves the page.
-				planned.author, planned.onHold = pageRuleAuthor{}, true
-			case plan.refusal == "":
+			if !allowed && plan.refusal == "" {
 				plan.refusal = pageRuleRefusal(r)
 			}
 		}
@@ -229,11 +219,26 @@ func (h *PageHandler) authorizePageRules(ctx context.Context, wsID string, rec *
 	return plan, nil
 }
 
+// samePagePanels compares the panels as an editor sends them back: the SLA goes
+// over the wire in seconds, so 5m and 300s are the same.
+func samePagePanels(a, b *pages.Document) bool {
+	normal := func(d *pages.Document) string {
+		out := pages.Document{Spec: pages.Spec{Panels: append([]pages.PanelSpec(nil), d.Spec.Panels...)}}
+		for i := range out.Spec.Panels {
+			if sla, err := out.Spec.Panels[i].SLADuration(); err == nil {
+				out.Spec.Panels[i].SLA = sla.String()
+			}
+		}
+		return pageArrangementFingerprint(&out)
+	}
+	return normal(a) == normal(b)
+}
+
 // admitPageRules is authorizePageRules for a handler that answers a refusal
 // straight away.
 func (h *PageHandler) admitPageRules(w http.ResponseWriter, r *http.Request, wsID string, rec *pageRecord, base string,
-	doc *pages.Document, author pageRuleAuthor, panelsSaved bool) (*pageRulePlan, bool) {
-	plan, err := h.authorizePageRules(r.Context(), wsID, rec, base, doc, author, panelsSaved)
+	doc *pages.Document, userID string, panelsSaved bool) (*pageRulePlan, bool) {
+	plan, err := h.authorizePageRules(r.Context(), wsID, rec, base, doc, userID, panelsSaved)
 	if err != nil {
 		replyInternalError(w, h.logger, "authorize page rules", err)
 		return nil, false
@@ -473,15 +478,10 @@ func (h *PageHandler) pageRuleRecordFromHistory(ctx context.Context, wsID string
 //
 // A person: an active member (liveContentHumanRole) who may run routines,
 // create issues, or publish the page and see the panel — the same gates those
-// actions have. A crew, for a page an agent saved: agents run workspace
-// routines and create issues in their own crew only, so the rule may do that
-// and no more.
+// actions have. A crew, for a rule an agent saved before authors were recorded:
+// agents run workspace routines and create issues in their own crew only, so the
+// rule may do that and no more.
 func (h *PageHandler) pageRuleAuthorHolds(ctx context.Context, wsID string, rec *pageRecord, author pageRuleAuthor, r pageRule) (bool, error) {
-	if author.RequesterID != "" {
-		if holds, err := h.pageRuleAuthorHolds(ctx, wsID, rec, pageRuleAuthor{UserID: author.RequesterID}, r); err != nil || !holds {
-			return false, err
-		}
-	}
 	if author.CrewID != "" {
 		// Only a person publishes, and a crew's rule is for its own page.
 		if r.Kind == pageRulePublic || author.CrewID != rec.OwnerCrewID {

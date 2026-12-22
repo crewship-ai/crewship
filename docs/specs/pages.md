@@ -951,45 +951,32 @@ fields also need the right to do the same thing directly.
   the right. Otherwise it does not act, and the people who look after the page get one inbox message
   each with the reason. Approving the rule again, or the person's right returning, ends that stop; a
   later one is reported again. When the person's standing returns, the rule works again.
-- **What is recorded.** The `page.rule_held` journal entry, which every member can read, names only
-  the page's id and the kind of rule. The panel, the target and the reason are in the audit log entry
-  of the same name, which workspace admins read.
+- **What is recorded.** The `page.rule_held` journal entry, which every member can read, says only that
+  a rule of the page is on hold, with the page's id. The panel, the kind of rule, the target and the
+  reason are in the audit log entry of the same name, which workspace admins read.
 - **Who gets the message.** A page's user owner; for a crew's page, each person who may publish it as
   a manager of that crew; if none of them is an active member, workspace admins (the workspace OWNER
   for a private page). It names the panel and the target only to someone who may open the panel.
 - **A held `on_failure:` still reports the lapse itself**, but opens no issue for it, also not when
   the person's standing returns while the panel is still failing. The rule acts at the next lapse,
   after the panel has recovered once.
-- **To take over a held rule**, someone who holds the right saves the page's panels again without
-  changing anything (`crewship page update <slug> --file page.yaml`), or removes the rule and adds it
-  back. A rename, any other edit, a rollback to the same definition or publishing it again does not
-  take a rule over.
-- **Agents.** Whenever a person is behind the work, that person's right decides, at the save and when
-  the rule fires, whether agent access modes are on or off. That is the person behind the agent's
-  live run, the person whose chat the routine came from, or the person who started the routine from
-  the app, the CLI or the API. If one person's chat asked for a routine and another started it, both
-  need the right and the rule acts for the one who started it. A run carries one chat: when a called
-  routine or the routine a chat starts came from a different person's chat, the server cannot name
-  everybody.
-- **Work with nobody behind it** is an agent's own schedule or webhook, or a routine started by a
-  webhook or by a schedule a person saved. The version that runs, pinned or current, must be one a
-  person saved or imported; the same goes for each routine it calls. There the crew's autonomy level
-  admits the page (`page_create`) and a rule may do what that crew's agents may do themselves: run a
-  workspace routine, create an issue in the crew that owns the page. The rule acts only while that
-  crew owns the page and its autonomy level still lets it save pages on its own.
-- **When neither can be shown**, nobody holds the right: no usable run token, an ended or expired
-  run, a chat that can no longer be verified, more people than the run can name, or a run started by
-  an automation, an issue or another agent without a known person. The same goes for a version an
-  agent saved without a recorded chat, one whose author is not recorded, and a schedule an agent
-  created without a recorded chat or whose creator is not recorded. An occurrence that came due
-  before a person saved the schedule counts as the earlier creator's.
-- **An agent's or a routine's save without the right** still creates the page. The rule is stored
-  with nobody as its author and is on hold; the people who look after the page get the usual message
-  at once. It does not start acting when somebody gains the right later, only when someone who holds
-  it takes it over as above. A person who saves directly gets the 403.
+- **To approve a rule on hold**, someone who holds the right opens the page in the editor, checks the
+  rule and saves the page without changing anything (or `crewship page update <slug> --file
+  page.yaml`), or removes the rule and adds it back. A rename, any other edit, a rollback to the same
+  definition or publishing it again approves nothing.
+- **Agents and routines approve nothing.** A page one of them saves is created with every such rule,
+  `public:` included, on hold: stored with nobody as its author. This does not depend on who started
+  the run, on its token or on the crew's autonomy level, and no person or crew is worked out from the
+  run. The people who look after the page get the usual message at once, and the answer to the save
+  says how many rules are on hold and what the user has to do. The rule does not start when somebody
+  gains the right later, only when someone who holds it approves it. Agents and routines create pages;
+  they cannot change the definition of an existing one. A project draft an agent prepared goes live
+  only when a person publishes it, with that person's right. A person who saves directly without the
+  right gets the 403.
 - **Rules saved before the author was recorded** act for the author of the page version that
-  introduced them. An agent's version counts for the crew that owns the page only while the agent is
-  still in it. If the version is no longer retained, its author was erased or no crew can be named,
+  introduced them. If an agent saved that version, the rule acts for the crew that owns the page, while
+  the agent is still in it: it may run a workspace routine or create an issue in that crew, as long as
+  the crew's autonomy level lets it save pages on its own. No rule saved since gets a crew's authority. If the version is no longer retained, its author was erased or no crew can be named,
   the rule is held, with the same message. A stored author is used only while every version saved
   since still has the rule.
 
