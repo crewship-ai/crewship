@@ -266,9 +266,9 @@ func (e *sheetNotCalculated) confirmedBy(cells []string, kept int) bool {
 // this transaction, only marked, so the next save finds a record.
 func carrySheetCalculation(ctx context.Context, tx *sql.Tx, scope mooring.EditLeaseScope, version int64) error {
 	now := tsformat.Format(time.Now())
-	_, err := tx.ExecContext(ctx, `INSERT INTO sheet_recalculations(page_id,source_sha256,workspace_id,state,reason,cells,kept,created_at,updated_at)
+	_, err := tx.ExecContext(ctx, `INSERT INTO sheet_recalculations(page_id,source_sha256,workspace_id,state,reason,cells,kept,evaluated_by,created_at,updated_at)
 		SELECT r.page_id,json_extract(f.value,'$.hash'),r.workspace_id,
-			CASE r.state WHEN 'pending' THEN 'pending' WHEN 'incomplete' THEN 'pending' ELSE r.state END,CASE r.state WHEN 'failed' THEN r.reason WHEN 'current' THEN '`+sheetUnchecked+`' ELSE '' END,r.cells,r.kept,?,?
+			CASE r.state WHEN 'pending' THEN 'pending' WHEN 'incomplete' THEN 'pending' ELSE r.state END,CASE r.state WHEN 'failed' THEN r.reason WHEN 'current' THEN '`+sheetUnchecked+`' ELSE '' END,r.cells,r.kept,r.evaluated_by,?,?
 		FROM artifact_versions v
 		JOIN json_each(v.manifest_json,'$.files') f ON f.key=json_extract(v.manifest_json,'$.entry_point')
 		JOIN artifact_versions b ON b.workspace_id=v.workspace_id AND b.page_id=v.page_id AND b.version=v.version-1
@@ -399,9 +399,9 @@ func (p *sheetRecalculations) check(ctx context.Context, scope mooring.EditLease
 		state, reason = "failed", sheetEarlierVersion
 	}
 	now := tsformat.Format(time.Now())
-	if err = p.exec(ctx, `INSERT INTO sheet_recalculations(page_id,source_sha256,workspace_id,state,reason,created_at,updated_at) VALUES(?,?,?,?,?,?,?)
-		ON CONFLICT(page_id,source_sha256) DO UPDATE SET state=excluded.state,reason=excluded.reason,updated_at=excluded.updated_at WHERE sheet_recalculations.reason='`+sheetUnchecked+`'`,
-		scope.ArtifactID, hash, scope.WorkspaceID, state, reason, now, now); err != nil {
+	if err = p.exec(ctx, `INSERT INTO sheet_recalculations(page_id,source_sha256,workspace_id,state,reason,evaluated_by,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)
+		ON CONFLICT(page_id,source_sha256) DO UPDATE SET state=excluded.state,reason=excluded.reason,evaluated_by=excluded.evaluated_by,updated_at=excluded.updated_at WHERE sheet_recalculations.reason='`+sheetUnchecked+`'`,
+		scope.ArtifactID, hash, scope.WorkspaceID, state, reason, p.evaluator(), now, now); err != nil {
 		return nil, err
 	}
 	if state == "current" {

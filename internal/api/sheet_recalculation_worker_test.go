@@ -1,10 +1,13 @@
 package api
 
 import (
+	"context"
 	"slices"
 	"testing"
 	"time"
 
+	"github.com/crewship-ai/crewship/internal/artifacts"
+	"github.com/crewship-ai/crewship/internal/sheetresults"
 	"github.com/crewship-ai/crewship/internal/tsformat"
 )
 
@@ -68,4 +71,79 @@ func TestSheetRecalculationTakesTurnsBetweenWorkspaces(t *testing.T) {
 	if want := []string{"turn-a", "turn-b", "turn-a", "turn-b", "turn-a"}; !slices.Equal(got, want) {
 		t.Fatalf("%v, want %v", got, want)
 	}
+}
+
+// What one engine could not do, the next one may.
+func TestSheetRecalculationTriesAgainAfterAnUpgrade(t *testing.T) {
+	sweep := func(t *testing.T, rig *recalculationRig) {
+		t.Helper()
+		if err := rig.p.sweep(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	upgrade := func(rig *recalculationRig) {
+		profile := rig.d.profiles["gridcraft"]
+		profile.CLISHA256 += "f"
+		rig.d.profiles["gridcraft"] = profile
+	}
+	t.Run("unknown function", func(t *testing.T) {
+		rig := newUnknownRig(t)
+		if code := rig.decide(t, "edit_anyway", "2"); code != 200 {
+			t.Fatal(code)
+		}
+		calls := rig.calls
+		sweep(t, rig.recalculationRig)
+		rig.expect(t, 2, "incomplete", "functions")
+		upgrade(rig.recalculationRig)
+		sweep(t, rig.recalculationRig)
+		rig.expect(t, 2, "pending", sheetAsked)
+		if got := rig.state(t); !got.CanEdit || !got.Confirmed {
+			t.Fatalf("the person's decision was lost: %+v", got)
+		}
+		rig.work(t) // still unknown
+		rig.expect(t, 2, "incomplete", "functions")
+		sweep(t, rig.recalculationRig)
+		rig.expect(t, 2, "incomplete", "functions")
+		if rig.calls != calls+1 {
+			t.Fatalf("%d calculations, want 1", rig.calls-calls)
+		}
+		rig.unknown = ""
+		upgrade(rig.recalculationRig)
+		sweep(t, rig.recalculationRig)
+		rig.work(t)
+		rig.expect(t, 3, "current", "")
+	})
+	for _, reason := range []string{"unreadable", "invalid"} {
+		t.Run(reason, func(t *testing.T) {
+			rig := newRecalculationRig(t)
+			rig.save(t, 0, recalculationBook(t, "<v>0</v>", true))
+			rig.p.request(rig.scope)
+			rig.during = func(context.Context) error {
+				if reason == "invalid" {
+					return errSheetRecalculationInvalid
+				}
+				return sheetresults.ErrUnreadable
+			}
+			rig.work(t)
+			rig.expect(t, 1, "failed", reason)
+			rig.during = nil
+			sweep(t, rig)
+			rig.work(t)
+			rig.expect(t, 1, "failed", reason)
+			upgrade(rig)
+			sweep(t, rig)
+			rig.work(t)
+			rig.expect(t, 2, "current", "")
+		})
+	}
+	t.Run("failed for another reason", func(t *testing.T) {
+		rig := newRecalculationRig(t)
+		rig.save(t, 0, recalculationBook(t, "<v>0</v>", true))
+		rig.p.request(rig.scope)
+		rig.during = func(context.Context) error { return artifacts.ErrStorageQuota }
+		rig.work(t)
+		upgrade(rig)
+		sweep(t, rig)
+		rig.expect(t, 1, "failed", "storage")
+	})
 }

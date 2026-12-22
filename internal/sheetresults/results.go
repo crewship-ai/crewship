@@ -22,6 +22,11 @@ import (
 	"strings"
 )
 
+// Version is raised with every change that can turn an unreadable workbook, or a
+// formula that counts as not calculated, into another answer. What was found out
+// about a workbook by another version is found out again.
+const Version = 1
+
 // ErrUnreadable: the file is not a workbook this package can read.
 var ErrUnreadable = errors.New("sheetresults: unreadable workbook")
 

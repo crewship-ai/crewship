@@ -48,8 +48,8 @@ func TestSheetConfirmationsMigrationUpgradesAStoredDecision(t *testing.T) {
 		}
 	}
 
-	var state, cells string
-	if err := db.QueryRowContext(ctx, `SELECT state,cells FROM sheet_recalculations WHERE page_id='sc-page'`).Scan(&state, &cells); err != nil || state != "incomplete" || cells != `["Sheet1!B1"]` {
+	var state, cells, evaluatedBy string
+	if err := db.QueryRowContext(ctx, `SELECT state,cells,evaluated_by FROM sheet_recalculations WHERE page_id='sc-page'`).Scan(&state, &cells, &evaluatedBy); err != nil || evaluatedBy != "" || state != "incomplete" || cells != `["Sheet1!B1"]` {
 		t.Fatalf("calculation result: %q %q %v", state, cells, err)
 	}
 	var n int
