@@ -1012,6 +1012,7 @@ func (h *PageHandler) Get(w http.ResponseWriter, r *http.Request) {
 		replyError(w, http.StatusUnauthorized, "Unauthorized")
 		return
 	}
+	outside := r // without the read's transaction
 	r, read, ready := h.beginPageMetadataRead(w, r)
 	if !ready {
 		return
@@ -1078,11 +1079,13 @@ func (h *PageHandler) Get(w http.ResponseWriter, r *http.Request) {
 	// loses its gates on save.
 	authored := !crewReadOnly && h.mayReadWholeArtifact(r.Context(), wsID, user.ID, RoleFromContext(r.Context()), rec)
 	out := h.pageDocumentFor(producerAuthorizationContext(r), rec, panels, viewer, authored)
-	if out.CanEdit {
-		out = h.withRulesOnHold(r, wsID, rec, out)
-	}
 	if !h.finishMetadataRead(w, r, read) {
 		return
+	}
+	// After the transaction: the list reads on a connection of its own, and must
+	// not wait for one while this request holds another.
+	if out.CanEdit {
+		out = h.withRulesOnHold(outside, wsID, rec, out)
 	}
 	writeJSON(w, http.StatusOK, out)
 }
