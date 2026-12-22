@@ -47,7 +47,7 @@ export function useArtifactProjectSnapshot(workspaceId: string, slug: string | n
     retry: false, gcTime: 30_000,
     // The agent publishes new versions and answers comments while the card is open; a pinned version never changes,
     // but the right to read it may end.
-    refetchInterval: version === undefined ? 5_000 : 30_000,
+    refetchInterval: 5_000,
     refetchIntervalInBackground: false,
   })
 }
