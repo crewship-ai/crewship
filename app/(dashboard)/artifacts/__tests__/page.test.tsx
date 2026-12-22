@@ -90,7 +90,6 @@ it("keeps the view and filters in the URL and replaces the entry while filtering
 })
 
 it("opens a shared Design version full screen instead of moving the link", () => {
-  vi.stubEnv("NEXT_PUBLIC_ARTIFACTS_DESIGN", "true")
   nav.params = new URLSearchParams("design=1&item=wireframe&version=2&workspace_id=ws1")
   render(<ArtifactsPage />)
   expect(screen.getByTestId("design").dataset).toMatchObject({ slug: "wireframe", version: "2" })

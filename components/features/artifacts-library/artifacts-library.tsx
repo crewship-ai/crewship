@@ -15,7 +15,7 @@ import { useSessionSafe } from "@/hooks/use-auth"
 import { useUserPreference } from "@/hooks/use-user-preference"
 import { NewDocumentDialog } from "@/components/features/pages/new-document-dialog"
 import { formatRelativeShort } from "@/lib/time"
-import { artifactsDesign, artifactsServerCatalog, artifactsSharingMock } from "@/lib/feature-flags"
+import { artifactsServerCatalog, artifactsSharingMock } from "@/lib/feature-flags"
 import { cn } from "@/lib/utils"
 import { readLocalDraft } from "@/components/features/chat/artifact-context/craft/local-draft"
 import { creatableKinds } from "@/components/features/chat/artifact-context/new-artifact/artifact-kinds"
@@ -333,8 +333,7 @@ export function ArtifactsLibrary({ workspaceId, item, version, bySlug, onSelect,
   // Archive, test origin and mock moves; re-read whenever a sharing write settles.
   const stateTick = useQuery({ queryKey: sharingKeys.state(workspaceId), queryFn: () => Date.now(), staleTime: Infinity }).data
   const items = useMemo(() => {
-    // A design system is a Design too (#5152): without the Design switch it is left out, as the server catalog does.
-    const base = libraryItems(pages).filter(entry => kindOf(entry).kind !== "design" || artifactsDesign())
+    const base = libraryItems(pages)
     return withLibraryState(base, sharing.libraryState(base))
   }, [pages, sharing, stateTick]) // eslint-disable-line react-hooks/exhaustive-deps -- stateTick is the re-read signal
   const [picked, setPicked] = useState<ReadonlySet<string>>(new Set())
@@ -383,7 +382,7 @@ export function ArtifactsLibrary({ workspaceId, item, version, bySlug, onSelect,
   // while such a Page exists rather than dropping it from the list and count.
   const keptBlank = items.some(entry => entry.empty && !hiddenAsEmpty(entry, personal))
   const serverParams = artifactsServerCatalog() && !artifactsSharingMock() && item === null && !keptBlank
-    ? serverCatalogParams(filters, sort, { design: artifactsDesign() }) : null
+    ? serverCatalogParams(filters, sort) : null
   const serverKey = serverParams?.toString() ?? null
   const [serverWindow, setServerWindow] = useState<{ key: string | null; page: number }>({ key: null, page: 0 })
   const serverPage = serverWindow.key === serverKey ? serverWindow.page : 0

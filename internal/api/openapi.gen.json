@@ -10532,6 +10532,10 @@
           "page_id": {
             "type": "string"
           },
+          "read_only": {
+            "description": "Design is off for this workspace: the document, versions and comments can be read and nothing can be changed. The rights above are then all false.",
+            "type": "boolean"
+          },
           "shared_version": {
             "description": "Version pinned by the owner for read-only callers; 0 while nothing is shared.",
             "format": "int64",
@@ -10551,6 +10555,7 @@
           "can_edit",
           "can_share",
           "can_comment",
+          "read_only",
           "nodes",
           "order",
           "version",

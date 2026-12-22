@@ -10,7 +10,6 @@ import { DocumentReadonly } from "@/components/features/pages/document-readonly/
 import { createDocumentPeople } from "@/lib/documents/people"
 import type { NativeCraftHostStatus } from "@/components/features/pages/native-craft-editor-host"
 import { formatRelativeShort } from "@/lib/time"
-import { artifactsDesign } from "@/lib/feature-flags"
 import { useCraftLeaseState } from "@/components/features/chat/artifact-context/craft/use-craft-lease"
 import { readLocalDraft, type LocalDraft } from "@/components/features/chat/artifact-context/craft/local-draft"
 import { LocalDraftBanner } from "@/components/features/chat/artifact-context/craft/local-draft-banner"
@@ -161,7 +160,7 @@ export function ArtifactDetail({ workspaceId, item, version, folders, onBack, fa
   const [editing, setEditingState] = useState(edit)
   useEffect(() => { setEditingState(edit) }, [edit])
   const setEditing = (next: boolean) => { setEditingState(next); onEditChange?.(next) }
-  const design = item.kind === "design" && artifactsDesign()
+  const design = item.kind === "design"
   const project = opensAsProject(item) && Boolean(item.pageId)
   // The App source editor: the project's own view with its source, restore and share controls.
   const sourceEditor = project && editing

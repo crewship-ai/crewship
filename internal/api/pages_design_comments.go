@@ -57,7 +57,7 @@ func (h *PageHandler) designCommentAuthority(r *http.Request, k artifacts.Versio
 	}
 }
 func (h *PageHandler) GetDesignComments(w http.ResponseWriter, r *http.Request) {
-	k, r, ok := h.designKey(w, r)
+	k, r, ok := h.designReadKey(w, r)
 	if !ok {
 		return
 	}

@@ -3180,9 +3180,13 @@ commands are `page artifact comments`, `comment`, `reply`, `restore` and `share`
 
 ## Collaborative Design (disabled by default)
 
-Every route below answers 404 unless Design is enabled: either the server
-environment variable `CREWSHIP_ARTIFACTS_DESIGN_ENABLED=true` or the
-workspace-scoped `artifacts_design` feature flag (seeded off). The browser
+Design is enabled by either the server environment variable
+`CREWSHIP_ARTIFACTS_DESIGN_ENABLED=true` or the workspace-scoped
+`artifacts_design` feature flag (seeded off). Without it, an existing Design can
+only be read: `GET .../design`, `GET .../design/versions` and
+`GET .../design/comments` answer whoever could read it before, with
+`read_only: true` and every `can_*` right false. Every other route below
+answers 404. The browser
 editor additionally needs the build-time `NEXT_PUBLIC_ARTIFACTS_DESIGN=true`.
 The flag enables standard Yjs sync and awareness.
 Slugs and immutable `@page_id` references use existing workspace Page grants.
@@ -3225,9 +3229,10 @@ body; optional positive `version` selects a retained snapshot. Editors may read
 history; shared-only readers may select only the shared pin. Without `version`,
 Edit authority or the separately audited administrative read path exposes the
 live canvas; shared-only readers still receive the shared snapshot. **Response:** `{page_id,nodes,order,can_edit,
-can_share,can_comment,version,latest_version,shared_version,authority_revision,actor,origin}`.
+can_share,can_comment,read_only,version,latest_version,shared_version,authority_revision,actor,origin}`.
 `can_share` is true only for the Page's owner with write rights, the same rule
 the share endpoint enforces; Edit and workspace roles do not qualify.
+`read_only` is true while Design is off for the workspace.
 `authority_revision` is an opaque string; a fresh authorized read establishes
 a new connection after rights change. `origin` is null unless available to
 the authorized editor. When `version` is supplied, the current
