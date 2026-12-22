@@ -118,7 +118,7 @@ export function DesignLibraryProjectView({ parts, onFrame }: { parts: ArtifactVi
   // eslint-disable-next-line react-hooks/exhaustive-deps -- the key holds everything reported
   React.useEffect(() => { report.current({ canEdit: parts.canWrite, status, kind: LIBRARY_KIND }) }, [key])
   const system = React.useMemo(() => parseDesignSystem(data.manifest.files), [data])
-  const notices = <div className="grid gap-2 px-3 pt-16 empty:hidden md:px-6">{parts.banners}</div>
+  const notices = <div className="grid gap-2 px-3 pt-16 empty:hidden md:px-6">{parts.banners}<p role="status" aria-live="polite" className="text-xs text-muted-foreground empty:hidden">{parts.notice}</p></div>
   if (!system) return <>{notices}<p role="alert" className="p-6 pt-16 text-sm">{unreadable(designSystemSchemaVersion(data.manifest.files))}</p><ProjectDrawer parts={parts} /></>
   const source = data.manifest.files.find(file => file.path === DESIGN_SYSTEM_FILE)?.content ?? ""
   return <>

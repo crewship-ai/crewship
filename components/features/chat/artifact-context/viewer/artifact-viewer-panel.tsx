@@ -68,8 +68,10 @@ export interface ArtifactViewerParts {
   /** The anchored comment composer; it belongs over the preview. */
   pinCard: React.ReactNode
   canvasRef: React.RefObject<HTMLDivElement | null>
-  /** Conflict, quota, retry and version notices, and the live status line. */
+  /** Conflict, quota, retry and version notices: each one asks for something. */
   banners: React.ReactNode
+  /** What just happened ("Shared v6"); its host announces it and moves nothing. */
+  notice: string
   history: React.ReactNode
   queue: React.ReactNode
   /** Send waiting comments to the source agent; null without that path. */
@@ -762,8 +764,8 @@ function LoadedViewer({ data, target, setViewing, readForRetry, refetch, workspa
       banners: <>
         {draftReadError?.key===draftKey&&<p role="alert" className="p-3">Private draft could not be opened. Reconnect and reopen; the stored copy is retained.</p>}
         {banners}
-        <p role="status" aria-live="polite" className="text-xs text-muted-foreground empty:hidden">{notice.text}</p>
       </>,
+      notice: notice.text,
       // A frame opens History in its own drawer, so it always gets the list.
       history: versionList, queue: <div ref={queueRef} tabIndex={-1} role="region" aria-label="Comment queue" className="focus-visible:outline-none">{queueItems}</div>,
       sendBar: sendBar || null, waiting: waitingCount,

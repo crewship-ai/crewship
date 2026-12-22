@@ -6,6 +6,7 @@ const state = vi.hoisted(() => ({ pages: [] as PageView[], loading: false, error
 // Storage is a no-op in this suite's setup: the drafts this browser kept are listed here instead.
 const drafts = vi.hoisted(() => new Set<string>())
 const docsState = vi.hoisted(() => ({ enabled: true }))
+vi.mock("@/hooks/use-workspace", async original => ({ ...await original<object>(), useWorkspace: () => ({ workspaceId: "ws1", role: "ADMIN", capabilities: null, loading: false }) }))
 vi.mock("@/components/features/pages/new-document-dialog",()=>({NewDocumentDialog:({docsOnly,onCreated}:{docsOnly?:boolean;onCreated:(slug:string,id?:string)=>void})=><div role="dialog" aria-label="New Docs" data-docs-only={String(docsOnly)}><button onClick={()=>onCreated("fresh-docs","docs-page-id")}>Create Docs</button></div>}))
 vi.mock("@/components/features/chat/artifact-context/craft/local-draft", async importOriginal => ({
   ...(await importOriginal<typeof import("@/components/features/chat/artifact-context/craft/local-draft")>()),
@@ -601,7 +602,7 @@ it("an open artifact's path leads to the list it was opened from, each crumb a l
   fireEvent.click(crumbs[2])
   expect(list).toHaveBeenLastCalledWith(expect.objectContaining({ view: "mine", kinds: ["word"], folder: "lab" }))
   // The name in the path is neutral; colour is only on previews.
-  expect(screen.getByRole("button", { name: "Partner brief, artifact menu" }).querySelector("[data-kind-tile]")?.getAttribute("data-neutral")).toBe("true")
+  expect(document.querySelector("[data-slot=frame-title]")!.querySelector("[data-kind-tile]")?.getAttribute("data-neutral")).toBe("true")
 })
 
 it("an explicitly typed Dashboard opens the versioned viewer without a Craft lease", () => {

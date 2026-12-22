@@ -19,7 +19,7 @@ function frame(props: { caps?: FrameCapabilities; layout?: FrameLayout; children
 }
 
 describe("ArtifactFrame", () => {
-  it("renders one header row: folder crumb, kind tile + name menu, status chip and Share", () => {
+  it("renders one header row: folder crumb, name, status, one menu and one Share", () => {
     frame({ caps: caps({ status: { key: "saving" } }), onShare: vi.fn() })
     expect(screen.getByText("Demo Lab")).toBeTruthy()
     expect(screen.getByRole("button", { name: "Partner brief, artifact menu" })).toBeTruthy()
@@ -28,13 +28,25 @@ describe("ArtifactFrame", () => {
     expect(screen.getByText("body")).toBeTruthy()
   })
 
-  it("drops the folder crumb and shows only title and status on a phone", () => {
-    frame({ caps: caps({ status: { key: "readonly" }, agent: ask }), layout: "phone", onShare: vi.fn() })
+  it("keeps the name, one menu and an icon Share on a phone; the menu has the rest", async () => {
+    const onShare = vi.fn()
+    frame({ caps: caps({ status: { key: "readonly" }, agent: ask }), layout: "phone", onShare })
     expect(screen.queryByText("Demo Lab")).toBeNull()
     expect(screen.getByRole("button", { name: "Status: Read-only" })).toBeTruthy()
+    expect(screen.queryByRole("button", { name: "Agent" })).toBeNull()
+    const share = screen.getByRole("button", { name: "Share" })
+    expect(share).toHaveTextContent("")
+    fireEvent.click(share)
+    expect(onShare).toHaveBeenCalledOnce()
+    const menu = screen.getByRole("button", { name: "Partner brief, artifact menu" })
+    await act(async () => { menu.focus(); fireEvent.keyDown(menu, { key: "Enter" }) })
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Ask an agent" }))
+    expect(screen.getByRole("complementary", { name: "Agent" })).toBeTruthy()
+  })
+
+  it("offers no Share to a person who may not share", () => {
+    frame({ caps: caps({ status: { key: "readonly" } }) })
     expect(screen.queryByRole("button", { name: "Share" })).toBeNull()
-    expect(screen.getByRole("button", { name: "Agent" })).toBeTruthy()
-    expect(screen.getByRole("button", { name: "Artifact menu" })).toBeTruthy()
   })
 
   it("hides an agent mode the backend does not support and disables one that needs edit access", () => {
@@ -156,7 +168,7 @@ describe("ArtifactFrame", () => {
     expect(screen.queryByRole("button", { name: "Agent" })).toBeNull()
   })
 
-  it("keeps a disabled title-menu action visible with its reason", async () => {
+  it("keeps a disabled menu action visible with its reason", async () => {
     frame({ caps: caps({ actions: [{ id: "move", label: "Move to folder…", disabledReason: "Only the owner can move it" }] }) })
     await act(async () => {
       fireEvent.pointerDown(screen.getByRole("button", { name: "Partner brief, artifact menu" }), { button: 0, ctrlKey: false })

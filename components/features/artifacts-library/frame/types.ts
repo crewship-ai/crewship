@@ -30,7 +30,7 @@ export interface AgentSupport {
   permission?: string
 }
 
-/** One title-menu entry. An action the backend lacks is left out; one this person may not use stays, disabled, with its reason. */
+/** One entry of the header's "…" menu. An action the backend lacks is left out; one this person may not use stays, disabled, with its reason. */
 export interface FrameAction {
   id: string
   label: string
@@ -42,6 +42,10 @@ export interface FrameAction {
   /** A separator before this entry. */
   separated?: boolean
   shortcut?: string
+  /** The chosen one of a set (a page, a preview size). */
+  checked?: boolean
+  /** Opens a second level instead of acting itself. */
+  items?: FrameAction[]
 }
 
 /**

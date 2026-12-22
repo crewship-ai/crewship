@@ -1,6 +1,8 @@
 "use client"
 
 import * as React from "react"
+import { useRouter } from "next/navigation"
+import { Code2 } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { useArtifactViewer, type ArtifactViewerTarget } from "@/components/features/chat/artifact-context/projects/artifact-viewer-context"
 import { ArtifactViewerPanel, type ArtifactViewerParts } from "@/components/features/chat/artifact-context/viewer/artifact-viewer-panel"
@@ -10,9 +12,10 @@ import { ArtifactFrame, useArtifactFrame, type FrameCapabilities } from "../fram
 import { KINDS, kindOf } from "../kinds"
 import { artifactsProjectHref, libraryItems } from "../library-items"
 import { ShareDialog } from "../sharing/share-dialog"
+import type { ShareVersionState } from "../sharing/share-version"
 import { AppProjectView } from "./app/app-view"
 import { DashboardProjectView } from "./dashboard/dashboard-view"
-import type { KindReport } from "./project-parts"
+import { shareState, type KindReport } from "./project-parts"
 
 type Section = "history" | "comments" | null
 type Drawer = (section: Section) => void
@@ -41,22 +44,24 @@ function ChatFrame({ workspaceId, target, parts, covers, onClose, drawer }: {
   const { data, version } = parts
   const [report, setReport] = React.useState<KindReport | null>(null)
   const [sharing, setSharing] = React.useState(false)
-  const mayShare = parts.canWrite && data.can_share === true
+  const router = useRouter()
+  const versions = shareState(parts)
   const files = data.manifest.files
   // As in the library: an interactive project is an App whatever data it declares.
   const interactive = files.some(file => file.path === "interactive.json")
   const kind = kindOf({ kind: parseDashboardManifest(files) ? "dashboard" : "project", interactive })
   const name = data.name ?? data.slug ?? target.slug
-  const caps: FrameCapabilities = { access: "ok", canEdit: report?.canEdit === true, status: report?.status ?? null, agent: null }
+  const caps: FrameCapabilities = { access: "ok", canEdit: report?.canEdit === true, status: report?.status ?? null, agent: null,
+    actions: parts.editSourceHref ? [{ id: "edit-source", label: "Edit source", icon: Code2, onSelect: () => router.push(parts.editSourceHref!) }] : [] }
   return <ArtifactFrame name={name} kind={kind} caps={caps} onHome={onClose}
-    href={`/artifacts/${encodeURIComponent(data.page_id)}`} onShare={mayShare ? () => setSharing(true) : undefined}
+    href={`/artifacts/${encodeURIComponent(data.page_id)}`} onShare={versions ? () => setSharing(true) : undefined}
     statusFoot={`${KINDS[kind.kind].label}${version.shared ? ` · shared v${version.shared}` : " · not shared yet"}`}
     panel={{ onClose, covers, openHref: artifactsProjectHref(data.page_id, workspaceId) }}>
     <DrawerControl target={target} drawer={drawer} />
     {kind.kind === "dashboard"
       ? <DashboardProjectView workspaceId={workspaceId} parts={parts} onReport={setReport} />
       : <AppProjectView parts={parts} onReport={setReport} />}
-    {sharing && mayShare && <ChatShare workspaceId={workspaceId} pageId={data.page_id} shared={version.shared} onClose={() => setSharing(false)} />}
+    {sharing && versions && <ChatShare workspaceId={workspaceId} pageId={data.page_id} versions={versions} onClose={() => setSharing(false)} />}
   </ArtifactFrame>
 }
 
@@ -83,11 +88,11 @@ function DrawerControl({ target, drawer }: { target: ArtifactViewerTarget; drawe
 }
 
 /** The Artifacts share dialog; who may open the artifact is read only when someone asks to share it. */
-function ChatShare({ workspaceId, pageId, shared, onClose }: { workspaceId: string; pageId: string; shared: number; onClose: () => void }) {
+function ChatShare({ workspaceId, pageId, versions, onClose }: { workspaceId: string; pageId: string; versions: ShareVersionState; onClose: () => void }) {
   const { page, error } = usePage(workspaceId, `@${pageId}`)
   if (!page) return error ? <div role="alert" className="absolute inset-x-3 bottom-3 z-20 flex flex-wrap items-center gap-2 rounded-card border bg-card p-3 text-sm shadow-md">
     <span className="min-w-0 flex-1">Sharing could not be opened. Open the artifact in Artifacts to share it.</span>
     <Button type="button" variant="ghost" size="sm" className="coarse:min-h-[44px]" onClick={onClose}>Dismiss</Button>
   </div> : null
-  return <ShareDialog workspaceId={workspaceId} item={{ ...libraryItems([page])[0], projectBacked: true, sharedVersion: shared || null }} open onOpenChange={open => { if (!open) onClose() }} />
+  return <ShareDialog workspaceId={workspaceId} item={{ ...libraryItems([page])[0], projectBacked: true, sharedVersion: versions.shared || null }} versions={versions} open onOpenChange={open => { if (!open) onClose() }} />
 }

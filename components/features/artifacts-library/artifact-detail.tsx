@@ -4,6 +4,7 @@ import { useEffect, useMemo, useState } from "react"
 import { Check, Code2, FolderInput, Pencil, Star } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { StatusPill } from "@/components/ui/status-pill"
+import { useWorkspace } from "@/hooks/use-workspace"
 import { useSessionSafe } from "@/hooks/use-auth"
 import { useDocumentViewerRead } from "@/hooks/use-document-viewer-read"
 import { DocumentReadonly } from "@/components/features/pages/document-readonly/document-readonly"
@@ -112,7 +113,7 @@ function catalogStatus(item: LibraryItem): FrameStatus | null {
   return null
 }
 
-function ArtifactInfo({ workspaceId, item, onShare }: { workspaceId: string; item: LibraryItem; onShare: () => void }) {
+function ArtifactInfo({ workspaceId, item, onShare }: { workspaceId: string; item: LibraryItem; onShare?: () => void }) {
   const resolved = kindOf(item)
   const facts: [string, React.ReactNode][] = [
     ["Kind", <KindBadge key="kind" resolved={resolved} />],
@@ -186,6 +187,9 @@ export function ArtifactDetail({ workspaceId, item, version, folders, onBack, fa
   const legacyWorkbook = item.kind === "sheet" && !item.native && Boolean(item.pageId)
   // A pinned address (a shared-version link) opens that version, not Latest.
   const target = useMemo(() => ({ slug: item.slug, tab: "preview" as const, ...(version === undefined ? {} : { version }) }), [item.slug, version])
+  // The server lets only the owner and workspace administrators change who can open an artifact.
+  const { role } = useWorkspace()
+  const onShare = item.ownedByMe || role === "OWNER" || role === "ADMIN" ? () => setDialog("share") : undefined
   const projectRef = item.pageId ? "@" + item.pageId : item.slug
   const versionHref = (pinned: number) => artifactsProjectHref(item.pageId ?? "", workspaceId, pinned)
 
@@ -244,12 +248,12 @@ export function ArtifactDetail({ workspaceId, item, version, folders, onBack, fa
   </>)
 
   return <ArtifactFrame name={item.name} kind={kindFrame?.kind ?? resolved} folder={item.folder?.name ?? null} trail={trail} caps={caps} onHome={onBack}
-    href={item.pageId ? `/artifacts/${encodeURIComponent(item.pageId)}` : undefined} onShare={() => setDialog("share")} presence={kindFrame?.presence ?? (docsPage ? docs?.presence : craftPresence.peers.length ? <DocsPresence peers={craftPresence.peers} /> : undefined)}
+    href={item.pageId ? `/artifacts/${encodeURIComponent(item.pageId)}` : undefined} onShare={onShare} presence={kindFrame?.presence ?? (docsPage ? docs?.presence : craftPresence.peers.length ? <DocsPresence peers={craftPresence.peers} /> : undefined)}
     statusActions={docsPage ? docs?.statusActions : nativeEditor ? craftLease.statusActions : undefined}
     statusFoot={docsPage && docs?.statusFoot ? docs.statusFoot : item.kind === "word" || item.kind === "sheet" ? CRAFT_LOCK_RULE : `${KINDS[resolved.kind].label}${item.sharedVersion ? ` · shared v${item.sharedVersion}` : ""}${item.ownerLabel ? ` · owned by ${item.ownerLabel}` : ""}`}
-    info={<ArtifactInfo workspaceId={workspaceId} item={item} onShare={() => setDialog("share")} />}>
+    info={<ArtifactInfo workspaceId={workspaceId} item={item} onShare={onShare} />}>
     {body}
-    {dialog === "share" && <ShareDialog workspaceId={workspaceId} item={item} open onOpenChange={open => { if (!open) setDialog(null) }} />}
+    {dialog === "share" && <ShareDialog workspaceId={workspaceId} item={item} versions={kindReport?.share} open onOpenChange={open => { if (!open) setDialog(null) }} />}
     {dialog === "move" && <MoveToFolderDialog workspaceId={workspaceId} item={item} folders={folders} open
       onOpenChange={open => { if (!open) setDialog(null) }} onDone={() => setDialog(null)} />}
   </ArtifactFrame>

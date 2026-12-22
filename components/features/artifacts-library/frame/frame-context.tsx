@@ -4,7 +4,7 @@ import * as React from "react"
 import { createPortal } from "react-dom"
 import type { LucideIcon } from "lucide-react"
 import { cn } from "@/lib/utils"
-import type { AgentMode, FrameLayout, SlotName } from "./types"
+import type { AgentMode, FrameAction, FrameLayout, SlotName } from "./types"
 
 /** A drawer section a body mounted: a tab, or an agent mode's form (hidden from the tab row). */
 export interface SectionMeta {
@@ -16,11 +16,18 @@ export interface SectionMeta {
   hidden?: boolean
 }
 
+export type HeaderPlace = "version" | "tools"
+/** What a body adds to the header's one menu. `history`: its version control opens History. `comments`: its own Comment tool opens Comments. */
+export interface HeaderMenu { actions: FrameAction[]; history?: boolean; comments?: boolean }
+
 interface FrameContextValue {
   layout: FrameLayout
   slotLayer: HTMLElement | null
   /** The phone's top row: view on the left, output on the right (see SLOT_POSITION). */
   topDock: { view: HTMLElement | null; output: HTMLElement | null }
+  /** The header row's places for a body: the version beside the status, and its own tools before the menu. */
+  headerDock: Record<HeaderPlace, HTMLElement | null>
+  registerMenu: (id: string, menu: HeaderMenu | null) => void
   sections: ReadonlyMap<string, SectionMeta>
   register: (meta: SectionMeta) => () => void
   target: (id: string) => HTMLElement | null
@@ -35,6 +42,29 @@ export const FrameContext = React.createContext<FrameContextValue | null>(null)
 export function useArtifactFrame(): Pick<FrameContextValue, "layout" | "openDrawer" | "drawerTab"> | null {
   const frame = React.useContext(FrameContext)
   return frame ? { layout: frame.layout, openDrawer: frame.openDrawer, drawerTab: frame.drawerTab } : null
+}
+
+/** A body's control in the frame's one header row. A phone has no room for it: offer the same through `useFrameMenu`. */
+export function ArtifactHeader({ place, children }: { place: HeaderPlace; children: React.ReactNode }) {
+  const host = React.useContext(FrameContext)?.headerDock[place]
+  return host ? createPortal(children, host) : null
+}
+
+/** Adds a body's entries to the header's "…" menu while it is mounted. Entries always run their latest handler. */
+export function useFrameMenu(id: string, actions: FrameAction[], options: { history?: boolean; comments?: boolean } = {}) {
+  const register = React.useContext(FrameContext)?.registerMenu
+  const latest = React.useRef(actions)
+  React.useLayoutEffect(() => { latest.current = actions })
+  const { history = false, comments = false } = options
+  // Icons and handlers are compared by what the menu shows, so a render with the same entries registers nothing.
+  const key = JSON.stringify(actions, (name, value) => name === "icon" ? undefined : value)
+  React.useEffect(() => {
+    if (!register) return
+    const run = (path: number[]) => () => path.reduce<FrameAction | undefined>((at, index, depth) => depth ? at?.items?.[index] : latest.current[index], undefined)?.onSelect?.()
+    const bind = (list: FrameAction[], path: number[]): FrameAction[] => list.map((action, index) => ({ ...action, onSelect: run([...path, index]), ...(action.items ? { items: bind(action.items, [...path, index]) } : {}) }))
+    register(id, { actions: bind(latest.current, []), history, comments })
+  }, [register, id, key, history, comments])
+  React.useEffect(() => () => register?.(id, null), [register, id])
 }
 
 /**

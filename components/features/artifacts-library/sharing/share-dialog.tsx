@@ -17,6 +17,7 @@ import {
 } from "./sharing-api"
 import { shownLabel } from "./share-controls"
 import { useShareFiles } from "./share-files"
+import { ShareVersion, type ShareVersionState } from "./share-version"
 
 const SELECT = "h-8 rounded-md border bg-transparent px-2 text-xs disabled:opacity-50"
 const EVERYONE = "workspace:"
@@ -26,19 +27,24 @@ export interface ShareDialogProps {
   item: LibraryItem
   open: boolean
   onOpenChange: (open: boolean) => void
+  /** An open project's versions: the dialog then also says which one readers see and can give them a newer one. */
+  versions?: ShareVersionState
 }
 
 /** The kit's form surface (dialogs-through-kit guard): each change saves as it is made, so the footer only closes. */
-export function ShareDialog({ workspaceId, item, open, onOpenChange }: ShareDialogProps) {
+export function ShareDialog({ workspaceId, item: listed, open, onOpenChange, versions }: ShareDialogProps) {
   // A new session or item starts a new form: nothing typed or read for the previous one carries over.
   const { humanId } = useSharingHuman()
+  // The open project knows its shared version sooner than the library's list does.
+  const item = versions ? { ...listed, sharedVersion: versions.shared || null } : listed
   const app = item.projectBacked && kindOf(item).kind === "app"
   const close = () => onOpenChange(false)
   return <CreateSurface open={open} onOpenChange={onOpenChange} size="md" restoreOpenerFocus>
     <CreateSurfaceHeader icon={Share2} title={`Share “${item.name}”`} description="Choose who in this workspace can open it, and how." onClose={close} />
     <CreateSurfaceBody>
+      {open && versions && <ShareVersion workspaceId={workspaceId} slug={item.pageId ? `@${item.pageId}` : item.slug} versions={versions} />}
       {open && app && <p className="mb-3 text-xs text-muted-foreground">
-        {item.sharedVersion ? `Readers see only the shared version (v${item.sharedVersion}).` : "The owner must share a version before readers can open it."}{" "}
+        {!versions && <>{item.sharedVersion ? `Readers see only the shared version (v${item.sharedVersion}).` : "The owner must share a version before readers can open it."}{" "}</>}
         {item.private ? "Guests can’t access private apps." : "For guest access, select the guest by name and choose Read. Guests see a static view: an app’s own code doesn’t run for them."}
       </p>}
       {open && <ShareBody key={`${humanId ?? ""}:${workspaceId}:${item.slug}`} workspaceId={workspaceId} item={item} />}

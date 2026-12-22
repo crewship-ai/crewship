@@ -1,4 +1,5 @@
 import { interactiveRuntimeProblem, missingInteractiveRuntime } from "@/lib/pages/interactive-artifact"
+import type { FrameStatus } from "@/components/features/artifacts-library/frame/status"
 import type { ArtifactFile } from "../projects/types"
 import type { ArtifactViewerParts } from "./artifact-viewer-panel"
 
@@ -12,6 +13,10 @@ export function staticReason({ data, previewKind }: Pick<ArtifactViewerParts, "d
   if (previewKind !== "interactive") return null
   return data.interactive ? interactiveRuntimeProblem(data.interactive) : missingInteractiveRuntime(data.manifest.files)
 }
+
+/** The same for a frame's status chip: the page keeps all of its room, and the reason is one press away. */
+export const staticStatus = (noun: "app" | "dashboard", reason: string): FrameStatus => ({ key: "readonly", label: "Static view",
+  detail: `This is a static view: the ${noun}'s own code can't run here, so its buttons don't work. ${reason}` })
 
 /** Said above the inert view of a project whose own code cannot run here; the fix stays one click away, for a reader who can ask for it. */
 export function StaticViewNote({ noun, reason }: { noun: "app" | "dashboard"; reason?: string }) {

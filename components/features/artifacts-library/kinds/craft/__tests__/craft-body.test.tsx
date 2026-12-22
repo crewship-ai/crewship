@@ -81,23 +81,24 @@ describe("Craft body in the ArtifactFrame", () => {
     expect(chip.dataset.status).toBe(key)
   })
 
-  it("names the artifact and its version in the view slot, never a storage file name, and opens History from it", async () => {
+  it("shows the version in the header, never a storage file name, floats nothing over the editor, and opens History from it", async () => {
     await mount("sheet")
-    const view = screen.getByRole("toolbar", { name: "Sheet view" })
-    expect(view).toHaveTextContent("Partner brief")
-    expect(view).toHaveTextContent("v5")
-    expect(view).not.toHaveTextContent(/document\.json|\.json/)
-    fireEvent.click(within(view).getByRole("button", { name: /Version history/ }))
+    expect(document.querySelector("[data-artifact-slot]")).toBeNull()
+    const version = document.querySelector<HTMLElement>("[data-header-dock=version] [data-craft-version]")!
+    expect(version).toHaveTextContent("v5")
+    expect(document.querySelector("[data-artifact-frame]")!.parentElement).not.toHaveTextContent(/document\.json/)
+    fireEvent.click(screen.getByRole("button", { name: "v5, latest. Version history" }))
     expect(screen.getByRole("complementary", { name: "History" })).not.toHaveAttribute("hidden")
     expect(screen.getByRole("list", { name: "Saved versions" })).toBeInTheDocument()
+    // One way to History in the row, not two.
+    expect(screen.queryByRole("button", { name: "History" })).toBeNull()
   })
 
   it("shows the version as a static label when no History tab exists", async () => {
     state.history = false
     await mount()
-    const view = screen.getByRole("toolbar", { name: "Word view" })
-    expect(within(view).queryByRole("button")).toBeNull()
-    expect(view).toHaveTextContent("Partner brief")
+    expect(document.querySelector("span[data-craft-version]")).toHaveTextContent("v5")
+    expect(screen.queryByRole("button", { name: /Version history/ })).toBeNull()
   })
 
   it("puts no Export in the output slot: the parent has no export path, the editor's own ribbon keeps it", async () => {

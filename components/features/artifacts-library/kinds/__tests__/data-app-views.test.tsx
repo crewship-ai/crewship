@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import type { ArtifactViewerParts } from "@/components/features/chat/artifact-context/viewer/artifact-viewer-panel"
 import type { ArtifactProjectSnapshot } from "@/components/features/chat/artifact-context/projects/types"
@@ -27,7 +27,7 @@ function parts(over: Partial<ArtifactViewerParts> = {}): ArtifactViewerParts {
     screens: ["index.html", "pricing.html"], screen: "pricing.html", labelOf: path => path, setScreen: vi.fn(),
     select: { on: false, available: true, toggle: vi.fn(), hint: null },
     preview: <iframe title="Preview of pricing.html" />, staticPreview: <div data-testid="static-preview" />, pinCard: null, canvasRef: { current: null },
-    banners: null, history: <div role="region" aria-label="Version history">versions</div>, queue: <div role="region" aria-label="Comment queue">queue</div>,
+    banners: null, notice: "", history: <div role="region" aria-label="Version history">versions</div>, queue: <div role="region" aria-label="Comment queue">queue</div>,
     sendBar: null, waiting: 0, share: null, editSourceHref: null, ...over,
   }
 }
@@ -36,18 +36,30 @@ function inFrame(body: React.ReactNode, layout: FrameLayout = "desktop", canEdit
   return render(<ArtifactFrame name="Pricing site" kind={{ kind: "app" }} caps={{ ...NO_FRAME_CAPABILITIES, canEdit, agent: { ask: { chatHref: () => "/chat" } } }} onHome={vi.fn()} layout={layout}>{body}</ArtifactFrame>)
 }
 
+/** Opens the header's one menu and returns the entry with this name. */
+async function menuItem(name: string | RegExp) {
+  const menu = screen.getByRole("button", { name: /, artifact menu$/ })
+  await act(async () => { menu.focus(); fireEvent.keyDown(menu, { key: "Enter" }) })
+  return screen.findByRole("menuitem", { name })
+}
+async function submenu(parent: string | RegExp, name: string) {
+  const trigger = await menuItem(parent)
+  await act(async () => { trigger.focus(); fireEvent.keyDown(trigger, { key: "ArrowRight" }) })
+  return screen.findByRole("menuitem", { name })
+}
+
 describe("full screen", () => {
   it.each([["App", AppProjectView], ["Dashboard", DashboardProjectView]] as const)("shows only the page of an %s, without the control band or a banner", async (_name, View) => {
     const request = vi.fn(async function (this: HTMLElement) {})
     Object.defineProperty(document, "fullscreenEnabled", { configurable: true, value: true })
     Object.defineProperty(HTMLElement.prototype, "requestFullscreen", { configurable: true, value: request })
     try {
-      inFrame(<View parts={parts({ banners: <p>Shared v6</p> })} />)
+      inFrame(<View parts={parts({ banners: <p>Changed meanwhile</p>, notice: "Shared v6" })} />)
       fireEvent.click(await screen.findByRole("button", { name: "Open full screen" }))
       const shown = request.mock.contexts[0] as HTMLElement
       expect(shown).toContainElement(screen.getByTitle("Preview of pricing.html"))
       expect(shown).not.toContainElement(screen.getByText("Shared v6"))
-      expect(shown.querySelector("[aria-hidden].h-14")).toBeNull()
+      expect(shown).not.toContainElement(screen.getByText("Changed meanwhile"))
     } finally {
       Reflect.deleteProperty(document, "fullscreenEnabled")
       Reflect.deleteProperty(HTMLElement.prototype, "requestFullscreen")
@@ -56,45 +68,57 @@ describe("full screen", () => {
 })
 
 describe("App view", () => {
-  it("puts version and page in view, and no Source, Compare or Export", async () => {
-    inFrame(<AppProjectView parts={parts()} />)
+  it.each([["App", AppProjectView], ["Dashboard", DashboardProjectView]] as const)("starts the page of an %s right under the header: no band, no floating bar, no notice above it", async (_name, View) => {
+    const { container } = inFrame(<View workspaceId="w" parts={parts({ notice: "Comment saved" })} />)
+    await screen.findByRole("button", { name: "Version: v4 · Latest" })
+    expect(container.querySelector("[data-artifact-slot]")).toBeNull()
+    const page = container.querySelector("[data-app-frame]")!
+    expect(page).toContainElement(screen.getByTitle("Preview of pricing.html"))
+    // Everything before the page in the stage is empty, so it takes no room.
+    expect(page.parentElement!.previousElementSibling).toBeEmptyDOMElement()
+    expect(screen.getByRole("status")).toHaveTextContent("Comment saved")
+    expect(page).not.toContainElement(screen.getByRole("status"))
+  })
+
+  it("puts version, Comment and the menu in the header, and no Source, Compare or Export", async () => {
+    const setScreen = vi.fn()
+    inFrame(<AppProjectView parts={parts({ setScreen })} />)
     expect(await screen.findByRole("button", { name: "Version: v4 · Latest" })).toBeInTheDocument()
-    expect(screen.getByRole("button", { name: "Page: pricing.html" })).toBeInTheDocument()
-    expect(screen.queryByRole("group", { name: "Capabilities" })).toBeNull()
+    expect(screen.getByRole("button", { name: "Add a comment" })).toBeInTheDocument()
     for (const name of ["Source", "Compare", "Export"]) expect(screen.queryByRole("button", { name })).toBeNull()
-    expect(screen.getByRole("button", { name: "Reload app" })).toBeInTheDocument()
-    expect(screen.getByTitle("Preview of pricing.html")).toBeInTheDocument()
+    fireEvent.click(await submenu("Page: pricing.html", "index.html"))
+    expect(setScreen).toHaveBeenCalledWith("index.html")
+    expect(await menuItem("Reload page")).toBeInTheDocument()
+  })
+
+  it("calls a reader's version the shared one, never the latest", async () => {
+    inFrame(<AppProjectView parts={parts({ canWrite: false, version: { latest: 5, shared: 4, shown: 4, viewingOld: false, pick: vi.fn() } })} />)
+    expect(await screen.findByRole("button", { name: "Version: v4 · Shared version" })).toBeInTheDocument()
+    expect(screen.queryByText(/latest/i)).toBeNull()
   })
 
   it("shows the static view with one plain sentence when an interactive app has no runtime origin", async () => {
     const data = snapshot({ interactive: { runtime_url: "", development_same_origin: false, collections: ["quotes"] } })
     const reports: (KindReport | null)[] = []
     inFrame(<AppProjectView parts={parts({ data, previewKind: "interactive" })} onReport={report => reports.push(report)} />)
-    expect(await screen.findByText(/This is a static view: the app.s own code can.t run here/)).toBeInTheDocument()
+    expect(screen.queryByText(/static view/i)).toBeNull()
     expect(screen.getByTestId("static-preview")).toBeInTheDocument()
     expect(screen.queryByTitle("Preview of pricing.html")).toBeNull()
-    await waitFor(() => expect(reports.at(-1)?.status).toMatchObject({ key: "readonly", label: "Static view" }))
+    await waitFor(() => expect(reports.at(-1)?.status).toMatchObject({ key: "readonly", label: "Static view", detail: expect.stringContaining("the app's own code can't run here") }))
   })
 
-  it("says Runs isolated only of an app that runs, never beside its static view", async () => {
-    const gated = snapshot({ interactive: { runtime_url: "", development_same_origin: false, collections: ["quotes"] } })
-    inFrame(<AppProjectView parts={parts({ data: gated, previewKind: "interactive" })} />)
-    await screen.findByText(/This is a static view/)
-    expect(screen.queryByText("Runs isolated")).toBeNull()
-    cleanup()
+  it("says what a running app may use in its status, and nothing of it for a static view", async () => {
     const browser = vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Chrome/130.0")
+    const reports: (KindReport | null)[] = []
     const running = snapshot({ interactive: { runtime_url: "https://apps.example.net/api/v1/pages/runtime/bootstrap", development_same_origin: false, collections: ["quotes"] } })
-    inFrame(<AppProjectView parts={parts({ data: running, previewKind: "interactive" })} />)
-    try { expect(await screen.findByText("Runs isolated")).toBeInTheDocument(); expect(screen.getByRole("group", { name: "Capabilities" })).toHaveTextContent(/User.*Data/) } finally { browser.mockRestore() }
-    expect(screen.queryByText(/This is a static view/)).toBeNull()
+    inFrame(<AppProjectView parts={parts({ data: running, previewKind: "interactive" })} onReport={report => reports.push(report)} />)
+    try { await waitFor(() => expect(reports.at(-1)?.status).toMatchObject({ key: "live", label: "Running", detail: expect.stringMatching(/isolated.*It uses: Shows your name.*quotes/) })) } finally { browser.mockRestore() }
   })
 
   it("applies device width and zoom to the preview frame on a wide stage", async () => {
     const { container } = inFrame(<AppProjectView parts={parts()} />)
-    const pick = async (item: string) => {
-      fireEvent.keyDown(await screen.findByRole("button", { name: /^Preview size:/ }), { key: "Enter" })
-      fireEvent.click(await screen.findByRole("menuitemradio", { name: item }))
-    }
+    const pick = async (item: string) => fireEvent.click(await submenu(/^Preview size:/, item))
+    await screen.findByRole("button", { name: /^Version/ })
     const frame = container.querySelector<HTMLElement>("[data-app-frame]")!
     expect(frame.getAttribute("style") ?? "").toBe("")
     await pick("Phone · 390")
@@ -107,15 +131,20 @@ describe("App view", () => {
 
   it("fills the width on a phone, with no size control", async () => {
     const { container } = inFrame(<AppProjectView parts={parts()} />, "phone")
-    await screen.findByRole("button", { name: "Reload app" })
+    expect(await menuItem("Reload page")).toBeInTheDocument()
     expect(container.querySelector<HTMLElement>("[data-app-frame]")!.getAttribute("style") ?? "").toBe("")
-    expect(screen.queryByRole("button", { name: /^Preview size:/ })).toBeNull()
+    expect(screen.queryByRole("menuitem", { name: /^Preview size:/ })).toBeNull()
+    // What the row has no room for is here.
+    for (const name of ["Add a comment", "Comments", "Version: v4 · Latest", "Version history"]) expect(screen.getByRole("menuitem", { name })).toBeInTheDocument()
   })
 
   it("moves the queue and history into the drawer and registers Propose only with the agent path", async () => {
     const { unmount } = inFrame(<AppProjectView parts={parts()} />, "desktop", true)
-    expect(await screen.findByRole("button", { name: "Comments" })).toBeInTheDocument()
-    expect(screen.getByRole("button", { name: "History" })).toBeInTheDocument()
+    // One Comment button starts a comment and opens the queue beside the page.
+    fireEvent.click(await screen.findByRole("button", { name: "Add a comment" }))
+    expect(screen.getByRole("region", { name: "Comment queue" })).toBeVisible()
+    fireEvent.click(await menuItem("Version history"))
+    expect(screen.getByRole("region", { name: "Version history" })).toBeVisible()
     fireEvent.click(screen.getByRole("button", { name: "Agent" }))
     expect(screen.queryByRole("radiogroup", { name: "Agent mode" })).toBeNull()
     unmount()
@@ -130,7 +159,8 @@ describe("App view", () => {
 
   it("hides Comment when this person cannot comment", async () => {
     inFrame(<AppProjectView parts={parts({ canWrite: false, canComment: false, select: { on: false, available: false, toggle: vi.fn(), hint: null } })} />)
-    await screen.findByRole("button", { name: "Reload app" })
+    // They still read the comments there are.
+    expect(await screen.findByRole("button", { name: "Comments" })).toBeInTheDocument()
     expect(screen.queryByRole("button", { name: "Add a comment" })).toBeNull()
   })
 })
@@ -138,8 +168,9 @@ describe("App view", () => {
 describe("Dashboard view", () => {
   it("shows its bound static view with one plain sentence when its own code cannot run", async () => {
     const data = snapshot({ interactive: { runtime_url: "", development_same_origin: false, collections: ["deals"] } })
-    inFrame(<DashboardProjectView workspaceId="w" parts={parts({ data, previewKind: "interactive" })} />)
-    expect(await screen.findByText(/This is a static view: the dashboard.s own code can.t run here/)).toBeInTheDocument()
+    const reports: (KindReport | null)[] = []
+    inFrame(<DashboardProjectView workspaceId="w" parts={parts({ data, previewKind: "interactive" })} onReport={report => reports.push(report)} />)
+    await waitFor(() => expect(reports.at(-1)?.status).toMatchObject({ label: "Static view", detail: expect.stringContaining("the dashboard's own code can't run here") }))
     expect(screen.getByTestId("static-preview")).toBeInTheDocument()
     expect(screen.queryByTitle("Preview of pricing.html")).toBeNull()
   })
@@ -150,8 +181,7 @@ describe("Dashboard view", () => {
     read.value = { pending: false, error: false, limitExceeded: false, collections, manifest: undefined }
     const reports: (KindReport | null)[] = []
     inFrame(<DashboardProjectView workspaceId="w" parts={parts({ screens: ["index.html"], screen: "index.html" })} onReport={report => reports.push(report)} />)
-    expect(await screen.findByRole("button", { name: /^Data freshness: Updated \d\d:\d\d · HubSpot$/ })).toBeInTheDocument()
-    await waitFor(() => expect(reports.at(-1)?.status).toMatchObject({ key: "live" }))
+    await waitFor(() => expect(reports.at(-1)?.status).toMatchObject({ key: "live", label: expect.stringMatching(/^Updated \d\d:\d\d · HubSpot$/) }))
     fireEvent.click(screen.getByRole("button", { name: "Sources" }))
     expect(screen.getAllByText("deals").length).toBeGreaterThan(0)
     expect(screen.queryByRole("button", { name: /Refresh/ })).toBeNull()
@@ -243,17 +273,16 @@ describe("Dashboard view", () => {
     read.value = { pending: false, error: true, limitExceeded: false, collections: undefined, manifest: undefined }
     const reports: (KindReport | null)[] = []
     inFrame(<DashboardProjectView workspaceId="w" parts={parts()} onReport={report => reports.push(report)} />)
-    expect(await screen.findByRole("button", { name: "Data freshness: Data unavailable" })).toBeInTheDocument()
-    await waitFor(() => expect(reports.at(-1)?.status).toMatchObject({ key: "error" }))
+    await waitFor(() => expect(reports.at(-1)?.status).toMatchObject({ key: "error", label: "Data unavailable" }))
     expect(screen.queryByRole("button", { name: "Sources" })).toBeNull()
   })
 
-  it("uses the dashboard's own pages as view tabs and fills the width on a phone", async () => {
+  it("offers the dashboard's own pages in the menu and fills the width on a phone", async () => {
     read.value = { pending: true, error: false, limitExceeded: false, collections: undefined, manifest: undefined }
     const setScreen = vi.fn()
     const { container } = inFrame(<DashboardProjectView workspaceId="w" parts={parts({ setScreen })} />, "phone")
-    fireEvent.click(await screen.findByRole("button", { name: "index.html" }))
+    fireEvent.click(await submenu("Page: pricing.html", "index.html"))
     expect(setScreen).toHaveBeenCalledWith("index.html")
-    expect(container.querySelector("[data-dashboard-stage] > div:nth-child(2)")).not.toHaveClass("rounded-lg")
+    expect(container.querySelector("[data-app-frame]")!.getAttribute("style") ?? "").toBe("")
   })
 })

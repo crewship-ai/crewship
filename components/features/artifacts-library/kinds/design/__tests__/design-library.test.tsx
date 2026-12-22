@@ -89,7 +89,7 @@ describe("Design library", () => {
   })
 
   it("keeps version, share, edit source, history and comments reachable through the frame's slots and drawer", () => {
-    mount("desktop", { editSourceHref: "/artifacts/page?edit=1", share: <button type="button">Share v2</button> })
+    mount("desktop", { canWrite: true, editSourceHref: "/artifacts/page?edit=1", share: <button type="button">Share v2</button> })
     expect(within(slot("view")!).getByRole("button", { name: "Version: v2 · Latest" })).toBeInTheDocument()
     expect(within(slot("view")!).getByRole("button", { name: "Share v2" })).toBeInTheDocument()
     expect(within(slot("output")!).getByRole("link", { name: "Edit source" })).toHaveAttribute("href", "/artifacts/page?edit=1")

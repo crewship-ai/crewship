@@ -1,12 +1,13 @@
 "use client"
 
 import * as React from "react"
-import { ChevronDown, FileCode2, History, Maximize2, MousePointerClick } from "lucide-react"
+import { ChevronDown, FileCode2, History, Maximize2, MessageSquarePlus, MousePointerClick } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { cn } from "@/lib/utils"
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
 import type { ArtifactViewerParts } from "@/components/features/chat/artifact-context/viewer/artifact-viewer-panel"
-import { ArtifactAgentMode, ArtifactDrawerSection, ArtifactTool, useArtifactFrame, type FrameStatus } from "../frame"
+import { ArtifactAgentMode, ArtifactDrawerSection, ArtifactHeader, ArtifactTool, useArtifactFrame, useFrameMenu, type FrameAction, type FrameStatus } from "../frame"
+import type { ShareVersionState } from "../sharing/share-version"
 
 /** What a kind body tells the detail about the open artifact: its chip and whether this person may change it. */
 export interface KindReport {
@@ -14,7 +15,13 @@ export interface KindReport {
   canEdit: boolean
   /** The server lets this person write the project, so its source editor is offered. */
   canWrite?: boolean
+  /** The versions of this project, for the one Share; only for a person who may choose what readers see. */
+  share?: ShareVersionState
 }
+
+/** The versions Share offers, or nothing when the server does not let this person share. */
+export const shareState = ({ canWrite, data, version }: ArtifactViewerParts): ShareVersionState | undefined =>
+  canWrite && data.can_share === true ? { latest: version.latest, shared: version.shared, shown: version.shown } : undefined
 
 /** Reports to the detail while mounted and clears the report when the body leaves. */
 export function useKindReport(onReport: ((report: KindReport | null) => void) | undefined, report: KindReport) {
@@ -23,23 +30,27 @@ export function useKindReport(onReport: ((report: KindReport | null) => void) | 
   React.useEffect(() => () => onReport?.(null), [onReport])
 }
 
-/** The version picker of the view slot: Latest and Shared, the shown older one, and the full history in the drawer. */
+/** A reader gets the shared version; whether a newer one exists is not theirs to see, so it is never called Latest. */
+const versionName = ({ canWrite, version }: ArtifactViewerParts) => !canWrite ? "Shared version" : !version.viewingOld ? "Latest" : version.shown === version.shared ? "Shared" : "Older"
+
+/** The version in the header: Latest and Shared, the shown older one, and the full history in the drawer. */
 export function VersionMenu({ parts }: { parts: ArtifactViewerParts }) {
   const frame = useArtifactFrame()
   const { latest, shared, shown, viewingOld } = parts.version
-  const label = `v${shown} · ${!viewingOld ? "Latest" : shown === shared ? "Shared" : "Older"}`
-  // A phone's row has room for the number; the status chip says when an older version is shown.
-  const text = frame?.layout === "phone" ? `v${shown}` : label
+  const reader = !parts.canWrite
+  const name = versionName(parts)
   return <DropdownMenu>
     <DropdownMenuTrigger asChild>
-      <ArtifactTool icon={History} label={`Version: ${label}`} text={<span className="inline-flex items-center gap-1 font-mono text-xs">{text}<ChevronDown aria-hidden className="size-3" /></span>} />
+      <ArtifactTool icon={History} label={`Version: v${shown} · ${name}`} className="[&>svg]:hidden" text={<span className="inline-flex items-center gap-1 text-xs"><span className="font-mono">v{shown}</span><span className="hidden lg:inline">{name}</span><ChevronDown aria-hidden className="size-3" /></span>} />
     </DropdownMenuTrigger>
-    <DropdownMenuContent align="start" className="w-60">
+    <DropdownMenuContent align="end" className="w-60">
       <DropdownMenuLabel className="text-xs text-muted-foreground">Versions</DropdownMenuLabel>
-      <DropdownMenuItem onSelect={() => parts.version.pick("latest")} data-on={!viewingOld}>Latest · v{latest}</DropdownMenuItem>
-      {shared > 0 && shared !== latest && <DropdownMenuItem onSelect={() => parts.version.pick("shared")} data-on={shown === shared}>Shared · v{shared}<small className="ml-auto text-xs text-muted-foreground">What readers see</small></DropdownMenuItem>}
-      {shared === 0 && <DropdownMenuItem disabled>No version is shared yet</DropdownMenuItem>}
-      {viewingOld && shown !== shared && <DropdownMenuItem data-on>v{shown}</DropdownMenuItem>}
+      {reader ? <DropdownMenuItem disabled>Shared version · v{shown}</DropdownMenuItem> : <>
+        <DropdownMenuItem onSelect={() => parts.version.pick("latest")} data-on={!viewingOld}>Latest · v{latest}</DropdownMenuItem>
+        {shared > 0 && shared !== latest && <DropdownMenuItem onSelect={() => parts.version.pick("shared")} data-on={shown === shared}>Shared · v{shared}<small className="ml-auto text-xs text-muted-foreground">What readers see</small></DropdownMenuItem>}
+        {shared === 0 && <DropdownMenuItem disabled>No version is shared yet</DropdownMenuItem>}
+        {viewingOld && shown !== shared && <DropdownMenuItem data-on>v{shown}</DropdownMenuItem>}
+      </>}
       {parts.history && <>
         <DropdownMenuSeparator />
         <DropdownMenuItem onSelect={() => frame?.openDrawer("history")}><History aria-hidden />Version history</DropdownMenuItem>
@@ -48,27 +59,80 @@ export function VersionMenu({ parts }: { parts: ArtifactViewerParts }) {
   </DropdownMenu>
 }
 
-/** The page or file picker of a multi-file project. */
-export function ScreenMenu({ parts }: { parts: ArtifactViewerParts }) {
-  const phone = useArtifactFrame()?.layout === "phone"
-  if (parts.screens.length < 2) return null
-  return <DropdownMenu>
-    <DropdownMenuTrigger asChild>
-      <ArtifactTool icon={FileCode2} label={`Page: ${parts.labelOf(parts.screen)}`} text={<span className={cn("inline-flex items-center gap-1", phone ? "max-w-[7rem]" : "max-w-[12rem]")}><span className="truncate">{parts.labelOf(parts.screen)}</span><ChevronDown aria-hidden className="size-3 shrink-0" /></span>} />
-    </DropdownMenuTrigger>
-    <DropdownMenuContent align="start" className="w-56">
-      <DropdownMenuLabel className="text-xs text-muted-foreground">{parts.screens.length} pages</DropdownMenuLabel>
-      {parts.screens.map(path => <DropdownMenuItem key={path} onSelect={() => parts.setScreen(path)} data-on={path === parts.screen} title={path}>{parts.labelOf(path)}</DropdownMenuItem>)}
-    </DropdownMenuContent>
-  </DropdownMenu>
-}
-
-/** Full screen, only where the browser offers it. `target` holds the page alone: no control band, banner or status comes along. */
-export function FullScreenTool({ target }: { target: React.RefObject<HTMLElement | null> }) {
+/** Opens `target` in full screen; null where the browser has none. `target` holds the page alone: nothing of the frame comes along. */
+export function useFullScreen(target: React.RefObject<HTMLElement | null>): (() => void) | null {
   const [supported, setSupported] = React.useState(false)
   React.useEffect(() => { setSupported(typeof document !== "undefined" && document.fullscreenEnabled === true) }, [])
-  if (!supported) return null
-  return <ArtifactTool icon={Maximize2} label="Open full screen" onClick={() => { void target.current?.requestFullscreen?.().catch(() => {}) }} />
+  return supported ? () => { void target.current?.requestFullscreen?.().catch(() => {}) } : null
+}
+
+/**
+ * The header of a project's page (App, Dashboard): its version, Comment and
+ * full screen in the row, and the rest (its pages, `actions`) in the frame's
+ * menu. Nothing of this is drawn over the page. On a phone all of it is in the menu.
+ */
+export function ProjectHeader({ parts, page, actions = [] }: { parts: ArtifactViewerParts; page: React.RefObject<HTMLElement | null>; actions?: FrameAction[] }) {
+  const frame = useArtifactFrame()
+  const phone = frame?.layout === "phone"
+  const fullScreen = useFullScreen(page)
+  const { select, screens, screen, version } = parts
+  const commentLabel = select.on ? "Stop selecting" : "Add a comment"
+  const comment = () => {
+    if (frame?.layout === "desktop") frame.openDrawer(select.on ? null : "comments")
+    select.toggle()
+  }
+  useFrameMenu("project", [
+    ...(phone && select.available ? [{ id: "comment", label: commentLabel, icon: MessageSquarePlus, onSelect: comment }] : []),
+    ...(phone && fullScreen ? [{ id: "full-screen", label: "Open full screen", icon: Maximize2, onSelect: fullScreen }] : []),
+    ...(phone ? [{ id: "version", label: `Version: v${version.shown} · ${versionName(parts)}`, icon: History, items: parts.canWrite ? [
+      { id: "latest", label: `Latest · v${version.latest}`, checked: !version.viewingOld, onSelect: () => version.pick("latest") },
+      ...(version.shared > 0 && version.shared !== version.latest ? [{ id: "shared", label: `Shared · v${version.shared}`, checked: version.shown === version.shared, onSelect: () => version.pick("shared") }] : []),
+    ] : [{ id: "shared", label: `Shared version · v${version.shown}`, checked: true }] }] : []),
+    ...(screens.length > 1 ? [{ id: "pages", label: `Page: ${parts.labelOf(screen)}`, icon: FileCode2,
+      items: screens.map(path => ({ id: path, label: parts.labelOf(path), checked: path === screen, onSelect: () => parts.setScreen(path) })) }] : []),
+    ...actions,
+  ], { history: Boolean(parts.history) && !phone, comments: select.available })
+  return <>
+    <ArtifactHeader place="version"><VersionMenu parts={parts} /></ArtifactHeader>
+    <ArtifactHeader place="tools">
+      {select.available && <ArtifactTool icon={MessageSquarePlus} label={commentLabel} on={select.on} onClick={comment} />}
+      {fullScreen && <ArtifactTool icon={Maximize2} label="Open full screen" onClick={fullScreen} />}
+    </ArtifactHeader>
+  </>
+}
+
+const NOTICE_MS = 6_000
+
+/**
+ * The page itself, from the header down to the last pixel. Only a banner that
+ * needs an answer takes room above it; a hint and a short confirmation float
+ * over its lower edge, take no clicks and never move the page.
+ */
+export function PageStage({ parts, page, frameStyle, frameClass, children, ...attributes }: {
+  parts: ArtifactViewerParts; page: React.RefObject<HTMLDivElement | null>; frameStyle?: React.CSSProperties; frameClass?: string; children: React.ReactNode
+} & Omit<React.HTMLAttributes<HTMLDivElement>, "children">) {
+  const [quiet, setQuiet] = React.useState("")
+  const { notice } = parts
+  React.useEffect(() => {
+    if (!notice) { setQuiet(""); return }
+    const timer = window.setTimeout(() => setQuiet(notice), NOTICE_MS)
+    return () => window.clearTimeout(timer)
+  }, [notice])
+  const float = "max-w-full rounded-full border bg-card/95 px-3 py-1.5 text-xs shadow-md empty:hidden"
+  return <div {...attributes} className="@container flex min-h-0 flex-1 flex-col bg-background">
+    <div className="grid w-full shrink-0 gap-2 p-2 empty:hidden">{parts.banners}</div>
+    <div className="relative flex min-h-0 flex-1 justify-center">
+      <div ref={page} data-app-frame style={frameStyle} className={cn("relative flex min-h-0 w-full min-w-0 flex-col overflow-hidden", frameClass)}>
+        {children}
+        {/* The composer floats over the preview on a wide stage and follows it on a narrow one. */}
+        {parts.pinCard}
+      </div>
+      <div className="pointer-events-none absolute inset-x-3 bottom-3 z-[1] grid justify-items-center gap-1.5">
+        {parts.select.hint && <div className={float}>{parts.select.hint}</div>}
+        <p role="status" aria-live="polite" className={cn(float, notice === quiet && "sr-only")}>{notice}</p>
+      </div>
+    </div>
+  </div>
 }
 
 /**

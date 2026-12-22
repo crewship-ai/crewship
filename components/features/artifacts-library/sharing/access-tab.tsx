@@ -11,7 +11,8 @@ import { shownLabel } from "./share-controls"
 export interface AccessTabProps {
   workspaceId: string
   item: LibraryItem
-  onShare: () => void
+  /** Missing for a person who may not change who opens it. */
+  onShare?: () => void
 }
 
 export function AccessTab({ workspaceId, item, onShare }: AccessTabProps) {
@@ -29,7 +30,7 @@ export function AccessTab({ workspaceId, item, onShare }: AccessTabProps) {
           {groups.length > 0 && ` · ${groups.map(g => `${g.entries.length} ${ACCESS_LEVEL_LABEL[g.level]}`).join(", ")}`}
         </p>}
       </div>
-      <Button type="button" size="sm" variant="secondary" className="h-7 text-xs" onClick={onShare}><Share2 aria-hidden className="size-3.5" />Share…</Button>
+      {onShare && <Button type="button" size="sm" variant="secondary" className="h-7 text-xs" onClick={onShare}><Share2 aria-hidden className="size-3.5" />Share…</Button>}
     </div>
 
     {access.isPending ? <p role="status" className="text-xs text-muted-foreground">Loading access…</p>
