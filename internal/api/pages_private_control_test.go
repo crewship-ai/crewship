@@ -41,10 +41,10 @@ func TestPrivatePageControlIntrinsicAuthority(t *testing.T) {
 					t.Errorf("private %s production=%v reason=%q want%v", kind, allowed, reason, tc.allowed)
 				}
 			}
-			// The editor boundary is unchanged. The read audience additionally
-			// admits every workspace OWNER/ADMIN (PRD §5, #4825), audited.
+			// Editing is narrower than custody: only the page's owner. The read
+			// audience admits every workspace OWNER/ADMIN (PRD §5, #4825), audited.
 			if privatePageCustodian(rec, &pageViewer{UserID: tc.user, Role: tc.role}) != tc.allowed ||
-				h.mayEditSpec(ctx, workspace, tc.user, tc.role, rec) != tc.allowed {
+				h.mayEditSpec(ctx, workspace, tc.user, tc.role, rec) != (tc.user == author) {
 				t.Error("private custodian/editor intrinsic boundary changed")
 			}
 			if !privatePageViewer(rec, &pageViewer{UserID: tc.user, Role: tc.role}) {

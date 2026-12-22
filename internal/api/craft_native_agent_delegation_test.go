@@ -20,9 +20,11 @@ func TestCraftNativeAgentTaskNeedsOwnerOrOwnerDelegation(t *testing.T) {
 		admitted  bool
 	}{
 		{"workspace admin who does not own the document", "ADMIN", false, false, false},
+		{"workspace admin with Edit", "ADMIN", true, false, false},
 		{"human Edit grantee", "MEMBER", true, false, false},
 		{"human Edit grantee with the owner's agent grant", "MEMBER", true, true, true},
-		{"workspace admin with the owner's agent grant", "ADMIN", false, true, true},
+		{"workspace admin with the owner's agent grant but no Edit", "ADMIN", false, true, false},
+		{"workspace admin with Edit and the owner's agent grant", "ADMIN", true, true, true},
 		{"private document: the owner's agent grant does not reach it", "ADMIN", false, true, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

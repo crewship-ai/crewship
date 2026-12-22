@@ -93,8 +93,8 @@ func (h *PageHandler) replyPageWriteRefused(w http.ResponseWriter, r *http.Reque
 const auditActionWorkspaceAdminArtifactDelete = "artifact.workspace_admin_deleted"
 
 const (
-	pageEditRefusal     = "only the page owner, a workspace admin, or a write grantee may edit this page"
-	pageRollbackRefusal = "only the page owner, a workspace admin, or a write grantee may roll this page back"
+	pageEditRefusal     = "only the page owner or somebody with Edit may edit this page; a workspace admin reads it and can give themselves Edit in its access settings"
+	pageRollbackRefusal = "only the page owner or somebody with Edit may roll this page back; a workspace admin reads it and can give themselves Edit in its access settings"
 	pageProjectRefusal  = "reading or editing project sources requires page edit permission"
 )
 
@@ -173,4 +173,14 @@ func (h *PageHandler) auditAdminPageDelete(ctx context.Context, tx *sql.Tx, work
 		Payload: map[string]any{"action": auditActionWorkspaceAdminArtifactDelete, "entity_type": "page", "entity_id": rec.ID, "metadata": fields},
 		Refs:    map[string]any{"entity_type": "page", "entity_id": rec.ID},
 	})
+}
+
+// requestMayEditPage tells the web whether to offer editing. It is the answer
+// PATCH and rollback would give now; they decide again when they write.
+func (h *PageHandler) requestMayEditPage(ctx context.Context, rec *pageRecord) bool {
+	user := UserFromContext(ctx)
+	if user == nil || projectAgentFrom(ctx) != nil {
+		return false
+	}
+	return h.mayEditSpec(ctx, WorkspaceIDFromContext(ctx), user.ID, RoleFromContext(ctx), rec) && workbookPageOwnerOnly(rec, user.ID)
 }

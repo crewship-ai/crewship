@@ -355,6 +355,9 @@ type pageWire struct {
 	// edit a page with no actions on it still gets true here, and an empty
 	// actions list then means exactly what it says.
 	Authored bool `json:"authored,omitempty"`
+	// CanEdit is whether this caller may change the page: PATCH, rollback and
+	// its project. An administrator who only reads the page gets false.
+	CanEdit bool `json:"can_edit"`
 }
 
 // pageListWire is one row of the index. It carries counts rather than panels:
@@ -2174,6 +2177,7 @@ func (h *PageHandler) pageDocumentFor(ctx context.Context, rec *pageRecord, pane
 		CreatedAt:   rec.CreatedAt,
 		UpdatedAt:   rec.UpdatedAt,
 		Authored:    authored,
+		CanEdit:     h.requestMayEditPage(ctx, rec),
 		// One statement, only for a filed page; the index never comes
 		// through here (it renders from loadPageIndex's bulk load).
 		Folder:       h.folderRefFor(ctx, rec),

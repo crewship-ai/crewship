@@ -453,7 +453,7 @@ func TestFolderPropose_PageGrantProposalAuditedAsPropose(t *testing.T) {
 
 // Owner amendment 2 on the existing page-grant path: with the flag on, Edit
 // the human holds only through the ADMIN or OWNER role never passes to the
-// agent. With the flag off the path is unchanged.
+// agent. The role is not Edit, so the flag makes no difference.
 func TestFolderPropose_PageGrantRoleOnlyEditRefusedWithTheFlagOn(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
@@ -461,7 +461,8 @@ func TestFolderPropose_PageGrantRoleOnlyEditRefusedWithTheFlagOn(t *testing.T) {
 		userEdit bool
 		ok       bool
 	}{
-		{"flag off, role-only Edit (unchanged)", false, false, true},
+		{"flag off, the role alone", false, false, false},
+		{"flag off, Edit as a member", false, true, true},
 		{"flag on, role-only Edit", true, false, false},
 		{"flag on, Edit as a member", true, true, true},
 	} {
