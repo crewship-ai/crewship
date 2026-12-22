@@ -34,7 +34,7 @@ func TestSheetConfirmationsMigrationUpgradesAStoredDecision(t *testing.T) {
 		`INSERT INTO workspaces(id,name,slug) VALUES('sc-ws','SC','sc')`,
 		`INSERT INTO crews(id,workspace_id,name,slug) VALUES('sc-crew','sc-ws','SC','sc')`,
 		`INSERT INTO agents(id,workspace_id,crew_id,name,slug) VALUES('sc-agent','sc-ws','sc-crew','SC','sc')`,
-		`INSERT INTO pages(id,workspace_id,slug,name,owner_user_id) VALUES('sc-page','sc-ws','sheet','Sheet','sc-a')`,
+		`INSERT INTO pages(id,workspace_id,slug,name,owner_user_id,spec_json) VALUES('sc-page','sc-ws','sheet','Sheet','sc-a','{}')`,
 		`INSERT INTO sheet_recalculations(page_id,workspace_id,source_sha256,state,reason,cells,kept,created_at,updated_at) VALUES('sc-page','sc-ws','0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef','incomplete','functions','["Sheet1!B1"]',1,'2026-12-22T05:00:00Z','2026-12-22T05:00:00Z')`,
 		`INSERT INTO sheet_calculation_confirmations(page_id,workspace_id,user_id,reason,cells,kept,created_at) VALUES('sc-page','sc-ws','sc-a','functions','["Sheet1!B1"]',1,'2026-12-22T06:00:00Z')`,
 		`INSERT INTO artifact_unattended_runs(run_id,workspace_id,crew_id,agent_id,trigger_type,capability_sha256,created_at,expires_at) VALUES('sc-run','sc-ws','sc-crew','sc-agent','ROUTINE','0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef','2026-12-22T06:00:00Z','2026-12-22T08:00:00Z')`,
