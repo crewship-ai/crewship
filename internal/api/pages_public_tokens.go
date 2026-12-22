@@ -571,15 +571,17 @@ func (h *PageHandler) RevokePublicLink(w http.ResponseWriter, r *http.Request) {
 // NOW: a person who lost the right stops publishing, and a page nobody has
 // approved a panel on exposes nothing.
 //
+// A mark that does not count is reported to the page's owner, once.
+//
 // The order is the spec's, so the public grid reads the way the author arranged
 // it.
 func (h *PageHandler) publicPanelIDs(ctx context.Context, pageID string) ([]string, error) {
 	rec := &pageRecord{ID: pageID}
 	var wsID, specJSON string
 	if err := h.db.QueryRowContext(ctx, `
-		SELECT workspace_id, slug, COALESCE(owner_user_id, ''), COALESCE(owner_crew_id, ''), spec_json
+		SELECT workspace_id, slug, COALESCE(owner_user_id, ''), COALESCE(owner_crew_id, ''), private_audience, spec_json
 		  FROM pages WHERE id = ?`, pageID).
-		Scan(&wsID, &rec.Slug, &rec.OwnerUserID, &rec.OwnerCrewID, &specJSON); err != nil {
+		Scan(&wsID, &rec.Slug, &rec.OwnerUserID, &rec.OwnerCrewID, &rec.PrivateAudience, &specJSON); err != nil {
 		return nil, err
 	}
 	all, err := pageRulesOfSpec(specJSON)
@@ -595,40 +597,22 @@ func (h *PageHandler) publicPanelIDs(ctx context.Context, pageID string) ([]stri
 	if len(marked) == 0 {
 		return nil, nil
 	}
-	authors, err := h.pageRuleAuthors(ctx, pageID, marked)
+	records, err := h.pageRuleRecords(ctx, wsID, rec, marked)
 	if err != nil {
 		return nil, err
 	}
-	records, err := h.loadPanels(ctx, wsID, pageID)
-	if err != nil {
-		return nil, err
-	}
-	panels := make(map[string]*panelRecord, len(records))
-	for _, p := range records {
-		panels[p.PanelID] = p
-	}
-
 	out := make([]string, 0, len(marked))
 	for _, r := range marked {
-		author, panel := authors[r.key()], panels[r.PanelID]
-		if author.UserID == "" || panel == nil {
-			continue
-		}
-		holds, err := h.pageRuleAuthorHolds(ctx, wsID, rec, author, r)
+		record := records[r.key()]
+		holds, err := h.pageRuleAuthorHolds(ctx, wsID, rec, record.author, r)
 		if err != nil {
 			return nil, err
 		}
 		if !holds {
+			h.reportPageRuleHeld(ctx, wsID, rec, r, record)
 			continue
 		}
-		viewer, err := h.publishingViewer(ctx, wsID, author.UserID)
-		if err != nil {
-			return nil, err
-		}
-		// nil viewer = no longer an active member. Fail closed.
-		if viewer != nil && h.canSeePanel(viewer, panel) {
-			out = append(out, r.PanelID)
-		}
+		out = append(out, r.PanelID)
 	}
 	return out, nil
 }

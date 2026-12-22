@@ -767,14 +767,19 @@ or changing one takes the right to do that yourself: `issue.create` or
 of the page, and remove a rule, without it.
 
 A rule acts for the person who set it. While they are suspended, or after they
-leave or lose the right, it does nothing, and the page's owner gets an inbox
-message with the reason. To turn it on again, someone with the right removes the
+leave or lose the right, it does nothing, and the page's owner (for a crew's page,
+the crew's managers) gets an inbox message with the reason. An `on_failure` that
+was held does not catch up on a failure already reported; it acts at the next one.
+To turn a rule on again, someone with the right removes the
 rule and adds it back, or saves the page's current document once more without
 changing it:
 
 ```bash
 crewship page update flotila --file page.yaml
 ```
+
+A rename, a rollback to the same definition or publishing it again does not turn
+a rule on.
 
 Rules on older pages act for the person who first added them. If the page's
 retained history no longer shows who that was, the rule waits for the same save.

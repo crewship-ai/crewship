@@ -169,6 +169,31 @@ func TestPublicRights_MarksWithoutARecordedAuthor(t *testing.T) {
 	}
 }
 
+// With the introducing version gone, the mark follows anyone in the run who may
+// publish now, before and after a save writes the row. If nobody may, the page's
+// managers hear about it once, however often the link is opened.
+func TestPublicRights_TrimmedHistoryFollowsAnyoneWhoMayPublish(t *testing.T) {
+	rig, shown := newPublicRightsRig(t, "MEMBER")
+	publicPatchAs(t, rig, "mia", "MANAGER", `{"name":"Second"}`, http.StatusOK)
+	publicPatchAs(t, rig, "bob", "MEMBER", `{"name":"Third"}`, http.StatusOK)
+	pagesExec(t, rig.h, `UPDATE page_versions SET author_user_id = 'bob' WHERE seq = 1`)
+	pagesExec(t, rig.h, `UPDATE page_versions SET seq = seq + 60`)
+	pagesExec(t, rig.h, `DELETE FROM page_rule_authors`)
+	wantShown(t, "before a save", shown, true, false)
+	publicPatchAs(t, rig, "bob", "MEMBER", `{"name":"Fourth"}`, http.StatusOK)
+	wantShown(t, "after a save", shown, true, false)
+	if n := ruleInboxNotices(t, rig.h); n != 0 {
+		t.Fatalf("notices while the panel is shown = %d", n)
+	}
+	pagesExec(t, rig.h, `INSERT INTO crew_members (id, crew_id, user_id) VALUES ('cm-owner', 'crew-lookout', ?)`, rig.userID)
+	pagesExec(t, rig.h, `UPDATE users SET suspended_at = datetime('now') WHERE id = 'mia'`)
+	wantShown(t, "suspended", shown, false, false)
+	wantShown(t, "opened again", shown, false, false)
+	if got := ruleNoticeTargets(t, rig.h); got != rig.userID {
+		t.Fatalf("notice went to %q, want once to %q", got, rig.userID)
+	}
+}
+
 func TestPublicRights_AgentMarkWaitsForAPerson(t *testing.T) {
 	h, wsID, crewID, agentID := pageInternalSaveFixture(t)
 	pagesExec(t, h, `UPDATE crews SET autonomy_level = 'full' WHERE id = ?`, crewID)

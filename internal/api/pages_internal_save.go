@@ -237,11 +237,7 @@ func (h *PageHandler) InternalSave(w http.ResponseWriter, r *http.Request) {
 	}
 
 	pageID := generateCUID()
-	author, err := h.internalSaveRuleAuthor(r, req.WorkspaceID, actorCrewID, req.CrewID)
-	if err != nil {
-		replyInternalError(w, h.logger, "resolve the person behind the run", err)
-		return
-	}
+	author := h.internalSaveRuleAuthor(r.Context(), req.WorkspaceID, req.CrewID, run)
 	rules, ok := h.admitPageRules(w, r, req.WorkspaceID, &pageRecord{ID: pageID, OwnerCrewID: req.CrewID}, "", doc, author, true)
 	if !ok {
 		return

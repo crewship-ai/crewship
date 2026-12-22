@@ -6,6 +6,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -246,6 +247,15 @@ func TestPageRuleRights_ProjectPublish(t *testing.T) {
 	if n := pagesCountIn(t, h, `SELECT COUNT(*) FROM page_rule_authors WHERE kind = 'on_failure' AND set_by_user_id = ?`, user); n != 1 {
 		t.Fatal("the published rule does not act for its publisher")
 	}
+
+	// Publishing the same definition again is not an approval of its rules.
+	pagesExec(t, h, `UPDATE page_rule_authors SET set_by_user_id = 'bob' WHERE kind = 'on_failure'`)
+	one := int64(1)
+	publish.ExpectedPublication = &one
+	ruleWantCode(t, "publish again", publishCall(t, h, ws, user, "OWNER", "health", publish), http.StatusOK)
+	if n := pagesCountIn(t, h, `SELECT COUNT(*) FROM page_rule_authors WHERE kind = 'on_failure' AND set_by_user_id = 'bob'`); n != 1 {
+		t.Fatal("publishing an unchanged definition took the rule over")
+	}
 }
 
 // An agent save with no person behind it: the crew's autonomy level admits the
@@ -269,26 +279,68 @@ func TestPageRuleRights_AgentSaveUnderPolicy(t *testing.T) {
 	}
 }
 
-// With a person behind the run, their right decides.
-func TestPageRuleRights_AgentSaveForAPerson(t *testing.T) {
+// startRunAs starts a live run for a person holding the role. The run is bound
+// to the membership it started under, so the binding follows the role change.
+func startRunAs(t *testing.T, role string) *runScopeRig {
+	t.Helper()
 	g := runTokenSaveRig(t)
 	g.start(t)
-	db, human := g.f.rig.db, g.f.a.HumanUserID
-	save := func(name string) *httptest.ResponseRecorder {
-		return g.saveBody(t, name, g.runToken, `,"on_failure":{"issue":"crew/principal-crew"}`)
+	mustExec(t, g.f.rig.db, `UPDATE workspace_members SET role = ?, capabilities = '["chat"]' WHERE user_id = ? AND workspace_id = ?`,
+		role, g.f.a.HumanUserID, g.f.a.WorkspaceID)
+	mustExec(t, g.f.rig.db, `UPDATE artifact_run_principals SET
+		member_revision = (SELECT access_revision FROM workspace_members WHERE id = member_id),
+		user_authority_revision = (SELECT CAST(authority_revision AS TEXT) FROM users WHERE id = human_user_id)`)
+	InvalidateCapabilityCache(g.f.a.WorkspaceID, g.f.a.HumanUserID)
+	return g
+}
+
+// With a person behind the run, their right decides.
+func TestPageRuleRights_AgentSaveForAPerson(t *testing.T) {
+	const rule = `,"on_failure":{"issue":"crew/principal-crew"}`
+	t.Run("without the right", func(t *testing.T) {
+		g := startRunAs(t, "MEMBER")
+		ruleRefused(t, "with the token", g.saveBody(t, "Refused", g.runToken, rule))
+		// Leaving the token out does not reach the crew's authority instead.
+		ruleRefused(t, "no token", g.saveBody(t, "No token", "", rule))
+		ruleRefused(t, "no token, wake", g.saveBody(t, "No token", "", strings.Replace(ruleWake, "crew/devops", "crew/principal-crew", 1)))
+		ruleWantCode(t, "no token, no rule", g.save(t, "Plain", ""), http.StatusCreated)
+	})
+	t.Run("with the right", func(t *testing.T) {
+		g := startRunAs(t, "MANAGER")
+		ruleWantCode(t, "live run", g.saveBody(t, "Allowed", g.runToken, rule), http.StatusCreated)
+		var by string
+		if err := g.f.rig.db.QueryRow(`SELECT set_by_user_id FROM page_rule_authors`).Scan(&by); err != nil || by != g.f.a.HumanUserID {
+			t.Fatalf("rule set by %q (%v), want the person the run answers to", by, err)
+		}
+		mustExec(t, g.f.rig.db, `UPDATE artifact_run_principals SET expires_at = '2020-01-01T00:00:00Z'`)
+		ruleRefused(t, "expired run", g.saveBody(t, "Expired", g.runToken, rule))
+		ruleWantCode(t, "expired run, no rule", g.save(t, "Expired plain", g.runToken), http.StatusCreated)
+	})
+}
+
+// A routine's page.create comes from the host itself with the master token, names
+// no person, and stays under the crew's policy.
+func TestPageRuleRights_HostSaveStaysUnderCrewPolicy(t *testing.T) {
+	g := runTokenSaveRig(t)
+	h := &PageHandler{db: g.f.rig.db, logger: newTestLogger()}
+	ctx := context.Background()
+	if !h.artifactRunModesOn(ctx, g.f.a.WorkspaceID) {
+		t.Fatal("the fixture's agent access modes are off")
 	}
-	setRole := func(role string) {
-		mustExec(t, db, `UPDATE workspace_members SET role = ?, capabilities = '["chat"]' WHERE user_id = ? AND workspace_id = ?`, role, human, g.f.a.WorkspaceID)
-		InvalidateCapabilityCache(g.f.a.WorkspaceID, human)
+	if got := h.internalSaveRuleAuthor(ctx, g.f.a.WorkspaceID, "crew-x", nil); got.CrewID != "" || got.UserID != "" {
+		t.Fatalf("a container save without a run names %+v", got)
 	}
-	setRole("MANAGER")
-	ruleWantCode(t, "person with the right", save("Allowed"), http.StatusCreated)
-	var by string
-	if err := db.QueryRow(`SELECT set_by_user_id FROM page_rule_authors`).Scan(&by); err != nil || by != human {
-		t.Fatalf("rule set by %q (%v), want the person the run answers to", by, err)
+	if got := h.internalSaveRuleAuthor(context.WithValue(ctx, ctxInternalTokenMaster, true), g.f.a.WorkspaceID, "crew-x", nil); got.CrewID != "crew-x" {
+		t.Fatalf("the host's own save names %+v, want the crew", got)
 	}
-	setRole("MEMBER")
-	ruleRefused(t, "person without the right", save("Refused"))
+}
+
+// A run that has ended lends nobody's right.
+func TestPageRuleRights_AgentSaveAfterTheRunEnded(t *testing.T) {
+	g := startRunAs(t, "MANAGER")
+	mustExec(t, g.f.rig.db, `INSERT INTO journal_entries (id, workspace_id, agent_id, trace_id, entry_type, severity, actor_type, summary)
+		VALUES ('je-ended', ?, ?, ?, 'run.completed', 'info', 'system', 'done')`, g.f.a.WorkspaceID, g.f.a.AgentID, g.f.a.RunID)
+	ruleRefused(t, "ended run", g.saveBody(t, "Ended", g.runToken, `,"on_failure":{"issue":"crew/principal-crew"}`))
 }
 
 // ── Firing ─────────────────────────────────────────────────────────────────
@@ -364,6 +416,91 @@ func TestPageRuleRights_AnUnchangedPanelSaveApprovesAHeldRule(t *testing.T) {
 	if n := rig.issuesIn(t, "crew-devops"); n != 1 {
 		t.Fatalf("issues after the approval = %d, want 1", n)
 	}
+
+	// The rule was approved again, so stopping again is news again, once.
+	before := ruleInboxNotices(t, rig.h)
+	pagesExec(t, rig.h, `UPDATE users SET suspended_at = datetime('now') WHERE id = ?`, rig.userID)
+	rig.checkWake(t)
+	rig.checkWake(t)
+	if n := ruleInboxNotices(t, rig.h) - before; n != 1 {
+		t.Fatalf("notices for the second stop = %d, want 1", n)
+	}
+}
+
+// checkWake asks what a firing wake gate asks, without a push.
+func (r *pageRefreshRig) checkWake(t *testing.T) {
+	t.Helper()
+	var pageID string
+	if err := r.h.db.QueryRow(`SELECT id FROM pages WHERE slug = 'flotila'`).Scan(&pageID); err != nil {
+		t.Fatal(err)
+	}
+	_, err := r.h.checkPageRuleFiring(context.Background(), r.wsID, pageID, func(rule pageRule) bool { return rule.Kind == pageRuleWake })
+	var held *errPageRuleHeld
+	if !errors.As(err, &held) {
+		t.Fatalf("the rule is not held: %v", err)
+	}
+}
+
+// Going back to an identical definition is not an approval; saving it is.
+func TestPageRuleRights_RollbackToTheSameDefinitionApprovesNothing(t *testing.T) {
+	rig := newRuleRig(t, rulePanels("", ""))
+	body := `{"panels":` + rulePanels(ruleWake, "") + `}`
+	ruleWantCode(t, "set", rulePatchAs(t, rig, "mia", "MANAGER", body), http.StatusOK) // version 2
+	ruleWantCode(t, "same again", rulePatchAs(t, rig, "mia", "MANAGER", body), http.StatusOK)
+	pagesExec(t, rig.h, `UPDATE users SET suspended_at = datetime('now') WHERE id = 'mia'`)
+	ruleWantCode(t, "rollback", ruleRollbackAs(t, rig.h, rig.wsID, rig.userID, "OWNER", "flotila", 2), http.StatusOK)
+	rig.checkWake(t)
+}
+
+// The notice names the target, so it goes to people who manage the owning crew,
+// one each, and to nobody else in the workspace.
+func TestPageRuleRights_NoticeGoesToTheCrewsManagers(t *testing.T) {
+	rig := newRuleRig(t, rulePanels("", ""))
+	pagesMember(t, rig.h, rig.wsID, "max", "MANAGER") // in no crew
+	pagesMember(t, rig.h, rig.wsID, "lea", "MEMBER")
+	pagesExec(t, rig.h, `INSERT INTO crew_members (id, crew_id, user_id, role) VALUES ('cm-lea', 'crew-lookout', 'lea', 'MANAGER')`)
+	ruleWantCode(t, "set", rulePatchAs(t, rig, rig.userID, "OWNER", `{"panels":`+rulePanels(ruleWake, "")+`}`), http.StatusOK)
+	pagesExec(t, rig.h, `UPDATE users SET suspended_at = datetime('now') WHERE id = ?`, rig.userID)
+	rig.checkWake(t)
+	if got := ruleNoticeTargets(t, rig.h); got != "lea,mia" {
+		t.Fatalf("notice went to %q, want the crew's managers lea and mia", got)
+	}
+
+	// Nobody active manages the crew: workspace admins look after it.
+	pagesExec(t, rig.h, `DELETE FROM inbox_items`)
+	pagesExec(t, rig.h, `DELETE FROM crew_members WHERE user_id IN ('mia', 'lea')`)
+	rig.checkWake(t)
+	if got := ruleNoticeTargets(t, rig.h); got != "role:ADMIN" {
+		t.Fatalf("notice went to %q, want workspace admins", got)
+	}
+}
+
+// A page's owner who may not open the panel hears that a rule is on hold, not
+// what it is.
+func TestPageRuleRights_NoticeWithholdsAPanelTheOwnerCannotOpen(t *testing.T) {
+	rig := newRuleRig(t, rulePanels(ruleWake, ""))
+	pagesExec(t, rig.h, `UPDATE pages SET owner_crew_id = NULL, owner_user_id = 'bob' WHERE slug = 'flotila'`)
+	pagesExec(t, rig.h, `DELETE FROM crew_members WHERE user_id = 'bob'`)
+	pagesExec(t, rig.h, `UPDATE users SET suspended_at = datetime('now') WHERE id = ?`, rig.userID)
+	rig.checkWake(t)
+	var target, text string
+	if err := rig.h.db.QueryRow(`SELECT target_user_id, title || body_md || COALESCE(payload_json, '') FROM inbox_items WHERE source_id LIKE 'page-rule-held:%'`).Scan(&target, &text); err != nil {
+		t.Fatal(err)
+	}
+	if target != "bob" || strings.Contains(text, "sluzby") || strings.Contains(text, "devops") {
+		t.Fatalf("notice to %q says %s", target, text)
+	}
+}
+
+func ruleNoticeTargets(t *testing.T, h *PageHandler) string {
+	t.Helper()
+	var got string
+	if err := h.db.QueryRow(`SELECT COALESCE(group_concat(who), '') FROM (
+		SELECT COALESCE(NULLIF(target_user_id, ''), 'role:' || COALESCE(target_role, '')) AS who
+		  FROM inbox_items WHERE source_id LIKE 'page-rule-held:%' ORDER BY who)`).Scan(&got); err != nil {
+		t.Fatal(err)
+	}
+	return got
 }
 
 func TestPageRuleRights_OnFailureStillReportsTheLapse(t *testing.T) {
@@ -380,6 +517,16 @@ func TestPageRuleRights_OnFailureStillReportsTheLapse(t *testing.T) {
 	if n := ruleInboxNotices(t, rig.h); n != 1 {
 		t.Fatalf("owner notices = %d, want 1", n)
 	}
+	// The lapse has been reported, so the author's return opens nothing for it.
+	// The rule acts at the next one.
+	pagesExec(t, rig.h, `UPDATE users SET suspended_at = NULL WHERE id = ?`, rig.userID)
+	if res, err := rig.h.SweepPanelFreshness(context.Background()); err != nil || res.Issues != 0 {
+		t.Fatalf("sweep of the reported lapse = %+v, %v", res, err)
+	}
+	pagesExec(t, rig.h, `DELETE FROM page_panel_alerts`)
+	if res, err := rig.h.SweepPanelFreshness(context.Background()); err != nil || res.Issues != 1 {
+		t.Fatalf("sweep of the next lapse = %+v, %v; want one issue", res, err)
+	}
 }
 
 // ── Rules saved before authors were recorded ───────────────────────────────
@@ -394,8 +541,10 @@ func TestPageRuleRights_RulesWithoutARecordedAuthor(t *testing.T) {
 		"introduced by someone without it":     {`UPDATE page_versions SET author_user_id = 'bob'`, 0},
 		"history trimmed":                      {`UPDATE page_versions SET seq = seq + 60`, 0},
 		"author erased":                        {`UPDATE page_versions SET author_user_id = NULL`, 0},
+		"agent has moved to the woken crew":    {`UPDATE page_versions SET author_user_id = NULL, author_agent_id = 'agent-devops-lead'`, 0},
 		"saved by an agent of another crew":    {`UPDATE page_versions SET author_user_id = NULL, author_agent_id = 'agent-finance-lead'`, 0},
-		"saved by an agent of the woken crew":  {`UPDATE page_versions SET author_user_id = NULL, author_agent_id = 'agent-devops-lead'`, 1},
+		"saved by the woken crew's own agent": {`UPDATE page_versions SET author_user_id = NULL, author_agent_id = 'agent-devops-lead';
+			UPDATE pages SET owner_crew_id = 'crew-devops'`, 1},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -425,6 +574,50 @@ func TestPageRuleRights_RulesWithoutARecordedAuthor(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A server from before the table saves versions and leaves rows behind. A row
+// says nothing about a rule removed and added again since.
+func TestPageRuleRights_ARowDoesNotOutliveItsRule(t *testing.T) {
+	rig := newRuleRig(t, rulePanels(ruleWake, ""))
+	var pageID, with string
+	if err := rig.h.db.QueryRow(`SELECT id, spec_json FROM pages WHERE slug = 'flotila'`).Scan(&pageID, &with); err != nil {
+		t.Fatal(err)
+	}
+	pagesExec(t, rig.h, `UPDATE page_rule_authors SET set_at = '2026-01-01T00:00:00Z'`)
+	pagesExec(t, rig.h, `UPDATE page_versions SET created_at = '2026-01-01T00:00:00Z'`)
+	version := func(seq int, author, spec string) {
+		pagesExec(t, rig.h, `INSERT INTO page_versions (page_id, seq, spec_json, author_user_id, created_at) VALUES (?, ?, ?, ?, ?)`,
+			pageID, seq, spec, author, fmt.Sprintf("2026-01-0%dT00:00:00Z", seq))
+	}
+	version(2, "bob", with)
+	rule := func() pageRuleRecord {
+		t.Helper()
+		rules, err := pageRulesOfSpec(with)
+		if err != nil {
+			t.Fatal(err)
+		}
+		records, err := rig.h.pageRuleRecords(context.Background(), rig.wsID, &pageRecord{ID: pageID, OwnerCrewID: "crew-lookout"}, rules)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return records[rules[0].key()]
+	}
+	if got := rule(); got.author.UserID != rig.userID {
+		t.Fatalf("a rule that was never removed belongs to %q", got.author.UserID)
+	}
+	version(3, "bob", strings.Replace(with, `"wake"`, `"x-wake"`, 1))
+	version(4, "bob", with)
+	if got := rule(); got.author.UserID != "bob" {
+		t.Fatalf("a rule added again belongs to %q, want bob", got.author.UserID)
+	}
+	rig.checkWake(t)
+	// The next save settles the row on the author found.
+	ruleWantCode(t, "rename", rulePatchAs(t, rig, rig.userID, "OWNER", `{"name":"Other"}`), http.StatusOK)
+	if n := pagesCountIn(t, rig.h, `SELECT COUNT(*) FROM page_rule_authors WHERE set_by_user_id = 'bob'`); n != 1 {
+		t.Fatal("the older row was kept")
+	}
+	rig.checkWake(t)
 }
 
 // Other automations are not page rules and pass straight through.

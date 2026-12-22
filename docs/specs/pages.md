@@ -949,17 +949,29 @@ fields also need the right to do the same thing directly.
   later edit of anything else does not change that person.
 - **When it fires**, that person must still be an active member (not suspended, not restricted) with
   the right. Otherwise it does not act: a `page.rule_held` journal entry gives the reason, and the
-  page's owner gets one inbox message per rule. A held `on_failure:` still reports the lapse itself.
-  When the person's standing returns, the rule works again.
+  people who look after the page get one inbox message each. Approving the rule again starts a new
+  message, so a later stop is reported too. When the person's standing returns, the rule works again.
+- **Who gets the message.** A page's user owner; for a crew's page, each person who may publish it as
+  a manager of that crew; if none of them is an active member, workspace admins (the workspace OWNER
+  for a private page). It names the panel and the target only to someone who may open the panel.
+- **A held `on_failure:` still reports the lapse itself**, but opens no issue for it, also not when
+  the person's standing returns while the panel is still failing. The rule acts at the next lapse,
+  after the panel has recovered once.
 - **To take over a held rule**, someone who holds the right saves the page's panels again without
   changing anything (`crewship page update <slug> --file page.yaml`), or removes the rule and adds it
-  back. A rename or any other edit does not take a rule over.
-- **Agents.** When a person is behind the run, their right decides. Without one, the crew's autonomy
-  level admits the page (`page_create`) and a rule may do what that crew's agents may do themselves:
-  run a workspace routine, create an issue in the crew that owns the page.
+  back. A rename, any other edit, a rollback to the same definition or publishing it again does not
+  take a rule over.
+- **Agents.** With agent access modes on, the right of the person behind the live run decides. A save
+  without a run token, or whose run has ended, expired or answers to no person, may create the page
+  but set none of these rules. With the modes off, and for a routine's `page.create` step, no person
+  can be named: the crew's autonomy level admits the page (`page_create`) and a rule may do what that
+  crew's agents may do themselves: run a workspace routine, create an issue in the crew that owns the
+  page.
 - **Rules saved before the author was recorded** act for the author of the page version that
-  introduced them. If that version is no longer retained, or its author was erased, nobody can be
-  named and the rule is held, with the same message to the owner.
+  introduced them. An agent's version counts for the crew that owns the page only while the agent is
+  still in it. If the version is no longer retained, its author was erased or no crew can be named,
+  the rule is held, with the same message. A stored author is used only while every version saved
+  since still has the rule.
 
 A refresh is checked when its run is queued. A run already queued is not checked again.
 
@@ -1008,7 +1020,9 @@ makes it auditable.
    changing one of them needs that authority again, or `public` removed. A link shows a panel only
    while the person who marked it holds the authority and can see the panel. A rename or an edit of
    something else neither publishes nor unpublishes; who marked the panel is kept as in §7.1d, and
-   is taken over the same way.
+   is taken over the same way. For a mark older than the retained history, any author of the retained
+   versions that carry it counts, if they hold the authority now. When a mark stops counting, the
+   same people as in §7.1d are told once.
 3. **Only a human publishes.** An agent can build the page; it cannot make it public, and it
    cannot add a panel to an already-public page without that panel being separately marked by a
    human. This is §7.1b rule 1 taken to its conclusion — an agent may not widen reach, and
