@@ -307,14 +307,19 @@ between is refused with 403 and stores nothing (A10).
 
 An agent reaches the project source of a Page through the crew that owns it.
 When it works for a person, that person must also be able to edit the Page, or
-the agent made the Page in the same chat and no person has edited it. The access
-is audited as `artifact.agent_run_accessed` with reach `crew`. A run without a
-person keeps the crew's authority.
+the agent made the Page in the same chat and no person has edited it. When the
+chat that made it cannot be told apart from another live one, it does not count.
+The access
+is audited as `artifact.agent_run_accessed` with reach `crew`. Work handed on to
+another agent or a routine stays the work of the person who asked: the run
+carries where it came from, and when that person can no longer be confirmed the
+source stays closed. A run no person asked for keeps the crew's authority.
 
 A person who gives themselves Edit is named in the record of the change that did
 it: `actor_gains_edit` is true and `actor_edit_via` is `user`, `crew`,
-`workspace` or `folder`. This covers page grants, folder permissions and moving
-a Page into a folder. A folder move and its record are one transaction: without
+`workspace`, `folder` or `transfer`. This covers page grants, folder
+permissions, moving a Page into a folder and an administrator transferring a
+private artifact to themselves. A folder move and its record are one transaction: without
 the record the Page does not move.
 
 Private chat artifacts are an explicit exception to the ordinary Page role and

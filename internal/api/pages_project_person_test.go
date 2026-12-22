@@ -176,7 +176,7 @@ func TestPageProjectFinishesAPageMadeInTheSameChat(t *testing.T) {
 func TestPageProjectPersonAuditAndRevocation(t *testing.T) {
 	f := newPageProjectPersonFixture(t)
 	f.run(t, "r1", "editor")
-	actor := &projectAgent{WorkspaceID: f.ws, CrewID: f.crew, AgentID: f.agent, OwnerCrewID: f.crew, runs: []projectAgentRun{{"r1", "editor", "chat-r1"}}}
+	actor := &projectAgent{WorkspaceID: f.ws, CrewID: f.crew, AgentID: f.agent, OwnerCrewID: f.crew, runs: []projectAgentRun{{id: "r1", person: "editor", chat: "chat-r1"}}}
 	rec, err := f.h.loadPage(t.Context(), f.ws, "health")
 	if err != nil {
 		t.Fatal(err)

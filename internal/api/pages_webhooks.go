@@ -227,16 +227,16 @@ func (h *PageHandler) CreateWebhook(w http.ResponseWriter, r *http.Request) {
 
 	// A webhook may not be a way to hold more than its issuer holds. This is
 	// the SAME check the issuer's own `crewship page set` would run
-	// (pages_authz.go mayProduce), asked in their name — so a page owner may
+	// (pages_authz.go mayProduceByHand), asked in their name — so a page owner may
 	// mint a token for a `script`- or `webhook`-produced panel, and nobody may
 	// mint one for a panel a routine declares as its producer without an
 	// explicit produce grant (§7.1 rule 4).
 	//
-	// The check is repeated on every fire. Doing it here as well is not
+	// A check is repeated on every fire. Doing it here as well is not
 	// redundant: a token that would be refused at every fire is a credential
 	// somebody pastes into a cron and then debugs at 03:00, and refusing to
 	// mint it says so once, in the terminal of the person who can fix it.
-	if allowed, reason := h.mayProduce(r.Context(), wsID, user.ID, RoleFromContext(r.Context()), rec, panel); !allowed {
+	if allowed, reason := h.mayProduceByHand(r.Context(), wsID, user.ID, rec, panel); !allowed {
 		replyError(w, http.StatusForbidden,
 			"a webhook cannot hold more than the human who issued it: "+reason)
 		return

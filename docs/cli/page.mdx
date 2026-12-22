@@ -489,11 +489,12 @@ personal page and wrong for a team's board, because **page ownership is what
 decides who may hand-write a `script`- or `webhook`-produced panel** — and
 ownership of a crew-owned page counts every member of that crew. Hand the page
 to `crew/ops` and anyone in ops can correct a panel by hand, without a grant and
-without stopping the producer that normally writes it. (A workspace admin can do
-that on any page, owned or not.)
+without stopping the producer that normally writes it. A workspace admin's role
+does not count here: on somebody else's page an admin needs a `produce` grant
+like anyone else.
 
 Note the two different owners. A *panel's* `owner:` decides who may **see** it.
-The *page's* owner — and a workspace admin — may hand-write a `script`- or
+The *page's* owner may hand-write a `script`- or
 `webhook`-produced panel and edit the spec. A panel produced by a **routine** or
 an **agent** is writable only by that producer, or by a subject holding an
 explicit `produce` grant, no matter who owns the page. The two owners are set in

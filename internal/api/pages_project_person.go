@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/crewship-ai/crewship/internal/auth/internaltoken"
+	"github.com/crewship-ai/crewship/internal/runauthority"
 	"github.com/crewship-ai/crewship/internal/tsformat"
 )
 
@@ -20,11 +21,13 @@ const runReachCrew = "crew"
 
 const pageProjectPersonText = "The person you are working for may not edit this Page, so its source and unpublished draft are not read or changed for them. Its owner or a workspace admin can give them Edit."
 
-// projectAgentRun is one live run of the agent that a person started. Runs
-// without a person (a schedule, a webhook, a routine or another agent) are not
-// here: they act with the crew's own authority.
+// projectAgentRun is one live run of the agent that works for a person: they
+// started it, or it was handed on from a run they started, which origin names.
+// Runs no person asked for (a schedule, a webhook) are not here: they act with
+// the crew's own authority. A run that came from a person who can no longer be
+// confirmed has no person and may do nothing.
 type projectAgentRun struct {
-	id, person, chat string
+	id, person, chat, origin string
 }
 
 // projectAgentRunSQL reads the agent's started runs that have no recorded end.
@@ -66,27 +69,61 @@ func (h *PageHandler) projectAgentRuns(ctx context.Context, workspace, agent, ru
 				Human  *struct {
 					User string `json:"user_id"`
 				} `json:"human_authority"`
+				Creator string `json:"created_by_user_id"`
+				Missing bool   `json:"requester_authority_missing"`
 			}
-			if json.Unmarshal([]byte(raw), &payload) != nil || payload.Origin != "" {
+			if json.Unmarshal([]byte(raw), &payload) != nil {
 				continue
 			}
-			r.chat, r.person = payload.Chat, author
+			r.chat, r.person, r.origin = payload.Chat, author, payload.Origin
 			if payload.Human != nil {
 				r.person = payload.Human.User
 			}
-			if r.person != "" {
+			if r.person == "" && payload.Missing {
+				r.person = payload.Creator
+			}
+			if r.person != "" || r.origin != "" || payload.Missing {
 				out = append(out, r)
 			}
 		}
 		return out, found, rows.Err()
 	}
+	// The origin is looked up after the rows are closed: ctx may carry a
+	// transaction, which serves one statement at a time.
+	settle := func(runs []projectAgentRun) ([]projectAgentRun, error) {
+		for i := range runs {
+			if runs[i].origin == "" {
+				continue
+			}
+			runs[i].person = ""
+			from, err := runauthority.ValidateOrigin(ctx, q, runs[i].origin, agent, workspace)
+			switch {
+			case errors.Is(err, runauthority.ErrUnavailable), errors.Is(err, runauthority.ErrRequesterStale), errors.Is(err, runauthority.ErrIdentityMismatch):
+				continue
+			case err != nil:
+				return nil, fmt.Errorf("read who asked for run: %w", err)
+			}
+			runs[i].person = from.HumanAuthority.UserID
+			if from.ChatID != "" {
+				runs[i].chat = from.ChatID
+			}
+		}
+		return runs, nil
+	}
 	if run != "" {
-		if out, found, err := read(run); err != nil || found {
-			return out, err
+		out, found, err := read(run)
+		if err != nil {
+			return nil, err
+		}
+		if found {
+			return settle(out)
 		}
 	}
 	out, _, err := read("")
-	return out, err
+	if err != nil {
+		return nil, err
+	}
+	return settle(out)
 }
 
 // projectAgentCallingRun is the run a verified run token names, or empty.
@@ -107,6 +144,9 @@ func (h *PageHandler) projectAgentCallingRun(r *http.Request, workspace, crew, a
 // or the agent made the page in the same chat and nobody has edited it since.
 func (h *PageHandler) projectAgentMay(ctx context.Context, actor *projectAgent, rec *pageRecord) (bool, error) {
 	for _, run := range actor.runs {
+		if run.person == "" {
+			return false, nil
+		}
 		role, err := h.liveContentHumanRole(ctx, actor.WorkspaceID, run.person)
 		if errors.Is(err, sql.ErrNoRows) {
 			return false, nil
@@ -117,11 +157,11 @@ func (h *PageHandler) projectAgentMay(ctx context.Context, actor *projectAgent, 
 		if h.mayEditSpec(context.WithValue(ctx, ctxRole, role), actor.WorkspaceID, run.person, role, rec) {
 			continue
 		}
-		if role == "" || run.chat == "" {
+		if role == "" {
 			return false, nil
 		}
 		var made bool
-		if err := h.pageAuthReader(ctx).QueryRowContext(ctx, projectMadeInChatSQL, rec.ID, actor.WorkspaceID, run.chat, actor.AgentID).Scan(&made); err != nil {
+		if err := h.pageAuthReader(ctx).QueryRowContext(ctx, projectMadeInChatSQL, rec.ID, actor.WorkspaceID, run.chat, actor.AgentID, run.id, run.origin).Scan(&made); err != nil {
 			return false, err
 		}
 		if !made {
@@ -133,17 +173,52 @@ func (h *PageHandler) projectAgentMay(ctx context.Context, actor *projectAgent, 
 
 // projectMadeInChatSQL: no person has authored the page, this agent did (or
 // the setup agent, which is not recorded on a page it makes for another crew),
-// and it was created while this chat's agent was running. Arguments: page,
-// workspace, chat, agent.
-const projectMadeInChatSQL = `SELECT EXISTS(SELECT 1 FROM pages p
+// and it did so for this chat, or for the request the work was handed on from.
+// The record of the page's creation names the chat. A page without that record
+// (an older sidecar) counts only when this was the agent's one live run at the
+// moment the page was created: with two, nothing says which of them made it.
+// Arguments: page, workspace, chat, agent, run, origin.
+var projectMadeInChatSQL = `WITH mine(id) AS (
+  SELECT ?5
+  UNION SELECT c.trace_id FROM journal_entries c INDEXED BY idx_journal_run_started_chat
+   WHERE ?3<>'' AND c.entry_type='run.started' AND json_valid(c.payload) AND json_extract(c.payload, '$.chat_id')=?3 AND c.trace_id IS NOT NULL
+  UNION SELECT o.trace_id FROM journal_entries o
+   WHERE ?6<>'' AND o.agent_id=?4 AND o.entry_type='run.started' AND json_valid(o.payload) AND json_extract(o.payload, '$.chat_origin_id')=?6 AND o.trace_id IS NOT NULL),
+ made(run,chat) AS (
+  SELECT json_extract(a.metadata,'$.run_id'),json_extract(a.metadata,'$.chat_id') FROM audit_logs a
+   WHERE a.entity_type='page' AND a.entity_id=?1 AND a.workspace_id=?2 AND a.action='` + auditActionAgentRunArtifactAccess + `'
+    AND json_valid(a.metadata) AND json_extract(a.metadata,'$.operation')='create')
+SELECT EXISTS(SELECT 1 FROM pages p
  WHERE p.id=?1 AND p.workspace_id=?2
   AND NOT EXISTS(SELECT 1 FROM page_versions v WHERE v.page_id=p.id AND (v.author_user_id IS NOT NULL OR v.author_agent_id<>?4))
-  AND EXISTS(SELECT 1 FROM journal_entries s INDEXED BY idx_journal_run_started_chat
-   WHERE s.entry_type='run.started' AND json_valid(s.payload) AND json_extract(s.payload, '$.chat_id')=?3
-    AND s.workspace_id=p.workspace_id AND s.agent_id=?4 AND unixepoch(s.ts)<=unixepoch(p.created_at)
+  AND CASE WHEN EXISTS(SELECT 1 FROM made)
+   THEN EXISTS(SELECT 1 FROM made WHERE run IN (SELECT id FROM mine) OR (?3<>'' AND chat=?3))
+   ELSE EXISTS(` + projectRunAtCreationSQL + ` AND s.trace_id IN (SELECT id FROM mine))
+    AND NOT EXISTS(` + projectRunAtCreationSQL + ` AND s.trace_id NOT IN (SELECT id FROM mine)) END)`
+
+// projectRunAtCreationSQL reads the agent's runs that were live when page p was
+// created. A run without a recorded end counts for a day.
+const projectRunAtCreationSQL = `SELECT 1 FROM journal_entries s
+   WHERE s.agent_id=?4 AND s.workspace_id=p.workspace_id AND s.entry_type='run.started' AND s.trace_id IS NOT NULL
+    AND unixepoch(s.ts) BETWEEN unixepoch(p.created_at)-86400 AND unixepoch(p.created_at)
     AND NOT EXISTS(SELECT 1 FROM journal_entries e WHERE e.trace_id=s.trace_id AND e.workspace_id=s.workspace_id
      AND e.entry_type IN ('run.completed','run.failed','run.cancelled','run.timeout','run.recovered_stop')
-     AND unixepoch(e.ts)<unixepoch(p.created_at))))`
+     AND unixepoch(e.ts)<unixepoch(p.created_at))`
+
+// recordProjectPageCreation records, in the page's own transaction, for whom
+// and in which chat an agent made it. Only a run its token named is recorded.
+func recordProjectPageCreation(ctx context.Context, tx *sql.Tx, workspace, crew, agent, pageID string, runs []projectAgentRun) error {
+	for _, run := range runs {
+		if run.person == "" {
+			continue
+		}
+		a := &artifactRunAuthority{WorkspaceID: workspace, AgentID: agent, CrewID: crew, RunID: run.id, HumanUserID: run.person, ChatID: run.chat}
+		if err := recordAgentRunArtifactAccess(ctx, tx, a, pageID, runReachCrew, "create"); err != nil {
+			return err
+		}
+	}
+	return nil
+}
 
 // admitProjectAgent checks the people the agent works for and records the
 // access for each of them, in one transaction, before the source is opened.

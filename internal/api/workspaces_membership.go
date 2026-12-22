@@ -753,6 +753,10 @@ func departWorkspaceAuthorized(ctx context.Context, db *sql.DB, j journal.Emitte
 	if actorID == "" {
 		actorType = journal.ActorSystem
 	}
+	publishTransfers, err := recordPageOwnerTransfersTx(ctx, tx, j, workspaceID, actorID, memberUserID, transferred)
+	if err != nil {
+		return false, err
+	}
 	notify, err := appendAuthorizationAudit(ctx, tx, j, journal.Entry{
 		WorkspaceID: workspaceID, Type: journal.EntryMemberRemoved,
 		ActorType: actorType, ActorID: actorID, Summary: "Workspace member removed",
@@ -788,7 +792,7 @@ func departWorkspaceAuthorized(ctx context.Context, db *sql.DB, j journal.Emitte
 	if notify != nil {
 		notify()
 	}
-	emitPageOwnerTransferJournals(ctx, j, workspaceID, actorID, memberUserID, transferred)
+	publishTransfers()
 	return guestEnded, nil
 }
 

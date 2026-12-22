@@ -312,7 +312,7 @@ code runs, then declare the producer that door can prove.
 
 | Your producer is | It pushes through | Identity comes from | The panel must declare |
 |---|---|---|---|
-| a script on a host you control | `crewship page set <page>/<panel>` | a CLI token | `producer: script/<name>`, and the pusher is the page's owner or a workspace admin |
+| a script on a host you control | `crewship page set <page>/<panel>` | a CLI token | `producer: script/<name>`, and the pusher is the page's owner or holds a `produce` grant |
 | a step in a routine | the `page.write` verb | the run the dispatcher injected | `producer: routine/<slug>` — the routine that is running |
 | an agent inside a crew container | `PUT /pages/{page}/{panel}` on the sidecar | the agent's own token, held by the sidecar | `producer: agent/<slug>` — the agent that pushes, named by the page's owner |
 | a third-party system | a panel webhook | the webhook token, bound to one panel | whatever the human who minted the token could push themselves |
@@ -1130,7 +1130,10 @@ sensitive, move it to its own page.
 
 Being able to *see* a panel does not mean you can *write* it. Only the
 declared producer for a panel may push its payload — see
-[`crewship page set`](/cli/page#crewship-page-set).
+[`crewship page set`](/cli/page#crewship-page-set). For a `script` or `webhook`
+panel, the page's owner may push by hand too. Anyone else, a workspace ADMIN or
+OWNER included, needs a `produce` grant to push by hand or to issue a webhook
+for the panel. Webhooks an administrator issued earlier keep working.
 
 ### Only the owner delegates Edit to an agent
 

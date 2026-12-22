@@ -11,12 +11,14 @@ import (
 
 // Edit a person hands to themselves is recorded as such. The record of the
 // change that did it (a page grant, a folder permission, a page moved into a
-// folder) carries actor_gains_edit, and actor_edit_via says through what: their
-// own name, a crew they belong to, everyone in the workspace, or the folder.
+// folder, an ownership transfer) carries actor_gains_edit, and actor_edit_via says through what: their
+// own name, a crew they belong to, everyone in the workspace, the folder, or
+// the transfer.
 const (
-	auditActorGainsEdit = "actor_gains_edit"
-	auditActorEditVia   = "actor_edit_via"
-	actorEditViaFolder  = "folder"
+	auditActorGainsEdit  = "actor_gains_edit"
+	auditActorEditVia    = "actor_edit_via"
+	actorEditViaFolder   = "folder"
+	actorEditViaTransfer = "transfer"
 )
 
 // actorCoveredBy says whether access given to this subject is access given to
