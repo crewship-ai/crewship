@@ -469,8 +469,15 @@ own current grant or, in the person's own private chat and where the workspace
 lets agents use artifacts, with that person's access. Either way the message is a question: until its
 answer is finished the agent reads that Page and cannot change it, even when
 the agent holds a wider grant, and it reads only the version the question
-names. If that version is gone or no longer readable for the person, the send
-or the read is refused in words and no other version is read instead. The
+names, without the list of the other versions or their comments. A question
+about the live canvas of a Design reads that canvas and no saved version; a
+question about a Panel Page does not open its source or unpublished draft. If
+that version is gone or no longer readable for the person, the send
+or the read is refused in words and no other version is read instead. A Docs
+document has no pinned version here: the agent reads its newest text, even if
+it changed after the question was sent. The limit belongs to this one answer:
+a routine or another agent that the answer starts acts under its own
+permissions. The
 server then appends a bounded, explicitly untrusted snapshot of the
 Page's identity (name, slug and ID) to the message and records server-derived
 `page_context` provenance. Panel payloads and application data are not copied.

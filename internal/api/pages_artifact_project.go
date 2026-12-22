@@ -804,11 +804,15 @@ func (h *PageHandler) GetArtifactProject(w http.ResponseWriter, r *http.Request)
 	commentsReq := r.WithContext(context.WithValue(r.Context(), artifactAuditProbeKey{}, true))
 	unattended := unattendedRunFrom(r.Context()) != nil
 	comments := []artifactProjectComment{}
+	_, asked := r.Context().Value(questionReadKey{}).(questionRead)
+	if asked {
+		view.Versions, view.Retention = questionVersions(r.Context(), view.Versions), nil
+	}
 	if !unattended && !reader.guest {
 		// A run without a human gets no comment text: other people's free text
 		// is not offered to a run nobody is watching (#5339). Neither does a
 		// Guest: the discussion and its authors are internal to the workspace.
-		comments, err = h.artifactProjectComments(commentsReq, k, view.State.Manifest.Version, !reader.owner && !reader.adminRead)
+		comments, err = h.artifactProjectComments(commentsReq, k, view.State.Manifest.Version, asked || !reader.owner && !reader.adminRead)
 		if err != nil {
 			artifactProjectError(w, err)
 			return
