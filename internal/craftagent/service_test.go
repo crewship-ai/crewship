@@ -395,6 +395,17 @@ func (uncertainHead) Head(context.Context, craftagent.Binding) (int64, []byte, e
 	return 0, nil, craftagent.Refuse(craftagent.ReasonUncertain, nil)
 }
 
+func TestDocumentWarningsGoWithEveryAnswer(t *testing.T) {
+	svc, _, _, _, _ := craftagenttest.Service("gridcraft", []byte("a"))
+	a, b := textAdapter{engine: engineAll(), savable: true}, binding(true)
+	b.Warnings = []string{"totals may be wrong"}
+	for _, call := range []craftagent.Call{{Tool: "get_cell"}, {Tool: "set_cell", Params: json.RawMessage(`{"input":"b"}`), BaseVersion: 1, RequestID: "req-1"}} {
+		if out := svc.Call(context.Background(), a, b, call); out.Refusal != nil || len(out.Warnings) != 1 || out.Warnings[0] != b.Warnings[0] {
+			t.Fatalf("%s: %+v", call.Tool, out)
+		}
+	}
+}
+
 // A read changes nothing, so it never answers outcome_uncertain: an
 // uncertain store answer is an engine error (QA D11).
 func TestReadIsNeverUncertain(t *testing.T) {

@@ -40,6 +40,8 @@ type craftNativePreviewMetadata struct {
 	// Latest: this is the document's latest saved version (a crew reader of
 	// the crew's document), not the version its owner published.
 	Latest bool `json:"latest,omitempty"`
+	// CalculationWarning says that results in this version may be missing or wrong.
+	CalculationWarning string `json:"calculationWarning,omitempty"`
 }
 
 func (d *craftNativeDocumentsHTTP) preview(w http.ResponseWriter, r *http.Request) {
@@ -143,6 +145,12 @@ func (d *craftNativeDocumentsHTTP) preview(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	out := craftNativePreviewMetadata{Version: strconv.FormatInt(state.Manifest.Version, 10), Format: format, ApplicationID: proof.application, EnginePin: store.EnginePin(), EditorBundle: cfg.EditorBundle, EditorURL: profile.EditorURL, Latest: latest}
+	if proof.application == craftapps.Sheet {
+		if out.CalculationWarning, err = d.recalculations.warning(r.Context(), scope, state.Manifest.Version); err != nil {
+			replyError(w, 503, "Sheet calculation state unavailable")
+			return
+		}
+	}
 	w.Header().Add("Vary", "Accept")
 	if (format == "xlsx" || format == "xlsm") && wantsWorkbookBinary(r) {
 		writeWorkbookBinary(w, out, file.Content)
@@ -189,6 +197,12 @@ func (d *craftNativeDocumentsHTTP) shareSnapshot(w http.ResponseWriter, r *http.
 		return
 	}
 	lease := mooring.EditLease{Scope: entry.scope, Holder: craftNativePrincipal(entry), Generation: generation}
+	if entry.application == craftapps.Sheet {
+		if err = d.recalculations.shareGate(r.Context(), entry.scope, target); err != nil {
+			craftNativeDocumentError(w, err)
+			return
+		}
+	}
 	var notify func()
 	err = store.Share(context.WithValue(r.Context(), craftNativeShareIntentKey{}, true), lease, base, target, func(ctx context.Context, tx *sql.Tx, actor string) error {
 		if actor != craftNativePrincipal(entry).ActorID {

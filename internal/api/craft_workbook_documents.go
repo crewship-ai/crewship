@@ -183,6 +183,9 @@ func (d *craftNativeDocumentsHTTP) saveWorkbook(w http.ResponseWriter, r *http.R
 		return
 	}
 	timing.outcome, timing.version = "saved", receipt.Version
+	if source == craftSheetSavedByImport {
+		d.recalculations.replaced(ctx, entry.scope)
+	}
 	writeJSON(w, 200, craftWorkbookSaveReceipt{NativeSaveReceipt: receipt, SignatureInvalidated: signed})
 }
 

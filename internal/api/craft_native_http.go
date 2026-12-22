@@ -52,6 +52,8 @@ type craftNativeHTTP struct {
 	// agentVersions wakes a document's open event streams when an agent
 	// saves a version through the Craft agent tools (craft_agent_events.go).
 	agentVersions craftAgentVersionSignal
+	// recalculations knows which Sheets wait for their formula results.
+	recalculations *sheetRecalculations
 	// agentWaiting names the agent waiting for a person's lease on a document
 	// (craft_agent_lease_wait.go); the holder's stream announces it.
 	agentWaiting craftAgentWaiting

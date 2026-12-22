@@ -189,6 +189,9 @@ func (m *craftNativeAgentManager) runGridCraftMCPWrite(ctx context.Context, e *c
 	if base < 1 {
 		return zero, artifacts.ErrVersionConflict
 	}
+	if _, err := m.sheetGate(ctx, e); err != nil {
+		return zero, err
+	}
 	if err := m.directMandate(ctx, e); err != nil {
 		return zero, err
 	}
@@ -334,11 +337,14 @@ func (m *craftNativeAgentManager) gridCraftMCPLease(ctx context.Context, e *craf
 func gridCraftMCPWriteReason(err error) (string, []craftsession.FidelityPart) {
 	var loss *craftsession.FidelityLossError
 	var refusal craftNativeChatRefusal
+	var notCalculated *sheetNotCalculated
 	switch {
 	case errors.Is(err, errSheetApplyAuditClaimExpired):
 		return gridCraftMCPClaimExpired, nil
 	case errors.As(err, &refusal):
 		return refusal.reason, nil
+	case errors.As(err, &notCalculated):
+		return notCalculated.agentReason(), nil
 	case errors.As(err, &loss):
 		return CraftSheetReasonFidelityLoss, approvedSheetApplyRefusal(loss.Parts)
 	case errors.Is(err, artifacts.ErrVersionConflict):

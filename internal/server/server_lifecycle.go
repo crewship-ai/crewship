@@ -232,6 +232,8 @@ func (s *Server) Start(ctx context.Context) error {
 		// Workbook revisions whose live push was lost to a crash are pushed
 		// by this sweeper; a no-op when the workbook API is not installed.
 		s.apiRouter.StartGridCraftOutbox(ctx)
+		// Sheets without usable formula results: one at a time, in its own process.
+		s.apiRouter.StartSheetRecalculations(ctx)
 		// Card previews: one job at a time; CREWSHIP_CONTENT_PREVIEWS=0 turns it off.
 		s.apiRouter.StartContentPreviews(ctx)
 		// Escalation expiry sweeper: the net for questions whose agent is no

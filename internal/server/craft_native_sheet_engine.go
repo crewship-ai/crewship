@@ -13,6 +13,7 @@ import (
 
 	goapi "github.com/crewship-ai/crewship/internal/api"
 	"github.com/crewship-ai/crewship/internal/craftsession"
+	"github.com/crewship-ai/crewship/internal/sheetresults"
 )
 
 // sheetSessions keeps one persistent engine session manager per pinned engine
@@ -53,6 +54,46 @@ func (s *sheetSessions) managerMode(profile goapi.CraftNativeDocumentProfile, ho
 	return s.managerKind(profile, hosted, false)
 }
 
+// recalculate is CraftNativeHTTPConfig.SheetRecalculate. Its worker has a place
+// of its own, so an agent never waits for a recalculation. The caller runs one
+// at a time.
+func (s *sheetSessions) recalculate(ctx context.Context, profile goapi.CraftNativeDocumentProfile, file []byte, report sheetresults.Report) ([]byte, sheetresults.Written, error) {
+	m := s.recalculationManager(profile)
+	if m == nil {
+		return nil, sheetresults.Written{}, craftsession.ErrLost
+	}
+	return m.Recalculate(ctx, file, report)
+}
+
+func (s *sheetSessions) recalculationManager(profile goapi.CraftNativeDocumentProfile) *craftsession.Manager {
+	if profile.Application != "gridcraft" || profile.CLISHA256 == "" {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	key := "recalculate:" + profile.CLISHA256
+	if m := s.managers[key]; m != nil {
+		return m
+	}
+	path, ok := s.engineLocked(profile)
+	if !ok {
+		return nil
+	}
+	m := craftsession.NewManager(craftsession.Config{
+		Launch:      craftsession.ExecLauncher("gridcraft", path, profile.CLISHA256, sheetRecalculationMemoryMiB),
+		MaxSessions: 1,
+	})
+	if s.managers == nil {
+		s.managers = map[string]*craftsession.Manager{}
+	}
+	s.managers[key] = m
+	return m
+}
+
+// sheetRecalculationMemoryMiB bounds the one recalculation at a time. A client
+// workbook with 95 000 formulas took about 1 GiB.
+const sheetRecalculationMemoryMiB = 2048
+
 func (s *sheetSessions) managerKind(profile goapi.CraftNativeDocumentProfile, hosted, structural bool) *craftsession.Manager {
 	if profile.CLISHA256 == "" {
 		return nil
@@ -75,25 +116,9 @@ func (s *sheetSessions) managerKind(profile goapi.CraftNativeDocumentProfile, ho
 	if m := s.managers[key]; m != nil {
 		return m
 	}
-	path := profile.CLIPath
-	if path == "" {
-		if profile.EngineModule == nil || profile.EngineModule.Load == nil {
-			return nil
-		}
-		module, err := profile.EngineModule.Load()
-		if err != nil || len(module) == 0 {
-			return nil
-		}
-		dir, err := os.MkdirTemp("", "crewship-sheet-engine-")
-		if err != nil {
-			return nil
-		}
-		path = filepath.Join(dir, "engine.wasm")
-		if err = os.WriteFile(path, module, 0o600); err != nil {
-			_ = os.RemoveAll(dir)
-			return nil
-		}
-		s.dirs = append(s.dirs, dir)
+	path, ok := s.engineLocked(profile)
+	if !ok {
+		return nil
 	}
 	m := craftsession.NewManager(craftsession.Config{
 		Launch: craftsession.ExecLauncher("gridcraft", path, profile.CLISHA256, 4096),
@@ -111,6 +136,31 @@ func (s *sheetSessions) managerKind(profile goapi.CraftNativeDocumentProfile, ho
 	})
 	s.managers[key] = m
 	return m
+}
+
+// engineLocked is the path of the profile's engine module. The caller holds s.mu.
+func (s *sheetSessions) engineLocked(profile goapi.CraftNativeDocumentProfile) (string, bool) {
+	if profile.CLIPath != "" {
+		return profile.CLIPath, true
+	}
+	if profile.EngineModule == nil || profile.EngineModule.Load == nil {
+		return "", false
+	}
+	module, err := profile.EngineModule.Load()
+	if err != nil || len(module) == 0 {
+		return "", false
+	}
+	dir, err := os.MkdirTemp("", "crewship-sheet-engine-")
+	if err != nil {
+		return "", false
+	}
+	path := filepath.Join(dir, "engine.wasm")
+	if err = os.WriteFile(path, module, 0o600); err != nil {
+		_ = os.RemoveAll(dir)
+		return "", false
+	}
+	s.dirs = append(s.dirs, dir)
+	return path, true
 }
 
 // computed is CraftNativeHTTPConfig.SheetComputed: doc was written by this
