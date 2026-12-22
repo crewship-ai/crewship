@@ -1,8 +1,11 @@
 "use client"
 import { useEffect, useMemo, useRef, useState } from "react"
 import { useQuery } from "@tanstack/react-query"
-import { ArrowLeft, LayoutGrid, Library, List, Lock, Maximize2, Plus, Share2, Star, Table2 } from "lucide-react"
+import { ArrowLeft, ArrowUpDown, LayoutGrid, Library, List, Lock, Maximize2, Plus, Share2, Star, Table2 } from "lucide-react"
 import { Button } from "@/components/ui/button"
+import {
+  DropdownMenu, DropdownMenuContent, DropdownMenuLabel, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuSeparator, DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu"
 import { Segmented } from "@/components/ui/segmented"
 import { StatusPill } from "@/components/ui/status-pill"
 import { SubBar } from "@/components/layout/sub-bar"
@@ -218,28 +221,38 @@ function ItemsView({ items, layout, onOpen, selection, rows }: {
   </QuietList>
 }
 
-/** Sort, group and layout over the list, never in the panel (Harbor 2 Display row). */
+const SORTS: readonly [SortKey, string][] = [["updated", "Last edited"], ["name", "Name"], ["kind", "Kind"]]
+const GROUPS: readonly [GroupKey, string][] = [["none", "None"], ["kind", "Kind"], ["folder", "Folder"]]
+
+/** The layout over the list, and one menu with its order; never in the panel (Harbor 2 Display row). */
 function DisplayRow({ count, sort, group, layout, onSort, onGroup, onLayout }: {
   count: number; sort: SortKey; group: GroupKey; layout: Layout
   onSort: (sort: SortKey) => void; onGroup: (group: GroupKey) => void; onLayout: (layout: Layout) => void
 }) {
-  const select = "h-[var(--control-sm)] rounded-md border border-border bg-card px-2 text-xs text-foreground coarse:min-h-[44px]"
-  return <div role="toolbar" aria-label="Display" className="flex min-w-0 flex-wrap items-center gap-2">
-    <span className="mr-auto text-xs tabular-nums text-muted-foreground">{count} {count === 1 ? "artifact" : "artifacts"}</span>
-    <label className="flex items-center gap-1.5 text-xs text-muted-foreground">Sort
-      <select aria-label="Sort" className={select} value={sort} onChange={event => onSort(event.target.value as SortKey)}>
-        <option value="updated">Last edited</option><option value="name">Name</option><option value="kind">Kind</option>
-      </select>
-    </label>
-    <label className="flex items-center gap-1.5 text-xs text-muted-foreground">Group
-      <select aria-label="Group" className={select} value={group} onChange={event => onGroup(event.target.value as GroupKey)}>
-        <option value="none">None</option><option value="kind">Kind</option><option value="folder">Folder</option>
-      </select>
-    </label>
+  return <div role="toolbar" aria-label="Display" className="flex min-w-0 items-center gap-2">
+    <span className="mr-auto truncate text-xs tabular-nums text-muted-foreground">{count} {count === 1 ? "artifact" : "artifacts"}</span>
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <Button type="button" variant="ghost" size="icon-sm" aria-label="Sort and group" title="Sort and group" className="text-muted-foreground coarse:size-11">
+          <ArrowUpDown aria-hidden />
+        </Button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end" className="min-w-44">
+        <DropdownMenuLabel>Sort by</DropdownMenuLabel>
+        <DropdownMenuRadioGroup aria-label="Sort by" value={sort} onValueChange={value => onSort(value as SortKey)}>
+          {SORTS.map(([value, label]) => <DropdownMenuRadioItem key={value} value={value}>{label}</DropdownMenuRadioItem>)}
+        </DropdownMenuRadioGroup>
+        <DropdownMenuSeparator />
+        <DropdownMenuLabel>Group by</DropdownMenuLabel>
+        <DropdownMenuRadioGroup aria-label="Group by" value={group} onValueChange={value => onGroup(value as GroupKey)}>
+          {GROUPS.map(([value, label]) => <DropdownMenuRadioItem key={value} value={value}>{label}</DropdownMenuRadioItem>)}
+        </DropdownMenuRadioGroup>
+      </DropdownMenuContent>
+    </DropdownMenu>
     <Segmented<Layout> ariaLabel="View" value={layout} onChange={onLayout} options={[
-      { value: "gallery", label: "Gallery", icon: LayoutGrid, ariaLabel: "Gallery" },
-      { value: "list", label: "List", icon: List, ariaLabel: "List" },
-      { value: "table", label: "Table", icon: Table2, ariaLabel: "Table" },
+      { value: "gallery", label: "", icon: LayoutGrid, ariaLabel: "Gallery" },
+      { value: "list", label: "", icon: List, ariaLabel: "List" },
+      { value: "table", label: "", icon: Table2, ariaLabel: "Table" },
     ]} />
   </div>
 }

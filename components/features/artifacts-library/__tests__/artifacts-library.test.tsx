@@ -120,6 +120,11 @@ afterEach(() => { cleanup(); vi.unstubAllEnvs() })
 const renderLibrary = () => render(withQuery(<ArtifactsLibrary workspaceId="ws1" item={state.item} onSelect={state.select} />))
 /** The library opens on previews; rows with a checkbox and a detail are one press away. */
 const asList = () => fireEvent.click(screen.getByRole("radio", { name: "List" }))
+/** Sort and Group share one menu next to the layout. */
+const pickOrder = (menu: "Sort by" | "Group by", name: string) => {
+  fireEvent.keyDown(screen.getByRole("button", { name: "Sort and group" }), { key: "Enter" })
+  fireEvent.click(within(screen.getByRole("group", { name: menu })).getByRole("menuitemradio", { name }))
+}
 /** Every card on both shelves, in reading order. */
 const shelfCards = () => screen.getAllByRole("list", { name: "Artifacts" }).flatMap(list => within(list).getAllByRole("listitem"))
 
@@ -184,7 +189,7 @@ it.each([
   windowState.total = 2
   renderLibrary()
   openAll()
-  fireEvent.change(screen.getByRole("combobox", { name: "Sort" }), { target: { value: sort } })
+  pickOrder("Sort by", sort === "name" ? "Name" : "Last edited")
   fireEvent.click(screen.getByRole("radio", { name: "Gallery" }))
   expect(new URLSearchParams(windowState.calls[windowState.calls.length - 1].params!).get("sort")).toBe(sort)
   expect(listedNames()).toEqual(want)
@@ -200,7 +205,7 @@ it("sorts by kind in the browser, in the UI kinds' order, even with the server c
   ]
   renderLibrary()
   openAll()
-  fireEvent.change(screen.getByRole("combobox", { name: "Sort" }), { target: { value: "kind" } })
+  pickOrder("Sort by", "Kind")
   fireEvent.click(screen.getByRole("radio", { name: "Gallery" }))
   expect(windowState.calls[windowState.calls.length - 1].params).toBeNull()
   expect(listedNames()).toEqual(["Sales", "Showcase", "Newer word"])
@@ -932,4 +937,12 @@ it.each([
   renderLibrary()
   expect(screen.getByRole("button", { name: "Open Pricing site" })).toBeTruthy()
   expect(screen.queryAllByTestId("app-preview")).toHaveLength(reads ? 1 : 0)
+})
+
+it("groups from the same menu as the order, and the layout names stay for a screen reader", () => {
+  renderLibrary()
+  expect(within(screen.getByRole("toolbar", { name: "Display" })).queryByRole("combobox")).toBeNull()
+  expect(within(screen.getByRole("radiogroup", { name: "View" })).getAllByRole("radio").map(radio => radio.getAttribute("aria-label"))).toEqual(["Gallery", "List", "Table"])
+  pickOrder("Group by", "Kind")
+  expect(screen.getAllByRole("heading", { level: 2 }).map(node => node.textContent)).toEqual(expect.arrayContaining([expect.stringMatching(/^Apps/), expect.stringMatching(/^Word/)]))
 })

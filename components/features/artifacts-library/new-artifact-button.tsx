@@ -308,8 +308,8 @@ export function NewArtifactGuide({ counts, available, onPick, onDismiss }: {
         return shown.length > 0 && <section key={family} aria-label={title} className="min-w-0 rounded-xl border bg-background p-3.5">
           <h3 className="text-sm font-semibold">{title}</h3>
           <p className="mt-0.5 text-sm text-muted-foreground">{text}</p>
-          <ul className="mt-3 flex gap-2 overflow-x-auto [scrollbar-width:none] @xl:grid @xl:grid-cols-[repeat(var(--kinds),minmax(0,1fr))] @xl:overflow-visible" style={{ "--kinds": Math.max(shown.length, 4) } as CSSProperties}>
-            {shown.map(kind => <li key={kind} className="w-[116px] shrink-0 @xl:w-auto @xl:min-w-0">
+          <ul className="mt-3 grid grid-cols-3 gap-2 @xl:grid-cols-[repeat(var(--kinds),minmax(0,1fr))]" style={{ "--kinds": Math.max(shown.length, 4) } as CSSProperties}>
+            {shown.map(kind => <li key={kind} className="min-w-0">
               <button type="button" aria-label={`Show ${KINDS[kind].plural}, ${count.get(kind) ?? 0}`} onClick={() => onPick(kind)}
                 className="block w-full overflow-hidden rounded-lg border bg-card text-left transition-colors hover:border-foreground/25 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary">
                 <KindArt kind={kind} className="aspect-[16/10]" />
