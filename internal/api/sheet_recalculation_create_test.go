@@ -122,7 +122,7 @@ func TestSheetGateNewDocument(t *testing.T) {
 	})
 	t.Run("the check itself failed", func(t *testing.T) {
 		f, d, ctx, p := setup(t)
-		working, broken := p.db, testutil.MigratedDB(t)
+		working, broken := p.db, testutil.MigratedDB(t).DB
 		_ = broken.Close()
 		p.db = broken
 		made := createdDocument(t, initializeDocument(d, ctx, "new-page", "gridcraft", healthy))
