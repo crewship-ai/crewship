@@ -1,5 +1,4 @@
 import type { PageFolderRef, PageView } from "@/hooks/use-pages"
-import { artifactsDesign } from "@/lib/feature-flags"
 
 /**
  * The kinds the library shows: each has a backend that stores and opens it.
@@ -155,15 +154,10 @@ export function artifactsProjectHref(id: string, workspaceId: string, version?: 
  * a Dashboard or Slides. Every one of them opens in the frame, in its kind's
  * view or, while that view's build switch is off, in the project's own
  * read-only view; never on Pages. A Design is a project too, but opens in
- * its canvas behind its own switch.
+ * its canvas, read-only while Design is off.
  */
 export function opensAsProject(item: Pick<LibraryItem, "projectBacked" | "kind">): boolean {
   return item.projectBacked && item.kind !== "design"
-}
-
-/** Whether the Artifacts frame opens this item at all; a Design only behind its switch. */
-export function opensInArtifacts(item: Pick<LibraryItem, "kind">): boolean {
-  return item.kind !== "design" || artifactsDesign()
 }
 
 export function withLibraryState(items: LibraryItem[], state: {

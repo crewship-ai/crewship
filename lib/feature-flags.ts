@@ -146,7 +146,7 @@ export function artifactsSharingMock(): boolean {
   return process.env.NEXT_PUBLIC_ARTIFACTS_SHARING_MOCK === "true"
 }
 
-/** Collaborative Design canvas. Default off. */
+/** Creating a Design and its live canvas. Default off; a Design that exists opens read-only without it. */
 export function artifactsDesign(): boolean {
   return process.env.NEXT_PUBLIC_ARTIFACTS_DESIGN === "true"
 }
