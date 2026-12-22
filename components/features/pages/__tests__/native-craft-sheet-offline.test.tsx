@@ -12,7 +12,7 @@ import {NativeCraftEditorHost} from '../native-craft-editor-host'
 
 /** What each save sent: its base, the X-Craft-Touched list and X-Craft-Touched-Base. */
 let sent:Array<{base:string;touched:unknown;touchedBase:string|null}>=[]
-type Route='sessions'|'reauthorize'|'lease'|'document'|'save'|'events'|'action'|'draft-key'|'proposals'|'other'
+type Route='sessions'|'reauthorize'|'lease'|'document'|'save'|'calculation'|'events'|'action'|'draft-key'|'proposals'|'other'
 const m=vi.hoisted(()=>({server:undefined as unknown as (input:string,init:RequestInit)=>Promise<Response>,port:vi.fn(),journal:vi.fn(),capture:vi.fn(),purge:vi.fn(),peek:vi.fn(),confirmNewer:vi.fn()}))
 vi.mock('@/lib/api-fetch',()=>({apiFetch:(input:string,init:RequestInit)=>m.server(input,init),tryRefresh:async()=>'ok',AUTH_EVENT:'unit-native-auth-retired'}))
 vi.mock('@/lib/server-base',async()=>({...await vi.importActual('@/lib/server-base'),getAuthMode:()=>'bearer'}))
@@ -49,6 +49,7 @@ function route(url:string):Route{
  if(url.includes('craft/lease'))return 'lease'
  if(url.includes('craft/events'))return 'events'
  if(url.includes('craft/proposals'))return 'proposals'
+ if(url.includes('craft/document/calculation'))return 'calculation'
  if(url.includes('craft/document/'))return 'save'
  if(url.includes('craft/document'))return 'document'
  return 'other'
@@ -97,6 +98,7 @@ function scriptedServer(){
     const request=JSON.parse(Buffer.from(headers.get('X-Craft-Metadata')!,'base64url').toString('utf8'))
     const touched=headers.get('X-Craft-Touched')
     sent.push({base:request.baseVersion,touched:touched===null||touched==='unknown'?touched:JSON.parse(touched),touchedBase:headers.get('X-Craft-Touched-Base')});return json({...request,bytes:undefined,version:String(BigInt(request.baseVersion)+1n),candidateHash:request.contentHash,durability:'node',issuedBy:'crewship',phase:'committed'})}
+   case 'calculation':return json({state:'current',version:docVersion,canEdit:true})
    case 'proposals':return json({proposals:[]})
    case 'document':return json({version:docVersion,bytes,applicationId:'gridcraft',format:'xlsx',fileName:'Plan.xlsx',size:String(workbook.length),enginePin:'a'.repeat(64),editorBundle:bundle,editorURL:`https://editor.example/b/${bundle}/index.html`,quota:{usedBytes:'1',limitBytes:'100',warning:false,retention:'all'}})
    case 'events':{
@@ -169,10 +171,12 @@ describe('a Sheet through a lost network',()=>{
   journal.persist.mockImplementationOnce(()=>new Promise<void>(resolve=>{wrote=resolve}))
   editorTouched=["'L'!B2"]
   act(()=>options.at(-1)!.onChanged('doc:2','doc'))
+  const asked=server.count('calculation');expect(asked).toBeGreaterThan(0)
   await goOffline()
   await settle(()=>journal.persist.mock.calls.length>0,50)
   // Long before the 10 s autosave; nothing went to the server.
   expect(journal.persist).toHaveBeenCalledOnce();expect(saves()).toBe(0)
+  expect(server.count('calculation')).toBe(asked)
   expect(barText()).toContain('Offline · not saved yet');expect(barText()).not.toContain('kept in this browser')
   await act(async()=>{wrote()})
   await settle(()=>barText().includes('Offline · your changes are kept in this browser'),50)

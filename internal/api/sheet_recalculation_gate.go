@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/crewship-ai/crewship/internal/craftapps"
+	"github.com/crewship-ai/crewship/internal/journal"
 	"github.com/crewship-ai/crewship/internal/mooring"
 	"github.com/crewship-ai/crewship/internal/sheetresults"
 	"github.com/crewship-ai/crewship/internal/tsformat"
@@ -466,7 +467,8 @@ func (d *craftNativeDocumentsHTTP) mayDecide(ctx context.Context, entry *craftNa
 }
 
 // sheetCalculationBypassKey marks the steps of an editor that the state of the
-// results does not stop: giving up the edit lease, and deciding about the state.
+// results does not stop: giving up the edit lease, deciding about the state, and
+// writing the first version of a new document.
 type sheetCalculationBypassKey struct{}
 
 // sheetSavingKey marks the authorization of a change of the document, see fence.
@@ -552,15 +554,41 @@ func (d *craftNativeDocumentsHTTP) decide(ctx context.Context, entry *craftNativ
 		entry.scope.ArtifactID, entry.scope.WorkspaceID, entry.source.UserID, found.Reason, sheetRecalculationList(found.Cells), found.Kept, now); err != nil {
 		return err
 	}
-	meta, err := json.Marshal(map[string]any{"version": version, "reason": found.Reason, "cells": found.Kept})
+	auditID, metadata := generateCUID(), map[string]any{"version": version, "reason": found.Reason, "cells": found.Kept}
+	meta, err := json.Marshal(metadata)
 	if err != nil {
 		return err
 	}
 	if _, err = tx.ExecContext(ctx, `INSERT INTO audit_logs(id,workspace_id,user_id,action,entity_type,entity_id,metadata,created_at) VALUES(?,?,?,?,'page',?,?,?)`,
-		generateCUID(), entry.scope.WorkspaceID, entry.source.UserID, auditActionSheetEditAnyway, entry.scope.ArtifactID, string(meta), now); err != nil {
+		auditID, entry.scope.WorkspaceID, entry.source.UserID, auditActionSheetEditAnyway, entry.scope.ArtifactID, string(meta), now); err != nil {
 		return err
 	}
-	return tx.Commit()
+	// Any member reads the journal, so a private Sheet stays out of it, as in
+	// auditWorkspaceAdminArtifact: audit_logs alone keeps the record.
+	var private bool
+	if err = tx.QueryRowContext(ctx, `SELECT private_audience FROM pages WHERE workspace_id=? AND id=?`, entry.scope.WorkspaceID, entry.scope.ArtifactID).Scan(&private); err != nil {
+		return err
+	}
+	var notify func()
+	if !private {
+		if notify, err = appendAuthorizationAudit(ctx, tx, d.human.pages.journal, journal.Entry{
+			ID: auditID, WorkspaceID: entry.scope.WorkspaceID,
+			Type: classifyAuditAction(auditActionSheetEditAnyway), Severity: journal.SeverityNotice,
+			ActorType: journal.ActorUser, ActorID: entry.source.UserID,
+			Summary: "Chose to edit a Sheet whose formulas are not all calculated",
+			Payload: map[string]any{"action": auditActionSheetEditAnyway, "entity_type": "page", "entity_id": entry.scope.ArtifactID, "metadata": metadata},
+			Refs:    map[string]any{"entity_type": "page", "entity_id": entry.scope.ArtifactID},
+		}); err != nil {
+			return err
+		}
+	}
+	if err = tx.Commit(); err != nil {
+		return err
+	}
+	if notify != nil {
+		notify()
+	}
+	return nil
 }
 
 // sheetGate is gate for the agent paths: the reason an agent gets, or "".

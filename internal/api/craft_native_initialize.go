@@ -420,7 +420,11 @@ func (d *craftNativeDocumentsHTTP) initializeFrom(w http.ResponseWriter, r *http
 			return mooring.EditLeasePrincipal{}, errCraftNativeAccess
 		}
 		if intent == "write" {
-			return m.authorizeNative(ctx, tx, k, intent)
+			// The first version is being written in this transaction: its results
+			// cannot be known yet, and there is no earlier file to protect. Rights
+			// are checked as for every write; the file is checked below, before the
+			// answer, and until then nobody can save over it.
+			return m.authorizeNative(context.WithValue(ctx, sheetCalculationBypassKey{}, true), tx, k, intent)
 		}
 		if e = d.checkWordCreation(ctx, tx, entry.application); e != nil {
 			return mooring.EditLeasePrincipal{}, e
