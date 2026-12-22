@@ -80,6 +80,21 @@ describe('a browser without isolated frames',()=>{
   expect(screen.queryByText('Not connected')).not.toBeInTheDocument()
   expect(document.querySelector('iframe')).toBeNull();expect(client.leaseAction).not.toHaveBeenCalled()
  })
+ it('still gives the Sheet as a file, over a connection of its own',async()=>{
+  mock.frames=false;await mount('gridcraft');const first=client
+  const file=Object.assign(makeClient('gridcraft'),{exportXlsx:vi.fn().mockResolvedValue({blob:new Blob(['PK']),filename:'Plan.xlsx',version:'4'})})
+  mock.client.mockReturnValue(file)
+  const create=vi.spyOn(URL,'createObjectURL').mockReturnValue('blob:plan')
+  // Following the link would leave this page and take the later tests with it.
+  const click=vi.spyOn(HTMLAnchorElement.prototype,'click').mockImplementation(()=>{})
+  fireEvent.click(screen.getByRole('button',{name:'Download as Excel file'}));await tick(0)
+  expect(create).toHaveBeenCalledOnce();expect(click).toHaveBeenCalledOnce();expect(screen.getByText('Downloaded version 4 as .xlsx.')).toBeInTheDocument()
+  expect(file.open).toHaveBeenCalledOnce();expect(file.close).toHaveBeenCalled();expect(file.leaseAction).not.toHaveBeenCalled();expect(first.close).toHaveBeenCalled()
+ })
+ it('offers no file for Word, which has no download',async()=>{
+  mock.frames=false;await mount('wordcraft')
+  expect(screen.queryByRole('button',{name:'Download as Excel file'})).not.toBeInTheDocument()
+ })
 })
 
 describe('native startup budgets with the real capability adapter',()=>{
