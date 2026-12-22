@@ -49,17 +49,24 @@ export function useNewArtifactPrefs(workspaceId: string, available: readonly Art
 
 const UNAVAILABLE = "Not available in this workspace yet"
 /** The reason a Craft kind is off when the instance administrator turned its application off or it is draining (#5381). */
-export const TURNED_OFF = "Turned off on this server by an administrator"
-/** Why each unavailable kind cannot be made; kinds without one say UNAVAILABLE. */
+export const TURNED_OFF = "Turned off on this server; ask an administrator to turn it on"
+/** The application is on but cannot run (not installed, failed to start…); the exact reason is in Admin only. */
+export const NOT_READY = "Not ready on this server; ask an administrator to check it"
+/** Why each unavailable kind cannot be made; see unavailableText for kinds without one. */
 export type NewArtifactReasons = Partial<Record<ArtifactKind, string>>
-/** Word and Sheet the administrator turned off (or is draining) say so instead of "not available yet". */
-export function newArtifactReasons(modes: Partial<Record<"wordcraft" | "gridcraft", string>>): NewArtifactReasons {
-  const off = (mode?: string) => mode === "draining" || mode === "closed"
+const CRAFT_KINDS = { wordcraft: "word", gridcraft: "sheet", pdfcraft: "pdf", cadcraft: "cad", figcraft: "fig" } as const satisfies Record<string, ArtifactKind>
+type CraftApp = keyof typeof CRAFT_KINDS
+/** A Craft application that is turned off (or draining), or on but not `ready`, says so instead of "not available yet". */
+export function newArtifactReasons(modes: Partial<Record<CraftApp, string>>, ready: Partial<Record<CraftApp, boolean>> = {}): NewArtifactReasons {
   const reasons: NewArtifactReasons = {}
-  if (off(modes.wordcraft)) reasons.word = TURNED_OFF
-  if (off(modes.gridcraft)) reasons.sheet = TURNED_OFF
+  for (const app of Object.keys(CRAFT_KINDS) as CraftApp[]) {
+    if (modes[app] === "draining" || modes[app] === "closed") reasons[CRAFT_KINDS[app]] = TURNED_OFF
+    else if (modes[app] === "open" && ready[app] === false) reasons[CRAFT_KINDS[app]] = NOT_READY
+  }
   return reasons
 }
+const unavailableText = (kind: ArtifactKind, reasons?: NewArtifactReasons) =>
+  reasons?.[kind] ?? (KINDS[kind].family === "Craft" ? `${UNAVAILABLE}; ask an administrator` : UNAVAILABLE)
 const lower = (text: string) => text.charAt(0).toLowerCase() + text.slice(1)
 const typing = (target: EventTarget | null) => {
   const el = target as HTMLElement | null
@@ -88,7 +95,7 @@ export function NewArtifactButton<Flow extends string>({ entries, prefs, onNew, 
   /** Why an unavailable kind cannot be made, when it is more than "not available yet". */
   reasons?: NewArtifactReasons
 }) {
-  const reasonOf = (kind: ArtifactKind) => reasons?.[kind] ?? UNAVAILABLE
+  const reasonOf = (kind: ArtifactKind) => unavailableText(kind, reasons)
   const [mode, setMode] = useState<Mode>("short")
   const [query, setQuery] = useState("")
   const [famFilter, setFamFilter] = useState<KindFamily | null>(null)
@@ -293,7 +300,7 @@ export function NewArtifactGuide({ available, onNew, onBrowse, onDismiss, reason
       <div className="flex flex-wrap gap-1.5">
         {kinds.map(kind => {
           const live = available.includes(kind)
-          return <button key={kind} type="button" aria-label={`Start ${KINDS[kind].label}`} disabled={!live} title={live ? `New ${KINDS[kind].label}` : reasons?.[kind] ?? UNAVAILABLE}
+          return <button key={kind} type="button" aria-label={`Start ${KINDS[kind].label}`} disabled={!live} title={live ? `New ${KINDS[kind].label}` : unavailableText(kind, reasons)}
             onClick={() => onNew(kind)} className="rounded-lg p-0.5 hover:ring-2 hover:ring-primary/25 disabled:cursor-default disabled:opacity-45 disabled:grayscale disabled:hover:ring-0 coarse:min-h-[44px]">
             <KindTile kind={kind} />
           </button>

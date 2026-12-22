@@ -5,6 +5,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
+	"github.com/crewship-ai/crewship/internal/craftapps"
 	"github.com/crewship-ai/crewship/internal/mooring"
 )
 
@@ -100,6 +101,19 @@ func TestDocumentAvailabilitySaysWhenASheetIsItsWorkbookFile(t *testing.T) {
 		}
 		if got, _ := fields["gridcraft_workbook"].(bool); got != (mode == "workbook") {
 			t.Errorf("%s: %s", mode, raw)
+		}
+	}
+}
+
+// A file application that cannot make a file still reports its mode, so people
+// can be told whether it is turned off or not ready.
+func TestDocumentAvailabilityReportsTheModeOfFileApplications(t *testing.T) {
+	human := &craftNativeHTTP{enabled: true}
+	router := &Router{pages: &PageHandler{}, craftNativeHTTP: human, craftNativeDocuments: newCraftNativeDocumentsHTTP(human, nil)}
+	status := router.documentAvailability(httptest.NewRequest("GET", "/api/v1/documents/status", nil))
+	for _, app := range []string{"pdfcraft", "cadcraft", "figcraft"} {
+		if status.CraftFiles[app] || status.Applications[app] != craftapps.ModeOpen {
+			t.Errorf("%s: creatable %v, mode %q; want false, open", app, status.CraftFiles[app], status.Applications[app])
 		}
 	}
 }

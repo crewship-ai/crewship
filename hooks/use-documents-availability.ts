@@ -5,11 +5,12 @@ import { apiFetch } from "@/lib/api-fetch"
 
 /** The instance administrator's mode for each Craft application ("open", "draining" or "closed"). */
 export type CraftApplicationMode = "open" | "draining" | "closed"
+export type CraftApplicationId = "wordcraft" | "gridcraft" | "pdfcraft" | "cadcraft" | "figcraft"
 const MODES: readonly string[] = ["open", "draining", "closed"]
-function craftModes(value: unknown): Partial<Record<"wordcraft" | "gridcraft", CraftApplicationMode>> {
+function craftModes(value: unknown): Partial<Record<CraftApplicationId, CraftApplicationMode>> {
   if (!value || typeof value !== "object" || Array.isArray(value)) return {}
-  const out: Partial<Record<"wordcraft" | "gridcraft", CraftApplicationMode>> = {}
-  for (const app of ["wordcraft", "gridcraft"] as const) {
+  const out: Partial<Record<CraftApplicationId, CraftApplicationMode>> = {}
+  for (const app of ["wordcraft", "gridcraft", "pdfcraft", "cadcraft", "figcraft"] as const) {
     const mode = (value as Record<string, unknown>)[app]
     if (typeof mode === "string" && MODES.includes(mode)) out[app] = mode as CraftApplicationMode
   }

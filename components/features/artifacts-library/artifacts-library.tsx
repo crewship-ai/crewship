@@ -360,7 +360,10 @@ export function ArtifactsLibrary({ workspaceId, item, version, bySlug, onSelect,
   // The New artifact button: what this person can make, as UI kinds, and what they pinned and made last.
   const newEntries = creatableUiKinds(creatable, canCreateDocs)
   const newPrefs = useNewArtifactPrefs(workspaceId, newEntries.map(entry => entry.kind))
-  const newReasons = newArtifactReasons(caps.craftModes ?? {})
+  const newReasons = newArtifactReasons(caps.craftModes ?? {}, {
+    wordcraft: caps.words ?? caps.documents, gridcraft: caps.sheets,
+    pdfcraft: caps.craftFiles?.pdfcraft === true, cadcraft: caps.craftFiles?.cadcraft === true, figcraft: caps.craftFiles?.figcraft === true,
+  })
   const [newMenu, setNewMenu] = useState<{ open: boolean; family: KindFamily | null }>({ open: false, family: null })
   // The main button opens the general dialog (Docs included) on the kind made last; the dialog can still switch kind.
   const [newDefault, setNewDefault] = useState<LibraryCreationFlow | undefined>(undefined)

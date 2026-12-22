@@ -95,6 +95,7 @@ func (r *Router) documentAvailability(req *http.Request) DocumentAvailability {
 			if app.Format != craftapps.FormatFile {
 				continue
 			}
+			status.Applications[app.ID] = d.human.apps.mode(req.Context(), app.ID)
 			_, running := d.application(app.ID)
 			status.CraftFiles[app.ID] = running && d.human.apps.allows(req.Context(), app.ID, craftapps.OpCreate)
 		}

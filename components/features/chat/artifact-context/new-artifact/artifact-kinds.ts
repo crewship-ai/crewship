@@ -40,8 +40,8 @@ export interface ArtifactCapabilities {
   words?: boolean
   /** GridCraft workbook creation is switched on for the workspace. */
   sheets: boolean
-  /** The instance administrator's mode for Word and Sheet ("open", "draining", "closed"), when the server reports it. */
-  craftModes?: Partial<Record<"wordcraft" | "gridcraft", "open" | "draining" | "closed">>
+  /** The instance administrator's mode for each Craft application ("open", "draining", "closed"), when the server reports it. */
+  craftModes?: Partial<Record<"wordcraft" | "gridcraft" | "pdfcraft" | "cadcraft" | "figcraft", "open" | "draining" | "closed">>
   /** File applications a new file can be created in (`craft_files`): PDF, CAD and FigCraft each need their own package. */
   craftFiles?: Partial<Record<"pdfcraft" | "cadcraft" | "figcraft", boolean>>
   /** The caller may create Pages at all (role or page.create). Every kind needs it, agent-made ones too. */

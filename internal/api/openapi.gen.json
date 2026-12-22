@@ -10740,7 +10740,7 @@
               ],
               "type": "string"
             },
-            "description": "The instance administrator's mode for Word (wordcraft) and Sheet (gridcraft), present while native Craft runs.",
+            "description": "The instance administrator's mode for each Craft application (wordcraft, gridcraft, pdfcraft, cadcraft, figcraft), present while native Craft runs.",
             "type": "object"
           },
           "enabled": {
