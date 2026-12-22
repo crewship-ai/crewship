@@ -2,6 +2,7 @@ package api
 
 import (
 	"database/sql"
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -64,7 +65,7 @@ func TestPageDeleteByAdministratorIsAudited(t *testing.T) {
 		{"owner of the workspace, shared", "OWNER", false, false, 204, 1, 1},
 		{"owner of the workspace, private", "OWNER", true, false, 204, 1, 0},
 		{"admin, private", "ADMIN", true, false, 404, 0, 0},
-		{"member", "MEMBER", false, false, 403, 0, 0},
+		{"member who cannot see it", "MEMBER", false, false, 404, 0, 0},
 		{"own page", "ADMIN", false, true, 204, 0, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -167,6 +168,10 @@ func TestPageWritesDecideAuthorityAgainBeforeWriting(t *testing.T) {
 					return s
 				}
 				before := state()
+				source, err := json.Marshal(projectTestSource())
+				if err != nil {
+					t.Fatal(err)
+				}
 				method, body, handler := "PATCH", `{"name":"Renamed"}`, h.Update
 				switch op {
 				case "avatar":
@@ -174,7 +179,7 @@ func TestPageWritesDecideAuthorityAgainBeforeWriting(t *testing.T) {
 				case "rollback":
 					method, body, handler = "POST", `{"to":1}`, h.Rollback
 				case "project":
-					method, body, handler = "PUT", `{"expected_revision":0,"project":{"files":[{"path":"src/main.tsx","encoding":"utf8","content":"export {}"}]}}`, h.PutProject
+					method, body, handler = "PUT", `{"expected_revision":0,"project":`+string(source)+`}`, h.PutProject
 				}
 				change := func() { mustExec(t, h.db, revoke) }
 				if op == "unchanged" {
