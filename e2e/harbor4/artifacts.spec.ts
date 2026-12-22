@@ -76,8 +76,8 @@ test.describe("Harbor 4 Artifacts", () => {
       // No Home place and no side peek.
       await expect(panel(page).getByRole("tab", { name: /^Home/ })).toHaveCount(0)
 
-      // Kinds filter the list from the panel.
-      await panel(page).getByRole("button", { name: /^Apps/ }).click()
+      // Kinds filter the list from the row of chips above it.
+      await page.getByRole("group", { name: "Show kind" }).getByRole("button", { name: "Apps", exact: true }).click()
       await expect(page).toHaveURL(/kind=app/)
       await expect(crumbs(page)).toHaveText(["Apps"])
       const list = page.getByRole("list", { name: "Artifacts" })

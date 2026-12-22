@@ -42,10 +42,10 @@ export function useCraftLeaseTarget() {
   return { statusActions, place }
 }
 
-/** The free document's Edit, in the header itself: a person who may edit never has to find it behind the status. A phone has it first in the menu. */
+/** The free document's Edit, in the header itself: a person who may edit never has to find it behind the status. The narrowest row has it first in the menu. */
 function CraftEdit({ edit }: { edit: LeaseEdit }) {
-  const phone = useArtifactFrame()?.layout === "phone"
-  useFrameMenu("craft-edit", phone && !edit.disabled ? [{ id: "edit", label: edit.label, icon: Pencil, onSelect: edit.onEdit }] : [])
+  const least = useArtifactFrame()?.headerRoom === "least"
+  useFrameMenu("craft-edit", least && !edit.disabled ? [{ id: "edit", label: edit.label, icon: Pencil, onSelect: edit.onEdit }] : [])
   return <ArtifactHeader place="tools">
     <Button type="button" size="sm" variant="outline" data-craft-edit title={edit.hint} disabled={edit.disabled} onClick={edit.onEdit} className="coarse:min-h-[44px]"><Pencil aria-hidden />{edit.label}</Button>
   </ArtifactHeader>

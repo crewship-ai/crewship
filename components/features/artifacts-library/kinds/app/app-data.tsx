@@ -88,7 +88,8 @@ export function useAppData(workspaceId: string, parts: ArtifactViewerParts): App
   const freshness = React.useMemo(() => read.collections ? dashboardFreshness(read.collections, datasets, now, runs) : null, [read.collections, datasets, now, runs])
   // Host bindings (data-field) attribute each value; an interactive page draws its own numbers, so no per-value citation exists there.
   // Decided by what is drawn: an interactive project in comment-select mode shows the bound preview, with citations.
-  const citations = parts.previewKind === "dashboard" || staticReason(parts) !== null
+  const citations = parts.previewKind === "dashboard"
+  const inert = staticReason(parts) !== null
   const status = dashboardFrameStatus({ pending: read.pending, error: Boolean(read.error), limitExceeded: read.limitExceeded, freshness, viewingOld: version.viewingOld, shown: version.shown, now })
   return {
     pending: read.pending,
@@ -96,6 +97,8 @@ export function useAppData(workspaceId: string, parts: ArtifactViewerParts): App
     sources: freshness && <ArtifactDrawerSection tab="sources" label="Sources" icon={Database} order={0}>
       <p className="px-3.5 pb-1 pt-3 text-xs text-muted-foreground">{citations
         ? "Each bound value carries its source; hover or focus a number in the app to see it."
+        : inert
+          ? "This static view does not show the app's data. The list shows declared datasets and their stored values."
         : parts.previewKind === "interactive"
           ? "This interactive preview manages its own rendering, so values carry no per-number citation. The list shows declared datasets and their stored values."
           : "This preview has no per-number citation. The list shows declared datasets and their stored values."}</p>

@@ -1,5 +1,5 @@
 import type { StatusTone } from "@/lib/format-status"
-import { AGENT_LEVELS, levelRank, SHARE_LEVELS, type AccessEntry, type AccessLevel, type AgentLevel, type ShareLevel } from "./sharing-api"
+import { ACCESS_LEVEL_LABEL, AGENT_LEVELS, entryKey, levelRank, SHARE_LEVELS, type AccessEntry, type AccessLevel, type AgentLevel, type ShareLevel } from "./sharing-api"
 
 export const LEVEL_TONE: Record<AccessLevel, StatusTone> = { write: "blue", propose: "purple", comment: "purple", read: "muted" }
 /** Edit first, as the dialog and the Access tab list them. */
@@ -35,6 +35,39 @@ export function lockedReason(entry: AccessEntry, ownedByMe = false): string | nu
     case "crew": return "Set by crew membership"
     case "grant": return null
   }
+}
+
+/** One person, group or agent on the access list: the strongest way in, and every other one beside it. */
+export interface AccessSubject {
+  entry: AccessEntry
+  /** Weaker or equal ways in: removing one leaves the others. */
+  also: AccessEntry[]
+  /** The direct grant, wherever it is: the only way in that this list can change. */
+  grant: AccessEntry | null
+}
+
+const VIA_ORDER: readonly AccessEntry["via"][] = ["owner", "grant", "folder", "crew", "role"]
+const strongestFirst = (a: AccessEntry, b: AccessEntry) =>
+  Number(Boolean(a.inactive)) - Number(Boolean(b.inactive)) || levelRank(b.level) - levelRank(a.level) || VIA_ORDER.indexOf(a.via) - VIA_ORDER.indexOf(b.via)
+
+/** The server lists every path to an artifact; people read one row per person. */
+export function accessSubjects(entries: readonly AccessEntry[]): AccessSubject[] {
+  const paths = new Map<string, AccessEntry[]>()
+  for (const entry of entries) {
+    // People the server does not name share one id and are not one person.
+    const key = entry.subjectId === "withheld" ? `${entryKey(entry)}:${paths.size}` : entryKey(entry)
+    paths.set(key, [...(paths.get(key) ?? []), entry])
+  }
+  return [...paths.values()].map(list => {
+    const [entry, ...also] = [...list].sort(strongestFirst)
+    return { entry, also, grant: list.find(path => path.via === "grant") ?? null }
+  }).sort((a, b) => byAccess(a.entry, b.entry))
+}
+
+/** "Also: Workspace role (Read)"; null when there is one way in. */
+export function alsoVia(also: readonly AccessEntry[]): string | null {
+  const ways = [...new Set(also.map(entry => `${accessVia(entry)} (${ACCESS_LEVEL_LABEL[entry.level]})`))]
+  return ways.length ? `Also: ${ways.join(", ")}` : null
 }
 
 export const byAccess = (a: AccessEntry, b: AccessEntry) =>
