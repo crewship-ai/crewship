@@ -1,0 +1,1 @@
+- **See who is in a Word document or Sheet, and take over with one click.** The artifact shows who has it open and who edits it, including an agent. When someone asks to edit, the person editing chooses Save and hand over or Keep editing; after a hand-over the other person can type right away. A newly saved version opens by itself for everyone who is reading.

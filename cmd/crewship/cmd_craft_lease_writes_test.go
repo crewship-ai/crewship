@@ -23,6 +23,7 @@ func TestCraftCLIWritePathsAreLeaseClassified(t *testing.T) {
 		"/craft/sessions/reauthorize": "exempt", "/craft/initialize": "exempt",
 		"/craft/tasks": "exempt", "/craft/tasks/cancel": "exempt",
 		"/craft/proposals/{id}/accept": "generation", "/craft/proposals/{id}/reject": "exempt",
+		"/craft/presence": "exempt", // heartbeat in memory, no document write
 	}
 	files, err := os.ReadDir(".")
 	if err != nil {

@@ -267,6 +267,7 @@ documented in [`crewship craft`](/cli/craft).
 | POST | `/api/v1/pages/{slug}/craft/sessions` | Open an editing session |
 | POST | `/api/v1/pages/{slug}/craft/sessions/reauthorize` | Refresh the session's credential |
 | GET | `/api/v1/pages/{slug}/craft/events` | Server-sent heartbeat that keeps the lease alive |
+| POST | `/api/v1/pages/{slug}/craft/presence` | One heartbeat of a tab: body `client` (the tab's id, 8–64 of `A-Z a-z 0-9 - _`) and optional `leave: true`. Returns `peers` (everyone else who has the document open, plus the lease holder: `user_id`, `name`, `color`, `tabs`, `kind` of `human` or `agent`, `editing`), whether you are `editing`, `shared_version`, and `version` (the latest) only if you may read it. Send it every `interval_ms`; a tab is forgotten after `ttl_ms`. Kept in memory only. Needs `pages:read`. 404 without read access, and the caller is removed at once; 429 with too many tabs |
 | GET | `/api/v1/pages/{slug}/craft/lease` | Current holder, `generation` and expiry |
 | POST | `/api/v1/pages/{slug}/craft/lease` | Acquire the lease (same as `/acquire`) |
 | POST | `/api/v1/pages/{slug}/craft/lease/acquire` | Acquire the lease |

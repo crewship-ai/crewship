@@ -1,12 +1,12 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react"
 import { afterEach, expect, it, vi } from "vitest"
-import { WordHandoverBar, WordImportDroppedNotice } from "./native-craft-word-notices"
+import { HandoverBar, WordImportDroppedNotice } from "./native-craft-word-notices"
 
 afterEach(() => cleanup())
 
 it("offers Save and hand over and Keep editing when the agent asks", () => {
   const handOver = vi.fn(), keep = vi.fn()
-  render(<WordHandoverBar name="Riley" pending={false} onHandOver={handOver} onKeepEditing={keep} />)
+  render(<HandoverBar name="Riley" pending={false} onHandOver={handOver} onKeepEditing={keep} />)
   expect(screen.getByRole("alert").textContent).toContain("Riley wants to edit")
   fireEvent.click(screen.getByRole("button", { name: "Save and hand over" }))
   fireEvent.click(screen.getByRole("button", { name: "Keep editing" }))
@@ -14,8 +14,14 @@ it("offers Save and hand over and Keep editing when the agent asks", () => {
   expect(keep).toHaveBeenCalledTimes(1)
 })
 
+it("says a person takes over when a person asks", () => {
+  render(<HandoverBar name="Ana" kind="human" pending={false} onHandOver={() => {}} onKeepEditing={() => {}} />)
+  expect(screen.getByRole("alert").textContent).toContain("Ana wants to edit")
+  expect(screen.getByRole("alert").textContent).not.toContain("agent")
+})
+
 it("disables both while a hand-over runs", () => {
-  render(<WordHandoverBar name="Riley" pending onHandOver={() => {}} onKeepEditing={() => {}} />)
+  render(<HandoverBar name="Riley" pending onHandOver={() => {}} onKeepEditing={() => {}} />)
   for (const b of screen.getAllByRole("button")) expect((b as HTMLButtonElement).disabled).toBe(true)
 })
 
