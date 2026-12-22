@@ -77,13 +77,23 @@ export interface CraftHostState {
   holderIsMe: boolean
   openProposals: number
   recoveredDrafts: number
-  offline?: boolean
+  /** The network is gone: what became of the unsaved changes, in the editor's words. */
+  offlineText?: string
+  /** The connection is back and the editing held before is being taken again. */
+  resuming?: boolean
   /** A Sheet whose formulas have no usable results. */
   calculation?: { state: "calculating" | "blocked" | "confirmed"; message?: string }
 }
 
+/** The editor's offline sentences (offlineFor in native-craft-editor-host), short enough for the header; the popover says the rest. */
+const OFFLINE_STATUS: Record<string, FrameStatus> = {
+  "Offline · not saved yet": { key: "offline", label: "Offline · not saved yet", detail: "Your last changes are not saved anywhere yet. Keep this tab open.", warn: true },
+  "Offline · your changes are kept in this browser": { key: "offline", label: "Offline · kept in this browser", detail: "Your changes are kept in this browser, not on the server yet." },
+  "Offline · reconnecting when the network is back": { key: "offline", label: "Offline", detail: "Nothing is waiting to be saved. Crewship reconnects when the network is back." },
+}
+
 /**
- * The chip for a native Word or Sheet. Strongest first: a waiting proposal or
+ * The chip for a native Word or Sheet. The lost connection first. Then strongest first: a waiting proposal or
  * recovered draft needs the person, then the save in flight, then who holds
  * the lock. Saved only once the server acknowledged a version.
  */
@@ -95,13 +105,15 @@ export function craftFrameStatus(state: CraftHostState): FrameStatus | null {
 }
 
 function craftBaseStatus(state: CraftHostState): FrameStatus | null {
+  // The connection comes before everything else, and also while the editor is closed for it: only here is it said.
+  if (state.offlineText) return OFFLINE_STATUS[state.offlineText] ?? { key: "offline", label: state.offlineText }
+  if (state.resuming) return { key: "refreshing", label: "Reconnecting…", detail: "The connection is back. Your editing continues in a moment." }
   if (!state.ready) return null
   const detail = state.calculation?.message
   if (state.calculation?.state === "calculating") return { key: "refreshing", label: "Calculating…", detail }
   if (state.calculation?.state === "blocked") return { key: "stale", label: "Not calculated", detail }
   if (state.openProposals > 0) return { key: "proposal", label: state.openProposals === 1 ? "Proposal waiting" : `${state.openProposals} proposals waiting` }
   if (state.recoveredDrafts > 0) return { key: "draft" }
-  if (state.offline) return { key: "offline" }
   if (state.phase === "uncertain") return { key: "unconfirmed" }
   if (state.phase === "saving") return { key: "saving" }
   if (state.holder && !state.holderIsMe) {

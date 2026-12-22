@@ -45,7 +45,7 @@ async function menuItem(name: string | RegExp) {
 async function submenu(parent: string | RegExp, name: string) {
   const trigger = await menuItem(parent)
   await act(async () => { trigger.focus(); fireEvent.keyDown(trigger, { key: "ArrowRight" }) })
-  return screen.findByRole("menuitem", { name })
+  return screen.findByRole("menuitemradio", { name })
 }
 
 describe("full screen", () => {
@@ -137,6 +137,11 @@ describe("App view", () => {
     expect(frame.getAttribute("style") ?? "").toBe("")
     await pick("Phone · 390")
     expect(frame.style.width).toBe("390px")
+    // Each choice says whether it is the chosen one.
+    expect(await submenu(/^Preview size:/, "Phone · 390")).toHaveAttribute("aria-checked", "true")
+    expect(screen.getByRole("menuitemradio", { name: "Fit" })).toHaveAttribute("aria-checked", "true")
+    expect(screen.getByRole("menuitemradio", { name: "125 %" })).toHaveAttribute("aria-checked", "false")
+    fireEvent.click(screen.getByRole("menuitemradio", { name: "Phone · 390" }))
     await pick("125 %")
     expect(frame.style.zoom).toBe("1.25")
     await pick("Fit")

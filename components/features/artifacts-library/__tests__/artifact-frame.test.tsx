@@ -224,6 +224,8 @@ describe("craftFrameStatus", () => {
   const base: CraftHostState = { ready: true, dirty: false, canEdit: true, editing: true, holder: null, holderIsMe: true, openProposals: 0, recoveredDrafts: 0 }
   it.each<[string, Partial<CraftHostState>, string | null]>([
     ["nothing before the editor opens", { ready: false }, null],
+    ["offline before a kept draft, also once the session ended", { ready: false, recoveredDrafts: 1, offlineText: "Offline · your changes are kept in this browser" }, "offline"],
+    ["editing being taken again", { ready: false, editing: false, resuming: true }, "refreshing"],
     ["Saving… while the save is in flight", { phase: "saving", dirty: true }, "saving"],
     ["never Saved before the server acknowledged a version", { phase: "saved", savedVersion: undefined, dirty: true }, "unconfirmed"],
     ["Saved once acknowledged", { phase: "saved", savedVersion: "4" }, "saved"],
