@@ -48,6 +48,9 @@ func loadOrigin(ctx context.Context, q Queryer, id, workspaceID string) (Origin,
 	if json.Unmarshal([]byte(raw), &origin.HumanAuthority) != nil || origin.HumanAuthority == nil {
 		return origin, ErrUnavailable
 	}
+	if origin.withoutPerson() {
+		return origin, ErrStartByPerson
+	}
 	r := origin.HumanAuthority
 	if r.Kind != "" {
 		if (r.Kind != "web_issue" && r.Kind != "web_recurring" && r.Kind != "web_channel" && r.Kind != "web_routine") || origin.RootRunID == "" || origin.ChatID != "" || origin.TriggerMessageID != "" || r.ChatID != "" || r.AgentID != "" || r.ResourceID == "" || (r.CrewID == "") != (r.Kind == "web_routine") || r.UserID == "" || r.WorkspaceID != workspaceID {

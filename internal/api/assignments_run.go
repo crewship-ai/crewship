@@ -726,7 +726,11 @@ func (h *AssignmentHandler) runAssignment(
 	body.ChatOriginID = originID
 	if originID != "" {
 		if _, err := runauthority.ValidateOrigin(ctx, h.db, originID, target.ID, body.WorkspaceID); err != nil {
-			h.finishAssignment(ctx, assignmentID, "", body.ChatID, body.TargetSlug, body.WorkspaceID, "", "requester authority is no longer available", nil)
+			reason := "requester authority is no longer available"
+			if errors.Is(err, runauthority.ErrStartByPerson) {
+				reason = strings.TrimPrefix(err.Error(), runauthority.ErrUnavailable.Error()+": ")
+			}
+			h.finishAssignment(ctx, assignmentID, "", body.ChatID, body.TargetSlug, body.WorkspaceID, "", reason, nil)
 			return
 		}
 		ctx = runauthority.WithOriginID(ctx, originID)

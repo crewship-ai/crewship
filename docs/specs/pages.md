@@ -333,7 +333,9 @@ person does not bring such content back. An issue carries the limit too once an
 agent answering such a question hands it off, comments on it, assigns work in it or
 its result is written there, because that text is in the next worker's brief. The
 issue's own rights stay, and a person who starts the issue or hands it to an agent
-ends the limit. A save of the project source checks
+ends the limit. An issue without a person's rights gets none from the question: its
+next work is refused, with the reason, until a person starts the issue or hands it
+to an agent. A save of the project source checks
 for such a question again in the transaction that stores it. A routine a person started
 follows that person in each step; the host records them with the step's start.
 In both cases, when that person can no longer be confirmed the

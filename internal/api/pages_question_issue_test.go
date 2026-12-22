@@ -1,6 +1,7 @@
 package api
 
 import (
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -64,8 +65,9 @@ func (f *questionIssue) handOff(run string) *httptest.ResponseRecorder {
 	return f.send(f.issues.Work, body)
 }
 
-// wantIssue checks whether work on the issue may write the page, and that a
-// person's own issue keeps that person's rights.
+// wantIssue checks whether work on the issue may write the page, that a
+// person's own issue keeps that person's rights, and that another one gets
+// nobody's.
 func (f *questionIssue) wantIssue(t *testing.T, held bool) {
 	t.Helper()
 	origin := f.origin(t, `SELECT COALESCE(chat_origin_id,'') FROM missions WHERE id='m1'`)
@@ -75,10 +77,31 @@ func (f *questionIssue) wantIssue(t *testing.T, held bool) {
 	if !held && origin != f.bound {
 		t.Errorf("the issue has origin %q, want its own %q", origin, f.bound)
 	}
+	if f.bound == "" && held {
+		if _, err := runauthority.ValidateOrigin(t.Context(), f.h.db, origin, "first", f.ws); !errors.Is(err, runauthority.ErrStartByPerson) || !errors.Is(err, runauthority.ErrUnavailable) {
+			t.Errorf("work on the issue without a person: %v", err)
+		}
+	}
 	if f.bound != "" {
 		o, err := runauthority.ValidateOriginReceipt(t.Context(), f.h.db, origin, f.ws)
 		if err != nil || o.HumanAuthority.Kind != "web_issue" {
 			t.Errorf("the issue has other rights: %+v %v", o.HumanAuthority, err)
+		}
+	}
+}
+
+// reattached is the work that starts when the server does.
+func (f *questionIssue) reattached(t *testing.T) (id, task, origin string) {
+	t.Helper()
+	engine := orchestrator.NewMissionEngine(f.h.db, nil, nil, newTestLogger())
+	defer engine.Shutdown()
+	engine.ReattachInProgressMissions(t.Context())
+	for deadline := time.Now().Add(20 * time.Second); ; time.Sleep(50 * time.Millisecond) {
+		if f.h.db.QueryRow(`SELECT id,task,COALESCE(chat_origin_id,'') FROM assignments WHERE mission_id='m1'`).Scan(&id, &task, &origin) == nil {
+			return id, task, origin
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the issue did not start")
 		}
 	}
 }
@@ -147,18 +170,7 @@ func TestQuestionIssue_HandoffStartedByTheServer(t *testing.T) {
 	if w := f.send(f.issues.UpdateStatus, map[string]any{"status": "IN_PROGRESS", "author_run_id": "a", "operation_key": "k"}); w.Code != http.StatusOK {
 		t.Fatalf("start: %d %s", w.Code, w.Body)
 	}
-	engine := orchestrator.NewMissionEngine(f.h.db, nil, nil, newTestLogger())
-	defer engine.Shutdown()
-	engine.ReattachInProgressMissions(t.Context())
-	var task, origin string
-	for deadline := time.Now().Add(20 * time.Second); ; time.Sleep(50 * time.Millisecond) {
-		if f.h.db.QueryRow(`SELECT task,COALESCE(chat_origin_id,'') FROM assignments WHERE mission_id='m1'`).Scan(&task, &origin) == nil {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("the issue did not start")
-		}
-	}
+	_, task, origin := f.reattached(t)
 	if !strings.Contains(task, "WRITE-THE-PAGE") {
 		t.Fatalf("the brief has no note: %s", task)
 	}
@@ -213,6 +225,48 @@ func TestQuestionIssue_Mention(t *testing.T) {
 		origin := f.origin(t, `SELECT COALESCE(chat_origin_id,'') FROM assignments WHERE id=?`, run)
 		if got, err := f.h.pageQuestionRoutine(t.Context(), f.ws, origin, "", f.pageID); err != nil || got != held {
 			t.Errorf("mentioned by %s: held %v (%v), want %v", author, got, err, held)
+		}
+	}
+}
+
+// An issue nobody asked for has work of its own. A comment from a question about
+// a page does not make that work the asker's: it waits for a person, who starts
+// it with their own rights.
+func TestQuestionIssue_CommentGivesNoRights(t *testing.T) {
+	for _, commented := range []bool{false, true} {
+		f := newQuestionIssue(t, false)
+		db := f.h.db
+		mustExec(t, db, `INSERT INTO mission_tasks(id,mission_id,assigned_agent_id,title,description,status,task_order,depends_on,created_at,updated_at) VALUES('t1','m1',?,'T','OTHER-WORK','PENDING',1,'[]',datetime('now'),datetime('now'))`, f.agent)
+		if commented {
+			for _, key := range []string{"c1", "c2"} {
+				if w := f.send(f.issues.CreateComment, map[string]any{"body": "text", "author_run_id": "a", "operation_key": key}); w.Code >= 300 {
+					t.Fatalf("comment: %d %s", w.Code, w.Body)
+				}
+			}
+		}
+		if w := f.send(f.issues.UpdateStatus, map[string]any{"status": "IN_PROGRESS", "author_run_id": "a", "operation_key": "k"}); w.Code != http.StatusOK {
+			t.Fatalf("status: %d %s", w.Code, w.Body)
+		}
+		id, task, origin := f.reattached(t)
+		if !strings.Contains(task, "OTHER-WORK") {
+			t.Fatalf("the brief has no work: %s", task)
+		}
+		if !commented {
+			if origin != "" {
+				t.Errorf("work nobody asked for has origin %q", origin)
+			}
+			continue
+		}
+		mustExec(t, db, `UPDATE assignments SET status='RUNNING' WHERE id=?`, id)
+		// Without its work item the assignment runs here, not in the dispatcher.
+		mustExec(t, db, `UPDATE work_items SET domain_id='elsewhere' WHERE domain_id=?`, id)
+		f.assignments.runAssignment(t.Context(), id, createAssignmentBody{WorkspaceID: f.ws, CrewID: f.crew, ChatID: "m1", TargetSlug: f.agent, Task: task}, targetAgentInfo{ID: f.agent, Slug: f.agent})
+		var status, reason string
+		if err := db.QueryRow(`SELECT status,COALESCE(error_message,'') FROM assignments WHERE id=?`, id).Scan(&status, &reason); err != nil {
+			t.Fatal(err)
+		}
+		if status != "FAILED" || !strings.HasPrefix(reason, "an agent wrote into this issue") || !strings.Contains(reason, "A person can start it") {
+			t.Errorf("the work is %s: %q", status, reason)
 		}
 	}
 }

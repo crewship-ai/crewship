@@ -7,8 +7,11 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
+
+	"github.com/crewship-ai/crewship/internal/chataudience"
 )
 
 // While an agent answers a question about a page, the page is not written, and
@@ -83,7 +86,7 @@ func KeepPageQuestions(ctx context.Context, db OriginWriter, id, workspace strin
 			return "", err
 		}
 		for _, source := range from {
-			if !slices.Contains(sources, source) {
+			if source != "" && !slices.Contains(sources, source) {
 				sources = append(sources, source)
 			}
 		}
@@ -116,7 +119,8 @@ func DropPageQuestions(ctx context.Context, db OriginWriter, id, workspace strin
 // KeepIssueQuestion: an agent wrote text into the issue in work with this
 // origin, and the text reaches whoever works on the issue next. When the origin
 // is a question about a page, the issue carries that question too. Its own
-// rights stay; an issue without an origin takes this one.
+// rights stay. An issue without an origin gets no rights from it: its next work
+// waits until a person starts it.
 func KeepIssueQuestion(ctx context.Context, db OriginWriter, issue, workspace, origin string) error {
 	asked, err := IsPageQuestion(ctx, db, origin, workspace)
 	if err != nil || !asked {
@@ -126,17 +130,41 @@ func KeepIssueQuestion(ctx context.Context, db OriginWriter, issue, workspace, o
 	if err := db.QueryRowContext(ctx, `SELECT COALESCE(chat_origin_id,'') FROM missions WHERE id=? AND workspace_id=?`, issue, workspace).Scan(&bound); err != nil {
 		return err
 	}
-	next := origin
-	if bound != "" {
-		if next, err = KeepPageQuestions(ctx, db, bound, workspace, origin); err != nil {
-			return err
-		}
+	next := bound
+	if bound == "" {
+		next, err = questionWithoutPerson(ctx, db, workspace, origin)
+	} else {
+		next, err = KeepPageQuestions(ctx, db, bound, workspace, origin)
 	}
-	if next == bound {
-		return nil
+	if err != nil || next == bound {
+		return err
 	}
 	_, err = db.ExecContext(ctx, `UPDATE missions SET chat_origin_id=? WHERE id=? AND workspace_id=?`, next, issue, workspace)
 	return err
+}
+
+// ErrStartByPerson: the origin is a question about a page and nobody's rights.
+// It is an ErrUnavailable to everyone who does not show the text.
+var ErrStartByPerson = fmt.Errorf("%w: an agent wrote into this issue while it answered a question about a page, and nobody has started the issue since. A person can start it, or hand it to an agent", ErrUnavailable)
+
+// questionWithoutPerson stores the questions of an origin with nobody's rights.
+// The empty first source stands for the missing person.
+func questionWithoutPerson(ctx context.Context, db OriginWriter, workspace, origin string) (string, error) {
+	sources, err := originSources(ctx, db, origin, workspace)
+	if err != nil {
+		return "", err
+	}
+	slices.Sort(sources)
+	list, err := json.Marshal(append([]string{""}, sources...))
+	if err != nil {
+		return "", err
+	}
+	return storeOrigin(ctx, db, origin, workspace, recipeRootPrefix+string(list), `'','','{}'`)
+}
+
+// withoutPerson: the origin was stored by questionWithoutPerson.
+func (o Origin) withoutPerson() bool {
+	return strings.HasPrefix(o.RootRunID, recipeRootPrefix+`[""`) && o.HumanAuthority != nil && *o.HumanAuthority == chataudience.Receipt{}
 }
 
 func originSources(ctx context.Context, q Queryer, id, workspace string) ([]string, error) {
@@ -160,12 +188,18 @@ func originSources(ctx context.Context, q Queryer, id, workspace string) ([]stri
 // copyOrigin stores origin id under another root. The person, the rights and
 // their date stay, so the copy ends when the original does.
 func copyOrigin(ctx context.Context, db OriginWriter, id, workspace, root string) (string, error) {
+	return storeOrigin(ctx, db, id, workspace, root, `chat_id,trigger_message_id,human_authority`)
+}
+
+// storeOrigin copies origin id under another root, with these columns for the
+// message and the person.
+func storeOrigin(ctx context.Context, db OriginWriter, id, workspace, root, person string) (string, error) {
 	var entropy [16]byte
 	if _, err := rand.Read(entropy[:]); err != nil {
 		return "", err
 	}
 	if _, err := db.ExecContext(ctx, `INSERT INTO execution_origins(id,workspace_id,root_run_id,chat_id,trigger_message_id,human_authority,created_at)
- SELECT ?,workspace_id,?,chat_id,trigger_message_id,human_authority,created_at FROM execution_origins WHERE id=? AND workspace_id=?
+ SELECT ?,workspace_id,?,`+person+`,created_at FROM execution_origins WHERE id=? AND workspace_id=?
  ON CONFLICT(workspace_id,root_run_id) DO NOTHING`, "c"+hex.EncodeToString(entropy[:]), root, id, workspace); err != nil {
 		return "", err
 	}
