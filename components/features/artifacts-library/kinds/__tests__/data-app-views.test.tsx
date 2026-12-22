@@ -115,7 +115,9 @@ describe("App view", () => {
     const data = snapshot({ interactive: { runtime_url: "", development_same_origin: false, collections: ["quotes"] } })
     const reports: (KindReport | null)[] = []
     inFrame(<AppProjectView parts={parts({ data, previewKind: "interactive" })} onReport={report => reports.push(report)} />)
-    expect(screen.queryByText(/static view/i)).toBeNull()
+    // Said above the page, not only behind the status chip, and not part of what full screen shows.
+    const note = screen.getByText(/This is a static view: the app's own code can't run here, so its buttons don't work/)
+    expect(note.closest("[data-app-frame]")).toBeNull()
     expect(screen.getByTestId("static-preview")).toBeInTheDocument()
     expect(screen.queryByTitle("Preview of pricing.html")).toBeNull()
     await waitFor(() => expect(reports.at(-1)?.status).toMatchObject({ key: "readonly", label: "Static view", detail: expect.stringContaining("the app's own code can't run here") }))
@@ -190,6 +192,7 @@ describe("Dashboard view", () => {
     const reports: (KindReport | null)[] = []
     inFrame(<DashboardProjectView workspaceId="w" parts={parts({ data, previewKind: "interactive" })} onReport={report => reports.push(report)} />)
     await waitFor(() => expect(reports.at(-1)?.status).toMatchObject({ label: "Static view", detail: expect.stringContaining("the dashboard's own code can't run here") }))
+    expect(screen.getByText(/This is a static view: the dashboard's own code can't run here/)).toBeInTheDocument()
     expect(screen.getByTestId("static-preview")).toBeInTheDocument()
     expect(screen.queryByTitle("Preview of pricing.html")).toBeNull()
   })

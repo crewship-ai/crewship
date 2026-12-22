@@ -111,8 +111,8 @@ const NOTICE_MS = 6_000
  * needs an answer takes room above it; a hint and a short confirmation float
  * over its lower edge, take no clicks and never move the page.
  */
-export function PageStage({ parts, page, frameStyle, frameClass, children, ...attributes }: {
-  parts: ArtifactViewerParts; page: React.RefObject<HTMLDivElement | null>; frameStyle?: React.CSSProperties; frameClass?: string; children: React.ReactNode
+export function PageStage({ parts, page, note, frameStyle, frameClass, children, ...attributes }: {
+  parts: ArtifactViewerParts; page: React.RefObject<HTMLDivElement | null>; /** Said above the page, outside full screen. */ note?: React.ReactNode; frameStyle?: React.CSSProperties; frameClass?: string; children: React.ReactNode
 } & Omit<React.HTMLAttributes<HTMLDivElement>, "children">) {
   const [quiet, setQuiet] = React.useState("")
   const { notice } = parts
@@ -123,7 +123,7 @@ export function PageStage({ parts, page, frameStyle, frameClass, children, ...at
   }, [notice])
   const float = "max-w-full rounded-full border bg-card/95 px-3 py-1.5 text-xs shadow-md empty:hidden"
   return <div {...attributes} className="@container flex min-h-0 flex-1 flex-col bg-background">
-    <div className="grid w-full shrink-0 gap-2 p-2 empty:hidden">{parts.banners}</div>
+    <div className="grid w-full shrink-0 gap-2 p-2 empty:hidden">{note}{parts.banners}</div>
     <div className="relative flex min-h-0 flex-1 justify-center">
       <div ref={page} data-app-frame style={frameStyle} className={cn("relative flex min-h-0 w-full min-w-0 flex-col overflow-hidden", frameClass)}>
         {children}
