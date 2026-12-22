@@ -65,6 +65,7 @@ func exerciseAgentSaveAfterRecalculation(t *testing.T, stored string) {
 	calculator := craftsession.NewManager(craftsession.Config{Launch: craftsession.ExecLauncher("gridcraft", path, digest, 2048), MaxSessions: 1})
 	defer calculator.Close()
 	d := s.m.documents
+	d.profiles["gridcraft"] = CraftNativeDocumentProfile{Application: "gridcraft", Workbook: true}
 	p := newSheetRecalculations(d, s.f.rig.db, newTestLogger(), func(ctx context.Context, _ CraftNativeDocumentProfile, file []byte, report sheetresults.Report) ([]byte, sheetresults.Written, error) {
 		return calculator.Recalculate(ctx, file, report)
 	})
