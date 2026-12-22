@@ -66,6 +66,12 @@ export interface LibraryItem {
   canMove?: boolean
   /** The caller reaches it as its owner (`reach` has `owner`). */
   ownedByMe?: boolean
+  /**
+   * A card may read the content by itself. The server records an
+   * administrator's read of someone else's content, and a gallery would leave
+   * one record per card, so only its owner and people without that right do.
+   */
+  previewable?: boolean
   /** Panels whose last refresh failed, and panels past their freshness window, from the catalog rollup. */
   failedPanels?: number
   stalePanels?: number
@@ -121,6 +127,7 @@ export function libraryItems(pages: PageView[], options: { keepOrder?: boolean }
       ...(page.artifactProfile === "interactive" ? { interactive: true } : {}),
       ...(page.canMove === undefined ? {} : { canMove: page.canMove }),
       ...(page.reach?.includes("owner") ? { ownedByMe: true } : {}),
+      ...(page.reach && (page.reach.includes("owner") || !page.reach.includes("role")) ? { previewable: true } : {}),
       ...(page.tally.failed > 0 ? { failedPanels: page.tally.failed } : {}),
       ...(page.tally.stale > 0 ? { stalePanels: page.tally.stale } : {}),
     }

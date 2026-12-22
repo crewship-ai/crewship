@@ -56,7 +56,7 @@ function ItemThumb({ workspaceId, item, className }: { workspaceId: string; item
   const drawing = <KindThumb kind={kind} className="absolute inset-0 aspect-auto" />
   const source = { workspaceId, pageRef: item.pageId ? `@${item.pageId}` : item.slug, revision: item.updatedAt?.toISOString() }
   if (!item.empty && kind === "sheet") return <ContentPreview {...source} fallback={drawing} className={cn("aspect-[16/10]", className)} />
-  if (!item.empty && (item.kind === "project" || item.kind === "dashboard")) return <AppPreview {...source} fallback={drawing} className={className} />
+  if (!item.empty && item.previewable && (item.kind === "project" || item.kind === "dashboard")) return <AppPreview {...source} fallback={drawing} className={className} />
   return <KindThumb kind={kind} empty={item.empty} className={className} />
 }
 

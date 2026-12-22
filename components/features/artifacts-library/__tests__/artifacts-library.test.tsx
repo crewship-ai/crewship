@@ -55,6 +55,7 @@ vi.mock("@/hooks/use-page-folders", () => ({ usePageFolders: () => ({ folders: s
 vi.mock("@/components/features/chat/artifact-context/new-artifact/use-artifact-capabilities", () => ({
   useArtifactCapabilities: () => ({ projects: true, dashboards: false, slides: false, documents: true, docs:docsState.enabled, sheets: false, pages: true, ...state.caps }),
 }))
+vi.mock("../app-preview", () => ({ AppPreview: ({ fallback }: { fallback: React.ReactNode }) => <div data-testid="app-preview">{fallback}</div> }))
 vi.mock("../new-artifact-dialog", () => ({
   NewArtifactDialog: ({ defaultKind, defaultFolderSlug, onCreated }: { defaultKind?: string; defaultFolderSlug?: string; onCreated: (slug: string, id?: string) => void }) =>
     <div role="dialog" aria-label="New artifact" data-kind={defaultKind ?? ""} data-folder={defaultFolderSlug ?? ""}>
@@ -916,4 +917,19 @@ it("a row does not repeat the kind the path already names, and the chosen kind s
   expect(kind.getAttribute("aria-pressed")).toBe("true")
   fireEvent.click(kind)
   expect(change).toHaveBeenLastCalledWith(expect.objectContaining({ kinds: [] }))
+})
+
+// The server records an administrator's read of someone else's content; opening the library must not leave one per card.
+it.each([
+  ["its owner", ["owner", "role"], true],
+  ["a member of its crew", ["crew:ops"], true],
+  ["a person it is shared with", ["grant"], true],
+  ["an administrator", ["role"], false],
+  ["an administrator in its crew", ["role", "crew:ops"], false],
+  ["an older server that does not say", undefined, false],
+])("a card reads an App's first page by itself for %s: %s -> %s", (_, reach, reads) => {
+  state.pages = [wire({ slug: "site", name: "Pricing site", artifact_kind: "project", reach })]
+  renderLibrary()
+  expect(screen.getByRole("button", { name: "Open Pricing site" })).toBeTruthy()
+  expect(screen.queryAllByTestId("app-preview")).toHaveLength(reads ? 1 : 0)
 })
