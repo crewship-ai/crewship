@@ -29,7 +29,7 @@ func craftAgentWordRig(t *testing.T) (*chatRunSheetRig, *craftAgentHost, craftag
 	}
 	r.m.config.CraftAgents = reg
 	db := r.f.rig.db
-	writer := journal.NewWriter(db, newTestLogger(), journal.WriterOptions{ChainKey: []byte("synthetic-artifact-refs-chain"), FlushSize: 1})
+	writer := journal.NewWriter(db, newTestLogger(), journal.WriterOptions{ChainKey: []byte(artifactRunChainKey), FlushSize: 1})
 	t.Cleanup(func() { _ = writer.Close() })
 	r.m.human.pages.journal = writer
 	mustExec(t, db, `INSERT INTO feature_flag_overrides(id,flag_id,workspace_id,enabled) VALUES('ffo_cat_word','ff_craft_agent_tools_wordcraft',?,1)`, r.a.WorkspaceID)
