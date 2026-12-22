@@ -8,8 +8,9 @@ import (
 	"github.com/crewship-ai/crewship/internal/journal"
 )
 
-// ChatSpanRecorder is installed only by the chat bridge. Routine children
-// already have a recorder anchored to the parent pipeline and step.
+// ChatSpanRecorder is installed by the chat bridge and, through
+// RecordToolSpans, for scheduled, webhook, assignment and peer runs. Routine
+// children already have a recorder anchored to the parent pipeline and step.
 func (o *Orchestrator) ChatSpanRecorder(ctx context.Context, req AgentRunRequest) *AgentSpanRecorder {
 	if req.strictContentPrivacy || req.RunID == "" {
 		return nil

@@ -208,6 +208,9 @@ type AgentRunRequest struct {
 	// a turn of their own. Default false — a new dispatch path is watchable by
 	// construction, which is the point of #1823.
 	SuppressSessionStream bool
+	// RecordToolSpans journals this run's tool calls (see ChatSpanRecorder).
+	// The chat bridge and routine steps install their own recorder instead.
+	RecordToolSpans bool
 	// RequireCompleteChatOutput protects the durable transcript owned by the chat bridge.
 	RequireCompleteChatOutput bool
 	// RecordChatAudit stores bounded, credential-redacted capture under the caller's chat and run.

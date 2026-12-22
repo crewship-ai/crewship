@@ -131,6 +131,7 @@ func (o *Orchestrator) RunAgentForAssignment(ctx context.Context, req AgentRunRe
 	// agent's reply and render as one confused turn. The delegation surfaces
 	// (peer_query_running / assignment events) are how those runs are reported.
 	req.SuppressSessionStream = true
+	req.RecordToolSpans = true
 	return o.RunAgent(ctx, req, handler)
 }
 

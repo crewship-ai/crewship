@@ -1,6 +1,7 @@
 package orchestrator
 
 import (
+	"context"
 	"strings"
 	"testing"
 )
@@ -180,5 +181,39 @@ func TestCodexMCPErrorIsBounded(t *testing.T) {
 	events, _, _ := replayCodex(t, `{"type":"item.completed","item":{"id":"m","type":"mcp_tool_call","server":"s","tool":"t","error":{"message":"`+strings.Repeat("é", codexToolErrorMax)+`"},"status":"failed"}}`)
 	if got := onlyToolResult(t, events).Content; len(got) > codexToolErrorMax+32 || !strings.HasSuffix(got, "é...(truncated)") {
 		t.Fatalf("unbounded or split error: %d bytes", len(got))
+	}
+}
+
+// Assignments and scheduled runs must journal their tool calls as a chat run
+// does; otherwise inspect reports zero calls for a run that made some.
+func TestUnattendedRunsJournalToolCalls(t *testing.T) {
+	stream := `{"type":"item.started","item":{"type":"command_execution","id":"a","command":"private"}}` + "\n" +
+		`{"type":"item.completed","item":{"type":"command_execution","id":"a","exit_code":2,"status":"failed"}}` + "\n" + codexTurnDone + "\n"
+	for name, run := range map[string]func(*Orchestrator, AgentRunRequest) error{
+		"assignment": func(o *Orchestrator, req AgentRunRequest) error {
+			return o.RunAgentForAssignment(context.Background(), req, nil)
+		},
+		"requested": func(o *Orchestrator, req AgentRunRequest) error {
+			req.RecordToolSpans = true
+			return o.RunAgent(context.Background(), req, nil)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			o := New(covNewRunContainer(covRunOpts{stream: stream}), newMemState(), covQuietLogger())
+			rec := &chunkRecorder{}
+			o.SetJournal(rec)
+			req := covRunReq()
+			req.CLIAdapter = "CODEX_CLI"
+			if err := run(o, req); err != nil {
+				t.Fatal(err)
+			}
+			span := rec.findFirst("run.agent_span")
+			if span == nil {
+				t.Fatal("no tool call was journaled")
+			}
+			if span.Severity != "warn" || span.Payload["status"] != "error" || span.Payload["run_id"] != req.RunID || span.Payload["input"] != nil {
+				t.Fatalf("span: %+v", span)
+			}
+		})
 	}
 }

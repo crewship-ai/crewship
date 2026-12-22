@@ -97,6 +97,12 @@ func TestVerticalScheduledWork_OneAcceptedOccurrenceRunsOnce(t *testing.T) {
 	if got := rig.proc.runsStarted(); len(got) != 1 {
 		t.Fatalf("scheduled occurrence started %d agent processes, want one: %v", len(got), got)
 	}
+	rig.proc.mu.Lock()
+	recorded := rig.proc.toolSpans
+	rig.proc.mu.Unlock()
+	if recorded != 1 {
+		t.Fatal("scheduled run does not journal its tool calls")
+	}
 	runID := rig.attemptRunID(receipt.WorkID)
 	if n := rig.runRecords(runID); n != 1 {
 		t.Fatalf("scheduled attempt %s has %d run records, want one", runID, n)
