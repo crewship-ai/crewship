@@ -469,7 +469,7 @@ This is the part people get wrong, so it is a table rather than a sentence.
 |---|---|
 | `curl` and `jq` in the image | the `crewship` CLI — it is not installed, so `crewship page set` is out |
 | `$CREWSHIP_AGENT_TOKEN` and a sidecar on `127.0.0.1:9119` | any credential that reaches the public API |
-| one push per invocation, whenever the agent runs | `cron` — nothing inside the container schedules anything |
+| one push per invocation, while the agent has a run in progress | `cron` — nothing inside the container schedules anything |
 | whatever the agent writes during its own run | a channel that provisions a producer *script file* into the container; Pages provides none |
 
 The consequence: **a container is not where you put a polling producer.** If a

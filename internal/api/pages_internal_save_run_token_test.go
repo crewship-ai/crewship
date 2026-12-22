@@ -176,6 +176,7 @@ func TestPageSaveRunToken_RunWithoutAHumanUsesTheCrewLimit(t *testing.T) {
 	mustExec(t, g.f.rig.db, `UPDATE workspace_artifact_creation_policy SET save_requires_run_token=1 WHERE workspace_id=?`, g.f.a.WorkspaceID)
 	key := internaltoken.DeriveAgentRunKey(runTokenSaveMaster, g.f.a.WorkspaceID, g.f.a.CrewID)
 	routine := internaltoken.DeriveAgentRunToken(key, g.f.a.WorkspaceID, g.f.a.AgentID, "routine-run-without-human")
+	seedScheduledRun(t, g.f.rig.db, g.f.a.WorkspaceID, g.f.a.CrewID, g.f.a.AgentID, "routine-run-without-human")
 	for _, name := range []string{"Routine one", "Routine two", "Routine three", "Routine four"} {
 		if w := g.save(t, name, routine); w.Code != http.StatusCreated {
 			t.Fatalf("%s: %d %s", name, w.Code, w.Body)

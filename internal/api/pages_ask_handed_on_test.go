@@ -72,9 +72,11 @@ func TestAskInChat_HandedOnWorkIsReadOnly(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newHandOnFixture(t)
 			f.create(t, "Other")
+			seedScheduledRun(t, f.h.db, f.ws, f.crew, f.agent, "setup")
 			if w := f.call("init", "other", 0); w.Code != 200 {
 				t.Fatalf("init: %d %s", w.Code, w.Body)
 			}
+			f.end(t, "setup")
 			about := ""
 			if tc.about {
 				about = f.pageID
@@ -172,7 +174,7 @@ func TestAskInChat_RoutineFromAQuestionIsReadOnly(t *testing.T) {
 		r := httptest.NewRequest("PUT", "/", body)
 		r.SetPathValue("page", "health")
 		w := httptest.NewRecorder()
-		f.h.PushDataInternal(w, r.WithContext(runauthority.WithOriginID(r.Context(), origin)))
+		f.h.PushDataInternal(w, hostCall(r.WithContext(runauthority.WithOriginID(r.Context(), origin))))
 		return w
 	}
 	for _, tc := range []struct {

@@ -20,7 +20,8 @@ type projectAgent struct {
 	CrewID      string `json:"crew_id"`
 	AgentID     string `json:"agent_id"`
 	OwnerCrewID string `json:"owner_crew_id"`
-	// runs are the live runs people started; never part of the stored author.
+	// runs are the agent's live runs that may be calling; never part of the
+	// stored author.
 	runs []projectAgentRun
 }
 
@@ -128,6 +129,10 @@ func (h *PageHandler) InternalProject(w http.ResponseWriter, r *http.Request) {
 	}
 	if actor.runs, err = h.projectAgentRuns(r.Context(), req.WorkspaceID, req.AgentID, run); err != nil {
 		replyInternalError(w, h.logger, "resolve the people a Page project call works for", err)
+		return
+	}
+	if len(actor.runs) == 0 {
+		replyCode(w, http.StatusForbidden, errCodeNoLiveRun, pageNoLiveRunText)
 		return
 	}
 	access := "read"

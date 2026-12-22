@@ -110,7 +110,7 @@ func pagesInternalPushRaw(t *testing.T, h *PageHandler, slug string, raw []byte)
 	req := httptest.NewRequest("PUT", "/api/v1/internal/pages/"+slug+"/data", bytes.NewReader(raw))
 	req.SetPathValue("page", slug)
 	rr := httptest.NewRecorder()
-	h.PushDataInternal(rr, req)
+	h.PushDataInternal(rr, hostCall(req))
 	return rr
 }
 

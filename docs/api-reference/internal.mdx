@@ -362,8 +362,12 @@ The body of `PUT .../data` is an **envelope**, not the payload: `workspace_id`, 
 `agent_id` and `author_run_id` are injected by the caller (the dispatcher for
 the `page.write` verb, the sidecar for an agent), `panel` names which panel of
 the page to write, `state` carries the producer's own verdict (`ok` or
-`failed`, absent meaning ok), and the payload rides in `data`. `author_run_id` is optional — an agent in a container has no run, and
-the provenance column is nullable for exactly that caller.
+`failed`, absent meaning ok), and the payload rides in `data`. `author_run_id` is optional and names a **routine** run. An agent's own run travels as its run token in
+`Authorization: Bearer`.
+
+A push from a container needs a run of that agent in progress: the one its run
+token names or, without a token, any. Otherwise it is `403` with code
+`no_live_run`.
 
 Producer authority is checked here, not upstream: the panel's declared
 `producer:` must name the acting routine or agent, or a human must have issued
@@ -663,6 +667,7 @@ for the general model this follows.
 |---|---|
 | 400 | Invalid JSON, missing `workspace_id`/`name`, empty `panels`, `crew_id` empty after delegation resolution, `agent_id` not in the authoring crew, or `name` slugifies to nothing. |
 | 403 | Cross-tenant `workspace_id`/`crew_id` against the token binding, or the autonomy gate held the request (see above). |
+| 403 `no_live_run` | The call comes from a container and the agent has no run in progress, or the run its token names is over. |
 | 403 `invalid_run_token` | Flag on: the bearer does not verify as a run token of this crew, workspace and `agent_id`. Never treated as a missing token. |
 | 403 `run_token_required` | Flag on, no bearer, and the workspace policy sets `save_requires_run_token`. |
 | 409 | A page with the resolved slug already exists in the workspace. |
@@ -712,7 +717,7 @@ A field sent with an operation it does not apply to is `400` ("fields do not app
 | `status` | Poll the build: `running`, `ready`, `failed` or `interrupted`, with diagnostics but without the compiled JavaScript. | The preview/status document. |
 | `check` | Static verification of `build_id` against the source revision. A pass does not replace browser or security review. | The check result. |
 
-`init`, `save` and `build` are gated on the acting crew's `autonomy_level` for `page_create`; a held request is `403` and changes no draft and starts no build. `read`, `status` and `check` need the owning crew and a current agent in it. When the agent works for a person, every operation also needs that person to be able to edit the Page (owner, member of the owning crew, or Edit through a grant or folder); otherwise it is `403` with code `person_may_not_edit`. The exception is a Page the agent made in the same chat or routine run that no person has edited: it may finish that one. The run token on `pages/save` records which chat made it; without that record the exception holds only if the agent had no other run at that moment. The access is written to the audit log as `artifact.agent_run_accessed` before the source is opened. The sidecar forwards the agent run token, which names the calling run. Without a run token, every person the agent is working for at that moment must be able to edit. A routine a person started follows that person in each of its steps. Work handed on to another agent or a routine still follows the person who asked, and is refused when that person can no longer be confirmed. A run no person asked for (a schedule or a webhook) keeps the crew's own authority. Every operation takes the Page's lease, so an agent and the editor cannot write the same draft concurrently. The operator-side prerequisites (`page_projects_path`, Git, the pinned `page_build_image`) are in the [YAML configuration](/configuration/yaml-config#storage) and [Pages apps operations](/guides/pages-apps-operations).
+`init`, `save` and `build` are gated on the acting crew's `autonomy_level` for `page_create`; a held request is `403` and changes no draft and starts no build. `read`, `status` and `check` need the owning crew and a current agent in it. Every operation needs a run of the agent in progress, otherwise it is `403` with code `no_live_run`. When the agent works for a person, every operation also needs that person to be able to edit the Page (owner, member of the owning crew, or Edit through a grant or folder); otherwise it is `403` with code `person_may_not_edit`. The exception is a Page the agent made in the same chat or routine run that no person has edited: it may finish that one. The run token on `pages/save` records which chat made it; without that record the exception holds only if the agent had no other run at that moment. The access is written to the audit log as `artifact.agent_run_accessed` before the source is opened. The sidecar forwards the agent run token, which names the calling run. Without a run token, every person the agent is working for at that moment must be able to edit. A routine a person started follows that person in each of its steps. Work handed on to another agent or a routine still follows the person who asked, and is refused when that person can no longer be confirmed. A run no person asked for keeps the crew's own authority when the server itself recorded what started it, such as a schedule or a webhook. Every operation takes the Page's lease, so an agent and the editor cannot write the same draft concurrently. The operator-side prerequisites (`page_projects_path`, Git, the pinned `page_build_image`) are in the [YAML configuration](/configuration/yaml-config#storage) and [Pages apps operations](/guides/pages-apps-operations).
 
 ## Slash-action mirrors
 

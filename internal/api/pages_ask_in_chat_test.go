@@ -458,7 +458,7 @@ func TestAskInChat_PanelPageIsReadOnlyWhileAnswering(t *testing.T) {
 	h.SetProjectStore(&pages.ProjectStore{Directory: t.TempDir()})
 	mustExec(t, h.db, `UPDATE crews SET autonomy_level='full' WHERE id=?`, crew)
 	w := httptest.NewRecorder()
-	h.InternalSave(w, httptest.NewRequest("POST", "/", strings.NewReader(`{"workspace_id":"`+ws+`","crew_id":"`+crew+`","agent_id":"`+agent+`","name":"Health","panels":[{"id":"p1","schema":"status.v1","owner":"crew/eng-pages","producer":"agent/lead-pages","sla_seconds":30,"span":4}]}`)))
+	h.InternalSave(w, hostCall(httptest.NewRequest("POST", "/", strings.NewReader(`{"workspace_id":"`+ws+`","crew_id":"`+crew+`","agent_id":"`+agent+`","name":"Health","panels":[{"id":"p1","schema":"status.v1","owner":"crew/eng-pages","producer":"agent/lead-pages","sla_seconds":30,"span":4}]}`))))
 	if w.Code != 201 {
 		t.Fatal(w.Body.String())
 	}
@@ -489,6 +489,7 @@ func TestAskInChat_PanelPageIsReadOnlyWhileAnswering(t *testing.T) {
 		}
 	}
 	run("run.completed")
+	seedScheduledRun(t, h.db, ws, crew, agent, "later-run")
 	if got := project("init"); got.Code != 200 {
 		t.Fatalf("init after the answer: %d %s", got.Code, got.Body)
 	}

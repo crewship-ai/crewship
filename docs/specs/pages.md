@@ -777,6 +777,11 @@ owner on 2026-11-13.
    **The token is accounting, not a boundary between agents of one crew:**
    they share the container, so a token can be omitted or borrowed; it only
    makes the per-run limit apply on this path.
+   Whatever the flag says, a container creates a page, pushes a panel or uses
+   the project tool only while the agent has a run in progress: the run its
+   token names or, without a token, any run of that agent. Otherwise the answer
+   is 403 `no_live_run`. A run without a person works with the crew's authority
+   when the host recorded what started it.
 9. **Only a run started by the human's own message carries a human.** A plain
    chat run records its human principal at admission; routine, webhook, cron,
    agent-to-agent and crew-token runs record none. Agent-to-agent and

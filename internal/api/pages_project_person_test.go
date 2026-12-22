@@ -24,9 +24,11 @@ func newPageProjectPersonFixture(t *testing.T) *pageProjectPersonFixture {
 	mustExec(t, h.db, `UPDATE crews SET autonomy_level='full' WHERE id=?`, crew)
 	f := &pageProjectPersonFixture{h: h, ws: ws, crew: crew, agent: agent}
 	f.pageID = f.create(t, "Health")
+	f.run(t, "setup", "")
 	if w := f.call("init", "health", 0); w.Code != 200 {
 		t.Fatalf("init: %d %s", w.Code, w.Body)
 	}
+	mustExec(t, h.db, `DELETE FROM journal_entries WHERE trace_id='setup'`)
 	// The page is an hour old: nobody in these tests is still creating it.
 	mustExec(t, h.db, `UPDATE pages SET created_at=? WHERE id=?`, tsformat.Format(time.Now().Add(-time.Hour)), f.pageID)
 	for id, role := range map[string]string{"outsider": "MEMBER", "insider": "MEMBER", "editor": "MEMBER", "boss": "ADMIN"} {
@@ -40,7 +42,7 @@ func newPageProjectPersonFixture(t *testing.T) *pageProjectPersonFixture {
 func (f *pageProjectPersonFixture) create(t *testing.T, name string) string {
 	t.Helper()
 	w := httptest.NewRecorder()
-	f.h.InternalSave(w, httptest.NewRequest("POST", "/", strings.NewReader(`{"workspace_id":"`+f.ws+`","crew_id":"`+f.crew+`","agent_id":"`+f.agent+`","name":"`+name+`","panels":[{"id":"p1","schema":"status.v1","owner":"crew/eng-pages","producer":"agent/lead-pages","sla_seconds":30,"span":4}]}`)))
+	f.h.InternalSave(w, hostCall(httptest.NewRequest("POST", "/", strings.NewReader(`{"workspace_id":"`+f.ws+`","crew_id":"`+f.crew+`","agent_id":"`+f.agent+`","name":"`+name+`","panels":[{"id":"p1","schema":"status.v1","owner":"crew/eng-pages","producer":"agent/lead-pages","sla_seconds":30,"span":4}]}`))))
 	if w.Code != 201 {
 		t.Fatalf("create: %d %s", w.Code, w.Body)
 	}
@@ -136,7 +138,7 @@ func TestPageProjectWithoutAPersonAndWithSeveral(t *testing.T) {
 	if err != nil || len(runs) != 1 || runs[0].person != "insider" {
 		t.Fatalf("the named run: %v %v", runs, err)
 	}
-	if runs, err = f.h.projectAgentRuns(t.Context(), f.ws, f.agent, "scheduled"); err != nil || len(runs) != 0 {
+	if runs, err = f.h.projectAgentRuns(t.Context(), f.ws, f.agent, "scheduled"); err != nil || len(runs) != 1 || !runs[0].unattended {
 		t.Fatalf("the named scheduled run: %v %v", runs, err)
 	}
 	f.end(t, "out")

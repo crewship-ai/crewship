@@ -29,6 +29,7 @@ func newPublicRightsRig(t *testing.T, role string) (rig *pageRefreshRig, shown f
 		pagesMember(t, h, ws, id, r)
 		pagesExec(t, h, `INSERT INTO crew_members (id, crew_id, user_id) VALUES (?, 'crew-lookout', ?)`, "cm-"+id, id)
 	}
+	pagesExec(t, h, `INSERT INTO page_grants (page_id, subject_type, subject_id, level, granted_by_user_id) SELECT id, 'user', ?, 'write', ? FROM pages WHERE slug = 'uzaverka'`, owner, owner)
 	token := pagesTokenOf(t, pagesPublish(t, ph, ws, owner, "uzaverka", `{}`))
 	return &pageRefreshRig{h: h, wsID: ws, userID: owner}, func() (bool, bool) {
 		t.Helper()
@@ -218,7 +219,7 @@ func TestPublicRights_AgentMarkWaitsForAPerson(t *testing.T) {
 	pagesExec(t, h, `UPDATE crews SET autonomy_level = 'full' WHERE id = ?`, crewID)
 	body := `{"workspace_id":"` + wsID + `","crew_id":"` + crewID + `","agent_id":"` + agentID + `","name":"Board",
 		"panels":[{"id":"p1","schema":"status.v1","owner":"crew/eng-pages","producer":"agent/lead-pages","sla_seconds":30,"public":true}]}`
-	ruleWantCode(t, "agent save", newRecorderFor(h.InternalSave, httptest.NewRequest("POST", "/api/v1/internal/pages/save", strings.NewReader(body))), http.StatusCreated)
+	ruleWantCode(t, "agent save", newRecorderFor(h.InternalSave, hostCall(httptest.NewRequest("POST", "/api/v1/internal/pages/save", strings.NewReader(body)))), http.StatusCreated)
 	var pageID string
 	if err := h.db.QueryRow(`SELECT id FROM pages`).Scan(&pageID); err != nil {
 		t.Fatal(err)

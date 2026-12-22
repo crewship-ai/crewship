@@ -164,7 +164,8 @@ func (h *PageHandler) InternalSave(w http.ResponseWriter, r *http.Request) {
 	// With the modes on, the run's own bookkeeping records the creation.
 	var makers []projectAgentRun
 	makerAgent := req.AgentID
-	if id := h.projectAgentCallingRun(r, req.WorkspaceID, actorCrewID, makerAgent); run == nil && id != "" {
+	id := h.projectAgentCallingRun(r, req.WorkspaceID, actorCrewID, makerAgent)
+	if run == nil && id != "" {
 		var err error
 		if makers, err = h.projectAgentRuns(r.Context(), req.WorkspaceID, makerAgent, id); err != nil {
 			replyInternalError(w, h.logger, "resolve who a page is made for", err)
@@ -181,6 +182,9 @@ func (h *PageHandler) InternalSave(w http.ResponseWriter, r *http.Request) {
 		req.AgentID = ""
 	}
 	if !h.assertAuthorAgentInCrewPages(w, r, req.WorkspaceID, req.CrewID, req.AgentID) {
+		return
+	}
+	if !h.requireAgentCallLive(r.Context(), w, req.WorkspaceID, makerAgent, id) {
 		return
 	}
 
@@ -269,6 +273,10 @@ func (h *PageHandler) InternalSave(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer func() { _ = tx.Rollback() }()
+	// Asked again in the transaction that writes: the run may have ended.
+	if !h.requireAgentCallLive(context.WithValue(r.Context(), pageAuthReaderKey{}, tx), w, req.WorkspaceID, makerAgent, id) {
+		return
+	}
 
 	// #5317 PR2: with agent access modes on, a crew may create only so many
 	// pages per hour through this sidecar path. The crew is the one the

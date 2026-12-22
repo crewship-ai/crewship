@@ -436,10 +436,10 @@ func (h *PageHandler) questionToolPayload(ctx context.Context, a *artifactRunAut
 
 // pageQuestionLive: a live run of this agent answers a question about the
 // page, or does work that came from such an answer, so the agent does not
-// write it now. An empty agent stands for any agent of the crew. The panel
-// route carries no run identity, so there this holds for everything the agent
-// does meanwhile. run is the calling run when its token proved it: work handed
-// on from a question then holds only itself, not the agent's other work.
+// write it now. An empty agent stands for any agent of the crew. run is
+// the calling run when its token proved it: work handed on from a question then
+// holds only itself, not the agent's other work. Without one this holds for
+// everything the agent does meanwhile.
 func (h *PageHandler) pageQuestionLive(ctx context.Context, workspace, crew, agent, run, page string) (bool, error) {
 	agent, crew = strings.TrimSpace(agent), strings.TrimSpace(crew)
 	if agent == "" && crew == "" {
