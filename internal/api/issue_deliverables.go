@@ -60,13 +60,8 @@ func (h *AssignmentHandler) publishIssueDeliverables(ctx context.Context, assign
 			break
 		}
 		path := strings.Trim(strings.TrimSpace(raw), "`\" ")
-		if !strings.HasPrefix(path, "/crew/shared/") {
-			continue
-		}
-		// Clean first: "./.memory/notes" and ".memory//notes" are local paths
-		// that reach the same files while sliding past a literal prefix test.
-		relative := filepath.Clean(strings.TrimPrefix(path, "/crew/shared/"))
-		if relative == ".memory" || strings.HasPrefix(relative, ".memory/") || !filepath.IsLocal(relative) {
+		relative, ok := declaredSharedPath(path)
+		if !ok {
 			continue
 		}
 		// Name and type are validated before any read so an untypeable name is

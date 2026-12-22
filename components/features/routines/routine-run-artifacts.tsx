@@ -1,6 +1,7 @@
 "use client"
 import { useCallback, useEffect, useRef, useState } from "react"
 import { apiFetch } from "@/lib/api-fetch"
+import { readApiError } from "@/lib/api-error"
 import { DetailCard } from "@/components/ui/detail"
 import { Files } from "lucide-react"
 import { Button } from "@/components/ui/button"
@@ -16,6 +17,11 @@ interface Artifact {
   attempt: number
   sha256: string
 }
+/** A refusal keeps the server's own sentence; any other failure gets the plain one. */
+async function outputError(res: Response, fallback: string): Promise<string> {
+  return res.status === 403 ? readApiError(res, fallback) : fallback
+}
+
 interface RoutineRunArtifactsProps {
   workspaceId: string
   runId: string
@@ -77,7 +83,7 @@ export function RoutineRunArtifacts({
     if (contents[artifact.id] !== undefined) return
     try {
       const res = await apiFetch(`${base}?artifact_id=${encodeURIComponent(artifact.id)}`)
-      if (!res.ok) throw new Error("Output content could not be loaded.")
+      if (!res.ok) throw new Error(await outputError(res, "Output content could not be loaded."))
       const data = await res.json()
       setContents((current) => ({
         ...current,
@@ -90,7 +96,7 @@ export function RoutineRunArtifacts({
   const download = async (artifact: Artifact) => {
     try {
       const res = await apiFetch(`${base}?download=${encodeURIComponent(artifact.id)}`)
-      if (!res.ok) throw new Error("This file is unavailable or access was denied.")
+      if (!res.ok) throw new Error(await outputError(res, "This file is unavailable."))
       const url = URL.createObjectURL(await res.blob())
       const anchor = document.createElement("a")
       anchor.href = url
@@ -159,7 +165,7 @@ export function RoutineRunArtifacts({
           <details className="text-xs text-muted-foreground">
             <summary className="cursor-pointer">Technical details</summary>
             <p className="break-all">{artifact.execution_path}</p>
-            <p className="break-all">{artifact.source}</p>
+            {artifact.source && <p className="break-all">{artifact.source}</p>}
             {artifact.sha256 && <p className="break-all">SHA-256: {artifact.sha256}</p>}
           </details>
         </article>
