@@ -21,6 +21,7 @@ type craftNativeSession struct {
 	memberRevision        int64
 	chatID                string
 	realtimeWrite         bool
+	realtimeRestore       bool // may write, whatever the state of the Sheet's results
 	realtimeDeadline      time.Duration
 	pin                   craftNativeDocumentPin
 	// Author-relevant user/Page generations, not the broad workspace epoch.

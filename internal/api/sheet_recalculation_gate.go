@@ -47,6 +47,9 @@ type sheetNotCalculated struct {
 	Reason string   // why there is no result; see message
 	Cells  []string // the formulas without one, when known
 	Kept   int      // how many there are; Cells may name fewer
+	// again: the current file counted as an earlier version, which is never
+	// calculated. It is pending once somebody asks for it.
+	again bool
 	// Confirmed: this person, in this editor, decided to go on although this is so.
 	Confirmed bool
 }
@@ -190,6 +193,8 @@ func sheetResults(ctx context.Context, q sheetQuery, scope mooring.EditLeaseScop
 	if found.State == "pending" && !current {
 		// Only the current file is calculated; this one was replaced before that.
 		found.State, found.Reason = "failed", sheetEarlierVersion
+	} else if current && found.State == "failed" && found.Reason == sheetEarlierVersion {
+		found.State, found.Reason, found.again = "pending", "", true
 	}
 	if seenCells.Valid {
 		var seen []string
@@ -289,9 +294,14 @@ func (p *sheetRecalculations) gate(ctx context.Context, scope mooring.EditLeaseS
 // checked anew. saving is set for a change of the document. That one is refused
 // over a file without a record: whoever saves passed gate before, unless the
 // file was replaced since or the lease is older than the records. Everything
-// else lets such a file pass, so that looking at a Sheet does not hide Edit.
+// else lets such a file pass, so that looking at a Sheet does not hide Edit. A
+// change that replaces the file has its own rule, see sheetReplacement.
 func (p *sheetRecalculations) fence(ctx context.Context, tx *sql.Tx, scope mooring.EditLeaseScope, saving bool, by sheetPerson) error {
 	if p == nil {
+		return nil
+	}
+	replacement, _ := ctx.Value(sheetReplacementKey{}).(*sheetReplacement)
+	if replacement != nil && replacement.written == tx {
 		return nil
 	}
 	found, record, err := sheetResults(ctx, tx, scope, 0, by, sheetToEdit)
@@ -302,25 +312,13 @@ func (p *sheetRecalculations) fence(ctx context.Context, tx *sql.Tx, scope moori
 		p.request(scope) // only a channel; the worker writes after this transaction
 		return &sheetNotCalculated{State: "pending"}
 	}
+	if replacement != nil && !replacement.refuses(found) {
+		return nil
+	}
 	if found != nil && !found.Confirmed {
 		return found
 	}
 	return nil
-}
-
-// replaced checks a Sheet whose file was replaced by one from elsewhere, before
-// the answer, so the editor that did it can go on when the file is healthy.
-func (p *sheetRecalculations) replaced(ctx context.Context, scope mooring.EditLeaseScope) {
-	err := p.gate(ctx, scope, sheetPerson{})
-	if err == nil {
-		return
-	}
-	// Also for a file that was only looked at as an earlier version so far.
-	p.request(scope)
-	var refusal *sheetNotCalculated
-	if !errors.As(err, &refusal) {
-		p.logger.Warn("Sheet recalculation check", "error", err)
-	}
 }
 
 // available reports whether this server can calculate a Sheet now.
@@ -416,6 +414,9 @@ func (p *sheetRecalculations) shareGate(ctx context.Context, scope mooring.EditL
 	if err != nil || found == nil {
 		return err
 	}
+	if found.again {
+		p.request(scope)
+	}
 	return found.sharing()
 }
 
@@ -450,6 +451,9 @@ func (p *sheetRecalculations) warning(ctx context.Context, scope mooring.EditLea
 	if err != nil || found == nil {
 		return "", err
 	}
+	if found.again {
+		p.request(scope)
+	}
 	if found.calculating() && len(found.Cells) == 0 {
 		return "This Sheet is being calculated. Its totals may be missing.", nil
 	}
@@ -470,6 +474,8 @@ type craftSheetCalculationResponse struct {
 	Confirmed  bool `json:"confirmed,omitempty"`
 	CanRetry   bool `json:"canRetry,omitempty"`
 	CanConfirm bool `json:"canConfirm,omitempty"`
+	// CanRestore: an earlier version can be restored although this one cannot be edited.
+	CanRestore bool `json:"canRestore,omitempty"`
 }
 
 type craftSheetCalculationBody struct {
@@ -503,13 +509,17 @@ func (d *craftNativeDocumentsHTTP) replyCalculation(w http.ResponseWriter, r *ht
 	}
 	out := craftSheetCalculationResponse{State: "current", Version: strconv.FormatInt(version, 10), CanEdit: true}
 	if found != nil {
+		if found.again {
+			d.recalculations.request(entry.scope)
+		}
 		if found.calculating() && !found.Confirmed && !d.recalculations.available(r.Context()) {
 			found.Reason = "engine_off"
 		}
 		out = craftSheetCalculationResponse{State: found.State, Version: out.Version, Message: found.message(), Count: found.Kept,
 			CanEdit: found.Confirmed, Confirmed: found.Confirmed}
-		if !found.Confirmed && (found.mayRetry() || found.mayConfirm()) && d.mayDecide(r.Context(), entry) {
+		if !found.Confirmed && !found.calculating() && d.mayDecide(r.Context(), entry) {
 			out.CanRetry, out.CanConfirm = found.mayRetry(), found.mayConfirm()
+			out.CanRestore = entry.chatID == "" || entry.realtimeRestore
 		}
 		if len(found.Cells) > 0 {
 			// The address names a sheet of the workbook: content, so an

@@ -68,7 +68,7 @@ export interface NativeDocumentClient {
  events(signal:AbortSignal,onEvent:(event:NativeDocumentEvent,value:Record<string,unknown>)=>void):Promise<void>
  reauthorize(signal:AbortSignal):Promise<boolean>
  lease(signal:AbortSignal):Promise<unknown>
- leaseAction(action:"acquire"|"release"|"request-handoff"|"handoff",body:{generation?:string;request_id?:string},signal:AbortSignal):Promise<unknown>
+ leaseAction(action:"acquire"|"release"|"request-handoff"|"handoff",body:{generation?:string;request_id?:string;/** acquire only: to restore a version of a Sheet that could not be calculated */purpose?:"restore"},signal:AbortSignal):Promise<unknown>
  share(request:NativeShareRequest,signal:AbortSignal):Promise<NativeShareReceipt>
  /** A Sheet: whether its formula results can be used, and the person's answer when they cannot. */
  calculation?(signal:AbortSignal):Promise<SheetCalculation>
@@ -345,7 +345,7 @@ export function createNativeDocumentClient(options: NativeDocumentClientOptions)
   },
   async leaseAction(action,body,signal){
    ready()
-   if(!["acquire","release","request-handoff","handoff"].includes(action)||!body||Object.keys(body).some(key=>key!=="generation"&&key!=="request_id")||(action==="release"||action==="handoff")&&(!validNativeVersion(body.generation)||body.generation==="0")||action==="handoff"&&!identifier(body.request_id))throw new Error("invalid_native_lease_action")
+   if(!["acquire","release","request-handoff","handoff"].includes(action)||!body||Object.keys(body).some(key=>key!=="generation"&&key!=="request_id"&&key!=="purpose")||body.purpose!==undefined&&(action!=="acquire"||body.purpose!=="restore")||(action==="release"||action==="handoff")&&(!validNativeVersion(body.generation)||body.generation==="0")||action==="handoff"&&!identifier(body.request_id))throw new Error("invalid_native_lease_action")
    const response=await send(`${base}lease/${action}?${query}`,{method:"POST",cache:"no-store",signal,headers:{"Content-Type":"application/json","X-Craft-Session":token!},body:JSON.stringify({...body})})
    ready()
    // The administrator turned the application off or it is draining (#5381).
@@ -612,6 +612,7 @@ export function createNativeDocumentClient(options: NativeDocumentClientOptions)
    if(!request||Object.keys(request).length!==8||request.workspaceId!==options.workspaceId||request.pageId!==options.pageId||request.applicationId!==applicationId||request.sessionId!==sessionId||!/^[a-f0-9]{64}$/.test(request.enginePin)||![request.generation,request.baseVersion,request.targetVersion].every(v=>validNativeVersion(v)&&v!=='0'))throw new Error('invalid_native_restore_binding')
    const response=await send(`${base}document/restore?${query}`,{method:'POST',cache:'no-store',signal,headers:{'Content-Type':'application/json','X-Craft-Session':token!},body:JSON.stringify({...request})})
    ready()
+   const uncalculated=await sheetNotCalculatedFrom(response);ready();if(uncalculated)throw uncalculated
    if(response.status===409)throw new NativeSaveError('conflict')
    if(response.status===401||response.status===403)throw new NativeSaveError('write_revoked')
    if(!response.ok)throw new Error('native_restore_unconfirmed')

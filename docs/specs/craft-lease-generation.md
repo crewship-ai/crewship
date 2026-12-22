@@ -117,7 +117,7 @@ strict JSON objects of at most 2 KiB; unknown fields return 400.
 | Operation | Route | Body | Success |
 |---|---|---|---|
 | Read | `GET /api/v1/pages/{slug}/craft/lease` | none | 200, lease status |
-| Acquire | `POST /api/v1/pages/{slug}/craft/lease` or `POST /api/v1/pages/{slug}/craft/lease/acquire` | `{}` | 200, lease status |
+| Acquire | `POST /api/v1/pages/{slug}/craft/lease` or `POST /api/v1/pages/{slug}/craft/lease/acquire` | `{}`, or `{"purpose":"restore"}` for a Sheet that could not be calculated | 200, lease status |
 | Renew | `POST /api/v1/pages/{slug}/craft/lease/renew` | `{"generation":"7"}` | 200, lease status |
 | Release | `POST /api/v1/pages/{slug}/craft/lease/release` | `{"generation":"7"}` | 200, lease status (free) |
 | Request handoff | `POST /api/v1/pages/{slug}/craft/lease/request-handoff` | `{}` | 201, `{"request_id":"…","generation":"7"}` |

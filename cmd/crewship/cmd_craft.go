@@ -52,7 +52,7 @@ func newCraftCommand() *cobra.Command {
 	calculation := &cobra.Command{Use: "calculation <page>", Args: cobra.ExactArgs(1), Short: "Say whether a Sheet's formula results can be used; calculate again after a failure", RunE: craftCalculation}
 	calculation.Flags().Bool("retry", false, "Calculate the Sheet again after a failure")
 	craft.AddCommand(calculation)
-	craft.AddCommand(&cobra.Command{Use: "connect <page>", Args: cobra.ExactArgs(1), Short: "Read bounded NDJSON actions; watch keeps the lease stream alive", Long: "Read bounded NDJSON actions; watch keeps the lease stream alive.\n\nThe share action needs the page's owner: Edit rights or a workspace role exit 4. Each lease row says so in can_share.\n\nA Sheet with formulas Crewship cannot calculate: calculation says which, edit-anyway and share-anyway accept that for the version you name. Both hold only in this connection.", RunE: craftConnect})
+	craft.AddCommand(&cobra.Command{Use: "connect <page>", Args: cobra.ExactArgs(1), Short: "Read bounded NDJSON actions; watch keeps the lease stream alive", Long: "Read bounded NDJSON actions; watch keeps the lease stream alive.\n\nThe share action needs the page's owner: Edit rights or a workspace role exit 4. Each lease row says so in can_share.\n\nA Sheet with formulas Crewship cannot calculate: calculation says which, edit-anyway and share-anyway accept that for the version you name. Both hold only in this connection.\n\nA Sheet that could not be calculated cannot be edited, but an earlier version can be restored: acquire with purpose restore, then restore.", RunE: craftConnect})
 	initialize := &cobra.Command{Use: "initialize <page>", Args: cobra.ExactArgs(1), Short: "Initialize an existing empty owned Page as native Word or Sheet; keep its admission in this process", RunE: craftInitialize}
 	initialize.Flags().String("application", "word", `Application to create: "word" or "sheet"`)
 	initialize.Flags().String("file", "", "Word native JSON or Sheet workbook (.xlsx/.xlsm), or - for stdin")
@@ -72,6 +72,7 @@ type craftAction struct {
 	Action     string                 `json:"action" yaml:"action"`
 	Generation string                 `json:"generation,omitempty" yaml:"generation,omitempty"`
 	RequestID  string                 `json:"request_id,omitempty" yaml:"request_id,omitempty"`
+	Purpose    string                 `json:"purpose,omitempty" yaml:"purpose,omitempty"`
 	ProposalID string                 `json:"proposal_id,omitempty" yaml:"proposal_id,omitempty"`
 	Version    string                 `json:"version,omitempty" yaml:"version,omitempty"`
 	Snapshot   *craftDocumentSnapshot `json:"snapshot,omitempty" yaml:"snapshot,omitempty"`
@@ -188,6 +189,12 @@ func craftUseAdmission(cmd *cobra.Command, args []string, c *cli.Client, r *http
 		}
 		if a.RequestID != "" {
 			body["request_id"] = a.RequestID
+		}
+		if a.Purpose != "" {
+			if a.Purpose != "restore" || a.Action != "acquire" && a.Action != "acquire-explicit" {
+				return fmt.Errorf("invalid native action")
+			}
+			body["purpose"] = a.Purpose
 		}
 		switch a.Action {
 		case "read":

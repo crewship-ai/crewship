@@ -17787,6 +17787,19 @@
         ],
         "type": "object"
       },
+      "NativeCraftAcquireRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "purpose": {
+            "description": "Acquire the lease of a Sheet that cannot be edited because it could not be calculated. Only a restore or an import goes through with it.",
+            "enum": [
+              "restore"
+            ],
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "NativeCraftAgentAccess": {
         "properties": {
           "allowed": {
@@ -19399,6 +19412,10 @@
           },
           "canEdit": {
             "description": "The results do not stand in the way of editing. Says nothing about the caller's rights.",
+            "type": "boolean"
+          },
+          "canRestore": {
+            "description": "The caller can restore an earlier version although this one cannot be edited.",
             "type": "boolean"
           },
           "canRetry": {
@@ -164180,7 +164197,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/NativeCraftEmptyRequest"
+                "$ref": "#/components/schemas/NativeCraftAcquireRequest"
               }
             }
           },
@@ -164334,7 +164351,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/NativeCraftEmptyRequest"
+                "$ref": "#/components/schemas/NativeCraftAcquireRequest"
               }
             }
           },
