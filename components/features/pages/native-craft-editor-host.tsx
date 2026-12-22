@@ -18,7 +18,7 @@ import {apiFetch} from "@/lib/api-fetch"
 import {NativeCraftAgentStart} from "./native-craft-agent-start"
 import {NativeCraftAgentTaskStatus} from "./native-craft-agent-task-status"
 import {useLeaveGuard} from "@/lib/editor-lifecycle/use-leave-guard"
-import {createNativeDocumentClient,LegacyWorkbookError,NativeMetadataTransportError,WordProfileUnavailableError,type NativeDocumentSnapshot,type NativeProposal} from "@/lib/mooring/native-document-client"
+import {createNativeDocumentClient,LegacyWorkbookError,NativeMetadataTransportError,WordProfileUnavailableError,type NativeDocumentSnapshot,type NativeExport,type NativeProposal} from "@/lib/mooring/native-document-client"
 import {createNativeEditorPort,type NativeEditorPort} from "@/lib/mooring/native-editor-port"
 import {createGridcraftNativePort} from "@/lib/mooring/gridcraft-native-port"
 import type {GridcraftOpened} from "@/lib/mooring/gridcraft-port"
@@ -348,8 +348,9 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
  React.useEffect(()=>{if(!leaseWanted)return;const t=setTimeout(()=>setLeaseWanted(undefined),Math.max(0,leaseWanted.until-Date.now()));return()=>clearTimeout(t)},[leaseWanted])
  const [legacySource,setLegacySource]=React.useState(false)
  // Nothing was ever connected: the browser cannot open the editor, and the message says which one can.
- const [browserUnsupported,setBrowserUnsupported]=React.useState(false)
+ const [browserUnsupported,setBrowserUnsupported]=React.useState<false|NativeDocumentSnapshot['applicationId']>(false)
  const downloadOriginalWorkbook=React.useRef<()=>void>(()=>{})
+ const downloadWithoutEditor=React.useRef<()=>void>(()=>{})
  const keepMine=React.useRef<((version:string,hash:string)=>boolean)>(undefined)
  // A save refused as moved is answered by a replay; only after 3 in a row does the conflict show.
  const [movedGaveUp,setMovedGaveUp]=React.useState(false)
@@ -1042,18 +1043,28 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
    if(exportBusy||!readable)return
    exportBusy=true;setExporting(true);setExportNote({alert:false,text:'Preparing the .xlsx… a large workbook can take a minute.'})
    const own=client
-   void own.exportXlsx(lifetime.signal,version).then(({blob,filename,version:got,uncalculated:doubt})=>{
-    if(dead||client!==own)return
+   void own.exportXlsx(lifetime.signal,version).then(got=>{if(!dead&&client===own)exported(got,version)},(cause:unknown)=>{if(!dead&&client===own)exportFailed(cause)})
+    .finally(()=>{exportBusy=false;if(!dead)setExporting(false)})
+  }
+  // The editor cannot open in this browser and its connection is closed; the file itself can still be had.
+  downloadWithoutEditor.current=()=>{
+   if(exportBusy)return
+   exportBusy=true;setExporting(true);setExportNote({alert:false,text:'Preparing the .xlsx… a large workbook can take a minute.'})
+   const own=createNativeDocumentClient({workspaceId,pageId})
+   void (async()=>{await own.open(readLossAbort.signal);return own.exportXlsx(readLossAbort.signal)})()
+    .then(got=>{if(!closed)exported(got)},(cause:unknown)=>{if(!closed)exportFailed(cause)})
+    .finally(()=>{own.close();exportBusy=false;if(!closed)setExporting(false)})
+  }
+  function exported({blob,filename,version:got,uncalculated:doubt}:NativeExport,version?:string){
     const url=URL.createObjectURL(blob),link=document.createElement('a');link.href=url;link.download=filename;link.click();setTimeout(()=>URL.revokeObjectURL(url),0)
     const ext=/\.xlsm$/i.test(filename)?'xlsm':'xlsx'
     setExportNote({alert:false,text:(version==='1'?`Downloaded the original file (version 1) as .${ext}.`:`Downloaded version ${got} as .${ext}.`)+(doubt?' Some totals in it may be missing or wrong.':'')})
-   },(cause:unknown)=>{
-    if(dead||client!==own)return
+  }
+  function exportFailed(cause:unknown){
     const reason=(cause as {reason?:unknown}|undefined)?.reason
     if(reason==='forbidden'){setExportRefused({reason:'forbidden'});setExportNote({alert:true,text:'You can no longer read this Sheet, so it cannot be downloaded.'});return}
     if(reason==='too_large'){setExportRefused({reason:'too_large',version:shownVersion.current??''});setExportNote({alert:true,text:'This workbook is too large to download as .xlsx.'});return}
     setExportNote({alert:true,text:reason==='busy'?'The server is preparing other downloads. Try again in a moment.':reason==='not_found'||reason==='bad_version'?'This version is no longer available to download.':'The workbook could not be turned into an .xlsx file. The Sheet itself did not change.'})
-   }).finally(()=>{exportBusy=false;if(!dead)setExporting(false)})
   }
   retrySave.current=()=>{const r=current;if(r&&live(r)&&r.ready&&r.writable&&!r.blocked&&r.coordinator){r.ackedVersion=undefined;void r.coordinator.save().catch(()=>{}).finally(()=>{if(r&&live(r))display(r)})}}
   reconcile.current=(refocus)=>{const r=current;if(r&&live(r)&&r.writable&&r.phase?.phase==='uncertain'){void r.coordinator?.reconcile();if(refocus)r.frame.focus()}}
@@ -2051,7 +2062,7 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
    void loadProposals();proposalWatch=setInterval(()=>{if(viewNow.can_edit===true)void loadProposals()},5000)
   })().catch(cause=>{
    if(dead)return
-   if(cause instanceof EditorBrowserUnsupportedError){setBrowserUnsupported(true);stop(EDITOR_BROWSER_REQUIREMENT);return}
+   if(cause instanceof EditorBrowserUnsupportedError){setBrowserUnsupported(sessionApplication??'wordcraft');stop(EDITOR_BROWSER_REQUIREMENT);return}
    if(cause instanceof WordProfileUnavailableError){
     stop('This Word document requires a WordCraft package that is unavailable on this server.')
     return
@@ -2291,6 +2302,7 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
   {quotaFull&&<div role="alert" className="space-y-2 border-y px-3 py-2"><p><b>Storage is full, so nothing more can be saved. Your changes are not saved on the server yet.</b> The editor keeps them and the draft stays in this browser. All earlier versions stay.</p><p className="text-sm text-muted-foreground">Do not close the editor. As soon as space is free, choose Save again (or Ctrl+S). To be safe, download your work as a file.</p><div className="flex flex-wrap gap-2"><Button onClick={()=>retrySave.current()}>Save again</Button><Button variant="outline" onClick={()=>downloadDraft.current()}>Download draft</Button></div></div>}
   {retainedBuffer&&<div role="group" aria-label="Local copy recovery" className="space-y-2 border-y px-3 py-2"><p>The last changes were not captured with confirmation. The original editor stays locked; its content is not overwritten by a new document.</p>{readVerified&&!offerWithdrawn?<Button disabled={busy} variant="outline" onClick={()=>downloadDraft.current()}>Download the local copy</Button>:<Button disabled={busy||authEnded} variant="outline" onClick={()=>retryRead.current()}>Check access again</Button>}</div>}
   {uncertain&&!offlineText&&<Button variant="outline" onClick={()=>reconcile.current(true)}>{realtimeSheet?'Check save':'Check the result'}</Button>}
+  {browserUnsupported==='gridcraft'&&exportRefused?.reason!=='forbidden'&&<Button type="button" variant="outline" className="mx-3 self-start" disabled={exporting||exportRefused?.reason==='too_large'} onClick={()=>downloadWithoutEditor.current()}>Download as Excel file</Button>}
   {legacySource&&<Button type="button" variant="outline" className="mx-3 self-start" onClick={()=>downloadOriginalWorkbook.current()}>Download original Sheet</Button>}
   {handover&&<HandoverBar name={handover.name} kind={handover.kind} pending={busy} onHandOver={()=>control.current(handover.action,handover.action==='handoff'?{generation:handover.generation,request_id:handover.requestId}:{generation:handover.generation})} onKeepEditing={()=>setKeptEditing(kept=>new Set(kept).add(handover.requestId))}/>}
   {applicationId==='wordcraft'&&<WordImportDroppedNotice dropped={importDropped}/>}
