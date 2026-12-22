@@ -29,16 +29,6 @@ function drawing(kind: ArtifactKind, id: string): ReactNode {
       <g><path d="M222 66v20" stroke="var(--azure)" strokeWidth="3"/>
       <rect x="220.5" y="53" width="47" height="13" rx="3" fill="var(--azure)"/></g>
     </>
-    case "dashboard": return <>
-      <rect x="58" y="136" width="28" height="72" rx="5" fill="var(--kind)" opacity="0.38"/>
-      <rect x="98" y="114" width="28" height="94" rx="5" fill="var(--kind)" opacity="0.38"/>
-      <rect x="138" y="126" width="28" height="82" rx="5" fill="var(--kind)" opacity="0.38"/>
-      <rect x="178" y="88" width="28" height="120" rx="5" fill="var(--kind)" opacity="0.38"/>
-      <rect x="218" y="62" width="28" height="146" rx="5" fill="var(--kind)"/>
-      <path d="M72 118L112 92L152 106L192 66L232 42" fill="none" stroke="var(--foreground)" strokeWidth="3" strokeLinejoin="round" opacity=".75"/>
-      <g fill="var(--card)" stroke="var(--foreground)" strokeWidth="3"><circle cx="72" cy="118" r="5"/><circle cx="112" cy="92" r="5"/><circle cx="152" cy="106" r="5"/><circle cx="192" cy="66" r="5"/><circle cx="232" cy="42" r="5"/></g>
-      <rect x="262" y="62" width="24" height="138" rx="5" fill="var(--kind)" opacity="0.14"/>
-    </>
     case "slides": return <>
       <rect x="98" y="30" width="164" height="98" rx="8" fill="var(--kind)" opacity="0.2"/>
       <rect x="80" y="46" width="176" height="108" rx="8" fill="var(--kind)" opacity="0.38"/>

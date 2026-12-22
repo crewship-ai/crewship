@@ -36,11 +36,11 @@ describe("explicit artifact project creation consent", () => {
     render(<ChatComposer {...props} />)
     expect(screen.queryByRole("button", { name: "Create artifact project" })).toBeNull()
     await selectCreation()
-    expect(screen.getByRole("button", { name: "Remove New Project" })).toBeInTheDocument()
+    expect(screen.getByRole("button", { name: "Remove New App" })).toBeInTheDocument()
     // The composer store is keyed by person, workspace and chat (an unconfirmed identity reads the bare chat id).
     const workbook = [{ id: "a1", name: "Item_plan.xlsx", status: "ready", path: "attachments/chat-a/Item_plan.xlsx" }]
     act(() => useComposerStore.setState({ attachments: { "human-a::ws-test::chat-a": workbook, "chat-a": workbook } as never }))
-    await waitFor(() => expect(screen.queryByRole("button", { name: "Remove New Project" })).toBeNull())
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Remove New App" })).toBeNull())
     expect(screen.getByText("A workbook opens as a Sheet, so no artifact project is started.")).toBeInTheDocument()
     submit("ahoj co to je")
     await waitFor(() => expect(send).toHaveBeenCalledTimes(1))
@@ -54,7 +54,7 @@ describe("explicit artifact project creation consent", () => {
     const [text, metadata] = send.mock.calls[0]
     expect(text).toContain(variant === "desktop" ? "Write a garden plan." : "Napiš mi plán zahrady.")
     expect(metadata).toEqual({ artifact_project_intent: { submission_id: expect.stringMatching(/^[A-Za-z0-9_-]{1,128}$/) } })
-    await waitFor(() => expect(screen.queryByRole("button", { name: "Remove New Project" })).toBeNull())
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Remove New App" })).toBeNull())
     submit("Ordinary follow-up")
     await waitFor(() => expect(send).toHaveBeenCalledTimes(2))
     expect(send.mock.calls[1][1]).toBeUndefined()
@@ -83,13 +83,13 @@ describe("explicit artifact project creation consent", () => {
   it("does not carry consent across identity, conversation, or availability changes", async () => {
     const view = render(<ChatComposer {...props} />); await selectCreation()
     identity.id = "human-b"; view.rerender(<ChatComposer {...props} />)
-    expect(screen.queryByRole("button", { name: "Remove New Project" })).toBeNull()
+    expect(screen.queryByRole("button", { name: "Remove New App" })).toBeNull()
     await selectCreation(); view.rerender(<ChatComposer {...props} sessionId="chat-b" />)
-    expect(screen.queryByRole("button", { name: "Remove New Project" })).toBeNull()
+    expect(screen.queryByRole("button", { name: "Remove New App" })).toBeNull()
     await selectCreation(); view.rerender(<ChatComposer {...props} sessionId="chat-b" artifactCreationEnabled={false} />)
     expect(screen.queryByRole("button", { name: "New artifact" })).toBeNull()
     view.rerender(<ChatComposer {...props} sessionId="chat-b" />)
-    expect(screen.queryByRole("button", { name: "Remove New Project" })).toBeNull()
+    expect(screen.queryByRole("button", { name: "Remove New App" })).toBeNull()
   })
   it("offers no control when support is disabled or the user is anonymous", () => {
     const view = render(<ChatComposer {...props} artifactCreationEnabled={false} />)
@@ -104,7 +104,7 @@ it.each(["desktop", "mobile"] as const)("shows the selected private artifact aud
  expect(screen.queryByText(/Private project · Sharing/)).toBeNull()
  await selectCreation()
  expect(screen.getByText("Private project · Sharing requires your approval")).toBeTruthy()
- fireEvent.click(screen.getByRole("button", { name: "Remove New Project" }))
+ fireEvent.click(screen.getByRole("button", { name: "Remove New App" }))
  expect(screen.queryByText(/Private project · Sharing/)).toBeNull()
 })
 

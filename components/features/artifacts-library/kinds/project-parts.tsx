@@ -70,7 +70,7 @@ export function useFullScreen(target: React.RefObject<HTMLElement | null>): (() 
 }
 
 /**
- * The header of a project's page (App, Dashboard): its version, Comment and
+ * The header of a project's page (an App): its version, Comment and
  * full screen in the row, and the rest (its pages, `actions`) in the frame's
  * menu. Nothing of this is drawn over the page. On a phone all of it is in the menu.
  */

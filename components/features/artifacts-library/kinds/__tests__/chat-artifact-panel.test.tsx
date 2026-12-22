@@ -19,7 +19,7 @@ vi.mock("@/components/features/chat/artifact-context/projects/use-artifact-proje
 }))
 vi.mock("@/components/features/chat/artifact-context/viewer/artifact-dashboard-preview", () => ({ ArtifactDashboardPreview: () => <div>Bound dashboard</div> }))
 vi.mock("@/components/features/chat/artifact-context/viewer/artifact-slides-preview", () => ({ ArtifactSlidesPreview: () => <div>Slides</div> }))
-vi.mock("../dashboard/dashboard-view", () => ({ DashboardProjectView: () => <div>Dashboard view</div> }))
+vi.mock("../app/app-data", () => ({ useAppData: () => ({ status: null, pending: false, sources: <div>Data sources</div> }) }))
 vi.mock("../../sharing/share-dialog", () => ({ ShareDialog: (props: { item: { name: string; sharedVersion: number | null } }) => { state.dialog(props.item); return <div role="dialog">Share {props.item.name}</div> } }))
 
 import { ChatArtifactPanel } from "../chat-artifact-panel"
@@ -80,16 +80,22 @@ it("opens the section a card asks for, and again after the person closed it", as
   expect(within(screen.getByRole("region", { name: "Version history" })).getAllByRole("listitem")).toHaveLength(2)
 })
 
-it("names an interactive project an App and a data one a Dashboard", () => {
+it("names every one an App, and one that declares data says where it comes from", () => {
   const manifest = file("dashboard.json", JSON.stringify({ schema_version: 1, collections: ["sales"] }), "application/json")
   state.snapshot = snapshot({ manifest: { version: 2, entrypoint: "index.html", files: [file("index.html"), manifest] } })
   render(panel())
-  expect(frameKind()).toBe("dashboard")
-  expect(screen.getByText("Dashboard view")).toBeInTheDocument()
+  expect(frameKind()).toBe("app")
+  expect(screen.getByText("Data sources")).toBeInTheDocument()
   cleanup()
   state.snapshot = snapshot({ manifest: { version: 2, entrypoint: "index.html", files: [file("index.html"), manifest, file("interactive.json", '{"schema_version":1}', "application/json")] } })
   render(panel())
   expect(frameKind()).toBe("app")
+  expect(screen.getByText("Data sources")).toBeInTheDocument()
+  cleanup()
+  state.snapshot = snapshot({ manifest: { version: 2, entrypoint: "index.html", files: [file("index.html")] } })
+  render(panel())
+  expect(frameKind()).toBe("app")
+  expect(screen.queryByText("Data sources")).toBeNull()
 })
 
 it("keeps the viewer's own layout for Slides", () => {

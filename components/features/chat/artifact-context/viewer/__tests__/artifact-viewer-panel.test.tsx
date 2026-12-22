@@ -438,7 +438,7 @@ it("keeps a failed pending delivery Retry when another task is answered, then cl
  expect(state.sendToAgent).toHaveBeenCalledTimes(1)
 })
 
-it.each([[true, "Dashboard"], [false, "Project"]] as const)("labels only a selected valid Dashboard (%s)", async (valid, label) => {
+it.each([[true, "App"], [false, "App"]] as const)("labels an app the same with data declared validly or not (%s)", async (valid, label) => {
   try {
     const snapshot = snap()
     snapshot.manifest.files.push({ path: "dashboard.json", media_type: "application/json", content: valid ? '{"schema_version":1,"collections":["sales"]}' : '{}' })

@@ -215,7 +215,7 @@ it("distinguishes workspace access from sharing a version of a private App", () 
 })
 
 it.each([
-  { kind: "dashboard" }, { kind: "slides" }, { kind: "design" }, { kind: "project", designSystem: true },
+  { kind: "slides" }, { kind: "design" }, { kind: "project", designSystem: true },
 ] as const)("keeps the existing Share dialog for $kind outside Apps", over => {
   renderDialog(item({ projectBacked: true, ...over }))
   expect(screen.getByText("Only people in this workspace. No public links.")).toBeTruthy()

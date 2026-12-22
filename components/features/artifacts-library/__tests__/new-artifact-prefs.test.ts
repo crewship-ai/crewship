@@ -3,7 +3,7 @@ import { effectivePins, lastKind, matchesKind, movePin, PIN_MAX, pushRecent, tog
 
 describe("New artifact pins", () => {
   it("defaults to the first five kinds this person can make, in the library order", () => {
-    expect(effectivePins(null, ["docs", "dashboard", "slides", "design", "app", "word", "sheet", "pdf", "cad"])).toEqual(["dashboard", "app", "word", "sheet", "pdf"])
+    expect(effectivePins(null, ["docs", "slides", "design", "app", "word", "sheet", "pdf", "cad"])).toEqual(["app", "word", "sheet", "pdf", "cad"])
     expect(effectivePins(null, ["app", "word"])).toEqual(["app", "word"])
   })
 
@@ -13,14 +13,17 @@ describe("New artifact pins", () => {
     // A kind parked since it was pinned leaves the list.
     expect(effectivePins(["slides", "word"], ["word"])).toEqual(["word"])
     expect(effectivePins([], ["word"])).toEqual([])
+    // Dashboard became part of App: its pin stays, once.
+    expect(effectivePins(["dashboard", "word", "app"], ["app", "word"])).toEqual(["app", "word"])
+    expect(lastKind(["dashboard"], ["word", "app"])).toBe("app")
   })
 
   it("pins up to five, refuses a sixth and anything this person cannot make", () => {
     expect(togglePin(["word"], "sheet", ["word", "sheet"])).toEqual({ pins: ["word", "sheet"], result: "pinned" })
     expect(togglePin(["word", "sheet"], "word", ["word", "sheet"])).toEqual({ pins: ["sheet"], result: "unpinned" })
-    const full = ["docs", "dashboard", "slides", "design", "app"] as const
+    const full = ["docs", "pdf", "slides", "design", "app"] as const
     expect(full).toHaveLength(PIN_MAX)
-    expect(togglePin(full, "word", ["docs", "dashboard", "slides", "design", "app", "word"])).toEqual({ pins: full, result: "full" })
+    expect(togglePin(full, "word", ["docs", "pdf", "slides", "design", "app", "word"])).toEqual({ pins: full, result: "full" })
     expect(togglePin(["word"], "sheet", ["word"])).toEqual({ pins: ["word"], result: "unavailable" })
     // Unpinning always works, even a kind that is no longer available here.
     expect(togglePin(["word", "sheet"], "sheet", ["word"])).toEqual({ pins: ["word"], result: "unpinned" })
@@ -55,7 +58,7 @@ describe("New artifact search", () => {
     expect(matchesKind("sheet", "grid")).toBe(true)
     expect(matchesKind("sheet", ".xlsx")).toBe(true)
     expect(matchesKind("word", "docx")).toBe(true)
-    expect(matchesKind("dashboard", "routines")).toBe(true)
+    expect(matchesKind("app", "dashboard")).toBe(true)
     expect(matchesKind("word", "grid")).toBe(false)
     expect(matchesKind("app", "")).toBe(true)
   })

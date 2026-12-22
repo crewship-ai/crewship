@@ -65,7 +65,7 @@ it.each(["engine", "catalog"] as const)("keeps a frozen Docs intent through %s w
   if (loss === "engine") state.available = false
   view.rerender(form())
   expect(screen.getByText("Docs is unavailable. Your creation is kept. Retry when it is available again.")).toBeInTheDocument()
-  const blocked = screen.getByRole("button", { name: /^(Retry initialization|Create page)$/ })
+  const blocked = screen.getByRole("button", { name: /^(Retry initialization|Create app)$/ })
   await act(async () => { fireEvent.click(blocked) })
   expect(creates).toBe(1)
   expect(initializations).toHaveLength(1)
@@ -99,7 +99,7 @@ it("allows a new kind after the server clearly refused the initial Page creation
   state.advertised = false
   state.available = false
   view.rerender(form())
-  const createPage = screen.getByRole("button", { name: "Create page" })
+  const createPage = screen.getByRole("button", { name: "Create app" })
   expect(createPage).toBeEnabled()
   fireEvent.click(createPage)
   await waitFor(() => expect(onCreated).toHaveBeenCalledWith("team-notes", "new-page"))
