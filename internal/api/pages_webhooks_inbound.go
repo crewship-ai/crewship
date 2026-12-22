@@ -176,7 +176,10 @@ func (h *PageHandler) FireWebhook(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// §7.1b's use-time narrowing, and the whole of this endpoint's authority.
-	if allowed, reason := h.webhookIssuerMayProduce(r.Context(), bind, rec, panel); !allowed {
+	if allowed, reason, err := h.webhookIssuerMayProduce(r.Context(), bind, rec, panel); err != nil {
+		replyInternalError(w, h.logger, "authorize webhook push", err)
+		return
+	} else if !allowed {
 		h.reportUnauthorisedWebhookPush(r, bind, rec, panel, reason)
 		replyError(w, http.StatusForbidden, reason)
 		return
@@ -387,28 +390,21 @@ func pageWebhookNotFound(w http.ResponseWriter) {
 //     none of which needs a sweep, a cache invalidation, or anybody remembering
 //     that a token exists.
 func (h *PageHandler) webhookIssuerMayProduce(ctx context.Context, bind *pageWebhookBinding,
-	rec *pageRecord, panel *panelRecord) (bool, string) {
+	rec *pageRecord, panel *panelRecord) (bool, string, error) {
 	role, err := h.liveContentHumanRole(ctx, bind.WorkspaceID, bind.IssuerID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, "the human who issued this webhook is suspended or no longer a member of this workspace, " +
 			"so the token holds nothing (§7.1b: a delegated authority is evaluated against its issuer's own rights at use time); " +
-			"ask a current member to issue a new one"
+			"ask a current member to issue a new one", nil
 	}
 	if err != nil {
-		// A permission check that could not read its own state has established
-		// nothing. Fail closed, and say so as a refusal the sender can report
-		// rather than as an accepted write.
-		if h.logger != nil {
-			h.logger.Warn("pages: could not read the webhook issuer's standing",
-				"webhook_id", bind.WebhookID, "error", err)
-		}
-		return false, "the issuing human's standing could not be read, so this push is refused"
+		return false, "", fmt.Errorf("read the webhook issuer's standing: %w", err)
 	}
-	allowed, reason := h.mayProduce(ctx, bind.WorkspaceID, bind.IssuerID, role, rec, panel)
-	if allowed {
-		return true, ""
+	allowed, reason, err := h.mayProduce(ctx, bind.WorkspaceID, bind.IssuerID, role, rec, panel)
+	if err != nil || allowed {
+		return allowed, "", err
 	}
-	return false, "this webhook holds exactly what the human who issued it holds, and that is no longer enough: " + reason
+	return false, "this webhook holds exactly what the human who issued it holds, and that is no longer enough: " + reason, nil
 }
 
 // reportUnauthorisedWebhookPush is §7.1b rule 3 on the inbound path: the

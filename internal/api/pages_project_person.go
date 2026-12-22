@@ -37,12 +37,15 @@ type projectAgentRun struct {
 }
 
 // projectAgentRunSQL reads the agent's started runs that have no recorded end.
+// Only a start the host admitted counts, the same proof runauthority.Resolve
+// asks for.
 // A run whose end was never recorded counts only as long as the agent may run.
 // Arguments: agent, workspace, oldest start, run id or empty for all of them.
 const projectAgentRunSQL = `SELECT s.trace_id,s.payload,
  COALESCE((SELECT m.author_user_id FROM conversation_messages m WHERE json_valid(s.payload) AND m.id=json_extract(s.payload,'$.trigger_message_id') AND m.session_id=json_extract(s.payload,'$.chat_id')),'')
  FROM journal_entries s
  WHERE s.agent_id=?1 AND s.workspace_id=?2 AND s.ts>=?3 AND s.entry_type='run.started' AND s.trace_id IS NOT NULL AND (?4='' OR s.trace_id=?4)
+  AND (s.actor_type='orchestrator' OR CASE WHEN json_valid(s.payload) THEN json_extract(s.payload,'$.host_admitted') END=1)
   AND NOT EXISTS(SELECT 1 FROM journal_entries e WHERE e.trace_id=s.trace_id AND e.workspace_id=s.workspace_id
    AND e.entry_type IN ('run.completed','run.failed','run.cancelled','run.timeout','run.recovered_stop'))`
 
@@ -166,47 +169,80 @@ func projectRunUnattended(ctx context.Context, q runauthority.Queryer, workspace
 const (
 	errCodeNoLiveRun  = "no_live_run"
 	pageNoLiveRunText = "This agent has no run in progress, so nothing was read or changed. Do this while the agent runs, from a chat or a routine."
+
+	errCodeAgentNotInCrew  = "agent_not_in_crew"
+	pageAgentNotInCrewText = "agent_id does not name an agent of the crew that makes this call, so nothing was read or changed."
 )
 
-// agentCallLive reports whether a call that writes a page comes from the host
-// itself (a routine step, which only the host dispatches) or from a run of the
-// agent that is live now. run is the run the call's token names, or empty.
-func (h *PageHandler) agentCallLive(ctx context.Context, workspace, agent, run string) (bool, error) {
+// agentCallRefusal decides whether a call that writes a page comes from the
+// host itself (a routine step, which only the host dispatches) or from a run,
+// live now, of an agent of the calling crew. run is the run the call's token
+// names, or empty.
+func (h *PageHandler) agentCallRefusal(ctx context.Context, workspace, crew, agent, run string) (*pagePushRefusal, error) {
 	if internalTokenIsMaster(ctx) {
-		return true, nil
+		return nil, nil
 	}
-	if agent = strings.TrimSpace(agent); agent == "" {
-		return false, nil
+	if agent = strings.TrimSpace(agent); agent != "" {
+		member, err := h.agentInCrew(ctx, workspace, crew, agent)
+		if err != nil {
+			return nil, err
+		}
+		if !member {
+			return &pagePushRefusal{code: errCodeAgentNotInCrew, reason: pageAgentNotInCrewText}, nil
+		}
+		runs, err := h.projectAgentRuns(ctx, workspace, agent, run)
+		if err != nil || len(runs) > 0 {
+			return nil, err
+		}
 	}
-	runs, err := h.projectAgentRuns(ctx, workspace, agent, run)
-	return len(runs) > 0, err
+	return &pagePushRefusal{code: errCodeNoLiveRun, reason: pageNoLiveRunText}, nil
 }
 
-// requireAgentCallLive answers the request when agentCallLive says no. ctx is
-// the request's own, or the one that carries the write transaction.
-func (h *PageHandler) requireAgentCallLive(ctx context.Context, w http.ResponseWriter, workspace, agent, run string) bool {
-	live, err := h.agentCallLive(ctx, workspace, agent, run)
+// requireAgentCallLive answers the request when agentCallRefusal has one. ctx
+// is the request's own, or the one that carries the write transaction.
+func (h *PageHandler) requireAgentCallLive(ctx context.Context, w http.ResponseWriter, workspace, crew, agent, run string) bool {
+	refusal, err := h.agentCallRefusal(ctx, workspace, crew, agent, run)
 	if err != nil {
 		replyInternalError(w, h.logger, "read the agent's live run", err)
 		return false
 	}
-	if !live {
-		replyCode(w, http.StatusForbidden, errCodeNoLiveRun, pageNoLiveRunText)
+	if refusal != nil {
+		h.replyAgentCallRefused(w, refusal, "save", workspace, crew, agent)
 	}
-	return live
+	return refusal == nil
 }
 
-// projectAgentCallingRun is the run a verified run token names, or empty.
-func (h *PageHandler) projectAgentCallingRun(r *http.Request, workspace, crew, agent string) string {
-	fields := strings.Fields(r.Header.Get("Authorization"))
-	if len(fields) != 2 || !strings.EqualFold(fields[0], "Bearer") || h.artifactMasterToken == "" || crew == "" {
-		return ""
+// replyAgentCallRefused answers a refusal that carries a code, and logs it:
+// the caller is often a script nobody watches.
+func (h *PageHandler) replyAgentCallRefused(w http.ResponseWriter, refusal *pagePushRefusal, operation, workspace, crew, agent string) {
+	if h.logger != nil {
+		h.logger.Warn("pages: an agent's call was refused", "code", refusal.code, "operation", operation,
+			"workspace_id", workspace, "crew_id", crew, "agent_id", agent)
 	}
-	tokenWorkspace, tokenAgent, run, ok := internaltoken.ValidateAgentRunToken(internaltoken.DeriveAgentRunKey(h.artifactMasterToken, workspace, crew), fields[1])
-	if !ok || tokenWorkspace != workspace || tokenAgent != agent {
-		return ""
+	replyCode(w, http.StatusForbidden, refusal.code, refusal.reason)
+}
+
+// projectAgentCallingRun is the run the call's token names, or empty for a call
+// without a token. A token that does not verify for this crew and agent answers
+// the request: it is never treated as no token.
+func (h *PageHandler) projectAgentCallingRun(w http.ResponseWriter, r *http.Request, workspace, crew, agent string) (string, bool) {
+	header := strings.TrimSpace(r.Header.Get("Authorization"))
+	if header == "" {
+		return "", true
 	}
-	return run
+	fields := strings.Fields(header)
+	if len(fields) == 2 && strings.EqualFold(fields[0], "Bearer") && h.artifactMasterToken != "" && crew != "" {
+		tokenWorkspace, tokenAgent, run, ok := internaltoken.ValidateAgentRunToken(internaltoken.DeriveAgentRunKey(h.artifactMasterToken, workspace, crew), fields[1])
+		if ok && tokenWorkspace == workspace && tokenAgent == agent {
+			return run, true
+		}
+	}
+	if internalTokenIsMaster(r.Context()) {
+		return "", true
+	}
+	h.replyAgentCallRefused(w, &pagePushRefusal{code: "invalid_run_token", reason: "the agent run token does not belong to this crew and agent"},
+		"run token", workspace, crew, agent)
+	return "", false
 }
 
 // projectAgentMay decides whether the agent may open or change this page's

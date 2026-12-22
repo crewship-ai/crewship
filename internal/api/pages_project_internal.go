@@ -117,7 +117,10 @@ func (h *PageHandler) InternalProject(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	run := h.projectAgentCallingRun(r, req.WorkspaceID, req.CrewID, req.AgentID)
+	run, ok := h.projectAgentCallingRun(w, r, req.WorkspaceID, req.CrewID, req.AgentID)
+	if !ok {
+		return
+	}
 	asking, err := h.pageQuestionLive(r.Context(), req.WorkspaceID, req.CrewID, req.AgentID, run, rec.ID)
 	if err != nil {
 		replyInternalError(w, h.logger, "resolve page question", err)
@@ -132,7 +135,7 @@ func (h *PageHandler) InternalProject(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if len(actor.runs) == 0 {
-		replyCode(w, http.StatusForbidden, errCodeNoLiveRun, pageNoLiveRunText)
+		h.replyAgentCallRefused(w, &pagePushRefusal{code: errCodeNoLiveRun, reason: pageNoLiveRunText}, "project "+req.Operation, req.WorkspaceID, req.CrewID, req.AgentID)
 		return
 	}
 	access := "read"

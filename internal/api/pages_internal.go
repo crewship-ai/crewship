@@ -181,7 +181,10 @@ func (h *PageHandler) PushDataInternal(w http.ResponseWriter, r *http.Request) {
 	if !assertBoundCrewWorkspaceDB(w, r, h.db, h.logger, &req.CrewID) {
 		return
 	}
-	run := h.pagePushCallingRun(r, &req)
+	run, ok := h.pagePushCallingRun(w, r, &req)
+	if !ok {
+		return
+	}
 
 	rec, err := h.loadPage(r.Context(), req.WorkspaceID, slug)
 	if err != nil {
@@ -489,12 +492,13 @@ func (h *PageHandler) mayProduceUnattended(ctx context.Context, req internalPage
 	// against the page. Two readings of one invariant do not stay equal; they
 	// drift, and the drift is silent because each side has its own passing
 	// tests. There is one reader now.
-	if agentID := strings.TrimSpace(req.AgentID); agentID != "" &&
-		h.agentMayProduce(ctx, req.WorkspaceID, rec, agentID, panel.PanelID) {
-		return true, "", nil
+	if agentID := strings.TrimSpace(req.AgentID); agentID != "" {
+		if may, err := h.agentMayProduce(ctx, req.WorkspaceID, rec, agentID, panel.PanelID); err != nil || may {
+			return may, "", err
+		}
 	}
-	if h.crewMayProduce(ctx, req.WorkspaceID, rec, req.CrewID, panel.PanelID) {
-		return true, "", nil
+	if may, err := h.crewMayProduce(ctx, req.WorkspaceID, rec, req.CrewID, panel.PanelID); err != nil || may {
+		return may, "", err
 	}
 
 	return false, "panel " + panel.PanelID + " is produced by " + panel.producerRef() +

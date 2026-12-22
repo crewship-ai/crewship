@@ -4,9 +4,11 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 
+	"github.com/crewship-ai/crewship/internal/inbox"
 	"github.com/crewship-ai/crewship/internal/runauthority"
 )
 
@@ -72,10 +74,11 @@ func (h *PageHandler) personPushLive(ctx context.Context, tx *sql.Tx, workspace,
 	} else if err != nil {
 		return nil, err
 	}
-	if ok, reason := h.mayProduceByHand(ctx, workspace, user, rec, panel); !ok {
-		return &pagePushRefusal{reason: reason}, nil
+	ok, reason, err := h.mayProduceByHand(ctx, workspace, user, rec, panel)
+	if err != nil || ok {
+		return nil, err
 	}
-	return nil, nil
+	return &pagePushRefusal{reason: reason}, nil
 }
 
 // webhookPushLive repeats FireWebhook's decision in the transaction that stores
@@ -88,25 +91,22 @@ func (h *PageHandler) webhookPushLive(ctx context.Context, tx *sql.Tx, token str
 	if err != nil {
 		return nil, err
 	}
-	if ok, reason := h.webhookIssuerMayProduce(ctx, bind, rec, panel); !ok {
-		return &pagePushRefusal{reason: reason}, nil
+	ok, reason, err := h.webhookIssuerMayProduce(ctx, bind, rec, panel)
+	if err != nil || ok {
+		return nil, err
 	}
-	return nil, nil
+	return &pagePushRefusal{reason: reason}, nil
 }
 
 // unattendedPushMay decides a push without a person: the caller is the host, or
-// a live run of the agent (run, when its token named one); a routine writes as
+// a live run of an agent of the calling crew (run, when its token named one); a routine writes as
 // itself, unless a question about this page started it, and an agent that answers
 // one, or does work that came from the answer, does not write the page; and the
 // caller is the panel's producer or holds a grant. PushDataInternal
 // asks it before the work and again in its transaction.
 func (h *PageHandler) unattendedPushMay(ctx context.Context, req internalPagePush, run string, rec *pageRecord, panel *panelRecord) (*pagePushRefusal, error) {
-	live, err := h.agentCallLive(ctx, req.WorkspaceID, req.AgentID, run)
-	if err != nil {
-		return nil, err
-	}
-	if !live {
-		return &pagePushRefusal{code: errCodeNoLiveRun, reason: pageNoLiveRunText}, nil
+	if refusal, err := h.agentCallRefusal(ctx, req.WorkspaceID, req.CrewID, req.AgentID, run); err != nil || refusal != nil {
+		return refusal, err
 	}
 	asking, err := h.pageQuestionRoutine(ctx, req.WorkspaceID, runauthority.OriginIDFromContext(ctx), req.AuthorRunID, rec.ID)
 	if err != nil {
@@ -141,7 +141,10 @@ func (h *PageHandler) unattendedPushMay(ctx context.Context, req internalPagePus
 // push's transaction: the owner is told on another connection.
 func (h *PageHandler) replyUnattendedPushRefused(w http.ResponseWriter, r *http.Request, req internalPagePush, rec *pageRecord, panel *panelRecord, refusal *pagePushRefusal) {
 	if refusal.code != "" {
-		replyCode(w, http.StatusForbidden, refusal.code, refusal.reason)
+		h.replyAgentCallRefused(w, refusal, "push "+rec.Slug+"/"+panel.PanelID, req.WorkspaceID, req.CrewID, req.AgentID)
+		if refusal.code == errCodeNoLiveRun {
+			h.reportPushWithoutLiveRun(r.Context(), req, rec, panel)
+		}
 		return
 	}
 	h.reportUnauthorisedRoutinePush(r, req, rec, panel, refusal.reason)
@@ -150,10 +153,47 @@ func (h *PageHandler) replyUnattendedPushRefused(w http.ResponseWriter, r *http.
 
 // pagePushCallingRun is the agent run a push's token names. A container never
 // names a routine run, so what it wrote into author_run_id is dropped.
-func (h *PageHandler) pagePushCallingRun(r *http.Request, req *internalPagePush) string {
+func (h *PageHandler) pagePushCallingRun(w http.ResponseWriter, r *http.Request, req *internalPagePush) (string, bool) {
 	if internalTokenIsMaster(r.Context()) {
-		return ""
+		return "", true
 	}
 	req.AuthorRunID = ""
-	return h.projectAgentCallingRun(r, req.WorkspaceID, req.CrewID, strings.TrimSpace(req.AgentID))
+	return h.projectAgentCallingRun(w, r, req.WorkspaceID, req.CrewID, strings.TrimSpace(req.AgentID))
+}
+
+// reportPushWithoutLiveRun tells the page's owner, once per panel, that data for
+// it came from an agent that was not running: usually a script the agent left
+// behind, whose panel then goes quiet. Only a caller that may write the panel
+// while it runs is worth telling about. Insert keeps the first item, so a
+// script that retries every minute does not write another.
+func (h *PageHandler) reportPushWithoutLiveRun(ctx context.Context, req internalPagePush, rec *pageRecord, panel *panelRecord) {
+	warn := func(err error) {
+		if h.logger != nil {
+			h.logger.Warn("pages: owner notification for a push without a live run was not written",
+				"page", rec.Slug, "panel", panel.PanelID, "error", err)
+		}
+	}
+	if may, _, err := h.mayProduceUnattended(ctx, req, rec, panel); err != nil {
+		warn(err)
+		return
+	} else if !may {
+		return
+	}
+	if err := inbox.Insert(ctx, h.db, h.logger, inbox.Item{
+		WorkspaceID:  req.WorkspaceID,
+		Kind:         inbox.KindMessage,
+		SourceID:     "page-push-no-live-run:" + rec.ID + ":" + panel.PanelID,
+		TargetUserID: pageOwnerUserID(rec),
+		Title:        fmt.Sprintf("Panel %s/%s gets no data from its agent", rec.Slug, panel.PanelID),
+		BodyMD: fmt.Sprintf("An agent sent data to panel **%s** of page **%s** while none of its runs was in progress, so nothing was stored. "+
+			"This is usually a script the agent left running.\n\n"+
+			"Let a scheduled routine send the data, or have the script send it through a page webhook (`crewship page webhook create %s --panel %s`).",
+			panel.PanelID, rec.Slug, rec.Slug, panel.PanelID),
+		SenderType: "system",
+		SenderName: "Pages",
+		Priority:   "medium",
+		Payload:    map[string]any{"page": rec.Slug, "panel": panel.PanelID, "actor_agent_id": req.AgentID},
+	}); err != nil {
+		warn(err)
+	}
 }

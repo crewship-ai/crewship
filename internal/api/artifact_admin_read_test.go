@@ -115,7 +115,7 @@ func TestWorkspaceAdminPrivateReadGrantsNoWrite(t *testing.T) {
 	if h.mayEditSpec(t.Context(), ws, "reader-admin", "ADMIN", rec) || h.mayAdministerGrants(t.Context(), ws, "reader-admin", "ADMIN", rec) {
 		t.Error("ADMIN read audience became spec or grant authority over private output")
 	}
-	if ok, _ := h.mayProduce(t.Context(), ws, "reader-admin", "ADMIN", rec, &panelRecord{PanelID: "p", ProducerKind: "script"}); ok {
+	if ok, _, _ := h.mayProduce(t.Context(), ws, "reader-admin", "ADMIN", rec, &panelRecord{PanelID: "p", ProducerKind: "script"}); ok {
 		t.Error("ADMIN read audience became production authority over private output")
 	}
 	var exists bool

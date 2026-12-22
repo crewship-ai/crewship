@@ -184,7 +184,8 @@ func TestPageSaveRunToken_RunWithoutAHumanUsesTheCrewLimit(t *testing.T) {
 	}
 }
 
-// Flag off: the token, a foreign token and the requirement change nothing.
+// Flag off: the token and the requirement change nothing. A foreign token is
+// refused all the same (TestPagesAForeignRunTokenIsRefused).
 func TestPageSaveRunToken_FlagOffUnchanged(t *testing.T) {
 	g := runTokenSaveRig(t)
 	g.start(t)
@@ -204,7 +205,7 @@ func TestPageSaveRunToken_FlagOffUnchanged(t *testing.T) {
 		return out
 	}
 	var shape []string
-	for i, token := range []string{"", g.runToken, g.runToken, "agtv2.not-a-token", ""} {
+	for i, token := range []string{"", g.runToken, g.runToken, g.runToken, ""} {
 		w := g.save(t, "Flag off "+string(rune('a'+i)), token)
 		if w.Code != http.StatusCreated {
 			t.Fatalf("flag off save %d (token %q): %d %s", i, token, w.Code, w.Body)

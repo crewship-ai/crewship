@@ -164,7 +164,10 @@ func (h *PageHandler) InternalSave(w http.ResponseWriter, r *http.Request) {
 	// With the modes on, the run's own bookkeeping records the creation.
 	var makers []projectAgentRun
 	makerAgent := req.AgentID
-	id := h.projectAgentCallingRun(r, req.WorkspaceID, actorCrewID, makerAgent)
+	id, ok := h.projectAgentCallingRun(w, r, req.WorkspaceID, actorCrewID, makerAgent)
+	if !ok {
+		return
+	}
 	if run == nil && id != "" {
 		var err error
 		if makers, err = h.projectAgentRuns(r.Context(), req.WorkspaceID, makerAgent, id); err != nil {
@@ -184,7 +187,7 @@ func (h *PageHandler) InternalSave(w http.ResponseWriter, r *http.Request) {
 	if !h.assertAuthorAgentInCrewPages(w, r, req.WorkspaceID, req.CrewID, req.AgentID) {
 		return
 	}
-	if !h.requireAgentCallLive(r.Context(), w, req.WorkspaceID, makerAgent, id) {
+	if !h.requireAgentCallLive(r.Context(), w, req.WorkspaceID, actorCrewID, makerAgent, id) {
 		return
 	}
 
@@ -274,7 +277,7 @@ func (h *PageHandler) InternalSave(w http.ResponseWriter, r *http.Request) {
 	}
 	defer func() { _ = tx.Rollback() }()
 	// Asked again in the transaction that writes: the run may have ended.
-	if !h.requireAgentCallLive(context.WithValue(r.Context(), pageAuthReaderKey{}, tx), w, req.WorkspaceID, makerAgent, id) {
+	if !h.requireAgentCallLive(context.WithValue(r.Context(), pageAuthReaderKey{}, tx), w, req.WorkspaceID, actorCrewID, makerAgent, id) {
 		return
 	}
 
@@ -440,20 +443,24 @@ func (h *PageHandler) assertAuthorAgentInCrewPages(w http.ResponseWriter, r *htt
 			"agent_id requires crew_id — the authoring agent is resolved in its own crew")
 		return false
 	}
-	var found string
-	err := h.db.QueryRowContext(r.Context(),
-		`SELECT id FROM agents WHERE id = ? AND crew_id = ? AND workspace_id = ? AND deleted_at IS NULL`,
-		agentID, crewID, workspaceID).Scan(&found)
-	if err == sql.ErrNoRows {
-		replyError(w, http.StatusBadRequest, "agent_id does not name an agent in this page's authoring crew")
-		return false
-	}
+	member, err := h.agentInCrew(r.Context(), workspaceID, crewID, agentID)
 	if err != nil {
 		h.logger.Error("page save: resolve author agent", "error", err, "crew", crewID)
 		replyError(w, http.StatusInternalServerError, "Failed to resolve author agent")
 		return false
 	}
-	return true
+	if !member {
+		replyError(w, http.StatusBadRequest, "agent_id does not name an agent in this page's authoring crew")
+	}
+	return member
+}
+
+// agentInCrew reports whether agent is a live agent of the crew.
+func (h *PageHandler) agentInCrew(ctx context.Context, workspaceID, crewID, agentID string) (member bool, err error) {
+	err = h.pageAuthReader(ctx).QueryRowContext(ctx,
+		`SELECT EXISTS(SELECT 1 FROM agents WHERE id = ? AND crew_id = ? AND workspace_id = ? AND deleted_at IS NULL)`,
+		agentID, crewID, workspaceID).Scan(&member)
+	return member, err
 }
 
 // insertPageVersionAuthoredByAgent is insertPageVersion's agent-authored

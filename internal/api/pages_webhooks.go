@@ -235,7 +235,10 @@ func (h *PageHandler) CreateWebhook(w http.ResponseWriter, r *http.Request) {
 	// redundant: a token that would be refused at every fire is a credential
 	// somebody pastes into a cron and then debugs at 03:00, and refusing to
 	// mint it says so once, in the terminal of the person who can fix it.
-	if allowed, reason := h.mayProduceByHand(r.Context(), wsID, user.ID, rec, panel); !allowed {
+	if allowed, reason, err := h.mayProduceByHand(r.Context(), wsID, user.ID, rec, panel); err != nil {
+		replyInternalError(w, h.logger, "authorize page webhook", err)
+		return
+	} else if !allowed {
 		replyError(w, http.StatusForbidden,
 			"a webhook cannot hold more than the human who issued it: "+reason)
 		return

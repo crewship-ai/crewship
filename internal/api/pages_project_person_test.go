@@ -67,7 +67,7 @@ func (f *pageProjectPersonFixture) run(t *testing.T, id, person string) {
 	t.Helper()
 	payload := map[string]any{"trigger_type": "SCHEDULED", "host_admitted": true}
 	if person != "" {
-		payload = map[string]any{"trigger_type": "USER", "chat_id": "chat-" + id, "trigger_message_id": "msg-" + id,
+		payload = map[string]any{"trigger_type": "USER", "host_admitted": true, "chat_id": "chat-" + id, "trigger_message_id": "msg-" + id,
 			"human_authority": map[string]any{"user_id": person, "chat_id": "chat-" + id, "workspace_id": f.ws, "agent_id": f.agent}}
 	}
 	f.journal(t, id, "run.started", payload)

@@ -70,7 +70,7 @@ func TestAgentProposeGrantLadder(t *testing.T) {
 		if got := h.agentMayEditSpec(ctx, wsID, rec, tc.agent); got != tc.edit {
 			t.Errorf("%s edit=%v want %v", tc.agent, got, tc.edit)
 		}
-		if got := h.agentMayProduce(ctx, wsID, rec, tc.agent, "sluzby"); got != tc.produce {
+		if got, err := h.agentMayProduce(ctx, wsID, rec, tc.agent, "sluzby"); err != nil || got != tc.produce {
 			t.Errorf("%s produce=%v want %v", tc.agent, got, tc.produce)
 		}
 		if got := collaborationAgentGrantAllows(ctx, h, wsID, rec, tc.agent, false); got != tc.collabR {
