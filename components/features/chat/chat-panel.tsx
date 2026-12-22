@@ -237,6 +237,8 @@ interface ChatPanelProps {
   pageContextSlug?: string
   /** The version the question is about; the server refuses rather than reads another. */
   pageContextVersion?: number
+  /** The question about the Page was sent, or the person removed the Page: the host forgets it. */
+  onPageContextSettled?: (sessionId: string) => void
   /** A Docs proposal request (#5137): the next message asks the agent to propose on this schema-4 Doc. */
   proposalRequest?: ProposalRequestTarget
   /** Mobile-only: which panel to show full-screen. Undefined = desktop mode. */
@@ -319,7 +321,7 @@ export function ChatPanel(props: ChatPanelProps) {
 const PAGE_CONTEXT_FAILED = "The Page did not load. Retry, or remove it to send your message without it."
 const PAGE_CONTEXT_GONE = "You can no longer open this Page. Remove it to send your message without it."
 
-function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentRole, suggestedPrompts, askForms, sessionOrigin, agentMeta, sessionKind = "direct", initialInput, autoSendInitial, pageContextSlug, pageContextVersion, proposalRequest, mobilePanel, onSend, onSheetFromFile, onSheetExpandedChange, onReplySettled, onNewConversation, onMobilePanelChange, design, sessionTitle, onSessionRenamed, onOpenAttachment, onSessionAttention, onSessionRunning, onSessionHeld, recoveryStates = false, onBackToChats }: ChatPanelProps) {
+function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentRole, suggestedPrompts, askForms, sessionOrigin, agentMeta, sessionKind = "direct", initialInput, autoSendInitial, pageContextSlug, pageContextVersion, onPageContextSettled, proposalRequest, mobilePanel, onSend, onSheetFromFile, onSheetExpandedChange, onReplySettled, onNewConversation, onMobilePanelChange, design, sessionTitle, onSessionRenamed, onOpenAttachment, onSessionAttention, onSessionRunning, onSessionHeld, recoveryStates = false, onBackToChats }: ChatPanelProps) {
   const queryClient = useQueryClient()
   const suggestionPack = getSuggestions(agentRole, suggestedPrompts)
   const defaultSuggestions = suggestionPack.empty
@@ -345,6 +347,18 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
     pendingPageSendRef.current = null
     setPageContextRemoved(false)
   }, [pageContextSlug, sessionId])
+  const settlePageContext = useRef(onPageContextSettled)
+  useEffect(() => { settlePageContext.current = onPageContextSettled }, [onPageContextSettled])
+  const dropPageContext = useCallback(() => {
+    pendingPageSendRef.current = null
+    setPageContextRemoved(true)
+    settlePageContext.current?.(sessionId)
+  }, [sessionId])
+  // Leaving between an accepted send and its receipt: the question went out
+  // with its Page, so the Page does not wait here for the next message.
+  useEffect(() => () => {
+    if (pendingPageSendRef.current !== null) settlePageContext.current?.(sessionId)
+  }, [sessionId])
   useEffect(() => {
     setPageContext(null)
     setPageContextError(null)
@@ -549,6 +563,8 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
       recheckSheetConsent.current?.()
       recheckSheetConsent.current = null
     } else if (reason !== ARTIFACT_CREW_NOT_ALLOWED && reason !== SEND_REFUSED_BUSY && reason !== SEND_REFUSED && reason !== SHEET_SEND_UNCONFIRMED) return
+    // The message is back unsent, and its Page with it.
+    pendingPageSendRef.current = null
     if (reason === ARTIFACT_CREW_NOT_ALLOWED) setCrewRefusedAgent(agentId)
     setSendRefusal(previous => ({ id: (previous?.id ?? 0) + 1, code: reason, ...(message ? { message } : {}) }))
   }, [agentId])
@@ -561,10 +577,9 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
     const savedSlug = page && typeof page === "object" && "slug" in page ? page.slug : undefined
     const pending = pendingPageSendRef.current
     if (pending && savedSlug === pageContextSlug && content.startsWith(`${pending}\n\n`)) {
-      pendingPageSendRef.current = null
-      setPageContextRemoved(true)
+      dropPageContext()
     }
-  }, [pageContextSlug])
+  }, [pageContextSlug, dropPageContext])
 
   const [preparingProjectInputs, setPreparingProjectInputs] = useState(false)
   const [sharedRestrictedChat,setSharedRestrictedChat] = useState(false)
@@ -1277,7 +1292,7 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
           pageContext ? `Page: ${pageContext.name}${pageContextVersion ? ` · v${pageContextVersion}` : ""} · read only · access rechecked when sent` : "Checking Page…"}
       </span>
       {pageContextError === "failed" && <button type="button" className="rounded px-2 py-1 font-medium hover:text-foreground coarse:min-h-[44px]" onClick={() => setPageContextAttempt((n) => n + 1)} aria-label="Retry loading the Page">Retry</button>}
-      <button type="button" className="rounded px-2 py-1 text-muted-foreground hover:text-foreground coarse:min-h-[44px]" onClick={() => { pendingPageSendRef.current = null; setPageContextRemoved(true) }} aria-label="Remove Page context">Remove</button>
+      <button type="button" className="rounded px-2 py-1 text-muted-foreground hover:text-foreground coarse:min-h-[44px]" onClick={dropPageContext} aria-label="Remove Page context">Remove</button>
     </div>
   ) : null
 

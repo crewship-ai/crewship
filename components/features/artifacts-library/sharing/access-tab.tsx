@@ -4,7 +4,7 @@ import { Share2 } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { StatusPill } from "@/components/ui/status-pill"
 import type { LibraryItem } from "../library-items"
-import { ACCESS_LEVELS_DESC, accessVia, byAccess, LEVEL_TONE, lockedReason } from "./access-reason"
+import { ACCESS_LEVELS_DESC, accessSubjects, accessVia, alsoVia, LEVEL_TONE, lockedReason } from "./access-reason"
 import { ACCESS_LEVEL_LABEL, ACCESS_LEVEL_MEANING, entryKey, SharingError, sharingMessage, useAccess, useSharingHuman } from "./sharing-api"
 import { shownLabel } from "./share-controls"
 
@@ -18,8 +18,8 @@ export interface AccessTabProps {
 export function AccessTab({ workspaceId, item, onShare }: AccessTabProps) {
   const access = useAccess(workspaceId, item)
   const { humanId } = useSharingHuman()
-  const entries = [...(access.data ?? [])].sort(byAccess)
-  const groups = ACCESS_LEVELS_DESC.map(level => ({ level, entries: entries.filter(e => e.level === level) })).filter(g => g.entries.length > 0)
+  const entries = accessSubjects(access.data ?? [])
+  const groups = ACCESS_LEVELS_DESC.map(level => ({ level, entries: entries.filter(({ entry }) => entry.level === level) })).filter(g => g.entries.length > 0)
 
   return <section aria-label="Access" className="flex min-w-0 flex-col gap-3 p-3">
     <div className="flex items-center gap-2">
@@ -45,11 +45,11 @@ export function AccessTab({ workspaceId, item, onShare }: AccessTabProps) {
         </div>
         <p className="text-micro text-muted-foreground-soft">{ACCESS_LEVEL_MEANING[level]}</p>
         <ul className="flex flex-col divide-y">
-          {entries.map(entry => {
+          {entries.map(({ entry, also }, index) => {
             const locked = lockedReason(entry, item.ownedByMe === true)
-            return <li key={`${entryKey(entry)}:${entry.via}:${entry.folderSlug ?? ""}`} className="flex items-baseline gap-2 py-1.5">
+            return <li key={`${entryKey(entry)}:${index}`} className="flex items-baseline gap-2 py-1.5">
               <span className="min-w-0 flex-1 truncate text-xs">{shownLabel(entry, humanId)}</span>
-              <span className="shrink-0 text-micro text-muted-foreground">{accessVia(entry)}{entry.via === "folder" && locked ? ` · ${locked}` : ""}</span>
+              <span className="shrink-0 text-micro text-muted-foreground">{accessVia(entry)}{entry.via === "folder" && locked ? ` · ${locked}` : ""}{also.length > 0 && <span className="block text-right">{alsoVia(also)}</span>}</span>
             </li>
           })}
         </ul>

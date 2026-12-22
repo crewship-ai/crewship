@@ -82,6 +82,13 @@ Place floating chrome with `<ArtifactSlot name label>`, and use
 | `nav` | bottom left | above the tools |
 | `panel` | left column under `view` | bottom sheet, 62 % high |
 
+The name comes first in the header. The frame measures its own width
+(`headerRoom`): `full` shows every control, `short` keeps the status icon, the
+version, Edit, "…" and Share, and `least` only the status icon, "…" and Share.
+Whatever a row leaves out is in the "…" menu. Touch controls are wider, so a
+touch header becomes `short` below 1024 px and `least` below 600 px; with a
+mouse the edges are 720 and 520 px. A phone is always `least`.
+
 On a phone the header keeps only back, the title (its menu) and the status
 chip, plus Agent, Comments and ⋯. Every action is in the menu, and the drawer
 fills the screen. On a tablet the drawer covers the stage from the right.

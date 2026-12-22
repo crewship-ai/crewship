@@ -24,7 +24,7 @@ export interface SavedDocumentBody { schema: 2 | 3 | 4 | 5 | 6; rev: number; con
 type Read = DocumentViewerRead<SavedDocumentBody>
 type FailureStatus = "denied" | "unavailable" | "error"
 class ReadFailure extends Error {
-  constructor(readonly status: FailureStatus) { super("Document preview unavailable") }
+  constructor(readonly status: FailureStatus, readonly noDocument = false) { super("Document preview unavailable") }
 }
 const nonempty = (value: unknown, limit = 128): value is string => typeof value === "string" && value.trim().length > 0 && value.length <= limit
 const object = (value: unknown): value is Record<string, unknown> => Boolean(value) && typeof value === "object" && !Array.isArray(value)
@@ -64,6 +64,7 @@ export function useDocumentViewerRead({ workspaceId, chatId, currentUserId, acti
         try {
           const metadata = await readJSON(`${path}?${query}`, controller.signal)
           if (!current()) return
+          if (object(metadata) && metadata.id === pageId && metadata.has_document === false) throw new ReadFailure("unavailable", true)
           if (!object(metadata) || metadata.id !== pageId || metadata.has_document !== true || !nonempty(metadata.name, 512)) throw new ReadFailure("unavailable")
           const value = await readJSON(`${path}/document?${query}`, controller.signal)
           if (!current()) return
@@ -82,7 +83,7 @@ export function useDocumentViewerRead({ workspaceId, chatId, currentUserId, acti
             title: metadata.name, content: { schema: value.schema, rev: value.rev as number, content: value.content },
           } })
         } catch (error) {
-          if (current()) setSettled({ scopeKey, read: { status: error instanceof ReadFailure ? error.status : "error" } })
+          if (current()) setSettled({ scopeKey, read: error instanceof ReadFailure && error.noDocument ? { status: "unavailable", noDocument: true } : { status: error instanceof ReadFailure ? error.status : "error" } })
         }
       })()
     }

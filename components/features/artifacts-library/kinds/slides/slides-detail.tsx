@@ -50,10 +50,11 @@ export function SlidesBody({ workspaceId, slug, version, kind, onFrame }: { work
   const data = snapshot.data
   const status = data ? slidesFrameStatus({ ready: true, canWrite: data.can_write === true, shown: data.manifest.version, latest: data.latest_version, refreshFailed: Boolean(snapshot.error) }) : null
   const canEdit = Boolean(data && !snapshot.error && data.can_write === true)
-  const key = JSON.stringify([status, canEdit, data?.manifest.version])
+  const share = data && canEdit && data.can_share === true ? { latest: data.latest_version, shared: data.shared_version, shown: data.manifest.version } : undefined
+  const key = JSON.stringify([status, canEdit, data?.manifest.version, data?.shared_version, share])
   const report = React.useRef(onFrame); report.current = onFrame
   // eslint-disable-next-line react-hooks/exhaustive-deps -- the key holds everything reported
-  React.useEffect(() => { report.current({ canEdit, status, version: data?.manifest.version, ...(kind ? { kind } : {}) }) }, [key])
+  React.useEffect(() => { report.current({ canEdit, status, version: data?.manifest.version, share, sharedVersion: data?.shared_version, ...(kind ? { kind } : {}) }) }, [key])
   const errorStatus = (snapshot.error as { status?: number } | null)?.status
   if (snapshot.error && (errorStatus === 403 || errorStatus === 404)) return <SlidesMessage alert text={errorStatus === 403 ? "You can't open this deck. Ask the owner for access." : "This deck isn't available. It was archived, or the link points to a private version."} />
   if (!data) {

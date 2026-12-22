@@ -15,7 +15,9 @@ export interface AuthorizedDocumentView<Content> {
   content: Content
 }
 export type DocumentViewerRead<Content> =
-  | { status: "loading" | "denied" | "unavailable" | "error" }
+  | { status: "loading" | "denied" | "error" }
+  /** `noDocument`: the server says this Page holds no document at all, so trying again changes nothing. */
+  | { status: "unavailable"; noDocument?: true }
   | AuthorizedDocumentView<Content>
 
 export interface DocumentViewerProps<Content = unknown> {

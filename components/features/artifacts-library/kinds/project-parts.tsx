@@ -72,11 +72,13 @@ export function useFullScreen(target: React.RefObject<HTMLElement | null>): (() 
 /**
  * The header of a project's page (an App): its version, Comment and
  * full screen in the row, and the rest (its pages, `actions`) in the frame's
- * menu. Nothing of this is drawn over the page. On a phone all of it is in the menu.
+ * menu. Nothing of this is drawn over the page. What a narrow row has no room for is in the menu; on a phone that is all of it.
  */
 export function ProjectHeader({ parts, page, actions = [] }: { parts: ArtifactViewerParts; page: React.RefObject<HTMLElement | null>; actions?: FrameAction[] }) {
   const frame = useArtifactFrame()
-  const phone = frame?.layout === "phone"
+  const room = frame?.headerRoom ?? "full"
+  const short = room !== "full"
+  const least = room === "least"
   const fullScreen = useFullScreen(page)
   const { select, screens, screen, version } = parts
   const commentLabel = select.on ? "Stop selecting" : "Add a comment"
@@ -85,21 +87,21 @@ export function ProjectHeader({ parts, page, actions = [] }: { parts: ArtifactVi
     select.toggle()
   }
   useFrameMenu("project", [
-    ...(phone && select.available ? [{ id: "comment", label: commentLabel, icon: MessageSquarePlus, onSelect: comment }] : []),
-    ...(phone && fullScreen ? [{ id: "full-screen", label: "Open full screen", icon: Maximize2, onSelect: fullScreen }] : []),
-    ...(phone ? [{ id: "version", label: `Version: v${version.shown} · ${versionName(parts)}`, icon: History, items: !onlyShared(parts) ? [
+    ...(short && select.available ? [{ id: "comment", label: commentLabel, icon: MessageSquarePlus, onSelect: comment }] : []),
+    ...(short && fullScreen ? [{ id: "full-screen", label: "Open full screen", icon: Maximize2, onSelect: fullScreen }] : []),
+    ...(least ? [{ id: "version", label: `Version: v${version.shown} · ${versionName(parts)}`, icon: History, items: !onlyShared(parts) ? [
       { id: "latest", label: `Latest · v${version.latest}`, checked: !version.viewingOld, onSelect: () => version.pick("latest") },
       ...(version.shared > 0 && version.shared !== version.latest ? [{ id: "shared", label: `Shared · v${version.shared}`, checked: version.shown === version.shared, onSelect: () => version.pick("shared") }] : []),
     ] : [{ id: "shared", label: `Shared version · v${version.shown}`, checked: true }] }] : []),
     ...(screens.length > 1 ? [{ id: "pages", label: `Page: ${parts.labelOf(screen)}`, icon: FileCode2,
       items: screens.map(path => ({ id: path, label: parts.labelOf(path), checked: path === screen, onSelect: () => parts.setScreen(path) })) }] : []),
     ...actions,
-  ], { history: Boolean(parts.history) && !phone, comments: select.available })
+  ], { history: Boolean(parts.history) && !least, comments: select.available })
   return <>
     <ArtifactHeader place="version"><VersionMenu parts={parts} /></ArtifactHeader>
     <ArtifactHeader place="tools">
-      {select.available && <ArtifactTool icon={MessageSquarePlus} label={commentLabel} on={select.on} onClick={comment} />}
-      {fullScreen && <ArtifactTool icon={Maximize2} label="Open full screen" onClick={fullScreen} />}
+      {!short && select.available && <ArtifactTool icon={MessageSquarePlus} label={commentLabel} on={select.on} onClick={comment} />}
+      {!short && fullScreen && <ArtifactTool icon={Maximize2} label="Open full screen" onClick={fullScreen} />}
     </ArtifactHeader>
   </>
 }

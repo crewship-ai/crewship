@@ -72,13 +72,27 @@ export function messageOwnAttachments(list: ComposerAttachment[]): ComposerAttac
   return list.filter((a) => !a.owner)
 }
 
+/** The artifact an unsent question is about, in the version the person had open. */
+export interface DraftPageContext { slug: string; version?: number }
+
+/** One person's unsent message in one chat; the key `drafts` and `pageContexts` share. */
+export const composerDraftKey = (userId: string, sessionId: string) => JSON.stringify(["user", userId, sessionId])
+
 interface ComposerState {
   modelId: string | null
   drafts: Record<string, string>
+  /**
+   * Kept beside the draft and as long as it: a question typed about an
+   * artifact must not come back after a reload as an ordinary message, which
+   * would also drop the read-only mode.
+   */
+  pageContexts: Record<string, DraftPageContext>
   attachments: Record<string, ComposerAttachment[]>
   setModel: (id: string | null) => void
   setDraft: (sessionId: string, text: string) => void
   clearDraft: (sessionId: string) => void
+  setPageContext: (key: string, context: DraftPageContext) => void
+  clearPageContext: (key: string) => void
   addAttachments: (sessionId: string, items: ComposerAttachment[]) => void
   /** Patch one attachment in place — an upload finishing, failing, or being
    *  retried. In place because remove+add moves the chip to the end of the
@@ -147,6 +161,7 @@ export const useComposerStore = create<ComposerState>()(
     (set) => ({
       modelId: null,
       drafts: {},
+      pageContexts: {},
       attachments: {},
       setModel: (modelId) => set({ modelId }),
       setDraft: (sessionId, text) =>
@@ -156,6 +171,15 @@ export const useComposerStore = create<ComposerState>()(
           const next = { ...s.drafts }
           delete next[sessionId]
           return { drafts: next }
+        }),
+      setPageContext: (key, context) =>
+        set((s) => ({ pageContexts: { ...s.pageContexts, [key]: context } })),
+      clearPageContext: (key) =>
+        set((s) => {
+          if (!s.pageContexts[key]) return s
+          const next = { ...s.pageContexts }
+          delete next[key]
+          return { pageContexts: next }
         }),
       addAttachments: (sessionId, items) =>
         set((s) => ({
@@ -222,7 +246,7 @@ export const useComposerStore = create<ComposerState>()(
     {
       name: "crewship-composer",
       storage: createJSONStorage(() => localStorage),
-      partialize: (s) => ({ modelId: s.modelId, drafts: s.drafts }),
+      partialize: (s) => ({ modelId: s.modelId, drafts: s.drafts, pageContexts: s.pageContexts }),
     },
   ),
 )

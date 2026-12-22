@@ -201,3 +201,60 @@ func TestArtifactProfileSQLManifestBounds(t *testing.T) {
 		})
 	}
 }
+
+// The list says that a version declares data even when it is interactive and
+// its kind stays project, and says it only about a version the viewer may open.
+func TestArtifactHasDataFollowsTheReadableVersion(t *testing.T) {
+	h, ws, owner, call := artifactProjectFixture(t)
+	t.Setenv("CREWSHIP_ARTIFACT_DASHBOARD_DATA_ENABLED", "true")
+	hasData := func(user, role string) any {
+		t.Helper()
+		row, ok := pagesListRows(t, h, ws, user, role)["three-screens"]
+		if !ok {
+			t.Fatalf("%s does not see the artifact", user)
+		}
+		return row["artifact_has_data"]
+	}
+	create := `{"slug":"three-screens","name":"Data",` + strings.TrimPrefix(projectWithFiles(t, 0, map[string]string{"interactive.json": `{"schema_version":1}`}), "{")
+	if w := call(owner, "POST", "artifacts", create); w.Code != 201 {
+		t.Fatal(w.Code, w.Body)
+	}
+	if w := call(owner, "POST", "three-screens/artifact/share", `{"base_version":1,"version":1}`); w.Code != 200 {
+		t.Fatal(w.Code, w.Body)
+	}
+	people := map[string]string{"data-reader": "read", "data-editor": "write"}
+	for user, level := range people {
+		mustExec(t, h.db, `INSERT INTO users(id,email) VALUES(?,?)`, user, user+"@example.test")
+		mustExec(t, h.db, `INSERT INTO workspace_members(id,workspace_id,user_id,role) VALUES(?,?,?,'MEMBER')`, generateCUID(), ws, user)
+		mustExec(t, h.db, `INSERT INTO page_grants(page_id,subject_type,subject_id,level,granted_by_user_id,granted_at) SELECT id,'user',?,?,?,datetime('now') FROM pages WHERE slug='three-screens'`, user, level, owner)
+	}
+	if got := hasData(owner, "OWNER"); got != nil {
+		t.Fatalf("a version without collections: %v", got)
+	}
+	next := projectWithFiles(t, 1, map[string]string{"dashboard.json": `{"schema_version":1,"collections":["sales"]}`, "interactive.json": `{"schema_version":1}`})
+	if w := call(owner, "POST", "three-screens/artifact/versions", next); w.Code != 200 {
+		t.Fatal(w.Code, w.Body)
+	}
+	if got := hasData(owner, "OWNER"); got != true {
+		t.Fatalf("owner's latest: %v", got)
+	}
+	for user := range people {
+		if got := hasData(user, "MEMBER"); got != nil {
+			t.Fatalf("%s learned about the unshared version: %v", user, got)
+		}
+	}
+	if w := call(owner, "POST", "three-screens/artifact/share", `{"base_version":2,"version":2}`); w.Code != 200 {
+		t.Fatal(w.Code, w.Body)
+	}
+	for user := range people {
+		if got := hasData(user, "MEMBER"); got != true {
+			t.Fatalf("%s: shared version with data: %v", user, got)
+		}
+	}
+	mustExec(t, h.db, `UPDATE artifact_version_heads SET shared_version=0 WHERE workspace_id=?`, ws)
+	for user := range people {
+		if got := hasData(user, "MEMBER"); got != nil {
+			t.Fatalf("%s: nothing is shared: %v", user, got)
+		}
+	}
+}

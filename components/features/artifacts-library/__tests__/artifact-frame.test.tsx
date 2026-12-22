@@ -6,6 +6,11 @@ import {
   type CraftHostState, type FrameCapabilities, type FrameLayout,
 } from "../frame"
 
+vi.mock("@/lib/toast", () => ({ toast: { success: vi.fn(), error: vi.fn() } }))
+vi.mock("@/lib/clipboard", () => ({ copyToClipboard: vi.fn() }))
+import { toast } from "@/lib/toast"
+import { copyToClipboard } from "@/lib/clipboard"
+
 afterEach(cleanup)
 
 const caps = (over: Partial<FrameCapabilities> = {}): FrameCapabilities => ({ ...NO_FRAME_CAPABILITIES, ...over })
@@ -43,6 +48,24 @@ describe("ArtifactFrame", () => {
     await act(async () => { menu.focus(); fireEvent.keyDown(menu, { key: "Enter" }) })
     fireEvent.click(await screen.findByRole("menuitem", { name: "Ask an agent" }))
     expect(screen.getByRole("complementary", { name: "Agent" })).toBeTruthy()
+  })
+
+  it.each([true, false])("says that the link was copied, or shows it to copy by hand (copied: %s)", async copied => {
+    vi.mocked(copyToClipboard).mockResolvedValue(copied)
+    vi.mocked(toast.success).mockClear()
+    frame()
+    const menu = screen.getByRole("button", { name: "Partner brief, artifact menu" })
+    await act(async () => { menu.focus(); fireEvent.keyDown(menu, { key: "Enter" }) })
+    await act(async () => { fireEvent.click(await screen.findByRole("menuitem", { name: "Copy link" })) })
+    const link = new URL("/artifacts/page-1", window.location.origin).toString()
+    expect(copyToClipboard).toHaveBeenCalledWith(link)
+    if (copied) {
+      expect(toast.success).toHaveBeenCalledWith("Link copied")
+      expect(screen.queryByRole("textbox", { name: "Link to this artifact" })).toBeNull()
+    } else {
+      expect(toast.success).not.toHaveBeenCalled()
+      expect(await screen.findByRole("textbox", { name: "Link to this artifact" })).toHaveValue(link)
+    }
   })
 
   it("offers no Share to a person who may not share", () => {

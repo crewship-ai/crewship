@@ -34,7 +34,7 @@ import { Button } from "@/components/ui/button"
 import { useIsMobile } from "@/hooks/use-mobile"
 import { navigationAllowed } from "@/hooks/use-navigation-guard"
 import { deriveSessionTitle } from "@/lib/chat-title"
-import { useComposerStore } from "@/stores/composer-store"
+import { composerDraftKey, useComposerStore } from "@/stores/composer-store"
 import { useArtifactStore } from "@/stores/artifact-store"
 import { emitChatEvent } from "@/lib/telemetry"
 import type { BreadcrumbItem } from "@/lib/store"
@@ -448,6 +448,23 @@ function ChatClientBody() {
     pageHandoffSessionRef.current = sessionId
   }
   const pageHandoffForThisSession = pageHandoff !== null && pageHandoffSessionRef.current === sessionId
+  // From here the question and its artifact belong to the draft: they stay
+  // together until it is sent, through other chats and a reload.
+  const readerId = authSession?.data?.user?.id ?? null
+  const pageDraftKey = readerId && sessionId ? composerDraftKey(readerId, sessionId) : null
+  const keptPage = useComposerStore((s) => pageDraftKey ? s.pageContexts[pageDraftKey] : undefined)
+  const askedPage = pageHandoffForThisSession ? pageHandoff : keptPage ?? null
+  useEffect(() => {
+    if (!pageHandoffForThisSession || !pageHandoff || !pageDraftKey) return
+    const composer = useComposerStore.getState()
+    composer.setPageContext(pageDraftKey, pageHandoff)
+    if (handoffForThisSession && handoff?.draft && !composer.drafts[pageDraftKey]?.trim()) composer.setDraft(pageDraftKey, handoff.prompt)
+    setPageHandoff(null)
+  }, [pageHandoffForThisSession, pageHandoff, pageDraftKey, handoffForThisSession, handoff])
+  const handlePageContextSettled = useCallback((sid: string) => {
+    if (readerId) useComposerStore.getState().clearPageContext(composerDraftKey(readerId, sid))
+    if (pageHandoffSessionRef.current === sid) setPageHandoff(null)
+  }, [readerId])
   if (ownSession && proposalHandoff !== null && proposalHandoffSessionRef.current === null && sessionId) {
     proposalHandoffSessionRef.current = sessionId
   }
@@ -542,7 +559,8 @@ function ChatClientBody() {
       const select = () => {
         // Picked by hand while a link's prompt or artifact still waits for its
         // chat: a colleague's chat drops it, now and for the next chat opened.
-        if (push && !mayTakeHandoff(t)) { setHandoff(null); setPageHandoff(null); setProposalHandoff(null) }
+        // One that has its chat stays there, unsent, until the person returns.
+        if (push && handoffPending && !mayTakeHandoff(t)) { setHandoff(null); setPageHandoff(null); setProposalHandoff(null) }
         setAgentSlug(a.slug)
         setSessionId(t.id)
         setPickedThread({ workspaceId, agentId: a.id, thread: t })
@@ -551,7 +569,7 @@ function ChatClientBody() {
       }
       if (!push || t.id === sessionId || navigationAllowed(select)) select()
     },
-    [writeUrl, markThreadRead, workspaceId, sessionId],
+    [writeUrl, markThreadRead, workspaceId, sessionId, handoffPending],
   )
 
   /**
@@ -936,8 +954,9 @@ function ChatClientBody() {
           draft={draftConversation?.id === sessionId && !sentDraftsRef.current.has(sessionId) && !threadsByAgent[agent.id]?.some((t) => t.id === sessionId)}
           initialInput={handoffForThisSession ? handoff?.prompt : undefined}
           autoSendInitial={handoffForThisSession && !handoff?.draft}
-          pageContextSlug={pageHandoffForThisSession ? pageHandoff?.slug : undefined}
-          pageContextVersion={pageHandoffForThisSession ? pageHandoff?.version : undefined}
+          pageContextSlug={askedPage?.slug}
+          pageContextVersion={askedPage?.version}
+          onPageContextSettled={handlePageContextSettled}
           proposalRequest={proposalHandoffForThisSession ? proposalHandoff : undefined}
           design="v5"
           onSessionAttention={onSessionAttention}

@@ -42,6 +42,8 @@ export interface DesignEditorFrameState {
  /** Design is off here: the saved document is shown and nothing can be changed. */
  readOnly?: boolean
  version?: number
+ /** The version readers see, 0 for none; unknown until the versions are read. */
+ sharedVersion?: number
  connection: DesignConnection
  canEdit: boolean
  editable: boolean
@@ -564,7 +566,7 @@ export function DesignEditor({ workspaceId, slug, initialVersion, onFrameState }
  const checkpointVersion = design.save.isSuccess && !design.dirty ? (design.save.data as { version?: number } | undefined)?.version : undefined
  const historyFullNow = Boolean(reportData?.can_edit && [design.save.error, design.restore.error].some(error => (error as (Error & { status?: number }) | null)?.status === 413))
  const frameState: DesignEditorFrameState = {
-  ready: Boolean(reportData) && !design.query.isError && !design.readRevoked, ...(reportData?.read_only ? { readOnly: true } : {}), ...(version ? { version } : {}), connection: design.connection,
+  ready: Boolean(reportData) && !design.query.isError && !design.readRevoked, ...(reportData?.read_only ? { readOnly: true } : {}), ...(version ? { version } : {}), ...(design.versions.data ? { sharedVersion: design.versions.data.shared_version } : {}), connection: design.connection,
   canEdit: reportData?.can_edit === true, editable: design.editable, unsynced: Boolean(design.unsynced), checkpointPending: design.save.isPending,
   ...(checkpointVersion ? { checkpointVersion } : {}), historyFull: historyFullNow,
   peers: design.peers.map(peer => ({ clientId: peer.clientId, name: peer.name, color: peer.color })),

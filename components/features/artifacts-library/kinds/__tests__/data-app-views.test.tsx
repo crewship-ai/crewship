@@ -217,6 +217,20 @@ describe("App with data", () => {
     expect(screen.queryByRole("button", { name: /Export/ })).toBeNull()
   })
 
+  it("says nothing about the data in the chip while its static view shows none of it", async () => {
+    read.value = { pending: false, error: false, limitExceeded: false, collections, manifest: { schema_version: 1, collections: ["deals"] } }
+    const data = snapshot({ interactive: { runtime_url: "", development_same_origin: false, collections: ["deals"] },
+      manifest: { version: 4, entrypoint: "index.html", files: [...files('{"schema_version":1,"datasets":{"deals":{"mode":"fixed","sample":true}}}'), { path: "interactive.json", media_type: "application/json", content: '{"schema_version":1}' }] } })
+    const reports: (KindReport | null)[] = []
+    inFrame(<DataApp workspaceId="w" parts={parts({ data, previewKind: "interactive" })} onReport={report => reports.push(report)} />)
+    await waitFor(() => expect(reports.at(-1)?.status).toMatchObject({ key: "readonly", label: "Static view" }))
+    expect(reports.some(report => report?.status?.key === "sample")).toBe(false)
+    // The data itself is still there to read about.
+    fireEvent.click(await screen.findByRole("button", { name: "Sources" }))
+    expect(screen.getByText(/This static view does not show the app's data/)).toBeInTheDocument()
+    expect(screen.queryByText(/hover or focus a number/)).toBeNull()
+  })
+
   const files = (datasets?: string) => [
     { path: "dashboard.json", media_type: "application/json", content: '{"schema_version":1,"collections":["deals"]}' },
     ...(datasets ? [{ path: "datasets.json", media_type: "application/json", content: datasets }] : []),

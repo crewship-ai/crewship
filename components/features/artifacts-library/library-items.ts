@@ -62,6 +62,8 @@ export interface LibraryItem {
   designSystem?: boolean
   /** …and a project that runs its own scripts is an App, never Static. */
   interactive?: boolean
+  /** The server says the version this person may open declares data collections; an interactive one keeps the kind `project`. */
+  hasData?: boolean
   /** The server says whether the caller may move it; undefined on a server that does not say. */
   canMove?: boolean
   /** The caller reaches it as its owner (`reach` has `owner`). */
@@ -129,6 +131,7 @@ export function libraryItems(pages: PageView[], options: { keepOrder?: boolean }
       ...(page.hasApplication ? { hasApplication: true } : {}),
       ...(page.artifactProfile === "design_system" ? { designSystem: true } : {}),
       ...(page.artifactProfile === "interactive" ? { interactive: true } : {}),
+      ...(page.artifactHasData ? { hasData: true } : {}),
       ...(page.canMove === undefined ? {} : { canMove: page.canMove }),
       ...(page.reach?.includes("owner") ? { ownedByMe: true } : {}),
       ...(page.ownerRef?.startsWith("crew/") && page.reach?.includes(`crew:${page.ownerRef.slice(5)}`) ? { ownedByMyCrew: true } : {}),

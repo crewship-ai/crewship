@@ -76,6 +76,8 @@ describe('a browser without isolated frames',()=>{
   mock.frames=false;await mount(app)
   expect(screen.getByRole('alert')).toHaveTextContent('Sheets and Word documents open in Chrome or Edge on a computer')
   expect(screen.queryByText(/cannot be opened safely/)).not.toBeInTheDocument()
+  // Nothing was lost: no red status above the sentence that says what to do.
+  expect(screen.queryByText('Not connected')).not.toBeInTheDocument()
   expect(document.querySelector('iframe')).toBeNull();expect(client.leaseAction).not.toHaveBeenCalled()
  })
 })

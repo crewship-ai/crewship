@@ -8,7 +8,7 @@ import type { LibraryItem } from "../../../library-items"
 
 // The host is the real lease, save and admission owner; here it only shows
 // where it was asked to put its controls, and reports the status it is given.
-const state = vi.hoisted(() => ({ status: null as NativeCraftHostStatus | null, availability: { enabled: true, can_edit: true } as unknown, history: true, read: null as unknown, edit: null as LeaseEdit | null, menu: [] as CraftStatusMenuItem[] }))
+const state = vi.hoisted(() => ({ refresh: vi.fn(), status: null as NativeCraftHostStatus | null, availability: { enabled: true, can_edit: true } as unknown, history: true, read: null as unknown, edit: null as LeaseEdit | null, menu: [] as CraftStatusMenuItem[] }))
 const ready = (text: string) => ({ status: "ready", title: "Brief", content: { schema: 3, rev: 2, content: { type: "doc", text } } })
 vi.mock("@/components/features/pages/native-craft-editor-host", async () => {
   const { useEffect } = await import("react")
@@ -28,7 +28,7 @@ vi.mock("@/lib/mooring/native-read-loss", () => ({ verifyNativeReadLoss: () => P
 vi.mock("@/lib/api-fetch", () => ({ apiFetch: () => Promise.resolve({ ok: true, json: () => Promise.resolve(state.availability) }), broadcastSessionExpired: vi.fn() }))
 vi.mock("@/hooks/use-auth", () => ({ useSessionSafe: () => ({ status: "authenticated", data: { user: { id: "u1" } } }) }))
 vi.mock("@/hooks/use-document-viewer-read", () => ({
-  useDocumentViewerRead: () => ({ scopeKey: "k", refresh: vi.fn(), read: state.read }),
+  useDocumentViewerRead: () => ({ scopeKey: "k", refresh: state.refresh, read: state.read }),
 }))
 vi.mock("@/components/features/pages/document-readonly/document-readonly", () => ({ DocumentReadonly: ({ accessibleLabel, content }: { accessibleLabel: string; content: { text: string } }) => <article aria-label={accessibleLabel}>{content.text}</article> }))
 
@@ -166,8 +166,26 @@ describe("Craft body in the ArtifactFrame", () => {
     expect(screen.queryByText("second version")).toBeNull()
   })
 
-  it.each(["unavailable", "error"])("opens the editor, read-only, on a phone when a Word file has no text to reflow (%s)", async status => {
+  it.each(["unavailable", "error"])("offers another try on a phone when the text could not be read (%s), and reads it again", async status => {
     state.read = { status }
+    const view = render(<Harness kind="word" layout="phone" />)
+    fireEvent.click(await screen.findByRole("button", { name: "Try again" }))
+    expect(state.refresh).toHaveBeenCalled()
+    expect(screen.getByTestId("native-host").dataset.editorHidden).toBe("true")
+    state.read = ready("reflowed text")
+    view.rerender(<Harness kind="word" layout="phone" />)
+    expect(screen.getByRole("article", { name: "Partner brief, saved version" })).toBeInTheDocument()
+  })
+
+  it("lets a person open the editor instead when the text cannot be read", async () => {
+    state.read = { status: "error" }
+    await mount("word", "phone")
+    fireEvent.click(screen.getByRole("button", { name: "Open the full page view" }))
+    expect(screen.getByTestId("native-host").dataset.editorHidden).toBe("false")
+  })
+
+  it("opens the editor, read-only, on a phone when a Word file has no text to reflow", async () => {
+    state.read = { status: "unavailable", noDocument: true }
     await mount("word", "phone")
     expect(screen.getByTestId("native-host").dataset.editorHidden).toBe("false")
     expect(screen.getByTestId("editor-surface")).toBeVisible()
