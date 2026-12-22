@@ -353,7 +353,7 @@ func TestAskInChat_Design(t *testing.T) {
 }
 
 // A Panel Page: the agent that produces and edits it does neither while it
-// answers a question about it, and does both again afterwards.
+// answers a question about it; afterwards the question no longer stops it.
 func TestAskInChat_PanelPageIsReadOnlyWhileAnswering(t *testing.T) {
 	h, ws, crew, agent := pageInternalSaveFixture(t)
 	h.SetProjectStore(&pages.ProjectStore{Directory: t.TempDir()})
@@ -393,7 +393,8 @@ func TestAskInChat_PanelPageIsReadOnlyWhileAnswering(t *testing.T) {
 	if got := project("init"); got.Code != 200 {
 		t.Fatalf("init after the answer: %d %s", got.Code, got.Body)
 	}
-	if got := push(agent); got.Code == 403 {
+	// Whether the agent may push is again only its produce grant's business.
+	if got := push(agent); strings.Contains(got.Body.String(), "question_read_only") {
 		t.Fatalf("push after the answer: %d %s", got.Code, got.Body)
 	}
 }
