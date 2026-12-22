@@ -268,7 +268,7 @@ func (m *craftNativeAgentManager) serveToolCall(w http.ResponseWriter, r *http.R
 	store := mooring.NewNativeStore(m.human.pages.db, cfg)
 	switch input.Operation {
 	case "acquire", "read", "apply", "propose":
-		if _, err = m.sheetGate(bound.Context(), e); err != nil {
+		if _, err = m.sheetGate(bound.Context(), e, input.Operation != "read"); err != nil {
 			craftNativeDocumentError(w, err)
 			return
 		}

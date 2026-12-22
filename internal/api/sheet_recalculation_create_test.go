@@ -184,27 +184,3 @@ func TestSheetGateNewDocument(t *testing.T) {
 		})
 	}
 }
-
-// Everybody in the workspace reads the journal, so only a Sheet they may know
-// about is named there. The audit log keeps both.
-func TestSheetGateEditAnywayIsAudited(t *testing.T) {
-	for name, private := range map[string]int{"private": 1, "for the workspace": 0} {
-		t.Run(name, func(t *testing.T) {
-			rig := newGateRig(t)
-			rig.unknown = "B1"
-			rig.save(t, 0, recalculationBook(t, "", true))
-			rig.refused(t, "calculating")
-			rig.work(t)
-			mustExec(t, rig.db, `UPDATE pages SET private_audience=? WHERE id='native-page'`, private)
-			// The change of audience ends the open session.
-			rig.token, rig.session = craftNativeIssued(t, rig.d.human, rig.ctx)
-			if code := rig.decide(t, "edit_anyway", rig.state(t).Version); code != 200 {
-				t.Fatal(code)
-			}
-			var audited, chained int
-			if err := rig.db.QueryRow(`SELECT count(*), count(j.id) FROM audit_logs a LEFT JOIN journal_entries j ON j.id=a.id AND j.actor_id=a.user_id AND j.entry_hash<>'' WHERE a.action=?`, auditActionSheetEditAnyway).Scan(&audited, &chained); err != nil || audited != 1 || chained != 1-private {
-				t.Fatal(audited, chained, err)
-			}
-		})
-	}
-}

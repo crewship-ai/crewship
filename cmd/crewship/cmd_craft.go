@@ -49,12 +49,10 @@ func newCraftCommand() *cobra.Command {
 	original := &cobra.Command{Use: "original-workbook <page>", Args: cobra.ExactArgs(1), Short: "Download a legacy Sheet's original JSON", RunE: craftOriginalWorkbook}
 	original.Flags().StringP("output", "o", "-", "Write the original bytes to a private file or - for stdout")
 	craft.AddCommand(original)
-	calculation := &cobra.Command{Use: "calculation <page>", Args: cobra.ExactArgs(1), Short: "Say whether a Sheet's formula results can be used; calculate again or allow editing anyway", RunE: craftCalculation}
+	calculation := &cobra.Command{Use: "calculation <page>", Args: cobra.ExactArgs(1), Short: "Say whether a Sheet's formula results can be used; calculate again after a failure", RunE: craftCalculation}
 	calculation.Flags().Bool("retry", false, "Calculate the Sheet again after a failure")
-	calculation.Flags().Bool("edit-anyway", false, "Allow editing although some results may be wrong")
-	calculation.MarkFlagsMutuallyExclusive("retry", "edit-anyway")
 	craft.AddCommand(calculation)
-	craft.AddCommand(&cobra.Command{Use: "connect <page>", Args: cobra.ExactArgs(1), Short: "Read bounded NDJSON actions; watch keeps the lease stream alive", Long: "Read bounded NDJSON actions; watch keeps the lease stream alive.\n\nThe share action needs the page's owner: Edit rights or a workspace role exit 4. Each lease row says so in can_share.", RunE: craftConnect})
+	craft.AddCommand(&cobra.Command{Use: "connect <page>", Args: cobra.ExactArgs(1), Short: "Read bounded NDJSON actions; watch keeps the lease stream alive", Long: "Read bounded NDJSON actions; watch keeps the lease stream alive.\n\nThe share action needs the page's owner: Edit rights or a workspace role exit 4. Each lease row says so in can_share.\n\nA Sheet with formulas Crewship cannot calculate: calculation says which, edit-anyway and share-anyway accept that for the version you name. Both hold only in this connection.", RunE: craftConnect})
 	initialize := &cobra.Command{Use: "initialize <page>", Args: cobra.ExactArgs(1), Short: "Initialize an existing empty owned Page as native Word or Sheet; keep its admission in this process", RunE: craftInitialize}
 	initialize.Flags().String("application", "word", `Application to create: "word" or "sheet"`)
 	initialize.Flags().String("file", "", "Word native JSON or Sheet workbook (.xlsx/.xlsm), or - for stdin")
@@ -75,6 +73,7 @@ type craftAction struct {
 	Generation string                 `json:"generation,omitempty" yaml:"generation,omitempty"`
 	RequestID  string                 `json:"request_id,omitempty" yaml:"request_id,omitempty"`
 	ProposalID string                 `json:"proposal_id,omitempty" yaml:"proposal_id,omitempty"`
+	Version    string                 `json:"version,omitempty" yaml:"version,omitempty"`
 	Snapshot   *craftDocumentSnapshot `json:"snapshot,omitempty" yaml:"snapshot,omitempty"`
 }
 
@@ -174,6 +173,9 @@ func craftUseAdmission(cmd *cobra.Command, args []string, c *cli.Client, r *http
 		} else if a.ProposalID != "" {
 			return fmt.Errorf("invalid native action")
 		}
+		if decides := a.Action == "edit-anyway" || a.Action == "share-anyway"; decides != (a.Version != "") || decides && !craftPositiveVersion(a.Version) {
+			return fmt.Errorf("invalid native version")
+		}
 		if a.Action == "renew" || a.Action == "release" || a.Action == "handoff" || a.Action == "accept-proposal" {
 			v, err := strconv.ParseInt(a.Generation, 10, 64)
 			if err != nil || v < 1 || strconv.FormatInt(v, 10) != a.Generation {
@@ -232,6 +234,10 @@ func craftUseAdmission(cmd *cobra.Command, args []string, c *cli.Client, r *http
 			r, e = c.Post("/api/v1/pages/"+pagePathEscape(args[0])+"/craft/proposals/"+a.ProposalID+"/accept", map[string]string{"sessionId": admission.ID, "generation": a.Generation})
 		case "reject-proposal":
 			r, e = c.Post("/api/v1/pages/"+pagePathEscape(args[0])+"/craft/proposals/"+a.ProposalID+"/reject", struct{}{})
+		case "calculation":
+			r, e = c.Get("/api/v1/pages/" + pagePathEscape(args[0]) + "/craft/document/calculation")
+		case "edit-anyway", "share-anyway":
+			r, e = c.Post("/api/v1/pages/"+pagePathEscape(args[0])+"/craft/document/calculation", map[string]string{"action": strings.ReplaceAll(a.Action, "-", "_"), "version": a.Version})
 		case "watch":
 			return craftWatch(cmd, c, args[0], token)
 		default:

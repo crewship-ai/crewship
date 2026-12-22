@@ -87,6 +87,15 @@ func (m *craftNativeHTTP) issue(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	entry := &craftNativeSession{id: id, tokenHash: sha256.Sum256([]byte(token)), source: source, scope: scope, application: proof.application, pin: proof.pin, memberID: proof.memberID, memberRevision: proof.memberRevision, generations: generations, boot: boot, deadline: now + cap}
+	// The editor names its last admission when it opens again; that proves only
+	// that it is the same editor and gives no access by itself.
+	if token := r.Header.Get("X-Craft-Session"); len(token) == 64 {
+		m.mu.Lock()
+		if last := m.sessionsByHash[sha256.Sum256([]byte(token))]; last != nil && last.boot == boot && last.scope == scope && last.source.UserID == source.UserID {
+			entry.editor = last.editorID()
+		}
+		m.mu.Unlock()
+	}
 	if _, err = m.checkEntry(ctx, tx, entry, false); err != nil {
 		replyError(w, 403, "native Craft access denied")
 		return
@@ -113,7 +122,7 @@ func (m *craftNativeHTTP) issue(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// A chat session takes no edit lease, so its Sheet is checked here.
-	if canWrite && m.recalculations.gate(r.Context(), scope) != nil {
+	if canWrite && m.recalculations.gate(r.Context(), scope, sheetPersonOf(entry)) != nil {
 		canWrite, entry.realtimeWrite = false, false
 	}
 	m.mu.Lock()

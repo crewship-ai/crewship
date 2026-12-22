@@ -10,6 +10,7 @@ import {publishCraftAgentVersion,routeCraftAgentStreamEvent} from "@/lib/mooring
 
 const m=vi.hoisted(()=>({apiFetch:vi.fn(),createClient:vi.fn(),openJournal:vi.fn(),createPort:vi.fn(),registerPrivacy:vi.fn(),purge:vi.fn()}))
 import { requestSheetUndo } from "@/lib/mooring/native-undo"
+import {SheetNotCalculatedError,SheetShareUnconfirmedError} from "@/lib/mooring/sheet-calculation"
 vi.mock("@/lib/api-fetch",()=>({apiFetch:m.apiFetch,AUTH_EVENT:"unit-native-auth-retired"}))
 vi.mock("../native-craft-agent-start",()=>({NativeCraftAgentStart:(p:{enabled:boolean;holder:string|null;onStarted(id:string):void})=><button data-testid="agent-start" data-enabled={String(p.enabled)} data-holder={String(p.holder)} onClick={()=>p.onStarted("work-7")}/>}))
 vi.mock("@/lib/mooring/native-document-client",async importOriginal=>({
@@ -577,6 +578,25 @@ describe('native Word host authority and persistence',()=>{
   mount();await ready();await acquire();client.save.mockRejectedValueOnce(Error('lost ack'))
   act(()=>portOptions.at(-1)!.onChanged('final-edit','doc'));await publish()
   await screen.findByRole('alert');expect(client.share).not.toHaveBeenCalled();expect(journal.revokeRead).not.toHaveBeenCalled();expect(document.querySelector('iframe')).not.toBeNull()
+ })
+ it('asks the owner once more before sharing a version with formulas that are not calculated',async()=>{
+  const decide=vi.fn().mockResolvedValue({state:'incomplete',version:'2',canEdit:true});Object.assign(client,{decideCalculation:decide})
+  mount();await ready();await acquire();client.share.mockRejectedValueOnce(new SheetShareUnconfirmedError('Crewship cannot calculate Data!B1.'))
+  act(()=>portOptions.at(-1)!.onChanged('final-edit','doc'));await publish()
+  const ask=await screen.findByRole('alertdialog');expect(ask).toHaveTextContent('Crewship cannot calculate Data!B1.')
+  expect(client.share).toHaveBeenCalledOnce();expect(decide).not.toHaveBeenCalled()
+  fireEvent.click(within(ask).getByRole('button',{name:'Share anyway'}))
+  await screen.findByText('Shared preview · version 2')
+  expect(decide).toHaveBeenCalledExactlyOnceWith('share_anyway','2',expect.any(AbortSignal));expect(client.share).toHaveBeenCalledTimes(2)
+  expect(screen.queryByRole('alertdialog')).toBeNull()
+ })
+ it('does not share when the owner cancels, and says why another version cannot be shared',async()=>{
+  const decide=vi.fn();Object.assign(client,{decideCalculation:decide})
+  mount();await ready();await acquire();client.share.mockRejectedValueOnce(new SheetShareUnconfirmedError('Unknown function.')).mockRejectedValueOnce(new SheetNotCalculatedError('Restore it first.'))
+  act(()=>portOptions.at(-1)!.onChanged('final-edit','doc'));await publish()
+  fireEvent.click(within(await screen.findByRole('alertdialog')).getByRole('button',{name:'Cancel'}))
+  expect(screen.queryByRole('alertdialog')).toBeNull();expect(decide).not.toHaveBeenCalled();expect(client.share).toHaveBeenCalledOnce()
+  await publish();await screen.findByText('Restore it first.');expect(decide).not.toHaveBeenCalled()
  })
  it('never retries an ambiguous preview publication or changes native data',async()=>{
   mount();await ready();await acquire();client.share.mockRejectedValueOnce(Error('lost publication reply'))

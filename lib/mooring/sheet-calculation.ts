@@ -8,16 +8,21 @@ export interface SheetCalculation {
  message?:string
  /** The results do not stand in the way of editing; says nothing about the person's rights. */
  canEdit:boolean
- /** Somebody decided to edit it anyway. */
+ /** This person decided to edit it anyway, in this editor. */
  confirmed:boolean
  canRetry:boolean
  canConfirm:boolean
 }
-export type SheetCalculationAction="retry"|"edit_anyway"
+export type SheetCalculationAction="retry"|"edit_anyway"|"share_anyway"
 
 /** The Sheet cannot be edited before its formulas are calculated; `message` says why. */
 export class SheetNotCalculatedError extends Error {
  constructor(message:string){super(message);this.name="SheetNotCalculatedError"}
+}
+
+/** This version of the Sheet can be shared only after its owner says so; `message` says what is in doubt. */
+export class SheetShareUnconfirmedError extends Error {
+ constructor(message:string){super(message);this.name="SheetShareUnconfirmedError"}
 }
 
 export function parseSheetCalculation(raw:unknown):SheetCalculation{
@@ -34,4 +39,15 @@ export async function sheetNotCalculatedFrom(response:Response):Promise<SheetNot
  if(!raw||typeof raw!=="object")return null
  const {code,error}=raw as Record<string,unknown>
  return code==="calculating"||code==="not_calculated"?new SheetNotCalculatedError(typeof error==="string"?error:""):null
+}
+
+/** Why a Sheet's version was not shared because of its results, or null when it is about something else. */
+export async function sheetShareRefusedFrom(response:Response):Promise<SheetNotCalculatedError|SheetShareUnconfirmedError|null>{
+ if(response.status!==409)return null
+ const raw:unknown=await response.clone().json().catch(()=>null)
+ if(!raw||typeof raw!=="object")return null
+ const {code,error}=raw as Record<string,unknown>
+ if(typeof error!=="string"||!error)return null
+ if(code==="share_unconfirmed")return new SheetShareUnconfirmedError(error)
+ return code==="calculating"||code==="not_calculated"||code==="restore_first"?new SheetNotCalculatedError(error):null
 }

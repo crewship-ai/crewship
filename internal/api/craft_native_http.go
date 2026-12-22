@@ -27,7 +27,18 @@ type craftNativeSession struct {
 	generations craftNativeGenerations
 	boot        string
 	deadline    time.Duration
+	// editor names the editor this admission belongs to when it continues an
+	// earlier one, as after a lost connection. Read it through editorID.
+	editor string
 }
+
+func (s *craftNativeSession) editorID() string {
+	if s.editor != "" {
+		return s.editor
+	}
+	return s.id
+}
+
 type craftNativeRequest struct {
 	id, target string
 	generation int64

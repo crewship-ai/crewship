@@ -121,7 +121,13 @@ func recordCraftSheetSaved(ctx context.Context, tx *sql.Tx, s craftSheetSaved) e
 	switch s.Source {
 	case craftSheetSavedByEditor, craftSheetSavedByKeepLocal, craftSheetSavedByUndo, craftSheetSavedByAgent, craftSheetSavedByAcceptedProposal:
 		// Saved from the version before it, so what that one could not calculate is still there.
-		return carrySheetCalculation(ctx, tx, mooring.EditLeaseScope{WorkspaceID: s.WorkspaceID, ArtifactID: s.PageID}, s.Version)
+		scope := mooring.EditLeaseScope{WorkspaceID: s.WorkspaceID, ArtifactID: s.PageID}
+		if err := carrySheetCalculation(ctx, tx, scope, s.Version); err != nil {
+			return err
+		}
+		if s.AgentID == "" {
+			return carrySheetConfirmation(ctx, tx, scope, s.Version)
+		}
 	}
 	return nil
 }

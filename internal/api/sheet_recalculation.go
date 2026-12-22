@@ -148,12 +148,22 @@ const sheetVersionFrom = ` FROM artifact_version_heads h
 const sheetHeadWhere = `
 	WHERE h.content_type='gridcraft' AND f.key IN ('workbook.xlsx','workbook.xlsm')`
 
-// sweep forgets every file that is neither a Sheet's current nor its shared one.
+// sweep forgets every file that is neither a Sheet's current nor its shared one,
+// and the decisions about them. A file with formulas nobody could calculate is
+// remembered as long as a version has it: nothing in the file says so.
 func (p *sheetRecalculations) sweep(ctx context.Context) error {
-	return p.exec(ctx, `DELETE FROM sheet_recalculations WHERE NOT EXISTS(SELECT 1 FROM artifact_version_heads h
+	err := p.exec(ctx, `DELETE FROM sheet_recalculations WHERE NOT EXISTS(SELECT 1 FROM artifact_version_heads h
 		JOIN artifact_versions v ON v.workspace_id=h.workspace_id AND v.page_id=h.page_id AND v.version IN (h.latest_version,h.shared_version)
 		JOIN json_each(v.manifest_json,'$.files') f ON f.key=json_extract(v.manifest_json,'$.entry_point')`+sheetHeadWhere+`
-		AND h.page_id=sheet_recalculations.page_id AND h.workspace_id=sheet_recalculations.workspace_id AND json_extract(f.value,'$.hash')=sheet_recalculations.source_sha256)`)
+		AND h.page_id=sheet_recalculations.page_id AND h.workspace_id=sheet_recalculations.workspace_id AND json_extract(f.value,'$.hash')=sheet_recalculations.source_sha256)
+		AND (cells='[]' OR NOT EXISTS(SELECT 1 FROM artifact_versions v JOIN json_each(v.manifest_json,'$.files') f ON f.key=json_extract(v.manifest_json,'$.entry_point')
+			WHERE v.page_id=sheet_recalculations.page_id AND v.workspace_id=sheet_recalculations.workspace_id AND json_extract(f.value,'$.hash')=sheet_recalculations.source_sha256))`)
+	if err != nil {
+		return err
+	}
+	// An editor lasts a day; one that was reopened may last longer.
+	return p.exec(ctx, `DELETE FROM sheet_calculation_confirmations WHERE created_at<? OR NOT EXISTS(SELECT 1 FROM sheet_recalculations r
+		WHERE r.page_id=sheet_calculation_confirmations.page_id AND r.source_sha256=sheet_calculation_confirmations.source_sha256)`, tsformat.Format(time.Now().Add(-7*24*time.Hour)))
 }
 
 // admit records the current file as pending unless it is known already. One that
@@ -228,7 +238,10 @@ func (p *sheetRecalculations) process(ctx context.Context, job sheetRecalculatio
 		return p.finish(ctx, job, "current", "", nil)
 	case errors.Is(err, errSheetRecalculationGone), errors.Is(err, artifacts.ErrVersionConflict), errors.Is(err, artifacts.ErrVersionNotFound):
 		// Somebody saved in the meantime: this file no longer matters, the new one may.
-		if err := p.exec(ctx, `DELETE FROM sheet_recalculations WHERE page_id=? AND source_sha256=?`, job.scope.ArtifactID, job.sha256); err != nil {
+		if err := p.exec(ctx, `UPDATE sheet_recalculations SET state='failed',reason='`+sheetEarlierVersion+`' WHERE page_id=? AND source_sha256=? AND cells<>'[]'`, job.scope.ArtifactID, job.sha256); err != nil {
+			return err
+		}
+		if err := p.exec(ctx, `DELETE FROM sheet_recalculations WHERE page_id=? AND source_sha256=? AND cells='[]'`, job.scope.ArtifactID, job.sha256); err != nil {
 			return err
 		}
 		return p.admit(ctx, job.scope)
@@ -341,6 +354,19 @@ func (p *sheetRecalculations) save(ctx context.Context, store *mooring.NativeSto
 			SELECT h.page_id,b.hash,h.workspace_id,?,?,?,?,?,?`+sheetHeadFile+` AND h.page_id=? AND h.workspace_id=?
 			ON CONFLICT(page_id,source_sha256) DO UPDATE SET state=excluded.state,reason=excluded.reason,cells=excluded.cells,kept=excluded.kept,updated_at=excluded.updated_at`,
 			state, reason, sheetRecalculationList(written.Kept), len(written.Kept), now, now, job.scope.ArtifactID, job.scope.WorkspaceID)
+		if err != nil {
+			return err
+		}
+		// The file this was calculated from stays as it was, in the history or
+		// even shared: its own results are still not to be trusted.
+		if _, err = tx.ExecContext(ctx, `UPDATE sheet_recalculations SET state='failed',reason='`+sheetEarlierVersion+`',updated_at=? WHERE page_id=? AND source_sha256=?
+			AND source_sha256<>(SELECT b.hash`+sheetHeadFile+` AND h.page_id=? AND h.workspace_id=?)`, now, job.scope.ArtifactID, job.sha256, job.scope.ArtifactID, job.scope.WorkspaceID); err != nil {
+			return err
+		}
+		// Whoever decided to edit it saw the formulas without a result. When
+		// there are no others now, they are not asked again.
+		_, err = tx.ExecContext(ctx, `UPDATE sheet_calculation_confirmations SET version=?,source_sha256=(SELECT b.hash`+sheetHeadFile+` AND h.page_id=? AND h.workspace_id=?)
+			WHERE page_id=? AND source_sha256=? AND purpose='edit'`, r.Version, job.scope.ArtifactID, job.scope.WorkspaceID, job.scope.ArtifactID, job.sha256)
 		return err
 	})
 	return err
