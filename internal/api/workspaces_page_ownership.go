@@ -7,7 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"maps"
+	mapcopy "maps"
 	"net/http"
 	"strconv"
 	"strings"
@@ -362,7 +362,7 @@ func (h *WorkspaceHandler) TransferPageOwnership(w http.ResponseWriter, r *http.
 	// rights, so every transfer is audited with the transfer itself.
 	if p.Type == "workbook" {
 		record := map[string]any{"from_user_id": p.OwnerUserID, "to_user_id": body.SuccessorUserID}
-		maps.Copy(record, selfTransfer)
+		mapcopy.Copy(record, selfTransfer)
 		metadata, _ := json.Marshal(record)
 		if err = execOneRow(ctx, tx, `INSERT INTO audit_logs(id,workspace_id,user_id,action,entity_type,entity_id,metadata,created_at) VALUES(?,?,?,?,?,?,?,?)`, generateCUID(), ws, actor.ID, workbookCustodyTransferredAction, "page", id, string(metadata), tsformat.Format(time.Now())); err != nil {
 			replyInternalError(w, h.logger, "audit workbook custody transfer", err)
@@ -370,7 +370,7 @@ func (h *WorkspaceHandler) TransferPageOwnership(w http.ResponseWriter, r *http.
 		}
 	}
 	transferred := map[string]any{"page_id": id, "from_user_id": p.OwnerUserID, "to_user_id": body.SuccessorUserID, "reason": "explicit_human_transfer"}
-	maps.Copy(transferred, selfTransfer)
+	mapcopy.Copy(transferred, selfTransfer)
 	notifyTransfer, err := appendAuthorizationAudit(ctx, tx, h.journal, journal.Entry{
 		WorkspaceID: ws, Type: entryPageOwnerTransferred, ActorType: journal.ActorUser, ActorID: actor.ID,
 		Summary: "Private output ownership transferred", Payload: transferred,
