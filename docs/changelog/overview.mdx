@@ -36,6 +36,14 @@ shared link opens it again. Every old Pages address
 (`/pages`, `/pages/<slug>`, `/pages/@<id>`, `/pages?ref=<id>` and
 `/pages/craft/editor?page_id=<id>`) leads to the same `/artifacts/<id>`.
 
+<Note>
+This entry describes the release it shipped in. Since then
+`NEXT_PUBLIC_CHAT_ARTIFACT_PROJECTS`, `NEXT_PUBLIC_ARTIFACT_DASHBOARDS` and
+`NEXT_PUBLIC_ARTIFACT_SLIDES` have been removed: the browser asks the server
+what is available, so versioned projects, Dashboards and existing Slides need
+no special build.
+</Note>
+
 The artifact kinds behind it are experimental and **off by default**. A
 workspace flag, turned on for the current workspace with
 [`crewship feature-flag enable <key>`](/cli/feature-flag), or the matching

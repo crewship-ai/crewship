@@ -783,6 +783,16 @@ it.each([
   expect(screen.getByTitle(/Preview of/)).toHaveAttribute("srcdoc")
 })
 
+it("shows an interactive App's own screens when its code cannot run, without reading Dashboard data", () => {
+  const snapshot = snap()
+  snapshot.manifest.files.push({ path: "interactive.json", media_type: "application/json", content: '{"schema_version":1}' }, { path: "dashboard.json", media_type: "application/json", content: '{"schema_version":1,"collections":["sales"]}' })
+  state.snapshot.data = snapshot
+  render(<ArtifactViewerPanel />)
+  expect(screen.getByText(/This is a static view: the app.s own code can.t run here/)).toBeInTheDocument()
+  expect(screen.queryByText("Bound dashboard")).toBeNull()
+  expect(screen.getByTitle(/Preview of/)).toHaveAttribute("srcdoc")
+})
+
 it("never runs the code of an App that only has Dashboard data on, and says so", () => {
   const snapshot = snap()
   snapshot.manifest.files.find(file => file.path === "home.html")!.content += "<script>window.authorRan=true</script>"

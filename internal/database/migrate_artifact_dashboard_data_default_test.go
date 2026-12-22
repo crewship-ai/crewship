@@ -66,6 +66,18 @@ func TestArtifactDashboardDataDefaultOnRespectsExplicitChoices(t *testing.T) {
 			before: `UPDATE feature_flags SET enabled=1, updated_at='2026-11-01T10:00:00Z' WHERE key='artifact_dashboard_data'`,
 			want:   want{wsInherit: true, wsOff: false, wsOn: true},
 		},
+		{
+			// Author code runs only with both flags on: the upgrade must not start it.
+			name:   "admin turned interactive apps on and left data off",
+			before: `UPDATE feature_flags SET enabled=1, updated_at='2026-11-01T10:00:00Z' WHERE key='artifact_interactive'`,
+			want:   want{wsInherit: false, wsOff: false, wsOn: true},
+		},
+		{
+			name: "admin turned interactive apps on for one workspace",
+			before: `INSERT INTO feature_flag_overrides(id,flag_id,workspace_id,enabled)
+				SELECT 'o-interactive',id,'ws-inherit',1 FROM feature_flags WHERE key='artifact_interactive'`,
+			want: want{wsInherit: false, wsOff: false, wsOn: true},
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			db, err := Open(filepath.Join(t.TempDir(), "flags.db"))

@@ -100,6 +100,9 @@ describe("anchor quote inside the frame", () => {
   it("skips script and style subtrees", () => {
     expect(quoteOf(el(`<div id="t">A<script>var x = 1</script><style>p{}</style><b>B</b></div>`))).toBe("AB")
   })
+  it("skips what the preview removes or never shows", () => {
+    expect(quoteOf(el(`<div id="t">A<noscript>no</noscript><template>later</template><b>B</b></div>`))).toBe("AB")
+  })
   it("never truncates", () => {
     expect(quoteOf(el(`<p id="t">${"y".repeat(800)}</p>`))).toHaveLength(800)
   })

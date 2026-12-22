@@ -30,9 +30,12 @@ export function normalizeQuote(text: string): string {
   return text.replace(SPACES, " ").replace(EDGES, "")
 }
 
+const UNREAD = ["script", "style", "noscript", "iframe", "template", "noembed", "noframes", "xmp", "plaintext", "foreignobject", "annotation-xml"]
+
 /**
  * The server's anchor text, as source for the frame: every descendant text
- * node in document order, skipping <script> and <style> subtrees, joined with
+ * node in document order, skipping the subtrees of UNREAD (what the preview
+ * removes or never shows, artifactAnchorUnread on the server), joined with
  * nothing (no space between adjacent tags), then normalized. Not textContent,
  * which includes script and style text. Exported so tests run the same code.
  */
@@ -40,7 +43,7 @@ export const ANCHOR_QUOTE_SOURCE = `function quoteOf(root){
 var parts=[],sp=${JSON.stringify(SPACE)};
 (function walk(n){for(var c=n.firstChild;c;c=c.nextSibling){
   if(c.nodeType===3)parts.push(c.nodeValue);
-  else if(c.nodeType===1&&c.localName!=="script"&&c.localName!=="style")walk(c)}})(root);
+  else if(c.nodeType===1&&!/^(?:${UNREAD.join("|")})$/i.test(c.localName))walk(c)}})(root);
 return parts.join("").replace(new RegExp(sp,"g")," ").replace(new RegExp("^"+sp+"|"+sp+"$","g"),"")}`
 
 /** `CSS.escape` per CSSOM, inlined: jsdom and older engines lack it, and the selector must match what the frame posts. */
@@ -113,19 +116,25 @@ function scriptJson(value: unknown): string {
 }
 
 // Runs inside the frame in both modes: screen links become navigate messages
-// (a sandboxed frame must never leave for another URL), and the parent can
+// (a sandboxed frame must never leave for another URL), a link inside the page
+// scrolls to its target without navigating at all, and the parent can
 // ask for an element to be outlined.
 const BASE_SCRIPT = `(function(){
 var screens=__SCREENS__,current=__PATH__;
 function post(m){parent.postMessage(m,"*")}
-document.addEventListener("click",function(e){
+function toFragment(id){
+  try{id=decodeURIComponent(id)}catch(_){}
+  var el=id&&document.getElementById(id);if(el)el.scrollIntoView();else if(!id||id==="top")window.scrollTo(0,0)}
+function follow(e){
   var a=e.target,href=null;
   while(a&&a.getAttribute){href=a.getAttribute("href");if(href===null)href=a.getAttribute("xlink:href");if(href!==null)break;a=a.parentNode}
-  if(href===null||href.trim().charAt(0)==="#")return;
+  if(href===null)return;
   e.preventDefault();
+  if(/^[\\x00-\\x20]*#/.test(href)){if(e.type==="click")toFragment(href.slice(href.indexOf("#")+1));return}
   try{var u=new URL(href,"https://artifact.invalid/"+current);
     if(u.origin==="https://artifact.invalid"){var p=decodeURIComponent(u.pathname.slice(1));if(screens.indexOf(p)>=0)post({type:"${NAVIGATE_MESSAGE}",path:p})}}catch(_){}
-},true);
+}
+document.addEventListener("click",follow,true);document.addEventListener("auxclick",follow,true);
 var st=document.createElement("style");
 st.textContent="[data-crewship-highlight]{outline:2px solid #f59e0b!important;outline-offset:2px;transition:outline-color .3s}";
 (document.head||document.documentElement).appendChild(st);
@@ -219,6 +228,10 @@ export interface PreviewDocumentOptions {
 /** What the author's page can never do here, however it was written: run code, load or send anything, or leave the frame. */
 const inertPolicy = (nonce: string) => `default-src 'none'; script-src 'nonce-${nonce}'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; connect-src 'none'; frame-src 'none'; object-src 'none'; form-action 'none'; base-uri 'none'`
 
+/** Only what a URL parser itself skips may precede the #: after a no-break space the rest would be a path. */
+const FRAGMENT = /^[\0- ]*#/
+const RASTER_DATA = /^data:image\/(?:png|jpeg|gif|webp)[;,]/i
+
 /** Resolved like the browser would, so odd spellings of a scheme or host cannot pass as a path. */
 function isRelativeRef(ref: string): boolean {
   try { return new URL(ref, "https://artifact.invalid/").origin === "https://artifact.invalid" } catch { return false }
@@ -229,18 +242,19 @@ function inertHtml(html: string): string | null {
   if (typeof window === "undefined" || !DOMPurify.isSupported) return null
   const purifier = DOMPurify(window)
   // Any element can carry a link (area, SVG a, MathML), as href or xlink:href. Only a fragment, or an
-  // <a> to a path of this project, stays; the frame bridge turns the latter into a message.
+  // <a> to a path of this project, stays (and a picture inside an SVG as data); the frame bridge turns the latter into a message.
   purifier.addHook("afterSanitizeAttributes", node => {
     for (const name of ["href", "xlink:href"]) {
       const value = node.getAttribute?.(name)
-      if (value == null || value.trim().startsWith("#")) continue
+      if (value == null || FRAGMENT.test(value) || node.localName === "image" && RASTER_DATA.test(value)) continue
       node.removeAttribute(name)
       if (node.localName === "a" && isRelativeRef(value)) node.setAttribute("href", value)
     }
   })
   return purifier.sanitize(html, {
     WHOLE_DOCUMENT: true,
-    ADD_TAGS: ["style"],
+    // <use> draws an icon of this same document: the hook above leaves it fragments only.
+    ADD_TAGS: ["style", "use"],
     FORBID_TAGS: ["script", "iframe", "frame", "object", "embed", "meta", "base", "link", "template"],
     FORBID_ATTR: ["srcset", "action", "formaction", "target", "download", "ping"],
     // Comments anchor to ids such as #title, so none may be dropped as a clobbering name; no author code runs to be fooled by one.
