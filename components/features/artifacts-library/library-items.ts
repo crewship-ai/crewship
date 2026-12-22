@@ -2,8 +2,8 @@ import type { PageFolderRef, PageView } from "@/hooks/use-pages"
 
 /**
  * The kinds the library shows: each has a backend that stores and opens it.
- * A legacy Page whose body is panels is its own kind, Page, and is never
- * called a dashboard: only the server's explicit kind names a Dashboard.
+ * These are the server's words; people see the kinds of kinds.ts, where a
+ * dashboard and a legacy Page of panels are both an App.
  */
 export type LibraryKind = "project" | "dashboard" | "page" | "word" | "sheet" | "slides" | "design" | "file"
 
@@ -12,11 +12,11 @@ export type LibraryFamily = "web" | "document"
 
 /**
  * Storage kinds, labelled in the UI's words (kinds.ts): a project is a static
- * App and a legacy Page with panels an App. "Page" is never a label (#5132).
+ * App, a dashboard and a legacy Page with panels an App. "Page" is never a label (#5132).
  */
 export const LIBRARY_KINDS: { kind: LibraryKind; label: string; plural: string; family: LibraryFamily }[] = [
   { kind: "project", label: "Static app", plural: "Static apps", family: "web" },
-  { kind: "dashboard", label: "Dashboard", plural: "Dashboards", family: "web" },
+  { kind: "dashboard", label: "App", plural: "Apps", family: "web" },
   { kind: "page", label: "App", plural: "Apps", family: "web" },
   { kind: "word", label: "Word", plural: "Word", family: "document" },
   { kind: "sheet", label: "Sheet", plural: "Sheets", family: "document" },
@@ -60,7 +60,7 @@ export interface LibraryItem {
   hasApplication?: boolean
   /** The server's profile of the selected version (#5152): a design system is a Design library… */
   designSystem?: boolean
-  /** …and a project that runs its own scripts is an App, never Static and never a Dashboard. */
+  /** …and a project that runs its own scripts is an App, never Static. */
   interactive?: boolean
   /** The server says whether the caller may move it; undefined on a server that does not say. */
   canMove?: boolean
@@ -164,7 +164,7 @@ export function artifactsProjectHref(id: string, workspaceId: string, version?: 
 
 /**
  * Whether the Artifacts frame opens this item as a versioned project: an App,
- * a Dashboard or Slides. Every one of them opens in the frame, in its kind's
+ * an App or Slides. Every one of them opens in the frame, in its kind's
  * view or, while that view's build switch is off, in the project's own
  * read-only view; never on Pages. A Design is a project too, but opens in
  * its canvas, read-only while Design is off.

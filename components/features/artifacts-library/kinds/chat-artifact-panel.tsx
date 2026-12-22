@@ -14,14 +14,13 @@ import { artifactsProjectHref, libraryItems } from "../library-items"
 import { ShareDialog } from "../sharing/share-dialog"
 import type { ShareVersionState } from "../sharing/share-version"
 import { AppProjectView } from "./app/app-view"
-import { DashboardProjectView } from "./dashboard/dashboard-view"
 import { shareState, type KindReport } from "./project-parts"
 
 type Section = "history" | "comments" | null
 type Drawer = (section: Section) => void
 
 /**
- * The App or Dashboard a chat opened, in the same ArtifactFrame and kind view
+ * The App a chat opened, in the same ArtifactFrame and kind view
  * as in Artifacts, laid out for the panel's width. The viewer keeps every rule
  * and the chat keeps its own path to the agent (`sendToAgent`), so a comment is
  * sent from its card and there is no Agent tab. Slides, a design system and an
@@ -47,7 +46,7 @@ function ChatFrame({ workspaceId, target, parts, covers, onClose, drawer }: {
   const router = useRouter()
   const versions = shareState(parts)
   const files = data.manifest.files
-  // As in the library: an interactive project is an App whatever data it declares.
+  // As in the library: an App without its own code or data is Static.
   const interactive = files.some(file => file.path === "interactive.json")
   const kind = kindOf({ kind: parseDashboardManifest(files) ? "dashboard" : "project", interactive })
   const name = data.name ?? data.slug ?? target.slug
@@ -58,9 +57,7 @@ function ChatFrame({ workspaceId, target, parts, covers, onClose, drawer }: {
     statusFoot={`${KINDS[kind.kind].label}${version.shared ? ` · shared v${version.shared}` : " · not shared yet"}`}
     panel={{ onClose, covers, openHref: artifactsProjectHref(data.page_id, workspaceId) }}>
     <DrawerControl target={target} drawer={drawer} />
-    {kind.kind === "dashboard"
-      ? <DashboardProjectView workspaceId={workspaceId} parts={parts} onReport={setReport} />
-      : <AppProjectView parts={parts} onReport={setReport} />}
+    <AppProjectView workspaceId={workspaceId} parts={parts} onReport={setReport} />
     {sharing && versions && <ChatShare workspaceId={workspaceId} pageId={data.page_id} versions={versions} onClose={() => setSharing(false)} />}
   </ArtifactFrame>
 }

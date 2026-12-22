@@ -21,8 +21,8 @@ export function ArtifactKindTile({ kind, size = "md", className }: { kind: Artif
   </span>
 }
 
-/** The library's own kinds for the two storage words that are not one: a project is an App, a Page of panels a Dashboard. */
-const drawn = (kind: ArtifactKindKey): ArtifactKind => kind === "project" ? "app" : kind === "page" ? "dashboard" : kind
+/** The library's own kind for the storage words that are not one: a project, a dashboard and a Page of panels are each an App. */
+const drawn = (kind: ArtifactKindKey): ArtifactKind => kind === "project" || kind === "dashboard" || kind === "page" ? "app" : kind
 
 /** The kind's drawing at a card's size, the same one as in the library; an unconfirmed kind keeps its neutral tile. */
 export function ArtifactKindThumb({ kind }: { kind: ArtifactKindKey | null }) {

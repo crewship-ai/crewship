@@ -10,7 +10,7 @@ import { cn } from "@/lib/utils"
 import { OFFERED_KINDS, KINDS, type ArtifactKind, type KindFamily } from "./kinds"
 import { KindArt } from "./kind-art"
 import { KindTile } from "./kind-tile"
-import { effectivePins, KIND_EDITOR, lastKind, matchesKind, movePin, PIN_MAX, pushRecent, togglePin, type PinResult } from "./new-artifact-prefs"
+import { effectivePins, KIND_EDITOR, lastKind, matchesKind, movePin, offeredKind, PIN_MAX, pushRecent, togglePin, type PinResult } from "./new-artifact-prefs"
 
 /** One creatable UI kind and the creation flow it opens (see CREATE_FLOW in library-home). */
 export interface NewEntry<Flow extends string = string> { kind: ArtifactKind; flow: Flow }
@@ -35,7 +35,7 @@ export function useNewArtifactPrefs(workspaceId: string, available: readonly Art
   const [dismissed, setDismissed] = useUserPreference<boolean>("artifacts.newGuideDismissed", false)
   const key = available.join(",")
   const pins = useMemo(() => effectivePins(storedPins, available), [storedPins, key]) // eslint-disable-line react-hooks/exhaustive-deps -- key stands for available
-  const recent = useMemo(() => (Array.isArray(storedRecent) ? storedRecent : []).filter(kind => (OFFERED_KINDS as readonly string[]).includes(kind)), [storedRecent])
+  const recent = useMemo(() => (Array.isArray(storedRecent) ? storedRecent : []).flatMap(kind => offeredKind(kind) ?? []).filter((kind, at, all) => all.indexOf(kind) === at), [storedRecent])
   return {
     pins,
     recent,
@@ -275,7 +275,7 @@ export function NewArtifactButton<Flow extends string>({ entries, prefs, onNew, 
 }
 
 const GUIDE: readonly { family: KindFamily; title: string; text: string; kinds: readonly ArtifactKind[] }[] = [
-  { family: "Artifact", title: "Artifacts", text: "Pages your crew builds and keeps current.", kinds: ["app", "dashboard", "docs", "slides", "design"] },
+  { family: "Artifact", title: "Artifacts", text: "Pages your crew builds and keeps current.", kinds: ["app", "docs", "slides", "design"] },
   { family: "Craft", title: "Craft", text: "Real files. Each opens in its own editor.", kinds: ["word", "sheet", "cad", "pdf", "fig"] },
 ]
 

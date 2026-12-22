@@ -7,7 +7,7 @@ import { parseDashboardCollection, parseDashboardManifest } from "@/lib/pages/ar
 import type { ArtifactFile } from "./types"
 
 interface Scope { workspaceId: string; pageId: string; codeVersion: number; files: ArtifactFile[] }
-export const DASHBOARD_PREVIEW_LIMIT_ERROR = "Dashboard exceeds the preview data limit"
+export const DASHBOARD_PREVIEW_LIMIT_ERROR = "The app’s data exceeds the preview limit"
 export function useArtifactDashboardData({ workspaceId, pageId, codeVersion, files }: Scope) {
   const user = useSessionSafe()?.data?.user?.id ?? "", client = useQueryClient()
   const manifest = useMemo(() => parseDashboardManifest(files), [files])

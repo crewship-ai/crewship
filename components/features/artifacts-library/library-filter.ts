@@ -63,6 +63,8 @@ const ownerKey = (item: LibraryItem) => item.ownerLabel ?? OWNER_NONE
 export interface ParsedQuery {
   text: string
   kinds: ArtifactKind[]
+  /** `kind:dashboard` (and the storage word `kind:page`): Apps that show data, next to any `kinds`. */
+  dataApps?: true
   is: string[]
   owner: string[]
 }
@@ -71,9 +73,10 @@ const word = (text: string) => text.toLowerCase().replace(/\s+/g, "")
 /**
  * UI kinds by id, label and plural (`kind:apps`, `kind:design`). Older storage
  * words still work and land on the kind `kindOf` shows that storage as: a
- * project or a static app is an App (`kind:projects`), a Page with panels a
- * Dashboard. The UI words come last, so `apps` means Apps.
+ * project or a static app is an App (`kind:projects`). The UI words come last,
+ * so `apps` means every App; `dashboard` and `page` narrow to Apps with data.
  */
+const DATA_WORDS: ReadonlySet<string> = new Set(["dashboard", "dashboards", "page", "pages"])
 const KIND_WORDS = new Map<string, ArtifactKind>([
   ...LIBRARY_KINDS.flatMap(({ kind, label, plural }) => {
     const shown = kindOf({ kind, native: kind === "word" || kind === "sheet" }).kind
@@ -94,7 +97,8 @@ export function parseQuery(q: string): ParsedQuery {
     const value = raw.toLowerCase()
     if (op.toLowerCase() === "kind") {
       const kind = KIND_WORDS.get(value)
-      if (kind) parsed.kinds.push(kind)
+      if (DATA_WORDS.has(value)) parsed.dataApps = true
+      else if (kind) parsed.kinds.push(kind)
       else words.push(token)
     } else if (op.toLowerCase() === "is") parsed.is.push(value)
     else parsed.owner.push(value)
@@ -117,7 +121,7 @@ function matchesIs(item: LibraryItem, is: string): boolean {
 export function matches(item: LibraryItem, filters: LibraryFilters, skip?: "kinds" | "access" | "version" | "owners"): boolean {
   const query = parseQuery(filters.q)
   if (query.text && !item.name.toLowerCase().includes(query.text) && !item.slug.toLowerCase().includes(query.text)) return false
-  if (query.kinds.length && !query.kinds.includes(uiKind(item))) return false
+  if ((query.kinds.length || query.dataApps) && !query.kinds.includes(uiKind(item)) && !(query.dataApps && kindOf(item).data)) return false
   if (!query.is.every(is => matchesIs(item, is))) return false
   if (query.owner.length && !query.owner.some(owner => (item.ownerLabel ?? "").toLowerCase().includes(owner))) return false
   if (skip !== "kinds" && filters.kinds.length && !filters.kinds.includes(uiKind(item))) return false
@@ -214,7 +218,7 @@ export const SERVER_PAGE_SIZE = 50
 export function serverCatalogParams(filters: LibraryFilters, sort: SortKey): URLSearchParams | null {
   if (filters.view !== "all" || filters.owners.length || filters.kinds.length || sort === "kind") return null
   const query = parseQuery(filters.q)
-  if (query.kinds.length || query.is.length || query.owner.length) return null
+  if (query.kinds.length || query.dataApps || query.is.length || query.owner.length) return null
   const params = new URLSearchParams({ empty: "exclude", sort })
   if (query.text) params.set("q", query.text)
   if (filters.access.length) params.set("access", filters.access.join(","))
@@ -249,11 +253,14 @@ export function filtersFromParams(params: URLSearchParams | null | undefined): L
   if (!params) return EMPTY_FILTERS
   const view = params.get("view") as LibraryView | null
   const folder = params.get("folder")
+  const kinds = list(params.get("kind")).map(kind => kind.toLowerCase())
+  // An old link to Dashboards alone keeps its narrower list, as a search the person can see and clear.
+  const dashboards = kinds.length > 0 && kinds.every(kind => DATA_WORDS.has(kind))
   return {
     view: view && VIEWS.includes(view) && view !== "home" ? view : EMPTY_FILTERS.view,
-    q: params.get("q") ?? "",
+    q: [dashboards ? "kind:dashboard" : "", params.get("q") ?? ""].filter(Boolean).join(" "),
     // A UI kind, or an older storage word for one (`kind=project` is Apps); duplicates fold.
-    kinds: [...new Set(list(params.get("kind")).flatMap(kind => { const shown = KIND_WORDS.get(kind.toLowerCase()); return shown ? [shown] : [] }))],
+    kinds: dashboards ? [] : [...new Set(kinds.flatMap(kind => { const shown = KIND_WORDS.get(kind); return shown ? [shown] : [] }))],
     access: list(params.get("access")).filter(access => access === "private" || access === "open") as Access[],
     version: list(params.get("version")).filter(version => version === "shared" || version === "unshared" || version === "unversioned") as VersionState[],
     owners: list(params.get("owner")),

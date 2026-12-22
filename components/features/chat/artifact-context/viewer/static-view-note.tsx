@@ -15,13 +15,13 @@ export function staticReason({ data, previewKind }: Pick<ArtifactViewerParts, "d
 }
 
 /** The same for a frame's status chip: the page keeps all of its room, and the reason is one press away. */
-export const staticStatus = (noun: "app" | "dashboard", reason: string): FrameStatus => ({ key: "readonly", label: "Static view",
-  detail: `This is a static view: the ${noun}'s own code can't run here, so its buttons don't work. ${reason}` })
+export const staticStatus = (reason: string): FrameStatus => ({ key: "readonly", label: "Static view",
+  detail: `This is a static view: the app's own code can't run here, so its buttons don't work. ${reason}` })
 
 /** Said above the inert view of a project whose own code cannot run here; the fix stays one click away, for a reader who can ask for it. */
-export function StaticViewNote({ noun, reason }: { noun: "app" | "dashboard"; reason?: string }) {
+export function StaticViewNote({ reason }: { reason?: string }) {
   return <div role="status" data-static-fallback className="text-sm text-muted-foreground">
-    This is a static view: the {noun}&apos;s own code can&apos;t run here, so its buttons don&apos;t work.
+    This is a static view: the app&apos;s own code can&apos;t run here, so its buttons don&apos;t work.
     {reason && <details className="inline-block align-top"><summary className="ml-1 cursor-pointer underline underline-offset-2">Why?</summary>{reason}</details>}
   </div>
 }

@@ -72,7 +72,7 @@ function SharedScreens({ manifest, name, versionFiles }: { manifest: ArtifactMan
         {screens.map(file => <option key={file} value={file}>{labels.get(file)}</option>)}
       </select>}
     </div>
-    {inert && <StaticViewNote noun="app" />}
+    {inert && <StaticViewNote />}
     <div className="relative h-[60dvh] min-h-60 overflow-hidden rounded-card border">
       <ArtifactPreviewFrame versionFiles={versionFiles} title={`Preview of ${name}`} path={path} screens={screens} files={manifest.files}
         html={screen.content} selectMode={false} onSelect={() => {}} onNavigate={setPath} />

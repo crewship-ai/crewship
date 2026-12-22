@@ -18,7 +18,7 @@ export const PAGE_APPLICATION_CAPABILITIES: AppCapability[] = [
   { id: "actions", label: "Actions", detail: "Reads its panels and runs the routine actions they declare. Each action asks you first, and the server checks it." },
 ]
 
-/** The state of a Dashboard's panels, said once in the header. Null while it is not known. */
+/** The state of a Page's panels, said once in the header. Null while it is not known. */
 export function pageStatus(states: readonly PanelState[] | undefined): FrameStatus | null {
   if (!states?.length) return null
   const count = (state: PanelState) => states.filter(entry => entry === state).length

@@ -106,7 +106,7 @@ describe("ArtifactFrame", () => {
     expect(advice).toHaveBeenCalledTimes(2)
   })
 
-  it.each([["word", "document"], ["docs", "document"], ["sheet", "sheet"], ["slides", "deck"], ["dashboard", "dashboard"], ["app", "app"], ["design", "design"]] as const)(
+  it.each([["word", "document"], ["docs", "document"], ["sheet", "sheet"], ["slides", "deck"], ["app", "app"], ["design", "design"]] as const)(
     "asks about a %s in plain English: this %s", (kind, noun) => {
       render(<ArtifactFrame name="Item" kind={{ kind }} caps={caps({ agent: ask })} onHome={vi.fn()} layout="desktop"><p>body</p></ArtifactFrame>)
       fireEvent.click(screen.getByRole("button", { name: "Agent" }))
