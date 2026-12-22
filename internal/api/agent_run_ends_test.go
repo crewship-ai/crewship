@@ -8,6 +8,7 @@ import (
 	"github.com/crewship-ai/crewship/internal/tsformat"
 )
 
+// A run lasts to the end recorded when it started, not to its agent's limit
 // counted from the moment it was queued.
 func TestPagesRunLastsToItsRecordedEnd(t *testing.T) {
 	f := newLiveRunFixture(t)
@@ -81,6 +82,7 @@ func TestAskInChat_HoldLastsToTheRecordedEnd(t *testing.T) {
 	}
 }
 
+// Looking for the agent's live runs reads that agent's recent entries and the
 // runs with a recorded end, never the whole journal.
 func TestPagesLiveRunLookupPlan(t *testing.T) {
 	f := newLiveRunFixture(t)

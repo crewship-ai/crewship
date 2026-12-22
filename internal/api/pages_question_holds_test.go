@@ -7,6 +7,7 @@ import (
 	"github.com/crewship-ai/crewship/internal/tsformat"
 )
 
+// Deleting the message, or the whole chat, does not end the hold on the run
 // that answers it, on work handed on from it, or on a routine it started.
 func TestAskInChat_HoldOutlivesTheMessage(t *testing.T) {
 	remove := map[string]func(*testing.T, *handOnFixture){
@@ -58,6 +59,7 @@ func TestAskInChat_HoldOutlivesTheMessage(t *testing.T) {
 	}
 }
 
+// Deleting a page, its workspace or a chat without a question is not disturbed
 // by the record that is kept.
 func TestPageQuestionHoldsGoWithTheirPage(t *testing.T) {
 	f := newHandOnFixture(t)

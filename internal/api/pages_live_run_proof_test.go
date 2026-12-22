@@ -180,10 +180,6 @@ func TestPagesPushWithoutALiveRunTellsTheOwnerOnce(t *testing.T) {
 	}
 }
 
-// A run lasts to the end recorded when it started, not to its agent's limit
-// Deleting the message, or the whole chat, does not end the hold on the run
-// Deleting a page, its workspace or a chat without a question is not disturbed
-// An administrator's webhook works through their role only when it was issued
 // A right that could not be read is a server error, and nobody is reported.
 func TestPagesUnreadableRightIsNotARefusal(t *testing.T) {
 	h, spy, ws, owner, pageID := newInternalPagesFixture(t, "fleet-201")
@@ -225,5 +221,3 @@ func TestPagesUnreadableRightIsNotARefusal(t *testing.T) {
 		t.Errorf("%d notices and %d journal entries about a read that failed", n, len(spy.entries)-before)
 	}
 }
-
-// Looking for the agent's live runs reads that agent's recent entries and the

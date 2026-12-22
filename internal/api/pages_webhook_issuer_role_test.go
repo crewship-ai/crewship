@@ -5,6 +5,7 @@ import (
 	"testing"
 )
 
+// An administrator's webhook works through their role only when it was issued
 // before a role stopped being enough.
 func TestPageWebhookIssuerRoleCountsOnlyForEarlierWebhooks(t *testing.T) {
 	for name, earlier := range map[string]bool{"issued earlier": true, "issued now": false} {
