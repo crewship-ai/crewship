@@ -43,6 +43,19 @@ func TestCraftCLICalculation(t *testing.T) {
 			t.Fatal("no version:", action)
 		}
 	}
+	var acquired []byte
+	stub.OnPost(base+"/lease", func(_ *http.Request, body []byte) (int, []byte, string) {
+		acquired = body
+		return 200, []byte(`{"mine":true,"generation":"1"}`), "application/json"
+	})
+	if out, err = runPageCLI(t, `{"action":"acquire","purpose":"restore"}`+"\n", "craft", "connect", "health"); err != nil || strings.TrimSpace(string(acquired)) != `{"purpose":"restore"}` {
+		t.Fatalf("%q %v %s", out, err, acquired)
+	}
+	for _, line := range []string{`{"action":"acquire","purpose":"edit"}`, `{"action":"release","generation":"1","purpose":"restore"}`} {
+		if _, err = runPageCLI(t, line+"\n", "craft", "connect", "health"); err == nil {
+			t.Fatal("accepted:", line)
+		}
+	}
 	if out, err = runPageCLI(t, `{"action":"calculation"}`+"\n", "craft", "connect", "health"); err != nil || !strings.Contains(out, "canRetry") {
 		t.Fatalf("%q %v", out, err)
 	}

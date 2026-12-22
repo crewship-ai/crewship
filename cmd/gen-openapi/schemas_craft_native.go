@@ -27,10 +27,13 @@ func craftNativeSchemaCatalog() (map[string]DomainSchema, map[string]any) {
 	generationRequest["additionalProperties"] = false
 	handoffRequest := obj(map[string]any{"generation": generation(false), "request_id": str()}, "generation", "request_id")
 	handoffRequest["additionalProperties"] = false
+	acquireRequest := obj(map[string]any{"purpose": map[string]any{"type": "string", "enum": []string{"restore"}, "description": "Acquire the lease of a Sheet that cannot be edited because it could not be calculated. Only a restore or an import goes through with it."}})
+	acquireRequest["additionalProperties"] = false
 	schemas := map[string]any{
 		"NativeCraftHolder":            holder,
 		"NativeCraftRequest":           request,
 		"NativeCraftEmptyRequest":      empty,
+		"NativeCraftAcquireRequest":    acquireRequest,
 		"NativeCraftSessionRequest":    sessionRequest,
 		"NativeCraftGenerationRequest": generationRequest,
 		"NativeCraftHandoffRequest":    handoffRequest,
@@ -141,7 +144,7 @@ func craftNativeSchemaCatalog() (map[string]DomainSchema, map[string]any) {
 	add("POST", "/presence", "NativeCraftPresenceRequest", "NativeCraftPresence", "200", false)
 	add("GET", "/lease", "", "NativeCraftLease", "200", true)
 	for _, suffix := range []string{"/lease", "/lease/acquire"} {
-		add("POST", suffix, "NativeCraftEmptyRequest", "NativeCraftLease", "200", true)
+		add("POST", suffix, "NativeCraftAcquireRequest", "NativeCraftLease", "200", true)
 	}
 	for _, suffix := range []string{"/lease/renew", "/lease/release"} {
 		add("POST", suffix, "NativeCraftGenerationRequest", "NativeCraftLease", "200", true)

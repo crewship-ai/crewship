@@ -128,6 +128,8 @@ func recordCraftSheetSaved(ctx context.Context, tx *sql.Tx, s craftSheetSaved) e
 		if s.AgentID == "" {
 			return carrySheetConfirmation(ctx, tx, scope, s.Version)
 		}
+	case craftSheetSavedByRestore, craftSheetSavedByImport:
+		return recordSheetReplacement(ctx, tx, mooring.EditLeaseScope{WorkspaceID: s.WorkspaceID, ArtifactID: s.PageID}, s.Version)
 	}
 	return nil
 }

@@ -69,3 +69,11 @@ it("offers a reader no choice",async()=>{
  render(<Host/>);await wait()
  expect(screen.getAllByRole("button").map(button=>button.textContent)).toEqual(["Download"])
 })
+it("keeps following a restored Sheet until the server has calculated it",async()=>{
+ source.read.mockResolvedValueOnce(failure).mockResolvedValueOnce({...pending,version:"3"}).mockResolvedValueOnce({...pending,version:"3"}).mockResolvedValue(at({version:"4"}))
+ const view=render(<Host/>);await wait()
+ view.rerender(<Host refreshKey="restored"/>);await wait()
+ expect(screen.getByRole("status")).toHaveTextContent("Calculating this Sheet")
+ await wait(3000);expect(onReady).not.toHaveBeenCalled()
+ await wait(3000);expect(onReady).toHaveBeenCalledExactlyOnceWith(false)
+})

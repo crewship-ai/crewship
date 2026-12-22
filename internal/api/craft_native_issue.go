@@ -111,9 +111,10 @@ func (m *craftNativeHTTP) issue(w http.ResponseWriter, r *http.Request) {
 			if linked && now <= time.Duration(math.MaxInt64)-24*time.Hour {
 				entry.chatID = body.ChatID
 				entry.realtimeDeadline = now + 24*time.Hour
-				_, writeErr := m.checkEntry(ctx, tx, entry, true)
+				// The results are looked at below, after the transaction.
+				_, writeErr := m.checkEntry(context.WithValue(ctx, sheetCalculationBypassKey{}, true), tx, entry, true)
 				canWrite = !app.ChatSheetPreviewOnly && writeErr == nil && craftNativePersonalSpace(proof.record, source.UserID) && m.apps.in(tx).allows(ctx, entry.application, craftapps.OpStartEdit)
-				entry.realtimeWrite = canWrite
+				entry.realtimeWrite, entry.realtimeRestore = canWrite, canWrite
 			}
 		}
 	}

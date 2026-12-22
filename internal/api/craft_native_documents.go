@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log/slog"
 	"net/http"
 	"strconv"
 	"strings"
@@ -423,6 +424,14 @@ func (d *craftNativeDocumentsHTTP) mutateSnapshotFrom(w http.ResponseWriter, r *
 		d.human.apps.refuse(w, r.Context(), entry.application)
 		return
 	}
+	if s.Workbook() && (operation == "restore" || source == craftSheetSavedByImport) {
+		ctx, e := d.recalculations.replacing(r.Context(), entry.scope, sheetPersonOf(entry))
+		if e != nil {
+			craftNativeDocumentError(w, e)
+			return
+		}
+		r = r.WithContext(ctx)
+	}
 	var body craftNativeSnapshotBody
 	binary := workbookBinaryRequest(r)
 	var bodyReader io.Reader
@@ -535,7 +544,17 @@ func (d *craftNativeDocumentsHTTP) mutateSnapshotFrom(w http.ResponseWriter, r *
 			replyError(w, 400, "invalid target version")
 			return
 		}
-		receipt, e := s.RestoreRecorded(r.Context(), lease, base, target, craftSheetRecord(entry.scope, entry.application, entry.source.UserID, craftSheetSavedByRestore))
+		restore := s.RestoreRecorded
+		if entry.chatID != "" {
+			// A chat session holds no edit lease; the base version alone orders its writes.
+			if !entry.realtimeRestore || body.Generation != craftRealtimeGeneration || !s.Workbook() {
+				craftNativeDocumentError(w, errCraftNativeAccess)
+				return
+			}
+			r = r.WithContext(context.WithValue(r.Context(), craftRealtimeWriteKey{}, true))
+			restore = s.RestoreConcurrentWorkbook
+		}
+		receipt, e := restore(r.Context(), lease, base, target, craftSheetRecord(entry.scope, entry.application, entry.source.UserID, craftSheetSavedByRestore))
 		if errors.Is(e, artifacts.ErrVersionNotFound) {
 			// Write and lease authority ran first, so only the holder learns this.
 			replyError(w, 404, "native version not found")
@@ -546,10 +565,24 @@ func (d *craftNativeDocumentsHTTP) mutateSnapshotFrom(w http.ResponseWriter, r *
 			return
 		}
 		if s.Workbook() {
-			d.recalculations.replaced(r.Context(), entry.scope)
+			d.sheetReplaced(r.Context(), entry, lease)
 		}
 		writeJSON(w, 200, craftNativeRestoreResponse{Version: strconv.FormatInt(receipt.Version, 10), Durability: "node", IssuedBy: "crewship", Phase: "committed"})
 	}
+}
+
+// sheetReplaced checks a restored or imported file before the answer. While it
+// waits for its results nobody can save it, and a held lease would only keep
+// the calculation waiting, so the lease goes back.
+func (d *craftNativeDocumentsHTTP) sheetReplaced(ctx context.Context, entry *craftNativeSession, lease mooring.EditLease) {
+	if d.recalculations.replaced(ctx, entry.scope) || entry.chatID != "" {
+		return
+	}
+	if err := d.human.leases.Release(ctx, lease); err != nil {
+		slog.Default().Warn("Sheet lease after a replaced file", "error", err)
+		return
+	}
+	d.human.agentVersions.signal(entry.scope)
 }
 func (d *craftNativeDocumentsHTTP) saveSnapshot(w http.ResponseWriter, r *http.Request) {
 	d.mutateSnapshot(w, r, "save")

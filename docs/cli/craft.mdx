@@ -116,6 +116,7 @@ lease row's `can_share` says whether this connection may share.
 ```json
 {"action":"status"}
 {"action":"acquire"}
+{"action":"acquire","purpose":"restore"}
 {"action":"renew","generation":"9007199254740993"}
 {"action":"handoff","generation":"9007199254740993","request_id":"server-issued-target-request"}
 {"action":"watch"}
@@ -131,6 +132,11 @@ lease row's `can_share` says whether this connection may share.
 Each is recorded and holds only in this connection. `edit-anyway` also covers the
 versions you save here until another formula has no result; `share-anyway` covers
 one version and needs the page's owner.
+
+A Sheet that could not be calculated cannot be edited, but you can restore an
+earlier version. `acquire` with `"purpose":"restore"` takes the lease for that:
+`restore` and `import` go through with it, `save` does not. When the restored
+version has to be calculated, Crewship gives the lease back and starts.
 
 ### Version history
 

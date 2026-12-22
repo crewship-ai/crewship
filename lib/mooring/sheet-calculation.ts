@@ -12,6 +12,8 @@ export interface SheetCalculation {
  confirmed:boolean
  canRetry:boolean
  canConfirm:boolean
+ /** This person can restore an earlier version although this one cannot be edited. */
+ canRestore?:boolean
 }
 export type SheetCalculationAction="retry"|"edit_anyway"|"share_anyway"
 
@@ -29,7 +31,7 @@ export function parseSheetCalculation(raw:unknown):SheetCalculation{
  if(!raw||typeof raw!=="object"||Array.isArray(raw))throw new Error("invalid_sheet_calculation")
  const v=raw as Record<string,unknown>
  if(v.state!=="current"&&v.state!=="pending"&&v.state!=="incomplete"&&v.state!=="failed"||!validNativeVersion(v.version)||v.version==="0"||typeof v.canEdit!=="boolean")throw new Error("invalid_sheet_calculation")
- return {state:v.state,version:v.version,canEdit:v.canEdit,confirmed:v.confirmed===true,canRetry:v.canRetry===true,canConfirm:v.canConfirm===true,...(typeof v.message==="string"&&v.message?{message:v.message}:{})}
+ return {state:v.state,version:v.version,canEdit:v.canEdit,confirmed:v.confirmed===true,canRetry:v.canRetry===true,canConfirm:v.canConfirm===true,...(v.canRestore===true?{canRestore:true}:{}),...(typeof v.message==="string"&&v.message?{message:v.message}:{})}
 }
 
 /** The refusal of a 409 answer, or null when it is about something else. */

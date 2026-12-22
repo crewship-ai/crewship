@@ -1,0 +1,311 @@
+package api
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/crewship-ai/crewship/internal/mooring"
+)
+
+// put sends a restore of target or an import of file through its route.
+func (rig *gateRig) put(t *testing.T, generation string, target int64, file []byte) *httptest.ResponseRecorder {
+	t.Helper()
+	application, _ := rig.d.application("gridcraft")
+	body := craftNativeSnapshotBody{WorkspaceID: rig.wsID, PageID: "native-page", ApplicationID: "gridcraft", EnginePin: mooring.NewNativeStore(nil, application.Store).EnginePin(),
+		SessionID: rig.session, Generation: generation, BaseVersion: strconv.FormatInt(rig.head(t).LatestVersion, 10), EditorRevision: "doc-1:7"}
+	operation, handler := "restore", rig.d.restoreSnapshot
+	if file != nil {
+		body.Bytes, body.ContentHash = file, workbookHash(file)
+		operation, handler = "import", rig.d.importSnapshot
+	} else {
+		body.TargetVersion = strconv.FormatInt(target, 10)
+	}
+	r := httptest.NewRequest(http.MethodPost, "/api/v1/pages/native-page/craft/document/"+operation, workbookSnapshotReader(body)).WithContext(rig.ctx)
+	r.SetPathValue("slug", "native-page")
+	r.Header.Set("Content-Type", "application/json")
+	r.Header.Set("X-Craft-Session", rig.token)
+	w := httptest.NewRecorder()
+	handler(w, r)
+	return w
+}
+
+// changed is the current file with another cell value.
+func (rig *gateRig) changed(t *testing.T, from, to string) []byte {
+	t.Helper()
+	return craftRezip(t, rig.head(t).Manifest.Files["workbook.xlsx"].Content, func(name string, b []byte) []byte {
+		if name == "xl/worksheets/sheet1.xml" {
+			return []byte(strings.Replace(string(b), from, to, 1))
+		}
+		return b
+	}, nil)
+}
+
+// toRestore acquires the lease of a Sheet that cannot be edited.
+func (rig *gateRig) toRestore(t *testing.T) string {
+	t.Helper()
+	w := rig.lease("acquire", `{"purpose":"restore"}`)
+	var view struct {
+		Generation string `json:"generation"`
+		Mine       bool   `json:"mine"`
+	}
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &view) != nil || !view.Mine {
+		t.Fatalf("acquire to restore: %d %s", w.Code, w.Body)
+	}
+	return view.Generation
+}
+
+// restart drops everything the server only had in memory and does what the
+// worker does when it starts.
+func (rig *gateRig) restart(t *testing.T) {
+	t.Helper()
+	for len(rig.p.queue) > 0 {
+		<-rig.p.queue
+	}
+	rig.p.queued.Clear()
+	if err := rig.p.sweep(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if err := rig.p.drain(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (rig *gateRig) records(t *testing.T) (n int) {
+	t.Helper()
+	if err := rig.db.QueryRow(`SELECT count(*) FROM sheet_recalculations`).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
+func TestSheetReplacementRestoresAHealthyVersionAfterTheSweep(t *testing.T) {
+	rig := newGateRig(t)
+	rig.save(t, 0, recalculationBook(t, "<v>42</v>", false))
+	generation := rig.acquired(t)
+	rig.edit(t, generation, "<v>21</v>", "<v>22</v>")
+	if err := rig.p.sweep(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if n := rig.records(t); n != 1 {
+		t.Fatalf("%d records after the sweep, want only the current file's", n)
+	}
+	if w := rig.put(t, generation, 1, nil); w.Code != 200 {
+		t.Fatalf("restore: %d %s", w.Code, w.Body)
+	}
+	rig.expect(t, 3, "current", "")
+	// The same editor goes on under the same lease.
+	rig.edit(t, generation, "<v>21</v>", "<v>23</v>")
+	if rig.calls != 0 {
+		t.Fatalf("a healthy file was calculated %d times", rig.calls)
+	}
+}
+
+func TestSheetReplacementRestoresTheUploadedFile(t *testing.T) {
+	for name, forget := range map[string]string{
+		"known":                       "",
+		"from before the records":     `DELETE FROM sheet_recalculations WHERE state='failed'`,
+		"nothing recorded about any":  `DELETE FROM sheet_recalculations`,
+		"the calculation had stopped": `UPDATE sheet_recalculations SET reason='attempts',attempts=3 WHERE state='failed'`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			rig := newGateRig(t)
+			rig.save(t, 0, recalculationBook(t, "<v>0</v>", true))
+			rig.refused(t, "calculating")
+			rig.work(t)
+			rig.expect(t, 2, "current", "")
+			generation := rig.acquired(t)
+			if forget != "" {
+				mustExec(t, rig.db, forget)
+			}
+			if w := rig.put(t, generation, 1, nil); w.Code != 200 {
+				t.Fatalf("restore: %d %s", w.Code, w.Body)
+			}
+			// Recorded with the version, so nothing depends on this process.
+			rig.expect(t, 3, "pending", "")
+			if w := rig.tryEdit(t, generation, "<v>21</v>", "<v>22</v>"); w.Code != 409 || !strings.Contains(w.Body.String(), "calculating") {
+				t.Fatalf("a save over the restored file: %d %s", w.Code, w.Body)
+			}
+			if got := rig.state(t); got.State != "pending" || got.CanEdit || got.Version != "3" {
+				t.Fatalf("%+v", got)
+			}
+			rig.restart(t) // also shows that the lease was given back
+			rig.expect(t, 4, "current", "")
+			if got := rig.state(t); !got.CanEdit {
+				t.Fatalf("%+v", got)
+			}
+		})
+	}
+}
+
+func TestSheetReplacementRestoresAVersionWithAnUnknownFunction(t *testing.T) {
+	rig := newUnknownRig(t)
+	rig.save(t, 2, recalculationBook(t, "<v>42</v>", false))
+	generation := rig.acquired(t)
+	rig.edit(t, generation, "<v>21</v>", "<v>22</v>")
+	if err := rig.p.sweep(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if w := rig.put(t, generation, 2, nil); w.Code != 200 {
+		t.Fatalf("restore: %d %s", w.Code, w.Body)
+	}
+	rig.expect(t, 5, "incomplete", "functions")
+	if got := rig.state(t); got.CanEdit || !got.CanConfirm || !got.CanRestore {
+		t.Fatalf("%+v", got)
+	}
+	if code := rig.decide(t, "edit_anyway", "5"); code != 200 {
+		t.Fatal(code)
+	}
+	rig.acquired(t)
+}
+
+// Restoring is the way out of a Sheet that could not be calculated.
+func TestSheetReplacementRestoresOverAFailure(t *testing.T) {
+	for _, reason := range []string{"timeout", "engine", "attempts", "storage", "unreadable", "invalid"} {
+		t.Run(reason, func(t *testing.T) {
+			rig := newGateRig(t)
+			rig.save(t, 0, recalculationBook(t, "<v>42</v>", false))
+			rig.save(t, 1, recalculationBook(t, "<v>0</v>", true))
+			rig.refused(t, "calculating")
+			mustExec(t, rig.db, `UPDATE sheet_recalculations SET state='failed',reason=?`, reason)
+			rig.refused(t, CraftSheetReasonNotCalculated)
+			if got := rig.state(t); got.State != "failed" || !got.CanRestore {
+				t.Fatalf("%+v", got)
+			}
+			generation := rig.toRestore(t)
+			// That lease changes nothing for an ordinary save.
+			if w := rig.tryEdit(t, generation, "<v>21</v>", "<v>22</v>"); w.Code != 409 || !strings.Contains(w.Body.String(), CraftSheetReasonNotCalculated) {
+				t.Fatalf("a save: %d %s", w.Code, w.Body)
+			}
+			if w := rig.put(t, generation, 1, nil); w.Code != 200 {
+				t.Fatalf("restore: %d %s", w.Code, w.Body)
+			}
+			rig.expect(t, 3, "current", "")
+			rig.edit(t, rig.acquired(t), "<v>21</v>", "<v>22</v>")
+		})
+	}
+}
+
+func TestSheetReplacementImportsOverASheet(t *testing.T) {
+	rig := newGateRig(t)
+	rig.save(t, 0, recalculationBook(t, "<v>42</v>", false))
+	generation := rig.acquired(t)
+	if w := rig.put(t, generation, 0, rig.changed(t, "<v>21</v>", "<v>22</v>")); w.Code != 200 {
+		t.Fatalf("a healthy file: %d %s", w.Code, w.Body)
+	}
+	rig.expect(t, 2, "current", "")
+}
+
+func TestSheetReplacementImportsOverAFailure(t *testing.T) {
+	rig := newGateRig(t)
+	rig.save(t, 0, recalculationBook(t, "<v>0</v>", true))
+	rig.refused(t, "calculating")
+	mustExec(t, rig.db, `UPDATE sheet_recalculations SET state='failed',reason='timeout'`)
+	if w := rig.put(t, rig.toRestore(t), 0, rig.changed(t, "<v>21</v>", "<v>22</v>")); w.Code != 200 {
+		t.Fatalf("import: %d %s", w.Code, w.Body)
+	}
+	rig.expect(t, 2, "pending", "")
+	rig.result = 44
+	rig.restart(t)
+	rig.expect(t, 3, "current", "")
+	if !strings.Contains(recalculationPart(t, rig.head(t).Manifest.Files["workbook.xlsx"].Content, "xl/worksheets/sheet1.xml"), "<v>44</v>") {
+		t.Fatal("the imported file was not calculated")
+	}
+}
+
+// An import over a Sheet keeps its workbook, so what cannot be calculated in it stays known.
+func TestSheetReplacementImportKeepsTheUnknownFunction(t *testing.T) {
+	rig := newUnknownRig(t)
+	if w := rig.put(t, rig.toRestore(t), 0, rig.changed(t, "<v>21</v>", "<v>22</v>")); w.Code != 200 {
+		t.Fatalf("import: %d %s", w.Code, w.Body)
+	}
+	rig.expect(t, 3, "pending", "")
+	rig.restart(t)
+	rig.expect(t, 3, "incomplete", "functions")
+	rig.refused(t, CraftSheetReasonNotCalculated)
+}
+
+func TestSheetReplacementKeepsTheOtherRules(t *testing.T) {
+	rig := newGateRig(t)
+	rig.save(t, 0, recalculationBook(t, "<v>42</v>", false))
+	rig.save(t, 1, recalculationBook(t, "<v>0</v>", true))
+	t.Run("not while it is being calculated", func(t *testing.T) {
+		if w := rig.lease("acquire", `{"purpose":"restore"}`); w.Code != 409 || !strings.Contains(w.Body.String(), "calculating") {
+			t.Fatal(w.Code, w.Body)
+		}
+	})
+	mustExec(t, rig.db, `UPDATE sheet_recalculations SET state='failed',reason='timeout'`)
+	t.Run("only to restore", func(t *testing.T) {
+		for operation, body := range map[string]string{"acquire": `{"purpose":"edit"}`, "release": `{"generation":"1","purpose":"restore"}`} {
+			if w := rig.lease(operation, body); w.Code != 400 {
+				t.Fatal(operation, w.Code, w.Body)
+			}
+		}
+	})
+	t.Run("not without the lease", func(t *testing.T) {
+		if w := rig.put(t, "1", 1, nil); w.Code != 409 {
+			t.Fatal(w.Code, w.Body)
+		}
+	})
+	generation := rig.toRestore(t)
+	t.Run("not under somebody else's lease", func(t *testing.T) {
+		other := rig.open(t, "")
+		if w := other.lease("acquire", `{"purpose":"restore"}`); w.Code != 409 {
+			t.Fatal(w.Code, w.Body)
+		}
+		if w := other.put(t, generation, 1, nil); w.Code != 409 {
+			t.Fatal(w.Code, w.Body)
+		}
+	})
+	if got := rig.head(t).LatestVersion; got != 2 {
+		t.Fatalf("a refused restore wrote version %d", got)
+	}
+}
+
+// A current file that counted as an earlier version was never calculated and
+// offered no way to ask for it.
+func TestSheetGateCalculatesAnEarlierVersionThatIsCurrentAgain(t *testing.T) {
+	rig := newGateRig(t)
+	rig.save(t, 0, recalculationBook(t, "<v>0</v>", true))
+	rig.refused(t, "calculating")
+	mustExec(t, rig.db, `UPDATE sheet_recalculations SET state='failed',reason='earlier_version'`)
+	rig.restart(t)
+	if got := rig.state(t); got.State != "pending" || got.CanEdit {
+		t.Fatalf("%+v", got)
+	}
+	rig.refused(t, "calculating")
+	rig.work(t)
+	rig.expect(t, 2, "current", "")
+	rig.acquired(t)
+}
+
+// A Sheet opened from a chat has no edit lease.
+func TestSheetReplacementRestoresInAChatSession(t *testing.T) {
+	s := newSheetITScenario(t, sitWorkbook(sitCells{"A1": "one"}, sitCells{"A1": "other"}))
+	s.send("Look at the Sheet", true)
+	admission := s.realtimeAdmission()
+	saved := s.humanSaveWith(admission.SessionToken, admission.Generation, "1", sitWorkbook(sitCells{"A1": "two"}, sitCells{"A1": "other"}), "chat-restore", "", map[string]string{"X-Craft-Touched": `["'L'!A1"]`})
+	if saved.Code != 200 || s.head() != 2 {
+		t.Fatalf("save: %d %s", saved.Code, saved.Body)
+	}
+	restore := func(generation string) *httptest.ResponseRecorder {
+		body, _ := json.Marshal(craftNativeSnapshotBody{WorkspaceID: s.f.a.WorkspaceID, PageID: "sheet-own", ApplicationID: "gridcraft", EnginePin: mooring.NewNativeStore(nil, s.store).EnginePin(),
+			SessionID: admission.SessionID, Generation: generation, BaseVersion: "2", TargetVersion: "1"})
+		return s.humanRequest(http.MethodPost, string(body), admission.SessionToken, nil, s.m.documents.restoreSnapshot)
+	}
+	if w := restore("2"); w.Code != 403 || s.head() != 2 {
+		t.Fatalf("another generation: %d %s", w.Code, w.Body)
+	}
+	if w := restore("1"); w.Code != 200 || s.head() != 3 {
+		t.Fatalf("restore: %d %s", w.Code, w.Body)
+	}
+	if got := s.headSheets(admission.SessionToken)["L"]["A1"]; got != "one" {
+		t.Fatalf("restored %q", got)
+	}
+	if w := restore("1"); w.Code != 409 || s.head() != 3 {
+		t.Fatalf("over a newer version: %d %s", w.Code, w.Body)
+	}
+}

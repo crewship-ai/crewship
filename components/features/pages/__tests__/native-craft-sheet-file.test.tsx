@@ -44,8 +44,11 @@ const {createGridcraftNativePort}=await vi.importActual<typeof import('@/lib/moo
 const workbook=new Uint8Array([0x50,0x4b,3,4,1,2,3])
 const vacant={can_edit:true,holder:null,mine:false,generation:null,can_write:false,acquired_at:null,expires_at:null,handoff_requested_by:[]}
 let refuseFile=false,refuse:Array<{code:string;count:number}>|null,wires:NativeStructuredPort[],revision:string,sent:Array<Record<string,unknown>>,opened:{calculated:boolean;warnings:Array<{code:string;count:number}>},adapters:NativeEditorPort[],seen:GridcraftNativePortOptions[]
+// What the server says about the formula results; undefined: this server cannot say.
+let calculation:ReturnType<typeof vi.fn<NonNullable<NativeDocumentClient['calculation']>>>|undefined
 function makeClient(format:'xlsx'|'xlsm'){
  return {
+  ...(calculation?{calculation}:{}),restore:vi.fn<NativeDocumentClient['restore']>(),
   open:vi.fn().mockResolvedValue({sessionId:'diagnostic-session',applicationId:'gridcraft'}),
   read:vi.fn().mockResolvedValue({version:'3',bytes:workbook,applicationId:'gridcraft',...(serverBuild?{engineBuild:serverBuild}:{}),format,fileName:`Plan.${format}`,size:String(workbook.length),contentHash:'sha256:'+'0'.repeat(64),enginePin:'a'.repeat(64),editorBundle:'b'.repeat(64),editorURL:`https://editor.example/b/${'b'.repeat(64)}/index.html`,quota:{usedBytes:'1',limitBytes:'9999',warning:false,retention:'keep-all'}}),
   lease:vi.fn().mockResolvedValue(vacant),leaseAction:vi.fn<NativeDocumentClient['leaseAction']>(async()=>vacant),
@@ -94,7 +97,7 @@ beforeEach(()=>{
  vi.spyOn(webcrypto.subtle,'digest').mockImplementation((algorithm,data)=>{const hash=digest(algorithm,data);hashes.push(hash);return hash})
  // No network here: a draft key the journal might ask for is simply not given.
  network=vi.fn(async()=>new Response(null,{status:404}));vi.stubGlobal('fetch',network)
- cellValues.fail=false;refuse=null;refuseFile=false;leaveRef=undefined;realtimeCapabilities=false;adoptRefusal=undefined;adoptDelay=0;executed=null;wires=[];revision='1';sent=[];adapters=[];seen=[];opened={calculated:false,warnings:[]}
+ calculation=undefined;cellValues.fail=false;refuse=null;refuseFile=false;leaveRef=undefined;realtimeCapabilities=false;adoptRefusal=undefined;adoptDelay=0;executed=null;wires=[];revision='1';sent=[];adapters=[];seen=[];opened={calculated:false,warnings:[]}
  mock.journal.mockResolvedValue({persist:vi.fn(),confirm:vi.fn(),discardRecovered:vi.fn(),recovery:vi.fn().mockResolvedValue([]),onRetire:vi.fn(()=>()=>{}),close:vi.fn(),revokeRead:vi.fn().mockResolvedValue(undefined),eraseOwnRow:vi.fn()})
  mock.legacy.mockImplementation(()=>{throw Error('a workbook file never opens through the native JSON port')})
  mock.gridcraft.mockImplementation((options:GridcraftNativePortOptions)=>{
@@ -882,6 +885,42 @@ describe('saving a workbook file',()=>{
 })
 
 // In the panel beside the chat everything but the grid is one compact bar.
+describe('a Sheet that could not be calculated',()=>{
+ const versions:NativeVersionList={currentVersion:'3',truncated:false,versions:['3','2'].map(version=>({version,createdAt:`2026-01-0${version}T00:00:00Z`,author:{actorId:'human',kind:'human',displayName:'Editor'},current:version==='3',format:'xlsx'}))}
+ const failure={state:'failed' as const,version:'3',canEdit:false,confirmed:false,canRetry:false,canConfirm:false,message:'Crewship cannot calculate this Sheet.'}
+ const openHistory=async()=>{fireEvent.click(screen.getByRole('button',{name:'Version history (2)'}));await settle(100)}
+ it('can still be restored to an earlier version, with a lease taken only for that',async()=>{
+  calculation=vi.fn<NonNullable<NativeDocumentClient['calculation']>>().mockResolvedValue({...failure,canRestore:true})
+  await mount('xlsx',undefined,undefined,undefined,versions)
+  client.leaseAction.mockResolvedValueOnce({...vacant,can_edit:false,holder:{actor_id:'user:diagnostic-human',display_name:'QA',kind:'human'},mine:true,generation:'7'})
+  client.restore.mockResolvedValue({version:'4',durability:'node',issuedBy:'crewship',phase:'committed'})
+  const first=client
+  await openHistory()
+  fireEvent.click(screen.getByRole('button',{name:'Restore'}));fireEvent.click(screen.getByRole('button',{name:'Restore as a new version'}));await settle()
+  expect(first.leaseAction).toHaveBeenNthCalledWith(1,'acquire',{purpose:'restore'},expect.any(AbortSignal))
+  expect(first.restore).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({generation:'7',baseVersion:'3',targetVersion:'2'}),expect.any(AbortSignal))
+  expect(first.leaseAction).toHaveBeenNthCalledWith(2,'release',{generation:'7'},expect.any(AbortSignal))
+  expect(mock.client.mock.calls.length,'the Sheet opens again').toBeGreaterThan(1)
+  expect(screen.queryByRole('alert')).toBeNull()
+ })
+ it('says when a restore was not confirmed and gives the lease back',async()=>{
+  calculation=vi.fn<NonNullable<NativeDocumentClient['calculation']>>().mockResolvedValue({...failure,canRestore:true})
+  await mount('xlsx',undefined,undefined,undefined,versions)
+  client.leaseAction.mockResolvedValueOnce({...vacant,can_edit:false,holder:{actor_id:'user:diagnostic-human',display_name:'QA',kind:'human'},mine:true,generation:'7'})
+  client.restore.mockRejectedValue(Error('lost'))
+  await openHistory()
+  fireEvent.click(screen.getByRole('button',{name:'Restore'}));fireEvent.click(screen.getByRole('button',{name:'Restore as a new version'}));await settle()
+  expect(screen.getByRole('alert')).toHaveTextContent('Restoring the version was not confirmed.')
+  expect(client.leaseAction).toHaveBeenLastCalledWith('release',{generation:'7'},expect.any(AbortSignal))
+  expect(mock.client).toHaveBeenCalledOnce()
+ })
+ it('offers no restore to somebody who may not edit it',async()=>{
+  calculation=vi.fn<NonNullable<NativeDocumentClient['calculation']>>().mockResolvedValue(failure)
+  await mount('xlsx',undefined,undefined,undefined,versions);await openHistory()
+  expect(screen.getByRole('button',{name:'Restore'})).toBeDisabled()
+ })
+})
+
 describe('a Sheet beside the chat, with one bar above the grid',()=>{
  let bar:HTMLElement
  beforeEach(()=>{bar=document.createElement('div');bar.setAttribute('data-testid','panel-bar');document.body.append(bar)})

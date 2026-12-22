@@ -287,6 +287,17 @@ describe('native lease actions while the application is turned off',()=>{
  })
 })
 
+it('acquires a Sheet that could not be calculated only to restore it, and says why a restore waits',async()=>{
+ const {SheetNotCalculatedError}=await import('./sheet-calculation')
+ const send=vi.fn().mockResolvedValueOnce(new Response(JSON.stringify({session_token:'b'.repeat(64),session_id:'public-session',application_id:'gridcraft',page_id:'page'})))
+  .mockResolvedValueOnce(new Response('{}')).mockResolvedValue(new Response(JSON.stringify({code:'calculating',error:'Calculating this Sheet.'}),{status:409}))
+ const client=createNativeDocumentClient({workspaceId:'ws',pageId:'page',fetch:send});await client.open(signal())
+ await client.leaseAction('acquire',{purpose:'restore'},signal())
+ expect(JSON.parse(send.mock.calls[1]![1].body)).toEqual({purpose:'restore'})
+ await expect(client.leaseAction('release',{generation:'1',purpose:'restore'},signal())).rejects.toThrow('invalid_native_lease_action')
+ await expect(client.restore({workspaceId:'ws',pageId:'page',applicationId:'gridcraft',enginePin:'a'.repeat(64),sessionId:'public-session',generation:'1',baseVersion:'2',targetVersion:'1'},signal())).rejects.toBeInstanceOf(SheetNotCalculatedError)
+})
+
 describe('native Sheet xlsx export',()=>{
  const opened=()=>new Response(JSON.stringify({session_token:'a'.repeat(64),session_id:'session',application_id:'gridcraft',page_id:'page'}),{status:201})
  const xlsx=(headers:Record<string,string>)=>new Response(new Uint8Array([0x50,0x4b,3,4]),{status:200,headers:{'Content-Type':'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',...headers}})

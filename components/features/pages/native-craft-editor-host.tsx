@@ -37,7 +37,7 @@ import {takeUnreleasedCreation} from "@/lib/mooring/creation-custody"
 import {decideCraftAgentLeaseWanted,subscribeCraftAgentLeaseWanted,type CraftAgentAdoptOutcome,type CraftAgentEditorTarget,type CraftAgentLeaseWanted} from "@/lib/mooring/craft-agent-tools"
 import {createGridCraftAgentTarget,GRID_AGENT_ADOPTED} from "@/lib/mooring/craft-agent-grid"
 import {handoverRequest,createWordCraftAgentTarget,wordImportDropped,WORD_AGENT_RELOAD,WORD_AGENT_WAITING,type WordDroppedMarkup} from "@/lib/mooring/craft-agent-word"
-import {SheetNotCalculatedError,SheetShareUnconfirmedError} from "@/lib/mooring/sheet-calculation"
+import {SheetNotCalculatedError,SheetShareUnconfirmedError,type SheetCalculation} from "@/lib/mooring/sheet-calculation"
 import {SheetCalculationMark,SheetCalculationNotice,useSheetCalculation,type SheetCalculationSource} from "./sheet-calculation-notice"
 import {HandoverBar,WordImportDroppedNotice} from "./native-craft-word-notices"
 import {LEASE_LABELS,NativeCraftLeaseBar,TAKE_OVER_HINT,useNativeLeaseStatus,type LeaseEdit,type NativeCraftLeaseAction,type NativeCraftLeaseView,type PlaceLease} from "./native-craft-lease-bar"
@@ -129,6 +129,8 @@ const SAVED_VALUES_NOTE='The values are the ones saved in the file. They update 
 /** What the saved values mean, in one sentence. */
 const SAVED_VALUES_HINT='Values come from the saved file and are recalculated after your first change.'
 export const WORKBOOK_IDLE_MS=10_000
+/** A Sheet opened from a chat has no edit lease; the server gives every such session this generation. */
+const REALTIME_GENERATION='1'
 export function workbookFile(snapshot:NativeDocumentSnapshot,fallbackName?:string):{format:'xlsx'|'xlsm',fileName:string}|null{
  const named=snapshot as NativeDocumentSnapshot&{format?:unknown;fileName?:unknown}
  if(snapshot.applicationId!=='gridcraft'||(named.format!=='xlsx'&&named.format!=='xlsm'))return null
@@ -290,6 +292,7 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
  const stopAgent=React.useRef<()=>void>(()=>{})
  // The client of this editor, handed on when it opens again; and the version its owner is asked about before sharing.
  const lastClient=React.useRef<ReturnType<typeof createNativeDocumentClient>|null>(null),[shareAsk,setShareAsk]=React.useState<{version:string;message:string}>()
+ const uncalculated=React.useRef<SheetCalculation|undefined>(undefined)
  const calculationSource=React.useRef<SheetCalculationSource|null>(null),[calculationAsked,setCalculationAsked]=React.useState(0),[calculationStatus,setCalculationStatus]=React.useState<NativeCraftHostStatus['calculation']>(),editAfterOpen=React.useRef(false)
  const history=React.useRef<{load:(signal:AbortSignal)=>Promise<NativeVersionList|null>;loadVersion:(version:string,signal:AbortSignal)=>Promise<NativeVersionDocument>;restore:(version:string)=>void}>({load:async()=>null,loadVersion:async()=>{throw Error('native_editor_closed')},restore:()=>{}}),[historyKey,setHistoryKey]=React.useState(0),[openedVersion,setOpenedVersion]=React.useState<string>()
  const [sheetHistoryOpen,setSheetHistoryOpen]=React.useState(false)
@@ -1846,19 +1849,48 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
   calculationSource.current={read:async signal=>{if(!client.calculation)throw Error('sheet_calculation_unavailable');return client.calculation(signal)},decide:async(action,version,signal)=>{if(!client.decideCalculation)throw Error('sheet_calculation_unavailable');return client.decideCalculation(action,version,signal)}}
   history.current={load:signal=>client.versions(signal),loadVersion:(version,signal)=>client.version(version,signal),restore:target=>{void(async()=>{
    const r=current
+   if(r&&!r.writable&&uncalculated.current?.canRestore){await restoreUncalculated(r,uncalculated.current.version,target);return}
    if(dead||networkRetired||transition||acquiring||!r?.ready||viewNow.can_edit!==true||!owns(viewNow,r.generation)||!r.writable)return
    transition=true;setBusy(true);setError(undefined)
+   let restored=false
    try{
     if(!await flushBeforeTransfer(r)||!r.ackedVersion||!owns(viewNow,r.generation))throw Error('restore_save_unconfirmed')
     await client.restore({workspaceId,pageId,applicationId:sessionApplication!,enginePin:r.enginePin,sessionId,generation:r.generation,baseVersion:r.ackedVersion,targetVersion:target},lifetime.signal)
+    restored=true
     if(!await retireWrite(r))return
-    if(realtimeSheet)await reopenRealtimeAfterMutation();else{transition=false;await acquire()}
-   }catch{
+    if(realtimeSheet){await reopenRealtimeAfterMutation();if(!dead)setCalculationAsked(n=>n+1)}else{transition=false;await acquire()}
+   }catch(cause){
     if(dead)return
+    // Restored; its totals are calculated first. The Sheet opens again as a reader and the notice follows it.
+    if(restored&&cause instanceof AcquireFailure&&cause.inner instanceof SheetNotCalculatedError){setReopened(n=>n+1);return}
     if(r.writable&&owns(viewNow,r.generation)&&r.phase?.phase!=='read-only')resumeViewing(r)
     setError('Restoring the version was not confirmed. The document and the local draft are kept.')
    }finally{transition=false;if(!dead){setBusy(false);setHistoryKey(n=>n+1)}}
   })()}}
+  // The way out of a Sheet that could not be calculated: nobody edits it, so the lease is taken only for the restore.
+  async function restoreUncalculated(r:Runtime,version:string,target:string){
+   if(dead||networkRetired||transition||acquiring||!r.ready||!live(r))return
+   transition=true;setBusy(true);setError(undefined)
+   let generation:string|undefined,restored=false
+   try{
+    if(realtimeSheet)generation=REALTIME_GENERATION
+    else{
+     const taken=leaseView(await client.leaseAction('acquire',{purpose:'restore'},lifetime.signal))
+     if(!taken.mine||!taken.generation)throw Error('lease_not_current')
+     generation=taken.generation
+    }
+    await client.restore({workspaceId,pageId,applicationId:sessionApplication!,enginePin:r.enginePin,sessionId,generation,baseVersion:version,targetVersion:target},lifetime.signal)
+    restored=true
+   }catch{
+    if(!dead)setError('Restoring the version was not confirmed. The document is kept.')
+   }
+   // The server gave it back already when the restored version has to be calculated.
+   if(generation&&!realtimeSheet&&!dead)await releaseUnused(generation)
+   transition=false
+   if(dead)return
+   setBusy(false);setHistoryKey(n=>n+1);setCalculationAsked(n=>n+1)
+   if(restored)setReopened(n=>n+1)
+  }
   // Whether the administrator has this application off right now: a hand-over
   // would be refused, and the writer must not retire for it (#5381). Unknown is no.
   const appOffNow=async():Promise<string|null>=>{
@@ -2090,18 +2122,19 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
  const calculationKind=!calculation.state?undefined:calculation.state.confirmed?'confirmed' as const:calculation.state.canEdit?undefined:calculation.state.state==='pending'?'calculating' as const:'blocked' as const,calculationText=calculation.state?.message
  React.useEffect(()=>setCalculationStatus(calculationKind?{state:calculationKind,...(calculationText?{message:calculationText}:{})}:undefined),[calculationKind,calculationText])
  const notCalculated=calculation.state&&!calculation.state.canEdit?calculation.state:undefined
+ uncalculated.current=notCalculated
  const mayDownload=readVerified&&!retainedBuffer&&!connectionRetired&&applicationId==='gridcraft'&&exportRefused?.reason!=='forbidden'
  const downloadBlocked=exporting||(exportRefused?.reason==='too_large'&&exportRefused.version===(savedVersion??openedVersion??''))
  const savedValues=Boolean(openedFile&&readVerified&&!connectionRetired&&!openedFile.calculated)
  const historyInSheetPanel=Boolean(realtimeSheet&&toolbar)
  const historyReady=readVerified&&historyKey>0&&!connectionRetired
- const restoreHint=realtimeSheet
+ const restoreHint=notCalculated?.state==='pending'?'You can restore a version when this Sheet is calculated.':realtimeSheet
   ? view.can_edit===true?'Editing must be ready before you can restore a version.':'You need permission to edit this Sheet to restore a version.'
   : view.can_edit===true?'Choose Edit to restore a version.':'Only the person editing the document now can restore a version.'
  const versionHistory=historyReady?<NativeCraftVersionHistory embedded={historyInSheetPanel||Boolean(placeHistory)}
   load={signal=>history.current.load(signal)} loadVersion={(version,signal)=>history.current.loadVersion(version,signal)}
   scope={{humanId,workspaceId,pageId}} refreshKey={`${historyKey}:${savedVersion??''}`}
-  canRestore={view.can_edit===true&&ownsEditor} restoreHint={restoreHint} pending={busy}
+  canRestore={view.can_edit===true&&ownsEditor||notCalculated?.canRestore===true} restoreHint={restoreHint} pending={busy}
   onRestore={version=>history.current.restore(version)}/>:null
  const mayEditLease=readVerified&&!retainedBuffer&&view.can_edit===true&&!connectionRetired&&!notCalculated&&!(appOff&&!view.mine)
  // "Edit anyway" starts editing itself once the Sheet is open again.
