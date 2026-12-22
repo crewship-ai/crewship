@@ -780,7 +780,14 @@ owner on 2026-11-13.
    Whatever the flag says, a container creates a page, pushes a panel or uses
    the project tool only while the agent has a run in progress: the run its
    token names or, without a token, any run of that agent. Otherwise the answer
-   is 403 `no_live_run`. A run without a person works with the crew's authority
+   is 403 `no_live_run`. The agent must belong to the calling crew (403
+   `agent_not_in_crew`), and a token that does not verify is refused (403
+   `invalid_run_token`), never read as no token. Only a run whose start the host
+   admitted counts. It lasts until its end is recorded, at most until the limit
+   it got when its process started (`agent_run_ends`: the step's or the agent's,
+   without the time spent waiting); a run without that record counts by its
+   agent's limit and 15 minutes. A refusal is logged, and for a panel push the
+   page's owner gets one inbox message per panel. A run without a person works with the crew's authority
    when the host recorded what started it. A panel push checks this and the
    producer again in the transaction that stores the data.
 9. **Only a run started by the human's own message carries a human.** A plain
@@ -1740,7 +1747,8 @@ bound to exactly one panel — so a leaked token can write one panel and nothing
 The webhook is a `produce` grant in a different coat, and it obeys every rule that grant does:
 issued only by a human, rate limited per panel, revocable, and every write journalled with the
 token id as the actor. A token works only while its issuer is an active member of the workspace
-(not suspended, not restricted) and may still push the panel. While the issuer is not active, the
+(not suspended, not restricted) and may still push the panel by hand, for which a workspace role
+is not enough; tokens issued before migration `20261222140000` keep the role. While the issuer is not active, the
 token list shows it with `live: false`; it is not revoked and works again when their standing
 returns.
 

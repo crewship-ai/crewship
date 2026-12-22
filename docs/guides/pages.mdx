@@ -1177,7 +1177,15 @@ declared producer for a panel may push its payload — see
 [`crewship page set`](/cli/page#crewship-page-set). For a `script` or `webhook`
 panel, the page's owner may push by hand too. Anyone else, a workspace ADMIN or
 OWNER included, needs a `produce` grant to push by hand or to issue a webhook
-for the panel. Webhooks an administrator issued earlier keep working.
+for the panel. The webhook needs the same each time it is called: when the
+person who issued it loses the grant or the page, it stops writing. Webhooks
+issued before the update that brought this rule keep working through their
+issuer's ADMIN or OWNER role; issue a new one to put them under the rule.
+
+An agent pushes from its own crew while one of its runs is in progress. When
+data for a panel comes from an agent that is not running, usually from a script
+it left behind, nothing is stored and the page's owner gets one inbox message
+for that panel.
 
 ### Only the owner delegates Edit to an agent
 
