@@ -11,11 +11,15 @@ export interface CraftPresence {
 }
 
 const NOBODY: CraftPresence = { peers: [], revision: "" }
+/** The longest pause between attempts while the server answers 503. */
+const LONGEST_PAUSE_MS = 60_000
 
 /**
  * Who has a native Word or Sheet open and who edits it: one heartbeat per open
- * tab, authorized by the server as a live read every time. A refusal clears
- * everybody and stops. The editor's own session reports lost access by itself.
+ * tab, authorized by the server as a live read every time. A refusal (401, 403,
+ * 404) clears everybody and stops. A 503 clears everybody too, but the server may
+ * only be restarting, so it is asked again after a growing pause. The editor's
+ * own session reports lost access by itself.
  */
 export function useCraftPresence({ workspaceId, pageId, enabled }: { workspaceId: string; pageId: string; enabled: boolean }): CraftPresence {
   const [presence, setPresence] = useState<CraftPresence>(NOBODY)
@@ -26,7 +30,7 @@ export function useCraftPresence({ workspaceId, pageId, enabled }: { workspaceId
     const url = `/api/v1/pages/${encodeURIComponent("@" + pageId)}/craft/presence?workspace_id=${encodeURIComponent(workspaceId)}`
     const post = (body: object, keepalive = false) => apiFetch(url, { method: "POST", keepalive, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) })
     const leave = () => post({ client: client.current, leave: true }, true).catch(() => {})
-    let stopped = false, listed = "", interval = 2000
+    let stopped = false, listed = "", revision = "", interval = 2000, pause = 0
     let timer: ReturnType<typeof setTimeout> | undefined, sending: Promise<unknown> | undefined
     const show = (next: CraftPresence) => {
       const key = JSON.stringify(next)
@@ -40,17 +44,21 @@ export function useCraftPresence({ workspaceId, pageId, enabled }: { workspaceId
         sending = request
         const response = await request
         if (stopped) return
-        if ([401, 403, 404, 503].includes(response.status)) { show({ peers: [], revision: "refused" }); stopped = true; return }
+        if ([401, 403, 404].includes(response.status)) { show({ peers: [], revision: "refused" }); stopped = true; return }
+        pause = response.status === 503 ? Math.min(Math.max(pause, interval) * 2, LONGEST_PAUSE_MS) : 0
+        // Nobody can be vouched for now, but no version changed and no access ended.
+        if (response.status === 503) show({ peers: [], revision })
         if (response.ok) {
           const body: unknown = await response.json().catch(() => null)
           const reply = parsePresenceReply(body), versions = (body && typeof body === "object" ? body : {}) as Record<string, unknown>
           interval = reply.intervalMs
-          show({ peers: reply.peers, revision: `${String(versions.version ?? "")}/${String(versions.shared_version ?? "")}` })
+          revision = `${String(versions.version ?? "")}/${String(versions.shared_version ?? "")}`
+          show({ peers: reply.peers, revision })
         }
       } catch { /* offline: keep the last view until the next heartbeat answers */ }
       finally {
         sending = undefined
-        if (!stopped) timer = setTimeout(() => void beat(), interval)
+        if (!stopped) timer = setTimeout(() => void beat(), Math.max(interval, pause))
       }
     }
     const hidden = () => { void leave() }

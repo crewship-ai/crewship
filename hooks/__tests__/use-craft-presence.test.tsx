@@ -1,6 +1,6 @@
 // Word and Sheet presence: who is here, who edits and which version is current,
 // until the server refuses.
-import { cleanup, render, renderHook, screen, waitFor } from "@testing-library/react"
+import { act, cleanup, render, renderHook, screen, waitFor } from "@testing-library/react"
 import { afterEach, expect, it, vi } from "vitest"
 import { DocsPresence } from "@/components/features/artifacts-library/kinds/docs/docs-presence"
 import { useCraftPresence } from "../use-craft-presence"
@@ -29,9 +29,9 @@ it("lists people and the agent that edits, and follows the version", async () =>
   await waitFor(() => expect(request.mock.calls.some(([, init]) => JSON.parse(String((init as RequestInit).body)).leave === true)).toBe(true))
 })
 
-it("clears everybody, asks for a new read and stops when access ends", async () => {
+it.each([401, 403, 404])("clears everybody, asks for a new read and stops when access ends (%i)", async status => {
   let refuse = false
-  request.mockImplementation(async () => refuse ? reply(404) : reply(200, { peers: [jana], version: "1", interval_ms: 500 }))
+  request.mockImplementation(async () => refuse ? reply(status) : reply(200, { peers: [jana], version: "1", interval_ms: 500 }))
   const hook = open()
   await waitFor(() => expect(hook.result.current.peers).toHaveLength(1))
   refuse = true
@@ -39,4 +39,36 @@ it("clears everybody, asks for a new read and stops when access ends", async () 
   const sent = request.mock.calls.length
   await new Promise(resolve => setTimeout(resolve, 800))
   expect(request.mock.calls.length).toBe(sent)
+})
+
+it("keeps asking after 503 with a growing pause and recovers by itself", async () => {
+  vi.useFakeTimers()
+  try {
+    let down = false
+    request.mockImplementation(async () => down ? reply(503) : reply(200, { peers: [jana], version: "1", interval_ms: 500 }))
+    const hook = open()
+    const pass = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms) })
+    await pass(0)
+    expect(hook.result.current.peers).toHaveLength(1)
+    down = true
+    await pass(500)
+    // Nobody is listed, but it is not a lost access: the document is not read again.
+    expect(hook.result.current).toEqual({ peers: [], revision: "1/" })
+    let sent = request.mock.calls.length
+    await pass(999)
+    expect(request.mock.calls.length).toBe(sent)
+    await pass(1)
+    expect(request.mock.calls.length).toBe(++sent)
+    await pass(1999)
+    expect(request.mock.calls.length).toBe(sent)
+    await pass(1)
+    expect(request.mock.calls.length).toBe(++sent)
+    down = false
+    await pass(4000)
+    expect(hook.result.current.peers).toHaveLength(1)
+    // Back to the ordinary interval.
+    sent = request.mock.calls.length
+    await pass(500)
+    expect(request.mock.calls.length).toBe(sent + 1)
+  } finally { vi.useRealTimers() }
 })

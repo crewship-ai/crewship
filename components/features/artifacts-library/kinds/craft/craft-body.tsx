@@ -4,7 +4,7 @@ import * as React from "react"
 import { createPortal } from "react-dom"
 import { History } from "lucide-react"
 import { useSessionSafe } from "@/hooks/use-auth"
-import { useDocumentViewerRead } from "@/hooks/use-document-viewer-read"
+import { useDocumentViewerRead, type SavedDocumentBody } from "@/hooks/use-document-viewer-read"
 import { DocumentReadonly } from "@/components/features/pages/document-readonly/document-readonly"
 import type { NativeCraftHostStatus } from "@/components/features/pages/native-craft-editor-host"
 import { ArtifactSlot, useArtifactFrame } from "../../frame"
@@ -76,17 +76,25 @@ function HistoryPresence({ onChange }: { onChange: (present: boolean) => void })
  * A Word on a phone, while this person is not editing it: the saved version as
  * reflowed text (the same current-version read the library preview uses). It
  * opens no editor surface and writes nothing; editing starts from the popover.
+ * While a newer version loads, the text already on screen stays, so the reader
+ * keeps their place. Any answer but a new text (access ended, a failed read)
+ * replaces it, and another person or document never sees it.
  */
 function WordReader({ workspaceId, item, version }: { workspaceId: string; item: LibraryItem; version?: string }) {
   const userId = useSessionSafe()?.data?.user?.id ?? null
   const target = React.useMemo(() => item.pageId ? { workspaceId, pageId: item.pageId, type: "document" as const, mode: "latest" as const } : null, [workspaceId, item.pageId])
   const { read } = useDocumentViewerRead({ workspaceId, chatId: "artifacts-library", currentUserId: userId, activationKey: `library:${item.slug}:phone:${version ?? ""}`, target, enabled: target !== null })
-  if (read.status === "loading") return <div aria-busy="true" className="m-3 h-40 animate-pulse rounded-card border bg-muted/40" />
-  if (read.status !== "ready") return <p role="status" className="m-3 rounded-card border border-dashed p-4 text-sm text-muted-foreground">
+  const scope = JSON.stringify([userId, workspaceId, item.pageId])
+  const shown = React.useRef<{ scope: string; content: SavedDocumentBody } | null>(null)
+  if (read.status === "ready") shown.current = { scope, content: read.content }
+  else if (read.status !== "loading" || shown.current?.scope !== scope) shown.current = null
+  const content = shown.current?.content
+  if (!content && read.status === "loading") return <div aria-busy="true" className="m-3 h-40 animate-pulse rounded-card border bg-muted/40" />
+  if (!content) return <p role="status" className="m-3 rounded-card border border-dashed p-4 text-sm text-muted-foreground">
     {read.status === "denied" ? "You can't read this document." : "The document could not be loaded. Nothing was changed."}
   </p>
-  return <div data-craft-reader className="px-4 pb-6 pt-1 text-base leading-relaxed">
-    <DocumentReadonly schema={read.content.schema} content={read.content.content} accessibleLabel={`${item.name}, saved version`} />
+  return <div data-craft-reader aria-busy={read.status === "loading"} className="px-4 pb-6 pt-1 text-base leading-relaxed">
+    <DocumentReadonly schema={content.schema} content={content.content} accessibleLabel={`${item.name}, saved version`} />
   </div>
 }
 
