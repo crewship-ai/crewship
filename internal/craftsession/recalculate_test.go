@@ -8,6 +8,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -80,7 +81,7 @@ func TestRecalculate(t *testing.T) {
 	}
 	for range 2 { // the worker of one call is gone before the next
 		out, done, err := m.Recalculate(t.Context(), file, report)
-		if err != nil || done != (sheetresults.Written{Changed: 2}) {
+		if err != nil || !reflect.DeepEqual(done, sheetresults.Written{Changed: 2}) {
 			t.Fatalf("%+v %v", done, err)
 		}
 		if got := recalculateCells(t, out); !strings.Contains(got, `<f>0+1</f><v>1</v>`) || !strings.Contains(got, `<f>1+1</f><v>2</v>`) {
@@ -93,7 +94,7 @@ func TestRecalculate(t *testing.T) {
 		t.Fatal(err)
 	}
 	out, done, err := m.Recalculate(t.Context(), file, report)
-	if err != nil || done != (sheetresults.Written{Changed: 3, Kept: 2, KeptSheet: "It's", KeptCell: "D1"}) {
+	if err != nil || !reflect.DeepEqual(done, sheetresults.Written{Changed: 3, Kept: []string{"'It''s'!D1", "'It''s'!E1"}}) {
 		t.Fatalf("%+v %v", done, err)
 	}
 	got := recalculateCells(t, out)
@@ -128,7 +129,7 @@ func TestRecalculateRealEngine(t *testing.T) {
 		t.Fatal(err)
 	}
 	out, done, err := m.Recalculate(t.Context(), file, report)
-	if err != nil || done != (sheetresults.Written{Changed: 5}) {
+	if err != nil || !reflect.DeepEqual(done, sheetresults.Written{Changed: 5}) {
 		t.Fatalf("%+v %v", done, err)
 	}
 	got := recalculateCells(t, out)

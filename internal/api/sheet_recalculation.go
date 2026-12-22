@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -38,6 +39,8 @@ const (
 	sheetRecalculationSweep = time.Hour
 	// A full queue drops the request; the next one for the same Sheet asks again.
 	sheetRecalculationQueue = 256
+	// How many formulas without a result a record names.
+	sheetRecalculationCells = 10000
 )
 
 // CraftSheetRecalculate calculates a workbook file and returns it with the
@@ -192,7 +195,7 @@ var (
 func (p *sheetRecalculations) process(ctx context.Context, job sheetRecalculationJob) error {
 	if job.attempts >= sheetRecalculationAttempts {
 		// The last attempt never came back: the process ended during it.
-		return p.finish(ctx, job, "failed", "attempts", "")
+		return p.finish(ctx, job, "failed", "attempts", nil)
 	}
 	// Counted before the work, so a file that ends the process is counted too.
 	if err := p.exec(ctx, `UPDATE sheet_recalculations SET attempts=attempts+1,updated_at=? WHERE page_id=? AND source_sha256=? AND state='pending'`,
@@ -201,7 +204,7 @@ func (p *sheetRecalculations) process(ctx context.Context, job sheetRecalculatio
 	}
 	jobCtx, cancel := context.WithTimeout(ctx, p.timeout)
 	defer cancel()
-	cell, err := p.recalculate(jobCtx, job)
+	kept, err := p.recalculate(jobCtx, job)
 	switch {
 	case ctx.Err() != nil:
 		// The server is stopping, which says nothing about the file.
@@ -209,10 +212,10 @@ func (p *sheetRecalculations) process(ctx context.Context, job sheetRecalculatio
 		defer done()
 		_, _ = p.db.ExecContext(after, `UPDATE sheet_recalculations SET attempts=?,updated_at=created_at WHERE page_id=? AND source_sha256=? AND state='pending'`, job.attempts, job.scope.ArtifactID, job.sha256)
 		return ctx.Err()
-	case err == nil && cell != "":
-		return p.finish(ctx, job, "incomplete", "functions", cell)
+	case err == nil && len(kept) > 0:
+		return p.finish(ctx, job, "incomplete", "functions", kept)
 	case err == nil:
-		return p.finish(ctx, job, "current", "", "")
+		return p.finish(ctx, job, "current", "", nil)
 	case errors.Is(err, errSheetRecalculationGone), errors.Is(err, artifacts.ErrVersionConflict), errors.Is(err, artifacts.ErrVersionNotFound):
 		// Somebody saved in the meantime: this file no longer matters, the new one may.
 		if err := p.exec(ctx, `DELETE FROM sheet_recalculations WHERE page_id=? AND source_sha256=?`, job.scope.ArtifactID, job.sha256); err != nil {
@@ -222,32 +225,45 @@ func (p *sheetRecalculations) process(ctx context.Context, job sheetRecalculatio
 	case errors.Is(err, errSheetRecalculationWait), errors.Is(err, mooring.ErrEditLeaseBusy):
 		return p.exec(ctx, `UPDATE sheet_recalculations SET attempts=? WHERE page_id=? AND source_sha256=? AND state='pending'`, job.attempts, job.scope.ArtifactID, job.sha256)
 	case errors.Is(err, artifacts.ErrStorageQuota), errors.Is(err, artifacts.ErrVersionQuota):
-		return p.finish(ctx, job, "failed", "storage", "")
+		return p.finish(ctx, job, "failed", "storage", nil)
 	case errors.Is(err, sheetresults.ErrUnreadable):
-		return p.finish(ctx, job, "failed", "unreadable", "")
+		return p.finish(ctx, job, "failed", "unreadable", nil)
 	case errors.Is(err, errSheetRecalculationPanic), errors.Is(err, errSheetRecalculationInvalid), errors.Is(err, mooring.ErrNativeValidation), errors.Is(err, mooring.ErrInvalid):
 		p.logger.Error("Sheet recalculation", "page", job.scope.ArtifactID, "error", err)
-		return p.finish(ctx, job, "failed", "invalid", "")
+		return p.finish(ctx, job, "failed", "invalid", nil)
 	case jobCtx.Err() != nil:
-		return p.finish(ctx, job, "failed", "timeout", "")
+		return p.finish(ctx, job, "failed", "timeout", nil)
 	case job.attempts+1 >= sheetRecalculationAttempts:
-		return p.finish(ctx, job, "failed", "engine", "")
+		return p.finish(ctx, job, "failed", "engine", nil)
 	}
 	p.logger.Warn("Sheet recalculation will be tried again", "page", job.scope.ArtifactID, "error", err)
 	return nil
 }
 
-func (p *sheetRecalculations) finish(ctx context.Context, job sheetRecalculationJob, state, reason, cell string) error {
-	return p.exec(ctx, `UPDATE sheet_recalculations SET state=?,reason=?,cell=?,updated_at=? WHERE page_id=? AND source_sha256=? AND state='pending'`,
-		state, reason, cell, tsformat.Format(time.Now()), job.scope.ArtifactID, job.sha256)
+func (p *sheetRecalculations) finish(ctx context.Context, job sheetRecalculationJob, state, reason string, kept []string) error {
+	return p.exec(ctx, `UPDATE sheet_recalculations SET state=?,reason=?,cells=?,kept=?,updated_at=? WHERE page_id=? AND source_sha256=? AND state='pending'`,
+		state, reason, sheetRecalculationList(kept), len(kept), tsformat.Format(time.Now()), job.scope.ArtifactID, job.sha256)
+}
+
+// sheetRecalculationList is the JSON a record keeps of the formulas without a result.
+func sheetRecalculationList(kept []string) string {
+	if len(kept) > sheetRecalculationCells {
+		kept = kept[:sheetRecalculationCells]
+	}
+	if len(kept) == 0 {
+		return "[]"
+	}
+	raw, _ := json.Marshal(kept)
+	return string(raw)
 }
 
 // recalculate checks one file and saves its results when they are not usable.
-// cell is the first formula the engine has no result for; nothing is saved then.
-func (p *sheetRecalculations) recalculate(ctx context.Context, job sheetRecalculationJob) (cell string, err error) {
+// kept lists the formulas the engine has no result for. The other results are
+// saved all the same.
+func (p *sheetRecalculations) recalculate(ctx context.Context, job sheetRecalculationJob) (kept []string, err error) {
 	defer func() {
 		if v := recover(); v != nil {
-			cell, err = "", fmt.Errorf("%w: %v", errSheetRecalculationPanic, v)
+			kept, err = nil, fmt.Errorf("%w: %v", errSheetRecalculationPanic, v)
 		}
 	}()
 	var version int64
@@ -255,35 +271,35 @@ func (p *sheetRecalculations) recalculate(ctx context.Context, job sheetRecalcul
 	err = p.db.QueryRowContext(ctx, `SELECT v.version,b.content`+sheetHeadFile+` AND h.page_id=? AND h.workspace_id=? AND b.hash=?`,
 		job.scope.ArtifactID, job.scope.WorkspaceID, job.sha256).Scan(&version, &file)
 	if errors.Is(err, sql.ErrNoRows) {
-		return "", errSheetRecalculationGone
+		return nil, errSheetRecalculationGone
 	}
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	report, err := sheetresults.Scan(file)
 	if err != nil || !report.Needed() {
-		return "", err
+		return nil, err
 	}
 	application, _ := p.d.application(craftapps.Sheet)
 	profile, _ := p.d.profile(craftapps.Sheet)
 	if !p.available(ctx) {
-		return "", errSheetRecalculationWait
+		return nil, errSheetRecalculationWait
 	}
 	store := p.store(application)
 	if err := store.CheckRecalculation(ctx, job.scope); err != nil {
-		return "", err
+		return nil, err
 	}
 	out, written, err := p.calculate(ctx, profile, file, report)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
-	if written.Kept > 0 {
-		return written.KeptSheet + "!" + written.KeptCell, nil
+	if len(written.Kept) > 0 && written.Changed == 0 {
+		return written.Kept, nil // the file already says all there is to say
 	}
-	if left, err := sheetresults.Scan(out); err != nil || left.Needed() {
-		return "", errSheetRecalculationInvalid
+	if left, err := sheetresults.Scan(out); err != nil || left.Needed() && len(written.Kept) == 0 {
+		return nil, errSheetRecalculationInvalid
 	}
-	return "", quiesce.Do(ctx, func(ctx context.Context) error { return p.save(ctx, store, job, version, out, written) })
+	return written.Kept, quiesce.Do(ctx, func(ctx context.Context) error { return p.save(ctx, store, job, version, out, written) })
 }
 
 func (p *sheetRecalculations) store(application craftNativeApplication) *mooring.NativeStore {
@@ -307,11 +323,14 @@ func (p *sheetRecalculations) save(ctx context.Context, store *mooring.NativeSto
 			Source: craftSheetSavedByRecalculation, Application: craftapps.Sheet, Native: native}); err != nil {
 			return err
 		}
-		now := tsformat.Format(time.Now())
-		_, err := tx.ExecContext(ctx, `INSERT INTO sheet_recalculations(page_id,source_sha256,workspace_id,state,created_at,updated_at)
-			SELECT h.page_id,b.hash,h.workspace_id,'current',?,?`+sheetHeadFile+` AND h.page_id=? AND h.workspace_id=?
-			ON CONFLICT(page_id,source_sha256) DO UPDATE SET state='current',reason='',cell='',updated_at=excluded.updated_at`,
-			now, now, job.scope.ArtifactID, job.scope.WorkspaceID)
+		now, state, reason := tsformat.Format(time.Now()), "current", ""
+		if len(written.Kept) > 0 {
+			state, reason = "incomplete", "functions"
+		}
+		_, err := tx.ExecContext(ctx, `INSERT INTO sheet_recalculations(page_id,source_sha256,workspace_id,state,reason,cells,kept,created_at,updated_at)
+			SELECT h.page_id,b.hash,h.workspace_id,?,?,?,?,?,?`+sheetHeadFile+` AND h.page_id=? AND h.workspace_id=?
+			ON CONFLICT(page_id,source_sha256) DO UPDATE SET state=excluded.state,reason=excluded.reason,cells=excluded.cells,kept=excluded.kept,updated_at=excluded.updated_at`,
+			state, reason, sheetRecalculationList(written.Kept), len(written.Kept), now, now, job.scope.ArtifactID, job.scope.WorkspaceID)
 		return err
 	})
 	return err
