@@ -388,6 +388,8 @@ var BackupTableIntent = map[string]ScopedTableIntent{
 	// a restore must not hand an old message a document again.
 	"craft_agent_message_documents": IntentExcludeRuntime,
 	"craft_agent_consent_off":       IntentExcludeRuntime,
+	// How long a run on this instance may last; no run survives a restore.
+	"agent_run_ends": IntentExcludeRuntime,
 	// Derived from the transcript by the next run's context build.
 	"chat_context_summaries": IntentExcludeRuntime,
 	"backup_locks":           IntentExcludeOperational,

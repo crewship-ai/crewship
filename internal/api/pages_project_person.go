@@ -39,12 +39,16 @@ type projectAgentRun struct {
 // projectAgentRunSQL reads the agent's started runs that have no recorded end.
 // Only a start the host admitted counts, the same proof runauthority.Resolve
 // asks for.
-// A run whose end was never recorded counts only as long as the agent may run.
-// Arguments: agent, workspace, oldest start, run id or empty for all of them.
+// Such a run counts until the end recorded when it started (agent_run_ends);
+// one without that record, only as long as the agent may run.
+// Arguments: agent, workspace, oldest start, run id or empty for all of them, now.
 const projectAgentRunSQL = `SELECT s.trace_id,s.payload,
  COALESCE((SELECT m.author_user_id FROM conversation_messages m WHERE json_valid(s.payload) AND m.id=json_extract(s.payload,'$.trigger_message_id') AND m.session_id=json_extract(s.payload,'$.chat_id')),'')
- FROM journal_entries s
- WHERE s.agent_id=?1 AND s.workspace_id=?2 AND s.ts>=?3 AND s.entry_type='run.started' AND s.trace_id IS NOT NULL AND (?4='' OR s.trace_id=?4)
+ FROM journal_entries s INDEXED BY idx_journal_agent_ts
+ WHERE s.agent_id=?1 AND s.workspace_id=?2
+  AND s.ts>=MIN(?3,COALESCE((SELECT MIN(j.ts) FROM agent_run_ends n CROSS JOIN journal_entries j INDEXED BY idx_journal_ws_trace ON j.workspace_id=n.workspace_id AND j.trace_id=n.run_id AND j.entry_type='run.started' WHERE n.agent_id=?1 AND n.ends_at>=?5),?3))
+  AND COALESCE((SELECT n.ends_at>=?5 FROM agent_run_ends n WHERE n.run_id=s.trace_id AND n.workspace_id=s.workspace_id),s.ts>=?3)
+  AND s.entry_type='run.started' AND s.trace_id IS NOT NULL AND (?4='' OR s.trace_id=?4)
   AND (s.actor_type='orchestrator' OR CASE WHEN json_valid(s.payload) THEN json_extract(s.payload,'$.host_admitted') END=1)
   AND NOT EXISTS(SELECT 1 FROM journal_entries e WHERE e.trace_id=s.trace_id AND e.workspace_id=s.workspace_id
    AND e.entry_type IN ('run.completed','run.failed','run.cancelled','run.timeout','run.recovered_stop'))`
@@ -61,9 +65,10 @@ func (h *PageHandler) projectAgentRuns(ctx context.Context, workspace, agent, ru
 	if err := q.QueryRowContext(ctx, `SELECT COALESCE(NULLIF(MAX(timeout_seconds,0),0),1800) FROM agents WHERE id=?`, agent).Scan(&seconds); err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return nil, fmt.Errorf("read agent run limit: %w", err)
 	}
-	oldest := tsformat.Format(time.Now().UTC().Add(-time.Duration(seconds)*time.Second - pageQuestionRunMargin))
+	now := time.Now().UTC()
+	oldest := tsformat.Format(now.Add(-time.Duration(seconds)*time.Second - pageQuestionRunMargin))
 	read := func() (out []projectAgentRun, err error) {
-		rows, err := q.QueryContext(ctx, projectAgentRunSQL, agent, workspace, oldest, run)
+		rows, err := q.QueryContext(ctx, projectAgentRunSQL, agent, workspace, oldest, run, tsformat.Format(now))
 		if err != nil {
 			return nil, err
 		}
@@ -253,7 +258,7 @@ func (h *PageHandler) projectAgentCallingRun(w http.ResponseWriter, r *http.Requ
 func (h *PageHandler) projectAgentMay(ctx context.Context, actor *projectAgent, rec *pageRecord) (bool, error) {
 	live := false
 	for i := 0; i < len(actor.runs) && !live; i++ {
-		if err := h.pageAuthReader(ctx).QueryRowContext(ctx, `SELECT EXISTS(`+projectAgentRunSQL+`)`, actor.AgentID, actor.WorkspaceID, "", actor.runs[i].id).Scan(&live); err != nil {
+		if err := h.pageAuthReader(ctx).QueryRowContext(ctx, `SELECT EXISTS(`+projectAgentRunSQL+`)`, actor.AgentID, actor.WorkspaceID, "", actor.runs[i].id, tsformat.Format(time.Now())).Scan(&live); err != nil {
 			return false, fmt.Errorf("read whether run is live: %w", err)
 		}
 	}

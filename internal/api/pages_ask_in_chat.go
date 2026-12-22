@@ -475,7 +475,8 @@ func (h *PageHandler) pageQuestionRoutine(ctx context.Context, workspace, origin
 // keep the index from being searched. So a
 // page nobody asked about costs one index probe however long the journal is.
 // json_valid is that index's own guard: a damaged entry is not in it. A run
-// whose end was never recorded holds the page only as long as the agent may
+// whose end was never recorded holds the page until the end it was given when it
+// started (agent_run_ends), or, without that, only as long as the agent may
 // run: its own timeout (30 minutes when it has none) and the margin.
 const pageQuestionLiveSQL = `SELECT EXISTS(SELECT 1 FROM craft_agent_message_documents d
  CROSS JOIN journal_entries s INDEXED BY idx_journal_run_started_chat
@@ -487,7 +488,8 @@ const pageQuestionLiveSQL = `SELECT EXISTS(SELECT 1 FROM craft_agent_message_doc
 
 // pageQuestionRunSQL: s is a live run of the agent (or crew) that is asked for.
 const pageQuestionRunSQL = `((?4<>'' AND s.agent_id=?5) OR (?6='' AND s.crew_id=?7))
-  AND unixepoch(s.ts) + ?8 + COALESCE((SELECT NULLIF(MAX(a.timeout_seconds,0),0) FROM agents a WHERE a.id=s.agent_id),1800) >= unixepoch('now')
+  AND COALESCE((SELECT unixepoch(n.ends_at) FROM agent_run_ends n WHERE n.run_id=s.trace_id AND n.workspace_id=s.workspace_id),
+   unixepoch(s.ts) + ?8 + COALESCE((SELECT NULLIF(MAX(a.timeout_seconds,0),0) FROM agents a WHERE a.id=s.agent_id),1800)) >= unixepoch('now')
   AND NOT EXISTS(SELECT 1 FROM journal_entries e WHERE e.trace_id=s.trace_id AND e.workspace_id=s.workspace_id
    AND e.entry_type IN ('run.completed','run.failed','run.cancelled','run.timeout','run.recovered_stop'))`
 
@@ -511,7 +513,8 @@ const pageQuestionHandedOnSQL = `SELECT EXISTS(SELECT 1 FROM
  CROSS JOIN execution_origins o ON o.id=CASE WHEN json_valid(s.payload) THEN json_extract(s.payload,'$.chat_origin_id') END AND o.workspace_id=s.workspace_id
  CROSS JOIN craft_agent_message_documents d ON ` + pageQuestionOriginSQL + `
  WHERE s.workspace_id=?1 AND s.entry_type='run.started'
-  AND s.ts>=strftime('%Y-%m-%dT%H:%M:%S','now','-'||(?8+(SELECT MAX(1800,COALESCE(MAX(timeout_seconds),0)) FROM agents WHERE workspace_id=?1))||' seconds')
+  AND s.ts>=MIN(strftime('%Y-%m-%dT%H:%M:%S','now','-'||(?8+(SELECT MAX(1800,COALESCE(MAX(timeout_seconds),0)) FROM agents WHERE workspace_id=?1))||' seconds'),
+   COALESCE((SELECT MIN(j.ts) FROM agent_run_ends n CROSS JOIN journal_entries j INDEXED BY idx_journal_ws_trace ON j.workspace_id=n.workspace_id AND j.trace_id=n.run_id AND j.entry_type='run.started' WHERE n.workspace_id=?1 AND n.ends_at>=strftime('%Y-%m-%dT%H:%M:%S','now')),'9'))
   AND ` + pageQuestionRunSQL + `
   AND (?9='' OR s.trace_id=?9 OR NOT EXISTS(SELECT 1 FROM journal_entries c WHERE c.trace_id=?9 AND c.workspace_id=?1 AND c.agent_id=?4 AND c.entry_type='run.started'
    AND NOT EXISTS(SELECT 1 FROM journal_entries e WHERE e.trace_id=c.trace_id AND e.workspace_id=c.workspace_id
