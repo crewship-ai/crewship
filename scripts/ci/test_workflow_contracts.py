@@ -718,6 +718,22 @@ class WorkflowContracts(unittest.TestCase):
             self.assertNotIn('if:', step)
             self.assertNotIn('continue-on-error:', step)
 
+    def test_customer_image_check_runs_on_every_image_build(self):
+        image = self.job(self.text('pr-image-build.yml'), 'build')
+        name = 'Run a Codex agent in the image as customers start it'
+        step = self.step(image, name)
+        self.assertIn('run: bash scripts/ci/smoke-customer-image.sh crewship:pr-build\n', step)
+        self.assertNotIn('if:', step)
+        self.assertNotIn('continue-on-error:', step)
+        self.assertGreater(image.index(name), image.index('smoke-managed-image.sh'))
+        self.assertGreater(image.index('Save BuildKit'), image.index(name))
+        self.assertIn("runs-on: ${{ inputs.platform == 'linux/arm64' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}\n", image)
+        caller = self.job(self.text('ci.yml'), 'image')
+        self.assertIn("""platform: ${{ fromJSON(needs.changes.outputs.full == 'true' && '["linux/amd64","linux/arm64"]' || '["linux/amd64"]') }}\n""", caller)
+        self.assertIn('platform: ${{ matrix.platform }}\n', caller)
+        script = (ROOT / 'scripts/ci/smoke-customer-image.sh').read_text()
+        self.assertIn('compose=(docker compose -f "$root/docker/docker-compose.prod.yml")\n', script)
+
     def test_image_build_is_native_and_cross_compiles(self):
         dockerfile = (ROOT / 'Dockerfile').read_text()
         self.assertIn('FROM --platform=$BUILDPLATFORM node:', dockerfile)
