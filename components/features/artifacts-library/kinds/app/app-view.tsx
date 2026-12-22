@@ -73,7 +73,7 @@ export function AppProjectView({ parts, onReport }: { parts: ArtifactViewerParts
   const sizeLabel = `${APP_DEVICES.find(entry => entry.id === device)!.label}${zoom === "fit" ? "" : ` · ${zoom} %`}`
   return <div ref={stage} data-app-stage data-device={phone ? "phone" : device} className="@container flex min-h-0 flex-1 flex-col bg-background">
     {/* The frame's controls float in this band, so they never cover the app itself. */}
-    <div aria-hidden data-app-band className={cn("shrink-0", phone ? "h-[68px]" : "h-14 coarse:h-[68px]")} />
+    <div aria-hidden data-app-band className="h-14 shrink-0 coarse:h-[68px]" />
     <div className="grid w-full shrink-0 gap-2 px-3 pb-2 empty:hidden">
       {parts.banners}{parts.select.hint}
       {gate && <StaticViewNote noun="app" reason={gate} />}
