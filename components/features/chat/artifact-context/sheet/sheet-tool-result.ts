@@ -18,6 +18,10 @@ export interface SheetApplyActivity {
   /** Why the server refused, from its closed list; never the engine's own text. */
   reason?: SheetRefusalReason
   refusalDetails?: SheetFidelityDetail[]
+  /** The cells whose values the person kept, with what the agent wanted there when its request says so. */
+  kept?: SheetKeptCell[]
+  /** How many cells that is in all; kept names the first of them. */
+  keptCells?: number
   auditId?: string
   /** The agent's operation, to undo it. */
   operationId?: string
@@ -28,6 +32,7 @@ export interface SheetApplyActivity {
   /** What changed, as the server counted it from the operations it ran. */
   summary?: SheetChangeSummary
 }
+export interface SheetKeptCell { cell: string; wanted?: string }
 export interface SheetChangeSummary { cellsChanged: number; sheets: string[]; ranges: string[]; truncated: boolean }
 const MAX_SUMMARY_ITEMS = 20
 const names = (value: unknown): value is string[] => Array.isArray(value) && value.length <= MAX_SUMMARY_ITEMS && value.every(v => typeof v === "string" && v.length > 0 && v.length <= 300)
@@ -49,6 +54,7 @@ export const SHEET_REFUSAL_TEXT = {
   credential_expired: "The sign-in that authorized this run expired. Send a new message to let the agent try again.",
   holder_human: "Someone is editing this Sheet now.",
   proposal_required: "The agent may only propose changes to this Sheet, not make them.",
+  cells_changed: "You changed these cells after the agent read them. Your values were kept and the agent's whole change was refused, including cells you did not change.",
   stale: "The Sheet changed meanwhile; the agent has to read it again.",
   too_large: "The request was too large for one change.",
   storage_headroom: STORAGE_HEADROOM_MESSAGE,
@@ -97,11 +103,48 @@ function unwrap(raw: unknown, allowErrors = true): unknown {
   return current
 }
 
+const CELL = /^\$?([A-Z]{1,3})\$?([1-9][0-9]{0,6})$/
+const column = (letters: string) => [...letters].reduce((n, letter) => n * 26 + letter.charCodeAt(0) - 64, 0)
+/** Splits "'L'!B2:C4", with the sheet from beside it when the address has none. */
+function areaOf(address: unknown, beside?: unknown) {
+  if (typeof address !== "string") return undefined
+  const cut = address.lastIndexOf("!"), named = cut < 0 ? beside : address.slice(0, cut).replace(/^'(.*)'$/, "$1").replace(/''/g, "'")
+  const [from, to = from] = address.slice(cut + 1).split(":").map(part => CELL.exec(part))
+  if (typeof named !== "string" || !from || !to) return undefined
+  return { sheet: named.toLowerCase(), left: column(from[1]), top: Number(from[2]), right: column(to[1]), bottom: Number(to[2]) }
+}
+const shownInput = (value: unknown): string | undefined => value === null || value === "" ? "(empty)"
+  : typeof value === "string" ? (value.length > 80 ? `${value.slice(0, 80)}…` : value)
+  : typeof value === "number" || typeof value === "boolean" ? String(value) : undefined
+
+/** What the agent's own request would have written into one cell. It never says what the person has there. */
+function wantedIn(cell: string, input: unknown): string | undefined {
+  const at = areaOf(cell), request = typeof input === "string" ? json(input) : input
+  if (!at || !object(request)) return undefined
+  const commands = typeof request.commands === "string" ? json(request.commands) : request.commands
+  let wanted: string | undefined
+  for (const entry of Array.isArray(commands) ? commands : []) {
+    if (!object(entry) || !object(entry.params)) continue
+    const { command, params } = entry, area = areaOf(params.cell ?? params.range, params.sheet)
+    if (!area || area.sheet !== at.sheet || at.left < area.left || at.top < area.top) continue
+    const row = at.top - area.top, col = at.left - area.left, inside = at.left <= area.right && at.top <= area.bottom
+    if (command === "cell.set" && inside) wanted = shownInput(params.input)
+    else if (command === "range.clear" && inside) wanted = "(empty)"
+    else if (command === "range.replace" && inside && typeof params.find === "string" && typeof params.replace === "string") wanted = `“${shownInput(params.find)}” replaced with “${shownInput(params.replace)}”`
+    // One cell with a block of values is its top left corner.
+    else if (command === "range.setValues" && Array.isArray(params.values)) {
+      const values: unknown = params.values[row]
+      if (Array.isArray(values) && col < values.length) wanted = shownInput(values[col])
+    }
+  }
+  return wanted
+}
+
 /**
  * The Sheet step of one tool call: running without a result, failed on an
  * error result, done only when the result names a Sheet (page_id or slug).
  */
-export function sheetApplyActivity(result: { content: string; isError?: boolean } | null): SheetApplyActivity {
+export function sheetApplyActivity(result: { content: string; isError?: boolean } | null, input?: unknown): SheetApplyActivity {
   if (!result) return { state: "running" }
   if (result.isError) {
     // An error says why through the server's closed list; anything else is not shown.
@@ -112,6 +155,10 @@ export function sheetApplyActivity(result: { content: string; isError?: boolean 
         state: "failed", reason: body.reason, refusalDetails: sheetFidelityDetails(body.parts),
         ...(ref(body.audit_id) ? { auditId: body.audit_id } : {}),
       }
+    }
+    if (body.reason === "cells_changed" && names(body.ranges)) {
+      const total = typeof body.cells === "number" && Number.isSafeInteger(body.cells) ? Math.max(body.cells, body.ranges.length) : body.ranges.length
+      return { state: "failed", reason: body.reason, keptCells: total, kept: body.ranges.map(cell => { const wanted = wantedIn(cell, input); return { cell, ...(wanted === undefined ? {} : { wanted }) } }) }
     }
     return { state: "failed", reason: body.reason }
   }
