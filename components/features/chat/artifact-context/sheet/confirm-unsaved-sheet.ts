@@ -61,6 +61,17 @@ export function confirmTakeOverUnsaved(version: string): Promise<boolean> {
 }
 
 /**
+ * Asks, in the app's own dialog, whether to share a Sheet with formulas Crewship cannot
+ * calculate; `message` names them. Without the shell's confirmation host nothing is shared.
+ */
+export function confirmShareUncalculated(message: string): Promise<boolean> {
+  if (confirmHostMounted()) {
+    return askConfirm({ title: "Share this Sheet anyway?", description: message, confirmLabel: "Share anyway", cancelLabel: "Cancel" })
+  }
+  return Promise.resolve(false)
+}
+
+/**
  * Asks, in the app's own dialog, whether to put changes kept in this browser back into the editor
  * although someone saved the document since they were made (they were made on `draftVersion`, the
  * document is now at `currentVersion`). Yes saves them as a new version on top; the other changes stay

@@ -23,6 +23,10 @@ import (
 // artifact.sheet_saved: who, which version, the format, size and digest prefix — never a value.
 const auditActionCraftSheetExported = "artifact.sheet_exported"
 
+// craftSheetCalculationHeader says on a download whether its formula results can
+// be used: a state of craftSheetCalculationResponse.
+const craftSheetCalculationHeader = "X-Craft-Calculation"
+
 const (
 	// craftNativeExportDeadline bounds one conversion; the import takes the same order of time.
 	craftNativeExportDeadline = 3 * time.Minute
@@ -65,7 +69,15 @@ func (d *craftNativeDocumentsHTTP) exportXLSX(w http.ResponseWriter, r *http.Req
 			replyError(w, 500, "the export could not be audited")
 			return
 		}
+		// A download never waits for its results, so what is not known is said too.
+		calculated := "current"
+		if found, err := d.recalculations.about(r.Context(), entry.scope, version); err != nil {
+			calculated = sheetUnchecked
+		} else if found != nil {
+			calculated = found.State
+		}
 		h := w.Header()
+		h.Set(craftSheetCalculationHeader, calculated)
 		h.Set("Content-Type", mediaType)
 		h.Set("Content-Disposition", craftExportDisposition(capture.record.Name, format))
 		h.Set("Content-Length", strconv.Itoa(len(data)))

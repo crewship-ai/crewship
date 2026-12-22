@@ -33,6 +33,23 @@ func (rig *gateRig) put(t *testing.T, generation string, target int64, file []by
 	return w
 }
 
+// acceptProposal accepts an agent's proposal over version base.
+func (rig *gateRig) acceptProposal(t *testing.T, generation string, base int64) *httptest.ResponseRecorder {
+	t.Helper()
+	application, _ := rig.d.application("gridcraft")
+	id, file := "ncp_"+strings.Repeat("a", 24), rig.changed(t, "<v>21</v>", "<v>25</v>")
+	mustExec(t, rig.db, `INSERT INTO craft_native_proposals(id,page_id,workspace_id,application_id,engine_pin,author_actor_id,request_id,base_version,summary,content_hash,content) VALUES(?,'native-page',?,'gridcraft',?,'agent:proposal-agent','req-1',?,'',?,?)`,
+		id, rig.wsID, mooring.NewNativeStore(nil, application.Store).EnginePin(), base, workbookHash(file), file)
+	r := httptest.NewRequest(http.MethodPost, "/api/v1/pages/native-page/craft/proposals/"+id+"/accept", strings.NewReader(`{"sessionId":"`+rig.session+`","generation":"`+generation+`"}`)).WithContext(rig.ctx)
+	r.SetPathValue("slug", "native-page")
+	r.SetPathValue("proposalID", id)
+	r.Header.Set("Content-Type", "application/json")
+	r.Header.Set("X-Craft-Session", rig.token)
+	w := httptest.NewRecorder()
+	rig.d.acceptProposal(w, r)
+	return w
+}
+
 // changed is the current file with another cell value.
 func (rig *gateRig) changed(t *testing.T, from, to string) []byte {
 	t.Helper()
@@ -233,7 +250,7 @@ func TestSheetReplacementKeepsTheOtherRules(t *testing.T) {
 	rig.save(t, 0, recalculationBook(t, "<v>42</v>", false))
 	rig.save(t, 1, recalculationBook(t, "<v>0</v>", true))
 	t.Run("not while it is being calculated", func(t *testing.T) {
-		if w := rig.lease("acquire", `{"purpose":"restore"}`); w.Code != 409 || !strings.Contains(w.Body.String(), "calculating") {
+		if w := rig.lease("acquire", `{"purpose":"restore"}`); w.Code != 409 || !strings.Contains(w.Body.String(), "calculating") || !strings.Contains(w.Body.String(), "Try again in a moment") {
 			t.Fatal(w.Code, w.Body)
 		}
 	})
@@ -260,8 +277,24 @@ func TestSheetReplacementKeepsTheOtherRules(t *testing.T) {
 			t.Fatal(w.Code, w.Body)
 		}
 	})
+	t.Run("nothing else under this lease", func(t *testing.T) {
+		if w := rig.tryEdit(t, generation, "<v>21</v>", "<v>22</v>"); w.Code != 409 || !strings.Contains(w.Body.String(), CraftSheetReasonNotCalculated) {
+			t.Fatal("save:", w.Code, w.Body)
+		}
+		for _, version := range []int64{1, 2} {
+			if status, code := rig.share(t, generation, version); status != 409 {
+				t.Fatal("share:", version, status, code)
+			}
+		}
+		if w := rig.acceptProposal(t, generation, 2); w.Code != 409 || !strings.Contains(w.Body.String(), CraftSheetReasonNotCalculated) {
+			t.Fatal("proposal:", w.Code, w.Body)
+		}
+		if got := rig.sharedVersion(t); got != 0 {
+			t.Fatal("shared", got)
+		}
+	})
 	if got := rig.head(t).LatestVersion; got != 2 {
-		t.Fatalf("a refused restore wrote version %d", got)
+		t.Fatalf("a refused change wrote version %d", got)
 	}
 }
 

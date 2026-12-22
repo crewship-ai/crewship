@@ -316,6 +316,12 @@ describe('native Sheet xlsx export',()=>{
   expect(call.init?.method).toBe('GET');expect(call.init?.cache).toBe('no-store');expect((call.init?.headers as Record<string,string>)['X-Craft-Session']).toBe('a'.repeat(64))
   await client.exportXlsx(signal(),'3');expect(calls.at(-1)!.url).toBe('/api/v1/pages/%40page/craft/document/export.xlsx?workspace_id=ws&version=3')
  })
+ it('says when the results in the file are in doubt',async()=>{
+  for(const [state,want] of [['current',undefined],['',undefined],['incomplete',true],['failed',true],['unchecked',true]] as const){
+   const {client}=await exporting(()=>xlsx({'X-Craft-Version':'1',...(state?{'X-Craft-Calculation':state}:{})}))
+   expect((await client.exportXlsx(signal())).uncalculated,state).toBe(want)
+  }
+ })
  it('keeps a file name that cannot leave the download folder, with a fallback',async()=>{
   for(const [disposition,want] of [
    [`attachment; filename="plan.xlsx"`,'plan.xlsx'],

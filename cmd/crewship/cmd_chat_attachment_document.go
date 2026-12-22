@@ -1,7 +1,9 @@
 package main
 
 import (
+	"errors"
 	"fmt"
+	"net/http"
 	"net/url"
 
 	"github.com/spf13/cobra"
@@ -62,12 +64,22 @@ func chatAttachmentDocumentRequest(cmd *cobra.Command, args []string, share bool
 	if share {
 		path += "/share"
 	}
-	resp, err := client.Post(path, nil)
+	var body any
+	if share {
+		if version, _ := cmd.Flags().GetString("share-anyway"); version != "" {
+			body = map[string]string{"share_anyway": version}
+		}
+	}
+	resp, err := client.Post(path, body)
 	if err != nil {
 		return out, err
 	}
 	defer resp.Body.Close()
 	if err := cli.CheckError(resp); err != nil {
+		var refused *cli.APIError
+		if share && errors.As(err, &refused) && refused.Status == http.StatusConflict && refused.Extensions["code"] == "share_unconfirmed" {
+			return out, fmt.Errorf("%w Repeat with --share-anyway %v to share this version all the same", err, refused.Extensions["version"])
+		}
 		return out, err
 	}
 	var wire chatAttachmentDocumentWire
@@ -131,6 +143,9 @@ Artifacts library, the same as the chat's "Share as artifact" button. Only
 the person who opened the file may share it; from then on it follows the
 library's own sharing like any Page. Sharing again changes nothing.
 
+A Sheet has to be calculated first. When Crewship does not know a formula, the
+refusal names it and the version; --share-anyway with that version shares it.
+
 Examples:
   crewship chat attachments share-document c_abc123 att_xyz789 --yes`,
 	Args: cobra.ExactArgs(2),
@@ -152,4 +167,5 @@ func init() {
 		c.Flags().Bool("yes", false, "Confirm the change")
 		chatAttachmentsCmd.AddCommand(c)
 	}
+	chatAttachmentsShareDocumentCmd.Flags().String("share-anyway", "", "Share this version of a Sheet although Crewship cannot calculate some of its formulas")
 }

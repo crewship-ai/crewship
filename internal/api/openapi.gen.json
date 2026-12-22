@@ -4252,6 +4252,17 @@
         ],
         "type": "object"
       },
+      "ChatAttachmentDocumentShareRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "share_anyway": {
+            "description": "Only for a Sheet with formulas Crewship cannot calculate, after 409 share_unconfirmed: the version it named.",
+            "pattern": "^[1-9][0-9]{0,18}$",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "ChatContextSummary": {
         "additionalProperties": false,
         "properties": {
@@ -19439,9 +19450,10 @@
             "type": "string"
           },
           "state": {
-            "description": "current: the formula results in the stored file can be used, or were not checked yet. pending: they wait to be calculated. incomplete: some formulas cannot be calculated. failed: the calculation did not finish.",
+            "description": "current: the formula results in the stored file can be used. unchecked: nobody checked them yet, or the file was just saved from a checked one; canEdit says which. pending: they wait to be calculated. incomplete: some formulas cannot be calculated. failed: the calculation did not finish.",
             "enum": [
               "current",
+              "unchecked",
               "pending",
               "incomplete",
               "failed"
@@ -19808,6 +19820,10 @@
           "author": {
             "$ref": "#/components/schemas/NativeCraftVersionAuthor"
           },
+          "calculationWarning": {
+            "description": "Workbook Sheets only: results in this version may be missing or wrong, in words. Absent when nothing is known; a version is checked when it is opened, downloaded or shared.",
+            "type": "string"
+          },
           "contentHash": {
             "description": "Workbook Sheets only: SHA-256 of the version's file.",
             "pattern": "^sha256:[a-f0-9]{64}$",
@@ -19906,6 +19922,10 @@
             "description": "Complete file as base64. Workbook Sheets allow up to 256 MiB decoded. Other documents retain the 32 MiB limit.",
             "format": "byte",
             "maxLength": 357913944,
+            "type": "string"
+          },
+          "calculationWarning": {
+            "description": "Workbook Sheets only: results in this version may be missing or wrong, in words.",
             "type": "string"
           },
           "createdAt": {
@@ -65126,6 +65146,15 @@
             }
           }
         ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChatAttachmentDocumentShareRequest"
+              }
+            }
+          }
+        },
         "responses": {
           "200": {
             "content": {
@@ -65136,6 +65165,24 @@
               }
             },
             "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Bad Request"
           },
           "401": {
             "content": {
@@ -65190,6 +65237,24 @@
               }
             },
             "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Conflict"
           },
           "503": {
             "content": {
@@ -159962,7 +160027,7 @@
     },
     "/api/v1/pages/{slug}/craft/document/calculation": {
       "get": {
-        "description": "Say whether the formula results in the current file of a workbook Sheet can be used. A Sheet whose results are missing is calculated before it can be edited; this read never starts a calculation. While one is pending or could not finish, changes by people and all access by agents are refused with 409 (calculating or not_calculated). A Sheet with formulas Crewship cannot calculate can be read by agents, but not changed by them.",
+        "description": "Say whether the formula results in the current file of a workbook Sheet can be used. A Sheet whose results are missing is calculated before it can be edited. A file nobody checked yet answers unchecked and this read has it checked. While one is pending or could not finish, changes by people and all access by agents are refused with 409 (calculating or not_calculated). A Sheet with formulas Crewship cannot calculate can be read by agents, but not changed by them.",
         "operationId": "get_api_v1_pages_slug_craft_document_calculation",
         "parameters": [
           {
@@ -160318,7 +160383,22 @@
                 }
               }
             },
-            "description": "OK"
+            "description": "OK",
+            "headers": {
+              "X-Craft-Calculation": {
+                "description": "Whether the formula results in this file can be used; unchecked when that could not be found out.",
+                "schema": {
+                  "enum": [
+                    "current",
+                    "unchecked",
+                    "pending",
+                    "incomplete",
+                    "failed"
+                  ],
+                  "type": "string"
+                }
+              }
+            }
           },
           "400": {
             "content": {

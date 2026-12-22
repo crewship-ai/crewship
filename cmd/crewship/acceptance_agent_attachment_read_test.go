@@ -107,6 +107,11 @@ func TestAcceptance_AgentAttachmentSave(t *testing.T) {
 			w.Header().Set("X-Crewship-Attachment-Size", strconv.Itoa(len(payload)))
 			w.Header().Set("X-Crewship-Attachment-Sha256", good)
 			_, _ = w.Write(payload)
+		case "/attachment/att-doubt/content":
+			w.Header().Set("X-Crewship-Attachment-Size", strconv.Itoa(len(payload)))
+			w.Header().Set("X-Crewship-Attachment-Sha256", good)
+			w.Header().Set("X-Crewship-Attachment-Warning", "Crewship%20cannot%20calculate%20Tr%C5%BEby%21B1.%0A")
+			_, _ = w.Write(payload)
 		case "/attachment/att-short/content":
 			w.Header().Set("X-Crewship-Attachment-Size", strconv.Itoa(len(payload)))
 			w.Header().Set("X-Crewship-Attachment-Sha256", good)
@@ -141,6 +146,10 @@ func TestAcceptance_AgentAttachmentSave(t *testing.T) {
 	}
 	if out, err := save("att-1", target, "--force"); err != nil {
 		t.Fatalf("--force: %v %s", err, out)
+	}
+
+	if out, err := save("att-doubt", filepath.Join(dir, "doubt.xlsx")); err != nil || !strings.Contains(out, "warning: Crewship cannot calculate Tržby!B1.") {
+		t.Fatalf("warning: %v %s", err, out)
 	}
 
 	link := filepath.Join(dir, "link.xlsx")

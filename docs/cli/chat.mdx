@@ -222,9 +222,10 @@ Prints `Opened <slug> (<application>, <state>).`; with `--format json` it prints
 | Flag | Default | Effect |
 | --- | --- | --- |
 | `--agent <slug-or-id>` | (auto) | Override the auto-resolved agent (same lookup as `chat attach`). |
+| `--share-anyway <version>` | (none) | Share this version of a Sheet although Crewship cannot calculate some of its formulas. |
 | `--yes` | `false` | Confirm putting the document into the Artifacts library. |
 
-Calls `POST /api/v1/agents/{agentId}/chats/{chatId}/attachments/{attachmentId}/document/share`. Only the person who opened the file can share it. From then on it follows the library's own sharing like any Page. Sharing again changes nothing. A file that was never opened, or whose document is still being made, answers `404`.
+Calls `POST /api/v1/agents/{agentId}/chats/{chatId}/attachments/{attachmentId}/document/share`. Only the person who opened the file can share it. From then on it follows the library's own sharing like any Page. Sharing again changes nothing. A file that was never opened, or whose document is still being made, answers `404`. A Sheet has to be calculated first; when Crewship does not know a formula, the refusal names it and the version to repeat with `--share-anyway`.
 
 ### `chat craft-confirmation <chat-id> <confirmation-id>`
 

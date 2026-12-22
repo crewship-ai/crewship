@@ -52,6 +52,7 @@ func (p *sheetRecalculations) replacing(ctx context.Context, scope mooring.EditL
 	r := &sheetReplacement{engine: p.available(ctx)}
 	if r.refuses(found) {
 		p.request(scope)
+		found.replacing = true
 		return ctx, found
 	}
 	return context.WithValue(ctx, sheetReplacementKey{}, r), nil

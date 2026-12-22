@@ -149,14 +149,14 @@ const sheetHeadWhere = `
 	WHERE h.content_type='gridcraft' AND f.key IN ('workbook.xlsx','workbook.xlsm')`
 
 // sweep forgets every file that is neither a Sheet's current nor its shared one,
-// and the decisions about them. A file with formulas nobody could calculate is
-// remembered as long as a version has it: nothing in the file says so.
+// and the decisions about them. One without usable results is remembered as long
+// as a version has it, for the warning in the history.
 func (p *sheetRecalculations) sweep(ctx context.Context) error {
 	err := p.exec(ctx, `DELETE FROM sheet_recalculations WHERE NOT EXISTS(SELECT 1 FROM artifact_version_heads h
 		JOIN artifact_versions v ON v.workspace_id=h.workspace_id AND v.page_id=h.page_id AND v.version IN (h.latest_version,h.shared_version)
 		JOIN json_each(v.manifest_json,'$.files') f ON f.key=json_extract(v.manifest_json,'$.entry_point')`+sheetHeadWhere+`
 		AND h.page_id=sheet_recalculations.page_id AND h.workspace_id=sheet_recalculations.workspace_id AND json_extract(f.value,'$.hash')=sheet_recalculations.source_sha256)
-		AND (cells='[]' OR NOT EXISTS(SELECT 1 FROM artifact_versions v JOIN json_each(v.manifest_json,'$.files') f ON f.key=json_extract(v.manifest_json,'$.entry_point')
+		AND (state='current' OR NOT EXISTS(SELECT 1 FROM artifact_versions v JOIN json_each(v.manifest_json,'$.files') f ON f.key=json_extract(v.manifest_json,'$.entry_point')
 			WHERE v.page_id=sheet_recalculations.page_id AND v.workspace_id=sheet_recalculations.workspace_id AND json_extract(f.value,'$.hash')=sheet_recalculations.source_sha256))`)
 	if err != nil {
 		return err
@@ -181,6 +181,9 @@ type sheetRecalculationJob struct {
 	scope    mooring.EditLeaseScope
 	sha256   string
 	attempts int
+	// known: the file has formulas nobody could calculate, so reading it again
+	// before there is a chance to calculate it finds nothing new.
+	known bool
 }
 
 // drain works through what is pending, one Sheet after another. One that was
@@ -189,9 +192,9 @@ type sheetRecalculationJob struct {
 func (p *sheetRecalculations) drain(ctx context.Context) error {
 	for ctx.Err() == nil {
 		var job sheetRecalculationJob
-		err := p.db.QueryRowContext(ctx, `SELECT workspace_id,page_id,source_sha256,attempts FROM sheet_recalculations
+		err := p.db.QueryRowContext(ctx, `SELECT workspace_id,page_id,source_sha256,attempts,cells<>'[]' FROM sheet_recalculations
 			WHERE state='pending' AND (attempts=0 AND (updated_at=created_at OR updated_at<=?) OR updated_at<=?) ORDER BY updated_at LIMIT 1`,
-			tsformat.Format(time.Now().Add(-sheetRecalculationWait)), tsformat.Format(time.Now().Add(-sheetRecalculationRetry))).Scan(&job.scope.WorkspaceID, &job.scope.ArtifactID, &job.sha256, &job.attempts)
+			tsformat.Format(time.Now().Add(-sheetRecalculationWait)), tsformat.Format(time.Now().Add(-sheetRecalculationRetry))).Scan(&job.scope.WorkspaceID, &job.scope.ArtifactID, &job.sha256, &job.attempts, &job.known)
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil
 		}
@@ -289,6 +292,20 @@ func (p *sheetRecalculations) recalculate(ctx context.Context, job sheetRecalcul
 			kept, err = nil, fmt.Errorf("%w: %v", errSheetRecalculationPanic, v)
 		}
 	}()
+	application, _ := p.d.application(craftapps.Sheet)
+	profile, _ := p.d.profile(craftapps.Sheet)
+	store := p.store(application)
+	possible := func() error {
+		if !p.available(ctx) {
+			return errSheetRecalculationWait
+		}
+		return store.CheckRecalculation(ctx, job.scope)
+	}
+	if job.known {
+		if err := possible(); err != nil {
+			return nil, err
+		}
+	}
 	var version int64
 	var file []byte
 	err = p.db.QueryRowContext(ctx, `SELECT v.version,b.content`+sheetHeadFile+` AND h.page_id=? AND h.workspace_id=? AND b.hash=?`,
@@ -303,13 +320,7 @@ func (p *sheetRecalculations) recalculate(ctx context.Context, job sheetRecalcul
 	if err != nil || !report.Needed() {
 		return nil, err
 	}
-	application, _ := p.d.application(craftapps.Sheet)
-	profile, _ := p.d.profile(craftapps.Sheet)
-	if !p.available(ctx) {
-		return nil, errSheetRecalculationWait
-	}
-	store := p.store(application)
-	if err := store.CheckRecalculation(ctx, job.scope); err != nil {
+	if err := possible(); err != nil {
 		return nil, err
 	}
 	out, written, err := p.calculate(ctx, profile, file, report)

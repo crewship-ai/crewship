@@ -96,7 +96,7 @@ export interface NativeDocumentClient {
  releaseOnExit(generation:string):boolean
  close(): void
 }
-export interface NativeExport {blob:Blob;filename:string;version:string}
+export interface NativeExport {blob:Blob;filename:string;version:string;/** Its formula results are missing, may be wrong, or are not known. */uncalculated?:boolean}
 export type NativeExportReason="bad_version"|"forbidden"|"not_found"|"too_large"|"not_sheet"|"failed"|"busy"
 /** A refused or failed xlsx export; `busy` carries the server's Retry-After. */
 export class NativeExportError extends Error {
@@ -605,7 +605,8 @@ export function createNativeDocumentClient(options: NativeDocumentClientOptions)
    const exported=response.headers.get("X-Craft-Version")??""
    if(!EXPORT_VERSION.test(exported))throw new NativeExportError("failed")
    const blob=await response.blob();ready()
-   return {blob,filename:nativeExportFilename(response.headers.get("Content-Disposition")),version:exported}
+   const calculated=response.headers.get("X-Craft-Calculation")
+   return {blob,filename:nativeExportFilename(response.headers.get("Content-Disposition")),version:exported,...(calculated&&calculated!=="current"?{uncalculated:true}:{})}
   },
   async restore(request,signal){
    ready()

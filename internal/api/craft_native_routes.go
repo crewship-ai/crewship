@@ -206,7 +206,7 @@ func (r *Router) registerCraftNativeRoutes() {
 	// out of the Artifacts library until it is shared as an artifact.
 	// openapi: responses 200,201,401,403,404,409,413,422,502,503,507
 	r.authedMut("POST", "/api/v1/agents/{agentId}/chats/{chatId}/attachments/{attachmentId}/document", roleSelf, d.chatAttachmentDocument)
-	// openapi: responses 200,401,403,404,503
+	// openapi: responses 200,400,401,403,404,409,503
 	r.authedMut("POST", "/api/v1/agents/{agentId}/chats/{chatId}/attachments/{attachmentId}/document/share", roleSelf, d.chatAttachmentDocumentShare)
 	// The person's answer to an agent write that changes a document's original
 	// content (craft_call needs_confirmation).

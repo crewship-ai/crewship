@@ -15,7 +15,9 @@ export const CRAFT_VERSION_HISTORY_FLAG = "craft_version_history"
 export interface NativeVersionAuthor {actorId:string;kind:"human"|"agent"|"system";displayName:string}
 export interface NativeVersion {version:string;createdAt:string;author:NativeVersionAuthor;restoredFrom?:string;current:boolean
  /** A workbook Sheet: the version file's format (native: from before workbook files, not restorable), SHA-256 and size. */
- format?:"xlsx"|"xlsm"|"native";contentHash?:string;size?:string}
+ format?:"xlsx"|"xlsm"|"native";contentHash?:string;size?:string
+ /** Results in this version may be missing or wrong, when that is known. */
+ calculationWarning?:string}
 export interface NativeVersionList {currentVersion:string;versions:NativeVersion[];truncated:boolean}
 /** The fenced restore binding, identical to a save's: holder session, generation and base version. */
 export interface NativeRestoreRequest {
@@ -48,7 +50,8 @@ export function parseNativeVersionList(raw:unknown):NativeVersionList|null {
    // A workbook Sheet names each version's file; a malformed value is left out, never trusted.
    ...(item.format==="xlsx"||item.format==="xlsm"||item.format==="native"?{format:item.format}:{}),
    ...(typeof item.contentHash==="string"&&/^sha256:[a-f0-9]{64}$/.test(item.contentHash)?{contentHash:item.contentHash}:{}),
-   ...(typeof item.size==="string"&&/^(0|[1-9][0-9]{0,15})$/.test(item.size)?{size:item.size}:{})})
+   ...(typeof item.size==="string"&&/^(0|[1-9][0-9]{0,15})$/.test(item.size)?{size:item.size}:{}),
+   ...(text(item.calculationWarning)?{calculationWarning:item.calculationWarning}:{})})
  }
  // Newest first, exactly one current entry and it is the newest.
  if(versions[0].version!==raw.currentVersion||versions.some((v,i)=>v.current!==(i===0)))return null
@@ -67,6 +70,8 @@ export interface NativeVersionDocument {
  applicationId:string;enginePin:string;editorBundle:string;editorURL:string;bytes:Uint8Array
  /** The file format and qualified engine build of a workbook Sheet. */
  format?:"xlsx"|"xlsm"|"native";engineBuild?:string
+ /** Results in this version may be missing or wrong. */
+ calculationWarning?:string
 }
 const pinned=(v:unknown):v is string=>typeof v==="string"&&/^[a-f0-9]{64}$/.test(v)
 
@@ -79,7 +84,7 @@ export function parseNativeVersionDocument(raw:unknown,expected:string):NativeVe
  if(!isCraftApp(raw.applicationId)||!pinned(raw.enginePin)||!pinned(raw.editorBundle)||typeof raw.editorURL!=="string"||!raw.editorURL.endsWith(`/b/${raw.editorBundle}/index.html`))return null
  let bytes:Uint8Array
  try{bytes=documentBytes(raw,true)}catch{return null}
- return {version:raw.version,currentVersion:raw.currentVersion,current:raw.current,createdAt:raw.createdAt,author:{actorId:a.actorId,kind:a.kind,displayName:a.displayName},...(raw.restoredFrom?{restoredFrom:raw.restoredFrom as string}:{}),applicationId:raw.applicationId,enginePin:raw.enginePin,...(engineBuildToken(raw.engineBuild)?{engineBuild:raw.engineBuild}:{}),editorBundle:raw.editorBundle,editorURL:raw.editorURL,bytes,...(raw.format==="xlsx"||raw.format==="xlsm"||raw.format==="native"?{format:raw.format}:{})}
+ return {version:raw.version,currentVersion:raw.currentVersion,current:raw.current,createdAt:raw.createdAt,author:{actorId:a.actorId,kind:a.kind,displayName:a.displayName},...(raw.restoredFrom?{restoredFrom:raw.restoredFrom as string}:{}),applicationId:raw.applicationId,enginePin:raw.enginePin,...(engineBuildToken(raw.engineBuild)?{engineBuild:raw.engineBuild}:{}),editorBundle:raw.editorBundle,editorURL:raw.editorURL,bytes,...(text(raw.calculationWarning)?{calculationWarning:raw.calculationWarning}:{}),...(raw.format==="xlsx"||raw.format==="xlsm"||raw.format==="native"?{format:raw.format}:{})}
 }
 
 export type NativeDiffLine={kind:"same"|"added"|"removed";text:string}

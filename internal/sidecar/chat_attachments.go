@@ -127,7 +127,7 @@ func (s *Server) handleChatAttachmentContent(w http.ResponseWriter, r *http.Requ
 		_, _ = io.Copy(w, io.LimitReader(resp.Body, 64<<10))
 		return
 	}
-	for _, h := range []string{"Content-Type", "Content-Length", "X-Crewship-Attachment-Size", "X-Crewship-Attachment-Sha256", "X-Crewship-Attachment-Source", "X-Crewship-Attachment-Version"} {
+	for _, h := range []string{"Content-Type", "Content-Length", "X-Crewship-Attachment-Size", "X-Crewship-Attachment-Sha256", "X-Crewship-Attachment-Source", "X-Crewship-Attachment-Version", "X-Crewship-Attachment-Warning"} {
 		if v := resp.Header.Get(h); v != "" {
 			w.Header().Set(h, v)
 		}
