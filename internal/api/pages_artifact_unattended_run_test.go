@@ -34,8 +34,23 @@ func (g *runScopeRig) unattended(t *testing.T, runID, agentID, trigger string) u
 	return g.unattendedFrom(t, runID, agentID, trigger, "test-source")
 }
 
+// routineBy records a routine run that person started.
+func (g *runScopeRig) routineBy(t *testing.T, runID, person string) unattendedRun {
+	t.Helper()
+	return g.unattendedStarted(t, runID, g.f.a.AgentID, "ROUTINE", "test-source", person)
+}
+
 // unattendedFrom records the run with the source its host producer names.
 func (g *runScopeRig) unattendedFrom(t *testing.T, runID, agentID, trigger, source string) unattendedRun {
+	t.Helper()
+	person := ""
+	if trigger == artifactrun.TriggerRoutine {
+		person = g.f.a.HumanUserID
+	}
+	return g.unattendedStarted(t, runID, agentID, trigger, source, person)
+}
+
+func (g *runScopeRig) unattendedStarted(t *testing.T, runID, agentID, trigger, source, person string) unattendedRun {
 	t.Helper()
 	writer := journal.NewWriter(g.f.rig.db, newTestLogger(), journal.WriterOptions{ChainKey: []byte(artifactRunChainKey), FlushSize: 1})
 	t.Cleanup(func() { _ = writer.Close() })
@@ -47,7 +62,7 @@ func (g *runScopeRig) unattendedFrom(t *testing.T, runID, agentID, trigger, sour
 	if w.Code != 201 {
 		t.Fatalf("unattended run record: %d %s", w.Code, w.Body)
 	}
-	capability, err := artifactrun.Record(t.Context(), g.f.rig.db, artifactrun.Run{WorkspaceID: g.f.a.WorkspaceID, CrewID: g.f.a.CrewID, AgentID: agentID, RunID: runID, Trigger: trigger, Source: source}, time.Hour)
+	capability, err := artifactrun.Record(t.Context(), g.f.rig.db, artifactrun.Run{WorkspaceID: g.f.a.WorkspaceID, CrewID: g.f.a.CrewID, AgentID: agentID, RunID: runID, Trigger: trigger, Source: source, StartedBy: person}, time.Hour)
 	if err != nil {
 		t.Fatal("record unattended run", err)
 	}
@@ -599,5 +614,90 @@ func TestUnattendedRun_ScheduledReadIsAuditedWithItsSchedule(t *testing.T) {
 		if r.Page != id || r.Schedule != want {
 			t.Fatalf("run %s audited schedule %q, want %q (%+v)", r.Run, r.Schedule, want, r)
 		}
+	}
+}
+
+// A routine a person started reaches what both its agent and that person may:
+// asked on every use, as an ordinary member. A webhook has no such person.
+func TestUnattendedRun_ARoutineNeedsItsStartersOwnAccess(t *testing.T) {
+	g := newRunScopeRig(t)
+	owner, other := g.f.a.HumanUserID, g.f.rig.adminID
+	id := g.standing(t, "ua-starter", g.f.a.AgentID, "write", owner)
+	missing := g.routineBy(t, "ua-starter-missing", other).tool(g, "artifact_versions", "ua-nowhere", `{}`)
+	u := g.routineBy(t, "ua-starter-other", other)
+	read := func() *httptest.ResponseRecorder { return u.tool(g, "artifact_versions", "ua-starter", `{}`) }
+	publish := func(base int) int {
+		return u.tool(g, "artifact_publish", "ua-starter", artifactProjectBody(base, "Next")).Code
+	}
+
+	// OWNER or ADMIN alone reads every artifact in the app, never through a run.
+	sameRefusal(t, "a starter without access", read(), missing)
+	if publish(1) == 200 {
+		t.Fatal("a starter without access wrote")
+	}
+	if rows := unattendedAuditRows(t, g); len(rows) != 0 {
+		t.Fatalf("refused accesses were recorded: %+v", rows)
+	}
+
+	// Read is enough for the shared version only, although the agent may write.
+	if w := g.routineBy(t, "ua-starter-owner", owner).tool(g, "artifact_publish", "ua-starter", artifactProjectBody(1, "Unshared")); w.Code != 200 {
+		t.Fatalf("the owner's routine: %d %s", w.Code, w.Body)
+	}
+	g.grant(t, id, "user", other, "read")
+	mustExec(t, g.f.rig.db, `UPDATE artifact_version_heads SET shared_version=1 WHERE page_id=?`, id)
+	var out struct {
+		Manifest struct {
+			Version int64 `json:"version"`
+		} `json:"manifest"`
+		CanWrite bool `json:"can_write"`
+	}
+	if w := read(); w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &out) != nil || out.Manifest.Version != 1 || out.CanWrite {
+		t.Fatalf("a starter with Read: %d %+v", w.Code, out)
+	}
+	if publish(2) == 200 {
+		t.Fatal("a starter with Read wrote")
+	}
+
+	mustExec(t, g.f.rig.db, `UPDATE page_grants SET level='write' WHERE page_id=? AND subject_type='user' AND subject_id=?`, id, other)
+	if w := read(); w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &out) != nil || out.Manifest.Version != 2 || !out.CanWrite {
+		t.Fatalf("a starter with Edit: %d %+v", w.Code, out)
+	}
+	if code := publish(2); code != 200 {
+		t.Fatal("a starter with Edit:", code)
+	}
+
+	// Taken away while the run works.
+	mustExec(t, g.f.rig.db, `DELETE FROM page_grants WHERE page_id=? AND subject_type='user' AND subject_id=?`, id, other)
+	sameRefusal(t, "a starter who lost access", read(), missing)
+	if w := g.unattended(t, "ua-starter-hook", g.f.a.AgentID, "WEBHOOK").tool(g, "artifact_versions", "ua-starter", `{}`); w.Code != 200 {
+		t.Fatalf("a webhook is decided by its agent alone: %d %s", w.Code, w.Body)
+	}
+}
+
+func TestUnattendedRun_ARoutineEndsWithItsStartersStanding(t *testing.T) {
+	for name, change := range map[string]string{
+		"suspended":      `UPDATE users SET suspended_at='2026-01-01T00:00:00Z' WHERE id=?`,
+		"access revoked": `UPDATE users SET access_revoked_at='2999-01-01T00:00:00Z' WHERE id=?`,
+		"left":           `DELETE FROM workspace_members WHERE user_id=?`,
+		"restricted":     `UPDATE workspace_members SET role='MEMBER',access_mode='restricted' WHERE user_id=?`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			g := newRunScopeRig(t)
+			starter := g.f.rig.adminID
+			id := g.standing(t, "ua-standing", g.f.a.AgentID, "read", g.f.a.HumanUserID)
+			g.grant(t, id, "user", starter, "read")
+			u := g.routineBy(t, "ua-standing-run", starter)
+			if w := u.tool(g, "artifact_versions", "ua-standing", `{}`); w.Code != 200 {
+				t.Fatalf("before: %d %s", w.Code, w.Body)
+			}
+			var starters string
+			if err := g.f.rig.db.QueryRow(`SELECT json_extract(metadata,'$.started_by_user_id') FROM audit_logs WHERE action=? AND user_id IS NULL`, auditActionAgentRunArtifactAccess).Scan(&starters); err != nil || starters != starter {
+				t.Fatalf("recorded starter %q %v", starters, err)
+			}
+			mustExec(t, g.f.rig.db, change, starter)
+			if w := u.tool(g, "artifact_versions", "ua-standing", `{}`); w.Code == 200 {
+				t.Fatal("still reads")
+			}
+		})
 	}
 }

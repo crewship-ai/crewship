@@ -311,7 +311,11 @@ func (m *craftNativeAgentManager) chatRunTool(w http.ResponseWriter, r *http.Req
 	buffered := &craftNativeChatBuffer{header: http.Header{}}
 	m.serveToolCall(buffered, r, bound, e)
 	if e.chat.viaAgentFiles && buffered.status == http.StatusOK {
-		m.auditChatRunAgentFileRead(r.Context(), e)
+		// No record, no content.
+		if !m.auditChatRunAgentFileRead(r.Context(), e) {
+			replyChatRunEngineFailure(r.Context(), w, http.StatusServiceUnavailable, input.Operation, "read_audit")
+			return
+		}
 	}
 	buffered.finish(bound.Context(), w, m, e, input, parseErr == nil)
 }
@@ -884,13 +888,13 @@ func chatRunAgentFile(ctx context.Context, tx *sql.Tx, a *artifactRunAuthority) 
 }
 
 // auditChatRunAgentFileRead records a read of an agent file without the chip (source agent_files).
-// It carries no cell content.
-func (m *craftNativeAgentManager) auditChatRunAgentFileRead(ctx context.Context, e *craftNativeAgentEntry) {
+// It carries no cell content. False means nothing was recorded.
+func (m *craftNativeAgentManager) auditChatRunAgentFileRead(ctx context.Context, e *craftNativeAgentEntry) bool {
 	h := m.human.pages
 	tx, err := h.db.BeginTx(ctx, nil)
 	if err != nil {
 		slog.WarnContext(ctx, "craft agent file read audit", "error", err)
-		return
+		return false
 	}
 	defer tx.Rollback()
 	notify, err := appendAuthorizationAudit(ctx, tx, h.journal, journal.Entry{
@@ -910,9 +914,10 @@ func (m *craftNativeAgentManager) auditChatRunAgentFileRead(ctx context.Context,
 	}
 	if err != nil {
 		slog.WarnContext(ctx, "craft agent file read audit", "error", err)
-		return
+		return false
 	}
 	notify()
+	return true
 }
 
 // craftNativeChatPrewarmRequest recognises the one request that is not a Sheet

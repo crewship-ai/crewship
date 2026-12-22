@@ -76,6 +76,10 @@ const (
 type Run struct {
 	WorkspaceID, CrewID, AgentID, RunID string
 	Trigger                             string
+	// StartedBy is the person who started the routine; required for
+	// TriggerRoutine and empty otherwise. The run reaches only what this
+	// person may reach too.
+	StartedBy string
 	// Source names what started the run (pipeline step, webhook, schedule
 	// occurrence). Informational; it is copied into the audit.
 	Source string
@@ -103,6 +107,9 @@ func Record(ctx context.Context, db Execer, run Run, ttl time.Duration) (string,
 	default:
 		return "", ErrInvalid
 	}
+	if (run.Trigger == TriggerRoutine) != (run.StartedBy != "") {
+		return "", ErrInvalid
+	}
 	on, err := featureflags.IsEnabledWith(ctx, db, run.WorkspaceID, FlagKey)
 	if err != nil {
 		return "", err
@@ -121,8 +128,8 @@ func Record(ctx context.Context, db Execer, run Run, ttl time.Duration) (string,
 	now := time.Now().UTC()
 	// A run id is recorded once. A second Record for the same id (a retry or
 	// a replay) is refused rather than handed a second live capability.
-	res, err := db.ExecContext(ctx, `INSERT INTO artifact_unattended_runs(run_id,workspace_id,crew_id,agent_id,trigger_type,source_ref,capability_sha256,created_at,expires_at) VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(run_id) DO NOTHING`,
-		run.RunID, run.WorkspaceID, run.CrewID, run.AgentID, run.Trigger, run.Source, Digest(capability), tsformat.Format(now), tsformat.Format(now.Add(ttl)))
+	res, err := db.ExecContext(ctx, `INSERT INTO artifact_unattended_runs(run_id,workspace_id,crew_id,agent_id,trigger_type,source_ref,capability_sha256,created_at,expires_at,started_by_user_id) VALUES(?,?,?,?,?,?,?,?,?,NULLIF(?,'')) ON CONFLICT(run_id) DO NOTHING`,
+		run.RunID, run.WorkspaceID, run.CrewID, run.AgentID, run.Trigger, run.Source, Digest(capability), tsformat.Format(now), tsformat.Format(now.Add(ttl)), run.StartedBy)
 	if err != nil {
 		return "", err
 	}

@@ -952,7 +952,9 @@ owner on 2026-11-13.
    recorded again. Every create is recorded. If the row cannot be written, or
    is silently dropped, the access is refused. Pre-checks and capability
    probes record nothing; only the transaction that performs the access does,
-   so refused accesses and the flag off record nothing. Like admin reads of
+   so refused accesses record nothing. With the flag off, an access under an
+   exact-run consent or mandate is recorded with reach `consented`. A routine a
+   person started names them as `started_by_user_id`. Like admin reads of
    private artifacts, these rows live only in the audit log, never the
    workspace journal, so the audit listing's private-artifact audience filter
    applies: `crewship audit --action artifact.agent_run_accessed -f json`

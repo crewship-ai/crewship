@@ -43,7 +43,8 @@ var withheldJournaled artifactrun.Once
 // when an agent invoked the run or authored the routine. Otherwise:
 //
 //   - a person's own start (UI, CLI or API, admitted as routine.run or
-//     routine.batch, trigger manual): yes, as a routine run;
+//     routine.batch, trigger manual): yes, as a routine run that also needs
+//     this person's own access to each artifact;
 //   - the host's own fire of a schedule (the cron scheduler or the
 //     schedule's "run now"): yes, as a scheduled run, only when a person
 //     created or last changed what the schedule runs and, checked now at
@@ -245,6 +246,10 @@ func recordRoutineArtifactRun(ctx context.Context, db *sql.DB, logger *slog.Logg
 		}
 		return "", noop
 	}
+	startedBy := ""
+	if trigger == artifactrun.TriggerRoutine {
+		startedBy = req.InvokingUserID
+	}
 	source := "routine:" + req.PipelineID + "/" + req.StepID
 	if trigger == artifactrun.TriggerScheduled {
 		source = "schedule:" + req.ArtifactScheduleID + "/" + source
@@ -252,7 +257,7 @@ func recordRoutineArtifactRun(ctx context.Context, db *sql.DB, logger *slog.Logg
 	if len(source) > 500 {
 		source = source[:500]
 	}
-	capability, err := artifactrun.Record(ctx, db, artifactrun.Run{WorkspaceID: req.WorkspaceID, CrewID: crewID, AgentID: agentID, RunID: runID, Trigger: trigger, Source: source}, artifactrun.TTLFor(timeout))
+	capability, err := artifactrun.Record(ctx, db, artifactrun.Run{WorkspaceID: req.WorkspaceID, CrewID: crewID, AgentID: agentID, RunID: runID, Trigger: trigger, Source: source, StartedBy: startedBy}, artifactrun.TTLFor(timeout))
 	if err != nil {
 		if logger != nil {
 			logger.Warn("unattended artifact run not recorded; the step reaches no artifact", "run_id", runID, "error", err)

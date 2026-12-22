@@ -1,0 +1,1 @@
+- **Routines follow the access of the person who starts them.** When you start a routine, its agent can open an artifact only if you can open it too, and change it only if you can edit it. Scheduled routines work as before. Reads and changes an agent makes with your one-time permission are now always listed in the audit log.

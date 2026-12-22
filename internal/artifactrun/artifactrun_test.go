@@ -34,11 +34,15 @@ func openDB(t *testing.T) *sql.DB {
 	}
 	db.SetMaxOpenConns(1)
 	t.Cleanup(func() { _ = db.Close() })
-	migration, err := os.ReadFile("../database/migrations/20261114093302_artifact_unattended_runs.sql")
-	if err != nil {
-		t.Fatal(err)
+	schema := baseSchema
+	for _, name := range []string{"20261114093302_artifact_unattended_runs.sql", "20261222124500_artifact_unattended_run_starter.sql"} {
+		migration, err := os.ReadFile("../database/migrations/" + name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		schema += string(migration)
 	}
-	if _, err = db.Exec(baseSchema + string(migration)); err != nil {
+	if _, err = db.Exec(schema); err != nil {
 		t.Fatal(err)
 	}
 	return db
@@ -51,7 +55,7 @@ func TestRecord_MintsAFreshCapabilityStoredOnlyAsADigest(t *testing.T) {
 	if err != nil || !strings.HasPrefix(a, Prefix) || len(a) != len(Prefix)+64 {
 		t.Fatalf("capability %q %v", a, err)
 	}
-	b, err := Record(ctx, db, Run{WorkspaceID: "ws", CrewID: "crew", AgentID: "agent", RunID: "run-b", Trigger: TriggerRoutine}, time.Hour)
+	b, err := Record(ctx, db, Run{WorkspaceID: "ws", CrewID: "crew", AgentID: "agent", RunID: "run-b", Trigger: TriggerRoutine, StartedBy: "person"}, time.Hour)
 	if err != nil || b == a {
 		t.Fatalf("second run's capability %q (first %q) %v", b, a, err)
 	}
@@ -148,5 +152,22 @@ func TestMatches_RefusesAnythingElse(t *testing.T) {
 	}
 	if !Matches(c, d) || Matches(c, "") {
 		t.Fatal("digest compare")
+	}
+}
+
+// A routine names the person who started it; nothing else has one.
+func TestRecord_NamesTheStarterOfARoutineOnly(t *testing.T) {
+	db := openDB(t)
+	for _, run := range []Run{{RunID: "no-starter", Trigger: TriggerRoutine}, {RunID: "hook-starter", Trigger: TriggerWebhook, StartedBy: "person"}, {RunID: "schedule-starter", Trigger: TriggerScheduled, StartedBy: "person"}} {
+		run.WorkspaceID, run.CrewID, run.AgentID = "ws", "crew", "agent"
+		if c, err := Record(context.Background(), db, run, time.Hour); !errors.Is(err, ErrInvalid) || c != "" {
+			t.Fatalf("%s: %q %v", run.RunID, c, err)
+		}
+	}
+	if _, err := Record(context.Background(), db, Run{WorkspaceID: "ws", CrewID: "crew", AgentID: "agent", RunID: "routine", Trigger: TriggerRoutine, StartedBy: "person"}, time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`UPDATE artifact_unattended_runs SET started_by_user_id='other',ended_at='2026-01-01T00:00:00Z' WHERE run_id='routine'`); err == nil {
+		t.Fatal("the starter of a recorded run changed")
 	}
 }

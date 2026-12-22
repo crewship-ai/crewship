@@ -245,6 +245,18 @@ func (h *PageHandler) designAuthority(r *http.Request, k artifacts.VersionKey, w
 		request := r.WithContext(ctx)
 		agent, _ := ctx.Value(artifactRunKey{}).(*artifactRunAuthority)
 		undelegated := false
+		// A run under its exact-run consent is recorded like any other kind,
+		// once every check of the access passed.
+		recordRun := func() error {
+			operation := "read"
+			if write {
+				operation = "write"
+			}
+			if agent == nil || undelegated {
+				return nil
+			}
+			return h.recordConsentedRunAccess(ctx, tx, agent, k.PageID, operation)
+		}
 		if agent != nil && h.artifactRunModesOn(ctx, k.WorkspaceID) {
 			// Flag on (#5317 5.3): the run's scope replaces the exact-run
 			// consent, as for an artifact project.
@@ -315,6 +327,9 @@ func (h *PageHandler) designAuthority(r *http.Request, k artifacts.VersionKey, w
 					return "", err
 				}
 			}
+			if err := recordRun(); err != nil {
+				return "", err
+			}
 			// Audit INSERT triggers must not revoke a credential or change
 			// policy before this proof admits a delivery callback.
 			current, err := designAuthorityRevision(ctx, tx, k.WorkspaceID)
@@ -347,6 +362,9 @@ func (h *PageHandler) designAuthority(r *http.Request, k artifacts.VersionKey, w
 		}
 		if write && !h.mayEditSpec(ctx, k.WorkspaceID, u.ID, role, rec) {
 			return "", errDesignAccess
+		}
+		if err = recordRun(); err != nil {
+			return "", err
 		}
 		if err = designCaptureGenerations(ctx, tx, k); err != nil {
 			return "", err

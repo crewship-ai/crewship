@@ -378,6 +378,9 @@ func recordAgentRunArtifactAccess(ctx context.Context, tx *sql.Tx, a *artifactRu
 		user = nil
 		delete(fields, "chat_id")
 		fields["trigger"], fields["source"] = a.Trigger, a.Source
+		if a.StartedBy != "" {
+			fields["started_by_user_id"] = a.StartedBy
+		}
 		if sched := artifactrun.ScheduleID(a.Trigger, a.Source); sched != "" {
 			fields["schedule_id"] = sched
 		}

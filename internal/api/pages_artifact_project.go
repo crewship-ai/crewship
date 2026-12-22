@@ -232,6 +232,13 @@ func (h *PageHandler) artifactProjectAuthority(r *http.Request, k artifacts.Vers
 			if h.checkArtifactProjectRunConsent(ctx, run, k.PageID) != nil {
 				return "", errArtifactProjectAccess
 			}
+			operation := "read"
+			if write {
+				operation = "write"
+			}
+			if err := h.recordConsentedRunAccess(ctx, tx, run, k.PageID, operation); err != nil {
+				return "", err
+			}
 			return "agent:" + run.AgentID + ":" + run.RunID, nil
 		}
 		agent, _ := pageGrantCallerIsAgent(request)
@@ -671,7 +678,8 @@ func (h *PageHandler) artifactProjectView(r *http.Request, k artifacts.VersionKe
 		if u := unattendedRunFrom(ctx); u != nil {
 			// A run without a human (#5339) reads the shared version, or the
 			// latest when the owner gave its agent a write grant (it must
-			// publish against the latest). Never history, never provenance.
+			// publish against the latest) and, for a routine a person started,
+			// that person may edit it too. Never history, never provenance.
 			out.owner, out.adminRead, out.origin = false, false, nil
 			if e = tx.QueryRowContext(ctx, `SELECT name,slug FROM pages WHERE id=? AND workspace_id=?`, k.PageID, k.WorkspaceID).Scan(&out.name, &out.slug); e != nil {
 				return "", artifacts.VersionSelection{}, e
@@ -682,6 +690,11 @@ func (h *PageHandler) artifactProjectView(r *http.Request, k artifacts.VersionKe
 			}
 			if out.editor, e = h.unattendedOwnerWriteGrant(context.WithValue(ctx, pageAuthReaderKey{}, tx), u, rec); e != nil {
 				return "", artifacts.VersionSelection{}, e
+			}
+			if out.editor {
+				if out.editor, e = h.routineStarterMay(context.WithValue(ctx, pageAuthReaderKey{}, tx), u, rec, true); e != nil {
+					return "", artifacts.VersionSelection{}, e
+				}
 			}
 			out.canWrite = out.editor
 			if out.editor && selected != 0 {

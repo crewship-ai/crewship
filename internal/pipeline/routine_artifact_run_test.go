@@ -85,6 +85,12 @@ func TestRoutineArtifactRun_OnlyAPersonStartedRoutineGetsACapability(t *testing.
 			if got := capability != ""; got != tc.want || (rows == 1) != tc.want {
 				t.Fatalf("capability=%v rows=%d, want %v", got, rows, tc.want)
 			}
+			if tc.want {
+				var starter string
+				if err := db.QueryRow(`SELECT started_by_user_id FROM artifact_unattended_runs`).Scan(&starter); err != nil || starter != "user_1" {
+					t.Fatalf("recorded starter %q %v", starter, err)
+				}
+			}
 		})
 	}
 }

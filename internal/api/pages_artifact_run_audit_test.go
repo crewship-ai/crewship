@@ -130,8 +130,9 @@ func TestRunAudit_NamesTheReach(t *testing.T) {
 	}
 }
 
-// A refused access leaves no record; the flag off records nothing.
-func TestRunAudit_NothingForRefusalsOrWithTheFlagOff(t *testing.T) {
+// A refused access leaves no record; a read under a consent leaves one with the
+// flag off too.
+func TestRunAudit_NothingForRefusalsAndConsentedReadsWithTheFlagOff(t *testing.T) {
 	g := newRunScopeRig(t)
 	g.create(t, g.f.a.HumanUserID, "MEMBER", "audit-unreached")
 	g.start(t)
@@ -150,8 +151,16 @@ func TestRunAudit_NothingForRefusalsOrWithTheFlagOff(t *testing.T) {
 	if w := off.tool("artifact_versions", "audit-flag-off", `{}`); w.Code != 200 {
 		t.Fatalf("flag off consent read: %d %s", w.Code, w.Body)
 	}
-	if rows := runAuditRows(t, off); len(rows) != 0 {
-		t.Fatalf("flag off wrote agent-run audit records: %+v", rows)
+	rows := runAuditRows(t, off)
+	if len(rows) != 1 {
+		t.Fatalf("flag off consent read: %+v", rows)
+	}
+	off.wantAudit(t, rows[0], id, runReachConsented, "read")
+
+	mustExec(t, off.f.rig.db, `DELETE FROM audit_logs`)
+	mustExec(t, off.f.rig.db, `CREATE TRIGGER run_audit_abort BEFORE INSERT ON audit_logs BEGIN SELECT RAISE(ABORT,'audit unavailable'); END`)
+	if w := off.tool("artifact_versions", "audit-flag-off", `{}`); w.Code == 200 {
+		t.Fatal("flag off: read without its record")
 	}
 }
 
