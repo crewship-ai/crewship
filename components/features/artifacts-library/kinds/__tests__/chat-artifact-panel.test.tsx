@@ -120,3 +120,32 @@ it("reads who has access only when someone shares, and offers it to nobody who m
   await screen.findByRole("menuitem", { name: "Copy link" })
   expect(screen.queryByRole("menuitem", { name: "Share…" })).toBeNull()
 })
+
+it("offers sharing only to the owner, and lets a failed share be dismissed and tried again", async () => {
+  const share = async () => {
+    const menu = screen.getByRole("button", { name: "Artifact menu" })
+    await act(async () => { menu.focus(); fireEvent.keyDown(menu, { key: "Enter" }) })
+    return screen.queryByRole("menuitem", { name: "Share…" })
+  }
+  state.page.mockReturnValue({ page: null, error: "offline" })
+  const view = render(panel())
+  for (let i = 0; i < 2; i++) {
+    fireEvent.click((await share())!)
+    fireEvent.click(await screen.findByRole("button", { name: "Dismiss" }))
+    expect(screen.queryByRole("alert")).toBeNull()
+  }
+  fireEvent.click((await share())!)
+  // The person keeps Edit and stops being the owner while sharing is open.
+  state.snapshot = snapshot({ can_share: false })
+  view.rerender(panel({ slug: "launch" }))
+  expect(screen.queryByRole("alert")).toBeNull()
+  expect(await share()).toBeNull()
+})
+
+it("opens History from the storage notice where the viewer keeps its own layout", async () => {
+  state.snapshot = snapshot({ artifact_kind: "slides", manifest: { version: 2, entrypoint: "index.html", files: [file("index.html"), file("deck.json", "{}", "application/json")] }, quota: { used_bytes: 95, limit_bytes: 100, warning: true } })
+  render(panel())
+  expect(screen.queryByRole("region", { name: "Version history" })).toBeNull()
+  fireEvent.click(screen.getByRole("button", { name: /^(Manage|Review) versions$/ }))
+  expect(await screen.findByRole("region", { name: "Version history" })).toBeInTheDocument()
+})
