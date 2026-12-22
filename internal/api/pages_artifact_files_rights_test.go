@@ -103,9 +103,16 @@ func TestArtifactFilesImportHasOneTimeLimit(t *testing.T) {
 	}
 	add := filesAddBody(3, "fcrew", "a.png", "shared/a.png", "b.png", "shared/b.png")
 	// More times than there are places.
-	for range cap(artifactUploadSlots) + 1 {
+	for range cap(artifactFilesImportSlots) + 1 {
 		wantRefusal(t, m.do("author", "POST", artifactFilesURL, add), 504, "artifact_files_timeout")
 	}
+	wantNothingStored(t, m)
+	artifactFilesImportTimeout, m.f.r.pages.crewFiles = previous, src.open
+	wantCode(t, m.do("author", "POST", artifactFilesURL, add), 200, "after the slow source")
+}
+
+func wantNothingStored(t *testing.T, m *rbacMatrix) {
+	t.Helper()
 	_ = filepath.WalkDir(m.f.r.pages.storagePath, func(name string, d fs.DirEntry, err error) error {
 		if err != nil || !d.IsDir() {
 			t.Errorf("left behind: %s %v", name, err)
@@ -113,8 +120,159 @@ func TestArtifactFilesImportHasOneTimeLimit(t *testing.T) {
 		return nil
 	})
 	wantFiles(t, m, 3, 0)
-	artifactFilesImportTimeout, m.f.r.pages.crewFiles = previous, src.open
-	wantCode(t, m.do("author", "POST", artifactFilesURL, add), 200, "after the slow source")
+}
+
+// Imports queue among themselves: they neither wait for uploads nor hold them
+// up, and waiting counts into the time limit.
+func TestArtifactFilesImportsHaveTheirOwnPlaces(t *testing.T) {
+	m, src := filesMatrix(t)
+	fill := func(slots chan struct{}) (empty func()) {
+		for range cap(slots) {
+			slots <- struct{}{}
+		}
+		return func() {
+			for range cap(slots) {
+				<-slots
+			}
+		}
+	}
+	empty := fill(artifactUploadSlots)
+	rr := m.do("author", "POST", artifactFilesURL, filesAddBody(3, "fcrew", "a.png", "shared/a.png"))
+	empty()
+	wantCode(t, rr, 200, "import while uploads are full")
+
+	previous := artifactFilesImportTimeout
+	t.Cleanup(func() { artifactFilesImportTimeout = previous })
+	artifactFilesImportTimeout = 50 * time.Millisecond
+	src.opened = nil
+	empty = fill(artifactFilesImportSlots)
+	rr = m.do("author", "POST", artifactFilesURL, filesAddBody(4, "fcrew", "b.png", "shared/b.png"))
+	empty()
+	wantRefusal(t, rr, 504, "artifact_files_timeout")
+	if len(src.opened) != 0 {
+		t.Fatalf("copied without a place: %v", src.opened)
+	}
+}
+
+// impatientServer is a real server whose ReadTimeout is far shorter than an
+// import, as crewshipd's is.
+func impatientServer(t *testing.T, h http.Handler) *httptest.Server {
+	t.Helper()
+	srv := httptest.NewUnstartedServer(h)
+	srv.Config.ReadTimeout = 200 * time.Millisecond
+	srv.Start()
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+func (src *artifactSourceStub) slow(ctx context.Context, crew, file string) (io.ReadCloser, error) {
+	select {
+	case <-time.After(700 * time.Millisecond):
+		return src.open(ctx, crew, file)
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+func TestArtifactFilesImportOutlastsServerReadTimeout(t *testing.T) {
+	send := func(t *testing.T, srv *httptest.Server, path, body string, header map[string]string) (int, string) {
+		t.Helper()
+		req, err := http.NewRequest(http.MethodPost, srv.URL+path, strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Content-Type", "application/json")
+		for name, value := range header {
+			req.Header.Set(name, value)
+		}
+		resp, err := srv.Client().Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		raw, _ := io.ReadAll(resp.Body)
+		return resp.StatusCode, string(raw)
+	}
+	t.Run("person", func(t *testing.T) {
+		m, src := filesMatrix(t)
+		m.f.r.pages.crewFiles = src.slow
+		srv := impatientServer(t, m.f.r)
+		header := map[string]string{"Authorization": "Bearer " + m.tokens["author"]}
+		url := artifactFilesURL + "?workspace_id=" + rbacWS
+		if code, body := send(t, srv, url, filesAddBody(3, "fcrew", "a.png", "shared/a.png"), header); code != 200 {
+			t.Fatalf("%d %s", code, body)
+		}
+		wantFiles(t, m, 4, 1)
+		// The import's own limit answers, not the connection's.
+		previous := artifactFilesImportTimeout
+		t.Cleanup(func() { artifactFilesImportTimeout = previous })
+		artifactFilesImportTimeout = 400 * time.Millisecond
+		if code, body := send(t, srv, url, filesAddBody(4, "fcrew", "b.png", "shared/b.png"), header); code != 504 || !strings.Contains(body, "artifact_files_timeout") {
+			t.Fatalf("%d %s", code, body)
+		}
+	})
+	t.Run("agent", func(t *testing.T) {
+		g, src, _ := artifactFilesRig(t)
+		g.start(t, g.create(t, g.f.a.HumanUserID, "MEMBER", "slow-files"))
+		g.router.pages.crewFiles = src.slow
+		code, body := send(t, impatientServer(t, g.router), "/api/v1/internal/pages/artifact-tool",
+			`{"operation":"artifact_files_add","slug":"slow-files","payload":{"base_version":1,"add":[{"path":"a.png","source":"/crew/shared/a.png"}]}}`,
+			map[string]string{"Authorization": "Bearer " + g.runToken, "X-Internal-Token": g.crewTok})
+		if code != 200 {
+			t.Fatalf("%d %s", code, body)
+		}
+	})
+}
+
+// A caller who closes the connection ends the copying, and nothing stays.
+func TestArtifactFilesImportEndsWithItsCaller(t *testing.T) {
+	m, src := filesMatrix(t)
+	copying, ended := make(chan struct{}), make(chan struct{})
+	m.f.r.pages.crewFiles = func(ctx context.Context, crew, file string) (io.ReadCloser, error) {
+		if file == "shared/a.png" {
+			return src.open(ctx, crew, file)
+		}
+		close(copying)
+		<-ctx.Done()
+		close(ended)
+		return nil, ctx.Err()
+	}
+	srv := impatientServer(t, m.f.r)
+	ctx, leave := context.WithCancel(t.Context())
+	defer leave()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, srv.URL+artifactFilesURL+"?workspace_id="+rbacWS,
+		strings.NewReader(filesAddBody(3, "fcrew", "a.png", "shared/a.png", "b.png", "shared/b.png")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+m.tokens["author"])
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		if resp, err := srv.Client().Do(req); err == nil {
+			resp.Body.Close()
+		}
+	}()
+	select {
+	case <-copying:
+	case <-done:
+		t.Fatal("answered before the second file was read")
+	}
+	select {
+	case <-ended:
+		t.Fatal("the copying ended while the caller was still there")
+	case <-time.After(500 * time.Millisecond):
+	}
+	leave()
+	select {
+	case <-ended:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the copying went on without its caller")
+	}
+	<-done
+	srv.Close() // waits for the handler
+	wantNothingStored(t, m)
 }
 
 // The cause the funnel names is the cause the caller reads.

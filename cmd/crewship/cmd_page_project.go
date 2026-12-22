@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/crewship-ai/crewship/internal/pages"
 	pageprofile "github.com/crewship-ai/crewship/tools/pages-build"
@@ -386,10 +387,16 @@ func newPageProjectCommand() *cobra.Command {
 
 func init() { pageCmd.AddCommand(newPageProjectCommand()) }
 
-func projectCLIRequest(cmd *cobra.Command, method, endpoint string, body any) error {
+// projectCLIRequest waits for the answer at least as long as a given wait.
+func projectCLIRequest(cmd *cobra.Command, method, endpoint string, body any, wait ...time.Duration) error {
 	client, err := pageClient()
 	if err != nil {
 		return err
+	}
+	for _, d := range wait {
+		if client.HTTPClient.Timeout < d {
+			client = client.WithTimeout(d)
+		}
 	}
 	var response *http.Response
 	if method == "GET" {

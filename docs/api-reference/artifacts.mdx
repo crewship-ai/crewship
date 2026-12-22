@@ -194,7 +194,7 @@ Too many concurrent uploads answer `503 artifact_storage_busy` with
 | POST | `/api/v1/pages/{slug}/artifact/versions` | Publish a new version against `base_version` |
 | GET | `/api/v1/pages/{slug}/artifact/files` | List the files attached to a version; `since` compares two versions |
 | GET | `/api/v1/pages/{slug}/artifact/files/{sha256}` | Read one attached file |
-| POST | `/api/v1/pages/{slug}/artifact/files` | Copy files from a crew, or remove attached files, as a new version |
+| POST | `/api/v1/pages/{slug}/artifact/files` | Copy files from a crew, or remove attached files, as a new version. An agent run that no person started cannot add files (`403 person_required`) |
 | POST | `/api/v1/pages/{slug}/artifact/restore` | Restore an old version as a new one |
 | POST | `/api/v1/pages/{slug}/artifact/share` | Move the shared version |
 | GET | `/api/v1/pages/{slug}/artifact/library` | Published Library version and `can_publish` |

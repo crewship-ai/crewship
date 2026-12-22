@@ -177,7 +177,7 @@ func artifactCLIRequestWithResultTransport(cmd *cobra.Command, method, path stri
 	headerTimeout, timeout := 10*time.Second, 30*time.Second
 	if operation == "artifact_files_add" {
 		// The server copies the files before it answers.
-		headerTimeout, timeout = 125*time.Second, 130*time.Second
+		headerTimeout, timeout = 125*time.Second, artifactFilesAddWait
 	}
 	if transport == nil {
 		owned := &http.Transport{Proxy: nil, DisableKeepAlives: true, ResponseHeaderTimeout: headerTimeout}

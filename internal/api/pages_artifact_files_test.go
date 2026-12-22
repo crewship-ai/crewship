@@ -403,21 +403,35 @@ func TestArtifactFilesAgentReachesOnlyItsOwnFolders(t *testing.T) {
 }
 
 func TestArtifactFilesUnattendedRun(t *testing.T) {
-	g, _, _ := artifactFilesRig(t)
+	g, src, _ := artifactFilesRig(t)
 	id := g.standing(t, "unattended-files", g.f.a.AgentID, "write", g.f.a.HumanUserID)
+	g.start(t, id)
+	add := `{"base_version":%d,"add":[{"path":"a.png","source":"/crew/shared/a.png"},{"path":"b.png","source":"/crew/shared/a.png"}]}`
+	if w := g.tool("artifact_files_add", "unattended-files", fmt.Sprintf(add, 1)); w.Code != 200 {
+		t.Fatalf("add for a person: %d %s", w.Code, w.Body)
+	}
+	src.opened = nil
 	run := g.unattended(t, "files-run", g.f.a.AgentID, "SCHEDULED")
-	w := run.tool(g, "artifact_files_add", "unattended-files", `{"base_version":1,"add":[{"path":"a.png","source":"/crew/shared/a.png"}]}`)
-	if w.Code != 200 {
-		t.Fatalf("unattended add: %d %s", w.Code, w.Body)
+	// Even the owner's write grant does not stand in for a person's right to
+	// the source.
+	for _, payload := range []string{fmt.Sprintf(add, 2), `{"base_version":2,"add":[{"path":"c.png","source":"/crew/shared/a.png"}],"remove":["a.png"]}`} {
+		body := wantRefusal(t, run.tool(g, "artifact_files_add", "unattended-files", payload), 403, "person_required")
+		if text, _ := body["error"].(string); !strings.Contains(text, "Ask a person") {
+			t.Errorf("the refusal does not say what to do: %q", text)
+		}
 	}
-	if got := sourceUser(t, g, id, "a.png"); got != "" {
-		t.Fatalf("a run without a person recorded %q", got)
+	if len(src.opened) != 0 {
+		t.Fatalf("a refused source was opened: %v", src.opened)
 	}
-	if w = run.tool(g, "artifact_files_list", "unattended-files", `{}`); w.Code != 200 || strings.Contains(w.Body.String(), `"source"`) {
+	w := run.tool(g, "artifact_files_list", "unattended-files", `{}`)
+	if w.Code != 200 || !strings.Contains(w.Body.String(), `"version":2`) || strings.Contains(w.Body.String(), `"source"`) {
 		t.Fatalf("unattended list: %d %s", w.Code, w.Body)
 	}
+	if w = run.tool(g, "artifact_files_remove", "unattended-files", `{"base_version":2,"remove":["a.png"]}`); w.Code != 200 {
+		t.Fatalf("unattended remove: %d %s", w.Code, w.Body)
+	}
 	mustExec(t, g.f.rig.db, `DELETE FROM page_grants WHERE page_id=?`, id)
-	if w = run.tool(g, "artifact_files_remove", "unattended-files", `{"base_version":2,"remove":["a.png"]}`); w.Code == 200 {
+	if w = run.tool(g, "artifact_files_remove", "unattended-files", `{"base_version":3,"remove":["b.png"]}`); w.Code == 200 {
 		t.Fatal("revoked grant still changed files")
 	}
 }
