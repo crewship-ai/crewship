@@ -37,7 +37,7 @@ func (g *runScopeRig) unattended(t *testing.T, runID, agentID, trigger string) u
 // unattendedFrom records the run with the source its host producer names.
 func (g *runScopeRig) unattendedFrom(t *testing.T, runID, agentID, trigger, source string) unattendedRun {
 	t.Helper()
-	writer := journal.NewWriter(g.f.rig.db, newTestLogger(), journal.WriterOptions{ChainKey: []byte("synthetic-unattended-chain"), FlushSize: 1})
+	writer := journal.NewWriter(g.f.rig.db, newTestLogger(), journal.WriterOptions{ChainKey: []byte(artifactRunChainKey), FlushSize: 1})
 	t.Cleanup(func() { _ = writer.Close() })
 	h := NewInternalHandler(g.f.rig.db, unattendedRunMaster, newTestLogger())
 	h.SetJournal(writer)
@@ -515,7 +515,7 @@ func TestUnattendedRun_ProducerTTLCoversTheRunDeadline(t *testing.T) {
 func TestUnattendedRun_LostCapabilityIsSaidPlainly(t *testing.T) {
 	g := newRunScopeRig(t)
 	g.standing(t, "ua-lost", g.f.a.AgentID, "read", g.f.a.HumanUserID)
-	writer := journal.NewWriter(g.f.rig.db, newTestLogger(), journal.WriterOptions{ChainKey: []byte("synthetic-unattended-chain"), FlushSize: 1})
+	writer := journal.NewWriter(g.f.rig.db, newTestLogger(), journal.WriterOptions{ChainKey: []byte(artifactRunChainKey), FlushSize: 1})
 	t.Cleanup(func() { _ = writer.Close() })
 	g.router.pages.SetJournal(writer)
 	lostRows := func() int {
