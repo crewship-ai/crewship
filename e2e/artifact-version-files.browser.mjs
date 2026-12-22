@@ -39,6 +39,8 @@ const bundle = await build({
 })
 // Names that replace what the preview's own scripts call, on document and on a form around a link.
 const METHODS = ["addEventListener", "querySelectorAll", "closest", "getAttribute", "parentNode", "getElementById", "createElement", "documentElement"]
+// Read as style text at first and as elements when parsed again. Without a stylesheet, which would add a parse of its own.
+const reparsed = `<form><math><mtext></form><form><mglyph><style></math><img name="addEventListener"><input name="getAttribute"></style></mglyph></form></mtext></math></form>`
 const hostile = `<!doctype html><title>T</title><link rel="stylesheet" href="s.css"><h1 id="title">Trip</h1><img id="near" src="../photos/a%20b.jpg" alt="Near">
   ${METHODS.map(name => `<img name="${name}" alt=""><img id="${name}" name="x" alt=""><form name="${name}"></form>`).join("")}
   <a id="pdf" href="../docs/a.pdf"><form id="contact"><button type="button" id="inside">PDF</button>${[...METHODS, "id"].map(name => `<input type="hidden" name="${name}"><input type="hidden" id="${name}">`).join("")}</form></a>
@@ -46,7 +48,7 @@ const hostile = `<!doctype html><title>T</title><link rel="stylesheet" href="s.c
 let reads = []
 const server = createServer(async (req, res) => {
   const url = new URL(req.url, "http://x")
-  if (url.pathname === "/") { res.setHeader("content-type", "text/html"); res.end(`<div id="root"></div><script>window.FIXTURE=${JSON.stringify(url.search === "?guide" ? { html: example, files: GUIDE_FILES, path: "index.html" } : url.search.startsWith("?hostile") ? { html: hostile, files: FILES, path: "pages/i.html", select: url.search.includes("select") } : { html, files: FILES, path: "pages/i.html" }).replaceAll("<", "\\u003c")}</script><script type="module" src="/app.js"></script>`) }
+  if (url.pathname === "/") { res.setHeader("content-type", "text/html"); res.end(`<div id="root"></div><script>window.FIXTURE=${JSON.stringify(url.search === "?guide" ? { html: example, files: GUIDE_FILES, path: "index.html" } : url.search.startsWith("?hostile") ? { html: url.search.includes("reparsed") ? hostile.replace(/<link[^>]*>/, "") + reparsed : hostile, files: FILES, path: "pages/i.html", select: url.search.includes("select") } : { html, files: FILES, path: "pages/i.html" }).replaceAll("<", "\\u003c")}</script><script type="module" src="/app.js"></script>`) }
   else if (url.pathname === "/app.js") { res.setHeader("content-type", "text/javascript"); res.end(bundle.outputFiles[0].text) }
   else if (url.pathname.startsWith("/api/v1/pages/")) {
     reads.push(`${url.pathname.split("/").pop()[0]}@${url.searchParams.get("version")}`)
@@ -92,7 +94,7 @@ try {
     if (reads.length) assert.ok(reads.every(read => read.endsWith("@4")), `${mode}: a new version reads its own files`)
     await page.close()
   }
-  for (const mode of ["?hostile", "?hostile-dashboard", "?hostile-select"]) {
+  for (const mode of ["?hostile", "?hostile-reparsed", "?hostile-dashboard", "?hostile-dashboard-reparsed", "?hostile-select", "?hostile-select-reparsed"]) {
     const page = await browser.newPage()
     page.setDefaultTimeout(10_000)
     const errors = []
@@ -102,14 +104,14 @@ try {
     const near = frame.locator("#near")
     for (let i = 0; i < 50 && !(await near.evaluate(node => node.naturalWidth)); i++) await page.waitForTimeout(100)
     assert.ok(await near.evaluate(node => node.naturalWidth), `${mode}: the image loads`)
-    if (mode === "?hostile-select") {
+    if (mode.includes("select")) {
       await frame.locator("#title").click(); await frame.locator("#contact").evaluate(node => node.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true })))
       await page.waitForFunction(() => window.seen.length === 2)
       assert.deepEqual(await page.evaluate(() => window.seen), ["#title", "#contact"], `${mode}: comments anchor as before`)
     } else {
       // The dashboard document drops the forms' own markup rules differently; its links are covered by #zip.
-      if (mode === "?hostile") {
-        assert.equal(await frame.locator("#title").evaluate(node => getComputedStyle(node).color), "rgb(1, 2, 3)", "the project's stylesheet applies")
+      if (!mode.includes("dashboard")) {
+        if (mode === "?hostile") assert.equal(await frame.locator("#title").evaluate(node => getComputedStyle(node).color), "rgb(1, 2, 3)", "the project's stylesheet applies")
         await frame.locator("#go").evaluate(node => { node.parentElement.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true })) })
         await page.waitForFunction(() => window.seen.includes("pages/b.html"))
         const kept = await frame.locator("#contact").evaluate(node => { const event = new MouseEvent("click", { bubbles: true, cancelable: true }); node.dispatchEvent(event); return event.defaultPrevented })

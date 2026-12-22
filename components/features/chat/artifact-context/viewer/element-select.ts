@@ -186,6 +186,17 @@ export const READ_FROM_DOCUMENT = new Set([
   "removeAttribute", "removeAttributeNode", "removeChild", "scrollIntoView", "scrollTo", "setAttribute", "style", "tagName", "target", "textContent",
 ])
 
+const NAMED = "button,embed,fieldset,form,iframe,img,input,object,output,select,textarea"
+
+/** Methods come from the prototype: on a form, the node's own may already be a field. */
+function dropReplacingNames(element: Element): void {
+  if (!Element.prototype.matches.call(element, NAMED)) return
+  for (const name of ["id", "name"]) {
+    const value = Element.prototype.getAttribute.call(element, name)
+    if (value !== null && READ_FROM_DOCUMENT.has(value)) Element.prototype.removeAttribute.call(element, name)
+  }
+}
+
 /**
  * The author's document, safe to read. A form or an image becomes a property of
  * `document`, and a field or an image a property of its form, under its name or
@@ -194,12 +205,7 @@ export const READ_FROM_DOCUMENT = new Set([
  */
 function parseAuthor(html: string): Document {
   const doc = new DOMParser().parseFromString(html, "text/html")
-  for (const element of Document.prototype.querySelectorAll.call(doc, "button,embed,fieldset,form,iframe,img,input,object,output,select,textarea")) {
-    for (const name of ["id", "name"]) {
-      const value = Element.prototype.getAttribute.call(element, name)
-      if (value !== null && READ_FROM_DOCUMENT.has(value)) Element.prototype.removeAttribute.call(element, name)
-    }
-  }
+  for (const element of Document.prototype.querySelectorAll.call(doc, NAMED)) dropReplacingNames(element)
   return doc
 }
 
@@ -259,13 +265,15 @@ function isRelativeRef(ref: string): boolean {
 function inertHtml(html: string, path: string, opts: PreviewDocumentOptions): string | null {
   if (typeof window === "undefined" || !DOMPurify.isSupported) return null
   const purifier = DOMPurify(window)
+  // The sanitizer parses again and may see elements parseAuthor saw as text. This is the tree it writes out.
+  purifier.addHook("afterSanitizeAttributes", dropReplacingNames)
   // Any element can carry a link (area, SVG a, MathML), as href or xlink:href. Only a fragment, or an
   // <a> to a path of this project, stays (and a picture inside an SVG as data); the frame bridge turns the latter into a message.
   purifier.addHook("afterSanitizeAttributes", node => {
     for (const name of ["href", "xlink:href"]) {
-      const value = node.getAttribute?.(name)
+      const value = Element.prototype.getAttribute.call(node, name)
       if (value == null || FRAGMENT.test(value) || node.localName === "image" && RASTER_DATA.test(value)) continue
-      node.removeAttribute(name)
+      Element.prototype.removeAttribute.call(node, name)
       if (node.localName === "a" && isRelativeRef(value)) node.setAttribute("href", value)
     }
   })
@@ -276,7 +284,7 @@ function inertHtml(html: string, path: string, opts: PreviewDocumentOptions): st
     ADD_TAGS: ["style", "use"],
     FORBID_TAGS: ["script", "iframe", "frame", "object", "embed", "meta", "base", "link", "template"],
     FORBID_ATTR: ["srcset", "action", "formaction", "target", "download", "ping"],
-    // This would drop ids such as #title that comments anchor to. parseAuthor has removed the names that would reach the bridge.
+    // This would drop ids such as #title that comments anchor to. dropReplacingNames removes those that would reach the bridge.
     SANITIZE_DOM: false,
   }) } catch { return null }
 }

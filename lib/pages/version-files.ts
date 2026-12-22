@@ -47,8 +47,8 @@ export function markVersionFiles(purifier: DOMPurify, path: string, files: reado
     else if (isVersionImage(file)) marks.set(node, [IMAGE_ATTR, file.path])
   })
   purifier.addHook("afterSanitizeAttributes", node => {
-    if (!node.removeAttribute) return
-    node.removeAttribute(IMAGE_ATTR); node.removeAttribute(LINK_ATTR)
+    // From the prototype: a form's own method may be one of its fields.
+    for (const name of [IMAGE_ATTR, LINK_ATTR]) Element.prototype.removeAttribute.call(node, name)
     const mark = marks.get(node)
     if (!mark) return
     node.removeAttribute(mark[0] === IMAGE_ATTR ? "src" : "href")
