@@ -751,9 +751,15 @@ func (d *craftNativeDocumentsHTTP) decide(ctx context.Context, entry *craftNativ
 	}
 	now := tsformat.Format(time.Now())
 	if action == "retry" || action == "calculate_signed" {
-		if _, err = tx.ExecContext(ctx, `UPDATE sheet_recalculations SET state='pending',reason='`+sheetAsked+`',attempts=0,created_at=?,updated_at=?
+		// A retry says nothing about a signature: the file may have failed
+		// before anybody saw that it is signed.
+		reason := ""
+		if action == "calculate_signed" {
+			reason = sheetAsked
+		}
+		if _, err = tx.ExecContext(ctx, `UPDATE sheet_recalculations SET state='pending',reason=?,attempts=0,created_at=?,updated_at=?
 			WHERE page_id=? AND state='failed' AND source_sha256=(SELECT json_extract(f.value,'$.hash')`+sheetVersionFrom+sheetHeadWhere+` AND h.page_id=? AND h.workspace_id=?)`,
-			now, now, entry.scope.ArtifactID, 0, entry.scope.ArtifactID, entry.scope.WorkspaceID); err != nil {
+			reason, now, now, entry.scope.ArtifactID, 0, entry.scope.ArtifactID, entry.scope.WorkspaceID); err != nil {
 			return err
 		}
 		var notify func()

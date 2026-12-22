@@ -146,3 +146,42 @@ func TestSignedSheetIsNotSharedOrOfferedWithoutAnEngine(t *testing.T) {
 		t.Fatal(warning, err)
 	}
 }
+
+// A calculation can fail before the signature is looked at, so trying again is
+// not the decision to end it.
+func TestSheetRetryIsNotADecisionAboutTheSignature(t *testing.T) {
+	for _, signed := range []bool{true, false} {
+		for _, reason := range []string{"timeout", "engine", "attempts"} {
+			name := reason + " unsigned"
+			file := recalculationBook(t, "<v>0</v>", true)
+			if signed {
+				name, file = reason+" signed", signedBook(t, "<v>0</v>", true)
+			}
+			t.Run(name, func(t *testing.T) {
+				rig := newGateRig(t)
+				rig.save(t, 0, file)
+				rig.refused(t, "calculating")
+				mustExec(t, rig.db, `UPDATE sheet_recalculations SET state='failed',reason=?,attempts=3`, reason)
+				if got := rig.state(t); !got.CanRetry || got.CanCalculate {
+					t.Fatalf("%+v", got)
+				}
+				if code := rig.decide(t, "retry", "1"); code != 200 {
+					t.Fatal(code)
+				}
+				rig.work(t)
+				var audited int
+				if err := rig.db.QueryRow(`SELECT count(*) FROM audit_logs WHERE action=?`, auditActionSheetCalculateSigned).Scan(&audited); err != nil || audited != 0 {
+					t.Fatal(audited, err)
+				}
+				if !signed {
+					rig.expect(t, 2, "current", "")
+					return
+				}
+				rig.expect(t, 1, "failed", sheetSigned)
+				if got := rig.state(t); rig.calls != 0 || len(rig.signatureBreaks(t)) != 0 || !got.CanCalculate || !bytes.Equal(rig.download(t, ""), file) {
+					t.Fatalf("%+v, %d calculations", got, rig.calls)
+				}
+			})
+		}
+	}
+}
