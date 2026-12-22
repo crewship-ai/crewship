@@ -1585,7 +1585,9 @@ cannot open is not listed.
 ahead. The rule then acts with your rights, and you need the right to do yourself
 what it does; otherwise the answer is a 403 (exit `4`) naming who can. If the
 rule has changed since the list, or is no longer on hold, nothing is approved
-(exit `5`).
+(exit `5`). Editing a rule that is on hold keeps it on hold under a new hash. A
+command-line token acts as the person it belongs to, so an approval made with it
+is recorded as theirs.
 
 | Flag | Purpose |
 |---|---|

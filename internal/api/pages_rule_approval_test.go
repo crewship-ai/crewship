@@ -161,10 +161,9 @@ func TestPageRuleApproval_NeedsTheRight(t *testing.T) {
 func TestPageRuleApproval_AChangedRuleConflicts(t *testing.T) {
 	rig, panels := ruleHeldRig(t)
 	seen := rulesOnHoldFor(t, rig, "mia", "MANAGER")
-	// The rule changes after it was shown, and is on hold again.
+	// The rule changes after it was shown, and stays on hold.
 	changed := strings.Replace(panels, `"agent":"crew/devops"`, `"agent":"crew/finance"`, 1)
 	ruleWantCode(t, "change", rulePatchAs(t, rig, rig.userID, "OWNER", `{"panels":`+changed+`}`), http.StatusOK)
-	pagesExec(t, rig.h, `UPDATE page_rule_authors SET set_by_user_id = NULL`)
 	for name, body := range map[string]string{
 		"stale":         ruleApproval(seen...),
 		"another panel": `{"approve_rules":[{"panel":"incident","rule":"wake","hash":"` + seen[0].Hash + `"}]}`,
@@ -179,6 +178,80 @@ func TestPageRuleApproval_AChangedRuleConflicts(t *testing.T) {
 	if got := ruleAuthors(t, rig.h); got != "refresh=nobody,wake=nobody" {
 		t.Fatalf("a stale approval turned a rule on: %s", got)
 	}
+}
+
+// Editing a rule on hold, whatever part of it, leaves it on hold with its new
+// content. Only an approval that names that content turns it on.
+func TestPageRuleApproval_AnEditStaysOnHold(t *testing.T) {
+	const failure = `,"on_failure":{"issue":"crew/devops"}`
+	setup := func(t *testing.T, rule string) (*pageRefreshRig, string) {
+		panels := rulePanels(rule, "")
+		rig := newRuleRig(t, panels)
+		pagesExec(t, rig.h, `UPDATE page_rule_authors SET set_by_user_id = NULL`)
+		return rig, panels
+	}
+	for name, tc := range map[string]struct{ rule, from, to string }{
+		"wake producer":       {ruleWake, `"producer":"script/watch.sh"`, `"producer":"script/other.sh"`},
+		"wake target":         {ruleWake, `"agent":"crew/devops"`, `"agent":"crew/finance"`},
+		"on_failure producer": {failure, `"producer":"script/watch.sh"`, `"producer":"script/other.sh"`},
+		"public producer":     {`,"public":true`, `"producer":"script/watch.sh"`, `"producer":"script/other.sh"`},
+		"on_failure SLA":      {failure, `"sla_seconds":300`, `"sla_seconds":600`},
+		"on_failure target":   {failure, `"issue":"crew/devops"`, `"issue":"crew/finance"`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			rig, panels := setup(t, tc.rule)
+			seen := rulesOnHoldFor(t, rig, "mia", "MANAGER")
+			edited := strings.Replace(panels, tc.from, tc.to, 1)
+			if edited == panels || len(seen) != 1 {
+				t.Fatalf("setup: %d on hold, panels %s", len(seen), panels)
+			}
+			save := `{"panels":` + edited
+			withOld := save + `,` + strings.TrimPrefix(ruleApproval(seen...), "{")
+			ruleWantCode(t, "edit with the old hash", rulePatchAs(t, rig, "mia", "MANAGER", withOld), http.StatusConflict)
+			held := rulesOnHoldIn(t, "edit", rulePatchAs(t, rig, "mia", "MANAGER", save+`}`))
+			if len(held) != 1 || held[0].Hash == seen[0].Hash {
+				t.Fatalf("after the edit: %+v, before %+v", held, seen)
+			}
+			if got := ruleAuthors(t, rig.h); got != seen[0].Rule+"=nobody" {
+				t.Fatalf("the edit turned the rule on: %s", got)
+			}
+
+			// The same edit from the start, allowed in the save that makes it.
+			ruleWantCode(t, "back", rulePatchAs(t, rig, "mia", "MANAGER", `{"panels":`+panels+`}`), http.StatusOK)
+			withNew := save + `,` + strings.TrimPrefix(ruleApproval(held...), "{")
+			if left := rulesOnHoldIn(t, "edit and allow", rulePatchAs(t, rig, "mia", "MANAGER", withNew)); len(left) != 0 {
+				t.Fatalf("still on hold: %+v", left)
+			}
+			if got := ruleAuthors(t, rig.h); got != seen[0].Rule+"=mia" {
+				t.Fatalf("authors = %s", got)
+			}
+			if n := pagesCountIn(t, rig.h, `SELECT COUNT(*) FROM audit_logs WHERE action = 'page.rule_approved' AND user_id = 'mia'`); n != 1 {
+				t.Fatalf("approvals in the audit log = %d, want 1", n)
+			}
+		})
+	}
+	t.Run("removed in one save, added in a later one", func(t *testing.T) {
+		rig, panels := setup(t, ruleWake)
+		ruleWantCode(t, "remove", rulePatchAs(t, rig, "mia", "MANAGER", `{"panels":`+rulePanels("", "")+`}`), http.StatusOK)
+		ruleWantCode(t, "add", rulePatchAs(t, rig, "mia", "MANAGER", `{"panels":`+panels+`}`), http.StatusOK)
+		if got := ruleAuthors(t, rig.h); got != "wake=mia" {
+			t.Fatalf("authors = %s", got)
+		}
+	})
+	t.Run("an edit of a rule that acts", func(t *testing.T) {
+		panels := rulePanels(ruleWake, "")
+		rig := newRuleRig(t, panels)
+		ruleWantCode(t, "edit", rulePatchAs(t, rig, "mia", "MANAGER",
+			`{"panels":`+strings.Replace(panels, `"agent":"crew/devops"`, `"agent":"crew/finance"`, 1)+`}`), http.StatusOK)
+		if got := ruleAuthors(t, rig.h); got != "wake=mia" {
+			t.Fatalf("authors = %s", got)
+		}
+	})
+	t.Run("without the right", func(t *testing.T) {
+		rig, panels := setup(t, ruleWake)
+		ruleWantCode(t, "edit", rulePatchAs(t, rig, "bob", "VIEWER",
+			`{"panels":`+strings.Replace(panels, `"agent":"crew/devops"`, `"agent":"crew/finance"`, 1)+`}`), http.StatusForbidden)
+	})
 }
 
 // The list and the approval are for people who may edit the page, about panels
@@ -266,6 +339,35 @@ func TestPageRuleApproval_Publish(t *testing.T) {
 			t.Fatalf("audit entries = %d, want 1", n)
 		}
 	})
+	t.Run("changed in the draft by a person", func(t *testing.T) {
+		h, ws, user, publish := ruleDraftRig(t)
+		var definition string
+		if err := h.db.QueryRow(`SELECT spec_json FROM page_project_revisions WHERE revision = 2`).Scan(&definition); err != nil {
+			t.Fatal(err)
+		}
+		var doc pages.Document
+		if err := json.Unmarshal([]byte(definition), &doc); err != nil {
+			t.Fatal(err)
+		}
+		doc.Spec.Panels[0].SLA = "77m"
+		edited, _ := json.Marshal(doc)
+		seen := ruleReviewAs(t, h, ws, user, "OWNER")
+		reviewSaveDefinition(t, h, ws, user, "health", 2, projectTestSource(), string(edited))
+		publish.BuildID, publish.ExpectedRevision = reviewBuildRevision(t, h, ws, user, 3), 3
+		held := ruleReviewAs(t, h, ws, user, "OWNER")
+		if len(held) != 1 || held[0].Hash == seen[0].Hash {
+			t.Fatalf("the review lists %+v, before %+v", held, seen)
+		}
+		publish.ApproveRules = ruleApprovals(seen...)
+		ruleWantCode(t, "old hash", publishCall(t, h, ws, user, "OWNER", "health", publish), http.StatusConflict)
+		publish.ApproveRules = nil
+		if held := rulesOnHoldIn(t, "publish", publishCall(t, h, ws, user, "OWNER", "health", publish)); len(held) != 1 {
+			t.Fatalf("the receipt lists %+v", held)
+		}
+		if got := ruleAuthors(t, h); got != "on_failure=nobody" {
+			t.Fatalf("authors = %s", got)
+		}
+	})
 	t.Run("without the right, and stale", func(t *testing.T) {
 		h, ws, _, publish := ruleDraftRig(t)
 		held := ruleReviewAs(t, h, ws, "bob", "MEMBER")
@@ -299,20 +401,29 @@ func TestPageRuleApproval_DraftAuthors(t *testing.T) {
 		t.Fatal(err)
 	}
 	without := strings.Replace(with, `"wake"`, `"x-wake"`, 1)
+	other := strings.Replace(with, "crew/devops", "crew/finance", 1)
 	type revision struct {
 		n        int
 		by, spec string
 	}
 	for name, tc := range map[string]struct {
 		revisions []revision
-		want      string
+		// live: the live page has the rule and it acts; edited: whose rule is asked about.
+		live, edited bool
+		want         string
 	}{
-		"a person adds it, an agent saves later": {[]revision{{1, "bob", without}, {2, "mia", with}, {3, "", with}}, "mia"},
-		"an agent adds it, a person saves later": {[]revision{{1, "bob", without}, {2, "", with}, {3, "mia", with}}, ""},
-		"copied in with the first draft":         {[]revision{{1, "mia", with}, {2, "mia", with}}, ""},
-		"a person restores an agent's rule":      {[]revision{{1, "bob", without}, {2, "", with}, {3, "mia", without}, {4, "mia", with}}, ""},
-		"an agent restores a person's rule":      {[]revision{{1, "bob", without}, {2, "mia", with}, {3, "mia", without}, {4, "", with}}, ""},
-		"the revision before it was trimmed":     {[]revision{{3, "bob", without}, {5, "mia", with}}, ""},
+		"a person adds it, an agent saves later": {[]revision{{1, "bob", without}, {2, "mia", with}, {3, "", with}}, false, false, "mia"},
+		"an agent adds it, a person saves later": {[]revision{{1, "bob", without}, {2, "", with}, {3, "mia", with}}, false, false, ""},
+		"copied in with the first draft":         {[]revision{{1, "mia", with}, {2, "mia", with}}, false, false, ""},
+		"a person restores an agent's rule":      {[]revision{{1, "bob", without}, {2, "", with}, {3, "mia", without}, {4, "mia", with}}, false, false, ""},
+		"an agent restores a person's rule":      {[]revision{{1, "bob", without}, {2, "mia", with}, {3, "mia", without}, {4, "", with}}, false, false, ""},
+		"the revision before it was trimmed":     {[]revision{{3, "bob", without}, {5, "mia", with}}, false, false, ""},
+		"somebody without the right adds it":     {[]revision{{1, "mia", without}, {2, "bob", with}}, false, false, ""},
+		"a person changes an agent's rule":       {[]revision{{1, "bob", without}, {2, "", with}, {3, "mia", other}}, false, true, ""},
+		"a person changes a rule without right":  {[]revision{{1, "mia", without}, {2, "bob", with}, {3, "mia", other}}, false, true, ""},
+		"a person changes their own rule":        {[]revision{{1, "bob", without}, {2, "mia", with}, {3, "mia", other}}, false, true, "mia"},
+		"a person changes a live rule that acts": {[]revision{{1, "mia", with}, {2, "mia", other}}, true, true, "mia"},
+		"a person changes a live rule on hold":   {[]revision{{1, "mia", with}, {2, "mia", other}}, false, true, ""},
 	} {
 		t.Run(name, func(t *testing.T) {
 			pagesExec(t, rig.h, `DELETE FROM page_project_revisions`)
@@ -320,12 +431,17 @@ func TestPageRuleApproval_DraftAuthors(t *testing.T) {
 				pagesExec(t, rig.h, `INSERT INTO page_project_revisions (page_id, revision, source_digest, actor_user_id, created_at, spec_json)
 					VALUES (?, ?, ?, NULLIF(?, ''), '2026-01-01T00:00:00Z', ?)`, pageID, r.n, strings.Repeat("a", 64), r.by, r.spec)
 			}
-			authors, err := rig.h.draftRuleAuthors(context.Background(), pageID, 9)
+			original, _ := pageRulesOfSpec(with)
+			asked := original
+			if tc.edited {
+				asked, _ = pageRulesOfSpec(other)
+			}
+			rec := &pageRecord{ID: pageID}
+			authors, err := rig.h.draftRuleAuthors(context.Background(), rig.wsID, rec, 9, map[pageRuleKey]bool{original[0].key(): tc.live})
 			if err != nil {
 				t.Fatal(err)
 			}
-			rules, _ := pageRulesOfSpec(with)
-			if got := authors[rules[0].key()].UserID; got != tc.want {
+			if got := authors[asked[0].key()].UserID; got != tc.want {
 				t.Fatalf("author = %q, want %q", got, tc.want)
 			}
 		})

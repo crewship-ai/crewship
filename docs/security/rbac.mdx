@@ -359,10 +359,12 @@ with the current authority of the crew that owns the page.
 
 Allowing is a decision about one rule: **Allow** in the page editor, or
 `crewship page rule approve`. Saving the page, rolling it back or publishing it
-does not allow a rule that is on hold. A rule brought back by a rollback, and one
+does not allow a rule that is on hold, and neither does editing it: the edited
+rule waits with its new content. A rule brought back by a rollback, and one
 in a project draft that no person with the right wrote, start on hold as well.
 Each approval is in the audit log as `page.rule_approved`, with the person who
-gave it. Agents, routines and services cannot approve.
+gave it. Agents, routines and services cannot approve. A command-line token acts
+as the person it belongs to, so an approval made with it is recorded as theirs.
 
 A public link shows a panel only while the person who marked it public may still
 publish the page and can see the panel. A panel an agent marked stays

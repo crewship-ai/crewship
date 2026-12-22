@@ -180,14 +180,8 @@ func (h *PageHandler) withRulesOnHold(r *http.Request, wsID string, rec *pageRec
 // brought back, which nobody wrote now.
 func (h *PageHandler) publicationRules(ctx context.Context, wsID string, rec *pageRecord, liveSpec string, doc *pages.Document,
 	draftRevision int64, userID string, approve []pageRuleApproval) (*pageRulePlan, error) {
-	save := pageRuleSave{UserID: userID, Existing: true, Approve: approve}
-	if draftRevision > 0 {
-		var err error
-		if save.Drafted, err = h.draftRuleAuthors(ctx, rec.ID, draftRevision); err != nil {
-			return nil, err
-		}
-	}
-	return h.authorizePageRules(ctx, wsID, rec, liveSpec, doc, save)
+	return h.authorizePageRules(ctx, wsID, rec, liveSpec, doc,
+		pageRuleSave{UserID: userID, Existing: true, DraftRevision: draftRevision, Approve: approve})
 }
 
 // reviewRulesOnHold lists what publicationRules would put on hold, for the person
@@ -213,12 +207,64 @@ func (h *PageHandler) reviewRulesOnHold(ctx context.Context, wsID string, rec *p
 	return h.rulesOnHold(ctx, wsID, rec, &doc, plan.rules, user.ID)
 }
 
-// draftRuleAuthors names the person who wrote each rule into the project draft.
-// It counts only when every retained revision that introduced the rule is a
+// draftRuleAuthors names the person who wrote each rule into the project draft,
+// when that person may set it now.
+//
+// It counts only when every retained revision that introduced the rule is such a
 // person's and follows the one before it: a rule an agent ever wrote, one copied
 // in with the first draft or an import, and one whose origin was trimmed have
-// nobody.
-func (h *PageHandler) draftRuleAuthors(ctx context.Context, pageID string, revision int64) (map[pageRuleKey]pageRuleAuthor, error) {
+// nobody. Changing a rule that has nobody leaves it so, unless the live page has
+// that rule and it acts (acting).
+func (h *PageHandler) draftRuleAuthors(ctx context.Context, wsID string, rec *pageRecord, revision int64, acting map[pageRuleKey]bool) (map[pageRuleKey]pageRuleAuthor, error) {
+	revisions, err := h.draftRuleRevisions(ctx, rec.ID, revision)
+	if err != nil {
+		return nil, err
+	}
+	authors, nobody := map[pageRuleKey]pageRuleAuthor{}, map[pageRuleKey]bool{}
+	var before map[pageRuleKey]pageRule
+	last := int64(-1) // what the first revision introduced cannot be told
+	for _, rev := range revisions {
+		follows := last >= 0 && rev.number == last+1
+		held := map[pageRuleSlot]bool{}
+		for key := range before {
+			if nobody[key] && !acting[key] {
+				held[key.slot()] = true
+			}
+		}
+		for key, r := range rev.rules {
+			if _, was := before[key]; was && follows {
+				continue
+			}
+			author := pageRuleAuthor{UserID: rev.userID}
+			may, err := h.pageRuleAuthorHolds(ctx, wsID, rec, author, r)
+			if err != nil {
+				return nil, err
+			}
+			if !may || !follows || held[key.slot()] {
+				nobody[key] = true
+			}
+			authors[key] = author
+		}
+		before, last = rev.rules, rev.number
+		if !rev.decoded {
+			last = -1
+		}
+	}
+	for key := range nobody {
+		delete(authors, key)
+	}
+	return authors, nil
+}
+
+// draftRuleRevision is one retained draft revision, reduced to its rules.
+type draftRuleRevision struct {
+	number  int64
+	userID  string
+	rules   map[pageRuleKey]pageRule
+	decoded bool
+}
+
+func (h *PageHandler) draftRuleRevisions(ctx context.Context, pageID string, revision int64) ([]draftRuleRevision, error) {
 	rows, err := h.db.QueryContext(ctx, `
 		SELECT revision, COALESCE(actor_user_id, ''), spec_json FROM page_project_revisions
 		 WHERE page_id = ? AND revision <= ? ORDER BY revision`, pageID, revision)
@@ -226,34 +272,19 @@ func (h *PageHandler) draftRuleAuthors(ctx context.Context, pageID string, revis
 		return nil, err
 	}
 	defer rows.Close()
-	authors, unknown := map[pageRuleKey]pageRuleAuthor{}, map[pageRuleKey]bool{}
-	before, last := map[pageRuleKey]bool{}, int64(0)
-	for first := true; rows.Next(); first = false {
-		var rev int64
-		var userID, specJSON string
-		if err := rows.Scan(&rev, &userID, &specJSON); err != nil {
+	var out []draftRuleRevision
+	for rows.Next() {
+		rev := draftRuleRevision{rules: map[pageRuleKey]pageRule{}}
+		var specJSON string
+		if err := rows.Scan(&rev.number, &rev.userID, &specJSON); err != nil {
 			return nil, err
 		}
-		rules, decodeErr := pageRulesOfSpec(specJSON)
-		now := map[pageRuleKey]bool{}
+		rules, err := pageRulesOfSpec(specJSON)
 		for _, r := range rules {
-			key := r.key()
-			now[key] = true
-			if !first && rev == last+1 && before[key] {
-				continue
-			}
-			if first || rev != last+1 || userID == "" {
-				unknown[key] = true
-			}
-			authors[key] = pageRuleAuthor{UserID: userID}
+			rev.rules[r.key()] = r
 		}
-		before, last = now, rev
-		if decodeErr != nil || specJSON == "" {
-			last = -1 // what the next revision introduced cannot be told
-		}
+		rev.decoded = err == nil && specJSON != ""
+		out = append(out, rev)
 	}
-	for key := range unknown {
-		delete(authors, key)
-	}
-	return authors, rows.Err()
+	return out, rows.Err()
 }

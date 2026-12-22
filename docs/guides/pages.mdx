@@ -781,9 +781,10 @@ crewship page rule list flotila
 crewship page rule approve flotila --panel sluzby --hash 5f0c...
 ```
 
-Saving the page does not turn on a rule you left as it was. A rule you change
-yourself is yours, like one you add. A rollback turns nothing on: a rule it
-brings back waits for **Allow** too.
+Saving the page does not turn on a rule that is on hold, also not when you edit
+it: the edited rule waits for **Allow** with its new content. A rollback turns
+nothing on either: a rule it brings back waits too. A command-line token acts as
+the person it belongs to, so an approval made with it is recorded as theirs.
 
 When an agent or a routine builds a page, its rules (and `public: true`) always
 wait for **Allow**, whoever asked for the page. The page's owner gets a message

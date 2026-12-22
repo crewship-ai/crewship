@@ -967,9 +967,16 @@ fields also need the right to do the same thing directly.
   acts for them, and the audit log has a `page.rule_approved` entry with their name. Without the right
   the answer is a 403. A rule that has changed since it was listed has another hash, so the answer is a
   409. Neither saves anything.
-- **Nothing else allows it.** A save that leaves the rule as it was keeps it on hold, whether it changes
-  a title, another panel or nothing; so does a rollback or a publication of the same definition. A rule
-  the person changes in that save, by the list above, is one they wrote.
+- **A rule that is on hold starts only when it is allowed by name.** Editing its producer, SLA, target or
+  the rule itself keeps it on hold, now with the new content, and the old hash no longer approves it. The
+  same request may name it with the hash of the new content, so a person can edit and allow it in one
+  save. Removing a rule on hold and adding one of the same kind to the same panel in one save is an edit.
+  A rule counts as newly written by the person only on a panel that had no rule of that kind on hold,
+  so one removed in one save and added again in a later save is theirs. Editing a rule on hold needs the
+  same right as writing it. A save that leaves the rule as it was, a rollback and a publication keep it
+  on hold too.
+- **A command-line token acts as the person it belongs to**, so an approval made with it is recorded as
+  that person's.
 - **Agents and routines approve nothing.** A page one of them saves is created with every such rule,
   `public:` included, on hold: stored with nobody as its author. This does not depend on who started
   the run, on its token or on the crew's autonomy level, and no person or crew is worked out from the
@@ -983,7 +990,8 @@ fields also need the right to do the same thing directly.
   `approve_rules`; the review lists these rules. A person counts as the writer only when each retained
   revision that introduced the rule is a person's and follows the revision before it: a rule an agent
   ever wrote into the draft, one the first draft or an import started with, and one brought back from
-  an earlier publication wait.
+  an earlier publication wait. Editing works as in a save: a rule on hold on the live page, or one
+  in the draft that has no such writer, stays on hold when somebody edits it in the draft.
 - **Rolling a page back** needs no such right. A rule the version brings back is on hold, whoever does
   it, until somebody allows it.
 - **Rules saved before the author was recorded** act for the author of the page version that

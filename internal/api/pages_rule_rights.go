@@ -66,6 +66,11 @@ type pageRule struct {
 // pageRuleKey is the identity of a rule: same key, same rule, unchanged.
 type pageRuleKey struct{ PanelID, Kind, Fingerprint string }
 
+// pageRuleSlot is one kind of rule on one panel: where a rule on hold is edited.
+type pageRuleSlot struct{ PanelID, Kind string }
+
+func (k pageRuleKey) slot() pageRuleSlot { return pageRuleSlot{k.PanelID, k.Kind} }
+
 func (r pageRule) key() pageRuleKey { return pageRuleKey{r.PanelID, r.Kind, r.Fingerprint} }
 
 // pageRuleAuthor is the person a rule acts for. The zero value is nobody: the
@@ -144,8 +149,9 @@ type pageRuleSave struct {
 	// Existing: the caller did not write this definition but puts one that exists
 	// in place (a publication, a rollback), so its new rules are not theirs.
 	Existing bool
-	// Drafted is who wrote such a definition's rules, where that is known.
-	Drafted map[pageRuleKey]pageRuleAuthor
+	// DraftRevision is the project draft such a definition comes from, whose
+	// revisions say who wrote its rules; 0 when it is not a draft.
+	DraftRevision int64
 	// Approve names the rules on hold the person allows.
 	Approve []pageRuleApproval
 }
@@ -186,7 +192,9 @@ type pageRuleRecord struct {
 // rules acts afterwards.
 //
 //   - A rule that was there keeps its author.
-//   - A rule a person writes is theirs, and needs their right.
+//   - A rule a person adds or changes needs their right, and is theirs.
+//   - Unless the panel had a rule of that kind on hold: then it is an edit of
+//     that rule and stays on hold.
 //   - Any other new rule is on hold.
 //   - A rule on hold that the person approves by name becomes theirs, and needs
 //     the same right as writing it.
@@ -213,13 +221,27 @@ func (h *PageHandler) authorizePageRules(ctx context.Context, wsID string, rec *
 	if err != nil {
 		return nil, err
 	}
-	kept := map[pageRuleKey]bool{}
-	for _, r := range before {
-		kept[r.key()] = true
-	}
 	records, err := h.pageRuleRecords(ctx, wsID, rec, before)
 	if err != nil {
 		return nil, err
+	}
+	// acting has every rule of the stored spec: whether it acts now.
+	acting, held := map[pageRuleKey]bool{}, map[pageRuleSlot]bool{}
+	for _, r := range before {
+		acts, err := h.pageRuleAuthorHolds(ctx, wsID, rec, records[r.key()].author, r)
+		if err != nil {
+			return nil, err
+		}
+		acting[r.key()] = acts
+		if !acts {
+			held[r.key().slot()] = true
+		}
+	}
+	var drafted map[pageRuleKey]pageRuleAuthor
+	if save.DraftRevision > 0 {
+		if drafted, err = h.draftRuleAuthors(ctx, wsID, rec, save.DraftRevision, acting); err != nil {
+			return nil, err
+		}
 	}
 	me := pageRuleAuthor{UserID: save.UserID}
 	refuse := func(message string) {
@@ -230,11 +252,16 @@ func (h *PageHandler) authorizePageRules(ctx context.Context, wsID string, rec *
 
 	for _, r := range rules {
 		planned, written := plannedPageRule{pageRule: r, set: true}, false
+		_, kept := acting[r.key()]
 		switch {
-		case kept[r.key()]:
+		case kept:
 			planned.pageRuleRecord, planned.set = records[r.key()], false
 		case save.UserID != "" && !save.Existing:
-			planned.author, written = me, true
+			if held[r.key().slot()] {
+				planned.onHold = true
+			} else {
+				planned.author, written = me, true
+			}
 			allowed, err := h.pageRuleAuthorHolds(ctx, wsID, rec, me, r)
 			if err != nil {
 				return nil, err
@@ -243,16 +270,12 @@ func (h *PageHandler) authorizePageRules(ctx context.Context, wsID string, rec *
 				refuse(pageRuleRefusal(r))
 			}
 		default:
-			drafted := save.Drafted[r.key()]
-			acts, err := h.pageRuleAuthorHolds(ctx, wsID, rec, drafted, r)
-			if err != nil {
-				return nil, err
+			// draftRuleAuthors names only people who may set the rule now.
+			planned.author = drafted[r.key()]
+			if held[r.key().slot()] {
+				planned.author = pageRuleAuthor{}
 			}
-			if acts {
-				planned.author = drafted
-			} else {
-				planned.onHold = true
-			}
+			planned.onHold = planned.author == pageRuleAuthor{}
 		}
 		if approved[r.key()] && !written {
 			mine, err := h.pageRuleAuthorHolds(ctx, wsID, rec, me, r)

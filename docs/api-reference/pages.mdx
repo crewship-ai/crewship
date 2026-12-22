@@ -420,7 +420,9 @@ and `hash` from `rules_on_hold`:
 ```
 
 The rule then acts for the caller, who needs the right the rule needs. Any other
-rule on hold stays on hold, whatever else the request saves. The field is for
+rule on hold stays on hold, whatever else the request saves. Editing a rule on
+hold gives it a new `hash`: the old one is then a 409, and the response lists the
+new one. A request that edits the rule may name it by the new hash. The field is for
 this route and for [publishing](#publish-or-roll-back-an-application); creating a
 page with it is a 400.
 
