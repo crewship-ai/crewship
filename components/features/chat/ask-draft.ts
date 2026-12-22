@@ -15,18 +15,24 @@ export function keepAskDraft(key: string, text: string, userId: string | null | 
   try { sessionStorage.setItem(PREFIX + key, JSON.stringify({ text, userId: userId ?? null, at: Date.now() })) } catch { /* the chat opens without the text */ }
 }
 
-/** Reads and forgets the question under `key`; null when it is gone, old, malformed or someone else's. */
-export function takeAskDraft(key: string, userId: string | null | undefined): string | null {
+export type AskDraft = { text: string } | { lost: "missing" | "someone-else" }
+
+/**
+ * Reads the question under `key` and forgets it once its author has it. Another
+ * person's question stays where it is: reading it here must not delete it.
+ * `lost` tells the caller to say so, instead of an empty message box.
+ */
+export function takeAskDraft(key: string, userId: string | null | undefined): AskDraft {
   try {
     const raw = sessionStorage.getItem(PREFIX + key)
-    sessionStorage.removeItem(PREFIX + key)
-    if (!raw) return null
+    if (!raw) return { lost: "missing" }
     const value = JSON.parse(raw) as { text?: unknown; userId?: unknown; at?: unknown }
-    if (typeof value.text !== "string" || !value.text.trim()) return null
-    if (typeof value.at !== "number" || Date.now() - value.at > MAX_AGE_MS) return null
-    if ((value.userId ?? null) !== (userId ?? null)) return null
-    return value.text
+    const old = typeof value.at !== "number" || Date.now() - value.at > MAX_AGE_MS
+    if (!old && (value.userId ?? null) !== (userId ?? null)) return { lost: "someone-else" }
+    sessionStorage.removeItem(PREFIX + key)
+    if (old || typeof value.text !== "string" || !value.text.trim()) return { lost: "missing" }
+    return { text: value.text }
   } catch {
-    return null
+    return { lost: "missing" }
   }
 }

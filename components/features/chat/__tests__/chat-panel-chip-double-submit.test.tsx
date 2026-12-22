@@ -197,6 +197,42 @@ describe("ChatPanel — chip double-click during session create (#2121)", () => 
     expect(sendMessage.mock.calls[0]).toHaveLength(1)
   })
 
+  it.each([
+    ["the network fails", () => Promise.reject(new TypeError("Failed to fetch"))],
+    ["the server fails", async () => ({ ok: false, status: 503, json: async () => ({}) }) as unknown as Response],
+  ])("sends nothing while the Page preview is missing because %s, until Retry", async (_name, answer) => {
+    const normal = global.fetch
+    let down = true
+    global.fetch = vi.fn((url: string, init?: RequestInit) => down && String(url).includes("/pages/fleet") ? answer() : normal(url, init)) as unknown as typeof fetch
+    render(<ChatPanel {...panelProps} pageContextSlug="fleet" />)
+    expect(await screen.findByRole("alert")).toHaveTextContent("The Page did not load.")
+    fireEvent.click(await firstChip())
+    await waitFor(() => expect(toastError).toHaveBeenCalledWith(expect.stringContaining("The Page did not load.")))
+    expect(sendMessage).not.toHaveBeenCalled()
+    down = false
+    fireEvent.click(screen.getByRole("button", { name: "Retry loading the Page" }))
+    expect(await screen.findByText(/Page: Fleet/)).toBeInTheDocument()
+    fireEvent.click(await firstChip())
+    await waitFor(() => expect(sendMessage).toHaveBeenCalledTimes(1))
+    expect(sendMessage.mock.calls[0][1]).toEqual({ page_context: { slug: "fleet", mode: "ask" } })
+  })
+
+  it.each([403, 404])("a Page the person can't open any more (%s) offers no Retry and sends only after it is removed", async (status) => {
+    const normal = global.fetch
+    global.fetch = vi.fn((url: string, init?: RequestInit) => String(url).includes("/pages/fleet")
+      ? Promise.resolve({ ok: false, status, json: async () => ({}) } as unknown as Response) : normal(url, init)) as unknown as typeof fetch
+    render(<ChatPanel {...panelProps} pageContextSlug="fleet" />)
+    expect(await screen.findByRole("alert")).toHaveTextContent("You can no longer open this Page.")
+    expect(screen.queryByRole("button", { name: "Retry loading the Page" })).not.toBeInTheDocument()
+    fireEvent.click(await firstChip())
+    await waitFor(() => expect(toastError).toHaveBeenCalledWith(expect.stringContaining("You can no longer open this Page.")))
+    expect(sendMessage).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole("button", { name: "Remove Page context" }))
+    fireEvent.click(await firstChip())
+    await waitFor(() => expect(sendMessage).toHaveBeenCalledTimes(1))
+    expect(sendMessage.mock.calls[0]).toHaveLength(1)
+  })
+
   it("sends one schema-4 proposal request with the next message, then none", async () => {
     sendMessage.mockReturnValue(true)
     render(<ChatPanel {...panelProps} proposalRequest={{ pageId: "page-docs", rev: 3, generation: 1, schema: 5 }} />)

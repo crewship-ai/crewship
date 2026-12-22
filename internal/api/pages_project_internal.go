@@ -102,16 +102,16 @@ func (h *PageHandler) InternalProject(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	asking, err := h.pageQuestionLive(r.Context(), req.WorkspaceID, req.CrewID, req.AgentID, rec.ID)
+	if err != nil {
+		replyInternalError(w, h.logger, "resolve page question", err)
+		return
+	}
+	if asking {
+		replyCode(w, http.StatusForbidden, "question_read_only", pageQuestionSourceText)
+		return
+	}
 	if req.Operation == "init" || req.Operation == "save" || req.Operation == "build" {
-		asking, err := h.pageQuestionLive(r.Context(), req.WorkspaceID, req.CrewID, req.AgentID, rec.ID)
-		if err != nil {
-			replyInternalError(w, h.logger, "resolve page question", err)
-			return
-		}
-		if asking {
-			replyCode(w, http.StatusForbidden, "question_read_only", pageQuestionReadOnlyText)
-			return
-		}
 		gate, ok := gateInternalAction(w, r, h.policyResolver, h.logger, actor.CrewID, policy.ActionPageCreate, "Page project authoring")
 		if !ok {
 			return

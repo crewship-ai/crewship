@@ -777,7 +777,7 @@ func (h *PageHandler) DesignVersions(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	notifyDesignAdminAudit(r)
-	writeJSON(w, 200, designVersionListResponse{Versions: view.Versions, LatestVersion: view.State.LatestVersion, SharedVersion: view.State.SharedVersion})
+	writeJSON(w, 200, designVersionListResponse{Versions: questionVersions(r.Context(), view.Versions), LatestVersion: view.State.LatestVersion, SharedVersion: view.State.SharedVersion})
 }
 
 func (h *PageHandler) RestoreDesign(w http.ResponseWriter, r *http.Request) {

@@ -42,6 +42,7 @@ import { chatSubbarDescription } from "@/components/features/chat/chat-breadcrum
 import { useRealtimeEventSafe } from "@/hooks/use-realtime"
 import { useWorkspace } from "@/hooks/use-workspace"
 import { useSessionSafe } from "@/hooks/use-auth"
+import { toast } from "sonner"
 import { ASK_DRAFT_PARAM, takeAskDraft } from "@/components/features/chat/ask-draft"
 import { apiFetch } from "@/lib/api-fetch"
 import { parseSessionTimestamp } from "@/components/features/chat/session-sort"
@@ -399,14 +400,17 @@ function ChatClientBody() {
     const askKey = searchParams.get(ASK_DRAFT_PARAM)
     if (!p && !page && !propose) return
     // The question is handed over only to the person who typed it.
-    if (page && askKey && authSession?.status === "loading") return
+    if (page && askKey && authSession?.status !== "authenticated") return
     handoffConsumedRef.current = true
     if (propose) setProposalHandoff(propose)
     else if (page && page.length <= 128) {
       const version = Number(searchParams.get("version"))
       setPageHandoff({ slug: page, ...(Number.isSafeInteger(version) && version > 0 ? { version } : {}) })
       const question = askKey ? takeAskDraft(askKey, authSession?.data?.user?.id) : null
-      if (question) { setHandoff({ prompt: question, draft: true }); return }
+      if (question && "text" in question) { setHandoff({ prompt: question.text, draft: true }); return }
+      if (question) toast.warning(question.lost === "someone-else"
+        ? "The question was typed by someone else in this tab, so it is not shown here. Type yours."
+        : "The question you typed did not come across. Type it again; the artifact is attached.")
     }
     if (p) setHandoff({ prompt: p, draft: searchParams.get("draft") === "1" })
   }, [searchParams, authSession?.status, authSession?.data?.user?.id])
