@@ -104,6 +104,10 @@ func TestArtifactFilesRideWorkspaceBundles(t *testing.T) {
 			if c.fork && view.Files[0].SourceCrewID == "c_alpha" {
 				t.Error("fork still names the source workspace's crew")
 			}
+			// Users keep their ids in a fork; an erasure looks for this one.
+			if got := artifactFileAdder(t, target, key.PageID); got != "u_admin" {
+				t.Errorf("restored file names %q as the person who added it", got)
+			}
 			got, err := os.ReadFile(filepath.Join(root, "attachments", key.WorkspaceID, sha[:2], sha))
 			if err != nil || !bytes.Equal(got, content) {
 				t.Fatalf("restored bytes %v %v", got, err)
@@ -152,5 +156,35 @@ func TestArtifactFilesBundleIsRefusedWithoutTheirMigration(t *testing.T) {
 	var pages int
 	if err = older.QueryRow(`SELECT count(*) FROM pages WHERE slug='gallery'`).Scan(&pages); err != nil || pages != 0 {
 		t.Fatalf("a refused restore wrote %d pages (%v)", pages, err)
+	}
+}
+
+func artifactFileAdder(t *testing.T, db *sql.DB, page string) (user string) {
+	t.Helper()
+	if err := db.QueryRow(`SELECT coalesce(source_user_id,'') FROM artifact_version_files WHERE page_id=? AND version=2`, page).Scan(&user); err != nil {
+		t.Fatal(err)
+	}
+	return user
+}
+
+// The target knows the same person by another id. The restored files must name
+// that id, or erasing the person there would leave their origin behind.
+func TestArtifactFilesFollowThePersonToAnotherInstance(t *testing.T) {
+	path, _, _, _, _ := artifactFilesBundle(t, true, nil)
+	target := openDurableArtifactBackupDB(t)
+	if _, err := target.Exec(`INSERT INTO users(id,email,full_name) VALUES('u_target','admin@e2e.test','Admin')`); err != nil {
+		t.Fatal(err)
+	}
+	actor := artifactFilesActor
+	actor.UserID = "u_target"
+	if _, err := backup.RestoreBackup(t.Context(), target, backup.RestoreOptions{Path: path, Passphrase: "artifact-files-roundtrip-passphrase", Actor: actor, AttachmentRoot: t.TempDir()}); err != nil {
+		t.Fatal(err)
+	}
+	var owner, page string
+	if err := target.QueryRow(`SELECT id,owner_user_id FROM pages WHERE slug='gallery'`).Scan(&page, &owner); err != nil {
+		t.Fatal(err)
+	}
+	if got := artifactFileAdder(t, target, page); owner != "u_target" || got != "u_target" {
+		t.Fatalf("owner %q, file added by %q, want u_target", owner, got)
 	}
 }
