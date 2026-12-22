@@ -35,7 +35,7 @@ function parts(over: Partial<ArtifactViewerParts> = {}): ArtifactViewerParts {
     select: { on: false, available: false, toggle: vi.fn(), hint: null },
     preview: <p>legacy design-system preview</p>, staticPreview: null, pinCard: null, canvasRef: { current: null },
     banners: null, history: <div role="region" aria-label="Version history">versions</div>, queue: <div role="region" aria-label="Comment queue">queue</div>,
-    sendBar: null, waiting: 0, share: null, editSourceHref: null, ...over,
+    sendBar: null, waiting: 0, share: null, editSourceHref: null, notice: "", ...over,
   }
 }
 const report = vi.fn()
