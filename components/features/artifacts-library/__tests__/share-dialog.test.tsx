@@ -258,3 +258,14 @@ it("asks nothing about attached files for a Design, which has none", async () =>
   expect(screen.getByRole("button", { name: "Share" })).toBeEnabled()
   expect(flags.fetch).not.toHaveBeenCalled()
 })
+
+it("keeps a late answer of a finished test out of the next one's store", async () => {
+  const late = mockSharingApi("ws1").access(item({ private: true }))
+  const write = mockSharingApi("ws1").revoke(item(), "workspace", "")
+  await new Promise(resolve => setTimeout(resolve, 20))
+  resetSharingMock(); localStorage.clear()
+  const next = mockSharingApi("ws1").access(item())
+  await Promise.all([late, write])
+  expect((await next).map(entry => entry.subjectType)).toEqual(["user", "workspace"])
+  expect(localStorage.getItem("artifacts-sharing-mock:ws1")).toBeNull()
+})
