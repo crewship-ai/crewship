@@ -448,11 +448,24 @@ func (h *PageHandler) pageQuestionLive(ctx context.Context, workspace, crew, age
 	var live bool
 	args := []any{workspace, page, craftMessageDocumentOpen, agent, agent, agent, crew, int64(pageQuestionRunMargin / time.Second)}
 	q := h.pageAuthReader(ctx)
-	if err := q.QueryRowContext(ctx, pageQuestionLiveSQL, args...).Scan(&live); err != nil || live {
-		return live, err
+	for _, of := range []func(string) string{pageQuestionOfMessage, pageQuestionOfDeletedMessage} {
+		if err := q.QueryRowContext(ctx, of(pageQuestionLiveSQL), args...).Scan(&live); err != nil || live {
+			return live, err
+		}
+		if err := q.QueryRowContext(ctx, of(pageQuestionHandedOnSQL), append(args, run)...).Scan(&live); err != nil || live {
+			return live, err
+		}
 	}
-	err := q.QueryRowContext(ctx, pageQuestionHandedOnSQL, append(args, run)...).Scan(&live)
-	return live, err
+	return false, nil
+}
+
+// The question queries read the message's own record. When the message is
+// deleted, its record moves to page_question_holds, which has the same columns,
+// so that the work it started stays held.
+func pageQuestionOfMessage(query string) string { return query }
+
+func pageQuestionOfDeletedMessage(query string) string {
+	return strings.ReplaceAll(query, "craft_agent_message_documents", "page_question_holds")
 }
 
 // pageQuestionRoutine: the routine run that makes this call came from a
@@ -461,12 +474,18 @@ func (h *PageHandler) pageQuestionLive(ctx context.Context, workspace, crew, age
 // routine has no row of its own to read it from.
 func (h *PageHandler) pageQuestionRoutine(ctx context.Context, workspace, origin, run, page string) (bool, error) {
 	var asked bool
-	err := h.pageAuthReader(ctx).QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM execution_origins o
- JOIN craft_agent_message_documents d ON `+pageQuestionOriginSQL+`
- WHERE o.workspace_id=?1 AND o.id IN (?4,(SELECT p.chat_origin_id FROM pipeline_runs p WHERE p.id=?5 AND p.workspace_id=?1)))`,
-		workspace, page, craftMessageDocumentOpen, origin, strings.TrimSpace(run)).Scan(&asked)
-	return asked, err
+	for _, of := range []func(string) string{pageQuestionOfMessage, pageQuestionOfDeletedMessage} {
+		if err := h.pageAuthReader(ctx).QueryRowContext(ctx, of(pageQuestionRoutineSQL),
+			workspace, page, craftMessageDocumentOpen, origin, strings.TrimSpace(run)).Scan(&asked); err != nil || asked {
+			return asked, err
+		}
+	}
+	return false, nil
 }
+
+const pageQuestionRoutineSQL = `SELECT EXISTS(SELECT 1 FROM execution_origins o
+ JOIN craft_agent_message_documents d ON ` + pageQuestionOriginSQL + `
+ WHERE o.workspace_id=?1 AND o.id IN (?4,(SELECT p.chat_origin_id FROM pipeline_runs p WHERE p.id=?5 AND p.workspace_id=?1)))`
 
 // pageQuestionLiveSQL starts from the page's questions (CROSS JOIN keeps that
 // order) and finds each one's run through idx_journal_run_started_chat. The

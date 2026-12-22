@@ -57,6 +57,7 @@ var workspaceTablesNotBundled = map[string]string{
 	"craft_agent_confirmations":        "ten-minute questions to the person about one agent call; never valid after a restore",
 	"craft_agent_message_documents":    "which document one chat message was about requires fresh admission after restore",
 	"craft_agent_consent_off":          "which document one chat message was about requires fresh admission after restore",
+	"page_question_holds":              "holds only for work of a deleted message that still runs on this instance",
 	"agent_run_ends":                   "how long one run on this instance may last; no run survives a restore",
 	"agent_files":                      "initialize agent file access by attaching the Sheet on the destination",
 	"artifact_message_refs":            "checked chat references require fresh admission after restore; bundles must not replay them",
