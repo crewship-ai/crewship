@@ -72,3 +72,27 @@ it("keeps asking after 503 with a growing pause and recovers by itself", async (
     expect(request.mock.calls.length).toBe(sent + 1)
   } finally { vi.useRealTimers() }
 })
+
+it.each([
+  ["500", () => reply(500)],
+  ["429", () => reply(429)],
+  ["no connection", () => { throw new TypeError("offline") }],
+])("lists nobody past the TTL without an answer, and recovers (%s)", async (_name, failure) => {
+  vi.useFakeTimers()
+  try {
+    let down = false
+    request.mockImplementation(async () => down ? failure() : reply(200, { peers: [jana, agent], version: "1", interval_ms: 500, ttl_ms: 6000 }))
+    const hook = open()
+    const pass = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms) })
+    await pass(0)
+    down = true
+    await pass(5999)
+    expect(hook.result.current.peers).toHaveLength(2)
+    await pass(1)
+    // Nobody is said to be here or editing, and the document is not read again.
+    expect(hook.result.current).toEqual({ peers: [], revision: "1/" })
+    down = false
+    await pass(60_000)
+    expect(hook.result.current.peers).toHaveLength(2)
+  } finally { vi.useRealTimers() }
+})

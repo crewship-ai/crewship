@@ -107,6 +107,30 @@ func TestCraftPresenceEndsWithAccess(t *testing.T) {
 	}
 }
 
+// A database that does not answer is not an ended access: the caller is asked to
+// come back, learns nothing, and is not removed.
+func TestCraftPresenceAsksAgainWhenTheDatabaseDoesNotAnswer(t *testing.T) {
+	f, m, owner := craftNativeHTTPFixture(t)
+	hub := newDocumentPresenceHub()
+	writer := craftNativePreviewPeer(t, f, "write")
+	if code, _ := craftPresenceCall(t, m, hub, writer, craftPresenceTab); code != 200 {
+		t.Fatal(code)
+	}
+	mustExec(t, f.db, `ALTER TABLE mooring_edit_leases RENAME TO mooring_edit_leases_away`)
+	if code, seen := craftPresenceCall(t, m, hub, writer, craftPresenceTab); code != 503 || len(seen.Peers) != 0 {
+		t.Fatalf("a failed read: %d %+v", code, seen)
+	}
+	mustExec(t, f.db, `ALTER TABLE mooring_edit_leases_away RENAME TO mooring_edit_leases`)
+	if code, seen := craftPresenceCall(t, m, hub, owner, craftPresenceTab); code != 200 || len(seen.Peers) != 1 {
+		t.Fatalf("the writer was removed: %d %+v", code, seen)
+	}
+	ended, cancel := context.WithCancel(writer)
+	cancel()
+	if code, _ := craftPresenceCall(t, m, hub, ended, craftPresenceTab); code != 503 {
+		t.Fatalf("an interrupted read: %d", code)
+	}
+}
+
 func TestCraftPresenceRefusesPrivateOutputAndBadInput(t *testing.T) {
 	f, m, owner := craftNativeHTTPFixture(t)
 	hub := newDocumentPresenceHub()
