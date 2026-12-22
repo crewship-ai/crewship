@@ -33928,12 +33928,30 @@
                     },
                     "editor": {
                       "type": "string"
+                    },
+                    "mooring": {
+                      "properties": {
+                        "message": {
+                          "type": "string"
+                        },
+                        "reason": {
+                          "type": "string"
+                        },
+                        "state": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "state"
+                      ],
+                      "type": "object"
                     }
                   },
                   "required": [
                     "applications",
                     "agents",
-                    "editor"
+                    "editor",
+                    "mooring"
                   ],
                   "type": "object"
                 }
@@ -34293,12 +34311,30 @@
                     },
                     "editor": {
                       "type": "string"
+                    },
+                    "mooring": {
+                      "properties": {
+                        "message": {
+                          "type": "string"
+                        },
+                        "reason": {
+                          "type": "string"
+                        },
+                        "state": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "state"
+                      ],
+                      "type": "object"
                     }
                   },
                   "required": [
                     "applications",
                     "agents",
-                    "editor"
+                    "editor",
+                    "mooring"
                   ],
                   "type": "object"
                 }
@@ -35067,12 +35103,30 @@
                     },
                     "editor": {
                       "type": "string"
+                    },
+                    "mooring": {
+                      "properties": {
+                        "message": {
+                          "type": "string"
+                        },
+                        "reason": {
+                          "type": "string"
+                        },
+                        "state": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "state"
+                      ],
+                      "type": "object"
                     }
                   },
                   "required": [
                     "applications",
                     "agents",
-                    "editor"
+                    "editor",
+                    "mooring"
                   ],
                   "type": "object"
                 }
@@ -35258,12 +35312,30 @@
                     },
                     "editor": {
                       "type": "string"
+                    },
+                    "mooring": {
+                      "properties": {
+                        "message": {
+                          "type": "string"
+                        },
+                        "reason": {
+                          "type": "string"
+                        },
+                        "state": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "state"
+                      ],
+                      "type": "object"
                     }
                   },
                   "required": [
                     "applications",
                     "agents",
-                    "editor"
+                    "editor",
+                    "mooring"
                   ],
                   "type": "object"
                 }

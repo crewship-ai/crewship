@@ -53,6 +53,20 @@ describe("Admin artifact applications", () => {
     expect(mocks.apiFetch).toHaveBeenCalledWith(PATH, expect.objectContaining({ signal: expect.any(AbortSignal) }))
   })
 
+  it("says why live co-editing cannot run, and shows nothing about it while it is off", async () => {
+    const message = "Turned on in the server configuration, but this Crewship build does not include its runtime."
+    mocks.apiFetch.mockResolvedValue(response({ ...settings(), mooring: { state: "unavailable", reason: "live_runtime_missing", message } }))
+    view()
+    const card = await screen.findByRole("region", { name: "Live co-editing (experimental)" })
+    expect(within(card).getByText("Unavailable")).toBeInTheDocument()
+    expect(within(card).getByText(message)).toBeInTheDocument()
+    cleanup()
+    mocks.apiFetch.mockResolvedValue(response({ ...settings(), mooring: { state: "disabled" } }))
+    view()
+    await screen.findByRole("region", { name: "Word" })
+    expect(screen.queryByRole("region", { name: /Live co-editing/ })).toBeNull()
+  })
+
   it("only disables Word after confirmation and sends the selected drain", async () => {
     const drained = { ...word, desired: "disabled", state: "draining", drain_until: "2026-11-25T08:15:00Z" }
     mocks.apiFetch.mockResolvedValueOnce(response(settings())).mockResolvedValueOnce(response(settings(drained)))
