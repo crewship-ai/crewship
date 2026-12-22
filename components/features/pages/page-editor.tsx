@@ -640,9 +640,14 @@ export function panelsDifferFromStored(
  *
  * When the panels DID change the list is sent, because that is what was asked
  * for — and the editor says out loud what that costs (see the banner below).
+ *
+ * A save that changes nothing at all is how a person approves a rule that is on
+ * hold (docs/specs/pages.md §7.1d), so it says which panels it approves. Only
+ * when the read carried the authored half, so the list is the stored one.
  */
 export function pagePatchBody(page: WirePage | null | undefined, body: PageWriteBody): PagePatchBody {
-  if (!panelsDifferFromStored(page, body.panels)) {
+  const approves = page?.authored === true && body.name === page.name && body.description === (page.description ?? "")
+  if (!approves && !panelsDifferFromStored(page, body.panels)) {
     const { panels: _panels, ...rest } = body
     return rest
   }

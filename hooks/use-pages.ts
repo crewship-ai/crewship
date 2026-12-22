@@ -135,6 +135,8 @@ export interface WirePage {
   created_by_test?: boolean
   archived?: boolean
   archived_at?: string
+  /** The panels carry their authored half: rules, actions and `public`. */
+  authored?: boolean
   native_craft_application?: string
   /** Explicit server classification, independent of folder or owner. */
   private_audience?: boolean

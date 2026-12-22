@@ -467,6 +467,12 @@ describe("a save that did not touch the panels does not rewrite them", () => {
     expect(patch.name).toBe("Flotila .202")
   })
 
+  it("sends them when a complete copy is saved unchanged, which approves a rule on hold", () => {
+    const complete = { ...FLEET, authored: true }
+    expect(pagePatchBody(complete, body).panels).toEqual(body.panels)
+    expect(pagePatchBody(complete, { ...body, name: "Flotila .202" })).not.toHaveProperty("panels")
+  })
+
   it("ignores cosmetic differences — the comparison is of the wire shape", () => {
     // Comments, key order and `1h` vs `3600s` are not edits to the grid, and a
     // panel write nobody asked for is a page_versions row nobody asked for.
