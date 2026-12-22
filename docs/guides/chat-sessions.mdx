@@ -475,9 +475,15 @@ question about a Panel Page does not open its source or unpublished draft. If
 that version is gone or no longer readable for the person, the send
 or the read is refused in words and no other version is read instead. A Docs
 document has no pinned version here: the agent reads its newest text, even if
-it changed after the question was sent. The limit belongs to this one answer:
-a routine or another agent that the answer starts acts under its own
-permissions. The
+it changed after the question was sent. Work that comes from the answer is held
+to the same limit: another agent it assigns work to, whoever that agent hands
+the work on to, and a routine it starts or writes do not change that Page or
+open a Panel Page's source, also after the answer itself is finished. They keep
+their own permissions for everything else, and the agent's other work on the
+Page goes on, except while a call does not say which run makes it: a panel push
+never does, so an agent with work from a question pushes nothing to that Page
+until that work ends. To have the Page changed, send a message that asks for
+the change instead of a question. The
 server then appends a bounded, explicitly untrusted snapshot of the
 Page's identity (name, slug and ID) to the message and records server-derived
 `page_context` provenance. Panel payloads and application data are not copied.
