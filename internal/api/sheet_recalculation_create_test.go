@@ -120,6 +120,20 @@ func TestSheetGateNewDocument(t *testing.T) {
 			t.Fatal("saved over a file nobody checked")
 		}
 	})
+	t.Run("only the first version is exempt", func(t *testing.T) {
+		f, d, ctx, _ := setup(t)
+		made := createdDocument(t, initializeDocument(d, ctx, "new-page", "gridcraft", healthy))
+		mustExec(t, f.db, `DELETE FROM sheet_recalculations`)
+		if w := initializeDocument(d, ctx, "new-page", "gridcraft", edited); w.Code != http.StatusConflict {
+			t.Fatalf("created again: %d %s", w.Code, w.Body)
+		}
+		// Neither the creator's session nor the refused attempt opens a way around the check.
+		calculating(t, saveCreated(d, ctx, "new-page", made, edited))
+		var hash string
+		if err := f.db.QueryRow(`SELECT b.hash`+sheetHeadFile+` AND h.page_id='new-page'`).Scan(&hash); err != nil || "sha256:"+strings.TrimPrefix(hash, "sha256:") != workbookHash(healthy) || version(t, f, "new-page") != 1 {
+			t.Fatal("the existing document changed", hash, err)
+		}
+	})
 	t.Run("the check itself failed", func(t *testing.T) {
 		f, d, ctx, p := setup(t)
 		working, broken := p.db, testutil.MigratedDB(t).DB
