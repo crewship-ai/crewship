@@ -32,6 +32,7 @@ func startRunAs(t *testing.T, role string) *runScopeRig {
 	g := newRunScopeRig(t, func(f *artifactPrincipalFixture) {
 		mustExec(t, f.rig.db, `UPDATE workspace_members SET role = ?, capabilities = '["chat"]' WHERE user_id = ? AND workspace_id = ?`,
 			role, f.a.HumanUserID, f.a.WorkspaceID)
+		mustExec(t, f.rig.db, `INSERT OR IGNORE INTO crew_members (id, crew_id, user_id) VALUES ('cm-run-person', ?, ?)`, f.a.CrewID, f.a.HumanUserID)
 		InvalidateCapabilityCache(f.a.WorkspaceID, f.a.HumanUserID)
 		receipt, err := chataudience.CaptureTrusted(t.Context(), f.rig.db, f.a.ChatID, f.a.HumanUserID, nil)
 		if err != nil || receipt == nil {

@@ -44,6 +44,10 @@ func newRuleRig(t *testing.T, panels string) *pageRefreshRig {
 		pagesMember(t, rig.h, rig.wsID, id, role)
 		pagesExec(t, rig.h, `INSERT INTO crew_members (id, crew_id, user_id) VALUES (?, 'crew-lookout', ?)`, "cm-"+id, id)
 	}
+	// Workspace management alone neither edits a crew's page nor pushes to it.
+	for _, level := range []string{pageGrantWrite, pageGrantProduce} {
+		pagesExec(t, rig.h, `INSERT INTO page_grants (page_id, subject_type, subject_id, level, granted_by_user_id) SELECT id, 'user', ?, ?, ? FROM pages WHERE slug = 'flotila'`, rig.userID, level, rig.userID)
+	}
 	rig.reg.Flush(context.Background())
 	rig.enq.runs = nil
 	return rig
@@ -241,6 +245,7 @@ func TestPageRuleRights_ProjectPublish(t *testing.T) {
 	pagesMember(t, h, ws, "bob", "MEMBER")
 	pagesExec(t, h, `INSERT INTO crew_members (id, crew_id, user_id) VALUES ('cm-bob', 'crew-lookout', 'bob')`)
 	pagesExec(t, h, `UPDATE pages SET owner_user_id = 'bob' WHERE slug = 'health'`) // the owner may publish
+	pagesExec(t, h, `INSERT INTO page_grants (page_id, subject_type, subject_id, level, granted_by_user_id) SELECT id, 'user', ?, 'write', ? FROM pages WHERE slug = 'health'`, user, user)
 	ruleWantCode(t, "draft", projectPut(t, h, ws, user, "OWNER", "health", 0, projectTestSource()), http.StatusOK)
 
 	var doc pages.Document

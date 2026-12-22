@@ -289,6 +289,7 @@ func ruleDraftRig(t *testing.T) (h *PageHandler, ws, user string, publish pagePr
 	pagesMember(t, h, ws, "bob", "MEMBER")
 	pagesExec(t, h, `INSERT INTO crew_members (id, crew_id, user_id) VALUES ('cm-bob', 'crew-lookout', 'bob')`)
 	pagesExec(t, h, `UPDATE pages SET owner_user_id = 'bob' WHERE slug = 'health'`)
+	pagesExec(t, h, `INSERT INTO page_grants (page_id, subject_type, subject_id, level, granted_by_user_id) SELECT id, 'user', ?, 'write', ? FROM pages WHERE slug = 'health'`, user, user)
 	ruleWantCode(t, "draft", projectPut(t, h, ws, user, "OWNER", "health", 0, projectTestSource()), http.StatusOK)
 	var doc pages.Document
 	if err := json.Unmarshal([]byte(reviewDraftWithRoutines(t, h, "health")), &doc); err != nil {
