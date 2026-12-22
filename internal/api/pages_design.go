@@ -233,7 +233,8 @@ func (h *PageHandler) designAuthority(r *http.Request, k artifacts.VersionKey, w
 	return func(ctx context.Context, tx *sql.Tx) (string, error) {
 		ctx = withDesignScope(context.WithValue(ctx, pageAuthReaderKey{}, tx), k)
 		// While Design is off, a write check still runs inside a read: it says
-		// which version this person may see, and nothing is written.
+		// which version this person may see. The document never changes; the
+		// audit entry for a workspace administrator's read is still recorded.
 		if !h.designAdmitted(ctx) {
 			return "", artifacts.ErrDisabled
 		}

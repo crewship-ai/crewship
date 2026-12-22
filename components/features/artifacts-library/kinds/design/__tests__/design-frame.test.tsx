@@ -79,6 +79,7 @@ describe("Design in the artifact frame", () => {
     expect(screen.queryByRole("button", { name: /^(Share|Restore|Save version)/ })).toBeNull()
     expect(onFrame).toHaveBeenLastCalledWith(expect.objectContaining({ readOnly: true, canEdit: false }))
     expect(designFrameStatus(onFrame.mock.lastCall![0])).toEqual({ key: "readonly", detail: "Design editing is turned off in this workspace. You can read the design, its versions and comments." })
+    expect(designFrameStatus({ ...onFrame.mock.lastCall![0], unsynced: true })?.detail).toContain("Unsent changes stay in this browser")
   })
 
   it("hides what the backend does not serve: Library, Publish, library updates and token usage", () => {

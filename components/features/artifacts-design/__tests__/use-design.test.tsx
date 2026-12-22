@@ -121,16 +121,18 @@ describe("Design while it is off", () => {
   if (where === "this build") vi.stubEnv("NEXT_PUBLIC_ARTIFACTS_DESIGN", "")
   else server.readOnly = true
   server.nodes = [layer("kept")]
-  drafts.set(tabsKey, "unsent work")
+  const kept = serializeDesignDraft({ tab: entryOf(new Y.Doc()) })
+  drafts.set(tabsKey, kept)
   const view = mount()
   await waitFor(() => expect(view.result.current.nodes).toHaveLength(1))
   await act(async () => { await new Promise(resolve => setTimeout(resolve, 20)) })
   expect(view.result.current.query.data).toMatchObject({ read_only: true, can_edit: false, can_share: false, can_comment: false })
-  expect(view.result.current).toMatchObject({ editable: false, doc: null, unsynced: false })
+  expect(view.result.current).toMatchObject({ editable: false, doc: null })
+  // Work this browser had not sent is mentioned, and waits for Design to come back.
+  await waitFor(() => expect(view.result.current.unsynced).toBe(true))
   expect(server.providers).toHaveLength(0)
   expect(server.calls.every(call => call.method === "GET")).toBe(true)
-  // Work this browser had not sent waits for Design to come back.
-  expect(drafts.get(tabsKey)).toBe("unsent work")
+  expect(drafts.get(tabsKey)).toBe(kept)
  })
 })
 describe("Design unsynced work", () => {

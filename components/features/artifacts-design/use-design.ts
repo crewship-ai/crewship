@@ -179,6 +179,16 @@ export function useDesign(workspaceId: string, slug: string, selectedVersion?: n
    if (error instanceof LocalDraftReadRevoked) { setReadRevokedPage(scope.page); await purgeLocalDraftPage(scope, captured) }
   })).catch(() => setDraftError(true))
  }, [accessStatus, userId, workspaceId, slug])
+ const readOnly = query.data?.read_only === true
+ // Nothing joins the canvas while Design is off, but work this browser never sent must still be mentioned.
+ useEffect(() => {
+  if (!readOnly || !pageId) return
+  let active = true
+  const load = (kind: "design-tabs" | "design-canvas" | "design-pending") => loadArtifactDraft(artifactDraftKey(kind, userId, workspaceId, pageId)!, kind === "design-tabs" ? combineDesignDrafts : undefined)
+  void Promise.all([load("design-tabs").then(text => Object.keys(parseDesignDraft(text)).length), load("design-canvas").then(text => text.length), load("design-pending").then(text => Object.keys(readPendingRecord(text)).length)])
+   .then(found => { if (active && found.some(Boolean)) setUnsyncedPage(pageId) }, () => { if (active) setDraftError(true) })
+  return () => { active = false }
+ }, [readOnly, pageId, userId, workspaceId])
  useEffect(() => {
   if (!canConnect || !pageId) return
   let active = true
