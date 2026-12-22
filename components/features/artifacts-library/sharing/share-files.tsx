@@ -31,7 +31,7 @@ export function useShareFiles(workspaceId: string, slug: string, version: number
   if (!files.length) return { ready: true, notice: null }
   return { ready: true, notice: <div data-share-files className="rounded-md border p-2 text-xs">
     <details>
-      <summary className="cursor-pointer font-medium coarse:min-h-[44px]">Includes {files.length} attached {files.length === 1 ? "file" : "files"}</summary>
+      <summary className="cursor-pointer font-medium coarse:py-3.5">Includes {files.length} attached {files.length === 1 ? "file" : "files"}</summary>
       <ul aria-label={`Files attached to v${version}`} className="mt-1.5 grid max-h-40 gap-1 overflow-auto">
         {files.map(file => <li key={file.path} className="flex min-w-0 gap-2">
           <span className="min-w-0 flex-1 break-all">{file.path}</span>
