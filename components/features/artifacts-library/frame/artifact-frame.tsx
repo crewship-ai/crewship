@@ -240,15 +240,18 @@ export function ArtifactFrame({ name, kind, folder, trail, caps, onHome, href, o
   const chip = ok && caps.status ? <StatusChip status={caps.status} compact={phone} actions={statusActions} foot={statusFoot} /> : null
   const title = <FrameTitle name={name} kind={kind} restricted={caps.access === "denied"} fill={Boolean(panel)} />
   const known = caps.access === "ok" || caps.access === "denied"
+  const path: FrameCrumb[] = trail?.length && ok ? (layout === "desktop" ? trail : trail.slice(-1)) : [{ label: ok && folder && layout === "desktop" ? folder : "All artifacts", onClick: onHome }]
+  const back = path[path.length - 1]
   const crumbs = <span className="flex min-w-0 items-center gap-1.5">
-    {/* The way back on desktop and tablet: the folder the artifact lives in, or All artifacts. A narrow bar keeps the name instead; a phone has its back button. */}
-    {!phone && (trail?.length && ok ? (layout === "desktop" ? trail : trail.slice(-1)) : [{ label: ok && folder && layout === "desktop" ? folder : "All artifacts", onClick: onHome }])
-      .map((crumb, index) => <span key={`${crumb.label}-${index}`} className="hidden min-w-0 shrink-[9] items-center gap-1.5 @4xl/bar:flex">
-        <button type="button" onClick={crumb.onClick} data-slot="frame-crumb"
-          className="max-w-[16rem] truncate rounded-sm font-normal text-muted-foreground hover:text-foreground hover:underline focus-visible:outline-2 focus-visible:outline-primary">
-          {crumb.label}
-        </button><ChevronRight aria-hidden className="size-3.5 shrink-0 text-muted-foreground-soft" />
-      </span>)}
+    {/* The way back on desktop and tablet: the path the artifact was opened from, or All artifacts. A narrow bar has room only for an arrow to its last step; a phone has its back button. */}
+    {!phone && <Button type="button" variant="ghost" size="icon-sm" data-slot="frame-back" aria-label={`Back to ${back.label}`} title={`Back to ${back.label}`} onClick={back.onClick}
+      className="shrink-0 @4xl/bar:hidden coarse:min-h-[44px] coarse:min-w-[44px]"><ArrowLeft aria-hidden className="size-4" /></Button>}
+    {!phone && path.map((crumb, index) => <span key={`${crumb.label}-${index}`} className="hidden min-w-0 shrink-[9] items-center gap-1.5 @4xl/bar:flex">
+      <button type="button" onClick={crumb.onClick} data-slot="frame-crumb"
+        className="max-w-[16rem] truncate rounded-sm font-normal text-muted-foreground hover:text-foreground hover:underline focus-visible:outline-2 focus-visible:outline-primary">
+        {crumb.label}
+      </button><ChevronRight aria-hidden className="size-3.5 shrink-0 text-muted-foreground-soft" />
+    </span>)}
     {known ? title : <span className="font-semibold">Artifact</span>}
     {phone && chip}
   </span>
