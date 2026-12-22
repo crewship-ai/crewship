@@ -33,9 +33,11 @@ import (
 // artifacts per run. It writes only through a live `write` grant on the
 // artifact itself that the artifact's owner issued, re-checked on every write;
 // never through a folder. It reads (artifact_versions,
-// artifact_files_list) and publishes (artifact_publish, artifact_files_add,
-// artifact_files_remove); it does not create, share, restore, comment, reply or
-// touch dashboard data or slides. Every first read and write per artifact is
+// artifact_files_list), publishes (artifact_publish) and removes attached files
+// (artifact_files_remove); it does not create, share, restore, comment, reply or
+// touch dashboard data or slides. It cannot add files, which needs a person's
+// right to the source: artifact_files_add is let through only to answer that
+// (artifactSourceResolver.resolveForRun). Every first read and write per artifact is
 // audited as artifact.agent_run_accessed with no user (no human acted).
 
 // unattendedArtifactOperations are the tool operations a run without a human

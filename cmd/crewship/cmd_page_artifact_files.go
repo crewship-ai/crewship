@@ -12,11 +12,16 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/spf13/cobra"
 
 	"github.com/crewship-ai/crewship/internal/cli"
 )
+
+// artifactFilesAddWait is longer than the server's own limit for one import
+// (100 seconds), so that its answer arrives.
+const artifactFilesAddWait = 130 * time.Second
 
 // Files attached to an artifact version are copied by the server from a crew;
 // this command sends paths, never bytes. In an agent run the paths are the
@@ -65,6 +70,9 @@ func newArtifactFilesCommand() *cobra.Command {
 			files = append(files, file)
 		}
 		body["add"] = files
+		if !agent {
+			return projectCLIRequest(cmd, "POST", artifactFilesPath(args[0]), body, artifactFilesAddWait)
+		}
 		return artifactCLIRequest(cmd, "POST", artifactFilesPath(args[0]), body)
 	}}
 	add.Long = `Copy files from a crew into a new version of an artifact. The version keeps
