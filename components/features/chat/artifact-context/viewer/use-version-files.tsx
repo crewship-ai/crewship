@@ -2,7 +2,7 @@
 import { useEffect, useRef, useState, type RefObject, type ReactNode } from "react"
 import { Download } from "lucide-react"
 import { Button } from "@/components/ui/button"
-import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog"
+import { CreateSurface, CreateSurfaceHeader } from "@/components/layout/create-surface"
 import { FilePreview } from "@/components/features/chat/files/file-preview"
 import { FILE_BYTES_MESSAGE, FILE_OPEN_MESSAGE, FILE_REQUEST_MESSAGE, isVersionImage, type VersionFile } from "@/lib/pages/version-files"
 import { ArtifactRequestError, artifactFileUrl, fetchArtifactFile } from "../projects/client"
@@ -106,16 +106,11 @@ export function useVersionFiles(frame: RefObject<HTMLIFrameElement | null>, sour
       <Button type="button" variant="ghost" size="sm" className="coarse:min-h-[44px]" onClick={clear}>Dismiss</Button>
     </div>}
     {failed?.scope === scope && <p role="alert" className="absolute inset-x-3 bottom-3 z-10 rounded-md border bg-background px-3 py-2 text-sm">{failed.name} could not be downloaded. Select its link to try again.</p>}
-    {file && source && <Dialog open onOpenChange={open => { if (!open) setOpened(null) }}>
-      <DialogContent className="flex h-[85dvh] max-w-[min(96vw,64rem)] flex-col gap-0 overflow-hidden p-0 sm:max-w-[min(96vw,64rem)]">
-        <DialogHeader className="flex-row items-center gap-2 border-b py-2 pl-4 pr-12">
-          <DialogTitle className="min-w-0 flex-1 truncate text-sm" title={file.path}>{nameOf(file.path)}</DialogTitle>
-          <DialogDescription className="sr-only">A file of version {source.version}</DialogDescription>
-          <Button type="button" variant="ghost" size="sm" onClick={() => void download(file)}><Download aria-hidden className="size-4" />Download</Button>
-        </DialogHeader>
-        <div className="min-h-0 flex-1"><FilePreview url={artifactFileUrl(source.workspaceId, source.slug, source.version, file.sha256)} name={nameOf(file.path)} onClose={() => setOpened(null)} showHeader={false} /></div>
-      </DialogContent>
-    </Dialog>}
+    {file && source && <CreateSurface open size="xl" phoneHeight="full" restoreOpenerFocus onOpenChange={open => { if (!open) setOpened(null) }} className="h-[85dvh] sm:max-h-[85dvh]">
+      <CreateSurfaceHeader title={<span title={file.path}>{nameOf(file.path)}</span>} description={`A file of version ${source.version}`} onClose={() => setOpened(null)}
+        meta={<Button type="button" variant="ghost" size="sm" className="coarse:min-h-[44px]" onClick={() => void download(file)}><Download aria-hidden className="size-4" />Download</Button>} />
+      <div className="min-h-0 flex-1"><FilePreview url={artifactFileUrl(source.workspaceId, source.slug, source.version, file.sha256)} name={nameOf(file.path)} onClose={() => setOpened(null)} showHeader={false} /></div>
+    </CreateSurface>}
   </>
   return { files: source?.files ?? NO_FILES, viewer }
 }
