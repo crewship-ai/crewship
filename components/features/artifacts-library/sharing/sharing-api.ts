@@ -546,8 +546,10 @@ function storeFor(workspaceId: string): MockStore {
   stores.set(workspaceId, store)
   return store
 }
-function persist(workspaceId: string) {
-  try { window.localStorage.setItem(storageKey(workspaceId), JSON.stringify(storeFor(workspaceId))) } catch { /* see storeFor */ }
+function persist(workspaceId: string, store: MockStore) {
+  // Forgotten meanwhile: a late answer must not come back into a new store.
+  if (stores.get(workspaceId) !== store) return
+  try { window.localStorage.setItem(storageKey(workspaceId), JSON.stringify(store)) } catch { /* see storeFor */ }
 }
 
 /** Test seam: forget every mock workspace. */
@@ -556,7 +558,9 @@ export function resetSharingMock() { stores.clear() }
 const pause = () => new Promise(resolve => setTimeout(resolve, 120))
 
 export function mockSharingApi(workspaceId: string): SharingApi {
-  const store = () => storeFor(workspaceId)
+  // Held from the start, so a call that ends after a reset still belongs to the old store.
+  const held = storeFor(workspaceId)
+  const store = () => held
   const folderOf = (item: LibraryItem) => item.slug in store().moved ? store().moved[item.slug] : item.folder ? { slug: item.folder.slug, name: item.folder.name } : null
   const folderEntries = (target: { slug: string; name: string } | null): AccessEntry[] =>
     target ? (store().folders[target.slug]?.entries ?? []).map(e => ({ ...e, via: "folder" as const, folderSlug: target.slug, folderName: target.name })) : []
@@ -595,12 +599,12 @@ export function mockSharingApi(workspaceId: string): SharingApi {
       await pause()
       const list = seeded(item).filter(e => entryKey(e) !== entryKey(input))
       store().grants[item.slug] = [...list, { ...input, subjectId: input.subjectType === "workspace" ? "" : input.subjectId, via: "grant" }]
-      persist(workspaceId)
+      persist(workspaceId, held)
     },
     async revoke(item, subjectType, subjectId) {
       await pause()
       store().grants[item.slug] = seeded(item).filter(e => entryKey(e) !== entryKey({ subjectType, subjectId }))
-      persist(workspaceId)
+      persist(workspaceId, held)
     },
     async folderSettings(slug) {
       await pause()
@@ -612,14 +616,14 @@ export function mockSharingApi(workspaceId: string): SharingApi {
       const saved = store().folders[slug] ?? { defaultAudience: "folder", entries: [] }
       if ((saved.version ?? 0) !== aclVersion) throw new SharingError("The folder changed since it was read; reopen its settings.", 409)
       store().folders[slug] = { ...saved, agents: level, version: aclVersion + 1 }
-      persist(workspaceId)
+      persist(workspaceId, held)
       return aclVersion + 1
     },
     async saveFolderSettings(slug, settings) {
       await pause()
       const was = store().folders[slug]
       store().folders[slug] = { ...was, defaultAudience: settings.defaultAudience, entries: settings.entries.map(e => ({ ...e, via: "folder" })), version: (was?.version ?? 0) + 1 }
-      persist(workspaceId)
+      persist(workspaceId, held)
     },
     async bulk(request) {
       await pause()
@@ -663,7 +667,7 @@ export function mockSharingApi(workspaceId: string): SharingApi {
           }
         }
         store().archived = [...archived]
-        persist(workspaceId)
+        persist(workspaceId, held)
       }
       return { dryRun: request.dryRun, items }
     },
