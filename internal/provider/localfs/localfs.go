@@ -229,9 +229,9 @@ func (p *Provider) IsLink(_ context.Context, path string) bool {
 	return err == nil && st.Mode()&os.ModeSymlink != 0
 }
 
-// DeleteLink removes the symbolic link at path. Anything else at path stays:
-// a folder that takes the link's place meanwhile is never removed with what it
-// holds.
+// DeleteLink removes the symbolic link at path and refuses anything else. A
+// folder that takes the link's place after the check stays with everything it
+// holds; only a single file or an empty folder could still be removed then.
 func (p *Provider) DeleteLink(_ context.Context, path string) error {
 	dir, leaf, err := p.openParent(path, false)
 	if err != nil {

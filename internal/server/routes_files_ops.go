@@ -462,6 +462,9 @@ type renamer interface {
 	Rename(ctx context.Context, from, to string) error
 }
 
+// errLinkInFolder is a folder that cannot be copied because a link lies in it.
+var errLinkInFolder = fmt.Errorf("the folder contains a link: %w", safepath.ErrLink)
+
 // hostFileOp does op as the server UID. A move renames when the storage can,
 // otherwise copies and removes.
 func (s *Server) hostFileOp(ctx context.Context, crewID, op, from, to string, isDir bool) error {
@@ -476,11 +479,15 @@ func (s *Server) hostFileOp(ctx context.Context, crewID, op, from, to string, is
 		}
 	}
 	if err := s.copyTree(ctx, crewID, from, to, isDir); err != nil {
-		if isDir && errors.Is(err, safepath.ErrLink) {
-			// The folder holds a link. The name was free before this copy, so
-			// what lies there now is the unfinished copy.
+		link := errors.Is(err, safepath.ErrLink)
+		if isDir && (link || errors.Is(err, errProtectedConfig)) {
+			// The folder holds something that is not copied. The name was free
+			// before this copy, so what lies there now is the unfinished copy.
 			if derr := s.storage.Delete(ctx, to); derr != nil {
 				s.logger.Warn("remove unfinished copy failed", "path", sanitizeLogPath(to), "error", derr)
+			}
+			if link {
+				return errLinkInFolder
 			}
 		}
 		return err
@@ -621,6 +628,8 @@ func (s *Server) fileOpViaContainer(ctx context.Context, crewID, op, from, to st
 
 func (s *Server) replyFileOpError(w http.ResponseWriter, op, key string, err error) {
 	switch {
+	case errors.Is(err, errLinkInFolder):
+		writeJSON(w, http.StatusConflict, map[string]string{"error": "This folder contains a link. Remove the link, or copy the files one by one."})
 	case errors.Is(err, safepath.ErrLink):
 		replyLinkedPath(w)
 	case errors.Is(err, errProtectedConfig):

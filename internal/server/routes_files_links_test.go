@@ -185,6 +185,51 @@ func TestCrewFileOps_RefuseLinks(t *testing.T) {
 	}
 }
 
+// A folder that cannot be copied whole leaves nothing behind, so its name stays
+// free for the next try.
+func TestCrewFileOps_UnfinishedFolderCopyIsRemoved(t *testing.T) {
+	for name, c := range map[string]struct {
+		code int
+		add  func(home string) error
+	}{
+		"a link": {http.StatusConflict, func(home string) error { return os.Symlink("a.txt", filepath.Join(home, "set/z.txt")) }},
+		"generated configuration": {http.StatusForbidden, func(home string) error {
+			return os.Link(filepath.Join(home, ".codex/auth.json"), filepath.Join(home, "set/z.txt"))
+		}},
+	} {
+		for _, keep := range []bool{true, false} {
+			t.Run(name, func(t *testing.T) {
+				client, dir := linkedCrew(t)
+				home := filepath.Join(dir, "crewX/alex")
+				for file, body := range map[string]string{".codex/auth.json": "PLACEHOLDER", "set/a.txt": "a"} {
+					if err := os.MkdirAll(filepath.Dir(filepath.Join(home, file)), 0o755); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.WriteFile(filepath.Join(home, file), []byte(body), 0o644); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if err := c.add(home); err != nil {
+					t.Fatal(err)
+				}
+				rr := client.move("crewX/alex/set", "shared/set", keep)
+				if rr.Code != c.code {
+					t.Errorf("%d %s, want %d", rr.Code, rr.Body, c.code)
+				}
+				if name == "a link" && !strings.Contains(rr.Body.String(), "contains a link") {
+					t.Errorf("the message does not say where the link is: %s", rr.Body)
+				}
+				if _, err := os.Lstat(filepath.Join(dir, "crews/crewX/shared/set")); !errors.Is(err, os.ErrNotExist) {
+					t.Errorf("an unfinished copy is left: %v", err)
+				}
+				if body, err := os.ReadFile(filepath.Join(home, "set/a.txt")); err != nil || string(body) != "a" {
+					t.Errorf("the source changed: %q %v", body, err)
+				}
+			})
+		}
+	}
+}
+
 // swappedStorage puts an agent's home where a link was, right after the
 // server saw the link.
 type swappedStorage struct {
