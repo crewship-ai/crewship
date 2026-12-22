@@ -51,6 +51,9 @@ func (r *AgentSpanRecorder) emitMetadata(p pendingToolUse, end time.Time, meta m
 		case "completed", "failed", "namespace", "proxy", "denied", "unknown":
 			attrs["outcome"] = outcome
 		}
+		if cause, _ := meta["cause"].(string); codexToolCause(cause) != "" {
+			attrs["cause"] = codexToolCause(cause)
+		}
 		if code, ok := meta["exit_code"].(int); ok {
 			attrs["exit_code"] = strconv.Itoa(code)
 		}

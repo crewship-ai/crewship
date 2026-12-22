@@ -380,10 +380,10 @@ func TestCodexToolOutcomes(t *testing.T) {
 		{`{"type":"mcp_tool_call","status":"completed","result":{}}`, "completed"},
 		{`{"type":"command_execution","exit_code":1,"aggregated_output":"bwrap: Creating new namespace failed: Operation not permitted private"}`, "namespace"},
 		{`{"type":"command_execution","exit_code":1,"aggregated_output":"proxy error: private"}`, "proxy"},
-		{`{"type":"mcp_tool_call","result":{"isError":true,"content":"private"},"status":"completed"}`, "failed"},
+		{`{"type":"mcp_tool_call","result":{"isError":true,"content":"title is required"},"status":"completed"}`, "failed"},
 		{`{"type":"mcp_tool_call","result":{"is_error":true}}`, "failed"},
 		{`{"type":"mcp_tool_call","error":{"message":"user rejected private"},"result":null}`, "denied"},
-		{`{"type":"mcp_tool_call","status":"failed","error":{"message":"private"}}`, "failed"},
+		{`{"type":"mcp_tool_call","status":"failed","error":{"message":"title is required"}}`, "failed"},
 	} {
 		seen := false
 		parseCodexStreamJSON([]byte(`{"type":"item.completed","item":`+tc.line+`}`), func(e AgentEvent) {

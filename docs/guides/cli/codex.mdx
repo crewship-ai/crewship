@@ -172,7 +172,20 @@ entries. A successful Codex shell span has `payload.kind` set to `bash`,
 `payload.attributes` with `outcome: "completed"` and `exit_code: "0"`.
 An absent span or missing exit code leaves execution unverified. A retry
 can clear a namespace failure only when the same command exits successfully
-and the turn completes. MCP calls have their own results.
+and the turn completes.
+
+File changes, web searches and MCP calls are recorded the same way. A failed
+or refused call carries `outcome` and a `cause`:
+
+- A **refused** file change (`outcome: "denied"`) follows the rule of a refused
+  shell command: the run fails with that cause unless the same change is applied
+  later in the run. This includes a patch Codex rejects before it starts, for
+  example in the read-only `MINIMAL` profile.
+- A **failed** patch or MCP call (`outcome: "failed"`) is one step's error. The
+  agent sees it and can work around it, so the run itself can still complete.
+  The chat shows the MCP error text; the journal records only that the tool
+  reported an error or that the call failed.
+- Codex reports only that a web search ended, not whether it found anything.
 
 The journal omits command arguments and output. For a smoke test, verify
 the expected effect independently, especially when several commands ran.
@@ -230,7 +243,7 @@ Per [developers.openai.com/codex/cli/reference](https://developers.openai.com/co
 | `turn.failed` | error envelope with usage |
 | `item.started/updated/completed` | nested `item.type` discriminator |
 
-Item subtypes: `agent_message`, `reasoning`, `command_execution` (uses `aggregated_output` + `exit_code`, NOT `output`), `file_change`, `mcp_tool_call` (uses `server`/`tool`/`arguments`/`result`), `web_search`, `plan_update`, `todo_list`, `collab_tool_call`.
+Item subtypes: `agent_message`, `reasoning`, `command_execution` (uses `aggregated_output` + `exit_code`, NOT `output`), `file_change` (uses `changes` + `status`), `mcp_tool_call` (uses `server`/`tool`/`arguments`/`result`), `web_search` (uses `query`), `plan_update`, `todo_list`, `collab_tool_call`.
 
 ## Troubleshooting
 
