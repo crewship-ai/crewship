@@ -51,6 +51,13 @@ inline CSS or `text/css` files and ordinary local links, rather than relying on
 a React bundle or runtime script. The trusted preview bridge handles navigation
 and selection.
 
+For photos and documents put the files in your own `/output/<slug>/` or in
+`/crew/shared/`, publish the screens, then attach the files together with
+`artifact_files_add` (paths, not bytes). Use them as `<img src="photos/a.jpg">`
+and `<a href="docs/plan.pdf">`. Never embed them as base64. They stay when you
+publish sources; `artifact_files_list` shows them and `artifact_files_remove`
+drops them from a new version.
+
 ## Versioned edits and comments
 
 When the host gives an immutable Page ID, use `@<page_id>` as the tools'
@@ -84,7 +91,8 @@ erase history. The shared version is separate from latest; publishing or
 restoring must not silently change what readers see. Return the project URL and
 confirmed version only after the tool acknowledges success.
 
-CLI equivalents use `crewship page artifact create|publish|versions|get|restore|comments|reply`.
+CLI equivalents use `crewship page artifact create|publish|versions|get|restore|comments|reply`
+and `crewship page artifact files add|remove|list|status`.
 Use `--file manifest.json` for a complete manifest and `--base-version N` for
 publish/restore. An agent run uses the scoped tools above rather than a human
 CLI profile. The owner can pin a retained version with `page artifact share`.

@@ -14,6 +14,7 @@ import (
 	"io/fs"
 	"net/http"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -295,6 +296,13 @@ func (s *Server) handleFileDownload(w http.ResponseWriter, r *http.Request) {
 	if err == nil {
 		defer reader.Close()
 		setDownloadHeaders()
+		// With a declared length a read that fails halfway breaks the response
+		// instead of ending it like a complete, shorter file.
+		if f, ok := reader.(interface{ Stat() (fs.FileInfo, error) }); ok {
+			if info, serr := f.Stat(); serr == nil && info.Mode().IsRegular() {
+				w.Header().Set("Content-Length", strconv.FormatInt(info.Size(), 10))
+			}
+		}
 		if _, cerr := io.Copy(w, reader); cerr != nil {
 			s.logger.Error("file download stream error", "path", sanitizeLogPath(filePath), "error", cerr)
 		}

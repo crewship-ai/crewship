@@ -24,6 +24,28 @@ const MaxAttachedFileBytes int64 = 32 << 20
 // per-artifact limit. Existing versions stay as they are.
 var ErrAttachedFileQuota = errors.New("artifact file limit exceeded; existing versions retained")
 
+// The limits an AttachedFileLimitError names.
+const (
+	LimitFileBytes    = "file_bytes"
+	LimitChangeBytes  = "change_bytes"
+	LimitVersionFiles = "version_files"
+	LimitVersionBytes = "version_bytes"
+	LimitHistoryBytes = "history_bytes"
+)
+
+// AttachedFileLimitError says which limit a change exceeds. Used is what the
+// artifact holds now and Needed what it would hold; both are in files for
+// LimitVersionFiles and in bytes otherwise. Zero means not measured.
+type AttachedFileLimitError struct {
+	Limit                 string
+	Used, Needed, Allowed int64
+}
+
+func (e *AttachedFileLimitError) Error() string {
+	return fmt.Sprintf("%v: %s needs %d of %d", ErrAttachedFileQuota, e.Limit, e.Needed, e.Allowed)
+}
+func (e *AttachedFileLimitError) Unwrap() error { return ErrAttachedFileQuota }
+
 // AttachedFile is one file of one version. The source fields say where it was
 // copied from and are never serialized: only an owner or administrator may see
 // them, so a caller has to release them on purpose.
@@ -183,7 +205,7 @@ func (r FilesRequest) change(base []AttachedFile) (next map[string]AttachedFile,
 			return nil, 0, 0, fmt.Errorf("%w: unsafe or repeated file path, media type or digest", ErrVersionInvalid)
 		}
 		if f.Size > MaxAttachedFileBytes {
-			return nil, 0, 0, ErrAttachedFileQuota
+			return nil, 0, 0, &AttachedFileLimitError{Limit: LimitFileBytes, Needed: f.Size, Allowed: MaxAttachedFileBytes}
 		}
 		seen[f.Path] = true
 		if old, ok := next[f.Path]; ok && old.sameContent(f) {
@@ -241,7 +263,7 @@ func (s *VersionStore) ApplyFiles(ctx context.Context, k VersionKey, r FilesRequ
 }
 
 func (s *VersionStore) appendFilesVersion(ctx context.Context, tx *sql.Tx, k VersionKey, r FilesRequest, actor string, latest int64, next map[string]AttachedFile) error {
-	if err := s.checkAttachedLimits(ctx, tx, k, next); err != nil {
+	if err := s.checkAttachedLimits(ctx, tx, k, latest, next); err != nil {
 		return err
 	}
 	m, err := readStoredManifest(ctx, tx, k, latest)
@@ -282,9 +304,17 @@ func (s *VersionStore) appendFilesVersion(ctx context.Context, tx *sql.Tx, k Ver
 	return nil
 }
 
-func (s *VersionStore) checkAttachedLimits(ctx context.Context, tx *sql.Tx, k VersionKey, next map[string]AttachedFile) error {
+func (s *VersionStore) checkAttachedLimits(ctx context.Context, tx *sql.Tx, k VersionKey, latest int64, next map[string]AttachedFile) error {
+	base, err := versionFiles(ctx, tx, k, latest)
+	if err != nil {
+		return err
+	}
 	if len(next) > s.opts.MaxAttachedFiles {
-		return ErrAttachedFileQuota
+		return &AttachedFileLimitError{Limit: LimitVersionFiles, Used: int64(len(base)), Needed: int64(len(next)), Allowed: int64(s.opts.MaxAttachedFiles)}
+	}
+	var used int64
+	for _, f := range base {
+		used += f.Size
 	}
 	stored := map[string]bool{}
 	var history, total int64
@@ -305,6 +335,7 @@ func (s *VersionStore) checkAttachedLimits(ctx context.Context, tx *sql.Tx, k Ve
 	if err = rows.Err(); err != nil {
 		return err
 	}
+	usedHistory := history
 	for _, f := range next {
 		total += f.Size
 		if !stored[f.SHA256] {
@@ -312,8 +343,11 @@ func (s *VersionStore) checkAttachedLimits(ctx context.Context, tx *sql.Tx, k Ve
 			history += f.Size
 		}
 	}
-	if total > s.opts.MaxAttachedVersionBytes || history > s.opts.MaxAttachedHistoryBytes {
-		return ErrAttachedFileQuota
+	if total > s.opts.MaxAttachedVersionBytes {
+		return &AttachedFileLimitError{Limit: LimitVersionBytes, Used: used, Needed: total, Allowed: s.opts.MaxAttachedVersionBytes}
+	}
+	if history > s.opts.MaxAttachedHistoryBytes {
+		return &AttachedFileLimitError{Limit: LimitHistoryBytes, Used: usedHistory, Needed: history, Allowed: s.opts.MaxAttachedHistoryBytes}
 	}
 	return nil
 }

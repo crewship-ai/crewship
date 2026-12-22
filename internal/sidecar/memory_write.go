@@ -1293,6 +1293,10 @@ func (s *Server) sendBoundedHostRequestWithHeaders(r *http.Request, method, path
 		// same way (the host keeps its write window, 190 s, longer).
 		budget = 180 * time.Second
 	}
+	if path == "/api/v1/internal/pages/artifact-tool" && bytes.HasPrefix(body, []byte(`{"operation":"artifact_files_add"`)) {
+		// The host copies up to 64 MiB, and waits its turn behind other copies.
+		budget = 120 * time.Second
+	}
 	if path == "/api/v1/internal/craft-native/task" {
 		// A pinned original-engine apply and final native validation each have
 		// a 30s bound. The host renews only this live authorized request's lease.

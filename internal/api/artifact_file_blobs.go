@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"syscall"
 
 	"github.com/crewship-ai/crewship/internal/artifacts"
 	"github.com/crewship-ai/crewship/internal/diskusage"
@@ -25,10 +26,7 @@ const maxArtifactFilesImportBytes int64 = 64 << 20
 // import. The database headroom check probes only the database's volume.
 const artifactFilesDiskReserve uint64 = 1 << 30
 
-var (
-	errArtifactFilesTooLarge = errors.New("artifact files exceed the size limit")
-	errArtifactFilesDisk     = errors.New("not enough free space on the storage volume")
-)
+var errArtifactFilesDisk = errors.New("not enough free space on the storage volume")
 
 // artifactFilesDiskUsage is a test seam.
 var artifactFilesDiskUsage = diskusage.Usage
@@ -83,6 +81,9 @@ func (s *artifactFileStage) add(ctx context.Context, file artifacts.AttachedFile
 			_ = tmp.Close()
 			_ = os.Remove(tmp.Name())
 		}
+		if errors.Is(err, syscall.ENOSPC) {
+			err = errArtifactFilesDisk
+		}
 	}()
 	hash := sha256.New()
 	n, err := io.Copy(io.MultiWriter(tmp, hash), io.LimitReader(contextReader{ctx, r}, limit+1))
@@ -90,7 +91,11 @@ func (s *artifactFileStage) add(ctx context.Context, file artifacts.AttachedFile
 		return fmt.Errorf("copy artifact file: %w", err)
 	}
 	if n > limit {
-		return errArtifactFilesTooLarge
+		exceeded := &artifacts.AttachedFileLimitError{Limit: artifacts.LimitFileBytes, Allowed: artifacts.MaxAttachedFileBytes}
+		if limit < artifacts.MaxAttachedFileBytes {
+			exceeded = &artifacts.AttachedFileLimitError{Limit: artifacts.LimitChangeBytes, Allowed: maxArtifactFilesImportBytes}
+		}
+		return exceeded
 	}
 	if err = tmp.Chmod(0o640); err != nil {
 		return fmt.Errorf("chmod artifact file: %w", err)

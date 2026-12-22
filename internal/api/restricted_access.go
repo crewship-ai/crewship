@@ -72,9 +72,12 @@ var restrictedRoutes = map[string]restrictedRule{
 	"GET /api/v1/pages/{slug}/project/history":                   restrictedPrivateCustody,
 	"GET /api/v1/pages/{slug}/project/history/{revision}":        restrictedPrivateCustody,
 	"GET /api/v1/pages/{slug}/project/history/{revision}/source": restrictedPrivateCustody,
-	// The shared version of an artifact shared with this Guest by name, and
-	// nothing else about it: no history, comments, data or library.
-	"GET /api/v1/pages/{slug}/artifact": restrictedSharedArtifact,
+	// The shared version of an artifact shared with this Guest by name, with
+	// its attached files, and nothing else about it: no history, comments, data
+	// or library.
+	"GET /api/v1/pages/{slug}/artifact":                restrictedSharedArtifact,
+	"GET /api/v1/pages/{slug}/artifact/files":          restrictedSharedArtifact,
+	"GET /api/v1/pages/{slug}/artifact/files/{sha256}": restrictedSharedArtifact,
 
 	"GET /api/v1/workspaces/{workspaceId}/restricted-issue-projects":                                   restrictedPass,
 	"GET /api/v1/workspaces/{workspaceId}/restricted-projects/{projectId}":                             restrictedPass,

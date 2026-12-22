@@ -683,6 +683,8 @@ type VersionViewAuthorize func(context.Context, *sql.Tx) (string, VersionSelecti
 type VersionView struct {
 	State    VersionState
 	Versions []VersionInfo
+	// Attached lists the files attached to the selected version.
+	Attached []AttachedFile
 	// Retention is a dry-run preview of DefaultRetentionPolicy, present only
 	// with full owner history. Nothing it lists has been or will be deleted here.
 	Retention *RetentionPreview
@@ -745,6 +747,9 @@ func (s *VersionStore) View(ctx context.Context, k VersionKey, a VersionViewAuth
 		}
 		out.State.Manifest, e = readVersion(ctx, tx, k, selected)
 		if e != nil {
+			return e
+		}
+		if out.Attached, e = versionFiles(ctx, tx, k, selected); e != nil {
 			return e
 		}
 		out.Versions = []VersionInfo{{Version: out.State.Manifest.Version, EntryPoint: out.State.Manifest.EntryPoint, Message: out.State.Manifest.Message, Actor: out.State.Manifest.Actor, CreatedAt: out.State.Manifest.CreatedAt, RestoredFrom: out.State.Manifest.RestoredFrom}}

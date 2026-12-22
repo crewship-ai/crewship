@@ -193,6 +193,24 @@ func (p *Provider) openRoot(path string, create bool) (*scopedRoot, string, erro
 // the unit is created or opened.
 var beforeUnitCreate func()
 
+// openRegular opens a regular file and nothing else. An agent can put a named
+// pipe or a device in its tree, and reading one would hold the request.
+func openRegular(root *scopedRoot, rel, path string) (*os.File, error) {
+	f, err := root.OpenFile(rel, os.O_RDONLY|openNonblock, 0)
+	if err != nil {
+		return nil, fmt.Errorf("open %s: %w", path, err)
+	}
+	info, err := f.Stat()
+	if err == nil && !info.Mode().IsRegular() {
+		err = errors.New("not a regular file")
+	}
+	if err != nil {
+		_ = f.Close()
+		return nil, fmt.Errorf("open %s: %w", path, err)
+	}
+	return f, nil
+}
+
 // Read opens the file at the given path for reading.
 func (p *Provider) Read(_ context.Context, path string) (io.ReadCloser, error) {
 	root, rel, err := p.openRoot(path, false)
@@ -200,9 +218,10 @@ func (p *Provider) Read(_ context.Context, path string) (io.ReadCloser, error) {
 		return nil, err
 	}
 	defer root.Close()
-	f, err := root.Open(rel)
+	// A plain return would hand the caller a non-nil reader holding a nil file.
+	f, err := openRegular(root, rel, path)
 	if err != nil {
-		return nil, fmt.Errorf("open %s: %w", path, err)
+		return nil, err
 	}
 	return f, nil
 }
@@ -226,9 +245,9 @@ func (p *Provider) ReadGuarded(ctx context.Context, path string, names []string)
 		return nil, err
 	}
 	defer root.Close()
-	f, err := root.Open(rel)
+	f, err := openRegular(root, rel, path)
 	if err != nil {
-		return nil, fmt.Errorf("open %s: %w", path, err)
+		return nil, err
 	}
 	opened, err := f.Stat()
 	if err != nil {

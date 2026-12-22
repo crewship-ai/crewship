@@ -55,6 +55,8 @@ var restrictedAllowedPatterns = []string{
 	"GET /api/v1/crews/{crewId}/access/me",
 	"GET /api/v1/pages/{slug}/application/actions/{pendingId}",
 	"GET /api/v1/pages/{slug}/artifact",
+	"GET /api/v1/pages/{slug}/artifact/files",
+	"GET /api/v1/pages/{slug}/artifact/files/{sha256}",
 	"GET /api/v1/pages/{slug}/document",
 	"GET /api/v1/pages/{slug}/document/checkpoints",
 	"GET /api/v1/pages/{slug}/document/checkpoints/{checkpoint}",
@@ -225,7 +227,7 @@ func (f restrictedRouteFixture) restrictedDecision(t *testing.T, user, pattern, 
 		req = req.WithContext(context.WithValue(ctx, ctxAuthKind, AuthKindSession))
 	}
 	req.SetPathValue("slug", "rt-private")
-	if pattern == "GET /api/v1/pages/{slug}/artifact" {
+	if strings.HasPrefix(pattern, "GET /api/v1/pages/{slug}/artifact") {
 		req.SetPathValue("slug", "rt-shared")
 	}
 	req.Header.Set("X-Workspace-ID", f.workspace)
@@ -316,6 +318,8 @@ func TestRestrictedAllowlistPatternsAreRegistered(t *testing.T) {
 		checked[p] = true
 	}
 	checked["GET /api/v1/pages/{slug}/artifact"] = true
+	checked["GET /api/v1/pages/{slug}/artifact/files"] = true
+	checked["GET /api/v1/pages/{slug}/artifact/files/{sha256}"] = true
 	checked["POST /api/v1/auth/cli-token"] = true
 	checked["POST /api/v1/auth/pair/start"] = true
 	checked["GET /api/v1/auth/pair/poll"] = true

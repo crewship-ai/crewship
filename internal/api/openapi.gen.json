@@ -1986,6 +1986,291 @@
         ],
         "type": "object"
       },
+      "ArtifactFile": {
+        "additionalProperties": false,
+        "properties": {
+          "inline": {
+            "description": "True when a browser may display the file (PNG, JPEG, GIF, WebP, PDF); otherwise it is served as a download.",
+            "type": "boolean"
+          },
+          "media_type": {
+            "description": "Type decided by the server from the extension and the bytes.",
+            "type": "string"
+          },
+          "path": {
+            "description": "Canonical relative path inside the artifact, for example photos/a.jpg. A file and a source file cannot share a path.",
+            "maxLength": 512,
+            "minLength": 1,
+            "type": "string"
+          },
+          "sha256": {
+            "description": "SHA-256 of the bytes.",
+            "pattern": "^[0-9a-f]{64}$",
+            "type": "string"
+          },
+          "size": {
+            "description": "Size in bytes.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "source": {
+            "additionalProperties": false,
+            "properties": {
+              "crew_id": {
+                "description": "Source crew.",
+                "type": "string"
+              },
+              "path": {
+                "description": "Path inside the crew.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "crew_id",
+              "path"
+            ],
+            "type": "object"
+          }
+        },
+        "required": [
+          "path",
+          "sha256",
+          "size",
+          "media_type",
+          "inline"
+        ],
+        "type": "object"
+      },
+      "ArtifactFiles": {
+        "additionalProperties": false,
+        "properties": {
+          "diff": {
+            "$ref": "#/components/schemas/ArtifactFilesDiff"
+          },
+          "files": {
+            "items": {
+              "$ref": "#/components/schemas/ArtifactFile"
+            },
+            "type": "array"
+          },
+          "version": {
+            "description": "The version the list belongs to.",
+            "format": "int64",
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "version",
+          "files"
+        ],
+        "type": "object"
+      },
+      "ArtifactFilesChangeRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "add": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "path": {
+                  "description": "Canonical relative path inside the artifact, for example photos/a.jpg. A file and a source file cannot share a path.",
+                  "maxLength": 512,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "source": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "crew_id": {
+                      "description": "Crew of this workspace. Required for a person.",
+                      "type": "string"
+                    },
+                    "path": {
+                      "description": "Path inside the crew: shared/… for the shared folder or \u003ccrew_id\u003e/\u003cagent\u003e/… for an agent's output.",
+                      "type": "string"
+                    },
+                    "sha256": {
+                      "description": "SHA-256 of the bytes.",
+                      "pattern": "^[0-9a-f]{64}$",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "path"
+                  ],
+                  "type": "object"
+                }
+              },
+              "required": [
+                "path",
+                "source"
+              ],
+              "type": "object"
+            },
+            "maxItems": 256,
+            "type": "array"
+          },
+          "base_version": {
+            "description": "Latest version the caller read; a stale value returns 409 artifact_version_conflict.",
+            "format": "int64",
+            "minimum": 1,
+            "type": "integer"
+          },
+          "message": {
+            "maxLength": 4096,
+            "type": "string"
+          },
+          "remove": {
+            "items": {
+              "description": "Canonical relative path inside the artifact, for example photos/a.jpg. A file and a source file cannot share a path.",
+              "maxLength": 512,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 256,
+            "type": "array"
+          }
+        },
+        "required": [
+          "base_version"
+        ],
+        "type": "object"
+      },
+      "ArtifactFilesDiff": {
+        "additionalProperties": false,
+        "properties": {
+          "added": {
+            "description": "Paths only in the listed version.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "changed": {
+            "description": "Paths whose content or type differs.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "removed": {
+            "description": "Paths only in the older version.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "since": {
+            "description": "The older version compared with.",
+            "format": "int64",
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "since",
+          "added",
+          "changed",
+          "removed"
+        ],
+        "type": "object"
+      },
+      "ArtifactFilesError": {
+        "additionalProperties": false,
+        "properties": {
+          "allowed": {
+            "description": "The limit, in files for version_files and in bytes otherwise.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "code": {
+            "description": "Machine-readable code.",
+            "type": "string"
+          },
+          "error": {
+            "description": "What happened and what to do next.",
+            "type": "string"
+          },
+          "limit": {
+            "enum": [
+              "file_bytes",
+              "change_bytes",
+              "version_files",
+              "version_bytes",
+              "history_bytes"
+            ],
+            "type": "string"
+          },
+          "needed": {
+            "description": "What it would hold after the change.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "path": {
+            "description": "The refused source, as the caller named it.",
+            "type": "string"
+          },
+          "required_free_bytes": {
+            "description": "Free disk space the server needs for artifact_files_disk.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "used": {
+            "description": "What the artifact holds now. Omitted for history_bytes unless the caller owns the artifact.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "error"
+        ],
+        "type": "object"
+      },
+      "ArtifactFilesReceipt": {
+        "additionalProperties": false,
+        "properties": {
+          "added": {
+            "description": "Files added or replaced.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "removed": {
+            "description": "Files removed.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "replayed": {
+            "description": "This exact request had already produced the version.",
+            "type": "boolean"
+          },
+          "unchanged": {
+            "description": "The version already held exactly this; no version was written.",
+            "type": "boolean"
+          },
+          "version": {
+            "description": "The latest version after the change.",
+            "format": "int64",
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "version",
+          "added",
+          "removed",
+          "unchanged",
+          "replayed"
+        ],
+        "type": "object"
+      },
       "ArtifactInteractiveRuntime": {
         "additionalProperties": false,
         "properties": {
@@ -3349,6 +3634,13 @@
             ],
             "type": "string"
           },
+          "attached_files": {
+            "description": "Files attached to the selected version, without their source.",
+            "items": {
+              "$ref": "#/components/schemas/ArtifactFile"
+            },
+            "type": "array"
+          },
           "can_comment": {
             "type": "boolean"
           },
@@ -3440,6 +3732,7 @@
           "shared_version",
           "manifest",
           "versions",
+          "attached_files",
           "quota",
           "comments"
         ],
@@ -156930,6 +157223,497 @@
           }
         ],
         "summary": "Export artifact Slides as PDF",
+        "tags": [
+          "pages"
+        ],
+        "x-crewship-read-only": true
+      }
+    },
+    "/api/v1/pages/{slug}/artifact/files": {
+      "get": {
+        "description": "List the photos, PDFs and other files attached to the version the caller may read. The owner reads any version, an editor the latest and other readers, Guests included, only the shared one. `since` adds the difference from an older version (owner and workspace administrators). Where a file was copied from is returned to the owner and administrators only. Works while the crew is stopped.",
+        "operationId": "get_api_v1_pages_slug_artifact_files",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Also compare with this older version. Owner and workspace administrators only; other callers get 404.",
+            "in": "query",
+            "name": "since",
+            "schema": {
+              "description": "",
+              "format": "int64",
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Exact version. The owner and workspace administrators may read any, an editor the latest, other readers and Guests the shared one. Without it the caller's default version is used.",
+            "in": "query",
+            "name": "version",
+            "schema": {
+              "description": "",
+              "format": "int64",
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Workspace ID or slug.",
+            "in": "header",
+            "name": "X-Workspace-ID",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ArtifactFiles"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ArtifactFilesError"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ArtifactFilesError"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ArtifactFilesError"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ArtifactFilesError"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ArtifactFilesError"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ArtifactFilesError"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "sessionCookie": []
+          },
+          {
+            "secureSessionCookie": []
+          }
+        ],
+        "summary": "List artifact files",
+        "tags": [
+          "pages"
+        ],
+        "x-crewship-read-only": true
+      },
+      "post": {
+        "description": "Copy files from a crew into the artifact, remove attached files, or both, as one new version. All changes land or none do, and the sources stay as they are. Needs write access to the artifact and, separately, read access to every source file; an agent run may use only its own output folder and its crew's shared folder. Limits are 32 MiB per file, 64 MiB per request, 256 files and 256 MiB per version and 1 GiB per artifact; 413 `artifact_files_limit` names the limit. A file only a running container can read returns 409 `source_unavailable`, a file that no longer matches `sha256` 409 `source_changed`. Repeating a request whose response was lost returns the version it made with `replayed`.",
+        "operationId": "post_api_v1_pages_slug_artifact_files",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ArtifactFilesChangeRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ArtifactFilesReceipt"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ArtifactFilesError"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ArtifactFilesError"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ArtifactFilesError"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ArtifactFilesError"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ArtifactFilesError"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ArtifactFilesError"
+                }
+              }
+            },
+            "description": "Request Entity Too Large"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ArtifactFilesError"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ArtifactFilesError"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          },
+          "507": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ArtifactFilesError"
+                }
+              }
+            },
+            "description": "Insufficient Storage"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "sessionCookie": []
+          },
+          {
+            "secureSessionCookie": []
+          }
+        ],
+        "summary": "Change artifact files",
+        "tags": [
+          "pages"
+        ],
+        "x-crewship-read-only": false
+      }
+    },
+    "/api/v1/pages/{slug}/artifact/files/{sha256}": {
+      "get": {
+        "description": "Return the bytes of one attached file. The digest must be in the file list of a version the caller may read; any other digest returns 404. Access is checked on every request. Supports ranges and `If-None-Match`. PNG, JPEG, GIF, WebP and PDF are served inline, everything else as a download.",
+        "operationId": "get_api_v1_pages_slug_artifact_files_sha256",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "sha256",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Exact version. The owner and workspace administrators may read any, an editor the latest, other readers and Guests the shared one. Without it the caller's default version is used.",
+            "in": "query",
+            "name": "version",
+            "schema": {
+              "description": "",
+              "format": "int64",
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Workspace ID or slug.",
+            "in": "header",
+            "name": "X-Workspace-ID",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/octet-stream": {
+                "schema": {
+                  "format": "binary",
+                  "type": "string"
+                }
+              },
+              "application/pdf": {
+                "schema": {
+                  "format": "binary",
+                  "type": "string"
+                }
+              },
+              "image/gif": {
+                "schema": {
+                  "format": "binary",
+                  "type": "string"
+                }
+              },
+              "image/jpeg": {
+                "schema": {
+                  "format": "binary",
+                  "type": "string"
+                }
+              },
+              "image/png": {
+                "schema": {
+                  "format": "binary",
+                  "type": "string"
+                }
+              },
+              "image/webp": {
+                "schema": {
+                  "format": "binary",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "206": {
+            "content": {
+              "application/octet-stream": {
+                "schema": {
+                  "format": "binary",
+                  "type": "string"
+                }
+              },
+              "application/pdf": {
+                "schema": {
+                  "format": "binary",
+                  "type": "string"
+                }
+              },
+              "image/gif": {
+                "schema": {
+                  "format": "binary",
+                  "type": "string"
+                }
+              },
+              "image/jpeg": {
+                "schema": {
+                  "format": "binary",
+                  "type": "string"
+                }
+              },
+              "image/png": {
+                "schema": {
+                  "format": "binary",
+                  "type": "string"
+                }
+              },
+              "image/webp": {
+                "schema": {
+                  "format": "binary",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Partial Content"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ArtifactFilesError"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ArtifactFilesError"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ArtifactFilesError"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ArtifactFilesError"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "416": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ArtifactFilesError"
+                }
+              }
+            },
+            "description": "Requested Range Not Satisfiable"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ArtifactFilesError"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ArtifactFilesError"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "sessionCookie": []
+          },
+          {
+            "secureSessionCookie": []
+          }
+        ],
+        "summary": "Read artifact file",
         "tags": [
           "pages"
         ],

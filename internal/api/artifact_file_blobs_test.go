@@ -161,7 +161,7 @@ func TestArtifactFilesStageLimitsAndCancellation(t *testing.T) {
 	s := stageOf(t, f)
 	file := artifacts.AttachedFile{Path: "a.bin", MediaType: "application/octet-stream"}
 	zeros := func(n int64) io.Reader { return io.LimitReader(zeroReader{}, n) }
-	if err := s.add(t.Context(), file, zeros(artifacts.MaxAttachedFileBytes+1)); !errors.Is(err, errArtifactFilesTooLarge) {
+	if err := s.add(t.Context(), file, zeros(artifacts.MaxAttachedFileBytes+1)); !errors.Is(err, artifacts.ErrAttachedFileQuota) {
 		t.Fatalf("oversized file: %v", err)
 	}
 	for range 2 {
@@ -169,7 +169,7 @@ func TestArtifactFilesStageLimitsAndCancellation(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := s.add(t.Context(), file, zeros(1)); !errors.Is(err, errArtifactFilesTooLarge) {
+	if err := s.add(t.Context(), file, zeros(1)); !errors.Is(err, artifacts.ErrAttachedFileQuota) {
 		t.Fatalf("import over its total: %v", err)
 	}
 	ctx, cancel := context.WithCancel(t.Context())
