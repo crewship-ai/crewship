@@ -266,3 +266,14 @@ it("never shows the server's own text when the access list cannot be read", asyn
   expect(await screen.findByText("This artifact isn't available to you for sharing. Ask its owner.")).toBeInTheDocument()
   expect(screen.queryByText(/not found/)).toBeNull()
 })
+
+it("keeps a late answer of a finished test out of the next one's store", async () => {
+  const late = mockSharingApi("ws1").access(item({ private: true }))
+  const write = mockSharingApi("ws1").revoke(item(), "workspace", "")
+  await new Promise(resolve => setTimeout(resolve, 20))
+  resetSharingMock(); localStorage.clear()
+  const next = mockSharingApi("ws1").access(item())
+  await Promise.all([late, write])
+  expect((await next).map(entry => entry.subjectType)).toEqual(["user", "workspace"])
+  expect(localStorage.getItem("artifacts-sharing-mock:ws1")).toBeNull()
+})
