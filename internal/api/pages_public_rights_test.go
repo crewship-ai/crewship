@@ -112,11 +112,16 @@ func TestPublicRights_RollbackToAPublicPanel(t *testing.T) {
 	rig, shown := newPublicRightsRig(t, "MEMBER") // version 1 marks verejny
 	publicPatchAs(t, rig, "bob", "MEMBER", publicPanelsBody("uzaverka", `"public": true`, `"public": false`), http.StatusOK)
 	wantShown(t, "unmarked", shown, false, false)
-	ruleWantCode(t, "member", ruleRollbackAs(t, rig.h, rig.wsID, "bob", "MEMBER", "uzaverka", 1), http.StatusForbidden)
+	for user, role := range map[string]string{"bob": "MEMBER", "mia": "MANAGER"} {
+		ruleWantCode(t, user, ruleRollbackAs(t, rig.h, rig.wsID, user, role, "uzaverka", 1), http.StatusOK)
+		wantShown(t, "restored by "+user, shown, false, false)
+	}
+	held := rulesOnHoldIn(t, "read", ruleGetSlugAs(t, rig, "uzaverka", "mia", "MANAGER"))
+	publicPatchAs(t, rig, "bob", "MEMBER", ruleApproval(held...), http.StatusForbidden)
 	wantShown(t, "after the refusal", shown, false, false)
-	ruleWantCode(t, "manager", ruleRollbackAs(t, rig.h, rig.wsID, "mia", "MANAGER", "uzaverka", 1), http.StatusOK)
+	publicPatchAs(t, rig, "mia", "MANAGER", ruleApproval(held...), http.StatusOK)
 	if n := pagesCountIn(t, rig.h, `SELECT COUNT(*) FROM page_rule_authors WHERE kind = 'public' AND set_by_user_id = 'mia'`); n != 1 {
-		t.Fatal("the restored panel is not approved by the person who restored it")
+		t.Fatal("the restored panel is not approved by the person who allowed it")
 	}
 }
 
@@ -139,8 +144,8 @@ func TestPublicRights_TheLinkFollowsThePersonWhoMarkedThePanel(t *testing.T) {
 			pagesExec(t, rig.h, change[1])
 			wantShown(t, "back", shown, true, true)
 			pagesExec(t, rig.h, change[0])
-			widened := strings.TrimSuffix(widen, "}") + `,"name":"Renamed"}`
-			publicPatchAs(t, rig, rig.userID, "OWNER", widened, http.StatusOK)
+			held := rulesOnHoldIn(t, "read", ruleGetSlugAs(t, rig, "uzaverka", rig.userID, "OWNER"))
+			publicPatchAs(t, rig, rig.userID, "OWNER", ruleApproval(held...), http.StatusOK)
 			wantShown(t, "approved by the owner", shown, true, true)
 		})
 	}

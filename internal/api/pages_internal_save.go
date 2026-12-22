@@ -79,6 +79,8 @@ type pageInternalSaveRequest struct {
 	// FOR — accepted only from the onboarding setup crew, which in exchange
 	// may own nothing itself. See internal_delegated_crew.go.
 	TargetCrewSlug string `json:"target_crew_slug,omitempty"`
+	// ApproveRules is refused: only a person approves a rule.
+	ApproveRules json.RawMessage `json:"approve_rules,omitempty"`
 }
 
 // pageCreateHeldInboxSource is the (kind, source_id) dedup key for a held
@@ -103,6 +105,10 @@ func (h *PageHandler) InternalSave(w http.ResponseWriter, r *http.Request) {
 	var req pageInternalSaveRequest
 	if err := json.Unmarshal(raw, &req); err != nil {
 		replyError(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	if req.ApproveRules != nil {
+		replyError(w, http.StatusForbidden, pageRuleApprovalForPeople)
 		return
 	}
 	req.WorkspaceID = strings.TrimSpace(req.WorkspaceID)
@@ -239,7 +245,7 @@ func (h *PageHandler) InternalSave(w http.ResponseWriter, r *http.Request) {
 	pageID := generateCUID()
 	// Nobody approves the rules of a page an agent or a routine saves, whoever
 	// or whatever started the run: they are stored on hold.
-	rules, ok := h.admitPageRules(w, r, req.WorkspaceID, &pageRecord{ID: pageID, OwnerCrewID: req.CrewID}, "", doc, "", true)
+	rules, ok := h.admitPageRules(w, r, req.WorkspaceID, &pageRecord{ID: pageID, OwnerCrewID: req.CrewID}, "", doc, pageRuleSave{})
 	if !ok {
 		return
 	}
@@ -362,7 +368,7 @@ func (h *PageHandler) InternalSave(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeJSON(w, http.StatusCreated, pageInternalSaveResponse{
-		pageWire: h.pageDocument(r.Context(), rec, panels, nil), RulesOnHold: held, RulesOnHoldMessage: pageRulesOnHoldMessage(held)})
+		pageWire: h.pageDocument(r.Context(), rec, panels, nil), RulesOnHoldCount: held, RulesOnHoldMessage: pageRulesOnHoldMessage(held)})
 }
 
 // reportHeldPageCreate files the blocking, ADMIN-addressed inbox item a held

@@ -198,11 +198,21 @@ func TestPageRuleRights_Rollback(t *testing.T) {
 	ruleWantCode(t, "remove the rule", rulePatchAs(t, rig, "bob", "VIEWER", `{"panels":`+rulePanels("", "")+`}`), http.StatusOK)
 	ruleWantCode(t, "rename", rulePatchAs(t, rig, "bob", "VIEWER", `{"name":"Renamed"}`), http.StatusOK)
 
-	ruleRefused(t, "rollback to the rule", ruleRollbackAs(t, rig.h, rig.wsID, "bob", "VIEWER", "flotila", 1))
 	ruleWantCode(t, "rollback without rules", ruleRollbackAs(t, rig.h, rig.wsID, "bob", "VIEWER", "flotila", 2), http.StatusOK)
-	ruleWantCode(t, "manager", ruleRollbackAs(t, rig.h, rig.wsID, "mia", "MANAGER", "flotila", 1), http.StatusOK)
+	// Whoever restores it, a rule the version brings back waits to be allowed.
+	rr := ruleRollbackAs(t, rig.h, rig.wsID, "mia", "MANAGER", "flotila", 1)
+	ruleWantCode(t, "manager", rr, http.StatusOK)
+	var restored struct{ Page json.RawMessage }
+	if err := json.Unmarshal(rr.Body.Bytes(), &restored); err != nil || !strings.Contains(string(restored.Page), `"rules_on_hold":[{"panel":"sluzby"`) {
+		t.Fatalf("the answer does not list the restored rule (%v): %s", err, rr.Body)
+	}
+	if n := ruleInboxNotices(t, rig.h); n != 1 {
+		t.Fatalf("notices = %d, want 1", n)
+	}
+	rig.checkWake(t)
+	ruleWantCode(t, "allow", rulePatchAs(t, rig, "mia", "MANAGER", ruleApproval(rulesOnHoldFor(t, rig, "mia", "MANAGER")...)), http.StatusOK)
 	if n := pagesCountIn(t, rig.h, `SELECT COUNT(*) FROM page_rule_authors WHERE set_by_user_id = 'mia'`); n != 1 {
-		t.Fatal("the restored rule does not act for the person who restored it")
+		t.Fatal("the rule does not act for the person who allowed it")
 	}
 }
 
@@ -243,10 +253,11 @@ func TestPageRuleRights_ProjectPublish(t *testing.T) {
 	build := reviewBuildRevision(t, h, ws, user, 2)
 	zero := int64(0)
 	publish := pageProjectPublishRequest{BuildID: build, ExpectedRevision: 2, ExpectedPublication: &zero, ReviewedCode: true}
-	ruleRefused(t, "owner without the right", publishCall(t, h, ws, "bob", "MEMBER", "health", publish))
-	ruleWantCode(t, "admin", publishCall(t, h, ws, user, "OWNER", "health", publish), http.StatusOK)
+	// The person who wrote the rule into the draft may set it: it is theirs,
+	// whoever publishes.
+	ruleWantCode(t, "publish", publishCall(t, h, ws, "bob", "MEMBER", "health", publish), http.StatusOK)
 	if n := pagesCountIn(t, h, `SELECT COUNT(*) FROM page_rule_authors WHERE kind = 'on_failure' AND set_by_user_id = ?`, user); n != 1 {
-		t.Fatal("the published rule does not act for its publisher")
+		t.Fatal("the published rule does not act for the person who wrote it")
 	}
 
 	// Publishing the same definition again is not an approval of its rules.
@@ -310,36 +321,6 @@ func TestPageRuleRights_FiringNeedsAnActiveAuthorWithTheRight(t *testing.T) {
 				t.Fatalf("issues once the author is back = %d, want 1", n)
 			}
 		})
-	}
-}
-
-// Saving the panels again without a change, by somebody who holds the right, is
-// how a held rule is turned on. The same save by somebody without it is not.
-func TestPageRuleRights_AnUnchangedPanelSaveApprovesAHeldRule(t *testing.T) {
-	body := `{"panels":` + rulePanels(ruleWake, "") + `}`
-	rig := newRuleRig(t, rulePanels("", ""))
-	ruleWantCode(t, "set", rulePatchAs(t, rig, "mia", "MANAGER", body), http.StatusOK)
-	pagesExec(t, rig.h, `UPDATE users SET suspended_at = datetime('now') WHERE id = 'mia'`)
-
-	ruleWantCode(t, "viewer saves", rulePatchAs(t, rig, "bob", "VIEWER", body), http.StatusOK)
-	ruleWantCode(t, "owner renames", rulePatchAs(t, rig, rig.userID, "OWNER", `{"name":"Other"}`), http.StatusOK)
-	rig.fireWake(t)
-	if n := rig.issuesIn(t, "crew-devops"); n != 0 {
-		t.Fatalf("a held rule opened %d issues", n)
-	}
-	ruleWantCode(t, "owner saves the panels", rulePatchAs(t, rig, rig.userID, "OWNER", body), http.StatusOK)
-	rig.fireWake(t)
-	if n := rig.issuesIn(t, "crew-devops"); n != 1 {
-		t.Fatalf("issues after the approval = %d, want 1", n)
-	}
-
-	// The rule was approved again, so stopping again is news again, once.
-	before := ruleInboxNotices(t, rig.h)
-	pagesExec(t, rig.h, `UPDATE users SET suspended_at = datetime('now') WHERE id = ?`, rig.userID)
-	rig.checkWake(t)
-	rig.checkWake(t)
-	if n := ruleInboxNotices(t, rig.h) - before; n != 1 {
-		t.Fatalf("notices for the second stop = %d, want 1", n)
 	}
 }
 
@@ -413,7 +394,7 @@ func (r *pageRefreshRig) checkWake(t *testing.T) {
 	}
 }
 
-// Going back to an identical definition is not an approval; saving it is.
+// Going back to an identical definition is not an approval.
 func TestPageRuleRights_RollbackToTheSameDefinitionApprovesNothing(t *testing.T) {
 	rig := newRuleRig(t, rulePanels("", ""))
 	body := `{"panels":` + rulePanels(ruleWake, "") + `}`
@@ -571,7 +552,7 @@ func TestPageRuleRights_RulesWithoutARecordedAuthor(t *testing.T) {
 			if n := rig.issuesIn(t, "crew-devops"); n != tc.issues {
 				t.Fatalf("issues after a rename = %d, want %d", n, tc.issues)
 			}
-			ruleWantCode(t, "approve", rulePatchAs(t, rig, rig.userID, "OWNER", `{"panels":`+rulePanels(ruleWake, "")+`}`), http.StatusOK)
+			ruleWantCode(t, "approve", rulePatchAs(t, rig, rig.userID, "OWNER", ruleApproval(rulesOnHoldFor(t, rig, rig.userID, "OWNER")...)), http.StatusOK)
 			pagesExec(t, rig.h, `DELETE FROM missions`)
 			rig.fireWake(t)
 			if n := rig.issuesIn(t, "crew-devops"); n != 1 {

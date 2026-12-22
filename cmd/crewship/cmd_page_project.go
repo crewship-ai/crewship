@@ -252,17 +252,22 @@ func newPageProjectCommand() *cobra.Command {
 		if buildID == "" || revision < 1 || expected < 0 || !reviewed {
 			return fmt.Errorf("--build, --revision, --expected-publication and --reviewed-code are required")
 		}
+		approvals, err := pageRuleApprovalsFrom(cmd)
+		if err != nil {
+			return err
+		}
 		fence, err := pageResolveFence(cmd, args[0], 0)
 		if err != nil {
 			return err
 		}
-		return projectCLIRequest(cmd, "POST", "/api/v1/pages/"+pagePathEscape(args[0])+"/project/publish", map[string]any{"build_id": buildID, "expected_revision": revision, "expected_publication": expected, "reviewed_code": true, "expected_definition_digest": fence.Definition, "expected_routine_digests": fence.Routines, "acknowledged_unavailable_baseline": fence.Acknowledged})
+		return projectCLIRequest(cmd, "POST", "/api/v1/pages/"+pagePathEscape(args[0])+"/project/publish", pageWithApprovals(map[string]any{"build_id": buildID, "expected_revision": revision, "expected_publication": expected, "reviewed_code": true, "expected_definition_digest": fence.Definition, "expected_routine_digests": fence.Routines, "acknowledged_unavailable_baseline": fence.Acknowledged}, approvals))
 	}}
 	publish.Flags().String("build", "", "Reviewed build ID")
 	publish.Flags().Int64("revision", 0, "Reviewed source revision")
 	publish.Flags().Int64("expected-publication", -1, "Current publication version; 0 for first publication")
 	publish.Flags().Bool("reviewed-code", false, "Confirm this exact source/build was reviewed for execution by Page readers")
 	pageAddFenceFlags(publish)
+	pageAddApproveRuleFlag(publish)
 	rollback := &cobra.Command{Use: "rollback <slug>", Args: cobra.ExactArgs(1), Short: "Republish an earlier application version without undoing routine effects", RunE: func(cmd *cobra.Command, args []string) error {
 		version, _ := cmd.Flags().GetInt64("publication")
 		expected, _ := cmd.Flags().GetInt64("expected-publication")
@@ -270,16 +275,21 @@ func newPageProjectCommand() *cobra.Command {
 		if version < 1 || expected < 1 || !reviewed {
 			return fmt.Errorf("--publication, --expected-publication and --reviewed-code are required")
 		}
+		approvals, err := pageRuleApprovalsFrom(cmd)
+		if err != nil {
+			return err
+		}
 		fence, err := pageResolveFence(cmd, args[0], version)
 		if err != nil {
 			return err
 		}
-		return projectCLIRequest(cmd, "POST", "/api/v1/pages/"+pagePathEscape(args[0])+"/project/publish", map[string]any{"rollback_version": version, "expected_publication": expected, "reviewed_code": true, "expected_definition_digest": fence.Definition, "expected_routine_digests": fence.Routines, "acknowledged_unavailable_baseline": fence.Acknowledged})
+		return projectCLIRequest(cmd, "POST", "/api/v1/pages/"+pagePathEscape(args[0])+"/project/publish", pageWithApprovals(map[string]any{"rollback_version": version, "expected_publication": expected, "reviewed_code": true, "expected_definition_digest": fence.Definition, "expected_routine_digests": fence.Routines, "acknowledged_unavailable_baseline": fence.Acknowledged}, approvals))
 	}}
 	rollback.Flags().Int64("publication", 0, "Earlier publication version to restore")
 	rollback.Flags().Int64("expected-publication", 0, "Current publication version")
 	rollback.Flags().Bool("reviewed-code", false, "Confirm the earlier application code was reviewed")
 	pageAddFenceFlags(rollback)
+	pageAddApproveRuleFlag(rollback)
 	application := &cobra.Command{Use: "application <slug>", Args: cobra.ExactArgs(1), Short: "Read the published application and publication receipt", RunE: func(cmd *cobra.Command, args []string) error {
 		return projectCLIRequest(cmd, "GET", "/api/v1/pages/"+pagePathEscape(args[0])+"/application", nil)
 	}}

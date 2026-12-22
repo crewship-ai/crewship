@@ -770,23 +770,29 @@ A rule acts for the person who set it. While they are suspended, or after they
 leave or lose the right, it does nothing, and the page's owner (for a crew's page,
 the crew's managers) gets an inbox message with the reason. An `on_failure` that
 was held does not catch up on a failure already reported; it acts at the next one.
-To turn a rule on, someone with the right opens the page in the editor, checks
-the rule and saves the page without changing anything, or does the same from the
-CLI:
+
+A rule that is on hold is listed at the top of the page's panels in the editor:
+which panel it is on, what it does and which crew or public link it reaches.
+Choose **Allow** to turn it on; from then on it acts with your rights. If you may
+not set that rule, you see who can. In the CLI:
 
 ```bash
-crewship page update flotila --file page.yaml
+crewship page rule list flotila
+crewship page rule approve flotila --panel sluzby --hash 5f0c...
 ```
 
-A rename, a rollback to the same definition or publishing it again does not turn
-a rule on.
+Saving the page does not turn on a rule you left as it was. A rule you change
+yourself is yours, like one you add. A rollback turns nothing on: a rule it
+brings back waits for **Allow** too.
 
 When an agent or a routine builds a page, its rules (and `public: true`) always
-wait for that save, whoever asked for the page. The page's owner gets a message
-at once, and the agent is told so it can tell you.
+wait for **Allow**, whoever asked for the page. The page's owner gets a message
+at once, and the agent is told so it can tell you. The same goes for a rule an
+agent wrote into a custom application's draft: the review lists it before you
+publish, and a rule you do not allow there is published on hold.
 
 Rules on older pages act for the person who first added them. If the page's
-retained history no longer shows who that was, the rule waits for the same save.
+retained history no longer shows who that was, the rule waits for **Allow**.
 Rules an agent saved before the upgrade keep acting while its crew owns the page
 and may save pages on its own.
 

@@ -150837,6 +150837,61 @@
                     "publication_version": {
                       "type": "integer"
                     },
+                    "rules_on_hold": {
+                      "description": "The page's rules that do nothing until a person allows them. Only for a caller who may edit the page, and only on panels they may see; absent when there are none.",
+                      "items": {
+                        "properties": {
+                          "can_approve": {
+                            "description": "This caller holds the right the rule needs.",
+                            "type": "boolean"
+                          },
+                          "effect": {
+                            "description": "What the rule does once it is allowed, in a sentence.",
+                            "type": "string"
+                          },
+                          "hash": {
+                            "description": "Stands for the rule's current content. Send it back to allow exactly this rule.",
+                            "type": "string"
+                          },
+                          "panel": {
+                            "description": "The panel's id.",
+                            "type": "string"
+                          },
+                          "panel_title": {
+                            "description": "The panel's title, when it has one.",
+                            "type": "string"
+                          },
+                          "reason": {
+                            "description": "Why it does nothing now.",
+                            "type": "string"
+                          },
+                          "rule": {
+                            "enum": [
+                              "refresh",
+                              "wake",
+                              "on_failure",
+                              "public"
+                            ],
+                            "type": "string"
+                          },
+                          "who_can_approve": {
+                            "description": "Who can allow it.",
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "panel",
+                          "rule",
+                          "hash",
+                          "effect",
+                          "reason",
+                          "can_approve",
+                          "who_can_approve"
+                        ],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
                     "slug": {
                       "type": "string"
                     },
@@ -151114,6 +151169,61 @@
                     },
                     "publication_version": {
                       "type": "integer"
+                    },
+                    "rules_on_hold": {
+                      "description": "The page's rules that do nothing until a person allows them. Only for a caller who may edit the page, and only on panels they may see; absent when there are none.",
+                      "items": {
+                        "properties": {
+                          "can_approve": {
+                            "description": "This caller holds the right the rule needs.",
+                            "type": "boolean"
+                          },
+                          "effect": {
+                            "description": "What the rule does once it is allowed, in a sentence.",
+                            "type": "string"
+                          },
+                          "hash": {
+                            "description": "Stands for the rule's current content. Send it back to allow exactly this rule.",
+                            "type": "string"
+                          },
+                          "panel": {
+                            "description": "The panel's id.",
+                            "type": "string"
+                          },
+                          "panel_title": {
+                            "description": "The panel's title, when it has one.",
+                            "type": "string"
+                          },
+                          "reason": {
+                            "description": "Why it does nothing now.",
+                            "type": "string"
+                          },
+                          "rule": {
+                            "enum": [
+                              "refresh",
+                              "wake",
+                              "on_failure",
+                              "public"
+                            ],
+                            "type": "string"
+                          },
+                          "who_can_approve": {
+                            "description": "Who can allow it.",
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "panel",
+                          "rule",
+                          "hash",
+                          "effect",
+                          "reason",
+                          "can_approve",
+                          "who_can_approve"
+                        ],
+                        "type": "object"
+                      },
+                      "type": "array"
                     },
                     "slug": {
                       "type": "string"
@@ -152484,6 +152594,61 @@
                     "publication_version": {
                       "type": "integer"
                     },
+                    "rules_on_hold": {
+                      "description": "The page's rules that do nothing until a person allows them. Only for a caller who may edit the page, and only on panels they may see; absent when there are none.",
+                      "items": {
+                        "properties": {
+                          "can_approve": {
+                            "description": "This caller holds the right the rule needs.",
+                            "type": "boolean"
+                          },
+                          "effect": {
+                            "description": "What the rule does once it is allowed, in a sentence.",
+                            "type": "string"
+                          },
+                          "hash": {
+                            "description": "Stands for the rule's current content. Send it back to allow exactly this rule.",
+                            "type": "string"
+                          },
+                          "panel": {
+                            "description": "The panel's id.",
+                            "type": "string"
+                          },
+                          "panel_title": {
+                            "description": "The panel's title, when it has one.",
+                            "type": "string"
+                          },
+                          "reason": {
+                            "description": "Why it does nothing now.",
+                            "type": "string"
+                          },
+                          "rule": {
+                            "enum": [
+                              "refresh",
+                              "wake",
+                              "on_failure",
+                              "public"
+                            ],
+                            "type": "string"
+                          },
+                          "who_can_approve": {
+                            "description": "Who can allow it.",
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "panel",
+                          "rule",
+                          "hash",
+                          "effect",
+                          "reason",
+                          "can_approve",
+                          "who_can_approve"
+                        ],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
                     "slug": {
                       "type": "string"
                     },
@@ -152761,6 +152926,61 @@
                     },
                     "publication_version": {
                       "type": "integer"
+                    },
+                    "rules_on_hold": {
+                      "description": "The page's rules that do nothing until a person allows them. Only for a caller who may edit the page, and only on panels they may see; absent when there are none.",
+                      "items": {
+                        "properties": {
+                          "can_approve": {
+                            "description": "This caller holds the right the rule needs.",
+                            "type": "boolean"
+                          },
+                          "effect": {
+                            "description": "What the rule does once it is allowed, in a sentence.",
+                            "type": "string"
+                          },
+                          "hash": {
+                            "description": "Stands for the rule's current content. Send it back to allow exactly this rule.",
+                            "type": "string"
+                          },
+                          "panel": {
+                            "description": "The panel's id.",
+                            "type": "string"
+                          },
+                          "panel_title": {
+                            "description": "The panel's title, when it has one.",
+                            "type": "string"
+                          },
+                          "reason": {
+                            "description": "Why it does nothing now.",
+                            "type": "string"
+                          },
+                          "rule": {
+                            "enum": [
+                              "refresh",
+                              "wake",
+                              "on_failure",
+                              "public"
+                            ],
+                            "type": "string"
+                          },
+                          "who_can_approve": {
+                            "description": "Who can allow it.",
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "panel",
+                          "rule",
+                          "hash",
+                          "effect",
+                          "reason",
+                          "can_approve",
+                          "who_can_approve"
+                        ],
+                        "type": "object"
+                      },
+                      "type": "array"
                     },
                     "slug": {
                       "type": "string"
@@ -153523,6 +153743,61 @@
                     "publication_version": {
                       "type": "integer"
                     },
+                    "rules_on_hold": {
+                      "description": "The page's rules that do nothing until a person allows them. Only for a caller who may edit the page, and only on panels they may see; absent when there are none.",
+                      "items": {
+                        "properties": {
+                          "can_approve": {
+                            "description": "This caller holds the right the rule needs.",
+                            "type": "boolean"
+                          },
+                          "effect": {
+                            "description": "What the rule does once it is allowed, in a sentence.",
+                            "type": "string"
+                          },
+                          "hash": {
+                            "description": "Stands for the rule's current content. Send it back to allow exactly this rule.",
+                            "type": "string"
+                          },
+                          "panel": {
+                            "description": "The panel's id.",
+                            "type": "string"
+                          },
+                          "panel_title": {
+                            "description": "The panel's title, when it has one.",
+                            "type": "string"
+                          },
+                          "reason": {
+                            "description": "Why it does nothing now.",
+                            "type": "string"
+                          },
+                          "rule": {
+                            "enum": [
+                              "refresh",
+                              "wake",
+                              "on_failure",
+                              "public"
+                            ],
+                            "type": "string"
+                          },
+                          "who_can_approve": {
+                            "description": "Who can allow it.",
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "panel",
+                          "rule",
+                          "hash",
+                          "effect",
+                          "reason",
+                          "can_approve",
+                          "who_can_approve"
+                        ],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
                     "slug": {
                       "type": "string"
                     },
@@ -153667,6 +153942,35 @@
             "application/json": {
               "schema": {
                 "properties": {
+                  "approve_rules": {
+                    "description": "Rules on hold this caller allows, by the values rules_on_hold gave. Needs the same right as writing the rule (403), and a rule that has changed since is a 409; nothing is saved in either case. Rules not named stay on hold, whatever else is saved. A request with nothing else records no version.",
+                    "items": {
+                      "properties": {
+                        "hash": {
+                          "type": "string"
+                        },
+                        "panel": {
+                          "type": "string"
+                        },
+                        "rule": {
+                          "enum": [
+                            "refresh",
+                            "wake",
+                            "on_failure",
+                            "public"
+                          ],
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "panel",
+                        "rule",
+                        "hash"
+                      ],
+                      "type": "object"
+                    },
+                    "type": "array"
+                  },
                   "color": {
                     "description": "The page's colour, a crew palette key. Same pointer rule as icon; a value outside the palette is refused by name (400).",
                     "type": "string"
@@ -154062,6 +154366,61 @@
                     },
                     "publication_version": {
                       "type": "integer"
+                    },
+                    "rules_on_hold": {
+                      "description": "The page's rules that do nothing until a person allows them. Only for a caller who may edit the page, and only on panels they may see; absent when there are none.",
+                      "items": {
+                        "properties": {
+                          "can_approve": {
+                            "description": "This caller holds the right the rule needs.",
+                            "type": "boolean"
+                          },
+                          "effect": {
+                            "description": "What the rule does once it is allowed, in a sentence.",
+                            "type": "string"
+                          },
+                          "hash": {
+                            "description": "Stands for the rule's current content. Send it back to allow exactly this rule.",
+                            "type": "string"
+                          },
+                          "panel": {
+                            "description": "The panel's id.",
+                            "type": "string"
+                          },
+                          "panel_title": {
+                            "description": "The panel's title, when it has one.",
+                            "type": "string"
+                          },
+                          "reason": {
+                            "description": "Why it does nothing now.",
+                            "type": "string"
+                          },
+                          "rule": {
+                            "enum": [
+                              "refresh",
+                              "wake",
+                              "on_failure",
+                              "public"
+                            ],
+                            "type": "string"
+                          },
+                          "who_can_approve": {
+                            "description": "Who can allow it.",
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "panel",
+                          "rule",
+                          "hash",
+                          "effect",
+                          "reason",
+                          "can_approve",
+                          "who_can_approve"
+                        ],
+                        "type": "object"
+                      },
+                      "type": "array"
                     },
                     "slug": {
                       "type": "string"
@@ -181855,6 +182214,35 @@
                     "description": "Publish even though the live publication's retained source cannot be read back. Without it that case is refused with 409 and conflict:\"baseline\". It states that nobody compared the candidate with what is running; it proves nothing about the candidate, whose own integrity is verified either way, and it is recorded in the publication's checks as baseline_source. An initial publication has no prior source and never needs it.",
                     "type": "boolean"
                   },
+                  "approve_rules": {
+                    "description": "Rules of the candidate this caller allows, by the values rules_on_hold on the review gave. Needs the right each rule needs (403); one that is not in the candidate as reviewed is a 409 with conflict:\"definition\". A rule not named is published on hold, unless a person who may set it wrote it into the draft.",
+                    "items": {
+                      "properties": {
+                        "hash": {
+                          "type": "string"
+                        },
+                        "panel": {
+                          "type": "string"
+                        },
+                        "rule": {
+                          "enum": [
+                            "refresh",
+                            "wake",
+                            "on_failure",
+                            "public"
+                          ],
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "panel",
+                        "rule",
+                        "hash"
+                      ],
+                      "type": "object"
+                    },
+                    "type": "array"
+                  },
                   "build_id": {
                     "type": "string"
                   },
@@ -181936,6 +182324,61 @@
                     },
                     "replayed": {
                       "type": "boolean"
+                    },
+                    "rules_on_hold": {
+                      "description": "The page's rules that do nothing until a person allows them; absent when there are none.",
+                      "items": {
+                        "properties": {
+                          "can_approve": {
+                            "description": "This caller holds the right the rule needs.",
+                            "type": "boolean"
+                          },
+                          "effect": {
+                            "description": "What the rule does once it is allowed, in a sentence.",
+                            "type": "string"
+                          },
+                          "hash": {
+                            "description": "Stands for the rule's current content. Send it back to allow exactly this rule.",
+                            "type": "string"
+                          },
+                          "panel": {
+                            "description": "The panel's id.",
+                            "type": "string"
+                          },
+                          "panel_title": {
+                            "description": "The panel's title, when it has one.",
+                            "type": "string"
+                          },
+                          "reason": {
+                            "description": "Why it does nothing now.",
+                            "type": "string"
+                          },
+                          "rule": {
+                            "enum": [
+                              "refresh",
+                              "wake",
+                              "on_failure",
+                              "public"
+                            ],
+                            "type": "string"
+                          },
+                          "who_can_approve": {
+                            "description": "Who can allow it.",
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "panel",
+                          "rule",
+                          "hash",
+                          "effect",
+                          "reason",
+                          "can_approve",
+                          "who_can_approve"
+                        ],
+                        "type": "object"
+                      },
+                      "type": "array"
                     },
                     "source_digest": {
                       "pattern": "^[0-9a-f]{64}$",
@@ -182708,6 +183151,61 @@
                         "type": "object"
                       },
                       "type": "array"
+                    },
+                    "rules_on_hold": {
+                      "description": "The candidate's rules that would be published on hold unless the publication names them in approve_rules.",
+                      "items": {
+                        "properties": {
+                          "can_approve": {
+                            "description": "This caller holds the right the rule needs.",
+                            "type": "boolean"
+                          },
+                          "effect": {
+                            "description": "What the rule does once it is allowed, in a sentence.",
+                            "type": "string"
+                          },
+                          "hash": {
+                            "description": "Stands for the rule's current content. Send it back to allow exactly this rule.",
+                            "type": "string"
+                          },
+                          "panel": {
+                            "description": "The panel's id.",
+                            "type": "string"
+                          },
+                          "panel_title": {
+                            "description": "The panel's title, when it has one.",
+                            "type": "string"
+                          },
+                          "reason": {
+                            "description": "Why it does nothing now.",
+                            "type": "string"
+                          },
+                          "rule": {
+                            "enum": [
+                              "refresh",
+                              "wake",
+                              "on_failure",
+                              "public"
+                            ],
+                            "type": "string"
+                          },
+                          "who_can_approve": {
+                            "description": "Who can allow it.",
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "panel",
+                          "rule",
+                          "hash",
+                          "effect",
+                          "reason",
+                          "can_approve",
+                          "who_can_approve"
+                        ],
+                        "type": "object"
+                      },
+                      "type": "array"
                     }
                   },
                   "required": [
@@ -182717,7 +183215,8 @@
                     "routines",
                     "capabilities",
                     "blockers",
-                    "initial_publication"
+                    "initial_publication",
+                    "rules_on_hold"
                   ],
                   "type": "object"
                 }
@@ -184943,6 +185442,61 @@
                         },
                         "publication_version": {
                           "type": "integer"
+                        },
+                        "rules_on_hold": {
+                          "description": "The page's rules that do nothing until a person allows them. Only for a caller who may edit the page, and only on panels they may see; absent when there are none.",
+                          "items": {
+                            "properties": {
+                              "can_approve": {
+                                "description": "This caller holds the right the rule needs.",
+                                "type": "boolean"
+                              },
+                              "effect": {
+                                "description": "What the rule does once it is allowed, in a sentence.",
+                                "type": "string"
+                              },
+                              "hash": {
+                                "description": "Stands for the rule's current content. Send it back to allow exactly this rule.",
+                                "type": "string"
+                              },
+                              "panel": {
+                                "description": "The panel's id.",
+                                "type": "string"
+                              },
+                              "panel_title": {
+                                "description": "The panel's title, when it has one.",
+                                "type": "string"
+                              },
+                              "reason": {
+                                "description": "Why it does nothing now.",
+                                "type": "string"
+                              },
+                              "rule": {
+                                "enum": [
+                                  "refresh",
+                                  "wake",
+                                  "on_failure",
+                                  "public"
+                                ],
+                                "type": "string"
+                              },
+                              "who_can_approve": {
+                                "description": "Who can allow it.",
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "panel",
+                              "rule",
+                              "hash",
+                              "effect",
+                              "reason",
+                              "can_approve",
+                              "who_can_approve"
+                            ],
+                            "type": "object"
+                          },
+                          "type": "array"
                         },
                         "slug": {
                           "type": "string"

@@ -633,9 +633,10 @@ boundary between agents of one crew.
 
 **Response:** `201 Created` — the created page document (same shape as
 `GET /api/v1/pages/{slug}`). When the page has `refresh`, `wake`, `on_failure` or
-`public` declarations, `rules_on_hold` counts them and `rules_on_hold_message`
+`public` declarations, `rules_on_hold_count` counts them and `rules_on_hold_message`
 says what to tell the user: they do nothing until a person who may set them
-saves the page.
+allows them. A body with `approve_rules` is refused with `403`, here and on
+`POST /api/v1/internal/pages/project`: only a person approves a rule.
 
 **Autonomy gate.** `page_create` is evaluated against the *acting* crew (the
 authoring crew, before any `target_crew_slug` delegation) before validation

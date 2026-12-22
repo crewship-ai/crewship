@@ -354,9 +354,15 @@ owner, or the managers of the crew that owns it, are told why.
 
 A rule in a page an agent or a routine saves never acts by itself, whoever
 started the run and whatever the crew's autonomy level. The page is created, the
-rule is on hold, and it starts after someone who holds the right opens the page,
-checks the rule and saves it. Rules agents saved before the upgrade keep acting
+rule is on hold, and it starts after a person who holds the right allows it. Rules agents saved before the upgrade keep acting
 with the current authority of the crew that owns the page.
+
+Allowing is a decision about one rule: **Allow** in the page editor, or
+`crewship page rule approve`. Saving the page, rolling it back or publishing it
+does not allow a rule that is on hold. A rule brought back by a rollback, and one
+in a project draft that no person with the right wrote, start on hold as well.
+Each approval is in the audit log as `page.rule_approved`, with the person who
+gave it. Agents, routines and services cannot approve.
 
 A public link shows a panel only while the person who marked it public may still
 publish the page and can see the panel. A panel an agent marked stays

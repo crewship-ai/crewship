@@ -164,6 +164,8 @@ type pageJSON struct {
 	Color         string          `json:"color" yaml:"color"`
 	Panels        []pagePanelJSON `json:"panels" yaml:"panels"`
 	UpdatedAt     string          `json:"updated_at" yaml:"updated_at"`
+	// RulesOnHold is there for a caller who may edit the page.
+	RulesOnHold []pageRuleOnHoldJSON `json:"rules_on_hold,omitempty" yaml:"rules_on_hold,omitempty"`
 }
 
 // pageListRowJSON is one index row. `panel_count` is what the server sends;
@@ -738,6 +740,7 @@ func pagePrintWriteResult(resp *http.Response, verb string) error {
 		return nil
 	}
 	fmt.Printf("Page %s: %s (%s), %d panel(s).\n", verb, page.Name, page.Slug, len(page.Panels))
+	pagePrintRulesOnHold(page)
 	return nil
 }
 

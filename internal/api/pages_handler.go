@@ -355,6 +355,10 @@ type pageWire struct {
 	// edit a page with no actions on it still gets true here, and an empty
 	// actions list then means exactly what it says.
 	Authored bool `json:"authored,omitempty"`
+
+	// RulesOnHold lists the rules that wait for somebody to allow them, for the
+	// callers Authored is for and only on panels they may see.
+	RulesOnHold []pageRuleOnHoldWire `json:"rules_on_hold,omitempty"`
 }
 
 // pageListWire is one row of the index. It carries counts rather than panels:
@@ -470,6 +474,9 @@ type pageWriteRequest struct {
 	// the picture next to it.
 	Icon  *string `json:"icon"`
 	Color *string `json:"color"`
+	// ApproveRules names rules on hold this PATCH allows (pages_rule_approval.go).
+	// Every other rule on hold stays on hold.
+	ApproveRules []pageRuleApproval `json:"approve_rules"`
 }
 
 // ── Internal records ───────────────────────────────────────────────────────
@@ -1063,6 +1070,9 @@ func (h *PageHandler) Get(w http.ResponseWriter, r *http.Request) {
 	// loses its gates on save.
 	authored := !crewReadOnly && h.mayEditSpec(r.Context(), wsID, user.ID, RoleFromContext(r.Context()), rec)
 	out := h.pageDocumentFor(producerAuthorizationContext(r), rec, panels, viewer, authored)
+	if authored {
+		out = h.withRulesOnHold(r, wsID, rec, out)
+	}
 	if !h.finishMetadataRead(w, r, read) {
 		return
 	}
@@ -1094,6 +1104,10 @@ func (h *PageHandler) Create(w http.ResponseWriter, r *http.Request) {
 
 	req, ok := h.decodeWrite(w, r)
 	if !ok {
+		return
+	}
+	if req.ApproveRules != nil {
+		replyError(w, http.StatusBadRequest, "approve_rules is for an existing page; the rules of a page you create are yours")
 		return
 	}
 	createdByTest := req.CreatedByTest != nil && *req.CreatedByTest
@@ -1189,7 +1203,7 @@ func (h *PageHandler) Create(w http.ResponseWriter, r *http.Request) {
 
 	pageID := generateCUID()
 	rules, ok := h.admitPageRules(w, r, wsID, &pageRecord{ID: pageID, OwnerUserID: ownerUserID, OwnerCrewID: ownerCrewID},
-		"", doc, user.ID, true)
+		"", doc, pageRuleSave{UserID: user.ID})
 	if !ok {
 		return
 	}
@@ -1432,7 +1446,7 @@ func (h *PageHandler) Update(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	dimmed := panelsToDim(base, resolved, live)
-	rules, ok := h.admitPageRules(w, r, wsID, rec, originalSpec, base, user.ID, req.Panels != nil)
+	rules, ok := h.admitPageRules(w, r, wsID, rec, originalSpec, base, pageRuleSave{UserID: user.ID, Approve: req.ApproveRules})
 	if !ok {
 		return
 	}
@@ -1486,7 +1500,7 @@ func (h *PageHandler) Update(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		broadcastWorkspaceEvent(h.hub, wsID, "page.updated", pageWorkspaceInvalidation(updated, len(panels) != 0))
-		writeJSON(w, http.StatusOK, h.pageDocument(producerAuthorizationContext(r), updated, panels, h.reviewViewer(r.Context(), wsID)))
+		writeJSON(w, http.StatusOK, h.withRulesOnHold(r, wsID, updated, h.pageDocument(producerAuthorizationContext(r), updated, panels, h.reviewViewer(r.Context(), wsID))))
 		return
 	}
 
@@ -1590,7 +1604,7 @@ func (h *PageHandler) Update(w http.ResponseWriter, r *http.Request) {
 		h.emitPageSpecChanged(r.Context(), wsID, updated, base, false, after)
 	}
 	broadcastWorkspaceEvent(h.hub, wsID, "page.updated", pageWorkspaceInvalidation(updated, len(panels) != 0))
-	writeJSON(w, http.StatusOK, h.pageDocument(producerAuthorizationContext(r), updated, panels, h.reviewViewer(r.Context(), wsID)))
+	writeJSON(w, http.StatusOK, h.withRulesOnHold(r, wsID, updated, h.pageDocument(producerAuthorizationContext(r), updated, panels, h.reviewViewer(r.Context(), wsID))))
 }
 
 // ── 5. Delete — DELETE /api/v1/pages/{slug} ────────────────────────────────

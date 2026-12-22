@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/crewship-ai/crewship/internal/chataudience"
+	"github.com/crewship-ai/crewship/internal/pages"
 	"github.com/crewship-ai/crewship/internal/pipeline"
 	"github.com/crewship-ai/crewship/internal/policy"
 	"github.com/crewship-ai/crewship/internal/runauthority"
@@ -104,23 +105,16 @@ func agentPanels(fields string) string {
 	return `{"panels":[{"id":"p1","schema":"status.v1","owner":"crew/principal-crew","producer":"agent/principal-agent","sla_seconds":30,"span":4` + fields + `}]}`
 }
 
-// approve is what the notice asks for: open the page and save it as it is.
+// approve is what the notice asks for: open the page and allow each rule listed.
 func (g *runScopeRig) approve(t *testing.T, slug string) {
 	t.Helper()
 	req := pagesHumanRequest(t, "GET", "/api/v1/pages/"+slug, g.f.a.WorkspaceID, g.f.a.HumanUserID, "ADMIN", "")
 	req.SetPathValue("slug", slug)
-	rr := newRecorderFor(g.f.pages.Get, req)
-	ruleWantCode(t, "open", rr, http.StatusOK)
-	var page struct {
-		Name, Description string
-		Authored          bool
-		Panels            []map[string]any
+	held := rulesOnHoldIn(t, "open", newRecorderFor(g.f.pages.Get, req))
+	if len(held) == 0 {
+		t.Fatal("the page lists no rule on hold")
 	}
-	if err := json.Unmarshal(rr.Body.Bytes(), &page); err != nil || !page.Authored {
-		t.Fatalf("open: %v, authored %v", err, page.Authored)
-	}
-	body, _ := json.Marshal(map[string]any{"slug": slug, "name": page.Name, "description": page.Description, "panels": page.Panels})
-	ruleWantCode(t, "save", g.patch(t, slug, string(body)), http.StatusOK)
+	ruleWantCode(t, "allow", g.patch(t, slug, ruleApproval(held...)), http.StatusOK)
 }
 
 func (g *runScopeRig) fires(t *testing.T, pageID string) bool {
@@ -149,11 +143,11 @@ func TestPageRuleRights_AgentSaveIsOnHold(t *testing.T) {
 			rr := g.saveBody(t, "Chat", g.runToken, agentRule)
 			g.onHold(t, "an admin's chat run", rr)
 			var saved struct {
-				RulesOnHold        int    `json:"rules_on_hold"`
+				RulesOnHoldCount   int    `json:"rules_on_hold_count"`
 				RulesOnHoldMessage string `json:"rules_on_hold_message"`
 				Slug               string `json:"slug"`
 			}
-			if err := json.Unmarshal(rr.Body.Bytes(), &saved); err != nil || saved.Slug != "chat" || saved.RulesOnHold != 1 ||
+			if err := json.Unmarshal(rr.Body.Bytes(), &saved); err != nil || saved.Slug != "chat" || saved.RulesOnHoldCount != 1 ||
 				!strings.Contains(saved.RulesOnHoldMessage, "on hold until a person approves") {
 				t.Fatalf("the answer does not say the rule is on hold: %+v, %v", saved, err)
 			}
@@ -339,8 +333,8 @@ func TestPageRuleRights_NewAgentSaveIsNotHistory(t *testing.T) {
 	}
 }
 
-// A rule on hold waits for a save by somebody who may set it. Gaining the right
-// is not one, and neither is an edit of something else.
+// A rule on hold waits for somebody to allow it. Gaining the right is not that,
+// and neither is any save, of something else or of the same panels.
 func TestPageRuleRights_OnHoldUntilApproved(t *testing.T) {
 	g := startRunAs(t, "MEMBER")
 	db, ws, person := g.f.rig.db, g.f.a.WorkspaceID, g.f.a.HumanUserID
@@ -354,11 +348,14 @@ func TestPageRuleRights_OnHoldUntilApproved(t *testing.T) {
 	if g.fires(t, pageID) {
 		t.Fatal("a rename approved the rule")
 	}
-	// A stored SLA may be spelled another way than the editor sends it back.
-	mustExec(t, db, `UPDATE pages SET spec_json = replace(spec_json, '"30s"', '"0.5m"')`)
+	ruleWantCode(t, "same panels", g.patch(t, "waiting", agentPanels(agentRule)), http.StatusOK)
+	ruleWantCode(t, "panel title", g.patch(t, "waiting", agentPanels(agentRule+`,"title":"Fixed"`)), http.StatusOK)
+	if g.fires(t, pageID) {
+		t.Fatal("an ordinary save approved the rule")
+	}
 	g.approve(t, "waiting")
 	if !g.fires(t, pageID) || g.ruleSetBy(t) != person {
-		t.Fatal("saving the panels did not approve the rule")
+		t.Fatal("allowing the rule did not turn it on")
 	}
 }
 
@@ -390,5 +387,38 @@ func TestPageRuleRights_CrewRuleFollowsTheCrewsPolicy(t *testing.T) {
 				t.Fatalf("issues after the change back = %d, want 1", n)
 			}
 		})
+	}
+}
+
+// Agents, routines and services have no way to approve: both of their doors
+// refuse the field, and the page stays as it was.
+func TestPageRuleRights_AgentsCannotApprove(t *testing.T) {
+	g := startRunAs(t, "ADMIN")
+	before := g.pageCount(t)
+	const approval = `"approve_rules":[{"panel":"p1","rule":"on_failure","hash":"x"}]`
+	for name, field := range map[string]string{"a rule": approval, "an empty list": `"approve_rules":[]`} {
+		body := `{"workspace_id":"` + g.f.a.WorkspaceID + `","crew_id":"` + g.f.a.CrewID + `","agent_id":"` + g.f.a.AgentID + `",`
+		save := httptest.NewRequest("POST", "/api/v1/internal/pages/save", strings.NewReader(body+`"name":"Mine","panels":[{"id":"p1"}],`+field+`}`))
+		rr := newRecorderFor(g.f.pages.InternalSave, save)
+		ruleWantCode(t, "save, "+name, rr, http.StatusForbidden)
+		if !strings.Contains(rr.Body.String(), "Only a person can approve") {
+			t.Fatalf("the refusal does not say why: %s", rr.Body)
+		}
+		for _, operation := range []string{"init", "read", "save", "build", "status", "check"} {
+			call := httptest.NewRequest("POST", "/api/v1/internal/pages/project", strings.NewReader(body+`"slug":"mine","operation":"`+operation+`",`+field+`}`))
+			rr := newRecorderFor(g.f.pages.InternalProject, call)
+			ruleWantCode(t, operation+", "+name, rr, http.StatusForbidden)
+			if !strings.Contains(rr.Body.String(), "Only a person can approve") {
+				t.Fatalf("%s: the refusal does not say why: %s", operation, rr.Body)
+			}
+		}
+	}
+	if n := g.pageCount(t); n != before {
+		t.Fatalf("pages = %d, want %d", n, before)
+	}
+	// The decision itself refuses a caller that is no person.
+	plan, err := g.f.pages.authorizePageRules(t.Context(), g.f.a.WorkspaceID, &pageRecord{}, "", &pages.Document{}, pageRuleSave{Approve: []pageRuleApproval{{}}})
+	if err != nil || plan.refusal != pageRuleApprovalForPeople {
+		t.Fatalf("plan = %+v, %v", plan, err)
 	}
 }

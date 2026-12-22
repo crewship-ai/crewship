@@ -939,8 +939,8 @@ fields also need the right to do the same thing directly.
 
 - **To add or change one**, a person needs what the action itself needs: `routine.run` for a
   refresh, `issue.create` for an issue (workspace MANAGER and above hold both). This applies to
-  creating, editing and rolling back a page and to publishing a project version. An import activates
-  no rule; publishing the imported draft asks. The refusal is a 403 that names who can do it.
+  creating and editing a page. The refusal is a 403 that names who can do it. An import activates no
+  rule.
 - **What counts as a change.** For `refresh:`, the event or the routine. For `wake:`, the producer,
   condition, hold time, crew or `writes`. For `on_failure:`, the producer, SLA or crew. Moving,
   renaming or restyling a panel is not a change, and neither is removing a rule: anyone who may edit
@@ -949,7 +949,7 @@ fields also need the right to do the same thing directly.
   later edit of anything else does not change that person.
 - **When it fires**, that person must still be an active member (not suspended, not restricted) with
   the right. Otherwise it does not act, and the people who look after the page get one inbox message
-  each with the reason. Approving the rule again, or the person's right returning, ends that stop; a
+  each with the reason. Allowing the rule, or the person's right returning, ends that stop; a
   later one is reported again. When the person's standing returns, the rule works again.
 - **What is recorded.** The `page.rule_held` journal entry, which every member can read, says only that
   a rule of the page is on hold, with the page's id. The panel, the kind of rule, the target and the
@@ -960,19 +960,32 @@ fields also need the right to do the same thing directly.
 - **A held `on_failure:` still reports the lapse itself**, but opens no issue for it, also not when
   the person's standing returns while the panel is still failing. The rule acts at the next lapse,
   after the panel has recovered once.
-- **To approve a rule on hold**, someone who holds the right opens the page in the editor, checks the
-  rule and saves the page without changing anything (or `crewship page update <slug> --file
-  page.yaml`), or removes the rule and adds it back. A rename, any other edit, a rollback to the same
-  definition or publishing it again approves nothing.
+- **A rule on hold is allowed by name.** The page's read lists the rules on hold (`rules_on_hold`) to a
+  caller who may edit the page, on panels they may see: the panel, what the rule does, why it is on
+  hold, who can allow it and a hash of its content. A person who holds the right allows one with
+  **Allow** in the page editor, `crewship page rule approve`, or `approve_rules` on the PATCH. It then
+  acts for them, and the audit log has a `page.rule_approved` entry with their name. Without the right
+  the answer is a 403. A rule that has changed since it was listed has another hash, so the answer is a
+  409. Neither saves anything.
+- **Nothing else allows it.** A save that leaves the rule as it was keeps it on hold, whether it changes
+  a title, another panel or nothing; so does a rollback or a publication of the same definition. A rule
+  the person changes in that save, by the list above, is one they wrote.
 - **Agents and routines approve nothing.** A page one of them saves is created with every such rule,
   `public:` included, on hold: stored with nobody as its author. This does not depend on who started
   the run, on its token or on the crew's autonomy level, and no person or crew is worked out from the
   run. The people who look after the page get the usual message at once, and the answer to the save
   says how many rules are on hold and what the user has to do. The rule does not start when somebody
-  gains the right later, only when someone who holds it approves it. Agents and routines create pages;
-  they cannot change the definition of an existing one. A project draft an agent prepared goes live
-  only when a person publishes it, with that person's right. A person who saves directly without the
-  right gets the 403.
+  gains the right later, only when someone who holds it allows it. Agents and routines create pages;
+  they cannot change the definition of an existing one, and a request of theirs that carries
+  `approve_rules` is refused with a 403.
+- **Publishing a project version.** A rule that is not live yet acts for the person who wrote it into
+  the draft, if they may set it. Otherwise it is published on hold, unless the publisher names it in
+  `approve_rules`; the review lists these rules. A person counts as the writer only when each retained
+  revision that introduced the rule is a person's and follows the revision before it: a rule an agent
+  ever wrote into the draft, one the first draft or an import started with, and one brought back from
+  an earlier publication wait.
+- **Rolling a page back** needs no such right. A rule the version brings back is on hold, whoever does
+  it, until somebody allows it.
 - **Rules saved before the author was recorded** act for the author of the page version that
   introduced them. If an agent saved that version, the rule acts for the crew that owns the page, while
   the agent is still in it: it may run a workspace routine or create an issue in that crew, as long as
@@ -1022,8 +1035,8 @@ makes it auditable.
    before serialisation, not hidden in CSS.
 2. **Opt-in per panel, not per page.** Publishing a page publishes only the panels explicitly
    marked `public: true`. Default deny. Publishing must never be a bulk action over panels the
-   author has not looked at. Marking a panel, on any path that saves the page, takes the same
-   authority as creating a link (rule 3). The mark covers the panel's owner, producer and schema:
+   author has not looked at. Marking a panel takes the same authority as
+   creating a link (rule 3); a mark that comes with a rollback or a project version follows §7.1d. The mark covers the panel's owner, producer and schema:
    changing one of them needs that authority again, or `public` removed. A link shows a panel only
    while the person who marked it holds the authority and can see the panel. A rename or an edit of
    something else neither publishes nor unpublishes; who marked the panel is kept as in §7.1d, and

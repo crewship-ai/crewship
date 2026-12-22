@@ -51,6 +51,8 @@ type projectToolRequest struct {
 	Path             string              `json:"path,omitempty" yaml:"path,omitempty"`
 	BuildID          string              `json:"build_id,omitempty" yaml:"build_id,omitempty"`
 	Definition       *pages.Document     `json:"definition,omitempty" yaml:"definition,omitempty"`
+	// ApproveRules is refused: only a person approves a rule.
+	ApproveRules any `json:"approve_rules,omitempty" yaml:"approve_rules,omitempty"`
 }
 
 // InternalProject is draft-only. Its private principal is minted only after the
@@ -64,6 +66,10 @@ func (h *PageHandler) InternalProject(w http.ResponseWriter, r *http.Request) {
 	var req projectToolRequest
 	if err := pages.DecodeProjectJSON(raw, &req); err != nil || req.WorkspaceID == "" || req.Slug == "" || req.AgentID == "" {
 		replyError(w, 400, "workspace, Page slug and acting agent are required")
+		return
+	}
+	if req.ApproveRules != nil {
+		replyError(w, http.StatusForbidden, pageRuleApprovalForPeople)
 		return
 	}
 	switch req.Operation {

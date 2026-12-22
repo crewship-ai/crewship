@@ -54,6 +54,9 @@ type pageProjectPublishRequest struct {
 	// (checkPageCandidate), and the answer is recorded in checks_json so the
 	// receipt says which publications shipped without a diff basis.
 	AcknowledgedUnavailableBaseline bool `json:"acknowledged_unavailable_baseline" yaml:"acknowledged_unavailable_baseline"`
+	// ApproveRules names the candidate's rules on hold the publisher allows, from
+	// the review's rules_on_hold. The others are published on hold.
+	ApproveRules []pageRuleApproval `json:"approve_rules,omitempty" yaml:"approve_rules,omitempty"`
 }
 
 // replyPublishConflict writes a 409 that names WHICH base moved.
@@ -434,7 +437,7 @@ func (h *PageHandler) PublishProject(w http.ResponseWriter, r *http.Request) {
 	var previous pagePublication
 	err := h.db.QueryRowContext(r.Context(), `SELECT version,build_id,source_revision,source_digest,git_commit,artifact_digest,created_at FROM page_project_publications WHERE page_id=? AND version=? AND build_id=? AND source_revision=? AND actor_user_id=? AND COALESCE(rollback_of,0)=?`, rec.ID, *req.ExpectedPublication+1, req.BuildID, req.ExpectedRevision, user.ID, req.RollbackVersion).Scan(&previous.Version, &previous.BuildID, &previous.SourceRevision, &previous.SourceDigest, &previous.GitCommit, &previous.ArtifactDigest, &previous.CreatedAt)
 	if err == nil {
-		h.writePublicationReceipt(w, r, rec.ID, previous, true)
+		h.writePublicationReceipt(w, r, rec, previous, true)
 		return
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
@@ -465,7 +468,11 @@ func (h *PageHandler) PublishProject(w http.ResponseWriter, r *http.Request) {
 		replyInternalError(w, h.logger, "read live Page definition", err)
 		return
 	}
-	rules, err := h.authorizePageRules(r.Context(), ws, rec, liveSpec, candidate.document, user.ID, false)
+	draftRevision := req.ExpectedRevision
+	if req.RollbackVersion > 0 {
+		draftRevision = 0
+	}
+	rules, err := h.publicationRules(r.Context(), ws, rec, liveSpec, candidate.document, draftRevision, user.ID, req.ApproveRules)
 	if err != nil {
 		replyInternalError(w, h.logger, "authorize Page rules", err)
 		return
@@ -577,10 +584,13 @@ func (h *PageHandler) PublishProject(w http.ResponseWriter, r *http.Request) {
 		replyError(w, 403, pageWithheldChangeMessage(withheld.Count()))
 		return
 	}
-	// After the withheld check, so the sentence can only name a panel this
-	// publisher may read: a rule that needs a right is a rule that changed.
+	// After the withheld check, which is the more important answer.
 	if rules.base != before {
 		replyPublishConflict(w, "Page definition changed; review again", "definition", nil)
+		return
+	}
+	if rules.conflict != "" {
+		replyPublishConflict(w, rules.conflict, "definition", nil)
 		return
 	}
 	if rules.refusal != "" {
@@ -725,12 +735,13 @@ func (h *PageHandler) PublishProject(w http.ResponseWriter, r *http.Request) {
 		replyInternalError(w, h.logger, "commit Page publication", err)
 		return
 	}
+	h.reportPageRulesOnHold(r.Context(), ws, rec, rules, now)
 	h.refreshAutomations(r.Context())
 	broadcastWorkspaceEvent(h.hub, ws, "page.updated", map[string]any{"slug": rec.Slug, "page_id": rec.ID})
 	candidate.record.Version = version
 	candidate.record.CreatedAt = now
 	w.Header().Set("Cache-Control", "no-store")
-	h.writePublicationReceipt(w, r, rec.ID, candidate.record, false)
+	h.writePublicationReceipt(w, r, rec, candidate.record, false)
 }
 
 // pageBaselineState is what the publishing transaction could establish about
@@ -785,21 +796,23 @@ func (h *PageHandler) publishBaselineState(w http.ResponseWriter, r *http.Reques
 }
 
 // A receipt records a completed operation, not a promise that its version is still live.
-func (h *PageHandler) writePublicationReceipt(w http.ResponseWriter, r *http.Request, page string, receipt pagePublication, replayed bool) {
+func (h *PageHandler) writePublicationReceipt(w http.ResponseWriter, r *http.Request, rec *pageRecord, receipt pagePublication, replayed bool) {
 	var live int64
 	var published bool
-	if err := h.db.QueryRowContext(r.Context(), `SELECT version,published FROM page_project_live WHERE page_id=?`, page).Scan(&live, &published); err != nil {
+	if err := h.db.QueryRowContext(r.Context(), `SELECT version,published FROM page_project_live WHERE page_id=?`, rec.ID).Scan(&live, &published); err != nil {
 		replyInternalError(w, h.logger, "read publication receipt state", err)
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, 200, struct {
 		pagePublication
-		LiveVersion int64 `json:"live_version"`
-		Published   bool  `json:"published"`
-		IsCurrent   bool  `json:"is_current"`
-		Replayed    bool  `json:"replayed"`
-	}{receipt, live, published, published && live == receipt.Version, replayed})
+		// RulesOnHold is what still waits for somebody to allow it now.
+		RulesOnHold []pageRuleOnHoldWire `json:"rules_on_hold,omitempty"`
+		LiveVersion int64                `json:"live_version"`
+		Published   bool                 `json:"published"`
+		IsCurrent   bool                 `json:"is_current"`
+		Replayed    bool                 `json:"replayed"`
+	}{receipt, h.withRulesOnHold(r, WorkspaceIDFromContext(r.Context()), rec, pageWire{}).RulesOnHold, live, published, published && live == receipt.Version, replayed})
 }
 
 // Runtime delivery uses the Page's normal reach gate, not source-edit authority.

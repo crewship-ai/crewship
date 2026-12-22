@@ -14,9 +14,8 @@ package api
 //
 // "Who set it" belongs to the rule, not to the page: it is whoever saved the
 // rule's current content. An edit that leaves the rule as it was keeps its
-// author, so renaming a page neither approves nor withdraws anything. The one
-// exception is a save of the panel list that changes nothing at all: from a
-// person who holds the right it approves a rule whose author no longer does.
+// author, so it neither approves nor withdraws anything. A rule on hold is turned
+// on only by a person who names it (pages_rule_approval.go).
 
 import (
 	"context"
@@ -26,7 +25,6 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
-	"reflect"
 	"strings"
 
 	"github.com/crewship-ai/crewship/internal/automation"
@@ -60,6 +58,9 @@ type pageRule struct {
 	// Gate is a wake gate's position. It is how a fired rule is found again,
 	// not part of its identity: reordering gates changes no rule.
 	Gate int
+	// PanelOwner is the panel's `crew/<slug>`; Effect says in plain English what
+	// the rule does.
+	PanelOwner, Effect string
 }
 
 // pageRuleKey is the identity of a rule: same key, same rule, unchanged.
@@ -83,27 +84,41 @@ func pageRulesOf(doc *pages.Document) []pageRule {
 		return nil
 	}
 	var out []pageRule
+	owners := map[string]string{}
 	for _, p := range doc.Spec.Panels {
+		owners[p.ID] = p.Owner
 		if p.Public {
-			out = append(out, pageRule{PanelID: p.ID, Kind: pageRulePublic,
+			out = append(out, pageRule{PanelID: p.ID, Kind: pageRulePublic, PanelOwner: p.Owner,
 				Target:      strings.TrimPrefix(p.Owner, "crew/"),
+				Effect:      "Shows this panel's data to anyone who has a public link to the page.",
 				Fingerprint: pageRuleFingerprint(p.Owner, p.Producer, string(p.Schema))})
 		}
 		if gates, err := pages.CompileWakeGates(p); err == nil {
 			for _, g := range gates {
-				out = append(out, pageRule{PanelID: p.ID, Kind: pageRuleWake, Target: g.CrewSlug, Gate: g.Index,
+				when := g.When.String()
+				if g.For > 0 {
+					when += " for " + g.For.String()
+				}
+				out = append(out, pageRule{PanelID: p.ID, Kind: pageRuleWake, Target: g.CrewSlug, Gate: g.Index, PanelOwner: p.Owner,
+					Effect:      fmt.Sprintf("Creates an issue for crew/%s when this is true: %s.", g.CrewSlug, when),
 					Fingerprint: pageRuleFingerprint(p.Producer, g.When.String(), g.For.String(), g.CrewSlug, g.Writes)})
 			}
 		}
 		if crew, err := pages.OnFailureCrewSlug(p.OnFailure); err == nil && crew != "" {
 			// The SLA is when this rule triggers; 5m and 300s are the same one.
 			sla, _ := p.SLADuration()
-			out = append(out, pageRule{PanelID: p.ID, Kind: pageRuleOnFailure, Target: crew,
+			out = append(out, pageRule{PanelID: p.ID, Kind: pageRuleOnFailure, Target: crew, PanelOwner: p.Owner,
+				Effect:      fmt.Sprintf("Creates an issue for crew/%s when the panel fails or gets no new data for %s.", crew, sla),
 				Fingerprint: pageRuleFingerprint(p.Producer, sla.String(), crew)})
 		}
 	}
 	for _, t := range pages.RefreshTriggers(doc) {
-		out = append(out, pageRule{PanelID: t.PanelID, Kind: pageRuleRefresh, Target: t.RoutineSlug,
+		when := "the page's panels change"
+		if t.On == pages.RefreshOnWake {
+			when = "a wake rule on this page fires"
+		}
+		out = append(out, pageRule{PanelID: t.PanelID, Kind: pageRuleRefresh, Target: t.RoutineSlug, PanelOwner: owners[t.PanelID],
+			Effect:      fmt.Sprintf("Runs routine %q each time %s.", t.RoutineSlug, when),
 			Fingerprint: pageRuleFingerprint(string(t.On), t.RoutineSlug)})
 	}
 	return out
@@ -122,14 +137,30 @@ func pageRulesOfSpec(specJSON string) ([]pageRule, error) {
 
 // ── Saving ─────────────────────────────────────────────────────────────────
 
+// pageRuleSave says who saves a page and what they decided about its rules.
+type pageRuleSave struct {
+	// UserID is the signed-in person, "" for an agent or a routine.
+	UserID string
+	// Existing: the caller did not write this definition but puts one that exists
+	// in place (a publication, a rollback), so its new rules are not theirs.
+	Existing bool
+	// Drafted is who wrote such a definition's rules, where that is known.
+	Drafted map[pageRuleKey]pageRuleAuthor
+	// Approve names the rules on hold the person allows.
+	Approve []pageRuleApproval
+}
+
 // pageRulePlan is what one save does to the page's rule authors.
 type pageRulePlan struct {
+	wsID, slug, userID string
 	// base is the stored spec the decision was made against; the save must
 	// still be replacing exactly that one.
 	base string
-	// refusal is the message for a save that may not go through, or "".
-	refusal string
-	rules   []plannedPageRule
+	// conflict and refusal are the messages for a save that may not go through:
+	// an approval of a rule that is not there, and a right that is missing.
+	conflict, refusal string
+	rules             []plannedPageRule
+	approved          []pageRule
 }
 
 type plannedPageRule struct {
@@ -138,7 +169,7 @@ type plannedPageRule struct {
 	// set: this save decides the author. Otherwise the stored row stands,
 	// unless the record was read from history because no row covers the rule.
 	set bool
-	// onHold: an agent or a routine added the rule; its people are told.
+	// onHold: this save added the rule with nobody to act for; its people are told.
 	onHold bool
 }
 
@@ -150,30 +181,38 @@ type pageRuleRecord struct {
 	fromHistory bool
 }
 
-// authorizePageRules decides, before the transaction opens, whether userID may
-// save doc over the stored spec base ("" for a new page). userID is "" for an
-// agent or a routine: its save goes through, with the rules it adds on hold.
-// panelsSaved says the
-// caller submitted the panel list itself, so that saving it unchanged is a
-// deliberate approval; a rename, a rollback or a publication is not one.
+// authorizePageRules decides, before the transaction opens, whether doc may be
+// saved over the stored spec base ("" for a new page), and for whom each of its
+// rules acts afterwards.
 //
-// The answer is in plan.refusal, so a caller with a more important reason to
-// refuse can give that one first.
+//   - A rule that was there keeps its author.
+//   - A rule a person writes is theirs, and needs their right.
+//   - Any other new rule is on hold.
+//   - A rule on hold that the person approves by name becomes theirs, and needs
+//     the same right as writing it.
+//
+// The answers are in plan.conflict and plan.refusal, so a caller with a more
+// important reason to refuse can give that one first.
 func (h *PageHandler) authorizePageRules(ctx context.Context, wsID string, rec *pageRecord, base string,
-	doc *pages.Document, userID string, panelsSaved bool) (*pageRulePlan, error) {
-	plan := &pageRulePlan{base: base}
-	author := pageRuleAuthor{UserID: userID}
-	rules := pageRulesOf(doc)
-	if len(rules) == 0 {
+	doc *pages.Document, save pageRuleSave) (*pageRulePlan, error) {
+	plan := &pageRulePlan{wsID: wsID, slug: rec.Slug, userID: save.UserID, base: base}
+	if len(save.Approve) > 0 && save.UserID == "" {
+		plan.refusal = pageRuleApprovalForPeople
 		return plan, nil
 	}
-	var stored pages.Document
-	if base != "" {
-		if err := json.Unmarshal([]byte(base), &stored); err != nil {
-			return nil, fmt.Errorf("decode page spec: %w", err)
-		}
+	rules := pageRulesOf(doc)
+	approved, conflict, err := h.checkPageRuleApprovals(ctx, wsID, rules, save.Approve)
+	if err != nil {
+		return nil, err
 	}
-	before := pageRulesOf(&stored)
+	plan.conflict = conflict
+	if len(rules) == 0 || conflict != "" {
+		return plan, nil
+	}
+	before, err := pageRulesOfSpec(base)
+	if err != nil {
+		return nil, err
+	}
 	kept := map[pageRuleKey]bool{}
 	for _, r := range before {
 		kept[r.key()] = true
@@ -182,36 +221,54 @@ func (h *PageHandler) authorizePageRules(ctx context.Context, wsID string, rec *
 	if err != nil {
 		return nil, err
 	}
-	confirms := panelsSaved && reflect.DeepEqual(stored.Metadata, doc.Metadata) && samePagePanels(&stored, doc)
+	me := pageRuleAuthor{UserID: save.UserID}
+	refuse := func(message string) {
+		if plan.refusal == "" {
+			plan.refusal = message
+		}
+	}
 
 	for _, r := range rules {
-		planned := plannedPageRule{pageRule: r, pageRuleRecord: pageRuleRecord{author: author}, set: true}
-		if kept[r.key()] {
+		planned, written := plannedPageRule{pageRule: r, set: true}, false
+		switch {
+		case kept[r.key()]:
 			planned.pageRuleRecord, planned.set = records[r.key()], false
-			if confirms {
-				current, err := h.pageRuleAuthorHolds(ctx, wsID, rec, planned.author, r)
-				if err != nil {
-					return nil, err
-				}
-				if !current {
-					mine, err := h.pageRuleAuthorHolds(ctx, wsID, rec, author, r)
-					if err != nil {
-						return nil, err
-					}
-					if mine {
-						planned.author, planned.set = author, true
-					}
-				}
-			}
-		} else if userID == "" {
-			planned.onHold = true
-		} else {
-			allowed, err := h.pageRuleAuthorHolds(ctx, wsID, rec, author, r)
+		case save.UserID != "" && !save.Existing:
+			planned.author, written = me, true
+			allowed, err := h.pageRuleAuthorHolds(ctx, wsID, rec, me, r)
 			if err != nil {
 				return nil, err
 			}
-			if !allowed && plan.refusal == "" {
-				plan.refusal = pageRuleRefusal(r)
+			if !allowed {
+				refuse(pageRuleRefusal(r))
+			}
+		default:
+			drafted := save.Drafted[r.key()]
+			acts, err := h.pageRuleAuthorHolds(ctx, wsID, rec, drafted, r)
+			if err != nil {
+				return nil, err
+			}
+			if acts {
+				planned.author = drafted
+			} else {
+				planned.onHold = true
+			}
+		}
+		if approved[r.key()] && !written {
+			mine, err := h.pageRuleAuthorHolds(ctx, wsID, rec, me, r)
+			if err != nil {
+				return nil, err
+			}
+			if !mine {
+				refuse(pageRuleApprovalRefusal(r))
+			}
+			acts, err := h.pageRuleAuthorHolds(ctx, wsID, rec, planned.author, r)
+			if err != nil {
+				return nil, err
+			}
+			if mine && !acts {
+				planned.author, planned.set, planned.onHold = me, true, false
+				plan.approved = append(plan.approved, r)
 			}
 		}
 		plan.rules = append(plan.rules, planned)
@@ -219,28 +276,17 @@ func (h *PageHandler) authorizePageRules(ctx context.Context, wsID string, rec *
 	return plan, nil
 }
 
-// samePagePanels compares the panels as an editor sends them back: the SLA goes
-// over the wire in seconds, so 5m and 300s are the same.
-func samePagePanels(a, b *pages.Document) bool {
-	normal := func(d *pages.Document) string {
-		out := pages.Document{Spec: pages.Spec{Panels: append([]pages.PanelSpec(nil), d.Spec.Panels...)}}
-		for i := range out.Spec.Panels {
-			if sla, err := out.Spec.Panels[i].SLADuration(); err == nil {
-				out.Spec.Panels[i].SLA = sla.String()
-			}
-		}
-		return pageArrangementFingerprint(&out)
-	}
-	return normal(a) == normal(b)
-}
-
 // admitPageRules is authorizePageRules for a handler that answers a refusal
 // straight away.
 func (h *PageHandler) admitPageRules(w http.ResponseWriter, r *http.Request, wsID string, rec *pageRecord, base string,
-	doc *pages.Document, userID string, panelsSaved bool) (*pageRulePlan, bool) {
-	plan, err := h.authorizePageRules(r.Context(), wsID, rec, base, doc, userID, panelsSaved)
+	doc *pages.Document, save pageRuleSave) (*pageRulePlan, bool) {
+	plan, err := h.authorizePageRules(r.Context(), wsID, rec, base, doc, save)
 	if err != nil {
 		replyInternalError(w, h.logger, "authorize page rules", err)
+		return nil, false
+	}
+	if plan.conflict != "" {
+		replyError(w, http.StatusConflict, plan.conflict)
 		return nil, false
 	}
 	if plan.refusal != "" {
@@ -304,7 +350,7 @@ func recordPageRules(ctx context.Context, tx *sql.Tx, pageID string, plan *pageR
 			return err
 		}
 	}
-	return nil
+	return auditPageRuleApprovals(ctx, tx, pageID, plan, now)
 }
 
 // ── Who set it ─────────────────────────────────────────────────────────────

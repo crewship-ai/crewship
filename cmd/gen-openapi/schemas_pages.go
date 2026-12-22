@@ -180,6 +180,7 @@ func pagesSchemaCatalog() map[string]DomainSchema {
 	kindMetadata := map[string]any{"type": "string", "enum": []string{"project", "dashboard", "slides", "word", "sheet"}, "description": "Artifact family derived from the authorized code manifest: the current owner's latest code, other readers' current shared pin. Dashboard and Slides classifications require their enabled backends."}
 	sharedMetadata := map[string]any{"type": "integer", "minimum": 1, "description": "Current shared code pin; omitted when nothing has been shared."}
 	page := obj(map[string]any{
+		"rules_on_hold": pageRulesOnHoldSchema("The page's rules that do nothing until a person allows them. Only for a caller who may edit the page, and only on panels they may see; absent when there are none."),
 		"artifact_kind": kindMetadata, "artifact_shared_version": sharedMetadata,
 		"created_by_test": boolean(), "archived": boolean(), "archived_at": timeString(),
 		"has_document":             boolean(),
@@ -282,6 +283,10 @@ func pagesSchemaCatalog() map[string]DomainSchema {
 		"icon":  map[string]any{"type": "string", "description": "The page's icon, a crew icon name. On PATCH an omitted field keeps the stored one and \"\" clears it; a name outside the crew icon registry is refused by name (400)."},
 		"color": map[string]any{"type": "string", "description": "The page's colour, a crew palette key. Same pointer rule as icon; a value outside the palette is refused by name (400)."},
 	})
+
+	patchBody := obj(mergeProps(writeBody["properties"].(map[string]any), map[string]any{
+		"approve_rules": pageApproveRulesSchema("Rules on hold this caller allows, by the values rules_on_hold gave. Needs the same right as writing the rule (403), and a rule that has changed since is a 409; nothing is saved in either case. Rules not named stay on hold, whatever else is saved. A request with nothing else records no version."),
+	}))
 
 	createBody := obj(mergeProps(writeBody["properties"].(map[string]any), map[string]any{
 		"created_by_test": map[string]any{"type": "boolean", "description": "Explicit creation-only QA marker. No naming heuristic or legacy backfill. Human creation only unless server-recorded intent authorizes it."},
@@ -720,7 +725,7 @@ func pagesSchemaCatalog() map[string]DomainSchema {
 			Request: createBody, Response: page,
 		},
 		"PATCH /api/v1/pages/{slug}": {
-			Request: writeBody, Response: page,
+			Request: patchBody, Response: page,
 		},
 		// The single write path (§11). The body IS the payload: there is no
 		// field for a producer, a run id or a timestamp, because those are
@@ -746,6 +751,35 @@ func pagesSchemaCatalog() map[string]DomainSchema {
 			}),
 		},
 	}
+}
+
+// pageRulesOnHoldSchema is a list of rules that wait for somebody to allow them.
+func pageRulesOnHoldSchema(description string) map[string]any {
+	str := func(description string) map[string]any {
+		return map[string]any{"type": "string", "description": description}
+	}
+	return map[string]any{"type": "array", "description": description, "items": map[string]any{
+		"type":     "object",
+		"required": []string{"panel", "rule", "hash", "effect", "reason", "can_approve", "who_can_approve"},
+		"properties": map[string]any{
+			"panel": str("The panel's id."), "panel_title": str("The panel's title, when it has one."),
+			"rule":            map[string]any{"type": "string", "enum": []string{"refresh", "wake", "on_failure", "public"}},
+			"hash":            str("Stands for the rule's current content. Send it back to allow exactly this rule."),
+			"effect":          str("What the rule does once it is allowed, in a sentence."),
+			"reason":          str("Why it does nothing now."),
+			"can_approve":     map[string]any{"type": "boolean", "description": "This caller holds the right the rule needs."},
+			"who_can_approve": str("Who can allow it."),
+		},
+	}}
+}
+
+// pageApproveRulesSchema is the request half: rules named by what was listed.
+func pageApproveRulesSchema(description string) map[string]any {
+	str := map[string]any{"type": "string"}
+	return map[string]any{"type": "array", "description": description, "items": map[string]any{
+		"type": "object", "required": []string{"panel", "rule", "hash"},
+		"properties": map[string]any{"panel": str, "rule": map[string]any{"type": "string", "enum": []string{"refresh", "wake", "on_failure", "public"}}, "hash": str},
+	}}
 }
 
 // mergeProps returns a fresh map holding both property sets; the panel spec is
