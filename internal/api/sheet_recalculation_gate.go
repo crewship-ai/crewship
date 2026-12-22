@@ -440,7 +440,7 @@ func (d *craftNativeDocumentsHTTP) replyCalculation(w http.ResponseWriter, r *ht
 		if len(found.Cells) > 0 {
 			// The address names a sheet of the workbook: content, so an
 			// administrator's look at another person's document is recorded.
-			if !d.auditRead(w, r, entry) {
+			if !d.auditRead(w, r, entry, version) {
 				return
 			}
 			out.Cell = found.Cells[0]
