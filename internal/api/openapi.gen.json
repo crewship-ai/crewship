@@ -160561,7 +160561,7 @@
         "x-crewship-read-only": true
       },
       "post": {
-        "description": "Answer for a Sheet that could not be calculated. retry calculates it again after a failure. A digitally signed workbook is not calculated by itself; calculate_signed does it and saves a new version whose signature is no longer valid, while the signed file stays in its own version. When Crewship cannot calculate some formulas, edit_anyway lets this person edit it in this editor until another formula has no result, and share_anyway lets the page owner share exactly this version. These decisions are recorded in the audit log, a retry is not. Needs Edit rights and the version the state was read for; 403 when share_anyway does not come from the owner, 409 conflict when the Sheet or its state changed.",
+        "description": "Answer for a Sheet that could not be calculated. retry calculates it again after a failure. A digitally signed workbook is not calculated by itself; calculate_signed does it and saves a new version whose signature is no longer valid, while the signed file stays in its own version. When Crewship cannot calculate some formulas, edit_anyway lets this person edit it in this editor until another formula has no result (when a function is unknown, a version whose formulas show #NAME? is saved first and the state is pending until then), and share_anyway lets the page owner share exactly this version. These decisions are recorded in the audit log, a retry is not. Needs Edit rights and the version the state was read for; 403 when share_anyway does not come from the owner, 409 conflict when the Sheet or its state changed.",
         "operationId": "post_api_v1_pages_slug_craft_document_calculation",
         "parameters": [
           {

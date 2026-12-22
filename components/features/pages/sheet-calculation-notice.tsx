@@ -21,8 +21,12 @@ export function useSheetCalculation({source,active,refreshKey,onReady}:{source:R
  const [busy,setBusy]=React.useState(false),[failed,setFailed]=React.useState(false),[round,setRound]=React.useState(0)
  const blocked=React.useRef<SheetCalculation>(undefined),ready=React.useRef(onReady)
  ready.current=onReady
- const take=React.useCallback((next:SheetCalculation,edit:boolean)=>{
+ // The person chose to edit; the server may first have to prepare the file.
+ const wanted=React.useRef(false)
+ const take=React.useCallback((next:SheetCalculation,chosen:boolean)=>{
   setState(next)
+  const edit=chosen||wanted.current
+  wanted.current=edit&&!next.canEdit&&next.state==="pending"
   const before=blocked.current
   // A file that was only checked is the one on screen: nothing to open again.
   const opened=before&&next.canEdit&&!(before.state==="unchecked"&&before.version===next.version)

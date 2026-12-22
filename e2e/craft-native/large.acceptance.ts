@@ -10,7 +10,7 @@ import { createReadStream, statSync } from "node:fs"
 import { fileURLToPath } from "node:url"
 import { expect, test, type Frame, type Page } from "@playwright/test"
 import { loginStorageState } from "../acceptance/prd/auth"
-import { lockButton } from "../acceptance/prd/craft-session/frame"
+import { lockButton, openMore } from "../acceptance/prd/craft-session/frame"
 import * as native from "../acceptance/prd/outage-lostack/native"
 
 function required(key: string) {
@@ -43,9 +43,9 @@ async function checkCell(frame: Frame, expected: string) {
 }
 
 async function download(page: Page, name: RegExp, path: string) {
-  await page.getByTestId("craft-status-bar").getByRole("button", { name: "More", exact: true }).click()
+  await openMore(page)
   const pending = page.waitForEvent("download")
-  await page.getByRole("menuitem", { name }).click()
+  await page.getByRole("menuitem", { name }).click({ timeout: 30_000 })
   await (await pending).saveAs(path)
 }
 

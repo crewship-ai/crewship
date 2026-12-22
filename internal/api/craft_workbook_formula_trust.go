@@ -6,6 +6,8 @@ import (
 	"encoding/xml"
 	"io"
 	"strings"
+
+	"github.com/crewship-ai/crewship/internal/sheetresults"
 )
 
 // craftComputedFunctionList mirrors the functions the pinned GridCraft engine calculates
@@ -20,13 +22,53 @@ var craftComputedFunctionList string
 
 const craftComputedFunctionsSHA256 = "f3cd9a141d391752b153788663c808bffd04e7b62c5a1f2fea088dc6f512ff94"
 
-var craftComputedFunctions = func() map[string]bool {
+var craftComputedFunctions = craftFunctionSet(craftComputedFunctionList)
+
+// craftExcelFunctionList mirrors EXCEL_FUNCTIONS of the pinned GridCraft engine
+// (crates/calc/src/held.rs in tools/craft-components/patches/gridcraft-wasi.patch): of those
+// it does not calculate, it keeps the result a file brings. TestCraftExcelFunctionsMirrorTheEngine
+// compares the two.
+//
+//go:embed craft_workbook_excel_functions.txt
+var craftExcelFunctionList string
+
+const craftExcelFunctionsSHA256 = "3575cf2257a484e984ba670985c19ed8be9d40f0546e977a53c6eb1bf730d8d4"
+
+var craftExcelFunctions = craftFunctionSet(craftExcelFunctionList)
+
+func craftFunctionSet(list string) map[string]bool {
 	out := map[string]bool{}
-	for _, name := range strings.Split(strings.TrimSpace(craftComputedFunctionList), "\n") {
+	for _, name := range strings.Split(strings.TrimSpace(list), "\n") {
 		out[name] = true
 	}
 	return out
-}()
+}
+
+// craftKnownFunction says whether the engine has a result for a formula that calls name,
+// its own or the one the file brings. It answers #NAME? for any other function: a macro, an
+// add-in, another program, a typing mistake.
+func craftKnownFunction(name string) bool {
+	if craftComputedFunction(name) {
+		return true
+	}
+	switch name = craftFunctionName(name); name {
+	case "SINGLE", "ANCHORARRAY": // how a file spells the operators @ and #
+		return true
+	case "__XLUDF.DUMMYFUNCTION": // Google Sheets stores the result beside it, in an IFERROR
+		return true
+	}
+	return craftExcelFunctions[name] || strings.HasPrefix(name, "_XLPM.")
+}
+
+// CraftFormulaKnown says whether every function a formula calls is a known one.
+func CraftFormulaKnown(text string, _ bool) bool {
+	for _, name := range sheetresults.Calls(text) {
+		if !craftKnownFunction(name) {
+			return false
+		}
+	}
+	return true
+}
 
 // craftFormulaCacheErrors are the errors a formula's cached result may hold when it changes.
 // #NAME? is left out: an unchanged formula that turns into it calls something Excel has and
@@ -37,16 +79,17 @@ var craftFormulaCacheErrors = map[string]bool{
 
 // craftComputedFunction says whether the engine calculates the function a formula spells
 // as name (any case, with or without the _xlfn. and _xlws. prefixes Excel writes).
-func craftComputedFunction(name string) bool {
+func craftComputedFunction(name string) bool { return craftComputedFunctions[craftFunctionName(name)] }
+
+func craftFunctionName(name string) string {
 	name = strings.ToUpper(name)
 	for {
 		trimmed := strings.TrimPrefix(strings.TrimPrefix(name, "_XLFN."), "_XLWS.")
 		if trimmed == name {
-			break
+			return name
 		}
 		name = trimmed
 	}
-	return craftComputedFunctions[name]
 }
 
 // CraftFormulaComputed says whether a recalculation of formula (its file text, without
