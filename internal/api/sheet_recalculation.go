@@ -35,7 +35,10 @@ const (
 	sheetRecalculationAttempts = 3
 	sheetRecalculationRetry    = time.Minute
 	// A Sheet somebody is editing is looked at again soon; nothing is calculated for that.
-	sheetRecalculationWait  = 5 * time.Second
+	sheetRecalculationWait = 5 * time.Second
+	// How long nobody has saved from a chat before a Sheet with formulas Crewship
+	// cannot calculate is calculated again. A chat editor holds no edit lease.
+	sheetRecalculationQuiet = time.Minute
 	sheetRecalculationSweep = time.Hour
 	// A full queue drops the request; the next one for the same Sheet asks again.
 	sheetRecalculationQueue = 256
@@ -310,6 +313,14 @@ func (p *sheetRecalculations) recalculate(ctx context.Context, job sheetRecalcul
 		if err := possible(); err != nil {
 			return nil, err
 		}
+		// Only such a file is saved from while it waits, after "Edit anyway".
+		editing, err := p.savedInChat(ctx, job.scope, time.Now().Add(-sheetRecalculationQuiet))
+		if err != nil {
+			return nil, err
+		}
+		if editing {
+			return nil, errSheetRecalculationWait
+		}
 	}
 	var version int64
 	var file []byte
@@ -351,6 +362,16 @@ func (p *sheetRecalculations) recalculate(ctx context.Context, job sheetRecalcul
 		return nil, errSheetRecalculationInvalid
 	}
 	return written.Kept, quiesce.Do(ctx, func(ctx context.Context) error { return p.save(ctx, store, job, version, out, written, signed) })
+}
+
+// savedInChat reports whether a person saved the current version from a chat
+// after since.
+func (p *sheetRecalculations) savedInChat(ctx context.Context, scope mooring.EditLeaseScope, since time.Time) (saved bool, err error) {
+	err = p.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM artifact_version_heads h
+		JOIN craft_version_ops o ON o.workspace_id=h.workspace_id AND o.page_id=h.page_id AND o.version=h.latest_version
+		WHERE h.workspace_id=? AND h.page_id=? AND o.actor_kind='human' AND o.chat_id<>'' AND o.created_at>?)`,
+		scope.WorkspaceID, scope.ArtifactID, tsformat.Format(since)).Scan(&saved)
+	return saved, err
 }
 
 // signatureBroken reports whether a version with this file was already saved
