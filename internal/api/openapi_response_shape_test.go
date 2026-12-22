@@ -113,6 +113,7 @@ var responseShapeContracts = []struct {
 	{name: "NativeCraftVersionList", pointer: "/components/schemas/NativeCraftVersionList", value: craftNativeVersionsResponse{}},
 	{name: "NativeCraftWorkbookImportStatus", pointer: "/components/schemas/NativeCraftWorkbookImportStatus", value: craftNativeImportStatusResponse{}},
 	{name: "NativeCraftOperations", pointer: "/components/schemas/NativeCraftOperations", value: craftOperationsResponse{}},
+	{name: "NativeCraftSheetCalculation", pointer: "/components/schemas/NativeCraftSheetCalculation", value: craftSheetCalculationResponse{}},
 	{name: "NativeCraftUndoReceipt", pointer: "/components/schemas/NativeCraftUndoReceipt", value: craftUndoReceipt{}},
 	{name: "NativeCraftVersionDocument", pointer: "/components/schemas/NativeCraftVersionDocument", value: craftNativeVersionDocumentResponse{}},
 	{name: "NativeCraftVersion", pointer: "/components/schemas/NativeCraftVersion", value: craftNativeVersionResponse{}},
