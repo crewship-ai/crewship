@@ -38,6 +38,7 @@ GET /api/v1/pages/{slug}/craft/document/operations  editor replays the saved ope
 GET /api/v1/pages/{slug}/craft/document/undo         the agent change card reads the saved undo result
 POST /api/v1/pages/{slug}/craft/document/undo        the edit-lease holder reverses an operation from the agent change card
 GET /api/v1/pages/{slug}/craft/document/export.xlsx editor download; the CLI reads workbook bytes through craft version
+GET /api/v1/pages/{slug}/preview                   small prepared picture data for library cards in the browser; the CLI reads a table's content through craft version
 POST /api/v1/pages/{slug}/craft/document/migrate-workbook  editor startup calls this automatically on first open; the CLI exposes the original through craft original-workbook
 
 # --- Pre-existing gaps: authenticated routes with no command when this gate was
