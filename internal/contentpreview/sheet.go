@@ -33,8 +33,11 @@ const (
 
 	sheetRows     = 12
 	sheetColumns  = 6
-	sheetCellText = 80 // characters
-	sheetPart     = 16 << 20
+	sheetCellText = 80       // characters
+	sheetPart     = 16 << 20 // the worksheet and the shared strings
+	stylesPart    = 4 << 20
+	formatLength  = 255     // of one number format
+	bookPart      = 1 << 20 // the workbook's own list of sheets, and its links
 )
 
 var (
@@ -94,7 +97,8 @@ func (c contextReader) ReadAt(p []byte, off int64) (int, error) {
 }
 
 func renderSheet(source io.ReaderAt, size int64) (*Sheet, error) {
-	if _, err := craftsession.CheckArchiveAt(source, size, craftsession.ArchiveLimits{}); err != nil {
+	// Only the parts of the first sheet are read below, each with its own limit.
+	if _, err := craftsession.CheckArchiveAt(source, size, craftsession.ArchiveLimits{DirectoryOnly: true}); err != nil {
 		if errors.Is(err, craftsession.ErrTooLarge) {
 			return nil, ErrTooLarge
 		}
@@ -138,59 +142,6 @@ func renderSheet(source io.ReaderAt, size int64) (*Sheet, error) {
 	return &Sheet{Sheet: clip(book.name, 31), Rows: rows[:height], Truncated: truncated}, nil
 }
 
-// openPart returns a decoder over at most sheetPart decompressed bytes. The
-// limit is on what is read, not on what the part declares.
-func openPart(f *zip.File) (*xml.Decoder, *limitedPart, error) {
-	rc, err := f.Open()
-	if err != nil {
-		return nil, nil, ErrInvalid
-	}
-	part := &limitedPart{rc: rc, left: sheetPart}
-	return xml.NewDecoder(part), part, nil
-}
-
-type limitedPart struct {
-	rc       io.ReadCloser
-	left     int
-	exceeded bool
-}
-
-func (l *limitedPart) Read(p []byte) (int, error) {
-	if l.left <= 0 {
-		l.exceeded = true
-		return 0, ErrTooLarge
-	}
-	if len(p) > l.left {
-		p = p[:l.left]
-	}
-	n, err := l.rc.Read(p)
-	l.left -= n
-	return n, err
-}
-
-// fail names why decoding stopped: the limit, or a damaged part.
-func (l *limitedPart) fail() error {
-	if l.exceeded {
-		return ErrTooLarge
-	}
-	return ErrInvalid
-}
-
-func decodePart(f *zip.File, into any) error {
-	if f == nil {
-		return ErrInvalid
-	}
-	d, part, err := openPart(f)
-	if err != nil {
-		return err
-	}
-	defer part.rc.Close()
-	if err := d.Decode(into); err != nil {
-		return part.fail()
-	}
-	return nil
-}
-
 type workbookParts struct {
 	name                  string
 	sheet, shared, styles *zip.File // shared and styles may be missing
@@ -218,10 +169,10 @@ func openWorkbook(parts map[string]*zip.File) (out workbookParts, err error) {
 			Mode   string `xml:"TargetMode,attr"`
 		} `xml:"Relationship"`
 	}
-	if err = decodePart(parts["xl/workbook.xml"], &workbook); err != nil {
+	if err = decodePart(parts["xl/workbook.xml"], bookPart, &workbook); err != nil {
 		return out, err
 	}
-	if err = decodePart(parts["xl/_rels/workbook.xml.rels"], &links); err != nil {
+	if err = decodePart(parts["xl/_rels/workbook.xml.rels"], bookPart, &links); err != nil {
 		return out, err
 	}
 	out.date1904 = workbook.Properties.Date1904 == "1" || workbook.Properties.Date1904 == "true"
@@ -269,7 +220,7 @@ type grid [sheetRows][sheetColumns]cell
 // readCells reads the corner and stops at the first row below it, so a long
 // sheet costs no more than a short one.
 func readCells(f *zip.File) (*grid, bool, error) {
-	d, part, err := openPart(f)
+	d, part, err := openPart(f, sheetPart)
 	if err != nil {
 		return nil, false, err
 	}
@@ -309,7 +260,7 @@ func readCells(f *zip.File) (*grid, bool, error) {
 				column = n
 			}
 			var stored struct {
-				Value  *string  `xml:"v"`
+				Value  cellText `xml:"v"`
 				Inline richText `xml:"is"`
 			}
 			if err := d.DecodeElement(&stored, &start); err != nil {
@@ -318,8 +269,8 @@ func readCells(f *zip.File) (*grid, bool, error) {
 			value := cell{kind: attribute(start, "t"), shared: -1}
 			if value.kind == "inlineStr" {
 				value.value = stored.Inline.text()
-			} else if stored.Value != nil {
-				value.value = *stored.Value
+			} else {
+				value.value = string(stored.Value)
 			}
 			if value.value == "" {
 				continue // only a format
@@ -347,22 +298,58 @@ func readCells(f *zip.File) (*grid, bool, error) {
 	}
 }
 
+// keptText is how much of one text is kept: enough for clip to see that more
+// was there.
+const keptText = 8*sheetCellText*utf8.UTFMax + utf8.UTFMax
+
+// cellText is the start of an element's own text. The decoder would first join
+// all of it, however many pieces it comes in.
+type cellText string
+
+func (t *cellText) UnmarshalXML(d *xml.Decoder, _ xml.StartElement) error {
+	var kept []byte
+	for {
+		token, err := d.Token()
+		if err != nil {
+			return err
+		}
+		switch token := token.(type) {
+		case xml.CharData:
+			kept = append(kept, token[:min(len(token), keptText-len(kept))]...)
+		case xml.StartElement:
+			if err := d.Skip(); err != nil {
+				return err
+			}
+		case xml.EndElement:
+			*t = cellText(kept)
+			return nil
+		}
+	}
+}
+
 // richText is a string item: plain text, or runs with formatting. Phonetic
 // hints (rPh) are not part of the text.
 type richText struct {
-	Text string `xml:"t"`
-	Runs []struct {
-		Text string `xml:"t"`
-	} `xml:"r"`
+	Text cellText `xml:"t"`
+	Runs textRuns `xml:"r"`
 }
 
-func (t richText) text() string {
-	var b strings.Builder
-	b.WriteString(t.Text)
-	for _, run := range t.Runs {
-		b.WriteString(run.Text)
+func (t richText) text() string { return string(t.Text) + string(t.Runs) }
+
+// textRuns joins the text of all runs of one string, as far as a cell can show
+// it, instead of keeping every run.
+type textRuns []byte
+
+// UnmarshalXML adds one run; the decoder calls it for each of them.
+func (t *textRuns) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error {
+	var run struct {
+		Text cellText `xml:"t"`
 	}
-	return b.String()
+	if err := d.DecodeElement(&run, &start); err != nil {
+		return err
+	}
+	*t = append(*t, run.Text[:min(len(run.Text), keptText-len(*t))]...)
+	return nil
 }
 
 // resolveSharedStrings reads the shared strings only as far as the last one
@@ -382,7 +369,7 @@ func resolveSharedStrings(f *zip.File, cells *grid) error {
 	if f == nil {
 		return ErrInvalid
 	}
-	d, part, err := openPart(f)
+	d, part, err := openPart(f, sheetPart)
 	if err != nil {
 		return err
 	}
@@ -402,8 +389,9 @@ func resolveSharedStrings(f *zip.File, cells *grid) error {
 			if err := d.DecodeElement(&item, &start); err != nil {
 				return part.fail()
 			}
+			text := item.text()
 			for _, at := range users {
-				at.value = item.text()
+				at.value = text
 			}
 			delete(wanted, index)
 		} else if err := d.Skip(); err != nil {
@@ -428,7 +416,7 @@ func readFormats(f *zip.File, cells *grid) map[int]string {
 	if f == nil || len(wanted) == 0 {
 		return nil
 	}
-	d, part, err := openPart(f)
+	d, part, err := openPart(f, stylesPart)
 	if err != nil {
 		return nil
 	}
@@ -455,7 +443,11 @@ func readFormats(f *zip.File, cells *grid) map[int]string {
 			list = name
 		case list == "numFmts" && name == "numFmt":
 			if id, err := strconv.Atoi(attribute(start, "numFmtId")); err == nil {
-				custom[id] = attribute(start, "formatCode")
+				code := attribute(start, "formatCode")
+				if len(code) > formatLength {
+					code = "" // shows the plain number, as the long one would
+				}
+				custom[id] = code
 			}
 		case list == "cellXfs" && name == "xf":
 			if wanted[index] {
@@ -495,15 +487,21 @@ func (c cell) display(formats map[int]string, date1904 bool) string {
 	return clip(c.value, sheetCellText)
 }
 
+// clipBytes bounds the work on a very long cell; one character has at most
+// four bytes.
+func clipBytes(n int) int { return 8 * n * utf8.UTFMax }
+
 // clip makes one line of printable text of at most n characters.
 func clip(s string, n int) string {
-	// Bound the work on a very long cell; one character has at most four bytes.
-	if limit := 8 * n * utf8.UTFMax; len(s) > limit {
+	if limit := clipBytes(n); len(s) > limit {
 		s = strings.ToValidUTF8(s[:limit], "")
 	}
 	s = strings.Join(strings.Fields(strings.Map(func(r rune) rune {
-		if unicode.IsControl(r) {
+		switch {
+		case unicode.IsControl(r):
 			return ' '
+		case r >= 0x202A && r <= 0x202E, r >= 0x2066 && r <= 0x2069:
+			return -1 // would reorder the text around it
 		}
 		return r
 	}, s)), " ")

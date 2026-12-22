@@ -47,6 +47,10 @@ type ArchiveLimits struct {
 	// MaxPartElements is the engine's per-part XML element cap (1 000 000 in
 	// gridcraft 0.12.1); a part with more is cut short without a warning.
 	MaxPartElements int64
+	// DirectoryOnly leaves the worksheet parts unread: the report has no cell,
+	// formula or element counts and their limits do not apply. For a caller that
+	// limits what it reads itself.
+	DirectoryOnly bool
 }
 
 func (l ArchiveLimits) resolved() ArchiveLimits {
@@ -165,6 +169,9 @@ func CheckArchiveAt(r io.ReaderAt, size int64, lim ArchiveLimits) (*ArchiveRepor
 	}
 	rep.UncompressedBytes = total
 	for _, f := range zr.File {
+		if lim.DirectoryOnly {
+			break
+		}
 		if !strings.HasPrefix(f.Name, "xl/worksheets/") || !strings.HasSuffix(f.Name, ".xml") {
 			continue
 		}

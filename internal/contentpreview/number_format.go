@@ -55,7 +55,7 @@ func formatNumber(v float64, code string, date1904 bool) (text string, ok bool) 
 			text, ok = "", false
 		}
 	}()
-	if code == "" || len(code) > 255 {
+	if code == "" || len(code) > formatLength {
 		return "", false
 	}
 	sections := parseFormat(code)
