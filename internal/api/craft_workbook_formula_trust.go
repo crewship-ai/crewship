@@ -49,7 +49,7 @@ func craftComputedFunction(name string) bool {
 	return craftComputedFunctions[name]
 }
 
-// craftFormulaComputed says whether a recalculation of formula (its file text, without
+// CraftFormulaComputed says whether a recalculation of formula (its file text, without
 // "=") can be trusted to replace the result the file holds: every function it calls is one
 // the engine calculates, it calls no expression result, and when it reads a defined name,
 // namesComputed says every defined name of the workbook passes the same test.
@@ -58,7 +58,7 @@ func craftComputedFunction(name string) bool {
 // not run the formula; it accepts a new cached result only where the engine, which does,
 // would have written one. Anything this scanner does not recognize counts as untrusted, so
 // such a cell keeps its cached bytes.
-func craftFormulaComputed(text string, namesComputed bool) bool {
+func CraftFormulaComputed(text string, namesComputed bool) bool {
 	previous := byte(0) // the last character that is not a space, outside literals
 	for i := 0; i < len(text); {
 		c := text[i]
@@ -209,7 +209,7 @@ func craftFormulaReferenceWord(word string) bool {
 }
 
 // craftWorkbookNamesComputed says whether every defined name of the workbook part passes
-// craftFormulaComputed. An unreadable part counts as untrusted.
+// CraftFormulaComputed. An unreadable part counts as untrusted.
 func craftWorkbookNamesComputed(part *zip.File) bool {
 	if part == nil || part.UncompressedSize64 > 16<<20 {
 		return false
@@ -243,7 +243,7 @@ func craftWorkbookNamesComputed(part *zip.File) bool {
 			}
 		case xml.EndElement:
 			if text != nil {
-				if !craftFormulaComputed(strings.TrimPrefix(strings.TrimSpace(text.String()), "="), true) {
+				if !CraftFormulaComputed(strings.TrimPrefix(strings.TrimSpace(text.String()), "="), true) {
 					return false
 				}
 				text = nil

@@ -7,6 +7,7 @@ import (
 	"io"
 	"maps"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -266,5 +267,90 @@ func TestBlocks(t *testing.T) {
 	want := []Block{{"A1:C2", 1, 1}, {"A9", 1, 9}, {"XFD9", 16384, 9}, {"B10", 2, 10}}
 	if !reflect.DeepEqual(got, want) || Blocks(nil, 6) != nil {
 		t.Fatalf("%v", got)
+	}
+}
+
+// uncalculated lists the cells of A1:Z30 on the first sheet that cannot be
+// trusted, when BAD is the one function nobody knows.
+func uncalculated(t *testing.T, file []byte, without ...string) string {
+	t.Helper()
+	test, err := Uncalculated(t.Context(), file, func(formula string, names bool) bool {
+		return !strings.Contains(formula, "BAD(") && (names || !strings.Contains(formula, "Rate"))
+	}, func(_, ref string) bool { return slices.Contains(without, ref) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out []string
+	for row := 1; row <= 30; row++ {
+		for column := 1; column <= 26; column++ {
+			if ref := address(column, row); test("Q4 & more", ref) {
+				out = append(out, ref)
+			}
+		}
+	}
+	return strings.Join(out, " ")
+}
+
+func TestUncalculatedFollowsReferences(t *testing.T) {
+	for formula, reads := range map[string]bool{
+		`A1`: true, `$A$1+1`: true, `a1`: true, `SUM(A1:A9)`: true, `SUM($A:$B)`: true, `SUM(1:3)`: true, `SUM(A1:XFD1048576)`: true,
+		`IFERROR(A1,0)`: true, `'Q4 &amp; more'!A1`: true, `SUMIF(D1:E1,1,Z1)`: false, `SUMIF(D1:D3,1,A1)`: true, `A2`: false, `B1+$B$2`: false,
+		`SUM(A2:A9)`: false, `SUM(B:C)`: false, `"A1"`: false, `"a""A1"`: false, `Total`: true, `Rate*2`: false, `Q4!A1`: true,
+		// It is not worked out what these read.
+		`INDIRECT("A"&amp;1)`: true, `OFFSET(B1,0,-1)`: true, `SUM(B1:INDEX(B1:B9,2))`: true, `SUM(Table1[Qty])`: true, `[1]Data!B1`: true,
+		`SUM('Q4 &amp; more:Chart'!B1)`: true, `Missing`: true, `Moving`: true, `Twice`: true, `_xlfn.MAP(B1:B2,_xleta.INDIRECT)`: true,
+		// Nothing outside a formula's own words.
+		`1.5E+10*TRUE`: false, `{1,2;"x",#N/A}`: false, `_xlfn.LET(_xlpm.x,B1,_xlpm.x*2)`: false, `LOG10(B1)`: false, `#REF!+B1`: false, `B1#`: false, `A1#`: true, `NOW()`: false,
+	} {
+		file := testFile(t, `<definedNames><definedName name="Total">'Q4 &amp; more'!$A$1:$A$2</definedName><definedName name="Rate">0.2</definedName><definedName name="Moving">'Q4 &amp; more'!B1</definedName><definedName name="Twice">1</definedName><definedName name="Twice" localSheetId="0">2</definedName></definedNames>`,
+			`<row r="1"><c r="A1"><f>IFERROR(BAD(C1),0)</f></c></row><row r="20"><c r="T20"><f>`+formula+`</f></c><c r="U20"><f>T20</f></c></row>`)
+		want := "A1"
+		if reads {
+			want = "A1 T20 U20"
+		}
+		if got := uncalculated(t, file); got != want {
+			t.Errorf("%s: %q, want %q", formula, got, want)
+		}
+	}
+}
+
+func TestUncalculatedCells(t *testing.T) {
+	const names = `<definedNames><definedName name="Rate">BAD(1)</definedName></definedNames>`
+	for name, tc := range map[string]struct {
+		calc, cells, want string
+		without           []string
+	}{
+		"everything known": {cells: `<row r="1"><c r="A1"><f>IFERROR(B1/C1,0)</f></c><c r="B1"><f>INDIRECT("A1")</f></c><c r="C1"><f>SUM(Table1[Qty])</f></c></row>`},
+		// B2 and B3 are copies of B1 one and two rows down.
+		"shared":         {cells: `<row r="1"><c r="B1"><f t="shared" ref="B1:B3" si="0">A1+$C$9</f></c></row><row r="2"><c r="A2"><f>BAD(1)</f></c><c r="B2"><f t="shared" si="0"/></c></row><row r="3"><c r="B3"><f t="shared" si="0"/></c></row>`, want: "A2 B2"},
+		"shared unknown": {cells: `<row r="1"><c r="B1"><f t="shared" ref="B1:B2" si="0">BAD(A1)</f></c></row><row r="2"><c r="B2"><f t="shared" si="0"/></c></row>`, want: "B1 B2"},
+		"array":          {cells: `<row r="1"><c r="A1"><f t="array" ref="A1:A3">BAD(D1:D3)</f></c><c r="B1"><f>A3</f></c></row><row r="3"><c r="A3"/></row>`, want: "A1 B1 A2 A3"},
+		"a chain":        {cells: `<row r="1"><c r="A1"><f>B1</f></c><c r="B1"><f>C1</f></c><c r="C1"><f>SUM(D1:D30)</f></c><c r="E1"><f>D1</f></c></row><row r="9"><c r="D9"><f>BAD(1)</f></c></row>`, want: "A1 B1 C1 D9"},
+		"a circle":       {cells: `<row r="1"><c r="A1"><f>B1+BAD(1)</f></c><c r="B1"><f>A1</f></c></row>`, want: "A1 B1"},
+		"no result":      {cells: `<row r="1"><c r="A1"><f>1+1</f></c><c r="B1"><f>IFERROR(A1,0)</f></c><c r="C1"><f>2</f></c></row>`, without: []string{"A1"}, want: "A1 B1"},
+		"unknown name":   {calc: names, cells: `<row r="1"><c r="A1"><f>IFERROR(Rate,0)</f></c><c r="B1"><f>2</f></c></row>`, want: "A1"},
+	} {
+		if got := uncalculated(t, testFile(t, tc.calc, tc.cells), tc.without...); got != tc.want {
+			t.Errorf("%s: %q, want %q", name, got, tc.want)
+		}
+	}
+}
+
+// A running total over a column of formulas nobody can calculate.
+func TestUncalculatedLargeWorkbook(t *testing.T) {
+	var cells strings.Builder
+	const rows = 10000
+	for row := 1; row <= rows; row++ {
+		fmt.Fprintf(&cells, `<row r="%[1]d"><c r="A%[1]d"><f>BAD(%[1]d)</f></c><c r="B%[1]d"><f>SUM(A$1:A%[1]d)</f></c><c r="C%[1]d"><f>SUM(D$1:D%[1]d)</f></c></row>`, row)
+	}
+	start := time.Now()
+	test, err := Uncalculated(t.Context(), testFile(t, "", cells.String()), func(f string, _ bool) bool { return !strings.HasPrefix(f, "BAD") }, func(string, string) bool { return false })
+	if err != nil || !test("Q4 & more", "B10000") || test("Q4 & more", "C10000") {
+		t.Fatal(err)
+	}
+	if took := time.Since(start); took > 20*time.Second {
+		t.Fatalf("took %s", took)
+	} else {
+		t.Log(took)
 	}
 }
