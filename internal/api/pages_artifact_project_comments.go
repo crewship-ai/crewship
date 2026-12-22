@@ -53,6 +53,14 @@ func artifactProjectAuthorKind(actor string) string {
 	return "human"
 }
 
+// artifactAnchorUnread are the elements whose text is not part of an anchor:
+// the browser preview removes them or never shows their text (UNREAD in
+// element-select.ts), so its quote cannot contain it.
+var artifactAnchorUnread = map[string]bool{
+	"script": true, "style": true, "noscript": true, "iframe": true, "template": true, "noembed": true,
+	"noframes": true, "xmp": true, "plaintext": true, "foreignobject": true, "annotation-xml": true,
+}
+
 // The first pilot accepts stable element IDs. A positional or ambiguous anchor
 // requires clarification instead of guessing at a different element.
 func artifactProjectAnchor(content []byte, selector, quote string) bool {
@@ -89,7 +97,7 @@ func artifactProjectAnchor(content []byte, selector, quote string) bool {
 		if n.Type == html.TextNode {
 			text.WriteString(n.Data)
 		}
-		if n.Type == html.ElementNode && (n.Data == "script" || n.Data == "style") {
+		if n.Type == html.ElementNode && artifactAnchorUnread[strings.ToLower(n.Data)] {
 			return
 		}
 		for c := n.FirstChild; c != nil; c = c.NextSibling {

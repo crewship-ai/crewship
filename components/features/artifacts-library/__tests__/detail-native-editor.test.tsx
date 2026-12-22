@@ -20,7 +20,7 @@ vi.mock("@/components/features/pages/native-craft-editor-host", () => ({
 }))
 vi.mock("@/components/features/pages/native-craft-preview", () => ({ NativeCraftPreview: () => <div data-testid="native-preview" /> }))
 vi.mock("../page-content", () => ({ ArtifactPageContent: () => <div data-testid="page-content" /> }))
-vi.mock("@/components/features/chat/artifact-context/projects/use-artifact-project-data", () => ({ useArtifactProjectsAvailable: () => false }))
+vi.mock("@/components/features/chat/artifact-context/projects/use-artifact-project-data", () => ({ useArtifactProjectsAvailable: () => false, useArtifactProjectSnapshot: () => ({ data: undefined, error: null }) }))
 vi.mock("@/hooks/use-auth", () => ({ useSessionSafe: () => ({ status: "authenticated", data: { user: { id: state.userId } } }) }))
 vi.mock("@/hooks/use-document-viewer-read", () => ({
   useDocumentViewerRead: () => ({ scopeKey: "k", refresh: vi.fn(), read: state.read === "ready" ? { status: "ready", title: "Brief", content: { schema: 3, rev: 2, content: { type: "doc" } } } : { status: state.read } }),

@@ -1,6 +1,6 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
-import { afterEach, expect, it, vi } from "vitest"
+import { afterEach, beforeEach, expect, it, vi } from "vitest"
 import { CREATE_SCHEMA } from "@/lib/documents/contracts"
 
 const state = vi.hoisted(() => ({ available: true, advertised: true, fetch: vi.fn() }))
@@ -22,7 +22,11 @@ vi.mock("@/hooks/use-page-folders", () => ({
   usePageFolderMutations: () => ({ addPage: { mutateAsync: vi.fn() } }),
 }))
 
+import { artifactKind } from "@/components/features/chat/artifact-context/new-artifact/artifact-kinds"
 import { NewArtifactDialog } from "../new-artifact-dialog"
+
+// Docs is parked: nothing offers it. Its creation code stays, so it stays tested.
+beforeEach(() => { vi.spyOn(artifactKind("docs"), "live").mockImplementation(c => c.docs === true) })
 
 afterEach(() => { cleanup(); state.fetch.mockReset(); state.available = true; state.advertised = true })
 

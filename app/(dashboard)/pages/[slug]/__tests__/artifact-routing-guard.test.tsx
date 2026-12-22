@@ -19,10 +19,9 @@ vi.mock("@/hooks/use-pages", () => ({ usePage: (...args: unknown[]) => {
   return { loading: state.loading, accessDenied: state.denied, error: state.denied ? "denied" : state.error, page: { artifactKind: state.kind }, raw: state.rawKind ? { artifact_kind: state.rawKind } : null }
 } }))
 import { PageDetailClient } from "../page-client"
-beforeEach(() => { state.kind = undefined; state.rawKind = undefined; state.error = null; state.loading = false; state.denied = false; state.query = ""; state.workspace = "real-owner-workspace"; state.slug = "ordinary-demo-owner-page"; state.read.mockClear(); vi.stubEnv("NEXT_PUBLIC_CHAT_ARTIFACT_PROJECTS", "true") })
-afterEach(() => { cleanup(); vi.unstubAllEnvs() })
-it.each(["false", "true"])("flag=%s Back URL change retains the original dirty editor until its existing guard asks", flag => {
-  vi.stubEnv("NEXT_PUBLIC_CHAT_ARTIFACT_PROJECTS", flag)
+beforeEach(() => { state.kind = undefined; state.rawKind = undefined; state.error = null; state.loading = false; state.denied = false; state.query = ""; state.workspace = "real-owner-workspace"; state.slug = "ordinary-demo-owner-page"; state.read.mockClear() })
+afterEach(() => { cleanup() })
+it("Back URL change retains the original dirty editor until its existing guard asks", () => {
   window.history.replaceState(null, "", "/pages/ordinary-demo-owner-page?mode=edit")
   const view = render(<PageDetailClient />)
   fireEvent.click(screen.getByRole("button", { name: "Make dirty" }))

@@ -3376,9 +3376,10 @@ upgrade, 401 unauthenticated, 403 invalid origin or scope, 404 unavailable Page,
 500 internal failure, 503 engine unavailable. Invalid protocol messages or
 revoked authority close the socket with code 1008.
 
-## Dashboard JSON collections (disabled by default)
+## Dashboard JSON collections
 
-These routes require both `artifact_projects` and `artifact_dashboard_data`.
+These routes require both `artifact_projects` and `artifact_dashboard_data`,
+which are on by default.
 Select the workspace with `workspace_id`; `{slug}` also accepts `@page_id`.
 
 | Method | Route | Request / result |
@@ -3539,9 +3540,10 @@ decided by the interactive runtime switches, not by the profile.
 
 ### Authored Slides and PDF export
 
-The `artifact_slides` workspace flag is disabled by default and requires
-`artifact_projects`. `CREWSHIP_ARTIFACT_SLIDES_ENABLED=true` enables the backend
-explicitly; the separate build-time UI flag is `NEXT_PUBLIC_ARTIFACT_SLIDES=true`.
+Reading and exporting a stored deck needs only `artifact_projects`. Creating a
+new one also needs the `artifact_slides` workspace flag, off by default, or
+`CREWSHIP_ARTIFACT_SLIDES_ENABLED=true`; otherwise the create answers
+`403 artifact_slides_disabled`.
 The existing artifact VersionStore and CommentQueue retain code, sharing pins,
 restores and anchored comments. No native Slides editor or storage is created.
 

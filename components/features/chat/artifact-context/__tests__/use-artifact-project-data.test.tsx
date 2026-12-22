@@ -1,12 +1,11 @@
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import type { ReactNode } from "react"
-import { afterEach, beforeEach, expect, it, vi } from "vitest"
+import { afterEach, expect, it, vi } from "vitest"
 import { createArtifactMockServer } from "../projects/mock-server"
 import { useArtifactProjectMutations, useArtifactProjectsAvailable, useArtifactProjectSnapshot } from "../projects/use-artifact-project-data"
 
-beforeEach(() => { vi.stubEnv("NEXT_PUBLIC_CHAT_ARTIFACT_PROJECTS", "true") })
-afterEach(() => { cleanup(); vi.unstubAllEnvs(); vi.restoreAllMocks() })
+afterEach(() => { cleanup(); vi.restoreAllMocks() })
 const wrap = ({ children }: { children: ReactNode }) => <QueryClientProvider client={new QueryClient()}>{children}</QueryClientProvider>
 const files = [{ path: "index.html", content: "<h1 id=t>Hi</h1>", media_type: "text/html" }]
 
@@ -28,15 +27,6 @@ it("availability turns true only after the server confirms", async () => {
   serve()
   const { result } = renderHook(() => useArtifactProjectsAvailable("w"), { wrapper: wrap })
   await waitFor(() => expect(result.current).toBe(true))
-})
-
-it("with the flag off availability is never requested", async () => {
-  vi.stubEnv("NEXT_PUBLIC_CHAT_ARTIFACT_PROJECTS", "false")
-  const { spy } = serve()
-  const off = renderHook(() => useArtifactProjectsAvailable("w"), { wrapper: wrap })
-  await new Promise(resolve => setTimeout(resolve, 20))
-  expect(off.result.current).toBe(false)
-  expect(spy).not.toHaveBeenCalled()
 })
 
 it("a successful restore refreshes the snapshot; a conflict does not", async () => {

@@ -3,13 +3,15 @@ import { effectivePins, lastKind, matchesKind, movePin, PIN_MAX, pushRecent, tog
 
 describe("New artifact pins", () => {
   it("defaults to the first five kinds this person can make, in the library order", () => {
-    expect(effectivePins(null, ["docs", "dashboard", "slides", "design", "app", "word", "sheet"])).toEqual(["docs", "dashboard", "slides", "design", "app"])
+    expect(effectivePins(null, ["docs", "dashboard", "slides", "design", "app", "word", "sheet", "pdf", "cad"])).toEqual(["dashboard", "app", "word", "sheet", "pdf"])
     expect(effectivePins(null, ["app", "word"])).toEqual(["app", "word"])
   })
 
   it("keeps a stored list as it is, dropping only names that are not kinds", () => {
     expect(effectivePins(["sheet", "word"], ["word", "sheet", "app"])).toEqual(["sheet", "word"])
     expect(effectivePins(["sheet", "nope", "sheet"] as never, ["sheet"])).toEqual(["sheet"])
+    // A kind parked since it was pinned leaves the list.
+    expect(effectivePins(["slides", "word"], ["word"])).toEqual(["word"])
     expect(effectivePins([], ["word"])).toEqual([])
   })
 
@@ -34,8 +36,8 @@ describe("New artifact pins", () => {
 
 describe("New artifact recent and last", () => {
   it("puts the newest first, once, and keeps four", () => {
-    expect(pushRecent(["word", "app", "sheet", "docs"], "sheet")).toEqual(["sheet", "word", "app", "docs"])
-    expect(pushRecent(["word", "app", "sheet", "docs"], "slides")).toEqual(["slides", "word", "app", "sheet"])
+    expect(pushRecent(["word", "app", "sheet", "pdf"], "sheet")).toEqual(["sheet", "word", "app", "pdf"])
+    expect(pushRecent(["word", "app", "sheet", "pdf"], "cad")).toEqual(["cad", "word", "app", "sheet"])
     expect(pushRecent(null, "app")).toEqual(["app"])
   })
 

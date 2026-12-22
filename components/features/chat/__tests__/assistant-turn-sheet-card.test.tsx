@@ -118,8 +118,7 @@ function nativeResult(id: string, version = 2, baseVersion = 1, isError = false)
 }
 const el = (t: ChatTurn) => <AssistantTurn turn={t} onCopy={async () => true} onFileClick={() => {}} />
 
-// The release build keeps NEXT_PUBLIC_CHAT_ARTIFACT_PROJECTS off, so the project
-// provider is never mounted there. A Sheet the agent changed must still show.
+// A turn can be drawn outside the project viewer provider. A Sheet the agent changed must still show.
 describe("Sheet card without artifact projects", () => {
   beforeEach(() => { cleanup(); bus.publish.mockReset(); bus.audit.mockReset() })
 

@@ -7,7 +7,7 @@ import { Button } from "@/components/ui/button"
 import { SubBarPrimary } from "@/components/layout/sub-bar"
 import { useUserPreference } from "@/hooks/use-user-preference"
 import { cn } from "@/lib/utils"
-import { KIND_ORDER, KINDS, type ArtifactKind, type KindFamily } from "./kinds"
+import { OFFERED_KINDS, KINDS, type ArtifactKind, type KindFamily } from "./kinds"
 import { KindTile } from "./kind-tile"
 import { effectivePins, KIND_EDITOR, lastKind, matchesKind, movePin, PIN_MAX, pushRecent, togglePin, type PinResult } from "./new-artifact-prefs"
 
@@ -34,7 +34,7 @@ export function useNewArtifactPrefs(workspaceId: string, available: readonly Art
   const [dismissed, setDismissed] = useUserPreference<boolean>("artifacts.newGuideDismissed", false)
   const key = available.join(",")
   const pins = useMemo(() => effectivePins(storedPins, available), [storedPins, key]) // eslint-disable-line react-hooks/exhaustive-deps -- key stands for available
-  const recent = useMemo(() => (Array.isArray(storedRecent) ? storedRecent : []).filter(kind => (KIND_ORDER as readonly string[]).includes(kind)), [storedRecent])
+  const recent = useMemo(() => (Array.isArray(storedRecent) ? storedRecent : []).filter(kind => (OFFERED_KINDS as readonly string[]).includes(kind)), [storedRecent])
   return {
     pins,
     recent,
@@ -173,7 +173,7 @@ export function NewArtifactButton<Flow extends string>({ entries, prefs, onNew, 
   let body: React.ReactNode
   const q = query.trim()
   if (q) {
-    const found = byLive(KIND_ORDER.filter(kind => matchesKind(kind, q)))
+    const found = byLive(OFFERED_KINDS.filter(kind => matchesKind(kind, q)))
     body = found.length ? <section aria-label="Results">{caption(`${found.length} found`)}<ul className="grid gap-px">{found.map(kind => row(kind))}</ul></section>
       : <p className="px-2 py-3 text-sm text-muted-foreground">Nothing called “{q}”. Try a file type like .xlsx.</p>
   } else if (mode === "edit") {
@@ -207,8 +207,8 @@ export function NewArtifactButton<Flow extends string>({ entries, prefs, onNew, 
         {tabs.map(([value, label]) => <button key={label} type="button" aria-pressed={fam === value} onClick={() => setFamFilter(value)}
           className={cn("inline-flex h-6 items-center rounded-full border px-2.5 text-xs font-medium coarse:min-h-[44px]", fam === value ? "border-primary/40 bg-primary/12 text-primary-hover" : "bg-card hover:bg-accent")}>{label}</button>)}
       </div>
-      {(!fam || fam === "Artifact") && group("Artifacts · live, versioned, agents help", byLive(KIND_ORDER.filter(kind => KINDS[kind].family === "Artifact")))}
-      {(!fam || fam === "Craft") && group("Craft · files, one editor at a time", byLive(KIND_ORDER.filter(kind => KINDS[kind].family === "Craft")))}
+      {(!fam || fam === "Artifact") && group("Artifacts · live, versioned, agents help", byLive(OFFERED_KINDS.filter(kind => KINDS[kind].family === "Artifact")))}
+      {(!fam || fam === "Craft") && group("Craft · files, one editor at a time", byLive(OFFERED_KINDS.filter(kind => KINDS[kind].family === "Craft")))}
     </>
   } else {
     const recent = prefs.recent.filter(kind => available.includes(kind) && !pins.includes(kind)).slice(0, 3)
@@ -221,7 +221,7 @@ export function NewArtifactButton<Flow extends string>({ entries, prefs, onNew, 
       {recent.length > 0 && <section aria-label="Recent">{caption("Recent")}<ul className="grid gap-px">{recent.map(kind => row(kind))}</ul></section>}
       <div className="mt-1 grid gap-px border-t pt-1">
         <button type="button" onClick={() => { setFamFilter(null); setMode("all") }} className="flex items-center gap-2.5 rounded-md px-2 py-1.5 text-left text-sm hover:bg-accent coarse:min-h-[44px]">
-          <LayoutGrid aria-hidden className="mx-1 size-4 text-muted-foreground" /><span className="flex-1">All kinds <small className="text-xs text-muted-foreground">{available.length} of {KIND_ORDER.length} here</small></span>
+          <LayoutGrid aria-hidden className="mx-1 size-4 text-muted-foreground" /><span className="flex-1">All kinds <small className="text-xs text-muted-foreground">{available.length} of {OFFERED_KINDS.length} here</small></span>
           <kbd className="rounded border px-1 font-mono text-micro text-muted-foreground">⇧N</kbd>
         </button>
         {!prefs.guide && <button type="button" onClick={() => { prefs.setGuide(true); onOpenChange(false) }} className="flex items-center gap-2.5 rounded-md px-2 py-1.5 text-left text-sm hover:bg-accent coarse:min-h-[44px]">
@@ -240,7 +240,7 @@ export function NewArtifactButton<Flow extends string>({ entries, prefs, onNew, 
     }
     if (event.key === "Enter" && inSearch) {
       event.preventDefault()
-      const first = q ? byLive(KIND_ORDER.filter(kind => matchesKind(kind, q)))[0] : pinnedLive[0]
+      const first = q ? byLive(OFFERED_KINDS.filter(kind => matchesKind(kind, q)))[0] : pinnedLive[0]
       if (first) start(first)
     }
   }
@@ -285,7 +285,7 @@ export function NewArtifactGuide({ available, onNew, onBrowse, onDismiss, reason
   onDismiss: () => void
 }) {
   const way = (family: KindFamily, title: string, text: string) => {
-    const kinds = KIND_ORDER.filter(kind => KINDS[kind].family === family)
+    const kinds = OFFERED_KINDS.filter(kind => KINDS[kind].family === family)
     return <div className="grid content-start gap-2 rounded-xl border bg-card p-3">
       <div className="flex items-center gap-2"><b className="text-sm font-semibold">{title}</b>
         <span className="ml-auto font-mono text-xs text-muted-foreground">{kinds.filter(kind => available.includes(kind)).length}/{kinds.length}</span></div>

@@ -1,10 +1,9 @@
 "use client"
 import { useMutation, useQuery, useQueryClient, type UseMutationResult, type UseQueryResult } from "@tanstack/react-query"
 import { useSessionSafe } from "@/hooks/use-auth"
-import { useArtifactProjectsEnabled } from "./use-artifact-projects-enabled"
 import {
   createArtifactComment, fetchArtifactAvailability, fetchArtifactProject, restoreArtifactVersion, shareArtifactVersion,
-  type ArtifactRequestError,
+  type ArtifactAvailability, type ArtifactRequestError,
 } from "./client"
 import type { ArtifactComment, ArtifactProjectSnapshot, CreateArtifactCommentBody } from "./types"
 
@@ -21,25 +20,29 @@ export const artifactProjectKeys = {
   snapshot: (workspaceId: string, userId: string, slug: string, version?: number) => [ROOT, "snapshot", workspaceId, userId, slug, version ?? "latest"] as const,
 }
 
-/** False while loading, on error, with the flag off or without a workspace: the surface appears only once the server says it works. */
-export function useArtifactProjectsAvailable(workspaceId: string | null | undefined): boolean {
-  const flag = useArtifactProjectsEnabled()
+const OFF: ArtifactAvailability = { enabled: false, dashboards: false }
+
+/** What the server serves in this workspace. All off while loading, on error or without a workspace: a surface appears only once the server says it works. */
+export function useArtifactAvailability(workspaceId: string | null | undefined): ArtifactAvailability {
   const userId = useUserKey()
   const query = useQuery({
     queryKey: artifactProjectKeys.availability(workspaceId ?? "", userId),
-    enabled: flag && Boolean(workspaceId),
+    enabled: Boolean(workspaceId),
     queryFn: ({ signal }) => fetchArtifactAvailability(workspaceId!, signal),
     staleTime: 60_000, retry: false,
   })
-  return flag && Boolean(workspaceId) && query.data === true
+  return (workspaceId && query.data) || OFF
+}
+
+export function useArtifactProjectsAvailable(workspaceId: string | null | undefined): boolean {
+  return useArtifactAvailability(workspaceId).enabled
 }
 
 export function useArtifactProjectSnapshot(workspaceId: string, slug: string | null, version?: number): UseQueryResult<ArtifactProjectSnapshot, ArtifactRequestError> {
-  const flag = useArtifactProjectsEnabled()
   const userId = useUserKey()
   return useQuery<ArtifactProjectSnapshot, ArtifactRequestError>({
     queryKey: artifactProjectKeys.snapshot(workspaceId, userId, slug ?? "", version),
-    enabled: flag && Boolean(workspaceId && slug),
+    enabled: Boolean(workspaceId && slug),
     queryFn: ({ signal }) => fetchArtifactProject(workspaceId, slug!, version, signal),
     retry: false, gcTime: 30_000,
     // The agent publishes new versions and answers comments while the card is open; a pinned version never changes.

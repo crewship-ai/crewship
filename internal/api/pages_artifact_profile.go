@@ -10,7 +10,7 @@ const (
 
 // artifactProfileSQL derives the profile in SQL from the file names of the
 // selected manifest (alias `v`), so the catalog never loads a manifest per row
-// to name it. It takes one bind argument: whether Slides is switched on, since
+// to name it. It takes one bind argument: whether decks are readable, since
 // a deck decides its own kind only then. A design system wins over a runtime
 // marker, as in the viewer; an interactive.json marker makes the project an
 // App whatever data collections it declares. The marker is the author's

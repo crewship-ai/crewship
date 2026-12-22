@@ -202,7 +202,7 @@ it("says nothing about admin opens on a shared artifact", async () => {
 it.each([true, false])("explains the shared App version without guessing its preview from interactive=%s", interactive => {
   renderDialog(item({ kind: "project", projectBacked: true, interactive, sharedVersion: 4 }))
   expect(screen.getByText(/Readers see only the shared version \(v4\)/)).toHaveTextContent("select the guest by name and choose Read")
-  expect(screen.getByText(/Guests can’t preview interactive apps/)).toBeTruthy()
+  expect(screen.getByText(/Guests see a static view/)).toBeTruthy()
   expect(screen.getByText(/A link alone doesn’t grant access/)).toBeTruthy()
   expect(screen.queryByText(/this app is interactive/i)).toBeNull()
 })

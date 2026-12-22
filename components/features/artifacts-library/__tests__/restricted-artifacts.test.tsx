@@ -357,13 +357,15 @@ it("does not restore an old workspace preview when its response arrives late", a
 })
 
 it.each([
-  { interactive: { runtime_url: "", development_same_origin: false, collections: [] } },
+  { manifest: { ...pinned.manifest, files: pinned.manifest.files.map(file => ({ ...file, content: file.content + "<script>run()</script>" })) } },
   { manifest: { ...pinned.manifest, files: [...pinned.manifest.files, { path: "interactive.json", media_type: "application/json", content: "{}" }] } },
-])("explains the Guest preview limit only for a confirmed interactive version", async marker => {
+])("shows a Guest the static view and says why its buttons do not work", async marker => {
   api.mockResolvedValueOnce(response([share])).mockResolvedValueOnce(response({ ...pinned, ...marker }))
   render(guest(share.id))
-  await screen.findByText("Version 2 is shared with you. Guests can’t preview interactive apps.")
-  expect(document.querySelector("iframe")).toBeNull()
+  await screen.findByText(/This is a static view: the app's own code can't run here/)
+  // The advice on fixing it is for people who can.
+  expect(screen.queryByText("Why?")).toBeNull()
+  expect(document.querySelector("iframe")).toHaveAttribute("sandbox", "allow-scripts")
   expect(api.mock.calls.map(([url]) => url)).toEqual([directory, detail])
 })
 

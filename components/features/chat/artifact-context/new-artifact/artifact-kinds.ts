@@ -77,6 +77,8 @@ export interface ArtifactKindEntry {
   craftApp?: string
   /** A small example file the person can start from instead of uploading one. */
   sample?: { path: string; name: string }
+  /** Existing ones open; new ones are neither offered nor announced. */
+  parked?: boolean
   /** Creatable now. False for a planned kind whatever the capabilities say. */
   live: (caps: ArtifactCapabilities) => boolean
 }
@@ -110,8 +112,7 @@ export const ARTIFACT_KINDS: readonly ArtifactKindEntry[] = [
     description: "Write together, live", viewer: "Page · comments · versions", make: "edit",
     placeholder: "Team notes", templates: [], uploadExtensions: [],
     starterPrompts: [],
-    // Created blank by a person in the Doc format; the catalogue reads that format as Docs.
-    live: caps => caps.pages && caps.docs === true,
+    parked: true, live: () => false,
   },
   {
     key: "word", drafted: true, family: "document", accent: "sky", label: "Word", newLabel: "Word document", plural: "Word", icon: FileText,
@@ -133,15 +134,14 @@ export const ARTIFACT_KINDS: readonly ArtifactKindEntry[] = [
     description: "A deck you can present", viewer: "Slides · Present · PDF", make: "agent",
     placeholder: "Quarterly review", templates: ["Quarterly review", "Project update", "Pitch"], uploadExtensions: [],
     starterPrompts: ["A six-slide quarterly review: results, risks, next steps", "A short project update for the team"],
-    // An agent makes a deck like a project; the viewer renders it once the Slides flag is on.
-    live: caps => caps.pages && caps.projects && caps.slides,
+    parked: true, live: () => false,
   },
   {
     key: "design", drafted: false, family: "document", accent: "rose", label: "Design", plural: "Designs", icon: Frame,
     description: "A shared canvas with screens", viewer: "Canvas · presence · versions", make: "canvas",
     placeholder: "Checkout flow", templates: [], uploadExtensions: [],
     starterPrompts: ["Add a Cart screen and unify the colors on this Design"],
-    live: caps => caps.pages && caps.designs === true,
+    parked: true, live: () => false,
   },
   // PDF, CAD and FigCraft are each their own kind, offered only where their package is installed and allowed.
   {
@@ -184,7 +184,7 @@ export function creatableKinds(caps: ArtifactCapabilities): ArtifactKindEntry[] 
 /** Listed in a "Coming" line rather than offered. */
 export function comingKinds(caps: ArtifactCapabilities): ArtifactKindEntry[] {
   // A file application that is not installed is not "coming": the administrator installs it.
-  return ARTIFACT_KINDS.filter(k => !k.live(caps) && !k.craftApp && (k.key !== "design" || caps.designs === true) && (k.key !== "docs" || caps.docs === true))
+  return ARTIFACT_KINDS.filter(k => !k.live(caps) && !k.craftApp && !k.parked)
 }
 
 /** The kind of an existing Page: the version head first, then the storage it reports; a plain Page is a Page. */

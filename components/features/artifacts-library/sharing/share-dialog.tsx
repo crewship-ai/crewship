@@ -38,7 +38,7 @@ export function ShareDialog({ workspaceId, item, open, onOpenChange }: ShareDial
     <CreateSurfaceBody>
       {open && app && <p className="mb-3 text-xs text-muted-foreground">
         {item.sharedVersion ? `Readers see only the shared version (v${item.sharedVersion}).` : "The owner must share a version before readers can open it."}{" "}
-        {item.private ? "Guests can’t access private apps." : "For guest access, select the guest by name and choose Read. Guests can’t preview interactive apps."}
+        {item.private ? "Guests can’t access private apps." : "For guest access, select the guest by name and choose Read. Guests see a static view: an app’s own code doesn’t run for them."}
       </p>}
       {open && <ShareBody key={`${humanId ?? ""}:${workspaceId}:${item.slug}`} workspaceId={workspaceId} item={item} />}
     </CreateSurfaceBody>

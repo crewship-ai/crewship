@@ -1,13 +1,11 @@
 import type { SlideDeck } from "@/lib/slides/model"
 import { isRenderableSlideDeck } from "@/components/features/slides/native-model"
-import { artifactSlides } from "@/lib/feature-flags"
 
 export interface ArtifactSlideAnchor { slide_id: string; path: string; selector: string; quote: string }
 export interface ArtifactSlidesProjection { deck: SlideDeck; anchors: Record<string, ArtifactSlideAnchor> }
 
 /** Reserved source markers can refuse rendering, never infer a positive type from an asset name. */
 export function artifactSlidesMode(kind: unknown, files: readonly { path: string }[]): "slides" | "unsupported" | null {
-  if (!artifactSlides()) return null
   const deck = files.some(file => file.path === "deck.json")
   if (kind === "slides" && deck && !files.some(file => file.path === "dashboard.json")) return "slides"
   return deck || kind === "slides" ? "unsupported" : null

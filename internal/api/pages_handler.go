@@ -745,7 +745,7 @@ type pageIndexRow struct {
 }
 
 func (h *PageHandler) loadPageIndex(ctx context.Context, wsID string, viewer *pageViewer, scope pageScope) (*pageIndex, error) {
-	slidesEnabled := h.artifactSlidesEnabled(ctx)
+	slidesEnabled := h.artifactSlidesReadable(ctx)
 	args := append([]any{slidesEnabled, slidesEnabled, viewer.UserID, h.artifactDataEnabled(ctx), slidesEnabled, wsID}, scope.args...)
 	rows, err := h.pageAuthReader(ctx).QueryContext(ctx, `
 		SELECT p.id, p.slug, p.name, COALESCE(p.description, ''),

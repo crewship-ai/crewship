@@ -93,8 +93,8 @@ CLI profile. The owner can pin a retained version with `page artifact share`.
 ## Dashboard
 
 Require both `artifact_projects` and `artifact_dashboard_data` plus the exact
-workspace/crew policy and live run mandate. `artifact_dashboard_data` is off by
-default (server override: `CREWSHIP_ARTIFACT_DASHBOARD_DATA_ENABLED=true`). Discover `artifact_data_batch`,
+workspace/crew policy and live run mandate. `artifact_dashboard_data` is on by
+default; an admin can turn it off. Discover `artifact_data_batch`,
 `artifact_data_read` and `artifact_data_collections` before relying on them.
 The preview must opt in to Dashboard mode; never deliver dataset values to an
 ordinary Project's authored JavaScript.
@@ -141,8 +141,10 @@ connector lineage. Restoring code does not restore an older dataset.
 
 ## Slides
 
-Require `artifact_projects` and `artifact_slides`; `artifact_slides` is off by
-default (server override: `CREWSHIP_ARTIFACT_SLIDES_ENABLED=true`). Discover
+Require `artifact_projects`. Creating a new deck also needs `artifact_slides`,
+which is off by default (server override: `CREWSHIP_ARTIFACT_SLIDES_ENABLED=true`;
+`403 artifact_slides_disabled` without it); reading, publishing and exporting an
+existing deck do not. Discover
 `artifact_slides_read` and `artifact_export_pdf`; both require an explicit
 positive selected code version. A reader's version must match the current
 shared pin. Do not use a native Slides editor or write native slide storage.

@@ -11,6 +11,8 @@ import { ArtifactAgentMode, ArtifactDrawerSection, ArtifactTool, useArtifactFram
 export interface KindReport {
   status: FrameStatus | null
   canEdit: boolean
+  /** The server lets this person write the project, so its source editor is offered. */
+  canWrite?: boolean
 }
 
 /** Reports to the detail while mounted and clears the report when the body leaves. */

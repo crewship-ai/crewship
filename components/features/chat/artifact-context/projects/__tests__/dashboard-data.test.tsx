@@ -15,11 +15,9 @@ function setup(props = scope) {
   const wrapper = ({ children }: { children: ReactNode }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>
   return { client, ...renderHook(options => useArtifactDashboardData(options), { initialProps: props, wrapper }) }
 }
-beforeEach(() => { state.user = "alice"; state.send.mockReset(); state.send.mockImplementation(() => Promise.resolve(response(data()))); vi.stubEnv("NEXT_PUBLIC_ARTIFACT_DASHBOARDS", "true") })
-afterEach(() => vi.unstubAllEnvs())
-it("never fetches with the flag off, invalid manifest or unresolved human", async () => {
-  vi.stubEnv("NEXT_PUBLIC_ARTIFACT_DASHBOARDS", "false"); const off = setup(); await act(async () => {}); expect(state.send).not.toHaveBeenCalled(); off.unmount()
-  vi.stubEnv("NEXT_PUBLIC_ARTIFACT_DASHBOARDS", "true"); const invalid = setup({ ...scope, files: [] }); await act(async () => {}); expect(state.send).not.toHaveBeenCalled(); invalid.unmount()
+beforeEach(() => { state.user = "alice"; state.send.mockReset(); state.send.mockImplementation(() => Promise.resolve(response(data()))) })
+it("never fetches with an invalid manifest or unresolved human", async () => {
+  const invalid = setup({ ...scope, files: [] }); await act(async () => {}); expect(state.send).not.toHaveBeenCalled(); invalid.unmount()
   state.user = ""; const anonymous = setup(); await act(async () => {}); expect(state.send).not.toHaveBeenCalled(); anonymous.unmount()
 })
 it("reads only the selected code version and projects data without code publication", async () => {
@@ -73,8 +71,3 @@ it("aborts an in-flight data GET on unmount and never caches its late private an
   expect(state.send).toHaveBeenCalledTimes(1)
 })
 
-it("defaults the new Dashboard feature to off without a build-time opt-in", async () => {
- vi.stubEnv("NEXT_PUBLIC_ARTIFACT_DASHBOARDS", undefined)
- const view = setup(); await act(async () => {})
- expect(state.send).not.toHaveBeenCalled(); expect(view.result.current.enabled).toBe(false)
-})

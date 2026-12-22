@@ -171,12 +171,15 @@ export function parseArtifactProject(raw: unknown): ArtifactProjectSnapshot | nu
 /* ---- calls ---- */
 
 /** A missing route or any failure reads as "off": the surface stays hidden rather than erroring. */
-export async function fetchArtifactAvailability(workspaceId: string, signal?: AbortSignal): Promise<boolean> {
+/** `dashboards`: Dashboard data is on too. A server that does not say leaves it off. */
+export interface ArtifactAvailability { enabled: boolean; dashboards: boolean }
+
+export async function fetchArtifactAvailability(workspaceId: string, signal?: AbortSignal): Promise<ArtifactAvailability> {
   try {
-    return await artifactRequest(`/api/v1/pages/artifacts/availability?${new URLSearchParams({ workspace_id: workspaceId })}`, body => object(body) && body.enabled === true, { signal })
+    return await artifactRequest(`/api/v1/pages/artifacts/availability?${new URLSearchParams({ workspace_id: workspaceId })}`, body => ({ enabled: object(body) && body.enabled === true, dashboards: object(body) && body.enabled === true && body.dashboards === true }), { signal })
   } catch (error) {
     if ((error as { name?: string })?.name === "AbortError") throw error
-    return false
+    return { enabled: false, dashboards: false }
   }
 }
 

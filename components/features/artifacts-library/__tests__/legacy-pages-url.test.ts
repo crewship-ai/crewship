@@ -119,12 +119,9 @@ describe("resolvedArtifactId", () => {
     expect(resolvedArtifactId(resolve("brief"), null)).toBeNull()
   })
 
-  it.each(["project", "dashboard", "slides"])("moves a %s project link to the frame whatever the viewer switches say", kind => {
-    for (const flag of ["true", "false"]) {
-      vi.stubEnv("NEXT_PUBLIC_CHAT_ARTIFACT_PROJECTS", flag)
-      expect(resolvedArtifactId(resolve("brief", { project: true }), page({ artifact_kind: kind }))).toBe("page-brief")
-      expect(resolvedArtifactId(resolve("brief", { project: true, edit: true }), page({ artifact_kind: kind }))).toBe("page-brief")
-    }
+  it.each(["project", "dashboard", "slides"])("moves a %s project link to the frame", kind => {
+    expect(resolvedArtifactId(resolve("brief", { project: true }), page({ artifact_kind: kind }))).toBe("page-brief")
+    expect(resolvedArtifactId(resolve("brief", { project: true, edit: true }), page({ artifact_kind: kind }))).toBe("page-brief")
   })
 
   it("never moves a project link to something that is not a project", () => {

@@ -10,7 +10,6 @@ import { useSessionSafe } from "@/hooks/use-auth"
 import { Button } from "@/components/ui/button"
 import { useArtifactProject, type ArtifactAnchor, type ArtifactProjectSave } from "@/hooks/use-artifact-project"
 import { artifactProjectDocument, artifactProjectQuote } from "@/lib/pages/artifact-project-preview"
-import { artifactDashboards } from "@/lib/feature-flags"
 import { parseInteractive } from "@/components/features/chat/artifact-context/projects/client"
 import { ArtifactInteractivePreview } from "@/components/features/chat/artifact-context/viewer/artifact-interactive-preview"
 import { missingInteractiveRuntime } from "@/lib/pages/interactive-artifact"
@@ -330,8 +329,8 @@ export function ArtifactProject({ workspaceId, slug, initialVersion, hosted }: {
      : runtime && manifest
      ? <ArtifactInteractivePreview key={JSON.stringify([initialVersion, version, writable])} workspaceId={workspaceId} pageId={data.page_id} codeVersion={manifest.version} files={manifest.files} path={path} title="Artifact preview"
        runtime={runtime} canWrite={changes && writable && manifest.version === data.latest_version}
-       rememberViewerPrefs={artifactDashboards() && runtime.viewer_filters === true && manifest.version === data.latest_version} />
-     : artifactDashboards() && manifest?.files.some(file => file.path === "dashboard.json")
+       rememberViewerPrefs={runtime.viewer_filters === true && manifest.version === data.latest_version} />
+     : manifest?.files.some(file => file.path === "dashboard.json")
      ? <ArtifactDashboardPreview workspaceId={workspaceId} pageId={data.page_id} codeVersion={manifest.version} files={manifest.files} path={path} title="Artifact preview" selectMode={selecting && canComment}
        className="min-h-72 flex-1" onSelect={selection => { if (!canComment || !selecting) return; setAnchor({ version: manifest.version, path, ...selection }); setSelecting(false) }} onNavigate={next => { setScreenPath(next); setAnchor(undefined) }} />
      : <iframe ref={frame} key={`${manifest?.version}:${path}:${token}`} title="Artifact preview" data-screen={path} className="min-h-72 w-full flex-1 border-0 bg-white" sandbox="allow-scripts" referrerPolicy="no-referrer" srcDoc={source} />}

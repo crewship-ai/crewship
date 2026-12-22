@@ -14,19 +14,19 @@ becomes a version only when it is saved (see
 
 ## Availability
 
-Each content family has its own gate. Nothing here is enabled by default.
+Each content family has its own gate. Projects and Dashboard data are on by
+default; the others are off.
 
 | Family | Server gate | Browser build switch |
 |---|---|---|
-| `artifact_project` (projects, Dashboard, Slides) | workspace flag `artifact_projects`, or `CREWSHIP_ARTIFACT_PROJECTS_ENABLED=true` for every workspace | `NEXT_PUBLIC_CHAT_ARTIFACT_PROJECTS` for creation from chat; the Artifacts library is always on |
+| `artifact_project` (projects, Dashboard, Slides) | workspace flag `artifact_projects`, or `CREWSHIP_ARTIFACT_PROJECTS_ENABLED=true` for every workspace | none |
 | `design` | workspace flag `artifacts_design`, or `CREWSHIP_ARTIFACTS_DESIGN_ENABLED=true` | `NEXT_PUBLIC_ARTIFACTS_DESIGN` |
 | `wordcraft`, `gridcraft` | instance setting `craft_native.enabled` / `CREWSHIP_CRAFT_NATIVE_ENABLED=true` and a qualified profile | see [Native Craft](craft-native.md) |
 
 Enable a workspace flag with `crewship feature-flag enable artifact_projects`
-or `crewship feature-flag enable artifacts_design`. Production builds set
-`NEXT_PUBLIC_CHAT_ARTIFACT_PROJECTS=false`; the other `NEXT_PUBLIC_*` switches
-are off unless set to `true` at build time. Dashboard data and Slides have their
-own additional workspace flags, `artifact_dashboard_data` and `artifact_slides`.
+or `crewship feature-flag enable artifacts_design`. The `NEXT_PUBLIC_*` switches
+are off unless set to `true` at build time. Dashboard data has its own workspace
+flag, `artifact_dashboard_data`; `artifact_slides` guards only new decks.
 
 When a project or Design family is disabled, its routes answer `404` as if the
 artifact did not exist. Native document routes answer `503`.

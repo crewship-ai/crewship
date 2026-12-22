@@ -32,13 +32,11 @@ describe("composer + › New artifact", () => {
   })
 
   it("is absent when no kind has a backend", () => {
-    vi.stubEnv("NEXT_PUBLIC_CHAT_ARTIFACT_PROJECTS", "true")
     render(<ChatComposer {...props} documentCreationEnabled={false} />)
     expect(screen.queryByRole("button", { name: "New artifact" })).toBeNull()
   })
 
   it("offers only Word today and sends its starter with explicit document consent", async () => {
-    vi.stubEnv("NEXT_PUBLIC_CHAT_ARTIFACT_PROJECTS", "true")
     render(<ChatComposer {...props} />)
     fireEvent.click(screen.getByRole("button", { name: "New artifact" }))
     expect(screen.queryByText("Project")).toBeNull()
@@ -52,7 +50,6 @@ describe("composer + › New artifact", () => {
   })
 
   it("keeps what the person already typed and puts the starter in front", async () => {
-    vi.stubEnv("NEXT_PUBLIC_CHAT_ARTIFACT_PROJECTS", "true")
     render(<ChatComposer {...props} />)
     const textarea = screen.getByRole("textbox")
     fireEvent.change(textarea, { target: { value: "Use the Q3 numbers" } })
@@ -62,7 +59,6 @@ describe("composer + › New artifact", () => {
   })
 
   it.each(["desktop", "mobile"] as const)("starts a project with explicit consent and shows it as one chip on %s", async variant => {
-    vi.stubEnv("NEXT_PUBLIC_CHAT_ARTIFACT_PROJECTS", "true")
     render(<ChatComposer {...props} variant={variant} artifactCreationEnabled />)
     // The menu replaces the toolbar's text toggles.
     expect(screen.queryByRole("button", { name: "Create artifact project" })).toBeNull()
@@ -80,7 +76,6 @@ describe("composer + › New artifact", () => {
   })
 
   it("removing the chip withdraws consent", async () => {
-    vi.stubEnv("NEXT_PUBLIC_CHAT_ARTIFACT_PROJECTS", "true")
     render(<ChatComposer {...props} artifactCreationEnabled />)
     fireEvent.click(screen.getByRole("button", { name: "New artifact" }))
     fireEvent.click(await screen.findByRole("button", { name: /A three-screen pricing site/ }))

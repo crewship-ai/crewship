@@ -5,7 +5,6 @@ import { Button } from "@/components/ui/button"
 import { Skeleton } from "@/components/ui/skeleton"
 import { StatusPill } from "@/components/ui/status-pill"
 import { cn } from "@/lib/utils"
-import { artifactDashboards } from "@/lib/feature-flags"
 import { parseDashboardManifest } from "@/lib/pages/artifact-dashboard"
 import { artifactSlidesMode } from "@/lib/pages/artifact-slides"
 import type { ArtifactKindKey } from "../new-artifact/artifact-kinds"
@@ -28,14 +27,14 @@ const CARD = "flex w-full min-w-0 max-w-[520px] flex-wrap items-center gap-2.5 r
 
 /**
  * The kind a chat card may claim, from the authorized snapshot only: typed
- * Slides metadata, a valid Dashboard manifest behind its flag, otherwise a
+ * Slides metadata, a valid Dashboard manifest, otherwise a
  * Project. Ambiguous markers are `null`, never a guessed positive type.
  */
 export function chatCardKind(snapshot: ArtifactProjectSnapshot): ArtifactKindKey | null {
   const slidesMode = artifactSlidesMode(snapshot.artifact_kind, snapshot.manifest.files)
   if (slidesMode === "slides") return "slides"
   if (slidesMode === "unsupported") return null
-  return artifactDashboards() && parseDashboardManifest(snapshot.manifest.files) ? "dashboard" : "project"
+  return parseDashboardManifest(snapshot.manifest.files) ? "dashboard" : "project"
 }
 
 function RestrictedTile() {

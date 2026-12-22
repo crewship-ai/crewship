@@ -18,7 +18,7 @@ import { formatRelativeShort } from "@/lib/time"
 import { artifactsDesign, artifactsServerCatalog, artifactsSharingMock } from "@/lib/feature-flags"
 import { cn } from "@/lib/utils"
 import { readLocalDraft } from "@/components/features/chat/artifact-context/craft/local-draft"
-import { ARTIFACT_KINDS } from "@/components/features/chat/artifact-context/new-artifact/artifact-kinds"
+import { creatableKinds } from "@/components/features/chat/artifact-context/new-artifact/artifact-kinds"
 import { useArtifactCapabilities } from "@/components/features/chat/artifact-context/new-artifact/use-artifact-capabilities"
 import { NewArtifactDialog } from "./new-artifact-dialog"
 import { libraryItems, withLibraryState, type LibraryItem } from "./library-items"
@@ -328,7 +328,7 @@ export function ArtifactsLibrary({ workspaceId, item, version, bySlug, onSelect,
   const { pages, loading, error, refresh } = usePages(workspaceId, undefined, CATALOG)
   const { folders } = usePageFolders(workspaceId)
   const caps = useArtifactCapabilities(workspaceId)
-  const canCreateDocs = caps.pages && caps.docs === true
+  const canCreateDocs = creatableKinds(caps).some(kind => kind.key === "docs")
   const sharing = useSharingApi(workspaceId)
   // Archive, test origin and mock moves; re-read whenever a sharing write settles.
   const stateTick = useQuery({ queryKey: sharingKeys.state(workspaceId), queryFn: () => Date.now(), staleTime: Infinity }).data
@@ -347,7 +347,7 @@ export function ArtifactsLibrary({ workspaceId, item, version, bySlug, onSelect,
   const [group, setGroup] = useState<GroupKey>("none")
   const [layout, setLayout] = useState<Layout>("list")
   const [newKind, setNewKind] = useState<LibraryCreationFlow | null | undefined>(undefined)
-  const creatable = ARTIFACT_KINDS.filter(kind => kind.live(caps)).map(kind => kind.key)
+  const creatable = creatableKinds(caps).map(kind => kind.key)
   // The New artifact button: what this person can make, as UI kinds, and what they pinned and made last.
   const newEntries = creatableUiKinds(creatable, canCreateDocs)
   const newPrefs = useNewArtifactPrefs(workspaceId, newEntries.map(entry => entry.kind))

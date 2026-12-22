@@ -2488,7 +2488,7 @@ running run is never removed, and a finished run's key stays reserved until 24
 hours pass or the run is pruned, whichever comes first. Agent runs that use the artifact tools cannot record runs yet; call
 these commands with a CLI token.
 
-In the Dashboard preview (`NEXT_PUBLIC_ARTIFACT_DASHBOARDS`), every value bound
+In the Dashboard preview, every value bound
 with `data-field` shows that provenance on mouse hover and keyboard focus, for
 example `Source: sales/north.revenue · Agent · updated 2026-10-28 08:00 UTC`.
 The same text is the value's accessible description (`aria-describedby`) and is
@@ -2552,8 +2552,8 @@ Schema 1 files are read unchanged. See
 
 ### `crewship page artifact slides <slug-or-id>`
 
-Read the authorized Slides projection and authored comment anchors. Both
-`artifact_projects` and `artifact_slides` must be enabled for the workspace.
+Read the authorized Slides projection and authored comment anchors.
+`artifact_projects` must be enabled for the workspace.
 The required `--version` selects an exact positive immutable code version
 (at most 9007199254740991); it never follows the latest version implicitly.
 Owners can read retained versions; shared readers can read only the current
