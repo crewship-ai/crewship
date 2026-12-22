@@ -23,6 +23,8 @@ import { ArtifactProject } from "@/components/features/pages/artifact-project"
 import { FramePageEditor } from "./edit/frame-page-editor"
 import { LegacyDeckBody, LegacyWorkbookBody } from "./kinds/legacy/legacy-views"
 import type { NativeAvailability } from "./native-editor"
+import { DocsPresence } from "./kinds/docs/docs-presence"
+import { useCraftPresence } from "@/hooks/use-craft-presence"
 import { CRAFT_LOCK_RULE, CraftBody, useCraftLeaseTarget } from "./kinds/craft/craft-body"
 import { ProjectKindView } from "./kinds/project-kind-view"
 import type { KindReport } from "./kinds/project-parts"
@@ -184,6 +186,7 @@ export function ArtifactDetail({ workspaceId, item, version, folders, onBack, fa
   // A native Word or Sheet is edited here, in the one Craft editor and its
   // lease; /pages/<slug> sends it back here.
   const nativeEditor = item.native && (item.kind === "word" || item.kind === "sheet" || item.kind === "file") && Boolean(item.pageId)
+  const craftPresence = useCraftPresence({ workspaceId, pageId: item.pageId ?? "", enabled: nativeEditor && (availability === "enabled" || availability === "preview" || availability === "readonly") })
   // A Docs page (a native Tiptap/Yjs document) opens in its Docs view here, whose Canvas view
   // appears at content schema 6; a legacy board (Canvas-only storage) has no Docs document behind it yet.
   const docsPage = resolved.kind === "docs" && resolved.mode !== "canvas" && Boolean(item.pageId)
@@ -245,7 +248,7 @@ export function ArtifactDetail({ workspaceId, item, version, folders, onBack, fa
   else if (nativeEditor) body = <div className="flex min-h-0 flex-1 flex-col">
     {item.kind === "word" && <LockLostDraft workspaceId={workspaceId} slug={"@" + item.pageId} />}
     {/* Without the editor here there is none elsewhere either: the fallback offers no Edit, only the saved version. */}
-    <CraftBody workspaceId={workspaceId} item={item} craft={craft} onStatus={setCraft} onAvailability={setAvailability} placeLease={craftLease.place}
+    <CraftBody workspaceId={workspaceId} item={item} craft={craft} onStatus={setCraft} onAvailability={setAvailability} placeLease={craftLease.place} revision={craftPresence.revision}
       fallback={item.kind === "word" && !item.empty ? documentColumn(<WordPreview workspaceId={workspaceId} item={item} />) : null} />
   </div>
   else if (legacyDeck) body = <LegacyDeckBody workspaceId={workspaceId} pageId={item.pageId!} name={item.name} />
@@ -256,7 +259,7 @@ export function ArtifactDetail({ workspaceId, item, version, folders, onBack, fa
   </>)
 
   return <ArtifactFrame name={item.name} kind={kindFrame?.kind ?? resolved} folder={item.folder?.name ?? null} trail={trail} caps={caps} onHome={onBack}
-    href={item.pageId ? `/artifacts/${encodeURIComponent(item.pageId)}` : undefined} onShare={() => setDialog("share")} presence={kindFrame?.presence ?? (docsPage ? docs?.presence : undefined)}
+    href={item.pageId ? `/artifacts/${encodeURIComponent(item.pageId)}` : undefined} onShare={() => setDialog("share")} presence={kindFrame?.presence ?? (docsPage ? docs?.presence : craftPresence.peers.length ? <DocsPresence peers={craftPresence.peers} /> : undefined)}
     statusActions={docsPage ? docs?.statusActions : nativeEditor ? craftLease.statusActions : undefined}
     statusFoot={docsPage && docs?.statusFoot ? docs.statusFoot : item.kind === "word" || item.kind === "sheet" ? CRAFT_LOCK_RULE : `${KINDS[resolved.kind].label}${item.sharedVersion ? ` · shared v${item.sharedVersion}` : ""}${item.ownerLabel ? ` · owned by ${item.ownerLabel}` : ""}`}
     info={<ArtifactInfo workspaceId={workspaceId} item={item} onShare={() => setDialog("share")} />}>

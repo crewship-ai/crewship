@@ -72,6 +72,29 @@ func craftNativeSchemaCatalog() (map[string]DomainSchema, map[string]any) {
 		"refs":        map[string]any{"type": "array", "items": ref("ChatArtifactReference")},
 		"next_cursor": map[string]any{"type": "string", "description": "Present when more references may follow; pass it back as cursor."},
 	}, "refs")
+	schemas["NativeCraftPresenceRequest"] = obj(map[string]any{
+		"client": map[string]any{"type": "string", "pattern": "^[A-Za-z0-9_-]{8,64}$", "description": "This tab's id."},
+		"leave":  map[string]any{"type": "boolean", "description": "Remove this tab at once."},
+	}, "client")
+	schemas["NativeCraftPresenceRequest"].(map[string]any)["additionalProperties"] = false
+	schemas["NativeCraftPresencePeer"] = obj(map[string]any{
+		"client":  str(),
+		"user_id": map[string]any{"type": "string", "description": "The person's user id, or agent: and the agent's id."},
+		"name":    map[string]any{"type": "string", "description": "The member's display name, or Workspace member; never an email. An agent's name, or Agent."},
+		"color":   map[string]any{"type": "integer", "minimum": 0, "maximum": 7},
+		"tabs":    map[string]any{"type": "integer", "minimum": 1},
+		"kind":    map[string]any{"type": "string", "enum": []string{"human", "agent"}},
+		"editing": map[string]any{"type": "boolean", "description": "Holds the edit lease now."},
+	}, "client", "user_id", "name", "color", "tabs", "kind", "editing")
+	schemas["NativeCraftPresence"] = obj(map[string]any{
+		"peers":          map[string]any{"type": "array", "items": ref("NativeCraftPresencePeer")},
+		"color":          map[string]any{"type": "integer", "minimum": 0, "maximum": 7},
+		"editing":        map[string]any{"type": "boolean", "description": "The caller holds the edit lease, in this tab or another one."},
+		"version":        map[string]any{"type": "string", "description": "The latest saved version, only for a caller who may read it."},
+		"shared_version": map[string]any{"type": "string", "description": "The version the owner shared, when there is one."},
+		"ttl_ms":         map[string]any{"type": "integer"},
+		"interval_ms":    map[string]any{"type": "integer"},
+	}, "peers", "color", "editing", "ttl_ms", "interval_ms")
 	prefix := "/api/v1/pages/{slug}/craft"
 	routes := map[string]DomainSchema{}
 	routes["GET /api/v1/chats/{chatId}/artifact-refs"] = DomainSchema{Response: ref("ChatArtifactReferencePage"), SuccessStatuses: []string{"200"}, ErrorStatuses: []string{"400", "401", "403", "404", "503"}, NoRequest: true, Parameters: []map[string]any{
@@ -101,6 +124,7 @@ func craftNativeSchemaCatalog() (map[string]DomainSchema, map[string]any) {
 	add("POST", "/document/share", "NativeCraftShareRequest", "NativeCraftShareReceipt", "200", true)
 	add("POST", "/sessions", "NativeCraftSessionRequest", "NativeCraftSession", "201", false)
 	add("POST", "/sessions/reauthorize", "", "NativeCraftRenewal", "200", true)
+	add("POST", "/presence", "NativeCraftPresenceRequest", "NativeCraftPresence", "200", false)
 	add("GET", "/lease", "", "NativeCraftLease", "200", true)
 	for _, suffix := range []string{"/lease", "/lease/acquire"} {
 		add("POST", suffix, "NativeCraftEmptyRequest", "NativeCraftLease", "200", true)

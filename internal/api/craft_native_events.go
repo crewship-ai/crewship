@@ -128,6 +128,7 @@ func (m *craftNativeHTTP) eventsOnTick(w http.ResponseWriter, r *http.Request, t
 		return
 	}
 	for {
+		agentVersions.arm()
 		// Repeat original-source, scope and current Page read authority immediately
 		// before each metadata delivery. No document bytes flow through this stream.
 		freshEntry, e := m.bound(r)
@@ -188,6 +189,7 @@ func (m *craftNativeHTTP) streamSheetPresence(r *http.Request, entry *craftNativ
 	var previous map[string]craftSheetPresenceEvent
 	var announced int64
 	for {
+		agentVersions.arm()
 		pending, wake := m.sheetPresence.observe(scope)
 		operations := make([]craftSheetPresenceEvent, 0, len(pending))
 		current := make(map[string]craftSheetPresenceEvent, len(pending))

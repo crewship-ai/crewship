@@ -18355,6 +18355,110 @@
         ],
         "type": "object"
       },
+      "NativeCraftPresence": {
+        "properties": {
+          "color": {
+            "maximum": 7,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "editing": {
+            "description": "The caller holds the edit lease, in this tab or another one.",
+            "type": "boolean"
+          },
+          "interval_ms": {
+            "type": "integer"
+          },
+          "peers": {
+            "items": {
+              "$ref": "#/components/schemas/NativeCraftPresencePeer"
+            },
+            "type": "array"
+          },
+          "shared_version": {
+            "description": "The version the owner shared, when there is one.",
+            "type": "string"
+          },
+          "ttl_ms": {
+            "type": "integer"
+          },
+          "version": {
+            "description": "The latest saved version, only for a caller who may read it.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "peers",
+          "color",
+          "editing",
+          "ttl_ms",
+          "interval_ms"
+        ],
+        "type": "object"
+      },
+      "NativeCraftPresencePeer": {
+        "properties": {
+          "client": {
+            "type": "string"
+          },
+          "color": {
+            "maximum": 7,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "editing": {
+            "description": "Holds the edit lease now.",
+            "type": "boolean"
+          },
+          "kind": {
+            "enum": [
+              "human",
+              "agent"
+            ],
+            "type": "string"
+          },
+          "name": {
+            "description": "The member's display name, or Workspace member; never an email. An agent's name, or Agent.",
+            "type": "string"
+          },
+          "tabs": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "user_id": {
+            "description": "The person's user id, or agent: and the agent's id.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "client",
+          "user_id",
+          "name",
+          "color",
+          "tabs",
+          "kind",
+          "editing"
+        ],
+        "type": "object"
+      },
+      "NativeCraftPresenceRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "client": {
+            "description": "This tab's id.",
+            "pattern": "^[A-Za-z0-9_-]{8,64}$",
+            "type": "string"
+          },
+          "leave": {
+            "description": "Remove this tab at once.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "client"
+        ],
+        "type": "object"
+      },
       "NativeCraftPreview": {
         "properties": {
           "applicationId": {
@@ -163593,6 +163697,168 @@
           }
         ],
         "summary": "Submit page craft lease request handoff",
+        "tags": [
+          "pages"
+        ],
+        "x-crewship-read-only": false
+      }
+    },
+    "/api/v1/pages/{slug}/craft/presence": {
+      "post": {
+        "description": "Say that this tab has a native Word or Sheet open, and get who else has it open, who holds the edit lease now (a person or an agent) and which version is current. Every heartbeat is authorized like a read at that moment and kept in memory only. Without read access it answers 404 and removes the caller. `version` is present only for a caller who may read the latest version.",
+        "operationId": "post_api_v1_pages_slug_craft_presence",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NativeCraftPresenceRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NativeCraftPresence"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Too Many Requests"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "sessionCookie": []
+          },
+          {
+            "secureSessionCookie": []
+          }
+        ],
+        "summary": "Send Craft presence heartbeat",
         "tags": [
           "pages"
         ],

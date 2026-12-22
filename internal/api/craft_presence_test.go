@@ -1,0 +1,221 @@
+package api
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+func craftPresenceCall(t *testing.T, m *craftNativeHTTP, hub *documentPresenceHub, ctx context.Context, body string) (int, craftPresenceResponse) {
+	t.Helper()
+	r := httptest.NewRequest(http.MethodPost, "/api/v1/pages/native-page/craft/presence", strings.NewReader(body)).WithContext(ctx)
+	r.SetPathValue("slug", "native-page")
+	w := httptest.NewRecorder()
+	m.presence(hub)(w, r)
+	if got := w.Header().Get("Cache-Control"); got != "no-store" {
+		t.Fatalf("presence reply cacheable: %q", got)
+	}
+	var out craftPresenceResponse
+	if w.Code == 200 {
+		if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return w.Code, out
+}
+
+const craftPresenceTab = `{"client":"tab-00000001"}`
+
+// Everyone who may read the document sees who is here and who edits. Only a
+// reader of the latest version learns its number.
+func TestCraftPresenceNamesPeopleTheEditorAndTheVersion(t *testing.T) {
+	f, m, _, owner, _, _, _ := craftNativeDocumentsFixture(t)
+	hub := newDocumentPresenceHub()
+	reader := craftNativePreviewPeer(t, f, "read")
+	mustExec(t, f.db, `UPDATE users SET full_name='Olga Owner' WHERE id=?`, f.userID)
+	mustExec(t, f.db, `UPDATE users SET full_name='Rory Reader' WHERE id='native-preview-read'`)
+
+	code, mine := craftPresenceCall(t, m, hub, owner, craftPresenceTab)
+	if code != 200 || len(mine.Peers) != 0 || !mine.Editing || mine.Version != "1" {
+		t.Fatalf("owner alone: %d %+v", code, mine)
+	}
+	code, seen := craftPresenceCall(t, m, hub, reader, craftPresenceTab)
+	if code != 200 || seen.Editing || seen.Version != "" || len(seen.Peers) != 1 {
+		t.Fatalf("reader: %d %+v", code, seen)
+	}
+	if p := seen.Peers[0]; p.Name != "Olga Owner" || p.Kind != "human" || !p.Editing || p.UserID != f.userID {
+		t.Fatalf("editor not named: %+v", p)
+	}
+	if _, mine = craftPresenceCall(t, m, hub, owner, craftPresenceTab); len(mine.Peers) != 1 || mine.Peers[0].Name != "Rory Reader" || mine.Peers[0].Editing {
+		t.Fatalf("reader not listed: %+v", mine)
+	}
+	// Leaving removes the tab. The open editor still holds the lease and stays named.
+	craftPresenceCall(t, m, hub, owner, `{"client":"tab-00000001","leave":true}`)
+	if _, seen = craftPresenceCall(t, m, hub, reader, craftPresenceTab); len(seen.Peers) != 1 || !seen.Peers[0].Editing || seen.Peers[0].Name != "Olga Owner" {
+		t.Fatalf("holder without a heartbeat: %+v", seen)
+	}
+}
+
+func TestCraftPresenceShowsAnAgentHolder(t *testing.T) {
+	f, m, owner := craftNativeHTTPFixture(t)
+	hub := newDocumentPresenceHub()
+	reader := craftNativePreviewPeer(t, f, "read")
+	mustExec(t, f.db, `INSERT INTO mooring_edit_leases(page_id,workspace_id,actor_id,session_id,generation,boot_id,expires_ns) VALUES('native-page',?,'agent:presence-agent','native-agent:run',1,'native-http-boot',?)`, f.wsID, int64(time.Minute))
+	for _, ctx := range []context.Context{owner, reader} {
+		_, seen := craftPresenceCall(t, m, hub, ctx, `{"client":"tab-00000001"}`)
+		var agents int
+		for _, p := range seen.Peers {
+			if p.Kind == "agent" && p.Editing && p.Name == "Agent" {
+				agents++
+			}
+		}
+		if agents != 1 || seen.Editing {
+			t.Fatalf("agent not shown: %+v", seen)
+		}
+	}
+	mustExec(t, f.db, `UPDATE mooring_edit_leases SET expires_ns=1 WHERE page_id='native-page'`)
+	if _, seen := craftPresenceCall(t, m, hub, reader, craftPresenceTab); len(seen.Peers) != 1 || seen.Peers[0].Kind != "human" || seen.Peers[0].Editing {
+		t.Fatalf("a lapsed lease still edits: %+v", seen)
+	}
+}
+
+// Losing access removes the person from the list and from the versions.
+func TestCraftPresenceEndsWithAccess(t *testing.T) {
+	f, m, _, owner, _, _, _ := craftNativeDocumentsFixture(t)
+	hub := newDocumentPresenceHub()
+	writer := craftNativePreviewPeer(t, f, "write")
+	if code, seen := craftPresenceCall(t, m, hub, writer, craftPresenceTab); code != 200 || seen.Version != "1" {
+		t.Fatalf("writer: %d %+v", code, seen)
+	}
+	if _, seen := craftPresenceCall(t, m, hub, owner, craftPresenceTab); len(seen.Peers) != 1 {
+		t.Fatalf("writer not listed: %+v", seen)
+	}
+	mustExec(t, f.db, `DELETE FROM page_grants WHERE page_id='native-page' AND subject_id='native-preview-write'`)
+	if code, seen := craftPresenceCall(t, m, hub, writer, craftPresenceTab); code != 404 || len(seen.Peers) != 0 || seen.Version != "" {
+		t.Fatalf("revoked writer still served: %d %+v", code, seen)
+	}
+	if _, seen := craftPresenceCall(t, m, hub, owner, craftPresenceTab); len(seen.Peers) != 0 {
+		t.Fatalf("revoked writer still listed: %+v", seen)
+	}
+}
+
+func TestCraftPresenceRefusesPrivateOutputAndBadInput(t *testing.T) {
+	f, m, owner := craftNativeHTTPFixture(t)
+	hub := newDocumentPresenceHub()
+	for _, body := range []string{``, `{}`, `{"client":"short"}`, `{"client":"tab-00000001","name":"Someone"}`, craftPresenceTab + `{}`} {
+		if code, _ := craftPresenceCall(t, m, hub, owner, body); code != 400 {
+			t.Errorf("%q: %d", body, code)
+		}
+	}
+	writer := craftNativePreviewPeer(t, f, "write")
+	mustExec(t, f.db, `UPDATE pages SET private_audience=1 WHERE id='native-page'`)
+	if code, _ := craftPresenceCall(t, m, hub, writer, craftPresenceTab); code != 404 {
+		t.Fatalf("private output shows presence to another person: %d", code)
+	}
+	if code, _ := craftPresenceCall(t, m, hub, owner, craftPresenceTab); code != 200 {
+		t.Fatalf("custodian refused: %d", code)
+	}
+	m.enabled = false
+	if code, _ := craftPresenceCall(t, m, hub, owner, craftPresenceTab); code != 503 {
+		t.Fatalf("disabled: %d", code)
+	}
+}
+
+// craftNativeSilentStream never ticks, so a frame after the first one can only
+// come from a wake.
+func craftNativeSilentStream(t *testing.T, f *pagesTransferRig, m *craftNativeHTTP, ctx context.Context, token string) func() (string, map[string]any) {
+	t.Helper()
+	return craftNativeOpenStreamHandler(t, f, ctx, token, func(w http.ResponseWriter, r *http.Request) {
+		m.eventsOnTick(w, r, make(chan time.Time))
+	})
+}
+
+func TestCraftNativeHumanSaveWakesOtherEditors(t *testing.T) {
+	f, m, d, ctx, token, _, body := craftNativeDocumentsFixture(t)
+	other, _ := craftNativeIssued(t, m, ctx)
+	next := craftNativeSilentStream(t, f, m, ctx, other)
+	if event, _ := next(); event != "lease" {
+		t.Fatal(event)
+	}
+	if w := craftNativeDocumentCall(t, d, ctx, token, "save", body); w.Code != 200 {
+		t.Fatal(w.Code, w.Body)
+	}
+	if event, _ := next(); event != "lease" {
+		t.Fatalf("a saved version did not wake the reader: %s", event)
+	}
+}
+
+func TestCraftNativeTakeoverRequestWakesTheHolder(t *testing.T) {
+	f, m, ctx := craftNativeHTTPFixture(t)
+	holder, _ := craftNativeIssued(t, m, ctx)
+	asking, _ := craftNativeIssued(t, m, ctx)
+	if w := craftNativeLeaseCall(m, ctx, holder, "native-page", "acquire", `{}`); w.Code != 200 {
+		t.Fatal(w.Code, w.Body)
+	}
+	next := craftNativeSilentStream(t, f, m, ctx, holder)
+	next()
+	if w := craftNativeLeaseCall(m, ctx, asking, "native-page", "request", `{}`); w.Code != 201 {
+		t.Fatal(w.Code, w.Body)
+	}
+	if _, view := next(); len(view["handoff_requested_by"].([]any)) != 1 {
+		t.Fatalf("holder not asked: %v", view)
+	}
+}
+
+// Two people ask at once and both hand-overs are sent: one editor gets the
+// lease, the other answer is refused.
+func TestCraftNativeConcurrentTakeoversHaveOneWinner(t *testing.T) {
+	_, m, ctx := craftNativeHTTPFixture(t)
+	holder, _ := craftNativeIssued(t, m, ctx)
+	first, _ := craftNativeIssued(t, m, ctx)
+	second, _ := craftNativeIssued(t, m, ctx)
+	if w := craftNativeLeaseCall(m, ctx, holder, "native-page", "acquire", `{}`); w.Code != 200 {
+		t.Fatal(w.Code, w.Body)
+	}
+	asking := []string{first, second}
+	bodies := make([]string, 2)
+	for i, token := range asking {
+		w := craftNativeLeaseCall(m, ctx, token, "native-page", "request", `{}`)
+		var receipt map[string]string
+		if w.Code != 201 || json.Unmarshal(w.Body.Bytes(), &receipt) != nil {
+			t.Fatal(w.Code, w.Body)
+		}
+		raw, _ := json.Marshal(receipt)
+		bodies[i] = string(raw)
+	}
+	codes := make([]int, 2)
+	var wg sync.WaitGroup
+	for i := range bodies {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			codes[i] = craftNativeLeaseCall(m, ctx, holder, "native-page", "handoff", bodies[i]).Code
+		}()
+	}
+	wg.Wait()
+	won, owners := 0, 0
+	for i, token := range asking {
+		var view map[string]any
+		w := craftNativeLeaseCall(m, ctx, token, "native-page", "read", `{}`)
+		if err := json.Unmarshal(w.Body.Bytes(), &view); err != nil {
+			t.Fatal(err)
+		}
+		if codes[i] == 200 {
+			won++
+		}
+		if view["mine"] == true {
+			owners++
+			if codes[i] != 200 || view["generation"] != "2" {
+				t.Errorf("lease moved without its answer: %v %v", codes, view)
+			}
+		}
+	}
+	if won != 1 || owners != 1 {
+		t.Fatalf("handoffs %v, owners %d", codes, owners)
+	}
+}

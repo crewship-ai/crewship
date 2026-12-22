@@ -335,6 +335,8 @@ func (m *craftNativeHTTP) mutateLease(w http.ResponseWriter, r *http.Request, op
 		}
 		m.requests[id] = request
 		m.mu.Unlock()
+		// The holder sees the request now, not at the next heartbeat.
+		m.agentVersions.signal(entry.scope)
 		w.Header().Set("Cache-Control", "no-store")
 		writeJSON(w, 201, map[string]any{"request_id": id, "generation": strconv.FormatInt(l.Generation, 10)})
 		return
@@ -346,7 +348,6 @@ func (m *craftNativeHTTP) mutateLease(w http.ResponseWriter, r *http.Request, op
 				break
 			}
 			if err = m.leases.Release(r.Context(), l); err == nil {
-				m.agentVersions.signal(entry.scope)
 				l = mooring.EditLease{Scope: entry.scope}
 			}
 			break
@@ -375,6 +376,10 @@ func (m *craftNativeHTTP) mutateLease(w http.ResponseWriter, r *http.Request, op
 	if err != nil {
 		craftNativeHTTPError(w, err)
 		return
+	}
+	if operation != "renew" {
+		// Who edits changed: every open editor of the document shows it now.
+		m.agentVersions.signal(entry.scope)
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, 200, m.leaseView(r, entry, l))

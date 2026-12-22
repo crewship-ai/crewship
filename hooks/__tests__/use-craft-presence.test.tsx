@@ -1,0 +1,42 @@
+// Word and Sheet presence: who is here, who edits and which version is current,
+// until the server refuses.
+import { cleanup, render, renderHook, screen, waitFor } from "@testing-library/react"
+import { afterEach, expect, it, vi } from "vitest"
+import { DocsPresence } from "@/components/features/artifacts-library/kinds/docs/docs-presence"
+import { useCraftPresence } from "../use-craft-presence"
+
+const request = vi.hoisted(() => vi.fn())
+vi.mock("@/lib/api-fetch", () => ({ apiFetch: request, broadcastSessionExpired: vi.fn() }))
+afterEach(() => { cleanup(); request.mockReset() })
+
+const reply = (status: number, body: unknown = {}) => ({ ok: status < 400, status, json: async () => body })
+const jana = { client: "tab-jana-0001", user_id: "jana", name: "Jana Nova", color: 1, tabs: 1, kind: "human", editing: false }
+const agent = { client: "agent", user_id: "agent:riley", name: "Riley", color: 2, tabs: 1, kind: "agent", editing: true }
+const open = () => renderHook(() => useCraftPresence({ workspaceId: "w", pageId: "p", enabled: true }))
+
+it("lists people and the agent that edits, and follows the version", async () => {
+  let version = "1"
+  request.mockImplementation(async () => reply(200, { peers: [jana, agent], color: 0, editing: false, version, interval_ms: 500 }))
+  const hook = open()
+  await waitFor(() => expect(hook.result.current.peers).toHaveLength(2))
+  expect(hook.result.current.peers[1]).toMatchObject({ kind: "agent", editing: true })
+  expect(hook.result.current.revision).toBe("1/")
+  version = "2"
+  await waitFor(() => expect(hook.result.current.revision).toBe("2/"), { timeout: 3000 })
+  render(<DocsPresence peers={hook.result.current.peers} />)
+  expect(screen.getAllByRole("listitem").map(item => item.getAttribute("aria-label"))).toEqual(["Riley · editing", "Jana Nova"])
+  hook.unmount()
+  await waitFor(() => expect(request.mock.calls.some(([, init]) => JSON.parse(String((init as RequestInit).body)).leave === true)).toBe(true))
+})
+
+it("clears everybody, asks for a new read and stops when access ends", async () => {
+  let refuse = false
+  request.mockImplementation(async () => refuse ? reply(404) : reply(200, { peers: [jana], version: "1", interval_ms: 500 }))
+  const hook = open()
+  await waitFor(() => expect(hook.result.current.peers).toHaveLength(1))
+  refuse = true
+  await waitFor(() => expect(hook.result.current).toEqual({ peers: [], revision: "refused" }), { timeout: 3000 })
+  const sent = request.mock.calls.length
+  await new Promise(resolve => setTimeout(resolve, 800))
+  expect(request.mock.calls.length).toBe(sent)
+})
