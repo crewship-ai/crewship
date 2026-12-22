@@ -3,6 +3,8 @@ package api
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -151,5 +153,100 @@ func TestPagesInternalPush_ContainerCannotNameARoutineRun(t *testing.T) {
 	h.PushDataInternal(w, r.WithContext(crewBoundCtx1222(ws, pagesCrewID)))
 	if w.Code != 403 {
 		t.Fatalf("%d %s", w.Code, w.Body)
+	}
+}
+
+// pagesClockFunc runs a change at the moment a push reads the clock: after its
+// first access check, before its write transaction.
+type pagesClockFunc func()
+
+func (c pagesClockFunc) Now() time.Time {
+	c()
+	return time.Date(2026, 8, 12, 9, 14, 22, 0, time.UTC)
+}
+
+type readerFunc func([]byte) (int, error)
+
+func (f readerFunc) Read(p []byte) (int, error) { return f(p) }
+
+// What a push needs may be taken away while it is on its way. Nothing is
+// stored then, on any of the three doors.
+func TestPagesPushRightWithdrawnBeforeTheWrite(t *testing.T) {
+	for _, change := range []struct {
+		name, sql string
+		want      int
+	}{
+		{"nothing", `UPDATE pages SET name=name`, 200},
+		{"the grant is withdrawn", `DELETE FROM page_grants`, 403},
+		{"the people who gave and hold it are suspended", `UPDATE users SET suspended_at='2026-08-12T09:14:22Z'`, 403},
+		{"the panel holds other data", `UPDATE page_panels SET schema='metric.v1' WHERE panel_id='sluzby'`, 409},
+		{"the panel is gone", `DELETE FROM page_panels WHERE panel_id='sluzby'`, 409},
+	} {
+		t.Run(change.name, func(t *testing.T) {
+			setup := func(t *testing.T, subject, id string) (*PageHandler, string) {
+				h, _, ws, owner, pageID := newInternalPagesFixture(t, "fleet-201")
+				pagesSeedUser(t, h, ws, "pusher", "pusher@example.com", "ADMIN")
+				mustExec(t, h.db, `INSERT INTO agents(id,workspace_id,crew_id,name,slug) VALUES('agent-writer',?,?,'Writer','writer')`, ws, pagesCrewID)
+				mustExec(t, h.db, `INSERT INTO page_grants(page_id,subject_type,subject_id,level,granted_by_user_id) VALUES(?,?,?,'produce',?)`, pageID, subject, id, owner)
+				return h, ws
+			}
+			check := func(t *testing.T, h *PageHandler, w *httptest.ResponseRecorder, gone int) {
+				t.Helper()
+				want := change.want
+				if gone != 0 && change.name == "the panel is gone" {
+					want = gone
+				}
+				if w.Code != want {
+					t.Errorf("%d %s, want %d", w.Code, w.Body, want)
+				}
+				if n := pageAuthorityCount(t, h.db, `SELECT COUNT(*) FROM page_panel_data`); (n == 1) != (want == 200) {
+					t.Errorf("%d payloads stored", n)
+				}
+			}
+			t.Run("a person", func(t *testing.T) {
+				h, ws := setup(t, "user", "pusher")
+				sent, payload := false, strings.NewReader(mustPagesJSON(t, pagesStatusData()))
+				r := pagesRequest(t, "PUT", "/", ws, "pusher", "ADMIN", "")
+				r.Body = io.NopCloser(readerFunc(func(p []byte) (int, error) {
+					if !sent {
+						sent = true
+						mustExec(t, h.db, change.sql)
+					}
+					return payload.Read(p)
+				}))
+				r.SetPathValue("slug", "fleet-201")
+				r.SetPathValue("panelId", "sluzby")
+				w := httptest.NewRecorder()
+				h.PushData(w, r)
+				check(t, h, w, 0)
+			})
+			t.Run("an agent", func(t *testing.T) {
+				h, ws := setup(t, "agent", "agent-writer")
+				seedScheduledRun(t, h.db, ws, pagesCrewID, "agent-writer", "run-writer")
+				h.SetClockForTesting(pagesClockFunc(func() { mustExec(t, h.db, change.sql) }))
+				body := pagesInternalBody(ws, "sluzby", pagesStatusData())
+				body["agent_id"] = "agent-writer"
+				r := httptest.NewRequest("PUT", "/", strings.NewReader(mustPagesJSON(t, body)))
+				r.SetPathValue("page", "fleet-201")
+				w := httptest.NewRecorder()
+				h.PushDataInternal(w, r.WithContext(crewBoundCtx1222(ws, pagesCrewID)))
+				check(t, h, w, 0)
+			})
+			t.Run("a webhook", func(t *testing.T) {
+				h, ws := setup(t, "user", "pusher")
+				minted := pagesWebhookCreateRaw(t, h, ws, "pusher", "ADMIN", "fleet-201", `{"panel":"sluzby","name":"cron"}`)
+				var created map[string]any
+				if err := json.Unmarshal(minted.Body.Bytes(), &created); err != nil {
+					t.Fatal(err)
+				}
+				token := pagesWebhookToken(t, created)
+				h.SetClockForTesting(pagesClockFunc(func() { mustExec(t, h.db, change.sql) }))
+				r := httptest.NewRequest("POST", "/", strings.NewReader(mustPagesJSON(t, pagesStatusData())))
+				r.SetPathValue("token", token)
+				w := httptest.NewRecorder()
+				h.FireWebhook(w, r)
+				check(t, h, w, 404)
+			})
+		})
 	}
 }

@@ -525,6 +525,7 @@ push's own server-side reference `push:<panel>:<seq>` in place of a run id.
 | 401 | No session or token. |
 | 403 | The caller is not the panel's declared producer and holds no `produce` grant, and reaches the page some other way. A declared `agent/<slug>` producer counts only while the page's owner named it; otherwise the panel carries the reason in `fault`. The refusal writes a journal entry and notifies the page owner — treat it as a signal to investigate, not noise to retry past. |
 | 404 | No such page, or one the caller [cannot reach](#unreachable-pages-are-not-found), or the page has no such panel. A caller who cannot reach the page gets this answer for an unauthorised push too — still journalled, and the owner still notified. |
+| 409 `panel_changed` | The panel was removed, or its schema changed, while the data was on its way. Nothing was stored; read the page and send the data again. |
 | 422 | The payload exceeds 64 KiB. The rejection names the bytes attempted and the limit. |
 | 429 | Faster than one push per two seconds for this panel, or over the per-minute budget. |
 

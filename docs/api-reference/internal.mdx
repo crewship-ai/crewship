@@ -368,7 +368,9 @@ dispatcher; from a container it is ignored. An agent's own run travels as its ru
 
 A push from a container needs a run of that agent in progress: the one its run
 token names or, without a token, any. Otherwise it is `403` with code
-`no_live_run`.
+`no_live_run`. Access is checked again when the data is stored; if the panel was
+removed or its schema changed in the meantime, the answer is `409` with code
+`panel_changed` and nothing is stored.
 
 Producer authority is checked here, not upstream: the panel's declared
 `producer:` must name the acting routine or agent, or a human must have issued

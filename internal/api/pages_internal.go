@@ -287,6 +287,19 @@ func (h *PageHandler) PushDataInternal(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer func() { _ = tx.Rollback() }()
+	txCtx, liveRec, livePanel, err := h.pagePushPanel(r.Context(), tx, req.WorkspaceID, rec, panel)
+	if err == nil {
+		refusal, err = h.unattendedPushMay(txCtx, req, run, liveRec, livePanel)
+	}
+	if err != nil {
+		h.replyPagePushUnread(w, tx, err)
+		return
+	}
+	if refusal != nil {
+		_ = tx.Rollback()
+		h.replyUnattendedPushRefused(w, r, req, rec, panel, refusal)
+		return
+	}
 
 	var seq int64
 	if err := tx.QueryRowContext(r.Context(),

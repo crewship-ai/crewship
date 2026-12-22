@@ -781,7 +781,8 @@ owner on 2026-11-13.
    the project tool only while the agent has a run in progress: the run its
    token names or, without a token, any run of that agent. Otherwise the answer
    is 403 `no_live_run`. A run without a person works with the crew's authority
-   when the host recorded what started it.
+   when the host recorded what started it. A panel push checks this and the
+   producer again in the transaction that stores the data.
 9. **Only a run started by the human's own message carries a human.** A plain
    chat run records its human principal at admission; routine, webhook, cron,
    agent-to-agent and crew-token runs record none. Agent-to-agent and

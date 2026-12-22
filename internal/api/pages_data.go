@@ -238,6 +238,15 @@ func (h *PageHandler) PushData(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer func() { _ = tx.Rollback() }()
+	if refusal, err := h.personPushLive(r.Context(), tx, wsID, user.ID, rec, panel); err != nil {
+		h.replyPagePushUnread(w, tx, err)
+		return
+	} else if refusal != nil {
+		_ = tx.Rollback()
+		h.reportUnauthorisedPush(r, wsID, user, rec, panel, refusal.reason)
+		h.refusePageAction(w, r, rec, refusal.reason, "")
+		return
+	}
 
 	var seq int64
 	if err := tx.QueryRowContext(r.Context(),

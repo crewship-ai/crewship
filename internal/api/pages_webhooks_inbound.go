@@ -101,7 +101,7 @@ func (h *PageHandler) resolvePageWebhookToken(ctx context.Context, token string)
 	}
 	var b pageWebhookBinding
 	var stored string
-	err := h.db.QueryRowContext(ctx, `
+	err := h.pageAuthReader(ctx).QueryRowContext(ctx, `
 		SELECT wh.id, wh.token_hash, COALESCE(wh.name, ''), wh.created_by_user_id,
 		       pp.id, pg.id, pg.slug, pg.workspace_id
 		FROM page_webhooks wh
@@ -246,6 +246,18 @@ func (h *PageHandler) FireWebhook(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer func() { _ = tx.Rollback() }()
+	if refusal, err := h.webhookPushLive(r.Context(), tx, token, bind, rec, panel); errors.Is(err, sql.ErrNoRows) {
+		pageWebhookNotFound(w)
+		return
+	} else if err != nil {
+		h.replyPagePushUnread(w, tx, err)
+		return
+	} else if refusal != nil {
+		_ = tx.Rollback()
+		h.reportUnauthorisedWebhookPush(r, bind, rec, panel, refusal.reason)
+		replyError(w, http.StatusForbidden, refusal.reason)
+		return
+	}
 
 	var seq int64
 	if err := tx.QueryRowContext(r.Context(),
