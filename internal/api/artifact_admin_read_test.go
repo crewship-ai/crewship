@@ -378,8 +378,8 @@ func TestWorkspaceAdminReadsPrivateSheetAndSlidesAndAuditLists(t *testing.T) {
 // Review round 2 (#4825): the administrator read is independent of every
 // other grant. An Edit or Read grant only adds rights; it never narrows a
 // workspace OWNER/ADMIN back to the latest or shared version. A read the
-// reader's own grant already serves (an editor on the latest, a grantee on the
-// shared pin) writes no administrator audit; a read reachable only through
+// reader's own grant already serves (an editor on the latest or the shared
+// pin, a grantee on the shared pin) writes no administrator audit; a read reachable only through
 // the role (any other version, the full history) writes exactly one.
 // On 73fcdcf4 an ADMIN holding an Edit grant got 404 for v1 on Slides and
 // dashboard data and a latest-only Project; a Read grant hid nothing there
@@ -516,6 +516,15 @@ func TestWorkspaceAdminReadIsIndependentOfGrants(t *testing.T) {
 					if n := audits() - before; n != 0 {
 						t.Errorf("%s+%s grant read its own version and was audited %d times", role, grant, n)
 					}
+					wantShared := int64(1)
+					if grant == "write" {
+						// Edit serves the shared v1 too; withdrawn, only the role reaches it.
+						if code, body = s.read(t, h, ws, admin, page, 1); code != 200 || audits() != before {
+							t.Errorf("%s+write grant shared v1: %d, audited %d times: %s", role, code, audits()-before, body)
+						}
+						wantShared = 0
+						execOrFatal(t, h.db, `UPDATE artifact_version_heads SET shared_version=0 WHERE page_id=?`, page)
+					}
 					code, body = s.read(t, h, ws, admin, page, beyond)
 					if code != 200 || !strings.Contains(body, want[beyond]) {
 						t.Fatalf("%s+%s grant narrowed the administrator read of v%d: %d %s", role, grant, beyond, code, body)
@@ -524,7 +533,7 @@ func TestWorkspaceAdminReadIsIndependentOfGrants(t *testing.T) {
 						t.Errorf("%s+%s grant read v%d only through the role, audited %d times, want 1", role, grant, beyond, n)
 					}
 					var latest, shared int64
-					if err := h.db.QueryRow(`SELECT latest_version,shared_version FROM artifact_version_heads WHERE page_id=?`, page).Scan(&latest, &shared); err != nil || latest != 2 || shared != 1 {
+					if err := h.db.QueryRow(`SELECT latest_version,shared_version FROM artifact_version_heads WHERE page_id=?`, page).Scan(&latest, &shared); err != nil || latest != 2 || shared != wantShared {
 						t.Fatalf("administrator read changed the head: %d %d %v", latest, shared, err)
 					}
 				})

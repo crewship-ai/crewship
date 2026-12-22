@@ -77,7 +77,7 @@ comments.
 | Family | Operation | Who | CLI scope |
 |---|---|---|---|
 | All | Create a project or Design | `OWNER`, `ADMIN`, `MANAGER`, or a member holding the `page.create` capability | `pages:write` |
-| Project, Dashboard, Slides | Read | Anyone the artifact is shared with. The owner and people with write access read the latest version; other readers only the shared version | `pages:read` |
+| Project, Dashboard, Slides | Read | Anyone the artifact is shared with. The owner and people with write access read the latest version, and can open the shared one by its number; other readers only the shared version | `pages:read` |
 | Project | Version history | The owner, or a workspace owner or admin through the audited administrative read path | `pages:read` |
 | Project | Publish a new version | The owner, or someone with write access | `pages:write` |
 | Project | Restore a version | The owner only | `pages:write` |
@@ -110,8 +110,8 @@ nothing in history is deleted. Each family guards its writes differently.
   `base_version` it last read; if the latest version has moved, the server
   returns `409 artifact_version_conflict`.
 - **Shared version.** The latest version and the shared version are separate.
-  For Project, Dashboard and Slides, the owner and editors read latest; other
-  readers get the shared version. Shared-only Design readers receive the shared
+  For Project, Dashboard and Slides, the owner and editors read latest, and
+  editors can also open the shared version; other readers get only the shared version. Shared-only Design readers receive the shared
   snapshot on REST and WebSocket reads, even without an explicit `version`,
   plus presence. Live reads and document broadcasts require Edit authority or
   the separately audited administrative read path. Read-only credentials do

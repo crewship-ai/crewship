@@ -477,7 +477,7 @@ granted `produce` on one panel cannot overwrite another agent's panel on the sam
 Human artifact Project editors with a live `write` grant can read the latest
 manifest and save a complete new version using its exact `base_version`. The
 server records the editor's own identity; a competing save returns 409 without
-changing existing data. Editor reads expose only that latest manifest, not the
+changing existing data. Editor reads expose that latest manifest and, by number, the shared one, not the
 owner's history, quota or source chat. Read and Comment remain pinned to the
 shared version. Restore, selecting a shared pin and sending an owner agent task
 are separately authorized owner operations, advertised by `can_restore`,

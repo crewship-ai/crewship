@@ -3090,8 +3090,9 @@ storage. Retain the candidate after a refusal. CLI:
 Publication requires current `pages:write` authority and either the human owner
 or a human with a live Edit entitlement: an explicit Page `write` grant or
 folder write access, on a Page that is no longer private. The version records
-the editor's own identity. An editor reads only the latest manifest: no
-retained history, no `version` other than the latest, and a `quota` with
+the editor's own identity. An editor reads the latest manifest and, with
+`version`, the one shared right now: no retained history, no other `version`,
+and a `quota` with
 `retention: "latest-version-only"` and zero usage figures. A read-scoped owner
 can read history with `can_write: false`. Other authorized readers, including
 Comment grantees, receive only the shared pin, no private history, and a `quota`
@@ -3419,8 +3420,9 @@ or digit. `value` is a JSON object. Each document response includes `id`,
 account and run IDs are omitted for every reader, including owners.
 
 **Authority:** reads require current Page read access and `pages:read` scope.
-Owners may select retained code versions. Other readers must select the current
-shared pin and can read only collections declared there. Pin selection,
+Owners may select retained code versions, people with Edit the latest version or
+the current shared pin. Other readers must select the current shared pin. Only
+collections declared in the selected version can be read. Pin selection,
 declaration and current ACL are checked together in the data transaction and
 again before commit. Writes require the owner, a human with a current Edit share or inherited folder
 write access, or an admitted owner-consented agent run with the exact Page
@@ -3576,8 +3578,8 @@ restores and anchored comments. No native Slides editor or storage is created.
 | GET | `/api/v1/pages/{slug}/artifact/export.pdf?version=N` | Vector `application/pdf` attachment; at most 8 MiB. |
 
 Both operations require an explicit canonical positive version at most
-9007199254740991. Owners can select retained code versions; readers can select
-only the current shared version. Current Page credentials, workspace rights,
+9007199254740991. Owners can select retained code versions, people with Edit the latest or
+the current shared version; readers can select only the current shared version. Current Page credentials, workspace rights,
 run consent, feature flags, selection mode and selected source bytes are checked
 again after parsing, rendering and response encoding, before delivery. Missing
 or private reader pins return 404. Unsupported source and text overflow return

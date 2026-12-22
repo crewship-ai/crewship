@@ -334,7 +334,7 @@ access:
 | Who | Sees |
 |---|---|
 | The owner | Every version and the full history, and can share and restore |
-| A person with edit access | The latest version |
+| A person with edit access | The latest version, and the shared version |
 | Anyone else with access | Only the shared version |
 
 The steps below use the project viewer. Projects, dashboards and slide decks
@@ -405,8 +405,8 @@ Files with identical content are stored once per artifact. Restoring an
 older version therefore takes up almost no new space.
 
 The history is kept in full (`keep-all`): nothing is pruned or deleted
-automatically. A person with edit access works on the latest version only
-(`latest-version-only`). A reader who only sees the shared version gets
+automatically. A person with edit access works on the latest version
+(`latest-version-only`) and can open the shared one. A reader who only sees the shared version gets
 that one version (`shared-version-only`), never the older ones.
 
 When a project's history passes 80%, the owner sees a banner

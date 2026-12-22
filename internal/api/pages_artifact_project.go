@@ -665,7 +665,8 @@ type artifactProjectReader struct {
 }
 
 // artifactProjectView decides which version the caller reads: the owner and an
-// administrator any, an editor the latest, everyone else the shared one. Every
+// administrator any, an editor the latest or the shared one, everyone else the
+// shared one. Every
 // read of a version's content goes through it. r must carry the request's audit
 // scope (ensureDesignAdminAuditRequest); selected 0 is the caller's default.
 func (h *PageHandler) artifactProjectView(r *http.Request, k artifacts.VersionKey, selected int64, out *artifactProjectReader) artifacts.VersionViewAuthorize {
@@ -782,11 +783,11 @@ func (h *PageHandler) artifactProjectView(r *http.Request, k artifacts.VersionKe
 			}
 		}
 		if out.editor && !out.adminRead && selected != 0 {
-			var latest int64
-			if e = tx.QueryRowContext(ctx, `SELECT latest_version FROM artifact_version_heads WHERE workspace_id=? AND page_id=?`, k.WorkspaceID, k.PageID).Scan(&latest); e != nil {
+			var latest, shared int64
+			if e = tx.QueryRowContext(ctx, `SELECT latest_version,shared_version FROM artifact_version_heads WHERE workspace_id=? AND page_id=?`, k.WorkspaceID, k.PageID).Scan(&latest, &shared); e != nil {
 				return "", artifacts.VersionSelection{}, e
 			}
-			if selected != latest {
+			if !artifactEditorReads(ctx, selected, latest, shared) {
 				return "", artifacts.VersionSelection{}, artifacts.ErrVersionNotFound
 			}
 		}
@@ -929,9 +930,21 @@ func (h *PageHandler) artifactAdminReader(ctx context.Context, workspace, user s
 	return err == nil && workspaceArtifactReader(role), err
 }
 
+// artifactEditorReads is the one rule for which versions Edit opens: the
+// latest, and for a person also the one shared right now, which every reader
+// sees. An agent run gets nothing beyond the latest from its human's Edit.
+func artifactEditorReads(ctx context.Context, version, latest, shared int64) bool {
+	if version == latest {
+		return true
+	}
+	person := ctx.Value(artifactRunKey{}) == nil && projectAgentFrom(ctx) == nil
+	return person && shared > 0 && version == shared
+}
+
 // artifactVersionCoveredWithoutAdmin reports whether the caller's own,
 // non-administrator standing already serves this exact version: the owner
-// any version; an editor (live write grant or folder write) only the latest;
+// any version; an editor (live write grant or folder write) what
+// artifactEditorReads says;
 // any other non-role reach (crew, read/comment grant, folder read) only the
 // shared pin. Private output admits none of those. An administrator read
 // outside this coverage is audited (recordArtifactAdminRead).
@@ -943,7 +956,7 @@ func (h *PageHandler) artifactVersionCoveredWithoutAdmin(ctx context.Context, k 
 		return false, nil
 	}
 	if editor {
-		return version == latest, nil
+		return artifactEditorReads(ctx, version, latest, shared), nil
 	}
 	roleOnly, err := h.reachedOnlyByAdminRole(ctx, k.WorkspaceID, rec, user)
 	if err != nil {

@@ -3469,7 +3469,7 @@
             "type": "integer"
           },
           "retention": {
-            "description": "Owner views use keep-all with history usage; non-owner editors use latest-version-only and other readers shared-version-only, with zero usage/limit values. These visibility labels do not prune stored versions; quota refusal preserves existing data.",
+            "description": "Owner views use keep-all with history usage; non-owner editors use latest-version-only (they can also open the shared version) and other readers shared-version-only, with zero usage/limit values. These visibility labels do not prune stored versions; quota refusal preserves existing data.",
             "type": "string"
           },
           "storage_level": {
@@ -156167,7 +156167,7 @@
     },
     "/api/v1/pages/{slug}/artifact": {
       "get": {
-        "description": "Read one consistent artifact snapshot: the selected version's files, latest and shared version numbers, history quota, comments and the caller's capabilities. The owner reads any version (optional `version` query) and the full history; an editor reads the latest version; other readers see only the shared version. An artifact the caller may not see returns 404.",
+        "description": "Read one consistent artifact snapshot: the selected version's files, latest and shared version numbers, history quota, comments and the caller's capabilities. The owner reads any version (optional `version` query) and the full history; an editor reads the latest version, or the shared one when `version` names it; other readers see only the shared version. An artifact the caller may not see returns 404.",
         "operationId": "get_api_v1_pages_slug_artifact",
         "parameters": [
           {
@@ -156687,7 +156687,7 @@
     },
     "/api/v1/pages/{slug}/artifact/data": {
       "get": {
-        "description": "List the data collections declared by `dashboard.json` in code `version`, with their document counts and sizes. A declared collection that has never been written to is not listed. The owner may pass any version, an editor the latest version and other readers only the shared version. Requires the `artifact_projects` and `artifact_dashboard_data` feature flags.",
+        "description": "List the data collections declared by `dashboard.json` in code `version`, with their document counts and sizes. A declared collection that has never been written to is not listed. The owner may pass any version, an editor the latest or the shared version and other readers only the shared version. Requires the `artifact_projects` and `artifact_dashboard_data` feature flags.",
         "operationId": "get_api_v1_pages_slug_artifact_data",
         "parameters": [
           {
@@ -157571,7 +157571,7 @@
             }
           },
           {
-            "description": "Exact immutable code version to project; required for every caller. The owner may select any version, an editor only the latest version and other readers only the shared version.",
+            "description": "Exact immutable code version to project; required for every caller. The owner may select any version, an editor the latest or the shared version and other readers only the shared version.",
             "in": "query",
             "name": "version",
             "required": true,
@@ -157696,7 +157696,7 @@
     },
     "/api/v1/pages/{slug}/artifact/files": {
       "get": {
-        "description": "List the photos, PDFs and other files attached to the version the caller may read. The owner reads any version, an editor the latest and other readers, Guests included, only the shared one. `since` adds the difference from an older version (owner and workspace administrators). Where a file was copied from is returned to the owner and administrators only. Works while the crew is stopped.",
+        "description": "List the photos, PDFs and other files attached to the version the caller may read. The owner reads any version, an editor the latest or the shared one and other readers, Guests included, only the shared one. `since` adds the difference from an older version (owner and workspace administrators). Where a file was copied from is returned to the owner and administrators only. Works while the crew is stopped.",
         "operationId": "get_api_v1_pages_slug_artifact_files",
         "parameters": [
           {
@@ -157719,7 +157719,7 @@
             }
           },
           {
-            "description": "Exact version. The owner and workspace administrators may read any, an editor the latest, other readers and Guests the shared one. Without it the caller's default version is used.",
+            "description": "Exact version. The owner and workspace administrators may read any, an editor the latest or the shared one, other readers and Guests the shared one. Without it the caller's default version is used.",
             "in": "query",
             "name": "version",
             "schema": {
@@ -158003,7 +158003,7 @@
             }
           },
           {
-            "description": "Exact version. The owner and workspace administrators may read any, an editor the latest, other readers and Guests the shared one. Without it the caller's default version is used.",
+            "description": "Exact version. The owner and workspace administrators may read any, an editor the latest or the shared one, other readers and Guests the shared one. Without it the caller's default version is used.",
             "in": "query",
             "name": "version",
             "schema": {
@@ -159213,7 +159213,7 @@
     },
     "/api/v1/pages/{slug}/artifact/slides": {
       "get": {
-        "description": "Return the Slides projection (deck and comment anchors) of an artifact whose code version contains `deck.json` and one file per slide. The `version` query is required: the owner may choose any version, an editor the latest and other readers only the shared version. Unsupported content returns 422. Requires the `artifact_projects` and `artifact_slides` feature flags.",
+        "description": "Return the Slides projection (deck and comment anchors) of an artifact whose code version contains `deck.json` and one file per slide. The `version` query is required: the owner may choose any version, an editor the latest or the shared version and other readers only the shared version. Unsupported content returns 422. Requires the `artifact_projects` and `artifact_slides` feature flags.",
         "operationId": "get_api_v1_pages_slug_artifact_slides",
         "parameters": [
           {
@@ -159234,7 +159234,7 @@
             }
           },
           {
-            "description": "Exact immutable code version to project; required for every caller. The owner may select any version, an editor only the latest version and other readers only the shared version.",
+            "description": "Exact immutable code version to project; required for every caller. The owner may select any version, an editor the latest or the shared version and other readers only the shared version.",
             "in": "query",
             "name": "version",
             "required": true,

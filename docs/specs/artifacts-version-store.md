@@ -218,7 +218,7 @@ The `quota.retention` field in a project read describes what the caller can see:
 | Value | Caller |
 |---|---|
 | `keep-all` | The owner. The response includes usage, limit and the full version list. |
-| `latest-version-only` | A user with an explicit Edit grant. Only the latest version is readable. |
+| `latest-version-only` | A user with an explicit Edit grant. The latest version is readable, and the shared one by its number. |
 | `shared-version-only` | A reader. Only the shared version is readable and no usage is reported. |
 
 Retention reflects visibility, not deletion: all versions remain stored.
@@ -247,7 +247,7 @@ scope; reads require `pages:read`.
 |---|---|---|
 | `GET /api/v1/pages/artifacts/availability` | Members | `{"enabled": true\|false}` for the workspace. With `?agent_id=<id>` (CLI: `crewship page artifact availability --agent <id>`) it adds `can_create`; `false` with `code: "artifact_crew_not_allowed"` when that agent's crew is outside the workspace artifact-creation policy. A send refused for that reason emits a chat `error` event with the same `code` and no run starts. |
 | `POST /api/v1/pages/artifacts` | Page creators, admitted agent runs | Creates a private Page and version 1. `201`. A workspace at its Page limit answers `422` with code `pages_limit`. A taken slug answers `409` with code `artifact_slug_taken`. |
-| `GET /api/v1/pages/{slug}/artifact` | Owner, editors, readers | Optional `version`. Owners can read any version; editors only the latest; readers only the shared version. Workspace owners and admins can read all versions through the audited administrative read path. |
+| `GET /api/v1/pages/{slug}/artifact` | Owner, editors, readers | Optional `version`. Owners can read any version; editors the latest or the shared version; readers only the shared version. Workspace owners and admins can read all versions through the audited administrative read path. |
 | `GET /api/v1/pages/{slug}/artifact/versions` | Same as above | Same response as the read; the version list is complete for the owner and for workspace owners and admins through the audited administrative read path. |
 | `POST /api/v1/pages/{slug}/artifact/versions` | Owner, editors, admitted agent runs | Body: `base_version`, `entrypoint`, `files` (`path`, `content`, `media_type`), `message`. |
 | `POST /api/v1/pages/{slug}/artifact/restore` | Owner, the owner's agent run | Body: `base_version`, `version`. |

@@ -189,6 +189,15 @@ func TestArtifactFilesFollowTheVersionTheReaderMaySee(t *testing.T) {
 	if got := filesOf(t, rr); got.Version != 5 || len(got.Files) != 2 || strings.Contains(rr.Body.String(), "fcrew") {
 		t.Fatalf("editor sees %s", rr.Body)
 	}
+	// By number also the shared version and its files, and nothing older.
+	rr = m.do("editor", "GET", artifactFilesURL+"?version=4", "")
+	if got := filesOf(t, rr); got.Version != 4 || len(got.Files) != 1 || strings.Contains(rr.Body.String(), "fcrew") {
+		t.Fatalf("editor sees in the shared version %s", rr.Body)
+	}
+	wantCode(t, m.do("editor", "GET", artifactFilesURL+"/"+sha["a.png"]+"?version=4", ""), 200, "editor shared file")
+	for _, path := range []string{"/" + sha["b.png"] + "?version=4", "?version=3", "?version=4&since=3"} {
+		wantCode(t, m.do("editor", "GET", artifactFilesURL+path, ""), 404, "editor outside latest and shared "+path)
+	}
 	// An administrator reads it with provenance and leaves an audit record.
 	before := m.audits("wsadmin")
 	if rr = m.do("wsadmin", "GET", artifactFilesURL+"/"+sha["b.png"], ""); rr.Code != 200 || m.audits("wsadmin") != before+1 {
