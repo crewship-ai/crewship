@@ -208,6 +208,10 @@ export function PanelValue({
   className?: string
   children: React.ReactNode
 }) {
+  // On a page the line under the value says how old it is; grey would read as
+  // switched off.
+  const look = usePanelLook()
+  const fades = dimmed && !(look === "page" && basis === "measured")
   return (
     <div
       data-slot="panel-value"
@@ -215,7 +219,7 @@ export function PanelValue({
       className={cn(
         tone === "destructive" && "text-destructive",
         tone === "muted" && "text-muted-foreground-soft",
-        dimmed && "opacity-60",
+        fades && "opacity-60",
         className,
       )}
     >

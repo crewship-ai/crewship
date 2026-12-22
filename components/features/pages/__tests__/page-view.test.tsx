@@ -215,6 +215,14 @@ describe("PageView hosted in the Artifacts frame", () => {
     expect(container.querySelector("div[data-slot=panel]")).toBeNull()
   })
 
+  it("keeps old values in full colour, and fades them only on a card", () => {
+    const { container } = renderPage({ page: stale(), hosted: true })
+    expect(container.querySelectorAll("[data-basis=measured]").length).toBeGreaterThan(0)
+    expect(container.querySelector(".opacity-60")).toBeNull()
+    cleanup()
+    expect(renderPage({ page: stale() }).container.querySelector(".opacity-60")).not.toBeNull()
+  })
+
   it("keeps the producer and its run one press away", () => {
     const { container } = renderPage({ page: stale(), hosted: true })
     const source = container.querySelector("details[data-slot=panel-provenance]") as HTMLDetailsElement
