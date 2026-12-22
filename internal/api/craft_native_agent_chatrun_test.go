@@ -624,7 +624,7 @@ func TestChatRunSheetBusyEngineIsRetryable(t *testing.T) {
 // reaches a Sheet: not read, not lease, not apply, and nothing is audited.
 func TestChatRunSheetToolRefusesRunsWithoutAHumanMessage(t *testing.T) {
 	r := newChatRunToolRig(t)
-	writer := journal.NewWriter(r.f.rig.db, newTestLogger(), journal.WriterOptions{ChainKey: []byte("synthetic-artifact-refs-chain"), FlushSize: 1})
+	writer := journal.NewWriter(r.f.rig.db, newTestLogger(), journal.WriterOptions{ChainKey: []byte(artifactRunChainKey), FlushSize: 1})
 	t.Cleanup(func() { _ = writer.Close() })
 	bodies := []string{
 		`{"operation":"acquire"}`,
@@ -716,7 +716,7 @@ func TestChatRunSheetToolRefusesADelegatedRun(t *testing.T) {
 	if err = tx.Commit(); err != nil {
 		t.Fatal(err)
 	}
-	writer := journal.NewWriter(r.f.rig.db, newTestLogger(), journal.WriterOptions{ChainKey: []byte("synthetic-artifact-refs-chain"), FlushSize: 1})
+	writer := journal.NewWriter(r.f.rig.db, newTestLogger(), journal.WriterOptions{ChainKey: []byte(artifactRunChainKey), FlushSize: 1})
 	t.Cleanup(func() { _ = writer.Close() })
 	const child = "delegated-child-run"
 	if _, err = writer.EmitSync(t.Context(), journal.Entry{ID: "run-start:" + child, WorkspaceID: r.a.WorkspaceID, CrewID: r.a.CrewID, AgentID: r.a.AgentID, Type: journal.EntryRunStarted, Severity: journal.SeverityInfo, ActorType: journal.ActorSidecar, Summary: "run started", TraceID: child,
