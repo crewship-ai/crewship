@@ -96,6 +96,7 @@ const serve = (grants: unknown[], write?: (method: string, url: string) => Respo
   const method = init?.method ?? "GET"
   const answer = method === "GET" ? undefined : write?.(method, url)
   if (answer) return answer
+  if (url.includes("/artifact?")) return Response.json({ manifest: { version: Number(new URL(url, "http://x").searchParams.get("version")) }, attached_files: [] })
   return new Response(JSON.stringify(url.includes("/grants") ? { page: "brief", grants } : { page: "brief", page_id: "p1", pages_version: 3, subjects: [OWNER] }), { status: 200 })
 })
 
@@ -230,7 +231,30 @@ it("sends a named workspace member’s Read grant for an App without granting wo
   const level = screen.getByRole("combobox", { name: "Level" })
   fireEvent.change(person, { target: { value: within(person).getByRole("option", { name: "Ada Lovelace" }).getAttribute("value") } })
   fireEvent.change(level, { target: { value: within(level).getByRole("option", { name: "Read" }).getAttribute("value") } })
+  await waitFor(() => expect(screen.getByRole("button", { name: "Share" })).toBeEnabled())
   fireEvent.click(screen.getByRole("button", { name: "Share" }))
   await waitFor(() => expect(flags.fetch.mock.calls.filter(([, init]) => init?.method === "PUT").map(([, init]) => JSON.parse(init.body)))
     .toEqual([{ subject_type: "user", subject: "u2", level: "read" }]))
+})
+
+it("lists the shared version's attached files before a person is added", async () => {
+  let answer: (value: Response) => void = () => {}
+  flags.fetch.mockImplementation(() => new Promise<Response>(resolve => { answer = resolve }))
+  renderDialog(item({ kind: "project", projectBacked: true, pageId: "p1", sharedVersion: 2 }))
+  await within(list()).findByText("Everyone in this workspace")
+  expect(flags.fetch).not.toHaveBeenCalled()
+  fireEvent.change(screen.getByRole("combobox", { name: "Share with" }), { target: { value: "user:u2" } })
+  expect(screen.getByRole("button", { name: "Share" })).toBeDisabled()
+  expect(flags.fetch.mock.calls[0][0]).toBe("/api/v1/pages/%40p1/artifact?workspace_id=ws1&version=2")
+  await act(async () => answer(Response.json({ manifest: { version: 2 }, attached_files: [{ path: "plan.pdf", sha256: "a".repeat(64), size: 5, media_type: "application/pdf", inline: true }] })))
+  expect(await screen.findByText("Includes 1 attached file")).toBeInTheDocument()
+  expect(screen.getByRole("button", { name: "Share" })).toBeEnabled()
+})
+
+it("asks nothing about attached files for a Design, which has none", async () => {
+  renderDialog(item({ kind: "design", projectBacked: true, pageId: "p1", sharedVersion: 2 }))
+  await within(list()).findByText("Everyone in this workspace")
+  fireEvent.change(screen.getByRole("combobox", { name: "Share with" }), { target: { value: "user:u2" } })
+  expect(screen.getByRole("button", { name: "Share" })).toBeEnabled()
+  expect(flags.fetch).not.toHaveBeenCalled()
 })

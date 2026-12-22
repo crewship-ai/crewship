@@ -5,6 +5,7 @@ vi.mock("@/lib/local-draft-seal", () => ({
 }))
 import React from "react"
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { afterEach, beforeEach, expect, it, vi } from "vitest"
 import { setArtifactDraftStore } from "@/lib/artifact-drafts"
 const state = vi.hoisted(() => ({ user: "owner", token: "", save: vi.fn(), comment: vi.fn(), dispatch: vi.fn(), data: { page_id:"demo", can_write: true, can_comment: false, can_share: true, can_restore: true, can_send_to_agent: true, latest_version: 2, shared_version: 1, manifest: { version: 2, entrypoint: "index.html", files: [{ path: "index.html", content: "<h1>Hello</h1>", media_type: "text/html" }, { path: "details.html", content: "<h1>Details</h1>", media_type: "text/html" }] }, versions: [{ version: 2 }, { version: 1 }], quota: { used_bytes: 10, limit_bytes: 100, warning: false }, comments: [] }, restore: vi.fn(), share: vi.fn() }))
@@ -42,13 +43,18 @@ async function editSource() {
 }
 afterEach(() => { cleanup(); vi.clearAllMocks(); state.data.can_write = true; state.user = "owner"; localStorage.clear(); setArtifactDraftStore(undefined) })
 it("switches screens, restores with the latest base and shares only the selected version", async () => {
- render(<ArtifactProject workspaceId="w" slug="demo" />)
+ vi.mocked(apiFetch).mockImplementation(async () => Response.json({ manifest: { version: 1 }, attached_files: [{ path: "photos/team.jpg", sha256: "a".repeat(64), size: 2048, media_type: "image/jpeg", inline: true }] }))
+ render(<QueryClientProvider client={new QueryClient()}><ArtifactProject workspaceId="w" slug="demo" /></QueryClientProvider>)
  fireEvent.click(screen.getByRole("button", { name: "details.html" }))
  expect(screen.getByTitle("Artifact preview")).toHaveAttribute("data-screen", "details.html")
  fireEvent.change(screen.getByLabelText("Version"), { target: { value: "1" } })
  fireEvent.click(screen.getByRole("button", { name: "Restore version 1" }))
  expect(state.restore).toHaveBeenCalledWith({ version: 1, base_version: 2 }, expect.objectContaining({ onSuccess: expect.any(Function) }))
  fireEvent.click(screen.getByRole("button", { name: "Share version 1" }))
+ expect(await screen.findByText("Includes 1 attached file")).toBeInTheDocument()
+ expect(vi.mocked(apiFetch).mock.calls.map(call => call[0])).toEqual(["/api/v1/pages/%40demo/artifact?workspace_id=w&version=1"])
+ expect(state.share).not.toHaveBeenCalled()
+ fireEvent.click(screen.getByRole("button", { name: "Share v1" }))
  expect(state.share).toHaveBeenCalledWith({ version: 1, base_version: 2 })
 })
 it("keeps all write controls unavailable to a reader", async () => {

@@ -11,6 +11,7 @@ import { StatusPill } from "@/components/ui/status-pill"
 import { Textarea } from "@/components/ui/textarea"
 import type { StatusTone } from "@/lib/format-status"
 import { fmtSize } from "@/lib/file-format"
+import { ShareVersionConfirm } from "@/components/features/artifacts-library/sharing/share-files"
 import { timeAgo } from "@/lib/time"
 import { useSessionSafe } from "@/hooks/use-auth"
 import { LocalDraftReadRevoked } from "@/lib/local-draft-seal"
@@ -561,16 +562,13 @@ function LoadedViewer({ data, target, setViewing, readForRetry, refetch, workspa
   const shareTarget = shown
   const canShare = mayShare && shareTarget !== sharedVersion
 
-  const shareControl = canShare && <Popover open={confirmShare} onOpenChange={setConfirmShare}>
-    <PopoverTrigger asChild><Button type="button" variant="ghost" size="sm" className="h-7 gap-1.5"><Link2 className="size-3.5" aria-hidden />Share</Button></PopoverTrigger>
-    <PopoverContent align="end" className="w-72 space-y-3 text-sm">
-      <p>People with access will see v{shareTarget}. Later versions stay private until you share them.</p>
-      <div className="flex justify-end gap-2">
-        <Button type="button" size="sm" variant="ghost" onClick={() => setConfirmShare(false)}>Cancel</Button>
-        <Button type="button" size="sm" disabled={share.isPending} onClick={() => doShare(shareTarget)}>Share v{shareTarget}</Button>
-      </div>
+  const askToShare = (version: number, trigger: React.ReactNode) => <Popover open={confirmShare} onOpenChange={setConfirmShare}>
+    <PopoverTrigger asChild>{trigger}</PopoverTrigger>
+    <PopoverContent align="end" className="w-72">
+      <ShareVersionConfirm key={version} workspaceId={workspaceId} slug={target.slug} version={version} pending={share.isPending} onShare={() => doShare(version)} onCancel={() => setConfirmShare(false)} />
     </PopoverContent>
   </Popover>
+  const shareControl = canShare && askToShare(shareTarget, <Button type="button" variant="ghost" size="sm" className="h-7 gap-1.5"><Link2 className="size-3.5" aria-hidden />Share</Button>)
   // The App source editor opens inside the artifact's own frame, /artifacts/<id>?edit=1 (never Pages).
   const editSourceHref = artifactsEditHref(workspaceId, data.page_id)
   const toolbar = <div className="flex shrink-0 flex-wrap items-center gap-1.5 border-b px-3 py-2">
@@ -629,7 +627,7 @@ function LoadedViewer({ data, target, setViewing, readForRetry, refetch, workspa
     {maySend && retryComment && <ViewerBanner tone="warn" title="The agent did not start" action={<Button type="button" size="sm" variant="secondary" className="h-7 shrink-0" disabled={checkingRetry} onClick={() => void retry(retryComment)}>Retry</Button>}>
       The comment is saved. Sending it to the agent in this chat did not go through.</ViewerBanner>}
     {viewingOld && shown === sharedVersion && <ViewerBanner tone="info" icon={Eye}
-      action={mayShare && <Button type="button" size="sm" variant="secondary" className="h-7 shrink-0" disabled={share.isPending} onClick={() => doShare(latest)}>Share v{latest}</Button>}>
+      action={mayShare && askToShare(latest, <Button type="button" size="sm" variant="secondary" className="h-7 shrink-0" disabled={share.isPending}>Share v{latest}…</Button>)}>
       You see the shared version v{shown}, the one people with the link get. Latest is v{latest}.
     </ViewerBanner>}
     {viewingOld && shown !== sharedVersion && <ViewerBanner tone="info" icon={Eye} action={<Button type="button" size="sm" variant="secondary" className="h-7 shrink-0" onClick={() => setViewing(undefined)}>Back to latest</Button>}>

@@ -4,11 +4,14 @@ vi.mock("@/lib/local-draft-seal", () => ({
   forgetLocalDraftPage() {}, isSealedLocalDraft: () => true, LocalDraftReadRevoked: class extends Error {},
 }))
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react"
+import { useEffect } from "react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import fixture from "@/testdata/artifact-slides-projection.json"
 import type { ArtifactProjectSnapshot } from "@/components/features/chat/artifact-context/projects/types"
-import { ArtifactFrame, NO_FRAME_CAPABILITIES, type FrameLayout } from "../../../frame"
-import { slideLabel, SlidesBody } from "../slides-detail"
+import { ArtifactFrame, NO_FRAME_CAPABILITIES, useArtifactFrame, type FrameLayout } from "../../../frame"
+import { ProjectVersionHistory, slideLabel, SlidesBody } from "../slides-detail"
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
+import * as projectClient from "@/components/features/chat/artifact-context/projects/client"
 
 const state = vi.hoisted(() => ({
   projection: null as unknown,
@@ -40,6 +43,16 @@ async function mount(layout: FrameLayout = "desktop") {
   </ArtifactFrame>)
   await act(async () => {})
   return view
+}
+function ProjectVersionHistoryInFrame() {
+  return <ArtifactFrame name="Q4" kind={{ kind: "slides" }} caps={NO_FRAME_CAPABILITIES} onHome={vi.fn()} layout="desktop">
+    <OpenHistory /><ProjectVersionHistory data={state.snapshot!} workspaceId="workspace" slug="q4" canWrite setViewing={vi.fn()} />
+  </ArtifactFrame>
+}
+function OpenHistory() {
+  const open = useArtifactFrame()?.openDrawer
+  useEffect(() => { open?.("history") }, [open])
+  return null
 }
 const slot = (name: string) => document.querySelector(`[data-artifact-slot="${name}"]`) as HTMLElement
 
@@ -145,6 +158,18 @@ describe("Slides in the artifact frame", () => {
     expect(state.viewing.at(-1)).toBe(1)
     fireEvent.click(screen.getByRole("button", { name: "Restore as new version" }))
     expect(state.restore).toHaveBeenCalledWith({ base_version: 2, version: 1 }, expect.anything())
+  })
+
+  it("lists a version's attached files before sharing it from History", async () => {
+    const list = vi.spyOn(projectClient, "fetchAttachedFiles").mockResolvedValue([{ path: "notes.pdf", sha256: "a".repeat(64), size: 5, media_type: "application/pdf", inline: true }])
+    render(<QueryClientProvider client={new QueryClient()}><ProjectVersionHistoryInFrame /></QueryClientProvider>)
+    fireEvent.click(await screen.findByRole("button", { name: "Share…" }))
+    expect(screen.getByRole("button", { name: "Share v2" })).toBeDisabled()
+    expect(await screen.findByText("Includes 1 attached file")).toBeInTheDocument()
+    expect(list).toHaveBeenCalledWith("workspace", "q4", 2, expect.anything())
+    fireEvent.click(screen.getByRole("button", { name: "Share v2" }))
+    expect(state.share).toHaveBeenCalledWith({ base_version: 2, version: 2 }, expect.anything())
+    list.mockRestore()
   })
 
   it("says an unsupported deck is unsupported", async () => {
