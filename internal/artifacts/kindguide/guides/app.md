@@ -5,7 +5,7 @@ version: 1.2.0
 modes: [ask, comment, propose]
 capabilities:
   supported: [data.get, data.list, data.batch, viewer, prefs.get, prefs.set]
-  unsupported: [user.profile, room, presence, model, mcp, assets, downloads, comments, publish]
+  unsupported: [user.profile, room, presence, model, mcp, downloads, comments, publish]
 ---
 # App agent guide
 
@@ -50,8 +50,26 @@ Attach binary files to the version; never embed them as base64 or link to
    `{"path":"photos/a.jpg","source":"/crew/shared/trip/a.jpg"}`. You send
    paths, not bytes. Every call makes one version, so add files together.
 
-- The App view does not display attached files yet: do not reference them from
-  the HTML. Give the person the file names; `artifact_files_list` returns them.
+3. Use the relative `path` in ordinary HTML. This works in a static App,
+   without scripts:
+
+```html
+<section id="artifact-gallery" class="gallery">
+  <figure id="artifact-photo-a"><img src="photos/a.jpg" alt="Harbour at dusk"><figcaption>Harbour</figcaption></figure>
+  <figure id="artifact-photo-b"><img src="photos/b.jpg" alt="Old town square"><figcaption>Old town</figcaption></figure>
+</section>
+<ul id="artifact-documents">
+  <li id="artifact-doc-plan"><a href="docs/plan.pdf">Travel plan (PDF)</a></li>
+</ul>
+```
+
+- Images: PNG, JPEG, GIF or WebP. SVG is not displayed as a file; inline it in
+  the HTML. Shrink photos to about 2000 px first. CSS cannot use an attached
+  file, and neither can the scripts of an interactive App.
+- A link opens or downloads its file only when a person clicks it. PDF, PNG,
+  JPEG and WebP files open; other types download.
+- Write `src` and `href` relative to the screen that contains them, and always
+  write `alt`.
 - Attached files stay when you publish the sources. Remove one with
   `artifact_files_remove`; earlier versions keep it, so this frees no space.
 - Limits: 32 MiB per file, 64 MiB per call, 256 files and 256 MiB per version,

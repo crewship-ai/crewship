@@ -1,4 +1,5 @@
 import DOMPurify from "dompurify"
+import { markVersionFiles, projectPath, VERSION_FILES_BRIDGE, type VersionFile } from "@/lib/pages/version-files"
 import type { ArtifactFile, ArtifactManifest } from "../projects/types"
 
 /**
@@ -130,6 +131,7 @@ function follow(e){
   while(a&&a.getAttribute){href=a.getAttribute("href");if(href===null)href=a.getAttribute("xlink:href");if(href!==null)break;a=a.parentNode}
   if(href===null)return;
   e.preventDefault();
+  if(a.hasAttribute("data-crewship-open"))return;
   if(/^[\\x00-\\x20]*#/.test(href)){if(e.type==="click")toFragment(href.slice(href.indexOf("#")+1));return}
   try{var u=new URL(href,"https://artifact.invalid/"+current);
     if(u.origin==="https://artifact.invalid"){var p=decodeURIComponent(u.pathname.slice(1));if(screens.indexOf(p)>=0)post({type:"${NAVIGATE_MESSAGE}",path:p})}}catch(_){}
@@ -176,15 +178,35 @@ document.addEventListener("click",function(e){
 },true);
 })();`
 
-/** A relative reference from the screen at `from`, as a manifest path; null when it leaves the project. */
-function projectPath(from: string, ref: string): string | null {
-  if (/^[a-z][a-z0-9+.-]*:|^\/\//i.test(ref) || ref.startsWith("/")) return null
-  const parts = from.split("/").slice(0, -1)
-  for (const segment of ref.split(/[?#]/)[0].split("/")) {
-    if (segment === "..") { if (!parts.length) return null; parts.pop() }
-    else if (segment && segment !== ".") parts.push(segment)
+/** What this module's scripts and the sanitizer read from `document` or from an element that may be a form. */
+export const READ_FROM_DOCUMENT = new Set([
+  "addEventListener", "appendChild", "attributes", "childNodes", "children", "closest", "contains", "createElement", "doctype", "documentElement",
+  "firstChild", "getAttribute", "getAttributeNode", "getElementById", "hasAttribute", "hasChildNodes", "head", "body", "id", "insertBefore", "length",
+  "localName", "namespaceURI", "nextSibling", "nodeName", "nodeType", "nodeValue", "onerror", "onload", "ownerDocument", "parentNode", "querySelector", "querySelectorAll",
+  "removeAttribute", "removeAttributeNode", "removeChild", "scrollIntoView", "scrollTo", "setAttribute", "style", "tagName", "target", "textContent",
+])
+
+const NAMED = "button,embed,fieldset,form,iframe,img,input,object,output,select,textarea"
+
+/** Methods come from the prototype: on a form, the node's own may already be a field. */
+function dropReplacingNames(element: Element): void {
+  if (!Element.prototype.matches.call(element, NAMED)) return
+  for (const name of ["id", "name"]) {
+    const value = Element.prototype.getAttribute.call(element, name)
+    if (value !== null && READ_FROM_DOCUMENT.has(value)) Element.prototype.removeAttribute.call(element, name)
   }
-  return parts.join("/")
+}
+
+/**
+ * The author's document, safe to read. A form or an image becomes a property of
+ * `document`, and a field or an image a property of its form, under its name or
+ * id: `<img name="querySelectorAll">` would replace the method. Such a name goes,
+ * on these elements only; every other id stays for comments and page links.
+ */
+function parseAuthor(html: string): Document {
+  const doc = new DOMParser().parseFromString(html, "text/html")
+  for (const element of Document.prototype.querySelectorAll.call(doc, NAMED)) dropReplacingNames(element)
+  return doc
 }
 
 /**
@@ -202,7 +224,7 @@ export function inlineProjectAssets(html: string, path: string, files: Pick<Arti
     const file = target == null ? undefined : byPath.get(target)
     return file && (mediaType.test(file.media_type) || extension.test(file.path)) ? file : undefined
   }
-  const doc = new DOMParser().parseFromString(html, "text/html")
+  const doc = parseAuthor(html)
   let changed = false
   for (const link of doc.querySelectorAll("link[href]")) {
     if (!/(^|\s)stylesheet(\s|$)/i.test(link.getAttribute("rel") ?? "")) continue
@@ -223,6 +245,8 @@ export interface PreviewDocumentOptions {
   screens: string[]
   /** Path of the screen being shown, so relative links resolve as on the server. Defaults to the first screen. */
   path?: string
+  /** This version's attached files: images and links that name one work, through the host. */
+  versionFiles?: readonly VersionFile[]
 }
 
 /** What the author's page can never do here, however it was written: run code, load or send anything, or leave the frame. */
@@ -238,28 +262,31 @@ function isRelativeRef(ref: string): boolean {
 }
 
 /** The author's document without anything active; its layout, styles, ids and text stay. Null when it cannot be cleaned. */
-function inertHtml(html: string): string | null {
+function inertHtml(html: string, path: string, opts: PreviewDocumentOptions): string | null {
   if (typeof window === "undefined" || !DOMPurify.isSupported) return null
   const purifier = DOMPurify(window)
+  // The sanitizer parses again and may see elements parseAuthor saw as text. This is the tree it writes out.
+  purifier.addHook("afterSanitizeAttributes", dropReplacingNames)
   // Any element can carry a link (area, SVG a, MathML), as href or xlink:href. Only a fragment, or an
   // <a> to a path of this project, stays (and a picture inside an SVG as data); the frame bridge turns the latter into a message.
   purifier.addHook("afterSanitizeAttributes", node => {
     for (const name of ["href", "xlink:href"]) {
-      const value = node.getAttribute?.(name)
+      const value = Element.prototype.getAttribute.call(node, name)
       if (value == null || FRAGMENT.test(value) || node.localName === "image" && RASTER_DATA.test(value)) continue
-      node.removeAttribute(name)
+      Element.prototype.removeAttribute.call(node, name)
       if (node.localName === "a" && isRelativeRef(value)) node.setAttribute("href", value)
     }
   })
-  return purifier.sanitize(html, {
+  markVersionFiles(purifier, path, opts.versionFiles ?? [], opts.screens)
+  try { return purifier.sanitize(parseAuthor(html).documentElement.outerHTML, {
     WHOLE_DOCUMENT: true,
     // <use> draws an icon of this same document: the hook above leaves it fragments only.
     ADD_TAGS: ["style", "use"],
     FORBID_TAGS: ["script", "iframe", "frame", "object", "embed", "meta", "base", "link", "template"],
     FORBID_ATTR: ["srcset", "action", "formaction", "target", "download", "ping"],
-    // Comments anchor to ids such as #title, so none may be dropped as a clobbering name; no author code runs to be fooled by one.
+    // This would drop ids such as #title that comments anchor to. dropReplacingNames removes those that would reach the bridge.
     SANITIZE_DOM: false,
-  })
+  }) } catch { return null }
 }
 
 /**
@@ -268,11 +295,12 @@ function inertHtml(html: string): string | null {
  * carrying this document's nonce.
  */
 export function buildPreviewDocument(html: string, opts: PreviewDocumentOptions): string {
-  const clean = inertHtml(html)
+  const path = opts.path ?? opts.screens[0] ?? ""
+  const clean = inertHtml(html, path, opts)
   if (clean === null) return "<!doctype html><p>Preview unavailable.</p>"
   const nonce = Array.from(crypto.getRandomValues(new Uint8Array(16)), value => value.toString(16).padStart(2, "0")).join("")
-  const base = BASE_SCRIPT.replace("__SCREENS__", () => scriptJson(opts.screens)).replace("__PATH__", () => scriptJson(opts.path ?? opts.screens[0] ?? ""))
-  const injected = `<script nonce="${nonce}">${base}</script>${opts.selectMode ? `<script nonce="${nonce}">${SELECT_SCRIPT}</script>` : ""}`
+  const base = BASE_SCRIPT.replace("__SCREENS__", () => scriptJson(opts.screens)).replace("__PATH__", () => scriptJson(path))
+  const injected = `<script nonce="${nonce}">${base}</script>${opts.versionFiles?.length ? `<script nonce="${nonce}">${VERSION_FILES_BRIDGE}</script>` : ""}${opts.selectMode ? `<script nonce="${nonce}">${SELECT_SCRIPT}</script>` : ""}`
   const close = clean.search(/<\/body\s*>(?![\s\S]*<\/body\s*>)/i)
   // The policy comes before every byte the author wrote.
   return `<!doctype html><meta http-equiv="Content-Security-Policy" content="${inertPolicy(nonce)}">` + (close >= 0 ? clean.slice(0, close) + injected + clean.slice(close) : clean + injected)
