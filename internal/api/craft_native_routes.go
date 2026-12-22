@@ -118,6 +118,7 @@ func (r *Router) registerCraftNativeRoutes() {
 	}
 	d.computed = r.craftNativeHTTPConfig.SheetComputed
 	d.trusted = r.craftNativeHTTPConfig.SheetTrusted
+	d.previews = newContentPreviews(r.db, r.logger)
 	d.requireWordCompatibility = r.craftNativeHTTPConfig.RequireWordCompatibility
 	for _, p := range r.craftNativeHTTPConfig.RetainedWordProfiles {
 		if p.Application != "wordcraft" || !p.Bundled || p.CompatEditors != "" {
@@ -210,6 +211,9 @@ func (r *Router) registerCraftNativeRoutes() {
 	r.mux.Handle("GET /api/v1/pages/{slug}/craft/import/{id}/document", authed(wsCtx(r.providerAccountPolicy(http.HandlerFunc(d.importDocument)))))
 	// openapi: responses 200,401,403,404,422,503
 	r.mux.Handle("GET /api/v1/pages/{slug}/craft/preview", authed(wsCtx(r.providerAccountPolicy(http.HandlerFunc(d.preview)))))
+	// The small prepared preview of any page, for a card (content_preview_route.go).
+	// openapi: responses 200,401,403,404,500,503
+	r.mux.Handle("GET /api/v1/pages/{slug}/preview", authed(wsCtx(r.providerAccountPolicy(http.HandlerFunc(d.contentPreview)))))
 	// openapi: responses 200,400,401,403,409,422,500,503
 	r.authedMut("POST", "/api/v1/pages/{slug}/craft/document/share", roleSelf, d.shareSnapshot)
 	// openapi: responses 200,401,403,409,422,503

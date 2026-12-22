@@ -279,6 +279,7 @@ for large workbooks and cannot stop a stuck run.
 |---|---|---|
 | `CREWSHIP_CRAFT_COMPILE_CACHE` | On when the data directory is writable | Uses the private `craft-compile-cache` directory under the server data root to reuse compiled engine modules. Set to `0` to compile in each worker. |
 | `CREWSHIP_CRAFT_SAVED_VALUES` | On for engine digests explicitly verified to support it | Lets Sheet sessions open bytes already computed by this server's engine using their saved values. Browser uploads still use normal validation. Set to `0` to disable the optimization. |
+| `CREWSHIP_CONTENT_PREVIEWS` | On | Prepares small previews of Sheets for cards, in the background, one at a time: files up to 20 MB, at most 10 seconds each. Set to `0` to turn it off; cards then keep their icon. |
 | `CREWSHIP_SHEET_WORKBOOK` | Unset | Optional development and test assertion. Set to `1` to require a Sheet package whose manifest declares `document_format: workbook`. Startup fails if that package is unavailable. |
 
 #### Memory and time

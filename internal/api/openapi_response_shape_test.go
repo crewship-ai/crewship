@@ -14,6 +14,7 @@ import (
 	"github.com/crewship-ai/crewship/internal/appengine"
 	"github.com/crewship-ai/crewship/internal/artifacts"
 	"github.com/crewship-ai/crewship/internal/artifacts/kindguide"
+	"github.com/crewship-ai/crewship/internal/contentpreview"
 	"github.com/crewship-ai/crewship/internal/costvis"
 	"github.com/crewship-ai/crewship/internal/devcontainer"
 	"github.com/crewship-ai/crewship/internal/documents"
@@ -105,6 +106,8 @@ var responseShapeContracts = []struct {
 	{name: "NativeCraftAgentAccess", pointer: "/components/schemas/NativeCraftAgentAccess", value: craftNativeAgentAccessResponse{}},
 	{name: "ChatArtifactReferencePage", pointer: "/components/schemas/ChatArtifactReferencePage", value: chatArtifactRefsPage{}},
 	{name: "ChatArtifactReference", pointer: "/components/schemas/ChatArtifactReference", value: chatArtifactRef{}},
+	{name: "ContentPreview", pointer: "/components/schemas/ContentPreview", value: contentPreviewResponse{}},
+	{name: "ContentPreviewSheet", pointer: "/components/schemas/ContentPreviewSheet", value: contentpreview.Sheet{}},
 	{name: "NativeCraftRenewal", pointer: "/components/schemas/NativeCraftRenewal", value: craftNativeRenewalResponse{}},
 	{name: "NativeCraftLease", pointer: "/components/schemas/NativeCraftLease", value: craftNativeLeaseResponse{}},
 	{name: "NativeCraftHolder", pointer: "/components/schemas/NativeCraftHolder", value: craftNativeHolderResponse{}},
