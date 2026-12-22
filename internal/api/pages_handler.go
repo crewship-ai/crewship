@@ -1061,7 +1061,7 @@ func (h *PageHandler) Get(w http.ResponseWriter, r *http.Request) {
 	// A caller who may edit the spec gets the authored half back, so the
 	// document the editor renders is the whole page rather than a copy that
 	// loses its gates on save.
-	authored := !crewReadOnly && h.mayEditSpec(r.Context(), wsID, user.ID, RoleFromContext(r.Context()), rec)
+	authored := !crewReadOnly && h.mayReadWholeArtifact(r.Context(), wsID, user.ID, RoleFromContext(r.Context()), rec)
 	out := h.pageDocumentFor(producerAuthorizationContext(r), rec, panels, viewer, authored)
 	if !h.finishMetadataRead(w, r, read) {
 		return
