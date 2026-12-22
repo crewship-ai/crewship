@@ -106,3 +106,72 @@ func TestReadCrewFileUnresolvedConfigFailsClosed(t *testing.T) {
 		t.Fatalf("unresolved config: code %d, bytes %d", code, out.Len())
 	}
 }
+
+func TestReadPlainCrewFileRefusesLinks(t *testing.T) {
+	dir := t.TempDir()
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	for _, d := range []string{"agent", "other"} {
+		if err := os.Mkdir(filepath.Join(dir, d), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for name, data := range map[string]string{"agent/report.md": "report", "agent/config.json": "placeholder", "other/x.md": "other"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(data), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for name, target := range map[string]string{"agent/file.md": "../other/x.md", "agent/absolute.md": filepath.Join(dir, "other/x.md"), "agent/folder": "../other"} {
+		if err := os.Symlink(target, filepath.Join(dir, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Link(filepath.Join(dir, "other/x.md"), filepath.Join(dir, "agent/hard.md")); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, body string
+		code       int
+	}{
+		{"agent/report.md", "report", 0},
+		{"agent/config.json", "", 5},
+		{"agent/missing.md", "", 4},
+		{"agent/file.md", "", 6},
+		{"agent/absolute.md", "", 6},
+		{"agent/folder/x.md", "", 6},
+		{"agent/hard.md", "", 6},
+	} {
+		var out bytes.Buffer
+		if code := readPlainCrewFile(root, dir, tc.name, []string{"config.json"}, &out); code != tc.code || out.String() != tc.body {
+			t.Errorf("%s: code %d, body %q; want %d, %q", tc.name, code, out.String(), tc.code, tc.body)
+		}
+	}
+	// The direct read serves hard links and says where a symbolic link leads.
+	for name, target := range map[string]string{"agent/dangling.md": "none.md", "agent/out.md": "/etc/hosts"} {
+		if err := os.Symlink(target, filepath.Join(dir, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tc := range []struct {
+		name, body string
+		code       int
+	}{
+		{"agent/report.md", "report", 0},
+		{"agent/hard.md", "other", 0},
+		{"agent/config.json", "", 5},
+		{"agent/missing.md", "", 4},
+		{"agent/file.md", "other/x.md", 6},
+		{"agent/absolute.md", "other/x.md", 6},
+		{"agent/folder/x.md", "other/x.md", 6},
+		{"agent/dangling.md", "", 6},
+		{"agent/out.md", "", 6},
+	} {
+		var out bytes.Buffer
+		if code := readDirectCrewFile(root, dir, tc.name, []string{"config.json"}, &out); code != tc.code || out.String() != tc.body {
+			t.Errorf("direct %s: code %d, body %q; want %d, %q", tc.name, code, out.String(), tc.code, tc.body)
+		}
+	}
+}

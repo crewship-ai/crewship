@@ -24,8 +24,8 @@ crewship slides <read|at-rev|initialize> <slug|@artifact-id> [flags]
 | `CREWSHIP_SLIDES_ENABLED=true` (or `slides.enabled: true`) | Server startup | Off | Registers the three routes. While it is off, every subcommand returns `404` with `404 page not found`. |
 
 This is the native Slides adapter. It is separate from the Slides preview of a
-typed artifact version (`crewship page artifact slides`), which the
-`artifact_slides` workspace flag controls. Enabling one does not enable the
+typed artifact version (`crewship page artifact slides`), which follows the
+`artifact_projects` workspace flag. Enabling one does not enable the
 other.
 
 ## Access

@@ -38,16 +38,18 @@ Who can do what:
   create, update, delete     instance administrator who is also OWNER or
                              ADMIN of the selected workspace
 
-Workspace flags for Artifacts. artifact_projects is on by default: turn it
-off for one workspace with "crewship feature-flag disable artifact_projects",
-or for every workspace without an override with "crewship feature-flag update
-artifact_projects --enabled=false". An upgrade keeps an instance default an
+Workspace flags for Artifacts. artifact_projects and artifact_dashboard_data
+are on by default: turn one off for a workspace with "crewship feature-flag
+disable artifact_projects", or for every workspace without an override with
+"crewship feature-flag update artifact_projects --enabled=false". An upgrade keeps an instance default an
 administrator already changed. The others are off by default; turn them on
 per workspace with "crewship feature-flag enable <key>":
   artifact_projects          multi-screen HTML Project artifacts (default on)
   artifact_dashboard_data    Dashboard datasets; also needs artifact_projects
-  artifact_slides            Slides views and PDF export; also needs
-                             artifact_projects
+                             (default on)
+  artifact_slides            creating new Slides decks; also needs
+                             artifact_projects. Existing decks open and
+                             export without it
   artifact_interactive       Project scripts in the isolated runtime with
                              shared data; also needs artifact_projects and
                              artifact_dashboard_data
@@ -67,19 +69,10 @@ CREWSHIP_ARTIFACT_DASHBOARD_DATA_ENABLED, CREWSHIP_ARTIFACT_SLIDES_ENABLED,
 CREWSHIP_ARTIFACT_INTERACTIVE_ENABLED and CREWSHIP_ARTIFACTS_DESIGN_ENABLED
 set to "true"; "list" does not show that.
 
-The web screens for these artifacts also need build-time switches of the web
-app, set to "true" when the web app is built (default off, rebuild required;
-this command does not change them):
-  artifact_projects          NEXT_PUBLIC_CHAT_ARTIFACT_PROJECTS (cards and
-                             viewer in chat)
-  artifact_dashboard_data    NEXT_PUBLIC_ARTIFACT_DASHBOARDS
-  artifact_slides            NEXT_PUBLIC_ARTIFACT_SLIDES
-  artifacts_design           NEXT_PUBLIC_ARTIFACTS_DESIGN
-The /artifacts library itself is always on. Prebuilt releases ship with
-these off. To turn them on, build from source with the variables exported,
-for example NEXT_PUBLIC_CHAT_ARTIFACT_PROJECTS=true make build; exported
-variables override the bundled .env.production, which sets
-NEXT_PUBLIC_CHAT_ARTIFACT_PROJECTS=false.
+The web app follows these flags for Projects, Dashboards and Slides. Only the
+Design canvas also needs a build-time switch of the web app,
+NEXT_PUBLIC_ARTIFACTS_DESIGN=true (default off, rebuild required; this command
+does not change it). Prebuilt releases ship with it off.
 
 Server settings and environment variables, including the gridcraft ones:
 https://docs.crewship.ai/configuration/environment`,

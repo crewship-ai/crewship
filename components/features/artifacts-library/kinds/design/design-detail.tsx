@@ -50,7 +50,7 @@ export function DesignBody({ workspaceId, slug, version, onFrame }: { workspaceI
       canEdit, status,
       presence: state?.peers.length ? <DesignPresence peers={state.peers} /> : undefined,
       // Only an owner or administrator changes grants; the dialog itself asks the server and says so otherwise.
-      actions: state?.ready ? [{ id: "design-access", label: "Design access…", icon: UserCog, onSelect: () => setAccessOpen(true) }] : [],
+      actions: state?.ready && !state.readOnly ? [{ id: "design-access", label: "Design access…", icon: UserCog, onSelect: () => setAccessOpen(true) }] : [],
     })
     // eslint-disable-next-line react-hooks/exhaustive-deps -- the key holds everything reported
   }, [key])

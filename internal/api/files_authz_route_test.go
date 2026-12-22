@@ -25,11 +25,13 @@ type fileRouteHarness struct {
 	tokenOf func(string) string
 	mu      sync.Mutex
 	reached []string
-	ws      string
-	crew    string
-	agent   string
-	owner   string
-	db      *sql.DB
+	// links maps a path to the storage key crewshipd names for it.
+	links map[string]string
+	ws    string
+	crew  string
+	agent string
+	owner string
+	db    *sql.DB
 }
 
 func newFileRouteHarness(t *testing.T) *fileRouteHarness {
@@ -50,7 +52,16 @@ func newFileRouteHarness(t *testing.T) *fileRouteHarness {
 	sock := newUnixIPCServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h.mu.Lock()
 		h.reached = append(h.reached, r.Method+" "+r.URL.Path+" "+r.URL.Query().Get("path"))
+		target, linked := h.links[r.URL.Query().Get("path")]
 		h.mu.Unlock()
+		if linked && strings.HasSuffix(r.URL.Path, "/files/download") {
+			if target != "" {
+				w.Header().Set(LinkTargetHeader, url.PathEscape(target))
+			}
+			w.Header().Set("Content-Disposition", `attachment; filename="latest.md"`)
+			http.Error(w, "links are not served", http.StatusUnprocessableEntity)
+			return
+		}
 		_, _ = io.Copy(io.Discard, r.Body)
 		if strings.HasSuffix(r.URL.Path, "/files") {
 			w.Header().Set("Content-Type", "application/json")
@@ -190,6 +201,72 @@ func TestCrewFileRoutes_MemberEditsViewerReadsOutsiderNothing(t *testing.T) {
 	}
 	if got := strings.Join(h.listing(h.owner)["crews/"+h.crew+"/shared/brief.md"], ","); got != "read,write,organize,restore,share,purge" {
 		t.Errorf("owner's actions on a shared file = %q", got)
+	}
+}
+
+// A link is served to exactly the people who may read what it leads to. To
+// everyone else it looks like a file that is not there.
+func TestCrewFileRoutes_LinkNeedsAccessToItsTarget(t *testing.T) {
+	h := newFileRouteHarness(t)
+	link := h.crew + "/alex/reports/latest.md"
+	body := `{"path":"` + h.crew + `/alex/reports","user_id":"u-guest","level":"viewer"}`
+	if rr, _ := h.call(h.owner, http.MethodPost, "/api/v1/crews/"+h.crew+"/files/grants", body); rr.Code != http.StatusCreated {
+		t.Fatalf("grant: %d %s", rr.Code, rr.Body)
+	}
+	crewDoor, agentDoor := "/api/v1/crews/"+h.crew+"/files/download?path=", "/api/v1/agents/"+h.agent+"/files/download?path="
+	get := func(user, door, p string) *httptest.ResponseRecorder {
+		rr, _ := h.call(user, http.MethodGet, door+url.QueryEscape(p), "")
+		return rr
+	}
+	missing := get(h.owner, crewDoor, link)
+	h.links = map[string]string{link: ""}
+	if missing.Code != http.StatusOK {
+		t.Fatalf("the link's own path: %d", missing.Code)
+	}
+	if missing = get(h.owner, crewDoor, link); missing.Code != http.StatusNotFound {
+		t.Fatalf("a link that leads nowhere: %d %s", missing.Code, missing.Body)
+	}
+	served := map[string]int{}
+	for _, target := range []string{
+		h.crew + "/alex/reports/q1.md",
+		h.crew + "/alex/private/plán 1.md",
+		h.crew + "/alex/attachments/chat-private/a1/secret.pdf",
+		h.crew + "/alex/runs/r1/out.txt",
+		h.crew + "/alex/.mcp.json",
+		"crews/" + h.crew + "/shared/brief.md",
+		"another-crew/alex/x.md",
+	} {
+		for _, user := range []string{h.owner, "u-member", "u-viewer", "u-guest"} {
+			p := target
+			if rest, ok := strings.CutPrefix(target, "crews/"+h.crew+"/"); ok {
+				p = rest
+			}
+			h.links = nil
+			may := get(user, crewDoor, p).Code == http.StatusOK
+			h.links = map[string]string{link: target}
+			for _, door := range []string{crewDoor, agentDoor} {
+				rr := get(user, door, link)
+				if len(rr.Result().Header.Values(LinkTargetHeader)) != 0 || strings.Contains(rr.Body.String(), "secret") {
+					t.Errorf("%s learns where the link to %s leads", user, target)
+				}
+				if may {
+					served[user]++
+					if rr.Code != http.StatusOK || rr.Header().Get("Content-Disposition") != `attachment; filename="latest.md"` {
+						t.Errorf("%s through a link to %s: %d %v", user, target, rr.Code, rr.Header())
+					}
+				} else if rr.Code != http.StatusNotFound || rr.Body.String() != missing.Body.String() {
+					t.Errorf("%s through a link to %s: %d %s, want the 404 of a missing file", user, target, rr.Code, rr.Body)
+				}
+			}
+		}
+	}
+	if served["u-member"] == 0 || served["u-guest"] != 2 {
+		t.Errorf("served %v, want some for the member and only the granted folder for the guest", served)
+	}
+	// The target is asked for by its own name once; another link ends there.
+	h.links = map[string]string{link: h.crew + "/alex/reports/q1.md", h.crew + "/alex/reports/q1.md": h.crew + "/alex/reports/q2.md"}
+	if rr, n := h.call(h.owner, http.MethodGet, crewDoor+url.QueryEscape(link), ""); rr.Code != http.StatusNotFound || n != 2 {
+		t.Errorf("a link to a link: %d after %d requests, want 404 after 2", rr.Code, n)
 	}
 }
 

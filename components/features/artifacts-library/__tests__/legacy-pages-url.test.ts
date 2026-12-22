@@ -119,12 +119,9 @@ describe("resolvedArtifactId", () => {
     expect(resolvedArtifactId(resolve("brief"), null)).toBeNull()
   })
 
-  it.each(["project", "dashboard", "slides"])("moves a %s project link to the frame whatever the viewer switches say", kind => {
-    for (const flag of ["true", "false"]) {
-      vi.stubEnv("NEXT_PUBLIC_CHAT_ARTIFACT_PROJECTS", flag)
-      expect(resolvedArtifactId(resolve("brief", { project: true }), page({ artifact_kind: kind }))).toBe("page-brief")
-      expect(resolvedArtifactId(resolve("brief", { project: true, edit: true }), page({ artifact_kind: kind }))).toBe("page-brief")
-    }
+  it.each(["project", "dashboard", "slides"])("moves a %s project link to the frame", kind => {
+    expect(resolvedArtifactId(resolve("brief", { project: true }), page({ artifact_kind: kind }))).toBe("page-brief")
+    expect(resolvedArtifactId(resolve("brief", { project: true, edit: true }), page({ artifact_kind: kind }))).toBe("page-brief")
   })
 
   it("never moves a project link to something that is not a project", () => {
@@ -135,17 +132,13 @@ describe("resolvedArtifactId", () => {
     const pinned = resolve("brief", { version: 2 })
     expect(resolvedArtifactId(pinned, page({ artifact_kind: "project" }))).toBe("page-brief")
     expect(resolvedArtifactId(pinned, page({ has_document: true }))).toBe("page-brief")
-    expect(resolvedArtifactId(pinned, page({ artifact_kind: "design" }))).toBeNull()
-    vi.stubEnv("NEXT_PUBLIC_ARTIFACTS_DESIGN", "true")
     expect(resolvedArtifactId(pinned, page({ artifact_kind: "design" }))).toBe("page-brief")
     // A panel Page and a native Word have no versions to open: their pin is not guessed at.
     expect(resolvedArtifactId(pinned, page({}))).toBeNull()
     expect(resolvedArtifactId(pinned, page({ artifact_kind: "word", has_document: true }))).toBeNull()
   })
 
-  it("moves a Design only behind its switch, which is the only way the library shows it", () => {
-    expect(resolvedArtifactId(resolve("brief"), page({ artifact_kind: "design" }))).toBeNull()
-    vi.stubEnv("NEXT_PUBLIC_ARTIFACTS_DESIGN", "true")
+  it("moves a Design, which opens read-only while Design is off", () => {
     expect(resolvedArtifactId(resolve("brief"), page({ artifact_kind: "design" }))).toBe("page-brief")
   })
 })

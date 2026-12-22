@@ -10,6 +10,7 @@ import { artifactDraftKey, loadArtifactDraft, mergeArtifactDraft, admittedArtifa
 import { createLocalDraftCipher, LocalDraftReadRevoked } from "@/lib/local-draft-seal"
 import { registerDocumentDraftWriter } from "@/lib/document-queue"
 import { apiFetch, tryRefresh } from "@/lib/api-fetch"
+import { artifactsDesign } from "@/lib/feature-flags"
 import { getAuthMode, resolveWsBase } from "@/lib/server-base"
 import { DesignProvider, type DesignConnection, type DesignPeer } from "./design-provider"
 import { combineDesignDrafts, createDesignUndo, designConflictIdentity, designDraftConflicts, designNodes, designStateCovered, mergeDesignConflictRecord, parseDesignConflictRecord, parseDesignDraft, serializeDesignDraft, type DesignConflict, type DesignNode } from "./design-document"
@@ -25,6 +26,8 @@ interface DesignState {
  can_edit: boolean
  /** Only the Page owner shares a version; Edit alone never offers it. */
  can_share?: boolean
+ /** Design is off (the workspace's flag, or this build): the document can be read and nobody can change it. */
+ read_only?: boolean
  version: number
  latest_version: number
  shared_version: number
@@ -89,7 +92,8 @@ export function useDesign(workspaceId: string, slug: string, selectedVersion?: n
  const query = useQuery({ queryKey: [...key, selectedVersion ?? "live"], enabled: userId !== "anonymous", queryFn: async () => {
   const current = await request<DesignState>(selectedVersion ? `?version=${selectedVersion}` : "")
   if (current.actor?.id !== userId) throw new Error("Design session changed. Reopen the canvas.")
-  return current
+  // Reading needs no switch. Without one there is no live canvas to join: no socket, no draft, no write.
+  return current.read_only || !artifactsDesign() ? { ...current, read_only: true, can_edit: false, can_share: false, can_comment: false, origin: undefined } : current
  }, retry: false, gcTime: 0, refetchInterval: 10_000 })
  const pageId = query.data?.page_id
  // Opaque server policy generation: only successful metadata can admit a
@@ -159,7 +163,7 @@ export function useDesign(workspaceId: string, slug: string, selectedVersion?: n
  const editable = Boolean(readRevokedPage !== pageId && draftReady && authorityRevision !== null && query.data?.can_edit && !query.isError && !selectedVersion && connection !== "denied" && connection !== "rejected")
  const editableRef = useRef(editable)
  useEffect(() => { editableRef.current = editable; provider.current?.setEditable(editable) }, [editable])
- const canConnect = Boolean(pageId && authorityRevision !== null && !query.isError && !selectedVersion)
+ const canConnect = Boolean(pageId && !query.data?.read_only && authorityRevision !== null && !query.isError && !selectedVersion)
  const actorName = query.data?.actor?.name ?? session?.data?.user?.name ?? "Collaborator"
  const initialCanEdit = query.data?.can_edit === true
  const admittedActor = query.data?.actor?.id
@@ -175,6 +179,16 @@ export function useDesign(workspaceId: string, slug: string, selectedVersion?: n
    if (error instanceof LocalDraftReadRevoked) { setReadRevokedPage(scope.page); await purgeLocalDraftPage(scope, captured) }
   })).catch(() => setDraftError(true))
  }, [accessStatus, userId, workspaceId, slug])
+ const readOnly = query.data?.read_only === true
+ // Nothing joins the canvas while Design is off, but work this browser never sent must still be mentioned.
+ useEffect(() => {
+  if (!readOnly || !pageId) return
+  let active = true
+  const load = (kind: "design-tabs" | "design-canvas" | "design-pending") => loadArtifactDraft(artifactDraftKey(kind, userId, workspaceId, pageId)!, kind === "design-tabs" ? combineDesignDrafts : undefined)
+  void Promise.all([load("design-tabs").then(text => Object.keys(parseDesignDraft(text)).length), load("design-canvas").then(text => text.length), load("design-pending").then(text => Object.keys(readPendingRecord(text)).length)])
+   .then(found => { if (active && found.some(Boolean)) setUnsyncedPage(pageId) }, () => { if (active) setDraftError(true) })
+  return () => { active = false }
+ }, [readOnly, pageId, userId, workspaceId])
  useEffect(() => {
   if (!canConnect || !pageId) return
   let active = true

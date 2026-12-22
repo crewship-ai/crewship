@@ -89,6 +89,12 @@ GET /api/v1/crews/{crewId}/files/download?path={filePath}
 
 The response streams the file as `application/octet-stream` with a `Content-Disposition` header for the filename.
 
+### Symbolic links
+
+A download through a symbolic link, such as `latest.md`, works when you may read the file it leads to. Otherwise the answer is `404`, as for a file that does not exist. Saving, moving and copying through a link is refused with `409`: use the path of the original file. Deleting a link removes only the link, wherever it leads.
+
+After an upgrade, a file that only the crew container can read may answer `409` while the crew still runs in the container from before the upgrade. On Docker and Podman you do not need to do anything: Crewship replaces the container at the crew's next start that finds it idle. To open the file sooner, run `crewship crew start <crew>` while the crew is idle. On Apple Containers, Crewship does not replace the container on its own.
+
 ## Table previews in chat
 
 CSV and TSV artifacts open as read-only tables with row filtering, column sorting and virtualized rows. Column letters and row numbers always refer to the original file, including after filtering or sorting. Quoted separators, multiline fields, escaped quotes, Unicode and empty cells are preserved. Formula-like values remain text.

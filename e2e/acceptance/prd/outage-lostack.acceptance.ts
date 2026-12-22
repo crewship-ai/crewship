@@ -470,7 +470,7 @@ function repeatedSaves(ops: N.Op[]): { n: number; baseVersion?: string; version?
 /** Quick mode only: skip when this build has the Project surface switched off. */
 async function requireProjectUi(mode: string, opened: boolean, testInfo: TestInfo): Promise<void> {
   if (opened) return
-  testInfo.skip(mode === "quick", "Project page not available in this build (NEXT_PUBLIC_CHAT_ARTIFACT_PROJECTS off)")
+  testInfo.skip(mode === "quick", "Project page not available (artifact_projects off for this workspace)")
   throw new Error("the Project page did not render its preview")
 }
 

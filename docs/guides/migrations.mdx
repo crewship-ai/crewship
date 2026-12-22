@@ -759,11 +759,12 @@ it is.
 | `20261028202000_artifact_design_yjs` | `artifact_design_documents` for the live Design canvas. Rebuilds `artifact_version_heads` and the Dashboard tables to admit the Design storage family, copying every row. Seeds the `artifacts_design` flag. |
 | `20261108204553_document_proposals` | Agent proposals on schema 4 documents (`document_proposals`) and the schema 4 propose mandate with an optional block scope on `document_iteration_intents`. Proposals are backed up with their Pages. |
 
-The flags `artifact_dashboard_data`, `artifact_slides` and `artifacts_design`
+The flags `artifact_slides` and `artifacts_design`
 stay off after the upgrade until an administrator enables them per workspace
 (`crewship feature-flag enable <key>`) or sets the matching instance switch; see
 [Operate Artifacts](/guides/artifacts/operations#turning-artifacts-on).
-`artifact_projects` is turned on later by `20261105094324` (next section).
+`artifact_projects` is turned on later by `20261105094324` (next section) and
+`artifact_dashboard_data` by `20261222010000` (last section).
 
 Rolling back across these migrations means restoring the pre-migration snapshot,
 as for any other migration ([Upgrading & Downgrading](/guides/upgrades#rollback-/-downgrade)).
@@ -1035,3 +1036,16 @@ The backup subsystem (`internal/backup/runner.go`) records the migrations applie
 - [Paymaster](/guides/paymaster) — what v62 means for cost accounting.
 - [Episodic memory](/guides/episodic-memory) — what v54 + v55 mean for recall.
 - [Chat & Sessions](/guides/chat-sessions) — what v57–v59 mean for the chat surface.
+
+## 20261222010000 — Dashboard data on by default
+
+`20261222010000_artifact_dashboard_data_default_on` sets the instance default of
+`artifact_dashboard_data` to on, under the same rule as
+`20261105094324`:
+only the untouched seed row changes. A default an administrator ever changed, a
+deleted flag and every workspace override stay as they are. Running the
+statement again changes nothing.
+
+To turn it off after the upgrade, run
+`crewship feature-flag update artifact_dashboard_data --enabled=false`, or
+`crewship feature-flag disable artifact_dashboard_data` for one workspace.

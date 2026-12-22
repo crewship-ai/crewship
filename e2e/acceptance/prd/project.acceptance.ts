@@ -285,7 +285,7 @@ test.describe("project", () => {
         // 1. A chat message with "Create artifact project" on.
         await page.goto(`/chat?agent=${encodeURIComponent(agent.slug)}&${wsQuery(wsId)}`)
         await page.getByRole("button", { name: `New session with ${name}` }).first().click()
-        // With NEXT_PUBLIC_CHAT_ARTIFACT_PROJECTS the composer has a "+ > New artifact"
+        // The composer has a "+ > New artifact"
         // menu and a removable "New Project" chip; without it the old toggle button.
         // Detect which one this build renders instead of assuming.
         const toggle = page.getByRole("button", { name: "Create artifact project" })

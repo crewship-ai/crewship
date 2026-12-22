@@ -1,6 +1,6 @@
 import type { PageView } from "@/hooks/use-pages"
 import { kindOf } from "./kinds"
-import { artifactsProjectHref, libraryItems, opensAsProject, opensInArtifacts, versionPin, type LibraryItem } from "./library-items"
+import { artifactsProjectHref, libraryItems, opensAsProject, versionPin, type LibraryItem } from "./library-items"
 
 /**
  * Where an old Pages address goes once the Artifacts library is the single
@@ -79,13 +79,12 @@ export function legacyPagesTarget(pathname: string, search: string, context: Leg
  * The ID a resolved page opens at in Artifacts, or null to stay on Pages.
  * Every kind opens in the Artifacts frame (owner, 8 Nov 2026); a project
  * address only for a versioned project, a pinned address only for a kind with
- * versions, and a Design only behind its switch.
+ * versions.
  * Fails closed on a missing page or unusable ID.
  */
 export function resolvedArtifactId(target: Extract<LegacyPagesTarget, { to: "resolve" }>, page: PageView | null): string | null {
   if (!page?.immutablePageId) return null
   const [item] = libraryItems([page])
-  if (!opensInArtifacts(item)) return null
   if (target.project) return opensAsProject(item) ? page.immutablePageId : null
   // A pin opens only where the frame has versions: a project, a Doc's History, a Design.
   if (target.version !== undefined && !opensAsProject(item) && !hasVersionView(item)) return null

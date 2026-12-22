@@ -176,6 +176,11 @@ func TestCheckArchiveCountsCellsAndNotesWhatIsNotCarried(t *testing.T) {
 	if err != nil || rep.Cells != 7 || rep.Formulas != 0 || rep.LargestPart < 7 || !rep.Macros || rep.ExternalLinks != 1 || rep.Pivots != 1 || rep.Worksheets != 1 || len(rep.Notes) != 2 {
 		t.Fatalf("%+v %v", rep, err)
 	}
+	// Without the worksheets nothing is counted and no count is too high.
+	rep, err = CheckArchive(data, ArchiveLimits{DirectoryOnly: true, MaxCellsPerFile: 1})
+	if err != nil || rep.Cells != 0 || rep.LargestPart != 0 || rep.Worksheets != 1 {
+		t.Fatalf("directory only: %+v %v", rep, err)
+	}
 }
 
 func TestCheckArchiveRefusesWhatIsNotAWorkbookOrIsTooBig(t *testing.T) {

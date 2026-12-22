@@ -6,11 +6,12 @@ import { DASHBOARD_DATA_MESSAGE, type DashboardCollection, type DashboardManifes
 import type { ArtifactFile } from "../projects/types"
 import { DASHBOARD_PREVIEW_LIMIT_ERROR, useArtifactDashboardData } from "../projects/use-artifact-dashboard-data"
 import { isValidAnchorSelector } from "./element-select"
+import { useVersionFiles, type VersionFilesSource } from "./use-version-files"
 import type { PreviewSelection } from "./artifact-preview-frame"
 
 interface Props {
   workspaceId: string; pageId: string; codeVersion: number; files: ArtifactFile[]; path: string; title: string
-  selectMode: boolean; onSelect: (selection: PreviewSelection) => void; onNavigate: (path: string) => void; className?: string
+  selectMode: boolean; onSelect: (selection: PreviewSelection) => void; onNavigate: (path: string) => void; versionFiles?: VersionFilesSource; className?: string
 }
 /** Data stays under the human's Page authority; this iframe has neither credentials nor author JavaScript. */
 export function ArtifactDashboardPreview(props: Props) {
@@ -21,10 +22,11 @@ export function ArtifactDashboardPreview(props: Props) {
   return <DashboardFrame key={`${data.scope}:${props.path}:${props.selectMode}`} {...props} manifest={data.manifest} collections={data.collections} />
 }
 
-function DashboardFrame({ files, path, codeVersion, selectMode, title, onSelect, onNavigate, className, manifest, collections }: Props & { manifest: DashboardManifest; collections: DashboardCollection[] }) {
+function DashboardFrame({ files, path, codeVersion, selectMode, title, onSelect, onNavigate, versionFiles, className, manifest, collections }: Props & { manifest: DashboardManifest; collections: DashboardCollection[] }) {
   const frame = useRef<HTMLIFrameElement>(null)
+  const attached = useVersionFiles(frame, versionFiles, selectMode)
   const token = useMemo(() => Array.from(crypto.getRandomValues(new Uint8Array(32)), value => value.toString(16).padStart(2, "0")).join(""), [])
-  const source = useMemo(() => artifactProjectDocument(files, path, token, selectMode, { hostOrigin: window.location.origin, codeVersion, collections: manifest.collections }), [files, path, token, selectMode, codeVersion, manifest.collections])
+  const source = useMemo(() => artifactProjectDocument(files, path, token, selectMode, { hostOrigin: window.location.origin, codeVersion, collections: manifest.collections }, attached.files), [files, path, token, selectMode, codeVersion, manifest.collections, attached.files])
   const latest = useRef({ collections, onSelect, onNavigate, selectMode, files })
   latest.current = { collections, onSelect, onNavigate, selectMode, files }
   const sequence = useRef(0)
@@ -40,5 +42,5 @@ function DashboardFrame({ files, path, codeVersion, selectMode, title, onSelect,
     window.addEventListener("message", receive)
     return () => window.removeEventListener("message", receive)
   }, [token])
-  return <iframe ref={node => { frame.current = node; node?.setAttribute("credentialless", "") }} title={title} sandbox="allow-scripts" referrerPolicy="no-referrer" srcDoc={source} onLoad={post} className={cn("block size-full border-0 bg-white", className)} />
+  return <><iframe ref={node => { frame.current = node; node?.setAttribute("credentialless", "") }} title={title} sandbox="allow-scripts" referrerPolicy="no-referrer" srcDoc={source} onLoad={post} className={cn("block size-full border-0 bg-white", className)} />{attached.viewer}</>
 }

@@ -80,10 +80,8 @@ func TestWrite_EACCESSatisfiesErrPermission(t *testing.T) {
 			wantMsg: "create crew1/alex/report.txt",
 		},
 		// NOT covered, deliberately: an EXISTING file owned by another uid.
-		// Write's best-effort `root.Chmod(rel, 0664)` succeeds on a file this
-		// process owns, so a 0444 file in a locked dir is simply re-opened and
-		// written — no EACCES to assert. Reproducing that case needs a real
-		// foreign owner, which needs root. The overwrite half of #922 is
+		// Reproducing it needs a real foreign owner, which needs root. The
+		// overwrite half of #922 is
 		// covered at the handler level instead, with an injected EACCES
 		// (routes_files_container_test.go).
 	}

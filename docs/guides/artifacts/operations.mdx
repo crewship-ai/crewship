@@ -26,24 +26,23 @@ unless an administrator had already changed it. See
 
 Three switches decide whether a kind of artifact is available. The server side
 is a workspace feature flag (or an instance-wide environment variable that
-overrides it for every workspace). The Artifacts screens in the web UI also
+overrides it for every workspace). The Design screens in the web UI also
 depend on build-time `NEXT_PUBLIC_*` variables, which are compiled into the web
 UI when it is built.
 
 | Artifact kind | Workspace flag | Instance switch | Build-time UI variables |
 |---|---|---|---|
-| Project (multi-screen HTML) | `artifact_projects` | `CREWSHIP_ARTIFACT_PROJECTS_ENABLED=true` | `NEXT_PUBLIC_CHAT_ARTIFACT_PROJECTS` |
-| Dashboard data | `artifact_dashboard_data` (needs Project) | `CREWSHIP_ARTIFACT_DASHBOARD_DATA_ENABLED=true` | `NEXT_PUBLIC_ARTIFACT_DASHBOARDS` |
-| Slides | `artifact_slides` (needs Project) | `CREWSHIP_ARTIFACT_SLIDES_ENABLED=true` | `NEXT_PUBLIC_ARTIFACT_SLIDES` |
+| Project (multi-screen HTML) | `artifact_projects` | `CREWSHIP_ARTIFACT_PROJECTS_ENABLED=true` | — |
+| Dashboard data | `artifact_dashboard_data` (needs Project) | `CREWSHIP_ARTIFACT_DASHBOARD_DATA_ENABLED=true` | — |
+| Slides | `artifact_slides` (needs Project) | `CREWSHIP_ARTIFACT_SLIDES_ENABLED=true` | — |
 | Design | `artifacts_design` | `CREWSHIP_ARTIFACTS_DESIGN_ENABLED=true` | `NEXT_PUBLIC_ARTIFACTS_DESIGN`; prototype playback also `NEXT_PUBLIC_ARTIFACTS_DESIGN_PROTOTYPE`; the Export HTML button also `NEXT_PUBLIC_ARTIFACTS_DESIGN_EXPORT`; text style controls also `NEXT_PUBLIC_ARTIFACTS_DESIGN_TEXT_STYLE`; hide and lock buttons also `NEXT_PUBLIC_ARTIFACTS_DESIGN_HIDE_LOCK`; shape style controls also `NEXT_PUBLIC_ARTIFACTS_DESIGN_SHAPE_STYLE` |
 | Live workbook editing | `gridcraft_editor` | `CREWSHIP_GRIDCRAFT_ENABLED` and `CREWSHIP_GRIDCRAFT_EDITOR_ENABLED` are both **required**, not an override | — |
 
-The Artifacts library itself needs no variable. Dashboard and Slides need
-their own preview variable, and the chat viewer needs
-`NEXT_PUBLIC_CHAT_ARTIFACT_PROJECTS`.
+The Artifacts library, projects, Dashboards and Slides need no build variable.
 
-`artifact_projects` is on by default. Every other workspace flag in the table
-is seeded with its instance default off. Enable or disable one for the current
+`artifact_projects` and `artifact_dashboard_data` are on by default.
+`artifact_slides` guards only the creation of new decks. Every other workspace
+flag in the table is seeded with its instance default off. Enable or disable one for the current
 workspace, or check what a workspace resolves to:
 
 ```bash
@@ -64,18 +63,16 @@ and qualified editor bundles. See [Environment variables](/configuration/environ
 [`crewship feature-flag`](/cli/feature-flag).
 
 <Note>
-Release builds (binaries, packages and Docker images) ship with the build-time
-variables off, so a release web UI does not show the Artifacts screens. Turning
-the workspace flags or instance switches on still makes Artifacts available
-through the server, the CLI (`crewship page artifact`, `crewship page design`)
-and the API. You cannot change a build-time variable on an installed release:
-the Docker image accepts no build argument for it. To show the screens, build
-Crewship from source (see the *From source* tab in the
-[Quickstart](/quickstart#installation)) with the variables set to `true` in the
-environment of the build, for example:
+Release builds (binaries, packages and Docker images) show projects, Dashboards
+and existing Slides, and leave the Design canvas off. Turning on its workspace
+flag still makes Design available through the server, the CLI
+(`crewship page design`) and the API. You cannot change a build-time variable on
+an installed release: the Docker image accepts no build argument for it. To show
+the canvas, build Crewship from source (see the *From source* tab in the
+[Quickstart](/quickstart#installation)), for example:
 
 ```bash
-NEXT_PUBLIC_CHAT_ARTIFACT_PROJECTS=true make build
+NEXT_PUBLIC_ARTIFACTS_DESIGN=true make build
 ```
 
 Such a custom build is not a published release.

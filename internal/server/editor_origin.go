@@ -39,7 +39,7 @@ func newEditorOrigin(cfg *config.Config, craft *craftApps, logger *slog.Logger) 
 		var err error
 		applicationPackages, err = mooringassets.EditorPackages()
 		if err != nil {
-			// configureMooringHTTP refuses startup without the matching assets.
+			// Assets that fail verification: configureMooringHTTP refuses startup.
 			logger.Error("Mooring editor release unavailable", "error", err)
 		}
 	}

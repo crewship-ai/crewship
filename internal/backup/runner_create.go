@@ -560,10 +560,11 @@ func CreateBackup(ctx context.Context, db *sql.DB, opts CreateOptions) (result *
 				"count", memoryBlobsResult.ReferenceOnly, "workspace_id", target.ID)
 		}
 	}
-	// 5e. Attachment blobs referenced by the dump's attachments rows —
-	// same ordering constraint as 5d. See attachmentblobs.go.
+	// 5e. Attachment blobs referenced by the dump's attachments rows and by
+	// files attached to artifact versions (which belong to pages) — same
+	// ordering constraint as 5d. See attachmentblobs.go.
 	var attachmentBlobsResult *AttachmentBlobsResult
-	if dump != nil && filter.has(CategoryAtt) {
+	if dump != nil && (filter.has(CategoryAtt) || filter.has(CategoryPages)) {
 		attachmentBlobsResult, err = WriteAttachmentBlobsSection(payloadWriter, opts.AttachmentRoot, dump, now)
 		if err != nil {
 			_ = payloadWriter.Close()

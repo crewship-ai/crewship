@@ -60,6 +60,44 @@ func readCrewFile(root *os.Root, tree, name string, protected []string, out io.W
 	if err != nil {
 		return 3
 	}
+	return serveCrewFile(root, tree, file, protected, out)
+}
+
+// readDirectCrewFile is readCrewFile without following a symbolic link. For
+// one it writes no content but the path it leads to below the tree, if any,
+// and returns 6: who may read that file is the server's decision.
+func readDirectCrewFile(root *os.Root, tree, name string, protected []string, out io.Writer) int {
+	file, err := safepath.OpenUnlinkedPath(root, name)
+	if errors.Is(err, safepath.ErrLink) {
+		if target, rerr := resolveCrewFileAlias(tree, name); rerr == nil {
+			_, _ = io.WriteString(out, filepath.ToSlash(target))
+		}
+		return 6
+	}
+	return serveOpened(root, tree, file, err, protected, out)
+}
+
+// readPlainCrewFile refuses hard links as well and names no target; 6 is a
+// link.
+func readPlainCrewFile(root *os.Root, tree, name string, protected []string, out io.Writer) int {
+	file, err := safepath.OpenPlainFile(root, name)
+	if errors.Is(err, safepath.ErrLink) {
+		return 6
+	}
+	return serveOpened(root, tree, file, err, protected, out)
+}
+
+func serveOpened(root *os.Root, tree string, file *os.File, err error, protected []string, out io.Writer) int {
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return 4
+	case err != nil:
+		return 3
+	}
+	return serveCrewFile(root, tree, file, protected, out)
+}
+
+func serveCrewFile(root *os.Root, tree string, file *os.File, protected []string, out io.Writer) int {
 	defer file.Close()
 	info, err := file.Stat()
 	if err != nil || !info.Mode().IsRegular() {
@@ -109,6 +147,18 @@ func readCrewFile(root *os.Root, tree, name string, protected []string, out io.W
 }
 
 func runCrewFileRead(args []string, out io.Writer) int {
+	return runCrewFileReader(args, out, readCrewFile)
+}
+
+func runDirectCrewFileRead(args []string, out io.Writer) int {
+	return runCrewFileReader(args, out, readDirectCrewFile)
+}
+
+func runPlainCrewFileRead(args []string, out io.Writer) int {
+	return runCrewFileReader(args, out, readPlainCrewFile)
+}
+
+func runCrewFileReader(args []string, out io.Writer, read func(*os.Root, string, string, []string, io.Writer) int) int {
 	if len(args) < 2 || !filepath.IsLocal(args[1]) {
 		return 3
 	}
@@ -120,5 +170,5 @@ func runCrewFileRead(args []string, out io.Writer) int {
 		return 3
 	}
 	defer root.Close()
-	return readCrewFile(root, args[0], args[1], args[2:], out)
+	return read(root, args[0], args[1], args[2:], out)
 }

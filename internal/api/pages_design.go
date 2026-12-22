@@ -53,8 +53,24 @@ func (h *PageHandler) designEnabled(ctx context.Context) bool {
 	enabled, err := featureflags.IsEnabledWith(ctx, h.pageAuthReader(ctx), WorkspaceIDFromContext(ctx), "artifacts_design")
 	return err == nil && enabled
 }
+
+// designReadOnlyKey marks one request that reads a Design while Design is off
+// for the workspace. Only designReadKey sets it, for the three read routes
+// (document, versions, comments): a Design somebody already made stays
+// readable, and every write, the socket, the export and agent runs still need
+// the flag. The mark lives in the request's context, never in the connection.
+type designReadOnlyKey struct{}
+
+func designReadOnly(ctx context.Context) bool {
+	on, _ := ctx.Value(designReadOnlyKey{}).(bool)
+	return on
+}
+func (h *PageHandler) designAdmitted(ctx context.Context) bool {
+	return h.designEnabled(ctx) || designReadOnly(ctx)
+}
+
 func (h *PageHandler) designStore(ctx context.Context) *artifacts.VersionStore {
-	return artifacts.NewVersionStore(h.db, artifacts.VersionOptions{Enabled: h.designEnabled(ctx), ContentType: "design"})
+	return artifacts.NewVersionStore(h.db, artifacts.VersionOptions{Enabled: h.designAdmitted(ctx), ContentType: "design"})
 }
 
 // logDesignEngineUnavailable keeps the engine's phase (startup or work) and
@@ -92,10 +108,19 @@ func designError(w http.ResponseWriter, err error) {
 		replyError(w, 500, "Design operation failed; changes are not acknowledged")
 	}
 }
+
+// designReadKey is designKey for the routes that only read. It reads the switch
+// once, so the whole request answers as one of the two.
+func (h *PageHandler) designReadKey(w http.ResponseWriter, r *http.Request) (artifacts.VersionKey, *http.Request, bool) {
+	if r.Method == http.MethodGet && r.Context().Value(artifactRunKey{}) == nil && !h.designEnabled(r.Context()) {
+		r = r.WithContext(context.WithValue(r.Context(), designReadOnlyKey{}, true))
+	}
+	return h.designKey(w, r)
+}
 func (h *PageHandler) designKey(w http.ResponseWriter, r *http.Request) (artifacts.VersionKey, *http.Request, bool) {
 	artifactCommentHeaders(w)
 	k := artifacts.VersionKey{WorkspaceID: WorkspaceIDFromContext(r.Context())}
-	if !h.designEnabled(r.Context()) {
+	if !h.designAdmitted(r.Context()) {
 		designError(w, artifacts.ErrDisabled)
 		return k, r, false
 	}
@@ -207,7 +232,10 @@ func (h *PageHandler) designAuthority(r *http.Request, k artifacts.VersionKey, w
 	var stamp designAuthorityStamp
 	return func(ctx context.Context, tx *sql.Tx) (string, error) {
 		ctx = withDesignScope(context.WithValue(ctx, pageAuthReaderKey{}, tx), k)
-		if !h.designEnabled(ctx) {
+		// While Design is off, a write check still runs inside a read: it says
+		// which version this person may see. The document never changes; the
+		// audit entry for a workspace administrator's read is still recorded.
+		if !h.designAdmitted(ctx) {
 			return "", artifacts.ErrDisabled
 		}
 		u := UserFromContext(ctx)
@@ -541,7 +569,7 @@ func (h *PageHandler) designCreatePrecheck(r *http.Request, authorize artifacts.
 	return err
 }
 func (h *PageHandler) GetDesign(w http.ResponseWriter, r *http.Request) {
-	k, r, ok := h.designKey(w, r)
+	k, r, ok := h.designReadKey(w, r)
 	if !ok {
 		return
 	}
@@ -589,7 +617,8 @@ func (h *PageHandler) GetDesign(w http.ResponseWriter, r *http.Request) {
 		if e != nil {
 			return e
 		}
-		canEdit = canEditNow
+		readOnly := designReadOnly(ctx)
+		canEdit = canEditNow && !readOnly
 		// The same rule as ShareDesign: the write actor is the Page's owner.
 		var owner string
 		if e := tx.QueryRowContext(ctx, `SELECT coalesce(owner_user_id,'') FROM pages WHERE id=? AND workspace_id=?`, k.PageID, k.WorkspaceID).Scan(&owner); e != nil {
@@ -597,7 +626,7 @@ func (h *PageHandler) GetDesign(w http.ResponseWriter, r *http.Request) {
 		}
 		canShare = canEdit && owner != "" && writer == owner
 		_, commentErr := h.designCommentAuthority(r, k)(designAuditProbeContext(ctx), tx)
-		canComment = commentErr == nil
+		canComment = commentErr == nil && !readOnly
 		if !readLive {
 			if selected, e = designReadableVersion(selected, version, shared, false); e != nil {
 				return e
@@ -625,7 +654,7 @@ func (h *PageHandler) GetDesign(w http.ResponseWriter, r *http.Request) {
 		designError(w, err)
 		return
 	}
-	writeJSON(w, 200, designSnapshotResponse{AuthorityRevision: authorityRevision, PageID: k.PageID, Origin: origin, CanComment: canComment, Nodes: result.Nodes, Order: result.Order, CanEdit: canEdit, CanShare: canShare, Version: version, LatestVersion: version, SharedVersion: shared, Actor: designActorResponse{ID: actor, Name: displayName}})
+	writeJSON(w, 200, designSnapshotResponse{ReadOnly: designReadOnly(r.Context()), AuthorityRevision: authorityRevision, PageID: k.PageID, Origin: origin, CanComment: canComment, Nodes: result.Nodes, Order: result.Order, CanEdit: canEdit, CanShare: canShare, Version: version, LatestVersion: version, SharedVersion: shared, Actor: designActorResponse{ID: actor, Name: displayName}})
 }
 
 // A reader synchronizes only the immutable shared snapshot. Live authority
@@ -733,7 +762,7 @@ func (h *PageHandler) SnapshotDesign(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, receipt)
 }
 func (h *PageHandler) DesignVersions(w http.ResponseWriter, r *http.Request) {
-	k, r, ok := h.designKey(w, r)
+	k, r, ok := h.designReadKey(w, r)
 	if !ok {
 		return
 	}

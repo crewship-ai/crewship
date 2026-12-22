@@ -3,7 +3,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import { afterEach, beforeEach, expect, it, vi } from "vitest"
 import { toPageView, type PageView, type WirePage } from "@/hooks/use-pages"
 import type { PageFolderView } from "@/hooks/use-page-folders"
-import type { ArtifactCapabilities } from "@/components/features/chat/artifact-context/new-artifact/artifact-kinds"
+import { artifactKind, type ArtifactCapabilities } from "@/components/features/chat/artifact-context/new-artifact/artifact-kinds"
 
 const m = vi.hoisted(() => ({
   fetch: vi.fn(), push: vi.fn(), addPage: vi.fn(), wordCreate: vi.fn(), upload: vi.fn(), createWorkbook: vi.fn(), discard: vi.fn(), emptyPage: null as { id: string; slug: string } | null,
@@ -44,7 +44,10 @@ beforeEach(() => {
   m.emptyPage = null
   for (const f of [m.fetch, m.push, m.addPage, m.wordCreate, m.createWorkbook, m.discard]) f.mockReset()
 })
-afterEach(cleanup)
+afterEach(() => { cleanup(); vi.restoreAllMocks() })
+
+/** Docs and Design are parked: nothing offers them. Their creation code stays, so it stays tested. */
+const unpark = (key: "docs" | "design", live: (c: ArtifactCapabilities) => boolean) => vi.spyOn(artifactKind(key), "live").mockImplementation(live)
 
 function mount(props: Partial<React.ComponentProps<typeof NewArtifactDialog>> = {}) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } })
@@ -58,7 +61,7 @@ const create = () => screen.getByRole("button", { name: /^Create/ })
 
 it("shows a thumbnail for every creatable kind, a Coming line for the rest, and no search under twelve kinds", () => {
   mount()
-  expect(kinds().map(b => b.getAttribute("data-kind"))).toEqual(["project", "dashboard", "page", "word", "sheet", "slides", "pdf", "cad", "fig"])
+  expect(kinds().map(b => b.getAttribute("data-kind"))).toEqual(["project", "dashboard", "page", "word", "sheet", "pdf", "cad", "fig"])
   expect(screen.queryByText(/Coming:/)).toBeNull()
   expect(screen.queryByRole("searchbox")).toBeNull()
   expect(kinds()[0]).toHaveAttribute("aria-pressed", "true")
@@ -68,7 +71,7 @@ it("leaves out kinds the workspace cannot create", () => {
   m.caps = { ...ALL, projects: false, sheets: false, slides: false, craftFiles: { pdfcraft: true } }
   mount()
   expect(kinds().map(b => b.getAttribute("data-kind"))).toEqual(["page", "word", "pdf"])
-  expect(screen.getByText(/Coming:/)).toHaveTextContent("Coming: Project, Dashboard, Sheet, Slides")
+  expect(screen.getByText(/Coming:/)).toHaveTextContent("Coming: Project, Dashboard, Sheet")
 })
 
 it("defaults to the requested kind and folder, and says who can open it", () => {
@@ -128,7 +131,7 @@ it("shows the page limit sentence, with the limit, when a Design or Page is refu
   const sentence = "This workspace has reached its page limit: it holds 100 pages and the limit is 100. Nothing was created."
   for (const kind of ["design", "page"] as const) {
     cleanup()
-    m.caps = { ...ALL, designs: true }
+    m.caps = { ...ALL, designs: true }; unpark("design", c => c.designs === true)
     m.fetch.mockReset()
     m.fetch.mockImplementation(() => response({ error: sentence, message: sentence, code: "pages_limit", kind: "cap", rejected: true, detail: { pages_existing: 100, pages_limit: 100 } }, 422))
     const { onCreated } = mount({ defaultKind: kind })
@@ -208,15 +211,6 @@ it("hands agent kinds to chat as an unsent draft with Describe it", () => {
   expect(m.fetch).not.toHaveBeenCalled()
 })
 
-it("hands a Slides deck to the agent like a project", () => {
-  mount({ defaultKind: "slides" })
-  name("Q3 review")
-  fireEvent.change(screen.getByLabelText(/What should it contain/), { target: { value: "results and risks" } })
-  fireEvent.click(screen.getByRole("button", { name: "Continue in chat" }))
-  expect(new URL(m.push.mock.calls[0][0], "http://x").searchParams.get("prompt")).toBe('Create a slide deck "Q3 review": results and risks')
-  expect(m.fetch).not.toHaveBeenCalled()
-})
-
 it("seeds the chat draft from an agent template", () => {
   mount({ defaultKind: "dashboard" })
   fireEvent.click(screen.getByRole("radio", { name: "From template" }))
@@ -290,7 +284,7 @@ it("marks templates and upload for Crafts as coming", () => {
 
 
 it("creates a Design through its canvas endpoint while preserving the shared folder flow", async () => {
-  m.caps = { ...ALL, designs: true }
+  m.caps = { ...ALL, designs: true }; unpark("design", c => c.designs === true)
   m.fetch.mockResolvedValue(new Response(JSON.stringify({ page_id: "canvas-id", slug: "checkout", version: 1 }), { status: 201 }))
   const { onCreated } = mount({ defaultKind: "design", defaultFolderSlug: "sales" })
   name("Checkout")
@@ -316,12 +310,12 @@ it("returns focus to the New artifact button that opened it once the library unm
   opener.remove()
 })
 
-// G03 (#5153): Docs is offered in New artifact and creates the collaborative Doc format.
+// G03 (#5153): the parked Docs flow still creates the collaborative Doc format.
 it("creates Docs in the Doc format and opens the confirmed Page identity", async () => {
-  m.caps = { ...ALL, docs: true, words: false }
+  m.caps = { ...ALL, docs: true, words: false }; unpark("docs", c => c.docs === true)
   m.wordCreate.mockResolvedValue({ slug: "team-notes", pageId: "confirmed-doc-id", pagesVersion: 0 })
   const { onCreated } = mount({ defaultKind: "docs" })
-  expect(kinds().map(b => b.getAttribute("data-kind"))).toEqual(["project", "dashboard", "page", "docs", "sheet", "slides", "pdf", "cad", "fig"])
+  expect(kinds().map(b => b.getAttribute("data-kind"))).toEqual(["project", "dashboard", "page", "docs", "sheet", "pdf", "cad", "fig"])
   expect(screen.getByRole("button", { name: /^Docs/ })).toHaveAttribute("aria-pressed", "true")
   name("Team notes")
   fireEvent.click(create())
@@ -330,7 +324,7 @@ it("creates Docs in the Doc format and opens the confirmed Page identity", async
 })
 
 it("does not create Docs until the server confirms the Doc format", () => {
-  m.caps = { ...ALL, docs: true, words: false }
+  m.caps = { ...ALL, docs: true, words: false }; unpark("docs", c => c.docs === true)
   m.docData = false
   mount({ defaultKind: "docs" })
   name("Team notes")

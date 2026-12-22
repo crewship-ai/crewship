@@ -604,6 +604,18 @@ func RemapIDs(ctx context.Context, db *sql.DB, dump *DBDump) error {
 			}
 		}
 	}
+	// Attached files are keyed by Page; the source ids are soft references.
+	for _, table := range []string{"artifact_file_blobs", "artifact_version_files"} {
+		for _, row := range dump.Tables[table] {
+			for column, anchor := range map[string]string{"workspace_id": "workspaces", "page_id": "pages", "source_crew_id": "crews", "source_user_id": "users"} {
+				if old, ok := row[column].(string); ok {
+					if mapped := idMap[anchor][old]; mapped != "" {
+						row[column] = mapped
+					}
+				}
+			}
+		}
+	}
 	if err := remapSlides(dump, idMap); err != nil {
 		return err
 	}

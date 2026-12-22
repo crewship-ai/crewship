@@ -147,6 +147,11 @@ func reconcileUsersByEmail(ctx context.Context, tx *sql.Tx, dump *DBDump) (map[s
 		if table == "chats" {
 			userColumns = append(userColumns, privateArtifactMarker)
 		}
+		// Also without a FK: an identity erasure finds a file's origin by this
+		// id, and the row cannot be corrected once it is inserted.
+		if table == "artifact_version_files" {
+			userColumns = append(userColumns, "source_user_id")
+		}
 		if len(userColumns) == 0 {
 			continue
 		}

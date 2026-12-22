@@ -39,9 +39,9 @@ func artifactProjectFeedbackComponents() map[string]any {
 		"interactive":   ref("ArtifactInteractiveRuntime"),
 		"page_id":       str(), "name": str(), "slug": str(), "origin": map[string]any{"oneOf": []any{ref("ArtifactProjectOrigin"), nullOnlySchema()}},
 		"enabled": boolean(), "can_write": boolean(), "can_share": boolean(), "can_restore": boolean(), "can_send_to_agent": boolean(), "can_comment": boolean(), "latest_version": integer(1), "shared_version": integer(0), "manifest": ref("ArtifactProjectManifest"),
-		"versions": array(ref("ArtifactProjectVersion")), "quota": ref("ArtifactProjectQuota"), "comments": array(ref("ArtifactProjectComment")),
+		"versions": array(ref("ArtifactProjectVersion")), "attached_files": described(array(ref("ArtifactFile")), "Files attached to the selected version, without their source."), "quota": ref("ArtifactProjectQuota"), "comments": array(ref("ArtifactProjectComment")),
 		"retention_preview": ref("ArtifactProjectRetentionPreview"),
-	}, "page_id", "name", "slug", "origin", "enabled", "can_write", "can_share", "can_restore", "can_send_to_agent", "can_comment", "latest_version", "shared_version", "manifest", "versions", "quota", "comments")
+	}, "page_id", "name", "slug", "origin", "enabled", "can_write", "can_share", "can_restore", "can_send_to_agent", "can_comment", "latest_version", "shared_version", "manifest", "versions", "attached_files", "quota", "comments")
 	schemas["ArtifactInteractiveRuntime"] = object(map[string]any{
 		"runtime_url":             map[string]any{"type": "string", "description": "Fixed Pages runtime bootstrap on a separate site where the Project's scripts run, or empty when this server has no isolating runtime origin for the request host."},
 		"development_same_origin": boolean(),

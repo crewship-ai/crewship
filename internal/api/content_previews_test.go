@@ -1,0 +1,359 @@
+package api
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/crewship-ai/crewship/internal/artifacts"
+	"github.com/crewship-ai/crewship/internal/contentpreview"
+	"github.com/crewship-ai/crewship/internal/mooring"
+	"github.com/crewship-ai/crewship/internal/tsformat"
+)
+
+type contentPreviewRig struct {
+	*pagesTransferRig
+	d     *craftNativeDocumentsHTTP
+	owner context.Context
+}
+
+// newContentPreviewRig has a Sheet with version 1 shared and version 2 not.
+func newContentPreviewRig(t *testing.T) contentPreviewRig {
+	t.Helper()
+	f, h, owner := craftNativeHTTPFixture(t)
+	mustExec(t, f.db, `DELETE FROM craft_native_documents WHERE page_id='native-page'`)
+	mustExec(t, f.db, `INSERT INTO craft_native_documents(page_id,workspace_id,application_id,engine_revision,engine_sha256,editor_bundle) VALUES('native-page',?,'gridcraft',?,?,?)`, f.wsID, strings.Repeat("a", 40), strings.Repeat("b", 64), strings.Repeat("c", 64))
+	d := newCraftNativeDocumentsHTTP(h, nil)
+	d.previews = newContentPreviews(f.db, newTestLogger())
+	rig := contentPreviewRig{f, d, owner}
+	rig.save(t, 0, contentPreviewBook(t, "shared"))
+	store := artifacts.NewVersionStore(f.db, artifacts.VersionOptions{Enabled: true, ContentType: "gridcraft"})
+	if err := store.Share(t.Context(), artifacts.VersionKey{WorkspaceID: f.wsID, PageID: "native-page"}, 1, 1, rig.allow); err != nil {
+		t.Fatal(err)
+	}
+	rig.save(t, 1, contentPreviewBook(t, "private"))
+	return rig
+}
+
+func contentPreviewBook(t *testing.T, text string) []byte {
+	return migrationTestWorkbook(t, `<row r="1"><c r="A1" t="inlineStr"><is><t>`+text+`</t></is></c></row>`)
+}
+
+func (rig contentPreviewRig) allow(context.Context, *sql.Tx) (string, error) {
+	return "user:" + rig.userID, nil
+}
+
+func (rig contentPreviewRig) save(t *testing.T, base int64, content []byte) {
+	t.Helper()
+	store := artifacts.NewVersionStore(rig.db, artifacts.VersionOptions{Enabled: true, ContentType: "gridcraft"})
+	if _, err := store.Apply(t.Context(), artifacts.VersionKey{WorkspaceID: rig.wsID, PageID: "native-page"}, artifacts.VersionRequest{BaseVersion: base, EntryPoint: "workbook.xlsx",
+		Files: map[string]artifacts.VersionFile{"workbook.xlsx": {Content: content, MediaType: mooring.WorkbookMediaTypeXLSX}}}, rig.allow); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (rig contentPreviewRig) get(t *testing.T, ctx context.Context) (int, contentPreviewResponse) {
+	t.Helper()
+	r := httptest.NewRequest(http.MethodGet, "/api/v1/pages/@native-page/preview", nil).WithContext(ctx)
+	r.SetPathValue("slug", "@native-page")
+	w := httptest.NewRecorder()
+	rig.d.contentPreview(w, r)
+	if got := w.Header().Get("Cache-Control"); got != "private, no-store" {
+		t.Fatalf("Cache-Control %q", got)
+	}
+	var out contentPreviewResponse
+	if w.Code == 200 {
+		if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil {
+			t.Fatal(err)
+		}
+	} else if strings.TrimSpace(w.Body.String()) != `{"error":"page not found"}` {
+		t.Fatalf("a refusal says more than 404: %d %s", w.Code, w.Body)
+	}
+	return w.Code, out
+}
+
+// work does what the worker does with everything asked for so far.
+func (rig contentPreviewRig) work(t *testing.T) {
+	t.Helper()
+	p := rig.d.previews
+	for len(p.queue) > 0 {
+		if err := p.admit(t.Context(), <-p.queue); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := p.drain(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (rig contentPreviewRig) ready(t *testing.T, ctx context.Context, version, text string) {
+	t.Helper()
+	code, out := rig.get(t, ctx)
+	if code != 200 || out.State != "pending" || out.Version != version || out.RetryAfterMS == 0 || out.Body != nil {
+		t.Fatalf("first request: %d %+v", code, out)
+	}
+	rig.work(t)
+	code, out = rig.get(t, ctx)
+	if code != 200 || out.State != "ready" || out.Kind != "sheet" || out.Version != version || out.Renderer != "sheet/1" || out.RetryAfterMS != 0 || !strings.Contains(string(out.Body), `"`+text+`"`) {
+		t.Fatalf("prepared: %d %+v %s", code, out, out.Body)
+	}
+}
+
+func (rig contentPreviewRig) row(t *testing.T) (state, reason string, attempts int) {
+	t.Helper()
+	if err := rig.db.QueryRow(`SELECT state,reason,attempts FROM content_previews`).Scan(&state, &reason, &attempts); err != nil {
+		t.Fatal(err)
+	}
+	return
+}
+
+func TestContentPreviewFollowsTheReadersVersion(t *testing.T) {
+	rig := newContentPreviewRig(t)
+	rig.ready(t, rig.owner, "2", "private")
+	for _, level := range []string{"read", "comment"} {
+		reader := craftNativePreviewPeer(t, rig.pagesTransferRig, level)
+		if level == "read" {
+			rig.ready(t, reader, "1", "shared")
+		}
+		if code, out := rig.get(t, reader); code != 200 || out.Version != "1" || !strings.Contains(string(out.Body), "shared") {
+			t.Fatalf("%s: %d %+v", level, code, out)
+		}
+		// The prepared data is still there; the right to it is not.
+		mustExec(t, rig.db, `DELETE FROM page_grants WHERE page_id='native-page' AND subject_id=?`, UserFromContext(reader).ID)
+		if code, _ := rig.get(t, reader); code != 404 {
+			t.Fatalf("%s after revocation: %d", level, code)
+		}
+	}
+	reader := craftNativePreviewPeer(t, rig.pagesTransferRig, "write")
+	if code, out := rig.get(t, reader); code != 200 || out.Version != "2" {
+		t.Fatalf("editor: %d %+v", code, out)
+	}
+	mustExec(t, rig.db, `UPDATE user_sessions SET revoked_at='2026-10-28T00:00:00Z' WHERE user_id=?`, UserFromContext(reader).ID)
+	if code, _ := rig.get(t, reader); code != 404 {
+		t.Fatalf("revoked session: %d", code)
+	}
+}
+
+func TestContentPreviewWithoutASharedVersion(t *testing.T) {
+	rig := newContentPreviewRig(t)
+	mustExec(t, rig.db, `UPDATE artifact_version_heads SET shared_version=0 WHERE page_id='native-page'`)
+	if code, _ := rig.get(t, craftNativePreviewPeer(t, rig.pagesTransferRig, "read")); code != 404 {
+		t.Fatalf("a reader learned of an unshared version: %d", code)
+	}
+}
+
+func TestContentPreviewNeverUsesTheAdministratorsRight(t *testing.T) {
+	rig := newContentPreviewRig(t)
+	rig.ready(t, rig.owner, "2", "private")
+	audits := func() (n int) {
+		t.Helper()
+		if err := rig.db.QueryRow(`SELECT count(*) FROM audit_logs`).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+	before := audits()
+	admin := craftNativeVersionsMember(t, rig.pagesTransferRig, "preview-admin", "Admin", "ADMIN", "")
+	member := craftNativeVersionsMember(t, rig.pagesTransferRig, "preview-member", "Member", "MEMBER", "")
+	for private := range 2 {
+		mustExec(t, rig.db, `UPDATE pages SET private_audience=? WHERE id='native-page'`, private)
+		for name, ctx := range map[string]context.Context{"admin": admin, "member": member} {
+			if code, _ := rig.get(t, ctx); code != 404 {
+				t.Fatalf("%s, private %d: %d", name, private, code)
+			}
+		}
+	}
+	mustExec(t, rig.db, `UPDATE pages SET private_audience=0 WHERE id='native-page'`)
+	// Named by a grant, an administrator sees what any reader does.
+	mustExec(t, rig.db, `INSERT INTO page_grants(page_id,subject_type,subject_id,level,granted_by_user_id) VALUES('native-page','user','preview-admin','read',?)`, rig.userID)
+	rig.ready(t, admin, "1", "shared")
+	if after := audits(); after != before {
+		t.Fatalf("previews wrote %d audit rows", after-before)
+	}
+}
+
+func TestContentPreviewIsClosedToGuests(t *testing.T) {
+	f := newRestrictedRouteFixture(t)
+	if passed, code := f.restrictedDecision(t, f.user, "GET /api/v1/pages/{slug}/preview", "rt-a"); passed || code != 404 {
+		t.Fatalf("guest: passed %v, %d", passed, code)
+	}
+}
+
+// A gallery asks once per card, so the read must not wait for a save.
+func TestContentPreviewReadsWhileAnotherWriterHoldsTheLock(t *testing.T) {
+	rig := newContentPreviewRig(t)
+	writer, err := rig.db.BeginTx(t.Context(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer writer.Rollback()
+	if _, err := writer.ExecContext(t.Context(), `UPDATE document_writer_fence SET seq=seq WHERE id=1`); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(rig.owner, 5*time.Second)
+	defer cancel()
+	if code, out := rig.get(t, ctx); code != 200 || out.State != "pending" {
+		t.Fatalf("%d %+v", code, out)
+	}
+}
+
+func TestContentPreviewFailuresAreFinal(t *testing.T) {
+	for name, tc := range map[string]struct {
+		content       []byte
+		render        func(context.Context, []byte) ([]byte, error)
+		state, reason string
+	}{
+		"bad file": {content: []byte("PK, but no workbook in this file"), state: "failed", reason: "invalid"},
+		"empty":    {content: migrationTestWorkbook(t, ""), state: "unsupported", reason: "content"},
+		"panic":    {content: contentPreviewBook(t, "x"), render: func(context.Context, []byte) ([]byte, error) { panic("decoder") }, state: "failed", reason: "invalid"},
+		"limit":    {content: contentPreviewBook(t, "x"), render: func(context.Context, []byte) ([]byte, error) { return nil, contentpreview.ErrTooLarge }, state: "unsupported", reason: "too_large"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			rig := newContentPreviewRig(t)
+			rig.save(t, 2, tc.content)
+			if tc.render != nil {
+				rig.d.previews.render = tc.render
+			}
+			rig.get(t, rig.owner)
+			rig.work(t)
+			if state, reason, attempts := rig.row(t); state != tc.state || reason != tc.reason || attempts != 1 {
+				t.Fatalf("%s %s after %d attempts", state, reason, attempts)
+			}
+			if code, out := rig.get(t, rig.owner); code != 200 || out.State != tc.state || out.Body != nil || len(rig.d.previews.queue) != 0 {
+				t.Fatalf("%d %+v", code, out)
+			}
+		})
+	}
+}
+
+func TestContentPreviewRetriesAreBounded(t *testing.T) {
+	rig := newContentPreviewRig(t)
+	p := rig.d.previews
+	p.timeout = 20 * time.Millisecond
+	p.render = func(ctx context.Context, _ []byte) ([]byte, error) { <-ctx.Done(); return nil, ctx.Err() }
+	rig.get(t, rig.owner)
+	for attempt := 1; attempt <= contentPreviewAttempts; attempt++ {
+		rig.work(t) // a second look within the minute does nothing
+		rig.work(t)
+		state, reason, attempts := rig.row(t)
+		if last := attempt == contentPreviewAttempts; attempts != attempt || last != (state == "failed") || last && reason != "timeout" {
+			t.Fatalf("attempt %d: %s %s %d", attempt, state, reason, attempts)
+		}
+		mustExec(t, rig.db, `UPDATE content_previews SET updated_at='2026-01-01T00:00:00.000Z'`)
+	}
+}
+
+func TestContentPreviewWorkerContinuesAfterARestart(t *testing.T) {
+	rig := newContentPreviewRig(t)
+	rig.get(t, rig.owner)
+	if err := rig.d.previews.admit(t.Context(), <-rig.d.previews.queue); err != nil {
+		t.Fatal(err)
+	}
+	// The process ended during the first attempt; a new one starts.
+	mustExec(t, rig.db, `UPDATE content_previews SET attempts=1,updated_at=?`, tsformat.Format(time.Now().Add(-time.Hour)))
+	rig.d.previews = newContentPreviews(rig.db, newTestLogger())
+	ctx, stop := context.WithCancel(t.Context())
+	(&Router{craftNativeDocuments: rig.d}).StartContentPreviews(ctx)
+	deadline := time.Now().Add(20 * time.Second)
+	for {
+		if _, out := rig.get(t, rig.owner); out.State == "ready" {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("a pending preview was not continued")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	stop()
+	if !waitForBackgroundWork(20 * time.Second) {
+		t.Fatal("the worker did not stop")
+	}
+
+	// An input that ended the process each time is given up.
+	mustExec(t, rig.db, `UPDATE content_previews SET state='pending',body='',attempts=?,updated_at=?`, contentPreviewAttempts, tsformat.Format(time.Now().Add(-time.Hour)))
+	rig.work(t)
+	if state, reason, attempts := rig.row(t); state != "failed" || reason != "attempts" || attempts != contentPreviewAttempts {
+		t.Fatalf("%s %s %d", state, reason, attempts)
+	}
+}
+
+func TestContentPreviewQueuesEachSourceOnce(t *testing.T) {
+	rig := newContentPreviewRig(t)
+	p := rig.d.previews
+	for range 3 {
+		if code, out := rig.get(t, rig.owner); code != 200 || out.State != "pending" {
+			t.Fatalf("%d %+v", code, out)
+		}
+	}
+	if len(p.queue) != 1 {
+		t.Fatalf("%d queued", len(p.queue))
+	}
+	// A request that found the queue full is not remembered as waiting, and
+	// neither is one the worker has admitted.
+	p.queue = make(chan contentPreviewSource, 1)
+	first, second := contentPreviewSource{"w", "p", "1"}, contentPreviewSource{"w", "p", "2"}
+	p.request(first)
+	p.request(second)
+	if err := p.admit(t.Context(), <-p.queue); err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range []contentPreviewSource{second, first} {
+		p.request(s)
+		if len(p.queue) != 1 {
+			t.Fatalf("%+v was not queued again", s)
+		}
+		if err := p.admit(t.Context(), <-p.queue); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestContentPreviewSweep(t *testing.T) {
+	rig := newContentPreviewRig(t)
+	rig.ready(t, rig.owner, "2", "private")
+	if err := rig.d.previews.sweep(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if state, _, _ := rig.row(t); state != "ready" {
+		t.Fatal(state)
+	}
+	mustExec(t, rig.db, `UPDATE content_previews SET renderer='sheet/0'`)
+	if err := rig.d.previews.sweep(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	var rows int
+	if err := rig.db.QueryRow(`SELECT count(*) FROM content_previews`).Scan(&rows); err != nil || rows != 0 {
+		t.Fatalf("%d rows, %v", rows, err)
+	}
+}
+
+func TestContentPreviewSwitchedOff(t *testing.T) {
+	t.Setenv(contentPreviewsSwitch, "0")
+	rig := newContentPreviewRig(t)
+	if code, out := rig.get(t, rig.owner); code != 200 || out.State != "unsupported" || out.Kind != "sheet" || len(rig.d.previews.queue) != 0 {
+		t.Fatalf("%d %+v", code, out)
+	}
+}
+
+func TestContentPreviewOfOtherKinds(t *testing.T) {
+	rig := newContentPreviewRig(t)
+	rig.seedPage(t, "plain-page", "plain-page", "Plain", rig.userID, "")
+	call := func(ctx context.Context) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(http.MethodGet, "/api/v1/pages/plain-page/preview", nil).WithContext(ctx)
+		r.SetPathValue("slug", "plain-page")
+		w := httptest.NewRecorder()
+		rig.d.contentPreview(w, r)
+		return w
+	}
+	if w := call(rig.owner); w.Code != 200 || strings.TrimSpace(w.Body.String()) != `{"state":"unsupported","kind":"dashboard","version":""}` {
+		t.Fatalf("%d %s", w.Code, w.Body)
+	}
+	if w := call(craftNativeVersionsMember(t, rig.pagesTransferRig, "plain-admin", "Admin", "ADMIN", "")); w.Code != 404 {
+		t.Fatalf("administrator: %d %s", w.Code, w.Body)
+	}
+}

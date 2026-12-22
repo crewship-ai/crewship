@@ -2,17 +2,39 @@ package server
 
 import (
 	"errors"
+	"log/slog"
 	"net/http"
 	"time"
 
 	goapi "github.com/crewship-ai/crewship/internal/api"
+	"github.com/crewship-ai/crewship/internal/config"
+	"github.com/crewship-ai/crewship/internal/craftapps"
 	"github.com/crewship-ai/crewship/internal/mooringassets"
 )
+
+// turnOffMissingMooring turns Mooring off for this process when it is enabled
+// and the build carries no runtime for it, and reports whether it did. It runs
+// before anything reads the setting, so routes, editor and headers all see it
+// off. A runtime that is present but fails verification still refuses startup.
+func turnOffMissingMooring(cfg *config.Config, logger *slog.Logger) bool {
+	if !cfg.Mooring.Enabled {
+		return false
+	}
+	if _, err := mooringassets.Inspect(); !errors.Is(err, mooringassets.ErrUnavailable) {
+		return false
+	}
+	cfg.Mooring.Enabled, cfg.Mooring.CommandsEnabled = false, false
+	logger.Warn("Mooring is enabled but this build does not include its runtime; the server continues with Mooring off", "reason", craftapps.ReasonLiveRuntimeMissing)
+	return true
+}
 
 // configureMooringHTTP selects only release-embedded, verified runtime bytes.
 // Operator configuration selects enablement and lease policy, never a binary
 // path, version tuple or participant-selected origin authority.
 func (s *Server) configureMooringHTTP(opts []goapi.RouterOption) []goapi.RouterOption {
+	if s.mooringMissing {
+		return append(opts, goapi.WithMooringUnavailable(craftapps.ReasonLiveRuntimeMissing))
+	}
 	if !s.cfg.Mooring.Enabled {
 		if s.cfg.Mooring.CommandsEnabled {
 			s.mooringStartupErr = errors.New("native commands require the enabled Mooring runtime")

@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/crewship-ai/crewship/internal/auth"
+	"github.com/crewship-ai/crewship/internal/craftapps"
 	"github.com/crewship-ai/crewship/internal/mooring"
 	protocolschema "github.com/crewship-ai/crewship/mooring/protocol"
 	protocol "github.com/crewship-ai/crewship/mooring/protocol/generated/go"
@@ -42,6 +43,12 @@ type MooringHTTPConfig struct {
 
 func WithMooringHTTP(c MooringHTTPConfig) RouterOption {
 	return func(r *Router) { r.mooringHTTPConfig = c }
+}
+
+// WithMooringUnavailable says why Mooring is off although the configuration
+// turns it on. No route is registered; Admin shows the reason.
+func WithMooringUnavailable(reason craftapps.Reason) RouterOption {
+	return func(r *Router) { r.mooringUnavailable = reason }
 }
 
 const collaborationHTTPFrameLimit = 256 << 10

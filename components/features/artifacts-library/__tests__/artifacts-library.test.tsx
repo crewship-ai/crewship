@@ -2,7 +2,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { afterEach, beforeEach, expect, it, vi } from "vitest"
 import { toPageView, type PageView, type WirePage } from "@/hooks/use-pages"
 
-const state = vi.hoisted(() => ({ pages: [] as PageView[], loading: false, error: null as string | null, refresh: vi.fn(), projectsOn: true, item: null as string | null, select: vi.fn(), folders: [] as { id: string; slug: string; name: string; pageCount: number }[], reads: [] as { target: { pageId: string } | null; enabled: boolean; chatId: string }[], readStatus: "ready" as string, pagesArgs: [] as unknown[], mobile: false, caps: {} as Record<string, boolean>, access: "unknown" as string, accessRefs: [] as (string | null)[] }))
+const state = vi.hoisted(() => ({ pages: [] as PageView[], loading: false, error: null as string | null, refresh: vi.fn(), projectsOn: true, item: null as string | null, select: vi.fn(), folders: [] as { id: string; slug: string; name: string; pageCount: number }[], reads: [] as { target: { pageId: string } | null; enabled: boolean; chatId: string }[], readStatus: "ready" as string, pagesArgs: [] as unknown[], mobile: false, caps: {} as Record<string, boolean | Record<string, boolean>>, access: "unknown" as string, accessRefs: [] as (string | null)[] }))
 // Storage is a no-op in this suite's setup: the drafts this browser kept are listed here instead.
 const drafts = vi.hoisted(() => new Set<string>())
 const docsState = vi.hoisted(() => ({ enabled: true }))
@@ -26,7 +26,14 @@ vi.mock("@/components/features/chat/artifact-context/projects/artifact-viewer-co
   ArtifactViewerProvider: ({ children, target }: { children: React.ReactNode; target: { slug: string; tab?: string } }) =>
     <div data-testid="viewer-provider" data-slug={target?.slug} data-tab={target?.tab}>{children}</div>,
 }))
-vi.mock("@/components/features/chat/artifact-context/viewer/artifact-viewer-panel", () => ({ ArtifactViewerPanel: () => <div data-testid="viewer-panel" /> }))
+vi.mock("@/components/features/chat/artifact-context/viewer/artifact-viewer-panel", () => ({
+  // Only the Edit source test draws the App view, from the smallest snapshot it reads.
+  ArtifactViewerPanel: ({ render }: { render?: (parts: unknown) => React.ReactNode }) => <div data-testid="viewer-panel">{hosted.canWrite && render?.({
+    data: { page_id: "page-site", manifest: { version: 1, files: [] }, versions: [], comments: [] }, previewKind: "static", canWrite: true, canComment: false, maySend: false,
+    version: { latest: 1, shared: 0, shown: 1, viewingOld: false, pick: () => {} }, screens: ["index.html"], screen: "index.html", labelOf: (path: string) => path, setScreen: () => {},
+    select: { on: false, available: false, toggle: () => {}, hint: null }, canvasRef: { current: null }, waiting: 0,
+  })}</div>,
+}))
 vi.mock("@/hooks/use-mobile", () => ({ useIsMobile: () => state.mobile }))
 vi.mock("@/hooks/use-auth", () => ({ useSessionSafe: () => ({ data: { user: { id: "u1" } } }) }))
 vi.mock("@/hooks/use-document-viewer-read", () => ({
@@ -193,9 +200,9 @@ it("sorts by kind in the browser, in the UI kinds' order, even with the server c
   expect(listedNames()).toEqual(["Sales", "Showcase", "Newer word"])
 })
 
-// #5152 review: a design system is a Design, so the Design switch leaves it
-// out like a Design canvas, in the browser and in the server catalog alike.
-it.each([["browser", false], ["server catalog", true]] as const)("leaves a design-system project out while the Design switch is off (%s)", (_mode, server) => {
+// #5152 review: a design system is a Design, and both open read-only
+// while Design is off, so the browser and the server catalog list them.
+it.each([["browser", false], ["server catalog", true]] as const)("lists Designs and design systems while Design is off (%s)", (_mode, server) => {
   if (server) serverOn()
   const rows = [
     wire({ slug: "tokens", id: "page-tokens", name: "Tokens", artifact_kind: "project", artifact_profile: "design_system" } as Partial<WirePage>),
@@ -203,14 +210,13 @@ it.each([["browser", false], ["server catalog", true]] as const)("leaves a desig
     wire({ slug: "site", id: "page-site", name: "Pricing site", artifact_kind: "project" }),
   ]
   state.pages = rows
-  // The server window answers its kind facet the way the server does: a design system is design.
-  windowState.pages = rows.filter(row => row.slug === "site")
+  windowState.pages = rows
   windowState.total = windowState.pages.length
   renderLibrary()
   openAll()
   fireEvent.click(screen.getByRole("radio", { name: "Gallery" }))
-  expect(listedNames()).toEqual(["Pricing site"])
-  if (server) expect(new URLSearchParams(windowState.calls[windowState.calls.length - 1].params!).get("kind")?.split(",")).not.toContain("design")
+  expect([...listedNames()].sort()).toEqual(["Checkout canvas", "Pricing site", "Tokens"])
+  if (server) expect(new URLSearchParams(windowState.calls[windowState.calls.length - 1].params!).get("kind")).toBeNull()
 })
 
 it("moves to the last page when the total shrinks under the current offset, so nothing becomes unreachable", () => {
@@ -258,8 +264,8 @@ it("opens on All artifacts (no Home): each artifact once, Kinds in the panel fil
   expect(within(screen.getByRole("region", { name: "Artifacts · live, versioned, agents help" })).getByRole("button", { name: "New App" })).toBeTruthy()
   expect(within(screen.getByRole("region", { name: "Craft · files, one editor at a time" })).getByRole("button", { name: "New Word" })).toBeTruthy()
   // What this workspace cannot make stays visible with the reason, never as a working entry.
-  expect(within(menu).getByRole("button", { name: "New Slides" })).toHaveAttribute("aria-disabled", "true")
-  fireEvent.click(within(menu).getByRole("button", { name: "New Slides" }))
+  expect(within(menu).getByRole("button", { name: "New Sheet" })).toHaveAttribute("aria-disabled", "true")
+  fireEvent.click(within(menu).getByRole("button", { name: "New Sheet" }))
   expect(screen.queryByRole("dialog", { name: "New artifact" })).toBeNull()
   fireEvent.click(within(menu).getByRole("button", { name: "New Word" }))
   expect(screen.getByRole("dialog", { name: "New artifact" }).dataset.kind).toBe("word")
@@ -273,17 +279,14 @@ it("the path names the view, the folder and the kind, and every crumb but the la
   expect(screen.getByRole("heading", { level: 1, name: "Mine › Lab › Word" })).toBeTruthy()
 })
 
-it("New Docs opens collaborative creation and navigates directly to the confirmed immutable ID",()=>{
-  renderLibrary();newFrom("New Docs")
-  expect(screen.getByRole("dialog",{name:"New Docs"})).toHaveAttribute("data-docs-only","true")
-  fireEvent.click(screen.getByRole("button",{name:"Create Docs"}))
-  expect(state.select).toHaveBeenCalledWith("docs-page-id");expect(state.refresh).toHaveBeenCalled()
+it("never offers a parked kind, even when the server could create it", () => {
+  state.caps = { projects: true, dashboards: true, slides: true, docs: true, designs: true, documents: true, pages: true }
+  renderLibrary(); const menu = openNewMenu()
+  fireEvent.click(within(menu).getByRole("button", { name: /All kinds/ }))
+  for (const name of ["New Docs", "New Slides", "New Design"]) expect(within(menu).queryByRole("button", { name })).toBeNull()
+  expect(within(menu).getByRole("button", { name: "New Word" })).toBeTruthy()
 })
-it("does not offer New Docs when its engine is unavailable even if Word is available",()=>{
-  docsState.enabled=false;renderLibrary();const menu=openNewMenu()
-  expect(within(menu).queryByRole("button",{name:"New Docs"})).toBeNull();expect(within(menu).getByRole("button",{name:"New Word"})).toBeTruthy()
-})
-it("does not offer New Docs to a caller without Page creation access",()=>{
+it("does not offer New artifact to a caller without Page creation access",()=>{
   state.caps={pages:false};renderLibrary();expect(screen.queryByRole("button",{name:"New artifact"})).toBeNull()
 })
 
@@ -337,7 +340,7 @@ it("offers New artifact in the bar, on Home and in the empty state to a member w
   const view = renderLibrary()
   expect(screen.getAllByRole("button", { name: "New artifact" })).toHaveLength(1)
   const menu = openNewMenu()
-  for (const name of ["New App", "New Dashboard", "New Slides"]) expect(within(menu).getByRole("button", { name })).toBeTruthy()
+  for (const name of ["New App", "New Dashboard"]) expect(within(menu).getByRole("button", { name })).toBeTruthy()
   expect(within(menu).queryByRole("button", { name: "New Docs" })).toBeNull()
   view.unmount()
   state.pages = []
@@ -448,18 +451,17 @@ it("a project detail opens the project preview", () => {
   expect(state.select).toHaveBeenCalledWith(null)
 })
 
-it("without the project surface the project opens read-only in the frame, never as a link to Pages", () => {
+it("opens a project in the frame whatever the availability read says, never in the old project view or on Pages", () => {
   state.projectsOn = false
   state.item = "page-site"
   const { container } = renderLibrary()
-  expect(screen.queryByTestId("viewer-panel")).toBeNull()
-  expect(screen.getByTestId("project-view").dataset).toMatchObject({ slug: "@page-site", readOnly: "true", sharedHref: "/artifacts/page-site?workspace_id=ws1&version=2" })
+  expect(screen.getByTestId("viewer-panel")).toBeTruthy()
+  expect(screen.queryByTestId("project-view")).toBeNull()
   expect(screen.queryByRole("link", { name: /Open full view|Open in Pages|Open page/ })).toBeNull()
   expect(container.querySelector('a[href^="/pages"]')).toBeNull()
-  expect(screen.getByRole("button", { name: "Status: Read-only" })).toBeTruthy()
 })
 
-it("offers Edit source on a read-only project only to someone who may write, and opens the source editor in the frame", async () => {
+it("offers Edit source on a project only to someone who may write, and opens the source editor in the frame", async () => {
   state.projectsOn = false
   state.item = "page-site"
   hosted.canWrite = true
@@ -603,7 +605,6 @@ it("an open artifact's path leads to the list it was opened from, each crumb a l
 })
 
 it("an explicitly typed Dashboard opens the versioned viewer without a Craft lease", () => {
-  vi.stubEnv("NEXT_PUBLIC_ARTIFACT_DASHBOARDS", "true")
   // The backend-owned Page projection adds this typed kind; legacy panel dashboards stay in Pages.
   state.pages = [{ ...wire({ slug: "sales", name: "Sales", artifact_shared_version: 2 }), artifactKind: "dashboard" } as unknown as PageView]
   state.item = "sales"
@@ -616,7 +617,7 @@ it("an explicitly typed Dashboard opens the versioned viewer without a Craft lea
 
 // Availability is false while loading and after a denied capability probe. It
 // must never turn a server-typed artifact into a legacy panels link.
-it.each(["project", "dashboard", "slides"] as const)("keeps %s routed through its backend across gallery, table and fallback detail", artifact_kind => {
+it.each(["project", "dashboard", "slides"] as const)("keeps %s routed through its backend across gallery, table and detail", artifact_kind => {
   state.pages = [wire({ id: "owner-page", slug: "ordinary-owner-page", name: "Owner artifact", artifact_kind })]
   state.projectsOn = false
   const view = renderLibrary()
@@ -633,17 +634,9 @@ it.each(["project", "dashboard", "slides"] as const)("keeps %s routed through it
   expect(state.select).toHaveBeenLastCalledWith("owner-page")
   state.item = "owner-page"
   view.rerender(withQuery(<ArtifactsLibrary workspaceId="ws1" item={state.item} onSelect={state.select} />))
-  // Its own project view, read-only, inside the frame: never the old panels and never a link out.
-  expect(screen.getByTestId("project-view").dataset).toMatchObject({ slug: "@owner-page", readOnly: "true" })
-  expect(screen.queryByRole("link", { name: /Open full view/ })).toBeNull()
-  expect(screen.queryByTestId("viewer-panel")).toBeNull()
-})
-
-it.each(["dashboard", "slides"] as const)("opens a %s in the generic project viewer while its own view is switched off", artifact_kind => {
-  state.pages = [wire({ id: "typed-page", slug: "typed", name: "Typed artifact", artifact_kind })]
-  state.item = "typed-page"
-  renderLibrary()
-  expect(screen.getByTestId("viewer-panel")).toBeTruthy()
+  // Its own view inside the frame: never the old project view and never a link out.
+  expect(screen.queryByTestId("project-view")).toBeNull()
+  expect(Boolean(screen.queryByTestId("viewer-panel"))).toBe(artifact_kind !== "slides")
   expect(screen.queryByRole("link", { name: /Open full view/ })).toBeNull()
 })
 
@@ -793,7 +786,7 @@ it("the main button opens the dialog on the kind made last; the chevron menu sta
   renderLibrary()
   fireEvent.click(screen.getByRole("button", { name: "New artifact" }))
   // Nothing made yet: the first kind this person can make, and the dialog may still switch it.
-  expect(screen.getByRole("dialog", { name: "New artifact" }).dataset.kind).toBe("docs")
+  expect(screen.getByRole("dialog", { name: "New artifact" }).dataset.kind).toBe("page")
   fireEvent.click(screen.getByRole("button", { name: "Create" }))
   newFrom("New Word")
   fireEvent.click(screen.getByRole("button", { name: "Create" }))
@@ -802,32 +795,32 @@ it("the main button opens the dialog on the kind made last; the chevron menu sta
 })
 
 it("stars pin and unpin, five at most, in an order the person sets, and keys 1–5 start a pinned kind", () => {
-  state.caps = { projects: true, dashboards: true, slides: true, documents: true, docs: true, designs: true, sheets: true, pages: true }
+  state.caps = { projects: true, dashboards: true, documents: true, sheets: true, pages: true, craftFiles: { pdfcraft: true, cadcraft: true } }
   renderLibrary()
   let menu = openNewMenu()
   const pinned = () => within(within(menu).getByRole("region", { name: "Pinned" })).getAllByRole("button", { name: /^New / }).map(b => b.getAttribute("aria-label"))
-  expect(pinned()).toEqual(["New Docs", "New Dashboard", "New Slides", "New Design", "New App"])
-  fireEvent.click(within(menu).getByRole("button", { name: "Unpin Slides" }))
-  expect(pinned()).toEqual(["New Docs", "New Dashboard", "New Design", "New App"])
+  expect(pinned()).toEqual(["New Dashboard", "New App", "New Word", "New Sheet", "New PDF"])
+  fireEvent.click(within(menu).getByRole("button", { name: "Unpin App" }))
+  expect(pinned()).toEqual(["New Dashboard", "New Word", "New Sheet", "New PDF"])
   fireEvent.click(within(menu).getByRole("button", { name: /All kinds/ }))
-  fireEvent.click(within(menu).getByRole("button", { name: "Pin GridCraft" }))
-  fireEvent.click(within(menu).getByRole("button", { name: "Pin WordCraft" }))
+  fireEvent.click(within(menu).getByRole("button", { name: "Pin App" }))
+  fireEvent.click(within(menu).getByRole("button", { name: "Pin CAD" }))
   // The sixth is refused with the reason, and the editor opens to make room.
   expect(within(menu).getByRole("status").textContent).toMatch(/Pinned is full \(5\)/)
   expect(within(menu).getByRole("region", { name: "Edit pinned" })).toBeTruthy()
   fireEvent.click(within(menu).getByRole("button", { name: "Move Sheet up" }))
-  fireEvent.click(within(menu).getByRole("button", { name: "Unpin Docs" }))
+  fireEvent.click(within(menu).getByRole("button", { name: "Unpin Dashboard" }))
   fireEvent.click(within(menu).getByRole("button", { name: "Back" }))
-  expect(pinned()).toEqual(["New Dashboard", "New Design", "New Sheet", "New App"])
-  // Key 3 starts the third pinned kind.
-  fireEvent.keyDown(within(menu).getByRole("textbox", { name: "Find a kind" }), { key: "3" })
+  expect(pinned()).toEqual(["New Sheet", "New Word", "New PDF", "New App"])
+  // Key 1 starts the first pinned kind.
+  fireEvent.keyDown(within(menu).getByRole("textbox", { name: "Find a kind" }), { key: "1" })
   expect(screen.getByRole("dialog", { name: "New artifact" }).dataset.kind).toBe("sheet")
   fireEvent.click(screen.getByRole("button", { name: "Create" }))
   menu = openNewMenu()
   fireEvent.click(within(menu).getByRole("button", { name: "Edit" }))
   fireEvent.click(within(menu).getByRole("button", { name: "Reset to default" }))
   fireEvent.click(within(menu).getByRole("button", { name: "Back" }))
-  expect(pinned()).toEqual(["New Docs", "New Dashboard", "New Slides", "New Design", "New App"])
+  expect(pinned()).toEqual(["New Dashboard", "New App", "New Word", "New Sheet", "New PDF"])
 })
 
 it("search finds a kind by its editor or file type, and Enter starts the first live one", () => {
@@ -853,7 +846,7 @@ it("N opens the dialog on the last kind and Shift+N opens every kind, never whil
   fireEvent.keyDown(search, { key: "n" })
   expect(screen.queryByRole("dialog", { name: "New artifact" })).toBeNull()
   fireEvent.keyDown(window, { key: "n" })
-  expect(screen.getByRole("dialog", { name: "New artifact" }).dataset.kind).toBe("docs")
+  expect(screen.getByRole("dialog", { name: "New artifact" }).dataset.kind).toBe("page")
 })
 
 it("the arrow toggles the menu, gives focus back on Escape, and Shift+N inside it shows every kind", async () => {
@@ -865,11 +858,11 @@ it("the arrow toggles the menu, gives focus back on Escape, and Shift+N inside i
   expect(arrow).toHaveAttribute("aria-expanded", "true")
   const menu = screen.getByRole("dialog", { name: "New artifact menu" })
   // Shift+N on a row (not the search box) switches the open menu to every kind.
-  fireEvent.keyDown(within(menu).getByRole("button", { name: "New Docs" }), { key: "N", shiftKey: true })
+  fireEvent.keyDown(within(menu).getByRole("button", { name: "New App" }), { key: "N", shiftKey: true })
   expect(within(menu).getByRole("group", { name: "Family" })).toBeTruthy()
   // Ctrl+1 is the browser's, not a pinned kind.
   fireEvent.click(within(menu).getByRole("button", { name: "Back" }))
-  fireEvent.keyDown(within(menu).getByRole("button", { name: "New Docs" }), { key: "1", ctrlKey: true })
+  fireEvent.keyDown(within(menu).getByRole("button", { name: "New App" }), { key: "1", ctrlKey: true })
   expect(screen.queryByRole("dialog", { name: "New artifact" })).toBeNull()
   // A real pointer press on the arrow closes the menu instead of reopening it.
   fireEvent.pointerDown(arrow); fireEvent.mouseDown(arrow); fireEvent.pointerUp(arrow); fireEvent.mouseUp(arrow); fireEvent.click(arrow)
@@ -886,7 +879,9 @@ it("the arrow toggles the menu, gives focus back on Escape, and Shift+N inside i
 it("the guide over All artifacts starts a kind, browses a family, hides on Got it and comes back from the menu", () => {
   renderLibrary()
   const guide = screen.getByRole("region", { name: "Two kinds of things live here" })
-  expect(within(guide).getByRole("button", { name: "Start Slides" })).toBeDisabled()
+  expect(within(guide).getByRole("button", { name: "Start Dashboard" })).toBeTruthy()
+  // A parked kind is not advertised.
+  expect(within(guide).queryByRole("button", { name: "Start Slides" })).toBeNull()
   fireEvent.click(within(guide).getByRole("button", { name: "Start Word" }))
   expect(screen.getByRole("dialog", { name: "New artifact" }).dataset.kind).toBe("word")
   fireEvent.click(screen.getByRole("button", { name: "Create" }))

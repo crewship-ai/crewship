@@ -13,7 +13,7 @@ import { WordCraftCommandEditorHost } from "./wordcraft-command-editor-host"
 import { wordCraftRenderer } from "@/lib/mooring/wordcraft-renderer"
 import { PageWorkbookSurface } from "./workbook-editor-host"
 import { ArtifactProject } from "./artifact-project"
-import { chatArtifactProjects, slidesEditorMount } from "@/lib/feature-flags"
+import { slidesEditorMount } from "@/lib/feature-flags"
 import { DocumentCatalog } from "./document-catalog"
 import { PersonalDocumentSpace } from "./personal-document-space"
 import { NewDocumentDialog } from "./new-document-dialog"
@@ -306,7 +306,7 @@ export function PagesLayout({ workspaceId, slug, initialArtifactVersion, now }: 
   const typedArtifactKind = artifactKind === "project" || artifactKind === "dashboard" || artifactKind === "slides" || artifactKind === "word" || artifactKind === "sheet" ? artifactKind
     : detail.raw?.has_artifact_project === true ? "project" : undefined
   const selectedArtifactVersion = selectedSlug === slug && Number.isSafeInteger(initialArtifactVersion) && (initialArtifactVersion ?? 0) > 0 ? initialArtifactVersion : undefined
-  const versionedArtifact = chatArtifactProjects() && !nativeDocument && !nativeSlides && !nativeCollaboration && !nativeMooring && !nativeWorkbook && (artifactKind === "project" || artifactKind === "dashboard" || artifactKind === "slides")
+  const versionedArtifact = !nativeDocument && !nativeSlides && !nativeCollaboration && !nativeMooring && !nativeWorkbook && (artifactKind === "project" || artifactKind === "dashboard" || artifactKind === "slides")
   const editing = nav.mode === "edit" && selectedSlug != null && detail.page != null && !detail.loading && !detail.error && !nativeDocument && !nativeSlides && !nativeWorkbook && !nativeMooring && !nativeCollaboration && !versionedArtifact
 
   // Application | Panels. The switch lives in the page header beside Edit,

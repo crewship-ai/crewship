@@ -16,6 +16,8 @@ interface Props {
  read?:(signal:AbortSignal)=>Promise<NativePreviewSnapshot>
  /** Visible name of what is shown, e.g. "Preview of version 3"; default "Shared preview". */
  label?:string
+ /** Changes when a newer version is there to read; the preview then reads again at once. */
+ revision?:string
 }
 /** A different identity/scope removes the old frame synchronously in React's
  * commit; delayed reads cannot insert content into its replacement. */
@@ -23,7 +25,7 @@ export function NativeCraftPreview(props:Props){
  const [attempt,setAttempt]=React.useState(0)
  return <PreviewSession key={JSON.stringify([props.humanId,props.workspaceId,props.pageId,attempt])} {...props} retry={()=>setAttempt(n=>n+1)}/>
 }
-function PreviewSession({humanId,workspaceId,pageId,retry,read:source,label='Shared preview'}:Props&{retry:()=>void}){
+function PreviewSession({humanId,workspaceId,pageId,retry,read:source,label='Shared preview',revision}:Props&{retry:()=>void}){
  const reader=React.useRef(source);reader.current=source
  const mount=React.useRef<HTMLDivElement>(null)
  const [version,setVersion]=React.useState<string>(),[latest,setLatest]=React.useState(false),[error,setError]=React.useState<string>()
@@ -35,6 +37,8 @@ function PreviewSession({humanId,workspaceId,pageId,retry,read:source,label='Sha
  // The answer still comes from the ordinary authorised read; 30 s polling stays.
  useRealtimeEventSafe('page.access_recheck',event=>{const id=event.payload.page_id;if(id===undefined||id===pageId)recheck.current()})
  useRealtimeEventSafe('realtime.reconnected',()=>recheck.current())
+ const seenRevision=React.useRef(revision)
+ React.useEffect(()=>{if(seenRevision.current===revision)return;seenRevision.current=revision;recheck.current()},[revision])
  React.useEffect(()=>{
   const abort=new AbortController()
   let dead=false,reading=false,again=false,port:NativeEditorPort|undefined,frame:HTMLIFrameElement|undefined,current:NativePreviewSnapshot|undefined,deadline:ReturnType<typeof setTimeout>|undefined,readDeadline:ReturnType<typeof setTimeout>|undefined,poll:ReturnType<typeof setInterval>|undefined

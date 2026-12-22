@@ -1,0 +1,1 @@
+- **Opening a Word document or Sheet no longer slows down other requests.** The check that decides whether a document can be edited held a write transaction while it read the application settings, so several people opening documents at once could make the server wait. It now only reads, and the settings are read in the same transaction.

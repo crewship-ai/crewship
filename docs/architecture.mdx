@@ -500,10 +500,10 @@ for the agent.
 
 ### Switches
 
-Projects (`artifact_projects`) are on by default and can be turned off per
-workspace or instance-wide. Every other artifact family is off by default: the
-workspace flags `artifact_dashboard_data`, `artifact_slides` and
-`artifacts_design` are turned on with `crewship feature-flag enable <key>`. Craft needs the server switch
+Projects (`artifact_projects`) and Dashboard data (`artifact_dashboard_data`)
+are on by default and can be turned off per workspace or instance-wide. The
+workspace flags `artifact_slides` (creating new decks) and `artifacts_design`
+are off by default and turned on with `crewship feature-flag enable <key>`. Craft needs the server switch
 `CREWSHIP_CRAFT_NATIVE_ENABLED`, and Craft agent tasks also need
 `CREWSHIP_CRAFT_NATIVE_AGENTS_ENABLED`. The web UI additionally needs
 build-time `NEXT_PUBLIC_*` variables for some surfaces, such as

@@ -35,6 +35,12 @@ type artifactSlidesSelection struct {
 	source  [sha256.Size]byte
 }
 
+// artifactSlidesReadable: a stored deck opens wherever Projects do. The
+// artifact_slides flag only admits new decks (artifactSlidesEnabled).
+func (h *PageHandler) artifactSlidesReadable(ctx context.Context) bool {
+	return h.artifactProjectEnabled(ctx)
+}
+
 func (h *PageHandler) artifactSlidesEnabled(ctx context.Context) bool {
 	if !h.artifactProjectEnabled(ctx) {
 		return false
@@ -58,7 +64,7 @@ func (h *PageHandler) artifactSlidesAuthority(r *http.Request, k artifacts.Versi
 	var source [sha256.Size]byte
 	return func(ctx context.Context, tx *sql.Tx) (string, artifacts.VersionSelection, error) {
 		ctx = context.WithValue(ctx, pageAuthReaderKey{}, tx)
-		if !h.artifactSlidesEnabled(ctx) {
+		if !h.artifactSlidesReadable(ctx) {
 			return "", artifacts.VersionSelection{}, artifacts.ErrDisabled
 		}
 		actor, err := authority(ctx, tx)
@@ -216,7 +222,7 @@ func artifactSlidesError(w http.ResponseWriter, err error) {
 }
 
 func (h *PageHandler) serveArtifactSlides(w http.ResponseWriter, r *http.Request, pdf bool, process artifactSlidesProcess) {
-	if !h.artifactSlidesEnabled(r.Context()) {
+	if !h.artifactSlidesReadable(r.Context()) {
 		artifactSlidesError(w, artifacts.ErrDisabled)
 		return
 	}

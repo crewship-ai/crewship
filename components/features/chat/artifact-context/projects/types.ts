@@ -8,6 +8,8 @@
  * the server sends the field, never a guess.
  */
 
+import type { VersionFile } from "@/lib/pages/version-files"
+
 export interface ArtifactFile { path: string; content: string; media_type: string }
 
 export interface ArtifactManifest {
@@ -84,6 +86,8 @@ export interface ArtifactProjectSnapshot {
   /** 0 when no version is shared. */
   shared_version: number
   manifest: ArtifactManifest
+  /** Photos, PDFs and other files of the shown version; absent on a server without them. */
+  attached_files?: VersionFile[]
   /** Owner only; readers get an empty list. */
   versions: ArtifactVersionInfo[]
   quota?: ArtifactQuota
@@ -99,6 +103,7 @@ export type ArtifactErrorCode =
   | "artifact_version_conflict"
   | "artifact_anchor_mismatch"
   | "artifact_history_quota"
+  | "artifact_file_missing"
   | "pages_limit"
   | "forbidden"
   | "not_found"

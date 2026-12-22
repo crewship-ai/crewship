@@ -23,6 +23,7 @@ import (
 
 	"filippo.io/age"
 
+	"github.com/crewship-ai/crewship/internal/blobhold"
 	"github.com/crewship-ai/crewship/internal/database"
 	"github.com/crewship-ai/crewship/internal/journal"
 	"github.com/crewship-ai/crewship/internal/servicelifecycle"
@@ -1393,6 +1394,9 @@ func RestoreBackup(ctx context.Context, db *sql.DB, opts RestoreOptions) (result
 		}
 		defer release()
 	}
+	// Until the rows commit, the attachment files this restore writes or finds
+	// in place look unreferenced to the server's cleanup.
+	defer blobhold.Hold()()
 	if extracted.DBDump != nil {
 		// PreInsert composition: --replace wipe FIRST (if enabled),
 		// THEN user-email reconciliation. The order matters when
@@ -1549,6 +1553,9 @@ func RestoreBackup(ctx context.Context, db *sql.DB, opts RestoreOptions) (result
 					}
 				}
 				if err := transcripts.reconcile(ctx, false, opts.Replace); err != nil {
+					return err
+				}
+				if err := attachmentStats.verifyLanded(opts.AttachmentRoot, extracted.DBDump); err != nil {
 					return err
 				}
 				return transcripts.publish()

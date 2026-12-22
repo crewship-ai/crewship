@@ -51,6 +51,15 @@ inline CSS or `text/css` files and ordinary local links, rather than relying on
 a React bundle or runtime script. The trusted preview bridge handles navigation
 and selection.
 
+For photos and documents put the files in your own `/output/<slug>/` or in
+`/crew/shared/`, publish the screens, then attach the files together with
+`artifact_files_add` (paths, not bytes). Never embed them as base64. Use them as
+`<img src="photos/a.jpg">` and `<a href="docs/plan.pdf">`. They stay when you publish sources; `artifact_files_list` shows them and
+`artifact_files_remove` drops them from a new version. A run that no person
+started, such as a scheduled or webhook run, cannot add files
+(`403 person_required`): leave the files in your folder and ask a person to
+request it in a chat with you.
+
 ## Versioned edits and comments
 
 When the host gives an immutable Page ID, use `@<page_id>` as the tools'
@@ -84,7 +93,8 @@ erase history. The shared version is separate from latest; publishing or
 restoring must not silently change what readers see. Return the project URL and
 confirmed version only after the tool acknowledges success.
 
-CLI equivalents use `crewship page artifact create|publish|versions|get|restore|comments|reply`.
+CLI equivalents use `crewship page artifact create|publish|versions|get|restore|comments|reply`
+and `crewship page artifact files add|remove|list|status`.
 Use `--file manifest.json` for a complete manifest and `--base-version N` for
 publish/restore. An agent run uses the scoped tools above rather than a human
 CLI profile. The owner can pin a retained version with `page artifact share`.
@@ -93,8 +103,8 @@ CLI profile. The owner can pin a retained version with `page artifact share`.
 ## Dashboard
 
 Require both `artifact_projects` and `artifact_dashboard_data` plus the exact
-workspace/crew policy and live run mandate. `artifact_dashboard_data` is off by
-default (server override: `CREWSHIP_ARTIFACT_DASHBOARD_DATA_ENABLED=true`). Discover `artifact_data_batch`,
+workspace/crew policy and live run mandate. `artifact_dashboard_data` is on by
+default; an admin can turn it off. Discover `artifact_data_batch`,
 `artifact_data_read` and `artifact_data_collections` before relying on them.
 The preview must opt in to Dashboard mode; never deliver dataset values to an
 ordinary Project's authored JavaScript.
@@ -141,8 +151,10 @@ connector lineage. Restoring code does not restore an older dataset.
 
 ## Slides
 
-Require `artifact_projects` and `artifact_slides`; `artifact_slides` is off by
-default (server override: `CREWSHIP_ARTIFACT_SLIDES_ENABLED=true`). Discover
+Require `artifact_projects`. Creating a new deck also needs `artifact_slides`,
+which is off by default (server override: `CREWSHIP_ARTIFACT_SLIDES_ENABLED=true`;
+`403 artifact_slides_disabled` without it); reading, publishing and exporting an
+existing deck do not. Discover
 `artifact_slides_read` and `artifact_export_pdf`; both require an explicit
 positive selected code version. A reader's version must match the current
 shared pin. Do not use a native Slides editor or write native slide storage.
