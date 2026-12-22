@@ -318,9 +318,13 @@ person who asked: the run carries where it came from. A routine run also carries
 what the version it runs was saved from: if the run or that version, pinned or
 nested ones included, came from a question about a Page, the run and everything
 it starts do not write that Page. This changes nobody's rights. A later save by a
-person, or by an agent from an ordinary message, ends it for the new version;
+person, or by an agent from an ordinary message, ends it for the new version,
+and for the same version when its content did not change;
 publishing the draft an agent wrote for the question does not. Going back to a
-version brings back what it was saved from. A save of the project source checks
+version brings back what it was saved from. A schedule made from a question keeps
+the limit until its routine is saved or rolled back out of that question, or a
+person sets what the schedule runs; turning it on or off, or an agent's edit, does
+not end it. A save of the project source checks
 for such a question again in the transaction that stores it. A routine a person started
 follows that person in each step; the host records them with the step's start.
 In both cases, when that person can no longer be confirmed the
