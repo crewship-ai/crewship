@@ -145,7 +145,8 @@ each of them may do with the project:
 |---|---|---|
 | Owner | Every retained version, history and storage usage | Publish, restore, share, reply to comments, send comments to the agent |
 | `write` grant or folder write | Only the latest version, once the Page is no longer private | Publish a new version under their own name, comment on the latest version |
-| `comment` grant, workspace ADMIN or OWNER | Only the shared version | Comment on the shared version |
+| `comment` grant | Only the shared version | Comment on the shared version |
+| Workspace ADMIN or OWNER without a grant | Every retained version; each read is recorded in the audit log | Nothing else. They can give themselves `comment` or `write`, which is recorded too |
 | `read` or `produce` grant | Only the shared version | Nothing else |
 
 The project response tells a client which of these apply through
