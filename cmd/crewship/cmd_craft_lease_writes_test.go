@@ -21,7 +21,8 @@ func TestCraftCLIWritePathsAreLeaseClassified(t *testing.T) {
 		"/craft/lease/release": "generation", "/craft/lease/request-handoff": "exempt",
 		"/craft/lease/handoff": "generation", "/craft/sessions": "exempt",
 		"/craft/sessions/reauthorize": "exempt", "/craft/initialize": "exempt",
-		"/craft/tasks": "exempt", "/craft/tasks/cancel": "exempt",
+		"/craft/document/calculation": "exempt",
+		"/craft/tasks":                "exempt", "/craft/tasks/cancel": "exempt",
 		"/craft/proposals/{id}/accept": "generation", "/craft/proposals/{id}/reject": "exempt",
 	}
 	files, err := os.ReadDir(".")

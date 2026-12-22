@@ -180,8 +180,14 @@ describe("craftFrameStatus", () => {
     ["a recovered draft", { recoveredDrafts: 1 }, "draft"],
     ["read-only", { editing: false, canEdit: false }, "readonly"],
     ["free to take", { editing: false }, "free"],
+    ["a Sheet being calculated", { editing: false, canEdit: false, calculation: { state: "calculating" } }, "refreshing"],
+    ["a Sheet that could not be calculated", { editing: false, canEdit: false, calculation: { state: "blocked" } }, "stale"],
+    ["Saved in a Sheet edited anyway", { phase: "saved", savedVersion: "4", calculation: { state: "confirmed" } }, "saved"],
   ])("%s", (_name, over, key) => {
     expect(craftFrameStatus({ ...base, ...over })?.key ?? null).toBe(key)
+  })
+  it("keeps a small mark on a Sheet edited anyway", () => {
+    expect(craftFrameStatus({ ...base, phase: "saved", savedVersion: "4", calculation: { state: "confirmed", message: "Why" } })).toMatchObject({ label: "Saved · v4 · totals may be wrong", detail: "Why" })
   })
   it("names who holds the lock", () => {
     expect(craftFrameStatus({ ...base, editing: false, holderIsMe: false, holder: { kind: "human", name: "Jana" } })?.label).toBe("Jana is editing")

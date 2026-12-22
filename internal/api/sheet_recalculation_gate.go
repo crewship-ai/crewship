@@ -389,7 +389,10 @@ func (d *craftNativeDocumentsHTTP) replyCalculation(w http.ResponseWriter, r *ht
 			found.Reason = "engine_off"
 		}
 		out = craftSheetCalculationResponse{State: found.State, Version: out.Version, Message: found.message(), Count: found.Kept,
-			CanEdit: found.Confirmed, Confirmed: found.Confirmed, CanRetry: found.mayRetry(), CanConfirm: found.mayConfirm() && !found.Confirmed}
+			CanEdit: found.Confirmed, Confirmed: found.Confirmed}
+		if !found.Confirmed && (found.mayRetry() || found.mayConfirm()) && d.mayDecide(r.Context(), entry) {
+			out.CanRetry, out.CanConfirm = found.mayRetry(), found.mayConfirm()
+		}
 		if len(found.Cells) > 0 {
 			// The address names a sheet of the workbook: content, so an
 			// administrator's look at another person's document is recorded.
@@ -401,6 +404,17 @@ func (d *craftNativeDocumentsHTTP) replyCalculation(w http.ResponseWriter, r *ht
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, 200, out)
+}
+
+// mayDecide reports whether the person may edit the Sheet, its results aside.
+func (d *craftNativeDocumentsHTTP) mayDecide(ctx context.Context, entry *craftNativeSession) bool {
+	tx, err := d.human.pages.db.BeginTx(ctx, nil)
+	if err != nil {
+		return false
+	}
+	defer tx.Rollback()
+	_, err = d.human.authorizeNative(context.WithValue(ctx, sheetCalculationBypassKey{}, true), tx, entry.scope, "write")
+	return err == nil && d.human.apps.allows(ctx, entry.application, craftapps.OpContinue)
 }
 
 // sheetCalculationBypassKey marks the steps of an editor that the state of the

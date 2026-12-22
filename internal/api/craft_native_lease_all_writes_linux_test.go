@@ -53,6 +53,7 @@ var craftNativeWriteRoutes = map[string]craftLeaseClass{
 	"POST /api/v1/pages/{slug}/craft/lease":                         craftNoDocumentWrite, // acquire: refused while another holder is live
 	"POST /api/v1/pages/{slug}/craft/lease/acquire":                 craftNoDocumentWrite,
 	"POST /api/v1/pages/{slug}/craft/lease/request-handoff":         craftNoDocumentWrite,
+	"POST /api/v1/pages/{slug}/craft/document/calculation":          craftNoDocumentWrite, // a decision about the stored version; its worker saves only over that version
 	"POST /api/v1/pages/{slug}/craft/document/reconcile":            craftNoDocumentWrite, // read-only proof of an earlier commit
 	"POST /api/v1/pages/{slug}/craft/initialize":                    craftNoDocumentWrite, // only on an empty Page; refused once native
 	"POST /api/v1/pages/{slug}/craft/import":                        craftNoDocumentWrite, // converts into server memory, writes no version; empty owned Page only

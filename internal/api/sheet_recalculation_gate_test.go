@@ -216,6 +216,21 @@ func TestSheetGateEditAnyway(t *testing.T) {
 	}
 }
 
+func TestSheetGateOffersWhatCanHelp(t *testing.T) {
+	rig := newGateRig(t)
+	rig.save(t, 0, recalculationBook(t, "<v>0</v>", true))
+	rig.refused(t, "calculating")
+	mustExec(t, rig.db, `UPDATE sheet_recalculations SET state='failed',reason='timeout'`)
+	if got := rig.state(t); !got.CanRetry || !got.CanConfirm {
+		t.Fatalf("%+v", got)
+	}
+	// Without room to save, editing would not help either.
+	mustExec(t, rig.db, `UPDATE sheet_recalculations SET reason='storage'`)
+	if got := rig.state(t); !got.CanRetry || got.CanConfirm {
+		t.Fatalf("%+v", got)
+	}
+}
+
 func TestSheetGateReleaseWhileNotCalculated(t *testing.T) {
 	rig := newGateRig(t)
 	rig.save(t, 0, recalculationBook(t, "<v>42</v>", false))

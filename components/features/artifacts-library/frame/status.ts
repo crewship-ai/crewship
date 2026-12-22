@@ -75,6 +75,8 @@ export interface CraftHostState {
   openProposals: number
   recoveredDrafts: number
   offline?: boolean
+  /** A Sheet whose formulas have no usable results. */
+  calculation?: { state: "calculating" | "blocked" | "confirmed"; message?: string }
 }
 
 /**
@@ -83,7 +85,17 @@ export interface CraftHostState {
  * the lock. Saved only once the server acknowledged a version.
  */
 export function craftFrameStatus(state: CraftHostState): FrameStatus | null {
+  const status = craftBaseStatus(state)
+  // The mark stays small, beside what the person is doing.
+  if (state.calculation?.state !== "confirmed" || !status || !["saved", "editing", "free", "readonly"].includes(status.key)) return status
+  return { ...status, label: `${status.label ?? FRAME_STATUS[status.key].label} · totals may be wrong`, detail: state.calculation.message }
+}
+
+function craftBaseStatus(state: CraftHostState): FrameStatus | null {
   if (!state.ready) return null
+  const detail = state.calculation?.message
+  if (state.calculation?.state === "calculating") return { key: "refreshing", label: "Calculating…", detail }
+  if (state.calculation?.state === "blocked") return { key: "stale", label: "Not calculated", detail }
   if (state.openProposals > 0) return { key: "proposal", label: state.openProposals === 1 ? "Proposal waiting" : `${state.openProposals} proposals waiting` }
   if (state.recoveredDrafts > 0) return { key: "draft" }
   if (state.offline) return { key: "offline" }
