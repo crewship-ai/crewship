@@ -933,6 +933,10 @@ func (h *PageHandler) artifactVersionCoveredWithoutAdmin(ctx context.Context, k 
 // audit scope (ensureDesignAdminAuditRequest), so repeated calls in one
 // request re-verify one row.
 func (h *PageHandler) recordArtifactAdminRead(ctx context.Context, tx *sql.Tx, r *http.Request, k artifacts.VersionKey, rec *pageRecord, user string) error {
+	if pending, _ := r.Context().Value(artifactReadAuditKey{}).(*artifactReadAudit); pending != nil {
+		pending.rec, pending.user = rec, user
+		return nil
+	}
 	action := auditActionWorkspaceAdminArtifactRead
 	if rec.PrivateAudience {
 		action = auditActionPrivateArtifactRead

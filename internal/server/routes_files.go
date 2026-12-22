@@ -398,6 +398,14 @@ func (s *Server) handleFileDownload(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, linkRefused, http.StatusUnprocessableEntity)
 			return
 		}
+		if errors.Is(rerr, errCrewFileTooLarge) {
+			http.Error(w, "file is too large to read through the crew container", http.StatusRequestEntityTooLarge)
+			return
+		}
+		if errors.Is(rerr, errCrewSidecarOutdated) {
+			http.Error(w, "the crew runs an older sidecar; restart the crew", http.StatusNotImplemented)
+			return
+		}
 		// Do NOT collapse this into 404. The bytes exist and we could not get
 		// at them; saying "not found" is what made the original defect take a
 		// day to see.
@@ -428,7 +436,13 @@ const maxCrewFileReadBytes = 32 << 20 // 32 MiB
 var crewFileReadSem = make(chan struct{}, 4)
 var workbookReadSem = make(chan struct{}, 1)
 
-var errCrewFileNotFound = errors.New("crew file not found")
+var (
+	errCrewFileNotFound = errors.New("crew file not found")
+	errCrewFileTooLarge = errors.New("crew file exceeds the read limit")
+	// errCrewSidecarOutdated: the running container's sidecar predates the
+	// plain read. A new container brings the current one.
+	errCrewSidecarOutdated = errors.New("crew sidecar does not know the plain read")
+)
 
 func (s *Server) readCrewFileViaContainer(ctx context.Context, crewID, containerPath, fence string, plain bool) ([]byte, error) {
 	// resolveCrewContainer dereferences s.container (its doc comment says
@@ -492,7 +506,7 @@ func (s *Server) readCrewFileViaContainer(ctx context.Context, crewID, container
 		return nil, fmt.Errorf("read container file stream: %w", rerr)
 	}
 	if int64(len(content)) > limit {
-		return nil, fmt.Errorf("file exceeds %d bytes", limit)
+		return nil, fmt.Errorf("%w: %d bytes", errCrewFileTooLarge, limit)
 	}
 
 	code, ierr := provider.WaitExecExit(ctx, s.container, result.ExecID, execProbeTimeout)
@@ -502,6 +516,12 @@ func (s *Server) readCrewFileViaContainer(ctx context.Context, crewID, container
 	switch code {
 	case 0:
 		return content, nil
+	case 2:
+		// Not a reader's own code: the flag package's, for an unknown flag.
+		if plain {
+			return nil, errCrewSidecarOutdated
+		}
+		return nil, fmt.Errorf("container read exited %d", code)
 	case 4:
 		return nil, errCrewFileNotFound
 	case 5:

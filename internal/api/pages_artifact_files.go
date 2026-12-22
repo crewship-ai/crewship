@@ -176,6 +176,7 @@ func artifactFilesRefusal(w http.ResponseWriter, err error, showHistory bool) bo
 }
 
 func (h *PageHandler) artifactFilesError(w http.ResponseWriter, r *http.Request, k artifacts.VersionKey, err error) {
+	err = artifactFilesDiskError(err)
 	var limit *artifacts.AttachedFileLimitError
 	if errors.As(err, &limit) && limit.Limit == artifacts.LimitHistoryBytes {
 		var owner string
@@ -212,6 +213,10 @@ func (h *ProxyHandler) openCrewFile(ctx context.Context, crewID, file string) (i
 		return nil, artifactSourceForbidden("", "This file can't be shared.")
 	case http.StatusUnprocessableEntity:
 		return nil, &artifactSourceError{http.StatusForbidden, "source_link", "", "Links can't be added. Copy the file itself."}
+	case http.StatusRequestEntityTooLarge:
+		return nil, &artifacts.AttachedFileLimitError{Limit: artifacts.LimitFileBytes, Allowed: artifacts.MaxAttachedFileBytes}
+	case http.StatusNotImplemented:
+		return nil, &artifactSourceError{http.StatusConflict, "source_crew_outdated", "", "This crew still runs an older version that can't read this file. Restart the crew, then try again. Nothing was saved."}
 	case http.StatusConflict:
 		return nil, &artifactSourceError{http.StatusConflict, "source_unavailable", "", "Only the crew's running container can read this file. Start the crew and try again. Nothing was saved."}
 	}
@@ -220,88 +225,164 @@ func (h *ProxyHandler) openCrewFile(ctx context.Context, crewID, file string) (i
 
 type resolvedArtifactSource struct{ crewID, file string }
 
-// resolveArtifactSource checks the caller's right to one source file. A person
-// needs Read on it. An agent has only its own output folder and its crew's
-// shared folder, and the crew comes from the run, never from the request.
-func (h *PageHandler) resolveArtifactSource(r *http.Request, src artifactFileSource) (resolvedArtifactSource, error) {
-	none := resolvedArtifactSource{}
-	ctx, workspace := r.Context(), WorkspaceIDFromContext(r.Context())
-	out := resolvedArtifactSource{crewID: src.CrewID}
-	var access *fileAccess
-	if run, _ := ctx.Value(artifactRunKey{}).(*artifactRunAuthority); run != nil {
-		out.crewID = run.CrewID
-		var slug string
-		if err := h.db.QueryRowContext(ctx, `SELECT slug FROM agents WHERE id=? AND crew_id=? AND workspace_id=? AND deleted_at IS NULL`, run.AgentID, run.CrewID, workspace).Scan(&slug); err != nil {
-			return none, errArtifactProjectAccess
-		}
-		refused := artifactSourceForbidden(src.Path, "An agent can add files only from /output/"+slug+"/ and /crew/shared/ of its own crew.")
-		if src.CrewID != "" && src.CrewID != run.CrewID || path.Clean(src.Path) != src.Path || slug == "" {
-			return none, refused
-		}
-		if rest, ok := strings.CutPrefix(src.Path, "/crew/shared/"); ok {
-			out.file = "shared/" + rest
-		} else if rest, ok := strings.CutPrefix(src.Path, "/output/"+slug+"/"); ok {
-			out.file = run.CrewID + "/" + slug + "/" + rest
-		} else {
-			return none, refused
-		}
-	} else {
-		file, ok := normalizeRequestPath(src.Path)
-		if !ok || src.CrewID == "" {
-			return none, fmt.Errorf("%w: every source needs crew_id and a path inside the crew", artifacts.ErrVersionInvalid)
-		}
-		out.file = file
-		var live bool
-		if err := h.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM crews WHERE id=? AND workspace_id=? AND deleted_at IS NULL)`, src.CrewID, workspace).Scan(&live); err != nil {
-			return none, err
-		}
-		if !live {
-			return none, artifactSourceMissing(src.Path)
-		}
-		if !canScope(ctx, "crews:read") {
-			return none, artifactSourceForbidden(src.Path, "This token can't read crew files.")
-		}
-		var err error
-		if access, err = loadFileAccess(r, h.db, src.CrewID); err != nil {
-			return none, err
-		}
-		if !access.reaches() {
-			return none, artifactSourceMissing(src.Path)
-		}
-	}
-	key := contentKey(out.crewID, out.file)
-	place := authz.Classify(out.crewID, key)
-	if access != nil {
-		decision, err := access.decide(authz.Read, key, false)
-		if err != nil {
-			return none, err
-		}
-		if !decision.Allow {
-			if decision.NotFound() || place.Kind == authz.Outside {
-				return none, artifactSourceMissing(src.Path)
-			}
-			return none, artifactSourceForbidden(src.Path, decision.Reason)
-		}
-	}
-	for _, segment := range strings.Split(key, "/") {
-		if strings.EqualFold(segment, ".trash") || strings.EqualFold(segment, ".memory") {
-			return none, artifactSourceForbidden(src.Path, "Files in the trash or in memory can't be added.")
-		}
-	}
-	switch place.Kind {
-	case authz.AgentHome, authz.CrewShared, authz.CrewRoot:
-		return out, nil
-	case authz.ChatAttachments, authz.Runs:
-		return none, artifactSourceForbidden(src.Path, "Chat attachments and run records can't be added directly. Copy the file to the crew's shared folder first.")
-	}
-	return none, artifactSourceMissing(src.Path)
+// artifactSourceResolver checks the caller's right to source files, reading
+// every right from the database: the request's own role may be out of date.
+// Use one per pass, because it remembers what it read.
+type artifactSourceResolver struct {
+	h      *PageHandler
+	r      *http.Request
+	reader pageAuthQueryer
+	crews  map[string]*fileAccess
+	agent  string // the run's agent slug, once read
 }
 
-func (h *PageHandler) resolveArtifactSources(r *http.Request, add []artifactFileAdd) ([]resolvedArtifactSource, error) {
+// artifactSourceResolver reads through tx when there is one.
+func (h *PageHandler) artifactSourceResolver(r *http.Request, tx *sql.Tx) *artifactSourceResolver {
+	if tx != nil {
+		r = r.WithContext(context.WithValue(r.Context(), pageAuthReaderKey{}, tx))
+	}
+	return &artifactSourceResolver{h: h, r: r, reader: h.pageAuthReader(r.Context()), crews: map[string]*fileAccess{}}
+}
+
+// personAccess is the current standing in a crew of the person who makes the
+// request, or for whom the agent runs.
+func (s *artifactSourceResolver) personAccess(crewID string) (*fileAccess, error) {
+	if access := s.crews[crewID]; access != nil {
+		return access, nil
+	}
+	ctx := s.r.Context()
+	user := UserFromContext(ctx)
+	if user == nil {
+		return nil, errArtifactProjectAccess
+	}
+	role, err := s.h.liveContentHumanRole(ctx, WorkspaceIDFromContext(ctx), user.ID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, errArtifactProjectAccess
+	}
+	if err != nil {
+		return nil, err
+	}
+	access, err := loadFileAccessFrom(s.r.WithContext(context.WithValue(ctx, ctxRole, role)), s.h.db, s.reader, crewID)
+	if err != nil {
+		return nil, err
+	}
+	s.crews[crewID] = access
+	return access, nil
+}
+
+// resolve checks one source file. A person needs Read on it. An agent has only
+// its own output folder and its crew's shared folder, the crew comes from the
+// run and never from the request, and the person it runs for needs Read too.
+func (s *artifactSourceResolver) resolve(src artifactFileSource) (resolvedArtifactSource, error) {
+	if run, _ := s.r.Context().Value(artifactRunKey{}).(*artifactRunAuthority); run != nil {
+		return s.resolveForRun(run, src)
+	}
+	return s.resolveForPerson(src)
+}
+
+func (s *artifactSourceResolver) resolveForPerson(src artifactFileSource) (resolvedArtifactSource, error) {
+	none := resolvedArtifactSource{}
+	ctx := s.r.Context()
+	file, ok := normalizeRequestPath(src.Path)
+	if !ok || src.CrewID == "" {
+		return none, fmt.Errorf("%w: every source needs crew_id and a path inside the crew", artifacts.ErrVersionInvalid)
+	}
+	var live bool
+	if err := s.reader.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM crews WHERE id=? AND workspace_id=? AND deleted_at IS NULL)`, src.CrewID, WorkspaceIDFromContext(ctx)).Scan(&live); err != nil {
+		return none, err
+	}
+	if !live {
+		return none, artifactSourceMissing(src.Path)
+	}
+	if !canScope(ctx, "crews:read") {
+		return none, artifactSourceForbidden(src.Path, "This token can't read crew files.")
+	}
+	access, err := s.personAccess(src.CrewID)
+	if err != nil {
+		return none, err
+	}
+	if !access.reaches() {
+		return none, artifactSourceMissing(src.Path)
+	}
+	key := contentKey(src.CrewID, file)
+	decision, err := access.decide(authz.Read, key, false)
+	if err != nil {
+		return none, err
+	}
+	if !decision.Allow {
+		if decision.NotFound() || authz.Classify(src.CrewID, key).Kind == authz.Outside {
+			return none, artifactSourceMissing(src.Path)
+		}
+		return none, artifactSourceForbidden(src.Path, decision.Reason)
+	}
+	return resolvedArtifactSource{crewID: src.CrewID, file: file}, artifactSourcePlace(src.CrewID, key, src.Path)
+}
+
+func (s *artifactSourceResolver) resolveForRun(run *artifactRunAuthority, src artifactFileSource) (resolvedArtifactSource, error) {
+	none := resolvedArtifactSource{}
+	ctx := s.r.Context()
+	if s.agent == "" {
+		if err := s.reader.QueryRowContext(ctx, `SELECT slug FROM agents WHERE id=? AND crew_id=? AND workspace_id=? AND deleted_at IS NULL`, run.AgentID, run.CrewID, WorkspaceIDFromContext(ctx)).Scan(&s.agent); err != nil || s.agent == "" {
+			return none, errArtifactProjectAccess
+		}
+	}
+	refused := artifactSourceForbidden(src.Path, "An agent can add files only from /output/"+s.agent+"/ and /crew/shared/ of its own crew.")
+	if src.CrewID != "" && src.CrewID != run.CrewID || path.Clean(src.Path) != src.Path {
+		return none, refused
+	}
+	out := resolvedArtifactSource{crewID: run.CrewID}
+	if rest, ok := strings.CutPrefix(src.Path, "/crew/shared/"); ok {
+		out.file = "shared/" + rest
+	} else if rest, ok := strings.CutPrefix(src.Path, "/output/"+s.agent+"/"); ok {
+		out.file = run.CrewID + "/" + s.agent + "/" + rest
+	} else {
+		return none, refused
+	}
+	key := contentKey(run.CrewID, out.file)
+	if err := artifactSourcePlace(run.CrewID, key, src.Path); err != nil {
+		return none, err
+	}
+	if unattendedRunFrom(ctx) != nil {
+		// No person stands behind this run; its own folders are the limit.
+		return out, nil
+	}
+	access, err := s.personAccess(run.CrewID)
+	if err != nil {
+		return none, err
+	}
+	decision, err := access.decide(authz.Read, key, false)
+	if err != nil {
+		return none, err
+	}
+	if !access.reaches() || !decision.Allow {
+		return none, &artifactSourceError{http.StatusForbidden, "source_forbidden", src.Path, "You don't have access to this file. Ask a crew manager."}
+	}
+	return out, nil
+}
+
+// artifactSourcePlace refuses the places nothing is attached from, whoever
+// asks.
+func artifactSourcePlace(crewID, key, asked string) error {
+	for _, segment := range strings.Split(key, "/") {
+		if strings.EqualFold(segment, ".trash") || strings.EqualFold(segment, ".memory") {
+			return artifactSourceForbidden(asked, "Files in the trash or in memory can't be added.")
+		}
+	}
+	switch authz.Classify(crewID, key).Kind {
+	case authz.AgentHome, authz.CrewShared, authz.CrewRoot:
+		return nil
+	case authz.ChatAttachments, authz.Runs:
+		return artifactSourceForbidden(asked, "Chat attachments and run records can't be added directly. Copy the file to the crew's shared folder first.")
+	}
+	return artifactSourceMissing(asked)
+}
+
+func (h *PageHandler) resolveArtifactSources(r *http.Request, tx *sql.Tx, add []artifactFileAdd) ([]resolvedArtifactSource, error) {
+	resolver := h.artifactSourceResolver(r, tx)
 	out := make([]resolvedArtifactSource, len(add))
 	for i, f := range add {
 		var err error
-		if out[i], err = h.resolveArtifactSource(r, f.Source); err != nil {
+		if out[i], err = resolver.resolve(f.Source); err != nil {
 			return nil, err
 		}
 	}
@@ -415,7 +496,17 @@ func (h *PageHandler) ChangeArtifactFiles(w http.ResponseWriter, r *http.Request
 	}
 	ctx := r.Context()
 	request := artifacts.FilesRequest{BaseVersion: *p.BaseVersion, Remove: p.Remove, Message: p.Message}
-	authority := h.artifactFilesAuthority(r, k, request.BaseVersion)
+	mayWrite := h.artifactFilesAuthority(r, k, request.BaseVersion)
+	authority := func(ctx context.Context, tx *sql.Tx) (string, error) {
+		actor, err := mayWrite(ctx, tx)
+		if err != nil || len(p.Add) == 0 {
+			return actor, err
+		}
+		// Copying can take a while. The right to every source is decided again
+		// in the transaction that saves, so one lost meanwhile counts.
+		_, err = h.resolveArtifactSources(r.WithContext(ctx), tx, p.Add)
+		return actor, err
+	}
 	var receipt artifacts.FilesReceipt
 	apply := func(files []artifacts.AttachedFile) (err error) {
 		request.Add = files
@@ -426,7 +517,7 @@ func (h *PageHandler) ChangeArtifactFiles(w http.ResponseWriter, r *http.Request
 	if len(p.Add) == 0 {
 		err = apply(nil)
 	} else {
-		err = h.importArtifactFiles(w, r, k, p.Add, apply)
+		err = h.importArtifactFiles(w, r, k, p, apply)
 	}
 	if errors.Is(err, errArtifactFilesReplied) {
 		return
@@ -441,13 +532,26 @@ func (h *PageHandler) ChangeArtifactFiles(w http.ResponseWriter, r *http.Request
 // errArtifactFilesReplied: the response is already written.
 var errArtifactFilesReplied = errors.New("response already written")
 
-func (h *PageHandler) importArtifactFiles(w http.ResponseWriter, r *http.Request, k artifacts.VersionKey, add []artifactFileAdd, apply func([]artifacts.AttachedFile) error) error {
+// artifactFilesImportTimeout bounds the copying of one request, which holds one
+// of the server's few upload slots. It is shorter than the 120 seconds an
+// agent's call waits, so that the agent gets this answer. A test seam.
+var artifactFilesImportTimeout = 100 * time.Second
+
+func (h *PageHandler) importArtifactFiles(w http.ResponseWriter, r *http.Request, k artifacts.VersionKey, p artifactFilesChange, apply func([]artifacts.AttachedFile) error) error {
 	if h.crewFiles == nil || h.storagePath == "" {
 		replyCode(w, http.StatusServiceUnavailable, "artifact_files_unavailable", "File storage is not configured on this server.")
 		return errArtifactFilesReplied
 	}
-	sources, err := h.resolveArtifactSources(r, add)
+	sources, err := h.resolveArtifactSources(r, nil, p.Add)
 	if err != nil {
+		return err
+	}
+	// Refuse unusable target paths before anything is copied.
+	targets := artifacts.FilesRequest{BaseVersion: *p.BaseVersion, Remove: p.Remove}
+	for _, f := range p.Add {
+		targets.Add = append(targets.Add, artifacts.AttachedFile{Path: f.Path})
+	}
+	if err = h.artifactProjectStore(r.Context()).CheckFiles(r.Context(), k, targets, artifactAuditProbe(h.artifactProjectAuthority(r, k, true, false))); err != nil {
 		return err
 	}
 	release, ok := acquireArtifactUpload(w, r)
@@ -455,22 +559,32 @@ func (h *PageHandler) importArtifactFiles(w http.ResponseWriter, r *http.Request
 		return errArtifactFilesReplied
 	}
 	defer release()
-	ctx := r.Context()
+	ctx, cancel := context.WithTimeout(r.Context(), artifactFilesImportTimeout)
+	defer cancel()
 	stage, err := newArtifactFileStage(h.db, h.logger, h.storagePath, k.WorkspaceID)
 	if err != nil {
 		return err
 	}
 	defer stage.discard()
-	for i, f := range add {
+	for i, f := range p.Add {
 		if err = h.stageArtifactFile(ctx, stage, f, sources[i]); err != nil {
+			if r.Context().Err() == nil && errors.Is(ctx.Err(), context.DeadlineExceeded) {
+				return &artifactSourceError{http.StatusGatewayTimeout, "artifact_files_timeout", f.Source.Path, "Copying the files took too long, so nothing was saved. Try again with fewer files at once."}
+			}
 			return err
 		}
 	}
-	// Copying can take a while; a right to a source lost meanwhile counts.
-	if _, err = h.resolveArtifactSources(r, add); err != nil {
-		return err
+	return stage.publish(r.Context(), apply)
+}
+
+// artifactFilesReadStore reads without the writer fence for a person. A run's
+// authority records its reads, so it keeps the fence.
+func (h *PageHandler) artifactFilesReadStore(r *http.Request) *artifacts.VersionStore {
+	store := h.artifactProjectStore(r.Context())
+	if r.Context().Value(artifactRunKey{}) != nil {
+		return store
 	}
-	return stage.publish(ctx, apply)
+	return store.SnapshotReads()
 }
 
 // ListArtifactFiles lists the files of the version the caller may read.
@@ -487,14 +601,17 @@ func (h *PageHandler) ListArtifactFiles(w http.ResponseWriter, r *http.Request) 
 		artifactProjectError(w, err)
 		return
 	}
-	r = ensureDesignAdminAuditRequest(r, false)
+	r, audit := withArtifactReadAudit(ensureDesignAdminAuditRequest(r, false))
 	var reader artifactProjectReader
-	view, err := h.artifactProjectStore(r.Context()).ViewFiles(r.Context(), k, since, h.artifactProjectView(r, k, version, &reader))
+	view, err := h.artifactFilesReadStore(r).ViewFiles(r.Context(), k, since, h.artifactProjectView(r, k, version, &reader))
 	if err != nil {
 		artifactProjectError(w, err)
 		return
 	}
-	notifyDesignAdminAudit(r)
+	if err = audit.commit(h, r, k, view.Version); err != nil {
+		artifactProjectError(w, err)
+		return
+	}
 	// A run reads as its human but is not that human: no source paths.
 	person := r.Context().Value(artifactRunKey{}) == nil
 	writeJSON(w, http.StatusOK, artifactFilesResponse{Version: view.Version, Files: artifactFileEntries(view.Files, person && (reader.owner || reader.adminRead)), Diff: view.Diff})
@@ -515,14 +632,17 @@ func (h *PageHandler) GetArtifactFile(w http.ResponseWriter, r *http.Request) {
 		artifactProjectError(w, err)
 		return
 	}
-	r = ensureDesignAdminAuditRequest(r, false)
+	r, audit := withArtifactReadAudit(ensureDesignAdminAuditRequest(r, false))
 	var reader artifactProjectReader
-	file, err := h.artifactProjectStore(r.Context()).ViewFile(r.Context(), k, r.PathValue("sha256"), h.artifactProjectView(r, k, version, &reader))
+	file, served, err := h.artifactFilesReadStore(r).ViewFile(r.Context(), k, r.PathValue("sha256"), h.artifactProjectView(r, k, version, &reader))
 	if err != nil {
 		artifactProjectError(w, err)
 		return
 	}
-	notifyDesignAdminAudit(r)
+	if err = audit.commit(h, r, k, served); err != nil {
+		artifactProjectError(w, err)
+		return
+	}
 	blob, err := openArtifactFileBlob(h.storagePath, k.WorkspaceID, file)
 	if err != nil {
 		if h.logger != nil {

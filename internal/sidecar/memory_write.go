@@ -1274,13 +1274,8 @@ func (s *Server) sendBoundedHostRequest(r *http.Request, method, path string, bo
 	return s.sendBoundedHostRequestWithHeaders(r, method, path, body, responseLimit, slug, nil)
 }
 
-// sendBoundedHostRequestWithHeaders is sendBoundedHostRequest with headers the
-// sidecar itself adds (never copied from the agent's request).
-func (s *Server) sendBoundedHostRequestWithHeaders(r *http.Request, method, path string, body []byte, responseLimit int64, slug string, extra map[string]string) (*memoryHostResponse, error) {
-	if s.ipc == nil {
-		return nil, &memoryHostTransportError{err: errors.New("IPC not configured")}
-	}
-
+// hostRequestBudget is how long one host request may take.
+func hostRequestBudget(path string, body []byte) time.Duration {
 	budget := memoryHostIPCTimeout
 	if path == "/api/v1/internal/gridcraft" {
 		// The workbook lease is 30s; retain time for commit and its receipt.
@@ -1302,6 +1297,17 @@ func (s *Server) sendBoundedHostRequestWithHeaders(r *http.Request, method, path
 		// a 30s bound. The host renews only this live authorized request's lease.
 		budget = 65 * time.Second
 	}
+	return budget
+}
+
+// sendBoundedHostRequestWithHeaders is sendBoundedHostRequest with headers the
+// sidecar itself adds (never copied from the agent's request).
+func (s *Server) sendBoundedHostRequestWithHeaders(r *http.Request, method, path string, body []byte, responseLimit int64, slug string, extra map[string]string) (*memoryHostResponse, error) {
+	if s.ipc == nil {
+		return nil, &memoryHostTransportError{err: errors.New("IPC not configured")}
+	}
+
+	budget := hostRequestBudget(path, body)
 	ctx, cancel := context.WithTimeout(r.Context(), budget)
 	defer cancel()
 

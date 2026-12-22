@@ -14,6 +14,8 @@ import (
 	"slices"
 	"syscall"
 
+	"modernc.org/sqlite"
+
 	"github.com/crewship-ai/crewship/internal/artifacts"
 	"github.com/crewship-ai/crewship/internal/diskusage"
 	"github.com/crewship-ai/crewship/internal/safepath"
@@ -30,6 +32,24 @@ var errArtifactFilesDisk = errors.New("not enough free space on the storage volu
 
 // artifactFilesDiskUsage is a test seam.
 var artifactFilesDiskUsage = diskusage.Usage
+
+// artifactFilesDiskError turns any sign of a full volume or an exhausted disk
+// quota into the one refusal that names it.
+func artifactFilesDiskError(err error) error {
+	const sqliteFull = 13 // SQLITE_FULL: the database's own volume is full.
+	var database *sqlite.Error
+	if errors.Is(err, syscall.ENOSPC) || errors.Is(err, syscall.EDQUOT) || errors.As(err, &database) && database.Code()&0xff == sqliteFull {
+		return errArtifactFilesDisk
+	}
+	return err
+}
+
+// Test seams for a disk that fills up at one step.
+var (
+	artifactFilesMkdirAll   = os.MkdirAll
+	artifactFilesCreateTemp = os.CreateTemp
+	artifactFilesRename     = os.Rename
+)
 
 // artifactFileStage copies files for one import. Each is hashed while it is
 // copied, so the recorded digest describes the stored bytes whatever happens
@@ -52,8 +72,8 @@ func newArtifactFileStage(db *sql.DB, logger *slog.Logger, root, workspaceID str
 		return nil, fmt.Errorf("workspace id is not a safe path component: %w", err)
 	}
 	s := &artifactFileStage{db: db, logger: logger, root: root, workspaceID: workspaceID}
-	if err := os.MkdirAll(s.dir(), 0o750); err != nil {
-		return nil, fmt.Errorf("create attachment dir: %w", err)
+	if err := artifactFilesMkdirAll(s.dir(), 0o750); err != nil {
+		return nil, artifactFilesDiskError(fmt.Errorf("create attachment dir: %w", err))
 	}
 	usage, err := artifactFilesDiskUsage(root)
 	if err != nil {
@@ -72,7 +92,8 @@ func (s *artifactFileStage) dir() string {
 // add stages one file and fills in its digest and size.
 func (s *artifactFileStage) add(ctx context.Context, file artifacts.AttachedFile, r io.Reader) (err error) {
 	limit := min(artifacts.MaxAttachedFileBytes, maxArtifactFilesImportBytes-s.total)
-	tmp, err := os.CreateTemp(s.dir(), ".tmp-*")
+	defer func() { err = artifactFilesDiskError(err) }()
+	tmp, err := artifactFilesCreateTemp(s.dir(), ".tmp-*")
 	if err != nil {
 		return fmt.Errorf("create artifact file temp: %w", err)
 	}
@@ -80,9 +101,6 @@ func (s *artifactFileStage) add(ctx context.Context, file artifacts.AttachedFile
 		if err != nil {
 			_ = tmp.Close()
 			_ = os.Remove(tmp.Name())
-		}
-		if errors.Is(err, syscall.ENOSPC) {
-			err = errArtifactFilesDisk
 		}
 	}()
 	hash := sha256.New()
@@ -143,7 +161,8 @@ func (s *artifactFileStage) publish(ctx context.Context, commit func([]artifacts
 // place renames every staged file into the content-addressed tree and makes
 // the names durable. Replacing an existing blob is harmless: its name says the
 // bytes are the same, and the rename is atomic.
-func (s *artifactFileStage) place() error {
+func (s *artifactFileStage) place() (err error) {
+	defer func() { err = artifactFilesDiskError(err) }()
 	// Up to the storage root, whose own entry for attachments is new on a
 	// fresh server.
 	dirs := []string{s.dir(), filepath.Dir(s.dir()), s.root}
@@ -152,10 +171,10 @@ func (s *artifactFileStage) place() error {
 		if err != nil {
 			return err
 		}
-		if err = os.MkdirAll(filepath.Dir(dst), 0o750); err != nil {
+		if err = artifactFilesMkdirAll(filepath.Dir(dst), 0o750); err != nil {
 			return fmt.Errorf("create attachment dir: %w", err)
 		}
-		if err = os.Rename(s.temps[i], dst); err != nil {
+		if err = artifactFilesRename(s.temps[i], dst); err != nil {
 			return fmt.Errorf("commit artifact file: %w", err)
 		}
 		if dir := filepath.Dir(dst); !slices.Contains(dirs, dir) {

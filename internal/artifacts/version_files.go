@@ -217,6 +217,56 @@ func (r FilesRequest) change(base []AttachedFile) (next map[string]AttachedFile,
 	return next, added, removed, nil
 }
 
+// CheckFiles refuses early what ApplyFiles would refuse for its paths alone, so
+// that no byte is copied for nothing. r.Add needs only paths. It decides
+// nothing for ApplyFiles, which checks everything again.
+func (s *VersionStore) CheckFiles(ctx context.Context, k VersionKey, r FilesRequest, a VersionAuthorize) error {
+	seen := make(map[string]bool, len(r.Add)+len(r.Remove))
+	probe := FilesRequest{Remove: r.Remove}
+	for _, name := range r.Remove {
+		seen[name] = true
+	}
+	for _, f := range r.Add {
+		if !validVersionPath(f.Path) || seen[f.Path] {
+			return fmt.Errorf("%w: unsafe or repeated file path", ErrVersionInvalid)
+		}
+		seen[f.Path] = true
+		probe.Add = append(probe.Add, AttachedFile{Path: f.Path, SHA256: strings.Repeat("0", 64), MediaType: "application/octet-stream"})
+	}
+	return s.transaction(ctx, k, a, func(tx *sql.Tx, _ string) error {
+		latest, _, err := versionHead(ctx, tx, k)
+		if err != nil {
+			return err
+		}
+		if latest == 0 {
+			return ErrVersionNotFound
+		}
+		if latest == r.BaseVersion+1 {
+			// Perhaps a repeat, which only the copied bytes can prove.
+			return nil
+		}
+		if latest != r.BaseVersion {
+			return ErrVersionConflict
+		}
+		base, err := versionFiles(ctx, tx, k, latest)
+		if err != nil {
+			return err
+		}
+		next, _, _, err := probe.change(base)
+		if err != nil {
+			return err
+		}
+		if len(next) > s.opts.MaxAttachedFiles {
+			return &AttachedFileLimitError{Limit: LimitVersionFiles, Used: int64(len(base)), Needed: int64(len(next)), Allowed: int64(s.opts.MaxAttachedFiles)}
+		}
+		m, err := readStoredManifest(ctx, tx, k, latest)
+		if err != nil {
+			return err
+		}
+		return checkPathCollisions(m.Files, next)
+	})
+}
+
 // ApplyFiles appends a version with the head's sources and changed attached
 // files. All changes land together or none do. Repeating a request whose
 // response was lost returns the version it made; one that changes nothing
@@ -447,11 +497,13 @@ func diffFiles(since int64, old, files []AttachedFile) *FilesDiff {
 
 // ViewFile finds one file by digest, only within the version the authority
 // selects. A digest elsewhere in the workspace is reported as not found.
-func (s *VersionStore) ViewFile(ctx context.Context, k VersionKey, sha string, a VersionViewAuthorize) (out AttachedFile, err error) {
+// It also returns that version's number.
+func (s *VersionStore) ViewFile(ctx context.Context, k VersionKey, sha string, a VersionViewAuthorize) (out AttachedFile, version int64, err error) {
 	if !validSHA256(sha) {
-		return AttachedFile{}, ErrVersionNotFound
+		return AttachedFile{}, 0, ErrVersionNotFound
 	}
-	err = s.viewSelected(ctx, k, a, func(tx *sql.Tx, _ VersionSelection, version int64) error {
+	err = s.viewSelected(ctx, k, a, func(tx *sql.Tx, _ VersionSelection, selected int64) error {
+		version = selected
 		files, e := versionFiles(ctx, tx, k, version)
 		if e != nil {
 			return e
@@ -465,9 +517,9 @@ func (s *VersionStore) ViewFile(ctx context.Context, k VersionKey, sha string, a
 		return ErrVersionNotFound
 	})
 	if err != nil {
-		return AttachedFile{}, err
+		return AttachedFile{}, 0, err
 	}
-	return out, nil
+	return out, version, nil
 }
 
 // viewSelected resolves the authority's selection to an existing version, by
@@ -477,7 +529,11 @@ func (s *VersionStore) viewSelected(ctx context.Context, k VersionKey, a Version
 		return fmt.Errorf("%w: view authority required", ErrVersionInvalid)
 	}
 	var selection VersionSelection
-	return s.transaction(ctx, k, stableSelection(a, &selection), func(tx *sql.Tx, _ string) error {
+	transaction := s.transaction
+	if s.snapshot {
+		transaction = s.snapshotTransaction
+	}
+	return transaction(ctx, k, stableSelection(a, &selection), func(tx *sql.Tx, _ string) error {
 		latest, shared, err := versionHead(ctx, tx, k)
 		if err != nil {
 			return err

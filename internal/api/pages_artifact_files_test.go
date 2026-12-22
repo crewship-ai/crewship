@@ -327,7 +327,10 @@ func TestArtifactFilesHistoryLimitNamesUsageToTheOwnerOnly(t *testing.T) {
 
 func artifactFilesRig(t *testing.T) (*runScopeRig, *artifactSourceStub, string) {
 	t.Helper()
-	g := newRunScopeRig(t)
+	g := newRunScopeRig(t, func(f *artifactPrincipalFixture) {
+		// The person the run works for may read the crew's files.
+		mustExec(t, f.rig.db, `INSERT INTO crew_members(id,crew_id,user_id,role) VALUES('files-member',?,?,'MEMBER')`, f.a.CrewID, f.a.HumanUserID)
+	})
 	plentyOfDisk(t)
 	crew := g.f.a.CrewID
 	src := &artifactSourceStub{files: map[string]string{

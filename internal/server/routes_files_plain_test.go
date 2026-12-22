@@ -93,7 +93,7 @@ func (deniedStorage) ReadPlain(context.Context, string, []string) (io.ReadCloser
 
 func TestHandleFileDownload_PlainThroughTheContainer(t *testing.T) {
 	base, _ := localfs.New(t.TempDir())
-	for _, c := range []struct{ exit, status int }{{0, 200}, {2, 409}, {3, 409}, {4, 404}, {5, 403}, {6, 422}} {
+	for _, c := range []struct{ exit, status int }{{0, 200}, {2, 501}, {3, 409}, {4, 404}, {5, 403}, {6, 422}} {
 		for _, key := range []string{"shared/a.txt", "crewX/alex/a.txt"} {
 			ctr := &replayContainer{mockContainer: &mockContainer{}, stdout: "bytes", exitCode: c.exit}
 			rec := downloadPlain(t, newContainerFallbackServer(t, deniedStorage{base}, ctr), key)
@@ -116,5 +116,18 @@ func TestHandleFileDownload_PlainNeedsStrictStorage(t *testing.T) {
 	s := newContainerFallbackServer(t, &permReadStorage{StorageProvider: base}, &replayContainer{mockContainer: &mockContainer{}, stdout: "bytes"})
 	if rec := downloadPlain(t, s, "crewX/alex/a.txt"); rec.Code == http.StatusOK {
 		t.Fatalf("served without the strict reader: %q", rec.Body)
+	}
+}
+
+// The caller can tell a file that is too large from a container that is down.
+func TestHandleFileDownload_TooLargeForTheContainer(t *testing.T) {
+	base, _ := localfs.New(t.TempDir())
+	ctr := &replayContainer{mockContainer: &mockContainer{}, stdout: strings.Repeat("x", maxCrewFileReadBytes+1)}
+	if rec := downloadPlain(t, newContainerFallbackServer(t, deniedStorage{base}, ctr), "shared/a.txt"); rec.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("too large: %d %.100q", rec.Code, rec.Body)
+	}
+	ctr = &replayContainer{mockContainer: &mockContainer{}, execErr: io.ErrUnexpectedEOF}
+	if rec := downloadPlain(t, newContainerFallbackServer(t, deniedStorage{base}, ctr), "shared/a.txt"); rec.Code != http.StatusConflict {
+		t.Fatalf("container down: %d %q", rec.Code, rec.Body)
 	}
 }

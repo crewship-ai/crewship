@@ -73,7 +73,7 @@ func artifactFilesSchemaCatalog() (map[string]DomainSchema, map[string]any) {
 	routes := map[string]DomainSchema{
 		"GET " + base:               {NoRequest: true, Parameters: []map[string]any{version, {"name": "since", "in": "query", "schema": integer(1, ""), "description": "Also compare with this older version. Owner and workspace administrators only; other callers get 404."}}, Response: ref("ArtifactFiles"), SuccessStatuses: []string{"200"}, ErrorResponse: ref("ArtifactFilesError"), ErrorMedia: []string{"application/json"}, ErrorStatuses: errorStatuses},
 		"GET " + base + "/{sha256}": {NoRequest: true, Parameters: []map[string]any{version}, Response: map[string]any{"type": "string", "format": "binary"}, ResponseMedia: []string{"application/octet-stream", "image/png", "image/jpeg", "image/gif", "image/webp", "application/pdf"}, SuccessStatuses: []string{"200", "206"}, ErrorResponse: ref("ArtifactFilesError"), ErrorMedia: []string{"application/json"}, ErrorStatuses: errorStatuses},
-		"POST " + base:              {Request: ref("ArtifactFilesChangeRequest"), RequestRequired: true, Response: ref("ArtifactFilesReceipt"), SuccessStatuses: []string{"200"}, ErrorResponse: ref("ArtifactFilesError"), ErrorMedia: []string{"application/json"}, ErrorStatuses: []string{"400", "401", "403", "404", "409", "413", "500", "503", "507"}},
+		"POST " + base:              {Request: ref("ArtifactFilesChangeRequest"), RequestRequired: true, Response: ref("ArtifactFilesReceipt"), SuccessStatuses: []string{"200"}, ErrorResponse: ref("ArtifactFilesError"), ErrorMedia: []string{"application/json"}, ErrorStatuses: []string{"400", "401", "403", "404", "409", "413", "500", "503", "504", "507"}},
 	}
 	return routes, schemas
 }
