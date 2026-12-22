@@ -252,8 +252,8 @@ func (h *PageHandler) CreateWebhook(w http.ResponseWriter, r *http.Request) {
 	id := "pgwh_" + generateCUID()
 	now := h.evaluator().Now().UTC().Format(time.RFC3339)
 	if _, err := h.db.ExecContext(r.Context(), `
-		INSERT INTO page_webhooks (id, panel_id, token_hash, name, created_by_user_id, created_at)
-		VALUES (?, ?, ?, NULLIF(?, ''), ?, ?)`,
+		INSERT INTO page_webhooks (id, panel_id, token_hash, name, created_by_user_id, created_at, issuer_role_counts)
+		VALUES (?, ?, ?, NULLIF(?, ''), ?, ?, 0)`,
 		id, panel.RowID, digest, req.Name, user.ID, now); err != nil {
 		replyInternalError(w, h.logger, "insert page webhook", err)
 		return

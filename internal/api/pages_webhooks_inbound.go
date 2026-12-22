@@ -82,7 +82,10 @@ type pageWebhookBinding struct {
 	Slug        string
 	WorkspaceID string
 	IssuerID    string
-	Name        string
+	// IssuerRoleCounts: issued before a workspace role stopped being enough to
+	// write a panel, so an ADMIN's or OWNER's role still carries it.
+	IssuerRoleCounts bool
+	Name             string
 }
 
 // resolvePageWebhookToken maps a presented token to its binding, or
@@ -103,13 +106,13 @@ func (h *PageHandler) resolvePageWebhookToken(ctx context.Context, token string)
 	var stored string
 	err := h.pageAuthReader(ctx).QueryRowContext(ctx, `
 		SELECT wh.id, wh.token_hash, COALESCE(wh.name, ''), wh.created_by_user_id,
-		       pp.id, pg.id, pg.slug, pg.workspace_id
+		       pp.id, pg.id, pg.slug, pg.workspace_id, wh.issuer_role_counts
 		FROM page_webhooks wh
 		JOIN page_panels pp ON pp.id = wh.panel_id
 		JOIN pages pg ON pg.id = pp.page_id
 		WHERE wh.token_hash = ? AND wh.revoked_at IS NULL`, digest).Scan(
 		&b.WebhookID, &stored, &b.Name, &b.IssuerID,
-		&b.PanelRowID, &b.PageID, &b.Slug, &b.WorkspaceID)
+		&b.PanelRowID, &b.PageID, &b.Slug, &b.WorkspaceID, &b.IssuerRoleCounts)
 	if err != nil {
 		return nil, err
 	}
@@ -382,11 +385,12 @@ func pageWebhookNotFound(w http.ResponseWriter) {
 //     keeps writing — which is the single most likely way this feature could
 //     become a back door.
 //
-//  2. COULD THEY PUSH THIS PANEL THEMSELVES? Asked through mayProduce, the same
-//     function `crewship page set` goes through, with the issuer's CURRENT
-//     workspace role. So the token narrows when a produce grant is withdrawn,
-//     when the issuer leaves the page's owner crew, when they are demoted out
-//     of ADMIN, or when the panel's declared producer changes to a routine —
+//  2. COULD THEY PUSH THIS PANEL THEMSELVES? Asked through mayProduceByHand,
+//     the same function `crewship page set` goes through; a workspace role is
+//     not enough. A webhook issued before that rule (IssuerRoleCounts) keeps
+//     working through its issuer's CURRENT role. So the token narrows when a
+//     produce grant is withdrawn, when the issuer leaves the page's owner
+//     crew, or when the panel's declared producer changes to a routine —
 //     none of which needs a sweep, a cache invalidation, or anybody remembering
 //     that a token exists.
 func (h *PageHandler) webhookIssuerMayProduce(ctx context.Context, bind *pageWebhookBinding,
@@ -400,7 +404,12 @@ func (h *PageHandler) webhookIssuerMayProduce(ctx context.Context, bind *pageWeb
 	if err != nil {
 		return false, "", fmt.Errorf("read the webhook issuer's standing: %w", err)
 	}
-	allowed, reason, err := h.mayProduce(ctx, bind.WorkspaceID, bind.IssuerID, role, rec, panel)
+	allowed, reason, err := false, "", error(nil)
+	if bind.IssuerRoleCounts {
+		allowed, reason, err = h.mayProduce(ctx, bind.WorkspaceID, bind.IssuerID, role, rec, panel)
+	} else {
+		allowed, reason, err = h.mayProduceByHand(ctx, bind.WorkspaceID, bind.IssuerID, rec, panel)
+	}
 	if err != nil || allowed {
 		return allowed, "", err
 	}
