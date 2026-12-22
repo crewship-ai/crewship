@@ -9,6 +9,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -459,5 +461,33 @@ func TestArtifactFilesRefuseLinks(t *testing.T) {
 	check(g.tool("artifact_files_add", "agent-links", `{"base_version":1,"add":[{"path":"a.png","source":"/output/principal-agent/a.png"}]}`))
 	if fmt.Sprint(queries) != "[1 1]" {
 		t.Fatalf("plain reads asked for: %v", queries)
+	}
+}
+
+// An attached file may be larger than an issue attachment, so its content must
+// not go through the reader that stops at that smaller limit.
+func TestArtifactFileContentHasNoReadLimit(t *testing.T) {
+	root, body := t.TempDir(), "longer than the limit"
+	sha := attachmentDigest([]byte(body))
+	name, err := attachmentBlobPath(root, "ws", sha)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = os.MkdirAll(filepath.Dir(name), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(name, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := readAttachmentBlobUpTo(root, "ws", sha, 4); err != nil || string(got) == body {
+		t.Fatalf("the limited reader returned everything: %q %v", got, err)
+	}
+	f, err := openArtifactFileBlob(root, "ws", artifacts.AttachedFile{SHA256: sha, Size: int64(len(body))})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if got, err := io.ReadAll(f); err != nil || string(got) != body {
+		t.Fatalf("content %q %v", got, err)
 	}
 }
