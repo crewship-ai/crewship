@@ -497,7 +497,9 @@ func diffFiles(since int64, old, files []AttachedFile) *FilesDiff {
 
 // ViewFile finds one file by digest, only within the version the authority
 // selects. A digest elsewhere in the workspace is reported as not found.
-// It also returns that version's number.
+// When several paths hold the same bytes, one with a known type wins, so an
+// image is displayed whatever else its bytes are called. It also returns that
+// version's number.
 func (s *VersionStore) ViewFile(ctx context.Context, k VersionKey, sha string, a VersionViewAuthorize) (out AttachedFile, version int64, err error) {
 	if !validSHA256(sha) {
 		return AttachedFile{}, 0, ErrVersionNotFound
@@ -508,13 +510,16 @@ func (s *VersionStore) ViewFile(ctx context.Context, k VersionKey, sha string, a
 		if e != nil {
 			return e
 		}
+		found := false
 		for _, f := range files {
-			if f.SHA256 == sha {
-				out = f
-				return nil
+			if f.SHA256 == sha && (!found || out.MediaType == "application/octet-stream") {
+				out, found = f, true
 			}
 		}
-		return ErrVersionNotFound
+		if !found {
+			return ErrVersionNotFound
+		}
+		return nil
 	})
 	if err != nil {
 		return AttachedFile{}, 0, err

@@ -65,7 +65,7 @@ func filesMatrix(t *testing.T) (*rbacMatrix, *artifactSourceStub) {
 		mustExec(t, m.f.db, `INSERT INTO crew_members(id,crew_id,user_id,role) VALUES(?,'fcrew',?,'MEMBER')`, "cm-"+u, u)
 	}
 	src := &artifactSourceStub{files: map[string]string{
-		"fcrew:shared/a.jpg": filesPNG, "fcrew:shared/a.png": filesPNG, "fcrew:shared/b.png": filesPNG + "b", "fcrew:shared/plan.pdf": filesPDF,
+		"fcrew:shared/a.jpg": filesPNG + "j", "fcrew:shared/a.png": filesPNG, "fcrew:shared/b.png": filesPNG + "b", "fcrew:shared/plan.pdf": filesPDF,
 		"fcrew:shared/page.html": "<script>1</script>", "foreign:shared/a.png": filesPNG,
 	}}
 	m.f.r.pages.crewFiles, m.f.r.pages.storagePath = src.open, t.TempDir()

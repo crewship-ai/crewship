@@ -4,8 +4,10 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -85,21 +87,32 @@ func TestArtifactFilesCheckTargetsBeforeCopying(t *testing.T) {
 	}
 }
 
-// A source that never ends its answer gives up its place in the queue.
+// A source that never ends its answer gives up its place in the queue, and
+// what was already copied is removed.
 func TestArtifactFilesImportHasOneTimeLimit(t *testing.T) {
 	m, src := filesMatrix(t)
 	previous := artifactFilesImportTimeout
 	t.Cleanup(func() { artifactFilesImportTimeout = previous })
 	artifactFilesImportTimeout = 50 * time.Millisecond
-	m.f.r.pages.crewFiles = func(ctx context.Context, _, _ string) (io.ReadCloser, error) {
+	m.f.r.pages.crewFiles = func(ctx context.Context, crew, file string) (io.ReadCloser, error) {
+		if file == "shared/a.png" {
+			return src.open(ctx, crew, file)
+		}
 		<-ctx.Done()
 		return nil, ctx.Err()
 	}
-	add := filesAddBody(3, "fcrew", "a.png", "shared/a.png")
+	add := filesAddBody(3, "fcrew", "a.png", "shared/a.png", "b.png", "shared/b.png")
 	// More times than there are places.
 	for range cap(artifactUploadSlots) + 1 {
 		wantRefusal(t, m.do("author", "POST", artifactFilesURL, add), 504, "artifact_files_timeout")
 	}
+	_ = filepath.WalkDir(m.f.r.pages.storagePath, func(name string, d fs.DirEntry, err error) error {
+		if err != nil || !d.IsDir() {
+			t.Errorf("left behind: %s %v", name, err)
+		}
+		return nil
+	})
+	wantFiles(t, m, 3, 0)
 	artifactFilesImportTimeout, m.f.r.pages.crewFiles = previous, src.open
 	wantCode(t, m.do("author", "POST", artifactFilesURL, add), 200, "after the slow source")
 }
@@ -274,6 +287,14 @@ func TestArtifactFilesAdministratorReadIsRecordedOnce(t *testing.T) {
 	now = now.Add(artifactReadAuditWindow)
 	wantCode(t, m.do("wsadmin", "GET", artifactFilesURL, ""), 200, "list later")
 	records(base+3, "a later window")
+	// The window saves records, never the check.
+	mustExec(t, m.f.db, `UPDATE workspace_members SET role='MEMBER' WHERE user_id='wsadmin' AND workspace_id=?`, rbacWS)
+	for _, path := range []string{"", "/" + digests[0], "/" + digests[0] + "?version=4"} {
+		if rr := m.do("wsadmin", "GET", artifactFilesURL+path, ""); rr.Code != 403 && rr.Code != 404 {
+			t.Errorf("a former administrator still reads %q: %d", path, rr.Code)
+		}
+	}
+	records(base+3, "a former administrator")
 	// Reads that need no administrator right leave no record.
 	wantCode(t, m.do("author", "GET", artifactFilesURL+"/"+digests[0], ""), 200, "owner")
 	if got := m.audits("author"); got != 0 {

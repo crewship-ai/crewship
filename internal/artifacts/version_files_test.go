@@ -334,3 +334,24 @@ func TestCheckFilesRefusesUnusablePaths(t *testing.T) {
 		}
 	}
 }
+
+func TestSameBytesUnderTwoNamesKeepTheKnownType(t *testing.T) {
+	s, k, a, _ := versionFixture(t, VersionOptions{})
+	if _, err := s.Apply(t.Context(), k, versionRequest(0, "one"), a); err != nil {
+		t.Fatal(err)
+	}
+	opaque, image := attached("a.bin", "a", 1), attached("b.jpg", "a", 1)
+	opaque.MediaType = "application/octet-stream"
+	if _, err := s.ApplyFiles(t.Context(), k, FilesRequest{BaseVersion: 1, Add: []AttachedFile{opaque, image}}, a); err != nil {
+		t.Fatal(err)
+	}
+	if f, _, err := s.ViewFile(t.Context(), k, image.SHA256, viewAs(VersionSelection{})); err != nil || f.Path != "b.jpg" {
+		t.Fatalf("served as %+v: %v", f, err)
+	}
+	if _, err := s.ApplyFiles(t.Context(), k, FilesRequest{BaseVersion: 2, Remove: []string{"b.jpg"}}, a); err != nil {
+		t.Fatal(err)
+	}
+	if f, _, err := s.ViewFile(t.Context(), k, image.SHA256, viewAs(VersionSelection{})); err != nil || f.Path != "a.bin" {
+		t.Fatalf("the other name lost the bytes: %+v: %v", f, err)
+	}
+}
