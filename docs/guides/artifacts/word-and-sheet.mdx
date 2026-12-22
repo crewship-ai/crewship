@@ -1,6 +1,6 @@
 ---
 title: "Word and Sheet editing"
-description: "Edit a native Word document or Sheet one person at a time: take over editing, ask for a handoff, follow an agent task, browse and restore versions, and recover a draft after a crash or a full history."
+description: "Edit a native Word document or Sheet one person at a time: start editing, ask for a handoff, follow an agent task, browse and restore versions, and recover a draft after a crash or a full history."
 icon: "file-pen"
 stability: stable
 tag: Stable
@@ -31,128 +31,97 @@ them are on by default as well; the administrator can turn them off there.
   disabled policy, is refused with `403`, and a running task stops at its next
   step (any agent tool call, dispatch or confirmation) once the crew is removed
   or the policy is turned off.
-- **Build-time UI flags:** the Artifacts library is always on. The lock bar in the library and in chat
-  needs `NEXT_PUBLIC_CHAT_CRAFT_LEASE=true`; the default production build sets it
-  to `false`. The editor page itself needs no build flag.
+- **Build-time UI flags:** the Artifacts library and its editor need none. The
+  lock bar in chat needs `NEXT_PUBLIC_CHAT_CRAFT_LEASE=true`; the default
+  production build sets it to `false`.
 - **Version history** (list and restore) also needs the workspace feature
   flag `craft_version_history`, which is off by default. See
   [Version history and restore](#version-history-and-restore).
 
 For a Sheet that an agent changes from chat, follow
 [Set up Sheets with an agent in chat](/guides/artifacts/sheet-agent-setup).
-
-The native editor's own controls are in Czech in this release. This guide
-quotes each label as shown, with its English meaning.
 </Note>
 
 ## Create a Word document or a Sheet
 
 1. Open **Artifacts** and choose **New artifact**.
 2. Select **Word document** or **Sheet**, type a **Name**, pick a
-   **Folder** (or leave **Unfiled**), and keep **Start with: Blank**.
-3. Choose **Create and edit**. The new document or workbook opens in the
-   Artifacts detail view.
+   **Folder** (or leave **Unfiled**), and keep **Start with** on **Blank**. A
+   Sheet can also start with **Upload .xlsx or .xlsm**.
+3. Choose **Create and edit** (or **Upload and open**). The new document or
+   workbook opens in the Artifacts detail view.
 
 **Sheet** is offered only when the instance advertises the native GridCraft
-profile: `crewship doc status` must report `gridcraft_native: true`. Without
-it, **Sheet** is listed under **Coming** in this dialog. **Word document** is
-offered only when the instance's document service is available; otherwise it
-is listed under **Coming** too. Native Word requires `wordcraft_native: true`.
-If only the separate Docs service is available, this dialog creates a Docs
-document instead; follow [Document save state](/guides/document-drafts). A
-native profile alone does not make the Word tile available in the current UI;
-use **New Doc** in the older view when that view is available.
-
-The older Pages view has a **New Doc** button whose **Format** field offers
-**Word** and **Sheet**, but `/pages` now always redirects to Artifacts, so there
-is no place in the app to create a Sheet.
+profile: `crewship doc status` must report `gridcraft_native: true`. **Word
+document** is offered only when the server confirms a Word editor. Otherwise
+the kind is listed under **Coming** in this dialog.
 
 ## Open the editor
 
-Open the native Word document or Sheet in **Artifacts**. The Craft editor opens inside the detail when the server confirms editing is
-available. Follow [Take over editing](#take-over-editing) in that editor. In this
-mode there is no full-view link, and `/pages/<slug>` and
-`/pages/craft/editor?page_id=<id>` lead to the artifact detail. Readers without edit access get the shared preview.
+Open the native Word document or Sheet in **Artifacts**. The Craft editor opens
+inside the detail when the server confirms editing is available. Follow
+[Start editing](#start-editing) there. `/pages/<slug>` and
+`/pages/craft/editor?page_id=<id>` lead to the artifact detail. Readers without
+edit access get the shared preview.
 
-### In the Artifacts frame
+The editor's controls sit where every artifact keeps them:
 
-Inside the artifact detail the editor's controls sit where every artifact keeps
-them:
-
-- **The lock is in the status chip.** The chip next to the name says who can
-  edit right now: **Free to edit**, ***name* is editing**, **You are editing**,
-  **Proposal waiting**, **Recovered draft** or **Read-only**. Select it to see
-  who holds the lock and since when, and the lock actions this page describes
-  below: **Take over editing**, **Request edit**, **Hand back** and
-  **Hand over to *name***. There is no separate lock bar above the editor.
+- **The header** shows **Edit** while the document is free and you may edit it.
+  On a phone, **Edit** is the first item in the **…** menu.
+- **The status chip** next to the name says where things stand, for example
+  **Free to edit**, ***name* is editing**, **Saved · vN**, **Proposal
+  waiting**, **Recovered draft** or **Read-only**. Select it to see who holds
+  the lock, since when, and the lock actions: **Stop editing**, **Ask to take
+  over**, **Hand over to *name*** and **Stop *agent name***.
 - **Who is here** is next to the name: one mark for each other person who has the
   document open. The one who edits comes first with a ring, and an agent has its
   own icon. You see it only while you may read the document.
-- **History** is a tab of the right panel. The pill at the top left shows the
-  artifact's name and the version you see (for example **v5 · Latest**); select
-  it to open the History tab.
-- **Agent → Edit** in the right panel starts the Craft agent task, when the
+- **History**: click the version in the header (for example **v5 Latest**), or
+  open the **History** tab of the right panel.
+- **Agent** › **Edit** in the right panel starts the Craft agent task, when the
   server allows agents and you can edit. **Ask** opens the chat with the
   document as context and changes nothing.
-- A waiting proposal or a recovered draft appears as one banner above the
-  editor with its actions (**Compare**, **Keep a copy**, and **Accept** or
-  **Reject** for a proposal).
+- A waiting proposal or a recovered draft appears as a banner above the editor
+  with its actions.
+- **…** holds **Publish preview** and, for a Sheet, **Download as .xlsx** (and
+  **Download the original** for an uploaded workbook).
 - The editor's own ribbon, sheet tabs and export stay inside the editor.
-- **On a phone**, a Word document opens as read-only, reflowed text. To edit,
-  select the status chip and choose **Take over editing**; the editor replaces
+- **On a phone**, a Word document that you are not editing shows as read-only,
+  reflowed text. To edit, open **…** and choose **Edit**; the editor replaces
   the text while you hold the lock. A Sheet opens in its editor, which scrolls
   inside itself.
 
-The rest of this page names the controls as they read on the dedicated editor
-route; in the frame they are the same buttons in the places above.
-
-Outside that mode, Word detail shows the saved version read-only. With the
-lock bar enabled, a bar above it shows:
+With `NEXT_PUBLIC_CHAT_CRAFT_LEASE=true`, a document result in chat has a lock
+bar in its side panel:
 
 - **Free** · *nobody is editing*, with **Edit**;
 - **Editing: you** · *in the editor*, with **Open in new tab**;
 - **Editing: *name*** · *you see a read-only preview*, with **Request edit**.
   When an agent holds the lease, its name is followed by **(agent)**.
 
-Choose **Edit** to open an editor in a new tab, or **Open full view** to open
-one in this tab. Without the lock bar, or for a Sheet outside the inline mode,
-use **Open full view**.
-
-A document result in chat has the same bar in its side panel. There, **Edit**
-also opens the editor in a new tab. Chat never takes the lease itself.
-
 A new version opens by itself for everyone who only reads: nobody reloads the
 page.
 
 People who can read the document but not edit it don't get the editor. They
-see the last shared version, labelled *Shared preview · version N* ("Shared
-preview · version N"), or *The shared preview is not published yet*.
+see the last shared version, labelled **Shared preview · version N**, or *The
+shared preview is not published yet*.
 
-## Take over editing
+## Start editing
 
-The bar at the top of the editor shows who holds the lease:
-
-| Bar text | Meaning |
-|---|---|
-| **Free** | Nobody is editing. |
-| ***name* is editing** | *Name* is editing. An agent shows its name, or **Agent**. |
-| **Read-only** | You can't edit here right now, for example after the connection ended. |
-
-1. When the bar says **Free**, choose **Take over editing**.
-2. The bar changes to ***your name* is editing**, and the status line under it
-   reads **Ready to edit**.
+1. When the status chip says **Free to edit**, choose **Edit** (on a phone,
+   **…** › **Edit**).
+2. You now hold the lease. The editor becomes writable.
 3. Type. Your edits are saved automatically a moment after you stop:
    **Unsaved draft**, then **Saving…**, then
-   **Saved · version N**.
+   **Saved · vN**.
 
 Editing starts only once this browser can keep a private copy of your draft.
 If the browser's storage is slow, the editor tries to open it up to three
 times. If it still can't, editing doesn't start: the editor gives the lease
-back, the bar returns to **Free**, and an alert says *The draft storage in this
-browser could not be opened, so editing did not start. The document is free
-again*. Choose **Take over editing** to try
+back, and an alert says *The draft storage in this browser could not be opened,
+so editing did not start. The document is free again*. Choose **Edit** to try
 again. If the lease could not be given back, the alert says so; choose
-**Hand back** or reload the page.
+**Stop editing** or reload the page.
 
 While you hold the lease, the editor renews it in the background. If you close
 the tab or lose the connection, the lease runs out by itself after about 15
@@ -161,11 +130,11 @@ the lease. On Linux a process restart does not change the persisted lease’s
 host boot ID, so it can remain occupied until expiry; a host reboot makes the
 old lease read as free.
 
-### Release editing
+### Stop editing
 
-Choose **Hand back**. The editor saves your last
-change first, then switches to read-only and the bar shows **Free**. If you
-changed nothing since you took over, no new version is written, even though
+Open the status chip and choose **Stop editing**. The editor saves your last
+change first, then switches to read-only. If you
+changed nothing since you started, no new version is written, even though
 the Word editor rewrites a document into its own form when it opens it. The
 same holds for a handoff and for accepting an agent's proposal, so a proposal
 made over the version you opened still applies. If that
@@ -176,8 +145,8 @@ confirmed. The draft is kept.*
 
 When someone else is editing:
 
-1. Open the editor and keep that tab open. Choose **Request edit**
-   there. The request is bound to this editor session.
+1. Open the document and keep that tab open. Open the status chip and choose
+   **Ask to take over**. The request is bound to this editor session.
    Once the server confirms it, **Request sent** and a waiting
    message appear; the request button stays disabled for that holder and lease
    generation. This confirms the request, not editing access. If the next status
@@ -196,7 +165,7 @@ lease. The others can ask the new holder.
 
 An agent holder does not perform this human handoff flow. Its confirmation says
 that the request was recorded and that the agent does not hand over on its own.
-**Stop agent** appears only when the server authorizes you to
+**Stop *agent name*** appears only when the server authorizes you to
 stop that agent; recording a handoff request does not grant this permission.
 
 **Keep editing** only closes the question for the holder. You aren't told, and
@@ -204,15 +173,13 @@ your request lapses when the lease changes hands or ends. A request made for one
 lease doesn't carry over to the next holder.
 
 <Warning>
-**Request edit** in the Artifacts detail view or chat requests handoff to that
-preview’s admission session. Opening the editor afterwards creates another
-session, which does not own that lease, even for the same person. The preview
-may say **Editing: you**, but the new editor cannot take over that session’s
-lease. Use the already-open editor to request handoff. If you requested from
-a preview, stop using that preview and wait for its lease to expire before
-acquiring a free lease in the editor; if another holder has acquired it, ask
-from the editor again. Do not treat the person’s name as proof that this tab
-owns the lease.
+**Request edit** in chat requests handoff to that preview’s admission session.
+Opening the editor afterwards creates another session, which does not own that
+lease, even for the same person. The preview may say **Editing: you**, but the
+new editor cannot take over that session’s lease. If you requested from a
+preview, stop using that preview and wait for its lease to expire before you
+start editing; if another holder has acquired it, ask from the editor again. Do
+not treat the person’s name as proof that this tab owns the lease.
 </Warning>
 
 ## Follow or stop an agent task
@@ -222,14 +189,13 @@ explicit whole-document consent. Agent tasks need
 `CREWSHIP_CRAFT_NATIVE_AGENTS_ENABLED=true`, a qualified private native agent
 runtime on the server, and your current edit rights on the document. The two
 startup switches alone do not supply that runtime. Before starting, finish
-your save and choose **Hand back** so the human editor no longer renews
+your save and choose **Stop editing** so the human editor no longer renews
 the lease; a task cannot take it away from a person.
 
 1. Collect four IDs:
    - **Page ID.** For a native Word or Sheet open at `/artifacts/<id>`, the
      immutable `<id>` is the page ID. Alternatively, run
-     `crewship page get <slug> --format json` and use its `id` field. A dedicated
-     editor address carries the same ID as its `page_id` query parameter.
+     `crewship page get <slug> --format json` and use its `id` field.
    - **Workspace ID.** Run `crewship workspace list` and use the **ID** column
      for the document's workspace.
    - **Chat ID.** In an agent chat, send your instruction for the document.
@@ -246,10 +212,9 @@ the lease; a task cannot take it away from a person.
    ```
 
    The response contains a work ID. Accepted means queued, not done.
-3. To watch the task, open the dedicated Craft editor route with the collected
-   page and workspace IDs plus `craft_task_id=<work-id>`:
-   `https://crewship.example.com/pages/craft/editor?page_id=<page-id>&workspace_id=<workspace-id>&craft_task_id=<work-id>`.
-   A panel under the lease bar shows the task state:
+3. To watch the task, open the document with the work ID in the address:
+   `https://crewship.example.com/artifacts/<page-id>?workspace_id=<workspace-id>&craft_task_id=<work-id>`.
+   A panel above the editor shows the task state:
 
    | Panel text | Meaning |
    |---|---|
@@ -264,8 +229,8 @@ the lease; a task cannot take it away from a person.
    *The agent did not take over editing: a person was editing the document* means the agent couldn't
    take the lease because a person was editing. *Last confirmed version N*
    names the last version the agent saved.
-4. While the agent holds the lease, the bar shows ***agent name* is editing**
-   and, if you may stop it, **Stop agent**. Choose it to
+4. While the agent holds the lease, the chip says ***agent name* is editing**
+   and, if you may stop it, its menu offers **Stop *agent name***. Choose it to
    withdraw the agent's write access. The result is *Agent stopped*, or
    *Agent writing stopped · checking that the run ended*.
 
@@ -284,7 +249,7 @@ chat run edit it, and a task still needs your explicit whole-document consent.
 People with Read or Comment access see only the version you publish, through
 every route: not the latest save, not older versions and not agent proposals.
 
-1. While you hold the lease, choose **Publish preview**.
+1. While you hold the lease, open **…** and choose **Publish preview**.
 2. The editor saves your last change, then shows
    **Shared preview · version N**.
 
@@ -313,18 +278,14 @@ switch above is still required.
 ### See the versions
 
 1. Open the native Word document or Sheet in **Artifacts** (`/artifacts/<id>`).
-2. Choose **Version history (N)** above the editor. In the Artifacts frame,
-   open the **History** tab of the right panel instead (or the version pill at
-   the top left). A
-   workspace owner or admin who reads the document without the editor finds it
-   above the shared preview or the read-only detail. People with only Read or
-   Comment access don't get the history: they see the shared version alone.
-3. Each row shows **Version N**, when it was saved and who saved it:
-   a person by name, an agent as *name* **(agent)**. The version the editor
-   opens is marked **current**. A restored version adds
-   *restored from version M*. In the Artifacts History tab each row reads as a
-   sentence instead, for example *Saved by Jana* or *Pavel restored version 2*,
-   with **vN** and **Latest** on the current one.
+2. Click the version in the header, or open the **History** tab of the right
+   panel. A workspace owner or admin who reads the document without the editor
+   finds the history above the shared preview or the read-only detail. People
+   with only Read or Comment access don't get the history: they see the shared
+   version alone.
+3. Each row says who saved the version, for example *Saved by Jana* or *Pavel
+   restored version 2*, with the time and **vN**. An agent shows as *name*
+   **(agent)**. The current one is marked **Latest**.
 
 Anyone who can read the document sees the list. People with comment-only
 access, and people outside the workspace, don't. The list shows the latest
@@ -349,16 +310,17 @@ disappears together with the list.
 
 You need edit rights **and** the lease in this editor.
 
-1. Choose **Take over editing** if you don't hold the lease
-   yet. Until then, **Restore** is disabled and the panel says
-   *Take over editing to restore a version.* It stays disabled for anyone who reads without edit rights.
-2. In **Version history**, choose **Restore** next to the version you want.
+1. Choose **Edit** if you don't hold the lease yet. Until then, **Restore** is
+   disabled and the panel says *Choose Edit to restore a version.* or *Only the
+   person editing the document now can restore a version.* It stays disabled for
+   anyone who reads without edit rights.
+2. In the history, choose **Restore** next to the version you want.
 3. Confirm with **Restore as a new version**, or
    **Cancel**.
 4. The editor saves your last change first, then stores the old content as a
    new version, N+1, and reopens on it. The list now shows that version as
-   **current**, with *restored from version M*. All earlier versions are still
-   listed.
+   **Latest**, with a line that says who restored which version. All earlier
+   versions are still listed.
 
 The restore uses the same checks as a save: your lease, its generation and
 the version you last saw. If someone else changed the document or the lease
@@ -377,7 +339,7 @@ copy is never uploaded or restored by itself, because the server version may
 have moved on.
 
 **While the editor is open.** If the connection drops, the server restarts, or
-your lease ends, editing stops. The bar or the status line shows one of:
+your lease ends, editing stops. The status chip or a message in the editor shows one of:
 
 | Text | Meaning |
 |---|---|
@@ -389,19 +351,19 @@ your lease ends, editing stops. The bar or the status line shows one of:
 
 **After a crash or a closed tab:**
 
-1. Open the document's editor again and choose **Take over editing**. If someone
-   else took over in the meantime, wait for them or ask for a handoff first.
-2. Each kept draft appears as **Local draft · version N**, in one banner
-   above the editor.
+1. Open the document again. Each kept draft appears as
+   **Local draft · version N**, in a banner above the editor.
+2. When nobody else is editing, the banner may offer **Restore my changes**. It
+   opens your unsaved changes in the editor and saves them.
 3. Choose **Compare** to see the server version and your draft side
    by side. The header says whether they hold *identical data* or
    *different data*.
-4. Choose **Keep a copy** to download the draft as a
-   `wordcraft-recovery.json` or `gridcraft-recovery.json` file, then carry over
-   what you need by hand.
+4. Choose **Keep a copy** to download the draft, then carry over what you need
+   by hand. A Word draft downloads as `wordcraft-recovery.json`; a Sheet draft
+   as a `-recovery.xlsx` or `.xlsm` workbook, or `gridcraft-recovery.json`.
 
-The editor never loads an old draft over the current version. Drafts are
-private to you in this browser. They are deleted when you sign out, when
+The editor never loads an old draft over the current version by itself. Drafts
+are private to you in this browser. They are deleted when you sign out, when
 someone else signs in in this browser, or when your read access ends; the
 editor then shows *Read access was removed*.
 The same browser-copy rules as for Docs apply; see
@@ -429,9 +391,9 @@ Autosave doesn't retry on its own. To keep your work:
    choose **Save again** in the alert or press Ctrl+S. The
    editor sends the current content as a new version; if storage is still
    full, the alert stays and nothing is lost.
-3. To be safe, choose **Download draft**. You get the
-   current content of the editor as a `wordcraft-recovery.json` or
-   `gridcraft-recovery.json` file. You can also export from the editor itself.
+3. To be safe, choose **Download draft**. You get the current content of the
+   editor as a file, named like the files in the list above. You can also
+   export from the editor itself.
 
 Crewship doesn't delete old versions, and the per-document budget is fixed in
 this release. If the document's own history is full, a retry is refused again:

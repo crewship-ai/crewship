@@ -118,7 +118,7 @@ const kept=(draft:Partial<NativeDraft>={},savedAt=Date.now()-60_000):NativeRecov
 function Framed(){
  const [craft,setCraft]=useState<NativeCraftHostStatus|null>(null)
  return <ArtifactFrame name="Plan" kind={{kind:'sheet'}} caps={{...NO_FRAME_CAPABILITIES,status:craft?craftFrameStatus(craft):null}} onHome={()=>{}} layout="desktop">
-  <NativeCraftEditorHost workspaceId="w" pageId="p" humanId="human" enabled onStatus={setCraft} placeLease={controls=><div>{controls}</div>}/>
+  <NativeCraftEditorHost workspaceId="w" pageId="p" humanId="human" enabled onStatus={setCraft} placeLease={(controls,edit)=><div>{controls}{edit&&<button type="button" disabled={edit.disabled} onClick={edit.onEdit}>{edit.label}</button>}</div>}/>
  </ArtifactFrame>
 }
 const chip=()=>screen.queryByRole('button',{name:/^Status: /})?.getAttribute('aria-label')

@@ -860,6 +860,7 @@ func (r *Router) registerOrchestrationRoutes() orchestrationHandlers {
 	proxy.SetStoragePath(r.storagePath)
 	proxy.restrictedRuns = &r.restrictedRuns
 	proxy.chatDocumentExport = r.chatDocumentExport
+	proxy.sheetFile = r.chatSheetFile
 	chatShares := NewChatSharesHandler(r.db, proxy, r.logger)
 	// The first send of a new agent chat: create the chat, store its files
 	// and send the message as one idempotent step (chat v5, B10). The send

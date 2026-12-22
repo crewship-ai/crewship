@@ -10,7 +10,7 @@ import { StatusPill } from "@/components/ui/status-pill"
 import { useIssuePeople } from "@/hooks/use-issue-people"
 import { kindOf } from "../kinds"
 import { opensAsProject, type LibraryItem } from "../library-items"
-import { accessVia, AGENT_LEVELS_DESC, byAccess, LEVEL_TONE, LEVELS_DESC, lockedReason } from "./access-reason"
+import { accessSubjects, accessVia, AGENT_LEVELS_DESC, alsoVia, LEVEL_TONE, LEVELS_DESC, lockedReason } from "./access-reason"
 import {
   ACCESS_LEVEL_LABEL, entryKey, SHARE_LEVEL_LABEL, SHARE_LEVEL_MEANING, useAccess, useSharingHuman, useSharingMutation,
   type AccessEntry, type AccessLevel, type ShareInput, type ShareLevel, sharingMessage } from "./sharing-api"
@@ -37,6 +37,8 @@ export function ShareDialog({ workspaceId, item: listed, open, onOpenChange, ver
   // The open project knows its shared version sooner than the library's list does.
   const item = versions ? { ...listed, sharedVersion: versions.shared || null } : listed
   const app = item.projectBacked && kindOf(item).kind === "app"
+  // Slides and Designs are read in their shared version too.
+  const pinned = item.projectBacked && !app && !versions
   const close = () => onOpenChange(false)
   return <CreateSurface open={open} onOpenChange={onOpenChange} size="md" restoreOpenerFocus>
     <CreateSurfaceHeader icon={Share2} title={`Share “${item.name}”`} description="Choose who in this workspace can open it, and how." onClose={close} />
@@ -45,6 +47,10 @@ export function ShareDialog({ workspaceId, item: listed, open, onOpenChange, ver
       {open && app && <p className="mb-3 text-xs text-muted-foreground">
         {!versions && <>{item.sharedVersion ? `Readers see only the shared version (v${item.sharedVersion}).` : "The owner must share a version before readers can open it."}{" "}</>}
         {item.private ? "Guests can’t access private apps." : "For guest access, select the guest by name and choose Read. Guests see a static view: an app’s own code doesn’t run for them."}
+      </p>}
+      {open && pinned && <p className="mb-3 text-xs text-muted-foreground">
+        {item.sharedVersion ? `Readers see only the shared version (v${item.sharedVersion}).`
+          : `No version is shared yet, so readers can’t open it. ${item.ownedByMe ? "Share one in Version history." : "Its owner must share one first."}`}
       </p>}
       {open && <ShareBody key={`${humanId ?? ""}:${workspaceId}:${item.slug}`} workspaceId={workspaceId} item={item} />}
     </CreateSurfaceBody>
@@ -68,7 +74,7 @@ function ShareBody({ workspaceId, item }: { workspaceId: string; item: LibraryIt
   // Access opens the shared version, with the files attached to it. Asked only for a chosen person: an administrator's read is audited.
   const files = useShareFiles(workspaceId, item.pageId ? `@${item.pageId}` : item.slug, subject && opensAsProject(item) ? item.sharedVersion : null)
 
-  const entries = [...(access.data ?? [])].sort(byAccess)
+  const entries = accessSubjects(access.data ?? [])
   const busyKey = change.isPending && change.variables ? entryKey(change.variables.entry) : null
 
   const submit = () => {
@@ -105,19 +111,25 @@ function ShareBody({ workspaceId, item }: { workspaceId: string; item: LibraryIt
         : access.error ? <p role="alert" className="text-xs text-destructive">{sharingMessage(access.error)}</p>
         : entries.length === 0 ? <p className="text-xs text-muted-foreground">Nobody yet.</p>
         : <ul className="flex flex-col divide-y">
-          {entries.map(entry => {
+          {entries.map(({ entry, also, grant }, index) => {
             const key = entryKey(entry)
             const locked = lockedReason(entry, item.ownedByMe === true)
             const rowLevels: readonly AccessLevel[] = entry.subjectType === "agent" ? AGENT_LEVELS_DESC : LEVELS_DESC
             const busy = busyKey === key
-            return <li key={`${key}:${entry.via}:${entry.folderSlug ?? ""}`} data-entry={key} aria-busy={busy || undefined} className="flex flex-wrap items-center gap-2 py-2">
+            const more = alsoVia(also)
+            // A direct grant under a stronger way in: it changes nothing now, and can still be taken back.
+            const under = grant && grant !== entry && !lockedReason(grant, item.ownedByMe === true) ? grant : null
+            return <li key={entry.subjectId === "withheld" ? `${key}:${index}` : key} data-entry={key} aria-busy={busy || undefined} className="flex flex-wrap items-center gap-2 py-2">
               <div className="min-w-0 flex-1">
                 <p className="truncate text-xs font-medium">{shownLabel(entry, humanId)}</p>
                 <p className="text-micro text-muted-foreground">{accessVia(entry)}{locked && entry.via !== "owner" ? ` · ${locked}` : ""}</p>
+                {more && <p className="text-micro text-muted-foreground">{more}</p>}
               </div>
               {locked ? <span title={locked} className="flex items-center gap-1.5">
                 <Lock aria-hidden className="size-3 text-muted-foreground" />
                 <StatusPill tone={LEVEL_TONE[entry.level]} label={ACCESS_LEVEL_LABEL[entry.level]} />
+                {under && <Button type="button" size="sm" variant="ghost" className="h-8 text-xs coarse:min-h-[44px]" aria-label={`Remove direct access for ${entry.label}`} disabled={change.isPending}
+                  onClick={() => change.mutate({ entry: under, level: null })}>{busy && change.variables?.level === null ? "Removing…" : "Remove direct access"}</Button>}
               </span> : <>
                 <select aria-label={`Level for ${entry.label}`} className={SELECT} value={busy && change.variables?.level ? change.variables.level : entry.level} disabled={change.isPending}
                   onChange={e => change.mutate({ entry, level: e.target.value as AccessLevel })}>

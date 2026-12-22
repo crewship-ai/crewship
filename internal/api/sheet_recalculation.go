@@ -35,7 +35,10 @@ const (
 	sheetRecalculationAttempts = 3
 	sheetRecalculationRetry    = time.Minute
 	// A Sheet somebody is editing is looked at again soon; nothing is calculated for that.
-	sheetRecalculationWait  = 5 * time.Second
+	sheetRecalculationWait = 5 * time.Second
+	// How long nobody has saved from a chat before a Sheet with formulas Crewship
+	// cannot calculate is calculated again. A chat editor holds no edit lease.
+	sheetRecalculationQuiet = time.Minute
 	sheetRecalculationSweep = time.Hour
 	// A full queue drops the request; the next one for the same Sheet asks again.
 	sheetRecalculationQueue = 256
@@ -57,6 +60,9 @@ type sheetRecalculations struct {
 	// queued holds what is in the queue, so repeated requests for one Sheet
 	// take one place.
 	queued sync.Map
+	// turn is the workspace of the last calculation; the others come first. Only
+	// the worker uses it, and evaluated, the evaluator of the last sweep.
+	turn, evaluated string
 	// checks bounds how many files are read at once to see whether they need work.
 	checks chan struct{}
 }
@@ -112,6 +118,9 @@ func (p *sheetRecalculations) run(ctx context.Context) {
 		case <-sweep.C:
 			p.report(ctx, p.sweep(ctx))
 		case <-retry.C:
+			if p.evaluator() != p.evaluated { // another engine was installed
+				p.report(ctx, p.sweep(ctx))
+			}
 		}
 	}
 }
@@ -152,6 +161,9 @@ const sheetHeadWhere = `
 // and the decisions about them. One without usable results is remembered as long
 // as a version has it, for the warning in the history.
 func (p *sheetRecalculations) sweep(ctx context.Context) error {
+	if err := p.reevaluate(ctx); err != nil {
+		return err
+	}
 	err := p.exec(ctx, `DELETE FROM sheet_recalculations WHERE NOT EXISTS(SELECT 1 FROM artifact_version_heads h
 		JOIN artifact_versions v ON v.workspace_id=h.workspace_id AND v.page_id=h.page_id AND v.version IN (h.latest_version,h.shared_version)
 		JOIN json_each(v.manifest_json,'$.files') f ON f.key=json_extract(v.manifest_json,'$.entry_point')`+sheetHeadWhere+`
@@ -164,6 +176,34 @@ func (p *sheetRecalculations) sweep(ctx context.Context) error {
 	// An editor lasts a day; one that was reopened may last longer.
 	return p.exec(ctx, `DELETE FROM sheet_calculation_confirmations WHERE created_at<? OR NOT EXISTS(SELECT 1 FROM sheet_recalculations r
 		WHERE r.page_id=sheet_calculation_confirmations.page_id AND r.source_sha256=sheet_calculation_confirmations.source_sha256)`, tsformat.Format(time.Now().Add(-7*24*time.Hour)))
+}
+
+// evaluator names what finds out about a file: the reader, the list of functions
+// it trusts, and the engine.
+func (p *sheetRecalculations) evaluator() string {
+	profile, _ := p.d.profile(craftapps.Sheet)
+	return fmt.Sprintf("%d:%s:%s", sheetresults.Version, craftComputedFunctionsSHA256, profile.CLISHA256)
+}
+
+// reevaluate makes the current files wait again that another evaluator could not
+// read or calculate. An earlier version that could not be read is forgotten, and
+// checked when somebody opens it. A signed workbook got this far because a
+// person asked, which stays so.
+func (p *sheetRecalculations) reevaluate(ctx context.Context) error {
+	by := p.evaluator()
+	if p.available(ctx) {
+		now := tsformat.Format(time.Now())
+		if err := p.exec(ctx, `UPDATE sheet_recalculations SET state='pending',reason=CASE reason WHEN 'unreadable' THEN '' ELSE '`+sheetAsked+`' END,attempts=0,created_at=?,updated_at=?
+			WHERE reason IN ('invalid','unreadable','functions') AND evaluated_by<>? AND source_sha256=(SELECT b.hash`+sheetHeadFile+`
+			AND h.page_id=sheet_recalculations.page_id AND h.workspace_id=sheet_recalculations.workspace_id)`, now, now, by); err != nil {
+			return err
+		}
+		if err := p.exec(ctx, `DELETE FROM sheet_recalculations WHERE reason='unreadable' AND evaluated_by<>?`, by); err != nil {
+			return err
+		}
+	}
+	p.evaluated = by
+	return nil
 }
 
 // admit records the current file as pending unless it is known already. One that
@@ -184,25 +224,30 @@ type sheetRecalculationJob struct {
 	// known: the file has formulas nobody could calculate, so reading it again
 	// before there is a chance to calculate it finds nothing new.
 	known bool
+	// evaluator is what works on it, see sheetRecalculations.evaluator.
+	evaluator string
 	// asked: a person asked for this calculation, see sheetAsked.
 	asked bool
 }
 
-// drain works through what is pending, one Sheet after another. One that was
+// drain works through what is pending, one Sheet after another. The workspaces
+// take turns, so one with many Sheets does not hold up the others. One that was
 // tried already waits sheetRecalculationRetry since its last attempt, one that
 // only had to wait sheetRecalculationWait.
 func (p *sheetRecalculations) drain(ctx context.Context) error {
 	for ctx.Err() == nil {
 		var job sheetRecalculationJob
 		err := p.db.QueryRowContext(ctx, `SELECT workspace_id,page_id,source_sha256,attempts,cells<>'[]',reason='`+sheetAsked+`' FROM sheet_recalculations
-			WHERE state='pending' AND (attempts=0 AND (updated_at=created_at OR updated_at<=?) OR updated_at<=?) ORDER BY updated_at LIMIT 1`,
-			tsformat.Format(time.Now().Add(-sheetRecalculationWait)), tsformat.Format(time.Now().Add(-sheetRecalculationRetry))).Scan(&job.scope.WorkspaceID, &job.scope.ArtifactID, &job.sha256, &job.attempts, &job.known, &job.asked)
+			WHERE state='pending' AND (attempts=0 AND (updated_at=created_at OR updated_at<=?) OR updated_at<=?) ORDER BY workspace_id<=?, workspace_id, updated_at LIMIT 1`,
+			tsformat.Format(time.Now().Add(-sheetRecalculationWait)), tsformat.Format(time.Now().Add(-sheetRecalculationRetry)), p.turn).Scan(&job.scope.WorkspaceID, &job.scope.ArtifactID, &job.sha256, &job.attempts, &job.known, &job.asked)
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil
 		}
 		if err != nil {
 			return err
 		}
+		p.turn = job.scope.WorkspaceID
+		job.evaluator = p.evaluator()
 		if err := p.process(ctx, job); err != nil {
 			return err
 		}
@@ -272,8 +317,8 @@ func (p *sheetRecalculations) process(ctx context.Context, job sheetRecalculatio
 }
 
 func (p *sheetRecalculations) finish(ctx context.Context, job sheetRecalculationJob, state, reason string, kept []string) error {
-	return p.exec(ctx, `UPDATE sheet_recalculations SET state=?,reason=?,cells=?,kept=?,updated_at=? WHERE page_id=? AND source_sha256=? AND state='pending'`,
-		state, reason, sheetRecalculationList(kept), len(kept), tsformat.Format(time.Now()), job.scope.ArtifactID, job.sha256)
+	return p.exec(ctx, `UPDATE sheet_recalculations SET state=?,reason=?,cells=?,kept=?,evaluated_by=?,updated_at=? WHERE page_id=? AND source_sha256=? AND state='pending'`,
+		state, reason, sheetRecalculationList(kept), len(kept), job.evaluator, tsformat.Format(time.Now()), job.scope.ArtifactID, job.sha256)
 }
 
 // sheetRecalculationList is the JSON a record keeps of the formulas without a result.
@@ -309,6 +354,14 @@ func (p *sheetRecalculations) recalculate(ctx context.Context, job sheetRecalcul
 	if job.known {
 		if err := possible(); err != nil {
 			return nil, err
+		}
+		// Only such a file is saved from while it waits, after "Edit anyway".
+		editing, err := p.savedInChat(ctx, job.scope, time.Now().Add(-sheetRecalculationQuiet))
+		if err != nil {
+			return nil, err
+		}
+		if editing {
+			return nil, errSheetRecalculationWait
 		}
 	}
 	var version int64
@@ -353,6 +406,16 @@ func (p *sheetRecalculations) recalculate(ctx context.Context, job sheetRecalcul
 	return written.Kept, quiesce.Do(ctx, func(ctx context.Context) error { return p.save(ctx, store, job, version, out, written, signed) })
 }
 
+// savedInChat reports whether a person saved the current version from a chat
+// after since.
+func (p *sheetRecalculations) savedInChat(ctx context.Context, scope mooring.EditLeaseScope, since time.Time) (saved bool, err error) {
+	err = p.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM artifact_version_heads h
+		JOIN craft_version_ops o ON o.workspace_id=h.workspace_id AND o.page_id=h.page_id AND o.version=h.latest_version
+		WHERE h.workspace_id=? AND h.page_id=? AND o.actor_kind='human' AND o.chat_id<>'' AND o.created_at>?)`,
+		scope.WorkspaceID, scope.ArtifactID, tsformat.Format(since)).Scan(&saved)
+	return saved, err
+}
+
 // signatureBroken reports whether a version with this file was already saved
 // over a signed one, so its signature does not match it any more.
 func (p *sheetRecalculations) signatureBroken(ctx context.Context, job sheetRecalculationJob) (broken bool, err error) {
@@ -394,10 +457,10 @@ func (p *sheetRecalculations) save(ctx context.Context, store *mooring.NativeSto
 		if len(written.Kept) > 0 {
 			state, reason = "incomplete", "functions"
 		}
-		_, err := tx.ExecContext(ctx, `INSERT INTO sheet_recalculations(page_id,source_sha256,workspace_id,state,reason,cells,kept,created_at,updated_at)
-			SELECT h.page_id,b.hash,h.workspace_id,?,?,?,?,?,?`+sheetHeadFile+` AND h.page_id=? AND h.workspace_id=?
-			ON CONFLICT(page_id,source_sha256) DO UPDATE SET state=excluded.state,reason=excluded.reason,cells=excluded.cells,kept=excluded.kept,updated_at=excluded.updated_at`,
-			state, reason, sheetRecalculationList(written.Kept), len(written.Kept), now, now, job.scope.ArtifactID, job.scope.WorkspaceID)
+		_, err := tx.ExecContext(ctx, `INSERT INTO sheet_recalculations(page_id,source_sha256,workspace_id,state,reason,cells,kept,evaluated_by,created_at,updated_at)
+			SELECT h.page_id,b.hash,h.workspace_id,?,?,?,?,?,?,?`+sheetHeadFile+` AND h.page_id=? AND h.workspace_id=?
+			ON CONFLICT(page_id,source_sha256) DO UPDATE SET state=excluded.state,reason=excluded.reason,cells=excluded.cells,kept=excluded.kept,evaluated_by=excluded.evaluated_by,updated_at=excluded.updated_at`,
+			state, reason, sheetRecalculationList(written.Kept), len(written.Kept), job.evaluator, now, now, job.scope.ArtifactID, job.scope.WorkspaceID)
 		if err != nil {
 			return err
 		}

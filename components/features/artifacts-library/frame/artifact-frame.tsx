@@ -15,7 +15,11 @@ import { KINDS, type ResolvedKind } from "../kinds"
 import { KindTile } from "../kind-tile"
 import { AccessGate } from "./access-gate"
 import { AgentDrawer, agentModes } from "./agent-drawer"
-import { FrameContext, type HeaderMenu, type SectionMeta } from "./frame-context"
+import { CreateSurface, CreateSurfaceBody, CreateSurfaceFooter, CreateSurfaceHeader } from "@/components/layout/create-surface"
+import { Input } from "@/components/ui/input"
+import { copyToClipboard } from "@/lib/clipboard"
+import { toast } from "@/lib/toast"
+import { FrameContext, type HeaderMenu, type HeaderRoom, type SectionMeta } from "./frame-context"
 import { statusInfo, STATUS_INFO_ICON, type FrameStatus } from "./status"
 import { COMMON_TABS, type FrameAction, type FrameCapabilities, type FrameLayout } from "./types"
 
@@ -87,6 +91,29 @@ function useFrameLayout(pinned: FrameLayout | undefined, panel: HTMLElement | nu
   if (pinned) return pinned
   if (inPanel) return measured
   return band === "phone" ? "phone" : band === "tablet" ? "tablet" : "desktop"
+}
+
+/** Touch controls are 44 px wide, so a touch row runs out of room sooner. */
+const HEADER_ROOM = { fine: { full: 720, short: 520 }, coarse: { full: 1024, short: 600 } } as const
+export const headerRoomFor = (width: number, touch: boolean): HeaderRoom => {
+  const edges = HEADER_ROOM[touch ? "coarse" : "fine"]
+  return width >= edges.full ? "full" : width >= edges.short ? "short" : "least"
+}
+
+/** Measured from the frame's own width, which is the header's: a docked list or a chat takes from both. */
+function useHeaderRoom(frame: HTMLElement | null): HeaderRoom {
+  const [room, setRoom] = React.useState<HeaderRoom>("full")
+  React.useLayoutEffect(() => {
+    if (!frame) return
+    const touch = typeof window.matchMedia === "function" ? window.matchMedia("(pointer: coarse)") : null
+    const measure = () => { if (frame.clientWidth > 0) setRoom(headerRoomFor(frame.clientWidth, touch?.matches === true)) }
+    measure()
+    touch?.addEventListener?.("change", measure)
+    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(measure)
+    observer?.observe(frame)
+    return () => { observer?.disconnect(); touch?.removeEventListener?.("change", measure) }
+  }, [frame])
+  return room
 }
 
 /** The chip and its popover: the one place that says who can do what right now. */
@@ -161,14 +188,20 @@ function FrameMenu({ name, actions }: { name: string; actions: FrameAction[] }) 
  * The one frame every artifact kind opens in: one header row (Artifacts ›
  * folder › kind tile + name, then status, version, who is here, the kind's
  * tools, Comments, Agent, "…" and one Share), a stage that starts right
- * under it and runs edge to edge, and one right drawer. A phone keeps the
- * name, "…" and Share. Slots float only for a kind's own editing tools. What shows
+ * under it and runs edge to edge, and one right drawer. The name keeps its
+ * room: a row too narrow for all of it moves the rest into "…" and a phone
+ * keeps the name, "…" and Share. Slots float only for a kind's own editing tools. What shows
  * comes from `caps` and from the drawer sections the body mounts. See FRAME.md.
  */
 export function ArtifactFrame({ name, kind, folder, trail, caps, onHome, href, onShare, presence, info, statusFoot, statusActions, signInHref, defaultDrawer = null, layout: pinned, panel, children }: ArtifactFrameProps) {
   const [panelNode, setPanelNode] = React.useState<HTMLElement | null>(null)
   const layout = useFrameLayout(pinned, panelNode, Boolean(panel))
   const phone = layout === "phone"
+  const [frameNode, setFrameNode] = React.useState<HTMLElement | null>(null)
+  const measuredRoom = useHeaderRoom(frameNode)
+  const headerRoom: HeaderRoom = phone ? "least" : measuredRoom
+  const short = headerRoom !== "full"
+  const least = headerRoom === "least"
   const [sections, setSections] = React.useState<ReadonlyMap<string, SectionMeta>>(new Map())
   const [targets, setTargets] = React.useState<ReadonlyMap<string, HTMLElement>>(new Map())
   const [slotLayer, setSlotLayer] = React.useState<HTMLElement | null>(null)
@@ -222,54 +255,60 @@ export function ArtifactFrame({ name, kind, folder, trail, caps, onHome, href, o
   const toggle = (tab: string) => setDrawer(current => (current === tab ? null : tab))
 
   const context = React.useMemo(() => ({
-    layout, slotLayer, topDock: { view: viewDock, output: outputDock }, headerDock: { version: versionDock, tools: toolsDock }, registerMenu, sections, register, target: (id: string) => targets.get(id) ?? null, openDrawer: setDrawer, drawerTab: open,
-  }), [layout, slotLayer, viewDock, outputDock, versionDock, toolsDock, registerMenu, sections, register, targets, open])
+    layout, headerRoom, slotLayer, topDock: { view: viewDock, output: outputDock }, headerDock: { version: versionDock, tools: toolsDock }, registerMenu, sections, register, target: (id: string) => targets.get(id) ?? null, openDrawer: setDrawer, drawerTab: open,
+  }), [layout, headerRoom, slotLayer, viewDock, outputDock, versionDock, toolsDock, registerMenu, sections, register, targets, open])
 
   const own = [...menus.values()].flatMap(menu => menu.actions)
   const ownComments = [...menus.values()].some(menu => menu.comments)
   const versionOpensHistory = [...menus.values()].some(menu => menu.history)
-  // Everything the header row does not show. A phone's row keeps only Share, so its drawer tabs are here too.
+  // Over plain HTTP, or with the clipboard refused, the link is shown to copy by hand.
+  const [linkToCopy, setLinkToCopy] = React.useState<string | null>(null)
+  const copyLink = async (link: string) => {
+    if (await copyToClipboard(link)) toast.success("Link copied")
+    else setLinkToCopy(link)
+  }
+  // Everything the header row does not show. A short row leaves the drawer's tabs to the menu, so the name keeps its room.
   const actions: FrameAction[] = ok ? [
-    ...(phone || ownComments ? tabs.filter(tab => phone ? tab.id !== "history" && tab.id !== "info" : tab.id === "comments").map(tab => ({ id: `tab-${tab.id}`, label: tab.id === "agent" ? "Ask an agent" : tab.label, icon: tab.icon, onSelect: () => setDrawer(tab.id) })) : []),
-    ...own.map((action, index) => index === 0 && (phone || ownComments) ? { ...action, separated: true } : action),
-    ...(href ? [{ id: "copy-link", label: "Copy link", icon: Link2, separated: own.length > 0 || phone || ownComments, onSelect: () => { void navigator.clipboard?.writeText(new URL(href, window.location.origin).toString()).catch(() => {}) } }] : []),
+    ...(short || ownComments ? tabs.filter(tab => short ? tab.id !== "history" && tab.id !== "info" : tab.id === "comments").map(tab => ({ id: `tab-${tab.id}`, label: tab.id === "agent" ? "Ask an agent" : tab.label, icon: tab.icon, onSelect: () => setDrawer(tab.id) })) : []),
+    ...own.map((action, index) => index === 0 && (short || ownComments) ? { ...action, separated: true } : action),
+    ...(href ? [{ id: "copy-link", label: "Copy link", icon: Link2, separated: own.length > 0 || short || ownComments, onSelect: () => { void copyLink(new URL(href, window.location.origin).toString()) } }] : []),
     ...(caps.actions ?? []).map((action, index) => index === 0 ? { ...action, separated: true } : action),
     ...(sections.has("history") ? [{ id: "history", label: "Version history", icon: History, onSelect: () => setDrawer("history"), separated: !(caps.actions?.length) }] : []),
     ...(tabs.some(tab => tab.id === "info") ? [{ id: "info", label: "Info", icon: Info, onSelect: () => setDrawer("info") }] : []),
   ] : []
 
-  const chip = ok && caps.status ? <StatusChip status={caps.status} compact={phone} actions={statusActions} foot={statusFoot} /> : null
+  const chip = ok && caps.status ? <StatusChip status={caps.status} compact={short} actions={statusActions} foot={statusFoot} /> : null
   const title = <FrameTitle name={name} kind={kind} restricted={caps.access === "denied"} fill={Boolean(panel)} />
   const known = caps.access === "ok" || caps.access === "denied"
   const path: FrameCrumb[] = trail?.length && ok ? (layout === "desktop" ? trail : trail.slice(-1)) : [{ label: ok && folder && layout === "desktop" ? folder : "All artifacts", onClick: onHome }]
   const crumbs = <span className="flex min-w-0 items-center gap-1.5">
-    {/* The way back on desktop and tablet: the path the artifact was opened from, or All artifacts. A narrow bar leaves the room to the name: the Artifacts link in the top bar leads back there. A phone has its back button. */}
-    {!phone && path.map((crumb, index) => <span key={`${crumb.label}-${index}`} className="hidden min-w-0 shrink-[9] items-center gap-1.5 @4xl/bar:flex">
+    {/* The way back on desktop and tablet: the path the artifact was opened from, or All artifacts. It gives way first, and a narrow bar leaves the room to the name: the Artifacts link in the top bar leads back there. A phone has its back button. */}
+    {!phone && path.map((crumb, index) => <span key={`${crumb.label}-${index}`} className="hidden min-w-0 shrink-[9] items-center gap-1.5 @lg/bar:flex">
       <button type="button" onClick={crumb.onClick} data-slot="frame-crumb"
         className="max-w-[16rem] truncate rounded-sm font-normal text-muted-foreground hover:text-foreground hover:underline focus-visible:outline-2 focus-visible:outline-primary">
         {crumb.label}
       </button><ChevronRight aria-hidden className="size-3.5 shrink-0 text-muted-foreground-soft" />
     </span>)}
     {known ? title : <span className="font-semibold">Artifact</span>}
-    {phone && chip}
+    {least && chip}
   </span>
   const headerButton = (id: string, label: string, Icon: typeof Bot) =>
     <Button key={id} type="button" variant="ghost" size="icon-sm" aria-label={label} title={label} aria-pressed={open === id} onClick={() => toggle(id)}
       className={cn("coarse:min-h-[44px] coarse:min-w-[44px]", open === id && "bg-primary/12 text-primary-hover")}>
       <Icon aria-hidden className="size-4" />
     </Button>
-  const share = onShare && <Button type="button" size={phone ? "icon-sm" : "sm"} aria-label="Share" title="Share" className="coarse:min-h-[44px] coarse:min-w-[44px]" onClick={onShare}>
-    <Share2 aria-hidden />{!phone && "Share"}
+  const share = onShare && <Button type="button" size={short ? "icon-sm" : "sm"} aria-label="Share" title="Share" className="coarse:min-h-[44px] coarse:min-w-[44px]" onClick={onShare}>
+    <Share2 aria-hidden />{!short && "Share"}
   </Button>
-  const headerActions = !ok ? undefined : phone ? <><FrameMenu name={name} actions={actions} />{share}</> : <>
+  const headerActions = !ok ? undefined : least ? <><FrameMenu name={name} actions={actions} />{share}</> : <>
     {chip}
     <div ref={setVersionDock} data-header-dock="version" className="flex shrink-0 items-center empty:hidden" />
-    {presence}
+    {!short && presence}
     <div ref={setToolsDock} data-header-dock="tools" className="flex shrink-0 items-center gap-0.5 empty:hidden" />
-    {kindTabs.map(tab => headerButton(tab.id, tab.label, tab.icon ?? Info))}
-    {sections.has("comments") && !ownComments && headerButton("comments", "Comments", MessageSquare)}
-    {hasAgent && headerButton("agent", "Agent", Bot)}
-    {sections.has("history") && !versionOpensHistory && headerButton("history", "History", History)}
+    {!short && kindTabs.map(tab => headerButton(tab.id, tab.label, tab.icon ?? Info))}
+    {!short && sections.has("comments") && !ownComments && headerButton("comments", "Comments", MessageSquare)}
+    {!short && hasAgent && headerButton("agent", "Agent", Bot)}
+    {!short && sections.has("history") && !versionOpensHistory && headerButton("history", "History", History)}
     <FrameMenu name={name} actions={actions} />
     {share}
   </>
@@ -279,7 +318,7 @@ export function ArtifactFrame({ name, kind, folder, trail, caps, onHome, href, o
 
   const header = panel ? <header data-slot="frame-panel-header" className="@container/bar flex shrink-0 items-center gap-1 border-b px-2 py-1.5 coarse:min-h-[44px]">
     {panel.covers && <Button type="button" variant="ghost" size="icon-sm" aria-label="Back to chat" title="Back to chat" onClick={panel.onClose} className="coarse:min-h-[44px] coarse:min-w-[44px]"><ArrowLeft aria-hidden className="size-4" /></Button>}
-    <div className="flex min-w-0 flex-1 items-center pl-1">{known ? title : <span className="font-semibold">Artifact</span>}{phone && chip}</div>
+    <div className="flex min-w-0 flex-1 items-center pl-1">{known ? title : <span className="font-semibold">Artifact</span>}{least && chip}</div>
     <div className="flex shrink-0 items-center gap-1">
       {headerActions}
       {panel.openHref && <Button asChild variant="ghost" size="icon-sm" className="coarse:min-h-[44px] coarse:min-w-[44px]">
@@ -292,7 +331,7 @@ export function ArtifactFrame({ name, kind, folder, trail, caps, onHome, href, o
   const frame = <>
     {header ?? <SubBar title="Artifacts" ariaLabel="Artifact" section={crumbs} sectionText={caps.access === "denied" ? "Restricted artifact" : known ? name : "Artifact"} actions={headerActions}
       leading={phone ? <Button data-phone-item type="button" variant="ghost" size="icon-sm" aria-label="All artifacts" onClick={onHome} className="coarse:min-h-[44px] coarse:min-w-[44px]"><ArrowLeft aria-hidden className="size-4" /></Button> : undefined} />}
-    <div data-artifact-frame={kind.kind} data-kind-mode={kind.mode} data-layout={layout} className="relative flex min-h-0 flex-1 overflow-hidden">
+    <div ref={setFrameNode} data-artifact-frame={kind.kind} data-kind-mode={kind.mode} data-layout={layout} data-header-room={headerRoom} className="relative flex min-h-0 flex-1 overflow-hidden">
       <div data-artifact-stage className="relative flex min-h-0 min-w-0 flex-1 flex-col">
         <div className="flex min-h-0 flex-1 flex-col overflow-auto">
           {ok ? children : <AccessGate access={caps.access as Exclude<typeof caps.access, "ok">} onHome={onHome} signInHref={signInHref} />}
@@ -327,5 +366,12 @@ export function ArtifactFrame({ name, kind, folder, trail, caps, onHome, href, o
   </>
   return <FrameContext.Provider value={context}>
     {panel ? <section ref={setPanelNode} aria-label="Artifact viewer" className="flex h-full w-full min-w-0 flex-col overflow-hidden bg-background">{frame}</section> : frame}
+    <CreateSurface open={linkToCopy !== null} onOpenChange={next => { if (!next) setLinkToCopy(null) }} size="sm">
+      <CreateSurfaceHeader icon={Link2} title="Copy link" description="This browser did not let the page copy it. Select the link and copy it." onClose={() => setLinkToCopy(null)} />
+      <CreateSurfaceBody>
+        <Input aria-label="Link to this artifact" readOnly value={linkToCopy ?? ""} onFocus={event => event.currentTarget.select()} />
+      </CreateSurfaceBody>
+      <CreateSurfaceFooter hint={null} onCancel={() => setLinkToCopy(null)} cancelLabel="Done" />
+    </CreateSurface>
   </FrameContext.Provider>
 }

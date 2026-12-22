@@ -1,6 +1,6 @@
 ---
 title: "Artifacts in chat"
-description: "Ask an agent for a Project from a chat, follow its versions on the artifact card, review and comment in the side viewer, and see who edits a document in the Craft lock bar."
+description: "Ask an agent for an App from a chat, follow its versions on the artifact card, review and comment in the side viewer, and see who edits a document in the Craft lock bar."
 icon: "message-square"
 stability: stable
 tag: Stable
@@ -22,11 +22,11 @@ default; everything else on this page is off by default. Each surface needs thes
 
 | Surface | Needs |
 | --- | --- |
-| **Create artifact project** in the composer | Workspace flag `artifact_projects`, on by default. A workspace manager can turn it off with `crewship feature-flag disable artifact_projects`; `CREWSHIP_ARTIFACT_PROJECTS_ENABLED=true` forces it on for every workspace. |
+| **+** › **New artifact…** › **App** in the composer | Workspace flag `artifact_projects`, on by default. A workspace manager can turn it off with `crewship feature-flag disable artifact_projects`; `CREWSHIP_ARTIFACT_PROJECTS_ENABLED=true` forces it on for every workspace. |
 | Progress cards, artifact cards and the side viewer | The workspace flag `artifact_projects`. |
 | Live data in an **App** on a card | Nothing more than the row above for the card itself. The data needs the workspace flag `artifact_dashboard_data`, on by default. |
 | **Slides** on a card | Nothing more. A deck whose format is not supported shows as **Artifact** with **Can't show this version here**. |
-| **+** › **New artifact** in the composer | The document engine on the instance: `CREWSHIP_DOCUMENTS_ENABLED=true` with its sockets (off by default; see [Private document engine](/configuration/environment#private-document-engine)). It offers **Word** only. |
+| **+** › **New artifact…** › **Word** in the composer | The document engine on the instance: `CREWSHIP_DOCUMENTS_ENABLED=true` with its sockets (off by default; see [Private document engine](/configuration/environment#private-document-engine)). |
 | **Saved documents** in a conversation | The document engine on the instance (`CREWSHIP_DOCUMENTS_ENABLED=true`, off by default). |
 | An agent creating or publishing an artifact | The workspace artifact policy must be on and list the agent's crew (workspace owner or admin); see [Turn on the artifact policy](#turn-on-the-artifact-policy). |
 | The Craft lock bar | Build-time `NEXT_PUBLIC_CHAT_CRAFT_LEASE=true` (the default production build sets it to `false`) and native Craft on the instance (`CREWSHIP_CRAFT_NATIVE_ENABLED=true`). |
@@ -44,33 +44,33 @@ The word appears in two places in a chat, and they are not the same:
 | Where | What it lists |
 | --- | --- |
 | Artifact cards in a conversation, and **Artifacts** in the left navigation | Versioned artifacts. A card shows an App or Slides that the agent created, published or restored with its artifact tools. Word documents the agent saved through the Docs backend are listed under **Saved documents** in the conversation instead of as cards. Versioned artifacts have versions, a shared version and access rules. This page is about these. |
-| **Artifacts** panel in the chat's right drawer (`⌘1` / `Ctrl+1`), headed **Artifacts**, with the subtitle "Documents and outputs for *agent*" | **Documents edited in this chat**, **Agent document access** (which points you to a document's **Share** menu), and **Output files**: PDFs, images, HTML, CSV and spreadsheets that the agent wrote to its `/output/<agent-slug>/` folder. The output files have no versions or sharing. See [Right drawer](/guides/chat-sessions#right-drawer) and [Files and output](/guides/files-and-output). |
+| The **Artifacts** tab of the chat's side panel (<kbd>Alt</kbd>+<kbd>1</kbd>, <kbd>⌥</kbd><kbd>1</kbd> on a Mac) | **Made in this chat** (sheets, and drafts while the agent works), **Shared with *agent*** (files the agent made or was given, such as PDFs, images and spreadsheets), and **Who can open what**, which holds the documents edited in this chat and the documents the agent can open. The files have no versions or sharing. See [Files and output](/guides/files-and-output). |
 
 When an agent writes a file to its output folder, it appears only under
-**Output files** in the right drawer. When an agent creates an App
+**Shared with *agent*** in the side panel. When an agent creates an App
 or Slides with its artifact tools, it appears as a card in the conversation and
 in the library.
 
-## Ask an agent for a Project
+## Ask an agent for an App
 
-You give the agent permission to create one Project for one message. The
+You give the agent permission to create one App for one message. The
 permission is not a setting and does not carry over to later messages.
 
 1. Open an agent session: **New chat** › **Chat with an agent**, or pick the
-   agent under **Agents** in the chat sidebar. The button is not offered in
-   group conversations, channels or direct messages with a person.
-2. In the composer, click **Create artifact project**. The button stays
-   pressed and the composer shows **Private project · Sharing requires your
-   approval**.
-3. Describe what the screens should contain and send the message. The button
-   is released once the message is sent.
+   agent under **Agents** in the chat sidebar. It is not offered in group
+   conversations, channels or direct messages with a person.
+2. In the composer, click **+**, then **New artifact…**, then **App**, and
+   pick a starter prompt. The message now carries **New App** with **Private
+   project · Sharing requires your approval**.
+3. Edit the text so it says what the screens should contain, and send the
+   message.
 
-Click **Create artifact project** again before sending to withdraw the
-permission. The agent creates a private Project owned by you. Nobody else sees
-it until you share a version.
+Remove the **New App** chip before sending to withdraw the permission. The
+agent creates a private App owned by you. Nobody else sees it until you share a
+version.
 
 If the agent's crew is not on the workspace artifact policy, the agent cannot
-create the Project, even when you allowed it.
+create the App, even when you allowed it.
 
 ### Turn on the artifact policy
 
@@ -90,16 +90,15 @@ artifacts, including crews already on the list. See
 
 ### Start a Word document from the composer
 
-When the instance runs the document engine (`CREWSHIP_DOCUMENTS_ENABLED`), the composer also shows a **+**
-button (**New artifact**). It lists **Word** with starter prompts such as "A
-partner brief from this chat". Click a starter prompt: it goes into the
-composer in front of any text you already typed, and **Create document** turns
-on for that message. Edit the text and send it.
+When the instance runs the document engine (`CREWSHIP_DOCUMENTS_ENABLED`),
+**+** › **New artifact…** also lists **Word**, with starter prompts such as
+"A partner brief from this chat". Click a starter prompt: it goes into the
+composer in front of any text you already typed, and the message carries **New
+Word**. Edit the text and send it.
 
-**Create document**, **Create artifact project** and their **New artifact**
-entries appear only to a member who may create artifacts: an Owner, Admin or
-Manager, or a member with the `page.create` capability. The server refuses the
-creation for anyone else.
+**New artifact…** entries appear only to a member who may create artifacts: an
+Owner, Admin or Manager, or a member with the `page.create` capability. The
+server refuses the creation for anyone else.
 
 ## Follow the agent's work
 
@@ -139,42 +138,49 @@ not be loaded, the card says **Couldn't load** and offers **Retry**.
 ## Review an artifact in the side viewer
 
 1. On an artifact card, click **Open**. The viewer opens to the right of the
-   conversation. On a phone it fills the screen and has **Back to chat**.
-2. The header shows the name, the kind and **Shared** or **Draft**.
-3. Use the version switch to move between **Latest · vN** and
-   **Shared · vN**. Owners see retained versions in **History**, with **View**
-   and **Restore as new version**; non-owner editors do not get that history.
-   An older version that is not the shared version shows **Back to latest**.
-4. If the Project has more than one screen, pick the screen in the screen
-   switch above the preview.
-5. To close the viewer, click **×** (on a phone, **Back to chat**). Focus
-   returns to the card that opened it.
+   conversation. On a phone it covers the chat and has **Back to chat**.
+2. An App opens in the same frame as in **Artifacts**. The header shows the
+   name, the status chip, the version, **Add a comment**, **Open full screen**,
+   the **…** menu, **Share** (if you may share it) and **Open in Artifacts**. A
+   narrow panel keeps the name, the chip, **…** and **Share**.
+3. Click the version (for example **v3 Latest**) to switch between **Latest**
+   and **Shared**, or to open **Version history**, where owners see retained
+   versions with **View** and **Restore as new version**. An older version that
+   is not the shared one shows **Back to latest**.
+4. If the App has more than one screen, choose **…** › **Page: …**.
+5. To close the viewer, click **Close viewer** (on a phone, **Back to chat**).
+   Focus returns to the card that opened it.
+
+A slide deck or a design system keeps its own layout: a **Shared** or
+**Draft** pill, a **Version** switch, **History**, a **Select** button and
+**Open in Artifacts** in the header and toolbar.
 
 The side pane shows one thing at a time. Opening a saved document in the same
 conversation replaces the artifact viewer, and the other way round.
 
-If you can edit the artifact, the toolbar also has **Edit source**, which opens
-the source editor. Only the owner gets **Share** (when the version you look at
-is not the shared one), **Restore as new version** and **Send to agent**; an
-editor who is not the owner sees none of them. **Share** asks for confirmation: "People with access will see vN. Later
+If you can edit an App, **…** also has **Edit source**, which opens the source
+view in Artifacts. Only the owner gets **Share** for a version, **Restore as
+new version** and **Send to agent**; an editor who is not the owner sees none
+of them. To share a version, click **Share**, then **Share vN…** under
+**Shared version**. The dialog asks: "People with access will see vN. Later
 versions stay private until you share them." Click **Share vN** to confirm.
 
 If the version has attached files, such as photos or PDFs, the confirmation says
 **Includes 3 attached files**; select it to see their names and sizes. Everyone
 who can open the artifact can download them. You can't share until the files are
-listed; if that fails, click **Try again**. The **Share** dialog in **Artifacts**
-shows the same list once you choose who to add.
+listed; if that fails, click **Try again**.
 
 ### Comment on a screen and send it to the agent
 
-1. In the viewer, click **Select** and click the part of the screen you want
+1. In the viewer, click **Add a comment** (**Select** for a slide deck) and click the part of the screen you want
    changed. Comments anchor to elements that have an id. A screen without any
    says so and suggests asking the agent to add them.
 2. Write the comment in the card that appears ("What should change here?").
 3. Click **Send to agent**. Crewship saves the comment and submits its task in
    this conversation. The viewer says **Comment sent to the agent** after
    delivery; this does not confirm that a run has started. Click **Save comment**
-   instead to keep the comment without requesting agent work.
+   instead to keep the comment without requesting agent work. The comments are
+listed under **Comments** (**…** › **Comments** in an App).
 
 **Send to agent** appears only to the owner, on a Project that an agent created
 in a chat. The **Comments for agent** list shows each comment with its state:
@@ -215,12 +221,11 @@ right to edit the document. Only one person or agent holds it at a time.
 The chat never takes the lease itself. Releasing the lease and saving a version
 happen in the editor. If the request cannot be sent, the bar says **Could not
 request edit**. Without the Craft lock bar, the document panel shows **Edit
-here** instead. **Open full editor** remains available with or without the
-bar. A handoff belongs to the requesting admission session: opening a new
+here** instead. **Open in Artifacts** is there with or without the bar. A handoff belongs to the requesting admission session: opening a new
 editor afterwards does not transfer that session’s lease. Request handoff
 from an already-open editor when you intend to edit.
 
 ## Related
 
-- [Chat & Sessions](/guides/chat-sessions): the chat itself, including the right drawer for output files.
+- [Chat & Sessions](/guides/chat-sessions): the chat itself, including the side panel.
 - [`crewship workspace artifact-policy set`](/cli/workspace#crewship-workspace-artifact-policy-set): which crews may create artifacts.

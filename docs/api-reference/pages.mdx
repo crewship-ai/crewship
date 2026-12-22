@@ -3612,6 +3612,12 @@ same selected manifest (never from file content, never from a name):
 | `interactive` | The manifest holds `interactive.json` and no `design-system.json` (and, while Slides is switched on, no `deck.json`) | `project`, even when a `dashboard.json` declares the app's data collections |
 | absent | Anything else | unchanged |
 
+Page lists also carry `artifact_has_data: true` when that selected version holds
+a valid `dashboard.json`, whatever its profile, so an interactive App with data
+can be told from one without. It follows the same rule for the version: the
+owner's latest, and only the shared one for everyone else. It is omitted
+otherwise, and while the Dashboard data backend is off.
+
 An interactive project is therefore an App, not a Dashboard, in the list, the
 `kind` catalog filter and the detail. The `kind` filter and `sort=kind` treat a
 design system as `design`, as the library shows it, while its `artifact_kind`

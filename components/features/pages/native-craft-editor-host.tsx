@@ -345,6 +345,8 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
  const [leaseWanted,setLeaseWanted]=React.useState<CraftAgentLeaseWanted>()
  React.useEffect(()=>{if(!leaseWanted)return;const t=setTimeout(()=>setLeaseWanted(undefined),Math.max(0,leaseWanted.until-Date.now()));return()=>clearTimeout(t)},[leaseWanted])
  const [legacySource,setLegacySource]=React.useState(false)
+ // Nothing was ever connected: the browser cannot open the editor, and the message says which one can.
+ const [browserUnsupported,setBrowserUnsupported]=React.useState(false)
  const downloadOriginalWorkbook=React.useRef<()=>void>(()=>{})
  const keepMine=React.useRef<((version:string,hash:string)=>boolean)>(undefined)
  // A save refused as moved is answered by a replay; only after 3 in a row does the conflict show.
@@ -379,7 +381,7 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
   setOpenedFile(undefined);setFidelityAsk(false);setFidelityLoss(null);setFidelityKept(false);fidelity.current={warnings:0,accepted:false}
   setOfferWithdrawn(false);setAccessCheck(false);setStateScope(identityKey);setReadVerified(false);setRetainedBuffer(false);setAuthEnded(false);setView(vacant);setRecoveries([]);setComparison(undefined);setProposals([]);setQuota(undefined);setApplicationId(undefined);setExporting(false);setExportNote(undefined);setExportRefused(undefined);setPublishedVersion(undefined);setHistoryKey(0);setSheetHistoryOpen(false);setOpenedVersion(undefined);setSavedVersion(undefined);setDirty(false);setOwnsEditor(false);setError(undefined);setAppOff(undefined);setMismatch(undefined);setSaveTrace(undefined);setLocalKept(true);setLabel('Connecting…')
   setRealtimeDetail(undefined);setPresenceNotice(undefined);setConflictOpen(undefined);setCompareFailed(false);setOffline(undefined);setResuming(false);setNetworkDown(typeof navigator!=='undefined'&&navigator.onLine===false);restoreRequest.current=undefined
-  setBusy(true);setConnectionRetired(false);setHandoffRequest(undefined);setAgentNotice(undefined);setAgentWorking(false);setTakeNotice(undefined);setLegacySource(false)
+  setBusy(true);setConnectionRetired(false);setHandoffRequest(undefined);setAgentNotice(undefined);setAgentWorking(false);setTakeNotice(undefined);setLegacySource(false);setBrowserUnsupported(false)
   const lifetime=new AbortController()
   // Replaced only by a fresh read admission after the server retires write (#4348).
   let client=createNativeDocumentClient({workspaceId,pageId,...(realtimeChatId?{chatId:realtimeChatId}:{}),...(lastClient.current?{previous:lastClient.current}:{})})
@@ -2047,7 +2049,7 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
    void loadProposals();proposalWatch=setInterval(()=>{if(viewNow.can_edit===true)void loadProposals()},5000)
   })().catch(cause=>{
    if(dead)return
-   if(cause instanceof EditorBrowserUnsupportedError){stop(EDITOR_BROWSER_REQUIREMENT);return}
+   if(cause instanceof EditorBrowserUnsupportedError){setBrowserUnsupported(true);stop(EDITOR_BROWSER_REQUIREMENT);return}
    if(cause instanceof WordProfileUnavailableError){
     stop('This Word document requires a WordCraft package that is unavailable on this server.')
     return
@@ -2238,9 +2240,9 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
  return <section className={editorHidden?'flex flex-col':'flex h-full min-h-[600px] flex-col'} aria-label={applicationId==='gridcraft'?'GridCraft workbook':'WordCraft document'}>
   {bar}
   {/* The frame keeps the lock controls in its status popover; the route and the chat's Files get them in the one status bar. */}
-  {placeLease&&!compact&&!realtimeSheet&&placeLease(<><NativeCraftLeaseBar variant="popover" view={view} self={humanId} mayEdit={mayEditLease} pending={busy} requested={leaseRequested} onAction={(action,body)=>control.current(action,body)} onStopAgent={()=>stopAgent.current()}/>{reacquire&&<HintTooltip hint={TAKE_OVER_HINT}><Button disabled={busy} onClick={()=>control.current('acquire',{})}>{LEASE_LABELS.acquire}</Button></HintTooltip>}{savedValues&&<p className="text-xs text-muted-foreground">{SAVED_VALUES_HINT}</p>}</>,leaseEdit,menu)}
+  {placeLease&&!compact&&!realtimeSheet&&placeLease(<><NativeCraftLeaseBar variant="popover" editElsewhere view={view} self={humanId} mayEdit={mayEditLease} pending={busy} requested={leaseRequested} onAction={(action,body)=>control.current(action,body)} onStopAgent={()=>stopAgent.current()}/>{savedValues&&<p className="text-xs text-muted-foreground">{SAVED_VALUES_HINT}</p>}</>,leaseEdit,menu)}
   {/* The frame's header says who edits and holds the menu, so there the row is drawn only for what the header cannot say: something was not saved. */}
-  {!compact&&!realtimeSheet&&(!placeLease||status.tone==='error'||quotaNote)&&statusBar}
+  {!compact&&!realtimeSheet&&!browserUnsupported&&(!placeLease||status.tone==='error'||quotaNote)&&statusBar}
   <NativeCraftAgentTaskStatus workspaceId={workspaceId} pageId={pageId} humanId={humanId} enabled={readVerified&&!retainedBuffer&&view.can_edit===true&&!connectionRetired} workId={agentWork}/>
   <NativeCraftAgentStart workspaceId={workspaceId} pageId={pageId} humanId={humanId} enabled={readVerified&&!retainedBuffer&&view.can_edit===true&&!connectionRetired&&applicationId!==undefined&&!hostBlocked&&!hostRetiring} holder={view.holder?.kind??null} onStarted={agentStarted} place={placeAgentStart}/>
   {publishedVersion&&<p className="px-3 py-2">Shared preview · version {publishedVersion}</p>}

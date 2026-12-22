@@ -396,7 +396,10 @@ type pageListWire struct {
 	ArtifactKind string `json:"artifact_kind,omitempty"`
 	// ArtifactProfile qualifies a project from the same selected manifest:
 	// "interactive" (an App that runs its own scripts) or "design_system".
-	ArtifactProfile       string `json:"artifact_profile,omitempty"`
+	ArtifactProfile string `json:"artifact_profile,omitempty"`
+	// ArtifactHasData: that same version declares data collections, also when
+	// it is interactive and ArtifactKind therefore stays "project".
+	ArtifactHasData       bool   `json:"artifact_has_data,omitempty"`
 	ArtifactSharedVersion int    `json:"artifact_shared_version,omitempty"`
 	HasWorkbook           bool   `json:"has_workbook,omitempty"`
 	HasMooring            bool   `json:"has_mooring,omitempty"`
@@ -937,7 +940,7 @@ func (h *PageHandler) pageListRow(row *pageIndexRow, folders map[string]*pageFol
 		PrivateAudience: rec.PrivateAudience,
 		HasSlides:       rec.HasSlides, SlidesSchema: rec.SlidesSchema,
 		ArtifactKind:    artifactSelectedMetadataKind(rec.ArtifactContentType, rec.ArtifactDashboardDeclaration, true, rec.ArtifactSelectedManifest, rec.ArtifactSlidesDeclaration, rec.ArtifactSlidesEnabled, rec.ArtifactProfile),
-		ArtifactProfile: rec.ArtifactProfile, ArtifactSharedVersion: rec.ArtifactSharedVersion,
+		ArtifactProfile: rec.ArtifactProfile, ArtifactHasData: artifactDeclaresData(rec.ArtifactContentType, rec.ArtifactDashboardDeclaration), ArtifactSharedVersion: rec.ArtifactSharedVersion,
 		NativeCraftApplication: rec.NativeCraftApplication, HasDocument: rec.HasDocument, HasWorkbook: rec.HasWorkbook, HasMooring: rec.HasMooring, HasCollaboration: rec.HasCollaboration, CollaborationFormat: rec.CollaborationFormat, HasProject: rec.HasProject, HasApplication: rec.HasApplication, PublicationVersion: rec.PublicationVersion,
 		ID:                  rec.ID,
 		Slug:                rec.Slug,

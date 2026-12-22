@@ -43,11 +43,12 @@ export function ArtifactPageContent({ workspaceId, pageId, onBack, onReport }: {
   const detail = usePage(workspaceId, slug)
   const frame = useArtifactFrame()
   const phone = frame?.layout === "phone"
+  const short = (frame?.headerRoom ?? "full") !== "full"
   const [running, setRunning] = React.useState(false)
   const size = usePreviewSize(phone)
   const stage = React.useRef<HTMLDivElement>(null)
   const fullScreen = useFullScreen(stage)
-  useFrameMenu("page", running ? [...(phone && fullScreen ? [{ id: "full-screen", label: "Open full screen", icon: Maximize2, onSelect: fullScreen }] : []), ...size.menu] : [])
+  useFrameMenu("page", running ? [...(short && fullScreen ? [{ id: "full-screen", label: "Open full screen", icon: Maximize2, onSelect: fullScreen }] : []), ...size.menu] : [])
   useKindReport(onReport, { status: running ? { key: "live", label: "Running", detail: `The application runs isolated on its own origin. ${capabilityNote(PAGE_APPLICATION_CAPABILITIES)}` } : pageStatus(detail.page?.panels?.map(panel => panel.snapshot.state)), canEdit: false, canWrite: detail.raw != null && detail.raw.can_edit !== false })
   const view = <PageView page={detail.page} slug={slug} loading={detail.loading} error={detail.error} notFound={detail.notFound}
     onBack={onBack} backLabel="All artifacts" workspaceId={workspaceId} live={detail.live} hosted />
@@ -60,6 +61,6 @@ export function ArtifactPageContent({ workspaceId, pageId, onBack, onReport }: {
         {loaded ? <PageApplicationView workspaceId={workspaceId} slug={slug} page={detail.raw} fallback={view} onAvailableChange={setRunning} /> : view}
       </div>
     </div>
-    {running && fullScreen && <ArtifactHeader place="tools"><ArtifactTool icon={Maximize2} label="Open full screen" onClick={fullScreen} /></ArtifactHeader>}
+    {running && fullScreen && !short && <ArtifactHeader place="tools"><ArtifactTool icon={Maximize2} label="Open full screen" onClick={fullScreen} /></ArtifactHeader>}
   </div>
 }

@@ -28,7 +28,7 @@ crewship doc <subcommand> [<slug|@artifact-id>] [flags]
 |---|---|---|---|
 | `CREWSHIP_DOCUMENTS_ENABLED=true` | Server startup | Off | Turns on the document service. While it is off, `doc status` reports `enabled: false` and `read`, `outline`, `patch`, `initialize`, `checkpoints` and `checkpoint` return `503 Docs are not enabled on this server`. |
 
-`doc create`, `doc draft` and the chat **Create document** control also need
+`doc create`, `doc draft` and the chat's **+** › **New artifact…** › **Word** also need
 the workspace's agent artifact policy to allow the crew
 (`crewship workspace artifact-policy show`).
 
@@ -728,8 +728,8 @@ With `-f json`, errors are printed as an `error` object with `message`,
 ## Requesting a document in chat
 
 With Document support and the workspace creation policy enabled, open a private
-agent chat without selecting an existing artifact. Select **Create document** in the
-composer, then describe what you want and send the message. For example, write
+agent chat without selecting an existing artifact. In the composer, click
+**+**, then **New artifact…**, then **Word**. Describe what you want and send the message. For example, write
 “Please draft a garden plan. Include three sections!” or “Napiš mi plán zahrady.”
 The request can use Czech or English, punctuation, and multiple lines.
 

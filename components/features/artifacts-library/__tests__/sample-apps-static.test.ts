@@ -17,8 +17,13 @@ describe("sample Apps without their code", () => {
   ] as const)("%s", async (name, data, ids, shown) => {
     vi.useFakeTimers()
     const html: string = art(name).files.find((file: { path: string }) => file.path === "index.html").content
-    const script = /<script>([\s\S]*?)<\/script>/.exec(html)![1]
-    document.body.innerHTML = html.replace(/<script>[\s\S]*?<\/script>/, "")
+    // Parsed apart from the page, so the App's own script is read but not run yet.
+    const app = new DOMParser().parseFromString(html, "text/html")
+    const scripts = [...app.querySelectorAll("script")]
+    expect(scripts).toHaveLength(1)
+    const script = scripts[0].textContent!
+    scripts[0].remove()
+    document.body.innerHTML = app.body.innerHTML
     const written = ids.map(text)
     expect(written.join(" ")).toContain(shown)
     expect(document.body.textContent).not.toContain("…")

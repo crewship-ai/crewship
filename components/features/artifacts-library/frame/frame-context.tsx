@@ -17,11 +17,18 @@ export interface SectionMeta {
 }
 
 export type HeaderPlace = "version" | "tools"
+/**
+ * How much the header row can hold beside the name, which comes first.
+ * `full`: every control. `short`: Edit, the version, the menu and Share; the
+ * rest is in the menu. `least` (always on a phone): the menu and Share.
+ */
+export type HeaderRoom = "full" | "short" | "least"
 /** What a body adds to the header's one menu. `history`: its version control opens History. `comments`: its own Comment tool opens Comments. */
 export interface HeaderMenu { actions: FrameAction[]; history?: boolean; comments?: boolean }
 
 interface FrameContextValue {
   layout: FrameLayout
+  headerRoom: HeaderRoom
   slotLayer: HTMLElement | null
   /** The phone's top row: view on the left, output on the right (see SLOT_POSITION). */
   topDock: { view: HTMLElement | null; output: HTMLElement | null }
@@ -39,12 +46,12 @@ interface FrameContextValue {
 export const FrameContext = React.createContext<FrameContextValue | null>(null)
 
 /** The open artifact's frame, for a body that needs its layout or drawer. Null outside a frame. */
-export function useArtifactFrame(): Pick<FrameContextValue, "layout" | "openDrawer" | "drawerTab"> | null {
+export function useArtifactFrame(): Pick<FrameContextValue, "layout" | "headerRoom" | "openDrawer" | "drawerTab"> | null {
   const frame = React.useContext(FrameContext)
-  return frame ? { layout: frame.layout, openDrawer: frame.openDrawer, drawerTab: frame.drawerTab } : null
+  return frame ? { layout: frame.layout, headerRoom: frame.headerRoom, openDrawer: frame.openDrawer, drawerTab: frame.drawerTab } : null
 }
 
-/** A body's control in the frame's one header row. A phone has no room for it: offer the same through `useFrameMenu`. */
+/** A body's control in the frame's one header row. A narrow row has no room for it (`headerRoom`): offer the same through `useFrameMenu`. */
 export function ArtifactHeader({ place, children }: { place: HeaderPlace; children: React.ReactNode }) {
   const host = React.useContext(FrameContext)?.headerDock[place]
   return host ? createPortal(children, host) : null

@@ -273,7 +273,7 @@ export function ArtifactDetail({ workspaceId, item, version, folders, onBack, fa
     statusFoot={docsPage && docs?.statusFoot ? docs.statusFoot : item.kind === "word" || item.kind === "sheet" ? CRAFT_LOCK_RULE : `${KINDS[resolved.kind].label}${item.sharedVersion ? ` · shared v${item.sharedVersion}` : ""}${item.ownerLabel ? ` · owned by ${item.ownerLabel}` : ""}`}
     info={<ArtifactInfo workspaceId={workspaceId} item={item} onShare={onShare} />}>
     {body}
-    {dialog === "share" && <ShareDialog workspaceId={workspaceId} item={item} versions={kindReport?.share} open onOpenChange={open => { if (!open) setDialog(null) }} />}
+    {dialog === "share" && <ShareDialog workspaceId={workspaceId} item={kindFrame?.sharedVersion === undefined ? item : { ...item, sharedVersion: kindFrame.sharedVersion || null }} versions={kindFrame ? kindFrame.share : kindReport?.share} open onOpenChange={open => { if (!open) setDialog(null) }} />}
     {dialog === "move" && <MoveToFolderDialog workspaceId={workspaceId} item={item} folders={folders} open
       onOpenChange={open => { if (!open) setDialog(null) }} onDone={() => setDialog(null)} />}
   </ArtifactFrame>

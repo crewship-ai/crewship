@@ -106,20 +106,21 @@ describe("kinds from the selected version's profile", () => {
     page({ slug: "showcase", name: "Showcase", artifact_kind: "project", artifact_profile: "interactive" } as Partial<WirePage>),
     page({ slug: "tokens", name: "Design system", artifact_kind: "project", artifact_profile: "design_system" } as Partial<WirePage>),
     page({ slug: "sales", name: "Sales", artifact_kind: "dashboard" }),
+    page({ slug: "template", name: "Template", artifact_kind: "project", artifact_profile: "interactive", artifact_has_data: true } as Partial<WirePage>),
     page({ slug: "site", name: "Site", artifact_kind: "project" }),
   ].map(toPageView))
   const only = (kinds: LibraryFilters["kinds"]) => applyFilters(profiled, { ...EMPTY_FILTERS, view: "all", kinds }).map(item => item.slug).sort()
 
   it("files every app under Apps and a design system under Designs; kind:dashboard finds the apps with data", () => {
-    expect(only(["app"])).toEqual(["sales", "showcase", "site"])
+    expect(only(["app"])).toEqual(["sales", "showcase", "site", "template"])
     expect(only(["design"])).toEqual(["tokens"])
     const search = (q: string) => applyFilters(profiled, { ...EMPTY_FILTERS, view: "all", q }).map(item => item.slug).sort()
-    expect(search("kind:dashboard")).toEqual(["sales"])
-    expect(search("kind:dashboards")).toEqual(["sales"])
-    expect(search("kind:dashboard kind:design")).toEqual(["sales", "tokens"])
-    expect(facetCounts(profiled, { ...EMPTY_FILTERS, view: "all" }).kinds).toEqual([["design", 1], ["app", 3]])
+    expect(search("kind:dashboard")).toEqual(["sales", "template"])
+    expect(search("kind:dashboards")).toEqual(["sales", "template"])
+    expect(search("kind:dashboard kind:design")).toEqual(["sales", "template", "tokens"])
+    expect(facetCounts(profiled, { ...EMPTY_FILTERS, view: "all" }).kinds).toEqual([["design", 1], ["app", 4]])
     expect(applyFilters(profiled, { ...EMPTY_FILTERS, view: "all", q: "kind:designs" }).map(item => item.slug)).toEqual(["tokens"])
-    expect(groupItems(profiled, "kind").map(group => [group.label, group.items.map(item => item.slug).sort()])).toEqual([["Apps", ["sales", "showcase", "site"]], ["Designs", ["tokens"]]])
+    expect(groupItems(profiled, "kind").map(group => [group.label, group.items.map(item => item.slug).sort()])).toEqual([["Apps", ["sales", "showcase", "site", "template"]], ["Designs", ["tokens"]]])
   })
 
   it("reads older storage words in a saved link as the kind they show as", () => {

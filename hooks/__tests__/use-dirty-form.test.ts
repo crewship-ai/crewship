@@ -1,3 +1,4 @@
+import { useLayoutEffect } from "react"
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest"
 import { renderHook, act, waitFor } from "@testing-library/react"
 
@@ -52,6 +53,19 @@ describe("useDirtyForm", () => {
     // Losing someone's half-typed text to a background poll is the worst
     // possible outcome here, so the draft wins until they save or cancel.
     expect(result.current.draft.name).toBe("half-typed n")
+    expect(result.current.isDirty).toBe(true)
+  })
+
+  // The first click on a card that has just appeared arrives before the form's
+  // own effect has run; a layout effect is that moment, every time.
+  it("keeps an edit made before its first effect ran", () => {
+    const { result } = renderHook(() => {
+      const form = useDirtyForm({ provider: "" })
+      const { set } = form
+      useLayoutEffect(() => { set("provider", "anthropic") }, [set])
+      return form
+    })
+    expect(result.current.draft.provider).toBe("anthropic")
     expect(result.current.isDirty).toBe(true)
   })
 

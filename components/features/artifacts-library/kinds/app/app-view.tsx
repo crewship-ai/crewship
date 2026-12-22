@@ -59,9 +59,9 @@ function AppWithData({ workspaceId, ...props }: AppViewProps & { workspaceId: st
   return <AppStage {...props} data={useAppData(workspaceId, props.parts)} />
 }
 
-/** The chip of an app with data: the data's state, then what is true of the app itself. Its data needing attention comes before a page that cannot run. */
+/** The chip of an app with data: the data's state, then what is true of the app itself. A page that cannot run shows none of its data, so the chip says nothing about it; Sources still does. */
 function withData(own: FrameStatus | null, inert: boolean, viewingOld: boolean, { status, pending }: AppData): FrameStatus | null {
-  if (inert && (!status || status.key === "live" || status.key === "fixed")) return own
+  if (inert) return own
   if (!status) return pending ? null : own
   // The data's own line already names an older version.
   return own?.detail && !viewingOld ? { ...status, detail: `${status.detail ?? ""} ${own.detail}`.trim() } : status

@@ -81,7 +81,7 @@ describe("Slides in the artifact frame", () => {
     expect(within(slot("viewport")).getAllByRole("button").map(button => button.getAttribute("aria-label"))).toEqual(["Zoom out", "Fit the slide", "Zoom in"])
     expect(within(slot("nav")).getAllByRole("button").map(button => button.getAttribute("aria-label"))).toEqual(["Speaker notes", "All slides", "Hide filmstrip"])
     expect(within(slot("nav")).getByText("1 / 2")).toBeInTheDocument()
-    expect(report).toHaveBeenLastCalledWith({ canEdit: true, version: 2, status: expect.objectContaining({ key: "saved", label: "Saved · v2" }) })
+    expect(report).toHaveBeenLastCalledWith({ canEdit: true, version: 2, share: { latest: 2, shared: 1, shown: 2 }, sharedVersion: 1, status: expect.objectContaining({ key: "saved", label: "Saved · v2" }) })
   })
 
   it("moves with the filmstrip, shows notes and the grid, and hides the filmstrip", async () => {
@@ -122,7 +122,7 @@ describe("Slides in the artifact frame", () => {
   it("lets a reader read comments but not write, and offers no Restore or Share", async () => {
     state.snapshot = snapshot({ can_write: false, can_comment: false, can_restore: false, can_share: false, versions: [], comments: [{ id: "c1", version: 2, path: "slides/intro.html", selector: "#title", quote: "Revenue", text: "Bigger title" }] })
     await mount()
-    expect(report).toHaveBeenLastCalledWith({ canEdit: false, version: 2, status: expect.objectContaining({ key: "readonly" }) })
+    expect(report).toHaveBeenLastCalledWith({ canEdit: false, version: 2, share: undefined, sharedVersion: 1, status: expect.objectContaining({ key: "readonly" }) })
     fireEvent.click(screen.getByRole("button", { name: "Comments" }))
     expect(screen.getByText("Bigger title")).toBeInTheDocument()
     expect(screen.queryByRole("textbox", { name: "Comment on the slide" })).toBeNull()

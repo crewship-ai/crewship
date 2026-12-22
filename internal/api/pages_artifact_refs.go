@@ -204,7 +204,8 @@ func (h *PageHandler) admitArtifactRefs(ctx context.Context, receipt *chataudien
 	return tx.Commit()
 }
 
-// Advance only over a complete run-attributed journal for this human and chat.
+// Advance only over a complete run-attributed journal for this human and chat,
+// and over the server's own recalculations, which change nothing a person allowed.
 // The referenced prior run had its own consent; today's receipt is still
 // revalidated by admission, and the new message records the current head.
 func sheetConsentFollowsAgentWrites(ctx context.Context, tx *sql.Tx, receipt *chataudience.Receipt, page string, seen, head int64) (bool, error) {
@@ -226,7 +227,13 @@ WHERE o.workspace_id=? AND o.page_id=? AND o.version>? AND o.version<=? AND o.ba
  AND r.consent_version>0 AND r.consent_version<=o.base_version`,
 		receipt.WorkspaceID, page, seen, head, receipt.AgentID, receipt.ChatID, receipt.UserID,
 		receipt.MemberID, receipt.MemberRevision, receipt.ChatGeneration, receipt.ChatRevision, receipt.UserAuthorityRevision).Scan(&proved)
-	return proved == head-seen, err
+	if err != nil {
+		return false, err
+	}
+	var recalculated int64
+	err = tx.QueryRowContext(ctx, `SELECT count(*) FROM artifact_versions v WHERE v.workspace_id=? AND v.page_id=? AND v.version>? AND v.version<=? AND `+craftRecalculatedVersion,
+		receipt.WorkspaceID, page, seen, head).Scan(&recalculated)
+	return proved+recalculated == head-seen, err
 }
 
 // delegableViewer is what a human may hand to an agent: their reach as an

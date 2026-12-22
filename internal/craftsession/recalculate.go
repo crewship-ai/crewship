@@ -12,10 +12,12 @@ import (
 const recalculateBlock = 5000
 
 // Recalculate calculates every formula of a workbook file and returns the file
-// with the results its report asks for. It uses a worker of its own, which ends
+// with the results its report asks for. A formula that computed rejects, and
+// every formula that reads its result, counts as not calculated whatever the
+// engine answers (sheetresults.Uncalculated). It uses a worker of its own, which ends
 // with the call: the only way to stop a calculation is to end its process, so a
 // ctx that ends does exactly that.
-func (m *Manager) Recalculate(ctx context.Context, file []byte, report sheetresults.Report) ([]byte, sheetresults.Written, error) {
+func (m *Manager) Recalculate(ctx context.Context, file []byte, report sheetresults.Report, computed func(formula string, namesComputed bool) bool) ([]byte, sheetresults.Written, error) {
 	session, release, err := m.Acquire(ctx, "recalculate", func() ([]byte, error) { return file, nil })
 	if err != nil {
 		return nil, sheetresults.Written{}, err
@@ -54,8 +56,24 @@ func (m *Manager) Recalculate(ctx context.Context, file []byte, report sheetresu
 			}
 		}
 	}
+	asked := map[cell]bool{}
+	for _, sheet := range report.Sheets {
+		for _, ref := range sheet.Cells {
+			asked[cell{sheet.Name, ref}] = true
+		}
+	}
+	uncalculated, err := sheetresults.Uncalculated(ctx, file, computed, func(sheet, ref string) bool {
+		v, ok := results[cell{sheet, ref}]
+		return asked[cell{sheet, ref}] && (!ok || v.Kind == sheetresults.Unknown)
+	})
+	if err != nil {
+		return nil, sheetresults.Written{}, err
+	}
 	return sheetresults.Write(file, func(sheet, ref string) (sheetresults.Value, bool) {
 		v, ok := results[cell{sheet, ref}]
+		if ok && uncalculated(sheet, ref) {
+			v = sheetresults.Value{Kind: sheetresults.Unknown}
+		}
 		return v, ok
 	})
 }

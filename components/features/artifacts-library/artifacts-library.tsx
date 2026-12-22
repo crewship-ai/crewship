@@ -509,8 +509,8 @@ export function ArtifactsLibrary({ workspaceId, item, version, bySlug, onSelect,
     const blank = inView(items, "empty", personal).length
     content = <PageEmpty icon={Library} title="No artifacts yet"
       description={blank
-        ? `${blank === 1 ? "1 blank item is" : `${blank} blank items are`} in Empty. Ask an agent in Chat to make a project or a dashboard, or start a document here.`
-        : "Ask an agent in Chat to make a project or a dashboard, or start a document here."}
+        ? `${blank === 1 ? "1 blank item is" : `${blank} blank items are`} in Empty. Ask an agent in Chat to make an app or a document, or start a document here.`
+        : "Ask an agent in Chat to make an app or a document, or start a document here."}
       primary={newEntries.length ? { label: "New artifact", icon: Plus, onClick: () => setNewKind(null) } : undefined}
       secondary={blank ? { label: `Show empty (${blank})`, onClick: () => setFilters({ ...EMPTY_FILTERS, view: "empty" }) } : undefined} />
   } else if (serverParams && catalogWindow.loading) {

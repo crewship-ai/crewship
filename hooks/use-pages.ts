@@ -156,6 +156,7 @@ export interface WirePage {
   artifact_kind?: string
   /** What the selected project version is beyond its kind: an interactive App or a design system (#5152). */
   artifact_profile?: string
+  artifact_has_data?: boolean
   /** The version shared with readers; absent when nothing is shared. */
   artifact_shared_version?: number
   has_mooring?: boolean
@@ -532,6 +533,8 @@ export interface PageView {
   artifactKind?: "project" | "word" | "sheet" | "dashboard" | "slides" | "design" | "file"
   /** From the same selected manifest as `artifactKind`: an App that runs its own scripts, or a design system. */
   artifactProfile?: "interactive" | "design_system"
+  /** The version this person may open declares data collections. */
+  artifactHasData?: boolean
   /** The version readers see; undefined when nothing is shared. */
   artifactSharedVersion?: number
   hasMooring?: boolean
@@ -694,6 +697,7 @@ export function toPageView(raw: WirePage): PageView {
     ...(isCraftApp(raw.native_craft_application) ? { nativeCraftApplication: raw.native_craft_application } : {}),
     ...(raw.artifact_kind === "project" || raw.artifact_kind === "word" || raw.artifact_kind === "sheet" || raw.artifact_kind === "dashboard" || raw.artifact_kind === "slides" || raw.artifact_kind === "design" || raw.artifact_kind === "file" ? { artifactKind: raw.artifact_kind } : {}),
     ...(raw.artifact_profile === "interactive" || raw.artifact_profile === "design_system" ? { artifactProfile: raw.artifact_profile } : {}),
+    ...(raw.artifact_has_data === true ? { artifactHasData: true } : {}),
     ...(Number.isSafeInteger(raw.artifact_shared_version) && raw.artifact_shared_version! > 0 ? { artifactSharedVersion: raw.artifact_shared_version } : {}),
     hasMooring: raw.has_mooring === true,
     hasCollaboration: raw.has_collaboration === true,

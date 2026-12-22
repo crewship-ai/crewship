@@ -37,6 +37,7 @@ vi.mock("@/components/features/chat/chat-panel", async () => {
 })
 
 import { ChatClient } from "../chat-client"
+import { composerDraftKey, useComposerStore } from "@/stores/composer-store"
 import { keepAskDraft, takeAskDraft } from "@/components/features/chat/ask-draft"
 
 const riley = { id: "a-riley", name: "Riley", slug: "riley", status: "IDLE", crew_id: "c1" }
@@ -63,6 +64,7 @@ beforeEach(() => {
   session.value = SIGNED_IN
   warning.mockReset()
   mounted.length = 0
+  useComposerStore.setState({ drafts: {}, pageContexts: {} })
   keepAskDraft("k-1", "What is this?", "me")
   threads = { "a-riley": [chat("colleague", 25, COLLEAGUE), chat("mine", 20)], "a-morgan": [] }
   window.history.replaceState = vi.fn()
@@ -200,4 +202,32 @@ it("keeps the question until the person has signed in again", async () => {
   await settle()
   expect(warning).not.toHaveBeenCalled()
   expect(takeAskDraft("k-1", "me")).toEqual({ text: "What is this?" })
+})
+
+// An unsent question and its artifact are one draft: losing the artifact would
+// send it as an ordinary message, no longer held to reading.
+it("keeps the artifact with its unsent question while a colleague's chat is open", async () => {
+  open("/chat/morgan", `new=1&${ASK}`)
+  const asked = (await panel()).dataset.session!
+  threads["a-morgan"] = [...(threads["a-morgan"] ?? []), chat(asked, 28)]
+  fireEvent.click(await screen.findByRole("button", { name: "colleague" }))
+  const other = (await panel()).dataset
+  expect([other.session, other.page ?? "", other.initial ?? ""]).toEqual(["colleague", "", ""])
+  const store = useComposerStore.getState()
+  expect(store.pageContexts[composerDraftKey("me", asked)]).toEqual({ slug: "header-app", version: 3 })
+  expect(store.drafts[composerDraftKey("me", asked)]).toBe("What is this?")
+})
+
+it("gives an unsent question its artifact back after a reload, and only to its author", async () => {
+  useComposerStore.getState().setPageContext(composerDraftKey("me", "mine"), { slug: "header-app", version: 3 })
+  open("/chat/riley", "?session=mine")
+  expect((await panel()).dataset).toMatchObject({ session: "mine", page: "header-app", version: "3" })
+  expect(window.location.search).not.toContain("header-app")
+})
+
+it("shows nobody else's artifact in the same chat", async () => {
+  useComposerStore.getState().setPageContext(composerDraftKey("someone-else", "mine"), { slug: "header-app", version: 3 })
+  open("/chat/riley", "?session=mine")
+  const p = await panel()
+  expect([p.dataset.session, p.dataset.page ?? ""]).toEqual(["mine", ""])
 })
