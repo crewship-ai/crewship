@@ -32,6 +32,7 @@ type showcaseKnobs struct {
 	flagStatus             int            // override PUT; 0 = 200
 	artifactStatus         map[string]int // slug -> create refusal
 	dataStatus             int            // data batch POST; 0 = 200
+	shareStatus            int            // artifact share; 0 = 200
 	designStatus           int            // design create; 0 = 201
 	designOpsStatus        int            // design operations; 0 = 200
 	docs                   bool           // documents/status enabled (Docs mirrors); their own tests turn it on
@@ -45,6 +46,8 @@ type fakeShowcasePage struct {
 	panels   int
 	data     map[string]int
 	nodes    int
+	shared   bool
+	readers  string
 }
 
 type fakeShowcaseFlag struct {
@@ -255,6 +258,22 @@ func (s *showcaseServer) handler(t *testing.T) http.Handler {
 					t.Errorf("data batch %s over existing documents", path)
 				}
 				p.data[coll] = len(batch.Documents)
+				reply(200, map[string]any{})
+			case r.Method == "POST" && tail == "artifact/share":
+				if k.shareStatus != 0 {
+					refuse(k.shareStatus)
+					return
+				}
+				if !p.artifact || string(bytes.TrimSpace(raw)) != `{"base_version":1,"version":1}` {
+					t.Errorf("share %s: %s", slug, raw)
+				}
+				p.shared = true
+				reply(200, map[string]any{"shared_version": 1})
+			case r.Method == "PUT" && tail == "grants":
+				if !p.shared {
+					t.Errorf("%s opened to readers before a version is shared", slug)
+				}
+				p.readers = string(bytes.TrimSpace(raw))
 				reply(200, map[string]any{})
 			case r.Method == "GET" && tail == "design":
 				reply(200, map[string]any{"can_edit": true, "nodes": make([]map[string]any, p.nodes)})
@@ -759,4 +778,46 @@ func TestRunSeed_SkipShowcaseGatesThePhase(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestSeedShowcaseSharesOnlyTheSamplesItCreates(t *testing.T) {
+	s := newShowcaseServer(showcaseKnobs{})
+	mine := seeddata.ShowcaseArtifacts[0].Slug
+	s.pages[mine] = &fakeShowcasePage{artifact: true, data: map[string]int{"pipeline": 3}}
+	runShowcase(t, s)
+	for _, a := range seeddata.ShowcaseArtifacts {
+		p := s.pages[a.Slug]
+		if a.Slug == mine {
+			if p.shared || p.readers != "" {
+				t.Errorf("%s was there before and got shared", a.Slug)
+			}
+			continue
+		}
+		if !p.shared || p.readers != `{"subject_type":"workspace","subject":"","level":"read"}` {
+			t.Errorf("%s: shared %v, readers %s", a.Slug, p.shared, p.readers)
+		}
+	}
+}
+
+func TestSeedShowcaseKeepsASampleItCouldNotShare(t *testing.T) {
+	s := newShowcaseServer(showcaseKnobs{shareStatus: 403})
+	out := runShowcase(t, s)
+	slug := seeddata.ShowcaseArtifacts[0].Slug
+	if p := s.pages[slug]; p == nil || p.shared || p.readers != "" {
+		t.Fatalf("%s: %+v", slug, p)
+	}
+	if !strings.Contains(out, slug+": created, but not shared with the workspace") {
+		t.Fatalf("the refusal is silent: %s", out)
+	}
+}
+
+func runShowcase(t *testing.T, s *showcaseServer) string {
+	t.Helper()
+	srv := httptest.NewServer(s.handler(t))
+	defer srv.Close()
+	var out bytes.Buffer
+	if _, err := seedShowcase(t.Context(), cli.NewClient(srv.URL, "tok", showcaseTestWS), &out); err != nil {
+		t.Fatal(err)
+	}
+	return out.String()
 }

@@ -425,10 +425,26 @@ func seedShowcaseArtifact(client *cli.Client, out io.Writer, item seeddata.Showc
 		fmt.Fprintf(out, "  = %s: skipped (%s artifacts unavailable: %v)\n", item.Slug, item.Kind, err)
 		return showcaseUnavailable
 	}
-	if _, failed := seedShowcaseArtifactData(client, out, item, false); failed {
+	_, failed := seedShowcaseArtifactData(client, out, item, false)
+	seedShowcaseShareArtifact(client, out, item.Slug)
+	if failed {
 		return showcaseIncomplete
 	}
 	return showcaseCreated
+}
+
+// seedShowcaseShareArtifact lets the whole workspace read version 1 of a sample
+// this run created. A sample that was there before keeps the sharing its owner
+// chose. A refusal leaves the sample private to its owner and fails nothing.
+func seedShowcaseShareArtifact(client *cli.Client, out io.Writer, slug string) {
+	base := "/api/v1/pages/" + pagePathEscape(slug)
+	_, _, err := seedShowcasePost(client, base+"/artifact/share", map[string]int{"base_version": 1, "version": 1})
+	if err == nil {
+		err = teamSeedJSON(client, "PUT", base+"/grants", pageGrantWriteBody{SubjectType: "workspace", Level: "read"}, nil)
+	}
+	if err != nil {
+		fmt.Fprintf(out, "  ! %s: created, but not shared with the workspace (%v); its owner can share it\n", slug, err)
+	}
 }
 
 // seedShowcaseArtifactData writes each declared batch. With onlyIfEmpty it

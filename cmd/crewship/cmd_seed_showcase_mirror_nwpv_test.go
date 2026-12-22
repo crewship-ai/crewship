@@ -290,7 +290,7 @@ func TestMirrorNwpv_SeedIsIdempotent(t *testing.T) {
 	t.Parallel()
 	def := mirrorNwpvDef(t)
 	var mu sync.Mutex
-	exists := false
+	exists, shares := false, 0
 	var posts []map[string]json.RawMessage
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		raw, _ := io.ReadAll(r.Body)
@@ -317,6 +317,9 @@ func TestMirrorNwpv_SeedIsIdempotent(t *testing.T) {
 			exists = true
 			w.WriteHeader(201)
 			_, _ = w.Write([]byte(`{"version":1}`))
+		case r.Method == "POST" && r.URL.Path == "/api/v1/pages/"+def.Slug+"/artifact/share", r.Method == "PUT" && r.URL.Path == "/api/v1/pages/"+def.Slug+"/grants":
+			shares++
+			_, _ = w.Write([]byte(`{}`))
 		default:
 			t.Errorf("unexpected %s %s", r.Method, r.URL.Path)
 			w.WriteHeader(500)
@@ -332,6 +335,9 @@ func TestMirrorNwpv_SeedIsIdempotent(t *testing.T) {
 	}
 	if len(posts) != 1 {
 		t.Fatalf("%d creates, want 1", len(posts))
+	}
+	if shares != 2 {
+		t.Fatalf("%d sharing requests, want one share and one grant", shares)
 	}
 	var slug, name string
 	_ = json.Unmarshal(posts[0]["slug"], &slug)

@@ -57,12 +57,17 @@ func (rig contentPreviewRig) save(t *testing.T, base int64, content []byte) {
 	}
 }
 
-func (rig contentPreviewRig) get(t *testing.T, ctx context.Context) (int, contentPreviewResponse) {
-	t.Helper()
+func (rig contentPreviewRig) raw(ctx context.Context) *httptest.ResponseRecorder {
 	r := httptest.NewRequest(http.MethodGet, "/api/v1/pages/@native-page/preview", nil).WithContext(ctx)
 	r.SetPathValue("slug", "@native-page")
 	w := httptest.NewRecorder()
 	rig.d.contentPreview(w, r)
+	return w
+}
+
+func (rig contentPreviewRig) get(t *testing.T, ctx context.Context) (int, contentPreviewResponse) {
+	t.Helper()
+	w := rig.raw(ctx)
 	if got := w.Header().Get("Cache-Control"); got != "private, no-store" {
 		t.Fatalf("Cache-Control %q", got)
 	}
