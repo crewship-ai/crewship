@@ -184,6 +184,8 @@ type sheetRecalculationJob struct {
 	// known: the file has formulas nobody could calculate, so reading it again
 	// before there is a chance to calculate it finds nothing new.
 	known bool
+	// asked: a person asked for this calculation, see sheetAsked.
+	asked bool
 }
 
 // drain works through what is pending, one Sheet after another. One that was
@@ -192,9 +194,9 @@ type sheetRecalculationJob struct {
 func (p *sheetRecalculations) drain(ctx context.Context) error {
 	for ctx.Err() == nil {
 		var job sheetRecalculationJob
-		err := p.db.QueryRowContext(ctx, `SELECT workspace_id,page_id,source_sha256,attempts,cells<>'[]' FROM sheet_recalculations
+		err := p.db.QueryRowContext(ctx, `SELECT workspace_id,page_id,source_sha256,attempts,cells<>'[]',reason='`+sheetAsked+`' FROM sheet_recalculations
 			WHERE state='pending' AND (attempts=0 AND (updated_at=created_at OR updated_at<=?) OR updated_at<=?) ORDER BY updated_at LIMIT 1`,
-			tsformat.Format(time.Now().Add(-sheetRecalculationWait)), tsformat.Format(time.Now().Add(-sheetRecalculationRetry))).Scan(&job.scope.WorkspaceID, &job.scope.ArtifactID, &job.sha256, &job.attempts, &job.known)
+			tsformat.Format(time.Now().Add(-sheetRecalculationWait)), tsformat.Format(time.Now().Add(-sheetRecalculationRetry))).Scan(&job.scope.WorkspaceID, &job.scope.ArtifactID, &job.sha256, &job.attempts, &job.known, &job.asked)
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil
 		}
@@ -213,6 +215,7 @@ var (
 	errSheetRecalculationWait    = errors.New("the Sheet cannot be recalculated now")
 	errSheetRecalculationInvalid = errors.New("the recalculated workbook is not valid")
 	errSheetRecalculationPanic   = errors.New("recalculation panicked")
+	errSheetRecalculationSigned  = errors.New("the workbook is signed and nobody asked to calculate it")
 )
 
 func (p *sheetRecalculations) process(ctx context.Context, job sheetRecalculationJob) error {
@@ -252,6 +255,8 @@ func (p *sheetRecalculations) process(ctx context.Context, job sheetRecalculatio
 		return p.exec(ctx, `UPDATE sheet_recalculations SET attempts=? WHERE page_id=? AND source_sha256=? AND state='pending'`, job.attempts, job.scope.ArtifactID, job.sha256)
 	case errors.Is(err, artifacts.ErrStorageQuota), errors.Is(err, artifacts.ErrVersionQuota):
 		return p.finish(ctx, job, "failed", "storage", nil)
+	case errors.Is(err, errSheetRecalculationSigned):
+		return p.finish(ctx, job, "failed", sheetSigned, nil)
 	case errors.Is(err, sheetresults.ErrUnreadable):
 		return p.finish(ctx, job, "failed", "unreadable", nil)
 	case errors.Is(err, errSheetRecalculationPanic), errors.Is(err, errSheetRecalculationInvalid), errors.Is(err, mooring.ErrNativeValidation), errors.Is(err, mooring.ErrInvalid):
@@ -320,6 +325,18 @@ func (p *sheetRecalculations) recalculate(ctx context.Context, job sheetRecalcul
 	if err != nil || !report.Needed() {
 		return nil, err
 	}
+	signed := craftWorkbookSigned(file)
+	if signed && !job.asked {
+		// Results written into the file end its signature. Only a person decides
+		// that; once somebody changed the workbook there is no signature to keep.
+		broken, err := p.signatureBroken(ctx, job)
+		if err != nil {
+			return nil, err
+		}
+		if !broken {
+			return nil, errSheetRecalculationSigned
+		}
+	}
 	if err := possible(); err != nil {
 		return nil, err
 	}
@@ -333,7 +350,18 @@ func (p *sheetRecalculations) recalculate(ctx context.Context, job sheetRecalcul
 	if left, err := sheetresults.Scan(out); err != nil || left.Needed() && len(written.Kept) == 0 {
 		return nil, errSheetRecalculationInvalid
 	}
-	return written.Kept, quiesce.Do(ctx, func(ctx context.Context) error { return p.save(ctx, store, job, version, out, written) })
+	return written.Kept, quiesce.Do(ctx, func(ctx context.Context) error { return p.save(ctx, store, job, version, out, written, signed) })
+}
+
+// signatureBroken reports whether a version with this file was already saved
+// over a signed one, so its signature does not match it any more.
+func (p *sheetRecalculations) signatureBroken(ctx context.Context, job sheetRecalculationJob) (broken bool, err error) {
+	err = p.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM craft_version_signature_breaks s
+		JOIN artifact_versions v ON v.workspace_id=s.workspace_id AND v.page_id=s.page_id AND v.version=s.version
+		JOIN json_each(v.manifest_json,'$.files') f ON f.key=json_extract(v.manifest_json,'$.entry_point')
+		WHERE s.workspace_id=? AND s.page_id=? AND json_extract(f.value,'$.hash')=?)`,
+		job.scope.WorkspaceID, job.scope.ArtifactID, job.sha256).Scan(&broken)
+	return broken, err
 }
 
 func (p *sheetRecalculations) store(application craftNativeApplication) *mooring.NativeStore {
@@ -347,7 +375,7 @@ func (p *sheetRecalculations) store(application craftNativeApplication) *mooring
 	return mooring.NewNativeStore(p.db, cfg)
 }
 
-func (p *sheetRecalculations) save(ctx context.Context, store *mooring.NativeStore, job sheetRecalculationJob, base int64, file []byte, written sheetresults.Written) error {
+func (p *sheetRecalculations) save(ctx context.Context, store *mooring.NativeStore, job sheetRecalculationJob, base int64, file []byte, written sheetresults.Written, signed bool) error {
 	message := fmt.Sprintf("Recalculated automatically (%d results changed)", written.Changed)
 	if written.Changed == 1 {
 		message = "Recalculated automatically (1 result changed)"
@@ -356,6 +384,11 @@ func (p *sheetRecalculations) save(ctx context.Context, store *mooring.NativeSto
 		if err := recordCraftSheetSaved(ctx, tx, craftSheetSaved{WorkspaceID: job.scope.WorkspaceID, PageID: job.scope.ArtifactID, Version: r.Version,
 			Source: craftSheetSavedByRecalculation, Application: craftapps.Sheet, Native: native}); err != nil {
 			return err
+		}
+		if signed {
+			if err := recordCraftSignatureBreak(ctx, tx, job.scope.WorkspaceID, job.scope.ArtifactID, r.Version); err != nil {
+				return err
+			}
 		}
 		now, state, reason := tsformat.Format(time.Now()), "current", ""
 		if len(written.Kept) > 0 {

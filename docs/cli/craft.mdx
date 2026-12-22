@@ -18,7 +18,7 @@ crewship craft preview <page>
 crewship craft versions <page>
 crewship craft version <page> <version> [--output FILE]
 crewship craft original-workbook <page> [--output FILE]
-crewship craft calculation <page> [--retry]
+crewship craft calculation <page> [--retry | --calculate-signed]
 crewship craft agent-access <page> --chat <chat-id>
 crewship craft presence <page> [--client ID] [--leave]
 crewship craft connect <page>
@@ -45,7 +45,10 @@ The default is raw stdout. `--output FILE` writes a private file atomically.
 `calculation` reads `GET /api/v1/pages/{slug}/craft/document/calculation`: whether
 the formula results in the Sheet's current file can be used. A Sheet made by a
 script often has none, and Crewship calculates it before anybody can edit it.
-`--retry` calculates it again after a failure. When Crewship does not know a
+`--retry` calculates it again after a failure. A digitally signed Sheet is not
+calculated by itself: `--calculate-signed` does it and saves a new version that
+no longer matches the signature. The signed file stays unchanged in its own
+version. When Crewship does not know a
 function in the Sheet, a person can accept that inside `crewship craft connect`
 (see below). Agents can read such a Sheet, but not change it.
 
