@@ -316,6 +316,9 @@ export function ChatPanel(props: ChatPanelProps) {
   return parent ? <ChatPanelBody {...props} /> : <QueryClientProvider client={client}><ChatPanelBody {...props} /></QueryClientProvider>
 }
 
+const PAGE_CONTEXT_FAILED = "The Page did not load. Retry, or remove it to send your message without it."
+const PAGE_CONTEXT_GONE = "You can no longer open this Page. Remove it to send your message without it."
+
 function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentRole, suggestedPrompts, askForms, sessionOrigin, agentMeta, sessionKind = "direct", initialInput, autoSendInitial, pageContextSlug, pageContextVersion, proposalRequest, mobilePanel, onSend, onSheetFromFile, onSheetExpandedChange, onReplySettled, onNewConversation, onMobilePanelChange, design, sessionTitle, onSessionRenamed, onOpenAttachment, onSessionAttention, onSessionRunning, onSessionHeld, recoveryStates = false, onBackToChats }: ChatPanelProps) {
   const queryClient = useQueryClient()
   const suggestionPack = getSuggestions(agentRole, suggestedPrompts)
@@ -326,7 +329,10 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
   const { waitingForSignIn } = useAttachmentScope(sessionId)
   const chatAgent = useChatAgent()
   const [pageContext, setPageContext] = useState<{ name: string; slug: string } | null>(null)
-  const [pageContextError, setPageContextError] = useState(false)
+  // "failed": the preview did not load, access is unknown. "gone": the server
+  // says this person can't open the Page. Neither sends without the Page.
+  const [pageContextError, setPageContextError] = useState<"failed" | "gone" | null>(null)
+  const [pageContextAttempt, setPageContextAttempt] = useState(0)
   const [pageContextRemoved, setPageContextRemoved] = useState(false)
   const pendingPageSendRef = useRef<string | null>(null)
   // One proposal request per handoff; a retry of the same text reuses its submission id.
@@ -341,21 +347,25 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
   }, [pageContextSlug, sessionId])
   useEffect(() => {
     setPageContext(null)
-    setPageContextError(false)
+    setPageContextError(null)
     if (!pageContextSlug || !workspaceId) return
     const pageSegment = encodeApiPathSegment(pageContextSlug)
-    if (pageSegment === null) { setPageContextError(true); return }
+    if (pageSegment === null) { setPageContextError("gone"); return }
     const controller = new AbortController()
     apiFetch(`/api/v1/pages/${pageSegment}?workspace_id=${encodeURIComponent(workspaceId)}`, { signal: controller.signal })
-      .then((r) => r.ok ? r.json() : Promise.reject(new Error(`Page ${r.status}`)))
+      .then((r) => {
+        if (r.ok) return r.json()
+        if (!controller.signal.aborted && (r.status === 403 || r.status === 404)) setPageContextError("gone")
+        return Promise.reject(new Error(`Page ${r.status}`))
+      })
       .then((page: { name?: string; slug?: string }) => {
         if (controller.signal.aborted) return
         if (page.slug !== pageContextSlug || !page.name) throw new Error("Page unavailable")
         setPageContext({ name: page.name, slug: page.slug })
       })
-      .catch(() => { if (!controller.signal.aborted) { setPageContext(null); setPageContextError(true) } })
+      .catch(() => { if (!controller.signal.aborted) { setPageContext(null); setPageContextError((known) => known ?? "failed") } })
     return () => controller.abort()
-  }, [pageContextSlug, workspaceId, sessionId])
+  }, [pageContextSlug, workspaceId, sessionId, pageContextAttempt])
 
   // Does the composer currently hold a file the user has not sent yet?
   //
@@ -666,7 +676,13 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
     // P1b: the document open beside this chat goes with the message (checked by the server, never a write grant).
     metadata = withOpenDocument(sessionId, metadata)
     if (executionProfileRef.current === "restricted" && selectedProjectInputs.length) { metadata = { ...metadata, project_file_versions: [...selectedProjectInputs] } }
-    if (pageContextSlug && !pageContextRemoved && !pageContextError) {
+    if (pageContextSlug && !pageContextRemoved && pageContextError) {
+      // Sent without its Page, a question would be an ordinary message: the
+      // agent would not be held to reading. The person decides.
+      toast.error(pageContextError === "gone" ? PAGE_CONTEXT_GONE : PAGE_CONTEXT_FAILED)
+      return false
+    }
+    if (pageContextSlug && !pageContextRemoved) {
       const withPage = { ...metadata, page_context: { slug: pageContextSlug, mode: "ask", ...(pageContextVersion ? { version: pageContextVersion } : {}) } }
       const sizeCheck = checkChatMessageSize(sessionId, text, withPage)
       if (!sizeCheck.ok) {
@@ -1256,10 +1272,11 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
   const composerInitialInput = autoSendInitial && !autoSendRejected ? undefined : initialInput
   const pageContextChip = pageContextSlug && !pageContextRemoved ? (
     <div className="mx-auto flex w-full max-w-3xl items-center gap-2 px-4 py-1 text-xs" data-testid="page-context-chip">
-      <span className="min-w-0 flex-1 truncate">
-        {pageContextError ? "This Page is no longer accessible; it will not be included" :
+      <span className={cn("min-w-0 flex-1", pageContextError ? "text-destructive" : "truncate")} role={pageContextError ? "alert" : undefined}>
+        {pageContextError === "gone" ? PAGE_CONTEXT_GONE : pageContextError ? PAGE_CONTEXT_FAILED :
           pageContext ? `Page: ${pageContext.name}${pageContextVersion ? ` · v${pageContextVersion}` : ""} · read only · access rechecked when sent` : "Checking Page…"}
       </span>
+      {pageContextError === "failed" && <button type="button" className="rounded px-2 py-1 font-medium hover:text-foreground coarse:min-h-[44px]" onClick={() => setPageContextAttempt((n) => n + 1)} aria-label="Retry loading the Page">Retry</button>}
       <button type="button" className="rounded px-2 py-1 text-muted-foreground hover:text-foreground coarse:min-h-[44px]" onClick={() => { pendingPageSendRef.current = null; setPageContextRemoved(true) }} aria-label="Remove Page context">Remove</button>
     </div>
   ) : null

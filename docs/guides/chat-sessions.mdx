@@ -461,7 +461,9 @@ unsent agent session with `?new=1&page=<slug>`, and **Ask in chat** beside an
 artifact adds the version on screen (`&version=<n>`). The URL contains only
 that reference: a question typed beside the artifact is handed over inside the
 browser tab under a one-time key (`&ask=<key>`), never as URL text. The Page
-chip can be removed before sending. At send time the server
+chip can be removed before sending. While the Page has not loaded or can no
+longer be opened, nothing is sent: retry it, or remove the Page to send the
+message without it. At send time the server
 rechecks that the person can read the Page and that the agent may: through its
 own current grant or, in the person's own private chat and where the workspace
 lets agents use artifacts, with that person's access. Either way the message is a question: until its
