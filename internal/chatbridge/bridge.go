@@ -869,16 +869,18 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 	// context is rebuilt only after current form and access checks run again.
 	originalContent := content
 	var pageContext *PageChatContext
+	pageAsked := false
 	if hasPage {
 		if b.pageContextResolver == nil {
 			streamFn(ws.ChatEvent{Type: "error", Content: "Page context is unavailable"})
 			return ErrPageChatAccess
 		}
-		page, err := b.pageContextResolver.ResolvePageChatContext(ctx, info.WorkspaceID, userID, info.AgentID, pageSlug)
+		page, asked, err := b.resolvePageContext(ctx, info, userID, pageSlug)
 		if err != nil {
-			streamFn(ws.ChatEvent{Type: "error", Content: "This Page is no longer available to you and this agent"})
+			streamFn(ws.ChatEvent{Type: "error", Content: "This agent can't read this Page for you. Your message was not sent."})
 			return fmt.Errorf("resolve Page chat context: %w", err)
 		}
+		pageAsked = asked
 		pageContext = &page
 		block := pageContextBlock(page)
 		if len(content)+len(block) > 64*1024 {
@@ -1023,6 +1025,11 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 					return ErrArtifactConsentStale
 				}
 				return ErrArtifactRefUnavailable
+			}
+		}
+		if pageAsked {
+			if err := b.pageContextResolver.(PageAskResolver).RecordPageAsk(ctx, info.HumanAuthority, triggerMessageID, pageContext.PageID); err != nil {
+				return fmt.Errorf("record Page question: %w", err)
 			}
 		}
 		b.recordCraftMessageDocument(ctx, info, triggerMessageID, openDocument, openDocumentClaim(msgOpt.Metadata), namedDocument)

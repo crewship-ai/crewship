@@ -15,6 +15,7 @@ import { useCraftLeaseState } from "@/components/features/chat/artifact-context/
 import { readLocalDraft, type LocalDraft } from "@/components/features/chat/artifact-context/craft/local-draft"
 import { LocalDraftBanner } from "@/components/features/chat/artifact-context/craft/local-draft-banner"
 import { ArtifactFrame, craftFrameStatus, type FrameAction, type FrameCrumb, type FrameCapabilities, type FrameStatus } from "./frame"
+import { readAskAdvice } from "./ask-advice"
 import { ArtifactPageContent } from "./page-content"
 import { ArtifactProject } from "@/components/features/pages/artifact-project"
 import { FramePageEditor } from "./edit/frame-page-editor"
@@ -100,11 +101,11 @@ function RecoveredDraft({ userId, workspaceId, slug }: { userId: string; workspa
   </>
 }
 
-/** The existing chat, with this artifact as its context and the prompt as an unsent draft (chat-client `?page=`). */
-export function chatAskHref(workspaceId: string, slug: string, prompt: string): string {
-  const query = new URLSearchParams({ workspace_id: workspaceId, page: slug })
+/** A new chat with that agent, this artifact as its context and the prompt as an unsent draft (chat-client `?new=1&page=`). */
+export function chatAskHref(workspaceId: string, slug: string, prompt: string, agentSlug?: string): string {
+  const query = new URLSearchParams({ new: "1", workspace_id: workspaceId, page: slug })
   if (prompt) { query.set("prompt", prompt); query.set("draft", "1") }
-  return `/chat?${query}`
+  return `/chat${agentSlug ? `/${encodeURIComponent(agentSlug)}` : ""}?${query}`
 }
 
 /** Stale or failed panels from the catalog: the only status a non-Craft item can report today. */
@@ -213,8 +214,11 @@ export function ArtifactDetail({ workspaceId, item, version, folders, onBack, fa
     status: kindFrame ? kindFrame.status : docsPage ? docs?.status ?? null : nativeStatus ?? kindReport?.status
       ?? (sourceEditor ? null : catalogStatus(item)),
     agent: {
-      ask: { chatHref: prompt => chatAskHref(workspaceId, item.slug, prompt) },
-      permission: "The agent reads this artifact with your access. Ask changes nothing.",
+      ask: {
+        chatHref: (prompt, agentSlug) => chatAskHref(workspaceId, item.slug, prompt, agentSlug),
+        advice: signal => readAskAdvice(workspaceId, projectRef, signal),
+      },
+      permission: "The agent can read this artifact only as far as you can. Ask changes nothing.",
     },
     actions: [...actions, ...(kindFrame?.actions ?? [])],
   }

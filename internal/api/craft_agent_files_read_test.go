@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/crewship-ai/crewship/internal/craftagent"
 	"github.com/crewship-ai/crewship/internal/journal"
 )
 
@@ -52,6 +53,49 @@ func TestAgentFileAloneGrantsNothingOutsideItsThreeConditions(t *testing.T) {
 			mustExec(t, s.f.rig.db, revoke)
 			if text, refused := s.read(call, map[string]any{"command": "document.inspect", "params": map[string]any{}}); !refused {
 				t.Fatalf("read through agent_files alone: %s", text)
+			}
+		})
+	}
+}
+
+// A Sheet the agent was given earlier never stands in for the document the
+// message is about, not even when that document cannot be opened.
+func TestAgentFileNeverReplacesTheMessagesDocument(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		asked, opened bool
+		want          string
+	}{
+		{"no document in the message", false, true, "sheet-own"},
+		{"the message's Word document", true, true, "word-own"},
+		{"a Word document the run cannot open", true, false, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newChatRunSheetRigBefore(t, true, func(f *artifactPrincipalFixture) {
+				mustExec(t, f.rig.db, `INSERT OR IGNORE INTO agent_files(agent_id,page_id,workspace_id,added_by,added_at) VALUES(?,?,?,?,'2026-11-26T00:00:00Z')`, f.a.AgentID, "sheet-own", f.a.WorkspaceID, f.a.HumanUserID)
+				mustExec(t, f.rig.db, `INSERT INTO feature_flag_overrides(id,flag_id,workspace_id,enabled) VALUES('ffo_cat_word','ff_craft_agent_tools_wordcraft',?,1)`, f.a.WorkspaceID)
+				craftMessageWordVersion(t, f, `{"v":1}`)
+				if !tc.asked {
+					return
+				}
+				if err := f.pages.RecordCraftMessageDocument(t.Context(), f.receipt, f.a.MessageID, "word-own", craftMessageDocumentOpen, 1); err != nil {
+					t.Fatal(err)
+				}
+			})
+			if tc.opened {
+				reg := &craftagent.Registry{}
+				if err := reg.Register(craftAgentStubWord{}); err != nil {
+					t.Fatal(err)
+				}
+				r.m.config.CraftAgents = reg
+			}
+			e, err := r.attach(t)
+			got := ""
+			if err == nil {
+				got = e.grant.Scope.ArtifactID
+			}
+			if got != tc.want {
+				t.Fatalf("the run was bound to %q, want %q (%v)", got, tc.want, err)
 			}
 		})
 	}

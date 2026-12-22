@@ -314,7 +314,7 @@ export function ArtifactFrame({ name, kind, folder, trail, caps, onHome, href, o
         </div>
         <div className="min-h-0 flex-1 overflow-y-auto">
           {hasAgent && <div hidden={open !== "agent"} data-pane="agent">
-            <AgentDrawer support={caps.agent ?? {}} canEdit={caps.canEdit} kindNoun={KINDS[kind.kind].noun} registered={registered}
+            <AgentDrawer open={open === "agent"} support={caps.agent ?? {}} canEdit={caps.canEdit} kindNoun={KINDS[kind.kind].noun} registered={registered}
               modeTarget={mode => paneRef(`agent:${mode}`)} />
           </div>}
           {[...sections.values()].filter(meta => !meta.hidden).map(meta => <div key={meta.id} ref={paneRef(meta.id)} hidden={open !== meta.id} data-pane={meta.id} />)}

@@ -674,7 +674,8 @@ func (m *craftNativeAgentManager) attachChatRunEntry(ctx context.Context, a *art
 	// this is their own private chat with the agent (agent_files grants nothing by itself).
 	viaFiles := false
 	// The switch covers only a Sheet attached to this message, not the one
-	// the agent was given earlier.
+	// the agent was given earlier. That one also never stands in for the
+	// document the message is about, not even when it cannot be opened.
 	if rec == nil && len(attached) == 0 && flagOn {
 		if id, ok := chatRunAgentFile(ctx, tx, a); ok {
 			if candidate, loadErr := pages.loadPageForRead(ctx, a.WorkspaceID, "@"+id); loadErr == nil {
@@ -685,7 +686,7 @@ func (m *craftNativeAgentManager) attachChatRunEntry(ctx context.Context, a *art
 			}
 		}
 	}
-	// Nothing attached and no agent file: the Craft document the message is
+	// Nothing attached: the Craft document the message is
 	// about (open beside the chat or named, KONTRAKT 6b), read only.
 	viaMessage := false
 	if rec == nil && len(attached) == 0 {
@@ -840,12 +841,15 @@ func (m *craftNativeAgentManager) checkChatRun(ctx context.Context, tx *sql.Tx, 
 }
 
 // chatRunAgentFile is the one Sheet the run's agent was given (agent_files, not taken back) when the
-// run's chat is its person's own private chat with this agent; not ok for none or several.
+// run's chat is its person's own private chat with this agent; not ok for none or several, or when
+// the run's message is about a document of its own.
 func chatRunAgentFile(ctx context.Context, tx *sql.Tx, a *artifactRunAuthority) (string, bool) {
 	rows, err := tx.QueryContext(ctx, `SELECT f.page_id FROM agent_files f
  JOIN chats c ON c.id=? AND c.workspace_id=f.workspace_id AND c.created_by=? AND c.agent_id=f.agent_id AND c.visibility='private'
  JOIN pages p ON p.id=f.page_id AND p.workspace_id=f.workspace_id AND p.archived_at IS NULL
- WHERE f.workspace_id=? AND f.agent_id=? AND f.removed_at IS NULL LIMIT 2`, a.ChatID, a.HumanUserID, a.WorkspaceID, a.AgentID)
+ WHERE f.workspace_id=? AND f.agent_id=? AND f.removed_at IS NULL
+ AND NOT EXISTS (SELECT 1 FROM craft_agent_message_documents d WHERE d.message_id=? AND d.workspace_id=f.workspace_id) LIMIT 2`,
+		a.ChatID, a.HumanUserID, a.WorkspaceID, a.AgentID, a.MessageID)
 	if err != nil {
 		return "", false
 	}

@@ -877,6 +877,8 @@ type pageAccessMeWire struct {
 	Paths       []string `json:"paths"`
 	Folder      string   `json:"folder,omitempty"`
 	Shared      string   `json:"shared,omitempty"`
+	// Ask: which agents the caller could ask about this page in a new chat.
+	Ask pageAskWire `json:"ask"`
 }
 
 // MyPageAccess answers anyone who can see the page (§3/10). A page the caller
@@ -921,6 +923,10 @@ func (h *PageHandler) MyPageAccess(w http.ResponseWriter, r *http.Request) {
 	if f := index.folders[rec.FolderID]; f != nil {
 		out.Folder = f.Slug
 		out.Shared = folderSharedLabel(index.acl[f.ID])
+	}
+	if out.Ask, err = h.pageAskFor(r.Context(), wsID, user.ID, rec); err != nil {
+		replyInternalError(w, h.logger, "resolve agents for a page question", err)
+		return
 	}
 	if !h.finishMetadataRead(w, r, read) {
 		return

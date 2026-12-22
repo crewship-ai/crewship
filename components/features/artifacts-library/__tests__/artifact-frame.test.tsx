@@ -65,6 +65,42 @@ describe("ArtifactFrame", () => {
     expect(within(modes).getByRole("radio", { name: "Edit" })).toBeDisabled()
   })
 
+  const advised = (advice: () => Promise<{ agents: { slug: string; name: string }[]; refusal: string | null }>) => ({
+    ask: { chatHref: (prompt: string, agent?: string) => `/chat/${agent}?new=1&page=brief&prompt=${encodeURIComponent(prompt)}&draft=1`, advice },
+    permission: "The agent can read this artifact only as far as you can.",
+  })
+
+  it("asks an agent the server says can read the artifact", async () => {
+    const advice = vi.fn().mockResolvedValue({ agents: [{ slug: "riley", name: "Riley" }, { slug: "morgan", name: "Morgan" }], refusal: null })
+    frame({ caps: caps({ agent: advised(advice) }) })
+    expect(advice).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole("button", { name: "Agent" }))
+    expect(screen.getByRole("button", { name: "Checking access…" })).toBeDisabled()
+    expect(screen.queryByText(/only as far as you can/)).toBeNull()
+    expect((await screen.findByRole("link", { name: "Ask in chat" })).getAttribute("href")).toMatch(/^\/chat\/riley\?new=1&page=brief/)
+    expect(screen.getByText(/only as far as you can/)).toBeTruthy()
+    fireEvent.click(screen.getByRole("combobox", { name: "Agent to ask" }))
+    fireEvent.click(await screen.findByRole("option", { name: /Morgan/ }))
+    expect(screen.getByRole("link", { name: "Ask in chat" }).getAttribute("href")).toMatch(/^\/chat\/morgan\?new=1/)
+  })
+
+  it("says why no agent can read the artifact and promises nothing", async () => {
+    frame({ caps: caps({ agent: advised(() => Promise.resolve({ agents: [], refusal: "Agent access is off here." })) }) })
+    fireEvent.click(screen.getByRole("button", { name: "Agent" }))
+    expect(await screen.findByText("Agent access is off here.")).toBeTruthy()
+    expect(screen.queryByRole("link", { name: "Ask in chat" })).toBeNull()
+    expect(screen.queryByText(/only as far as you can/)).toBeNull()
+  })
+
+  it("offers a retry when access could not be checked", async () => {
+    const advice = vi.fn().mockRejectedValueOnce(new Error("down")).mockResolvedValue({ agents: [{ slug: "riley", name: "Riley" }], refusal: null })
+    frame({ caps: caps({ agent: advised(advice) }) })
+    fireEvent.click(screen.getByRole("button", { name: "Agent" }))
+    fireEvent.click(await screen.findByRole("button", { name: "Try again" }))
+    expect(await screen.findByRole("link", { name: "Ask in chat" })).toBeTruthy()
+    expect(advice).toHaveBeenCalledTimes(2)
+  })
+
   it.each([["word", "document"], ["docs", "document"], ["sheet", "sheet"], ["slides", "deck"], ["dashboard", "dashboard"], ["app", "app"], ["design", "design"]] as const)(
     "asks about a %s in plain English: this %s", (kind, noun) => {
       render(<ArtifactFrame name="Item" kind={{ kind }} caps={caps({ agent: ask })} onHome={vi.fn()} layout="desktop"><p>body</p></ArtifactFrame>)

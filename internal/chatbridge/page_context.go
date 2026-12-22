@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/crewship-ai/crewship/internal/artifacts/kindguide"
+	"github.com/crewship-ai/crewship/internal/chataudience"
 )
 
 var ErrPageChatAccess = errors.New("page context is unavailable for this agent")
@@ -28,6 +29,30 @@ type PageChatContext struct {
 
 type PageChatContextResolver interface {
 	ResolvePageChatContext(ctx context.Context, workspaceID, userID, agentID, slug string) (PageChatContext, error)
+}
+
+// PageAskResolver is optional on the PageChatContextResolver. It admits a
+// question about an artifact the agent holds no grant on, in the person's own
+// private chat and with only that person's read access, and binds the stored
+// message to it so that message's run may read it and never change it.
+type PageAskResolver interface {
+	ResolvePageAsk(ctx context.Context, receipt *chataudience.Receipt, slug string) (PageChatContext, error)
+	RecordPageAsk(ctx context.Context, receipt *chataudience.Receipt, messageID, pageID string) error
+}
+
+// resolvePageContext answers with the agent's own grant first, then with the
+// person's read access. asked: only the second one admitted the page.
+func (b *Bridge) resolvePageContext(ctx context.Context, info *ChatInfo, userID, slug string) (page PageChatContext, asked bool, err error) {
+	page, err = b.pageContextResolver.ResolvePageChatContext(ctx, info.WorkspaceID, userID, info.AgentID, slug)
+	if !errors.Is(err, ErrPageChatAccess) || info.HumanAuthority == nil || info.Visibility == "group" {
+		return page, false, err
+	}
+	asks, ok := b.pageContextResolver.(PageAskResolver)
+	if !ok {
+		return page, false, err
+	}
+	page, err = asks.ResolvePageAsk(ctx, info.HumanAuthority, slug)
+	return page, err == nil, err
 }
 
 func requestedPageSlug(metadata map[string]any) (string, bool, error) {

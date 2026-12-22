@@ -273,7 +273,7 @@ describe("<ChatClient> under Chat v5 · /chat on a phone", () => {
   })
 
   it("opens a folded list from the desktop empty state", async () => {
-    apiFetchMock.mockImplementation((url: string) => ok(String(url).includes("/agents?") ? [morgan] : []))
+    apiFetchMock.mockImplementation(() => ok([]))
     setUrl("/chat", "")
     render(<ChatClient />)
     await listLoaded()
@@ -282,6 +282,15 @@ describe("<ChatClient> under Chat v5 · /chat on a phone", () => {
     expect(screen.queryByText("Or start one with an agent from the list on the left.")).toBeNull()
     fireEvent.click(screen.getByRole("button", { name: "Open conversation list" }))
     expect(screen.getByText("Or start one with an agent from the list on the left.")).toBeVisible()
+  })
+
+  it("opens New chat when the person has no chat of their own", async () => {
+    apiFetchMock.mockImplementation((url: string) => ok(String(url).includes("/agents?") ? [morgan] : []))
+    setUrl("/chat", "")
+    render(<ChatClient />)
+    expect(await screen.findByTestId("new-chat-page")).toBeInTheDocument()
+    expect(screen.queryByTestId("chat-panel")).toBeNull()
+    expect(chatRequests()).toEqual([])
   })
 
   it("on a desktop /chat still opens the freshest session", async () => {
