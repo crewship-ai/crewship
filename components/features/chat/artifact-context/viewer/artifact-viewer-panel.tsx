@@ -174,12 +174,15 @@ function hasAnchor(html: string, selector: string): boolean {
 
 const PIN = "inline-flex shrink-0 items-center justify-center rounded-[999px_999px_999px_4px] font-semibold tabular-nums"
 
+/** Shows a section in the caller's own drawer; false when it has none open for this artifact. */
+type OnSection = (section: "history" | "comments" | null) => boolean | void
+
 /** The right-side viewer for the artifact project the chat opened. Renders nothing without a target. */
 export function ArtifactViewerPanel({ className, variant = "pane", render, onSection }: { className?: string; variant?: ArtifactViewerVariant
   /** Lays the loaded viewer out itself; undefined keeps the built-in layout. */
   render?: (parts: ArtifactViewerParts) => React.ReactNode | undefined
   /** With `render`: where History, Comments or the preview (null) open. */
-  onSection?: (section: "history" | "comments" | null) => void }) {
+  onSection?: OnSection }) {
   const viewer = useArtifactViewer()
   const target = viewer?.target
   if (!viewer || !target) return null
@@ -188,7 +191,7 @@ export function ArtifactViewerPanel({ className, variant = "pane", render, onSec
 }
 
 interface BodyProps { workspaceId: string; target: ArtifactViewerTarget; onClose: () => void; className?: string; variant: ArtifactViewerVariant
-  render?: (parts: ArtifactViewerParts) => React.ReactNode | undefined; onSection?: (section: "history" | "comments" | null) => void }
+  render?: (parts: ArtifactViewerParts) => React.ReactNode | undefined; onSection?: OnSection }
 type Shell = (header: React.ReactNode, body: React.ReactNode) => React.ReactNode
 
 function ViewerBody({ workspaceId, target, onClose, className, variant, render, onSection }: BodyProps) {
@@ -252,7 +255,7 @@ interface LoadedProps {
   library?: boolean
   sendToOrigin?: (request: { pageId: string; comment: ArtifactComment }) => Promise<boolean>
   render?: (parts: ArtifactViewerParts) => React.ReactNode | undefined
-  onSection?: (section: "history" | "comments" | null) => void
+  onSection?: OnSection
 }
 
 /** Only the library connects to the source chat; chat panes already own their live dispatcher. */
@@ -501,7 +504,7 @@ function LoadedViewer({ data, target, setViewing, readForRetry, refetch, workspa
     else { setAnchor(null); setSelectMode(true); setBanner("anchor") }
   }
   const openHistory = () => {
-    if (render && onSection) onSection("history")
+    if (render && onSection && onSection("history") !== false) { /* the frame focuses its own drawer */ }
     else if (library) setActiveTab("versions")
     else setHistoryOpen(true)
     window.requestAnimationFrame(() => historyRef.current?.focus())
