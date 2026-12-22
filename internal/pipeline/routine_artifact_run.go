@@ -223,12 +223,11 @@ func revokedSince(revokedAt, setAt string) bool {
 
 // routineStepMetadata is what the host records with a step's run start. It
 // names the person who started the routine, whose own access then bounds what
-// the step's agent reaches (runauthority.RoutineStarter). A schedule's fire is
-// nobody's own start, also when a person pressed "run now".
+// the step's agent reaches (runauthority.RoutineStarter).
 func routineStepMetadata(req AgentStepRequest) map[string]interface{} {
 	metadata := map[string]interface{}{"pipeline_id": req.PipelineID, "pipeline_run_id": req.PipelineRunID, "step_id": req.StepID}
-	if req.InvokingUserID != "" && req.TriggeredVia != TriggeredViaSchedule {
-		metadata[runauthority.StarterKey] = req.InvokingUserID
+	if req.StartedByUserID != "" {
+		metadata[runauthority.StarterKey] = req.StartedByUserID
 	}
 	return metadata
 }

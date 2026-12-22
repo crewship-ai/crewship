@@ -85,9 +85,11 @@ func (h *PageHandler) projectAgentRuns(ctx context.Context, workspace, agent, ru
 			if r.person == "" && payload.Missing {
 				r.person = payload.Creator
 			}
-			if r.person == "" && r.origin == "" {
-				starter := runauthority.RoutineStarter([]byte(raw))
-				r.person, r.routine, r.starter = starter.UserID, starter.RoutineRunID, starter.UserID != ""
+			// Whoever started the routine counts beside the person its recipe
+			// or trigger came from: each of them must be allowed.
+			if starter := runauthority.RoutineStarter([]byte(raw)); starter.UserID != "" {
+				r.routine = starter.RoutineRunID
+				out = append(out, projectAgentRun{id: r.id, person: starter.UserID, chat: r.chat, routine: r.routine, starter: true})
 			}
 			if r.person != "" || r.origin != "" || payload.Missing {
 				out = append(out, r)
@@ -115,7 +117,16 @@ func (h *PageHandler) projectAgentRuns(ctx context.Context, workspace, agent, ru
 				runs[i].chat = from.ChatID
 			}
 		}
-		return runs, nil
+		// The same person twice for one run is one person.
+		kept := runs[:0]
+		for _, r := range runs {
+			if n := len(kept); n > 0 && r.person != "" && kept[n-1].starter && kept[n-1].id == r.id && kept[n-1].person == r.person {
+				kept[n-1].chat, kept[n-1].origin = r.chat, r.origin
+				continue
+			}
+			kept = append(kept, r)
+		}
+		return kept, nil
 	}
 	if run != "" {
 		out, found, err := read(run)

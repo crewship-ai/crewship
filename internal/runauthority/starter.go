@@ -14,8 +14,9 @@ import (
 const StarterKey = "started_by_user_id"
 
 // Starter is the person who started the routine a run belongs to, and that
-// routine's own run, shared by all its steps.
-type Starter struct{ UserID, RoutineRunID string }
+// routine's own run, shared by all its steps. StartedAt is when the asked run
+// itself started, if known.
+type Starter struct{ UserID, RoutineRunID, StartedAt string }
 
 // RoutineStarter reads the starter from the payload of a run.started entry.
 // Only a start the host itself admitted counts; anything else has none.
@@ -38,13 +39,21 @@ func RoutineStarter(payload []byte) Starter {
 // A run with no start, or with several, has none.
 func ReadRoutineStarter(ctx context.Context, q Queryer, runID, agentID, workspaceID string) (Starter, error) {
 	var starts int
-	var payload string
-	err := q.QueryRowContext(ctx, `SELECT COUNT(*),COALESCE(MAX(payload),'') FROM journal_entries WHERE trace_id=? AND workspace_id=? AND agent_id=? AND entry_type='run.started'`, runID, workspaceID, agentID).Scan(&starts, &payload)
+	var payload, started string
+	err := q.QueryRowContext(ctx, `SELECT COUNT(*),COALESCE(MAX(payload),''),COALESCE(MAX(ts),'') FROM journal_entries WHERE trace_id=? AND workspace_id=? AND agent_id=? AND entry_type='run.started'`, runID, workspaceID, agentID).Scan(&starts, &payload, &started)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return Starter{}, fmt.Errorf("read who started run: %w", err)
 	}
 	if starts != 1 {
 		return Starter{}, nil
 	}
-	return RoutineStarter([]byte(payload)), nil
+	starter := RoutineStarter([]byte(payload))
+	if starter.UserID == "" {
+		return Starter{}, nil
+	}
+	if starter.RoutineRunID == "" { // one step tried out on its own
+		starter.RoutineRunID = runID
+	}
+	starter.StartedAt = started
+	return starter, nil
 }

@@ -38,11 +38,12 @@ func (h *PageHandler) runPersonMay(ctx context.Context, workspace, person string
 }
 
 // routineStarterMay is runPersonMay for the person who started the routine of
-// this run. One whose access was revoked since the run started lends nothing.
+// this run. One whose access was revoked since the routine started lends
+// nothing.
 func (h *PageHandler) routineStarterMay(ctx context.Context, workspace, run, person string, rec *pageRecord, edit bool) (may, live bool, err error) {
 	var started string
 	var revoked sql.NullString
-	err = h.pageAuthReader(ctx).QueryRowContext(ctx, `SELECT s.ts,u.access_revoked_at FROM journal_entries s JOIN users u ON u.id=? WHERE s.trace_id=? AND s.workspace_id=? AND s.entry_type='run.started'`, person, run, workspace).Scan(&started, &revoked)
+	err = h.pageAuthReader(ctx).QueryRowContext(ctx, `SELECT COALESCE((SELECT p.started_at FROM pipeline_runs p WHERE json_valid(s.payload) AND p.id=json_extract(s.payload,'$.metadata.pipeline_run_id') AND p.workspace_id=s.workspace_id),s.ts),u.access_revoked_at FROM journal_entries s JOIN users u ON u.id=? WHERE s.trace_id=? AND s.workspace_id=? AND s.entry_type='run.started'`, person, run, workspace).Scan(&started, &revoked)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, false, nil
 	}
