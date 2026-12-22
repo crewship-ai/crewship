@@ -628,12 +628,8 @@ it("an open artifact's path leads to the list it was opened from, each crumb a l
     filters={{ view: "mine", q: "", kinds: ["word"], access: [], version: [], owners: [], folder: "lab" }} />))
   const crumbs = [...document.querySelectorAll<HTMLElement>("[data-slot=frame-crumb]")]
   expect(crumbs.map(crumb => crumb.textContent)).toEqual(["Mine", "Lab", "Word"])
-  // Where the bar is too narrow for the path, an arrow leads to its last step.
-  const back = document.querySelector<HTMLElement>("[data-slot=frame-back]")!
-  expect(back).toHaveAccessibleName("Back to Word")
-  expect(back.className).toContain("@4xl/bar:hidden")
-  fireEvent.click(back)
-  expect(list).toHaveBeenLastCalledWith(expect.objectContaining({ view: "mine", kinds: ["word"], folder: "lab" }))
+  // Where the bar is too narrow for the path, the top bar's Artifacts link leads back; a second arrow would only take the name's room.
+  expect(document.querySelector("[data-slot=frame-back]")).toBeNull()
   fireEvent.click(crumbs[1])
   expect(list).toHaveBeenLastCalledWith({ view: "mine", q: "", kinds: [], access: [], version: [], owners: [], folder: "lab" })
   fireEvent.click(crumbs[2])
