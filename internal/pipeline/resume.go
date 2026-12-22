@@ -416,6 +416,7 @@ func (e *Executor) runResumedRunWithRetry(ctx context.Context, plan *resumePlan,
 			RunIDOverride:         rec.ID,
 			TriggeredVia:          rec.TriggeredVia,
 			TriggeredByID:         rec.TriggeredByID,
+			DueAt:                 rec.DueAt,
 			// Re-pin: the run started on this immutable version, so the
 			// resume must execute it too. Run's own drift re-check then
 			// compares the stamped hash against the pinned definition.

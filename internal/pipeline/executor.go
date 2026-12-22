@@ -812,6 +812,9 @@ func (e *Executor) Run(ctx context.Context, in RunInput) (*RunResult, error) {
 		captured := *p
 		captured.DefinitionJSON = in.resumeDefinitionJSON
 		captured.DefinitionHash = in.resumeDefinitionHash
+		if p.DefinitionHash != in.resumeDefinitionHash {
+			captured.selectedAuthorType = "" // that version's, not this recipe's
+		}
 		p = &captured
 	} else if in.PinnedVersion != nil && in.Mode != ModeRun {
 		v, verr := e.store.GetVersion(ctx, p.ID, *in.PinnedVersion)
@@ -1240,6 +1243,8 @@ type RunInput struct {
 	dsl         *DSL
 	// caller is the run that called this one through call_pipeline.
 	caller *RunInput
+	// actingFor is who is behind the run (stateActingFor), nil until settled.
+	actingFor *string
 
 	// remainingBudget bounds how many additional USD this run (and its
 	// call_pipeline subtree) may spend, as dictated by an ANCESTOR run's

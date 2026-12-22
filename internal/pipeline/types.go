@@ -888,7 +888,10 @@ type Pipeline struct {
 	AuthorChatID  string
 	AuthorRunID   string
 	AuthoredVia   AuthoredVia
-	ImportedFrom  string
+	// selectedAuthorType is the author_type of the version a run executes;
+	// AuthoredVia is the current one's. Set by loadGenericSelected only.
+	selectedAuthorType string
+	ImportedFrom       string
 
 	LastTestRunAt     *time.Time
 	LastTestRunPassed bool

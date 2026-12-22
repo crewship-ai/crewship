@@ -48,14 +48,10 @@ func bindSaveOrigin(ctx context.Context, tx *sql.Tx, in *SaveInput, pipelineID s
 }
 
 func (e *Executor) bindRunOrigin(ctx context.Context, in *RunInput, p *Pipeline) error {
+	given := in.ChatOriginID
 	if in.ChatOriginID == "" && !in.resume {
 		var err error
-		if in.PinnedVersion != nil {
-			err = e.store.db.QueryRowContext(ctx, `SELECT COALESCE(chat_origin_id,'') FROM pipeline_versions WHERE pipeline_id=? AND version=?`, p.ID, *in.PinnedVersion).Scan(&in.ChatOriginID)
-		} else {
-			err = e.store.db.QueryRowContext(ctx, `SELECT COALESCE(chat_origin_id,'') FROM pipelines WHERE id=?`, p.ID).Scan(&in.ChatOriginID)
-		}
-		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		if in.ChatOriginID, err = e.routineOrigin(ctx, in.PinnedVersion, p); err != nil {
 			return fmt.Errorf("routine origin: %w", err)
 		}
 	}
@@ -65,5 +61,6 @@ func (e *Executor) bindRunOrigin(ctx context.Context, in *RunInput, p *Pipeline)
 			return err
 		}
 	}
+	e.stateActingFor(ctx, in, p, given)
 	return nil
 }
