@@ -253,7 +253,7 @@ export function ArtifactFrame({ name, kind, folder, trail, caps, onHome, href, o
   const drawerClass = layout === "desktop" ? "w-[320px] shrink-0 border-l"
     : layout === "tablet" ? "absolute inset-y-0 right-0 z-30 w-[min(360px,100%)] border-l shadow-lg" : "absolute inset-0 z-30 w-full"
 
-  const header = panel ? <header data-slot="frame-panel-header" className="flex min-h-11 shrink-0 items-center gap-1 border-b px-2">
+  const header = panel ? <header data-slot="frame-panel-header" className="flex min-h-[44px] shrink-0 items-center gap-1 border-b px-2">
     {panel.covers && <Button type="button" variant="ghost" size="icon-sm" aria-label="Back to chat" title="Back to chat" onClick={panel.onClose} className="coarse:min-h-[44px] coarse:min-w-[44px]"><ArrowLeft aria-hidden className="size-4" /></Button>}
     <div className="flex min-w-0 flex-1 items-center pl-1">{known ? title : <span className="font-semibold">Artifact</span>}{chip}</div>
     <div className="flex shrink-0 items-center gap-1">
