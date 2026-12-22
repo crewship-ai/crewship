@@ -157508,7 +157508,7 @@
     },
     "/api/v1/pages/{slug}/artifact/files/{sha256}": {
       "get": {
-        "description": "Return the bytes of one attached file. The digest must be in the file list of a version the caller may read; any other digest returns 404. Access is checked on every request. Supports ranges and `If-None-Match`. PNG, JPEG, GIF, WebP and PDF are served inline, everything else as a download.",
+        "description": "Return the bytes of one attached file. The digest must be in the file list of a version the caller may read; any other digest returns 404. A listed file that the server's storage no longer holds, for example after a restore from an incomplete backup, returns 404 with code `artifact_file_missing`. Access is checked on every request. Supports ranges and `If-None-Match`. PNG, JPEG, GIF, WebP and PDF are served inline, everything else as a download.",
         "operationId": "get_api_v1_pages_slug_artifact_files_sha256",
         "parameters": [
           {

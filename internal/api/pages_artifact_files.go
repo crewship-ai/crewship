@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"mime"
 	"net/http"
 	"net/url"
@@ -527,7 +528,12 @@ func (h *PageHandler) GetArtifactFile(w http.ResponseWriter, r *http.Request) {
 		if h.logger != nil {
 			h.logger.Error("artifact file missing from storage", "page_id", k.PageID, "sha256", file.SHA256, "error", err)
 		}
-		replyCode(w, http.StatusInternalServerError, "artifact_file_damaged", "This file is missing or damaged in the server's storage. Ask the server administrator to restore it from a backup.")
+		if errors.Is(err, fs.ErrNotExist) {
+			// Usually a restore from a backup that did not hold the file.
+			replyCode(w, http.StatusNotFound, "artifact_file_missing", "This file is missing from the server's storage. Attach it again, or ask the server administrator to restore it from a backup.")
+			return
+		}
+		replyCode(w, http.StatusInternalServerError, "artifact_file_damaged", "This file is damaged in the server's storage. Ask the server administrator to restore it from a backup.")
 		return
 	}
 	defer blob.Close()

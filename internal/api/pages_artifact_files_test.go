@@ -491,3 +491,30 @@ func TestArtifactFileContentHasNoReadLimit(t *testing.T) {
 		t.Fatalf("content %q %v", got, err)
 	}
 }
+
+// A restore can bring a version whose file the backup did not hold. The rest
+// of the version stays readable and the file says what to do.
+func TestArtifactFileMissingFromStorageIsExplained(t *testing.T) {
+	m, _ := filesMatrix(t)
+	wantCode(t, m.do("author", "POST", artifactFilesURL, filesAddBody(3, "fcrew", "a.png", "shared/a.png")), 200, "add")
+	list := filesOf(t, m.do("author", "GET", artifactFilesURL, ""))
+	if len(list.Files) != 1 {
+		t.Fatalf("files %+v", list.Files)
+	}
+	sha := list.Files[0].SHA256
+	name, err := attachmentBlobPath(m.f.r.pages.storagePath, rbacWS, sha)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = os.Remove(name); err != nil {
+		t.Fatal(err)
+	}
+	wantRefusal(t, m.do("author", "GET", artifactFilesURL+"/"+sha, ""), 404, "artifact_file_missing")
+	if got := filesOf(t, m.do("author", "GET", artifactFilesURL, "")); len(got.Files) != 1 {
+		t.Fatalf("the list lost the file: %+v", got)
+	}
+	if err = os.WriteFile(name, []byte("cut"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	wantRefusal(t, m.do("author", "GET", artifactFilesURL+"/"+sha, ""), 500, "artifact_file_damaged")
+}
