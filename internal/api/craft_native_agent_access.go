@@ -244,12 +244,13 @@ func (m *craftNativeHTTP) agentAccessRefusal(ctx context.Context, tx *sql.Tx, sc
 	if _, err = m.pageAuthority(ctx, tx, source, scope, true); err != nil || !m.pages.humanAgentMayWrite(ctx, scope.WorkspaceID, rec.ID, user, receipt.AgentID) {
 		return CraftSheetReasonNotAttached, craftSheetDetailNoWrite, nil
 	}
+	apps := m.apps.in(tx)
 	for _, op := range []craftapps.Operation{craftAgentToolOperation("acquire"), craftAgentToolOperation("apply")} {
-		if !m.apps.mode(ctx, craftapps.Agents).Allows(op) {
-			return CraftSheetReasonEngineFailed, craftSheetDetailAgentsClosed + string(m.apps.reason(ctx, craftapps.Agents)), nil
+		if !apps.mode(ctx, craftapps.Agents).Allows(op) {
+			return CraftSheetReasonEngineFailed, craftSheetDetailAgentsClosed + string(apps.reason(ctx, craftapps.Agents)), nil
 		}
-		if !m.apps.allows(ctx, craftapps.Sheet, op) {
-			return CraftSheetReasonEngineFailed, string(m.apps.reason(ctx, craftapps.Sheet)), nil
+		if !apps.allows(ctx, craftapps.Sheet, op) {
+			return CraftSheetReasonEngineFailed, string(apps.reason(ctx, craftapps.Sheet)), nil
 		}
 	}
 	return "", "", nil
