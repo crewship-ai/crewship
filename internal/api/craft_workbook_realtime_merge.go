@@ -125,7 +125,9 @@ func craftRealtimeChangedCells(base, submitted []byte, edits craftWorkbookEdits)
 type craftRealtimeVersion struct {
 	version int64
 	agent   bool
-	edits   craftWorkbookEdits
+	// recalculated: the server filled in formula results and changed no input.
+	recalculated bool
+	edits        craftWorkbookEdits
 }
 
 type craftRealtimeChanges struct {
@@ -133,12 +135,21 @@ type craftRealtimeChanges struct {
 	hasAgent bool
 }
 
-// Check that the journal covers the whole interval. A missing journal, unknown
+// craftRecalculatedVersion is the condition that version v holds the server's own
+// calculation of the version before it: nobody else can store its author, only
+// SaveRecalculated writes one, and only over the version it calculated. It has
+// no journal row, because nobody changed the Sheet.
+const craftRecalculatedVersion = `v.actor='` + mooring.RecalculationActor + `' AND v.restored_from=0 AND NOT EXISTS(SELECT 1 FROM craft_version_ops j WHERE j.workspace_id=v.workspace_id AND j.page_id=v.page_id AND j.version=v.version)`
+
+// Check that the journal covers the whole interval, the server's own
+// recalculations aside. A missing journal, unknown
 // write, or change by another human cannot establish the authority to rebase.
 func craftReadRealtimeChanges(ctx context.Context, db *sql.DB, scope mooring.EditLeaseScope, user, agent, chat, pin string, base, head int64) (craftRealtimeChanges, error) {
 	var out craftRealtimeChanges
-	rows, err := db.QueryContext(ctx, `SELECT version,base_version,actor_kind,actor_id,engine_pin,COALESCE(chat_id,''),COALESCE(run_id,''),replayable,ops
-		FROM craft_version_ops WHERE workspace_id=? AND page_id=? AND version>? AND version<=? ORDER BY version LIMIT 129`, scope.WorkspaceID, scope.ArtifactID, base, head)
+	rows, err := db.QueryContext(ctx, `SELECT version,base_version,actor_kind,actor_id,engine_pin,COALESCE(chat_id,''),COALESCE(run_id,''),replayable,ops,0
+		FROM craft_version_ops WHERE workspace_id=?1 AND page_id=?2 AND version>?3 AND version<=?4
+		UNION ALL SELECT v.version,v.version-1,'','','','','',0,'[]',1 FROM artifact_versions v
+		WHERE v.workspace_id=?1 AND v.page_id=?2 AND v.version>?3 AND v.version<=?4 AND `+craftRecalculatedVersion+` ORDER BY 1 LIMIT 129`, scope.WorkspaceID, scope.ArtifactID, base, head)
 	if err != nil {
 		return out, err
 	}
@@ -147,9 +158,14 @@ func craftReadRealtimeChanges(ctx context.Context, db *sql.DB, scope mooring.Edi
 	for rows.Next() {
 		var version, from int64
 		var kind, actor, engine, rowChat, run, ops string
-		var replayable bool
-		if err := rows.Scan(&version, &from, &kind, &actor, &engine, &rowChat, &run, &replayable, &ops); err != nil {
+		var replayable, recalculated bool
+		if err := rows.Scan(&version, &from, &kind, &actor, &engine, &rowChat, &run, &replayable, &ops, &recalculated); err != nil {
 			return out, err
+		}
+		if recalculated && from == next && head-base <= 128 {
+			next = version
+			out.versions = append(out.versions, craftRealtimeVersion{version: version, recalculated: true})
+			continue
 		}
 		if from != next || version != from+1 || engine != pin || rowChat != chat || head-base > 128 {
 			return out, errCraftRealtimeUnproved
