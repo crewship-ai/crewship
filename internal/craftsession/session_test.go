@@ -168,7 +168,9 @@ func fakeEngine() {
 				continue
 			case "sheet.read":
 				p, _ := a["params"].(map[string]any)
-				if p["formulas"] == true {
+				if p["range"] == "'It''s'!A1:E1" { // every kind of result, one held (TestRecalculate)
+					reply(req.ID, `{"range":"A1:E1","sheet":"It's","heldValues":["D1"],"values":[["a&b",true,{"error":"#DIV/0!"},9,{"error":"#NAME?"}]]}`)
+				} else if p["formulas"] == true {
 					reply(req.ID, `{"range":"A1:B1","sheet":"Sheet1","values":[["1","=A1*2"]]}`)
 				} else {
 					reply(req.ID, `{"range":"A1:B1","sheet":"Sheet1","values":[[1,2]]}`)

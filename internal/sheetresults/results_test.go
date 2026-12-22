@@ -260,3 +260,11 @@ func TestScanManyArrays(t *testing.T) {
 		t.Logf("%d array formulas in %s", rows*columns, took)
 	}
 }
+
+func TestBlocks(t *testing.T) {
+	got := Blocks([]string{"A1", "C1", "B2", "A9", "XFD9", "B10"}, 6)
+	want := []Block{{"A1:C2", 1, 1}, {"A9", 1, 9}, {"XFD9", 16384, 9}, {"B10", 2, 10}}
+	if !reflect.DeepEqual(got, want) || Blocks(nil, 6) != nil {
+		t.Fatalf("%v", got)
+	}
+}

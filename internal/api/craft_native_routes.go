@@ -43,6 +43,9 @@ type CraftNativeHTTPConfig struct {
 	// SheetTrusted reports whether a Sheet document's bytes are exactly ones
 	// the server's own engine wrote with every value computed. Nil trusts none.
 	SheetTrusted func(CraftNativeDocumentProfile, []byte) bool
+	// SheetRecalculate fills in formula results a workbook does not hold. Nil
+	// leaves such Sheets as they are.
+	SheetRecalculate CraftSheetRecalculate
 	// Policy applies the instance administrator's Word, Sheet and agent
 	// settings. Nil allows everything the profiles allow (package tests).
 	Policy *craftapps.Policy
@@ -118,6 +121,9 @@ func (r *Router) registerCraftNativeRoutes() {
 	}
 	d.computed = r.craftNativeHTTPConfig.SheetComputed
 	d.trusted = r.craftNativeHTTPConfig.SheetTrusted
+	if r.pages != nil {
+		d.recalculations = newSheetRecalculations(d, r.pages.db, r.logger, r.craftNativeHTTPConfig.SheetRecalculate)
+	}
 	d.requireWordCompatibility = r.craftNativeHTTPConfig.RequireWordCompatibility
 	for _, p := range r.craftNativeHTTPConfig.RetainedWordProfiles {
 		if p.Application != "wordcraft" || !p.Bundled || p.CompatEditors != "" {

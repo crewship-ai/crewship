@@ -1,0 +1,312 @@
+package api
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"log/slog"
+	"sync"
+	"time"
+
+	"github.com/crewship-ai/crewship/internal/artifacts"
+	"github.com/crewship-ai/crewship/internal/craftapps"
+	"github.com/crewship-ai/crewship/internal/mooring"
+	"github.com/crewship-ai/crewship/internal/quiesce"
+	"github.com/crewship-ai/crewship/internal/sheetresults"
+	"github.com/crewship-ai/crewship/internal/tsformat"
+)
+
+// Recalculation of Sheets whose file does not hold usable formula results
+// (internal/sheetresults). A program that writes a workbook stores no results,
+// or 0, and asks the reader to calculate; the editor and the agent's engine
+// open a workbook with the results it has, so a total could be wrong after the
+// first change.
+//
+// One worker checks a Sheet's current file and, when it needs it, calculates
+// the workbook in a process of its own and saves the results as a new version
+// by the system. It does one Sheet at a time in the whole server, holds no
+// transaction while it calculates, and keeps every state in
+// sheet_recalculations, so a restart continues with what was pending.
+
+const (
+	sheetRecalculationTimeout  = 2 * time.Minute
+	sheetRecalculationAttempts = 3
+	sheetRecalculationRetry    = time.Minute
+	// A Sheet somebody is editing is looked at again soon; nothing is calculated for that.
+	sheetRecalculationWait  = 5 * time.Second
+	sheetRecalculationSweep = time.Hour
+	// A full queue drops the request; the next one for the same Sheet asks again.
+	sheetRecalculationQueue = 256
+)
+
+// CraftSheetRecalculate calculates a workbook file and returns it with the
+// results the report asks for. Ending ctx must end the calculation.
+type CraftSheetRecalculate func(context.Context, CraftNativeDocumentProfile, []byte, sheetresults.Report) ([]byte, sheetresults.Written, error)
+
+type sheetRecalculations struct {
+	d         *craftNativeDocumentsHTTP
+	db        *sql.DB
+	logger    *slog.Logger
+	calculate CraftSheetRecalculate
+	timeout   time.Duration
+	queue     chan mooring.EditLeaseScope
+	// queued holds what is in the queue, so repeated requests for one Sheet
+	// take one place.
+	queued sync.Map
+}
+
+func newSheetRecalculations(d *craftNativeDocumentsHTTP, db *sql.DB, logger *slog.Logger, calculate CraftSheetRecalculate) *sheetRecalculations {
+	if calculate == nil || db == nil {
+		return nil
+	}
+	return &sheetRecalculations{d: d, db: db, logger: logger, calculate: calculate, timeout: sheetRecalculationTimeout, queue: make(chan mooring.EditLeaseScope, sheetRecalculationQueue)}
+}
+
+// request asks the worker to look at a Sheet's current file. It never blocks.
+func (p *sheetRecalculations) request(scope mooring.EditLeaseScope) {
+	if p == nil {
+		return
+	}
+	if _, waiting := p.queued.LoadOrStore(scope, true); waiting {
+		return
+	}
+	select {
+	case p.queue <- scope:
+	default:
+		p.queued.Delete(scope)
+	}
+}
+
+// StartSheetRecalculations starts the worker; it ends with ctx.
+func (r *Router) StartSheetRecalculations(ctx context.Context) {
+	if r == nil || r.craftNativeDocuments == nil || r.craftNativeDocuments.recalculations == nil {
+		return
+	}
+	p := r.craftNativeDocuments.recalculations
+	done := beginBackgroundWork()
+	go func() {
+		defer done()
+		p.run(ctx)
+	}()
+}
+
+func (p *sheetRecalculations) run(ctx context.Context) {
+	sweep := time.NewTicker(sheetRecalculationSweep)
+	defer sweep.Stop()
+	retry := time.NewTicker(sheetRecalculationWait)
+	defer retry.Stop()
+	p.report(ctx, p.sweep(ctx))
+	for {
+		p.report(ctx, p.drain(ctx))
+		select {
+		case <-ctx.Done():
+			return
+		case scope := <-p.queue:
+			p.report(ctx, p.admit(ctx, scope))
+		case <-sweep.C:
+			p.report(ctx, p.sweep(ctx))
+		case <-retry.C:
+		}
+	}
+}
+
+func (p *sheetRecalculations) report(ctx context.Context, err error) {
+	if err != nil && ctx.Err() == nil {
+		p.logger.Warn("Sheet recalculation", "error", err)
+	}
+}
+
+// exec writes outside an instance backup's quiet window. A calculation itself
+// writes nothing, so a backup never waits for one.
+func (p *sheetRecalculations) exec(ctx context.Context, query string, args ...any) error {
+	return quiesce.Do(ctx, func(ctx context.Context) error {
+		_, err := p.db.ExecContext(ctx, query, args...)
+		return err
+	})
+}
+
+// sheetHeadFile selects a Sheet's current workbook file.
+const sheetHeadFile = ` FROM artifact_version_heads h
+	JOIN artifact_versions v ON v.workspace_id=h.workspace_id AND v.page_id=h.page_id AND v.version=h.latest_version
+	JOIN json_each(v.manifest_json,'$.files') f ON f.key=json_extract(v.manifest_json,'$.entry_point')
+	JOIN artifact_version_blobs b ON b.workspace_id=v.workspace_id AND b.page_id=v.page_id AND b.hash=json_extract(f.value,'$.hash')
+	WHERE h.content_type='gridcraft' AND f.key IN ('workbook.xlsx','workbook.xlsm')`
+
+// sweep forgets every file that is no longer a Sheet's current one.
+func (p *sheetRecalculations) sweep(ctx context.Context) error {
+	return p.exec(ctx, `DELETE FROM sheet_recalculations WHERE NOT EXISTS(SELECT 1`+sheetHeadFile+`
+		AND h.page_id=sheet_recalculations.page_id AND h.workspace_id=sheet_recalculations.workspace_id AND b.hash=sheet_recalculations.source_sha256)`)
+}
+
+// admit records the current file as pending unless it is known already.
+func (p *sheetRecalculations) admit(ctx context.Context, scope mooring.EditLeaseScope) error {
+	p.queued.Delete(scope)
+	now := tsformat.Format(time.Now())
+	return p.exec(ctx, `INSERT INTO sheet_recalculations(page_id,source_sha256,workspace_id,created_at,updated_at)
+		SELECT h.page_id,b.hash,h.workspace_id,?,?`+sheetHeadFile+` AND h.page_id=? AND h.workspace_id=? ON CONFLICT DO NOTHING`,
+		now, now, scope.ArtifactID, scope.WorkspaceID)
+}
+
+type sheetRecalculationJob struct {
+	scope    mooring.EditLeaseScope
+	sha256   string
+	attempts int
+}
+
+// drain works through what is pending, one Sheet after another. One that was
+// tried already waits sheetRecalculationRetry since its last attempt, one that
+// only had to wait sheetRecalculationWait.
+func (p *sheetRecalculations) drain(ctx context.Context) error {
+	for ctx.Err() == nil {
+		var job sheetRecalculationJob
+		err := p.db.QueryRowContext(ctx, `SELECT workspace_id,page_id,source_sha256,attempts FROM sheet_recalculations
+			WHERE state='pending' AND (attempts=0 AND (updated_at=created_at OR updated_at<=?) OR updated_at<=?) ORDER BY updated_at LIMIT 1`,
+			tsformat.Format(time.Now().Add(-sheetRecalculationWait)), tsformat.Format(time.Now().Add(-sheetRecalculationRetry))).Scan(&job.scope.WorkspaceID, &job.scope.ArtifactID, &job.sha256, &job.attempts)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if err := p.process(ctx, job); err != nil {
+			return err
+		}
+	}
+	return ctx.Err()
+}
+
+var (
+	errSheetRecalculationGone    = errors.New("the Sheet's file changed")
+	errSheetRecalculationWait    = errors.New("the Sheet cannot be recalculated now")
+	errSheetRecalculationInvalid = errors.New("the recalculated workbook is not valid")
+	errSheetRecalculationPanic   = errors.New("recalculation panicked")
+)
+
+func (p *sheetRecalculations) process(ctx context.Context, job sheetRecalculationJob) error {
+	if job.attempts >= sheetRecalculationAttempts {
+		// The last attempt never came back: the process ended during it.
+		return p.finish(ctx, job, "failed", "attempts", "")
+	}
+	// Counted before the work, so a file that ends the process is counted too.
+	if err := p.exec(ctx, `UPDATE sheet_recalculations SET attempts=attempts+1,updated_at=? WHERE page_id=? AND source_sha256=? AND state='pending'`,
+		tsformat.Format(time.Now()), job.scope.ArtifactID, job.sha256); err != nil {
+		return err
+	}
+	jobCtx, cancel := context.WithTimeout(ctx, p.timeout)
+	defer cancel()
+	cell, err := p.recalculate(jobCtx, job)
+	switch {
+	case ctx.Err() != nil:
+		// The server is stopping, which says nothing about the file.
+		after, done := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer done()
+		_, _ = p.db.ExecContext(after, `UPDATE sheet_recalculations SET attempts=?,updated_at=created_at WHERE page_id=? AND source_sha256=? AND state='pending'`, job.attempts, job.scope.ArtifactID, job.sha256)
+		return ctx.Err()
+	case err == nil && cell != "":
+		return p.finish(ctx, job, "incomplete", "functions", cell)
+	case err == nil:
+		return p.finish(ctx, job, "current", "", "")
+	case errors.Is(err, errSheetRecalculationGone), errors.Is(err, artifacts.ErrVersionConflict), errors.Is(err, artifacts.ErrVersionNotFound):
+		// Somebody saved in the meantime: this file no longer matters, the new one may.
+		if err := p.exec(ctx, `DELETE FROM sheet_recalculations WHERE page_id=? AND source_sha256=?`, job.scope.ArtifactID, job.sha256); err != nil {
+			return err
+		}
+		return p.admit(ctx, job.scope)
+	case errors.Is(err, errSheetRecalculationWait), errors.Is(err, mooring.ErrEditLeaseBusy):
+		return p.exec(ctx, `UPDATE sheet_recalculations SET attempts=? WHERE page_id=? AND source_sha256=? AND state='pending'`, job.attempts, job.scope.ArtifactID, job.sha256)
+	case errors.Is(err, artifacts.ErrStorageQuota), errors.Is(err, artifacts.ErrVersionQuota):
+		return p.finish(ctx, job, "failed", "storage", "")
+	case errors.Is(err, sheetresults.ErrUnreadable):
+		return p.finish(ctx, job, "failed", "unreadable", "")
+	case errors.Is(err, errSheetRecalculationPanic), errors.Is(err, errSheetRecalculationInvalid), errors.Is(err, mooring.ErrNativeValidation), errors.Is(err, mooring.ErrInvalid):
+		p.logger.Error("Sheet recalculation", "page", job.scope.ArtifactID, "error", err)
+		return p.finish(ctx, job, "failed", "invalid", "")
+	case jobCtx.Err() != nil:
+		return p.finish(ctx, job, "failed", "timeout", "")
+	case job.attempts+1 >= sheetRecalculationAttempts:
+		return p.finish(ctx, job, "failed", "engine", "")
+	}
+	p.logger.Warn("Sheet recalculation will be tried again", "page", job.scope.ArtifactID, "error", err)
+	return nil
+}
+
+func (p *sheetRecalculations) finish(ctx context.Context, job sheetRecalculationJob, state, reason, cell string) error {
+	return p.exec(ctx, `UPDATE sheet_recalculations SET state=?,reason=?,cell=?,updated_at=? WHERE page_id=? AND source_sha256=? AND state='pending'`,
+		state, reason, cell, tsformat.Format(time.Now()), job.scope.ArtifactID, job.sha256)
+}
+
+// recalculate checks one file and saves its results when they are not usable.
+// cell is the first formula the engine has no result for; nothing is saved then.
+func (p *sheetRecalculations) recalculate(ctx context.Context, job sheetRecalculationJob) (cell string, err error) {
+	defer func() {
+		if v := recover(); v != nil {
+			cell, err = "", fmt.Errorf("%w: %v", errSheetRecalculationPanic, v)
+		}
+	}()
+	var version int64
+	var file []byte
+	err = p.db.QueryRowContext(ctx, `SELECT v.version,b.content`+sheetHeadFile+` AND h.page_id=? AND h.workspace_id=? AND b.hash=?`,
+		job.scope.ArtifactID, job.scope.WorkspaceID, job.sha256).Scan(&version, &file)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", errSheetRecalculationGone
+	}
+	if err != nil {
+		return "", err
+	}
+	report, err := sheetresults.Scan(file)
+	if err != nil || !report.Needed() {
+		return "", err
+	}
+	application, ok := p.d.application(craftapps.Sheet)
+	profile, known := p.d.profile(craftapps.Sheet)
+	if !ok || !known || !profile.Workbook || !p.d.human.apps.allows(ctx, craftapps.Sheet, craftapps.OpContinue) {
+		return "", errSheetRecalculationWait
+	}
+	store := p.store(application)
+	if err := store.CheckRecalculation(ctx, job.scope); err != nil {
+		return "", err
+	}
+	out, written, err := p.calculate(ctx, profile, file, report)
+	if err != nil {
+		return "", err
+	}
+	if written.Kept > 0 {
+		return written.KeptSheet + "!" + written.KeptCell, nil
+	}
+	if left, err := sheetresults.Scan(out); err != nil || left.Needed() {
+		return "", errSheetRecalculationInvalid
+	}
+	return "", quiesce.Do(ctx, func(ctx context.Context) error { return p.save(ctx, store, job, version, out, written) })
+}
+
+func (p *sheetRecalculations) store(application craftNativeApplication) *mooring.NativeStore {
+	cfg := application.Store
+	cfg.Enabled = true
+	cfg.Leases = p.d.human.leases
+	cfg.Published = p.d.human.versionPublished()
+	cfg.Authorize = func(context.Context, *sql.Tx, mooring.EditLeaseScope, string) (mooring.EditLeasePrincipal, error) {
+		return mooring.EditLeasePrincipal{}, errCraftNativeAccess // this store only saves a recalculation
+	}
+	return mooring.NewNativeStore(p.db, cfg)
+}
+
+func (p *sheetRecalculations) save(ctx context.Context, store *mooring.NativeStore, job sheetRecalculationJob, base int64, file []byte, written sheetresults.Written) error {
+	message := fmt.Sprintf("Recalculated automatically (%d results changed)", written.Changed)
+	if written.Changed == 1 {
+		message = "Recalculated automatically (1 result changed)"
+	}
+	_, err := store.SaveRecalculated(ctx, job.scope, base, file, message, func(ctx context.Context, tx *sql.Tx, r artifacts.VersionReceipt, native []byte) error {
+		if err := recordCraftSheetSaved(ctx, tx, craftSheetSaved{WorkspaceID: job.scope.WorkspaceID, PageID: job.scope.ArtifactID, Version: r.Version,
+			Source: craftSheetSavedByRecalculation, Application: craftapps.Sheet, Native: native}); err != nil {
+			return err
+		}
+		now := tsformat.Format(time.Now())
+		_, err := tx.ExecContext(ctx, `INSERT INTO sheet_recalculations(page_id,source_sha256,workspace_id,state,created_at,updated_at)
+			SELECT h.page_id,b.hash,h.workspace_id,'current',?,?`+sheetHeadFile+` AND h.page_id=? AND h.workspace_id=?
+			ON CONFLICT(page_id,source_sha256) DO UPDATE SET state='current',reason='',cell='',updated_at=excluded.updated_at`,
+			now, now, job.scope.ArtifactID, job.scope.WorkspaceID)
+		return err
+	})
+	return err
+}

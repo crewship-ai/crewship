@@ -237,14 +237,16 @@ func openBook(file []byte) (*book, error) {
 		}
 		parts[part.Name] = part
 	}
-	main, err := relations(parts["_rels/.rels"], "")
-	if err != nil {
-		return nil, err
-	}
-	out := &book{archive: archive}
-	for _, r := range main {
-		if strings.HasSuffix(r.kind, "/officeDocument") {
-			out.part = parts[r.target]
+	out := &book{archive: archive, part: parts["xl/workbook.xml"]}
+	if parts["_rels/.rels"] != nil {
+		main, err := relations(parts["_rels/.rels"], "")
+		if err != nil {
+			return nil, err
+		}
+		for _, r := range main {
+			if strings.HasSuffix(r.kind, "/officeDocument") {
+				out.part = parts[r.target]
+			}
 		}
 	}
 	if out.part == nil {
@@ -657,3 +659,44 @@ func address(column, row int) string {
 	}
 	return string(letters) + strconv.Itoa(row)
 }
+
+// Block is a range that holds some of a sheet's cells.
+type Block struct {
+	Ref       string
+	Left, Top int
+}
+
+// Blocks groups cells, given in file order, into ranges of at most limit cells.
+func Blocks(cells []string, limit int) []Block {
+	var out []Block
+	var a area
+	for i, ref := range cells {
+		column, row, ok := position(ref)
+		if !ok {
+			continue
+		}
+		grown := area{min(a.left, column), min(a.top, row), max(a.right, column), max(a.bottom, row)}
+		if i == 0 || a == (area{}) {
+			grown = area{column, row, column, row}
+		} else if (grown.right-grown.left+1)*(grown.bottom-grown.top+1) > limit {
+			out = append(out, a.block())
+			grown = area{column, row, column, row}
+		}
+		a = grown
+	}
+	if a != (area{}) {
+		out = append(out, a.block())
+	}
+	return out
+}
+
+func (a area) block() Block {
+	ref := address(a.left, a.top)
+	if a.right != a.left || a.bottom != a.top {
+		ref += ":" + address(a.right, a.bottom)
+	}
+	return Block{ref, a.left, a.top}
+}
+
+// Address is the A1 address of a cell; both numbers start at 1.
+func Address(column, row int) string { return address(column, row) }

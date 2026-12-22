@@ -32,6 +32,8 @@ const (
 	craftSheetSavedByRestore    = "restore"
 	craftSheetSavedByImport     = "import"
 	craftSheetSavedByInitialize = "initialize"
+	// the server filled in formula results; no person or agent (sheet_recalculation.go)
+	craftSheetSavedByRecalculation = "recalculation"
 	// a person accepted an agent's proposal: the agent and the proposal's request
 	// (a proposal does not keep its run)
 	craftSheetSavedByAcceptedProposal = "agent_proposal_accepted"
@@ -65,6 +67,10 @@ func recordCraftSheetSaved(ctx context.Context, tx *sql.Tx, s craftSheetSaved) e
 		}
 	case craftSheetSavedByAcceptedProposal:
 		if s.AgentID == "" || s.RequestID == "" || s.RunID != "" {
+			return errors.New("sheet audit: incomplete record")
+		}
+	case craftSheetSavedByRecalculation:
+		if s.UserID != "" || s.AgentID != "" || s.RunID != "" || s.RequestID != "" {
 			return errors.New("sheet audit: incomplete record")
 		}
 	case craftSheetSavedByEditor, craftSheetSavedByKeepLocal, craftSheetSavedByUndo, craftSheetSavedByRestore, craftSheetSavedByImport, craftSheetSavedByInitialize:

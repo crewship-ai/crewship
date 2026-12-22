@@ -95,6 +95,7 @@ var BackupTableIntent = map[string]ScopedTableIntent{
 	"craft_version_undos":            IntentInclude,        // durable Undo results
 	"craft_version_signature_breaks": IntentInclude,        // signature warnings for saved versions
 	"craft_workbook_migrations":      IntentInclude,        // durable Sheet conversion and exact source references
+	"sheet_recalculations":           IntentExcludeRuntime, // state of formula results, made again from the stored file
 	"craft_native_documents":         IntentInclude,        // immutable native compatibility pins, never runtime authority
 	"craft_native_import_losses":     IntentInclude,        // what a Word import left out, the page's lasting record
 	"crew_shared_documents":          IntentInclude,        // the crew's content access to a shared chat file's document

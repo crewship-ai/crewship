@@ -476,6 +476,7 @@ func (d *craftNativeDocumentsHTTP) initializeFrom(w http.ResponseWriter, r *http
 	if profile.Store.Format == mooring.NativeFormatWorkbook {
 		response.ContentHash = craftContentHash(body.Bytes)
 		response.Format, _ = mooring.DetectWorkbook(body.Bytes)
+		d.recalculations.request(scope)
 	}
 	response.ChatRef = chatNamed
 	writeJSON(w, http.StatusCreated, response)
