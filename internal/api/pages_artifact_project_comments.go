@@ -225,8 +225,11 @@ func (h *PageHandler) artifactProjectComments(r *http.Request, k artifacts.Versi
 		if user == nil {
 			return errArtifactProjectAccess
 		}
+		// A run reads what its person may read as an ordinary member, never as
+		// an administrator.
+		run := ctx.Value(artifactRunKey{}) != nil
 		adminRead := false
-		if owner != user.ID {
+		if owner != user.ID && !run {
 			var e error
 			if adminRead, e = h.artifactAdminReader(ctx, k.WorkspaceID, user.ID, false); e != nil {
 				return e
@@ -238,7 +241,11 @@ func (h *PageHandler) artifactProjectComments(r *http.Request, k artifacts.Versi
 			if e != nil {
 				return e
 			}
-			viewer, e := h.loadViewer(ctx, k.WorkspaceID, user.ID)
+			loadViewer := h.loadViewer
+			if run {
+				loadViewer = h.delegableViewer
+			}
+			viewer, e := loadViewer(ctx, k.WorkspaceID, user.ID)
 			if e != nil {
 				return e
 			}
