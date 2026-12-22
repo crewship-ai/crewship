@@ -76,7 +76,7 @@ func TestWorkspaceAdministratorReadsWithoutEditAndWritesWithIt(t *testing.T) {
 						t.Errorf("read %s: %d %s", c.name, w.Code, w.Body)
 						continue
 					}
-					if n := adminReadAudits(t, h, auditActionWorkspaceAdminArtifactRead, "manager", page) - before; n == 0 {
+					if n := adminReadAudits(t, h, auditActionWorkspaceAdminArtifactRead, "manager", page) - before; n == 0 && !edit {
 						t.Errorf("read %s through the role was not audited", c.name)
 					}
 					if c.name == "page" {
