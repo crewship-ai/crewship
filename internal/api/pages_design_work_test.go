@@ -318,19 +318,6 @@ func TestDesignAdminAuditBelongsToReleasedResult(t *testing.T) {
 	operations := map[string]func(*testing.T, *designAuthorityFixture) int{
 		"read":   func(t *testing.T, f *designAuthorityFixture) int { return f.call(t, "admin", "get", "").Code },
 		"export": func(t *testing.T, f *designAuthorityFixture) int { return f.export(t, "admin", "").Code },
-		"comment": func(t *testing.T, f *designAuthorityFixture) int {
-			return f.comment(t, "admin", 3, "PRIVATE_SAVED").Code
-		},
-		"edit": func(t *testing.T, f *designAuthorityFixture) int {
-			k := artifacts.VersionKey{WorkspaceID: f.workspace, PageID: f.page}
-			_, err := f.h.designApplyLocked(f.request(t, "admin", http.MethodPost, "/ws", ""), k, design.Request{Operations: designUpsert("admin", "ADMIN")})
-			if err != nil {
-				w := httptest.NewRecorder()
-				designError(w, err)
-				return w.Code
-			}
-			return 200
-		},
 	}
 	for name, operation := range operations {
 		for _, outcome := range []string{"released", "recomputed", "demoted", "engine failure"} {
@@ -366,6 +353,40 @@ func TestDesignAdminAuditBelongsToReleasedResult(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// The role reads. A comment or an edit through it is refused, changes nothing
+// and leaves no record of an access that did not happen.
+func TestDesignAdminRoleNeitherCommentsNorEdits(t *testing.T) {
+	for name, operation := range map[string]func(*testing.T, *designAuthorityFixture) int{
+		"comment": func(t *testing.T, f *designAuthorityFixture) int {
+			return f.comment(t, "admin", 3, "PRIVATE_SAVED").Code
+		},
+		"edit": func(t *testing.T, f *designAuthorityFixture) int {
+			k := artifacts.VersionKey{WorkspaceID: f.workspace, PageID: f.page}
+			_, err := f.h.designApplyLocked(f.request(t, "admin", http.MethodPost, "/ws", ""), k, design.Request{Operations: designUpsert("admin", "ADMIN")})
+			if err != nil {
+				w := httptest.NewRecorder()
+				designError(w, err)
+				return w.Code
+			}
+			return 200
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newDesignWorkFixture(t)
+			f.addUser(t, "admin")
+			mustExec(t, f.h.db, `UPDATE workspace_members SET role='ADMIN' WHERE user_id='admin'`)
+			f.token(t, "admin")
+			state, revision := f.state(t), f.revision(t)
+			if code := operation(t, f); code != 403 {
+				t.Fatalf("status %d, want 403", code)
+			}
+			if !bytes.Equal(state, f.state(t)) || f.revision(t) != revision || f.adminAudits(t, "admin") != 0 || f.count(t, `SELECT count(*) FROM artifact_project_comments`) != 0 {
+				t.Fatal("the refused request left something behind")
+			}
+		})
 	}
 }
 

@@ -162,6 +162,12 @@ func (h *PageHandler) commitPageGrantMutation(ctx context.Context, tx *sql.Tx, r
 		e := change.entry
 		e.ID = generateCUID()
 		e.Payload["previous_grant"], e.Payload["grant"] = change.previous, change.next
+		if next := change.next; next != nil && next.Level == pageGrantWrite && !h.isPageOwner(ctx, e.WorkspaceID, actor, rec) {
+			had := change.previous != nil && !change.previous.RetiredAt.Valid
+			if err := h.markActorGainsEdit(ctx, e.Payload, e.WorkspaceID, actor, next.SubjectType, next.SubjectID, had); err != nil {
+				return err
+			}
+		}
 		publish, err := appendAuthorizationAudit(ctx, tx, h.journal, e)
 		if err != nil {
 			return err

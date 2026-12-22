@@ -297,13 +297,15 @@ func (h *PageHandler) isPageOwner(ctx context.Context, wsID, userID string, rec 
 	return err == nil
 }
 
-// mayEditSpec answers the `write` verb: add, remove and re-arrange panels.
+// mayEditSpec answers the `write` verb for every kind of page and artifact:
+// its owner, the members of its owning crew, and whoever holds Edit through a
+// page grant or a folder. The workspace OWNER and ADMIN roles are not Edit:
+// they read other people's artifacts, audited (mayReadWholeArtifact), and an
+// administrator who needs to change one gives themselves Edit, which is
+// recorded. A private page takes no grants, so only its owner edits it.
 func (h *PageHandler) mayEditSpec(ctx context.Context, wsID, userID, role string, rec *pageRecord) bool {
 	if rec.PrivateAudience {
-		return privatePageCustodian(rec, &pageViewer{UserID: userID, Role: role})
-	}
-	if canRole(role, "manage") {
-		return true
+		return rec.OwnerUserID != "" && rec.OwnerUserID == userID
 	}
 	if h.isPageOwner(ctx, wsID, userID, rec) {
 		return true
@@ -312,6 +314,7 @@ func (h *PageHandler) mayEditSpec(ctx context.Context, wsID, userID, role string
 	if err != nil {
 		return false
 	}
+	viewer.Role = role
 	grants, err := h.grantsFor(ctx, wsID, rec, viewer)
 	if err != nil {
 		return false

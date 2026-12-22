@@ -110,7 +110,7 @@ func (h *PageHandler) ListVersions(w http.ResponseWriter, r *http.Request) {
 		replyInternalError(w, h.logger, "load page for versions", err)
 		return
 	}
-	if !rec.PrivateAudience && !h.mayEditSpec(r.Context(), wsID, user.ID, RoleFromContext(r.Context()), rec) {
+	if !rec.PrivateAudience && !h.mayReadWholeArtifact(r.Context(), wsID, user.ID, RoleFromContext(r.Context()), rec) {
 		h.refusePageAction(w, r, rec, "a version carries the page's whole arrangement, including panels sealed to you; "+
 			"only the page owner, a workspace admin, or a write grantee may read the history", "")
 		return

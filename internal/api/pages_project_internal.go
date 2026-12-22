@@ -20,6 +20,8 @@ type projectAgent struct {
 	CrewID      string `json:"crew_id"`
 	AgentID     string `json:"agent_id"`
 	OwnerCrewID string `json:"owner_crew_id"`
+	// runs are the live runs people started; never part of the stored author.
+	runs []projectAgentRun
 }
 
 func projectAgentFrom(ctx context.Context) *projectAgent {
@@ -109,6 +111,21 @@ func (h *PageHandler) InternalProject(w http.ResponseWriter, r *http.Request) {
 	}
 	if asking {
 		replyCode(w, http.StatusForbidden, "question_read_only", pageQuestionSourceText)
+		return
+	}
+	if actor.runs, err = h.projectAgentRuns(r.Context(), req.WorkspaceID, req.AgentID, h.projectAgentCallingRun(r, req.WorkspaceID, req.CrewID, req.AgentID)); err != nil {
+		replyInternalError(w, h.logger, "resolve the people a Page project call works for", err)
+		return
+	}
+	access := "read"
+	if req.Operation == "init" || req.Operation == "save" || req.Operation == "build" {
+		access = "write"
+	}
+	if allowed, err := h.admitProjectAgent(r.Context(), actor, rec, access); err != nil {
+		replyInternalError(w, h.logger, "authorize Page project call", err)
+		return
+	} else if !allowed {
+		replyCode(w, http.StatusForbidden, "person_may_not_edit", pageProjectPersonText)
 		return
 	}
 	if req.Operation == "init" || req.Operation == "save" || req.Operation == "build" {

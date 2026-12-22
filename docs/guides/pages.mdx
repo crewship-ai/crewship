@@ -1106,6 +1106,19 @@ panels anyway, since an admin's effective role is already the max of their
 workspace and crew role — so this rule costs an admin nothing, and it closes
 the escalation path for everyone else.)
 
+### Administrators read, and edit only with Edit
+
+A workspace ADMIN or OWNER opens every page and artifact in the workspace, and
+reading somebody else's artifact is recorded in the audit log. The role alone
+does not change it: the page's name, panels and layout, its project source, a
+Document, Word file, Sheet or Design, restoring a version and accepting or
+rejecting a proposal are for the owner, the owning crew and people with
+`write`. An administrator who needs to edit gives themselves `write` in
+**Access**, and that grant is recorded like any other. A private artifact takes
+no grants: an administrator only reads it, and edits it after its ownership is
+transferred to them. Managing access, deleting, public links and transferring
+ownership stay with the administrator.
+
 The visible consequence: grant somebody `read` on a page whose panels all
 belong to crews they are not in, and they get the page with **every panel
 sealed**. That is the grant working. They were given the board, not the numbers
@@ -1141,7 +1154,7 @@ grant instead.
 The same rule covers an agent you start from a chat or from a document. The
 agent edits an artifact with your rights only while you own it. You may be able
 to edit someone else's Document, Design, Slides, Dashboard or Library project
-through a workspace admin role or an Edit grant. Even so, your agent cannot
+through an Edit grant. Even so, your agent cannot
 write it, propose changes to it or save a new version of it unless the owner
 gave that agent `write`. Your own edits are unaffected.
 

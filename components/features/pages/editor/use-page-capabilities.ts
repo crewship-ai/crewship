@@ -55,14 +55,19 @@ export function derivePageCapabilities(
   // the one the review exists for: nothing is live, so the whole candidate is
   // what has to be read. `has_application` cannot see it.
   const hasApplicationDraft = hasApplication || page.has_project === true
+  // The server's own answer. A workspace admin reads every Page and edits one
+  // only with Edit; an older server that does not say stays optimistic.
+  const mayEdit = page.can_edit !== false
   return {
     loaded: true,
     // Name and description go through PATCH /pages/{slug}, which does not
     // carry the panel list, so a sealed panel cannot be lost by writing them.
-    mayEditMetadata: true,
-    mayEditDocument: sealed === 0,
+    mayEditMetadata: mayEdit,
+    mayEditDocument: mayEdit && sealed === 0,
     documentRefusal:
-      sealed === 0
+      !mayEdit
+        ? "You can read this Page but not change it. Editing needs Edit access, which its owner or a workspace admin gives in Access."
+        : sealed === 0
         ? null
         : sealed === 1
           ? "This Page carries a panel you may not see. Editing it as a document would delete that panel, so the document editor is closed here. Its name, description and access can still be changed."
@@ -70,7 +75,7 @@ export function derivePageCapabilities(
     mayManageAccess: overrides.mayManageAccess ?? true,
     hasApplication,
     hasApplicationDraft,
-    mayPublishApplication: hasApplicationDraft && (overrides.mayPublishApplication ?? true),
+    mayPublishApplication: mayEdit && hasApplicationDraft && (overrides.mayPublishApplication ?? true),
     mayViewSourceHistory: overrides.mayViewSourceHistory ?? true,
   }
 }

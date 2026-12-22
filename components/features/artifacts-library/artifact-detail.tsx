@@ -212,7 +212,7 @@ export function ArtifactDetail({ workspaceId, item, version, folders, onBack, fa
   const editAction: FrameAction[] = sourceEditor || pageEditor
     ? [{ id: "done-editing", label: "Done editing", icon: Check, onSelect: () => setEditing(false), separated: true }]
     : projectPreview && kindReport?.canWrite ? [{ id: "edit-source", label: "Edit source", icon: Code2, onSelect: () => setEditing(true), separated: true }]
-      : pageContent ? [{ id: "edit", label: "Edit", icon: Pencil, onSelect: () => setEditing(true), separated: true }]
+      : pageContent && kindReport?.canWrite ? [{ id: "edit", label: "Edit", icon: Pencil, onSelect: () => setEditing(true), separated: true }]
         : []
   const actions: FrameAction[] = [
     { id: "move", label: "Move to folder…", icon: FolderInput, onSelect: () => setDialog("move"),

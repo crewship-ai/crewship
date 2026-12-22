@@ -108,12 +108,12 @@ func TestCollaborationHumanAuthorityUsesCanonicalPagesAndOriginalCredential(t *t
 	mustExec(t, r.db, `UPDATE pages SET private_audience=1 WHERE id='collab-auth-page'`)
 	check(sourceContext(r.userID), "read", false)
 	check(sourceContext(r.userID), "write", false)
-	// Match Docs custody: a trusted workspace OWNER can read and write another
-	// human's private output; a restricted custodian can only read their own.
+	// Match Docs custody: a trusted workspace OWNER reads another human's private
+	// output and writes it only after a transfer; a restricted custodian can only read their own.
 	mustExec(t, r.db, `INSERT INTO workspace_members(id,workspace_id,user_id,role) VALUES('collab-restored-admin',?,?,'OWNER')`, r.wsID, r.adminID)
 	mustExec(t, r.db, `UPDATE pages SET owner_user_id=? WHERE id='collab-auth-page'`, r.userID)
 	check(sourceContext(r.adminID), "read", true)
-	check(sourceContext(r.adminID), "write", true)
+	check(sourceContext(r.adminID), "write", false)
 	mustExec(t, r.db, `UPDATE workspace_members SET access_mode='restricted' WHERE workspace_id=? AND user_id=?`, r.wsID, r.userID)
 	ctx = sourceContext(r.userID)
 	check(ctx, "read", true)

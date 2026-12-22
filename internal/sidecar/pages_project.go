@@ -22,7 +22,7 @@ type pageProjectToolRequest struct {
 	Definition       *pages.Document     `json:"definition,omitempty" yaml:"definition,omitempty"`
 }
 
-func (s *Server) pageProject(ctx context.Context, body pageProjectToolRequest, agentID string) (int, []byte) {
+func (s *Server) pageProject(ctx context.Context, body pageProjectToolRequest, agentID, runToken string) (int, []byte) {
 	if s.ipc == nil {
 		return 503, mustJSON(map[string]string{"error": "IPC not configured"})
 	}
@@ -30,7 +30,7 @@ func (s *Server) pageProject(ctx context.Context, body pageProjectToolRequest, a
 	if err != nil {
 		return 400, mustJSON(map[string]string{"error": "invalid project arguments"})
 	}
-	result, err := s.ipcRequestJSON(ctx, http.MethodPost, "/api/v1/internal/pages/project", data)
+	result, err := s.ipcRequestJSONWithRun(ctx, http.MethodPost, "/api/v1/internal/pages/project", data, runToken)
 	if err != nil {
 		return 502, mustJSON(map[string]string{"error": "Page project response unavailable; outcome may be unknown. Read the current revision and build status before retrying."})
 	}

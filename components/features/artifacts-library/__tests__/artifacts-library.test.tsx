@@ -71,7 +71,14 @@ vi.mock("@/components/features/chat/artifact-context/craft/craft-lock-bar", () =
   craftEditorHref: (ws: string, slug: string) => `/editor?${ws}&${slug}`,
 }))
 
-vi.mock("../page-content", () => ({ ArtifactPageContent: ({ pageId }: { pageId: string }) => <div data-testid="page-content" data-page={pageId} /> }))
+const pageContent = vi.hoisted(() => ({ canWrite: true }))
+vi.mock("../page-content", async () => {
+  const { useEffect } = await import("react")
+  return { ArtifactPageContent: ({ pageId, onReport }: { pageId: string; onReport?: (report: { status: null; canEdit: boolean; canWrite: boolean } | null) => void }) => {
+    useEffect(() => { onReport?.({ status: null, canEdit: false, canWrite: pageContent.canWrite }); return () => onReport?.(null) }, [onReport])
+    return <div data-testid="page-content" data-page={pageId} />
+  } }
+})
 // The bodies Pages used to draw, now hosted in the frame (owner, 8 Nov 2026): stand-ins that show what they were given.
 const hosted = vi.hoisted(() => ({ canWrite: false }))
 vi.mock("@/components/features/pages/artifact-project", async () => {
@@ -520,6 +527,17 @@ it("a panel Page offers Edit, which opens its editor in place", async () => {
   expect(screen.getByTestId("page-editor").dataset.page).toBe("page-weekly")
   fireEvent.click(screen.getByRole("button", { name: "Back to view" }))
   expect(screen.getByTestId("page-content")).toBeTruthy()
+})
+
+it("a panel Page the person only reads offers no Edit", async () => {
+  pageContent.canWrite = false
+  try {
+    state.item = "page-weekly"
+    renderLibrary()
+    await openTitleMenu("Weekly report")
+    expect(await screen.findByRole("menuitem", { name: /Move to folder/ })).toBeTruthy()
+    expect(screen.queryByRole("menuitem", { name: /^Edit$/ })).toBeNull()
+  } finally { pageContent.canWrite = true }
 })
 
 it("a Word detail shows the saved document read-only, never an editor", () => {
