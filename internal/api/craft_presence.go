@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"encoding/json"
 	"errors"
 	"io"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/crewship-ai/crewship/internal/auth"
 	"github.com/crewship-ai/crewship/internal/mooring"
+	"modernc.org/sqlite"
 )
 
 // Craft presence: who has a native Word or Sheet open and who edits it now.
@@ -82,15 +84,19 @@ func (m *craftNativeHTTP) presence(hub *documentPresenceHub) http.HandlerFunc {
 		user, workspace := UserFromContext(r.Context()), WorkspaceIDFromContext(r.Context())
 		rec, err := m.pages.loadPageForRead(r.Context(), workspace, r.PathValue("slug"))
 		if err != nil {
-			replyError(w, 404, "document not found")
+			craftPresenceRefusal(w, err)
 			return
 		}
 		room := documentPresenceRoom(workspace, rec.ID)
 		scope := mooring.EditLeaseScope{WorkspaceID: workspace, ArtifactID: rec.ID}
 		state, err := m.presenceState(r.Context(), source, scope)
 		if err != nil {
-			hub.drop(room, user.ID)
-			replyError(w, 404, "document not found")
+			// Without an answer nobody is told anything, and the tab keeps only
+			// the rest of its TTL.
+			if !craftPresenceUnanswered(err) {
+				hub.drop(room, user.ID)
+			}
+			craftPresenceRefusal(w, err)
 			return
 		}
 		if input.Leave {
@@ -123,6 +129,24 @@ func (m *craftNativeHTTP) presence(hub *documentPresenceHub) http.HandlerFunc {
 		}
 		writeJSON(w, 200, out)
 	}
+}
+
+// craftPresenceUnanswered reports that the database did not answer, so the
+// caller's access is not known. Every other error is a refusal.
+func craftPresenceUnanswered(err error) bool {
+	var database *sqlite.Error
+	return errors.As(err, &database) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) ||
+		errors.Is(err, driver.ErrBadConn) || errors.Is(err, sql.ErrConnDone) || errors.Is(err, sql.ErrTxDone)
+}
+
+// craftPresenceRefusal answers 404 when access ended, after which a client
+// stops asking, and 503 when it should ask again.
+func craftPresenceRefusal(w http.ResponseWriter, err error) {
+	if craftPresenceUnanswered(err) {
+		replyError(w, 503, "presence is not available right now")
+		return
+	}
+	replyError(w, 404, "document not found")
 }
 
 // craftPresencePeers marks the lease holder among the people present, and adds
