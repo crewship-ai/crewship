@@ -28,10 +28,17 @@ func (h *IssueHandler) Work(w http.ResponseWriter, r *http.Request) {
 		writeProblem(w, r, 401, "Sign in to transfer work")
 		return
 	}
-	h.workAs(w, r, "user", user.ID, WorkspaceIDFromContext(r.Context()))
+	h.workAs(w, r, "user", user.ID, "", WorkspaceIDFromContext(r.Context()))
 }
 
-func (h *IssueHandler) workAs(w http.ResponseWriter, r *http.Request, actorType, actorID, wsID string) {
+const (
+	errCodeHandoffRunRequired = "run_id_required"
+	handoffRunRequiredText    = "This call does not say which run makes it, so nothing was handed off. Ask a person to restart the crew's container with `crewship crew restart-agents <crew>`, then try again."
+)
+
+// workAs changes who works on the issue. runID is the run of an agent that hands
+// its work off, from the sidecar's verified token; a person has none.
+func (h *IssueHandler) workAs(w http.ResponseWriter, r *http.Request, actorType, actorID, runID, wsID string) {
 	var req struct {
 		OperationID string `json:"operation_id"`
 		Revision    *int   `json:"revision"`
@@ -64,6 +71,10 @@ func (h *IssueHandler) workAs(w http.ResponseWriter, r *http.Request, actorType,
 		writeProblem(w, r, 403, "Agents may hand off work; human takeover and submission require a person")
 		return
 	}
+	if actorType == "agent" && runID == "" {
+		replyCode(w, http.StatusForbidden, errCodeHandoffRunRequired, handoffRunRequiredText)
+		return
+	}
 	if req.Action == "take_over" {
 		req.TargetID = actorID
 	}
@@ -76,6 +87,15 @@ func (h *IssueHandler) workAs(w http.ResponseWriter, r *http.Request, actorType,
 		return
 	}
 	defer tx.Rollback()
+	var handedFrom string
+	if actorType == "agent" {
+		origin, err := runauthority.CaptureOrigin(ctx, tx, runID, actorID, wsID)
+		if err != nil {
+			writeChatIssueError(w, err)
+			return
+		}
+		handedFrom = origin.ID
+	}
 	var id, mode, status string
 	var revision int
 	err = tx.QueryRowContext(ctx, `SELECT m.id,w.mode,w.revision,m.status FROM missions m JOIN issue_work w ON w.mission_id=m.id WHERE m.identifier=? AND m.crew_id=? AND m.workspace_id=?`, r.PathValue("identifier"), r.PathValue("crewId"), wsID).Scan(&id, &mode, &revision, &status)
@@ -211,6 +231,10 @@ func (h *IssueHandler) workAs(w http.ResponseWriter, r *http.Request, actorType,
 			_, err = tx.ExecContext(ctx, `UPDATE missions SET chat_origin_id=? WHERE id=? AND workspace_id=?`, originID, id, wsID)
 		}
 	}
+	if err == nil {
+		// The note becomes part of the next worker's brief.
+		err = runauthority.KeepIssueQuestion(ctx, tx, id, wsID, handedFrom)
+	}
 	if err == nil && req.Action == "handoff_agent" {
 		// Pending messages to the previous worker must not revive after handoff.
 		_, err = tx.ExecContext(ctx, `UPDATE mission_comment_mentions SET state='superseded',dispatch_detail='Work handed to another worker' WHERE mission_id=? AND state='pending'`, id)
@@ -240,7 +264,7 @@ func (h *IssueHandler) workAs(w http.ResponseWriter, r *http.Request, actorType,
 		if req.Action == "take_over" {
 			body = targetName + " took over this issue. Automatic agent work is paused.\n\n" + req.Note
 		}
-		_, err = tx.ExecContext(ctx, `INSERT INTO mission_comments(id,mission_id,author_type,author_id,body,created_at,updated_at) VALUES(?,?,?,?,?,?,?)`, generateCUID(), id, actorType, actorID, body, now, now)
+		_, err = tx.ExecContext(ctx, `INSERT INTO mission_comments(id,mission_id,author_type,author_id,body,created_at,updated_at,chat_origin_id) VALUES(?,?,?,?,?,?,?,NULLIF(?,''))`, generateCUID(), id, actorType, actorID, body, now, now, handedFrom)
 	}
 	// A handoff to a person must reach that person's in-product Inbox.
 	// Keep it in the same transaction as the work receipt, so retries cannot

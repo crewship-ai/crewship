@@ -545,6 +545,10 @@ func (h *AssignmentHandler) Create(w http.ResponseWriter, r *http.Request) {
 			replyInternalError(w, h.logger, "assignment issue comment", err)
 			return
 		}
+		if err := runauthority.KeepIssueQuestion(r.Context(), tx, body.ChatID, body.WorkspaceID, originID); err != nil {
+			replyInternalError(w, h.logger, "assignment issue origin", err)
+			return
+		}
 		if _, err := tx.ExecContext(r.Context(), `UPDATE missions SET assignee_id=?,assignee_type='agent',delegate_agent_id=?,updated_at=? WHERE id=? AND workspace_id=?`, target.ID, target.ID, now, body.ChatID, body.WorkspaceID); err != nil {
 			replyInternalError(w, h.logger, "assignment issue delegate", err)
 			return

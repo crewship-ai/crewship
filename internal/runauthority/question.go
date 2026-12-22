@@ -113,6 +113,32 @@ func DropPageQuestions(ctx context.Context, db OriginWriter, id, workspace strin
 	return copyOrigin(ctx, db, id, workspace, savedRootPrefix+id)
 }
 
+// KeepIssueQuestion: an agent wrote text into the issue in work with this
+// origin, and the text reaches whoever works on the issue next. When the origin
+// is a question about a page, the issue carries that question too. Its own
+// rights stay; an issue without an origin takes this one.
+func KeepIssueQuestion(ctx context.Context, db OriginWriter, issue, workspace, origin string) error {
+	asked, err := IsPageQuestion(ctx, db, origin, workspace)
+	if err != nil || !asked {
+		return err
+	}
+	var bound string
+	if err := db.QueryRowContext(ctx, `SELECT COALESCE(chat_origin_id,'') FROM missions WHERE id=? AND workspace_id=?`, issue, workspace).Scan(&bound); err != nil {
+		return err
+	}
+	next := origin
+	if bound != "" {
+		if next, err = KeepPageQuestions(ctx, db, bound, workspace, origin); err != nil {
+			return err
+		}
+	}
+	if next == bound {
+		return nil
+	}
+	_, err = db.ExecContext(ctx, `UPDATE missions SET chat_origin_id=? WHERE id=? AND workspace_id=?`, next, issue, workspace)
+	return err
+}
+
 func originSources(ctx context.Context, q Queryer, id, workspace string) ([]string, error) {
 	var root string
 	if err := q.QueryRowContext(ctx, `SELECT root_run_id FROM execution_origins WHERE id=? AND workspace_id=?`, id, workspace).Scan(&root); errors.Is(err, sql.ErrNoRows) {

@@ -15,9 +15,10 @@ func (h *InternalIssueHandler) Work(w http.ResponseWriter, r *http.Request) {
 		writeProblem(w, r, 400, "Invalid JSON body")
 		return
 	}
-	var wsID, agentID string
+	var wsID, agentID, runID string
 	_ = json.Unmarshal(body["workspace_id"], &wsID)
 	_ = json.Unmarshal(body["agent_id"], &agentID)
+	_ = json.Unmarshal(body["author_run_id"], &runID)
 	if wsID == "" || agentID == "" {
 		writeProblem(w, r, 400, "workspace_id and agent_id are required")
 		return
@@ -37,5 +38,5 @@ func (h *InternalIssueHandler) Work(w http.ResponseWriter, r *http.Request) {
 	r.Body = io.NopCloser(bytes.NewReader(encoded))
 	r.SetPathValue("crewId", crewID)
 	issues := NewIssueHandler(h.db, h.hub, nil, h.logger)
-	issues.workAs(w, r, "agent", agentID, wsID)
+	issues.workAs(w, r, "agent", agentID, runID, wsID)
 }

@@ -1012,6 +1012,13 @@ func (h *AssignmentHandler) DispatchMention(ctx context.Context, req mentionDisp
 		}
 		// The comment is the authority source even when it says NULL. In
 		// particular, never inherit a finishing assignment's unrelated receipt.
+		if req.AuthorType == "agent" && originID != "" {
+			// The brief also quotes the issue, with what a question about a
+			// page added to it.
+			if originID, err = withIssueQuestion(ctx, h.db, req.WorkspaceID, req.MissionID, originID); err != nil {
+				return "", fmt.Errorf("dispatch mention: issue origin: %w", err)
+			}
+		}
 		ctx = runauthority.WithOriginID(ctx, originID)
 	}
 
@@ -1451,4 +1458,14 @@ func ensureMissionChat(ctx context.Context, db auditExecer, missionID, workspace
 		return fmt.Errorf("create synthetic chat for mission: %w", err)
 	}
 	return nil
+}
+
+// withIssueQuestion is origin together with the question about a page that the
+// issue carries.
+func withIssueQuestion(ctx context.Context, db runauthority.OriginWriter, workspaceID, missionID, origin string) (string, error) {
+	var issue string
+	if err := db.QueryRowContext(ctx, `SELECT COALESCE(chat_origin_id,'') FROM missions WHERE id=? AND workspace_id=?`, missionID, workspaceID).Scan(&issue); err != nil {
+		return "", err
+	}
+	return runauthority.KeepPageQuestions(ctx, db, origin, workspaceID, issue)
 }
