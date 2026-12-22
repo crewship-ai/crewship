@@ -9,6 +9,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/crewship-ai/crewship/internal/mooring"
 )
 
 func craftPresenceCall(t *testing.T, m *craftNativeHTTP, hub *documentPresenceHub, ctx context.Context, body string) (int, craftPresenceResponse) {
@@ -148,6 +150,46 @@ func TestCraftNativeHumanSaveWakesOtherEditors(t *testing.T) {
 	if event, _ := next(); event != "lease" {
 		t.Fatalf("a saved version did not wake the reader: %s", event)
 	}
+}
+
+// craftNativeWakeAfterRevocation ends the person's sessions and then wakes
+// their silent stream: only the end may follow, never another live frame.
+func craftNativeWakeAfterRevocation(t *testing.T, f *pagesTransferRig, m *craftNativeHTTP, ctx context.Context, token, user string, scope mooring.EditLeaseScope, first string) {
+	t.Helper()
+	ended := make(chan struct{})
+	next := craftNativeOpenStreamHandler(t, f, ctx, token, func(w http.ResponseWriter, r *http.Request) {
+		defer close(ended)
+		r.SetPathValue("slug", "@"+scope.ArtifactID)
+		m.eventsOnTick(w, r, make(chan time.Time))
+	})
+	if event, _ := next(); event != first {
+		t.Fatalf("first frame: %s", event)
+	}
+	mustExec(t, f.db, `UPDATE user_sessions SET revoked_at='2026-10-27T00:00:00Z' WHERE user_id=?`, user)
+	m.agentVersions.signal(scope)
+	if event, data := next(); event != "session_retired" || data["delivery"] != "stopped" {
+		t.Fatalf("a wake after the revocation delivered %s %v", event, data)
+	}
+	select {
+	case <-ended:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the stream stayed open after the revocation")
+	}
+}
+
+func TestCraftNativeWakeAfterRevocationDeliversNothingLive(t *testing.T) {
+	t.Run("document", func(t *testing.T) {
+		f, m, ctx := craftNativeHTTPFixture(t)
+		token, _ := craftNativeIssued(t, m, ctx)
+		craftNativeWakeAfterRevocation(t, f, m, ctx, token, f.userID, mooring.EditLeaseScope{WorkspaceID: f.wsID, ArtifactID: "native-page"}, "lease")
+	})
+	t.Run("Sheet in a chat", func(t *testing.T) {
+		s := newSheetITScenario(t)
+		s.send("Change B8", true)
+		admission := s.realtimeAdmission()
+		craftNativeWakeAfterRevocation(t, s.f.rig, s.m.human, s.human, admission.SessionToken, s.f.a.HumanUserID,
+			mooring.EditLeaseScope{WorkspaceID: s.f.a.WorkspaceID, ArtifactID: "sheet-own"}, "sheet_agent_presence_snapshot")
+	})
 }
 
 func TestCraftNativeTakeoverRequestWakesTheHolder(t *testing.T) {

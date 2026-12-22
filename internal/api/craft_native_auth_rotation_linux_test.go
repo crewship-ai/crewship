@@ -222,6 +222,11 @@ func TestCraftNativeRouterCookieRotationKeepsCustodyBeyondOriginalJWTHorizon(t *
 	if status != 200 {
 		t.Fatalf("same-generation post-rotation save: %d", status)
 	}
+	// The save wakes this stream while the credential still holds. Read that
+	// frame first, so that whatever follows was sent after the revocation.
+	if view := next(freshScanner); view["mine"] != true || view["generation"] != lease.Generation {
+		t.Fatal("the save did not wake the open stream")
+	}
 	if err = router.sessionsStore.Revoke(t.Context(), session.ID, sessions.ReasonLogout); err != nil {
 		t.Fatal(err)
 	}
