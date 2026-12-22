@@ -130,7 +130,7 @@ func TestSheetGateNewDocument(t *testing.T) {
 		// Neither the creator's session nor the refused attempt opens a way around the check.
 		calculating(t, saveCreated(d, ctx, "new-page", made, edited))
 		var hash string
-		if err := f.db.QueryRow(`SELECT b.hash`+sheetHeadFile+` AND h.page_id='new-page'`).Scan(&hash); err != nil || "sha256:"+strings.TrimPrefix(hash, "sha256:") != workbookHash(healthy) || version(t, f, "new-page") != 1 {
+		if err := f.db.QueryRow(`SELECT b.hash` + sheetHeadFile + ` AND h.page_id='new-page'`).Scan(&hash); err != nil || "sha256:"+strings.TrimPrefix(hash, "sha256:") != workbookHash(healthy) || version(t, f, "new-page") != 1 {
 			t.Fatal("the existing document changed", hash, err)
 		}
 	})
