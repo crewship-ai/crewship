@@ -16,6 +16,8 @@ import (
 	"io"
 	"math"
 	"path"
+	"slices"
+	"sort"
 	"strconv"
 	"strings"
 )
@@ -23,7 +25,12 @@ import (
 // ErrUnreadable: the file is not a workbook this package can read.
 var ErrUnreadable = errors.New("sheetresults: unreadable workbook")
 
-const mainNS = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+// The namespaces of a worksheet: the usual one, and that of a file saved as
+// "Strict Open XML".
+const (
+	mainNS   = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+	strictNS = "http://purl.oclc.org/ooxml/spreadsheetml/main"
+)
 
 // Sheet is one worksheet and the cells whose results have to be calculated.
 type Sheet struct {
@@ -54,6 +61,9 @@ const (
 	Text
 	Bool
 	Error
+	// Unknown: the engine does not know a name in the formula, so it has no
+	// result. The stored one is kept; #NAME? itself counts as that result.
+	Unknown
 )
 
 // Value is one calculated result. Text holds a text or an error such as #DIV/0!.
@@ -68,6 +78,8 @@ type Value struct {
 type Written struct {
 	Changed int // results that differ from the stored ones, or had none
 	Kept    int // cells without a calculated result, left as they were
+	// KeptSheet and KeptCell name the first of those cells.
+	KeptSheet, KeptCell string
 }
 
 // Scan reads what the workbook needs. The caller has checked the archive's limits.
@@ -79,12 +91,12 @@ func Scan(file []byte) (Report, error) {
 	out := Report{Requested: book.requested}
 	for _, sheet := range book.sheets {
 		found := Sheet{Name: sheet.name}
-		err := walk(sheet.part, io.Discard, func(ref string, stored bool) (Value, bool) {
+		err := walk(sheet.part, io.Discard, func(ref string, c cellXML) (Value, bool) {
 			out.Formulas++
-			if !stored {
+			if !c.stored() {
 				out.Missing++
 			}
-			if book.requested || !stored {
+			if book.requested || !c.stored() {
 				found.Cells = append(found.Cells, ref)
 			}
 			return Value{}, false
@@ -113,12 +125,18 @@ func Write(file []byte, result func(sheet, ref string) (Value, bool)) ([]byte, W
 	for _, sheet := range book.sheets {
 		var body bytes.Buffer
 		before := done.Changed
-		err := walk(sheet.part, &body, func(ref string, stored bool) (Value, bool) {
-			if stored && !book.requested {
+		err := walk(sheet.part, &body, func(ref string, c cellXML) (Value, bool) {
+			if c.stored() && !book.requested {
 				return Value{}, false
 			}
 			v, ok := result(sheet.name, ref)
+			if ok && v.Kind == Unknown && c.kind == "e" && c.value == "#NAME?" {
+				return Value{}, false
+			}
 			if !ok || !v.valid() {
+				if done.Kept == 0 {
+					done.KeptSheet, done.KeptCell = sheet.name, ref
+				}
 				done.Kept++
 				return Value{}, false
 			}
@@ -177,8 +195,8 @@ func (v Value) valid() bool {
 	return false
 }
 
-// stored is the value as a cell holds it: its type and its text.
-func (v Value) stored() (kind, text string) {
+// cell is the value as a cell holds it: its type and its text.
+func (v Value) cell() (kind, text string) {
 	switch v.Kind {
 	case Text:
 		return "str", v.Text
@@ -346,21 +364,21 @@ func attribute(el xml.StartElement, name string) string {
 }
 
 // walk copies a worksheet to out and asks result for every cell that holds the
-// result of a formula. stored says whether the cell has one now. changed counts
-// the results that are not what the cell had.
-func walk(part *zip.File, out io.Writer, result func(ref string, stored bool) (Value, bool), changed *int) error {
+// result of a formula. changed counts the results that are not what the cell
+// had.
+func walk(part *zip.File, out io.Writer, result func(ref string, c cellXML) (Value, bool), changed *int) error {
 	body, err := read(part)
 	if err != nil {
 		return err
 	}
 	d := xml.NewDecoder(bytes.NewReader(body))
 	var copied int64
-	var arrays []area
-	row, column := 0, 0
+	var arrays arrayAreas
+	row, column, root := 0, 0, ""
 	for {
 		from := d.InputOffset()
 		token, err := d.Token()
-		if err == io.EOF {
+		if err == io.EOF && root != "" {
 			_, err = out.Write(body[copied:])
 			return err
 		}
@@ -368,19 +386,34 @@ func walk(part *zip.File, out io.Writer, result func(ref string, stored bool) (V
 			return ErrUnreadable
 		}
 		start, ok := token.(xml.StartElement)
-		if !ok || start.Name.Space != mainNS {
+		if !ok {
+			continue
+		}
+		if root == "" {
+			// Cells in a namespace nobody knows must not pass for a sheet without formulas.
+			if root = start.Name.Space; start.Name.Local != "worksheet" || root != mainNS && root != strictNS {
+				return ErrUnreadable
+			}
+			continue
+		}
+		if start.Name.Space != root {
 			continue
 		}
 		switch start.Name.Local {
 		case "row":
+			last := row
 			row, column = row+1, 0
 			if n, err := strconv.Atoi(attribute(start, "r")); err == nil {
 				row = n
 			}
+			if row <= last {
+				return ErrUnreadable
+			}
 		case "c":
 			column++
 			if ref := attribute(start, "r"); ref != "" {
-				if column, row, ok = position(ref); !ok {
+				at := 0
+				if column, at, ok = position(ref); !ok || at != row {
 					return ErrUnreadable
 				}
 			}
@@ -390,19 +423,18 @@ func walk(part *zip.File, out io.Writer, result func(ref string, stored bool) (V
 			}
 			if c.array != "" {
 				a, ok := parseArea(c.array)
-				if !ok {
+				if !ok || !arrays.add(a, row) {
 					return ErrUnreadable
 				}
-				arrays = append(arrays, a)
 			}
-			if !c.formula && !inside(arrays, column, row) {
+			if !c.formula && !arrays.cover(column, row) {
 				continue
 			}
-			v, ok := result(address(column, row), c.value != "" || c.kind == "str" && c.formula)
+			v, ok := result(address(column, row), c)
 			if !ok {
 				continue
 			}
-			kind, text := v.stored()
+			kind, text := v.cell()
 			if kind == c.kind && text == c.value || kind == "" && c.sameNumber(v.Number) {
 				continue
 			}
@@ -472,6 +504,9 @@ func readCell(d *xml.Decoder, el xml.StartElement, from int64) (cellXML, error) 
 	}
 }
 
+// stored reports whether the cell has a result. An empty text is one.
+func (c cellXML) stored() bool { return c.value != "" || c.kind == "str" && c.formula }
+
 func (c cellXML) sameNumber(n float64) bool {
 	if c.kind != "" {
 		return false
@@ -486,7 +521,7 @@ func (c cellXML) with(body []byte, kind, text string) ([]byte, error) {
 	open := body[c.start:c.inner]
 	if c.inner == c.end || bytes.HasSuffix(open, []byte("/>")) {
 		// A part of an array result without a value yet.
-		open = append(bytes.TrimRight(bytes.TrimSuffix(open, []byte("/>")), " "), '>')
+		open = append(bytes.Clone(bytes.TrimRight(bytes.TrimSuffix(open, []byte("/>")), " ")), '>')
 	}
 	name := open[1:]
 	if i := bytes.IndexAny(name, " \t\r\n>"); i > 0 {
@@ -571,13 +606,38 @@ func parseArea(s string) (area, bool) {
 	return area{left, top, right, bottom}, ok && ok2
 }
 
-func inside(areas []area, column, row int) bool {
-	for _, a := range areas {
-		if column >= a.left && column <= a.right && row >= a.top && row <= a.bottom {
-			return true
+// arrayAreas holds the ranges of array formulas that reach the current row,
+// ordered by column. They cannot overlap, so one search answers for a cell
+// however many arrays a file has.
+type arrayAreas []area
+
+// after is the index of the first area that starts right of the column.
+func (l arrayAreas) after(column int) int {
+	return sort.Search(len(l), func(i int) bool { return l[i].left > column })
+}
+
+func (l arrayAreas) cover(column, row int) bool {
+	i := l.after(column) - 1
+	return i >= 0 && column <= l[i].right && row >= l[i].top && row <= l[i].bottom
+}
+
+// add reports false for an area that is not one, or that overlaps another.
+func (l *arrayAreas) add(a area, row int) bool {
+	if a.right < a.left || a.bottom < a.top || a.top != row {
+		return false
+	}
+	from := l.after(a.left)
+	if from > 0 && (*l)[from-1].right >= a.left {
+		from--
+	}
+	to := from
+	for ; to < len(*l) && (*l)[to].left <= a.right; to++ {
+		if (*l)[to].bottom >= row {
+			return false
 		}
 	}
-	return false
+	*l = slices.Replace(*l, from, to, a)
+	return true
 }
 
 // position reads an address such as AB12.

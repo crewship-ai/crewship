@@ -3,11 +3,13 @@ package sheetresults
 import (
 	"archive/zip"
 	"bytes"
+	"fmt"
 	"io"
 	"maps"
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 )
 
 const (
@@ -31,6 +33,26 @@ func testFile(t *testing.T, calc, cells string) []byte {
 		w, err := zw.Create(part.name)
 		if err == nil {
 			_, err = io.WriteString(w, part.body)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return out.Bytes()
+}
+
+// testReplace is the file with one text replaced in every part.
+func testReplace(t *testing.T, file []byte, old, new string) []byte {
+	t.Helper()
+	var out bytes.Buffer
+	zw := zip.NewWriter(&out)
+	for name, body := range testParts(t, file) {
+		w, err := zw.Create(name)
+		if err == nil {
+			_, err = io.WriteString(w, strings.ReplaceAll(body, old, new))
 		}
 		if err != nil {
 			t.Fatal(err)
@@ -140,7 +162,7 @@ func TestWriteReplacesEveryResultOnRequest(t *testing.T) {
 	// A function without a result keeps its stored value, and the request stays.
 	delete(values, "A1")
 	out, done, err = Write(file, from(values))
-	if err != nil || done != (Written{Changed: 1, Kept: 1}) {
+	if err != nil || done != (Written{Changed: 1, Kept: 1, KeptSheet: "Q4 & more", KeptCell: "A1"}) {
 		t.Fatalf("%+v %v", done, err)
 	}
 	if got := testCells(t, out); !strings.Contains(got, `<c r="A1"><f>1+1</f><v>0</v></c>`) {
@@ -163,9 +185,78 @@ func TestWriteArrayResultsAndPrefixes(t *testing.T) {
 }
 
 func TestUnreadable(t *testing.T) {
-	for name, file := range map[string][]byte{"not an archive": []byte("PK"), "damaged sheet": testFile(t, "", `<row r="1"><c r="A1"><f>`), "bad address": testFile(t, "", `<row r="1"><c r="1A"><f>1</f></c></row>`)} {
+	for name, file := range map[string][]byte{"not an archive": []byte("PK"), "damaged sheet": testFile(t, "", `<row r="1"><c r="A1"><f>`), "bad address": testFile(t, "", `<row r="1"><c r="1A"><f>1</f></c></row>`),
+		"unknown namespace":  testReplace(t, testFile(t, flagged, `<row r="1"><c r="A1"><f>1</f></c></row>`), mainNS, "urn:other"),
+		"rows out of order":  testFile(t, "", `<row r="2"><c r="A2"><f>1</f></c></row><row r="1"><c r="A1"><f>1</f></c></row>`),
+		"overlapping arrays": testFile(t, "", `<row r="1"><c r="A1"><f t="array" ref="A1:C3">1</f></c></row><row r="2"><c r="B2"><f t="array" ref="B2:B4">1</f></c></row>`)} {
 		if _, err := Scan(file); err != ErrUnreadable {
 			t.Errorf("%s: %v", name, err)
 		}
+	}
+}
+
+func TestStrictWorkbook(t *testing.T) {
+	file := testFile(t, flagged, `<row r="1"><c r="A1"><f>1+1</f><v>0</v></c></row>`)
+	file = testReplace(t, testReplace(t, file, mainNS, strictNS), testTypes, "http://purl.oclc.org/ooxml/officeDocument/relationships/")
+	report, err := Scan(file)
+	if err != nil || !report.Requested || !report.Needed() || report.Formulas != 1 {
+		t.Fatalf("%+v %v", report, err)
+	}
+	out, done, err := Write(file, from(map[string]Value{"A1": number(2)}))
+	if err != nil || done != (Written{Changed: 1}) {
+		t.Fatalf("%+v %v", done, err)
+	}
+	if got := testCells(t, out); got != `<row r="1"><c r="A1"><f>1+1</f><v>2</v></c></row>` {
+		t.Fatalf("cells: %s", got)
+	}
+}
+
+func TestWriteKeepsWhatTheEngineDoesNotKnow(t *testing.T) {
+	file := testFile(t, flagged, `<row r="1"><c r="A1"><f>NEWFN(1)</f><v>7</v></c><c r="B1" t="e"><f>typo(1)</f><v>#NAME?</v></c></row>`)
+	out, done, err := Write(file, from(map[string]Value{"A1": {Kind: Unknown}, "B1": {Kind: Unknown}}))
+	if err != nil || done != (Written{Kept: 1, KeptSheet: "Q4 & more", KeptCell: "A1"}) || !bytes.Equal(out, file) {
+		t.Fatalf("%+v %v", done, err)
+	}
+}
+
+func TestArrayAreas(t *testing.T) {
+	var l arrayAreas
+	for _, a := range []area{{5, 1, 6, 3}, {1, 1, 2, 1}} {
+		if !l.add(a, 1) {
+			t.Fatalf("%v refused", a)
+		}
+	}
+	if l.add(area{4, 2, 5, 2}, 2) || !l.cover(6, 3) || l.cover(3, 1) || l.cover(1, 2) {
+		t.Fatal("wrong cover")
+	}
+	// The first two columns are free again below row 1.
+	if !l.add(area{1, 2, 4, 9}, 2) || !l.cover(4, 9) || !l.cover(5, 2) || l.cover(5, 4) || len(l) != 2 {
+		t.Fatalf("after reuse: %v", l)
+	}
+}
+
+// Many array formulas in a file from somebody else must not hold the server.
+// The bound is far above the measured time, which the log shows.
+func TestScanManyArrays(t *testing.T) {
+	var cells strings.Builder
+	const rows, columns = 1000, 100
+	for row := 1; row <= rows; row++ {
+		fmt.Fprintf(&cells, `<row r="%d">`, row)
+		for column := 1; column <= columns; column++ {
+			ref := address(column, row)
+			fmt.Fprintf(&cells, `<c r="%s"><f t="array" ref="%s">1</f><v>1</v></c>`, ref, ref)
+		}
+		cells.WriteString(`</row>`)
+	}
+	file := testFile(t, "", cells.String())
+	start := time.Now()
+	report, err := Scan(file)
+	if err != nil || report.Formulas != rows*columns {
+		t.Fatalf("%d formulas, %v", report.Formulas, err)
+	}
+	if took := time.Since(start); took > 20*time.Second {
+		t.Fatalf("scan took %s", took)
+	} else {
+		t.Logf("%d array formulas in %s", rows*columns, took)
 	}
 }
