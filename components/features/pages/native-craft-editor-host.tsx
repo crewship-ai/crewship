@@ -2136,7 +2136,7 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
  ]
  const statusBar=<CraftStatusBar tone={status.tone} text={status.text} note={<>{!placeLease&&lease.note}{quotaNote&&<span>{quotaNote}</span>}</>}
   actions={placeLease?[]:[...(newestDraft&&mayRestore?[{key:'restore',label:'Restore',variant:'outline' as const,hint:'Opens your unsaved changes in the editor and saves them.',onClick:()=>restoreDraft.current(newestDraft)}]:[]),...(reacquire?[{key:'reacquire',label:LEASE_LABELS.acquire,variant:'primary' as const,disabled:busy||resuming,hint:TAKE_OVER_HINT,onClick:()=>control.current('acquire',{})}]:[]),...lease.actions]}
-  info={savedValues?<p>{SAVED_VALUES_HINT}</p>:undefined} infoLabel={SAVED_VALUES} menu={menu} busy={busy} label={placeLease?'Document status':undefined}/>
+  info={savedValues?<p>{SAVED_VALUES_HINT}</p>:undefined} infoLabel={SAVED_VALUES} menu={placeLease?[]:menu} busy={busy} label={placeLease?'Document status':undefined}/>
  // Who works on the Sheet now: the agent's current operation, else its run that was given this Sheet.
  const shownPresence=realtimeSheet?presenceNotice??(agentActive&&readVerified&&!connectionRetired?`${agentName?.trim()||'The agent'} is editing…`:undefined):undefined
  const bar=toolbar&&stateScope===identityKey&&enabled?createPortal(<TooltipProvider><div className="flex w-full min-w-0 flex-wrap items-center gap-1.5">
@@ -2160,8 +2160,9 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
  return <section className={editorHidden?'flex flex-col':'flex h-full min-h-[600px] flex-col'} aria-label={applicationId==='gridcraft'?'GridCraft workbook':'WordCraft document'}>
   {bar}
   {/* The frame keeps the lock controls in its status popover; the route and the chat's Files get them in the one status bar. */}
-  {placeLease&&!compact&&!realtimeSheet&&placeLease(<><NativeCraftLeaseBar variant="popover" view={view} self={humanId} mayEdit={mayEditLease} pending={busy} requested={leaseRequested} onAction={(action,body)=>control.current(action,body)} onStopAgent={()=>stopAgent.current()}/>{reacquire&&<HintTooltip hint={TAKE_OVER_HINT}><Button disabled={busy} onClick={()=>control.current('acquire',{})}>{LEASE_LABELS.acquire}</Button></HintTooltip>}</>,leaseEdit)}
-  {!compact&&!realtimeSheet&&statusBar}
+  {placeLease&&!compact&&!realtimeSheet&&placeLease(<><NativeCraftLeaseBar variant="popover" view={view} self={humanId} mayEdit={mayEditLease} pending={busy} requested={leaseRequested} onAction={(action,body)=>control.current(action,body)} onStopAgent={()=>stopAgent.current()}/>{reacquire&&<HintTooltip hint={TAKE_OVER_HINT}><Button disabled={busy} onClick={()=>control.current('acquire',{})}>{LEASE_LABELS.acquire}</Button></HintTooltip>}{savedValues&&<p className="text-xs text-muted-foreground">{SAVED_VALUES_HINT}</p>}</>,leaseEdit,menu)}
+  {/* The frame's header says who edits and holds the menu, so there the row is drawn only for what the header cannot say: something was not saved. */}
+  {!compact&&!realtimeSheet&&(!placeLease||status.tone==='error'||quotaNote)&&statusBar}
   <NativeCraftAgentTaskStatus workspaceId={workspaceId} pageId={pageId} humanId={humanId} enabled={readVerified&&!retainedBuffer&&view.can_edit===true&&!connectionRetired} workId={agentWork}/>
   <NativeCraftAgentStart workspaceId={workspaceId} pageId={pageId} humanId={humanId} enabled={readVerified&&!retainedBuffer&&view.can_edit===true&&!connectionRetired&&applicationId!==undefined&&!hostBlocked&&!hostRetiring} holder={view.holder?.kind??null} onStarted={agentStarted} place={placeAgentStart}/>
   {publishedVersion&&<p className="px-3 py-2">Shared preview · version {publishedVersion}</p>}

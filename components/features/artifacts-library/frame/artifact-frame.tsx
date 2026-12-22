@@ -126,7 +126,7 @@ function MenuEntry({ action }: { action: FrameAction }) {
     {Icon ? <Icon aria-hidden className="mt-0.5" /> : <span className="w-4" />}
     <span className="grid min-w-0 flex-1">
       <span className="truncate">{action.label}</span>
-      {action.disabledReason && <small className="text-xs text-muted-foreground">{action.disabledReason}</small>}
+      {(action.disabledReason ?? action.detail) && <small className="whitespace-normal text-xs text-muted-foreground">{action.disabledReason ?? action.detail}</small>}
     </span>
   </>
   return <>

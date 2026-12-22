@@ -8,8 +8,9 @@ import { useDocumentViewerRead, type SavedDocumentBody } from "@/hooks/use-docum
 import { DocumentReadonly } from "@/components/features/pages/document-readonly/document-readonly"
 import type { NativeCraftHostStatus } from "@/components/features/pages/native-craft-editor-host"
 import type { LeaseEdit, PlaceLease } from "@/components/features/pages/native-craft-lease-bar"
+import type { CraftStatusMenuItem } from "@/components/features/pages/craft-status-bar"
 import { Button } from "@/components/ui/button"
-import { ArtifactHeader, useArtifactFrame, useFrameMenu } from "../../frame"
+import { ArtifactHeader, useArtifactFrame, useFrameMenu, type FrameAction } from "../../frame"
 import { ArtifactNativeEditor, type NativeAvailability } from "../../native-editor"
 import type { LibraryItem } from "../../library-items"
 
@@ -32,9 +33,10 @@ import type { LibraryItem } from "../../library-items"
  */
 export function useCraftLeaseTarget() {
   const [target, setTarget] = React.useState<HTMLElement | null>(null)
-  const place = React.useCallback<PlaceLease>((controls, edit) => <>
+  const place = React.useCallback<PlaceLease>((controls, edit, menu) => <>
     {target && createPortal(controls, target)}
     {edit && <CraftEdit edit={edit} />}
+    <CraftFileMenu menu={menu} />
   </>, [target])
   const statusActions = <div ref={setTarget} data-craft-lock className="w-full" />
   return { statusActions, place }
@@ -47,6 +49,20 @@ function CraftEdit({ edit }: { edit: LeaseEdit }) {
   return <ArtifactHeader place="tools">
     <Button type="button" size="sm" variant="outline" data-craft-edit title={edit.hint} disabled={edit.disabled} onClick={edit.onEdit} className="coarse:min-h-[44px]"><Pencil aria-hidden />{edit.label}</Button>
   </ArtifactHeader>
+}
+
+/** The file's own actions (download, publish) in the header's one menu. */
+function CraftFileMenu({ menu }: { menu: CraftStatusMenuItem[] }) {
+  const actions: FrameAction[] = []
+  let separated = false
+  for (const item of menu) {
+    if (item.separator) { separated = actions.length > 0; continue }
+    actions.push({ id: `file-${item.key}`, label: item.label, detail: item.detail, separated, ...(item.disabled ? { disabledReason: item.detail ?? "Not available right now" } : {}),
+      onSelect: () => item.href ? void window.open(item.href, "_blank", "noopener,noreferrer") : item.onSelect?.() })
+    separated = false
+  }
+  useFrameMenu("craft-file", actions)
+  return null
 }
 
 /** The popover's foot: the one rule of a Craft file. */
