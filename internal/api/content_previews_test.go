@@ -99,7 +99,7 @@ func (rig contentPreviewRig) ready(t *testing.T, ctx context.Context, version, t
 	}
 	rig.work(t)
 	code, out = rig.get(t, ctx)
-	if code != 200 || out.State != "ready" || out.Kind != "sheet" || out.Version != version || out.Renderer != "sheet/1" || out.RetryAfterMS != 0 || !strings.Contains(string(out.Body), `"`+text+`"`) {
+	if code != 200 || out.State != "ready" || out.Kind != "sheet" || out.Version != version || out.Renderer != "sheet/2" || out.RetryAfterMS != 0 || !strings.Contains(string(out.Body), `"`+text+`"`) {
 		t.Fatalf("prepared: %d %+v %s", code, out, out.Body)
 	}
 }
