@@ -154,6 +154,21 @@ describe("Craft body in the ArtifactFrame", () => {
     expect(screen.queryByText("second version")).toBeNull()
   })
 
+  it.each(["unavailable", "error"])("opens the editor, read-only, on a phone when a Word file has no text to reflow (%s)", async status => {
+    state.read = { status }
+    await mount("word", "phone")
+    expect(screen.getByTestId("native-host").dataset.editorHidden).toBe("false")
+    expect(screen.getByTestId("editor-surface")).toBeVisible()
+    expect(screen.queryByText(/could not be loaded|can't read/)).toBeNull()
+  })
+
+  it("keeps the editor hidden on a phone from a person who may not read the document", async () => {
+    state.read = { status: "denied" }
+    await mount("word", "phone")
+    expect(screen.getByText("You can't read this document.")).toBeInTheDocument()
+    expect(screen.getByTestId("native-host").dataset.editorHidden).toBe("true")
+  })
+
   it("shows the editor on a phone once this person holds the lock", async () => {
     state.status = host({ holder: { kind: "human", name: "Pavel" }, holderIsMe: true, editing: true })
     await mount("word", "phone")
