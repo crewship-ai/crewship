@@ -84,6 +84,11 @@ func (h *PageHandler) ResolvePageChatContext(ctx context.Context, workspaceID, u
 	if err := h.recordPrivateOwnerAccess(ctx, workspaceID, userID, rec); err != nil {
 		return deniedContext, err
 	}
+	return h.pageChatContextOf(ctx, workspaceID, rec), nil
+}
+
+// pageChatContextOf is the server-derived reference of an admitted page.
+func (h *PageHandler) pageChatContextOf(ctx context.Context, workspaceID string, rec *pageRecord) chatbridge.PageChatContext {
 	out := chatbridge.PageChatContext{
 		WorkspaceID: workspaceID, PageID: rec.ID, Slug: rec.Slug,
 		Name: rec.Name, SnapshotAt: time.Now().UTC().Format(time.RFC3339),
@@ -96,7 +101,7 @@ func (h *PageHandler) ResolvePageChatContext(ctx context.Context, workspaceID, u
 			out.Kind, out.GuideVersion = guide.Kind, guide.Version
 		}
 	}
-	return out, nil
+	return out
 }
 
 // pageChatKind names a guide from the catalog's already selected, bounded

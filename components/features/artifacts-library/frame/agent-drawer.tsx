@@ -6,7 +6,8 @@ import { Button } from "@/components/ui/button"
 import { Segmented } from "@/components/ui/segmented"
 import { Textarea } from "@/components/ui/textarea"
 import { cn } from "@/lib/utils"
-import type { AgentMode, AgentSupport } from "./types"
+import { Combobox } from "@/components/ui/combobox"
+import type { AgentMode, AgentSupport, AskAdvice } from "./types"
 
 const MODE_TEXT: Record<AgentMode, { label: string; hint: string }> = {
   ask: { label: "Ask", hint: "Answers in chat. Nothing changes." },
@@ -23,14 +24,37 @@ export function agentModes(support: AgentSupport, registered: { propose: boolean
   return modes
 }
 
+type AskState = { state: "ready"; advice: AskAdvice | null } | { state: "checking" } | { state: "failed" }
+
+/** The server's answer on who can read the artifact, read when the drawer opens and again on retry. */
+function useAskAdvice(load: ((signal: AbortSignal) => Promise<AskAdvice>) | undefined, open: boolean): AskState & { retry: () => void } {
+  const latest = React.useRef(load)
+  latest.current = load
+  const known = !load
+  const [attempt, setAttempt] = React.useState(0)
+  const [state, setState] = React.useState<AskState>({ state: "checking" })
+  React.useEffect(() => {
+    if (known || !open || !latest.current) return
+    const controller = new AbortController()
+    setState({ state: "checking" })
+    latest.current(controller.signal).then(
+      advice => { if (!controller.signal.aborted) setState({ state: "ready", advice }) },
+      () => { if (!controller.signal.aborted) setState({ state: "failed" }) })
+    return () => controller.abort()
+  }, [known, open, attempt])
+  return { ...(known ? { state: "ready" as const, advice: null } : state), retry: () => setAttempt(n => n + 1) }
+}
+
 /**
  * One agent model for every kind (Harbor 2 v87 `agentDrawer`): Ask changes
  * nothing, Propose waits for review, Edit changes directly. Each mode sends
- * through an existing backend path only: Ask opens the existing chat with the
+ * through an existing backend path only: Ask opens a new chat with the
  * artifact as context; Propose and Edit are the kind's own path (a send, or a
  * form it mounts with <ArtifactAgentMode>).
  */
-export function AgentDrawer({ support, canEdit, kindNoun, registered, modeTarget }: {
+export function AgentDrawer({ open, support, canEdit, kindNoun, registered, modeTarget }: {
+  /** The person is looking at it: only then is the server asked who can read the artifact. */
+  open: boolean
   support: AgentSupport
   canEdit: boolean
   /** The kind in a sentence, lower case (kinds.ts `noun`): "document", "sheet". */
@@ -50,7 +74,13 @@ export function AgentDrawer({ support, canEdit, kindNoun, registered, modeTarget
   const [prompt, setPrompt] = React.useState("")
   const [sending, setSending] = React.useState(false)
   const [result, setResult] = React.useState<string>()
+  const asking = useAskAdvice(support.ask?.advice, open)
+  const [picked, setPicked] = React.useState<string>()
   if (!mode) return null
+  const advice = asking.state === "ready" ? asking.advice : null
+  const askAgent = advice?.agents.find(agent => agent.slug === picked) ?? advice?.agents[0]
+  const askRefused = mode === "ask" && advice !== null && !askAgent
+  const askReady = asking.state === "ready" && !askRefused
   const send = mode === "propose" ? support.propose : mode === "edit" ? support.edit : undefined
   const form = mode !== "ask" && !send
   const submit = async () => {
@@ -68,7 +98,8 @@ export function AgentDrawer({ support, canEdit, kindNoun, registered, modeTarget
     {modes.length > 1 && <Segmented<AgentMode> ariaLabel="Agent mode" fill value={mode} onChange={setMode}
       options={modes.map(value => ({ value, label: MODE_TEXT[value].label, disabled: !permitted(value), title: permitted(value) ? MODE_TEXT[value].hint : "Needs edit access" }))} />}
     <p className="text-xs text-muted-foreground">{MODE_TEXT[mode].hint}</p>
-    {!form && <>
+    {askRefused && <p role="status" className="text-sm">{advice?.refusal ?? "No agent can read this artifact for you."}</p>}
+    {!form && !askRefused && <>
       {scopes.length > 1 && <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Scope">
         <span className="mr-1 text-xs font-medium text-muted-foreground">Scope</span>
         {scopes.map(entry => <button key={entry.id} type="button" aria-pressed={scope === entry.id} onClick={() => setScope(entry.id)}
@@ -80,9 +111,17 @@ export function AgentDrawer({ support, canEdit, kindNoun, registered, modeTarget
         {support.suggestions.map(text => <button key={text} type="button" onClick={() => setPrompt(text)}
           className="rounded-full border px-2.5 py-0.5 text-xs text-muted-foreground hover:bg-accent hover:text-foreground coarse:min-h-[44px]">{text}</button>)}
       </div>}
-      <div className="flex justify-end">
+      {mode === "ask" && advice && advice.agents.length > 1 && <Combobox ariaLabel="Agent to ask" searchPlaceholder="Search agents…" className="coarse:h-[44px]"
+        value={askAgent?.slug ?? null} onChange={setPicked} options={advice.agents.map(agent => ({ value: agent.slug, label: agent.name }))} />}
+      {mode === "ask" && asking.state === "failed" && <p role="status" className="text-xs text-muted-foreground">
+        Which agents can read this could not be checked. <button type="button" className="underline coarse:min-h-[44px]" onClick={asking.retry}>Try again</button>
+      </p>}
+      <div className="flex items-center justify-end gap-2">
+        {mode === "ask" && askAgent && <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">{askAgent.name} answers in a new chat.</span>}
         {mode === "ask" && support.ask
-          ? <Button asChild size="sm"><a href={support.ask.chatHref(prompt.trim())}><MessageSquare aria-hidden />Ask in chat</a></Button>
+          ? askReady
+            ? <Button asChild size="sm"><a href={support.ask.chatHref(prompt.trim(), askAgent?.slug)}><MessageSquare aria-hidden />Ask in chat</a></Button>
+            : <Button type="button" size="sm" disabled><MessageSquare aria-hidden />{asking.state === "checking" ? "Checking access…" : "Ask in chat"}</Button>
           : <Button type="button" size="sm" disabled={!prompt.trim() || sending} onClick={() => void submit()}>
             <Send aria-hidden />{mode === "propose" ? "Ask for a proposal" : "Start editing"}
           </Button>}
@@ -92,7 +131,7 @@ export function AgentDrawer({ support, canEdit, kindNoun, registered, modeTarget
     {/* A kind's own form for this mode (its existing backend path). */}
     <div ref={modeTarget("propose")} hidden={mode !== "propose" || !registered.propose} data-agent-form="propose" />
     <div ref={modeTarget("edit")} hidden={mode !== "edit" || !registered.edit} data-agent-form="edit" />
-    {support.permission && <p className="flex items-start gap-2 rounded-lg bg-muted/60 px-2.5 py-2 text-xs text-muted-foreground">
+    {support.permission && (mode !== "ask" || askReady) && <p className="flex items-start gap-2 rounded-lg bg-muted/60 px-2.5 py-2 text-xs text-muted-foreground">
       <ShieldCheck aria-hidden className="mt-px size-3.5 shrink-0" /><span>{support.permission}</span>
     </p>}
   </div>

@@ -13797,6 +13797,9 @@
             "agent_id": {
               "type": "string"
             },
+            "caller_participates": {
+              "type": "boolean"
+            },
             "created_at": {
               "type": "string"
             },
@@ -63633,6 +63636,9 @@
                   "properties": {
                     "agent_id": {
                       "type": "string"
+                    },
+                    "caller_participates": {
+                      "type": "boolean"
                     },
                     "created_at": {
                       "type": "string"
@@ -154526,6 +154532,41 @@
               "application/json": {
                 "schema": {
                   "properties": {
+                    "ask": {
+                      "properties": {
+                        "agents": {
+                          "description": "Agents that could read this page for the caller, read only, from the caller's own new chat. Checked again when the message is sent.",
+                          "items": {
+                            "properties": {
+                              "id": {
+                                "type": "string"
+                              },
+                              "name": {
+                                "type": "string"
+                              },
+                              "slug": {
+                                "type": "string"
+                              }
+                            },
+                            "type": "object"
+                          },
+                          "type": "array"
+                        },
+                        "reason": {
+                          "description": "Why `agents` is empty; absent otherwise.",
+                          "enum": [
+                            "agent_access_off",
+                            "agent_policy",
+                            "unsupported",
+                            "personal_only",
+                            "role_only",
+                            "no_agents"
+                          ],
+                          "type": "string"
+                        }
+                      },
+                      "type": "object"
+                    },
                     "folder": {
                       "description": "The slug of the folder the page is in; absent when unfiled.",
                       "type": "string"
@@ -154569,7 +154610,8 @@
                     "subject_type",
                     "subject_id",
                     "label",
-                    "paths"
+                    "paths",
+                    "ask"
                   ],
                   "type": "object"
                 }

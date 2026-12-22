@@ -104,6 +104,11 @@ export interface ChatTreeThread {
    *                      "budget_reached" (field name provisional until the
    *                      server ships it; anything else is ignored)
    */
+  /** `private` or `group`. */
+  visibility?: string
+  created_by_caller?: boolean
+  /** The caller created the chat or was added to it; false when only their role lets them read it. */
+  caller_participates?: boolean
   pending_ask?: boolean
   pending_approval?: boolean
   running?: boolean
@@ -111,6 +116,12 @@ export interface ChatTreeThread {
   held?: string | null
 }
 
+/** A chat the page may open by itself: never one the caller can read only through their role. */
+export const mayAutoOpen = (thread: ChatTreeThread): boolean => thread.caller_participates !== false
+
+/** The caller's own private chat: the only existing chat a prompt or an artifact from a link may land in. */
+export const mayTakeHandoff = (thread: ChatTreeThread): boolean =>
+  thread.created_by_caller !== false && thread.caller_participates !== false && thread.visibility !== "group"
 
 /**
  * The width below which the tree is not a column.

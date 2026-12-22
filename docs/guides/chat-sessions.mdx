@@ -447,7 +447,7 @@ Three top-level routes serve chat:
 
 The session is a **query parameter, never a path segment**. The static export serves `/chat/<slug>` through a one-level rewrite in `internal/api/static.go`, so a deeper `/chat/<agent>/<session>` would resolve to the wrong page shell.
 
-The `/chat/<agentSlug>` URL is **deep-linkable** — the `session` query parameter scopes to a specific chat history. Without `?session`, the route opens the agent's most recent chat. With a `session` ID, it scrolls to that chat's history and resumes the conversation in place.
+The `/chat/<agentSlug>` URL is **deep-linkable** — the `session` query parameter scopes to a specific chat history. Without `?session`, the route opens your most recent chat with the agent (one you started or were added to), or a new one. With a `session` ID, it scrolls to that chat's history and resumes the conversation in place.
 
 For an explicit new conversation, use `/chat/<agentSlug>?new=1`. This mints a
 local draft ID and creates no server row until the first message is sent. A
@@ -459,13 +459,14 @@ form when a person must review the message. Query text is visible in browser
 history and should not contain secrets. **Ask about this Page** opens a new,
 unsent agent session with `?new=1&page=<slug>`; the URL contains only the Page
 reference. The Page chip can be removed before sending. At send time the server
-rechecks that both the person and selected agent can reach the Page through a
-current grant. It then appends a bounded, explicitly untrusted snapshot of the
+rechecks that the person can read the Page and that the agent may: through its
+own current grant or, in the person's own private chat and where the workspace
+lets agents use artifacts, with that person's access. In the second case the
+agent reads that one Page for that one message and cannot change it. It then appends a bounded, explicitly untrusted snapshot of the
 Page's identity (name, slug and ID) to the message and records server-derived
 `page_context` provenance. Panel payloads and application data are not copied.
 If either reader loses access, the send is refused without persisting the
-message. The recipient needs an explicit Page grant; opening the draft does
-not issue one. The transcript shows the Page provenance after history reload. The
+message. Opening the draft or sending it never issues a grant. The transcript shows the Page provenance after history reload. The
 Page chip is one-shot and is consumed only when the server confirms the message
 was saved: a send that is refused or disconnects keeps the draft *and* the Page
 reference, so the person can retry without re-adding it. **Regenerate** on a
