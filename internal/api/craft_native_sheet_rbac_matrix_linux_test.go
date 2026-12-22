@@ -264,8 +264,9 @@ func TestCraftSheetRBACMatrix(t *testing.T) {
 			others.want, others.readAudited = editPrivate, true
 		}
 		if manages {
-			// A manager of the workspace edits every shared page.
-			sharedRead.want = editor
+			// A manager of the workspace edits every shared page. Their Read
+			// covers the shared version; the history is an administrator's read.
+			sharedRead.want, sharedRead.readAudited = editor, true
 		}
 		cells = append(cells,
 			cell{role, "trusted", sheetOwn, owner, false},

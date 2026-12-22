@@ -571,7 +571,7 @@ func TestPageFolderACL_AHiddenFolderIsNotConfirmedByAMove(t *testing.T) {
 // ── A10 ────────────────────────────────────────────────────────────────────
 
 func TestPageFolderACL_RevocationBoundary(t *testing.T) {
-	t.Run("a write that began with `w` completes; the next request is refused (A10)", func(t *testing.T) {
+	t.Run("a write whose `w` is gone before it is stored is refused (A10)", func(t *testing.T) {
 		f := newFoldersFixture(t)
 		f.h.SetProjectStore(&pages.ProjectStore{Directory: t.TempDir()})
 		f.createFolder(t, "engine-ops", "Engine ops", "crew/engine")
@@ -593,8 +593,11 @@ func TestPageFolderACL_RevocationBoundary(t *testing.T) {
 		if !hook.didFire() {
 			t.Fatal("the interleaved removal did not run")
 		}
-		expectStatus(t, rr, http.StatusOK)
-		rr = projectPut(t, f.h, f.wsID, "frank", "MEMBER", "fleet-201", 2, projectTestSource())
+		expectStatus(t, rr, http.StatusForbidden)
+		if n := pageAuthorityCount(t, production, `SELECT revision FROM page_project_drafts`); n != 1 {
+			t.Errorf("draft revision %d after a refused save, want 1", n)
+		}
+		rr = projectPut(t, f.h, f.wsID, "frank", "MEMBER", "fleet-201", 1, projectTestSource())
 		expectStatus(t, rr, http.StatusForbidden)
 		if got := f.reachOf(t, "frank", "MEMBER", "fleet-201"); !reflect.DeepEqual(got, []string{"panel_crew:lookout"}) {
 			t.Errorf("frank's reach = %v, want the crew path alone now that the folder path is gone", got)

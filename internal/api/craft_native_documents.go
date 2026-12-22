@@ -301,14 +301,49 @@ type craftNativeReadCapture struct{ record *pageRecord }
 // captured in the read's own transaction, never a later lookup: a custody
 // transfer to the reader after the read must not skip the audit. A failed
 // audit, or a read without a captured record, releases nothing.
-func (d *craftNativeDocumentsHTTP) auditRead(w http.ResponseWriter, r *http.Request, entry *craftNativeSession) bool {
+//
+// version is the saved version the response releases, 0 for the history: the
+// version list, the operations, proposals and an undo receipt. A shared
+// document is audited unless the reader's own standing covers exactly that.
+func (d *craftNativeDocumentsHTTP) auditRead(w http.ResponseWriter, r *http.Request, entry *craftNativeSession, version int64) bool {
 	capture, _ := r.Context().Value(craftNativeReadCaptureKey{}).(*craftNativeReadCapture)
 	if capture == nil || capture.record == nil || capture.record.ID != entry.scope.ArtifactID {
 		craftNativeDocumentError(w, errCraftNativeAccess)
 		return false
 	}
 	privateReadAuditSeam(entry.scope.ArtifactID)
-	return d.human.pages.auditPrivateOwnerAccess(w, r, capture.record)
+	return d.human.pages.auditNativeDocumentRead(w, r, capture.record, version)
+}
+
+// auditNativeDocumentRead audits an administrator's read of a Word, Sheet or
+// other native document. Without the role, the document's crew and a person
+// with Edit read the head and the whole history; Read, Comment or any other
+// reach serves the shared version only.
+func (h *PageHandler) auditNativeDocumentRead(w http.ResponseWriter, r *http.Request, rec *pageRecord, version int64) bool {
+	if rec.PrivateAudience {
+		return h.auditPrivateOwnerAccess(w, r, rec)
+	}
+	return h.auditWorkspaceAdminReadBeyond(w, r, rec, func(ctx context.Context, workspace, userID string) (bool, error) {
+		if h.mayEditSpec(ctx, workspace, userID, "MEMBER", rec) {
+			return false, nil
+		}
+		crew, _, err := crewSharedContentAccess(ctx, h.pageAuthReader(ctx), workspace, rec.ID, userID, "MEMBER")
+		if err != nil || crew {
+			return false, err
+		}
+		if version < 1 {
+			return true, nil
+		}
+		var shared int64
+		err = h.pageAuthReader(ctx).QueryRowContext(ctx, `SELECT shared_version FROM artifact_version_heads WHERE workspace_id=? AND page_id=?`, workspace, rec.ID).Scan(&shared)
+		if errors.Is(err, sql.ErrNoRows) || err == nil && shared != version {
+			return true, nil
+		}
+		if err != nil {
+			return false, err
+		}
+		return h.reachedOnlyByAdminRole(ctx, workspace, rec, userID)
+	})
 }
 
 func (d *craftNativeDocumentsHTTP) readSnapshot(w http.ResponseWriter, r *http.Request) {
@@ -333,7 +368,7 @@ func (d *craftNativeDocumentsHTTP) readSnapshot(w http.ResponseWriter, r *http.R
 		craftNativeDocumentError(w, err)
 		return
 	}
-	if !d.auditRead(w, r, entry) {
+	if !d.auditRead(w, r, entry, state.LatestVersion) {
 		return
 	}
 	file, err := s.DocumentFile(state.Manifest)

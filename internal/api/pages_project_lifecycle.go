@@ -106,6 +106,13 @@ func (h *PageHandler) UnpublishProject(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer tx.Rollback()
+	if ctx, live, err := h.pageEditAuthority(r, tx, rec.ID); err != nil {
+		h.replyPageWriteRefused(w, r, tx, rec, err, "Withdrawing an application requires Page ownership or workspace administration")
+		return
+	} else if !h.mayAdministerGrants(ctx, ws, user.ID, RoleFromContext(ctx), live) {
+		h.replyPageWriteRefused(w, r, tx, rec, errPageWriteRefused, "Withdrawing an application requires Page ownership or workspace administration")
+		return
+	}
 	res, err := tx.ExecContext(r.Context(), `UPDATE page_project_live SET published=0 WHERE page_id=? AND version=?`, rec.ID, req.Expected)
 	if err != nil {
 		replyInternalError(w, h.logger, "withdraw application", err)

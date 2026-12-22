@@ -433,7 +433,7 @@ func (d *craftNativeDocumentsHTTP) listOperations(w http.ResponseWriter, r *http
 		craftNativeDocumentError(w, err)
 		return
 	}
-	if !d.auditRead(w, r, entry) {
+	if !d.auditRead(w, r, entry, 0) {
 		return
 	}
 	out := craftOperationsResponse{From: strconv.FormatInt(from, 10), To: strconv.FormatInt(head.Version, 10), Head: strconv.FormatInt(head.Version, 10), HeadContentHash: "sha256:" + head.EntryHash, Replayable: true, Versions: []craftOperationsVersion{}}

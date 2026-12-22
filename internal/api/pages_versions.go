@@ -250,7 +250,7 @@ func (h *PageHandler) Rollback(w http.ResponseWriter, r *http.Request) {
 	// A rollback is an edit of the arrangement, so it is the `write` verb —
 	// the same gate PATCH runs (§7.1b rule 2).
 	if !h.mayEditSpec(r.Context(), wsID, user.ID, RoleFromContext(r.Context()), rec) {
-		h.refusePageAction(w, r, rec, "only the page owner, a workspace admin, or a write grantee may roll this page back", "")
+		h.refusePageAction(w, r, rec, pageRollbackRefusal, "")
 		return
 	}
 	if !workbookPageOwnerOnly(rec, user.ID) {
@@ -374,6 +374,10 @@ func (h *PageHandler) Rollback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer func() { _ = tx.Rollback() }()
+	if _, _, err := h.pageEditAuthority(r, tx, rec.ID, current, &doc); err != nil {
+		h.replyPageWriteRefused(w, r, tx, rec, err, pageRollbackRefusal)
+		return
+	}
 
 	result, err := tx.ExecContext(r.Context(),
 		`UPDATE pages SET name = ?, description = NULLIF(?, ''), spec_json = ?, updated_at = ? WHERE id = ? AND spec_json = ?`,

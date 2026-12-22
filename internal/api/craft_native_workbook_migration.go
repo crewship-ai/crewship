@@ -85,7 +85,7 @@ func (d *craftNativeDocumentsHTTP) downloadLegacyWorkbook(w http.ResponseWriter,
 		craftNativeDocumentError(w, err)
 		return
 	}
-	if !d.auditRead(w, r, entry) {
+	if !d.auditRead(w, r, entry, 0) {
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")

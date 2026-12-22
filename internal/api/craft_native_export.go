@@ -52,7 +52,7 @@ func (d *craftNativeDocumentsHTTP) exportXLSX(w http.ResponseWriter, r *http.Req
 	}
 	// Send a file only after both read and export audits succeed.
 	sendExport := func(data []byte, format, mediaType string) {
-		if !d.auditRead(w, r, entry) {
+		if !d.auditRead(w, r, entry, version) {
 			return
 		}
 		capture, _ := r.Context().Value(craftNativeReadCaptureKey{}).(*craftNativeReadCapture)
