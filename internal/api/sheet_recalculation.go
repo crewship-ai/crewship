@@ -163,7 +163,7 @@ func (p *sheetRecalculations) admit(ctx context.Context, scope mooring.EditLease
 	now := tsformat.Format(time.Now())
 	return p.exec(ctx, `INSERT INTO sheet_recalculations(page_id,source_sha256,workspace_id,created_at,updated_at)
 		SELECT h.page_id,b.hash,h.workspace_id,?,?`+sheetHeadFile+` AND h.page_id=? AND h.workspace_id=?
-		ON CONFLICT(page_id,source_sha256) DO UPDATE SET state='pending',reason='',attempts=0,created_at=excluded.created_at,updated_at=excluded.updated_at WHERE reason='`+sheetEarlierVersion+`'`,
+		ON CONFLICT(page_id,source_sha256) DO UPDATE SET state='pending',reason='',attempts=0,created_at=excluded.created_at,updated_at=excluded.updated_at WHERE reason IN ('`+sheetEarlierVersion+`','`+sheetUnchecked+`')`,
 		now, now, scope.ArtifactID, scope.WorkspaceID)
 }
 

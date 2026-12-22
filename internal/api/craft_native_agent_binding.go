@@ -157,7 +157,7 @@ func (m *craftNativeAgentManager) authorize(ctx context.Context, tx *sql.Tx, sco
 			return mooring.EditLeasePrincipal{}, err
 		}
 		if c.entry.grant.Application == craftapps.Sheet {
-			if err := m.human.recalculations.fence(ctx, tx, scope); err != nil {
+			if err := m.human.recalculations.fence(ctx, tx, scope, intent == "write"); err != nil {
 				return mooring.EditLeasePrincipal{}, err
 			}
 		}

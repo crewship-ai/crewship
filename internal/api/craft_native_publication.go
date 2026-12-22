@@ -46,7 +46,11 @@ func (m *craftNativeHTTP) authorizeNative(ctx context.Context, tx *sql.Tx, scope
 	if capture != nil && intent == "read" {
 		capture.record = nil
 	}
-	proof, err := m.checkEntry(ctx, tx, entry, intent == "write")
+	check := ctx
+	if intent == "write" {
+		check = context.WithValue(ctx, sheetSavingKey{}, true)
+	}
+	proof, err := m.checkEntry(check, tx, entry, intent == "write")
 	if err != nil {
 		return mooring.EditLeasePrincipal{}, err
 	}

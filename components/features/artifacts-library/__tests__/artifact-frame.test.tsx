@@ -187,7 +187,7 @@ describe("craftFrameStatus", () => {
     expect(craftFrameStatus({ ...base, ...over })?.key ?? null).toBe(key)
   })
   it("keeps a small mark on a Sheet edited anyway", () => {
-    expect(craftFrameStatus({ ...base, phase: "saved", savedVersion: "4", calculation: { state: "confirmed", message: "Why" } })).toMatchObject({ label: "Saved · v4 · totals may be wrong", detail: "Why" })
+    expect(craftFrameStatus({ ...base, phase: "saved", savedVersion: "4", calculation: { state: "confirmed", message: "Why" } })).toMatchObject({ label: "Saved · v4 · check totals", detail: "Why", warn: true })
   })
   it("names who holds the lock", () => {
     expect(craftFrameStatus({ ...base, editing: false, holderIsMe: false, holder: { kind: "human", name: "Jana" } })?.label).toBe("Jana is editing")

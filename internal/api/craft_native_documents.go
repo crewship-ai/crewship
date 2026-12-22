@@ -509,7 +509,7 @@ func (d *craftNativeDocumentsHTTP) mutateSnapshotFrom(w http.ResponseWriter, r *
 			return
 		}
 		if s.Workbook() {
-			d.recalculations.request(entry.scope)
+			d.recalculations.replaced(r.Context(), entry.scope)
 		}
 		writeJSON(w, 200, craftNativeRestoreResponse{Version: strconv.FormatInt(receipt.Version, 10), Durability: "node", IssuedBy: "crewship", Phase: "committed"})
 	}
