@@ -30,7 +30,7 @@ variable is on shows nothing until the server reports the feature available.
 | Apps and other projects: the library view, and the cards and side viewer in chat | — | `artifact_projects` | — |
 | Dashboard with live data | — | `artifact_projects` and `artifact_dashboard_data` | — |
 | Slides artifact preview and PDF export | — | `artifact_projects` | — |
-| Design canvas | `NEXT_PUBLIC_ARTIFACTS_DESIGN` | `artifacts_design` | — |
+| Design canvas, for creating and editing (reading an existing Design needs none of these) | `NEXT_PUBLIC_ARTIFACTS_DESIGN` | `artifacts_design` | — |
 | Design prototype playback (**Play**, **Link to screen**) | `NEXT_PUBLIC_ARTIFACTS_DESIGN` and `NEXT_PUBLIC_ARTIFACTS_DESIGN_PROTOTYPE` | `artifacts_design` | — |
 | Design text style controls in **Properties** | `NEXT_PUBLIC_ARTIFACTS_DESIGN` and `NEXT_PUBLIC_ARTIFACTS_DESIGN_TEXT_STYLE` | `artifacts_design` | — |
 | Design hide and lock buttons in **Layers** | `NEXT_PUBLIC_ARTIFACTS_DESIGN` and `NEXT_PUBLIC_ARTIFACTS_DESIGN_HIDE_LOCK` | `artifacts_design` | — |
@@ -433,7 +433,7 @@ only when its value is exactly `true`.
 |---|---|---|
 | `NEXT_PUBLIC_ARTIFACTS_SERVER_CATALOG` | off | Pages the library's All view on the server (search, kind, privacy, version and folder filters, sort and paging of `GET /api/v1/pages`). Views and owner filters the server cannot express stay in the browser. |
 | `NEXT_PUBLIC_CHAT_CRAFT_LEASE` | off (`false` in `.env.production`) | The Craft edit lease bar and local draft recovery in chat |
-| `NEXT_PUBLIC_ARTIFACTS_DESIGN` | off | The Design canvas |
+| `NEXT_PUBLIC_ARTIFACTS_DESIGN` | off | Creating and editing on the Design canvas; without it a Design opens read-only |
 | `NEXT_PUBLIC_ARTIFACTS_DESIGN_PROTOTYPE` | off | Prototype playback of linked Design screens: the **Play** button and the **Link to screen** field. Needs `NEXT_PUBLIC_ARTIFACTS_DESIGN`. |
 | `NEXT_PUBLIC_ARTIFACTS_DESIGN_TEXT_STYLE` | off | Text style controls (font, weight, size, line height, alignment, wrap, clip) in Design **Properties**. Needs `NEXT_PUBLIC_ARTIFACTS_DESIGN` and a server with #5161; stored text style is drawn either way. |
 | `NEXT_PUBLIC_ARTIFACTS_DESIGN_HIDE_LOCK` | off | Hide and lock buttons per layer in Design **Layers**. Needs `NEXT_PUBLIC_ARTIFACTS_DESIGN` and a server with #5218; stored hidden and locked layers are honoured either way. |

@@ -28,7 +28,7 @@ f.expire=()=>window.dispatchEvent(new CustomEvent(AUTH_EVENT,{detail:{reason:'se
 `;
 type Fixture={ design:{editable:boolean}; edit():void; expire():void }
 it.skipIf(!existsSync(chromium.executablePath())).each([false,true,"settled"])("retains the Design canvas, blocking expiry when capture exceeds its limit (%s)",async oversized=>{
- const built=buildSync({stdin:{contents:oversized===true?fixture.replace("text:'PRIVATE_CANVAS_CHANGE'", "text:'PRIVATE_CANVAS_CHANGE'.repeat(150000)"):fixture,loader:"tsx",resolveDir:process.cwd()},bundle:true,write:false,platform:"browser",format:"iife",define:{"process.env.NODE_ENV":'"test"'}})
+ const built=buildSync({stdin:{contents:oversized===true?fixture.replace("text:'PRIVATE_CANVAS_CHANGE'", "text:'PRIVATE_CANVAS_CHANGE'.repeat(150000)"):fixture,loader:"tsx",resolveDir:process.cwd()},bundle:true,write:false,platform:"browser",format:"iife",define:{"process.env.NODE_ENV":'"test"', "process.env.NEXT_PUBLIC_ARTIFACTS_DESIGN": '"true"'}})
  const browser=await chromium.launch({headless:true})
  try {
   const page=await browser.newPage()

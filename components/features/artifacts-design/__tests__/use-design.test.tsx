@@ -31,7 +31,7 @@ vi.mock("@/lib/local-draft-seal", () => {
  } }
 })
 const store = vi.hoisted(() => ({ mergeGate: Promise.resolve() as Promise<unknown>, reads: new Map<string, Promise<unknown>>(), failRead: "", failMerges: false, failConflictMerge: false, killAfterWrites: null as number | null, failKey: "", merges: [] as string[], loads: [] as string[] }))
-const server = vi.hoisted(() => ({ status: 200, post401: false, actorId: "same-user", bearer: false, pageId: "old-private-page", authorityRevision: "1", canEdit: true, nodes: [] as Record<string, unknown>[], providers: [] as { admittedEdit: boolean; editable: boolean; destroyed: boolean; deny: () => void; connect: () => void; prepare?: () => Promise<string>; dirty: () => void; tracking?: { baseline?: Uint8Array; unconfirmed?: boolean; pending?: (base: Uint8Array | null) => void; conflicts?: (found: unknown[]) => void } }[], urls: [] as string[], calls: [] as { url: string; method: string; skipRefresh?: boolean }[] }))
+const server = vi.hoisted(() => ({ status: 200, post401: false, actorId: "same-user", bearer: false, pageId: "old-private-page", authorityRevision: "1", canEdit: true, readOnly: false, nodes: [] as Record<string, unknown>[], providers: [] as { admittedEdit: boolean; editable: boolean; destroyed: boolean; deny: () => void; connect: () => void; prepare?: () => Promise<string>; dirty: () => void; tracking?: { baseline?: Uint8Array; unconfirmed?: boolean; pending?: (base: Uint8Array | null) => void; conflicts?: (found: unknown[]) => void } }[], urls: [] as string[], calls: [] as { url: string; method: string; skipRefresh?: boolean }[] }))
 vi.mock("@/hooks/use-auth", () => ({ useSessionSafe: () => ({ data: { user: { id: "same-user", name: "Owner" } } }) }))
 vi.mock("@/lib/server-base", () => ({ resolveWsBase: () => "ws://localhost", getAuthMode: () => server.bearer ? "bearer" : "cookie" }))
 vi.mock("@/lib/api-fetch", () => ({ tryRefresh: vi.fn(async () => "ok"), apiFetch: async (url: string, init?: RequestInit & { skipRefresh?: boolean }) => {
@@ -40,7 +40,7 @@ vi.mock("@/lib/api-fetch", () => ({ tryRefresh: vi.fn(async () => "ok"), apiFetc
  if (init?.method === "POST" && url.includes("/@old-private-page/") && server.pageId !== "old-private-page") return new Response(JSON.stringify({ error: "not found" }), { status: 404 })
  if (server.status !== 200 && !url.includes("/comments?") && !url.includes("/versions?")) return new Response(JSON.stringify({ error: "not found" }), { status: server.status })
  const common = { latest_version: 1, shared_version: 0 }
- const data = url.includes("/comments?") ? { comments: [] } : url.includes("/versions?") ? { ...common, versions: [] } : { ...common, page_id: server.pageId, authority_revision: server.authorityRevision, can_edit: server.canEdit, version: 1, nodes: server.nodes, order: [], actor: { id: server.actorId, name: "Owner" } }
+ const data = url.includes("/comments?") ? { comments: [] } : url.includes("/versions?") ? { ...common, versions: [] } : { ...common, page_id: server.pageId, authority_revision: server.authorityRevision, read_only: server.readOnly, can_edit: server.canEdit, version: 1, nodes: server.nodes, order: [], actor: { id: server.actorId, name: "Owner" } }
  return new Response(JSON.stringify(data), { status: 200, headers: { "Content-Type": "application/json" } })
 } }))
 vi.mock("../design-provider", () => ({ DesignProvider: class {
@@ -64,6 +64,8 @@ vi.mock("../design-provider", () => ({ DesignProvider: class {
 } }))
 const drafts = new Map<string, string>()
 beforeEach(() => {
+ vi.stubEnv("NEXT_PUBLIC_ARTIFACTS_DESIGN", "true")
+ server.readOnly = false
  drafts.clear()
  server.urls = []
  server.calls = []
@@ -87,7 +89,7 @@ function mount() {
  clients.push(client)
  return renderHook(() => useDesign("same-workspace", "reused-slug"), { wrapper: ({ children }) => <QueryClientProvider client={client}>{children}</QueryClientProvider> })
 }
-afterEach(() => { cleanup(); clients.splice(0).forEach(client => client.clear()); drafts.clear(); vi.mocked(localStorage.getItem).mockReturnValue(null); vi.mocked(localStorage.setItem).mockImplementation(() => {}); vi.mocked(localStorage.removeItem).mockImplementation(() => {}) })
+afterEach(() => { cleanup(); vi.unstubAllEnvs(); clients.splice(0).forEach(client => client.clear()); drafts.clear(); vi.mocked(localStorage.getItem).mockReturnValue(null); vi.mocked(localStorage.setItem).mockImplementation(() => {}); vi.mocked(localStorage.removeItem).mockImplementation(() => {}) })
 const pendingKey = "design-pending:same-user:same-workspace:old-private-page"
 const conflictKey = "design-conflict:same-user:same-workspace:old-private-page"
 const canvasKey = "crewship-design:v2:same-user:same-workspace:old-private-page"
@@ -114,6 +116,23 @@ const edit = async (view: Awaited<ReturnType<typeof mounted>>, node: ReturnType<
 }
 const baseOf = (doc: Y.Doc) => Y.encodeStateAsUpdate(doc)
 const b64 = (bytes: Uint8Array) => btoa(String.fromCharCode(...bytes))
+describe("Design while it is off", () => {
+ it.each(["the workspace", "this build"])("shows the saved document and joins nothing when %s has it off", async where => {
+  if (where === "this build") vi.stubEnv("NEXT_PUBLIC_ARTIFACTS_DESIGN", "")
+  else server.readOnly = true
+  server.nodes = [layer("kept")]
+  drafts.set(tabsKey, "unsent work")
+  const view = mount()
+  await waitFor(() => expect(view.result.current.nodes).toHaveLength(1))
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 20)) })
+  expect(view.result.current.query.data).toMatchObject({ read_only: true, can_edit: false, can_share: false, can_comment: false })
+  expect(view.result.current).toMatchObject({ editable: false, doc: null, unsynced: false })
+  expect(server.providers).toHaveLength(0)
+  expect(server.calls.every(call => call.method === "GET")).toBe(true)
+  // Work this browser had not sent waits for Design to come back.
+  expect(drafts.get(tabsKey)).toBe("unsent work")
+ })
+})
 describe("Design unsynced work", () => {
  it("is unsynced from the first local edit until the server confirms it", async () => {
   const view = await mounted()

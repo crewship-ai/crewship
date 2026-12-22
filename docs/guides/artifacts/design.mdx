@@ -44,8 +44,10 @@ needs `NEXT_PUBLIC_ARTIFACTS_DESIGN_EXPORT=true`; see
 The `artifacts_design` flag is independent of `artifact_projects`, the flag for
 Project artifacts. You can turn Design on without Projects.
 
-Without `NEXT_PUBLIC_ARTIFACTS_DESIGN`, Designs are hidden from the Artifacts
-library, and a Design editor shows **Design is not enabled.**
+Without either switch, a Design that already exists stays in the Artifacts
+library and opens read-only: the canvas, its versions and its comments, for the
+people who could read it before. Nobody can create, change, comment on, share or
+export one, and agents cannot use it.
 
 <Note>
   The **Design** tile in **New artifact** follows the build-time variable only.

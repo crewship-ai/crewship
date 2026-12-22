@@ -2584,7 +2584,9 @@ accept only `slug` and the required positive `version`, without an output path.
 
 ## Design canvases (disabled by default)
 
-Design requires the server `artifacts_design` feature. Commands use current Page
+Design requires the server `artifacts_design` feature. Without it, `get`,
+`versions` and `comments` still read an existing Design and every other command
+answers `design not found`. Commands use current Page
 permissions. Agent runs use the original scoped MCP capability for read, apply,
 snapshot, versions and restore; human-only operations (create, watch, export)
 never fall back from an agent token to a saved human profile.

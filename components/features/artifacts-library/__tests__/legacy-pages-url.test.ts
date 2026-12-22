@@ -132,17 +132,13 @@ describe("resolvedArtifactId", () => {
     const pinned = resolve("brief", { version: 2 })
     expect(resolvedArtifactId(pinned, page({ artifact_kind: "project" }))).toBe("page-brief")
     expect(resolvedArtifactId(pinned, page({ has_document: true }))).toBe("page-brief")
-    expect(resolvedArtifactId(pinned, page({ artifact_kind: "design" }))).toBeNull()
-    vi.stubEnv("NEXT_PUBLIC_ARTIFACTS_DESIGN", "true")
     expect(resolvedArtifactId(pinned, page({ artifact_kind: "design" }))).toBe("page-brief")
     // A panel Page and a native Word have no versions to open: their pin is not guessed at.
     expect(resolvedArtifactId(pinned, page({}))).toBeNull()
     expect(resolvedArtifactId(pinned, page({ artifact_kind: "word", has_document: true }))).toBeNull()
   })
 
-  it("moves a Design only behind its switch, which is the only way the library shows it", () => {
-    expect(resolvedArtifactId(resolve("brief"), page({ artifact_kind: "design" }))).toBeNull()
-    vi.stubEnv("NEXT_PUBLIC_ARTIFACTS_DESIGN", "true")
+  it("moves a Design, which opens read-only while Design is off", () => {
     expect(resolvedArtifactId(resolve("brief"), page({ artifact_kind: "design" }))).toBe("page-brief")
   })
 })
