@@ -193,7 +193,7 @@ func TestSheetRecalculationSavesResultsAsASystemVersion(t *testing.T) {
 			if err := rig.db.QueryRow(`SELECT user_id,metadata FROM audit_logs WHERE action='artifact.sheet_saved' AND entity_id='native-page'`).Scan(&user, &meta); err != nil || user.Valid || !strings.Contains(meta, `"source":"recalculation"`) {
 				t.Fatalf("audit: %v %s %v", user, meta, err)
 			}
-			// Nothing is left to do, and the replaced file is forgotten.
+			// Nothing is left to do. The replaced file stays known for the history.
 			rig.p.request(rig.scope)
 			rig.work(t)
 			if err := rig.p.sweep(t.Context()); err != nil {
@@ -201,7 +201,7 @@ func TestSheetRecalculationSavesResultsAsASystemVersion(t *testing.T) {
 			}
 			rig.expect(t, 2, "current", "")
 			var rows int
-			if err := rig.db.QueryRow(`SELECT count(*) FROM sheet_recalculations`).Scan(&rows); err != nil || rows != 1 || rig.calls != 1 {
+			if err := rig.db.QueryRow(`SELECT count(*) FROM sheet_recalculations`).Scan(&rows); err != nil || rows != 2 || rig.calls != 1 {
 				t.Fatalf("%d rows, %d calculations, %v", rows, rig.calls, err)
 			}
 		})

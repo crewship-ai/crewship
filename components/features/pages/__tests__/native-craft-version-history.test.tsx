@@ -143,3 +143,9 @@ describe("native Craft version preview and comparison",()=>{
   expect(screen.queryByRole("button",{name:/Compare version/})).not.toBeInTheDocument()
  })
 })
+it.each([false,true])("warns at a version whose totals may be wrong (embedded: %s)",async embedded=>{
+ const warned={...list,versions:list.versions.map((v,i)=>i===1?{...v,calculationWarning:"Some totals in this version may be missing or wrong."}:v)}
+ render(<NativeCraftVersionHistory embedded={embedded} load={async()=>warned} canRestore={false}/>)
+ if(!embedded)fireEvent.click(await screen.findByRole("button",{name:/Version history/}))
+ expect(await screen.findAllByText("Some totals in this version may be missing or wrong.")).toHaveLength(1)
+})
