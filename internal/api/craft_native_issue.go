@@ -112,6 +112,10 @@ func (m *craftNativeHTTP) issue(w http.ResponseWriter, r *http.Request) {
 		replyError(w, 503, "native Craft unavailable")
 		return
 	}
+	// A chat session takes no edit lease, so its Sheet is checked here.
+	if canWrite && m.recalculations.gate(r.Context(), scope) != nil {
+		canWrite, entry.realtimeWrite = false, false
+	}
 	m.mu.Lock()
 	for hash, old := range m.sessionsByHash {
 		if old.boot != boot || now >= old.deadline {

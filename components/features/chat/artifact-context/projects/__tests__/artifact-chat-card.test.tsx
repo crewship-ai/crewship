@@ -54,12 +54,13 @@ it("shows Shared with its version when the latest version is the shared one", ()
   expect(screen.queryByText("Draft")).toBeNull()
 })
 
-it("draws the kind tile in the registry colour of the kind, like the library", () => {
+it("draws the kind in its registry colour, with the same drawing as the library", () => {
   h.result = query({ data: snapshot() })
   const { container } = renderCard(<ArtifactChatCard slug="onboarding" />)
   const tile = container.querySelector("[data-kind]")!
   expect(tile.getAttribute("data-kind")).toBe("project")
-  expect(tile.className).toContain(KIND_ACCENT.project.fg)
+  const art = tile.querySelector<HTMLElement>("[data-kind-art=app]")!
+  expect(art.style.getPropertyValue("--kind")).toBe(KIND_ACCENT.project.tint)
 })
 
 it("states use the kit status pill: Draft muted, Shared vN success", () => {

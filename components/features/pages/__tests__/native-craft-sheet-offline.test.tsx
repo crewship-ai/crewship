@@ -8,11 +8,13 @@ import {act,cleanup,fireEvent,render,screen} from '@testing-library/react'
 import {afterEach,beforeEach,describe,expect,it,vi,type Mock} from 'vitest'
 import type {NativeDraft,NativeDraftJournal,NativeRecovery} from '@/lib/mooring/native-draft'
 import type {NativeEditorPortOptions} from '@/lib/mooring/native-editor-port'
-import {NativeCraftEditorHost} from '../native-craft-editor-host'
+import {useState} from 'react'
+import {ArtifactFrame,craftFrameStatus,NO_FRAME_CAPABILITIES} from '@/components/features/artifacts-library/frame'
+import {NativeCraftEditorHost,type NativeCraftHostStatus} from '../native-craft-editor-host'
 
 /** What each save sent: its base, the X-Craft-Touched list and X-Craft-Touched-Base. */
 let sent:Array<{base:string;touched:unknown;touchedBase:string|null}>=[]
-type Route='sessions'|'reauthorize'|'lease'|'document'|'save'|'events'|'action'|'draft-key'|'proposals'|'other'
+type Route='sessions'|'reauthorize'|'lease'|'document'|'save'|'calculation'|'events'|'action'|'draft-key'|'proposals'|'other'
 const m=vi.hoisted(()=>({server:undefined as unknown as (input:string,init:RequestInit)=>Promise<Response>,port:vi.fn(),journal:vi.fn(),capture:vi.fn(),purge:vi.fn(),peek:vi.fn(),confirmNewer:vi.fn()}))
 vi.mock('@/lib/api-fetch',()=>({apiFetch:(input:string,init:RequestInit)=>m.server(input,init),tryRefresh:async()=>'ok',AUTH_EVENT:'unit-native-auth-retired'}))
 vi.mock('@/lib/server-base',async()=>({...await vi.importActual('@/lib/server-base'),getAuthMode:()=>'bearer'}))
@@ -49,6 +51,7 @@ function route(url:string):Route{
  if(url.includes('craft/lease'))return 'lease'
  if(url.includes('craft/events'))return 'events'
  if(url.includes('craft/proposals'))return 'proposals'
+ if(url.includes('craft/document/calculation'))return 'calculation'
  if(url.includes('craft/document/'))return 'save'
  if(url.includes('craft/document'))return 'document'
  return 'other'
@@ -97,6 +100,7 @@ function scriptedServer(){
     const request=JSON.parse(Buffer.from(headers.get('X-Craft-Metadata')!,'base64url').toString('utf8'))
     const touched=headers.get('X-Craft-Touched')
     sent.push({base:request.baseVersion,touched:touched===null||touched==='unknown'?touched:JSON.parse(touched),touchedBase:headers.get('X-Craft-Touched-Base')});return json({...request,bytes:undefined,version:String(BigInt(request.baseVersion)+1n),candidateHash:request.contentHash,durability:'node',issuedBy:'crewship',phase:'committed'})}
+   case 'calculation':return json({state:'current',version:docVersion,canEdit:true})
    case 'proposals':return json({proposals:[]})
    case 'document':return json({version:docVersion,bytes,applicationId:'gridcraft',format:'xlsx',fileName:'Plan.xlsx',size:String(workbook.length),enginePin:'a'.repeat(64),editorBundle:bundle,editorURL:`https://editor.example/b/${bundle}/index.html`,quota:{usedBytes:'1',limitBytes:'100',warning:false,retention:'all'}})
    case 'events':{
@@ -120,9 +124,17 @@ async function settle(ready:()=>boolean,rounds=300){for(let i=0;i<rounds&&!ready
 const kept=(draft:Partial<NativeDraft>={},savedAt=Date.now()-60_000):NativeRecovery=>({draft:{applicationId:'gridcraft',format:'xlsx',enginePin:'a'.repeat(64),sessionId:'earlier',generation:'5',baseVersion:'1',editorRevision:'r-earlier',bytes:new Uint8Array([0x50,0x4b,3,4,9]),touched:["'L'!B2"],...draft},actions:['compare','copy'],source:{id:'row-1',snapshot:'s'},savedAt})
 /** The cells the Sheet editor says it changed since its saved version, per port. */
 let editorTouched:string[]=[]
-function show(){render(<NativeCraftEditorHost workspaceId="w" pageId="p" humanId="human" enabled/>)}
-async function edit(){
- show()
+/** The host as Artifacts shows it: its status is the chip in the frame's header, and its own row is not drawn. */
+function Framed(){
+ const [craft,setCraft]=useState<NativeCraftHostStatus|null>(null)
+ return <ArtifactFrame name="Plan" kind={{kind:'sheet'}} caps={{...NO_FRAME_CAPABILITIES,status:craft?craftFrameStatus(craft):null}} onHome={()=>{}} layout="desktop">
+  <NativeCraftEditorHost workspaceId="w" pageId="p" humanId="human" enabled onStatus={setCraft} placeLease={controls=><div>{controls}</div>}/>
+ </ArtifactFrame>
+}
+const chip=()=>screen.queryByRole('button',{name:/^Status: /})?.getAttribute('aria-label')
+function show(framed=false){render(framed?<Framed/>:<NativeCraftEditorHost workspaceId="w" pageId="p" humanId="human" enabled/>)}
+async function edit(framed=false){
+ show(framed)
  await advance(50)
  server.push('lease',mineLease());await advance(50)
  fireEvent.click(screen.getByRole('button',{name:/^(Take over editing|Edit)$/}))
@@ -169,10 +181,12 @@ describe('a Sheet through a lost network',()=>{
   journal.persist.mockImplementationOnce(()=>new Promise<void>(resolve=>{wrote=resolve}))
   editorTouched=["'L'!B2"]
   act(()=>options.at(-1)!.onChanged('doc:2','doc'))
+  const asked=server.count('calculation');expect(asked).toBeGreaterThan(0)
   await goOffline()
   await settle(()=>journal.persist.mock.calls.length>0,50)
   // Long before the 10 s autosave; nothing went to the server.
   expect(journal.persist).toHaveBeenCalledOnce();expect(saves()).toBe(0)
+  expect(server.count('calculation')).toBe(asked)
   expect(barText()).toContain('Offline · not saved yet');expect(barText()).not.toContain('kept in this browser')
   await act(async()=>{wrote()})
   await settle(()=>barText().includes('Offline · your changes are kept in this browser'),50)
@@ -186,6 +200,23 @@ describe('a Sheet through a lost network',()=>{
   show()
   await settle(()=>barText().includes('You have unsaved changes from'))
   expect(barText()).toMatch(/You have unsaved changes from \d{1,2}:\d{2}/)
+ })
+ it('inside the Artifacts frame the header says it is not saved, then that this browser keeps it',async()=>{
+  await edit(true)
+  let wrote!:()=>void
+  journal.persist.mockImplementationOnce(()=>new Promise<void>(resolve=>{wrote=resolve}))
+  act(()=>options.at(-1)!.onChanged('doc:2','doc'))
+  await goOffline()
+  await settle(()=>journal.persist.mock.calls.length>0,50)
+  expect(document.querySelector('[data-testid="craft-status-bar"]')).toBeNull()
+  expect(chip()).toBe('Status: Offline · not saved yet')
+  expect(document.querySelector('div.sr-only[role="status"]')).toHaveTextContent('Offline · not saved yet')
+  await act(async()=>{wrote()})
+  await settle(()=>chip()!=='Status: Offline · not saved yet',50)
+  expect(chip()).toBe('Status: Offline · kept in this browser')
+  // It stays once the session is given up, when the kept change is also a draft.
+  await untilKept()
+  expect(chip()).toBe('Status: Offline · kept in this browser')
  })
  it('D11: back online, the kept change is saved with the cells it touched (not an empty list)',async()=>{
   await edit()

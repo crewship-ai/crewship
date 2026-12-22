@@ -3,7 +3,7 @@ import {apiFetch} from '../api-fetch'
 import {validNativeVersion} from './native-draft'
 import type {NativeDocumentSnapshot} from './native-document-client'
 
-export type NativePreviewSnapshot=Omit<NativeDocumentSnapshot,'quota'|'format'>&{format?:"xlsx"|"xlsm"|"native";/** The latest saved version (a crew's document), not a published one. */latest?:true}
+export type NativePreviewSnapshot=Omit<NativeDocumentSnapshot,'quota'|'format'>&{format?:"xlsx"|"xlsm"|"native";/** The latest saved version (a crew's document), not a published one. */latest?:true;/** Results in this version may be missing or wrong. */calculationWarning?:string}
 export class NativePreviewError extends Error {
  constructor(readonly status:number){super('native_shared_preview_unavailable')}
 }
@@ -22,5 +22,5 @@ export async function readNativePreview(scope:{workspaceId:string;pageId:string}
  if(!validNativeVersion(v.version)||v.version==='0'||v.applicationId!=='wordcraft'&&v.applicationId!=='gridcraft'||typeof v.enginePin!=='string'||!/^[a-f0-9]{64}$/.test(v.enginePin)||typeof v.editorBundle!=='string'||!/^[a-f0-9]{64}$/.test(v.editorBundle)||typeof v.editorURL!=='string'||!v.editorURL.endsWith(`/b/${v.editorBundle}/index.html`))throw new NativePreviewError(0)
  let bytes:Uint8Array
  try{bytes=documentBytes(v,true)}catch{throw new NativePreviewError(0)}
- return {version:v.version,bytes,...(v.format==="xlsx"||v.format==="xlsm"||v.format==="native"?{format:v.format}:{}),applicationId:v.applicationId,enginePin:v.enginePin,editorBundle:v.editorBundle,editorURL:v.editorURL,...(v.latest===true?{latest:true as const}:{})}
+ return {version:v.version,bytes,...(v.format==="xlsx"||v.format==="xlsm"||v.format==="native"?{format:v.format}:{}),applicationId:v.applicationId,enginePin:v.enginePin,editorBundle:v.editorBundle,editorURL:v.editorURL,...(v.latest===true?{latest:true as const}:{}),...(typeof v.calculationWarning==='string'&&v.calculationWarning?{calculationWarning:v.calculationWarning}:{})}
 }

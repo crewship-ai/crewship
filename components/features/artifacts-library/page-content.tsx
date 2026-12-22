@@ -3,11 +3,13 @@
 import * as React from "react"
 import { Maximize2 } from "lucide-react"
 import { usePage } from "@/hooks/use-pages"
+import type { PanelState } from "@/components/features/pages/panels/types"
 import { cn } from "@/lib/utils"
 import { PageApplicationView } from "@/components/features/pages/page-application"
 import { PageView } from "@/components/features/pages/page-view"
 import { ArtifactHeader, ArtifactTool, useArtifactFrame, useFrameMenu } from "./frame"
 import { usePreviewSize } from "./kinds/app/app-view"
+import type { FrameStatus } from "./frame/status"
 import { capabilityNote, type AppCapability } from "./kinds/app/app-status"
 import { useFullScreen, useKindReport, type KindReport } from "./kinds/project-parts"
 
@@ -15,6 +17,19 @@ import { useFullScreen, useKindReport, type KindReport } from "./kinds/project-p
 export const PAGE_APPLICATION_CAPABILITIES: AppCapability[] = [
   { id: "actions", label: "Actions", detail: "Reads its panels and runs the routine actions they declare. Each action asks you first, and the server checks it." },
 ]
+
+/** The state of a Dashboard's panels, said once in the header. Null while it is not known. */
+export function pageStatus(states: readonly PanelState[] | undefined): FrameStatus | null {
+  if (!states?.length) return null
+  const count = (state: PanelState) => states.filter(entry => entry === state).length
+  const some = (n: number) => n === states.length ? "All panels" : `${n} of ${states.length} panels`
+  const failed = count("failed"), stale = count("stale"), waiting = count("never_produced")
+  if (failed) return { key: "stale", label: "Refresh failed", detail: `${some(failed)} failed to refresh.${stale ? ` ${some(stale)} ${stale === 1 ? "has" : "have"} old data.` : ""} Each panel shows when it was last updated.` }
+  if (stale) return { key: "stale", label: "Stale", detail: `${some(stale)} ${stale === 1 && states.length > 1 ? "is" : "are"} past the refresh window. The values are the last ones received, and each panel shows how old they are.` }
+  if (waiting === states.length) return { key: "fixed", label: "No data yet", detail: "Nothing has sent data to these panels yet." }
+  if (waiting) return { key: "fixed", label: "Waiting for data", detail: `${some(waiting)} ${waiting === 1 ? "has" : "have"} no data yet. The others are current.` }
+  return { key: "live", label: "Current", detail: "Every panel was updated within its refresh window." }
+}
 
 /**
  * A Page's content inside its Artifacts detail: the same application and
@@ -32,7 +47,7 @@ export function ArtifactPageContent({ workspaceId, pageId, onBack, onReport }: {
   const stage = React.useRef<HTMLDivElement>(null)
   const fullScreen = useFullScreen(stage)
   useFrameMenu("page", running ? [...(phone && fullScreen ? [{ id: "full-screen", label: "Open full screen", icon: Maximize2, onSelect: fullScreen }] : []), ...size.menu] : [])
-  useKindReport(onReport, { status: running ? { key: "live", label: "Running", detail: `The application runs isolated on its own origin. ${capabilityNote(PAGE_APPLICATION_CAPABILITIES)}` } : null, canEdit: false, canWrite: detail.raw != null && detail.raw.can_edit !== false })
+  useKindReport(onReport, { status: running ? { key: "live", label: "Running", detail: `The application runs isolated on its own origin. ${capabilityNote(PAGE_APPLICATION_CAPABILITIES)}` } : pageStatus(detail.page?.panels?.map(panel => panel.snapshot.state)), canEdit: false, canWrite: detail.raw != null && detail.raw.can_edit !== false })
   const view = <PageView page={detail.page} slug={slug} loading={detail.loading} error={detail.error} notFound={detail.notFound}
     onBack={onBack} backLabel="All artifacts" workspaceId={workspaceId} live={detail.live} hosted />
   const loaded = detail.page && !detail.loading && !detail.error && !detail.accessDenied

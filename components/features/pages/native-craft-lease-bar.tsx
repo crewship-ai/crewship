@@ -3,7 +3,7 @@
 import * as React from "react"
 import { Bot, UserRound } from "lucide-react"
 import { validNativeVersion } from "@/lib/mooring/native-draft"
-import { CraftStatusActionButton, CraftStatusBar, type CraftStatusAction, type CraftStatusTone } from "./craft-status-bar"
+import { CraftStatusActionButton, CraftStatusBar, type CraftStatusAction, type CraftStatusMenuItem, type CraftStatusTone } from "./craft-status-bar"
 
 export interface NativeCraftLeaseView {
   /** `live` only when the holder is this person in another editor session: true while that editor is
@@ -24,10 +24,11 @@ export interface NativeCraftLeaseView {
 }
 /** What Edit (take over editing) and Stop editing (hand back) do, in one sentence each. */
 export const TAKE_OVER_HINT = "You start editing the workbook; the agent does not write to it meanwhile."
-export const HAND_BACK_HINT = "You stop editing and the agent may change the workbook again."
+export const HAND_BACK_HINT = "You stop editing and the agent may change the file again."
 /** Taking over a document nobody edits, for a host that shows it apart from the other lock controls. */
 export interface LeaseEdit { label: string; hint: string; disabled: boolean; onEdit: () => void }
-export type PlaceLease = (controls: React.ReactNode, edit: LeaseEdit | null) => React.ReactNode
+/** `menu`: the file's own actions (download, publish), which have no row of their own where the host places the lock. */
+export type PlaceLease = (controls: React.ReactNode, edit: LeaseEdit | null, menu: CraftStatusMenuItem[]) => React.ReactNode
 /** The one wording of the lock actions, wherever they render. */
 export const LEASE_LABELS = {
   acquire: "Edit",

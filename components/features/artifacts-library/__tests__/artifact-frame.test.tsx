@@ -224,6 +224,8 @@ describe("craftFrameStatus", () => {
   const base: CraftHostState = { ready: true, dirty: false, canEdit: true, editing: true, holder: null, holderIsMe: true, openProposals: 0, recoveredDrafts: 0 }
   it.each<[string, Partial<CraftHostState>, string | null]>([
     ["nothing before the editor opens", { ready: false }, null],
+    ["offline before a kept draft, also once the session ended", { ready: false, recoveredDrafts: 1, offlineText: "Offline · your changes are kept in this browser" }, "offline"],
+    ["editing being taken again", { ready: false, editing: false, resuming: true }, "refreshing"],
     ["Saving… while the save is in flight", { phase: "saving", dirty: true }, "saving"],
     ["never Saved before the server acknowledged a version", { phase: "saved", savedVersion: undefined, dirty: true }, "unconfirmed"],
     ["Saved once acknowledged", { phase: "saved", savedVersion: "4" }, "saved"],
@@ -233,8 +235,14 @@ describe("craftFrameStatus", () => {
     ["a recovered draft", { recoveredDrafts: 1 }, "draft"],
     ["read-only", { editing: false, canEdit: false }, "readonly"],
     ["free to take", { editing: false }, "free"],
+    ["a Sheet being calculated", { editing: false, canEdit: false, calculation: { state: "calculating" } }, "refreshing"],
+    ["a Sheet that could not be calculated", { editing: false, canEdit: false, calculation: { state: "blocked" } }, "stale"],
+    ["Saved in a Sheet edited anyway", { phase: "saved", savedVersion: "4", calculation: { state: "confirmed" } }, "saved"],
   ])("%s", (_name, over, key) => {
     expect(craftFrameStatus({ ...base, ...over })?.key ?? null).toBe(key)
+  })
+  it("keeps a small mark on a Sheet edited anyway", () => {
+    expect(craftFrameStatus({ ...base, phase: "saved", savedVersion: "4", calculation: { state: "confirmed", message: "Why" } })).toMatchObject({ label: "Saved · v4 · check totals", detail: "Why", warn: true })
   })
   it("names who holds the lock", () => {
     expect(craftFrameStatus({ ...base, editing: false, holderIsMe: false, holder: { kind: "human", name: "Jana" } })?.label).toBe("Jana is editing")

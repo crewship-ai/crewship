@@ -22,7 +22,7 @@ function resultOf(call: TurnPart, result?: TurnPart): { content: string; isError
 
 export function sheetActivityOfTool({ call, result }: ToolNode) {
   const name = toolNameOf(call)
-  if (isSheetApplyToolName(name)) return sheetApplyActivity(resultOf(call, result))
+  if (isSheetApplyToolName(name)) return sheetApplyActivity(resultOf(call, result), call.activity?.parameters ?? call.metadata?.input)
   return isGridCraftWriteToolName(name) ? gridCraftWriteActivity(resultOf(call, result)) : null
 }
 

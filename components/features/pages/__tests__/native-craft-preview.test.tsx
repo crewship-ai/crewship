@@ -127,6 +127,11 @@ it('rereads after the realtime connection was re-established',async()=>{
  await push('realtime.reconnected',{})
  expect(m.read).toHaveBeenCalledOnce();expect(document.querySelector('iframe')).toBeNull()
 })
+it('tells a reader when results in the shared version may be wrong',async()=>{
+ m.read.mockResolvedValue({...snapshot(),calculationWarning:'Some totals in this version may be missing or wrong.'})
+ render(<NativeCraftPreview humanId="h" workspaceId="w" pageId="p"/>)
+ expect(await screen.findByText('Some totals in this version may be missing or wrong.')).toBeInTheDocument()
+})
 it('reads again at once when presence names a newer version',async()=>{
  const mounted=render(<NativeCraftPreview humanId="h" workspaceId="w" pageId="p" revision="/2"/>)
  await screen.findByText('Shared preview · version 2')
