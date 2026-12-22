@@ -72,6 +72,7 @@ import {
   CreateSurfaceRefusal,
 } from "@/components/layout/create-surface"
 import { FileEditor } from "@/components/features/files/file-editor"
+import { PageRulesOnHold, rulesStillOnHold } from "@/components/features/pages/page-rules-on-hold"
 import { ApiMutationError, useApiMutation } from "@/hooks/use-api-mutation"
 import { pagesKeys, type WirePage, type WirePanel } from "@/hooks/use-pages"
 import { PANEL_SCHEMAS } from "@/components/features/pages/panels/types"
@@ -640,14 +641,9 @@ export function panelsDifferFromStored(
  *
  * When the panels DID change the list is sent, because that is what was asked
  * for — and the editor says out loud what that costs (see the banner below).
- *
- * A save that changes nothing at all is how a person approves a rule that is on
- * hold (docs/specs/pages.md §7.1d), so it says which panels it approves. Only
- * when the read carried the authored half, so the list is the stored one.
  */
 export function pagePatchBody(page: WirePage | null | undefined, body: PageWriteBody): PagePatchBody {
-  const approves = page?.authored === true && body.name === page.name && body.description === (page.description ?? "")
-  if (!approves && !panelsDifferFromStored(page, body.panels)) {
+  if (!panelsDifferFromStored(page, body.panels)) {
     const { panels: _panels, ...rest } = body
     return rest
   }
@@ -872,7 +868,7 @@ export function PageEditor({
     onOk: (data, v) => {
       const slug = (data && typeof data.slug === "string" && data.slug) || v.body.slug || v.slug
       toast.success(v.method === "POST" ? `Page ${slug} created` : `Page ${slug} saved`, {
-        description: "Every save is a version — roll one back with crewship page rollback.",
+        description: rulesStillOnHold(data) ?? "Every save is a version — roll one back with crewship page rollback.",
       })
       setRefusal(null)
       setDirty(false)
@@ -1070,6 +1066,15 @@ export function PageEditor({
               </span>
             </div>
           </div>
+        )}
+
+        {mode === "edit" && page?.slug && (
+          <PageRulesOnHold
+            workspaceId={workspaceId}
+            slug={page.slug}
+            rules={page.rules_on_hold}
+            className="max-h-[35%] shrink-0 overflow-y-auto rounded-none border-0 border-b"
+          />
         )}
 
         {/* `relative` + `absolute inset-0`, not `flex-1` alone.

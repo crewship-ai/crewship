@@ -1,8 +1,9 @@
 "use client"
 
-import { useEffect, useMemo, useRef, useState } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 
 import { Button } from "@/components/ui/button"
+import { PageRuleOnHoldItem, pageRuleApproval, pageRuleKey } from "@/components/features/pages/page-rules-on-hold"
 import { ReviewPreview } from "@/components/features/pages/editor/review-preview"
 import type { EditorSectionProps } from "@/components/features/pages/editor/section-props"
 import { usePageReview } from "@/hooks/use-page-review"
@@ -257,6 +258,8 @@ interface ConsentBasis {
   readonly definition: string
   readonly publication: string
   readonly routines: string
+  /** Which rules would go live on hold, and which of them this reader may allow. */
+  readonly rules: string
 }
 
 function consentBasisOf(snapshot: ReviewSnapshotWire | undefined): ConsentBasis {
@@ -266,11 +269,12 @@ function consentBasisOf(snapshot: ReviewSnapshotWire | undefined): ConsentBasis 
     definition: snapshot?.baseline.definition_digest ?? "no-definition",
     publication: `${snapshot?.baseline.publication_version ?? 0}:${snapshot?.baseline.published ?? false}`,
     routines: (snapshot?.routines ?? []).map(r => `${r.routine}=${r.current_digest ?? "?"}/${r.published_digest ?? "?"}/${r.in_candidate}`).join(","),
+    rules: (snapshot?.rules_on_hold ?? []).map(r => `${pageRuleKey(r)}=${r.can_approve}`).join(","),
   }
 }
 
 function basisKey(basis: ConsentBasis): string {
-  return [basis.revision, basis.build, basis.definition, basis.publication, basis.routines].join("|")
+  return [basis.revision, basis.build, basis.definition, basis.publication, basis.routines, basis.rules].join("|")
 }
 
 export function EditorApplicationReview(props: EditorSectionProps) {
@@ -288,6 +292,12 @@ export function EditorApplicationReview(props: EditorSectionProps) {
   const snapshot = review.snapshot.data
 
   const [consent, setConsent] = useState(false)
+  /** Keys of the rules on hold the publisher allows. Part of the decision, so it ends with it. */
+  const [allowed, setAllowed] = useState<ReadonlySet<string>>(new Set())
+  const clearDecision = useCallback(() => {
+    setConsent(false)
+    setAllowed(new Set())
+  }, [])
   const [resetReason, setResetReason] = useState<string | null>(null)
   const heading = useRef<HTMLHeadingElement>(null)
 
@@ -305,6 +315,7 @@ export function EditorApplicationReview(props: EditorSectionProps) {
   const basis = useMemo(() => consentBasisOf(snapshot), [snapshot])
   const basisRef = useRef<ConsentBasis | null>(null)
   const published = review.publish.isSuccess
+  const rulesOnHold = snapshot?.rules_on_hold ?? []
   useEffect(() => {
     if (!snapshot) return
     const previous = basisRef.current
@@ -316,36 +327,38 @@ export function EditorApplicationReview(props: EditorSectionProps) {
     // directly above "Published as version 4" is a false account of what the
     // person just did.
     if (published) return
-    setConsent(false)
+    clearDecision()
     if (previous.revision !== basis.revision) {
       setResetReason(`The candidate changed while this review was open. Your review consent was cleared; read the new candidate before publishing.`)
     } else if (previous.build !== basis.build) {
       setResetReason("A new build of this candidate landed. Your review consent was cleared; consent applies to one build.")
     } else if (previous.definition !== basis.definition || previous.publication !== basis.publication) {
       setResetReason("A base you were comparing against moved. Your review consent was cleared; read the new baseline before publishing.")
+    } else if (previous.rules !== basis.rules) {
+      setResetReason("The rules that are on hold changed while this review was open. Your review consent was cleared; read them again before publishing.")
     } else {
       setResetReason("A routine this application calls changed while this review was open. Your review consent was cleared; read the dependency again before publishing.")
     }
-  }, [basis, snapshot, published])
+  }, [basis, snapshot, published, clearDecision])
 
   // Returning from the preview ends consent: the person is coming back to make
   // a decision, not carrying one across a detour.
   const paneRef = useRef(pane)
   useEffect(() => {
     if (paneRef.current === "preview" && pane === "section") {
-      setConsent(false)
+      clearDecision()
       setResetReason("You returned from the preview. Your review consent was cleared; make the decision here.")
       heading.current?.focus()
     }
     paneRef.current = pane
-  }, [pane])
+  }, [pane, clearDecision])
 
   const conflict = review.conflict
   useEffect(() => {
     if (!conflict) return
-    setConsent(false)
+    clearDecision()
     setResetReason(conflictSentence(conflict))
-  }, [conflict])
+  }, [conflict, clearDecision])
 
   const blockers = useMemo<readonly ReviewBlockerWire[]>(() => {
     if (!snapshot) return []
@@ -443,8 +456,8 @@ export function EditorApplicationReview(props: EditorSectionProps) {
   // evidence that arrives, vanishes on a refetch, and comes back.
   const evidenceComplete = evidence.complete
   useEffect(() => {
-    if (blocked || !evidenceComplete) setConsent(false)
-  }, [blocked, evidenceComplete])
+    if (blocked || !evidenceComplete) clearDecision()
+  }, [blocked, evidenceComplete, clearDecision])
 
   // The shell today gates on `capabilities.hasApplication`, and those
   // capabilities are derived from `detail.raw` while `page` arrives as
@@ -859,6 +872,40 @@ export function EditorApplicationReview(props: EditorSectionProps) {
           </div>
         )}
 
+        {rulesOnHold.length > 0 && !published && (
+          <div className="mt-3 text-sm" data-slot="review-rules-on-hold">
+            <h4 className="font-semibold">Rules on hold</h4>
+            <p className="text-muted-foreground">
+              Nobody who may set these rules has approved them. A rule you do not allow is published on hold: it does nothing until someone allows it.
+            </p>
+            <ul className="divide-y divide-hairline">
+              {rulesOnHold.map(rule => {
+                const key = pageRuleKey(rule)
+                return (
+                  <PageRuleOnHoldItem key={key} rule={rule}>
+                    <label className="flex min-h-11 items-center gap-2 coarse:min-h-[44px]">
+                      <input
+                        type="checkbox"
+                        className="size-4"
+                        aria-label={`Allow: ${rule.panel_title || rule.panel}. ${rule.effect}`}
+                        checked={allowed.has(key)}
+                        disabled={blocked || !evidence.complete}
+                        onChange={event => {
+                          const next = new Set(allowed)
+                          if (event.target.checked) next.add(key)
+                          else next.delete(key)
+                          setAllowed(next)
+                        }}
+                      />
+                      Allow
+                    </label>
+                  </PageRuleOnHoldItem>
+                )
+              })}
+            </ul>
+          </div>
+        )}
+
         <label className="mt-3 flex min-h-11 coarse:min-h-[44px] items-start gap-2 text-sm">
           <input
             type="checkbox"
@@ -885,7 +932,7 @@ export function EditorApplicationReview(props: EditorSectionProps) {
         </label>
 
         <div className="mt-3 flex flex-wrap items-center gap-3">
-          <Button className="min-h-11 coarse:min-h-[44px]" disabled={!consent || blocked || !evidence.complete || review.publish.isPending} onClick={() => review.publish.mutate()}>
+          <Button className="min-h-11 coarse:min-h-[44px]" disabled={!consent || blocked || !evidence.complete || review.publish.isPending} onClick={() => review.publish.mutate(rulesOnHold.filter(rule => rule.can_approve && allowed.has(pageRuleKey(rule))).map(pageRuleApproval))}>
             {review.publish.isPending ? "Publishing…" : "Publish application"}
           </Button>
         </div>
@@ -917,7 +964,7 @@ export function EditorApplicationReview(props: EditorSectionProps) {
           variant="outline"
           className="mt-3 min-h-11 coarse:min-h-[44px]"
           onClick={() => {
-            setConsent(false)
+            clearDecision()
             setResetReason(null)
             props.onLeaveEditor()
           }}

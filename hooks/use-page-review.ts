@@ -5,7 +5,7 @@ import { useMutation, useQuery, useQueryClient, type UseMutationResult, type Use
 
 import { apiFetch } from "@/lib/api-fetch"
 import { useRealtimeEventSafe } from "@/hooks/use-realtime"
-import type { FencedPublishRequest, PublishConflictWire, ReviewSnapshotWire } from "@/lib/pages/editor-contract"
+import type { FencedPublishRequest, PageRuleApprovalWire, PageRuleOnHoldWire, PublishConflictWire, ReviewSnapshotWire } from "@/lib/pages/editor-contract"
 import type { SourceProjectLike } from "@/lib/pages/source-diff"
 
 /**
@@ -53,6 +53,8 @@ export interface PagePublicationReceiptWire {
   readonly git_commit?: string
   readonly artifact_digest?: string
   readonly created_at?: string
+  /** Rules on the live page that still wait for somebody to allow them. */
+  readonly rules_on_hold?: readonly PageRuleOnHoldWire[]
 }
 
 /**
@@ -110,7 +112,8 @@ export interface PageReview {
    * instead of letting the server say it after the click.
    */
   readonly candidateMoved: boolean
-  readonly publish: UseMutationResult<PagePublicationReceiptWire, Error, void>
+  /** Publishes the candidate; the argument is the rules on hold the publisher allows. */
+  readonly publish: UseMutationResult<PagePublicationReceiptWire, Error, readonly PageRuleApprovalWire[] | void>
   /** The typed 409 body from the last publish attempt, or null. */
   readonly conflict: PublishConflictWire | null
   /** Re-read every base. The only cure for a moved baseline. */
@@ -186,8 +189,8 @@ export function usePageReview(workspaceId: string, slug: string, enabled: boolea
     return null
   }, [snapshot.data, baseline.isError, baseline.error])
 
-  const publish = useMutation<PagePublicationReceiptWire, Error, void>({
-    mutationFn: async () => {
+  const publish = useMutation<PagePublicationReceiptWire, Error, readonly PageRuleApprovalWire[] | void>({
+    mutationFn: async (approvals) => {
       const snap = snapshot.data
       if (!snap || !snap.candidate) throw new Error("There is no candidate to publish.")
       // Every fence value is read off the snapshot the human was shown. Not
@@ -216,6 +219,7 @@ export function usePageReview(workspaceId: string, slug: string, enabled: boolea
             .filter(r => r.in_candidate && typeof r.current_digest === "string" && r.current_digest !== "")
             .map(r => [r.routine, r.current_digest as string]),
         ),
+        ...(approvals && approvals.length > 0 ? { approve_rules: approvals } : {}),
       }
       const response = await apiFetch(`${endpoint}/project/publish?${params}`, {
         method: "POST",
