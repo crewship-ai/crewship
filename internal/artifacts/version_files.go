@@ -250,8 +250,11 @@ func (s *VersionStore) CheckFiles(ctx context.Context, k VersionKey, r FilesRequ
 		seen[name] = true
 	}
 	for _, f := range r.Add {
-		if !validVersionPath(f.Path) || seen[f.Path] {
-			return fmt.Errorf("%w: unsafe or repeated file path", ErrVersionInvalid)
+		if err := checkAttachedPath(f.Path); err != nil {
+			return err
+		}
+		if seen[f.Path] {
+			return fmt.Errorf("%w: repeated file path", ErrVersionInvalid)
 		}
 		seen[f.Path] = true
 		probe.Add = append(probe.Add, AttachedFile{Path: f.Path, SHA256: strings.Repeat("0", 64), MediaType: "application/octet-stream"})
