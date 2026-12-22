@@ -1,0 +1,1 @@
+- **A restore keeps the attachment files it brings back.** The hourly cleanup of unreferenced files no longer removes files while a restore is running. A restore also checks that its attachment files are on disk before it commits, and fails with the affected attachment ids if one is missing.

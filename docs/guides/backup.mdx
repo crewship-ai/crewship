@@ -195,6 +195,12 @@ them is recorded as `partial`, not `ok`. An `attachment_missing` item names up
 to 20 affected attachment ids ("attachment ids: a, b (and N more)"), never file
 names, because file names can be private and the manifest is plaintext.
 
+While a restore runs, the server's cleanup of unreferenced attachment files
+leaves every file alone. Just before the restore commits, it checks that each
+attachment file it wrote or found in place is still on disk. If one is gone, the
+restore fails, names the affected attachment ids and rolls its database changes
+back.
+
 This section was added without a format bump, so a server from before it
 restores such a bundle without the files, rows only. Sections added since
 follow the stricter rule under [Key concepts](#key-concepts): anything an

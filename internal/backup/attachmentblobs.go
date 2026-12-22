@@ -321,6 +321,9 @@ type AttachmentRestoreStats struct {
 
 	// missing holds the (workspace, sha256) destinations counted in Missing.
 	missing map[[2]string]bool
+	// landed holds the (workspace, sha256) destinations whose file is in
+	// place: written by this restore, or already there with the same bytes.
+	landed [][2]string
 }
 
 // noteMissing counts one destination that did not get its file.
@@ -387,6 +390,30 @@ func RestoreAttachmentBlobs(ctx context.Context, root string, payload *Extracted
 	}
 	st.MissingIDs = missingAttachmentRowIDs(dump, func(ws, sha string) bool { return st.missing[[2]string{ws, sha}] })
 	return st, nil
+}
+
+// verifyLanded checks that every file these stats count as in place still is.
+// The error names the affected attachment rows by id, never by file name.
+func (s AttachmentRestoreStats) verifyLanded(root string, dump *DBDump) error {
+	gone := map[[2]string]bool{}
+	for _, dst := range s.landed {
+		p, err := safepath.JoinUnder(root, "attachments", dst[0], dst[1][:2], dst[1])
+		if err != nil {
+			return fmt.Errorf("backup: check restored attachment blob %s: %w", dst[1], err)
+		}
+		info, err := os.Stat(p)
+		if err != nil && !os.IsNotExist(err) {
+			return fmt.Errorf("backup: check restored attachment blob %s: %w", dst[1], err)
+		}
+		if err != nil || !info.Mode().IsRegular() {
+			gone[dst] = true
+		}
+	}
+	if len(gone) == 0 {
+		return nil
+	}
+	ids := missingAttachmentRowIDs(dump, func(ws, sha string) bool { return gone[[2]string{ws, sha}] })
+	return fmt.Errorf("%w: %d file(s)%s", ErrRestoredFilesMissing, len(gone), namedAttachmentIDs(ids))
 }
 
 // pendingBlob is one blob the dump references. sha is the dump's own copy
@@ -459,6 +486,7 @@ func restoreOneAttachmentBlob(ctx context.Context, root, sha string, wss []strin
 			} else if exists {
 				if same {
 					st.AlreadyPresent++
+					st.landed = append(st.landed, [2]string{ws, sha})
 				} else {
 					st.Conflicts++
 					slog.Warn("backup restore: attachment blob path already holds different content; left untouched", "sha256", sha, "workspace_id", ws)
@@ -498,6 +526,7 @@ func restoreOneAttachmentBlob(ctx context.Context, root, sha string, wss []strin
 		}
 		written = dst
 		st.Restored++
+		st.landed = append(st.landed, [2]string{ws, sha})
 	}
 	// An unread remainder of the entry is skipped by the next tr.Next().
 	return nil
