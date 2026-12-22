@@ -6480,6 +6480,74 @@
         },
         "type": "object"
       },
+      "ContentPreview": {
+        "properties": {
+          "body": {
+            "$ref": "#/components/schemas/ContentPreviewSheet"
+          },
+          "kind": {
+            "description": "What the page is: sheet, word, app, dashboard or other. New kinds may be added.",
+            "type": "string"
+          },
+          "renderer": {
+            "description": "What prepared the body, with its version, such as sheet/1.",
+            "type": "string"
+          },
+          "retry_after_ms": {
+            "description": "Only while pending.",
+            "type": "integer"
+          },
+          "state": {
+            "enum": [
+              "pending",
+              "ready",
+              "unsupported",
+              "failed"
+            ],
+            "type": "string"
+          },
+          "version": {
+            "description": "The version this caller sees; empty when the kind has no preview.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "state",
+          "kind",
+          "version"
+        ],
+        "type": "object"
+      },
+      "ContentPreviewSheet": {
+        "properties": {
+          "rows": {
+            "items": {
+              "items": {
+                "type": "string"
+              },
+              "maxItems": 6,
+              "minItems": 6,
+              "type": "array"
+            },
+            "maxItems": 12,
+            "type": "array"
+          },
+          "sheet": {
+            "description": "The worksheet's name.",
+            "type": "string"
+          },
+          "truncated": {
+            "description": "The worksheet has more rows or columns.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "sheet",
+          "rows",
+          "truncated"
+        ],
+        "type": "object"
+      },
       "CoreAgentCreateRequestV2": {
         "properties": {
           "agent_role": {
@@ -177952,6 +178020,167 @@
           "pages"
         ],
         "x-crewship-read-only": false
+      }
+    },
+    "/api/v1/pages/{slug}/preview": {
+      "get": {
+        "description": "Read the small prepared preview a card draws: for a Sheet, up to 12 rows and 6 columns of its first visible worksheet as text, with the saved values of formulas. The page is checked on every request and the server picks the version: the latest for a caller who may read it, otherwise the shared one. Every refusal is the same 404. The workspace administrator's right to read other people's content is not used, so nothing is audited. state is pending until the preview is prepared (ask again after retry_after_ms), unsupported when this kind has none, failed for an unreadable file.",
+        "operationId": "get_api_v1_pages_slug_preview",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Workspace ID or slug.",
+            "in": "header",
+            "name": "X-Workspace-ID",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ContentPreview"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "sessionCookie": []
+          },
+          {
+            "secureSessionCookie": []
+          }
+        ],
+        "summary": "Get page preview",
+        "tags": [
+          "pages"
+        ],
+        "x-crewship-read-only": true
       }
     },
     "/api/v1/pages/{slug}/project": {

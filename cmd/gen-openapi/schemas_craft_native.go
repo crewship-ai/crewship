@@ -72,8 +72,22 @@ func craftNativeSchemaCatalog() (map[string]DomainSchema, map[string]any) {
 		"refs":        map[string]any{"type": "array", "items": ref("ChatArtifactReference")},
 		"next_cursor": map[string]any{"type": "string", "description": "Present when more references may follow; pass it back as cursor."},
 	}, "refs")
+	schemas["ContentPreviewSheet"] = obj(map[string]any{
+		"sheet":     map[string]any{"type": "string", "description": "The worksheet's name."},
+		"rows":      map[string]any{"type": "array", "maxItems": 12, "items": map[string]any{"type": "array", "minItems": 6, "maxItems": 6, "items": str()}},
+		"truncated": map[string]any{"type": "boolean", "description": "The worksheet has more rows or columns."},
+	}, "sheet", "rows", "truncated")
+	schemas["ContentPreview"] = obj(map[string]any{
+		"state":          map[string]any{"type": "string", "enum": []string{"pending", "ready", "unsupported", "failed"}},
+		"kind":           map[string]any{"type": "string", "description": "What the page is: sheet, word, app, dashboard or other. New kinds may be added."},
+		"version":        map[string]any{"type": "string", "description": "The version this caller sees; empty when the kind has no preview."},
+		"renderer":       map[string]any{"type": "string", "description": "What prepared the body, with its version, such as sheet/1."},
+		"retry_after_ms": map[string]any{"type": "integer", "description": "Only while pending."},
+		"body":           ref("ContentPreviewSheet"),
+	}, "state", "kind", "version")
 	prefix := "/api/v1/pages/{slug}/craft"
 	routes := map[string]DomainSchema{}
+	routes["GET /api/v1/pages/{slug}/preview"] = DomainSchema{Response: ref("ContentPreview"), SuccessStatuses: []string{"200"}, NoRequest: true}
 	routes["GET /api/v1/chats/{chatId}/artifact-refs"] = DomainSchema{Response: ref("ChatArtifactReferencePage"), SuccessStatuses: []string{"200"}, ErrorStatuses: []string{"400", "401", "403", "404", "503"}, NoRequest: true, Parameters: []map[string]any{
 		{"name": "chatId", "in": "path", "required": true, "schema": str()},
 		{"name": "cursor", "in": "query", "schema": str()},
