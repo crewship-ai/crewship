@@ -9,13 +9,14 @@ import {
 import { StatusPill } from "@/components/ui/status-pill"
 import { useIssuePeople } from "@/hooks/use-issue-people"
 import { kindOf } from "../kinds"
-import type { LibraryItem } from "../library-items"
+import { opensAsProject, type LibraryItem } from "../library-items"
 import { accessVia, AGENT_LEVELS_DESC, byAccess, LEVEL_TONE, LEVELS_DESC, lockedReason } from "./access-reason"
 import {
   ACCESS_LEVEL_LABEL, entryKey, SHARE_LEVEL_LABEL, SHARE_LEVEL_MEANING, useAccess, useSharingHuman, useSharingMutation,
   type AccessEntry, type AccessLevel, type ShareInput, type ShareLevel,
 } from "./sharing-api"
 import { shownLabel } from "./share-controls"
+import { useShareFiles } from "./share-files"
 
 const SELECT = "h-8 rounded-md border bg-transparent px-2 text-xs disabled:opacity-50"
 const EVERYONE = "workspace:"
@@ -59,11 +60,14 @@ function ShareBody({ workspaceId, item }: { workspaceId: string; item: LibraryIt
     ? api.share(item, { subjectType: entry.subjectType, subjectId: entry.subjectId, label: entry.label, level })
     : api.revoke(item, entry.subjectType, entry.subjectId), item.slug)
 
+  // Access opens the shared version, with the files attached to it. Asked only for a chosen person: an administrator's read is audited.
+  const files = useShareFiles(workspaceId, item.pageId ? `@${item.pageId}` : item.slug, subject && opensAsProject(item) ? item.sharedVersion : null)
+
   const entries = [...(access.data ?? [])].sort(byAccess)
   const busyKey = change.isPending && change.variables ? entryKey(change.variables.entry) : null
 
   const submit = () => {
-    if (!subject || add.isPending) return
+    if (!subject || add.isPending || !files.ready) return
     const person = people.find(p => `user:${p.id}` === subject)
     const input: ShareInput = subject === EVERYONE
       ? { subjectType: "workspace", subjectId: "", label: "Everyone in this workspace", level }
@@ -82,9 +86,10 @@ function ShareBody({ workspaceId, item }: { workspaceId: string; item: LibraryIt
         <select aria-label="Level" className={SELECT} value={level} disabled={add.isPending} onChange={e => setLevel(e.target.value as ShareLevel)}>
           {LEVELS_DESC.map(l => <option key={l} value={l}>{SHARE_LEVEL_LABEL[l]}</option>)}
         </select>
-        <Button type="submit" size="sm" className="h-8 text-xs" disabled={!subject || add.isPending}>{add.isPending ? "Sharing…" : "Share"}</Button>
+        <Button type="submit" size="sm" className="h-8 text-xs" disabled={!subject || add.isPending || !files.ready}>{add.isPending ? "Sharing…" : "Share"}</Button>
       </div>
       <p className="text-micro text-muted-foreground">{SHARE_LEVEL_LABEL[level]}: {SHARE_LEVEL_MEANING[level]}</p>
+      {files.notice}
       {add.error && <p role="alert" className="text-xs text-destructive">{add.error.message}</p>}
     </form>
 
