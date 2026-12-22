@@ -258,6 +258,7 @@ func (m *craftNativeAgentManager) bindCraftAgentDocument(ctx context.Context, e 
 	}
 	b := craftagent.Binding{
 		WorkspaceID: a.WorkspaceID, UserID: a.HumanUserID, AgentID: a.AgentID, CrewID: a.CrewID, RunID: a.RunID, ChatID: a.ChatID, MessageID: a.MessageID,
+		Warnings: m.sheetWarnings(ctx, e),
 		Document: craftagent.Document{WorkspaceID: a.WorkspaceID, PageID: e.grant.Scope.ArtifactID, App: craftapps.Sheet, Format: format, Name: title, Head: versions[0].Version, EnginePin: store.EnginePin()},
 		Source:   source, Write: write, ConsentVersion: e.chat.consentVersion,
 	}
@@ -276,8 +277,8 @@ func (m *craftNativeAgentManager) bindCraftAgentDocument(ctx context.Context, e 
 func sheetGateRefusal(reason string, err error) *craftagent.Refusal {
 	detail := map[string]string{"host_reason": reason}
 	var refusal *sheetNotCalculated
-	if errors.As(err, &refusal) && refusal.Cell != "" {
-		detail["cell"] = refusal.Cell
+	if errors.As(err, &refusal) && len(refusal.Cells) > 0 {
+		detail["cell"] = refusal.Cells[0]
 	}
 	mapped := craftagent.ReasonEngine
 	switch reason {

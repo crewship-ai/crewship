@@ -91,6 +91,25 @@ func gridCraftMCPAddReadReceipt(result any, receipt string) any {
 	return envelope
 }
 
+// gridCraftMCPAddNotes appends texts to a tool's answer.
+func gridCraftMCPAddNotes(result any, notes []string) any {
+	if len(notes) == 0 {
+		return result
+	}
+	raw, err := json.Marshal(result)
+	var envelope map[string]json.RawMessage
+	var content []json.RawMessage
+	if err != nil || json.Unmarshal(raw, &envelope) != nil || json.Unmarshal(envelope["content"], &content) != nil {
+		return result
+	}
+	for _, text := range notes {
+		note, _ := json.Marshal(map[string]string{"type": "text", "text": text})
+		content = append(content, note)
+	}
+	envelope["content"], _ = json.Marshal(content)
+	return envelope
+}
+
 const gridCraftMCPWriteInstructions = " Read the target cells first with read_range or get_cell. Pass the read_receipt returned with that read as an argument to the write tool. A stale_version refusal requires a fresh read and reconsideration. If the outcome is unavailable, do not send a new mutation. To change a text prefix in many cells or formula literals, send one replace_in_range with the read_receipt instead of rewriting the cells with write_range. A saved result is the confirmation; do not read the range again to check it."
 
 func gridCraftMCPDeclareReadReceipt(raw json.RawMessage) json.RawMessage {

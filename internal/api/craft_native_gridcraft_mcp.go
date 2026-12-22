@@ -177,7 +177,7 @@ func (m *craftNativeAgentManager) gridCraftMCP(w http.ResponseWriter, r *http.Re
 				refuse(reason)
 				return
 			}
-			reply(result, nil)
+			reply(gridCraftMCPAddNotes(result, m.sheetWarnings(ctx, e)), nil)
 			return
 		}
 	case "resources/read":
@@ -205,6 +205,9 @@ func (m *craftNativeAgentManager) gridCraftMCP(w http.ResponseWriter, r *http.Re
 	}
 	if req.Method == "tools/call" && (call.Name == "list_commands" || call.Name == "inspect_workbook") {
 		result = gridCraftMCPAddWithheld(result, m.gridCraftStructuralReady(ctx, a.WorkspaceID, qualified))
+	}
+	if req.Method == "tools/call" {
+		result = gridCraftMCPAddNotes(result, m.sheetWarnings(ctx, e))
 	}
 	reply(result, nil)
 }

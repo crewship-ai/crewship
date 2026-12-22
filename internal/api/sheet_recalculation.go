@@ -139,21 +139,31 @@ const sheetHeadFrom = ` FROM artifact_version_heads h
 	JOIN json_each(v.manifest_json,'$.files') f ON f.key=json_extract(v.manifest_json,'$.entry_point')
 	JOIN artifact_version_blobs b ON b.workspace_id=v.workspace_id AND b.page_id=v.page_id AND b.hash=json_extract(f.value,'$.hash')`
 
+// sheetVersionFrom is sheetHeadFrom for one version of a Sheet, 0 for the
+// current one, without the file itself.
+const sheetVersionFrom = ` FROM artifact_version_heads h
+	JOIN artifact_versions v ON v.workspace_id=h.workspace_id AND v.page_id=h.page_id AND v.version=COALESCE(NULLIF(?,0),h.latest_version)
+	JOIN json_each(v.manifest_json,'$.files') f ON f.key=json_extract(v.manifest_json,'$.entry_point')`
+
 const sheetHeadWhere = `
 	WHERE h.content_type='gridcraft' AND f.key IN ('workbook.xlsx','workbook.xlsm')`
 
-// sweep forgets every file that is no longer a Sheet's current one.
+// sweep forgets every file that is neither a Sheet's current nor its shared one.
 func (p *sheetRecalculations) sweep(ctx context.Context) error {
-	return p.exec(ctx, `DELETE FROM sheet_recalculations WHERE NOT EXISTS(SELECT 1`+sheetHeadFile+`
-		AND h.page_id=sheet_recalculations.page_id AND h.workspace_id=sheet_recalculations.workspace_id AND b.hash=sheet_recalculations.source_sha256)`)
+	return p.exec(ctx, `DELETE FROM sheet_recalculations WHERE NOT EXISTS(SELECT 1 FROM artifact_version_heads h
+		JOIN artifact_versions v ON v.workspace_id=h.workspace_id AND v.page_id=h.page_id AND v.version IN (h.latest_version,h.shared_version)
+		JOIN json_each(v.manifest_json,'$.files') f ON f.key=json_extract(v.manifest_json,'$.entry_point')`+sheetHeadWhere+`
+		AND h.page_id=sheet_recalculations.page_id AND h.workspace_id=sheet_recalculations.workspace_id AND json_extract(f.value,'$.hash')=sheet_recalculations.source_sha256)`)
 }
 
-// admit records the current file as pending unless it is known already.
+// admit records the current file as pending unless it is known already. One that
+// was only looked at as an earlier version can be the current one again.
 func (p *sheetRecalculations) admit(ctx context.Context, scope mooring.EditLeaseScope) error {
 	p.queued.Delete(scope)
 	now := tsformat.Format(time.Now())
 	return p.exec(ctx, `INSERT INTO sheet_recalculations(page_id,source_sha256,workspace_id,created_at,updated_at)
-		SELECT h.page_id,b.hash,h.workspace_id,?,?`+sheetHeadFile+` AND h.page_id=? AND h.workspace_id=? ON CONFLICT DO NOTHING`,
+		SELECT h.page_id,b.hash,h.workspace_id,?,?`+sheetHeadFile+` AND h.page_id=? AND h.workspace_id=?
+		ON CONFLICT(page_id,source_sha256) DO UPDATE SET state='pending',reason='',attempts=0,created_at=excluded.created_at,updated_at=excluded.updated_at WHERE reason='`+sheetEarlierVersion+`'`,
 		now, now, scope.ArtifactID, scope.WorkspaceID)
 }
 

@@ -221,6 +221,12 @@ func (r *Router) registerCraftNativeRoutes() {
 	r.authedMut("POST", "/api/v1/pages/{slug}/craft/document/share", roleSelf, d.shareSnapshot)
 	// openapi: responses 200,401,403,409,422,503
 	r.mux.Handle("GET /api/v1/pages/{slug}/craft/document", authed(wsCtx(r.providerAccountPolicy(http.HandlerFunc(d.readSnapshot)))))
+	// Whether the formula results in the Sheet's current file can be used, and
+	// a person's answer when they cannot: calculate again, or edit anyway.
+	// openapi: responses 200,401,403,503
+	r.mux.Handle("GET /api/v1/pages/{slug}/craft/document/calculation", authed(wsCtx(r.providerAccountPolicy(http.HandlerFunc(d.calculation)))))
+	// openapi: responses 200,400,401,403,404,409,503
+	r.authedMut("POST", "/api/v1/pages/{slug}/craft/document/calculation", roleSelf, d.decideCalculation)
 	// openapi: responses 200,401,403,409,413,422,500,503,507
 	r.authedMut("POST", "/api/v1/pages/{slug}/craft/document/migrate-workbook", roleSelf, d.migrateWorkbook)
 	// openapi: responses 200,401,403,503

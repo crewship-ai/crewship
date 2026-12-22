@@ -410,6 +410,9 @@ func (m *craftNativeAgentManager) serveToolCall(w http.ResponseWriter, r *http.R
 			return
 		}
 		result := map[string]any{"application": e.grant.Application, "version": strconv.FormatInt(state.LatestVersion, 10), "engine_pin": store.EnginePin()}
+		if warnings := m.sheetWarnings(bound.Context(), e); len(warnings) > 0 {
+			result["warnings"] = warnings
+		}
 		var activity craftSheetPresenceHandle
 		if store.Workbook() {
 			activity = m.sheetPresence(bound.Context(), e, craftSheetPresenceRead, craftSheetPresenceReadRanges(input.Query))

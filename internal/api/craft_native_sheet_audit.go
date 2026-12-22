@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/crewship-ai/crewship/internal/mooring"
 	"github.com/crewship-ai/crewship/internal/tsformat"
 )
 
@@ -114,5 +115,13 @@ func recordCraftSheetSaved(ctx context.Context, tx *sql.Tx, s craftSheetSaved) e
 	key := sha256.Sum256([]byte(s.PageID + "\x00" + strconv.FormatInt(s.Version, 10)))
 	_, err = tx.ExecContext(ctx, `INSERT INTO audit_logs(id,workspace_id,user_id,action,entity_type,entity_id,metadata,created_at) VALUES(?,?,?,?,'page',?,?,?)`,
 		prefix+hex.EncodeToString(key[:16]), s.WorkspaceID, user, action, s.PageID, string(meta), tsformat.Format(time.Now().UTC()))
-	return err
+	if err != nil {
+		return err
+	}
+	switch s.Source {
+	case craftSheetSavedByEditor, craftSheetSavedByKeepLocal, craftSheetSavedByUndo, craftSheetSavedByAgent, craftSheetSavedByAcceptedProposal:
+		// Saved from the version before it, so what that one could not calculate is still there.
+		return carrySheetCalculation(ctx, tx, mooring.EditLeaseScope{WorkspaceID: s.WorkspaceID, ArtifactID: s.PageID}, s.Version)
+	}
+	return nil
 }

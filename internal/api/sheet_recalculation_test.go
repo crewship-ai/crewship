@@ -17,6 +17,7 @@ import (
 
 type recalculationRig struct {
 	*pagesTransferRig
+	ctx   context.Context
 	d     *craftNativeDocumentsHTTP
 	p     *sheetRecalculations
 	scope mooring.EditLeaseScope
@@ -30,14 +31,14 @@ type recalculationRig struct {
 
 func newRecalculationRig(t *testing.T) *recalculationRig {
 	t.Helper()
-	f, h, _ := craftNativeHTTPFixture(t)
+	f, h, ctx := craftNativeHTTPFixture(t)
 	revision, engine, bundle := strings.Repeat("a", 40), strings.Repeat("b", 64), strings.Repeat("c", 64)
 	mustExec(t, f.db, `DELETE FROM craft_native_documents WHERE page_id='native-page'`)
 	mustExec(t, f.db, `INSERT INTO craft_native_documents(page_id,workspace_id,application_id,engine_revision,engine_sha256,editor_bundle) VALUES('native-page',?,'gridcraft',?,?,?)`, f.wsID, revision, engine, bundle)
 	d := newCraftNativeDocumentsHTTP(h, map[string]craftNativeApplication{"gridcraft": {Store: mooring.NativeStoreConfig{
 		Application: "gridcraft", EngineRevision: revision, EngineSHA256: engine, EditorBundle: bundle, Format: mooring.NativeFormatWorkbook, Validate: craftWorkbookValidate}}})
 	d.profiles["gridcraft"] = CraftNativeDocumentProfile{Application: "gridcraft", Workbook: true}
-	rig := &recalculationRig{pagesTransferRig: f, d: d, scope: mooring.EditLeaseScope{WorkspaceID: f.wsID, ArtifactID: "native-page"}}
+	rig := &recalculationRig{pagesTransferRig: f, ctx: ctx, d: d, scope: mooring.EditLeaseScope{WorkspaceID: f.wsID, ArtifactID: "native-page"}}
 	rig.p = newSheetRecalculations(d, f.db, newTestLogger(), func(ctx context.Context, _ CraftNativeDocumentProfile, file []byte, _ sheetresults.Report) ([]byte, sheetresults.Written, error) {
 		rig.calls++
 		if rig.during != nil {
@@ -49,7 +50,7 @@ func newRecalculationRig(t *testing.T) *recalculationRig {
 			return sheetresults.Value{Kind: sheetresults.Number, Number: 42}, !rig.kept && ref != rig.unknown
 		})
 	})
-	d.recalculations = rig.p
+	d.recalculations, h.recalculations = rig.p, rig.p
 	return rig
 }
 

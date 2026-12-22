@@ -47,14 +47,11 @@ func (m *craftNativeHTTP) leaseAuthority(ctx context.Context, tx *sql.Tx, a moor
 	}
 	// Letting go of the Sheet is allowed while its results are missing: a recalculation waits for it.
 	if a.Intent == "release" {
-		ctx = context.WithValue(ctx, sheetReleaseKey{}, true)
+		ctx = context.WithValue(ctx, sheetCalculationBypassKey{}, true)
 	}
 	_, err := m.checkEntry(ctx, tx, entry, a.Intent != "read")
 	return err
 }
-// sheetReleaseKey marks the release of an edit lease.
-type sheetReleaseKey struct{}
-
 func (m *craftNativeHTTP) checkEntry(ctx context.Context, tx *sql.Tx, entry *craftNativeSession, write bool) (craftNativeProof, error) {
 	proof, err := m.pageAuthority(ctx, tx, entry.source, entry.scope, write)
 	if err != nil {
@@ -83,7 +80,7 @@ func (m *craftNativeHTTP) checkEntry(ctx context.Context, tx *sql.Tx, entry *cra
 		if err = m.checkChatSheetWrite(ctx, tx, entry.scope, entry.application); err != nil {
 			return proof, err
 		}
-		if entry.application == "gridcraft" && ctx.Value(sheetReleaseKey{}) == nil {
+		if entry.application == "gridcraft" && ctx.Value(sheetCalculationBypassKey{}) == nil {
 			if err = m.recalculations.fence(ctx, tx, entry.scope); err != nil {
 				return proof, err
 			}
