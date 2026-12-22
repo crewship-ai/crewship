@@ -3,10 +3,13 @@ package api
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -103,6 +106,19 @@ func TestArtifactFilesSurviveTheSweepUntilTheirPageIsDeleted(t *testing.T) {
 	}
 }
 
+// sweepWaitsForLock reports whether some goroutine is parked on a blob lock
+// inside the attachment sweep.
+func sweepWaitsForLock() bool {
+	buf := make([]byte, 4<<20)
+	for _, g := range strings.Split(string(buf[:runtime.Stack(buf, true)]), "\n\n") {
+		header, _, _ := strings.Cut(g, "\n")
+		if strings.Contains(header, "sync.Mutex.Lock") && strings.Contains(g, "reclaimAttachmentBlobs") {
+			return true
+		}
+	}
+	return false
+}
+
 func TestArtifactFilesSweepWaitsForThePublication(t *testing.T) {
 	f, commit := artifactFilesFixture(t)
 	s := stageOf(t, f)
@@ -119,12 +135,21 @@ func TestArtifactFilesSweepWaitsForThePublication(t *testing.T) {
 			n, _ := reclaimAttachmentBlobs(context.Background(), f.h.db, f.storage, f.wsID)
 			swept <- n
 		}()
-		select {
-		case <-swept:
-			return errors.New("the sweep ran between the file and its row")
-		case <-time.After(200 * time.Millisecond):
+		// Go on only once the sweep has either finished, which is the bug, or
+		// is seen waiting for the lock. No timing decides the result.
+		for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(time.Millisecond) {
+			select {
+			case n := <-swept:
+				return fmt.Errorf("the sweep ran between the file and its row and removed %d", n)
+			default:
+			}
+			if sweepWaitsForLock() {
+				return commit(1)(files)
+			}
+			if time.Now().After(deadline) {
+				return errors.New("the sweep neither finished nor reached the lock")
+			}
 		}
-		return commit(1)(files)
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -191,5 +216,94 @@ func TestArtifactFilesStageLimitsAndCancellation(t *testing.T) {
 	}
 	if _, err := newArtifactFileStage(f.h.db, nil, f.storage, f.wsID); !errors.Is(err, errArtifactFilesDisk) {
 		t.Fatalf("full volume: %v", err)
+	}
+}
+
+// A crash can fall between the rename and the commit. No row names the file
+// then, and nothing in that process cleans up.
+func TestArtifactFilesCrashAroundTheCommit(t *testing.T) {
+	f, commit := artifactFilesFixture(t)
+	stage := func(body string) *artifactFileStage {
+		s := stageOf(t, f)
+		if err := s.add(t.Context(), artifacts.AttachedFile{Path: "a.txt", MediaType: "text/plain"}, strings.NewReader(body)); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.place(); err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	stage("never committed")
+	if blobs, _ := storedNames(t, f); blobs != 1 {
+		t.Fatalf("blobs=%d before the sweep, want the orphan", blobs)
+	}
+	if n, err := reclaimAttachmentBlobs(t.Context(), f.h.db, f.storage, f.wsID); err != nil || n != 1 {
+		t.Fatalf("sweep after the crash = %d %v, want 1", n, err)
+	}
+	// Committed just before the crash: the file belongs to a version.
+	s := stage("committed")
+	if err := commit(1)(s.files); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := reclaimAttachmentBlobs(t.Context(), f.h.db, f.storage, f.wsID); err != nil || n != 0 {
+		t.Fatalf("sweep removed %d committed files: %v", n, err)
+	}
+	if got, err := readAttachmentBlob(f.storage, f.wsID, s.files[0].SHA256); err != nil || string(got) != "committed" {
+		t.Fatalf("committed file %q %v", got, err)
+	}
+}
+
+// The real store under the real publication, on a database with the FULL
+// durability it insists on.
+func TestArtifactFilesPublishThroughTheVersionStore(t *testing.T) {
+	db := gridcraftFullDB(t).DB
+	seedInstanceWorkspace(t, db, "ws-files", "2026-01-01 00:00:00")
+	seedInstanceUser(t, db, "filer", "filer@ex.com", "ws-files", "OWNER")
+	mustExec(t, db, `INSERT INTO pages(id,workspace_id,slug,name,owner_user_id,spec_json) VALUES('page-real','ws-files','real','Real','filer','{}')`)
+	store := artifacts.NewVersionStore(db, artifacts.VersionOptions{Enabled: true})
+	key := artifacts.VersionKey{WorkspaceID: "ws-files", PageID: "page-real"}
+	auth := func(context.Context, *sql.Tx) (string, error) { return "filer", nil }
+	if _, err := store.Apply(t.Context(), key, artifacts.VersionRequest{EntryPoint: "index.html", Files: map[string]artifacts.VersionFile{"index.html": {Content: []byte("<h1>Real"), MediaType: "text/html"}}}, auth); err != nil {
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+	publish := func(base int64, name, body string) (artifacts.FilesReceipt, string, error) {
+		s, err := newArtifactFileStage(db, nil, root, "ws-files")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer s.discard()
+		if err = s.add(t.Context(), artifacts.AttachedFile{Path: name, MediaType: "text/plain", SourceUserID: "filer"}, strings.NewReader(body)); err != nil {
+			t.Fatal(err)
+		}
+		var receipt artifacts.FilesReceipt
+		err = s.publish(t.Context(), func(files []artifacts.AttachedFile) (err error) {
+			receipt, err = store.ApplyFiles(t.Context(), key, artifacts.FilesRequest{BaseVersion: base, Add: files}, auth)
+			return err
+		})
+		return receipt, s.files[0].SHA256, err
+	}
+	receipt, sha, err := publish(1, "a.txt", "first")
+	if err != nil || receipt.Version != 2 || receipt.Added != 1 {
+		t.Fatalf("publish %+v %v", receipt, err)
+	}
+	_, stale, err := publish(1, "b.txt", "second")
+	if !errors.Is(err, artifacts.ErrVersionConflict) {
+		t.Fatalf("stale publication = %v", err)
+	}
+	if _, err = readAttachmentBlob(root, "ws-files", stale); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("a refused publication left its file: %v", err)
+	}
+	if n, err := reclaimAttachmentBlobs(t.Context(), db, root, "ws-files"); err != nil || n != 0 {
+		t.Fatalf("sweep removed %d published files: %v", n, err)
+	}
+	if got, err := readAttachmentBlob(root, "ws-files", sha); err != nil || string(got) != "first" {
+		t.Fatalf("published file %q %v", got, err)
+	}
+	view, err := store.ViewFiles(t.Context(), key, 0, func(context.Context, *sql.Tx) (string, artifacts.VersionSelection, error) {
+		return "filer", artifacts.VersionSelection{}, nil
+	})
+	if err != nil || view.Version != 2 || len(view.Files) != 1 || view.Files[0].SHA256 != sha {
+		t.Fatalf("stored list %+v %v", view, err)
 	}
 }

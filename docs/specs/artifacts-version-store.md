@@ -141,6 +141,10 @@ meantime is a conflict for the agent too.
 History usage counts every stored blob once plus the size of every version
 record. A warning flag is set from 80% of the history limit.
 
+The history per artifact counts sources and version records. Attached files have
+the separate limits above. The list of attached files that every version repeats
+counts toward neither, only toward the workspace and instance budget below.
+
 When the history quota is full, project routes answer `413` with code
 `artifact_history_quota`. Every existing version is kept; only new versions are
 refused. Design routes answer `413` with "Design capacity is full; existing

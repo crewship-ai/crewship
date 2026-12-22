@@ -144,7 +144,9 @@ func (s *artifactFileStage) publish(ctx context.Context, commit func([]artifacts
 // the names durable. Replacing an existing blob is harmless: its name says the
 // bytes are the same, and the rename is atomic.
 func (s *artifactFileStage) place() error {
-	dirs := []string{s.dir(), filepath.Dir(s.dir())}
+	// Up to the storage root, whose own entry for attachments is new on a
+	// fresh server.
+	dirs := []string{s.dir(), filepath.Dir(s.dir()), s.root}
 	for i, f := range s.files {
 		dst, err := attachmentBlobPath(s.root, s.workspaceID, f.SHA256)
 		if err != nil {
