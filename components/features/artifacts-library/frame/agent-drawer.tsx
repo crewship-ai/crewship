@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button"
 import { Segmented } from "@/components/ui/segmented"
 import { Textarea } from "@/components/ui/textarea"
 import { cn } from "@/lib/utils"
+import { randomUUIDv4 } from "@/lib/random-id"
 import { Combobox } from "@/components/ui/combobox"
 import type { AgentMode, AgentSupport, AskAdvice } from "./types"
 
@@ -72,6 +73,7 @@ export function AgentDrawer({ open, support, canEdit, kindNoun, registered, mode
   const scopes = support.scopes ?? [{ id: "all", label: `Whole ${kindNoun}` }]
   const [scope, setScope] = React.useState(scopes[0].id)
   const [prompt, setPrompt] = React.useState("")
+  const [draftKey] = React.useState(randomUUIDv4)
   const [sending, setSending] = React.useState(false)
   const [result, setResult] = React.useState<string>()
   const asking = useAskAdvice(support.ask?.advice, open)
@@ -81,6 +83,8 @@ export function AgentDrawer({ open, support, canEdit, kindNoun, registered, mode
   const askAgent = advice?.agents.find(agent => agent.slug === picked) ?? advice?.agents[0]
   const askRefused = mode === "ask" && advice !== null && !askAgent
   const askReady = asking.state === "ready" && !askRefused
+  const question = prompt.trim()
+  const keepQuestion = () => { if (question) support.ask?.keepDraft?.(draftKey, question) }
   const send = mode === "propose" ? support.propose : mode === "edit" ? support.edit : undefined
   const form = mode !== "ask" && !send
   const submit = async () => {
@@ -120,7 +124,7 @@ export function AgentDrawer({ open, support, canEdit, kindNoun, registered, mode
         {mode === "ask" && askAgent && <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">{askAgent.name} answers in a new chat.</span>}
         {mode === "ask" && support.ask
           ? askReady
-            ? <Button asChild size="sm"><a href={support.ask.chatHref(prompt.trim(), askAgent?.slug)}><MessageSquare aria-hidden />Ask in chat</a></Button>
+            ? <Button asChild size="sm"><a href={support.ask.chatHref(askAgent?.slug, question ? draftKey : undefined)} onClick={keepQuestion} onAuxClick={keepQuestion}><MessageSquare aria-hidden />Ask in chat</a></Button>
             : <Button type="button" size="sm" disabled><MessageSquare aria-hidden />{asking.state === "checking" ? "Checking access…" : "Ask in chat"}</Button>
           : <Button type="button" size="sm" disabled={!prompt.trim() || sending} onClick={() => void submit()}>
             <Send aria-hidden />{mode === "propose" ? "Ask for a proposal" : "Start editing"}

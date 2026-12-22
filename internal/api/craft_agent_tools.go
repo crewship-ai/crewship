@@ -314,6 +314,7 @@ func gridCraftAgentRefusal(reason string) *craftagent.Refusal {
 		CraftSheetReasonFeatureOff:        craftagent.ReasonFeatureOff,
 		CraftSheetReasonNotAttached:       craftagent.ReasonNotBound,
 		CraftSheetReasonAuthExpired:       craftagent.ReasonNotBound,
+		CraftSheetReasonQuestionVersion:   craftagent.ReasonQuestionVersion,
 		CraftSheetReasonAgentPolicy:       craftagent.ReasonAgentPolicy,
 		artifactStorageHeadroomCode:       craftagent.ReasonStorage,
 		gridCraftMCPClaimExpired:          craftagent.ReasonUncertain,

@@ -4,9 +4,10 @@ import { askAdvice } from "../ask-advice"
 
 describe("asking an agent about an artifact", () => {
   it("always addresses a new chat with the chosen agent", () => {
-    const url = new URL(chatAskHref("ws-1", "header app", "What is this?", "riley"), "http://x")
+    const url = new URL(chatAskHref("ws-1", "header app", { version: 3, agentSlug: "riley", draftKey: "k-1" }), "http://x")
     expect(url.pathname).toBe("/chat/riley")
-    expect(Object.fromEntries(url.searchParams)).toEqual({ new: "1", workspace_id: "ws-1", page: "header app", prompt: "What is this?", draft: "1" })
+    expect(Object.fromEntries(url.searchParams)).toEqual({ new: "1", workspace_id: "ws-1", page: "header app", version: "3", ask: "k-1" })
+    expect(chatAskHref("ws-1", "doc")).toBe("/chat?new=1&workspace_id=ws-1&page=doc")
   })
 
   it("reads the server's agents, or its reason in words", () => {

@@ -207,6 +207,21 @@ func (h *PageHandler) PushDataInternal(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// A routine writes as itself; an agent answering a question about this
+	// page does not write it, whatever it may otherwise produce.
+	routine, err := h.runRoutineSlug(r.Context(), req.WorkspaceID, req.AuthorRunID)
+	if err == nil && routine == "" {
+		var asking bool
+		if asking, err = h.pageQuestionLive(r.Context(), req.WorkspaceID, req.CrewID, req.AgentID, rec.ID); err == nil && asking {
+			replyCode(w, http.StatusForbidden, "question_read_only", pageQuestionReadOnlyText)
+			return
+		}
+	}
+	if err != nil {
+		replyInternalError(w, h.logger, "resolve page question", err)
+		return
+	}
+
 	// §7.1 rule 4 / §7.1b rule 3.
 	allowed, reason, err := h.mayProduceUnattended(r.Context(), req, rec, panel)
 	if err != nil {

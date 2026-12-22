@@ -15,6 +15,7 @@ import { useCraftLeaseState } from "@/components/features/chat/artifact-context/
 import { readLocalDraft, type LocalDraft } from "@/components/features/chat/artifact-context/craft/local-draft"
 import { LocalDraftBanner } from "@/components/features/chat/artifact-context/craft/local-draft-banner"
 import { ArtifactFrame, craftFrameStatus, type FrameAction, type FrameCrumb, type FrameCapabilities, type FrameStatus } from "./frame"
+import { ASK_DRAFT_PARAM, keepAskDraft } from "@/components/features/chat/ask-draft"
 import { readAskAdvice } from "./ask-advice"
 import { ArtifactPageContent } from "./page-content"
 import { ArtifactProject } from "@/components/features/pages/artifact-project"
@@ -101,10 +102,15 @@ function RecoveredDraft({ userId, workspaceId, slug }: { userId: string; workspa
   </>
 }
 
-/** A new chat with that agent, this artifact as its context and the prompt as an unsent draft (chat-client `?new=1&page=`). */
-export function chatAskHref(workspaceId: string, slug: string, prompt: string, agentSlug?: string): string {
+/**
+ * A new chat with that agent and a question about this artifact, in the version
+ * on screen (chat-client `?new=1&page=`). The typed question is only named by
+ * its draft key (ask-draft.ts): question text never goes into a URL.
+ */
+export function chatAskHref(workspaceId: string, slug: string, { version, agentSlug, draftKey }: { version?: number; agentSlug?: string; draftKey?: string } = {}): string {
   const query = new URLSearchParams({ new: "1", workspace_id: workspaceId, page: slug })
-  if (prompt) { query.set("prompt", prompt); query.set("draft", "1") }
+  if (version) query.set("version", String(version))
+  if (draftKey) query.set(ASK_DRAFT_PARAM, draftKey)
   return `/chat${agentSlug ? `/${encodeURIComponent(agentSlug)}` : ""}?${query}`
 }
 
@@ -190,9 +196,16 @@ export function ArtifactDetail({ workspaceId, item, version, folders, onBack, fa
   // A pinned address (a shared-version link) opens that version, not Latest.
   const target = useMemo(() => ({ slug: item.slug, tab: "preview" as const, ...(version === undefined ? {} : { version }) }), [item.slug, version])
   const { role } = useWorkspace()
+  const userId = useSessionSafe()?.data?.user?.id ?? null
   const onShare = mayChangeAccess(item, role) ? () => setDialog("share") : undefined
   const projectRef = item.pageId ? "@" + item.pageId : item.slug
   const versionHref = (pinned: number) => artifactsProjectHref(item.pageId ?? "", workspaceId, pinned)
+
+  // The version on screen, which a question is about. Content without versions
+  // (Docs, a legacy Page) and the live Design canvas name none.
+  const craftVersion = Number(craft?.version)
+  const shownVersion = kindFrame ? kindFrame.version : nativeEditor ? (Number.isSafeInteger(craftVersion) && craftVersion > 0 ? craftVersion : version)
+    : docsPage ? undefined : kindReport?.version ?? version
 
   const nativeStatus = nativeEditor && availability === "enabled" && craft ? craftFrameStatus(craft)
     : nativeEditor && (availability === "readonly" || availability === "preview") ? { key: "readonly" as const } : null
@@ -215,7 +228,8 @@ export function ArtifactDetail({ workspaceId, item, version, folders, onBack, fa
       ?? (sourceEditor ? null : catalogStatus(item)),
     agent: {
       ask: {
-        chatHref: (prompt, agentSlug) => chatAskHref(workspaceId, item.slug, prompt, agentSlug),
+        chatHref: (agentSlug, draftKey) => chatAskHref(workspaceId, item.slug, { version: shownVersion, agentSlug, draftKey }),
+        keepDraft: (key, text) => keepAskDraft(key, text, userId),
         advice: signal => readAskAdvice(workspaceId, projectRef, signal),
       },
       permission: "The agent can read this artifact only as far as you can. Ask changes nothing.",

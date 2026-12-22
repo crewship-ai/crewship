@@ -113,10 +113,10 @@ export function previewHeight(html: string): number {
 export function DesignLibraryProjectView({ parts, onFrame }: { parts: ArtifactViewerParts; onFrame: (report: KindFrameReport) => void }) {
   const { data, version } = parts
   const status = slidesFrameStatus({ ready: true, canWrite: parts.canWrite, shown: version.shown, latest: version.latest, refreshFailed: false })
-  const key = JSON.stringify([status, parts.canWrite])
+  const key = JSON.stringify([status, parts.canWrite, version.shown])
   const report = React.useRef(onFrame); report.current = onFrame
   // eslint-disable-next-line react-hooks/exhaustive-deps -- the key holds everything reported
-  React.useEffect(() => { report.current({ canEdit: parts.canWrite, status, kind: LIBRARY_KIND }) }, [key])
+  React.useEffect(() => { report.current({ canEdit: parts.canWrite, status, version: version.shown, kind: LIBRARY_KIND }) }, [key])
   const system = React.useMemo(() => parseDesignSystem(data.manifest.files), [data])
   const notices = <div className="grid gap-2 px-3 pt-16 empty:hidden md:px-6">{parts.banners}<p role="status" aria-live="polite" className="text-xs text-muted-foreground empty:hidden">{parts.notice}</p></div>
   if (!system) return <>{notices}<p role="alert" className="p-6 pt-16 text-sm">{unreadable(designSystemSchemaVersion(data.manifest.files))}</p><ProjectDrawer parts={parts} /></>

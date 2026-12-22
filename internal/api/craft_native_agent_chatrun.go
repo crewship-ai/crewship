@@ -65,31 +65,33 @@ const (
 	CraftSheetReasonConsentStale    = "consent_stale"
 	CraftSheetReasonCellsChanged    = "cells_changed"
 	CraftSheetReasonNotUndoable     = "not_undoable"
+	CraftSheetReasonQuestionVersion = "question_version"
 	craftSheetReasonUnavailableText = "Native Craft agents are not available."
 	craftSheetInvalidReadQuery      = "Use a plain A1 address for range or cell and pass the sheet name separately."
 )
 
 var craftSheetReasonText = map[string]string{
-	CraftSheetReasonAuthExpired:   "The sign-in that authorized this run expired. Ask the person to send a new message after renewing their sign-in.",
-	artifactStorageHeadroomCode:   "The server doesn't have enough space to save. Nothing was changed.",
-	CraftSheetReasonPreviewOnly:   "This Sheet is read-only for now.",
-	CraftSheetReasonNotUndoable:   "The Sheet change could not be made undoable, so nothing was changed. Try a smaller range or leave those cells unchanged.",
-	CraftSheetReasonFeatureOff:    "Agent access to Sheets is not turned on for this workspace.",
-	CraftSheetReasonAgentPolicy:   "This workspace does not let this agent's crew change artifacts.",
-	CraftSheetReasonNotAttached:   "No Sheet you may use is attached to this message, so nothing was read or changed. Do not work on a copy of the file with Python or another tool, and do not create a new workbook: tell the person, and ask them to attach the Sheet to their message with agent edits turned on, then send it again.",
-	CraftSheetReasonHolderHuman:   "A person is editing this Sheet right now.",
-	CraftSheetReasonProposal:      "This Sheet may only receive a proposal, not a direct change.",
-	CraftSheetReasonStale:         "The Sheet changed since it was read; read it again.",
-	CraftSheetReasonLeaseExpired:  "Your hold on the Sheet expired and someone else took it; nothing was changed. Acquire the Sheet again, read it, then send the change.",
-	CraftSheetReasonTooLarge:      "The request is too large.",
-	CraftSheetReasonFormula:       "Formulas are not allowed in this request.",
-	CraftSheetReasonInvalid:       "The request is not a valid Sheet operation.",
-	CraftSheetReasonEngineFailed:  "The Sheet engine could not complete the request.",
-	CraftSheetReasonBusy:          "The Sheet engine stayed busy with other Sheets while this waited for its turn; nothing was changed. Tell the person the Sheet is waiting for the engine, then send the same request again (same request_id) shortly.",
-	CraftSheetReasonCalculating:   "Crewship is still calculating this Sheet, so its totals are not known yet. Nothing was read or changed. Tell the person, then send the same request again in a minute. Do not calculate the totals yourself.",
-	CraftSheetReasonNotCalculated: "Crewship could not calculate every formula in this Sheet, so its totals could be wrong. Nothing was read or changed. Tell the person; they can open the Sheet and choose Edit anyway or Try again.",
-	CraftSheetReasonConsentStale:  "The Sheet changed after the person allowed you to change it; nothing was changed. Ask them to allow it again.",
-	CraftSheetReasonCellsChanged:  "The person changed some of these cells after you read them, so their values were kept and the whole request was refused: nothing of it was saved, not even in the cells the person did not change. Tell the person that, which cells they changed (ranges) and what you wanted to write there, and ask which value to keep. Read the cells again before you send another change.",
+	CraftSheetReasonAuthExpired:     "The sign-in that authorized this run expired. Ask the person to send a new message after renewing their sign-in.",
+	artifactStorageHeadroomCode:     "The server doesn't have enough space to save. Nothing was changed.",
+	CraftSheetReasonPreviewOnly:     "This Sheet is read-only for now.",
+	CraftSheetReasonNotUndoable:     "The Sheet change could not be made undoable, so nothing was changed. Try a smaller range or leave those cells unchanged.",
+	CraftSheetReasonQuestionVersion: "The person asked about a version of this document that is no longer the current one, so nothing was read. Tell them it changed and ask them to open it and ask again.",
+	CraftSheetReasonFeatureOff:      "Agent access to Sheets is not turned on for this workspace.",
+	CraftSheetReasonAgentPolicy:     "This workspace does not let this agent's crew change artifacts.",
+	CraftSheetReasonNotAttached:     "No Sheet you may use is attached to this message, so nothing was read or changed. Do not work on a copy of the file with Python or another tool, and do not create a new workbook: tell the person, and ask them to attach the Sheet to their message with agent edits turned on, then send it again.",
+	CraftSheetReasonHolderHuman:     "A person is editing this Sheet right now.",
+	CraftSheetReasonProposal:        "This Sheet may only receive a proposal, not a direct change.",
+	CraftSheetReasonStale:           "The Sheet changed since it was read; read it again.",
+	CraftSheetReasonLeaseExpired:    "Your hold on the Sheet expired and someone else took it; nothing was changed. Acquire the Sheet again, read it, then send the change.",
+	CraftSheetReasonTooLarge:        "The request is too large.",
+	CraftSheetReasonFormula:         "Formulas are not allowed in this request.",
+	CraftSheetReasonInvalid:         "The request is not a valid Sheet operation.",
+	CraftSheetReasonEngineFailed:    "The Sheet engine could not complete the request.",
+	CraftSheetReasonBusy:            "The Sheet engine stayed busy with other Sheets while this waited for its turn; nothing was changed. Tell the person the Sheet is waiting for the engine, then send the same request again (same request_id) shortly.",
+	CraftSheetReasonCalculating:     "Crewship is still calculating this Sheet, so its totals are not known yet. Nothing was read or changed. Tell the person, then send the same request again in a minute. Do not calculate the totals yourself.",
+	CraftSheetReasonNotCalculated:   "Crewship could not calculate every formula in this Sheet, so its totals could be wrong. Nothing was read or changed. Tell the person; they can open the Sheet and choose Edit anyway or Try again.",
+	CraftSheetReasonConsentStale:    "The Sheet changed after the person allowed you to change it; nothing was changed. Ask them to allow it again.",
+	CraftSheetReasonCellsChanged:    "The person changed some of these cells after you read them, so their values were kept and the whole request was refused: nothing of it was saved, not even in the cells the person did not change. Tell the person that, which cells they changed (ranges) and what you wanted to write there, and ask which value to keep. Read the cells again before you send another change.",
 }
 
 // craftNativeChatRefusal carries one of the reasons above out of the binding.
@@ -600,6 +602,11 @@ func (m *craftNativeAgentManager) bindChatRun(r *http.Request, a *artifactRunAut
 	if !valid {
 		return nil, nil, chatRunDenied(2)
 	}
+	if e.chat.messageDocument {
+		if err := craftQuestionVersion(r.Context(), m.human.pages.db, a, e.grant.Scope.ArtifactID); err != nil {
+			return nil, nil, err
+		}
+	}
 	c := &craftNativeAgentCall{m, e, hash}
 	ctx := context.WithValue(context.WithValue(r.Context(), craftNativeAgentContextKey{}, c), craftNativeChatRunKey{}, true)
 	return r.WithContext(ctx), e, nil
@@ -831,7 +838,7 @@ func (m *craftNativeAgentManager) checkChatRun(ctx context.Context, tx *sql.Tx, 
 		if id, ok := messageCraftDocument(ctx, tx, pages.instanceAgents, &a); !ok || id != g.Scope.ArtifactID {
 			return errCraftNativeAgentDenied
 		}
-		return nil
+		return craftQuestionVersion(ctx, tx, &a, g.Scope.ArtifactID)
 	}
 	if e.chat.viaAgentFiles {
 		if id, ok := chatRunAgentFile(ctx, tx, &a); !ok || id != g.Scope.ArtifactID {

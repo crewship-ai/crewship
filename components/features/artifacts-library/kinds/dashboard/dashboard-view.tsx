@@ -91,7 +91,7 @@ export function DashboardProjectView({ workspaceId, parts, onReport }: { workspa
   // Data that needs attention comes first; a page whose own code can't run says so instead of "connected".
   const status = gate && (!dataStatus || dataStatus.key === "live" || dataStatus.key === "fixed") ? staticStatus("dashboard", gate)
     : dataStatus?.key === "live" && freshness?.updatedAt ? { ...dataStatus, label: freshnessLabel(freshness, now) } : dataStatus
-  useKindReport(onReport, { status, canEdit: parts.canWrite && parts.maySend, canWrite: parts.canWrite, share: shareState(parts) })
+  useKindReport(onReport, { status, canEdit: parts.canWrite && parts.maySend, canWrite: parts.canWrite, version: version.shown, share: shareState(parts) })
 
   return <>
     <PageStage parts={parts} page={page} data-dashboard-stage="">

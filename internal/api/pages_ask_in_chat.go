@@ -3,9 +3,14 @@ package api
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
+	"fmt"
+	"net/http"
+	"strings"
 	"time"
 
+	"github.com/crewship-ai/crewship/internal/artifacts"
 	"github.com/crewship-ai/crewship/internal/chataudience"
 	"github.com/crewship-ai/crewship/internal/chatbridge"
 	"github.com/crewship-ai/crewship/internal/craftagent"
@@ -16,14 +21,19 @@ import (
 
 // "Ask in chat" from an artifact.
 //
-// A question carries the artifact as page_context. An agent with its own live
-// grant answers it as before (ResolvePageChatContext). Without one, the
+// A question carries the artifact as page_context with mode "ask". An agent
+// with its own live grant answers it with that grant. Without one, the
 // person may still ask about what they can read themselves: in their own
 // private chat with the agent, where the workspace lets agents use artifacts
 // there (the same flag, instance switch and crew policy as every other chat
 // run), that one message's run reads that one artifact, never above the
-// person's reach as an ordinary member, and never changes it. Nothing is
-// granted to the agent and no policy default changes.
+// person's reach as an ordinary member. Nothing is granted to the agent and
+// no policy default changes.
+//
+// Either way the run only reads the artifact, whatever wider grant the agent
+// holds, and only in the version the question is about. A question about a
+// version that is gone or no longer the person's to read is refused; no other
+// version is read in its place.
 //
 // The message's artifact is kept in craft_agent_message_documents (source
 // open_document: what the message is about, read only), which goes with the
@@ -114,103 +124,312 @@ func (h *PageHandler) pageAskCrewAllowed(ctx context.Context, workspace, crew st
 	return h.artifactScopedPolicyAllows(ctx, workspace, crew)
 }
 
-// admitPageAsk checks the question's artifact against the sending person and,
-// when message is set, records it for that message's run. Every refusal is
-// chatbridge.ErrPageChatAccess, so none tells that a page exists.
-func (h *PageHandler) admitPageAsk(ctx context.Context, receipt *chataudience.Receipt, message, slug string) (*pageRecord, error) {
+// admitPageAsk checks the question's artifact and version against the sending
+// person and, when message is set, records them for that message's run. Every
+// refusal is chatbridge.ErrPageChatAccess, so none tells that a page exists;
+// only a person who may read the page learns that the version is not theirs
+// (chatbridge.ErrPageAskVersion). It returns the version the run will read.
+func (h *PageHandler) admitPageAsk(ctx context.Context, receipt *chataudience.Receipt, message, slug string, version int64) (*pageRecord, int64, error) {
 	denied := chatbridge.ErrPageChatAccess
 	if receipt == nil || slug == "" || len(slug) > 128 ||
 		InternalTokenWorkspaceFromContext(ctx) != "" || InternalTokenCrewFromContext(ctx) != "" {
-		return nil, denied
+		return nil, 0, denied
 	}
 	if user := UserFromContext(ctx); user != nil && user.ID != receipt.UserID {
-		return nil, denied
+		return nil, 0, denied
 	}
 	ctx = withDelegationUser(context.WithValue(ctx, ctxWorkspaceID, receipt.WorkspaceID), receipt.UserID)
+	// The agent's own grant also admits a question (a Panel Page, or with
+	// agent access to artifacts off). It is read before the transaction: this
+	// only admits a read, which the run's own checks decide again.
+	_, grantErr := h.ResolvePageChatContext(ctx, receipt.WorkspaceID, receipt.UserID, receipt.AgentID, slug)
+	if grantErr != nil && !errors.Is(grantErr, denied) {
+		return nil, 0, grantErr
+	}
 	tx, err := h.db.BeginTx(ctx, nil)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	defer tx.Rollback()
 	if message != "" {
 		if _, err = tx.ExecContext(ctx, `UPDATE workspace_members SET role=role WHERE workspace_id=? AND user_id=?`, receipt.WorkspaceID, receipt.UserID); err != nil {
-			return nil, err
+			return nil, 0, err
 		}
 	}
 	ctx = context.WithValue(ctx, pageAuthReaderKey{}, tx)
 	if current, err := chataudience.RevalidateOriginalUserQuery(ctx, tx, receipt); err != nil || current == nil {
-		return nil, denied
+		return nil, 0, denied
 	}
 	if !ownPrivateChatMessage(ctx, tx, receipt, message) {
-		return nil, denied
+		return nil, 0, denied
 	}
 	var crew string
 	if err = tx.QueryRowContext(ctx, `SELECT COALESCE(crew_id,'') FROM agents WHERE id=? AND workspace_id=? AND deleted_at IS NULL AND expired_at IS NULL`, receipt.AgentID, receipt.WorkspaceID).Scan(&crew); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
-			return nil, denied
+			return nil, 0, denied
 		}
-		return nil, err
+		return nil, 0, err
 	}
 	rec, err := h.loadPageForRead(ctx, receipt.WorkspaceID, slug)
 	if errors.Is(err, sql.ErrNoRows) {
-		return nil, denied
+		return nil, 0, denied
 	}
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	craft, reason, err := h.pageAskOpen(ctx, receipt.WorkspaceID, receipt.UserID, rec)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
-	if reason != "" || !h.pageAskCrewAllowed(ctx, receipt.WorkspaceID, crew, craft) {
-		return nil, denied
+	if grantErr != nil && (reason != "" || !h.pageAskCrewAllowed(ctx, receipt.WorkspaceID, crew, craft)) {
+		return nil, 0, denied
+	}
+	if version, err = h.pageAskVersion(ctx, tx, receipt.WorkspaceID, receipt.UserID, rec, version); err != nil {
+		return nil, 0, err
 	}
 	if message == "" {
-		return rec, nil
+		return rec, version, nil
 	}
-	if _, err = tx.ExecContext(ctx, `INSERT INTO craft_agent_message_documents(message_id,workspace_id,chat_id,human_user_id,page_id,source,created_at)
- VALUES(?,?,?,?,?,?,?) ON CONFLICT(message_id,workspace_id) DO NOTHING`,
-		message, receipt.WorkspaceID, receipt.ChatID, receipt.UserID, rec.ID, craftMessageDocumentOpen, tsformat.Format(time.Now().UTC())); err != nil {
-		return nil, err
+	if _, err = tx.ExecContext(ctx, `INSERT INTO craft_agent_message_documents(message_id,workspace_id,chat_id,human_user_id,page_id,source,version,created_at)
+ VALUES(?,?,?,?,?,?,NULLIF(?,0),?) ON CONFLICT(message_id,workspace_id) DO UPDATE SET version=excluded.version
+ WHERE version IS NULL AND page_id=excluded.page_id AND source=excluded.source`,
+		message, receipt.WorkspaceID, receipt.ChatID, receipt.UserID, rec.ID, craftMessageDocumentOpen, version, tsformat.Format(time.Now().UTC())); err != nil {
+		return nil, 0, err
 	}
-	// An exact retry is the same artifact; another one for this message is not.
-	asked, err := messageAsksAbout(ctx, tx, receipt.WorkspaceID, receipt.ChatID, receipt.UserID, message, rec.ID)
+	// An exact retry is the same artifact and version; any other for this
+	// message is not.
+	asked, recorded, err := messageAsksAbout(ctx, tx, receipt.WorkspaceID, receipt.ChatID, receipt.UserID, message, rec.ID)
+	if err != nil {
+		return nil, 0, err
+	}
+	if !asked || recorded != version {
+		return nil, 0, denied
+	}
+	return rec, version, tx.Commit()
+}
+
+// pageAskVersion decides which version a question is about, from what the
+// person may read as an ordinary member. requested 0 is the version they see
+// by default. The answer is 0 only for content without versions and for the
+// live canvas of a Design.
+func (h *PageHandler) pageAskVersion(ctx context.Context, q pageAuthQueryer, workspace, userID string, rec *pageRecord, requested int64) (int64, error) {
+	var contentType string
+	var latest, shared int64
+	err := q.QueryRowContext(ctx, `SELECT content_type,latest_version,shared_version FROM artifact_version_heads WHERE workspace_id=? AND page_id=?`, workspace, rec.ID).Scan(&contentType, &latest, &shared)
+	if errors.Is(err, sql.ErrNoRows) {
+		if requested != 0 {
+			return 0, chatbridge.ErrPageAskVersion
+		}
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	owner := rec.OwnerUserID != "" && rec.OwnerUserID == userID
+	editor := false
+	if !owner {
+		if contentType == "artifact_project" {
+			viewer, err := h.delegableViewer(ctx, workspace, userID)
+			if err != nil {
+				return 0, err
+			}
+			editor = h.artifactProjectHumanEditor(ctx, artifacts.VersionKey{WorkspaceID: workspace, PageID: rec.ID}, rec, viewer)
+		} else if editor, err = h.delegableEdit(ctx, workspace, userID, rec); err != nil {
+			return 0, err
+		}
+	}
+	design := contentType == "design"
+	version := requested
+	if version == 0 {
+		switch {
+		case design && (owner || editor):
+			return 0, nil
+		case owner || editor:
+			version = latest
+		default:
+			version = shared
+		}
+	}
+	allowed := version == shared
+	switch {
+	case design:
+		allowed = allowed || owner || editor
+	case contentType == "artifact_project":
+		allowed = allowed || owner || editor && version == latest
+	default:
+		// The Craft agent tools read the current document only.
+		allowed = version == latest && (allowed || owner || editor)
+	}
+	if version < 1 || !allowed {
+		return 0, chatbridge.ErrPageAskVersion
+	}
+	var kept int
+	if err = q.QueryRowContext(ctx, `SELECT count(*) FROM artifact_versions WHERE workspace_id=? AND page_id=? AND version=?`, workspace, rec.ID, version).Scan(&kept); err != nil {
+		return 0, err
+	}
+	if kept == 0 {
+		return 0, chatbridge.ErrPageAskVersion
+	}
+	return version, nil
+}
+
+// messageAsksAbout: the person's message in this chat is about this page, in
+// this version (0: none was recorded).
+func messageAsksAbout(ctx context.Context, q pageAuthQueryer, workspace, chat, user, message, page string) (bool, int64, error) {
+	if message == "" {
+		return false, 0, nil
+	}
+	var version int64
+	err := q.QueryRowContext(ctx, `SELECT COALESCE(version,0) FROM craft_agent_message_documents WHERE message_id=? AND workspace_id=? AND chat_id=? AND human_user_id=? AND page_id=? AND source=?`,
+		message, workspace, chat, user, page, craftMessageDocumentOpen).Scan(&version)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, 0, nil
+	}
+	return err == nil, version, err
+}
+
+// errPageQuestionVersion refuses a read of any version but the question's.
+type errPageQuestionVersion struct {
+	version int64
+	gone    bool
+}
+
+func (e errPageQuestionVersion) Error() string {
+	if e.gone {
+		return fmt.Sprintf("The person asked about version %d of this artifact, which can't be read any more. Nothing was read. Tell them, and don't answer from another version.", e.version)
+	}
+	return fmt.Sprintf("The person asked about version %d of this artifact. This run reads only that version.", e.version)
+}
+
+// questionVersion is the version this read of the run must use: requested
+// itself unless the run reaches the page only as its question. It decides no
+// access; the read that follows does.
+func (h *PageHandler) questionVersion(ctx context.Context, a *artifactRunAuthority, slug string, requested int64) (int64, error) {
+	if a == nil || a.Unattended {
+		return requested, nil
+	}
+	rec, err := h.loadPageForRead(ctx, a.WorkspaceID, slug)
+	if errors.Is(err, sql.ErrNoRows) {
+		return requested, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	reach, _, err := h.artifactRunReach(ctx, a, rec)
+	if err != nil || reach != runReachAsked {
+		return requested, err
+	}
+	_, version, err := messageAsksAbout(ctx, h.pageAuthReader(ctx), a.WorkspaceID, a.ChatID, a.HumanUserID, a.MessageID, rec.ID)
+	if err != nil || version == 0 {
+		return requested, err
+	}
+	if requested != 0 && requested != version {
+		return 0, errPageQuestionVersion{version: version}
+	}
+	viewer, err := h.delegableViewer(ctx, a.WorkspaceID, a.HumanUserID)
+	if err != nil {
+		return 0, err
+	}
+	// Without access the read itself refuses, saying nothing of the page.
+	if ok, err := h.delegableRead(ctx, a.WorkspaceID, rec.ID, viewer); err != nil || !ok {
+		return version, err
+	}
+	if _, err = h.pageAskVersion(ctx, h.pageAuthReader(ctx), a.WorkspaceID, a.HumanUserID, rec, version); errors.Is(err, chatbridge.ErrPageAskVersion) {
+		return 0, errPageQuestionVersion{version: version, gone: true}
+	}
+	return version, err
+}
+
+// replyQuestionVersion answers a refusal of questionVersion; false for others.
+func replyQuestionVersion(w http.ResponseWriter, err error) bool {
+	var refused errPageQuestionVersion
+	if !errors.As(err, &refused) {
+		return false
+	}
+	replyCode(w, http.StatusConflict, "question_version", refused.Error())
+	return true
+}
+
+// questionToolReads are the artifact tool operations that read one version.
+var questionToolReads = map[string]bool{
+	"artifact_slides_read": true, "artifact_export_pdf": true, "artifact_files_list": true, "artifact_data_read": true,
+	"artifact_data_collections": true, "artifact_versions": true, "artifact_comments": true,
+}
+
+// questionToolPayload names the question's version in a read's payload.
+func (h *PageHandler) questionToolPayload(ctx context.Context, a *artifactRunAuthority, slug string, payload json.RawMessage) (json.RawMessage, error) {
+	var fields map[string]json.RawMessage
+	var requested, since int64
+	if json.Unmarshal(payload, &fields) != nil || fields == nil ||
+		len(fields["version"]) > 0 && json.Unmarshal(fields["version"], &requested) != nil ||
+		len(fields["since"]) > 0 && json.Unmarshal(fields["since"], &since) != nil || requested < 0 {
+		return payload, nil // the operation's own decoder refuses it
+	}
+	version, err := h.questionVersion(ctx, a, slug, requested)
 	if err != nil {
 		return nil, err
 	}
-	if !asked {
-		return nil, denied
+	if since > 0 && since != version {
+		// Changes since another version would describe that version too.
+		if _, err = h.questionVersion(ctx, a, slug, since); err != nil {
+			return nil, err
+		}
 	}
-	return rec, tx.Commit()
+	if version == requested {
+		return payload, nil
+	}
+	if fields["version"], err = json.Marshal(version); err != nil {
+		return nil, err
+	}
+	return json.Marshal(fields)
 }
 
-// messageAsksAbout: the person's message in this chat is about this page.
-func messageAsksAbout(ctx context.Context, q pageAuthQueryer, workspace, chat, user, message, page string) (bool, error) {
-	if message == "" {
+// pageQuestionLive: a live run of this agent answers a question about the
+// page, so the agent does not write it now. The panel and source routes carry
+// no run identity, so this holds for everything the agent does meanwhile; an
+// empty agent stands for any agent of the crew.
+func (h *PageHandler) pageQuestionLive(ctx context.Context, workspace, crew, agent, page string) (bool, error) {
+	agent, crew = strings.TrimSpace(agent), strings.TrimSpace(crew)
+	if agent == "" && crew == "" {
 		return false, nil
 	}
-	var n int
-	err := q.QueryRowContext(ctx, `SELECT count(*) FROM craft_agent_message_documents WHERE message_id=? AND workspace_id=? AND chat_id=? AND human_user_id=? AND page_id=? AND source=?`,
-		message, workspace, chat, user, page, craftMessageDocumentOpen).Scan(&n)
-	return n == 1, err
+	var live bool
+	err := h.pageAuthReader(ctx).QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM craft_agent_message_documents d
+ JOIN journal_entries s ON s.entry_type='run.started' AND json_extract(s.payload,'$.chat_id')=d.chat_id
+  AND s.workspace_id=d.workspace_id AND json_extract(s.payload,'$.trigger_message_id')=d.message_id
+ WHERE d.workspace_id=? AND d.page_id=? AND d.source=? AND ((?<>'' AND s.agent_id=?) OR (?='' AND s.crew_id=?))
+  AND julianday(s.ts) >= julianday(?)
+  AND NOT EXISTS(SELECT 1 FROM artifact_message_refs r WHERE r.message_id=d.message_id AND r.workspace_id=d.workspace_id AND r.page_id=d.page_id)
+  AND NOT EXISTS(SELECT 1 FROM journal_entries e WHERE e.trace_id=s.trace_id AND e.workspace_id=s.workspace_id
+   AND e.entry_type IN ('run.completed','run.failed','run.cancelled','run.timeout','run.recovered_stop')))`,
+		workspace, page, craftMessageDocumentOpen, agent, agent, agent, crew, tsformat.Format(time.Now().UTC().Add(-pageQuestionMaxAge))).Scan(&live)
+	return live, err
 }
 
-// ResolvePageAsk admits a question about an artifact the agent holds no grant
-// on, with the asking person's own read access.
-func (h *PageHandler) ResolvePageAsk(ctx context.Context, receipt *chataudience.Receipt, slug string) (chatbridge.PageChatContext, error) {
-	rec, err := h.admitPageAsk(ctx, receipt, "", slug)
+// pageQuestionMaxAge ends the hold of a run whose end was never recorded.
+const pageQuestionMaxAge = 24 * time.Hour
+
+const pageQuestionReadOnlyText = "The person's message asks about this Page, so it is read only until that answer is finished. Nothing was changed. Answer the question; to change the Page they send a message that asks for the change."
+
+// ResolvePageAsk admits a question about an artifact, with the agent's own
+// grant or with the asking person's own read access.
+func (h *PageHandler) ResolvePageAsk(ctx context.Context, receipt *chataudience.Receipt, slug string, version int64) (chatbridge.PageChatContext, error) {
+	rec, version, err := h.admitPageAsk(ctx, receipt, "", slug, version)
 	if err != nil {
 		return chatbridge.PageChatContext{}, err
 	}
-	return h.pageChatContextOf(ctx, receipt.WorkspaceID, rec), nil
+	out := h.pageChatContextOf(ctx, receipt.WorkspaceID, rec)
+	out.Mode, out.Version = chatbridge.PageModeAsk, version
+	return out, nil
 }
 
-// RecordPageAsk binds the stored message to its artifact, checked again.
-func (h *PageHandler) RecordPageAsk(ctx context.Context, receipt *chataudience.Receipt, message, pageID string) error {
+// RecordPageAsk binds the stored message to its artifact and version, checked
+// again.
+func (h *PageHandler) RecordPageAsk(ctx context.Context, receipt *chataudience.Receipt, message, pageID string, version int64) error {
 	if message == "" || !artifactRefID.MatchString(pageID) {
 		return chatbridge.ErrPageChatAccess
 	}
-	_, err := h.admitPageAsk(ctx, receipt, message, "@"+pageID)
+	_, _, err := h.admitPageAsk(ctx, receipt, message, "@"+pageID, version)
 	return err
 }
 

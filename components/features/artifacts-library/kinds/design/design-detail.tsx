@@ -16,6 +16,8 @@ const DesignAccessDialog = dynamic(() => import("@/components/features/artifacts
 export interface KindFrameReport {
   canEdit: boolean
   status: FrameStatus | null
+  /** The version on screen; none for a live canvas. */
+  version?: number
   presence?: React.ReactNode
   actions?: FrameAction[]
   /** What the body found the artifact to be, once it read it (a project that is a design system is a Design library). */
@@ -43,11 +45,11 @@ export function DesignBody({ workspaceId, slug, version, onFrame }: { workspaceI
   const [accessOpen, setAccessOpen] = React.useState(false)
   const status = state ? designFrameStatus(state) : null
   const canEdit = state?.canEdit === true
-  const key = JSON.stringify([status, canEdit, state?.peers ?? []])
+  const key = JSON.stringify([status, canEdit, state?.peers ?? [], state?.version])
   const report = React.useRef(onFrame); report.current = onFrame
   React.useEffect(() => {
     report.current({
-      canEdit, status,
+      canEdit, status, version: state?.version,
       presence: state?.peers.length ? <DesignPresence peers={state.peers} /> : undefined,
       // Only an owner or administrator changes grants; the dialog itself asks the server and says so otherwise.
       actions: state?.ready && !state.readOnly ? [{ id: "design-access", label: "Design access…", icon: UserCog, onSelect: () => setAccessOpen(true) }] : [],
