@@ -8,6 +8,7 @@ import (
 	"path"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/crewship-ai/crewship/internal/tsformat"
 )
@@ -88,6 +89,25 @@ type FilesReceipt struct {
 func validVersionPath(name string) bool {
 	return name != "" && len(name) <= 512 && !path.IsAbs(name) && path.Clean(name) == name &&
 		name != "." && name != ".." && !strings.HasPrefix(name, "../") && !strings.ContainsAny(name, "\\\x00?#")
+}
+
+// checkAttachedPath refuses a path an attached file may not have. Control and
+// text-direction characters can make a name read differently from what it is,
+// its extension included. Saved sources keep the rule they always had.
+func checkAttachedPath(name string) error {
+	if !validVersionPath(name) {
+		return fmt.Errorf("%w: unsafe file path %q", ErrVersionInvalid, name)
+	}
+	for _, r := range name {
+		if unicode.IsControl(r) || isTextDirection(r) {
+			return fmt.Errorf("%w: the file name %q contains a control or text-direction character; rename the file", ErrVersionInvalid, name)
+		}
+	}
+	return nil
+}
+
+func isTextDirection(r rune) bool {
+	return r >= 0x202A && r <= 0x202E || r >= 0x2066 && r <= 0x2069 || r == 0x200E || r == 0x200F || r == 0x061C
 }
 
 func validVersionMediaType(mediaType string) bool {
@@ -201,8 +221,11 @@ func (r FilesRequest) change(base []AttachedFile) (next map[string]AttachedFile,
 		removed++
 	}
 	for _, f := range r.Add {
-		if !validVersionPath(f.Path) || f.MediaType == "" || !validVersionMediaType(f.MediaType) || !validSHA256(f.SHA256) || f.Size < 0 || seen[f.Path] {
-			return nil, 0, 0, fmt.Errorf("%w: unsafe or repeated file path, media type or digest", ErrVersionInvalid)
+		if err := checkAttachedPath(f.Path); err != nil {
+			return nil, 0, 0, err
+		}
+		if f.MediaType == "" || !validVersionMediaType(f.MediaType) || !validSHA256(f.SHA256) || f.Size < 0 || seen[f.Path] {
+			return nil, 0, 0, fmt.Errorf("%w: repeated file path, or an unsafe media type or digest", ErrVersionInvalid)
 		}
 		if f.Size > MaxAttachedFileBytes {
 			return nil, 0, 0, &AttachedFileLimitError{Limit: LimitFileBytes, Needed: f.Size, Allowed: MaxAttachedFileBytes}
@@ -227,8 +250,11 @@ func (s *VersionStore) CheckFiles(ctx context.Context, k VersionKey, r FilesRequ
 		seen[name] = true
 	}
 	for _, f := range r.Add {
-		if !validVersionPath(f.Path) || seen[f.Path] {
-			return fmt.Errorf("%w: unsafe or repeated file path", ErrVersionInvalid)
+		if err := checkAttachedPath(f.Path); err != nil {
+			return err
+		}
+		if seen[f.Path] {
+			return fmt.Errorf("%w: repeated file path", ErrVersionInvalid)
 		}
 		seen[f.Path] = true
 		probe.Add = append(probe.Add, AttachedFile{Path: f.Path, SHA256: strings.Repeat("0", 64), MediaType: "application/octet-stream"})
