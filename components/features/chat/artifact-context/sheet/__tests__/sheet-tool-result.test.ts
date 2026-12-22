@@ -45,6 +45,20 @@ describe("sheetApplyActivity", () => {
     expect(done([{ type: "text", text: JSON.stringify({ page_id: "pg_2" }) }]).pageId).toBe("pg_2")
     expect(done({ content: [{ type: "text", text: JSON.stringify({ slug: "s" }) }] }).slug).toBe("s")
   })
+  it("names the cells the person kept and what the agent wanted there", () => {
+    const refusal = (ranges: unknown) => ({ content: JSON.stringify({ error: "x", reason: "cells_changed", ranges }), isError: true })
+    const wanted = (cell: string, ...commands: unknown[]) => sheetApplyActivity(refusal([cell]), { commands }).kept?.[0].wanted
+    expect(sheetApplyActivity(refusal(["'L'!B8"]), JSON.stringify({ commands: [{ command: "cell.set", params: { sheet: "L", cell: "B8", input: "done" } }] })))
+      .toEqual({ state: "failed", reason: "cells_changed", keptCells: 1, kept: [{ cell: "'L'!B8", wanted: "done" }] })
+    const block = (range: string) => ({ command: "range.setValues", params: { sheet: "L", range, values: [["a", 1], ["b", "=A1"]] } })
+    expect(wanted("'L'!C3", block("B2:C3"))).toBe("=A1")
+    expect(wanted("'L'!C3", block("B2"))).toBe("=A1")
+    expect(wanted("'O''Brien'!B2", { command: "range.clear", params: { range: "'O''Brien'!A1:C9" } })).toBe("(empty)")
+    expect(wanted("'L'!B2", { command: "range.replace", params: { sheet: "L", range: "B2:B9", find: "Q1", replace: "Q2" } })).toBe("“Q1” replaced with “Q2”")
+    expect(wanted("'L'!B2", { command: "cell.set", params: { sheet: "M", cell: "B2", input: "x" } })).toBeUndefined()
+    expect(sheetApplyActivity(refusal(["'L'!B8"])).kept).toEqual([{ cell: "'L'!B8" }])
+    expect(sheetApplyActivity(refusal([1]))).toEqual({ state: "failed", reason: "cells_changed" })
+  })
   it("passes on the server's reason from its closed list only", () => {
     const refused = (body: unknown) => sheetApplyActivity({ content: JSON.stringify(body), isError: true })
     expect(refused({ error: "x", reason: "agent_policy" })).toEqual({ state: "failed", reason: "agent_policy" })
