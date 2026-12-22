@@ -169,7 +169,7 @@ mutation is disabled or unavailable. A generic denial does not prove read loss.
 | POST | `/api/v1/pages/{slug}/craft/initialize` | Existing empty personal Page owner, original human `pages:write`; Qualified Word or Grid native bytes. | Atomic native profile, lease and version1, with private admission, 201. |
 | GET | `/api/v1/pages/{slug}/craft/document` | Craft admission header; private read (see Shared previews). | Complete native bytes (base64 or binary workbook), version and pinned editor/engine metadata, 200. |
 | GET | `/api/v1/pages/{slug}/craft/document/calculation` | Craft admission and private read. | State of the Sheet's formula results: `current`, `unchecked`, `pending`, `incomplete` or `failed`, with a message and the first formula without a result, 200. A file nobody checked is `unchecked`, cannot be edited yet and is checked. |
-| POST | `/api/v1/pages/{slug}/craft/document/calculation` | Craft admission and Edit authority; `{action: "retry", "edit_anyway" or "share_anyway", version}`; `share_anyway` needs the Page owner. | The new state, 200. 409 when the Sheet or its state changed. |
+| POST | `/api/v1/pages/{slug}/craft/document/calculation` | Craft admission and Edit authority; `{action: "retry", "calculate_signed", "edit_anyway" or "share_anyway", version}`; `share_anyway` needs the Page owner. | The new state, 200. 409 when the Sheet or its state changed. |
 | POST | `/api/v1/pages/{slug}/craft/document/migrate-workbook` | Craft admission and Edit authority. | `{version: "2"}`, 200, or 422 when fidelity cannot be confirmed. |
 | GET | `/api/v1/pages/{slug}/craft/document/original-workbook` | Craft admission and private read authority. | Exact original Sheet JSON as an attachment, 200. |
 | POST | `/api/v1/pages/{slug}/craft/document/save` | Bound JSON or binary workbook snapshot. Workbook Sheets accept `X-Craft-Touched` and `X-Craft-Rebase` headers. | Exact snapshot receipt or a real-time chat merge receipt, 200. Ordinary workbook sessions receive 409 `moved` with the head version and operations URL when their base moved. |
@@ -440,7 +440,12 @@ calculates it) or `share_unconfirmed` (formulas Crewship cannot calculate: the
 owner answers `share_anyway` for this version, then shares it). A decision
 belongs to one person, file and editor. `edit_anyway` moves on to the versions
 that person saves from the same editor until another formula has no result;
-`share_anyway` never does. Sending the previous admission in `X-Craft-Session`
+`share_anyway` never does. A digitally signed workbook without results is not
+calculated by itself: its state is `failed` until a person with Edit answers
+`calculate_signed`. The results are then saved as a new version, recorded as no
+longer matching the signature, and the signed file stays unchanged in its own
+version. Once a person has changed the workbook, it is calculated like any other.
+Sending the previous admission in `X-Craft-Session`
 when opening a new one continues the same editor. An agent can read such a Sheet,
 with a warning, but not change it. A version that is already shared stays shared
 and its readers see a warning.

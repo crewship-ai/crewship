@@ -70,6 +70,7 @@ export function SheetCalculationNotice({state,busy,failed,onDecide,onDownload}:{
   <p className="min-w-0 flex-1 basis-56">{state.message??"This Sheet cannot be edited yet."}{failed&&<span className="block text-xs text-muted-foreground">That did not work. Try once more.</span>}</p>
   <div className="flex shrink-0 flex-wrap gap-2">
    {state.canRetry&&<Button size="sm" disabled={busy} onClick={()=>onDecide("retry")}>Try again</Button>}
+   {state.canCalculate&&<Button size="sm" variant="outline" disabled={busy} onClick={()=>onDecide("calculate_signed")}>Calculate</Button>}
    {state.canConfirm&&<Button size="sm" variant="outline" disabled={busy} onClick={()=>onDecide("edit_anyway")}>Edit anyway</Button>}
    {!working&&onDownload&&<Button size="sm" variant="outline" onClick={onDownload}>Download</Button>}
   </div>

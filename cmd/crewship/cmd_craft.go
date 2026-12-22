@@ -51,6 +51,7 @@ func newCraftCommand() *cobra.Command {
 	craft.AddCommand(original)
 	calculation := &cobra.Command{Use: "calculation <page>", Args: cobra.ExactArgs(1), Short: "Say whether a Sheet's formula results can be used; calculate again after a failure", RunE: craftCalculation}
 	calculation.Flags().Bool("retry", false, "Calculate the Sheet again after a failure")
+	calculation.Flags().Bool("calculate-signed", false, "Calculate a digitally signed Sheet; the new version no longer matches the signature")
 	craft.AddCommand(calculation)
 	craft.AddCommand(&cobra.Command{Use: "connect <page>", Args: cobra.ExactArgs(1), Short: "Read bounded NDJSON actions; watch keeps the lease stream alive", Long: "Read bounded NDJSON actions; watch keeps the lease stream alive.\n\nThe share action needs the page's owner: Edit rights or a workspace role exit 4. Each lease row says so in can_share.\n\nA Sheet with formulas Crewship cannot calculate: calculation says which, edit-anyway and share-anyway accept that for the version you name. Both hold only in this connection.\n\nA Sheet that could not be calculated cannot be edited, but an earlier version can be restored: acquire with purpose restore, then restore.", RunE: craftConnect})
 	initialize := &cobra.Command{Use: "initialize <page>", Args: cobra.ExactArgs(1), Short: "Initialize an existing empty owned Page as native Word or Sheet; keep its admission in this process", RunE: craftInitialize}

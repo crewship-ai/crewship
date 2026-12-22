@@ -57,6 +57,15 @@ it("calculates again after a failure",async()=>{
  expect(screen.getByRole("status")).toHaveTextContent("Calculating this Sheet")
  await wait(3000);expect(onReady).toHaveBeenCalledExactlyOnceWith(false)
 })
+it("calculates a signed workbook only when the person asks",async()=>{
+ source.read.mockResolvedValueOnce({...failure,canRetry:false,canCalculate:true,message:"This workbook is digitally signed."}).mockResolvedValueOnce(pending).mockResolvedValue(at({version:"2"}));source.decide.mockResolvedValue(pending)
+ render(<Host/>);await wait(20000)
+ expect(source.read).toHaveBeenCalledTimes(1);expect(source.decide).not.toHaveBeenCalled()
+ expect(screen.getAllByRole("button").map(button=>button.textContent)).toEqual(["Calculate","Download"])
+ fireEvent.click(screen.getByRole("button",{name:"Calculate"}));await wait()
+ expect(source.decide).toHaveBeenCalledWith("calculate_signed","1",expect.any(AbortSignal))
+ await wait(3000);expect(onReady).toHaveBeenCalledExactlyOnceWith(false)
+})
 it("keeps the choice when the answer did not arrive",async()=>{
  source.read.mockResolvedValue(failure);source.decide.mockRejectedValue(new Error("offline"))
  render(<Host/>);await wait()

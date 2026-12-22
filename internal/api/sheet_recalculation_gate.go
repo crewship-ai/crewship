@@ -27,8 +27,9 @@ import (
 // nothing to decide: the person tries again or downloads the file.
 
 const (
-	auditActionSheetEditAnyway  = "artifact.sheet_edit_anyway"
-	auditActionSheetShareAnyway = "artifact.sheet_share_anyway"
+	auditActionSheetEditAnyway      = "artifact.sheet_edit_anyway"
+	auditActionSheetShareAnyway     = "artifact.sheet_share_anyway"
+	auditActionSheetCalculateSigned = "artifact.sheet_calculate_signed"
 	// What a person's decision is for.
 	sheetToEdit  = "edit"
 	sheetToShare = "share"
@@ -38,6 +39,12 @@ const (
 	// sheetUnchecked marks a current file that was saved from a calculated one
 	// and not looked at itself. Editing goes on; the next gate checks it.
 	sheetUnchecked = "unchecked"
+	// sheetSigned marks a digitally signed file without usable results. It is
+	// not calculated by itself, because that would end its signature.
+	sheetSigned = "signed"
+	// sheetAsked marks a pending file whose calculation a person asked for, so
+	// a signature does not stop it.
+	sheetAsked = "asked"
 )
 
 // sheetNotCalculated is what is known about a file without usable results. As
@@ -66,7 +73,12 @@ func sheetPersonOf(entry *craftNativeSession) sheetPerson {
 
 func (e *sheetNotCalculated) Error() string { return "Sheet results are not calculated: " + e.State }
 
-func (e *sheetNotCalculated) calculating() bool { return e.State == "pending" && e.Reason == "" }
+func (e *sheetNotCalculated) calculating() bool {
+	return e.State == "pending" && (e.Reason == "" || e.Reason == sheetAsked)
+}
+
+// signed: only a person's decision starts the calculation.
+func (e *sheetNotCalculated) signed() bool { return e.State == "failed" && e.Reason == sheetSigned }
 
 // mayRetry: another calculation could end differently.
 func (e *sheetNotCalculated) mayRetry() bool {
@@ -113,6 +125,8 @@ func (e *sheetNotCalculated) message() string {
 		return "There is not enough storage to save the calculated Sheet."
 	case e.Reason == "unreadable", e.Reason == "invalid":
 		return "Crewship cannot calculate this Sheet, so it cannot be edited here. You can download it."
+	case e.signed():
+		return "This workbook is digitally signed and some of its formulas have no result. Calculating it saves a new version whose signature is no longer valid. The signed file stays as it is, and you can download it."
 	case e.Reason == sheetEarlierVersion:
 		return "Some totals in this version may be missing or wrong."
 	}
@@ -134,7 +148,9 @@ func (e *sheetNotCalculated) agentWarning() string {
 // agentFileWarning goes with the Sheet as a file.
 func (e *sheetNotCalculated) agentFileWarning() string {
 	what := "Crewship could not calculate this Sheet, so any result in it may be wrong."
-	if len(e.Cells) > 0 {
+	if e.signed() {
+		what = "This workbook is digitally signed, so Crewship did not calculate it, and results in it may be missing or wrong."
+	} else if len(e.Cells) > 0 {
 		what = "Crewship cannot calculate " + e.formulas() + ". The results of cells that use it may be wrong."
 	}
 	return what + " Say so whenever you report a result from this Sheet."
@@ -215,7 +231,7 @@ func sheetRecorded(state, reason, cells string, kept int, current bool) (*sheetN
 	if err := json.Unmarshal([]byte(cells), &found.Cells); err != nil {
 		return nil, err
 	}
-	if found.State == "pending" && !current {
+	if !current && (found.State == "pending" || found.signed()) {
 		// Only the current file is calculated; this one was replaced before that.
 		found.State, found.Reason = "failed", sheetEarlierVersion
 	} else if current && found.State == "failed" && found.Reason == sheetEarlierVersion {
@@ -416,6 +432,9 @@ func (e *sheetNotCalculated) sharing() error {
 	case e.State == "pending":
 		return &sheetShareRefused{CraftSheetReasonCalculating, "This Sheet has to be calculated before it can be shared. Finish editing, then share it when that is done."}
 	}
+	if e.signed() {
+		return &sheetShareRefused{CraftSheetReasonNotCalculated, "This signed workbook has formulas without a result, so it cannot be shared. Calculate it first, or download it."}
+	}
 	return &sheetShareRefused{CraftSheetReasonNotCalculated, "Crewship could not calculate this Sheet, so it cannot be shared. Try again, or download it."}
 }
 
@@ -493,6 +512,9 @@ func (e *sheetNotCalculated) warning() string {
 	if e.calculating() {
 		return "This Sheet is being calculated. Its totals may be missing."
 	}
+	if e.signed() {
+		return "This workbook is digitally signed, so Crewship did not calculate it. Its totals may be missing or wrong."
+	}
 	return e.message()
 }
 
@@ -544,6 +566,8 @@ type craftSheetCalculationResponse struct {
 	Confirmed  bool `json:"confirmed,omitempty"`
 	CanRetry   bool `json:"canRetry,omitempty"`
 	CanConfirm bool `json:"canConfirm,omitempty"`
+	// CanCalculate: the workbook is signed and is calculated only when the person asks.
+	CanCalculate bool `json:"canCalculate,omitempty"`
 	// CanRestore: an earlier version can be restored although this one cannot be edited.
 	CanRestore bool `json:"canRestore,omitempty"`
 }
@@ -597,6 +621,7 @@ func (d *craftNativeDocumentsHTTP) replyCalculation(w http.ResponseWriter, r *ht
 			CanEdit: found.Confirmed, Confirmed: found.Confirmed}
 		if !found.Confirmed && !found.calculating() && d.mayDecide(r.Context(), entry) {
 			out.CanRetry, out.CanConfirm = found.mayRetry(), found.mayConfirm()
+			out.CanCalculate = found.signed() && d.recalculations.available(r.Context())
 			out.CanRestore = entry.chatID == "" || entry.realtimeRestore
 		}
 		if len(found.Cells) > 0 {
@@ -637,7 +662,8 @@ type sheetCalculationBypassKey struct{}
 type sheetSavingKey struct{}
 
 // decideCalculation is a person's answer to a Sheet that could not be
-// calculated: calculate again, edit it anyway, or share this version anyway.
+// calculated: calculate again, calculate a
+// signed workbook, edit it anyway, or share this version anyway.
 func (d *craftNativeDocumentsHTTP) decideCalculation(w http.ResponseWriter, r *http.Request) {
 	r, entry, store, _, err := d.bind(r)
 	if err != nil {
@@ -656,7 +682,7 @@ func (d *craftNativeDocumentsHTTP) decideCalculation(w http.ResponseWriter, r *h
 	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096))
 	decoder.DisallowUnknownFields()
 	var trailing any
-	if decoder.Decode(&body) != nil || decoder.Decode(&trailing) != io.EOF || body.Action != "retry" && body.Action != "edit_anyway" && body.Action != "share_anyway" {
+	if decoder.Decode(&body) != nil || decoder.Decode(&trailing) != io.EOF || body.Action != "retry" && body.Action != "edit_anyway" && body.Action != "share_anyway" && body.Action != "calculate_signed" {
 		replyError(w, 400, "invalid Sheet calculation request")
 		return
 	}
@@ -677,7 +703,7 @@ func (d *craftNativeDocumentsHTTP) decideCalculation(w http.ResponseWriter, r *h
 		craftNativeDocumentError(w, err)
 		return
 	}
-	if body.Action == "retry" {
+	if body.Action == "retry" || body.Action == "calculate_signed" {
 		d.recalculations.request(entry.scope)
 	}
 	d.replyCalculation(w, r, entry, store)
@@ -709,18 +735,43 @@ func (d *craftNativeDocumentsHTTP) decide(ctx context.Context, entry *craftNativ
 	if err != nil {
 		return err
 	}
-	allowed := found != nil && (action == "retry" && found.mayRetry() || action != "retry" && found.mayConfirm())
+	allowed := false
+	if found != nil {
+		switch action {
+		case "retry":
+			allowed = found.mayRetry()
+		case "calculate_signed":
+			allowed = found.signed()
+		default:
+			allowed = found.mayConfirm()
+		}
+	}
 	if latest != version && purpose != sheetToShare || !allowed {
 		return errSheetCalculationMoved
 	}
 	now := tsformat.Format(time.Now())
-	if action == "retry" {
-		if _, err = tx.ExecContext(ctx, `UPDATE sheet_recalculations SET state='pending',reason='',attempts=0,created_at=?,updated_at=?
+	if action == "retry" || action == "calculate_signed" {
+		// A retry says nothing about a signature: the file may have failed
+		// before anybody saw that it is signed.
+		reason := ""
+		if action == "calculate_signed" {
+			reason = sheetAsked
+		}
+		if _, err = tx.ExecContext(ctx, `UPDATE sheet_recalculations SET state='pending',reason=?,attempts=0,created_at=?,updated_at=?
 			WHERE page_id=? AND state='failed' AND source_sha256=(SELECT json_extract(f.value,'$.hash')`+sheetVersionFrom+sheetHeadWhere+` AND h.page_id=? AND h.workspace_id=?)`,
-			now, now, entry.scope.ArtifactID, 0, entry.scope.ArtifactID, entry.scope.WorkspaceID); err != nil {
+			reason, now, now, entry.scope.ArtifactID, 0, entry.scope.ArtifactID, entry.scope.WorkspaceID); err != nil {
 			return err
 		}
-		return tx.Commit()
+		var notify func()
+		if action == "calculate_signed" {
+			if notify, err = d.auditSheetDecision(ctx, tx, entry.scope, entry.source.UserID, auditActionSheetCalculateSigned, "Chose to calculate a digitally signed Sheet", version, found); err != nil {
+				return err
+			}
+		}
+		if err = tx.Commit(); err == nil && notify != nil {
+			notify()
+		}
+		return err
 	}
 	if _, err = tx.ExecContext(ctx, `INSERT INTO sheet_calculation_confirmations(page_id,workspace_id,user_id,editor,purpose,source_sha256,version,cells,kept,created_at)
 		SELECT h.page_id,h.workspace_id,?,?,?,json_extract(f.value,'$.hash'),v.version,?,?,?`+sheetVersionFrom+sheetHeadWhere+` AND h.page_id=? AND h.workspace_id=?

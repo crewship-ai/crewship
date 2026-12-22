@@ -233,16 +233,27 @@ func craftVersion(cmd *cobra.Command, args []string) error {
 }
 
 // craftCalculation reads the state of a Sheet's formula results and, with
-// --retry, asks to calculate the version it just read again. A decision to go on
+// --retry, asks to calculate the version it just read again. A digitally signed
+// one is calculated with --calculate-signed. A decision to go on
 // without them belongs to one editor, so craft connect takes it.
 func craftCalculation(cmd *cobra.Command, args []string) error {
 	retry, _ := cmd.Flags().GetBool("retry")
+	signed, _ := cmd.Flags().GetBool("calculate-signed")
+	action := ""
+	switch {
+	case retry && signed:
+		return cli.WithExitCode(fmt.Errorf("use --retry or --calculate-signed, not both"), cli.ExitValidation)
+	case retry:
+		action = "retry"
+	case signed:
+		action = "calculate_signed"
+	}
 	c, token, err := craftReadOnlyAdmission(cmd, args[0])
 	if err != nil {
 		return err
 	}
 	response, err := c.Get("/api/v1/pages/" + pagePathEscape(args[0]) + "/craft/document/calculation")
-	if err != nil || !retry || response.StatusCode != http.StatusOK {
+	if err != nil || action == "" || response.StatusCode != http.StatusOK {
 		return craftResponse(cmd, response, err, token)
 	}
 	defer response.Body.Close()
@@ -256,7 +267,7 @@ func craftCalculation(cmd *cobra.Command, args []string) error {
 	if json.Unmarshal(raw, &state) != nil || !craftPositiveVersion(state.Version) {
 		return fmt.Errorf("invalid Sheet calculation response")
 	}
-	response, err = c.Post("/api/v1/pages/"+pagePathEscape(args[0])+"/craft/document/calculation", map[string]string{"action": "retry", "version": state.Version})
+	response, err = c.Post("/api/v1/pages/"+pagePathEscape(args[0])+"/craft/document/calculation", map[string]string{"action": action, "version": state.Version})
 	return craftResponse(cmd, response, err, token)
 }
 

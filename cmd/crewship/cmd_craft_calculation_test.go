@@ -34,6 +34,12 @@ func TestCraftCLICalculation(t *testing.T) {
 	if err != nil || json.Unmarshal(sent, &body) != nil || body["action"] != "retry" || body["version"] != "7" || !strings.Contains(out, "pending") {
 		t.Fatalf("%q %v %s", out, err, sent)
 	}
+	if _, err = runPageCLI(t, "", "craft", "calculation", "health", "--retry", "--calculate-signed"); err == nil {
+		t.Fatal("two actions at once")
+	}
+	if _, err = runPageCLI(t, "", "craft", "calculation", "health", "--retry=false", "--calculate-signed"); err != nil || json.Unmarshal(sent, &body) != nil || body["action"] != "calculate_signed" || body["version"] != "7" {
+		t.Fatalf("%v %s", err, sent)
+	}
 	// A decision holds only in the connection it was made in.
 	for action, want := range map[string]string{"edit-anyway": "edit_anyway", "share-anyway": "share_anyway"} {
 		if out, err = runPageCLI(t, `{"action":"`+action+`","version":"7"}`+"\n", "craft", "connect", "health"); err != nil || json.Unmarshal(sent, &body) != nil || body["action"] != want || body["version"] != "7" {
