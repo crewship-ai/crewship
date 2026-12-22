@@ -54,7 +54,7 @@ describe("full screen", () => {
     Object.defineProperty(document, "fullscreenEnabled", { configurable: true, value: true })
     Object.defineProperty(HTMLElement.prototype, "requestFullscreen", { configurable: true, value: request })
     try {
-      inFrame(<View parts={parts({ banners: <p>Changed meanwhile</p>, notice: "Shared v6" })} />)
+      inFrame(<View workspaceId="w1" parts={parts({ banners: <p>Changed meanwhile</p>, notice: "Shared v6" })} />)
       fireEvent.click(await screen.findByRole("button", { name: "Open full screen" }))
       const shown = request.mock.contexts[0] as HTMLElement
       expect(shown).toContainElement(screen.getByTitle("Preview of pricing.html"))
