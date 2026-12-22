@@ -314,7 +314,14 @@ the agent made the Page in the same chat or routine run and no person has edited
 it. When the chat that made it cannot be told apart from another live one, it
 does not count. The access is audited as `artifact.agent_run_accessed` with
 reach `crew`. Work handed on to another agent or a routine stays the work of the
-person who asked: the run carries where it came from. A routine a person started
+person who asked: the run carries where it came from. A routine run also carries
+what the version it runs was saved from: if the run or that version, pinned or
+nested ones included, came from a question about a Page, the run and everything
+it starts do not write that Page. This changes nobody's rights. A later save by a
+person, or by an agent from an ordinary message, ends it for the new version;
+publishing the draft an agent wrote for the question does not. Going back to a
+version brings back what it was saved from. A save of the project source checks
+for such a question again in the transaction that stores it. A routine a person started
 follows that person in each step; the host records them with the step's start.
 In both cases, when that person can no longer be confirmed the
 source stays closed. A run no person asked for keeps the crew's authority.
@@ -786,8 +793,13 @@ owner on 2026-11-13.
    admitted counts. It lasts until its end is recorded, at most until the limit
    it got when its process started (`agent_run_ends`: the step's or the agent's,
    without the time spent waiting); a run without that record counts by its
-   agent's limit and 15 minutes. A refusal is logged, and for a panel push the
-   page's owner gets one inbox message per panel. A run without a person works with the crew's authority
+   agent's limit and 15 minutes. A refusal, also
+   `question_read_only`, is logged and journaled as `page.agent_call_refused`
+   with the code and the kind of call, without the page's name: one entry per
+   agent, kind of call and code in about two hours. For a panel push with no live
+   run the page's owner also gets one inbox message per panel. Both need the call
+   to reach the server: a sidecar that knows the run is over refuses its token
+   itself, and only the caller learns of it. A run without a person works with the crew's authority
    when the host recorded what started it. A panel push checks this and the
    producer again in the transaction that stores the data.
 9. **Only a run started by the human's own message carries a human.** A plain
@@ -1018,7 +1030,8 @@ fields also need the right to do the same thing directly.
   `rules_on_hold_unavailable`. The page itself shows such a caller a short notice with a link to the
   editor. A person who holds the right allows one with
   **Allow** in the page editor, `crewship page rule approve`, or `approve_rules` on the PATCH. It then
-  acts for them, and the audit log has a `page.rule_approved` entry with their name. Without the right
+  acts for them, and the audit log has a `page.rule_approved` entry with their name; the chained journal has one with
+  the page's id, the kind of rule and its hash, written with the approval or not at all. Without the right
   the answer is a 403. A rule that has changed since it was listed has another hash, so the answer is a
   409. Neither saves anything.
 - **A rule that is on hold starts only when it is allowed by name.** Editing its producer, SLA, target or

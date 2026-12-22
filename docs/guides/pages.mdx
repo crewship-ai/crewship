@@ -1182,10 +1182,12 @@ person who issued it loses the grant or the page, it stops writing. Webhooks
 issued before the update that brought this rule keep working through their
 issuer's ADMIN or OWNER role; issue a new one to put them under the rule.
 
-An agent pushes from its own crew while one of its runs is in progress. When
-data for a panel comes from an agent that is not running, usually from a script
-it left behind, nothing is stored and the page's owner gets one inbox message
-for that panel.
+An agent pushes from its own crew while one of its runs is in progress. After
+the run, nothing is stored. A script the agent left behind usually gets the
+refusal inside the crew's container, so only the script sees it, and the panel
+goes stale by its SLA. To update a panel on a schedule, use a routine or a page
+webhook. When such a push does reach the server, the page's owner gets one inbox
+message for that panel.
 
 ### Only the owner delegates Edit to an agent
 

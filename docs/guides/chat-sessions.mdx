@@ -478,7 +478,9 @@ document has no pinned version here: the agent reads its newest text, even if
 it changed after the question was sent. Work that comes from the answer is held
 to the same limit: another agent it assigns work to, whoever that agent hands
 the work on to, and a routine it starts or writes do not change that Page or
-open a Panel Page's source, also after the answer itself is finished. They keep
+open a Panel Page's source, also after the answer itself is finished. For a
+routine it writes this holds however the routine is started, until somebody
+saves the routine again: a person, or an agent asked in an ordinary message. They keep
 their own permissions for everything else, and the agent's other work on the
 Page goes on, except while a call does not say which run makes it: a panel push
 never does, so an agent with work from a question pushes nothing to that Page

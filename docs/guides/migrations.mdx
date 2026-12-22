@@ -1059,3 +1059,28 @@ crew it was set for. An agent is named only for a rule it saved before the
 upgrade. Nothing is backfilled. A rule without a row takes its author from
 `page_versions`, and the next save writes the row. The table rides backups. As
 with every migration, an older binary does not start on the migrated database.
+
+## 20261222140000 — Page webhooks and the issuer's role
+
+`20261222140000_page_webhook_issuer_role` adds
+`page_webhooks.issuer_role_counts`. Webhooks that exist at the upgrade, and those
+restored from an older bundle, get `1` and keep working through their issuer's
+ADMIN or OWNER role. Webhooks issued since get `0`: their issuer has to own the
+page or hold a `produce` grant.
+
+## 20261222141000 — When an agent run ends at the latest
+
+`20261222141000_agent_run_ends` adds `agent_run_ends`: the time limit of each
+run, written when its process starts. Nothing is backfilled. A run that started
+before the upgrade counts by its agent's own limit and 15 minutes. The table
+describes this instance's runs, so it stays out of backups, and old rows are
+removed as new runs start.
+
+## 20261222142000 — Questions about a page after their message is deleted
+
+`20261222142000_page_question_holds` adds `page_question_holds` and two triggers
+that fill it when a chat message or a chat is deleted. It keeps which page a
+question was about, as ids only, because work that came from the question still
+does not change the page. Nothing is backfilled for messages deleted before the
+upgrade. The table rides backups, together with the questions whose message still
+exists; see [Backup & restore](/guides/backup).
