@@ -15,7 +15,7 @@ import (
 // work. A nil gate (no policy configured, as in package tests) allows all.
 type craftAppsGate struct {
 	policy *craftapps.Policy
-	db     *sql.DB
+	db     craftapps.Querier
 }
 
 func newCraftAppsGate(policy *craftapps.Policy, db *sql.DB) *craftAppsGate {
@@ -23,6 +23,15 @@ func newCraftAppsGate(policy *craftapps.Policy, db *sql.DB) *craftAppsGate {
 		return nil
 	}
 	return &craftAppsGate{policy: policy, db: db}
+}
+
+// in reads the settings through q. A caller inside a transaction passes that
+// transaction: another connection may never come while this one is held.
+func (g *craftAppsGate) in(q craftapps.Querier) *craftAppsGate {
+	if g == nil {
+		return nil
+	}
+	return &craftAppsGate{policy: g.policy, db: q}
 }
 
 func (g *craftAppsGate) mode(ctx context.Context, subject string) craftapps.Mode {
