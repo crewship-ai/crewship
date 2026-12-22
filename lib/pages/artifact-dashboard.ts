@@ -229,7 +229,7 @@ export function installDashboardBindings(config: DashboardPreviewOptions & { tok
     if (renderCost > 100000 || !withinTextBudget(feeds)) {
       failed = true
       const alert = document.createElement("p"); alert.setAttribute("role", "alert")
-      alert.textContent = "Dashboard exceeds the preview rendering limit"
+      alert.textContent = "The app’s data is too large to draw here"
       document.body.replaceChildren(alert)
       return
     }

@@ -24,7 +24,7 @@ default; everything else on this page is off by default. Each surface needs thes
 | --- | --- |
 | **Create artifact project** in the composer | Workspace flag `artifact_projects`, on by default. A workspace manager can turn it off with `crewship feature-flag disable artifact_projects`; `CREWSHIP_ARTIFACT_PROJECTS_ENABLED=true` forces it on for every workspace. |
 | Progress cards, artifact cards and the side viewer | The workspace flag `artifact_projects`. |
-| **Dashboard** on a card | Nothing more. Its live data needs the workspace flag `artifact_dashboard_data`, on by default. |
+| Live data in an **App** on a card | Nothing more than the row above for the card itself. The data needs the workspace flag `artifact_dashboard_data`, on by default. |
 | **Slides** on a card | Nothing more. A deck whose format is not supported shows as **Artifact** with **Can't show this version here**. |
 | **+** › **New artifact** in the composer | The document engine on the instance: `CREWSHIP_DOCUMENTS_ENABLED=true` with its sockets (off by default; see [Private document engine](/configuration/environment#private-document-engine)). It offers **Word** only. |
 | **Saved documents** in a conversation | The document engine on the instance (`CREWSHIP_DOCUMENTS_ENABLED=true`, off by default). |
@@ -43,11 +43,11 @@ The word appears in two places in a chat, and they are not the same:
 
 | Where | What it lists |
 | --- | --- |
-| Artifact cards in a conversation, and **Artifacts** in the left navigation | Versioned artifacts. A card shows a Project, Dashboard or Slides that the agent created, published or restored with its artifact tools. Word documents the agent saved through the Docs backend are listed under **Saved documents** in the conversation instead of as cards. Versioned artifacts have versions, a shared version and access rules. This page is about these. |
+| Artifact cards in a conversation, and **Artifacts** in the left navigation | Versioned artifacts. A card shows an App or Slides that the agent created, published or restored with its artifact tools. Word documents the agent saved through the Docs backend are listed under **Saved documents** in the conversation instead of as cards. Versioned artifacts have versions, a shared version and access rules. This page is about these. |
 | **Artifacts** panel in the chat's right drawer (`⌘1` / `Ctrl+1`), headed **Artifacts**, with the subtitle "Documents and outputs for *agent*" | **Documents edited in this chat**, **Agent document access** (which points you to a document's **Share** menu), and **Output files**: PDFs, images, HTML, CSV and spreadsheets that the agent wrote to its `/output/<agent-slug>/` folder. The output files have no versions or sharing. See [Right drawer](/guides/chat-sessions#right-drawer) and [Files and output](/guides/files-and-output). |
 
 When an agent writes a file to its output folder, it appears only under
-**Output files** in the right drawer. When an agent creates a Project, Dashboard
+**Output files** in the right drawer. When an agent creates an App
 or Slides with its artifact tools, it appears as a card in the conversation and
 in the library.
 
@@ -123,7 +123,7 @@ When the step has finished, the artifact card appears below it. It always
 shows the artifact as it is now on the server, not what the agent wrote in the
 chat, and refreshes every five seconds while the page is visible.
 
-- The **kind tile** and badge: **Project**, **Dashboard** or **Slides**. A
+- The **kind tile** and badge: **App** or **Slides**. A
   version that the chat cannot display says **Artifact** and **Can't show this
   version here**.
 - The **name** and the newest version, for example **v3**.

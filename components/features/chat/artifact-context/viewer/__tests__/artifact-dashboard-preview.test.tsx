@@ -60,7 +60,7 @@ it("rejects two individually valid collections above the aggregate wire budget w
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } })
   const files = props.files.map(file => file.path === "dashboard.json" ? { ...file, content: '{"schema_version":1,"collections":["sales","returns"]}' } : file)
   render(<QueryClientProvider client={client}><ArtifactDashboardPreview {...props} files={files} /></QueryClientProvider>)
-  await screen.findByText("Dashboard exceeds the preview data limit")
+  await screen.findByText("The app’s data exceeds the preview limit")
   expect(screen.queryByTitle("Dashboard")).toBeNull()
   expect(mock.send).toHaveBeenCalledTimes(2)
 })

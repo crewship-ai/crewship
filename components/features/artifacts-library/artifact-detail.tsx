@@ -246,9 +246,9 @@ export function ArtifactDetail({ workspaceId, item, version, folders, onBack, fa
     hosted={{ readOnly: false, versionHref, onCanWrite: setProjectWrite }} />
   else if (projectPreview && item.kind === "slides") body = <SlidesBody workspaceId={workspaceId} slug={item.slug} version={version} onFrame={setKindFrame} />
   // A project whose manifest is a design system opens as a Design library. The catalog calls it an App until
-  // it is read, so the gate comes before the App and Dashboard views; any other project keeps its view.
+  // it is read, so the gate comes before the App view; any other project keeps its view.
   else if (projectPreview) body = <DesignLibraryGate workspaceId={workspaceId} target={target} onBack={onBack} onFrame={setKindFrame}>
-    <ProjectKindView workspaceId={workspaceId} target={target} kind={resolved.kind === "dashboard" ? "dashboard" : "app"} onBack={onBack} onReport={setKindReport} onFrame={setKindFrame} />
+    <ProjectKindView workspaceId={workspaceId} target={target} onBack={onBack} onReport={setKindReport} onFrame={setKindFrame} />
   </DesignLibraryGate>
   else if (pageEditor) body = <FramePageEditor workspaceId={workspaceId} pageId={item.pageId!} onLeave={reason => reason === "deleted" ? onBack() : setEditing(false)} />
   else if (pageContent) body = <ArtifactPageContent workspaceId={workspaceId} pageId={item.pageId!} onBack={onBack} onReport={setKindReport} />

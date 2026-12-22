@@ -23,7 +23,7 @@ describe("artifact kind registry", () => {
   })
 
   it("creates only kinds that work today, in registry order", () => {
-    expect(creatableKinds(ALL).map(k => k.key)).toEqual(["project", "dashboard", "page", "word", "sheet", "pdf", "cad", "fig"])
+    expect(creatableKinds(ALL).map(k => k.key)).toEqual(["project", "word", "sheet", "pdf", "cad", "fig"])
     expect(creatableKinds(NO_CAPABILITIES)).toEqual([])
     expect(creatableKinds({ ...NO_CAPABILITIES, documents: true, pages: true }).map(k => k.key)).toEqual(["page", "word"])
   })
@@ -49,8 +49,11 @@ describe("artifact kind registry", () => {
     expect(artifactKind("word").live({ ...ALL, pages: false })).toBe(false)
     expect(artifactKind("sheet").live({ ...ALL, pages: false })).toBe(false)
     expect(artifactKind("project").live({ ...ALL, projects: false })).toBe(false)
-    expect(artifactKind("dashboard").live({ ...ALL, projects: false })).toBe(false)
-    expect(artifactKind("dashboard").live({ ...ALL, dashboards: false })).toBe(false)
+    // One App: a dashboard is never offered beside it, and panels alone are the App where agents cannot make one.
+    expect(artifactKind("dashboard").live(ALL)).toBe(false)
+    expect(creatableKinds({ ...ALL, projects: false })[0]).toMatchObject({ key: "page", label: "App" })
+    expect(creatableKinds(ALL)[0].templates).toContain("Support SLA")
+    expect(creatableKinds({ ...ALL, dashboards: false })[0].templates).not.toContain("Support SLA")
   })
 
   it("needs page creation for agent-made kinds too, as the server's create check does (#4534)", () => {
@@ -60,7 +63,7 @@ describe("artifact kind registry", () => {
     expect(artifactKind("dashboard").live(viewer)).toBe(false)
     expect(artifactKind("slides").live(viewer)).toBe(false)
     expect(creatableKinds(viewer)).toEqual([])
-    expect(creatableKinds({ ...ALL, designs: true }).map(k => k.key)).toEqual(["project", "dashboard", "page", "word", "sheet", "pdf", "cad", "fig"])
+    expect(creatableKinds({ ...ALL, designs: true }).map(k => k.key)).toEqual(["project", "word", "sheet", "pdf", "cad", "fig"])
   })
 
   it("reads a Page's kind from what the server says it stores", () => {

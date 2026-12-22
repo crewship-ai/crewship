@@ -176,7 +176,7 @@ export function LibraryPanel({ items, folders, filters, personal, attention = []
  */
 export function ArtifactLevelPanel({ item, parent, siblings, onBack, onOpen }: {
   item: LibraryItem
-  /** The list the artifact was opened from ("All artifacts", "Demo Lab", "Dashboards"). */
+  /** The list the artifact was opened from ("All artifacts", "Demo Lab", "Apps"). */
   parent: string
   /** That list, in its order. */
   siblings: LibraryItem[]

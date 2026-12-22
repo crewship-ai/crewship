@@ -1,4 +1,4 @@
-import { OFFERED_KINDS, KINDS, type ArtifactKind } from "./kinds"
+import { OFFERED_KINDS, KINDS, storedKind, type ArtifactKind } from "./kinds"
 
 /**
  * What the New artifact button remembers per person: pinned kinds (first in its
@@ -15,13 +15,18 @@ export const KIND_EDITOR: Partial<Record<ArtifactKind, { app: string; extensions
   sheet: { app: "GridCraft", extensions: ".xlsx .csv" },
 }
 
-const isKind = (value: unknown): value is ArtifactKind => typeof value === "string" && (OFFERED_KINDS as readonly string[]).includes(value)
+/** A remembered kind as it is offered now; one no longer offered is dropped. */
+export function offeredKind(value: unknown): ArtifactKind | undefined {
+  const kind = storedKind(value)
+  return kind && OFFERED_KINDS.includes(kind) ? kind : undefined
+}
+const offered = (list: readonly unknown[]): ArtifactKind[] => list.flatMap(value => offeredKind(value) ?? [])
 
 const unique = (list: readonly ArtifactKind[]) => [...new Set(list)]
 
 /** The pins in force: what the person stored, or the first five kinds they can make until they change it. */
 export function effectivePins(stored: readonly unknown[] | null | undefined, available: readonly ArtifactKind[]): ArtifactKind[] {
-  if (Array.isArray(stored)) return unique(stored.filter(isKind)).slice(0, PIN_MAX)
+  if (Array.isArray(stored)) return unique(offered(stored)).slice(0, PIN_MAX)
   return OFFERED_KINDS.filter(kind => available.includes(kind)).slice(0, PIN_MAX)
 }
 
@@ -45,13 +50,13 @@ export function movePin(pins: readonly ArtifactKind[], kind: ArtifactKind, delta
 }
 
 export function pushRecent(recent: readonly unknown[] | null | undefined, kind: ArtifactKind): ArtifactKind[] {
-  const list = Array.isArray(recent) ? recent.filter(isKind) : []
+  const list = Array.isArray(recent) ? offered(recent) : []
   return [kind, ...list.filter(entry => entry !== kind)].slice(0, RECENT_MAX)
 }
 
 /** What the main button makes: the newest kind still available, else the first available one. */
 export function lastKind(recent: readonly unknown[] | null | undefined, available: readonly ArtifactKind[]): ArtifactKind | undefined {
-  const list = Array.isArray(recent) ? recent.filter(isKind) : []
+  const list = Array.isArray(recent) ? offered(recent) : []
   return list.find(kind => available.includes(kind)) ?? OFFERED_KINDS.find(kind => available.includes(kind))
 }
 

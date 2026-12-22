@@ -7,7 +7,7 @@ the access gates. A kind owns only its **body**. It follows Harbor 2 v87.
 ## Kinds
 
 `kinds.ts` is the only registry: label, plural, lucide icon, accent token and
-family (Artifact or Craft) for `docs | dashboard | slides | design | app |
+family (Artifact or Craft) for `docs | slides | design | app |
 word | sheet`. `kindOf(item)` maps storage (LibraryKind, server content type,
 native flag, application, design-system manifest) to `{ kind, mode?, badge? }`.
 Use `KindTile`, `KindBadge` and `KindThumb`. Never show "Page" as a label.
@@ -93,7 +93,7 @@ fills the screen. On a tablet the drawer covers the stage from the right.
   (`POST /api/v1/pages/@<id>/craft/tasks`). The editor host mounts it through
   `placeAgentStart` when availability reports `agents_enabled` and the person
   can edit.
-- Projects, dashboards, slides and design send comments to an agent from
+- Apps, slides and design send comments to an agent from
   their own viewer (`send_to_agent`, `useArtifactAgentDispatch`). They can
   register a Propose form with `ArtifactAgentMode` when they move into the
   drawer.

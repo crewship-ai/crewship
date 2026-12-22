@@ -42,7 +42,7 @@ import { chatSubbarDescription } from "@/components/features/chat/chat-breadcrum
 import { useRealtimeEventSafe } from "@/hooks/use-realtime"
 import { useWorkspace } from "@/hooks/use-workspace"
 import { useSessionSafe } from "@/hooks/use-auth"
-import { toast } from "sonner"
+import { toast } from "@/lib/toast"
 import { ASK_DRAFT_PARAM, takeAskDraft } from "@/components/features/chat/ask-draft"
 import { apiFetch } from "@/lib/api-fetch"
 import { parseSessionTimestamp } from "@/components/features/chat/session-sort"

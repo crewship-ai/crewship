@@ -63,7 +63,7 @@ export interface ArtifactViewerParts {
   select: { on: boolean; available: boolean; toggle: () => void; hint: React.ReactNode }
   /** The preview itself, sized by its host. */
   preview: React.ReactNode
-  /** The same screen without its own code: sanitized and scriptless; a Dashboard keeps its bound values. */
+  /** The same screen without its own code: sanitized and scriptless; an app with data keeps its bound values. */
   staticPreview: React.ReactNode
   /** The anchored comment composer; it belongs over the preview. */
   pinCard: React.ReactNode
@@ -555,7 +555,7 @@ function LoadedViewer({ data, target, setViewing, readForRetry, refetch, workspa
 
   const header = <>
     <h2 className="min-w-0 truncate text-sm font-semibold">{data.name ?? data.slug ?? target.slug}</h2>
-    <Badge variant="outline" className="shrink-0">{slidesMode === "slides" ? "Slides" : slidesMode === "unsupported" ? "Artifact" : designSystem ? "Design System" : parseDashboardManifest(data.manifest.files) ? "Dashboard" : "Project"}</Badge>
+    <Badge variant="outline" className="shrink-0">{slidesMode === "slides" ? "Slides" : slidesMode === "unsupported" ? "Artifact" : designSystem ? "Design System" : "App"}</Badge>
     <StatusPill tone={isShared ? "success" : "muted"} label={isShared ? "Shared" : "Draft"} />
     <div className="flex-1" />
     {library && librarySwitch}
@@ -689,7 +689,7 @@ function LoadedViewer({ data, target, setViewing, readForRetry, refetch, workspa
   const preview = slidesMode === "unsupported" ? <div className="flex h-full flex-col"><p role="alert" className="px-3 py-2 text-sm">This Slides format is unsupported, so it is shown as plain pages.</p><div className="relative min-h-0 flex-1">{filePreview}</div></div>
         : slidesMode === "slides" ? <ArtifactSlidesPreview workspaceId={workspaceId} pageId={data.page_id} codeVersion={shown} artifactKind={data.artifact_kind} path={screenPath ?? ""} title={`Preview of ${labelOf(screen)}`} selectMode={canComment && selectMode && !viewingOld} onSelect={select} onNavigate={setScreenPath} pinnedFiles={pinned?.files} pinnedTheme={slideTheme} />
         // Select mode keeps the static preview so comments anchor to inert markup.
-        : inertReason ? <div className="flex h-full flex-col"><div className="px-3 py-2"><StaticViewNote noun={previewKind === "dashboard" ? "dashboard" : "app"} reason={inertReason} /></div><div className="relative min-h-0 flex-1">{staticPreview}</div></div>
+        : inertReason ? <div className="flex h-full flex-col"><div className="px-3 py-2"><StaticViewNote reason={inertReason} /></div><div className="relative min-h-0 flex-1">{staticPreview}</div></div>
         : data.interactive && !selectingElement
         ? <ArtifactInteractivePreview workspaceId={workspaceId} pageId={data.page_id} codeVersion={shown} files={data.manifest.files} path={screen} runtime={data.interactive} canWrite={canWrite && !viewingOld} rememberViewerPrefs={data.interactive.viewer_filters === true && !viewingOld} title={`Preview of ${labelOf(screen)}`} />
         : designSystem ? <ArtifactDesignSystemPreview files={data.manifest.files} title={`Preview of ${data.name ?? data.slug ?? target.slug}`} />

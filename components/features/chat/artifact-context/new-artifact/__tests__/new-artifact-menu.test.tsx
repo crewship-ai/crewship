@@ -8,7 +8,7 @@ afterEach(cleanup)
 it("lists only kinds the backend serves, with the prototype's copy", () => {
   const all = availableArtifactKinds({ projects: true, documents: true })
   expect(all.map(k => [k.id, k.name, k.description])).toEqual([
-    ["project", "Project", "Screens that link together"],
+    ["project", "App", "A dashboard with live data, a site or a tool"],
     ["word", "Word", "A document, one editor at a time"],
   ])
   expect(all[0].starterPrompts).toEqual(["A three-screen pricing site: plans, compare, FAQ", "A sign-up flow with a confirmation screen"])
@@ -29,18 +29,18 @@ it("shows only the available kinds and never planned ones", () => {
   render(<NewArtifactMenu kinds={availableArtifactKinds({ projects: false, documents: true })} onPick={() => {}} />)
   fireEvent.click(screen.getByRole("button", { name: "New artifact" }))
   expect(screen.getByRole("button", { name: /Word/ })).toBeTruthy()
-  expect(screen.queryByRole("button", { name: /Project/ })).toBeNull()
-  for (const missing of [/Dashboard/, /Slides/, /Sheet/, /Docs/, /Design/, /Planned/]) expect(screen.queryByText(missing)).toBeNull()
+  expect(screen.queryByRole("button", { name: /^App/ })).toBeNull()
+  for (const missing of [/^Dashboard/, /Project/, /Slides/, /Sheet/, /Docs/, /Design/, /Planned/]) expect(screen.queryByText(missing)).toBeNull()
 })
 
 it("selects the first kind, shows its starters, and switches on tile click", () => {
   const kinds = availableArtifactKinds({ projects: true, documents: true })
   render(<NewArtifactPanel kinds={kinds} onPick={() => {}} />)
-  expect(screen.getByRole("button", { name: /Project/ }).getAttribute("aria-pressed")).toBe("true")
+  expect(screen.getByRole("button", { name: /^App/ }).getAttribute("aria-pressed")).toBe("true")
   expect(screen.getByRole("button", { name: kinds[0].starterPrompts[0] })).toBeTruthy()
   fireEvent.click(screen.getByRole("button", { name: /Word/ }))
   expect(screen.getByRole("button", { name: /Word/ }).getAttribute("aria-pressed")).toBe("true")
-  expect(screen.getByRole("button", { name: /Project/ }).getAttribute("aria-pressed")).toBe("false")
+  expect(screen.getByRole("button", { name: /^App/ }).getAttribute("aria-pressed")).toBe("false")
   expect(screen.getByRole("button", { name: kinds[1].starterPrompts[1] })).toBeTruthy()
   expect(screen.queryByRole("button", { name: kinds[0].starterPrompts[0] })).toBeNull()
 })
