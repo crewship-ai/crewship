@@ -73,7 +73,7 @@ func (d *craftNativeDocumentsHTTP) exportXLSX(w http.ResponseWriter, r *http.Req
 		calculated := "current"
 		if found, err := d.recalculations.about(r.Context(), entry.scope, version); err != nil {
 			calculated = sheetUnchecked
-		} else if found != nil {
+		} else if found != nil && !found.foreign() {
 			calculated = found.State
 		}
 		h := w.Header()

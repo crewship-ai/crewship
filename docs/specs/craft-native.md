@@ -449,6 +449,17 @@ A formula that calls a function Crewship does not know has no result even when
 the formula hides that, as `IFERROR(…,0)` does, and neither has any formula that
 reads it. Where such a workbook has formulas that do not say which cells they
 read (`INDIRECT`, `OFFSET`, a table), they count as reading one of them.
+A function neither the engine nor Excel's own list knows (a macro, an add-in) is
+different: the engine answers `#NAME?` for it and refuses to save a file that
+holds another result. Such a workbook is `incomplete` even when it has every
+result. Until a person decides, nothing in it changes, and readers and downloads
+get the stored results; when all of them came with the file, sharing needs no
+decision either. `edit_anyway` then makes it `pending` once more: the server
+saves a version in which those formulas, and the ones that read them, hold what
+the engine has for them (`#NAME?`, or `0` for `IFERROR(…,0)`), and which asks for
+a full calculation, so Excel with the add-in calculates them again. The formulas
+do not change. Editing starts after that. Excel's own functions the engine does
+not calculate (`WEBSERVICE`, `RTD`) keep the result from the file.
 The version the server saves with the results is nobody's change: an agent keeps
 the permission to edit that a person gave for the version before it, and a chat
 editor's save is merged into it. After `edit_anyway` in a chat the Sheet is

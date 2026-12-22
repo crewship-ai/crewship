@@ -455,7 +455,7 @@ func (h *ProxyHandler) setSheetCalculation(w http.ResponseWriter, r *http.Reques
 	// A download never waits for its results, so what is not known is said too.
 	if found, err := h.sheetFile(r.Context(), workspaceID, chatID, attachmentID, version); err != nil {
 		state = sheetUnchecked
-	} else if found != nil {
+	} else if found != nil && !found.foreign() {
 		state = found.State
 	}
 	if state != "" {

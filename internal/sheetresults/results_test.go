@@ -215,7 +215,7 @@ func TestStrictWorkbook(t *testing.T) {
 func TestWriteKeepsWhatTheEngineDoesNotKnow(t *testing.T) {
 	file := testFile(t, flagged, `<row r="1"><c r="A1"><f>NEWFN(1)</f><v>7</v></c><c r="B1" t="e"><f>typo(1)</f><v>#NAME?</v></c></row>`)
 	out, done, err := Write(file, from(map[string]Value{"A1": {Kind: Unknown}, "B1": {Kind: Unknown}}))
-	if err != nil || !reflect.DeepEqual(done, Written{Kept: []string{"'Q4 & more'!A1"}}) || !bytes.Equal(out, file) {
+	if err != nil || !reflect.DeepEqual(done, Written{Kept: []string{"'Q4 & more'!A1", "'Q4 & more'!B1"}, Unsaved: []string{"'Q4 & more'!A1"}}) || !bytes.Equal(out, file) {
 		t.Fatalf("%+v %v", done, err)
 	}
 }
