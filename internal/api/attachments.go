@@ -92,6 +92,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/crewship-ai/crewship/internal/blobhold"
 	"github.com/crewship-ai/crewship/internal/safepath"
 )
 
@@ -524,6 +525,12 @@ func unlinkAttachmentBlobIfUnreferenced(
 		return
 	}
 	defer lockAttachmentBlob(workspaceID, sha)()
+	done, ok := blobhold.BeginRemoval()
+	if !ok {
+		// A restore may rely on this file; the hourly sweep collects it later.
+		return
+	}
+	defer done()
 
 	unreferenced, err := attachmentBlobIsUnreferenced(ctx, db, workspaceID, sha)
 	if err != nil {
@@ -689,6 +696,9 @@ const attachmentTempReclaimAge = time.Hour
 // cannot be locked because their name says nothing about which key is being
 // written, are removed only when older than attachmentTempReclaimAge.
 //
+// A restore writes its files outside these locks and commits their rows later;
+// while one is landing, blobhold makes the sweep leave every blob alone.
+//
 // Still racy, plainly:
 //
 //   - ACROSS PROCESSES. Two crewshipd instances on one storage root do not share
@@ -751,6 +761,11 @@ func reclaimAttachmentBlobs(ctx context.Context, db *sql.DB, root, workspaceID s
 
 		unlock := lockAttachmentBlob(workspaceID, name)
 		defer unlock()
+		done, ok := blobhold.BeginRemoval()
+		if !ok {
+			return nil
+		}
+		defer done()
 		unreferenced, qErr := attachmentBlobIsUnreferenced(ctx, db, workspaceID, name)
 		if qErr != nil {
 			if firstErr == nil {

@@ -11,6 +11,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/crewship-ai/crewship/internal/blobhold"
 	"github.com/crewship-ai/crewship/internal/conversation"
 )
 
@@ -115,4 +116,44 @@ func TestRestoredAttachmentFilesSurviveACollectorPass(t *testing.T) {
 
 	mustExec(t, db, `DELETE FROM attachments WHERE workspace_id=?`, res.RestoredWorkspaceID)
 	require.Equal(t, 1, sweepAttachmentBlobs(t.Context(), db, newTestLogger(), r.storage), "the collector stayed off after the restore")
+}
+
+// A file that disappears before the commit fails the restore instead of
+// leaving a row whose download cannot work.
+func TestRestoreFailsWhenAnAttachmentFileIsGoneBeforeTheCommit(t *testing.T) {
+	r := newRestoreSweepRig(t)
+	db := r.attachFixture.h.db
+	ran := r.beforeCommit(t, func(_ context.Context, blob string) {
+		require.NoError(t, os.Remove(blob))
+	})
+	rr := r.fork(t)
+	require.True(t, *ran)
+	require.Equal(t, http.StatusInternalServerError, rr.Code, rr.Body.String())
+	require.Contains(t, rr.Body.String(), "attachment ids: ")
+	require.NotContains(t, rr.Body.String(), "deploy.log")
+	var workspaces int
+	require.NoError(t, db.QueryRow(`SELECT count(*) FROM workspaces WHERE slug='restored-files'`).Scan(&workspaces))
+	require.Zero(t, workspaces, "the failed restore was committed")
+
+	// The failure ends the hold as well.
+	mustExec(t, db, `DELETE FROM attachments WHERE workspace_id=?`, r.wsID)
+	require.Equal(t, 1, sweepAttachmentBlobs(t.Context(), db, newTestLogger(), r.storage), "the collector stayed off after a failed restore")
+}
+
+// Deleting the last row that names a file also leaves the file during a
+// restore: the restore may have found it in place and count on it.
+func TestAttachmentDeleteKeepsTheFileDuringARestore(t *testing.T) {
+	f := newAttachmentFixture(t)
+	att, code := upload(t, f, "shared.log", []byte("shared\n"))
+	require.Equal(t, http.StatusCreated, code)
+	mustExec(t, f.h.db, `DELETE FROM attachments WHERE workspace_id=?`, f.wsID)
+	blob := blobPathFor(f.storage, f.wsID, att.SHA256)
+
+	release := blobhold.Hold()
+	defer release()
+	require.Zero(t, reclaimAttachmentDigests(t.Context(), f.h.db, newTestLogger(), f.storage, f.wsID, []string{att.SHA256}))
+	require.FileExists(t, blob)
+	release()
+	require.Equal(t, 1, reclaimAttachmentDigests(t.Context(), f.h.db, newTestLogger(), f.storage, f.wsID, []string{att.SHA256}))
+	require.NoFileExists(t, blob)
 }
