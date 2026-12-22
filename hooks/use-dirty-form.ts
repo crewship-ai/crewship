@@ -74,8 +74,9 @@ export function useDirtyForm<T extends Record<string, unknown>>(
   baseline: T,
   { savedMs = 2000 }: Options = {},
 ): DirtyForm<T> {
-  const [committed, setCommitted] = useState<T>(baseline)
-  const [draft, setDraft] = useState<T>(baseline)
+  // One state, so whether the form is clean is decided on the values an update
+  // meets, not on those of an earlier render.
+  const [{ committed, draft }, setForm] = useState<{ committed: T; draft: T }>({ committed: baseline, draft: baseline })
   const [status, setStatus] = useState<SaveStatus>("idle")
   const [error, setError] = useState<string | null>(null)
 
@@ -102,12 +103,11 @@ export function useDirtyForm<T extends Record<string, unknown>>(
   // form is clean; once the user has typed something, their draft wins until
   // they save or cancel — losing half-typed input to a background poll is the
   // worst outcome available here.
-  const dirtyRef = useRef(isDirty)
-  dirtyRef.current = isDirty
+  //
+  // This runs after paint, so an edit can already be queued before it: the
+  // first click on a card that has just appeared was lost that way.
   useEffect(() => {
-    if (dirtyRef.current) return
-    setCommitted(baseline)
-    setDraft(baseline)
+    setForm((f) => (shallowEqual(f.draft, f.committed) ? { committed: baseline, draft: baseline } : f))
     // Compare by value: callers routinely pass a fresh object literal built
     // from props, which would re-fire this on every render by identity.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -120,19 +120,19 @@ export function useDirtyForm<T extends Record<string, unknown>>(
 
   const set = useCallback<DirtyForm<T>["set"]>((key, value) => {
     clearStaleError()
-    setDraft((d) => ({ ...d, [key]: value }))
+    setForm((f) => ({ ...f, draft: { ...f.draft, [key]: value } }))
   }, [clearStaleError])
 
   const patch = useCallback<DirtyForm<T>["patch"]>((values) => {
     clearStaleError()
-    setDraft((d) => ({ ...d, ...values }))
+    setForm((f) => ({ ...f, draft: { ...f.draft, ...values } }))
   }, [clearStaleError])
 
   const reset = useCallback(() => {
-    setDraft(committed)
+    setForm((f) => ({ ...f, draft: f.committed }))
     setStatus("idle")
     setError(null)
-  }, [committed])
+  }, [])
 
   const submit = useCallback<DirtyForm<T>["submit"]>(async (save) => {
     // Double-clicking Save must not issue two writes.
@@ -147,7 +147,7 @@ export function useDirtyForm<T extends Record<string, unknown>>(
       if (!alive.current) return
       // Rebase rather than refetch: the values we just wrote are authoritative
       // until the parent's own query refreshes.
-      setCommitted(sent)
+      setForm((f) => ({ ...f, committed: sent }))
       setStatus("saved")
       if (savedTimer.current) clearTimeout(savedTimer.current)
       savedTimer.current = setTimeout(() => {
