@@ -141,8 +141,9 @@ func (h *AuditHandler) List(w http.ResponseWriter, r *http.Request) {
 
 	// Private artifact audit rows must not become a catalog for other roles.
 	privateFilter := ` AND NOT EXISTS(SELECT 1 FROM pages p WHERE p.id=a.entity_id AND p.workspace_id=a.workspace_id AND p.private_audience=1 AND p.owner_user_id<>? AND NOT EXISTS(SELECT 1 FROM workspace_members am WHERE am.workspace_id=p.workspace_id AND am.user_id=? AND am.role='OWNER'))`
-	// The page of an audited deletion is gone; its record says it was private.
-	privateFilter += ` AND NOT (a.action='` + auditActionWorkspaceAdminArtifactDelete + `' AND json_extract(a.metadata,'$.private_audience')=1 AND json_extract(a.metadata,'$.owner_user_id')<>? AND NOT EXISTS(SELECT 1 FROM workspace_members am WHERE am.workspace_id=a.workspace_id AND am.user_id=? AND am.role='OWNER'))`
+	// The page of an audited deletion or archiving may be gone; the record says
+	// it was private.
+	privateFilter += ` AND NOT (a.action IN ('` + auditActionWorkspaceAdminArtifactDelete + `','` + auditActionPageArchived + `','` + auditActionPageUnarchived + `') AND json_extract(a.metadata,'$.private_audience')=1 AND json_extract(a.metadata,'$.owner_user_id')<>? AND NOT EXISTS(SELECT 1 FROM workspace_members am WHERE am.workspace_id=a.workspace_id AND am.user_id=? AND am.role='OWNER'))`
 	actorID := privateAudienceActorID(r.Context())
 	query += privateFilter
 	countQuery += privateFilter
