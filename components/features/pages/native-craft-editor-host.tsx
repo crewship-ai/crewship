@@ -1559,7 +1559,11 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
    if(viewNow.holder&&!viewNow.mine&&!ownEndedSession(viewNow)){setTakeNotice('held');return}
    const over=latest??r.version,newer=recovery.draft.baseVersion!==over
    if(newer&&!await confirmRestoreOverNewer(recovery.draft.baseVersion,over))return
-   if(dead||current!==r||r.writable||transition||acquiring)return
+   // The reader may have moved to a newer version while the question was open. The answer still counts:
+   // the take-over reads the document again and asks about a version the person was not told about.
+   const now=current
+   if(dead||networkRetired||transition||acquiring||!readable||offerStale||!now||!now.ready||now.writable||now.blocked||viewNow.can_edit!==true||!sessionApplication||!restorableDraft(recovery,{applicationId:sessionApplication,format:now.format}))return
+   if(viewNow.holder&&!viewNow.mine&&!ownEndedSession(viewNow)){setTakeNotice('held');return}
    restoreRequest.current={source:recovery.source,sessionId:recovery.draft.sessionId,editorRevision:recovery.draft.editorRevision,baseVersion:recovery.draft.baseVersion,asked:true,...(newer?{over}:{})}
    if(viewNow.holder&&!viewNow.mine)reconnect();else control.current('acquire',{})
   })()}

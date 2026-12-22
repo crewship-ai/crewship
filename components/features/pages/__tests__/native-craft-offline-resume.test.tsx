@@ -34,7 +34,9 @@ const jana=()=>({can_edit:true,holder:{actor_id:'user:jana',display_name:'Jana',
 /** What the lease route answers; a take-over always answers ours. */
 let leaseNow:()=>unknown=mineLease
 /** What a take-over answers; by default it is granted. */
-let actionNow:()=>Response=()=>json(mineLease())
+let actionNow:(url:string)=>Response=()=>json(mineLease())
+/** A server that gives the edit access on a take-over and takes it back on a release. */
+const leaseByAction=(url:string)=>{leaseNow=url.includes('/lease/release')?vacant:mineLease;return json(leaseNow())}
 const bundle='b'.repeat(64)
 const bytes=btoa('{"body":[]}')
 const json=(value:unknown,status=200)=>new Response(JSON.stringify(value),{status})
@@ -89,7 +91,7 @@ function scriptedServer(){
    case 'sessions':return json({session_token:'a'.repeat(64),session_id:'private-session',application_id:'wordcraft',page_id:'p'},201)
    case 'reauthorize':return json({renewed:false})
    case 'lease':return json(leaseNow())
-   case 'action':return actionNow()
+   case 'action':return actionNow(String(input))
    case 'save':{const request=JSON.parse(String(init.body));return json({...request,bytes:undefined,version:String(BigInt(request.baseVersion)+1n),candidateHash:request.contentHash,durability:'node',issuedBy:'crewship',phase:'committed'})}
    case 'proposals':return json({proposals:[]})
    case 'document':return json({version:docVersion,bytes,applicationId:'wordcraft',enginePin:'a'.repeat(64),editorBundle:bundle,editorURL:`https://editor.example/b/${bundle}/index.html`,quota:{usedBytes:'1',limitBytes:'100',warning:false,retention:'all'}})
@@ -215,12 +217,44 @@ describe('Restore',()=>{
   leaseNow=vacant;docVersion='2';const row=kept();m.peek.mockResolvedValue([row]);journal.recovery.mockResolvedValue([row])
   show()
   await settle(()=>Boolean(screen.queryByRole('button',{name:'Restore'})))
-  m.confirmNewer.mockImplementationOnce(async()=>{docVersion='3';leaseNow=mineLease;return true}).mockResolvedValueOnce(false)
+  actionNow=leaseByAction
+  m.confirmNewer.mockImplementationOnce(async()=>{docVersion='3';return true}).mockResolvedValueOnce(false)
   fireEvent.click(screen.getByRole('button',{name:'Restore'}))
   await settle(()=>m.confirmNewer.mock.calls.length>1)
   expect(m.confirmNewer.mock.calls).toEqual([['1','2'],['1','3']])
   await advance(2_000)
   expect(saves()).toBe(0);expect(journal.discardRecovered).not.toHaveBeenCalled()
+ })
+ it('counts the answer when the reader moved to a newer version while the question was open',async()=>{
+  leaseNow=vacant;docVersion='2';const row=kept();m.peek.mockResolvedValue([row]);journal.recovery.mockResolvedValue([row])
+  show()
+  await settle(()=>Boolean(screen.queryByRole('button',{name:'Restore'})))
+  actionNow=leaseByAction
+  let answer!:(yes:boolean)=>void
+  m.confirmNewer.mockImplementationOnce(()=>new Promise<boolean>(resolve=>{answer=resolve})).mockResolvedValueOnce(true)
+  fireEvent.click(screen.getByRole('button',{name:'Restore'}))
+  await settle(()=>m.confirmNewer.mock.calls.length>0)
+  // Somebody saves; the lease event makes the reader open the new version behind the question.
+  const readers=m.port.mock.calls.length
+  docVersion='3';server.push('lease',vacant())
+  await settle(()=>m.port.mock.calls.length>readers);await advance(500)
+  expect(m.port.mock.calls.length).toBeGreaterThan(readers)
+  await act(async()=>{answer(true)})
+  await settle(()=>saves()>0&&journal.discardRecovered.mock.calls.length>0)
+  expect(m.confirmNewer.mock.calls).toEqual([['1','2'],['1','3']])
+  expect(saves()).toBe(1);expect(journal.discardRecovered).toHaveBeenCalledWith(row)
+ })
+ it('does not ask again, and saves nothing, when giving the edit access back was not confirmed',async()=>{
+  leaseNow=vacant;docVersion='2';const row=kept();m.peek.mockResolvedValue([row]);journal.recovery.mockResolvedValue([row])
+  show()
+  await settle(()=>Boolean(screen.queryByRole('button',{name:'Restore'})))
+  // The server still names this editor as the holder after the release.
+  actionNow=()=>{leaseNow=mineLease;return json(mineLease())}
+  m.confirmNewer.mockImplementationOnce(async()=>{docVersion='3';return true})
+  fireEvent.click(screen.getByRole('button',{name:'Restore'}))
+  await settle(()=>Boolean(screen.queryByText(/Editing could not be released with confirmation/)))
+  expect(screen.getByText(/Editing could not be released with confirmation/)).toBeInTheDocument()
+  expect(m.confirmNewer).toHaveBeenCalledOnce();expect(saves()).toBe(0);expect(journal.discardRecovered).not.toHaveBeenCalled()
  })
 })
 describe('a lost network',()=>{
