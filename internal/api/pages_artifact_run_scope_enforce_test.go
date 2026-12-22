@@ -47,6 +47,12 @@ func newRunScopeRig(t *testing.T, setup ...func(*artifactPrincipalFixture)) *run
 	}
 }
 
+// tokenFor is the run token of another run of the fixture's agent.
+func (g *runScopeRig) tokenFor(run string) string {
+	return internaltoken.DeriveAgentRunToken(internaltoken.DeriveAgentRunKey("synthetic-artifact-run-scope-master", g.f.a.WorkspaceID, g.f.a.CrewID),
+		g.f.a.WorkspaceID, g.f.a.AgentID, run)
+}
+
 // create seeds a Project artifact through the production human handler.
 func (g *runScopeRig) create(t *testing.T, userID, role, slug string) string {
 	t.Helper()

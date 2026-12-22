@@ -303,6 +303,8 @@ var genColumnOverrides = map[string]any{
 	"journal_chain_checkpoints.removed_json": "[]",
 	// pages: CHECK((owner_user_id IS NOT NULL) <> (owner_crew_id IS NOT NULL)).
 	"pages.owner_crew_id": nil,
+	// page_rule_authors: a rule has a person or an agent as its author, never both.
+	"page_rule_authors.set_by_agent_id": nil,
 	// attachments: exactly one of mission_id / comment_id / chat_id, and
 	// CHECK(length(sha256) = 64).
 	"attachments.comment_id": nil,

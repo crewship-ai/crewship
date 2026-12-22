@@ -231,6 +231,12 @@ WHERE pipeline_id = ? AND version = ?`, pipelineID, version)
 // This preserves auditability: "we tried v3 + v4, neither worked,
 // rolled to v2, fixed forward as v5".
 func (s *Store) Rollback(ctx context.Context, pipelineID string, targetVersion int) (*Pipeline, error) {
+	return s.RollbackAudited(ctx, pipelineID, targetVersion, nil)
+}
+
+// RollbackAudited is Rollback. When it gives a routine without an origin binding
+// the one of the version, restored records that in the same transaction.
+func (s *Store) RollbackAudited(ctx context.Context, pipelineID string, targetVersion int, restored func(tx *sql.Tx, origin string) error) (*Pipeline, error) {
 	target, err := s.GetVersion(ctx, pipelineID, targetVersion)
 	if err != nil {
 		return nil, fmt.Errorf("Rollback: load target: %w", err)
@@ -257,6 +263,15 @@ WHERE id = ? AND deleted_at IS NULL`,
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
 		return nil, ErrNotFound
+	}
+	origin, err := rollbackOrigin(ctx, tx, pipelineID, target.ChatOriginID)
+	if err != nil {
+		return nil, fmt.Errorf("Rollback: routine origin: %w", err)
+	}
+	if origin != "" && restored != nil {
+		if err := restored(tx, origin); err != nil {
+			return nil, fmt.Errorf("Rollback: audit origin: %w", err)
+		}
 	}
 	if err := tx.Commit(); err != nil {
 		return nil, fmt.Errorf("Rollback: commit: %w", err)

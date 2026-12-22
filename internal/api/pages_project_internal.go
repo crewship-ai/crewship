@@ -20,8 +20,11 @@ type projectAgent struct {
 	CrewID      string `json:"crew_id"`
 	AgentID     string `json:"agent_id"`
 	OwnerCrewID string `json:"owner_crew_id"`
-	// runs are the live runs people started; never part of the stored author.
+	// runs are the agent's live runs that may be calling; never part of the
+	// stored author.
 	runs []projectAgentRun
+	// run is the calling run when its token names one, else empty.
+	run string
 }
 
 func projectAgentFrom(ctx context.Context) *projectAgent {
@@ -34,7 +37,13 @@ func projectAuthor(r *http.Request) (user, label, encoded string) {
 		return "", "crew/" + a.CrewID + " agent/" + a.AgentID, string(b)
 	}
 	if u := UserFromContext(r.Context()); u != nil {
-		b, _ := json.Marshal(map[string]string{"user_id": u.ID})
+		actor := map[string]any{"user_id": u.ID}
+		if r.Context().Value(ctxTokenScopes) != nil {
+			// The rules this save adds are not its person's beyond these scopes
+			// (draftRuleAuthors). [] is a token with no scope at all.
+			actor["token_scopes"] = TokenScopesFromContext(r.Context())
+		}
+		b, _ := json.Marshal(actor)
 		return u.ID, u.ID, string(b)
 	}
 	return "", "", "{}"
@@ -53,6 +62,8 @@ type projectToolRequest struct {
 	Path             string              `json:"path,omitempty" yaml:"path,omitempty"`
 	BuildID          string              `json:"build_id,omitempty" yaml:"build_id,omitempty"`
 	Definition       *pages.Document     `json:"definition,omitempty" yaml:"definition,omitempty"`
+	// ApproveRules is refused: only a person approves a rule.
+	ApproveRules any `json:"approve_rules,omitempty" yaml:"approve_rules,omitempty"`
 }
 
 // InternalProject is draft-only. Its private principal is minted only after the
@@ -66,6 +77,10 @@ func (h *PageHandler) InternalProject(w http.ResponseWriter, r *http.Request) {
 	var req projectToolRequest
 	if err := pages.DecodeProjectJSON(raw, &req); err != nil || req.WorkspaceID == "" || req.Slug == "" || req.AgentID == "" {
 		replyError(w, 400, "workspace, Page slug and acting agent are required")
+		return
+	}
+	if req.ApproveRules != nil {
+		replyError(w, http.StatusForbidden, pageRuleApprovalForPeople)
 		return
 	}
 	switch req.Operation {
@@ -89,7 +104,7 @@ func (h *PageHandler) InternalProject(w http.ResponseWriter, r *http.Request) {
 		replyError(w, 400, "crew_id is required")
 		return
 	}
-	if !h.assertAuthorAgentInCrewPages(w, r, req.WorkspaceID, req.CrewID, req.AgentID) {
+	if !h.assertAuthorAgentInCrewPages(w, r, "project "+req.Operation, req.WorkspaceID, req.CrewID, req.AgentID) {
 		return
 	}
 	actor := &projectAgent{WorkspaceID: req.WorkspaceID, CrewID: req.CrewID, AgentID: req.AgentID, OwnerCrewID: req.CrewID}
@@ -104,18 +119,26 @@ func (h *PageHandler) InternalProject(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	run := h.projectAgentCallingRun(r, req.WorkspaceID, req.CrewID, req.AgentID)
+	run, ok := h.projectAgentCallingRun(w, r, req.WorkspaceID, req.CrewID, req.AgentID)
+	if !ok {
+		return
+	}
+	actor.run = run
 	asking, err := h.pageQuestionLive(r.Context(), req.WorkspaceID, req.CrewID, req.AgentID, run, rec.ID)
 	if err != nil {
 		replyInternalError(w, h.logger, "resolve page question", err)
 		return
 	}
 	if asking {
-		replyCode(w, http.StatusForbidden, "question_read_only", pageQuestionSourceText)
+		h.replyAgentCallRefused(r.Context(), w, pageQuestionSourceRefusal, "project "+req.Operation, req.WorkspaceID, req.CrewID, req.AgentID)
 		return
 	}
 	if actor.runs, err = h.projectAgentRuns(r.Context(), req.WorkspaceID, req.AgentID, run); err != nil {
 		replyInternalError(w, h.logger, "resolve the people a Page project call works for", err)
+		return
+	}
+	if len(actor.runs) == 0 {
+		h.replyAgentCallRefused(r.Context(), w, &pagePushRefusal{code: errCodeNoLiveRun, reason: pageNoLiveRunText}, "project "+req.Operation, req.WorkspaceID, req.CrewID, req.AgentID)
 		return
 	}
 	access := "read"

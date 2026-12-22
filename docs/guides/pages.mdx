@@ -469,7 +469,7 @@ This is the part people get wrong, so it is a table rather than a sentence.
 |---|---|
 | `curl` and `jq` in the image | the `crewship` CLI — it is not installed, so `crewship page set` is out |
 | `$CREWSHIP_AGENT_TOKEN` and a sidecar on `127.0.0.1:9119` | any credential that reaches the public API |
-| one push per invocation, whenever the agent runs | `cron` — nothing inside the container schedules anything |
+| one push per invocation, while the agent has a run in progress | `cron` — nothing inside the container schedules anything |
 | whatever the agent writes during its own run | a channel that provisions a producer *script file* into the container; Pages provides none |
 
 The consequence: **a container is not where you put a polling producer.** If a
@@ -592,6 +592,9 @@ A panel that has never received anything is not an incident on the day it is
 authored. It becomes one once it has existed for longer than its own SLA and
 still has nothing: a producer that was never wired up is exactly the silent
 failure this section exists to catch.
+
+Setting `on_failure` needs the right to create issues; see
+[Who may set a rule](#who-may-set-a-rule).
 
 **Every panel footer carries provenance** — the producer, the timestamp, and the
 run id *when a routine pushed it* (a CLI, sidecar or webhook push has no run
@@ -755,6 +758,47 @@ otherwise be a declaration that is stored, believed and never acts:
   `refresh: on:wake` is refused on a page with no gate on it. Re-declare it
   after importing, or apply the page from a manifest, which does carry it.
 </Note>
+
+### Who may set a rule
+
+`wake:` and `on_failure:` create issues and `refresh:` runs a routine, so adding
+or changing one takes the right to do that yourself: `issue.create` or
+`routine.run`, which workspace managers and admins have. You can edit the rest
+of the page, and remove a rule, without it.
+
+A rule acts for the person who set it. While they are suspended, or after they
+leave or lose the right, it does nothing, and the page's owner (for a crew's page,
+the crew's managers) gets an inbox message with the reason. An `on_failure` that
+was held does not catch up on a failure already reported; it acts at the next one.
+
+A rule that is on hold is listed at the top of the page's panels in the editor:
+which panel it is on, what it does, why it waits and which crew or public link it
+reaches. The page itself shows people who may edit it a notice with a link there.
+Choose **Allow** to turn it on; from then on it acts with your rights. If you may
+not set that rule, you see who can. In the CLI:
+
+```bash
+crewship page rule list flotila
+crewship page rule approve flotila --panel sluzby --hash 5f0c...
+```
+
+Saving the page does not turn on a rule that is on hold, also not when you edit
+it: the edited rule waits for **Allow** with its new content. A rollback turns
+nothing on either: a rule it brings back waits too. A command-line token acts as
+the person it belongs to, so an approval made with it is recorded as theirs. A
+token limited to scopes needs `workspace:admin` for `refresh` and `public`, and
+`crews:write` for `wake` and `on_failure`.
+
+When an agent or a routine builds a page, its rules (and `public: true`) always
+wait for **Allow**, whoever asked for the page. The page's owner gets a message
+at once, and the agent is told so it can tell you. The same goes for a rule an
+agent wrote into a custom application's draft: the review lists it before you
+publish, and a rule you do not allow there is published on hold.
+
+Rules on older pages act for the person who first added them. If the page's
+retained history no longer shows who that was, the rule waits for **Allow**.
+Rules an agent saved before the upgrade keep acting while the agent is in the crew
+that owns the page and that crew may save pages on its own.
 
 ## Actions — the interactive half
 
@@ -1133,7 +1177,17 @@ declared producer for a panel may push its payload — see
 [`crewship page set`](/cli/page#crewship-page-set). For a `script` or `webhook`
 panel, the page's owner may push by hand too. Anyone else, a workspace ADMIN or
 OWNER included, needs a `produce` grant to push by hand or to issue a webhook
-for the panel. Webhooks an administrator issued earlier keep working.
+for the panel. The webhook needs the same each time it is called: when the
+person who issued it loses the grant or the page, it stops writing. Webhooks
+issued before the update that brought this rule keep working through their
+issuer's ADMIN or OWNER role; issue a new one to put them under the rule.
+
+An agent pushes from its own crew while one of its runs is in progress. After
+the run, nothing is stored. A script the agent left behind usually gets the
+refusal inside the crew's container, so only the script sees it, and the panel
+goes stale by its SLA. To update a panel on a schedule, use a routine or a page
+webhook. When such a push does reach the server, the page's owner gets one inbox
+message for that panel.
 
 ### Only the owner delegates Edit to an agent
 
@@ -1307,7 +1361,11 @@ Six rules govern it:
    response is built — not merely hidden in CSS.
 2. **Opt-in per panel, not per page.** Publishing a page only publishes the
    panels an author explicitly marked `public: true`. The default is deny;
-   publishing is never a bulk action over panels nobody has looked at.
+   publishing is never a bulk action over panels nobody has looked at. Only
+   someone who may create the link can mark a panel public, or change the
+   owner, producer or schema of a public one. The panel leaves the link when
+   that person can no longer publish the page, and stays through edits by
+   others that do not touch it.
 3. **Only a human publishes.** An agent can build the page, but it cannot
    make it public, and it cannot add a panel to an already-public page
    without a human separately marking that panel public too. "Public" is the

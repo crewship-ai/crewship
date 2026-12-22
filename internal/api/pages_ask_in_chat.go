@@ -16,6 +16,7 @@ import (
 	"github.com/crewship-ai/crewship/internal/craftagent"
 	"github.com/crewship-ai/crewship/internal/craftapps"
 	"github.com/crewship-ai/crewship/internal/featureflags"
+	"github.com/crewship-ai/crewship/internal/runauthority"
 	"github.com/crewship-ai/crewship/internal/tsformat"
 )
 
@@ -436,10 +437,10 @@ func (h *PageHandler) questionToolPayload(ctx context.Context, a *artifactRunAut
 
 // pageQuestionLive: a live run of this agent answers a question about the
 // page, or does work that came from such an answer, so the agent does not
-// write it now. An empty agent stands for any agent of the crew. The panel
-// route carries no run identity, so there this holds for everything the agent
-// does meanwhile. run is the calling run when its token proved it: work handed
-// on from a question then holds only itself, not the agent's other work.
+// write it now. An empty agent stands for any agent of the crew. run is
+// the calling run when its token proved it: work handed on from a question then
+// holds only itself, not the agent's other work. Without one this holds for
+// everything the agent does meanwhile.
 func (h *PageHandler) pageQuestionLive(ctx context.Context, workspace, crew, agent, run, page string) (bool, error) {
 	agent, crew = strings.TrimSpace(agent), strings.TrimSpace(crew)
 	if agent == "" && crew == "" {
@@ -448,25 +449,44 @@ func (h *PageHandler) pageQuestionLive(ctx context.Context, workspace, crew, age
 	var live bool
 	args := []any{workspace, page, craftMessageDocumentOpen, agent, agent, agent, crew, int64(pageQuestionRunMargin / time.Second)}
 	q := h.pageAuthReader(ctx)
-	if err := q.QueryRowContext(ctx, pageQuestionLiveSQL, args...).Scan(&live); err != nil || live {
-		return live, err
+	for _, of := range []func(string) string{pageQuestionOfMessage, pageQuestionOfDeletedMessage} {
+		if err := q.QueryRowContext(ctx, of(pageQuestionLiveSQL), args...).Scan(&live); err != nil || live {
+			return live, err
+		}
+		if err := q.QueryRowContext(ctx, of(pageQuestionHandedOnSQL), append(args, run)...).Scan(&live); err != nil || live {
+			return live, err
+		}
 	}
-	err := q.QueryRowContext(ctx, pageQuestionHandedOnSQL, append(args, run)...).Scan(&live)
-	return live, err
+	return false, nil
+}
+
+// The question queries read the message's own record. When the message is
+// deleted, its record moves to page_question_holds, which has the same columns,
+// so that the work it started stays held.
+func pageQuestionOfMessage(query string) string { return query }
+
+func pageQuestionOfDeletedMessage(query string) string {
+	return strings.ReplaceAll(query, "craft_agent_message_documents", "page_question_holds")
 }
 
 // pageQuestionRoutine: the routine run that makes this call came from a
-// question about the page. Such a routine does not write the page, even as its
-// panel's producer. origin is what the host sent with the call; a nested
-// routine has no row of its own to read it from.
+// question about the page, or the version it runs did. Such a routine does not
+// write the page, even as its panel's producer. origin is what the host sent
+// with the call; a nested routine has no row of its own to read it from.
 func (h *PageHandler) pageQuestionRoutine(ctx context.Context, workspace, origin, run, page string) (bool, error) {
 	var asked bool
-	err := h.pageAuthReader(ctx).QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM execution_origins o
- JOIN craft_agent_message_documents d ON `+pageQuestionOriginSQL+`
- WHERE o.workspace_id=?1 AND o.id IN (?4,(SELECT p.chat_origin_id FROM pipeline_runs p WHERE p.id=?5 AND p.workspace_id=?1)))`,
-		workspace, page, craftMessageDocumentOpen, origin, strings.TrimSpace(run)).Scan(&asked)
-	return asked, err
+	for _, of := range []func(string) string{pageQuestionOfMessage, pageQuestionOfDeletedMessage} {
+		if err := h.pageAuthReader(ctx).QueryRowContext(ctx, of(pageQuestionRoutineSQL),
+			workspace, page, craftMessageDocumentOpen, origin, strings.TrimSpace(run)).Scan(&asked); err != nil || asked {
+			return asked, err
+		}
+	}
+	return false, nil
 }
+
+const pageQuestionRoutineSQL = `SELECT EXISTS(SELECT 1 FROM execution_origins o
+ ` + pageQuestionOriginJoinSQL + `
+ WHERE o.workspace_id=?1 AND o.id IN (?4,(SELECT p.chat_origin_id FROM pipeline_runs p WHERE p.id=?5 AND p.workspace_id=?1)))`
 
 // pageQuestionLiveSQL starts from the page's questions (CROSS JOIN keeps that
 // order) and finds each one's run through idx_journal_run_started_chat. The
@@ -475,7 +495,8 @@ func (h *PageHandler) pageQuestionRoutine(ctx context.Context, workspace, origin
 // keep the index from being searched. So a
 // page nobody asked about costs one index probe however long the journal is.
 // json_valid is that index's own guard: a damaged entry is not in it. A run
-// whose end was never recorded holds the page only as long as the agent may
+// whose end was never recorded holds the page until the end it was given when it
+// started (agent_run_ends), or, without that, only as long as the agent may
 // run: its own timeout (30 minutes when it has none) and the margin.
 const pageQuestionLiveSQL = `SELECT EXISTS(SELECT 1 FROM craft_agent_message_documents d
  CROSS JOIN journal_entries s INDEXED BY idx_journal_run_started_chat
@@ -487,7 +508,8 @@ const pageQuestionLiveSQL = `SELECT EXISTS(SELECT 1 FROM craft_agent_message_doc
 
 // pageQuestionRunSQL: s is a live run of the agent (or crew) that is asked for.
 const pageQuestionRunSQL = `((?4<>'' AND s.agent_id=?5) OR (?6='' AND s.crew_id=?7))
-  AND unixepoch(s.ts) + ?8 + COALESCE((SELECT NULLIF(MAX(a.timeout_seconds,0),0) FROM agents a WHERE a.id=s.agent_id),1800) >= unixepoch('now')
+  AND COALESCE((SELECT unixepoch(n.ends_at) FROM agent_run_ends n WHERE n.run_id=s.trace_id AND n.workspace_id=s.workspace_id),
+   unixepoch(s.ts) + ?8 + COALESCE((SELECT NULLIF(MAX(a.timeout_seconds,0),0) FROM agents a WHERE a.id=s.agent_id),1800)) >= unixepoch('now')
   AND NOT EXISTS(SELECT 1 FROM journal_entries e WHERE e.trace_id=s.trace_id AND e.workspace_id=s.workspace_id
    AND e.entry_type IN ('run.completed','run.failed','run.cancelled','run.timeout','run.recovered_stop'))`
 
@@ -495,9 +517,11 @@ const pageQuestionRunSQL = `((?4<>'' AND s.agent_id=?5) OR (?6='' AND s.crew_id=
 // worked on.
 const pageQuestionNotAttachedSQL = `NOT EXISTS(SELECT 1 FROM artifact_message_refs r WHERE r.message_id=d.message_id AND r.workspace_id=d.workspace_id AND r.page_id=d.page_id)`
 
-// pageQuestionOriginSQL: d is the question about the page that work with
-// origin o came from. An origin is kept through every further handover.
-const pageQuestionOriginSQL = `d.message_id=o.trigger_message_id AND d.workspace_id=o.workspace_id AND d.chat_id=o.chat_id
+// pageQuestionOriginJoinSQL: d is the question about the page that work with
+// origin o came from, or that the routine doing it was saved from. An origin is
+// kept through every further handover.
+const pageQuestionOriginJoinSQL = runauthority.OriginSourcesJoinSQL + `
+ CROSS JOIN craft_agent_message_documents d ON d.message_id=q.trigger_message_id AND d.workspace_id=q.workspace_id AND d.chat_id=q.chat_id
   AND d.page_id=?2 AND d.source=?3 AND ` + pageQuestionNotAttachedSQL
 
 // pageQuestionHandedOnSQL finds live work that came from a question about the
@@ -509,9 +533,10 @@ const pageQuestionHandedOnSQL = `SELECT EXISTS(SELECT 1 FROM
   (SELECT 1 FROM craft_agent_message_documents WHERE page_id=?2 AND workspace_id=?1 AND source=?3 LIMIT 1) asked
  CROSS JOIN journal_entries s INDEXED BY idx_journal_ws_type_ts
  CROSS JOIN execution_origins o ON o.id=CASE WHEN json_valid(s.payload) THEN json_extract(s.payload,'$.chat_origin_id') END AND o.workspace_id=s.workspace_id
- CROSS JOIN craft_agent_message_documents d ON ` + pageQuestionOriginSQL + `
+ ` + pageQuestionOriginJoinSQL + `
  WHERE s.workspace_id=?1 AND s.entry_type='run.started'
-  AND s.ts>=strftime('%Y-%m-%dT%H:%M:%S','now','-'||(?8+(SELECT MAX(1800,COALESCE(MAX(timeout_seconds),0)) FROM agents WHERE workspace_id=?1))||' seconds')
+  AND s.ts>=MIN(strftime('%Y-%m-%dT%H:%M:%S','now','-'||(?8+(SELECT MAX(1800,COALESCE(MAX(timeout_seconds),0)) FROM agents WHERE workspace_id=?1))||' seconds'),
+   COALESCE((SELECT MIN(j.ts) FROM agent_run_ends n CROSS JOIN journal_entries j INDEXED BY idx_journal_ws_trace ON j.workspace_id=n.workspace_id AND j.trace_id=n.run_id AND j.entry_type='run.started' WHERE n.workspace_id=?1 AND n.ends_at>=strftime('%Y-%m-%dT%H:%M:%S','now')),'9'))
   AND ` + pageQuestionRunSQL + `
   AND (?9='' OR s.trace_id=?9 OR NOT EXISTS(SELECT 1 FROM journal_entries c WHERE c.trace_id=?9 AND c.workspace_id=?1 AND c.agent_id=?4 AND c.entry_type='run.started'
    AND NOT EXISTS(SELECT 1 FROM journal_entries e WHERE e.trace_id=c.trace_id AND e.workspace_id=c.workspace_id

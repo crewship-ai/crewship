@@ -943,6 +943,10 @@ func (h *InternalIssueHandler) UpdateStatus(w http.ResponseWriter, r *http.Reque
 				internalError(w, r, h.logger, "insert internal comment", err)
 				return
 			}
+			if err := runauthority.KeepIssueQuestion(r.Context(), tx, missionID, req.WorkspaceID, originID); err != nil {
+				internalError(w, r, h.logger, "keep issue origin", err)
+				return
+			}
 		}
 
 		// Labels are a full REPLACEMENT (matching the public handler), so an
@@ -1119,6 +1123,10 @@ func (h *InternalIssueHandler) CreateComment(w http.ResponseWriter, r *http.Requ
 		commentID, missionID, authorType, authorID, req.Body, now, now, originID)
 	if err != nil {
 		internalError(w, r, h.logger, "insert comment", err)
+		return
+	}
+	if err := runauthority.KeepIssueQuestion(r.Context(), tx, missionID, req.WorkspaceID, originID); err != nil {
+		internalError(w, r, h.logger, "keep issue origin", err)
 		return
 	}
 

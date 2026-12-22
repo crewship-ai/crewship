@@ -7,6 +7,7 @@ import type { PanelState } from "@/components/features/pages/panels/types"
 import { cn } from "@/lib/utils"
 import { PageApplicationView } from "@/components/features/pages/page-application"
 import { PageView } from "@/components/features/pages/page-view"
+import { PageRulesWaiting } from "@/components/features/pages/page-rules-on-hold"
 import { ArtifactHeader, ArtifactTool, useArtifactFrame, useFrameMenu } from "./frame"
 import { usePreviewSize } from "./kinds/app/app-view"
 import type { FrameStatus } from "./frame/status"
@@ -54,6 +55,7 @@ export function ArtifactPageContent({ workspaceId, pageId, onBack, onReport }: {
   const loaded = detail.page && !detail.loading && !detail.error && !detail.accessDenied
   return <div className="relative flex min-h-[520px] flex-1 flex-col overflow-hidden">
     <div className={cn("flex min-h-0 flex-1 flex-col", running && "items-center")}>
+      {loaded && <PageRulesWaiting page={detail.raw} />}
       <div ref={stage} data-app-frame={running ? "" : undefined} style={running ? size.style : undefined}
         className={cn("flex min-h-0 w-full flex-1 flex-col overflow-hidden", running && !phone && size.device !== "desktop" && "border-x")}>
         {loaded ? <PageApplicationView workspaceId={workspaceId} slug={slug} page={detail.raw} fallback={view} onAvailableChange={setRunning} /> : view}

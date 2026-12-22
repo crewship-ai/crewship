@@ -82,7 +82,10 @@ type pageWebhookBinding struct {
 	Slug        string
 	WorkspaceID string
 	IssuerID    string
-	Name        string
+	// IssuerRoleCounts: issued before a workspace role stopped being enough to
+	// write a panel, so an ADMIN's or OWNER's role still carries it.
+	IssuerRoleCounts bool
+	Name             string
 }
 
 // resolvePageWebhookToken maps a presented token to its binding, or
@@ -101,15 +104,15 @@ func (h *PageHandler) resolvePageWebhookToken(ctx context.Context, token string)
 	}
 	var b pageWebhookBinding
 	var stored string
-	err := h.db.QueryRowContext(ctx, `
+	err := h.pageAuthReader(ctx).QueryRowContext(ctx, `
 		SELECT wh.id, wh.token_hash, COALESCE(wh.name, ''), wh.created_by_user_id,
-		       pp.id, pg.id, pg.slug, pg.workspace_id
+		       pp.id, pg.id, pg.slug, pg.workspace_id, wh.issuer_role_counts
 		FROM page_webhooks wh
 		JOIN page_panels pp ON pp.id = wh.panel_id
 		JOIN pages pg ON pg.id = pp.page_id
 		WHERE wh.token_hash = ? AND wh.revoked_at IS NULL`, digest).Scan(
 		&b.WebhookID, &stored, &b.Name, &b.IssuerID,
-		&b.PanelRowID, &b.PageID, &b.Slug, &b.WorkspaceID)
+		&b.PanelRowID, &b.PageID, &b.Slug, &b.WorkspaceID, &b.IssuerRoleCounts)
 	if err != nil {
 		return nil, err
 	}
@@ -176,7 +179,10 @@ func (h *PageHandler) FireWebhook(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// §7.1b's use-time narrowing, and the whole of this endpoint's authority.
-	if allowed, reason := h.webhookIssuerMayProduce(r.Context(), bind, rec, panel); !allowed {
+	if allowed, reason, err := h.webhookIssuerMayProduce(r.Context(), bind, rec, panel); err != nil {
+		replyInternalError(w, h.logger, "authorize webhook push", err)
+		return
+	} else if !allowed {
 		h.reportUnauthorisedWebhookPush(r, bind, rec, panel, reason)
 		replyError(w, http.StatusForbidden, reason)
 		return
@@ -246,6 +252,18 @@ func (h *PageHandler) FireWebhook(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer func() { _ = tx.Rollback() }()
+	if refusal, err := h.webhookPushLive(r.Context(), tx, token, bind, rec, panel); errors.Is(err, sql.ErrNoRows) {
+		pageWebhookNotFound(w)
+		return
+	} else if err != nil {
+		h.replyPagePushUnread(w, tx, err)
+		return
+	} else if refusal != nil {
+		_ = tx.Rollback()
+		h.reportUnauthorisedWebhookPush(r, bind, rec, panel, refusal.reason)
+		replyError(w, http.StatusForbidden, refusal.reason)
+		return
+	}
 
 	var seq int64
 	if err := tx.QueryRowContext(r.Context(),
@@ -359,46 +377,43 @@ func pageWebhookNotFound(w http.ResponseWriter) {
 //
 // Two questions, in order:
 //
-//  1. IS THE ISSUER STILL A MEMBER OF THIS WORKSPACE? On the CLI path this is
-//     guaranteed by RequireWorkspace before any handler runs; here there is no
+//  1. IS THE ISSUER STILL AN ACTIVE MEMBER OF THIS WORKSPACE? Not suspended,
+//     not restricted, not gone (liveContentHumanRole). On the CLI path this is
+//     guaranteed by the auth middleware before any handler runs; here there is no
 //     middleware and no session, so it has to be asked explicitly. Missing it
 //     would mean a token minted by somebody who has since left the company
 //     keeps writing — which is the single most likely way this feature could
 //     become a back door.
 //
-//  2. COULD THEY PUSH THIS PANEL THEMSELVES? Asked through mayProduce, the same
-//     function `crewship page set` goes through, with the issuer's CURRENT
-//     workspace role. So the token narrows when a produce grant is withdrawn,
-//     when the issuer leaves the page's owner crew, when they are demoted out
-//     of ADMIN, or when the panel's declared producer changes to a routine —
+//  2. COULD THEY PUSH THIS PANEL THEMSELVES? Asked through mayProduceByHand,
+//     the same function `crewship page set` goes through; a workspace role is
+//     not enough. A webhook issued before that rule (IssuerRoleCounts) keeps
+//     working through its issuer's CURRENT role. So the token narrows when a
+//     produce grant is withdrawn, when the issuer leaves the page's owner
+//     crew, or when the panel's declared producer changes to a routine —
 //     none of which needs a sweep, a cache invalidation, or anybody remembering
 //     that a token exists.
 func (h *PageHandler) webhookIssuerMayProduce(ctx context.Context, bind *pageWebhookBinding,
-	rec *pageRecord, panel *panelRecord) (bool, string) {
-	var role string
-	err := h.db.QueryRowContext(ctx,
-		`SELECT role FROM workspace_members WHERE workspace_id = ? AND user_id = ?`,
-		bind.WorkspaceID, bind.IssuerID).Scan(&role)
+	rec *pageRecord, panel *panelRecord) (bool, string, error) {
+	role, err := h.liveContentHumanRole(ctx, bind.WorkspaceID, bind.IssuerID)
 	if errors.Is(err, sql.ErrNoRows) {
-		return false, "the human who issued this webhook is no longer a member of this workspace, " +
+		return false, "the human who issued this webhook is suspended or no longer a member of this workspace, " +
 			"so the token holds nothing (§7.1b: a delegated authority is evaluated against its issuer's own rights at use time); " +
-			"ask a current member to issue a new one"
+			"ask a current member to issue a new one", nil
 	}
 	if err != nil {
-		// A permission check that could not read its own state has established
-		// nothing. Fail closed, and say so as a refusal the sender can report
-		// rather than as an accepted write.
-		if h.logger != nil {
-			h.logger.Warn("pages: could not read the webhook issuer's standing",
-				"webhook_id", bind.WebhookID, "error", err)
-		}
-		return false, "the issuing human's standing could not be read, so this push is refused"
+		return false, "", fmt.Errorf("read the webhook issuer's standing: %w", err)
 	}
-	allowed, reason := h.mayProduce(ctx, bind.WorkspaceID, bind.IssuerID, role, rec, panel)
-	if allowed {
-		return true, ""
+	allowed, reason, err := false, "", error(nil)
+	if bind.IssuerRoleCounts {
+		allowed, reason, err = h.mayProduce(ctx, bind.WorkspaceID, bind.IssuerID, role, rec, panel)
+	} else {
+		allowed, reason, err = h.mayProduceByHand(ctx, bind.WorkspaceID, bind.IssuerID, rec, panel)
 	}
-	return false, "this webhook holds exactly what the human who issued it holds, and that is no longer enough: " + reason
+	if err != nil || allowed {
+		return allowed, "", err
+	}
+	return false, "this webhook holds exactly what the human who issued it holds, and that is no longer enough: " + reason, nil
 }
 
 // reportUnauthorisedWebhookPush is §7.1b rule 3 on the inbound path: the

@@ -80,6 +80,8 @@ type pageInternalSaveRequest struct {
 	// FOR — accepted only from the onboarding setup crew, which in exchange
 	// may own nothing itself. See internal_delegated_crew.go.
 	TargetCrewSlug string `json:"target_crew_slug,omitempty"`
+	// ApproveRules is refused: only a person approves a rule.
+	ApproveRules json.RawMessage `json:"approve_rules,omitempty"`
 }
 
 // pageCreateHeldInboxSource is the (kind, source_id) dedup key for a held
@@ -104,6 +106,10 @@ func (h *PageHandler) InternalSave(w http.ResponseWriter, r *http.Request) {
 	var req pageInternalSaveRequest
 	if err := json.Unmarshal(raw, &req); err != nil {
 		replyError(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	if req.ApproveRules != nil {
+		replyError(w, http.StatusForbidden, pageRuleApprovalForPeople)
 		return
 	}
 	req.WorkspaceID = strings.TrimSpace(req.WorkspaceID)
@@ -158,7 +164,11 @@ func (h *PageHandler) InternalSave(w http.ResponseWriter, r *http.Request) {
 	// With the modes on, the run's own bookkeeping records the creation.
 	var makers []projectAgentRun
 	makerAgent := req.AgentID
-	if id := h.projectAgentCallingRun(r, req.WorkspaceID, actorCrewID, makerAgent); run == nil && id != "" {
+	id, ok := h.projectAgentCallingRun(w, r, req.WorkspaceID, actorCrewID, makerAgent)
+	if !ok {
+		return
+	}
+	if run == nil && id != "" {
 		var err error
 		if makers, err = h.projectAgentRuns(r.Context(), req.WorkspaceID, makerAgent, id); err != nil {
 			replyInternalError(w, h.logger, "resolve who a page is made for", err)
@@ -174,7 +184,10 @@ func (h *PageHandler) InternalSave(w http.ResponseWriter, r *http.Request) {
 	if req.TargetCrewSlug != "" {
 		req.AgentID = ""
 	}
-	if !h.assertAuthorAgentInCrewPages(w, r, req.WorkspaceID, req.CrewID, req.AgentID) {
+	if !h.assertAuthorAgentInCrewPages(w, r, "save", req.WorkspaceID, req.CrewID, req.AgentID) {
+		return
+	}
+	if !h.requireAgentCallLive(r.Context(), w, req.WorkspaceID, actorCrewID, makerAgent, id) {
 		return
 	}
 
@@ -249,6 +262,12 @@ func (h *PageHandler) InternalSave(w http.ResponseWriter, r *http.Request) {
 	}
 
 	pageID := generateCUID()
+	// Nobody approves the rules of a page an agent or a routine saves, whoever
+	// or whatever started the run: they are stored on hold.
+	rules, ok := h.admitPageRules(w, r, req.WorkspaceID, &pageRecord{ID: pageID, OwnerCrewID: req.CrewID}, "", doc, pageRuleSave{})
+	if !ok {
+		return
+	}
 	now := h.evaluator().Now().UTC().Format(time.RFC3339)
 
 	tx, err := h.db.BeginTx(r.Context(), nil)
@@ -257,6 +276,14 @@ func (h *PageHandler) InternalSave(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer func() { _ = tx.Rollback() }()
+	// Asked again in the transaction that writes: the run may have ended.
+	// It is recorded and answered after the rollback: the journal has its own
+	// connection, and this one holds the write lock.
+	if refusal, err := h.agentCallRefusal(context.WithValue(r.Context(), pageAuthReaderKey{}, tx), req.WorkspaceID, actorCrewID, makerAgent, id); err != nil || refusal != nil {
+		_ = tx.Rollback()
+		h.agentCallMayGoOn(r.Context(), w, refusal, err, req.WorkspaceID, actorCrewID, makerAgent)
+		return
+	}
 
 	// #5317 PR2: with agent access modes on, a crew may create only so many
 	// pages per hour through this sidecar path. The crew is the one the
@@ -312,6 +339,10 @@ func (h *PageHandler) InternalSave(w http.ResponseWriter, r *http.Request) {
 		replyInternalError(w, h.logger, "compile page wake gates", err)
 		return
 	}
+	if err := recordPageRules(r.Context(), tx, pageID, rules, now); err != nil {
+		replyInternalError(w, h.logger, "record page rule authors", err)
+		return
+	}
 	if err := insertPageVersionAuthoredByAgent(r.Context(), tx, pageID, 1, string(specJSON), req.AgentID, now); err != nil {
 		replyInternalError(w, h.logger, "insert page version", err)
 		return
@@ -339,6 +370,7 @@ func (h *PageHandler) InternalSave(w http.ResponseWriter, r *http.Request) {
 	}
 	h.refreshAutomations(r.Context())
 	h.emitPageSpecChanged(r.Context(), req.WorkspaceID, rec, doc, true, pageArrangementFingerprint(doc))
+	held := h.reportPageRulesOnHold(r.Context(), req.WorkspaceID, rec, rules, now)
 	broadcastWorkspaceEvent(h.hub, req.WorkspaceID, "page.updated", map[string]any{"page_id": rec.ID, "slug": rec.Slug})
 
 	// Full autonomy (the only non-held decision this action's matrix cell
@@ -366,7 +398,8 @@ func (h *PageHandler) InternalSave(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 
-	writeJSON(w, http.StatusCreated, h.pageDocument(r.Context(), rec, panels, nil))
+	writeJSON(w, http.StatusCreated, pageInternalSaveResponse{
+		pageWire: h.pageDocument(r.Context(), rec, panels, nil), RulesOnHoldCount: held, RulesOnHoldMessage: pageRulesOnHoldMessage(held)})
 }
 
 // reportHeldPageCreate files the blocking, ADMIN-addressed inbox item a held
@@ -405,7 +438,7 @@ func (h *PageHandler) reportHeldPageCreate(ctx context.Context, req pageInternal
 // handler types (registerInternalPageRoutes's own doc comment gives the
 // same reason: two route groups should not be coupled for a five-line
 // check neither of them owns).
-func (h *PageHandler) assertAuthorAgentInCrewPages(w http.ResponseWriter, r *http.Request, workspaceID, crewID, agentID string) bool {
+func (h *PageHandler) assertAuthorAgentInCrewPages(w http.ResponseWriter, r *http.Request, operation, workspaceID, crewID, agentID string) bool {
 	if agentID == "" {
 		return true
 	}
@@ -414,20 +447,25 @@ func (h *PageHandler) assertAuthorAgentInCrewPages(w http.ResponseWriter, r *htt
 			"agent_id requires crew_id — the authoring agent is resolved in its own crew")
 		return false
 	}
-	var found string
-	err := h.db.QueryRowContext(r.Context(),
-		`SELECT id FROM agents WHERE id = ? AND crew_id = ? AND workspace_id = ? AND deleted_at IS NULL`,
-		agentID, crewID, workspaceID).Scan(&found)
-	if err == sql.ErrNoRows {
-		replyError(w, http.StatusBadRequest, "agent_id does not name an agent in this page's authoring crew")
-		return false
-	}
+	member, err := h.agentInCrew(r.Context(), workspaceID, crewID, agentID)
 	if err != nil {
 		h.logger.Error("page save: resolve author agent", "error", err, "crew", crewID)
 		replyError(w, http.StatusInternalServerError, "Failed to resolve author agent")
 		return false
 	}
-	return true
+	if !member {
+		h.journalAgentCallRefused(r.Context(), errCodeAgentNotInCrew, operation, workspaceID, crewID, agentID)
+		replyError(w, http.StatusBadRequest, "agent_id does not name an agent in this page's authoring crew")
+	}
+	return member
+}
+
+// agentInCrew reports whether agent is a live agent of the crew.
+func (h *PageHandler) agentInCrew(ctx context.Context, workspaceID, crewID, agentID string) (member bool, err error) {
+	err = h.pageAuthReader(ctx).QueryRowContext(ctx,
+		`SELECT EXISTS(SELECT 1 FROM agents WHERE id = ? AND crew_id = ? AND workspace_id = ? AND deleted_at IS NULL)`,
+		agentID, crewID, workspaceID).Scan(&member)
+	return member, err
 }
 
 // insertPageVersionAuthoredByAgent is insertPageVersion's agent-authored

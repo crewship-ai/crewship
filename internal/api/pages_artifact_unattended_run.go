@@ -263,6 +263,12 @@ WHERE p.id=? AND p.workspace_id=? AND p.private_audience=0 AND f.agent_access IN
 		if reach != runReachStanding || !owned {
 			return "", errArtifactProjectAccess
 		}
+		// Work that came from a question about the Page does not write it.
+		if asked, err := h.unattendedRunAsked(ctx, a, rec.ID); err != nil {
+			return "", err
+		} else if asked {
+			return "", errArtifactProjectAccess
+		}
 	}
 	// Every distinct artifact the run reaches counts against the read cap.
 	var seen int
@@ -294,6 +300,20 @@ WHERE p.id=? AND p.workspace_id=? AND p.private_audience=0 AND f.agent_access IN
 		return "", err
 	}
 	return "agent:" + a.AgentID + ":" + a.RunID, nil
+}
+
+// unattendedRunAsked reports whether the run came from a question about the
+// page, through the origin its start was recorded with. A start that cannot be
+// read does not say, and counts as one.
+func (h *PageHandler) unattendedRunAsked(ctx context.Context, a *artifactRunAuthority, page string) (bool, error) {
+	var origin string
+	var unreadable bool
+	err := h.pageAuthReader(ctx).QueryRowContext(ctx, `SELECT COALESCE(MAX(CASE WHEN json_valid(payload) THEN json_extract(payload,'$.chat_origin_id') END),''),COALESCE(MAX(NOT COALESCE(json_valid(payload),0)),0) FROM journal_entries
+ WHERE workspace_id=? AND agent_id=? AND trace_id=? AND entry_type='run.started'`, a.WorkspaceID, a.AgentID, a.RunID).Scan(&origin, &unreadable)
+	if err != nil || unreadable || origin == "" {
+		return unreadable, err
+	}
+	return h.pageQuestionRoutine(ctx, a.WorkspaceID, origin, "", page)
 }
 
 // unattendedStarterMay: a routine a person started also needs that person's own

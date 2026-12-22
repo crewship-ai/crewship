@@ -68,6 +68,8 @@ import { usePageReview } from "@/hooks/use-page-review"
 import { PAGE_STATE_META } from "@/components/features/pages/page-state"
 import { PageAvatar, PageGlyph } from "@/components/features/pages/page-glyph"
 import { IconPickerDialog } from "@/components/ui/icon-picker-dialog"
+import { PageRulesOnHold, rulesStillOnHold } from "@/components/features/pages/page-rules-on-hold"
+import { toast } from "@/lib/toast"
 import { PageEditor } from "@/components/features/pages/page-editor"
 import type { EditorSectionProps } from "@/components/features/pages/editor/section-props"
 import { usePageSave } from "@/components/ui/page-save-bar"
@@ -307,6 +309,8 @@ function PageOwnContent({
         onDirtyChange={onDirtyChange}
       />
 
+      <PageRulesOnHold workspaceId={workspaceId} slug={slug} rules={page?.rules_on_hold} unavailable={page?.rules_on_hold_unavailable} />
+
       <PanelListCard
         workspaceId={workspaceId}
         slug={slug}
@@ -416,7 +420,9 @@ function PageIdentityCard({
       },
     }),
     invalidateKeys: [pagesKeys.detail(workspaceId, slug), pagesKeys.list(workspaceId)],
-    onOk: (_data, v) => {
+    onOk: (data, v) => {
+      const onHold = rulesStillOnHold(data)
+      if (onHold) toast.info(onHold)
       setBaseline(v)
       setForm(v)
       setRefusal(null)

@@ -53,7 +53,6 @@ import (
 	"github.com/crewship-ai/crewship/internal/inbox"
 	"github.com/crewship-ai/crewship/internal/journal"
 	"github.com/crewship-ai/crewship/internal/pages"
-	"github.com/crewship-ai/crewship/internal/runauthority"
 )
 
 // registerInternalPageRoutes mounts the routine write path.
@@ -77,6 +76,8 @@ import (
 // transaction — see pages_data.go.
 func (r *Router) registerInternalPageRoutes(internalAuth func(http.Handler) http.Handler) {
 	p := NewPageHandler(r.db, r.hub, r.logger).SetJournal(r.Journal()).SetInstanceAgents(r.craftNativeHTTPConfig.Policy)
+	// Verifies the agent run token a container's push carries.
+	p.artifactMasterToken = r.internalToken
 	r.mux.Handle("PUT /api/v1/internal/pages/{page}/data",
 		internalAuth(http.HandlerFunc(p.PushDataInternal)))
 }
@@ -180,6 +181,10 @@ func (h *PageHandler) PushDataInternal(w http.ResponseWriter, r *http.Request) {
 	if !assertBoundCrewWorkspaceDB(w, r, h.db, h.logger, &req.CrewID) {
 		return
 	}
+	run, ok := h.pagePushCallingRun(w, r, &req)
+	if !ok {
+		return
+	}
 
 	rec, err := h.loadPage(r.Context(), req.WorkspaceID, slug)
 	if err != nil {
@@ -208,37 +213,16 @@ func (h *PageHandler) PushDataInternal(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// A routine writes as itself, unless a question about this page started it;
-	// an agent answering one, or doing work that came from the answer, does not
-	// write the page, whatever it may otherwise produce.
-	asking, err := h.pageQuestionRoutine(r.Context(), req.WorkspaceID, runauthority.OriginIDFromContext(r.Context()), req.AuthorRunID, rec.ID)
-	if err == nil && !asking {
-		var routine string
-		if routine, err = h.runRoutineSlug(r.Context(), req.WorkspaceID, req.AuthorRunID); err == nil && routine == "" {
-			asking, err = h.pageQuestionLive(r.Context(), req.WorkspaceID, req.CrewID, req.AgentID, "", rec.ID)
-		}
-	}
+	// Who may write this panel without a person. A check that could not read its
+	// own state has established nothing: it fails closed, as a server error
+	// rather than as a 403 the operator would read as "the grant is wrong".
+	refusal, err := h.unattendedPushMay(r.Context(), req, run, rec, panel)
 	if err != nil {
-		replyInternalError(w, h.logger, "resolve page question", err)
-		return
-	}
-	if asking {
-		replyCode(w, http.StatusForbidden, "question_read_only", pageQuestionReadOnlyText)
-		return
-	}
-
-	// §7.1 rule 4 / §7.1b rule 3.
-	allowed, reason, err := h.mayProduceUnattended(r.Context(), req, rec, panel)
-	if err != nil {
-		// A permission check that could not read its own state has not
-		// established anything. Fail closed, and say so as a server error rather
-		// than as a 403 the operator would read as "the grant is wrong".
 		replyInternalError(w, h.logger, "resolve routine produce authority", err)
 		return
 	}
-	if !allowed {
-		h.reportUnauthorisedRoutinePush(r, req, rec, panel, reason)
-		replyError(w, http.StatusForbidden, reason)
+	if refusal != nil {
+		h.replyUnattendedPushRefused(w, r, req, rec, panel, refusal)
 		return
 	}
 
@@ -306,6 +290,19 @@ func (h *PageHandler) PushDataInternal(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer func() { _ = tx.Rollback() }()
+	txCtx, liveRec, livePanel, err := h.pagePushPanel(r.Context(), tx, req.WorkspaceID, rec, panel)
+	if err == nil {
+		refusal, err = h.unattendedPushMay(txCtx, req, run, liveRec, livePanel)
+	}
+	if err != nil {
+		h.replyPagePushUnread(w, tx, err)
+		return
+	}
+	if refusal != nil {
+		_ = tx.Rollback()
+		h.replyUnattendedPushRefused(w, r, req, rec, panel, refusal)
+		return
+	}
 
 	var seq int64
 	if err := tx.QueryRowContext(r.Context(),
@@ -495,12 +492,13 @@ func (h *PageHandler) mayProduceUnattended(ctx context.Context, req internalPage
 	// against the page. Two readings of one invariant do not stay equal; they
 	// drift, and the drift is silent because each side has its own passing
 	// tests. There is one reader now.
-	if agentID := strings.TrimSpace(req.AgentID); agentID != "" &&
-		h.agentMayProduce(ctx, req.WorkspaceID, rec, agentID, panel.PanelID) {
-		return true, "", nil
+	if agentID := strings.TrimSpace(req.AgentID); agentID != "" {
+		if may, err := h.agentMayProduce(ctx, req.WorkspaceID, rec, agentID, panel.PanelID); err != nil || may {
+			return may, "", err
+		}
 	}
-	if h.crewMayProduce(ctx, req.WorkspaceID, rec, req.CrewID, panel.PanelID) {
-		return true, "", nil
+	if may, err := h.crewMayProduce(ctx, req.WorkspaceID, rec, req.CrewID, panel.PanelID); err != nil || may {
+		return may, "", err
 	}
 
 	return false, "panel " + panel.PanelID + " is produced by " + panel.producerRef() +
@@ -518,7 +516,7 @@ func (h *PageHandler) runRoutineSlug(ctx context.Context, wsID, runID string) (s
 		return "", nil
 	}
 	var slug string
-	err := h.db.QueryRowContext(ctx,
+	err := h.pageAuthReader(ctx).QueryRowContext(ctx,
 		`SELECT pipeline_slug FROM pipeline_runs WHERE id = ? AND workspace_id = ?`, runID, wsID).Scan(&slug)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", nil
@@ -536,7 +534,7 @@ func (h *PageHandler) agentSlug(ctx context.Context, wsID, agentID string) (stri
 		return "", nil
 	}
 	var slug string
-	err := h.db.QueryRowContext(ctx,
+	err := h.pageAuthReader(ctx).QueryRowContext(ctx,
 		`SELECT slug FROM agents WHERE id = ? AND workspace_id = ? AND deleted_at IS NULL`,
 		agentID, wsID).Scan(&slug)
 	if errors.Is(err, sql.ErrNoRows) {

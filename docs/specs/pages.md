@@ -187,7 +187,7 @@ Pages takes the monitor behaviour, not the Pushgateway behaviour:
   from *"stale, last value 12:40"* to *"never produced"* — the system forgets a failure instead of
   reporting it, which is the exact dishonesty this section exists to prevent.
 4. **`on_failure: {issue: crew/<slug>}`** opens an issue on the owning crew. A page that quietly
-   stops updating must generate work for a human.
+   stops updating must generate work for a human. Setting it follows §7.1d.
 5. Every panel footer carries provenance: producer, run id, timestamp. Server-attached, not
    producer-claimed.
 
@@ -234,6 +234,9 @@ does journal event → in-memory matcher → coalesced enqueue, with `debounce_s
 `max_per_hour` (default 60) and depth pricing against loops
 (`internal/database/migrations/20260807160000_automations.sql:31-35`). Pages does not build a
 new eventing path; it emits `page.panel.*` journal entries and writes automation rules.
+
+Setting `wake:` or `refresh:` needs the right to do the same thing directly, and the rule acts
+only while the person who set it holds it (§7.1d).
 
 Because unknown journal types are forwarded by design
 (`internal/journal/feed_filter.go:33-35`), `page.*` entries reach the activity feed with no
@@ -311,7 +314,29 @@ the agent made the Page in the same chat or routine run and no person has edited
 it. When the chat that made it cannot be told apart from another live one, it
 does not count. The access is audited as `artifact.agent_run_accessed` with
 reach `crew`. Work handed on to another agent or a routine stays the work of the
-person who asked: the run carries where it came from. A routine a person started
+person who asked: the run carries where it came from. A routine run also carries
+what the version it runs was saved from: if the run or that version, pinned or
+nested ones included, came from a question about a Page, the run and everything
+it starts do not write that Page. This changes nobody's rights. A later save by a
+person, or by an agent from an ordinary message, ends it for the new version,
+and for the same version when its content did not change;
+publishing the draft an agent wrote does not end it for content that came from
+the question. A question about another Page adds to the first one. An agent's save
+that names no run, or a run no person asked for, ends nothing. Going back to a
+version brings back what it was saved from. A schedule made from a question keeps
+the limit until its routine, or the version it is pinned to, is saved again
+outside that question, the routine is rolled back to a version that is from no
+question, or a person sets what the schedule runs; turning it on or off, or an
+agent's edit, does not end it. A one-time start keeps it until a person sets that
+start again. After an administrator cleared a routine's binding, a save without a
+person does not bring such content back. An issue carries the limit too once an
+agent answering such a question hands it off, comments on it, assigns work in it or
+its result is written there, because that text is in the next worker's brief. The
+issue's own rights stay, and a person who starts the issue or hands it to an agent
+ends the limit. An issue without a person's rights gets none from the question: its
+next work is refused, with the reason, until a person starts the issue or hands it
+to an agent. A save of the project source checks
+for such a question again in the transaction that stores it. A routine a person started
 follows that person in each step; the host records them with the step's start.
 In both cases, when that person can no longer be confirmed the
 source stays closed. A run no person asked for keeps the crew's authority.
@@ -774,6 +799,24 @@ owner on 2026-11-13.
    **The token is accounting, not a boundary between agents of one crew:**
    they share the container, so a token can be omitted or borrowed; it only
    makes the per-run limit apply on this path.
+   Whatever the flag says, a container creates a page, pushes a panel or uses
+   the project tool only while the agent has a run in progress: the run its
+   token names or, without a token, any run of that agent. Otherwise the answer
+   is 403 `no_live_run`. The agent must belong to the calling crew (403
+   `agent_not_in_crew`), and a token that does not verify is refused (403
+   `invalid_run_token`), never read as no token. Only a run whose start the host
+   admitted counts. It lasts until its end is recorded, at most until the limit
+   it got when its process started (`agent_run_ends`: the step's or the agent's,
+   without the time spent waiting); a run without that record counts by its
+   agent's limit and 15 minutes. A refusal, also
+   `question_read_only`, is logged and journaled as `page.agent_call_refused`
+   with the code and the kind of call, without the page's name: one entry per
+   agent, kind of call and code in about two hours. For a panel push with no live
+   run the page's owner also gets one inbox message per panel. Both need the call
+   to reach the server: a sidecar that knows the run is over refuses its token
+   itself, and only the caller learns of it. A run without a person works with the crew's authority
+   when the host recorded what started it. A panel push checks this and the
+   producer again in the transaction that stores the data.
 9. **Only a run started by the human's own message carries a human.** A plain
    chat run records its human principal at admission; routine, webhook, cron,
    agent-to-agent and crew-token runs record none. Agent-to-agent and
@@ -961,6 +1004,90 @@ owner on 2026-11-13.
    applies: `crewship audit --action artifact.agent_run_accessed -f json`
    shows the human and the metadata.
 
+### 7.1d Rules that act outside the page
+
+Three panel fields do something outside the page: `refresh:` runs a routine, `wake:` and
+`on_failure:` create an issue in a crew. (`public:` is the fourth declaration with its own right;
+§7.3.2 rule 2 has its terms.) Editing the page is authority over its arrangement; these
+fields also need the right to do the same thing directly.
+
+- **To add or change one**, a person needs what the action itself needs: `routine.run` for a
+  refresh, `issue.create` for an issue (workspace MANAGER and above hold both). This applies to
+  creating and editing a page. The refusal is a 403 that names who can do it. An import activates no
+  rule. A command-line token limited to scopes also needs the scope of the direct action:
+  `workspace:admin` to run a routine or publish, `crews:write` to create an issue. This applies to
+  adding, changing and allowing a rule.
+- **What counts as a change.** For `refresh:`, the event or the routine. For `wake:`, the producer,
+  condition, hold time, crew or `writes`. For `on_failure:`, the producer, SLA or crew. Moving,
+  renaming or restyling a panel is not a change, and neither is removing a rule: anyone who may edit
+  the page may do those.
+- **The rule acts for whoever set its current content**, kept per rule in `page_rule_authors`. A
+  later edit of anything else does not change that person.
+- **The rule is for the crew it was set for.** The spec names a crew by its slug; the crew's id is kept
+  with the author. If the slug means another crew later, the rule is on hold until somebody allows it.
+  For `public:` it is the crew that owns the panel.
+- **When it fires**, that person must still be an active member (not suspended, not restricted) with
+  the right. Otherwise it does not act, and the people who look after the page get one inbox message
+  each with the reason. Allowing the rule, or the person's right returning, ends that stop; a
+  later one is reported again. When the person's standing returns, the rule works again.
+- **What is recorded.** The `page.rule_held` journal entry, which every member can read, says only that
+  a rule of the page is on hold, with the page's id. The panel, the kind of rule, the target and the
+  reason are in the audit log entry of the same name, which workspace admins read.
+- **Who gets the message.** A page's user owner; for a crew's page, each person who may publish it as
+  a manager of that crew; if none of them is an active member, workspace admins (the workspace OWNER
+  for a private page). It names the panel and the target only to someone who may open the panel.
+- **A held `on_failure:` still reports the lapse itself**, but opens no issue for it, also not when
+  the person's standing returns while the panel is still failing. The rule acts at the next lapse,
+  after the panel has recovered once.
+- **A rule on hold is allowed by name.** The page's read lists the rules on hold (`rules_on_hold`) to a
+  caller who may edit the page, on panels they may see: the panel, what the rule does, why it is on
+  hold, who can allow it and a hash of its content. If the list cannot be read, the answer says so with
+  `rules_on_hold_unavailable`. The page itself shows such a caller a short notice with a link to the
+  editor. A person who holds the right allows one with
+  **Allow** in the page editor, `crewship page rule approve`, or `approve_rules` on the PATCH. It then
+  acts for them, and the audit log has a `page.rule_approved` entry with their name; the chained journal has one with
+  the page's id, the kind of rule and its hash, written with the approval or not at all. Without the right
+  the answer is a 403. A rule that has changed since it was listed has another hash, so the answer is a
+  409. Neither saves anything.
+- **A rule that is on hold starts only when it is allowed by name.** Editing its producer, SLA, target or
+  the rule itself keeps it on hold, now with the new content, and the old hash no longer approves it. The
+  same request may name it with the hash of the new content, so a person can edit and allow it in one
+  save. Removing a rule on hold and adding one of the same kind to the same panel in one save is an edit.
+  So is a rule with the same content as one on hold on any other panel, and any new rule of that kind when
+  the save drops or renames the panel of one on hold. A `wake:` gate on hold therefore also holds each gate
+  added or changed on the same panel, until it is allowed or removed in an earlier save. Any other new rule counts as written by the person,
+  so one removed in one save and added again in a later save is theirs. Editing a rule on hold needs the
+  same right as writing it. A save that leaves the rule as it was, a rollback and a publication keep it
+  on hold too.
+- **A command-line token acts as the person it belongs to**, so an approval made with it is recorded as
+  that person's.
+- **Agents and routines approve nothing.** A page one of them saves is created with every such rule,
+  `public:` included, on hold: stored with nobody as its author. This does not depend on who started
+  the run, on its token or on the crew's autonomy level, and no person or crew is worked out from the
+  run. The people who look after the page get the usual message at once, and the answer to the save
+  says how many rules are on hold and what the user has to do. The rule does not start when somebody
+  gains the right later, only when someone who holds it allows it. Agents and routines create pages;
+  they cannot change the definition of an existing one, and a request of theirs that carries
+  `approve_rules` is refused with a 403.
+- **Publishing a project version.** A rule that is not live yet acts for the person who wrote it into
+  the draft, if they may set it. Otherwise it is published on hold, unless the publisher names it in
+  `approve_rules`; the review lists these rules. A person counts as the writer only when each retained
+  revision that introduced the rule is a person's and follows the revision before it: a rule an agent
+  ever wrote into the draft, one the first draft or an import started with, one saved into the draft
+  with a token that lacks the scope, and one brought back from an earlier publication wait. The
+  publisher's token needs the scope too. Editing works as in a save: a rule on hold on the live page, or one
+  in the draft that has no such writer, stays on hold when somebody edits it in the draft.
+- **Rolling a page back** needs no such right. A rule the version brings back is on hold, whoever does
+  it, until somebody allows it.
+- **Rules saved before the author was recorded** act for the author of the page version that
+  introduced them. If an agent saved that version, the rule acts for the agent, while the agent is in the
+  crew that owns the page, also after later saves by anybody: it may run a workspace routine or create an
+  issue in that crew, as long as the crew's autonomy level lets it save pages on its own. No rule saved
+  since acts for an agent. If the version is no longer retained or its author was erased, the rule is
+  held, with the same message.
+
+A refresh is checked when its run is queued. A run already queued is not checked again.
+
 ### 7.2 What this costs
 
 This is greenfield in this repo, and the PRD should not pretend otherwise. Per-resource ACLs are
@@ -1001,7 +1128,14 @@ makes it auditable.
    before serialisation, not hidden in CSS.
 2. **Opt-in per panel, not per page.** Publishing a page publishes only the panels explicitly
    marked `public: true`. Default deny. Publishing must never be a bulk action over panels the
-   author has not looked at.
+   author has not looked at. Marking a panel takes the same authority as
+   creating a link (rule 3); a mark that comes with a rollback or a project version follows §7.1d. The mark covers the panel's owner, producer and schema:
+   changing one of them needs that authority again, or `public` removed. A link shows a panel only
+   while the person who marked it holds the authority and can see the panel. A rename or an edit of
+   something else neither publishes nor unpublishes; who marked the panel is kept as in §7.1d, and
+   is taken over the same way. For a mark older than the retained history, any author of the retained
+   versions that carry it counts, if they hold the authority now. When a mark stops counting, the
+   same people as in §7.1d are told once.
 3. **Only a human publishes.** An agent can build the page; it cannot make it public, and it
    cannot add a panel to an already-public page without that panel being separately marked by a
    human. This is §7.1b rule 1 taken to its conclusion — an agent may not widen reach, and
@@ -1640,7 +1774,11 @@ bound to exactly one panel — so a leaked token can write one panel and nothing
 
 The webhook is a `produce` grant in a different coat, and it obeys every rule that grant does:
 issued only by a human, rate limited per panel, revocable, and every write journalled with the
-token id as the actor.
+token id as the actor. A token works only while its issuer is an active member of the workspace
+(not suspended, not restricted) and may still push the panel by hand, for which a workspace role
+is not enough; tokens issued before migration `20261222140000` keep the role. While the issuer is not active, the
+token list shows it with `live: false`; it is not revoked and works again when their standing
+returns.
 
 ### 10b.5d The Dashboard strip
 

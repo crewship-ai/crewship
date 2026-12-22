@@ -297,6 +297,13 @@ var BackupTableIntent = map[string]ScopedTableIntent{
 	"pages":           IntentInclude,
 	"page_panels":     IntentInclude,
 	"page_versions":   IntentInclude,
+	// page_rule_authors names who each panel rule acts for. Without it a
+	// restored page would have to work that out from its trimmed history.
+	"page_rule_authors": IntentInclude,
+	// page_question_holds says which execution_origins rows are questions about a
+	// page. A routine saved from one must not start writing the page after a
+	// restore (page_question_holds.go adds the questions whose message is kept).
+	"page_question_holds": IntentInclude,
 	// Durable draft metadata and revision audit. Source files live outside
 	// SQLite; until file-phase integration, back up page_projects_path alongside
 	// the DB (docs/prd/pages-apps-v1.md). Never silently drop the metadata.
@@ -385,6 +392,8 @@ var BackupTableIntent = map[string]ScopedTableIntent{
 	// a restore must not hand an old message a document again.
 	"craft_agent_message_documents": IntentExcludeRuntime,
 	"craft_agent_consent_off":       IntentExcludeRuntime,
+	// How long a run on this instance may last; no run survives a restore.
+	"agent_run_ends": IntentExcludeRuntime,
 	// Derived from the transcript by the next run's context build.
 	"chat_context_summaries": IntentExcludeRuntime,
 	"backup_locks":           IntentExcludeOperational,

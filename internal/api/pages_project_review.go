@@ -230,6 +230,9 @@ type reviewSnapshotWire struct {
 	Capabilities       reviewCapabilitiesWire `json:"capabilities"`
 	Blockers           []reviewBlockerWire    `json:"blockers"`
 	InitialPublication bool                   `json:"initial_publication"`
+	// RulesOnHold lists the candidate's rules that would be published on hold
+	// unless the publication approves them.
+	RulesOnHold []pageRuleOnHoldWire `json:"rules_on_hold"`
 }
 
 // Blocker codes, spelled once. The UI shows the message; tests assert the code.
@@ -908,6 +911,11 @@ func (h *PageHandler) ReviewProject(w http.ResponseWriter, r *http.Request) {
 		if row.InCandidate && row.CurrentDigest == nil {
 			blocked(reviewBlockerRoutineUnresolved, fmt.Sprintf("This candidate has an action calling routine %q, which no longer exists in this workspace; publishing is refused until the routine is restored or the action removed.", row.Routine))
 		}
+	}
+
+	if snapshot.RulesOnHold, err = h.reviewRulesOnHold(ctx, ws, rec, liveSpec, candidateSpec, snapshot.Candidate, requested > 0); err != nil {
+		replyInternalError(w, h.logger, "read candidate rules on hold", err)
+		return
 	}
 
 	// One blocker code (the review contract's enum), but a message that names

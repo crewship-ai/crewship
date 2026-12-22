@@ -71,6 +71,8 @@ exception in the other direction: it prints YAML unless you ask for
 | `move <page>... --folder <slug>\|--unfiled` | Move pages into a folder, or out of the ones they are in |
 | `access <slug>` | Who reaches a page, and by which paths |
 | `access --subject <kind>:<ref>` | Which pages a user, crew or agent reaches, and how |
+| `rule list <slug>` | List a page's rules that are on hold and who can allow them |
+| `rule approve <slug> --panel <id> --hash <hash>` | Allow one rule, which then acts with your rights |
 | `webhook create <slug> --panel <id>` | Mint a URL that lets something outside the workspace write one panel |
 | `webhook list <slug>` | List a page's webhook tokens and say which still work |
 | `webhook revoke <slug> --id <id> --yes` | Withdraw one webhook token |
@@ -642,7 +644,8 @@ create-only and `update` never sends it, so a re-apply never moves ownership.
 
 Every save of the document — through this command, the in-app editor, or an
 agent with a `write` grant — becomes a new row in the page's version history.
-See [`page rollback`](#crewship-page-rollback-slug) to undo one. An update
+See [`page rollback`](#crewship-page-rollback-slug) to undo one. No save allows a
+rule that is on hold; see [`page rule`](#crewship-page-rule). An update
 that changes only `--icon` or `--color` is not a save of the document: it
 records no version and leaves the page's `updated_at` where it was.
 
@@ -1483,6 +1486,9 @@ rollback is exactly the dishonesty the [freshness
 contract](/guides/pages#the-freshness-contract) exists to prevent. Up to the
 last 50 versions are kept.
 
+A `refresh:`, `wake:`, `on_failure:` or `public: true` the rollback brings back is
+on hold until somebody [allows it](#crewship-page-rule).
+
 A rollback replaces the whole definition, so it has the same visibility rule as
 [`page update --file`](#crewship-page-update-slug): you must be able to read
 every panel in both the current and the archived definition. A partial reader
@@ -1556,6 +1562,44 @@ crewship page unpublish uzaverka --id cmsq1f8x0000 --yes     # id from `page lin
 Withdraws one link without touching the others. Several links per page is the
 intended shape — revoking the one you sent a supplier does not break the one on
 the wall display.
+
+---
+
+## `crewship page rule`
+
+A panel's `refresh:`, `wake:` and `on_failure:`, and `public: true`, act for the
+person who set them ([who may set a rule](/guides/pages#who-may-set-a-rule)). A
+rule that nobody with the right stands behind is on hold: one an agent or a
+routine saved, one a rollback brought back, or one whose author lost the right.
+
+```bash
+crewship page rule list flotila
+crewship page rule approve flotila --panel sluzby --hash 5f0c1d2e3f405162738495a6b7c8d9e0
+```
+
+### `crewship page rule list <slug>`
+
+`list` shows, for each rule on hold, the panel, what the rule does, why it waits,
+who can allow it and its hash. If the server cannot read the list, the command
+fails instead of reporting no rules. You have to be able to edit the page; a rule on a panel you
+cannot open is not listed.
+
+### `crewship page rule approve <slug>`
+
+`approve` allows one rule. It shows what the rule does and asks before it goes
+ahead. The rule then acts with your rights, and you need the right to do yourself
+what it does; otherwise the answer is a 403 (exit `4`) naming who can. If the
+rule has changed since the list, or is no longer on hold, nothing is approved
+(exit `5`). Editing a rule that is on hold keeps it on hold under a new hash. A
+command-line token acts as the person it belongs to, so an approval made with it
+is recorded as theirs. A token limited to scopes needs `workspace:admin` for
+`refresh` and `public`, or `crews:write` for `wake` and `on_failure`.
+
+| Flag | Purpose |
+|---|---|
+| `--panel <id>` | The panel the rule is on. Required. |
+| `--hash <hash>` | The rule's hash, from `rule list`. Required. |
+| `--yes` | Skip the confirmation prompt. |
 
 ---
 
@@ -2004,6 +2048,7 @@ the first publication. Exact retries return the original receipt.
 | `--expected-definition-digest <sha256>` | | The digest of the Page definition that was reviewed. Omitted, it is read from `review` immediately before publishing. |
 | `--expected-routine-digest <routine>=<sha256>` | | The routine definition behind a `call` action that was reviewed. **Repeatable**, one per routine. Omitted, the set is read from `review`. |
 | `--acknowledge-unavailable-baseline` | | Publish although the live publication's retained source cannot be read back. Never filled in for you; see below. |
+| `--approve-rule <panel>/<rule>/<hash>` | | Allow a rule the review lists in `rules_on_hold`. **Repeatable**. Never filled in for you; see below. |
 
 Publication requires the Page owner, or a workspace admin who also holds `write`. An ordinary write
 grant does not grant permission to publish executable code for readers.
@@ -2034,6 +2079,13 @@ baseline acknowledgement below. Ask a workspace administrator, or a member of
 the crew that owns the withheld part, to publish instead. The CLI prints the
 refusal ahead of the request, and says how many panels are withheld and
 nothing about what they are.
+
+**Rules on hold.** `review` lists in `rules_on_hold` the candidate's `refresh`,
+`wake`, `on_failure` and `public` declarations that no person with the right wrote
+into the draft. They are published on hold. To allow one with the publication,
+pass `--approve-rule panel/rule/hash` with the values from the list; it then acts
+with your rights. You can also allow it later with
+[`page rule approve`](#crewship-page-rule).
 
 **Unavailable baseline.** `--acknowledge-unavailable-baseline` is separate
 from the digests and is never filled in for you. When the live publication's
@@ -2069,6 +2121,7 @@ rollback`](#crewship-page-rollback-slug) history.
 | `--expected-definition-digest <sha256>` | | As for `publish`. |
 | `--expected-routine-digest <routine>=<sha256>` | | As for `publish`; repeatable. |
 | `--acknowledge-unavailable-baseline` | | As for `publish`. |
+| `--approve-rule <panel>/<rule>/<hash>` | | As for `publish`; repeatable. |
 
 ### `crewship page project application <slug>`
 

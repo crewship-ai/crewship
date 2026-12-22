@@ -38,6 +38,7 @@ import {
   useRealtimeStatusSafe,
 } from "@/hooks/use-realtime"
 import { pageLiveness, type PageLiveness } from "@/components/features/pages/live-indicator"
+import type { PageRuleOnHoldWire } from "@/lib/pages/editor-contract"
 import { isCraftApp } from "@/lib/mooring/craft-apps"
 import {
   normalizePanelActions,
@@ -137,6 +138,12 @@ export interface WirePage {
   can_edit?: boolean
   archived?: boolean
   archived_at?: string
+  /** The panels carry their authored half: rules, actions and `public`. */
+  authored?: boolean
+  /** Rules that wait for somebody to allow them; only for a caller who may edit the page. */
+  rules_on_hold?: readonly PageRuleOnHoldWire[]
+  /** The server could not read that list, so its absence does not mean that no rule waits. */
+  rules_on_hold_unavailable?: boolean
   native_craft_application?: string
   /** Explicit server classification, independent of folder or owner. */
   private_audience?: boolean

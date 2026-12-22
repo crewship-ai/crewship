@@ -386,6 +386,8 @@ var BackupTables = []string{
 	"page_panels",               // FK page_id → pages; FK owner_crew_id → crews
 	"page_panel_data",           // FK panel_id → page_panels; FK producer_run_id → pipeline_runs
 	"page_versions",             // FK page_id → pages
+	"page_rule_authors",         // FK page_id → pages; nullable set_by_user_id → users, set_by_agent_id → agents, target_crew_id → crews
+	"page_question_holds",       // FK page_id → pages; historical message_id and chat_id
 	"page_project_builds",       // FK page_id → pages; nullable requested_by → users
 	"page_project_publications", // Build and Page rows precede immutable publications.
 	"page_project_live",
@@ -579,7 +581,7 @@ func workspaceFilterForSchema(table, workspaceID string, hasSkillOwners bool) (s
 	case "mission_comments":
 		// An optional queued-mention origin must not exclude ordinary comments.
 		return "mission_id IN (SELECT id FROM missions WHERE workspace_id = ?)", []any{workspaceID}, true
-	case "page_versions":
+	case "page_versions", "page_rule_authors":
 		// Scoped through the page, not through the author. author_agent_id is
 		// NULL for every version a HUMAN saved — which is most of them — and
 		// the automatic walk preferred it because agents reach a workspace in
@@ -798,6 +800,23 @@ func DumpWorkspace(ctx context.Context, db *sql.DB, workspaceID string) (*DBDump
 					  AND set_by_user_id IS NOT NULL)`
 				args = append(args, workspaceID)
 			}
+			// The same for whoever saved a page version or set a panel rule:
+			// both columns are ON DELETE SET NULL and outlive membership.
+			for _, ref := range []struct{ table, column string }{
+				{"page_versions", "author_user_id"}, {"page_rule_authors", "set_by_user_id"},
+			} {
+				exists, err := tableHasColumn(ctx, tx, ref.table, ref.column)
+				if err != nil {
+					return nil, fmt.Errorf("backup: probe %s author scope: %w", ref.table, err)
+				}
+				if exists {
+					where = "(" + where + `) OR id IN (
+						SELECT ` + ref.column + ` FROM ` + ref.table + `
+						WHERE page_id IN (SELECT id FROM pages WHERE workspace_id = ?)
+						  AND ` + ref.column + ` IS NOT NULL)`
+					args = append(args, workspaceID)
+				}
+			}
 		}
 		if where == "workspace_id = ?" {
 			// Confirm column presence. If absent, fall through to the
@@ -860,6 +879,9 @@ func DumpWorkspace(ctx context.Context, db *sql.DB, workspaceID string) (*DBDump
 	}
 	if dump.scope, err = reconcileWorkspaceScopeTx(ctx, tx, workspaceID, dump, filters); err != nil {
 		dump.scope = &ScopeReconciliation{SkipReason: err.Error()}
+	}
+	if err := addPageQuestionHolds(ctx, tx, workspaceID, dump); err != nil {
+		return nil, err
 	}
 	return normalizeWaitpointIdentities(dump, false), nil
 }
@@ -1905,6 +1927,9 @@ func RestoreDumpTxHooks(ctx context.Context, db *sql.DB, dump *DBDump, hooks *Re
 	}
 	if err := retireRestoredPageGrants(ctx, tx, dump); err != nil {
 		return stats, fmt.Errorf("backup: retire restored page grants: %w", err)
+	}
+	if err := clearMissingPageAuthors(ctx, tx, dump); err != nil {
+		return stats, fmt.Errorf("backup: clear missing page authors: %w", err)
 	}
 	if err := assertNoFKViolationsTx(ctx, tx); err != nil {
 		return stats, err

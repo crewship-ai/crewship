@@ -59,7 +59,7 @@ func TestPageInternalSave_CrossTenantTokenRejected(t *testing.T) {
 	req := httptest.NewRequest("POST", "/api/v1/internal/pages/save", bytes.NewBufferString(body))
 	req = req.WithContext(crewBoundCtx1222("some-other-workspace", "some-other-crew"))
 	rr := httptest.NewRecorder()
-	h.InternalSave(rr, req)
+	h.InternalSave(rr, hostCall(req))
 	if rr.Code != http.StatusForbidden {
 		t.Fatalf("status=%d want 403; body=%s", rr.Code, rr.Body.String())
 	}
@@ -82,7 +82,7 @@ func TestPageInternalSave_HeldAtDefaultAutonomy(t *testing.T) {
 		`"name":"Ops Status","panels":[{"id":"p1","schema":"status.v1","owner":"crew/eng-pages","producer":"agent/lead-pages","sla_seconds":30,"span":4}]}`
 	req := httptest.NewRequest("POST", "/api/v1/internal/pages/save", bytes.NewBufferString(body))
 	rr := httptest.NewRecorder()
-	h.InternalSave(rr, req)
+	h.InternalSave(rr, hostCall(req))
 	if rr.Code != http.StatusForbidden {
 		t.Fatalf("status=%d want 403 (held); body=%s", rr.Code, rr.Body.String())
 	}
@@ -113,7 +113,7 @@ func TestPageInternalSave_HappyPathAtFullAutonomy(t *testing.T) {
 		`"panels":[{"id":"p1","schema":"status.v1","owner":"crew/eng-pages","producer":"agent/lead-pages","sla_seconds":30,"span":4}]}`
 	req := httptest.NewRequest("POST", "/api/v1/internal/pages/save", bytes.NewBufferString(body))
 	rr := httptest.NewRecorder()
-	h.InternalSave(rr, req)
+	h.InternalSave(rr, hostCall(req))
 	if rr.Code != http.StatusCreated {
 		t.Fatalf("status=%d want 201; body=%s", rr.Code, rr.Body.String())
 	}
@@ -162,7 +162,7 @@ func TestPageInternalSave_InvalidPanelSchemaRejected(t *testing.T) {
 		`"name":"Bad Page","panels":[{"id":"p1","schema":"not-a-real-schema","sla_seconds":30,"span":4}]}`
 	req := httptest.NewRequest("POST", "/api/v1/internal/pages/save", bytes.NewBufferString(body))
 	rr := httptest.NewRecorder()
-	h.InternalSave(rr, req)
+	h.InternalSave(rr, hostCall(req))
 	if rr.Code != http.StatusBadRequest {
 		t.Fatalf("status=%d want 400; body=%s", rr.Code, rr.Body.String())
 	}
@@ -179,7 +179,7 @@ func TestPageInternalSave_CrewHourlyLimitWithTheFlagOn(t *testing.T) {
 		body := `{"workspace_id":"` + wsID + `","crew_id":"` + crewID + `","agent_id":"` + agentID + `",` +
 			`"name":"` + name + `","panels":[{"id":"p1","schema":"status.v1","owner":"crew/eng-pages","producer":"agent/lead-pages","sla_seconds":30,"span":4}]}`
 		rr := httptest.NewRecorder()
-		h.InternalSave(rr, httptest.NewRequest("POST", "/api/v1/internal/pages/save", bytes.NewBufferString(body)))
+		h.InternalSave(rr, hostCall(httptest.NewRequest("POST", "/api/v1/internal/pages/save", bytes.NewBufferString(body))))
 		return rr
 	}
 	if rr := save("Hourly one"); rr.Code != http.StatusCreated {
@@ -198,7 +198,7 @@ func TestPageInternalSave_CrewHourlyLimitWithTheFlagOn(t *testing.T) {
 	anon := `{"workspace_id":"` + wsID + `","crew_id":"` + crewID + `",` +
 		`"name":"Hourly anonymous","panels":[{"id":"p1","schema":"status.v1","owner":"crew/eng-pages","producer":"agent/lead-pages","sla_seconds":30,"span":4}]}`
 	rr := httptest.NewRecorder()
-	h.InternalSave(rr, httptest.NewRequest("POST", "/api/v1/internal/pages/save", bytes.NewBufferString(anon)))
+	h.InternalSave(rr, hostCall(httptest.NewRequest("POST", "/api/v1/internal/pages/save", bytes.NewBufferString(anon))))
 	if rr.Code != http.StatusCreated {
 		t.Fatalf("save without an agent: %d %s", rr.Code, rr.Body)
 	}

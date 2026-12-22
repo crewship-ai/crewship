@@ -24,48 +24,61 @@ const pageProjectPersonText = "The person you are working for may not edit this 
 // projectAgentRun is one live run of the agent that works for a person: they
 // started it, it is a step of a routine they started, which routine names, or
 // it was handed on from a run they started, which origin names.
-// Runs no person asked for (a schedule, a webhook) are not here: they act with
-// the crew's own authority. A run that came from a person who can no longer be
-// confirmed has no person and may do nothing.
+// A run no person asked for (a schedule, a webhook) is unattended and acts with
+// the crew's own authority, once the host's own record of its start proves it.
+// A run that came from a person who can no longer be confirmed has no person
+// and may do nothing.
 type projectAgentRun struct {
 	id, person, chat, origin, routine string
 	// starter: person started the routine, rather than asked in a chat.
 	starter bool
+	// unattended: the host started this run and no person asked for it.
+	unattended bool
 }
 
 // projectAgentRunSQL reads the agent's started runs that have no recorded end.
-// A run whose end was never recorded counts only as long as the agent may run.
-// Arguments: agent, workspace, oldest start, run id or empty for all of them.
+// Only a start the host admitted counts, the same proof runauthority.Resolve
+// asks for.
+// Such a run counts until the end recorded when it started (agent_run_ends);
+// one without that record, only as long as the agent may run.
+// Arguments: agent, workspace, oldest start, run id or empty for all of them, now.
 const projectAgentRunSQL = `SELECT s.trace_id,s.payload,
  COALESCE((SELECT m.author_user_id FROM conversation_messages m WHERE json_valid(s.payload) AND m.id=json_extract(s.payload,'$.trigger_message_id') AND m.session_id=json_extract(s.payload,'$.chat_id')),'')
- FROM journal_entries s
- WHERE s.agent_id=?1 AND s.workspace_id=?2 AND s.ts>=?3 AND s.entry_type='run.started' AND s.trace_id IS NOT NULL AND (?4='' OR s.trace_id=?4)
+ FROM journal_entries s INDEXED BY idx_journal_agent_ts
+ WHERE s.agent_id=?1 AND s.workspace_id=?2
+  AND s.ts>=MIN(?3,COALESCE((SELECT MIN(j.ts) FROM agent_run_ends n CROSS JOIN journal_entries j INDEXED BY idx_journal_ws_trace ON j.workspace_id=n.workspace_id AND j.trace_id=n.run_id AND j.entry_type='run.started' WHERE n.agent_id=?1 AND n.ends_at>=?5),?3))
+  AND COALESCE((SELECT n.ends_at>=?5 FROM agent_run_ends n WHERE n.run_id=s.trace_id AND n.workspace_id=s.workspace_id),s.ts>=?3)
+  AND s.entry_type='run.started' AND s.trace_id IS NOT NULL AND (?4='' OR s.trace_id=?4)
+  AND (s.actor_type='orchestrator' OR CASE WHEN json_valid(s.payload) THEN json_extract(s.payload,'$.host_admitted') END=1)
   AND NOT EXISTS(SELECT 1 FROM journal_entries e WHERE e.trace_id=s.trace_id AND e.workspace_id=s.workspace_id
    AND e.entry_type IN ('run.completed','run.failed','run.cancelled','run.timeout','run.recovered_stop'))`
 
-// projectAgentRuns answers which people the agent works for right now. run
-// names the calling run when its token proved it. Without one the caller may
-// be any live run of the agent, so all of them are returned.
+// projectAgentRuns answers which runs of the agent are live and which people
+// they work for. run names the calling run when its token proved it: then only
+// that run counts, and there is none once it has ended. Without one the caller
+// may be any live run of the agent, so all of them are returned. No run at all
+// means that nothing may be calling: a process left behind by an ended run is
+// not a run.
 func (h *PageHandler) projectAgentRuns(ctx context.Context, workspace, agent, run string) ([]projectAgentRun, error) {
 	q := h.pageAuthReader(ctx)
 	seconds := int64(1800)
 	if err := q.QueryRowContext(ctx, `SELECT COALESCE(NULLIF(MAX(timeout_seconds,0),0),1800) FROM agents WHERE id=?`, agent).Scan(&seconds); err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return nil, fmt.Errorf("read agent run limit: %w", err)
 	}
-	oldest := tsformat.Format(time.Now().UTC().Add(-time.Duration(seconds)*time.Second - pageQuestionRunMargin))
-	read := func(run string) (out []projectAgentRun, found bool, err error) {
-		rows, err := q.QueryContext(ctx, projectAgentRunSQL, agent, workspace, oldest, run)
+	now := time.Now().UTC()
+	oldest := tsformat.Format(now.Add(-time.Duration(seconds)*time.Second - pageQuestionRunMargin))
+	read := func() (out []projectAgentRun, err error) {
+		rows, err := q.QueryContext(ctx, projectAgentRunSQL, agent, workspace, oldest, run, tsformat.Format(now))
 		if err != nil {
-			return nil, false, err
+			return nil, err
 		}
 		defer rows.Close()
 		for rows.Next() {
 			var r projectAgentRun
 			var raw, author string
 			if err := rows.Scan(&r.id, &raw, &author); err != nil {
-				return nil, false, err
+				return nil, err
 			}
-			found = true
 			var payload struct {
 				Chat   string `json:"chat_id"`
 				Origin string `json:"chat_origin_id"`
@@ -76,6 +89,7 @@ func (h *PageHandler) projectAgentRuns(ctx context.Context, workspace, agent, ru
 				Missing bool   `json:"requester_authority_missing"`
 			}
 			if json.Unmarshal([]byte(raw), &payload) != nil {
+				out = append(out, r)
 				continue
 			}
 			r.chat, r.person, r.origin = payload.Chat, author, payload.Origin
@@ -87,21 +101,28 @@ func (h *PageHandler) projectAgentRuns(ctx context.Context, workspace, agent, ru
 			}
 			// Whoever started the routine counts beside the person its recipe
 			// or trigger came from: each of them must be allowed.
-			if starter := runauthority.RoutineStarter([]byte(raw)); starter.UserID != "" {
+			starter := runauthority.RoutineStarter([]byte(raw))
+			if starter.UserID != "" {
 				r.routine = starter.RoutineRunID
 				out = append(out, projectAgentRun{id: r.id, person: starter.UserID, chat: r.chat, routine: r.routine, starter: true})
 			}
-			if r.person != "" || r.origin != "" || payload.Missing {
+			if r.person != "" || r.origin != "" || payload.Missing || starter.UserID == "" {
 				out = append(out, r)
 			}
 		}
-		return out, found, rows.Err()
+		return out, rows.Err()
 	}
-	// The origin is looked up after the rows are closed: ctx may carry a
+	// The rest is looked up after the rows are closed: ctx may carry a
 	// transaction, which serves one statement at a time.
 	settle := func(runs []projectAgentRun) ([]projectAgentRun, error) {
 		for i := range runs {
 			if runs[i].origin == "" {
+				if runs[i].person == "" {
+					var err error
+					if runs[i].unattended, err = projectRunUnattended(ctx, q, workspace, agent, runs[i].id); err != nil {
+						return nil, err
+					}
+				}
 				continue
 			}
 			runs[i].person = ""
@@ -128,40 +149,134 @@ func (h *PageHandler) projectAgentRuns(ctx context.Context, workspace, agent, ru
 		}
 		return kept, nil
 	}
-	if run != "" {
-		out, found, err := read(run)
-		if err != nil {
-			return nil, err
-		}
-		if found {
-			return settle(out)
-		}
-	}
-	out, _, err := read("")
+	out, err := read()
 	if err != nil {
 		return nil, err
 	}
 	return settle(out)
 }
 
-// projectAgentCallingRun is the run a verified run token names, or empty.
-func (h *PageHandler) projectAgentCallingRun(r *http.Request, workspace, crew, agent string) string {
-	fields := strings.Fields(r.Header.Get("Authorization"))
-	if len(fields) != 2 || !strings.EqualFold(fields[0], "Bearer") || h.artifactMasterToken == "" || crew == "" {
-		return ""
+// projectRunUnattended reports whether the host's record of the run's start
+// proves that no person asked for it.
+func projectRunUnattended(ctx context.Context, q runauthority.Queryer, workspace, agent, run string) (bool, error) {
+	authority, err := runauthority.Resolve(ctx, q, run, agent, workspace)
+	switch {
+	case errors.Is(err, runauthority.ErrUnavailable), errors.Is(err, runauthority.ErrRequesterStale), errors.Is(err, runauthority.ErrIdentityMismatch):
+		return false, nil
+	case err != nil:
+		return false, fmt.Errorf("read how run started: %w", err)
 	}
-	tokenWorkspace, tokenAgent, run, ok := internaltoken.ValidateAgentRunToken(internaltoken.DeriveAgentRunKey(h.artifactMasterToken, workspace, crew), fields[1])
-	if !ok || tokenWorkspace != workspace || tokenAgent != agent {
-		return ""
+	return authority.HumanAuthority == nil && authority.ChatOriginID == "", nil
+}
+
+// errCodeNoLiveRun and pageNoLiveRunText refuse an agent's call that no live
+// run of the agent stands behind.
+const (
+	errCodeNoLiveRun  = "no_live_run"
+	pageNoLiveRunText = "This agent has no run in progress, so nothing was read or changed. Do this while the agent runs, from a chat or a routine."
+
+	errCodeInvalidRunToken = "invalid_run_token"
+	errCodeAgentNotInCrew  = "agent_not_in_crew"
+	pageAgentNotInCrewText = "agent_id does not name an agent of the crew that makes this call, so nothing was read or changed."
+)
+
+// agentCallRefusal decides whether a call that writes a page comes from the
+// host itself (a routine step, which only the host dispatches) or from a run,
+// live now, of an agent of the calling crew. run is the run the call's token
+// names, or empty.
+func (h *PageHandler) agentCallRefusal(ctx context.Context, workspace, crew, agent, run string) (*pagePushRefusal, error) {
+	if internalTokenIsMaster(ctx) {
+		return nil, nil
 	}
-	return run
+	if agent = strings.TrimSpace(agent); agent != "" {
+		member, err := h.agentInCrew(ctx, workspace, crew, agent)
+		if err != nil {
+			return nil, err
+		}
+		if !member {
+			return &pagePushRefusal{code: errCodeAgentNotInCrew, reason: pageAgentNotInCrewText}, nil
+		}
+		runs, err := h.projectAgentRuns(ctx, workspace, agent, run)
+		if err != nil || len(runs) > 0 {
+			return nil, err
+		}
+	}
+	return &pagePushRefusal{code: errCodeNoLiveRun, reason: pageNoLiveRunText}, nil
+}
+
+// requireAgentCallLive answers the request when agentCallRefusal has one. It
+// must not run inside a transaction: the refusal is recorded on another
+// connection.
+func (h *PageHandler) requireAgentCallLive(ctx context.Context, w http.ResponseWriter, workspace, crew, agent, run string) bool {
+	refusal, err := h.agentCallRefusal(ctx, workspace, crew, agent, run)
+	return h.agentCallMayGoOn(ctx, w, refusal, err, workspace, crew, agent)
+}
+
+// agentCallMayGoOn answers what agentCallRefusal said, unless the call may go on.
+func (h *PageHandler) agentCallMayGoOn(ctx context.Context, w http.ResponseWriter, refusal *pagePushRefusal, err error, workspace, crew, agent string) bool {
+	if err != nil {
+		replyInternalError(w, h.logger, "read the agent's live run", err)
+		return false
+	}
+	if refusal != nil {
+		h.replyAgentCallRefused(ctx, w, refusal, "save", workspace, crew, agent)
+	}
+	return refusal == nil
+}
+
+// replyAgentCallRefused answers a refusal that carries a code, and records it:
+// the caller is often a script nobody watches.
+func (h *PageHandler) replyAgentCallRefused(ctx context.Context, w http.ResponseWriter, refusal *pagePushRefusal, operation, workspace, crew, agent string) {
+	if h.logger != nil {
+		h.logger.Warn("pages: an agent's call was refused", "code", refusal.code, "operation", operation,
+			"workspace_id", workspace, "crew_id", crew, "agent_id", agent)
+	}
+	h.journalAgentCallRefused(ctx, refusal.code, operation, workspace, crew, agent)
+	replyCode(w, http.StatusForbidden, refusal.code, refusal.reason)
+}
+
+// projectAgentCallingRun is the run the call's token names, or empty for a call
+// without a token. A token that does not verify for this crew and agent answers
+// the request: it is never treated as no token.
+func (h *PageHandler) projectAgentCallingRun(w http.ResponseWriter, r *http.Request, workspace, crew, agent string) (string, bool) {
+	header := strings.TrimSpace(r.Header.Get("Authorization"))
+	if header == "" {
+		return "", true
+	}
+	fields := strings.Fields(header)
+	if len(fields) == 2 && strings.EqualFold(fields[0], "Bearer") && h.artifactMasterToken != "" && crew != "" {
+		tokenWorkspace, tokenAgent, run, ok := internaltoken.ValidateAgentRunToken(internaltoken.DeriveAgentRunKey(h.artifactMasterToken, workspace, crew), fields[1])
+		if ok && tokenWorkspace == workspace && tokenAgent == agent {
+			return run, true
+		}
+	}
+	if internalTokenIsMaster(r.Context()) {
+		return "", true
+	}
+	h.replyAgentCallRefused(r.Context(), w, &pagePushRefusal{code: errCodeInvalidRunToken, reason: "the agent run token does not belong to this crew and agent"},
+		"token", workspace, crew, agent)
+	return "", false
 }
 
 // projectAgentMay decides whether the agent may open or change this page's
 // source for the people it works for: each of them edits the page themselves,
 // or the agent made the page in the same chat or routine run and nobody has edited it since.
+// A run that no person asked for has the crew's own authority. One of the runs
+// must still be live.
 func (h *PageHandler) projectAgentMay(ctx context.Context, actor *projectAgent, rec *pageRecord) (bool, error) {
+	live := false
+	for i := 0; i < len(actor.runs) && !live; i++ {
+		if err := h.pageAuthReader(ctx).QueryRowContext(ctx, `SELECT EXISTS(`+projectAgentRunSQL+`)`, actor.AgentID, actor.WorkspaceID, "", actor.runs[i].id, tsformat.Format(time.Now())).Scan(&live); err != nil {
+			return false, fmt.Errorf("read whether run is live: %w", err)
+		}
+	}
+	if !live {
+		return false, nil
+	}
 	for _, run := range actor.runs {
+		if run.unattended {
+			continue
+		}
 		if run.person == "" {
 			return false, nil
 		}
@@ -246,9 +361,6 @@ func recordProjectPageCreation(ctx context.Context, tx *sql.Tx, workspace, crew,
 // admitProjectAgent checks the people the agent works for and records the
 // access for each of them, in one transaction, before the source is opened.
 func (h *PageHandler) admitProjectAgent(ctx context.Context, actor *projectAgent, rec *pageRecord, operation string) (bool, error) {
-	if len(actor.runs) == 0 {
-		return true, nil
-	}
 	tx, err := h.db.BeginTx(ctx, nil)
 	if err != nil {
 		return false, err
@@ -259,6 +371,9 @@ func (h *PageHandler) admitProjectAgent(ctx context.Context, actor *projectAgent
 		return false, err
 	}
 	for _, run := range actor.runs {
+		if run.unattended {
+			continue
+		}
 		a := &artifactRunAuthority{WorkspaceID: actor.WorkspaceID, AgentID: actor.AgentID, CrewID: actor.CrewID, RunID: run.id, HumanUserID: run.person, ChatID: run.chat}
 		if err := recordAgentRunArtifactAccess(ctx, tx, a, rec.ID, runReachCrew, operation); err != nil {
 			return false, err

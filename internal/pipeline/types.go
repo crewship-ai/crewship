@@ -955,11 +955,14 @@ type SaveInput struct {
 	SourceAgentID string
 	SourceRunID   string // Token-bound active authoring run, never model-authored.
 	ChatOriginID  string `json:"-"` // Server-owned inherited chat authority; never authored metadata.
-	Publication   *DraftPublication
-	WorkspaceID   string
-	Slug          string
-	Name          string
-	Description   string
+	// leavesQuestion is bindSaveOrigin's answer: a person, or an agent from an
+	// ordinary message, saves the content outside a question about a page.
+	leavesQuestion bool
+	Publication    *DraftPublication
+	WorkspaceID    string
+	Slug           string
+	Name           string
+	Description    string
 	// PreserveDescription makes an update PATCH-like: keep the existing
 	// description rather than treating an omitted request field as a clear.
 	// Inserts still use Description, because there is no prior value to keep.

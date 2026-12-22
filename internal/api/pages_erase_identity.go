@@ -177,6 +177,17 @@ func (h *AdminGDPRHandler) erasePagesIdentity(ctx context.Context, actionID, act
 	}
 	out.VersionsAnonymised = int(n)
 
+	// Rules the subject set on panels stop naming them, and so stop acting
+	// until somebody who holds the right allows them. The page keeps its
+	// spec; the owner is told when such a rule would have acted.
+	if _, err = tx.ExecContext(ctx, `
+		UPDATE page_rule_authors SET set_by_user_id = NULL
+		 WHERE set_by_user_id = ?
+		   AND page_id IN (SELECT id FROM pages WHERE workspace_id = ?)`,
+		targetID, wsID); err != nil {
+		return pageIdentityErasure{}, fmt.Errorf("anonymise page_rule_authors: %w", err)
+	}
+
 	// 2) page_grants — remove. Read first, so the journal can name what went;
 	// then delete with the SAME predicate, in one statement, so a row where
 	// the subject is both issuer and grantee is counted once, not twice.

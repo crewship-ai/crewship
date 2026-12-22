@@ -364,6 +364,51 @@ starts already-referenced runs the ordinary way, binding nothing.
 
 Specification: `docs/specs/pages.md` §7.1c.
 
+## Panel rules on Pages
+
+`refresh:` on a panel runs a routine; `wake:` and `on_failure:` create an issue
+in a crew. Adding or changing one needs the right to do that directly, in
+addition to the right to edit the page:
+
+| Panel field | Needed to add or change it |
+|---|---|
+| `refresh:` | MANAGER or above, or the `routine.run` capability |
+| `wake:`, `on_failure:` | MANAGER or above, or the `issue.create` capability |
+| `public: true`, or the owner, producer or schema of a public panel | The page's owner, a MANAGER or above in the crew that owns it, a holder of that crew's Manage grant, or a workspace ADMIN or OWNER |
+
+A command-line token limited to scopes also needs the scope of the direct action
+to add, change or allow one: `workspace:admin` for `refresh:` and `public:`,
+`crews:write` for `wake:` and `on_failure:`.
+
+Anyone who may edit the page may change everything else on it, and may remove a
+rule. A rule acts for the person who set it, and only while they are an active
+member who still holds the right; otherwise it does nothing and the page's
+owner, or the managers of the crew that owns it, are told why.
+
+A rule in a page an agent or a routine saves never acts by itself, whoever
+started the run and whatever the crew's autonomy level. The page is created, the
+rule is on hold, and it starts after a person who holds the right allows it.
+Rules an agent saved before the upgrade keep acting with the current authority of
+the crew that owns the page, while the agent is in that crew.
+
+A rule stays with the crew it was set for. If the crew's slug is given to another
+crew, the rule waits to be allowed again.
+
+Allowing is a decision about one rule: **Allow** in the page editor, or
+`crewship page rule approve`. Saving the page, rolling it back or publishing it
+does not allow a rule that is on hold, and neither does editing it: the edited
+rule waits with its new content. A rule brought back by a rollback, and one
+in a project draft that no person with the right wrote, start on hold as well.
+Each approval is in the audit log and in the hash-chained journal as
+`page.rule_approved`, with the person who gave it. Agents, routines and services cannot approve. A command-line token acts
+as the person it belongs to, so an approval made with it is recorded as theirs.
+
+A public link shows a panel only while the person who marked it public may still
+publish the page and can see the panel. A panel an agent marked stays
+off public links until a person with the right approves it.
+
+Specification: `docs/specs/pages.md` §7.1d and §7.3.2.
+
 ## Internal API Authentication
 
 The internal API (sidecar-to-crewshipd communication) uses token-based authentication:

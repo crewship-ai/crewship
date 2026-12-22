@@ -65,6 +65,7 @@ vi.mock("@/components/features/files/file-editor", () => ({
 }))
 
 import { parse as parseYaml } from "yaml"
+import { toast } from "sonner"
 
 import {
   PageEditor,
@@ -467,6 +468,10 @@ describe("a save that did not touch the panels does not rewrite them", () => {
     expect(patch.name).toBe("Flotila .202")
   })
 
+  it("leaves them out of an unchanged save, so a save never stands for an approval", () => {
+    expect(pagePatchBody({ ...FLEET, authored: true }, body)).not.toHaveProperty("panels")
+  })
+
   it("ignores cosmetic differences — the comparison is of the wire shape", () => {
     // Comments, key order and `1h` vs `3600s` are not edits to the grid, and a
     // panel write nobody asked for is a page_versions row nobody asked for.
@@ -655,6 +660,22 @@ describe("<PageEditor>", () => {
     // grant on it (§10b.1, §7.2).
     expect(calls.some((c) => c.method === "DELETE")).toBe(false)
     await waitFor(() => expect(onSaved).toHaveBeenCalledWith("fleet-201"))
+  })
+
+  it("lists the rules on hold, and says a save allowed none of them", async () => {
+    const rules_on_hold = [
+      { panel: "sluzby", rule: "wake" as const, hash: "h1", effect: "Creates an issue for crew/devops when this is true: value > 1.", reason: "r", can_approve: true, who_can_approve: "an admin" },
+    ]
+    const { calls } = renderEditor({ mode: "edit", page: { ...FLEET, authored: true, rules_on_hold } }, () =>
+      okJSON({ slug: "fleet-201", rules_on_hold }),
+    )
+    expect(screen.getByRole("region", { name: "Rules on hold" }).textContent).toContain("Creates an issue for crew/devops")
+    fireEvent.click(screen.getByRole("button", { name: /^save$/i }))
+    await waitFor(() => expect(calls.length).toBe(1))
+    expect(calls[0].body).not.toHaveProperty("approve_rules")
+    await waitFor(() =>
+      expect(vi.mocked(toast.success)).toHaveBeenLastCalledWith(expect.anything(), expect.objectContaining({ description: "Saving did not allow the rule that is on hold." })),
+    )
   })
 
   it("shows the server's refusal verbatim and keeps the text that was typed", async () => {

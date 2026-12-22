@@ -497,6 +497,9 @@ func (h *PipelineHandler) CreateSchedule(w http.ResponseWriter, r *http.Request)
 		// Cron parse / timezone errors come back as plain errors —
 		// surface them as 400 not 500 so the UI can show "fix the
 		// cron expression" instead of "server error".
+		if writeRoutineOriginError(w, err) {
+			return
+		}
 		if isUserScheduleError(err) {
 			replyError(w, http.StatusBadRequest, err.Error())
 			return
@@ -904,6 +907,9 @@ func (h *PipelineHandler) UpdateSchedule(w http.ResponseWriter, r *http.Request)
 	}
 	saved, err := h.schedules.SaveValidated(r.Context(), in)
 	if err != nil {
+		if writeRoutineOriginError(w, err) {
+			return
+		}
 		if isUserScheduleError(err) {
 			replyError(w, http.StatusBadRequest, err.Error())
 			return

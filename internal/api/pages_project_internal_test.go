@@ -22,7 +22,8 @@ func TestPageProjectAgentWorkflowIdentityPolicyAndCAS(t *testing.T) {
 	}
 	create := `{"workspace_id":"` + ws + `","crew_id":"` + crew + `","agent_id":"` + agent + `","name":"Health","panels":[{"id":"p1","schema":"status.v1","owner":"crew/eng-pages","producer":"agent/lead-pages","sla_seconds":30,"span":4}]}`
 	w := httptest.NewRecorder()
-	h.InternalSave(w, httptest.NewRequest("POST", "/", strings.NewReader(create)))
+	h.InternalSave(w, hostCall(httptest.NewRequest("POST", "/", strings.NewReader(create))))
+	seedScheduledRun(t, h.db, ws, crew, agent, "project-run")
 	if w.Code != 201 {
 		t.Fatal(w.Body.String())
 	}

@@ -72,9 +72,11 @@ func TestAskInChat_HandedOnWorkIsReadOnly(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newHandOnFixture(t)
 			f.create(t, "Other")
+			seedScheduledRun(t, f.h.db, f.ws, f.crew, f.agent, "setup")
 			if w := f.call("init", "other", 0); w.Code != 200 {
 				t.Fatalf("init: %d %s", w.Code, w.Body)
 			}
+			f.end(t, "setup")
 			about := ""
 			if tc.about {
 				about = f.pageID
@@ -172,7 +174,7 @@ func TestAskInChat_RoutineFromAQuestionIsReadOnly(t *testing.T) {
 		r := httptest.NewRequest("PUT", "/", body)
 		r.SetPathValue("page", "health")
 		w := httptest.NewRecorder()
-		f.h.PushDataInternal(w, r.WithContext(runauthority.WithOriginID(r.Context(), origin)))
+		f.h.PushDataInternal(w, hostCall(r.WithContext(runauthority.WithOriginID(r.Context(), origin))))
 		return w
 	}
 	for _, tc := range []struct {
@@ -215,6 +217,7 @@ func TestAskInChat_HandedOnLookupPlan(t *testing.T) {
 		"SCAN asked",
 		"SEARCH s USING INDEX idx_journal_ws_type_ts (workspace_id=? AND entry_type=? AND ts>?)",
 		"SEARCH o USING INDEX sqlite_autoindex_execution_origins_1 (id=?)",
+		"SEARCH q USING INDEX sqlite_autoindex_execution_origins_1 (id=?)",
 		"SEARCH d USING INDEX",
 	} {
 		next := strings.Index(text, step)
@@ -223,7 +226,7 @@ func TestAskInChat_HandedOnLookupPlan(t *testing.T) {
 		}
 		at = next
 	}
-	for _, table := range []string{"s", "o", "d", "e", "c", "r", "a", "journal_entries", "agents"} {
+	for _, table := range []string{"s", "o", "q", "d", "e", "c", "r", "a", "journal_entries", "agents"} {
 		if strings.Contains(text, "SCAN "+table+"\n") {
 			t.Errorf("reads all of %s:\n%s", table, text)
 		}

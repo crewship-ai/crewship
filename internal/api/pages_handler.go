@@ -93,7 +93,10 @@ type PageHandler struct {
 	// one run journal it once even before the async journal row lands. It is
 	// bounded and forgets a run after the longest run TTL.
 	lostCapabilityJournaled artifactrun.Once
-	clock                   pages.Clock
+	// refusedCallJournaled limits the journal to one entry per agent, kind of
+	// call and reason (pages_call_refusals.go).
+	refusedCallJournaled artifactrun.Once
+	clock                pages.Clock
 	// pushLimits is §10b.3's push rate, layer 1: per-panel and per-workspace
 	// token buckets over the values in internal/ratelimitcfg. Held on the
 	// handler rather than in a package global so a test owns its own buckets,
@@ -355,6 +358,12 @@ type pageWire struct {
 	// edit a page with no actions on it still gets true here, and an empty
 	// actions list then means exactly what it says.
 	Authored bool `json:"authored,omitempty"`
+	// RulesOnHold lists the rules that wait for somebody to allow them, for a
+	// caller who may edit the page and only on panels they may see.
+	RulesOnHold []pageRuleOnHoldWire `json:"rules_on_hold,omitempty"`
+	// RulesOnHoldUnavailable: the list could not be read, so its absence does not
+	// mean that no rule waits.
+	RulesOnHoldUnavailable bool `json:"rules_on_hold_unavailable,omitempty"`
 	// CanEdit is whether this caller may change the page: PATCH, rollback and
 	// its project. An administrator who only reads the page gets false.
 	CanEdit bool `json:"can_edit"`
@@ -476,6 +485,9 @@ type pageWriteRequest struct {
 	// the picture next to it.
 	Icon  *string `json:"icon"`
 	Color *string `json:"color"`
+	// ApproveRules names rules on hold this PATCH allows (pages_rule_approval.go).
+	// Every other rule on hold stays on hold.
+	ApproveRules []pageRuleApproval `json:"approve_rules"`
 }
 
 // ── Internal records ───────────────────────────────────────────────────────
@@ -1003,6 +1015,7 @@ func (h *PageHandler) Get(w http.ResponseWriter, r *http.Request) {
 		replyError(w, http.StatusUnauthorized, "Unauthorized")
 		return
 	}
+	outside := r // without the read's transaction
 	r, read, ready := h.beginPageMetadataRead(w, r)
 	if !ready {
 		return
@@ -1072,6 +1085,11 @@ func (h *PageHandler) Get(w http.ResponseWriter, r *http.Request) {
 	if !h.finishMetadataRead(w, r, read) {
 		return
 	}
+	// After the transaction: the list reads on a connection of its own, and must
+	// not wait for one while this request holds another.
+	if out.CanEdit {
+		out = h.withRulesOnHold(outside, wsID, rec, out)
+	}
 	writeJSON(w, http.StatusOK, out)
 }
 
@@ -1100,6 +1118,10 @@ func (h *PageHandler) Create(w http.ResponseWriter, r *http.Request) {
 
 	req, ok := h.decodeWrite(w, r)
 	if !ok {
+		return
+	}
+	if req.ApproveRules != nil {
+		replyError(w, http.StatusBadRequest, "approve_rules is for an existing page; the rules of a page you create are yours")
 		return
 	}
 	createdByTest := req.CreatedByTest != nil && *req.CreatedByTest
@@ -1194,6 +1216,11 @@ func (h *PageHandler) Create(w http.ResponseWriter, r *http.Request) {
 	}
 
 	pageID := generateCUID()
+	rules, ok := h.admitPageRules(w, r, wsID, &pageRecord{ID: pageID, OwnerUserID: ownerUserID, OwnerCrewID: ownerCrewID},
+		"", doc, pageRuleSave{UserID: user.ID})
+	if !ok {
+		return
+	}
 	// The handler's clock, not the wall clock: every timestamp Pages writes has to
 	// come from one source, or a test that owns the clock still gets a spec mtime
 	// it cannot predict.
@@ -1233,6 +1260,10 @@ func (h *PageHandler) Create(w http.ResponseWriter, r *http.Request) {
 	// it does.
 	if err := reconcileWakeAutomations(r.Context(), tx, wsID, pageID, doc.Metadata.Slug, gates, user.ID, now); err != nil {
 		replyInternalError(w, h.logger, "compile page wake gates", err)
+		return
+	}
+	if err := recordPageRules(r.Context(), tx, pageID, rules, now); err != nil {
+		replyInternalError(w, h.logger, "record page rule authors", err)
 		return
 	}
 	// §10b.1: every save is a version, following the pipeline_versions
@@ -1435,6 +1466,10 @@ func (h *PageHandler) Update(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	dimmed := panelsToDim(base, resolved, live)
+	rules, ok := h.admitPageRules(w, r, wsID, rec, originalSpec, base, pageRuleSave{UserID: user.ID, Approve: req.ApproveRules})
+	if !ok {
+		return
+	}
 
 	tx, err := h.db.BeginTx(r.Context(), nil)
 	if err != nil {
@@ -1475,10 +1510,15 @@ func (h *PageHandler) Update(w http.ResponseWriter, r *http.Request) {
 			replyError(w, http.StatusConflict, "Page definition changed before the update; reload before saving")
 			return
 		}
+		if err := recordPageRules(r.Context(), tx, rec.ID, rules, now); err != nil {
+			replyInternalError(w, h.logger, "record page rule authors", err)
+			return
+		}
 		if err := tx.Commit(); err != nil {
 			replyInternalError(w, h.logger, "commit page avatar update", err)
 			return
 		}
+		rules.announceApprovals()
 		updated, err := h.loadPage(r.Context(), wsID, rec.Slug)
 		if err != nil {
 			replyInternalError(w, h.logger, "reload updated page", err)
@@ -1490,7 +1530,7 @@ func (h *PageHandler) Update(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		broadcastWorkspaceEvent(h.hub, wsID, "page.updated", pageWorkspaceInvalidation(updated, len(panels) != 0))
-		writeJSON(w, http.StatusOK, h.pageDocument(producerAuthorizationContext(r), updated, panels, h.reviewViewer(r.Context(), wsID)))
+		writeJSON(w, http.StatusOK, h.withRulesOnHold(r, wsID, updated, h.pageDocument(producerAuthorizationContext(r), updated, panels, h.reviewViewer(r.Context(), wsID))))
 		return
 	}
 
@@ -1547,6 +1587,10 @@ func (h *PageHandler) Update(w http.ResponseWriter, r *http.Request) {
 		replyInternalError(w, h.logger, "compile page wake gates", err)
 		return
 	}
+	if err := recordPageRules(r.Context(), tx, rec.ID, rules, now); err != nil {
+		replyInternalError(w, h.logger, "record page rule authors", err)
+		return
+	}
 	var seq int64
 	if err := tx.QueryRowContext(r.Context(),
 		`SELECT COALESCE(MAX(seq), 0) + 1 FROM page_versions WHERE page_id = ?`, rec.ID).Scan(&seq); err != nil {
@@ -1569,6 +1613,7 @@ func (h *PageHandler) Update(w http.ResponseWriter, r *http.Request) {
 		replyInternalError(w, h.logger, "commit page update", err)
 		return
 	}
+	rules.announceApprovals()
 
 	updated, err := h.loadPage(r.Context(), wsID, rec.Slug)
 	if err != nil {
@@ -1590,7 +1635,7 @@ func (h *PageHandler) Update(w http.ResponseWriter, r *http.Request) {
 		h.emitPageSpecChanged(r.Context(), wsID, updated, base, false, after)
 	}
 	broadcastWorkspaceEvent(h.hub, wsID, "page.updated", pageWorkspaceInvalidation(updated, len(panels) != 0))
-	writeJSON(w, http.StatusOK, h.pageDocument(producerAuthorizationContext(r), updated, panels, h.reviewViewer(r.Context(), wsID)))
+	writeJSON(w, http.StatusOK, h.withRulesOnHold(r, wsID, updated, h.pageDocument(producerAuthorizationContext(r), updated, panels, h.reviewViewer(r.Context(), wsID))))
 }
 
 // ── 5. Delete — DELETE /api/v1/pages/{slug} ────────────────────────────────

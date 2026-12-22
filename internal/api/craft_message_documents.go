@@ -13,6 +13,7 @@ import (
 	"github.com/crewship-ai/crewship/internal/chataudience"
 	"github.com/crewship-ai/crewship/internal/craftapps"
 	"github.com/crewship-ai/crewship/internal/featureflags"
+	"github.com/crewship-ai/crewship/internal/runauthority"
 	"github.com/crewship-ai/crewship/internal/tsformat"
 )
 
@@ -29,7 +30,7 @@ import (
 
 // craftMessageDocumentSources are the sources a message document is recorded with.
 const (
-	craftMessageDocumentOpen  = "open_document"
+	craftMessageDocumentOpen  = runauthority.PageQuestionSource
 	craftMessageDocumentNamed = "named"
 )
 

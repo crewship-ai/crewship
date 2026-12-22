@@ -354,6 +354,26 @@ declared `actions`, `wake` gates, `on_failure` and `refresh` — because that is
 what an edit form has to round-trip. A reader does not, and an absent authored
 half is absent, not an empty array.
 
+An editor also receives `rules_on_hold` when a `refresh`, `wake`, `on_failure` or
+`public` declaration does nothing until a person allows it. Rules on panels the
+caller cannot see are left out. If the list cannot be read, it is missing and
+`rules_on_hold_unavailable` is `true`:
+
+```json
+"rules_on_hold": [
+  {
+    "panel": "sluzby",
+    "panel_title": "Služby",
+    "rule": "wake",
+    "hash": "5f0c1d2e3f405162738495a6b7c8d9e0",
+    "effect": "Creates an issue for crew/devops when this is true: any(state == \"critical\").",
+    "reason": "the wake rule on panel \"sluzby\" is on hold: nobody who may set it has approved it yet",
+    "can_approve": true,
+    "who_can_approve": "someone who can edit this page and create issues, such as a workspace admin"
+  }
+]
+```
+
 **Statuses:**
 
 | Status | Condition |
@@ -394,7 +414,24 @@ leaves the document as it was — an avatar-only change, or an empty body —
 records **no version** and does not move `updated_at`, which is the spec's
 modification time; the optimistic lock (409) still applies.
 
-**Response 200:** the updated page.
+`approve_rules` allows rules that are on hold, each named by the `panel`, `rule`
+and `hash` from `rules_on_hold`:
+
+```json
+{ "approve_rules": [{ "panel": "sluzby", "rule": "wake", "hash": "5f0c1d2e3f405162738495a6b7c8d9e0" }] }
+```
+
+The rule then acts for the caller, who needs the right the rule needs. A CLI token
+limited to scopes also needs `workspace:admin` for `refresh` and `public`, or
+`crews:write` for `wake` and `on_failure`, to add, change or allow the rule;
+otherwise the answer is a 403. Any other
+rule on hold stays on hold, whatever else the request saves. Editing a rule on
+hold gives it a new `hash`: the old one is then a 409, and the response lists the
+new one. A request that edits the rule may name it by the new hash. The field is for
+this route and for [publishing](#publish-or-roll-back-an-application); creating a
+page with it is a 400.
+
+**Response 200:** the updated page, with the `rules_on_hold` that are left.
 
 **Statuses:**
 
@@ -403,9 +440,9 @@ modification time; the optimistic lock (409) still applies.
 | 200 | Updated. A new structural version is recorded. |
 | 400 | Malformed spec, or an unresolvable owner/producer/routine reference. |
 | 401 | No session or token. |
-| 403 | No write authority, a panel replacement includes unreadable current/target panels, a hidden reference no longer validates, or the update newly names `agent/<slug>` as a panel producer and the caller is not the page's owner (keeping a panel's producer unchanged is allowed). Only for a caller who reaches the page. |
+| 403 | No write authority, a panel replacement includes unreadable current/target panels, a hidden reference no longer validates, or the update newly names `agent/<slug>` as a panel producer and the caller is not the page's owner (keeping a panel's producer unchanged is allowed). Also when the caller lacks the right for a rule they add, change or name in `approve_rules`. Only for a caller who reaches the page. |
 | 404 | No such page, or one the caller [cannot reach](#unreachable-pages-are-not-found). |
-| 409 | The live definition changed before the update; reload before saving. |
+| 409 | The live definition changed before the update, or a rule in `approve_rules` is not on the page as it was listed; reload before saving. |
 
 ---
 
@@ -488,6 +525,7 @@ push's own server-side reference `push:<panel>:<seq>` in place of a run id.
 | 401 | No session or token. |
 | 403 | The caller is not the panel's declared producer and holds no `produce` grant, and reaches the page some other way. A declared `agent/<slug>` producer counts only while the page's owner named it; otherwise the panel carries the reason in `fault`. The refusal writes a journal entry and notifies the page owner — treat it as a signal to investigate, not noise to retry past. |
 | 404 | No such page, or one the caller [cannot reach](#unreachable-pages-are-not-found), or the page has no such panel. A caller who cannot reach the page gets this answer for an unauthorised push too — still journalled, and the owner still notified. |
+| 409 `panel_changed` | The panel was removed, or its schema changed, while the data was on its way. Nothing was stored; read the page and send the data again. |
 | 422 | The payload exceeds 64 KiB. The rejection names the bytes attempted and the limit. |
 | 429 | Faster than one push per two seconds for this panel, or over the per-minute budget. |
 
@@ -1640,6 +1678,10 @@ contract exists to prevent. `dimmed` names those panels in the response, so the
 operator who ran the rollback learns it here rather than from a blank panel
 five minutes later.
 
+A `refresh`, `wake`, `on_failure` or `public` declaration the rollback brings back
+is on hold, and `page.rules_on_hold` lists it. Allow it with a
+[PATCH](#update-a-page).
+
 **Statuses:**
 
 | Status | Condition |
@@ -2242,7 +2284,7 @@ publication provenance retains the complete map server-side.
 **Request:** authenticated Page editor; path `slug`, optional positive
 `publication` query parameter, no body.
 **Response 200:** `{issued_at, candidate, baseline, routines, capabilities,
-blockers, initial_publication}`, where `baseline` is
+blockers, initial_publication, rules_on_hold}`, where `baseline` is
 `{publication_version, published, definition_digest, definition,
 excluded_panels, source_revision, git_commit, source_available,
 source_unavailable_reason, withheld_changed, definition_diverged}` and
@@ -2253,6 +2295,11 @@ its actor and the build of exactly that revision, and is `null` when there is
 no draft, or when the draft is identical to a publication that is still
 running. A withdrawn publication is not running, so an identical draft is
 still a candidate: republishing it is how a withdrawal is undone.
+
+`rules_on_hold` lists the candidate's `refresh`, `wake`, `on_failure` and
+`public` declarations that would be published on hold, in the shape
+[a page](#get-a-page) uses. A rule that a person who may set it wrote into the
+draft is not among them.
 
 Pass `publication=<version>` to ask what publishing that retained version
 would be fenced on instead. `candidate` then describes that publication's
@@ -2359,6 +2406,12 @@ publication. For rollback, send `{rollback_version, expected_publication,
 reviewed_code:true}` with both fence fields, and omit `build_id` and
 `expected_revision`.
 
+`approve_rules` is optional: the rules from the review's `rules_on_hold` that the
+publisher allows, each as `{panel, rule, hash}`. They act for the publisher, who
+needs the right each of them needs. The rules it does not name are published on
+hold and listed in the receipt's `rules_on_hold`, or the receipt has
+`rules_on_hold_unavailable: true`.
+
 `acknowledged_unavailable_baseline` is optional and defaults to false. When
 the live publication's retained source cannot be read back — the same
 condition the review reports as `baseline_unavailable` — the publication is
@@ -2417,7 +2470,8 @@ deleted concurrently, `403` publishing is not this caller's to do, a panel
 they may not read differs between the live definition and the candidate, or a
 panel they may not read fails that reference validation — the refusal then
 says only that a withheld part changes or does not validate, and how many
-panels are withheld, never which reference or which panel, `409`
+panels are withheld, never which reference or which panel — or a rule in
+`approve_rules` this caller may not set, `409`
 changed draft, publication or declaration, `413`
 oversized body, `422` invalid bindings, `507` publication quota, plus common
 errors. A `409` body carries `conflict` — `definition`, `routines`,

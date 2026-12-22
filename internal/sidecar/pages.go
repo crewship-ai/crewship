@@ -36,7 +36,9 @@ package sidecar
 //	agent_id                from the ACTING per-agent token (#812), so a
 //	                        sibling sharing the sidecar cannot push as the
 //	                        boot agent, and a forged token pushes as nobody
-//	author_run_id           deliberately ABSENT — an agent is not a run
+//	author_run_id           deliberately ABSENT — an agent is not a ROUTINE run;
+//	                        its own run travels as its run token, and the server
+//	                        refuses a push that no live run stands behind
 //
 // It adds no judgement. Whether this agent may write this panel is
 // §7.1 rule 4's question and the server answers it; whether the payload is
@@ -151,6 +153,10 @@ func (s *Server) handlePagePush(w http.ResponseWriter, r *http.Request) {
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
 	httpReq.Header.Set("X-Internal-Token", s.ipc.Token)
+	// The agent's own run, so the server can tell that it is still going on.
+	if token := s.liveRunToken(r); token != "" {
+		httpReq.Header.Set("Authorization", "Bearer "+token)
+	}
 
 	resp, err := s.ipc.client(ipcClient).Do(httpReq)
 	if err != nil {

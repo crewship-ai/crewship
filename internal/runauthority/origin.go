@@ -48,6 +48,9 @@ func loadOrigin(ctx context.Context, q Queryer, id, workspaceID string) (Origin,
 	if json.Unmarshal([]byte(raw), &origin.HumanAuthority) != nil || origin.HumanAuthority == nil {
 		return origin, ErrUnavailable
 	}
+	if origin.withoutPerson() {
+		return origin, ErrStartByPerson
+	}
 	r := origin.HumanAuthority
 	if r.Kind != "" {
 		if (r.Kind != "web_issue" && r.Kind != "web_recurring" && r.Kind != "web_channel" && r.Kind != "web_routine") || origin.RootRunID == "" || origin.ChatID != "" || origin.TriggerMessageID != "" || r.ChatID != "" || r.AgentID != "" || r.ResourceID == "" || (r.CrewID == "") != (r.Kind == "web_routine") || r.UserID == "" || r.WorkspaceID != workspaceID {
@@ -78,7 +81,15 @@ func CaptureOrigin(ctx context.Context, tx *sql.Tx, activeRunID, actorAgentID, w
 		return Origin{}, err
 	}
 	if starter.UserID != "" && (a.HumanAuthority == nil || a.HumanAuthority.UserID != starter.UserID) {
-		return CaptureRoutineOrigin(ctx, tx, starter, workspaceID)
+		o, err := CaptureRoutineOrigin(ctx, tx, starter, workspaceID)
+		if err != nil {
+			return Origin{}, err
+		}
+		id, err := KeepPageQuestions(ctx, tx, o.ID, workspaceID, a.ChatOriginID)
+		if err != nil || id == o.ID {
+			return o, err
+		}
+		return loadOrigin(ctx, tx, id, workspaceID)
 	}
 	if a.HumanAuthority == nil {
 		return Origin{}, nil
