@@ -38,6 +38,16 @@ func (a *Accumulator) MeteredResultMeta() map[string]any {
 	return a.ResultMeta()
 }
 
+// Usage returns the run's money and token usage. A subscription run costs no
+// money, whatever list price the CLI printed; its tokens still count.
+func (a *Accumulator) Usage() (costUSD float64, tokIn, tokOut int) {
+	costUSD, tokIn, tokOut = ParseResultUsage(a.ResultMeta())
+	if a != nil && a.subscriptionUsage {
+		costUSD = 0
+	}
+	return costUSD, tokIn, tokOut
+}
+
 // ResultMeta returns the metadata map captured from the final "result" event,
 // or nil if none was seen (or CaptureResultMeta was disabled).
 func (a *Accumulator) ResultMeta() map[string]any {
