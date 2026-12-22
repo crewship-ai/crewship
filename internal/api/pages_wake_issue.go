@@ -228,6 +228,15 @@ func (o *wakeIssueOpener) OpenIssue(ctx context.Context, in automation.IssueInte
 		return false, fmt.Errorf("pages: rule workspace %q does not own page %q", in.WorkspaceID, pageID)
 	}
 
+	pagesHandler := NewPageHandler(o.db, o.hub, o.logger).SetJournal(o.journal)
+	declared, err := pagesHandler.checkPageRuleFiring(ctx, wsID, pageID, func(rule pageRule) bool {
+		return rule.Kind == pageRuleWake && rule.PanelID == panelID &&
+			wakeAlertGateKey(rule.Gate) == gateKey && rule.Target == in.CrewSlug
+	})
+	if err != nil || !declared {
+		return false, err
+	}
+
 	res, err := openPanelAlertIssue(ctx, o.db, o.logger, pageAlertIssue{
 		WorkspaceID: wsID,
 		PageID:      pageID,

@@ -237,6 +237,15 @@ func (h *PageHandler) InternalSave(w http.ResponseWriter, r *http.Request) {
 	}
 
 	pageID := generateCUID()
+	author, err := h.internalSaveRuleAuthor(r, req.WorkspaceID, actorCrewID, req.CrewID)
+	if err != nil {
+		replyInternalError(w, h.logger, "resolve the person behind the run", err)
+		return
+	}
+	rules, ok := h.admitPageRules(w, r, req.WorkspaceID, &pageRecord{ID: pageID, OwnerCrewID: req.CrewID}, "", doc, author, true)
+	if !ok {
+		return
+	}
 	now := h.evaluator().Now().UTC().Format(time.RFC3339)
 
 	tx, err := h.db.BeginTx(r.Context(), nil)
@@ -294,6 +303,10 @@ func (h *PageHandler) InternalSave(w http.ResponseWriter, r *http.Request) {
 	// agent id here would sit in the column forever resolving to nobody.
 	if err := reconcileWakeAutomations(r.Context(), tx, req.WorkspaceID, pageID, doc.Metadata.Slug, gates, "", now); err != nil {
 		replyInternalError(w, h.logger, "compile page wake gates", err)
+		return
+	}
+	if err := recordPageRules(r.Context(), tx, pageID, rules, now); err != nil {
+		replyInternalError(w, h.logger, "record page rule authors", err)
 		return
 	}
 	if err := insertPageVersionAuthoredByAgent(r.Context(), tx, pageID, 1, string(specJSON), req.AgentID, now); err != nil {

@@ -1188,6 +1188,11 @@ func (h *PageHandler) Create(w http.ResponseWriter, r *http.Request) {
 	}
 
 	pageID := generateCUID()
+	rules, ok := h.admitPageRules(w, r, wsID, &pageRecord{ID: pageID, OwnerUserID: ownerUserID, OwnerCrewID: ownerCrewID},
+		"", doc, pageRuleAuthor{UserID: user.ID}, true)
+	if !ok {
+		return
+	}
 	// The handler's clock, not the wall clock: every timestamp Pages writes has to
 	// come from one source, or a test that owns the clock still gets a spec mtime
 	// it cannot predict.
@@ -1227,6 +1232,10 @@ func (h *PageHandler) Create(w http.ResponseWriter, r *http.Request) {
 	// it does.
 	if err := reconcileWakeAutomations(r.Context(), tx, wsID, pageID, doc.Metadata.Slug, gates, user.ID, now); err != nil {
 		replyInternalError(w, h.logger, "compile page wake gates", err)
+		return
+	}
+	if err := recordPageRules(r.Context(), tx, pageID, rules, now); err != nil {
+		replyInternalError(w, h.logger, "record page rule authors", err)
 		return
 	}
 	// §10b.1: every save is a version, following the pipeline_versions
@@ -1423,6 +1432,10 @@ func (h *PageHandler) Update(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	dimmed := panelsToDim(base, resolved, live)
+	rules, ok := h.admitPageRules(w, r, wsID, rec, originalSpec, base, pageRuleAuthor{UserID: user.ID}, req.Panels != nil)
+	if !ok {
+		return
+	}
 
 	tx, err := h.db.BeginTx(r.Context(), nil)
 	if err != nil {
@@ -1452,6 +1465,10 @@ func (h *PageHandler) Update(w http.ResponseWriter, r *http.Request) {
 			return
 		} else if n != 1 {
 			replyError(w, http.StatusConflict, "Page definition changed before the update; reload before saving")
+			return
+		}
+		if err := recordPageRules(r.Context(), tx, rec.ID, rules, now); err != nil {
+			replyInternalError(w, h.logger, "record page rule authors", err)
 			return
 		}
 		if err := tx.Commit(); err != nil {
@@ -1524,6 +1541,10 @@ func (h *PageHandler) Update(w http.ResponseWriter, r *http.Request) {
 	// the source of truth (§5).
 	if err := reconcileWakeAutomations(r.Context(), tx, wsID, rec.ID, rec.Slug, gates, user.ID, now); err != nil {
 		replyInternalError(w, h.logger, "compile page wake gates", err)
+		return
+	}
+	if err := recordPageRules(r.Context(), tx, rec.ID, rules, now); err != nil {
+		replyInternalError(w, h.logger, "record page rule authors", err)
 		return
 	}
 	var seq int64

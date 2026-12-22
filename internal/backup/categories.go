@@ -293,7 +293,7 @@ var TableCategory = map[string]string{
 	"craft_version_signature_breaks": CategoryPages,
 	"craft_workbook_migrations":      CategoryPages,
 	"craft_native_proposals":         CategoryPages,
-	"page_panels":                    CategoryPages, "page_panel_data": CategoryPages, "page_versions": CategoryPages,
+	"page_panels":                    CategoryPages, "page_panel_data": CategoryPages, "page_versions": CategoryPages, "page_rule_authors": CategoryPages,
 	"page_project_builds": CategoryPages, "page_project_publications": CategoryPages,
 	"page_project_live": CategoryPages, "page_project_withdrawals": CategoryPages,
 	"page_project_drafts": CategoryPages, "page_project_revisions": CategoryPages, "page_grants": CategoryPages,

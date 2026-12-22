@@ -335,6 +335,26 @@ starts already-referenced runs the ordinary way, binding nothing.
 
 Specification: `docs/specs/pages.md` §7.1c.
 
+## Panel rules on Pages
+
+`refresh:` on a panel runs a routine; `wake:` and `on_failure:` create an issue
+in a crew. Adding or changing one needs the right to do that directly, in
+addition to the right to edit the page:
+
+| Panel field | Needed to add or change it |
+|---|---|
+| `refresh:` | MANAGER or above, or the `routine.run` capability |
+| `wake:`, `on_failure:` | MANAGER or above, or the `issue.create` capability |
+
+Anyone who may edit the page may change everything else on it, and may remove a
+rule. A rule acts for the person who set it, and only while they are an active
+member who still holds the right; otherwise it does nothing and the page's owner
+is told why. For a page an agent saved, the person behind the run is asked. With
+no person, the crew's autonomy level decides whether the page is saved, and its
+rules may run workspace routines and create issues in the owning crew only.
+
+Specification: `docs/specs/pages.md` §7.1d.
+
 ## Internal API Authentication
 
 The internal API (sidecar-to-crewshipd communication) uses token-based authentication:

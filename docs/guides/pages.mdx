@@ -593,6 +593,9 @@ authored. It becomes one once it has existed for longer than its own SLA and
 still has nothing: a producer that was never wired up is exactly the silent
 failure this section exists to catch.
 
+Setting `on_failure` needs the right to create issues; see
+[Who may set a rule](#who-may-set-a-rule).
+
 **Every panel footer carries provenance** — the producer, the timestamp, and the
 run id *when a routine pushed it* (a CLI, sidecar or webhook push has no run
 behind it) — and it is server-attached, never producer-claimed.
@@ -755,6 +758,26 @@ otherwise be a declaration that is stored, believed and never acts:
   `refresh: on:wake` is refused on a page with no gate on it. Re-declare it
   after importing, or apply the page from a manifest, which does carry it.
 </Note>
+
+### Who may set a rule
+
+`wake:` and `on_failure:` create issues and `refresh:` runs a routine, so adding
+or changing one takes the right to do that yourself: `issue.create` or
+`routine.run`, which workspace managers and admins have. You can edit the rest
+of the page, and remove a rule, without it.
+
+A rule acts for the person who set it. While they are suspended, or after they
+leave or lose the right, it does nothing, and the page's owner gets an inbox
+message with the reason. To turn it on again, someone with the right removes the
+rule and adds it back, or saves the page's current document once more without
+changing it:
+
+```bash
+crewship page update flotila --file page.yaml
+```
+
+Rules on older pages act for the person who first added them. If the page's
+retained history no longer shows who that was, the rule waits for the same save.
 
 ## Actions — the interactive half
 

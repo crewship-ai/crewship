@@ -460,6 +460,16 @@ func (h *PageHandler) PublishProject(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	dim := panelsToDim(candidate.document, candidate.resolved, shapes)
+	var liveSpec string
+	if err := h.db.QueryRowContext(r.Context(), `SELECT spec_json FROM pages WHERE id=?`, rec.ID).Scan(&liveSpec); err != nil {
+		replyInternalError(w, h.logger, "read live Page definition", err)
+		return
+	}
+	rules, err := h.authorizePageRules(r.Context(), ws, rec, liveSpec, candidate.document, pageRuleAuthor{UserID: user.ID}, true)
+	if err != nil {
+		replyInternalError(w, h.logger, "authorize Page rules", err)
+		return
+	}
 	// This caller's standing and the crew directory, resolved by
 	// checkPageCandidate before the transaction opens. Who this publisher is
 	// and which crews exist are not part of the window the transaction
@@ -565,6 +575,16 @@ func (h *PageHandler) PublishProject(w http.ResponseWriter, r *http.Request) {
 	withheld := pageWithheldPanelsBetween(before, candidate.spec, authorizer.visible)
 	if withheld.Changed {
 		replyError(w, 403, pageWithheldChangeMessage(withheld.Count()))
+		return
+	}
+	// After the withheld check, so the sentence can only name a panel this
+	// publisher may read: a rule that needs a right is a rule that changed.
+	if rules.base != before {
+		replyPublishConflict(w, "Page definition changed; review again", "definition", nil)
+		return
+	}
+	if rules.refusal != "" {
+		replyError(w, 403, rules.refusal)
 		return
 	}
 	// Rollback publishes a retained artifact over the SAME live definition, so
@@ -682,6 +702,10 @@ func (h *PageHandler) PublishProject(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := reconcileWakeAutomations(r.Context(), tx, ws, rec.ID, rec.Slug, candidate.gates, user.ID, now); err != nil {
 		replyInternalError(w, h.logger, "publish Page automations", err)
+		return
+	}
+	if err := recordPageRules(r.Context(), tx, rec.ID, rules, now); err != nil {
+		replyInternalError(w, h.logger, "record Page rule authors", err)
 		return
 	}
 	var seq int64

@@ -386,6 +386,7 @@ var BackupTables = []string{
 	"page_panels",               // FK page_id → pages; FK owner_crew_id → crews
 	"page_panel_data",           // FK panel_id → page_panels; FK producer_run_id → pipeline_runs
 	"page_versions",             // FK page_id → pages
+	"page_rule_authors",         // FK page_id → pages; nullable set_by_user_id → users, set_by_crew_id → crews
 	"page_project_builds",       // FK page_id → pages; nullable requested_by → users
 	"page_project_publications", // Build and Page rows precede immutable publications.
 	"page_project_live",
@@ -579,7 +580,7 @@ func workspaceFilterForSchema(table, workspaceID string, hasSkillOwners bool) (s
 	case "mission_comments":
 		// An optional queued-mention origin must not exclude ordinary comments.
 		return "mission_id IN (SELECT id FROM missions WHERE workspace_id = ?)", []any{workspaceID}, true
-	case "page_versions":
+	case "page_versions", "page_rule_authors":
 		// Scoped through the page, not through the author. author_agent_id is
 		// NULL for every version a HUMAN saved — which is most of them — and
 		// the automatic walk preferred it because agents reach a workspace in

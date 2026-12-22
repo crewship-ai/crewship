@@ -49,6 +49,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"time"
 
@@ -189,6 +190,20 @@ func panelHasLapsed(row panelFreshnessRow, verdict pages.Verdict, now time.Time)
 func (h *PageHandler) reportPanelLapse(ctx context.Context, row panelFreshnessRow, verdict pages.Verdict,
 	reason string, specs map[string]map[string]string, now time.Time) (bool, error) {
 	crewSlug := h.onFailureCrew(ctx, row, specs)
+	issueHeld := ""
+	if crewSlug != "" {
+		_, err := h.checkPageRuleFiring(ctx, row.workspaceID, row.pageID, func(rule pageRule) bool {
+			return rule.Kind == pageRuleOnFailure && rule.PanelID == row.panelID && rule.Target == crewSlug
+		})
+		var held *errPageRuleHeld
+		if errors.As(err, &held) {
+			// The lapse is still reported to the page's owner below; only the
+			// issue is not created.
+			crewSlug, issueHeld = "", held.reason
+		} else if err != nil {
+			return false, err
+		}
+	}
 
 	var (
 		issueID    string
@@ -258,6 +273,9 @@ func (h *PageHandler) reportPanelLapse(ctx context.Context, row panelFreshnessRo
 		}
 		if verdict.Age > 0 {
 			payload["age_seconds"] = int(verdict.Age.Seconds())
+		}
+		if issueHeld != "" {
+			payload["issue_held"] = issueHeld
 		}
 		if opened {
 			payload["issue_id"] = issueID

@@ -187,7 +187,7 @@ Pages takes the monitor behaviour, not the Pushgateway behaviour:
   from *"stale, last value 12:40"* to *"never produced"* — the system forgets a failure instead of
   reporting it, which is the exact dishonesty this section exists to prevent.
 4. **`on_failure: {issue: crew/<slug>}`** opens an issue on the owning crew. A page that quietly
-   stops updating must generate work for a human.
+   stops updating must generate work for a human. Setting it follows §7.1d.
 5. Every panel footer carries provenance: producer, run id, timestamp. Server-attached, not
    producer-claimed.
 
@@ -234,6 +234,9 @@ does journal event → in-memory matcher → coalesced enqueue, with `debounce_s
 `max_per_hour` (default 60) and depth pricing against loops
 (`internal/database/migrations/20260807160000_automations.sql:31-35`). Pages does not build a
 new eventing path; it emits `page.panel.*` journal entries and writes automation rules.
+
+Setting `wake:` or `refresh:` needs the right to do the same thing directly, and the rule acts
+only while the person who set it holds it (§7.1d).
 
 Because unknown journal types are forwarded by design
 (`internal/journal/feed_filter.go:33-35`), `page.*` entries reach the activity feed with no
@@ -926,6 +929,38 @@ owner on 2026-11-13.
    workspace journal, so the audit listing's private-artifact audience filter
    applies: `crewship audit --action artifact.agent_run_accessed -f json`
    shows the human and the metadata.
+
+### 7.1d Rules that act outside the page
+
+Three panel fields do something outside the page: `refresh:` runs a routine, `wake:` and
+`on_failure:` create an issue in a crew. Editing the page is authority over its arrangement; these
+fields also need the right to do the same thing directly.
+
+- **To add or change one**, a person needs what the action itself needs: `routine.run` for a
+  refresh, `issue.create` for an issue (workspace MANAGER and above hold both). This applies to
+  creating, editing and rolling back a page and to publishing a project version. An import activates
+  no rule; publishing the imported draft asks. The refusal is a 403 that names who can do it.
+- **What counts as a change.** For `refresh:`, the event or the routine. For `wake:`, the producer,
+  condition, hold time, crew or `writes`. For `on_failure:`, the producer, SLA or crew. Moving,
+  renaming or restyling a panel is not a change, and neither is removing a rule: anyone who may edit
+  the page may do those.
+- **The rule acts for whoever set its current content**, kept per rule in `page_rule_authors`. A
+  later edit of anything else does not change that person.
+- **When it fires**, that person must still be an active member (not suspended, not restricted) with
+  the right. Otherwise it does not act: a `page.rule_held` journal entry gives the reason, and the
+  page's owner gets one inbox message per rule. A held `on_failure:` still reports the lapse itself.
+  When the person's standing returns, the rule works again.
+- **To take over a held rule**, someone who holds the right saves the page's panels again without
+  changing anything (`crewship page update <slug> --file page.yaml`), or removes the rule and adds it
+  back. A rename or any other edit does not take a rule over.
+- **Agents.** When a person is behind the run, their right decides. Without one, the crew's autonomy
+  level admits the page (`page_create`) and a rule may do what that crew's agents may do themselves:
+  run a workspace routine, create an issue in the crew that owns the page.
+- **Rules saved before the author was recorded** act for the author of the page version that
+  introduced them. If that version is no longer retained, or its author was erased, nobody can be
+  named and the rule is held, with the same message to the owner.
+
+A refresh is checked when its run is queued. A run already queued is not checked again.
 
 ### 7.2 What this costs
 

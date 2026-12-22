@@ -746,7 +746,7 @@ var startCmd = &cobra.Command{
 			if jw := srv.JournalWriter(); jw != nil {
 				autoReg := automation.NewRegistry(
 					automation.NewStore(deps.DB),
-					pipeline.NewPendingRunStore(deps.DB),
+					api.NewPagesRefreshEnqueuer(deps.DB, pipeline.NewPendingRunStore(deps.DB), jw, logger),
 					automation.Options{Journal: jw, Logger: logger},
 				)
 				if err := autoReg.Refresh(ctx); err != nil {

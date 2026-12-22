@@ -1049,3 +1049,12 @@ statement again changes nothing.
 To turn it off after the upgrade, run
 `crewship feature-flag update artifact_dashboard_data --enabled=false`, or
 `crewship feature-flag disable artifact_dashboard_data` for one workspace.
+
+## 20261222060000 — Who set a panel rule
+
+`20261222060000_page_rule_authors` adds `page_rule_authors`: one row per
+`refresh:`, `wake:`, `on_failure:` or `public:` declaration in a page's current
+spec, with the person (or, for a page an agent saved on its own, the crew) it
+acts for. Nothing is backfilled. A rule without a row takes its author from
+`page_versions`, and the next save writes the row. The table rides backups, and
+an older binary ignores it.

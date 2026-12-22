@@ -295,6 +295,9 @@ var BackupTableIntent = map[string]ScopedTableIntent{
 	"pages":           IntentInclude,
 	"page_panels":     IntentInclude,
 	"page_versions":   IntentInclude,
+	// page_rule_authors names who each panel rule acts for. Without it a
+	// restored page would have to work that out from its trimmed history.
+	"page_rule_authors": IntentInclude,
 	// Durable draft metadata and revision audit. Source files live outside
 	// SQLite; until file-phase integration, back up page_projects_path alongside
 	// the DB (docs/prd/pages-apps-v1.md). Never silently drop the metadata.

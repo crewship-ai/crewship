@@ -351,6 +351,11 @@ func (h *PageHandler) Rollback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	rules, ok := h.admitPageRules(w, r, wsID, rec, originalSpec, &doc, pageRuleAuthor{UserID: user.ID}, true)
+	if !ok {
+		return
+	}
+
 	// The arrangement being replaced, read before anything is written.
 	beforeArrangement := pageArrangementFingerprint(current)
 
@@ -408,6 +413,10 @@ func (h *PageHandler) Rollback(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := reconcileWakeAutomations(r.Context(), tx, wsID, rec.ID, rec.Slug, gates, user.ID, now); err != nil {
 		replyInternalError(w, h.logger, "compile page rules for rollback", err)
+		return
+	}
+	if err := recordPageRules(r.Context(), tx, rec.ID, rules, now); err != nil {
+		replyInternalError(w, h.logger, "record page rule authors", err)
 		return
 	}
 

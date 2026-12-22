@@ -32,8 +32,14 @@ func runTokenSaveRig(t *testing.T) *runScopeRig {
 
 func (g *runScopeRig) save(t *testing.T, name, bearer string) *httptest.ResponseRecorder {
 	t.Helper()
+	return g.saveBody(t, name, bearer, "")
+}
+
+// saveBody is save with extra fields on the panel.
+func (g *runScopeRig) saveBody(t *testing.T, name, bearer, panelFields string) *httptest.ResponseRecorder {
+	t.Helper()
 	body := `{"workspace_id":"` + g.f.a.WorkspaceID + `","crew_id":"` + g.f.a.CrewID + `","agent_id":"` + g.f.a.AgentID + `",` +
-		`"name":"` + name + `","panels":[{"id":"p1","schema":"status.v1","owner":"crew/principal-crew","producer":"agent/principal-agent","sla_seconds":30,"span":4}]}`
+		`"name":"` + name + `","panels":[{"id":"p1","schema":"status.v1","owner":"crew/principal-crew","producer":"agent/principal-agent","sla_seconds":30,"span":4` + panelFields + `}]}`
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/internal/pages/save", bytes.NewBufferString(body))
 	req.RemoteAddr = "127.0.0.1:12345"
 	req.Header.Set("X-Internal-Token", g.crewTok)
