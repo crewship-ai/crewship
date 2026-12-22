@@ -27,10 +27,18 @@ it("names the version's files with their sizes and who can download them", async
   expect(await screen.findByText("Includes 3 attached files")).toBeInTheDocument()
   expect(screen.getByText("Everyone who can open this artifact can download them.")).toBeInTheDocument()
   expect(screen.getByText("docs/plan.pdf").closest("li")).toHaveTextContent("2")
-  expect(screen.getByText("docs/plan.pdf").closest("details")).not.toHaveAttribute("open")
+  expect(screen.getByText("docs/plan.pdf").closest("details")).toBeNull()
   expect(request.mock.calls[0][0]).toBe("/api/v1/pages/site/artifact?workspace_id=w&version=3")
   fireEvent.click(share()); fireEvent.click(share())
   expect(onShare).toHaveBeenCalledTimes(1)
+})
+
+it("names the first five files at once and counts the rest", async () => {
+  request.mockImplementation(answer(Array.from({ length: 7 }, (_, i) => file(`photo-${i + 1}.jpg`, 10))))
+  ask()
+  expect(await screen.findByText("and 2 more")).toBeInTheDocument()
+  expect(screen.getByText("photo-5.jpg").closest("details")).toBeNull()
+  expect(screen.getByText("photo-6.jpg").closest("details")).not.toHaveAttribute("open")
 })
 
 it("says nothing about files when the version has none", async () => {
