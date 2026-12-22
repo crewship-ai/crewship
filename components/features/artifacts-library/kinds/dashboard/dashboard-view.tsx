@@ -75,7 +75,7 @@ function useMinuteClock(): Date {
 export function DashboardProjectView({ workspaceId, parts, onReport }: { workspaceId: string; parts: ArtifactViewerParts; onReport?: (report: KindReport | null) => void }) {
   const frame = useArtifactFrame()
   const phone = frame?.layout === "phone"
-  const stage = React.useRef<HTMLDivElement>(null)
+  const page = React.useRef<HTMLDivElement>(null)
   const { data, version } = parts
   // The same read (and cache entry) the preview draws from; nothing is fetched twice.
   const read = useArtifactDashboardData({ workspaceId, pageId: data.page_id, codeVersion: version.shown, files: data.manifest.files })
@@ -97,14 +97,14 @@ export function DashboardProjectView({ workspaceId, parts, onReport }: { workspa
   const gate = staticReason(parts)
   const label = error ? "Data unavailable" : freshness ? freshnessLabel(freshness) : "Loading data…"
 
-  return <div ref={stage} data-dashboard-stage className="@container flex min-h-0 flex-1 flex-col bg-background">
+  return <div data-dashboard-stage className="@container flex min-h-0 flex-1 flex-col bg-background">
     {/* The frame's controls float in this band, so they never cover the dashboard itself. */}
     <div aria-hidden className="h-14 shrink-0 coarse:h-[68px]" />
     <div className="grid w-full shrink-0 gap-2 px-3 pb-2 empty:hidden">
       {parts.banners}{parts.select.hint}
       {gate && <StaticViewNote noun="dashboard" reason={gate} />}
     </div>
-    <div className="relative flex min-h-0 w-full min-w-0 flex-1 flex-col overflow-hidden">
+    <div ref={page} className="relative flex min-h-0 w-full min-w-0 flex-1 flex-col overflow-hidden">
       <div ref={parts.canvasRef} className="relative min-h-0 flex-1 bg-background">{gate ? parts.staticPreview : parts.preview}</div>
       {parts.pinCard}
     </div>
@@ -127,7 +127,7 @@ export function DashboardProjectView({ workspaceId, parts, onReport }: { workspa
           {freshness ? <SourcesList freshness={freshness} /> : <p className="px-3.5 py-2.5 text-sm text-muted-foreground">{label}</p>}
         </PopoverContent>
       </Popover>
-      <FullScreenTool target={stage} />
+      <FullScreenTool target={page} />
     </ArtifactSlot>
     {freshness && <ArtifactDrawerSection tab="sources" label="Sources" icon={Database} order={0}>
       <p className="px-3.5 pb-1 pt-3 text-xs text-muted-foreground">{citations

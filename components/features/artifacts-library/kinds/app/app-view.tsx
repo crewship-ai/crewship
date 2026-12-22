@@ -60,7 +60,7 @@ export function AppProjectView({ parts, onReport }: { parts: ArtifactViewerParts
   const [device, setDevice] = React.useState<AppDevice>("desktop")
   const [zoom, setZoom] = React.useState<AppZoom>("fit")
   const [reloads, setReloads] = React.useState(0)
-  const stage = React.useRef<HTMLDivElement>(null)
+  const page = React.useRef<HTMLDivElement>(null)
   const { data, version } = parts
   const capabilities = appCapabilities(data.interactive, parts.canWrite && !version.viewingOld)
   const gate = staticReason(parts)
@@ -71,7 +71,7 @@ export function AppProjectView({ parts, onReport }: { parts: ArtifactViewerParts
   })
 
   const sizeLabel = `${APP_DEVICES.find(entry => entry.id === device)!.label}${zoom === "fit" ? "" : ` · ${zoom} %`}`
-  return <div ref={stage} data-app-stage data-device={phone ? "phone" : device} className="@container flex min-h-0 flex-1 flex-col bg-background">
+  return <div data-app-stage data-device={phone ? "phone" : device} className="@container flex min-h-0 flex-1 flex-col bg-background">
     {/* The frame's controls float in this band, so they never cover the app itself. */}
     <div aria-hidden data-app-band className="h-14 shrink-0 coarse:h-[68px]" />
     <div className="grid w-full shrink-0 gap-2 px-3 pb-2 empty:hidden">
@@ -79,7 +79,7 @@ export function AppProjectView({ parts, onReport }: { parts: ArtifactViewerParts
       {gate && <StaticViewNote noun="app" reason={gate} />}
     </div>
     <div className="flex min-h-0 flex-1 justify-center">
-      <div data-app-frame style={deviceStyle(device, zoom, phone)}
+      <div ref={page} data-app-frame style={deviceStyle(device, zoom, phone)}
         className={cn("relative flex min-h-0 w-full min-w-0 flex-col overflow-hidden", !phone && device !== "desktop" && "border-x")}>
         <div key={reloads} ref={parts.canvasRef} className="relative min-h-0 flex-1 bg-background">{gate ? parts.staticPreview : parts.preview}</div>
         {/* The composer floats over the preview on a wide stage and follows it on a narrow one. */}
@@ -113,7 +113,7 @@ export function AppProjectView({ parts, onReport }: { parts: ArtifactViewerParts
         </DropdownMenuContent>
       </DropdownMenu>}
       <ArtifactTool icon={RotateCw} label="Reload app" onClick={() => setReloads(count => count + 1)} />
-      <FullScreenTool target={stage} />
+      <FullScreenTool target={page} />
       {parts.editSourceHref && <Link href={parts.editSourceHref} aria-label="Edit source" title="Edit source"
         className="inline-flex h-[30px] min-w-[30px] items-center justify-center rounded-[var(--radius-row)] px-[7px] text-muted-foreground hover:bg-accent hover:text-foreground coarse:min-h-[44px] coarse:min-w-[44px]"><Code2 aria-hidden className="size-4" /></Link>}
     </ArtifactSlot>

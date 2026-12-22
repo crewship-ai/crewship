@@ -63,7 +63,7 @@ export function ScreenMenu({ parts }: { parts: ArtifactViewerParts }) {
   </DropdownMenu>
 }
 
-/** Full screen, only where the browser offers it. */
+/** Full screen, only where the browser offers it. `target` holds the page alone: no control band, banner or status comes along. */
 export function FullScreenTool({ target }: { target: React.RefObject<HTMLElement | null> }) {
   const [supported, setSupported] = React.useState(false)
   React.useEffect(() => { setSupported(typeof document !== "undefined" && document.fullscreenEnabled === true) }, [])

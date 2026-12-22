@@ -36,6 +36,25 @@ function inFrame(body: React.ReactNode, layout: FrameLayout = "desktop", canEdit
   return render(<ArtifactFrame name="Pricing site" kind={{ kind: "app" }} caps={{ ...NO_FRAME_CAPABILITIES, canEdit, agent: { ask: { chatHref: () => "/chat" } } }} onHome={vi.fn()} layout={layout}>{body}</ArtifactFrame>)
 }
 
+describe("full screen", () => {
+  it.each([["App", AppProjectView], ["Dashboard", DashboardProjectView]] as const)("shows only the page of an %s, without the control band or a banner", async (_name, View) => {
+    const request = vi.fn(async function (this: HTMLElement) {})
+    Object.defineProperty(document, "fullscreenEnabled", { configurable: true, value: true })
+    Object.defineProperty(HTMLElement.prototype, "requestFullscreen", { configurable: true, value: request })
+    try {
+      inFrame(<View parts={parts({ banners: <p>Shared v6</p> })} />)
+      fireEvent.click(await screen.findByRole("button", { name: "Open full screen" }))
+      const shown = request.mock.contexts[0] as HTMLElement
+      expect(shown).toContainElement(screen.getByTitle("Preview of pricing.html"))
+      expect(shown).not.toContainElement(screen.getByText("Shared v6"))
+      expect(shown.querySelector("[aria-hidden].h-14")).toBeNull()
+    } finally {
+      Reflect.deleteProperty(document, "fullscreenEnabled")
+      Reflect.deleteProperty(HTMLElement.prototype, "requestFullscreen")
+    }
+  })
+})
+
 describe("App view", () => {
   it("puts version and page in view, and no Source, Compare or Export", async () => {
     inFrame(<AppProjectView parts={parts()} />)
