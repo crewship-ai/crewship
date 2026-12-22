@@ -253,6 +253,9 @@ export const JOURNAL_ENTRY_TYPES = [
   "page.public_view",
   "page.webhook_issued",
   "page.webhook_revoked",
+  "page.rule_held",
+  "page.rule_approved",
+  "page.agent_call_refused",
   "page.owner_transferred",
   // The setup agent's proposal being applied to a real workspace.
   "onboarding.proposal_applied",

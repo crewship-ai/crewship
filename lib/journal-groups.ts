@@ -231,6 +231,9 @@ export const ENTRY_TYPES_BY_GROUP: Record<EntryGroup, string[]> = {
     "page.public_view",
     "page.webhook_issued",
     "page.webhook_revoked",
+    "page.rule_held",
+    "page.rule_approved",
+    "page.agent_call_refused",
   ],
   // "other" is a catch-all — anything not matched above. We can't
   // expand it on the server side because we don't know what the

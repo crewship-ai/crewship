@@ -130,7 +130,7 @@ func KeepIssueQuestion(ctx context.Context, db OriginWriter, issue, workspace, o
 	if err := db.QueryRowContext(ctx, `SELECT COALESCE(chat_origin_id,'') FROM missions WHERE id=? AND workspace_id=?`, issue, workspace).Scan(&bound); err != nil {
 		return err
 	}
-	next := bound
+	var next string
 	if bound == "" {
 		next, err = questionWithoutPerson(ctx, db, workspace, origin)
 	} else {

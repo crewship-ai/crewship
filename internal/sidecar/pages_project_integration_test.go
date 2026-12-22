@@ -28,6 +28,8 @@ func TestPageProjectMCPDockerIntegration(t *testing.T) {
 		`INSERT INTO crews(id,workspace_id,name,slug,autonomy_level) VALUES('crew-page','ws-page','Engineering','engineering','full')`,
 		`INSERT INTO agents(id,workspace_id,crew_id,name,slug,agent_role,status,cli_adapter,tool_profile,timeout_seconds,memory_enabled) VALUES('agent-page','ws-page','crew-page','Lead','lead','LEAD','IDLE','CLAUDE_CODE','CODING',1800,0)`,
 		`INSERT INTO agents(id,workspace_id,crew_id,name,slug,agent_role,status,cli_adapter,tool_profile,timeout_seconds,memory_enabled) VALUES('agent-peer','ws-page','crew-page','Peer','peer','WORKER','IDLE','CLAUDE_CODE','CODING',1800,0)`,
+		// Agents work with Pages only while they have a run in progress.
+		`INSERT INTO journal_entries(id,workspace_id,crew_id,agent_id,ts,entry_type,actor_type,summary,payload,trace_id) SELECT id||'-run',workspace_id,crew_id,id,strftime('%Y-%m-%dT%H:%M:%fZ','now'),'run.started','system','test','{"trigger_type":"ROUTINE","host_admitted":true,"chat_id":"step","metadata":{"pipeline_run_id":"routine","step_id":"step"}}',id||'-run' FROM agents`,
 	} {
 		if _, err := db.Exec(query); err != nil {
 			t.Fatal(err)

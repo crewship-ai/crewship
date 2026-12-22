@@ -355,6 +355,9 @@ export const JOURNAL_ENTRY_ICONS: Partial<Record<JournalEntryType, LucideIcon>> 
   "page.public_view": Eye,
   "page.webhook_issued": Webhook,
   "page.webhook_revoked": Ban,
+  "page.rule_held": Ban,
+  "page.rule_approved": ShieldCheck,
+  "page.agent_call_refused": Ban,
   "page.owner_transferred": UserCheck,
 
   // ── Workspace plumbing ────────────────────────────────────────────
