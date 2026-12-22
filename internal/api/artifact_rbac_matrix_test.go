@@ -294,7 +294,7 @@ func TestArtifactRBACMatrixSharedProject(t *testing.T) {
 		"current": withHistory(w(200, "3", 1), 3), "pin-v2": w(200, "2", 1), "older-v1": w(200, "1", 1), "newer-v3": w(200, "3", 1),
 		"absent-v99": w(404, "", 0), "history": withHistory(w(200, "3", 1), 3), "comments": w(200, "3", 1), "export": w(200, "", 1),
 		"data-pin-v2": w(200, "", 1), "data-older-v1": w(200, "", 1), "data-absent-v99": w(404, "", 1),
-		"comment-create": w(201, "", atLeastOne), "comment-latest": w(409, "", atLeastOne), "grant-put": w(200, "", 0),
+		"comment-create": w(403, "", 0), "comment-latest": w(403, "", 0), "grant-put": w(200, "", 0),
 		"share": w(403, "", 0), "restore": w(403, "", 0), "publish": w(403, "", 0),
 	}
 	grantee := func(comment int) map[string]rbacWant {

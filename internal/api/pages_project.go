@@ -63,7 +63,12 @@ func (h *PageHandler) projectPage(w http.ResponseWriter, r *http.Request) (*page
 	if actor := projectAgentFrom(r.Context()); actor != nil {
 		allowed = actor.WorkspaceID == WorkspaceIDFromContext(r.Context()) && actor.OwnerCrewID != "" && rec.OwnerCrewID == actor.OwnerCrewID
 	} else if u != nil {
-		allowed = (readOnly && rec.PrivateAudience) || h.mayEditSpec(r.Context(), WorkspaceIDFromContext(r.Context()), u.ID, RoleFromContext(r.Context()), rec)
+		workspace, role := WorkspaceIDFromContext(r.Context()), RoleFromContext(r.Context())
+		if readOnly {
+			allowed = rec.PrivateAudience || h.mayReadWholeArtifact(r.Context(), workspace, u.ID, role, rec)
+		} else {
+			allowed = h.mayEditSpec(r.Context(), workspace, u.ID, role, rec)
+		}
 	}
 	if !allowed {
 		h.refusePageAction(w, r, rec, pageProjectRefusal, "page not found")

@@ -292,12 +292,38 @@ architecture and reuses two systems that already exist here.
 
 ## 7. Permission model
 
+On every Page and artifact, the workspace ADMIN and OWNER roles read and do not
+write (owner decision 2026-12-22). `write` comes from owning the Page, from the
+owning crew, or from a `write` grant or folder edit; an administrator may give
+themselves that grant, which is audited. This covers the spec, rollback, project
+source, Documents, Word, Sheet, Design, restoring a version and deciding a
+proposal. An administrator's read of what only the role opens is audited.
+Granting access, deleting, public links, folders and ownership transfer keep
+their administrator guards. The Page detail carries `can_edit` for the caller.
+
+The right to write is decided twice: when the request arrives, and again in the
+transaction that stores the change. A write whose `write` was taken away in
+between is refused with 403 and stores nothing (A10).
+
+An agent reaches the project source of a Page through the crew that owns it.
+When it works for a person, that person must also be able to edit the Page, or
+the agent made the Page in the same chat and no person has edited it. The access
+is audited as `artifact.agent_run_accessed` with reach `crew`. A run without a
+person keeps the crew's authority.
+
+A person who gives themselves Edit is named in the record of the change that did
+it: `actor_gains_edit` is true and `actor_edit_via` is `user`, `crew`,
+`workspace` or `folder`. This covers page grants, folder permissions and moving
+a Page into a folder. A folder move and its record are one transaction: without
+the record the Page does not move.
+
 Private chat artifacts are an explicit exception to the ordinary Page role and
-grant paths described below. Their custody (write, administration) belongs only
-to the human custodian and the workspace OWNER. Their read audience is the
+grant paths described below. Only the human custodian writes them; their
+administration belongs to the custodian and the workspace OWNER. Their read audience is the
 custodian plus workspace OWNERs and ADMINs (owner decision 2026-10-30): an
-ADMIN's read is read-only and never becomes write, share, publish or custody
-power. Unauthorized reads return 404 and catalogs omit the name and entry. An
+ADMIN's or OWNER's read is read-only and never becomes write, share or publish
+power, and an ADMIN's never becomes custody. An OWNER edits a private artifact only after its
+ownership is transferred to them. Unauthorized reads return 404 and catalogs omit the name and entry. An
 OWNER or ADMIN opening another human's private output writes a content-free
 audit before metadata or content is released; unavailable audit storage refuses
 that access. Neither role's reach passes to an agent (§7.1c). Ordinary grants,

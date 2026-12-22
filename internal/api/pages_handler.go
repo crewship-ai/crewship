@@ -355,6 +355,9 @@ type pageWire struct {
 	// edit a page with no actions on it still gets true here, and an empty
 	// actions list then means exactly what it says.
 	Authored bool `json:"authored,omitempty"`
+	// CanEdit is whether this caller may change the page: PATCH, rollback and
+	// its project. An administrator who only reads the page gets false.
+	CanEdit bool `json:"can_edit"`
 }
 
 // pageListWire is one row of the index. It carries counts rather than panels:
@@ -1061,7 +1064,7 @@ func (h *PageHandler) Get(w http.ResponseWriter, r *http.Request) {
 	// A caller who may edit the spec gets the authored half back, so the
 	// document the editor renders is the whole page rather than a copy that
 	// loses its gates on save.
-	authored := !crewReadOnly && h.mayEditSpec(r.Context(), wsID, user.ID, RoleFromContext(r.Context()), rec)
+	authored := !crewReadOnly && h.mayReadWholeArtifact(r.Context(), wsID, user.ID, RoleFromContext(r.Context()), rec)
 	out := h.pageDocumentFor(producerAuthorizationContext(r), rec, panels, viewer, authored)
 	if !h.finishMetadataRead(w, r, read) {
 		return
@@ -2174,6 +2177,7 @@ func (h *PageHandler) pageDocumentFor(ctx context.Context, rec *pageRecord, pane
 		CreatedAt:   rec.CreatedAt,
 		UpdatedAt:   rec.UpdatedAt,
 		Authored:    authored,
+		CanEdit:     h.requestMayEditPage(ctx, rec),
 		// One statement, only for a filed page; the index never comes
 		// through here (it renders from loadPageIndex's bulk load).
 		Folder:       h.folderRefFor(ctx, rec),

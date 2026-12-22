@@ -102,6 +102,8 @@ func withheldFixture(t *testing.T) (*PageHandler, string, string, string) {
 	if rr.Code != http.StatusCreated {
 		t.Fatalf("create page as a member: %d %s", rr.Code, rr.Body.String())
 	}
+	// The administrator of these tests also edits the page, so they hold Edit.
+	mustExec(t, h.db, `INSERT INTO page_grants(page_id,subject_type,subject_id,level,granted_by_user_id) SELECT id,'user',?,'write','publisher' FROM pages WHERE slug='health'`, admin)
 	h.SetProjectStore(&pages.ProjectStore{Directory: storageDir(t)})
 	h.SetBuildWorker(&testPageBuilder{}, &pagebuild.Store{Directory: storageDir(t)})
 	h.pageRuntimeOrigin = "https://pages.example.net"

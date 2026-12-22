@@ -108,7 +108,7 @@ func TestDesignSharedOnlyReaders(t *testing.T) {
 	}
 }
 
-func TestDesignWorkspaceAdminReadsAndEditsForeignDesignWithAudit(t *testing.T) {
+func TestDesignWorkspaceAdminReadsForeignDesignWithAuditAndEditsOnlyWithEdit(t *testing.T) {
 	for _, role := range []string{"ADMIN", "OWNER"} {
 		for _, private := range []bool{false, true} {
 			t.Run(role+fmt.Sprint(private), func(t *testing.T) {
@@ -120,7 +120,7 @@ func TestDesignWorkspaceAdminReadsAndEditsForeignDesignWithAudit(t *testing.T) {
 					mustExec(t, f.h.db, `UPDATE pages SET private_audience=1 WHERE id=?`, f.page)
 				}
 				w := f.call(t, user, "get", "")
-				if w.Code != 200 || !bytes.Contains(w.Body.Bytes(), []byte(`"can_edit":true`)) {
+				if w.Code != 200 || !bytes.Contains(w.Body.Bytes(), []byte(`"can_edit":false`)) {
 					t.Fatalf("admin could not open an unshared foreign Design: %d %s", w.Code, w.Body)
 				}
 				var reads, writes int
@@ -136,12 +136,22 @@ func TestDesignWorkspaceAdminReadsAndEditsForeignDesignWithAudit(t *testing.T) {
 					t.Fatalf("read probes falsified or duplicated the audit: read=%d write=%d", reads, writes)
 				}
 				w = f.call(t, user, "apply", `{"operations":[{"op":"upsert","node":{"id":"admin-node","type":"text","name":"Admin change","x":0,"y":0,"width":100,"height":30,"text":"ADMIN_EDIT"}}]}`)
-				if w.Code != 200 {
-					t.Fatalf("admin edit: %d %s", w.Code, w.Body)
+				if w.Code != 403 || f.versions(t) != 1 {
+					t.Fatalf("the role alone edited the Design: %d %s", w.Code, w.Body)
 				}
+				if private {
+					return // a private Design takes no grants
+				}
+				mustExec(t, f.h.db, `INSERT INTO page_grants(page_id,subject_type,subject_id,level,granted_by_user_id) VALUES(?,'user',?,'write',?)`, f.page, user, f.owner)
+				w = f.call(t, user, "apply", `{"operations":[{"op":"upsert","node":{"id":"admin-node","type":"text","name":"Admin change","x":0,"y":0,"width":100,"height":30,"text":"ADMIN_EDIT"}}]}`)
+				if w.Code != 200 {
+					t.Fatalf("admin with Edit: %d %s", w.Code, w.Body)
+				}
+				// The change is their own right, not the role's, so no
+				// administrator access is recorded for it.
 				mustScan("write", &writes)
-				if writes < 1 {
-					t.Fatal("admin write not audited")
+				if writes != 0 {
+					t.Fatal("an editor's write was recorded as an administrator's")
 				}
 				w = f.call(t, user, "get", "")
 				if w.Code != 200 || !bytes.Contains(w.Body.Bytes(), []byte("ADMIN_EDIT")) || !bytes.Contains(w.Body.Bytes(), []byte(`"latest_version":2`)) {
@@ -173,8 +183,8 @@ func TestDesignWorkspaceAdminAuditFailurePreservesData(t *testing.T) {
 			if w := f.call(t, user, "get", ""); w.Code != 500 {
 				t.Fatal("admin read escaped without a durable audit", w.Code, w.Body)
 			}
-			if w := f.call(t, user, "apply", `{"operations":[{"op":"upsert","node":{"id":"unsafe","type":"frame","name":"Unacknowledged","x":0,"y":0,"width":100,"height":100}}]}`); w.Code != 500 {
-				t.Fatal("admin mutation escaped failed audit", w.Code, w.Body)
+			if w := f.call(t, user, "apply", `{"operations":[{"op":"upsert","node":{"id":"unsafe","type":"frame","name":"Unacknowledged","x":0,"y":0,"width":100,"height":100}}]}`); w.Code != 403 {
+				t.Fatal("admin without Edit changed the Design", w.Code, w.Body)
 			}
 			var after []byte
 			if err := f.h.db.QueryRow(`SELECT state FROM artifact_design_documents WHERE page_id=?`, f.page).Scan(&after); err != nil {
@@ -257,7 +267,7 @@ func TestDesignWorkspaceAdminAuditRechecksCredentialBeforeContent(t *testing.T) 
 	}
 }
 
-func TestDesignWorkspaceAdminWebsocketAuditTracksAdmissionAndEdit(t *testing.T) {
+func TestDesignWorkspaceAdminWebsocketReadsWithAuditAndCannotEdit(t *testing.T) {
 	f := newDesignAuthorityFixture(t)
 	user := "design-ws-admin"
 	f.addUser(t, user)
@@ -304,14 +314,17 @@ func TestDesignWorkspaceAdminWebsocketAuditTracksAdmissionAndEdit(t *testing.T) 
 	if err := conn.WriteMessage(websocket.BinaryMessage, designUpdateFrame(candidate.Update)); err != nil {
 		t.Fatal(err)
 	}
-	deadline := time.Now().Add(3 * time.Second)
-	for count("write") == 0 && time.Now().Before(deadline) {
-		time.Sleep(10 * time.Millisecond)
+	_ = conn.SetReadDeadline(time.Now().Add(3 * time.Second))
+	for err == nil {
+		_, _, err = conn.ReadMessage()
 	}
-	if n := count("write"); n != 1 {
-		t.Fatal("websocket edit audit missing or duplicated", n)
+	if !websocket.IsCloseError(err, websocket.ClosePolicyViolation) {
+		t.Fatal("an administrator's live edit was not refused", err)
 	}
-	if w := f.call(t, f.owner, "get", ""); w.Code != 200 || !bytes.Contains(w.Body.Bytes(), []byte("ADMIN_WS")) {
-		t.Fatal("audited websocket edit was not committed", w.Code, w.Body)
+	if n := count("write"); n != 0 {
+		t.Fatal("refused edit recorded as a write", n)
+	}
+	if w := f.call(t, f.owner, "get", ""); w.Code != 200 || bytes.Contains(w.Body.Bytes(), []byte("ADMIN_WS")) || f.versions(t) != 1 {
+		t.Fatal("an administrator's live edit was committed", w.Code, w.Body)
 	}
 }

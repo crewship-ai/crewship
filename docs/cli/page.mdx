@@ -1792,8 +1792,8 @@ proposed definition alike; a refused save leaves the draft revision unchanged.
 `get --source-only` omits the definition and is not gated this way. `review`
 is not refused either: it withholds the panels you cannot read from both
 documents and reports `excluded_panels` and `withheld_changed` instead (see
-below). Publishing, rolling back and withdrawing require Page ownership or
-workspace administration. `application`, `action-status` and `panel-history`
+below). Publishing, rolling back and withdrawing require Page ownership, or
+workspace administration together with `write`. `application`, `action-status` and `panel-history`
 are reader operations: they need the page to be visible to you and, for the
 last two, the panel too.
 
@@ -2001,7 +2001,7 @@ the first publication. Exact retries return the original receipt.
 | `--expected-routine-digest <routine>=<sha256>` | | The routine definition behind a `call` action that was reviewed. **Repeatable**, one per routine. Omitted, the set is read from `review`. |
 | `--acknowledge-unavailable-baseline` | | Publish although the live publication's retained source cannot be read back. Never filled in for you; see below. |
 
-Publication requires Page owner/workspace admin authority. An ordinary write
+Publication requires the Page owner, or a workspace admin who also holds `write`. An ordinary write
 grant does not grant permission to publish executable code for readers.
 
 **The fence.** `publish` and `rollback` send two fence values.

@@ -91,9 +91,17 @@ func TestDeletedOwningCrewMembersAreNotPageOwners(t *testing.T) {
 			}
 		})
 	}
-	// The workspace OWNER's standing does not come from the crew.
-	if !h.mayEditSpec(ctx, wsID, ownerID, "OWNER", deleted) || h.pageGrantIssuerCurrent(ctx, wsID, ownerID, deleted) != nil {
-		t.Error("the workspace OWNER lost its rights on a deleted crew's page")
+	// The workspace OWNER's standing does not come from the crew: they still
+	// administer access. Editing needs Edit, which they can give themselves.
+	member := context.WithValue(ctx, ctxRole, "OWNER")
+	if h.mayEditSpec(member, wsID, ownerID, "OWNER", deleted) || !h.mayReadWholeArtifact(member, wsID, ownerID, "OWNER", deleted) || h.pageGrantIssuerCurrent(ctx, wsID, ownerID, deleted) != nil {
+		t.Error("the workspace OWNER must read and administer a deleted crew's page, not edit it")
+	}
+	if rr := pagesGrantCall(t, h, "PUT", "/api/v1/pages/fleet-201/grants", wsID, ownerID, "OWNER", "fleet-201", `{"subject_type":"user","subject":"`+ownerID+`","level":"write"}`); rr.Code != http.StatusOK {
+		t.Fatalf("the workspace OWNER could not take Edit on a deleted crew's page: %d %s", rr.Code, rr.Body)
+	}
+	if !h.mayEditSpec(member, wsID, ownerID, "OWNER", deleted) {
+		t.Error("Edit the workspace OWNER gave themselves does not edit the deleted crew's page")
 	}
 
 	if code := pagesGrantAs("crewmate", "fleet-201", `{"subject_type":"user","subject":"reader2@example.com","level":"comment"}`); code != http.StatusForbidden && code != http.StatusNotFound {

@@ -810,12 +810,24 @@ func (h *PageHandler) AddFolderPage(w http.ResponseWriter, r *http.Request) {
 	// an ACL change that lands between the check above and this write makes
 	// the write miss, rather than filing the page under permissions the
 	// caller never saw (§3/12).
-	res, err := h.db.ExecContext(r.Context(), folderMoveStatement, f.ID, rec.ID, rec.PagesVersion, f.ID, f.ACLVersion, user.ID)
+	tx, err := h.db.BeginTx(r.Context(), nil)
+	if err != nil {
+		replyInternalError(w, h.logger, "begin folder move", err)
+		return
+	}
+	defer func() { _ = tx.Rollback() }()
+	ctx, edited, err := h.folderMoveAuthority(r, tx, rec.ID, f, true)
+	if err != nil {
+		h.replyPageWriteRefused(w, r, tx, rec, err, folderMoveRevoked)
+		return
+	}
+	res, err := tx.ExecContext(ctx, folderMoveStatement, f.ID, rec.ID, rec.PagesVersion, f.ID, f.ACLVersion, user.ID)
 	if err != nil {
 		replyInternalError(w, h.logger, "move page into folder", err)
 		return
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
+		_ = tx.Rollback()
 		// Raced between the read and the write: one of the fences moved
 		// under us. Re-read and say which, the same way a stale request is
 		// told.
@@ -824,7 +836,15 @@ func (h *PageHandler) AddFolderPage(w http.ResponseWriter, r *http.Request) {
 	}
 	rec.FolderID = f.ID
 	rec.PagesVersion++
-	h.publishFolderMembership(r.Context(), wsID, user, rec, "moved", from, f.Slug)
+	publish, err := h.recordFolderMove(ctx, tx, wsID, user, folderMove{rec, "moved", from, f.Slug}, edited)
+	if err == nil {
+		err = tx.Commit()
+	}
+	if err != nil {
+		replyInternalError(w, h.logger, "commit folder move", err)
+		return
+	}
+	publish()
 	h.replyFolderPage(w, r, wsID, viewer, rec, false)
 }
 
@@ -879,7 +899,18 @@ func (h *PageHandler) RemoveFolderPage(w http.ResponseWriter, r *http.Request) {
 		h.writeFolderFenceConflict(w, r, wsID, viewer, rec, f, acl, "pages_version")
 		return
 	}
-	res, err := h.db.ExecContext(r.Context(), `
+	tx, err := h.db.BeginTx(r.Context(), nil)
+	if err != nil {
+		replyInternalError(w, h.logger, "begin folder removal", err)
+		return
+	}
+	defer func() { _ = tx.Rollback() }()
+	ctx, edited, err := h.folderMoveAuthority(r, tx, rec.ID, f, false)
+	if err != nil {
+		h.replyPageWriteRefused(w, r, tx, rec, err, folderMoveRevoked)
+		return
+	}
+	res, err := tx.ExecContext(ctx, `
 		UPDATE pages SET folder_id = NULL, pages_version = pages_version + 1
 		WHERE id = ? AND pages_version = ? AND folder_id = ?
 		  AND (owner_user_id = ? OR NOT EXISTS (SELECT 1 FROM gridcraft_heads WHERE page_id = pages.id))`, rec.ID, rec.PagesVersion, f.ID, user.ID)
@@ -888,12 +919,21 @@ func (h *PageHandler) RemoveFolderPage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
+		_ = tx.Rollback()
 		h.writeFolderFenceConflict(w, r, wsID, viewer, rec, f, acl, "pages_version")
 		return
 	}
 	rec.FolderID = ""
 	rec.PagesVersion++
-	h.publishFolderMembership(r.Context(), wsID, user, rec, "removed", f.Slug, "")
+	publish, err := h.recordFolderMove(ctx, tx, wsID, user, folderMove{rec, "removed", f.Slug, ""}, edited)
+	if err == nil {
+		err = tx.Commit()
+	}
+	if err != nil {
+		replyInternalError(w, h.logger, "commit folder removal", err)
+		return
+	}
+	publish()
 	// A `w` holder who just removed a page they reached only through the
 	// folder no longer reaches it: the row comes back with an empty reach,
 	// which is the honest answer to their own action, not a 404.
@@ -1100,13 +1140,25 @@ func (h *PageHandler) journalFolderChange(ctx context.Context, wsID string, acto
 // Preserve the canonical audit target while sharing one conservative classification
 // between its public projection and the workspace invalidation.
 func (h *PageHandler) publishFolderMembership(ctx context.Context, wsID string, actor *AuthUser, rec *pageRecord, op, from, to string) {
+	public := h.folderMembershipPublic(ctx, wsID, rec)
+	if h.journal != nil {
+		if _, err := h.journal.Emit(ctx, folderMembershipEntry(wsID, actor, rec, op, from, to, public)); err != nil && h.logger != nil {
+			h.logger.Warn("pages: folder membership change was not journalled", "page", rec.Slug, "op", op, "error", err)
+		}
+	}
+	broadcastWorkspaceEvent(h.hub, wsID, "page.updated", public)
+}
+
+// folderMembershipPublic is what everyone in the workspace may learn of a moved
+// page: its identity, or nothing.
+func (h *PageHandler) folderMembershipPublic(ctx context.Context, wsID string, rec *pageRecord) map[string]any {
 	public := map[string]any{}
 	if rec != nil && rec.ID != "" && !rec.PrivateAudience {
 		current := *rec
 		var hasPanels bool
 		// Read current ownership and extensions together, not a stale pre-move
 		// HasDocument flag. Missing identity or failed classification hides even ID.
-		if err := h.db.QueryRowContext(ctx, `SELECT p.private_audience,COALESCE(p.owner_user_id,''),
+		if err := h.pageAuthReader(ctx).QueryRowContext(ctx, `SELECT p.private_audience,COALESCE(p.owner_user_id,''),
  EXISTS(SELECT 1 FROM documents WHERE page_id=p.id),
  EXISTS(SELECT 1 FROM mooring_collab_documents WHERE page_id=p.id),
  EXISTS(SELECT 1 FROM page_project_drafts WHERE page_id=p.id),
@@ -1116,35 +1168,5 @@ func (h *PageHandler) publishFolderMembership(ctx context.Context, wsID string, 
 			public = pageWorkspaceInvalidation(&current, hasPanels)
 		}
 	}
-	h.journalFolderMembership(ctx, wsID, actor, rec, op, from, to, public)
-	broadcastWorkspaceEvent(h.hub, wsID, "page.updated", public)
-}
-
-func (h *PageHandler) journalFolderMembership(ctx context.Context, wsID string, actor *AuthUser, rec *pageRecord, op, from, to string, public map[string]any) {
-	if h.journal == nil {
-		return
-	}
-	summary := fmt.Sprintf("%s moved page %s into folder %s", actor.Email, rec.Slug, to)
-	if op == "removed" {
-		summary = fmt.Sprintf("%s removed page %s from folder %s", actor.Email, rec.Slug, from)
-	} else if from != "" {
-		summary = fmt.Sprintf("%s moved page %s from folder %s into folder %s", actor.Email, rec.Slug, from, to)
-	}
-	_, publicID := public["page_id"]
-	_, publicSlug := public["slug"]
-	if _, err := h.journal.Emit(ctx, journal.Entry{
-		WorkspaceID: wsID,
-		Type:        entryPageFolderMembershipChanged,
-		Severity:    journal.SeverityInfo,
-		ActorType:   journal.ActorUser,
-		ActorID:     actor.ID,
-		Summary:     summary,
-		Payload: map[string]any{
-			"page": rec.Slug, "page_id": rec.ID, "op": op, "from": from, "to": to,
-			"pages_version": rec.PagesVersion, "actor_user_id": actor.ID,
-			"private_audience": !publicID, "private_output_metadata": !publicSlug,
-		},
-	}); err != nil && h.logger != nil {
-		h.logger.Warn("pages: folder membership change was not journalled", "page", rec.Slug, "op", op, "error", err)
-	}
+	return public
 }

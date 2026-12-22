@@ -47,7 +47,7 @@ export function ArtifactPageContent({ workspaceId, pageId, onBack, onReport }: {
   const stage = React.useRef<HTMLDivElement>(null)
   const fullScreen = useFullScreen(stage)
   useFrameMenu("page", running ? [...(phone && fullScreen ? [{ id: "full-screen", label: "Open full screen", icon: Maximize2, onSelect: fullScreen }] : []), ...size.menu] : [])
-  useKindReport(onReport, { status: running ? { key: "live", label: "Running", detail: `The application runs isolated on its own origin. ${capabilityNote(PAGE_APPLICATION_CAPABILITIES)}` } : pageStatus(detail.page?.panels?.map(panel => panel.snapshot.state)), canEdit: false })
+  useKindReport(onReport, { status: running ? { key: "live", label: "Running", detail: `The application runs isolated on its own origin. ${capabilityNote(PAGE_APPLICATION_CAPABILITIES)}` } : pageStatus(detail.page?.panels?.map(panel => panel.snapshot.state)), canEdit: false, canWrite: detail.raw != null && detail.raw.can_edit !== false })
   const view = <PageView page={detail.page} slug={slug} loading={detail.loading} error={detail.error} notFound={detail.notFound}
     onBack={onBack} backLabel="All artifacts" workspaceId={workspaceId} live={detail.live} hosted />
   const loaded = detail.page && !detail.loading && !detail.error && !detail.accessDenied

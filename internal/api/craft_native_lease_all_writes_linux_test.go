@@ -122,6 +122,9 @@ func craftWriteSnapshot(t *testing.T, f *pagesTransferRig) craftWriteState {
 func TestCraftNativeFencedWriteRoutesRefuseStaleOrMissingLease(t *testing.T) {
 	f, router, call, owner, other, cfg := craftNativeDataTCPFixture(t, true)
 	mustExec(t, f.db, `INSERT INTO craft_native_proposals(id,page_id,workspace_id,application_id,engine_pin,author_actor_id,request_id,base_version,summary,content_hash,content) VALUES('ncp_lease_guard','native-data-page',?,'wordcraft',?,'agent:fixture','run:r',1,'s','sha256:'||hex(zeroblob(32)),?)`, f.wsID, mooring.NewNativeStore(nil, cfg).EnginePin(), []byte(`{"v":77}`))
+	// A private page takes no grants, so two people edit only a shared one.
+	mustExec(t, f.db, `UPDATE pages SET private_audience=0 WHERE id='native-data-page'`)
+	mustExec(t, f.db, `INSERT INTO page_grants(page_id,subject_type,subject_id,level,granted_by_user_id) VALUES('native-data-page','user',?,'write',?) ON CONFLICT DO NOTHING`, f.adminID, f.userID)
 	at, aid := craftNativeDataTCPAdmission(t, call, owner)
 	bt, bid := craftNativeDataTCPAdmission(t, call, other)
 	pin := mooring.NewNativeStore(nil, cfg).EnginePin()

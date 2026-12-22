@@ -55,19 +55,18 @@ func TestCraftNativeShareIsRefusedToEveryoneButThePageOwner(t *testing.T) {
 		return craftNativeVersionsMember(t, s.f, id, id, role, grant)
 	}
 	for _, tc := range []struct {
-		name    string
-		private bool
-		person  func(*testing.T, craftNativeSharedOnly) context.Context
+		name   string
+		person func(*testing.T, craftNativeSharedOnly) context.Context
 	}{
-		{"edit grantee", false, func(_ *testing.T, s craftNativeSharedOnly) context.Context {
+		{"edit grantee", func(_ *testing.T, s craftNativeSharedOnly) context.Context {
 			return member(s, "share-edit", "MEMBER", "write")
 		}},
-		{"everyone with edit", false, func(_ *testing.T, s craftNativeSharedOnly) context.Context {
+		{"everyone with edit", func(_ *testing.T, s craftNativeSharedOnly) context.Context {
 			ctx := member(s, "share-everyone", "MEMBER", "")
 			mustExec(t, s.f.db, `INSERT INTO page_grants(page_id,subject_type,subject_id,level,granted_by_user_id) VALUES('native-page','workspace','','write',?)`, s.f.userID)
 			return ctx
 		}},
-		{"folder editor", false, func(_ *testing.T, s craftNativeSharedOnly) context.Context {
+		{"folder editor", func(_ *testing.T, s craftNativeSharedOnly) context.Context {
 			ctx := member(s, "share-folder", "MEMBER", "")
 			mustExec(t, s.f.db, `INSERT INTO crews(id,workspace_id,name,slug,network_mode) VALUES('share-crew',?,'Share','share','free')`, s.f.wsID)
 			mustExec(t, s.f.db, `INSERT INTO page_folders(id,workspace_id,slug,name,owner_crew_id,created_at,updated_at) VALUES('share-folder-row',?,'share-folder','Folder','share-crew',datetime('now'),datetime('now'))`, s.f.wsID)
@@ -75,22 +74,16 @@ func TestCraftNativeShareIsRefusedToEveryoneButThePageOwner(t *testing.T) {
 			mustExec(t, s.f.db, `INSERT INTO page_folder_acl(folder_id,subject_type,subject_id,can_read,can_write,set_at) VALUES('share-folder-row','user','share-folder',1,1,datetime('now'))`)
 			return ctx
 		}},
-		{"workspace admin", false, func(_ *testing.T, s craftNativeSharedOnly) context.Context {
-			return member(s, "share-admin", "ADMIN", "")
+		{"workspace admin with edit", func(_ *testing.T, s craftNativeSharedOnly) context.Context {
+			return member(s, "share-admin", "ADMIN", "write")
 		}},
-		{"workspace owner", false, func(_ *testing.T, s craftNativeSharedOnly) context.Context {
-			return member(s, "share-owner", "OWNER", "")
-		}},
-		{"workspace owner on a private page", true, func(_ *testing.T, s craftNativeSharedOnly) context.Context {
-			return member(s, "share-private-owner", "OWNER", "")
+		{"workspace owner with edit", func(_ *testing.T, s craftNativeSharedOnly) context.Context {
+			return member(s, "share-owner", "OWNER", "write")
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s := craftNativeSharedOnlyFixture(t)
 			craftNativeFreeLease(t, s)
-			if tc.private {
-				mustExec(t, s.f.db, `UPDATE pages SET private_audience=1 WHERE id='native-page'`)
-			}
 			ctx := tc.person(t, s)
 			token, share := craftNativeHolder(t, s, ctx)
 			pin, audits, entries := craftNativeShareState(t, s)

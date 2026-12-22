@@ -486,7 +486,7 @@ func (s *Server) respondRoutinesMCPToolsCall(w http.ResponseWriter, r *http.Requ
 			s.writeRoutinesMCPToolResult(w, req, 400, mustJSON(map[string]string{"error": "invalid project arguments"}))
 			return
 		}
-		status, bodyBytes = s.pageProject(r.Context(), project, actingAgentID)
+		status, bodyBytes = s.pageProject(r.Context(), project, actingAgentID, s.liveRunToken(r))
 	case "save_page":
 		var save pagesSaveRequest
 		if len(params.Arguments) > 0 {

@@ -167,7 +167,7 @@ func (h *PageHandler) Export(w http.ResponseWriter, r *http.Request) {
 		replyInternalError(w, h.logger, "load page for export", err)
 		return
 	}
-	if !rec.PrivateAudience && !h.mayEditSpec(r.Context(), wsID, user.ID, RoleFromContext(r.Context()), rec) {
+	if !rec.PrivateAudience && !h.mayReadWholeArtifact(r.Context(), wsID, user.ID, RoleFromContext(r.Context()), rec) {
 		h.refusePageAction(w, r, rec, "exporting a page requires page edit permission", "")
 		return
 	}

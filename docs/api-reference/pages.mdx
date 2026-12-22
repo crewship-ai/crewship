@@ -131,7 +131,8 @@ never gates a successful action: a declared producer or an agent whose
 authority is crew-bound pushes or writes sources without holding any human
 read path to the page. An agent working through its `page_project` tool
 (the internal path, not these routes) is refused with `404` whenever its
-crew-bound gate fails, since no human viewer stands behind it.
+crew-bound gate fails, since no human viewer stands behind it. When it works for
+a person who may not edit the page, it is refused with `403`.
 
 ---
 

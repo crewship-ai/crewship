@@ -148,7 +148,8 @@ func TestCraftNativeRoutesTwoHumansSeeNamedHolderAndHandoff(t *testing.T) {
 	f, _, _ := craftNativeHTTPFixture(t)
 	mustExec(t, f.db, `UPDATE users SET full_name='Pavel' WHERE id=?`, f.userID)
 	mustExec(t, f.db, `UPDATE users SET full_name='Jana' WHERE id=?`, f.adminID)
-	mustExec(t, f.db, `UPDATE pages SET private_audience=1 WHERE id='native-page'`)
+	// A private page takes no grants, so two people edit only a shared one.
+	mustExec(t, f.db, `UPDATE pages SET private_audience=0 WHERE id='native-page'`)
 	mustExec(t, f.db, `INSERT INTO page_grants(page_id,subject_type,subject_id,level,granted_by_user_id) VALUES('native-page','user',?,'write',?)`, f.adminID, f.userID)
 	owner := mintIngressScopedToken(t, f.db, f.userID, "native-route-owner", "pages:*")
 	other := mintIngressScopedToken(t, f.db, f.adminID, "native-route-other", "pages:*")

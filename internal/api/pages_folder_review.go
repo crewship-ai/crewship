@@ -109,6 +109,7 @@ func (h *PageHandler) reviewFolderMove(w http.ResponseWriter, r *http.Request, r
 		out.After = pageAccessImpactSnapshot{Subjects: []pageAccessSubjectWire{}, Withheld: true}
 		out.Changes = []pageAccessImpactChange{}
 	}
+	var publish func()
 	// DryRun is response metadata, not part of the reviewed mutation identity.
 	if req.DryRun {
 		out.ReviewToken = token
@@ -121,6 +122,11 @@ func (h *PageHandler) reviewFolderMove(w http.ResponseWriter, r *http.Request, r
 			expectedEpoch, valid := epochAfterFolderMove(epoch)
 			if !valid {
 				replyError(w, 409, "authority epoch unavailable")
+				return
+			}
+			_, edited, err := h.folderMoveAuthority(r, read.tx, rec.ID, f, true)
+			if err != nil {
+				h.replyPageWriteRefused(w, r, read.tx, rec, err, folderMoveRevoked)
 				return
 			}
 			res, err := read.tx.ExecContext(r.Context(), folderMoveStatement, f.ID, rec.ID, rec.PagesVersion, f.ID, f.ACLVersion, viewer.UserID)
@@ -163,18 +169,22 @@ func (h *PageHandler) reviewFolderMove(w http.ResponseWriter, r *http.Request, r
 			}
 			out.PagesVersion++
 			out.Changed = true
+			from := ""
+			if out.FromFolder != nil {
+				from = out.FromFolder.Slug
+			}
+			afterRecord.PagesVersion = out.PagesVersion
+			if publish, err = h.recordFolderMove(r.Context(), read.tx, wsID, UserFromContext(r.Context()), folderMove{&afterRecord, "moved", from, f.Slug}, edited); err != nil {
+				replyInternalError(w, h.logger, "record folder move", err)
+				return
+			}
 		}
 	}
 	if !h.finishMetadataRead(w, r, read) {
 		return
 	}
-	if out.Changed {
-		from := ""
-		if out.FromFolder != nil {
-			from = out.FromFolder.Slug
-		}
-		afterRecord.PagesVersion = out.PagesVersion
-		h.publishFolderMembership(r.Context(), wsID, UserFromContext(r.Context()), &afterRecord, "moved", from, f.Slug)
+	if publish != nil {
+		publish()
 	}
 	writeJSON(w, 200, out)
 }
