@@ -799,6 +799,23 @@ func DumpWorkspace(ctx context.Context, db *sql.DB, workspaceID string) (*DBDump
 					  AND set_by_user_id IS NOT NULL)`
 				args = append(args, workspaceID)
 			}
+			// The same for whoever saved a page version or set a panel rule:
+			// both columns are ON DELETE SET NULL and outlive membership.
+			for _, ref := range []struct{ table, column string }{
+				{"page_versions", "author_user_id"}, {"page_rule_authors", "set_by_user_id"},
+			} {
+				exists, err := tableHasColumn(ctx, tx, ref.table, ref.column)
+				if err != nil {
+					return nil, fmt.Errorf("backup: probe %s author scope: %w", ref.table, err)
+				}
+				if exists {
+					where = "(" + where + `) OR id IN (
+						SELECT ` + ref.column + ` FROM ` + ref.table + `
+						WHERE page_id IN (SELECT id FROM pages WHERE workspace_id = ?)
+						  AND ` + ref.column + ` IS NOT NULL)`
+					args = append(args, workspaceID)
+				}
+			}
 		}
 		if where == "workspace_id = ?" {
 			// Confirm column presence. If absent, fall through to the
