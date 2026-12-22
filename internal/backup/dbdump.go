@@ -340,6 +340,8 @@ var BackupTables = []string{
 	"artifact_design_documents",
 	"artifact_version_blobs",
 	"artifact_versions",
+	"artifact_file_blobs",            // FK pages; the bytes ride attachment-blobs/
+	"artifact_version_files",         // FK artifact_versions and artifact_file_blobs
 	"craft_version_ops",              // durable workbook replay history; FK pages and workspaces
 	"craft_version_undos",            // durable Undo results; FK pages, workspaces and users
 	"craft_version_signature_breaks", // stored version signature warnings; FK pages and workspaces

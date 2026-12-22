@@ -9,9 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/crewship-ai/crewship/internal/craftapps"
-	"path"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/crewship-ai/crewship/internal/tsformat"
@@ -43,6 +41,10 @@ type VersionOptions struct {
 	MaxWorkspaceHistoryBytes         int64
 	MaxFiles                         int
 	WarningPercent                   int
+	// Limits for files attached to a version (version_files.go). They are
+	// separate from the source limits above.
+	MaxAttachedFiles                                 int
+	MaxAttachedVersionBytes, MaxAttachedHistoryBytes int64
 	// Published, when set, runs after a transaction that appended a version
 	// has committed (Apply, ApplyChanged, Restore). It never runs for a
 	// refused, rolled back or unchanged request. It must not block: it runs
@@ -136,6 +138,15 @@ func NewVersionStore(db *sql.DB, opts VersionOptions) *VersionStore {
 	}
 	if opts.WarningPercent <= 0 || opts.WarningPercent > 100 {
 		opts.WarningPercent = 80
+	}
+	if opts.MaxAttachedFiles <= 0 {
+		opts.MaxAttachedFiles = 256
+	}
+	if opts.MaxAttachedVersionBytes <= 0 {
+		opts.MaxAttachedVersionBytes = 256 << 20
+	}
+	if opts.MaxAttachedHistoryBytes <= 0 {
+		opts.MaxAttachedHistoryBytes = 1 << 30
 	}
 	return &VersionStore{db, opts}
 }
@@ -324,6 +335,16 @@ type storedManifest struct {
 	Files      map[string]storedFile `json:"files"`
 }
 
+// readStoredManifest reads a version's source list without file contents.
+func readStoredManifest(ctx context.Context, tx *sql.Tx, k VersionKey, version int64) (m storedManifest, err error) {
+	var raw []byte
+	if err = tx.QueryRowContext(ctx, `SELECT manifest_json FROM artifact_versions WHERE workspace_id=? AND page_id=? AND version=?`, k.WorkspaceID, k.PageID, version).Scan(&raw); err != nil {
+		return storedManifest{}, err
+	}
+	err = json.Unmarshal(raw, &m)
+	return m, err
+}
+
 func readVersion(ctx context.Context, tx *sql.Tx, k VersionKey, version int64) (out VersionManifest, err error) {
 	var raw []byte
 	out.Version = version
@@ -417,12 +438,8 @@ func headHolds(ctx context.Context, tx *sql.Tx, k VersionKey, r VersionRequest) 
 	if err != nil || latest == 0 || latest != r.BaseVersion {
 		return false, err
 	}
-	var raw []byte
-	if err = tx.QueryRowContext(ctx, `SELECT manifest_json FROM artifact_versions WHERE workspace_id=? AND page_id=? AND version=?`, k.WorkspaceID, k.PageID, latest).Scan(&raw); err != nil {
-		return false, err
-	}
-	var m storedManifest
-	if err = json.Unmarshal(raw, &m); err != nil {
+	m, err := readStoredManifest(ctx, tx, k, latest)
+	if err != nil {
 		return false, err
 	}
 	if m.EntryPoint != r.EntryPoint || len(m.Files) != len(r.Files) {
@@ -455,7 +472,7 @@ func (s *VersionStore) publish(ctx context.Context, tx *sql.Tx, k VersionKey, r 
 	blobs := make(map[string][]byte)
 	var total int64
 	for name, file := range r.Files {
-		if name == "" || len(name) > 512 || path.IsAbs(name) || path.Clean(name) != name || name == "." || strings.HasPrefix(name, "../") || strings.ContainsAny(name, "\\\x00?#") || len(file.MediaType) > 255 || strings.ContainsAny(file.MediaType, "\r\n") {
+		if !validVersionPath(name) || !validVersionMediaType(file.MediaType) {
 			return VersionReceipt{}, fmt.Errorf("%w: unsafe file path or media type", ErrVersionInvalid)
 		}
 		total += int64(len(file.Content))
@@ -466,6 +483,15 @@ func (s *VersionStore) publish(ctx context.Context, tx *sql.Tx, k VersionKey, r 
 		hash := hex.EncodeToString(sum[:])
 		m.Files[name] = storedFile{hash, file.MediaType}
 		blobs[hash] = file.Content
+	}
+	// Attached files follow the version this one is made from: the head, or
+	// the restored version. A source-only save therefore never drops them.
+	filesFrom := latest
+	if restored > 0 {
+		filesFrom = restored
+	}
+	if err = checkSourcesAgainstFiles(ctx, tx, k, filesFrom, m.Files); err != nil {
+		return VersionReceipt{}, err
 	}
 	raw, err := json.Marshal(m)
 	if err != nil {
@@ -506,6 +532,9 @@ func (s *VersionStore) publish(ctx context.Context, tx *sql.Tx, k VersionKey, r 
 	}
 	version := latest + 1
 	if _, err = tx.ExecContext(ctx, `INSERT INTO artifact_versions(workspace_id,page_id,version,manifest_json,message,actor,created_at,restored_from) VALUES(?,?,?,?,?,?,?,?)`, k.WorkspaceID, k.PageID, version, string(raw), r.Message, actor, createdAt, restored); err != nil {
+		return VersionReceipt{}, err
+	}
+	if err = carryVersionFiles(ctx, tx, k, filesFrom, version); err != nil {
 		return VersionReceipt{}, err
 	}
 	if _, err = tx.ExecContext(ctx, `INSERT INTO artifact_version_heads(workspace_id,page_id,latest_version,shared_version,content_type) VALUES(?,?,?,0,?) ON CONFLICT(workspace_id,page_id) DO UPDATE SET latest_version=excluded.latest_version`, k.WorkspaceID, k.PageID, version, s.opts.ContentType); err != nil {
@@ -659,6 +688,25 @@ type VersionView struct {
 	Retention *RetentionPreview
 }
 
+// stableSelection adapts a view authority to VersionAuthorize, storing its
+// selection and refusing one that changes between the two authority checks.
+func stableSelection(a VersionViewAuthorize, selection *VersionSelection) VersionAuthorize {
+	selectedOnce := false
+	return func(ctx context.Context, tx *sql.Tx) (string, error) {
+		actor, chosen, e := a(ctx, tx)
+		if e != nil {
+			return "", e
+		}
+		// A same-actor downgrade must not release an earlier owner's snapshot.
+		if selectedOnce && chosen != *selection {
+			return "", ErrVersionAuthority
+		}
+		*selection = chosen
+		selectedOnce = true
+		return actor, nil
+	}
+}
+
 // View releases one consistent authorized snapshot: manifest, shared/latest
 // heads, quota and optional history all come from the same writer-fenced tx.
 func (s *VersionStore) View(ctx context.Context, k VersionKey, a VersionViewAuthorize) (out VersionView, err error) {
@@ -666,21 +714,7 @@ func (s *VersionStore) View(ctx context.Context, k VersionKey, a VersionViewAuth
 		return VersionView{}, fmt.Errorf("%w: view authority required", ErrVersionInvalid)
 	}
 	var selection VersionSelection
-	selectedOnce := false
-	authorize := func(ctx context.Context, tx *sql.Tx) (string, error) {
-		actor, chosen, e := a(ctx, tx)
-		if e != nil {
-			return "", e
-		}
-		// A same-actor downgrade must not release an earlier owner's snapshot.
-		if selectedOnce && chosen != selection {
-			return "", ErrVersionAuthority
-		}
-		selection = chosen
-		selectedOnce = true
-		return actor, nil
-	}
-	err = s.transaction(ctx, k, authorize, func(tx *sql.Tx, _ string) error {
+	err = s.transaction(ctx, k, stableSelection(a, &selection), func(tx *sql.Tx, _ string) error {
 		var e error
 		out.State.LatestVersion, out.State.SharedVersion, e = versionHead(ctx, tx, k)
 		if e != nil {

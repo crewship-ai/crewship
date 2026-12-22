@@ -496,6 +496,18 @@ func attachmentBlobIsUnreferenced(ctx context.Context, db *sql.DB, workspaceID, 
 			return false, err
 		}
 	}
+	if refs > 0 {
+		return false, nil
+	}
+	// Files attached to artifact versions share the tree.
+	if err := db.QueryRowContext(ctx, `SELECT count(*) FROM sqlite_master WHERE name='artifact_file_blobs'`).Scan(&present); err != nil {
+		return false, err
+	}
+	if present > 0 {
+		if err := db.QueryRowContext(ctx, `SELECT count(*) FROM artifact_file_blobs WHERE workspace_id=? AND sha256=?`, workspaceID, sha).Scan(&refs); err != nil {
+			return false, err
+		}
+	}
 	return refs == 0, nil
 }
 
