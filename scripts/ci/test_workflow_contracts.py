@@ -1109,7 +1109,9 @@ class WorkflowContracts(unittest.TestCase):
         for package, tag, names in [
             ('./internal/api', 'real_gridcraft_engine', ['TestHostedGridcraft' + suffix for suffix in (
                 'NativeMCP', 'MCPWriteTransaction', 'MCPReplaceTransaction', 'MCPClearTransaction',
-                'WritesNumericInputsToExistingRow', 'StructuralRoundTrip', 'ChartOnNewSheet', 'WorkerBudgetReal')]),
+                'WritesNumericInputsToExistingRow', 'StructuralRoundTrip', 'ChartOnNewSheet', 'WorkerBudgetReal',
+                'AgentSaveAfterRecalculation')]),
+            ('./internal/craftsession', 'real_craft_engines', ['TestRecalculateRealEngine']),
             ('./internal/server', 'real_craft_engines', ['TestCraftWASIDiscovery']),
             ('./internal/craftagent/pdfcraft', 'real_craft_engines', ['TestRealEngine']),
         ]:
@@ -1117,6 +1119,10 @@ class WorkflowContracts(unittest.TestCase):
             self.assertEqual(cmd[cmd.index('-tags') + 1], tag)
             for name in names:
                 self.assertRegex(name, cmd[cmd.index('-run') + 1])
+                # go test passes when -run selects nothing, so the test has to exist under this tag.
+                source, = [p.read_text() for p in (ROOT / package).glob('*_test.go')
+                           if f'func {name}(' in p.read_text()]
+                self.assertRegex(source, r'^//go:build .*\b' + tag)
         # Include every adapter scenario, including TestEveryWriteToolKeepsTheRestOfARichDocument.
         for package in ('cadcraft', 'figcraft', 'wordcraft', 'wordcraft/wordcrafttest'):
             cmd, = [c for c in commands if './internal/craftagent/' + package in c]

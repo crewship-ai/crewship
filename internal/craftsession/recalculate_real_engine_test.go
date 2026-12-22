@@ -1,4 +1,4 @@
-//go:build real_gridcraft_engine
+//go:build real_craft_engines
 
 package craftsession
 
