@@ -568,6 +568,9 @@ func (s *Server) handleFileSave(w http.ResponseWriter, r *http.Request) {
 	// covers this path only, so other paths and the crew's start never wait
 	// for this upload.
 	defer stagedupload.LockPath(crewID, storageKey)()
+	if s.refuseLinkedPath(w, r, storageKey) {
+		return
+	}
 
 	// Replace binds to the version the person saw (If-Match, else 412); a new
 	// file never lands on a taken name (If-None-Match: *, else 409).
@@ -601,6 +604,10 @@ func (s *Server) handleFileSave(w http.ResponseWriter, r *http.Request) {
 		if werr == nil {
 			s.dropStaged(r.Context(), crewID, storageKey)
 			writeJSON(w, http.StatusOK, map[string]string{"status": "saved", "path": filePath})
+			return
+		}
+		if errors.Is(werr, safepath.ErrLink) {
+			replyLinkedPath(w)
 			return
 		}
 		if !replayable || !errors.Is(werr, fs.ErrPermission) {
@@ -641,7 +648,7 @@ func (s *Server) handleFileSave(w http.ResponseWriter, r *http.Request) {
 	// body buffer on a match would mean reconstructing the matched prefix from
 	// the existing file on divergence — not worth the complexity for the
 	// KB-scale scripts this path carries, capped at 32 MiB regardless.)
-	if existing, rerr := s.storage.Read(r.Context(), storageKey); rerr == nil {
+	if existing, rerr := s.openStored(r.Context(), crewID, storageKey); rerr == nil {
 		equal, cmpErr := readerEqualsBytes(existing, body)
 		existing.Close()
 		if cmpErr == nil && equal {
@@ -652,6 +659,10 @@ func (s *Server) handleFileSave(w http.ResponseWriter, r *http.Request) {
 	}
 
 	werr := s.storage.Write(r.Context(), storageKey, bytes.NewReader(body))
+	if errors.Is(werr, safepath.ErrLink) {
+		replyLinkedPath(w)
+		return
+	}
 	if werr != nil {
 		// #922: after a crew is provisioned, the entrypoint chowns /crew (the
 		// bind source of "crews/<id>/shared/...") to the agent UID 1001, so a
@@ -865,6 +876,9 @@ func (s *Server) handleFileDelete(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "This folder holds run records, which are removed by the runtime only."})
 		return
 	}
+	if s.refuseLinkedPath(w, r, storageKey) {
+		return
+	}
 
 	defer stagedupload.LockPath(crewID, storageKey)()
 	// DirKey covers a file and a folder (an agent's home too), so a delete
@@ -891,6 +905,10 @@ func (s *Server) handleFileDelete(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	err := s.storage.Delete(r.Context(), storageKey)
+	if errors.Is(err, safepath.ErrLink) {
+		replyLinkedPath(w)
+		return
+	}
 	if err == nil {
 		writeJSON(w, http.StatusOK, map[string]string{"status": "deleted", "path": filePath})
 		return
@@ -978,6 +996,9 @@ func (s *Server) deleteCrewFileViaContainer(ctx context.Context, crewID, contain
 	code, ierr := provider.WaitExecExit(ctx, s.container, result.ExecID, execProbeTimeout)
 	if ierr != nil {
 		return fmt.Errorf("inspect container delete: %w", ierr)
+	}
+	if code == stagedupload.LinkExit {
+		return safepath.ErrLink
 	}
 	if code != 0 {
 		return fmt.Errorf("container delete exited %d", code)
@@ -1098,6 +1119,9 @@ func (s *Server) writeCrewFileViaContainer(ctx context.Context, crewID, containe
 	if ierr != nil {
 		return fmt.Errorf("inspect container write: %w", ierr)
 	}
+	if code == stagedupload.LinkExit {
+		return safepath.ErrLink
+	}
 	if code != 0 {
 		return fmt.Errorf("container write exited %d", code)
 	}
@@ -1136,10 +1160,9 @@ const crewFileWriteScript = stagedupload.WriteScript
 // Resolving it costs nothing in containment: FENCE is ours, not the caller's,
 // and DEST is still judged by where its parent actually lands. DEST itself is
 // never resolved — it is allowed not to exist, and `set -eu` would turn that
-// into an error rather than the success "already gone" has to be.
-const crewFileDeleteScript = `set -eu; f=$(realpath "$FENCE"); d=$(dirname "$DEST"); ` +
-	`rp=$(realpath "$d"); case "$rp" in "$f"|"$f"/*) ;; ` +
-	`*) echo "refuse: destination escapes $FENCE" >&2; exit 3 ;; esac; ` +
+// into an error rather than the success "already gone" has to be. A DEST that
+// is a symbolic link is removed itself, not what it leads to.
+const crewFileDeleteScript = `set -eu; ` + stagedupload.PlainScript + `plain "$DEST" "$FENCE"; ` +
 	`case "$DEST" in "$FENCE"|"$FENCE"/|"$f"|"$f"/) echo "refuse: will not remove the tree root $FENCE" >&2; exit 4 ;; esac; ` +
 	`rm -rf "$DEST"`
 
@@ -1151,6 +1174,8 @@ func containerSaveErrorResponse(err error, fence string) (int, string) {
 	switch {
 	case errors.Is(err, errCrewNotFound):
 		return http.StatusNotFound, "crew not found"
+	case errors.Is(err, safepath.ErrLink):
+		return http.StatusConflict, linkedPathMsg
 	case errors.Is(err, errCrewContainerUnavailable):
 		if fence == containerOutputRoot {
 			return http.StatusConflict,
