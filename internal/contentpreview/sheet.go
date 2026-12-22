@@ -11,6 +11,7 @@ import (
 	"encoding/xml"
 	"errors"
 	"io"
+	"math"
 	"path"
 	"strconv"
 	"strings"
@@ -46,7 +47,8 @@ var (
 )
 
 // Sheet is the top left corner of a workbook's first visible worksheet. Every
-// cell is text; formulas show the value saved with the file.
+// cell is text as its number format shows it, in English and with a decimal
+// point; formulas show the value saved with the file.
 type Sheet struct {
 	Sheet     string     `json:"sheet"`
 	Rows      [][]string `json:"rows"`
@@ -106,23 +108,24 @@ func renderSheet(source io.ReaderAt, size int64) (*Sheet, error) {
 	for _, f := range zr.File {
 		parts[f.Name] = f
 	}
-	name, sheet, shared, err := firstWorksheet(parts)
+	book, err := openWorkbook(parts)
 	if err != nil {
 		return nil, err
 	}
-	cells, truncated, err := readCells(sheet)
+	cells, truncated, err := readCells(book.sheet)
 	if err != nil {
 		return nil, err
 	}
-	if err := resolveSharedStrings(shared, cells); err != nil {
+	if err := resolveSharedStrings(book.shared, cells); err != nil {
 		return nil, err
 	}
+	formats := readFormats(book.styles, cells)
 	rows := make([][]string, 0, sheetRows)
 	height := 0
 	for r := range cells {
 		row := make([]string, sheetColumns)
 		for c := range cells[r] {
-			if row[c] = cells[r][c].display(); row[c] != "" {
+			if row[c] = cells[r][c].display(formats, book.date1904); row[c] != "" {
 				height = r + 1
 			}
 		}
@@ -132,7 +135,7 @@ func renderSheet(source io.ReaderAt, size int64) (*Sheet, error) {
 		// A grid of empty cells would look like an empty workbook.
 		return nil, ErrUnsupported
 	}
-	return &Sheet{Sheet: clip(name, 31), Rows: rows[:height], Truncated: truncated}, nil
+	return &Sheet{Sheet: clip(book.name, 31), Rows: rows[:height], Truncated: truncated}, nil
 }
 
 // openPart returns a decoder over at most sheetPart decompressed bytes. The
@@ -188,10 +191,19 @@ func decodePart(f *zip.File, into any) error {
 	return nil
 }
 
-// firstWorksheet finds the first worksheet a person sees when the workbook
-// opens, and the shared strings part, if there is one.
-func firstWorksheet(parts map[string]*zip.File) (name string, sheet, shared *zip.File, err error) {
+type workbookParts struct {
+	name                  string
+	sheet, shared, styles *zip.File // shared and styles may be missing
+	date1904              bool      // days are counted from 1904, not 1900
+}
+
+// openWorkbook finds the first worksheet a person sees when the workbook
+// opens, and the parts its cells refer to.
+func openWorkbook(parts map[string]*zip.File) (out workbookParts, err error) {
 	var workbook struct {
+		Properties struct {
+			Date1904 string `xml:"date1904,attr"`
+		} `xml:"workbookPr"`
 		Sheets []struct {
 			Name  string     `xml:"name,attr"`
 			State string     `xml:"state,attr"`
@@ -207,11 +219,12 @@ func firstWorksheet(parts map[string]*zip.File) (name string, sheet, shared *zip
 		} `xml:"Relationship"`
 	}
 	if err = decodePart(parts["xl/workbook.xml"], &workbook); err != nil {
-		return "", nil, nil, err
+		return out, err
 	}
 	if err = decodePart(parts["xl/_rels/workbook.xml.rels"], &links); err != nil {
-		return "", nil, nil, err
+		return out, err
 	}
+	out.date1904 = workbook.Properties.Date1904 == "1" || workbook.Properties.Date1904 == "true"
 	worksheets := map[string]*zip.File{}
 	for _, link := range links.Items {
 		if strings.EqualFold(link.Mode, "External") {
@@ -226,7 +239,9 @@ func firstWorksheet(parts map[string]*zip.File) (name string, sheet, shared *zip
 		case strings.HasSuffix(link.Type, "/worksheet"):
 			worksheets[link.ID] = parts[target]
 		case strings.HasSuffix(link.Type, "/sharedStrings"):
-			shared = parts[target]
+			out.shared = parts[target]
+		case strings.HasSuffix(link.Type, "/styles"):
+			out.styles = parts[target]
 		}
 	}
 	for _, s := range workbook.Sheets {
@@ -235,16 +250,18 @@ func firstWorksheet(parts map[string]*zip.File) (name string, sheet, shared *zip
 		}
 		for _, a := range s.Attrs {
 			if a.Name.Local == "id" && a.Name.Space != "" && worksheets[a.Value] != nil {
-				return s.Name, worksheets[a.Value], shared, nil
+				out.name, out.sheet = s.Name, worksheets[a.Value]
+				return out, nil
 			}
 		}
 	}
-	return "", nil, nil, ErrUnsupported
+	return out, ErrUnsupported
 }
 
 type cell struct {
 	kind, value string
 	shared      int // index into the shared strings, or -1
+	style       int // index into the cell formats of the styles part
 }
 
 type grid [sheetRows][sheetColumns]cell
@@ -317,6 +334,7 @@ func readCells(f *zip.File) (*grid, bool, error) {
 				truncated = true
 				continue
 			}
+			value.style, _ = strconv.Atoi(attribute(start, "s"))
 			if value.kind == "s" {
 				index, err := strconv.Atoi(strings.TrimSpace(value.value))
 				if err != nil || index < 0 {
@@ -396,7 +414,64 @@ func resolveSharedStrings(f *zip.File, cells *grid) error {
 	return nil
 }
 
-func (c cell) display() string {
+// readFormats returns the number formats the corner uses, by style index. A
+// styles part that cannot be read costs the formats, not the preview.
+func readFormats(f *zip.File, cells *grid) map[int]string {
+	wanted := map[int]bool{}
+	for r := range cells {
+		for _, c := range cells[r] {
+			if c.value != "" && (c.kind == "" || c.kind == "n") {
+				wanted[c.style] = true
+			}
+		}
+	}
+	if f == nil || len(wanted) == 0 {
+		return nil
+	}
+	d, part, err := openPart(f)
+	if err != nil {
+		return nil
+	}
+	defer part.rc.Close()
+	out, custom := map[int]string{}, map[int]string{}
+	list, index := "", 0
+	for {
+		token, err := d.Token()
+		if err != nil {
+			return out
+		}
+		if end, ok := token.(xml.EndElement); ok && end.Name.Local == list {
+			if list == "cellXfs" { // the format's own list comes before it
+				return out
+			}
+			list = ""
+		}
+		start, ok := token.(xml.StartElement)
+		if !ok {
+			continue
+		}
+		switch name := start.Name.Local; {
+		case name == "numFmts" || name == "cellXfs":
+			list = name
+		case list == "numFmts" && name == "numFmt":
+			if id, err := strconv.Atoi(attribute(start, "numFmtId")); err == nil {
+				custom[id] = attribute(start, "formatCode")
+			}
+		case list == "cellXfs" && name == "xf":
+			if wanted[index] {
+				id, _ := strconv.Atoi(attribute(start, "numFmtId"))
+				if code, ok := custom[id]; ok {
+					out[index] = code
+				} else {
+					out[index] = builtinFormats[id]
+				}
+			}
+			index++
+		}
+	}
+}
+
+func (c cell) display(formats map[int]string, date1904 bool) string {
 	switch c.kind {
 	case "b":
 		if v := strings.TrimSpace(c.value); v == "1" || v == "true" {
@@ -406,7 +481,10 @@ func (c cell) display() string {
 	case "", "n":
 		v := strings.TrimSpace(c.value)
 		// Spreadsheets show 15 digits; the file stores 0.1+0.2 with 17.
-		if number, err := strconv.ParseFloat(v, 64); err == nil {
+		if number, err := strconv.ParseFloat(v, 64); err == nil && !math.IsNaN(number) && !math.IsInf(number, 0) {
+			if text, ok := formatNumber(number, formats[c.style], date1904); ok {
+				return clip(text, sheetCellText)
+			}
 			return clip(strconv.FormatFloat(number, 'g', 15, 64), sheetCellText)
 		}
 		return clip(v, sheetCellText)
