@@ -141,7 +141,7 @@ func (h *PageHandler) unattendedPushMay(ctx context.Context, req internalPagePus
 // push's transaction: the owner is told on another connection.
 func (h *PageHandler) replyUnattendedPushRefused(w http.ResponseWriter, r *http.Request, req internalPagePush, rec *pageRecord, panel *panelRecord, refusal *pagePushRefusal) {
 	if refusal.code != "" {
-		h.replyAgentCallRefused(w, refusal, "push "+rec.Slug+"/"+panel.PanelID, req.WorkspaceID, req.CrewID, req.AgentID)
+		h.replyAgentCallRefused(r.Context(), w, refusal, "push "+rec.Slug+"/"+panel.PanelID, req.WorkspaceID, req.CrewID, req.AgentID)
 		if refusal.code == errCodeNoLiveRun {
 			h.reportPushWithoutLiveRun(r.Context(), req, rec, panel)
 		}

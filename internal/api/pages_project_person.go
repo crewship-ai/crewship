@@ -175,6 +175,7 @@ const (
 	errCodeNoLiveRun  = "no_live_run"
 	pageNoLiveRunText = "This agent has no run in progress, so nothing was read or changed. Do this while the agent runs, from a chat or a routine."
 
+	errCodeInvalidRunToken = "invalid_run_token"
 	errCodeAgentNotInCrew  = "agent_not_in_crew"
 	pageAgentNotInCrewText = "agent_id does not name an agent of the crew that makes this call, so nothing was read or changed."
 )
@@ -212,18 +213,19 @@ func (h *PageHandler) requireAgentCallLive(ctx context.Context, w http.ResponseW
 		return false
 	}
 	if refusal != nil {
-		h.replyAgentCallRefused(w, refusal, "save", workspace, crew, agent)
+		h.replyAgentCallRefused(ctx, w, refusal, "save", workspace, crew, agent)
 	}
 	return refusal == nil
 }
 
-// replyAgentCallRefused answers a refusal that carries a code, and logs it:
+// replyAgentCallRefused answers a refusal that carries a code, and records it:
 // the caller is often a script nobody watches.
-func (h *PageHandler) replyAgentCallRefused(w http.ResponseWriter, refusal *pagePushRefusal, operation, workspace, crew, agent string) {
+func (h *PageHandler) replyAgentCallRefused(ctx context.Context, w http.ResponseWriter, refusal *pagePushRefusal, operation, workspace, crew, agent string) {
 	if h.logger != nil {
 		h.logger.Warn("pages: an agent's call was refused", "code", refusal.code, "operation", operation,
 			"workspace_id", workspace, "crew_id", crew, "agent_id", agent)
 	}
+	h.journalAgentCallRefused(ctx, refusal.code, operation, workspace, crew, agent)
 	replyCode(w, http.StatusForbidden, refusal.code, refusal.reason)
 }
 
@@ -245,8 +247,8 @@ func (h *PageHandler) projectAgentCallingRun(w http.ResponseWriter, r *http.Requ
 	if internalTokenIsMaster(r.Context()) {
 		return "", true
 	}
-	h.replyAgentCallRefused(w, &pagePushRefusal{code: "invalid_run_token", reason: "the agent run token does not belong to this crew and agent"},
-		"run token", workspace, crew, agent)
+	h.replyAgentCallRefused(r.Context(), w, &pagePushRefusal{code: errCodeInvalidRunToken, reason: "the agent run token does not belong to this crew and agent"},
+		"token", workspace, crew, agent)
 	return "", false
 }
 

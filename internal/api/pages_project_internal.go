@@ -23,6 +23,8 @@ type projectAgent struct {
 	// runs are the agent's live runs that may be calling; never part of the
 	// stored author.
 	runs []projectAgentRun
+	// run is the calling run when its token names one, else empty.
+	run string
 }
 
 func projectAgentFrom(ctx context.Context) *projectAgent {
@@ -102,7 +104,7 @@ func (h *PageHandler) InternalProject(w http.ResponseWriter, r *http.Request) {
 		replyError(w, 400, "crew_id is required")
 		return
 	}
-	if !h.assertAuthorAgentInCrewPages(w, r, req.WorkspaceID, req.CrewID, req.AgentID) {
+	if !h.assertAuthorAgentInCrewPages(w, r, "project "+req.Operation, req.WorkspaceID, req.CrewID, req.AgentID) {
 		return
 	}
 	actor := &projectAgent{WorkspaceID: req.WorkspaceID, CrewID: req.CrewID, AgentID: req.AgentID, OwnerCrewID: req.CrewID}
@@ -121,13 +123,14 @@ func (h *PageHandler) InternalProject(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	actor.run = run
 	asking, err := h.pageQuestionLive(r.Context(), req.WorkspaceID, req.CrewID, req.AgentID, run, rec.ID)
 	if err != nil {
 		replyInternalError(w, h.logger, "resolve page question", err)
 		return
 	}
 	if asking {
-		replyCode(w, http.StatusForbidden, "question_read_only", pageQuestionSourceText)
+		h.replyAgentCallRefused(r.Context(), w, pageQuestionSourceRefusal, "project "+req.Operation, req.WorkspaceID, req.CrewID, req.AgentID)
 		return
 	}
 	if actor.runs, err = h.projectAgentRuns(r.Context(), req.WorkspaceID, req.AgentID, run); err != nil {
@@ -135,7 +138,7 @@ func (h *PageHandler) InternalProject(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if len(actor.runs) == 0 {
-		h.replyAgentCallRefused(w, &pagePushRefusal{code: errCodeNoLiveRun, reason: pageNoLiveRunText}, "project "+req.Operation, req.WorkspaceID, req.CrewID, req.AgentID)
+		h.replyAgentCallRefused(r.Context(), w, &pagePushRefusal{code: errCodeNoLiveRun, reason: pageNoLiveRunText}, "project "+req.Operation, req.WorkspaceID, req.CrewID, req.AgentID)
 		return
 	}
 	access := "read"

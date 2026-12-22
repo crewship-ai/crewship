@@ -129,6 +129,7 @@ var AllEntryTypes = []EntryType{
 	EntryNotificationFailed,
 	EntryType("onboarding.proposal_applied"), // journalEntryOnboardingProposalApplied, internal/api/onboarding_proposal.go:46:7
 	EntryPageActionDispatched,
+	EntryType("page.agent_call_refused"),          // journalPageCallRefused, internal/api/pages_call_refusals.go:16:7
 	EntryType("page.folder_acl_changed"),          // entryPageFolderACLChanged, internal/api/pages_folder_acl.go:85:7
 	EntryType("page.folder_agent_access_changed"), // entryPageFolderAgentAccessChanged, internal/api/pages_folder_agent_access.go:30:7
 	EntryType("page.folder_changed"),              // entryPageFolderChanged, internal/api/pages_folders.go:77:2

@@ -184,7 +184,7 @@ func (h *PageHandler) InternalSave(w http.ResponseWriter, r *http.Request) {
 	if req.TargetCrewSlug != "" {
 		req.AgentID = ""
 	}
-	if !h.assertAuthorAgentInCrewPages(w, r, req.WorkspaceID, req.CrewID, req.AgentID) {
+	if !h.assertAuthorAgentInCrewPages(w, r, "save", req.WorkspaceID, req.CrewID, req.AgentID) {
 		return
 	}
 	if !h.requireAgentCallLive(r.Context(), w, req.WorkspaceID, actorCrewID, makerAgent, id) {
@@ -434,7 +434,7 @@ func (h *PageHandler) reportHeldPageCreate(ctx context.Context, req pageInternal
 // handler types (registerInternalPageRoutes's own doc comment gives the
 // same reason: two route groups should not be coupled for a five-line
 // check neither of them owns).
-func (h *PageHandler) assertAuthorAgentInCrewPages(w http.ResponseWriter, r *http.Request, workspaceID, crewID, agentID string) bool {
+func (h *PageHandler) assertAuthorAgentInCrewPages(w http.ResponseWriter, r *http.Request, operation, workspaceID, crewID, agentID string) bool {
 	if agentID == "" {
 		return true
 	}
@@ -450,6 +450,7 @@ func (h *PageHandler) assertAuthorAgentInCrewPages(w http.ResponseWriter, r *htt
 		return false
 	}
 	if !member {
+		h.journalAgentCallRefused(r.Context(), errCodeAgentNotInCrew, operation, workspaceID, crewID, agentID)
 		replyError(w, http.StatusBadRequest, "agent_id does not name an agent in this page's authoring crew")
 	}
 	return member

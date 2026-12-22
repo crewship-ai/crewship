@@ -93,6 +93,9 @@ type PageHandler struct {
 	// one run journal it once even before the async journal row lands. It is
 	// bounded and forgets a run after the longest run TTL.
 	lostCapabilityJournaled artifactrun.Once
+	// refusedCallJournaled limits the journal to one entry per agent, kind of
+	// call and reason (pages_call_refusals.go).
+	refusedCallJournaled artifactrun.Once
 	clock                pages.Clock
 	// pushLimits is §10b.3's push rate, layer 1: per-panel and per-workspace
 	// token buckets over the values in internal/ratelimitcfg. Held on the
