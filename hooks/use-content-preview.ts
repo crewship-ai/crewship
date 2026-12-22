@@ -1,6 +1,7 @@
 "use client"
 
 import { useQuery } from "@tanstack/react-query"
+import { useRealtimeEventSafe } from "@/hooks/use-realtime"
 import { apiFetch } from "@/lib/api-fetch"
 
 /** The top left corner of a Sheet, as text ready to show. */
@@ -13,6 +14,10 @@ export type ContentPreview =
 
 /** A preview still being made after this many answers is left for the next visit. */
 const MAX_ANSWERS = 10
+/** How often a card on the screen confirms that its reader may still see it. */
+const RECHECK_MS = 60_000
+/** The first pause after a failed request. */
+const RETRY_MS = 5000
 
 /** Anything the client does not know how to draw is "none", never an error the reader sees. */
 export function parseContentPreview(value: unknown): ContentPreview {
@@ -27,27 +32,49 @@ export function parseContentPreview(value: unknown): ContentPreview {
   return { state: "ready", sheet: { sheet: typeof body.sheet === "string" ? body.sheet : "", rows: body.rows as string[][] } }
 }
 
+/** The server refused: this reader may not see the Page, or no longer. */
+class PreviewRefused extends Error {}
+
 /**
- * The prepared preview of one Page. The server checks access on every request
- * and picks the version this reader sees. `revision` is anything that changes
- * when the content does; it only makes the client ask again.
+ * The prepared preview of one Page, for a card that is on the screen. The
+ * server checks access on every request and picks the version this reader sees,
+ * so the card keeps asking: when the server says access may have changed, after
+ * a reconnect, on return to the tab and once a minute. `revision` is anything
+ * that changes when the content does; it only makes the client ask again.
+ * Returns undefined until the first answer.
  */
-export function useContentPreview(workspaceId: string, pageRef: string, revision?: string) {
-  return useQuery({
+export function useContentPreview(workspaceId: string, pageRef: string, revision?: string): ContentPreview | undefined {
+  const query = useQuery({
     queryKey: ["content-preview", workspaceId, pageRef, revision ?? ""],
-    queryFn: async ({ signal }): Promise<ContentPreview> => {
+    queryFn: async ({ client, queryKey, signal }): Promise<ContentPreview & { answers: number }> => {
       const response = await apiFetch(`/api/v1/pages/${encodeURIComponent(pageRef)}/preview?${new URLSearchParams({ workspace_id: workspaceId })}`, { signal })
+      if ([401, 403, 404].includes(response.status)) throw new PreviewRefused()
       if (!response.ok) throw new Error(`preview: ${response.status}`)
-      return parseContentPreview(await response.json())
+      const answer = parseContentPreview(await response.json())
+      const before = client.getQueryData<ContentPreview & { answers: number }>(queryKey)
+      return { ...answer, answers: answer.state === "pending" && before?.state === "pending" ? before.answers + 1 : 1 }
     },
     retry: false,
-    // Nothing of a preview outlives the cards that show it.
+    // Nothing of a preview outlives the cards that show it, and a new card
+    // never relies on what an earlier one was told.
     gcTime: 0,
-    refetchInterval: query => {
-      const answer = query.state.data
-      if (query.state.status === "error" || answer?.state !== "pending" || query.state.dataUpdateCount >= MAX_ANSWERS) return false
-      return answer.retryAfterMs
+    staleTime: 0,
+    refetchOnWindowFocus: "always",
+    refetchInterval: ({ state }) => {
+      if (state.status === "error") return state.error instanceof PreviewRefused ? false : state.errorUpdateCount > 1 ? RECHECK_MS : RETRY_MS
+      if (state.data?.state === "ready") return RECHECK_MS
+      return state.data?.state === "pending" && state.data.answers < MAX_ANSWERS ? state.data.retryAfterMs : false
     },
     refetchIntervalInBackground: false,
   })
+  const { refetch } = query
+  useRealtimeEventSafe("page.access_recheck", event => {
+    // No page: check everything. A card that knows only the slug cannot tell.
+    const id = event.payload.page_id
+    if (id === undefined || !pageRef.startsWith("@") || pageRef === `@${id}`) void refetch()
+  })
+  useRealtimeEventSafe("realtime.reconnected", () => void refetch())
+  // An error is "none" too, so earlier content does not stay on the screen.
+  const none = query.isError || query.data?.state === "pending" && query.data.answers >= MAX_ANSWERS
+  return none ? { state: "none" } : query.data
 }
