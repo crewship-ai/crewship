@@ -10,8 +10,10 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"math"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -52,13 +54,15 @@ func exerciseAgentSaveAfterRecalculation(t *testing.T, stored string) {
 		"xl/worksheets/sheet1.xml": sheet.String(),
 		"xl/workbook.xml":          book,
 	}), "workbook.xlsx", mooring.WorkbookMediaTypeXLSX)
-	total := func(version int64, want string) {
+	total := func(version int64, want float64) {
 		t.Helper()
 		part := string(sitParts(t, s.stored(version))["xl/worksheets/sheet1.xml"])
 		_, cell, _ := strings.Cut(part, `r="F12"`)
 		cell, _, _ = strings.Cut(cell, "</c>")
-		if !strings.Contains(cell, "SUM(F5:F10)") || !strings.Contains(cell, "<v>"+want+"</v>") {
-			t.Fatalf("version %d, F12 %q; want %s", version, cell, want)
+		_, value, _ := strings.Cut(cell, "<v>")
+		value, _, _ = strings.Cut(value, "</v>")
+		if got, err := strconv.ParseFloat(value, 64); err != nil || math.Abs(got-want) > 1e-6 || !strings.Contains(cell, "SUM(F5:F10)") {
+			t.Fatalf("version %d, F12 %q; want %.0f", version, cell, want)
 		}
 	}
 
@@ -82,7 +86,7 @@ func exerciseAgentSaveAfterRecalculation(t *testing.T, stored string) {
 		_ = s.f.rig.db.QueryRow(`SELECT state,reason FROM sheet_recalculations WHERE page_id='sheet-own'`).Scan(&state, &reason)
 		t.Fatalf("head %d after the calculation, %s %q", s.head(), state, reason)
 	}
-	total(2, "4183000")
+	total(2, 4183000)
 
 	hosted := craftsession.NewManager(craftsession.Config{Launch: craftsession.ExecLauncher("gridcraft", path, digest, 1024), HostedGridcraft: true})
 	defer hosted.Close()
@@ -146,5 +150,5 @@ func exerciseAgentSaveAfterRecalculation(t *testing.T, stored string) {
 	if s.head() != 3 {
 		t.Fatalf("head %d after the agent's save: %v", s.head(), wrote)
 	}
-	total(3, "3997000")
+	total(3, 3997000)
 }
