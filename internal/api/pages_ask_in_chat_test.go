@@ -350,6 +350,105 @@ func TestAskInChat_Design(t *testing.T) {
 	if w := g.designTool("design_apply", "ask-design", designRunOp); w.Code < 400 {
 		t.Fatalf("write: %d %s", w.Code, w.Body)
 	}
+	// The question is about the live canvas: no saved version is read, and
+	// the list names none.
+	if w := g.designTool("design_get", "ask-design", `{"version":1}`); w.Code != 409 || !strings.Contains(w.Body.String(), "question_version") {
+		t.Fatalf("an older version of a live canvas: %d %s", w.Code, w.Body)
+	}
+	if w := g.designTool("design_versions", "ask-design", `{}`); w.Code != 200 || !strings.Contains(w.Body.String(), `"versions":[]`) {
+		t.Fatalf("versions of a live canvas: %d %s", w.Code, w.Body)
+	}
+	// The person no longer opens the canvas: the shared version is not read instead.
+	mustExec(t, g.f.rig.db, `UPDATE artifact_version_heads SET shared_version=1 WHERE page_id=?`, id)
+	mustExec(t, g.f.rig.db, `UPDATE pages SET owner_user_id=? WHERE id=?`, g.f.rig.adminID, id)
+	mustExec(t, g.f.rig.db, `INSERT INTO page_grants(page_id,subject_type,subject_id,level,granted_by_user_id) VALUES(?,'user',?,'read',?)`, id, g.f.a.HumanUserID, g.f.rig.adminID)
+	if w := g.designTool("design_get", "ask-design", `{}`); w.Code < 400 {
+		t.Fatalf("the shared version was read for the live canvas: %d %s", w.Code, w.Body)
+	}
+}
+
+// What a question reads about its artifact names no other version: neither
+// the version list nor the comments made on the others.
+func TestAskInChat_OtherVersionsStayOut(t *testing.T) {
+	g := newRunScopeRig(t)
+	id := g.create(t, g.f.a.HumanUserID, "MEMBER", "ask-own")
+	g.publishTo(t, "ask-own", 3)
+	for _, version := range []int{2, 3} {
+		mustExec(t, g.f.rig.db, `INSERT INTO artifact_project_comments(id,workspace_id,page_id,version,path,selector,quote,text,author,created_at) VALUES(?,?,?,?,'index.html','','',?,?,?)`,
+			fmt.Sprintf("comment-v%d", version), g.f.a.WorkspaceID, id, version, fmt.Sprintf("note-on-v%d", version), g.f.a.HumanUserID, tsformat.Format(time.Now()))
+	}
+	mustExec(t, g.f.rig.db, `INSERT INTO artifact_project_comment_replies(id,comment_id,version,text,author,created_at,needs_clarification) VALUES('reply-v3','comment-v2',3,'fixed-in-v3',?,?,0)`, g.f.a.HumanUserID, tsformat.Format(time.Now()))
+	g.ask(t, id, 2)
+	g.start(t)
+	for _, operation := range []string{"artifact_comments", "artifact_versions"} {
+		w := g.tool(operation, "ask-own", `{}`)
+		body := w.Body.String()
+		if w.Code != 200 || !strings.Contains(body, "note-on-v2") || strings.Contains(body, "note-on-v3") || strings.Contains(body, "fixed-in-v3") {
+			t.Fatalf("%s comments: %d %s", operation, w.Code, body)
+		}
+		var view struct {
+			Versions  []struct{ Version int } `json:"versions"`
+			Retention any                     `json:"retention_preview"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &view); err != nil || len(view.Versions) != 1 || view.Versions[0].Version != 2 || view.Retention != nil {
+			t.Fatalf("%s versions: %+v %v", operation, view, err)
+		}
+	}
+}
+
+// The hold on a page is decided from the page's questions, never by reading
+// the journal, and a damaged journal entry does not break it.
+func TestAskInChat_LiveQuestionLookup(t *testing.T) {
+	h, _, _, ws, user := newPagesFixture(t)
+	mustExec(t, h.db, `INSERT INTO agents(id,workspace_id,crew_id,name,slug,timeout_seconds) SELECT 'q-agent',workspace_id,id,'Q','q-agent',600 FROM crews WHERE id='crew-lookout'`)
+	mustExec(t, h.db, `INSERT INTO pages(id,workspace_id,slug,name,owner_user_id,spec_json) VALUES('q-page',?,'q-page','Q',?,'{}'),('quiet',?,'quiet','Quiet',?,'{}')`, ws, user, ws, user)
+	mustExec(t, h.db, `INSERT INTO chats(id,workspace_id,agent_id,created_by,visibility) VALUES('q-chat',?,'q-agent',?,'private')`, ws, user)
+	mustExec(t, h.db, `INSERT INTO conversation_messages(id,session_id,agent_id,role,content,ts,author_user_id) VALUES('q-msg','q-chat','q-agent','user','why?',?,?)`, tsformat.Format(time.Now()), user)
+	mustExec(t, h.db, `INSERT INTO craft_agent_message_documents(message_id,workspace_id,chat_id,human_user_id,page_id,source,created_at) VALUES('q-msg',?,'q-chat',?,'q-page','open_document',?)`, ws, user, tsformat.Format(time.Now()))
+	start := func(id string, age time.Duration, payload string) {
+		mustExec(t, h.db, `INSERT INTO journal_entries(id,workspace_id,crew_id,agent_id,ts,entry_type,actor_type,summary,payload,trace_id) VALUES(?,?,'crew-lookout','q-agent',?,'run.started','system','test',?,?)`, id, ws, tsformat.Format(time.Now().Add(-age)), payload, id)
+	}
+	live := func(page string) bool {
+		t.Helper()
+		on, err := h.pageQuestionLive(t.Context(), ws, "crew-lookout", "q-agent", page)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return on
+	}
+	start("damaged", 0, `{broken`)
+	if live("q-page") || live("quiet") {
+		t.Fatal("held without a run")
+	}
+	// The end was never recorded: the agent's 10 minutes and the margin.
+	const payload = `{"chat_id":"q-chat","trigger_message_id":"q-msg"}`
+	start("old", 26*time.Minute, payload)
+	if live("q-page") {
+		t.Fatal("held longer than the agent may run")
+	}
+	start("recent", 24*time.Minute, payload)
+	if !live("q-page") || live("quiet") {
+		t.Fatal("a running answer does not hold exactly its page")
+	}
+	rows, err := h.db.Query(`EXPLAIN QUERY PLAN `+pageQuestionLiveSQL, ws, "q-page", craftMessageDocumentOpen, "q-agent", "q-agent", "q-agent", "crew-lookout", 900)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var plan []string
+	for rows.Next() {
+		var id, parent, unused int
+		var detail string
+		if err := rows.Scan(&id, &parent, &unused, &detail); err != nil {
+			t.Fatal(err)
+		}
+		plan = append(plan, detail)
+	}
+	text := strings.Join(plan, "\n")
+	d, s := strings.Index(text, "SEARCH d USING"), strings.Index(text, "SEARCH s USING INDEX idx_journal_run_started_chat")
+	if d < 0 || s < d || strings.Contains(text, "SCAN d") || strings.Contains(text, "SCAN s") || strings.Contains(text, "SCAN e") {
+		t.Fatalf("the lookup does not start from the page's question:\n%s", text)
+	}
 }
 
 // A Panel Page: the agent that produces and edits it does neither while it
@@ -384,7 +483,7 @@ func TestAskInChat_PanelPageIsReadOnlyWhileAnswering(t *testing.T) {
 		mustExec(t, h.db, `INSERT INTO journal_entries(id,workspace_id,crew_id,agent_id,ts,entry_type,actor_type,summary,payload,trace_id) VALUES(?,?,?,?,?,?,'system','test','{"chat_id":"q-chat","trigger_message_id":"q-msg"}','q-run')`, entry, ws, crew, agent, tsformat.Format(time.Now()), entry)
 	}
 	run("run.started")
-	for name, got := range map[string]*httptest.ResponseRecorder{"push": push(agent), "push without an agent": push(""), "project init": project("init")} {
+	for name, got := range map[string]*httptest.ResponseRecorder{"push": push(agent), "push without an agent": push(""), "project init": project("init"), "project read": project("read"), "project status": project("status")} {
 		if got.Code != 403 || !strings.Contains(got.Body.String(), "question_read_only") {
 			t.Errorf("%s while answering: %d %s", name, got.Code, got.Body)
 		}

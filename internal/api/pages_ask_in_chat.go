@@ -295,6 +295,12 @@ type errPageQuestionVersion struct {
 }
 
 func (e errPageQuestionVersion) Error() string {
+	if e.version == 0 && e.gone {
+		return "The person asked about the current content of this artifact, which they can't open any more. Nothing was read. Tell them, and don't answer from another version."
+	}
+	if e.version == 0 {
+		return "The person asked about the current content of this artifact. This run reads only that: leave the version out."
+	}
 	if e.gone {
 		return fmt.Sprintf("The person asked about version %d of this artifact, which can't be read any more. Nothing was read. Tell them, and don't answer from another version.", e.version)
 	}
@@ -320,7 +326,7 @@ func (h *PageHandler) questionVersion(ctx context.Context, a *artifactRunAuthori
 		return requested, err
 	}
 	_, version, err := messageAsksAbout(ctx, h.pageAuthReader(ctx), a.WorkspaceID, a.ChatID, a.HumanUserID, a.MessageID, rec.ID)
-	if err != nil || version == 0 {
+	if err != nil {
 		return requested, err
 	}
 	if requested != 0 && requested != version {
@@ -334,10 +340,53 @@ func (h *PageHandler) questionVersion(ctx context.Context, a *artifactRunAuthori
 	if ok, err := h.delegableRead(ctx, a.WorkspaceID, rec.ID, viewer); err != nil || !ok {
 		return version, err
 	}
-	if _, err = h.pageAskVersion(ctx, h.pageAuthReader(ctx), a.WorkspaceID, a.HumanUserID, rec, version); errors.Is(err, chatbridge.ErrPageAskVersion) {
+	readable, err := h.pageAskVersion(ctx, h.pageAuthReader(ctx), a.WorkspaceID, a.HumanUserID, rec, version)
+	if errors.Is(err, chatbridge.ErrPageAskVersion) || err == nil && readable != version {
+		// For the live canvas: the person now sees only a shared version.
 		return 0, errPageQuestionVersion{version: version, gone: true}
 	}
 	return version, err
+}
+
+type questionReadKey struct{}
+
+// questionRead limits what a read says about other versions: their list and
+// their comments stay out of an answer about one version.
+type questionRead struct{ version int64 }
+
+// withQuestionRead marks the read of a run that reaches the page as its
+// question; version is what questionVersion answered.
+func (h *PageHandler) withQuestionRead(ctx context.Context, a *artifactRunAuthority, slug string, version int64) (context.Context, error) {
+	if a == nil || a.Unattended {
+		return ctx, nil
+	}
+	rec, err := h.loadPageForRead(ctx, a.WorkspaceID, slug)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ctx, nil
+	}
+	if err != nil {
+		return ctx, err
+	}
+	reach, _, err := h.artifactRunReach(ctx, a, rec)
+	if err != nil || reach != runReachAsked {
+		return ctx, err
+	}
+	return context.WithValue(ctx, questionReadKey{}, questionRead{version: version}), nil
+}
+
+// questionVersions keeps of a version list what the question may know.
+func questionVersions(ctx context.Context, versions []artifacts.VersionInfo) []artifacts.VersionInfo {
+	asked, ok := ctx.Value(questionReadKey{}).(questionRead)
+	if !ok {
+		return versions
+	}
+	kept := []artifacts.VersionInfo{}
+	for _, v := range versions {
+		if v.Version == asked.version {
+			kept = append(kept, v)
+		}
+	}
+	return kept
 }
 
 // replyQuestionVersion answers a refusal of questionVersion; false for others.
@@ -394,20 +443,35 @@ func (h *PageHandler) pageQuestionLive(ctx context.Context, workspace, crew, age
 		return false, nil
 	}
 	var live bool
-	err := h.pageAuthReader(ctx).QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM craft_agent_message_documents d
- JOIN journal_entries s ON s.entry_type='run.started' AND json_extract(s.payload,'$.chat_id')=d.chat_id
-  AND s.workspace_id=d.workspace_id AND json_extract(s.payload,'$.trigger_message_id')=d.message_id
- WHERE d.workspace_id=? AND d.page_id=? AND d.source=? AND ((?<>'' AND s.agent_id=?) OR (?='' AND s.crew_id=?))
-  AND julianday(s.ts) >= julianday(?)
-  AND NOT EXISTS(SELECT 1 FROM artifact_message_refs r WHERE r.message_id=d.message_id AND r.workspace_id=d.workspace_id AND r.page_id=d.page_id)
-  AND NOT EXISTS(SELECT 1 FROM journal_entries e WHERE e.trace_id=s.trace_id AND e.workspace_id=s.workspace_id
-   AND e.entry_type IN ('run.completed','run.failed','run.cancelled','run.timeout','run.recovered_stop')))`,
-		workspace, page, craftMessageDocumentOpen, agent, agent, agent, crew, tsformat.Format(time.Now().UTC().Add(-pageQuestionMaxAge))).Scan(&live)
+	err := h.pageAuthReader(ctx).QueryRowContext(ctx, pageQuestionLiveSQL,
+		workspace, page, craftMessageDocumentOpen, agent, agent, agent, crew, int64(pageQuestionRunMargin/time.Second)).Scan(&live)
 	return live, err
 }
 
-// pageQuestionMaxAge ends the hold of a run whose end was never recorded.
-const pageQuestionMaxAge = 24 * time.Hour
+// pageQuestionLiveSQL starts from the page's questions (CROSS JOIN keeps that
+// order) and finds each one's run through idx_journal_run_started_chat, so a
+// page nobody asked about costs one index probe however long the journal is.
+// json_valid is that index's own guard: a damaged entry is not in it. A run
+// whose end was never recorded holds the page only as long as the agent may
+// run: its own timeout (30 minutes when it has none) and the margin.
+const pageQuestionLiveSQL = `SELECT EXISTS(SELECT 1 FROM craft_agent_message_documents d
+ CROSS JOIN journal_entries s
+ WHERE d.page_id=?2 AND d.workspace_id=?1 AND d.source=?3
+  AND s.entry_type='run.started' AND json_valid(s.payload) AND json_extract(s.payload, '$.chat_id')=d.chat_id
+  AND s.workspace_id=d.workspace_id AND json_extract(s.payload,'$.trigger_message_id')=d.message_id
+  AND ((?4<>'' AND s.agent_id=?5) OR (?6='' AND s.crew_id=?7))
+  AND unixepoch(s.ts) + ?8 + COALESCE((SELECT NULLIF(MAX(a.timeout_seconds,0),0) FROM agents a WHERE a.id=s.agent_id),1800) >= unixepoch('now')
+  AND NOT EXISTS(SELECT 1 FROM artifact_message_refs r WHERE r.message_id=d.message_id AND r.workspace_id=d.workspace_id AND r.page_id=d.page_id)
+  AND NOT EXISTS(SELECT 1 FROM journal_entries e WHERE e.trace_id=s.trace_id AND e.workspace_id=s.workspace_id
+   AND e.entry_type IN ('run.completed','run.failed','run.cancelled','run.timeout','run.recovered_stop')))`
+
+// pageQuestionRunMargin is the time a run may need outside its own timeout:
+// preparing the container and its environment.
+const pageQuestionRunMargin = 15 * time.Minute
+
+// pageQuestionSourceText refuses the unpublished source of a Page while the
+// agent answers a question about it.
+const pageQuestionSourceText = "The person's message asks about this Page as it is shown, so its source and unpublished draft are not read or changed until that answer is finished. Answer from the Page itself; to work on the source they send a message that asks for it."
 
 const pageQuestionReadOnlyText = "The person's message asks about this Page, so it is read only until that answer is finished. Nothing was changed. Answer the question; to change the Page they send a message that asks for the change."
 
