@@ -136,7 +136,8 @@ function MenuEntry({ action }: { action: FrameAction }) {
         <DropdownMenuSubTrigger data-action={action.id} className="gap-2 coarse:min-h-[44px]">{body}</DropdownMenuSubTrigger>
         <DropdownMenuSubContent className="max-h-80 w-56 overflow-y-auto">{action.items.map(item => <MenuEntry key={item.id} action={item} />)}</DropdownMenuSubContent>
       </DropdownMenuSub>
-      : <DropdownMenuItem disabled={Boolean(action.disabledReason)} onSelect={action.onSelect} data-action={action.id} aria-current={action.checked ? "true" : undefined}
+      : <DropdownMenuItem disabled={Boolean(action.disabledReason)} onSelect={action.onSelect} data-action={action.id}
+        {...(action.checked === undefined ? {} : { role: "menuitemradio", "aria-checked": action.checked })}
         className={cn("items-start coarse:min-h-[44px] coarse:items-center", action.danger && !action.disabledReason && "text-destructive focus:text-destructive")}>
         {body}
         {action.checked && <Check aria-hidden className="mt-0.5" />}
