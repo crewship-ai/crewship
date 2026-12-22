@@ -940,13 +940,18 @@ fields also need the right to do the same thing directly.
 - **To add or change one**, a person needs what the action itself needs: `routine.run` for a
   refresh, `issue.create` for an issue (workspace MANAGER and above hold both). This applies to
   creating and editing a page. The refusal is a 403 that names who can do it. An import activates no
-  rule.
+  rule. A command-line token limited to scopes also needs the scope of the direct action:
+  `workspace:admin` to run a routine or publish, `crews:write` to create an issue. This applies to
+  adding, changing and allowing a rule.
 - **What counts as a change.** For `refresh:`, the event or the routine. For `wake:`, the producer,
   condition, hold time, crew or `writes`. For `on_failure:`, the producer, SLA or crew. Moving,
   renaming or restyling a panel is not a change, and neither is removing a rule: anyone who may edit
   the page may do those.
 - **The rule acts for whoever set its current content**, kept per rule in `page_rule_authors`. A
   later edit of anything else does not change that person.
+- **The rule is for the crew it was set for.** The spec names a crew by its slug; the crew's id is kept
+  with the author. If the slug means another crew later, the rule is on hold until somebody allows it.
+  For `public:` it is the crew that owns the panel.
 - **When it fires**, that person must still be an active member (not suspended, not restricted) with
   the right. Otherwise it does not act, and the people who look after the page get one inbox message
   each with the reason. Allowing the rule, or the person's right returning, ends that stop; a
@@ -962,7 +967,9 @@ fields also need the right to do the same thing directly.
   after the panel has recovered once.
 - **A rule on hold is allowed by name.** The page's read lists the rules on hold (`rules_on_hold`) to a
   caller who may edit the page, on panels they may see: the panel, what the rule does, why it is on
-  hold, who can allow it and a hash of its content. A person who holds the right allows one with
+  hold, who can allow it and a hash of its content. If the list cannot be read, the answer says so with
+  `rules_on_hold_unavailable`. The page itself shows such a caller a short notice with a link to the
+  editor. A person who holds the right allows one with
   **Allow** in the page editor, `crewship page rule approve`, or `approve_rules` on the PATCH. It then
   acts for them, and the audit log has a `page.rule_approved` entry with their name. Without the right
   the answer is a 403. A rule that has changed since it was listed has another hash, so the answer is a
@@ -971,7 +978,9 @@ fields also need the right to do the same thing directly.
   the rule itself keeps it on hold, now with the new content, and the old hash no longer approves it. The
   same request may name it with the hash of the new content, so a person can edit and allow it in one
   save. Removing a rule on hold and adding one of the same kind to the same panel in one save is an edit.
-  A rule counts as newly written by the person only on a panel that had no rule of that kind on hold,
+  So is a rule with the same content as one on hold on any other panel, and any new rule of that kind when
+  the save drops or renames the panel of one on hold. A `wake:` gate on hold therefore also holds each gate
+  added or changed on the same panel, until it is allowed or removed in an earlier save. Any other new rule counts as written by the person,
   so one removed in one save and added again in a later save is theirs. Editing a rule on hold needs the
   same right as writing it. A save that leaves the rule as it was, a rollback and a publication keep it
   on hold too.
@@ -989,17 +998,18 @@ fields also need the right to do the same thing directly.
   the draft, if they may set it. Otherwise it is published on hold, unless the publisher names it in
   `approve_rules`; the review lists these rules. A person counts as the writer only when each retained
   revision that introduced the rule is a person's and follows the revision before it: a rule an agent
-  ever wrote into the draft, one the first draft or an import started with, and one brought back from
-  an earlier publication wait. Editing works as in a save: a rule on hold on the live page, or one
+  ever wrote into the draft, one the first draft or an import started with, one saved into the draft
+  with a token that lacks the scope, and one brought back from an earlier publication wait. The
+  publisher's token needs the scope too. Editing works as in a save: a rule on hold on the live page, or one
   in the draft that has no such writer, stays on hold when somebody edits it in the draft.
 - **Rolling a page back** needs no such right. A rule the version brings back is on hold, whoever does
   it, until somebody allows it.
 - **Rules saved before the author was recorded** act for the author of the page version that
-  introduced them. If an agent saved that version, the rule acts for the crew that owns the page, while
-  the agent is still in it: it may run a workspace routine or create an issue in that crew, as long as
-  the crew's autonomy level lets it save pages on its own. No rule saved since gets a crew's authority. If the version is no longer retained, its author was erased or no crew can be named,
-  the rule is held, with the same message. A stored author is used only while every version saved
-  since still has the rule.
+  introduced them. If an agent saved that version, the rule acts for the agent, while the agent is in the
+  crew that owns the page, also after later saves by anybody: it may run a workspace routine or create an
+  issue in that crew, as long as the crew's autonomy level lets it save pages on its own. No rule saved
+  since acts for an agent. If the version is no longer retained or its author was erased, the rule is
+  held, with the same message.
 
 A refresh is checked when its run is queued. A run already queued is not checked again.
 

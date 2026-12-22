@@ -59,7 +59,7 @@ func ruleAuthors(t *testing.T, h *PageHandler) string {
 	t.Helper()
 	var got string
 	if err := h.db.QueryRow(`SELECT COALESCE(group_concat(kind || '=' || who), '') FROM (
-		SELECT kind, COALESCE(set_by_user_id, 'crew:' || set_by_crew_id, 'nobody') AS who FROM page_rule_authors ORDER BY kind)`).Scan(&got); err != nil {
+		SELECT kind, COALESCE(set_by_user_id, 'agent:' || set_by_agent_id, 'nobody') AS who FROM page_rule_authors ORDER BY kind)`).Scan(&got); err != nil {
 		t.Fatal(err)
 	}
 	return got

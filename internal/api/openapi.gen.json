@@ -150842,7 +150842,7 @@
                       "items": {
                         "properties": {
                           "can_approve": {
-                            "description": "This caller holds the right the rule needs.",
+                            "description": "This caller holds the right the rule needs, and their token, if they use one, has its scope.",
                             "type": "boolean"
                           },
                           "effect": {
@@ -150891,6 +150891,10 @@
                         "type": "object"
                       },
                       "type": "array"
+                    },
+                    "rules_on_hold_unavailable": {
+                      "description": "The list of rules on hold could not be read, so rules_on_hold is missing; absent otherwise.",
+                      "type": "boolean"
                     },
                     "slug": {
                       "type": "string"
@@ -151175,7 +151179,7 @@
                       "items": {
                         "properties": {
                           "can_approve": {
-                            "description": "This caller holds the right the rule needs.",
+                            "description": "This caller holds the right the rule needs, and their token, if they use one, has its scope.",
                             "type": "boolean"
                           },
                           "effect": {
@@ -151224,6 +151228,10 @@
                         "type": "object"
                       },
                       "type": "array"
+                    },
+                    "rules_on_hold_unavailable": {
+                      "description": "The list of rules on hold could not be read, so rules_on_hold is missing; absent otherwise.",
+                      "type": "boolean"
                     },
                     "slug": {
                       "type": "string"
@@ -152599,7 +152607,7 @@
                       "items": {
                         "properties": {
                           "can_approve": {
-                            "description": "This caller holds the right the rule needs.",
+                            "description": "This caller holds the right the rule needs, and their token, if they use one, has its scope.",
                             "type": "boolean"
                           },
                           "effect": {
@@ -152648,6 +152656,10 @@
                         "type": "object"
                       },
                       "type": "array"
+                    },
+                    "rules_on_hold_unavailable": {
+                      "description": "The list of rules on hold could not be read, so rules_on_hold is missing; absent otherwise.",
+                      "type": "boolean"
                     },
                     "slug": {
                       "type": "string"
@@ -152932,7 +152944,7 @@
                       "items": {
                         "properties": {
                           "can_approve": {
-                            "description": "This caller holds the right the rule needs.",
+                            "description": "This caller holds the right the rule needs, and their token, if they use one, has its scope.",
                             "type": "boolean"
                           },
                           "effect": {
@@ -152981,6 +152993,10 @@
                         "type": "object"
                       },
                       "type": "array"
+                    },
+                    "rules_on_hold_unavailable": {
+                      "description": "The list of rules on hold could not be read, so rules_on_hold is missing; absent otherwise.",
+                      "type": "boolean"
                     },
                     "slug": {
                       "type": "string"
@@ -153748,7 +153764,7 @@
                       "items": {
                         "properties": {
                           "can_approve": {
-                            "description": "This caller holds the right the rule needs.",
+                            "description": "This caller holds the right the rule needs, and their token, if they use one, has its scope.",
                             "type": "boolean"
                           },
                           "effect": {
@@ -153797,6 +153813,10 @@
                         "type": "object"
                       },
                       "type": "array"
+                    },
+                    "rules_on_hold_unavailable": {
+                      "description": "The list of rules on hold could not be read, so rules_on_hold is missing; absent otherwise.",
+                      "type": "boolean"
                     },
                     "slug": {
                       "type": "string"
@@ -154372,7 +154392,7 @@
                       "items": {
                         "properties": {
                           "can_approve": {
-                            "description": "This caller holds the right the rule needs.",
+                            "description": "This caller holds the right the rule needs, and their token, if they use one, has its scope.",
                             "type": "boolean"
                           },
                           "effect": {
@@ -154421,6 +154441,10 @@
                         "type": "object"
                       },
                       "type": "array"
+                    },
+                    "rules_on_hold_unavailable": {
+                      "description": "The list of rules on hold could not be read, so rules_on_hold is missing; absent otherwise.",
+                      "type": "boolean"
                     },
                     "slug": {
                       "type": "string"
@@ -182330,7 +182354,7 @@
                       "items": {
                         "properties": {
                           "can_approve": {
-                            "description": "This caller holds the right the rule needs.",
+                            "description": "This caller holds the right the rule needs, and their token, if they use one, has its scope.",
                             "type": "boolean"
                           },
                           "effect": {
@@ -182379,6 +182403,10 @@
                         "type": "object"
                       },
                       "type": "array"
+                    },
+                    "rules_on_hold_unavailable": {
+                      "description": "The list of rules on hold could not be read, so rules_on_hold is missing; absent otherwise.",
+                      "type": "boolean"
                     },
                     "source_digest": {
                       "pattern": "^[0-9a-f]{64}$",
@@ -183157,7 +183185,7 @@
                       "items": {
                         "properties": {
                           "can_approve": {
-                            "description": "This caller holds the right the rule needs.",
+                            "description": "This caller holds the right the rule needs, and their token, if they use one, has its scope.",
                             "type": "boolean"
                           },
                           "effect": {
@@ -185448,7 +185476,7 @@
                           "items": {
                             "properties": {
                               "can_approve": {
-                                "description": "This caller holds the right the rule needs.",
+                                "description": "This caller holds the right the rule needs, and their token, if they use one, has its scope.",
                                 "type": "boolean"
                               },
                               "effect": {
@@ -185497,6 +185525,10 @@
                             "type": "object"
                           },
                           "type": "array"
+                        },
+                        "rules_on_hold_unavailable": {
+                          "description": "The list of rules on hold could not be read, so rules_on_hold is missing; absent otherwise.",
+                          "type": "boolean"
                         },
                         "slug": {
                           "type": "string"

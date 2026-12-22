@@ -123,7 +123,7 @@ func (h *PageHandler) rulesOnHold(ctx context.Context, wsID string, rec *pageRec
 			continue
 		}
 		listed[r.key()] = true
-		acts, err := h.pageRuleAuthorHolds(ctx, wsID, rec, r.author, r.pageRule)
+		acts, err := h.pageRuleActs(ctx, wsID, rec, r.pageRuleRecord, r.pageRule)
 		if err != nil {
 			return nil, err
 		}
@@ -134,14 +134,20 @@ func (h *PageHandler) rulesOnHold(ctx context.Context, wsID string, rec *pageRec
 		if err != nil {
 			return nil, err
 		}
+		inScope, who := canScope(ctx, pageRuleScope(r.pageRule)), pageRuleApprovers(r.pageRule)
+		if mine && !inScope {
+			who = "you, when you sign in to Crewship or use a token with the scope " + pageRuleScope(r.pageRule)
+		}
 		out = append(out, pageRuleOnHoldWire{Panel: r.PanelID, PanelTitle: titles[r.PanelID], Rule: r.Kind, Hash: r.Fingerprint,
-			Effect: r.Effect, Reason: pageRuleHeldReason(r.pageRule, r.author), CanApprove: mine, WhoCanApprove: pageRuleApprovers(r.pageRule)})
+			Effect: r.Effect, Reason: pageRuleHeldReason(r.pageRule, r.pageRuleRecord),
+			CanApprove: mine && inScope, WhoCanApprove: who})
 	}
 	return out, nil
 }
 
 // withRulesOnHold adds the rules on hold to a page document, for a caller who may
-// edit the page. A failure leaves the list out: the rest of the page is correct.
+// edit the page. The rest of the page is correct without the list, so a failure
+// does not refuse the page; it says that the list is missing.
 func (h *PageHandler) withRulesOnHold(r *http.Request, wsID string, rec *pageRecord, out pageWire) pageWire {
 	user := UserFromContext(r.Context())
 	if user == nil {
@@ -156,7 +162,10 @@ func (h *PageHandler) withRulesOnHold(r *http.Request, wsID string, rec *pageRec
 		if err := json.Unmarshal([]byte(specJSON), &doc); err != nil {
 			return nil, err
 		}
-		rules := pageRulesOf(&doc)
+		rules, err := h.storedPageRules(r.Context(), wsID, rec.ID, specJSON)
+		if err != nil {
+			return nil, err
+		}
 		records, err := h.pageRuleRecords(r.Context(), wsID, rec, rules)
 		if err != nil {
 			return nil, err
@@ -170,7 +179,7 @@ func (h *PageHandler) withRulesOnHold(r *http.Request, wsID string, rec *pageRec
 	if err != nil && h.logger != nil {
 		h.logger.Warn("pages: rules on hold not listed", "page", rec.Slug, "error", err)
 	}
-	out.RulesOnHold = held
+	out.RulesOnHold, out.RulesOnHoldUnavailable = held, err != nil
 	return out
 }
 
@@ -212,27 +221,34 @@ func (h *PageHandler) reviewRulesOnHold(ctx context.Context, wsID string, rec *p
 //
 // It counts only when every retained revision that introduced the rule is such a
 // person's and follows the one before it: a rule an agent ever wrote, one copied
-// in with the first draft or an import, and one whose origin was trimmed have
-// nobody. Changing a rule that has nobody leaves it so, unless the live page has
-// that rule and it acts (acting).
+// in with the first draft or an import, one written with a CLI token that lacks
+// the scope, and one whose origin was trimmed have nobody. Changing or moving a
+// rule that has nobody (heldPageRules) leaves it so, unless the live page has that
+// rule and it acts (acting).
 func (h *PageHandler) draftRuleAuthors(ctx context.Context, wsID string, rec *pageRecord, revision int64, acting map[pageRuleKey]bool) (map[pageRuleKey]pageRuleAuthor, error) {
 	revisions, err := h.draftRuleRevisions(ctx, rec.ID, revision)
 	if err != nil {
 		return nil, err
 	}
+	crews, err := h.crewIDsBySlug(ctx, wsID)
+	if err != nil {
+		return nil, err
+	}
 	authors, nobody := map[pageRuleKey]pageRuleAuthor{}, map[pageRuleKey]bool{}
-	var before map[pageRuleKey]pageRule
+	var before map[pageRuleKey]bool
 	last := int64(-1) // what the first revision introduced cannot be told
 	for _, rev := range revisions {
 		follows := last >= 0 && rev.number == last+1
-		held := map[pageRuleSlot]bool{}
+		var onHold []pageRuleKey
 		for key := range before {
 			if nobody[key] && !acting[key] {
-				held[key.slot()] = true
+				onHold = append(onHold, key)
 			}
 		}
-		for key, r := range rev.rules {
-			if _, was := before[key]; was && follows {
+		held := heldPageRulesOf(onHold, rev.panels)
+		for _, r := range withTargetCrews(rev.rules, crews) {
+			key := r.key()
+			if before[key] && follows {
 				continue
 			}
 			author := pageRuleAuthor{UserID: rev.userID}
@@ -240,12 +256,15 @@ func (h *PageHandler) draftRuleAuthors(ctx context.Context, wsID string, rec *pa
 			if err != nil {
 				return nil, err
 			}
-			if !may || !follows || held[key.slot()] {
+			if !may || !follows || held.covers(key) || !canScope(rev.scoped(ctx), pageRuleScope(r)) {
 				nobody[key] = true
 			}
 			authors[key] = author
 		}
-		before, last = rev.rules, rev.number
+		before, last = map[pageRuleKey]bool{}, rev.number
+		for _, r := range rev.rules {
+			before[r.key()] = true
+		}
 		if !rev.decoded {
 			last = -1
 		}
@@ -260,13 +279,29 @@ func (h *PageHandler) draftRuleAuthors(ctx context.Context, wsID string, rec *pa
 type draftRuleRevision struct {
 	number  int64
 	userID  string
-	rules   map[pageRuleKey]pageRule
+	rules   []pageRule
+	panels  map[string]bool
 	decoded bool
+	// tokenScopes are the scopes of the CLI token that saved it, nil when it was
+	// not limited.
+	tokenScopes []string
+}
+
+// scoped is ctx with the token that saved the revision instead of this caller's.
+func (rev draftRuleRevision) scoped(ctx context.Context) context.Context {
+	if rev.tokenScopes == nil {
+		return context.WithValue(ctx, ctxTokenScopes, nil)
+	}
+	set := stringSet{}
+	for _, scope := range rev.tokenScopes {
+		set[scope] = struct{}{}
+	}
+	return context.WithValue(ctx, ctxTokenScopes, set)
 }
 
 func (h *PageHandler) draftRuleRevisions(ctx context.Context, pageID string, revision int64) ([]draftRuleRevision, error) {
 	rows, err := h.db.QueryContext(ctx, `
-		SELECT revision, COALESCE(actor_user_id, ''), spec_json FROM page_project_revisions
+		SELECT revision, COALESCE(actor_user_id, ''), COALESCE(actor_json, ''), spec_json FROM page_project_revisions
 		 WHERE page_id = ? AND revision <= ? ORDER BY revision`, pageID, revision)
 	if err != nil {
 		return nil, err
@@ -274,16 +309,24 @@ func (h *PageHandler) draftRuleRevisions(ctx context.Context, pageID string, rev
 	defer rows.Close()
 	var out []draftRuleRevision
 	for rows.Next() {
-		rev := draftRuleRevision{rules: map[pageRuleKey]pageRule{}}
-		var specJSON string
-		if err := rows.Scan(&rev.number, &rev.userID, &specJSON); err != nil {
+		var rev draftRuleRevision
+		var actorJSON, specJSON string
+		if err := rows.Scan(&rev.number, &rev.userID, &actorJSON, &specJSON); err != nil {
 			return nil, err
 		}
-		rules, err := pageRulesOfSpec(specJSON)
-		for _, r := range rules {
-			rev.rules[r.key()] = r
+		var actor struct {
+			TokenScopes []string `json:"token_scopes"`
 		}
-		rev.decoded = err == nil && specJSON != ""
+		if actorJSON != "" {
+			if err := json.Unmarshal([]byte(actorJSON), &actor); err != nil {
+				return nil, fmt.Errorf("decode author of draft revision %d: %w", rev.number, err)
+			}
+		}
+		rev.tokenScopes = actor.TokenScopes
+		var doc pages.Document
+		if specJSON != "" && json.Unmarshal([]byte(specJSON), &doc) == nil {
+			rev.rules, rev.panels, rev.decoded = pageRulesOf(&doc), pagePanelIDs(&doc), true
+		}
 		out = append(out, rev)
 	}
 	return out, rows.Err()

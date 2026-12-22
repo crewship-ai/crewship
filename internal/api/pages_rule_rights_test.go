@@ -562,48 +562,39 @@ func TestPageRuleRights_RulesWithoutARecordedAuthor(t *testing.T) {
 	}
 }
 
-// A server from before the table saves versions and leaves rows behind. A row
-// says nothing about a rule removed and added again since.
-func TestPageRuleRights_ARowDoesNotOutliveItsRule(t *testing.T) {
-	rig := newRuleRig(t, rulePanels(ruleWake, ""))
-	var pageID, with string
-	if err := rig.h.db.QueryRow(`SELECT id, spec_json FROM pages WHERE slug = 'flotila'`).Scan(&pageID, &with); err != nil {
-		t.Fatal(err)
-	}
-	pagesExec(t, rig.h, `UPDATE page_rule_authors SET set_at = '2026-01-01T00:00:00Z'`)
-	pagesExec(t, rig.h, `UPDATE page_versions SET created_at = '2026-01-01T00:00:00Z'`)
-	version := func(seq int, author, spec string) {
-		pagesExec(t, rig.h, `INSERT INTO page_versions (page_id, seq, spec_json, author_user_id, created_at) VALUES (?, ?, ?, ?, ?)`,
-			pageID, seq, spec, author, fmt.Sprintf("2026-01-0%dT00:00:00Z", seq))
-	}
-	version(2, "bob", with)
-	rule := func() pageRuleRecord {
-		t.Helper()
-		rules, err := pageRulesOfSpec(with)
-		if err != nil {
-			t.Fatal(err)
+// An agent's rule from before the upgrade acts while the agent is in the crew that
+// owns the page. A later save by somebody else does not make it the crew's.
+func TestPageRuleRights_AnAgentsRuleEndsWhenItLeaves(t *testing.T) {
+	for name, leave := range map[string]string{
+		"left the crew": `UPDATE agents SET crew_id = NULL WHERE id = 'agent-devops-lead'`,
+		"was deleted":   `UPDATE agents SET deleted_at = datetime('now') WHERE id = 'agent-devops-lead'`,
+	} {
+		for _, saved := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, saved since: %v", name, saved), func(t *testing.T) {
+				rig := newRuleRig(t, rulePanels(ruleWake, ""))
+				pagesExec(t, rig.h, `UPDATE page_versions SET author_user_id = NULL, author_agent_id = 'agent-devops-lead'`)
+				pagesExec(t, rig.h, `UPDATE pages SET owner_crew_id = 'crew-devops'`)
+				pagesExec(t, rig.h, `UPDATE crews SET autonomy_level = 'full'`)
+				pagesExec(t, rig.h, `DELETE FROM page_rule_authors`)
+				if saved {
+					ruleWantCode(t, "rename", rulePatchAs(t, rig, rig.userID, "OWNER", `{"name":"Other"}`), http.StatusOK)
+					if got := ruleAuthors(t, rig.h); got != "wake=agent:agent-devops-lead" {
+						t.Fatalf("authors = %s", got)
+					}
+				}
+				if held := rulesOnHoldFor(t, rig, rig.userID, "OWNER"); len(held) != 0 {
+					t.Fatalf("on hold while the agent is in the crew: %+v", held)
+				}
+				pagesExec(t, rig.h, leave)
+				rig.checkWake(t)
+				if n := ruleInboxNotices(t, rig.h); n == 0 {
+					t.Fatal("nobody was told")
+				}
+				ruleWantCode(t, "rename again", rulePatchAs(t, rig, rig.userID, "OWNER", `{"name":"Again"}`), http.StatusOK)
+				rig.checkWake(t)
+			})
 		}
-		records, err := rig.h.pageRuleRecords(context.Background(), rig.wsID, &pageRecord{ID: pageID, OwnerCrewID: "crew-lookout"}, rules)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return records[rules[0].key()]
 	}
-	if got := rule(); got.author.UserID != rig.userID {
-		t.Fatalf("a rule that was never removed belongs to %q", got.author.UserID)
-	}
-	version(3, "bob", strings.Replace(with, `"wake"`, `"x-wake"`, 1))
-	version(4, "bob", with)
-	if got := rule(); got.author.UserID != "bob" {
-		t.Fatalf("a rule added again belongs to %q, want bob", got.author.UserID)
-	}
-	rig.checkWake(t)
-	// The next save settles the row on the author found.
-	ruleWantCode(t, "rename", rulePatchAs(t, rig, rig.userID, "OWNER", `{"name":"Other"}`), http.StatusOK)
-	if n := pagesCountIn(t, rig.h, `SELECT COUNT(*) FROM page_rule_authors WHERE set_by_user_id = 'bob'`); n != 1 {
-		t.Fatal("the older row was kept")
-	}
-	rig.checkWake(t)
 }
 
 // Other automations are not page rules and pass straight through.

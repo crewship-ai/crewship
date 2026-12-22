@@ -32,7 +32,13 @@ func projectAuthor(r *http.Request) (user, label, encoded string) {
 		return "", "crew/" + a.CrewID + " agent/" + a.AgentID, string(b)
 	}
 	if u := UserFromContext(r.Context()); u != nil {
-		b, _ := json.Marshal(map[string]string{"user_id": u.ID})
+		actor := map[string]any{"user_id": u.ID}
+		if r.Context().Value(ctxTokenScopes) != nil {
+			// The rules this save adds are not its person's beyond these scopes
+			// (draftRuleAuthors). [] is a token with no scope at all.
+			actor["token_scopes"] = TokenScopesFromContext(r.Context())
+		}
+		b, _ := json.Marshal(actor)
 		return u.ID, u.ID, string(b)
 	}
 	return "", "", "{}"

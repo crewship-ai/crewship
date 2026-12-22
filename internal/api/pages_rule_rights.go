@@ -58,6 +58,9 @@ type pageRule struct {
 	// Gate is a wake gate's position. It is how a fired rule is found again,
 	// not part of its identity: reordering gates changes no rule.
 	Gate int
+	// TargetCrewID is the crew Target means now, "" for a refresh or when there is
+	// none. A slug can be renamed and given to another crew.
+	TargetCrewID string
 	// PanelOwner is the panel's `crew/<slug>`; Effect says in plain English what
 	// the rule does.
 	PanelOwner, Effect string
@@ -71,12 +74,49 @@ type pageRuleSlot struct{ PanelID, Kind string }
 
 func (k pageRuleKey) slot() pageRuleSlot { return pageRuleSlot{k.PanelID, k.Kind} }
 
+// heldPageRules are the rules on hold a save starts from.
+type heldPageRules struct {
+	slots map[pageRuleSlot]bool
+	// contents has each rule without its panel, so a copy on another panel is known.
+	contents map[pageRuleKey]bool
+	// gone has the kinds of rule on hold whose panel the save drops or renames.
+	gone map[string]bool
+}
+
+// heldPageRulesOf reads the rules on hold against the panels the save keeps.
+func heldPageRulesOf(held []pageRuleKey, panels map[string]bool) heldPageRules {
+	out := heldPageRules{slots: map[pageRuleSlot]bool{}, contents: map[pageRuleKey]bool{}, gone: map[string]bool{}}
+	for _, k := range held {
+		out.slots[k.slot()] = true
+		out.contents[pageRuleKey{Kind: k.Kind, Fingerprint: k.Fingerprint}] = true
+		if !panels[k.PanelID] {
+			out.gone[k.Kind] = true
+		}
+	}
+	return out
+}
+
+// covers: a rule the save adds is one of the rules on hold, edited or moved.
+func (h heldPageRules) covers(k pageRuleKey) bool {
+	return h.slots[k.slot()] || h.gone[k.Kind] || h.contents[pageRuleKey{Kind: k.Kind, Fingerprint: k.Fingerprint}]
+}
+
+func pagePanelIDs(doc *pages.Document) map[string]bool {
+	out := map[string]bool{}
+	if doc != nil {
+		for _, p := range doc.Spec.Panels {
+			out[p.ID] = true
+		}
+	}
+	return out
+}
+
 func (r pageRule) key() pageRuleKey { return pageRuleKey{r.PanelID, r.Kind, r.Fingerprint} }
 
 // pageRuleAuthor is the person a rule acts for. The zero value is nobody: the
-// rule is on hold. CrewID is read for rules an agent saved before authors were
-// recorded (pageRuleHistory); no save gives a new rule to a crew.
-type pageRuleAuthor struct{ UserID, CrewID string }
+// rule is on hold. AgentID is only for a rule an agent saved before authors were
+// recorded (pageRuleHistory); no save gives a new rule to an agent.
+type pageRuleAuthor struct{ UserID, AgentID string }
 
 func pageRuleFingerprint(parts ...string) string {
 	raw, _ := json.Marshal(parts) // strings always marshal
@@ -104,8 +144,12 @@ func pageRulesOf(doc *pages.Document) []pageRule {
 				if g.For > 0 {
 					when += " for " + g.For.String()
 				}
+				effect := fmt.Sprintf("Creates an issue for crew/%s when this is true: %s.", g.CrewSlug, when)
+				if g.Writes != "" {
+					effect += fmt.Sprintf(" The issue asks the agent to write its answer to panel %q.", g.Writes)
+				}
 				out = append(out, pageRule{PanelID: p.ID, Kind: pageRuleWake, Target: g.CrewSlug, Gate: g.Index, PanelOwner: p.Owner,
-					Effect:      fmt.Sprintf("Creates an issue for crew/%s when this is true: %s.", g.CrewSlug, when),
+					Effect:      effect,
 					Fingerprint: pageRuleFingerprint(p.Producer, g.When.String(), g.For.String(), g.CrewSlug, g.Writes)})
 			}
 		}
@@ -140,6 +184,69 @@ func pageRulesOfSpec(specJSON string) ([]pageRule, error) {
 	return pageRulesOf(&doc), nil
 }
 
+// crewIDsBySlug is the workspace's crew directory.
+func (h *PageHandler) crewIDsBySlug(ctx context.Context, wsID string) (map[string]string, error) {
+	rows, err := h.db.QueryContext(ctx, `SELECT slug, id FROM crews WHERE workspace_id = ? AND deleted_at IS NULL`, wsID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]string{}
+	for rows.Next() {
+		var slug, id string
+		if err := rows.Scan(&slug, &id); err != nil {
+			return nil, err
+		}
+		out[slug] = id
+	}
+	return out, rows.Err()
+}
+
+// withTargetCrews fills in the crew each rule names, as a save would resolve it.
+func withTargetCrews(rules []pageRule, crews map[string]string) []pageRule {
+	for i := range rules {
+		if rules[i].Kind != pageRuleRefresh {
+			rules[i].TargetCrewID = crews[rules[i].Target]
+		}
+	}
+	return rules
+}
+
+// storedPageRules lists the rules of a page's stored spec. A public panel's crew
+// is the one its row names: that crew decides who sees the panel.
+func (h *PageHandler) storedPageRules(ctx context.Context, wsID, pageID, specJSON string) ([]pageRule, error) {
+	rules, err := pageRulesOfSpec(specJSON)
+	if err != nil || len(rules) == 0 {
+		return nil, err
+	}
+	crews, err := h.crewIDsBySlug(ctx, wsID)
+	if err != nil {
+		return nil, err
+	}
+	withTargetCrews(rules, crews)
+	for i := range rules {
+		if rules[i].Kind != pageRulePublic {
+			continue
+		}
+		if rules[i].TargetCrewID, err = h.panelOwnerCrew(ctx, pageID, rules[i].PanelID); err != nil {
+			return nil, err
+		}
+	}
+	return rules, nil
+}
+
+// pageRuleScope is the scope a CLI token needs for what the rule does: the one
+// of the route that does it directly.
+func pageRuleScope(r pageRule) string {
+	switch r.Kind {
+	case pageRulePublic:
+		return scopeForRoute("/api/v1/pages/{slug}/public")
+	case pageRuleRefresh:
+		return scopeForRoute("/api/v1/workspaces/{workspaceId}/pipelines/{slug}/run")
+	}
+	return scopeForRoute("/api/v1/crews/{crewId}/issues")
+}
+
 // ── Saving ─────────────────────────────────────────────────────────────────
 
 // pageRuleSave says who saves a page and what they decided about its rules.
@@ -172,8 +279,8 @@ type pageRulePlan struct {
 type plannedPageRule struct {
 	pageRule
 	pageRuleRecord
-	// set: this save decides the author. Otherwise the stored row stands,
-	// unless the record was read from history because no row covers the rule.
+	// set: this save decides the author. Otherwise the stored row stands, or the
+	// record read from history fills a missing one.
 	set bool
 	// onHold: this save added the rule with nobody to act for; its people are told.
 	onHold bool
@@ -183,8 +290,8 @@ type plannedPageRule struct {
 type pageRuleRecord struct {
 	author pageRuleAuthor
 	setAt  string
-	// fromHistory: read from page_versions, not from a row.
-	fromHistory bool
+	// targetCrewID is the crew the rule named when it was set.
+	targetCrewID string
 }
 
 // authorizePageRules decides, before the transaction opens, whether doc may be
@@ -192,9 +299,10 @@ type pageRuleRecord struct {
 // rules acts afterwards.
 //
 //   - A rule that was there keeps its author.
-//   - A rule a person adds or changes needs their right, and is theirs.
-//   - Unless the panel had a rule of that kind on hold: then it is an edit of
-//     that rule and stays on hold.
+//   - A rule a person adds or changes needs their right, and their token's scope
+//     for the same action, and is theirs.
+//   - Unless it is a rule on hold, edited or moved to another panel
+//     (heldPageRules): then it stays on hold.
 //   - Any other new rule is on hold.
 //   - A rule on hold that the person approves by name becomes theirs, and needs
 //     the same right as writing it.
@@ -208,7 +316,11 @@ func (h *PageHandler) authorizePageRules(ctx context.Context, wsID string, rec *
 		plan.refusal = pageRuleApprovalForPeople
 		return plan, nil
 	}
-	rules := pageRulesOf(doc)
+	crews, err := h.crewIDsBySlug(ctx, wsID)
+	if err != nil {
+		return nil, err
+	}
+	rules := withTargetCrews(pageRulesOf(doc), crews)
 	approved, conflict, err := h.checkPageRuleApprovals(ctx, wsID, rules, save.Approve)
 	if err != nil {
 		return nil, err
@@ -217,7 +329,7 @@ func (h *PageHandler) authorizePageRules(ctx context.Context, wsID string, rec *
 	if len(rules) == 0 || conflict != "" {
 		return plan, nil
 	}
-	before, err := pageRulesOfSpec(base)
+	before, err := h.storedPageRules(ctx, wsID, rec.ID, base)
 	if err != nil {
 		return nil, err
 	}
@@ -226,17 +338,19 @@ func (h *PageHandler) authorizePageRules(ctx context.Context, wsID string, rec *
 		return nil, err
 	}
 	// acting has every rule of the stored spec: whether it acts now.
-	acting, held := map[pageRuleKey]bool{}, map[pageRuleSlot]bool{}
+	acting := map[pageRuleKey]bool{}
+	var onHold []pageRuleKey
 	for _, r := range before {
-		acts, err := h.pageRuleAuthorHolds(ctx, wsID, rec, records[r.key()].author, r)
+		acts, err := h.pageRuleActs(ctx, wsID, rec, records[r.key()], r)
 		if err != nil {
 			return nil, err
 		}
 		acting[r.key()] = acts
 		if !acts {
-			held[r.key().slot()] = true
+			onHold = append(onHold, r.key())
 		}
 	}
+	held := heldPageRulesOf(onHold, pagePanelIDs(doc))
 	var drafted map[pageRuleKey]pageRuleAuthor
 	if save.DraftRevision > 0 {
 		if drafted, err = h.draftRuleAuthors(ctx, wsID, rec, save.DraftRevision, acting); err != nil {
@@ -251,13 +365,14 @@ func (h *PageHandler) authorizePageRules(ctx context.Context, wsID string, rec *
 	}
 
 	for _, r := range rules {
-		planned, written := plannedPageRule{pageRule: r, set: true}, false
+		planned := plannedPageRule{pageRule: r, pageRuleRecord: pageRuleRecord{targetCrewID: r.TargetCrewID}, set: true}
+		written, inScope := false, canScope(ctx, pageRuleScope(r))
 		_, kept := acting[r.key()]
 		switch {
 		case kept:
 			planned.pageRuleRecord, planned.set = records[r.key()], false
 		case save.UserID != "" && !save.Existing:
-			if held[r.key().slot()] {
+			if held.covers(r.key()) {
 				planned.onHold = true
 			} else {
 				planned.author, written = me, true
@@ -268,11 +383,13 @@ func (h *PageHandler) authorizePageRules(ctx context.Context, wsID string, rec *
 			}
 			if !allowed {
 				refuse(pageRuleRefusal(r))
+			} else if !inScope {
+				refuse(pageRuleScopeRefusal(r))
 			}
 		default:
 			// draftRuleAuthors names only people who may set the rule now.
 			planned.author = drafted[r.key()]
-			if held[r.key().slot()] {
+			if held.covers(r.key()) || !inScope {
 				planned.author = pageRuleAuthor{}
 			}
 			planned.onHold = planned.author == pageRuleAuthor{}
@@ -284,13 +401,17 @@ func (h *PageHandler) authorizePageRules(ctx context.Context, wsID string, rec *
 			}
 			if !mine {
 				refuse(pageRuleApprovalRefusal(r))
+			} else if !inScope {
+				refuse(pageRuleScopeRefusal(r))
 			}
-			acts, err := h.pageRuleAuthorHolds(ctx, wsID, rec, planned.author, r)
-			if err != nil {
-				return nil, err
+			acts := acting[r.key()]
+			if !kept {
+				if acts, err = h.pageRuleActs(ctx, wsID, rec, planned.pageRuleRecord, r); err != nil {
+					return nil, err
+				}
 			}
-			if mine && !acts {
-				planned.author, planned.set, planned.onHold = me, true, false
+			if mine && inScope && !acts {
+				planned.author, planned.targetCrewID, planned.set, planned.onHold = me, r.TargetCrewID, true, false
 				plan.approved = append(plan.approved, r)
 			}
 		}
@@ -332,6 +453,11 @@ func pageRuleRefusal(r pageRule) string {
 		"Ask a workspace manager or admin to do it.", r.Target, r.Kind, r.PanelID)
 }
 
+func pageRuleScopeRefusal(r pageRule) string {
+	return fmt.Sprintf("This access token cannot set the %s rule on panel %q: it needs the scope %s. "+
+		"Use a token that has it, or sign in to Crewship.", r.Kind, r.PanelID, pageRuleScope(r))
+}
+
 // recordPageRules writes the plan in the page's own transaction. Rules the spec
 // no longer declares lose their row.
 func recordPageRules(ctx context.Context, tx *sql.Tx, pageID string, plan *pageRulePlan, now string) error {
@@ -354,22 +480,18 @@ func recordPageRules(ctx context.Context, tx *sql.Tx, pageID string, plan *pageR
 		}
 	}
 	for _, r := range plan.rules {
-		// A kept rule leaves its row alone. An author read from history fills
-		// a missing row, or replaces one older than the rule.
-		const replace = `DO UPDATE SET set_by_user_id = excluded.set_by_user_id,
-			            set_by_crew_id = excluded.set_by_crew_id, set_at = excluded.set_at`
+		// A kept rule leaves its row alone; one with no row gets the record read
+		// from history.
 		conflict, setAt := `DO NOTHING`, r.setAt
-		switch {
-		case r.set:
-			conflict, setAt = replace, now
-		case r.fromHistory:
-			conflict = replace + ` WHERE excluded.set_at > page_rule_authors.set_at`
+		if r.set {
+			conflict, setAt = `DO UPDATE SET set_by_user_id = excluded.set_by_user_id, set_by_agent_id = excluded.set_by_agent_id,
+			            target_crew_id = excluded.target_crew_id, set_at = excluded.set_at`, now
 		}
 		if _, err := tx.ExecContext(ctx, `
-			INSERT INTO page_rule_authors (page_id, panel_id, kind, fingerprint, set_by_user_id, set_by_crew_id, set_at)
-			VALUES (?, ?, ?, ?, NULLIF(?, ''), NULLIF(?, ''), ?)
+			INSERT INTO page_rule_authors (page_id, panel_id, kind, fingerprint, set_by_user_id, set_by_agent_id, target_crew_id, set_at)
+			VALUES (?, ?, ?, ?, NULLIF(?, ''), NULLIF(?, ''), NULLIF(?, ''), ?)
 			ON CONFLICT (page_id, panel_id, kind, fingerprint) `+conflict,
-			pageID, r.PanelID, r.Kind, r.Fingerprint, r.author.UserID, r.author.CrewID, setAt); err != nil {
+			pageID, r.PanelID, r.Kind, r.Fingerprint, r.author.UserID, r.author.AgentID, r.targetCrewID, setAt); err != nil {
 			return err
 		}
 	}
@@ -380,7 +502,7 @@ func recordPageRules(ctx context.Context, tx *sql.Tx, pageID string, plan *pageR
 
 func storedPageRuleRecords(ctx context.Context, q sqlQuerier, pageID string) (map[pageRuleKey]pageRuleRecord, error) {
 	rows, err := q.QueryContext(ctx, `
-		SELECT panel_id, kind, fingerprint, COALESCE(set_by_user_id, ''), COALESCE(set_by_crew_id, ''), set_at
+		SELECT panel_id, kind, fingerprint, COALESCE(set_by_user_id, ''), COALESCE(set_by_agent_id, ''), COALESCE(target_crew_id, ''), set_at
 		  FROM page_rule_authors WHERE page_id = ?`, pageID)
 	if err != nil {
 		return nil, err
@@ -390,7 +512,7 @@ func storedPageRuleRecords(ctx context.Context, q sqlQuerier, pageID string) (ma
 	for rows.Next() {
 		var k pageRuleKey
 		var rec pageRuleRecord
-		if err := rows.Scan(&k.PanelID, &k.Kind, &k.Fingerprint, &rec.author.UserID, &rec.author.CrewID, &rec.setAt); err != nil {
+		if err := rows.Scan(&k.PanelID, &k.Kind, &k.Fingerprint, &rec.author.UserID, &rec.author.AgentID, &rec.targetCrewID, &rec.setAt); err != nil {
 			return nil, err
 		}
 		out[k] = rec
@@ -399,12 +521,8 @@ func storedPageRuleRecords(ctx context.Context, q sqlQuerier, pageID string) (ma
 }
 
 // pageRuleRecords answers who set each of the page's current rules: the stored
-// row, or for a rule no row covers, the page's version history.
-//
-// A row covers its rule while every version saved after it still declares the
-// rule. A server from before the table saves versions without touching rows, so
-// after a downgrade a row can outlive its rule and meet it again, set by
-// somebody else.
+// row, or for a rule with no row, the page's version history. Every save writes
+// the rows with the version, so only a page not saved since the upgrade has none.
 func (h *PageHandler) pageRuleRecords(ctx context.Context, wsID string, rec *pageRecord, rules []pageRule) (map[pageRuleKey]pageRuleRecord, error) {
 	if len(rules) == 0 {
 		return nil, nil
@@ -413,17 +531,22 @@ func (h *PageHandler) pageRuleRecords(ctx context.Context, wsID string, rec *pag
 	if err != nil {
 		return nil, err
 	}
-	versions, err := h.pageRuleHistory(ctx, rec.ID)
-	if err != nil {
-		return nil, err
-	}
+	var versions []pageRuleVersion
 	for _, r := range rules {
-		if stored, ok := out[r.key()]; ok && !pageRuleInterrupted(versions, r.key(), stored.setAt) {
+		if _, ok := out[r.key()]; ok {
 			continue
 		}
-		if out[r.key()], err = h.pageRuleRecordFromHistory(ctx, wsID, rec, versions, r); err != nil {
+		if versions == nil {
+			if versions, err = h.pageRuleHistory(ctx, rec.ID); err != nil {
+				return nil, err
+			}
+		}
+		record, err := h.pageRuleRecordFromHistory(ctx, wsID, rec, versions, r)
+		if err != nil {
 			return nil, err
 		}
+		record.targetCrewID = r.TargetCrewID // the history has only the slug
+		out[r.key()] = record
 	}
 	return out, nil
 }
@@ -432,10 +555,8 @@ func (h *PageHandler) pageRuleRecords(ctx context.Context, wsID string, rec *pag
 type pageRuleVersion struct {
 	seq    int64
 	author pageRuleAuthor
-	// byAgent: an agent saved it, whether or not its crew can be named.
-	byAgent bool
-	at      string
-	rules   map[pageRuleKey]bool
+	at     string
+	rules  map[pageRuleKey]bool
 }
 
 // counts: a public mark is a person's to make, so a version an agent saved says
@@ -444,31 +565,14 @@ func (v pageRuleVersion) counts(key pageRuleKey) bool {
 	if key.Kind != pageRulePublic || v.author.UserID != "" {
 		return true
 	}
-	return !v.byAgent && !v.rules[key]
-}
-
-func pageRuleInterrupted(versions []pageRuleVersion, key pageRuleKey, setAt string) bool {
-	since := parsePageTime(setAt)
-	for _, v := range versions {
-		if v.counts(key) && !v.rules[key] && parsePageTime(v.at).After(since) {
-			return true
-		}
-	}
-	return false
+	return v.author.AgentID == "" && !v.rules[key]
 }
 
 // pageRuleHistory reads the page's retained versions, newest first.
-//
-// An agent's version stands for its crew only while the agent is still in the
-// crew that owns the page, the crew it saved the page for. Once the agent has
-// moved or the page has changed hands, no crew can be named.
 func (h *PageHandler) pageRuleHistory(ctx context.Context, pageID string) ([]pageRuleVersion, error) {
 	rows, err := h.db.QueryContext(ctx, `
-		SELECT v.seq, COALESCE(v.author_user_id, ''), COALESCE(a.crew_id, ''), v.author_agent_id IS NOT NULL, v.created_at, v.spec_json
-		  FROM page_versions v
-		  JOIN pages p ON p.id = v.page_id
-		  LEFT JOIN agents a ON a.id = v.author_agent_id AND a.crew_id = p.owner_crew_id
-		 WHERE v.page_id = ? ORDER BY v.seq DESC`, pageID)
+		SELECT seq, COALESCE(author_user_id, ''), COALESCE(author_agent_id, ''), created_at, spec_json
+		  FROM page_versions WHERE page_id = ? ORDER BY seq DESC`, pageID)
 	if err != nil {
 		return nil, err
 	}
@@ -477,11 +581,11 @@ func (h *PageHandler) pageRuleHistory(ctx context.Context, pageID string) ([]pag
 	for rows.Next() {
 		v := pageRuleVersion{rules: map[pageRuleKey]bool{}}
 		var specJSON string
-		if err := rows.Scan(&v.seq, &v.author.UserID, &v.author.CrewID, &v.byAgent, &v.at, &specJSON); err != nil {
+		if err := rows.Scan(&v.seq, &v.author.UserID, &v.author.AgentID, &v.at, &specJSON); err != nil {
 			return nil, err
 		}
 		if v.author.UserID != "" {
-			v.author.CrewID = ""
+			v.author.AgentID = ""
 		}
 		// A version that no longer decodes declares no rule anyone can vouch
 		// for, which ends the run of versions that did.
@@ -516,10 +620,10 @@ func (h *PageHandler) pageRuleRecordFromHistory(ctx context.Context, wsID string
 		run = append(run, v)
 	}
 	if len(run) == 0 {
-		return pageRuleRecord{fromHistory: true}, nil
+		return pageRuleRecord{}, nil
 	}
 	oldest := run[len(run)-1]
-	out := pageRuleRecord{author: oldest.author, setAt: oldest.at, fromHistory: true}
+	out := pageRuleRecord{author: oldest.author, setAt: oldest.at}
 	if complete || versions[len(versions)-1].seq <= 1 {
 		return out, nil
 	}
@@ -542,33 +646,45 @@ func (h *PageHandler) pageRuleRecordFromHistory(ctx context.Context, wsID string
 
 // ── Does the author still hold the right ───────────────────────────────────
 
+// pageRuleActs asks whether a rule set as record says may act now: it still names
+// the crew it was set for, and its author still holds the right.
+func (h *PageHandler) pageRuleActs(ctx context.Context, wsID string, rec *pageRecord, record pageRuleRecord, r pageRule) (bool, error) {
+	if record.targetCrewID != r.TargetCrewID {
+		return false, nil
+	}
+	return h.pageRuleAuthorHolds(ctx, wsID, rec, record.author, r)
+}
+
 // pageRuleAuthorHolds asks whether author could, right now, do what the rule
 // does.
 //
 // A person: an active member (liveContentHumanRole) who may run routines,
 // create issues, or publish the page and see the panel — the same gates those
-// actions have. A crew, for a rule an agent saved before authors were recorded:
-// agents run workspace routines and create issues in their own crew only, so the
-// rule may do that and no more.
+// actions have. An agent, for a rule it saved before authors were recorded: it
+// must still be in the crew that owns the page, and may run a workspace routine or
+// create an issue in that crew, no more.
 func (h *PageHandler) pageRuleAuthorHolds(ctx context.Context, wsID string, rec *pageRecord, author pageRuleAuthor, r pageRule) (bool, error) {
-	if author.CrewID != "" {
-		// Only a person publishes, and a crew's rule is for its own page.
-		if r.Kind == pageRulePublic || author.CrewID != rec.OwnerCrewID {
-			return false, nil
+	if author.AgentID != "" {
+		if r.Kind == pageRulePublic || rec.OwnerCrewID == "" {
+			return false, nil // only a person publishes
 		}
-		// The policy that lets the crew's agents save a page on their own. Read
-		// fresh: a resolver kept here would not hear that the level changed.
-		d, err := decideInternalAction(ctx, policy.NewResolver(h.db), h.logger, author.CrewID, policy.ActionPageCreate)
-		if err != nil || d.held() {
-			return false, err
-		}
-		var slug string
-		err = h.db.QueryRowContext(ctx,
-			`SELECT slug FROM crews WHERE id = ? AND workspace_id = ? AND deleted_at IS NULL`, author.CrewID, wsID).Scan(&slug)
+		var crewID string
+		err := h.db.QueryRowContext(ctx, `
+			SELECT c.id FROM agents a JOIN crews c ON c.id = a.crew_id AND c.deleted_at IS NULL
+			 WHERE a.id = ? AND a.workspace_id = ? AND a.deleted_at IS NULL`, author.AgentID, wsID).Scan(&crewID)
 		if errors.Is(err, sql.ErrNoRows) {
 			return false, nil
 		}
-		return err == nil && (r.Kind == pageRuleRefresh || slug == r.Target), err
+		if err != nil || crewID != rec.OwnerCrewID {
+			return false, err
+		}
+		// The policy that lets the crew's agents save a page on their own. Read
+		// fresh: a resolver kept here would not hear that the level changed.
+		d, err := decideInternalAction(ctx, policy.NewResolver(h.db), h.logger, crewID, policy.ActionPageCreate)
+		if err != nil || d.held() {
+			return false, err
+		}
+		return r.Kind == pageRuleRefresh || r.TargetCrewID == crewID, nil
 	}
 	if author.UserID == "" {
 		return false, nil
@@ -584,13 +700,7 @@ func (h *PageHandler) pageRuleAuthorHolds(ctx context.Context, wsID string, rec 
 		if may, err := h.mayPublishPage(ctx, wsID, author.UserID, role, rec); err != nil || !may {
 			return false, err
 		}
-		var crewID string
-		err := h.db.QueryRowContext(ctx,
-			`SELECT id FROM crews WHERE workspace_id = ? AND slug = ? AND deleted_at IS NULL`, wsID, r.Target).Scan(&crewID)
-		if err != nil && !errors.Is(err, sql.ErrNoRows) {
-			return false, err
-		}
-		return h.memberSeesPanelOf(ctx, wsID, author.UserID, crewID)
+		return h.memberSeesPanelOf(ctx, wsID, author.UserID, r.TargetCrewID)
 	}
 	capability := CapabilityIssueCreate
 	if r.Kind == pageRuleRefresh {
@@ -632,7 +742,7 @@ func (h *PageHandler) checkPageRuleFiring(ctx context.Context, wsID, pageID stri
 	if err != nil {
 		return false, err
 	}
-	rules, err := pageRulesOfSpec(specJSON)
+	rules, err := h.storedPageRules(ctx, wsID, pageID, specJSON)
 	if err != nil {
 		return false, err
 	}
@@ -645,7 +755,7 @@ func (h *PageHandler) checkPageRuleFiring(ctx context.Context, wsID, pageID stri
 			return true, err
 		}
 		record := records[rule.key()]
-		holds, err := h.pageRuleAuthorHolds(ctx, wsID, rec, record.author, rule)
+		holds, err := h.pageRuleActs(ctx, wsID, rec, record, rule)
 		if err != nil || holds {
 			return true, err
 		}

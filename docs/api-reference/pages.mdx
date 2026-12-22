@@ -355,7 +355,8 @@ half is absent, not an empty array.
 
 An editor also receives `rules_on_hold` when a `refresh`, `wake`, `on_failure` or
 `public` declaration does nothing until a person allows it. Rules on panels the
-caller cannot see are left out:
+caller cannot see are left out. If the list cannot be read, it is missing and
+`rules_on_hold_unavailable` is `true`:
 
 ```json
 "rules_on_hold": [
@@ -419,7 +420,10 @@ and `hash` from `rules_on_hold`:
 { "approve_rules": [{ "panel": "sluzby", "rule": "wake", "hash": "5f0c1d2e3f405162738495a6b7c8d9e0" }] }
 ```
 
-The rule then acts for the caller, who needs the right the rule needs. Any other
+The rule then acts for the caller, who needs the right the rule needs. A CLI token
+limited to scopes also needs `workspace:admin` for `refresh` and `public`, or
+`crews:write` for `wake` and `on_failure`, to add, change or allow the rule;
+otherwise the answer is a 403. Any other
 rule on hold stays on hold, whatever else the request saves. Editing a rule on
 hold gives it a new `hash`: the old one is then a 409, and the response lists the
 new one. A request that edits the rule may name it by the new hash. The field is for
@@ -2386,7 +2390,8 @@ reviewed_code:true}` with both fence fields, and omit `build_id` and
 `approve_rules` is optional: the rules from the review's `rules_on_hold` that the
 publisher allows, each as `{panel, rule, hash}`. They act for the publisher, who
 needs the right each of them needs. The rules it does not name are published on
-hold and listed in the receipt's `rules_on_hold`.
+hold and listed in the receipt's `rules_on_hold`, or the receipt has
+`rules_on_hold_unavailable: true`.
 
 `acknowledged_unavailable_baseline` is optional and defaults to false. When
 the live publication's retained source cannot be read back — the same

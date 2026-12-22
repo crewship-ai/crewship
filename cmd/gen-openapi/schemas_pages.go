@@ -180,8 +180,9 @@ func pagesSchemaCatalog() map[string]DomainSchema {
 	kindMetadata := map[string]any{"type": "string", "enum": []string{"project", "dashboard", "slides", "word", "sheet"}, "description": "Artifact family derived from the authorized code manifest: the current owner's latest code, other readers' current shared pin. Dashboard and Slides classifications require their enabled backends."}
 	sharedMetadata := map[string]any{"type": "integer", "minimum": 1, "description": "Current shared code pin; omitted when nothing has been shared."}
 	page := obj(map[string]any{
-		"rules_on_hold": pageRulesOnHoldSchema("The page's rules that do nothing until a person allows them. Only for a caller who may edit the page, and only on panels they may see; absent when there are none."),
-		"artifact_kind": kindMetadata, "artifact_shared_version": sharedMetadata,
+		"rules_on_hold":             pageRulesOnHoldSchema("The page's rules that do nothing until a person allows them. Only for a caller who may edit the page, and only on panels they may see; absent when there are none."),
+		"rules_on_hold_unavailable": pageRulesUnavailableSchema(),
+		"artifact_kind":             kindMetadata, "artifact_shared_version": sharedMetadata,
 		"created_by_test": boolean(), "archived": boolean(), "archived_at": timeString(),
 		"has_document":             boolean(),
 		"native_craft_application": map[string]any{"type": "string", "enum": []string{"wordcraft", "gridcraft"}, "description": "Existing whole-native Craft profile; open through the native editor and its independent admission."},
@@ -767,10 +768,15 @@ func pageRulesOnHoldSchema(description string) map[string]any {
 			"hash":            str("Stands for the rule's current content. Send it back to allow exactly this rule."),
 			"effect":          str("What the rule does once it is allowed, in a sentence."),
 			"reason":          str("Why it does nothing now."),
-			"can_approve":     map[string]any{"type": "boolean", "description": "This caller holds the right the rule needs."},
+			"can_approve":     map[string]any{"type": "boolean", "description": "This caller holds the right the rule needs, and their token, if they use one, has its scope."},
 			"who_can_approve": str("Who can allow it."),
 		},
 	}}
+}
+
+// pageRulesUnavailableSchema marks an answer whose list of rules is missing.
+func pageRulesUnavailableSchema() map[string]any {
+	return map[string]any{"type": "boolean", "description": "The list of rules on hold could not be read, so rules_on_hold is missing; absent otherwise."}
 }
 
 // pageApproveRulesSchema is the request half: rules named by what was listed.

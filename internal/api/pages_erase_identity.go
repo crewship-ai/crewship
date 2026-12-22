@@ -178,7 +178,7 @@ func (h *AdminGDPRHandler) erasePagesIdentity(ctx context.Context, actionID, act
 	out.VersionsAnonymised = int(n)
 
 	// Rules the subject set on panels stop naming them, and so stop acting
-	// until somebody who holds the right saves them again. The page keeps its
+	// until somebody who holds the right allows them. The page keeps its
 	// spec; the owner is told when such a rule would have acted.
 	if _, err = tx.ExecContext(ctx, `
 		UPDATE page_rule_authors SET set_by_user_id = NULL

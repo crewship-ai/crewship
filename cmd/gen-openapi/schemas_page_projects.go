@@ -53,6 +53,7 @@ func pageProjectSchemaCatalog() map[string]DomainSchema {
 		receiptProps[key] = map[string]any{"type": "boolean"}
 	}
 	receiptProps["rules_on_hold"] = pageRulesOnHoldSchema("The page's rules that do nothing until a person allows them; absent when there are none.")
+	receiptProps["rules_on_hold_unavailable"] = pageRulesUnavailableSchema()
 	receiptProps["live_version"] = map[string]any{"type": "integer", "minimum": 0}
 	receipt := map[string]any{"type": "object", "properties": receiptProps}
 

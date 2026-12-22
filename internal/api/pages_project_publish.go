@@ -803,16 +803,18 @@ func (h *PageHandler) writePublicationReceipt(w http.ResponseWriter, r *http.Req
 		replyInternalError(w, h.logger, "read publication receipt state", err)
 		return
 	}
+	onHold := h.withRulesOnHold(r, WorkspaceIDFromContext(r.Context()), rec, pageWire{})
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, 200, struct {
 		pagePublication
 		// RulesOnHold is what still waits for somebody to allow it now.
-		RulesOnHold []pageRuleOnHoldWire `json:"rules_on_hold,omitempty"`
-		LiveVersion int64                `json:"live_version"`
-		Published   bool                 `json:"published"`
-		IsCurrent   bool                 `json:"is_current"`
-		Replayed    bool                 `json:"replayed"`
-	}{receipt, h.withRulesOnHold(r, WorkspaceIDFromContext(r.Context()), rec, pageWire{}).RulesOnHold, live, published, published && live == receipt.Version, replayed})
+		RulesOnHold            []pageRuleOnHoldWire `json:"rules_on_hold,omitempty"`
+		RulesOnHoldUnavailable bool                 `json:"rules_on_hold_unavailable,omitempty"`
+		LiveVersion            int64                `json:"live_version"`
+		Published              bool                 `json:"published"`
+		IsCurrent              bool                 `json:"is_current"`
+		Replayed               bool                 `json:"replayed"`
+	}{receipt, onHold.RulesOnHold, onHold.RulesOnHoldUnavailable, live, published, published && live == receipt.Version, replayed})
 }
 
 // Runtime delivery uses the Page's normal reach gate, not source-edit authority.

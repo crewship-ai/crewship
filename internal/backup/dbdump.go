@@ -386,7 +386,7 @@ var BackupTables = []string{
 	"page_panels",               // FK page_id → pages; FK owner_crew_id → crews
 	"page_panel_data",           // FK panel_id → page_panels; FK producer_run_id → pipeline_runs
 	"page_versions",             // FK page_id → pages
-	"page_rule_authors",         // FK page_id → pages; nullable set_by_user_id → users, set_by_crew_id → crews
+	"page_rule_authors",         // FK page_id → pages; nullable set_by_user_id → users, set_by_agent_id → agents, target_crew_id → crews
 	"page_project_builds",       // FK page_id → pages; nullable requested_by → users
 	"page_project_publications", // Build and Page rows precede immutable publications.
 	"page_project_live",

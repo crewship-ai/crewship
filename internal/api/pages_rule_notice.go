@@ -23,13 +23,16 @@ import (
 // per stop everywhere, and a message that could not be written then is not tried
 // again. For the other rules the next match tries it again.
 func (h *PageHandler) reportPageRuleHeld(ctx context.Context, wsID string, rec *pageRecord, r pageRule, record pageRuleRecord) string {
-	reason := pageRuleHeldReason(r, record.author)
+	reason := pageRuleHeldReason(r, record)
 	standing, err := h.pageRuleAuthorStanding(ctx, wsID, rec, record.author)
 	if err != nil {
 		h.warnRuleNotice(rec, r, err)
 		return reason
 	}
 	source := strings.Join([]string{"page-rule-held", rec.ID, r.PanelID, r.Kind, r.Fingerprint, record.setAt, record.author.UserID, standing}, ":")
+	if record.author != (pageRuleAuthor{}) && record.targetCrewID != r.TargetCrewID {
+		source += ":" + r.TargetCrewID
+	}
 	panelCrewID, err := h.panelOwnerCrew(ctx, rec.ID, r.PanelID)
 	if err != nil {
 		h.warnRuleNotice(rec, r, err)
@@ -137,8 +140,9 @@ func (h *PageHandler) recordPageRuleHeld(ctx context.Context, wsID string, rec *
 func (h *PageHandler) pageRuleAuthorStanding(ctx context.Context, wsID string, rec *pageRecord, author pageRuleAuthor) (string, error) {
 	query, args := `SELECT m.access_revision || '/' || COALESCE(u.suspended_at, '') FROM workspace_members m JOIN users u ON u.id = m.user_id
 		WHERE m.workspace_id = ? AND m.user_id = ?`, []any{wsID, author.UserID}
-	if author.CrewID != "" {
-		query, args = `SELECT ? || '/' || COALESCE(autonomy_set_at, '') FROM crews WHERE id = ?`, []any{rec.OwnerCrewID, author.CrewID}
+	if author.AgentID != "" {
+		query, args = `SELECT ? || '/' || COALESCE(a.crew_id, '') || '/' || COALESCE(a.deleted_at, '') || '/' || COALESCE(c.autonomy_set_at, '')
+			FROM agents a LEFT JOIN crews c ON c.id = a.crew_id WHERE a.id = ?`, []any{rec.OwnerCrewID, author.AgentID}
 	}
 	var standing string
 	err := h.db.QueryRowContext(ctx, query, args...).Scan(&standing)
@@ -228,7 +232,7 @@ func (h *PageHandler) workspaceMemberIDs(ctx context.Context, wsID string) ([]st
 	return out, rows.Err()
 }
 
-func pageRuleHeldReason(r pageRule, author pageRuleAuthor) string {
+func pageRuleHeldReason(r pageRule, record pageRuleRecord) string {
 	action := "create issues in crew/" + r.Target
 	switch r.Kind {
 	case pageRuleRefresh:
@@ -238,10 +242,12 @@ func pageRuleHeldReason(r pageRule, author pageRuleAuthor) string {
 	}
 	who := "the person who set it is not an active member who may " + action
 	switch {
-	case author.CrewID != "":
-		who = "the crew that set it no longer owns the page, or may no longer save pages or " + action + " on its own"
-	case author.UserID == "":
+	case record.author == pageRuleAuthor{}:
 		who = "nobody who may set it has approved it yet"
+	case record.targetCrewID != r.TargetCrewID:
+		who = "crew/" + r.Target + " is not the crew it was set for any more"
+	case record.author.AgentID != "":
+		who = "the agent that set it is no longer in the crew that owns the page, or that crew may no longer save pages or " + action + " on its own"
 	}
 	if r.Kind == pageRulePublic {
 		return fmt.Sprintf("panel %q is marked public but is not shown on public links: %s", r.PanelID, who)

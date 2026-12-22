@@ -359,6 +359,9 @@ type pageWire struct {
 	// RulesOnHold lists the rules that wait for somebody to allow them, for the
 	// callers Authored is for and only on panels they may see.
 	RulesOnHold []pageRuleOnHoldWire `json:"rules_on_hold,omitempty"`
+	// RulesOnHoldUnavailable: the list could not be read, so its absence does not
+	// mean that no rule waits.
+	RulesOnHoldUnavailable bool `json:"rules_on_hold_unavailable,omitempty"`
 }
 
 // pageListWire is one row of the index. It carries counts rather than panels:

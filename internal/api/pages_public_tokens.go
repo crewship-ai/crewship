@@ -243,7 +243,7 @@ func (h *PageHandler) Publish(w http.ResponseWriter, r *http.Request) {
 		replyError(w, http.StatusBadRequest,
 			"no panel on this page is marked `public: true`, so publishing it would expose nothing (§7.3.2 rule 2: "+
 				"publishing is opt-in per panel and never a bulk action over panels nobody looked at). If a panel is marked "+
-				"already, the person who marked it may no longer publish it: save the page's panels again to approve it")
+				"already, it is on hold: open the page and choose Allow")
 		return
 	}
 
@@ -584,7 +584,7 @@ func (h *PageHandler) publicPanelIDs(ctx context.Context, pageID string) ([]stri
 		Scan(&wsID, &rec.Slug, &rec.OwnerUserID, &rec.OwnerCrewID, &rec.PrivateAudience, &specJSON); err != nil {
 		return nil, err
 	}
-	all, err := pageRulesOfSpec(specJSON)
+	all, err := h.storedPageRules(ctx, wsID, pageID, specJSON)
 	if err != nil {
 		return nil, err
 	}
@@ -604,7 +604,7 @@ func (h *PageHandler) publicPanelIDs(ctx context.Context, pageID string) ([]stri
 	out := make([]string, 0, len(marked))
 	for _, r := range marked {
 		record := records[r.key()]
-		holds, err := h.pageRuleAuthorHolds(ctx, wsID, rec, record.author, r)
+		holds, err := h.pageRuleActs(ctx, wsID, rec, record, r)
 		if err != nil {
 			return nil, err
 		}

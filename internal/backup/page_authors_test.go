@@ -18,14 +18,15 @@ func TestPageAuthorsOnly_RoundTrip(t *testing.T) {
 		INSERT INTO users(id,email) VALUES ('rule-setter','rule@example.test'), ('version-author','version@example.test'), ('foreign-setter','foreign@example.test');
 		INSERT INTO workspaces(id,name,slug) VALUES ('ws','WS','ws'), ('foreign-ws','Foreign','foreign-ws');
 		INSERT INTO crews(id,workspace_id,name,slug) VALUES ('crew','ws','Engine','engine'), ('foreign-crew','foreign-ws','Foreign','foreign');
+		INSERT INTO agents(id,workspace_id,crew_id,name,slug) VALUES ('agent','ws','crew','Agent','agent');
 		INSERT INTO pages(id,workspace_id,slug,name,owner_crew_id,spec_json) VALUES
 		  ('page','ws','p','P','crew','{}'), ('foreign-page','foreign-ws','p','P','foreign-crew','{}');
 		INSERT INTO page_versions(page_id,seq,spec_json,author_user_id) VALUES
 		  ('page',1,'{}','version-author'), ('foreign-page',1,'{}','foreign-setter');
-		INSERT INTO page_rule_authors(page_id,panel_id,kind,fingerprint,set_by_user_id,set_by_crew_id,set_at) VALUES
-		  ('page','a','wake','f','rule-setter',NULL,'2026-12-22T00:00:00Z'),
-		  ('page','b','wake','f',NULL,'crew','2026-12-22T00:00:00Z'),
-		  ('foreign-page','a','wake','f','foreign-setter',NULL,'2026-12-22T00:00:00Z');
+		INSERT INTO page_rule_authors(page_id,panel_id,kind,fingerprint,set_by_user_id,set_by_agent_id,target_crew_id,set_at) VALUES
+		  ('page','a','wake','f','rule-setter',NULL,'crew','2026-12-22T00:00:00Z'),
+		  ('page','b','wake','f',NULL,'agent','crew','2026-12-22T00:00:00Z'),
+		  ('foreign-page','a','wake','f','foreign-setter',NULL,'foreign-crew','2026-12-22T00:00:00Z');
 	`); err != nil {
 		t.Fatal(err)
 	}
@@ -41,10 +42,10 @@ func TestPageAuthorsOnly_RoundTrip(t *testing.T) {
 		t.Fatalf("restore to an empty server: %v", err)
 	}
 	for query, want := range map[string]int{
-		`SELECT COUNT(*) FROM page_rule_authors WHERE set_by_user_id = 'rule-setter' OR set_by_crew_id = 'crew'`: 2,
-		`SELECT COUNT(*) FROM page_versions WHERE author_user_id = 'version-author'`:                             1,
-		`SELECT COUNT(*) FROM users WHERE id = 'foreign-setter'`:                                                 0,
-		`SELECT COUNT(*) FROM pragma_foreign_key_check`:                                                          0,
+		`SELECT COUNT(*) FROM page_rule_authors WHERE target_crew_id = 'crew' AND (set_by_user_id = 'rule-setter' OR set_by_agent_id = 'agent')`: 2,
+		`SELECT COUNT(*) FROM page_versions WHERE author_user_id = 'version-author'`:                                                             1,
+		`SELECT COUNT(*) FROM users WHERE id = 'foreign-setter'`:                                                                                 0,
+		`SELECT COUNT(*) FROM pragma_foreign_key_check`:                                                                                          0,
 	} {
 		var got int
 		if err := target.QueryRowContext(ctx, query).Scan(&got); err != nil || got != want {

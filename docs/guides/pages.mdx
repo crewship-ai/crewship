@@ -772,7 +772,8 @@ the crew's managers) gets an inbox message with the reason. An `on_failure` that
 was held does not catch up on a failure already reported; it acts at the next one.
 
 A rule that is on hold is listed at the top of the page's panels in the editor:
-which panel it is on, what it does and which crew or public link it reaches.
+which panel it is on, what it does, why it waits and which crew or public link it
+reaches. The page itself shows people who may edit it a notice with a link there.
 Choose **Allow** to turn it on; from then on it acts with your rights. If you may
 not set that rule, you see who can. In the CLI:
 
@@ -784,7 +785,9 @@ crewship page rule approve flotila --panel sluzby --hash 5f0c...
 Saving the page does not turn on a rule that is on hold, also not when you edit
 it: the edited rule waits for **Allow** with its new content. A rollback turns
 nothing on either: a rule it brings back waits too. A command-line token acts as
-the person it belongs to, so an approval made with it is recorded as theirs.
+the person it belongs to, so an approval made with it is recorded as theirs. A
+token limited to scopes needs `workspace:admin` for `refresh` and `public`, and
+`crews:write` for `wake` and `on_failure`.
 
 When an agent or a routine builds a page, its rules (and `public: true`) always
 wait for **Allow**, whoever asked for the page. The page's owner gets a message
@@ -794,8 +797,8 @@ publish, and a rule you do not allow there is published on hold.
 
 Rules on older pages act for the person who first added them. If the page's
 retained history no longer shows who that was, the rule waits for **Allow**.
-Rules an agent saved before the upgrade keep acting while its crew owns the page
-and may save pages on its own.
+Rules an agent saved before the upgrade keep acting while the agent is in the crew
+that owns the page and that crew may save pages on its own.
 
 ## Actions — the interactive half
 

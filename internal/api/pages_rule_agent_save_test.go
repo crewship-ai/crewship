@@ -55,7 +55,7 @@ func (g *runScopeRig) modesOff(t *testing.T) {
 func (g *runScopeRig) ruleSetBy(t *testing.T) string {
 	t.Helper()
 	var by string
-	if err := g.f.rig.db.QueryRow(`SELECT COALESCE(set_by_user_id, 'crew:' || set_by_crew_id) FROM page_rule_authors ORDER BY rowid DESC LIMIT 1`).Scan(&by); err != nil {
+	if err := g.f.rig.db.QueryRow(`SELECT COALESCE(set_by_user_id, 'agent:' || set_by_agent_id) FROM page_rule_authors ORDER BY rowid DESC LIMIT 1`).Scan(&by); err != nil {
 		t.Fatal(err)
 	}
 	return by
@@ -72,7 +72,7 @@ func (g *runScopeRig) onHold(t *testing.T, what string, rr *httptest.ResponseRec
 func (g *runScopeRig) newestOnHold(t *testing.T, what string) string {
 	t.Helper()
 	var pageID, by string
-	if err := g.f.rig.db.QueryRow(`SELECT page_id, COALESCE(set_by_user_id, '') || COALESCE(set_by_crew_id, '') FROM page_rule_authors ORDER BY rowid DESC LIMIT 1`).Scan(&pageID, &by); err != nil || by != "" {
+	if err := g.f.rig.db.QueryRow(`SELECT page_id, COALESCE(set_by_user_id, '') || COALESCE(set_by_agent_id, '') FROM page_rule_authors ORDER BY rowid DESC LIMIT 1`).Scan(&pageID, &by); err != nil || by != "" {
 		t.Fatalf("%s: rule set by %q (%v), want nobody", what, by, err)
 	}
 	told := func() (n int) {
@@ -310,8 +310,7 @@ func TestPageRuleRights_AgentsCannotChangeAStoredDefinition(t *testing.T) {
 	}
 }
 
-// An agent's version from before authors were recorded acts with its crew's
-// authority. A new save is told apart by its rows, whatever happens to the page.
+// An agent's version from before authors were recorded acts for that agent. A new save is told apart by its rows, whatever happens to the page.
 func TestPageRuleRights_NewAgentSaveIsNotHistory(t *testing.T) {
 	g := startRunAs(t, "ADMIN")
 	db := g.f.rig.db
@@ -321,9 +320,9 @@ func TestPageRuleRights_NewAgentSaveIsNotHistory(t *testing.T) {
 	if g.fires(t, pageID) {
 		t.Fatal("a later edit turned the rule on")
 	}
-	var crews int
-	if err := db.QueryRow(`SELECT COUNT(*) FROM page_rule_authors WHERE set_by_crew_id IS NOT NULL`).Scan(&crews); err != nil || crews != 0 {
-		t.Fatalf("rules given to a crew: %d, %v", crews, err)
+	var agents int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM page_rule_authors WHERE set_by_agent_id IS NOT NULL`).Scan(&agents); err != nil || agents != 0 {
+		t.Fatalf("rules given to an agent: %d, %v", agents, err)
 	}
 	// The same page as an older server left it: no row.
 	mustExec(t, db, `DELETE FROM page_rule_authors`)
@@ -359,9 +358,9 @@ func TestPageRuleRights_OnHoldUntilApproved(t *testing.T) {
 	}
 }
 
-// A crew's rule needs the crew to own the page and to be allowed to save pages
-// on its own, both now.
-func TestPageRuleRights_CrewRuleFollowsTheCrewsPolicy(t *testing.T) {
+// An agent's older rule needs its crew to own the page and to be allowed to save
+// pages on its own, both now.
+func TestPageRuleRights_AgentRuleFollowsTheCrewsPolicy(t *testing.T) {
 	for name, change := range map[string][2]string{
 		"autonomy lowered": {`UPDATE crews SET autonomy_level = 'guided' WHERE id = 'crew-devops'`, `UPDATE crews SET autonomy_level = 'full' WHERE id = 'crew-devops'`},
 		"page moved":       {`UPDATE pages SET owner_crew_id = 'crew-lookout'`, `UPDATE pages SET owner_crew_id = 'crew-devops'`},
@@ -370,7 +369,7 @@ func TestPageRuleRights_CrewRuleFollowsTheCrewsPolicy(t *testing.T) {
 			rig := newRuleRig(t, rulePanels(ruleWake, ""))
 			pagesExec(t, rig.h, `UPDATE crews SET autonomy_level = 'full'`)
 			pagesExec(t, rig.h, `UPDATE pages SET owner_crew_id = 'crew-devops'`)
-			pagesExec(t, rig.h, `UPDATE page_rule_authors SET set_by_user_id = NULL, set_by_crew_id = 'crew-devops'`)
+			pagesExec(t, rig.h, `UPDATE page_rule_authors SET set_by_user_id = NULL, set_by_agent_id = 'agent-devops-lead'`)
 			rig.fireWake(t)
 			if n := rig.issuesIn(t, "crew-devops"); n != 1 {
 				t.Fatalf("issues under the policy = %d, want 1", n)
