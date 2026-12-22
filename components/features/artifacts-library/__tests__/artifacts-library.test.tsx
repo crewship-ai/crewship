@@ -946,3 +946,9 @@ it("groups from the same menu as the order, and the layout names stay for a scre
   pickOrder("Group by", "Kind")
   expect(screen.getAllByRole("heading", { level: 2 }).map(node => node.textContent)).toEqual(expect.arrayContaining([expect.stringMatching(/^Apps/), expect.stringMatching(/^Word/)]))
 })
+
+it.each([[["role"], 0], [["role", "crew:ops"], 1], [["grant"], 1], [["owner"], 1], [undefined, 1]])("asks for a Sheet's preview unless only the administrator's role reaches it: %s", (reach, asked) => {
+  state.pages = [wire({ slug: "model", name: "Price model", artifact_kind: "sheet", reach })]
+  renderLibrary()
+  expect(document.querySelectorAll("[data-content-preview]")).toHaveLength(asked)
+})
