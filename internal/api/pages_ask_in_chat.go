@@ -449,13 +449,15 @@ func (h *PageHandler) pageQuestionLive(ctx context.Context, workspace, crew, age
 }
 
 // pageQuestionLiveSQL starts from the page's questions (CROSS JOIN keeps that
-// order) and finds each one's run through idx_journal_run_started_chat, so a
+// order) and finds each one's run through idx_journal_run_started_chat. The
+// index is named, because the planner otherwise reads every started run of
+// the workspace; so a
 // page nobody asked about costs one index probe however long the journal is.
 // json_valid is that index's own guard: a damaged entry is not in it. A run
 // whose end was never recorded holds the page only as long as the agent may
 // run: its own timeout (30 minutes when it has none) and the margin.
 const pageQuestionLiveSQL = `SELECT EXISTS(SELECT 1 FROM craft_agent_message_documents d
- CROSS JOIN journal_entries s
+ CROSS JOIN journal_entries s INDEXED BY idx_journal_run_started_chat
  WHERE d.page_id=?2 AND d.workspace_id=?1 AND d.source=?3
   AND s.entry_type='run.started' AND json_valid(s.payload) AND json_extract(s.payload, '$.chat_id')=d.chat_id
   AND s.workspace_id=d.workspace_id AND json_extract(s.payload,'$.trigger_message_id')=d.message_id
