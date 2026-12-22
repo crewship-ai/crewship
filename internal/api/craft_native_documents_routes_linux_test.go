@@ -163,7 +163,9 @@ func craftNativeDataTCPBody(f *pagesTransferRig, cfg mooring.NativeStoreConfig, 
 }
 func TestCraftNativeDocumentRoutesTwoHumansSaveLostACKRestoreAndStaleGeneration(t *testing.T) {
 	f, _, call, owner, other, cfg := craftNativeDataTCPFixture(t, true)
-	mustExec(t, f.db, `INSERT INTO page_grants(page_id,subject_type,subject_id,level,granted_by_user_id) SELECT id,'user',?,'write',owner_user_id FROM pages WHERE id='native-page'`, f.adminID)
+	// A private page takes no grants, so two people edit only a shared one.
+	mustExec(t, f.db, `UPDATE pages SET private_audience=0 WHERE id='native-data-page'`)
+	mustExec(t, f.db, `INSERT INTO page_grants(page_id,subject_type,subject_id,level,granted_by_user_id) VALUES('native-data-page','user',?,'write',?) ON CONFLICT DO NOTHING`, f.adminID, f.userID)
 	at, aid := craftNativeDataTCPAdmission(t, call, owner)
 	bt, bid := craftNativeDataTCPAdmission(t, call, other)
 	if status, raw := call("POST", "lease", owner, at, struct{}{}); status != 200 {

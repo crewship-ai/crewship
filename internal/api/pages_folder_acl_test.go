@@ -37,6 +37,16 @@ func (f *foldersFixture) share(t *testing.T, folder, subjectType, subjectID stri
 	return decodeFoldersJSON(t, rr)
 }
 
+// seedProject gives fleet-201 a source project, saved by an administrator who
+// holds Edit just for that.
+func (f *foldersFixture) seedProject(t *testing.T) *httptest.ResponseRecorder {
+	t.Helper()
+	mustExec(t, f.h.db, `INSERT INTO page_grants(page_id,subject_type,subject_id,level,granted_by_user_id) SELECT id,'user','erin','write',owner_user_id FROM pages WHERE slug='fleet-201'`)
+	rr := projectPut(t, f.h, f.wsID, "erin", "ADMIN", "fleet-201", 0, projectTestSource())
+	mustExec(t, f.h.db, `DELETE FROM page_grants WHERE subject_id='erin'`)
+	return rr
+}
+
 func (f *foldersFixture) unshare(t *testing.T, folder, subjectType, subjectID string) {
 	t.Helper()
 	rr := f.call(t, "DELETE", "/api/v1/page-folders/"+folder+"/acl/"+subjectType+"/"+subjectID, "erin", "ADMIN", "")
@@ -150,7 +160,7 @@ func TestPageFolderACL_WriteHolderArrangesAndEditsButNeverMovesDeletesOrShares(t
 	f.share(t, "engine-ops", "user", "frank", true)
 	f.share(t, "engine-ops", "crew", "engine", false)
 	f.share(t, "engine-two", "user", "frank", true)
-	if rr := projectPut(t, f.h, f.wsID, "alice", "MEMBER", "fleet-201", 0, projectTestSource()); rr.Code != http.StatusOK {
+	if rr := f.seedProject(t); rr.Code != http.StatusOK {
 		t.Fatalf("seed project: %d %s", rr.Code, rr.Body.String())
 	}
 
@@ -579,7 +589,7 @@ func TestPageFolderACL_RevocationBoundary(t *testing.T) {
 		f.share(t, "engine-ops", "user", "frank", true)
 		// frank sees every panel, so #2502 is not what refuses him.
 		pagesJoinCrew(t, f.h, "frank", "crew-lookout")
-		if rr := projectPut(t, f.h, f.wsID, "alice", "MEMBER", "fleet-201", 0, projectTestSource()); rr.Code != http.StatusOK {
+		if rr := f.seedProject(t); rr.Code != http.StatusOK {
 			t.Fatalf("seed project: %d %s", rr.Code, rr.Body.String())
 		}
 		production := f.h.db
