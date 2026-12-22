@@ -2,17 +2,21 @@
 
 import * as React from "react"
 import { createPortal } from "react-dom"
+import { Pencil } from "lucide-react"
 import { useSessionSafe } from "@/hooks/use-auth"
 import { useDocumentViewerRead, type SavedDocumentBody } from "@/hooks/use-document-viewer-read"
 import { DocumentReadonly } from "@/components/features/pages/document-readonly/document-readonly"
 import type { NativeCraftHostStatus } from "@/components/features/pages/native-craft-editor-host"
+import type { LeaseEdit, PlaceLease } from "@/components/features/pages/native-craft-lease-bar"
+import { Button } from "@/components/ui/button"
 import { ArtifactHeader, useArtifactFrame, useFrameMenu } from "../../frame"
 import { ArtifactNativeEditor, type NativeAvailability } from "../../native-editor"
 import type { LibraryItem } from "../../library-items"
 
 /**
  * Word and Sheet (the Craft family) inside the ArtifactFrame, Harbor 2 v87:
- * the lock lives only in the status chip and its popover; history is a drawer
+ * the lock lives in the status chip and its popover, a free file's Edit in the
+ * header; history is a drawer
  * tab; the agent is the drawer's Edit mode; the header names the file and
  * its version. The native editor's own ribbon and grid run inside its isolated
  * frame and stay where they are: they are the "tools" area.
@@ -28,9 +32,21 @@ import type { LibraryItem } from "../../library-items"
  */
 export function useCraftLeaseTarget() {
   const [target, setTarget] = React.useState<HTMLElement | null>(null)
-  const place = React.useCallback((controls: React.ReactNode) => target ? createPortal(controls, target) : null, [target])
+  const place = React.useCallback<PlaceLease>((controls, edit) => <>
+    {target && createPortal(controls, target)}
+    {edit && <CraftEdit edit={edit} />}
+  </>, [target])
   const statusActions = <div ref={setTarget} data-craft-lock className="w-full" />
   return { statusActions, place }
+}
+
+/** The free document's Edit, in the header itself: a person who may edit never has to find it behind the status. A phone has it first in the menu. */
+function CraftEdit({ edit }: { edit: LeaseEdit }) {
+  const phone = useArtifactFrame()?.layout === "phone"
+  useFrameMenu("craft-edit", phone && !edit.disabled ? [{ id: "edit", label: edit.label, icon: Pencil, onSelect: edit.onEdit }] : [])
+  return <ArtifactHeader place="tools">
+    <Button type="button" size="sm" variant="outline" data-craft-edit title={edit.hint} disabled={edit.disabled} onClick={edit.onEdit} className="coarse:min-h-[44px]"><Pencil aria-hidden />{edit.label}</Button>
+  </ArtifactHeader>
 }
 
 /** The popover's foot: the one rule of a Craft file. */
@@ -45,7 +61,7 @@ export function CraftVersion({ version, history }: { version?: string; history: 
   const shown = versionLabel(version)
   useFrameMenu("craft", [], { history: Boolean(shown) && history })
   if (!shown) return null
-  const content = <><span className="font-mono text-xs">{shown}</span><span className="hidden text-xs lg:inline">Latest</span></>
+  const content = <><span className="font-mono text-xs">{shown}</span><span className="hidden text-xs @4xl/bar:inline">Latest</span></>
   const className = "inline-flex h-[30px] items-center gap-1.5 rounded-[var(--radius-row)] px-2 text-muted-foreground coarse:min-h-[44px]"
   return <ArtifactHeader place="version">
     {history && frame
@@ -93,7 +109,7 @@ export interface CraftBodyProps {
   craft: NativeCraftHostStatus | null
   onStatus: (status: NativeCraftHostStatus) => void
   onAvailability: (state: NativeAvailability) => void
-  placeLease: (controls: React.ReactNode) => React.ReactNode
+  placeLease: PlaceLease
   /** From presence: changes with the version this person may see. */
   revision?: string
   /** Shown when the editor is not confirmed (the saved Word preview). */

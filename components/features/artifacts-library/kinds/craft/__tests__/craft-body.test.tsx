@@ -1,4 +1,5 @@
 import { useState } from "react"
+import type { LeaseEdit, PlaceLease } from "@/components/features/pages/native-craft-lease-bar"
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import type { NativeCraftHostStatus } from "@/components/features/pages/native-craft-editor-host"
@@ -6,15 +7,15 @@ import type { LibraryItem } from "../../../library-items"
 
 // The host is the real lease, save and admission owner; here it only shows
 // where it was asked to put its controls, and reports the status it is given.
-const state = vi.hoisted(() => ({ status: null as NativeCraftHostStatus | null, availability: { enabled: true, can_edit: true } as unknown, history: true, read: null as unknown }))
+const state = vi.hoisted(() => ({ status: null as NativeCraftHostStatus | null, availability: { enabled: true, can_edit: true } as unknown, history: true, read: null as unknown, edit: null as LeaseEdit | null }))
 const ready = (text: string) => ({ status: "ready", title: "Brief", content: { schema: 3, rev: 2, content: { type: "doc", text } } })
 vi.mock("@/components/features/pages/native-craft-editor-host", async () => {
   const { useEffect } = await import("react")
-  return { NativeCraftEditorHost: (props: { placeLease?: (n: React.ReactNode) => React.ReactNode; placeHistory?: (n: React.ReactNode) => React.ReactNode; onStatus?: (s: NativeCraftHostStatus) => void; editorHidden?: boolean }) => {
+  return { NativeCraftEditorHost: (props: { placeLease?: PlaceLease; placeHistory?: (n: React.ReactNode) => React.ReactNode; onStatus?: (s: NativeCraftHostStatus) => void; editorHidden?: boolean }) => {
     useEffect(() => { if (state.status) props.onStatus?.(state.status) }, [props])
     const lease = <div role="toolbar" aria-label="Document editing"><span>Jana is editing · since 10:20</span><button type="button">Request edit</button></div>
     return <section data-testid="native-host" data-editor-hidden={String(Boolean(props.editorHidden))}>
-      {props.placeLease ? props.placeLease(lease) : lease}
+      {props.placeLease ? props.placeLease(lease, state.edit) : lease}
       {state.history && (props.placeHistory ? props.placeHistory(<ol aria-label="Saved versions"><li>Saved by Jana</li></ol>) : null)}
       <div data-testid="editor-surface" hidden={props.editorHidden} />
     </section>
@@ -52,7 +53,7 @@ const mount = async (kind: "word" | "sheet" = "word", layout: FrameLayout = "des
 }
 
 beforeEach(() => { state.status = host(); state.availability = { enabled: true, can_edit: true }; state.history = true; state.read = ready("reflowed text") })
-afterEach(cleanup)
+afterEach(() => { cleanup(); state.edit = null })
 
 describe("Craft body in the ArtifactFrame", () => {
   it("keeps the lock out of the stage: the controls render only inside the status popover", async () => {
@@ -65,6 +66,27 @@ describe("Craft body in the ArtifactFrame", () => {
     expect(bar).toHaveTextContent("Jana is editing · since 10:20")
     expect(within(bar).getByRole("button", { name: "Request edit" })).toBeInTheDocument()
     expect(popover).toHaveTextContent(CRAFT_LOCK_RULE)
+  })
+
+  it("shows a free file's Edit in the header itself, and in the menu of a phone", async () => {
+    const onEdit = vi.fn()
+    state.status = host({ holder: null })
+    state.edit = { label: "Edit", hint: "You start editing.", disabled: false, onEdit }
+    await mount("sheet")
+    fireEvent.click(within(document.querySelector<HTMLElement>("[data-header-dock=tools]")!).getByRole("button", { name: "Edit" }))
+    expect(onEdit).toHaveBeenCalledOnce()
+    cleanup()
+    await mount("sheet", "phone")
+    expect(screen.queryByRole("button", { name: "Edit" })).toBeNull()
+    const menu = screen.getByRole("button", { name: "Partner brief, artifact menu" })
+    await act(async () => { menu.focus(); fireEvent.keyDown(menu, { key: "Enter" }) })
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Edit" }))
+    expect(onEdit).toHaveBeenCalledTimes(2)
+  })
+
+  it("offers no Edit in the header while someone else edits", async () => {
+    await mount("sheet")
+    expect(document.querySelector("[data-craft-edit]")).toBeNull()
   })
 
   it.each([

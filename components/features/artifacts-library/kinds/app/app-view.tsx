@@ -51,8 +51,11 @@ export function AppProjectView({ parts, onReport }: { parts: ArtifactViewerParts
   const page = React.useRef<HTMLDivElement>(null)
   const { data, version } = parts
   const gate = staticReason(parts)
-  const status = gate && !version.viewingOld ? staticStatus("app", gate)
+  const inert = gate ? staticStatus("app", gate) : null
+  const own = inert && !version.viewingOld ? inert
     : appFrameStatus({ interactive: data.interactive, canWrite: parts.canWrite, canComment: parts.canComment, viewingOld: version.viewingOld, shown: version.shown })
+  // An older version keeps its own label and still says why its buttons do nothing.
+  const status = own && inert && own !== inert ? { ...own, detail: `${own.detail} ${inert.detail}` } : own
   const uses = gate ? "" : capabilityNote(appCapabilities(data.interactive, parts.canWrite && !version.viewingOld))
   useKindReport(onReport, {
     status: status && uses ? { ...status, detail: [status.detail, uses].filter(Boolean).join(" ") } : status,

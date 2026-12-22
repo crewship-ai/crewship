@@ -39,3 +39,11 @@ export function lockedReason(entry: AccessEntry, ownedByMe = false): string | nu
 
 export const byAccess = (a: AccessEntry, b: AccessEntry) =>
   Number(b.via === "owner") - Number(a.via === "owner") || levelRank(b.level) - levelRank(a.level) || a.label.localeCompare(b.label)
+
+/**
+ * Whether the server lets this person change who opens an artifact, so Share
+ * is offered only where it works: its owner and the workspace owner always, an
+ * administrator unless it is personal (they may read that, not administer it).
+ */
+export const mayChangeAccess = (item: { ownedByMe?: boolean; private: boolean }, role: string | null): boolean =>
+  item.ownedByMe === true || role === "OWNER" || (role === "ADMIN" && !item.private)

@@ -241,14 +241,14 @@ export function ArtifactFrame({ name, kind, folder, trail, caps, onHome, href, o
   const title = <FrameTitle name={name} kind={kind} restricted={caps.access === "denied"} fill={Boolean(panel)} />
   const known = caps.access === "ok" || caps.access === "denied"
   const crumbs = <span className="flex min-w-0 items-center gap-1.5">
-    {/* The way back on desktop and tablet: the folder the artifact lives in, or All artifacts. A phone has its back button. */}
+    {/* The way back on desktop and tablet: the folder the artifact lives in, or All artifacts. A narrow bar keeps the name instead; a phone has its back button. */}
     {!phone && (trail?.length && ok ? (layout === "desktop" ? trail : trail.slice(-1)) : [{ label: ok && folder && layout === "desktop" ? folder : "All artifacts", onClick: onHome }])
-      .map((crumb, index) => <React.Fragment key={`${crumb.label}-${index}`}>
+      .map((crumb, index) => <span key={`${crumb.label}-${index}`} className="hidden min-w-0 shrink-[9] items-center gap-1.5 @4xl/bar:flex">
         <button type="button" onClick={crumb.onClick} data-slot="frame-crumb"
           className="max-w-[16rem] truncate rounded-sm font-normal text-muted-foreground hover:text-foreground hover:underline focus-visible:outline-2 focus-visible:outline-primary">
           {crumb.label}
         </button><ChevronRight aria-hidden className="size-3.5 shrink-0 text-muted-foreground-soft" />
-      </React.Fragment>)}
+      </span>)}
     {known ? title : <span className="font-semibold">Artifact</span>}
     {phone && chip}
   </span>
@@ -276,7 +276,7 @@ export function ArtifactFrame({ name, kind, folder, trail, caps, onHome, href, o
   const drawerClass = layout === "desktop" ? "w-[320px] shrink-0 border-l"
     : layout === "tablet" ? "absolute inset-y-0 right-0 z-30 w-[min(360px,100%)] border-l shadow-lg" : "absolute inset-0 z-30 w-full"
 
-  const header = panel ? <header data-slot="frame-panel-header" className="flex shrink-0 items-center gap-1 border-b px-2 py-1.5 coarse:min-h-[44px]">
+  const header = panel ? <header data-slot="frame-panel-header" className="@container/bar flex shrink-0 items-center gap-1 border-b px-2 py-1.5 coarse:min-h-[44px]">
     {panel.covers && <Button type="button" variant="ghost" size="icon-sm" aria-label="Back to chat" title="Back to chat" onClick={panel.onClose} className="coarse:min-h-[44px] coarse:min-w-[44px]"><ArrowLeft aria-hidden className="size-4" /></Button>}
     <div className="flex min-w-0 flex-1 items-center pl-1">{known ? title : <span className="font-semibold">Artifact</span>}{phone && chip}</div>
     <div className="flex shrink-0 items-center gap-1">
@@ -290,7 +290,7 @@ export function ArtifactFrame({ name, kind, folder, trail, caps, onHome, href, o
 
   const frame = <>
     {header ?? <SubBar title="Artifacts" ariaLabel="Artifact" section={crumbs} sectionText={caps.access === "denied" ? "Restricted artifact" : known ? name : "Artifact"} actions={headerActions}
-      leading={phone ? <Button type="button" variant="ghost" size="icon-sm" aria-label="All artifacts" onClick={onHome} className="coarse:min-h-[44px] coarse:min-w-[44px]"><ArrowLeft aria-hidden className="size-4" /></Button> : undefined} />}
+      leading={phone ? <Button data-phone-item type="button" variant="ghost" size="icon-sm" aria-label="All artifacts" onClick={onHome} className="coarse:min-h-[44px] coarse:min-w-[44px]"><ArrowLeft aria-hidden className="size-4" /></Button> : undefined} />}
     <div data-artifact-frame={kind.kind} data-kind-mode={kind.mode} data-layout={layout} className="relative flex min-h-0 flex-1 overflow-hidden">
       <div data-artifact-stage className="relative flex min-h-0 min-w-0 flex-1 flex-col">
         <div className="flex min-h-0 flex-1 flex-col overflow-auto">

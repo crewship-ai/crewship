@@ -31,6 +31,7 @@ import { KINDS, kindOf } from "./kinds"
 import { KindBadge } from "./kind-tile"
 import { DocsBody, type DocsFrameReport } from "./kinds/docs/docs-view"
 import { ShareDialog } from "./sharing/share-dialog"
+import { mayChangeAccess } from "./sharing/access-reason"
 import { AccessTab } from "./sharing/access-tab"
 import { MoveToFolderDialog } from "./sharing/bulk-actions"
 import { DesignBody, type KindFrameReport } from "./kinds/design/design-detail"
@@ -187,9 +188,8 @@ export function ArtifactDetail({ workspaceId, item, version, folders, onBack, fa
   const legacyWorkbook = item.kind === "sheet" && !item.native && Boolean(item.pageId)
   // A pinned address (a shared-version link) opens that version, not Latest.
   const target = useMemo(() => ({ slug: item.slug, tab: "preview" as const, ...(version === undefined ? {} : { version }) }), [item.slug, version])
-  // The server lets only the owner and workspace administrators change who can open an artifact.
   const { role } = useWorkspace()
-  const onShare = item.ownedByMe || role === "OWNER" || role === "ADMIN" ? () => setDialog("share") : undefined
+  const onShare = mayChangeAccess(item, role) ? () => setDialog("share") : undefined
   const projectRef = item.pageId ? "@" + item.pageId : item.slug
   const versionHref = (pinned: number) => artifactsProjectHref(item.pageId ?? "", workspaceId, pinned)
 
@@ -228,7 +228,7 @@ export function ArtifactDetail({ workspaceId, item, version, folders, onBack, fa
   // A project whose manifest is a design system opens as a Design library. The catalog calls it an App until
   // it is read, so the gate comes before the App and Dashboard views; any other project keeps its view.
   else if (projectPreview) body = <DesignLibraryGate workspaceId={workspaceId} target={target} onBack={onBack} onFrame={setKindFrame}>
-    <ProjectKindView workspaceId={workspaceId} target={target} kind={resolved.kind === "dashboard" ? "dashboard" : "app"} onBack={onBack} onReport={setKindReport} />
+    <ProjectKindView workspaceId={workspaceId} target={target} kind={resolved.kind === "dashboard" ? "dashboard" : "app"} onBack={onBack} onReport={setKindReport} onFrame={setKindFrame} />
   </DesignLibraryGate>
   else if (pageEditor) body = <FramePageEditor workspaceId={workspaceId} pageId={item.pageId!} onLeave={reason => reason === "deleted" ? onBack() : setEditing(false)} />
   else if (pageContent) body = <ArtifactPageContent workspaceId={workspaceId} pageId={item.pageId!} onBack={onBack} onReport={setKindReport} />

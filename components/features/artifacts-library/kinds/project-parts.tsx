@@ -30,18 +30,19 @@ export function useKindReport(onReport: ((report: KindReport | null) => void) | 
   React.useEffect(() => () => onReport?.(null), [onReport])
 }
 
-/** A reader gets the shared version; whether a newer one exists is not theirs to see, so it is never called Latest. */
-const versionName = ({ canWrite, version }: ArtifactViewerParts) => !canWrite ? "Shared version" : !version.viewingOld ? "Latest" : version.shown === version.shared ? "Shared" : "Older"
+/** A reader: the server names the shared version as their latest, so a newer one stays unknown to them. An administrator who only reads still sees every version. */
+const onlyShared = ({ canWrite, version }: ArtifactViewerParts) => !canWrite && !version.viewingOld && version.latest === version.shared
+const versionName = (parts: ArtifactViewerParts) => onlyShared(parts) ? "Shared version" : !parts.version.viewingOld ? "Latest" : parts.version.shown === parts.version.shared ? "Shared" : "Older"
 
 /** The version in the header: Latest and Shared, the shown older one, and the full history in the drawer. */
 export function VersionMenu({ parts }: { parts: ArtifactViewerParts }) {
   const frame = useArtifactFrame()
   const { latest, shared, shown, viewingOld } = parts.version
-  const reader = !parts.canWrite
+  const reader = onlyShared(parts)
   const name = versionName(parts)
   return <DropdownMenu>
     <DropdownMenuTrigger asChild>
-      <ArtifactTool icon={History} label={`Version: v${shown} · ${name}`} className="[&>svg]:hidden" text={<span className="inline-flex items-center gap-1 text-xs"><span className="font-mono">v{shown}</span><span className="hidden lg:inline">{name}</span><ChevronDown aria-hidden className="size-3" /></span>} />
+      <ArtifactTool icon={History} label={`Version: v${shown} · ${name}`} className="[&>svg]:hidden" text={<span className="inline-flex items-center gap-1 text-xs"><span className="font-mono">v{shown}</span><span className={viewingOld ? undefined : "hidden @4xl/bar:inline"}>{name}</span><ChevronDown aria-hidden className="size-3" /></span>} />
     </DropdownMenuTrigger>
     <DropdownMenuContent align="end" className="w-60">
       <DropdownMenuLabel className="text-xs text-muted-foreground">Versions</DropdownMenuLabel>
@@ -84,7 +85,7 @@ export function ProjectHeader({ parts, page, actions = [] }: { parts: ArtifactVi
   useFrameMenu("project", [
     ...(phone && select.available ? [{ id: "comment", label: commentLabel, icon: MessageSquarePlus, onSelect: comment }] : []),
     ...(phone && fullScreen ? [{ id: "full-screen", label: "Open full screen", icon: Maximize2, onSelect: fullScreen }] : []),
-    ...(phone ? [{ id: "version", label: `Version: v${version.shown} · ${versionName(parts)}`, icon: History, items: parts.canWrite ? [
+    ...(phone ? [{ id: "version", label: `Version: v${version.shown} · ${versionName(parts)}`, icon: History, items: !onlyShared(parts) ? [
       { id: "latest", label: `Latest · v${version.latest}`, checked: !version.viewingOld, onSelect: () => version.pick("latest") },
       ...(version.shared > 0 && version.shared !== version.latest ? [{ id: "shared", label: `Shared · v${version.shared}`, checked: version.shown === version.shared, onSelect: () => version.pick("shared") }] : []),
     ] : [{ id: "shared", label: `Shared version · v${version.shown}`, checked: true }] }] : []),
