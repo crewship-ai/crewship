@@ -13,8 +13,7 @@ import { opensAsProject, type LibraryItem } from "../library-items"
 import { accessVia, AGENT_LEVELS_DESC, byAccess, LEVEL_TONE, LEVELS_DESC, lockedReason } from "./access-reason"
 import {
   ACCESS_LEVEL_LABEL, entryKey, SHARE_LEVEL_LABEL, SHARE_LEVEL_MEANING, useAccess, useSharingHuman, useSharingMutation,
-  type AccessEntry, type AccessLevel, type ShareInput, type ShareLevel,
-} from "./sharing-api"
+  type AccessEntry, type AccessLevel, type ShareInput, type ShareLevel, sharingMessage } from "./sharing-api"
 import { shownLabel } from "./share-controls"
 import { useShareFiles } from "./share-files"
 import { ShareVersion, type ShareVersionState } from "./share-version"
@@ -96,14 +95,14 @@ function ShareBody({ workspaceId, item }: { workspaceId: string; item: LibraryIt
       </div>
       <p className="text-micro text-muted-foreground">{SHARE_LEVEL_LABEL[level]}: {SHARE_LEVEL_MEANING[level]}</p>
       {files.notice}
-      {add.error && <p role="alert" className="text-xs text-destructive">{add.error.message}</p>}
+      {add.error && <p role="alert" className="text-xs text-destructive">{sharingMessage(add.error)}</p>}
     </form>
 
     <section aria-label="People with access" className="flex flex-col gap-1">
       <h3 className="text-xs font-semibold text-muted-foreground">Who has access</h3>
       {item.private && <p className="flex items-center gap-1.5 text-micro text-muted-foreground"><Lock aria-hidden className="size-3" />Personal: admins can open it, and every open is logged.</p>}
       {access.isPending ? <p role="status" className="text-xs text-muted-foreground">Loading access…</p>
-        : access.error ? <p role="alert" className="text-xs text-destructive">{access.error.message}</p>
+        : access.error ? <p role="alert" className="text-xs text-destructive">{sharingMessage(access.error)}</p>
         : entries.length === 0 ? <p className="text-xs text-muted-foreground">Nobody yet.</p>
         : <ul className="flex flex-col divide-y">
           {entries.map(entry => {
@@ -130,7 +129,7 @@ function ShareBody({ workspaceId, item }: { workspaceId: string; item: LibraryIt
             </li>
           })}
         </ul>}
-      {change.error && <p role="alert" className="text-xs text-destructive">{change.error.message}</p>}
+      {change.error && <p role="alert" className="text-xs text-destructive">{sharingMessage(change.error)}</p>}
     </section>
   </div>
 }
