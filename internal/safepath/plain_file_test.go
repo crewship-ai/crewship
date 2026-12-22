@@ -73,19 +73,20 @@ func TestOpenPlainFile(t *testing.T) {
 }
 
 // The entry changes between the open and its check, in both directions, for
-// the file and for a folder above it.
+// the file and for a folder above it. The links stay inside their folder: one
+// that leaves it is refused when it is opened, before there is a check to beat.
 func TestOpenPlainFileRefusesASwap(t *testing.T) {
 	for _, c := range []struct {
 		name, path, swapped string
 		before, after       func(dir string) error
 	}{
 		{"file link replaced by a file", "own/x", "x",
-			func(d string) error { return os.Symlink("../other/a.txt", filepath.Join(d, "own/x")) },
+			func(d string) error { return os.Symlink("a.txt", filepath.Join(d, "own/x")) },
 			func(d string) error { return os.WriteFile(filepath.Join(d, "own/x"), []byte("decoy"), 0o644) }},
 		{"file replaced by a link", "own/a.txt", "a.txt", nil,
 			func(d string) error { return os.Symlink("../other/a.txt", filepath.Join(d, "own/a.txt")) }},
 		{"folder link replaced by a folder", "own/x/a.txt", "x",
-			func(d string) error { return os.Symlink("../other", filepath.Join(d, "own/x")) },
+			func(d string) error { return os.Symlink("sub", filepath.Join(d, "own/x")) },
 			func(d string) error { return os.Mkdir(filepath.Join(d, "own/x"), 0o755) }},
 	} {
 		t.Run(c.name, func(t *testing.T) {

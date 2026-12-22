@@ -120,11 +120,11 @@ for the shared folder, or <crew-id>/<agent>/... for an agent's output. Limits:
 			return err
 		}
 		var view struct {
-			Version int64 `json:"version"`
+			Version int64 `json:"version" yaml:"version"`
 			Files   []struct {
-				Path   string `json:"path"`
-				SHA256 string `json:"sha256"`
-			} `json:"files"`
+				Path   string `json:"path" yaml:"path"`
+				SHA256 string `json:"sha256" yaml:"sha256"`
+			} `json:"files" yaml:"files"`
 		}
 		if json.Unmarshal(raw, &view) != nil || view.Version < 1 {
 			return errors.New("invalid artifact files response")
@@ -185,12 +185,12 @@ func newArtifactFilesGetCommand() *cobra.Command {
 			return err
 		}
 		var view struct {
-			Version int64 `json:"version"`
+			Version int64 `json:"version" yaml:"version"`
 			Files   []struct {
-				Path   string `json:"path"`
-				SHA256 string `json:"sha256"`
-				Size   int64  `json:"size"`
-			} `json:"files"`
+				Path   string `json:"path" yaml:"path"`
+				SHA256 string `json:"sha256" yaml:"sha256"`
+				Size   int64  `json:"size" yaml:"size"`
+			} `json:"files" yaml:"files"`
 		}
 		if json.Unmarshal(raw, &view) != nil || view.Version < 1 {
 			return errors.New("invalid artifact files response")
@@ -237,7 +237,7 @@ func saveArtifactFile(out string, body io.Reader, digest string, size int64) err
 	defer os.Remove(tmp.Name())
 	hash := sha256.New()
 	n, err := io.Copy(io.MultiWriter(tmp, hash), io.LimitReader(body, size+1))
-	if err = errors.Join(err, tmp.Close()); err != nil {
+	if err = errors.Join(err, tmp.Sync(), tmp.Close()); err != nil {
 		return err
 	}
 	if n != size || hex.EncodeToString(hash.Sum(nil)) != digest {
