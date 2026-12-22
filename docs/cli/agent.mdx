@@ -946,6 +946,12 @@ because the beginning of a workbook, document or PDF does not open. Use
 type, size, encoding and whether the text was truncated, so `> file`
 captures only the content.
 
+A file opened as a Sheet follows the rule of the Sheet tools: while Crewship is
+calculating it, or when it could not, the command fails and says so
+(`calculating`, `not_calculated`). When Crewship does not know a formula, the
+file is given out and a warning on stderr names the cell (`warning` in the
+JSON). `attachment save` does the same.
+
 ```bash
 crewship agent attachment read att_123
 crewship agent attachment read att_123 --json

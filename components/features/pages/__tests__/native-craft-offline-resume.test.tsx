@@ -211,6 +211,17 @@ describe('Restore',()=>{
   await settle(()=>saves()>0&&journal.discardRecovered.mock.calls.length>0)
   expect(saves()).toBe(1);expect(journal.discardRecovered).toHaveBeenCalledWith(row)
  })
+ it('asks again when somebody saved while the person decided, and saves nothing on No',async()=>{
+  leaseNow=vacant;docVersion='2';const row=kept();m.peek.mockResolvedValue([row]);journal.recovery.mockResolvedValue([row])
+  show()
+  await settle(()=>Boolean(screen.queryByRole('button',{name:'Restore'})))
+  m.confirmNewer.mockImplementationOnce(async()=>{docVersion='3';leaseNow=mineLease;return true}).mockResolvedValueOnce(false)
+  fireEvent.click(screen.getByRole('button',{name:'Restore'}))
+  await settle(()=>m.confirmNewer.mock.calls.length>1)
+  expect(m.confirmNewer.mock.calls).toEqual([['1','2'],['1','3']])
+  await advance(2_000)
+  expect(saves()).toBe(0);expect(journal.discardRecovered).not.toHaveBeenCalled()
+ })
 })
 describe('a lost network',()=>{
  it('keeps the editor on screen read-only with the offline bar, and on reconnect re-saves the change',async()=>{

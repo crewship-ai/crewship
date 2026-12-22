@@ -43,6 +43,9 @@ type craftNativeVersionResponse struct {
 	Format      string `json:"format,omitempty"`
 	ContentHash string `json:"contentHash,omitempty"`
 	Size        string `json:"size,omitempty"`
+	// CalculationWarning says that results in this version may be missing or
+	// wrong, when that is known.
+	CalculationWarning string `json:"calculationWarning,omitempty"`
 }
 
 // craftNativeVersionDocumentResponse is one historical native version with
@@ -67,6 +70,8 @@ type craftNativeVersionDocumentMetadata struct {
 	EditorBundle   string                              `json:"editorBundle"`
 	EditorURL      string                              `json:"editorURL"`
 	Format         string                              `json:"format,omitempty"`
+	// CalculationWarning says that results in this version may be missing or wrong.
+	CalculationWarning string `json:"calculationWarning,omitempty"`
 }
 type craftNativeVersionsResponse struct {
 	CurrentVersion string                       `json:"currentVersion"`
@@ -104,6 +109,13 @@ func (d *craftNativeDocumentsHTTP) listVersions(w http.ResponseWriter, r *http.R
 		craftNativeDocumentError(w, err)
 		return
 	}
+	var warnings map[int64]string
+	if s.Workbook() {
+		if warnings, err = d.recalculations.warnings(r.Context(), entry.scope); err != nil {
+			replyError(w, 503, "Sheet calculation state unavailable")
+			return
+		}
+	}
 	// PRD §5: history (times, authors) is content of the artifact; an
 	// administrator's read of someone else's document is audited exactly like
 	// the document read, and a failed audit releases nothing.
@@ -121,7 +133,7 @@ func (d *craftNativeDocumentsHTTP) listVersions(w http.ResponseWriter, r *http.R
 		return author
 	}
 	for i, v := range versions {
-		item := craftNativeVersionResponse{Version: strconv.FormatInt(v.Version, 10), CreatedAt: v.CreatedAt, Author: name(v.Actor), Current: i == 0}
+		item := craftNativeVersionResponse{Version: strconv.FormatInt(v.Version, 10), CreatedAt: v.CreatedAt, Author: name(v.Actor), Current: i == 0, CalculationWarning: warnings[v.Version]}
 		if s.Workbook() {
 			item.Format = mooring.WorkbookFormatOf(v.EntryPoint)
 			if v.EntryHash != "" {
@@ -218,6 +230,13 @@ func (d *craftNativeDocumentsHTTP) readVersion(w http.ResponseWriter, r *http.Re
 		craftNativeDocumentError(w, err)
 		return
 	}
+	var warning string
+	if s.Workbook() {
+		if warning, err = d.recalculations.warning(r.Context(), entry.scope, m.Version); err != nil {
+			replyError(w, 503, "Sheet calculation state unavailable")
+			return
+		}
+	}
 	if !d.auditRead(w, r, entry, m.Version) {
 		return
 	}
@@ -230,6 +249,7 @@ func (d *craftNativeDocumentsHTTP) readVersion(w http.ResponseWriter, r *http.Re
 		return
 	}
 	out := craftNativeVersionDocumentMetadata{Version: strconv.FormatInt(m.Version, 10), CurrentVersion: strconv.FormatInt(latest, 10), Current: m.Version == latest, CreatedAt: m.CreatedAt, Author: d.versionAuthor(r, entry.scope.WorkspaceID, m.Actor), ApplicationID: entry.application, EnginePin: s.EnginePin(), EngineBuild: profile.EngineBuild, EditorBundle: profile.Store.EditorBundle, EditorURL: profile.EditorURL, Format: format}
+	out.CalculationWarning = warning
 	if m.RestoredFrom > 0 {
 		out.RestoredFrom = strconv.FormatInt(m.RestoredFrom, 10)
 	}

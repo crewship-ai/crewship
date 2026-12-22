@@ -43,4 +43,16 @@ describe("a chat file's own document", () => {
     expect(await shareChatDocument(args)).toEqual({ pageId: "p1" })
     expect(api.fetch.mock.calls[0][0]).toBe("/api/v1/agents/a1/chats/chat1/attachments/at1/document/share?workspace_id=ws")
   })
+
+  it("asks before it shares a Sheet with formulas Crewship cannot calculate, and again about a newer version", async () => {
+    const refused = (version: string) => () => json({ code: "share_unconfirmed", error: "Crewship cannot calculate Sheet1!B1.", version }, 409)
+    const confirm = vi.fn().mockResolvedValue(true)
+    api.fetch.mockImplementationOnce(refused("2")).mockImplementationOnce(refused("3")).mockImplementationOnce(() => json({ page_id: "p1" }))
+    expect(await shareChatDocument({ ...args, confirm })).toEqual({ pageId: "p1" })
+    expect(confirm).toHaveBeenCalledTimes(2)
+    expect(api.fetch.mock.calls.slice(1).map(([, init]) => JSON.parse(init.body))).toEqual([{ share_anyway: "2" }, { share_anyway: "3" }])
+    api.fetch.mockReset().mockImplementationOnce(refused("3"))
+    expect(await shareChatDocument({ ...args, confirm: async () => false })).toEqual({ error: "" })
+    expect(api.fetch).toHaveBeenCalledTimes(1)
+  })
 })

@@ -59,6 +59,8 @@ const text=(v:unknown):v is string=>typeof v==='string'&&v.length>0&&v.length<=5
  * writable, whether its fresh lease was given back (#5104). */
 /** Stop editing was declined at the question: editing goes on, nothing to report. */
 class KeepEditing extends Error {constructor(){super('keep_editing')}}
+/** The document has a version the person was not told about when they asked to restore their changes over it. */
+class RestoreOverUnseen extends Error {constructor(readonly recovery:NativeRecovery,readonly version:string){super('restore_over_unseen')}}
 class AcquireFailure extends Error {
  constructor(readonly stage:string,readonly released:boolean|undefined,readonly inner:unknown){super(inner instanceof Error?inner.message:'acquire_failed')}
 }
@@ -263,7 +265,7 @@ export function restorableDraft(recovery:NativeRecovery,opened:{applicationId:st
  return !recovery.overlap&&!recovery.draft.lossy&&recovery.draft.applicationId===opened.applicationId&&(recovery.draft.format??undefined)===(opened.format??undefined)
 }
 /** Which kept draft a take-over opens in the editor (and saves) instead of the server version. */
-interface RestoreRequest {source?:NativeRecovery["source"];sessionId:string;editorRevision:string;baseVersion:string;/** Saved on top of a newer server version (the person confirmed it). */anyBase?:boolean}
+interface RestoreRequest {source?:NativeRecovery["source"];sessionId:string;editorRevision:string;baseVersion:string;/** A realtime Sheet: the server merges it with whatever was saved since. */anyBase?:boolean;/** The person asked for it, so a version they were not told about is asked about first. */asked?:boolean;/** The newer version they agreed to save it on top of. */over?:string}
 const sameDraft=(row:NativeRecovery,want:RestoreRequest)=>(!want.source||row.source?.id===want.source.id&&row.source.snapshot===want.source.snapshot)&&row.draft.sessionId===want.sessionId&&row.draft.editorRevision===want.editorRevision&&row.draft.baseVersion===want.baseVersion
 interface Runtime {/** The bytes this editor was opened with, and their workbook file format (none for a native document). */loadedBytes?:Uint8Array;format?:string;capabilities?:readonly SheetRealtimeCapability[];/** The engine build the editor named in ready. */editorBuild?:string;/** The engine build the server named for this Sheet. */engineBuild?:string;/** The editor revision of the version last saved (or opened): the base a replay keeping the person's cells names. */savedRevision?:string;held?:boolean;/** Rebases after a save refused as moved, in a row. */movedTries?:number;mountedVersion:string;bundle:string;revision?:string;transferSaved?:boolean;enginePin:string;sessionId:string;port:NativeEditorPort;frame:HTMLIFrameElement;abort:AbortController;version:string;generation:string;ready:boolean;writable:boolean;nativeReadOnly:boolean;coordinator?:Coordinator;journal?:NativeDraftJournal;phase?:NativeSaveState;ackedVersion?:string;receiptAck?:Promise<boolean>;receiptVersion?:string;lastAck?:Promise<boolean>;lastAckVersion?:string;edit:number;blocked:boolean;capture?:NativeDraft;retiring?:Promise<boolean>;retirementFinished?:boolean;mountedState?:string}
 
@@ -313,7 +315,7 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
  // D12: every edit so far is saved or written to this browser's draft journal; only then is it "kept in this browser".
  const [localKept,setLocalKept]=React.useState(true)
  // A kept draft to open in the editor at the next take-over; restoreDraft asks for one.
- const restoreRequest=React.useRef<RestoreRequest>(undefined),restoreDraft=React.useRef<(recovery:NativeRecovery)=>void>(()=>{})
+ const restoreRequest=React.useRef<RestoreRequest>(undefined),restoreDraft=React.useRef<(recovery:NativeRecovery,latest?:string)=>void>(()=>{})
  const compare=React.useRef<(recovery:NativeRecovery,scope?:string)=>void>(()=>{}),reconcile=React.useRef<(refocus?:boolean)=>void>(()=>{}),[uncertain,setUncertain]=React.useState(false)
  const [applicationId,setApplicationId]=React.useState<NativeDocumentSnapshot['applicationId']>()
  // Download .xlsx: the server converts the last saved version under this admission's read; one at a time.
@@ -397,7 +399,7 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
   let releasedGeneration:string|undefined
   // A take-over of the person's own earlier session whose connection closed: its refusal is no error, it is
   // retried once that lease lapses. lapseTimer reads the lease again at that expiry, so Edit comes back then.
-  let quietAcquire=false,reconnectTimer:ReturnType<typeof setTimeout>|undefined,lapseTimer:ReturnType<typeof setTimeout>|undefined,resumeTimer:ReturnType<typeof setTimeout>|undefined
+  let quietAcquire=false,askingAgain=false,reconnectTimer:ReturnType<typeof setTimeout>|undefined,lapseTimer:ReturnType<typeof setTimeout>|undefined,resumeTimer:ReturnType<typeof setTimeout>|undefined
   // D3: a lost network keeps the read-only editor on screen (offlineHold) while the connection is retried;
   // lostDraft is what writing left in this browser, put back and saved once the connection is back.
   // The content stays on screen no longer than the detection bound after read was last confirmed: offline,
@@ -1035,11 +1037,11 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
    if(exportBusy||!readable)return
    exportBusy=true;setExporting(true);setExportNote({alert:false,text:'Preparing the .xlsx… a large workbook can take a minute.'})
    const own=client
-   void own.exportXlsx(lifetime.signal,version).then(({blob,filename,version:got})=>{
+   void own.exportXlsx(lifetime.signal,version).then(({blob,filename,version:got,uncalculated:doubt})=>{
     if(dead||client!==own)return
     const url=URL.createObjectURL(blob),link=document.createElement('a');link.href=url;link.download=filename;link.click();setTimeout(()=>URL.revokeObjectURL(url),0)
     const ext=/\.xlsm$/i.test(filename)?'xlsm':'xlsx'
-    setExportNote({alert:false,text:version==='1'?`Downloaded the original file (version 1) as .${ext}.`:`Downloaded version ${got} as .${ext}.`})
+    setExportNote({alert:false,text:(version==='1'?`Downloaded the original file (version 1) as .${ext}.`:`Downloaded version ${got} as .${ext}.`)+(doubt?' Some totals in it may be missing or wrong.':'')})
    },(cause:unknown)=>{
     if(dead||client!==own)return
     const reason=(cause as {reason?:unknown}|undefined)?.reason
@@ -1457,6 +1459,8 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
    control.current('acquire',{},taken=>{
     attempted=false;quietAcquire=false
     if(dead||taken)return
+    // The person is asked first (RestoreOverUnseen): nothing takes over by itself meanwhile.
+    if(askingAgain){setResuming(false);setTakeNotice(undefined);return}
     const lapse=Date.parse(viewNow.expires_at??'')
     const stillEnded=!viewNow.mine&&(!viewNow.holder||ownEndedSession(viewNow))
     if(retried||!stillEnded){setResuming(false);setTakeNotice(viewNow.holder&&!viewNow.mine?'held':undefined);if(current)dropHeld(current);return}
@@ -1527,7 +1531,8 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
     offerRecoveries(rows)
    }).catch(()=>{/* Nothing to say: Edit still offers what the journal holds. */})
   }
-  restoreDraft.current=recovery=>{void(async()=>{
+  // latest: a newer version than the one on screen, which the last try found.
+  restoreDraft.current=(recovery,latest)=>{void(async()=>{
    const r=current
    // A realtime Sheet: what this editor holds is saved first, then the Sheet opens again on the kept draft and
    // saves it through the server's merge (a cell the agent changed meanwhile shows as a conflict to Compare).
@@ -1551,10 +1556,10 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
    }
    if(realtimeSheet||dead||networkRetired||transition||acquiring||!readable||offerStale||!r||!r.ready||r.writable||r.blocked||viewNow.can_edit!==true||!sessionApplication||!restorableDraft(recovery,{applicationId:sessionApplication,format:r.format}))return
    if(viewNow.holder&&!viewNow.mine&&!ownEndedSession(viewNow)){setTakeNotice('held');return}
-   const newer=recovery.draft.baseVersion!==r.version
-   if(newer&&!await confirmRestoreOverNewer(recovery.draft.baseVersion,r.version))return
+   const over=latest??r.version,newer=recovery.draft.baseVersion!==over
+   if(newer&&!await confirmRestoreOverNewer(recovery.draft.baseVersion,over))return
    if(dead||current!==r||r.writable||transition||acquiring)return
-   restoreRequest.current={source:recovery.source,sessionId:recovery.draft.sessionId,editorRevision:recovery.draft.editorRevision,baseVersion:recovery.draft.baseVersion,...(newer?{anyBase:true}:{})}
+   restoreRequest.current={source:recovery.source,sessionId:recovery.draft.sessionId,editorRevision:recovery.draft.editorRevision,baseVersion:recovery.draft.baseVersion,asked:true,...(newer?{over}:{})}
    if(viewNow.holder&&!viewNow.mine)reconnect();else control.current('acquire',{})
   })()}
   async function acquire(realtimeOpen?:{snapshot:NativeDocumentSnapshot;runtime:Runtime}){
@@ -1586,7 +1591,9 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
     opened=await openJournalWithRetry(signal=>openNativeDraftJournal({human:humanId,workspace:workspaceId,page:pageId,applicationId:snapshot.applicationId},{signal}),{alive:()=>!dead&&client===owner,signal:lifetime.signal})
     acquireStage='recovery'
     early=await retireCommitted(opened,await recoveryIndex(opened),snapshot.bytes)
-    restoreRow=early.find(row=>sameDraft(row,restore)&&restorableDraft(row,snapshot)&&(restore.anyBase||row.draft.baseVersion===snapshot.version))
+    const found=early.find(row=>sameDraft(row,restore)&&restorableDraft(row,snapshot))
+    if(found&&(restore.anyBase||found.draft.baseVersion===snapshot.version||restore.over===snapshot.version))restoreRow=found
+    else if(found&&restore.asked)throw new RestoreOverUnseen(found,snapshot.version)
    }
    acquireStage='mount'
    const kept=restoreRow?undefined:realtimeOpen?.runtime??keepMounted(snapshot,proof.generation!),heldInput=current?.held===true
@@ -1699,7 +1706,7 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
      if(taken&&!dead&&!current?.writable)released=await releaseUnused(taken)
     }
     // A refused take-over forgets what it was to restore, unless it is retried at the lapse of the earlier session.
-    if(restore&&!quietAcquire&&restoreRequest.current===restore)restoreRequest.current=undefined
+    if(restore&&(!quietAcquire||cause instanceof RestoreOverUnseen)&&restoreRequest.current===restore)restoreRequest.current=undefined
     throw new AcquireFailure(acquireStage,released,cause)
    }finally{acquiring=false;finishAdmission(startup)}
   }
@@ -1935,7 +1942,7 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
    if(realtimeSheet){settled?.(false);return}
    if(action==='acquire'&&fidelity.current.warnings>0&&!fidelity.current.accepted){settled?.(false);setFidelityAsk(true);return}
    transition=true;setBusy(true);setError(undefined)
-   let handoffConfirmed=false
+   let handoffConfirmed=false,unseen:RestoreOverUnseen|undefined
    void(async()=>{
     if(action==='acquire'){await acquire();if(current?.writable)settled?.(true);return}
     if(action==='handoff'||action==='release'){
@@ -1994,12 +2001,14 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
      if(cause instanceof KeepEditing)return
     }
     const off=cause instanceof AcquireFailure?cause.inner:cause
+    // Somebody saved while the person decided: ask again, about that version. The edit access went back.
+    if(!dead&&off instanceof RestoreOverUnseen&&cause instanceof AcquireFailure&&cause.released!==false){unseen=off;askingAgain=true;return}
     // Its formulas have no results yet: the notice says so and follows the calculation.
     if(!dead&&off instanceof SheetNotCalculatedError){setCalculationAsked(n=>n+1);return}
     if(!dead&&off instanceof NativeAppOffError){setAppOff(off.label);setError(viewNow.mine&&current?.writable?appDrainHolderText(off.label):appOffText(off.label));setSavedVersion(undefined);return}
     if(!dead&&action==='acquire'&&quietAcquire&&!(cause instanceof AcquireFailure&&cause.released!==undefined))return
     if(!dead){setError(cause instanceof AcquireFailure&&cause.released!==undefined?acquireFailure(cause.stage,cause.released):handoffConfirmed?'The request was sent, but the current editing state cannot be loaded. The draft is kept.':'Couldn’t confirm changes.');setSavedVersion(undefined)}
-   }).finally(()=>{settled?.(false);transition=false;if(!dead){setBusy(false);catchUpReader()}})
+   }).finally(()=>{settled?.(false);askingAgain=false;transition=false;if(!dead){setBusy(false);catchUpReader();if(unseen)restoreDraft.current(unseen.recovery,unseen.version)}})
   }
   downloadOriginalWorkbook.current=()=>{
    const recovery=createNativeDocumentClient({workspaceId,pageId})
@@ -2119,7 +2128,7 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
  const mayPublish=!connectionRetired&&view.can_edit===true&&view.can_share===true&&ownsEditor
  // The Sheet opens again once it can be edited: the calculated results are a newer version.
  const calculation=useSheetCalculation({source:calculationSource,active:applicationId==='gridcraft'&&readVerified&&!connectionRetired,refreshKey:`${reopened}:${calculationAsked}:${savedVersion??''}`,onReady:edit=>{editAfterOpen.current=edit&&!realtimeSheet;setReopened(n=>n+1)}})
- const calculationKind=!calculation.state?undefined:calculation.state.confirmed?'confirmed' as const:calculation.state.canEdit?undefined:calculation.state.state==='pending'?'calculating' as const:'blocked' as const,calculationText=calculation.state?.message
+ const calculationKind=!calculation.state?undefined:calculation.state.confirmed?'confirmed' as const:calculation.state.canEdit?undefined:calculation.state.state==='pending'||calculation.state.state==='unchecked'?'calculating' as const:'blocked' as const,calculationText=calculation.state?.message
  React.useEffect(()=>setCalculationStatus(calculationKind?{state:calculationKind,...(calculationText?{message:calculationText}:{})}:undefined),[calculationKind,calculationText])
  const notCalculated=calculation.state&&!calculation.state.canEdit?calculation.state:undefined
  uncalculated.current=notCalculated

@@ -2,7 +2,7 @@ import {validNativeVersion} from "./native-draft"
 
 /** Whether the formula results in a Sheet's current file can be used, as the server knows it. */
 export interface SheetCalculation {
- state:"current"|"pending"|"incomplete"|"failed"
+ state:"current"|"unchecked"|"pending"|"incomplete"|"failed"
  version:string
  /** What to tell the person; none when current. */
  message?:string
@@ -30,7 +30,7 @@ export class SheetShareUnconfirmedError extends Error {
 export function parseSheetCalculation(raw:unknown):SheetCalculation{
  if(!raw||typeof raw!=="object"||Array.isArray(raw))throw new Error("invalid_sheet_calculation")
  const v=raw as Record<string,unknown>
- if(v.state!=="current"&&v.state!=="pending"&&v.state!=="incomplete"&&v.state!=="failed"||!validNativeVersion(v.version)||v.version==="0"||typeof v.canEdit!=="boolean")throw new Error("invalid_sheet_calculation")
+ if(v.state!=="current"&&v.state!=="unchecked"&&v.state!=="pending"&&v.state!=="incomplete"&&v.state!=="failed"||!validNativeVersion(v.version)||v.version==="0"||typeof v.canEdit!=="boolean")throw new Error("invalid_sheet_calculation")
  return {state:v.state,version:v.version,canEdit:v.canEdit,confirmed:v.confirmed===true,canRetry:v.canRetry===true,canConfirm:v.canConfirm===true,...(v.canRestore===true?{canRestore:true}:{}),...(typeof v.message==="string"&&v.message?{message:v.message}:{})}
 }
 

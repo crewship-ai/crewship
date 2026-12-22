@@ -2205,13 +2205,17 @@ chat's document in the library.
 **Auth:** Authenticated workspace member who can open the chat and who made
 the document.
 
-**Request:** No body. Path parameters `agentId`, `chatId`, `attachmentId`.
+**Request:** Path parameters `agentId`, `chatId`, `attachmentId`. The body is
+optional: `{"share_anyway": "<version>"}` shares that version of a Sheet with
+formulas Crewship cannot calculate. The decision is recorded in the audit log.
 
 **Response:** `200 OK` with `page_id`, `slug`, `application`, `state` and
 `shared: true`.
 
 **Statuses:** `403` `chat_owner_only`; `404` chat, attachment or document not
-found; `503` documents unavailable.
+found; `409` for a Sheet: `calculating`, `not_calculated` or
+`share_unconfirmed` (repeat with the `version` of the answer to share it
+anyway); `503` documents unavailable.
 
 ### Craft Agent Confirmation
 

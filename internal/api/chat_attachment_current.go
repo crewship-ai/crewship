@@ -36,6 +36,7 @@ const (
 const (
 	chatAttachmentSourceHeader  = "X-Crewship-Attachment-Source"
 	chatAttachmentVersionHeader = "X-Crewship-Attachment-Version"
+	chatAttachmentWarningHeader = "X-Crewship-Attachment-Warning"
 )
 
 // errChatAttachmentExport: the latest saved version is the application's own
