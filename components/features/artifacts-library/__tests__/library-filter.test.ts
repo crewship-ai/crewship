@@ -106,6 +106,7 @@ describe("kinds from the selected version's profile", () => {
     page({ slug: "showcase", name: "Showcase", artifact_kind: "project", artifact_profile: "interactive" } as Partial<WirePage>),
     page({ slug: "tokens", name: "Design system", artifact_kind: "project", artifact_profile: "design_system" } as Partial<WirePage>),
     page({ slug: "sales", name: "Sales", artifact_kind: "dashboard" }),
+    page({ slug: "template", name: "Template", artifact_kind: "project", artifact_profile: "interactive", artifact_has_data: true } as Partial<WirePage>),
     page({ slug: "site", name: "Site", artifact_kind: "project" }),
   ].map(toPageView))
   const only = (kinds: LibraryFilters["kinds"]) => applyFilters(profiled, { ...EMPTY_FILTERS, view: "all", kinds }).map(item => item.slug).sort()

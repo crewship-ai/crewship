@@ -15,6 +15,7 @@ describe("kindOf", () => {
     ["design is a Canvas design", { kind: "design" }, { kind: "design", mode: "canvas" }],
     ["design system manifest is a Design Library", { kind: "project", designSystem: true }, { kind: "design", mode: "library", badge: "Library" }],
     ["interactive project is an App, not Static", { kind: "project", interactive: true }, { kind: "app" }],
+    ["interactive project whose readable version declares data is an App with data", { kind: "project", interactive: true, hasData: true }, { kind: "app", data: true }],
     ["interactive project with a helper collection is an App with data, never Static", { kind: "dashboard", interactive: true }, { kind: "app", data: true }],
     ["native Word is Craft Word", { kind: "word", native: true }, { kind: "word" }],
     ["legacy doc (Word storage without a version head) is Docs", { kind: "word", native: false }, { kind: "docs", mode: "page" }],

@@ -96,6 +96,8 @@ export interface KindSource {
   designSystem?: boolean
   /** The selected manifest carries `interactive.json`: an App running its own scripts, whatever data it declares. */
   interactive?: boolean
+  /** That version declares data collections (`artifact_has_data`). */
+  hasData?: boolean
   /** The Craft application of a file Page (`native_craft_application`): PDF, CAD and FigCraft are kinds of their own. */
   craftApp?: string
 }
@@ -115,7 +117,7 @@ const FILE_KIND: Record<string, ArtifactKind> = { pdfcraft: "pdf", cadcraft: "ca
  */
 export function kindOf(source: KindSource): ResolvedKind {
   if (source.designSystem) return { kind: "design", mode: "library", badge: "Library" }
-  if (source.interactive && (source.kind === "project" || source.kind === "dashboard" || source.kind === "page")) return source.kind === "dashboard" ? { kind: "app", data: true } : { kind: "app" }
+  if (source.interactive && (source.kind === "project" || source.kind === "dashboard" || source.kind === "page")) return source.kind === "dashboard" || source.hasData ? { kind: "app", data: true } : { kind: "app" }
   switch (source.contentType) {
     case "board": return { kind: "docs", mode: "canvas", badge: "Canvas" }
     case "doc": return source.kind === "word" && source.native ? { kind: "word" } : { kind: "docs", mode: "page" }
