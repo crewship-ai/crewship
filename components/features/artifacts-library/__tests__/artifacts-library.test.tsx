@@ -55,7 +55,6 @@ vi.mock("@/hooks/use-page-folders", () => ({ usePageFolders: () => ({ folders: s
 vi.mock("@/components/features/chat/artifact-context/new-artifact/use-artifact-capabilities", () => ({
   useArtifactCapabilities: () => ({ projects: true, dashboards: false, slides: false, documents: true, docs:docsState.enabled, sheets: false, pages: true, ...state.caps }),
 }))
-vi.mock("../app-preview", () => ({ AppPreview: ({ fallback }: { fallback: React.ReactNode }) => <div data-testid="app-preview">{fallback}</div> }))
 vi.mock("../new-artifact-dialog", () => ({
   NewArtifactDialog: ({ defaultKind, defaultFolderSlug, onCreated }: { defaultKind?: string; defaultFolderSlug?: string; onCreated: (slug: string, id?: string) => void }) =>
     <div role="dialog" aria-label="New artifact" data-kind={defaultKind ?? ""} data-folder={defaultFolderSlug ?? ""}>
@@ -924,21 +923,6 @@ it("a row does not repeat the kind the path already names, and the chosen kind s
   expect(change).toHaveBeenLastCalledWith(expect.objectContaining({ kinds: [] }))
 })
 
-// The server records an administrator's read of someone else's content; opening the library must not leave one per card.
-it.each([
-  ["its owner", ["owner", "role"], true],
-  ["a member of its crew", ["crew:ops"], true],
-  ["a person it is shared with", ["grant"], true],
-  ["an administrator", ["role"], false],
-  ["an administrator in its crew", ["role", "crew:ops"], false],
-  ["an older server that does not say", undefined, false],
-])("a card reads an App's first page by itself for %s: %s -> %s", (_, reach, reads) => {
-  state.pages = [wire({ slug: "site", name: "Pricing site", artifact_kind: "project", reach })]
-  renderLibrary()
-  expect(screen.getByRole("button", { name: "Open Pricing site" })).toBeTruthy()
-  expect(screen.queryAllByTestId("app-preview")).toHaveLength(reads ? 1 : 0)
-})
-
 it("groups from the same menu as the order, and the layout names stay for a screen reader", () => {
   renderLibrary()
   expect(within(screen.getByRole("toolbar", { name: "Display" })).queryByRole("combobox")).toBeNull()
@@ -947,8 +931,8 @@ it("groups from the same menu as the order, and the layout names stay for a scre
   expect(screen.getAllByRole("heading", { level: 2 }).map(node => node.textContent)).toEqual(expect.arrayContaining([expect.stringMatching(/^Apps/), expect.stringMatching(/^Word/)]))
 })
 
-it.each([[["role"], 0], [["role", "crew:ops"], 1], [["grant"], 1], [["owner"], 1], [undefined, 1]])("asks for a Sheet's preview unless only the administrator's role reaches it: %s", (reach, asked) => {
-  state.pages = [wire({ slug: "model", name: "Price model", artifact_kind: "sheet", reach })]
+it.each(["sheet", "project"].flatMap(kind => [[kind, ["role"], 0], [kind, ["role", "crew:ops"], 1], [kind, ["grant"], 1], [kind, ["owner"], 1], [kind, undefined, 1]] as const))("a card asks for the preview of a %s unless only the administrator's role reaches it: %s", (kind, reach, asked) => {
+  state.pages = [wire({ slug: "model", name: "Price model", artifact_kind: kind, reach: reach && [...reach] })]
   renderLibrary()
   expect(document.querySelectorAll("[data-content-preview]")).toHaveLength(asked)
 })

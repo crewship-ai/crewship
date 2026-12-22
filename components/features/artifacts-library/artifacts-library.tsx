@@ -43,7 +43,6 @@ import { NewArtifactButton, NewArtifactGuide, newArtifactReasons, useNewArtifact
 import type { KindFamily } from "./kinds"
 import { ArtifactLevelPanel, LibraryPanel } from "./library-panel"
 import { KindThumb } from "./kind-thumb"
-import { AppPreview } from "./app-preview"
 import { ContentPreview } from "./content-preview"
 import { useArtifactAccess } from "./use-artifact-access"
 import { UnfinishedImportsNotice } from "./unfinished-imports-notice"
@@ -58,8 +57,7 @@ function ItemThumb({ workspaceId, item, className }: { workspaceId: string; item
   const { kind } = kindOf(item)
   const drawing = <KindThumb kind={kind} className="absolute inset-0 aspect-auto" />
   const source = { workspaceId, pageRef: item.pageId ? `@${item.pageId}` : item.slug, revision: item.updatedAt?.toISOString() }
-  if (!item.empty && !item.roleOnly && kind === "sheet") return <ContentPreview {...source} fallback={drawing} className={cn("aspect-[16/10]", className)} />
-  if (!item.empty && item.previewable && (item.kind === "project" || item.kind === "dashboard")) return <AppPreview {...source} fallback={drawing} className={className} />
+  if (!item.empty && !item.roleOnly && (kind === "sheet" || item.kind === "project")) return <ContentPreview {...source} fallback={drawing} className={cn("aspect-[16/10]", className)} />
   return <KindThumb kind={kind} empty={item.empty} className={className} />
 }
 

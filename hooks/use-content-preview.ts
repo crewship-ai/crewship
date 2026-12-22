@@ -3,21 +3,40 @@
 import { useQuery } from "@tanstack/react-query"
 import { useRealtimeEventSafe } from "@/hooks/use-realtime"
 import { apiFetch } from "@/lib/api-fetch"
+import type { ArtifactFile } from "@/components/features/chat/artifact-context/projects/types"
 
 /** The top left corner of a Sheet, as text ready to show. */
 export interface SheetPreview { sheet: string; rows: string[][] }
+/** The page an App opens on, its stylesheets and its pictures (base64). Markup as data: only the viewer's sandbox draws it. */
+export interface AppPagePreview { entrypoint: string; files: ArtifactFile[]; images: { path: string; media_type: string; content: string }[] }
 export type ContentPreview =
   | { state: "ready"; sheet: SheetPreview }
+  | { state: "ready"; page: AppPagePreview }
   | { state: "pending"; retryAfterMs: number }
   /** Nothing to draw: this kind has no preview, or the file could not be read. */
-  | { state: "none" }
+  | { state: "none"; /** What the server found instead of an App, when the catalog could not tell. */ kind?: "slides" }
 
 /** A preview still being made after this many answers is left for the next visit. */
 const MAX_ANSWERS = 10
 /** How often a card on the screen confirms that its reader may still see it. */
 const RECHECK_MS = 60_000
+/** An App's page can weigh megabytes, so it is confirmed less often; a change of access still asks at once. */
+const RECHECK_PAGE_MS = 5 * RECHECK_MS
 /** The first pause after a failed request. */
 const RETRY_MS = 5000
+
+const PICTURE = /^image\/(?:png|jpeg|gif|webp)$/
+const BASE64 = /^[A-Za-z0-9+/]*={0,2}$/
+
+function parseAppPage(body: Record<string, unknown>): AppPagePreview | null {
+  const strings = (value: unknown): value is { path: string; media_type: string; content: string } => {
+    const entry = value && typeof value === "object" ? value as Record<string, unknown> : {}
+    return typeof entry.path === "string" && typeof entry.media_type === "string" && typeof entry.content === "string"
+  }
+  const { entrypoint, files, images = [] } = body
+  if (typeof entrypoint !== "string" || !Array.isArray(files) || !files.every(strings) || !Array.isArray(images) || !images.every(strings)) return null
+  return { entrypoint, files, images: images.filter(image => PICTURE.test(image.media_type) && BASE64.test(image.content)) }
+}
 
 /** Anything the client does not know how to draw is "none", never an error the reader sees. */
 export function parseContentPreview(value: unknown): ContentPreview {
@@ -27,6 +46,11 @@ export function parseContentPreview(value: unknown): ContentPreview {
     return { state: "pending", retryAfterMs: Math.min(Math.max(wait, 1000), 30_000) }
   }
   const body = answer.body && typeof answer.body === "object" ? answer.body as Record<string, unknown> : {}
+  if (answer.kind === "slides") return { state: "none", kind: "slides" }
+  if (answer.state === "ready" && answer.kind === "app") {
+    const page = parseAppPage(body)
+    return page ? { state: "ready", page } : { state: "none" }
+  }
   if (answer.state !== "ready" || answer.kind !== "sheet" || !Array.isArray(body.rows) || body.rows.length === 0) return { state: "none" }
   if (!body.rows.every(row => Array.isArray(row) && row.every(cell => typeof cell === "string"))) return { state: "none" }
   return { state: "ready", sheet: { sheet: typeof body.sheet === "string" ? body.sheet : "", rows: body.rows as string[][] } }
@@ -62,7 +86,7 @@ export function useContentPreview(workspaceId: string, pageRef: string, revision
     refetchOnWindowFocus: "always",
     refetchInterval: ({ state }) => {
       if (state.status === "error") return state.error instanceof PreviewRefused ? false : state.errorUpdateCount > 1 ? RECHECK_MS : RETRY_MS
-      if (state.data?.state === "ready") return RECHECK_MS
+      if (state.data?.state === "ready") return "page" in state.data ? RECHECK_PAGE_MS : RECHECK_MS
       return state.data?.state === "pending" && state.data.answers < MAX_ANSWERS ? state.data.retryAfterMs : false
     },
     refetchIntervalInBackground: false,

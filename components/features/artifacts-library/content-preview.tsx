@@ -3,6 +3,8 @@
 import { useEffect, useRef, useState, type ReactNode } from "react"
 import { useContentPreview, type SheetPreview } from "@/hooks/use-content-preview"
 import { cn } from "@/lib/utils"
+import { AppPage } from "./app-preview"
+import { KindThumb } from "./kind-thumb"
 
 interface ContentPreviewProps {
   workspaceId: string
@@ -44,7 +46,8 @@ export function ContentPreview({ workspaceId, pageRef, fallback, waiting = fallb
 function Answer({ workspaceId, pageRef, revision, fallback, waiting }: Omit<ContentPreviewProps, "className">) {
   const data = useContentPreview(workspaceId, pageRef, revision)
   if (!data || data.state === "pending") return waiting
-  return data.state === "ready" ? <SheetCorner sheet={data.sheet} /> : fallback
+  if (data.state === "none") return data.kind === "slides" ? <KindThumb kind="slides" className="absolute inset-0 aspect-auto" /> : fallback
+  return "sheet" in data ? <SheetCorner sheet={data.sheet} /> : <AppPage page={data.page} fallback={fallback} />
 }
 
 /** The first cells at one readable size; the frame cuts off what does not fit. */
