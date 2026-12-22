@@ -287,7 +287,7 @@ func newChatRunScenario(t *testing.T, flagOn bool) *chatRunScenario {
 	}
 	h.agents = m
 
-	writer := journal.NewWriter(db, newTestLogger(), journal.WriterOptions{ChainKey: []byte("synthetic-artifact-refs-chain"), FlushSize: 1})
+	writer := journal.NewWriter(db, newTestLogger(), journal.WriterOptions{ChainKey: []byte(artifactRunChainKey), FlushSize: 1})
 	t.Cleanup(func() { _ = writer.Close() })
 	internal := NewInternalHandler(db, master, newTestLogger())
 	internal.SetJournal(writer)

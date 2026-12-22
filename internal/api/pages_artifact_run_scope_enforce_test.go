@@ -277,7 +277,7 @@ func TestRunScope_FlagOffKeepsTodaysRefusal(t *testing.T) {
 
 func runScopeStartWith(t *testing.T, g *runScopeRig, run, trigger string, ctx context.Context) int {
 	t.Helper()
-	writer := journal.NewWriter(g.f.rig.db, newTestLogger(), journal.WriterOptions{ChainKey: []byte("synthetic-artifact-refs-chain"), FlushSize: 1})
+	writer := journal.NewWriter(g.f.rig.db, newTestLogger(), journal.WriterOptions{ChainKey: []byte(artifactRunChainKey), FlushSize: 1})
 	t.Cleanup(func() { _ = writer.Close() })
 	h := NewInternalHandler(g.f.rig.db, "synthetic-refs-master", newTestLogger())
 	h.SetJournal(writer)
@@ -418,7 +418,7 @@ func TestRunScope_CreatedReachIsPerChat(t *testing.T) {
 // ordinary way, and must record no principal.
 func TestRunScope_RefusedCaptureStartsThePlainRunWithoutAPrincipal(t *testing.T) {
 	g := newRunScopeRig(t)
-	writer := journal.NewWriter(g.f.rig.db, newTestLogger(), journal.WriterOptions{ChainKey: []byte("synthetic-artifact-refs-chain"), FlushSize: 1})
+	writer := journal.NewWriter(g.f.rig.db, newTestLogger(), journal.WriterOptions{ChainKey: []byte(artifactRunChainKey), FlushSize: 1})
 	t.Cleanup(func() { _ = writer.Close() })
 	h := NewInternalHandler(g.f.rig.db, "synthetic-refs-master", newTestLogger())
 	h.SetJournal(writer)

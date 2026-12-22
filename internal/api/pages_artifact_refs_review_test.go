@@ -10,9 +10,14 @@ import (
 	"github.com/crewship-ai/crewship/internal/journal"
 )
 
+// artifactRunChainKey signs the journal in every artifact run rig: a writer
+// refuses to go on after entries signed with another key, so runs that share a
+// database share it.
+const artifactRunChainKey = "synthetic-artifact-run-chain"
+
 func artifactRefsStartRun(t *testing.T, f *artifactPrincipalFixture, run, message string) int {
 	t.Helper()
-	writer := journal.NewWriter(f.rig.db, newTestLogger(), journal.WriterOptions{ChainKey: []byte("synthetic-artifact-refs-chain"), FlushSize: 1})
+	writer := journal.NewWriter(f.rig.db, newTestLogger(), journal.WriterOptions{ChainKey: []byte(artifactRunChainKey), FlushSize: 1})
 	t.Cleanup(func() { _ = writer.Close() })
 	h := NewInternalHandler(f.rig.db, "synthetic-refs-master", newTestLogger())
 	h.instanceAgents = f.pages.instanceAgents

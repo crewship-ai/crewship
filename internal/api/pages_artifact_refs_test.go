@@ -181,7 +181,7 @@ func TestArtifactRefs_RunScopeIsItsOwnMessage(t *testing.T) {
 	if err := f.pages.RecordArtifactRefs(t.Context(), f.receipt, f.a.MessageID, []string{"ref-own", "ref-own-private"}); err != nil {
 		t.Fatal(err)
 	}
-	writer := journal.NewWriter(f.rig.db, newTestLogger(), journal.WriterOptions{ChainKey: []byte("synthetic-artifact-refs-chain"), FlushSize: 1})
+	writer := journal.NewWriter(f.rig.db, newTestLogger(), journal.WriterOptions{ChainKey: []byte(artifactRunChainKey), FlushSize: 1})
 	t.Cleanup(func() { _ = writer.Close() })
 	h := NewInternalHandler(f.rig.db, "synthetic-refs-master", newTestLogger())
 	h.SetJournal(writer)
