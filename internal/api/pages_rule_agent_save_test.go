@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/crewship-ai/crewship/internal/chataudience"
+	"github.com/crewship-ai/crewship/internal/journal"
 	"github.com/crewship-ai/crewship/internal/pages"
 	"github.com/crewship-ai/crewship/internal/pipeline"
 	"github.com/crewship-ai/crewship/internal/policy"
@@ -42,6 +43,10 @@ func startRunAs(t *testing.T, role string) *runScopeRig {
 	})
 	mustExec(t, g.f.rig.db, `UPDATE crews SET autonomy_level = 'full' WHERE id = ?`, g.f.a.CrewID)
 	g.start(t)
+	// An approval goes on the chain the run's entries are signed with.
+	writer := journal.NewWriter(g.f.rig.db, newTestLogger(), journal.WriterOptions{ChainKey: []byte(artifactRunChainKey), FlushSize: 1})
+	t.Cleanup(func() { writer.Close() })
+	g.f.pages.SetJournal(writer)
 	return g
 }
 

@@ -274,6 +274,10 @@ type pageRulePlan struct {
 	conflict, refusal string
 	rules             []plannedPageRule
 	approved          []pageRule
+	// journal is where the approvals are chained, announce what to call once the
+	// save is committed.
+	journal  journal.Emitter
+	announce []func()
 }
 
 type plannedPageRule struct {
@@ -311,7 +315,7 @@ type pageRuleRecord struct {
 // important reason to refuse can give that one first.
 func (h *PageHandler) authorizePageRules(ctx context.Context, wsID string, rec *pageRecord, base string,
 	doc *pages.Document, save pageRuleSave) (*pageRulePlan, error) {
-	plan := &pageRulePlan{wsID: wsID, slug: rec.Slug, userID: save.UserID, base: base}
+	plan := &pageRulePlan{journal: h.journal, wsID: wsID, slug: rec.Slug, userID: save.UserID, base: base}
 	if len(save.Approve) > 0 && save.UserID == "" {
 		plan.refusal = pageRuleApprovalForPeople
 		return plan, nil

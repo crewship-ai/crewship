@@ -13,11 +13,13 @@ import (
 	"fmt"
 	"net/http"
 
+	"github.com/crewship-ai/crewship/internal/journal"
 	"github.com/crewship-ai/crewship/internal/pages"
 )
 
-// auditPageRuleApproved is the audit entry naming who approved a rule.
-const auditPageRuleApproved = "page.rule_approved"
+// journalPageRuleApproved names who approved a rule, in the journal and in the
+// audit log.
+const journalPageRuleApproved = journal.EntryType("page.rule_approved")
 
 const pageRuleApprovalForPeople = "Only a person can approve a page rule. Ask someone who can edit the page to check it and allow it."
 
@@ -85,21 +87,47 @@ func (h *PageHandler) checkPageRuleApprovals(ctx context.Context, wsID string, r
 	return approved, "", nil
 }
 
-// auditPageRuleApprovals records who approved what, with the approval itself.
+// auditPageRuleApprovals records who approved what, in the audit log and in the
+// chained journal, with the approval itself: without either there is no approval.
+// Every member can read the journal, so it names the page, the kind of rule and
+// its hash. The panel and the target are in the audit log only.
 func auditPageRuleApprovals(ctx context.Context, tx *sql.Tx, pageID string, plan *pageRulePlan, now string) error {
 	for _, r := range plan.approved {
 		metadata, err := json.Marshal(map[string]string{"page": plan.slug, "panel": r.PanelID, "rule": r.Kind, "target": r.Target, "hash": r.Fingerprint})
 		if err != nil {
 			return err
 		}
+		auditID := generateCUID()
 		if _, err := tx.ExecContext(ctx, `
 			INSERT INTO audit_logs (id, workspace_id, user_id, action, entity_type, entity_id, metadata, created_at)
 			VALUES (?, ?, ?, ?, 'page', ?, ?, ?)`,
-			generateCUID(), plan.wsID, plan.userID, auditPageRuleApproved, pageID, string(metadata), now); err != nil {
+			auditID, plan.wsID, plan.userID, string(journalPageRuleApproved), pageID, string(metadata), now); err != nil {
 			return err
 		}
+		announce, err := appendAuthorizationAudit(ctx, tx, plan.journal, journal.Entry{
+			WorkspaceID: plan.wsID,
+			Type:        journalPageRuleApproved,
+			Severity:    journal.SeverityNotice,
+			ActorType:   journal.ActorUser,
+			ActorID:     plan.userID,
+			Summary:     "a page rule was approved",
+			Payload:     map[string]any{"page_id": pageID, "rule": r.Kind, "hash": r.Fingerprint, "audit_log_id": auditID},
+			Refs:        map[string]any{"entity_type": "page", "entity_id": pageID},
+		})
+		if err != nil {
+			return err
+		}
+		plan.announce = append(plan.announce, announce)
 	}
 	return nil
+}
+
+// announceApprovals tells the journal's readers about the approvals of a save
+// that is committed.
+func (p *pageRulePlan) announceApprovals() {
+	for _, announce := range p.announce {
+		announce()
+	}
 }
 
 // rulesOnHold lists the planned rules whose author may not do what they do. A

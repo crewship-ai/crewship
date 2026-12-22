@@ -37,8 +37,8 @@ var AllEntryTypes = []EntryType{
 	EntryType("artifact.mooring_mandate_revoked"),  // mooringMandateRevoked, internal/api/mooring.go:25:2
 	EntryType("artifact.project_shared"),           // journalArtifactProjectShared, internal/api/pages_artifact_project.go:24:7
 	EntryType("artifact.returned_to_private"),      // journalArtifactReturnedToPrivate, internal/api/pages_return_private.go:20:7
-	EntryType("artifact.run_capability_lost"),      // journalArtifactRunCapabilityLost, internal/api/pages_artifact_unattended_run.go:79:7
-	EntryType("artifact.run_capability_withheld"),  // EntryArtifactRunCapabilityWithheld, internal/pipeline/routine_artifact_run.go:18:7
+	EntryType("artifact.run_capability_lost"),      // journalArtifactRunCapabilityLost, internal/api/pages_artifact_unattended_run.go:81:7
+	EntryType("artifact.run_capability_withheld"),  // EntryArtifactRunCapabilityWithheld, internal/pipeline/routine_artifact_run.go:19:7
 	EntryArtifactSheetRead,
 	EntryAssignmentCancel,
 	EntryAssignmentDone,
@@ -129,7 +129,7 @@ var AllEntryTypes = []EntryType{
 	EntryNotificationFailed,
 	EntryType("onboarding.proposal_applied"), // journalEntryOnboardingProposalApplied, internal/api/onboarding_proposal.go:46:7
 	EntryPageActionDispatched,
-	EntryType("page.folder_acl_changed"),          // entryPageFolderACLChanged, internal/api/pages_folder_acl.go:84:7
+	EntryType("page.folder_acl_changed"),          // entryPageFolderACLChanged, internal/api/pages_folder_acl.go:85:7
 	EntryType("page.folder_agent_access_changed"), // entryPageFolderAgentAccessChanged, internal/api/pages_folder_agent_access.go:30:7
 	EntryType("page.folder_changed"),              // entryPageFolderChanged, internal/api/pages_folders.go:77:2
 	EntryType("page.folder_membership_changed"),   // entryPageFolderMembershipChanged, internal/api/pages_folders.go:81:2
@@ -141,13 +141,14 @@ var AllEntryTypes = []EntryType{
 	EntryPagePanelStale,
 	EntryPagePanelUpdated,
 	EntryPageProduceDenied,
-	EntryType("page.public_view"), // journalPagePublicView, internal/api/pages_public_tokens.go:667:2
-	EntryType("page.published"),   // journalPagePublished, internal/api/pages_public_tokens.go:663:2
-	EntryType("page.rule_held"),   // journalPageRuleHeld, internal/api/pages_rule_rights.go:50:7
+	EntryType("page.public_view"),   // journalPagePublicView, internal/api/pages_public_tokens.go:667:2
+	EntryType("page.published"),     // journalPagePublished, internal/api/pages_public_tokens.go:663:2
+	EntryType("page.rule_approved"), // journalPageRuleApproved, internal/api/pages_rule_approval.go:22:7
+	EntryType("page.rule_held"),     // journalPageRuleHeld, internal/api/pages_rule_rights.go:48:7
 	EntryPageSpecChanged,
 	EntryPageWakeFired,
-	EntryType("page.webhook_issued"),  // journalPageWebhookIssued, internal/api/pages_webhooks.go:457:2
-	EntryType("page.webhook_revoked"), // journalPageWebhookRevoked, internal/api/pages_webhooks.go:458:2
+	EntryType("page.webhook_issued"),  // journalPageWebhookIssued, internal/api/pages_webhooks.go:460:2
+	EntryType("page.webhook_revoked"), // journalPageWebhookRevoked, internal/api/pages_webhooks.go:461:2
 	EntryPeerConversation,
 	EntryPeerEscalation,
 	EntryPipelineDryRun,

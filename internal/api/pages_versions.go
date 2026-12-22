@@ -442,6 +442,7 @@ func (h *PageHandler) Rollback(w http.ResponseWriter, r *http.Request) {
 		replyInternalError(w, h.logger, "commit page rollback", err)
 		return
 	}
+	rules.announceApprovals()
 
 	updated, err := h.loadPage(r.Context(), wsID, rec.Slug)
 	if err != nil {

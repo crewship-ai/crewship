@@ -742,6 +742,7 @@ func (h *PageHandler) PublishProject(w http.ResponseWriter, r *http.Request) {
 		replyInternalError(w, h.logger, "commit Page publication", err)
 		return
 	}
+	rules.announceApprovals()
 	h.reportPageRulesOnHold(r.Context(), ws, rec, rules, now)
 	h.refreshAutomations(r.Context())
 	broadcastWorkspaceEvent(h.hub, ws, "page.updated", map[string]any{"slug": rec.Slug, "page_id": rec.ID})

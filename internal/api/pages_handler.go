@@ -93,7 +93,7 @@ type PageHandler struct {
 	// one run journal it once even before the async journal row lands. It is
 	// bounded and forgets a run after the longest run TTL.
 	lostCapabilityJournaled artifactrun.Once
-	clock                   pages.Clock
+	clock                pages.Clock
 	// pushLimits is §10b.3's push rate, layer 1: per-panel and per-workspace
 	// token buckets over the values in internal/ratelimitcfg. Held on the
 	// handler rather than in a package global so a test owns its own buckets,
@@ -1515,6 +1515,7 @@ func (h *PageHandler) Update(w http.ResponseWriter, r *http.Request) {
 			replyInternalError(w, h.logger, "commit page avatar update", err)
 			return
 		}
+		rules.announceApprovals()
 		updated, err := h.loadPage(r.Context(), wsID, rec.Slug)
 		if err != nil {
 			replyInternalError(w, h.logger, "reload updated page", err)
@@ -1609,6 +1610,7 @@ func (h *PageHandler) Update(w http.ResponseWriter, r *http.Request) {
 		replyInternalError(w, h.logger, "commit page update", err)
 		return
 	}
+	rules.announceApprovals()
 
 	updated, err := h.loadPage(r.Context(), wsID, rec.Slug)
 	if err != nil {

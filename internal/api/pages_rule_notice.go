@@ -116,7 +116,7 @@ func (h *PageHandler) warnRuleNotice(rec *pageRecord, r pageRule, err error) {
 // workspace can read and which says only that a rule of the page is on hold. The
 // rest goes to the audit log, which workspace admins read.
 func (h *PageHandler) recordPageRuleHeld(ctx context.Context, wsID string, rec *pageRecord, r pageRule, reason string) {
-	WriteAuditLog(ctx, h.db, nil, string(journalPageRuleHeld), "page", rec.ID, "", wsID, map[string]any{
+	WriteAuditLog(ctx, h.db, nil, "page.rule_held", "page", rec.ID, "", wsID, map[string]any{
 		"page": rec.Slug, "panel": r.PanelID, "rule": r.Kind, "target": r.Target, "reason": reason,
 	})
 	if h.journal == nil {
