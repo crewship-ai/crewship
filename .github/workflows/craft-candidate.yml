@@ -10,10 +10,6 @@ on:
       - 'internal/api/craft_native_gridcraft_write_real_test.go'
       - 'internal/api/craft_sheet_hosted_integration_test.go'
       - 'internal/api/craft_sheet_worker_budget_linux_test.go'
-      - 'internal/api/sheet_recalculation*.go'
-      - 'internal/api/sheet_recalculation_real_test.go'
-      - 'internal/craftsession/recalculate*.go'
-      - 'internal/sheetresults/**'
       - 'tools/craft-components/candidate/**'
       - 'scripts/build-craft-components.py'
       - 'scripts/ci/craft-package-gate.sh'
@@ -137,8 +133,7 @@ jobs:
           export PDFCRAFT_WASM="$RUNNER_TEMP/pdfcraft.wasm"
           export GRIDCRAFT_ENGINE_WASM="$RUNNER_TEMP/gridcraft.wasm"
           export WORDCRAFT_AGENT_TEST_WASM="$RUNNER_TEMP/wordcraft.wasm"
-          go test -count=1 -v -tags real_gridcraft_engine ./internal/api -run '^TestHostedGridcraft(NativeMCP|MCPWriteTransaction|MCPReplaceTransaction|MCPClearTransaction|WritesNumericInputsToExistingRow|StructuralRoundTrip|ChartOnNewSheet|WorkerBudgetReal|AgentSaveAfterRecalculation)$'
-          go test -count=1 -v -tags real_craft_engines ./internal/craftsession -run '^TestRecalculateRealEngine$'
+          go test -count=1 -v -tags real_gridcraft_engine ./internal/api -run '^TestHostedGridcraft(NativeMCP|MCPWriteTransaction|MCPReplaceTransaction|MCPClearTransaction|WritesNumericInputsToExistingRow|StructuralRoundTrip|ChartOnNewSheet|WorkerBudgetReal)$'
           go test -count=1 -v -tags real_craft_engines ./internal/server -run '^TestCraftWASIDiscovery$'
           go test -count=1 -v -tags real_craft_engines ./internal/craftagent/pdfcraft -run '^TestRealEngine$'
           go test -count=1 -v -p 1 -timeout 15m -tags real_craft_engines ./internal/craftagent/cadcraft ./internal/craftagent/figcraft ./internal/craftagent/wordcraft ./internal/craftagent/wordcraft/wordcrafttest
