@@ -19,6 +19,7 @@ import {
   toDate,
   type ValueBasis,
 } from "./freshness"
+import { usePanelLook } from "./panel-look"
 import type { PanelProps } from "./types"
 
 /**
@@ -101,6 +102,44 @@ export function PanelFrame({
   // panel has no selector that could paint an animation on it — the freshness
   // contract is enforced structurally rather than by each schema remembering.
   const motion = panelMotion(panel, data)
+  const look = usePanelLook()
+  if (look === "page") {
+    // A metric reads as a figure with its caption under it; everything else is
+    // a section under its heading.
+    const metric = panel.schema === "metric.v1" && !sealed
+    return (
+      <section
+        data-slot="panel"
+        data-panel-id={panel.id}
+        data-panel-schema={panel.schema}
+        data-panel-icon={iconSource}
+        data-panel-state={data.state}
+        data-panel-motion={motion.animatable ? "on" : "off"}
+        aria-label={label}
+        className={cn("flex min-w-0 flex-col", metric ? "gap-1.5" : "gap-4", className)}
+      >
+        <h2
+          data-slot="panel-label"
+          className={cn("flex items-center gap-2", metric ? "order-1 text-sm text-muted-foreground" : "text-xl font-bold tracking-tight")}
+        >
+          {sealed && <Icon className="size-4 text-muted-foreground" aria-hidden="true" />}
+          <span className="min-w-0">{label}</span>
+          {/* The header counts the panels that are behind. Which one this is
+              shows in its age below, and is said here to a screen reader. */}
+          <span data-slot="panel-status-word" className={statusWord ? "type-page-meta font-normal text-muted-foreground" : "sr-only"}>
+            {statusWord ?? panelStateWord(data.state)}
+          </span>
+        </h2>
+        <PanelMotionStyles />
+        {children}
+        <div className={cn("flex flex-col gap-3 empty:hidden", metric && "order-2")}>
+          <ProducerAuthorizationNotice panel={panel} publicView={publicView} />
+          <PanelActions panel={panel} publicView={publicView} />
+          {showProvenance ? <PanelUpdated data={data} now={resolveNow(now)} publicView={publicView} /> : null}
+        </div>
+      </section>
+    )
+  }
   return (
     <SectionCard
       data-slot="panel"
@@ -261,7 +300,9 @@ export function PanelAge({
   producedAt?: string | Date | null
   now: Date
 }) {
-  const age = formatAbsoluteAge(producedAt, now)
+  // On a page the line under the panel says it, once.
+  const look = usePanelLook()
+  const age = look === "page" ? null : formatAbsoluteAge(producedAt, now)
   if (!age) return null
   return (
     <span data-slot="panel-age" className="type-page-meta text-muted-foreground tabular-nums">
@@ -296,6 +337,26 @@ export function PanelProvenance({
       {!publicView && runId ? <span>{runId}</span> : null}
       {at ? <span className="tabular-nums">{formatInstant(at, now)}</span> : null}
     </div>
+  )
+}
+
+/**
+ * When a panel was last updated, in the `page` look: one plain line. The
+ * producer and its run open from it, for whoever has to find out why.
+ */
+function PanelUpdated({ data, now, publicView }: { data: PanelProps["data"]; now: Date; publicView: boolean }) {
+  const at = toDate(provenanceProducedAt(data.provenance))
+  const source = publicView ? [] : [data.provenance?.producer?.trim(), provenanceRunId(data.provenance)?.trim()].filter(Boolean)
+  if (!at && source.length === 0) return null
+  const behind = data.state === "stale" || data.state === "failed"
+  const when = !at ? "Source" : behind ? formatAbsoluteAge(at, now) : `Updated ${formatInstant(at, now)}`
+  const tone = cn("type-page-meta tabular-nums", behind ? "text-warn" : "text-muted-foreground")
+  if (source.length === 0) return <p data-slot="panel-provenance" className={tone}>{when}</p>
+  return (
+    <details data-slot="panel-provenance" className={tone}>
+      <summary className="w-fit cursor-pointer list-none rounded-sm underline-offset-2 hover:underline focus-visible:outline-2 focus-visible:outline-primary coarse:py-3 [&::-webkit-details-marker]:hidden">{when}</summary>
+      <p className="type-page-stamp mt-1 flex flex-wrap gap-x-2 text-muted-foreground">{source.map(part => <span key={part} className="break-all">{part}</span>)}</p>
+    </details>
   )
 }
 
