@@ -151,9 +151,9 @@ func TestArtifactFormRefusals(t *testing.T) {
 	}
 	for _, body := range []string{
 		`{"version":4,"key":"short","values":{"house":"Lake"}}`,
-		`{"version":0,"key":"0123456789abcdef","values":{"house":"Lake"}}`,
-		`{"version":4,"key":"0123456789abcdef","values":{"house":"Lake"},"collection":"other"}`,
-		`{"version":4,"key":"0123456789abcdef","values":{"house":"Lake","house":"Forest"}}`,
+		`{"version":0,"key":"aaaaaaaaaaaaaaaa","values":{"house":"Lake"}}`,
+		`{"version":4,"key":"aaaaaaaaaaaaaaaa","values":{"house":"Lake"},"collection":"other"}`,
+		`{"version":4,"key":"aaaaaaaaaaaaaaaa","values":{"house":"Lake","house":"Forest"}}`,
 	} {
 		m.send("author", body, 400)
 	}

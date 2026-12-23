@@ -23,7 +23,7 @@ import type { LibraryItem } from "../library-items"
  *   GET/PUT        /api/v1/page-folders/{slug}/acl    can_write: Read or Edit, no Comment, no default audience
  *   DELETE         /api/v1/page-folders/{slug}/acl/{type}/{id}   the workspace spelled `workspace/workspace`
  *   POST           /api/v1/pages/{slug}/archive|unarchive        dry_run → review_token → confirm
- *   POST           /api/v1/pages/{slug}/archive/delete           dry_run → pages_version → confirm; archived pages only
+ *   POST           /api/v1/pages/{slug}/archive/delete           dry_run → pages_version, content_state → confirm; archived pages only
  *   POST           /api/v1/page-folders/{slug}/pages             the same review, with before/after access
  *   DELETE         /api/v1/page-folders/{slug}/pages/{page}      to Unfiled; the server does not preview it
  *
@@ -101,7 +101,7 @@ export interface FolderSettings {
 
 export type BulkAction = "archive" | "unarchive" | "move" | "share" | "delete"
 /** What a confirmation needs from its preview; opaque to the screens. */
-export interface BulkReview { token?: string; pagesVersion?: number; aclVersion?: number; from?: string; pageId?: string }
+export interface BulkReview { token?: string; pagesVersion?: number; aclVersion?: number; from?: string; pageId?: string; contentState?: string }
 export interface BulkRequest {
   action: BulkAction
   items: LibraryItem[]
@@ -435,14 +435,14 @@ export function httpSharingApi(workspaceId: string, guard?: RequestGuard, operat
                 const pagesVersion = version(item)
                 if (pagesVersion === null || !item.pageId) return stale(item.slug)
                 const body = await call(path(item.pageId), JSON_INIT("POST", { dry_run: true, pages_version: pagesVersion }))
-                if (!isRecord(body) || body.dry_run !== true || body.page_id !== item.pageId || typeof body.client_links !== "number") throw unreadable("deletion preview")
+                if (!isRecord(body) || body.dry_run !== true || body.page_id !== item.pageId || typeof body.client_links !== "number" || !str(body.content_state)) throw unreadable("deletion preview")
                 const links = body.client_links
-                return { slug: item.slug, ok: true, gains: [], loses: [], review: { pageId: item.pageId, pagesVersion },
+                return { slug: item.slug, ok: true, gains: [], loses: [], review: { pageId: item.pageId, pagesVersion, contentState: str(body.content_state) },
                   ...(links > 0 && { note: `${links} client link${links === 1 ? " ends" : "s end"} for good.` }) }
               }
               const review = reviewed.get(item.slug)
-              if (!review?.pageId || review.pagesVersion === undefined) return needsPreview(item.slug)
-              await call(path(review.pageId), JSON_INIT("POST", { confirm: true, pages_version: review.pagesVersion }))
+              if (!review?.pageId || !review.contentState || review.pagesVersion === undefined) return needsPreview(item.slug)
+              await call(path(review.pageId), JSON_INIT("POST", { confirm: true, pages_version: review.pagesVersion, content_state: review.contentState }))
               return { slug: item.slug, ok: true, gains: [], loses: [] }
             } catch (error) { return refuse(item.slug, reasonOf(error)) }
           })

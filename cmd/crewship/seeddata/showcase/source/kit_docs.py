@@ -68,7 +68,7 @@ Doc("How to share your work", "Everything you make starts private to you. You de
     .h("Who should see it").table((4.4, 5.4, 6.8), ("Who", "What to choose in Share", "What they can do"),
         ("One colleague", "Add the person", "Read, comment or edit, as you choose"), ("A crew", "Add the crew", "Its members open it from their library"), ("The whole company", "Everyone in this workspace", "Find it in Artifacts and read it"), ("Your client", "Client link", "Open one page, without an account")) \
     .h("Share in three steps").steps("Open the document and choose Share at the top.", "Add a person, a crew or the workspace and choose what they can do.", "Send them the link. It opens only for the people you added.") \
-    .h("Before you share").bullets("Read the page once as the other person. Would they understand the first sentence?", "People with Read see the version you shared, not your later changes. Share again when the next version is ready.", "A client link is for an App. Turn it off in Share when the job is done.") \
+    .h("Before you share").bullets("Read the page once as the other person. Would they understand the first sentence?", "People with Read see the version you shared, not your later changes. Share again when the next version is ready.", "A client link is for an App. An owner or admin of the workspace turns client links on first, in Settings. Turn it off in Share when the job is done.") \
     .h("Agents and sharing").p("An agent can prepare a document and tell you it is ready. Only a person can share it.").save("how-to-share")
 
 Doc("Handover protocol", "Harbour office, ground floor. Quayside Studio hands the finished office over to the client.", ORANGE) \

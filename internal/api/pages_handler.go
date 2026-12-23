@@ -1744,7 +1744,7 @@ func (h *PageHandler) deletePage(w http.ResponseWriter, r *http.Request, archive
 		}
 	}
 	if archive.previewOnly() {
-		writeJSON(w, http.StatusOK, pageDeletePreviewWire{DryRun: true, PageID: rec.ID, Page: rec.Slug, PagesVersion: archive.version, ClientLinks: archive.clientLinks})
+		writeJSON(w, http.StatusOK, pageDeletePreviewWire{DryRun: true, PageID: rec.ID, Page: rec.Slug, PagesVersion: archive.version, ContentState: archive.content, ClientLinks: archive.clientLinks})
 		return
 	}
 	// Panels, data, versions and grants cascade from the page row; the wake

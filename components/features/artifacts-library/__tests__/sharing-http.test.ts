@@ -306,7 +306,7 @@ describe("bulk: per-page reviewed routes, no /pages/bulk", () => {
 
   it("delete previews and confirms by the immutable id, and reports each refusal", async () => {
     const items = [item({ pageId: "p1", archived: true }), item({ slug: "two", pageId: "p2", pagesVersion: 3, archived: true }), item({ slug: "no-id", pageId: undefined, pagesVersion: 1 })]
-    const wire = (id: string, links: number) => ({ dry_run: true, page_id: id, page: "x", pages_version: 7, client_links: links })
+    const wire = (id: string, links: number) => ({ dry_run: true, page_id: id, page: "x", pages_version: 7, content_state: `state-${id}`, client_links: links })
     serve(
       { method: "POST", path: "/api/v1/pages/%40p1/archive/delete", body: wire("p1", 2) },
       { method: "POST", path: "/api/v1/pages/%40p2/archive/delete", body: wire("p2", 0) },
@@ -318,11 +318,11 @@ describe("bulk: per-page reviewed routes, no /pages/bulk", () => {
 
     serve(
       { method: "POST", path: "/api/v1/pages/%40p1/archive/delete", status: 204 },
-      { method: "POST", path: "/api/v1/pages/%40p2/archive/delete", status: 409, body: { error: "the page is not in the archive; archive it first" } },
+      { method: "POST", path: "/api/v1/pages/%40p2/archive/delete", status: 409, body: { error: "the page changed since the preview; preview again" } },
     )
     const done = await api().bulk({ action: "delete", items: items.slice(0, 2), dryRun: false, reviewed: preview.items.filter(r => r.ok) })
-    expect(calls.map(c => c.body)).toEqual([{ confirm: true, pages_version: 7 }, { confirm: true, pages_version: 3 }])
-    expect(done.items.map(r => [r.slug, r.ok, r.reason ?? ""])).toEqual([["brief", true, ""], ["two", false, "the page is not in the archive; archive it first"]])
+    expect(calls.map(c => c.body)).toEqual([{ confirm: true, pages_version: 7, content_state: "state-p1" }, { confirm: true, pages_version: 3, content_state: "state-p2" }])
+    expect(done.items.map(r => [r.slug, r.ok, r.reason ?? ""])).toEqual([["brief", true, ""], ["two", false, "the page changed since the preview; preview again"]])
 
     serve()
     expect((await api().bulk({ action: "delete", items: items.slice(0, 1), dryRun: false })).items[0].ok).toBe(false)

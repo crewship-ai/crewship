@@ -7,9 +7,15 @@ const [root, showcase] = process.argv.slice(2), { chromium } = createRequire(roo
 const APPS = { gearbox: "showroom", "gearbox-parts": "showroom", house: "showroom", island: "showroom", lamp: ["showroom", "product-lamp"], bracket: "part-bracket" }
 // Products of the catalogue (kit_pdfs.py) have a picture only.
 for (const name of ["shelf", "hook", "cushion"]) APPS[name] = []
+// The server answers only with the files listed here, never with a path made from the request.
+const files = new Map([["/", here + "/models.html"]])
+for (const part of ["build", "examples/jsm"]) {
+  const dir = path.join(root, "node_modules/three", part)
+  for (const e of fs.readdirSync(dir, { recursive: true, withFileTypes: true })) if (e.isFile()) { const f = path.join(e.parentPath, e.name); files.set(`/three/${part}/` + path.relative(dir, f).split(path.sep).join("/"), f) }
+}
 const server = http.createServer((q, r) => {
-  const name = q.url.split("?")[0], file = name.startsWith("/three/") ? path.join(root, "node_modules", path.normalize(name)) : name === "/" ? here + "/models.html" : ""
-  if (!fs.existsSync(file)) { r.writeHead(404); return r.end() }
+  const file = files.get(q.url.split("?")[0])
+  if (!file) { r.writeHead(404); return r.end() }
   r.setHeader("Content-Type", file.endsWith(".js") ? "text/javascript" : "text/html"); r.end(fs.readFileSync(file))
 }).listen(0, "127.0.0.1", async () => {
   const browser = await chromium.launch({ args: ["--use-gl=angle", "--use-angle=swiftshader", "--enable-unsafe-swiftshader"] })

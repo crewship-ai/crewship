@@ -101,7 +101,7 @@ The backup incident checks the first recovery point of a dedicated, manually run
 | `--nuke` | `false` | Delete all workspace contents before seeding. Runs *after* auth, so a missing/invalid token won't wipe the wrong workspace. **Prompts for confirmation** — see below. |
 | `--yes` | `false` | Skip the `--nuke` confirmation prompt (for CI/scripts). Without it, an interactive nuke requires typing the workspace slug; a non-interactive session refuses to nuke unless `--yes` is set. |
 | `--skip-issues` | `false` | Skip the issue/project/label phase. Useful when you only need crews + agents and want a faster seed. |
-| `--skip-showcase` | `false` | Skip the [showcase](#showcase-documents-and-artifacts): three Apps, native Word and Sheet documents, a PDF, a drawing and a design. Refused together with `--ui-tour`. |
+| `--skip-showcase` | `false` | Skip the [showcase](#showcase-documents-and-artifacts): twelve Apps, documents, sheets, PDFs, drawings, designs and presentations. Refused together with `--ui-tour`. |
 | `--with-evals` | `false` | Also install the synthetic model-regression routine catalogue. Intended for eval development, not the normal product demo. |
 | `--password <pw>` | `password123` | Admin password used by bootstrap. The default is the dev convention `password123` — override in any non-local environment. |
 | `--password-stdin` | `false` | Read the initial admin password from standard input. Removes one trailing newline and rejects blank input. Conflicts with `--password`, `--dataset full`, `--ui-tour` and interactive `--nuke`. Does not reset an existing account. |
@@ -412,7 +412,7 @@ satisfies a pack's `env` gate.
 | Schedules | The normal seed creates no cron schedules. Create one explicitly after checking a routine, or use `crewship digest enable` for the workspace digest. | — |
 | 10. Issues | One TODO Issue per story plus the Crewship Lab issue, with their projects and labels (unless `--skip-issues`) | Fatal |
 | 10c. Pages | Six Pages (one per story, Crewship Lab, live monitor), their story folders and visual identity, demo payloads, then one run of every routine a panel names as producer | Fatal on spec, non-fatal per run |
-| 10d. Showcase (unless `--skip-showcase`) | Turns on the artifact and Craft feature flags for the seeded workspace, then creates a native Word document, two native Sheets, the available PDF, CAD, FigCraft and presentation samples and three Apps with data and files — see [below](#showcase-documents-and-artifacts) | Non-fatal per item: an unavailable capability skips that item with one line; a step refused part-way is finished by the next seed |
+| 10d. Showcase (unless `--skip-showcase`) | Turns on the artifact and Craft feature flags for the seeded workspace, then creates Word documents, Sheets, the available PDF, CAD, FigCraft and presentation samples and twelve Apps with data and files — see [below](#showcase-documents-and-artifacts) | Non-fatal per item: an unavailable capability skips that item with one line; a step refused part-way is finished by the next seed |
 | 10b. Wait for provisioning | If `--wait-provision`, blocks until images are ready, then refreshes the Crewship Lab telemetry once the Ops sidecar exists | Fatal in sync mode, deferred otherwise |
 | 10c. Backup self-test | If `--test-backup`, full round-trip on one crew | Fatal |
 | 11. Summary | Prints `Seed complete: N crews, M agents` | — |
@@ -433,12 +433,33 @@ seeds it too; `--skip-showcase` leaves it out.
 | `crew-cost-plan` | Crew cost plan | Sheet | `crewship craft initialize --application sheet` |
 | `cenova-nabidka` | Price quote (estimate) | Sheet | same; the full dataset's chat about a quote reads it |
 | `crewship-on-one-page` | Crewship on one page | PDF | Native PDF file with a form |
+| `how-to-share` | How to share your work | Word | same as `first-week` |
 | `harbour-office-plan` | Harbour office: floor plan | CAD | Native DXF file |
 | `crewship-on-your-phone` | Crewship on your phone | FigCraft | Native FigCraft file |
 | `meet-crewship-presentation` | Meet Crewship: presentation | Presentation | PowerPoint file; only where the server has DeckCraft |
 | `harbour-office` | Harbour office | App: a page for one client with a 3D model, a drawing, an offer, tasks, a diary and questions | `crewship page artifact create` + `page artifact data batch` + `page artifact files add --upload` |
 | `crew-at-work` | Crew at work | App: a sample week of three crews with charts | same, without files |
 | `meet-crewship` | Meet Crewship | App: a tour of the product and a first-week checklist | same as `harbour-office` |
+
+Six lines of work have a set of their own. An App shows the result, the
+documents belong to the same story:
+
+| Line of work | App | Documents |
+| --- | --- | --- |
+| Jobs for a client | `harbour-office` | `handover-protocol` (Word), `harbour-office-plan` (CAD) |
+| Accounting | `month-close` | `payment-matching` (Sheet), `papers-request` (Word), `client-month-summary` (PDF) |
+| Manufacturing | `part-bracket` | `quote-calculation` (Sheet), `bracket-quote` (PDF), `motor-bracket` (CAD) |
+| Agencies | `client-report` | `campaign-budget` (Sheet), `spring-banners` (FigCraft), `campaign-pitch` (Presentation) |
+| IT services | `service-status` | `cloud-costs` (Sheet), `incident-report` (Word), `it-quarter` (Presentation) |
+| Online shops | `shop-morning`, `product-lamp` | `margins-and-stock` (Sheet), `spring-catalogue` (PDF) |
+
+Three more Apps belong to no line of work: `crew-watch` shows what a crew looks
+after, `showroom` holds four 3D models, and `app-blocks` has every block an App
+can use. `template-weekly-report` and `template-meeting-notes` are Word
+documents to copy. All samples use the theme style `crewship` and its logo.
+
+Everybody in the workspace can read the Apps and edit the documents that the
+seed created. A sample that was there before keeps its sharing.
 
 The people, companies and numbers in these samples are made up, and each sample
 says so where it matters. Dates in the Apps are moved to around the day of the

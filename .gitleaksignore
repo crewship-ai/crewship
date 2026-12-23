@@ -199,3 +199,13 @@ fc537c638ed326dbfb48c5d252d751eef3fd7f1b:.factory/context/wireframes/21-admin.ht
 
 # Test fixture: a made-up heartbeat check path segment, not a credential (later commits use a plain word).
 f4016ad5d6dab61a89c5828fb7b81c5336f080c4:internal/backupplan/offsite_fetch_heartbeat_restorable_test.go:generic-api-key:124
+
+# Test fixtures of the App forms and client links: a counting request key and the word "synthetic" as a token (later commits use repeated letters).
+a2ec54905e7b753104e53eb3e05a0142fe5a7bcf:cmd/crewship/cmd_page_artifact_clients_test.go:generic-api-key:23
+a2ec54905e7b753104e53eb3e05a0142fe5a7bcf:cmd/crewship/cmd_page_artifact_form_test.go:generic-api-key:51
+a2ec54905e7b753104e53eb3e05a0142fe5a7bcf:cmd/crewship/cmd_page_artifact_task_test.go:generic-api-key:27
+a2ec54905e7b753104e53eb3e05a0142fe5a7bcf:internal/api/pages_artifact_form_test.go:generic-api-key:154
+a2ec54905e7b753104e53eb3e05a0142fe5a7bcf:internal/api/pages_artifact_form_test.go:generic-api-key:155
+a2ec54905e7b753104e53eb3e05a0142fe5a7bcf:internal/api/pages_artifact_form_test.go:generic-api-key:156
+a2ec54905e7b753104e53eb3e05a0142fe5a7bcf:internal/api/pages_client_access_test.go:generic-api-key:36
+a2ec54905e7b753104e53eb3e05a0142fe5a7bcf:internal/api/pages_client_access_test.go:generic-api-key:40

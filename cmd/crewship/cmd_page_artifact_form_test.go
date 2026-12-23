@@ -48,7 +48,7 @@ func TestPageArtifactFormSendAndDataDelete(t *testing.T) {
 
 func TestPageArtifactFormIsNotForAgentRuns(t *testing.T) {
 	stub := pageStub(t)
-	t.Setenv("CREWSHIP_AGENT_TOKEN", "agtv2.synthetic")
+	t.Setenv("CREWSHIP_AGENT_TOKEN", "agtv2.aaaaaaaa")
 	for _, args := range [][]string{
 		{"form", "send", "demo", "new-visit", "--version", "3", "--key", "visit-2026-12-20", "--file", "-"},
 		{"data", "delete", "demo", "visits", "f-1", "--version", "3", "--if-version", "1"},

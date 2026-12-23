@@ -74,6 +74,7 @@ func seedShowcase(ctx context.Context, client *cli.Client, out io.Writer) (showc
 	seedShowcaseFlags(client, out)
 
 	available, closed, statusErr := seedShowcaseCraftAvailability(client)
+	var fresh []seeddata.ShowcaseCraftDef
 	for _, item := range seeddata.ShowcaseCrafts {
 		if err := ctx.Err(); err != nil {
 			return stats, err
@@ -95,13 +96,21 @@ func seedShowcase(ctx context.Context, client *cli.Client, out io.Writer) (showc
 			stats.Unavailable++
 			continue
 		}
-		seedShowcaseCount(&stats, out, item.Slug, seedShowcaseCraft(client, out, item))
+		outcome := seedShowcaseCraft(client, out, item)
+		if outcome == showcaseCreated {
+			fresh = append(fresh, item)
+		}
+		seedShowcaseCount(&stats, out, item.Slug, outcome)
 	}
 	for _, item := range seeddata.ShowcaseApps {
 		if err := ctx.Err(); err != nil {
 			return stats, err
 		}
 		seedShowcaseCount(&stats, out, item.Slug, seedShowcaseApp(ctx, client, out, item))
+	}
+	// Last, so that the server had time to calculate the Sheets.
+	if err := seedShowcaseShareCrafts(ctx, client, out, fresh); err != nil {
+		return stats, err
 	}
 
 	fmt.Fprintf(out, "  showcase: %d created, %d completed, %d already present, %d incomplete (retried next seed), %d unavailable on this server\n",

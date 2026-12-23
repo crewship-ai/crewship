@@ -17,8 +17,9 @@ var (
 // right: who may delete, the audit and the cascade are the ones of Delete.
 type archivedPageDelete struct {
 	dryRun      bool
-	version     int64 // the previewed pages_version; -1 in a dry run without one
-	clientLinks int   // links that work now
+	version     int64  // the previewed pages_version; -1 in a dry run without one
+	content     string // the previewed content state; empty in a dry run without one
+	clientLinks int    // links that work now
 }
 
 // pageDeletePreviewWire is what a dry run answers.
@@ -27,6 +28,8 @@ type pageDeletePreviewWire struct {
 	PageID       string `json:"page_id"`
 	Page         string `json:"page"`
 	PagesVersion int64  `json:"pages_version"`
+	// ContentState changes with everything saved in the page; pages_version does not.
+	ContentState string `json:"content_state"`
 	// ClientLinks work now or again after a restore; deletion ends them.
 	ClientLinks int `json:"client_links"`
 }
@@ -35,6 +38,7 @@ type pageArchiveDeleteRequest struct {
 	DryRun       bool   `json:"dry_run,omitempty"`
 	Confirm      bool   `json:"confirm,omitempty"`
 	PagesVersion *int64 `json:"pages_version"`
+	ContentState string `json:"content_state,omitempty"`
 }
 
 // DeleteArchivedPage deletes a page for good, only while it is in the archive.
@@ -46,14 +50,14 @@ func (h *PageHandler) DeleteArchivedPage(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	var req pageArchiveDeleteRequest
-	if !decodePageCatalogReview(w, r, &req, "dry_run", "confirm", "pages_version") {
+	if !decodePageCatalogReview(w, r, &req, "dry_run", "confirm", "pages_version", "content_state") {
 		return
 	}
-	if req.DryRun == req.Confirm || (req.Confirm && req.PagesVersion == nil) || (req.PagesVersion != nil && *req.PagesVersion < 0) {
-		replyError(w, http.StatusBadRequest, "either dry_run, or confirm with the pages_version of the preview, is required")
+	if req.DryRun == req.Confirm || (req.Confirm && (req.PagesVersion == nil || req.ContentState == "")) || (req.PagesVersion != nil && *req.PagesVersion < 0) {
+		replyError(w, http.StatusBadRequest, "either dry_run, or confirm with the pages_version and content_state of the preview, is required")
 		return
 	}
-	archive := &archivedPageDelete{dryRun: req.DryRun, version: -1}
+	archive := &archivedPageDelete{dryRun: req.DryRun, version: -1, content: req.ContentState}
 	if req.PagesVersion != nil {
 		archive.version = *req.PagesVersion
 	}
@@ -76,11 +80,17 @@ func (d *archivedPageDelete) check(ctx context.Context, h *PageHandler, tx *sql.
 	if d.version >= 0 && d.version != version {
 		return errPageChangedSince
 	}
-	d.version = version
+	content, err := pageContentState(ctx, tx, pageID)
+	if err != nil {
+		return err
+	}
+	if d.content != "" && d.content != content {
+		return errPageChangedSince
+	}
+	d.version, d.content = version, content
 	if !d.dryRun {
 		return nil
 	}
-	var err error
 	d.clientLinks, err = h.liveClientLinks(ctx, tx, pageID)
 	return err
 }

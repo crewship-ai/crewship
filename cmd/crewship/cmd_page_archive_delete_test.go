@@ -24,8 +24,8 @@ func stubArchiveDelete(t *testing.T) *[]string {
 			return code, []byte(refusal), "application/json"
 		})
 	}
-	answer("one", `{"dry_run":true,"page_id":"p1","page":"one","pages_version":4,"client_links":2}`, 500, `{}`)
-	answer("two", `{"dry_run":true,"page_id":"p2","page":"two","pages_version":7,"client_links":0}`, 500, `{}`)
+	answer("one", `{"dry_run":true,"page_id":"p1","page":"one","pages_version":4,"content_state":"c1","client_links":2}`, 500, `{}`)
+	answer("two", `{"dry_run":true,"page_id":"p2","page":"two","pages_version":7,"content_state":"c2","client_links":0}`, 500, `{}`)
 	answer("live", "", 409, `{"error":"the page is not in the archive; archive it first"}`)
 	answer("@p1", "", 204, "")
 	answer("@p2", "", 409, `{"error":"the page changed since the preview; preview again"}`)
@@ -43,7 +43,7 @@ func TestPageDeleteArchivedReportsEveryPage(t *testing.T) {
 			t.Fatalf("%q missing in %s", want, out)
 		}
 	}
-	if len(*sent) != 5 || !strings.Contains((*sent)[3], `@p1 `) || !strings.Contains((*sent)[3], `"pages_version":4`) || !strings.Contains((*sent)[4], `"pages_version":7`) {
+	if len(*sent) != 5 || !strings.Contains((*sent)[3], `@p1 `) || !strings.Contains((*sent)[3], `"pages_version":4`) || !strings.Contains((*sent)[4], `"pages_version":7`) || !strings.Contains((*sent)[3], `"content_state":"c1"`) || !strings.Contains((*sent)[4], `"content_state":"c2"`) {
 		t.Fatalf("requests %q", *sent)
 	}
 }

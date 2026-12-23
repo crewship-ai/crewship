@@ -73,22 +73,23 @@ func pageReturnPrivateSchema(subject map[string]any) map[string]any {
 func pageArchiveDeleteSchema() DomainSchema {
 	boolean := map[string]any{"type": "boolean"}
 	version := map[string]any{"type": "integer", "minimum": 0}
+	state := map[string]any{"type": "string", "minLength": 1, "description": "Digest of the stored content: versions, unshared changes, data, client answers and messages, attached files and comments."}
 	only := func(field string) map[string]any {
 		return map[string]any{field: map[string]any{"type": "boolean", "enum": []bool{true}}}
 	}
-	response := map[string]any{"type": "object", "additionalProperties": false, "required": []string{"dry_run", "page_id", "page", "pages_version", "client_links"},
+	response := map[string]any{"type": "object", "additionalProperties": false, "required": []string{"dry_run", "page_id", "page", "pages_version", "content_state", "client_links"},
 		"description": "What a confirmation would delete. The deletion was run in full and rolled back.",
 		"properties": map[string]any{
-			"dry_run": boolean, "page_id": map[string]any{"type": "string"}, "page": map[string]any{"type": "string"}, "pages_version": version,
+			"dry_run": boolean, "page_id": map[string]any{"type": "string"}, "page": map[string]any{"type": "string"}, "pages_version": version, "content_state": state,
 			"client_links": map[string]any{"type": "integer", "minimum": 0, "description": "Links of clients without an account that end for good."},
 		}}
 	return DomainSchema{
 		Request: map[string]any{"type": "object", "additionalProperties": false,
-			"description": "Preview with dry_run=true. Deletion needs confirm=true and the pages_version of the preview.",
-			"properties":  map[string]any{"dry_run": boolean, "confirm": boolean, "pages_version": version},
+			"description": "Preview with dry_run=true. Deletion needs confirm=true with the pages_version and content_state of the preview.",
+			"properties":  map[string]any{"dry_run": boolean, "confirm": boolean, "pages_version": version, "content_state": state},
 			"oneOf": []any{
 				map[string]any{"required": []string{"dry_run"}, "properties": only("dry_run")},
-				map[string]any{"required": []string{"confirm", "pages_version"}, "properties": only("confirm")},
+				map[string]any{"required": []string{"confirm", "pages_version", "content_state"}, "properties": only("confirm")},
 			}},
 		RequestRequired: true,
 		StatusResponses: map[string]map[string]any{

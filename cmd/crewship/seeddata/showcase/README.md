@@ -42,6 +42,7 @@ The scripts in `source/` need Python with `ezdxf`, `numpy`, `openpyxl`,
 | `plan.py <out dir>` | the floor plan as DXF and as three GLB models, from one list of walls |
 | `render.html`, `render.mjs` | pictures of Harbour office, from the models |
 | `pdfs.py <showcase dir>` | the offer and Crewship on one page |
+| `quote.py <out.xlsx>` | the price quote; then the same as `cost.py` |
 | `cost.py <out.xlsx>` | the cost plan; then `gridcraft-cli convert` to `.xlsx` (stores the results) and `.json` |
 | `week.py <ship.jpg> <out.docx>` | the first week; then `wordcraft-cli convert` to `.json` |
 | `deck.py <showcase dir>` | the presentation Meet Crewship, from the pictures and text of the App; needs only Python |

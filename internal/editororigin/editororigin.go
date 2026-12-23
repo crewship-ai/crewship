@@ -146,6 +146,7 @@ type file struct {
 	body        []byte
 	contentType string
 	index       bool
+	encoded     *encodings // nil: always served as is
 }
 
 type bundle struct {
@@ -653,7 +654,7 @@ func verifyBundle(digest string, read func(string, int) ([]byte, error)) (map[st
 		if api := webRTCReference(name, body); api != "" {
 			return nil, fmt.Errorf("%s references the WebRTC API (%s); a qualified editor bundle must not use WebRTC", name, api)
 		}
-		files[name] = file{body: body, contentType: contentType(name), index: name == "index.html"}
+		files[name] = file{body: body, contentType: contentType(name), index: name == "index.html", encoded: newEncodings(name, body)}
 	}
 	return files, nil
 }
@@ -1117,10 +1118,21 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cross-Origin-Resource-Policy", "cross-origin")
 	}
 	w.Header().Set("Content-Type", f.contentType)
-	w.Header().Set("Content-Length", fmt.Sprint(len(f.body)))
+	encoding, body := f.encoded.choose(r, f.body)
+	if f.encoded != nil {
+		vary := "Accept-Encoding"
+		if h.sameHost {
+			vary = sameHostVary + ", " + vary
+		}
+		w.Header().Set("Vary", vary)
+	}
+	if encoding != "" {
+		w.Header().Set("Content-Encoding", encoding)
+	}
+	w.Header().Set("Content-Length", fmt.Sprint(len(body)))
 	w.WriteHeader(http.StatusOK)
 	if r.Method == http.MethodGet {
-		_, _ = w.Write(f.body)
+		_, _ = w.Write(body)
 	}
 }
 

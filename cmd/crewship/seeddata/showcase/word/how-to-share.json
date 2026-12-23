@@ -983,10 +983,10 @@
     },
     {
       "kind": "para",
-      "text": "A client link is for an App. Turn it off in Share when the job is done.",
+      "text": "A client link is for an App. An owner or admin of the workspace turns client links on first, in Settings. Turn it off in Share when the job is done.",
       "runs": [
         {
-          "len": 71
+          "len": 148
         }
       ],
       "props": {
@@ -4258,7 +4258,7 @@
     "category": "",
     "lastModifiedBy": "WordCraft User",
     "created": "2026-12-23T00:00:00Z",
-    "modified": "2026-12-23T10:34:51Z",
+    "modified": "2026-12-23T11:06:24Z",
     "revision": 2
   },
   "sources": [],

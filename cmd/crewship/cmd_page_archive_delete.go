@@ -17,6 +17,7 @@ type pageArchiveDeleteItem struct {
 	Page         string `json:"page" yaml:"page"`
 	PageID       string `json:"page_id,omitempty" yaml:"page_id,omitempty"`
 	PagesVersion int64  `json:"pages_version" yaml:"pages_version"`
+	ContentState string `json:"content_state,omitempty" yaml:"content_state,omitempty"`
 	ClientLinks  int    `json:"client_links" yaml:"client_links"`
 	// Deleted is what happened; a dry run never sets it.
 	Deleted bool   `json:"deleted" yaml:"deleted"`
@@ -101,7 +102,7 @@ func runPageArchiveDelete(cmd *cobra.Command, args []string) error {
 			if items[i].Error != "" {
 				continue
 			}
-			if _, err := send("@"+items[i].PageID, map[string]any{"confirm": true, "pages_version": items[i].PagesVersion}); err != nil {
+			if _, err := send("@"+items[i].PageID, map[string]any{"confirm": true, "pages_version": items[i].PagesVersion, "content_state": items[i].ContentState}); err != nil {
 				items[i].Error = err.Error()
 				continue
 			}

@@ -1,9 +1,11 @@
 package api
 
 import (
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
@@ -14,6 +16,24 @@ func archiveDeleteCall(t *testing.T, h *PageHandler, ws, user, role, slug, body 
 	w := httptest.NewRecorder()
 	h.DeleteArchivedPage(w, r)
 	return w
+}
+
+func pageStateNow(t *testing.T, db *sql.DB, page string) string {
+	t.Helper()
+	tx, err := db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	state, err := pageContentState(t.Context(), tx, page)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return state
+}
+
+func archiveConfirm(version int, state string) string {
+	return fmt.Sprintf(`{"confirm":true,"pages_version":%d,"content_state":%q}`, version, state)
 }
 
 // The archive's deletion has exactly the rights of DELETE, in its dry run and
@@ -46,10 +66,11 @@ func TestArchivedPageDeleteHasTheRightsOfDelete(t *testing.T) {
 			records := func() int {
 				return pageAuthorityCount(t, h.db, `SELECT (SELECT count(*) FROM audit_logs WHERE entity_id='stored')+(SELECT count(*) FROM journal_entries WHERE json_extract(payload,'$.entity_id')='stored')`)
 			}
+			state := pageStateNow(t, h.db, "stored")
 			dry := archiveDeleteCall(t, h, ws, "deleter", tc.role, "@stored", `{"dry_run":true}`)
 			if want == 204 {
 				var got pageDeletePreviewWire
-				if dry.Code != 200 || json.Unmarshal(dry.Body.Bytes(), &got) != nil || got != (pageDeletePreviewWire{DryRun: true, PageID: "stored", Page: "stored", PagesVersion: 4}) {
+				if dry.Code != 200 || json.Unmarshal(dry.Body.Bytes(), &got) != nil || len(got.ContentState) != 64 || got != (pageDeletePreviewWire{DryRun: true, PageID: "stored", Page: "stored", PagesVersion: 4, ContentState: got.ContentState}) {
 					t.Fatalf("dry run %d %s", dry.Code, dry.Body)
 				}
 			} else if dry.Code != want {
@@ -58,7 +79,7 @@ func TestArchivedPageDeleteHasTheRightsOfDelete(t *testing.T) {
 			if records() != 0 || pageAuthorityCount(t, h.db, `SELECT count(*) FROM pages WHERE id='stored'`) != 1 {
 				t.Fatal("the dry run left a change")
 			}
-			if w := archiveDeleteCall(t, h, ws, "deleter", tc.role, "@stored", `{"confirm":true,"pages_version":4}`); w.Code != want {
+			if w := archiveDeleteCall(t, h, ws, "deleter", tc.role, "@stored", archiveConfirm(4, state)); w.Code != want {
 				t.Fatalf("confirm %d %s, DELETE gave %d", w.Code, w.Body, want)
 			}
 			plain := pageAuthorityCount(t, h.db, `SELECT count(*) FROM audit_logs WHERE entity_id='plain'`)
@@ -85,18 +106,20 @@ func TestArchivedPageDeleteNeedsTheArchiveAndThePreview(t *testing.T) {
 			t.Fatalf("%s deleted the page", body)
 		}
 	}
-	for _, body := range []string{``, `{}`, `{"confirm":true}`, `{"dry_run":true,"confirm":true}`, `{"pages_version":4}`, `{"confirm":true,"pages_version":-1}`, `{"confirm":true,"pages_version":null}`, `{"confirm":true,"pages_version":4,"force":true}`} {
+	state := pageStateNow(t, h.db, "old")
+	for _, body := range []string{``, `{}`, `{"confirm":true}`, `{"dry_run":true,"confirm":true}`, `{"pages_version":4}`, `{"confirm":true,"pages_version":4}`, `{"confirm":true,"pages_version":4,"content_state":""}`, `{"confirm":true,"content_state":"x"}`, archiveConfirm(-1, state), `{"confirm":true,"content_state":"x","pages_version":null}`, `{"confirm":true,"pages_version":4,"content_state":"x","force":true}`} {
 		call(body, 400)
 	}
-	call(`{"confirm":true,"pages_version":3}`, 409)
+	call(archiveConfirm(3, state), 409)
+	call(archiveConfirm(4, "x"), 409)
 	call(`{"dry_run":true,"pages_version":3}`, 409)
 	// Restored between the preview and the confirmation, even at the same version.
 	mustExec(t, h.db, `UPDATE pages SET archived_at=NULL WHERE id='old'`)
 	call(`{"dry_run":true}`, 409)
-	call(`{"confirm":true,"pages_version":4}`, 409)
+	call(archiveConfirm(4, state), 409)
 	mustExec(t, h.db, `UPDATE pages SET archived_at='2026-12-02T00:00:00Z' WHERE id='old'`)
-	call(`{"confirm":true,"pages_version":4}`, 204)
-	call(`{"confirm":true,"pages_version":4}`, 404)
+	call(archiveConfirm(4, state), 204)
+	call(archiveConfirm(4, state), 404)
 }
 
 // A workbook stays its owner's to delete, with their own credential.
@@ -104,7 +127,7 @@ func TestArchivedWorkbookDeleteIsTheOwners(t *testing.T) {
 	f, ann, bob := gridcraftCustodyFixture(t, false)
 	target := "/api/v1/pages/custody-book/archive/delete?workspace_id=ws-old"
 	version := gridcraftCount(t, f, `SELECT pages_version FROM pages WHERE id='custody-book-id'`)
-	confirm := fmt.Sprintf(`{"confirm":true,"pages_version":%d}`, version)
+	confirm := archiveConfirm(version, pageStateNow(t, f.db, "custody-book-id"))
 	wantCode(t, f.do(ann, "POST", target, confirm), 409, "a workbook that is not archived")
 	mustExec(t, f.db, `UPDATE pages SET archived_at='2026-12-01T00:00:00Z' WHERE id='custody-book-id'`)
 	for name, token := range map[string]string{"ADMIN": f.wsAdmin, "OWNER": f.boss, "member": bob} {
@@ -122,6 +145,91 @@ func TestArchivedWorkbookDeleteIsTheOwners(t *testing.T) {
 	if n := gridcraftCount(t, f, `SELECT count(*) FROM pages WHERE id='custody-book-id'`); n != 0 {
 		t.Fatal("the workbook is still there")
 	}
+}
+
+// Saving does not raise pages_version, so the preview carries the content too.
+func TestArchivedAppDeleteRefusesContentSavedAfterThePreview(t *testing.T) {
+	m := newClientMatrix(t)
+	c := m.invite("jana@example.com", "")
+	mustExec(t, m.f.db, `UPDATE pages SET archived_at='2026-12-01T00:00:00Z' WHERE id=?`, m.page)
+	const path = "/api/v1/pages/matrix/archive/delete"
+	preview := func() string {
+		t.Helper()
+		var got pageDeletePreviewWire
+		if err := json.Unmarshal(m.must("author", "POST", path, `{"dry_run":true}`, 200).Body.Bytes(), &got); err != nil {
+			t.Fatal(err)
+		}
+		return archiveConfirm(int(got.PagesVersion), got.ContentState)
+	}
+	for _, change := range []struct {
+		name string
+		do   func()
+	}{
+		{"new version", func() {
+			m.must("author", "POST", "/api/v1/pages/matrix/artifact/versions", clientApp(m.latest(), "Later"), 200)
+		}},
+		{"new row", func() {
+			m.must("author", "POST", "/api/v1/pages/matrix/artifact/data/sales", fmt.Sprintf(`{"base_version":%d,"documents":[{"id":"later","ifVersion":0,"value":{"amount":1}}]}`, m.latest()), 200)
+		}},
+		{"new attached file", func() {
+			m.must("author", "POST", artifactFilesURL, filesAddBody(int(m.latest()), "fcrew", "later.pdf", "shared/plan.pdf"), 200)
+		}},
+		{"client answer", func() {
+			mustExec(t, m.f.db, `INSERT INTO artifact_client_answers(id,workspace_id,page_id,recipient_id,form_id,revision) VALUES('late-answer',?,?,?,'wishes',1)`, rbacWS, m.page, c.id)
+		}},
+		{"client answer edited", func() {
+			mustExec(t, m.f.db, `UPDATE artifact_client_answers SET revision=2 WHERE id='late-answer'`)
+		}},
+		{"client message", func() {
+			mustExec(t, m.f.db, `INSERT INTO artifact_client_messages(id,workspace_id,page_id,recipient_id,author_kind,body,created_at) VALUES('late-message',?,?,?,'client','Hello','2026-12-02T00:00:00Z')`, rbacWS, m.page, c.id)
+		}},
+	} {
+		confirm := preview()
+		if again := preview(); again != confirm {
+			t.Fatalf("%s: two previews differ: %s, %s", change.name, confirm, again)
+		}
+		version := m.count(`SELECT pages_version FROM pages WHERE id=?`, m.page)
+		change.do()
+		if m.count(`SELECT pages_version FROM pages WHERE id=?`, m.page) != version {
+			t.Fatalf("%s raised pages_version, so it proves nothing", change.name)
+		}
+		if w := m.must("author", "POST", path, confirm, 409); !strings.Contains(w.Body.String(), "changed since the preview") {
+			t.Fatalf("%s: %s", change.name, w.Body)
+		}
+		if m.count(`SELECT count(*) FROM pages WHERE id=?`, m.page) != 1 {
+			t.Fatalf("%s: the page is gone", change.name)
+		}
+	}
+	m.must("author", "POST", path, preview(), 204)
+}
+
+// A Word document is saved without being shared; that save counts.
+func TestArchivedCraftDeleteRefusesAVersionSavedAfterThePreview(t *testing.T) {
+	f, _, d, ctx, token, _, body := craftNativeDocumentsFixture(t)
+	mustExec(t, f.db, `UPDATE pages SET archived_at='2026-12-01T00:00:00Z' WHERE id='native-page'`)
+	call := func(body string, code int) pageDeletePreviewWire {
+		t.Helper()
+		w := archiveDeleteCall(t, d.human.pages, f.wsID, f.userID, "OWNER", "native-page", body)
+		if w.Code != code {
+			t.Fatalf("%s: %d %s, want %d", body, w.Code, w.Body, code)
+		}
+		var got pageDeletePreviewWire
+		_ = json.Unmarshal(w.Body.Bytes(), &got)
+		return got
+	}
+	before := call(`{"dry_run":true}`, 200)
+	if w := craftNativeDocumentCall(t, d, ctx, token, "save", body); w.Code != 200 {
+		t.Fatal(w.Code, w.Body)
+	}
+	call(archiveConfirm(int(before.PagesVersion), before.ContentState), 409)
+	if n := pageAuthorityCount(t, f.db, `SELECT count(*) FROM artifact_versions WHERE page_id='native-page'`); n != 2 {
+		t.Fatalf("%d versions left, want 2", n)
+	}
+	after := call(`{"dry_run":true}`, 200)
+	if after.PagesVersion != before.PagesVersion {
+		t.Fatal("the save raised pages_version, so it proves nothing")
+	}
+	call(archiveConfirm(int(after.PagesVersion), after.ContentState), 204)
 }
 
 // Only an origin an agent's run wrote is a creation: a chat connected later

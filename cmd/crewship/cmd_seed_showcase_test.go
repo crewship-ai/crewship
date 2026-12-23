@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 	"unicode/utf8"
 
 	"github.com/crewship-ai/crewship/cmd/crewship/seeddata"
@@ -25,7 +26,7 @@ import (
 )
 
 // A 64-hex session value built at run time, so no literal resembles a credential.
-var showcaseTestToken = strings.Repeat("5a", 32)
+var showcaseTestToken, showcaseShareToken = strings.Repeat("5a", 32), strings.Repeat("7b", 32)
 
 const showcaseTestWS = "cshowcasewsabcdefghi"
 
@@ -35,6 +36,7 @@ type showcaseKnobs struct {
 	gridMode               string
 	statusCode             int            // documents/status; 0 = 200
 	initializeStatus       int            // 0 = 201
+	calculating            int            // how often a new Sheet refuses to be shared
 	releaseStatus          map[string]int // application -> lease release refusal
 	releaseMessage         string         // its sentence
 	flagStatus             int            // override PUT; 0 = 200
@@ -57,6 +59,9 @@ type fakeShowcasePage struct {
 	sources  any // the files of the manifest
 	shared   int
 	readers  string
+	// Sharing a document: its edit lease is held, and how often it still refuses.
+	leased      bool
+	calculating int
 }
 
 type fakeShowcaseFlag struct {
@@ -228,9 +233,36 @@ func (s *showcaseServer) handler(t *testing.T) http.Handler {
 				} else if body.Application != "gridcraft" && !json.Valid(body.Bytes) {
 					t.Errorf("initialize %s: bytes are not the native JSON document", slug)
 				}
-				p.native = body.Application
+				p.native, p.calculating = body.Application, k.calculating
 				reply(201, map[string]string{"session_token": showcaseTestToken, "session_id": "sess-" + slug,
 					"application_id": body.Application, "page_id": "pg-" + slug, "generation": "3", "version": "1"})
+			case r.Method == "POST" && tail == "craft/sessions":
+				reply(201, map[string]string{"session_token": showcaseShareToken, "session_id": "share-" + slug, "page_id": "pg-" + slug, "application_id": p.native})
+			case r.Method == "POST" && tail == "craft/lease":
+				p.leased = r.Header.Get("X-Craft-Session") == showcaseShareToken
+				reply(200, map[string]any{"mine": true, "generation": "4"})
+			case r.Method == "GET" && tail == "craft/document":
+				reply(200, map[string]any{"version": "2", "applicationId": p.native, "enginePin": "pin", "bytes": []byte("x")})
+			case r.Method == "POST" && tail == "craft/document/share":
+				if k.shareStatus != 0 {
+					refuse(k.shareStatus)
+					return
+				}
+				if p.native == "gridcraft" && p.calculating > 0 {
+					p.calculating--
+					reply(409, map[string]string{"error": "being calculated", "code": api.CraftSheetReasonCalculating})
+					return
+				}
+				var got craftShareSelection
+				if want := (craftShareSelection{showcaseTestWS, "pg-" + slug, p.native, "pin", "share-" + slug, "4", "2", "2"}); json.Unmarshal(raw, &got) != nil || got != want || !p.leased {
+					t.Errorf("share of %s = %+v, want %+v", slug, got, want)
+				}
+				p.shared = 2
+				reply(200, map[string]any{})
+			case r.Method == "POST" && tail == "craft/lease/release" && r.Header.Get("X-Craft-Session") == showcaseShareToken:
+				s.calls[len(s.calls)-1] = "POST lease release after sharing"
+				p.leased = false
+				reply(200, map[string]any{})
 			case r.Method == "POST" && tail == "craft/lease/release":
 				var body map[string]string
 				_ = json.Unmarshal(raw, &body)
@@ -415,7 +447,7 @@ func runShowcaseOnce(t *testing.T, s *showcaseServer, url string, want showcaseW
 			t.Errorf("%s: release sent generation %q, session header ok=%v; want the admission's generation and token", slug, gen, s.session[slug])
 		}
 	}
-	if strings.Contains(out.String(), showcaseTestToken) {
+	if strings.Contains(out.String(), showcaseTestToken) || strings.Contains(out.String(), showcaseShareToken) {
 		t.Error("the native session token was printed")
 	}
 }
@@ -770,6 +802,54 @@ func TestSeedShowcase_SharesOnlyWhatItMade(t *testing.T) {
 		if p := s.pages[a.Slug]; p.shared != 0 || p.readers != "" || !strings.Contains(out, a.Slug+": created, but not shared with the workspace") {
 			t.Errorf("%s: %+v\n%s", a.Slug, p, out)
 		}
+	}
+}
+
+// A document this run created is shared at its saved version and everybody may
+// edit it: a drawing or a design opens for nobody with Read alone.
+func TestSeedShowcase_SharesTheDocumentsItMade(t *testing.T) {
+	wait, retry := showcaseShareWait, showcaseShareRetry
+	showcaseShareRetry = time.Millisecond
+	t.Cleanup(func() { showcaseShareWait, showcaseShareRetry = wait, retry })
+	all := showcaseKnobs{wordNative: true, gridNative: true, fileApps: true, deck: true}
+	refused, never := all, all
+	refused.shareStatus = 403
+	never.calculating = 1 << 30
+	for name, tc := range map[string]struct {
+		knobs  showcaseKnobs
+		wait   time.Duration
+		shared func(application string) bool
+	}{
+		"ready":              {all, time.Minute, func(string) bool { return true }},
+		"refused":            {refused, time.Minute, func(string) bool { return false }},
+		"never calculated":   {never, 20 * time.Millisecond, func(application string) bool { return application != "gridcraft" }},
+		"calculated in time": {func() showcaseKnobs { k := all; k.calculating = 3; return k }(), time.Minute, func(string) bool { return true }},
+	} {
+		t.Run(name, func(t *testing.T) {
+			showcaseShareWait = tc.wait
+			s := newShowcaseServer(tc.knobs)
+			mine := seeddata.ShowcaseCrafts[0].Slug
+			s.pages[mine] = &fakeShowcasePage{native: "wordcraft"}
+			srv := httptest.NewServer(s.handler(t))
+			defer srv.Close()
+			for run := range 2 {
+				var out bytes.Buffer
+				if _, err := seedShowcase(t.Context(), cli.NewClient(srv.URL, "tok", showcaseTestWS), &out); err != nil {
+					t.Fatal(err)
+				}
+				for _, c := range seeddata.ShowcaseCrafts {
+					p, want := s.pages[c.Slug], tc.shared(c.Application) && c.Slug != mine
+					readers := ""
+					if want {
+						readers = `{"subject_type":"workspace","subject":"","level":"write"}`
+					}
+					said := strings.Contains(out.String(), c.Slug+": created, but not shared with the workspace")
+					if (p.shared == 2) != want || p.readers != readers || p.leased || said != (run == 0 && !want && c.Slug != mine) {
+						t.Errorf("run %d, %s: %+v, said %v", run, c.Slug, p, said)
+					}
+				}
+			}
+		})
 	}
 }
 

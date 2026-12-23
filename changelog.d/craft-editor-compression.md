@@ -1,0 +1,1 @@
+- **Documents open faster the first time.** The server sends the Word, Sheet, PDF, CAD, FigCraft and presentation editors compressed, which cuts the first download to about a third.

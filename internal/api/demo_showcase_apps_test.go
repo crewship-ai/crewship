@@ -75,12 +75,14 @@ func TestDemoAppsAreAcceptedWhole(t *testing.T) {
 		originals := 0
 		for _, image := range shown.Images {
 			originals += (len(app.Attached[image.Path]) + 2) / 3 * 4
-			if image.Width == 0 {
+			// A logo of a few kilobytes is sent as it is.
+			if image.Width == 0 && len(app.Attached[image.Path]) > cardPictureWorth {
 				t.Errorf("%s: %s is not made smaller", item.Slug, image.Path)
 			}
 		}
 		t.Logf("%s: preview of %d bytes; its %d pictures alone would have %d", item.Slug, rr.Body.Len(), len(shown.Images), originals)
-		if rr.Body.Len() > 200_000 {
+		// Seven small pictures, a logo and the text; the originals have 700 kB.
+		if rr.Body.Len() > 210_000 {
 			t.Errorf("%s: a card downloads %d bytes", item.Slug, rr.Body.Len())
 		}
 	}

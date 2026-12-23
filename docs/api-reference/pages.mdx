@@ -487,26 +487,30 @@ confirm, because a slug can be reused.
 ```
 
 ```json
-{"confirm": true, "pages_version": 4}
+{"confirm": true, "pages_version": 4, "content_state": "<from the preview>"}
 ```
 
 **Response 200** to the preview. Nothing is changed:
 
 ```json
-{"dry_run": true, "page_id": "<page-id>", "page": "old-report", "pages_version": 4, "client_links": 0}
+{"dry_run": true, "page_id": "<page-id>", "page": "old-report", "pages_version": 4, "content_state": "<digest>", "client_links": 0}
 ```
 
 `client_links` counts links of clients without an account that end for good.
+`content_state` changes when somebody saves a version or an unshared change,
+or adds or changes a data row, a client's answer or message, an attached file
+or a comment. It does not cover panel data that a producer pushes, or edits
+that an open editor has not saved yet.
 
 | Status | Condition |
 |---|---|
 | 200 | Preview. |
 | 204 | Deleted. |
-| 400 | Neither or both of `dry_run` and `confirm`, `confirm` without `pages_version`, or an unknown field. |
+| 400 | Neither or both of `dry_run` and `confirm`, `confirm` without `pages_version` or `content_state`, or an unknown field. |
 | 401 | No session or token. |
 | 403 | The caller may read the page but not delete it. |
 | 404 | No such page, or one the caller [cannot reach](#unreachable-pages-are-not-found). |
-| 409 | The page is not archived, or `pages_version` changed since the preview. |
+| 409 | The page is not archived, or its `pages_version` or `content_state` changed since the preview. The page stays. |
 
 There is no bulk route: send one request per page.
 

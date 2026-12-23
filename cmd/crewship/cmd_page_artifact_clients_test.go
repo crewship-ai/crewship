@@ -20,7 +20,7 @@ func TestPageArtifactClientsSendTheirRequests(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	const key = "0123456789abcdef"
+	const key = "aaaaaaaaaaaaaaaa"
 	for _, c := range []struct {
 		args               []string
 		method, path, want string

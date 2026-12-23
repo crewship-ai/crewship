@@ -161348,7 +161348,7 @@
     },
     "/api/v1/pages/{slug}/archive/delete": {
       "post": {
-        "description": "Delete a page or artifact for good, only while it is in the archive. The rights are those of deleting a page. `dry_run` answers 200 with what would be deleted and changes nothing; `confirm` with the `pages_version` of that preview answers 204. A page that is not archived or changed since the preview answers 409.",
+        "description": "Delete a page or artifact for good, only while it is in the archive. The rights are those of deleting a page. `dry_run` answers 200 with what would be deleted and changes nothing; `confirm` with the `pages_version` and `content_state` of that preview answers 204. A page that is not archived, or whose settings or stored content changed since the preview, answers 409 and stays.",
         "operationId": "post_api_v1_pages_slug_archive_delete",
         "parameters": [
           {
@@ -161365,7 +161365,7 @@
             "application/json": {
               "schema": {
                 "additionalProperties": false,
-                "description": "Preview with dry_run=true. Deletion needs confirm=true and the pages_version of the preview.",
+                "description": "Preview with dry_run=true. Deletion needs confirm=true with the pages_version and content_state of the preview.",
                 "oneOf": [
                   {
                     "properties": {
@@ -161391,13 +161391,19 @@
                     },
                     "required": [
                       "confirm",
-                      "pages_version"
+                      "pages_version",
+                      "content_state"
                     ]
                   }
                 ],
                 "properties": {
                   "confirm": {
                     "type": "boolean"
+                  },
+                  "content_state": {
+                    "description": "Digest of the stored content: versions, unshared changes, data, client answers and messages, attached files and comments.",
+                    "minLength": 1,
+                    "type": "string"
                   },
                   "dry_run": {
                     "type": "boolean"
@@ -161426,6 +161432,11 @@
                       "minimum": 0,
                       "type": "integer"
                     },
+                    "content_state": {
+                      "description": "Digest of the stored content: versions, unshared changes, data, client answers and messages, attached files and comments.",
+                      "minLength": 1,
+                      "type": "string"
+                    },
                     "dry_run": {
                       "type": "boolean"
                     },
@@ -161445,6 +161456,7 @@
                     "page_id",
                     "page",
                     "pages_version",
+                    "content_state",
                     "client_links"
                   ],
                   "type": "object"

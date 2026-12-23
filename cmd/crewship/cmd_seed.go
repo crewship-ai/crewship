@@ -53,7 +53,7 @@ func init() {
 	seedCmd.Flags().Bool("ui-tour", false, "Add the UI tour on top of an already seeded demo workspace: scheduled routines in folders with run history (completed, waiting for a person, failed), a longer issue board and the inbox items they produce. Additive and idempotent; needs no provider credentials")
 	seedCmd.Flags().Bool("yes", false, "Skip the --nuke confirmation prompt (for CI/scripts). Without it, an interactive nuke requires typing the workspace slug.")
 	seedCmd.Flags().Bool("skip-issues", false, "Skip issue/project/label seeding")
-	seedCmd.Flags().Bool("skip-showcase", false, "Skip the showcase: three Apps, native Word and Sheet documents, a PDF, a drawing and a design")
+	seedCmd.Flags().Bool("skip-showcase", false, "Skip the showcase: twelve Apps, documents, sheets, PDFs, drawings, designs and presentations")
 	seedCmd.Flags().Bool("with-evals", false, "Also seed model-regression routines (kept out of the normal product demo)")
 	seedCmd.Flags().String("setup-token-file", "", setupTokenUsage)
 	seedCmd.Flags().Bool("password-stdin", false, "Read the initial admin password from standard input instead of the command line")

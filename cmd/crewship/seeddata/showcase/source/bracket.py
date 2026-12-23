@@ -37,8 +37,8 @@ def lead(a, c, text):
 lead((50.7, 33.2), (64, 54), "4 x %%c9"); lead((-57.7, 40.2), (-52, 56), "R8")
 # sheet with its title block
 m.add_lwpolyline([(-105, -100), (170, -100), (170, 80), (-105, 80)], close=True, dxfattribs=L("SHEET")); m.add_lwpolyline([(50, -100), (170, -100), (170, -74), (50, -74)], close=True, dxfattribs=L("SHEET"))
-m.add_line((50, -86), (170, -86), dxfattribs=L("SHEET")); m.add_line((128, -100), (128, -74), dxfattribs=L("SHEET"))
-for t, h, tx, ty in (("Motor bracket BR-120", 5, 54, -82), ("Steel S355, zinc plated 8 um", 3.4, 54, -91), ("Sample, the company is made up", 3, 54, -97), ("Version C", 4.5, 132, -82), ("Scale 1:1, mm", 3.4, 132, -94), ("Front", 4, -100, 71), ("Section", 4, 101, 71)):
+m.add_line((50, -86), (170, -86), dxfattribs=L("SHEET")); m.add_line((136, -100), (136, -74), dxfattribs=L("SHEET"))
+for t, h, tx, ty in (("Motor bracket BR-120", 4.5, 54, -82), ("Steel S355, zinc plated 8 um", 3.4, 54, -91), ("Sample, the company is made up", 3, 54, -97), ("Version C", 3.6, 140, -82), ("Scale 1:1, mm", 3, 140, -94), ("Front", 4, -100, 71), ("Section", 4, 101, 71)):
     m.add_text(t, height=h, dxfattribs={"layer": "TEXT", "style": "OpenSans"}).set_placement((tx, ty), align=TA.LEFT)
 draw_logo(m, 37, -98, 10, "TEXT"); d.set_modelspace_vport(height=200, center=(32, -10)); a = d.audit(); assert not a.errors, a.errors
 out = root + "/file/motor-bracket.dxf"; d.saveas(out)
