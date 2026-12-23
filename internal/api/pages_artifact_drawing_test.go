@@ -300,3 +300,33 @@ func TestArtifactDrawingPathIsNotAnAddress(t *testing.T) {
 		wantCode(t, rig.do("author", "GET", drawingURL+"?path="+url.QueryEscape(name), ""), 404, name)
 	}
 }
+
+// preparingCAD is an engine whose preparation ends with err.
+type preparingCAD struct {
+	stubCAD
+	err error
+}
+
+func (e preparingCAD) Prepare(context.Context) error { return e.err }
+
+// Without a compile cache the engine runs all the same, only slower.
+func TestArtifactDrawingNeedsNoCompileCache(t *testing.T) {
+	for name, tc := range map[string]struct {
+		err   error
+		state string
+		plots int
+	}{
+		"no cache":  {craftengine.ErrNotCompiled, "ready", 1},
+		"no engine": {craftengine.ErrUnavailable, "pending", 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			rig := newDrawingRig(t)
+			rig.engine = preparingCAD{stubCAD{strings.Repeat("a", 64)}, tc.err}
+			rig.get(t, "guest", "")
+			rig.work(t)
+			if got := rig.get(t, "guest", ""); got.State != tc.state || rig.plots != tc.plots {
+				t.Fatalf("%+v after %d plots", got, rig.plots)
+			}
+		})
+	}
+}

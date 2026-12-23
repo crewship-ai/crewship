@@ -44,14 +44,14 @@ const wrapper = ({ children }: { children: React.ReactNode }) => (
 )
 
 describe("useAuth / AuthProvider", () => {
-  let mockFetch: ReturnType<typeof vi.fn>
+  let mockFetch: ReturnType<typeof vi.fn<(...args: unknown[]) => unknown>>
 
   // Snapshot the retry policy so we can collapse the backoff to ~0ms for
   // fast, deterministic tests and restore it afterwards.
   const realPolicy = { ...sessionRetryPolicy }
 
   beforeEach(() => {
-    mockFetch = vi.fn()
+    mockFetch = vi.fn<(...args: unknown[]) => unknown>()
     // No refresh cookie either; the queue below answers everything else.
     vi.stubGlobal("fetch", (...args: unknown[]) => String(args[0]).endsWith("/api/auth/token/refresh") ? Promise.resolve(errJSON(401, { error: "no_credentials" })) : mockFetch(...args))
     sessionRetryPolicy.baseMs = 1

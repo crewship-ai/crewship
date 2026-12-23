@@ -229,7 +229,8 @@ func (p *artifactDrawings) prepare(ctx context.Context, job drawingSource, rende
 		loading, cancel := context.WithTimeout(ctx, artifactDrawingPrepare)
 		err := pr.Prepare(loading)
 		cancel()
-		if err != nil {
+		// Without a compile cache each run compiles the module on its own.
+		if err != nil && !errors.Is(err, craftengine.ErrNotCompiled) {
 			return p.again(ctx, job, renderer, attempts, drawingEngine, err)
 		}
 	}
