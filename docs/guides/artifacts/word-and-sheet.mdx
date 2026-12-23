@@ -180,6 +180,12 @@ formatted as a date. The editor keeps `1,5`, `23.12.2026` or `100 Kč` as text,
 without a warning, and formulas then do not count with it. Separate the
 arguments of a function with commas.
 
+<Warning>
+The editor reads dates and numbers the American way, whatever the language of
+your browser. `5.6.2026` becomes May 6, not 5 June, and `1,500` becomes one
+thousand five hundred. Neither shows a warning.
+</Warning>
+
 To make other changes, use Excel and upload the file as a new Sheet. Crewship
 says this when you first edit, until you choose **Got it**, or in **Before you
 edit this workbook**. You can read it again with the status of the Sheet, or in
