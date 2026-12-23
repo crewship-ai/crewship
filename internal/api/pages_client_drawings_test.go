@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/crewship-ai/crewship/internal/craftagent/cadcraft"
 	"github.com/crewship-ai/crewship/internal/craftengine"
@@ -225,6 +226,9 @@ func TestDrawingThatIsNotReadyIsNotApproved(t *testing.T) {
 		}
 	}
 	refused("not plotted", "pending", "", "still being prepared")
+	rig.p.outSince.Store(time.Now().Add(-artifactDrawingOutage).UnixNano())
+	refused("the engine is out", "refused", "server", "by the server right now")
+	rig.p.outSince.Store(0)
 	rig.plot = func() (cadcraft.Plotted, error) {
 		return cadcraft.Plotted{}, &cadcraft.DimensionError{Dimensions: []cadcraft.WrongDimension{{Kind: "length", Value: "4200"}}}
 	}

@@ -12,6 +12,9 @@ export interface DrawingPreview {
   unchecked: number
 }
 
+/** The drawing can still come without anybody doing anything: it is being made, or the server will make it when it can. */
+export const drawingMayCome = ({ state, reason }: { state: string; reason?: string }): boolean => state === "pending" || (state === "refused" && reason === "server")
+
 const object = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value)
 const count = (value: unknown): value is number => Number.isSafeInteger(value) && (value as number) >= 0
 

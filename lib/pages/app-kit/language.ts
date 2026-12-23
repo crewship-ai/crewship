@@ -15,6 +15,7 @@ const en = {
   noPicture: "Picture not available", noPictureOf: (name: string) => `${name} (picture not available)`,
   notOpened: "The picture could not be opened. Check the connection and try again.",
   pictures: "Pictures", undescribed: "Picture without a description",
+  explain: (name: string) => `About: ${name}`,
   enlarge: (name: string) => `Enlarge: ${name}`, actual: "Actual size", fit: "Fit to screen", close: "Close", previous: "Previous picture", next: "Next picture",
   target: {
     of: (target: string) => `of ${target} target`,
@@ -96,6 +97,7 @@ const en = {
       dimension: "The preview would show another number than the drawing. Attach a PDF from your CAD, or update the dimensions there and save the DXF again.",
       too_large: "The drawing is too large for a preview. Remove what readers do not need, or attach a PDF.",
       timeout: "The preview took too long to make. Simplify the drawing, or attach a PDF.",
+      server: "The server can’t prepare drawings right now. It keeps trying, and the drawing appears here when it can. If it takes long, tell the administrator, or attach a PDF.",
       engine: "The preview could not be made from this drawing. Save the DXF again in your CAD, or attach a PDF.",
       storage: "The file could not be read on the server. Attach it again.",
       space: "This workspace has no more room for previews of drawings. Delete Apps with drawings you no longer need, or attach a PDF.",
@@ -215,6 +217,7 @@ const cs: AppWords = {
   noPicture: "Obrázek není dostupný", noPictureOf: name => `${name} (obrázek není dostupný)`,
   notOpened: "Obrázek se nepodařilo otevřít. Zkontrolujte připojení a zkuste to znovu.",
   pictures: "Obrázky", undescribed: "Obrázek bez popisu",
+  explain: name => `Vysvětlení: ${name}`,
   enlarge: name => `Zvětšit: ${name}`, actual: "Skutečná velikost", fit: "Přizpůsobit obrazovce", close: "Zavřít", previous: "Předchozí obrázek", next: "Další obrázek",
   target: {
     of: target => `cíl ${target}`,
@@ -294,6 +297,7 @@ const cs: AppWords = {
       dimension: "Náhled by ukázal jiné číslo než výkres. Přiložte PDF ze svého CADu, nebo v CADu kóty aktualizujte a uložte DXF znovu.",
       too_large: "Výkres je na náhled příliš velký. Odstraňte z něj, co čtenáři nepotřebují, nebo přiložte PDF.",
       timeout: "Příprava náhledu trvala příliš dlouho. Výkres zjednodušte, nebo přiložte PDF.",
+      server: "Server teď nedokáže výkresy připravit. Zkouší to dál a výkres se tu ukáže, až to půjde. Kdyby to trvalo dlouho, dejte vědět správci, nebo přiložte PDF.",
       engine: "Z tohoto výkresu se náhled nepodařilo vytvořit. Uložte DXF v CADu znovu, nebo přiložte PDF.",
       storage: "Soubor se na serveru nepodařilo přečíst. Přiložte ho znovu.",
       space: "V pracovním prostoru už není místo na náhledy výkresů. Smažte App s výkresy, které nepotřebujete, nebo přiložte PDF.",

@@ -367,6 +367,10 @@ func (c *checker) block(at string, v any, depth int) {
 			c.fail(join(at, "done"), "needs a collection of its own; new tasks written to %s would undo what people ticked", quote(done))
 		}
 	}
+	// It opens from a button beside the title.
+	if _, info := block["info"]; info && block["title"] == nil && block["label"] == nil {
+		c.fail(join(at, "title"), "is missing; info is opened from a button beside it")
+	}
 	if kind == "gallery" {
 		_, images := block["images"]
 		_, source := block["source"]
@@ -393,6 +397,7 @@ func (c *checker) blockFields(kind string, depth int) []field {
 	case "metric":
 		return []field{
 			required("label", c.text(80)),
+			optional("info", c.text(300)),
 			required("source", c.documentSource),
 			required("fields", c.dataFields("value", "", "delta", "", "target", "")),
 			optional("unit", c.text(16)),
@@ -403,6 +408,7 @@ func (c *checker) blockFields(kind string, depth int) []field {
 		names := map[string]bool{}
 		return []field{
 			required("title", c.text(120)),
+			optional("info", c.text(300)),
 			required("kind", c.oneOf("bar", "line")),
 			required("source", c.rowsSource(MaxChartPoints)),
 			required("label", c.dataField),
@@ -420,6 +426,7 @@ func (c *checker) blockFields(kind string, depth int) []field {
 	case "table":
 		return []field{
 			required("title", c.text(120)),
+			optional("info", c.text(300)),
 			required("source", c.rowsSource(MaxRows)),
 			required("columns", c.list(1, 12, func(at string, v any) {
 				c.object(at, v,
@@ -435,6 +442,7 @@ func (c *checker) blockFields(kind string, depth int) []field {
 	case "cards":
 		return []field{
 			optional("title", c.text(120)),
+			optional("info", c.text(300)),
 			required("source", c.rowsSource(MaxRows)),
 			// state is ok, warning or critical; status is the words beside it.
 			required("fields", c.dataFields("title", "", "date", "", "subtitle", "", "text", "", "image", "image_alt", "image_alt", "image", "status", "", "state", "status")),
@@ -465,6 +473,7 @@ func (c *checker) blockFields(kind string, depth int) []field {
 	case "tasks":
 		return []field{
 			required("title", c.text(120)),
+			optional("info", c.text(300)),
 			required("source", c.rowsSource(MaxRows)),
 			required("fields", c.dataFields("title", "", "note", "", "due", "")),
 			// The rows of this collection say which tasks are done, by their ID.
@@ -480,7 +489,7 @@ func (c *checker) blockFields(kind string, depth int) []field {
 			optional("author", c.boolean),
 		}
 	case "section":
-		return []field{optional("title", c.text(120)), required("blocks", c.blockList(depth))}
+		return []field{optional("title", c.text(120)), optional("info", c.text(300)), required("blocks", c.blockList(depth))}
 	case "columns":
 		return []field{required("columns", c.list(2, 4, func(at string, v any) {
 			c.object(at, v, optional("width", c.whole(1, 3)), required("blocks", c.blockList(depth)))

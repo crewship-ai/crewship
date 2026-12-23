@@ -72,5 +72,6 @@
   {"name": "photos that are not a choice", "block": {"id": "c", "type": "cards", "source": {"collection": "deals"}, "fields": {"title": "a"}, "photos": "yes"}, "at": "screens[0].blocks[0].photos", "says": "must be true or false"},
   {"name": "photos in a table", "block": {"id": "t", "type": "table", "title": "T", "source": {"collection": "deals"}, "columns": [{"field": "a", "label": "A"}], "photos": true}, "at": "screens[0].blocks[0]", "says": "unknown property \"photos\""},
   {"name": "field that shows the author", "block": {"id": "f", "type": "form", "title": "F", "collection": "deals", "author": true, "fields": [{"name": "show_author", "label": "A", "kind": "yes_no"}]}, "at": "screens[0].blocks[0].fields[0].name", "says": "is filled in by the server"},
-  {"name": "author that is a name", "block": {"id": "f", "type": "form", "title": "F", "collection": "deals", "author": "Jana", "fields": [{"name": "a", "label": "A", "kind": "text"}]}, "at": "screens[0].blocks[0].author", "says": "must be true or false"}
+  {"name": "author that is a name", "block": {"id": "f", "type": "form", "title": "F", "collection": "deals", "author": "Jana", "fields": [{"name": "a", "label": "A", "kind": "text"}]}, "at": "screens[0].blocks[0].author", "says": "must be true or false"},
+  {"name": "info without a title", "block": {"id": "x", "type": "section", "info": "About it", "blocks": [{"id": "h", "type": "heading", "level": 1, "text": "A"}]}, "at": "screens[0].blocks[0].title", "says": "is missing; info is opened from a button beside it"}
 ]

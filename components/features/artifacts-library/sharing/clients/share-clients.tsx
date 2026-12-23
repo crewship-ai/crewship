@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/button"
 import { useSessionSafe } from "@/hooks/use-auth"
 import { useWorkspace } from "@/hooks/use-workspace"
 import { fetchArtifactProject } from "@/components/features/chat/artifact-context/projects/client"
+import { drawingMayCome } from "@/lib/pages/drawing-preview"
 import { isAppKit } from "@/lib/pages/app-kit/check"
 import { isAdminTier } from "@/lib/permissions/tiers"
 import { ClientLinksError, readPeople, readRelease } from "@/lib/pages/client-links"
@@ -41,7 +42,7 @@ export function ShareClients({ workspaceId, slug, shared, privateApp, mine }: { 
     // Turned off, there is nothing to ask for: the server would refuse.
     queryKey: [...key, "release", shared], enabled: !people.isPending && people.data?.links_enabled !== false, retry: false, gcTime: 0, queryFn: ({ signal }) => readRelease(at, signal),
     // Asking also makes the server prepare the drawings.
-    refetchInterval: ({ state }) => state.data?.shared.drawings?.some(drawing => drawing.state === "pending") ? Math.min(2000 + 1000 * state.dataUpdateCount, 15_000) : false,
+    refetchInterval: ({ state }) => state.data?.shared.drawings?.some(drawingMayCome) ? Math.min(2000 + 1000 * state.dataUpdateCount, 15_000) : false,
   })
   const off = people.data?.links_enabled === false || codeOf(release.error) === "client_links_disabled"
   const mayTurnOn = isAdminTier(role)

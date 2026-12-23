@@ -30,6 +30,10 @@ const (
 	workerExitUsage  = 2
 	workerExitModule = 3
 	workerExitRun    = 4
+	// workerExitRefused stands for every way the engine itself can fail, with
+	// --mark-refusal: its own codes overlap with those above and with the 2 a
+	// crashed Go process ends with.
+	workerExitRefused = 10
 )
 
 // WorkerMain is the body of the engine worker process: one WASI module runs
@@ -64,6 +68,7 @@ func WorkerMain(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	dir := fs.String("dir", "", "working directory the engine sees")
 	readOnlyDir := fs.Bool("read-only-dir", false, "mount the guest working directory read-only")
 	argsStdin := fs.Bool("args-stdin", false, "read the engine's arguments from stdin")
+	markRefusal := fs.Bool("mark-refusal", false, "end with one code of its own when the engine fails")
 	cacheEntry := fs.String("cache-entry", "", "compiled module from the server's compilation cache")
 	cacheRel := fs.String("cache-rel", "", "its path inside the cache directory")
 	cacheSHA := fs.String("cache-sha", "", "its SHA-256")
@@ -129,7 +134,13 @@ func WorkerMain(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if err == nil {
 		return 0
 	}
-	if exit, ok := err.(*sys.ExitError); ok {
+	exit, ended := err.(*sys.ExitError)
+	switch {
+	case ended && exit.ExitCode() == 0:
+		return 0
+	case *markRefusal:
+		return workerExitRefused
+	case ended:
 		return int(exit.ExitCode())
 	}
 	return workerExitRun

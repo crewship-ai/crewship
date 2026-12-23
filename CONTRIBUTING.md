@@ -186,8 +186,11 @@ the locked V8 provider. Imported nested modules can differ between partitions;
 the merged report must preserve their full union as well as the baseline.
 
 The root Dockerfile builds and boots on every code PR through the reusable
-`pr-image-build.yml` job. It tests `linux/amd64` without pushing; publication
-checks both amd64 and arm64. `scripts/pr-image-build-paths.sh` verifies that
+`pr-image-build.yml` job. It tests `linux/amd64` without pushing; the merge
+queue and publication check both amd64 and arm64. The job also starts the image
+with `docker/docker-compose.prod.yml`, runs Codex agents against a fake model,
+applies a crew from a file twice and, on amd64, saves a value in an App in a
+browser (`scripts/ci/smoke-customer-image.sh`). `scripts/pr-image-build-paths.sh` verifies that
 CI calls the image workflow and its final verdict requires the image job.
 
 ## Changelog entries

@@ -64,6 +64,15 @@ it("tells who may change the App which dimension is wrong and what to do", async
   expect(await screen.findByText(/Přiložte PDF ze svého CADu.* Kóty: poloměr 15 \(vrstva KOTY\)\.$/)).toBeInTheDocument()
 })
 
+it("says that the server is why, and shows the drawing once it is made", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true })
+  request.mockResolvedValueOnce(answer({ state: "refused", reason: "server" })).mockResolvedValue(answer(ready))
+  open({ mayChange: true })
+  expect(await screen.findByText(/^Server teď nedokáže výkresy připravit\./)).toBeInTheDocument()
+  await vi.advanceTimersByTimeAsync(4000)
+  expect(await screen.findByRole("button", { name: /Otevřít výkres/ })).toBeInTheDocument()
+})
+
 it.each([["a refused drawing", answer(wrong)], ["a server without CAD", answer({ state: "unavailable" })], ["an unknown answer", answer({ state: "new" })]])("gives a reader the original of %s and no reason", async (_, response) => {
   request.mockImplementation(async () => response.clone())
   open()

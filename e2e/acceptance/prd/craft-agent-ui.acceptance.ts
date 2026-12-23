@@ -258,7 +258,7 @@ test.describe("craft-agent-ui", () => {
         // state with nothing published, then the real document.
         const readerPage = await person(reader.account)
         await readerPage.goto(doc.editorPath)
-        await expect(readerPage.getByText("The shared preview is not published yet.").first(), "nothing is published yet").toBeVisible({ timeout: 90_000 })
+        await expect(readerPage.getByText("Nothing is shared here yet").first(), "nothing is published yet").toBeVisible({ timeout: 90_000 })
         const unpublished = await controlsOn(readerPage)
 
         const version = await doc.publishPreview(request)

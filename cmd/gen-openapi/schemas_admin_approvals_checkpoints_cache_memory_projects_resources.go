@@ -446,7 +446,9 @@ func schemaCatalogAdminApprovalsCheckpointsCacheMemoryProjectsResources() map[st
 			Response: craftApps},
 		"POST /api/v1/admin/instance/artifacts/applications/{app}/diagnostics": {Request: object(map[string]any{}), Response: object(map[string]any{
 			"id": str(), "passed": boolean(), "reason": str(), "message": str(), "runtime": str(), "engine_sha256": str(),
-			"version": str(), "duration_ms": integer(), "editor": str(),
+			"version": str(), "duration_ms": integer(), "editor": str(), "degraded": boolean(), "degraded_reason": str(),
+			"agent_chat_run": object(map[string]any{"state": str(), "reason": str(), "message": str()}, "state"),
+			"agent_tasks":    object(map[string]any{"state": str(), "reason": str(), "message": str()}, "state"),
 		}, "id", "passed", "duration_ms", "editor")},
 		// No body downloads the trusted package (202); a package body installs it.
 		"POST /api/v1/admin/instance/artifacts/applications/{app}/install": {Request: map[string]any{"type": "string", "format": "binary"}, RequestMedia: []string{"application/octet-stream"}, Response: craftApps},

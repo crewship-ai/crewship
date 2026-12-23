@@ -91,13 +91,19 @@ func craftNativeSchemaCatalog() (map[string]DomainSchema, map[string]any) {
 		"rows":      map[string]any{"type": "array", "maxItems": 12, "items": map[string]any{"type": "array", "minItems": 6, "maxItems": 6, "items": str()}},
 		"truncated": map[string]any{"type": "boolean", "description": "The worksheet has more rows or columns."},
 	}, "sheet", "rows", "truncated")
+	schemas["ContentPreviewPicture"] = obj(map[string]any{
+		"media_type": map[string]any{"type": "string", "enum": []string{"image/jpeg"}},
+		"content":    map[string]any{"type": "string", "format": "byte"},
+		"width":      map[string]any{"type": "integer"},
+		"height":     map[string]any{"type": "integer"},
+	}, "media_type", "content", "width", "height")
 	schemas["ContentPreview"] = obj(map[string]any{
 		"state":          map[string]any{"type": "string", "enum": []string{"pending", "ready", "unsupported", "failed"}},
-		"kind":           map[string]any{"type": "string", "description": "What the page is: sheet, word, app, dashboard or other. New kinds may be added."},
+		"kind":           map[string]any{"type": "string", "description": "What the page is: sheet, word, pdf, cad, fig, app, dashboard or other. New kinds may be added."},
 		"version":        map[string]any{"type": "string", "description": "The version this caller sees; empty when the kind has no preview."},
 		"renderer":       map[string]any{"type": "string", "description": "What prepared the body, with its version, such as sheet/1."},
 		"retry_after_ms": map[string]any{"type": "integer", "description": "Only while pending."},
-		"body":           ref("ContentPreviewSheet"),
+		"body":           map[string]any{"oneOf": []any{ref("ContentPreviewSheet"), ref("ContentPreviewPicture")}, "description": "A Sheet's first cells, or a picture of a document. The body of an App is not described here."},
 	}, "state", "kind", "version")
 	schemas["NativeCraftPresenceRequest"] = obj(map[string]any{
 		"client": map[string]any{"type": "string", "pattern": "^[A-Za-z0-9_-]{8,64}$", "description": "This tab's id."},

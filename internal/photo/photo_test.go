@@ -640,3 +640,51 @@ func TestShrink(t *testing.T) {
 		t.Error("a picture of 60000 x 60000 was read")
 	}
 }
+
+func TestThumbnail(t *testing.T) {
+	var people []*Place
+	for range maxPlaces {
+		place, err := Begin()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer place.End()
+		people = append(people, place)
+	}
+	// Neither takes a place from the other.
+	place, err := BeginBackground()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := BeginBackground(); code(err) != CodeBusy {
+		t.Errorf("a second place in the background: %v", err)
+	}
+	people[0].End()
+	if again, err := Begin(); err != nil {
+		t.Errorf("a person beside the background: %v", err)
+	} else {
+		again.End()
+	}
+	source := asPNG(t, filled(900, 300, func(x, y int) color.NRGBA {
+		if x < 450 {
+			return color.NRGBA{200, 0, 0, 255}
+		}
+		return color.NRGBA{}
+	}))
+	out, err := place.Thumbnail(t.Context(), bytes.NewReader(source), 45<<10)
+	if err != nil || out.MediaType != "image/jpeg" || out.Width != MaxSmall || out.Height != 213 {
+		t.Fatalf("%s %dx%d: %v", out.MediaType, out.Width, out.Height, err)
+	}
+	img := pixels(t, out)
+	if !near(img.At(100, 100), color.NRGBA{200, 0, 0, 255}, 12) || !near(img.At(600, 100), color.NRGBA{255, 255, 255, 255}, 6) {
+		t.Errorf("colours %v and %v", img.At(100, 100), img.At(600, 100))
+	}
+	if _, err := place.Thumbnail(t.Context(), bytes.NewReader(source), 10); code(err) != CodeSize {
+		t.Errorf("no copy fits: %v", err)
+	}
+	place.End()
+	if place, err = BeginBackground(); err != nil {
+		t.Fatal(err)
+	}
+	place.End()
+}

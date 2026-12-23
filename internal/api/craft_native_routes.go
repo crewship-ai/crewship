@@ -125,7 +125,7 @@ func (r *Router) registerCraftNativeRoutes() {
 		d.recalculations = newSheetRecalculations(d, r.pages.db, r.logger, r.craftNativeHTTPConfig.SheetRecalculate)
 		m.recalculations = d.recalculations
 	}
-	d.previews = newContentPreviews(r.db, r.logger)
+	d.previews = newContentPreviews(r.db, r.logger, d.engineOf)
 	if r.pages != nil {
 		r.pages.drawings = newArtifactDrawings(r.pages, d.cadEngine)
 	}

@@ -1,5 +1,6 @@
 "use client"
 
+import { EDITOR_CODE_ARRIVAL_MS } from '@/lib/mooring/editor-code'
 import * as React from 'react'
 import {useRealtimeEventSafe} from '@/hooks/use-realtime'
 import {registerDocumentDraftWriter} from '@/lib/document-queue'
@@ -10,6 +11,9 @@ import {downloadNativeExport} from '@/lib/mooring/native-export-download'
 import {nativeCraftFrameURL,nativeOpenBudget} from './native-craft-editor-host'
 import {createEditorFrame,editorFrameSupported} from './workbook-editor-host'
 import {EDITOR_BROWSER_REQUIREMENT,EditorBrowserUnsupportedError} from '@/lib/mooring/editor-browser'
+import {EmptyState} from '@/components/layout/empty-state'
+import {Button} from '@/components/ui/button'
+import {FileLock2} from 'lucide-react'
 
 interface Props {
  humanId:string;workspaceId:string;pageId:string
@@ -30,7 +34,7 @@ function PreviewSession({humanId,workspaceId,pageId,retry,read:source,label='Sha
  const reader=React.useRef(source);reader.current=source
  const mount=React.useRef<HTMLDivElement>(null)
  const [version,setVersion]=React.useState<string>(),[latest,setLatest]=React.useState(false),[error,setError]=React.useState<string>(),[warning,setWarning]=React.useState<string>()
- const [legacy,setLegacy]=React.useState(false)
+ const [legacy,setLegacy]=React.useState(false),[unshared,setUnshared]=React.useState(false)
  const recheck=React.useRef<()=>void>(()=>{})
  const downloadLegacy=React.useRef<()=>void>(()=>{})
  // Push: the server names only this person and this page, or no page ("re-check
@@ -48,7 +52,8 @@ function PreviewSession({humanId,workspaceId,pageId,retry,read:source,label='Sha
   const fail=(cause?:unknown)=>{
    if(dead)return
    dead=true;abort.abort();clearTimeout(readDeadline);clearInterval(poll);clearFrame();setVersion(undefined);setLegacy(false)
-   setError(cause instanceof EditorBrowserUnsupportedError?EDITOR_BROWSER_REQUIREMENT:!reader.current&&cause instanceof NativePreviewError&&cause.status===404?'The shared preview is not published yet.':`${label} is not available. Access was not confirmed.`)
+   if(!reader.current&&cause instanceof NativePreviewError&&cause.status===404){setUnshared(true);return}
+   setError(cause instanceof EditorBrowserUnsupportedError?EDITOR_BROWSER_REQUIREMENT:`${label} is not available. Access was not confirmed.`)
   }
   const unregister=registerDocumentDraftWriter(humanId,async()=>fail())
   function show(snapshot:NativePreviewSnapshot){
@@ -65,7 +70,8 @@ function PreviewSession({humanId,workspaceId,pageId,retry,read:source,label='Sha
    const src=nativeCraftFrameURL({...documentSnapshot,...(format?{format}:{}),quota:{usedBytes:'0',limitBytes:'0',warning:false,retention:'shared-version-only'}},window.location.origin)
    if(!src)throw Error('isolated_native_preview_unavailable')
    if(!editorFrameSupported())throw new EditorBrowserUnsupportedError()
-   frame=createEditorFrame(document,src,()=>port?.loaded())??undefined
+   let codeArrival:(arriving:boolean)=>void=()=>{}
+   frame=createEditorFrame(document,src,()=>port?.loaded(),arriving=>codeArrival(arriving))??undefined
    if(!frame)throw Error('isolated_native_preview_unavailable')
    frame.title=`${snapshot.applicationId==='gridcraft'?'GridCraft':'WordCraft'} · ${label.toLowerCase()}`
    frame.setAttribute('allow','clipboard-write *')
@@ -92,7 +98,11 @@ function PreviewSession({humanId,workspaceId,pageId,retry,read:source,label='Sha
     }).catch(cause=>{if(frame===mountedFrame)fail(cause)})},
    })
    port=ownPort;current=snapshot
-   deadline=setTimeout(()=>fail(),budget?.totalMs??20000)
+   const startClock=(ms:number)=>{clearTimeout(deadline);deadline=setTimeout(()=>fail(),ms)}
+   const openMs=budget?.totalMs??20000
+   startClock(openMs)
+   // While the editor's code downloads, only its own bound runs.
+   codeArrival=arriving=>{if(!dead&&frame===mountedFrame&&!ready)startClock(arriving?EDITOR_CODE_ARRIVAL_MS:openMs)}
   }
   async function read(){
    if(dead)return
@@ -129,5 +139,10 @@ function PreviewSession({humanId,workspaceId,pageId,retry,read:source,label='Sha
   void read()
   return()=>{dead=true;recheck.current=()=>{};downloadLegacy.current=()=>{};abort.abort();clearTimeout(readDeadline);clearInterval(poll);unregister();clearFrame();window.removeEventListener('message',message);window.removeEventListener('focus',focus);window.removeEventListener('online',focus)}
  },[humanId,workspaceId,pageId,label])
+ if(unshared)return <section role="status" className="grid h-full min-h-96 flex-1 place-items-center">
+  <EmptyState size="compact" icon={FileLock2} title="Nothing is shared here yet"
+   description="The owner has not shared a version of this document. Ask them to share it, or to give you Edit."
+   action={<Button type="button" size="sm" variant="outline" className="coarse:min-h-[44px]" onClick={retry}>Check again</Button>} />
+ </section>
  return <section className="flex h-full min-h-96 flex-col"><p className="p-3" role={error?'alert':'status'}>{error??(version?(latest?`Latest version · ${version}`:`${label} · version ${version}`):(source?`${label} · loading…`:'Loading the shared preview…'))}</p>{!error&&version&&warning&&<p className="px-3 pb-2 text-sm text-muted-foreground">{warning}</p>}{error&&<button type="button" className="self-start rounded border px-3 py-2 coarse:min-h-[44px]" onClick={retry}>Reload the preview</button>}{legacy?<button type="button" className="mx-3 self-start rounded border px-3 py-2 coarse:min-h-[44px]" onClick={()=>downloadLegacy.current()}>Download Sheet version as JSON</button>:null}<div ref={mount} className={legacy?"hidden":"relative min-h-80 flex-1"}/></section>
 }

@@ -27,7 +27,8 @@ type Limits struct {
 	MemoryMiB int
 	// Timeout caps one run (default 60 s).
 	Timeout time.Duration
-	// Concurrency caps simultaneous runs of this engine (default 2).
+	// Concurrency caps simultaneous runs of this engine (default 2), besides
+	// one Background run.
 	Concurrency int
 }
 
@@ -64,7 +65,7 @@ type WASM struct {
 	runtime  wazero.Runtime
 	compiled wazero.CompiledModule
 	initErr  error
-	slots    chan struct{}
+	slots    places
 }
 
 // NewWASM prepares an engine from module bytes. The module is compiled on the
@@ -89,7 +90,7 @@ func NewLazyWASM(application, sha256Hex string, load func() ([]byte, error), lim
 		return nil, ErrUnavailable
 	}
 	limits = limits.resolved()
-	return &WASM{application: application, load: load, sha: sha256Hex, limits: limits, slots: make(chan struct{}, limits.Concurrency)}, nil
+	return &WASM{application: application, load: load, sha: sha256Hex, limits: limits, slots: newPlaces(limits.Concurrency)}, nil
 }
 
 func (e *WASM) Application() string { return e.application }
@@ -145,12 +146,13 @@ func (e *WASM) Run(ctx context.Context, dir string, args []string, stdout, stder
 	if err := e.Prepare(ctx); err != nil {
 		return err
 	}
+	slots := e.slots.of(ctx)
 	select {
-	case e.slots <- struct{}{}:
+	case slots <- struct{}{}:
 	case <-ctx.Done():
 		return fmt.Errorf("%w: %v", ErrFailed, ctx.Err())
 	}
-	defer func() { <-e.slots }()
+	defer func() { <-slots }()
 	ctx, cancel := context.WithTimeout(ctx, e.limits.Timeout)
 	defer cancel()
 	cfg := wazero.NewModuleConfig().
@@ -169,6 +171,9 @@ func (e *WASM) Run(ctx context.Context, dir string, args []string, stdout, stder
 	}
 	if exit, ok := err.(*sys.ExitError); ok && exit.ExitCode() == 0 {
 		return nil
+	}
+	if ctx.Err() == nil {
+		return ErrRefused
 	}
 	return ErrFailed
 }

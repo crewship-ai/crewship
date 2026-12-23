@@ -330,6 +330,11 @@ func seedShowcasePost(client *cli.Client, path string, body any) ([]byte, int, e
 	return raw, resp.StatusCode, err
 }
 
+// showcaseInitializeWait bounds one initialization. The first document of a
+// kind can wait while a server that has just started prepares its editor. One
+// given up on is finished by the next seed, but then opens for its owner only.
+const showcaseInitializeWait = 3 * time.Minute
+
 func seedShowcaseCraft(client *cli.Client, out io.Writer, item seeddata.ShowcaseCraftDef) (outcome showcaseOutcome, pageID string) {
 	page, err := seedShowcaseLookup(client, out, item.Slug)
 	if err != nil {
@@ -356,7 +361,7 @@ func seedShowcaseCraft(client *cli.Client, out io.Writer, item seeddata.Showcase
 			return showcaseUnavailable, ""
 		}
 	}
-	raw, _, err := seedShowcasePost(client, "/api/v1/pages/"+pagePathEscape(item.Slug)+"/craft/initialize", struct {
+	raw, _, err := seedShowcasePost(client.WithTimeout(showcaseInitializeWait), "/api/v1/pages/"+pagePathEscape(item.Slug)+"/craft/initialize", struct {
 		Application string `json:"application_id" yaml:"application_id"`
 		Bytes       []byte `json:"bytes" yaml:"bytes"`
 	}{item.Application, seeddata.ShowcaseFile(item.File)})

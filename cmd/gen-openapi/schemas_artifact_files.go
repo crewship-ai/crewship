@@ -36,7 +36,7 @@ func artifactFilesSchemaCatalog() (map[string]DomainSchema, map[string]any) {
 		"ArtifactDrawing": object(map[string]any{
 			"version": integer(1, "The version the drawing was read from."), "path": path(),
 			"state":  map[string]any{"type": "string", "enum": []string{"pending", "ready", "refused", "unavailable"}, "description": "unavailable means that the server has no CAD application."},
-			"reason": map[string]any{"type": "string", "enum": []string{"unreadable", "incomplete", "dimension", "too_large", "timeout", "engine", "storage", "space"}, "description": "Why it was refused. Only for people who may change the artifact."},
+			"reason": map[string]any{"type": "string", "enum": []string{"unreadable", "incomplete", "dimension", "too_large", "timeout", "engine", "server", "storage", "space"}, "description": "Why it was refused. Only for people who may change the artifact."},
 			"dimensions": map[string]any{"type": "array", "maxItems": 5, "description": "The first dimensions the PDF would show with another number. Only for people who may change the artifact.", "items": object(map[string]any{
 				"kind": map[string]any{"type": "string", "enum": []string{"length", "angle", "diameter", "radius", "ordinate"}}, "value": str("The number or text in the file; angles in degrees."), "layer": str("Layer of the dimension."),
 			}, "kind", "value")},

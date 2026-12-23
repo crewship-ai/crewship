@@ -1,7 +1,8 @@
 "use client"
 
 import { useCallback, useRef } from "react"
-import { usePathname, useRouter } from "next/navigation"
+import { usePathname } from "next/navigation"
+import { useGuardedRouter as useRouter } from "@/hooks/use-navigation-guard"
 import { toast } from "@/lib/toast"
 import { useRealtimeEvent } from "@/hooks/use-realtime"
 import { useWorkspace } from "@/hooks/use-workspace"

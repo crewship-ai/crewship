@@ -17,6 +17,9 @@ export function usePageWorkspace() {
   const switching = Boolean(requested && available && requested !== workspaceId)
 
   useEffect(() => {
+    // Switched by the person: the address already names the new workspace and the router is catching up.
+    const live = new URLSearchParams(window.location.search).get("workspace_id")
+    if (live !== null && live !== requested) return
     if (!loading && !error && !invalid && switching && requested) setWorkspaceId(requested)
   }, [loading, error, setWorkspaceId, invalid, switching, requested])
 

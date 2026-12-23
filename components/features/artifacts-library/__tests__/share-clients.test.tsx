@@ -359,16 +359,19 @@ describe("drawings", () => {
     expect(alert).toMatch(/Roof.*Still being prepared.*Cellar.*another number than the drawing.*Dimensions: length 4200 \(layer WALLS\)\./)
   })
 
-  it("waits for the drawing, reads its state again and only then can be approved", async () => {
+  it.each([
+    ["is made", { state: "pending" }, /still being prepared/],
+    ["can be made again", { state: "refused", reason: "server" }, /can’t be approved until every drawing/],
+  ])("waits until the drawing %s, reads its state again and only then can be approved", async (_name, first, said) => {
     vi.useFakeTimers({ shouldAdvanceTime: true })
     try {
       const offered = (state: object): Reply => [200, { current: CURRENT, shared: { ...OFFER, drawings: [{ ...drawing, ...state }] } }]
-      server["GET client-release"] = [offered({ state: "pending", unchecked_dimensions: 0, missing: {} }), offered({})]
+      server["GET client-release"] = [offered({ ...first, unchecked_dimensions: 0, missing: {} }), offered({})]
       show()
       fireEvent.click(await screen.findByRole("button", { name: "Review and approve" }))
       const approve = await screen.findByRole("button", { name: "Approve version 4" })
       expect(approve).toBeDisabled()
-      expect(screen.getByRole("status").textContent).toMatch(/still being prepared/)
+      expect(screen.getByRole("status").textContent).toMatch(said)
       fireEvent.click(box(/Your wishes/))
       await vi.advanceTimersByTimeAsync(4000)
       await waitFor(() => expect(approve).toBeEnabled())

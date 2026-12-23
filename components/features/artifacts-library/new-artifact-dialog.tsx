@@ -1,7 +1,7 @@
 "use client"
 
 import { useMemo, useRef, useState } from "react"
-import { useRouter } from "next/navigation"
+import { useGuardedRouter as useRouter } from "@/hooks/use-navigation-guard"
 import { useMutation, useQueryClient } from "@tanstack/react-query"
 import { Eye, FileSpreadsheet, Plus, Search, TriangleAlert } from "lucide-react"
 import { apiFetch } from "@/lib/api-fetch"

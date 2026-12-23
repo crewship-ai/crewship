@@ -1,0 +1,1 @@
+- **Leaving an open document inside Crewship keeps your work.** Back, a link, a search result or another workspace first saves a Word document or Sheet and gives the edit access back. A PDF, CAD or FigCraft file with unsaved changes asks before you leave.

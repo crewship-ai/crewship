@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -87,6 +88,10 @@ func (n *Native) Run(ctx context.Context, dir string, args []string, stdout, std
 	cmd.WaitDelay = 100 * time.Millisecond
 	cmd.Stdout, cmd.Stderr = stdout, stderr
 	if err = cmd.Run(); err != nil {
+		var exit *exec.ExitError
+		if ctx.Err() == nil && errors.As(err, &exit) && exit.Exited() {
+			return ErrRefused
+		}
 		return ErrFailed
 	}
 	return nil

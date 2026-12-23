@@ -159,14 +159,15 @@ it("lists every kind with something in it, a panel Page as an App, and keeps emp
   openAll()
   fireEvent.click(screen.getByRole("radio", { name: "Gallery" }))
   const cards = shelfCards()
-  expect(cards.map(card => within(card).getByRole("heading").textContent)).toEqual(["Pricing site", "Weekly report", "Partner brief", "Price model"])
-  expect(screen.getAllByRole("heading", { level: 2 }).map(node => node.textContent)).toEqual(expect.arrayContaining(["Artifacts 2", "Craft files 2"]))
+  expect(cards.map(card => within(card).getByRole("heading").textContent)).toEqual(["Pricing site", "Partner brief", "Price model", "Weekly report"])
+  // One list: pages and files are not split into two shelves.
+  expect(screen.getAllByRole("list", { name: "Artifacts" })).toHaveLength(1)
   expect(within(cards[0]).getByText("App")).toBeTruthy()
   expect(within(cards[0]).getByText("Shared v2")).toBeTruthy()
-  expect(within(cards[2]).getByText("Not shared")).toBeTruthy()
-  expect(within(cards[3]).queryByText(/shared/i)).toBeNull()
+  expect(within(cards[1]).getByText("Not shared")).toBeTruthy()
+  expect(within(cards[2]).queryByText(/shared/i)).toBeNull()
   // A Page of data panels is an App in the UI's words: neither "Page" nor "Dashboard" is a label.
-  expect(within(cards[1]).getByText("App")).toBeTruthy()
+  expect(within(cards[3]).getByText("App")).toBeTruthy()
   expect(screen.queryByText("Dashboard")).toBeNull()
   expect(screen.queryByText("Page")).toBeNull()
   expect(screen.queryByText("Calculator")).toBeNull()
@@ -292,8 +293,8 @@ it("opens on All artifacts (no Home): each artifact once, the row of kinds filte
   expect(screen.getByRole("table")).toBeTruthy()
   const menu = openNewMenu()
   fireEvent.click(within(menu).getByRole("button", { name: /All kinds/ }))
-  expect(within(screen.getByRole("region", { name: "Artifacts · live, versioned, agents help" })).getByRole("button", { name: "New App" })).toBeTruthy()
-  expect(within(screen.getByRole("region", { name: "Craft · files, one editor at a time" })).getByRole("button", { name: "New Word" })).toBeTruthy()
+  expect(within(screen.getByRole("region", { name: "All kinds" })).getByRole("button", { name: "New App" })).toBeTruthy()
+  expect(within(screen.getByRole("region", { name: "All kinds" })).getByRole("button", { name: "New Word" })).toBeTruthy()
   // What this workspace cannot make stays visible with the reason, never as a working entry.
   expect(within(menu).getByRole("button", { name: "New Sheet" })).toHaveAttribute("aria-disabled", "true")
   fireEvent.click(within(menu).getByRole("button", { name: "New Sheet" }))
@@ -757,7 +758,7 @@ it("each kind wears its colour and the gallery draws a thumbnail per kind", () =
   openAll()
   fireEvent.click(screen.getByRole("radio", { name: "Gallery" }))
   const thumbs = [...document.querySelectorAll("[data-thumb]")].map(node => node.getAttribute("data-thumb"))
-  expect(thumbs).toEqual(["app", "app", "word", "sheet"])
+  expect(thumbs).toEqual(["app", "word", "sheet", "app"])
 })
 
 it("selecting rows in the list opens the bulk bar with exactly those items", () => {
@@ -908,7 +909,7 @@ it("search finds a kind by its editor or file type, and Enter starts the first l
 it("N opens the dialog on the last kind and Shift+N opens every kind, never while typing", () => {
   renderLibrary()
   fireEvent.keyDown(window, { key: "N", shiftKey: true })
-  expect(within(screen.getByRole("dialog", { name: "New artifact menu" })).getByRole("group", { name: "Family" })).toBeTruthy()
+  expect(within(screen.getByRole("dialog", { name: "New artifact menu" })).getByRole("region", { name: "All kinds" })).toBeTruthy()
   fireEvent.keyDown(screen.getByRole("dialog", { name: "New artifact menu" }), { key: "Escape" })
   const search = screen.getAllByRole("textbox")[0]
   fireEvent.keyDown(search, { key: "n" })
@@ -927,7 +928,7 @@ it("the arrow toggles the menu, gives focus back on Escape, and Shift+N inside i
   const menu = screen.getByRole("dialog", { name: "New artifact menu" })
   // Shift+N on a row (not the search box) switches the open menu to every kind.
   fireEvent.keyDown(within(menu).getByRole("button", { name: "New App" }), { key: "N", shiftKey: true })
-  expect(within(menu).getByRole("group", { name: "Family" })).toBeTruthy()
+  expect(within(menu).getByRole("region", { name: "All kinds" })).toBeTruthy()
   // Ctrl+1 is the browser's, not a pinned kind.
   fireEvent.click(within(menu).getByRole("button", { name: "Back" }))
   fireEvent.keyDown(within(menu).getByRole("button", { name: "New App" }), { key: "1", ctrlKey: true })
@@ -954,7 +955,7 @@ it("a phone has one New artifact button, and it opens the menu with every kind",
 
 it("the guide over All artifacts shows one kind, promises nothing it cannot give, hides on Got it and comes back from the menu", () => {
   renderLibrary()
-  const name = "Two kinds of things live here"
+  const name = "Everything your crew makes"
   const guide = screen.getByRole("region", { name })
   expect(within(guide).getAllByRole("button").map(button => button.getAttribute("aria-label") ?? button.textContent)).toEqual(expect.arrayContaining(["Got it", "Show Apps, 2", "Show Word, 1", "Show Sheets, 1"]))
   // Nobody has a deck and nobody can make one here.
@@ -988,6 +989,12 @@ it("groups from the same menu as the order, and the layout names stay for a scre
   expect(within(screen.getByRole("radiogroup", { name: "View" })).getAllByRole("radio").map(radio => radio.getAttribute("aria-label"))).toEqual(["Gallery", "List", "Table"])
   pickOrder("Group by", "Kind")
   expect(screen.getAllByRole("heading", { level: 2 }).map(node => node.textContent)).toEqual(expect.arrayContaining([expect.stringMatching(/^Apps/), expect.stringMatching(/^Word/)]))
+})
+
+it.each(["pdfcraft", "cadcraft", "figcraft", "deckcraft"])("a card asks for the preview of a %s file when it can have one", app => {
+  state.pages = [wire({ slug: "model", name: "Model", artifact_kind: "file", native_craft_application: app, reach: ["owner"] })]
+  renderLibrary()
+  expect(document.querySelectorAll("[data-content-preview]")).toHaveLength(app === "deckcraft" ? 0 : 1)
 })
 
 it.each(["sheet", "project", "dashboard"].flatMap(kind => [[kind, ["role"], 0], [kind, ["role", "crew:ops"], 1], [kind, ["grant"], 1], [kind, ["owner"], 1], [kind, undefined, 1]] as const))("a card asks for the preview of a %s unless only the administrator's role reaches it: %s", (kind, reach, asked) => {

@@ -32,6 +32,16 @@ const pnpmDir = "node_modules/.pnpm";
 // Adding an entry requires citing where the declaration is observable and a
 // review note; versions not listed here fail hard.
 const EXCEPTIONS = {
+  // Native arm64 image build (2026-12-22): exact registry tarballs fetched,
+  // SHA-512 matched to pnpm-lock.yaml; like their x64 builds they ship no
+  // license file.
+  "@rolldown/binding-linux-arm64-gnu@1.5.1": "package.json declares MIT; exact locked tarball inspected, SHA-512 verified against pnpm-lock.yaml: https://registry.npmjs.org/@rolldown/binding-linux-arm64-gnu/-/binding-linux-arm64-gnu-1.5.1.tgz",
+  "@rolldown/binding-linux-arm64-musl@1.5.1": "package.json declares MIT; exact locked tarball inspected, SHA-512 verified against pnpm-lock.yaml: https://registry.npmjs.org/@rolldown/binding-linux-arm64-musl/-/binding-linux-arm64-musl-1.5.1.tgz",
+  "@napi-rs/canvas-linux-arm64-gnu@1.2.1": "package.json declares MIT; exact locked tarball inspected, SHA-512 verified against pnpm-lock.yaml: https://registry.npmjs.org/@napi-rs/canvas-linux-arm64-gnu/-/canvas-linux-arm64-gnu-1.2.1.tgz",
+  "@napi-rs/canvas-linux-arm64-musl@1.2.1": "package.json declares MIT; exact locked tarball inspected, SHA-512 verified against pnpm-lock.yaml: https://registry.npmjs.org/@napi-rs/canvas-linux-arm64-musl/-/canvas-linux-arm64-musl-1.2.1.tgz",
+  "@img/sharp-libvips-linux-arm64@1.3.5": "package.json declares LGPL-3.0-or-later; exact locked tarball inspected, SHA-512 verified against pnpm-lock.yaml: https://registry.npmjs.org/@img/sharp-libvips-linux-arm64/-/sharp-libvips-linux-arm64-1.3.5.tgz",
+  "@img/sharp-libvips-linuxmusl-arm64@1.3.5": "package.json declares LGPL-3.0-or-later; exact locked tarball inspected, SHA-512 verified against pnpm-lock.yaml: https://registry.npmjs.org/@img/sharp-libvips-linuxmusl-arm64/-/sharp-libvips-linuxmusl-arm64-1.3.5.tgz",
+  "@esbuild/linux-arm64@0.28.2": "package.json declares MIT; exact locked tarball inspected, SHA-512 verified against pnpm-lock.yaml: https://registry.npmjs.org/@esbuild/linux-arm64/-/linux-arm64-0.28.2.tgz",
   // Production dependency batch (2026-12-21): exact registry tarball
   // fetched, SHA-512 matched to pnpm-lock.yaml; it ships no license file.
   "@ai-sdk/provider-utils@5.0.97": "package.json declares Apache-2.0; exact locked tarball inspected, SHA-512 verified against pnpm-lock.yaml: https://registry.npmjs.org/@ai-sdk/provider-utils/-/provider-utils-5.0.97.tgz",

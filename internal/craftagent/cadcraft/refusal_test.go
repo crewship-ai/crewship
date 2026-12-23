@@ -32,3 +32,23 @@ func TestEngineRefusalRedactsRunDirectory(t *testing.T) {
 		t.Fatalf("unexpected engine message: %v", refusal.Detail)
 	}
 }
+
+type endingEngine struct {
+	registryEngine
+	err error
+}
+
+func (e endingEngine) Run(context.Context, string, []string, io.Writer, io.Writer) error {
+	return e.err
+}
+
+// How the run ended is for the host; the text an agent can get does not say it.
+func TestEngineFailureKeepsItsCause(t *testing.T) {
+	cause := fmt.Errorf("%w: /private/path", craftengine.ErrRefused)
+	engine := endingEngine{err: cause}
+	_, _, err := New(engine).run(t.Context(), engine, nil, nil)
+	var refusal *craftagent.Refusal
+	if !errors.As(err, &refusal) || refusal.Reason != craftagent.ReasonEngine || !errors.Is(err, craftengine.ErrRefused) || err.Error() != refusal.Error() {
+		t.Fatalf("%v", err)
+	}
+}

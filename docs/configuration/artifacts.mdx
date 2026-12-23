@@ -277,11 +277,19 @@ report `runtime` (`wasm-process` or `wasm`), `degraded: true` and a short
 engine on purpose (it is then not reported as degraded). A fallback is slower
 for large workbooks and cannot stop a stuck run.
 
+Without a worker process Crewship makes no previews of Word documents, PDFs and
+CAD drawings and no PDF of a drawing in an App, so a version with such a drawing
+cannot be approved for a client. Crewship tries to start the worker again every
+minute or two while such work waits. If it stays that way, let the server start
+its own executable and write to its temporary directory, or set
+`CREWSHIP_CRAFT_ENGINE_INPROCESS=1` to do this work in the server process.
+`crewship admin instance applications doctor <app>` shows the state and the reason.
+
 | Environment variable | Default | Effect |
 |---|---|---|
 | `CREWSHIP_CRAFT_COMPILE_CACHE` | On when the data directory is writable | Uses the private `craft-compile-cache` directory under the server data root to reuse compiled engine modules. Set to `0` to compile in each worker. |
 | `CREWSHIP_CRAFT_SAVED_VALUES` | On for engine digests explicitly verified to support it | Lets Sheet sessions open bytes already computed by this server's engine using their saved values. Browser uploads still use normal validation. Set to `0` to disable the optimization. |
-| `CREWSHIP_CONTENT_PREVIEWS` | On | Prepares small previews of Sheets for cards, in the background, one at a time: files up to 20 MB, at most 10 seconds each. Set to `0` to turn it off; cards then keep their icon. |
+| `CREWSHIP_CONTENT_PREVIEWS` | On | Prepares small previews of Sheets, Word documents, PDFs, CAD drawings and FigCraft designs for cards, in the background, one at a time: files up to 20 MB, at most 10 seconds each (30 seconds where the document's engine draws the page). A preview is made when a card first asks for it. One that failed for want of the server is made again when a card asks an hour later (a day later when it ran out of time twice); a file its engine refuses keeps the icon. Set to `0` to turn it off; cards then keep their icon. |
 | `CREWSHIP_SHEET_WORKBOOK` | Unset | Optional development and test assertion. Set to `1` to require a Sheet package whose manifest declares `document_format: workbook`. Startup fails if that package is unavailable. |
 
 #### Memory and time

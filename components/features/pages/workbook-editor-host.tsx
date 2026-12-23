@@ -53,9 +53,9 @@ export function editorFrameSupported(): boolean {
  * Creates the editor iframe with exactly `EDITOR_FRAME_ATTRIBUTES`, set as attributes (React
  * would drop the unknown boolean `credentialless`) and verified before `src` is assigned, so no
  * document ever loads in a frame without them. `onLoad` hears every load event, the first one
- * included. Returns null when the attributes did not stick.
+ * included; `onCodeArrival` as in `serveEditorCode`. Returns null when the attributes did not stick.
  */
-export function createEditorFrame(doc: Document, src: string, onLoad: () => void): HTMLIFrameElement | null {
+export function createEditorFrame(doc: Document, src: string, onLoad: () => void, onCodeArrival?: (arriving: boolean) => void): HTMLIFrameElement | null {
   const frame = doc.createElement("iframe")
   frame.setAttribute("sandbox", EDITOR_FRAME_ATTRIBUTES.sandbox)
   if (EDITOR_FRAME_ATTRIBUTES.credentialless) frame.setAttribute("credentialless", "")
@@ -69,7 +69,7 @@ export function createEditorFrame(doc: Document, src: string, onLoad: () => void
   if (!frame.hasAttribute("credentialless") || frame.getAttribute("referrerpolicy") !== "no-referrer") return null
   // Where the browser reflects it, the property must agree with the attribute.
   if ("credentialless" in frame && (frame as { credentialless?: unknown }).credentialless !== true) return null
-  serveEditorCode(frame, src)
+  serveEditorCode(frame, src, onCodeArrival)
   frame.src = src
   return frame
 }

@@ -163,6 +163,7 @@ var responseShapeContracts = []struct {
 	{name: "ChatArtifactReference", pointer: "/components/schemas/ChatArtifactReference", value: chatArtifactRef{}},
 	{name: "ContentPreview", pointer: "/components/schemas/ContentPreview", value: contentPreviewResponse{}},
 	{name: "ContentPreviewSheet", pointer: "/components/schemas/ContentPreviewSheet", value: contentpreview.Sheet{}},
+	{name: "ContentPreviewPicture", pointer: "/components/schemas/ContentPreviewPicture", value: contentpreview.Picture{}},
 	{name: "NativeCraftRenewal", pointer: "/components/schemas/NativeCraftRenewal", value: craftNativeRenewalResponse{}},
 	{name: "NativeCraftLease", pointer: "/components/schemas/NativeCraftLease", value: craftNativeLeaseResponse{}},
 	{name: "NativeCraftHolder", pointer: "/components/schemas/NativeCraftHolder", value: craftNativeHolderResponse{}},

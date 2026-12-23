@@ -86,7 +86,7 @@ function Drawn({ block, id }: { block: Exclude<AppBlock, { type: "invalid" }>; i
     case "drawing": return <Drawing block={block} id={id} />
     case "tasks": return <TaskList block={block} id={id} />
     case "form": return <FormView block={block} id={id} />
-    case "section": return <section aria-labelledby={block.title ? `${id}_title` : undefined}><BlockTitle id={id} title={block.title} /><Blocks blocks={block.blocks} /></section>
+    case "section": return <section aria-labelledby={block.title ? `${id}_title` : undefined}><BlockTitle id={id} title={block.title} info={block.info} /><Blocks blocks={block.blocks} /></section>
     case "columns": return <div className="app-columns" data-metrics={block.columns.every(column => column.blocks.every(item => item.type === "metric")) ? "" : undefined} style={{ "--app-columns": block.columns.map(column => `minmax(0, ${column.width ?? 1}fr)`).join(" ") } as CSSProperties}>
       {block.columns.map((column, index) => <Blocks key={index} blocks={column.blocks} />)}
     </div>

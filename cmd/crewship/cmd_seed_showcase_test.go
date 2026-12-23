@@ -81,6 +81,8 @@ type showcaseServer struct {
 	calls    []string
 	released map[string]string // slug -> generation
 	session  map[string]bool   // slug -> X-Craft-Session matched on release
+	// The first initialization takes this long: its editor is being prepared.
+	slowInitialize time.Duration
 }
 
 func newShowcaseServer(k showcaseKnobs) *showcaseServer {
@@ -213,6 +215,10 @@ func (s *showcaseServer) handler(t *testing.T) http.Handler {
 				panels := make([]any, p.panels)
 				reply(200, map[string]any{"slug": slug, "native_craft_application": p.native, "has_artifact_project": p.artifact, "panels": panels})
 			case r.Method == "POST" && tail == "craft/initialize":
+				if s.slowInitialize > 0 {
+					time.Sleep(s.slowInitialize)
+					s.slowInitialize = 0
+				}
 				if k.initializeStatus != 0 {
 					refuse(k.initializeStatus)
 					return
@@ -732,7 +738,7 @@ func TestShowcaseCatalogue_FilesExist(t *testing.T) {
 		"first-week", "crew-cost-plan", "cenova-nabidka", "crewship-on-one-page", "harbour-office-plan", "crewship-on-your-phone",
 		"meet-crewship-presentation",
 		"product-lamp", "shop-morning", "service-status", "client-report", "part-bracket", "month-close", "app-blocks", "showroom", "crew-watch",
-		"harbour-office", "crew-at-work", "meet-crewship",
+		"harbour-office", "crew-at-work", "crewship-explained", "meet-crewship",
 	}
 	var got []string
 	seen := map[string]bool{}
@@ -868,6 +874,25 @@ func TestSeedShowcase_SharesTheDocumentsItMade(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// A server that has just started prepares an editor during the first request
+// for it. That document is created and shared like the others.
+func TestSeedShowcase_WaitsForAnEditorBeingPrepared(t *testing.T) {
+	s := newShowcaseServer(showcaseKnobs{wordNative: true})
+	s.slowInitialize = 1500 * time.Millisecond
+	srv := httptest.NewServer(s.handler(t))
+	defer srv.Close()
+	client := cli.NewClient(srv.URL, "tok", showcaseTestWS).WithTimeout(time.Second)
+	var out bytes.Buffer
+	if stats, err := seedShowcase(t.Context(), client, &out); err != nil || stats.Incomplete != 0 {
+		t.Fatalf("%+v %v\n%s", stats, err, out.String())
+	}
+	for _, c := range seeddata.ShowcaseCrafts {
+		if c.Application == "wordcraft" && s.pages[c.Slug].shared == 0 {
+			t.Errorf("%s was not shared\n%s", c.Slug, out.String())
+		}
 	}
 }
 

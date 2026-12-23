@@ -96,7 +96,7 @@ func TestProcessCloseDuringPreparation(t *testing.T) {
 		t.Fatal(err)
 	}
 	prepared := make(chan error, 1)
-	go func() { prepared <- p.materialize() }()
+	go func() { prepared <- p.materialize(false) }()
 	<-loading
 	closed := make(chan error, 1)
 	go func() { closed <- p.Close(context.Background()) }()

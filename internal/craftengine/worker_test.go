@@ -202,19 +202,56 @@ func TestProcessEngineKillsARunawayGuestAtTheDeadline(t *testing.T) {
 	p := newTestProcess(t, wasiModule(spin, 1), Limits{Timeout: 300 * time.Millisecond})
 	started := time.Now()
 	err := p.Run(context.Background(), t.TempDir(), nil, &bytes.Buffer{}, &bytes.Buffer{})
-	if !errors.Is(err, ErrFailed) || time.Since(started) > 5*time.Second {
+	if !errors.Is(err, ErrFailed) || errors.Is(err, ErrRefused) || time.Since(started) > 5*time.Second {
 		t.Fatalf("%v after %s", err, time.Since(started))
 	}
 }
 
 func TestProcessEngineFailsOnANonZeroExitAndOnARefusedWrite(t *testing.T) {
 	p := newTestProcess(t, wasiModule(exitThree, 1), Limits{})
-	if err := p.Run(context.Background(), t.TempDir(), nil, &bytes.Buffer{}, &bytes.Buffer{}); !errors.Is(err, ErrFailed) {
+	if err := p.Run(context.Background(), t.TempDir(), nil, &bytes.Buffer{}, &bytes.Buffer{}); !errors.Is(err, ErrFailed) || !errors.Is(err, ErrRefused) {
 		t.Fatalf("exit 3: %v", err)
+	}
+	broken := newTestProcess(t, []byte("no module"), Limits{})
+	if err := broken.Run(context.Background(), t.TempDir(), nil, &bytes.Buffer{}, &bytes.Buffer{}); !errors.Is(err, ErrFailed) || errors.Is(err, ErrRefused) {
+		t.Fatalf("a module that does not compile: %v", err)
 	}
 	q := newTestProcess(t, wasiPrinting(strings.Repeat("x", 200)), Limits{})
 	if err := q.Run(context.Background(), t.TempDir(), nil, &refusingWriter{}, &bytes.Buffer{}); !errors.Is(err, ErrFailed) {
 		t.Fatalf("refused output: %v", err)
+	}
+}
+
+// A module that could not be read or written once is not lost until a restart:
+// a person's run tries again, work in the background waits.
+func TestProcessEngineRecoversFromAFailedLoad(t *testing.T) {
+	module := wasiPrinting("hello\n")
+	sum := sha256.Sum256(module)
+	loads := 0
+	p, err := NewProcess("gridcraft", hex.EncodeToString(sum[:]), os.Args[0], nil, func() ([]byte, error) {
+		if loads++; loads == 1 {
+			return nil, errors.New("disk")
+		}
+		return module, nil
+	}, Limits{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = p.Close(context.Background()) })
+	p.WithEnv("CRAFTENGINE_TEST_WORKER=1")
+	run := func(ctx context.Context) error { return p.Run(ctx, t.TempDir(), nil, io.Discard, io.Discard) }
+	for range 2 {
+		if err := errors.Join(p.Prepare(t.Context()), run(Background(t.Context()))); !errors.Is(err, ErrUnavailable) || loads != 1 {
+			t.Fatalf("in the background: %v after %d loads", err, loads)
+		}
+	}
+	for _, ctx := range []context.Context{t.Context(), Background(t.Context())} {
+		if err := run(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if loads != 2 {
+		t.Fatalf("%d loads", loads)
 	}
 }
 
@@ -372,10 +409,110 @@ func TestFallbackIsVisibleInStatusAndWarns(t *testing.T) {
 	}
 	// degraded from the start: the in-process engine, said so, warned at first use
 	var w2 []string
-	d, _ := NewDegraded(&stubEngine{}, "no worker binary", func(r string, _ error) { w2 = append(w2, r) })
+	d, _ := NewDegraded(&stubEngine{}, "no worker binary", nil, func(r string, _ error) { w2 = append(w2, r) })
 	_ = d.Run(context.Background(), t.TempDir(), nil, io.Discard, io.Discard)
 	if st := d.Status(); !st.Degraded || st.Reason != "no worker binary" || st.Runtime != "stub" || len(w2) != 1 || w2[0] != "no worker binary" {
 		t.Fatalf("degraded: %+v %v", st, w2)
+	}
+}
+
+// Work in the background never runs in the server's own process and does not
+// use up the tries of people's runs. It finds a worker that works again.
+func TestFallbackKeepsTheBackgroundInTheWorker(t *testing.T) {
+	worker, inProcess := &processStub{err: ErrUnavailable}, &stubEngine{}
+	warned := 0
+	f, err := NewFallback(worker, inProcess, func(string, error) { warned++ })
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := func(ctx context.Context) error { return f.Run(ctx, t.TempDir(), nil, io.Discard, io.Discard) }
+	for range maxPrimaryFailures + 1 {
+		if err := run(Background(t.Context())); !errors.Is(err, ErrUnavailable) {
+			t.Fatal(err)
+		}
+	}
+	if inProcess.calls != 0 || warned != 0 || f.Status().Degraded {
+		t.Fatalf("%d runs in the process, %d warnings, %+v", inProcess.calls, warned, f.Status())
+	}
+	// People have used up their tries.
+	clock := time.Now()
+	f.now = func() time.Time { return clock }
+	for range maxPrimaryFailures {
+		if err := run(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		clock = clock.Add(24 * time.Hour)
+	}
+	worker.err = nil
+	calls := worker.calls
+	if err := run(t.Context()); err != nil || worker.calls != calls {
+		t.Fatalf("not given up: %v", err)
+	}
+	if err := errors.Join(f.Prepare(Background(t.Context())), run(Background(t.Context())), run(t.Context())); err != nil || worker.calls != calls+2 || f.Status().Degraded {
+		t.Fatalf("a worker that works again: %v, %d calls, %+v", err, worker.calls-calls, f.Status())
+	}
+	served := inProcess.calls
+	d, err := NewDegraded(inProcess, "no worker binary", nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, err := range []error{d.Prepare(Background(t.Context())), d.Run(Background(t.Context()), t.TempDir(), nil, io.Discard, io.Discard)} {
+		if !errors.Is(err, ErrUnavailable) || inProcess.calls != served {
+			t.Fatalf("without a worker: %v", err)
+		}
+	}
+}
+
+// A server that could not start a worker when it started gets one later, from
+// work in the background, and people use it from then on.
+func TestDegradedGetsAWorkerLater(t *testing.T) {
+	worker, inProcess := &processStub{}, &stubEngine{}
+	var made Engine
+	starts := 0
+	f, err := NewDegraded(inProcess, "slow start", func(context.Context) (Engine, error) {
+		if starts++; made == nil {
+			return nil, ErrUnavailable
+		}
+		return made, nil
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	clock := time.Now()
+	f.now = func() time.Time { return clock }
+	background := func(want int) error {
+		t.Helper()
+		err := errors.Join(f.Prepare(Background(t.Context())), f.Run(Background(t.Context()), t.TempDir(), nil, io.Discard, io.Discard))
+		if starts != want {
+			t.Fatalf("%d starts, want %d", starts, want)
+		}
+		return err
+	}
+	if err := background(0); !errors.Is(err, ErrUnavailable) {
+		t.Fatal(err)
+	}
+	clock = clock.Add(2 * primaryPause)
+	if err := background(1); !errors.Is(err, ErrUnavailable) || !f.Status().Degraded {
+		t.Fatal(err)
+	}
+	// People do not wait for a start.
+	clock = clock.Add(2 * primaryPause)
+	if err := f.Run(t.Context(), t.TempDir(), nil, io.Discard, io.Discard); err != nil || starts != 1 || inProcess.calls != 1 {
+		t.Fatalf("a person's run: %v, %d starts", err, starts)
+	}
+	made = &stubEngine{sha: strings.Repeat("9", 64)}
+	if err := background(2); !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("another engine: %v", err)
+	}
+	made, clock = worker, clock.Add(2*primaryPause)
+	if err := background(3); err != nil || worker.calls != 1 {
+		t.Fatalf("%v, %d calls", err, worker.calls)
+	}
+	if err := f.Run(t.Context(), t.TempDir(), nil, io.Discard, io.Discard); err != nil || worker.calls != 2 || inProcess.calls != 1 {
+		t.Fatalf("people after that: %v", err)
+	}
+	if st := f.Status(); st.Degraded || st.Reason != "" || st.Runtime != RuntimeProcess {
+		t.Fatalf("%+v", st)
 	}
 }
 

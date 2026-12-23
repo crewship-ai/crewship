@@ -718,6 +718,27 @@ class WorkflowContracts(unittest.TestCase):
             self.assertNotIn('if:', step)
             self.assertNotIn('continue-on-error:', step)
 
+    def test_customer_image_check_runs_on_every_image_build(self):
+        image = self.job(self.text('pr-image-build.yml'), 'build')
+        name = 'Run a Codex agent in the image as customers start it'
+        step = self.step(image, name)
+        self.assertIn('run: bash scripts/ci/smoke-customer-image.sh crewship:pr-build\n', step)
+        self.assertNotIn('if:', step)
+        self.assertNotIn('continue-on-error:', step)
+        self.assertGreater(image.index(name), image.index('smoke-managed-image.sh'))
+        self.assertGreater(image.index('Save BuildKit'), image.index(name))
+        self.assertIn("runs-on: ${{ inputs.platform == 'linux/arm64' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}\n", image)
+        caller = self.job(self.text('ci.yml'), 'image')
+        self.assertIn("""platform: ${{ fromJSON(needs.changes.outputs.full == 'true' && '["linux/amd64","linux/arm64"]' || '["linux/amd64"]') }}\n""", caller)
+        self.assertIn('platform: ${{ matrix.platform }}\n', caller)
+        script = (ROOT / 'scripts/ci/smoke-customer-image.sh').read_text()
+        self.assertIn('compose=(docker compose -f "$root/docker/docker-compose.prod.yml")\n', script)
+        # The App is opened in a browser on x86_64, so the browser is installed there first.
+        browser = image.index('uses: ./.github/actions/setup-playwright-browser\n        if: env.PLATFORM == \'linux/amd64\'\n')
+        self.assertGreater(browser, image.index('uses: ./.github/actions/setup-node-pnpm\n        if: env.PLATFORM == \'linux/amd64\'\n'))
+        self.assertGreater(image.index(name), browser)
+        self.assertIn('if [[ $(uname -m) == x86_64 ]]; then\n  CUSTOMER_IMAGE_PASSWORD=$password node "$here/customer-image/app.mjs"', script)
+
     def test_image_build_is_native_and_cross_compiles(self):
         dockerfile = (ROOT / 'Dockerfile').read_text()
         self.assertIn('FROM --platform=$BUILDPLATFORM node:', dockerfile)
@@ -1109,7 +1130,9 @@ class WorkflowContracts(unittest.TestCase):
         for package, tag, names in [
             ('./internal/api', 'real_gridcraft_engine', ['TestHostedGridcraft' + suffix for suffix in (
                 'NativeMCP', 'MCPWriteTransaction', 'MCPReplaceTransaction', 'MCPClearTransaction',
-                'WritesNumericInputsToExistingRow', 'StructuralRoundTrip', 'ChartOnNewSheet', 'WorkerBudgetReal')]),
+                'WritesNumericInputsToExistingRow', 'StructuralRoundTrip', 'ChartOnNewSheet', 'WorkerBudgetReal',
+                'AgentSaveAfterRecalculation')]),
+            ('./internal/craftsession', 'real_craft_engines', ['TestRecalculateRealEngine']),
             ('./internal/server', 'real_craft_engines', ['TestCraftWASIDiscovery']),
             ('./internal/craftagent/pdfcraft', 'real_craft_engines', ['TestRealEngine']),
         ]:
@@ -1117,6 +1140,10 @@ class WorkflowContracts(unittest.TestCase):
             self.assertEqual(cmd[cmd.index('-tags') + 1], tag)
             for name in names:
                 self.assertRegex(name, cmd[cmd.index('-run') + 1])
+                # go test passes when -run selects nothing, so the test has to exist under this tag.
+                source, = [p.read_text() for p in (ROOT / package).glob('*_test.go')
+                           if f'func {name}(' in p.read_text()]
+                self.assertRegex(source, r'^//go:build .*\b' + tag)
         # Include every adapter scenario, including TestEveryWriteToolKeepsTheRestOfARichDocument.
         for package in ('cadcraft', 'figcraft', 'wordcraft', 'wordcraft/wordcrafttest'):
             cmd, = [c for c in commands if './internal/craftagent/' + package in c]

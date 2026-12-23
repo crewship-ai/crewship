@@ -73,6 +73,8 @@ func clientDrawingProblem(d clientDrawing) string {
 		return "is too large. Simplify the drawing, or attach a PDF."
 	case drawingTimeout:
 		return "took too long to prepare. Simplify the drawing, or attach a PDF."
+	case drawingServer:
+		return "can't be prepared by the server right now. It keeps trying. Try again later, or attach a PDF."
 	case drawingStorage:
 		return "could not be read on the server. Attach the file again."
 	case drawingSpace:

@@ -10,15 +10,19 @@ import type { ArtifactFile } from "@/components/features/chat/artifact-context/p
 export interface SheetPreview { sheet: string; rows: string[][] }
 /** The page an App opens on, its stylesheets and its pictures (base64). Markup as data: only the viewer's sandbox draws it. */
 export interface AppPagePreview { entrypoint: string; files: ArtifactFile[]; images: { path: string; media_type: string; content: string; /** The original's size, when this is a smaller copy. */ width?: number; height?: number }[]; /** The rows of an App made of blocks. */ data?: DashboardCollection[] }
+/** One page of a document as a small picture (base64). */
+export interface PicturePreview { kind: "word" | "pdf" | "cad" | "fig"; src: string }
 export type ContentPreview =
   | { state: "ready"; sheet: SheetPreview }
   | { state: "ready"; page: AppPagePreview }
+  | { state: "ready"; picture: PicturePreview }
   | { state: "pending"; retryAfterMs: number }
   /** Nothing to draw: this kind has no preview, or the file could not be read. */
   | { state: "none"; /** What the server found instead of an App, when the catalog could not tell. */ kind?: "slides" }
 
-/** A preview still being made after this many answers is left for the next visit. */
-const MAX_ANSWERS = 10
+/** A preview still being made after this many answers shows the icon, and is asked for at a slower pace. */
+const QUICK_ANSWERS = 10
+const SLOW_MS = 30_000
 /** How often a card on the screen confirms that its reader may still see it. */
 const RECHECK_MS = 60_000
 /** An App's page can weigh megabytes, so it is confirmed less often; a change of access still asks at once. */
@@ -27,6 +31,7 @@ const RECHECK_PAGE_MS = 5 * RECHECK_MS
 const RETRY_MS = 5000
 
 const PICTURE = /^image\/(?:png|jpeg|gif|webp)$/
+const PICTURE_KINDS = ["word", "pdf", "cad", "fig"] as const
 const BASE64 = /^[A-Za-z0-9+/]*={0,2}$/
 
 function parseAppPage(body: Record<string, unknown>): AppPagePreview | null {
@@ -53,6 +58,13 @@ export function parseContentPreview(value: unknown): ContentPreview {
   if (answer.state === "ready" && answer.kind === "app") {
     const page = parseAppPage(body)
     return page ? { state: "ready", page } : { state: "none" }
+  }
+  const drawn = PICTURE_KINDS.find(kind => kind === answer.kind)
+  if (answer.state === "ready" && drawn) {
+    const { media_type, content } = body
+    return media_type === "image/jpeg" && typeof content === "string" && content !== "" && BASE64.test(content)
+      ? { state: "ready", picture: { kind: drawn, src: `data:image/jpeg;base64,${content}` } }
+      : { state: "none" }
   }
   if (answer.state !== "ready" || answer.kind !== "sheet" || !Array.isArray(body.rows) || body.rows.length === 0) return { state: "none" }
   if (!body.rows.every(row => Array.isArray(row) && row.every(cell => typeof cell === "string"))) return { state: "none" }
@@ -95,7 +107,8 @@ export function useContentPreview(workspaceId: string, pageRef: string, revision
     refetchInterval: ({ state }) => {
       if (state.status === "error") return state.error instanceof PreviewRefused ? false : state.errorUpdateCount > 1 ? RECHECK_MS : RETRY_MS
       if (state.data?.state === "ready") return "page" in state.data ? RECHECK_PAGE_MS : RECHECK_MS
-      return state.data?.state === "pending" && state.data.answers < MAX_ANSWERS ? state.data.retryAfterMs : false
+      if (state.data?.state !== "pending") return false
+      return state.data.answers < QUICK_ANSWERS ? state.data.retryAfterMs : Math.max(SLOW_MS, state.data.retryAfterMs)
     },
     refetchIntervalInBackground: false,
   })
@@ -107,6 +120,6 @@ export function useContentPreview(workspaceId: string, pageRef: string, revision
   })
   useRealtimeEventSafe("realtime.reconnected", () => void refetch())
   // An error is "none" too, so earlier content does not stay on the screen.
-  const none = query.isError || query.data?.state === "pending" && query.data.answers >= MAX_ANSWERS
+  const none = query.isError || query.data?.state === "pending" && query.data.answers >= QUICK_ANSWERS
   return none ? { state: "none" } : query.data
 }

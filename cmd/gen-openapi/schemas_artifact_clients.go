@@ -52,7 +52,7 @@ func artifactClientsSchemaCatalog() (map[string]DomainSchema, map[string]any) {
 	drawing := object(map[string]any{
 		"path": described(text(), "The attached DXF."), "title": described(text(), "What the App calls it. Not set in the approved release."),
 		"state":  described(oneOf("pending", "ready", "refused", "unavailable"), "Only a ready one can be approved. unavailable means that the server has no CAD application."),
-		"reason": described(oneOf("unreadable", "incomplete", "dimension", "too_large", "timeout", "engine", "storage", "space"), "Why it was refused."),
+		"reason": described(oneOf("unreadable", "incomplete", "dimension", "too_large", "timeout", "engine", "server", "storage", "space"), "Why it was refused."),
 		"dimensions": map[string]any{"type": "array", "maxItems": 5, "description": "The first dimensions the PDF would show with another number.", "items": object(map[string]any{
 			"kind": oneOf("length", "angle", "diameter", "radius", "ordinate"), "value": text(), "layer": text(),
 		}, "kind", "value")},

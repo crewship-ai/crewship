@@ -30,7 +30,7 @@ The scripts in `source/` need Python with `ezdxf`, `numpy`, `openpyxl`,
 | Script | Makes |
 | --- | --- |
 | `apps.py <app dir>` | `app.json`, `dashboard.json` and the rows of Meet Crewship, Crew at work and Harbour office |
-| `kits.py <app dir>` | the same for the other Apps |
+| `kits.py <app dir>` | the same for the other Apps; what Crewship, explained says must match `docs/features.mdx` |
 | `models.mjs <checkout with node_modules> <showcase dir>` | their 3D models and product pictures, from `models.html` |
 | `logo.mjs <checkout with node_modules> <showcase dir>` | the Crewship logo as pictures; every sample shows it |
 | `bracket.py <showcase dir>` | the drawing of the motor bracket |

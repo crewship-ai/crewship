@@ -1,5 +1,5 @@
 import {webcrypto} from 'node:crypto'
-import {render,screen,waitFor,act} from '@testing-library/react'
+import {render,screen,waitFor,act,fireEvent} from '@testing-library/react'
 import {afterEach,beforeEach,expect,it,vi} from 'vitest'
 import {NativeCraftPreview} from '../native-craft-preview'
 const m=vi.hoisted(()=>({frames:true,confirmed:vi.fn(),read:vi.fn(),port:vi.fn(),privacy:vi.fn(),unregister:vi.fn(),handlers:new Map<string,Array<(event:{type:string;payload:Record<string,unknown>})=>void>>()}))
@@ -147,4 +147,14 @@ it('reads again at once when presence names a newer version',async()=>{
  m.read.mockResolvedValue({...snapshot(),version:'3'})
  mounted.rerender(<NativeCraftPreview humanId="h" workspaceId="w" pageId="p" revision="/3"/>)
  await screen.findByText('Shared preview · version 3')
+})
+
+it('says that nothing is shared yet instead of showing a failure, and checks again on request',async()=>{
+ const {NativePreviewError}=await import('@/lib/mooring/native-preview-client')
+ m.read.mockClear().mockRejectedValue(Object.assign(new (NativePreviewError as unknown as new()=>Error)(),{status:404}))
+ render(<NativeCraftPreview humanId="h" workspaceId="w" pageId="p"/>)
+ expect(await screen.findByRole('heading',{name:'Nothing is shared here yet'})).toBeInTheDocument()
+ expect(screen.queryByRole('alert')).toBeNull()
+ fireEvent.click(screen.getByRole('button',{name:'Check again'}))
+ await waitFor(()=>expect(m.read).toHaveBeenCalledTimes(2))
 })

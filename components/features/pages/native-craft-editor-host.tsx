@@ -26,6 +26,7 @@ import {openJournalWithRetry} from "@/lib/mooring/native-journal-open"
 import {openNativeDraftJournal,peekNativeRecovery,validNativeVersion,type NativeDraft,type NativeDraftJournal,nativeDraftDigest,recoveryIndex,type NativeRecoveryEntry as NativeRecovery} from "@/lib/mooring/native-draft"
 import {createSingleEditorSave,type NativeRefusedPart,type NativeSaveState} from "@/lib/mooring/single-editor-save"
 import {confirmNativeRead,verifyNativeReadLoss} from "@/lib/mooring/native-read-loss"
+import {EDITOR_CODE_ARRIVAL_MS} from "@/lib/mooring/editor-code"
 import {NATIVE_ADMISSION_DEADLINE_MS,NATIVE_DETECTION_BOUND_MS,NATIVE_REAUTHORIZE_INTERVAL_MS} from "@/lib/mooring/native-revocation-bounds"
 import {createEditorFrame,editorFrameSupported} from "./workbook-editor-host"
 import {EDITOR_BROWSER_REQUIREMENT,EditorBrowserUnsupportedError} from "@/lib/mooring/editor-browser"
@@ -892,7 +893,9 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
    const admission=client,admittedSession=sessionId
    const abort=new AbortController();let r:Runtime|undefined
    const liveMount=()=>Boolean(r&&live(r)&&!authSuspended&&client===admission&&sessionId===admittedSession)
-   const frame=createEditorFrame(document,src,()=>r?.port.loaded())
+   // Set once the startup deadlines below run.
+   let codeArrival:(arriving:boolean)=>void=()=>{}
+   const frame=createEditorFrame(document,src,()=>r?.port.loaded(),arriving=>codeArrival(arriving))
    if(!frame)throw Error('isolated_editor_unavailable')
    // The sandbox gives the editor an opaque origin; delegate writes explicitly while
    // editororigin's response policy continues to deny clipboard reads.
@@ -914,8 +917,17 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
    const budget=nativeOpenBudget(snapshot.bytes.byteLength,file?'file':'native')
    if(file||budget.stepMs>NATIVE_IMPORT_STEP_MS)stretchAdmissionDeadline(budget.totalMs+10000)
    if(file?snapshot.bytes.byteLength>=2*1024*1024:budget.stepMs>NATIVE_IMPORT_STEP_MS)setLargeOpen(snapshot.applicationId==='gridcraft'?'workbook':'document')
-   const timer=setTimeout(()=>{reject(Error('native_bootstrap_timeout'));if(liveMount())stop('The editor did not connect safely. The draft was not marked as saved. Reload the page to try again.')},20000)
-   const totalTimer=setTimeout(()=>{reject(Error('native_startup_deadline'));if(liveMount())stop('The document cannot be opened safely. Opening timed out; reload the page to try again.')},budget.totalMs)
+   let timer:ReturnType<typeof setTimeout>|undefined,totalTimer:ReturnType<typeof setTimeout>|undefined
+   const notConnected=()=>{reject(Error('native_bootstrap_timeout'));if(liveMount())stop('The editor did not connect safely. The draft was not marked as saved. Reload the page to try again.')}
+   const startClocks=()=>{clearTimeout(timer);clearTimeout(totalTimer);timer=setTimeout(notConnected,20000);totalTimer=setTimeout(tookTooLong,budget.totalMs)}
+   const tookTooLong=()=>{reject(Error('native_startup_deadline'));if(liveMount())stop('The document cannot be opened safely. Opening timed out; reload the page to try again.')}
+   startClocks()
+   // While the editor's code downloads, only its own bound runs; the clocks start again after it.
+   codeArrival=arriving=>{
+    if(abort.signal.aborted||!r||r.ready)return
+    if(!arriving){startClocks();stretchAdmissionDeadline(budget.totalMs+10000);return}
+    clearTimeout(timer);clearTimeout(totalTimer);timer=setTimeout(notConnected,EDITOR_CODE_ARRIVAL_MS);stretchAdmissionDeadline(EDITOR_CODE_ARRIVAL_MS+10000)
+   }
    const canceled=()=>reject(Error('native_startup_canceled'))
    abort.signal.addEventListener('abort',canceled,{once:true})
    // A page opened on another origin than the configured editor origin has the frame
@@ -930,7 +942,7 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
     stop(message)
    }
    document.addEventListener('securitypolicyviolation',onViolation)
-   const finish=()=>{setLargeOpen(undefined);clearTimeout(timer);clearTimeout(totalTimer);abort.signal.removeEventListener('abort',canceled);document.removeEventListener('securitypolicyviolation',onViolation)}
+   const finish=()=>{codeArrival=()=>{};setLargeOpen(undefined);clearTimeout(timer);clearTimeout(totalTimer);abort.signal.removeEventListener('abort',canceled);document.removeEventListener('securitypolicyviolation',onViolation)}
    ready.then(finish,finish)
    let port:NativeEditorPort
    try{port=(file?(o:Parameters<typeof createNativeEditorPort>[0])=>createGridcraftNativePort({...o,fileName:file.fileName,refreshManualCapture:realtimeSheet,saveTimeoutMs:budget.stepMs,onCalculated(){if(liveMount())setOpenedFile(f=>f?{...f,calculated:true}:f)},onOpened(opened){if(!liveMount())return;const known:typeof fidelity.current={warnings:opened.warnings.length,accepted:false};fidelity.current=known;setOpenedFile(opened)

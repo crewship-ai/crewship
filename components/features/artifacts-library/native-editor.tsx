@@ -11,6 +11,7 @@ import { NativeCraftEditorHost, type NativeCraftHandBack, type NativeCraftHostSt
 import type { PlaceLease } from "@/components/features/pages/native-craft-lease-bar"
 import { NativeCraftPreview } from "@/components/features/pages/native-craft-preview"
 import { FileCraftEditorHost } from "@/components/features/pages/file-craft-editor-host"
+import { DocumentLeaveGuard } from "@/components/features/pages/document-leave-guard"
 import { FileNeedsEdit } from "@/components/features/pages/file-needs-edit"
 import { craftApp, isCraftFileApp } from "@/lib/mooring/craft-apps"
 import { NativeCraftReaderHistory } from "@/components/features/pages/native-craft-reader-history"
@@ -121,14 +122,16 @@ export function ArtifactNativeEditor({ workspaceId, pageId, fallback, onStatus, 
   // A file application (PDF, CAD, FigCraft) has its own host: view only without the edit lease. It reports its
   // status and leave routine like Sheet and Word, and its confirmed saves through onSaved itself.
   const fileApp = availability?.scope === scope && isCraftFileApp(availability.application) ? availability.application! : null
-  if (fileApp && (state === "enabled" || state === "readonly" || state === "preview")) return <FileCraftEditorHost key={scope} workspaceId={workspaceId} pageId={pageId} applicationId={fileApp} fileName={fileName} onSaved={onSaved} onStatus={onStatus} leaveRef={leaveRef} />
+  if (fileApp && (state === "enabled" || state === "readonly" || state === "preview")) return <DocumentLeaveGuard key={scope} leaveRef={leaveRef}>{guard =>
+    <FileCraftEditorHost workspaceId={workspaceId} pageId={pageId} applicationId={fileApp} fileName={fileName} onSaved={onSaved} onStatus={next => { guard.onStatus(next); onStatus?.(next) }} leaveRef={guard.leaveRef} />}
+  </DocumentLeaveGuard>
   // With Comment there is no session to open the file in, and a file has no published preview.
   if (state === "preview" && isCraftFileApp(application)) return <FileNeedsEdit label={craftApp(application)!.label} />
   const history = (node: ReactNode) => inHistory(node, historyPresence)
   // The host's UI and draft journal are remounted for every person and document.
   if (state === "enabled") return <div data-testid="native-editor" className={editorHidden ? "flex flex-col" : "flex min-h-[520px] flex-1 flex-col overflow-hidden"}>
-    <NativeCraftEditorHost key={scope} workspaceId={workspaceId} pageId={pageId} humanId={humanId} enabled realtimeChatId={realtimeChatId} agentName={agentName} agentActive={agentActive} fileName={fileName}
-      placeHistory={history} placeAgentStart={asEditMode} onStatus={status} placeLease={placeLease} editorHidden={editorHidden} handBackRef={handBackRef} prepareLeaveRef={prepareLeaveRef} leaveRef={leaveRef} toolbar={toolbar} historyHref={historyHref} />
+    <DocumentLeaveGuard key={scope} leaveRef={leaveRef} off={Boolean(prepareLeaveRef)}>{guard => <NativeCraftEditorHost workspaceId={workspaceId} pageId={pageId} humanId={humanId} enabled realtimeChatId={realtimeChatId} agentName={agentName} agentActive={agentActive} fileName={fileName}
+      placeHistory={history} placeAgentStart={asEditMode} onStatus={next => { guard.onStatus(next); status(next) }} placeLease={placeLease} editorHidden={editorHidden} handBackRef={handBackRef} prepareLeaveRef={prepareLeaveRef} leaveRef={guard.leaveRef} toolbar={toolbar} historyHref={historyHref} />}</DocumentLeaveGuard>
   </div>
   if (state === "preview") return <div className="flex min-h-[520px] flex-1 flex-col overflow-hidden">
     <NativeCraftReaderHistory key={scope} humanId={humanId} workspaceId={workspaceId} pageId={pageId} embedded place={history} />

@@ -116,7 +116,7 @@ describe("<ChatClient> under Chat v5", () => {
     await listLoaded()
     fireEvent.click(screen.getByRole("button", { name: "New session with Morgan" }))
     expect(screen.getByTestId("new-chat-page").getAttribute("data-agent")).toBe("morgan")
-    expect(window.history.pushState).toHaveBeenCalledWith(null, "", "/chat?new=1&agent=morgan")
+    expect(window.history.pushState).toHaveBeenCalledWith(expect.objectContaining({ crewshipChatArrival: expect.any(String) }), "", "/chat?new=1&agent=morgan")
   })
 
   it("⇧⌘O and the header button open New chat for the agent on screen", async () => {

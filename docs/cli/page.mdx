@@ -385,17 +385,18 @@ crewship page preview budget-2026
 ```
 
 Backed by `GET /api/v1/pages/{slug}/preview`. Prints up to 12 rows and 6 columns
-from the top left of a Sheet's first visible worksheet, as text. You see the
-latest version if you may read it, otherwise the shared one.
+from the top left of a Sheet's first visible worksheet, as text. A Word
+document, PDF, CAD drawing or FigCraft design has a picture instead, a JPEG in
+`body.content` with `--format json`. You see the latest version if you may read it, otherwise the shared one.
 
 The server prepares a preview when it is first asked for. The command asks once
 and does not wait:
 
 | State | What it means |
 |---|---|
-| `ready` | The cells are printed. |
+| `ready` | The cells are printed, or the command says that the preview is not text. |
 | `pending` | The preview is being prepared. Run the command again in a few seconds. |
-| `unsupported` | There is no preview, for example because the page is not a Sheet. |
+| `unsupported` | There is no preview, for example because the application that draws it is not installed. |
 | `failed` | The preview could not be prepared from this version. |
 
 All four exit 0. `--format json` prints the server's response, and

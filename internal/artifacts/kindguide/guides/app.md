@@ -57,16 +57,13 @@ media_type}]}`. Paths are relative, unique and never leave the project.
   `{"file": "photos/a.jpg", "alt": "Harbour at dusk"}`, also in a hero; a
   picture that says nothing has `"decorative": true` instead of alt.
   `file`: file, title, description.
-- `model`: title, file, image, description. A 3D model people turn and zoom:
-  one GLB with everything inside, without Draco, meshopt or KTX2 compression, at
+- `model`: title, file, image, description. One GLB with everything inside, without Draco, meshopt or KTX2 compression, at
   most 1,000,000 triangles, textures up to 4096 px on a side. The image is a view
   of the same model, shown until it loads or if 3D fails; always give one. Convert
-  SKP, STEP, IFC or OBJ to GLB first; if not, say so. `422 model_refused`
-  says what to change.
+  SKP, STEP, IFC or OBJ to GLB first; if not, say so. `422 model_refused` says why.
 - `drawing`: `title`, `file` (a `.dxf` attached to this version), optional
   `description`. The server makes a black-and-white PDF of it, so readers need no
-  CAD, and the DXF can always be downloaded. The PDF takes a moment to make after
-  somebody first opens the block. Run `crewship page artifact files drawing
+  CAD, and the DXF can always be downloaded. Run `crewship page artifact files drawing
   <slug> <path>` to see its state. When it is `refused` or `unavailable`, attach
   a PDF exported from the CAD program and show it with a `file` block. Never
   convert a DWG yourself or guess dimensions.
@@ -89,6 +86,8 @@ media_type}]}`. Paths are relative, unique and never leave the project.
   is done when `done` has a row with its ID and the value `{"done": true}`.
   Keep the ID when you reword a task, and never clear `done` when you rewrite
   the list. Mark a task only when you did it or were told that it is done.
+- `info` on a metric, chart, table, cards, tasks or titled section: a note
+  behind a button, e.g. where data comes from.
 - `section` (title, blocks), `columns` (2 to 4, width 1 to 3) and `tabs`
   (`[{"id", "title", "blocks"}]`) hold other blocks, at most 3 deep.
 - A page for a customer, such as one garden, is one App per customer, because

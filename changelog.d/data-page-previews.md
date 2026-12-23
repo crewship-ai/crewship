@@ -1,0 +1,1 @@
+- **Pages with live panels show their content in the library.** Their cards draw the page's own numbers, tables and charts instead of a stock picture, with the same access rules as the page itself.

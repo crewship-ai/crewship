@@ -3,6 +3,7 @@
 import { useQuery } from "@tanstack/react-query"
 import { FileText } from "lucide-react"
 import { drawingPath, type DrawingBlock } from "@/lib/pages/app-kit/check"
+import { drawingMayCome } from "@/lib/pages/drawing-preview"
 import { FileRefused, useAppKit } from "./context"
 import { ReplaceFile } from "./replace-file"
 
@@ -19,7 +20,7 @@ export function Drawing({ block, id }: { block: DrawingBlock; id: string }) {
     queryKey: ["app-kit-drawing", source.place, source.edition, path, file ? file.sha256 : ""],
     enabled: Boolean(path),
     queryFn: ({ signal }) => source.readDrawing(path!, signal),
-    refetchInterval: ({ state }) => state.data?.state === "pending" ? Math.min(2000 + 1000 * state.dataUpdateCount, 15_000) : false,
+    refetchInterval: ({ state }) => state.data && drawingMayCome(state.data) ? Math.min(2000 + 1000 * state.dataUpdateCount, 15_000) : false,
     retry: (failures, error) => failures < 1 && !(error instanceof FileRefused), gcTime: 0, staleTime: Infinity, refetchOnWindowFocus: false,
   })
   const pdf = data?.state === "ready" ? data.pdf : undefined

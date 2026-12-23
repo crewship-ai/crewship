@@ -23,11 +23,11 @@ export type ColumnFormat = "text" | "number" | "percent" | "date" | "datetime"
 export interface HeroBlock { id: string; type: "hero"; title: string; subtitle?: string; image?: AppImage; align?: "left" | "center" }
 export interface HeadingBlock { id: string; type: "heading"; text: string; level: 1 | 2 | 3 }
 export interface TextBlock { id: string; type: "text"; content: { paragraph?: string; list?: string[] }[] }
-export interface MetricBlock { id: string; type: "metric"; label: string; source: { collection: string; document: string }; fields: { value: string; delta?: string; target?: string }; unit?: string; format?: "number" | "percent"; good?: "up" | "down" }
-export interface ChartBlock { id: string; type: "chart"; title: string; kind: "bar" | "line"; source: RowsSource; label: string; series: { field: string; name: string }[]; unit?: string }
-export interface TableBlock { id: string; type: "table"; title: string; source: RowsSource; columns: { field: string; label: string; format?: ColumnFormat; align?: "left" | "center" | "right" }[] }
+export interface MetricBlock { id: string; type: "metric"; label: string; info?: string; source: { collection: string; document: string }; fields: { value: string; delta?: string; target?: string }; unit?: string; format?: "number" | "percent"; good?: "up" | "down" }
+export interface ChartBlock { id: string; type: "chart"; title: string; info?: string; kind: "bar" | "line"; source: RowsSource; label: string; series: { field: string; name: string }[]; unit?: string }
+export interface TableBlock { id: string; type: "table"; title: string; info?: string; source: RowsSource; columns: { field: string; label: string; format?: ColumnFormat; align?: "left" | "center" | "right" }[] }
 /** `photos`: each card also shows the photos the server keeps beside its row. */
-export interface CardsBlock { id: string; type: "cards"; title?: string; source: RowsSource; fields: { title: string; date?: string; subtitle?: string; text?: string; image?: string; image_alt?: string; status?: string; state?: string }; photos?: boolean }
+export interface CardsBlock { id: string; type: "cards"; title?: string; info?: string; source: RowsSource; fields: { title: string; date?: string; subtitle?: string; text?: string; image?: string; image_alt?: string; status?: string; state?: string }; photos?: boolean }
 export interface GalleryBlock { id: string; type: "gallery"; title?: string; layout?: "grid" | "strip"; images?: AppImage[]; source?: RowsSource; fields?: { image: string; alt: string; caption?: string } }
 export interface FileBlock { id: string; type: "file"; file: string; title: string; description?: string }
 /** A 3D model (GLB). `image` is shown until it is loaded and where it cannot be drawn; one added from a device has none. */
@@ -35,12 +35,12 @@ export interface ModelBlock { id: string; type: "model"; title: string; file: st
 /** A DXF drawing. Readers see a PDF the server makes of it, and can always download the file. */
 export interface DrawingBlock { id: string; type: "drawing"; title: string; file: string; description?: string }
 /** Things to do from one collection. Whether each is done is a row of the same ID in another, `done`. */
-export interface TasksBlock { id: string; type: "tasks"; title: string; source: RowsSource; fields: { title: string; note?: string; due?: string }; done: string }
+export interface TasksBlock { id: string; type: "tasks"; title: string; info?: string; source: RowsSource; fields: { title: string; note?: string; due?: string }; done: string }
 export type FormKind = "text" | "long_text" | "number" | "date" | "choice" | "yes_no"
 export interface FormField { name: string; label: string; kind: FormKind; required?: boolean; options?: string[] }
 /** Either `collection`, where every entry is a row, or `answers: true`, where each person has one set of answers. */
 export interface FormBlock { id: string; type: "form"; title: string; collection?: string; answers?: boolean; fields: FormField[]; submit?: string; author?: boolean }
-export interface SectionBlock { id: string; type: "section"; title?: string; blocks: AppBlock[] }
+export interface SectionBlock { id: string; type: "section"; title?: string; info?: string; blocks: AppBlock[] }
 export interface ColumnsBlock { id: string; type: "columns"; columns: { width?: 1 | 2 | 3; blocks: AppBlock[] }[] }
 export interface TabsBlock { id: string; type: "tabs"; tabs: { id: string; title: string; blocks: AppBlock[] }[] }
 /** A block that does not pass. The rest of the App is drawn around it. */
@@ -218,6 +218,8 @@ class Checker {
       const { fields, children } = read(depth)
       this.object(at, value, [need("id", this.id), need("type", () => {}), ...fields])
       if (value.type === "form" && has(value, "collection") === (value.answers === true)) this.fail(at)
+      // It opens from a button beside the title.
+      if (has(value, "info") && !has(value, "title") && !has(value, "label")) this.fail(join(at, "title"))
       if (value.type === "gallery") {
         const own = has(value, "images"), source = has(value, "source")
         if (own === source || source !== has(value, "fields")) this.fail(at)
@@ -238,13 +240,13 @@ class Checker {
       if (part && (part.paragraph == null) === (part.list == null)) this.fail(at)
     }))] }),
     metric: () => ({ fields: [
-      need("label", this.text(80)),
+      need("label", this.text(80)), may("info", this.text(300)),
       need("source", this.fields(need("collection", this.collection), need("document", this.when(dashboardName)))),
       need("fields", this.dataFields(["value"], ["delta"], ["target"])),
       may("unit", this.text(16)), may("format", this.oneOf("number", "percent")), may("good", this.oneOf("up", "down")),
     ] }),
     chart: () => { const names = new Set<string>(); return { fields: [
-      need("title", this.text(120)), need("kind", this.oneOf("bar", "line")), need("source", this.rows(MAX.points)), need("label", this.field),
+      need("title", this.text(120)), may("info", this.text(300)), need("kind", this.oneOf("bar", "line")), need("source", this.rows(MAX.points)), need("label", this.field),
       need("series", this.list(1, 5, (at, value) => {
         const series = this.object(at, value, [need("field", this.field), need("name", this.text(60))])
         const name = typeof series?.name === "string" ? series.name.replace(HIDDEN_ENDS, "") : ""
@@ -253,12 +255,12 @@ class Checker {
       })), may("unit", this.text(16)),
     ] } },
     table: () => ({ fields: [
-      need("title", this.text(120)), need("source", this.rows(MAX.rows)),
+      need("title", this.text(120)), may("info", this.text(300)), need("source", this.rows(MAX.rows)),
       need("columns", this.list(1, 12, this.fields(need("field", this.field), need("label", this.text(60)),
         may("format", this.oneOf("text", "number", "percent", "date", "datetime")), may("align", this.oneOf("left", "center", "right"))))),
     ] }),
     cards: () => ({ fields: [
-      may("title", this.text(120)), need("source", this.rows(MAX.rows)),
+      may("title", this.text(120)), may("info", this.text(300)), need("source", this.rows(MAX.rows)),
       need("fields", this.dataFields(["title"], ["date"], ["subtitle"], ["text"], ["image", "image_alt"], ["image_alt", "image"], ["status"], ["state", "status"])), may("photos", this.flag),
     ] }),
     gallery: () => ({ fields: [
@@ -273,7 +275,7 @@ class Checker {
       need("title", this.text(120)), need("file", this.when(file => drawingPath(file) && !this.sources.has(file))), may("description", this.text(300)),
     ] }),
     tasks: () => ({ fields: [
-      need("title", this.text(120)), need("source", this.rows(MAX.rows)), need("fields", this.dataFields(["title"], ["note"], ["due"])), need("done", this.collection),
+      need("title", this.text(120)), may("info", this.text(300)), need("source", this.rows(MAX.rows)), need("fields", this.dataFields(["title"], ["note"], ["due"])), need("done", this.collection),
     ] }),
     form: () => { const names = new Set<string>(); return { fields: [
       need("title", this.text(120)), may("collection", this.collection), may("answers", this.flag),
@@ -297,7 +299,7 @@ class Checker {
     ] } },
     section: depth => {
       const blocks: AppBlock[] = []
-      return { fields: [may("title", this.text(120)), need("blocks", this.blockList(depth, blocks))], children: { blocks } }
+      return { fields: [may("title", this.text(120)), may("info", this.text(300)), need("blocks", this.blockList(depth, blocks))], children: { blocks } }
     },
     columns: depth => {
       const columns: Dict[] = []

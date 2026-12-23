@@ -1,0 +1,65 @@
+{
+  "base_version": 1,
+  "documents": [
+    {
+      "id": "r01",
+      "ifVersion": 0,
+      "value": {
+        "order": 1,
+        "name": "App",
+        "opens": "In any browser",
+        "text": "A page with numbers, charts, photos, 3D models and forms, like the one you are reading."
+      }
+    },
+    {
+      "id": "r02",
+      "ifVersion": 0,
+      "value": {
+        "order": 2,
+        "name": "Word",
+        "opens": "In its own editor",
+        "text": "Letters, contracts and minutes. Download them as a Word file."
+      }
+    },
+    {
+      "id": "r03",
+      "ifVersion": 0,
+      "value": {
+        "order": 3,
+        "name": "Sheet",
+        "opens": "In its own editor",
+        "text": "Tables with formulas that calculate. Download them as an Excel file."
+      }
+    },
+    {
+      "id": "r04",
+      "ifVersion": 0,
+      "value": {
+        "order": 4,
+        "name": "CAD",
+        "opens": "In its own editor",
+        "text": "Technical drawings in DXF."
+      }
+    },
+    {
+      "id": "r05",
+      "ifVersion": 0,
+      "value": {
+        "order": 5,
+        "name": "FigCraft",
+        "opens": "In its own editor",
+        "text": "Designs of screens, banners and brochures."
+      }
+    },
+    {
+      "id": "r06",
+      "ifVersion": 0,
+      "value": {
+        "order": 6,
+        "name": "Files",
+        "opens": "In chat, under Files",
+        "text": "Anything else an agent makes. Download it or open it if Crewship knows the type."
+      }
+    }
+  ]
+}

@@ -3,6 +3,7 @@ package craftengine
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"sync"
 	"sync/atomic"
@@ -33,17 +34,28 @@ type StatusReporter interface{ Status() RuntimeStatus }
 // A primary that could not run is tried again by a later run, after a pause
 // that doubles, and given up for good after maxPrimaryFailures in a row. Each
 // of these failures goes to warn with its cause, and Status keeps the facts.
+//
+// A run in the background (Background) is primary's or fails: nobody waits for
+// it, and it reads documents nobody has opened, so it stays out of the server's
+// own process. It tries primary each time, its caller pauses. A failure is not
+// counted, so it does not use up the tries of people's runs; a success shows
+// that primary works again, for them too.
+//
+// Without a primary (NewDegraded), work in the background also tries to get
+// one, after a pause; from then on everybody uses it.
 type Fallback struct {
-	primary, secondary Engine
-	warn               func(reason string, cause error)
-	now                func() time.Time
+	secondary Engine
+	warn      func(reason string, cause error)
+	now       func() time.Time
+	start     func(context.Context) (Engine, error) // makes primary; may be nil
 
 	mu       sync.Mutex
+	primary  Engine
 	last     string
 	reason   string
 	degraded bool
 	failures int       // of primary, in a row
-	retryAt  time.Time // when primary may be tried after a failure
+	retryAt  time.Time // when primary may be tried, or started, again
 	runs     atomic.Int64
 	warned   sync.Once
 }
@@ -62,14 +74,47 @@ func NewFallback(primary, secondary Engine, warn func(reason string, cause error
 }
 
 // NewDegraded is the in-process engine standing in for a worker that could not
-// be used at all (reason says why, generically); it warns on first use.
-func NewDegraded(secondary Engine, reason string, warn func(reason string, cause error)) (*Fallback, error) {
+// be used at all (reason says why, generically); it warns on first use. start,
+// if any, makes the worker's engine once it can be used: a server that is slow
+// when it starts must not stay without one until the next restart.
+func NewDegraded(secondary Engine, reason string, start func(context.Context) (Engine, error), warn func(reason string, cause error)) (*Fallback, error) {
 	f, err := NewFallback(nil, secondary, warn)
 	if err != nil {
 		return nil, err
 	}
 	f.degraded, f.reason = true, reason
+	f.start, f.retryAt = start, f.now().Add(primaryPause)
 	return f, nil
+}
+
+// worker is primary for a run in the background, started now if there is none
+// yet and its pause is over.
+func (f *Fallback) worker(ctx context.Context) (Engine, error) {
+	f.mu.Lock()
+	primary, start, now := f.primary, f.start, f.now()
+	try := primary == nil && start != nil && !now.Before(f.retryAt)
+	if try {
+		f.retryAt = now.Add(primaryPause) // one at a time
+	}
+	f.mu.Unlock()
+	if primary != nil {
+		return primary, nil
+	}
+	if !try {
+		return nil, fmt.Errorf("%w: no worker process", ErrUnavailable)
+	}
+	primary, err := start(ctx)
+	if err == nil && (primary == nil || primary.Application() != f.Application() || primary.SHA256() != f.SHA256()) {
+		err = errors.New("another engine")
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if err != nil {
+		f.retryAt = f.now().Add(primaryPause)
+		return nil, fmt.Errorf("%w: no worker process: %v", ErrUnavailable, err)
+	}
+	f.primary, f.degraded, f.reason, f.last = primary, false, "", ""
+	return primary, nil
 }
 
 func (f *Fallback) primaryIfAvailable() Engine {
@@ -160,7 +205,19 @@ func (f *Fallback) refused(failures int) (reason string, counted bool) {
 }
 
 func (f *Fallback) Run(ctx context.Context, dir string, args []string, stdout, stderr io.Writer) error {
-	if primary, failures := f.takePrimary(); primary != nil {
+	if inBackground(ctx) {
+		primary, err := f.worker(ctx)
+		if err != nil {
+			return err
+		}
+		err = primary.Run(ctx, dir, args, stdout, stderr)
+		if err == nil || errors.Is(err, ErrFailed) {
+			f.served()
+		}
+		return err
+	}
+	primary, failures := f.takePrimary()
+	if primary != nil {
 		err := primary.Run(ctx, dir, args, stdout, stderr)
 		if err == nil || !errors.Is(err, ErrUnavailable) || errors.Is(err, ErrFailed) {
 			f.served()
@@ -169,10 +226,10 @@ func (f *Fallback) Run(ctx context.Context, dir string, args []string, stdout, s
 		if reason, counted := f.refused(failures); counted && f.warn != nil {
 			f.warn(reason, err)
 		}
-	} else if f.primary == nil {
+	} else if reason := f.missing(); reason != "" {
 		f.warned.Do(func() {
 			if f.warn != nil {
-				f.warn(f.reason, nil)
+				f.warn(reason, nil)
 			}
 		})
 	}
@@ -183,12 +240,29 @@ func (f *Fallback) Run(ctx context.Context, dir string, args []string, stdout, s
 	return f.secondary.Run(ctx, dir, args, stdout, stderr)
 }
 
+// missing says why there is no primary, or nothing when there is one.
+func (f *Fallback) missing() string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.primary != nil {
+		return ""
+	}
+	return f.reason
+}
+
 // Prepare prepares the engine Run would use: the worker while it is available,
 // otherwise the in-process engine. The in-process engine is not compiled ahead
 // while the worker serves: that would hold a second compiled copy in the server
 // for a fallback that is rarely used. Logs name the runtime prepared.
 func (f *Fallback) Prepare(ctx context.Context) error {
-	if primary := f.primaryIfAvailable(); primary != nil {
+	primary := f.primaryIfAvailable()
+	if inBackground(ctx) {
+		var err error
+		if primary, err = f.worker(ctx); err != nil {
+			return err
+		}
+	}
+	if primary != nil {
 		if p, ok := primary.(Preparer); ok {
 			return p.Prepare(ctx)
 		}

@@ -141,5 +141,6 @@ var ShowcaseApps = []ShowcaseAppDef{
 	{"crew-watch", "What the crew watches", "app/crew-watch"},
 	{"harbour-office", "Harbour office", "app/harbour-office"},
 	{"crew-at-work", "Crew at work", "app/crew-at-work"},
+	{"crewship-explained", "Crewship, explained", "app/crewship-explained"},
 	{"meet-crewship", "Meet Crewship", "app/meet-crewship"},
 }

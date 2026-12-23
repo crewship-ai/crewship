@@ -8,10 +8,10 @@ beforeEach(() => { fetched.mockReset(); fetched.mockImplementation(async () => n
 afterEach(() => { vi.unstubAllGlobals() })
 
 /** A frame whose document asks like internal/editororigin/codecache.js. */
-function open(src: string, from?: object) {
+function open(src: string, from?: object, onArrival?: (arriving: boolean) => void) {
   // This DOM loads no frames; only the window's identity matters here.
   const frame = { contentWindow: {} } as HTMLIFrameElement
-  serveEditorCode(frame, src)
+  serveEditorCode(frame, src, onArrival)
   const { port1, port2 } = new MessageChannel()
   const answers: unknown[] = []
   port1.onmessage = event => { answers.push(event.data) }
@@ -35,6 +35,30 @@ describe("serveEditorCode", () => {
     ask(name)
     await vi.waitFor(() => expect(answers).toEqual([null]))
     expect(fetched).not.toHaveBeenCalled()
+  })
+
+  it("says while the code is on its way and once it is through", async () => {
+    let line!: ReadableStreamDefaultController<Uint8Array>
+    fetched.mockResolvedValue(new Response(new ReadableStream<Uint8Array>({ start(controller) { line = controller } })))
+    const arrival = vi.fn()
+    const { ask, answers } = open(bundle + "index.html", undefined, arrival)
+    ask("app_bg.wasm")
+    await vi.waitFor(() => expect(answers).toHaveLength(2))
+    const text = new Response(answers[1] as ReadableStream).text()
+    line.enqueue(new TextEncoder().encode("co"))
+    await settle()
+    expect(arrival.mock.calls).toEqual([[true]])
+    line.enqueue(new TextEncoder().encode("de"))
+    line.close()
+    expect(await text).toBe("code")
+    expect(arrival.mock.calls).toEqual([[true], [false]])
+  })
+
+  it("says the wait is over when the page cannot get the code", async () => {
+    fetched.mockResolvedValue(new Response("no", { status: 403 }))
+    const arrival = vi.fn()
+    open(bundle + "index.html", undefined, arrival).ask("app_bg.wasm")
+    await vi.waitFor(() => expect(arrival.mock.calls).toEqual([[true], [false]]))
   })
 
   it("tells the frame to download the file itself when the page cannot", async () => {
@@ -72,6 +96,23 @@ describe("prepareEditorCode", () => {
     prepareEditorCode(paths)
     await vi.waitFor(() => expect(fetched).toHaveBeenCalledTimes(3))
     expect(fetched.mock.calls.map(call => call[0])).toEqual(paths)
+  })
+
+  it("ends the download of an editor that is no longer wanted", async () => {
+    const [other, wanted] = ["other", "wanted"].map(name => `${bundle}${name}.wasm`)
+    let signal: AbortSignal | undefined
+    fetched.mockImplementationOnce((_path: string, init: RequestInit) => new Promise((_, reject) => { signal = init.signal ?? undefined; signal?.addEventListener("abort", () => reject(new Error("aborted"))) }))
+    // The list goes on without being stopped: the newer call alone decides what comes next.
+    prepareEditorCode([other, `${bundle}third.wasm`, wanted])
+    await settle()
+    prepareEditorCode([wanted])
+    await settle()
+    expect(signal?.aborted).toBe(true)
+    expect(fetched.mock.calls.map(call => call[0])).toEqual([other, wanted])
+    // Wanted again later: it starts anew.
+    prepareEditorCode([other])
+    await settle()
+    expect(fetched.mock.calls.map(call => call[0])).toEqual([other, wanted, other])
   })
 
   it("tries again after a refusal", async () => {

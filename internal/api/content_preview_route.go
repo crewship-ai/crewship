@@ -12,10 +12,11 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/crewship-ai/crewship/internal/artifacts"
 	"github.com/crewship-ai/crewship/internal/artifacts/appkit"
-	"github.com/crewship-ai/crewship/internal/contentpreview"
+	"github.com/crewship-ai/crewship/internal/craftapps"
 	"github.com/crewship-ai/crewship/internal/mooring"
 )
 
@@ -142,7 +143,7 @@ func holdsPreview(headers []string, tag string) bool {
 }
 
 // readContentPreview answers for one reader. A returned source is content
-// nobody has asked a preview of yet.
+// whose preview is to be made.
 func (d *craftNativeDocumentsHTTP) readContentPreview(ctx context.Context, tx *sql.Tx, workspaceID, slug string) (contentPreviewResponse, *contentPreviewSource, error) {
 	h := d.human.pages
 	out := contentPreviewResponse{State: "unsupported"}
@@ -224,8 +225,13 @@ func (d *craftNativeDocumentsHTTP) readContentPreview(ctx context.Context, tx *s
 		}
 		return h.appPreview(ctx, tx, workspaceID, rec.ID, latest)
 	}
-	if out.Kind != "sheet" || !d.human.enabled || d.previews == nil || !d.previews.enabled {
+	maker := d.previews.maker(out.Kind)
+	if maker == nil || rec.NativeCraftApplication != maker.app || !d.human.enabled {
 		return out, nil, nil
+	}
+	renderer, _ := d.previews.renderer(maker)
+	if renderer == "" {
+		return out, nil, nil // its application is not installed
 	}
 
 	var newest, version int64
@@ -238,20 +244,23 @@ func (d *craftNativeDocumentsHTTP) readContentPreview(ctx context.Context, tx *s
 	}
 	switch {
 	case version < 1 && latest:
-		return out, nil, nil // a Sheet without a first version
+		return out, nil, nil // a document without a first version
 	case version < 1:
 		return out, nil, sql.ErrNoRows // nothing is shared with this reader
 	}
-	out.Version, out.Renderer = strconv.FormatInt(version, 10), contentpreview.SheetRenderer
-	sha, err := sheetVersionSHA256(ctx, tx, workspaceID, rec.ID, version)
+	out.Version, out.Renderer = strconv.FormatInt(version, 10), renderer
+	sha, err := maker.versionSHA256(ctx, tx, workspaceID, rec.ID, version)
 	if err != nil || sha == "" {
 		return out, nil, err
 	}
 	var body string
-	err = tx.QueryRowContext(ctx, `SELECT state,body FROM content_previews WHERE workspace_id=? AND source_sha256=? AND renderer=?`, workspaceID, sha, contentpreview.SheetRenderer).Scan(&out.State, &body)
+	var again bool
+	failed, slow := contentPreviewSince(time.Now())
+	err = tx.QueryRowContext(ctx, `SELECT state,body,`+contentPreviewFailedHere+` FROM content_previews WHERE workspace_id=? AND source_sha256=? AND renderer=?`,
+		failed, slow, workspaceID, sha, renderer).Scan(&out.State, &body, &again)
 	var missing *contentPreviewSource
-	if errors.Is(err, sql.ErrNoRows) {
-		out.State, missing = "pending", &contentPreviewSource{workspaceID: workspaceID, pageID: rec.ID, sha256: sha}
+	if errors.Is(err, sql.ErrNoRows) || err == nil && again {
+		out.State, missing = "pending", &contentPreviewSource{workspaceID: workspaceID, pageID: rec.ID, sha256: sha, renderer: renderer}
 	} else if err != nil {
 		return out, nil, err
 	}
@@ -367,10 +376,16 @@ func (h *PageHandler) readAppPreviewImage(workspaceID string, image artifacts.At
 // contentPreviewKind is the outline a card draws when there is no content.
 func contentPreviewKind(ctx context.Context, tx *sql.Tx, workspaceID string, rec *pageRecord) (string, error) {
 	switch rec.NativeCraftApplication {
-	case "gridcraft":
+	case craftapps.Sheet:
 		return "sheet", nil
-	case "wordcraft":
+	case craftapps.Word:
 		return "word", nil
+	case craftapps.PDF:
+		return "pdf", nil
+	case craftapps.CAD:
+		return "cad", nil
+	case craftapps.Fig:
+		return "fig", nil
 	}
 	if rec.HasDocument || rec.HasSlides || rec.HasMooring || rec.HasCollaboration || rec.HasWorkbook {
 		return "other", nil

@@ -127,6 +127,10 @@ func (h *PageHandler) GetArtifactDrawing(w http.ResponseWriter, r *http.Request)
 	}
 	out.Version, out.Path = view.Version, name
 	if !reader.owner && !reader.editor && !reader.canWrite {
+		if out.Reason == drawingServer {
+			// It still comes, and a reader can do nothing but wait.
+			out.State, out.RetryAfterMS = "pending", artifactDrawingRetryAfterMS
+		}
 		out.Reason, out.Dimensions, out.Unchecked = "", nil, 0
 	}
 	writeJSON(w, http.StatusOK, out)
@@ -173,6 +177,11 @@ func (h *PageHandler) drawingState(ctx context.Context, q pageAuthQueryer, s dra
 			return out, err
 		}
 	case "pending":
+		if h.drawings.out() {
+			// The worker keeps trying; asking again later finds the drawing.
+			out.State, out.Reason = "refused", drawingServer
+			break
+		}
 		out.RetryAfterMS = artifactDrawingRetryAfterMS
 	case "refused":
 		if err := json.Unmarshal([]byte(detail), &out.Dimensions); err != nil {

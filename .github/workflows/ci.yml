@@ -162,7 +162,15 @@ jobs:
   image:
     needs: [changes]
     if: needs.changes.outputs.code == 'true'
+    # A Codex agent runs in the built image. arm64 joins with the full plan:
+    # always in the merge queue and on main, on a PR only when `full` is true.
+    strategy:
+      fail-fast: false
+      matrix:
+        platform: ${{ fromJSON(needs.changes.outputs.full == 'true' && '["linux/amd64","linux/arm64"]' || '["linux/amd64"]') }}
     uses: ./.github/workflows/pr-image-build.yml
+    with:
+      platform: ${{ matrix.platform }}
 
   # ── PR-light matrix (#4752) ──
   # `full` is false only on a pull_request that does not change CI control,
@@ -3193,8 +3201,8 @@ jobs:
           python3 scripts/ci/verify-retained-word.py "$CRAFT_GATE_RETAINED_WORD_DIR"
           go test -tags craftpackages -count=1 -timeout 10m -run '^TestReleaseCraftPackagesWordAgentProfiles$' -v ./internal/api/
       # Word and Sheet in one headed Chromium under xvfb, software WebGL.
-      - name: Browser gate (open, edit, save, reopen through the real host)
-        timeout-minutes: 15
+      - name: Browser gate (open, edit, save, reopen through the real host; then every demo sample)
+        timeout-minutes: 25
         env:
           CI: "1"
         run: bash scripts/ci/craft-package-gate.sh ./crewship build/craft-components/dist craft-gate-results

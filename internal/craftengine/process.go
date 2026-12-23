@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -36,13 +37,15 @@ type Process struct {
 	tempRoot    string
 	env         []string
 
-	once    sync.Once
-	dir     string
-	path    string
-	initErr error
-	slots   chan struct{}
-	mu      sync.Mutex
-	closed  bool
+	slots places
+	// mu guards what follows. dir and path do not change once path is set.
+	mu     sync.Mutex
+	dir    string
+	path   string
+	closed bool
+	// failed is why the module file could not be written, until retryAt.
+	failed  error
+	retryAt time.Time
 }
 
 // NewProcess prepares the engine. exe and exeArgs re-execute the program that
@@ -54,7 +57,7 @@ func NewProcess(application, sha256Hex, exe string, exeArgs []string, load func(
 		return nil, ErrUnavailable
 	}
 	limits = limits.resolved()
-	return &Process{application: application, sha: sha256Hex, exe: exe, exeArgs: append([]string(nil), exeArgs...), load: load, limits: limits, slots: make(chan struct{}, limits.Concurrency)}, nil
+	return &Process{application: application, sha: sha256Hex, exe: exe, exeArgs: append([]string(nil), exeArgs...), load: load, limits: limits, slots: newPlaces(limits.Concurrency)}, nil
 }
 
 // WithEnv adds environment entries to the worker (tests; production passes none).
@@ -68,38 +71,51 @@ func (p *Process) Runtime() string     { return RuntimeProcess }
 func (p *Process) SHA256() string      { return p.sha }
 func (p *Process) Root(string) string  { return GuestRoot }
 
-func (p *Process) materialize() error {
-	p.once.Do(func() {
-		p.mu.Lock()
-		defer p.mu.Unlock()
-		if p.closed {
-			p.initErr = ErrClosed
-			return
-		}
-		module, err := p.load()
-		if err != nil {
-			p.initErr = fmt.Errorf("%w: %v", ErrUnavailable, err)
-			return
-		}
-		if sum := sha256.Sum256(module); hex.EncodeToString(sum[:]) != p.sha {
-			p.initErr = fmt.Errorf("%w: module digest mismatch", ErrUnavailable)
-			return
-		}
-		dir, err := os.MkdirTemp(p.tempRoot, "crewship-craft-engine-")
-		if err != nil {
-			p.initErr = fmt.Errorf("%w: %v", ErrUnavailable, err)
-			return
-		}
-		path := filepath.Join(dir, "engine.wasm")
-		if err = os.WriteFile(path, module, 0o600); err != nil {
-			_ = os.RemoveAll(dir)
-			p.initErr = fmt.Errorf("%w: %v", ErrUnavailable, err)
-			return
-		}
-		p.dir, p.path = dir, path
-		p.load = nil
-	})
-	return p.initErr
+// modulePause is how long a module file that could not be written stays so for
+// work nobody waits for.
+const modulePause = time.Minute
+
+// materialize writes the module file unless it is there. After a failure a
+// person's run tries again at once, and work in the background after a pause:
+// on a full disk it would write the file over and over.
+func (p *Process) materialize(background bool) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.closed {
+		return ErrClosed
+	}
+	if p.path != "" {
+		return nil
+	}
+	if background && time.Now().Before(p.retryAt) {
+		return p.failed
+	}
+	if err := p.writeModule(); err != nil {
+		p.failed, p.retryAt = err, time.Now().Add(modulePause)
+		return err
+	}
+	return nil
+}
+
+func (p *Process) writeModule() error {
+	module, err := p.load()
+	if err != nil {
+		return fmt.Errorf("%w: %v", ErrUnavailable, err)
+	}
+	if sum := sha256.Sum256(module); hex.EncodeToString(sum[:]) != p.sha {
+		return fmt.Errorf("%w: module digest mismatch", ErrUnavailable)
+	}
+	dir, err := os.MkdirTemp(p.tempRoot, "crewship-craft-engine-")
+	if err != nil {
+		return fmt.Errorf("%w: %v", ErrUnavailable, err)
+	}
+	path := filepath.Join(dir, "engine.wasm")
+	if err = os.WriteFile(path, module, 0o600); err != nil {
+		_ = os.RemoveAll(dir)
+		return fmt.Errorf("%w: %v", ErrUnavailable, err)
+	}
+	p.dir, p.path, p.load = dir, path, nil
+	return nil
 }
 
 // killWriter stops the process the moment its output is refused (a limit), so
@@ -121,19 +137,20 @@ func (k *killWriter) Write(b []byte) (int, error) {
 // when the process ends or ctx or the run limit is reached, in which case the
 // process is killed. Output written to stdout and stderr is the engine's own.
 func (p *Process) Run(ctx context.Context, dir string, args []string, stdout, stderr io.Writer) error {
-	if err := p.materialize(); err != nil {
+	if err := p.materialize(inBackground(ctx)); err != nil {
 		return err
 	}
+	slots := p.slots.of(ctx)
 	select {
-	case p.slots <- struct{}{}:
+	case slots <- struct{}{}:
 	case <-ctx.Done():
 		return fmt.Errorf("%w: %v", ErrFailed, ctx.Err())
 	}
-	defer func() { <-p.slots }()
+	defer func() { <-slots }()
 	ctx, cancel := context.WithTimeout(ctx, p.limits.Timeout)
 	defer cancel()
 	full := append(append([]string{}, p.exeArgs...), "--app", p.application, "--module", p.path, "--sha", p.sha, "--dir", dir, "--mem", strconv.Itoa(p.limits.MemoryMiB))
-	full = append(append(full, workerCacheArgs(p.sha, p.path)...), "--args-stdin")
+	full = append(append(full, workerCacheArgs(p.sha, p.path)...), "--args-stdin", "--mark-refusal")
 	var input bytes.Buffer
 	if err := writeWorkerArgs(&input, args); err != nil {
 		return fmt.Errorf("%w: engine arguments: %v", ErrFailed, err)
@@ -160,10 +177,14 @@ func (p *Process) Run(ctx context.Context, dir string, args []string, stdout, st
 	go func() { done <- cmd.Wait() }()
 	select {
 	case err := <-done:
-		if err != nil {
-			return ErrFailed
+		var exit *exec.ExitError
+		switch {
+		case err == nil:
+			return nil
+		case errors.As(err, &exit) && exit.ExitCode() == workerExitRefused:
+			return ErrRefused
 		}
-		return nil
+		return ErrFailed
 	case <-ctx.Done():
 		kill()
 		<-done
@@ -176,7 +197,7 @@ func (p *Process) Run(ctx context.Context, dir string, args []string, stdout, st
 // Without an entry (no compile cache, or its compile failed) the module file is
 // ready but every worker compiles on its own: ErrNotCompiled says so.
 func (p *Process) Prepare(context.Context) error {
-	if err := p.materialize(); err != nil {
+	if err := p.materialize(true); err != nil {
 		return err
 	}
 	if workerCacheArgs(p.sha, p.path) == nil {

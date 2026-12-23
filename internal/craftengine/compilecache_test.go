@@ -89,7 +89,7 @@ func TestCompileCacheEntryIsVerifiedAndAChangedOneFallsBackSilently(t *testing.T
 	module := wasiPrinting("hello\n")
 	p := newTestProcess(t, module, Limits{})
 	runHello(t, p, "hello\n")
-	if err := p.materialize(); err != nil {
+	if err := p.materialize(false); err != nil {
 		t.Fatal(err)
 	}
 	entry, rel, hash, ok := activeCompileCache().entry(p.sha, p.path)

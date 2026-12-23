@@ -79,3 +79,14 @@ func TestPagePreviewCLIReportsARefusal(t *testing.T) {
 		t.Fatal("a 404 was accepted")
 	}
 }
+
+func TestPagePreviewCLIDoesNotPrintAPicture(t *testing.T) {
+	stubPagePreview(t, 200, `{"state":"ready","kind":"pdf","version":"4","body":{"media_type":"image/jpeg","content":"AAAA","width":4,"height":3}}`)
+	out, err := runPageCLI(t, "", "page", "preview", "budget", "--format", "table")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "version 4, is not text") || strings.Contains(out, "AAAA") || strings.Contains(out, "worksheet") {
+		t.Errorf("a picture: %s", out)
+	}
+}

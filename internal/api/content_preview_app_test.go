@@ -20,7 +20,7 @@ func newAppPreviewRig(t *testing.T) contentPreviewRig {
 	f, h, owner := craftNativeHTTPFixture(t)
 	mustExec(t, f.db, `DELETE FROM craft_native_documents WHERE page_id='native-page'`)
 	d := newCraftNativeDocumentsHTTP(h, nil)
-	d.previews = newContentPreviews(f.db, newTestLogger())
+	d.previews = newContentPreviews(f.db, newTestLogger(), nil)
 	h.pages.storagePath = t.TempDir()
 	rig := contentPreviewRig{f, d, owner}
 	rig.publish(t, 0, appFiles("shared"))

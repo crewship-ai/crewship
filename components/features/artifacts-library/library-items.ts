@@ -97,10 +97,9 @@ function craftApplicationOf(item: LibraryItem): CraftApplicationId | null {
   return (["pdfcraft", "cadcraft", "figcraft", "deckcraft"] as const).find(app => app === item.craftApp) ?? null
 }
 
-/** The applications of these items, the open one's first and then as listed. */
-export function craftApplicationsOf(items: readonly LibraryItem[], open: LibraryItem | null): CraftApplicationId[] {
-  const found = [...(open ? [open] : []), ...items].map(craftApplicationOf)
-  return [...new Set(found)].filter(app => app !== null)
+/** The applications of these items, in their order. */
+export function craftApplicationsOf(items: readonly LibraryItem[]): CraftApplicationId[] {
+  return [...new Set(items.map(craftApplicationOf))].filter(app => app !== null)
 }
 
 /** Legacy storage with nothing to open: no typed kind, no Craft, no deck, no panel. */

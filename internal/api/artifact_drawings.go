@@ -11,6 +11,7 @@ import (
 	"io"
 	"log/slog"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/crewship-ai/crewship/internal/artifacts"
@@ -39,6 +40,9 @@ const (
 	artifactDrawingSource   = 32 << 20
 	// artifactDrawingSpace is what the plots of one workspace may take.
 	artifactDrawingSpace = 256 << 20
+	// artifactDrawingOutage is how long the engine may be out before people are
+	// told, instead of being left waiting.
+	artifactDrawingOutage = 10 * time.Minute
 )
 
 // Why there is no plot. A person who may change the artifact is told.
@@ -48,9 +52,13 @@ const (
 	drawingDimension  = "dimension"  // a dimension would show another number
 	drawingTooLarge   = "too_large"
 	drawingTimeout    = "timeout"
-	drawingEngine     = "engine"  // the engine failed, or ended the process
-	drawingStorage    = "storage" // the attached file could not be read
-	drawingSpace      = "space"   // the workspace has no room for more plots
+	drawingEngine     = "engine" // the engine failed, or ended the process
+	// drawingServer is said while the engine cannot be loaded or started. It is
+	// not recorded: the drawing stays pending and is made once the engine is
+	// back.
+	drawingServer  = "server"
+	drawingStorage = "storage" // the attached file could not be read
+	drawingSpace   = "space"   // the workspace has no room for more plots
 )
 
 type drawingSource struct{ workspaceID, pageID, sha256 string }
@@ -64,6 +72,12 @@ type artifactDrawings struct {
 	open   func(drawingSource, int64) (io.ReadCloser, error)
 	queue  chan drawingSource
 	queued sync.Map
+	// restUntil is when the engine is tried again after it could not be loaded.
+	// Only the worker uses it.
+	restUntil time.Time
+	// outSince is when the engine could first not be used, in Unix nanoseconds,
+	// or 0. The worker sets it and requests read it.
+	outSince atomic.Int64
 	// Replaced in tests.
 	plot    func(context.Context, craftengine.Engine, []byte) (cadcraft.Plotted, error)
 	timeout time.Duration
@@ -81,13 +95,16 @@ func newArtifactDrawings(h *PageHandler, engine func() craftengine.Engine) *arti
 }
 
 // cadEngine is the engine of the installed CAD application, or nil.
-func (d *craftNativeDocumentsHTTP) cadEngine() craftengine.Engine {
+func (d *craftNativeDocumentsHTTP) cadEngine() craftengine.Engine { return d.engineOf(craftapps.CAD) }
+
+// engineOf is the engine of an installed application, or nil.
+func (d *craftNativeDocumentsHTTP) engineOf(app string) craftengine.Engine {
 	d.mu.RLock()
 	defer d.mu.RUnlock()
-	if _, ok := d.applications[craftapps.CAD]; !ok {
+	if _, ok := d.applications[app]; !ok {
 		return nil
 	}
-	return d.profiles[craftapps.CAD].Engine
+	return d.profiles[app].Engine
 }
 
 // renderer names what would plot a drawing now; empty when nothing can.
@@ -192,7 +209,7 @@ func (p *artifactDrawings) drain(ctx context.Context) error {
 			return err
 		}
 		renderer, e := p.renderer()
-		if e == nil {
+		if e == nil || time.Now().Before(p.restUntil) {
 			return nil
 		}
 		var job drawingSource
@@ -201,7 +218,7 @@ func (p *artifactDrawings) drain(ctx context.Context) error {
 			WHERE state='pending' AND renderer=? AND (attempts=0 OR updated_at<=?) ORDER BY updated_at LIMIT 1`,
 			renderer, tsformat.Format(time.Now().Add(-artifactDrawingRetry))).Scan(&job.workspaceID, &job.pageID, &job.sha256, &attempts)
 		if errors.Is(err, sql.ErrNoRows) {
-			return nil
+			return p.idle(ctx)
 		}
 		if err != nil {
 			return err
@@ -212,6 +229,39 @@ func (p *artifactDrawings) drain(ctx context.Context) error {
 	}
 }
 
+// idle forgets an outage once no drawing waits: the engine is not tried then,
+// so nobody would notice that it is back.
+func (p *artifactDrawings) idle(ctx context.Context) error {
+	if p.outSince.Load() == 0 {
+		return nil
+	}
+	var waiting bool
+	err := p.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM artifact_drawings WHERE state='pending')`).Scan(&waiting)
+	if err == nil && !waiting {
+		p.outSince.Store(0)
+	}
+	return err
+}
+
+// out reports whether the engine has been out for so long that people are told.
+func (p *artifactDrawings) out() bool {
+	if p == nil {
+		return false
+	}
+	since := p.outSince.Load()
+	return since != 0 && time.Since(time.Unix(0, since)) >= artifactDrawingOutage
+}
+
+// wait keeps the drawing for when the engine can be used. No drawing is to
+// blame, so none loses an attempt and all wait.
+func (p *artifactDrawings) wait(ctx context.Context, job drawingSource, renderer string, cause error) error {
+	p.restUntil = time.Now().Add(artifactDrawingRetry)
+	p.outSince.CompareAndSwap(0, time.Now().UnixNano())
+	p.logger.Warn("artifact drawings wait for their engine", "error", cause)
+	_, err := p.db.ExecContext(ctx, `UPDATE artifact_drawings SET attempts=attempts-1`+drawingPending, job.workspaceID, job.pageID, job.sha256, renderer)
+	return err
+}
+
 const drawingPending = ` WHERE workspace_id=? AND page_id=? AND source_sha256=? AND renderer=? AND state='pending'`
 
 func (p *artifactDrawings) prepare(ctx context.Context, job drawingSource, renderer string, e craftengine.Engine, attempts int) error {
@@ -219,6 +269,11 @@ func (p *artifactDrawings) prepare(ctx context.Context, job drawingSource, rende
 		// The last attempt never came back: the process ended during it.
 		return p.refuse(ctx, job, renderer, drawingEngine)
 	}
+	done, err := engineTurn(ctx, e)
+	if err != nil {
+		return err
+	}
+	defer done()
 	// Counted before the work, so an input that ends the process is counted too.
 	if _, err := p.db.ExecContext(ctx, `UPDATE artifact_drawings SET attempts=attempts+1,updated_at=?`+drawingPending,
 		tsformat.Format(time.Now()), job.workspaceID, job.pageID, job.sha256, renderer); err != nil {
@@ -226,12 +281,12 @@ func (p *artifactDrawings) prepare(ctx context.Context, job drawingSource, rende
 	}
 	// Loading the engine is not the drawing's fault, so it has its own clock.
 	if pr, ok := e.(craftengine.Preparer); ok {
-		loading, cancel := context.WithTimeout(ctx, artifactDrawingPrepare)
-		err := pr.Prepare(loading)
-		cancel()
-		// Without a compile cache each run compiles the module on its own.
-		if err != nil && !errors.Is(err, craftengine.ErrNotCompiled) {
-			return p.again(ctx, job, renderer, attempts, drawingEngine, err)
+		var failed error
+		if err := prepareEngine(ctx, pr, artifactDrawingPrepare, &failed); err != nil {
+			return err
+		}
+		if failed != nil {
+			return p.wait(ctx, job, renderer, failed)
 		}
 	}
 	working, cancel := context.WithTimeout(ctx, p.timeout)
@@ -240,6 +295,11 @@ func (p *artifactDrawings) prepare(ctx context.Context, job drawingSource, rende
 	switch {
 	case ctx.Err() != nil:
 		return ctx.Err() // stopping; the row stays pending
+	case errors.Is(err, craftengine.ErrUnavailable):
+		return p.wait(ctx, job, renderer, err)
+	}
+	p.outSince.Store(0)
+	switch {
 	case err == nil:
 		return p.keep(ctx, job, renderer, plotted)
 	case errors.Is(err, sql.ErrNoRows): // no version holds the file any more
@@ -341,5 +401,5 @@ func (p *artifactDrawings) produce(ctx context.Context, job drawingSource, e cra
 	if err != nil {
 		return out, fmt.Errorf("%w: %w", errDrawingStorage, err)
 	}
-	return p.plot(ctx, e, dxf)
+	return p.plot(craftengine.Background(ctx), e, dxf)
 }

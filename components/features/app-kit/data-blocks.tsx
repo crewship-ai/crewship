@@ -12,6 +12,7 @@ import { prefersReducedMotion } from "@/lib/motion"
 import { AttachedImage } from "./attached-image"
 import { scrollerOf, useAppKit } from "./context"
 import { EntryPhotos } from "./entry-photos"
+import { InfoTip } from "./info-tip"
 import { useZoom, type Picture } from "./picture-zoom"
 import { CARD_ROWS } from "./waiting-rows"
 
@@ -22,8 +23,8 @@ const AddPhotos = lazy(() => import("./add-photos").then(({ AddPhotos }) => ({ d
 const NO_PHOTOS: NonNullable<DashboardDocument["photos"]> = []
 
 /** The ID ends in _title: an underscore is never part of an author's ID. */
-export function BlockTitle({ id, title, note }: { id: string; title?: string; note?: ReactNode }) {
-  return title || note ? <div className="app-head">{title && <h3 id={`${id}_title`} className="app-title" data-size="3">{title}</h3>}{note}</div> : null
+export function BlockTitle({ id, title, info, note }: { id: string; title?: string; info?: string; note?: ReactNode }) {
+  return title || note ? <div className="app-head">{title && <h3 id={`${id}_title`} className="app-title" data-size="3">{title}</h3>}{title && <InfoTip about={title} text={info} />}{note}</div> : null
 }
 
 const Wait = () => <div className="app-wait" aria-busy="true"><span className="sr-only">{useAppKit().words.loading}</span></div>
@@ -53,7 +54,7 @@ export function Metric({ block }: { block: MetricBlock }) {
   }
   const drawing = useMetricFrames(payload, !prefersReducedMotion())
   return <section className="app-card app-metric" aria-label={block.label}>
-    <p className="app-note mb-1.5">{block.label}</p>
+    <div className="app-label"><p className="app-note">{block.label}</p><InfoTip about={block.label} text={block.info} /></div>
     {data.state === "loading" ? <Wait /> : data.state === "unavailable" ? <Unavailable />
       : <MetricView payload={payload} drawing={drawing} format={number => write.number(number, block.format)} words={words.target} />}
   </section>
@@ -75,7 +76,7 @@ function WhenVisible({ children }: { children: ReactNode }) {
 export function Chart({ block, id }: { block: ChartBlock; id: string }) {
   const { rows, count, instead } = useRows(block.source, 50)
   return <section className="app-card app-chart" aria-labelledby={`${id}_title`}>
-    <BlockTitle id={id} title={block.title} note={count} />
+    <BlockTitle id={id} title={block.title} info={block.info} note={count} />
     {instead ?? <WhenVisible><ChartDrawing block={block} rows={rows} /></WhenVisible>}
   </section>
 }
@@ -90,7 +91,7 @@ export function Table({ block, id }: { block: TableBlock; id: string }) {
   }), [block, rows, write])
   const drawing = useTableChanges(payload, !prefersReducedMotion())
   return <section className="app-card" aria-labelledby={`${id}_title`}>
-    <BlockTitle id={id} title={block.title} note={count} />
+    <BlockTitle id={id} title={block.title} info={block.info} note={count} />
     {instead ?? <TableView drawing={drawing} />}
   </section>
 }
@@ -112,7 +113,7 @@ export function Cards({ block, id }: { block: CardsBlock; id: string }) {
   const { fields } = block, Name = block.title ? "h4" : "h3"
   const { zoom, viewer } = useZoom(fields.image ? rows.map(row => ({ key: row.id, path: valueOf(row, fields.image), alt: write.text(row, fields.image_alt) ?? "", caption: write.text(row, fields.title) })) : [])
   return <section aria-labelledby={block.title ? `${id}_title` : undefined}>
-    <BlockTitle id={id} title={block.title} note={count} />
+    <BlockTitle id={id} title={block.title} info={block.info} note={count} />
     {instead ?? <ul className="app-grid">{rows.map(row => {
       const date = write.text(row, fields.date), subtitle = write.text(row, fields.subtitle), text = write.text(row, fields.text)
       return <li key={row.id} className="app-card app-item">

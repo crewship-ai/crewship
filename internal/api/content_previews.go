@@ -8,10 +8,13 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"slices"
 	"sync"
 	"time"
 
 	"github.com/crewship-ai/crewship/internal/contentpreview"
+	"github.com/crewship-ai/crewship/internal/craftapps"
+	"github.com/crewship-ai/crewship/internal/craftengine"
 	"github.com/crewship-ai/crewship/internal/quiesce"
 	"github.com/crewship-ai/crewship/internal/tsformat"
 )
@@ -30,18 +33,36 @@ import (
 const (
 	contentPreviewsSwitch    = "CREWSHIP_CONTENT_PREVIEWS"
 	contentPreviewJobTimeout = 10 * time.Second
-	contentPreviewAttempts   = 3
-	contentPreviewRetry      = time.Minute
-	contentPreviewSweep      = time.Hour
+	// An engine starts a process and lays out a whole document.
+	contentPreviewEngineTimeout = 30 * time.Second
+	contentPreviewEnginePrepare = 2 * time.Minute
+	contentPreviewAttempts      = 3
+	contentPreviewRetry         = time.Minute
+	contentPreviewSweep         = time.Hour
+	// What failed for the server's sake is tried again when it is asked for
+	// after this long.
+	contentPreviewAgain = time.Hour
+	// A document that ran out of time in both rounds waits longer.
+	contentPreviewSlow = 24 * time.Hour
 	// An older preview is made again when it is next asked for.
 	contentPreviewKeep = 90 * 24 * time.Hour
 	// A full queue drops the request; the next one for the same card asks again.
 	contentPreviewQueue = 256
 )
 
+// contentPreviewFailedHere are the failures that may pass: a read or an engine
+// that failed, or no time left. The rest are final, "attempts" too: the server
+// ended during the last one, and the file may be why. The arguments are
+// contentPreviewSince's.
+const contentPreviewFailedHere = `state='failed' AND (reason IN ('read','engine','timeout') AND updated_at<=? OR reason='slow' AND updated_at<=?)`
+
+func contentPreviewSince(now time.Time) (failed, slow string) {
+	return tsformat.Format(now.Add(-contentPreviewAgain)), tsformat.Format(now.Add(-contentPreviewSlow))
+}
+
 // contentPreviewSource names stored content: a digest the preview route
-// resolved, and the page it is read from.
-type contentPreviewSource struct{ workspaceID, pageID, sha256 string }
+// resolved, the page it is read from, and what draws it.
+type contentPreviewSource struct{ workspaceID, pageID, sha256, renderer string }
 
 type contentPreviews struct {
 	db      *sql.DB
@@ -51,15 +72,68 @@ type contentPreviews struct {
 	// queued holds what is in the queue or being admitted, so that a gallery
 	// asking again while the worker is busy does not fill it with repeats.
 	queued sync.Map
-	// render and timeout are replaced in tests.
-	render  func(context.Context, []byte) ([]byte, error)
-	timeout time.Duration
+	// kinds are what has a preview, in the order they are prepared.
+	kinds []*contentPreviewMaker
+	// engine is the engine of an installed application, or nil.
+	engine func(app string) craftengine.Engine
 }
 
-func newContentPreviews(db *sql.DB, logger *slog.Logger) *contentPreviews {
+// contentPreviewMaker makes the previews of one kind of Craft document.
+type contentPreviewMaker struct {
+	kind, app string
+	// entries are the names a version stores the document under.
+	entries []string
+	version string // of the renderer, as "sheet/2"
+	// render needs no engine; draw does, and its previews are made again when
+	// the engine changes. One of them is set.
+	render  func(context.Context, []byte) ([]byte, error)
+	draw    func(context.Context, craftengine.Engine, []byte) ([]byte, error)
+	timeout time.Duration
+	// restUntil is when its engine is tried again after it could not be loaded.
+	// Only the worker uses it.
+	restUntil time.Time
+}
+
+// maker is what prepares a kind, or nil.
+func (p *contentPreviews) maker(kind string) *contentPreviewMaker {
+	if p == nil || !p.enabled {
+		return nil
+	}
+	for _, m := range p.kinds {
+		if m.kind == kind {
+			return m
+		}
+	}
+	return nil
+}
+
+// renderer names what would prepare a preview now, and its engine if it has
+// one. The name is empty while the application is not installed.
+func (p *contentPreviews) renderer(m *contentPreviewMaker) (string, craftengine.Engine) {
+	if m.draw == nil {
+		return m.version, nil
+	}
+	if p.engine == nil {
+		return "", nil
+	}
+	e := p.engine(m.app)
+	if e == nil {
+		return "", nil
+	}
+	return m.version + "+" + e.SHA256()[:12], e
+}
+
+func newContentPreviews(db *sql.DB, logger *slog.Logger, engine func(app string) craftengine.Engine) *contentPreviews {
 	return &contentPreviews{
 		db: db, logger: logger, enabled: os.Getenv(contentPreviewsSwitch) != "0",
-		queue: make(chan contentPreviewSource, contentPreviewQueue), render: contentpreview.RenderSheet, timeout: contentPreviewJobTimeout,
+		queue: make(chan contentPreviewSource, contentPreviewQueue), engine: engine,
+		kinds: []*contentPreviewMaker{
+			{kind: "sheet", app: craftapps.Sheet, entries: []string{"workbook.xlsx", "workbook.xlsm"}, version: contentpreview.SheetRenderer, render: contentpreview.RenderSheet, timeout: contentPreviewJobTimeout},
+			{kind: "fig", app: craftapps.Fig, entries: []string{"document.figcraft"}, version: contentpreview.FigRenderer, render: contentpreview.RenderFig, timeout: contentPreviewJobTimeout},
+			{kind: "pdf", app: craftapps.PDF, entries: []string{"document.pdf"}, version: contentpreview.PDFRenderer, draw: contentpreview.RenderPDF, timeout: contentPreviewEngineTimeout},
+			{kind: "word", app: craftapps.Word, entries: []string{"document.json"}, version: contentpreview.WordRenderer, draw: contentpreview.RenderWord, timeout: contentPreviewEngineTimeout},
+			{kind: "cad", app: craftapps.CAD, entries: []string{"document.dxf"}, version: contentpreview.CADRenderer, draw: contentpreview.RenderCAD, timeout: contentPreviewEngineTimeout},
+		},
 	}
 }
 
@@ -124,24 +198,39 @@ func (p *contentPreviews) pass(ctx context.Context, step func(context.Context) e
 // sweep removes previews of an older renderer, old ones, and those whose
 // content is gone.
 func (p *contentPreviews) sweep(ctx context.Context) error {
-	_, err := p.db.ExecContext(ctx, `DELETE FROM content_previews WHERE renderer<>? OR updated_at<? OR NOT EXISTS(
-		SELECT 1 FROM artifact_version_blobs b WHERE b.workspace_id=content_previews.workspace_id AND b.page_id=content_previews.page_id AND b.hash=content_previews.source_sha256)`, contentpreview.SheetRenderer, tsformat.Format(time.Now().Add(-contentPreviewKeep)))
+	for _, m := range p.kinds {
+		// Without its application a kind keeps what it has: it may only not be
+		// installed yet.
+		renderer, _ := p.renderer(m)
+		if renderer == "" {
+			continue
+		}
+		if _, err := p.db.ExecContext(ctx, `DELETE FROM content_previews WHERE renderer LIKE ? AND renderer<>?`, m.kind+"/%", renderer); err != nil {
+			return err
+		}
+	}
+	_, err := p.db.ExecContext(ctx, `DELETE FROM content_previews WHERE updated_at<? OR NOT EXISTS(
+		SELECT 1 FROM artifact_version_blobs b WHERE b.workspace_id=content_previews.workspace_id AND b.page_id=content_previews.page_id AND b.hash=content_previews.source_sha256)`, tsformat.Format(time.Now().Add(-contentPreviewKeep)))
 	return err
 }
 
-// admit records a pending preview unless this content already has one.
+// admit records a pending preview unless this content already has one, or had
+// one that failed for the server's sake a while ago.
 func (p *contentPreviews) admit(ctx context.Context, s contentPreviewSource) error {
 	defer p.queued.Delete(s)
 	now := tsformat.Format(time.Now())
+	failed, slow := contentPreviewSince(time.Now())
 	// The page may be gone by now; then there is nothing to prepare.
 	_, err := p.db.ExecContext(ctx, `INSERT INTO content_previews(workspace_id,source_sha256,renderer,page_id,created_at,updated_at)
-		SELECT workspace_id,?,?,id,?,? FROM pages WHERE id=? AND workspace_id=? ON CONFLICT DO NOTHING`,
-		s.sha256, contentpreview.SheetRenderer, now, now, s.pageID, s.workspaceID)
+		SELECT workspace_id,?,?,id,?,? FROM pages WHERE id=? AND workspace_id=?
+		ON CONFLICT DO UPDATE SET state='pending',reason=CASE WHEN reason IN ('timeout','slow') THEN 'timeout' ELSE '' END,attempts=0,page_id=excluded.page_id,updated_at=excluded.updated_at WHERE `+contentPreviewFailedHere,
+		s.sha256, s.renderer, now, now, s.pageID, s.workspaceID, failed, slow)
 	return err
 }
 
 // drain prepares what is pending, one job after another. A job that already
-// failed once waits contentPreviewRetry since its last attempt.
+// failed once waits contentPreviewRetry since its last attempt. After every job
+// it starts over from the first kind, so a Sheet waits for one drawing at most.
 func (p *contentPreviews) drain(ctx context.Context) error {
 	for {
 		if err := quiesce.Yield(ctx); err != nil {
@@ -149,43 +238,78 @@ func (p *contentPreviews) drain(ctx context.Context) error {
 		}
 		var job contentPreviewSource
 		var attempts int
-		err := p.db.QueryRowContext(ctx, `SELECT workspace_id,page_id,source_sha256,attempts FROM content_previews
-			WHERE state='pending' AND renderer=? AND (attempts=0 OR updated_at<=?) ORDER BY updated_at LIMIT 1`,
-			contentpreview.SheetRenderer, tsformat.Format(time.Now().Add(-contentPreviewRetry))).Scan(&job.workspaceID, &job.pageID, &job.sha256, &attempts)
+		var maker *contentPreviewMaker
+		var engine craftengine.Engine
+		err := sql.ErrNoRows
+		for _, maker = range p.kinds {
+			if job.renderer, engine = p.renderer(maker); job.renderer == "" || time.Now().Before(maker.restUntil) {
+				continue
+			}
+			err = p.db.QueryRowContext(ctx, `SELECT workspace_id,page_id,source_sha256,attempts FROM content_previews
+				WHERE state='pending' AND renderer=? AND (attempts=0 OR updated_at<=?) ORDER BY updated_at LIMIT 1`,
+				job.renderer, tsformat.Format(time.Now().Add(-contentPreviewRetry))).Scan(&job.workspaceID, &job.pageID, &job.sha256, &attempts)
+			if !errors.Is(err, sql.ErrNoRows) {
+				break
+			}
+		}
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil
 		}
 		if err != nil {
 			return err
 		}
-		if err := p.prepare(ctx, job, attempts); err != nil {
+		if err := p.prepare(ctx, job, maker, engine, attempts); err != nil {
 			return err
 		}
 	}
 }
 
-func (p *contentPreviews) prepare(ctx context.Context, job contentPreviewSource, attempts int) error {
+func (p *contentPreviews) prepare(ctx context.Context, job contentPreviewSource, maker *contentPreviewMaker, engine craftengine.Engine, attempts int) error {
 	if attempts >= contentPreviewAttempts {
 		// The last attempt never came back: the process ended during it.
 		return p.finish(ctx, job, "failed", "attempts", nil)
 	}
+	if engine != nil {
+		done, err := engineTurn(ctx, engine)
+		if err != nil {
+			return err
+		}
+		defer done()
+	}
 	// Counted before the work, so an input that ends the process is counted too.
 	if _, err := p.db.ExecContext(ctx, `UPDATE content_previews SET attempts=attempts+1,updated_at=? WHERE workspace_id=? AND source_sha256=? AND renderer=? AND state='pending'`,
-		tsformat.Format(time.Now()), job.workspaceID, job.sha256, contentpreview.SheetRenderer); err != nil {
+		tsformat.Format(time.Now()), job.workspaceID, job.sha256, job.renderer); err != nil {
 		return err
 	}
-	jobCtx, cancel := context.WithTimeout(ctx, p.timeout)
+	// Loading the engine is not the document's fault, so it has its own clock.
+	var loading error
+	if e, ok := engine.(craftengine.Preparer); ok {
+		if err := prepareEngine(ctx, e, contentPreviewEnginePrepare, &loading); err != nil {
+			return err
+		}
+	}
+	jobCtx, cancel := context.WithTimeout(ctx, maker.timeout)
 	defer cancel()
-	body, err := p.produce(jobCtx, job)
+	var body []byte
+	err := loading
+	if err == nil {
+		body, err = p.produce(jobCtx, job, maker, engine)
+	}
 	switch {
 	case ctx.Err() != nil:
 		return ctx.Err() // stopping; the row stays pending
-	case err == nil && json.Valid(body):
+	case loading != nil, errors.Is(err, craftengine.ErrUnavailable):
+		// No file is to blame, so none loses an attempt and the kind waits.
+		maker.restUntil = time.Now().Add(contentPreviewRetry)
+		p.logger.Warn("content previews wait for their engine", "kind", maker.kind, "error", err)
+		_, err = p.db.ExecContext(ctx, `UPDATE content_previews SET attempts=attempts-1 WHERE workspace_id=? AND source_sha256=? AND renderer=? AND state='pending'`, job.workspaceID, job.sha256, job.renderer)
+		return err
+	case err == nil && json.Valid(body) && len(body) <= contentpreview.MaxBody:
 		return p.finish(ctx, job, "ready", "", body)
 	case err == nil:
 		return p.finish(ctx, job, "failed", "invalid", nil)
 	case errors.Is(err, sql.ErrNoRows):
-		_, err = p.db.ExecContext(ctx, `DELETE FROM content_previews WHERE workspace_id=? AND source_sha256=? AND renderer=?`, job.workspaceID, job.sha256, contentpreview.SheetRenderer)
+		_, err = p.db.ExecContext(ctx, `DELETE FROM content_previews WHERE workspace_id=? AND source_sha256=? AND renderer=?`, job.workspaceID, job.sha256, job.renderer)
 		return err
 	case errors.Is(err, contentpreview.ErrUnsupported):
 		return p.finish(ctx, job, "unsupported", "content", nil)
@@ -198,6 +322,9 @@ func (p *contentPreviews) prepare(ctx context.Context, job contentPreviewSource,
 		return p.finish(ctx, job, "failed", "invalid", nil)
 	case attempts+1 >= contentPreviewAttempts:
 		reason := "read"
+		if engine != nil {
+			reason = "engine"
+		}
 		if jobCtx.Err() != nil { // the driver may report its own "interrupted"
 			reason = "timeout"
 		}
@@ -207,9 +334,34 @@ func (p *contentPreviews) prepare(ctx context.Context, job contentPreviewSource,
 	return nil
 }
 
+// engineTurn waits for e while another worker uses it (craftengine.Turn). An
+// instance backup does not wait along.
+func engineTurn(ctx context.Context, e craftengine.Engine) (done func(), err error) {
+	if left := quiesce.Outside(ctx, func() { done, err = craftengine.Turn(ctx, e) }); left != nil && err == nil {
+		done()
+		return nil, left
+	}
+	return done, err
+}
+
+// prepareEngine loads an engine for a background worker. A compile writes
+// nothing an instance backup copies and does not stop when its time is up, so
+// the backup does not wait for it. The returned error is ctx's.
+func prepareEngine(ctx context.Context, e craftengine.Preparer, most time.Duration, failed *error) error {
+	return quiesce.Outside(ctx, func() {
+		loading, cancel := context.WithTimeout(ctx, most)
+		defer cancel()
+		// Without a compile cache each run compiles the module on its own.
+		if err := e.Prepare(craftengine.Background(loading)); !errors.Is(err, craftengine.ErrNotCompiled) {
+			*failed = err
+		}
+	})
+}
+
+// finish ends a job. One that ran out of time in its last round too is "slow".
 func (p *contentPreviews) finish(ctx context.Context, job contentPreviewSource, state, reason string, body []byte) error {
-	_, err := p.db.ExecContext(ctx, `UPDATE content_previews SET state=?,reason=?,body=?,updated_at=? WHERE workspace_id=? AND source_sha256=? AND renderer=? AND state='pending'`,
-		state, reason, string(body), tsformat.Format(time.Now()), job.workspaceID, job.sha256, contentpreview.SheetRenderer)
+	_, err := p.db.ExecContext(ctx, `UPDATE content_previews SET state=?,reason=CASE WHEN reason='timeout' AND ?='timeout' THEN 'slow' ELSE ? END,body=?,updated_at=? WHERE workspace_id=? AND source_sha256=? AND renderer=? AND state='pending'`,
+		state, reason, reason, string(body), tsformat.Format(time.Now()), job.workspaceID, job.sha256, job.renderer)
 	return err
 }
 
@@ -217,7 +369,7 @@ var errContentPreviewPanic = errors.New("renderer panicked")
 
 // produce reads the stored bytes and renders them. The size is asked before
 // the content is read into memory.
-func (p *contentPreviews) produce(ctx context.Context, job contentPreviewSource) (body []byte, err error) {
+func (p *contentPreviews) produce(ctx context.Context, job contentPreviewSource, maker *contentPreviewMaker, engine craftengine.Engine) (body []byte, err error) {
 	defer func() {
 		if v := recover(); v != nil {
 			body, err = nil, fmt.Errorf("%w: %v", errContentPreviewPanic, v)
@@ -235,15 +387,18 @@ func (p *contentPreviews) produce(ctx context.Context, job contentPreviewSource)
 	if err := p.db.QueryRowContext(ctx, `SELECT content`+where, job.workspaceID, job.pageID, job.sha256).Scan(&content); err != nil {
 		return nil, err
 	}
-	return p.render(ctx, content)
+	if maker.draw != nil {
+		return maker.draw(craftengine.Background(ctx), engine, content)
+	}
+	return maker.render(ctx, content)
 }
 
-// sheetVersionSHA256 is the digest of a Sheet version's workbook file. It is
-// empty for anything else, a Sheet from before workbook files included.
-func sheetVersionSHA256(ctx context.Context, q pageAuthQueryer, workspaceID, pageID string, version int64) (string, error) {
+// versionSHA256 is the digest of the document one version stores. It is empty
+// for anything else, a Sheet from before workbook files included.
+func (m *contentPreviewMaker) versionSHA256(ctx context.Context, q pageAuthQueryer, workspaceID, pageID string, version int64) (string, error) {
 	var raw []byte
-	err := q.QueryRowContext(ctx, `SELECT v.manifest_json FROM artifact_versions v JOIN artifact_version_heads h ON h.workspace_id=v.workspace_id AND h.page_id=v.page_id AND h.content_type='gridcraft'
-		WHERE v.workspace_id=? AND v.page_id=? AND v.version=?`, workspaceID, pageID, version).Scan(&raw)
+	err := q.QueryRowContext(ctx, `SELECT v.manifest_json FROM artifact_versions v JOIN artifact_version_heads h ON h.workspace_id=v.workspace_id AND h.page_id=v.page_id AND h.content_type=?
+		WHERE v.workspace_id=? AND v.page_id=? AND v.version=?`, m.app, workspaceID, pageID, version).Scan(&raw)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", nil
 	}
@@ -259,7 +414,7 @@ func sheetVersionSHA256(ctx context.Context, q pageAuthQueryer, workspaceID, pag
 	if err := json.Unmarshal(raw, &manifest); err != nil {
 		return "", err
 	}
-	if manifest.EntryPoint != "workbook.xlsx" && manifest.EntryPoint != "workbook.xlsm" {
+	if !slices.Contains(m.entries, manifest.EntryPoint) {
 		return "", nil
 	}
 	return manifest.Files[manifest.EntryPoint].Hash, nil

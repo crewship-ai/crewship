@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"strconv"
 	"testing"
+	"time"
 
 	"github.com/klauspost/compress/zstd"
 )
@@ -75,5 +76,35 @@ func TestEditorFilesAreCompressedForBrowsersThatAcceptIt(t *testing.T) {
 				t.Fatalf("%s as %q: %d bytes, %v", tc.name, tc.want, len(raw), err)
 			}
 		}
+	}
+}
+
+func TestALargeEditorFileGetsSmallerWhileNobodyWaits(t *testing.T) {
+	t.Parallel()
+	body := bytes.Repeat([]byte("\x00asm editor "), 100_000)
+	made, release := make(chan struct{}), make(chan struct{})
+	var e encodedBody
+	fast := func([]byte) []byte { return []byte("fast form") }
+	smaller := func([]byte) []byte { close(made); <-release; return []byte("small") }
+	if got := e.get(body, fast, smaller); string(got) != "fast form" {
+		t.Fatalf("the first browser got %q", got)
+	}
+	<-made
+	if got := e.get(body, fast, smaller); string(got) != "fast form" {
+		t.Fatalf("a browser waited or got %q", got)
+	}
+	close(release)
+	for deadline := time.Now().Add(5 * time.Second); string(e.get(body, fast, smaller)) != "small"; time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the smaller form was never served")
+		}
+	}
+	d, err := zstd.NewReader(bytes.NewReader(compressZstdSmaller(body)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	if got, err := io.ReadAll(d); err != nil || !bytes.Equal(got, body) {
+		t.Fatalf("the smaller form does not hold the file: %v", err)
 	}
 }

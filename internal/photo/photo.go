@@ -90,24 +90,36 @@ type Photo struct{ Large, Small Image }
 var (
 	slot   = make(chan struct{}, 1)
 	places = make(chan struct{}, maxPlaces)
+	// background is the place of work nobody waits for. It is not one of
+	// places, so it never refuses a person's photo.
+	background = make(chan struct{}, 1)
 )
 
 // Place is the right to clean pictures, one after another.
-type Place struct{ once sync.Once }
+type Place struct {
+	from chan struct{}
+	once sync.Once
+}
 
 // Begin takes a place for one request with any number of pictures, or returns
 // an *Error with CodeBusy. End must follow.
-func Begin() (*Place, error) {
+func Begin() (*Place, error) { return begin(places) }
+
+// BeginBackground is Begin for work nobody waits for. There is one such place.
+// Its pictures still take turns with people's, one at a time.
+func BeginBackground() (*Place, error) { return begin(background) }
+
+func begin(from chan struct{}) (*Place, error) {
 	select {
-	case places <- struct{}{}:
-		return &Place{}, nil
+	case from <- struct{}{}:
+		return &Place{from: from}, nil
 	default:
 		return nil, refuse(CodeBusy, "The server is working on other photos. Try again in a moment.")
 	}
 }
 
 // End gives the place back. Calling it again does nothing.
-func (p *Place) End() { p.once.Do(func() { <-places }) }
+func (p *Place) End() { p.once.Do(func() { <-p.from }) }
 
 // Clean returns the two copies of the JPEG, PNG or WebP picture in r, whatever
 // the file is called. A JPEG stays a JPEG and a PNG stays a PNG; a WebP becomes
@@ -148,6 +160,51 @@ func (p *Place) Shrink(ctx context.Context, r io.Reader, limit, quality int) (ou
 		return err
 	})
 	return out, natural, err
+}
+
+// Thumbnail returns a JPEG of at most MaxSmall and of at most most bytes, with
+// transparent parts white, as paper. The source is decoded once. It refuses and
+// gives up as Shrink does, and with CodeSize when no copy is small enough.
+func (p *Place) Thumbnail(ctx context.Context, r io.Reader, most int) (out Image, err error) {
+	err = p.read(ctx, r, maxShrinkTime, func(ctx context.Context, source []byte, h header) error {
+		img, err := decode(ctx, source, h)
+		if err != nil {
+			return err
+		}
+		small, err := scale(ctx, h.width, h.height, MaxSmall, pixelRows(img, h.kind == kindWebP), h.colors)
+		if err != nil {
+			return err
+		}
+		img = nil // the source's pixels are no longer needed
+		small = upright(small, h.orientation)
+		onWhite(small)
+		for _, try := range []struct{ side, quality int }{{MaxSmall, 75}, {MaxSmall, 50}, {400, 50}} {
+			if max(small.Rect.Dx(), small.Rect.Dy()) > try.side {
+				if small, err = scale(ctx, small.Rect.Dx(), small.Rect.Dy(), try.side, pixelRows(small, false), nil); err != nil {
+					return err
+				}
+			}
+			if out, err = encode(ctx, small, false, try.quality); err != nil || len(out.Data) <= most {
+				return err
+			}
+		}
+		return refuse(CodeSize, "This picture has no copy that is small enough.")
+	})
+	if err != nil {
+		return Image{}, err
+	}
+	return out, nil
+}
+
+func onWhite(m *image.NRGBA) {
+	for i := 0; i < len(m.Pix); i += 4 {
+		pixel := m.Pix[i : i+4 : i+4]
+		alpha := int(pixel[3])
+		for c := range 3 {
+			pixel[c] = uint8((int(pixel[c])*alpha + 255*(255-alpha) + 127) / 255)
+		}
+		pixel[3] = 255
+	}
 }
 
 // read admits one picture and hands it to use for at most the given time.

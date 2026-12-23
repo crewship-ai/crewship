@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/klauspost/compress/zstd"
 )
@@ -28,8 +29,12 @@ type encodings struct {
 
 type encodedBody struct {
 	once sync.Once
-	body []byte // nil: serve the file as is
+	body atomic.Pointer[[]byte] // nil: serve the file as is
 }
+
+// smallerSlot lets one file at a time be compressed harder: it takes seconds of
+// a core and some memory, and nobody waits for it.
+var smallerSlot = make(chan struct{}, 1)
 
 func newEncodings(name string, body []byte) *encodings {
 	if len(body) < encodeMinBytes || !encodedExts[strings.ToLower(path.Ext(name))] {
@@ -44,30 +49,51 @@ func (e *encodings) choose(r *http.Request, body []byte) (string, []byte) {
 		return "", body
 	}
 	if acceptsEncoding(r, "zstd") {
-		if out := e.zstd.get(body, compressZstd); out != nil {
+		if out := e.zstd.get(body, compressZstd, compressZstdSmaller); out != nil {
 			return "zstd", out
 		}
 	}
 	if acceptsEncoding(r, "gzip") {
-		if out := e.gzip.get(body, compressGzip); out != nil {
+		if out := e.gzip.get(body, compressGzip, nil); out != nil {
 			return "gzip", out
 		}
 	}
 	return "", body
 }
 
-func (e *encodedBody) get(body []byte, compress func([]byte) []byte) []byte {
+// get returns the compressed file. The first request makes it with compress and,
+// for a file of a megabyte or more, starts smaller in the background: an editor
+// gets about 15 % shorter for everyone who comes later.
+func (e *encodedBody) get(body []byte, compress, smaller func([]byte) []byte) []byte {
 	e.once.Do(func() {
 		if out := compress(body); len(out) > 0 && len(out) < len(body) {
-			e.body = out
+			e.body.Store(&out)
 		}
+		fast := e.body.Load()
+		if smaller == nil || fast == nil || len(body) < 1<<20 {
+			return
+		}
+		go func() {
+			smallerSlot <- struct{}{}
+			defer func() { <-smallerSlot }()
+			if out := smaller(body); len(out) > 0 && len(out) < len(*fast) {
+				e.body.Store(&out)
+			}
+		}()
 	})
-	return e.body
+	if out := e.body.Load(); out != nil {
+		return *out
+	}
+	return nil
 }
 
-func compressZstd(body []byte) []byte {
+func compressZstd(body []byte) []byte { return zstdAt(body, zstd.SpeedDefault) }
+
+func compressZstdSmaller(body []byte) []byte { return zstdAt(body, zstd.SpeedBestCompression) }
+
+func zstdAt(body []byte, level zstd.EncoderLevel) []byte {
 	// Browsers accept windows up to 8 MB (RFC 9659).
-	w, err := zstd.NewWriter(nil, zstd.WithEncoderLevel(zstd.SpeedDefault), zstd.WithWindowSize(8<<20))
+	w, err := zstd.NewWriter(nil, zstd.WithEncoderLevel(level), zstd.WithWindowSize(8<<20), zstd.WithEncoderConcurrency(1))
 	if err != nil {
 		return nil
 	}

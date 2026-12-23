@@ -568,10 +568,19 @@ func (a *Adapter) run(ctx context.Context, e craftengine.Engine, base []byte, ar
 		if msg, ok := engineRefusal(stderr.Bytes(), dir); ok {
 			return nil, nil, craftagent.Refuse(craftagent.ReasonInvalid, map[string]string{"engine": msg})
 		}
-		return nil, nil, craftagent.Refuse(craftagent.ReasonEngine, nil)
+		return nil, nil, &engineError{craftagent.Refuse(craftagent.ReasonEngine, nil), err}
 	}
 	return stdout.Bytes(), stderr.Bytes(), nil
 }
+
+// engineError is a refusal that keeps how the run ended for errors.Is. The
+// cause is not in its text, which can reach an agent.
+type engineError struct {
+	*craftagent.Refusal
+	cause error
+}
+
+func (e *engineError) Unwrap() []error { return []error{e.Refusal, e.cause} }
 
 // engineRefusal is the engine's own "error: …" line, without the paths of
 // its private working directory.

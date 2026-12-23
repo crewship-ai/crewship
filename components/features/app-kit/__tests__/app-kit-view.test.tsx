@@ -254,3 +254,21 @@ describe("what is missing", () => {
     expect(screen.getByRole("alert")).toHaveTextContent("cannot be shown")
   })
 })
+
+it("explains a block from a button beside its title", () => {
+  ready(collection("rows", { a: { n: 4 } }))
+  open(app([
+    { id: "m", type: "metric", label: "Open jobs", info: "Counted every morning.", source: { collection: "rows", document: "a" }, fields: { value: "n" } },
+    { id: "x", type: "section", title: "Plain", blocks: [{ id: "h", type: "heading", level: 2, text: "A" }] },
+  ]))
+  expect(screen.queryByRole("button", { name: "About: Plain" })).toBeNull()
+  expect(screen.queryByText("Counted every morning.")).toBeNull()
+  const button = screen.getByRole("button", { name: "About: Open jobs" })
+  fireEvent.click(button)
+  expect(screen.getByRole("status")).toHaveTextContent("Counted every morning.")
+  fireEvent.keyDown(button, { key: "Escape" })
+  expect(screen.queryByText("Counted every morning.")).toBeNull()
+  fireEvent.click(button)
+  fireEvent.pointerDown(document.body)
+  expect(button).toHaveAttribute("aria-expanded", "false")
+})

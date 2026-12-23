@@ -1,0 +1,3 @@
+- **Every demo sample is opened automatically before a change is merged.** A browser opens each App, document, Sheet, drawing and design that `crewship seed` creates, as its owner and as an ordinary member, and the check fails when either would see anything but its content.
+- **A document its owner has not shared yet says so.** *Nothing is shared here yet* explains whom to ask, instead of a bare error line.
+- **A long value on a page no longer covers its label.**

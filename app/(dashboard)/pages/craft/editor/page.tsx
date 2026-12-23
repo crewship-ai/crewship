@@ -8,6 +8,7 @@ import {apiFetch} from "@/lib/api-fetch"
 import {NativeCraftPreview} from "@/components/features/pages/native-craft-preview"
 import {NativeCraftEditorHost} from "@/components/features/pages/native-craft-editor-host"
 import {FileCraftEditorHost} from "@/components/features/pages/file-craft-editor-host"
+import {DocumentLeaveGuard} from "@/components/features/pages/document-leave-guard"
 import {isCraftFileApp} from "@/lib/mooring/craft-apps"
 import {verifyNativeReadLoss} from "@/lib/mooring/native-read-loss"
 import {useAccessMode} from "@/hooks/use-access-mode"
@@ -83,11 +84,11 @@ function NativeWordEntry(){
  // before effect cleanup or when a transport ignores AbortSignal.
  if(availability?.scope!==scope||availability.state==='loading')return <p className="p-6">Connecting…</p>
  if(availability.state==='error')return <p role="alert" className="p-6">Editor availability was not confirmed.</p>
- if(isCraftFileApp(availability.application)&&!availability.off&&(availability.state==='enabled'||availability.state==='preview'))return <FileCraftEditorHost key={scope!} workspaceId={workspaceId!} pageId={pageId} applicationId={availability.application!}/>
+ if(isCraftFileApp(availability.application)&&!availability.off&&(availability.state==='enabled'||availability.state==='preview'))return <DocumentLeaveGuard key={scope!}>{guard=><FileCraftEditorHost workspaceId={workspaceId!} pageId={pageId} applicationId={availability.application!} {...guard}/>}</DocumentLeaveGuard>
  if(availability.state==='preview')return <NativeCraftPreview key={scope!} humanId={humanId!} workspaceId={workspaceId!} pageId={pageId}/>
  if(availability.off)return <><p role="status" className="p-6">{appOffText(availability.off)}</p>{availability.preview&&<NativeCraftPreview key={scope!} humanId={humanId!} workspaceId={workspaceId!} pageId={pageId}/>}</>
  if(availability.state!=='enabled')return <p className="p-6">The native editor is not turned on.</p>
  // The host's local UI and journal lifecycle must be remounted for every
  // identity/document scope; recovery data is never carried into a new scope.
- return <NativeCraftEditorHost key={scope!} workspaceId={workspaceId!} pageId={pageId} humanId={humanId!} enabled/>
+ return <DocumentLeaveGuard key={scope!}>{guard=><NativeCraftEditorHost workspaceId={workspaceId!} pageId={pageId} humanId={humanId!} enabled {...guard}/>}</DocumentLeaveGuard>
 }

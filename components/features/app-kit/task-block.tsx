@@ -30,7 +30,7 @@ export function TaskList({ block, id }: { block: TasksBlock; id: string }) {
     setSet(({ [task]: _, ...others }) => others)
   }
   return <section className="app-card" aria-labelledby={`${id}_title`}>
-    <BlockTitle id={id} title={block.title} note={<>
+    <BlockTitle id={id} title={block.title} info={block.info} note={<>
       {!instead && <p className="app-note tabular-nums">{words.done(write.number(rows.filter(row => done.has(row.id)).length), write.number(rows.length))}</p>}{count}
     </>} />
     {instead ?? <ul className="app-tasks">{rows.map((row, index) => {

@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/url"
 	"os"
@@ -311,22 +312,103 @@ func (e preparingCAD) Prepare(context.Context) error { return e.err }
 
 // Without a compile cache the engine runs all the same, only slower.
 func TestArtifactDrawingNeedsNoCompileCache(t *testing.T) {
-	for name, tc := range map[string]struct {
-		err   error
-		state string
-		plots int
-	}{
-		"no cache":  {craftengine.ErrNotCompiled, "ready", 1},
-		"no engine": {craftengine.ErrUnavailable, "pending", 0},
-	} {
+	rig := newDrawingRig(t)
+	rig.engine = preparingCAD{stubCAD{strings.Repeat("a", 64)}, craftengine.ErrNotCompiled}
+	rig.get(t, "guest", "")
+	rig.work(t)
+	if got := rig.get(t, "guest", ""); got.State != "ready" || rig.plots != 1 {
+		t.Fatalf("%+v after %d plots", got, rig.plots)
+	}
+}
+
+// An engine that is out costs no drawing an attempt. After a while people are
+// told instead of being left waiting, and once it is back the drawing is made
+// without anybody asking.
+func TestArtifactDrawingSaysThatTheEngineIsOut(t *testing.T) {
+	works := stubCAD{strings.Repeat("a", 64)}
+	for _, name := range []string{"load", "start"} {
 		t.Run(name, func(t *testing.T) {
 			rig := newDrawingRig(t)
-			rig.engine = preparingCAD{stubCAD{strings.Repeat("a", 64)}, tc.err}
+			plot := rig.plot
+			if name == "load" {
+				rig.engine = preparingCAD{works, craftengine.ErrUnavailable}
+			} else {
+				rig.plot = func([]byte) (cadcraft.Plotted, error) {
+					return cadcraft.Plotted{}, fmt.Errorf("%w: fork", craftengine.ErrUnavailable)
+				}
+			}
+			tries := func(n int) {
+				t.Helper()
+				for range n {
+					rig.p.restUntil = time.Time{}
+					rig.work(t)
+				}
+			}
 			rig.get(t, "guest", "")
-			rig.work(t)
-			if got := rig.get(t, "guest", ""); got.State != tc.state || rig.plots != tc.plots {
-				t.Fatalf("%+v after %d plots", got, rig.plots)
+			tries(2 * artifactDrawingAttempts)
+			if got := rig.get(t, "author", "&version=4"); got.State != "pending" || got.RetryAfterMS == 0 || rig.count(t, `attempts=0`) != 1 {
+				t.Fatalf("at first: %+v", got)
+			}
+			rig.p.outSince.Add(-int64(artifactDrawingOutage))
+			tries(1)
+			for _, user := range []string{"author", "editor"} {
+				if got := rig.get(t, user, "&version=4"); got.State != "refused" || got.Reason != drawingServer || got.RetryAfterMS != 0 {
+					t.Fatalf("%s, after a while: %+v", user, got)
+				}
+			}
+			// A reader goes on asking, so the drawing shows when it is made.
+			for _, user := range []string{"guest", "reader", "commenter"} {
+				if got := rig.get(t, user, ""); got.State != "pending" || got.Reason != "" || got.RetryAfterMS == 0 {
+					t.Fatalf("%s, after a while: %+v", user, got)
+				}
+			}
+			rig.engine, rig.plot = works, plot
+			tries(1)
+			if got := rig.get(t, "guest", ""); got.State != "ready" {
+				t.Fatalf("once it is back: %+v", got)
+			}
+			// The next drawing starts with nothing against it.
+			if got := rig.get(t, "author", ""); got.State != "pending" {
+				t.Fatalf("another drawing: %+v", got)
 			}
 		})
+	}
+}
+
+// When nothing waits any more, an old outage says nothing about a new drawing.
+func TestArtifactDrawingForgetsAnOutage(t *testing.T) {
+	rig := newDrawingRig(t)
+	rig.engine = preparingCAD{stubCAD{strings.Repeat("a", 64)}, craftengine.ErrUnavailable}
+	rig.get(t, "guest", "")
+	rig.work(t)
+	rig.p.outSince.Add(-int64(artifactDrawingOutage))
+	mustExec(t, rig.f.db, `DELETE FROM artifact_drawings`)
+	rig.p.restUntil = time.Time{}
+	rig.work(t)
+	if got := rig.get(t, "author", ""); got.State != "pending" {
+		t.Fatalf("%+v", got)
+	}
+}
+
+// Waiting for the previews to leave the engine is not time spent on a drawing.
+func TestArtifactDrawingDoesNotCountItsWait(t *testing.T) {
+	rig := newDrawingRig(t)
+	rig.p.timeout = 100 * time.Millisecond
+	plot := rig.p.plot
+	rig.p.plot = func(ctx context.Context, e craftengine.Engine, dxf []byte) (cadcraft.Plotted, error) {
+		if err := ctx.Err(); err != nil {
+			return cadcraft.Plotted{}, err
+		}
+		return plot(ctx, e, dxf)
+	}
+	done, err := craftengine.Turn(t.Context(), rig.engine)
+	if err != nil {
+		t.Fatal(err)
+	}
+	time.AfterFunc(3*rig.p.timeout, done)
+	rig.get(t, "guest", "")
+	rig.work(t)
+	if got := rig.get(t, "guest", ""); got.State != "ready" {
+		t.Fatalf("%+v", got)
 	}
 }

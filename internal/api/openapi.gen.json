@@ -2365,6 +2365,7 @@
                     "too_large",
                     "timeout",
                     "engine",
+                    "server",
                     "storage",
                     "space"
                   ],
@@ -2900,6 +2901,7 @@
                         "too_large",
                         "timeout",
                         "engine",
+                        "server",
                         "storage",
                         "space"
                       ],
@@ -3072,6 +3074,7 @@
                         "too_large",
                         "timeout",
                         "engine",
+                        "server",
                         "storage",
                         "space"
                       ],
@@ -4190,6 +4193,7 @@
               "too_large",
               "timeout",
               "engine",
+              "server",
               "storage",
               "space"
             ],
@@ -9908,10 +9912,18 @@
       "ContentPreview": {
         "properties": {
           "body": {
-            "$ref": "#/components/schemas/ContentPreviewSheet"
+            "description": "A Sheet's first cells, or a picture of a document. The body of an App is not described here.",
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ContentPreviewSheet"
+              },
+              {
+                "$ref": "#/components/schemas/ContentPreviewPicture"
+              }
+            ]
           },
           "kind": {
-            "description": "What the page is: sheet, word, app, dashboard or other. New kinds may be added.",
+            "description": "What the page is: sheet, word, pdf, cad, fig, app, dashboard or other. New kinds may be added.",
             "type": "string"
           },
           "renderer": {
@@ -9940,6 +9952,33 @@
           "state",
           "kind",
           "version"
+        ],
+        "type": "object"
+      },
+      "ContentPreviewPicture": {
+        "properties": {
+          "content": {
+            "format": "byte",
+            "type": "string"
+          },
+          "height": {
+            "type": "integer"
+          },
+          "media_type": {
+            "enum": [
+              "image/jpeg"
+            ],
+            "type": "string"
+          },
+          "width": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "media_type",
+          "content",
+          "width",
+          "height"
         ],
         "type": "object"
       },
@@ -38447,6 +38486,46 @@
               "application/json": {
                 "schema": {
                   "properties": {
+                    "agent_chat_run": {
+                      "properties": {
+                        "message": {
+                          "type": "string"
+                        },
+                        "reason": {
+                          "type": "string"
+                        },
+                        "state": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "state"
+                      ],
+                      "type": "object"
+                    },
+                    "agent_tasks": {
+                      "properties": {
+                        "message": {
+                          "type": "string"
+                        },
+                        "reason": {
+                          "type": "string"
+                        },
+                        "state": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "state"
+                      ],
+                      "type": "object"
+                    },
+                    "degraded": {
+                      "type": "boolean"
+                    },
+                    "degraded_reason": {
+                      "type": "string"
+                    },
                     "duration_ms": {
                       "type": "integer"
                     },

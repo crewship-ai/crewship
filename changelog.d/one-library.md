@@ -1,0 +1,1 @@
+- **One library for everything a crew makes.** Apps and files such as Word, Sheet and CAD share one list, one guide and one New artifact menu. They are no longer split into Artifacts and Craft files.

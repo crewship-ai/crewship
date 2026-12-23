@@ -13,13 +13,13 @@
         { "list": ["Timber frame", "Heat pump"] } ] },
       { "id": "facts", "type": "columns", "columns": [
         { "width": 2, "blocks": [
-          { "id": "area", "type": "metric", "label": "Built area", "unit": "m²", "format": "number", "good": "up",
+          { "id": "area", "type": "metric", "label": "Built area", "info": "Finished floors, measured on site every Friday.", "unit": "m²", "format": "number", "good": "up",
             "source": { "collection": "totals", "document": "year" },
             "fields": { "value": "area", "delta": "change", "target": "plan" } } ] },
         { "blocks": [
           { "id": "share", "type": "metric", "label": "On time", "format": "percent",
             "source": { "collection": "totals", "document": "year" }, "fields": { "value": "on_time" } } ] } ] },
-      { "id": "more", "type": "section", "title": "More", "blocks": [
+      { "id": "more", "type": "section", "title": "More", "info": "Everything below is updated once a month.", "blocks": [
         { "id": "views", "type": "tabs", "tabs": [
           { "id": "view-chart", "title": "Chart", "blocks": [
             { "id": "bars", "type": "chart", "kind": "bar", "title": "Hours by month", "unit": "h",

@@ -40,7 +40,6 @@ import { kindAccent, kindOf, KINDS, kindText, uiKindCounts, type ArtifactKind } 
 import { KindBadge, KindTile } from "./kind-tile"
 import { creatableUiKinds, type LibraryCreationFlow } from "./library-home"
 import { NewArtifactButton, NewArtifactGuide, newArtifactReasons, useNewArtifactPrefs } from "./new-artifact-button"
-import type { KindFamily } from "./kinds"
 import { ArtifactLevelPanel, LibraryPanel } from "./library-panel"
 import { KindThumb } from "./kind-thumb"
 import { ContentPreview } from "./content-preview"
@@ -52,12 +51,15 @@ const CATALOG: PageCatalogFilter = { archived: "include", testItems: "include" }
 
 const meta = (item: LibraryItem) => [item.ownerLabel, item.folder?.name, item.updatedAt ? formatRelativeShort(item.updatedAt.toISOString()) : null].filter(Boolean).join(" · ")
 
-/** A picture of the content where there is one: a Sheet's first cells, an App's first page without its code. Every other item shows its kind's drawing. */
+/** The Craft kinds a card asks a preview for. */
+const PREVIEWED: ReadonlySet<ArtifactKind> = new Set(["sheet", "word", "pdf", "cad", "fig"])
+
+/** A picture of the content where there is one: a Sheet's first cells, an App's or a document's first page, a drawing. An App shows without its code. Every other item shows its kind's drawing. */
 function ItemThumb({ workspaceId, item, className }: { workspaceId: string; item: LibraryItem; className?: string }) {
   const { kind } = kindOf(item)
   const drawing = <KindThumb kind={kind} className="absolute inset-0 aspect-auto" />
   const source = { workspaceId, pageRef: item.pageId ? `@${item.pageId}` : item.slug, revision: item.updatedAt?.toISOString() }
-  if (!item.empty && !item.roleOnly && (kind === "sheet" || item.kind === "project" || item.kind === "dashboard")) return <ContentPreview {...source} fallback={drawing} className={cn("aspect-[16/10]", className)} />
+  if (!item.empty && !item.roleOnly && (PREVIEWED.has(kind) || item.kind === "project" || item.kind === "dashboard" || item.kind === "page")) return <ContentPreview {...source} panels={item.kind === "page"} fallback={drawing} className={cn("aspect-[16/10]", className)} />
   return <KindThumb kind={kind} empty={item.empty} className={className} />
 }
 
@@ -398,7 +400,7 @@ export function ArtifactsLibrary({ workspaceId, item, version, bySlug, onSelect,
     wordcraft: caps.words ?? caps.documents, gridcraft: caps.sheets,
     pdfcraft: caps.craftFiles?.pdfcraft === true, cadcraft: caps.craftFiles?.cadcraft === true, figcraft: caps.craftFiles?.figcraft === true, deckcraft: caps.craftFiles?.deckcraft === true,
   })
-  const [newMenu, setNewMenu] = useState<{ open: boolean; family: KindFamily | null }>({ open: false, family: null })
+  const [newMenu, setNewMenu] = useState(false)
   // The main button opens the general dialog (Docs included) on the kind made last; the dialog can still switch kind.
   const [newDefault, setNewDefault] = useState<LibraryCreationFlow | undefined>(undefined)
   const startNew = (flow: LibraryCreationFlow, fromMain = false) => {
@@ -453,7 +455,8 @@ export function ArtifactsLibrary({ workspaceId, item, version, bySlug, onSelect,
   // equals another artifact's ID, and a link to a deleted or unreachable artifact must not open theirs.
   const selected = item === null ? null : bySlug ? items.find(entry => entry.slug === item) ?? null
     : items.find(entry => entry.pageId === item) ?? (looksLikeArtifactId(item) ? null : items.find(entry => entry.slug === item) ?? null)
-  useEditorCodeAhead(caps.editorCode, craftApplicationsOf(items, selected))
+  // An open artifact has the line to itself; its own editor is all it needs.
+  const editorCodeNow = useEditorCodeAhead(caps.editorCode, selected ? craftApplicationsOf([selected]) : item === null ? craftApplicationsOf(items) : null)
   const canonical = selected?.pageId && selected.pageId !== item ? selected.pageId : undefined
   useEffect(() => { if (canonical) onCanonical?.(canonical) }, [canonical]) // eslint-disable-line react-hooks/exhaustive-deps
   useFetchLater(!loading && item === null, item !== null)
@@ -476,7 +479,8 @@ export function ArtifactsLibrary({ workspaceId, item, version, bySlug, onSelect,
   const rowOpen = useQuietOpen()
   const open = (slug: string) => {
     rowOpen.setOpenId(null)
-    const id = items.find(entry => entry.slug === slug)?.pageId
+    const opened = items.find(entry => entry.slug === slug), id = opened?.pageId
+    for (const application of opened ? craftApplicationsOf([opened]) : []) editorCodeNow(application)
     if (id) onSelect(id); else onSelect(null, slug)
   }
   useLibraryKeys(contentRef, { detailOpen: item !== null, onBack: () => onSelect(null), openRow: rowOpen.openId, onRow: rowOpen.setOpenId, onOpen: open })
@@ -498,8 +502,7 @@ export function ArtifactsLibrary({ workspaceId, item, version, bySlug, onSelect,
 
   // The open artifact's frame owns the bar; the library's bar is only for lists.
   const subBar = item === null ? <SubBar icon={Library} title="Artifacts" ariaLabel="Artifacts" heading={false} path={crumbs(trail, true)}
-    actions={<NewArtifactButton entries={newEntries} prefs={newPrefs} reasons={newReasons} onNew={startNew} open={newMenu.open} family={newMenu.family}
-      onOpenChange={open => setNewMenu({ open, family: open ? newMenu.family : null })} />} /> : null
+    actions={<NewArtifactButton entries={newEntries} prefs={newPrefs} reasons={newReasons} onNew={startNew} open={newMenu} onOpenChange={setNewMenu} />} /> : null
   // Not in the catalog: ask the server why, so the frame can say signed out, no access or not there.
   const access = useArtifactAccess(workspaceId, item === null ? null : bySlug ? item : "@" + item, item !== null && !selected && !loading)
   // The list the open artifact came from: its level in the panel and the crumbs before its name.
@@ -564,11 +567,7 @@ export function ArtifactsLibrary({ workspaceId, item, version, bySlug, onSelect,
       context: { kind: filters.kinds.length === 1, folder: filters.folder !== null } }
     const note = VIEW_NOTE[filters.view]
     const kindCounts = uiKindCounts(applyFilters(items, { ...filters, kinds: [] }, personal))
-    // Previews are read as two shelves: what the crew builds, then the files with their own editors.
-    const shelves = layout === "gallery" && group === "none"
-      ? (["Artifact", "Craft"] as const).map(family => ({ key: family, label: family === "Artifact" ? "Artifacts" : "Craft files", items: shown.filter(entry => KINDS[kindOf(entry).kind].family === family) })).filter(shelf => shelf.items.length)
-      : []
-    const groups = shelves.length > 1 ? shelves : groupItems(shown, group)
+    const groups = groupItems(shown, group)
     // The first-run guide to New artifact sits over All artifacts until dismissed (there is no Home).
     const guide = filters.view === "all" && filters.folder === null && !filters.kinds.length && !filters.q && newEntries.length > 0 && newPrefs.guide ? <NewArtifactGuide counts={kindCounts} available={newEntries.map(entry => entry.kind)}
       onPick={kind => setFilters({ ...filters, kinds: [kind] })} onDismiss={() => newPrefs.setGuide(false)} /> : null

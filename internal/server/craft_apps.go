@@ -443,7 +443,6 @@ var craftCompatEditors = map[string]string{
 // (degraded) where no worker can start. Agent tools and the package tests use
 // the same choice.
 func craftServerEngine(application, sha256Hex string, wasm craftengine.Engine, load func() ([]byte, error), limits craftengine.Limits) craftengine.Engine {
-	var engine craftengine.Engine = wasm
 	// The engine runs in a worker process that can be killed (the in-process runtime has to
 	// poll its context, which made a real 235 000 cell workbook open in 122 s instead of 26 s).
 	// Where no worker can start, the in-process engine serves and says so: a WARN here for each failed start and in
@@ -453,28 +452,36 @@ func craftServerEngine(application, sha256Hex string, wasm craftengine.Engine, l
 	warn := func(reason string, cause error) {
 		slog.Warn("Craft engine runs in-process: slower, and a stuck run cannot be killed", "application", application, "reason", reason, "cause", cause)
 	}
-	if os.Getenv("CREWSHIP_CRAFT_ENGINE_INPROCESS") != "1" {
-		reason := ""
-		exe, exeErr := os.Executable()
-		switch {
-		case exeErr != nil:
-			reason = "the server binary path is unknown"
-		case craftengine.ProbeProcess(context.Background(), exe, []string{craftsession.WorkerFlag}) != nil:
-			reason = "this binary does not run as an engine worker"
-		}
-		if reason == "" {
-			proc, procErr := craftengine.NewProcess(application, sha256Hex, exe, []string{craftsession.WorkerFlag}, load, limits)
-			if procErr != nil {
-				reason = "the worker engine could not be prepared"
-			} else if fb, fbErr := craftengine.NewFallback(proc, wasm, warn); fbErr == nil {
-				engine = fb
-			}
-		}
-		if reason != "" {
-			if fb, fbErr := craftengine.NewDegraded(wasm, reason, warn); fbErr == nil {
-				engine = fb
-			}
-		}
+	if os.Getenv("CREWSHIP_CRAFT_ENGINE_INPROCESS") == "1" {
+		return wasm
 	}
-	return engine
+	reason := ""
+	start := func(ctx context.Context) (craftengine.Engine, error) {
+		exe, err := os.Executable()
+		if err != nil {
+			reason = "the server binary path is unknown"
+			return nil, err
+		}
+		if err := craftengine.ProbeProcess(ctx, exe, []string{craftsession.WorkerFlag}); err != nil {
+			reason = "this binary does not run as an engine worker"
+			return nil, err
+		}
+		proc, err := craftengine.NewProcess(application, sha256Hex, exe, []string{craftsession.WorkerFlag}, load, limits)
+		if err != nil {
+			reason = "the worker engine could not be prepared"
+			return nil, err
+		}
+		return proc, nil
+	}
+	var fb *craftengine.Fallback
+	proc, err := start(context.Background())
+	if err == nil {
+		fb, err = craftengine.NewFallback(proc, wasm, warn)
+	} else {
+		fb, err = craftengine.NewDegraded(wasm, reason, start, warn)
+	}
+	if err != nil {
+		return wasm
+	}
+	return fb
 }
