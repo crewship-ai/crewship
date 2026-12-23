@@ -194,6 +194,12 @@ func (p *sheetRecalculations) reevaluate(ctx context.Context) error {
 	by := p.evaluator()
 	if p.available(ctx) {
 		now := tsformat.Format(time.Now())
+		// What a person decided about the answer of another evaluator is asked
+		// again: an earlier one did not prepare the file for editing.
+		if err := p.exec(ctx, `DELETE FROM sheet_calculation_confirmations WHERE purpose='edit' AND EXISTS(SELECT 1 FROM sheet_recalculations r
+			WHERE r.page_id=sheet_calculation_confirmations.page_id AND r.source_sha256=sheet_calculation_confirmations.source_sha256 AND r.state<>'current' AND r.evaluated_by<>?)`, by); err != nil {
+			return err
+		}
 		if err := p.exec(ctx, `UPDATE sheet_recalculations SET state='pending',reason=CASE WHEN reason IN ('unreadable','`+sheetForeign+`') THEN '' ELSE '`+sheetAsked+`' END,attempts=0,created_at=?,updated_at=?
 			WHERE reason IN ('invalid','unreadable','functions','`+sheetForeign+`') AND evaluated_by<>? AND source_sha256=(SELECT b.hash`+sheetHeadFile+`
 			AND h.page_id=sheet_recalculations.page_id AND h.workspace_id=sheet_recalculations.workspace_id)`, now, now, by); err != nil {
@@ -395,6 +401,12 @@ func (p *sheetRecalculations) finish(ctx context.Context, job sheetRecalculation
 		// The person accepted whatever shows #NAME?, also the totals made from it.
 		if err := p.exec(ctx, `UPDATE sheet_calculation_confirmations SET cells=?,kept=? WHERE page_id=? AND source_sha256=? AND purpose='edit'`,
 			sheetRecalculationList(found.cells), len(found.cells), job.scope.ArtifactID, job.sha256); err != nil {
+			return err
+		}
+	} else if job.accepted {
+		// Nothing was prepared, so the decision must not open the file as it is.
+		// The person is asked again, and that prepares it.
+		if err := p.exec(ctx, `DELETE FROM sheet_calculation_confirmations WHERE page_id=? AND source_sha256=? AND purpose='edit'`, job.scope.ArtifactID, job.sha256); err != nil {
 			return err
 		}
 	}

@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/crewship-ai/crewship/internal/artifacts"
 	"github.com/crewship-ai/crewship/internal/sheetresults"
 )
 
@@ -143,5 +144,88 @@ func TestSheetWithEveryResultIsNotAskedAbout(t *testing.T) {
 	}
 	if err := rig.p.shareGate(rig.ctx, rig.scope, 2, sheetPerson{}); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// unanswered counts the formulas of the current file without a result.
+func (rig *gateRig) unanswered(t *testing.T) int {
+	t.Helper()
+	report, err := sheetresults.Scan(rig.head(t).Manifest.Files["workbook.xlsx"].Content)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return report.Missing
+}
+
+// The preparation fails. Nobody gets to edit the file as it is, and whoever
+// decides next has it prepared.
+func TestSheetPreparationThatFailsAsksAgain(t *testing.T) {
+	rig := newPivotRig(t, recalculationBook(t, pivotCells("", "", ""), false))
+	rig.refused(t, "calculating")
+	rig.work(t)
+	other := rig.open(t, "")
+	calculate := rig.p.calculate
+	rig.p.calculate = func(context.Context, CraftNativeDocumentProfile, []byte, sheetresults.Report) ([]byte, sheetresults.Written, error) {
+		return nil, sheetresults.Written{}, artifacts.ErrStorageQuota
+	}
+	if code := rig.decide(t, "edit_anyway", "2"); code != 200 {
+		t.Fatal(code)
+	}
+	rig.work(t)
+	rig.expect(t, 2, "failed", "storage")
+	rig.refused(t, CraftSheetReasonNotCalculated)
+	rig.p.calculate = calculate
+	if code := rig.decide(t, "retry", "2"); code != 200 {
+		t.Fatal(code)
+	}
+	rig.work(t)
+	rig.expect(t, 2, "incomplete", "functions")
+	if got := rig.state(t); got.CanEdit || got.Confirmed || !got.CanConfirm || rig.unanswered(t) == 0 {
+		t.Fatalf("the old decision opened the file: %+v", got)
+	}
+	if code := other.decide(t, "edit_anyway", "2"); code != 200 {
+		t.Fatal(code)
+	}
+	rig.work(t)
+	if got := other.state(t); !got.CanEdit || !got.Confirmed || rig.unanswered(t) != 0 {
+		t.Fatalf("not prepared for the next person: %+v", got)
+	}
+	generation := other.acquired(t)
+	other.edit(t, generation, "<v>21</v>", "<v>22</v>")
+}
+
+// A decision from before an update, about a file nobody prepared.
+func TestSheetDecisionFromAnEarlierEvaluatorIsAskedAgain(t *testing.T) {
+	rig := newPivotRig(t, recalculationBook(t, pivotCells("", "", ""), false))
+	rig.refused(t, "calculating")
+	rig.work(t)
+	other := rig.open(t, "")
+	mustExec(t, rig.db, `INSERT INTO sheet_calculation_confirmations(page_id,workspace_id,user_id,editor,purpose,source_sha256,version,cells,kept,created_at)
+		SELECT page_id,workspace_id,?,?,'edit',source_sha256,2,cells,kept,updated_at FROM sheet_recalculations WHERE page_id='native-page' AND state='incomplete'`, rig.userID, rig.d.human.sessionsByID[rig.session].editorID())
+	if got := rig.state(t); !got.Confirmed {
+		t.Fatalf("the test's own decision does not count: %+v", got)
+	}
+	mustExec(t, rig.db, `UPDATE sheet_recalculations SET evaluated_by='2:earlier'`)
+	if err := rig.p.sweep(rig.ctx); err != nil {
+		t.Fatal(err)
+	}
+	rig.work(t)
+	rig.expect(t, 2, "incomplete", "functions")
+	if got := rig.state(t); got.CanEdit || got.Confirmed || !got.CanConfirm {
+		t.Fatalf("%+v", got)
+	}
+	if code := other.decide(t, "edit_anyway", "2"); code != 200 {
+		t.Fatal(code)
+	}
+	rig.work(t)
+	if got := other.state(t); !got.CanEdit || rig.unanswered(t) != 0 {
+		t.Fatalf("%+v", got)
+	}
+	// A decision about a prepared file outlives the next sweep.
+	if err := rig.p.sweep(rig.ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := other.state(t); !got.CanEdit || !got.Confirmed {
+		t.Fatalf("after a sweep: %+v", got)
 	}
 }

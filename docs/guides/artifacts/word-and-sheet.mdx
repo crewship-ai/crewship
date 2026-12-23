@@ -154,7 +154,12 @@ many more there are. You can read and download it, or choose **Edit anyway**.
   only for you and the editor you have open, and sharing asks once more.
 - Agents can read the Sheet, but they cannot change it or confirm this for you.
 
-A workbook that holds all its results opens without this question.
+A workbook that holds all its results usually opens without this question. It is
+asked when the file itself requests a full calculation, or when it uses
+functions only another program has.
+
+Crewship does not notice a formula with `GETPIVOTDATA` that you type yourself
+when an `IFERROR` around it hides the error. Check such a result in Excel.
 
 ### When a Sheet has array formulas
 

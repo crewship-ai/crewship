@@ -109,3 +109,36 @@ func TestCalling(t *testing.T) {
 		}
 	}
 }
+
+func TestCallingThroughNamesAndValues(t *testing.T) {
+	const names = `<definedNames><definedName name="Report">GETPIVOTDATA("Sales",$H$1)</definedName><definedName name="Profit">IFERROR(Report,0)</definedName><definedName name="Margin">PROFIT/2</definedName>` +
+		`<definedName name="Ring">Loop+1</definedName><definedName name="Loop">Ring+1</definedName><definedName name="Bound">Bound+Margin</definedName></definedNames>`
+	picks := func(name string) bool { return strings.EqualFold(name, "GETPIVOTDATA") }
+	for formula, want := range map[string]bool{
+		"Report": true, "Profit": true, "Margin+1": true, "Bound": true, "Ring": false, "Loop": false, "SUM(B1:B2)": false,
+		`_xlfn.MAP(B1:B2,_xleta.GETPIVOTDATA)`: true, `_xlfn.MAP(B1:B2,_xleta.SUM)`: false,
+	} {
+		calls, err := Calling(testFile(t, names, `<row r="1"><c r="A1"><f>`+formula+`</f></c></row>`), picks)
+		if err != nil || calls("Q4 & more", "A1") != want {
+			t.Errorf("%s: want %t, %v", formula, want, err)
+		}
+	}
+	// The warning about functions nobody knows stays as narrow as it was.
+	file := testFile(t, `<definedNames><definedName name="Macro">MYFUNC(1)</definedName><definedName name="Other">Macro</definedName></definedNames>`, `<row r="1"><c r="A1"><f>Other</f><v>7</v></c></row>`)
+	if got, err := UnknownFunctions(file, knownFunction); err != nil || len(got) != 0 {
+		t.Fatalf("%+v %v", got, err)
+	}
+}
+
+func TestCallingFillsAnArray(t *testing.T) {
+	file := testFile(t, "", `<row r="1"><c r="A1"><f t="array" ref="A1:B2">IFERROR(GETPIVOTDATA("Sales",$H$1),0)</f><v>1</v></c><c r="B1"/><c r="C1"><f t="array" ref="C1:C2">E1:E2</f></c></row><row r="2"><c r="A2"/><c r="B2"/><c r="C2"/></row><row r="3"><c r="A3"><f>1</f></c></row>`)
+	calls, err := Calling(file, func(name string) bool { return name == "GETPIVOTDATA" })
+	if err != nil {
+		t.Fatal(err)
+	}
+	for ref, want := range map[string]bool{"A1": true, "B1": true, "A2": true, "B2": true, "C1": false, "C2": false, "A3": false} {
+		if calls("Q4 & more", ref) != want {
+			t.Errorf("%s: %t", ref, !want)
+		}
+	}
+}

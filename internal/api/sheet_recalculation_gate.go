@@ -706,7 +706,9 @@ func (p *sheetRecalculations) signedFile(ctx context.Context, scope mooring.Edit
 	return !broken, err
 }
 
-// unanswered reports whether a version's file has formulas without any result.
+// unanswered reports whether a version's file has to be prepared before somebody
+// edits it, because it has formulas without any result. It has not while
+// somebody edits it: that person was let in, so it is prepared already.
 func (p *sheetRecalculations) unanswered(ctx context.Context, scope mooring.EditLeaseScope, version int64) (bool, error) {
 	var file []byte
 	err := p.db.QueryRowContext(ctx, `SELECT b.content`+sheetVersionFrom+`
@@ -718,11 +720,25 @@ func (p *sheetRecalculations) unanswered(ctx context.Context, scope mooring.Edit
 	if err != nil {
 		return false, err
 	}
+	if editing, err := p.edited(ctx, scope); err != nil || editing {
+		return false, err
+	}
 	report, err := sheetresults.Scan(file)
 	if err != nil {
 		return false, nil // recorded as unreadable, so there is nothing to decide
 	}
 	return report.Missing > 0, nil
+}
+
+// edited reports whether somebody edits the Sheet now.
+func (p *sheetRecalculations) edited(ctx context.Context, scope mooring.EditLeaseScope) (bool, error) {
+	application, _ := p.d.application(craftapps.Sheet)
+	if err := p.store(application).CheckRecalculation(ctx, scope); errors.Is(err, mooring.ErrEditLeaseBusy) {
+		return true, nil
+	} else if err != nil {
+		return false, err
+	}
+	return p.savedInChat(ctx, scope, time.Now().Add(-sheetRecalculationQuiet))
 }
 
 // mayDecide reports whether the person may edit the Sheet, its results aside.
@@ -875,14 +891,7 @@ func (d *craftNativeDocumentsHTTP) decide(ctx context.Context, entry *craftNativ
 		return err
 	}
 	// The worker writes #NAME? where it belongs, and an answer where the file has
-	// no result; the decision counts from then on. Once is enough: a file that
-	// somebody edits already is left alone.
-	if purpose == sheetToEdit && found.Unknown == "" && unanswered {
-		if err = tx.QueryRowContext(ctx, `SELECT NOT EXISTS(SELECT 1 FROM sheet_calculation_confirmations c WHERE c.page_id=? AND c.version=? AND c.purpose='edit' AND NOT (c.user_id=? AND c.editor=?))`,
-			entry.scope.ArtifactID, version, entry.source.UserID, entry.editorID()).Scan(&unanswered); err != nil {
-			return err
-		}
-	}
+	// no result; the decision counts from then on.
 	if purpose == sheetToEdit && (found.Unknown != "" || unanswered) {
 		if _, err = tx.ExecContext(ctx, `UPDATE sheet_recalculations SET state='pending',reason='`+sheetAccepted+`',attempts=0,created_at=?,updated_at=?
 			WHERE page_id=? AND state='incomplete' AND source_sha256=(SELECT json_extract(f.value,'$.hash')`+sheetVersionFrom+sheetHeadWhere+` AND h.page_id=? AND h.workspace_id=?)`,

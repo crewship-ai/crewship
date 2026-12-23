@@ -18,7 +18,9 @@ func UnknownFunctions(file []byte, known func(name string) bool) ([]UnknownFunct
 }
 
 // Calling returns a test for the cells whose formula calls a function named
-// picks, itself or through a defined name, whatever result the file holds.
+// picks, whatever result the file holds: itself, given as a value, or through
+// defined names over any number of steps. Every cell an array formula fills is
+// one of them.
 func Calling(file []byte, named func(name string) bool) (func(sheet, ref string) bool, error) {
 	found, err := calling(file, func(name string) bool { return !named(name) }, true)
 	if err != nil {
@@ -31,7 +33,7 @@ func Calling(file []byte, named func(name string) bool) (func(sheet, ref string)
 	return func(sheet, ref string) bool { return len(cells) > 0 && cells[cellName(sheet, ref)] }, nil
 }
 
-func calling(file []byte, known func(name string) bool, unnamed bool) ([]UnknownFunction, error) {
+func calling(file []byte, known func(name string) bool, every bool) ([]UnknownFunction, error) {
 	book, err := openBook(file)
 	if err != nil {
 		return nil, err
@@ -45,7 +47,14 @@ func calling(file []byte, known func(name string) bool, unnamed bool) ([]Unknown
 		}
 	}
 	calls := func(text string) string {
-		found, _ := words(text)
+		found, read := words(text)
+		if every {
+			for _, name := range read {
+				if len(name) > len(functionValue) && strings.EqualFold(name[:len(functionValue)], functionValue) {
+					found = append(found, name[len(functionValue):])
+				}
+			}
+		}
 		for _, name := range found {
 			upper := strings.ToUpper(name)
 			if !strings.HasPrefix(upper, "_XLPM.") && !lambdas[upper] && !known(name) {
@@ -59,6 +68,33 @@ func calling(file []byte, known func(name string) bool, unnamed bool) ([]Unknown
 	for _, name := range book.names {
 		if function := calls(name.text); function != "" {
 			named[strings.ToUpper(name.name)] = function
+		}
+	}
+	if every {
+		// And what a name calls through another one.
+		readers := map[string][]string{}
+		var next []string
+		for _, name := range book.names {
+			key := strings.ToUpper(name.name)
+			if named[key] != "" {
+				next = append(next, key)
+			}
+			called, read := words(name.text)
+			for _, word := range append(called, read...) {
+				word = strings.ToUpper(word)
+				readers[word] = append(readers[word], key)
+			}
+		}
+		for len(next) > 0 {
+			key := next[len(next)-1]
+			next = next[:len(next)-1]
+			for _, reader := range readers[key] {
+				if named[reader] == "" { // each once, so a circle ends
+					named[reader] = named[key]
+					next = append(next, reader)
+				}
+			}
+			delete(readers, key)
 		}
 	}
 	unknown := func(text string) string {
@@ -75,8 +111,13 @@ func calling(file []byte, known func(name string) bool, unnamed bool) ([]Unknown
 	}
 	for _, sheet := range book.sheets {
 		shared := map[string]string{}
+		var arrays arrayAreas
 		err := walk(sheet.part, io.Discard, func(ref string, c cellXML) (Value, bool) {
+			column, row, _ := position(ref)
 			if !c.formula {
+				if every && arrays.cover(column, row) {
+					out = append(out, UnknownFunction{Cell: cellName(sheet.name, ref)})
+				}
 				return Value{}, false
 			}
 			function := unknown(c.text)
@@ -88,8 +129,11 @@ func calling(file []byte, known func(name string) bool, unnamed bool) ([]Unknown
 					function = shared[group]
 				}
 			}
-			if function == "" || !unnamed && c.unnamed() {
+			if function == "" || !every && c.unnamed() {
 				return Value{}, false
+			}
+			if a, ok := parseArea(c.array); ok && attribute(c.formulaTag, "t") == "array" {
+				arrays.add(a, row)
 			}
 			out = append(out, UnknownFunction{cellName(sheet.name, ref), function})
 			return Value{}, false
@@ -100,6 +144,9 @@ func calling(file []byte, known func(name string) bool, unnamed bool) ([]Unknown
 	}
 	return out, nil
 }
+
+// functionValue is how a file spells a function given as a value: MAP(A1:A3,_xleta.SUM).
+const functionValue = "_xleta."
 
 // unnamed reports that the stored result is #NAME?.
 func (c cellXML) unnamed() bool { return c.kind == "e" && c.value == "#NAME?" }
