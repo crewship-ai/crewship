@@ -31,7 +31,7 @@ export function unopenedNote(item: Shared, { entry, also }: Pick<AccessSubject, 
 }
 
 /** The editor and the published preview run in the same frame, so both need the same browser (EDITOR_BROWSER_REQUIREMENT). */
-const BROWSER = "Everyone opens it in Chrome or Edge on a computer."
+const BROWSER = "It opens in Chrome or Edge on a computer."
 
 /** What readers of a Word or Sheet see now, and where its owner publishes a newer version. `latest` is missing where only the list was read. */
 export function publishedNote(item: Shared, latest?: number): string | null {

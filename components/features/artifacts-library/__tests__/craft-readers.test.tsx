@@ -71,7 +71,7 @@ describe.each(DOCS)("a native %s", (_label, kind) => {
   it("offers every level and says that nothing is published, and where to publish", () => {
     share(item({ kind }))
     expect(options("Level")).toEqual(["Edit", "Comment", "Read"])
-    expect(screen.getByText(/^Nothing is published yet, so people with Read or Comment can’t see the content\. To publish the latest version, open the document, start editing and choose … › Publish preview\./)).toHaveTextContent("Everyone opens it in Chrome or Edge on a computer.")
+    expect(screen.getByText(/^Nothing is published yet, so people with Read or Comment can’t see the content\. To publish the latest version, open the document, start editing and choose … › Publish preview\./)).toHaveTextContent("It opens in Chrome or Edge on a computer.")
   })
 
   it("says when readers see an older version than the latest, and when they see the latest", () => {
