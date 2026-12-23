@@ -1,9 +1,10 @@
 // The scenario is in shared-document.ts.
 import { expect } from "@playwright/test"
+import { emptyGridCraftWorkbook } from "../../lib/mooring/gridcraft-empty-workbook"
 import { strFromU8, unzipSync } from "fflate"
 import * as N from "../acceptance/prd/outage-lostack/native"
 import { expectRefused, expectSaved, openChat, read, write } from "./agent-run"
-import { createDocument, holdSaves, marker, query, restore, SAVE_MS, sharedEditingTest, signedIn, stored } from "./shared-document"
+import { createChatDocument, expectClosedToOthers, holdSaves, marker, query, restore, SAVE_MS, sharedEditingTest, signedIn, stored } from "./shared-document"
 
 /** One cell of the first worksheet, as text. */
 function cell(bytes: Buffer, address: string): string | undefined {
@@ -20,7 +21,7 @@ function cell(bytes: Buffer, address: string): string | undefined {
 
 sharedEditingTest("gridcraft", "Sheet", 1, async ({ api, agent, sidecar, browser }) => {
   const chat = await openChat(api, agent)
-  const ref = await createDocument(api, "gridcraft", chat)
+  const ref = await createChatDocument(api, agent, chat, "xlsx", emptyGridCraftWorkbook())
   const url = `/chat/${agent.slug}?session=${chat}&${query}`
   const openSheet = async () => {
     const page = await (await signedIn(browser)).newPage()
@@ -45,7 +46,7 @@ sharedEditingTest("gridcraft", "Sheet", 1, async ({ api, agent, sidecar, browser
   const mine = marker("person"), theirs = marker("agent")
   let version = (await head()).version
   let run = await sidecar.run(api, chat, "Fill in B2.", { allowEdits: { pageId: ref.pageId, version } })
-  expect((await run.tool("documents")).documents).toMatchObject([{ page_id: ref.pageId, app: "gridcraft", write: true }])
+  await run.documents({ page_id: ref.pageId, app: "gridcraft", write: true })
   let saves = await holdSaves(page)
   await type("C2", mine)
   const agentVersion = expectSaved(await write(run, "set_cell", { cell: "B2", input: theirs }, version), version)
@@ -107,12 +108,13 @@ sharedEditingTest("gridcraft", "Sheet", 1, async ({ api, agent, sidecar, browser
   // 4
   const current = await head()
   run = await sidecar.run(api, chat, "What is in the Sheet?", { open: { pageId: ref.pageId, version: current.version } })
-  expect((await run.tool("documents")).documents).toMatchObject([{ page_id: ref.pageId, write: false }])
+  await run.documents({ page_id: ref.pageId, write: false })
   expect((await read(run, "read_range", { range: "B2:C5" })).status, "reading stays possible").toBe("read")
   expectRefused(await write(run, "set_cell", { cell: "D2", input: "agent without permission" }, current.version), "refused_by_consent")
   expectRefused(await run.forged("call", { tool: "read_range", params: { range: "B2:C5" } }), "not_bound")
   expect((await head()).version, "nothing was written").toBe(current.version)
   await run.finish()
+  await expectClosedToOthers(api, ref, "gridcraft", agent, { read: ["read_range", { range: "B2:C5" }], write: ["set_cell", { cell: "D2", input: "another agent" }] })
   await page.context().close()
 
   // 5

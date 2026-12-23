@@ -74,6 +74,11 @@ cleanup() {
          invalid: ($known | index("invalid") != null),
          deadline: ($known | index("deadline") != null)}
     ' "$state/server.log" 2>/dev/null | tail -5 >&2 || true
+    # Which check left an agent's run without its document: the number only.
+    jq -Rc '
+      fromjson? | select(type == "object" and .msg == "craft chat run sheet call refused" and .stage == "binding")
+      | {agent_document_refused_by_check: (.cause | strings | capture("chat run check (?<n>[0-9]{1,3})$").n | tonumber)}
+    ' "$state/server.log" 2>/dev/null | tail -5 >&2 || true
   fi
   cp "$state/server.log" "$output/server.log" 2>/dev/null || true
   rm -rf "$state"

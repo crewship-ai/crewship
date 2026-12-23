@@ -49,6 +49,8 @@ export interface AgentRun {
   tool(op: "documents" | "create" | "tools" | "call" | "undo", args?: Record<string, unknown>): Promise<ToolReply>
   /** The same request with a token this server never issued. */
   forged(op: "documents" | "call", args?: Record<string, unknown>): Promise<ToolReply>
+  /** The run's documents. An empty list fails with the reason of the run's other tools; the gate prints the server's check. */
+  documents(expected: { page_id: string; write: boolean; app?: string }): Promise<void>
   finish(): Promise<void>
 }
 
@@ -225,6 +227,19 @@ export class Sidecar {
     }
     return {
       tool: (op, args = {}) => send(token, op, args),
+      documents: async (expected) => {
+        const { documents } = await send(token, "documents", {})
+        let why = ""
+        if (!documents?.length) {
+          why = `none; craft_tools answers ${(await send(token, "tools", {})).refusal?.reason ?? "with tools"}`
+          // Changes nothing. When binding refused, the server logs the number of the check (craft-package-gate.sh prints it).
+          await fetch(`${origin}/api/v1/internal/craft-native/chat-run`, {
+            method: "POST", body: JSON.stringify({ operation: "prewarm" }),
+            headers: { "Content-Type": "application/json", "X-Internal-Token": crewToken(this.agent.crewId), Authorization: `Bearer ${token}` },
+          }).then((response) => response.arrayBuffer()).catch(() => {})
+        }
+        expect(documents, `the run's document: ${why || "listed"}`).toMatchObject([expected])
+      },
       forged: (op, args = {}) => send(token.slice(0, -1) + (token.endsWith("0") ? "1" : "0"), op, args),
       finish,
     }
