@@ -29,6 +29,7 @@ An **agent** is an AI coding agent with a configurable role, CLI adapter, skills
 | PATCH | [/api/v1/agents/{agentId}](#update-agent) | Partially update an agent |
 | DELETE | [/api/v1/agents/{agentId}](#delete-agent) | Soft-delete an agent |
 | POST | [/api/v1/agents/{agentId}/webhook-secret/rotate](#rotate-webhook-secret) | Rotate and return an agent webhook secret once |
+| POST | [/api/v1/agents/{agentId}/webhook-secret/confirm](#rotate-webhook-secret) | Vouch for the current secret without a new one |
 | DELETE | [/api/v1/agents/{agentId}/webhook-secret/previous](#rotate-webhook-secret) | End a rotation overlap now |
 | POST | [/api/v1/agents/hire](#hire-agent) | Spawn a new ephemeral agent under a crew |
 | POST | [/api/v1/agents/{agentId}/rehire](#rehire-agent) | Resurrect or extend an ephemeral agent |
@@ -616,6 +617,12 @@ replaces the remembered secret. `DELETE
 /api/v1/agents/{agentId}/webhook-secret/previous` ends an overlap now
 (idempotent, same edit gate, `204`). Each delivery verified
 with the previous secret is audited as `agent.webhook_previous_secret.used`.
+
+`POST /api/v1/agents/{agentId}/webhook-secret/confirm` (same edit gate, a signed-in
+person only, `204`, `404` without a secret) makes the caller the person who vouches
+for the current secret and the agent's current setup, without a new secret. `GET
+/api/v1/agents/{agentId}` reports `webhook_artifact_access` (`active` or `stopped`)
+and `webhook_stopped_reason` where the workspace turned agent access modes on.
 
 **Response:** `200 OK`
 
@@ -2234,10 +2241,14 @@ An agent's Craft tool call that changes a document's original content
 (deleting PDF pages, replacing or redacting text; the tool's catalog entry
 says `confirm: true`) does not run at once. It answers
 `{"status":"needs_confirmation","confirmation":{id, summary, tool, page_id, base_version, expires_at}}`
-and the chat shows the summary with Confirm / Cancel. The agent repeats the
-exact call with `confirmation_id` once the person confirmed; a confirmation
-covers that tool, parameters, base version, document, run and person only,
-is used once, and expires after ten minutes.
+and the chat shows the summary with Confirm / Cancel. On Confirm Crewship
+makes that exact call itself, once, also when the agent's run has ended, and
+the response waits for the result. Everything else is checked at that moment
+as for the agent's own call: the person's and the agent's rights, **Allow agent
+edits**, the document's lock and its version. A confirmation covers that tool,
+parameters, base version, document, run and person only, and expires after ten
+minutes. The parameters are deleted once the change is made, cancelled or
+expired.
 
 **Auth:** The person whose message started the run, while they can open the
 chat. Anyone else gets `404`.
@@ -2247,7 +2258,10 @@ chat. Anyone else gets `404`.
 
 **Response:** `200 OK` with `id`, `page_id`, `app`, `tool`, `base_version`,
 `summary`, `state` (`pending`, `confirmed`, `declined`, `used`, `expired`)
-and `expires_at`. Repeating the same answer changes nothing.
+and `expires_at`. After Confirm, `used` with `version` is the saved version;
+`used` with `reason` and `message` says why nothing was changed; `confirmed`
+with `reason` and `message` is not finished yet, and confirming again
+continues it. Repeating an answer never makes the change twice.
 
 **Statuses:** `400` invalid decision; `404` not found; `409`
 `confirmation_expired` or `confirmation_answered` (the other answer was given).

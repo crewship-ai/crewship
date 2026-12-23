@@ -2759,7 +2759,8 @@ creation also requires the run's human consent and content permissions.
 `GET /api/v1/workspaces/{workspaceId}/artifact-creation-policy` returns
 `enabled`, sorted `crew_ids`, `version` and `limits`
 (`chat_run_create_limit`, `run_read_limit`, `crew_hourly_page_limit`;
-defaults 200, 50 and 20), and `scoped_default`: true while no policy was ever
+defaults 25, 50 and 20; at version `0` no hourly limit applies yet, 20 is what
+the first save would store), and `scoped_default`: true while no policy was ever
 saved and `artifact_agent_access_modes` is on, when chat runs of every live
 crew may use their artifact scope, and `save_requires_run_token` (default
 `false`).

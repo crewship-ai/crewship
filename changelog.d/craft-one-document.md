@@ -1,0 +1,1 @@
+- **Word, Sheet, CAD and FigCraft keep the document you opened.** **Open**, **New** and a file dropped on the editor no longer replace it. The editor asks you to add the other file to Crewship instead.

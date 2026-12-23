@@ -3,6 +3,8 @@ package orchestrator
 import (
 	"strings"
 	"testing"
+
+	"github.com/crewship-ai/crewship/internal/untrusted"
 )
 
 func TestBuildPeerContext(t *testing.T) {
@@ -74,14 +76,14 @@ func TestBuildPeerContext(t *testing.T) {
 				{Name: "Bob", Slug: "bob", RoleTitle: ""},
 			},
 			selfSlug:       "alice",
-			wantContains:   []string{"Bob (@bob)"},
-			wantNotContain: []string{"Bob (@bob,"},
+			wantContains:   []string{"@bob", "Name: Bob"},
+			wantNotContain: []string{"Role:"},
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			result := BuildPeerContext(tt.members, tt.selfSlug)
+			result := BuildPeerContext(tt.members, tt.selfSlug, untrusted.New())
 
 			if tt.wantEmpty {
 				if result != "" {

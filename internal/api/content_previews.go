@@ -9,6 +9,8 @@ import (
 	"log/slog"
 	"os"
 	"slices"
+	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -50,6 +52,9 @@ const (
 	contentPreviewQueue = 256
 )
 
+// contentPreviewSlide is between a renderer and the number of the slide it drew.
+const contentPreviewSlide = "/slide-"
+
 // contentPreviewFailedHere are the failures that may pass: a read or an engine
 // that failed, or no time left. The rest are final, "attempts" too: the server
 // ended during the last one, and the file may be why. The arguments are
@@ -86,8 +91,11 @@ type contentPreviewMaker struct {
 	version string // of the renderer, as "sheet/2"
 	// render needs no engine; draw does, and its previews are made again when
 	// the engine changes. One of them is set.
-	render  func(context.Context, []byte) ([]byte, error)
-	draw    func(context.Context, craftengine.Engine, []byte) ([]byte, error)
+	render func(context.Context, []byte) ([]byte, error)
+	draw   func(context.Context, craftengine.Engine, []byte) ([]byte, error)
+	// slide draws one slide to read, from 1, beside the card's picture. Its
+	// renderer is the card's with contentPreviewSlide and the number.
+	slide   func(context.Context, craftengine.Engine, []byte, int) ([]byte, error)
 	timeout time.Duration
 	// restUntil is when its engine is tried again after it could not be loaded.
 	// Only the worker uses it.
@@ -132,6 +140,7 @@ func newContentPreviews(db *sql.DB, logger *slog.Logger, engine func(app string)
 			{kind: "fig", app: craftapps.Fig, entries: []string{"document.figcraft"}, version: contentpreview.FigRenderer, render: contentpreview.RenderFig, timeout: contentPreviewJobTimeout},
 			{kind: "pdf", app: craftapps.PDF, entries: []string{"document.pdf"}, version: contentpreview.PDFRenderer, draw: contentpreview.RenderPDF, timeout: contentPreviewEngineTimeout},
 			{kind: "word", app: craftapps.Word, entries: []string{"document.json"}, version: contentpreview.WordRenderer, draw: contentpreview.RenderWord, timeout: contentPreviewEngineTimeout},
+			{kind: "presentation", app: craftapps.Deck, entries: []string{"document.pptx"}, version: contentpreview.PresentationRenderer, draw: contentpreview.RenderPresentation, slide: contentpreview.RenderSlide, timeout: contentPreviewEngineTimeout},
 			{kind: "cad", app: craftapps.CAD, entries: []string{"document.dxf"}, version: contentpreview.CADRenderer, draw: contentpreview.RenderCAD, timeout: contentPreviewEngineTimeout},
 		},
 	}
@@ -205,9 +214,16 @@ func (p *contentPreviews) sweep(ctx context.Context) error {
 		if renderer == "" {
 			continue
 		}
-		if _, err := p.db.ExecContext(ctx, `DELETE FROM content_previews WHERE renderer LIKE ? AND renderer<>?`, m.kind+"/%", renderer); err != nil {
+		if _, err := p.db.ExecContext(ctx, `DELETE FROM content_previews WHERE renderer LIKE ? AND renderer<>? AND renderer NOT LIKE ?`, m.kind+"/%", renderer, renderer+contentPreviewSlide+"%"); err != nil {
 			return err
 		}
+	}
+	// A presentation to read is many pictures, so only the version its readers
+	// see keeps them.
+	if _, err := p.db.ExecContext(ctx, `DELETE FROM content_previews WHERE renderer LIKE ? AND NOT EXISTS(
+		SELECT 1 FROM artifact_version_heads h JOIN artifact_versions v ON v.workspace_id=h.workspace_id AND v.page_id=h.page_id AND v.version=h.latest_version
+		WHERE h.workspace_id=content_previews.workspace_id AND h.page_id=content_previews.page_id AND instr(v.manifest_json,content_previews.source_sha256)>0)`, "%"+contentPreviewSlide+"%"); err != nil {
+		return err
 	}
 	_, err := p.db.ExecContext(ctx, `DELETE FROM content_previews WHERE updated_at<? OR NOT EXISTS(
 		SELECT 1 FROM artifact_version_blobs b WHERE b.workspace_id=content_previews.workspace_id AND b.page_id=content_previews.page_id AND b.hash=content_previews.source_sha256)`, tsformat.Format(time.Now().Add(-contentPreviewKeep)))
@@ -231,6 +247,7 @@ func (p *contentPreviews) admit(ctx context.Context, s contentPreviewSource) err
 // drain prepares what is pending, one job after another. A job that already
 // failed once waits contentPreviewRetry since its last attempt. After every job
 // it starts over from the first kind, so a Sheet waits for one drawing at most.
+// Slides to read come after every card.
 func (p *contentPreviews) drain(ctx context.Context) error {
 	for {
 		if err := quiesce.Yield(ctx); err != nil {
@@ -241,15 +258,23 @@ func (p *contentPreviews) drain(ctx context.Context) error {
 		var maker *contentPreviewMaker
 		var engine craftengine.Engine
 		err := sql.ErrNoRows
-		for _, maker = range p.kinds {
-			if job.renderer, engine = p.renderer(maker); job.renderer == "" || time.Now().Before(maker.restUntil) {
-				continue
-			}
-			err = p.db.QueryRowContext(ctx, `SELECT workspace_id,page_id,source_sha256,attempts FROM content_previews
-				WHERE state='pending' AND renderer=? AND (attempts=0 OR updated_at<=?) ORDER BY updated_at LIMIT 1`,
-				job.renderer, tsformat.Format(time.Now().Add(-contentPreviewRetry))).Scan(&job.workspaceID, &job.pageID, &job.sha256, &attempts)
-			if !errors.Is(err, sql.ErrNoRows) {
-				break
+	next:
+		for _, slides := range []bool{false, true} {
+			for _, maker = range p.kinds {
+				var renderer string
+				if renderer, engine = p.renderer(maker); renderer == "" || time.Now().Before(maker.restUntil) || slides && maker.slide == nil {
+					continue
+				}
+				if slides {
+					renderer += contentPreviewSlide + "%"
+				}
+				// No renderer's name has a character LIKE treats as any other.
+				err = p.db.QueryRowContext(ctx, `SELECT workspace_id,page_id,source_sha256,renderer,attempts FROM content_previews
+					WHERE state='pending' AND renderer LIKE ? AND (attempts=0 OR updated_at<=?) ORDER BY updated_at,rowid LIMIT 1`,
+					renderer, tsformat.Format(time.Now().Add(-contentPreviewRetry))).Scan(&job.workspaceID, &job.pageID, &job.sha256, &job.renderer, &attempts)
+				if !errors.Is(err, sql.ErrNoRows) {
+					break next
+				}
 			}
 		}
 		if errors.Is(err, sql.ErrNoRows) {
@@ -386,6 +411,13 @@ func (p *contentPreviews) produce(ctx context.Context, job contentPreviewSource,
 	var content []byte
 	if err := p.db.QueryRowContext(ctx, `SELECT content`+where, job.workspaceID, job.pageID, job.sha256).Scan(&content); err != nil {
 		return nil, err
+	}
+	if _, number, ok := strings.Cut(job.renderer, contentPreviewSlide); ok && maker.slide != nil {
+		n, err := strconv.Atoi(number)
+		if err != nil {
+			return nil, contentpreview.ErrUnsupported
+		}
+		return maker.slide(craftengine.Background(ctx), engine, content, n)
 	}
 	if maker.draw != nil {
 		return maker.draw(craftengine.Background(ctx), engine, content)

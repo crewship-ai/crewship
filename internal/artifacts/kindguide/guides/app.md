@@ -1,7 +1,7 @@
 ---
 kind: app
 title: App
-version: 1.7.0
+version: 1.8.0
 modes: [ask, comment, propose]
 capabilities:
   supported: [data.get, data.list, data.batch, viewer, prefs.get, prefs.set]
@@ -22,8 +22,8 @@ photos and documents (CLI `crewship page artifact ...`). Apps need the `artifact
 The manifest is `{slug, name, entrypoint, files:[{path, content,
 media_type}]}`. Paths are relative, unique and never leave the project.
 
-- Entrypoint `app.json`: for overviews, tables, charts, galleries and reports.
-  It works on a phone, in dark mode and by keyboard without your work.
+- Entrypoint `app.json`: your first choice, also for forms, diaries and tasks.
+  It works in every browser, on a phone and by keyboard without your work.
 - Entrypoint `index.html`: when the person wants a look or behaviour the blocks
   do not have, or the App already has one. Never convert an App unasked, and
   never keep HTML files or `interactive.json` beside an `app.json` entrypoint.
@@ -136,8 +136,10 @@ HTML screens link to each other with ordinary relative links. Give every
 selectable element a prefixed ID, like `artifact-hero-heading`.
 
 - A static App runs no authored JavaScript.
-- An interactive App adds `interactive.json` = `{"schema_version":1}` and a
-  `dashboard.json` declaring its collections. Its scripts reach only
+- An interactive App adds `interactive.json` = `{"schema_version":1}` and, only
+  if it keeps shared data, a `dashboard.json` declaring its collections. Many
+  servers cannot run them: use blocks when they can do the work, else tell the
+  person that the buttons may not work. Its scripts reach only
   `window.crewship`: `data.get`, `data.list`, `data.batch` and `viewer`
   (the viewer's display name), each as the viewer's own request.
 - `prefs.get` and `prefs.set` keep the viewer's own preferences for this App in
@@ -149,17 +151,16 @@ selectable element a prefixed ID, like `artifact-hero-heading`.
 
 ## Page layout
 
-For HTML screens only. Crewship shows `index.html` edge to edge and adds no
-margin, font, menu or header inside it.
+For HTML screens only. Crewship shows `index.html` edge to edge and adds
+nothing inside it.
 
 - Set `body { margin: 0 }` and give sections their own padding. Backgrounds
-  reach every edge; make it work from 360 px wide and in full screen.
-- An App with several screens needs its own navigation: the same links on every
-  screen, with the current one marked.
+  reach every edge; make it work from 360 px wide.
+- Several screens need navigation: the same links on every screen, the current
+  one marked.
 - Do not draw Crewship controls: no version, Share, Comment, Edit or full
-  screen buttons, no Crewship sidebar, top bar or logo, unless the person asks
-  for a mock-up of Crewship itself.
-- Follow the look the person asks for, not that of Crewship.
+  screen buttons, no Crewship sidebar, top bar or logo. Follow the look the
+  person asks for.
 
 ## Photos and documents
 
@@ -199,8 +200,7 @@ Attach binary files to the version; never embed them as base64 or link to
 - Limits: 32 MiB per file, 64 MiB per call, 256 files and 256 MiB per version,
   1 GiB per artifact across all versions. On 413 tell the person which limit
   was reached.
-- A copy does not follow its source. To refresh, add the file again under the
-  same path.
+- To refresh a copy, add the file again under the same path.
 
 ## Limits
 

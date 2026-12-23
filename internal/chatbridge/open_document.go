@@ -79,15 +79,24 @@ func (b *Bridge) openDocumentFor(ctx context.Context, info *ChatInfo, userID, ch
 	if !ok {
 		return nil
 	}
-	if b.attachmentLookup == nil || info == nil {
-		b.logger.Info("open_document dropped", "chat_id", chatID, "reason", "no attachment lookup")
+	pages, _ := b.artifactRefRecorder.(CraftOpenPages)
+	if info == nil || (b.attachmentLookup == nil && pages == nil) {
+		b.logger.Info("open_document dropped", "chat_id", chatID, "reason", "no document lookup")
 		return nil
 	}
 	if info.Visibility == "group" {
 		b.logger.Info("open_document dropped", "chat_id", chatID, "reason", "group chat")
 		return nil
 	}
-	doc, err := b.attachmentLookup.ResolveOpenDocument(ctx, info.WorkspaceID, chatID, info.AgentID, userID, req)
+	doc, err := chatqueue.OpenDocument{}, chatqueue.ErrOpenDocumentUnavailable
+	if b.attachmentLookup != nil {
+		doc, err = b.attachmentLookup.ResolveOpenDocument(ctx, info.WorkspaceID, chatID, info.AgentID, userID, req)
+	}
+	// A Craft document opened beside the chat need not be a file of it.
+	if a := info.HumanAuthority; errors.Is(err, chatqueue.ErrOpenDocumentUnavailable) && pages != nil && req.AttachmentID == "" &&
+		a != nil && a.ChatID == chatID && a.UserID == userID && a.AgentID == info.AgentID && a.WorkspaceID == info.WorkspaceID {
+		doc, err = pages.OpenCraftPage(ctx, a, req)
+	}
 	if err != nil {
 		if errors.Is(err, chatqueue.ErrOpenDocumentUnavailable) {
 			b.logger.Info("open_document dropped", "chat_id", chatID, "attachment_id", req.AttachmentID, "page_id", req.PageID, "reason", "not verified")
@@ -107,13 +116,14 @@ func savedOpenDocumentClaim(saved any) (map[string]any, bool) {
 	if !ok {
 		return nil, false
 	}
-	id, _ := m["attachment_id"].(string)
-	if id == "" {
-		return nil, false
+	claim := map[string]any{}
+	for _, key := range []string{"attachment_id", "page_id"} {
+		if id, _ := m[key].(string); id != "" {
+			claim[key] = id
+		}
 	}
-	claim := map[string]any{"attachment_id": id}
-	if page, _ := m["page_id"].(string); page != "" {
-		claim["page_id"] = page
+	if len(claim) == 0 {
+		return nil, false
 	}
 	switch v := m["version"].(type) {
 	case float64:
@@ -132,7 +142,7 @@ func savedOpenDocumentClaim(saved any) (map[string]any, bool) {
 // backticks are removed and it is cut short. The line states that it is no
 // permission to change the document.
 func openDocumentLine(doc *chatqueue.OpenDocument) string {
-	if doc == nil || doc.AttachmentID == "" {
+	if doc == nil || (doc.AttachmentID == "" && doc.PageID == "") {
 		return ""
 	}
 	name := strings.Map(func(r rune) rune {

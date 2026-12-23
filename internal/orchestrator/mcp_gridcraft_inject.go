@@ -4,6 +4,12 @@ import (
 	"encoding/json"
 )
 
+// gridCraftMCPToolTimeoutMS is how long Claude Code waits for one GridCraft
+// tool call. Its default is one minute, and opening a large workbook can take
+// longer; the sidecar ends the call itself after three minutes. It does not
+// lengthen the wait for the server's tool list.
+const gridCraftMCPToolTimeoutMS = 190_000
+
 func injectGridCraftMCPIntoClaudeJSON(input string) (string, error) {
 	var config struct {
 		MCPServers map[string]json.RawMessage `json:"mcpServers"`
@@ -19,6 +25,7 @@ func injectGridCraftMCPIntoClaudeJSON(input string) (string, error) {
 		"url":        "http://" + routinesMCPSidecarAddr + "/mcp/gridcraft",
 		"headers":    routinesMCPSpec().Headers,
 		"alwaysLoad": true,
+		"timeout":    gridCraftMCPToolTimeoutMS,
 	})
 	if err != nil {
 		return "", err

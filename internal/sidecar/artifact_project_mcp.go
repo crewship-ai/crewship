@@ -21,7 +21,7 @@ const artifactProjectAuthoringContract = " Give meaningful sections, cards, head
 
 // artifactAppBlocksContract points to the guide instead of repeating it; the
 // second part is for a new version, which keeps the way the artifact is made.
-const artifactAppBlocksContract = " For an overview, table, chart, gallery or report, prefer entrypoint app.json: Crewship draws it from blocks and you write no HTML. Read artifact_kind_guide with kind app first." + artifactAppInvalid
+const artifactAppBlocksContract = " For an overview, table, chart, gallery, report, form, diary or task list, prefer entrypoint app.json: Crewship draws it from blocks and you write no HTML. Scripts of an HTML App do not run on every server. Read artifact_kind_guide with kind app first." + artifactAppInvalid
 
 const artifactAppRevisionContract = " Keep the current entrypoint unless the human asks to change it. When it is app.json, read artifact_kind_guide with kind app first and change only what was asked." + artifactAppInvalid
 

@@ -15,10 +15,11 @@ import (
 // Versions of the renderers that draw a picture. A change of what one draws
 // needs a new number.
 const (
-	CADRenderer  = "cad/1"
-	FigRenderer  = "fig/1"
-	PDFRenderer  = "pdf/1"
-	WordRenderer = "word/1"
+	CADRenderer          = "cad/1"
+	FigRenderer          = "fig/1"
+	PDFRenderer          = "pdf/1"
+	PresentationRenderer = "presentation/1"
+	WordRenderer         = "word/1"
 )
 
 const (
@@ -46,6 +47,15 @@ type Picture struct {
 // EncodePicture returns the JSON of a Picture for a PNG. Its size is read and
 // checked before any pixel is decoded. Transparent parts become white, as paper.
 func EncodePicture(ctx context.Context, source []byte) ([]byte, error) {
+	return encodePicture(ctx, source, (*photo.Place).Thumbnail)
+}
+
+// encodeReadable is EncodePicture for a page people read, not only recognize.
+func encodeReadable(ctx context.Context, source []byte) ([]byte, error) {
+	return encodePicture(ctx, source, (*photo.Place).Readable)
+}
+
+func encodePicture(ctx context.Context, source []byte, copyOf func(*photo.Place, context.Context, io.Reader, int) (photo.Image, error)) ([]byte, error) {
 	head, err := png.DecodeConfig(bytes.NewReader(source))
 	switch {
 	case err != nil || head.Width < 1 || head.Height < 1:
@@ -58,7 +68,7 @@ func EncodePicture(ctx context.Context, source []byte) ([]byte, error) {
 		return nil, err // tried again later
 	}
 	defer place.End()
-	small, err := place.Thumbnail(ctx, bytes.NewReader(source), maxContent)
+	small, err := copyOf(place, ctx, bytes.NewReader(source), maxContent)
 	var refused *photo.Error
 	switch {
 	case err == nil:

@@ -1,0 +1,1 @@
+- **The PDF editor shows only your document.** It opens without side panels, choosing a tool no longer moves the page, and closing Comments closes the panel. Opening, creating and combining files stay in Crewship, and pages extracted into a new tab are downloaded instead of replacing your PDF.

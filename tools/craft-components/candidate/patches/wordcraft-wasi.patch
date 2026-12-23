@@ -1,8 +1,79 @@
 diff --git a/Cargo.lock b/Cargo.lock
-index c04d2f7d..b4e24abb 100644
+index c04d2f7d..e570e0b7 100644
 --- a/Cargo.lock
 +++ b/Cargo.lock
-@@ -8735,6 +8735,7 @@ dependencies = [
+@@ -1534,26 +1534,10 @@ dependencies = [
+  "wuff",
+ ]
+
+-[[package]]
+-name = "craft-font-subset"
+-version = "0.1.0"
+-source = "git+https://github.com/storytold/craft-libs?rev=21804e1e7e523b7d17d6ad6b80d401eee3e14320#21804e1e7e523b7d17d6ad6b80d401eee3e14320"
+-dependencies = [
+- "brotli 9.1.3",
+- "harfbuzz-subset-sys",
+- "skrifa 0.49.0",
+- "thiserror 2.0.21",
+- "unicode-normalization",
+- "write-fonts 0.55.0",
+-]
+-
+ [[package]]
+ name = "craft-fonts-build"
+ version = "0.1.0"
+ source = "git+https://github.com/storytold/craft-libs?rev=21804e1e7e523b7d17d6ad6b80d401eee3e14320#21804e1e7e523b7d17d6ad6b80d401eee3e14320"
+-dependencies = [
+- "craft-font-subset",
+-]
+
+ [[package]]
+ name = "craft-geom"
+@@ -3782,14 +3766,6 @@ dependencies = [
+  "zerocopy",
+ ]
+
+-[[package]]
+-name = "harfbuzz-subset-sys"
+-version = "0.1.0+harfbuzz-15.0.0"
+-source = "git+https://github.com/storytold/harfbuzz.git?rev=f32ed1e548eaa8852bff47e49a90629a013a2faa#f32ed1e548eaa8852bff47e49a90629a013a2faa"
+-dependencies = [
+- "cc",
+-]
+-
+ [[package]]
+ name = "harfrust"
+ version = "0.12.0"
+@@ -6937,19 +6913,6 @@ dependencies = [
+  "read-fonts 0.44.0",
+ ]
+
+-[[package]]
+-name = "skrifa"
+-version = "0.49.0"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "a7459fb60888ad9a5f367dd293fa2fb9df142cb451aa6bfd6cd66a7d6a9b739d"
+-dependencies = [
+- "bytemuck",
+- "once_cell",
+- "read-fonts 0.46.0",
+- "smallvec",
+- "yoke",
+-]
+-
+ [[package]]
+ name = "slab"
+ version = "0.4.12"
+@@ -7127,7 +7090,7 @@ dependencies = [
+  "kurbo",
+  "rustc-hash 2.1.3",
+  "skrifa 0.42.1",
+- "write-fonts 0.48.1",
++ "write-fonts",
+ ]
+
+ [[package]]
+@@ -8735,6 +8698,7 @@ dependencies = [
   "base64 0.23.1",
   "cfb",
   "craft-docx",
@@ -10,6 +81,26 @@ index c04d2f7d..b4e24abb 100644
   "craft-wordmodel",
   "craft-xml",
   "craft-zip",
+@@ -9006,19 +8970,6 @@ dependencies = [
+  "read-fonts 0.39.2",
+ ]
+
+-[[package]]
+-name = "write-fonts"
+-version = "0.55.0"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "3e91ad74b39f48f456560ed1ccc75959efa19bf6f0817d1560751bb49db84f6c"
+-dependencies = [
+- "font-types 0.12.7",
+- "indexmap",
+- "kurbo",
+- "log",
+- "read-fonts 0.46.0",
+-]
+-
+ [[package]]
+ name = "write16"
+ version = "1.0.0"
 diff --git a/Cargo.toml b/Cargo.toml
 index 05a18835..fbfe6cbb 100644
 --- a/Cargo.toml
@@ -546,10 +637,10 @@ index 00000000..ca33f4b2
 +}
 diff --git a/apps/wordcraft-web/src/private_host.rs b/apps/wordcraft-web/src/private_host.rs
 new file mode 100644
-index 00000000..51bed730
+index 00000000..608066cb
 --- /dev/null
 +++ b/apps/wordcraft-web/src/private_host.rs
-@@ -0,0 +1,476 @@
+@@ -0,0 +1,477 @@
 +//! Crewship's private MessagePort host. The upstream same-origin and in-page hosts use host.rs.
 +use std::cell::{Cell, RefCell};
 +use std::rc::Rc;
@@ -685,7 +776,8 @@ index 00000000..51bed730
 +        let message = message(&[
 +            ("type", "wordcraft:save".into()),
 +            ("name", name.as_str().into()),
-+            ("saveAs", false.into()),
++            // Always a copy: a version of the host's document goes through a snapshot request.
++            ("saveAs", true.into()),
 +            ("bytes", buffer.clone().into()),
 +        ])
 +        .ok_or_else(|| "couldn't build the message".to_string())?;
@@ -2666,18 +2758,29 @@ index 8efb2ce3..1a948267 100644
      let mut covered = Vec::new();
      for line in text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')) {
 diff --git a/crates/ui-egui/src/app/commands.rs b/crates/ui-egui/src/app/commands.rs
-index b882e80d..ee2f87f8 100644
+index b882e80d..f34c2241 100644
 --- a/crates/ui-egui/src/app/commands.rs
 +++ b/crates/ui-egui/src/app/commands.rs
-@@ -39,6 +39,7 @@ impl WordApp {
+@@ -13,6 +13,9 @@ use crate::{colors, paste_picture};
+ /// The document's own save stamps: zoom, last-modified-by, created, modified and revision.
+ type SaveStamps = (Option<wordcraft_doc::Zoom>, String, String, String, u32);
+
++/// What a command that would open another document answers while the host owns the one shown.
++pub(crate) const HOST_OPENS_DOCUMENTS: &str = "Add this file to Crewship to open it. Your document was not changed.";
++
+ impl WordApp {
+     /// Runs a command from a pointer gesture without automatically scrolling to the caret.
+     /// Table and ruler gestures and picture or shape selection use this when the pointer
+@@ -39,6 +42,8 @@ impl WordApp {
      /// Close, Envelopes, Labels and Finish & Merge on a document with unsaved changes first ask
      /// Save / Don't Save / Cancel, and the command runs once that is answered (`ui.saveChanges`).
      pub fn run(&mut self, id: &str, params: Value) -> Result<Value, String> {
++        self.refuse_other_document(id, &params)?;
 +        self.check_host_access(id)?;
          if id == "file.close"
              && let Some(result) = self.raise_closing()
          {
-@@ -89,7 +90,7 @@ impl WordApp {
+@@ -89,7 +94,7 @@ impl WordApp {
          let empty_comment = id == "review.newComment" && params.get("text").and_then(Value::as_str).is_none_or(|t| t.trim().is_empty());
          let applied = applied_font(id, &params);
          let previous = std::mem::replace(&mut self.user_origin, true);
@@ -2686,7 +2789,7 @@ index b882e80d..ee2f87f8 100644
          self.user_origin = previous;
          if empty_comment
              && let Ok(v) = &r
-@@ -198,7 +199,7 @@ impl WordApp {
+@@ -198,7 +203,7 @@ impl WordApp {
      /// Run a command for a script or an agent (control channel, MCP bridge): never asks first.
      /// UI-level commands (`ui.*`) are handled here, the rest by the engine.
      pub fn execute(&mut self, id: &str, params: Value) -> Result<Value, String> {
@@ -2695,19 +2798,20 @@ index b882e80d..ee2f87f8 100644
      }
 
      /// Resolving a comment saves the text typed in an open edit of its thread first and flushes
-@@ -237,7 +238,10 @@ impl WordApp {
+@@ -237,7 +242,11 @@ impl WordApp {
          }
      }
 
 -    fn execute_command(&mut self, id: &str, params: Value, bitmap_if_empty: bool) -> Result<Value, String> {
 +    fn execute_command(&mut self, id: &str, params: Value, bitmap_if_empty: bool, host_import: bool) -> Result<Value, String> {
 +        if !host_import {
++            self.refuse_other_document(id, &params)?;
 +            self.check_host_access(id)?;
 +        }
          self.clear_command_targets(id);
          if let Some(error) = self.document_required_error(id) {
              return Err(error);
-@@ -275,12 +279,26 @@ impl WordApp {
+@@ -275,12 +284,26 @@ impl WordApp {
              }
              return r;
          }
@@ -2734,30 +2838,22 @@ index b882e80d..ee2f87f8 100644
              // `copy` (File › Export, #6131) writes a copy: the document keeps its unsaved changes,
              // its name and its save stamps, as for a PDF.
              let as_copy = self.copy_save(id, &name, &params)?;
-@@ -379,7 +397,21 @@ impl WordApp {
+@@ -379,7 +402,13 @@ impl WordApp {
          let composing_before = !self.canvas.ime_preedit.is_empty();
          let old_path = self.session.path.clone();
          let stroke_undo_keeps_view = id == "edit.undo" && self.session.stroke_undo_keeps_selection();
 -        let r = if self.ime_origin { self.session.run_ime(id, &params) } else { self.session.run(id, &params) };
-+        if self.services.host_document_fixed && id == "file.open" && !host_import && params.get("data").is_some() && self.document_unsaved() {
-+            return Err("Save the current document before importing another file.".into());
-+        }
-+        let command = if self.services.host_document_fixed && id == "file.open" && !host_import && params.get("data").is_some() {
-+            "file.import"
-+        } else {
-+            id
-+        };
 +        let r = if host_import {
 +            self.session.open_from_host(&params)
 +        } else if self.ime_origin {
-+            self.session.run_ime(command, &params)
++            self.session.run_ime(id, &params)
 +        } else {
-+            self.session.run(command, &params)
++            self.session.run(id, &params)
 +        };
          // Only the engine's no-content result can fall back. Protection and insertion failures
          // still report their own error, and the empty paste did not create an undo step.
          if bitmap_if_empty
-@@ -444,6 +476,110 @@ impl WordApp {
+@@ -444,6 +473,137 @@ impl WordApp {
          r
      }
 
@@ -2776,7 +2872,8 @@ index b882e80d..ee2f87f8 100644
 +        !matches!(
 +            id,
 +            "file.new"
-+                | "file.import" // Binary-data API; the visible Open picker supplies its payload.
++                | "file.open"
++                | "file.import" // Replaces the document's contents: only the host decides what is in it.
 +                | "file.newFromTemplate"
 +                | "file.close"
 +                | "file.closeDocument"
@@ -2833,6 +2930,32 @@ index b882e80d..ee2f87f8 100644
 +                | "ui.zotero.status"
 +        );
 +        self.session.host_command_allowed(id) || (self.session.host_read_only() && view_ui)
++    }
++
++    /// With a host-owned document, whether `id` would open or make another one, or put another
++    /// file's contents in its place. The host saves what the window holds as the next version of
++    /// its document, so only its own `open` ([`WordApp::open_host_document`]) brings one in.
++    pub(crate) fn opens_other_document(&self, id: &str, params: &Value) -> bool {
++        if !self.services.host_document_fixed {
++            return false;
++        }
++        match id {
++            "file.new" | "file.newFromTemplate" | "file.open" | "file.import" | "ui.openFileDialog" => true,
++            // The other purposes pick a picture, an object, recipients or a place to save.
++            "ui.fileBrowser" => matches!(params.get("purpose").and_then(Value::as_str), None | Some("document" | "open")),
++            _ => false,
++        }
++    }
++
++    /// Refuse a command that would bring in another document and say so on the status bar, which
++    /// the File page would hide. Nothing about the open document changes.
++    fn refuse_other_document(&mut self, id: &str, params: &Value) -> Result<(), String> {
++        if !self.opens_other_document(id, params) {
++            return Ok(());
++        }
++        self.ui.backstage = false;
++        self.status_long(HOST_OPENS_DOCUMENTS);
++        Err(HOST_OPENS_DOCUMENTS.into())
 +    }
 +
 +    fn check_host_access(&self, id: &str) -> Result<(), String> {
@@ -2939,3 +3062,355 @@ index ff3090a8..2b5bf817 100644
      /// Printing: the print job layer over the host's jobs (desktop printers, the browser's print
      /// dialog on the web).
      pub print: Option<craft::print::spool::Spool>,
+diff --git a/crates/ui-egui/src/app/frame.rs b/crates/ui-egui/src/app/frame.rs
+index 0242d083..11929c1c 100644
+--- a/crates/ui-egui/src/app/frame.rs
++++ b/crates/ui-egui/src/app/frame.rs
+@@ -19,6 +19,11 @@ impl WordApp {
+     /// whatever handed it over (the command line, a macOS open event, a drop). Returns the message.
+     pub fn report_open_failure(&mut self, path: &str, error: &str) -> String {
+         log::warn!("{path}: {error}");
++        // Nothing is wrong with the file: the refusal says what to do instead.
++        if error == super::commands::HOST_OPENS_DOCUMENTS {
++            self.status_long(error);
++            return error.to_owned();
++        }
+         let dir = crate::chrome::interface_direction();
+         let msg = i18n::fmt(crate::tl!("Couldn't open {path}: {error}"), &[("path", &craft::i18n::path(path, dir)), ("error", error)]);
+         self.post_status(msg.clone(), STATUS_MS, Tone::Bad);
+diff --git a/crates/ui-egui/src/backstage.rs b/crates/ui-egui/src/backstage.rs
+index c7c491f4..24cf7886 100644
+--- a/crates/ui-egui/src/backstage.rs
++++ b/crates/ui-egui/src/backstage.rs
+@@ -172,6 +172,11 @@ pub(crate) fn show(ui: &mut Ui, cx: &mut BodyCx<'_>, app: &mut WordApp) {
+     if !has_document && !works_without_document(&app.ui.backstage_page) {
+         app.ui.backstage_page = "home".into();
+     }
++    // A host-owned document: nothing here opens or makes another one, so File starts at Info.
++    let host_document = app.services.host_document_fixed;
++    if host_document && opens_documents(&app.ui.backstage_page) {
++        app.ui.backstage_page = "info".into();
++    }
+     while let Some((command, _)) = cx.take_command::<BackstagePageCommand>() {
+         match command {
+             BackstagePageCommand::Back => {
+@@ -190,10 +195,10 @@ pub(crate) fn show(ui: &mut Ui, cx: &mut BodyCx<'_>, app: &mut WordApp) {
+     let page_band = (band - craft::ui::contract::pad_of(&craft::ui::runtime::env::Env::of(ui).tokens, Pad::Page)).max(0.0);
+     let choice = MenuChoice::default();
+     let current = app.ui.backstage_page.clone();
+-    let show_discord = app.ui.show_discord;
++    let show_discord = app.ui.show_discord && !host_document;
+     // The row starts at the reading start, so the side menu is at the right in a mirrored interface.
+     let _ = Row::new().fill().show(ui, |ui, _| {
+-        side_menu(ui, band, &current, has_document, show_discord, &choice);
++        side_menu(ui, band, &current, has_document, host_document, show_discord, &choice);
+         let print = current == "print";
+         // Stacked rows' spacing between a page's controls, as production's (Browse… over Browse in WordCraft…).
+         // The page stands on the window's background (production's `t.ribbon`, #f9f9f9 light), not the white panel,
+@@ -242,7 +247,7 @@ fn page_body(ui: &mut Ui, app: &mut WordApp, page: &str) {
+ /// The side menu: Back, one button per page (the page buttons are one inspected region, from which
+ /// the keytips take their rects), then About and the community link unless the user turned the
+ /// community button off, as the title bar's pill does.
+-fn side_menu(ui: &mut Ui, band: f32, current: &str, has_document: bool, show_discord: bool, choice: &MenuChoice) {
++fn side_menu(ui: &mut Ui, band: f32, current: &str, has_document: bool, host_document: bool, show_discord: bool, choice: &MenuChoice) {
+     // At least the side menu's width and as tall as the window, About at its foot (production's 200 pt full-height
+     // rail); its rows are the side menu place's (production's 38 pt rows of 14 pt names).
+     let _ = Stack::new()
+@@ -285,7 +290,7 @@ fn side_menu(ui: &mut Ui, band: f32, current: &str, has_document: bool, show_dis
+                     |overrides| {
+                         overrides.values.set(ControlPlace::SideMenu);
+                     },
+-                    |ui| page_rows(ui, current, has_document, choice),
++                    |ui| page_rows(ui, current, has_document, host_document, choice),
+                 );
+             });
+         });
+@@ -313,8 +318,11 @@ fn footer_links(ui: &mut Ui, show_discord: bool, choice: &MenuChoice) {
+ }
+
+ /// The side menu's page rows, one full-width button per page.
+-fn page_rows(ui: &mut Ui, current: &str, has_document: bool, choice: &MenuChoice) {
++fn page_rows(ui: &mut Ui, current: &str, has_document: bool, host_document: bool, choice: &MenuChoice) {
+     for (id, name, icon) in PAGES {
++        if host_document && opens_documents(id) {
++            continue;
++        }
+         // No document open (#1129): Info, Save, Save As, Print and Export are greyed out.
+         let on = has_document || works_without_document(id);
+         let row = Button::new(label(name))
+@@ -367,6 +375,11 @@ pub(crate) fn go_to_page(app: &mut WordApp, id: &str) {
+     }
+ }
+
++/// The Backstage pages that are there to open or make a document.
++fn opens_documents(page: &str) -> bool {
++    matches!(page, "home" | "new" | "open")
++}
++
+ /// The Backstage pages that work while no document is open (#1129).
+ fn works_without_document(page: &str) -> bool {
+     matches!(page, "home" | "new" | "open" | "options")
+diff --git a/crates/ui-egui/src/chrome.rs b/crates/ui-egui/src/chrome.rs
+index 262eb374..708b50e1 100644
+--- a/crates/ui-egui/src/chrome.rs
++++ b/crates/ui-egui/src/chrome.rs
+@@ -132,6 +132,9 @@ pub(super) const QAT_MENU: [&str; 10] =
+
+ /// Match the toolbar's enabled state for keyboard activation too.
+ pub(crate) fn qat_enabled(ctx: &egui::Context, app: &WordApp, id: &str) -> bool {
++    if app.opens_other_document(id, &serde_json::Value::Null) {
++        return false;
++    }
+     match id {
+         // In the Markdown Source pane Undo and Redo are the field's own typing history (S-L187), which the
+         // runtime resolves; the session's steps are not what they act on.
+diff --git a/crates/ui-egui/src/tests.rs b/crates/ui-egui/src/tests.rs
+index 28e9a01a..4659550e 100644
+--- a/crates/ui-egui/src/tests.rs
++++ b/crates/ui-egui/src/tests.rs
+@@ -2706,6 +2706,81 @@ fn host_saves_go_back_to_the_opened_file() {
+     assert!(got.iter().all(|(_, _, len)| *len > 0));
+ }
+
++/// A window whose document the private host owns and has opened, with writing allowed.
++fn owned_app() -> WordApp {
++    let mut a = app();
++    a.services.host_document_fixed = true;
++    let bytes = wordcraft_engine::io::save_bytes("contract.json", &wordcraft_doc::Document::from_text("Owned text")).unwrap();
++    a.open_host_document("contract.json", &bytes).unwrap();
++    a
++}
++
++/// In a page that owns the document the links to the community are left out; elsewhere they stay.
++#[test]
++fn a_host_owned_document_shows_no_community_links() {
++    use egui::accesskit::Role;
++    use egui_kittest::kittest::Queryable;
++    for (a, shown) in [(app(), true), (owned_app(), false)] {
++        let mut h = harness(a);
++        h.run_steps(2);
++        assert_eq!(h.query_by_role_and_label(Role::Button, "Discord").is_some(), shown, "the title bar");
++        h.state_mut().run("ui.backstage", json!({"value": true})).unwrap();
++        h.run_steps(2);
++        assert_eq!(h.query_by_role_and_label(Role::Button, "Discord community").is_some(), shown, "the File page");
++        assert!(h.query_by_role_and_label(Role::Button, "About").is_some(), "the File page is open");
++    }
++}
++
++/// Every way a person has of bringing in another document is refused with the same message, and
++/// the host's document keeps its identity, contents, revision and saved state.
++#[test]
++fn a_host_owned_document_is_never_replaced_by_another_file() {
++    use wordcraft_engine::cmd::insert::base64_encode;
++    let refusal = "Add this file to Crewship to open it. Your document was not changed.";
++    let mut a = owned_app();
++    let other = wordcraft_engine::io::save_bytes("other.docx", &wordcraft_doc::Document::from_text("Someone else's text")).unwrap();
++    let data = base64_encode(&other);
++    let (document, revision, dirty) = (a.session.document_id(), a.session.rev(), a.session.dirty);
++    for (id, params) in [
++        ("file.open", json!({})),
++        ("file.open", json!({"path": "other.docx"})),
++        ("file.open", json!({"path": "other.docx", "data": data})),
++        ("file.import", json!({"path": "other.docx", "data": data})),
++        ("file.new", json!({"template": "blank"})),
++        ("file.newFromTemplate", json!({"path": "other.dotx", "data": data})),
++        ("ui.openFileDialog", json!({})),
++        ("ui.fileBrowser", json!({"purpose": "open"})),
++    ] {
++        a.ui.backstage = true;
++        a.status = None;
++        assert_eq!(a.run(id, params.clone()).unwrap_err(), refusal, "{id}");
++        assert_eq!(status_text(&a), Some(refusal), "{id}");
++        assert!(!a.ui.backstage, "{id}: the File page would hide the message");
++        assert_eq!(a.execute(id, params).unwrap_err(), refusal, "{id}");
++    }
++    a.status = None;
++    a.open_dropped(&[dropped_bytes("other.docx", other)]);
++    assert_eq!(status_text(&a), Some(refusal), "a dropped document says the same");
++    assert_eq!((a.session.document_id(), a.session.rev(), a.session.dirty), (document, revision, dirty));
++    assert_eq!(a.session.documents().len(), 1);
++    assert_eq!(body_text(&a).trim(), "Owned text");
++}
++
++/// What goes into the host's document, and the host's next open, still work.
++#[test]
++fn a_host_owned_document_takes_pictures_and_the_hosts_next_open() {
++    let mut a = owned_app();
++    let picture =
++        "iVBORw0KGgoAAAANSUhEUgAAACAAAAAQCAYAAAB3AH1ZAAAAKElEQVR4nGMQibrznxJ8R0ODIsww6oBRB4w6YNQBow4YdcCoAwbaAQCfenQ9EOdSfAAAAABJRU5ErkJggg==";
++    a.run("insert.picture", json!({"data": picture})).unwrap();
++    assert!(a.session.dirty, "the picture is in the document");
++    let next = wordcraft_engine::io::save_bytes("contract.json", &wordcraft_doc::Document::from_text("The agent's version")).unwrap();
++    a.open_host_document("contract.json", &next).unwrap();
++    assert_eq!(body_text(&a).trim(), "The agent's version");
++    a.run("text.insert", json!({"text": "Edited "})).unwrap();
++    assert!(a.session.dirty);
++}
++
+ /// A Markdown file goes back as Markdown, which doesn't keep everything: the document stays
+ /// unsaved, as on the desktop.
+ #[test]
+diff --git a/crates/ui-egui/src/chrome/title_bar.rs b/crates/ui-egui/src/chrome/title_bar.rs
+index 34636adb..e082448a 100644
+--- a/crates/ui-egui/src/chrome/title_bar.rs
++++ b/crates/ui-egui/src/chrome/title_bar.rs
+@@ -276,7 +276,7 @@ const DISCORD_ICON: CustomVariant = CustomVariant::new::<IconButtonStyleKey>("wo
+ /// search shows its magnifier alone as well.
+ fn trailing(app: &mut WordApp, ui: &mut Ui, step: usize) -> Option<egui::Rect> {
+     let mut rects = vec![super::search::show(app, ui, step >= 2)];
+-    if app.ui.show_discord {
++    if app.ui.show_discord && app.host_command_visible("ui.discord") {
+         let tip = TooltipSpec::new(tl!("Join the ArtCraft community on Discord").to_string());
+         let clicked = if step >= 1 {
+             let out = IconButton::new(IconId::new("discordPill"))
+diff --git a/crates/ui-egui/src/credits.rs b/crates/ui-egui/src/credits.rs
+index a104ca92..1a7e0a1d 100644
+--- a/crates/ui-egui/src/credits.rs
++++ b/crates/ui-egui/src/credits.rs
+@@ -122,10 +122,15 @@ fn about_info_for(identity: crate::os_window::LaunchIdentity, commit: Option<&st
+ }
+
+ /// The About dialog opened on `tab`, with the Language data tab after Models (`AboutTab::App(0)`). The name
+-/// table of the dialogs opens it for `about`, `contributors`, `models` and `languageData`.
+-pub(crate) fn about(tab: AboutTab) -> HostedAbout {
++/// table of the dialogs opens it for `about`, `contributors`, `models` and `languageData`. `community`: with the
++/// link to the community, which a page that owns the document leaves out.
++pub(crate) fn about(tab: AboutTab, community: bool) -> HostedAbout {
++    let mut info = about_info();
++    if !community {
++        info.links.retain(|link| link.url != "https://discord.gg/artcraft");
++    }
+     // PLAN: assumed `HostedAbout::layout(self, AboutLayout) -> Self` (look-dialogs-b framework fix)
+-    HostedAbout::new(about_info(), credits()).app_tab(language_data_tab()).tab(tab).layout(AboutLayout::Listed)
++    HostedAbout::new(info, credits()).app_tab(language_data_tab()).tab(tab).layout(AboutLayout::Listed)
+ }
+
+ /// A Nightly window's About names its channel, keeps the full feed version and commit, invents
+diff --git a/crates/ui-egui/src/dialogs/host.rs b/crates/ui-egui/src/dialogs/host.rs
+index fb61ef4c..80e5b6ee 100644
+--- a/crates/ui-egui/src/dialogs/host.rs
++++ b/crates/ui-egui/src/dialogs/host.rs
+@@ -132,7 +132,7 @@ pub(crate) fn close_all(app: &mut WordApp, ctx: &Context) {
+ /// Opens the About dialog on `tab`. A second About while one is open opens nothing: the first keeps the input.
+ pub(crate) fn open_about(app: &mut WordApp, tab: AboutTab) -> Option<DialogId> {
+     // PLAN: assumed `credits::about(tab: AboutTab) -> HostedAbout` (chrome-w12)
+-    let about = crate::credits::about(tab);
++    let about = crate::credits::about(tab, app.host_command_visible("ui.discord"));
+     let id = app.dialog_host.open_unless_open(about).ok()?;
+     register(app, id, &[DialogHooks { prepare: None, settle: about_settle }]);
+     Some(id)
+diff --git a/crates/ui-egui/src/keytips.rs b/crates/ui-egui/src/keytips.rs
+index 932b3e28..2810900f 100644
+--- a/crates/ui-egui/src/keytips.rs
++++ b/crates/ui-egui/src/keytips.rs
+@@ -477,6 +477,10 @@ impl KeytipCache {
+     fn build_tab_controls(app: &WordApp, tab: &str) -> Vec<KeytipControl<'static>> {
+         let mut out: Vec<KeytipControl<'static>> = controls(tab)
+             .into_iter()
++            .filter(|control| {
++                let id: &str = &control.command.id;
++                id != "ui.discord" || app.host_command_visible(id)
++            })
+             .map(|control| {
+                 let letters = shortcut_letter(app, &control.command.id).and_then(ascii_upper_str);
+                 KeytipControl::new(control.command, control.tip, letters)
+diff --git a/crates/ui-egui/src/options.rs b/crates/ui-egui/src/options.rs
+index c10bfc4a..3e36f58f 100644
+--- a/crates/ui-egui/src/options.rs
++++ b/crates/ui-egui/src/options.rs
+@@ -356,7 +356,8 @@ impl PreferencesModel for OptionsModel<'_> {
+                         b("general.miniToolbar", tl!("Show the mini toolbar when text is selected"), app.ui.mini_toolbar),
+                         b("general.darkPage", tl!("Dark page (white text on black)"), app.session.view.dark_mode)
+                             .help(tl!("Show documents with their colours inverted, like View › Switch Modes. Saving, printing and PDFs are unchanged.")),
+-                        b("general.showCommunity", tl!("Show the community button in the title bar"), app.ui.show_discord),
++                        b("general.showCommunity", tl!("Show the community button in the title bar"), app.ui.show_discord)
++                            .visible(app.host_command_visible("ui.discord")),
+                         b(
+                             "general.fontDownloadNotice",
+                             tl!("Tell me when a document's missing fonts can be downloaded"),
+diff --git a/crates/ui-egui/src/ribbon/review.rs b/crates/ui-egui/src/ribbon/review.rs
+index 7402e251..e21d5048 100644
+--- a/crates/ui-egui/src/ribbon/review.rs
++++ b/crates/ui-egui/src/ribbon/review.rs
+@@ -227,7 +227,8 @@ pub(super) fn developer(row: &mut RibbonRow<'_>, app: &mut WordApp) {
+ }
+
+ /// The Help tab.
+-pub(super) fn help(row: &mut RibbonRow<'_>, _app: &mut WordApp) {
++pub(super) fn help(row: &mut RibbonRow<'_>, app: &mut WordApp) {
++    let community = app.host_command_visible("ui.discord");
+     row.group(RibbonGroup::new("help.help", tl!("Help").to_string(), crate::icons::spec("help")), |ui| {
+         Button::command(CommandRef::with_params("ui.dialog", json!({"name": "about"})))
+             .label(tl!("Help").to_string())
+@@ -239,11 +240,13 @@ pub(super) fn help(row: &mut RibbonRow<'_>, _app: &mut WordApp) {
+             .icon(IconId::new("update"))
+             .arrangement(Arrangement::Stacked)
+             .show(ui);
+-        Button::command(CommandRef::new("ui.discord"))
+-            .label(tl!("Community\nDiscord").to_string())
+-            .icon(IconId::new("discord"))
+-            .arrangement(Arrangement::Stacked)
+-            .show(ui);
++        if community {
++            Button::command(CommandRef::new("ui.discord"))
++                .label(tl!("Community\nDiscord").to_string())
++                .icon(IconId::new("discord"))
++                .arrangement(Arrangement::Stacked)
++                .show(ui);
++        }
+     });
+     row.group(RibbonGroup::new("help.agents", tl!("Agents").to_string(), IconId::new("macros").into()), |ui| {
+         Button::command(CommandRef::with_params("ui.dialog", json!({"name": "commands"})))
+diff --git a/crates/ui-egui/Cargo.toml b/crates/ui-egui/Cargo.toml
+index 3ba57f4a..c89a1cf8 100644
+--- a/crates/ui-egui/Cargo.toml
++++ b/crates/ui-egui/Cargo.toml
+@@ -77,7 +77,10 @@ craft-ui-test-kit = { workspace = true }
+ craft = { workspace = true, features = ["ui-testing"] }
+
+ [build-dependencies]
+-craft-fonts-build = { git = "https://github.com/storytold/craft-libs", rev = "21804e1e7e523b7d17d6ad6b80d401eee3e14320", features = ["subset"] }
++# Crewship: without `subset`. It compiles HarfBuzz with a C++ compiler and cuts the CJK interface face to the
++# translation catalogs; Crewship builds without CRAFT_I18N_DIR, so there is nothing to cut to and no such face is
++# embedded. To embed the translations, turn `subset` on again and build with a C++ compiler.
++craft-fonts-build = { git = "https://github.com/storytold/craft-libs", rev = "21804e1e7e523b7d17d6ad6b80d401eee3e14320" }
+ serde_json = { workspace = true }
+ toml = "1"
+
+diff --git a/crates/ui-egui/build.rs b/crates/ui-egui/build.rs
+index 01c61c2f..2f2697c7 100644
+--- a/crates/ui-egui/build.rs
++++ b/crates/ui-egui/build.rs
+@@ -30,24 +30,22 @@ fn main() {
+     if let Err(e) = std::fs::write(&out, generate(&json, &people)) {
+         println!("cargo::warning=writing {}: {e}", out.display());
+     }
+-    let (table, catalogs) = craft_i18n();
++    let (table, _) = craft_i18n();
+     let out = out.with_file_name("craft_i18n.rs");
+     if let Err(e) = std::fs::write(&out, table) {
+         println!("cargo::error=writing {}: {e}", out.display());
+     }
+-    embed_fonts(catalogs);
++    embed_fonts();
+ }
+
+-/// Write `craft_fonts.rs`: the craft-fonts faces (from `CRAFT_FONTS_DIR`) with the CJK interface faces
+-/// cut to the characters of the embedded catalogs. A web build has a size budget, so it embeds only
+-/// the Japanese interface face.
+-fn embed_fonts(catalogs: Vec<std::path::PathBuf>) {
++/// Write `craft_fonts.rs`: the craft-fonts faces (from `CRAFT_FONTS_DIR`). A web build embeds none: it has a size
++/// budget, and Crewship builds without the translation catalogs the Japanese interface face would be cut to
++/// (the `subset` feature, see Cargo.toml).
++fn embed_fonts() {
+     println!("cargo::rerun-if-changed=build.rs");
+     let wasm = craft_fonts_build::target_is_wasm();
+-    // The web build embeds only the cut Japanese interface face, which needs a craft-fonts checkout whose
+-    // manifest marks interface faces (`role` `ui`); with an older one it embeds none and falls back to the
+-    // Latin faces, so `CRAFT_FONTS_REQUIRED` binds the native build only.
+-    let embed = craft_fonts_build::Embed::new().subset_to(catalogs).filter(move |face| !wasm || face.has_script("Jpan"));
++    // Without this filter the web build would embed the whole CJK faces.
++    let embed = craft_fonts_build::Embed::new().filter(move |_| !wasm);
+     let embed = if wasm { embed.required(false) } else { embed };
+     let embedded = embed.write("craft_fonts.rs");
+     if let Err(e) = embedded {

@@ -266,7 +266,7 @@ func TestArtifactCreationPolicyLimits(t *testing.T) {
 		}
 		return p
 	}
-	if p := read(); p.Limits != (artifactRunLimits{200, 50, 20}) {
+	if p := read(); p.Limits != (artifactRunLimits{25, 50, 20}) {
 		t.Fatalf("defaults %+v", p.Limits)
 	}
 	for _, body := range []string{

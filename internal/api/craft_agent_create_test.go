@@ -416,6 +416,16 @@ func TestCraftAgentCreateIsRefusedWithAReason(t *testing.T) {
 		"crew not allowed": {func(t *testing.T, r *craftCreateRig) {
 			mustExec(t, r.db, `DELETE FROM workspace_artifact_creation_crews WHERE workspace_id=?`, r.a.WorkspaceID)
 		}, craftagent.ReasonAgentPolicy, ""},
+		// On by default never overrules agents turned off for the instance.
+		"on by default, agents off": {func(t *testing.T, r *craftCreateRig) {
+			mustExec(t, r.db, `DELETE FROM feature_flag_overrides WHERE flag_id='ff_artifact_agent_access_modes'`)
+			mustExec(t, r.db, `UPDATE feature_flags SET enabled=1 WHERE key='artifact_agent_access_modes'`)
+			r.f.pages.instanceAgents = nil
+		}, craftagent.ReasonFeatureOff, ""},
+		"request withdrawn": {func(t *testing.T, r *craftCreateRig) {
+			mustExec(t, r.db, `INSERT OR IGNORE INTO conversation_messages(id,session_id,agent_id,role,content,ts,author_user_id) VALUES(?,?,?,'user','Make one','2026-12-18T00:00:00Z',?)`, r.a.MessageID, r.a.ChatID, r.a.AgentID, r.a.HumanUserID)
+			mustExec(t, r.db, `INSERT INTO artifact_project_message_intents(message_id,workspace_id,human_user_id,chat_id,submission_id,revoked_at,created_at) VALUES(?,?,?,?,'s','2026-12-18T00:00:01Z','2026-12-18T00:00:00Z')`, r.a.MessageID, r.a.WorkspaceID, r.a.HumanUserID, r.a.ChatID)
+		}, craftagent.ReasonCreateDenied, "request_withdrawn"},
 		"shared chat": {func(t *testing.T, r *craftCreateRig) {
 			mustExec(t, r.db, `UPDATE chats SET visibility='workspace' WHERE id=?`, r.a.ChatID)
 		}, craftagent.ReasonCreateDenied, ""},
@@ -462,6 +472,16 @@ func TestCraftAgentFillsItsNewSheet(t *testing.T) {
 	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &lease) != nil {
 		t.Fatalf("acquire: %d %s", w.Code, w.Body)
 	}
+	// A total without its sheet is refused for the missing sheet: told that formulas
+	// are not allowed, an agent writes the result as a plain number instead.
+	w = call(r.a.RunID, fmt.Sprintf(`{"operation":"apply","generation":%q,"base_version":"1","request_id":"nosheet","commands":[{"command":"cell.set","params":{"cell":"B1","input":10}},{"command":"cell.set","params":{"cell":"B3","input":"=B1+B2"}}]}`, lease.Generation))
+	if w.Code != 400 || !strings.Contains(w.Body.String(), "name the sheet in every write") || strings.Contains(w.Body.String(), CraftSheetReasonFormula) {
+		t.Fatalf("a total without its sheet: %d %s", w.Code, w.Body)
+	}
+	w = call(r.a.RunID, fmt.Sprintf(`{"operation":"apply","generation":%q,"base_version":"1","request_id":"clock","commands":[{"command":"cell.set","params":{"sheet":"L","cell":"B3","input":"=INDIRECT(\"A1\")"}}]}`, lease.Generation))
+	if w.Code != 400 || !strings.Contains(w.Body.String(), CraftSheetReasonFormula) {
+		t.Fatalf("a formula off the list: %d %s", w.Code, w.Body)
+	}
 	w = call(r.a.RunID, fmt.Sprintf(`{"operation":"apply","generation":%q,"base_version":"1","request_id":"fill","commands":[{"command":"cell.set","params":{"sheet":"L","cell":"A1","input":"filled"}}]}`, lease.Generation))
 	if w.Code != 200 {
 		t.Fatalf("fill: %d %s", w.Code, w.Body)
@@ -501,6 +521,123 @@ type craftCreateFileEngine struct {
 func (e craftCreateFileEngine) Application() string { return e.app }
 func (craftCreateFileEngine) SHA256() string        { return strings.Repeat("7", 64) }
 
+// fileApp installs one application that keeps the file itself.
+func (r *craftCreateRig) fileApp(t *testing.T, adapter craftagent.Adapter) {
+	t.Helper()
+	known, _ := craftapps.Lookup(adapter.App())
+	reg := &craftagent.Registry{}
+	if err := reg.Register(adapter); err != nil {
+		t.Fatal(err)
+	}
+	r.m.config.CraftAgents = reg
+	mustExec(t, r.db, `INSERT INTO feature_flag_overrides(id,flag_id,workspace_id,enabled) SELECT 'ffo_create_file',id,?,1 FROM feature_flags WHERE key=?`, r.a.WorkspaceID, craftagent.FlagKey(known.ID))
+	kinds := craftNativeFileKinds(known)
+	valid := mooring.ValidateNativeFile(kinds)
+	validate := func(ctx context.Context, raw []byte) error {
+		if r.saving != nil {
+			r.saving()
+		}
+		return valid(ctx, raw)
+	}
+	d := r.m.documents
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.applications[known.ID] = craftNativeApplication{Store: mooring.NativeStoreConfig{Application: known.ID, Format: mooring.NativeFormatFile, FileKinds: kinds, Validate: validate,
+		EngineRevision: strings.Repeat("8", 40), EngineSHA256: strings.Repeat("7", 64), EditorBundle: strings.Repeat("9", 64)}}
+	d.profiles[known.ID] = CraftNativeDocumentProfile{Application: known.ID, Engine: craftCreateFileEngine{app: known.ID}}
+}
+
+// The agent fills the PDF it created without a question. The person's own
+// version, or a file as the start, brings the question back.
+func TestCraftAgentAsksOnlyAboutWorkThatIsNotItsOwn(t *testing.T) {
+	r := newCraftCreateRig(t, nil)
+	pdf, _ := craftapps.ByAlias("pdf")
+	r.fileApp(t, craftCreateFileApp{app: pdf.ID, tool: "page_add_text"})
+	change := func(run, page string, base int64, request string, status craftagent.Status) {
+		t.Helper()
+		w := r.tools(run, map[string]any{"op": "call", "doc": page, "tool": "page_add_text", "params": map[string]any{}, "base_version": base, "request_id": request})
+		if !strings.Contains(w.Body.String(), `"status":"`+string(status)+`"`) {
+			t.Fatalf("%s: %d %s, want %s", request, w.Code, w.Body, status)
+		}
+	}
+	marked := func(run, page string) bool {
+		t.Helper()
+		w := r.tools(run, map[string]any{"op": "tools", "doc": page, "tool": "page_add_text"})
+		if w.Code != 200 {
+			t.Fatalf("tools: %d %s", w.Code, w.Body)
+		}
+		return strings.Contains(w.Body.String(), `"confirm":true`)
+	}
+	made := r.create(t, "pdf", "Nabídka", "", "one").PageID
+	change(r.a.RunID, made, 1, "first", "saved")
+	r.next(t, "run-next", "message-next")
+	mustExec(t, r.db, `UPDATE pages SET name='Nabídka 2027' WHERE id=?`, made)
+	if marked("run-next", made) {
+		t.Error("the tool says it asks about the agent's own document")
+	}
+	change("run-next", made, 2, "renamed", "saved")
+	if n := r.count(t, `SELECT count(*) FROM craft_agent_confirmations`); n != 0 {
+		t.Fatalf("%d questions about the agent's own document", n)
+	}
+
+	mustExec(t, r.db, `INSERT INTO artifact_versions(workspace_id,page_id,version,manifest_json,actor,created_at) SELECT workspace_id,page_id,4,manifest_json,?,created_at FROM artifact_versions WHERE page_id=? AND version=3`, "user:"+r.a.HumanUserID, made)
+	mustExec(t, r.db, `UPDATE artifact_version_heads SET latest_version=4 WHERE page_id=?`, made)
+	change("run-next", made, 4, "after-person", craftagent.StatusNeedsConfirmation)
+	if !marked("run-next", made) {
+		t.Error("the tool does not say it asks")
+	}
+
+	r.files["upload.pdf"] = []byte("%PDF-1.7\n% somebody's\n%%EOF\n")
+	change("run-next", r.create(t, "pdf", "Smlouva", "/crew/shared/upload.pdf", "file").PageID, 1, "from-file", craftagent.StatusNeedsConfirmation)
+}
+
+// It holds for every application, for exactly the agent, chat and person that
+// made the document, and only while the person allows edits.
+func TestCraftAgentOwnDocumentIsOneAgentsInOneChat(t *testing.T) {
+	r := newCraftCreateRig(t, nil)
+	c := &craftAgentConfirmations{m: r.m}
+	own := func(b craftagent.Binding, version int64) bool {
+		t.Helper()
+		ok, err := c.OwnDocument(t.Context(), b, version)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ok
+	}
+	var word craftagent.Binding
+	for _, alias := range []string{"word", "sheet"} {
+		made := r.create(t, alias, "Zápis", "", alias)
+		b := craftagent.Binding{WorkspaceID: r.a.WorkspaceID, UserID: r.a.HumanUserID, AgentID: r.a.AgentID, ChatID: r.a.ChatID, RunID: r.a.RunID, Document: craftagent.Document{PageID: made.PageID, App: made.App}}
+		if !own(b, 1) {
+			t.Errorf("%s: the agent's own document is not its own", alias)
+		}
+		if alias == "word" {
+			word = b
+		}
+	}
+	for name, change := range map[string]func(*craftagent.Binding){
+		"another agent":     func(b *craftagent.Binding) { b.AgentID = "other" },
+		"another chat":      func(b *craftagent.Binding) { b.ChatID = "other" },
+		"another person":    func(b *craftagent.Binding) { b.UserID = "other" },
+		"another workspace": func(b *craftagent.Binding) { b.WorkspaceID = "other" },
+		"another document":  func(b *craftagent.Binding) { b.Document.PageID = "other" },
+	} {
+		b := word
+		change(&b)
+		if own(b, 1) {
+			t.Error(name)
+		}
+	}
+	mustExec(t, r.db, `INSERT INTO artifact_versions(workspace_id,page_id,version,manifest_json,actor,created_at) SELECT workspace_id,page_id,2,manifest_json,'agent:other',created_at FROM artifact_versions WHERE page_id=? AND version=1`, word.Document.PageID)
+	if !own(word, 1) || own(word, 2) {
+		t.Error("another agent's version does not count from its number on")
+	}
+	mustExec(t, r.db, `UPDATE craft_agent_created_documents SET edits_off_at='2026-12-23T00:00:00Z'`)
+	if own(word, 1) {
+		t.Error("edits are off")
+	}
+}
+
 // A drawing, a PDF and a design: created empty and from the run's own file,
 // changed in the next message, and left alone once the person turns it off.
 func TestCraftAgentCreatesFileApplications(t *testing.T) {
@@ -508,19 +645,7 @@ func TestCraftAgentCreatesFileApplications(t *testing.T) {
 		t.Run(alias, func(t *testing.T) {
 			r := newCraftCreateRig(t, nil)
 			known, _ := craftapps.ByAlias(alias)
-			reg := &craftagent.Registry{}
-			if err := reg.Register(craftCreateFileApp{app: known.ID, tool: tool}); err != nil {
-				t.Fatal(err)
-			}
-			r.m.config.CraftAgents = reg
-			mustExec(t, r.db, `INSERT INTO feature_flag_overrides(id,flag_id,workspace_id,enabled) VALUES('ffo_create_file',?,?,1)`, "ff_craft_agent_tools_"+known.ID, r.a.WorkspaceID)
-			kinds := craftNativeFileKinds(known)
-			d := r.m.documents
-			d.mu.Lock()
-			d.applications[known.ID] = craftNativeApplication{Store: mooring.NativeStoreConfig{Application: known.ID, Format: mooring.NativeFormatFile, FileKinds: kinds, Validate: mooring.ValidateNativeFile(kinds),
-				EngineRevision: strings.Repeat("8", 40), EngineSHA256: strings.Repeat("7", 64), EditorBundle: strings.Repeat("9", 64)}}
-			d.profiles[known.ID] = CraftNativeDocumentProfile{Application: known.ID, Engine: craftCreateFileEngine{app: known.ID}}
-			d.mu.Unlock()
+			r.fileApp(t, craftCreateFileApp{app: known.ID, tool: tool})
 
 			blank, data, _ := craftapps.Blank(known.ID)
 			r.files["own"+path.Ext(blank)] = data
@@ -546,5 +671,153 @@ func TestCraftAgentCreatesFileApplications(t *testing.T) {
 			}
 			r.refused(t, change("run-next", 3, "off"), craftagent.ReasonConsent, "")
 		})
+	}
+}
+
+// craftCreateLossyDeck loses an animation on every save.
+type craftCreateLossyDeck struct {
+	craftCreateFileApp
+	working func() // while the engine works on a copy
+}
+
+func (d craftCreateLossyDeck) Write(ctx context.Context, doc craftagent.Document, call craftagent.Call, base []byte) (craftagent.Candidate, error) {
+	return d.WriteCopy(ctx, doc, call, base)
+}
+func (d craftCreateLossyDeck) WriteCopy(_ context.Context, _ craftagent.Document, _ craftagent.Call, base []byte) (craftagent.Candidate, error) {
+	if d.working != nil {
+		d.working()
+	}
+	return craftagent.Candidate{Bytes: base, Changes: []craftagent.Change{{}}, Losses: []craftagent.Loss{{Part: "Slide 3", Reason: "would lose 1 animation"}}}, nil
+}
+
+// A change that would lose something of a presentation may go to a new one:
+// private to the person, theirs, with the original at its version.
+func TestCraftAgentCopiesAPresentationItWouldDamage(t *testing.T) {
+	r := newCraftCreateRig(t, nil)
+	r.fileApp(t, craftCreateLossyDeck{craftCreateFileApp: craftCreateFileApp{app: craftapps.Deck, tool: "text.set"}})
+	made := r.create(t, "presentation", "Plán", "", "one")
+	change := func(request, copyAs string) *httptest.ResponseRecorder {
+		return r.tools(r.a.RunID, map[string]any{"op": "call", "doc": made.PageID, "tool": "text.set", "params": map[string]any{}, "base_version": 1, "request_id": request, "copy_as": copyAs})
+	}
+	r.refused(t, change("lossy", ""), craftagent.ReasonLostFidelity, "copy_as")
+	// The transaction that makes the copy ready has finished the request: a
+	// crash right after it can't lead to a second copy.
+	mustExec(t, r.db, `CREATE TRIGGER copy_needs_its_answer BEFORE UPDATE OF state ON craft_agent_created_documents
+WHEN NEW.state='ready' AND NOT EXISTS(SELECT 1 FROM craft_agent_requests q WHERE q.request_id='copy' AND q.state='done' AND json_extract(q.outcome,'$.copy.page_id')=NEW.page_id)
+BEGIN SELECT RAISE(ABORT,'the request is not finished'); END`)
+	var first, again craftagent.Outcome
+	for _, out := range []*craftagent.Outcome{&first, &again} {
+		w := change("copy", "Plán 2.pptx")
+		if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), out) != nil || out.Status != craftagent.StatusCopied || out.Copy == nil || len(out.Losses) != 1 {
+			t.Fatalf("%d %s", w.Code, w.Body)
+		}
+	}
+	if first.Copy.PageID == made.PageID || first.Copy.Name != "Plán 2" || first.Copy.Version != 1 || *first.Copy != *again.Copy {
+		t.Fatalf("%+v %+v", first.Copy, again.Copy)
+	}
+	if n := r.count(t, `SELECT count(*) FROM pages WHERE id=? AND owner_user_id=? AND private_audience=1`, first.Copy.PageID, r.a.HumanUserID); n != 1 {
+		t.Fatal("the copy is not the person's private document")
+	}
+	if n := r.count(t, `SELECT latest_version FROM artifact_version_heads WHERE page_id=?`, made.PageID); n != 1 {
+		t.Fatalf("the original has version %d", n)
+	}
+	if n := r.count(t, `SELECT count(*) FROM craft_agent_created_documents`); n != 2 {
+		t.Fatalf("%d documents", n)
+	}
+	if n := r.count(t, `SELECT count(*) FROM journal_entries WHERE entry_type='craft.agent_tool' AND json_extract(payload,'$.status')='copied' AND json_extract(payload,'$.copy_page_id')=?`, first.Copy.PageID); n != 1 {
+		t.Fatalf("%d journal lines name the copy", n)
+	}
+	// Turned off, the agent copies nothing out of the document either.
+	if w := r.edits(r.person(r.a.HumanUserID, r.source), made.PageID, r.a.ChatID, false); w.Code != 200 {
+		t.Fatalf("off: %d %s", w.Code, w.Body)
+	}
+	r.refused(t, change("off", "Plán 3"), craftagent.ReasonConsent, "")
+}
+
+// A copy whose transaction is rolled back leaves no answer behind: the same
+// request then makes the one copy.
+func TestCraftAgentCopyRolledBackCanBeAskedForAgain(t *testing.T) {
+	r := newCraftCreateRig(t, nil)
+	r.fileApp(t, craftCreateLossyDeck{craftCreateFileApp: craftCreateFileApp{app: craftapps.Deck, tool: "text.set"}})
+	made := r.create(t, "presentation", "Plán", "", "one")
+	change := func() *httptest.ResponseRecorder {
+		return r.tools(r.a.RunID, map[string]any{"op": "call", "doc": made.PageID, "tool": "text.set", "params": map[string]any{}, "base_version": 1, "request_id": "copy", "copy_as": "Plán 2"})
+	}
+	// It fails after the request was finished in the same transaction.
+	mustExec(t, r.db, `CREATE TRIGGER copy_fails BEFORE UPDATE OF state ON craft_agent_created_documents
+WHEN NEW.state='ready' AND EXISTS(SELECT 1 FROM craft_agent_requests q WHERE q.request_id='copy' AND q.state='done')
+BEGIN SELECT RAISE(ABORT,'no copy'); END`)
+	r.refused(t, change(), craftagent.ReasonBusy, "")
+	if n := r.count(t, `SELECT count(*) FROM craft_agent_requests WHERE request_id='copy' AND state='done'`); n != 0 {
+		t.Fatal("the request is finished without a copy")
+	}
+	if n := r.count(t, `SELECT count(*) FROM craft_agent_created_documents`); n != 1 {
+		t.Fatalf("%d documents after the rollback", n)
+	}
+	mustExec(t, r.db, `DROP TRIGGER copy_fails`)
+	var out craftagent.Outcome
+	if w := change(); w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &out) != nil || out.Status != craftagent.StatusCopied || out.Replayed {
+		t.Fatalf("again: %d %s", w.Code, w.Body)
+	}
+	if n := r.count(t, `SELECT count(*) FROM craft_agent_created_documents`); n != 2 {
+		t.Fatalf("%d documents", n)
+	}
+}
+
+// The person's choice about the original holds for a copy already under way:
+// while the engine works and up to the transaction that stores the copy.
+func TestCraftAgentCopyStopsWithTheOriginal(t *testing.T) {
+	for _, when := range []string{"engine", "saving"} {
+		for what, reason := range map[string]string{"off": craftagent.ReasonConsent, "crew": craftagent.ReasonProposal, "folder": craftagent.ReasonNotBound} {
+			t.Run(when+"/"+what, func(t *testing.T) {
+				r := newCraftCreateRig(t, nil)
+				armed, happened := false, false
+				var page string
+				change := func() {
+					if !armed {
+						return
+					}
+					armed, happened = false, true
+					switch what {
+					case "off":
+						if w := r.edits(r.person(r.a.HumanUserID, r.source), page, r.a.ChatID, false); w.Code != http.StatusOK {
+							t.Errorf("off: %d %s", w.Code, w.Body)
+						}
+						return
+					case "folder": // the owner files it where a crew works
+						mustExec(t, r.db, `INSERT INTO page_folders(id,workspace_id,slug,name,owner_crew_id,created_at,updated_at) VALUES('copy-folder',?,'copy-folder','Folder',?,datetime('now'),datetime('now'))`, r.a.WorkspaceID, r.a.CrewID)
+						var body string
+						if err := r.db.QueryRow(`SELECT json_object('page',p.slug,'pages_version',p.pages_version,'acl_version',f.acl_version) FROM pages p,page_folders f WHERE p.id=? AND f.id='copy-folder'`, page).Scan(&body); err != nil {
+							t.Error(err)
+						}
+						ctx := withWorkspace(r.person(r.a.HumanUserID, r.source), r.a.WorkspaceID, "MANAGER")
+						req := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(body)).WithContext(ctx)
+						req.SetPathValue("slug", "copy-folder")
+						w := httptest.NewRecorder()
+						if r.f.pages.AddFolderPage(w, req); w.Code != http.StatusOK {
+							t.Errorf("folder: %d %s", w.Code, w.Body)
+						}
+						return
+					}
+					mustExec(t, r.db, `INSERT INTO crew_shared_documents(page_id,workspace_id,crew_id,source_sha256,application,state,created_by) VALUES(?,?,?,?,'wordcraft','ready',?)`, page, r.a.WorkspaceID, r.a.CrewID, strings.Repeat("d", 64), r.a.HumanUserID)
+				}
+				deck := craftCreateLossyDeck{craftCreateFileApp: craftCreateFileApp{app: craftapps.Deck, tool: "text.set"}}
+				if when == "engine" {
+					deck.working = change
+				} else {
+					r.saving = change
+				}
+				r.fileApp(t, deck)
+				page = r.create(t, "presentation", "Plán", "", "one").PageID
+				armed = true
+				r.refused(t, r.tools(r.a.RunID, map[string]any{"op": "call", "doc": page, "tool": "text.set", "params": map[string]any{}, "base_version": 1, "request_id": "copy", "copy_as": "Plán 2"}), reason, "")
+				if !happened {
+					t.Fatal("nothing changed during the copy, so this proves nothing")
+				}
+				if n := r.count(t, `SELECT count(*) FROM craft_agent_created_documents`); n != 1 {
+					t.Fatalf("%d documents", n)
+				}
+			})
+		}
 	}
 }

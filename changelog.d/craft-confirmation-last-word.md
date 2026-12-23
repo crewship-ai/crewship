@@ -1,0 +1,1 @@
+- **The result of a confirmed change is the last word in chat.** After you confirm or cancel a change an agent asked about, or when the question expires, the result also appears under the agent's reply, which was written before your answer. An open question now expires by itself, without a reload.

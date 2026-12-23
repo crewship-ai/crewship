@@ -401,14 +401,11 @@ func (h *MemoryMutationHandler) Mutate(w http.ResponseWriter, r *http.Request) {
 	}
 	// The authenticated capability, not the JSON body, supplies run identity.
 	// A crew IPC token authenticates the transport but cannot stand in for this.
-	auth := strings.Fields(r.Header.Get("Authorization"))
-	if len(auth) != 2 || !strings.EqualFold(auth[0], "Bearer") || h.masterToken == "" {
-		replyError(w, http.StatusForbidden, "authenticated run capability required")
+	capRun, ok := h.capabilityRun(w, r, wsID, target)
+	if !ok {
 		return
 	}
-	runKey := internaltoken.DeriveAgentRunKey(h.masterToken, wsID, target.crewID)
-	capWS, capAgent, capRun, valid := internaltoken.ValidateAgentRunToken(runKey, auth[1])
-	if !valid || capWS != wsID || capAgent != target.agentID || capRun != req.RunID {
+	if capRun != req.RunID {
 		replyError(w, http.StatusForbidden, "run capability does not authorize this mutation")
 		return
 	}
@@ -551,6 +548,67 @@ func (t memoryMutationTarget) rejectionMessage(op memory.MutateOp, rejection *me
 	return msg + "Stop and tell the user the note was not saved."
 }
 
+// capabilityRun returns the run named by the caller's own bearer capability,
+// once it is proved to belong to this workspace and agent. It writes its own
+// refusal and returns ok=false.
+func (h *MemoryMutationHandler) capabilityRun(w http.ResponseWriter, r *http.Request, wsID string, target memoryMutationTarget) (string, bool) {
+	auth := strings.Fields(r.Header.Get("Authorization"))
+	if len(auth) != 2 || !strings.EqualFold(auth[0], "Bearer") || h.masterToken == "" {
+		replyError(w, http.StatusForbidden, "authenticated run capability required")
+		return "", false
+	}
+	runKey := internaltoken.DeriveAgentRunKey(h.masterToken, wsID, target.crewID)
+	capWS, capAgent, capRun, valid := internaltoken.ValidateAgentRunToken(runKey, auth[1])
+	if !valid || capWS != wsID || capAgent != target.agentID || capRun == "" {
+		replyError(w, http.StatusForbidden, "run capability does not authorize this mutation")
+		return "", false
+	}
+	return capRun, true
+}
+
+// MemoryWritePermission is the 200 body of GET
+// /api/v1/internal/memory/write-permission.
+type MemoryWritePermission struct {
+	RunID    string `json:"run_id"`
+	MayWrite bool   `json:"may_write"`
+	Reason   string `json:"reason,omitempty"`
+}
+
+// WritePermission serves GET /api/v1/internal/memory/write-permission behind
+// requireInternal. The sidecar asks it before a write it performs itself (a
+// file the ledger does not hold), so such a write follows the same rule as
+// Mutate. A decision is a 200 either way; any other status is no answer.
+func (h *MemoryMutationHandler) WritePermission(w http.ResponseWriter, r *http.Request) {
+	wsID, slug, ok := h.actingIdentity(w, r)
+	if !ok {
+		return
+	}
+	target, ok := h.resolveActingAgent(w, r, wsID, slug)
+	if !ok {
+		return
+	}
+	runID, ok := h.capabilityRun(w, r, wsID, target)
+	if !ok {
+		return
+	}
+	generation, err := h.attemptGeneration(r.Context(), runID)
+	if err == nil {
+		err = h.authorizeRun(wsID, target.agentID, runID, generation)(r.Context())
+	}
+	switch {
+	case err == nil:
+		writeJSON(w, http.StatusOK, MemoryWritePermission{RunID: runID, MayWrite: true})
+	case errors.Is(err, errMemoryRunNotCurrent), errors.Is(err, errMemoryArtifactRun):
+		writeJSON(w, http.StatusOK, MemoryWritePermission{RunID: runID, Reason: err.Error()})
+	default:
+		if h.logger != nil {
+			h.logger.Warn("internal memory write permission: authority unavailable", "error", err, "run_id", runID)
+		}
+		w.Header().Set("Retry-After", "1")
+		replyError(w, http.StatusServiceUnavailable, "memory write permission could not be verified; retry")
+	}
+}
+
 // Read serves GET /api/v1/internal/memory/canonical behind requireInternal.
 // Query: ?scope=agent|crew&file=<tier-relative path>.
 func (h *MemoryMutationHandler) Read(w http.ResponseWriter, r *http.Request) {
@@ -633,6 +691,16 @@ func (h *MemoryMutationHandler) actingIdentity(w http.ResponseWriter, r *http.Re
 // resolves the HOST path and the workspace-unique ledger key for (scope, file).
 // It writes its own refusal and returns ok=false.
 func (h *MemoryMutationHandler) resolveTarget(w http.ResponseWriter, r *http.Request, wsID, slug, scope, file string) (memoryMutationTarget, bool) {
+	t, ok := h.resolveActingAgent(w, r, wsID, slug)
+	if !ok {
+		return t, false
+	}
+	return h.resolveTargetPaths(w, t, scope, file)
+}
+
+// resolveActingAgent is the identity half of resolveTarget: the agent and its
+// crew, without a file. It writes its own refusal and returns ok=false.
+func (h *MemoryMutationHandler) resolveActingAgent(w http.ResponseWriter, r *http.Request, wsID, slug string) (memoryMutationTarget, bool) {
 	var t memoryMutationTarget
 
 	var agentCrew sql.NullString
@@ -655,7 +723,7 @@ func (h *MemoryMutationHandler) resolveTarget(w http.ResponseWriter, r *http.Req
 	}
 	t.agentSlug = slug
 	t.crewID = agentCrew.String
-	return h.resolveTargetPaths(w, t, scope, file)
+	return t, true
 }
 
 // resolveTargetPaths resolves the HOST path, tier, cap and workspace-unique

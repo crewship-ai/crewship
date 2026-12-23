@@ -77,7 +77,7 @@ func TestSheetSessionAppliesToAWorkbookAndKeepsAFidelityLoss(t *testing.T) {
 	if !nativeAgentChangeRefused(w, loss) || w.Code != 422 || !strings.Contains(w.Body.String(), `"reason":"fidelity_loss"`) || !strings.Contains(w.Body.String(), `"code":"pivot_fields"`) {
 		t.Fatalf("loss reply %d %s", w.Code, w.Body)
 	}
-	if got := craftNativeChatReason(422, w.Body.Bytes(), craftNativeAgentToolRequest{}, true); got != CraftSheetReasonFidelityLoss {
+	if got := craftNativeChatReason(422, w.Body.Bytes()); got != CraftSheetReasonFidelityLoss {
 		t.Fatalf("chat reason %q", got)
 	}
 	// range.clear is a change command only, with an address.

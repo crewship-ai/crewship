@@ -15,7 +15,7 @@ import { DocumentLeaveGuard } from "@/components/features/pages/document-leave-g
 import { FileNeedsEdit } from "@/components/features/pages/file-needs-edit"
 import { craftApp, isCraftFileApp } from "@/lib/mooring/craft-apps"
 import { NativeCraftReaderHistory } from "@/components/features/pages/native-craft-reader-history"
-import { ArtifactAgentMode, ArtifactDrawerSection, useArtifactFrame } from "./frame"
+import { ArtifactAgentMode, ArtifactAgentNote, ArtifactDrawerSection, useArtifactFrame } from "./frame"
 
 /** History lives in the frame's drawer, never as a row above the editor (#5132). */
 const inHistory = (node: ReactNode, presence?: ReactNode) => <ArtifactDrawerSection tab="history" label="History" icon={History}>{presence}{node}</ArtifactDrawerSection>
@@ -24,7 +24,7 @@ const inHistory = (node: ReactNode, presence?: ReactNode) => <ArtifactDrawerSect
  * the server admits agents. Its form (and the agent directory it reads) mounts
  * the first time the Agent tab opens, never just because the artifact opened.
  */
-const asEditMode = (form: ReactNode) => <ArtifactAgentMode mode="edit"><OnceAgentOpened>{form}</OnceAgentOpened></ArtifactAgentMode>
+const asEditMode = (form: ReactNode, kind?: "note") => kind === "note" ? <ArtifactAgentNote>{form}</ArtifactAgentNote> : <ArtifactAgentMode mode="edit"><OnceAgentOpened>{form}</OnceAgentOpened></ArtifactAgentMode>
 
 function OnceAgentOpened({ children }: { children: ReactNode }) {
   const frame = useArtifactFrame()
@@ -47,11 +47,13 @@ type State = "loading" | "enabled" | "preview" | "readonly" | "off" | "disabled"
  */
 export type NativeAvailability = Exclude<State, "off">
 
-export function ArtifactNativeEditor({ workspaceId, pageId, fallback, onStatus, onSaved, onAvailability, placeLease, editorHidden, historyPresence, handBackRef, prepareLeaveRef, leaveRef, toolbar, historyHref, realtimeChatId, agentName, agentActive, fileName, revision, application }: { workspaceId: string; pageId: string; fallback: ReactNode
+export function ArtifactNativeEditor({ workspaceId, pageId, fallback, onStatus, onSaved, onAvailability, placeLease, editorHidden, historyPresence, handBackRef, prepareLeaveRef, leaveRef, toolbar, historyHref, realtimeChatId, agentName, agentActive, fileName, revision, application, readFirst }: { workspaceId: string; pageId: string; fallback: ReactNode
   /** The file's own name (a chat attachment), shown by the editor when the stored document carries none. For a file application, the name of a download. */
   fileName?: string
   /** The document's Craft application as the library lists it: the availability answer leaves it out for a person with Comment. */
   application?: string
+  /** A file application's document to read, shown to a person who may edit it instead of the editor, which then does not open. */
+  readFirst?: ReactNode
   /** From presence: a newer version is there, so a read-only preview reads it now. */
   revision?: string
   /** The chat's agent, as a realtime Sheet's conflict notice names it. */
@@ -121,13 +123,14 @@ export function ArtifactNativeEditor({ workspaceId, pageId, fallback, onStatus, 
   if (state === "loading") return <p role="status" className="p-4 text-sm text-muted-foreground">Connecting…</p>
   // A file application (PDF, CAD, FigCraft) has its own host: view only without the edit lease. It reports its
   // status and leave routine like Sheet and Word, and its confirmed saves through onSaved itself.
+  const history = (node: ReactNode) => inHistory(node, historyPresence)
   const fileApp = availability?.scope === scope && isCraftFileApp(availability.application) ? availability.application! : null
+  if (fileApp && state === "enabled" && readFirst) return <>{readFirst}</>
   if (fileApp && (state === "enabled" || state === "readonly" || state === "preview")) return <DocumentLeaveGuard key={scope} leaveRef={leaveRef}>{guard =>
-    <FileCraftEditorHost workspaceId={workspaceId} pageId={pageId} applicationId={fileApp} fileName={fileName} onSaved={onSaved} onStatus={next => { guard.onStatus(next); onStatus?.(next) }} leaveRef={guard.leaveRef} />}
+    <FileCraftEditorHost workspaceId={workspaceId} pageId={pageId} applicationId={fileApp} fileName={fileName} onSaved={onSaved} onStatus={next => { guard.onStatus(next); onStatus?.(next) }} leaveRef={guard.leaveRef} placeHistory={history} />}
   </DocumentLeaveGuard>
   // With Comment there is no session to open the file in, and a file has no published preview.
   if (state === "preview" && isCraftFileApp(application)) return <FileNeedsEdit label={craftApp(application)!.label} />
-  const history = (node: ReactNode) => inHistory(node, historyPresence)
   // The host's UI and draft journal are remounted for every person and document.
   if (state === "enabled") return <div data-testid="native-editor" className={editorHidden ? "flex flex-col" : "flex min-h-[520px] flex-1 flex-col overflow-hidden"}>
     <DocumentLeaveGuard key={scope} leaveRef={leaveRef} off={Boolean(prepareLeaveRef)}>{guard => <NativeCraftEditorHost workspaceId={workspaceId} pageId={pageId} humanId={humanId} enabled realtimeChatId={realtimeChatId} agentName={agentName} agentActive={agentActive} fileName={fileName}

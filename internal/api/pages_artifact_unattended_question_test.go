@@ -15,9 +15,9 @@ func TestUnattendedRun_FromAQuestionDoesNotWrite(t *testing.T) {
 	g.standing(t, "ua-other", a.AgentID, "write", a.HumanUserID)
 	mustExec(t, db, `INSERT INTO page_question_holds(message_id,workspace_id,chat_id,page_id,source) VALUES('ua-question',?,?,?,?)`, a.WorkspaceID, a.ChatID, asked, craftMessageDocumentOpen)
 	mustExec(t, db, `INSERT INTO execution_origins(id,workspace_id,root_run_id,chat_id,trigger_message_id,human_authority,created_at) VALUES('ua-origin',?,'ua-root',?,'ua-question','{}','2026-12-22T10:00:00Z')`, a.WorkspaceID, a.ChatID)
-	free := g.unattended(t, "ua-run-free", a.AgentID, "WEBHOOK")
-	run := g.unattended(t, "ua-run-asked", a.AgentID, "WEBHOOK")
-	damaged := g.unattended(t, "ua-run-damaged", a.AgentID, "WEBHOOK")
+	free := g.unattended(t, "ua-run-free", a.AgentID, "SCHEDULED")
+	run := g.unattended(t, "ua-run-asked", a.AgentID, "SCHEDULED")
+	damaged := g.unattended(t, "ua-run-damaged", a.AgentID, "SCHEDULED")
 	mustExec(t, db, `UPDATE journal_entries SET payload='{"chat_origin_id":' WHERE trace_id=? AND entry_type='run.started'`, damaged.runID)
 	mustExec(t, db, `UPDATE journal_entries SET payload=json_set(payload,'$.chat_origin_id','ua-origin') WHERE trace_id=? AND entry_type='run.started'`, run.runID)
 	if w := run.tool(g, "artifact_versions", "ua-asked", `{}`); w.Code != http.StatusOK {

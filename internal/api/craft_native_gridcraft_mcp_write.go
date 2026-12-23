@@ -219,6 +219,9 @@ func (m *craftNativeAgentManager) runGridCraftMCPWrite(ctx context.Context, e *c
 	defer cancel()
 	key := craftsession.HostedWorkbookKey{WorkspaceID: e.grant.Scope.WorkspaceID, PageID: e.grant.Scope.ArtifactID, Version: base, EnginePin: store.EnginePin()}
 	craftsession.RecordWritePhase(active, "hosted_prep", 1, time.Since(started))
+	if !m.gridCraftLists.settle(active) {
+		return zero, sheetApplyPhase(active, sheetApplyOpen, craftsession.ErrBusy)
+	}
 	started = time.Now()
 	session, closeSession, err := manager.OpenHostedWriteFromRead(active, key, func() ([]byte, error) { return native, nil })
 	craftsession.RecordWritePhase(active, "wasi_open", 1, time.Since(started))

@@ -9,6 +9,7 @@ import (
 
 	"github.com/crewship-ai/crewship/internal/craftagent/figcraft"
 	"github.com/crewship-ai/crewship/internal/craftagent/figcraft/figcrafttest"
+	"github.com/crewship-ai/crewship/internal/craftapps"
 	"github.com/crewship-ai/crewship/internal/craftengine"
 )
 
@@ -44,6 +45,11 @@ func file(t *testing.T, name string) []byte {
 
 func TestPinnedEngineThroughTheService(t *testing.T) {
 	figcrafttest.Scenario(t, pinnedEngine(t), file(t, "../../../public/craft-samples/glass-and-vectors.figcraft"))
+}
+
+func TestPinnedEngineDrawsInABlankDocument(t *testing.T) {
+	_, blank, _ := craftapps.Blank(craftapps.Fig)
+	figcrafttest.BlankDocument(t, pinnedEngine(t), blank)
 }
 
 func TestPinnedEngineRefusesAFileItWouldCut(t *testing.T) {

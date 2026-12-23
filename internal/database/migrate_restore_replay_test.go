@@ -345,7 +345,11 @@ var restoreReplayExemptions = map[int]string{
 	20261218140805: "rebuilds craft_agent_message_documents to add its keys; the table is excluded from bundles (IntentExcludeRuntime), so a restore brings no rows to rewrite",
 	20261222010000: "turns on a global feature_flags default; global flag defaults are not part of a workspace bundle",
 	20261223020000: "seeds the global artifact_client_links feature_flags row; global flag defaults are not part of a workspace bundle",
+	20261224100000: "turns on a global feature_flags default; global flag defaults are not part of a workspace bundle",
 	20261224040000: "seeds the global artifact_public_links feature_flags row; global flag defaults are not part of a workspace bundle",
+	20261224070000: "seeds the global craft_agent_tools_deckcraft feature_flags row; global flag defaults are not part of a workspace bundle",
+	20261224120000: "turns on a global feature_flags default; global flag defaults are not part of a workspace bundle",
+	20261224085000: "rebuilds crew_shared_documents to widen its application check; every row is copied unchanged, so restored rows need no transform",
 }
 
 var (

@@ -9,6 +9,7 @@ import (
 	"image"
 	"image/png"
 	"io"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -47,6 +48,33 @@ func previewTestFig(t *testing.T, width int) []byte {
 	return out.Bytes()
 }
 
+const previewTestDeckType = "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+
+// previewTestDeck is a presentation that carries its picture for previewTestEngine.
+func previewTestDeck(t *testing.T, width int) []byte {
+	t.Helper()
+	blank, err := zip.OpenReader("../../public/craft-samples/blank.pptx")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer blank.Close()
+	var out bytes.Buffer
+	z := zip.NewWriter(&out)
+	for _, f := range blank.File {
+		if err := z.Copy(f); err != nil {
+			t.Fatal(err)
+		}
+	}
+	w, err := z.Create("page.png")
+	if err == nil {
+		_, err = w.Write(previewTestPNG(t, width))
+	}
+	if err = errors.Join(err, z.Close()); err != nil {
+		t.Fatal(err)
+	}
+	return out.Bytes()
+}
+
 type picturePreviewCase struct {
 	app, kind, entry, media string
 	// file is a document whose picture is as wide as asked.
@@ -60,6 +88,7 @@ var picturePreviewCases = []picturePreviewCase{
 	{app: craftapps.PDF, kind: "pdf", entry: "document.pdf", media: "application/pdf", file: previewTestPNG, drawn: true},
 	{app: craftapps.Word, kind: "word", entry: "document.json", media: "application/json", file: previewTestPNG, drawn: true},
 	{app: craftapps.CAD, kind: "cad", entry: "document.dxf", media: "image/vnd.dxf", file: previewTestPNG, drawn: true},
+	{app: craftapps.Deck, kind: "presentation", entry: "document.pptx", media: previewTestDeckType, file: previewTestDeck, drawn: true},
 }
 
 // newPicturePreviewRig has a document with version 1 shared, whose picture is
@@ -115,6 +144,15 @@ func (e previewTestEngine) Run(_ context.Context, dir string, args []string, std
 	content, err := os.ReadFile(args[1])
 	if err != nil {
 		return err
+	}
+	if e.app == craftapps.Deck {
+		z, err := zip.NewReader(bytes.NewReader(content), int64(len(content)))
+		if err != nil {
+			return err
+		}
+		if content, err = fs.ReadFile(z, "page.png"); err != nil {
+			return err
+		}
 	}
 	return os.WriteFile(filepath.Join(dir, "page.png"), content, 0o600)
 }

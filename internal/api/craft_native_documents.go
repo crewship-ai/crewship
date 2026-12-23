@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/crewship-ai/crewship/internal/artifacts"
+	"github.com/crewship-ai/crewship/internal/craftapps"
 	"github.com/crewship-ai/crewship/internal/craftengine"
 	"github.com/crewship-ai/crewship/internal/mooring"
 )
@@ -158,15 +159,19 @@ func (d *craftNativeDocumentsHTTP) activate(p CraftNativeDocumentProfile) error 
 		return err
 	}
 	d.mu.Lock()
-	defer d.mu.Unlock()
 	if _, running := d.applications[p.Application]; running {
+		d.mu.Unlock()
 		return errCraftAppRunning
 	}
 	d.applications[p.Application] = applications[p.Application]
 	d.profiles[p.Application] = profiles[p.Application]
+	d.mu.Unlock()
 	// Prepare the new version's engine now, in the background, so the first
 	// document does not wait for its compile.
 	craftengine.Warm(profiles[p.Application].Engine)
+	if p.Application == craftapps.Sheet {
+		d.human.agents.preloadGridCraftTools()
+	}
 	return nil
 }
 

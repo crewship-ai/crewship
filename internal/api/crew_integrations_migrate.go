@@ -15,6 +15,8 @@ import (
 
 	"golang.org/x/text/cases"
 	"golang.org/x/text/language"
+
+	"github.com/crewship-ai/crewship/internal/pipeline"
 )
 
 type parsedMCPServer struct {
@@ -199,6 +201,10 @@ func convertMCPConfig(ctx context.Context, db *sql.DB, logger *slog.Logger, owne
 	if owner.agentID != "" {
 		table, id, access = "agents", owner.agentID, accessBoundOnly
 	}
+	carry, err := pipeline.CarrySetups(ctx, tx, owner.workspaceID, owner.crewID)
+	if err != nil {
+		return fmt.Errorf("read agent setups: %w", err)
+	}
 	if err := insertCrewMCPServersFromBlob(ctx, tx, owner.crewID, access, servers); err != nil {
 		return err
 	}
@@ -225,6 +231,9 @@ func convertMCPConfig(ctx context.Context, db *sql.DB, logger *slog.Logger, owne
 		if _, err := tx.ExecContext(ctx, `UPDATE `+table+` SET mcp_config_json = NULLIF(?, '') WHERE id = ? AND mcp_config_json = ?`, keep.String(), id, mcpJSON); err != nil {
 			return fmt.Errorf("clear mcp_config_json: %w", err)
 		}
+	}
+	if err := carry(); err != nil {
+		return fmt.Errorf("carry agent setups: %w", err)
 	}
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("commit migration: %w", err)

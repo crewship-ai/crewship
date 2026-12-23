@@ -51,9 +51,12 @@ How a private artifact opens depends on its type:
 | Workbook | Naming its first editor with `crewship workbook share --publish`. |
 | Native Word or Sheet | Nothing yet. Sharing a version moves the shared version but the document stays private, so only its owner and workspace owners and admins can read it. |
 
-While it is private, the **Share** dialog refuses to add anyone and shows:
+While it is private, the **Share** dialog refuses to add a person, a crew or the
+workspace and shows:
 *private artifact audience requires explicit publication; ordinary grants cannot
-widen it*. In the list, a private artifact carries a **Private** pill.
+widen it*. A Craft document (Word, Sheet, CAD, FigCraft, PDF, presentation) is the
+one exception: its owner can add a named agent (see
+[Let an agent work with your document](#let-an-agent-work-with-your-document)). In the list, a private artifact carries a **Private** pill.
 
 ### Workspace owners and admins
 
@@ -377,7 +380,37 @@ folder has now.
 </Step>
 </Steps>
 
+### Let an agent work with your document
+
+You own a Craft document, also one that an agent made for you in a chat, and
+you want another agent to work with it. Open **Share**, choose the agent under
+**Agents**, then the level, and click **Share**. The document stays private: no
+person, crew or other agent gets anything.
+
+- **Read** and **Can propose** let the agent find and read the document. **Edit** lets it
+  change the document too.
+- The agent sees the document only in your own private chats with it. It does not see
+  it in a group chat, in somebody else's chat, in a routine or in work another
+  agent hands on.
+- For a private document only you can add or remove an agent, and only in the
+  browser. The agent cannot share it further.
+- **Remove** in **Share** ends the access at the agent's next step, also in the middle of
+  its work. It does not erase what the agent already read.
+- An agent that created the document can still change it in the chat where it
+  made it. When you remove such an agent, **Share** says so and offers **Turn off agent
+  edits**. You can turn **Allow agent edits** back on in that chat.
+- With the document open beside the chat and **Allow agent edits** off, the agent
+  only reads it in that message.
+
+Without this, an agent changes a document it did not create only when you attach
+it to a message with **Allow agent edits**. A document shared with a crew is not
+changed directly by any agent.
+
 ### Let the crew's agents read or suggest in a folder
+
+Taking an agent's access away stops further reads. It does not erase its memory,
+its earlier answers, or files it wrote, and agents of one crew share their files.
+Give an agent access only to what its whole crew may know.
 
 With the `artifact_agent_access_modes` flag on, **Folder settings** also shows
 **Crew agents** for the crew that owns the folder (**Agents of this folder's crew**). Pick:

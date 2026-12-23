@@ -171,3 +171,9 @@ export function ArtifactAgentMode({ mode, children }: { mode: Exclude<AgentMode,
   const target = useSection({ id: `agent:${mode}`, label: mode, hidden: true })
   return target ? createPortal(children, target) : null
 }
+
+/** One sentence under the agent modes, for what this artifact's agents can't do from here. It adds no mode of its own. */
+export function ArtifactAgentNote({ children }: { children: React.ReactNode }) {
+  const target = useSection({ id: "agent:note", label: "note", hidden: true })
+  return target ? createPortal(children, target) : null
+}

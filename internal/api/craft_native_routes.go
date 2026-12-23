@@ -147,6 +147,8 @@ func (r *Router) registerCraftNativeRoutes() {
 	r.craftNativeDocuments = d
 	m.agents = newCraftNativeAgentManager(m, d, r.craftNativeHTTPConfig)
 	_ = m.agents.start(r.webhookHandler)
+	m.agents.startConfirmationSweep(craftConfirmationSweep)
+	m.agents.preloadGridCraftTools()
 	authed, wsCtx := r.authMw.RequireAuth, r.authMw.RequireWorkspace
 	// Availability is Page-scoped and never treats an old profile as native.
 	// openapi: responses 200,401,403
@@ -230,8 +232,11 @@ func (r *Router) registerCraftNativeRoutes() {
 	// openapi: responses 200,401,403,404,422,503
 	r.mux.Handle("GET /api/v1/pages/{slug}/craft/preview", authed(wsCtx(r.providerAccountPolicy(http.HandlerFunc(d.preview)))))
 	// The small prepared preview of any page, for a card (content_preview_route.go).
-	// openapi: responses 200,401,403,404,500,503
+	// openapi: query slide:integer; responses 200,401,403,404,500,503
 	r.mux.Handle("GET /api/v1/pages/{slug}/preview", authed(wsCtx(r.providerAccountPolicy(http.HandlerFunc(d.contentPreview)))))
+	// A PDF or CAD document to read as a PDF, without an editing session (craft_native_view.go).
+	// openapi: query pdf:string; responses 200,206,304,401,403,404,416,500,503
+	r.mux.Handle("GET /api/v1/pages/{slug}/craft/view", authed(wsCtx(r.providerAccountPolicy(http.HandlerFunc(d.view)))))
 	// openapi: responses 200,400,401,403,409,422,500,503
 	r.authedMut("POST", "/api/v1/pages/{slug}/craft/document/share", roleSelf, d.shareSnapshot)
 	// openapi: responses 200,401,403,409,422,503

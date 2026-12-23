@@ -92,18 +92,11 @@ func (m *craftNativeAgentManager) bindCraftAgentGeneric(ctx context.Context, e *
 	}
 	var title string
 	_ = m.human.pages.db.QueryRowContext(ctx, `SELECT name FROM pages WHERE id=? AND workspace_id=?`, e.grant.Scope.ArtifactID, e.grant.Scope.WorkspaceID).Scan(&title)
-	source := craftagent.SourceAttached
-	if e.chat.made {
-		source = craftagent.SourceCreated
-	} else if e.chat.messageDocument {
-		source = craftagent.SourceOpen
-	} else if e.chat.viaAgentFiles {
-		source = craftagent.SourceChatFile
-	}
+	source, write, propose, consent := m.craftAgentAccess(ctx, e)
 	b := craftagent.Binding{
 		WorkspaceID: a.WorkspaceID, UserID: a.HumanUserID, AgentID: a.AgentID, CrewID: a.CrewID, RunID: a.RunID, ChatID: a.ChatID, MessageID: a.MessageID,
 		Document: craftagent.Document{WorkspaceID: a.WorkspaceID, PageID: e.grant.Scope.ArtifactID, App: app, Format: craftAgentFormat(app, title), Name: title, Head: versions[0].Version, EnginePin: store.EnginePin()},
-		Source:   source, Write: !e.chat.viaAgentFiles && m.directMandate(ctx, e) == nil && m.chatRunWritable(ctx, e), ConsentVersion: e.chat.consentVersion,
+		Source:   source, Write: write, Propose: propose, ConsentVersion: consent,
 	}
 	engine, err := craftNativeProfileEngine(qualified.profile)
 	if err != nil {
@@ -111,8 +104,35 @@ func (m *craftNativeAgentManager) bindCraftAgentGeneric(ctx context.Context, e *
 	}
 	adapter = craftagent.EngineScoped{Adapter: adapter, Engine: engine}
 	host := &craftAgentHost{m: m, e: e, store: store}
-	svc := &craftagent.Service{Flags: craftagent.DBFlags{DB: m.human.pages.db}, Store: host, Leases: host, Ledger: &craftAgentDBLedger{m: m}, Auditor: host, Notifier: host, Confirmations: &craftAgentConfirmations{m: m}}
+	svc := &craftagent.Service{Flags: craftagent.DBFlags{DB: m.human.pages.db}, Store: host, Leases: host, Ledger: &craftAgentDBLedger{m: m}, Auditor: host, Notifier: host, Confirmations: &craftAgentConfirmations{m: m}, Copies: host}
+	if e.chat == nil {
+		// A task has no chat card to ask in and makes no other document: what
+		// a person must decide about becomes a proposal.
+		svc.Confirmations, svc.Copies, svc.Proposals = nil, nil, host
+	}
 	return svc, b, adapter, nil
+}
+
+// craftAgentAccess says how the entry reached its document and what it may do.
+func (m *craftNativeAgentManager) craftAgentAccess(ctx context.Context, e *craftNativeAgentEntry) (source craftagent.Source, write, propose bool, consentVersion int64) {
+	mandate := m.directMandate(ctx, e)
+	if e.chat == nil {
+		// The person's instruction for this task is the consent (Q16).
+		propose = errors.Is(mandate, errCraftNativeAgentProposalRequired)
+		return craftagent.SourceTask, mandate == nil || propose, propose, 0
+	}
+	source = craftagent.SourceAttached
+	switch {
+	case e.chat.shared:
+		source = craftagent.SourceShared
+	case e.chat.made:
+		source = craftagent.SourceCreated
+	case e.chat.messageDocument:
+		source = craftagent.SourceOpen
+	case e.chat.viaAgentFiles:
+		source = craftagent.SourceChatFile
+	}
+	return source, !e.chat.viaAgentFiles && mandate == nil && m.chatRunWritable(ctx, e), false, e.chat.consentVersion
 }
 
 // craftAgentHost implements craftagent.Store, Leases and Auditor for one
@@ -141,6 +161,11 @@ func (h *craftAgentHost) Head(ctx context.Context, _ craftagent.Binding) (int64,
 	raw, err := craftAgentDocumentBytes(state.Manifest)
 	if err != nil {
 		return 0, nil, craftagent.Refuse(craftagent.ReasonEngine, nil)
+	}
+	if _, proposed, err := h.openProposal(ctx, state.LatestVersion); err != nil {
+		return 0, nil, err
+	} else if proposed != nil {
+		raw = proposed
 	}
 	// What the import left out stays the page's even after a save that dropped
 	// the document's own record: the adapter reads it as not writable.
@@ -208,6 +233,10 @@ func (h *craftAgentHost) Save(ctx context.Context, b craftagent.Binding, lease c
 	}
 	if notify != nil {
 		notify()
+	}
+	if h.e.chat == nil {
+		h.e.taskTools().proposal = nil // saved over the document itself
+		rememberNativeAgentReceipt(h.e.tool, h.store.CommittedReceipt(l, base, "native-agent:"+rec.RequestID, hash, receipt.Version))
 	}
 	return craftagent.Saved{Version: receipt.Version, ContentHash: hash, AuditID: auditID}, nil
 }
@@ -284,12 +313,12 @@ func (m *craftNativeAgentManager) recordCraftAgentTool(ctx context.Context, e *c
 // appendCraftAgentTool appends one craft.agent_tool journal entry on tx. It
 // carries no document content. notify runs after tx commits.
 func (m *craftNativeAgentManager) appendCraftAgentTool(ctx context.Context, tx *sql.Tx, e *craftNativeAgentEntry, rec craftagent.AuditRecord) (func(), string, error) {
-	a := e.chat.authority
+	a := e.runAuthority()
 	payload := map[string]any{
 		"source": "craftagent", "app": rec.Binding.Document.App, "page_id": rec.Binding.Document.PageID, "run_id": a.RunID,
 		"tool": rec.Tool, "class": rec.Class, "access": rec.Access, "status": rec.Status, "binding_source": rec.Binding.Source,
 	}
-	for k, v := range map[string]any{"reason": rec.Reason, "request_id": rec.RequestID, "params_sha256": rec.ParamsSHA256} {
+	for k, v := range map[string]any{"reason": rec.Reason, "request_id": rec.RequestID, "copy_page_id": rec.CopyPageID, "proposal_id": rec.ProposalID, "params_sha256": rec.ParamsSHA256} {
 		if v != "" {
 			payload[k] = v
 		}

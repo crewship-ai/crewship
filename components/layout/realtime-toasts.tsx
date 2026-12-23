@@ -130,7 +130,11 @@ export function RealtimeToasts() {
       // diagnostics, which only the people allowed to read them can open.
       toast.error(counted(id, timedOut ? `${agent} ran out of time` : `${agent} couldn’t finish the run`), {
         id,
-        description: "Details are in Activity.",
+        // A task handed over from a document keeps its answer there, for the
+        // person who asked; Activity has no reason to show.
+        description: asString(event.payload.document_task) === "true"
+          ? "The document shows the reason to the person who asked."
+          : "Details are in Activity.",
         onDismiss: onDismiss(id),
       })
     }, []),

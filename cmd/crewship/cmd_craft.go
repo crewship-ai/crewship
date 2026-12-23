@@ -56,6 +56,9 @@ func newCraftCommand() *cobra.Command {
 	version := &cobra.Command{Use: "version <page> <version>", Args: cobra.ExactArgs(2), Short: "Read one saved native version's bytes, read-only (preview or diagnose; restore through connect)", RunE: craftVersion}
 	version.Flags().StringP("output", "o", "", "Write the decoded native document to this file (- for stdout) and print only its metadata")
 	craft.AddCommand(version)
+	view := &cobra.Command{Use: "view <page>", Args: cobra.ExactArgs(1), Short: "Read a PDF or drawing as a PDF without opening an editor session", RunE: craftView}
+	view.Flags().String("output", "", "Save the PDF to this file (- for standard output)")
+	craft.AddCommand(view)
 	original := &cobra.Command{Use: "original-workbook <page>", Args: cobra.ExactArgs(1), Short: "Download a legacy Sheet's original JSON", RunE: craftOriginalWorkbook}
 	original.Flags().StringP("output", "o", "-", "Write the original bytes to a private file or - for stdout")
 	craft.AddCommand(original)

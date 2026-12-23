@@ -1,0 +1,18 @@
+{
+  "app": "deckcraft",
+  "flag": "craft_agent_tools_deckcraft",
+  "handoff": "lease_handoff",
+  "tools": [
+    {"name": "document.inspect", "access": "read", "class": "read", "note": "slides with titles, layouts, hidden slides and speaker notes"},
+    {"name": "slide.inspect", "access": "read", "class": "read", "note": "one slide's objects with ids, positions, texts and tables"},
+    {"name": "text.set", "access": "write", "class": "content", "formats": ["pptx"]},
+    {"name": "slide.notes", "access": "write", "class": "content", "formats": ["pptx"]},
+    {"name": "slide.new", "access": "write", "class": "structure", "formats": ["pptx"]},
+    {"name": "slide.duplicate", "access": "write", "class": "structure", "formats": ["pptx"]},
+    {"name": "slide.hide", "access": "write", "class": "structure", "formats": ["pptx"]},
+    {"name": "slide.move", "access": "write", "class": "structure", "formats": ["pptx"]},
+    {"name": "slide.delete", "access": "write", "class": "structure", "formats": ["pptx"]},
+    {"name": "insert.picture", "access": "write", "class": "structure", "formats": ["pptx"], "note": "the picture is a file of the run, read by Crewship with the run's rights"},
+    {"name": "command.batch", "access": "write", "class": "structure", "formats": ["pptx"], "note": "steps limited to the write tools above; one version, all or nothing; put together by Crewship"}
+  ]
+}

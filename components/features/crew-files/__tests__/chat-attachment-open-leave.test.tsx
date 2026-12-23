@@ -25,7 +25,11 @@ vi.mock("@/components/features/artifacts-library/native-editor", () => ({
   },
 }))
 
-import { ChatAttachmentOpen } from "../chat-attachment-open"
+vi.mock("@/hooks/use-pages", () => ({ usePage: () => ({ page: { id: "page-1", name: "Site plan", nativeCraftApplication: "cadcraft" }, loading: false, notFound: false }) }))
+// These are about the editor; the view a file opens in first has its own tests.
+vi.mock("../readable-document", () => ({ hasReadableView: () => false, ReadableDocument: () => null }))
+
+import { ChatAttachmentOpen, ChatPageDocument } from "../chat-attachment-open"
 import { CHAT_ATTACHMENTS_CHANGED } from "@/lib/crew-files/live-events"
 
 const att = { id: "att-1", chatId: "chat-1", filename: "Budget.xlsx", size: 10, contentType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", createdAt: "2026-12-17T10:00:00Z", storage: "blob", path: "" }
@@ -52,6 +56,19 @@ describe("the back arrow of a chat-opened Craft document", () => {
     await act(async () => finish({ state: "released" }))
     await waitFor(() => expect(onClose).toHaveBeenCalledOnce())
     expect(m.confirm).not.toHaveBeenCalled()
+  })
+
+  it("closes a document the agent made the same way, and shows its place in Artifacts", async () => {
+    const onClose = vi.fn()
+    m.leave.mockResolvedValue({ state: "released" })
+    render(<ChatPageDocument pageId="page-1" chatId="chat-1" workspaceId="w" agentId="a" onClose={onClose} />)
+    expect(screen.getByRole("heading", { name: "Site plan" })).toBeInTheDocument()
+    expect(screen.getByRole("link", { name: "Open in Artifacts" })).toHaveAttribute("href", expect.stringContaining("page-1"))
+    expect(screen.queryByRole("button", { name: "Share as artifact" })).toBeNull()
+    act(() => m.status?.({ ...editing, dirty: true }))
+    expect(screen.getByTestId("chat-attachment-craft")).toHaveAttribute("data-dirty", "true")
+    fireEvent.click(screen.getByRole("button", { name: "Close document" }))
+    await waitFor(() => expect(onClose).toHaveBeenCalledOnce())
   })
 
   it("names a file application's downloads after the chat file, and leaves a Sheet its own name", async () => {

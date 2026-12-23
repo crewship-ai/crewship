@@ -34,7 +34,7 @@ describe("who sees an attached file", () => {
 describe("files shared with the crew", () => {
   const files = [
     { id: "f1", filename: "Plan.xlsx", content_type: "x", size_bytes: 2048, created_at: "2026-12-08T10:00:00Z", uploaded_by: "Alice" },
-    { id: "f2", filename: "Notes.pdf", content_type: "application/pdf", size_bytes: 10, created_at: "2026-12-08T09:00:00Z" },
+    { id: "f2", filename: "Notes.txt", content_type: "text/plain", size_bytes: 10, created_at: "2026-12-08T09:00:00Z" },
     { id: "f3", filename: "Budget.xlsx", content_type: "x", size_bytes: 10, created_at: "2026-12-08T08:00:00Z", document: { page_id: "p3", slug: "shared-p3", application: "gridcraft", state: "ready" } },
   ]
   beforeEach(() => apiFetch.mockReset())
@@ -50,8 +50,8 @@ describe("files shared with the crew", () => {
     render(<CrewSharedFiles workspaceId="ws" crewId="c1" crewName="Finance" navigate={navigate} />)
     expect(await screen.findByText("Shared with Finance")).toBeInTheDocument()
     expect(screen.getByText("Plan.xlsx")).toBeInTheDocument()
-    // A PDF downloads; only Excel files open as the crew's Sheet.
-    expect(screen.queryByRole("button", { name: "Open Notes.pdf" })).toBeNull()
+    // No application opens plain text: it downloads.
+    expect(screen.queryByRole("button", { name: "Open Notes.txt" })).toBeNull()
     await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Open Budget.xlsx" })) })
     expect(navigate).toHaveBeenLastCalledWith("/artifacts/p3?workspace_id=ws")
     expect(apiFetch.mock.calls.some(([u]) => String(u).includes("/f3/document"))).toBe(false)
@@ -78,6 +78,16 @@ describe("files shared with the crew", () => {
     await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Open Broken.docx" })) })
     expect(await screen.findByRole("alert")).toHaveTextContent("Word couldn't read this file")
     expect(navigate).toHaveBeenCalledTimes(1)
+  })
+
+  it.each([["Report.pdf", "PDF"], ["Plan.DXF", "CAD"], ["Hero.figcraft", "FigCraft"], ["Pitch.pptx", "Presentation"]])("opens %s in %s", async (filename, app) => {
+    apiFetch.mockImplementation((raw: unknown) => String(raw ?? "").startsWith("/api/v1/crews/c1/shared-files?") ? json({ files: [{ ...files[0], filename }] }) : json({ page_id: "p9" }, 201))
+    const navigate = vi.fn()
+    render(<CrewSharedFiles workspaceId="ws" crewId="c1" navigate={navigate} />)
+    const open = await screen.findByRole("button", { name: `Open ${filename}` })
+    expect(open).toHaveAttribute("title", `Open in ${app} in Artifacts`)
+    await act(async () => { fireEvent.click(open) })
+    await waitFor(() => expect(navigate).toHaveBeenLastCalledWith("/artifacts/p9?workspace_id=ws"))
   })
 
   it("explains when the person who shared it has not opened it yet", async () => {
@@ -110,7 +120,7 @@ describe("files shared with the crew", () => {
   it("leaves out the files this chat already lists under Attachments", async () => {
     apiFetch.mockImplementation(() => json({ files }))
     const { rerender, container } = render(<CrewSharedFiles workspaceId="ws" crewId="c1" exclude={new Set(["f1"])} />)
-    expect(await screen.findByText("Notes.pdf")).toBeInTheDocument()
+    expect(await screen.findByText("Notes.txt")).toBeInTheDocument()
     expect(screen.queryByText("Plan.xlsx")).toBeNull()
     rerender(<CrewSharedFiles workspaceId="ws" crewId="c1" exclude={new Set(["f1", "f2", "f3"])} />)
     expect(container).toBeEmptyDOMElement()

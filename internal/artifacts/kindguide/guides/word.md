@@ -1,7 +1,7 @@
 ---
 kind: word
 title: Word (native Craft)
-version: 1.2.0
+version: 1.3.0
 modes: [ask, propose, edit]
 capabilities:
   supported: [read.text, apply.caretDocStart, apply.caretDocEnd, apply.textInsert, proposal]
@@ -21,8 +21,11 @@ it there until they turn your edits off. Elsewhere only the Page's owner
 initializes an empty Page they own as Word (`crewship craft initialize <page>`). In a chat you change a document with
 `craft_call` when the person allows it; outside a chat only inside a native
 Craft task that a person confirmed for it. The task's tool server `crewship-craft`
+offers the same `craft_tools` and `craft_call` for that one document, with
+`craft_documents` and `craft_undo`. A server without the Word agent tools
 offers `craft_read`, `craft_acquire`, `craft_renew`, `craft_apply`,
-`craft_propose` and `craft_release`; the `crewship-craft` playbook has the
+`craft_propose` and `craft_release` instead; the sections below about
+generations and carets are for those. The `crewship-craft` playbook has the
 whole procedure and error table.
 
 A task needs the Page's owner, or an owner grant for that agent, and an
@@ -49,6 +52,16 @@ instance administrator must turn on Word and its agents.
 - The edit lease runs out about 15 seconds after it was last renewed.
 - Formatting, tables, images, tracked changes and document comments have no
   agent command. Do not imitate them with inserted text.
+
+## A task with craft_call
+
+Read with `craft_call` `read_document`, then change with `replace_text`,
+`rewrite_paragraph` and the other tools `craft_tools` lists, each with the
+version you read as `base_version` and a new `request_id`. `saved` names the
+new version. `proposed` means that the document is unchanged and a person
+decides: keep the same `base_version`, your next reads and changes continue
+from your own proposal. End with a short answer to the person: what you
+changed or proposed, or why you could not. They read it in the document.
 
 ## Write order
 

@@ -1891,11 +1891,20 @@ agent or internal path, or nothing for a schedule saved before this was
 recorded. Enabling, disabling or renaming a schedule, or changing its failure
 limit, `catchup_policy` or `spread_seconds`, keeps its creator. `crewship routine schedules list` shows it in the CREATOR column
 (`creator_kind` / `creator_user_id` in JSON). With `artifact_agent_access_modes`
-on, only a schedule a person saved lets its routine's agent steps reach their
+turned on by the workspace itself (the instance default does not count), only a schedule a person saved lets its routine's agent steps reach their
 agents' standing artifacts, and only while that person, checked at every
 step, still holds the same membership (leaving and rejoining does not count),
 is a MANAGER or above, is not a restricted member, is not suspended and has
-not had their access revoked since; "run now" follows the same rule. Change an
+not had their access revoked since. They also need their own access to each
+artifact, **Edit** for a change; "run now" follows the same rule. The routine
+must also be as it was when they saved the schedule: after a change of its
+definition, of an agent in its steps, or of a routine it calls, the schedule runs
+without artifacts (`changed_since_saved`) until a
+person saves it again. A scheduled routine with a script step, its own or in a
+routine it calls, never reaches artifacts (`routine_runs_script`). Starting it
+yourself does, and then you vouch for the script's file as it is at that moment
+too. A replay of a
+scheduled run reaches no artifacts. Change an
 older or agent-saved schedule yourself
 (`crewship routine schedules update <id> --cron "0 9 * * *"`) to give it that
 access; `--enabled` alone does not. An agent's later change takes it away
@@ -2210,6 +2219,9 @@ protections apply automatically, with no DSL changes required:
   URL/body/headers, `code`, `transform`, `if`) are **not** fenced — wrapping
   those would corrupt a URL or a JSON body rather than protect anything;
   they're covered by the egress hardening below instead.
+- The output of a `script` step is fenced the same way in a later `agent_run`
+  prompt (`<untrusted source="script" ...>`), in every run and not only a
+  webhook's: the script's file can change without the routine.
 - Every `http` step in a webhook-triggered run is held to the crew network
   policy's `restricted` floor regardless of the crew's actual `network_mode`
   — see [Egress enforcement](#http) above.

@@ -46,7 +46,7 @@ import {LEASE_LABELS,NativeCraftLeaseBar,TAKE_OVER_HINT,useNativeLeaseStatus,typ
 import {CraftStatusBar,type CraftStatusMenuItem,type CraftStatusTone} from "./craft-status-bar"
 import {confirmRestoreOverNewer,confirmStopEditingUnsaved} from "@/components/features/chat/artifact-context/sheet/confirm-unsaved-sheet"
 import {NativeCraftVersionHistory} from "./native-craft-version-history"
-import {isCraftApp} from "@/lib/mooring/craft-apps"
+import {isCraftApp,isCraftFileApp} from "@/lib/mooring/craft-apps"
 import {NativeAppOffError,appDrainHolderText,appOffText,nativeAppOff} from "@/lib/mooring/native-app-off"
 import type {NATIVE_HISTORY_OFF,NativeVersionDocument,NativeVersionList} from "@/lib/mooring/native-versions"
 import {keptVersionText,readHistoryState,type VersionHistoryState} from "@/lib/mooring/version-history-text"
@@ -235,7 +235,7 @@ interface Props {workspaceId:string;pageId:string;humanId:string;enabled?:boolea
  /** Where the version history renders; inline by default. The Artifacts frame moves it into its History drawer. */
  placeHistory?:(history:React.ReactNode)=>React.ReactNode
  /** Where the agent task form renders, once the server admits agents; inline by default. */
- placeAgentStart?:(form:React.ReactNode)=>React.ReactNode
+ placeAgentStart?:(form:React.ReactNode,kind?:'note')=>React.ReactNode
  onStatus?:(status:NativeCraftHostStatus)=>void
  /** Filled with the way to give the edit access back; it answers once the server confirmed it, or says why it was kept. */
  handBackRef?:React.MutableRefObject<(()=>Promise<NativeCraftHandBack>)|null>
@@ -1030,8 +1030,8 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
    const draft=await selectedDraft(entry)
    const snapshot=await own.read(lifetime.signal)
    const [serverHash,draftHash]=await Promise.all([digest(snapshot.bytes),digest(draft.bytes)])
-   const decoder=new TextDecoder('utf-8',{fatal:true}),zip=(b:Uint8Array)=>b[0]===0x50&&b[1]===0x4b,files=zip(snapshot.bytes)
-   // Workbook files are compared by content, never shown as text.
+   const decoder=new TextDecoder('utf-8',{fatal:true}),zip=(b:Uint8Array)=>b[0]===0x50&&b[1]===0x4b,files=zip(snapshot.bytes)||isCraftFileApp(snapshot.applicationId)
+   // Files (a workbook, a PDF, a drawing) are compared by content, never shown as text.
    const shown=(b:Uint8Array)=>files?'':decoder.decode(b)
    if(readable&&!dead&&client===own&&!lifetime.signal.aborted&&epoch===privateEpoch)setComparison({version:snapshot.version,server:shown(snapshot.bytes),draft:shown(draft.bytes),serverHash,draftHash,equal:serverHash===draftHash,...(files?{files:true}:{})})
   })().catch(()=>{if(!dead&&epoch===privateEpoch)setError('The comparison could not be loaded. The draft was not overwritten.')})}
@@ -1043,8 +1043,8 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
    void(async()=>{
    const [snapshot,candidate]=await Promise.all([client.read(lifetime.signal),client.proposalBytes(proposal.id,lifetime.signal)])
    const [serverHash,draftHash]=await Promise.all([digest(snapshot.bytes),digest(candidate)])
-   const decoder=new TextDecoder('utf-8',{fatal:true}),zip=(b:Uint8Array)=>b[0]===0x50&&b[1]===0x4b,files=zip(snapshot.bytes)
-   // Workbook files are compared by content, never shown as text.
+   const decoder=new TextDecoder('utf-8',{fatal:true}),zip=(b:Uint8Array)=>b[0]===0x50&&b[1]===0x4b,files=zip(snapshot.bytes)||isCraftFileApp(snapshot.applicationId)
+   // Files (a workbook, a PDF, a drawing) are compared by content, never shown as text.
    const shown=(b:Uint8Array)=>files?'':decoder.decode(b)
    if(!dead&&!lifetime.signal.aborted&&epoch===privateEpoch)setComparison({version:snapshot.version,server:shown(snapshot.bytes),draft:shown(candidate),serverHash,draftHash,equal:serverHash===draftHash,...(files?{files:true}:{}),draftLabel:`Proposal by ${proposal.authorName} on version ${proposal.baseVersion}`})
   })().catch(()=>{if(!dead&&epoch===privateEpoch)setError('The proposal could not be loaded for comparison.')})}
@@ -2405,7 +2405,7 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
      onApply={batches=>conflictTools.current.apply(recovery,batches).then(()=>setConflictOpen(undefined),error=>{setCompareFailed(true);throw error})} onLater={()=>setConflictOpen(undefined)} onDownload={()=>copyRecovery.current(scopeKey,recovery)}/>}
    </React.Fragment>:recovery.draft.lossy?<div key={index} role="group" aria-label="Unsaved changes, incomplete file" className="flex flex-wrap items-center gap-2 px-2 py-1.5"><RotateCcw aria-hidden className="size-4 shrink-0 text-warn"/><span className="min-w-0 flex-1">Unsaved changes on version {recovery.draft.baseVersion}, not saved: this copy lacks {fidelityPartsText(recovery.draft.lossy)}.<small className="block text-muted-foreground">The stored version keeps every part.</small></span><Button variant="outline" onClick={()=>copyRecovery.current(scopeKey,recovery)}>Download incomplete copy</Button></div>:<div key={index} className="flex flex-wrap items-center gap-2 px-2 py-1.5"><RotateCcw aria-hidden className="size-4 shrink-0 text-warn"/><span className="min-w-0 flex-1">Local draft · version {recovery.draft.baseVersion}</span>{restorable.includes(recovery)&&mayEditLease&&<Button variant="outline" disabled={!mayRestore} onClick={()=>restoreDraft.current(recovery)}>Restore my changes</Button>}<Button variant="outline" onClick={()=>compare.current(recovery,scopeKey)}>Compare</Button><Button variant="outline" onClick={()=>copyRecovery.current(scopeKey,recovery)}>Keep a copy</Button></div>)}
   </div>}
-  {readVerified&&!offerWithdrawn&&comparison&&<div className="grid gap-2 p-3 md:grid-cols-2"><p className="md:col-span-2">Server version {comparison.version} and {comparison.draftLabel?.toLowerCase()??'local draft'}: {comparison.equal?(comparison.files?'identical files':'identical data'):(comparison.files?'different files':'different data')}.{comparison.files?' Download the draft to open it next to the server version.':' The native data is read-only.'}</p>{comparison.files?<><span className="break-all text-xs">Server SHA256 {comparison.serverHash}</span><span className="break-all text-xs">{comparison.draftLabel??'Local draft'} SHA256 {comparison.draftHash}</span></>:<><label>Server version<textarea aria-label="Server version" readOnly value={comparison.server} className="h-48 w-full font-mono text-xs"/><span className="break-all text-xs">SHA256 {comparison.serverHash}</span></label><label>{comparison.draftLabel??'Local draft'}<textarea aria-label={comparison.draftLabel??'Local draft'} readOnly value={comparison.draft} className="h-48 w-full font-mono text-xs"/><span className="break-all text-xs">SHA256 {comparison.draftHash}</span></label></>}<Button variant="outline" onClick={()=>setComparison(undefined)}>Close comparison</Button></div>}
+  {readVerified&&!offerWithdrawn&&comparison&&<div className="grid gap-2 p-3 md:grid-cols-2"><p className="md:col-span-2">Server version {comparison.version} and {comparison.draftLabel?.toLowerCase()??'local draft'}: {comparison.equal?(comparison.files?'identical files':'identical data'):(comparison.files?'different files':'different data')}.{comparison.files?(comparison.draftLabel?' The change is described above. If you accept it, the version before it stays in the version history.':' Download the draft to open it next to the server version.'):' The native data is read-only.'}</p>{comparison.files?<><span className="break-all text-xs">Server SHA256 {comparison.serverHash}</span><span className="break-all text-xs">{comparison.draftLabel??'Local draft'} SHA256 {comparison.draftHash}</span></>:<><label>Server version<textarea aria-label="Server version" readOnly value={comparison.server} className="h-48 w-full font-mono text-xs"/><span className="break-all text-xs">SHA256 {comparison.serverHash}</span></label><label>{comparison.draftLabel??'Local draft'}<textarea aria-label={comparison.draftLabel??'Local draft'} readOnly value={comparison.draft} className="h-48 w-full font-mono text-xs"/><span className="break-all text-xs">SHA256 {comparison.draftHash}</span></label></>}<Button variant="outline" onClick={()=>setComparison(undefined)}>Close comparison</Button></div>}
   {accessCheck&&<p className="px-3 py-2 text-sm text-muted-foreground">Checking access…</p>}
   {offline&&offlineHidden&&<p role="status" data-testid="sheet-offline-hidden" className="px-3 py-6 text-sm text-muted-foreground">{offline==='kept'?'Offline for over a minute, so the Sheet is hidden until the connection is back. Your changes are kept in this browser and are saved once it is.':'Offline for over a minute, so the Sheet is hidden until the connection is back. It opens again by itself.'}</p>}
   {/* Over the top edge of the editor, so nothing below moves when a line comes or goes. */}

@@ -52,9 +52,9 @@ const CATALOG: PageCatalogFilter = { archived: "include", testItems: "include" }
 const meta = (item: LibraryItem) => [item.ownerLabel, item.folder?.name, item.updatedAt ? formatRelativeShort(item.updatedAt.toISOString()) : null].filter(Boolean).join(" · ")
 
 /** The Craft kinds a card asks a preview for. */
-const PREVIEWED: ReadonlySet<ArtifactKind> = new Set(["sheet", "word", "pdf", "cad", "fig"])
+const PREVIEWED: ReadonlySet<ArtifactKind> = new Set(["sheet", "word", "pdf", "cad", "fig", "presentation"])
 
-/** A picture of the content where there is one: a Sheet's first cells, an App's or a document's first page, a drawing. An App shows without its code. Every other item shows its kind's drawing. */
+/** A picture of the content where there is one: a Sheet's first cells, an App's or a document's first page, a presentation's first slide, a drawing. An App shows without its code. Every other item shows its kind's drawing. */
 function ItemThumb({ workspaceId, item, className }: { workspaceId: string; item: LibraryItem; className?: string }) {
   const { kind } = kindOf(item)
   const drawing = <KindThumb kind={kind} className="absolute inset-0 aspect-auto" />

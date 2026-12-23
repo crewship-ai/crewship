@@ -147,8 +147,10 @@ func Service(app string, first []byte) (*craftagent.Service, *Store, *Leases, *N
 	return &craftagent.Service{Flags: craftagent.StaticFlags{app: true}, Store: st, Leases: le, Ledger: &Ledger{}, Auditor: au, Notifier: no}, st, le, no, au
 }
 
-// Confirmations keeps the person's answers in memory. Answer sets one.
+// Confirmations keeps the person's answers in memory. Answer sets one. Own is
+// the last version of a document only the agent has worked on.
 type Confirmations struct {
+	Own  int64
 	mu   sync.Mutex
 	rows map[string]*confirmation
 	n    int
@@ -160,6 +162,10 @@ type confirmation struct {
 	tool      string
 	sha       string
 	state     string // pending, confirmed, declined, used
+}
+
+func (c *Confirmations) OwnDocument(_ context.Context, _ craftagent.Binding, version int64) (bool, error) {
+	return version <= c.Own, nil
 }
 
 func (c *Confirmations) Ask(_ context.Context, b craftagent.Binding, t craftagent.Tool, call craftagent.Call, sha, summary string) (craftagent.Confirmation, error) {

@@ -165,19 +165,32 @@ func (p *Place) Shrink(ctx context.Context, r io.Reader, limit, quality int) (ou
 // Thumbnail returns a JPEG of at most MaxSmall and of at most most bytes, with
 // transparent parts white, as paper. The source is decoded once. It refuses and
 // gives up as Shrink does, and with CodeSize when no copy is small enough.
-func (p *Place) Thumbnail(ctx context.Context, r io.Reader, most int) (out Image, err error) {
+func (p *Place) Thumbnail(ctx context.Context, r io.Reader, most int) (Image, error) {
+	return p.fit(ctx, r, most, []try{{MaxSmall, 75}, {MaxSmall, 50}, {400, 50}})
+}
+
+// Readable is Thumbnail for a picture to read, as a slide: up to twice as wide,
+// and narrower only when a wider one takes more than most bytes.
+func (p *Place) Readable(ctx context.Context, r io.Reader, most int) (Image, error) {
+	return p.fit(ctx, r, most, []try{{2 * MaxSmall, 75}, {2 * MaxSmall, 55}, {960, 65}, {960, 50}, {MaxSmall, 75}, {MaxSmall, 50}, {400, 50}})
+}
+
+type try struct{ side, quality int }
+
+// fit takes the first of the tries, from the largest, that is small enough.
+func (p *Place) fit(ctx context.Context, r io.Reader, most int, tries []try) (out Image, err error) {
 	err = p.read(ctx, r, maxShrinkTime, func(ctx context.Context, source []byte, h header) error {
 		img, err := decode(ctx, source, h)
 		if err != nil {
 			return err
 		}
-		small, err := scale(ctx, h.width, h.height, MaxSmall, pixelRows(img, h.kind == kindWebP), h.colors)
+		small, err := scale(ctx, h.width, h.height, tries[0].side, pixelRows(img, h.kind == kindWebP), h.colors)
 		if err != nil {
 			return err
 		}
 		small = upright(small, h.orientation)
 		onWhite(small)
-		for _, try := range []struct{ side, quality int }{{MaxSmall, 75}, {MaxSmall, 50}, {400, 50}} {
+		for _, try := range tries {
 			if max(small.Rect.Dx(), small.Rect.Dy()) > try.side {
 				if small, err = scale(ctx, small.Rect.Dx(), small.Rect.Dy(), try.side, pixelRows(small, false), nil); err != nil {
 					return err

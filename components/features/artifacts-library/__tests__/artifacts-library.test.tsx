@@ -991,10 +991,10 @@ it("groups from the same menu as the order, and the layout names stay for a scre
   expect(screen.getAllByRole("heading", { level: 2 }).map(node => node.textContent)).toEqual(expect.arrayContaining([expect.stringMatching(/^Apps/), expect.stringMatching(/^Word/)]))
 })
 
-it.each(["pdfcraft", "cadcraft", "figcraft", "deckcraft"])("a card asks for the preview of a %s file when it can have one", app => {
+it.each(["pdfcraft", "cadcraft", "figcraft", "deckcraft"])("a card asks for the preview of a %s file", app => {
   state.pages = [wire({ slug: "model", name: "Model", artifact_kind: "file", native_craft_application: app, reach: ["owner"] })]
   renderLibrary()
-  expect(document.querySelectorAll("[data-content-preview]")).toHaveLength(app === "deckcraft" ? 0 : 1)
+  expect(document.querySelectorAll("[data-content-preview]")).toHaveLength(1)
 })
 
 it.each(["sheet", "project", "dashboard"].flatMap(kind => [[kind, ["role"], 0], [kind, ["role", "crew:ops"], 1], [kind, ["grant"], 1], [kind, ["owner"], 1], [kind, undefined, 1]] as const))("a card asks for the preview of a %s unless only the administrator's role reaches it: %s", (kind, reach, asked) => {

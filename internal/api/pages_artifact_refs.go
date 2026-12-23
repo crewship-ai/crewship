@@ -37,6 +37,10 @@ var artifactRefID = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
 // sender's own readable Sheet gets here, so it tells nothing new.
 var errArtifactConsentStale = chatbridge.ErrArtifactConsentStale
 
+// errArtifactAgentsOff refuses a Craft document while agents may not use Craft
+// documents here. Only a document the sender may read gets here.
+var errArtifactAgentsOff = chatbridge.ErrArtifactAgentsOff
+
 // CheckArtifactRefs is the read-only pre-check the chat bridge runs before it
 // persists the human message: the same rules as RecordArtifactRefs. Access
 // lost between this check and the record still refuses the record; the
@@ -156,6 +160,11 @@ func (h *PageHandler) admitArtifactRefs(ctx context.Context, receipt *chataudien
 			// Not a native Craft document: no consent revision.
 		case err != nil:
 			return err
+		case h.instanceAgents != nil && !craftapps.AgentsOpen(ctx, h.instanceAgents, tx) || !craftAgentModes(ctx, tx, h.instanceAgents, receipt.WorkspaceID) && !chatSheetAgentsOpen(ctx, tx, h.instanceAgents, receipt.WorkspaceID, id):
+			// The run could not open it: say so now, not after it started. With
+			// agents turned off for the server that holds in every workspace,
+			// also in one that turned agent access on itself.
+			return errArtifactAgentsOff
 		case contentType != "gridcraft":
 			// Only the revision the person saw; the agent's own later versions
 			// are followed for a Sheet only (sheetConsentFollowsAgentWrites).

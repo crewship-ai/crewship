@@ -6,13 +6,16 @@ import { ChevronLeft, ChevronRight, Minus, Plus } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import type { FileWords } from '@/lib/pages/file-words'
 
-/** Every page of a PDF, one at a time. `assets` is where the parts of PDF.js are served. */
-export function PdfCanvas({ bytes, words, assets = '/pdfjs/' }: { bytes: Uint8Array<ArrayBuffer>; words: FileWords; assets?: string }) {
+/**
+ * Every page of a PDF, one at a time. `assets` is where the parts of PDF.js are served. Other bytes, as of a newer
+ * version, keep the page and the zoom. `onFailed` is told when the PDF can't be shown.
+ */
+export function PdfCanvas({ bytes, words, assets = '/pdfjs/', onFailed }: { bytes: Uint8Array<ArrayBuffer>; words: FileWords; assets?: string; onFailed?: () => void }) {
   const [attempt, setAttempt] = useState(0)
-  return <PdfDocument key={attempt} bytes={bytes} words={words} assets={assets} onRetry={() => setAttempt(n => n + 1)} />
+  return <PdfDocument key={attempt} bytes={bytes} words={words} assets={assets} onFailed={onFailed} onRetry={() => setAttempt(n => n + 1)} />
 }
 
-function PdfDocument({ bytes, words: { pdf: words }, assets, onRetry }: { bytes: Uint8Array<ArrayBuffer>; words: FileWords; assets: string; onRetry: () => void }) {
+function PdfDocument({ bytes, words: { pdf: words }, assets, onFailed, onRetry }: { bytes: Uint8Array<ArrayBuffer>; words: FileWords; assets: string; onFailed?: () => void; onRetry: () => void }) {
   const [pdf, setPdf] = useState<PDFDocumentProxy | null>(null)
   const [page, setPage] = useState(1)
   const [zoom, setZoom] = useState(1)
@@ -21,6 +24,9 @@ function PdfDocument({ bytes, words: { pdf: words }, assets, onRetry }: { bytes:
   const [availableWidth, setAvailableWidth] = useState(400)
   const canvas = useRef<HTMLCanvasElement>(null)
   const container = useRef<HTMLDivElement>(null)
+  const failed = useRef(onFailed)
+  useEffect(() => { failed.current = onFailed })
+  useEffect(() => { if (error) failed.current?.() }, [error])
   useEffect(() => {
     if (!container.current || typeof ResizeObserver === 'undefined') return
     const observer = new ResizeObserver(entries => {
@@ -43,7 +49,7 @@ function PdfDocument({ bytes, words: { pdf: words }, assets, onRetry }: { bytes:
         if (!disposed) setError('locked')
         void task?.destroy()
       }
-      return task.promise.then(document => { if (!disposed) setPdf(document) })
+      return task.promise.then(document => { if (disposed) return; setPage(shown => Math.min(shown, document.numPages)); setPdf(document) })
     }).catch(() => { if (!disposed) setError(previous => previous || 'damaged') })
     return () => { disposed = true; void task?.destroy() }
   }, [bytes, assets])

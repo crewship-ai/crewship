@@ -29,6 +29,7 @@ func TestChatRunSheetScenarioOneInstanceSwitch(t *testing.T) {
 		flagNoOverride       = ""
 		flagWorkspaceOn      = "on"
 		flagWorkspaceOff     = "off"
+		flagDefaultOn        = "instance default on"
 		attached, unattached = true, false
 	)
 	for name, tc := range map[string]struct {
@@ -53,7 +54,13 @@ func TestChatRunSheetScenarioOneInstanceSwitch(t *testing.T) {
 		"agents on, saved policy with the crew":      {agents: true, flag: flagNoOverride, policy: policyWithCrew, attach: attached},
 		"agents on, flag override off, saved policy": {agents: true, flag: flagWorkspaceOff, policy: policyWithCrew, attach: attached, reason: CraftSheetReasonFeatureOff},
 		"agents turned on by an administrator":       {stored: true, flag: flagNoOverride, policy: policyNone, attach: attached},
-		"agents on by default, administrator off":    {agents: true, adminOff: true, flag: flagNoOverride, policy: policyNone, attach: attached, reason: CraftSheetReasonFeatureOff},
+		// With agents off the workspace's own choice does not reopen the
+		// attachment either: it is refused with the message.
+		// The flag's instance default never overrules an administrator who turned agents off.
+		"administrator off, flag on by default, saved policy": {agents: true, adminOff: true, flag: flagDefaultOn, policy: policyWithCrew, attach: attached, reason: CraftSheetReasonFeatureOff},
+		"administrator off, flag on by default, no policy":    {agents: true, adminOff: true, flag: flagDefaultOn, policy: policyNone, attach: attached, reason: CraftSheetReasonFeatureOff},
+		"agents on, flag on by default":                       {agents: true, flag: flagDefaultOn, policy: policyNone, attach: attached},
+		"agents on by default, administrator off":             {agents: true, adminOff: true, flag: flagNoOverride, policy: policyNone, attach: attached, reason: CraftSheetReasonFeatureOff},
 	} {
 		t.Run(name, func(t *testing.T) {
 			s := newChatRunScenario(t, tc.flag == flagWorkspaceOn)
@@ -67,6 +74,11 @@ func TestChatRunSheetScenarioOneInstanceSwitch(t *testing.T) {
 			case policyDisabled:
 				mustExec(t, db, `UPDATE workspace_artifact_creation_policy SET enabled=0 WHERE workspace_id=?`, workspace)
 			}
+			defaultOn := 0
+			if tc.flag == flagDefaultOn {
+				defaultOn = 1
+			}
+			mustExec(t, db, `UPDATE feature_flags SET enabled=? WHERE key='artifact_agent_access_modes'`, defaultOn)
 			if tc.flag == flagWorkspaceOff {
 				mustExec(t, db, `INSERT INTO feature_flag_overrides(id,flag_id,workspace_id,enabled) VALUES('switch-flag-off','ff_artifact_agent_access_modes',?,0)`, workspace)
 			}
@@ -94,7 +106,18 @@ func TestChatRunSheetScenarioOneInstanceSwitch(t *testing.T) {
 				}
 				pages = []string{"sheet-own"}
 			}
-			if err := s.trySend("Change the number in Data A1 to 25", pages...); !errors.Is(err, errScenarioModel) {
+			err := s.trySend("Change the number in Data A1 to 25", pages...)
+			if tc.flag == flagDefaultOn && tc.adminOff || tc.flag == flagWorkspaceOn && !tc.agents && !tc.stored {
+				// The attachment is refused with the message, before any run.
+				if !errors.Is(err, chatbridge.ErrArtifactRefUnavailable) {
+					t.Fatalf("a Sheet attached with agents off: %v", err)
+				}
+				if err := s.trySend("No attachment"); !errors.Is(err, errScenarioModel) {
+					t.Fatalf("a plain message with agents off: %v", err)
+				}
+				return
+			}
+			if !errors.Is(err, errScenarioModel) {
 				t.Fatalf("the message did not reach a run: %v", err)
 			}
 			text, isError, _ := s.agent()("tools/call", map[string]any{"name": "craft_sheet_acquire", "arguments": map[string]any{}})
@@ -221,6 +244,7 @@ func TestChatSheetSwitchKeepsOtherSurfacesOnTheStoredFlag(t *testing.T) {
 // other than none are refused (409) and the agents row is not offered.
 func TestChatSheetSwitchFolderAgentAccessKeepsTheStoredFlag(t *testing.T) {
 	f := newFoldersFixture(t)
+	agentModesDefaultOff(t, f.h.db)
 	enableInstanceAgents(t, f.h.db, f.h)
 	f.createFolder(t, "engine-ops", "Engine ops", "crew/engine")
 	_, v := folderAgentAccessOf(t, f, "engine-ops")

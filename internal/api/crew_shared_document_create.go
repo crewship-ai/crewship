@@ -63,13 +63,7 @@ type crewSharedDocumentResponse struct {
 
 // crewSharedApplication names the Craft application that opens a file.
 func crewSharedApplication(filename string) string {
-	switch strings.ToLower(filepath.Ext(filename)) {
-	case ".xlsx", ".xlsm":
-		return "gridcraft"
-	case ".docx", ".doc":
-		return "wordcraft"
-	}
-	return ""
+	return craftapps.ChatFileApplication(filename)
 }
 
 func (d *craftNativeDocumentsHTTP) crewSharedDocument(w http.ResponseWriter, r *http.Request) {
@@ -106,7 +100,7 @@ func (d *craftNativeDocumentsHTTP) crewSharedDocument(w http.ResponseWriter, r *
 	}
 	application := crewSharedApplication(filename)
 	if application == "" {
-		replyCode(w, http.StatusUnprocessableEntity, "unsupported", "Only Excel (.xlsx) and Word (.docx, .doc) files open as documents.")
+		replyCode(w, http.StatusUnprocessableEntity, "unsupported", "No Craft application opens this kind of file.")
 		return
 	}
 
@@ -153,9 +147,9 @@ func (d *craftNativeDocumentsHTTP) crewSharedDocument(w http.ResponseWriter, r *
 		replyCode(w, http.StatusUnprocessableEntity, "unsupported", "This file cannot be opened as a shared document on this server yet. You can download it.")
 		return
 	}
-	// Word converts the file with its own engine: it must be installed, running
-	// and open for new documents.
-	if _, running := d.creationProfile(application); application == "wordcraft" && (!running || !m.apps.allows(r.Context(), application, craftapps.OpCreate)) {
+	// The application must be installed, running and open for new documents. A
+	// Sheet needs no running engine to be made.
+	if _, running := d.creationProfile(application); application != craftapps.Sheet && (!running || !m.apps.allows(r.Context(), application, craftapps.OpCreate)) {
 		replyCode(w, http.StatusConflict, "app_off", craftAppLabel(application)+" isn't turned on. You can download the file.")
 		return
 	}

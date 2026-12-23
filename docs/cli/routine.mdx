@@ -1809,17 +1809,22 @@ crewship routine schedules list --json
 
 **Output columns:** ID, NAME, ROUTINE, CRON, TZ, ENABLED, FAILS, WAKE, NEXT, LAST STATUS, MISSED, CREATOR, ARTIFACTS
 
-With `artifact_agent_access_modes` on, ARTIFACTS says whether the schedule's
+Where the workspace itself turned `artifact_agent_access_modes` on, ARTIFACTS says whether the schedule's
 fires reach their agents' standing artifacts now: `active`, or
 `stopped: <reason>` (`artifact_access` and `stopped_reason` in JSON). The
 reason is `routine_agent_authored` (the schedule runs a routine an agent
 authored, which never reaches artifacts; point it at a routine a person
-authored), `agent_created`, `creator_unknown`, or, about the creator as a
+authored), `agent_created`, `creator_unknown`, `changed_since_saved`
+(the routine, an agent in its steps or a routine it calls changed after the schedule was saved, or the schedule
+was saved before this was recorded), `routine_runs_script` (the routine, or one it
+calls, has a script step, whose file can change after the schedule was saved;
+saving again does not help; starting the routine yourself does, and then you
+vouch for the script's file as it is too), or, about the creator as a
 person, `creator_not_member`, `creator_suspended`, `creator_access_revoked`,
 `creator_role` or `creator_restricted`; those five are shown only to the
 creator and to workspace OWNER/ADMIN, everyone else sees
 `creator_not_in_good_standing`. The state is computed with the same check
-every fire runs. Except for `routine_agent_authored`, a change to what the
+every fire runs. Except for `routine_agent_authored` and `routine_runs_script`, a change to what the
 schedule runs (for example `schedules update <id> --cron …`) by a workspace
 OWNER or ADMIN in good standing restores it and makes them its creator.
 `schedules update` is ADMIN or higher, so a MANAGER, the schedule's creator

@@ -188,7 +188,10 @@ the chat when they send (the Files document view or the Sheet side panel):
 optional and `format` is only a hint. The server checks it: a private chat the
 sender started with this agent, a stored file of *this* chat that the agent's
 `attachment read` serves, a page that is this chat's ready Craft document of
-that file, and a version that exists. A claim that fails any check is dropped
+that file, and a version that exists. A Craft document that is no file of the
+chat is accepted by `page_id` alone when it is the sender's own personal
+document; a file of another chat and a document shared with or owned by someone
+else are not. A claim that fails any check is dropped
 and logged; the send itself is never refused for it. The verified document
 (id, name, format, version, latest saved version, view) is saved on the
 message and the agent's turn gets one line naming it and the command that

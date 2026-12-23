@@ -204,7 +204,7 @@ func TestManagedServerImage(t *testing.T) {
 			args := []string{managedlaunch.LauncherPath, "--managed-launch", base64.RawURLEncoding.EncodeToString(raw),
 				"--config", `model_provider="fixture"`, "--config", `model_providers.fixture.name="Fixture"`, "--config", fmt.Sprintf("model_providers.fixture.base_url=%q", fixture.URL),
 				"--config", `model_providers.fixture.wire_api="responses"`, "--config", "model_providers.fixture.requires_openai_auth=false",
-				"exec", "--json", "--skip-git-repo-check", "--config", "check_for_update_on_startup=false", "--sandbox", "danger-full-access", "--config", "approval_policy=never", "--model", "gpt-5-mini", "Execute the fixture shell tool once."}
+				"exec", "--json", "--skip-git-repo-check", "--config", "check_for_update_on_startup=false", "--config", "features.apps=false", "--config", "features.remote_plugin=false", "--config", "features.plugins=false", "--sandbox", "danger-full-access", "--config", "approval_policy=never", "--model", "gpt-5-mini", "Execute the fixture shell tool once."}
 			output := execute(t, args, env)
 			if !proof.Load() || !imageShellCompleted(output, tc.command, tc.want) {
 				t.Fatalf("missing shell proof: %s", output)

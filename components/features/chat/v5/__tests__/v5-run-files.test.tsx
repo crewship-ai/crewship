@@ -8,6 +8,8 @@ vi.mock("@/hooks/use-auth", () => ({ useSessionSafe: () => ({ data: { user: { id
 vi.mock("@/hooks/use-realtime", () => ({ useRealtimeEventSafe: (type: string, fn: () => void) => { m.on.set(type, fn) } }))
 vi.mock("../../chat-agent-context", () => ({ useChatAgent: () => ({ crewId: "crew", slug: "sales" }) }))
 
+import { SheetPanelProvider, type SheetPanelValue } from "../../artifact-context/sheet/sheet-panel-context"
+import { noteLiveRun, takeLiveRun } from "../thread/live-runs"
 import { runFiles, V5RunFiles } from "../thread/v5-run-files"
 
 const row = (name: string, extra: object = {}) => ({ path: `crew/sales/runs/run1/${name}`, name: name.split("/").at(-1), size: 7200, is_dir: false, mod_time: "2026-12-23T09:00:00Z", ...extra })
@@ -107,4 +109,34 @@ it("never lists prompts, hidden folders, other runs, folders or images", () => {
   expect(runFiles(rows, "run1", "crew", "sales").map(file => file.name)).toEqual(["ok.xlsx"])
   expect(runFiles(rows, "../run1", "crew", "sales")).toEqual([])
   expect(runFiles(null, "run1", "crew", "sales")).toEqual([])
+})
+
+const beside = (mayOpenByItself: () => boolean) => {
+  const onOpenDocument = vi.fn()
+  render(<QueryClientProvider client={new QueryClient()}>
+    <SheetPanelProvider value={{ mayOpenByItself } as unknown as SheetPanelValue}>
+      <V5RunFiles agentId="a1" workspaceId="w1" chatId="c1" runId="run1" onOpenDocument={onOpenDocument} />
+    </SheetPanelProvider>
+  </QueryClientProvider>)
+  return onOpenDocument
+}
+
+it("opens the first file of a reply written just now by itself, once", async () => {
+  noteLiveRun("run1")
+  m.send.mockResolvedValueOnce(list("offer.docx", "plan.dxf")).mockResolvedValueOnce(new Response("x")).mockResolvedValueOnce(stored())
+  const opened = beside(() => true)
+  await waitFor(() => expect(opened).toHaveBeenCalledOnce())
+  expect(m.send.mock.calls[1][0]).toContain("offer.docx")
+  expect(takeLiveRun("run1")).toBe(false)
+})
+
+it("opens nothing by itself from history or over unsaved work", async () => {
+  m.send.mockImplementation(async () => list("offer.docx"))
+  beside(() => true)
+  await screen.findByRole("button", { name: "Open offer.docx" })
+  cleanup()
+  noteLiveRun("run1")
+  beside(() => false)
+  await screen.findByRole("button", { name: "Open offer.docx" })
+  expect(m.send.mock.calls.every(([url]) => !String(url).includes("download"))).toBe(true)
 })

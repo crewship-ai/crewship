@@ -22,6 +22,7 @@ func TestArtifactSlidesSignedRunReadAndExportExactOriginalAuthority(t *testing.T
 			t.Setenv("CREWSHIP_ARTIFACT_PROJECTS_ENABLED", "true")
 			t.Setenv("CREWSHIP_ARTIFACT_SLIDES_ENABLED", "true")
 			f := artifactProjectOriginalRunFixture(t)
+			agentModesDefaultOff(t, f.rig.db)
 			f.admit(t)
 			f.pages.artifactMasterToken = "synthetic-dashboard-data-master"
 			humanToken := mintTokenFor(t, f.rig.db, f.a.HumanUserID, "dashboard-consent")

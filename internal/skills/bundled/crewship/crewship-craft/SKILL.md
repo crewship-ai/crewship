@@ -1,11 +1,11 @@
 ---
 name: crewship-craft
 display_name: Crewship Craft
-version: 1.9.0
+version: 1.11.0
 category: WRITING
 license: Apache-2.0
 runtime: INSTRUCTIONS
-description: Create a new document for the person (Word, Sheet, CAD, FigCraft, PDF) or work on one of the current chat with its own native tools, or on a confirmed native Word or Sheet task, using only the tools this run offers. Route artifact and routine requests to their Crewship tools.
+description: Create a new document for the person (Word, Sheet, CAD, FigCraft, PDF, presentation) or work on one of the current chat with its own native tools, or on a confirmed native Word or Sheet task, using only the tools this run offers. Route artifact and routine requests to their Crewship tools.
 ---
 
 ## When to Activate
@@ -19,13 +19,15 @@ Crewship artifact or routine.
 
 When the person asks for a document, a table, a drawing or a PDF ("dej to do
 Wordu", "udělej mi tabulku") and points at no existing one, create it with
-`craft_create`: `app` (`word`, `sheet`, `cad`, `figcraft`, `pdf`), a short name
+`craft_create`: `app` (`word`, `sheet`, `cad`, `figcraft`, `pdf`, `presentation`), a short name
 that says what it holds and a new `request_id`. The CLI is `crewship agent
 craft create <app> "<name>" --request-id <id>`.
 
 - Leave `source` out for an empty document and fill it with `craft_call`, or
   make the file in your own output folder and pass its path as `source`.
 - Use the `page_id` from the result as `doc` and its version as `base_version`.
+- Fill an empty document right away, in the same answer. Nobody has to approve
+  your changes to it until the person edits it themselves.
 - The person gets a card that opens it. Say in one sentence what is in it.
   Never answer such a request with a file they have to look for in the run's
   folder; make a file only when they want one to download or send. When you
@@ -48,11 +50,11 @@ When asked to undo your last edit, use `craft_undo` with the document's
 Stop on refusal. Sheet cell edits have their own undo tool.
 
 When these tools are offered, they reach the native tools of the document's
-own Craft application (GridCraft, WordCraft, CadCraft, FigCraft, PdfCraft).
+own Craft application (GridCraft, WordCraft, CadCraft, FigCraft, PdfCraft, DeckCraft).
 
-1. `craft_documents` names the document the person attached or has open and
-   those you created in this chat, their versions, and whether you may change
-   them. Pass `doc` when there are several. Never work on a copy of the file.
+1. `craft_documents` names the document the person attached or has open,
+   those you created in this chat and those the person shared with you
+   (`source: shared`), their versions, and whether you may change them. Pass `doc` when there are several. Never work on a copy of the file.
 2. `craft_tools` with a short query ("bold", "insert table") lists matching
    tools. For the full list omit the query. While the response contains
    `next_offset`, repeat with that `offset` and the same query. Use the
@@ -62,10 +64,14 @@ own Craft application (GridCraft, WordCraft, CadCraft, FigCraft, PdfCraft).
    an operation is unavailable.
 3. Read with `craft_call` first. For a change send `base_version` (the
    version you read) and a new `request_id`. Report the version and changes
-   from the result only after a successful save. For `confirm: true` the
-   first call requests approval. On `needs_confirmation` wait for the person
-   to approve, then repeat the exact call with `confirmation_id` set to
-   `confirmation.id`.
+   from the result only after a successful save. Never ask for approval or
+   wait for it before a call: a tool with `confirm: true` asks the person by
+   itself, and one without it just runs. On `needs_confirmation` tell the
+   person what the chat asks them and end your turn: once they confirm,
+   Crewship makes that change itself. Do not repeat the call. Before you say
+   that a change is waiting, read `confirmations` in `craft_documents`:
+   `used` with a `version` was made, with a `reason` it was not, `pending`
+   waits.
 4. On a refusal follow `refusal.hint`: `version_moved` means read again;
    `outcome_uncertain` means repeat the exact call with the same
    `request_id`; `holder_human`, `refused_by_consent` and `not_savable` mean
@@ -120,7 +126,7 @@ For replies or edits use `comment_list` and the current page and index.
 IDs can repeat across replies. Refresh the list after each change.
 For page operations inspect page count and use the schema's one-based
 positions. Confirm the target before deleting pages or replacing text.
-`redact_mark` only marks content. `redact_apply` requires confirmation.
+`redact_mark` only marks content. `redact_apply` asks for confirmation unless only you have worked on the document.
 Explain that earlier versions may retain the original text. Never claim
 a marked file is sanitized or apply a person's digital signature.
 
@@ -145,6 +151,32 @@ Never change the main component, or a layer inside it, unless the person
 asks for every button; then send `"mainComponent": true`. Layer ids are
 numbers. Omit `onError` or use `abort` for an atomic batch.
 `text.set` takes `id`, `node.set` takes `ids`.
+
+## Presentation (DeckCraft)
+
+Read `document.inspect` for the slides, their titles and layouts, then
+`slide.inspect` for the slide you change: `text.set` takes the object ids it
+lists. Slides count from 1. Put changes that belong together in one
+`command.batch`. After `slide.delete` say which slide you deleted, by number
+and title. `insert.picture` takes a picture from your output folder or
+`/crew/shared/`; `alt` says what it shows. It takes only PNG and JPEG, so
+convert a GIF, WebP or any other picture first.
+
+`not_kept` in `document.inspect` lists what no save would keep, such as an
+equation. Tell the person before you change anything: the original stays as it
+is and the change can only go to a copy without those parts. A digitally
+signed presentation is neither changed nor copied. Crewship compares
+what the slides hold, not how they look, so after changing a presentation made
+elsewhere ask the person to look it over.
+
+`lost_fidelity` means the save would lose something, such as an animation;
+nothing was saved. Send the same change again with `copy_as` (the original
+name and what is different) and a new `request_id`: the result is a new
+presentation with its own card, made from the last saved version, and the
+original stays as it was. Then say
+that you made a copy, and everything `losses` lists. If a copy was refused
+because the person had turned your edits off, use a new `request_id` once they
+allow them again; the old one repeats the refusal.
 
 ## Live Sheet from Files
 
@@ -217,11 +249,20 @@ read tools are offered, or a write is refused because agent edits are off,
 tell the person to turn on Allow agent edits on their message and send it
 again. On any other refusal, tell the person what the tool said and stop.
 
-## Confirmed native Word or Sheet task
+## Confirmed native task
 
 The run offers only the `crewship-craft` tools, and the task instruction
-gives the mode. Only a committed receipt proves a save; never claim Saved
-without it.
+gives the mode. Only status `saved` or a committed receipt proves a save;
+never claim Saved without it.
+
+When the run offers `craft_call`, work as in a chat: read the document, then
+make each change with the version you read as `base_version` and a new
+`request_id`. `proposed` means that the document is unchanged and a person
+decides; keep the same `base_version` and continue, your next reads and
+changes build on your own proposal. There is no confirmation to wait for: a
+change that needs one becomes a proposal. End with a short answer to the
+person: what you changed or proposed, or why you could not. The two sections
+below are for a run that offers `craft_apply` instead.
 
 ### Confirmed native task: apply
 

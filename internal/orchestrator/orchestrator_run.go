@@ -1661,7 +1661,7 @@ func (o *Orchestrator) assembleSystemPrompt(ctx context.Context, req *AgentRunRe
 
 	// Inject lead crew context into system prompt (before memory, after conversation history)
 	if req.AgentRole == "LEAD" && (len(req.CrewMembers) > 0 || len(req.ConnectedCrews) > 0) {
-		if leadCtx := BuildLeadContext(req.CrewMembers, req.ConnectedCrews); leadCtx != "" {
+		if leadCtx := BuildLeadContext(req.CrewMembers, req.ConnectedCrews, o.rosterFence(req.AgentID)); leadCtx != "" {
 			promptBuf.WriteString("\n\n")
 			promptBuf.WriteString(leadCtx)
 		}
@@ -1669,7 +1669,7 @@ func (o *Orchestrator) assembleSystemPrompt(ctx context.Context, req *AgentRunRe
 
 	// Inject peer communication context for non-LEAD agents in a crew
 	if req.AgentRole != "LEAD" && len(req.CrewMembers) > 0 {
-		if peerCtx := BuildPeerContext(req.CrewMembers, req.AgentSlug); peerCtx != "" {
+		if peerCtx := BuildPeerContext(req.CrewMembers, req.AgentSlug, o.rosterFence(req.AgentID)); peerCtx != "" {
 			promptBuf.WriteString("\n\n")
 			promptBuf.WriteString(peerCtx)
 		}
@@ -1736,13 +1736,15 @@ func (o *Orchestrator) assembleSystemPrompt(ctx context.Context, req *AgentRunRe
 
 	// Inject agent memory context into system prompt (after conversation history)
 	if req.MemoryEnabled {
+		req.memoryOnRequest = o.savesMemoryOnRequest(ctx, *req)
 		if memoryCtx := o.buildMemoryContext(ctx, *req, tokenutil.CharsForTokens(memTokenBudget)); memoryCtx != "" {
 			promptBuf.WriteString("\n\n")
 			promptBuf.WriteString(memoryCtx)
 		}
-		// A disabled run must not be nudged to write memory. Like the
-		// cost block, the nudge belongs in the volatile user turn.
-		if nudge := o.buildNudgeBlock(ctx, *req); nudge != "" {
+		// A disabled run must not be nudged to write memory, nor one told to
+		// write only on request. Like the cost block, the nudge belongs in the
+		// volatile user turn.
+		if nudge := o.buildNudgeBlock(ctx, *req); nudge != "" && !req.memoryOnRequest {
 			if volatile.Len() > 0 {
 				volatile.WriteString("\n")
 			}

@@ -18,8 +18,8 @@ export interface ArtifactToolActivity {
   error?: string
 }
 
-// Bare name, or MCP-prefixed `mcp__<server>__artifact_x` as the runtime reports tools from an MCP server.
-const TOOL = /^(?:mcp__[A-Za-z0-9_.-]*[A-Za-z0-9.-]__)?artifact_(create|publish|restore)$/
+// Bare name, or behind an MCP server: `mcp__<server>__artifact_x` from Claude, `<server>.artifact_x` from Codex.
+const TOOL = /^(?:mcp__[A-Za-z0-9_.-]*[A-Za-z0-9.-]__|[A-Za-z0-9_-]+\.)?artifact_(create|publish|restore)$/
 const MAX_ERROR = 200
 
 const object = (value: unknown): value is Record<string, unknown> => Boolean(value) && typeof value === "object" && !Array.isArray(value)

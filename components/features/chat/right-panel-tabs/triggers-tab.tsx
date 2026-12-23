@@ -15,6 +15,7 @@ import { toast } from "@/lib/toast"
 import { useAgentFetch } from "@/hooks/use-agent-fetch"
 import { useAbilities } from "@/hooks/use-abilities"
 import { apiFetch } from "@/lib/api-fetch"
+import { agentScheduleArtifactAccess, agentWebhookArtifactAccess } from "@/lib/schedule-artifact-access"
 
 interface AgentScheduleInfo {
   schedule_cron: string | null
@@ -22,10 +23,14 @@ interface AgentScheduleInfo {
   schedule_enabled: boolean
   schedule_last_run: string | null
   schedule_next_run: string | null
+  schedule_artifact_access?: string
+  schedule_stopped_reason?: string
   // Presence flag only — the secret value is show-once (#999) and never
   // returned by any read endpoint. Rotate via
   // `crewship agent rotate-webhook-secret <slug>`.
   webhook_secret_set?: boolean
+  webhook_artifact_access?: string
+  webhook_stopped_reason?: string
   crew_id: string | null
   slug: string
 }
@@ -44,6 +49,9 @@ export function TriggersTab({ agentId, workspaceId }: TriggersTabProps) {
   const [newSecret, setNewSecret] = useState<string | null>(null)
   const [secretSet, setSecretSet] = useState<boolean | null>(null)
   const [secretCopied, setSecretCopied] = useState(false)
+  // Vouched for in this session: by confirming the secret or issuing a new one.
+  const [vouched, setVouched] = useState(false)
+  const [confirming, setConfirming] = useState(false)
 
   // Rotation is the same per-agent edit gate as the settings PATCH
   // (canEditAgent server-side: OWNER/ADMIN always, MANAGER conditionally).
@@ -73,6 +81,22 @@ export function TriggersTab({ agentId, workspaceId }: TriggersTabProps) {
   // the presence flag from GET.
   const hasSecret = secretSet ?? agent.webhook_secret_set ?? false
 
+  const webhookStopped = vouched ? null : agentWebhookArtifactAccess(agent)
+
+  async function handleConfirm() {
+    setConfirming(true)
+    try {
+      const r = await apiFetch(`/api/v1/agents/${agentId}/webhook-secret/confirm?workspace_id=${workspaceId}`, { method: "POST" })
+      if (!r.ok) throw new Error(`HTTP ${r.status}`)
+      setVouched(true)
+      toast.success("You now vouch for this webhook secret")
+    } catch (e) {
+      toast.error(`Failed to confirm secret: ${e instanceof Error ? e.message : String(e)}`)
+    } finally {
+      setConfirming(false)
+    }
+  }
+
   async function handleRotate() {
     if (rotating) return
     setRotating(true)
@@ -99,6 +123,7 @@ export function TriggersTab({ agentId, workspaceId }: TriggersTabProps) {
         // it clear the operator must copy it into the external system now.
         setNewSecret(body.webhook_secret)
         setSecretSet(true)
+        setVouched(true)
         setSecretCopied(false)
         toast.success("New webhook secret generated — copy it now, it won't be shown again")
       }
@@ -129,6 +154,9 @@ export function TriggersTab({ agentId, workspaceId }: TriggersTabProps) {
             </div>
             {agent.schedule_prompt && (
               <p className="text-label text-muted-foreground line-clamp-2">{agent.schedule_prompt}</p>
+            )}
+            {agentScheduleArtifactAccess(agent) && (
+              <p className="text-micro text-muted-foreground">{agentScheduleArtifactAccess(agent)?.reason}</p>
             )}
             {agent.schedule_next_run && (
               <p className="text-micro text-muted-foreground">
@@ -182,6 +210,17 @@ export function TriggersTab({ agentId, workspaceId }: TriggersTabProps) {
                 ? "Signature header required (X-Signature: hex HMAC-SHA256 of the raw body)."
                 : "No signing secret configured — deliveries are unsigned."}
             </p>
+
+            {webhookStopped && (
+              <div className="space-y-1.5">
+                <p className="text-micro text-muted-foreground">{webhookStopped}</p>
+                {canRotate && (
+                  <Button type="button" variant="outline" size="sm" className="h-7 px-2.5 text-xs" disabled={confirming} onClick={() => { void handleConfirm() }}>
+                    Confirm secret
+                  </Button>
+                )}
+              </div>
+            )}
 
             {/* Signing secret rotation (#1378). Show-once: the plaintext is
                 displayed exactly once, right after minting. */}

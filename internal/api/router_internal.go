@@ -234,6 +234,7 @@ func (r *Router) registerInternalRoutes(pipes *PipelineHandler, oh orchestration
 	}
 	r.mux.Handle("POST /api/v1/internal/memory/mutation", internalAuth(http.HandlerFunc(memMut.Mutate)))
 	r.mux.Handle("GET /api/v1/internal/memory/canonical", internalAuth(http.HandlerFunc(memMut.Read)))
+	r.mux.Handle("GET /api/v1/internal/memory/write-permission", internalAuth(http.HandlerFunc(memMut.WritePermission)))
 	// A person adds a memory entry from the chat's Memory panel through the same
 	// guaranteed write path; roleInline because the handler runs the
 	// role-or-memory.write-capability gate (a MEMBER with the capability passes).

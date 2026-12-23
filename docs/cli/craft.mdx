@@ -15,6 +15,7 @@ existing explicit native Page and its qualified startup profile.
 ```bash
 crewship craft availability <page>
 crewship craft preview <page>
+crewship craft view <page> [--output FILE]
 crewship craft versions <page>
 crewship craft version <page> <version> [--output FILE]
 crewship craft original-workbook <page> [--output FILE]
@@ -36,6 +37,12 @@ the tab named by `--client`.
 `preview` reads only `GET /api/v1/pages/{slug}/craft/preview` under ordinary
 human authentication, without opening a native admission or acquiring a lease.
 A missing shared version or redirect is an error; it never falls back to private latest bytes.
+
+`view` reads `GET /api/v1/pages/{slug}/craft/view`: whether a PDF or CAD document
+can be read without its editor, and in which version. It takes no lease. While a
+drawing is being prepared `state` is `pending`; run it again later. With
+`--output FILE` it saves the PDF, which for a drawing is made from the DXF, and
+fails when none is ready. `--output -` writes it to standard output.
 
 Use `crewship craft original-workbook <page>` to download the exact original
 JSON of a legacy Sheet. It reads
@@ -435,7 +442,7 @@ the Page, chat or policy exists. Nothing is queued after any refusal.
 
 | Reason | What it means |
 |---|---|
-| `workspace_policy_disabled` | The workspace agent artifact policy is off or was never saved. |
+| `workspace_policy_disabled` | The workspace agent artifact policy is off, or it was never saved and agent access from chat (`artifact_agent_access_modes`) is off. |
 | `crew_not_allowed` | The policy is on, but the agent's crew is not on it. |
 | `chat_unavailable` | The chat does not exist or you cannot use it. |
 | `chat_not_private` | The chat is not a private chat you created, for example a group chat. |
@@ -460,6 +467,11 @@ change:
 | `propose` | Reads the document and calls `craft_propose`. The document stays unchanged until a person accepts the proposal. |
 | `apply` | Saves the change directly. On a shared document, this explicit choice is the mandate. |
 
+In a Word document, a PDF, a drawing or a presentation the agent has the same
+tools as in a chat, including replacing text, when they are turned on for the
+workspace. A change that needs a person's decision, or that comes while a
+person is editing, ends as a proposal.
+
 The server checks the mode on every agent write, even when nobody else holds
 the editor. A task without `apply` answers `409` with `reason:
 proposal_required` to `craft_apply` and to lease acquisition. An implicit
@@ -475,6 +487,10 @@ crewship craft task status @PAGE WORK_ID --workspace WORKSPACE
 
 Status reads the actual bounded host timeline and the last confirmed receipt.
 That receipt is historical; an uncertain or in-flight later attempt is not Saved.
+
+When the agent has ended, `reply` holds its closing answer, or `failure` says
+why nothing changed. Only the person who started the task can read them, and
+they are kept only until the server restarts.
 
 ### crewship craft task stop
 

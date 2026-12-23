@@ -40,7 +40,7 @@ import type { LibraryItem } from "../library-items"
 export const SHARE_LEVELS = ["read", "comment", "write"] as const
 export type ShareLevel = (typeof SHARE_LEVELS)[number]
 export type ShareSubjectType = "user" | "crew" | "workspace"
-/** Agents appear in access lists (their grants are made with the CLI), never in the Share picker. */
+/** Only an artifact's owner adds an agent; a folder has no such entry. */
 export type AccessSubjectType = ShareSubjectType | "agent"
 export type AccessVia = "owner" | "grant" | "folder" | "role" | "crew"
 
@@ -53,7 +53,7 @@ export const SHARE_LEVEL_MEANING: Record<ShareLevel, string> = {
 /**
  * Every level the Access list can show. `propose` is an agent's only (R71
  * §0.14/7): it reads and proposes, a person accepts or rejects, and it never
- * edits. People never hold it, and the Share picker never offers it.
+ * edits. People never hold it, and the Share picker offers it for agents only.
  */
 export type AccessLevel = ShareLevel | "propose"
 export const AGENT_LEVELS = ["read", "propose", "write"] as const
@@ -62,6 +62,12 @@ export const ACCESS_LEVEL_LABEL: Record<AccessLevel, string> = { ...SHARE_LEVEL_
 export const ACCESS_LEVEL_MEANING: Record<AccessLevel, string> = {
   ...SHARE_LEVEL_MEANING,
   propose: "An agent that reads and proposes changes; a person accepts or rejects each one. It never edits.",
+}
+/** What a level means for an agent, which never publishes or shares. */
+export const AGENT_LEVEL_MEANING: Record<AgentLevel, string> = {
+  read: "The agent finds and reads it in your own chat with it.",
+  propose: ACCESS_LEVEL_MEANING.propose,
+  write: "The agent finds, reads and changes it in your own chat with it. It never shares it.",
 }
 const ACCESS_RANK: Record<AccessLevel, number> = { read: 0, comment: 1, propose: 2, write: 3 }
 export const levelRank = (level: AccessLevel) => ACCESS_RANK[level]
@@ -80,6 +86,12 @@ export interface AccessEntry {
   /** A grant the server keeps but does not honour today, and why. */
   inactive?: string
 }
+
+/**
+ * The agent that made the owner's Craft document in a private chat with them.
+ * It may change the document in that chat without any share while `editsOn`.
+ */
+export interface CreatorAgent { agentId: string; chatId: string; editsOn: boolean }
 
 export type DefaultAudience = "private" | "folder"
 /** What the agents of a folder's crew may do with its non-private artifacts (#5317 D2): never edit. */
@@ -146,7 +158,10 @@ export interface SharingApi {
   capabilities: SharingCapabilities
   access(item: LibraryItem, signal?: AbortSignal): Promise<AccessEntry[]>
   share(item: LibraryItem, input: ShareInput): Promise<void>
-  revoke(item: LibraryItem, subjectType: AccessSubjectType, subjectId: string): Promise<void>
+  /** Answers which agent made the document, when the server says so: its own edits outlast its share. */
+  revoke(item: LibraryItem, subjectType: AccessSubjectType, subjectId: string): Promise<CreatorAgent | null>
+  /** Turns off "Allow agent edits" of the document in the chat whose agent made it. */
+  stopCreatorEdits(item: LibraryItem, chatId: string): Promise<void>
   folderSettings(slug: string, signal?: AbortSignal): Promise<FolderSettings>
   saveFolderSettings(slug: string, settings: Pick<FolderSettings, "defaultAudience" | "entries">): Promise<void>
   /** Compare-and-set against the version the settings were read at (a stale one is refused); returns the new acl_version. */
@@ -224,6 +239,11 @@ function grantRows(body: unknown): WireGrant[] {
     if (!type || !LISTED_LEVEL(type, level)) return []
     return [{ subject_type: type, subject: str(raw.subject), subject_id: type === "workspace" ? "" : str(raw.subject_id), level, live: raw.live !== false, ...(str(raw.inert_reason) ? { inert_reason: str(raw.inert_reason) } : {}) }]
   })
+}
+
+function creatorAgent(body: unknown): CreatorAgent | null {
+  const c = isRecord(body) ? body.creator_agent : null
+  return isRecord(c) && str(c.agent_id) && str(c.chat_id) && typeof c.edits_on === "boolean" ? { agentId: str(c.agent_id), chatId: str(c.chat_id), editsOn: c.edits_on } : null
 }
 
 /** One row per path that is not a grant: owner, role, owning crew, folder. */
@@ -363,7 +383,12 @@ export function httpSharingApi(workspaceId: string, guard?: RequestGuard, operat
     },
     async revoke(item, type, id) {
       // Each human level by name: an agent's produce grant on the same subject is not this dialog's.
-      for (const level of new Set(heldLevels(await readGrants(item.slug), type, id))) await remove(item.slug, type, id, level)
+      let creator: CreatorAgent | null = null
+      for (const level of new Set(heldLevels(await readGrants(item.slug), type, id))) creator = creatorAgent(await remove(item.slug, type, id, level))
+      return creator
+    },
+    async stopCreatorEdits(item, chatId) {
+      await call(`${page(item.slug)}/craft/agent-access?${ws}`, JSON_INIT("PUT", { chat_id: chatId, allowed: false }))
     },
     folderSettings: readFolder,
     async saveFolderAgents(slug, level, aclVersion) {
@@ -636,7 +661,9 @@ export function mockSharingApi(workspaceId: string): SharingApi {
       await pause()
       store().grants[item.slug] = seeded(item).filter(e => entryKey(e) !== entryKey({ subjectType, subjectId }))
       persist(workspaceId, held)
+      return null
     },
+    async stopCreatorEdits() { await pause() },
     async folderSettings(slug) {
       await pause()
       const saved = store().folders[slug]

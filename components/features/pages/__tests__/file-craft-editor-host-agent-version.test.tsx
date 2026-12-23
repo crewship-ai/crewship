@@ -1,4 +1,4 @@
-import { act, cleanup, render, waitFor } from "@testing-library/react"
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import type { MutableRefObject } from "react"
 import type { NativeCraftHostStatus, NativeLeaveOutcome } from "../native-craft-editor-host"
@@ -27,6 +27,7 @@ vi.mock("../workbook-editor-host", () => ({
 
 import { FileCraftEditorHost } from "../file-craft-editor-host"
 import { publishAgentVersion } from "@/lib/mooring/native-agent-version"
+import { routeCraftAgentStreamEvent } from "@/lib/mooring/craft-agent-tools"
 
 const lease = (mine: boolean) => ({ can_edit: true, mine, can_write: mine, generation: mine ? "5" : null, holder: mine ? { display_name: "Me", kind: "human" } : null })
 let port: { onmessage: ((event: { data: unknown }) => void) | null; postMessage: ReturnType<typeof vi.fn>; start: () => void; close: () => void }
@@ -100,5 +101,152 @@ describe("an agent's version of an open FigCraft document", () => {
     expect(m.client.read).toHaveBeenCalledOnce()
     expect(opens()).toHaveLength(1)
     expect(statuses.at(-1)).toMatchObject({ dirty: true, version: "1" })
+  })
+})
+
+describe("an agent that asks for the open document", () => {
+  // The server announces one request twice: on the document's stream and in the lease.
+  const waits = (generation: string, run = "run1") => act(() => { routeCraftAgentStreamEvent("p", "agent_waiting_for_lease", { type: "craft.agent_waiting_for_lease", page_id: "p", agent_id: "a1", agent_name: "Alex", run_id: run, generation, until: new Date(Date.now() + 15_000).toISOString() }) })
+  const held = (generation: string, run?: string) => ({ ...lease(true), generation, handoff_requested_by: run ? [{ kind: "agent", request_id: `agent:${run}`, display_name: "Alex" }] : [] })
+  const byAgent = { can_edit: true, mine: false, can_write: false, generation: null, holder: { display_name: "Alex", kind: "agent" } }
+  const free = { can_edit: true, mine: false, can_write: false, generation: null, holder: null }
+  let leaseEvent: () => Promise<void>
+  beforeEach(() => {
+    m.client.events = vi.fn((_signal: unknown, on: (event: string) => void) => { leaseEvent = () => act(async () => { on("lease") }); return new Promise(() => {}) })
+  })
+  const asks = (action: string) => m.client.leaseAction.mock.calls.filter(c => c[0] === action).length
+
+  it("is answered once with Keep editing, although the request comes from two places", async () => {
+    m.client.lease = vi.fn(async () => held("5"))
+    const { send } = await mounted()
+    send({ type: "dirty", dirty: true })
+    waits("5")
+    m.client.lease.mockResolvedValue(held("5", "run1"))
+    await leaseEvent()
+    fireEvent.click(await screen.findByRole("button", { name: "Keep editing" }))
+    expect(screen.queryByRole("button", { name: "Keep editing" })).toBeNull()
+    await leaseEvent()
+    expect(screen.queryByRole("button", { name: "Keep editing" })).toBeNull()
+    expect(asks("release") + asks("handoff")).toBe(0)
+  })
+
+  it("gets the document for each of its edits in one run", async () => {
+    m.client.lease = vi.fn(async () => held("5"))
+    await mounted()
+    for (let edit = 0; edit < 4; edit++) {
+      const generation = String(5 + edit * 2)
+      m.client.leaseAction.mockImplementation(async (action: string) => action === "acquire" ? held(String(7 + edit * 2)) : free)
+      m.client.read.mockResolvedValue({ version: String(edit + 2), bytes: new Uint8Array([49]), fileFormat: "figcraft", editorBundle: "a".repeat(64), editorURL: "/b/x/index.html", enginePin: "pin" })
+      waits(generation)
+      await waitFor(() => expect(asks("release") + asks("handoff")).toBe(edit + 1))
+      await act(async () => { publishAgentVersion({ pageId: "p", version: String(edit + 2) }) })
+      await waitFor(() => expect(asks("acquire")).toBe(edit + 1))
+    }
+  })
+
+  it("gives the document back after a long edit, once it lets go of it", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    try {
+      m.client.lease = vi.fn(async () => held("5"))
+      const { statuses } = await mounted()
+      m.client.leaseAction.mockImplementation(async (action: string) => { if (action === "acquire") throw Error("busy"); return free })
+      waits("5")
+      await waitFor(() => expect(asks("release")).toBe(1))
+      // Free for a moment: the agent has not taken it yet, so the editor must not.
+      m.client.lease.mockResolvedValue(free)
+      await leaseEvent()
+      expect(asks("acquire")).toBe(0)
+      m.client.lease.mockResolvedValue(byAgent)
+      await leaseEvent()
+      await act(async () => { await vi.advanceTimersByTimeAsync(20_100) })
+      expect(asks("acquire")).toBe(1)
+      expect(statuses.at(-1)).toMatchObject({ holderIsMe: false })
+      m.client.leaseAction.mockImplementation(async () => held("9"))
+      m.client.lease.mockResolvedValue(free)
+      await leaseEvent()
+      await waitFor(() => expect(statuses.at(-1)).toMatchObject({ holderIsMe: true, editing: true }))
+    } finally { vi.useRealTimers() }
+  })
+
+  it("does not take the document from another person who took over meanwhile", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    try {
+      m.client.lease = vi.fn(async () => held("5"))
+      await mounted()
+      m.client.leaseAction.mockImplementation(async (action: string) => { if (action === "acquire") throw Error("busy"); return free })
+      waits("5")
+      await waitFor(() => expect(asks("release")).toBe(1))
+      m.client.lease.mockResolvedValue({ ...byAgent, holder: { display_name: "Eva", kind: "human" } })
+      await leaseEvent()
+      m.client.lease.mockResolvedValue(free)
+      await leaseEvent()
+      await act(async () => { await vi.advanceTimersByTimeAsync(20_100) })
+      expect(asks("acquire")).toBe(0)
+    } finally { vi.useRealTimers() }
+  })
+})
+
+describe("the version history of a file document", () => {
+  const entry = (version: string, current = false) => ({ version, createdAt: "2026-12-23T10:00:00Z", author: { actorId: "user:1", kind: "human", displayName: "Me" }, current })
+  const doc = (version: string, byte: number) => ({ version, bytes: new Uint8Array([byte]), fileFormat: "figcraft", editorBundle: "a".repeat(64), editorURL: "/b/x/index.html", enginePin: "pin" })
+  beforeEach(() => {
+    m.client.versions = vi.fn(async () => ({ currentVersion: "2", versions: [entry("2", true), entry("1")], truncated: false }))
+    m.client.version = vi.fn(async () => doc("1", 49))
+    m.client.restore = vi.fn(async () => ({ version: "3" }))
+    m.client.read.mockResolvedValue(doc("2", 50))
+  })
+  const open = async (mine = true) => {
+    if (!mine) m.client.lease = vi.fn(async () => lease(false))
+    const statuses: NativeCraftHostStatus[] = [], saved = vi.fn()
+    const view = render(<FileCraftEditorHost workspaceId="w" pageId="p" applicationId="figcraft" fileName="Poster" onSaved={saved} onStatus={s => statuses.push(s)} />)
+    const frame = await waitFor(() => { const f = view.container.querySelector<HTMLElement & { contentWindow: unknown }>("[data-frame]"); expect(f).not.toBeNull(); return f! })
+    act(() => windowMessage!({ source: frame.contentWindow, origin: "null", data: { type: "figcraft:hello" } }))
+    const send = (data: Record<string, unknown>) => act(() => port.onmessage!({ data: { protocol: 1, ...data } }))
+    send({ type: "ready" })
+    fireEvent.click(await screen.findByRole("button", { name: /Version history/ }))
+    return { statuses, saved, send }
+  }
+
+  it("brings an old version back as a new one and opens it", async () => {
+    const { statuses, saved } = await open()
+    const first = document.querySelector("[data-frame]")
+    m.client.read.mockResolvedValue(doc("3", 49))
+    fireEvent.click(screen.getByRole("button", { name: "Restore" }))
+    fireEvent.click(screen.getByRole("button", { name: "Restore as a new version" }))
+    await waitFor(() => expect(statuses.at(-1)).toMatchObject({ version: "3", savedVersion: "3", editing: true, dirty: false }))
+    expect(m.client.restore).toHaveBeenCalledWith({ workspaceId: "w", pageId: "p", applicationId: "figcraft", enginePin: "pin", sessionId: "s1", generation: "5", baseVersion: "2", targetVersion: "1" }, expect.anything())
+    expect(document.querySelector("[data-frame]")).not.toBe(first)
+    expect(saved).toHaveBeenCalledWith("3")
+    expect(screen.getByTestId("craft-agent-version-note")).toHaveTextContent("Version 1 is restored as version 3.")
+  })
+
+  it("is not offered over changes the app has not saved, nor to a viewer", async () => {
+    const { send } = await open()
+    send({ type: "dirty", dirty: true })
+    expect(screen.getByRole("button", { name: "Restore" })).toBeDisabled()
+    expect(screen.getByText("Save your changes in the app before you restore a version.")).toBeVisible()
+    cleanup()
+    await open(false)
+    expect(screen.getByRole("button", { name: "Restore" })).toBeDisabled()
+    expect(m.client.restore).not.toHaveBeenCalled()
+  })
+
+  it("keeps the document and says so when the server refuses", async () => {
+    const { statuses } = await open()
+    m.client.restore.mockRejectedValue(Error("conflict"))
+    fireEvent.click(screen.getByRole("button", { name: "Restore" }))
+    fireEvent.click(screen.getByRole("button", { name: "Restore as a new version" }))
+    await waitFor(() => expect(screen.getByTestId("craft-agent-version-note")).toHaveTextContent("Version 1 was not restored. Nothing changed."))
+    expect(statuses.at(-1)).toMatchObject({ version: "2", editing: true })
+    expect(port.postMessage.mock.calls.map(c => c[0]).filter(x => x.type === "set-access").at(-1)).toMatchObject({ readOnly: false })
+  })
+
+  it("downloads any version", async () => {
+    URL.createObjectURL = vi.fn(() => "blob:x"); URL.revokeObjectURL = vi.fn()
+    const names: string[] = []
+    vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (this: HTMLAnchorElement) { names.push(this.download) })
+    await open(false)
+    fireEvent.click(screen.getByRole("button", { name: "Download version 1" }))
+    await waitFor(() => expect(names).toEqual(["Poster (version 1).figcraft"]))
   })
 })

@@ -25,19 +25,22 @@ describe("craftCreatedOfTool", () => {
     expect(craftCreatedOfTool(call("craft_create"), result(JSON.stringify({ status: "refused" })))).toBeUndefined()
     expect(craftCreatedOfTool(call("craft_create"), result(JSON.stringify({ status: "created", page_id: "../x" })))).toBeUndefined()
     expect(craftCreatedOfTool(call("craft_create"))).toBeUndefined()
+    const copied = JSON.stringify({ status: "copied", page_id: "page-1", copy: { page_id: "page-2" } })
+    expect(craftCreatedOfTool(call("craft_call"), result(copied))).toBe("page-2")
+    expect(craftCreatedOfTool(call("craft_create"), result(copied))).toBeUndefined()
   })
 })
 
 describe("the card of a document the agent created", () => {
   let editsOn = true
   const noteChanged = vi.fn()
-  const open = vi.fn()
+  const open = vi.fn(), noteDocument = vi.fn(), openDocument = vi.fn()
   const show = (live: boolean) => render(<QueryClientProvider client={new QueryClient()}>
-    <SheetPanelProvider value={{ open, noteChanged, activePageId: null } as SheetPanelValue} workspaceId="ws"><CraftCreatedCard pageId="page-1" workspaceId="ws" chatId="chat-1" live={live} /></SheetPanelProvider>
+    <SheetPanelProvider value={{ open, noteChanged, noteDocument, openDocument, activePageId: null } as SheetPanelValue} workspaceId="ws"><CraftCreatedCard pageId="page-1" workspaceId="ws" chatId="chat-1" live={live} /></SheetPanelProvider>
   </QueryClientProvider>)
   beforeEach(() => {
     editsOn = true
-    noteChanged.mockReset(); open.mockReset(); apiFetch.mockReset()
+    noteChanged.mockReset(); open.mockReset(); noteDocument.mockReset(); openDocument.mockReset(); apiFetch.mockReset()
     page.value = { page: { id: "page-1", name: "Costs", nativeCraftApplication: "gridcraft", artifactKind: "sheet" }, loading: false, notFound: false }
     apiFetch.mockImplementation(async (_url: string, init?: RequestInit) => {
       if (init?.method === "PUT") editsOn = JSON.parse(String(init.body)).allowed
@@ -50,6 +53,17 @@ describe("the card of a document the agent created", () => {
     expect(noteChanged).not.toHaveBeenCalled()
     show(true)
     expect(noteChanged).toHaveBeenCalledWith("page-1")
+  })
+
+  it.each(["wordcraft", "pdfcraft", "cadcraft", "figcraft", "deckcraft"])("opens a new %s document beside the chat in the live turn only, and again on Open", app => {
+    page.value = { page: { id: "page-1", name: "Offer", nativeCraftApplication: app }, loading: false, notFound: false }
+    show(false)
+    expect(noteDocument).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole("button", { name: "Open Offer" }))
+    expect(openDocument).toHaveBeenCalledWith("page-1")
+    show(true)
+    expect(noteDocument).toHaveBeenCalledWith("page-1")
+    expect(noteChanged).not.toHaveBeenCalled()
   })
 
   it("turns the agent's edits off on the server and shows it", async () => {
@@ -67,6 +81,7 @@ describe("the card of a document the agent created", () => {
     expect(screen.getByText("Not available")).toBeInTheDocument()
     expect(screen.queryByText("Costs")).toBeNull()
     expect(noteChanged).not.toHaveBeenCalled()
+    expect(noteDocument).not.toHaveBeenCalled()
   })
 })
 

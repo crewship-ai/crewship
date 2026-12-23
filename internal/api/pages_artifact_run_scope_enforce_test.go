@@ -92,6 +92,14 @@ func (g *runScopeRig) start(t *testing.T, refs ...string) {
 	}
 }
 
+// madeHere records page as created by the fixture's agent in its chat, the
+// reach that lets a run write it.
+func (g *runScopeRig) madeHere(t *testing.T, page string) {
+	t.Helper()
+	mustExec(t, g.f.rig.db, `INSERT INTO artifact_project_origins(page_id,workspace_id,human_user_id,chat_id,agent_id,message_id,created_at) VALUES(?,?,?,?,?,?,'2026-12-01T00:00:00Z')`,
+		page, g.f.a.WorkspaceID, g.f.a.HumanUserID, g.f.a.ChatID, g.f.a.AgentID, g.f.a.MessageID)
+}
+
 func (g *runScopeRig) tool(operation, slug, payload string) *httptest.ResponseRecorder {
 	raw := fmt.Sprintf(`{"operation":%q,"slug":%q,"payload":%s}`, operation, slug, payload)
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/internal/pages/artifact-tool", bytes.NewReader([]byte(raw)))
@@ -217,8 +225,15 @@ func TestRunScope_WriteNeedsTheHumansEditRight(t *testing.T) {
 	viewOnly := g.create(t, g.f.rig.adminID, "OWNER", "scope-view-only")
 	g.grant(t, viewOnly, "user", g.f.a.HumanUserID, "read")
 	g.start(t, own, viewOnly)
-	if w := g.tool("artifact_publish", "scope-own-write", artifactProjectBody(1, "Second")); w.Code != 200 {
-		t.Fatalf("write to the human's own attached artifact: %d %s", w.Code, w.Body)
+	if w := g.tool("artifact_publish", "scope-own-write", artifactProjectBody(1, "Second")); w.Code != http.StatusForbidden {
+		t.Fatalf("an attachment alone wrote the human's own artifact: %d %s", w.Code, w.Body)
+	}
+	if w := g.tool("artifact_versions", "scope-own-write", `{}`); w.Code != 200 {
+		t.Fatalf("the attached artifact is not readable: %d %s", w.Code, w.Body)
+	}
+	var latest int
+	if err := g.f.rig.db.QueryRow(`SELECT latest_version FROM artifact_version_heads WHERE page_id=?`, own).Scan(&latest); err != nil || latest != 1 {
+		t.Fatalf("a refused write left version %d: %v", latest, err)
 	}
 	if w := g.tool("artifact_publish", "scope-view-only", artifactProjectBody(1, "Second")); w.Code == 200 {
 		t.Fatal("wrote where the human may only view")
@@ -518,5 +533,43 @@ func TestRunScope_DefaultPolicyOpensOnlyTheScope(t *testing.T) {
 	w := artifactPolicyCall(t, g.router.pages, g.f.a.WorkspaceID, g.f.rig.adminID, "OWNER", "GET", "")
 	if w.Code != 200 || !strings.Contains(w.Body.String(), `"scoped_default":true`) {
 		t.Fatalf("policy read does not report the scoped default: %d %s", w.Code, w.Body)
+	}
+}
+
+// Attaching an artifact neither gives a write nor takes one away: what the
+// agent created in this chat stays writable when the human attaches it again.
+func TestRunScope_AttachingACreatedArtifactKeepsItsWrite(t *testing.T) {
+	g := newRunScopeRig(t)
+	page := g.create(t, g.f.a.HumanUserID, "MEMBER", "scope-created-attached")
+	g.madeHere(t, page)
+	g.start(t, page)
+	if w := g.tool("artifact_publish", "scope-created-attached", artifactProjectBody(1, "Second")); w.Code != 200 {
+		t.Fatalf("created and attached artifact: %d %s", w.Code, w.Body)
+	}
+}
+
+// Without a saved policy there is no hourly limit; one run is
+// stopped only at defaultChatRunCreateLimit.
+func TestRunScope_WithoutASavedPolicyOnlyTheRunCeilingApplies(t *testing.T) {
+	g := newRunScopeRig(t)
+	g.start(t)
+	mustExec(t, g.f.rig.db, `DELETE FROM workspace_artifact_creation_crews WHERE workspace_id=?`, g.f.a.WorkspaceID)
+	mustExec(t, g.f.rig.db, `DELETE FROM workspace_artifact_creation_policy WHERE workspace_id=?`, g.f.a.WorkspaceID)
+	mustExec(t, g.f.rig.db, `INSERT INTO instance_page_limits(id,max_pages_per_workspace) VALUES(1,1000) ON CONFLICT(id) DO UPDATE SET max_pages_per_workspace=1000`)
+	create := func(slug string) *httptest.ResponseRecorder {
+		return g.tool("artifact_create", slug, `{"name":"`+slug+`",`+strings.TrimPrefix(artifactProjectBody(0, slug), "{"))
+	}
+	for i := 1; i <= 4; i++ {
+		if w := create(fmt.Sprintf("scope-free-%d", i)); w.Code != http.StatusCreated {
+			t.Fatalf("create %d without a saved policy: %d %s", i, w.Code, w.Body)
+		}
+	}
+	for i := 5; i <= defaultChatRunCreateLimit; i++ {
+		id := fmt.Sprintf("ceiling-%d", i)
+		mustExec(t, g.f.rig.db, `INSERT INTO pages(id,workspace_id,slug,name,owner_user_id,spec_json) VALUES(?,?,?,?,?,'{}')`, id, g.f.a.WorkspaceID, id, id, g.f.a.HumanUserID)
+		mustExec(t, g.f.rig.db, `INSERT INTO artifact_run_access(run_id,workspace_id,page_id,source,created_at) VALUES(?,?,?,'created','2026-12-01T00:00:00Z')`, g.f.a.RunID, g.f.a.WorkspaceID, id)
+	}
+	if w := create("scope-over-the-ceiling"); w.Code != http.StatusTooManyRequests || !strings.Contains(w.Body.String(), "artifact_run_limit") {
+		t.Fatalf("over the run ceiling: %d %s", w.Code, w.Body)
 	}
 }

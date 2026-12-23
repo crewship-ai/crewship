@@ -263,14 +263,14 @@ func jsonOrString(s string) any {
 }
 
 // foreachBodyDSL wraps a foreach body. The body cannot declare wait steps, so
-// it carries the parent's signal waits for prompt fencing.
+// it carries the parent's untrusted steps for prompt fencing.
 //
-// A loop variable drawn from a signal wait is that same external payload, one
-// item at a time, so it is fenced too.
+// A loop variable drawn from one of them is that same payload, one item at a
+// time, so it is fenced too.
 func foreachBodyDSL(name string, parent *DSL, egress []string, steps []Step, items, as string) *DSL {
-	signals := signalWaitStepIDs(parent)
-	sub := &DSL{Name: name, Parallelism: ParallelismOff, EgressTargets: egress, Steps: steps, inheritedSignalSteps: signals}
-	for id := range signals {
+	sources := untrustedStepSources(parent)
+	sub := &DSL{Name: name, Parallelism: ParallelismOff, EgressTargets: egress, Steps: steps, inheritedUntrustedSteps: sources}
+	for id := range sources {
 		if strings.Contains(items, "steps."+id+".") {
 			sub.untrustedItemInput = as
 			break

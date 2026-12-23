@@ -10,10 +10,9 @@ import (
 	"strconv"
 )
 
-// chatArtifactRefsPage lists the artifacts a person attached to messages of a
-// chat, oldest first: the lasting link from a conversation to its Sheets. It
-// is read from artifact_message_refs, which only the trusted pre-send recorder
-// writes; each row is shown only when the caller may see that page now, and a
+// chatArtifactRefsPage lists the artifacts of a chat, oldest first: those a
+// person attached to its messages, those opened from its files and those an
+// agent made in it. They are read from tables only the server writes; each row is shown only when the caller may see that page now, and a
 // hidden row is neither counted nor hinted at.
 type chatArtifactRefsPage struct {
 	Refs       []chatArtifactRef `json:"refs"`
@@ -28,7 +27,8 @@ type chatArtifactRef struct {
 	Application string `json:"application,omitempty"`
 	CreatedAt   string `json:"created_at"`
 	// Source is "message" (a message attached it; MessageID names it) or "upload" (a Sheet
-	// opened from a file in this chat, before any message names it; MessageID is "").
+	// opened from a file in this chat, before any message names it; MessageID is "") or
+	// "created" (an agent made it in this chat and no message names it; MessageID is "").
 	Source string `json:"source"`
 }
 
@@ -84,12 +84,18 @@ func (r *Router) chatArtifactRefs(m *craftNativeHTTP) http.HandlerFunc {
 		defer tx.Rollback()
 		ctx = context.WithValue(ctx, pageAuthReaderKey{}, tx)
 		// A Sheet opened from a file in the chat is listed as an upload until a message of the
-		// chat attaches it; then only as that message's.
+		// chat attaches it; then only as that message's. The same holds for what an agent made
+		// here; an origin without a message is a design connected to the chat, not made in it.
 		rows, err := tx.QueryContext(ctx, `SELECT message_id,page_id,created_at,source FROM (
  SELECT message_id,page_id,created_at,'message' AS source FROM artifact_message_refs WHERE chat_id=?1 AND workspace_id=?2
  UNION ALL
  SELECT '',u.page_id,u.created_at,'upload' FROM artifact_chat_refs u WHERE u.chat_id=?1 AND u.workspace_id=?2
-  AND NOT EXISTS(SELECT 1 FROM artifact_message_refs mr WHERE mr.chat_id=u.chat_id AND mr.page_id=u.page_id))
+  AND NOT EXISTS(SELECT 1 FROM artifact_message_refs mr WHERE mr.chat_id=u.chat_id AND mr.page_id=u.page_id)
+ UNION ALL
+ SELECT '',o.page_id,o.created_at,'created' FROM artifact_project_origins o WHERE o.chat_id=?1 AND o.workspace_id=?2 AND o.message_id<>''
+  AND NOT EXISTS(SELECT 1 FROM craft_agent_created_documents c WHERE c.page_id=o.page_id AND c.state<>'ready')
+  AND NOT EXISTS(SELECT 1 FROM artifact_message_refs mr WHERE mr.chat_id=o.chat_id AND mr.page_id=o.page_id)
+  AND NOT EXISTS(SELECT 1 FROM artifact_chat_refs u WHERE u.chat_id=o.chat_id AND u.page_id=o.page_id))
  WHERE (created_at,message_id,page_id) > (?3,?4,?5)
  ORDER BY created_at,message_id,page_id LIMIT ?6`, chat, audience.WorkspaceID, after.At, after.Message, after.Page, chatArtifactRefsScan)
 		if err != nil {

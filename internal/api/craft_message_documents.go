@@ -11,8 +11,9 @@ import (
 	"unicode/utf8"
 
 	"github.com/crewship-ai/crewship/internal/chataudience"
+	"github.com/crewship-ai/crewship/internal/chatqueue"
+	"github.com/crewship-ai/crewship/internal/craftagent"
 	"github.com/crewship-ai/crewship/internal/craftapps"
-	"github.com/crewship-ai/crewship/internal/featureflags"
 	"github.com/crewship-ai/crewship/internal/runauthority"
 	"github.com/crewship-ai/crewship/internal/tsformat"
 )
@@ -39,7 +40,7 @@ const (
 // workspace flag, or the instance switch with the application's
 // craft_agent_tools flag (chatSheetAgentsOpen).
 func craftMessageDocumentOpenFor(ctx context.Context, q pageAuthQueryer, agents *craftapps.Policy, workspace, page string) bool {
-	if on, err := featureflags.IsEnabledWith(ctx, q, workspace, ArtifactAgentAccessModesFlag); err == nil && on {
+	if craftAgentModes(ctx, q, agents, workspace) {
 		return true
 	}
 	return chatSheetAgentsOpen(ctx, q, agents, workspace, page)
@@ -99,6 +100,78 @@ func (h *PageHandler) RecordCraftMessageDocument(ctx context.Context, receipt *c
 		return err
 	}
 	return tx.Commit()
+}
+
+// OpenCraftPage verifies a Craft document the person has open beside the chat
+// that is no file of the chat. It holds only for their own private chat and
+// their own personal document or one they shared with this agent, which is what
+// a run may be bound to (attachChatRunDocument). A document made from a file of
+// another chat and not shared, one still preparing and everything else read the
+// same: unavailable. It writes nothing and never lets the agent change the
+// document.
+func (h *PageHandler) OpenCraftPage(ctx context.Context, receipt *chataudience.Receipt, req chatqueue.OpenDocumentRequest) (chatqueue.OpenDocument, error) {
+	none, unavailable := chatqueue.OpenDocument{}, chatqueue.ErrOpenDocumentUnavailable
+	if receipt == nil || req.AttachmentID != "" || !artifactRefID.MatchString(req.PageID) ||
+		InternalTokenWorkspaceFromContext(ctx) != "" || InternalTokenCrewFromContext(ctx) != "" {
+		return none, unavailable
+	}
+	ctx = context.WithValue(ctx, ctxWorkspaceID, receipt.WorkspaceID)
+	tx, err := h.db.BeginTx(ctx, nil)
+	if err != nil {
+		return none, err
+	}
+	defer tx.Rollback()
+	ctx = context.WithValue(ctx, pageAuthReaderKey{}, tx)
+	if !ownPrivateChatMessage(ctx, tx, receipt, "") || !craftNativeDocument(ctx, tx, receipt.WorkspaceID, req.PageID) ||
+		!craftMessageDocumentOpenFor(ctx, tx, h.instanceAgents, receipt.WorkspaceID, req.PageID) {
+		return none, unavailable
+	}
+	shared, err := h.craftSharedDocuments(ctx, receipt.WorkspaceID, receipt.UserID, receipt.AgentID, req.PageID)
+	if err != nil {
+		return none, err
+	}
+	var elsewhere int
+	if err = tx.QueryRowContext(ctx, `SELECT count(*) FROM chat_attachment_documents WHERE page_id=? AND NOT (workspace_id=? AND (chat_id=? OR ?) AND state='ready')`,
+		req.PageID, receipt.WorkspaceID, receipt.ChatID, len(shared) == 1).Scan(&elsewhere); err != nil {
+		return none, err
+	}
+	if elsewhere != 0 {
+		return none, unavailable
+	}
+	viewer, err := h.delegableViewer(ctx, receipt.WorkspaceID, receipt.UserID)
+	if err != nil {
+		return none, err
+	}
+	if ok, err := h.delegableRead(ctx, receipt.WorkspaceID, req.PageID, viewer); err != nil {
+		return none, err
+	} else if !ok {
+		return none, unavailable
+	}
+	rec, err := h.loadPageForRead(withDelegationUser(ctx, receipt.UserID), receipt.WorkspaceID, "@"+req.PageID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return none, unavailable
+	}
+	if err != nil {
+		return none, err
+	}
+	if len(shared) == 0 && !craftNativePersonalSpace(rec, receipt.UserID) {
+		return none, unavailable
+	}
+	var app string
+	if err = tx.QueryRowContext(ctx, `SELECT application_id FROM craft_native_documents WHERE page_id=? AND workspace_id=?`, rec.ID, receipt.WorkspaceID).Scan(&app); err != nil {
+		return none, err
+	}
+	doc := chatqueue.OpenDocument{PageID: rec.ID, Name: rec.Name, Format: craftAgentFormat(app, rec.Name), View: chatqueue.OpenDocumentViewing}
+	if app == craftapps.Sheet {
+		doc.Format = "xlsx"
+	}
+	if req.Editing {
+		doc.View = chatqueue.OpenDocumentEditing
+	}
+	if doc.Version, doc.LatestVersion, err = chatqueue.OpenPageVersion(ctx, tx, receipt.WorkspaceID, rec.ID, req.Version); err != nil {
+		return none, err
+	}
+	return doc, nil
 }
 
 // craftNativeDocument: the page is a native Craft document.
@@ -305,4 +378,13 @@ func (h *PageHandler) CraftApplicationOf(ctx context.Context, receipt *chataudie
 	var app string
 	_ = h.db.QueryRowContext(ctx, `SELECT application_id FROM craft_native_documents WHERE page_id=? AND workspace_id=?`, page, receipt.WorkspaceID).Scan(&app)
 	return app
+}
+
+// CraftAgentTools reports whether agents have tools for documents of app in
+// the receipt's workspace: its craft_agent_tools_<app> flag is on.
+func (h *PageHandler) CraftAgentTools(ctx context.Context, receipt *chataudience.Receipt, app string) (bool, error) {
+	if receipt == nil {
+		return false, errors.New("no receipt")
+	}
+	return craftagent.DBFlags{DB: h.db}.State(ctx, receipt.WorkspaceID, app)
 }

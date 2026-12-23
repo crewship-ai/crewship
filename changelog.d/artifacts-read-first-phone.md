@@ -1,0 +1,1 @@
+- **PDFs, drawings, designs and presentations open readable on a phone.** In Artifacts they opened in their editor, whose panels left the page too small to read. A phone now shows the last saved version first, as wide as the screen; **Edit** opens the editor. Nothing changes on a computer, or for a person who may not edit the document.

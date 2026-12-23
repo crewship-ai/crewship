@@ -17,7 +17,7 @@ export interface NativeCraftAgentStartProps {
  holder?:'human'|'agent'|null
  onStarted(workId:string):void
  /** Where the form renders once the server admits agents (the Artifacts Agent drawer); inline by default. */
- place?:(form:React.ReactNode)=>React.ReactNode
+ place?:(form:React.ReactNode,kind?:'note')=>React.ReactNode
 }
 interface Attempt {life:number;chatId:string;content:string;sent:boolean;messageId?:string}
 const object=(value:unknown):value is Record<string,unknown>=>Boolean(value)&&typeof value==='object'&&!Array.isArray(value)
@@ -29,11 +29,23 @@ const INSTRUCTION_ONLY={native_craft_instruction:true}
 const DELIVERY_LIMIT_MS=30_000
 const MAX_INSTRUCTION=4000
 const NOT_CREATED='No task was created.'
+/** Why the server refused, for a person who can edit the document; anything else keeps the general sentence. */
+const REFUSED:Record<string,string>={
+ workspace_policy_disabled:'Agents may not change artifacts in this workspace. An administrator can turn it on.',
+ crew_not_allowed:'This agent’s crew may not change artifacts. An administrator can allow it.',
+ agent_unavailable:'This agent is no longer available.',
+ not_owner_or_delegated:'Only the owner of the document can hand it to this agent.',
+ capacity:'Too many agents are working right now. Try again in a moment.',
+ credential_expiring:'Your sign-in ends soon. Sign in again, then start the agent.',
+}
+
+/** A Sheet's agent tools belong to a chat, and there to a Sheet the chat holds: "Ask in chat" only reads. */
+const CHAT_ONLY='An agent can’t edit a Sheet from here yet. To have an agent change it, open it in the chat where it was made or added and turn on Allow agent edits. In another chat, attach the Excel file: the agent then works in a new Sheet.'
 
 /** Availability is Page-scoped and re-read each time the host allows a start. */
 export function NativeCraftAgentStart(props:NativeCraftAgentStartProps){
  const {workspaceId,pageId,enabled}=props
- const [flag,setFlag]=React.useState(false)
+ const [flag,setFlag]=React.useState(false),[chatOnly,setChatOnly]=React.useState(false)
  React.useEffect(()=>{
   if(!enabled)return
   const abort=new AbortController()
@@ -41,11 +53,14 @@ export function NativeCraftAgentStart(props:NativeCraftAgentStartProps){
    try{
     const response=await apiFetch(`/api/v1/pages/${encodeURIComponent('@'+pageId)}/craft/availability?${new URLSearchParams({workspace_id:workspaceId})}`,{signal:abort.signal,cache:'no-store',redirect:'error'})
     const value:unknown=response.ok?await response.json():null
-    if(!abort.signal.aborted)setFlag(object(value)&&value.agents_enabled===true&&value.can_edit===true)
-   }catch{if(!abort.signal.aborted)setFlag(false)}
+    if(abort.signal.aborted)return
+    const editable=object(value)&&value.can_edit===true
+    setFlag(editable&&value.agents_enabled===true);setChatOnly(editable&&value.agents_enabled!==true&&value.agents_refusal==='chat_only')
+   }catch{if(!abort.signal.aborted){setFlag(false);setChatOnly(false)}}
   })()
   return()=>abort.abort()
  },[enabled,workspaceId,pageId])
+ if(enabled&&chatOnly&&props.place)return <>{props.place(<p className="text-xs text-muted-foreground">{CHAT_ONLY}</p>,'note')}</>
  if(!flag)return null
  const form=<AgentStartForm {...props}/>
  return props.place?<>{props.place(form)}</>:form
@@ -108,7 +123,11 @@ function AgentStartForm({workspaceId,pageId,humanId,enabled,holder=null,onStarte
    let message='Starting the task was not confirmed.'
    try{
     const response=await apiFetch(`/api/v1/pages/${encodeURIComponent('@'+pageId)}/craft/tasks?${new URLSearchParams({workspace_id:workspaceId})}`,{method:'POST',cache:'no-store',redirect:'error',skipRefresh:true,signal:abort.signal,headers:JSON_HEADERS,body:JSON.stringify({chat_id:attempt.chatId,message_id:attempt.messageId,whole_document:true})})
-    if(response.status===403)message=`This agent may not edit the document. ${NOT_CREATED}`
+    if(response.status===403){
+     const refusal:unknown=await response.json().catch(()=>null)
+     const reason=object(refusal)&&typeof refusal.reason==='string'&&Object.hasOwn(REFUSED,refusal.reason)?REFUSED[refusal.reason]:'This agent may not edit the document.'
+     message=`${reason} ${NOT_CREATED}`
+    }
     else if(response.status===503)message=`Agents are not available right now. ${NOT_CREATED}`
     const body:unknown=response.status===202?await response.json():null
     if(object(body)&&id(body.work_id)){

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -73,7 +74,7 @@ func binding(write bool) craftagent.Binding {
 
 func TestPoliciesLoadForEveryApp(t *testing.T) {
 	apps := craftagent.PolicyApps()
-	for _, want := range []string{"cadcraft", "figcraft", "gridcraft", "pdfcraft", "wordcraft"} {
+	for _, want := range []string{"cadcraft", "deckcraft", "figcraft", "gridcraft", "pdfcraft", "wordcraft"} {
 		if !slices.Contains(apps, want) {
 			t.Fatalf("no policy for %s: %v", want, apps)
 		}
@@ -222,6 +223,9 @@ func TestWritePipeline(t *testing.T) {
 	if out := svc.Call(ctx, textAdapter{engine: engineAll(), savable: true, verify: errors.New("part changed")}, b, craftagent.Call{Tool: "set_cell", Params: json.RawMessage(`{"input":"c"}`), BaseVersion: 2, RequestID: "req-5"}); out.Refusal == nil || out.Refusal.Reason != craftagent.ReasonLostFidelity {
 		t.Fatalf("verify %+v", out)
 	}
+	if out := svc.Call(ctx, a, b, craftagent.Call{Tool: "set_cell", Params: json.RawMessage(`{"input":"c"}`), BaseVersion: 2, RequestID: "req-copy", CopyAs: "Copy"}); out.Refusal == nil || out.Refusal.Reason != craftagent.ReasonInvalid {
+		t.Fatalf("copy_as where nothing makes copies %+v", out)
+	}
 	if len(st.Versions) != 2 {
 		t.Fatalf("a refused write saved: %d versions", len(st.Versions))
 	}
@@ -230,6 +234,72 @@ func TestWritePipeline(t *testing.T) {
 	b.ConsentVersion = 2
 	if out := svc.Call(ctx, a, b, craftagent.Call{Tool: "set_cell", Params: json.RawMessage(`{"input":"c"}`), BaseVersion: 3, RequestID: "req-6"}); out.Refusal == nil || out.Refusal.Reason != craftagent.ReasonConsentStale {
 		t.Fatalf("consent stale %+v", out)
+	}
+}
+
+type leaseWatcher struct {
+	textAdapter
+	leases *craftagenttest.Leases
+	held   int
+}
+
+func (a *leaseWatcher) Write(ctx context.Context, d craftagent.Document, call craftagent.Call, base []byte) (craftagent.Candidate, error) {
+	a.held = a.leases.Held
+	return a.textAdapter.Write(ctx, d, call, base)
+}
+
+// The lease of a write is short and is not renewed: the engine works before it is taken.
+func TestTheEngineWorksBeforeTheLease(t *testing.T) {
+	svc, _, le, _, _ := craftagenttest.Service("gridcraft", []byte("a"))
+	a := &leaseWatcher{textAdapter: textAdapter{engine: engineAll(), savable: true}, leases: le, held: -1}
+	out := svc.Call(t.Context(), a, binding(true), craftagent.Call{Tool: "set_cell", Params: json.RawMessage(`{"input":"b"}`), BaseVersion: 1, RequestID: "r"})
+	if out.Status != craftagent.StatusSaved || a.held != 0 || le.Held != 0 {
+		t.Fatalf("%+v held %d", out, a.held)
+	}
+}
+
+type copyAdapter struct{ textAdapter }
+
+func (copyAdapter) WriteCopy(_ context.Context, _ craftagent.Document, _ craftagent.Call, base []byte) (craftagent.Candidate, error) {
+	return craftagent.Candidate{Bytes: base, Losses: []craftagent.Loss{{Part: "Slide 1", Reason: "would lose 1 animation"}}}, nil
+}
+
+type copyMaker struct {
+	cancel context.CancelFunc
+	made   int
+	answer craftagent.Outcome
+}
+
+func (c *copyMaker) CreateCopy(ctx context.Context, _ craftagent.Binding, name, _ string, _ []byte, answer craftagent.Outcome) (craftagent.Copy, error) {
+	if c.cancel != nil {
+		c.cancel()
+		c.cancel = nil
+		return craftagent.Copy{}, ctx.Err()
+	}
+	c.made++
+	c.answer = answer
+	return craftagent.Copy{PageID: "p2", Name: name, Version: 1}, nil
+}
+
+// A copy that a cancelled call did not make can be asked for again at once, and the maker gets the answer it
+// has to store with the copy.
+func TestACancelledCopyGivesItsRequestBack(t *testing.T) {
+	svc, _, _, _, _ := craftagenttest.Service("gridcraft", []byte("a"))
+	ctx, cancel := context.WithCancel(t.Context())
+	maker := &copyMaker{cancel: cancel}
+	svc.Copies = maker
+	a := copyAdapter{textAdapter{engine: engineAll(), savable: true}}
+	call := craftagent.Call{Tool: "set_cell", Params: json.RawMessage(`{"input":"b"}`), BaseVersion: 1, RequestID: "copy", CopyAs: "Copy"}
+	if out := svc.Call(ctx, a, binding(true), call); out.Refusal == nil || out.Refusal.Reason != craftagent.ReasonBusy {
+		t.Fatalf("cancelled: %+v %+v", out, out.Refusal)
+	}
+	for range 2 {
+		if out := svc.Call(t.Context(), a, binding(true), call); out.Status != craftagent.StatusCopied || out.Copy == nil || out.Copy.PageID != "p2" {
+			t.Fatalf("again: %+v %+v", out, out.Refusal)
+		}
+	}
+	if maker.made != 1 || maker.answer.Status != craftagent.StatusCopied || maker.answer.RequestID != "copy" || len(maker.answer.Losses) != 1 {
+		t.Fatalf("made %d, answer %+v", maker.made, maker.answer)
 	}
 }
 
@@ -330,6 +400,42 @@ func TestConfirmationGatesOriginalContentWrites(t *testing.T) {
 	call.ConfirmationID = second.Confirmation.ID
 	if out := svc.Call(ctx, a, b, call); out.Refusal == nil || out.Refusal.Reason != craftagent.ReasonConfirmDeclined || len(st.Versions) != 2 {
 		t.Fatalf("declined %+v", out)
+	}
+}
+
+// Nobody is asked about a document only the agent has worked on, and its tools
+// do not say they will ask. From the person's first version on they do.
+func TestOwnDocumentNeedsNoConfirmation(t *testing.T) {
+	defer craftagent.WithConfirmForTest("gridcraft", "set_cell")()
+	ctx := context.Background()
+	a := textAdapter{engine: engineAll(), savable: true}
+	svc, _, _, _, _ := craftagenttest.Service("gridcraft", []byte("a"))
+	svc.Confirmations = &craftagenttest.Confirmations{Own: 2}
+	marked := func() bool {
+		t.Helper()
+		found, err := svc.Tools(ctx, a, binding(true), craftagent.Query{Tool: "set_cell"})
+		if err != nil || len(found.Tools) != 1 {
+			t.Fatalf("tools: %+v %v", found, err)
+		}
+		return found.Tools[0].Confirm
+	}
+	call := craftagent.Call{Tool: "set_cell", Params: json.RawMessage(`{"input":"b"}`)}
+	for base := int64(1); base <= 2; base++ {
+		if base == 1 && marked() {
+			t.Error("an own document's tool says it asks")
+		}
+		call.BaseVersion, call.RequestID = base, "own-"+strconv.FormatInt(base, 10)
+		if out := svc.Call(ctx, a, binding(true), call); out.Status != craftagent.StatusSaved || out.Version != base+1 {
+			t.Fatalf("version %d: %+v", base, out)
+		}
+	}
+	call.BaseVersion, call.RequestID = 3, "asked"
+	if out := svc.Call(ctx, a, binding(true), call); out.Status != craftagent.StatusNeedsConfirmation {
+		t.Fatalf("after the person's version: %+v", out)
+	}
+	svc.Confirmations = &craftagenttest.Confirmations{}
+	if !marked() {
+		t.Error("a tool that asks does not say so")
 	}
 }
 

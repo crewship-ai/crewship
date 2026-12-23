@@ -9,7 +9,6 @@ import (
 	"strings"
 
 	"github.com/crewship-ai/crewship/internal/chataudience"
-	"github.com/crewship-ai/crewship/internal/craftapps"
 )
 
 // ErrArtifactRefUnavailable is the one answer for a reference the sender may
@@ -22,6 +21,13 @@ var ErrArtifactConsentStale = errors.New("the Sheet changed after you allowed th
 
 // ArtifactConsentStaleText is what the person is told; the UI keys on the reason.
 const ArtifactConsentStaleText = "The Sheet changed after you allowed the agent to change it. Allow it again."
+
+// ErrArtifactAgentsOff refuses a message that attaches a Craft document (Word,
+// Sheet and the others) while the instance has agents turned off for them.
+var ErrArtifactAgentsOff = errors.New("agents are turned off for Craft documents")
+
+// ArtifactAgentsOffText is what the person is told.
+const ArtifactAgentsOffText = "Agents are turned off for Word, Sheet and other Craft documents on this server, so the agent cannot open the attached document. Remove it and send again, or ask an administrator to turn agents on."
 
 // ArtifactRefsMetadataKey is the message metadata the composer sends for its
 // attachment chips. Only these structured ids are references; text in the
@@ -143,12 +149,26 @@ func AttachedSheetRun(message string, pageIDs []string, gridCraftAdmitted bool) 
 // (FigCraft, CadCraft, WordCraft, PdfCraft) is described as what it is and
 // worked on with the craft_* tools: never as a Sheet, and the GridCraft
 // tools are not offered for it (QA D19). Anything else keeps the Sheet path.
-func AttachedCraftRun(message string, pageIDs, apps []string, gridCraftAdmitted bool) (string, bool) {
+// toolless are the applications agents have no tools for in this workspace:
+// the run is told so instead of being sent to tools it does not have.
+func AttachedCraftRun(message string, pageIDs, apps, toolless []string, gridCraftAdmitted bool) (string, bool) {
 	other := len(pageIDs) != 0 && len(apps) == len(pageIDs)
 	for _, app := range apps {
 		if app == "" || app == "gridcraft" {
 			other = false
 		}
+	}
+	var without []string // attached documents agents can't work on here
+	if len(apps) == len(pageIDs) {
+		for i, id := range pageIDs {
+			if apps[i] != "gridcraft" && slices.Contains(toolless, apps[i]) {
+				without = append(without, "@"+id+" ("+craftAppNoun(apps[i])+")")
+			}
+		}
+	}
+	none := ""
+	if len(without) != 0 {
+		none = "Agents have no tools for " + strings.Join(without, ", ") + " in this workspace: you cannot read or change it. Say so if the request needs it, and never say you read or changed it."
 	}
 	if !other {
 		prompt, grid := AttachedSheetRun(message, pageIDs, gridCraftAdmitted)
@@ -158,32 +178,29 @@ func AttachedCraftRun(message string, pageIDs, apps []string, gridCraftAdmitted 
 			prompt += "\n\nWhen asked what you can do, or for charts or dimensions, if craft_documents is offered, start with craft_documents before any gridcraft call. Check craft_tools for this workbook before describing capabilities. Only advertise operations that are available. Look up insert_chart, insert_sheet, set_column_width or set_row_height with craft_tools, then use craft_call with the current base_version and a unique request_id. The cell command list omits these operations." +
 				" For a chart on a new sheet, treat the name after the dash as the destination. Check both insert_sheet and insert_chart before writing. Use insert_sheet only for a requested new sheet. Verify its saved version with inspect_workbook before filling it. Keep source labels and units. Never invent missing data. For an existing destination, verify it and insert_chart before writing any cells. If either is missing, stop and explain which prerequisite is missing. A new sheet visible only in the editor may not have been saved yet. Do not resume a previous edit or clean up unrelated data unless asked."
 		}
+		if none != "" {
+			prompt += "\n\n" + none
+		}
 		return prompt, grid
 	}
 	refs := make([]string, len(pageIDs))
 	for i, id := range pageIDs {
 		refs[i] = "@" + id + " (" + craftAppNoun(apps[i]) + ")"
 	}
-	if !slices.ContainsFunc(apps, agentsWorkIn) {
-		return message + "\n\nThe person attached " + strings.Join(refs, ", ") + " to this message; it is open beside the chat, where they see it. " +
-			"Agents have no tools for this kind of document yet: you cannot read or change it. Say so if the request needs it, and never say you read or changed it.", false
+	attached := message + "\n\nThe person attached " + strings.Join(refs, ", ") + " to this message; it is open beside the chat, where they see it. "
+	if len(without) == len(pageIDs) {
+		return attached + none, false
 	}
 	hint := ""
-	if slices.ContainsFunc(apps, func(app string) bool { return !agentsWorkIn(app) }) {
-		hint = "Agents have no tools for a presentation yet: say so if the request needs one, and never say you read or changed it. For the rest: "
+	if none != "" {
+		hint = none + " For the rest: "
 	}
 	if len(apps) == 1 && apps[0] == "pdfcraft" {
 		hint = "For a PDF highlight, use text_extract to read the whole target sentence. Pass its exact text including punctuation as find to comment_add with the page and type highlight. Never use a keyword match's quads for an entire sentence. "
 	}
-	return message + "\n\nThe person attached " + strings.Join(refs, ", ") + " to this message; it is open beside the chat, where they see it. " + hint +
+	return attached + hint +
 		"It is not a spreadsheet. Find it with craft_documents, look up its tools with craft_tools and edit it with craft_call. Use craft_undo when asked to undo your last edit. The same operations are available through crewship agent craft documents|create|tools|call|undo. " +
 		"Do not open or change a copy of the file in your working directory with any other tool. If a tool refuses, tell the person what it said and stop.", false
-}
-
-// agentsWorkIn reports whether agents have tools for documents of app.
-func agentsWorkIn(app string) bool {
-	a, ok := craftapps.Lookup(app)
-	return !ok || !a.NoAgents
 }
 
 func craftAppNoun(app string) string {

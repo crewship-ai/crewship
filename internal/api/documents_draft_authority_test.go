@@ -26,6 +26,7 @@ func newDocumentDraftFixture(t *testing.T, drafting bool) (*artifactPrincipalFix
 func newDocumentDraftFixtureAt(t *testing.T, drafting bool, schema int) (*artifactPrincipalFixture, *documentAuthority, string, documentCreationResult) {
 	t.Helper()
 	f, intent := documentCreationAdmissionFixture(t, drafting)
+	agentModesDefaultOff(t, f.rig.db)
 	if err := bindCreation(f, intent); err != nil {
 		t.Fatal(err)
 	}

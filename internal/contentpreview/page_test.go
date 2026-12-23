@@ -1,8 +1,12 @@
 package contentpreview
 
 import (
+	"archive/zip"
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"image"
 	"io"
 	"os"
@@ -10,6 +14,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/crewship-ai/crewship/internal/craftagent/deckcraft"
 	"github.com/crewship-ai/crewship/internal/craftengine"
 )
 
@@ -65,6 +70,130 @@ func TestRenderPageAsksTheEngineForTheFirstPage(t *testing.T) {
 		if got := strings.ReplaceAll(strings.Join(e.args, " "), craftengine.GuestRoot, "ROOT"); got != tc.args || e.seen != "content" {
 			t.Errorf("%s: %q on %q", name, got, e.seen)
 		}
+	}
+}
+
+const decks = "../craftagent/deckcraft/testdata/"
+
+// hideSlides hides the first n slides of a presentation.
+func hideSlides(t *testing.T, deck []byte, n int) []byte {
+	t.Helper()
+	z, err := zip.NewReader(bytes.NewReader(deck), int64(len(deck)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	w := zip.NewWriter(&out)
+	for _, f := range z.File {
+		r, err := f.Open()
+		if err != nil {
+			t.Fatal(err)
+		}
+		content, err := io.ReadAll(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i := range n {
+			if f.Name == fmt.Sprintf("ppt/slides/slide%d.xml", i+1) {
+				content = bytes.Replace(content, []byte("<p:sld "), []byte(`<p:sld show="0" `), 1)
+			}
+		}
+		part, err := w.Create(f.Name)
+		if err == nil {
+			_, err = part.Write(content)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return out.Bytes()
+}
+
+func TestRenderPresentationDrawsTheFirstSlideThatShows(t *testing.T) {
+	page := testPNG(t, image.NewGray(image.Rect(0, 0, 960, 540)))
+	deck, err := os.ReadFile(decks + "animated.pptx")
+	if err != nil {
+		t.Fatal(err)
+	}
+	draw := func(data []byte) (*pageEngine, error) {
+		e := &pageEngine{write: func(picture string) error { return os.WriteFile(picture, page, 0o600) }}
+		_, err := RenderPresentation(t.Context(), e, data)
+		return e, err
+	}
+	for hidden, slide := range []string{"0", "1"} {
+		e, err := draw(hideSlides(t, deck, hidden))
+		want := "render ROOT/document.pptx --slide " + slide + " --scale 1 ROOT/page.png"
+		if got := strings.ReplaceAll(strings.Join(e.args, " "), craftengine.GuestRoot, "ROOT"); err != nil || got != want {
+			t.Errorf("%d hidden: %q, %v", hidden, got, err)
+		}
+	}
+	for name, tc := range map[string]struct {
+		data []byte
+		want error
+	}{
+		"all hidden":         {hideSlides(t, deck, 100), ErrUnsupported},
+		"not a presentation": {[]byte("PK"), ErrInvalid},
+		"too large":          {make([]byte, MaxSource+1), ErrTooLarge},
+	} {
+		if e, err := draw(tc.data); !errors.Is(err, tc.want) || e.args != nil {
+			t.Errorf("%s: %v, engine ran with %q", name, err, e.args)
+		}
+	}
+}
+
+func TestRenderSlideCountsTheSlidesThatShow(t *testing.T) {
+	page := testPNG(t, image.NewGray(image.Rect(0, 0, 1920, 1080)))
+	deck, err := os.ReadFile(decks + "animated.pptx")
+	if err != nil {
+		t.Fatal(err)
+	}
+	places, _, err := deckcraft.Shown(t.Context(), deck)
+	if err != nil || len(places) < 2 {
+		t.Fatalf("%v %v", places, err)
+	}
+	draw := func(data []byte, number int) (Slide, string, error) {
+		e := &pageEngine{write: func(picture string) error { return os.WriteFile(picture, page, 0o600) }}
+		body, err := RenderSlide(t.Context(), e, data, number)
+		var out Slide
+		if err == nil {
+			err = json.Unmarshal(body, &out)
+		}
+		return out, strings.Join(e.args, " "), err
+	}
+	for hidden := range 2 {
+		data := hideSlides(t, deck, hidden)
+		for number := 1; number <= len(places)-hidden; number++ {
+			out, args, err := draw(data, number)
+			if err != nil || out.Slides != len(places)-hidden || out.Hidden != hidden || out.More != 0 || out.Width != 1280 || out.Height != 720 || len(out.Content) == 0 ||
+				!strings.Contains(args, fmt.Sprintf(" --slide %d --scale 2 ", number-1+hidden)) {
+				t.Errorf("slide %d, %d hidden: %+v %q %v", number, hidden, out, args, err)
+			}
+		}
+		for _, number := range []int{-1, 0, len(places) - hidden + 1} {
+			if _, args, err := draw(data, number); !errors.Is(err, ErrUnsupported) || args != "" {
+				t.Errorf("slide %d, %d hidden: %v, engine ran with %q", number, hidden, err, args)
+			}
+		}
+	}
+	if _, args, err := draw(hideSlides(t, deck, 100), 1); !errors.Is(err, ErrUnsupported) || args != "" {
+		t.Errorf("all hidden: %v %q", err, args)
+	}
+	// What cannot be drawn twice as large is drawn as it is.
+	page = testPNG(t, image.NewGray(image.Rect(0, 0, maxPictureSide+2, 10)))
+	e := &pageEngine{}
+	e.write = func(picture string) error {
+		if !strings.Contains(strings.Join(e.args, " "), "--scale 2") {
+			page = testPNG(t, image.NewGray(image.Rect(0, 0, 960, 540)))
+		}
+		return os.WriteFile(picture, page, 0o600)
+	}
+	body, err := RenderSlide(t.Context(), e, deck, 1)
+	var out Slide
+	if err != nil || json.Unmarshal(body, &out) != nil || out.Width != 960 {
+		t.Errorf("a very large slide: %d wide, %v", out.Width, err)
 	}
 }
 

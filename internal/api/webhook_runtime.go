@@ -27,6 +27,9 @@ type webhookRunInput struct {
 	AgentID string                 `json:"agent_id"`
 	CrewID  string                 `json:"crew_id"`
 	Payload webhook.WebhookPayload `json:"payload"`
+	// PreviousKey: verified with the replaced secret of a rotation overlap.
+	// Nobody vouches for that key any more, so the run reaches no artifact.
+	PreviousKey bool `json:"previous_key,omitempty"`
 }
 
 // WebhookRuntime adapts the agent-webhook run onto the dispatcher's Runtime.
@@ -299,6 +302,7 @@ func (rt *WebhookRuntime) Run(ctx context.Context, a dispatch.Assignment, starte
 		return fmt.Errorf("%w: resolve agent %s at dispatch: %w", errWebhookBeforeAgent, in.AgentID, err)
 	}
 
+	runCtx = context.WithValue(runCtx, webhookDeliveryKey{}, webhookDelivery{accepted: a.Item.CreatedAt, previousKey: in.PreviousKey})
 	return rt.h.runWebhookAgent(runCtx, info, in.AgentID, a.RunID, in.Payload, nil, confirmed, launch)
 }
 

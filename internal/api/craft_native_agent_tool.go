@@ -55,6 +55,7 @@ type craftNativeAgentToolState struct {
 	events           []craftNativeAgentToolEvent
 	lastReceipt      *mooring.NativeSaveReceipt
 	uncertain        bool
+	uncertainRequest string // the craft_call request whose outcome is unknown
 	uncertainAttempt *craftNativeAgentToolAttempt
 	currentAttempt   *craftNativeAgentToolAttempt
 	lease            mooring.EditLease

@@ -209,6 +209,7 @@ as [the candidate workflow](../../.github/workflows/craft-candidate.yml).
 | PdfCraft | `PDFCRAFT_WASM` |
 | WordCraft | `WORDCRAFT_AGENT_TEST_WASM` |
 | GridCraft | `GRIDCRAFT_ENGINE_WASM` |
+| DeckCraft ([preview](preview/README.md)) | `DECKCRAFT_ENGINE_WASM` |
 
 ```sh
 go test -count=1 -tags real_craft_engines ./internal/craftagent/wordcraft -run '^TestEveryWriteToolKeepsTheRestOfARichDocument$'

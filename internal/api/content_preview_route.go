@@ -16,6 +16,7 @@ import (
 
 	"github.com/crewship-ai/crewship/internal/artifacts"
 	"github.com/crewship-ai/crewship/internal/artifacts/appkit"
+	"github.com/crewship-ai/crewship/internal/contentpreview"
 	"github.com/crewship-ai/crewship/internal/craftapps"
 	"github.com/crewship-ai/crewship/internal/mooring"
 )
@@ -59,13 +60,16 @@ func (out contentPreviewResponse) tag() (string, error) {
 	return `"` + hex.EncodeToString(sum[:]) + `"`, err
 }
 
-// contentPreview is GET /api/v1/pages/{slug}/preview. Every request checks the
+// contentPreview is GET /api/v1/pages/{slug}/preview[?slide=N]. Every request checks the
 // page as it is now and picks the version this reader may see. Every refusal is
 // the same 404.
 //
 // A reader who still holds this answer says so with If-None-Match and gets 304
 // without content. The tag is compared only after all the checks, with what
 // this reader would get now; it never selects content.
+//
+// slide asks for one slide of a presentation to read, for those who may read
+// the whole document. Hidden slides are not counted.
 //
 // It is one read transaction. The database opens an ordinary transaction as a
 // writer (_txlock=immediate), and a gallery asks once per card, so ReadOnly
@@ -85,7 +89,7 @@ func (d *craftNativeDocumentsHTTP) contentPreview(w http.ResponseWriter, r *http
 		return
 	}
 	defer tx.Rollback()
-	out, source, err := d.readContentPreview(r.Context(), tx, WorkspaceIDFromContext(r.Context()), r.PathValue("slug"))
+	out, source, err := d.readContentPreview(r.Context(), tx, WorkspaceIDFromContext(r.Context()), r.PathValue("slug"), r.URL.Query().Get("slide"))
 	switch {
 	case errors.Is(err, sql.ErrNoRows), errors.Is(err, errCraftNativeAccess), errors.Is(err, errContentCredentialNotCurrent), errors.Is(err, errContentCredentialScope):
 		replyError(w, 404, "page not found")
@@ -142,33 +146,33 @@ func holdsPreview(headers []string, tag string) bool {
 	return false
 }
 
-// readContentPreview answers for one reader. A returned source is content
-// whose preview is to be made.
-func (d *craftNativeDocumentsHTTP) readContentPreview(ctx context.Context, tx *sql.Tx, workspaceID, slug string) (contentPreviewResponse, *contentPreviewSource, error) {
+// previewReader checks that this person may read the page as it is now, and
+// says whether they see its latest version or the shared one. ctx is to be used
+// from then on. An administrator's right is not used (errCraftNativeAccess).
+func (d *craftNativeDocumentsHTTP) previewReader(ctx context.Context, tx *sql.Tx, workspaceID, slug string) (_ context.Context, rec *pageRecord, latest bool, err error) {
 	h := d.human.pages
-	out := contentPreviewResponse{State: "unsupported"}
+	refuse := func(err error) (context.Context, *pageRecord, bool, error) { return ctx, nil, false, err }
 	source, err := craftNativeHuman(ctx)
 	if err != nil {
-		return out, nil, err
+		return refuse(err)
 	}
 	if _, err := validateOriginalHumanCredential(ctx, tx, source, "pages:read"); err != nil {
-		return out, nil, err
+		return refuse(err)
 	}
 	ctx = context.WithValue(ctx, pageAuthReaderKey{}, tx)
-	rec, err := h.loadPageForRead(ctx, workspaceID, slug)
+	rec, err = h.loadPageForRead(ctx, workspaceID, slug)
 	if err != nil {
-		return out, nil, err
+		return refuse(err)
 	}
 	role, err := h.liveContentHumanRole(ctx, workspaceID, source.UserID)
 	if err != nil {
-		return out, nil, err
+		return refuse(err)
 	}
-	latest := false
 	if rec.NativeCraftApplication != "" {
 		// The document's own read rule, for its shared version or more.
 		proof, err := d.human.pageAuthorityForView(ctx, tx, source, mooring.EditLeaseScope{WorkspaceID: workspaceID, ArtifactID: rec.ID}, false, true)
 		if err != nil {
-			return out, nil, err
+			return refuse(err)
 		}
 		latest = proof.crewRead || proof.privateRead
 		if proof.crewRead {
@@ -177,18 +181,18 @@ func (d *craftNativeDocumentsHTTP) readContentPreview(ctx context.Context, tx *s
 	} else {
 		viewer, err := h.loadViewer(context.WithValue(ctx, ctxRole, role), workspaceID, source.UserID)
 		if err != nil {
-			return out, nil, err
+			return refuse(err)
 		}
 		panels, err := h.loadPanels(ctx, workspaceID, rec.ID)
 		if err != nil {
-			return out, nil, err
+			return refuse(err)
 		}
 		visible, err := h.canSeePage(ctx, workspaceID, rec, panels, viewer)
 		if err != nil {
-			return out, nil, err
+			return refuse(err)
 		}
 		if !visible {
-			return out, nil, errCraftNativeAccess
+			return refuse(errCraftNativeAccess)
 		}
 	}
 	if workspaceArtifactReader(role) && rec.OwnerUserID != source.UserID {
@@ -197,21 +201,60 @@ func (d *craftNativeDocumentsHTTP) readContentPreview(ctx context.Context, tx *s
 		// administrator's right: it answers what the same person would get as
 		// a plain member.
 		if rec.PrivateAudience {
-			return out, nil, errCraftNativeAccess
+			return refuse(errCraftNativeAccess)
 		}
 		roleOnly, err := h.reachedOnlyByAdminRole(ctx, workspaceID, rec, source.UserID)
 		if err != nil {
-			return out, nil, err
+			return refuse(err)
 		}
 		if roleOnly {
-			return out, nil, errCraftNativeAccess
+			return refuse(errCraftNativeAccess)
 		}
 		latest = h.mayEditSpec(context.WithValue(ctx, ctxRole, "MEMBER"), workspaceID, source.UserID, "MEMBER", rec)
+	}
+	return ctx, rec, latest, nil
+}
+
+// previewVersion is the version of a document its reader sees. It is 0 for a
+// document without a first version, and sql.ErrNoRows when nothing is shared.
+func previewVersion(ctx context.Context, tx *sql.Tx, workspaceID, pageID string, latest bool) (int64, error) {
+	var newest, shared int64
+	err := tx.QueryRowContext(ctx, `SELECT latest_version,shared_version FROM artifact_version_heads WHERE workspace_id=? AND page_id=?`, workspaceID, pageID).Scan(&newest, &shared)
+	switch {
+	case err != nil && !errors.Is(err, sql.ErrNoRows):
+		return 0, err
+	case latest:
+		return newest, nil
+	case shared < 1:
+		return 0, sql.ErrNoRows
+	}
+	return shared, nil
+}
+
+// readContentPreview answers for one reader. A returned source is content
+// whose preview is to be made.
+func (d *craftNativeDocumentsHTTP) readContentPreview(ctx context.Context, tx *sql.Tx, workspaceID, slug, slide string) (contentPreviewResponse, *contentPreviewSource, error) {
+	h := d.human.pages
+	out := contentPreviewResponse{State: "unsupported"}
+	ctx, rec, latest, err := d.previewReader(ctx, tx, workspaceID, slug)
+	if err != nil {
+		return out, nil, err
 	}
 	if out.Kind, err = contentPreviewKind(ctx, tx, workspaceID, rec); err != nil {
 		return out, nil, err
 	}
+	maker := d.previews.maker(out.Kind)
+	number := 0
+	if slide != "" {
+		if number, err = strconv.Atoi(slide); err != nil || number < 1 || number > contentpreview.MaxSlides || !latest || maker == nil || maker.slide == nil {
+			return out, nil, nil
+		}
+	}
 	if out.Kind == "app" {
+		source, err := craftNativeHuman(ctx)
+		if err != nil {
+			return out, nil, err
+		}
 		if d.previews == nil || !d.previews.enabled || !h.artifactProjectEnabled(ctx) {
 			return out, nil, nil
 		}
@@ -225,7 +268,6 @@ func (d *craftNativeDocumentsHTTP) readContentPreview(ctx context.Context, tx *s
 		}
 		return h.appPreview(ctx, tx, workspaceID, rec.ID, latest)
 	}
-	maker := d.previews.maker(out.Kind)
 	if maker == nil || rec.NativeCraftApplication != maker.app || !d.human.enabled {
 		return out, nil, nil
 	}
@@ -234,43 +276,55 @@ func (d *craftNativeDocumentsHTTP) readContentPreview(ctx context.Context, tx *s
 		return out, nil, nil // its application is not installed
 	}
 
-	var newest, version int64
-	err = tx.QueryRowContext(ctx, `SELECT latest_version,shared_version FROM artifact_version_heads WHERE workspace_id=? AND page_id=?`, workspaceID, rec.ID).Scan(&newest, &version)
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+	version, err := previewVersion(ctx, tx, workspaceID, rec.ID, latest)
+	if err != nil || version < 1 {
 		return out, nil, err
-	}
-	if latest {
-		version = newest
-	}
-	switch {
-	case version < 1 && latest:
-		return out, nil, nil // a document without a first version
-	case version < 1:
-		return out, nil, sql.ErrNoRows // nothing is shared with this reader
 	}
 	out.Version, out.Renderer = strconv.FormatInt(version, 10), renderer
 	sha, err := maker.versionSHA256(ctx, tx, workspaceID, rec.ID, version)
 	if err != nil || sha == "" {
 		return out, nil, err
 	}
-	var body string
-	var again bool
-	failed, slow := contentPreviewSince(time.Now())
-	err = tx.QueryRowContext(ctx, `SELECT state,body,`+contentPreviewFailedHere+` FROM content_previews WHERE workspace_id=? AND source_sha256=? AND renderer=?`,
-		failed, slow, workspaceID, sha, renderer).Scan(&out.State, &body, &again)
-	var missing *contentPreviewSource
-	if errors.Is(err, sql.ErrNoRows) || err == nil && again {
-		out.State, missing = "pending", &contentPreviewSource{workspaceID: workspaceID, pageID: rec.ID, sha256: sha, renderer: renderer}
-	} else if err != nil {
+	stored := func(renderer string) (*contentPreviewSource, error) {
+		var body string
+		var again bool
+		failed, slow := contentPreviewSince(time.Now())
+		out.Renderer, out.Body, out.RetryAfterMS = renderer, nil, 0
+		err := tx.QueryRowContext(ctx, `SELECT state,body,`+contentPreviewFailedHere+` FROM content_previews WHERE workspace_id=? AND source_sha256=? AND renderer=?`,
+			failed, slow, workspaceID, sha, renderer).Scan(&out.State, &body, &again)
+		var missing *contentPreviewSource
+		if errors.Is(err, sql.ErrNoRows) || err == nil && again {
+			out.State, missing = "pending", &contentPreviewSource{workspaceID: workspaceID, pageID: rec.ID, sha256: sha, renderer: renderer}
+		} else if err != nil {
+			return nil, err
+		}
+		switch out.State {
+		case "ready":
+			out.Body = json.RawMessage(body)
+		case "pending":
+			out.RetryAfterMS = contentPreviewRetryAfterMS
+		}
+		return missing, nil
+	}
+	if number == 0 {
+		missing, err := stored(renderer)
+		return out, missing, err
+	}
+	// The first slide says how many there are, so no other is asked for before.
+	missing, err := stored(renderer + contentPreviewSlide + "1")
+	if err != nil || number == 1 || out.State != "ready" {
+		return out, missing, err
+	}
+	var first contentpreview.Slide
+	if err := json.Unmarshal(out.Body, &first); err != nil {
 		return out, nil, err
 	}
-	switch out.State {
-	case "ready":
-		out.Body = json.RawMessage(body)
-	case "pending":
-		out.RetryAfterMS = contentPreviewRetryAfterMS
+	if number > first.Slides {
+		out.State, out.Body = "unsupported", nil
+		return out, nil, nil
 	}
-	return out, missing, nil
+	missing, err = stored(renderer + contentPreviewSlide + strconv.Itoa(number))
+	return out, missing, err
 }
 
 // appPreviewBody is the page an App opens on, as data: the client draws it in
@@ -386,6 +440,8 @@ func contentPreviewKind(ctx context.Context, tx *sql.Tx, workspaceID string, rec
 		return "cad", nil
 	case craftapps.Fig:
 		return "fig", nil
+	case craftapps.Deck:
+		return "presentation", nil
 	}
 	if rec.HasDocument || rec.HasSlides || rec.HasMooring || rec.HasCollaboration || rec.HasWorkbook {
 		return "other", nil

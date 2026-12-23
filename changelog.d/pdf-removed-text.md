@@ -1,0 +1,1 @@
+- **A saved PDF keeps nothing you removed.** Text, comments, form values and titles that an edit replaced or deleted no longer stay in the bytes of the saved file. Earlier versions in the history are unchanged, and a signed PDF keeps its signed bytes.

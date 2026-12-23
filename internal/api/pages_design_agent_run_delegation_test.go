@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -35,11 +36,15 @@ func TestDesignAgentRunWritesOnlyWithOwnerDelegation(t *testing.T) {
 		{"admin with Edit writes when the owner delegated Edit to the agent", "ADMIN", true, true, true, http.StatusOK},
 		{"grantee's run writes when the owner delegated Edit to the agent", "MEMBER", true, true, true, http.StatusOK},
 	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
+	for i := range 2 * len(cases) {
+		tc, modesOn := cases[i/2], i%2 == 1
+		t.Run(fmt.Sprintf("%s/access modes %t", tc.name, modesOn), func(t *testing.T) {
 			t.Setenv("CREWSHIP_ARTIFACTS_DESIGN_ENABLED", "true")
 			t.Setenv("CREWSHIP_ARTIFACT_PROJECTS_ENABLED", "false")
 			f := artifactProjectOriginalRunFixture(t)
+			if !modesOn {
+				agentModesDefaultOff(t, f.rig.db)
+			}
 			mustExec(t, f.rig.db, `UPDATE workspace_members SET role=? WHERE workspace_id=? AND user_id=?`, tc.role, f.a.WorkspaceID, f.a.HumanUserID)
 			f.receipt = artifactRunFreshReceipt(t, f)
 			const master = "synthetic-design-delegation-master"
@@ -94,13 +99,19 @@ func TestDesignAgentRunWritesOnlyWithOwnerDelegation(t *testing.T) {
 				f.pages.DesignTool(w, req.WithContext(ctx))
 				return w
 			}
-			if w := tool("design_get", `{}`); w.Code != http.StatusOK {
-				t.Fatalf("the run lost its human's read: %d %s", w.Code, w.Body)
+			// With access modes on, what the human sees only through the
+			// workspace role is not delegated, so the run does not find it.
+			wantRead, wantWrite := http.StatusOK, tc.wantWrite
+			if modesOn && tc.role == "ADMIN" && !tc.humanEdit {
+				wantRead, wantWrite = http.StatusNotFound, http.StatusNotFound
+			}
+			if w := tool("design_get", `{}`); w.Code != wantRead {
+				t.Fatalf("design_get = %d, want %d; %s", w.Code, wantRead, w.Body)
 			}
 			before := designVersionCount(t, f, page)
 			w := tool("design_apply", op)
-			if w.Code != tc.wantWrite {
-				t.Fatalf("design_apply = %d, want %d; %s", w.Code, tc.wantWrite, w.Body)
+			if w.Code != wantWrite {
+				t.Fatalf("design_apply = %d, want %d; %s", w.Code, wantWrite, w.Body)
 			}
 			if tc.wantWrite != http.StatusOK {
 				if after := designVersionCount(t, f, page); after != before {

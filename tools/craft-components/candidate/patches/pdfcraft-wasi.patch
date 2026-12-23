@@ -34,6 +34,18 @@ index d45aad8..d223238 100644
          Some("ui") => ui(&args[1..]),
          #[cfg(feature = "mcp")]
          Some("mcp") => mcp(&args[1..]),
+diff --git a/apps/pdfcraft-web/src/main.rs b/apps/pdfcraft-web/src/main.rs
+index a1fe76c..3e960e9 100644
+--- a/apps/pdfcraft-web/src/main.rs
++++ b/apps/pdfcraft-web/src/main.rs
+@@ -85,6 +85,7 @@ fn main() {
+                         bridge.listen(opens.clone());
+                         app.host_save = Some(bridge.save_fn());
+                         app.host_dirty = Some(bridge.dirty_fn());
++                        app.start_hosted();
+                         bridge.post_ready();
+                     } else if query_param("host").as_deref() == Some("parent") {
+                         eframe::web_sys::console::warn_1(
 diff --git a/crates/cos/src/lib.rs b/crates/cos/src/lib.rs
 index b0abf69..d37f1b2 100644
 --- a/crates/cos/src/lib.rs
@@ -88,3 +100,1207 @@ index 03bbfef..5212fd1 100644
          dirs.push(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/models"));
          dirs
      }
+diff --git a/crates/ui-egui/src/app.rs b/crates/ui-egui/src/app.rs
+index d5ff9df..66e91b4 100644
+--- a/crates/ui-egui/src/app.rs
++++ b/crates/ui-egui/src/app.rs
+@@ -420,6 +420,8 @@ impl PdfCraftApp {
+             screen_mode: Default::default(),
+             screen_mode_before_full_screen: Default::default(),
+             host_save: None,
++            host_document: None,
++            host_opening: false,
+             host_dirty: None,
+             os_events: None,
+             close_guard: None,
+@@ -830,7 +832,7 @@ impl PdfCraftApp {
+         self.watch_files(ctx);
+         if self.host_dirty.is_some() {
+             // An OCR review not yet accepted or rejected is work the page would lose, too.
+-            let dirty = self.work_at_risk();
++            let dirty = if self.hosted() { self.host_document_at_risk() } else { self.work_at_risk() };
+             if let Some(report) = self.host_dirty.as_mut() {
+                 report(dirty);
+             }
+diff --git a/crates/ui-egui/src/app/files.rs b/crates/ui-egui/src/app/files.rs
+index fffd09f..7110b30 100644
+--- a/crates/ui-egui/src/app/files.rs
++++ b/crates/ui-egui/src/app/files.rs
+@@ -108,10 +108,11 @@ impl PdfCraftApp {
+     /// Open a document and make it the active tab. Encrypted files raise the password prompt.
+     pub fn open_bytes(&mut self, ctx: &egui::Context, name: &str, path: Option<String>, bytes: Vec<u8>) -> Result<(), String> {
+         self.startup_superseded = true;
++        self.host_opening = false;
+         self.open_bytes_with_focus(ctx, name, path, bytes, true)
+     }
+ 
+-    pub(super) fn open_bytes_with_focus(
++    pub(crate) fn open_bytes_with_focus(
+         &mut self,
+         ctx: &egui::Context,
+         name: &str,
+@@ -380,6 +381,9 @@ impl PdfCraftApp {
+         activate: bool,
+     ) -> Result<DocId, String> {
+         let id = self.session.commit_open(prepared);
++        if std::mem::take(&mut self.host_opening) {
++            self.host_document = Some(id);
++        }
+         self.password_prompt = None;
+         // A tab opening in front leaves a portfolio's tab, whose file list gives the panel back:
+         // the document a portfolio presents opens with the panels any other would.
+diff --git a/crates/ui-egui/src/app/input.rs b/crates/ui-egui/src/app/input.rs
+index 607fddf..f339797 100644
+--- a/crates/ui-egui/src/app/input.rs
++++ b/crates/ui-egui/src/app/input.rs
+@@ -82,7 +82,12 @@ impl PdfCraftApp {
+         }
+         for (name, bytes) in std::mem::take(&mut self.startup_files) {
+             let activate = !self.startup_superseded;
+-            if let Err(error) = self.open_bytes_with_focus(ctx, &name, None, bytes.to_vec(), activate) {
++            let opened = if self.hosted() {
++                self.open_from_host(ctx, &name, bytes.to_vec())
++            } else {
++                self.open_bytes_with_focus(ctx, &name, None, bytes.to_vec(), activate)
++            };
++            if let Err(error) = opened {
+                 self.notify_fmt("Couldn't open {name}: {e}", &[("name", &name), ("e", &error)]);
+             }
+         }
+@@ -99,6 +104,10 @@ impl PdfCraftApp {
+     /// Opens one dropped file, from the window or from the OS's file intake: by its path when it has one, else from
+     /// its bytes under `name`.
+     fn open_dropped_file(&mut self, ctx: &egui::Context, name: String, path: Option<std::path::PathBuf>, bytes: Option<std::sync::Arc<[u8]>>) {
++        if self.hosted() {
++            self.notify(crate::hosted::ADD_FILE_FIRST.to_string());
++            return;
++        }
+         #[cfg(not(target_arch = "wasm32"))]
+         if let Some(path) = &path {
+             self.open_path(&path.to_string_lossy());
+diff --git a/crates/ui-egui/src/chrome.rs b/crates/ui-egui/src/chrome.rs
+index babb1ef..fcdce1a 100644
+--- a/crates/ui-egui/src/chrome.rs
++++ b/crates/ui-egui/src/chrome.rs
+@@ -97,9 +97,16 @@ fn title_bar(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
+     };
+     // The button names the choice it shows; a click steps to the next one.
+     let theme_label = format!("{}: {theme_label}", tl!("Display theme"));
++    let hosted = app.hosted();
+     let out = TitleBar::new()
+         .trailing(|ui, _| {
+-            Button::command("help.discord").label("Discord").icon(IconId::new("messages-square")).tooltip(tl!("Join the ArtCraft Discord")).show(ui);
++            if !hosted {
++                Button::command("help.discord")
++                    .label("Discord")
++                    .icon(IconId::new("messages-square"))
++                    .tooltip(tl!("Join the ArtCraft Discord"))
++                    .show(ui);
++            }
+             IconButton::command(IconId::new("circle-help"), "help.shortcuts").show(ui);
+             let theme_button = IconButton::command(IconId::new(theme_icon), ThemeChoice::NextMode.command()).label(theme_label.clone()).show(ui);
+             let opener = theme_button.response().clone();
+@@ -111,7 +118,7 @@ fn title_bar(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
+         })
+         .show(ui, |ui, _| {
+             let home = app.active.is_none() && !app.combine_showing();
+-            if IconButton::new(IconId::new(HOME_ICON)).label(tl!("Home")).selected(home).show(ui).clicked() {
++            if !hosted && IconButton::new(IconId::new(HOME_ICON)).label(tl!("Home")).selected(home).show(ui).clicked() {
+                 app.active = None;
+                 app.combine_tab.focused = false;
+             }
+diff --git a/crates/ui-egui/src/chrome/doc_tabs.rs b/crates/ui-egui/src/chrome/doc_tabs.rs
+index 79c4d67..2e8907e 100644
+--- a/crates/ui-egui/src/chrome/doc_tabs.rs
++++ b/crates/ui-egui/src/chrome/doc_tabs.rs
+@@ -97,7 +97,7 @@ pub(crate) fn strip(app: &mut PdfCraftApp, ui: &mut egui::Ui, place: Place) {
+         })
+     };
+ 
+-    let shown = show_strip_row(ui, place, entries.len(), make_strip, show_strip);
++    let shown = show_strip_row(ui, place, entries.len(), !app.hosted(), make_strip, show_strip);
+     let Ok(output) = shown else { return };
+     let group_rects = paint_group_overlays(app, ui, &output.tab_rects);
+     let response = output.response.response.clone();
+@@ -148,7 +148,7 @@ fn build_strip_entries(app: &mut PdfCraftApp, ui: &egui::Ui, place: Place) -> (V
+             key: StripTab::View(view.pane.key),
+             label: name,
+             modified: doc.dirty,
+-            closable: !view.pinned,
++            closable: !view.pinned && !app.host_keeps(index),
+             tooltip,
+             icon: view.pinned.then(|| IconId::new("pin")),
+         });
+@@ -180,6 +180,7 @@ fn show_strip_row<'a>(
+     ui: &mut egui::Ui,
+     place: Place,
+     item_count: usize,
++    offers_open: bool,
+     mut make_strip: impl FnMut() -> TabStrip<'a, StripTab>,
+     mut show_strip: impl FnMut(&mut egui::Ui, TabStrip<'a, StripTab>) -> TabStripOutput<StripTab>,
+ ) -> Result<TabStripOutput<StripTab>, egui::Response> {
+@@ -219,6 +220,9 @@ fn show_strip_row<'a>(
+         };
+         let builder = egui::UiBuilder::new().max_rect(room).layout(layout);
+         let shown_open = ui.scope_builder(builder, |ui| {
++            if !offers_open {
++                return ui.allocate_exact_size(egui::Vec2::ZERO, egui::Sense::hover()).0;
++            }
+             Button::command("file.open").variant(craft::theme::Variant::GHOST).icon(IconId::new("plus")).show(ui).response.rect
+         });
+         let drawn = shown_open.response.rect.width();
+diff --git a/crates/ui-egui/src/chrome/mode_bar.rs b/crates/ui-egui/src/chrome/mode_bar.rs
+index c22a375..91a455a 100644
+--- a/crates/ui-egui/src/chrome/mode_bar.rs
++++ b/crates/ui-egui/src/chrome/mode_bar.rs
+@@ -108,7 +108,7 @@ pub(super) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
+ /// that are not commands of their own.
+ fn palette_entries(app: &PdfCraftApp, ctx: &egui::Context) -> Vec<HelpEntry> {
+     let mut entries = app.menu_bar(ctx).help_entries(crate::menus::shell_target(ctx), &crate::menus::layout_options());
+-    for group in TOOL_GROUPS {
++    for group in TOOL_GROUPS.iter().filter(|group| !app.host_hides_group(group.id)) {
+         if group.availability == Availability::Ready {
+             let select = CommandRef::with_params("tool.group", serde_json::json!({ "group": group.id }));
+             entries.push(HelpEntry::new(select, tl!(group.label)).with_path([tl!("Tool")]));
+diff --git a/crates/ui-egui/src/commands.rs b/crates/ui-egui/src/commands.rs
+index 76729bd..088531e 100644
+--- a/crates/ui-egui/src/commands.rs
++++ b/crates/ui-egui/src/commands.rs
+@@ -282,6 +282,9 @@ impl PdfCraftApp {
+     /// Whether a registered command can run now. The engine judges the document (security,
+     /// contents, undo history); view state it can't see is checked here.
+     pub(crate) fn command_enabled(&self, spec: &CommandSpec) -> bool {
++        if self.host_blocks(spec.id) {
++            return false;
++        }
+         // Undo and Redo act on the Combine files list while its tab shows.
+         if self.combine_showing() && matches!(spec.needs, commands::Needs::Undo | commands::Needs::Redo) {
+             return self.combine_can_undo(spec.needs == commands::Needs::Undo);
+@@ -334,6 +337,9 @@ impl PdfCraftApp {
+ 
+     /// Why the command can't run right now, for the user.
+     fn disabled_reason(&self, spec: &CommandSpec) -> String {
++        if self.host_blocks(spec.id) {
++            return crate::hosted::ADD_FILE_FIRST.to_string();
++        }
+         match spec.needs {
+             commands::Needs::Undo => tl!("Nothing to undo").to_string(),
+             commands::Needs::Redo => tl!("Nothing to redo").to_string(),
+@@ -792,7 +798,9 @@ impl PdfCraftApp {
+             "edit.edit_text" => {
+                 self.quick_tool = crate::QuickTool::EditText;
+                 self.left = crate::LeftPanel::Tool("edit");
+-                self.reveal_tools();
++                if !self.hosted() {
++                    self.reveal_tools();
++                }
+                 self.notify_tr("Click text or an image to edit it");
+             }
+             "edit.advanced_search" => {
+@@ -807,7 +815,9 @@ impl PdfCraftApp {
+             "edit.text" => {
+                 self.quick_tool = crate::QuickTool::AddText;
+                 self.left = crate::LeftPanel::Tool("edit");
+-                self.reveal_tools();
++                if !self.hosted() {
++                    self.reveal_tools();
++                }
+             }
+             "edit.image" => self.add_image_dialog(),
+             "edit.link" => {
+diff --git a/crates/ui-egui/src/commands/catalog.rs b/crates/ui-egui/src/commands/catalog.rs
+index d646a5d..2858647 100644
+--- a/crates/ui-egui/src/commands/catalog.rs
++++ b/crates/ui-egui/src/commands/catalog.rs
+@@ -191,6 +191,10 @@ fn has_content(app: &PdfCraftApp, panel: crate::RightPanel) -> bool {
+ 
+ /// Whether a command can run now.
+ fn enabled(app: &PdfCraftApp, ctx: &egui::Context, command: &CommandRef) -> bool {
++    // No menu lists these; their keys still run and say where files are added (`disabled_reason`).
++    if app.host_blocks(&command.id) {
++        return command.id != "file.close";
++    }
+     let view = app.active.and_then(|i| app.views.get(i));
+     let organize = view.is_some_and(|v| v.organize);
+     let has_doc = view.is_some();
+diff --git a/crates/ui-egui/src/dialogs/about.rs b/crates/ui-egui/src/dialogs/about.rs
+index 5299221..97d73b1 100644
+--- a/crates/ui-egui/src/dialogs/about.rs
++++ b/crates/ui-egui/src/dialogs/about.rs
+@@ -13,7 +13,7 @@ const LOGO: &[u8] = include_bytes!("../../../../docs/brand/artcraft-logo.svg");
+ const LOGO_WHITE: &[u8] = include_bytes!("../../../../docs/brand/artcraft-logo-white.svg");
+ 
+ /// What the About tab shows: PdfCraft's name, blurb and version, the ArtCraft brand, and the community links.
+-fn info() -> AboutInfo {
++fn info(hosted: bool) -> AboutInfo {
+     let info = AboutInfo::new(
+         "PdfCraft",
+         tl!("A clean-room, open-source PDF application written in Rust. MIT OR Apache-2.0."),
+@@ -22,7 +22,7 @@ fn info() -> AboutInfo {
+     .mark(AboutImage::svg("ArtCraft", MARK))
+     .part_of(AboutImage::svg("ArtCraft", LOGO).dark(LOGO_WHITE))
+     .built_with("Rendering: hayro (bootstrap) · UI: egui · Icons: Lucide (ISC) · Fonts: Inter, JetBrains Mono, Dancing Script (OFL)");
+-    info.links(pdfcraft_engine::links::LINKS.iter().enumerate().map(|(i, l)| {
++    info.links(pdfcraft_engine::links::LINKS.iter().filter(|_| !hosted).enumerate().map(|(i, l)| {
+         let label = if i == 0 { tl!("Join our Discord") } else { tl!(l.label) };
+         AboutLink::new(label.to_string(), l.url).icon(IconId::new(l.icon))
+     }))
+@@ -31,7 +31,7 @@ fn info() -> AboutInfo {
+ impl PdfCraftApp {
+     /// Opens the About window on `tab` (Help ▸ About, `help.about`).
+     pub(crate) fn open_about(&mut self, tab: AboutTab) {
+-        crate::dialogs::host::open(self, HostedAbout::new(info(), crate::credits_data::credits()).tab(tab));
++        crate::dialogs::host::open(self, HostedAbout::new(info(self.hosted()), crate::credits_data::credits()).tab(tab));
+     }
+ 
+     /// Opens the link the user activated in the About window, the way the `help.*` link commands do.
+@@ -47,7 +47,7 @@ impl PdfCraftApp {
+ mod tests {
+     #[test]
+     fn about_community_links_keep_their_icons_and_destinations() {
+-        let info = super::info();
++        let info = super::info(false);
+         assert_eq!(info.links.len(), pdfcraft_engine::links::LINKS.len());
+         for (shown, expected) in info.links.iter().zip(pdfcraft_engine::links::LINKS) {
+             assert_eq!(shown.url, expected.url);
+diff --git a/crates/ui-egui/src/editing/close.rs b/crates/ui-egui/src/editing/close.rs
+index 828a10d..6a473ef 100644
+--- a/crates/ui-egui/src/editing/close.rs
++++ b/crates/ui-egui/src/editing/close.rs
+@@ -17,6 +17,9 @@ impl PdfCraftApp {
+     /// Close a tab, asking first if it has unsaved changes. A document under OCR review stays
+     /// open until the review is accepted or rejected.
+     pub fn request_close_tab(&mut self, ctx: &egui::Context, index: usize) {
++        if self.host_keeps(index) {
++            return;
++        }
+         if self.hold_close_for_ocr_review(index) {
+             return;
+         }
+@@ -80,7 +83,7 @@ impl PdfCraftApp {
+     }
+ 
+     /// The tab of the document whose OCR review is still open, if any.
+-    fn ocr_review_index(&self) -> Option<usize> {
++    pub(crate) fn ocr_review_index(&self) -> Option<usize> {
+         self.views.iter().position(|v| self.ocr_verify.holds_reading_of(v.id))
+     }
+ 
+diff --git a/crates/ui-egui/src/editing/save.rs b/crates/ui-egui/src/editing/save.rs
+index ccf5d40..ad8f881 100644
+--- a/crates/ui-egui/src/editing/save.rs
++++ b/crates/ui-egui/src/editing/save.rs
+@@ -149,17 +149,19 @@ impl PdfCraftApp {
+         // After Apply redactions, Save asks where and proposes the name with `_Redacted`.
+         let redacted = self.views.get(index).is_some_and(|v| v.redactions_applied > 0);
+         let not_delivered = self.views.get(index).is_some_and(|v| v.redactions_applied > v.redactions_downloaded);
+-        let name = if redacted { pdfcraft_engine::redacted_file_name(&name) } else { name };
++        // The page keeps every version of its document, so a plain save is its next version here too.
++        let next_version = self.hosted() && self.host_document == Some(id) && target == SaveTarget::InPlace;
++        let name = if redacted && !next_version { pdfcraft_engine::redacted_file_name(&name) } else { name };
+         // Undo past a saved Apply redactions brings back content that the file on disk has
+         // redacted: ask where instead of writing it over that file.
+         let unredacted = self.views.get(index).is_some_and(restores_saved_redactions);
+         // The restored content is not a redacted copy: propose the name without `_Redacted`, so
+         // the dialog's default is not the redacted file.
+-        let name = if unredacted && !redacted { unredacted_file_name(&name) } else { name };
++        let name = if unredacted && !redacted && !next_version { unredacted_file_name(&name) } else { name };
+         // A path read back from a recovery sidecar is not written until a save confirms it:
+         // anyone who can write the recovery folder can name any file there (#3923). An email
+         // attachment's temporary copy asks too: that is the flow's own rule.
+-        let target = if not_delivered || unredacted || self.recovered_paths.contains(&id) { SaveTarget::As } else { target };
++        let target = if !next_version && (not_delivered || unredacted || self.recovered_paths.contains(&id)) { SaveTarget::As } else { target };
+         let pending = PendingSave {
+             key: id,
+             after: Some(Box::new(after)),
+@@ -265,6 +267,13 @@ impl PdfCraftApp {
+     #[cfg(any(target_arch = "wasm32", test))]
+     pub(super) fn save_to_host(&mut self, ctx: &egui::Context, id: DocId, name: &str, target: SaveTarget) -> Option<bool> {
+         self.host_save.as_ref()?;
++        // Only the page's own document becomes its next version. Any other is a separate file, and so
++        // is a copy of the page's document, which keeps its unsaved changes.
++        let target = match (self.host_document == Some(id), target) {
++            (true, SaveTarget::As) => SaveTarget::Copy,
++            (false, SaveTarget::InPlace) => SaveTarget::As,
++            (_, target) => target,
++        };
+         let Some((_, bytes)) = self.document_bytes(ctx, id, target, None) else { return Some(false) };
+         let result = self.host_save.as_ref()?(name, &bytes, target != SaveTarget::InPlace);
+         match result {
+diff --git a/crates/ui-egui/src/editing/tests.rs b/crates/ui-egui/src/editing/tests.rs
+index 97446c2..c4ec27e 100644
+--- a/crates/ui-egui/src/editing/tests.rs
++++ b/crates/ui-egui/src/editing/tests.rs
+@@ -77,6 +77,42 @@ fn page_pdf(page: &str) -> Vec<u8> {
+     out
+ }
+ 
++/// Only the document the page handed over is saved as its next version: a document PdfCraft made, or an
++/// earlier one left open, goes out as a separate file, and so does a copy of the page's document.
++#[test]
++fn host_save_versions_only_the_page_document() {
++    use std::sync::Mutex;
++    let mut app = crate::PdfCraftApp::for_unit_tests();
++    let ctx = egui::Context::default();
++    let sent = Arc::new(Mutex::new(Vec::<bool>::new()));
++    let sink = sent.clone();
++    app.host_save = Some(Box::new(move |_, _, separate| {
++        sink.lock().unwrap().push(separate);
++        Ok(())
++    }));
++    app.start_hosted();
++    app.open_from_host(&ctx, "page.pdf", one_page_pdf()).unwrap();
++    let page = app.views[0].id;
++    assert!(app.host_keeps(0), "the page's document stays open");
++    app.open_new_document("Extracted.pdf", Arc::new(one_page_pdf())).unwrap();
++    let made = app.views[1].id;
++    assert!(app.work_at_risk() && !app.host_document_at_risk(), "another tab's work is not the page's");
++    assert_eq!(app.save_to_host(&ctx, made, "Extracted.pdf", SaveTarget::InPlace), Some(true));
++    app.apply_edit(&ctx, pdfcraft_engine::Edit::RotatePages { pages: vec![0], degrees: 90 });
++    app.active = Some(0);
++    app.apply_edit(&ctx, pdfcraft_engine::Edit::RotatePages { pages: vec![0], degrees: 90 });
++    assert_eq!(app.save_to_host(&ctx, page, "page.pdf", SaveTarget::As), Some(true));
++    assert!(app.session.get(page).unwrap().dirty, "a copy leaves the page's document unsaved");
++    assert_eq!(app.save_to_host(&ctx, page, "page.pdf", SaveTarget::InPlace), Some(true));
++    assert_eq!(*sent.lock().unwrap(), [true, true, false]);
++    for id in ["file.open", "file.open_recent", "create.blank", "page.combine", "file.close", "help.discord"] {
++        assert!(app.host_blocks(id), "{id}");
++    }
++    app.open_from_host(&ctx, "page.pdf", one_page_pdf()).unwrap();
++    assert!(app.session.get(page).is_none(), "the page's next version takes the place of the saved one");
++    assert_eq!(app.active_ids().map(|(_, id)| Some(id)), Some(app.host_document));
++}
++
+ /// #9005: a pathless host document sends the changed PDF to the page and keeps no invented path.
+ #[test]
+ fn host_save_delivers_pathless_document_and_preserves_failures() {
+@@ -97,6 +133,7 @@ fn host_save_delivers_pathless_document_and_preserves_failures() {
+         sink.lock().unwrap().push((name.to_owned(), bytes.to_vec(), as_copy));
+         Ok(())
+     }));
++    app.host_document = Some(id);
+     assert_eq!(app.save_to_host(&ctx, id, "sample.pdf", SaveTarget::InPlace), Some(true));
+     assert!(!app.session.get(id).unwrap().dirty);
+     assert!(app.session.get(id).unwrap().path.is_none(), "host delivery does not create a filesystem path");
+diff --git a/crates/ui-egui/src/hosted.rs b/crates/ui-egui/src/hosted.rs
+new file mode 100644
+index 00000000..c82f07bd
+--- /dev/null
++++ b/crates/ui-egui/src/hosted.rs
+@@ -0,0 +1,88 @@
++//! PdfCraft inside a page that owns the document ([`crate::HostSaveFn`]): the page hands one document
++//! over and stores its versions, so everything that opens, creates or closes documents belongs to the
++//! page. A document PdfCraft makes itself (extracted pages, a comment summary) opens in its own tab
++//! and is delivered as a separate file, never as a version of the page's document.
++
++use crate::PdfCraftApp;
++
++/// Shown when the user tries to bring another file in.
++pub(crate) const ADD_FILE_FIRST: &str = "Add this file to Crewship to open it. Your document was not changed.";
++
++/// Commands that open, create or combine documents, or lead out of the page.
++const BLOCKED: &[&str] = &[
++    "file.open",
++    "file.open_recent",
++    "file.clear_recent",
++    "file.pin_folder",
++    "file.close_all",
++    "page.combine",
++    "help.app_page",
++    "help.github",
++    "help.website",
++    "help.discord",
++    "help.check_updates",
++];
++
++/// Whether command `id` does nothing in this build: a browser has no picker for images yet, so nothing
++/// offers it there.
++pub(crate) fn missing_on_web(id: &str) -> bool {
++    cfg!(target_arch = "wasm32") && id == "edit.image"
++}
++
++impl PdfCraftApp {
++    /// Whether a page holds the document and stores its versions.
++    pub(crate) fn hosted(&self) -> bool {
++        self.host_save.is_some()
++    }
++
++    /// The layout a page starts with: the document alone. The tools and the side panels open when the
++    /// user asks for them, so picking a tool never moves the page under the pointer.
++    pub fn start_hosted(&mut self) {
++        self.comments_panel_closed = true;
++        self.right_panel_closed = true;
++        self.set_left_open(false);
++    }
++
++    /// Whether the page, not PdfCraft, does what command `id` does.
++    pub(crate) fn host_blocks(&self, id: &str) -> bool {
++        self.hosted()
++            && (BLOCKED.contains(&id) || id.starts_with("create.") || id == "file.close" && self.active.is_none_or(|index| self.host_keeps(index)))
++    }
++
++    /// Whether the tool group `id` only opens or creates documents.
++    pub(crate) fn host_hides_group(&self, id: &str) -> bool {
++        self.hosted() && matches!(id, "create" | "combine")
++    }
++
++    /// Whether tab `index` is the last one of the page's document, which stays open.
++    pub(crate) fn host_keeps(&self, index: usize) -> bool {
++        self.hosted() && self.views.get(index).is_some_and(|view| Some(view.id) == self.host_document) && !self.has_twin(index)
++    }
++
++    /// Whether the page's document has work the page has not stored. Another tab's unsaved work is asked
++    /// about when that tab closes; reported here, it would hold back the page's own document.
++    pub(crate) fn host_document_at_risk(&self) -> bool {
++        let own = |index: usize| self.views.get(index).is_some_and(|view| Some(view.id) == self.host_document);
++        (0..self.views.len()).any(|index| own(index) && self.has_unsaved_work(index)) || self.ocr_review_index().is_some_and(own)
++    }
++
++    /// Opens a document the page handed over: always in front, in place of the version it sent before
++    /// unless that one has unsaved changes.
++    pub(crate) fn open_from_host(&mut self, ctx: &egui::Context, name: &str, bytes: Vec<u8>) -> Result<(), String> {
++        let before = self.host_document;
++        self.host_opening = true;
++        let opened = self.open_bytes_with_focus(ctx, name, None, bytes, true);
++        // A protected document waits for its password (`retry_inline`) and is the page's once it opens.
++        if self.password_prompt.is_none() {
++            self.host_opening = false;
++        }
++        if let Some(old) = before.filter(|old| self.host_document != Some(*old))
++            && self.session.get(old).is_some_and(|doc| !doc.dirty)
++        {
++            while let Some(index) = self.views.iter().position(|view| view.id == old) {
++                self.close_tab(index);
++            }
++        }
++        opened
++    }
++}
+diff --git a/crates/ui-egui/src/lib.rs b/crates/ui-egui/src/lib.rs
+index 8a35f51..c24ae37 100644
+--- a/crates/ui-egui/src/lib.rs
++++ b/crates/ui-egui/src/lib.rs
+@@ -94,6 +94,7 @@ pub(crate) mod credits_data;
+ pub mod fonts;
+ mod frame_guard;
+ mod hooks;
++mod hosted;
+ pub(crate) mod icons;
+ pub(crate) mod notices;
+ mod persist;
+@@ -542,6 +543,10 @@ pub struct PdfCraftApp {
+     screen_mode_before_full_screen: craft::ui::shell::ScreenMode,
+     /// Saves documents through a connected embedding page instead of the browser picker.
+     pub host_save: Option<HostSaveFn>,
++    /// The document the embedding page handed over last: the only one saved as its next version.
++    pub(crate) host_document: Option<DocId>,
++    /// The document opening now (or waiting for its password) came from the embedding page.
++    pub(crate) host_opening: bool,
+     /// Reports unsaved work, or an open OCR review, to the embedding page (web, see [`HostDirtyFn`]).
+     pub host_dirty: Option<HostDirtyFn>,
+     /// Requests from the operating system, polled at the start of every frame's logic (macOS Apple
+diff --git a/crates/ui-egui/src/menus.rs b/crates/ui-egui/src/menus.rs
+index 45b2f02e..b4cf3337 100644
+--- a/crates/ui-egui/src/menus.rs
++++ b/crates/ui-egui/src/menus.rs
+@@ -327,6 +327,7 @@ impl PdfCraftApp {
+         let mut used: Vec<&str> = Vec::new();
+         let list = |ids: &[&'static str], used: &mut Vec<&'static str>| -> Vec<Node> {
+             ids.iter()
++                .filter(|id| !self.host_blocks(id) && !crate::hosted::missing_on_web(id))
+                 .map(|&id| {
+                     if id == SEP {
+                         return Node::Separator;
+@@ -477,7 +478,7 @@ impl PdfCraftApp {
+     fn tools_menu(&self, used: &[&str], mac: bool) -> Vec<Node> {
+         TOOL_GROUPS
+             .iter()
+-            .filter(|g| g.availability == Availability::Ready)
++            .filter(|g| g.availability == Availability::Ready && !self.host_hides_group(g.id))
+             .map(|group| {
+                 let mut nodes = Vec::new();
+                 let mut seen: Vec<&str> = Vec::new();
+@@ -486,7 +487,12 @@ impl PdfCraftApp {
+                     for tool in section.items.iter().filter(|t| t.availability == Availability::Ready) {
+                         let actions: &[&'static str] = if tool.actions.is_empty() { std::slice::from_ref(&tool.command) } else { tool.actions };
+                         for &id in actions {
+-                            if commands::command(id).is_none() || used.contains(&id) || seen.contains(&id) {
++                            if commands::command(id).is_none()
++                                || self.host_blocks(id)
++                                || crate::hosted::missing_on_web(id)
++                                || used.contains(&id)
++                                || seen.contains(&id)
++                            {
+                                 continue;
+                             }
+                             seen.push(id);
+diff --git a/crates/ui-egui/src/panels/all_tools_ui.rs b/crates/ui-egui/src/panels/all_tools_ui.rs
+index 3b464f2..abf4b2f 100644
+--- a/crates/ui-egui/src/panels/all_tools_ui.rs
++++ b/crates/ui-egui/src/panels/all_tools_ui.rs
+@@ -98,7 +98,14 @@ pub fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
+             let mut spans = Vec::new();
+             for category in TOOL_CATEGORIES {
+                 let start = shown.len();
+-                shown.extend(category.groups.iter().filter_map(|id| catalog::group(id)).filter_map(|g| matches(&matcher, g).map(|m| (g, m))));
++                shown.extend(
++                    category
++                        .groups
++                        .iter()
++                        .filter_map(|id| catalog::group(id))
++                        .filter(|g| !app.host_hides_group(g.id))
++                        .filter_map(|g| matches(&matcher, g).map(|m| (g, m))),
++                );
+                 if shown.len() > start {
+                     spans.push((start, shown.len() - start, tl!(category.label).to_owned()));
+                 }
+diff --git a/crates/ui-egui/src/panels/side_panels.rs b/crates/ui-egui/src/panels/side_panels.rs
+index adc2a59..2d811e6 100644
+--- a/crates/ui-egui/src/panels/side_panels.rs
++++ b/crates/ui-egui/src/panels/side_panels.rs
+@@ -670,10 +670,19 @@ pub fn dock(app: &mut PdfCraftApp, ui: &mut Ui) {
+     app.dock_specs = specs;
+     app.dock_shown = shown;
+     let before = right_of(&app.dock);
++    let hosted = app.hosted();
+     let actions: Vec<_> = output.actions.into_iter().chain(output.requested).collect();
+     if !actions.is_empty() {
+         let dock = Arc::make_mut(&mut app.dock);
+         for action in actions {
++            // In a page, closing the panel in front closes the side panels, not just its tab with the
++            // next one taking its place.
++            let action = match action {
++                Action::Close { panel, .. } if hosted && panel.side().is_some() && dock.layout().panel_state(&panel) == PanelState::Front => {
++                    Action::set_iconic(panel, true)
++                }
++                other => other,
++            };
+             // The area drops what the workspace refuses; one refused here is stale, not the user's mistake.
+             drop(dock.apply(action, false, permissions));
+         }
+diff --git a/crates/ui-egui/src/panels/tools.rs b/crates/ui-egui/src/panels/tools.rs
+index 8943e432..d320cdc9 100644
+--- a/crates/ui-egui/src/panels/tools.rs
++++ b/crates/ui-egui/src/panels/tools.rs
+@@ -127,7 +127,7 @@ fn all_tools(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
+ }
+ 
+ fn all_tools_body(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
+-    let shown = visible_tools(app.all_tools_expanded);
++    let shown: Vec<&'static ToolGroup> = visible_tools(app.all_tools_expanded).iter().filter(|g| !app.host_hides_group(g.id)).collect();
+     let pins: Vec<bool> = shown.iter().map(|g| app.is_tool_pinned(g.id)).collect();
+     let out = List::<usize>::new(tl!("All tools").to_owned())
+         .natural_height(true)
+@@ -135,18 +135,18 @@ fn all_tools_body(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
+         .activate(ActivateOn::Click)
+         .selection(Bind::given(Selection::default()))
+         .show_items(ui, &Rows(shown.len()), &mut |at, _| match (shown.get(*at), pins.get(*at)) {
+-            (Some(g), Some(pinned)) => tool_row(g, *pinned),
++            (Some(&g), Some(pinned)) => tool_row(g, *pinned),
+             _ => ListRow::spacer(),
+         });
+     for event in out.events {
+         match event {
+             CollectionEvent::Activate(at) => {
+-                if let Some(g) = TOOL_GROUPS.get(at) {
++                if let Some(&g) = shown.get(at) {
+                     app.select_tool(ui.ctx(), g.id);
+                 }
+             }
+             CollectionEvent::Item(at, RowEvent::Trailing { part, .. }) if part == PIN => {
+-                if let Some(g) = TOOL_GROUPS.get(at) {
++                if let Some(&g) = shown.get(at) {
+                     app.toggle_pin_tool(g.id);
+                 }
+             }
+@@ -284,27 +284,30 @@ pub(crate) fn has_footer(app: &PdfCraftApp) -> bool {
+     app.left == LeftPanel::Tool("redact") && !(app.active.is_some() && crate::organize_panel::showing(app))
+ }
+ 
+-/// The Tools panel's pinned footer: Redact a PDF's mark count, Clear all and Redact all, in view while the body
+-/// scrolls, as production pinned them.
++/// The Tools panel's pinned footer: Redact a PDF's mark count, Redact all and Clear all, in view while the body
++/// scrolls, as production pinned them. They stand one under another: in a row the narrow panel cut Redact all
++/// down to "…" right beside Clear all.
+ pub(crate) fn footer(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
+     if !has_footer(app) {
+         return;
+     }
+     let marks = app.active_ids().and_then(|(_, id)| app.session.get(id)).map_or(0, |d| d.redaction_marks());
+-    if marks > 0 {
+-        caption_row(
+-            ui,
+-            &if marks == 1 { crate::i18n::fmt(tl!("1 mark"), &[]) } else { crate::i18n::fmt(tl!("{n} marks"), &[("n", &marks.to_string())]) },
+-            false,
+-        );
+-    }
+     let mut run = None;
+-    if Button::new(tl!("Clear all").to_owned()).enabled(marks > 0).show(ui).clicked() {
+-        run = Some("redact.clear");
+-    }
+-    if Button::new(tl!("Redact all").to_owned()).enabled(marks > 0).show(ui).clicked() {
+-        run = Some("redact.apply");
+-    }
++    Stack::new().fill_width().show(ui, |ui, _| {
++        if marks > 0 {
++            caption_row(
++                ui,
++                &if marks == 1 { crate::i18n::fmt(tl!("1 mark"), &[]) } else { crate::i18n::fmt(tl!("{n} marks"), &[("n", &marks.to_string())]) },
++                false,
++            );
++        }
++        if Button::new(tl!("Redact all").to_owned()).enabled(marks > 0).show(ui).clicked() {
++            run = Some("redact.apply");
++        }
++        if Button::new(tl!("Clear all").to_owned()).variant(craft::theme::Variant::GHOST).enabled(marks > 0).show(ui).clicked() {
++            run = Some("redact.clear");
++        }
++    });
+     if let Some(cmd) = run {
+         app.run_command(ui.ctx(), cmd);
+     }
+diff --git a/crates/ui-egui/src/panes.rs b/crates/ui-egui/src/panes.rs
+index 4a817f1..281802e 100644
+--- a/crates/ui-egui/src/panes.rs
++++ b/crates/ui-egui/src/panes.rs
+@@ -527,6 +527,8 @@ pub(crate) fn page_area(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
+ fn main_pane(app: &mut PdfCraftApp, main: Option<usize>, ui: &mut egui::Ui) {
+     match main {
+         None if app.combine_showing() => crate::combine_ui::page(app, ui),
++        // The page's document is on its way: nothing to offer meanwhile.
++        None if app.hosted() => {}
+         None => crate::home::show(app, ui),
+         Some(index) => match crate::compare_ui::side_by_side(app, index) {
+             Some((old, new)) => crate::compare_ui::compare_area(app, old, new, ui),
+diff --git a/crates/ui-egui/src/tab_group.rs b/crates/ui-egui/src/tab_group.rs
+index a09c983..067761f 100644
+--- a/crates/ui-egui/src/tab_group.rs
++++ b/crates/ui-egui/src/tab_group.rs
+@@ -191,7 +191,8 @@ impl PdfCraftApp {
+ 
+     /// Close tabs identified by `keys`: clean tabs go through `request_close_tab`, and
+     /// dirty tabs are queued in strip order for `begin_close`.
+-    fn close_tab_keys(&mut self, ctx: &egui::Context, keys: Vec<u64>) {
++    fn close_tab_keys(&mut self, ctx: &egui::Context, mut keys: Vec<u64>) {
++        keys.retain(|&key| !self.tab_with_key(key).is_some_and(|index| self.host_keeps(index)));
+         for &key in keys.iter().rev() {
+             let Some(i) = self.tab_with_key(key) else { continue };
+             if !self.asks_before_closing(i) {
+diff --git a/crates/engine/src/session/editing.rs b/crates/engine/src/session/editing.rs
+index 01d7754e..deede540 100644
+--- a/crates/engine/src/session/editing.rs
++++ b/crates/engine/src/session/editing.rs
+@@ -36,11 +36,75 @@ fn prepare_ocr_text_edit(editor: &mut crate::history::Editor, info: &pdfcraft_re
+     })
+ }
+ 
+-/// Whether the edit, or any edit inside a batch, deletes pages.
+-fn deletes_pages(edit: &Edit) -> bool {
++/// Whether the edit, and each edit inside a batch, only adds to the document or arranges its pages.
++/// Any other edit may remove or replace something the user expects to be gone from the saved file.
++fn keeps_content(edit: &Edit) -> bool {
+     match edit {
+-        Edit::DeletePages { .. } => true,
+-        Edit::Batch { edits, .. } => edits.iter().any(deletes_pages),
++        Edit::RotatePages { .. }
++        | Edit::MovePages { .. }
++        | Edit::ReversePages { .. }
++        | Edit::InsertBlankPage { .. }
++        | Edit::DuplicatePages { .. }
++        | Edit::NumberPages { .. }
++        | Edit::AddBookmark { .. }
++        | Edit::AddMeasurement(_)
++        | Edit::AddAnnotation(_)
++        | Edit::ReplyToAnnotation { .. }
++        | Edit::AddField { .. } => true,
++        Edit::Batch { edits, .. } => edits.iter().all(keeps_content),
++        _ => false,
++    }
++}
++
++/// Whether the edit, or any edit inside a batch, replaces or removes something the saved file holds.
++/// A signed file is only ever appended to, so that would stay readable in its bytes. Comments not
++/// saved yet, and entries with nothing in them, are not in the file and stay editable. Filling in a
++/// form field is what a signed form is for and is never counted here.
++fn removes_saved(edit: &Edit, doc: &pdfcraft_cos::Document) -> bool {
++    let saved_comment = |page: usize, index: usize| -> Option<std::sync::Arc<pdfcraft_cos::Object>> {
++        let page = *pdfcraft_annot::page_refs(doc).ok()?.get(page)?;
++        let list = doc.resolve(doc.get(page).as_dict()?.get(b"Annots")?);
++        let entry = list.as_array()?.get(index)?;
++        let stored = match entry.as_ref() {
++            Some(r) => matches!(doc.xref_entry(r.num), Some(pdfcraft_cos::XrefEntry::InFile { .. } | pdfcraft_cos::XrefEntry::InStream { .. })),
++            // Written inside the page itself, as only a file opened with it has.
++            None => true,
++        };
++        stored.then(|| doc.resolve(entry))
++    };
++    match edit {
++        Edit::SetInfo { key, .. } => pdfcraft_organize::info(doc, key).is_some(),
++        Edit::DeleteAnnotation { page, index } | Edit::EraseInk { page, index, .. } => saved_comment(*page, *index).is_some(),
++        Edit::SetAnnotationContents { page, index, .. } => saved_comment(*page, *index).is_some_and(|comment| {
++            let text = comment.as_dict().and_then(|d| d.get(b"Contents")).map(|text| doc.resolve(text));
++            text.is_some_and(|text| text.as_string().is_some_and(|text| !text.to_text().is_empty()))
++        }),
++        Edit::ImportBookmarks { replace, .. }
++        | Edit::AddHeaderFooter { replace, .. }
++        | Edit::AddWatermark { replace, .. }
++        | Edit::AddBackground { replace, .. } => *replace,
++        Edit::DeletePages { .. }
++        | Edit::ReplacePages { .. }
++        | Edit::RenameBookmark { .. }
++        | Edit::DeleteBookmark { .. }
++        | Edit::DeleteField { .. }
++        | Edit::DeleteWidget { .. }
++        | Edit::ResetForm { .. }
++        | Edit::DeleteAttachment { .. }
++        | Edit::EditAttachmentDescription { .. }
++        | Edit::EnhanceScan { .. }
++        | Edit::EditTextLine { .. }
++        | Edit::EditTextBlock { .. }
++        | Edit::EditPageImage { .. }
++        | Edit::DeleteObjects { .. }
++        | Edit::RemoveMarks { .. }
++        | Edit::UpdateContent { .. }
++        | Edit::DeleteContent { .. }
++        | Edit::ReplaceImage { .. }
++        | Edit::SetLink { .. }
++        | Edit::DeleteLink { .. }
++        | Edit::RemoveLinks { .. } => true,
++        Edit::Batch { edits, .. } => edits.iter().any(|edit| removes_saved(edit, doc)),
+         _ => false,
+     }
+ }
+@@ -175,6 +239,9 @@ impl Session {
+         if matches!(&edit, Edit::FlattenFillSign) && !pdfcraft_annot::has_visible_fill_sign(&editor.cos) {
+             return Ok(None);
+         }
++        if signed && removes_saved(&edit, &editor.cos) {
++            return Err(EditError::SignedRemoval(edit.label().to_string()));
++        }
+         let mut next = editor.cos.clone();
+         if !js_off && uses_scripts(&edit) {
+             let mut runner = js::JsRunner::new(&next, &name, highlight);
+@@ -332,9 +399,10 @@ impl Session {
+         // Signed documents are only ever saved incrementally: an edit that needs a full rewrite
+         // (applying redactions, changing security, sanitizing) would invalidate the signatures.
+         // So does any edit to a file rebuilt from object headers: it has no chain to append to.
+-        // Deleted pages remain in earlier incremental revisions (#3407), so rewrite
+-        // unsigned files in full. Signed files must retain their signed bytes.
+-        if !signed && deletes_pages(&edit) {
++        // Deleted pages (#3407) and replaced or deleted text, comments and values remain in
++        // earlier incremental revisions, so rewrite unsigned files in full. Signed files must
++        // retain their signed bytes, so `removes_saved` refused such an edit above.
++        if !signed && !keeps_content(&edit) {
+             next.require_full_save();
+         }
+         let rewrites = |c: &pdfcraft_cos::Document| c.full_save_required() || c.encryption_changed();
+diff --git a/crates/engine/src/session/save.rs b/crates/engine/src/session/save.rs
+index a8770bc0..85c44f51 100644
+--- a/crates/engine/src/session/save.rs
++++ b/crates/engine/src/session/save.rs
+@@ -23,7 +23,11 @@ impl Session {
+         // A restored snapshot can be based on an earlier revision. Append to the last saved
+         // file so that revision stays in the chain. A full rewrite (redaction, new encryption,
+         // a reconstructed file) still writes the current graph on its own.
+-        let rewrite = editor.cos.full_save_required() || editor.cos.encryption_changed() || editor.cos.revisions().is_empty();
++        // So does an unsigned file after Undo past a save: what was undone must not stay in the chain.
++        let rewrite = editor.cos.full_save_required()
++            || editor.cos.encryption_changed()
++            || editor.cos.revisions().is_empty()
++            || (!on_saved && !doc.is_signed());
+         let cos = writable(&editor.cos)?;
+         guard(|| {
+             if on_saved || rewrite {
+diff --git a/crates/engine/src/tests.rs b/crates/engine/src/tests.rs
+index 20e882d9..eb3d080e 100644
+--- a/crates/engine/src/tests.rs
++++ b/crates/engine/src/tests.rs
+@@ -884,14 +884,14 @@ fn failed_edit_changes_nothing() {
+ }
+ 
+ #[test]
+-fn save_is_incremental_stamps_mod_date_and_rebases() {
++fn save_stamps_mod_date_and_rebases() {
+     let (mut s, id) = session_with(2);
+     let original = s.get(id).unwrap().bytes.clone();
+     s.apply(id, Edit::SetInfo { key: "Title".into(), value: "Quarterly report".into() }).unwrap();
+     let saved = s.save_bytes(id).unwrap();
+-    assert_eq!(&saved[..original.len()], &original[..], "incremental save keeps the original bytes");
+-    let text = String::from_utf8_lossy(&saved[original.len()..]);
+-    assert!(text.contains("/ModDate (D:20231114221320Z)"), "mod date stamped: {text}");
++    assert!(!saved.starts_with(&original[..]), "a replaced title leaves no earlier revision");
++    let stamped = pdfcraft_cos::Document::open(saved.clone()).unwrap();
++    assert_eq!(pdfcraft_organize::info(&stamped, "ModDate").as_deref(), Some("D:20231114221320Z"));
+     s.mark_saved(id, saved.clone(), Some("/tmp/out/report.pdf".into())).unwrap();
+     let doc = s.get(id).unwrap();
+     assert!(!doc.dirty);
+@@ -904,7 +904,7 @@ fn save_is_incremental_stamps_mod_date_and_rebases() {
+     let second = s.save_bytes(id).unwrap();
+     assert_eq!(&second[..saved.len()], &saved[..]);
+     let reopened = pdfcraft_cos::Document::open(second).unwrap();
+-    assert_eq!(reopened.revisions().len(), 3);
++    assert_eq!(reopened.revisions().len(), 2);
+ }
+ 
+ /// #1937: a file whose cross-reference data had to be rebuilt saved as its original bytes when
+@@ -1006,7 +1006,7 @@ fn undo_to_the_opened_file_is_not_dirty() {
+ }
+ 
+ #[test]
+-fn save_after_undo_retains_the_latest_saved_revision() {
++fn save_after_undo_leaves_the_undone_revision_out() {
+     let (mut session, document) = session_with(3);
+     session.apply(document, Edit::DeletePages { pages: vec![1] }).unwrap();
+     let deleted = session.save_bytes(document).unwrap();
+@@ -1014,14 +1014,13 @@ fn save_after_undo_retains_the_latest_saved_revision() {
+     session.apply(document, Edit::RotatePages { pages: vec![0], degrees: 90 }).unwrap();
+     let rotated = session.save_bytes(document).unwrap();
+     session.mark_saved(document, rotated.clone(), None).unwrap();
+-    let rotated_revisions = pdfcraft_cos::Document::open(rotated.clone()).unwrap().revisions().len();
+ 
+     session.undo(document).unwrap();
+     session.apply(document, Edit::SetInfo { key: "Title".into(), value: "Report".into() }).unwrap();
+     let saved = session.save_bytes(document).unwrap();
+-    assert!(saved.starts_with(rotated.as_slice()), "the saved rotation stays in the file");
++    assert!(!saved.starts_with(rotated.as_slice()), "the undone rotation is not kept in the file");
+     let reopened = pdfcraft_cos::Document::open(saved.clone()).unwrap();
+-    assert!(reopened.revisions().len() > rotated_revisions, "the title is a newer revision, not a rewrite of the earlier one");
++    assert_eq!(reopened.revisions().len(), 1);
+     assert_eq!(pdfcraft_organize::info(&reopened, "Title").as_deref(), Some("Report"));
+ 
+     session.mark_saved(document, saved, None).unwrap();
+@@ -8471,10 +8470,10 @@ fn a_dynamic_xfa_form_is_saved_without_the_usage_rights_its_layout_voided() {
+     assert!(warnings.iter().any(|w| w.contains("usage rights")), "the user is told: {warnings:?}");
+     assert!(!doc.dirty, "laying out is still not an edit");
+     s.apply(id, Edit::SetFieldValue { name: "familyName".into(), value: FieldValue::Text("Singh".into()) }).unwrap();
+-    let incremental = s.save_bytes(id).unwrap();
+-    assert!(incremental.starts_with(&original[..]), "still an incremental save");
++    let rewritten = s.save_bytes(id).unwrap();
++    assert!(!rewritten.starts_with(&original[..]), "a filled-in value leaves no earlier revision");
+     // Saved either way, the file no longer carries them, and keeps what was filled in.
+-    for saved in [incremental, s.save_full_bytes(id).unwrap()] {
++    for saved in [rewritten, s.save_full_bytes(id).unwrap()] {
+         let cos = pdfcraft_cos::Document::open(saved.clone()).unwrap();
+         let catalog = cos.get(cos.root().unwrap()).as_dict().cloned().unwrap();
+         assert!(!catalog.contains(b"Perms"), "{catalog:?}");
+@@ -8487,9 +8486,9 @@ fn a_dynamic_xfa_form_is_saved_without_the_usage_rights_its_layout_voided() {
+ }
+ 
+ /// A dynamic XFA form is laid out from its template on opening (an appended revision, not an
+-/// edit), takes values from the datasets, and saves its filled values incrementally.
++/// edit), takes values from the datasets, and saves its filled values without the earlier ones.
+ #[test]
+-fn dynamic_xfa_forms_are_laid_out_on_open_filled_and_saved_incrementally() {
++fn dynamic_xfa_forms_are_laid_out_on_open_filled_and_saved() {
+     let original = Arc::new(pdfcraft_xfa::fixtures::shell(&pdfcraft_xfa::fixtures::template(3)));
+     let mut s = Session::new().with_clock(|| 1_700_000_000);
+     let id = s.open("form.pdf", None, original.clone(), None).expect("opens");
+@@ -8508,12 +8507,12 @@ fn dynamic_xfa_forms_are_laid_out_on_open_filled_and_saved_incrementally() {
+     let answer = doc.form.iter().find(|f| f.name == "answer").unwrap();
+     assert_eq!(answer.widgets.iter().filter_map(|w| w.on_state.clone()).collect::<Vec<_>>(), ["Y", "N"]);
+     assert!(page_texts(&s, id)[0].contains("Sample Form"), "{:?}", page_texts(&s, id));
+-    // Fill it in and save: one more incremental revision on top.
++    // Fill it in and save: the file is written anew.
+     s.apply(id, Edit::SetFieldValue { name: "familyName".into(), value: FieldValue::Text("Singh".into()) }).unwrap();
+     s.apply(id, Edit::SetFieldValue { name: "answer".into(), value: FieldValue::Radio(Some("N".into())) }).unwrap();
+     assert!(s.get(id).unwrap().dirty);
+     let saved = s.save_bytes(id).unwrap();
+-    assert!(saved.starts_with(&original[..]));
++    assert!(!saved.starts_with(&original[..]));
+     // The datasets packet carries the values too, for Adobe's viewers.
+     let cos = pdfcraft_cos::Document::open(saved.clone()).unwrap();
+     let data = pdfcraft_xfa::parse_datasets(&pdfcraft_xfa::read_packets(&cos).unwrap().unwrap().xdp).expect("a datasets packet");
+@@ -10869,7 +10868,7 @@ fn mixed_object_moves_are_one_undo_step_and_survive_save_reopen() {
+         }
+     }
+     let moved = s.save_bytes(id).unwrap();
+-    assert!(moved.starts_with(saved.as_ref()), "an incremental update preserves the original revision");
++    assert!(!moved.starts_with(saved.as_ref()), "a content edit rewrites the file without the original revision");
+     let mut again = Session::new();
+     let other = again.open("moved.pdf", None, moved.clone(), None).unwrap();
+     assert_eq!(again.get(other).unwrap().editable_objects(0).unwrap(), after);
+@@ -14457,7 +14456,7 @@ fn saving_after_deleting_pages_rewrites_the_file_without_them() {
+ }
+ 
+ #[test]
+-fn saving_after_deleting_pages_from_a_signed_file_stays_incremental() {
++fn a_signed_file_refuses_edits_that_would_leave_what_they_remove_inside_it() {
+     let p12 = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../sign/tests/data/ec-p256.p12")).unwrap();
+     let digital_id = sign::pkcs12::open(&p12, "test").unwrap();
+     let mut s = Session::new().with_clock(|| 1_800_000_000);
+@@ -14465,10 +14464,32 @@ fn saving_after_deleting_pages_from_a_signed_file_stays_incremental() {
+     let opts = SignOptions { page: 0, rect: Some([20.0, 20.0, 160.0, 50.0]), ..SignOptions::default() };
+     let signed = s.sign(id, &digital_id, opts).unwrap();
+     s.mark_signed(id, signed.clone(), None).unwrap();
+-    s.apply(id, Edit::DeletePages { pages: vec![2] }).unwrap();
++    // A new comment is not in the file yet: it can be written, changed and taken back.
++    let contents = |text: &str| Edit::SetAnnotationContents { page: 1, index: 0, text: text.into() };
++    s.apply(id, rect_comment(1, [80.0, 80.0, 120.0, 120.0])).unwrap();
++    s.apply(id, contents("Alfa note")).unwrap();
++    s.apply(id, contents("Beta note")).unwrap();
++    s.apply(id, Edit::DeleteAnnotation { page: 1, index: 0 }).unwrap();
++    s.undo(id).unwrap();
++    s.apply(id, Edit::SetInfo { key: "Keywords".into(), value: "first".into() }).unwrap();
+     let saved = s.save_bytes(id).unwrap();
+     assert!(saved.starts_with(signed.as_ref()), "the signed bytes stay an incremental update");
++    assert!(!contains(&saved, b"Alfa note"));
++    s.mark_saved(id, saved, None).unwrap();
+     assert!(s.get(id).unwrap().is_signed());
++    // Once saved, it stays in the signed file, so replacing or removing it is refused.
++    let delete = || Edit::DeletePages { pages: vec![2] };
++    for edit in [
++        contents("Gama note"),
++        Edit::DeleteAnnotation { page: 1, index: 0 },
++        Edit::SetInfo { key: "Keywords".into(), value: "second".into() },
++        delete(),
++        Edit::Batch { label: "Rotate and delete".into(), edits: vec![Edit::RotatePages { pages: vec![0], degrees: 90 }, delete()] },
++    ] {
++        assert!(matches!(s.apply(id, edit), Err(EditError::SignedRemoval(_))));
++        assert!(!s.get(id).unwrap().dirty, "a refused edit changes nothing");
++    }
++    s.apply(id, rect_comment(1, [20.0, 20.0, 60.0, 60.0])).unwrap();
+ }
+ 
+ #[test]
+@@ -14488,6 +14509,22 @@ fn saving_after_a_batch_that_deletes_pages_rewrites_the_file() {
+     assert!(!contains(&saved, b"Page 3"), "a deleted page's text is not left in an earlier revision");
+ }
+ 
++#[test]
++fn saving_after_replacing_a_title_leaves_the_old_one_out() {
++    let (mut s, id) = session_with(1);
++    for title in ["Alfa title", "Beta title"] {
++        s.apply(id, Edit::SetInfo { key: "Title".into(), value: title.into() }).unwrap();
++        let saved = s.save_bytes(id).unwrap();
++        s.mark_saved(id, saved, None).unwrap();
++    }
++    s.undo(id).unwrap();
++    s.redo(id).unwrap();
++    s.apply(id, Edit::RotatePages { pages: vec![0], degrees: 90 }).unwrap();
++    let saved = s.save_bytes(id).unwrap();
++    assert_eq!(pdfcraft_cos::Document::open(saved.clone()).unwrap().revisions().len(), 1);
++    assert!(!contains(&saved, b"Alfa title"));
++}
++
+ #[test]
+ fn saving_without_deleting_pages_stays_incremental() {
+     let (mut s, id) = session_with(3);
+diff --git a/crates/automation/tests/it/automation.rs b/crates/automation/tests/it/automation.rs
+index f1ccd7ea..9dff0ee9 100644
+--- a/crates/automation/tests/it/automation.rs
++++ b/crates/automation/tests/it/automation.rs
+@@ -1115,13 +1115,19 @@ fn edit_undo_redo_and_save_round_trip() {
+     assert_eq!(page_text(&mut b, re), ["Page 3", "Page 2", "Page 1", ""]);
+ 
+     // Saving in place appends an incremental update.
+-    ok(&mut b, "doc_set_info", json!({ "doc": re, "key": "Author", "value": "Agent" }));
++    ok(&mut b, "page_rotate", json!({ "doc": re, "pages": [2], "degrees": 90 }));
+     let before = std::fs::metadata(dir.join("out/edited.pdf")).unwrap().len();
+     let again = ok(&mut b, "doc_save", json!({ "doc": re }));
+     assert_eq!(again["incremental"], true);
+     let after = std::fs::read(dir.join("out/edited.pdf")).unwrap();
+     assert!(after.len() as u64 > before);
+     assert_eq!(after.windows(5).filter(|w| w == b"%%EOF").count(), 2);
++
++    // A changed value does not: the file is written anew, without the one it replaces.
++    ok(&mut b, "doc_set_info", json!({ "doc": re, "key": "Title", "value": "Renamed" }));
++    assert_eq!(ok(&mut b, "doc_save", json!({ "doc": re }))["incremental"], false);
++    let after = std::fs::read(dir.join("out/edited.pdf")).unwrap();
++    assert_eq!(after.windows(5).filter(|w| w == b"%%EOF").count(), 1);
+ }
+ 
+ /// A shallow-object destination tree: `depth` single-child nodes above `count` names.
+@@ -1209,7 +1215,7 @@ fn delete_destination_tree_through_tools(depth: usize, count: usize, label: &str
+     assert_eq!(b.call("page_render", &json!({"doc":reopened,"page":1,"dpi":72})).unwrap(), render);
+ 
+     assert_eq!(ok(&mut b, "doc_info", json!({"doc":reopened}))["title"], "Unsaved work");
+-    ok(&mut b, "doc_set_info", json!({"doc":reopened,"key":"Author","value":"Incremental probe"}));
++    ok(&mut b, "page_rotate", json!({"doc":reopened,"pages":[2],"degrees":90}));
+     let saved = ok(&mut b, "doc_save", json!({"doc":reopened}));
+     assert_eq!(saved["incremental"], true);
+     let incremental = std::fs::read(dir.join("saved.pdf")).unwrap();
+@@ -1221,7 +1227,7 @@ fn delete_destination_tree_through_tools(depth: usize, count: usize, label: &str
+     assert_eq!(b.call("page_render", &json!({"doc":reopened,"page":1,"dpi":72})).unwrap(), render);
+     let info = ok(&mut b, "doc_info", json!({"doc":reopened}));
+     assert_eq!(info["title"], "Unsaved work");
+-    assert_eq!(info["author"], "Incremental probe");
++    assert_eq!(info["pages"][1]["rotation"], 90);
+     assert_eq!(std::fs::read(dir.join("source.pdf")).unwrap(), original);
+ }
+ 
+@@ -14192,15 +14198,15 @@ fn paragraph_grouping_survives_save_and_reopen_through_tools() {
+     assert!(blank_paras[0].contains("One") && blank_paras[0].contains("Two"), "{blank_paras:?}");
+     assert!(blank_paras[1].contains("Neighbour") && blank_paras[1].contains("Line"), "{blank_paras:?}");
+ 
+-    // The first row is unchanged. Save incremental, reopen, edit again, save in full, reopen.
++    // The first row is unchanged. Save in place, reopen, edit again, save in full, reopen.
+     let partial = "BT /F1 12 Tf 14.4 TL 1 0 0 1 72 700 Tm (Alpha first row.) Tj T* (Alpha next row.) Tj ET \
+                    BT /F1 12 Tf 14.4 TL 1 0 0 1 72 656.8 Tm (Neighbor stays.) Tj ET";
+     std::fs::write(dir.join("partial.pdf"), helvetica_page(partial)).unwrap();
+     let doc = ok(&mut a, "doc_open", json!({ "path": "partial.pdf" }))["doc"].as_u64().unwrap();
+     assert_eq!(paragraph_texts(&mut a, doc).len(), 2);
+     ok(&mut a, "text_edit", json!({ "doc": doc, "page": 1, "paragraph": 1, "text": "Alpha first row.\nTwo\nThree" }));
+-    let incremental = ok(&mut a, "doc_save", json!({ "doc": doc, "path": "partial.pdf" }));
+-    assert_eq!(incremental["incremental"], true, "{incremental}");
++    let saved = ok(&mut a, "doc_save", json!({ "doc": doc, "path": "partial.pdf" }));
++    assert_eq!(saved["incremental"], false, "{saved}");
+     let reopened = ok(&mut a, "doc_open", json!({ "path": "partial.pdf" }))["doc"].as_u64().unwrap();
+     assert_eq!(paragraph_texts(&mut a, reopened), ["Alpha first row. Two Three", "Neighbor stays."]);
+     ok(&mut a, "text_edit", json!({ "doc": reopened, "page": 1, "paragraph": 1, "text": "Alpha first row.\nTwo\nFour" }));
+@@ -14247,7 +14253,7 @@ fn a_partial_rewrite_of_the_last_paragraph_stays_one_through_tools() {
+ 
+ /// Both ends of one text object, through open / text_edit / save / reopen / text_extract.
+ /// Editing the last paragraph must not take the one before it, and editing the first must
+-/// not take the one after it. Incremental and full saves.
++/// not take the one after it. Saves in place and in full.
+ #[test]
+ fn a_shared_text_object_keeps_both_paragraphs_through_tools() {
+     let dir = workdir("shared-text-object");
+@@ -14259,8 +14265,8 @@ fn a_shared_text_object_keeps_both_paragraphs_through_tools() {
+     assert_eq!(paragraph_texts(&mut a, doc), ["Alpha first row. Alpha next row.", "Neighbor stays. Neighbor next."]);
+     ok(&mut a, "text_edit", json!({ "doc": doc, "page": 1, "paragraph": 2, "text": "Neighbor stays.\nChanged." }));
+     assert_eq!(paragraph_texts(&mut a, doc), ["Alpha first row. Alpha next row.", "Neighbor stays. Changed."]);
+-    let incremental = ok(&mut a, "doc_save", json!({ "doc": doc, "path": "last.pdf" }));
+-    assert_eq!(incremental["incremental"], true, "{incremental}");
++    let saved = ok(&mut a, "doc_save", json!({ "doc": doc, "path": "last.pdf" }));
++    assert_eq!(saved["incremental"], false, "{saved}");
+     let reopened = ok(&mut a, "doc_open", json!({ "path": "last.pdf" }))["doc"].as_u64().unwrap();
+     assert_eq!(paragraph_texts(&mut a, reopened), ["Alpha first row. Alpha next row.", "Neighbor stays. Changed."]);
+     ok(&mut a, "text_edit", json!({ "doc": reopened, "page": 1, "paragraph": 2, "text": "Neighbor stays.\nEdited." }));
+diff --git a/crates/automation/tests/it/document_actions.rs b/crates/automation/tests/it/document_actions.rs
+index caaf508a..a607cfe7 100644
+--- a/crates/automation/tests/it/document_actions.rs
++++ b/crates/automation/tests/it/document_actions.rs
+@@ -70,20 +70,21 @@ fn open_will_save_will_print_and_field_events_share_the_document_realm() {
+     assert!(a.call("js_event", &json!({ "doc": doc, "field": "hot", "event": "keystroke" })).is_err());
+     assert!(a.call("js_event", &json!({ "doc": doc, "field": "hot", "event": "mouse_up", "widget": 2 })).is_err());
+ 
+-    // Saved in place (incrementally): object numbers stay, so the realm is kept. A full
+-    // rewrite starts a fresh realm for the next event.
++    // The scripts changed a value, so the save writes the file anew and the next event starts
++    // a fresh realm: its count is not the one before.
+     let saved = tool(&mut a, "doc_save", json!({ "doc": doc }));
+-    assert_eq!(saved["incremental"], true, "{saved}");
++    assert_eq!(saved["incremental"], false, "{saved}");
+     std::fs::copy(dir.join("form.pdf"), dir.join("saved.pdf")).unwrap();
+     assert_eq!(saved["will_save"]["console"], json!(["saving"]), "{saved}");
+     assert_eq!(log(&mut a, doc), "open1 Mouse Enter2 Blur save3");
+ 
+     let printed = tool(&mut a, "doc_print", json!({ "doc": doc, "path": "printed.pdf" }));
+     assert!(printed.get("will_print").is_none(), "nothing to report: {printed}");
+-    assert_eq!(log(&mut a, doc), "open1 Mouse Enter2 Blur save3 print4");
++    let after_print = log(&mut a, doc);
++    assert!(after_print.as_str().unwrap().starts_with("open1 Mouse Enter2 Blur save3 print"), "{after_print}");
+     // A print with nowhere to go fails before Will Print runs.
+     assert!(a.call("doc_print", &json!({ "doc": doc })).is_err());
+-    assert_eq!(log(&mut a, doc), "open1 Mouse Enter2 Blur save3 print4");
++    assert_eq!(log(&mut a, doc), after_print);
+ 
+     // What Will Save changed is in the saved file.
+     tool(&mut a, "js_enabled", json!({ "enabled": false }));
+diff --git a/crates/engine/src/error.rs b/crates/engine/src/error.rs
+index 5ee915fc..4dd7b004 100644
+--- a/crates/engine/src/error.rs
++++ b/crates/engine/src/error.rs
+@@ -67,6 +67,10 @@ pub enum EditError {
+     Cancelled,
+     #[error("{0} isn't possible in a signed document: it would rewrite the file and invalidate the signatures")]
+     SignedRewrite(String),
++    #[error(
++        "{0} isn't possible in a signed document: a signed file keeps everything it already holds, so what you replace or remove would stay inside it"
++    )]
++    SignedRemoval(String),
+     #[error("this document is signed: rewriting it would invalidate its signatures (save it incrementally instead)")]
+     Signed,
+     #[error("{0}")]
+diff --git a/crates/engine/tests/it/marked_content_isolation.rs b/crates/engine/tests/it/marked_content_isolation.rs
+index 32a42d51..3fc6bcde 100644
+--- a/crates/engine/tests/it/marked_content_isolation.rs
++++ b/crates/engine/tests/it/marked_content_isolation.rs
+@@ -85,7 +85,7 @@ fn add_and_save(input: Arc<Vec<u8>>, kind: &str) -> Arc<Vec<u8>> {
+     let id = session.open("fixture.pdf", None, input.clone(), None).unwrap();
+     session.apply(id, edit(kind)).unwrap();
+     let saved = session.save_bytes(id).unwrap();
+-    assert!(saved.starts_with(&input), "incremental save preserves the original file bytes");
++    // Marks may replace earlier ones, so those saves write the file anew; added text too.
+     assert_original_streams(&input, &saved);
+     let mut reopened = Session::new();
+     let id = reopened.open("saved.pdf", None, saved.clone(), None).unwrap();
+@@ -136,10 +136,14 @@ fn stream_list(doc: &Document) -> Vec<Object> {
+ fn assert_original_streams(before: &Arc<Vec<u8>>, after: &Arc<Vec<u8>>) {
+     let original = Document::open(before.clone()).unwrap();
+     let saved = Document::open(after.clone()).unwrap();
+-    let saved_list = stream_list(&saved);
++    let content = |doc: &Document, reference: &Object| {
++        let object = doc.resolve(reference);
++        let Object::Stream(stream) = object.as_ref() else { panic!("page content must be a stream") };
++        stream.decoded().unwrap().to_vec()
++    };
++    let saved_list: Vec<_> = stream_list(&saved).iter().map(|reference| content(&saved, reference)).collect();
+     for reference in stream_list(&original) {
+-        assert!(saved_list.contains(&reference), "the original stream stays on the page");
+-        assert_eq!(original.resolve(&reference), saved.resolve(&reference), "original encoded stream object remains unchanged");
++        assert!(saved_list.contains(&content(&original, &reference)), "the original stream stays on the page unchanged");
+     }
+ }
+ 
+diff --git a/crates/ui-egui/tests/it/editing.rs b/crates/ui-egui/tests/it/editing.rs
+index 1e856cec..73bd1e80 100644
+--- a/crates/ui-egui/tests/it/editing.rs
++++ b/crates/ui-egui/tests/it/editing.rs
+@@ -5906,7 +5906,7 @@ fn save_paragraph_drag(h: &mut Harness<'static, PdfCraftApp>, name: &str, origin
+     h.key_press_modifiers(Modifiers::COMMAND, Key::S);
+     h.run_steps(4);
+     let saved = saved_file(&out);
+-    assert!(saved.starts_with(original), "Save keeps the opened/saved revisions");
++    assert!(!saved.starts_with(original), "moved content is saved without the earlier revisions");
+     assert!(!h.state().session.get(id).unwrap().dirty);
+     assert_eq!(h.state().session.get(id).unwrap().bytes.as_slice(), saved.as_slice());
+     saved
+diff --git a/crates/ui-egui/src/canvas/page_menu.rs b/crates/ui-egui/src/canvas/page_menu.rs
+index d6c4ab4b..eb50263b 100644
+--- a/crates/ui-egui/src/canvas/page_menu.rs
++++ b/crates/ui-egui/src/canvas/page_menu.rs
+@@ -163,7 +163,9 @@ pub(crate) fn default_rows(perms: &PageMenuPerms, page: usize, at: [f64; 2], pic
+     // PLAN: `MenuItem` has no emphasis prop, so "Edit this PDF" (the primary row) shows in the normal weight.
+     rows.push(item(tl!("Edit this PDF").to_string(), perms.can_modify, A::EditPdf));
+     rows.push(item(tl!("Add text").to_string(), perms.can_modify, A::AddText));
+-    rows.push(item(tl!("Add image").to_string(), perms.can_modify, A::AddImage));
++    if !crate::hosted::missing_on_web("edit.image") {
++        rows.push(item(tl!("Add image").to_string(), perms.can_modify, A::AddImage));
++    }
+     rows.push(item(tl!("Delete page").to_string(), perms.can_assemble, A::DeletePage(page)));
+     rows.push(item(tl!("Export this PDF").to_string(), perms.can_copy, A::ExportPdf));
+     rows.push(PageMenuRow::Separator);
+diff --git a/crates/ui-egui/src/panels/edit.rs b/crates/ui-egui/src/panels/edit.rs
+index f486a4e9..8c3d8483 100644
+--- a/crates/ui-egui/src/panels/edit.rs
++++ b/crates/ui-egui/src/panels/edit.rs
+@@ -73,7 +73,7 @@ pub(super) fn edit_panel(app: &mut PdfCraftApp, ui: &mut egui::Ui, g: &'static T
+                 .iter()
+                 .filter(|s| s.title == "Add content")
+                 .flat_map(|s| s.items.iter())
+-                .filter(|i| i.command != "edit.edit_text")
++                .filter(|i| i.command != "edit.edit_text" && !crate::hosted::missing_on_web(i.command))
+                 .collect();
+             let shown = if app.edit_more { content.len() } else { EDIT_CONTENT_SHOWN.min(content.len()) };
+             for i in content.iter().take(shown) {
+diff --git a/crates/ui-egui/src/tools/redact_ui/dialogs.rs b/crates/ui-egui/src/tools/redact_ui/dialogs.rs
+index 3c348b02..d5881102 100644
+--- a/crates/ui-egui/src/tools/redact_ui/dialogs.rs
++++ b/crates/ui-egui/src/tools/redact_ui/dialogs.rs
+@@ -292,10 +292,10 @@ pub(crate) fn open_apply(app: &mut PdfCraftApp) {
+     };
+     let prompt = StandardPrompt::custom(message)
+         .title(tl!("Apply redactions"))
+-        .paragraph(tl!("Save the document afterwards: saving rewrites the whole file so no trace of the removed content stays in it."))
+-        .button(PromptChoice::Proceed, tl!("Apply"))
+-        .button(PromptChoice::Cancel, tl!("Cancel"))
+-        .instance("redact-apply");
++        .paragraph(tl!("Save the document afterwards: saving rewrites the whole file so no trace of the removed content stays in it."));
++    // A page that stores the document keeps the versions saved before this one.
++    let prompt = if app.hosted() { prompt.paragraph("Earlier versions in History still contain it.") } else { prompt };
++    let prompt = prompt.button(PromptChoice::Proceed, tl!("Apply")).button(PromptChoice::Cancel, tl!("Cancel")).instance("redact-apply");
+     app.prompts.apply_redactions = Some(crate::dialogs::host::open(app, prompt));
+ }
+ 

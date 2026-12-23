@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -1795,7 +1796,9 @@ func (e *Executor) agentlessGate(ctx context.Context, in RunInput, emit *pipelin
 //
 // Signal payloads are fenced regardless of how the run started: the output of
 // a wait:event step is whatever an outside sender delivered, so any reference
-// to it from an agent prompt is wrapped, for manual and scheduled runs too.
+// to it from an agent prompt is wrapped, for manual and scheduled runs too. So
+// is the output of a script step: its file can change without the routine, and
+// what it prints may come from anywhere.
 func renderAgentPrompt(step Step, ctxRender RenderContext, triggeredVia TriggeredVia, dsl *DSL) string {
 	if step.Type != StepAgentRun {
 		return Render(step.Prompt, ctxRender)
@@ -1812,27 +1815,32 @@ func renderAgentPrompt(step Step, ctxRender RenderContext, triggeredVia Triggere
 		}
 		fenced.UntrustedInputs = keys
 	}
-	fenced.UntrustedSteps = signalWaitStepIDs(dsl)
+	fenced.UntrustedSteps = untrustedStepSources(dsl)
 	return Render(step.Prompt, fenced)
 }
 
-// signalWaitStepIDs names the wait:event steps of dsl, whose output is an
-// externally delivered payload.
-func signalWaitStepIDs(dsl *DSL) map[string]struct{} {
+// untrustedStepSources names the steps of dsl whose output is data nobody
+// vouched for, with the fence label of each: wait:event steps (an externally
+// delivered payload), script steps, and a foreach with a script step in its
+// body, whose output collects what the body printed (a wait cannot stand in a
+// body, validateForeachStep). A foreach body also has its parent's.
+func untrustedStepSources(dsl *DSL) map[string]string {
 	if dsl == nil {
 		return nil
 	}
-	ids := dsl.inheritedSignalSteps
+	sources := make(map[string]string, len(dsl.inheritedUntrustedSteps))
+	for id, source := range dsl.inheritedUntrustedSteps {
+		sources[id] = source
+	}
 	for i := range dsl.Steps {
-		st := &dsl.Steps[i]
-		if st.Type == StepWait && st.Wait != nil && st.Wait.Kind == "event" {
-			if ids == nil {
-				ids = map[string]struct{}{}
-			}
-			ids[st.ID] = struct{}{}
+		switch st := &dsl.Steps[i]; {
+		case st.Type == StepWait && st.Wait != nil && st.Wait.Kind == "event":
+			sources[st.ID] = "signal"
+		case st.Type == StepScript, st.Foreach != nil && slices.ContainsFunc(st.Foreach.Steps, func(b Step) bool { return b.Type == StepScript }):
+			sources[st.ID] = "script"
 		}
 	}
-	return ids
+	return sources
 }
 
 // runLinearStep is the per-step execution body of the sequential loop
@@ -2314,6 +2322,7 @@ func (e *Executor) runAgentStep(
 			TriggeredByID:       in.TriggeredByID,
 			ArtifactScheduleID:  in.ArtifactScheduleID,
 			StartedByUserID:     in.startedByUser(),
+			ReplayOf:            in.ReplayOf,
 		}
 		res, err := e.runRunnerWithTransientRetry(ctx, req, step, emit)
 		totalCost += res.CostUSD

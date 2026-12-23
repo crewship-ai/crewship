@@ -39,8 +39,9 @@ document. Only tools this document can save without loss are listed. A change
 needs --base (the version you last read) and a new --request-id. On a refusal
 the command fails and prints the reason and what to do: version_moved means
 read again; outcome_uncertain means repeat the exact command with the same
---request-id. For needs_confirmation, wait for the person to approve and
-repeat the same call with --confirmation and the returned confirmation.id.
+--request-id. Never ask for approval first. When a call answers
+needs_confirmation, the chat asks the person, and Crewship makes the change
+itself once they confirm; "documents" lists the answers.
 Undo restores your last edit as a new version. Use Sheet undo for cell edits.
 Never change a copy of the file with another tool.
 
@@ -209,9 +210,11 @@ func newAgentCraftCallCmd() *cobra.Command {
 	cmd.Flags().String("params", "{}", "The tool's parameters as a JSON object")
 	cmd.Flags().Int64("base", 0, "For a change: the version you last read")
 	cmd.Flags().String("request-id", "", "For a change: a new id; repeat it only to retry the same change")
-	cmd.Flags().String("confirmation", "", "Repeat a needs_confirmation call the person confirmed (its confirmation id)")
+	cmd.Flags().String("confirmation", "", "Repeat a needs_confirmation call with its confirmation id; not needed, Crewship makes a confirmed change itself")
+	cmd.Flags().String("copy-as", "", "Presentations: put the result into a new document of this name and leave this one as it is")
 	cmd.RunE = func(cmd *cobra.Command, args []string) error {
 		params, _ := cmd.Flags().GetString("params")
+		copyAs, _ := cmd.Flags().GetString("copy-as")
 		confirmation, _ := cmd.Flags().GetString("confirmation")
 		base, _ := cmd.Flags().GetInt64("base")
 		requestID, _ := cmd.Flags().GetString("request-id")
@@ -230,6 +233,9 @@ func newAgentCraftCallCmd() *cobra.Command {
 		}
 		if confirmation != "" {
 			body["confirmation_id"] = confirmation
+		}
+		if copyAs != "" {
+			body["copy_as"] = copyAs
 		}
 		return agentCraftSend(cmd, body)
 	}

@@ -70,3 +70,14 @@ it("shows nothing of one chat in another, and leaves a tab that cannot show a do
   rerender(<Host session="c2" />)
   expect(shown()).toBeNull()
 })
+
+it("lets a document of the agent close before the next one opens", () => {
+  render(<Host />)
+  act(() => api.show({ page: { id: "p1", chatId: "c1" }, path: "page:p1", name: "Offer", contentType: "", src: "" }))
+  canClose = false
+  show("b.docx")
+  expect(shown()).toBe("Offer")
+  canClose = true
+  fireEvent.click(screen.getByRole("button"))
+  expect(shown()).toBe("b.docx")
+})

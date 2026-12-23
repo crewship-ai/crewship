@@ -84,15 +84,15 @@ async function drawn(page: Page, area: Locator, what: string, crop = WHOLE, leas
 
 /**
  * FigCraft starts on its own home screen, which is far from blank, and only then
- * shows the design. There the first tab, the house, is lit against the bar.
+ * shows the design. The design's tab, after the room for the house, is then lit against the bar.
  */
-async function atHome(page: Page, frame: Locator): Promise<boolean> {
+async function designOpen(page: Page, frame: Locator): Promise<boolean> {
   const png = (await frame.screenshot({ animations: "disabled" })).toString("base64")
   return page.evaluate(async data => {
     const image = await createImageBitmap(new Blob([Uint8Array.from(atob(data), c => c.charCodeAt(0))], { type: "image/png" }))
     const canvas = new OffscreenCanvas(image.width, image.height), draw = canvas.getContext("2d")!
     draw.drawImage(image, 0, 0)
-    const [tab, bar] = [28, image.width >> 1].map(x => draw.getImageData(x, 8, 1, 1).data)
+    const [tab, bar] = [64, image.width >> 1].map(x => draw.getImageData(x, 8, 1, 1).data)
     return [0, 1, 2].some(channel => Math.abs(tab[channel] - bar[channel]) > 8)
   }, png)
 }
@@ -129,7 +129,7 @@ async function opened(page: Page, kind: Kind) {
   await settle(file ? host.getByRole("status").filter({ hasText: /View only|Editing/ }) : host.getByRole("status").filter({ hasText: /Read-only|Ready to edit|Saved/ }))
   const frame = host.locator("iframe").first()
   await expect(frame).toBeVisible({ timeout: OPEN_MS })
-  if (kind === "fig") await expect.poll(() => atHome(page, frame), { message: "the design is open, not FigCraft's home screen", timeout: OPEN_MS }).toBe(false)
+  if (kind === "fig") await expect.poll(() => designOpen(page, frame), { message: "the design is open, not FigCraft's home screen", timeout: OPEN_MS }).toBe(true)
   await drawn(page, frame, "the document", CANVAS)
   if (await refused.isVisible()) throw new Error(`A person sees: ${(await refused.innerText()).slice(0, 200)}`)
 }

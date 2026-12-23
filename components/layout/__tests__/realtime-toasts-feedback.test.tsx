@@ -61,6 +61,13 @@ describe("realtime toasts — event table", () => {
     expect(options.description).toMatch(/Activity/)
   })
 
+  it("a failed task on a document points to the document, where its reason is", () => {
+    render(<RealtimeToasts />)
+    fire("run.failed", failed({ document_task: "true" }))
+    const [, options] = sonner.error.mock.calls.at(-1)! as [string, { description: string }]
+    expect(options.description).toBe("The document shows the reason to the person who asked.")
+  })
+
   it("a timed-out run says so plainly", () => {
     render(<RealtimeToasts />)
     fire("run.failed", failed({ status: "TIMEOUT" }))

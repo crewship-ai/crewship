@@ -391,7 +391,7 @@ func (h *PageHandler) prepareSubjectAccess(w http.ResponseWriter, r *http.Reques
 			paths = pageAccessCrewPaths(rec, subjectID, label, panelsByPage[rec.ID],
 				folderCrewReachSlug(rec, folders, folderACL, subjectID), grantsByPage[rec.ID])
 		default:
-			if rec.PrivateAudience {
+			if rec.PrivateAudience && !craftNativeDocument(r.Context(), h.pageAuthReader(r.Context()), wsID, rec.ID) {
 				continue
 			}
 			paths = pageAccessAgentPaths(subjectID, grantsByPage[rec.ID])
@@ -683,7 +683,7 @@ func (h *PageHandler) pageAccessSubjects(rec *pageRecord, ws *pageAccessWorkspac
 		return agents[i].id < agents[j].id
 	})
 	for _, a := range agents {
-		if rec.PrivateAudience {
+		if rec.PrivateAudience && !privateAgentPage(rec) {
 			continue
 		}
 		paths := pageAccessAgentPaths(a.id, grants)

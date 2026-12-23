@@ -7,8 +7,10 @@ vi.mock("@/lib/toast", () => ({ toast: { error: vi.fn(), success: vi.fn(), info:
 const realtime = vi.hoisted(() => ({ handlers: new Map<string, (event: { payload: Record<string, unknown> }) => void>() }))
 vi.mock("@/hooks/use-realtime", () => ({ useRealtimeEventSafe: (type: string, fn: (event: { payload: Record<string, unknown> }) => void) => { realtime.handlers.set(type, fn) }, useRealtimeChannelSafe: () => {} }))
 vi.mock("@/hooks/use-pages", () => ({ usePage: (_ws: string, slug: string) => ({ page: { id: slug.slice(1), name: "Overdue loans", artifactKind: "sheet" } }) }))
-const sheets = vi.hoisted(() => ({ ids: [] as string[] }))
-vi.mock("../../artifact-context/sheet/use-conversation-sheets", () => ({ useConversationSheets: () => sheets.ids }))
+const sheets = vi.hoisted(() => ({ ids: [] as string[], documents: [] as { id: string; name: string; application?: string }[], panel: null as null | { openDocument: (id: string) => void }, invalidate: vi.fn() }))
+vi.mock("@tanstack/react-query", async original => ({ ...await original<object>(), useQueryClient: () => ({ invalidateQueries: sheets.invalidate }) }))
+vi.mock("../../artifact-context/sheet/sheet-panel-context", () => ({ useSheetPanel: () => sheets.panel }))
+vi.mock("../../artifact-context/sheet/use-conversation-sheets", () => ({ useConversationSheets: () => sheets.ids, useConversationDocuments: () => sheets.documents, conversationRefsKey: (...key: unknown[]) => key }))
 vi.mock("../../artifact-context/sheet/conversation-sheets", () => ({ conversationSheets: () => [] }))
 vi.mock("../../right-panel-tabs/chat-document-access", () => ({ ChatDocumentAccess: () => null }))
 const workspace = vi.hoisted(() => ({ role: "OWNER" as string | null }))
@@ -26,6 +28,8 @@ const json = (body: unknown, status = 200) => Promise.resolve(new Response(JSON.
 beforeEach(() => {
   api.fetch.mockReset()
   sheets.ids = []
+  sheets.documents = []
+  sheets.panel = null
   workspace.role = "OWNER"
 })
 
@@ -66,6 +70,19 @@ describe("Artifacts (P6)", () => {
     expect(await screen.findByText("report.pdf")).toBeTruthy()
     expect(screen.getByText("PDF · 212 KB")).toBeTruthy()
     expect(screen.getByTestId("v5-artifacts-footer").textContent).toBe(ARTIFACTS_NEUTRAL_FOOTER)
+  })
+
+  it("lists every document the agent made here and opens it beside the chat", async () => {
+    const openDocument = vi.fn()
+    sheets.panel = { openDocument }
+    sheets.documents = [{ id: "w1", name: "Loan letter", application: "wordcraft" }, { id: "d1", name: "Pitch", application: "deckcraft" }, { id: "a1", name: "Loan board" }]
+    api.fetch.mockImplementation(() => json([]))
+    render(tab())
+    fireEvent.click(screen.getByRole("button", { name: /Loan letter/ }))
+    fireEvent.click(screen.getByRole("button", { name: /Pitch/ }))
+    expect(openDocument.mock.calls).toEqual([["w1"], ["d1"]])
+    expect(screen.getByRole("button", { name: /Loan board/ }).textContent).toContain("App")
+    expect(screen.queryByTestId("v5-artifacts-empty-made")).toBeNull()
   })
 
   it("opens the first selected file under the current viewer and discards an earlier viewer's tabs", async () => {

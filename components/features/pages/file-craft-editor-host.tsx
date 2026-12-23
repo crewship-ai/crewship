@@ -15,6 +15,7 @@ import { CraftStatusBar, type CraftStatusAction, type CraftStatusTone } from "./
 import { Button } from "@/components/ui/button"
 import { subscribeAgentVersions } from "@/lib/mooring/native-agent-version"
 import { fileCraftAgentStep } from "@/lib/mooring/file-craft-agent-handoff"
+import { NativeCraftVersionHistory } from "./native-craft-version-history"
 import { AGENT_LEASE_HOLD_OFF_MS, decideCraftAgentLeaseWanted, subscribeCraftAgentLeaseWanted, type CraftAgentLeaseWanted } from "@/lib/mooring/craft-agent-tools"
 
 /**
@@ -101,7 +102,7 @@ export function statusTone(phase: Phase, holder: Holder | null): CraftStatusTone
   return "editing"
 }
 
-export function FileCraftEditorHost({ workspaceId, pageId, applicationId, fileName, onSaved, onStatus, leaveRef }: { workspaceId: string; pageId: string; applicationId: string
+export function FileCraftEditorHost({ workspaceId, pageId, applicationId, fileName, onSaved, onStatus, leaveRef, placeHistory }: { workspaceId: string; pageId: string; applicationId: string
   /** The document's name, or the chat file's: what a download is called. */
   fileName?: string
   /** Runs once the server confirmed a save, with the new version. */
@@ -109,7 +110,9 @@ export function FileCraftEditorHost({ workspaceId, pageId, applicationId, fileNa
   /** The save and lock state, in the shape Sheet and Word report it. */
   onStatus?: (status: NativeCraftHostStatus) => void
   /** Filled with the leave routine, answering what leaving came to (released, kept…). */
-  leaveRef?: React.MutableRefObject<(() => Promise<NativeLeaveOutcome>) | null> }) {
+  leaveRef?: React.MutableRefObject<(() => Promise<NativeLeaveOutcome>) | null>
+  /** Puts the version history in its place, e.g. a drawer tab. Without it the history opens above the editor. */
+  placeHistory?: (history: React.ReactNode) => React.ReactNode }) {
   const app = craftApp(applicationId)
   // A rename reaches the next download without opening the document again.
   const nameRef = React.useRef(fileName)
@@ -146,6 +149,7 @@ export function FileCraftEditorHost({ workspaceId, pageId, applicationId, fileNa
   const [canPresent, setCanPresent] = React.useState(false)
   // Stop editing is on its way: waiting for a save, asking, or releasing.
   const [stopping, setStopping] = React.useState(false)
+  const [restoring, setRestoring] = React.useState(false)
   // An agent waits for the lease this person edits under; `waiting`: hand over once the app's save is in.
   const [handover, setHandover] = React.useState<{ name: string; waiting: boolean }>()
   // The version the editor frame was given (an agent's version shows here once its fresh frame opened it),
@@ -153,7 +157,8 @@ export function FileCraftEditorHost({ workspaceId, pageId, applicationId, fileNa
   // download that failed says so there too: the document's own state did not change.
   const [shownVersion, setShownVersion] = React.useState<string>()
   const [agentNote, setAgentNote] = React.useState<string>()
-  const control = React.useRef<{ take: () => void; release: () => void; download: () => void; original: () => void; present: () => void; endShow: () => void; handOver: () => void; keepEditing: () => void } | null>(null)
+  const control = React.useRef<{ take: () => void; release: () => void; download: () => void; original: () => void; present: () => void; endShow: () => void; handOver: () => void; keepEditing: () => void
+    versions: (signal: AbortSignal) => ReturnType<NativeDocumentClient["versions"]>; restore: (version: string) => void; downloadVersion: (version: string) => void } | null>(null)
   const leave = React.useRef<() => Promise<NativeLeaveOutcome>>(async () => ({ state: "left" }))
   React.useEffect(() => {
     if (!leaveRef) return
@@ -193,20 +198,22 @@ export function FileCraftEditorHost({ workspaceId, pageId, applicationId, fileNa
     const post = (message: Record<string, unknown>, transfer: Transferable[] = []) => port?.postMessage({ ...message, protocol: 1 }, transfer)
     const writable = () => Boolean(lease && lease.mine && lease.canWrite && lease.generation)
     // Agents waiting for the lease this person holds, from either source: the document stream's
-    // agent_waiting_for_lease (core, KONTRAKT 7a) or the lease's hand-over requests of kind agent. Keyed by
-    // run or request; `kept` are the ones answered Keep editing.
+    // agent_waiting_for_lease (core, KONTRAKT 7a) or the lease's hand-over requests of kind agent. Both
+    // name the run, so one request has one key; the lease generation in it makes the run's next request a new one
+    // once this editor has the lease again. `kept` are the answered ones.
     type Ask = { key: string; name: string; requestId?: string; generation?: string; until?: number }
+    const askKey = (requestId: string, generation: string | null) => `${requestId}@${generation}`
     const streamAsks = new Map<string, Ask>()
     const kept = new Set<string>()
     // Asks the person was shown: those go to the agent only on Save and hand over, never by themselves.
     const asked = new Set<string>()
     let handingOver: string | undefined
     // The lease was handed to an agent by this editor: it takes the lease again after the agent's version or the hold-off.
-    let retakeTimer: ReturnType<typeof setTimeout> | undefined, retakeWanted = false
+    let retakeTimer: ReturnType<typeof setTimeout> | undefined, retakeWanted = false, retakeDue = false, retaking = false
     const currentAsk = (): Ask | undefined => {
       if (!lease || !writable()) return undefined
       const now = Date.now()
-      const asks: Ask[] = [...streamAsks.values(), ...lease.agentAsks.map(a => ({ key: `request:${a.requestId}`, name: a.name, requestId: a.requestId }))]
+      const asks: Ask[] = [...streamAsks.values(), ...lease.agentAsks.map(a => ({ key: askKey(a.requestId, lease!.generation), name: a.name, requestId: a.requestId }))]
       return asks.find(a => !kept.has(a.key) && (a.until === undefined || a.until > now) && (a.generation === undefined || a.generation === lease!.generation))
     }
     // The clean-editor rule (KONTRAKT 7a): with nothing unsaved and no save on its way the lease goes to the agent at
@@ -237,29 +244,32 @@ export function FileCraftEditorHost({ workspaceId, pageId, applicationId, fileNa
           return
         }
         retakeWanted = true
+        retakeDue = false
         clearTimeout(retakeTimer)
-        retakeTimer = setTimeout(retake, AGENT_LEASE_HOLD_OFF_MS)
+        retakeTimer = setTimeout(() => { retakeDue = true; retake() }, AGENT_LEASE_HOLD_OFF_MS)
       }).catch(() => { if (!dead) { kept.delete(ask.key); setError("Handing over did not finish. Try again."); showAsk() } })
     }
     // After a hand-over the person keeps editing here: the lease comes back once it is free, with the newest version.
+    // While the agent still holds it the wish stays, and the lease's next change tries again.
     const retake = () => {
       clearTimeout(retakeTimer)
-      if (dead || !retakeWanted || lease?.mine || unsaved || saving || taking) return
-      retakeWanted = false
+      if (dead || !retakeWanted || lease?.mine || unsaved || saving || taking || retaking) return
+      retaking = true
       void client.leaseAction("acquire", {}, signal).then(async raw => {
         const view = leaseView(raw)
         if (dead) return
         if (view.mine) {
+          retakeWanted = false
           const next = await client.read(signal)
           if (dead) return
           if (snapshot && BigInt(next.version) > BigInt(snapshot.version) && !unsaved) { snapshot = next; setVersion(next.version); setSavedVersion(next.version); sendOpen() }
         }
         showLease(view)
-      }).catch(() => {})
+      }).catch(() => {}).finally(() => { retaking = false })
     }
     const onLeaseWanted = (event: CraftAgentLeaseWanted) => {
       if (dead) return
-      const key = `run:${event.runId}`
+      const key = askKey(`agent:${event.runId}`, event.generation)
       if (decideCraftAgentLeaseWanted(event, { generation: lease?.generation ?? undefined, dirty: unsaved, saving }) === "stale") return
       streamAsks.set(key, { key, name: event.agentName, generation: event.generation, until: event.until })
       // The agent stops waiting at `until`: the prompt goes then.
@@ -399,7 +409,7 @@ export function FileCraftEditorHost({ workspaceId, pageId, applicationId, fileNa
         setAgentNote(FILE_HANDOVER.agentShown(next.version))
         sendOpen()
         // The agent's version is in: the person takes the lease back (after a hand-over from this editor).
-        if (retakeWanted) retake()
+        if (retakeWanted) { retakeDue = true; retake() }
       } catch { if (!dead) setError("The agent's change could not be opened here. Reload the page to see it.") }
     }
     const onPort = (event: MessageEvent) => {
@@ -445,7 +455,14 @@ export function FileCraftEditorHost({ workspaceId, pageId, applicationId, fileNa
         setHolder(view.holder); setCanTake(view.canEdit && !view.mine); setMine(view.mine); setCanEdit(view.canEdit)
         void client.events(signal, (event) => {
           if (dead) return
-          if (event === "lease") void client.lease(signal).then(raw => showLease(leaseView(raw))).catch(() => {})
+          if (event === "lease") void client.lease(signal).then(raw => {
+            if (dead) return
+            const view = leaseView(raw)
+            showLease(view)
+            // Another person took over since: this editor stops waiting for the lease.
+            if (view.holder && !view.mine && view.holder.kind !== "agent") retakeWanted = false
+            if (retakeWanted && retakeDue && !view.holder) retake()
+          }).catch(() => {})
           if (event === "session_retired") stop("The editing session ended. Reload the page to continue.")
         }).catch(() => { if (!dead) stop(typeof navigator !== "undefined" && navigator.onLine === false ? "Offline · the connection was lost. Reload the page when the network is back." : "The connection was closed. Reload the page to continue.") })
         reauthorize = setInterval(() => { void client.reauthorize(signal).catch(() => stop("Editor access was not confirmed.")) }, NATIVE_REAUTHORIZE_INTERVAL_MS)
@@ -518,6 +535,44 @@ export function FileCraftEditorHost({ workspaceId, pageId, applicationId, fileNa
           if (!dead) downloadFile(craftDownloadName(nameRef.current, kind?.extension ?? "bin", " (original)"), first.bytes, kind?.mediaType)
         }).catch(() => { if (!dead) setAgentNote("Version 1 could not be downloaded. Version history may be turned off in this workspace.") })
       },
+      versions: asked => client.versions(asked),
+      downloadVersion: target => {
+        void client.version(target, signal).then(old => {
+          const kind = craftFileKind(app, old.bytes)
+          if (!dead) downloadFile(craftDownloadName(nameRef.current, kind?.extension ?? "bin", ` (version ${target})`), old.bytes, kind?.mediaType)
+        }).catch(() => { if (!dead) setAgentNote(`Version ${target} could not be downloaded. Try again.`) })
+      },
+      // Brings an old version back as a new one, then opens it. Never over changes the app has not saved.
+      restore: target => {
+        const generation = lease?.generation
+        if (!snapshot || !generation || !writable() || unsaved || saving || taking || asking) return
+        const from = snapshot
+        taking = true; setRestoring(true); setAgentNote(undefined)
+        post({ type: "set-access", requestId: requestId(), readOnly: true })
+        void (async () => {
+          let restored: string
+          try {
+            restored = (await client.restore({ workspaceId, pageId, applicationId, enginePin: from.enginePin, sessionId, generation, baseVersion: from.version, targetVersion: target }, signal)).version
+          } catch { if (!dead) setAgentNote(`Version ${target} was not restored. Nothing changed. Reload the page and try again.`); return }
+          if (dead) return
+          savedSink.current?.(restored)
+          const changed = `Version ${target} is restored as version ${restored}.`
+          try {
+            const next = await client.read(signal)
+            if (dead) return
+            if (unsaved) { setPhase("failed"); setError(`${changed} Changes made meanwhile are not part of it. Reload to see it.`); return }
+            snapshot = next
+            setVersion(next.version); setSavedVersion(next.version); setError(undefined)
+            sendOpen()
+            setAgentNote(changed)
+          } catch { if (!dead) { setPhase("failed"); setError(`${changed} Reload to see it.`) } }
+        })().finally(() => {
+          taking = false
+          if (dead) return
+          setRestoring(false)
+          if (lease) showLease(lease)
+        })
+      },
       present: () => {
         if (!showPort) return
         setAgentNote(undefined); setPresenting(true)
@@ -588,6 +643,11 @@ export function FileCraftEditorHost({ workspaceId, pageId, applicationId, fileNa
   if (phase !== "viewing" && phase !== "connecting") actions.push({ key: "release", label: "Stop editing", variant: "outline", disabled: stopping, onClick: () => control.current?.release() })
   if (canPresent) actions.push({ key: "present", label: "Present", variant: "outline", disabled: presenting, onClick: () => control.current?.present() })
   if (phase === "failed" && /Reload/.test(error ?? "")) actions.push({ key: "reload", label: "Reload", variant: "outline", onClick: () => window.location.reload() })
+  const history = version && !fatal ? <NativeCraftVersionHistory embedded={Boolean(placeHistory)} place={placeHistory} refreshKey={version}
+    load={async signal => control.current?.versions(signal) ?? null} pending={restoring || phase === "saving"}
+    canRestore={mine && canEdit && !dirty && phase !== "viewing" && phase !== "connecting"}
+    restoreHint={dirty ? "Save your changes in the app before you restore a version." : !canEdit ? "You need permission to edit this document to restore a version." : phase === "connecting" ? "You can restore a version when the document is open." : "Choose Edit to restore a version."}
+    onRestore={target => control.current?.restore(target)} onDownload={target => control.current?.downloadVersion(target)} /> : null
   if (fatal && needsEdit && app) return <FileNeedsEdit label={app.label} />
   if (fatal) return <p role="alert" className="p-4 text-sm text-muted-foreground">{fatal}</p>
   return <div className="flex min-h-[520px] flex-1 flex-col overflow-hidden" data-testid="file-craft-editor" data-version={version} data-shown-version={shownVersion}>
@@ -607,6 +667,7 @@ export function FileCraftEditorHost({ workspaceId, pageId, applicationId, fileNa
     <CraftStatusBar tone={statusTone(phase, holder)} text={statusText(phase, holder, error, dirty)} actions={actions} busy={phase === "saving"} statusRole
       menu={[{ key: "download", label: extension ? `Download as .${extension}` : "Download the saved file", onSelect: () => control.current?.download() },
         ...(app?.firstSave && version && version !== "1" ? [{ key: "original", label: "Download the original (version 1)", onSelect: () => control.current?.original() }] : [])]} />
+    {history}
     <div ref={stage} data-testid="file-craft-stage" className={presenting ? "fixed inset-0 z-50 flex flex-col bg-black" : "relative flex flex-1 flex-col"}>
       <div ref={host} className="relative flex-1" />
       {presenting && <Button size="sm" variant="secondary" className="absolute right-3 top-3 opacity-60 hover:opacity-100 focus-visible:opacity-100" onClick={() => control.current?.endShow()}>End show</Button>}

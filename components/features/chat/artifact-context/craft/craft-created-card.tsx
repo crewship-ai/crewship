@@ -8,6 +8,7 @@ import { Switch } from "@/components/ui/switch"
 import type { TurnPart } from "@/hooks/use-chat"
 import { usePage } from "@/hooks/use-pages"
 import { craftAgentOutcomeOf } from "@/lib/mooring/craft-agent-tools"
+import { isTool } from "../../v5/cards/tool-part"
 import { artifactsItemHref } from "../artifacts-href"
 import { CRAFT_CHAT_CARD } from "../craft-change-card"
 import { SheetIcon } from "../sheet/sheet-icon"
@@ -18,12 +19,17 @@ import { useSetAgentEdits } from "./use-agent-edits"
 
 const toolName = (p: TurnPart): string => p.activity?.name || (typeof p.metadata?.tool_name === "string" ? p.metadata.tool_name : "") || p.content || ""
 
-/** The page a craft_create step made, or undefined. Only its id is taken from the tool's text. */
+/** The page a craft_create step made, or the copy a craft_call made; else undefined. Only its id is taken from the tool's text. */
 export function craftCreatedOfTool(call: TurnPart, result?: TurnPart): string | undefined {
-  if (!/(^|__)craft_create$/.test(toolName(call))) return undefined
+  const name = toolName(call)
+  const tool = isTool(name, "craft_create") ? "create" : isTool(name, "craft_call") ? "call" : undefined
+  if (!tool) return undefined
   const content = result ? result.content : call.activity?.output
   const outcome = content === undefined ? undefined : craftAgentOutcomeOf(unwrapToolText(content).text)
-  return outcome?.status === "created" && typeof outcome.page_id === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(outcome.page_id) ? outcome.page_id : undefined
+  const id = tool === "create"
+    ? outcome?.status === "created" ? outcome.page_id : undefined
+    : outcome?.status === "copied" ? (outcome.copy as { page_id?: unknown } | undefined)?.page_id : undefined
+  return typeof id === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(id) ? id : undefined
 }
 
 const KIND: Record<string, string> = { gridcraft: "Sheet", wordcraft: "Word document", cadcraft: "Drawing", pdfcraft: "PDF", figcraft: "Design", deckcraft: "Presentation" }
@@ -41,7 +47,13 @@ export function CraftCreatedCard({ pageId, workspaceId, chatId, live }: { pageId
   const edits = useSetAgentEdits(workspaceId, chatId)
   const sheet = page?.artifactKind === "sheet" || page?.nativeCraftApplication === "gridcraft"
   // A Sheet made in the live turn opens beside the chat, once; a turn read back from history opens nothing.
-  useEffect(() => { if (live && sheet && panel) panel.noteChanged(pageId) }, [live, sheet, pageId, panel?.noteChanged]) // eslint-disable-line react-hooks/exhaustive-deps -- once per new Sheet
+  // Every other document opens the same way where the chat has a document panel.
+  const readable = Boolean(page) && !notFound
+  useEffect(() => {
+    if (!live || !readable || !panel) return
+    if (sheet) panel.noteChanged(pageId)
+    else panel.noteDocument?.(pageId)
+  }, [live, readable, sheet, pageId, panel?.noteChanged, panel?.noteDocument]) // eslint-disable-line react-hooks/exhaustive-deps -- once per new document
   if (loading) {
     return <div className={CRAFT_CHAT_CARD} aria-busy="true" aria-label="Loading document" data-testid="craft-created-card">
       <Skeleton className="size-8 rounded-[28%]" />
@@ -65,6 +77,7 @@ export function CraftCreatedCard({ pageId, workspaceId, chatId, live }: { pageId
     </div>
     {sheet && panel
       ? <Button type="button" size="xs" variant="secondary" aria-label={`Open ${title}`} aria-pressed={panel.activePageId === pageId} onClick={() => panel.open(pageId)}>Open</Button>
+      : panel?.openDocument ? <Button type="button" size="xs" variant="secondary" aria-label={`Open ${title}`} onClick={() => panel.openDocument?.(pageId)}>Open</Button>
       : <Button asChild size="xs" variant="secondary"><a href={artifactsItemHref(workspaceId, pageId)} aria-label={`Open ${title}`}>Open</a></Button>}
     {editsOn !== undefined && <div className="flex basis-full flex-wrap items-center gap-x-2 text-xs">
       <Switch id={`${id}-edits`} size="sm" checked={editsOn} disabled={edits.saving} aria-describedby={`${id}-about`} onCheckedChange={on => void edits.set(pageId, on)} />

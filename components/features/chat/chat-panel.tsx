@@ -138,9 +138,9 @@ import { V5ChatPanelSurface } from "./v5/v5-chat-panel-surface"
 import { v5PaletteShortcuts } from "./v5/v5-slots"
 import { skillDraftHref } from "@/components/features/skills/skill-draft-handoff"
 import { artifactDraftsOf } from "./v5/panel/artifact-drafts"
-import { closePanelDocument, useTopDocument } from "./v5/panel/use-top-document"
+import { closePanelDocument, panelHasUnsavedWork, useTopDocument } from "./v5/panel/use-top-document"
 import { chatAttachmentHref, type ChatAttachment } from "@/lib/crew-files/origins"
-import { ChatAttachmentOpen } from "@/components/features/crew-files/chat-attachment-open"
+import { ChatAttachmentOpen, ChatPageDocument } from "@/components/features/crew-files/chat-attachment-open"
 import { findAttachmentTarget, V5AttachmentPreview } from "./v5/panel/attachment-preview"
 import { V5Queue } from "./v5/composer/v5-queue"
 import { useRunState } from "@/hooks/use-run-state"
@@ -1569,6 +1569,7 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
   // `file`: the chat file it was opened from in Files (P2a), for that file's downloads and Share as artifact.
   const [sheet, setSheet] = useState<{ pageId: string; scope: string; shown: boolean; file?: SheetChatFile } | null>(null)
   const sheetKnown = useRef(new Set<string>())
+  const documentKnown = useRef(new Set<string>())
   // What the person pressed to open the Sheet: the panel takes the keyboard from it, and gives it back on close.
   const sheetOpener = useRef<Element | null>(null)
   // After an action removes what had the keyboard (a chip, a notice), it goes back to the message being written.
@@ -1819,6 +1820,25 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
   }, [openSheet])
   useEffect(() => { sheetKnown.current.clear() }, [artifactScope])
   useEffect(() => { if (documentPreview || linked || project) setSheet(previous => previous && previous.shown ? { ...previous, shown: false } : previous) }, [documentPreview, linked, project])
+  // The same for any other document the agent made or changed; the person's Open always shows it.
+  const documentPanel = design === "v5" && sheetSession && executionProfile === "trusted"
+  const openPageDocument = useCallback((pageId: string) => {
+    if (!sessionId) return
+    documentKnown.current.add(pageId)
+    showTopDocument({ page: { id: pageId, chatId: sessionId }, path: `page:${pageId}`, name: "Document", contentType: "", src: "" })
+  }, [sessionId, showTopDocument])
+  const notePageDocument = useCallback((pageId: string) => {
+    if (documentKnown.current.has(pageId) || panelHasUnsavedWork()) return
+    openPageDocument(pageId)
+  }, [openPageDocument])
+  const noteProject = useCallback((slug: string, source?: string) => {
+    const key = `app:${slug}`
+    if (documentKnown.current.has(key) || panelHasUnsavedWork()) return
+    documentKnown.current.add(key)
+    changeProject({ slug, ...(source === undefined ? {} : { source }) })
+  }, [changeProject])
+  const mayOpenByItself = useCallback(() => !panelHasUnsavedWork(), [])
+  useEffect(() => { documentKnown.current.clear() }, [artifactScope])
   // A comment saved for the agent starts its run here, in the chat that holds the project.
   const sendCommentToAgent = useCallback(async ({ pageId, comment }: ArtifactAgentRequest) => {
     const { text, metadata } = artifactCommentMessage(pageId, comment)
@@ -1832,7 +1852,8 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
   const openSheetFile = useCallback((pageId: string, file: SheetChatFile) => openSheet(pageId, true, file), [openSheet])
   const sheetPanelValue = sheetSession ? { open: openSheet, noteChanged: noteSheetChanged, activePageId: sheetTarget?.shown ? sheetTarget.pageId : null,
     editingPageId: sheetTarget && sheetStatus?.editing ? sheetTarget.pageId : null, chatId: sheetChat ?? null,
-    mountedPageId: sheetTarget?.pageId ?? null, realtimeFiles, openFile: openSheetFile } : null
+    mountedPageId: sheetTarget?.pageId ?? null, realtimeFiles, openFile: openSheetFile,
+    ...(documentPanel ? { openDocument: openPageDocument, noteDocument: notePageDocument, noteProject, mayOpenByItself } : {}) } : null
   const withProjects = (node: ReactNode) => <SheetPanelProvider value={sheetPanelValue} pick={sheetPickValue} workspaceId={verifiedChatReadScope && workspaceId ? workspaceId : null}><SheetIntakeProvider value={sheetIntakeOn || sheetIntakeDraft ? takeSheetFiles : null}><ArtifactViewerProvider workspaceId={workspaceId ?? ""} enabled={artifactProjectsOn} target={projectTarget} onTargetChange={changeProject} sendToAgent={sendCommentToAgent}>{node}</ArtifactViewerProvider></SheetIntakeProvider></SheetPanelProvider>
   const sheetShown = Boolean(sheetTarget?.shown) && !(documentTarget || linkedTarget || projectTarget)
   // An expanded Sheet is the surface; the chat stays beside it as a narrow column that can be folded.
@@ -2314,6 +2335,8 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
       {/* V15: the attachment lies on top; the viewers under it stay mounted in place (P14). */}
       {v5AttachmentShown && (v5AttachmentShown.craft && workspaceId && agentId
         ? <ChatAttachmentOpen key={v5AttachmentShown.craft.id} att={v5AttachmentShown.craft} workspaceId={workspaceId} agentId={agentId} onClose={topDocumentClosed} />
+        : v5AttachmentShown.page && workspaceId && agentId
+        ? <ChatPageDocument key={v5AttachmentShown.page.id} pageId={v5AttachmentShown.page.id} chatId={v5AttachmentShown.page.chatId} workspaceId={workspaceId} agentId={agentId} onClose={topDocumentClosed} />
         : <V5AttachmentPreview target={v5AttachmentShown} onClose={topDocumentClosed} />)}
       <div className={v5AttachmentShown ? "hidden" : "flex min-h-0 flex-1 flex-col [&>*]:min-h-0 [&>*]:flex-1"}>
         {sheetShown || !viewerOpen ? null : viewerPanel}

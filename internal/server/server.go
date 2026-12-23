@@ -645,6 +645,9 @@ func (s *Server) mountAPIRouter(
 	orch.SetPersonalizationAllowed(func(ctx context.Context, workspaceID, userID string) (bool, error) {
 		return memory.PersonalizationAllowed(ctx, deps.DB, workspaceID, userID)
 	})
+	orch.SetChatWithArtifacts(func(ctx context.Context, runID string) (bool, error) {
+		return goapi.ArtifactLearningBlocked(ctx, deps.DB, runID)
+	})
 	orch.SetFeedbackPreferenceReader(func(ctx context.Context, workspaceID, agentID, userID string) (string, error) {
 		return usermodel.ReadFeedbackPreferences(ctx, deps.DB, workspaceID, agentID, userID)
 	})

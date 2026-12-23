@@ -21,12 +21,12 @@ const craftAgentToolsBodyLimit = 272 << 10
 var craftAgentMCPTools = []memoryMCPToolDescriptor{
 	{
 		Name:        "craft_documents",
-		Description: "List the Craft documents (Sheet .xlsx, Word .docx, CAD .dxf, FigCraft, PDF) of this chat that you may use: the one the person attached or has open beside the chat, and those you created here. Each line says the app, version, whether you may write, and whether the app's agent tools are on. Never work on a copy of such a file with another tool.",
+		Description: "List the Craft documents (Sheet .xlsx, Word .docx, CAD .dxf, FigCraft, PDF, presentation .pptx) of this chat that you may use: the one the person attached or has open beside the chat, those you created here, and those the person shared with you. Each line says the app, version, whether you may write, and whether the app's agent tools are on. Never work on a copy of such a file with another tool.",
 		InputSchema: json.RawMessage(`{"type":"object","properties":{},"additionalProperties":false}`),
 	},
 	{
 		Name:        "craft_create",
-		Description: "Create a new document for the person in this chat: sheet (.xlsx), word (.docx), cad (.dxf), figcraft or pdf. It is private to them, a card in the chat opens it, and you may fill and change it here and in later messages with craft_tools and craft_call; pass its page_id as doc and the version from the result as base_version. name is the title people see. Leave source out for an empty document, or give the full path of a file you made in /output/<your agent>/ or /crew/shared/ to start from it. Use a new request_id for each document and repeat it only to retry the same one. On a refusal tell the person what it said.",
+		Description: "Create a new document for the person in this chat: sheet (.xlsx), word (.docx), cad (.dxf), figcraft, pdf or presentation (.pptx). It is private to them, a card in the chat opens it, and you may fill and change it here and in later messages with craft_tools and craft_call; pass its page_id as doc and the version from the result as base_version. name is the title people see. Leave source out for an empty document, or give the full path of a file you made in /output/<your agent>/ or /crew/shared/ to start from it. Use a new request_id for each document and repeat it only to retry the same one. On a refusal tell the person what it said.",
 		InputSchema: json.RawMessage(`{"type":"object","required":["app","name","request_id"],"properties":{"app":{"type":"string","maxLength":32},"name":{"type":"string","minLength":1,"maxLength":120},"source":{"type":"string","maxLength":1024},"request_id":{"type":"string","minLength":1,"maxLength":128}},"additionalProperties":false}`),
 	},
 	{
@@ -36,8 +36,8 @@ var craftAgentMCPTools = []memoryMCPToolDescriptor{
 	},
 	{
 		Name:        "craft_call",
-		Description: "Call one native tool of a Craft document. Reads need only tool and params. A change needs base_version (the version you last read) and a new request_id; the result names the new version and what changed, and the person's open editor shows it. On a refusal follow refusal.hint: version_moved means read again; outcome_uncertain means repeat the exact call with the same request_id; holder_human or refused_by_consent means tell the person and stop. A tool marked confirm answers needs_confirmation: the chat asks the person; once they confirm, send the exact same call again with confirmation_id.",
-		InputSchema: json.RawMessage(`{"type":"object","required":["tool"],"properties":{"doc":{"type":"string","maxLength":128},"tool":{"type":"string","maxLength":64},"params":{"type":"object"},"base_version":{"type":"integer","minimum":1},"request_id":{"type":"string","maxLength":128},"confirmation_id":{"type":"string","maxLength":64}},"additionalProperties":false}`),
+		Description: "Call one native tool of a Craft document. Reads need only tool and params. A change needs base_version (the version you last read) and a new request_id; the result names the new version and what changed, and the person's open editor shows it. On a refusal follow refusal.hint: version_moved means read again; outcome_uncertain means repeat the exact call with the same request_id; holder_human or refused_by_consent means tell the person and stop. Do not ask or wait for approval yourself. When a call answers needs_confirmation, the chat asks the person and Crewship makes the change itself once they confirm: do not wait or repeat the call; craft_documents lists the answers in confirmations.",
+		InputSchema: json.RawMessage(`{"type":"object","required":["tool"],"properties":{"doc":{"type":"string","maxLength":128},"tool":{"type":"string","maxLength":64},"params":{"type":"object"},"base_version":{"type":"integer","minimum":1},"request_id":{"type":"string","maxLength":128},"confirmation_id":{"type":"string","maxLength":64},"copy_as":{"type":"string","minLength":1,"maxLength":120,"description":"After lost_fidelity in a presentation: a name for a new document that takes the result, made from the last saved version. The original stays; losses says what the copy lacks. After a refusal and edits allowed again use a new request_id; the old one repeats the refusal."}},"additionalProperties":false}`),
 	},
 	{
 		Name:        "craft_undo",
@@ -64,7 +64,7 @@ func craftAgentPacket(op string, args json.RawMessage) ([]byte, bool) {
 		"documents": {},
 		"create":    {"app", "name", "source", "request_id"},
 		"tools":     {"doc", "query", "tool", "limit", "offset", "withheld"},
-		"call":      {"doc", "tool", "params", "base_version", "request_id", "confirmation_id"},
+		"call":      {"doc", "tool", "params", "base_version", "request_id", "confirmation_id", "copy_as"},
 		"undo":      {"doc", "version", "request_id"},
 	}[op]
 	if !known {
@@ -83,6 +83,44 @@ func craftAgentPacket(op string, args json.RawMessage) ([]byte, bool) {
 	}
 	packet, err := json.Marshal(out)
 	return packet, err == nil && len(packet) <= craftAgentToolsBodyLimit
+}
+
+// craftAgentTaskOps are the tools of a handed-over document: a task has one
+// document and makes no other.
+var craftAgentTaskOps = map[string]string{"craft_documents": "documents", "craft_tools": "tools", "craft_call": "call", "craft_undo": "undo"}
+
+const craftAgentTaskCallDescription = "Call one native tool of the task's document. Reads need only tool and params. A change needs base_version (the version you last read) and a new request_id. status saved names the new version; status proposed means the document is unchanged and a person decides, and your next reads and changes continue from that proposal over the same base_version. On a refusal follow refusal.hint: version_moved means read again; outcome_uncertain means repeat the exact call with the same request_id."
+
+func craftAgentTaskCatalog() []memoryMCPToolDescriptor {
+	out := []memoryMCPToolDescriptor{}
+	for _, t := range craftAgentMCPTools {
+		if craftAgentTaskOps[t.Name] == "" {
+			continue
+		}
+		if t.Name == "craft_call" {
+			t.Description = craftAgentTaskCallDescription
+		}
+		out = append(out, t)
+	}
+	return out
+}
+
+// callCraftAgentTaskTool forwards one tool call of a task whose run token the
+// caller has checked.
+func (s *Server) callCraftAgentTaskTool(w http.ResponseWriter, r *http.Request, req memoryMCPRequest, slug, name string, args json.RawMessage) {
+	op := craftAgentTaskOps[name]
+	packet, ok := craftAgentPacket(op, args)
+	if !ok {
+		s.writeRoutinesMCPToolResult(w, req, http.StatusBadRequest, mustJSON(map[string]any{"status": "refused", "refusal": map[string]string{"reason": "invalid_params", "message": "Unknown tool, or unknown or oversized arguments.", "retry": "fix_request"}}))
+		return
+	}
+	response, err := s.sendBoundedHostRequest(r, http.MethodPost, craftAgentToolsHostPath, packet, 2<<20, slug)
+	if err != nil || response == nil || !json.Valid(response.body) {
+		// An uncertain result is never reported as saved.
+		s.writeRoutinesMCPToolResult(w, req, http.StatusServiceUnavailable, mustJSON(craftAgentTransportRefusal(op)))
+		return
+	}
+	s.writeRoutinesMCPToolResult(w, req, response.status, response.body)
 }
 
 func (s *Server) craftAgentRun(r *http.Request) (string, bool) {

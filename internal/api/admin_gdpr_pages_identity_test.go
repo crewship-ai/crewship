@@ -253,6 +253,8 @@ func (r *pagesIdentityRig) seedIdentityShapes(t *testing.T, wsID, tag, crew stri
 		VALUES (?,?,?,?,?,?,?), (?,?,?,?,?,?,NULL)`,
 		id("ag"), wsID, crew, "Agent "+tag, "agent-"+tag, u, u,
 		id("ag-o"), wsID, crew, "Other "+tag, "other-"+tag, o)
+	pidExec(t, r.db, `UPDATE agents SET schedule_set_by_user_id=?, schedule_set_by_member_id=?, schedule_set_at='2026-01-01T00:00:00Z', schedule_set_config_sha256='h',
+		webhook_secret_set_by_user_id=?, webhook_secret_set_by_member_id=?, webhook_secret_set_at='2026-01-01T00:00:00Z', webhook_secret_set_config_sha256='h' WHERE id=?`, u, id("m"), u, id("m"), id("ag"))
 	pidExec(t, r.db, `INSERT INTO notification_channel_agents (id, workspace_id, channel_id, agent_id, granted_by)
 		VALUES (?,?,?,?,?)`, id("nca"), wsID, id("nc-ws"), id("ag"), u)
 	pidExec(t, r.db, `INSERT INTO hooks_config (id, workspace_id, event, handler_kind, created_by) VALUES (?,?,'run.failed','shell',?)`,
@@ -262,8 +264,8 @@ func (r *pagesIdentityRig) seedIdentityShapes(t *testing.T, wsID, tag, crew stri
 	pidExec(t, r.db, `INSERT INTO recurring_issues (id, workspace_id, crew_id, title, cron_expression, created_by)
 		VALUES (?,?,?,'weekly','0 9 * * 1',?)`, id("ri"), wsID, crew, u)
 	// A schedule the subject saved names them as its person creator (#5339).
-	pidExec(t, r.db, `INSERT INTO pipeline_schedules (id, workspace_id, name, target_pipeline_id, cron_expr, creator_kind, creator_user_id, creator_member_id, creator_set_at)
-		VALUES (?,?,'nightly',?,'0 3 * * *','human',?,?,'2026-01-01T00:00:00Z')`, id("ps"), wsID, id("pl"), u, id("m"))
+	pidExec(t, r.db, `INSERT INTO pipeline_schedules (id, workspace_id, name, target_pipeline_id, cron_expr, creator_kind, creator_user_id, creator_member_id, creator_set_at, creator_setup_sha256)
+		VALUES (?,?,'nightly',?,'0 3 * * *','human',?,?,'2026-01-01T00:00:00Z','h')`, id("ps"), wsID, id("pl"), u, id("m"))
 	pidExec(t, r.db, `INSERT INTO composio_settings (workspace_id, encrypted_api_key, created_by, default_user_id)
 		VALUES (?,'enc',?,?)`, wsID, u, u)
 
@@ -1129,6 +1131,12 @@ func TestGDPRErasure_ScheduleCreatorGoesAsAWhole(t *testing.T) {
 	}
 	if kind.Valid || user.Valid || member.Valid || setAt.Valid {
 		t.Errorf("creator after erasure = (%v, %v, %v, %v), want all NULL", kind, user, member, setAt)
+	}
+	var authors int
+	if err := r.db.QueryRow(`SELECT count(*) FROM agents WHERE id='pid-ag-a' AND schedule_set_by_user_id IS NULL AND schedule_set_by_member_id IS NULL AND schedule_set_at IS NULL AND schedule_set_config_sha256 IS NULL
+		AND webhook_secret_set_by_user_id IS NULL AND webhook_secret_set_by_member_id IS NULL AND webhook_secret_set_at IS NULL AND webhook_secret_set_config_sha256 IS NULL
+		AND (SELECT creator_setup_sha256 FROM pipeline_schedules WHERE id='pid-ps-a') IS NULL`).Scan(&authors); err != nil || authors != 1 {
+		t.Errorf("the agent's own schedule or webhook secret still names its author: %d %v", authors, err)
 	}
 	if err := r.db.QueryRow(`SELECT creator_kind, creator_user_id FROM pipeline_schedules WHERE id = 'pid-ps-b'`).Scan(&kind, &user); err != nil {
 		t.Fatalf("load other workspace's schedule: %v", err)

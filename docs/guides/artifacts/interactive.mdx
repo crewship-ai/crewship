@@ -72,7 +72,7 @@ An interactive artifact is a Project with two extra JSON files:
 | File | Content | Purpose |
 |---|---|---|
 | `interactive.json` | `{"schema_version":1}` | Requests an interactive preview. Extra fields make the marker invalid. The preview explains how to fix it. |
-| `dashboard.json` | `{"schema_version":1,"collections":["votes"]}` | Declares the collections the scripts may use, exactly as for any [App with live data](/guides/artifacts/dashboard#how-a-dashboard-is-put-together). |
+| `dashboard.json` | `{"schema_version":1,"collections":["votes"]}` | Only for an App that keeps shared data: declares the collections the scripts may use, exactly as for any [App with live data](/guides/artifacts/dashboard#how-a-dashboard-is-put-together). |
 
 The HTML screens hold the markup, inline `<style>` and inline `<script>`
 elements. Scripts run in document order; `type="module"` is supported. CSS
@@ -253,7 +253,7 @@ trust, as you would a Page application.
 | Message | Meaning and what to do |
 |---|---|
 | *This version has an invalid interactive.json.* | Ask the author to save `interactive.json` as `application/json` with only `{"schema_version":1}`. |
-| *This version needs a valid dashboard.json.* | Ask the author to declare the app’s data collections in `dashboard.json` and save a new version. |
+| *This version has an invalid dashboard.json.* | Ask the author to correct the app’s data collections in `dashboard.json` and save a new version. |
 | *The server did not enable interactive preview for this version.* | The response does not say why. Ask an administrator to check `artifact_interactive` and `artifact_dashboard_data` for this workspace. |
 | *The server provided no separate application domain for this app.* | The runtime URL is empty. Ask an operator to check `CREWSHIP_PAGE_RUNTIME_ORIGIN` for this site. |
 | *The app runtime URL is invalid or does not use a separate application domain.* | The viewer cannot use the supplied URL. Ask an operator to check `CREWSHIP_PAGE_RUNTIME_ORIGIN`. |

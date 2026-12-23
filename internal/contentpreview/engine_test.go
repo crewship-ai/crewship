@@ -25,6 +25,12 @@ func TestRealEnginesDrawADocument(t *testing.T) {
 		{craftapps.PDF, "PDFCRAFT_WASM", "../../public/craft-samples/form.pdf", RenderPDF},
 		{craftapps.CAD, "CRAFT_CADCRAFT_ENGINE", "../../public/craft-samples/apartment.dxf", RenderCAD},
 		{craftapps.Word, "WORDCRAFT_AGENT_TEST_WASM", os.Getenv("PREVIEW_WORD_DOCUMENT"), RenderWord},
+		{craftapps.Deck, "DECKCRAFT_ENGINE_WASM", "../../cmd/crewship/seeddata/showcase/file/meet-crewship.pptx", func(ctx context.Context, e craftengine.Engine, data []byte) ([]byte, error) {
+			if _, err := RenderPresentation(ctx, e, data); err != nil {
+				return nil, err
+			}
+			return RenderSlide(ctx, e, data, 1) // to read, up to 1280 wide
+		}},
 	} {
 		t.Run(tc.app, func(t *testing.T) {
 			path := os.Getenv(tc.module)

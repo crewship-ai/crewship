@@ -19,6 +19,8 @@ import { useChatAgent } from "../../chat-agent-context"
 import type { FileEntry } from "../../chat-tree-row"
 import { AuthenticatedDownload } from "../../files/authenticated-download"
 import { relativeToAgent } from "../../files/file-scope"
+import { useSheetPanel } from "../../artifact-context/sheet/sheet-panel-context"
+import { takeLiveRun } from "./live-runs"
 import { attachmentType, formatBytes } from "./v5-attachments"
 
 const RUN_ID = /^[A-Za-z0-9_-]{1,80}$/
@@ -95,13 +97,13 @@ export function V5RunFiles(props: Props) {
   if (!files.length) return <div ref={mark} className="empty:-mt-2">{fallback}</div>
   const shown = all ? files : files.slice(0, SHOWN)
   return <div ref={mark} data-testid="v5-run-files" className="flex max-w-md flex-col gap-1.5">
-    {shown.map(file => <RunFileCard key={file.path} file={file} {...props} />)}
+    {shown.map((file, index) => <RunFileCard key={file.path} file={file} first={index === 0} {...props} />)}
     {files.length > shown.length && <button type="button" onClick={() => setAll(true)}
       className="self-start text-label text-muted-foreground underline underline-offset-2 coarse:min-h-[44px]">Show all {files.length} files</button>}
   </div>
 }
 
-function RunFileCard({ file, agentId, workspaceId, chatId, onOpenDocument, onPreview }: Props & { file: RunFile }) {
+function RunFileCard({ file, agentId, workspaceId, chatId, onOpenDocument, onPreview, runId, first }: Props & { file: RunFile; first: boolean }) {
   const [opening, setOpening] = useState(false)
   const [failed, setFailed] = useState<string | null>(null)
   const pending = useRef<AbortController | null>(null)
@@ -127,6 +129,12 @@ function RunFileCard({ file, agentId, workspaceId, chatId, onOpenDocument, onPre
       if (!controller.signal.aborted) setOpening(false)
     }
   }
+  // The first file of a reply written just now opens beside the chat by itself, never over unsaved work.
+  const panel = useSheetPanel()
+  useEffect(() => {
+    if (!first || !(document || previews) || !panel?.mayOpenByItself || !takeLiveRun(runId)) return
+    if (panel.mayOpenByItself()) void open()
+  }, [first, document, previews, panel?.mayOpenByItself, runId]) // eslint-disable-line react-hooks/exhaustive-deps -- once per reply
   const label = <>
     <Icon className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
     <span className="min-w-0 flex-1">

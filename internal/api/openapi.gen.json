@@ -964,6 +964,13 @@
             "nullable": true,
             "type": "string"
           },
+          "schedule_artifact_access": {
+            "enum": [
+              "active",
+              "stopped"
+            ],
+            "type": "string"
+          },
           "schedule_cron": {
             "nullable": true,
             "type": "string"
@@ -981,6 +988,9 @@
           },
           "schedule_prompt": {
             "nullable": true,
+            "type": "string"
+          },
+          "schedule_stopped_reason": {
             "type": "string"
           },
           "slug": {
@@ -1007,12 +1017,18 @@
           "updated_at": {
             "type": "string"
           },
+          "webhook_artifact_access": {
+            "type": "string"
+          },
           "webhook_require_timestamp": {
             "type": "boolean"
           },
           "webhook_secret_set": {
             "nullable": true,
             "type": "boolean"
+          },
+          "webhook_stopped_reason": {
+            "type": "string"
           },
           "workspace_id": {
             "type": "string"
@@ -7258,10 +7274,11 @@
             "type": "string"
           },
           "source": {
-            "description": "message: a message of the chat attached the page (message_id names it). upload: a Sheet opened from a file in this chat (initialize with X-Craft-Chat) that no message has attached yet; message_id is empty.",
+            "description": "message: a message of the chat attached the page (message_id names it). upload: a Sheet opened from a file in this chat (initialize with X-Craft-Chat) that no message has attached yet; message_id is empty. created: an agent made the page in this chat and no message has attached it; message_id is empty.",
             "enum": [
               "message",
-              "upload"
+              "upload",
+              "created"
             ],
             "type": "string"
           }
@@ -9964,11 +9981,23 @@
           "height": {
             "type": "integer"
           },
+          "hidden": {
+            "description": "Only for a slide: how many slides are hidden and left out.",
+            "type": "integer"
+          },
           "media_type": {
             "enum": [
               "image/jpeg"
             ],
             "type": "string"
+          },
+          "more": {
+            "description": "Only for a slide: how many slides are past the most that are drawn.",
+            "type": "integer"
+          },
+          "slides": {
+            "description": "Only for a slide: how many can be read.",
+            "type": "integer"
           },
           "width": {
             "type": "integer"
@@ -11284,7 +11313,13 @@
           "id": {
             "type": "string"
           },
+          "message": {
+            "type": "string"
+          },
           "page_id": {
+            "type": "string"
+          },
+          "reason": {
             "type": "string"
           },
           "state": {
@@ -11303,6 +11338,10 @@
           },
           "tool": {
             "type": "string"
+          },
+          "version": {
+            "minimum": 1,
+            "type": "integer"
           }
         },
         "required": [
@@ -11330,6 +11369,46 @@
         },
         "required": [
           "decision"
+        ],
+        "type": "object"
+      },
+      "CraftDocumentView": {
+        "properties": {
+          "missing": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "description": "What a drawing has and its PDF does not show, counted by kind.",
+            "type": "object"
+          },
+          "pdf": {
+            "description": "With ready: pass it as the pdf query parameter to get the bytes.",
+            "pattern": "^[0-9a-f]{64}$",
+            "type": "string"
+          },
+          "retry_after_ms": {
+            "description": "With pending: when to ask again.",
+            "type": "integer"
+          },
+          "state": {
+            "enum": [
+              "ready",
+              "pending",
+              "unsupported"
+            ],
+            "type": "string"
+          },
+          "unchecked_dimensions": {
+            "description": "Dimensions of a drawing whose number could not be checked, only for a caller who may read the latest version.",
+            "type": "integer"
+          },
+          "version": {
+            "description": "The saved version this caller sees.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "state"
         ],
         "type": "object"
       },
@@ -13114,7 +13193,11 @@
           "application": {
             "enum": [
               "gridcraft",
-              "wordcraft"
+              "wordcraft",
+              "pdfcraft",
+              "cadcraft",
+              "figcraft",
+              "deckcraft"
             ],
             "type": "string"
           },
@@ -21004,7 +21087,7 @@
             "type": "boolean"
           },
           "default_allowed": {
-            "description": "Start the consent switch on: allowed, and the Sheet came into this very chat (uploaded or attached here). It permits nothing; consent is still the sent message.",
+            "description": "Start the consent switch on: allowed, and the Sheet came into this very chat (uploaded or attached here) or its owner gave this agent Edit in Share. It permits nothing; consent is still the sent message.",
             "type": "boolean"
           },
           "detail": {
@@ -21227,6 +21310,10 @@
             "maxItems": 64,
             "type": "array"
           },
+          "failure": {
+            "description": "Why nothing changed, when the agent left no answer.",
+            "type": "string"
+          },
           "grant_closed": {
             "type": "boolean"
           },
@@ -21244,6 +21331,11 @@
             "type": "string"
           },
           "proposal_id": {
+            "type": "string"
+          },
+          "reply": {
+            "description": "The agent's closing answer once it ended, for the person who started the task. Kept only in the server's memory.",
+            "maxLength": 4000,
             "type": "string"
           },
           "run_id": {
@@ -21305,6 +21397,10 @@
             ],
             "type": "string"
           },
+          "reason": {
+            "description": "Why the call was refused (a craft_call refusal code).",
+            "type": "string"
+          },
           "receipt": {
             "$ref": "#/components/schemas/NativeCraftSnapshotReceipt"
           },
@@ -21323,6 +21419,13 @@
         "properties": {
           "agents_enabled": {
             "type": "boolean"
+          },
+          "agents_refusal": {
+            "description": "Present when agents are on but this document cannot be handed to one: a Sheet is changed by an agent only in a chat. agents_enabled is then false.",
+            "enum": [
+              "chat_only"
+            ],
+            "type": "string"
           },
           "application": {
             "description": "This document's application, present when the caller may open it.",
@@ -29711,6 +29814,8 @@
               "routine_agent_authored",
               "agent_created",
               "creator_unknown",
+              "changed_since_saved",
+              "routine_runs_script",
               "creator_not_member",
               "creator_suspended",
               "creator_access_revoked",
@@ -32727,7 +32832,7 @@
             "description": "Optional: only the named limits change; omitted ones keep their value.",
             "properties": {
               "chat_run_create_limit": {
-                "description": "Artifacts one chat run may create, and separately Craft documents (default 200). A guard against a loop.",
+                "description": "Artifacts one chat run may create, and separately Craft documents (default 25). A guard against a loop.",
                 "maximum": 200,
                 "minimum": 1,
                 "type": "integer"
@@ -32780,10 +32885,10 @@
           },
           "limits": {
             "additionalProperties": false,
-            "description": "Per-run and per-crew limits, applied with the artifact_agent_access_modes flag on.",
+            "description": "Per-run and per-crew limits, applied with the artifact_agent_access_modes flag on. At version 0 these are the values a first save starts from: until then the hourly limit does not apply.",
             "properties": {
               "chat_run_create_limit": {
-                "description": "Artifacts one chat run may create, and separately Craft documents (default 200). A guard against a loop.",
+                "description": "Artifacts one chat run may create, and separately Craft documents (default 25). A guard against a loop.",
                 "maximum": 200,
                 "minimum": 1,
                 "type": "integer"
@@ -69232,7 +69337,7 @@
         "x-crewship-read-only": true
       },
       "post": {
-        "description": "Confirm or cancel one agent change that alters a document's original content. Only the person whose message started the run may answer, within ten minutes. A confirmation lets the agent run exactly that call once; repeating the same answer changes nothing, the other answer is 409.",
+        "description": "Confirm or cancel one agent change that alters a document's original content. Only the person whose message started the run may answer, within ten minutes. On confirm the server makes exactly that change once, also after the run has ended, and answers with the saved version, or with reason and message when nothing was changed. Confirming again continues a change that is not finished and never makes it twice; the other answer is 409.",
         "operationId": "post_api_v1_agents_agentId_chats_chatId_craft-confirmations_confirmationId",
         "parameters": [
           {
@@ -76979,6 +77084,124 @@
         "x-crewship-read-only": false
       }
     },
+    "/api/v1/agents/{agentId}/webhook-secret/confirm": {
+      "post": {
+        "description": "Submit agent webhook secret confirm (POST /api/v1/agents/{agentId}/webhook-secret/confirm).",
+        "operationId": "post_api_v1_agents_agentId_webhook-secret_confirm",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "agentId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FinalCoreEmptyRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "sessionCookie": []
+          },
+          {
+            "secureSessionCookie": []
+          }
+        ],
+        "summary": "Submit agent webhook secret confirm",
+        "tags": [
+          "agents"
+        ],
+        "x-crewship-read-only": false
+      }
+    },
     "/api/v1/agents/{agentId}/webhook-secret/previous": {
       "delete": {
         "description": "Delete agent webhook secret previous (DELETE /api/v1/agents/{agentId}/webhook-secret/previous).",
@@ -82452,7 +82675,7 @@
     },
     "/api/v1/chats/{chatId}/artifact-refs": {
       "get": {
-        "description": "List the artifacts the person attached to messages of this chat, oldest first, each only while the caller may see that page; a hidden one is neither listed nor counted. A chat the caller may not read answers 404 like one that does not exist. Metadata only, never content.",
+        "description": "List the artifacts of this chat, oldest first: those attached to its messages, opened from its files or made in it by an agent. Each is listed only while the caller may see that page; a hidden one is neither listed nor counted. A chat the caller may not read answers 404 like one that does not exist. Metadata only, never content.",
         "operationId": "get_api_v1_chats_chatId_artifact-refs",
         "parameters": [
           {
@@ -177713,6 +177936,213 @@
         "x-crewship-read-only": true
       }
     },
+    "/api/v1/pages/{slug}/craft/view": {
+      "get": {
+        "description": "Read a PDF or CAD document without an editing session or the edit lease. The answer says whether a PDF of the saved version is ready; the same address with pdf set to the digest it gives returns the bytes, which for a drawing are made from the DXF. The page is checked on every request, also the one for the bytes, and the server picks the version: the latest for a caller who may read it, otherwise the shared one. A digest never selects another version. Every refusal is the same 404.",
+        "operationId": "get_api_v1_pages_slug_craft_view",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "pdf",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Workspace ID or slug.",
+            "in": "header",
+            "name": "X-Workspace-ID",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CraftDocumentView"
+                }
+              },
+              "application/pdf": {
+                "schema": {
+                  "format": "binary",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "The state of the view, or with pdf the PDF itself"
+          },
+          "206": {
+            "content": {
+              "application/pdf": {
+                "schema": {
+                  "format": "binary",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Part of the PDF"
+          },
+          "304": {
+            "description": "The caller already has this PDF"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "416": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Requested Range Not Satisfiable"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "sessionCookie": []
+          },
+          {
+            "secureSessionCookie": []
+          }
+        ],
+        "summary": "Get Craft document view",
+        "tags": [
+          "pages"
+        ],
+        "x-crewship-read-only": true
+      }
+    },
     "/api/v1/pages/{slug}/design": {
       "get": {
         "description": "Read the canvas or a retained checkpoint selected with `version`. Current Edit permission plus a browser session, or a CLI credential carrying both pages:read and pages:write (or pages:*, *, or an unscoped full-role token) plus Edit permission, permits latest and retained reads. Separately authorized workspace OWNER/ADMIN readers can also read latest/history; foreign administrator access is audited and read scope never grants write authority. Shared-only callers, including ordinary Read/Comment grantees and non-admin Page owners/Edit grantees narrowed to pages:read, receive only the shared pin, or 404 before a pin exists. Requires the `artifacts_design` feature flag.",
@@ -187218,6 +187648,21 @@
                       "description": "Rows affected by an issue or a revoke. 0 on a revoke naming a subject that held no grant — a revoke that changed nothing still succeeded.",
                       "type": "integer"
                     },
+                    "creator_agent": {
+                      "description": "Only for the owner of a Craft document that an agent made in their private chat. While `edits_on`, that agent may change the document in that chat without any grant, so removing its grant does not stop it; `PUT /api/v1/pages/{slug}/craft/agent-access` with `chat_id` and `allowed: false` does.",
+                      "properties": {
+                        "agent_id": {
+                          "type": "string"
+                        },
+                        "chat_id": {
+                          "type": "string"
+                        },
+                        "edits_on": {
+                          "type": "boolean"
+                        }
+                      },
+                      "type": "object"
+                    },
                     "grants": {
                       "items": {
                         "properties": {
@@ -187429,6 +187874,21 @@
                       "description": "Rows affected by an issue or a revoke. 0 on a revoke naming a subject that held no grant — a revoke that changed nothing still succeeded.",
                       "type": "integer"
                     },
+                    "creator_agent": {
+                      "description": "Only for the owner of a Craft document that an agent made in their private chat. While `edits_on`, that agent may change the document in that chat without any grant, so removing its grant does not stop it; `PUT /api/v1/pages/{slug}/craft/agent-access` with `chat_id` and `allowed: false` does.",
+                      "properties": {
+                        "agent_id": {
+                          "type": "string"
+                        },
+                        "chat_id": {
+                          "type": "string"
+                        },
+                        "edits_on": {
+                          "type": "boolean"
+                        }
+                      },
+                      "type": "object"
+                    },
                     "grants": {
                       "items": {
                         "properties": {
@@ -187637,6 +188097,21 @@
                     "changed": {
                       "description": "Rows affected by an issue or a revoke. 0 on a revoke naming a subject that held no grant — a revoke that changed nothing still succeeded.",
                       "type": "integer"
+                    },
+                    "creator_agent": {
+                      "description": "Only for the owner of a Craft document that an agent made in their private chat. While `edits_on`, that agent may change the document in that chat without any grant, so removing its grant does not stop it; `PUT /api/v1/pages/{slug}/craft/agent-access` with `chat_id` and `allowed: false` does.",
+                      "properties": {
+                        "agent_id": {
+                          "type": "string"
+                        },
+                        "chat_id": {
+                          "type": "string"
+                        },
+                        "edits_on": {
+                          "type": "boolean"
+                        }
+                      },
+                      "type": "object"
                     },
                     "grants": {
                       "items": {
@@ -190479,7 +190954,7 @@
     },
     "/api/v1/pages/{slug}/preview": {
       "get": {
-        "description": "Read the small prepared preview a card draws: for a Sheet, up to 12 rows and 6 columns of its first visible worksheet as text, with the saved values of formulas. The page is checked on every request and the server picks the version: the latest for a caller who may read it, otherwise the shared one. Every refusal is the same 404. The workspace administrator's right to read other people's content is not used, so nothing is audited. state is pending until the preview is prepared (ask again after retry_after_ms), unsupported when this kind has none, failed for an unreadable file.",
+        "description": "Read the small prepared preview a card draws: for a Sheet, up to 12 rows and 6 columns of its first visible worksheet as text, with the saved values of formulas. The page is checked on every request and the server picks the version: the latest for a caller who may read it, otherwise the shared one. Every refusal is the same 404. The workspace administrator's right to read other people's content is not used, so nothing is audited. state is pending until the preview is prepared (ask again after retry_after_ms), unsupported when this kind has none, failed for an unreadable file. slide asks for one slide of a presentation to read, counted from 1 without the hidden ones; it is unsupported for a caller who may not read the whole document.",
         "operationId": "get_api_v1_pages_slug_preview",
         "parameters": [
           {
@@ -190488,6 +190963,14 @@
             "required": true,
             "schema": {
               "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "slide",
+            "required": false,
+            "schema": {
+              "type": "integer"
             }
           },
           {

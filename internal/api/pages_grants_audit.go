@@ -203,7 +203,7 @@ func (h *PageHandler) commitPageGrantMutation(ctx context.Context, tx *sql.Tx, r
 	if err != nil {
 		return err
 	}
-	if current.ID != rec.ID || current.PrivateAudience {
+	if current.ID != rec.ID || current.PrivateAudience != rec.PrivateAudience {
 		return errors.New("page identity or audience changed during grant mutation")
 	}
 	if err := h.pageGrantIssuerCurrent(ctx, changes[0].entry.WorkspaceID, actor, current); err != nil {

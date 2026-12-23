@@ -9,6 +9,12 @@ const NEXT_MS = 60_000
 
 type Session = string | null | undefined
 
+/** What an editor on top holds: a chat file's document or a page. Undefined for a plain preview. */
+const editorOf = (target: V5AttachmentTarget | null) => target?.craft?.id ?? target?.page?.id
+
+/** Whether the document or Sheet in the panel has changes that are not saved yet. */
+export const panelHasUnsavedWork = () => Boolean(window.document.querySelector('[data-v5-document-host] [data-dirty="true"]'))
+
 /** Closes the panel's document through the viewer's own Close, so its unsaved-changes check runs. */
 export function closePanelDocument() {
   window.document.querySelector<HTMLElement>('[data-v5-document-host] :is([aria-label="Close Sheet"], [aria-label="Back to artifacts"], [aria-label="Back to chat"], [aria-label="Back to files"], [aria-label^="Close"])')?.click()
@@ -28,7 +34,7 @@ export function useTopDocument(sessionId: Session) {
     const drawer = useDrawerStore.getState()
     if (drawer.activeTab !== "files") drawer.setActiveTab("artifacts")
     drawer.setOpen(true)
-    if (target?.craft && target.craft.id !== wanted.craft?.id) {
+    if (editorOf(target) && editorOf(target) !== editorOf(wanted)) {
       next.current = { sessionId, target: wanted, at: Date.now() }
       closePanelDocument()
       return

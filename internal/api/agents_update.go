@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/crewship-ai/crewship/internal/avatarstyle"
+	"github.com/crewship-ai/crewship/internal/pipeline"
 	"github.com/crewship-ai/crewship/internal/scheduler"
 )
 
@@ -404,6 +405,19 @@ func (h *AgentHandler) Update(w http.ResponseWriter, r *http.Request) {
 		body["mcp_config_json"] = stored
 		ub.Set("mcp_config_json", stored)
 	}
+	_, hasPrompt := body["schedule_prompt"]
+	if hasCron || hasPrompt {
+		// Whoever saves when it runs or what it asks vouches for all of it.
+		// Only turning it on or off changes nobody, as for routines.
+		user, member, at, err := agentScheduleAuthorColumns(r, tx, workspaceID)
+		if err != nil {
+			replyInternalError(w, h.logger, "record agent schedule author", err)
+			return
+		}
+		ub.Set("schedule_set_by_user_id", user)
+		ub.Set("schedule_set_by_member_id", member)
+		ub.Set("schedule_set_at", at)
+	}
 	if hasCron || hasEnabled {
 		var storedCron, storedNext sql.NullString
 		var storedEnabled int
@@ -530,6 +544,18 @@ func (h *AgentHandler) Update(w http.ResponseWriter, r *http.Request) {
 		// Model choice and account provenance are independent.
 		if _, err := tx.ExecContext(r.Context(), `UPDATE credential_bindings SET bedrock_model_overridden=1 WHERE workspace_id=? AND agent_id=? AND scope='AGENT' AND slot='AWS_BEARER_TOKEN_BEDROCK'`, workspaceID, agentID); err != nil {
 			replyInternalError(w, h.logger, "record individual model override", err)
+			return
+		}
+	}
+
+	if hasCron || hasPrompt {
+		// The author vouches for the agent as it is now, with this change in.
+		setup, err := pipeline.AgentSetup(r.Context(), tx, workspaceID, agentID)
+		if err == nil {
+			_, err = tx.ExecContext(r.Context(), `UPDATE agents SET schedule_set_config_sha256=CASE WHEN schedule_set_by_user_id IS NOT NULL THEN ? END WHERE id=? AND workspace_id=?`, setup, agentID, workspaceID)
+		}
+		if err != nil {
+			replyInternalError(w, h.logger, "record agent schedule setup", err)
 			return
 		}
 	}

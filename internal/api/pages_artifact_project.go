@@ -14,6 +14,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/crewship-ai/crewship/internal/artifactrun"
 	"github.com/crewship-ai/crewship/internal/artifacts"
 	"github.com/crewship-ai/crewship/internal/artifacts/appkit"
 	"github.com/crewship-ai/crewship/internal/featureflags"
@@ -420,9 +421,16 @@ func (h *PageHandler) CreateArtifactProject(w http.ResponseWriter, r *http.Reque
 			// Flag on (#5317): no exact-run consent. The per-run create cap is
 			// checked when the page is inserted below; a staged recheck must
 			// find this run's own created row.
-			if a.WorkspaceID != k.WorkspaceID || a.HumanUserID != user.ID || p.CreatedByTest || h.checkScopedArtifactRun(ctx, a, "pages:write") != nil {
+			if a.WorkspaceID != k.WorkspaceID || a.HumanUserID != user.ID || h.checkScopedArtifactRun(ctx, a, "pages:write") != nil {
 				return "", errArtifactProjectAccess
 			}
+			// The human's typed creation still decides the test marker, and a
+			// withdrawn one creates nothing.
+			recordedTestOrigin, e := h.artifactProjectScopedTestOrigin(ctx, a)
+			if e != nil || p.CreatedByTest && !recordedTestOrigin {
+				return "", errArtifactProjectAccess
+			}
+			createdByTest = recordedTestOrigin
 			if staged {
 				var mine int
 				if tx.QueryRowContext(ctx, `SELECT count(*) FROM artifact_run_access WHERE run_id=? AND page_id=? AND source='created'`, a.RunID, k.PageID).Scan(&mine) != nil || mine != 1 {
@@ -754,7 +762,7 @@ func (h *PageHandler) artifactProjectView(r *http.Request, k artifacts.VersionKe
 					return "", artifacts.VersionSelection{}, e
 				}
 			}
-			out.canWrite = out.editor
+			out.canWrite = out.editor && u.Trigger != artifactrun.TriggerWebhook
 			if out.editor && selected != 0 {
 				var latest int64
 				if e = tx.QueryRowContext(ctx, `SELECT latest_version FROM artifact_version_heads WHERE workspace_id=? AND page_id=?`, k.WorkspaceID, k.PageID).Scan(&latest); e != nil {

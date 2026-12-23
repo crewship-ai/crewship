@@ -258,6 +258,7 @@ func (a *Adapter) Write(ctx context.Context, doc craftagent.Document, call craft
 		return craftagent.Candidate{}, hatchRefusal(left)
 	}
 	cand.Changes = changes(f, tables, header)
+	cand.Bytes = fitView(normalOut.saved, resultOut.saved)
 	return cand, nil
 }
 

@@ -2,6 +2,7 @@ package craftagent
 
 import (
 	"context"
+	"errors"
 	"sync"
 
 	"github.com/crewship-ai/crewship/internal/featureflags"
@@ -23,11 +24,16 @@ type DBFlags struct{ DB featureflags.RowQuerier }
 
 // Enabled is false on any read error.
 func (f DBFlags) Enabled(ctx context.Context, workspaceID, app string) bool {
-	if f.DB == nil {
-		return false
-	}
-	on, err := featureflags.IsEnabledWith(ctx, f.DB, workspaceID, FlagKey(app))
+	on, err := f.State(ctx, workspaceID, app)
 	return err == nil && on
+}
+
+// State is Enabled that tells a flag that is off from one that could not be read.
+func (f DBFlags) State(ctx context.Context, workspaceID, app string) (bool, error) {
+	if f.DB == nil {
+		return false, errors.New("no database to read the flag from")
+	}
+	return featureflags.IsEnabledWith(ctx, f.DB, workspaceID, FlagKey(app))
 }
 
 // StaticFlags is a test hook: the listed applications are on everywhere.

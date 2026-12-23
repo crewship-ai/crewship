@@ -8,8 +8,11 @@ import (
 	"testing"
 
 	"github.com/crewship-ai/crewship/internal/artifacts"
+	"github.com/crewship-ai/crewship/internal/chataudience"
 	"github.com/crewship-ai/crewship/internal/chatbridge"
+	"github.com/crewship-ai/crewship/internal/chatqueue"
 	"github.com/crewship-ai/crewship/internal/craftagent"
+	"github.com/crewship-ai/crewship/internal/craftapps"
 	"github.com/crewship-ai/crewship/internal/ws"
 )
 
@@ -216,6 +219,29 @@ func TestCraftApplicationOf(t *testing.T) {
 	}
 }
 
+// What a run is told about an attached presentation follows its workspace's flag.
+func TestCraftAgentToolsFollowTheWorkspaceFlag(t *testing.T) {
+	r := newChatRunSheetRig(t, true)
+	key := craftagent.FlagKey(craftapps.Deck)
+	is := func(receipt *chataudience.Receipt, want bool) {
+		t.Helper()
+		if on, err := r.f.pages.CraftAgentTools(t.Context(), receipt, craftapps.Deck); err != nil || on != want {
+			t.Fatalf("%v %v, want %v", on, err, want)
+		}
+	}
+	is(r.f.receipt, true)
+	mustExec(t, r.f.rig.db, `INSERT INTO feature_flag_overrides(id,flag_id,workspace_id,enabled) SELECT 'deck-tools',id,?,0 FROM feature_flags WHERE key=?`, r.f.receipt.WorkspaceID, key)
+	other := *r.f.receipt
+	other.WorkspaceID = "another-workspace"
+	is(r.f.receipt, false)
+	is(&other, true)
+	gone, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := r.f.pages.CraftAgentTools(gone, r.f.receipt, craftapps.Deck); err == nil {
+		t.Fatal("a flag that could not be read looks turned off")
+	}
+}
+
 func TestCraftDocumentNamed(t *testing.T) {
 	for _, tc := range []struct {
 		text, title, filename string
@@ -230,5 +256,92 @@ func TestCraftDocumentNamed(t *testing.T) {
 		if got := craftDocumentNamed(tc.text, tc.title, tc.filename); got != tc.want {
 			t.Errorf("%q %q %q: %v", tc.text, tc.title, tc.filename, got)
 		}
+	}
+}
+
+var _ chatbridge.CraftOpenPages = (*PageHandler)(nil)
+
+// A Craft document of the person's own, open beside the chat and no file of
+// it, is the message's document: its run reads it and may not change it.
+func TestChatBridgeOpenPageIsTheMessagesDocument(t *testing.T) {
+	s := newChatRunScenario(t, true)
+	db, a := s.f.rig.db, s.f.a
+	send := func(page string) (refs int, source string) {
+		t.Helper()
+		meta := map[string]any{chatbridge.OpenDocumentMetadataKey: map[string]any{"page_id": page, "view": "editing"}}
+		if err := s.bridge.HandleChatMessage(t.Context(), a.HumanUserID, a.ChatID, "What is in A1?", func(ws.ChatEvent) {}, ws.ChatMessageOption{Metadata: meta}); !errors.Is(err, errScenarioModel) {
+			t.Fatalf("the message did not reach a run: %v", err)
+		}
+		_ = db.QueryRow(`SELECT count(*) FROM artifact_message_refs WHERE message_id=?`, s.resolver.messageID).Scan(&refs)
+		_ = db.QueryRow(`SELECT source FROM craft_agent_message_documents WHERE message_id=? AND page_id=?`, s.resolver.messageID, page).Scan(&source)
+		return refs, source
+	}
+	if refs, source := send("sheet-own"); refs != 0 || source != craftMessageDocumentOpen {
+		t.Fatalf("own document: %d references, source %q", refs, source)
+	}
+	run := a
+	run.RunID, run.MessageID = s.resolver.runID, s.resolver.messageID
+	e, err := s.m.attachChatRunEntry((&chatRunSheetRig{a: &run}).ctx(), &run, [32]byte{1})
+	if err != nil {
+		t.Fatalf("the run was not given the open document: %v", err)
+	}
+	if e.grant.Scope.ArtifactID != "sheet-own" || !e.chat.messageDocument || !e.chat.viaAgentFiles || e.chat.consentVersion != 0 {
+		t.Fatalf("bound %+v, message document %v, read only %v", e.grant.Scope, e.chat.messageDocument, e.chat.viaAgentFiles)
+	}
+}
+
+func TestOpenCraftPageOnlyThePersonsOwn(t *testing.T) {
+	r := newChatRunSheetRig(t, true)
+	f, db, wsID := r.f, r.f.rig.db, r.f.a.WorkspaceID
+	craftMessageWordVersion(t, f, `{"v":1}`)
+	craftMessageWordVersion(t, f, `{"v":2}`, 1)
+	mustExec(t, db, `UPDATE pages SET name='Brief' WHERE id='word-own'`)
+	open := func(receipt *chataudience.Receipt, req chatqueue.OpenDocumentRequest) (chatqueue.OpenDocument, error) {
+		return f.pages.OpenCraftPage(t.Context(), receipt, req)
+	}
+	own := chatqueue.OpenDocumentRequest{PageID: "word-own"}
+	want := chatqueue.OpenDocument{PageID: "word-own", Name: "Brief", Format: "docx", Version: 2, LatestVersion: 2, View: chatqueue.OpenDocumentViewing}
+	if doc, err := open(f.receipt, own); err != nil || doc != want {
+		t.Fatalf("own: %+v %v", doc, err)
+	}
+	if doc, err := open(f.receipt, chatqueue.OpenDocumentRequest{PageID: "word-own", Version: 1, Editing: true}); err != nil || doc.Version != 1 || doc.View != chatqueue.OpenDocumentEditing {
+		t.Fatalf("older version: %+v %v", doc, err)
+	}
+	hidden := func(name string, receipt *chataudience.Receipt, req chatqueue.OpenDocumentRequest) {
+		t.Helper()
+		if doc, err := open(receipt, req); !errors.Is(err, chatqueue.ErrOpenDocumentUnavailable) || doc != (chatqueue.OpenDocument{}) {
+			t.Errorf("%s: %+v %v", name, doc, err)
+		}
+	}
+	hidden("another person's", f.receipt, chatqueue.OpenDocumentRequest{PageID: "sheet-admins"})
+	hidden("unknown", f.receipt, chatqueue.OpenDocumentRequest{PageID: "no-such-page"})
+	hidden("a version that does not exist", f.receipt, chatqueue.OpenDocumentRequest{PageID: "word-own", Version: 3})
+	otherWorkspace, otherChat := *f.receipt, *f.receipt
+	otherWorkspace.WorkspaceID, otherChat.ChatID = "another-workspace", "another-chat"
+	hidden("another workspace", &otherWorkspace, own)
+	hidden("another chat", &otherChat, own)
+	hidden("no receipt", nil, own)
+
+	step := func(name, change, back string) {
+		t.Helper()
+		mustExec(t, db, change)
+		hidden(name, f.receipt, own)
+		mustExec(t, db, back)
+		if _, err := open(f.receipt, own); err != nil {
+			t.Fatalf("after %s: %v", name, err)
+		}
+	}
+	step("shared document", `UPDATE pages SET private_audience=0 WHERE id='word-own'`, `UPDATE pages SET private_audience=1 WHERE id='word-own'`)
+	step("archived document", `UPDATE pages SET archived_at='2026-12-20T00:00:00Z' WHERE id='word-own'`, `UPDATE pages SET archived_at=NULL WHERE id='word-own'`)
+	step("group chat", `UPDATE chats SET visibility='group' WHERE id='`+f.a.ChatID+`'`, `UPDATE chats SET visibility='private' WHERE id='`+f.a.ChatID+`'`)
+
+	mustExec(t, db, `INSERT INTO chats(id,workspace_id,agent_id,created_by,mode,origin,visibility) VALUES('chat-before',?,?,?,'CHAT','UI','private')`, wsID, f.a.AgentID, f.a.HumanUserID)
+	mustExec(t, db, `INSERT INTO chat_attachment_documents(page_id,workspace_id,chat_id,source_sha256,application,state) VALUES('word-own',?,'chat-before',?,'wordcraft','ready')`, wsID, strings.Repeat("d", 64))
+	hidden("a file of another chat", f.receipt, own)
+	mustExec(t, db, `UPDATE chat_attachment_documents SET chat_id=?, state='preparing' WHERE page_id='word-own'`, f.a.ChatID)
+	hidden("still preparing", f.receipt, own)
+	mustExec(t, db, `UPDATE chat_attachment_documents SET state='ready' WHERE page_id='word-own'`)
+	if doc, err := open(f.receipt, own); err != nil || doc != want {
+		t.Fatalf("this chat's document without its file: %+v %v", doc, err)
 	}
 }

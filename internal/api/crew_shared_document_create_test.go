@@ -506,3 +506,24 @@ func TestCrewSharedDocumentFromABlobUpload(t *testing.T) {
 		t.Fatalf("a blob upload was read through crewshipd (%d calls)", ipcCalls)
 	}
 }
+
+// Every file a Craft application reads becomes the crew's document in it, not
+// only Excel and Word; anything else stays a download.
+func TestCrewSharedDocumentOpensInEveryApplication(t *testing.T) {
+	g := newCrewDocRig(t)
+	for filename, want := range map[string]string{
+		"Report.pdf": "PDF isn't turned on", "Plan.DXF": "CAD isn't turned on", "Hero.figcraft": "FigCraft isn't turned on", "Notes.txt": "unsupported",
+	} {
+		mustExec(t, g.f.db, `UPDATE attachments SET filename=? WHERE id='att-doc'`, filename)
+		if w := g.open(g.upload); !strings.Contains(w.Body.String(), want) {
+			t.Fatalf("%s: %d %s", filename, w.Code, w.Body)
+		}
+	}
+	for i, app := range []string{"gridcraft", "wordcraft", "pdfcraft", "cadcraft", "figcraft", "deckcraft"} {
+		mustExec(t, g.f.db, `INSERT INTO pages(id,workspace_id,slug,name,owner_user_id,spec_json) VALUES(?,?,?,?,?,'{}')`, "every-"+app, g.f.wsID, "every-"+app, app, g.f.userID)
+		mustExec(t, g.f.db, `INSERT INTO crew_shared_documents(page_id,workspace_id,crew_id,source_sha256,application,state) VALUES(?,?,?,?,?,'preparing')`, "every-"+app, g.f.wsID, g.crew, strings.Repeat("a", 64), app)
+		if n := g.count(t, `SELECT count(*) FROM crew_shared_documents`); n != i+1 {
+			t.Fatalf("%s: %d rows", app, n)
+		}
+	}
+}

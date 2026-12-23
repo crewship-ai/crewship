@@ -19,6 +19,10 @@ type craftNativeAvailabilityResponse struct {
 	CanEdit        bool `json:"can_edit"`
 	PreviewEnabled bool `json:"preview_enabled"`
 	AgentsEnabled  bool `json:"agents_enabled"`
+	// AgentsRefusal is set when agents are on and the caller could hand a
+	// document over, but not this one: "chat_only" for a Sheet, whose agent
+	// tools belong to a chat run. agents_enabled is then false.
+	AgentsRefusal string `json:"agents_refusal,omitempty"`
 	// Applications is each application's mode set by the instance
 	// administrator: "open", "draining" (finish and save only) or "closed"
 	// (read only). Absent when Craft documents are unavailable.
@@ -78,6 +82,8 @@ type craftNativeLeaseBody struct {
 	Purpose string `json:"purpose"`
 }
 
+const craftNativeAgentsChatOnly = "chat_only"
+
 func craftNativeGeneration(raw string) (int64, error) {
 	v, err := strconv.ParseInt(raw, 10, 64)
 	if err != nil || v < 1 || strconv.FormatInt(v, 10) != raw {
@@ -90,6 +96,7 @@ func (m *craftNativeHTTP) availability(w http.ResponseWriter, r *http.Request) {
 	canEdit := false
 	previewEnabled := false
 	agentsEnabled := false
+	agentsRefusal := ""
 	application := ""
 	var refusal craftapps.Reason
 	apps := m.apps
@@ -122,7 +129,7 @@ func (m *craftNativeHTTP) availability(w http.ResponseWriter, r *http.Request) {
 					agentsEnabled = enabled && canEdit && m.agents != nil && m.agents.runtimeReady()
 					if agentsEnabled && m.agents.documents != nil {
 						if profile, ok := m.agents.documents.application(application); ok && profile.Store.Format == mooring.NativeFormatWorkbook {
-							agentsEnabled = false
+							agentsEnabled, agentsRefusal = false, craftNativeAgentsChatOnly
 						}
 					}
 				}
@@ -135,10 +142,12 @@ func (m *craftNativeHTTP) availability(w http.ResponseWriter, r *http.Request) {
 		for _, app := range craftapps.Applications {
 			modes[app] = apps.mode(r.Context(), app)
 		}
-		agentsEnabled = agentsEnabled && apps.mode(r.Context(), craftapps.Agents) == craftapps.ModeOpen
+		if apps.mode(r.Context(), craftapps.Agents) != craftapps.ModeOpen {
+			agentsEnabled, agentsRefusal = false, ""
+		}
 	}
 	w.Header().Set("Cache-Control", "no-store")
-	writeJSON(w, 200, craftNativeAvailabilityResponse{Enabled: enabled, CanEdit: canEdit, PreviewEnabled: previewEnabled, AgentsEnabled: agentsEnabled, Applications: modes, Application: application, EditRefusal: refusal})
+	writeJSON(w, 200, craftNativeAvailabilityResponse{Enabled: enabled, CanEdit: canEdit, PreviewEnabled: previewEnabled, AgentsEnabled: agentsEnabled, AgentsRefusal: agentsRefusal, Applications: modes, Application: application, EditRefusal: refusal})
 }
 
 // CraftLeaseChanged is the sentence of the 409 for a lease somebody else holds

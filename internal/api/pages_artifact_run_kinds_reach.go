@@ -57,7 +57,9 @@ var errMooringProposalRequired = errors.New("mooring proposal_required")
 // grants and folders never reach its content.
 func (h *PageHandler) kindScopedRunRead(ctx context.Context, tx *sql.Tx, a *artifactRunAuthority, rec *pageRecord, standing bool) error {
 	ctx = context.WithValue(ctx, pageAuthReaderKey{}, tx)
-	if a == nil || rec == nil || !h.artifactRunModesOn(ctx, a.WorkspaceID) {
+	// These kinds are what the instance's agents switch covers, so the flag's
+	// default opens them only while that switch does (craftAgentModes).
+	if a == nil || rec == nil || !chatSheetRunFor(ctx, a.WorkspaceID) && !h.craftAgentModesOn(ctx, a.WorkspaceID) {
 		return errArtifactRefNotFound
 	}
 	if !standing {

@@ -168,7 +168,7 @@ func craftNativeDocumentSchemaCatalog() (map[string]DomainSchema, map[string]any
 	// The crew's document made from a shared chat file: 201 with the
 	// initialize receipt when this request made it, 200 with the document
 	// when it exists. The server reads the stored file; no body.
-	schemas["CrewSharedDocument"] = obj(map[string]any{"page_id": str(), "slug": str(), "application": map[string]any{"type": "string", "enum": []string{"gridcraft", "wordcraft"}}, "state": map[string]any{"type": "string", "enum": []string{"preparing", "ready"}}}, "page_id", "slug", "application", "state")
+	schemas["CrewSharedDocument"] = obj(map[string]any{"page_id": str(), "slug": str(), "application": map[string]any{"type": "string", "enum": []string{"gridcraft", "wordcraft", "pdfcraft", "cadcraft", "figcraft", "deckcraft"}}, "state": map[string]any{"type": "string", "enum": []string{"preparing", "ready"}}}, "page_id", "slug", "application", "state")
 	routes["POST /api/v1/crews/{crewId}/shared-files/{attachmentId}/document"] = DomainSchema{
 		NoRequest: true, Response: map[string]any{"oneOf": []any{ref("NativeCraftInitializeReceipt"), ref("CrewSharedDocument")}},
 		SuccessStatuses: []string{"200", "201"}, ErrorStatuses: []string{"403", "404", "409", "413", "422", "502", "503"},
@@ -190,7 +190,8 @@ func craftNativeDocumentSchemaCatalog() (map[string]DomainSchema, map[string]any
 	// (craft_call needs_confirmation, KONTRAKT 7b).
 	confirmState := map[string]any{"type": "string", "enum": []string{"pending", "confirmed", "declined", "used", "expired"}}
 	schemas["CraftAgentConfirmation"] = obj(map[string]any{"id": str(), "page_id": str(), "app": str(), "tool": str(), "base_version": map[string]any{"type": "integer", "minimum": 1},
-		"summary": map[string]any{"type": "string", "maxLength": 500}, "state": confirmState, "expires_at": map[string]any{"type": "string", "format": "date-time"}},
+		"summary": map[string]any{"type": "string", "maxLength": 500}, "state": confirmState, "expires_at": map[string]any{"type": "string", "format": "date-time"},
+		"version": map[string]any{"type": "integer", "minimum": 1}, "reason": str(), "message": str()},
 		"id", "page_id", "app", "tool", "base_version", "summary", "state", "expires_at")
 	schemas["CraftAgentConfirmationAnswer"] = obj(map[string]any{"decision": map[string]any{"type": "string", "enum": []string{"confirm", "cancel"}}}, "decision")
 	confirmPath := "/api/v1/agents/{agentId}/chats/{chatId}/craft-confirmations/{confirmationId}"

@@ -139,11 +139,11 @@ type DSL struct {
 
 	Steps []Step `json:"steps"`
 
-	// inheritedSignalSteps names the parent's wait:event steps for a foreach
-	// body. Runtime only, never serialized.
-	inheritedSignalSteps map[string]struct{}
+	// inheritedUntrustedSteps is the parent's untrustedStepSources for a
+	// foreach body. Runtime only, never serialized.
+	inheritedUntrustedSteps map[string]string
 	// untrustedItemInput is the foreach loop variable when its items come
-	// from a signal wait. Runtime only, never serialized.
+	// from one of those steps. Runtime only, never serialized.
 	untrustedItemInput string
 }
 
@@ -1176,6 +1176,8 @@ type AgentStepRequest struct {
 	// StartedByUserID is the person who started this work (see
 	// RunInput.startedByUser). Host-only.
 	StartedByUserID string `json:"-"`
+	// ReplayOf is the run this run repeats, "" when it is no replay.
+	ReplayOf string `json:"-"`
 
 	// InputGuardAction is the lookout.GuardAction value derived from the
 	// routine's DSL.Guardrails.Input.PromptInjection.Action. Plain string

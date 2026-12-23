@@ -11,7 +11,7 @@ export interface SheetPreview { sheet: string; rows: string[][] }
 /** The page an App opens on, its stylesheets and its pictures (base64). Markup as data: only the viewer's sandbox draws it. */
 export interface AppPagePreview { entrypoint: string; files: ArtifactFile[]; images: { path: string; media_type: string; content: string; /** The original's size, when this is a smaller copy. */ width?: number; height?: number }[]; /** The rows of an App made of blocks. */ data?: DashboardCollection[] }
 /** One page of a document as a small picture (base64). */
-export interface PicturePreview { kind: "word" | "pdf" | "cad" | "fig"; src: string }
+export interface PicturePreview { kind: "word" | "pdf" | "cad" | "fig" | "presentation"; src: string }
 export type ContentPreview =
   | { state: "ready"; sheet: SheetPreview }
   | { state: "ready"; page: AppPagePreview }
@@ -31,7 +31,7 @@ const RECHECK_PAGE_MS = 5 * RECHECK_MS
 const RETRY_MS = 5000
 
 const PICTURE = /^image\/(?:png|jpeg|gif|webp)$/
-const PICTURE_KINDS = ["word", "pdf", "cad", "fig"] as const
+const PICTURE_KINDS = ["word", "pdf", "cad", "fig", "presentation"] as const
 const BASE64 = /^[A-Za-z0-9+/]*={0,2}$/
 
 function parseAppPage(body: Record<string, unknown>): AppPagePreview | null {

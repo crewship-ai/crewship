@@ -17,7 +17,7 @@
       "web_package": "deckcraft-web",
       "license": {"name": "DeckCraft", "spdx": "MIT OR Apache-2.0"},
       "notices": ["LICENSE-MIT", "LICENSE-APACHE", "NOTICE", "ATTRIBUTION.md"],
-      "patch_sha256": "19be121b9349ed73a9626690634f458d4282306ede5b4f14cc302788accca674"
+      "patch_sha256": "009ba295e67e752b034015379f46957fedbdd2412baa9110d41558431c64f2e4"
     }
   ]
 }

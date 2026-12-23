@@ -6,11 +6,13 @@ import {validNativeVersion} from "@/lib/mooring/native-draft"
 
 interface Scope {workspaceId:string;pageId:string;humanId:string;enabled?:boolean;/** A task this editor just started; otherwise the URL selector. */workId?:string}
 interface Event {operation:string;status:number;holder_kind?:string}
-interface Task {state:string;uncertain:boolean;inflight:boolean;events:Event[];version?:string;proposal:boolean}
+interface Task {state:string;uncertain:boolean;inflight:boolean;events:Event[];version?:string;proposal:boolean;reply?:string;failure?:string}
 const object=(value:unknown):value is Record<string,unknown>=>Boolean(value)&&typeof value==='object'&&!Array.isArray(value)
 const id=(value:unknown):value is string=>typeof value==='string'&&value.length>0&&value.length<=256&&!value.includes('\0')
+/** The agent's closing answer or the server's reason; the server bounds both. */
+const note=(value:unknown):value is string|undefined=>value===undefined||typeof value==='string'&&value.length<=4096
 function taskView(raw:unknown,workId:string,scope:Scope):Task {
- if(!object(raw)||raw.work_id!==workId||!id(raw.state)||!id(raw.agent_id)||typeof raw.run_id!=='string'||raw.run_id.length>256||!['wordcraft','gridcraft'].includes(String(raw.application))||typeof raw.uncertain!=='boolean'||typeof raw.operation_inflight!=='boolean'||!Array.isArray(raw.events)||raw.events.length>64||raw.outcome!==undefined&&raw.outcome!=='saved'&&raw.outcome!=='proposal')throw Error('invalid_native_task_status')
+ if(!object(raw)||raw.work_id!==workId||!id(raw.state)||!id(raw.agent_id)||typeof raw.run_id!=='string'||raw.run_id.length>256||!['wordcraft','gridcraft','pdfcraft','cadcraft','figcraft','deckcraft'].includes(String(raw.application))||typeof raw.uncertain!=='boolean'||typeof raw.operation_inflight!=='boolean'||!Array.isArray(raw.events)||raw.events.length>64||raw.outcome!==undefined&&raw.outcome!=='saved'&&raw.outcome!=='proposal'||!note(raw.reply)||!note(raw.failure))throw Error('invalid_native_task_status')
  const events:Event[]=[]
  for(const event of raw.events){
   if(!object(event)||!['read','acquire','renew','apply','propose','release'].includes(String(event.operation))||!Number.isInteger(event.status)||Number(event.status)<100||Number(event.status)>599||event.holder_kind!==undefined&&!['human','agent','unknown'].includes(String(event.holder_kind)))throw Error('invalid_native_task_event')
@@ -22,7 +24,7 @@ function taskView(raw:unknown,workId:string,scope:Scope):Task {
   if(!object(receipt)||receipt.workspaceId!==scope.workspaceId||receipt.pageId!==scope.pageId||receipt.applicationId!==raw.application||receipt.sessionId!=='native-agent:'+raw.run_id||receipt.phase!=='committed'||receipt.issuedBy!=='crewship'||receipt.durability!=='node'||!validNativeVersion(receipt.version)||receipt.version==='0'||typeof receipt.candidateHash!=='string'||!/^sha256:[a-f0-9]{64}$/.test(receipt.candidateHash)||receipt.contentHash!==receipt.candidateHash)throw Error('invalid_native_task_receipt')
   version=receipt.version
  }
- return {state:raw.state,uncertain:raw.uncertain,inflight:raw.operation_inflight,events,version,proposal:raw.outcome==='proposal'}
+ return {state:raw.state,uncertain:raw.uncertain,inflight:raw.operation_inflight,events,version,proposal:raw.outcome==='proposal',reply:raw.reply||undefined,failure:raw.failure||undefined}
 }
 
 /** An explicit task link selects a read-only projection under the human's
@@ -61,11 +63,13 @@ export function NativeCraftAgentTaskStatus({workspaceId,pageId,humanId,enabled=f
  const task=value.task,states:Record<string,string>={queued:'Agent task queued',starting:'Agent is starting',running:'Agent is working',succeeded:'Agent task finished',failed:'Agent task failed',cancelled:'Agent task cancelled',needs_reconciliation:'Checking the task result'}
  const lastAcquire=task.events.findLast(event=>event.operation==='acquire')
  const humanBusy=lastAcquire?.status===409&&lastAcquire.holder_kind==='human'
+ const unchanged=task.state==='failed'&&Boolean(task.reply)&&!task.version&&!task.proposal
  return <aside aria-label="Agent task in the document" className="border-b px-3 py-2 text-sm" aria-live="polite">
-  <p>{states[task.state]??'Checking the task status'}</p>
+  <p>{unchanged?'The agent did not change the document':states[task.state]??'Checking the task status'}</p>
   {humanBusy&&<p>The agent did not take over editing: a person was editing the document.</p>}
   {(task.uncertain||task.inflight)&&<p>Checking the result of the write.</p>}
   {task.proposal&&<p>The agent prepared a proposal for review.</p>}
   {task.version&&<p>Last confirmed version {task.version}</p>}
+  {task.reply?<div role="group" aria-label="Answer from the agent" className="mt-1 max-h-40 overflow-y-auto whitespace-pre-wrap break-words text-muted-foreground">{task.reply}</div>:task.failure&&<p className="text-muted-foreground">{task.failure}</p>}
  </aside>
 }

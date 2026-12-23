@@ -1159,3 +1159,165 @@ The views `artifact_client_documents` and `artifact_client_photos` give what
 clients see, for every link and for the preview; what they see of existing
 entries does not change. The files of a photo are given up when no version,
 entry, proposal or approved form names them.
+
+## 20261224100000 — Agent access from chat on by default
+
+`20261224100000_artifact_agent_access_default_on` sets the instance default of
+`artifact_agent_access_modes` to on, under the same rule as
+`20261105094324`: only the untouched seed row changes. A default an
+administrator ever changed, a deleted flag and every workspace override stay as
+they are. Running the statement again changes nothing.
+
+### What changes for agents
+
+Nobody has to do anything for this to take effect. In a workspace where the flag
+was off:
+
+- **Existing grants to agents start to apply.** With a live `read`, `propose` or
+  `write` grant, an agent reads the artifact in chat. The person it works for
+  must be able to read it too, as an ordinary member.
+- **Schedules, routines and webhooks get nothing new.** The default opens chat
+  only. A run without a person reaches artifacts only in a workspace that turned
+  the flag on itself. See
+  [Runs without a person](#runs-without-a-person) below.
+- **Folders opened to a crew's agents apply again.** Only a workspace that had
+  the flag on earlier can have one, and a folder never lets an agent write.
+- **Every crew may create artifacts from chat**, at most 25 in one run, where the
+  workspace never saved an artifact policy. A saved policy decides as before.
+- **An attached App or Design is read only.** The agent changes what it created in
+  that chat, or what a person gave it through "edit with agent".
+
+### Check before you upgrade
+
+Run these as a workspace OWNER or ADMIN, once per workspace. The second and third
+need `jq`.
+
+See whether the default will change here. `DEFAULT` off and `WORKSPACE` inherit
+mean that it will, unless an administrator changed the default before:
+
+```bash
+crewship feature-flag list
+```
+
+List the agents with a live grant:
+
+```bash
+for page in $(crewship page list --test-items include --format quiet); do
+  crewship page grants "$page" --format json | jq -r '.page as $page | .grants[]?
+    | select(.subject_type == "agent" and .live and .level != "produce")
+    | [$page, .subject, .level, .granted_by] | @tsv'
+done
+```
+
+List the folders open to agents:
+
+```bash
+for folder in $(crewship page folder list --format quiet); do
+  crewship page folder acl "$folder" --format json | jq -r \
+    'select((.agent_access // "none") != "none") | [.folder, .agent_access] | @tsv'
+done
+```
+
+Look at the `write` rows first. Take back what you do not want:
+
+```bash
+crewship page revoke <page> --agent <agent> --level write
+crewship page folder agent-access <folder> --level none
+```
+
+The lists hold only what your account can see. Other people's Personal artifacts
+are not in them.
+
+### Keep it off, or turn it off
+
+Both commands work before and after the upgrade, and the migration respects both.
+Turning it off removes the access of running agents at their next call. Grants
+stay stored.
+
+```bash
+# One workspace (OWNER or ADMIN)
+crewship feature-flag disable artifact_agent_access_modes
+
+# Every workspace without its own choice (instance administrator)
+crewship feature-flag update artifact_agent_access_modes --enabled=false
+```
+
+**Before you go back to an earlier version, turn the flag off** in every
+workspace, or for the instance. The migration does not run backwards: the
+default stays on, and an earlier version applies it to schedules, routines and
+webhooks too, with the earlier limits.
+
+To keep it on for some crews only, save an
+[artifact policy](/cli/workspace#crewship-workspace-artifact-policy-set). Saving
+one also starts the limit of pages per crew and hour.
+
+### Runs without a person
+
+To let schedules, routines and webhooks use artifacts too, turn the flag on in
+the workspace itself (OWNER or ADMIN), even where the default is already on:
+
+```bash
+crewship feature-flag enable artifact_agent_access_modes
+```
+
+Then, for each artifact:
+
+- the agent needs its own live grant, or a folder open to its crew's agents.
+  Only a `write` grant from the artifact's owner lets a run change it. Personal
+  artifacts are never reached;
+- a routine somebody started also needs that person's own access, **Edit** for a
+  change;
+- a schedule needs the same from the person who saved it. They must still be the
+  same member, a MANAGER or above and in good standing. An unknown author, or an
+  agent, vouches for nothing;
+- a schedule also needs to run what that person saved. A change of the routine, of
+  an agent in its steps or of a routine it calls, or of the agent the schedule is
+  set on, stops it until a person saves the schedule again;
+- a webhook's run only reads, and needs the same from the person who issued the
+  agent's webhook secret or last confirmed it;
+- such a run reads no memory, neither the agent's nor the crew's.
+
+Only a workspace that turned the flag on itself before the upgrade keeps these
+runs. Where an administrator turned on the instance default instead, they stop
+reaching artifacts until the workspace turns the flag on itself.
+
+The rules for schedules and webhooks are new for those workspaces too. The next
+migration, `20261224110000_agent_schedule_author`, records who saved the schedule
+set on an agent itself, what each schedule was saved with, and who issued an
+agent's webhook secret. Nothing is known about older ones, routine schedules
+included: they go on running, without artifacts, until a person vouches for them:
+
+- a schedule on an agent: save its time or prompt again (below);
+- a routine's schedule: `crewship routine schedules update <id> --cron "0 9 * * *"`,
+  which takes a workspace OWNER or ADMIN. A MANAGER cannot update one and creates
+  a new schedule instead (#5411);
+- an agent's webhook: `crewship agent confirm-webhook-secret <agent>`. The secret
+  stays the same and the sender changes nothing.
+
+`crewship agent get <agent>` and the agent's **Triggers** in the app say when a
+schedule or webhook reaches no artifacts. For example:
+
+```bash
+crewship agent update <agent> --schedule-cron "0 9 * * *"
+```
+
+### Worth knowing
+
+- **A policy saved while the flag was off starts to limit pages.** It holds a
+  limit of pages per crew and hour, 20 unless somebody changed it, and that limit
+  applies once the flag is on. Check it with `crewship workspace artifact-policy
+  show` and raise it with `--crew-hourly-page-limit` if your crews make more.
+
+- **Word and Sheet with agents turned off.** An instance administrator who turned
+  the flag's default on by hand, and has agents in Word and Sheet turned off,
+  loses Craft documents in chat. They come back only when an administrator turns agents on again
+  (`crewship admin instance applications enable agents`).
+  A workspace's own choice does not bring them back.
+- **Administrators.** A chat run of a workspace OWNER or ADMIN no longer finds
+  somebody else's Design that they see only through their role. It gets `404`,
+  where it could read the Design before.
+- **Withdrawn consent.** A run whose consent was withdrawn gets `404` instead of
+  `403`. Check any script that waits for `403`.
+- **Limits shown before a policy is saved.** `crewship workspace artifact-policy
+  show` and `GET` at version 0 print 25, 50 and 20. The last one, pages per crew
+  and hour, applies only after a policy is saved.

@@ -100,6 +100,10 @@ type artifactRunAuthority struct {
 	// ("" for a webhook or a schedule). They did not act themselves, but the
 	// run reaches only what they may reach.
 	StartedBy string
+	// VouchedBy is the person who saved the schedule of a scheduled Unattended
+	// run, or issued the key of a webhook's, set once they vouched for the
+	// access being decided.
+	VouchedBy string
 }
 type artifactRunKey struct{}
 
@@ -157,7 +161,8 @@ func (h *PageHandler) checkArtifactRunPrincipal(ctx context.Context, a *artifact
 	}
 	var started, ended int
 	err := q.QueryRowContext(ctx, `SELECT COALESCE(SUM(CASE WHEN entry_type='run.started' THEN 1 ELSE 0 END),0),COALESCE(SUM(CASE WHEN entry_type IN ('run.completed','run.failed','run.cancelled','run.timeout','run.recovered_stop') THEN 1 ELSE 0 END),0) FROM journal_entries WHERE workspace_id=? AND agent_id=? AND trace_id=?`, a.WorkspaceID, a.AgentID, a.RunID).Scan(&started, &ended)
-	if err != nil || started == 0 || ended != 0 {
+	confirmed := craftRunConfirmed(ctx, a.RunID)
+	if err != nil || started == 0 || (ended != 0 && !confirmed) {
 		return errors.New("artifact run is not live")
 	}
 	var state, itemWS, itemAgent, itemCrew, source, ledgerHuman string
@@ -168,13 +173,13 @@ func (h *PageHandler) checkArtifactRunPrincipal(ctx context.Context, a *artifact
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
-	if err == nil && deadline.Valid {
+	if err == nil && deadline.Valid && !confirmed {
 		limit, e := time.Parse(time.RFC3339Nano, deadline.String)
 		if e != nil || !time.Now().Before(limit) {
 			return errors.New("artifact work deadline expired")
 		}
 	}
-	if err == nil && ((source != "chat" && source != "assignment") || (ledgerHuman != "" && ledgerHuman != a.HumanUserID) || itemWS != a.WorkspaceID || itemAgent != a.AgentID || itemCrew != a.CrewID || !memoryRunStateIsLive(state) || generation != attemptGeneration || endedAt.Valid) {
+	if err == nil && ((source != "chat" && source != "assignment") || (ledgerHuman != "" && ledgerHuman != a.HumanUserID) || itemWS != a.WorkspaceID || itemAgent != a.AgentID || itemCrew != a.CrewID || generation != attemptGeneration || (!confirmed && (!memoryRunStateIsLive(state) || endedAt.Valid))) {
 		return errors.New("artifact work attempt is not current")
 	}
 	return nil

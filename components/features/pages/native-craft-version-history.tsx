@@ -30,6 +30,8 @@ export interface NativeCraftVersionHistoryProps {
   restoreHint?: string
   pending?: boolean
   onRestore?(version: string): void
+  /** Gives one saved version to the person as a file. For the file applications, which have no preview of an old version. */
+  onDownload?(version: string): void
   /** Inside a drawer tab (the Artifacts frame): always open, no toggle row, entries in plain language. */
   embedded?: boolean
   /** Puts the history in its place, e.g. a drawer tab. Called only while there is something to show, so the tab is not offered before. */
@@ -64,13 +66,13 @@ interface Comparison {
 type Panel = { kind: "preview" | "compare"; version: string; opener: HTMLElement | null }
 
 /**
- * Version history of a native Word or Sheet. Advisory UI only: listing,
+ * Version history of a Craft document. Advisory UI only: listing,
  * version reads and restore are authorized by the server; restore is the
  * existing fenced write and appends a new version, so nothing in this list is
  * ever removed. Preview and comparison are read-only and disappear with the
  * list when a reload fails (for example after access is revoked).
  */
-export function NativeCraftVersionHistory({ load, loadVersion, Preview, scope, refreshKey, canRestore, restoreHint, pending = false, onRestore, embedded = false, place = asIs }: NativeCraftVersionHistoryProps) {
+export function NativeCraftVersionHistory({ load, loadVersion, Preview, scope, refreshKey, canRestore, restoreHint, pending = false, onRestore, onDownload, embedded = false, place = asIs }: NativeCraftVersionHistoryProps) {
   const [list, setList] = React.useState<NativeVersionList | null>()
   const [failed, setFailed] = React.useState(false)
   const [off, setOff] = React.useState(false)
@@ -166,6 +168,7 @@ export function NativeCraftVersionHistory({ load, loadVersion, Preview, scope, r
           </span>}
           {loadVersion && <Button type="button" size="sm" variant="ghost" aria-label={`Preview of version ${version.version}`} aria-pressed={panel?.kind === "preview" && panel.version === version.version} onClick={event => show("preview", version.version, event)}>Preview</Button>}
           {loadVersion && version.format !== "native" && !version.current && <Button type="button" size="sm" variant="ghost" aria-label={`Compare version ${version.version} with the current one`} aria-pressed={panel?.kind === "compare" && panel.version === version.version} onClick={event => show("compare", version.version, event)}>Compare</Button>}
+          {onDownload && <Button type="button" size="sm" variant="ghost" aria-label={`Download version ${version.version}`} onClick={() => onDownload(version.version)}>Download</Button>}
           {version.format !== "native" && !version.current && confirm !== version.version && <Button type="button" size="sm" variant="outline" disabled={!canRestore || pending} onClick={() => setConfirm(version.version)}>Restore</Button>}
           {version.format !== "native" && !version.current && confirm === version.version && <span role="group" aria-label={`Restore version ${version.version}`} className="flex flex-wrap items-center gap-2">
             <span>This adds a new version with the content of version {version.version}. Nothing is deleted.</span>

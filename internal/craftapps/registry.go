@@ -43,8 +43,6 @@ type App struct {
 	Files []FileKind
 	// MemoryMiB is the engine's linear-memory cap for one run.
 	MemoryMiB int
-	// NoAgents: agents have no tools for this application yet; people edit it.
-	NoAgents bool
 }
 
 // registry is ordered for display. Word and Sheet keep their ids and behaviour.
@@ -57,7 +55,7 @@ var registry = []App{
 		Files: []FileKind{{Extension: "dxf", MediaType: "image/vnd.dxf"}}},
 	{ID: Fig, Label: "FigCraft", Alias: "fig", Format: FormatFile, MemoryMiB: 1024,
 		Files: []FileKind{{Extension: "figcraft", MediaType: "application/vnd.figcraft", Magic: "PK\x03\x04"}}},
-	{ID: Deck, Label: "Presentation", Alias: "presentation", Format: FormatFile, MemoryMiB: 1024, NoAgents: true,
+	{ID: Deck, Label: "Presentation", Alias: "presentation", Format: FormatFile, MemoryMiB: 1024,
 		Files: []FileKind{{Extension: "pptx", MediaType: "application/vnd.openxmlformats-officedocument.presentationml.presentation", Magic: "PK\x03\x04",
 			MainType: "application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml"}}},
 }
