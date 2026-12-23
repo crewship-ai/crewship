@@ -33,6 +33,9 @@ vi.mock('../sheet-conflict-cells',async()=>{
  const actual=await vi.importActual<typeof import('../sheet-conflict-cells')>('../sheet-conflict-cells')
  return {...actual,readConflictValues:(bytes:Uint8Array)=>{if(cellValues.fail)throw Error('part too large');return bytes[0]===0x50?cellValues.mine:cellValues.agent}}
 })
+// The array formulas are read from real workbook files too, see sheet-array-formulas.test.ts.
+const arrays=vi.hoisted(()=>({found:null as {cells:string[];count:number}|null,wait:undefined as Promise<void>|undefined}))
+vi.mock('../sheet-array-formulas',async()=>({...await vi.importActual('../sheet-array-formulas'),readArrayFormulas:async()=>{await arrays.wait;return arrays.found}}))
 // The host's own requests go to the stubbed fetch, as the network of this test.
 vi.mock('@/lib/api-fetch',()=>({apiFetch:(input:RequestInfo|URL,init?:RequestInit)=>fetch(input,init)}))
 vi.mock('@/lib/mooring/native-draft',async()=>({...await vi.importActual('@/lib/mooring/native-draft'),openNativeDraftJournal:mock.journal}))
@@ -97,7 +100,7 @@ beforeEach(()=>{
  vi.spyOn(webcrypto.subtle,'digest').mockImplementation((algorithm,data)=>{const hash=digest(algorithm,data);hashes.push(hash);return hash})
  // No network here: a draft key the journal might ask for is simply not given.
  network=vi.fn(async()=>new Response(null,{status:404}));vi.stubGlobal('fetch',network)
- calculation=undefined;cellValues.fail=false;refuse=null;refuseFile=false;leaveRef=undefined;realtimeCapabilities=false;adoptRefusal=undefined;adoptDelay=0;executed=null;wires=[];revision='1';sent=[];adapters=[];seen=[];opened={calculated:false,warnings:[]}
+ calculation=undefined;arrays.found=null;arrays.wait=undefined;cellValues.fail=false;refuse=null;refuseFile=false;leaveRef=undefined;realtimeCapabilities=false;adoptRefusal=undefined;adoptDelay=0;executed=null;wires=[];revision='1';sent=[];adapters=[];seen=[];opened={calculated:false,warnings:[]}
  mock.journal.mockResolvedValue({persist:vi.fn(),confirm:vi.fn(),discardRecovered:vi.fn(),recovery:vi.fn().mockResolvedValue([]),onRetire:vi.fn(()=>()=>{}),close:vi.fn(),revokeRead:vi.fn().mockResolvedValue(undefined),eraseOwnRow:vi.fn()})
  mock.legacy.mockImplementation(()=>{throw Error('a workbook file never opens through the native JSON port')})
  mock.gridcraft.mockImplementation((options:GridcraftNativePortOptions)=>{
@@ -599,6 +602,30 @@ describe('a Sheet stored as its workbook file',()=>{
   fireEvent.click(screen.getByRole('button',{name:'Edit'}))
   fireEvent.click(screen.getByRole('button',{name:'Edit anyway'}))
   await settle()
+  expect(client.leaseAction.mock.calls.some(call=>call[0]==='acquire')).toBe(true)
+ })
+ it('names the array formulas before the first edit, also when nothing else is to be said',async()=>{
+  arrays.found={cells:['Data!A6'],count:1};await mount()
+  fireEvent.click(screen.getByRole('button',{name:'Edit'}))
+  expect(screen.getByRole('alertdialog',{name:'Before you edit this workbook'})).toHaveTextContent("Data!A6 holds an array formula. A change that alters its result can't be saved here yet.")
+  expect(client.leaseAction).not.toHaveBeenCalled()
+  fireEvent.click(screen.getByRole('button',{name:'Edit anyway'}))
+  await settle()
+  expect(client.leaseAction.mock.calls.some(call=>call[0]==='acquire')).toBe(true)
+ })
+ it('waits for the look at the array formulas when Edit comes first, but not for long',async()=>{
+  arrays.found={cells:['Data!A6'],count:1}
+  let finish!:()=>void
+  arrays.wait=new Promise(resolve=>{finish=resolve})
+  await mount()
+  fireEvent.click(screen.getByRole('button',{name:'Edit'}));await settle(300)
+  expect(client.leaseAction).not.toHaveBeenCalled()
+  finish();await settle(100)
+  expect(screen.getByRole('alertdialog',{name:'Before you edit this workbook'})).toHaveTextContent('Data!A6')
+  cleanup();sent=[]
+  arrays.wait=new Promise(()=>{})
+  await mount()
+  fireEvent.click(screen.getByRole('button',{name:'Edit'}));await settle(3000)
   expect(client.leaseAction.mock.calls.some(call=>call[0]==='acquire')).toBe(true)
  })
  it('takes over at once when the workbook holds nothing the editor would change',async()=>{

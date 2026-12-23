@@ -48,6 +48,7 @@ import {NativeCraftVersionHistory} from "./native-craft-version-history"
 import {isCraftApp} from "@/lib/mooring/craft-apps"
 import {NativeAppOffError,appDrainHolderText,appOffText,nativeAppOff} from "@/lib/mooring/native-app-off"
 import type {NativeVersionDocument,NativeVersionList} from "@/lib/mooring/native-versions"
+import {arrayFormulaText,readArrayFormulas,type SheetArrayFormulas} from "./sheet-array-formulas"
 import {conflictCells,readConflictValues,cellKey,UNKNOWN,type ConflictRow} from "./sheet-conflict-cells"
 import {SheetConflictCompare,SheetConflictNotice,type ConflictComparison} from "./sheet-conflict-compare"
 import type {NativeExecuteCommand} from "@/lib/mooring/native-editor-port"
@@ -86,6 +87,8 @@ const RECHECK_MS=5_000
 const RETURN_READ_DEADLINE_MS=10_000
 /** A return's check is usually over before anyone could read this. */
 const ACCESS_NOTICE_MS=1_000
+/** Edit waits at most this long to hear whether the workbook holds array formulas. */
+const ARRAY_SCAN_WAIT_MS=2_000
 // Each of the three import steps (snapshot, open, snapshot) has 10s, plus 2s per
 // whole MiB of the document, at most 120s. The frame cap is 20s for ready plus all
 // three steps, never under the 50s it has always been.
@@ -328,7 +331,9 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
  // The opened workbook file: its format, whether its values are Excel's, and what it holds that
  // the editor keeps as it is or cannot keep. Asked once, before the first edit.
  const [openedFile,setOpenedFile]=React.useState<GridcraftOpened>(),[fidelityAsk,setFidelityAsk]=React.useState(false),[fidelityLoss,setFidelityLoss]=React.useState<Array<{code:string;count:number}>|null>(null),[fidelityKept,setFidelityKept]=React.useState(false)
- const fidelity=React.useRef({warnings:0,accepted:false})
+ // The array formulas of the opened workbook, read beside the editor; `scan` while that is still going on.
+ const [arrayFormulas,setArrayFormulas]=React.useState<SheetArrayFormulas|null>(null)
+ const fidelity=React.useRef<{warnings:number;accepted:boolean;scan?:Promise<void>}>({warnings:0,accepted:false})
  // The editor refused to save its current changes (fidelity_loss); Stop editing then asks before giving them up.
  const refusedSave=React.useRef(false)
  const mount=React.useRef<HTMLDivElement>(null),control=React.useRef<(action:NativeCraftLeaseAction,body:{generation?:string;request_id?:string},settled?:(released:boolean)=>void)=>void>(()=>{}),handBack=React.useRef<()=>Promise<NativeCraftHandBack>>(async()=>({state:'not_held'}))
@@ -381,7 +386,7 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
  React.useEffect(()=>{statusSink.current?.({ready:readVerified&&!connectionRetired,phase:fidelityLoss?'draft':saveTrace?.phase,savedVersion,dirty:dirty||!!fidelityLoss,canEdit:view.can_edit===true,editing:ownsEditor,holder:view.holder?{kind:view.holder.kind,name:view.holder.display_name}:null,holderIsMe:!realtimeSheet&&view.mine,openProposals,recoveredDrafts:recoveries.length,version:savedVersion??openedVersion,...(conflictShown?{conflict:true}:{}),...(agentConflicts>0?{agentConflicts}:{}),...(offlineText?{offlineText}:{}),...(resumingShown?{resuming:true}:{}),...(starting?{starting}:{}),...(calculationStatus?{calculation:calculationStatus}:{})})},[calculationStatus,readVerified,connectionRetired,fidelityLoss,saveTrace?.phase,savedVersion,openedVersion,dirty,view.can_edit,ownsEditor,view.holder,view.mine,realtimeSheet,openProposals,recoveries.length,conflictShown,agentConflicts,offlineText,resumingShown,starting])
  React.useEffect(()=>{
   if(!enabled||!humanId||!workspaceId||!pageId)return
-  setOpenedFile(undefined);setFidelityAsk(false);setFidelityLoss(null);setFidelityKept(false);fidelity.current={warnings:0,accepted:false}
+  setOpenedFile(undefined);setFidelityAsk(false);setFidelityLoss(null);setFidelityKept(false);setArrayFormulas(null);fidelity.current={warnings:0,accepted:false}
   setOfferWithdrawn(false);setAccessCheck(false);setStateScope(identityKey);setOpening(reopened);setReadVerified(false);setRetainedBuffer(false);setAuthEnded(false);setView(vacant);setRecoveries([]);setComparison(undefined);setProposals([]);setQuota(undefined);setApplicationId(undefined);setExporting(false);setExportNote(undefined);setExportRefused(undefined);setPublishedVersion(undefined);setHistoryKey(0);setSheetHistoryOpen(false);setOpenedVersion(undefined);setSavedVersion(undefined);setDirty(false);setOwnsEditor(false);setError(undefined);setAppOff(undefined);setMismatch(undefined);setSaveTrace(undefined);setLocalKept(true);setLabel('Connecting…')
   setRealtimeDetail(undefined);setPresenceNotice(undefined);setConflictOpen(undefined);setCompareFailed(false);setOffline(undefined);setResuming(false);setNetworkDown(typeof navigator!=='undefined'&&navigator.onLine===false);restoreRequest.current=undefined
   setBusy(true);setConnectionRetired(false);setHandoffRequest(undefined);setAgentNotice(undefined);setAgentWorking(false);setTakeNotice(undefined);setLegacySource(false);setBrowserUnsupported(false)
@@ -903,7 +908,8 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
    const finish=()=>{setLargeOpen(undefined);clearTimeout(timer);clearTimeout(totalTimer);abort.signal.removeEventListener('abort',canceled);document.removeEventListener('securitypolicyviolation',onViolation)}
    ready.then(finish,finish)
    let port:NativeEditorPort
-   try{port=(file?(o:Parameters<typeof createNativeEditorPort>[0])=>createGridcraftNativePort({...o,fileName:file.fileName,refreshManualCapture:realtimeSheet,saveTimeoutMs:budget.stepMs,onCalculated(){if(liveMount())setOpenedFile(f=>f?{...f,calculated:true}:f)},onOpened(opened){if(!liveMount())return;fidelity.current={warnings:opened.warnings.length,accepted:false};setOpenedFile(opened)},onSaveRefused(refusal){if(!liveMount())return;refusedSave.current=refusal!==null;setFidelityLoss(refusal?refusal.parts:null);setFidelityKept(false)
+   try{port=(file?(o:Parameters<typeof createNativeEditorPort>[0])=>createGridcraftNativePort({...o,fileName:file.fileName,refreshManualCapture:realtimeSheet,saveTimeoutMs:budget.stepMs,onCalculated(){if(liveMount())setOpenedFile(f=>f?{...f,calculated:true}:f)},onOpened(opened){if(!liveMount())return;const known:typeof fidelity.current={warnings:opened.warnings.length,accepted:false};fidelity.current=known;setOpenedFile(opened)
+     known.scan=readArrayFormulas(snapshot.bytes).then(found=>{known.scan=undefined;if(fidelity.current!==known||!found?.count||!liveMount())return;known.warnings++;setArrayFormulas(found)})},onSaveRefused(refusal){if(!liveMount())return;refusedSave.current=refusal!==null;setFidelityLoss(refusal?refusal.parts:null);setFidelityKept(false)
      // The file as it would be written is kept in this browser as an incomplete copy, only to download.
      const at=r,journal=at?.journal
      if(!refusal?.bytes||!refusal.format||!refusal.editorRevision||!at||!journal||!live(at))return
@@ -1960,6 +1966,12 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
    if(dead||networkRetired||transition||viewNow.can_edit!==true||!current?.ready||acquiring){settled?.(false);return}
    // What saving here would change is said before the first edit, not after.
    if(realtimeSheet){settled?.(false);return}
+   // Whoever is faster than the look at the array formulas waits for it, but not for long.
+   if(action==='acquire'&&fidelity.current.scan&&!fidelity.current.accepted){
+    const known=fidelity.current
+    void Promise.race([known.scan,new Promise<void>(done=>setTimeout(done,ARRAY_SCAN_WAIT_MS))]).then(()=>{if(dead||fidelity.current!==known){settled?.(false);return}known.scan=undefined;control.current(action,body,report)})
+    return
+   }
    if(action==='acquire'&&fidelity.current.warnings>0&&!fidelity.current.accepted){settled?.(false);setFidelityAsk(true);return}
    transition=true;setBusy(true);setError(undefined)
    let handoffConfirmed=false,unseen:RestoreOverUnseen|undefined
@@ -2186,8 +2198,10 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
  const lease=useNativeLeaseStatus({view,self:humanId,mayEdit:mayEditLease,pending:busy||resuming,requested:leaseRequested,onAction:(action,body)=>control.current(action,body),onStopAgent:()=>stopAgent.current()})
  const [savedAt,setSavedAt]=React.useState<string>()
  React.useEffect(()=>{if(label==='Saved')setSavedAt(new Date().toLocaleTimeString(undefined,{hour:'2-digit',minute:'2-digit'}))},[label,savedVersion])
+ const arrayNote=arrayFormulaText(arrayFormulas)
+ const sheetNotes=[...(openedFile?.warnings??[]).map(w=>({code:w.code,text:sheetWarningText(w.code,w.count)})),...(arrayNote?[{code:'array_formulas',text:arrayNote}]:[])]
  const [keepsOpen,setKeepsOpen]=React.useState(false)
- const keeps=!realtimeSheet&&openedFile&&readVerified&&!connectionRetired&&!fidelityAsk&&openedFile.warnings.length>0?openedFile.warnings:null
+ const keeps=!realtimeSheet&&openedFile&&readVerified&&!connectionRetired&&!fidelityAsk&&sheetNotes.length>0?sheetNotes:null
  // One dot and one sentence: what fails wins over what is proposed or recovered, and that over who edits.
  const barProposals=shownProposals.filter(p=>p.state==='open')
  // D3: kept drafts said in the bar without Edit first, with who edits now when that is someone else.
@@ -2240,7 +2254,7 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
   <DropdownMenu><DropdownMenuTrigger asChild><Button variant="ghost" size="icon" className="ml-auto shrink-0" aria-label="More for this Sheet"><MoreHorizontal className="size-4" aria-hidden/></Button></DropdownMenuTrigger>
    <DropdownMenuContent align="end" className="max-w-xs">
     {realtimeSheet&&(realtimeDetail||agentNotice)&&<p className="px-2 py-1.5 text-xs text-muted-foreground">{realtimeDetail??agentNotice}</p>}
-    {realtimeSheet&&openedFile&&openedFile.warnings.length>0&&<details className="px-2 py-1.5 text-xs"><summary>Workbook details</summary><ul>{openedFile.warnings.map(w=><li key={w.code}>{sheetWarningText(w.code,w.count)}</li>)}</ul></details>}
+    {realtimeSheet&&openedFile&&sheetNotes.length>0&&<details className="px-2 py-1.5 text-xs"><summary>Workbook details</summary><ul>{sheetNotes.map(note=><li key={note.code}>{note.text}</li>)}</ul></details>}
     {savedValues&&<><HintTooltip hint={SAVED_VALUES_HINT} side="left"><p className="px-2 py-1.5 text-xs text-muted-foreground">{SAVED_VALUES_NOTE}</p></HintTooltip><DropdownMenuSeparator/></>}
     {mayDownload&&<DropdownMenuItem disabled={downloadBlocked} onSelect={()=>downloadXlsx.current()}><span>{realtimeSheet?'Download Excel':`Download .${openedFile?.format??'xlsx'}`}{dirty&&<small className="block text-muted-foreground">Last saved version, without unsaved changes</small>}</span></DropdownMenuItem>}
     {mayDownload&&openedFile&&<DropdownMenuItem disabled={exporting} onSelect={()=>downloadXlsx.current('1')}>{realtimeSheet?'Download original':'Download original (version 1)'}</DropdownMenuItem>}
@@ -2265,14 +2279,14 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
   {!realtimeSheet&&openedFile&&readVerified&&!connectionRetired&&fidelityAsk&&<div role="alertdialog" aria-labelledby="sheet-fidelity-title" aria-describedby="sheet-fidelity-body" className="space-y-2 border-y px-3 py-3">
    <p id="sheet-fidelity-title" className="font-medium">Before you edit this workbook</p>
    <div id="sheet-fidelity-body" className="space-y-2 text-sm">
-    <ul className="list-disc space-y-1 pl-5">{openedFile.warnings.map(w=><li key={w.code}>{sheetWarningText(w.code,w.count)}</li>)}</ul>
+    <ul className="list-disc space-y-1 pl-5">{sheetNotes.map(note=><li key={note.code}>{note.text}</li>)}</ul>
     <p className="text-muted-foreground">Saving stores a new version. The file as it was uploaded stays as version 1, and you can download it at any time.</p>
    </div>
    <div className="flex flex-wrap gap-2"><Button onClick={()=>{fidelity.current.accepted=true;setFidelityAsk(false);control.current('acquire',{})}}>Edit anyway</Button><Button variant="outline" onClick={()=>setFidelityAsk(false)}>Keep reading</Button></div>
   </div>}
   {keeps&&<CreateSurface open={keepsOpen} onOpenChange={setKeepsOpen} size="sm" ariaLabel="What this editor keeps as it is in this workbook">
    <CreateSurfaceHeader title="What this editor keeps as it is in this workbook" description="Saving stores a new version; the file as it was uploaded stays as version 1." onClose={()=>setKeepsOpen(false)}/>
-   <CreateSurfaceBody><ul className="list-disc space-y-1 pl-5 text-sm">{keeps.map(w=><li key={w.code}>{sheetWarningText(w.code,w.count)}</li>)}</ul></CreateSurfaceBody>
+   <CreateSurfaceBody><ul className="list-disc space-y-1 pl-5 text-sm">{keeps.map(note=><li key={note.code}>{note.text}</li>)}</ul></CreateSurfaceBody>
   </CreateSurface>}
   {versionHistory&&(historyInSheetPanel
    ? <CreateSurface open={sheetHistoryOpen} onOpenChange={setSheetHistoryOpen}
