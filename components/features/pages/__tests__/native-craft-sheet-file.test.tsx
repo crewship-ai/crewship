@@ -49,7 +49,7 @@ const {createGridcraftNativePort}=await vi.importActual<typeof import('@/lib/moo
 
 const workbook=new Uint8Array([0x50,0x4b,3,4,1,2,3])
 const vacant={can_edit:true,holder:null,mine:false,generation:null,can_write:false,acquired_at:null,expires_at:null,handoff_requested_by:[]}
-let refuseFile=false,refuse:Array<{code:string;count:number}>|null,wires:NativeStructuredPort[],revision:string,sent:Array<Record<string,unknown>>,opened:{calculated:boolean;warnings:Array<{code:string;count:number}>},adapters:NativeEditorPort[],seen:GridcraftNativePortOptions[]
+let refuseFile=false,refuse:Array<{code:string;count:number;part?:string;element?:string;check?:string}>|null,wires:NativeStructuredPort[],revision:string,sent:Array<Record<string,unknown>>,opened:{calculated:boolean;warnings:Array<{code:string;count:number}>},adapters:NativeEditorPort[],seen:GridcraftNativePortOptions[]
 // What the server says about the formula results; undefined: this server cannot say.
 let calculation:ReturnType<typeof vi.fn<NonNullable<NativeDocumentClient['calculation']>>>|undefined
 function makeClient(format:'xlsx'|'xlsm'){
