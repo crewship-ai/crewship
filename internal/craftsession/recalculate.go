@@ -16,10 +16,12 @@ const recalculateBlock = 5000
 // every formula that reads its result, counts as not calculated whatever the
 // engine answers (sheetresults.Uncalculated). known rejects only a formula that
 // calls a function nobody but the file's own program has; report.Show writes what
-// the engine says about those. It uses a worker of its own, which ends
+// the engine says about those. unsure picks the functions whose answer cannot be
+// told from a wrong one: a cell to calculate that calls one is not calculated
+// either. It uses a worker of its own, which ends
 // with the call: the only way to stop a calculation is to end its process, so a
 // ctx that ends does exactly that.
-func (m *Manager) Recalculate(ctx context.Context, file []byte, report sheetresults.Report, computed, known func(formula string, namesComputed bool) bool) ([]byte, sheetresults.Written, error) {
+func (m *Manager) Recalculate(ctx context.Context, file []byte, report sheetresults.Report, computed, known func(formula string, namesComputed bool) bool, unsure func(function string) bool) ([]byte, sheetresults.Written, error) {
 	session, release, err := m.Acquire(ctx, "recalculate", func() ([]byte, error) { return file, nil })
 	if err != nil {
 		return nil, sheetresults.Written{}, err
@@ -68,9 +70,13 @@ func (m *Manager) Recalculate(ctx context.Context, file []byte, report sheetresu
 			asked[cell{sheet.Name, ref}] = true
 		}
 	}
+	doubtful, err := sheetresults.Calling(file, unsure)
+	if err != nil {
+		return nil, sheetresults.Written{}, err
+	}
 	uncalculated, err := sheetresults.Uncalculated(ctx, file, computed, func(sheet, ref string) bool {
 		v, ok := calculated(sheet, ref)
-		return asked[cell{sheet, ref}] && (!ok || v.Kind == sheetresults.Unknown)
+		return asked[cell{sheet, ref}] && (!ok || v.Kind == sheetresults.Unknown || doubtful(sheet, ref))
 	})
 	if err != nil {
 		return nil, sheetresults.Written{}, err
@@ -98,7 +104,7 @@ func (m *Manager) Recalculate(ctx context.Context, file []byte, report sheetresu
 			return calculated(sheet, ref)
 		}
 		return trusted(sheet, ref)
-	}, shown)
+	}, calculated, shown)
 }
 
 // calculatedValue reads one value of a sheet.read answer. An error comes as

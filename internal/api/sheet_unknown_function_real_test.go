@@ -40,7 +40,7 @@ func TestHostedGridcraftEditAnywayWithAnUnknownFunction(t *testing.T) {
 			defer calculator.Close()
 			rig := newGateRig(t)
 			rig.p.calculate = func(ctx context.Context, _ CraftNativeDocumentProfile, file []byte, report sheetresults.Report) ([]byte, sheetresults.Written, error) {
-				return calculator.Recalculate(ctx, file, report, CraftFormulaComputed, CraftFormulaKnown)
+				return calculator.Recalculate(ctx, file, report, CraftFormulaComputed, CraftFormulaKnown, CraftFunctionUnsure)
 			}
 			stored := func(value string) string {
 				if kind == unknownMissing {

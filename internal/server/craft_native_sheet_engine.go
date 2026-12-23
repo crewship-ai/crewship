@@ -62,7 +62,7 @@ func (s *sheetSessions) recalculate(ctx context.Context, profile goapi.CraftNati
 	if m == nil {
 		return nil, sheetresults.Written{}, craftsession.ErrLost
 	}
-	return m.Recalculate(ctx, file, report, goapi.CraftFormulaComputed, goapi.CraftFormulaKnown)
+	return m.Recalculate(ctx, file, report, goapi.CraftFormulaComputed, goapi.CraftFormulaKnown, goapi.CraftFunctionUnsure)
 }
 
 func (s *sheetSessions) recalculationManager(profile goapi.CraftNativeDocumentProfile) *craftsession.Manager {

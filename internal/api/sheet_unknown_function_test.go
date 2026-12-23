@@ -72,7 +72,7 @@ func newForeignRigWith(t *testing.T, book []byte) *gateRig {
 			return sheetresults.Value{Kind: sheetresults.Number, Number: 42}, true
 		}
 		if report.Show {
-			return sheetresults.WriteShown(file, result, func(_, ref string) bool { return ref != "B1" })
+			return sheetresults.WriteShown(file, result, result, func(_, ref string) bool { return ref != "B1" })
 		}
 		return sheetresults.Write(file, result)
 	}

@@ -70,6 +70,11 @@ func CraftFormulaKnown(text string, _ bool) bool {
 	return true
 }
 
+// CraftFunctionUnsure says whether the engine's answer for a function cannot be told
+// from a wrong one. It reads a report for GETPIVOTDATA where it can and answers #REF!
+// where it cannot, which is also what Excel says about an item that is not there.
+func CraftFunctionUnsure(name string) bool { return craftFunctionName(name) == "GETPIVOTDATA" }
+
 // craftFormulaCacheErrors are the errors a formula's cached result may hold when it changes.
 // #NAME? is left out: an unchanged formula that turns into it calls something Excel has and
 // the engine lacks. #GETTING_DATA, #SPILL!, #CALC! and GridCraft's own errors stay refused.

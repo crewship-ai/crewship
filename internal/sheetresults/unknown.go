@@ -14,6 +14,24 @@ type UnknownFunction struct{ Cell, Name string }
 // result lasts only until the first change. A formula whose result is #NAME?
 // already is not one of them.
 func UnknownFunctions(file []byte, known func(name string) bool) ([]UnknownFunction, error) {
+	return calling(file, known, false)
+}
+
+// Calling returns a test for the cells whose formula calls a function named
+// picks, itself or through a defined name, whatever result the file holds.
+func Calling(file []byte, named func(name string) bool) (func(sheet, ref string) bool, error) {
+	found, err := calling(file, func(name string) bool { return !named(name) }, true)
+	if err != nil {
+		return nil, err
+	}
+	cells := make(map[string]bool, len(found))
+	for _, f := range found {
+		cells[f.Cell] = true
+	}
+	return func(sheet, ref string) bool { return len(cells) > 0 && cells[cellName(sheet, ref)] }, nil
+}
+
+func calling(file []byte, known func(name string) bool, unnamed bool) ([]UnknownFunction, error) {
 	book, err := openBook(file)
 	if err != nil {
 		return nil, err
@@ -70,7 +88,7 @@ func UnknownFunctions(file []byte, known func(name string) bool) ([]UnknownFunct
 					function = shared[group]
 				}
 			}
-			if function == "" || c.unnamed() {
+			if function == "" || !unnamed && c.unnamed() {
 				return Value{}, false
 			}
 			out = append(out, UnknownFunction{cellName(sheet.name, ref), function})

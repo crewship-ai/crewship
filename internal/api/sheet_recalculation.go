@@ -540,7 +540,7 @@ func (p *sheetRecalculations) save(ctx context.Context, store *mooring.NativeSto
 		message = "Recalculated automatically (1 result changed)"
 	}
 	if job.accepted {
-		message = "Prepared for editing: formulas Crewship cannot calculate show #NAME?"
+		message = "Prepared for editing: Crewship cannot calculate some of the formulas"
 	}
 	_, err := store.SaveRecalculated(ctx, job.scope, base, file, message, func(ctx context.Context, tx *sql.Tx, r artifacts.VersionReceipt, native []byte) error {
 		if err := recordCraftSheetSaved(ctx, tx, craftSheetSaved{WorkspaceID: job.scope.WorkspaceID, PageID: job.scope.ArtifactID, Version: r.Version,

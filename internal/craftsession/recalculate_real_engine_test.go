@@ -30,7 +30,7 @@ func TestRecalculateRealEngine(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	out, done, err := m.Recalculate(t.Context(), file, report, everyFormula, everyFormula)
+	out, done, err := m.Recalculate(t.Context(), file, report, everyFormula, everyFormula, noFunction)
 	if err != nil || !reflect.DeepEqual(done, sheetresults.Written{Changed: 5}) {
 		t.Fatalf("%+v %v", done, err)
 	}

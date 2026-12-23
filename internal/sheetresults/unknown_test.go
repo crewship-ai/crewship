@@ -47,7 +47,7 @@ func TestWriteShown(t *testing.T) {
 		`<calcPr calcId="191029"/>`:                       `<calcPr calcId="191029" fullCalcOnLoad="1"/>`,
 		`<calcPr fullCalcOnLoad="0" calcId="1"></calcPr>`: `<calcPr calcId="1" fullCalcOnLoad="1"></calcPr>`,
 	} {
-		out, done, err := WriteShown(testFile(t, calc, cells), result, shown)
+		out, done, err := WriteShown(testFile(t, calc, cells), result, result, shown)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -63,8 +63,49 @@ func TestWriteShown(t *testing.T) {
 		if report, err := Scan(out); err != nil || !report.Requested {
 			t.Errorf("%+v %v", report, err)
 		}
-		if again, _, err := WriteShown(out, result, func(_, ref string) bool { return ref != "D1" }); err != nil || testCells(t, again) != strings.Replace(want, "<v>9</v>", "<v>2</v>", 1) {
+		if again, _, err := WriteShown(out, result, result, func(_, ref string) bool { return ref != "D1" }); err != nil || testCells(t, again) != strings.Replace(want, "<v>9</v>", "<v>2</v>", 1) {
 			t.Errorf("again: %s %v", testCells(t, again), err)
+		}
+	}
+}
+
+// A cell without any result gets what the engine answered and stays in doubt.
+// One with a result keeps it.
+func TestWriteShownAnswersWhatHasNoResult(t *testing.T) {
+	const cells = `<row r="1"><c r="A1"><f>GETPIVOTDATA("Sales",$H$1)</f></c><c r="B1"><f t="array" ref="B1">SUM(C1:C2*D1:D2)</f></c><c r="E1"><f>GETPIVOTDATA("Sales",$H$1)</f><v>30</v></c><c r="F1"><f>1+1</f></c><c r="G1"><f>HELD()</f></c></row>`
+	const want = `<row r="1"><c r="A1" t="e"><f>GETPIVOTDATA("Sales",$H$1)</f><v>#REF!</v></c><c r="B1"><f t="array" ref="B1">SUM(C1:C2*D1:D2)</f><v>7</v></c><c r="E1"><f>GETPIVOTDATA("Sales",$H$1)</f><v>30</v></c><c r="F1"><f>1+1</f><v>2</v></c><c r="G1"><f>HELD()</f></c></row>`
+	ref := Value{Kind: Error, Text: "#REF!"}
+	result := from(map[string]Value{"A1": {}, "B1": {}, "E1": {}, "F1": number(2)})
+	answer := from(map[string]Value{"A1": ref, "B1": number(7), "E1": ref, "F1": number(2)})
+	none := func(string, string) bool { return false }
+	kept := []string{"'Q4 & more'!A1", "'Q4 & more'!B1", "'Q4 & more'!E1", "'Q4 & more'!G1"}
+	file := testFile(t, "", cells)
+	for range 2 { // the second time everything is there already
+		out, done, err := WriteShown(file, result, answer, none)
+		if err != nil || testCells(t, out) != want || !reflect.DeepEqual(done.Kept, kept) {
+			t.Fatalf("%+v %v %s", done, err, testCells(t, out))
+		}
+		if report, err := Scan(out); err != nil || !report.Requested {
+			t.Fatalf("%+v %v", report, err)
+		}
+		file = out
+	}
+	// The next calculation leaves them alone as well, and they stay in doubt.
+	if out, done, err := Write(file, result); err != nil || testCells(t, out) != want || !reflect.DeepEqual(done.Kept, kept) {
+		t.Fatalf("%+v %v", done, err)
+	}
+}
+
+func TestCalling(t *testing.T) {
+	file := testFile(t, `<definedNames><definedName name="Report">GETPIVOTDATA("Sales",$H$1)</definedName></definedNames>`,
+		`<row r="1"><c r="A1"><f>IFERROR(getpivotdata("Sales",$H$1),0)</f><v>1</v></c><c r="B1" t="e"><f>GETPIVOTDATA("Sales",$H$1)</f><v>#NAME?</v></c><c r="C1"><f>Report*2</f></c><c r="D1"><f>SUM(A1:B1)</f></c><c r="E1"><f>"GETPIVOTDATA(1)"</f></c></row>`)
+	calls, err := Calling(file, func(name string) bool { return strings.EqualFold(name, "GETPIVOTDATA") })
+	if err != nil {
+		t.Fatal(err)
+	}
+	for ref, want := range map[string]bool{"A1": true, "B1": true, "C1": true, "D1": false, "E1": false, "Z9": false} {
+		if calls("Q4 & more", ref) != want {
+			t.Errorf("%s: %t", ref, !want)
 		}
 	}
 }

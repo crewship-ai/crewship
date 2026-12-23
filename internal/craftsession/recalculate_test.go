@@ -69,6 +69,8 @@ func recalculateRow(formulas ...string) string {
 
 func everyFormula(string, bool) bool { return true }
 
+func noFunction(string) bool { return false }
+
 func TestRecalculate(t *testing.T) {
 	m := NewManager(Config{Launch: fakeLauncher(1 << 20), TempRoot: t.TempDir(), MaxSessions: 1, OpenTimeout: 20 * time.Second})
 	defer m.Close()
@@ -79,7 +81,7 @@ func TestRecalculate(t *testing.T) {
 		t.Fatal(err)
 	}
 	for range 2 { // the worker of one call is gone before the next
-		out, done, err := m.Recalculate(t.Context(), file, report, everyFormula, everyFormula)
+		out, done, err := m.Recalculate(t.Context(), file, report, everyFormula, everyFormula, noFunction)
 		if err != nil || !reflect.DeepEqual(done, sheetresults.Written{Changed: 2}) {
 			t.Fatalf("%+v %v", done, err)
 		}
@@ -92,7 +94,7 @@ func TestRecalculate(t *testing.T) {
 	if report, err = sheetresults.Scan(file); err != nil {
 		t.Fatal(err)
 	}
-	out, done, err := m.Recalculate(t.Context(), file, report, everyFormula, everyFormula)
+	out, done, err := m.Recalculate(t.Context(), file, report, everyFormula, everyFormula, noFunction)
 	if err != nil || !reflect.DeepEqual(done, sheetresults.Written{Changed: 3, Kept: []string{"'It''s'!D1", "'It''s'!E1"}, Unsaved: []string{"'It''s'!E1"}}) {
 		t.Fatalf("%+v %v", done, err)
 	}
@@ -105,7 +107,7 @@ func TestRecalculate(t *testing.T) {
 
 	// An answer for another range must not land in the wrong cells.
 	report.Sheets[0].Cells = []string{"C3"}
-	if _, _, err = m.Recalculate(t.Context(), file, report, everyFormula, everyFormula); !errors.Is(err, ErrRefused) {
+	if _, _, err = m.Recalculate(t.Context(), file, report, everyFormula, everyFormula, noFunction); !errors.Is(err, ErrRefused) {
 		t.Fatalf("another range: %v", err)
 	}
 }
@@ -129,8 +131,76 @@ func TestRecalculateDoesNotTrustAHiddenFailure(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, done, err := m.Recalculate(t.Context(), file, report, known, everyFormula); err != nil || !reflect.DeepEqual(done, tc.want) {
+		if _, done, err := m.Recalculate(t.Context(), file, report, known, everyFormula, noFunction); err != nil || !reflect.DeepEqual(done, tc.want) {
 			t.Errorf("%v: %+v %v, want %+v", tc.formulas, done, err, tc.want)
 		}
 	}
+}
+
+// The engine answers 1 and 2. An answer for a function nobody can be sure of is
+// no result, and neither is what is made from it. A stored one is not touched.
+func TestRecalculateDoesNotTrustAnUnsureFunction(t *testing.T) {
+	m := NewManager(Config{Launch: fakeLauncher(1 << 20), TempRoot: t.TempDir(), MaxSessions: 1, OpenTimeout: 20 * time.Second})
+	defer m.Close()
+	unsure := func(name string) bool { return name == "GETPIVOTDATA" }
+	for stored, tc := range map[string]struct {
+		show  bool
+		cells string
+		want  sheetresults.Written
+	}{
+		"none":              {false, ``, sheetresults.Written{Kept: []string{"Sheet1!A1", "Sheet1!B1"}}},
+		"none, to be shown": {true, ``, sheetresults.Written{Changed: 2, Kept: []string{"Sheet1!A1", "Sheet1!B1"}}},
+		"all":               {false, `<v>30</v>`, sheetresults.Written{}},
+	} {
+		file := recalculateBook(t, "Sheet1", `<row r="1"><c r="A1"><f>GETPIVOTDATA(D1,C1)</f>`+tc.cells+`</c><c r="B1"><f>A1*2</f>`+tc.cells+`</c></row>`)
+		if stored == "all" {
+			file = withoutCalculationRequest(t, file)
+		}
+		scan := sheetresults.Scan
+		if tc.show {
+			scan = sheetresults.ScanToShow
+		}
+		report, err := scan(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out, done, err := m.Recalculate(t.Context(), file, report, everyFormula, everyFormula, unsure)
+		if err != nil || !reflect.DeepEqual(done, tc.want) {
+			t.Errorf("%s: %+v %v, want %+v", stored, done, err, tc.want)
+		}
+		if stored == "all" && !bytes.Equal(out, file) {
+			t.Error("a workbook with its results was changed")
+		}
+	}
+}
+
+func withoutCalculationRequest(t *testing.T, file []byte) []byte {
+	t.Helper()
+	zr, err := zip.NewReader(bytes.NewReader(file), int64(len(file)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	zw := zip.NewWriter(&out)
+	for _, part := range zr.File {
+		r, err := part.Open()
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, err := io.ReadAll(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		w, err := zw.Create(part.Name)
+		if err == nil {
+			_, err = w.Write(bytes.Replace(body, []byte(` fullCalcOnLoad="1"`), nil, 1))
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return out.Bytes()
 }

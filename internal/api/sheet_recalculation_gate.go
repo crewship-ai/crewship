@@ -49,7 +49,8 @@ const (
 	// only another program knows. They are right until somebody edits it here.
 	sheetForeign = "foreign"
 	// sheetAccepted marks a pending file a person decided to edit although it
-	// calls such functions. Only then do its formulas get to show #NAME?.
+	// calls such functions, or holds no result for some formulas. Only then do
+	// its formulas get to show #NAME?, or whatever the engine answers.
 	sheetAccepted = "accepted"
 )
 
@@ -245,8 +246,9 @@ func sheetResults(ctx context.Context, q sheetQuery, scope mooring.EditLeaseScop
 	}
 	found.Unknown = unknown.String
 	// With Unknown, nothing is saved before its formulas show #NAME?, whatever
-	// the person decided. Sharing changes nothing.
-	if seenCells.Valid && (found.Unknown == "" || purpose == sheetToShare) {
+	// the person decided, nor while an accepted file is prepared for editing.
+	// Sharing changes nothing.
+	if seenCells.Valid && (found.Unknown == "" && reason.String != sheetAccepted || purpose == sheetToShare) {
 		var seen []string
 		if err := json.Unmarshal([]byte(seenCells.String), &seen); err != nil {
 			return nil, sheetRecordNone, err
@@ -704,6 +706,25 @@ func (p *sheetRecalculations) signedFile(ctx context.Context, scope mooring.Edit
 	return !broken, err
 }
 
+// unanswered reports whether a version's file has formulas without any result.
+func (p *sheetRecalculations) unanswered(ctx context.Context, scope mooring.EditLeaseScope, version int64) (bool, error) {
+	var file []byte
+	err := p.db.QueryRowContext(ctx, `SELECT b.content`+sheetVersionFrom+`
+		JOIN artifact_version_blobs b ON b.workspace_id=v.workspace_id AND b.page_id=v.page_id AND b.hash=json_extract(f.value,'$.hash')`+sheetHeadWhere+` AND h.page_id=? AND h.workspace_id=?`,
+		version, scope.ArtifactID, scope.WorkspaceID).Scan(&file)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	report, err := sheetresults.Scan(file)
+	if err != nil {
+		return false, nil // recorded as unreadable, so there is nothing to decide
+	}
+	return report.Missing > 0, nil
+}
+
 // mayDecide reports whether the person may edit the Sheet, its results aside.
 // It only reads: the settings before the transaction, as another connection may
 // never come while one is held, and ReadOnly keeps it from taking the write lock.
@@ -779,6 +800,13 @@ func (d *craftNativeDocumentsHTTP) decideCalculation(w http.ResponseWriter, r *h
 var errSheetCalculationMoved = errors.New("the Sheet changed; look at its state again")
 
 func (d *craftNativeDocumentsHTTP) decide(ctx context.Context, entry *craftNativeSession, version int64, action string) error {
+	unanswered := false
+	if action == "edit_anyway" {
+		var err error
+		if unanswered, err = d.recalculations.unanswered(ctx, entry.scope, version); err != nil {
+			return err
+		}
+	}
 	tx, err := d.human.pages.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -846,8 +874,16 @@ func (d *craftNativeDocumentsHTTP) decide(ctx context.Context, entry *craftNativ
 		entry.source.UserID, entry.editorID(), purpose, sheetRecalculationList(found.Cells), found.Kept, now, version, entry.scope.ArtifactID, entry.scope.WorkspaceID); err != nil {
 		return err
 	}
-	// The worker writes #NAME? where it belongs; the decision counts from then on.
-	if purpose == sheetToEdit && found.Unknown != "" {
+	// The worker writes #NAME? where it belongs, and an answer where the file has
+	// no result; the decision counts from then on. Once is enough: a file that
+	// somebody edits already is left alone.
+	if purpose == sheetToEdit && found.Unknown == "" && unanswered {
+		if err = tx.QueryRowContext(ctx, `SELECT NOT EXISTS(SELECT 1 FROM sheet_calculation_confirmations c WHERE c.page_id=? AND c.version=? AND c.purpose='edit' AND NOT (c.user_id=? AND c.editor=?))`,
+			entry.scope.ArtifactID, version, entry.source.UserID, entry.editorID()).Scan(&unanswered); err != nil {
+			return err
+		}
+	}
+	if purpose == sheetToEdit && (found.Unknown != "" || unanswered) {
 		if _, err = tx.ExecContext(ctx, `UPDATE sheet_recalculations SET state='pending',reason='`+sheetAccepted+`',attempts=0,created_at=?,updated_at=?
 			WHERE page_id=? AND state='incomplete' AND source_sha256=(SELECT json_extract(f.value,'$.hash')`+sheetVersionFrom+sheetHeadWhere+` AND h.page_id=? AND h.workspace_id=?)`,
 			now, now, entry.scope.ArtifactID, 0, entry.scope.ArtifactID, entry.scope.WorkspaceID); err != nil {

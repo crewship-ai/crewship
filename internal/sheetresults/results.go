@@ -25,7 +25,7 @@ import (
 // Version is raised with every change that can turn an unreadable workbook, or a
 // formula that counts as not calculated, into another answer. What was found out
 // about a workbook by another version is found out again.
-const Version = 2
+const Version = 3
 
 // ErrUnreadable: the file is not a workbook this package can read.
 var ErrUnreadable = errors.New("sheetresults: unreadable workbook")
@@ -133,18 +133,21 @@ func scan(file []byte, show bool) (Report, error) {
 // calculation is removed only when every cell got its result. Nothing else in
 // the file changes.
 func Write(file []byte, result func(sheet, ref string) (Value, bool)) ([]byte, Written, error) {
-	return write(file, result, nil)
+	return write(file, result, nil, nil)
 }
 
 // WriteShown is Write for Report.Show. The cells shown names get what the engine
 // has for them, #NAME? for Unknown, and still count as not calculated. So does
-// every other cell without a result, though it keeps the stored one. The file then asks for a full calculation, so a program that knows the function
-// calculates them again.
-func WriteShown(file []byte, result func(sheet, ref string) (Value, bool), shown func(sheet, ref string) bool) ([]byte, Written, error) {
-	return write(file, result, shown)
+// every other cell without a result: it keeps the stored one, and where the file
+// holds none it gets what the engine answered. An editor calculates such a cell
+// itself and could not save the workbook with a result where there was none. The
+// file then asks for a full calculation: another program calculates the cells
+// again, and here they stay in doubt in every file saved from this one.
+func WriteShown(file []byte, result, answer func(sheet, ref string) (Value, bool), shown func(sheet, ref string) bool) ([]byte, Written, error) {
+	return write(file, result, answer, shown)
 }
 
-func write(file []byte, result func(sheet, ref string) (Value, bool), shown func(sheet, ref string) bool) ([]byte, Written, error) {
+func write(file []byte, result, answer func(sheet, ref string) (Value, bool), shown func(sheet, ref string) bool) ([]byte, Written, error) {
 	book, err := openBook(file)
 	if err != nil {
 		return nil, Written{}, err
@@ -165,6 +168,13 @@ func write(file []byte, result func(sheet, ref string) (Value, bool), shown func
 					asks = true
 					done.Kept = append(done.Kept, cellName(sheet.name, ref))
 					return v, v.valid()
+				}
+				if !c.stored() && (!ok || !v.valid()) {
+					if v, ok = answer(sheet.name, ref); ok && v.valid() {
+						asks = true
+						done.Kept = append(done.Kept, cellName(sheet.name, ref))
+						return v, true
+					}
 				}
 				if c.stored() && !book.requested && (!ok || !v.valid()) {
 					done.Kept = append(done.Kept, cellName(sheet.name, ref))

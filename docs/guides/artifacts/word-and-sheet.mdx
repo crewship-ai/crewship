@@ -141,6 +141,21 @@ the lease. On Linux a process restart does not change the persisted lease’s
 host boot ID, so it can remain occupied until expiry; a host reboot makes the
 old lease read as free.
 
+### When a Sheet has formulas without a result
+
+Some workbooks hold formulas that were never calculated, and Crewship cannot
+calculate all of them. The Sheet then names the first such cell and says how
+many more there are. You can read and download it, or choose **Edit anyway**.
+
+- Crewship first saves a new version prepared for editing. Cells it is not sure
+  about show the best answer it has, which can be an error such as `#REF!`. The
+  version before it stays in the history.
+- The warning stays with every version saved after that. **Edit anyway** counts
+  only for you and the editor you have open, and sharing asks once more.
+- Agents can read the Sheet, but they cannot change it or confirm this for you.
+
+A workbook that holds all its results opens without this question.
+
 ### Stop editing
 
 Open the status chip and choose **Stop editing**. The editor saves your last
