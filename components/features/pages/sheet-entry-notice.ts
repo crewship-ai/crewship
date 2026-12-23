@@ -13,7 +13,9 @@ export interface SheetEntries { found: SheetEntry[]; /** More were left out. */ 
 
 const ENTRY_LIMIT = 200
 /** A row longer than this is not looked at. */
-const ROW_LIMIT = 4 * 1024 * 1024
+const ROW_LIMIT = 1024 * 1024
+/** A longer number format is not read; Excel keeps them to 255 characters. */
+const FORMAT_LIMIT = 1000
 const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"]
 const two = (n: number) => String(n).padStart(2, "0")
 const iso = (y: number, m: number, d: number) => `${y}-${two(m)}-${two(d)}`
@@ -57,8 +59,11 @@ const ranges = (touched: string[]) => touched.map(range).filter(r => r !== undef
 /** Per cell format: whether it shows a day with a month, and whether it keeps what is typed as text. */
 function formats(styles: string): Array<{ date: boolean; text: boolean }> {
   const codes = new Map<string, string>()
-  for (const [tag] of styles.matchAll(/<(?:\w+:)?numFmt\s[^<>]*>/g)) codes.set(attribute(tag, "numFmtId") ?? "", plain(attribute(tag, "formatCode") ?? ""))
-  const cells = /<(?:\w+:)?cellXfs[\s>][\s\S]*?<\/(?:\w+:)?cellXfs>/.exec(styles)?.[0] ?? ""
+  for (const [tag] of styles.matchAll(/<(?:\w+:)?numFmt\s[^<>]*>/g)) {
+    const code = attribute(tag, "formatCode") ?? ""
+    codes.set(attribute(tag, "numFmtId") ?? "", code.length > FORMAT_LIMIT ? "" : plain(code))
+  }
+  const from = styles.indexOf("cellXfs"), to = styles.indexOf("cellXfs>", from + 7), cells = from < 0 || to < 0 ? "" : styles.slice(from, to)
   return [...cells.matchAll(/<(?:\w+:)?xf\s[^<>]*>/g)].map(([tag]) => {
     const id = attribute(tag, "numFmtId") ?? "0", code = codes.get(id)?.replace(/"[^"]*"|\\.|\[[^\]]*\]/g, "").split(";")[0]
     return { date: code === undefined ? /^(?:14|15|16|22)$/.test(id) : /d/i.test(code) && /m/i.test(code), text: id === "49" || code === "@" || attribute(tag, "quotePrefix") === "1" }
@@ -91,7 +96,7 @@ export async function readEntries(bytes: Uint8Array, touched: string[], signal?:
         cells.forEach((cell, i) => {
           const col = column(/^[A-Z]+/.exec(attribute(cell[0], "r") ?? "")?.[0] ?? "")
           if (!wanted.some(r => r.c0 <= col && col <= r.c1)) return
-          const body = cell[0].endsWith("/>") ? "" : xml.slice(cell.index + cell[0].length, cells[i + 1]?.index), format = look[Number(attribute(cell[0], "s") ?? 0)]
+          const body = cell[0].endsWith("/>") ? "" : xml.slice(cell.index + cell[0].length, cells[i + 1]?.index).split(/<\/(?:\w+:)?c>/, 1)[0], format = look[Number(attribute(cell[0], "s") ?? 0)]
           if (!body || /<(?:\w+:)?f[\s>/]/.test(body)) return
           const type = attribute(cell[0], "t") ?? "n"
           // The writer stores a changed text in the cell itself; a shared one was there before.
@@ -121,6 +126,26 @@ export async function readEntries(bytes: Uint8Array, touched: string[], signal?:
   }
 }
 
+/** What was said about dates in this open Sheet: a cell is questioned once, and nothing more after **Got it**. */
+export interface DatesTold { cells: Set<string>; quiet: boolean }
+export const datesTold = (): DatesTold => ({ cells: new Set(), quiet: false })
+
+/** Of what one save stored, what is worth saying after what was said before; `told` is brought up to date. */
+export function newEntries(now: SheetEntries | null, told: DatesTold): SheetEntries | null {
+  return now && { ...now, found: now.found.filter(e => {
+    if (e.kind !== "swapped") return true
+    const key = `${e.row}:${e.col}:${e.sheet}`, said = told.quiet || told.cells.has(key)
+    told.cells.add(key)
+    return !said
+  }) }
+}
+
+/** Without the cells of `ranges`, whose value another change replaced. */
+export function withoutRanges(now: SheetEntries | null, replaced: Array<{ sheet: string; a1: string }>): SheetEntries | null {
+  const out = ranges(replaced.map(r => `'${r.sheet.replace(/'/g, "''")}'!${r.a1}`))
+  return now && { ...now, found: now.found.filter(e => !out.some(r => r.sheet === e.sheet && r.r0 <= e.row && e.row <= r.r1 && r.c0 <= e.col && e.col <= r.c1)) }
+}
+
 /** The notice after one more save: cells it changed again are judged by what they hold now. */
 export function mergeEntries(before: SheetEntries | null, touched: string[], now: SheetEntries | null): SheetEntries | null {
   const again = ranges(touched)
@@ -139,7 +164,7 @@ export function entryNoticeText({ found, more, sheets }: SheetEntries): string {
   // A column typed one way that came out both ways has one cause, so it is said once.
   for (const date of dates) {
     const text = texts.find(e => e.kind === "date" && e.sheet === date.sheet && e.col === date.col)
-    if (text) return `${cell(date)} was saved as ${date.shown} and ${cell(text)} as text, because dates are read with the month first here. Type dates as ${date.type}.${rest(found.length - 2, "cell")}`
+    if (text) return `${cell(date)} was saved as ${date.shown} and ${cell(text)} as text, because dates are read with the month first here. If you meant ${date.other} in ${cell(date)}, type ${date.type}. Type ${cell(text)} as ${text.type}.${rest(found.length - 2, "cell")}`
   }
   if (dates.length) {
     out.push(`${list(dates.slice(0, 3).map((e, i) => `${cell(e)} ${i ? "" : "was saved "}as ${e.shown}`))}. If you meant ${dates[0].other}${dates.length > 1 ? ` in ${cell(dates[0])}` : ""}, type ${dates[0].type}.${rest(dates.length - 3, "date")}`)

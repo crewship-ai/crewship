@@ -1,21 +1,21 @@
 // @vitest-environment node
 import { strToU8, zipSync } from "fflate"
 import { describe, expect, it } from "vitest"
-import { entryNoticeText, europeanEntry, mergeEntries, readEntries } from "../sheet-entry-notice"
+import { datesTold, entryNoticeText, europeanEntry, mergeEntries, newEntries, readEntries, withoutRanges } from "../sheet-entry-notice"
 
 const RELS = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
 // 0 General, 1 a built-in date, 2 a custom date, 3 an amount, 4 text, 5 only a time, 6 a month
 const STYLES = `<styleSheet><numFmts count="2"><numFmt numFmtId="164" formatCode="dd&quot;. &quot;mm\\.yyyy"/><numFmt numFmtId="165" formatCode="[Red]#,##0.00&quot; Kč md&quot;"/></numFmts><cellStyleXfs><xf numFmtId="14"/></cellStyleXfs><cellXfs count="7"><xf numFmtId="0"/><xf numFmtId="14"/><xf numFmtId="164"><alignment/></xf><xf numFmtId="165"/><xf numFmtId="49"/><xf numFmtId="20"/><xf numFmtId="17"/></cellXfs></styleSheet>`
-function book(sheets: Array<[name: string, rows: string]>, properties = ""): Uint8Array {
+function book(sheets: Array<[name: string, rows: string]>, properties = "", styles = STYLES): Uint8Array {
   return zipSync({
     "xl/workbook.xml": strToU8(`<workbook xmlns:r="${RELS}">${properties}<sheets>${sheets.map(([name], i) => `<sheet name="${name}" sheetId="${i + 1}" r:id="rId${i + 1}"/>`).join("")}</sheets></workbook>`),
     "xl/_rels/workbook.xml.rels": strToU8(`<Relationships>${sheets.map((_, i) => `<Relationship Id="rId${i + 1}" Type="${RELS}/worksheet" Target="worksheets/sheet${i + 1}.xml"/>`).join("")}</Relationships>`),
-    "xl/styles.xml": strToU8(STYLES),
+    "xl/styles.xml": strToU8(styles),
     ...Object.fromEntries(sheets.map(([, rows], i) => [`xl/worksheets/sheet${i + 1}.xml`, strToU8(`<worksheet><cols><col min="1" max="1"/></cols><sheetData>${rows}</sheetData></worksheet>`)])),
   })
 }
 const text = (at: string, value: string, s = 0) => `<c r="${at}" s="${s}" t="inlineStr"><is><t xml:space="preserve">${value}</t></is></c>`
-const say = async (file: Uint8Array, touched: string[]) => { const found = mergeEntries(null, touched, await readEntries(file, touched)); return found ? entryNoticeText(found) : "" }
+const say = async (file: Uint8Array, touched: string[]) => { const found = mergeEntries(null, touched, newEntries(await readEntries(file, touched), datesTold())); return found ? entryNoticeText(found) : "" }
 // 6 May 2026 as Excel counts days.
 const MAY = 46148
 
@@ -59,8 +59,35 @@ describe("the notice after a save", () => {
   })
   it("says once why dates typed the same way in one column came out as a date and as text", async () => {
     const rows = `<row r="1">${text("C1", "23.12.2026", 1)}${text("D1", "1,5")}</row><row r="2"><c r="C2" s="1"><v>${MAY}</v></c></row>`
-    expect(await say(book([["Data", rows]]), ["Data!C1:C2"])).toBe("C2 was saved as 6 May 2026 and C1 as text, because dates are read with the month first here. Type dates as 2026-06-05.")
-    expect(await say(book([["Data", rows]]), ["Data!C1:D2"])).toBe("C2 was saved as 6 May 2026 and C1 as text, because dates are read with the month first here. Type dates as 2026-06-05. Check 1 other cell too.")
+    expect(await say(book([["Data", rows]]), ["Data!C1:C2"])).toBe("C2 was saved as 6 May 2026 and C1 as text, because dates are read with the month first here. If you meant 5 June 2026 in C2, type 2026-06-05. Type C1 as 2026-12-23.")
+    expect(await say(book([["Data", rows]]), ["Data!C1:D2"])).toBe("C2 was saved as 6 May 2026 and C1 as text, because dates are read with the month first here. If you meant 5 June 2026 in C2, type 2026-06-05. Type C1 as 2026-12-23. Check 1 other cell too.")
+  })
+  it("never offers the opposite date for a cell it named, and is quiet about dates after Got it", async () => {
+    const told = datesTold(), save = async (cells: string, touched: string[]) => mergeEntries(null, touched, newEntries(await readEntries(book([["Data", `<row r="4">${cells}</row>`]]), touched), told))
+    const date = (at: string, serial: number) => `<c r="${at}" s="1"><v>${serial}</v></c>`
+    expect(entryNoticeText((await save(date("C4", MAY), ["Data!C4"]))!)).toBe("C4 was saved as 6 May 2026. If you meant 5 June 2026, type 2026-06-05.")
+    expect(await save(date("C4", MAY + 30), ["Data!C4"])).toBeNull()
+    expect(entryNoticeText((await save(`${date("C4", MAY + 30)}${text("C4", "23.12.2026")}`, ["Data!C4"]))!), "nor beside a text in its column").toBe("C4 was saved as text, not as a date. In a cell with a date format, type 2026-12-23 instead.")
+    told.quiet = true
+    expect(await save(date("D4", MAY), ["Data!D4"])).toBeNull()
+    expect(await save(text("D4", "1,5"), ["Data!D4"])).not.toBeNull()
+  })
+  it("leaves out cells where another change was kept", async () => {
+    const found = await readEntries(book([["It&apos;s", `<row r="1">${text("A1", "1,5")}${text("B1", "2,5")}</row>`]]), ["'It''s'!A1:B1"])
+    expect(withoutRanges(found, [{ sheet: "It's", a1: "B1:B9" }])?.found.map(e => e.col)).toEqual([1])
+  })
+  it("reads the last cell of a sheet only to its own end", async () => {
+    const file = book([["Data", `<row r="1">${text("A1", "1,5")}</row></sheetData><extLst><ext><xm:f>Data!A1</xm:f></ext></extLst><sheetData>`]])
+    expect(await say(file, ["Data!A1"])).toContain("A1 was saved as text")
+  })
+  it.each([
+    ["a number format of brackets", `<styleSheet><numFmts><numFmt numFmtId="164" formatCode="${"[".repeat(400_000)}"/></numFmts><cellXfs><xf numFmtId="164"/></cellXfs></styleSheet>`],
+    ["many starts of the cell formats", `<styleSheet>${"<cellXfs ".repeat(100_000)}</styleSheet>`],
+    ["a long run of blanks", `<styleSheet><numFmts><numFmt ${" ".repeat(400_000)}/></numFmts></styleSheet>`],
+  ])("is not held up by %s in a prepared file", async (_, styles) => {
+    const from = performance.now()
+    await readEntries(book([["Data", `<row r="1">${text("A1", "1,5")}</row>`]], "", styles), ["Data!A1"])
+    expect(performance.now() - from).toBeLessThan(1000)
   })
   it("drops a cell once it is typed again and keeps the others", async () => {
     const one = await readEntries(book([["Data", `<row r="1">${text("A1", "1,5")}${text("B1", "2,5")}</row>`]]), ["Data!A1:B1"])

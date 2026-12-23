@@ -177,14 +177,26 @@ example:
 
 Type numbers with a decimal point (`1.5`) and dates as `2026-12-23` into a cell
 formatted as a date. The editor keeps `1,5`, `23.12.2026` or `100 Kč` as text,
-without a warning, and formulas then do not count with it. Separate the
-arguments of a function with commas.
+and formulas then do not count with it. Separate the arguments of a function
+with commas.
 
 <Warning>
 The editor reads dates and numbers the American way, whatever the language of
 your browser. `5.6.2026` becomes May 6, not 5 June, and `1,500` becomes one
-thousand five hundred. Neither shows a warning.
+thousand five hundred.
 </Warning>
+
+After it saves, the Sheet tells you about the cells you just changed:
+
+- **A date that could be read both ways** is written out in words, such as
+  `C4 was saved as 6 May 2026`, with how to type the other date. The Sheet asks
+  about a cell once. After you choose **Got it**, it says nothing more about
+  such dates until you open the Sheet again.
+- **A number, date or amount kept as text** is named, with how to type it.
+
+Nothing tells you about `1,500` saved as 1500, or about `5.6.2026` typed into a
+cell with a number or currency format, which is saved as the number 46148. After
+a large paste, some cells may not be named, so check the values yourself.
 
 To make other changes, use Excel and upload the file as a new Sheet. Crewship
 says this when you first edit, until you choose **Got it**, or in **Before you

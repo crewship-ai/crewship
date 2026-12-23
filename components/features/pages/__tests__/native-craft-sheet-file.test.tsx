@@ -441,22 +441,23 @@ describe('a Sheet stored as its workbook file',()=>{
  })
  it('looks at the person\'s own cells after a save the server merged with the agent\'s, not at the merged file',async()=>{
   realtimeCapabilities=true;entries.touched=['Data!B2']
+  mock.journal.mockResolvedValueOnce({persist:vi.fn(),confirm:vi.fn(),archiveConflict:vi.fn(async(draft:NativeDraft)=>({draft,overlap:[],actions:['compare','copy']})),discardRecovered:vi.fn(),recovery:vi.fn().mockResolvedValue([]),onRetire:vi.fn(()=>()=>{}),close:vi.fn(),revokeRead:vi.fn()})
   await mount('xlsx',undefined,'chat-1','1')
   const canonical=Buffer.from([80,75,3,4,99]),hash='sha256:'+createHash('sha256').update(canonical).digest('hex')
   client.save.mockImplementation(async(request:NativeSaveRequest)=>{
    const {bytes: _bytes,attemptId,...scope}=request
    return {kind:'merged',submitted:{attempt_id:attemptId,base_version:'3',editor_revision:request.editorRevision,content_hash:request.contentHash},
     receipt:{...scope,baseVersion:'4',version:'4',unchanged:true,contentHash:hash,candidateHash:hash,durability:'node',phase:'committed',issuedBy:'crewship'},
-    head_content_hash:hash,bytes:canonical.toString('base64'),overlap:[],agent_ranges:[{sheet:'Data',a1:'C1'}],head_ranges:[]}
+    head_content_hash:hash,bytes:canonical.toString('base64'),overlap:[{sheet:'Data',a1:'C1:C2'}],agent_ranges:[{sheet:'Data',a1:'C1:C2'}],head_ranges:[]}
   })
-  entries.read.mockResolvedValue({found:[{sheet:'Data',row:2,col:2,kind:'number',type:'1.5'}],more:false,sheets:false})
+  entries.read.mockResolvedValue({found:[{sheet:'Data',row:2,col:2,kind:'number',type:'1.5'},{sheet:'Data',row:2,col:3,kind:'number',type:'9.5'}],more:false,sheets:false})
   revision='2'
   act(()=>wires[0].onmessage?.({data:{type:'gridcraft:changed',document:'doc',revision,dirty:true}}))
   const receive=client.events.mock.calls[0][1]
   for(const committed_version of ['3','4','4']){act(()=>receive('sheet_agent_presence_snapshot',{operations:[],committed_version}));await settle(1500)}
   expect(client.save).toHaveBeenCalledOnce()
-  expect(entries.read).toHaveBeenCalledExactlyOnceWith(Uint8Array.of(80,75,3,4,2),['Data!B2'],expect.any(AbortSignal))
-  expect(screen.getByText('B2 was saved as text, not as a number. Type 1.5 instead.')).toBeVisible()
+  expect(entries.read).toHaveBeenCalledExactlyOnceWith(Uint8Array.of(80,75,3,4,2),['Data!B2'])
+  expect(screen.getByText('B2 was saved as text, not as a number. Type 1.5 instead.'),'and nothing of C2, where the agent\'s value was kept').toBeVisible()
  })
  it('closing a realtime Sheet (or leaving its chat) inside the autosave wait saves at once and closes only once confirmed',async()=>{
   realtimeCapabilities=true
@@ -738,7 +739,7 @@ describe('saving a workbook file',()=>{
   vi.mocked(localStorage.setItem).mockImplementation((key,value)=>{seen.set(key,String(value))})
   try{
    await editing()
-   expect(screen.getByRole('note')).toHaveTextContent('Saves text, numbers (1.5, not 1,5) and formulas.')
+   expect(screen.getByRole('note')).toHaveTextContent('Saves text, numbers and formulas. Write 1.5, not 1,5 (1,500 is read as 1500)')
    const read=()=>[...seen.keys()].some(key=>key.startsWith('crewship:sheet-saves-cells:'))
    expect(read(),'shown is not read').toBe(false)
    cleanup();sent=[];client.lease.mockResolvedValue(vacant)
@@ -820,7 +821,7 @@ describe('saving a workbook file',()=>{
   expect(sent.some(m=>m.type==='gridcraft:save-ack'&&m.version==='4'),'the editor hears which version it became').toBe(true)
  })
  it('says after a save, once, what it stored as text, until read or typed again',async()=>{
-  const notice=()=>document.querySelector('[data-craft-banner="sheet-entries"]')
+  const notice=()=>document.querySelector('[data-craft-banner="sheet-entries"] > div')
   const one=(row:number)=>({found:[{sheet:'Data',row,col:2,kind:'number',type:'1.5'}],more:false,sheets:false})
   await editing()
   entries.touched=['Data!B2'];entries.read.mockResolvedValue(one(2))
@@ -831,17 +832,51 @@ describe('saving a workbook file',()=>{
   expect(entries.read,'nothing is said of a save that is not confirmed').not.toHaveBeenCalled()
   confirm();await settle()
   expect(notice()).toHaveTextContent('B2 was saved as text, not as a number. Type 1.5 instead.')
-  expect(notice()).toHaveAttribute('role','status')
+  expect(notice()!.parentElement).toHaveAttribute('role','status')
   expect(client.save.mock.calls.at(-1)![0],'the save itself is as it was').toMatchObject({touched:['Data!B2']})
   entries.touched=['Data!B7'];entries.read.mockResolvedValue(one(7))
   await change();await settle(11_000)
-  expect(document.querySelectorAll('[data-craft-banner="sheet-entries"]')).toHaveLength(1)
+  expect(document.querySelectorAll('[data-craft-banner="sheet-entries"] > div')).toHaveLength(1)
   expect(notice()).toHaveTextContent('B7 and B2 were saved as text')
   entries.touched=['Data!B2'];entries.read.mockResolvedValue(null)
   await change();await settle(11_000)
   expect(notice()).toHaveTextContent('B7 was saved as text')
   fireEvent.click(within(notice() as HTMLElement).getByRole('button',{name:'Got it'}))
   expect(notice()).toBeNull()
+ })
+ it('questions a date once, is quiet about the correction, and after Got it about dates but not about text',async()=>{
+  const notice=()=>document.querySelector('[data-craft-banner="sheet-entries"] > div')
+  const date=(row:number,back=false)=>({found:[{sheet:'Data',row,col:3,kind:'swapped',...(back?{shown:'5 June 2026',other:'6 May 2026',type:'2026-05-06'}:{shown:'6 May 2026',other:'5 June 2026',type:'2026-06-05'})}],more:false,sheets:false})
+  const save=async(cell:string,found:unknown)=>{entries.touched=[`Data!${cell}`];entries.read.mockResolvedValue(found);await change();await settle(11_000)}
+  await editing()
+  await save('C4',date(4))
+  expect(notice()).toHaveTextContent('C4 was saved as 6 May 2026. If you meant 5 June 2026, type 2026-06-05.')
+  await save('C4',date(4,true))
+  expect(notice(),'the advice was followed').toBeNull()
+  await save('C5',date(5))
+  expect(notice()).toHaveTextContent('C5 was saved as 6 May 2026.')
+  fireEvent.click(within(notice() as HTMLElement).getByRole('button',{name:'Got it'}))
+  expect(document.activeElement).toBe(document.querySelector('iframe'))
+  await save('C6',date(6))
+  expect(notice()).toBeNull()
+  await save('B6',{found:[{sheet:'Data',row:6,col:2,kind:'number',type:'1.5'}],more:false,sheets:false})
+  expect(notice()).toHaveTextContent('B6 was saved as text')
+  entries.touched=undefined
+  await change();await settle(11_000)
+  expect(notice(),'nothing is claimed of cells the editor could not name').toBeNull()
+ })
+ it('shows the notice of a change saved by Stop editing, also when the look at it ends later',async()=>{
+  const notice=()=>document.querySelector('[data-craft-banner="sheet-entries"] > div')
+  await editing()
+  let answer=(_:unknown)=>{}
+  entries.touched=['Data!B2'];entries.read.mockImplementation(()=>new Promise(resolve=>{answer=resolve}))
+  await change()
+  fireEvent.click(screen.getByRole('button',{name:'Stop editing'}));await settle(3000)
+  expect(client.leaseAction.mock.calls.some(c=>c[0]==='release')).toBe(true)
+  expect(entries.read).toHaveBeenCalledTimes(1)
+  answer({found:[{sheet:'Data',row:2,col:2,kind:'number',type:'1.5'}],more:false,sheets:false});await settle()
+  expect(screen.getByRole('button',{name:'Edit'})).toBeVisible()
+  expect(notice()).toHaveTextContent('B2 was saved as text, not as a number. Type 1.5 instead.')
  })
  it('saves on while the look at the cells takes its time or fails, and does not look when the cells are not known',async()=>{
   await editing()

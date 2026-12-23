@@ -85,8 +85,8 @@ export interface SingleEditorSaveOptions {
   adoptMerged?(save: MergedSheetSave, captureId: string): Promise<{ nativeState: string; dirty: boolean }>
   onConflict?(recovery: NativeRecoveryEntry): void
   onReceipt?(receipt: NativeSaveReceipt, captureId?: string): void | Promise<unknown>
-  /** The server stored this capture as a new version. Reporting only: it cannot change or delay the save. */
-  onStored?(draft: NativeDraft): void
+  /** The server stored this capture; `replaced`: the ranges where another change was kept instead. Reporting only: it cannot change or delay the save. */
+  onStored?(draft: NativeDraft, replaced: MergedSheetSave["overlap"]): void
   onTransportSettled?(): void
   onRetiredTicket?(requestId: string): void
   onDiscardCapture?(captureId: string): void
@@ -319,7 +319,7 @@ export function createSingleEditorSave(options: SingleEditorSaveOptions) {
         if (!active || !writable) return
         baseVersion = merged.receipt.version
         carried = undefined
-        stored(attempt)
+        stored(attempt, merged.overlap)
         keepLocalFor = undefined
         unconfirmed = undefined
         confirmed = { nativeState: adopted.nativeState, contentHash: merged.contentHash, version: baseVersion }
@@ -390,7 +390,7 @@ export function createSingleEditorSave(options: SingleEditorSaveOptions) {
     if (typeof crypto.randomUUID === "function") return crypto.randomUUID()
     return Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, "0")).join("")
   }
-  function stored(attempt: Prepared) { try { options.onStored?.(attempt.draft) } catch { /* As with receipts. */ } }
+  function stored(attempt: Prepared, replaced: MergedSheetSave["overlap"] = []) { try { options.onStored?.(attempt.draft, replaced) } catch { /* As with receipts. */ } }
   function deliver(receipt: NativeSaveReceipt, captureId?: string) {
     try {
       const result = captureId === undefined ? options.onReceipt?.(receipt) : options.onReceipt?.(receipt, captureId)
