@@ -14,12 +14,14 @@ const PAGE = { width: 300, height: 400 }
 const FIELDS = { name: { x: 150, y: 361, right: 276 }, city: { x: 150, y: 190, right: 276 } }
 const EMPTY = { x: 60, y: 60 }
 
-/** What the first page of a saved PDF holds, read by another PDF reader than the one under test. */
-async function content(raw: Buffer): Promise<{ fields: Record<string, unknown>; notes: string[] }> {
+/** The page count of a PDF and what its first page holds, read by another PDF reader than the one under test. */
+async function content(raw: Buffer): Promise<{ pages: number; fields: Record<string, unknown>; notes: string[] }> {
   const task = getDocument({ data: new Uint8Array(raw), verbosity: 0 })
   try {
-    const found = await (await (await task.promise).getPage(1)).getAnnotations()
+    const file = await task.promise
+    const found = await (await file.getPage(1)).getAnnotations()
     return {
+      pages: file.numPages,
       fields: Object.fromEntries(found.filter((a) => a.subtype === "Widget").map((a) => [a.fieldName, a.fieldValue])),
       notes: found.filter((a) => a.subtype === "Text").map((a) => String(a.contentsObj?.str ?? "")),
     }
@@ -99,6 +101,43 @@ function editor(page: Page) {
     return r >= 250 && g >= 250 && b >= 235 && b < 250
   }
 
+  const shot = async () => (await canvas.screenshot({ animations: "disabled" })).toString("base64")
+  /** The share of the canvas that differs between two screenshots. */
+  const difference = (one: string, other: string) => page.evaluate(async (shots) => {
+    const [a, b] = await Promise.all(shots.map(async (data) => {
+      const image = await createImageBitmap(new Blob([Uint8Array.from(atob(data), (c) => c.charCodeAt(0))], { type: "image/png" }))
+      const draw = new OffscreenCanvas(image.width, image.height).getContext("2d")!
+      draw.drawImage(image, 0, 0)
+      return draw.getImageData(0, 0, image.width, image.height).data
+    }))
+    if (a.length !== b.length) return 1
+    let differ = 0
+    for (let i = 0; i < a.length; i += 4) {
+      if (Math.max(Math.abs(a[i] - b[i]), Math.abs(a[i + 1] - b[i + 1]), Math.abs(a[i + 2] - b[i + 2])) > 16) differ++
+    }
+    return differ / (a.length / 4)
+  }, [one, other])
+  /** Waits until the canvas shows something else than `before` and stands still. A blinking caret does not count. */
+  const next = async (before: string, what: string): Promise<string> => {
+    let last = before
+    await expect.poll(async () => {
+      const now = await shot()
+      const there = await difference(before, now) > 0.002 && await difference(last, now) < 0.0005
+      last = now
+      return there
+    }, { timeout: 15_000, message: what }).toBe(true)
+    return last
+  }
+  /** Presses a key and lets the editor draw, so that the next key meets its result. */
+  const press = async (key: string) => {
+    await page.keyboard.press(key)
+    await canvas.evaluate(() => new Promise<void>((done) => {
+      let frames = 4
+      const step = () => { if (--frames) requestAnimationFrame(step); else done() }
+      requestAnimationFrame(step)
+    }))
+  }
+
   return {
     host, bar, status,
     handover: host.getByTestId("craft-agent-handover"),
@@ -122,6 +161,22 @@ function editor(page: Page) {
       await canvas.click({ position: position(await settled(), EMPTY) })
       await page.keyboard.press("ControlOrMeta+s")
       await expect(status).toHaveText("Saved", { timeout: SAVE_MS })
+    },
+    /** Takes the shown page out into a file of its own, with the keyboard, and returns the downloaded file. */
+    extractPage: async () => {
+      await canvas.click({ position: position(await settled(), EMPTY) })
+      const before = await shot()
+      await page.keyboard.press("ControlOrMeta+k")
+      const search = await next(before, "the search for commands opens")
+      await page.keyboard.type("page.extract", { delay: 45 })
+      const found = await next(search, "the search finds the command")
+      await page.keyboard.press("Enter")
+      await next(found, "the dialog Extract pages opens")
+      // From Pages over File name and "Delete pages after extracting" to "Extract pages as separate files".
+      for (const key of ["Tab", "Tab", "Tab", "Space"]) await press(key)
+      const [download] = await Promise.all([page.waitForEvent("download", { timeout: 30_000 }), page.keyboard.press("Enter")])
+      await expect.poll(async () => difference(before, await shot()), { timeout: 15_000, message: "the dialog is closed and the document is shown as before" }).toBeLessThan(0.01)
+      return { name: download.suggestedFilename(), raw: readFileSync(await download.path()) }
     },
     /** Gives the document back, so that somebody else can take it at once. */
     stop: async () => {
@@ -172,6 +227,16 @@ if (hasPDF) sharedEditingTest("pdfcraft", "PDF", 0, async ({ api, agent, sidecar
 
   const first = marker("person")
   let version = await personSaves("name", first, first, ref.initVersion)
+
+  // The person takes a page out of the saved document. It is downloaded; the document stays as it was.
+  const saved = await head()
+  const page1 = await pdf.extractPage()
+  expect(page1.name).toMatch(/ \(page 1\)\.pdf$/)
+  expect(await content(page1.raw), "the file holds the one page with the person's text").toMatchObject({ pages: 1, fields: { name: first } })
+  await pdf.ready(version)
+  const untouched = await head()
+  expect(untouched.version, "taking a page out adds no version").toBe(version)
+  expect(untouched.raw.equals(saved.raw), "the saved document stays as it was").toBe(true)
 
   // 1: the person holds the document with nothing unsaved. The editor hands it over and takes the agent's version.
   const note = marker("agent")
