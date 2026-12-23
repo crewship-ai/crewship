@@ -15,7 +15,7 @@ const DIRECTORY_LIMIT = 8 * 1024 * 1024
 /** A tag longer than this is no formula: every new piece would search it again from its start. */
 const TAG_LIMIT = 1024 * 1024
 
-interface Entry { offset: number; size: number; compression: number }
+export interface Entry { offset: number; size: number; compression: number }
 
 /** The parts of a ZIP by name, from its directory; null for anything this does not cover. */
 function directory(bytes: Uint8Array): Map<string, Entry> | null {
@@ -37,8 +37,8 @@ function directory(bytes: Uint8Array): Map<string, Entry> | null {
   return out
 }
 
-/** One part as text, piece by piece. */
-async function readPart(bytes: Uint8Array, entry: Entry, piece: (text: string) => void, budget: { left: number }, signal?: AbortSignal): Promise<void> {
+/** One part as text, piece by piece, until `piece` says it has seen enough. */
+export async function readPart(bytes: Uint8Array, entry: Entry, piece: (text: string) => unknown, budget: { left: number }, signal?: AbortSignal): Promise<void> {
   const data = new Blob([bytes.subarray(entry.offset, entry.offset + entry.size) as Uint8Array<ArrayBuffer>]).stream()
   if (entry.compression !== 0 && entry.compression !== 8) throw Error("unsupported_compression")
   const reader = (entry.compression === 0 ? data : data.pipeThrough(new DecompressionStream("deflate-raw"))).getReader(), text = new TextDecoder()
@@ -48,38 +48,51 @@ async function readPart(bytes: Uint8Array, entry: Entry, piece: (text: string) =
     try {
       signal?.throwIfAborted()
       if ((budget.left -= value.byteLength) < 0) throw Error("too_large")
-      piece(text.decode(value, { stream: true }))
+      if (piece(text.decode(value, { stream: true })) === true) { void reader.cancel().catch(() => {}); return }
     } catch (error) { void reader.cancel().catch(() => {}); throw error }
   }
 }
 
-const attribute = (tag: string, name: string) => new RegExp(`\\s(?:\\w+:)?${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)')`).exec(tag)?.slice(1).find(v => v !== undefined)
+export const attribute = (tag: string, name: string) => new RegExp(`\\s(?:\\w+:)?${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)')`).exec(tag)?.slice(1).find(v => v !== undefined)
 const ENTITIES: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'" }
-const plain = (value: string) => value.replace(/&(?:#x([0-9a-f]+)|#(\d+)|(\w+));/gi, (all, hex, decimal, name) => name ? ENTITIES[name] ?? all : String.fromCodePoint(parseInt(hex ?? decimal, hex ? 16 : 10)))
-const sheetName = (name: string) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(name) ? name : `'${name.replace(/'/g, "''")}'`
+export const plain = (value: string) => value.replace(/&(?:#x([0-9a-f]+)|#(\d+)|(\w+));/gi, (all, hex, decimal, name) => name ? ENTITIES[name] ?? all : String.fromCodePoint(parseInt(hex ?? decimal, hex ? 16 : 10)))
+export const sheetName = (name: string) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(name) ? name : `'${name.replace(/'/g, "''")}'`
 
 // `<` ends the search too: else text full of tag starts without an end is searched again from each of them.
 const FORMULA = /<(?:\w+:)?f\s[^<>]*>/g
 
+/** The worksheets of a workbook file in their order, with its list of sheets and its styles; null for a file this does not cover. */
+export async function openWorkbook(bytes: Uint8Array, signal?: AbortSignal, withStyles = false) {
+  if (typeof DecompressionStream === "undefined") return null
+  const parts = directory(bytes), book = parts?.get("xl/workbook.xml"), links = parts?.get("xl/_rels/workbook.xml.rels")
+  if (!parts || !book || !links) return null
+  const small = { left: DIRECTORY_LIMIT }
+  let workbook = "", relations = ""
+  await readPart(bytes, book, text => { workbook += text }, small, signal)
+  await readPart(bytes, links, text => { relations += text }, small, signal)
+  const targets = new Map<string, string>()
+  for (const [tag] of relations.matchAll(/<(?:\w+:)?Relationship\s[^<>]*>/g)) {
+    const id = attribute(tag, "Id"), target = attribute(tag, "Target")
+    if (id && target) targets.set(id, target.startsWith("/") ? target.slice(1) : `xl/${target}`)
+  }
+  const sheets: Array<{ name: string; part: Entry }> = []
+  for (const [tag] of workbook.matchAll(/<(?:\w+:)?sheet\s[^<>]*>/g)) {
+    const name = attribute(tag, "name"), part = parts.get(targets.get(/\s\w+:id\s*=\s*["']([^"']*)["']/.exec(tag)?.[1] ?? "") ?? "")
+    if (name !== undefined && part) sheets.push({ name: plain(name), part })
+  }
+  const look = withStyles ? parts.get("xl/styles.xml") : undefined
+  let styles = ""
+  if (look) await readPart(bytes, look, text => { styles += text }, small, signal)
+  return { sheets, workbook, styles, budget: { left: EXPANDED_LIMIT } }
+}
+
 /** null: the file could not be read here, or `signal` ended it, which says nothing about its formulas. */
 export async function readArrayFormulas(bytes: Uint8Array, signal?: AbortSignal): Promise<SheetArrayFormulas | null> {
   try {
-    if (typeof DecompressionStream === "undefined") return null
-    const parts = directory(bytes), book = parts?.get("xl/workbook.xml"), links = parts?.get("xl/_rels/workbook.xml.rels")
-    if (!parts || !book || !links) return null
-    const budget = { left: EXPANDED_LIMIT }, small = { left: DIRECTORY_LIMIT }
-    let workbook = "", relations = ""
-    await readPart(bytes, book, text => { workbook += text }, small, signal)
-    await readPart(bytes, links, text => { relations += text }, small, signal)
-    const targets = new Map<string, string>()
-    for (const [tag] of relations.matchAll(/<(?:\w+:)?Relationship\s[^<>]*>/g)) {
-      const id = attribute(tag, "Id"), target = attribute(tag, "Target")
-      if (id && target) targets.set(id, target.startsWith("/") ? target.slice(1) : `xl/${target}`)
-    }
+    const book = await openWorkbook(bytes, signal)
+    if (!book) return null
     const out: SheetArrayFormulas = { cells: [], count: 0 }
-    for (const [tag] of workbook.matchAll(/<(?:\w+:)?sheet\s[^<>]*>/g)) {
-      const name = attribute(tag, "name"), part = parts.get(targets.get(/\s\w+:id\s*=\s*["']([^"']*)["']/.exec(tag)?.[1] ?? "") ?? "")
-      if (name === undefined || !part) continue
+    for (const { name, part } of book.sheets) {
       let rest = ""
       await readPart(bytes, part, piece => {
         const text = rest + piece
@@ -91,9 +104,9 @@ export async function readArrayFormulas(bytes: Uint8Array, signal?: AbortSignal)
         for (const [formula] of (whole ? text : text.slice(0, cut)).matchAll(FORMULA)) {
           if (attribute(formula, "t") !== "array") continue
           out.count++
-          if (out.cells.length < SHEET_ARRAY_CELL_LIMIT) out.cells.push(`${sheetName(plain(name))}!${(attribute(formula, "ref") ?? "").split(":")[0]}`)
+          if (out.cells.length < SHEET_ARRAY_CELL_LIMIT) out.cells.push(`${sheetName(name)}!${(attribute(formula, "ref") ?? "").split(":")[0]}`)
         }
-      }, budget, signal)
+      }, book.budget, signal)
     }
     return out
   } catch {

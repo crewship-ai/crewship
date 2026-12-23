@@ -49,6 +49,7 @@ import {isCraftApp} from "@/lib/mooring/craft-apps"
 import {NativeAppOffError,appDrainHolderText,appOffText,nativeAppOff} from "@/lib/mooring/native-app-off"
 import type {NativeVersionDocument,NativeVersionList} from "@/lib/mooring/native-versions"
 import {refusedChangeText,SHEET_SAVES_CELLS} from "./sheet-save-limits"
+import {entryNoticeText,mergeEntries,readEntries,type SheetEntries} from "./sheet-entry-notice"
 import {arrayFormulaText,readArrayFormulas,type SheetArrayFormulas} from "./sheet-array-formulas"
 import {conflictCells,readConflictValues,cellKey,UNKNOWN,type ConflictRow} from "./sheet-conflict-cells"
 import {SheetRefusedSaveDialog} from "./sheet-refused-save-dialog"
@@ -339,6 +340,8 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
  const [openedFile,setOpenedFile]=React.useState<GridcraftOpened>(),[fidelityAsk,setFidelityAsk]=React.useState(false),[fidelityLoss,setFidelityLoss]=React.useState<NativeRefusedPart[]|null>(null),[fidelityKept,setFidelityKept]=React.useState(false)
  // The array formulas of the opened workbook, read beside the editor; `scan` while that is still going on.
  const [arrayFormulas,setArrayFormulas]=React.useState<SheetArrayFormulas|null>(null)
+ /** What the person's last saves stored other than it was probably meant, until read or typed again. */
+ const [entries,setEntries]=React.useState<SheetEntries|null>(null),entryScan=React.useRef<Promise<void>>(Promise.resolve())
  const fidelity=React.useRef<{warnings:number;accepted:boolean;scan?:Promise<void>}>({warnings:0,accepted:false})
  // The editor refused to save its current changes (fidelity_loss); Stop editing then asks before giving them up.
  const refusedSave=React.useRef(false)
@@ -394,7 +397,7 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
  React.useEffect(()=>{statusSink.current?.({ready:readVerified&&!connectionRetired,phase:fidelityLoss?'draft':saveTrace?.phase,savedVersion,dirty:dirty||!!fidelityLoss,canEdit:view.can_edit===true,editing:ownsEditor,holder:view.holder?{kind:view.holder.kind,name:view.holder.display_name}:null,holderIsMe:!realtimeSheet&&view.mine,openProposals,recoveredDrafts:recoveries.length,version:savedVersion??openedVersion,...(conflictShown?{conflict:true}:{}),...(agentConflicts>0?{agentConflicts}:{}),...(offlineText?{offlineText}:{}),...(resumingShown?{resuming:true}:{}),...(starting?{starting}:{}),...(calculationStatus?{calculation:calculationStatus}:{})})},[calculationStatus,readVerified,connectionRetired,fidelityLoss,saveTrace?.phase,savedVersion,openedVersion,dirty,view.can_edit,ownsEditor,view.holder,view.mine,realtimeSheet,openProposals,recoveries.length,conflictShown,agentConflicts,offlineText,resumingShown,starting])
  React.useEffect(()=>{
   if(!enabled||!humanId||!workspaceId||!pageId)return
-  setOpenedFile(undefined);setFidelityAsk(false);setFidelityLoss(null);setFidelityKept(false);setArrayFormulas(null);fidelity.current={warnings:0,accepted:false};refusedSave.current=false;refusalHold.current={held:false,quietUntil:0};setRefusalAsk(false)
+  setOpenedFile(undefined);setFidelityAsk(false);setFidelityLoss(null);setFidelityKept(false);setArrayFormulas(null);setEntries(null);fidelity.current={warnings:0,accepted:false};refusedSave.current=false;refusalHold.current={held:false,quietUntil:0};setRefusalAsk(false)
   setOfferWithdrawn(false);setAccessCheck(false);setStateScope(identityKey);setOpening(reopened);setReadVerified(false);setRetainedBuffer(false);setAuthEnded(false);setView(vacant);setRecoveries([]);setComparison(undefined);setProposals([]);setQuota(undefined);setApplicationId(undefined);setExporting(false);setExportNote(undefined);setExportRefused(undefined);setPublishedVersion(undefined);setHistoryKey(0);setSheetHistoryOpen(false);setOpenedVersion(undefined);setSavedVersion(undefined);setDirty(false);setOwnsEditor(false);setError(undefined);setAppOff(undefined);setMismatch(undefined);setSaveTrace(undefined);setLocalKept(true);setLabel('Connecting…')
   setRealtimeDetail(undefined);setPresenceNotice(undefined);setConflictOpen(undefined);setCompareFailed(false);setOffline(undefined);setResuming(false);setNetworkDown(typeof navigator!=='undefined'&&navigator.onLine===false);restoreRequest.current=undefined
   setBusy(true);setConnectionRetired(false);setHandoffRequest(undefined);setAgentNotice(undefined);setAgentWorking(false);setTakeNotice(undefined);setLegacySource(false);setBrowserUnsupported(false)
@@ -1691,6 +1694,11 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
     }}:{}),
     ...(workbook?{onDiscardCapture(captureId:string){if(live(r))r.port.saveFailed(captureId,'This capture is no longer needed.')}}:{}),
     onTransportSettled(){agentQueue.settled()},
+    // Read from the capture the server just stored, after the save and apart from it.
+    ...(workbook?{onStored({bytes,touched}:NativeDraft){
+     if(!Array.isArray(touched)||!touched.length)return
+     entryScan.current=entryScan.current.then(async()=>{const found=await readEntries(bytes,touched,r.abort.signal);if(live(r))setEntries(before=>mergeEntries(before,touched,found))}).catch(()=>{})
+    }}:{}),
     onRetiredTicket(requestId){if(live(r))r.port.saveFailed(requestId,'The server did not save this change.')},
     onState(state){r.phase=state;display(r);
      // Refused because the Sheet moved on: replay what was saved meanwhile and save on top, at most 3 times in a row (then the conflict shows).
@@ -2311,6 +2319,7 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
   {exportNote&&(exportNote.alert?<p role="alert" className="px-3 py-2">{exportNote.text}</p>:<p aria-live="polite" className="px-3 py-2 text-sm text-muted-foreground">{exportNote.text}</p>)}
   <div role="status" className="sr-only" data-save-phase={saveTrace?.phase} data-save-reason={saveTrace?.reason} data-quota-used={quota?.usedBytes} data-quota-limit={quota?.limitBytes} data-quota-level={quota?.level}>{(realtimeSheet||placeLease)&&offlineText?<span>{offlineText}</span>:<><span>{label}</span>{savedVersion&&<span> · version {savedVersion}</span>}</>}{(compact||realtimeSheet)&&quota&&(quota.level==='full'||quota.level==='critical'||quota.warning)&&<span className="ml-3 text-muted-foreground">{quota.level==='full'?'Version history is full':quota.level==='critical'?'Version history is almost full':'Version history is nearing its limit'}</span>}</div>
   {savesNote&&sheetEditing&&!fidelityLoss&&<div role="note" data-craft-banner="sheet-saves" className="flex flex-wrap items-center gap-2 border-y px-3 py-2 text-sm"><p className="min-w-0 flex-1">{SHEET_SAVES_CELLS}</p><Button size="sm" variant="outline" onClick={savesRead}>Got it</Button></div>}
+  {entries&&sheetEditing&&readVerified&&<div role="status" data-craft-banner="sheet-entries" className="flex flex-wrap items-center gap-2 border-y px-3 py-2 text-sm"><p className="min-w-0 flex-1">{entryNoticeText(entries)}</p><Button size="sm" variant="outline" onClick={()=>setEntries(null)}>Got it</Button></div>}
   {!realtimeSheet&&openedFile&&readVerified&&!connectionRetired&&fidelityAsk&&<div role="alertdialog" aria-labelledby="sheet-fidelity-title" aria-describedby="sheet-fidelity-body" className="space-y-2 border-y px-3 py-3">
    <p id="sheet-fidelity-title" className="font-medium">Before you edit this workbook</p>
    <div id="sheet-fidelity-body" className="space-y-2 text-sm">

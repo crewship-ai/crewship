@@ -85,6 +85,8 @@ export interface SingleEditorSaveOptions {
   adoptMerged?(save: MergedSheetSave, captureId: string): Promise<{ nativeState: string; dirty: boolean }>
   onConflict?(recovery: NativeRecoveryEntry): void
   onReceipt?(receipt: NativeSaveReceipt, captureId?: string): void | Promise<unknown>
+  /** The server stored this capture as a new version. Reporting only: it cannot change or delay the save. */
+  onStored?(draft: NativeDraft): void
   onTransportSettled?(): void
   onRetiredTicket?(requestId: string): void
   onDiscardCapture?(captureId: string): void
@@ -317,6 +319,7 @@ export function createSingleEditorSave(options: SingleEditorSaveOptions) {
         if (!active || !writable) return
         baseVersion = merged.receipt.version
         carried = undefined
+        stored(attempt)
         keepLocalFor = undefined
         unconfirmed = undefined
         confirmed = { nativeState: adopted.nativeState, contentHash: merged.contentHash, version: baseVersion }
@@ -356,6 +359,7 @@ export function createSingleEditorSave(options: SingleEditorSaveOptions) {
     baseVersion = receipt.version
     // The editor's own checkpoint is this capture now: what it names next counts from there.
     carried = undefined
+    if (!receipt.unchanged) stored(attempt)
     keepLocalFor = undefined
     unconfirmed = undefined
     try { await confirmRow(attempt.draft) } catch {
@@ -386,6 +390,7 @@ export function createSingleEditorSave(options: SingleEditorSaveOptions) {
     if (typeof crypto.randomUUID === "function") return crypto.randomUUID()
     return Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, "0")).join("")
   }
+  function stored(attempt: Prepared) { try { options.onStored?.(attempt.draft) } catch { /* As with receipts. */ } }
   function deliver(receipt: NativeSaveReceipt, captureId?: string) {
     try {
       const result = captureId === undefined ? options.onReceipt?.(receipt) : options.onReceipt?.(receipt, captureId)

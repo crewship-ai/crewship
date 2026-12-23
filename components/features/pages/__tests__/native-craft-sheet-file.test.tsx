@@ -36,6 +36,9 @@ vi.mock('../sheet-conflict-cells',async()=>{
 // The array formulas are read from real workbook files too, see sheet-array-formulas.test.ts.
 const arrays=vi.hoisted(()=>({found:null as {cells:string[];count:number}|null,wait:undefined as Promise<void>|undefined}))
 vi.mock('../sheet-array-formulas',async()=>({...await vi.importActual('../sheet-array-formulas'),readArrayFormulas:async()=>{await arrays.wait;return arrays.found}}))
+// So are the cells a save changed, see sheet-entry-notice.test.ts.
+const entries=vi.hoisted(()=>({read:vi.fn(),touched:undefined as string[]|undefined}))
+vi.mock('../sheet-entry-notice',async()=>({...await vi.importActual('../sheet-entry-notice'),readEntries:entries.read}))
 // The host's own requests go to the stubbed fetch, as the network of this test.
 vi.mock('@/lib/api-fetch',()=>({apiFetch:(input:RequestInfo|URL,init?:RequestInit)=>fetch(input,init)}))
 vi.mock('@/lib/mooring/native-draft',async()=>({...await vi.importActual('@/lib/mooring/native-draft'),openNativeDraftJournal:mock.journal}))
@@ -100,7 +103,7 @@ beforeEach(()=>{
  vi.spyOn(webcrypto.subtle,'digest').mockImplementation((algorithm,data)=>{const hash=digest(algorithm,data);hashes.push(hash);return hash})
  // No network here: a draft key the journal might ask for is simply not given.
  network=vi.fn(async()=>new Response(null,{status:404}));vi.stubGlobal('fetch',network)
- calculation=undefined;arrays.found=null;arrays.wait=undefined;cellValues.fail=false;refuse=null;refuseFile=false;leaveRef=undefined;realtimeCapabilities=false;adoptRefusal=undefined;adoptDelay=0;executed=null;wires=[];revision='1';sent=[];adapters=[];seen=[];opened={calculated:false,warnings:[]}
+ calculation=undefined;entries.read.mockReset().mockResolvedValue(null);entries.touched=undefined;arrays.found=null;arrays.wait=undefined;cellValues.fail=false;refuse=null;refuseFile=false;leaveRef=undefined;realtimeCapabilities=false;adoptRefusal=undefined;adoptDelay=0;executed=null;wires=[];revision='1';sent=[];adapters=[];seen=[];opened={calculated:false,warnings:[]}
  mock.journal.mockResolvedValue({persist:vi.fn(),confirm:vi.fn(),discardRecovered:vi.fn(),recovery:vi.fn().mockResolvedValue([]),onRetire:vi.fn(()=>()=>{}),close:vi.fn(),revokeRead:vi.fn().mockResolvedValue(undefined),eraseOwnRow:vi.fn()})
  mock.legacy.mockImplementation(()=>{throw Error('a workbook file never opens through the native JSON port')})
  mock.gridcraft.mockImplementation((options:GridcraftNativePortOptions)=>{
@@ -117,7 +120,7 @@ beforeEach(()=>{
     else if(m.type==='gridcraft:adopt-merged')wire.onmessage?.({data:{type:'gridcraft:merged-adopted',requestId:m.requestId,captureId:m.captureId,document:'doc',revision:'4',savedRevision:'saved-4',version:m.version,dirty:false}})
     else if(m.type==='gridcraft:execute'&&executed)wire.onmessage?.({data:{type:'gridcraft:executed',requestId:m.requestId,...executed}})
     else if(m.type==='gridcraft:save-request'&&refuse)wire.onmessage?.({data:{type:'gridcraft:save',requestId:m.requestId,code:'fidelity_loss',error:"would drop charts in 'Q3'",parts:refuse,...(refuseFile?{bytes:new Uint8Array([0x50,0x4b,9,9]).buffer}:{})}})
-    else if(m.type==='gridcraft:save-request')wire.onmessage?.({data:{type:'gridcraft:save',requestId:m.requestId,document:'doc',revision,name:'Plan.xlsx',format:'xlsx',bytes:new Uint8Array([0x50,0x4b,3,4,Number(revision)]).buffer}})
+    else if(m.type==='gridcraft:save-request')wire.onmessage?.({data:{type:'gridcraft:save',requestId:m.requestId,document:'doc',revision,name:'Plan.xlsx',format:'xlsx',bytes:new Uint8Array([0x50,0x4b,3,4,Number(revision)]).buffer,...(entries.touched?{touched:entries.touched}:{})}})
     else if(m.type==='gridcraft:open')wire.onmessage?.({data:{type:'gridcraft:opened',requestId:m.requestId,document:'doc',revision:'1',format:(m.name as string).endsWith('.xlsm')?'xlsm':'xlsx',calculated:opened.calculated,warnings:opened.warnings}})
    },m.type==='gridcraft:adopt-merged'?adoptDelay:0)
   }}
@@ -435,6 +438,25 @@ describe('a Sheet stored as its workbook file',()=>{
   expect(document.querySelector('[data-save-phase]')).toHaveAttribute('data-save-phase','saved')
   expect(statuses.at(-1)).toMatchObject({dirty:false,phase:'saved'})
   expect(statuses.at(-1)?.agentConflicts).toBeUndefined()
+ })
+ it('looks at the person\'s own cells after a save the server merged with the agent\'s, not at the merged file',async()=>{
+  realtimeCapabilities=true;entries.touched=['Data!B2']
+  await mount('xlsx',undefined,'chat-1','1')
+  const canonical=Buffer.from([80,75,3,4,99]),hash='sha256:'+createHash('sha256').update(canonical).digest('hex')
+  client.save.mockImplementation(async(request:NativeSaveRequest)=>{
+   const {bytes: _bytes,attemptId,...scope}=request
+   return {kind:'merged',submitted:{attempt_id:attemptId,base_version:'3',editor_revision:request.editorRevision,content_hash:request.contentHash},
+    receipt:{...scope,baseVersion:'4',version:'4',unchanged:true,contentHash:hash,candidateHash:hash,durability:'node',phase:'committed',issuedBy:'crewship'},
+    head_content_hash:hash,bytes:canonical.toString('base64'),overlap:[],agent_ranges:[{sheet:'Data',a1:'C1'}],head_ranges:[]}
+  })
+  entries.read.mockResolvedValue({found:[{sheet:'Data',row:2,col:2,kind:'number',type:'1.5'}],more:false,sheets:false})
+  revision='2'
+  act(()=>wires[0].onmessage?.({data:{type:'gridcraft:changed',document:'doc',revision,dirty:true}}))
+  const receive=client.events.mock.calls[0][1]
+  for(const committed_version of ['3','4','4']){act(()=>receive('sheet_agent_presence_snapshot',{operations:[],committed_version}));await settle(1500)}
+  expect(client.save).toHaveBeenCalledOnce()
+  expect(entries.read).toHaveBeenCalledExactlyOnceWith(Uint8Array.of(80,75,3,4,2),['Data!B2'],expect.any(AbortSignal))
+  expect(screen.getByText('B2 was saved as text, not as a number. Type 1.5 instead.')).toBeVisible()
  })
  it('closing a realtime Sheet (or leaving its chat) inside the autosave wait saves at once and closes only once confirmed',async()=>{
   realtimeCapabilities=true
@@ -796,6 +818,41 @@ describe('saving a workbook file',()=>{
   expect(client.save).toHaveBeenCalledTimes(1)
   expect(client.save.mock.calls[0][0]).toMatchObject({format:'xlsx',baseVersion:'3',editorRevision:'doc:3'})
   expect(sent.some(m=>m.type==='gridcraft:save-ack'&&m.version==='4'),'the editor hears which version it became').toBe(true)
+ })
+ it('says after a save, once, what it stored as text, until read or typed again',async()=>{
+  const notice=()=>document.querySelector('[data-craft-banner="sheet-entries"]')
+  const one=(row:number)=>({found:[{sheet:'Data',row,col:2,kind:'number',type:'1.5'}],more:false,sheets:false})
+  await editing()
+  entries.touched=['Data!B2'];entries.read.mockResolvedValue(one(2))
+  const store=client.save.getMockImplementation()!;let confirm=()=>{}
+  client.save.mockImplementationOnce(request=>new Promise(resolve=>{confirm=()=>resolve(store(request))}))
+  await change();await settle(11_000)
+  expect(client.save).toHaveBeenCalledTimes(1)
+  expect(entries.read,'nothing is said of a save that is not confirmed').not.toHaveBeenCalled()
+  confirm();await settle()
+  expect(notice()).toHaveTextContent('B2 was saved as text, not as a number. Type 1.5 instead.')
+  expect(notice()).toHaveAttribute('role','status')
+  expect(client.save.mock.calls.at(-1)![0],'the save itself is as it was').toMatchObject({touched:['Data!B2']})
+  entries.touched=['Data!B7'];entries.read.mockResolvedValue(one(7))
+  await change();await settle(11_000)
+  expect(document.querySelectorAll('[data-craft-banner="sheet-entries"]')).toHaveLength(1)
+  expect(notice()).toHaveTextContent('B7 and B2 were saved as text')
+  entries.touched=['Data!B2'];entries.read.mockResolvedValue(null)
+  await change();await settle(11_000)
+  expect(notice()).toHaveTextContent('B7 was saved as text')
+  fireEvent.click(within(notice() as HTMLElement).getByRole('button',{name:'Got it'}))
+  expect(notice()).toBeNull()
+ })
+ it('saves on while the look at the cells takes its time or fails, and does not look when the cells are not known',async()=>{
+  await editing()
+  entries.touched=['Data!B2'];entries.read.mockImplementationOnce(()=>new Promise(()=>{}))
+  await change();await settle(11_000)
+  expect(client.save).toHaveBeenCalledTimes(1)
+  expect(document.querySelector('[data-save-phase]')).toHaveAttribute('data-save-phase','saved')
+  entries.touched=undefined
+  await change();await settle(11_000)
+  expect(client.save).toHaveBeenCalledTimes(2)
+  expect(entries.read).toHaveBeenCalledTimes(1)
  })
  it('says which parts a save here would drop, keeps the changes unsaved, and asks again only for a newer revision',async()=>{
   await editing()
