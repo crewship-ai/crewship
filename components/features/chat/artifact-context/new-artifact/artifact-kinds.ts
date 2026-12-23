@@ -1,4 +1,4 @@
-import { AppWindow, DraftingCompass, FileText, FileType, Frame, LayoutDashboard, NotebookText, PanelsTopLeft, Presentation, Shapes, Sheet, type LucideIcon } from "lucide-react"
+import { AppWindow, DraftingCompass, FileText, FileType, Frame, NotebookText, Presentation, Shapes, Sheet, type LucideIcon } from "lucide-react"
 import type { PageView } from "@/hooks/use-pages"
 import { ACCENT, type Accent, type AccentName } from "@/lib/concept-accents"
 
@@ -59,7 +59,7 @@ export interface ArtifactKindEntry {
   plural: string
   description: string
   icon: LucideIcon
-  /** The kind's colour from the tested concept palette: Word blue, Sheet green, Project purple, Dashboard teal, Slides orange, Page slate. */
+  /** The kind's colour from the tested concept palette: Word blue, Sheet green, App purple, Slides orange. */
   accent: AccentName
   /** What opens it, in the reader's words. */
   viewer: string
@@ -69,6 +69,8 @@ export interface ArtifactKindEntry {
   templates: string[]
   /** Accepted upload extensions; empty for kinds that are not files. */
   uploadExtensions: string[]
+  /** Templates that need the live data switch (`dashboards`), offered after the others. */
+  dataTemplates?: string[]
   /** An agent can write v1 from a chat prompt ("Describe it"). */
   drafted: boolean
   /** Starters for the chat "+" menu; the person edits them before sending. */
@@ -85,23 +87,25 @@ export interface ArtifactKindEntry {
 
 export const ARTIFACT_KINDS: readonly ArtifactKindEntry[] = [
   {
-    key: "project", drafted: true, family: "web", accent: "purple", label: "Project", plural: "Projects", icon: AppWindow,
-    description: "Screens that link together", viewer: "Screens · Select · Compare", make: "agent",
+    key: "project", drafted: true, family: "web", accent: "purple", label: "App", plural: "Apps", icon: AppWindow,
+    description: "A dashboard with live data, a site or a tool", viewer: "Screens · Data · Compare", make: "agent",
     placeholder: "Pricing site", templates: ["Pricing site", "Sign-up flow", "Landing page", "Status page"], uploadExtensions: [],
+    dataTemplates: ["Sales pipeline", "Support SLA", "Cash flow", "Release health"],
     starterPrompts: ["A three-screen pricing site: plans, compare, FAQ", "A sign-up flow with a confirmation screen"],
     // Only an agent makes a project, through the explicit project-creation intent;
     // the server admits it only for a person who may create Pages (#4534).
     live: caps => caps.pages && caps.projects,
   },
   {
-    key: "dashboard", drafted: true, family: "web", accent: "teal", label: "Dashboard", plural: "Dashboards", icon: LayoutDashboard,
+    // The server's word for an App whose version declares data; made through App, never offered beside it.
+    key: "dashboard", drafted: true, family: "web", accent: "purple", label: "App", plural: "Apps", icon: AppWindow,
     description: "Numbers and tables agents keep current", viewer: "Live data with sources", make: "agent",
-    placeholder: "Sales pipeline", templates: ["Sales pipeline", "Support SLA", "Cash flow", "Release health"], uploadExtensions: [],
-    starterPrompts: ["Sales pipeline by stage with owners", "Support SLA for this week"],
-    live: caps => caps.pages && caps.projects && caps.dashboards,
+    placeholder: "Sales pipeline", templates: [], uploadExtensions: [], starterPrompts: [],
+    parked: true, live: () => false,
   },
   {
-    key: "page", drafted: false, family: "web", accent: "slate", label: "Page", newLabel: "Page with panels", plural: "Pages", icon: PanelsTopLeft,
+    // An App of panels. It is offered by itself only where agents cannot make apps; elsewhere it is one of App's starts.
+    key: "page", drafted: false, family: "web", accent: "purple", label: "App", plural: "Apps", icon: AppWindow,
     description: "Monitors and queues crews keep filled", viewer: "Panels (monitors, queues)", make: "panels",
     placeholder: "Overdue invoices", templates: ["Monitor", "Approval queue", "Team board"], uploadExtensions: [],
     starterPrompts: [],
@@ -152,7 +156,7 @@ export const ARTIFACT_KINDS: readonly ArtifactKindEntry[] = [
     live: caps => caps.pages && caps.craftFiles?.pdfcraft === true,
   },
   {
-    key: "cad", drafted: false, family: "document", accent: "amber", label: "CAD", newLabel: "CAD drawing", plural: "CAD drawings", icon: DraftingCompass,
+    key: "cad", drafted: false, family: "document", accent: "teal", label: "CAD", newLabel: "CAD drawing", plural: "CAD drawings", icon: DraftingCompass,
     description: "Draw and edit a DXF drawing in CADCraft", viewer: "CADCraft", make: "upload", craftApp: "cadcraft",
     placeholder: "Site plan", templates: [], uploadExtensions: [".dxf"], starterPrompts: [],
     sample: { path: "/craft-samples/apartment.dxf", name: "apartment.dxf" },
@@ -178,13 +182,17 @@ export const KIND_ICON: Record<ArtifactKindKey, LucideIcon> = Object.fromEntries
 export const KIND_ACCENT: Record<ArtifactKindKey, Accent> = Object.fromEntries(ARTIFACT_KINDS.map(k => [k.key, ACCENT[k.accent]])) as Record<ArtifactKindKey, Accent>
 
 export function creatableKinds(caps: ArtifactCapabilities): ArtifactKindEntry[] {
-  return ARTIFACT_KINDS.filter(k => k.live(caps))
+  const live = ARTIFACT_KINDS.filter(k => k.live(caps))
+  const app = live.some(k => k.key === "project")
+  return live.filter(k => !(app && k.key === "page"))
+    .map(k => k.dataTemplates && caps.dashboards ? { ...k, templates: [...k.templates, ...k.dataTemplates] } : k)
 }
 
 /** Listed in a "Coming" line rather than offered. */
 export function comingKinds(caps: ArtifactCapabilities): ArtifactKindEntry[] {
   // A file application that is not installed is not "coming": the administrator installs it.
-  return ARTIFACT_KINDS.filter(k => !k.live(caps) && !k.craftApp && !k.parked)
+  const offered = new Set(creatableKinds(caps).map(k => k.label))
+  return ARTIFACT_KINDS.filter((k, at) => !k.live(caps) && !k.craftApp && !k.parked && !offered.has(k.label) && ARTIFACT_KINDS.findIndex(o => o.label === k.label) === at)
 }
 
 /** The kind of an existing Page: the version head first, then the storage it reports; a plain Page is a Page. */

@@ -135,32 +135,42 @@ func transferDepartingUserPages(ctx context.Context, db *sql.DB, j journal.Emitt
 	if len(results) == 0 {
 		return nil, nil
 	}
+	publish, err := recordPageOwnerTransfersTx(ctx, tx, j, wsID, actorID, userID, results)
+	if err != nil {
+		return nil, err
+	}
 	if err := tx.Commit(); err != nil {
 		return nil, fmt.Errorf("commit pages transfer: %w", err)
 	}
-	emitPageOwnerTransferJournals(ctx, j, wsID, actorID, userID, results)
+	publish()
 	return results, nil
 }
 
-// emitPageOwnerTransferJournals writes the journal entries for committed
-// transfers. Post-commit and best-effort (mirroring
-// PageHandler.journalGrantChange in pages_grants.go): the transfer itself
-// must not be held hostage to the journal writer, but a transfer nobody can
-// audit is not what §7.1 rule 1b asked for, so a failure is logged loudly
-// rather than swallowed.
-func emitPageOwnerTransferJournals(ctx context.Context, j journal.Emitter, wsID, actorID, userID string, results []pageOwnerTransferResult) {
-	if j == nil {
-		j = noopEmitter{}
-	}
+// recordPageOwnerTransfersTx writes the journal entry of every transfer in the
+// transfer's own transaction: a page does not change hands without its record.
+// publish announces the entries and is called once the transaction committed.
+func recordPageOwnerTransfersTx(ctx context.Context, tx *sql.Tx, j journal.Emitter, wsID, actorID, userID string, results []pageOwnerTransferResult) (publish func(), err error) {
+	var announce []func()
 	for _, res := range results {
-		emitPageOwnerTransferJournal(ctx, j, wsID, actorID, userID, res)
+		notify, err := appendAuthorizationAudit(ctx, tx, j, pageOwnerTransferEntry(wsID, actorID, userID, res))
+		if err != nil {
+			return nil, fmt.Errorf("record transfer of page %s: %w", res.PageSlug, err)
+		}
+		if notify != nil {
+			announce = append(announce, notify)
+		}
 	}
+	return func() {
+		for _, notify := range announce {
+			notify()
+		}
+	}, nil
 }
 
 // transferDepartingUserPagesTx is the transfer inside a caller's transaction,
 // so it commits or rolls back with the rest of a departure (the membership
 // rows, and on the instance route the audit entry). It neither commits nor
-// writes the journal; the caller does both.
+// writes the journal; the caller does both, see recordPageOwnerTransfersTx.
 func transferDepartingUserPagesTx(ctx context.Context, tx *sql.Tx, wsID, userID string) ([]pageOwnerTransferResult, error) {
 	type pageRow struct {
 		id, slug, name string
@@ -356,12 +366,9 @@ func insertPageOwnerTransferNotice(ctx context.Context, tx *sql.Tx, wsID, fromUs
 	return err
 }
 
-// emitPageOwnerTransferJournal writes the audit record §7.1 rule 1b
-// requires ("the transfer emits a journal entry"). Best-effort — the
-// transfer already committed by the time this runs — but a failure is
-// logged loudly by the Emitter itself; this package holds no logger of its
-// own here, matching the other post-commit journal call sites in Pages.
-func emitPageOwnerTransferJournal(ctx context.Context, j journal.Emitter, wsID, actorID, fromUserID string, res pageOwnerTransferResult) {
+// pageOwnerTransferEntry is the audit record §7.1 rule 1b requires ("the
+// transfer emits a journal entry").
+func pageOwnerTransferEntry(wsID, actorID, fromUserID string, res pageOwnerTransferResult) journal.Entry {
 	target := "crew " + res.ToCrewName
 	if res.ToUserID != "" {
 		target = "human " + res.ToUserID
@@ -377,8 +384,8 @@ func emitPageOwnerTransferJournal(ctx context.Context, j journal.Emitter, wsID, 
 		summary = "Private output ownership transferred"
 		payload = map[string]any{"page_id": res.PageID, "from_user_id": fromUserID, "to_user_id": res.ToUserID, "reason": res.Reason}
 	}
-	_, _ = j.Emit(ctx, journal.Entry{
+	return journal.Entry{
 		WorkspaceID: wsID, Type: entryPageOwnerTransferred, Severity: journal.SeverityInfo,
 		ActorType: journal.ActorUser, ActorID: actorID, Summary: summary, Payload: payload,
-	})
+	}
 }

@@ -12,7 +12,7 @@ import {MAX_NATIVE_BYTES,validNativeDraft,validNativeVersion,type NativeFileForm
 import {NativeSaveError,type NativeRefusedPart,type NativeSaveRequest,type SaveProgress} from "./single-editor-save"
 import {uploadWithProgress,type NativeUpload} from "./native-upload"
 import {nativeAppOffFrom} from "./native-app-off"
-import {parseSheetCalculation,sheetNotCalculatedFrom,type SheetCalculation,type SheetCalculationAction} from "./sheet-calculation"
+import {parseSheetCalculation,sheetNotCalculatedFrom,sheetShareRefusedFrom,type SheetCalculation,type SheetCalculationAction} from "./sheet-calculation"
 import {NATIVE_REAUTHORIZE_DEADLINE_MS} from "./native-revocation-bounds"
 import {parseNativeRestoreReceipt,parseNativeVersionDocument,parseNativeVersionList,type NativeRestoreReceipt,type NativeRestoreRequest,type NativeVersionDocument,type NativeVersionList} from "./native-versions"
 
@@ -23,6 +23,8 @@ export interface NativeDocumentClientOptions {
  /** How a save is sent when its upload progress is wanted. Default: XMLHttpRequest (fetch reports no upload
   * progress), unless `fetch` is supplied, which then carries every request. */
  upload?:NativeUpload
+ /** The client this editor used before, as after a lost connection: what the person decided in it still holds. */
+ previous?:NativeDocumentClient
 }
 export interface NativeDocumentSnapshot {
  version:string;bytes:Uint8Array;legacySource?:boolean;applicationId:string;enginePin:string;editorBundle:string;editorURL:string
@@ -66,7 +68,7 @@ export interface NativeDocumentClient {
  events(signal:AbortSignal,onEvent:(event:NativeDocumentEvent,value:Record<string,unknown>)=>void):Promise<void>
  reauthorize(signal:AbortSignal):Promise<boolean>
  lease(signal:AbortSignal):Promise<unknown>
- leaseAction(action:"acquire"|"release"|"request-handoff"|"handoff",body:{generation?:string;request_id?:string},signal:AbortSignal):Promise<unknown>
+ leaseAction(action:"acquire"|"release"|"request-handoff"|"handoff",body:{generation?:string;request_id?:string;/** acquire only: to restore a version of a Sheet that could not be calculated */purpose?:"restore"},signal:AbortSignal):Promise<unknown>
  share(request:NativeShareRequest,signal:AbortSignal):Promise<NativeShareReceipt>
  /** A Sheet: whether its formula results can be used, and the person's answer when they cannot. */
  calculation?(signal:AbortSignal):Promise<SheetCalculation>
@@ -94,7 +96,7 @@ export interface NativeDocumentClient {
  releaseOnExit(generation:string):boolean
  close(): void
 }
-export interface NativeExport {blob:Blob;filename:string;version:string}
+export interface NativeExport {blob:Blob;filename:string;version:string;/** Its formula results are missing, may be wrong, or are not known. */uncalculated?:boolean}
 export type NativeExportReason="bad_version"|"forbidden"|"not_found"|"too_large"|"not_sheet"|"failed"|"busy"
 /** A refused or failed xlsx export; `busy` carries the server's Retry-After. */
 export class NativeExportError extends Error {
@@ -169,6 +171,8 @@ const identifier=(value:unknown):value is string=>typeof value==="string"&&value
 const nativeBase64=(bytes:Uint8Array)=>{
  let binary="";for(let i=0;i<bytes.length;i+=32768)binary+=String.fromCharCode(...bytes.subarray(i,i+32768));return btoa(binary)
 }
+// The last admission of each client, kept past close() so the same editor can continue. In memory only.
+const lastAdmissions=new WeakMap<NativeDocumentClient,string>()
 /** Admission tokens stay in this one mounted lifecycle, never in draft data or
  * iframe messages. Ambiguous mutations are never retried by this transport. */
 export function createNativeDocumentClient(options: NativeDocumentClientOptions): NativeDocumentClient {
@@ -282,19 +286,21 @@ export function createNativeDocumentClient(options: NativeDocumentClientOptions)
   if(!response.ok)throw new Error("native_snapshot_unconfirmed")
   const value:unknown=request.format?await readCraftResponse(response):await response.json();ready();return value
  }
+ const continued=options.previous&&lastAdmissions.get(options.previous)
  const client:NativeDocumentClient={
   open(signal){
    if(!active)return Promise.reject(new Error("native_client_unavailable"))
    if(!opening)opening=(async()=>{
     await freshCookie(signal)
     if(!active||signal.aborted)throw new Error('native_client_unavailable')
-    const response=await send(`${base}sessions?${query}`,{method:"POST",cache:"no-store",signal,headers:{"Content-Type":"application/json"},body:options.chatId ? JSON.stringify({chat_id:options.chatId}) : "{}"})
+    const response=await send(`${base}sessions?${query}`,{method:"POST",cache:"no-store",signal,headers:{"Content-Type":"application/json",...(continued?{"X-Craft-Session":continued}:{})},body:options.chatId ? JSON.stringify({chat_id:options.chatId}) : "{}"})
     if(!active||!response.ok)throw new Error("native_session_unavailable")
     const value:unknown=await response.json()
     if(!active||!value||typeof value!=="object")throw new Error("invalid_native_session")
     const v=value as Record<string,unknown>
     if(typeof v.session_token!=="string"||!/^[a-f0-9]{64}$/.test(v.session_token)||!identifier(v.session_id)||v.page_id!==options.pageId||!isCraftApp(v.application_id))throw new Error("invalid_native_session")
     token=v.session_token;sessionId=v.session_id;applicationId=v.application_id
+    lastAdmissions.set(client,token)
     realtime=Boolean(options.chatId)&&v.realtime_sheet===true&&applicationId==="gridcraft"
     const generation=validNativeVersion(v.generation)&&v.generation!=="0"?v.generation:undefined
     return {sessionId,applicationId,...(realtime?{realtime:{canWrite:v.can_write===true&&Boolean(generation),generation}}:{})}
@@ -312,6 +318,7 @@ export function createNativeDocumentClient(options: NativeDocumentClientOptions)
    if(!request||Object.keys(request).length!==8||request.workspaceId!==options.workspaceId||request.pageId!==options.pageId||request.applicationId!==applicationId||request.sessionId!==sessionId||!/^[a-f0-9]{64}$/.test(request.enginePin)||![request.generation,request.baseVersion,request.targetVersion].every(v=>validNativeVersion(v)&&v!=='0'))throw new Error('invalid_native_share_binding')
    const response=await send(`${base}document/share?${query}`,{method:'POST',cache:'no-store',signal,headers:{'Content-Type':'application/json','X-Craft-Session':token!},body:JSON.stringify({...request})})
    ready()
+   const refused=await sheetShareRefusedFrom(response);ready();if(refused)throw refused
    if(response.status===409)throw new NativeSaveError('conflict')
    if(response.status===401||response.status===403)throw new NativeSaveError('write_revoked')
    if(!response.ok)throw new Error('native_share_unconfirmed')
@@ -338,7 +345,7 @@ export function createNativeDocumentClient(options: NativeDocumentClientOptions)
   },
   async leaseAction(action,body,signal){
    ready()
-   if(!["acquire","release","request-handoff","handoff"].includes(action)||!body||Object.keys(body).some(key=>key!=="generation"&&key!=="request_id")||(action==="release"||action==="handoff")&&(!validNativeVersion(body.generation)||body.generation==="0")||action==="handoff"&&!identifier(body.request_id))throw new Error("invalid_native_lease_action")
+   if(!["acquire","release","request-handoff","handoff"].includes(action)||!body||Object.keys(body).some(key=>key!=="generation"&&key!=="request_id"&&key!=="purpose")||body.purpose!==undefined&&(action!=="acquire"||body.purpose!=="restore")||(action==="release"||action==="handoff")&&(!validNativeVersion(body.generation)||body.generation==="0")||action==="handoff"&&!identifier(body.request_id))throw new Error("invalid_native_lease_action")
    const response=await send(`${base}lease/${action}?${query}`,{method:"POST",cache:"no-store",signal,headers:{"Content-Type":"application/json","X-Craft-Session":token!},body:JSON.stringify({...body})})
    ready()
    // The administrator turned the application off or it is draining (#5381).
@@ -598,13 +605,15 @@ export function createNativeDocumentClient(options: NativeDocumentClientOptions)
    const exported=response.headers.get("X-Craft-Version")??""
    if(!EXPORT_VERSION.test(exported))throw new NativeExportError("failed")
    const blob=await response.blob();ready()
-   return {blob,filename:nativeExportFilename(response.headers.get("Content-Disposition")),version:exported}
+   const calculated=response.headers.get("X-Craft-Calculation")
+   return {blob,filename:nativeExportFilename(response.headers.get("Content-Disposition")),version:exported,...(calculated&&calculated!=="current"?{uncalculated:true}:{})}
   },
   async restore(request,signal){
    ready()
    if(!request||Object.keys(request).length!==8||request.workspaceId!==options.workspaceId||request.pageId!==options.pageId||request.applicationId!==applicationId||request.sessionId!==sessionId||!/^[a-f0-9]{64}$/.test(request.enginePin)||![request.generation,request.baseVersion,request.targetVersion].every(v=>validNativeVersion(v)&&v!=='0'))throw new Error('invalid_native_restore_binding')
    const response=await send(`${base}document/restore?${query}`,{method:'POST',cache:'no-store',signal,headers:{'Content-Type':'application/json','X-Craft-Session':token!},body:JSON.stringify({...request})})
    ready()
+   const uncalculated=await sheetNotCalculatedFrom(response);ready();if(uncalculated)throw uncalculated
    if(response.status===409)throw new NativeSaveError('conflict')
    if(response.status===401||response.status===403)throw new NativeSaveError('write_revoked')
    if(!response.ok)throw new Error('native_restore_unconfirmed')
@@ -621,5 +630,7 @@ export function createNativeDocumentClient(options: NativeDocumentClientOptions)
   },
   close(){active=false;const reason=new Error('native_client_unavailable');eventAbort?.abort(reason);reauthorizeAbort?.abort(reason);token=undefined;sessionId=undefined;applicationId=undefined},
  }
+ // Until this one is admitted, the editor is still known by the admission before it.
+ if(continued)lastAdmissions.set(client,continued)
  return client
 }

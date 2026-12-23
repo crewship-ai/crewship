@@ -232,7 +232,7 @@ func (m *craftNativeAgentManager) bindCraftAgentDocument(ctx context.Context, e 
 	if manager == nil {
 		return nil, none, nil, craftagent.Refuse(craftagent.ReasonFeatureOff, nil)
 	}
-	if reason, err := m.sheetGate(ctx, e); err != nil {
+	if reason, err := m.sheetGate(ctx, e, false); err != nil {
 		return nil, none, nil, sheetGateRefusal(reason, err)
 	}
 	cfg := qualified.application.Store
@@ -314,6 +314,7 @@ func gridCraftAgentRefusal(reason string) *craftagent.Refusal {
 		CraftSheetReasonFeatureOff:        craftagent.ReasonFeatureOff,
 		CraftSheetReasonNotAttached:       craftagent.ReasonNotBound,
 		CraftSheetReasonAuthExpired:       craftagent.ReasonNotBound,
+		CraftSheetReasonQuestionVersion:   craftagent.ReasonQuestionVersion,
 		CraftSheetReasonAgentPolicy:       craftagent.ReasonAgentPolicy,
 		artifactStorageHeadroomCode:       craftagent.ReasonStorage,
 		gridCraftMCPClaimExpired:          craftagent.ReasonUncertain,

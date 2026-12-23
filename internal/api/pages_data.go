@@ -166,7 +166,10 @@ func (h *PageHandler) PushData(w http.ResponseWriter, r *http.Request) {
 	// §7.1 rule 4 / §7.1b rule 3. The refusal happens BEFORE the body is read:
 	// a caller who may not write this panel does not get to spend the server's
 	// memory on a 64 KiB payload first.
-	if ok, reason := h.mayProduce(r.Context(), wsID, user.ID, RoleFromContext(r.Context()), rec, panel); !ok {
+	if ok, reason, err := h.mayProduceByHand(r.Context(), wsID, user.ID, rec, panel); err != nil {
+		replyInternalError(w, h.logger, "authorize panel push", err)
+		return
+	} else if !ok {
 		h.reportUnauthorisedPush(r, wsID, user, rec, panel, reason)
 		h.refusePageAction(w, r, rec, reason, "")
 		return
@@ -238,6 +241,15 @@ func (h *PageHandler) PushData(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer func() { _ = tx.Rollback() }()
+	if refusal, err := h.personPushLive(r.Context(), tx, wsID, user.ID, rec, panel); err != nil {
+		h.replyPagePushUnread(w, tx, err)
+		return
+	} else if refusal != nil {
+		_ = tx.Rollback()
+		h.reportUnauthorisedPush(r, wsID, user, rec, panel, refusal.reason)
+		h.refusePageAction(w, r, rec, refusal.reason, "")
+		return
+	}
 
 	var seq int64
 	if err := tx.QueryRowContext(r.Context(),

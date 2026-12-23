@@ -62,12 +62,13 @@ func (e *Executor) runCrewshipStep(ctx context.Context, step Step, render Render
 	}
 
 	req := CrewshipRequest{
-		Verb:         step.Action,
-		ChatOriginID: in.ChatOriginID,
-		OperationKey: routineOperationKey(ctx, runID, step.ID),
-		StepID:       step.ID,
-		Args:         args,
-		WorkspaceID:  in.WorkspaceID,
+		Verb:            step.Action,
+		ChatOriginID:    in.ChatOriginID,
+		StartedByUserID: in.startedByUser(),
+		OperationKey:    routineOperationKey(ctx, runID, step.ID),
+		StepID:          step.ID,
+		Args:            args,
+		WorkspaceID:     in.WorkspaceID,
 		// The AUTHOR crew, not the invoker: a routine acts as the crew that
 		// owns it, so that crew's autonomy level is what bounds the action
 		// and that crew is what the created row is attributed to. Same rule

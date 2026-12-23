@@ -84,6 +84,7 @@ import {
   useHiddenPanels,
   type PageAction,
 } from "@/components/features/pages/panels/panel-actions"
+import { PanelLookProvider, usePanelLook } from "@/components/features/pages/panels/panel-look"
 import { PAGE_STATE_META } from "@/components/features/pages/page-state"
 import { LiveIndicator, type PageLiveness } from "@/components/features/pages/live-indicator"
 import {
@@ -349,13 +350,9 @@ export function PageView({
     <div className="flex h-full flex-col overflow-hidden">
       {/* Breadcrumb back-bar — inside the content area, matching /routines and
           /issues, so it does not compete with the global sub-bar above. The
-          Artifacts frame has its own, so a hosted view keeps only the line
-          that names who has never pushed. */}
-      {hosted ? silentProducers.length > 0 && (
-        <div className="flex shrink-0 items-center gap-2 border-b border-border px-4 py-2 print:hidden">
-          <SilentProducers producers={silentProducers} />
-        </div>
-      ) : <div className="flex shrink-0 items-center gap-2 border-b border-border bg-card/40 px-4 py-2 print:hidden">
+          Artifacts frame has its own; who has never pushed is said under the
+          description there. */}
+      {hosted ? null : <div className="flex shrink-0 items-center gap-2 border-b border-border bg-card/40 px-4 py-2 print:hidden">
         <button
           type="button"
           onClick={onBack}
@@ -406,7 +403,7 @@ export function PageView({
       )}
 
       <div className="flex-1 overflow-auto">
-        <div className="mx-auto flex max-w-[1800px] flex-col gap-4 p-4 md:p-6">
+        <div data-panel-look={hosted ? "page" : undefined} className={cn("mx-auto flex max-w-[1800px] flex-col", hosted ? "gap-8 px-5 py-6 md:gap-10 md:px-12 md:py-10" : "gap-4 p-4 md:p-6")}>
           <PageBody
             headingRef={headingRef}
             page={page}
@@ -419,6 +416,7 @@ export function PageView({
             mayEditAvatar={mayEditAvatar}
             artifactKind={artifactKind ?? page?.artifactKind}
             hosted={hosted}
+            silentProducers={silentProducers}
             tabs={tabs}
             activeTab={activeTab}
             tabIdScope={tabIdScope}
@@ -439,7 +437,7 @@ function SilentProducers({ producers }: { producers: string[] }) {
         const href = refHref(ref)
         return (
           <React.Fragment key={ref}>
-            {i > 0 && ", "}
+            {i > 0 && <span className="-ml-1.5">,</span>}
             {href ? <Link href={href} className="text-primary-hover hover:underline">{refLabel(ref)}</Link> : <span>{refLabel(ref)}</span>}
           </React.Fragment>
         )
@@ -483,10 +481,12 @@ function PageBody({
   mayEditAvatar = false,
   artifactKind,
   hosted = false,
+  silentProducers,
   tabs,
   activeTab,
   tabIdScope,
 }: Omit<PageViewProps, "onBack" | "backLabel"> & {
+  silentProducers: string[]
   tabs: PageTabView[]
   activeTab: string
   tabIdScope: string
@@ -564,12 +564,16 @@ function PageBody({
           >
             {page.name}
           </h1>
-          <p className="text-xs text-muted-foreground">
+          {hosted ? <>
+            {page.description && <p className="max-w-3xl text-lg text-pretty text-muted-foreground">{page.description}</p>}
+            {silentProducers.length > 0 && <p className="mt-2 print:hidden"><SilentProducers producers={silentProducers} /></p>}
+          </> : <p className="text-xs text-muted-foreground">
             {panels.length} {panels.length === 1 ? "panel" : "panels"}
             {page.description ? ` · ${page.description}` : ""}
-          </p>
+          </p>}
         </div>
-        {meta && (
+        {/* The Artifacts header says the page's state, once. */}
+        {meta && !hosted && (
           <span
             className={cn(
               "type-page-label shrink-0 whitespace-nowrap",
@@ -589,7 +593,7 @@ function PageBody({
           title="This page declares no panels"
           description={`A page with no panel has nothing to render and nothing to push to. Add a panel to the spec and save it with crewship page update ${slug} --file page.yaml.`}
         />
-      ) : <PanelGrid
+      ) : <PanelLookProvider value={hosted ? "page" : "card"}><PanelGrid
         panels={panels}
         slug={slug}
         now={now}
@@ -597,7 +601,7 @@ function PageBody({
         tabs={tabs}
         activeTab={activeTab}
         tabIdScope={tabIdScope}
-      />}
+      /></PanelLookProvider>}
     </>
   )
 }
@@ -688,10 +692,11 @@ function PanelGridCells({
   now?: Date
 }) {
   const hidden = useHiddenPanels()
+  const look = usePanelLook()
   return (
     <div
       data-slot="panel-grid"
-      className="grid grid-cols-1 gap-4 md:grid-cols-12 print:grid-cols-1"
+      className={cn("grid grid-cols-1 md:grid-cols-12 print:grid-cols-1", look === "page" ? "gap-x-12 gap-y-10 md:gap-y-12" : "gap-4")}
     >
       <PanelArrivalStyles />
       {panels

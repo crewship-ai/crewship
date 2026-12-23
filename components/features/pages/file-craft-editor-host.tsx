@@ -2,6 +2,7 @@
 
 import * as React from "react"
 import { createNativeDocumentClient, type NativeDocumentClient, type NativeDocumentSnapshot } from "@/lib/mooring/native-document-client"
+import { FileNeedsEdit } from "./file-needs-edit"
 import { verifyEditorHello } from "@/lib/mooring/channel"
 import { craftApp, craftFileKind } from "@/lib/mooring/craft-apps"
 import { NATIVE_REAUTHORIZE_INTERVAL_MS } from "@/lib/mooring/native-revocation-bounds"
@@ -100,6 +101,8 @@ export function FileCraftEditorHost({ workspaceId, pageId, applicationId, onSave
   const [holder, setHolder] = React.useState<Holder | null>(null)
   const [error, setError] = React.useState<string>()
   const [fatal, setFatal] = React.useState<string>()
+  // Read or Comment only: the server does not give this person the file.
+  const [needsEdit, setNeedsEdit] = React.useState(false)
   const [canTake, setCanTake] = React.useState(false)
   const [extension, setExtension] = React.useState<string>()
   // Changes the app reported and no confirmed save holds yet.
@@ -353,7 +356,8 @@ export function FileCraftEditorHost({ workspaceId, pageId, applicationId, onSave
         }).catch(() => { if (!dead) stop(typeof navigator !== "undefined" && navigator.onLine === false ? "Offline · the connection was lost. Reload the page when the network is back." : "The connection was closed. Reload the page to continue.") })
         reauthorize = setInterval(() => { void client.reauthorize(signal).catch(() => stop("Editor access was not confirmed.")) }, NATIVE_REAUTHORIZE_INTERVAL_MS)
         if (!mountFrame()) throw Error("editor_frame")
-      } catch {
+      } catch (cause) {
+        if (!dead && cause instanceof Error && cause.message === "native_private_read_refused") setNeedsEdit(true)
         stop(`The ${app.label} document could not be opened.`)
       }
     })()
@@ -472,6 +476,7 @@ export function FileCraftEditorHost({ workspaceId, pageId, applicationId, onSave
   if (canTake) actions.push({ key: "take", label: holder ? "Take over" : "Edit", variant: "primary", onClick: () => control.current?.take() })
   if (phase !== "viewing" && phase !== "connecting") actions.push({ key: "release", label: "Stop editing", variant: "outline", disabled: stopping, onClick: () => control.current?.release() })
   if (phase === "failed" && /Reload/.test(error ?? "")) actions.push({ key: "reload", label: "Reload", variant: "outline", onClick: () => window.location.reload() })
+  if (fatal && needsEdit && app) return <FileNeedsEdit label={app.label} />
   if (fatal) return <p role="alert" className="p-4 text-sm text-muted-foreground">{fatal}</p>
   return <div className="flex min-h-[520px] flex-1 flex-col overflow-hidden" data-testid="file-craft-editor" data-version={version} data-shown-version={shownVersion}>
     {handover && <div role="status" aria-live="polite" data-testid="craft-agent-handover" className="flex flex-wrap items-center gap-2 border-b px-3 py-2 text-sm">

@@ -37,7 +37,8 @@ Page grants, crew links and their shared-file access
 (`crew_link.create|update|delete|file_access`), the artifact creation policy
 (`workspace.artifact_creation_policy.update`), credential folder policy
 (`credential_folder.update`), routine origin binding clears
-(`routine.origin_binding.clear`) and refused waitpoint decisions
+(`routine.origin_binding.clear`), rollbacks that restore a cleared binding
+(`routine.origin_binding.restore`) and refused waitpoint decisions
 (`waitpoint.decision_refused`; the journal entry names the run and step, not the
 callback token).
 

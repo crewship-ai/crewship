@@ -44,8 +44,13 @@ for linked HTML screens and local CSS. A three-screen prototype can use `index.h
 HTML/CSS file needed by the preview in one manifest. File paths must be relative,
 non-traversing and unique. Keep selection targets stable with explicit element
 IDs on every meaningful selectable element. Prefix them, for example
-`artifact-hero-heading` or `artifact-primary-action`; the sanitizer removes
-reserved IDs such as `title`, and positional selectors cannot authorize edits.
+`artifact-hero-heading` or `artifact-primary-action`, so they stay unique;
+positional selectors cannot authorize edits.
+The Project is the whole page: Crewship shows it edge to edge and adds no margin,
+font or menu inside it. Set `body { margin: 0 }`, give sections their own padding,
+and put the same navigation, in the page's own style, on every screen. Do not draw
+Crewship controls such as version, Share, Comment or full screen buttons, a Crewship
+sidebar or its logo, unless the person asks for a mock-up of Crewship itself.
 This Project preview executes no authored JavaScript. Use three HTML files with
 inline CSS or `text/css` files and ordinary local links, rather than relying on
 a React bundle or runtime script. The trusted preview bridge handles navigation

@@ -182,8 +182,9 @@ func craftNativeDocumentSchemaCatalog() (map[string]DomainSchema, map[string]any
 		NoRequest: true, Response: map[string]any{"oneOf": []any{ref("NativeCraftInitializeReceipt"), ref("ChatAttachmentDocument")}},
 		SuccessStatuses: []string{"200", "201"}, ErrorStatuses: []string{"403", "404", "409", "413", "422", "502", "503"},
 	}
+	schemas["ChatAttachmentDocumentShareRequest"] = obj(map[string]any{"share_anyway": map[string]any{"type": "string", "pattern": "^[1-9][0-9]{0,18}$", "description": "Only for a Sheet with formulas Crewship cannot calculate, after 409 share_unconfirmed: the version it named."}})
 	routes["POST "+chatDocPath+"/share"] = DomainSchema{
-		NoRequest: true, Response: ref("ChatAttachmentDocument"), SuccessStatuses: []string{"200"}, ErrorStatuses: []string{"403", "404", "503"},
+		Request: ref("ChatAttachmentDocumentShareRequest"), Response: ref("ChatAttachmentDocument"), SuccessStatuses: []string{"200"}, ErrorStatuses: []string{"400", "403", "404", "409", "503"},
 	}
 	// The person's answer to an agent write that changes original content
 	// (craft_call needs_confirmation, KONTRAKT 7b).
@@ -257,21 +258,23 @@ func craftNativeDocumentSchemaCatalog() (map[string]DomainSchema, map[string]any
 	schemas["NativeCraftVersionAuthor"] = author
 	schemas["NativeCraftVersionProposal"] = obj(map[string]any{"id": map[string]any{"type": "string", "pattern": "^ncp_[a-f0-9]{24}$"}, "author": ref("NativeCraftVersionAuthor")}, "id", "author")
 	versionProposal := map[string]any{"allOf": []any{ref("NativeCraftVersionProposal")}, "description": "Present when a person saved this version by accepting an agent proposal: the version's author is that person (approver and writer), proposal.author is the agent."}
-	schemas["NativeCraftVersion"] = obj(map[string]any{"version": version(false), "createdAt": str(), "author": ref("NativeCraftVersionAuthor"), "restoredFrom": version(false), "proposal": versionProposal, "current": map[string]any{"type": "boolean", "description": "True only for the newest version, the one the editor opens."}, "format": map[string]any{"type": "string", "enum": []string{"xlsx", "xlsm", "native"}, "description": "Workbook Sheets only: the version's file format; native marks a version from before workbook files (readable, not restorable)."}, "contentHash": map[string]any{"type": "string", "pattern": "^sha256:[a-f0-9]{64}$", "description": "Workbook Sheets only: SHA-256 of the version's file."}, "size": map[string]any{"type": "string", "pattern": "^[0-9]+$", "description": "Workbook Sheets only: the version's file size in bytes."}}, "version", "createdAt", "author", "current")
+	schemas["NativeCraftVersion"] = obj(map[string]any{"version": version(false), "createdAt": str(), "author": ref("NativeCraftVersionAuthor"), "restoredFrom": version(false), "proposal": versionProposal, "current": map[string]any{"type": "boolean", "description": "True only for the newest version, the one the editor opens."}, "format": map[string]any{"type": "string", "enum": []string{"xlsx", "xlsm", "native"}, "description": "Workbook Sheets only: the version's file format; native marks a version from before workbook files (readable, not restorable)."}, "calculationWarning": map[string]any{"type": "string", "description": "Workbook Sheets only: results in this version may be missing or wrong, in words. Absent when nothing is known; a version is checked when it is opened, downloaded or shared."}, "contentHash": map[string]any{"type": "string", "pattern": "^sha256:[a-f0-9]{64}$", "description": "Workbook Sheets only: SHA-256 of the version's file."}, "size": map[string]any{"type": "string", "pattern": "^[0-9]+$", "description": "Workbook Sheets only: the version's file size in bytes."}}, "version", "createdAt", "author", "current")
 	schemas["NativeCraftVersionList"] = obj(map[string]any{"currentVersion": version(false), "versions": map[string]any{"type": "array", "maxItems": 200, "description": "Newest first. Metadata only; never document bytes.", "items": ref("NativeCraftVersion")}, "truncated": map[string]any{"type": "boolean", "description": "True when older versions exist beyond this listing. They stay stored."}}, "currentVersion", "versions", "truncated")
 	add("GET", "/versions", "", "NativeCraftVersionList")
 	schemas["NativeCraftSheetCalculation"] = obj(map[string]any{
-		"state":      map[string]any{"type": "string", "enum": []string{"current", "pending", "incomplete", "failed"}, "description": "current: the formula results in the stored file can be used, or were not checked yet. pending: they wait to be calculated. incomplete: some formulas cannot be calculated. failed: the calculation did not finish."},
-		"version":    version(false),
-		"message":    map[string]any{"type": "string", "description": "What to tell the person; absent when current."},
-		"cell":       map[string]any{"type": "string", "description": "The first formula without a result, with its sheet."},
-		"count":      map[string]any{"type": "integer", "minimum": 0, "description": "How many formulas have no result."},
-		"canEdit":    map[string]any{"type": "boolean", "description": "The results do not stand in the way of editing. Says nothing about the caller's rights."},
-		"confirmed":  map[string]any{"type": "boolean", "description": "A person decided to edit the Sheet anyway."},
-		"canRetry":   map[string]any{"type": "boolean"},
-		"canConfirm": map[string]any{"type": "boolean"},
+		"state":        map[string]any{"type": "string", "enum": []string{"current", "unchecked", "pending", "incomplete", "failed"}, "description": "current: the formula results in the stored file can be used. unchecked: nobody checked them yet, or the file was just saved from a checked one; canEdit says which. pending: they wait to be calculated. incomplete: some formulas cannot be calculated. failed: the calculation did not finish."},
+		"version":      version(false),
+		"message":      map[string]any{"type": "string", "description": "What to tell the person; absent when current."},
+		"cell":         map[string]any{"type": "string", "description": "The first formula without a result, with its sheet."},
+		"count":        map[string]any{"type": "integer", "minimum": 0, "description": "How many formulas have no result."},
+		"canEdit":      map[string]any{"type": "boolean", "description": "The results do not stand in the way of editing. Says nothing about the caller's rights."},
+		"confirmed":    map[string]any{"type": "boolean", "description": "This person decided to edit the Sheet anyway, in this editor."},
+		"canRetry":     map[string]any{"type": "boolean"},
+		"canConfirm":   map[string]any{"type": "boolean"},
+		"canCalculate": map[string]any{"type": "boolean", "description": "The workbook is digitally signed and is calculated only after calculate_signed, which saves a new version whose signature is no longer valid."},
+		"canRestore":   map[string]any{"type": "boolean", "description": "The caller can restore an earlier version although this one cannot be edited."},
 	}, "state", "version", "canEdit")
-	schemas["NativeCraftSheetCalculationRequest"] = obj(map[string]any{"action": map[string]any{"type": "string", "enum": []string{"retry", "edit_anyway"}}, "version": version(false)}, "action", "version")
+	schemas["NativeCraftSheetCalculationRequest"] = obj(map[string]any{"action": map[string]any{"type": "string", "enum": []string{"retry", "calculate_signed", "edit_anyway", "share_anyway"}}, "version": version(false)}, "action", "version")
 	add("GET", "/calculation", "", "NativeCraftSheetCalculation")
 	add("POST", "/calculation", "NativeCraftSheetCalculationRequest", "NativeCraftSheetCalculation")
 	opsVersion := obj(map[string]any{
@@ -297,10 +300,11 @@ func craftNativeDocumentSchemaCatalog() (map[string]DomainSchema, map[string]any
 		"versions":          map[string]any{"type": "array", "maxItems": 50, "items": ref("NativeCraftOperationsVersion"), "description": "Oldest first, from+1 to the head."},
 	}, "from", "to", "head", "head_content_hash", "replayable", "versions")
 	add("GET", "/operations", "", "NativeCraftOperations")
-	schemas["NativeCraftVersionDocument"] = obj(map[string]any{"version": version(false), "currentVersion": version(false), "current": map[string]any{"type": "boolean", "description": "True when this version is the current head."}, "createdAt": str(), "author": ref("NativeCraftVersionAuthor"), "restoredFrom": version(false), "proposal": versionProposal, "applicationId": properties()["applicationId"], "enginePin": pin(), "engineBuild": engineBuild, "editorBundle": pin(), "editorURL": str(), "format": map[string]any{"type": "string", "enum": []string{"xlsx", "xlsm", "native"}}, "bytes": craftDocumentResponseBytes()}, "version", "currentVersion", "current", "createdAt", "author", "applicationId", "enginePin", "editorBundle", "editorURL", "bytes")
+	schemas["NativeCraftVersionDocument"] = obj(map[string]any{"version": version(false), "currentVersion": version(false), "current": map[string]any{"type": "boolean", "description": "True when this version is the current head."}, "createdAt": str(), "author": ref("NativeCraftVersionAuthor"), "restoredFrom": version(false), "proposal": versionProposal, "calculationWarning": map[string]any{"type": "string", "description": "Workbook Sheets only: results in this version may be missing or wrong, in words."}, "applicationId": properties()["applicationId"], "enginePin": pin(), "engineBuild": engineBuild, "editorBundle": pin(), "editorURL": str(), "format": map[string]any{"type": "string", "enum": []string{"xlsx", "xlsm", "native"}}, "bytes": craftDocumentResponseBytes()}, "version", "currentVersion", "current", "createdAt", "author", "applicationId", "enginePin", "editorBundle", "editorURL", "bytes")
 	add("GET", "/versions/{version}", "", "NativeCraftVersionDocument")
-	exportVersion := map[string]any{"name": "version", "in": "query", "required": false, "schema": map[string]any{"type": "string", "pattern": "^[1-9][0-9]{0,18}$"}, "description": "Saved version to export; omitted, the confirmed head. Needs the `craft_version_history` workspace flag, like Read Craft document version."}
-	routes["GET /api/v1/pages/{slug}/craft/document/export.xlsx"] = DomainSchema{NoRequest: true, Response: map[string]any{"type": "string", "format": "binary"}, ResponseMedia: []string{"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"}, SuccessStatuses: []string{"200"}, Parameters: []map[string]any{routes["GET /api/v1/pages/{slug}/craft/document"].Parameters[0], exportVersion}}
+	exportVersion := map[string]any{"name": "version", "in": "query", "required": false, "schema": map[string]any{"type": "string", "pattern": "^[1-9][0-9]{0,18}$"}, "description": "Saved version to export; omitted, the confirmed head. Needs the `craft_version_history` workspace flag, like Read Craft document version, except version 1 of a workbook Sheet: the file it was started from."}
+	routes["GET /api/v1/pages/{slug}/craft/document/export.xlsx"] = DomainSchema{NoRequest: true, Response: map[string]any{"type": "string", "format": "binary"}, ResponseMedia: []string{"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"}, SuccessStatuses: []string{"200"}, Parameters: []map[string]any{routes["GET /api/v1/pages/{slug}/craft/document"].Parameters[0], exportVersion},
+		SuccessHeaders: map[string]any{"X-Craft-Calculation": map[string]any{"description": "Whether the formula results in this file can be used; unchecked when that could not be found out.", "schema": map[string]any{"type": "string", "enum": []string{"current", "unchecked", "pending", "incomplete", "failed"}}}}}
 	session := map[string]any{"name": "X-Craft-Session", "in": "header", "required": true, "schema": map[string]any{"type": "string", "pattern": "^[a-f0-9]{64}$"}, "description": "Private original-human admission for this exact Page."}
 	proposals := "/api/v1/pages/{slug}/craft/proposals"
 	routes["GET "+proposals] = DomainSchema{NoRequest: true, Response: ref("NativeCraftProposalList"), SuccessStatuses: []string{"200"}, Parameters: []map[string]any{session}}

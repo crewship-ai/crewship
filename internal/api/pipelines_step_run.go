@@ -191,6 +191,10 @@ func (h *PipelineHandler) StepRun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	startedBy := ""
+	if user := UserFromContext(r.Context()); user != nil {
+		startedBy = user.ID
+	}
 	res, err := h.runner.RunStep(r.Context(), pipeline.AgentStepRequest{
 		WorkspaceID:  workspaceID,
 		AuthorCrewID: p.AuthorCrewID,
@@ -200,6 +204,8 @@ func (h *PipelineHandler) StepRun(w http.ResponseWriter, r *http.Request) {
 		Prompt:       rendered,
 		TimeoutSec:   step.TimeoutSec,
 		PipelineID:   p.ID,
+		// The person trying the step out supplies its inputs.
+		StartedByUserID: startedBy,
 		// PipelineRunID + StepID deliberately empty → non-persisted simulation.
 	})
 	if err != nil {

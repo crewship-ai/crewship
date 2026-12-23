@@ -93,7 +93,10 @@ type PageHandler struct {
 	// one run journal it once even before the async journal row lands. It is
 	// bounded and forgets a run after the longest run TTL.
 	lostCapabilityJournaled artifactrun.Once
-	clock                   pages.Clock
+	// refusedCallJournaled limits the journal to one entry per agent, kind of
+	// call and reason (pages_call_refusals.go).
+	refusedCallJournaled artifactrun.Once
+	clock                pages.Clock
 	// pushLimits is §10b.3's push rate, layer 1: per-panel and per-workspace
 	// token buckets over the values in internal/ratelimitcfg. Held on the
 	// handler rather than in a package global so a test owns its own buckets,
@@ -355,6 +358,15 @@ type pageWire struct {
 	// edit a page with no actions on it still gets true here, and an empty
 	// actions list then means exactly what it says.
 	Authored bool `json:"authored,omitempty"`
+	// RulesOnHold lists the rules that wait for somebody to allow them, for a
+	// caller who may edit the page and only on panels they may see.
+	RulesOnHold []pageRuleOnHoldWire `json:"rules_on_hold,omitempty"`
+	// RulesOnHoldUnavailable: the list could not be read, so its absence does not
+	// mean that no rule waits.
+	RulesOnHoldUnavailable bool `json:"rules_on_hold_unavailable,omitempty"`
+	// CanEdit is whether this caller may change the page: PATCH, rollback and
+	// its project. An administrator who only reads the page gets false.
+	CanEdit bool `json:"can_edit"`
 }
 
 // pageListWire is one row of the index. It carries counts rather than panels:
@@ -387,7 +399,10 @@ type pageListWire struct {
 	ArtifactKind string `json:"artifact_kind,omitempty"`
 	// ArtifactProfile qualifies a project from the same selected manifest:
 	// "interactive" (an App that runs its own scripts) or "design_system".
-	ArtifactProfile       string `json:"artifact_profile,omitempty"`
+	ArtifactProfile string `json:"artifact_profile,omitempty"`
+	// ArtifactHasData: that same version declares data collections, also when
+	// it is interactive and ArtifactKind therefore stays "project".
+	ArtifactHasData       bool   `json:"artifact_has_data,omitempty"`
 	ArtifactSharedVersion int    `json:"artifact_shared_version,omitempty"`
 	HasWorkbook           bool   `json:"has_workbook,omitempty"`
 	HasMooring            bool   `json:"has_mooring,omitempty"`
@@ -470,6 +485,9 @@ type pageWriteRequest struct {
 	// the picture next to it.
 	Icon  *string `json:"icon"`
 	Color *string `json:"color"`
+	// ApproveRules names rules on hold this PATCH allows (pages_rule_approval.go).
+	// Every other rule on hold stays on hold.
+	ApproveRules []pageRuleApproval `json:"approve_rules"`
 }
 
 // ── Internal records ───────────────────────────────────────────────────────
@@ -925,7 +943,7 @@ func (h *PageHandler) pageListRow(row *pageIndexRow, folders map[string]*pageFol
 		PrivateAudience: rec.PrivateAudience,
 		HasSlides:       rec.HasSlides, SlidesSchema: rec.SlidesSchema,
 		ArtifactKind:    artifactSelectedMetadataKind(rec.ArtifactContentType, rec.ArtifactDashboardDeclaration, true, rec.ArtifactSelectedManifest, rec.ArtifactSlidesDeclaration, rec.ArtifactSlidesEnabled, rec.ArtifactProfile),
-		ArtifactProfile: rec.ArtifactProfile, ArtifactSharedVersion: rec.ArtifactSharedVersion,
+		ArtifactProfile: rec.ArtifactProfile, ArtifactHasData: artifactDeclaresData(rec.ArtifactContentType, rec.ArtifactDashboardDeclaration), ArtifactSharedVersion: rec.ArtifactSharedVersion,
 		NativeCraftApplication: rec.NativeCraftApplication, HasDocument: rec.HasDocument, HasWorkbook: rec.HasWorkbook, HasMooring: rec.HasMooring, HasCollaboration: rec.HasCollaboration, CollaborationFormat: rec.CollaborationFormat, HasProject: rec.HasProject, HasApplication: rec.HasApplication, PublicationVersion: rec.PublicationVersion,
 		ID:                  rec.ID,
 		Slug:                rec.Slug,
@@ -997,6 +1015,7 @@ func (h *PageHandler) Get(w http.ResponseWriter, r *http.Request) {
 		replyError(w, http.StatusUnauthorized, "Unauthorized")
 		return
 	}
+	outside := r // without the read's transaction
 	r, read, ready := h.beginPageMetadataRead(w, r)
 	if !ready {
 		return
@@ -1061,10 +1080,15 @@ func (h *PageHandler) Get(w http.ResponseWriter, r *http.Request) {
 	// A caller who may edit the spec gets the authored half back, so the
 	// document the editor renders is the whole page rather than a copy that
 	// loses its gates on save.
-	authored := !crewReadOnly && h.mayEditSpec(r.Context(), wsID, user.ID, RoleFromContext(r.Context()), rec)
+	authored := !crewReadOnly && h.mayReadWholeArtifact(r.Context(), wsID, user.ID, RoleFromContext(r.Context()), rec)
 	out := h.pageDocumentFor(producerAuthorizationContext(r), rec, panels, viewer, authored)
 	if !h.finishMetadataRead(w, r, read) {
 		return
+	}
+	// After the transaction: the list reads on a connection of its own, and must
+	// not wait for one while this request holds another.
+	if out.CanEdit {
+		out = h.withRulesOnHold(outside, wsID, rec, out)
 	}
 	writeJSON(w, http.StatusOK, out)
 }
@@ -1094,6 +1118,10 @@ func (h *PageHandler) Create(w http.ResponseWriter, r *http.Request) {
 
 	req, ok := h.decodeWrite(w, r)
 	if !ok {
+		return
+	}
+	if req.ApproveRules != nil {
+		replyError(w, http.StatusBadRequest, "approve_rules is for an existing page; the rules of a page you create are yours")
 		return
 	}
 	createdByTest := req.CreatedByTest != nil && *req.CreatedByTest
@@ -1188,6 +1216,11 @@ func (h *PageHandler) Create(w http.ResponseWriter, r *http.Request) {
 	}
 
 	pageID := generateCUID()
+	rules, ok := h.admitPageRules(w, r, wsID, &pageRecord{ID: pageID, OwnerUserID: ownerUserID, OwnerCrewID: ownerCrewID},
+		"", doc, pageRuleSave{UserID: user.ID})
+	if !ok {
+		return
+	}
 	// The handler's clock, not the wall clock: every timestamp Pages writes has to
 	// come from one source, or a test that owns the clock still gets a spec mtime
 	// it cannot predict.
@@ -1227,6 +1260,10 @@ func (h *PageHandler) Create(w http.ResponseWriter, r *http.Request) {
 	// it does.
 	if err := reconcileWakeAutomations(r.Context(), tx, wsID, pageID, doc.Metadata.Slug, gates, user.ID, now); err != nil {
 		replyInternalError(w, h.logger, "compile page wake gates", err)
+		return
+	}
+	if err := recordPageRules(r.Context(), tx, pageID, rules, now); err != nil {
+		replyInternalError(w, h.logger, "record page rule authors", err)
 		return
 	}
 	// §10b.1: every save is a version, following the pipeline_versions
@@ -1293,7 +1330,7 @@ func (h *PageHandler) Update(w http.ResponseWriter, r *http.Request) {
 	}
 	// `write` is authority over ARRANGEMENT, never over content (§7.1b rule 2).
 	if !h.mayEditSpec(r.Context(), wsID, user.ID, RoleFromContext(r.Context()), rec) {
-		h.refusePageAction(w, r, rec, "only the page owner, a workspace admin, or a write grantee may edit this page", "")
+		h.refusePageAction(w, r, rec, pageEditRefusal, "")
 		return
 	}
 	if !workbookPageOwnerOnly(rec, user.ID) {
@@ -1330,6 +1367,12 @@ func (h *PageHandler) Update(w http.ResponseWriter, r *http.Request) {
 	// of what is saved is what makes `refresh: on:panels-changed` fire on an
 	// edit to the panels and stay quiet on a rename (pages_refresh.go).
 	beforeArrangement := pageArrangementFingerprint(base)
+	var stored pages.Document
+	if err := json.Unmarshal([]byte(originalSpec), &stored); err != nil {
+		replyInternalError(w, h.logger, "decode stored page spec", err)
+		return
+	}
+	before := &stored
 	if req.Name != nil {
 		base.Metadata.Name = *req.Name
 	}
@@ -1423,6 +1466,10 @@ func (h *PageHandler) Update(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	dimmed := panelsToDim(base, resolved, live)
+	rules, ok := h.admitPageRules(w, r, wsID, rec, originalSpec, base, pageRuleSave{UserID: user.ID, Approve: req.ApproveRules})
+	if !ok {
+		return
+	}
 
 	tx, err := h.db.BeginTx(r.Context(), nil)
 	if err != nil {
@@ -1430,6 +1477,15 @@ func (h *PageHandler) Update(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer func() { _ = tx.Rollback() }()
+	// The body may have taken long to arrive: decide the right to edit again.
+	var replaced []*pages.Document
+	if req.Panels != nil {
+		replaced = append(replaced, before, base)
+	}
+	if _, _, err := h.pageEditAuthority(r, tx, rec.ID, replaced...); err != nil {
+		h.replyPageWriteRefused(w, r, tx, rec, err, pageEditRefusal)
+		return
+	}
 
 	// An edit that left the DOCUMENT as it was — an icon or a colour picked
 	// from the header tile, or an empty patch — is not a save of the spec
@@ -1454,10 +1510,15 @@ func (h *PageHandler) Update(w http.ResponseWriter, r *http.Request) {
 			replyError(w, http.StatusConflict, "Page definition changed before the update; reload before saving")
 			return
 		}
+		if err := recordPageRules(r.Context(), tx, rec.ID, rules, now); err != nil {
+			replyInternalError(w, h.logger, "record page rule authors", err)
+			return
+		}
 		if err := tx.Commit(); err != nil {
 			replyInternalError(w, h.logger, "commit page avatar update", err)
 			return
 		}
+		rules.announceApprovals()
 		updated, err := h.loadPage(r.Context(), wsID, rec.Slug)
 		if err != nil {
 			replyInternalError(w, h.logger, "reload updated page", err)
@@ -1469,7 +1530,7 @@ func (h *PageHandler) Update(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		broadcastWorkspaceEvent(h.hub, wsID, "page.updated", pageWorkspaceInvalidation(updated, len(panels) != 0))
-		writeJSON(w, http.StatusOK, h.pageDocument(producerAuthorizationContext(r), updated, panels, h.reviewViewer(r.Context(), wsID)))
+		writeJSON(w, http.StatusOK, h.withRulesOnHold(r, wsID, updated, h.pageDocument(producerAuthorizationContext(r), updated, panels, h.reviewViewer(r.Context(), wsID))))
 		return
 	}
 
@@ -1526,6 +1587,10 @@ func (h *PageHandler) Update(w http.ResponseWriter, r *http.Request) {
 		replyInternalError(w, h.logger, "compile page wake gates", err)
 		return
 	}
+	if err := recordPageRules(r.Context(), tx, rec.ID, rules, now); err != nil {
+		replyInternalError(w, h.logger, "record page rule authors", err)
+		return
+	}
 	var seq int64
 	if err := tx.QueryRowContext(r.Context(),
 		`SELECT COALESCE(MAX(seq), 0) + 1 FROM page_versions WHERE page_id = ?`, rec.ID).Scan(&seq); err != nil {
@@ -1548,6 +1613,7 @@ func (h *PageHandler) Update(w http.ResponseWriter, r *http.Request) {
 		replyInternalError(w, h.logger, "commit page update", err)
 		return
 	}
+	rules.announceApprovals()
 
 	updated, err := h.loadPage(r.Context(), wsID, rec.Slug)
 	if err != nil {
@@ -1569,7 +1635,7 @@ func (h *PageHandler) Update(w http.ResponseWriter, r *http.Request) {
 		h.emitPageSpecChanged(r.Context(), wsID, updated, base, false, after)
 	}
 	broadcastWorkspaceEvent(h.hub, wsID, "page.updated", pageWorkspaceInvalidation(updated, len(panels) != 0))
-	writeJSON(w, http.StatusOK, h.pageDocument(producerAuthorizationContext(r), updated, panels, h.reviewViewer(r.Context(), wsID)))
+	writeJSON(w, http.StatusOK, h.withRulesOnHold(r, wsID, updated, h.pageDocument(producerAuthorizationContext(r), updated, panels, h.reviewViewer(r.Context(), wsID))))
 }
 
 // ── 5. Delete — DELETE /api/v1/pages/{slug} ────────────────────────────────
@@ -1596,7 +1662,7 @@ func (h *PageHandler) Delete(w http.ResponseWriter, r *http.Request) {
 	// Deleting is not editing: a `write` grant rearranges the page, it does not
 	// remove it. Owner or workspace ADMIN/OWNER only.
 	if !h.isPageOwner(r.Context(), wsID, user.ID, rec) && !canRole(RoleFromContext(r.Context()), "manage") {
-		h.refusePageAction(w, r, rec, "only the page owner or a workspace admin may delete this page", "")
+		h.refusePageAction(w, r, rec, pageDeleteRefusal, "")
 		return
 	}
 	// Classify an uninitialized human output shell before its panels cascade.
@@ -1619,24 +1685,14 @@ func (h *PageHandler) Delete(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	} else {
-		// Content attached after the Page was loaded is never deleted
-		// through the ordinary Page path. The writer checks both types.
-		deleted, err := h.db.ExecContext(r.Context(), `DELETE FROM pages WHERE id = ? AND NOT EXISTS(SELECT 1 FROM gridcraft_heads WHERE page_id = pages.id) AND NOT EXISTS(SELECT 1 FROM mooring_collab_documents WHERE page_id = pages.id)`, rec.ID)
+		refusal, err := h.deleteOrdinaryPage(r, rec.ID)
 		if err != nil {
 			replyInternalError(w, h.logger, "delete page", err)
 			return
 		}
-		if n, err := deleted.RowsAffected(); err == nil && n == 0 {
-			var collaboration bool
-			if h.db.QueryRowContext(r.Context(), `SELECT EXISTS(SELECT 1 FROM mooring_collab_documents WHERE page_id=?)`, rec.ID).Scan(&collaboration) != nil || collaboration {
-				h.refusePageAction(w, r, rec, "collaboration documents cannot be deleted yet", "")
-				return
-			}
-			var workbook bool
-			if h.db.QueryRowContext(r.Context(), `SELECT EXISTS(SELECT 1 FROM gridcraft_heads WHERE page_id=?)`, rec.ID).Scan(&workbook) == nil && workbook {
-				h.refusePageAction(w, r, rec, workbookPageRefusal, "")
-				return
-			}
+		if refusal != "" {
+			h.refusePageAction(w, r, rec, refusal, "")
+			return
 		}
 	}
 	// Panels, data, versions and grants cascade from the page row; the wake
@@ -2169,6 +2225,7 @@ func (h *PageHandler) pageDocumentFor(ctx context.Context, rec *pageRecord, pane
 		CreatedAt:   rec.CreatedAt,
 		UpdatedAt:   rec.UpdatedAt,
 		Authored:    authored,
+		CanEdit:     h.requestMayEditPage(ctx, rec),
 		// One statement, only for a filed page; the index never comes
 		// through here (it renders from loadPageIndex's bulk load).
 		Folder:       h.folderRefFor(ctx, rec),

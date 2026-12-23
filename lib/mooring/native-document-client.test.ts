@@ -217,6 +217,19 @@ describe('native shared preview publication',()=>{
   expect(new Headers(send.mock.calls[1][1].headers).get('X-Craft-Session')).toBe('b'.repeat(64))
   expect(send.mock.calls[1][1].body).not.toContain('b'.repeat(64))
  })
+ it.each([['share_unconfirmed','SheetShareUnconfirmedError'],['calculating','SheetNotCalculatedError'],['not_calculated','SheetNotCalculatedError'],['restore_first','SheetNotCalculatedError']])('says why a Sheet version is not shared (%s)',async(code,name)=>{
+  const send=vi.fn().mockResolvedValueOnce(admission()).mockResolvedValueOnce(Response.json({code,error:'Because.'},{status:409}))
+  const client=createNativeDocumentClient({workspaceId:'ws',pageId:'page',fetch:send});await client.open(signal())
+  await expect(client.share(share,signal())).rejects.toMatchObject({name,message:'Because.'});expect(send).toHaveBeenCalledTimes(2)
+ })
+ it('continues the same editor after a closed client, also past one that never opened',async()=>{
+  const send=vi.fn().mockResolvedValueOnce(admission()).mockRejectedValueOnce(Error('offline')).mockResolvedValueOnce(admission())
+  const make=(previous?:ReturnType<typeof createNativeDocumentClient>)=>createNativeDocumentClient({workspaceId:'ws',pageId:'page',fetch:send,previous})
+  const first=make();await first.open(signal());first.close()
+  const second=make(first);await expect(second.open(signal())).rejects.toThrow();second.close()
+  await make(second).open(signal())
+  expect(send.mock.calls.map(call=>new Headers(call[1].headers).get('X-Craft-Session'))).toEqual([null,'b'.repeat(64),'b'.repeat(64)])
+ })
  it.each(['network','403','409','wrong-version'])('does not retry or accept unconfirmed preview publication %s',async(reason)=>{
   const send=vi.fn().mockResolvedValueOnce(admission())
   if(reason==='network')send.mockRejectedValueOnce(Error('lost publication'))
@@ -274,6 +287,17 @@ describe('native lease actions while the application is turned off',()=>{
  })
 })
 
+it('acquires a Sheet that could not be calculated only to restore it, and says why a restore waits',async()=>{
+ const {SheetNotCalculatedError}=await import('./sheet-calculation')
+ const send=vi.fn().mockResolvedValueOnce(new Response(JSON.stringify({session_token:'b'.repeat(64),session_id:'public-session',application_id:'gridcraft',page_id:'page'})))
+  .mockResolvedValueOnce(new Response('{}')).mockResolvedValue(new Response(JSON.stringify({code:'calculating',error:'Calculating this Sheet.'}),{status:409}))
+ const client=createNativeDocumentClient({workspaceId:'ws',pageId:'page',fetch:send});await client.open(signal())
+ await client.leaseAction('acquire',{purpose:'restore'},signal())
+ expect(JSON.parse(send.mock.calls[1]![1].body)).toEqual({purpose:'restore'})
+ await expect(client.leaseAction('release',{generation:'1',purpose:'restore'},signal())).rejects.toThrow('invalid_native_lease_action')
+ await expect(client.restore({workspaceId:'ws',pageId:'page',applicationId:'gridcraft',enginePin:'a'.repeat(64),sessionId:'public-session',generation:'1',baseVersion:'2',targetVersion:'1'},signal())).rejects.toBeInstanceOf(SheetNotCalculatedError)
+})
+
 describe('native Sheet xlsx export',()=>{
  const opened=()=>new Response(JSON.stringify({session_token:'a'.repeat(64),session_id:'session',application_id:'gridcraft',page_id:'page'}),{status:201})
  const xlsx=(headers:Record<string,string>)=>new Response(new Uint8Array([0x50,0x4b,3,4]),{status:200,headers:{'Content-Type':'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',...headers}})
@@ -291,6 +315,12 @@ describe('native Sheet xlsx export',()=>{
   expect(call.url).toBe('/api/v1/pages/%40page/craft/document/export.xlsx?workspace_id=ws')
   expect(call.init?.method).toBe('GET');expect(call.init?.cache).toBe('no-store');expect((call.init?.headers as Record<string,string>)['X-Craft-Session']).toBe('a'.repeat(64))
   await client.exportXlsx(signal(),'3');expect(calls.at(-1)!.url).toBe('/api/v1/pages/%40page/craft/document/export.xlsx?workspace_id=ws&version=3')
+ })
+ it('says when the results in the file are in doubt',async()=>{
+  for(const [state,want] of [['current',undefined],['',undefined],['incomplete',true],['failed',true],['unchecked',true]] as const){
+   const {client}=await exporting(()=>xlsx({'X-Craft-Version':'1',...(state?{'X-Craft-Calculation':state}:{})}))
+   expect((await client.exportXlsx(signal())).uncalculated,state).toBe(want)
+  }
  })
  it('keeps a file name that cannot leave the download folder, with a fallback',async()=>{
   for(const [disposition,want] of [

@@ -1,15 +1,13 @@
 "use client"
 
 import * as React from "react"
-import { ChevronDown, Clock, Database, LayoutDashboard, MessageSquarePlus } from "lucide-react"
-import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
+import { Database } from "lucide-react"
 import { cn } from "@/lib/utils"
 import type { ArtifactViewerParts } from "@/components/features/chat/artifact-context/viewer/artifact-viewer-panel"
 import { useArtifactDashboardData } from "@/components/features/chat/artifact-context/projects/use-artifact-dashboard-data"
 import { useArtifactDashboardRuns } from "@/components/features/chat/artifact-context/projects/use-artifact-dashboard-runs"
-import { ArtifactDrawerSection, ArtifactSlot, ArtifactTool, ArtifactToolSeparator, useArtifactFrame } from "../../frame"
-import { FullScreenTool, ProjectDrawer, VersionMenu, useKindReport, type KindReport } from "../project-parts"
-import { StaticViewNote, staticReason } from "@/components/features/chat/artifact-context/viewer/static-view-note"
+import { ArtifactDrawerSection, type FrameStatus } from "../../frame"
+import { staticReason } from "@/components/features/chat/artifact-context/viewer/static-view-note"
 import { parseDashboardDatasets } from "@/lib/pages/artifact-dashboard"
 import { DATASET_MODE_LABEL, dashboardFrameStatus, dashboardFreshness, freshnessLabel, freshnessTime, maxAgeLabel, type DashboardFreshness } from "./freshness"
 
@@ -65,78 +63,46 @@ function useMinuteClock(): Date {
   return now
 }
 
+export interface AppData {
+  status: FrameStatus | null
+  /** The first read is still on its way, so the header says nothing yet. */
+  pending: boolean
+  /** The drawer's Sources; null until the data was read. */
+  sources: React.ReactNode
+}
+
 /**
- * One Dashboard in the frame (Harbor 2 v87): its own pages as tabs in view,
- * freshness and full screen in output, Sources, Comments and History in the
- * drawer. The chip follows the data read. The dashboard HTML is the
- * author's, drawn in an isolated frame, so on a phone it fills the width as
- * written; the host does not re-flow its KPIs or tables.
+ * The data side of an App whose version declares collections (dashboard.json):
+ * the header says how old its data is, and Sources in the drawer lists each
+ * collection, when it was last written and by whom.
  */
-export function DashboardProjectView({ workspaceId, parts, onReport }: { workspaceId: string; parts: ArtifactViewerParts; onReport?: (report: KindReport | null) => void }) {
-  const frame = useArtifactFrame()
-  const phone = frame?.layout === "phone"
-  const stage = React.useRef<HTMLDivElement>(null)
+export function useAppData(workspaceId: string, parts: ArtifactViewerParts): AppData {
   const { data, version } = parts
   // The same read (and cache entry) the preview draws from; nothing is fetched twice.
   const read = useArtifactDashboardData({ workspaceId, pageId: data.page_id, codeVersion: version.shown, files: data.manifest.files })
   const datasets = React.useMemo(() => parseDashboardDatasets(data.manifest.files, read.manifest?.collections ?? []), [data.manifest.files, read.manifest])
-  // An unchanged poll keeps the same collections, so a clock re-derives Stale while the dashboard stays open.
+  // An unchanged poll keeps the same collections, so a clock re-derives Stale while the app stays open.
   const now = useMinuteClock()
   // Producer runs only annotate the data; a missing or failed runs read never hides values.
   const runs = useArtifactDashboardRuns({ workspaceId, pageId: data.page_id, codeVersion: version.shown, collections: read.manifest?.collections, enabled: read.enabled })
   const freshness = React.useMemo(() => read.collections ? dashboardFreshness(read.collections, datasets, now, runs) : null, [read.collections, datasets, now, runs])
   // Host bindings (data-field) attribute each value; an interactive page draws its own numbers, so no per-value citation exists there.
   // Decided by what is drawn: an interactive project in comment-select mode shows the bound preview, with citations.
-  const citations = parts.previewKind === "dashboard" || staticReason(parts) !== null
-  const error = Boolean(read.error)
-  useKindReport(onReport, {
-    status: dashboardFrameStatus({ pending: read.pending, error, limitExceeded: read.limitExceeded, freshness, viewingOld: version.viewingOld, shown: version.shown, now }),
-    canEdit: parts.canWrite && parts.maySend,
-    canWrite: parts.canWrite,
-  })
-  const gate = staticReason(parts)
-  const label = error ? "Data unavailable" : freshness ? freshnessLabel(freshness) : "Loading data…"
-
-  return <div ref={stage} data-dashboard-stage className="@container flex min-h-0 flex-1 flex-col bg-background">
-    {/* The frame's controls float in this band, so they never cover the dashboard itself. */}
-    <div aria-hidden className="h-14 shrink-0 coarse:h-[68px]" />
-    <div className="grid w-full shrink-0 gap-2 px-3 pb-2 empty:hidden">
-      {parts.banners}{parts.select.hint}
-      {gate && <StaticViewNote noun="dashboard" reason={gate} />}
-    </div>
-    <div className="relative flex min-h-0 w-full min-w-0 flex-1 flex-col overflow-hidden">
-      <div ref={parts.canvasRef} className="relative min-h-0 flex-1 bg-background">{gate ? parts.staticPreview : parts.preview}</div>
-      {parts.pinCard}
-    </div>
-
-    <ArtifactSlot name="view" label="View">
-      {parts.screens.length > 1
-        ? parts.screens.map(path => <ArtifactTool key={path} icon={LayoutDashboard} label={parts.labelOf(path)} text={parts.labelOf(path)} on={path === parts.screen} onClick={() => parts.setScreen(path)} />)
-        : <ArtifactTool icon={LayoutDashboard} label="Overview" text="Overview" on />}
-      {(data.versions.length > 1 || version.viewingOld) && <><ArtifactToolSeparator /><VersionMenu parts={parts} /></>}
-      {parts.share}
-    </ArtifactSlot>
-    <ArtifactSlot name="output" label="Output">
-      {parts.select.available && <ArtifactTool icon={MessageSquarePlus} label={parts.select.on ? "Stop selecting" : "Add a comment"} text={phone ? undefined : "Comment"} on={parts.select.on} onClick={parts.select.toggle} />}
-      <Popover>
-        <PopoverTrigger asChild>
-          <ArtifactTool icon={Clock} label={`Data freshness: ${label}`} text={<span className="inline-flex items-center gap-1">{label}<ChevronDown aria-hidden className="size-3" /></span>} />
-        </PopoverTrigger>
-        <PopoverContent align="end" className="w-72 p-0" aria-label="Data freshness">
-          <p className="border-b px-3.5 py-2.5 text-xs text-muted-foreground">Values are read from this dashboard&apos;s shared data every few seconds while it is open.</p>
-          {freshness ? <SourcesList freshness={freshness} /> : <p className="px-3.5 py-2.5 text-sm text-muted-foreground">{label}</p>}
-        </PopoverContent>
-      </Popover>
-      <FullScreenTool target={stage} />
-    </ArtifactSlot>
-    {freshness && <ArtifactDrawerSection tab="sources" label="Sources" icon={Database} order={0}>
+  const citations = parts.previewKind === "dashboard"
+  const inert = staticReason(parts) !== null
+  const status = dashboardFrameStatus({ pending: read.pending, error: Boolean(read.error), limitExceeded: read.limitExceeded, freshness, viewingOld: version.viewingOld, shown: version.shown, now })
+  return {
+    pending: read.pending,
+    status: status?.key === "live" && freshness?.updatedAt ? { ...status, label: freshnessLabel(freshness, now) } : status,
+    sources: freshness && <ArtifactDrawerSection tab="sources" label="Sources" icon={Database} order={0}>
       <p className="px-3.5 pb-1 pt-3 text-xs text-muted-foreground">{citations
-        ? "Each bound value carries its source; hover or focus a number in the dashboard to see it."
+        ? "Each bound value carries its source; hover or focus a number in the app to see it."
+        : inert
+          ? "This static view does not show the app's data. The list shows declared datasets and their stored values."
         : parts.previewKind === "interactive"
           ? "This interactive preview manages its own rendering, so values carry no per-number citation. The list shows declared datasets and their stored values."
           : "This preview has no per-number citation. The list shows declared datasets and their stored values."}</p>
       <SourcesList freshness={freshness} codeVersion={version.shown} detailed />
-    </ArtifactDrawerSection>}
-    <ProjectDrawer parts={parts} />
-  </div>
+    </ArtifactDrawerSection>,
+  }
 }

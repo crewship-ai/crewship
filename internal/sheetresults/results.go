@@ -22,6 +22,11 @@ import (
 	"strings"
 )
 
+// Version is raised with every change that can turn an unreadable workbook, or a
+// formula that counts as not calculated, into another answer. What was found out
+// about a workbook by another version is found out again.
+const Version = 3
+
 // ErrUnreadable: the file is not a workbook this package can read.
 var ErrUnreadable = errors.New("sheetresults: unreadable workbook")
 
@@ -46,8 +51,12 @@ type Report struct {
 	Formulas int
 	// Missing is how many of them have no stored result.
 	Missing int
-	// Sheets lists the cells to calculate: all of them when Requested, else the missing ones.
+	// Sheets lists the cells to calculate: all of them when Requested or Show, else the missing ones.
 	Sheets []Sheet
+	// Show: a person decided to edit the workbook although it calls functions the
+	// engine does not know. The engine can only save it with the results it has
+	// itself, so they are written: #NAME?, and whatever is made from that.
+	Show bool
 }
 
 // Needed reports whether the stored results cannot be used as they are.
@@ -62,7 +71,7 @@ const (
 	Bool
 	Error
 	// Unknown: the engine does not know a name in the formula, so it has no
-	// result. The stored one is kept; #NAME? itself counts as that result.
+	// result. The stored one is kept, and the formula counts as not calculated.
 	Unknown
 )
 
@@ -77,18 +86,26 @@ type Value struct {
 // Written says what Write did.
 type Written struct {
 	Changed int // results that differ from the stored ones, or had none
-	// Kept lists the cells without a calculated result, left as they were,
-	// for example 'Plan 2027'!C5.
+	// Kept lists the cells without a calculated result, for example
+	// 'Plan 2027'!C5. They are left as they were, except by WriteShown.
 	Kept []string
+	// Unsaved lists those of them the engine answers #NAME? for while the file
+	// holds something else. It cannot save the workbook until that is written.
+	Unsaved []string
 }
 
 // Scan reads what the workbook needs. The caller has checked the archive's limits.
-func Scan(file []byte) (Report, error) {
+func Scan(file []byte) (Report, error) { return scan(file, false) }
+
+// ScanToShow is Scan for a workbook a person decided to edit, see Report.Show.
+func ScanToShow(file []byte) (Report, error) { return scan(file, true) }
+
+func scan(file []byte, show bool) (Report, error) {
 	book, err := openBook(file)
 	if err != nil {
 		return Report{}, err
 	}
-	out := Report{Requested: book.requested}
+	out := Report{Requested: book.requested, Show: show}
 	for _, sheet := range book.sheets {
 		found := Sheet{Name: sheet.name}
 		err := walk(sheet.part, io.Discard, func(ref string, c cellXML) (Value, bool) {
@@ -96,7 +113,7 @@ func Scan(file []byte) (Report, error) {
 			if !c.stored() {
 				out.Missing++
 			}
-			if book.requested || !c.stored() {
+			if show || book.requested || !c.stored() {
 				found.Cells = append(found.Cells, ref)
 			}
 			return Value{}, false
@@ -116,22 +133,59 @@ func Scan(file []byte) (Report, error) {
 // calculation is removed only when every cell got its result. Nothing else in
 // the file changes.
 func Write(file []byte, result func(sheet, ref string) (Value, bool)) ([]byte, Written, error) {
+	return write(file, result, nil, nil)
+}
+
+// WriteShown is Write for Report.Show. The cells shown names get what the engine
+// has for them, #NAME? for Unknown, and still count as not calculated. So does
+// every other cell without a result: it keeps the stored one, and where the file
+// holds none it gets what the engine answered. An editor calculates such a cell
+// itself and could not save the workbook with a result where there was none. The
+// file then asks for a full calculation: another program calculates the cells
+// again, and here they stay in doubt in every file saved from this one.
+func WriteShown(file []byte, result, answer func(sheet, ref string) (Value, bool), shown func(sheet, ref string) bool) ([]byte, Written, error) {
+	return write(file, result, answer, shown)
+}
+
+func write(file []byte, result, answer func(sheet, ref string) (Value, bool), shown func(sheet, ref string) bool) ([]byte, Written, error) {
 	book, err := openBook(file)
 	if err != nil {
 		return nil, Written{}, err
 	}
 	var done Written
+	asks := false
 	changed := map[string][]byte{}
 	for _, sheet := range book.sheets {
 		var body bytes.Buffer
 		before := done.Changed
 		err := walk(sheet.part, &body, func(ref string, c cellXML) (Value, bool) {
+			if shown != nil {
+				v, ok := result(sheet.name, ref)
+				if ok && shown(sheet.name, ref) {
+					if v.Kind == Unknown {
+						v = Value{Kind: Error, Text: "#NAME?"}
+					}
+					asks = true
+					done.Kept = append(done.Kept, cellName(sheet.name, ref))
+					return v, v.valid()
+				}
+				if !c.stored() && (!ok || !v.valid()) {
+					if v, ok = answer(sheet.name, ref); ok && v.valid() {
+						asks = true
+						done.Kept = append(done.Kept, cellName(sheet.name, ref))
+						return v, true
+					}
+				}
+				if c.stored() && !book.requested && (!ok || !v.valid()) {
+					done.Kept = append(done.Kept, cellName(sheet.name, ref))
+				}
+			}
 			if c.stored() && !book.requested {
 				return Value{}, false
 			}
 			v, ok := result(sheet.name, ref)
-			if ok && v.Kind == Unknown && c.kind == "e" && c.value == "#NAME?" {
-				return Value{}, false
+			if ok && v.Kind == Unknown && !c.unnamed() {
+				done.Unsaved = append(done.Unsaved, cellName(sheet.name, ref))
 			}
 			if !ok || !v.valid() {
 				done.Kept = append(done.Kept, cellName(sheet.name, ref))
@@ -148,6 +202,12 @@ func Write(file []byte, result func(sheet, ref string) (Value, bool)) ([]byte, W
 	}
 	if book.requested && len(done.Kept) == 0 {
 		body, err := book.withoutRequest()
+		if err != nil {
+			return nil, Written{}, err
+		}
+		changed[book.part.Name] = body
+	} else if !book.requested && asks {
+		body, err := book.withRequest()
 		if err != nil {
 			return nil, Written{}, err
 		}
@@ -219,7 +279,9 @@ type book struct {
 	body      []byte
 	requested bool
 	calc      [2]int64 // the calcPr tag in body
+	calcAt    int64    // where one belongs when there is none
 	sheets    []bookSheet
+	names     []definedName
 }
 
 func openBook(file []byte) (*book, error) {
@@ -267,15 +329,23 @@ func openBook(file []byte) (*book, error) {
 		if err != nil {
 			return nil, ErrUnreadable
 		}
+		if end, ok := token.(xml.EndElement); ok && beforeCalc[end.Name.Local] {
+			out.calcAt = d.InputOffset()
+		}
 		start, ok := token.(xml.StartElement)
 		if !ok {
 			continue
 		}
 		switch start.Name.Local {
 		case "calcPr":
-			if on := attribute(start, "fullCalcOnLoad"); on == "1" || on == "true" {
-				out.requested, out.calc = true, [2]int64{from, d.InputOffset()}
+			on := attribute(start, "fullCalcOnLoad")
+			out.requested, out.calc = on == "1" || on == "true", [2]int64{from, d.InputOffset()}
+		case "definedName":
+			name, err := readName(d, start)
+			if err != nil {
+				return nil, err
 			}
+			out.names = append(out.names, name)
 		case "sheet":
 			for _, a := range start.Attr {
 				// The relationship id is the only attribute named id with a namespace.
@@ -305,6 +375,39 @@ func (b *book) withoutRequest() ([]byte, error) {
 		return nil, ErrUnreadable
 	}
 	return bytes.Join([][]byte{b.body[:b.calc[0]], tag, b.body[b.calc[1]:]}, nil), nil
+}
+
+// beforeCalc are the parts of a workbook that come before calcPr.
+var beforeCalc = map[string]bool{"sheets": true, "functionGroups": true, "externalReferences": true, "definedNames": true}
+
+func (b *book) withRequest() ([]byte, error) {
+	from, to := b.calc[0], b.calc[1]
+	var tag []byte
+	if to == 0 {
+		from, to = b.calcAt, b.calcAt
+		name := b.body[:from]
+		name = name[bytes.LastIndexByte(name, '<')+1:]
+		prefix := ""
+		if i := bytes.IndexAny(name, ": \t\r\n>"); i >= 0 && name[i] == ':' {
+			prefix = string(bytes.TrimPrefix(name[:i+1], []byte("/")))
+		}
+		tag = fmt.Appendf(nil, `<%scalcPr fullCalcOnLoad="1"/>`, prefix)
+	} else {
+		tag = b.body[from:to]
+		if rest, ok := withoutAttribute(tag, "fullCalcOnLoad"); ok {
+			tag = rest
+		}
+		end := []byte(">")
+		if bytes.HasSuffix(tag, []byte("/>")) {
+			end = []byte("/>")
+		}
+		tag = append(bytes.TrimRight(bytes.TrimSuffix(bytes.Clone(tag), end), " \t\r\n"), ` fullCalcOnLoad="1"`...)
+		tag = append(tag, end...)
+	}
+	if to == 0 {
+		return nil, ErrUnreadable
+	}
+	return bytes.Join([][]byte{b.body[:from], tag, b.body[to:]}, nil), nil
 }
 
 type relation struct{ kind, target string }
@@ -457,6 +560,8 @@ func walk(part *zip.File, out io.Writer, result func(ref string, c cellXML) (Val
 type cellXML struct {
 	kind, value          string
 	formula              bool
+	formulaTag           xml.StartElement
+	text                 string // the formula, empty for a copy of a shared one
 	array                string // the range of an array formula
 	start, inner, end    int64  // the cell, the end of its opening tag, the end of the cell
 	formulaEnd           int64
@@ -485,7 +590,7 @@ func readCell(d *xml.Decoder, el xml.StartElement, from int64) (cellXML, error) 
 				if attribute(token, "t") == "array" {
 					c.array = attribute(token, "ref")
 				}
-				if d.Skip() != nil {
+				if c.formulaTag = token; d.DecodeElement(&c.text, &token) != nil {
 					return c, ErrUnreadable
 				}
 				c.formulaEnd = d.InputOffset()

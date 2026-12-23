@@ -108,10 +108,9 @@ type pageWebhookWire struct {
 	RevokedAt   string `json:"revoked_at,omitempty"`
 	LastFiredAt string `json:"last_fired_at,omitempty"`
 	FireCount   int64  `json:"fire_count"`
-	// Live is the verdict the issuer actually wants. It is one column today,
-	// but it is computed rather than inferred by each reader for the same
-	// reason the public link's is: the day a second condition joins it, every
-	// client that reasoned about `revoked_at` itself is wrong.
+	// Live is the verdict the issuer actually wants: not revoked, and its
+	// issuer is still an active member. A token that is neither live nor
+	// revoked works again when the issuer's standing returns.
 	Live bool `json:"live"`
 }
 
@@ -227,16 +226,19 @@ func (h *PageHandler) CreateWebhook(w http.ResponseWriter, r *http.Request) {
 
 	// A webhook may not be a way to hold more than its issuer holds. This is
 	// the SAME check the issuer's own `crewship page set` would run
-	// (pages_authz.go mayProduce), asked in their name — so a page owner may
+	// (pages_authz.go mayProduceByHand), asked in their name — so a page owner may
 	// mint a token for a `script`- or `webhook`-produced panel, and nobody may
 	// mint one for a panel a routine declares as its producer without an
 	// explicit produce grant (§7.1 rule 4).
 	//
-	// The check is repeated on every fire. Doing it here as well is not
+	// A check is repeated on every fire. Doing it here as well is not
 	// redundant: a token that would be refused at every fire is a credential
 	// somebody pastes into a cron and then debugs at 03:00, and refusing to
 	// mint it says so once, in the terminal of the person who can fix it.
-	if allowed, reason := h.mayProduce(r.Context(), wsID, user.ID, RoleFromContext(r.Context()), rec, panel); !allowed {
+	if allowed, reason, err := h.mayProduceByHand(r.Context(), wsID, user.ID, rec, panel); err != nil {
+		replyInternalError(w, h.logger, "authorize page webhook", err)
+		return
+	} else if !allowed {
 		replyError(w, http.StatusForbidden,
 			"a webhook cannot hold more than the human who issued it: "+reason)
 		return
@@ -250,8 +252,8 @@ func (h *PageHandler) CreateWebhook(w http.ResponseWriter, r *http.Request) {
 	id := "pgwh_" + generateCUID()
 	now := h.evaluator().Now().UTC().Format(time.RFC3339)
 	if _, err := h.db.ExecContext(r.Context(), `
-		INSERT INTO page_webhooks (id, panel_id, token_hash, name, created_by_user_id, created_at)
-		VALUES (?, ?, ?, NULLIF(?, ''), ?, ?)`,
+		INSERT INTO page_webhooks (id, panel_id, token_hash, name, created_by_user_id, created_at, issuer_role_counts)
+		VALUES (?, ?, ?, NULLIF(?, ''), ?, ?, 0)`,
 		id, panel.RowID, digest, req.Name, user.ID, now); err != nil {
 		replyInternalError(w, h.logger, "insert page webhook", err)
 		return
@@ -331,9 +333,15 @@ func (h *PageHandler) ListWebhooks(w http.ResponseWriter, r *http.Request) {
 
 	rows, err := h.db.QueryContext(r.Context(), `
 		SELECT wh.id, pp.panel_id, COALESCE(wh.name, ''), COALESCE(u.email, ''),
-		       wh.created_at, COALESCE(wh.revoked_at, ''), COALESCE(wh.last_fired_at, ''), wh.fire_count
+		       wh.created_at, COALESCE(wh.revoked_at, ''), COALESCE(wh.last_fired_at, ''), wh.fire_count,
+		       EXISTS(SELECT 1 FROM users iu
+		              JOIN workspace_members im ON im.user_id = iu.id AND im.workspace_id = pg.workspace_id
+		              WHERE iu.id = wh.created_by_user_id AND iu.suspended_at IS NULL
+		                AND NOT EXISTS(SELECT 1 FROM workspace_members ir
+		                               WHERE ir.user_id = iu.id AND ir.access_mode = 'restricted'))
 		FROM page_webhooks wh
 		JOIN page_panels pp ON pp.id = wh.panel_id
+		JOIN pages pg ON pg.id = pp.page_id
 		LEFT JOIN users u ON u.id = wh.created_by_user_id
 		WHERE pp.page_id = ?
 		ORDER BY wh.created_at DESC, wh.id ASC`, rec.ID)
@@ -346,12 +354,13 @@ func (h *PageHandler) ListWebhooks(w http.ResponseWriter, r *http.Request) {
 	out := pageWebhooksWire{Page: rec.Slug, Webhooks: []pageWebhookWire{}}
 	for rows.Next() {
 		var v pageWebhookWire
+		var issuerActive bool
 		if err := rows.Scan(&v.ID, &v.Panel, &v.Name, &v.CreatedBy,
-			&v.CreatedAt, &v.RevokedAt, &v.LastFiredAt, &v.FireCount); err != nil {
+			&v.CreatedAt, &v.RevokedAt, &v.LastFiredAt, &v.FireCount, &issuerActive); err != nil {
 			replyInternalError(w, h.logger, "scan page webhook", err)
 			return
 		}
-		v.Live = v.RevokedAt == ""
+		v.Live = v.RevokedAt == "" && issuerActive
 		out.Webhooks = append(out.Webhooks, v)
 	}
 	if err := rows.Err(); err != nil {

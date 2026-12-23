@@ -9,11 +9,12 @@ import (
 // and the tests rely on. Each has one text and one recovery hint (reasonText).
 const (
 	// Gates.
-	ReasonFeatureOff   = "feature_off"        // the application's agent tools are off (flag or policy)
-	ReasonNotBound     = "not_bound"          // no such document for this run (never says more)
-	ReasonConsent      = "refused_by_consent" // a write without "Allow agent edits" for this document
-	ReasonConsentStale = "consent_stale"      // the person changed it after allowing; ask again
-	ReasonAgentPolicy  = "agent_policy"       // the workspace keeps this agent's crew out of documents
+	ReasonFeatureOff      = "feature_off"        // the application's agent tools are off (flag or policy)
+	ReasonNotBound        = "not_bound"          // no such document for this run (never says more)
+	ReasonConsent         = "refused_by_consent" // a write without "Allow agent edits" for this document
+	ReasonConsentStale    = "consent_stale"      // the person changed it after allowing; ask again
+	ReasonAgentPolicy     = "agent_policy"       // the workspace keeps this agent's crew out of documents
+	ReasonQuestionVersion = "question_version"   // the person asked about a version that is no longer current
 	// Catalog.
 	ReasonUnknownTool = "unknown_tool" // not in this document's catalog
 	ReasonNotSavable  = "not_savable"  // declared, but this engine/host/format cannot save it losslessly
@@ -77,6 +78,7 @@ var reasonText = map[string]reasonInfo{
 	ReasonConsent:         {403, "The person has not allowed agent edits to this document.", "Ask the person to attach it with Allow agent edits turned on, then send the message again.", RetryAskPerson},
 	ReasonConsentStale:    {409, "The person changed the document after allowing your edits.", "Ask the person to allow your edits again.", RetryAskPerson},
 	ReasonAgentPolicy:     {403, "This workspace does not let this agent change documents.", "Tell the person.", RetryNever},
+	ReasonQuestionVersion: {409, "The person asked about a version of this document that is no longer the current one; nothing was read.", "Tell the person it changed and ask them to open it and ask again. Do not answer from another version.", RetryAskPerson},
 	ReasonUnknownTool:     {404, "This document offers no such tool.", "Search the catalog with craft_tools.", RetryFix},
 	ReasonNotSavable:      {422, "This change cannot be saved in this document's format without losing something.", "Tell the person what you wanted to change; do not work around it.", RetryNever},
 	ReasonInvalid:         {400, "The parameters are not valid for this tool.", "Check the tool's input_schema with craft_tools.", RetryFix},
@@ -85,7 +87,7 @@ var reasonText = map[string]reasonInfo{
 	ReasonHolderHuman:     {409, "The person is editing this document right now.", "Do not retry now; tell the person. Their editor was asked to hand over (detail.asked) and does when they save; then read again and call with the new base_version and a NEW request_id.", RetryAskPerson},
 	ReasonLeaseLost:       {409, "Your hold on the document ended; nothing was changed.", "Read it again, then send the change.", RetryAfterRead},
 	ReasonCalculating:     {409, "Crewship is still calculating this document, so its totals are not known yet. Nothing was read or changed.", "Tell the person, then send the same call again in a minute. Do not calculate the totals yourself.", RetrySameRequest},
-	ReasonNotCalculated:   {409, "Crewship could not calculate every formula in this document, so its totals could be wrong. Nothing was read or changed.", "Tell the person, naming detail.cell when there is one. They can open the document and choose Edit anyway or Try again.", RetryAskPerson},
+	ReasonNotCalculated:   {409, "Crewship could not calculate every formula in this document, so its totals could be wrong and an agent cannot change it. Nothing was changed.", "Tell the person, naming detail.cell when there is one. They can open the document to edit it themselves or to calculate it again.", RetryAskPerson},
 	ReasonBusy:            {503, "The engine is busy; nothing was changed.", "Send the same call again shortly with the same request_id.", RetrySameRequest},
 	ReasonInFlight:        {409, "This request is still running.", "Wait, then send the same call with the same request_id.", RetrySameRequest},
 	ReasonRequestReused:   {409, "This request_id was used for a different change.", "Use a new request_id for a new change.", RetryFix},

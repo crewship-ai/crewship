@@ -659,6 +659,9 @@ func (s *Server) mountAPIRouter(
 	// A run reads its credentials when it is accepted and writes them at
 	// preflight; one deleted or revoked in between must not be written.
 	orch.SetCredentialLiveness(credentialsLive(deps.DB))
+	orch.SetRunEndRecorder(func(ctx context.Context, end orchestrator.RunEnd) error {
+		return goapi.RecordAgentRunEnd(ctx, deps.DB, end.WorkspaceID, end.AgentID, end.RunID, end.EndsAt)
+	})
 	orch.SetManagedLaunchResolver(managedLaunchResolver(deps.DB))
 	// Episodic embedder resolution. Injection (tests/fakes) wins;
 	// otherwise build an Ollama embedder when Keeper Ollama is

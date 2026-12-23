@@ -495,6 +495,10 @@ func (s *Store) createTriggerTx(ctx context.Context, tx *sql.Tx, in SaveInput, p
 			return nil, err
 		}
 		id := "pnd_once_" + pipelineID
+		origin, err := onceTriggerOrigin(ctx, tx, in, trigger, id)
+		if err != nil {
+			return nil, fmt.Errorf("pipeline: one-time start origin: %w", err)
+		}
 		// Stable authoring identity makes a repeated save update one pending
 		// start. A consumed/cancelled start is never rearmed by editing a
 		// recipe. A fired start can be scheduled again for a new future date;
@@ -502,8 +506,8 @@ func (s *Store) createTriggerTx(ctx context.Context, tx *sql.Tx, in SaveInput, p
 		result, err := tx.ExecContext(ctx, `INSERT INTO pending_runs
           (id,workspace_id,pipeline_id,pipeline_slug,inputs_json,tags_json,metadata_json,priority,fire_at,invoking_user_id,triggered_via,triggered_by_id,pinned_version,chat_origin_id,status,reason_code,created_at,updated_at)
           VALUES (?,?,?,?,?,'[]','{}',0,?,?,'schedule',?,?,?,'pending','scheduled',datetime('now','subsec'),datetime('now','subsec'))
-          ON CONFLICT(id) DO UPDATE SET fire_at=excluded.fire_at,inputs_json=excluded.inputs_json,pinned_version=excluded.pinned_version,chat_origin_id=COALESCE(excluded.chat_origin_id,pending_runs.chat_origin_id),status='pending',reason_code='scheduled',dispatch_attempts=0,last_error='',next_attempt_at=NULL,fired_run_id=NULL,updated_at=excluded.updated_at
-          WHERE (pending_runs.status='pending' AND pending_runs.dispatch_attempts=0) OR (pending_runs.status='fired' AND pending_runs.fire_at <> excluded.fire_at)`, id, in.WorkspaceID, pipelineID, in.Slug, string(inputs), tsformat.Format(trigger.FireAt), nullableStr(in.Author.UserID), id, pinnedVersion, nullableStr(in.ChatOriginID))
+          ON CONFLICT(id) DO UPDATE SET fire_at=excluded.fire_at,inputs_json=excluded.inputs_json,pinned_version=excluded.pinned_version,chat_origin_id=excluded.chat_origin_id,status='pending',reason_code='scheduled',dispatch_attempts=0,last_error='',next_attempt_at=NULL,fired_run_id=NULL,updated_at=excluded.updated_at
+          WHERE (pending_runs.status='pending' AND pending_runs.dispatch_attempts=0) OR (pending_runs.status='fired' AND pending_runs.fire_at <> excluded.fire_at)`, id, in.WorkspaceID, pipelineID, in.Slug, string(inputs), tsformat.Format(trigger.FireAt), nullableStr(in.Author.UserID), id, pinnedVersion, nullableStr(origin))
 		if err != nil {
 			return nil, err
 		}
@@ -569,6 +573,9 @@ func (s *Store) saveVersionTx(ctx context.Context, tx *sql.Tx, pipelineID string
 			`UPDATE pipelines SET head_version = ? WHERE id = ?`, existingVersion, pipelineID,
 		); err != nil {
 			return fmt.Errorf("repoint head (dedup): %w", err)
+		}
+		if err := bindVersionOrigin(ctx, tx, in, pipelineID, existingVersion); err != nil {
+			return fmt.Errorf("version origin (dedup): %w", err)
 		}
 		return nil
 	} else if !errors.Is(err, sql.ErrNoRows) {

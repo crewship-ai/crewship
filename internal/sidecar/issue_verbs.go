@@ -472,6 +472,10 @@ func (s *Server) handleIssueWork(w http.ResponseWriter, r *http.Request) {
 	if !decodeCappedJSON(w, r, &req) {
 		return
 	}
-	payload, _ := json.Marshal(map[string]any{"workspace_id": s.ipc.WorkspaceID, "agent_id": agentID, "operation_id": req.OperationID, "revision": req.Revision, "action": req.Action, "target_id": req.TargetID, "note": req.Note})
+	runID, _, ok := s.issueOperationOrigin(w, r, "")
+	if !ok {
+		return
+	}
+	payload, _ := json.Marshal(map[string]any{"workspace_id": s.ipc.WorkspaceID, "agent_id": agentID, "author_run_id": runID, "operation_id": req.OperationID, "revision": req.Revision, "action": req.Action, "target_id": req.TargetID, "note": req.Note})
 	s.proxyIPCJSON(w, r, http.MethodPost, "/api/v1/internal/issues/"+url.PathEscape(ident)+"/work", "issue handoff", payload)
 }

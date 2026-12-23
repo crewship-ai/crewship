@@ -131,7 +131,8 @@ never gates a successful action: a declared producer or an agent whose
 authority is crew-bound pushes or writes sources without holding any human
 read path to the page. An agent working through its `page_project` tool
 (the internal path, not these routes) is refused with `404` whenever its
-crew-bound gate fails, since no human viewer stands behind it.
+crew-bound gate fails, since no human viewer stands behind it. When it works for
+a person who may not edit the page, it is refused with `403`.
 
 ---
 
@@ -353,6 +354,26 @@ declared `actions`, `wake` gates, `on_failure` and `refresh` — because that is
 what an edit form has to round-trip. A reader does not, and an absent authored
 half is absent, not an empty array.
 
+An editor also receives `rules_on_hold` when a `refresh`, `wake`, `on_failure` or
+`public` declaration does nothing until a person allows it. Rules on panels the
+caller cannot see are left out. If the list cannot be read, it is missing and
+`rules_on_hold_unavailable` is `true`:
+
+```json
+"rules_on_hold": [
+  {
+    "panel": "sluzby",
+    "panel_title": "Služby",
+    "rule": "wake",
+    "hash": "5f0c1d2e3f405162738495a6b7c8d9e0",
+    "effect": "Creates an issue for crew/devops when this is true: any(state == \"critical\").",
+    "reason": "the wake rule on panel \"sluzby\" is on hold: nobody who may set it has approved it yet",
+    "can_approve": true,
+    "who_can_approve": "someone who can edit this page and create issues, such as a workspace admin"
+  }
+]
+```
+
 **Statuses:**
 
 | Status | Condition |
@@ -393,7 +414,24 @@ leaves the document as it was — an avatar-only change, or an empty body —
 records **no version** and does not move `updated_at`, which is the spec's
 modification time; the optimistic lock (409) still applies.
 
-**Response 200:** the updated page.
+`approve_rules` allows rules that are on hold, each named by the `panel`, `rule`
+and `hash` from `rules_on_hold`:
+
+```json
+{ "approve_rules": [{ "panel": "sluzby", "rule": "wake", "hash": "5f0c1d2e3f405162738495a6b7c8d9e0" }] }
+```
+
+The rule then acts for the caller, who needs the right the rule needs. A CLI token
+limited to scopes also needs `workspace:admin` for `refresh` and `public`, or
+`crews:write` for `wake` and `on_failure`, to add, change or allow the rule;
+otherwise the answer is a 403. Any other
+rule on hold stays on hold, whatever else the request saves. Editing a rule on
+hold gives it a new `hash`: the old one is then a 409, and the response lists the
+new one. A request that edits the rule may name it by the new hash. The field is for
+this route and for [publishing](#publish-or-roll-back-an-application); creating a
+page with it is a 400.
+
+**Response 200:** the updated page, with the `rules_on_hold` that are left.
 
 **Statuses:**
 
@@ -402,9 +440,9 @@ modification time; the optimistic lock (409) still applies.
 | 200 | Updated. A new structural version is recorded. |
 | 400 | Malformed spec, or an unresolvable owner/producer/routine reference. |
 | 401 | No session or token. |
-| 403 | No write authority, a panel replacement includes unreadable current/target panels, a hidden reference no longer validates, or the update newly names `agent/<slug>` as a panel producer and the caller is not the page's owner (keeping a panel's producer unchanged is allowed). Only for a caller who reaches the page. |
+| 403 | No write authority, a panel replacement includes unreadable current/target panels, a hidden reference no longer validates, or the update newly names `agent/<slug>` as a panel producer and the caller is not the page's owner (keeping a panel's producer unchanged is allowed). Also when the caller lacks the right for a rule they add, change or name in `approve_rules`. Only for a caller who reaches the page. |
 | 404 | No such page, or one the caller [cannot reach](#unreachable-pages-are-not-found). |
-| 409 | The live definition changed before the update; reload before saving. |
+| 409 | The live definition changed before the update, or a rule in `approve_rules` is not on the page as it was listed; reload before saving. |
 
 ---
 
@@ -487,6 +525,7 @@ push's own server-side reference `push:<panel>:<seq>` in place of a run id.
 | 401 | No session or token. |
 | 403 | The caller is not the panel's declared producer and holds no `produce` grant, and reaches the page some other way. A declared `agent/<slug>` producer counts only while the page's owner named it; otherwise the panel carries the reason in `fault`. The refusal writes a journal entry and notifies the page owner — treat it as a signal to investigate, not noise to retry past. |
 | 404 | No such page, or one the caller [cannot reach](#unreachable-pages-are-not-found), or the page has no such panel. A caller who cannot reach the page gets this answer for an unauthorised push too — still journalled, and the owner still notified. |
+| 409 `panel_changed` | The panel was removed, or its schema changed, while the data was on its way. Nothing was stored; read the page and send the data again. |
 | 422 | The payload exceeds 64 KiB. The rejection names the bytes attempted and the limit. |
 | 429 | Faster than one push per two seconds for this panel, or over the per-minute budget. |
 
@@ -1427,8 +1466,25 @@ open the page may ask; the answer describes them and nobody else.
 
 ```json
 { "page": "fleet-201", "subject_type": "user", "subject_id": "user_01…", "label": "ada@example.com",
-  "paths": ["folder:ops-board", "grant"], "folder": "ops-board", "shared": "crews" }
+  "paths": ["folder:ops-board", "grant"], "folder": "ops-board", "shared": "crews",
+  "ask": { "agents": [{ "id": "agent_01…", "slug": "riley", "name": "Riley" }] } }
 ```
+
+`ask.agents` lists the agents that could answer a question about this page in a
+new private chat of the caller. An agent with its own grant is always listed.
+Any other agent reads the page with the caller's access only, for that one
+question, and cannot change it; this needs agent access to artifacts in the
+workspace. The list is advice: sending the question checks everything again.
+When the list is empty, `ask.reason` says why:
+
+| `reason` | Meaning |
+|---|---|
+| `agent_access_off` | Agents may not use this kind of artifact from chat in this workspace. |
+| `agent_policy` | The workspace policy allows none of the agents' crews. |
+| `unsupported` | An agent reads this kind of page only with its own grant. |
+| `personal_only` | Agents open this document only from its owner's Personal space. |
+| `role_only` | The caller reads the page only through the ADMIN or OWNER role, which is never passed to an agent. |
+| `no_agents` | The caller has no agent to ask. |
 
 **Statuses:**
 
@@ -1621,6 +1677,10 @@ ring; showing an old payload as current is exactly the dishonesty the freshness
 contract exists to prevent. `dimmed` names those panels in the response, so the
 operator who ran the rollback learns it here rather than from a blank panel
 five minutes later.
+
+A `refresh`, `wake`, `on_failure` or `public` declaration the rollback brings back
+is on hold, and `page.rules_on_hold` lists it. Allow it with a
+[PATCH](#update-a-page).
 
 **Statuses:**
 
@@ -2224,7 +2284,7 @@ publication provenance retains the complete map server-side.
 **Request:** authenticated Page editor; path `slug`, optional positive
 `publication` query parameter, no body.
 **Response 200:** `{issued_at, candidate, baseline, routines, capabilities,
-blockers, initial_publication}`, where `baseline` is
+blockers, initial_publication, rules_on_hold}`, where `baseline` is
 `{publication_version, published, definition_digest, definition,
 excluded_panels, source_revision, git_commit, source_available,
 source_unavailable_reason, withheld_changed, definition_diverged}` and
@@ -2235,6 +2295,11 @@ its actor and the build of exactly that revision, and is `null` when there is
 no draft, or when the draft is identical to a publication that is still
 running. A withdrawn publication is not running, so an identical draft is
 still a candidate: republishing it is how a withdrawal is undone.
+
+`rules_on_hold` lists the candidate's `refresh`, `wake`, `on_failure` and
+`public` declarations that would be published on hold, in the shape
+[a page](#get-a-page) uses. A rule that a person who may set it wrote into the
+draft is not among them.
 
 Pass `publication=<version>` to ask what publishing that retained version
 would be fenced on instead. `candidate` then describes that publication's
@@ -2341,6 +2406,12 @@ publication. For rollback, send `{rollback_version, expected_publication,
 reviewed_code:true}` with both fence fields, and omit `build_id` and
 `expected_revision`.
 
+`approve_rules` is optional: the rules from the review's `rules_on_hold` that the
+publisher allows, each as `{panel, rule, hash}`. They act for the publisher, who
+needs the right each of them needs. The rules it does not name are published on
+hold and listed in the receipt's `rules_on_hold`, or the receipt has
+`rules_on_hold_unavailable: true`.
+
 `acknowledged_unavailable_baseline` is optional and defaults to false. When
 the live publication's retained source cannot be read back — the same
 condition the review reports as `baseline_unavailable` — the publication is
@@ -2399,7 +2470,8 @@ deleted concurrently, `403` publishing is not this caller's to do, a panel
 they may not read differs between the live definition and the candidate, or a
 panel they may not read fails that reference validation — the refusal then
 says only that a withheld part changes or does not validate, and how many
-panels are withheld, never which reference or which panel, `409`
+panels are withheld, never which reference or which panel — or a rule in
+`approve_rules` this caller may not set, `409`
 changed draft, publication or declaration, `413`
 oversized body, `422` invalid bindings, `507` publication quota, plus common
 errors. A `409` body carries `conflict` — `definition`, `routines`,
@@ -2416,7 +2488,9 @@ also lists the routines that moved.
 unpublished Page returns `publication:null`. A published response includes the
 immutable receipt and compiled artifact, never the source project. **304** is
 returned for an unchanged ETag only after current authorization is checked;
-no artifact bytes are read or retransmitted. The tag includes publication,
+no artifact bytes are read or retransmitted. `can_publish` is true only for a
+caller whose publish and withdraw requests would be accepted: Page ownership or
+workspace administration, together with Edit. The tag includes publication,
 runtime and publishing authority. Responses are `no-store`; the page in the
 browser keeps the active artifact in memory and sends its ETag for
 revalidation. The response also carries `publication_version` — the live
@@ -2479,7 +2553,7 @@ its exact source revision/build, original publisher, rollback target and any
 withdrawal time. Source inspection uses the existing project-history endpoint.
 
 `POST /api/v1/pages/{slug}/project/unpublish` requires Page ownership or workspace
-administration and a body `{"expected_publication":3}`. A stale version returns
+administration together with Edit, and a body `{"expected_publication":3}`. A stale version returns
 409. Withdrawal hides the application, preserves panels and history, and keeps
 the version counter for future publication. Repeating the same withdrawal is
 idempotent; an old successful publish retry cannot reactivate withdrawn code.
@@ -3072,8 +3146,9 @@ storage. Retain the candidate after a refusal. CLI:
 Publication requires current `pages:write` authority and either the human owner
 or a human with a live Edit entitlement: an explicit Page `write` grant or
 folder write access, on a Page that is no longer private. The version records
-the editor's own identity. An editor reads only the latest manifest: no
-retained history, no `version` other than the latest, and a `quota` with
+the editor's own identity. An editor reads the latest manifest and, with
+`version`, the one shared right now: no retained history, no other `version`,
+and a `quota` with
 `retention: "latest-version-only"` and zero usage figures. A read-scoped owner
 can read history with `can_write: false`. Other authorized readers, including
 Comment grantees, receive only the shared pin, no private history, and a `quota`
@@ -3401,8 +3476,9 @@ or digit. `value` is a JSON object. Each document response includes `id`,
 account and run IDs are omitted for every reader, including owners.
 
 **Authority:** reads require current Page read access and `pages:read` scope.
-Owners may select retained code versions. Other readers must select the current
-shared pin and can read only collections declared there. Pin selection,
+Owners may select retained code versions, people with Edit the latest version or
+the current shared pin. Other readers must select the current shared pin. Only
+collections declared in the selected version can be read. Pin selection,
 declaration and current ACL are checked together in the data transaction and
 again before commit. Writes require the owner, a human with a current Edit share or inherited folder
 write access, or an admitted owner-consented agent run with the exact Page
@@ -3536,6 +3612,12 @@ same selected manifest (never from file content, never from a name):
 | `interactive` | The manifest holds `interactive.json` and no `design-system.json` (and, while Slides is switched on, no `deck.json`) | `project`, even when a `dashboard.json` declares the app's data collections |
 | absent | Anything else | unchanged |
 
+Page lists also carry `artifact_has_data: true` when that selected version holds
+a valid `dashboard.json`, whatever its profile, so an interactive App with data
+can be told from one without. It follows the same rule for the version: the
+owner's latest, and only the shared one for everyone else. It is omitted
+otherwise, and while the Dashboard data backend is off.
+
 An interactive project is therefore an App, not a Dashboard, in the list, the
 `kind` catalog filter and the detail. The `kind` filter and `sort=kind` treat a
 design system as `design`, as the library shows it, while its `artifact_kind`
@@ -3558,8 +3640,8 @@ restores and anchored comments. No native Slides editor or storage is created.
 | GET | `/api/v1/pages/{slug}/artifact/export.pdf?version=N` | Vector `application/pdf` attachment; at most 8 MiB. |
 
 Both operations require an explicit canonical positive version at most
-9007199254740991. Owners can select retained code versions; readers can select
-only the current shared version. Current Page credentials, workspace rights,
+9007199254740991. Owners can select retained code versions, people with Edit the latest or
+the current shared version; readers can select only the current shared version. Current Page credentials, workspace rights,
 run consent, feature flags, selection mode and selected source bytes are checked
 again after parsing, rendering and response encoding, before delivery. Missing
 or private reader pins return 404. Unsupported source and text overflow return

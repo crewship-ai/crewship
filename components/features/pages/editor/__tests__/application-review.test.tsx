@@ -204,6 +204,31 @@ describe("EditorApplicationReview", () => {
     expect((state.review.publish as { mutate: ReturnType<typeof vi.fn> }).mutate).toHaveBeenCalled()
   })
 
+  it("publishes with the rules the publisher allowed, and with none by default", () => {
+    const rule = { panel: "services", rule: "wake" as const, hash: "h1", effect: "Creates an issue for crew/ops.", reason: "r", can_approve: true, who_can_approve: "an admin" }
+    const snapshot = clone(baseSnapshot)
+    snapshot.rules_on_hold = [rule, { ...rule, rule: "public", hash: "h2", effect: "Shows this panel's data.", can_approve: false }]
+    const publish = () => {
+      setReview(snapshot)
+      render(<EditorApplicationReview {...props} />)
+      return { mutate: (state.review.publish as { mutate: ReturnType<typeof vi.fn> }).mutate }
+    }
+
+    let { mutate } = publish()
+    expect(screen.getAllByRole("checkbox", { name: /^Allow/ })).toHaveLength(1)
+    expect(screen.getByText(/It can be allowed by an admin/)).toBeTruthy()
+    fireEvent.click(screen.getByRole("checkbox", { name: /I reviewed this candidate/ }))
+    fireEvent.click(publishButton())
+    expect(mutate).toHaveBeenCalledWith([])
+    cleanup()
+
+    ;({ mutate } = publish())
+    fireEvent.click(screen.getByRole("checkbox", { name: /^Allow/ }))
+    fireEvent.click(screen.getByRole("checkbox", { name: /I reviewed this candidate/ }))
+    fireEvent.click(publishButton())
+    expect(mutate).toHaveBeenCalledWith([{ panel: "services", rule: "wake", hash: "h1" }])
+  })
+
   it("states both comparison bases separately and never as one series", () => {
     render(<EditorApplicationReview {...props} />)
     expect(screen.getByText(/Source is compared with live publication 3.*definition is compared with the current live Page/s)).toBeTruthy()

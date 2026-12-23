@@ -79,18 +79,26 @@ func (h *PageHandler) artifactSlidesAuthority(r *http.Request, k artifacts.Versi
 		}
 		user := UserFromContext(ctx)
 		isOwner := user != nil && user.ID == owner
-		if run, _ := ctx.Value(artifactRunKey{}).(*artifactRunAuthority); run != nil {
+		run, _ := ctx.Value(artifactRunKey{}).(*artifactRunAuthority)
+		if run != nil {
 			isOwner = run.HumanUserID == owner
 		}
 		isEditor := false
 		var rec *pageRecord
-		if user != nil && !isOwner && ctx.Value(artifactRunKey{}) == nil {
+		// A run answering a question reads the asked version with the person's
+		// own Edit; any other run reads the shared version only.
+		_, asked := ctx.Value(questionReadKey{}).(questionRead)
+		if user != nil && !isOwner && (run == nil || asked) {
 			var e error
 			rec, e = h.loadPageForRead(ctx, k.WorkspaceID, "@"+k.PageID)
 			if e != nil {
 				return "", artifacts.VersionSelection{}, e
 			}
-			viewer, e := h.loadViewer(ctx, k.WorkspaceID, user.ID)
+			loadViewer := h.loadViewer
+			if run != nil {
+				loadViewer = h.delegableViewer
+			}
+			viewer, e := loadViewer(ctx, k.WorkspaceID, user.ID)
 			if e != nil {
 				return "", artifacts.VersionSelection{}, e
 			}
@@ -100,7 +108,7 @@ func (h *PageHandler) artifactSlidesAuthority(r *http.Request, k artifacts.Versi
 		// renders any retained version, like the owner.
 		// Independent of grants: an Edit or Read grant never narrows it.
 		isAdmin := false
-		if rec != nil {
+		if run == nil && rec != nil {
 			if isAdmin, err = h.artifactAdminReader(ctx, k.WorkspaceID, user.ID, false); err != nil {
 				return "", artifacts.VersionSelection{}, err
 			}
@@ -116,7 +124,7 @@ func (h *PageHandler) artifactSlidesAuthority(r *http.Request, k artifacts.Versi
 				}
 			}
 		}
-		if !isOwner && !isAdmin && ((!isEditor && shared != version) || (isEditor && latest != version)) {
+		if !isOwner && !isAdmin && ((!isEditor && shared != version) || (isEditor && !artifactEditorReads(ctx, version, latest, shared))) {
 			return "", artifacts.VersionSelection{}, artifacts.ErrVersionNotFound
 		}
 		if lastTx != tx {

@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/crewship-ai/crewship/internal/chatentities"
+	"github.com/crewship-ai/crewship/internal/runauthority"
 )
 
 // remapChatEntityHistory moves historical object/actor references with a fork.
@@ -32,6 +33,9 @@ func remapChatEntityHistory(dump *DBDump, ids map[string]map[string]string) {
 	// closed in the execution resolver rather than become autonomous work.
 	for _, row := range dump.Tables["execution_origins"] {
 		row["human_authority"] = "{}"
+		if root, ok := row["root_run_id"].(string); ok {
+			row["root_run_id"] = runauthority.RemapOriginRoot(root, ids["execution_origins"])
+		}
 	}
 
 	for _, row := range dump.Tables["agent_operations"] {

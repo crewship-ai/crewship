@@ -6,6 +6,7 @@ const state = vi.hoisted(() => ({ pages: [] as PageView[], loading: false, error
 // Storage is a no-op in this suite's setup: the drafts this browser kept are listed here instead.
 const drafts = vi.hoisted(() => new Set<string>())
 const docsState = vi.hoisted(() => ({ enabled: true }))
+vi.mock("@/hooks/use-workspace", async original => ({ ...await original<object>(), useWorkspace: () => ({ workspaceId: "ws1", role: "ADMIN", capabilities: null, loading: false }) }))
 vi.mock("@/components/features/pages/new-document-dialog",()=>({NewDocumentDialog:({docsOnly,onCreated}:{docsOnly?:boolean;onCreated:(slug:string,id?:string)=>void})=><div role="dialog" aria-label="New Docs" data-docs-only={String(docsOnly)}><button onClick={()=>onCreated("fresh-docs","docs-page-id")}>Create Docs</button></div>}))
 vi.mock("@/components/features/chat/artifact-context/craft/local-draft", async importOriginal => ({
   ...(await importOriginal<typeof import("@/components/features/chat/artifact-context/craft/local-draft")>()),
@@ -54,6 +55,7 @@ vi.mock("@/hooks/use-page-folders", () => ({ usePageFolders: () => ({ folders: s
 vi.mock("@/components/features/chat/artifact-context/new-artifact/use-artifact-capabilities", () => ({
   useArtifactCapabilities: () => ({ projects: true, dashboards: false, slides: false, documents: true, docs:docsState.enabled, sheets: false, pages: true, ...state.caps }),
 }))
+vi.mock("../app-preview", () => ({ AppPreview: ({ fallback }: { fallback: React.ReactNode }) => <div data-testid="app-preview">{fallback}</div> }))
 vi.mock("../new-artifact-dialog", () => ({
   NewArtifactDialog: ({ defaultKind, defaultFolderSlug, onCreated }: { defaultKind?: string; defaultFolderSlug?: string; onCreated: (slug: string, id?: string) => void }) =>
     <div role="dialog" aria-label="New artifact" data-kind={defaultKind ?? ""} data-folder={defaultFolderSlug ?? ""}>
@@ -69,7 +71,14 @@ vi.mock("@/components/features/chat/artifact-context/craft/craft-lock-bar", () =
   craftEditorHref: (ws: string, slug: string) => `/editor?${ws}&${slug}`,
 }))
 
-vi.mock("../page-content", () => ({ ArtifactPageContent: ({ pageId }: { pageId: string }) => <div data-testid="page-content" data-page={pageId} /> }))
+const pageContent = vi.hoisted(() => ({ canWrite: true }))
+vi.mock("../page-content", async () => {
+  const { useEffect } = await import("react")
+  return { ArtifactPageContent: ({ pageId, onReport }: { pageId: string; onReport?: (report: { status: null; canEdit: boolean; canWrite: boolean } | null) => void }) => {
+    useEffect(() => { onReport?.({ status: null, canEdit: false, canWrite: pageContent.canWrite }); return () => onReport?.(null) }, [onReport])
+    return <div data-testid="page-content" data-page={pageId} />
+  } }
+})
 // The bodies Pages used to draw, now hosted in the frame (owner, 8 Nov 2026): stand-ins that show what they were given.
 const hosted = vi.hoisted(() => ({ canWrite: false }))
 vi.mock("@/components/features/pages/artifact-project", async () => {
@@ -116,25 +125,35 @@ beforeEach(() => {
 afterEach(() => { cleanup(); vi.unstubAllEnvs() })
 
 const renderLibrary = () => render(withQuery(<ArtifactsLibrary workspaceId="ws1" item={state.item} onSelect={state.select} />))
+/** The library opens on previews; rows with a checkbox and a detail are one press away. */
+const asList = () => fireEvent.click(screen.getByRole("radio", { name: "List" }))
+/** Sort and Group share one menu next to the layout. */
+const pickOrder = (menu: "Sort by" | "Group by", name: string) => {
+  fireEvent.keyDown(screen.getByRole("button", { name: "Sort and group" }), { key: "Enter" })
+  fireEvent.click(within(screen.getByRole("group", { name: menu })).getByRole("menuitemradio", { name }))
+}
+/** Every card on both shelves, in reading order. */
+const shelfCards = () => screen.getAllByRole("list", { name: "Artifacts" }).flatMap(list => within(list).getAllByRole("listitem"))
 
 /** The bar's chevron opens the New artifact menu (pinned kinds first); each entry opens the existing dialog on its flow. */
 const openNewMenu = () => { fireEvent.click(screen.getByRole("button", { name: "All ways to make an artifact" })); return screen.getByRole("dialog", { name: "New artifact menu" }) }
 const newFrom = (name: string) => fireEvent.click(within(openNewMenu()).getByRole("button", { name }))
 const openAll = () => fireEvent.click(screen.getByRole("tab", { name: /All artifacts/ }))
 
-it("lists every kind with something in it, a panel Page as a Dashboard, and keeps empty items in their own view", () => {
+it("lists every kind with something in it, a panel Page as an App, and keeps empty items in their own view", () => {
   renderLibrary()
   openAll()
   fireEvent.click(screen.getByRole("radio", { name: "Gallery" }))
-  const cards = within(screen.getByRole("list", { name: "Artifacts" })).getAllByRole("listitem")
-  expect(cards.map(card => within(card).getByRole("heading").textContent)).toEqual(["Pricing site", "Partner brief", "Price model", "Weekly report"])
+  const cards = shelfCards()
+  expect(cards.map(card => within(card).getByRole("heading").textContent)).toEqual(["Pricing site", "Weekly report", "Partner brief", "Price model"])
+  expect(screen.getAllByRole("heading", { level: 2 }).map(node => node.textContent)).toEqual(expect.arrayContaining(["Artifacts 2", "Craft files 2"]))
   expect(within(cards[0]).getByText("App")).toBeTruthy()
-  expect(within(cards[0]).getByText("Static")).toBeTruthy()
   expect(within(cards[0]).getByText("Shared v2")).toBeTruthy()
-  expect(within(cards[1]).getByText("Not shared")).toBeTruthy()
-  expect(within(cards[2]).queryByText(/shared/i)).toBeNull()
-  // A Page of data panels is a Dashboard in the UI's words: "Page" is never a label (#5132).
-  expect(within(cards[3]).getByText("Dashboard")).toBeTruthy()
+  expect(within(cards[2]).getByText("Not shared")).toBeTruthy()
+  expect(within(cards[3]).queryByText(/shared/i)).toBeNull()
+  // A Page of data panels is an App in the UI's words: neither "Page" nor "Dashboard" is a label.
+  expect(within(cards[1]).getByText("App")).toBeTruthy()
+  expect(screen.queryByText("Dashboard")).toBeNull()
   expect(screen.queryByText("Page")).toBeNull()
   expect(screen.queryByText("Calculator")).toBeNull()
   fireEvent.click(screen.getByRole("button", { name: /Empty/ }))
@@ -168,7 +187,7 @@ it("with the server catalog flag, All shows the server's window, its total and p
 })
 
 const serverOn = () => { vi.stubEnv("NEXT_PUBLIC_ARTIFACTS_SERVER_CATALOG", "true") }
-const listedNames = () => within(screen.getByRole("list", { name: "Artifacts" })).getAllByRole("listitem").map(row => within(row).getByRole("heading").textContent)
+const listedNames = () => shelfCards().map(row => within(row).getByRole("heading").textContent)
 
 it.each([
   ["name", [wire({ slug: "alpha", id: "page-alpha", name: "Alpha", artifact_kind: "word", updated_at: "2026-10-20T10:00:00Z" }), wire({ slug: "zulu", id: "page-zulu", name: "Zulu", artifact_kind: "word", updated_at: "2026-10-30T10:00:00Z" })], ["Alpha", "Zulu"]],
@@ -178,7 +197,7 @@ it.each([
   windowState.total = 2
   renderLibrary()
   openAll()
-  fireEvent.change(screen.getByRole("combobox", { name: "Sort" }), { target: { value: sort } })
+  pickOrder("Sort by", sort === "name" ? "Name" : "Last edited")
   fireEvent.click(screen.getByRole("radio", { name: "Gallery" }))
   expect(new URLSearchParams(windowState.calls[windowState.calls.length - 1].params!).get("sort")).toBe(sort)
   expect(listedNames()).toEqual(want)
@@ -194,10 +213,10 @@ it("sorts by kind in the browser, in the UI kinds' order, even with the server c
   ]
   renderLibrary()
   openAll()
-  fireEvent.change(screen.getByRole("combobox", { name: "Sort" }), { target: { value: "kind" } })
+  pickOrder("Sort by", "Kind")
   fireEvent.click(screen.getByRole("radio", { name: "Gallery" }))
   expect(windowState.calls[windowState.calls.length - 1].params).toBeNull()
-  expect(listedNames()).toEqual(["Sales", "Showcase", "Newer word"])
+  expect(listedNames()).toEqual(["Showcase", "Sales", "Newer word"])
 })
 
 // #5152 review: a design system is a Design, and both open read-only
@@ -244,18 +263,16 @@ it("asks the server for archived and test-made items, which it leaves out by def
 const rowButton = (name: string) => screen.getByRole("button", { name: new RegExp(`^${name}\\b`), expanded: false })
 const openRowDetail = (name: string) => { fireEvent.click(rowButton(name)); return screen.getByRole("region", { name }) }
 
-it("opens on All artifacts (no Home): each artifact once, Kinds in the panel filter it, and New offers what can be made", () => {
+it("opens on All artifacts (no Home): each artifact once, the row of kinds filters it, and New offers what can be made", () => {
   renderLibrary()
   expect(screen.getByRole("heading", { level: 1, name: "All artifacts" })).toBeTruthy()
   expect(screen.getByRole("tab", { name: /All artifacts/ }).getAttribute("aria-selected")).toBe("true")
-  expect(screen.getAllByRole("button", { name: /^Partner brief/ })).toHaveLength(1)
+  expect(screen.getAllByRole("button", { name: "Open Partner brief" })).toHaveLength(1)
   // A fresh library with nothing failed, stale or recovered has nothing that needs attention: unshared is not a reason.
   expect(screen.queryByRole("region", { name: "Needs attention" })).toBeNull()
-  // Kinds are panel rows with neutral icons, never chips over the list.
-  expect(screen.queryByRole("group", { name: "Kind" })).toBeNull()
-  const sheets = screen.getByRole("button", { name: /^Sheets/ })
-  expect(sheets.querySelector("[data-kind-tile]")?.getAttribute("data-neutral")).toBe("true")
-  fireEvent.click(sheets)
+  // One row of kinds over the list; the panel does not repeat it.
+  expect(screen.getAllByRole("button", { name: /^Sheets/ })).toHaveLength(1)
+  fireEvent.click(within(screen.getByRole("group", { name: "Show kind" })).getByRole("button", { name: "Sheets" }))
   expect(within(screen.getByRole("list", { name: "Artifacts" })).getAllByRole("listitem").map(item => item.textContent)).toEqual([expect.stringContaining("Price model")])
   fireEvent.click(screen.getByRole("radio", { name: "Table" }))
   expect(screen.getByRole("table")).toBeTruthy()
@@ -300,6 +317,7 @@ it("Needs attention is a short list in the panel: a failed refresh and a recover
   drafts.add("u1:ws1:@page-memo")
   try {
     renderLibrary()
+  asList()
     const section = screen.getByRole("region", { name: "Needs attention" })
     const rows = within(section).getAllByRole("button").filter(button => button.dataset.attention)
     expect(rows.map(button => button.textContent)).toEqual(["Your recovered draftMemo", "Refresh failedOps board"])
@@ -340,7 +358,8 @@ it("offers New artifact in the bar, on Home and in the empty state to a member w
   const view = renderLibrary()
   expect(screen.getAllByRole("button", { name: "New artifact" })).toHaveLength(1)
   const menu = openNewMenu()
-  for (const name of ["New App", "New Dashboard"]) expect(within(menu).getByRole("button", { name })).toBeTruthy()
+  expect(within(menu).getByRole("button", { name: "New App" })).toBeTruthy()
+  expect(within(menu).queryByRole("button", { name: "New Dashboard" })).toBeNull()
   expect(within(menu).queryByRole("button", { name: "New Docs" })).toBeNull()
   view.unmount()
   state.pages = []
@@ -371,7 +390,9 @@ it("opens a just-created artifact with a confirmed ID at its own address, never 
 it("searches with operators, filters by kind with counts and switches to a table", () => {
   renderLibrary()
   fireEvent.change(screen.getByRole("textbox", { name: "Search artifacts" }), { target: { value: "kind:project" } })
-  expect(within(screen.getByRole("list", { name: "Artifacts" })).getAllByRole("listitem")).toHaveLength(1)
+  expect(within(screen.getByRole("list", { name: "Artifacts" })).getAllByRole("listitem")).toHaveLength(2)
+  fireEvent.change(screen.getByRole("textbox", { name: "Search artifacts" }), { target: { value: "kind:dashboard" } })
+  expect(within(screen.getByRole("list", { name: "Artifacts" })).getAllByRole("listitem").map(item => item.textContent)).toEqual([expect.stringContaining("Weekly report")])
   fireEvent.change(screen.getByRole("textbox", { name: "Search artifacts" }), { target: { value: "" } })
   fireEvent.click(screen.getByRole("button", { name: /^Sheets/ }))
   expect(within(screen.getByRole("list", { name: "Artifacts" })).getAllByRole("listitem").map(item => item.textContent)).toEqual([expect.stringContaining("Price model")])
@@ -384,6 +405,7 @@ it("searches with operators, filters by kind with counts and switches to a table
 
 it("a click opens the detail under the row; the list stays with its filter and Open opens the artifact", () => {
   render(withQuery(<ArtifactsLibrary workspaceId="ws1" item={null} onSelect={state.select} filters={{ view: "all", q: "", kinds: ["word", "sheet"], access: [], version: [], owners: [], folder: null }} />))
+  asList()
   const detail = openRowDetail("Partner brief")
   expect(state.select).not.toHaveBeenCalled()
   // No side peek (Harbor 4, rule 4).
@@ -398,6 +420,7 @@ it("a click opens the detail under the row; the list stays with its filter and O
 
 it("the row's detail shares and stars the item, and one row is open at a time", () => {
   renderLibrary()
+  asList()
   const detail = openRowDetail("Price model")
   fireEvent.click(within(detail).getByRole("button", { name: "Share" }))
   expect(screen.getByRole("dialog", { name: "Share Price model" })).toBeTruthy()
@@ -409,6 +432,7 @@ it("the row's detail shares and stars the item, and one row is open at a time", 
 
 it("J and K open each row's detail, Enter on it opens the artifact, Escape closes the row", () => {
   renderLibrary()
+  asList()
   fireEvent.keyDown(window, { key: "j" })
   expect(screen.getByRole("region", { name: "Pricing site" })).toBeTruthy()
   fireEvent.keyDown(window, { key: "j" })
@@ -433,6 +457,7 @@ it("gallery cards open the artifact at once", () => {
 
 it("rows keep their checkboxes without a Select toggle", () => {
   renderLibrary()
+  asList()
   openAll()
   expect(screen.getByRole("checkbox", { name: "Select Partner brief" })).toBeTruthy()
   expect(screen.queryByRole("button", { name: /^Select$/ })).toBeNull()
@@ -506,6 +531,17 @@ it("a panel Page offers Edit, which opens its editor in place", async () => {
   expect(screen.getByTestId("page-editor").dataset.page).toBe("page-weekly")
   fireEvent.click(screen.getByRole("button", { name: "Back to view" }))
   expect(screen.getByTestId("page-content")).toBeTruthy()
+})
+
+it("a panel Page the person only reads offers no Edit", async () => {
+  pageContent.canWrite = false
+  try {
+    state.item = "page-weekly"
+    renderLibrary()
+    await openTitleMenu("Weekly report")
+    expect(await screen.findByRole("menuitem", { name: /Move to folder/ })).toBeTruthy()
+    expect(screen.queryByRole("menuitem", { name: /^Edit$/ })).toBeNull()
+  } finally { pageContent.canWrite = true }
 })
 
 it("a Word detail shows the saved document read-only, never an editor", () => {
@@ -596,12 +632,14 @@ it("an open artifact's path leads to the list it was opened from, each crumb a l
     filters={{ view: "mine", q: "", kinds: ["word"], access: [], version: [], owners: [], folder: "lab" }} />))
   const crumbs = [...document.querySelectorAll<HTMLElement>("[data-slot=frame-crumb]")]
   expect(crumbs.map(crumb => crumb.textContent)).toEqual(["Mine", "Lab", "Word"])
+  // Where the bar is too narrow for the path, the top bar's Artifacts link leads back; a second arrow would only take the name's room.
+  expect(document.querySelector("[data-slot=frame-back]")).toBeNull()
   fireEvent.click(crumbs[1])
   expect(list).toHaveBeenLastCalledWith({ view: "mine", q: "", kinds: [], access: [], version: [], owners: [], folder: "lab" })
   fireEvent.click(crumbs[2])
   expect(list).toHaveBeenLastCalledWith(expect.objectContaining({ view: "mine", kinds: ["word"], folder: "lab" }))
   // The name in the path is neutral; colour is only on previews.
-  expect(screen.getByRole("button", { name: "Partner brief, artifact menu" }).querySelector("[data-kind-tile]")?.getAttribute("data-neutral")).toBe("true")
+  expect(document.querySelector("[data-slot=frame-title]")!.querySelector("[data-kind-tile]")?.getAttribute("data-neutral")).toBe("true")
 })
 
 it("an explicitly typed Dashboard opens the versioned viewer without a Craft lease", () => {
@@ -621,6 +659,7 @@ it.each(["project", "dashboard", "slides"] as const)("keeps %s routed through it
   state.pages = [wire({ id: "owner-page", slug: "ordinary-owner-page", name: "Owner artifact", artifact_kind })]
   state.projectsOn = false
   const view = renderLibrary()
+  asList()
   openAll()
   fireEvent.click(within(openRowDetail("Owner artifact")).getByRole("button", { name: /^Open$/ }))
   expect(state.select).toHaveBeenLastCalledWith("owner-page")
@@ -659,6 +698,7 @@ it("shows a legacy deck in the frame, never in its old Page reader", () => {
 
 it("J and K move between items, a click on the open row closes it, Escape leaves the detail, never from a field", () => {
   const view = renderLibrary()
+  asList()
   openAll()
   fireEvent.keyDown(window, { key: "j" })
   expect(document.activeElement?.textContent).toMatch(/^Pricing site/)
@@ -703,12 +743,13 @@ it("each kind wears its colour and the gallery draws a thumbnail per kind", () =
   openAll()
   fireEvent.click(screen.getByRole("radio", { name: "Gallery" }))
   const thumbs = [...document.querySelectorAll("[data-thumb]")].map(node => node.getAttribute("data-thumb"))
-  expect(thumbs).toEqual(["app", "word", "sheet", "dashboard"])
+  expect(thumbs).toEqual(["app", "app", "word", "sheet"])
 })
 
 it("selecting rows in the list opens the bulk bar with exactly those items", () => {
   state.item = null
   render(withQuery(<ArtifactsLibrary workspaceId="ws1" item={null} onSelect={state.select} filters={{ view: "all", q: "", kinds: [], access: [], version: [], owners: [], folder: null }} />))
+  asList()
   expect(screen.queryByRole("toolbar", { name: "Bulk actions" })).toBeNull()
   fireEvent.click(screen.getByRole("checkbox", { name: "Select Partner brief" }))
   fireEvent.click(screen.getByRole("checkbox", { name: "Select Pricing site" }))
@@ -721,6 +762,7 @@ it("a new search is a new list: the selection made before it is dropped", () => 
   state.item = null
   const f = { view: "all" as const, q: "", kinds: [], access: [], version: [], owners: [], folder: null }
   const { rerender } = render(withQuery(<ArtifactsLibrary workspaceId="ws1" item={null} onSelect={state.select} filters={f} />))
+  asList()
   fireEvent.click(screen.getByRole("checkbox", { name: "Select Partner brief" }))
   expect(screen.getByRole("toolbar", { name: "Bulk actions" })).toBeTruthy()
   rerender(withQuery(<ArtifactsLibrary workspaceId="ws1" item={null} onSelect={state.select} filters={{ ...f, q: "brief" }} />))
@@ -786,7 +828,7 @@ it("the main button opens the dialog on the kind made last; the chevron menu sta
   renderLibrary()
   fireEvent.click(screen.getByRole("button", { name: "New artifact" }))
   // Nothing made yet: the first kind this person can make, and the dialog may still switch it.
-  expect(screen.getByRole("dialog", { name: "New artifact" }).dataset.kind).toBe("page")
+  expect(screen.getByRole("dialog", { name: "New artifact" }).dataset.kind).toBe("project")
   fireEvent.click(screen.getByRole("button", { name: "Create" }))
   newFrom("New Word")
   fireEvent.click(screen.getByRole("button", { name: "Create" }))
@@ -795,21 +837,21 @@ it("the main button opens the dialog on the kind made last; the chevron menu sta
 })
 
 it("stars pin and unpin, five at most, in an order the person sets, and keys 1â€“5 start a pinned kind", () => {
-  state.caps = { projects: true, dashboards: true, documents: true, sheets: true, pages: true, craftFiles: { pdfcraft: true, cadcraft: true } }
+  state.caps = { projects: true, dashboards: true, documents: true, sheets: true, pages: true, craftFiles: { pdfcraft: true, cadcraft: true, figcraft: true } }
   renderLibrary()
   let menu = openNewMenu()
   const pinned = () => within(within(menu).getByRole("region", { name: "Pinned" })).getAllByRole("button", { name: /^New / }).map(b => b.getAttribute("aria-label"))
-  expect(pinned()).toEqual(["New Dashboard", "New App", "New Word", "New Sheet", "New PDF"])
+  expect(pinned()).toEqual(["New App", "New Word", "New Sheet", "New PDF", "New CAD"])
   fireEvent.click(within(menu).getByRole("button", { name: "Unpin App" }))
-  expect(pinned()).toEqual(["New Dashboard", "New Word", "New Sheet", "New PDF"])
+  expect(pinned()).toEqual(["New Word", "New Sheet", "New PDF", "New CAD"])
   fireEvent.click(within(menu).getByRole("button", { name: /All kinds/ }))
   fireEvent.click(within(menu).getByRole("button", { name: "Pin App" }))
-  fireEvent.click(within(menu).getByRole("button", { name: "Pin CAD" }))
+  fireEvent.click(within(menu).getByRole("button", { name: "Pin FigCraft" }))
   // The sixth is refused with the reason, and the editor opens to make room.
   expect(within(menu).getByRole("status").textContent).toMatch(/Pinned is full \(5\)/)
   expect(within(menu).getByRole("region", { name: "Edit pinned" })).toBeTruthy()
   fireEvent.click(within(menu).getByRole("button", { name: "Move Sheet up" }))
-  fireEvent.click(within(menu).getByRole("button", { name: "Unpin Dashboard" }))
+  fireEvent.click(within(menu).getByRole("button", { name: "Unpin CAD" }))
   fireEvent.click(within(menu).getByRole("button", { name: "Back" }))
   expect(pinned()).toEqual(["New Sheet", "New Word", "New PDF", "New App"])
   // Key 1 starts the first pinned kind.
@@ -820,7 +862,7 @@ it("stars pin and unpin, five at most, in an order the person sets, and keys 1â€
   fireEvent.click(within(menu).getByRole("button", { name: "Edit" }))
   fireEvent.click(within(menu).getByRole("button", { name: "Reset to default" }))
   fireEvent.click(within(menu).getByRole("button", { name: "Back" }))
-  expect(pinned()).toEqual(["New Dashboard", "New App", "New Word", "New Sheet", "New PDF"])
+  expect(pinned()).toEqual(["New App", "New Word", "New Sheet", "New PDF", "New CAD"])
 })
 
 it("search finds a kind by its editor or file type, and Enter starts the first live one", () => {
@@ -846,7 +888,7 @@ it("N opens the dialog on the last kind and Shift+N opens every kind, never whil
   fireEvent.keyDown(search, { key: "n" })
   expect(screen.queryByRole("dialog", { name: "New artifact" })).toBeNull()
   fireEvent.keyDown(window, { key: "n" })
-  expect(screen.getByRole("dialog", { name: "New artifact" }).dataset.kind).toBe("page")
+  expect(screen.getByRole("dialog", { name: "New artifact" }).dataset.kind).toBe("project")
 })
 
 it("the arrow toggles the menu, gives focus back on Escape, and Shift+N inside it shows every kind", async () => {
@@ -876,35 +918,61 @@ it("the arrow toggles the menu, gives focus back on Escape, and Shift+N inside i
   expect(screen.getAllByRole("dialog", { name: "New artifact" })).toHaveLength(1)
 })
 
-it("the guide over All artifacts starts a kind, browses a family, hides on Got it and comes back from the menu", () => {
+it("the guide over All artifacts shows one kind, promises nothing it cannot give, hides on Got it and comes back from the menu", () => {
   renderLibrary()
-  const guide = screen.getByRole("region", { name: "Two kinds of things live here" })
-  expect(within(guide).getByRole("button", { name: "Start Dashboard" })).toBeTruthy()
-  // A parked kind is not advertised.
-  expect(within(guide).queryByRole("button", { name: "Start Slides" })).toBeNull()
-  fireEvent.click(within(guide).getByRole("button", { name: "Start Word" }))
-  expect(screen.getByRole("dialog", { name: "New artifact" }).dataset.kind).toBe("word")
-  fireEvent.click(screen.getByRole("button", { name: "Create" }))
-  state.select.mockReset()
-  fireEvent.click(within(screen.getByRole("region", { name: "Two kinds of things live here" })).getAllByRole("button", { name: "Browse" })[1])
-  const menu = screen.getByRole("dialog", { name: "New artifact menu" })
-  expect(within(menu).getByRole("button", { name: "Craft" })).toHaveAttribute("aria-pressed", "true")
-  expect(within(menu).queryByRole("region", { name: /^Artifacts/ })).toBeNull()
-  fireEvent.keyDown(menu, { key: "Escape" })
-  fireEvent.click(within(screen.getByRole("region", { name: "Two kinds of things live here" })).getByRole("button", { name: "Got it" }))
-  expect(screen.queryByRole("region", { name: "Two kinds of things live here" })).toBeNull()
+  const name = "Two kinds of things live here"
+  const guide = screen.getByRole("region", { name })
+  expect(within(guide).getAllByRole("button").map(button => button.getAttribute("aria-label") ?? button.textContent)).toEqual(expect.arrayContaining(["Got it", "Show Apps, 2", "Show Word, 1", "Show Sheets, 1"]))
+  // Nobody has a deck and nobody can make one here.
+  expect(within(guide).queryByRole("button", { name: /Slides/ })).toBeNull()
+  fireEvent.click(within(guide).getByRole("button", { name: "Show Word, 1" }))
+  expect(shelfCards().map(card => within(card).getByRole("heading").textContent)).toEqual(["Partner brief"])
+  expect(screen.queryByRole("region", { name })).toBeNull()
+  fireEvent.click(within(screen.getByRole("group", { name: "Show kind" })).getByRole("button", { name: "All" }))
+  fireEvent.click(within(screen.getByRole("region", { name })).getByRole("button", { name: "Got it" }))
+  expect(screen.queryByRole("region", { name })).toBeNull()
   fireEvent.click(within(openNewMenu()).getByRole("button", { name: "Show the guide on Home" }))
-  expect(screen.getByRole("region", { name: "Two kinds of things live here" })).toBeTruthy()
+  expect(screen.getByRole("region", { name })).toBeTruthy()
 })
 
-it("a row does not repeat the kind the path already names, and the chosen kind stays in the panel to clear it", () => {
+it("a row does not repeat the kind the path already names, and the chosen kind stays above the list to clear it", () => {
   const change = vi.fn()
   render(withQuery(<ArtifactsLibrary workspaceId="ws1" item={null} onSelect={state.select} onFiltersChange={change}
     filters={{ view: "all", q: "", kinds: ["sheet"], access: [], version: [], owners: [], folder: null }} />))
+  asList()
   const row = screen.getByRole("button", { name: /^Price model/, expanded: false })
   expect(row.textContent).not.toMatch(/Sheet/)
   const kind = screen.getByRole("button", { name: /^Sheets/ })
-  expect(kind.getAttribute("aria-current")).toBe("page")
+  expect(kind.getAttribute("aria-pressed")).toBe("true")
   fireEvent.click(kind)
   expect(change).toHaveBeenLastCalledWith(expect.objectContaining({ kinds: [] }))
+})
+
+// The server records an administrator's read of someone else's content; opening the library must not leave one per card.
+it.each([
+  ["its owner", ["owner", "role"], true],
+  ["a member of its crew", ["crew:ops"], true],
+  ["a person it is shared with", ["grant"], true],
+  ["an administrator", ["role"], false],
+  ["an administrator in its crew", ["role", "crew:ops"], false],
+  ["an older server that does not say", undefined, false],
+])("a card reads an App's first page by itself for %s: %s -> %s", (_, reach, reads) => {
+  state.pages = [wire({ slug: "site", name: "Pricing site", artifact_kind: "project", reach })]
+  renderLibrary()
+  expect(screen.getByRole("button", { name: "Open Pricing site" })).toBeTruthy()
+  expect(screen.queryAllByTestId("app-preview")).toHaveLength(reads ? 1 : 0)
+})
+
+it("groups from the same menu as the order, and the layout names stay for a screen reader", () => {
+  renderLibrary()
+  expect(within(screen.getByRole("toolbar", { name: "Display" })).queryByRole("combobox")).toBeNull()
+  expect(within(screen.getByRole("radiogroup", { name: "View" })).getAllByRole("radio").map(radio => radio.getAttribute("aria-label"))).toEqual(["Gallery", "List", "Table"])
+  pickOrder("Group by", "Kind")
+  expect(screen.getAllByRole("heading", { level: 2 }).map(node => node.textContent)).toEqual(expect.arrayContaining([expect.stringMatching(/^Apps/), expect.stringMatching(/^Word/)]))
+})
+
+it.each([[["role"], 0], [["role", "crew:ops"], 1], [["grant"], 1], [["owner"], 1], [undefined, 1]])("asks for a Sheet's preview unless only the administrator's role reaches it: %s", (reach, asked) => {
+  state.pages = [wire({ slug: "model", name: "Price model", artifact_kind: "sheet", reach })]
+  renderLibrary()
+  expect(document.querySelectorAll("[data-content-preview]")).toHaveLength(asked)
 })

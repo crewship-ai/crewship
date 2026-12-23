@@ -7,7 +7,7 @@ import { Spinner } from "@/components/ui/spinner"
 import {
   CreateSurface, CreateSurfaceBody, CreateSurfaceFooter, CreateSurfaceHeader,
 } from "@/components/layout/create-surface"
-import { KINDS, type ArtifactKind } from "../kinds"
+import { KINDS, storedKind } from "../kinds"
 import { LevelSelect, SubjectSelect, useSubjects, type Subject } from "./share-controls"
 import {
   entryKey, SharingError, useFolderSettings, useSharingApi, useSharingHuman, useSharingMutation,
@@ -70,7 +70,7 @@ function SettingsForm({ workspaceId, folder, initial, capabilities, onClose }: {
   const [agents, setAgents] = useState<FolderAgentLevel | null>(initial.agents?.level ?? null)
   const agentsSaved = useRef(initial.agents ?? null)
   // Can suggest is offered only for the kinds the server says take a real proposal (#5317 step 5.2: Docs).
-  const suggestKinds = (initial.agents?.suggestKinds ?? []).filter((k): k is ArtifactKind => Object.prototype.hasOwnProperty.call(KINDS, k))
+  const suggestKinds = [...new Set((initial.agents?.suggestKinds ?? []).flatMap(k => storedKind(k) ?? []))]
   const suggestLabel = suggestKinds.map(k => KINDS[k].plural).join(", ")
   // A refused save (409) can come from this form's own entry writes after a partial save (#5343): they move the
   // folder's acl_version too. Read the folder again. When its agents level is still the one this form last saw,
@@ -143,6 +143,7 @@ function SettingsForm({ workspaceId, folder, initial, capabilities, onClose }: {
       </div>
       {peopleError && <p role="status" className="text-muted-foreground">People could not be read; Everyone is still available.</p>}
       {!levels.includes("comment") && <p className="text-muted-foreground">A folder shares Read or Edit. Give Comment on each artifact from Share.</p>}
+      <p className="text-muted-foreground">PDF, CAD and FigCraft files in the folder open only with Edit.</p>
     </section>
 
     {agents !== null && <section aria-labelledby="folder-crew-agents" className="flex flex-col gap-1.5">

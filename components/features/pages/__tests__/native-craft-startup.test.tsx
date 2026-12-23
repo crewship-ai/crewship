@@ -5,12 +5,12 @@ import type {NativeDocumentClient} from '@/lib/mooring/native-document-client'
 import type {NativeEditorPort,NativeEditorPortOptions,NativeStructuredPort} from '@/lib/mooring/native-editor-port'
 import {NativeCraftEditorHost} from '../native-craft-editor-host'
 
-const mock=vi.hoisted(()=>({client:vi.fn(),port:vi.fn(),journal:vi.fn()}))
+const mock=vi.hoisted(()=>({client:vi.fn(),port:vi.fn(),journal:vi.fn(),frames:true}))
 vi.mock('@/lib/mooring/native-document-client',()=>({createNativeDocumentClient:mock.client}))
 vi.mock('@/lib/mooring/native-editor-port',()=>({createNativeEditorPort:mock.port}))
 vi.mock('../native-craft-agent-start',()=>({NativeCraftAgentStart:()=>null}))
 vi.mock('@/lib/mooring/native-draft',async()=>({...await vi.importActual('@/lib/mooring/native-draft'),openNativeDraftJournal:mock.journal}))
-vi.mock('../workbook-editor-host',()=>({editorFrameSupported:()=>true,createEditorFrame:(doc:Document,src:string,onLoad:()=>void)=>{
+vi.mock('../workbook-editor-host',()=>({editorFrameSupported:()=>mock.frames,createEditorFrame:(doc:Document,src:string,onLoad:()=>void)=>{
  const frame=doc.createElement('iframe');frame.srcdoc='';frame.src=src;frame.setAttribute('sandbox','allow-scripts');frame.setAttribute('credentialless','');queueMicrotask(onLoad);return frame
 }}))
 const {createNativeEditorPort}=await vi.importActual<typeof import('@/lib/mooring/native-editor-port')>('@/lib/mooring/native-editor-port')
@@ -69,6 +69,33 @@ beforeEach(()=>{
  })
 })
 afterEach(()=>{cleanup();vi.useRealTimers();vi.unstubAllGlobals();vi.restoreAllMocks();vi.clearAllMocks()})
+
+describe('a browser without isolated frames',()=>{
+ afterEach(()=>{mock.frames=true})
+ it.each(['wordcraft','gridcraft'] as const)('says where %s opens instead of calling the document unsafe',async app=>{
+  mock.frames=false;await mount(app)
+  expect(screen.getByRole('alert')).toHaveTextContent('Sheets and Word documents open in Chrome or Edge on a computer')
+  expect(screen.queryByText(/cannot be opened safely/)).not.toBeInTheDocument()
+  // Nothing was lost: no red status above the sentence that says what to do.
+  expect(screen.queryByText('Not connected')).not.toBeInTheDocument()
+  expect(document.querySelector('iframe')).toBeNull();expect(client.leaseAction).not.toHaveBeenCalled()
+ })
+ it('still gives the Sheet as a file, over a connection of its own',async()=>{
+  mock.frames=false;await mount('gridcraft');const first=client
+  const file=Object.assign(makeClient('gridcraft'),{exportXlsx:vi.fn().mockResolvedValue({blob:new Blob(['PK']),filename:'Plan.xlsx',version:'4'})})
+  mock.client.mockReturnValue(file)
+  const create=vi.spyOn(URL,'createObjectURL').mockReturnValue('blob:plan')
+  // Following the link would leave this page and take the later tests with it.
+  const click=vi.spyOn(HTMLAnchorElement.prototype,'click').mockImplementation(()=>{})
+  fireEvent.click(screen.getByRole('button',{name:'Download as Excel file'}));await tick(0)
+  expect(create).toHaveBeenCalledOnce();expect(click).toHaveBeenCalledOnce();expect(screen.getByText('Downloaded version 4 as .xlsx.')).toBeInTheDocument()
+  expect(file.open).toHaveBeenCalledOnce();expect(file.close).toHaveBeenCalled();expect(file.leaseAction).not.toHaveBeenCalled();expect(first.close).toHaveBeenCalled()
+ })
+ it('offers no file for Word, which has no download',async()=>{
+  mock.frames=false;await mount('wordcraft')
+  expect(screen.queryByRole('button',{name:'Download as Excel file'})).not.toBeInTheDocument()
+ })
+})
 
 describe('native startup budgets with the real capability adapter',()=>{
  it.each(['wordcraft','gridcraft'] as const)('allows each progressing %s import RPC its own bounded deadline',async app=>{

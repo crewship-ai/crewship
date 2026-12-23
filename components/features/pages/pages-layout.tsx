@@ -77,6 +77,7 @@ import {
 import type { PanelState } from "@/components/features/pages/panels/types"
 import { PagesRail } from "@/components/features/pages/pages-rail"
 import { PagesOverview } from "@/components/features/pages/pages-overview"
+import { PageRulesWaiting } from "@/components/features/pages/page-rules-on-hold"
 import { PageView } from "@/components/features/pages/page-view"
 import { PageEditor } from "@/components/features/pages/page-editor"
 import { PageImportDialog } from "@/components/features/pages/page-import-dialog"
@@ -611,7 +612,10 @@ export function PagesLayout({ workspaceId, slug, initialArtifactVersion, now }: 
                 ) : versionedArtifact && detail.page && !detail.loading && !detail.error && !detail.accessDenied ? (
                   <ArtifactProject key={`${workspaceId}:${selectedSlug}:${selectedArtifactVersion ?? "latest"}`} workspaceId={workspaceId} slug={selectedSlug} initialVersion={selectedArtifactVersion} />
                 ) : versionedArtifact ? pageFallback : detail.page && !detail.loading && !detail.error && !detail.accessDenied ? (
-                  <PageApplicationView key={`${workspaceId}:${selectedSlug}`} workspaceId={workspaceId} slug={selectedSlug} page={detail.raw} panels={showPanels} onAvailableChange={setApplicationAvailable} fallback={pageFallback} />
+                  <>
+                    <PageRulesWaiting page={detail.raw} onOpen={() => nav.openEditor()} />
+                    <PageApplicationView key={`${workspaceId}:${selectedSlug}`} workspaceId={workspaceId} slug={selectedSlug} page={detail.raw} panels={showPanels} onAvailableChange={setApplicationAvailable} fallback={pageFallback} />
+                  </>
                 ) : pageFallback}
               </motion.div>
             ) : (

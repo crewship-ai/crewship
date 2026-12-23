@@ -28,12 +28,12 @@ type rerunPlan struct {
 	revision int64
 	runID    string
 	// question is what answer_again sends: the saved message without the
-	// Page block it was saved with. The Page is resolved again (pageSlug).
+	// Page block it was saved with. The Page is resolved again (page).
 	question string
-	// pageSlug is the Page the person's message was sent with. A rerun
+	// page is the Page the person's message was sent with. A rerun
 	// resolves it again, with the access checks of a new send, so the new
-	// answer reads the Page as it is now.
-	pageSlug string
+	// answer reads the Page as it is now. A question keeps its version.
+	page *pageRequest
 }
 
 // messageArtifactRefs is implemented by the artifact reference recorder: it
@@ -121,7 +121,7 @@ func (b *Bridge) planRerun(ctx context.Context, info *ChatInfo, userID, chatID s
 			if !ok || !strings.HasSuffix(user.Content, block) {
 				return nil, unrepeatableTurn(view.Revision)
 			}
-			plan.pageSlug = page.Slug
+			plan.page = &pageRequest{slug: page.Slug, ask: page.Mode == PageModeAsk, version: page.Version}
 			plan.question = strings.TrimSuffix(user.Content, block)
 		}
 	}

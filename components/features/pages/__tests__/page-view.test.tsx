@@ -201,6 +201,48 @@ describe("PageView hosted in the Artifacts frame", () => {
     expect(screen.getByRole("heading", { level: 1 }).className).not.toContain("sr-only")
   })
 
+  const stale = () => {
+    const [status, metric] = WIRE.panels as Exclude<WirePage["panels"], number | null | undefined>
+    const old = { state: "stale", provenance: { producer: "routine/sample", run_id: "crun9", produced_at: "2026-08-09T10:00:00Z" } } as const
+    return toPageView({ ...WIRE, state: "stale", panels: [{ ...status, ...old }, { ...metric, ...old, data: { value: 42, unit: "MB" } }] } as WirePage)
+  }
+
+  it("leaves the state to the frame's header and shows each panel's age once", () => {
+    const { container } = renderPage({ page: stale(), hosted: true })
+    // Said to a screen reader on each panel, never drawn.
+    for (const word of screen.getAllByText("stale", { exact: false })) expect(word.className).toContain("sr-only")
+    for (const panel of container.querySelectorAll("[data-slot=panel]")) expect(panel.textContent?.match(/3 d 2 h old/g)).toHaveLength(1)
+    expect(container.querySelector("div[data-slot=panel]")).toBeNull()
+  })
+
+  it("keeps old values in full colour, and fades them only on a card", () => {
+    const { container } = renderPage({ page: stale(), hosted: true })
+    expect(container.querySelectorAll("[data-basis=measured]").length).toBeGreaterThan(0)
+    expect(container.querySelector(".opacity-60")).toBeNull()
+    cleanup()
+    expect(renderPage({ page: stale() }).container.querySelector(".opacity-60")).not.toBeNull()
+  })
+
+  it("keeps the producer and its run one press away", () => {
+    const { container } = renderPage({ page: stale(), hosted: true })
+    const source = container.querySelector("details[data-slot=panel-provenance]") as HTMLDetailsElement
+    expect(source.open).toBe(false)
+    expect(source.querySelector("p")?.textContent).toBe("routine/samplecrun9")
+  })
+
+  it("keeps the badge of a row that is not fine", () => {
+    const [status] = WIRE.panels as Exclude<WirePage["panels"], number | null | undefined>
+    renderPage({ hosted: true, page: toPageView({ ...WIRE, panels: [{ ...status, data: { items: [{ name: "api", state: "ok", label: "200" }, { name: "db", state: "critical", label: "down" }] } }] } as WirePage) })
+    expect(screen.getByText("ok").className).toContain("sr-only")
+    expect(screen.getByText("critical").className).not.toContain("sr-only")
+  })
+
+  it("draws the same panels as cards, with their state, outside the frame", () => {
+    const { container } = renderPage({ page: stale() })
+    expect(container.querySelectorAll("div[data-slot=panel]")).toHaveLength(2)
+    expect(screen.getAllByText("stale")).toHaveLength(2)
+  })
+
   it("still draws the breadcrumb on its own", () => {
     renderPage()
     expect(screen.getByRole("button", { name: /Back to pages/ })).toBeTruthy()

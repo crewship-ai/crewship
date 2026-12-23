@@ -232,15 +232,21 @@ func craftVersion(cmd *cobra.Command, args []string) error {
 	return craftEmit(cmd, meta, token)
 }
 
-// craftCalculation reads the state of a Sheet's formula results and, with a
-// flag, answers for the version it just read.
+// craftCalculation reads the state of a Sheet's formula results and, with
+// --retry, asks to calculate the version it just read again. A digitally signed
+// one is calculated with --calculate-signed. A decision to go on
+// without them belongs to one editor, so craft connect takes it.
 func craftCalculation(cmd *cobra.Command, args []string) error {
+	retry, _ := cmd.Flags().GetBool("retry")
+	signed, _ := cmd.Flags().GetBool("calculate-signed")
 	action := ""
-	if retry, _ := cmd.Flags().GetBool("retry"); retry {
+	switch {
+	case retry && signed:
+		return cli.WithExitCode(fmt.Errorf("use --retry or --calculate-signed, not both"), cli.ExitValidation)
+	case retry:
 		action = "retry"
-	}
-	if anyway, _ := cmd.Flags().GetBool("edit-anyway"); anyway {
-		action = "edit_anyway"
+	case signed:
+		action = "calculate_signed"
 	}
 	c, token, err := craftReadOnlyAdmission(cmd, args[0])
 	if err != nil {

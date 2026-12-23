@@ -15,7 +15,7 @@ import { ArtifactViewerProvider, type ArtifactViewerTarget } from "@/components/
 import { ArtifactViewerPanel, type ArtifactViewerParts } from "@/components/features/chat/artifact-context/viewer/artifact-viewer-panel"
 import { ArtifactSlot, ArtifactTool, ArtifactToolSeparator, useArtifactFrame } from "../../frame"
 import { slidesFrameStatus } from "../slides/slides-status"
-import { ProjectDrawer, VersionMenu } from "../project-parts"
+import { ProjectDrawer, shareState, VersionMenu } from "../project-parts"
 import type { KindFrameReport } from "./design-detail"
 import { LibraryPublishControl } from "./library-publication"
 
@@ -113,12 +113,13 @@ export function previewHeight(html: string): number {
 export function DesignLibraryProjectView({ parts, onFrame }: { parts: ArtifactViewerParts; onFrame: (report: KindFrameReport) => void }) {
   const { data, version } = parts
   const status = slidesFrameStatus({ ready: true, canWrite: parts.canWrite, shown: version.shown, latest: version.latest, refreshFailed: false })
-  const key = JSON.stringify([status, parts.canWrite])
+  const share = shareState(parts)
+  const key = JSON.stringify([status, parts.canWrite, version.shown, version.shared, share])
   const report = React.useRef(onFrame); report.current = onFrame
   // eslint-disable-next-line react-hooks/exhaustive-deps -- the key holds everything reported
-  React.useEffect(() => { report.current({ canEdit: parts.canWrite, status, kind: LIBRARY_KIND }) }, [key])
+  React.useEffect(() => { report.current({ canEdit: parts.canWrite, status, version: version.shown, kind: LIBRARY_KIND, share, sharedVersion: version.shared }) }, [key])
   const system = React.useMemo(() => parseDesignSystem(data.manifest.files), [data])
-  const notices = <div className="grid gap-2 px-3 pt-16 empty:hidden md:px-6">{parts.banners}</div>
+  const notices = <div className="grid gap-2 px-3 pt-16 empty:hidden md:px-6">{parts.banners}<p role="status" aria-live="polite" className="text-xs text-muted-foreground empty:hidden">{parts.notice}</p></div>
   if (!system) return <>{notices}<p role="alert" className="p-6 pt-16 text-sm">{unreadable(designSystemSchemaVersion(data.manifest.files))}</p><ProjectDrawer parts={parts} /></>
   const source = data.manifest.files.find(file => file.path === DESIGN_SYSTEM_FILE)?.content ?? ""
   return <>

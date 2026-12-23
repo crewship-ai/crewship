@@ -9,7 +9,7 @@ import { useUnsavedNavigationGuard } from "@/hooks/use-unsaved-navigation-guard"
 import { ArtifactNativeEditor } from "@/components/features/artifacts-library/native-editor"
 import type { NativeCraftHandBack, NativeCraftHostStatus } from "@/components/features/pages/native-craft-editor-host"
 import { artifactsItemHref } from "../artifacts-href"
-import { confirmLeaveUnsavedSheet } from "./confirm-unsaved-sheet"
+import { confirmLeaveUnsavedSheet, confirmShareUncalculated } from "./confirm-unsaved-sheet"
 import type { SheetChatFile } from "./sheet-panel-context"
 import { announceChatAttachments } from "@/lib/crew-files/live-events"
 import { shareChatDocument } from "@/lib/crew-files/chat-document"
@@ -149,9 +149,9 @@ export function SheetSidePanel({ workspaceId, pageId, hidden, expanded, onExpand
     if (!chatFile || sharing) return
     setSharing(true); setShareError(null)
     try {
-      const shared = await shareChatDocument({ workspaceId, agentId: chatFile.agentId, chatId: chatFile.chatId, attachmentId: chatFile.attachmentId })
+      const shared = await shareChatDocument({ workspaceId, agentId: chatFile.agentId, chatId: chatFile.chatId, attachmentId: chatFile.attachmentId, confirm: confirmShareUncalculated })
       if ("pageId" in shared) navigate(artifactsItemHref(workspaceId, shared.pageId))
-      else setShareError(shared.error)
+      else setShareError(shared.error || null)
     } finally { setSharing(false) }
   }
   const realtime=Boolean(realtimeChatId)

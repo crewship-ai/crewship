@@ -268,7 +268,7 @@ func (m *craftNativeAgentManager) serveToolCall(w http.ResponseWriter, r *http.R
 	store := mooring.NewNativeStore(m.human.pages.db, cfg)
 	switch input.Operation {
 	case "acquire", "read", "apply", "propose":
-		if _, err = m.sheetGate(bound.Context(), e); err != nil {
+		if _, err = m.sheetGate(bound.Context(), e, input.Operation != "read"); err != nil {
 			craftNativeDocumentError(w, err)
 			return
 		}
@@ -365,11 +365,14 @@ func (m *craftNativeAgentManager) serveToolCall(w http.ResponseWriter, r *http.R
 			}
 		}
 		if err != nil {
+			var kept *craftSheetKeptCells
 			captureSheetApplyFailure(applyCtx, e, input, err)
 			if errors.Is(err, errCraftNativeAgentProposalRequired) {
 				craftNativeAgentMandateError(w, err)
 			} else if errors.Is(err, errCraftNativeConsentStale) {
 				replyChatSheetRefusal(w, http.StatusConflict, CraftSheetReasonConsentStale)
+			} else if errors.As(err, &kept) {
+				kept.reply(w)
 			} else if errors.Is(err, ErrCraftNativeSheetBusy) {
 				replyNativeSheetBusy(w)
 			} else if e.tool.uncertain {
@@ -610,6 +613,7 @@ func (m *craftNativeAgentManager) applyTool(ctx context.Context, e *craftNativeA
 	if strictBase && state.LatestVersion != base {
 		return zero, artifacts.ErrVersionConflict
 	}
+	seen := base
 	if e.chat != nil {
 		consented := e.chat.consentBase()
 		moved, err := m.chatRunConsentMoved(ctx, e, consented, state.LatestVersion)
@@ -622,7 +626,8 @@ func (m *craftNativeAgentManager) applyTool(ctx context.Context, e *craftNativeA
 		if !strictBase && store.Workbook() && base >= consented {
 			// The authorized intervening writes are human edits from this
 			// chat. Run the original cell operations on the current head and
-			// capture the inverse from that same head.
+			// capture the inverse from that same head, unless they reach a cell
+			// the person changed since the agent read it (keptCells).
 			base = state.LatestVersion
 		}
 	}
@@ -706,6 +711,14 @@ func (m *craftNativeAgentManager) applyTool(ctx context.Context, e *craftNativeA
 		if err != nil {
 			forgetNativeAgentAttempt(e, input.RequestID, attempt)
 			return zero, err
+		}
+		if seen < base {
+			// The save below is made on base alone, so a change by the person
+			// after this comparison refuses it and the comparison runs again.
+			if err = m.keptCells(active, e, store, seen, base, native, ops); err != nil {
+				forgetNativeAgentAttempt(e, input.RequestID, attempt)
+				return zero, err
+			}
 		}
 		started = time.Now()
 		var complete bool

@@ -3,6 +3,7 @@ package api
 import (
 	"archive/zip"
 	"bytes"
+	"cmp"
 	"compress/gzip"
 	"context"
 	"crypto/sha256"
@@ -71,6 +72,7 @@ type workbookRig struct {
 	touched  *string // X-Craft-Touched of the next save, when set
 	// X-Craft-Touched-Base of the next save, when set
 	touchedBase string
+	generation  string // of the lease the next save names; "" is the first
 }
 
 // workbookDocumentsFixture: a gridcraft page that keeps workbook files, version 1 the uploaded
@@ -133,7 +135,7 @@ func (rig *workbookRig) save(body []byte, base, hash string) *httptest.ResponseR
 func (rig *workbookRig) saveAttempt(body []byte, base, hash, revision, attempt string) *httptest.ResponseRecorder {
 	snapshot := craftNativeSnapshotBody{
 		WorkspaceID: rig.ws, PageID: "native-page", ApplicationID: "gridcraft",
-		EnginePin: rig.pin, SessionID: rig.session, Generation: "1", BaseVersion: base,
+		EnginePin: rig.pin, SessionID: rig.session, Generation: cmp.Or(rig.generation, "1"), BaseVersion: base,
 		EditorRevision: revision, ContentHash: hash, Bytes: body, AttemptID: attempt,
 	}
 	r := httptest.NewRequest(http.MethodPost, "/api/v1/pages/native-page/craft/document/save", workbookSnapshotReader(snapshot)).WithContext(rig.ctx)
@@ -278,6 +280,36 @@ func TestWorkbookSheetExportIsTheStoredFile(t *testing.T) {
 	rows := auditRowsOf(t, rig.d.human.pages.db, auditActionCraftSheetExported, "native-page")
 	if len(rows) != 1 || rows[0].meta["format"] != "xlsm" {
 		t.Fatalf("expected a single XLSM export audit, got %+v", rows)
+	}
+}
+
+// The uploaded file can be downloaded after later saves while the version history is off, as it is
+// by default; the other versions stay behind it, and rights are checked as for every read.
+func TestWorkbookSheetOriginalDownloadsWithoutHistory(t *testing.T) {
+	rig := workbookDocumentsFixture(t)
+	edited := craftTestWorkbook(t, "xlsm", "edited")
+	if w := rig.save(edited, "1", workbookHash(edited)); w.Code != 200 {
+		t.Fatalf("save %d %s", w.Code, w.Body)
+	}
+	export := func(token, query string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(http.MethodGet, "/api/v1/pages/native-page/craft/document/export.xlsx"+query, nil).WithContext(rig.ctx)
+		r.SetPathValue("slug", "native-page")
+		r.Header.Set("X-Craft-Session", token)
+		w := httptest.NewRecorder()
+		rig.d.exportXLSX(w, r)
+		return w
+	}
+	if w := export(rig.token, "?version=1"); w.Code != 200 || !bytes.Equal(w.Body.Bytes(), rig.original) || w.Header().Get("X-Craft-Version") != "1" {
+		t.Fatalf("original: %d %v", w.Code, w.Header())
+	}
+	if w := export(rig.token, ""); w.Code != 200 || !bytes.Equal(w.Body.Bytes(), edited) {
+		t.Fatalf("head: %d", w.Code)
+	}
+	if w := export(rig.token, "?version=2"); w.Code != 404 {
+		t.Fatalf("another version: %d %s", w.Code, w.Body)
+	}
+	if w := export("", "?version=1"); w.Code != 403 {
+		t.Fatalf("without an admission: %d %s", w.Code, w.Body)
 	}
 }
 

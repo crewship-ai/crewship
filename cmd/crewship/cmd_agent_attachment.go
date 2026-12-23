@@ -264,6 +264,7 @@ printed. To get a workbook, document, PDF or any other file whole, use
 			Encoding    string `json:"encoding" yaml:"encoding"`
 			Content     string `json:"content" yaml:"content"`
 			Truncated   bool   `json:"truncated" yaml:"truncated"`
+			Warning     string `json:"warning" yaml:"warning"`
 		}
 		if asJSON, _ := cmd.Flags().GetBool("json"); asJSON {
 			var raw map[string]any
@@ -277,6 +278,7 @@ printed. To get a workbook, document, PDF or any other file whole, use
 		if err := cli.ReadJSON(resp, &att); err != nil {
 			return err
 		}
+		warnAgentAttachment(cmd.ErrOrStderr(), att.Warning)
 		// A prefix of a binary file is not a smaller copy of it: a workbook,
 		// a document or a PDF keeps its index at the END, so the first part
 		// decodes into a file nothing can open. Printing it and exiting 0
@@ -348,6 +350,9 @@ such a pipeline with "set -o pipefail" and discard its output on failure.`,
 		defer resp.Body.Close()
 		if err := cli.CheckError(resp); err != nil {
 			return err
+		}
+		if warning, err := url.PathUnescape(resp.Header.Get("X-Crewship-Attachment-Warning")); err == nil {
+			warnAgentAttachment(cmd.ErrOrStderr(), warning)
 		}
 		size, err := strconv.ParseInt(resp.Header.Get("X-Crewship-Attachment-Size"), 10, 64)
 		wantSHA := strings.ToLower(resp.Header.Get("X-Crewship-Attachment-Sha256"))
@@ -471,6 +476,13 @@ func publishAttachmentFile(tmp, target string, force bool) error {
 		return fmt.Errorf("could not place the file at %s without replacing anything (%v); nothing was saved", target, err)
 	}
 	return nil
+}
+
+// warnAgentAttachment says what the server says about the results in a Sheet.
+func warnAgentAttachment(errOut io.Writer, warning string) {
+	if warning != "" {
+		fmt.Fprintln(errOut, "warning: "+sanitizeTerminal(warning))
+	}
 }
 
 // writeAgentAttachment prints the content to out and one line of metadata to

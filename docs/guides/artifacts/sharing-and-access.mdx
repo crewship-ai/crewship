@@ -134,15 +134,20 @@ People get one of three levels. Each level includes the ones before it.
 |---|---|---|
 | **Read** | `read` | Open the shared version. |
 | **Comment** | `comment` | Open the shared version and leave comments for the agent. Cannot change content, versions or sharing. |
-| **Edit** | `write` | Open the latest version and publish new versions. |
+| **Edit** | `write` | Open the latest and the shared version, and publish new versions. |
 
 Some limits always apply, whatever the level:
 
+- **PDF, CAD and FigCraft** files open only with **Edit**: they have no published
+  version for Read or Comment. **Share** offers only Edit for them, and marks Read
+  or Comment given earlier. Workspace owners and admins open them anyway.
+- A native **Word** or **Sheet** shows Read and Comment nothing until its owner
+  publishes a version. **Share** says what readers see now.
 - People with Read or Comment see only the **shared version**. Later versions
   stay hidden until the owner shares them. Workspace owners and admins are the
   exception: they read every version, audited.
-- People with Edit work on the **latest version**. They cannot see the older
-  history, restore an older version or choose the shared version. Only the
+- People with Edit work on the **latest version** and can also open the shared
+  one, for example from a link to it. They cannot see the older history, restore an older version or choose the shared version. Only the
   owner can do those.
 - Only the owner, or a workspace owner or admin, can change who has access.
   Only the owner can share a version. Other people opening the Access tab see
@@ -163,7 +168,7 @@ Some limits always apply, whatever the level:
 
 The shared version is the one everyone except you and your editors sees.
 The steps below are for project artifacts. In a native Word or Sheet document,
-the owner uses **Publikovat náhled** while holding the editor; the button is not
+the owner uses **…** › **Publish preview** while editing; the button is not
 offered to anyone else, and `crewship craft connect` refuses `share` for them.
 In a Design, the **Share** button in **History** appears only for its owner.
 

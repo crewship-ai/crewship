@@ -136,6 +136,7 @@ func chatVersionSchemaCatalog() (map[string]DomainSchema, map[string]any) {
 			SuccessHeaders: map[string]any{
 				"X-Crewship-Attachment-Source":  map[string]any{"description": "Where the bytes come from: the upload, or the latest saved version of the file's Craft document.", "schema": map[string]any{"type": "string", "enum": []string{"upload", "document"}}},
 				"X-Crewship-Attachment-Version": map[string]any{"description": "The document version served, when the source is document.", "schema": map[string]any{"type": "string", "pattern": "^[0-9]+$"}},
+				"X-Craft-Calculation":           map[string]any{"description": "For a file opened as a Sheet: whether its formula results can be used; unchecked when that could not be found out. Absent for other files, and for an upload whose results are not in doubt.", "schema": map[string]any{"type": "string", "enum": []string{"current", "unchecked", "pending", "incomplete", "failed"}}},
 			},
 		},
 		"GET /api/v1/chats/{chatId}/artifacts-audience": {

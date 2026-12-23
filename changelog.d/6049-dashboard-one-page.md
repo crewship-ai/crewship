@@ -1,0 +1,1 @@
+- **An App with data panels reads as one page.** In Artifacts its panels have no frames, the numbers lead, and the header says once whether the data is current, stale or missing. Each panel shows when it was last updated.

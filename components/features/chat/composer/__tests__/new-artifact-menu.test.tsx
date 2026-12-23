@@ -39,7 +39,7 @@ describe("composer + › New artifact", () => {
   it("offers only Word today and sends its starter with explicit document consent", async () => {
     render(<ChatComposer {...props} />)
     fireEvent.click(screen.getByRole("button", { name: "New artifact" }))
-    expect(screen.queryByText("Project")).toBeNull()
+    expect(screen.queryByText("App")).toBeNull()
     fireEvent.click(await screen.findByRole("button", { name: /A partner brief from this chat/ }))
     const textarea = screen.getByRole("textbox")
     expect(textarea).toHaveValue("A partner brief from this chat")
@@ -65,21 +65,21 @@ describe("composer + › New artifact", () => {
     expect(screen.queryByRole("button", { name: "Create document" })).toBeNull()
     fireEvent.click(screen.getByRole("button", { name: "New artifact" }))
     fireEvent.click(await screen.findByRole("button", { name: /A three-screen pricing site/ }))
-    expect(screen.getByRole("button", { name: "Remove New Project" })).toBeInTheDocument()
+    expect(screen.getByRole("button", { name: "Remove New App" })).toBeInTheDocument()
     expect(screen.getByText("Private project · Sharing requires your approval")).toBeInTheDocument()
     fireEvent.submit(screen.getByRole("textbox").closest("form")!)
     await waitFor(() => expect(send).toHaveBeenCalledTimes(1))
     expect(send.mock.calls[0][0]).toContain("A three-screen pricing site")
     expect(send.mock.calls[0][1]).toEqual({ artifact_project_intent: { submission_id: expect.any(String) } })
     // Consent covers one message: the chip is gone after sending.
-    await waitFor(() => expect(screen.queryByRole("button", { name: "Remove New Project" })).toBeNull())
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Remove New App" })).toBeNull())
   })
 
   it("removing the chip withdraws consent", async () => {
     render(<ChatComposer {...props} artifactCreationEnabled />)
     fireEvent.click(screen.getByRole("button", { name: "New artifact" }))
     fireEvent.click(await screen.findByRole("button", { name: /A three-screen pricing site/ }))
-    fireEvent.click(screen.getByRole("button", { name: "Remove New Project" }))
+    fireEvent.click(screen.getByRole("button", { name: "Remove New App" }))
     fireEvent.submit(screen.getByRole("textbox").closest("form")!)
     await waitFor(() => expect(send).toHaveBeenCalledTimes(1))
     expect(send.mock.calls[0][1]).toBeUndefined()

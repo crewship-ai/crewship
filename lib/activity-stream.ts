@@ -312,6 +312,9 @@ export const ACTIVITY_SOURCES: ActivitySourceMeta[] = [
       "page.public_view",
       "page.webhook_issued",
       "page.webhook_revoked",
+      "page.rule_held",
+      "page.rule_approved",
+      "page.agent_call_refused",
       "page.owner_transferred",
       // Workspace plumbing with no facet of its own.
       "onboarding.proposal_applied",

@@ -38,6 +38,21 @@ selectable element an explicit, prefixed ID such as `artifact-hero-heading`.
 - User profiles, presence, model calls, connectors, uploads, downloads and
   in-page comments are not offered to Apps. Do not imitate them.
 
+## Page layout
+
+The App is the whole page. Crewship shows `index.html` edge to edge and adds
+no margin, font, menu or header inside it.
+
+- Set `body { margin: 0 }` and give sections their own padding. Backgrounds
+  reach every edge; make it work from 360 px wide and in full screen.
+- An App with several screens needs its own navigation in its own style: the
+  same links on every screen, with the current one marked. Do not rely on a
+  page picker outside the App.
+- Do not draw Crewship controls: no version, Share, Comment, Edit or full
+  screen buttons, no Crewship sidebar, top bar or logo, unless the person asks
+  for a mock-up of Crewship itself.
+- Follow the look the person asks for, not the look of Crewship.
+
 ## Photos and documents
 
 Attach binary files to the version; never embed them as base64 or link to

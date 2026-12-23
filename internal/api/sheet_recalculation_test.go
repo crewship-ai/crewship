@@ -16,6 +16,7 @@ import (
 )
 
 type recalculationRig struct {
+	result float64 // what the engine calculates
 	*pagesTransferRig
 	ctx   context.Context
 	d     *craftNativeDocumentsHTTP
@@ -38,7 +39,7 @@ func newRecalculationRig(t *testing.T) *recalculationRig {
 	d := newCraftNativeDocumentsHTTP(h, map[string]craftNativeApplication{"gridcraft": {Store: mooring.NativeStoreConfig{
 		Application: "gridcraft", EngineRevision: revision, EngineSHA256: engine, EditorBundle: bundle, Format: mooring.NativeFormatWorkbook, Validate: craftWorkbookValidate}}})
 	d.profiles["gridcraft"] = CraftNativeDocumentProfile{Application: "gridcraft", Workbook: true}
-	rig := &recalculationRig{pagesTransferRig: f, ctx: ctx, d: d, scope: mooring.EditLeaseScope{WorkspaceID: f.wsID, ArtifactID: "native-page"}}
+	rig := &recalculationRig{result: 42, pagesTransferRig: f, ctx: ctx, d: d, scope: mooring.EditLeaseScope{WorkspaceID: f.wsID, ArtifactID: "native-page"}}
 	rig.p = newSheetRecalculations(d, f.db, newTestLogger(), func(ctx context.Context, _ CraftNativeDocumentProfile, file []byte, _ sheetresults.Report) ([]byte, sheetresults.Written, error) {
 		rig.calls++
 		if rig.during != nil {
@@ -47,7 +48,7 @@ func newRecalculationRig(t *testing.T) *recalculationRig {
 			}
 		}
 		return sheetresults.Write(file, func(_, ref string) (sheetresults.Value, bool) {
-			return sheetresults.Value{Kind: sheetresults.Number, Number: 42}, !rig.kept && ref != rig.unknown
+			return sheetresults.Value{Kind: sheetresults.Number, Number: rig.result}, !rig.kept && ref != rig.unknown
 		})
 	})
 	d.recalculations, h.recalculations = rig.p, rig.p
@@ -192,7 +193,7 @@ func TestSheetRecalculationSavesResultsAsASystemVersion(t *testing.T) {
 			if err := rig.db.QueryRow(`SELECT user_id,metadata FROM audit_logs WHERE action='artifact.sheet_saved' AND entity_id='native-page'`).Scan(&user, &meta); err != nil || user.Valid || !strings.Contains(meta, `"source":"recalculation"`) {
 				t.Fatalf("audit: %v %s %v", user, meta, err)
 			}
-			// Nothing is left to do, and the replaced file is forgotten.
+			// Nothing is left to do. The replaced file stays known for the history.
 			rig.p.request(rig.scope)
 			rig.work(t)
 			if err := rig.p.sweep(t.Context()); err != nil {
@@ -200,7 +201,7 @@ func TestSheetRecalculationSavesResultsAsASystemVersion(t *testing.T) {
 			}
 			rig.expect(t, 2, "current", "")
 			var rows int
-			if err := rig.db.QueryRow(`SELECT count(*) FROM sheet_recalculations`).Scan(&rows); err != nil || rows != 1 || rig.calls != 1 {
+			if err := rig.db.QueryRow(`SELECT count(*) FROM sheet_recalculations`).Scan(&rows); err != nil || rows != 2 || rig.calls != 1 {
 				t.Fatalf("%d rows, %d calculations, %v", rows, rig.calls, err)
 			}
 		})

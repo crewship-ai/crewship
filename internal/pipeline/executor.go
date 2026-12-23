@@ -1201,6 +1201,8 @@ type RunInput struct {
 	// of the run API, so they alone never let a schedule's creator vouch for
 	// a run's artifact access (#5339). Nested runs do not inherit it.
 	ArtifactScheduleID string
+	// inScheduleFire marks a run nested in the host's own schedule fire.
+	inScheduleFire bool
 	// DueAt is the cron occurrence this run is being fired FOR — set by the
 	// scheduler (fireSingleOccurrence) and by nothing else, so the
 	// persisted run can answer "how late did this fire" (§19.3 scheduled
@@ -2311,6 +2313,7 @@ func (e *Executor) runAgentStep(
 			AuthorAgentID:       in.AuthorAgentID,
 			TriggeredByID:       in.TriggeredByID,
 			ArtifactScheduleID:  in.ArtifactScheduleID,
+			StartedByUserID:     in.startedByUser(),
 		}
 		res, err := e.runRunnerWithTransientRetry(ctx, req, step, emit)
 		totalCost += res.CostUSD
@@ -2665,6 +2668,7 @@ func buildNestedRunInput(parent RunInput, target *Pipeline, dsl *DSL, nestedInpu
 		TierOverride:          parent.TierOverride,   // 3.7 — propagate the batch/eval tier override
 		TriggeredVia:          TriggeredViaCallPipeline,
 		TriggeredByID:         parentRunID, // 3.8 — parentage for RunTree (once child rows persist)
+		inScheduleFire:        parent.inScheduleFire || parent.ArtifactScheduleID != "",
 		Inputs:                nestedInputs,
 		Mode:                  parent.Mode,
 		ChainDepth:            chainDepth,
@@ -2674,6 +2678,18 @@ func buildNestedRunInput(parent RunInput, target *Pipeline, dsl *DSL, nestedInpu
 		pipeline:              target,
 		dsl:                   dsl,
 	}
+}
+
+// startedByUser is the person whose own start this run is, also through nested
+// routines, deferral and resume. Only a fire the host itself vouches for as a
+// schedule's is nobody's own start: it runs the schedule's stored inputs, also
+// when a person pressed "run now". TriggeredVia is not asked, because a caller
+// of the run API can claim "schedule" and send inputs of their own.
+func (in RunInput) startedByUser() string {
+	if in.ArtifactScheduleID != "" || in.inScheduleFire {
+		return ""
+	}
+	return in.InvokingUserID
 }
 
 // chainOrigin resolves what started the chain this run belongs to: the

@@ -8,8 +8,8 @@ vi.mock("@/components/features/artifacts-library/native-editor", () => ({
   ArtifactNativeEditor: (props: { onStatus?: (s: NativeCraftHostStatus) => void } & Record<string, unknown>) => { m.report = props.onStatus ?? (() => {}); m.props = props; return <div data-testid="editor" /> },
 }))
 vi.mock("@/hooks/use-pages", () => ({ usePage: () => ({ page: undefined }) }))
-const ask = vi.hoisted(() => ({ confirm: vi.fn<() => Promise<boolean>>(), guard: undefined as undefined | (() => Promise<boolean>), guarded: false }))
-vi.mock("../confirm-unsaved-sheet", () => ({ confirmLeaveUnsavedSheet: () => ask.confirm() }))
+const ask = vi.hoisted(() => ({ confirm: vi.fn<() => Promise<boolean>>(), share: vi.fn<(message: string) => Promise<boolean>>(), guard: undefined as undefined | (() => Promise<boolean>), guarded: false }))
+vi.mock("../confirm-unsaved-sheet", () => ({ confirmLeaveUnsavedSheet: () => ask.confirm(), confirmShareUncalculated: ask.share }))
 // Leaving the chat goes through the navigation guard: what it is asked is kept here.
 vi.mock("@/hooks/use-unsaved-navigation-guard", () => ({ useUnsavedNavigationGuard: (enabled: boolean, _message: string, prepare?: () => Promise<boolean>) => { ask.guarded = enabled; ask.guard = prepare } }))
 vi.mock("@/lib/crew-files/chat-document", async importOriginal => ({ ...await importOriginal<typeof import("@/lib/crew-files/chat-document")>(), shareChatDocument: m.share }))
@@ -160,6 +160,6 @@ describe("a realtime Sheet opened from the chat's Files (P2a)", () => {
     const navigate = renderPanel()
     fireEvent.click(screen.getByRole("button", { name: /Share as artifact/ }))
     await waitFor(() => expect(navigate).toHaveBeenCalledOnce())
-    expect(m.share).toHaveBeenCalledWith({ workspaceId: "ws1", agentId: "agent-1", chatId: "chat-1", attachmentId: "att-1" })
+    expect(m.share).toHaveBeenCalledWith({ workspaceId: "ws1", agentId: "agent-1", chatId: "chat-1", attachmentId: "att-1", confirm: ask.share })
   })
 })

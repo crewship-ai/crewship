@@ -42,7 +42,7 @@ it("shows a draft project with its kind label and a version badge", () => {
   renderCard(<ArtifactChatCard slug="onboarding" fallbackName="ignored" />)
   expect(screen.getByText("Onboarding flow")).toBeTruthy()
   expect(screen.getByText("v2").className).toContain("font-mono")
-  expect(screen.getByTestId("artifact-card-kind").textContent).toBe("ProjectDraft")
+  expect(screen.getByTestId("artifact-card-kind").textContent).toBe("AppDraft")
   expect(screen.getByText("Draft")).toBeTruthy()
   expect(screen.queryByText(/^Shared/)).toBeNull()
 })
@@ -54,12 +54,13 @@ it("shows Shared with its version when the latest version is the shared one", ()
   expect(screen.queryByText("Draft")).toBeNull()
 })
 
-it("draws the kind tile in the registry colour of the kind, like the library", () => {
+it("draws the kind in its registry colour, with the same drawing as the library", () => {
   h.result = query({ data: snapshot() })
   const { container } = renderCard(<ArtifactChatCard slug="onboarding" />)
   const tile = container.querySelector("[data-kind]")!
   expect(tile.getAttribute("data-kind")).toBe("project")
-  expect(tile.className).toContain(KIND_ACCENT.project.fg)
+  const art = tile.querySelector<HTMLElement>("[data-kind-art=app]")!
+  expect(art.style.getPropertyValue("--kind")).toBe(KIND_ACCENT.project.tint)
 })
 
 it("states use the kit status pill: Draft muted, Shared vN success", () => {
@@ -149,16 +150,16 @@ it("refetches when the step reports a newer version than the cached snapshot", (
 
 
 it.each([
-  ["valid", "Dashboard"],
-  ["ordinary", "Project"],
-  ["invalid", "Project"],
+  ["valid", "App"],
+  ["ordinary", "App"],
+  ["invalid", "App"],
 ] as const)("labels the actual authorized manifest with %s files", (kind, label) => {
   const data = snapshot({ name: "Dashboard from tool text" })
   if (kind !== "ordinary") data.manifest.files.push({ path: "dashboard.json", media_type: "application/json", content: kind === "valid" ? '{"schema_version":1,"collections":["sales"]}' : '{}' })
   h.result = query({ data })
   const { container } = renderCard(<ArtifactChatCard slug="onboarding" fallbackName="Dashboard" />)
   expect(screen.getByTestId("artifact-card-kind").textContent).toBe(`${label}Draft`)
-  expect(container.querySelector("[data-kind]")!.getAttribute("data-kind")).toBe(label.toLowerCase())
+  expect(container.querySelector("[data-kind]")!.getAttribute("data-kind")).toBe(kind === "valid" ? "dashboard" : "project")
 })
 
 it.each([["slides", "Slides"], [undefined, "Artifact"]] as const)("labels Slides only from selected typed metadata (%s)", (kind, label) => {

@@ -786,6 +786,7 @@ func (o *Orchestrator) runAgent(ctx context.Context, req AgentRunRequest, handle
 	}
 	execCtx, cancel := context.WithTimeoutCause(ctx, timeout, errAgentDeadline)
 	defer cancel()
+	o.recordRunEnd(execCtx, req)
 
 	cIDShort := shortID(req.ContainerID)
 

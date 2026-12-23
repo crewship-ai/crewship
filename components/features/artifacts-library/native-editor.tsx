@@ -8,9 +8,11 @@ import { apiFetch } from "@/lib/api-fetch"
 import { verifyNativeReadLoss } from "@/lib/mooring/native-read-loss"
 import { appOffText, nativeAppOff } from "@/lib/mooring/native-app-off"
 import { NativeCraftEditorHost, type NativeCraftHandBack, type NativeCraftHostStatus, type NativeLeaveOutcome } from "@/components/features/pages/native-craft-editor-host"
+import type { PlaceLease } from "@/components/features/pages/native-craft-lease-bar"
 import { NativeCraftPreview } from "@/components/features/pages/native-craft-preview"
 import { FileCraftEditorHost } from "@/components/features/pages/file-craft-editor-host"
-import { isCraftFileApp } from "@/lib/mooring/craft-apps"
+import { FileNeedsEdit } from "@/components/features/pages/file-needs-edit"
+import { craftApp, isCraftFileApp } from "@/lib/mooring/craft-apps"
 import { NativeCraftReaderHistory } from "@/components/features/pages/native-craft-reader-history"
 import { ArtifactAgentMode, ArtifactDrawerSection, useArtifactFrame } from "./frame"
 
@@ -44,9 +46,11 @@ type State = "loading" | "enabled" | "preview" | "readonly" | "off" | "disabled"
  */
 export type NativeAvailability = Exclude<State, "off">
 
-export function ArtifactNativeEditor({ workspaceId, pageId, fallback, onStatus, onSaved, onAvailability, placeLease, editorHidden, historyPresence, handBackRef, prepareLeaveRef, leaveRef, toolbar, historyHref, realtimeChatId, agentName, agentActive, fileName, revision }: { workspaceId: string; pageId: string; fallback: ReactNode
+export function ArtifactNativeEditor({ workspaceId, pageId, fallback, onStatus, onSaved, onAvailability, placeLease, editorHidden, historyPresence, handBackRef, prepareLeaveRef, leaveRef, toolbar, historyHref, realtimeChatId, agentName, agentActive, fileName, revision, application }: { workspaceId: string; pageId: string; fallback: ReactNode
   /** The file's own name (a chat attachment), shown by the editor when the stored document carries none. */
   fileName?: string
+  /** The document's Craft application as the library lists it: the availability answer leaves it out for a person with Comment. */
+  application?: string
   /** From presence: a newer version is there, so a read-only preview reads it now. */
   revision?: string
   /** The chat's agent, as a realtime Sheet's conflict notice names it. */
@@ -59,7 +63,7 @@ export function ArtifactNativeEditor({ workspaceId, pageId, fallback, onStatus, 
   /** The version history link in that bar's menu. */
   historyHref?: string
   /** Where the lock controls render: the frame's status popover. */
-  placeLease?: (controls: ReactNode) => ReactNode
+  placeLease?: PlaceLease
   /** The body shows a reflowed read-only view instead of the editor surface (Word on a phone). */
   editorHidden?: boolean
   /** Rendered inside the History tab while it exists, so the body knows it can open it. */
@@ -118,6 +122,8 @@ export function ArtifactNativeEditor({ workspaceId, pageId, fallback, onStatus, 
   // status and leave routine like Sheet and Word, and its confirmed saves through onSaved itself.
   const fileApp = availability?.scope === scope && isCraftFileApp(availability.application) ? availability.application! : null
   if (fileApp && (state === "enabled" || state === "readonly" || state === "preview")) return <FileCraftEditorHost key={scope} workspaceId={workspaceId} pageId={pageId} applicationId={fileApp} onSaved={onSaved} onStatus={onStatus} leaveRef={leaveRef} />
+  // With Comment there is no session to open the file in, and a file has no published preview.
+  if (state === "preview" && isCraftFileApp(application)) return <FileNeedsEdit label={craftApp(application)!.label} />
   // The host's UI and draft journal are remounted for every person and document.
   if (state === "enabled") return <div data-testid="native-editor" className={editorHidden ? "flex flex-col" : "flex min-h-[520px] flex-1 flex-col overflow-hidden"}>
     <NativeCraftEditorHost key={scope} workspaceId={workspaceId} pageId={pageId} humanId={humanId} enabled realtimeChatId={realtimeChatId} agentName={agentName} agentActive={agentActive} fileName={fileName}

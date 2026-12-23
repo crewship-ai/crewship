@@ -3,7 +3,7 @@
 import * as React from "react"
 import { Bot, UserRound } from "lucide-react"
 import { validNativeVersion } from "@/lib/mooring/native-draft"
-import { CraftStatusActionButton, CraftStatusBar, type CraftStatusAction, type CraftStatusTone } from "./craft-status-bar"
+import { CraftStatusActionButton, CraftStatusBar, type CraftStatusAction, type CraftStatusMenuItem, type CraftStatusTone } from "./craft-status-bar"
 
 export interface NativeCraftLeaseView {
   /** `live` only when the holder is this person in another editor session: true while that editor is
@@ -24,7 +24,11 @@ export interface NativeCraftLeaseView {
 }
 /** What Edit (take over editing) and Stop editing (hand back) do, in one sentence each. */
 export const TAKE_OVER_HINT = "You start editing the workbook; the agent does not write to it meanwhile."
-export const HAND_BACK_HINT = "You stop editing and the agent may change the workbook again."
+export const HAND_BACK_HINT = "You stop editing and the agent may change the file again."
+/** Taking over a document nobody edits. The host shows it itself: the other lock controls do not repeat it. */
+export interface LeaseEdit { label: string; hint: string; disabled: boolean; onEdit: () => void }
+/** `menu`: the file's own actions (download, publish), which have no row of their own where the host places the lock. */
+export type PlaceLease = (controls: React.ReactNode, edit: LeaseEdit | null, menu: CraftStatusMenuItem[]) => React.ReactNode
 /** The one wording of the lock actions, wherever they render. */
 export const LEASE_LABELS = {
   acquire: "Edit",
@@ -105,11 +109,11 @@ export function useNativeLeaseStatus({ view, mayEdit, pending = false, requested
 }
 
 /** The lock controls. "bar": the Craft status bar above the editor. "popover": inside a status popover (the Artifacts frame), not a row above the editor. "inline": one line in the bar of the panel beside the chat. */
-export function NativeCraftLeaseBar({ variant = "bar", ...input }: NativeLeaseStatusInput & { variant?: "bar" | "popover" | "inline" }) {
+export function NativeCraftLeaseBar({ variant = "bar", editElsewhere = false, ...input }: NativeLeaseStatusInput & { variant?: "bar" | "popover" | "inline"; /** The host shows Edit itself (`LeaseEdit`), so it is not repeated here. */ editElsewhere?: boolean }) {
   const status = useNativeLeaseStatus(input)
   const pending = input.pending ?? false
   if (variant === "bar") return <CraftStatusBar tone={status.tone} text={status.text} note={status.note} actions={status.actions} busy={pending} />
-  const buttons = status.actions.map(action => <CraftStatusActionButton key={action.key ?? action.label} action={action} />)
+  const buttons = status.actions.filter(action => !(editElsewhere && action.key === "acquire")).map(action => <CraftStatusActionButton key={action.key ?? action.label} action={action} />)
   return <div role="toolbar" aria-label="Document editing" aria-busy={pending} className={variant === "popover" ? "flex w-full flex-wrap items-center gap-1.5 text-sm" : "flex min-w-0 items-center gap-1.5 text-xs"}>
     {variant === "inline"
       // The panel beside the chat: nothing while nobody edits; who edits as an icon, named in full on hover and for every reader.

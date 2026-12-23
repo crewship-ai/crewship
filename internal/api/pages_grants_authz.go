@@ -74,6 +74,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"strings"
 )
@@ -531,17 +532,17 @@ func (h *PageHandler) agentMayEditSpec(ctx context.Context, wsID string, rec *pa
 // agentMayProduce answers §7.1b's produce scope for an agent: "an agent granted
 // produce on one panel cannot overwrite another agent's panel on the same
 // page". The panel list is the scope and the scope is checked per push.
-func (h *PageHandler) agentMayProduce(ctx context.Context, wsID string, rec *pageRecord, agentID, panelID string) bool {
+func (h *PageHandler) agentMayProduce(ctx context.Context, wsID string, rec *pageRecord, agentID, panelID string) (bool, error) {
 	grants, err := h.agentGrants(ctx, wsID, rec, agentID)
 	if err != nil {
-		return false
+		return false, fmt.Errorf("read the agent's page grants: %w", err)
 	}
 	for _, g := range grants {
 		if g.Level == pageGrantProduce && g.covers(panelID) {
-			return true
+			return true, nil
 		}
 	}
-	return false
+	return false, nil
 }
 
 // crewMayProduce is agentMayProduce's sibling for the other unattended
@@ -554,23 +555,23 @@ func (h *PageHandler) agentMayProduce(ctx context.Context, wsID string, rec *pag
 // different definitions of when a grant is live, and each side had its own
 // passing tests. One reader is the property; these helpers are how call sites
 // get it without a closure each.
-func (h *PageHandler) crewMayProduce(ctx context.Context, wsID string, rec *pageRecord, crewID, panelID string) bool {
+func (h *PageHandler) crewMayProduce(ctx context.Context, wsID string, rec *pageRecord, crewID, panelID string) (bool, error) {
 	crewID = strings.TrimSpace(crewID)
 	if crewID == "" {
-		return false
+		return false, nil
 	}
 	grants, err := h.livePageGrants(ctx, wsID, rec, func(g pageGrantRecord) bool {
 		return g.Level == pageGrantProduce && g.SubjectType == "crew" && g.SubjectID == crewID
 	})
 	if err != nil {
-		return false
+		return false, fmt.Errorf("read the crew's page grants: %w", err)
 	}
 	for _, g := range grants {
 		if g.covers(panelID) {
-			return true
+			return true, nil
 		}
 	}
-	return false
+	return false, nil
 }
 
 // ── §7.1b rule 1: only a human issues a grant ──────────────────────────────

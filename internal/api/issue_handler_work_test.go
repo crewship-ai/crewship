@@ -180,8 +180,9 @@ func TestInternalIssueWorkCannotTakeHumanWork(t *testing.T) {
 	if _, err := h.db.Exec(`UPDATE missions SET delegate_agent_id=? WHERE id=?`, agent, id); err != nil {
 		t.Fatal(err)
 	}
+	mustExec(t, h.db, `INSERT INTO journal_entries(id,workspace_id,agent_id,ts,entry_type,severity,actor_type,summary,payload,trace_id) VALUES('handoff-start',?,?,'2026-12-22T10:00:00Z','run.started','info','orchestrator','started','{"trigger_type":"ASSIGNMENT","host_admitted":true}','handoff-run')`, ws, agent)
 	send := func(action string, revision int) *httptest.ResponseRecorder {
-		body, _ := json.Marshal(map[string]any{"workspace_id": ws, "agent_id": agent, "action": action, "revision": revision, "operation_id": action, "target_id": user, "note": "Please verify the deliverable"})
+		body, _ := json.Marshal(map[string]any{"workspace_id": ws, "agent_id": agent, "author_run_id": "handoff-run", "action": action, "revision": revision, "operation_id": action, "target_id": user, "note": "Please verify the deliverable"})
 		req := httptest.NewRequest("POST", "/", bytes.NewReader(body))
 		req.SetPathValue("identifier", "ENG-1")
 		rr := httptest.NewRecorder()

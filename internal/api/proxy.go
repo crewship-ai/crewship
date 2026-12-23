@@ -36,6 +36,9 @@ type ProxyHandler struct {
 	// its file for the download (chat_attachment_current.go). Nil: such a
 	// version cannot be downloaded and says so.
 	chatDocumentExport chatDocumentExporter
+	// sheetFile says whether the formula results of a chat file opened as a
+	// Sheet can be used (chat_attachment_sheet.go).
+	sheetFile chatSheetFile
 }
 
 // SetStoragePath points the chat attachment surface at the storage root.

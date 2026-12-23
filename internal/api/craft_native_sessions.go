@@ -81,7 +81,7 @@ func (m *craftNativeHTTP) checkEntry(ctx context.Context, tx *sql.Tx, entry *cra
 			return proof, err
 		}
 		if entry.application == "gridcraft" && ctx.Value(sheetCalculationBypassKey{}) == nil {
-			if err = m.recalculations.fence(ctx, tx, entry.scope, ctx.Value(sheetSavingKey{}) != nil); err != nil {
+			if err = m.recalculations.fence(ctx, tx, entry.scope, ctx.Value(sheetSavingKey{}) != nil, sheetPersonOf(entry)); err != nil {
 				return proof, err
 			}
 		}

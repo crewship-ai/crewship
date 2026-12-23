@@ -47,7 +47,7 @@ An interactive artifact is a Project with two extra JSON files:
 | File | Content | Purpose |
 |---|---|---|
 | `interactive.json` | `{"schema_version":1}` | Requests an interactive preview. Extra fields make the marker invalid. The preview explains how to fix it. |
-| `dashboard.json` | `{"schema_version":1,"collections":["votes"]}` | Declares the collections the scripts may use, exactly as for a [Dashboard](/guides/artifacts/dashboard#how-a-dashboard-is-put-together). |
+| `dashboard.json` | `{"schema_version":1,"collections":["votes"]}` | Declares the collections the scripts may use, exactly as for any [App with live data](/guides/artifacts/dashboard#how-a-dashboard-is-put-together). |
 
 The HTML screens hold the markup, inline `<style>` and inline `<script>`
 elements. Scripts run in document order; `type="module"` is supported. CSS
@@ -152,7 +152,7 @@ Every call returns a promise. A refused call rejects with an `Error` whose
 | `crewship.prefs.get()` | `{value}`: this viewer's saved preferences for this artifact, or `null`. |
 | `crewship.prefs.set(value)` | `{saved}`. Saves a flat object (at most 32 keys of up to 64 characters; text up to 256 characters, numbers, `true`/`false` or `null`; 4 KiB in all) for this viewer and artifact. `saved` is `false` when the browser keeps nothing, for example when storage is blocked or full. |
 
-The current interactive Dashboard can use preferences for view state such
+An interactive App with data can use preferences for view state such
 as a filter. Other previews do not expose a storage backend. Preferences stay in the
 viewer's browser (local storage, keyed by person, workspace and artifact): they are
 never sent to the server, other Crewship accounts never get them, and anyone,
@@ -170,12 +170,12 @@ the same write.
 ## Who can do what
 
 Each call is made with the viewer's own session. The server decides with the
-same rules as for [Dashboard data](/guides/artifacts/dashboard#who-sees-which-data):
+same rules as for [live data](/guides/artifacts/dashboard#who-sees-which-data):
 
 | Person | Version shown | Read data | Write data |
 |---|---|---|---|
 | Owner | Latest | Yes | Yes |
-| Someone with edit access | Latest | Yes | Yes, at the latest version only |
+| Someone with edit access | Latest, or the shared version when they open it | Yes | Yes, at the latest version only |
 | Someone with read or comment access | Shared version | Yes, collections of the shared version | No |
 
 A workspace owner or admin can also read the data of any version of the
@@ -241,7 +241,7 @@ trust, as you would a Page application.
 
 ## Related
 
-- [Dashboards](/guides/artifacts/dashboard): the same collections, bound to
+- [Apps with live data](/guides/artifacts/dashboard): the same collections, bound to
   HTML without scripts.
 - [`crewship page artifact data`](/cli/page#dashboard-data-disabled-by-default):
   read and write the collections from the command line.

@@ -33,6 +33,12 @@ vi.mock('../sheet-conflict-cells',async()=>{
  const actual=await vi.importActual<typeof import('../sheet-conflict-cells')>('../sheet-conflict-cells')
  return {...actual,readConflictValues:(bytes:Uint8Array)=>{if(cellValues.fail)throw Error('part too large');return bytes[0]===0x50?cellValues.mine:cellValues.agent}}
 })
+// The array formulas are read from real workbook files too, see sheet-array-formulas.test.ts.
+const arrays=vi.hoisted(()=>({found:null as {cells:string[];count:number}|null,wait:undefined as Promise<void>|undefined}))
+vi.mock('../sheet-array-formulas',async()=>({...await vi.importActual('../sheet-array-formulas'),readArrayFormulas:async()=>{await arrays.wait;return arrays.found}}))
+// So are the cells a save changed, see sheet-entry-notice.test.ts.
+const entries=vi.hoisted(()=>({read:vi.fn(),touched:undefined as string[]|undefined}))
+vi.mock('../sheet-entry-notice',async()=>({...await vi.importActual('../sheet-entry-notice'),readEntries:entries.read}))
 // The host's own requests go to the stubbed fetch, as the network of this test.
 vi.mock('@/lib/api-fetch',()=>({apiFetch:(input:RequestInfo|URL,init?:RequestInit)=>fetch(input,init)}))
 vi.mock('@/lib/mooring/native-draft',async()=>({...await vi.importActual('@/lib/mooring/native-draft'),openNativeDraftJournal:mock.journal}))
@@ -43,9 +49,12 @@ const {createGridcraftNativePort}=await vi.importActual<typeof import('@/lib/moo
 
 const workbook=new Uint8Array([0x50,0x4b,3,4,1,2,3])
 const vacant={can_edit:true,holder:null,mine:false,generation:null,can_write:false,acquired_at:null,expires_at:null,handoff_requested_by:[]}
-let refuseFile=false,refuse:Array<{code:string;count:number}>|null,wires:NativeStructuredPort[],revision:string,sent:Array<Record<string,unknown>>,opened:{calculated:boolean;warnings:Array<{code:string;count:number}>},adapters:NativeEditorPort[],seen:GridcraftNativePortOptions[]
+let refuseFile=false,refuse:Array<{code:string;count:number;part?:string;element?:string;check?:string}>|null,wires:NativeStructuredPort[],revision:string,sent:Array<Record<string,unknown>>,opened:{calculated:boolean;warnings:Array<{code:string;count:number}>},adapters:NativeEditorPort[],seen:GridcraftNativePortOptions[]
+// What the server says about the formula results; undefined: this server cannot say.
+let calculation:ReturnType<typeof vi.fn<NonNullable<NativeDocumentClient['calculation']>>>|undefined
 function makeClient(format:'xlsx'|'xlsm'){
  return {
+  ...(calculation?{calculation}:{}),restore:vi.fn<NativeDocumentClient['restore']>(),
   open:vi.fn().mockResolvedValue({sessionId:'diagnostic-session',applicationId:'gridcraft'}),
   read:vi.fn().mockResolvedValue({version:'3',bytes:workbook,applicationId:'gridcraft',...(serverBuild?{engineBuild:serverBuild}:{}),format,fileName:`Plan.${format}`,size:String(workbook.length),contentHash:'sha256:'+'0'.repeat(64),enginePin:'a'.repeat(64),editorBundle:'b'.repeat(64),editorURL:`https://editor.example/b/${'b'.repeat(64)}/index.html`,quota:{usedBytes:'1',limitBytes:'9999',warning:false,retention:'keep-all'}}),
   lease:vi.fn().mockResolvedValue(vacant),leaseAction:vi.fn<NativeDocumentClient['leaseAction']>(async()=>vacant),
@@ -94,7 +103,7 @@ beforeEach(()=>{
  vi.spyOn(webcrypto.subtle,'digest').mockImplementation((algorithm,data)=>{const hash=digest(algorithm,data);hashes.push(hash);return hash})
  // No network here: a draft key the journal might ask for is simply not given.
  network=vi.fn(async()=>new Response(null,{status:404}));vi.stubGlobal('fetch',network)
- cellValues.fail=false;refuse=null;refuseFile=false;leaveRef=undefined;realtimeCapabilities=false;adoptRefusal=undefined;adoptDelay=0;executed=null;wires=[];revision='1';sent=[];adapters=[];seen=[];opened={calculated:false,warnings:[]}
+ calculation=undefined;entries.read.mockReset().mockResolvedValue(null);entries.touched=undefined;arrays.found=null;arrays.wait=undefined;cellValues.fail=false;refuse=null;refuseFile=false;leaveRef=undefined;realtimeCapabilities=false;adoptRefusal=undefined;adoptDelay=0;executed=null;wires=[];revision='1';sent=[];adapters=[];seen=[];opened={calculated:false,warnings:[]}
  mock.journal.mockResolvedValue({persist:vi.fn(),confirm:vi.fn(),discardRecovered:vi.fn(),recovery:vi.fn().mockResolvedValue([]),onRetire:vi.fn(()=>()=>{}),close:vi.fn(),revokeRead:vi.fn().mockResolvedValue(undefined),eraseOwnRow:vi.fn()})
  mock.legacy.mockImplementation(()=>{throw Error('a workbook file never opens through the native JSON port')})
  mock.gridcraft.mockImplementation((options:GridcraftNativePortOptions)=>{
@@ -111,7 +120,7 @@ beforeEach(()=>{
     else if(m.type==='gridcraft:adopt-merged')wire.onmessage?.({data:{type:'gridcraft:merged-adopted',requestId:m.requestId,captureId:m.captureId,document:'doc',revision:'4',savedRevision:'saved-4',version:m.version,dirty:false}})
     else if(m.type==='gridcraft:execute'&&executed)wire.onmessage?.({data:{type:'gridcraft:executed',requestId:m.requestId,...executed}})
     else if(m.type==='gridcraft:save-request'&&refuse)wire.onmessage?.({data:{type:'gridcraft:save',requestId:m.requestId,code:'fidelity_loss',error:"would drop charts in 'Q3'",parts:refuse,...(refuseFile?{bytes:new Uint8Array([0x50,0x4b,9,9]).buffer}:{})}})
-    else if(m.type==='gridcraft:save-request')wire.onmessage?.({data:{type:'gridcraft:save',requestId:m.requestId,document:'doc',revision,name:'Plan.xlsx',format:'xlsx',bytes:new Uint8Array([0x50,0x4b,3,4,Number(revision)]).buffer}})
+    else if(m.type==='gridcraft:save-request')wire.onmessage?.({data:{type:'gridcraft:save',requestId:m.requestId,document:'doc',revision,name:'Plan.xlsx',format:'xlsx',bytes:new Uint8Array([0x50,0x4b,3,4,Number(revision)]).buffer,...(entries.touched?{touched:entries.touched}:{})}})
     else if(m.type==='gridcraft:open')wire.onmessage?.({data:{type:'gridcraft:opened',requestId:m.requestId,document:'doc',revision:'1',format:(m.name as string).endsWith('.xlsm')?'xlsm':'xlsx',calculated:opened.calculated,warnings:opened.warnings}})
    },m.type==='gridcraft:adopt-merged'?adoptDelay:0)
   }}
@@ -430,6 +439,26 @@ describe('a Sheet stored as its workbook file',()=>{
   expect(statuses.at(-1)).toMatchObject({dirty:false,phase:'saved'})
   expect(statuses.at(-1)?.agentConflicts).toBeUndefined()
  })
+ it('looks at the person\'s own cells after a save the server merged with the agent\'s, not at the merged file',async()=>{
+  realtimeCapabilities=true;entries.touched=['Data!B2']
+  mock.journal.mockResolvedValueOnce({persist:vi.fn(),confirm:vi.fn(),archiveConflict:vi.fn(async(draft:NativeDraft)=>({draft,overlap:[],actions:['compare','copy']})),discardRecovered:vi.fn(),recovery:vi.fn().mockResolvedValue([]),onRetire:vi.fn(()=>()=>{}),close:vi.fn(),revokeRead:vi.fn()})
+  await mount('xlsx',undefined,'chat-1','1')
+  const canonical=Buffer.from([80,75,3,4,99]),hash='sha256:'+createHash('sha256').update(canonical).digest('hex')
+  client.save.mockImplementation(async(request:NativeSaveRequest)=>{
+   const {bytes: _bytes,attemptId,...scope}=request
+   return {kind:'merged',submitted:{attempt_id:attemptId,base_version:'3',editor_revision:request.editorRevision,content_hash:request.contentHash},
+    receipt:{...scope,baseVersion:'4',version:'4',unchanged:true,contentHash:hash,candidateHash:hash,durability:'node',phase:'committed',issuedBy:'crewship'},
+    head_content_hash:hash,bytes:canonical.toString('base64'),overlap:[{sheet:'Data',a1:'C1:C2'}],agent_ranges:[{sheet:'Data',a1:'C1:C2'}],head_ranges:[]}
+  })
+  entries.read.mockResolvedValue({found:[{sheet:'Data',row:2,col:2,kind:'number',type:'1.5'},{sheet:'Data',row:2,col:3,kind:'number',type:'9.5'}],more:false,sheets:false})
+  revision='2'
+  act(()=>wires[0].onmessage?.({data:{type:'gridcraft:changed',document:'doc',revision,dirty:true}}))
+  const receive=client.events.mock.calls[0][1]
+  for(const committed_version of ['3','4','4']){act(()=>receive('sheet_agent_presence_snapshot',{operations:[],committed_version}));await settle(1500)}
+  expect(client.save).toHaveBeenCalledOnce()
+  expect(entries.read).toHaveBeenCalledExactlyOnceWith(Uint8Array.of(80,75,3,4,2),['Data!B2'])
+  expect(screen.getByText('B2 was saved as text, not as a number. Type 1.5 instead.'),'and nothing of C2, where the agent\'s value was kept').toBeVisible()
+ })
  it('closing a realtime Sheet (or leaving its chat) inside the autosave wait saves at once and closes only once confirmed',async()=>{
   realtimeCapabilities=true
   leaveRef={current:null}
@@ -589,6 +618,8 @@ describe('a Sheet stored as its workbook file',()=>{
   const dialog=screen.getByRole('alertdialog',{name:'Before you edit this workbook'})
   expect(dialog).toHaveTextContent('Macros (VBA) are kept exactly as they are. They never run here.')
   expect(dialog).toHaveTextContent('12 cells use Excel functions this editor does not calculate. They keep the value Excel calculated.')
+  expect(dialog).toHaveTextContent('Percentages, dates and amounts save only in cells that already have that format')
+  expect(vi.mocked(localStorage.setItem).mock.calls.some(([key])=>key.startsWith('crewship:sheet-saves-cells:'))).toBe(false)
   expect(dialog).toHaveTextContent('The file as it was uploaded stays as version 1')
   expect(client.leaseAction).not.toHaveBeenCalled()
   fireEvent.click(screen.getByRole('button',{name:'Keep reading'}))
@@ -596,6 +627,30 @@ describe('a Sheet stored as its workbook file',()=>{
   fireEvent.click(screen.getByRole('button',{name:'Edit'}))
   fireEvent.click(screen.getByRole('button',{name:'Edit anyway'}))
   await settle()
+  expect(client.leaseAction.mock.calls.some(call=>call[0]==='acquire')).toBe(true)
+ })
+ it('names the array formulas before the first edit, also when nothing else is to be said',async()=>{
+  arrays.found={cells:['Data!A6'],count:1};await mount()
+  fireEvent.click(screen.getByRole('button',{name:'Edit'}))
+  expect(screen.getByRole('alertdialog',{name:'Before you edit this workbook'})).toHaveTextContent("Data!A6 holds an array formula. A change that alters its result can't be saved here yet.")
+  expect(client.leaseAction).not.toHaveBeenCalled()
+  fireEvent.click(screen.getByRole('button',{name:'Edit anyway'}))
+  await settle()
+  expect(client.leaseAction.mock.calls.some(call=>call[0]==='acquire')).toBe(true)
+ })
+ it('waits for the look at the array formulas when Edit comes first, but not for long',async()=>{
+  arrays.found={cells:['Data!A6'],count:1}
+  let finish!:()=>void
+  arrays.wait=new Promise(resolve=>{finish=resolve})
+  await mount()
+  fireEvent.click(screen.getByRole('button',{name:'Edit'}));await settle(300)
+  expect(client.leaseAction).not.toHaveBeenCalled()
+  finish();await settle(100)
+  expect(screen.getByRole('alertdialog',{name:'Before you edit this workbook'})).toHaveTextContent('Data!A6')
+  cleanup();sent=[]
+  arrays.wait=new Promise(()=>{})
+  await mount()
+  fireEvent.click(screen.getByRole('button',{name:'Edit'}));await settle(3000)
   expect(client.leaseAction.mock.calls.some(call=>call[0]==='acquire')).toBe(true)
  })
  it('takes over at once when the workbook holds nothing the editor would change',async()=>{
@@ -664,6 +719,40 @@ describe('saving a workbook file',()=>{
   expect(sent.some(m=>m.type==='gridcraft:set-access'&&m.readOnly===false),'the editor was made writable').toBe(true)
  }
  const change=async()=>{revision=String(Number(revision)+1);await act(async()=>{wires.at(-1)!.onmessage?.({data:{type:'gridcraft:changed',document:'doc',revision,dirty:true}})})}
+ // While editing is paused the dialog alone is announced; the bar is an alert again once the person went back.
+ const pausedBar=()=>{
+  const bar=document.querySelector<HTMLElement>('[data-craft-banner="fidelity-loss"],[data-craft-banner="formula-result"]')!
+  expect(screen.queryByRole('alert')).toBeNull()
+  expect(bar).not.toHaveTextContent(/Ctrl\+Z|Saving is tried again/)
+  return bar
+ }
+ const goBack=()=>{
+  const bar=pausedBar()
+  fireEvent.click(screen.getByRole('button',{name:'Go back and undo'}))
+  expect(screen.getByRole('alert')).toBe(bar)
+  expect(bar).toHaveTextContent('Saving is tried again after your next change.')
+  return bar
+ }
+ it('says once in this browser what a Sheet saves when there is nothing else to ask',async()=>{
+  const seen=new Map<string,string>()
+  vi.mocked(localStorage.getItem).mockImplementation(key=>seen.get(key)??null)
+  vi.mocked(localStorage.setItem).mockImplementation((key,value)=>{seen.set(key,String(value))})
+  try{
+   await editing()
+   expect(screen.getByRole('note')).toHaveTextContent('Saves text, numbers and formulas. Write 1.5, not 1,5 (1,500 is read as 1500)')
+   const read=()=>[...seen.keys()].some(key=>key.startsWith('crewship:sheet-saves-cells:'))
+   expect(read(),'shown is not read').toBe(false)
+   cleanup();sent=[];client.lease.mockResolvedValue(vacant)
+   await editing()
+   expect(screen.getByRole('note'),'so it is shown again').toBeInTheDocument()
+   fireEvent.click(screen.getByRole('button',{name:'Got it'}))
+   expect(screen.queryByRole('note')).toBeNull()
+   expect(read()).toBe(true)
+   cleanup();sent=[];client.lease.mockResolvedValue(vacant)
+   await editing()
+   expect(screen.queryByRole('note'),'not at every Edit').toBeNull()
+  }finally{vi.mocked(localStorage.getItem).mockReset().mockReturnValue(null);vi.mocked(localStorage.setItem).mockReset()}
+ })
  it('reports an unsaved structural edit to the chat instead of a pending save',async()=>{
   realtimeCapabilities=true
   const statuses:Array<{phase?:string;dirty:boolean}>=[]
@@ -731,11 +820,80 @@ describe('saving a workbook file',()=>{
   expect(client.save.mock.calls[0][0]).toMatchObject({format:'xlsx',baseVersion:'3',editorRevision:'doc:3'})
   expect(sent.some(m=>m.type==='gridcraft:save-ack'&&m.version==='4'),'the editor hears which version it became').toBe(true)
  })
+ it('says after a save, once, what it stored as text, until read or typed again',async()=>{
+  const notice=()=>document.querySelector('[data-craft-banner="sheet-entries"] > div')
+  const one=(row:number)=>({found:[{sheet:'Data',row,col:2,kind:'number',type:'1.5'}],more:false,sheets:false})
+  await editing()
+  entries.touched=['Data!B2'];entries.read.mockResolvedValue(one(2))
+  const store=client.save.getMockImplementation()!;let confirm=()=>{}
+  client.save.mockImplementationOnce(request=>new Promise(resolve=>{confirm=()=>resolve(store(request))}))
+  await change();await settle(11_000)
+  expect(client.save).toHaveBeenCalledTimes(1)
+  expect(entries.read,'nothing is said of a save that is not confirmed').not.toHaveBeenCalled()
+  confirm();await settle()
+  expect(notice()).toHaveTextContent('B2 was saved as text, not as a number. Type 1.5 instead.')
+  expect(notice()!.parentElement).toHaveAttribute('role','status')
+  expect(client.save.mock.calls.at(-1)![0],'the save itself is as it was').toMatchObject({touched:['Data!B2']})
+  entries.touched=['Data!B7'];entries.read.mockResolvedValue(one(7))
+  await change();await settle(11_000)
+  expect(document.querySelectorAll('[data-craft-banner="sheet-entries"] > div')).toHaveLength(1)
+  expect(notice()).toHaveTextContent('B7 and B2 were saved as text')
+  entries.touched=['Data!B2'];entries.read.mockResolvedValue(null)
+  await change();await settle(11_000)
+  expect(notice()).toHaveTextContent('B7 was saved as text')
+  fireEvent.click(within(notice() as HTMLElement).getByRole('button',{name:'Got it'}))
+  expect(notice()).toBeNull()
+ })
+ it('questions a date once, is quiet about the correction, and after Got it about dates but not about text',async()=>{
+  const notice=()=>document.querySelector('[data-craft-banner="sheet-entries"] > div')
+  const date=(row:number,back=false)=>({found:[{sheet:'Data',row,col:3,kind:'swapped',...(back?{shown:'5 June 2026',other:'6 May 2026',type:'2026-05-06'}:{shown:'6 May 2026',other:'5 June 2026',type:'2026-06-05'})}],more:false,sheets:false})
+  const save=async(cell:string,found:unknown)=>{entries.touched=[`Data!${cell}`];entries.read.mockResolvedValue(found);await change();await settle(11_000)}
+  await editing()
+  await save('C4',date(4))
+  expect(notice()).toHaveTextContent('C4 was saved as 6 May 2026. If you meant 5 June 2026, type 2026-06-05.')
+  await save('C4',date(4,true))
+  expect(notice(),'the advice was followed').toBeNull()
+  await save('C5',date(5))
+  expect(notice()).toHaveTextContent('C5 was saved as 6 May 2026.')
+  fireEvent.click(within(notice() as HTMLElement).getByRole('button',{name:'Got it'}))
+  expect(document.activeElement).toBe(document.querySelector('iframe'))
+  await save('C6',date(6))
+  expect(notice()).toBeNull()
+  await save('B6',{found:[{sheet:'Data',row:6,col:2,kind:'number',type:'1.5'}],more:false,sheets:false})
+  expect(notice()).toHaveTextContent('B6 was saved as text')
+  entries.touched=undefined
+  await change();await settle(11_000)
+  expect(notice(),'nothing is claimed of cells the editor could not name').toBeNull()
+ })
+ it('shows the notice of a change saved by Stop editing, also when the look at it ends later',async()=>{
+  const notice=()=>document.querySelector('[data-craft-banner="sheet-entries"] > div')
+  await editing()
+  let answer=(_:unknown)=>{}
+  entries.touched=['Data!B2'];entries.read.mockImplementation(()=>new Promise(resolve=>{answer=resolve}))
+  await change()
+  fireEvent.click(screen.getByRole('button',{name:'Stop editing'}));await settle(3000)
+  expect(client.leaseAction.mock.calls.some(c=>c[0]==='release')).toBe(true)
+  expect(entries.read).toHaveBeenCalledTimes(1)
+  answer({found:[{sheet:'Data',row:2,col:2,kind:'number',type:'1.5'}],more:false,sheets:false});await settle()
+  expect(screen.getByRole('button',{name:'Edit'})).toBeVisible()
+  expect(notice()).toHaveTextContent('B2 was saved as text, not as a number. Type 1.5 instead.')
+ })
+ it('saves on while the look at the cells takes its time or fails, and does not look when the cells are not known',async()=>{
+  await editing()
+  entries.touched=['Data!B2'];entries.read.mockImplementationOnce(()=>new Promise(()=>{}))
+  await change();await settle(11_000)
+  expect(client.save).toHaveBeenCalledTimes(1)
+  expect(document.querySelector('[data-save-phase]')).toHaveAttribute('data-save-phase','saved')
+  entries.touched=undefined
+  await change();await settle(11_000)
+  expect(client.save).toHaveBeenCalledTimes(2)
+  expect(entries.read).toHaveBeenCalledTimes(1)
+ })
  it('says which parts a save here would drop, keeps the changes unsaved, and asks again only for a newer revision',async()=>{
   await editing()
   refuse=[{code:'charts',count:2},{code:'pivot_tables',count:1}]
   await change();await settle(11000)
-  const bar=screen.getByRole('alert')
+  const bar=goBack()
   expect(bar).toHaveTextContent('Saving here would drop parts of this workbook (2 charts, 1 pivot table). Your changes stay in the editor.')
   expect(bar).not.toHaveTextContent('Q3')
   expect(client.save).not.toHaveBeenCalled()
@@ -755,12 +913,13 @@ describe('saving a workbook file',()=>{
   await editing()
   refuse=[{code:'pivot_formats',count:583}]
   await change();await settle(11000)
-  const bar=screen.getByRole('alert')
+  const bar=pausedBar()
   expect(bar).toHaveTextContent('Saving here would drop parts of this workbook (583 pivot table formats). Your changes stay in the editor.')
   expect(bar).toHaveTextContent(/leaving or reloading this page loses them/)
   expect(bar).not.toHaveTextContent(/kept in this browser/)
   const leave=new Event('beforeunload',{cancelable:true});window.dispatchEvent(leave)
   expect(leave.defaultPrevented,'the browser asks before the page is left').toBe(true)
+  expect(goBack()).toHaveTextContent(/leaving or reloading this page loses them/)
  })
  it('keeps the file of a refused save in this browser as an incomplete copy to download, never on the server',async()=>{
   // The refusal carries the file as it would be written.
@@ -773,7 +932,7 @@ describe('saving a workbook file',()=>{
   expect(kept[0]).toMatchObject({format:'xlsx',lossy:[{code:'pivot_formats',count:583}]})
   expect(Array.from(kept[0].bytes)).toEqual([0x50,0x4b,9,9])
   expect(client.save).not.toHaveBeenCalled()
-  const bar=screen.getByRole('alert')
+  const bar=goBack()
   expect(bar).toHaveTextContent('Nothing was saved on the server. This browser keeps a copy of the file without those parts, to download only.')
   const leave=new Event('beforeunload',{cancelable:true});window.dispatchEvent(leave)
   expect(leave.defaultPrevented,'the editor still holds more than the incomplete copy').toBe(true)
@@ -815,10 +974,11 @@ describe('saving a workbook file',()=>{
   await editing()
   refuse=[FORMULA_RESULT]
   await change();await settle(11000)
-  const banner=screen.getByRole('alert')
+  expect(pausedBar()).toHaveTextContent('Not saved: a formula result changed to an error')
+  const banner=goBack()
   expect(banner).toHaveTextContent("Not saved: a formula result changed to an error (such as #VALUE! or #N/A) or to an empty value, and this editor can't save that yet.")
   expect(banner).toHaveTextContent('Your changes are only in this editor, not on the server and not in this browser: leaving or reloading this page loses them.')
-  expect(banner).toHaveTextContent('To save again, undo the change (Ctrl+Z) or enter a value the formula can use.')
+  expect(banner).toHaveTextContent('To save again, undo the change or enter a value the formula can use. First copy any values you typed after the change')
   expect(banner).not.toHaveTextContent(/formula_cache_type|would drop parts/)
   expect(screen.getByText('Not saved'),'the bar never says saved while the change is refused').toBeInTheDocument()
   expect(screen.queryByText(/^Editing · saved/)).toBeNull()
@@ -831,6 +991,92 @@ describe('saving a workbook file',()=>{
   expect(client.save).toHaveBeenCalledTimes(1)
   expect(screen.queryByText(/Not saved: a formula result/)).toBeNull()
   expect(screen.queryByText('Not saved')).toBeNull()
+ })
+ // The first refusal pauses editing until the person decides.
+ const PAUSED={name:"Your last changes can't be saved"}
+ const ARRAY_PART={code:'package_edit',count:1,part:'worksheet',element:'formula',check:'unsupported_attributes'}
+ const inert=()=>document.querySelector('iframe')!.hasAttribute('inert')
+ const released=()=>client.leaseAction.mock.calls.some(call=>call[0]==='release')
+ it('pauses editing after a refused save and saves once the person went back and undid the change',async()=>{
+  arrays.found={cells:['Data!A6'],count:1}
+  await mount()
+  client.leaseAction.mockImplementation(async(action:string)=>{if(action==='acquire')client.lease.mockResolvedValue(owned);return owned})
+  client.save.mockImplementation(async(r:Record<string,unknown>)=>({...r,bytes:undefined,version:(BigInt(r.baseVersion as string)+1n).toString(),candidateHash:r.contentHash,durability:'node',issuedBy:'crewship',phase:'committed'}))
+  fireEvent.click(screen.getByRole('button',{name:'Edit'}))
+  fireEvent.click(screen.getByRole('button',{name:'Edit anyway'}));await settle()
+  expect(inert()).toBe(false)
+  refuse=[ARRAY_PART]
+  await change();await settle(11000)
+  expect(screen.getByRole('alertdialog',PAUSED)).toHaveTextContent('Data!A6 holds an array formula.')
+  expect(inert(),'no more input reaches the editor').toBe(true)
+  // One message at a time for a screen reader, and no advice that needs the paused editor.
+  const banner=screen.getByText(/^Not saved\. Data!A6 holds an array formula/).closest('[data-craft-banner]')
+  expect(banner).not.toHaveAttribute('role')
+  expect(banner).not.toHaveTextContent('Saving is tried again')
+  await settle(60_000)
+  expect(inert(),'it stays so until the person decides').toBe(true)
+  expect(released(),'and nobody else gets the lease').toBe(false)
+  const leave=new Event('beforeunload',{cancelable:true});window.dispatchEvent(leave)
+  expect(leave.defaultPrevented,'the browser asks before the page is left').toBe(true)
+
+  // Undo takes later values with it: said before the person goes back, and still there while they undo.
+  const undo=/First copy any values you typed after the change that can't be saved: undo removes them too\. Then click a cell and press Ctrl\+Z \(⌘Z on a Mac\)/
+  expect(screen.getByRole('alertdialog',PAUSED)).toHaveTextContent(undo)
+  expect(banner).not.toHaveTextContent('click a cell')
+  fireEvent.click(screen.getByRole('button',{name:'Go back and undo'}))
+  expect(screen.queryByRole('alertdialog')).toBeNull()
+  expect(screen.getByText(/^Not saved\. Data!A6 holds an array formula/).closest('[data-craft-banner]')).toHaveTextContent(undo)
+  expect(inert()).toBe(false)
+  expect(screen.getByText(/^Not saved\. Data!A6 holds an array formula/).closest('[data-craft-banner]')).toHaveAttribute('role','alert')
+  // One step back is not enough yet: the person is not stopped again.
+  await change();await settle(11000)
+  expect(screen.queryByRole('alertdialog')).toBeNull()
+  expect(inert()).toBe(false)
+  expect(client.save).not.toHaveBeenCalled()
+  refuse=null
+  await change();await settle(11000)
+  expect(client.save).toHaveBeenCalledTimes(1)
+  expect(screen.queryByText('Not saved')).toBeNull()
+  // The next refusal is a new one.
+  refuse=[{code:'package_edit',count:1}]
+  await change();await settle(11000)
+  expect(screen.getByRole('alertdialog',PAUSED)).toBeInTheDocument()
+ })
+ it('pauses again when saves are still refused two minutes after the person went back',async()=>{
+  await editing()
+  refuse=[{code:'package_edit',count:1,part:'workbook',element:'workbook',check:'non_cell_change'}]
+  await change();await settle(11000)
+  expect(screen.getByRole('alertdialog',PAUSED),'nothing about array formulas when they are not the reason').not.toHaveTextContent(/array|SORT/)
+  expect(screen.getByRole('alertdialog',PAUSED)).toHaveTextContent('Only text, numbers and formulas can be saved here yet, not new formatting')
+  fireEvent.click(screen.getByRole('button',{name:'Go back and undo'}))
+  for(let i=0;i<5;i++){await change();await settle(20_000)}
+  expect(screen.queryByRole('alertdialog'),'left alone while undoing').toBeNull()
+  await settle(20_000)
+  expect(screen.queryByRole('alertdialog'),'time alone does not pause it').toBeNull()
+  await change();await settle(11000)
+  expect(screen.getByRole('alertdialog',PAUSED)).toBeInTheDocument()
+  expect(inert()).toBe(true)
+  expect(released()).toBe(false)
+ })
+ it('discards refused changes only after a second question, and stays paused when the person declines',async()=>{
+  await editing()
+  refuse=[{...ARRAY_PART,element:'spill',check:'non_cell_change'}]
+  await change();await settle(11000)
+  expect(screen.getByRole('alertdialog',PAUSED)).toHaveTextContent('such as SORT or FILTER')
+  mock.confirmStop.mockResolvedValue(false)
+  fireEvent.click(screen.getByRole('button',{name:'Discard changes…'}));await settle(2000)
+  expect(mock.confirmStop).toHaveBeenCalledTimes(1)
+  expect(released()).toBe(false)
+  expect(screen.getByRole('alertdialog',PAUSED)).toBeInTheDocument()
+  expect(inert()).toBe(true)
+  const reads=client.read.mock.calls.length
+  mock.confirmStop.mockResolvedValue(true)
+  client.leaseAction.mockImplementation(async()=>{client.lease.mockResolvedValue(vacant);return vacant})
+  fireEvent.click(screen.getByRole('button',{name:'Discard changes…'}));await settle(2000)
+  expect(released()).toBe(true)
+  expect(client.read.mock.calls.length,'the saved version is opened again').toBeGreaterThan(reads)
+  expect(screen.queryByRole('alertdialog')).toBeNull()
+  expect(client.save).not.toHaveBeenCalled()
  })
  it('asks before Stop editing gives up a change the editor refused to save, and keeps editing unless the person says so',async()=>{
   await editing()
@@ -882,6 +1128,53 @@ describe('saving a workbook file',()=>{
 })
 
 // In the panel beside the chat everything but the grid is one compact bar.
+describe('a Sheet that could not be calculated',()=>{
+ const versions:NativeVersionList={currentVersion:'3',truncated:false,versions:['3','2'].map(version=>({version,createdAt:`2026-01-0${version}T00:00:00Z`,author:{actorId:'human',kind:'human',displayName:'Editor'},current:version==='3',format:'xlsx'}))}
+ const failure={state:'failed' as const,version:'3',canEdit:false,confirmed:false,canRetry:false,canConfirm:false,message:'Crewship cannot calculate this Sheet.'}
+ const openHistory=async()=>{fireEvent.click(screen.getByRole('button',{name:'Version history (2)'}));await settle(100)}
+ it('can still be restored to an earlier version, with a lease taken only for that',async()=>{
+  calculation=vi.fn<NonNullable<NativeDocumentClient['calculation']>>().mockResolvedValue({...failure,canRestore:true})
+  await mount('xlsx',undefined,undefined,undefined,versions)
+  client.leaseAction.mockResolvedValueOnce({...vacant,can_edit:false,holder:{actor_id:'user:diagnostic-human',display_name:'QA',kind:'human'},mine:true,generation:'7'})
+  client.restore.mockResolvedValue({version:'4',durability:'node',issuedBy:'crewship',phase:'committed'})
+  const first=client
+  await openHistory()
+  fireEvent.click(screen.getByRole('button',{name:'Restore'}));fireEvent.click(screen.getByRole('button',{name:'Restore as a new version'}));await settle()
+  expect(first.leaseAction).toHaveBeenNthCalledWith(1,'acquire',{purpose:'restore'},expect.any(AbortSignal))
+  expect(first.restore).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({generation:'7',baseVersion:'3',targetVersion:'2'}),expect.any(AbortSignal))
+  expect(first.leaseAction).toHaveBeenNthCalledWith(2,'release',{generation:'7'},expect.any(AbortSignal))
+  expect(mock.client.mock.calls.length,'the Sheet opens again').toBeGreaterThan(1)
+  expect(screen.queryByRole('alert')).toBeNull()
+ })
+ it('says when a restore was not confirmed and gives the lease back',async()=>{
+  calculation=vi.fn<NonNullable<NativeDocumentClient['calculation']>>().mockResolvedValue({...failure,canRestore:true})
+  await mount('xlsx',undefined,undefined,undefined,versions)
+  client.leaseAction.mockResolvedValueOnce({...vacant,can_edit:false,holder:{actor_id:'user:diagnostic-human',display_name:'QA',kind:'human'},mine:true,generation:'7'})
+  client.restore.mockRejectedValue(Error('lost'))
+  await openHistory()
+  fireEvent.click(screen.getByRole('button',{name:'Restore'}));fireEvent.click(screen.getByRole('button',{name:'Restore as a new version'}));await settle()
+  expect(screen.getByRole('alert')).toHaveTextContent('Restoring the version was not confirmed.')
+  expect(client.leaseAction).toHaveBeenLastCalledWith('release',{generation:'7'},expect.any(AbortSignal))
+  expect(mock.client).toHaveBeenCalledOnce()
+ })
+ it('starts editing after Edit anyway once the server has prepared the file',async()=>{
+  const asked={state:'incomplete' as const,version:'3',canEdit:false,confirmed:false,canRetry:false,canConfirm:true,message:'This workbook uses functions Crewship can\'t calculate.'},prepared={...asked,version:'4',canEdit:true,confirmed:true,canConfirm:false},preparing={...asked,state:'pending' as const,canConfirm:false}
+  calculation=vi.fn<NonNullable<NativeDocumentClient['calculation']>>().mockResolvedValue(asked)
+  await mount()
+  Object.assign(client,{decideCalculation:vi.fn(async()=>{calculation!.mockResolvedValueOnce(preparing).mockResolvedValue(prepared);return preparing})})
+  fireEvent.click(screen.getByRole('button',{name:'Edit anyway'}));await settle()
+  expect(client.leaseAction).not.toHaveBeenCalled()
+  await settle(4000)
+  expect(client.open).toHaveBeenCalledTimes(2)
+  expect(client.leaseAction).toHaveBeenCalledWith('acquire',{},expect.any(AbortSignal))
+ })
+ it('offers no restore to somebody who may not edit it',async()=>{
+  calculation=vi.fn<NonNullable<NativeDocumentClient['calculation']>>().mockResolvedValue(failure)
+  await mount('xlsx',undefined,undefined,undefined,versions);await openHistory()
+  expect(screen.getByRole('button',{name:'Restore'})).toBeDisabled()
+ })
+})
+
 describe('a Sheet beside the chat, with one bar above the grid',()=>{
  let bar:HTMLElement
  beforeEach(()=>{bar=document.createElement('div');bar.setAttribute('data-testid','panel-bar');document.body.append(bar)})

@@ -111,6 +111,9 @@ func (r *pagesIdentityRig) seedWorkspaceShapes(t *testing.T, wsID, tag string) {
 	pidExec(t, r.db, `INSERT INTO page_webhooks (id, panel_id, token_hash, name, created_by_user_id)
 		VALUES (?,?,?, 'cron', ?)`, "pid-wh-"+tag, panel, "whhash-"+tag, r.userID)
 
+	pidExec(t, r.db, `INSERT INTO page_rule_authors (page_id, panel_id, kind, fingerprint, set_by_user_id, set_at)
+		VALUES (?, 'sensor', 'wake', 'fp', ?, '2026-01-01T00:00:00Z')`, page, r.userID)
+
 	r.seedIdentityShapes(t, wsID, tag, crew)
 	seedMooringErasureShapes(t, r, wsID, tag)
 }
@@ -755,7 +758,7 @@ func TestGDPRErasure_NoPageTableStillNamesTheSubject(t *testing.T) {
 	// boundary. A count threshold would tolerate exactly one table going
 	// missing, which is the failure most worth catching.
 	elsewhere := subjectSightings(t, r.db, pidWSB, r.userID)
-	mustFind := []string{"page_versions", "page_grants", "page_public_tokens", "page_webhooks"}
+	mustFind := []string{"page_versions", "page_grants", "page_public_tokens", "page_webhooks", "page_rule_authors"}
 	for _, shape := range identityShapes {
 		mustFind = append(mustFind, shape.table)
 	}

@@ -123,6 +123,12 @@ choice labels whose resource or membership is not carried, leaving canonical
 grants unchanged. This foundation does not enable preset application or revive
 in-flight execution authority.
 
+A bundle also says which routines and other work came from a
+[question about a Page](/guides/chat-sessions), so they still do not change that
+Page after a restore. An older bundle does not say it and restore does not guess:
+if an agent wrote a routine while answering such a question, check that routine
+after restoring one.
+
 Inside `payload.age`, bundles carry three distinct notions of "memory" — don't confuse them:
 
 - **Per-crew agent and crew-shared memory** (`crew/<slug>` section) — the real memory tree: `/crew/shared/.memory` and `/crew/agents/<agent-slug>/.memory` inside the crew container. This is what an agent accumulates and what is hardest to regenerate. Collected by the docker phase, at every scope level including `quick`.

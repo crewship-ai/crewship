@@ -145,6 +145,12 @@ describe("usePageReview", () => {
     expect(body.expected_revision).toBe(7)
     expect(body.build_id).toBe("build-7")
     expect(body.reviewed_code).toBe(true)
+    expect(body).not.toHaveProperty("approve_rules")
+
+    result.current.publish.mutate([{ panel: "p1", rule: "wake", hash: "h1" }])
+    await waitFor(() => expect(apiFetch.mock.calls.filter(c => (c[0] as string).includes("/project/publish"))).toHaveLength(2))
+    const second = apiFetch.mock.calls.filter(c => (c[0] as string).includes("/project/publish"))[1]
+    expect(JSON.parse((second[1] as { body: string }).body).approve_rules).toEqual([{ panel: "p1", rule: "wake", hash: "h1" }])
   })
 
   it("turns a 409 into a typed conflict naming the routines to re-review", async () => {

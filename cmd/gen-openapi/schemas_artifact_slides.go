@@ -9,7 +9,7 @@ func artifactSlidesSchemaCatalog() (map[string]DomainSchema, map[string]any) {
 	}
 	routes := map[string]DomainSchema{}
 	for _, path := range []string{"slides", "export.pdf"} {
-		schema := DomainSchema{NoRequest: true, Parameters: []map[string]any{{"name": "version", "in": "query", "required": true, "schema": map[string]any{"type": "integer", "format": "int64", "minimum": 1, "maximum": 9007199254740991}, "description": "Exact immutable code version to project; required for every caller. The owner may select any version, an editor only the latest version and other readers only the shared version."}}, Response: ref("ArtifactSlidesProjection"), SuccessStatuses: []string{"200"}, ErrorResponse: ref("ArtifactProjectError"), ErrorMedia: []string{"application/json"}, ErrorStatuses: []string{"400", "401", "403", "404", "413", "422", "500", "503"}}
+		schema := DomainSchema{NoRequest: true, Parameters: []map[string]any{{"name": "version", "in": "query", "required": true, "schema": map[string]any{"type": "integer", "format": "int64", "minimum": 1, "maximum": 9007199254740991}, "description": "Exact immutable code version to project; required for every caller. The owner may select any version, an editor the latest or the shared version and other readers only the shared version."}}, Response: ref("ArtifactSlidesProjection"), SuccessStatuses: []string{"200"}, ErrorResponse: ref("ArtifactProjectError"), ErrorMedia: []string{"application/json"}, ErrorStatuses: []string{"400", "401", "403", "404", "413", "422", "500", "503"}}
 		if path == "export.pdf" {
 			schema.Response = map[string]any{"type": "string", "format": "binary"}
 			schema.ResponseMedia = []string{"application/pdf"}

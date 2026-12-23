@@ -160,7 +160,7 @@ mutation is disabled or unavailable. A generic denial does not prove read loss.
 | POST | `/api/v1/pages/{slug}/craft/presence` | `{client: "tab-00000001"}`, optionally `leave: true`; no admission, canonical Page read on every heartbeat. | `{peers, color, editing, version?, shared_version?, ttl_ms, interval_ms}`, 200. |
 | GET | `/api/v1/pages/{slug}/craft/lease` | Craft admission header; Page read or Edit. | Lease status described below, 200. |
 | POST | `/api/v1/pages/{slug}/craft/lease` | `{}`; acquire when free. | Lease status, 200. |
-| POST | `/api/v1/pages/{slug}/craft/lease/acquire` | `{}`; explicit acquisition alias. | Lease status, 200. |
+| POST | `/api/v1/pages/{slug}/craft/lease/acquire` | `{}`; explicit acquisition alias. `{"purpose":"restore"}` acquires a Sheet that could not be calculated, for a restore or an import only. | Lease status, 200. |
 | POST | `/api/v1/pages/{slug}/craft/lease/renew` | `{generation: "1"}`. | Lease status, 200. |
 | POST | `/api/v1/pages/{slug}/craft/lease/release` | `{generation: "1"}`. | Released lease status, 200. |
 | POST | `/api/v1/pages/{slug}/craft/lease/request-handoff` | `{}`. | `{request_id, generation}`, 201. |
@@ -168,18 +168,18 @@ mutation is disabled or unavailable. A generic denial does not prove read loss.
 | GET | `/api/v1/pages/{slug}/craft/events` | Craft admission header; keep the connection open. | `text/event-stream` with `lease`, chat workbook presence or `session_retired` events, 200. |
 | POST | `/api/v1/pages/{slug}/craft/initialize` | Existing empty personal Page owner, original human `pages:write`; Qualified Word or Grid native bytes. | Atomic native profile, lease and version1, with private admission, 201. |
 | GET | `/api/v1/pages/{slug}/craft/document` | Craft admission header; private read (see Shared previews). | Complete native bytes (base64 or binary workbook), version and pinned editor/engine metadata, 200. |
-| GET | `/api/v1/pages/{slug}/craft/document/calculation` | Craft admission and private read. | State of the Sheet's formula results: `current`, `pending`, `incomplete` or `failed`, with a message and the first formula without a result, 200. |
-| POST | `/api/v1/pages/{slug}/craft/document/calculation` | Craft admission and Edit authority; `{action: "retry" or "edit_anyway", version}`. | The new state, 200. 409 when the Sheet or its state changed. |
+| GET | `/api/v1/pages/{slug}/craft/document/calculation` | Craft admission and private read. | State of the Sheet's formula results: `current`, `unchecked`, `pending`, `incomplete` or `failed`, with a message and the first formula without a result, 200. A file nobody checked is `unchecked`, cannot be edited yet and is checked. |
+| POST | `/api/v1/pages/{slug}/craft/document/calculation` | Craft admission and Edit authority; `{action: "retry", "calculate_signed", "edit_anyway" or "share_anyway", version}`; `share_anyway` needs the Page owner. | The new state, 200. 409 when the Sheet or its state changed. |
 | POST | `/api/v1/pages/{slug}/craft/document/migrate-workbook` | Craft admission and Edit authority. | `{version: "2"}`, 200, or 422 when fidelity cannot be confirmed. |
 | GET | `/api/v1/pages/{slug}/craft/document/original-workbook` | Craft admission and private read authority. | Exact original Sheet JSON as an attachment, 200. |
 | POST | `/api/v1/pages/{slug}/craft/document/save` | Bound JSON or binary workbook snapshot. Workbook Sheets accept `X-Craft-Touched` and `X-Craft-Rebase` headers. | Exact snapshot receipt or a real-time chat merge receipt, 200. Ordinary workbook sessions receive 409 `moved` with the head version and operations URL when their base moved. |
 | GET | `/api/v1/pages/{slug}/craft/document/operations?from=` | Craft admission and private read of a workbook Sheet. | Versions after `from` through the head, and replayable operations where available, 200. |
 | POST | `/api/v1/pages/{slug}/craft/document/undo` | Craft admission, the current edit lease or writable chat admission generation in `X-Craft-Generation`, and JSON `{operation_id}`. | New version and restored and skipped cell counts, 201. A repeat returns the saved result, 200. |
 | GET | `/api/v1/pages/{slug}/craft/document/undo?operation_id=` | Current human credential and private workbook history read. Available with version history disabled. | Saved receipt for this operation with version and restored and skipped cell counts, 200. A missing receipt is 404. |
-| GET | `/api/v1/pages/{slug}/craft/document/export.xlsx` | Craft admission and private read. Optional historical `version` requires version history. | Saved workbook bytes as an attachment, 200. |
+| GET | `/api/v1/pages/{slug}/craft/document/export.xlsx` | Craft admission and private read. Optional historical `version` requires version history. | Saved workbook bytes as an attachment, 200. `X-Craft-Calculation` is the state of its formula results. |
 | POST | `/api/v1/pages/{slug}/craft/document/import` | Same whole snapshot contract; existing explicit native Page only. | Exact committed snapshot receipt, 200. |
 | POST | `/api/v1/pages/{slug}/craft/document/reconcile` | Exact original snapshot binding and hash, plus the attempt's `attemptId`; no blind retry. Current write rights and the original admission; the original lease may have expired or moved. | Original pinned commit receipt,200; never an arbitrary latest head. 410 when base+1 is not this attempt: the attempt is retired and can never commit. |
-| POST | `/api/v1/pages/{slug}/craft/document/restore` | Current binding and targetVersion. | New committed version and node durability, 200. |
+| POST | `/api/v1/pages/{slug}/craft/document/restore` | Current binding and targetVersion. | New committed version and node durability, 200. A restored Sheet file is checked again; while it has to be calculated nobody can save, and the lease is released. 409 `calculating` while the current file is being calculated. |
 | GET | `/api/v1/pages/{slug}/craft/proposals` | Craft admission header; private read. | `{proposals: [...]}` open and decided agent proposals, 200. |
 | GET | `/api/v1/pages/{slug}/craft/proposals/{proposalID}` | Craft admission header; private read; `ncp_` id. | `{proposal, bytes, content_hash, engine_pin}` candidate or a binary workbook frame with `applicationId` and `format` in its metadata, 200. Missing proposals return 404. |
 | POST | `/api/v1/pages/{slug}/craft/proposals/{proposalID}/accept` | `{generation: "1"}` of this admission's lease; Page write. | `{proposal, receipt}` with the new committed version, 200; 409 `stale` when the content changed after base. |
@@ -433,6 +433,43 @@ caller's original credential is `pages.owner_user_id`, and anyone else gets 403
 `only the page owner may share a version`, whatever their Edit grant, folder ACL
 or workspace role. A crew-owned Page names no person, so nobody can publish it
 until a person owns it again. The lease response reports this as `can_share`.
+A Sheet version whose formula results are not known is refused with 409 and a
+`code`: `calculating` (wait), `not_calculated` (the calculation did not finish),
+`restore_first` (an earlier version without results: restore it, Crewship then
+calculates it) or `share_unconfirmed` (formulas Crewship cannot calculate: the
+owner answers `share_anyway` for this version, then shares it). A decision
+belongs to one person, file and editor. `edit_anyway` moves on to the versions
+that person saves from the same editor until another formula has no result;
+`share_anyway` never does. A digitally signed workbook without results is not
+calculated by itself: its state is `failed` until a person with Edit answers
+`calculate_signed`. The results are then saved as a new version, recorded as no
+longer matching the signature, and the signed file stays unchanged in its own
+version. Once a person has changed the workbook, it is calculated like any other.
+A formula that calls a function Crewship does not know has no result even when
+the formula hides that, as `IFERROR(…,0)` does, and neither has any formula that
+reads it. Where such a workbook has formulas that do not say which cells they
+read (`INDIRECT`, `OFFSET`, a table), they count as reading one of them.
+A function neither the engine nor Excel's own list knows (a macro, an add-in) is
+different: the engine answers `#NAME?` for it and refuses to save a file that
+holds another result. Such a workbook is `incomplete` even when it has every
+result. Until a person decides, nothing in it changes, and readers and downloads
+get the stored results; when all of them came with the file, sharing needs no
+decision either. `edit_anyway` then makes it `pending` once more: the server
+saves a version in which those formulas, and the ones that read them, hold what
+the engine has for them (`#NAME?`, or `0` for `IFERROR(…,0)`), and which asks for
+a full calculation, so Excel with the add-in calculates them again. The formulas
+do not change. Editing starts after that. Excel's own functions the engine does
+not calculate (`WEBSERVICE`, `RTD`) keep the result from the file.
+The version the server saves with the results is nobody's change: an agent keeps
+the permission to edit that a person gave for the version before it, and a chat
+editor's save is merged into it. After `edit_anyway` in a chat the Sheet is
+calculated again once nobody has saved for a minute. A file that could not be
+read, or whose formulas had no result, is tried again when the engine or the
+reader changes.
+Sending the previous admission in `X-Craft-Session`
+when opening a new one continues the same editor. An agent can read such a Sheet,
+with a warning, but not change it. A version that is already shared stays shared
+and its readers see a warning.
 The same transaction records the original human actor, selected version and
 Page in the authorization audit and journal. Unsupported or failed audit writes
 roll back publication. It cannot create content or grant access. Rejected publication preserves both

@@ -859,7 +859,8 @@ function PublicationsCard({
                 {publishTarget?.version}, replacing what viewers of{" "}
                 <strong>{slug}</strong> run right now. The version counter moves forward — this does
                 not rewind to an earlier moment, and completed routine actions are not undone. Your
-                current source draft is untouched.
+                current source draft is untouched. A rule this version brings back stays on hold
+                until someone allows it under Content.
               </AlertDialogDescription>
             </AlertDialogHeader>
             <AlertDialogFooter>

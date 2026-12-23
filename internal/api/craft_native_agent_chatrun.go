@@ -63,31 +63,35 @@ const (
 	CraftSheetReasonCalculating     = "calculating"
 	CraftSheetReasonNotCalculated   = "not_calculated"
 	CraftSheetReasonConsentStale    = "consent_stale"
+	CraftSheetReasonCellsChanged    = "cells_changed"
 	CraftSheetReasonNotUndoable     = "not_undoable"
+	CraftSheetReasonQuestionVersion = "question_version"
 	craftSheetReasonUnavailableText = "Native Craft agents are not available."
 	craftSheetInvalidReadQuery      = "Use a plain A1 address for range or cell and pass the sheet name separately."
 )
 
 var craftSheetReasonText = map[string]string{
-	CraftSheetReasonAuthExpired:   "The sign-in that authorized this run expired. Ask the person to send a new message after renewing their sign-in.",
-	artifactStorageHeadroomCode:   "The server doesn't have enough space to save. Nothing was changed.",
-	CraftSheetReasonPreviewOnly:   "This Sheet is read-only for now.",
-	CraftSheetReasonNotUndoable:   "The Sheet change could not be made undoable, so nothing was changed. Try a smaller range or leave those cells unchanged.",
-	CraftSheetReasonFeatureOff:    "Agent access to Sheets is not turned on for this workspace.",
-	CraftSheetReasonAgentPolicy:   "This workspace does not let this agent's crew change artifacts.",
-	CraftSheetReasonNotAttached:   "No Sheet you may use is attached to this message, so nothing was read or changed. Do not work on a copy of the file with Python or another tool, and do not create a new workbook: tell the person, and ask them to attach the Sheet to their message with agent edits turned on, then send it again.",
-	CraftSheetReasonHolderHuman:   "A person is editing this Sheet right now.",
-	CraftSheetReasonProposal:      "This Sheet may only receive a proposal, not a direct change.",
-	CraftSheetReasonStale:         "The Sheet changed since it was read; read it again.",
-	CraftSheetReasonLeaseExpired:  "Your hold on the Sheet expired and someone else took it; nothing was changed. Acquire the Sheet again, read it, then send the change.",
-	CraftSheetReasonTooLarge:      "The request is too large.",
-	CraftSheetReasonFormula:       "Formulas are not allowed in this request.",
-	CraftSheetReasonInvalid:       "The request is not a valid Sheet operation.",
-	CraftSheetReasonEngineFailed:  "The Sheet engine could not complete the request.",
-	CraftSheetReasonBusy:          "The Sheet engine stayed busy with other Sheets while this waited for its turn; nothing was changed. Tell the person the Sheet is waiting for the engine, then send the same request again (same request_id) shortly.",
-	CraftSheetReasonCalculating:   "Crewship is still calculating this Sheet, so its totals are not known yet. Nothing was read or changed. Tell the person, then send the same request again in a minute. Do not calculate the totals yourself.",
-	CraftSheetReasonNotCalculated: "Crewship could not calculate every formula in this Sheet, so its totals could be wrong. Nothing was read or changed. Tell the person; they can open the Sheet and choose Edit anyway or Try again.",
-	CraftSheetReasonConsentStale:  "The Sheet changed after the person allowed you to change it; nothing was changed. Ask them to allow it again.",
+	CraftSheetReasonAuthExpired:     "The sign-in that authorized this run expired. Ask the person to send a new message after renewing their sign-in.",
+	artifactStorageHeadroomCode:     "The server doesn't have enough space to save. Nothing was changed.",
+	CraftSheetReasonPreviewOnly:     "This Sheet is read-only for now.",
+	CraftSheetReasonNotUndoable:     "The Sheet change could not be made undoable, so nothing was changed. Try a smaller range or leave those cells unchanged.",
+	CraftSheetReasonQuestionVersion: "The person asked about a version of this document that is no longer the current one, so nothing was read. Tell them it changed and ask them to open it and ask again.",
+	CraftSheetReasonFeatureOff:      "Agent access to Sheets is not turned on for this workspace.",
+	CraftSheetReasonAgentPolicy:     "This workspace does not let this agent's crew change artifacts.",
+	CraftSheetReasonNotAttached:     "No Sheet you may use is attached to this message, so nothing was read or changed. Do not work on a copy of the file with Python or another tool, and do not create a new workbook: tell the person, and ask them to attach the Sheet to their message with agent edits turned on, then send it again.",
+	CraftSheetReasonHolderHuman:     "A person is editing this Sheet right now.",
+	CraftSheetReasonProposal:        "This Sheet may only receive a proposal, not a direct change.",
+	CraftSheetReasonStale:           "The Sheet changed since it was read; read it again.",
+	CraftSheetReasonLeaseExpired:    "Your hold on the Sheet expired and someone else took it; nothing was changed. Acquire the Sheet again, read it, then send the change.",
+	CraftSheetReasonTooLarge:        "The request is too large.",
+	CraftSheetReasonFormula:         "Formulas are not allowed in this request.",
+	CraftSheetReasonInvalid:         "The request is not a valid Sheet operation.",
+	CraftSheetReasonEngineFailed:    "The Sheet engine could not complete the request.",
+	CraftSheetReasonBusy:            "The Sheet engine stayed busy with other Sheets while this waited for its turn; nothing was changed. Tell the person the Sheet is waiting for the engine, then send the same request again (same request_id) shortly.",
+	CraftSheetReasonCalculating:     "Crewship is still calculating this Sheet, so its totals are not known yet. Nothing was read or changed. Tell the person, then send the same request again in a minute. Do not calculate the totals yourself.",
+	CraftSheetReasonNotCalculated:   "Crewship could not calculate every formula in this Sheet, so its totals could be wrong and you cannot change it or propose a change. Nothing was changed. Tell the person; they can open the Sheet to edit it themselves or to calculate it again.",
+	CraftSheetReasonConsentStale:    "The Sheet changed after the person allowed you to change it; nothing was changed. Ask them to allow it again.",
+	CraftSheetReasonCellsChanged:    "The person changed some of these cells after you read them, so their values were kept and the whole request was refused: nothing of it was saved, not even in the cells the person did not change. Tell the person that, which cells they changed (ranges) and what you wanted to write there, and ask which value to keep. Read the cells again before you send another change.",
 }
 
 // craftNativeChatRefusal carries one of the reasons above out of the binding.
@@ -307,7 +311,11 @@ func (m *craftNativeAgentManager) chatRunTool(w http.ResponseWriter, r *http.Req
 	buffered := &craftNativeChatBuffer{header: http.Header{}}
 	m.serveToolCall(buffered, r, bound, e)
 	if e.chat.viaAgentFiles && buffered.status == http.StatusOK {
-		m.auditChatRunAgentFileRead(r.Context(), e)
+		// No record, no content.
+		if !m.auditChatRunAgentFileRead(r.Context(), e) {
+			replyChatRunEngineFailure(r.Context(), w, http.StatusServiceUnavailable, input.Operation, "read_audit")
+			return
+		}
 	}
 	buffered.finish(bound.Context(), w, m, e, input, parseErr == nil)
 }
@@ -522,7 +530,7 @@ func craftNativeChatReason(status int, body []byte, input craftNativeAgentToolRe
 		return CraftSheetReasonProposal
 	case status == http.StatusConflict && (answer.Reason == CraftSheetReasonCalculating || answer.Reason == CraftSheetReasonNotCalculated):
 		return answer.Reason
-	case status == http.StatusConflict && (answer.Reason == CraftSheetReasonConsentStale || answer.Reason == CraftSheetReasonNotUndoable):
+	case status == http.StatusConflict && (answer.Reason == CraftSheetReasonConsentStale || answer.Reason == CraftSheetReasonCellsChanged || answer.Reason == CraftSheetReasonNotUndoable):
 		return answer.Reason
 	case status == http.StatusConflict && answer.Code == CraftSheetReasonLeaseExpired:
 		return CraftSheetReasonLeaseExpired
@@ -597,6 +605,11 @@ func (m *craftNativeAgentManager) bindChatRun(r *http.Request, a *artifactRunAut
 	m.mu.Unlock()
 	if !valid {
 		return nil, nil, chatRunDenied(2)
+	}
+	if e.chat.messageDocument {
+		if err := craftQuestionVersion(r.Context(), m.human.pages.db, a, e.grant.Scope.ArtifactID); err != nil {
+			return nil, nil, err
+		}
 	}
 	c := &craftNativeAgentCall{m, e, hash}
 	ctx := context.WithValue(context.WithValue(r.Context(), craftNativeAgentContextKey{}, c), craftNativeChatRunKey{}, true)
@@ -680,7 +693,8 @@ func (m *craftNativeAgentManager) attachChatRunEntry(ctx context.Context, a *art
 	// this is their own private chat with the agent (agent_files grants nothing by itself).
 	viaFiles := false
 	// The switch covers only a Sheet attached to this message, not the one
-	// the agent was given earlier.
+	// the agent was given earlier. That one also never stands in for the
+	// document the message is about, not even when it cannot be opened.
 	if rec == nil && len(attached) == 0 && flagOn {
 		if id, ok := chatRunAgentFile(ctx, tx, a); ok {
 			if candidate, loadErr := pages.loadPageForRead(ctx, a.WorkspaceID, "@"+id); loadErr == nil {
@@ -691,7 +705,7 @@ func (m *craftNativeAgentManager) attachChatRunEntry(ctx context.Context, a *art
 			}
 		}
 	}
-	// Nothing attached and no agent file: the Craft document the message is
+	// Nothing attached: the Craft document the message is
 	// about (open beside the chat or named, KONTRAKT 6b), read only.
 	viaMessage := false
 	if rec == nil && len(attached) == 0 {
@@ -828,7 +842,7 @@ func (m *craftNativeAgentManager) checkChatRun(ctx context.Context, tx *sql.Tx, 
 		if id, ok := messageCraftDocument(ctx, tx, pages.instanceAgents, &a); !ok || id != g.Scope.ArtifactID {
 			return errCraftNativeAgentDenied
 		}
-		return nil
+		return craftQuestionVersion(ctx, tx, &a, g.Scope.ArtifactID)
 	}
 	if e.chat.viaAgentFiles {
 		if id, ok := chatRunAgentFile(ctx, tx, &a); !ok || id != g.Scope.ArtifactID {
@@ -846,12 +860,15 @@ func (m *craftNativeAgentManager) checkChatRun(ctx context.Context, tx *sql.Tx, 
 }
 
 // chatRunAgentFile is the one Sheet the run's agent was given (agent_files, not taken back) when the
-// run's chat is its person's own private chat with this agent; not ok for none or several.
+// run's chat is its person's own private chat with this agent; not ok for none or several, or when
+// the run's message is about a document of its own.
 func chatRunAgentFile(ctx context.Context, tx *sql.Tx, a *artifactRunAuthority) (string, bool) {
 	rows, err := tx.QueryContext(ctx, `SELECT f.page_id FROM agent_files f
  JOIN chats c ON c.id=? AND c.workspace_id=f.workspace_id AND c.created_by=? AND c.agent_id=f.agent_id AND c.visibility='private'
  JOIN pages p ON p.id=f.page_id AND p.workspace_id=f.workspace_id AND p.archived_at IS NULL
- WHERE f.workspace_id=? AND f.agent_id=? AND f.removed_at IS NULL LIMIT 2`, a.ChatID, a.HumanUserID, a.WorkspaceID, a.AgentID)
+ WHERE f.workspace_id=? AND f.agent_id=? AND f.removed_at IS NULL
+ AND NOT EXISTS (SELECT 1 FROM craft_agent_message_documents d WHERE d.message_id=? AND d.workspace_id=f.workspace_id) LIMIT 2`,
+		a.ChatID, a.HumanUserID, a.WorkspaceID, a.AgentID, a.MessageID)
 	if err != nil {
 		return "", false
 	}
@@ -871,13 +888,13 @@ func chatRunAgentFile(ctx context.Context, tx *sql.Tx, a *artifactRunAuthority) 
 }
 
 // auditChatRunAgentFileRead records a read of an agent file without the chip (source agent_files).
-// It carries no cell content.
-func (m *craftNativeAgentManager) auditChatRunAgentFileRead(ctx context.Context, e *craftNativeAgentEntry) {
+// It carries no cell content. False means nothing was recorded.
+func (m *craftNativeAgentManager) auditChatRunAgentFileRead(ctx context.Context, e *craftNativeAgentEntry) bool {
 	h := m.human.pages
 	tx, err := h.db.BeginTx(ctx, nil)
 	if err != nil {
 		slog.WarnContext(ctx, "craft agent file read audit", "error", err)
-		return
+		return false
 	}
 	defer tx.Rollback()
 	notify, err := appendAuthorizationAudit(ctx, tx, h.journal, journal.Entry{
@@ -897,9 +914,10 @@ func (m *craftNativeAgentManager) auditChatRunAgentFileRead(ctx context.Context,
 	}
 	if err != nil {
 		slog.WarnContext(ctx, "craft agent file read audit", "error", err)
-		return
+		return false
 	}
 	notify()
+	return true
 }
 
 // craftNativeChatPrewarmRequest recognises the one request that is not a Sheet
@@ -933,7 +951,7 @@ func (m *craftNativeAgentManager) prewarmChatRun(w http.ResponseWriter, bound *h
 		writeJSON(w, http.StatusAccepted, map[string]string{"state": "skipped"})
 		return
 	}
-	if reason, _ := m.sheetGate(bound.Context(), e); reason != "" {
+	if reason, _ := m.sheetGate(bound.Context(), e, false); reason != "" {
 		writeJSON(w, http.StatusAccepted, map[string]string{"state": "skipped"})
 		return
 	}
@@ -1186,11 +1204,15 @@ func craftNativeChatPassThrough(w http.ResponseWriter, status int, reason string
 		Error  string          `json:"error"`
 		Reason string          `json:"reason"`
 		Parts  json.RawMessage `json:"parts"`
+		Ranges []string        `json:"ranges"`
+		Cells  int             `json:"cells"`
 	}
 	if json.Unmarshal(body, &answer) != nil {
 		return false
 	}
 	switch {
+	case reason == CraftSheetReasonCellsChanged && len(answer.Ranges) > 0:
+		writeJSON(w, status, map[string]any{"error": answer.Error, "reason": reason, "ranges": answer.Ranges, "cells": answer.Cells})
 	case reason == CraftSheetReasonFidelityLoss && len(answer.Parts) > 0:
 		writeJSON(w, status, map[string]any{"error": answer.Error, "reason": reason, "parts": answer.Parts})
 	case reason == CraftSheetReasonInvalid && (answer.Error == errCraftNativeSheetNameRequired.Error() || answer.Error == craftSheetInvalidReadQuery):

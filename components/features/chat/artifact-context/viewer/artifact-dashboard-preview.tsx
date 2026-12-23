@@ -17,8 +17,8 @@ interface Props {
 export function ArtifactDashboardPreview(props: Props) {
   const data = useArtifactDashboardData(props)
   if (data.limitExceeded) return <p role="alert" className="p-4 text-sm">{DASHBOARD_PREVIEW_LIMIT_ERROR}</p>
-  if (!data.manifest || !data.enabled) return <p role="status" className="p-4 text-sm">Dashboard preview is unavailable.</p>
-  if (!data.collections || data.error) return <p role={data.error ? "alert" : "status"} className="p-4 text-sm">{data.error ? "Dashboard data is unavailable. Reload to check access." : "Loading Dashboard data…"}</p>
+  if (!data.manifest || !data.enabled) return <p role="status" className="p-4 text-sm">This app’s data preview is unavailable.</p>
+  if (!data.collections || data.error) return <p role={data.error ? "alert" : "status"} className="p-4 text-sm">{data.error ? "The app’s data is unavailable. Reload to check access." : "Loading the app’s data…"}</p>
   return <DashboardFrame key={`${data.scope}:${props.path}:${props.selectMode}`} {...props} manifest={data.manifest} collections={data.collections} />
 }
 

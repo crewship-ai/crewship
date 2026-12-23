@@ -32,8 +32,14 @@ func runTokenSaveRig(t *testing.T) *runScopeRig {
 
 func (g *runScopeRig) save(t *testing.T, name, bearer string) *httptest.ResponseRecorder {
 	t.Helper()
+	return g.saveBody(t, name, bearer, "")
+}
+
+// saveBody is save with extra fields on the panel.
+func (g *runScopeRig) saveBody(t *testing.T, name, bearer, panelFields string) *httptest.ResponseRecorder {
+	t.Helper()
 	body := `{"workspace_id":"` + g.f.a.WorkspaceID + `","crew_id":"` + g.f.a.CrewID + `","agent_id":"` + g.f.a.AgentID + `",` +
-		`"name":"` + name + `","panels":[{"id":"p1","schema":"status.v1","owner":"crew/principal-crew","producer":"agent/principal-agent","sla_seconds":30,"span":4}]}`
+		`"name":"` + name + `","panels":[{"id":"p1","schema":"status.v1","owner":"crew/principal-crew","producer":"agent/principal-agent","sla_seconds":30,"span":4` + panelFields + `}]}`
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/internal/pages/save", bytes.NewBufferString(body))
 	req.RemoteAddr = "127.0.0.1:12345"
 	req.Header.Set("X-Internal-Token", g.crewTok)
@@ -170,6 +176,7 @@ func TestPageSaveRunToken_RunWithoutAHumanUsesTheCrewLimit(t *testing.T) {
 	mustExec(t, g.f.rig.db, `UPDATE workspace_artifact_creation_policy SET save_requires_run_token=1 WHERE workspace_id=?`, g.f.a.WorkspaceID)
 	key := internaltoken.DeriveAgentRunKey(runTokenSaveMaster, g.f.a.WorkspaceID, g.f.a.CrewID)
 	routine := internaltoken.DeriveAgentRunToken(key, g.f.a.WorkspaceID, g.f.a.AgentID, "routine-run-without-human")
+	seedScheduledRun(t, g.f.rig.db, g.f.a.WorkspaceID, g.f.a.CrewID, g.f.a.AgentID, "routine-run-without-human")
 	for _, name := range []string{"Routine one", "Routine two", "Routine three", "Routine four"} {
 		if w := g.save(t, name, routine); w.Code != http.StatusCreated {
 			t.Fatalf("%s: %d %s", name, w.Code, w.Body)
@@ -177,7 +184,8 @@ func TestPageSaveRunToken_RunWithoutAHumanUsesTheCrewLimit(t *testing.T) {
 	}
 }
 
-// Flag off: the token, a foreign token and the requirement change nothing.
+// Flag off: the token and the requirement change nothing. A foreign token is
+// refused all the same (TestPagesAForeignRunTokenIsRefused).
 func TestPageSaveRunToken_FlagOffUnchanged(t *testing.T) {
 	g := runTokenSaveRig(t)
 	g.start(t)
@@ -197,7 +205,7 @@ func TestPageSaveRunToken_FlagOffUnchanged(t *testing.T) {
 		return out
 	}
 	var shape []string
-	for i, token := range []string{"", g.runToken, g.runToken, "agtv2.not-a-token", ""} {
+	for i, token := range []string{"", g.runToken, g.runToken, g.runToken, ""} {
 		w := g.save(t, "Flag off "+string(rune('a'+i)), token)
 		if w.Code != http.StatusCreated {
 			t.Fatalf("flag off save %d (token %q): %d %s", i, token, w.Code, w.Body)

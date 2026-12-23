@@ -226,6 +226,7 @@ export function AppToolbar() {
             aria-label={secondaryPanel.label}
             aria-expanded={tabletPanel ? secondaryPanelOpen : undefined}
             data-testid="secondary-panel-button"
+            data-phone-list
             onClick={() => setSecondaryPanelOpen(tabletPanel ? !secondaryPanelOpen : true)}
           >
             <PanelLeft className="h-4 w-4" />
@@ -233,7 +234,7 @@ export function AppToolbar() {
         )}
 
         {/* Mobile: search icon only */}
-        <Button variant="ghost" size="icon-sm" className="md:hidden coarse:h-[44px] coarse:w-[44px]" aria-label="Search" onClick={() => setCmdkOpen(true)}>
+        <Button variant="ghost" size="icon-sm" className="md:hidden coarse:h-[44px] coarse:w-[44px]" data-phone-list aria-label="Search" onClick={() => setCmdkOpen(true)}>
           <Search className="h-4 w-4" />
         </Button>
 

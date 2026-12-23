@@ -127,7 +127,16 @@ func TestSheetITRealtimeOrdersAndExactReconcile(t *testing.T) {
 					for _, edit := range fixture.Concurrent.Agent {
 						commands = append(commands, sitCmd("range.setValues", map[string]any{"sheet": edit.Sheet, "range": edit.Range, "values": edit.Values}))
 					}
-					applied, refused := s.toolCall(call, "craft_sheet_apply", map[string]any{"generation": agentGeneration, "base_version": "1", "request_id": "realtime-agent", "commands": sitCommands(commands...)})
+					change := map[string]any{"generation": agentGeneration, "base_version": "1", "request_id": "realtime-agent", "commands": sitCommands(commands...)}
+					applied, refused := s.toolCall(call, "craft_sheet_apply", change)
+					if order[0] == "human" {
+						// The person was first in two of these cells: only after a new read may the agent change them.
+						if !refused || !strings.Contains(applied, `"ranges":["'L'!B3","'L'!B4"]`) || s.head() != 2 {
+							t.Fatalf("the agent's change over the person's cells: %s", applied)
+						}
+						change["base_version"], change["request_id"] = "2", "realtime-agent-again"
+						applied, refused = s.toolCall(call, "craft_sheet_apply", change)
+					}
 					var result struct {
 						Undoable  bool
 						Operation string `json:"operation_id"`

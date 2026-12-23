@@ -71,6 +71,8 @@ exception in the other direction: it prints YAML unless you ask for
 | `move <page>... --folder <slug>\|--unfiled` | Move pages into a folder, or out of the ones they are in |
 | `access <slug>` | Who reaches a page, and by which paths |
 | `access --subject <kind>:<ref>` | Which pages a user, crew or agent reaches, and how |
+| `rule list <slug>` | List a page's rules that are on hold and who can allow them |
+| `rule approve <slug> --panel <id> --hash <hash>` | Allow one rule, which then acts with your rights |
 | `webhook create <slug> --panel <id>` | Mint a URL that lets something outside the workspace write one panel |
 | `webhook list <slug>` | List a page's webhook tokens and say which still work |
 | `webhook revoke <slug> --id <id> --yes` | Withdraw one webhook token |
@@ -170,7 +172,10 @@ state. No legacy rows are automatically retagged.
 impact, then confirm with `--yes --pages-version N --review-token TOKEN`.
 A changed version or authority requires another preview. Archiving changes
 catalog discovery only; content, history, grants and direct authorized reads
-remain available. Neither operation deletes data.
+remain available. Neither operation deletes data. Each change is recorded in the
+audit log as `artifact.archived` or `artifact.unarchived` with the person and the
+Page ID, and in the journal unless the Page is private. A preview, or a
+confirmation that changes nothing, records nothing.
 
 `crewship page folder add <folder> <page> --dry-run` previews the full effective
 access before and after filing, using the current Page and folder ACL versions.
@@ -489,11 +494,12 @@ personal page and wrong for a team's board, because **page ownership is what
 decides who may hand-write a `script`- or `webhook`-produced panel** — and
 ownership of a crew-owned page counts every member of that crew. Hand the page
 to `crew/ops` and anyone in ops can correct a panel by hand, without a grant and
-without stopping the producer that normally writes it. (A workspace admin can do
-that on any page, owned or not.)
+without stopping the producer that normally writes it. A workspace admin's role
+does not count here: on somebody else's page an admin needs a `produce` grant
+like anyone else.
 
 Note the two different owners. A *panel's* `owner:` decides who may **see** it.
-The *page's* owner — and a workspace admin — may hand-write a `script`- or
+The *page's* owner may hand-write a `script`- or
 `webhook`-produced panel and edit the spec. A panel produced by a **routine** or
 an **agent** is writable only by that producer, or by a subject holding an
 explicit `produce` grant, no matter who owns the page. The two owners are set in
@@ -638,7 +644,8 @@ create-only and `update` never sends it, so a re-apply never moves ownership.
 
 Every save of the document — through this command, the in-app editor, or an
 agent with a `write` grant — becomes a new row in the page's version history.
-See [`page rollback`](#crewship-page-rollback-slug) to undo one. An update
+See [`page rollback`](#crewship-page-rollback-slug) to undo one. No save allows a
+rule that is on hold; see [`page rule`](#crewship-page-rule). An update
 that changes only `--icon` or `--color` is not a save of the document: it
 records no version and leaves the page's `updated_at` where it was.
 
@@ -1479,6 +1486,9 @@ rollback is exactly the dishonesty the [freshness
 contract](/guides/pages#the-freshness-contract) exists to prevent. Up to the
 last 50 versions are kept.
 
+A `refresh:`, `wake:`, `on_failure:` or `public: true` the rollback brings back is
+on hold until somebody [allows it](#crewship-page-rule).
+
 A rollback replaces the whole definition, so it has the same visibility rule as
 [`page update --file`](#crewship-page-update-slug): you must be able to read
 every panel in both the current and the archived definition. A partial reader
@@ -1552,6 +1562,44 @@ crewship page unpublish uzaverka --id cmsq1f8x0000 --yes     # id from `page lin
 Withdraws one link without touching the others. Several links per page is the
 intended shape — revoking the one you sent a supplier does not break the one on
 the wall display.
+
+---
+
+## `crewship page rule`
+
+A panel's `refresh:`, `wake:` and `on_failure:`, and `public: true`, act for the
+person who set them ([who may set a rule](/guides/pages#who-may-set-a-rule)). A
+rule that nobody with the right stands behind is on hold: one an agent or a
+routine saved, one a rollback brought back, or one whose author lost the right.
+
+```bash
+crewship page rule list flotila
+crewship page rule approve flotila --panel sluzby --hash 5f0c1d2e3f405162738495a6b7c8d9e0
+```
+
+### `crewship page rule list <slug>`
+
+`list` shows, for each rule on hold, the panel, what the rule does, why it waits,
+who can allow it and its hash. If the server cannot read the list, the command
+fails instead of reporting no rules. You have to be able to edit the page; a rule on a panel you
+cannot open is not listed.
+
+### `crewship page rule approve <slug>`
+
+`approve` allows one rule. It shows what the rule does and asks before it goes
+ahead. The rule then acts with your rights, and you need the right to do yourself
+what it does; otherwise the answer is a 403 (exit `4`) naming who can. If the
+rule has changed since the list, or is no longer on hold, nothing is approved
+(exit `5`). Editing a rule that is on hold keeps it on hold under a new hash. A
+command-line token acts as the person it belongs to, so an approval made with it
+is recorded as theirs. A token limited to scopes needs `workspace:admin` for
+`refresh` and `public`, or `crews:write` for `wake` and `on_failure`.
+
+| Flag | Purpose |
+|---|---|
+| `--panel <id>` | The panel the rule is on. Required. |
+| `--hash <hash>` | The rule's hash, from `rule list`. Required. |
+| `--yes` | Skip the confirmation prompt. |
 
 ---
 
@@ -1792,8 +1840,8 @@ proposed definition alike; a refused save leaves the draft revision unchanged.
 `get --source-only` omits the definition and is not gated this way. `review`
 is not refused either: it withholds the panels you cannot read from both
 documents and reports `excluded_panels` and `withheld_changed` instead (see
-below). Publishing, rolling back and withdrawing require Page ownership or
-workspace administration. `application`, `action-status` and `panel-history`
+below). Publishing, rolling back and withdrawing require Page ownership, or
+workspace administration together with `write`. `application`, `action-status` and `panel-history`
 are reader operations: they need the page to be visible to you and, for the
 last two, the panel too.
 
@@ -2000,8 +2048,9 @@ the first publication. Exact retries return the original receipt.
 | `--expected-definition-digest <sha256>` | | The digest of the Page definition that was reviewed. Omitted, it is read from `review` immediately before publishing. |
 | `--expected-routine-digest <routine>=<sha256>` | | The routine definition behind a `call` action that was reviewed. **Repeatable**, one per routine. Omitted, the set is read from `review`. |
 | `--acknowledge-unavailable-baseline` | | Publish although the live publication's retained source cannot be read back. Never filled in for you; see below. |
+| `--approve-rule <panel>/<rule>/<hash>` | | Allow a rule the review lists in `rules_on_hold`. **Repeatable**. Never filled in for you; see below. |
 
-Publication requires Page owner/workspace admin authority. An ordinary write
+Publication requires the Page owner, or a workspace admin who also holds `write`. An ordinary write
 grant does not grant permission to publish executable code for readers.
 
 **The fence.** `publish` and `rollback` send two fence values.
@@ -2030,6 +2079,13 @@ baseline acknowledgement below. Ask a workspace administrator, or a member of
 the crew that owns the withheld part, to publish instead. The CLI prints the
 refusal ahead of the request, and says how many panels are withheld and
 nothing about what they are.
+
+**Rules on hold.** `review` lists in `rules_on_hold` the candidate's `refresh`,
+`wake`, `on_failure` and `public` declarations that no person with the right wrote
+into the draft. They are published on hold. To allow one with the publication,
+pass `--approve-rule panel/rule/hash` with the values from the list; it then acts
+with your rights. You can also allow it later with
+[`page rule approve`](#crewship-page-rule).
 
 **Unavailable baseline.** `--acknowledge-unavailable-baseline` is separate
 from the digests and is never filled in for you. When the live publication's
@@ -2065,6 +2121,7 @@ rollback`](#crewship-page-rollback-slug) history.
 | `--expected-definition-digest <sha256>` | | As for `publish`. |
 | `--expected-routine-digest <routine>=<sha256>` | | As for `publish`; repeatable. |
 | `--acknowledge-unavailable-baseline` | | As for `publish`. |
+| `--approve-rule <panel>/<rule>/<hash>` | | As for `publish`; repeatable. |
 
 ### `crewship page project application <slug>`
 
@@ -2329,7 +2386,7 @@ versions, and any version of unknown age". `would_thin` lists the versions
 that rule would remove; `dry_run` is always `true`. Nothing is deleted and
 `quota.retention` stays `keep-all`.
 
-For an agent, enable **Create artifact project** in the original private chat.
+For an agent, choose **+** › **New artifact…** › **App** in the original private chat.
 The host binds that explicit request to the actual human credential and one
 live run. Comment dispatch binds a selected Page, version and comment to the
 follow-up run. Agent MCP tools are `artifact_create`, `artifact_publish`,

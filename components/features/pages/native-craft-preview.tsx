@@ -9,6 +9,7 @@ import {createNativeEditorPort,type NativeEditorPort} from '@/lib/mooring/native
 import {downloadNativeExport} from '@/lib/mooring/native-export-download'
 import {nativeCraftFrameURL,nativeOpenBudget} from './native-craft-editor-host'
 import {createEditorFrame,editorFrameSupported} from './workbook-editor-host'
+import {EDITOR_BROWSER_REQUIREMENT,EditorBrowserUnsupportedError} from '@/lib/mooring/editor-browser'
 
 interface Props {
  humanId:string;workspaceId:string;pageId:string
@@ -47,7 +48,7 @@ function PreviewSession({humanId,workspaceId,pageId,retry,read:source,label='Sha
   const fail=(cause?:unknown)=>{
    if(dead)return
    dead=true;abort.abort();clearTimeout(readDeadline);clearInterval(poll);clearFrame();setVersion(undefined);setLegacy(false)
-   setError(!reader.current&&cause instanceof NativePreviewError&&cause.status===404?'The shared preview is not published yet.':`${label} is not available. Access was not confirmed.`)
+   setError(cause instanceof EditorBrowserUnsupportedError?EDITOR_BROWSER_REQUIREMENT:!reader.current&&cause instanceof NativePreviewError&&cause.status===404?'The shared preview is not published yet.':`${label} is not available. Access was not confirmed.`)
   }
   const unregister=registerDocumentDraftWriter(humanId,async()=>fail())
   function show(snapshot:NativePreviewSnapshot){
@@ -62,7 +63,8 @@ function PreviewSession({humanId,workspaceId,pageId,retry,read:source,label='Sha
     return
    }
    const src=nativeCraftFrameURL({...documentSnapshot,...(format?{format}:{}),quota:{usedBytes:'0',limitBytes:'0',warning:false,retention:'shared-version-only'}},window.location.origin)
-   if(!src||!editorFrameSupported())throw Error('isolated_native_preview_unavailable')
+   if(!src)throw Error('isolated_native_preview_unavailable')
+   if(!editorFrameSupported())throw new EditorBrowserUnsupportedError()
    frame=createEditorFrame(document,src,()=>port?.loaded())??undefined
    if(!frame)throw Error('isolated_native_preview_unavailable')
    frame.title=`${snapshot.applicationId==='gridcraft'?'GridCraft':'WordCraft'} · ${label.toLowerCase()}`

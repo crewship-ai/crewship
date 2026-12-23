@@ -51,6 +51,17 @@ describe("SheetChatCard", () => {
     expect(container.textContent).toBe("")
   })
 
+  it("says that the person's values stayed and what the agent wanted, without a click", () => {
+    usePage.mockReturnValue({ page: null, loading: false, notFound: false })
+    const kept = [{ cell: "'L'!B8", wanted: "done" }, ...Array.from({ length: 6 }, (_, i) => ({ cell: `'L'!C${i + 1}` }))]
+    render(<SheetChatCard activity={{ state: "failed", reason: "cells_changed", kept, keptCells: 40 }} turnStreaming={false} />)
+    const card = screen.getByTestId("sheet-refusal")
+    expect(card).toHaveTextContent("Your values were kept and the agent's whole change was refused, including cells you did not change.")
+    expect(card).toHaveTextContent("'L'!B8: done")
+    expect(card).toHaveTextContent("35 more cells")
+    expect(card.querySelector("details")).toBeNull()
+  })
+
   // A second chip beside the file read as if the Sheet were missing.
   it("when the message did not let the agent change a Sheet, says how to allow it, as a plain line and not a second Sheet chip", () => {
     usePage.mockReturnValue({ page: null, loading: false, notFound: false })

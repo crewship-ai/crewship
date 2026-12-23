@@ -18,11 +18,13 @@ import (
 // Agent access modes, enforcement (D1, #5317 PR2).
 //
 // With the workspace flag on, a chat run no longer needs an exact-run consent
-// bound to one page. It reaches an artifact in one of three ways, each checked
+// bound to one page. It reaches an artifact in one of four ways, each checked
 // on every use:
 //
 //   - referenced: the human attached it to the message that started the run
 //     (artifact_run_scope, written only by trusted human-message admission);
+//   - asked: the human's message that started the run asks about it
+//     (pages_ask_in_chat.go), read only even where a way below would write;
 //   - created: the run created it in this chat, and the human still owns it;
 //   - standing: the agent holds its own live grant on it (amendment 1).
 //
@@ -111,10 +113,14 @@ const (
 	// only so the audit names why the run reached the artifact.
 	runReachConsented = "consented"
 	runReachFolder    = "folder"
+	// The artifact the person's message asks about ("Ask in chat"), read only.
+	runReachAsked = "asked"
 )
 
-// readOnlyReach: standing and folder reach never write.
-func readOnlyReach(reach string) bool { return reach == runReachStanding || reach == runReachFolder }
+// readOnlyReach: standing, folder and asked reach never write.
+func readOnlyReach(reach string) bool {
+	return reach == runReachStanding || reach == runReachFolder || reach == runReachAsked
+}
 
 // artifactRunReach says how the run reaches the page, without writing.
 // standingNew is true when the standing path would count a new distinct read.
@@ -132,6 +138,14 @@ func (h *PageHandler) artifactRunReach(ctx context.Context, a *artifactRunAuthor
 	// takes away what the human deliberately granted to this run.
 	if bound, e := h.artifactProjectRunPage(ctx, a); e == nil && bound.Valid && bound.String == rec.ID && h.checkArtifactProjectRunConsent(ctx, a, rec.ID) == nil {
 		return runReachConsented, false, nil
+	}
+	// A question is read only: it is decided before the wider ways below.
+	asked, _, err := messageAsksAbout(ctx, q, a.WorkspaceID, a.ChatID, a.HumanUserID, a.MessageID, rec.ID)
+	if err != nil {
+		return runReachNone, false, err
+	}
+	if asked {
+		return runReachAsked, false, nil
 	}
 	// Created in this chat by this agent and still owned by the human
 	// (amendment 4): it stays in reach for later messages of the chat.
@@ -364,6 +378,9 @@ func recordAgentRunArtifactAccess(ctx context.Context, tx *sql.Tx, a *artifactRu
 		user = nil
 		delete(fields, "chat_id")
 		fields["trigger"], fields["source"] = a.Trigger, a.Source
+		if a.StartedBy != "" {
+			fields["started_by_user_id"] = a.StartedBy
+		}
 		if sched := artifactrun.ScheduleID(a.Trigger, a.Source); sched != "" {
 			fields["schedule_id"] = sched
 		}

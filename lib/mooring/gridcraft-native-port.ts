@@ -56,6 +56,8 @@ export function createGridcraftNativePort(options: GridcraftNativePortOptions): 
     bundle: options.bundle, frame: options.frame, createChannel: options.createChannel, timeoutMs: options.timeoutMs,
     onChanged(change) {
       dirty = change.dirty; current = revisionOf(change); options.onChanged(current, change.document)
+      // Undone back to what is stored: nothing is left to refuse, and no save would come to say so.
+      if (!dirty && refused && refused.revision !== current) { refused = undefined; report(null) }
       if (change.calculated === true && !calculated) { calculated = true; try { options.onCalculated?.() } catch { /* reporting only */ } }
     },
     onDirty(value) { dirty = value },

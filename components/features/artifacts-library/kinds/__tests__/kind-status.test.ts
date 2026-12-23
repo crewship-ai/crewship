@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest"
 import type { DashboardCollection, DashboardDataset } from "@/lib/pages/artifact-dashboard"
 import type { DashboardRunSummary } from "@/lib/pages/artifact-dashboard-runs"
 import { appCapabilities, appFrameStatus } from "../app/app-status"
-import { dashboardFrameStatus, dashboardFreshness, freshnessLabel } from "../dashboard/freshness"
+import { dashboardFrameStatus, dashboardFreshness, freshnessLabel } from "../app/freshness"
 
 const runtime = { runtime_url: "https://apps.example/runtime", development_same_origin: false, collections: ["quotes"] }
 
