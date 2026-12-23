@@ -9,7 +9,8 @@
 # HOME and port, nothing shared) trusts exactly those pins, the packages are
 # installed and turned on through the CLI, and playwright.craft-packages.config.ts
 # runs under xvfb: open, edit, save, reopen for Word, CAD, FigCraft, Sheet and a converted legacy
-# Sheet, plus opening and verifying the PDF sample. Then playwright.demo-walk.config.ts
+# Sheet, plus opening and verifying the PDF sample, and a person and an agent editing one document
+# (the agent's tools through a sidecar built from this checkout, without a model). Then playwright.demo-walk.config.ts
 # opens every sample of the demo seed (CRAFT_GATE_ONLY=demo runs only that). Exit status is the test result. CRAFT_GATE_PORT picks the port (default 18480).
 set -euo pipefail
 
@@ -76,9 +77,26 @@ cleanup() {
   fi
   cp "$state/server.log" "$output/server.log" 2>/dev/null || true
   rm -rf "$state"
+  # The host key opens every internal route. It and the tokens made from it
+  # must not be in anything the gate leaves behind, traces included.
+  if [ -n "$internal_token" ] && ! CRAFT_GATE_SECRET="$internal_token" python3 "$root/e2e/craft-packages/check-output-secrets.py" "$output"; then
+    exit 1
+  fi
+  exit "$result"
 }
+internal_token=""
 trap cleanup EXIT
 mkdir -p "$state/home" "$state/data" "$state/logs"
+
+# The agent's side of the shared editing tests: the crew sidecar of this commit.
+# Without it those tests cannot run, so a missing Go or a failed build ends the gate.
+if [ "${CRAFT_GATE_ONLY:-}" != demo ]; then
+  command -v go >/dev/null || { echo "the gate builds crewship-sidecar and needs Go" >&2; exit 2; }
+  started=$SECONDS
+  (cd "$root" && CGO_ENABLED=0 go build -trimpath -o "$state/crewship-sidecar" ./cmd/crewship-sidecar)
+  echo "crewship-sidecar built in $((SECONDS - started)) s"
+  internal_token="$(openssl rand -hex 32)"
+fi
 
 # Every crewship process, server and CLI, starts without the caller's Crewship
 # settings and credentials (no CREWSHIP_*, no token, key, secret or password
@@ -115,6 +133,7 @@ start_server() {
     CREWSHIP_SKIP_SIDECAR=1 \
     NEXTAUTH_SECRET="$auth_secret" \
     ENCRYPTION_KEY="$encryption_key" \
+    ${internal_token:+CREWSHIP_INTERNAL_TOKEN="$internal_token"} \
     CREWSHIP_CRAFT_COMPONENT_PINS="$pins" \
     CREWSHIP_CRAFT_COMPONENTS_DIR="$state/data/craft-components" \
     "${word_profile[@]}" "$@" "$binary" start "${start_flags[@]}" >>"$state/server.log" 2>&1 &
@@ -188,6 +207,7 @@ CRAFT_GATE_CATALOG="$packages/catalog.txt" CRAFT_GATE_ORIGIN="$origin" CRAFT_GAT
 CRAFT_GATE_RETAINED_WORD_BUNDLE="${retained_archive:+$retained_bundle}" \
 CRAFT_GATE_NEW_WORD_PACKAGE="$packages/crewship-craft-wordcraft.craftpkg" \
 CRAFT_GATE_EMAIL=demo@crewship.ai CRAFT_GATE_PASSWORD=password123 CRAFT_GATE_OUTPUT="$output" \
+CRAFT_GATE_SIDECAR="$state/crewship-sidecar" CRAFT_GATE_INTERNAL_TOKEN="$internal_token" \
   "${screen[@]}" pnpm exec playwright test --config=playwright.craft-packages.config.ts
 # After the package tests: with a new Word package they are what installs it.
 demo_walk
