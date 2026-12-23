@@ -178,10 +178,12 @@ describe('concurrent editing in the open Sheet',()=>{
   await settle(1000)
   expect(within(screen.getByTestId('agent-rebase-note')).getByRole('button',{name:'Keep mine'})).toBeInTheDocument()
   const committed=client.save.getMockImplementation()!
-  client.save.mockImplementation(async(r:Record<string,unknown>)=>{if(r.baseVersion!=='4')throw Error('moved');return committed(r)})
+  client.save.mockImplementation(async(r:Record<string,unknown>)=>{if(r.baseVersion!=='4')throw new NativeSaveError('moved');return committed(r)})
   fireEvent.click(screen.getByRole('button',{name:'Go back and undo'}))
   refuse=null
-  await change();await settle(1000)
+  await change();await settle(12000)
+  expect(client.save.mock.calls.map(([r])=>r.baseVersion),'the server refused the old base').toContain('3')
+  expect(screen.getByTestId('agent-rebase-note')).not.toHaveTextContent(SAVED_ON_TOP)
   fireEvent.click(within(screen.getByTestId('agent-rebase-note')).getByRole('button',{name:'Keep mine'}))
   await settle(12000)
   expect(client.save.mock.calls.at(-1)![0]).toMatchObject({baseVersion:'4',rebase:'keep-local'})
