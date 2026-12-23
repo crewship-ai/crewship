@@ -28,6 +28,12 @@ func TestCraftCLIViewReadsAPDFWithoutAnEditorSession(t *testing.T) {
 		"unsupported": {answer: `{"state":"unsupported"}`, output: true, fails: "no PDF to read"},
 	} {
 		t.Run(name, func(t *testing.T) {
+			// The command is one for the whole process and keeps --output.
+			view, _, err := rootCmd.Find([]string{"craft", "view"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			covResetFlags(t, view)
 			stub := pageStub(t)
 			stub.OnGet(path, func(r *http.Request, _ []byte) (int, []byte, string) {
 				if r.Header.Get("X-Craft-Session") != "" {

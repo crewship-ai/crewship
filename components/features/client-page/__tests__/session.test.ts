@@ -138,6 +138,30 @@ describe("an open link", () => {
     expect(session.unsaved()).toBe(false)
   })
 
+  it("leaves an unsent answer to copy when only its question is gone", async () => {
+    server = () => json(answers)
+    const session = new ClientSession("c1", info(1), ended)
+    await typed(session, "Wild")
+    const next = info(2)
+    next.files[0].content = next.files[0].content.replaceAll('"style"', '"colour"')
+    server = (path, init) => path === "data" ? json({ release: 2, collections: [] }) : path === "app" ? json(next) : init.method === "PUT" ? json({ ...answers, revision: 1 }) : json(answers)
+    await session.refresh()
+    expect(session.read().left).toEqual(["Wild"])
+    await session.save()
+    expect(session.read().left).toEqual(["Wild"])
+    session.end()
+    expect(ended.mock.calls).toEqual([[["Wild"]]])
+  })
+
+  it("shows what a draft has left over on the next visit", async () => {
+    server = () => json({ ...answers, revision: 2, draft: { old_question: "Wild" } })
+    const session = new ClientSession("c1", info(2), ended)
+    session.form(answerForms(session.read().check.app!)[0]).start()
+    await settle()
+    expect(session.read().left).toEqual(["Wild"])
+    session.stop()
+  })
+
   it("saves with the release on screen and the header of this page", async () => {
     server = () => json(answers)
     const session = new ClientSession("c1", info(5), ended)

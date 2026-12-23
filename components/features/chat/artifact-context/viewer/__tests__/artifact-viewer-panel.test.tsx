@@ -786,11 +786,14 @@ it("links the chat viewer, not the library detail, to the artifact's own address
 })
 
 it.each([
-  ['{"schema_version":1}', "dashboard.json"],
-  ['{"schema_version":2}', "invalid interactive.json"],
-  ['{"schema_version":1,"schema_version":1}', "invalid interactive.json"],
-])("explains a rejected declaration %s above its static view", (content, reason) => {
+  // An App without shared data needs no dashboard.json.
+  ['{"schema_version":1}', undefined, "The server did not enable interactive preview"],
+  ['{"schema_version":1}', '{"schema_version":2}', "invalid dashboard.json"],
+  ['{"schema_version":2}', undefined, "invalid interactive.json"],
+  ['{"schema_version":1,"schema_version":1}', undefined, "invalid interactive.json"],
+])("explains why %s with dashboard.json %s stays a static view", (content, dashboard, reason) => {
   const snapshot = snap()
+  if (dashboard) snapshot.manifest.files.push({ path: "dashboard.json", media_type: "application/json", content: dashboard })
   snapshot.manifest.files.push({ path: "interactive.json", media_type: "application/json", content })
   state.snapshot.data = snapshot
   render(<ArtifactViewerPanel />)

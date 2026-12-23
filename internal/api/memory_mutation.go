@@ -602,7 +602,7 @@ func (h *MemoryMutationHandler) WritePermission(w http.ResponseWriter, r *http.R
 		writeJSON(w, http.StatusOK, MemoryWritePermission{RunID: runID, Reason: err.Error()})
 	default:
 		if h.logger != nil {
-			h.logger.Warn("internal memory write permission: authority unavailable", "error", err, "run_id", runID)
+			h.logger.Warn("internal memory write permission: authority unavailable", "error", err, "agent_id", target.agentID)
 		}
 		w.Header().Set("Retry-After", "1")
 		replyError(w, http.StatusServiceUnavailable, "memory write permission could not be verified; retry")
