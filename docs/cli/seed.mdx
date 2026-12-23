@@ -183,11 +183,22 @@ leaves it TODO.
 | Marketing | Submission FORM-103, accepted but missing from the delivery log | Repair the local demo delivery |
 | Shipping | Parcel SHIP-105, delivered two days late with the claim window closing | Approve claim evidence into the local outbox |
 
+The four story Pages open with a complete example: the records, what the check
+found, the agent's draft and the result. It is labelled **Sample result** and
+needs no container, model or project storage. The first real run replaces it.
+
 The **Crewship Lab** project adds **Inspect live crew CPU and memory**: the
 collector reads real container CPU and memory per crew through a
 workspace-scoped sidecar read, and unavailable measurements stay unknown. Its
 live monitor Page samples real container memory every five seconds for at most
-15 minutes and stops on request.
+15 minutes and stops on request. Both Pages also show sample metrics (runs,
+crews, memory and response time). For a real reading, press **Refresh live data**
+or **Start live monitor**. The Operations crew container must be running.
+
+A second seed fills only panels that are still empty. Results of a run and your
+own edits stay, and a panel you gave another producer is not filled. To write the
+samples, the seed gives you a `produce` grant on those panels and removes it
+right after. A `produce` grant you already hold on the Page is left as it is.
 
 No story contacts a real customer, carrier or provider: Finance completion
 records a reminder, not a payment; Shipping completion records claim evidence,

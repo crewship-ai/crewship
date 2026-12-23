@@ -1,0 +1,1 @@
+- **Word, Sheet, CAD, PDF and design files open faster.** The browser downloaded the whole editor again (13 to 23 MB) every time a document was opened. Crewship now keeps it, and the library downloads the editors its documents need before you open one.

@@ -23,6 +23,7 @@ import (
 type craftNativeApplication struct {
 	Store                mooring.NativeStoreConfig
 	EditorURL            string
+	EditorCode           string
 	EngineBuild          string
 	ChatSheetPreviewOnly bool
 }

@@ -133,9 +133,13 @@ func (p *Process) Run(ctx context.Context, dir string, args []string, stdout, st
 	ctx, cancel := context.WithTimeout(ctx, p.limits.Timeout)
 	defer cancel()
 	full := append(append([]string{}, p.exeArgs...), "--app", p.application, "--module", p.path, "--sha", p.sha, "--dir", dir, "--mem", strconv.Itoa(p.limits.MemoryMiB))
-	full = append(append(full, workerCacheArgs(p.sha, p.path)...), "--")
-	full = append(full, args...)
+	full = append(append(full, workerCacheArgs(p.sha, p.path)...), "--args-stdin")
+	var input bytes.Buffer
+	if err := writeWorkerArgs(&input, args); err != nil {
+		return fmt.Errorf("%w: engine arguments: %v", ErrFailed, err)
+	}
 	cmd := exec.Command(p.exe, full...)
+	cmd.Stdin = &input
 	cmd.Env = append([]string{"LANG=C.UTF-8"}, p.env...)
 	cmd.Dir = dir
 	setWorkerProcAttr(cmd)

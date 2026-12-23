@@ -18,11 +18,23 @@ import (
 // that is still calculating a Sheet; showcaseShareRetry is the pause between.
 var showcaseShareWait, showcaseShareRetry = 2 * time.Minute, time.Second
 
+// showcaseMadeCraft is a document this run created.
+type showcaseMadeCraft struct {
+	seeddata.ShowcaseCraftDef
+	pageID string
+}
+
+// untouched reports whether a document still is what the seed saved: the first
+// version, or for a Sheet the second one, where the server filled in results.
+func (m showcaseMadeCraft) untouched(pageID, version string) bool {
+	return m.pageID != "" && pageID == m.pageID && (version == "1" || version == "2" && m.Application == "gridcraft")
+}
+
 // seedShowcaseShareCrafts opens the documents this run created to the whole
 // workspace: it shares their saved version and lets members edit them. Read
 // alone would not do: a drawing or a design opens only for people with Edit.
 // A refusal leaves the document private to its owner and fails nothing.
-func seedShowcaseShareCrafts(ctx context.Context, client *cli.Client, out io.Writer, items []seeddata.ShowcaseCraftDef) error {
+func seedShowcaseShareCrafts(ctx context.Context, client *cli.Client, out io.Writer, items []showcaseMadeCraft) error {
 	deadline := time.Now().Add(showcaseShareWait)
 	for _, item := range items {
 		for {
@@ -46,8 +58,9 @@ func seedShowcaseShareCrafts(ctx context.Context, client *cli.Client, out io.Wri
 
 // seedShowcaseShareCraft makes one attempt under a session of its own and gives
 // the edit lease back. busy says that the refusal passes: the server is still
-// calculating a Sheet, or holds its edit lease for that.
-func seedShowcaseShareCraft(client *cli.Client, item seeddata.ShowcaseCraftDef) (busy bool, err error) {
+// calculating a Sheet, or holds its edit lease for that. What a person put in
+// the meantime at the same address, or into the document, is not shared.
+func seedShowcaseShareCraft(client *cli.Client, item showcaseMadeCraft) (busy bool, err error) {
 	base := "/api/v1/pages/" + pagePathEscape(item.Slug)
 	raw, status, err := seedShowcasePost(client, base+"/craft/sessions", struct{}{})
 	if err != nil {
@@ -81,7 +94,7 @@ func seedShowcaseShareCraft(client *cli.Client, item seeddata.ShowcaseCraftDef) 
 	if !lease.Mine {
 		return true, fmt.Errorf("it is being edited")
 	}
-	busy, err = seedShowcaseShareVersion(scoped, base, craftShareSelection{WorkspaceID: client.GetWorkspaceID(), PageID: admission.Page, SessionID: admission.ID, Generation: lease.Generation})
+	busy, err = seedShowcaseShareVersion(scoped, base, item, craftShareSelection{WorkspaceID: client.GetWorkspaceID(), PageID: admission.Page, SessionID: admission.ID, Generation: lease.Generation})
 	// The lease goes back whether sharing worked or not. A server that took it
 	// already, to calculate a Sheet, needs no answer here; otherwise it expires.
 	_, _, _ = seedShowcasePost(scoped, base+"/craft/lease/release", map[string]string{"generation": lease.Generation})
@@ -92,7 +105,7 @@ func seedShowcaseShareCraft(client *cli.Client, item seeddata.ShowcaseCraftDef) 
 }
 
 // seedShowcaseShareVersion shares the version that is saved now.
-func seedShowcaseShareVersion(scoped *cli.Client, base string, share craftShareSelection) (busy bool, err error) {
+func seedShowcaseShareVersion(scoped *cli.Client, base string, item showcaseMadeCraft, share craftShareSelection) (busy bool, err error) {
 	resp, err := scoped.Get(base + "/craft/document")
 	if err != nil {
 		return false, err
@@ -108,6 +121,9 @@ func seedShowcaseShareVersion(scoped *cli.Client, base string, share craftShareS
 	}
 	if err := json.NewDecoder(io.LimitReader(resp.Body, craftNativeJSONLimit)).Decode(&doc); err != nil || !craftPositiveVersion(doc.Version) {
 		return false, fmt.Errorf("unreadable document answer")
+	}
+	if !item.untouched(share.PageID, doc.Version) {
+		return false, fmt.Errorf("it was changed since")
 	}
 	share.ApplicationID, share.EnginePin, share.BaseVersion, share.TargetVersion = doc.ApplicationID, doc.EnginePin, doc.Version, doc.Version
 	_, _, err = seedShowcasePost(scoped, base+"/craft/document/share", share)

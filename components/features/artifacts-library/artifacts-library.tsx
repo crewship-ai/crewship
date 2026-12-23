@@ -1,7 +1,7 @@
 "use client"
 import { useEffect, useMemo, useRef, useState } from "react"
 import { useQuery } from "@tanstack/react-query"
-import { toast } from "sonner"
+import { toast } from "@/lib/toast"
 import { ArrowLeft, ArrowUpDown, Bot, LayoutGrid, Library, List, Lock, Maximize2, Plus, Share2, Star, Table2 } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import {
@@ -13,6 +13,7 @@ import { SubBar } from "@/components/layout/sub-bar"
 import { SecondaryPanel } from "@/components/layout/secondary-panel"
 import { QuietList, QuietRow, useQuietOpen } from "@/components/layout/quiet-row"
 import { PageEmpty, PageError, PageLoading, PageNoResults } from "@/components/layout/page-state"
+import { useEditorCodeAhead } from "@/hooks/use-editor-code-ahead"
 import { usePageCatalogWindow, usePages, type PageCatalogFilter } from "@/hooks/use-pages"
 import { usePageFolders } from "@/hooks/use-page-folders"
 import { useSessionSafe } from "@/hooks/use-auth"
@@ -23,7 +24,7 @@ import { cn } from "@/lib/utils"
 import { readLocalDraft } from "@/components/features/chat/artifact-context/craft/local-draft"
 import { creatableKinds } from "@/components/features/chat/artifact-context/new-artifact/artifact-kinds"
 import { useArtifactCapabilities } from "@/components/features/chat/artifact-context/new-artifact/use-artifact-capabilities"
-import { libraryItems, withLibraryState, type LibraryItem } from "./library-items"
+import { craftApplicationsOf, libraryItems, withLibraryState, type LibraryItem } from "./library-items"
 import { sharingKeys, useSharingApi } from "./sharing/sharing-api"
 import { ShareDialog } from "./sharing/share-dialog"
 import { FolderSettingsDialog } from "./sharing/folder-settings-dialog"
@@ -452,6 +453,7 @@ export function ArtifactsLibrary({ workspaceId, item, version, bySlug, onSelect,
   // equals another artifact's ID, and a link to a deleted or unreachable artifact must not open theirs.
   const selected = item === null ? null : bySlug ? items.find(entry => entry.slug === item) ?? null
     : items.find(entry => entry.pageId === item) ?? (looksLikeArtifactId(item) ? null : items.find(entry => entry.slug === item) ?? null)
+  useEditorCodeAhead(caps.editorCode, craftApplicationsOf(items, selected))
   const canonical = selected?.pageId && selected.pageId !== item ? selected.pageId : undefined
   useEffect(() => { if (canonical) onCanonical?.(canonical) }, [canonical]) // eslint-disable-line react-hooks/exhaustive-deps
   useFetchLater(!loading && item === null, item !== null)

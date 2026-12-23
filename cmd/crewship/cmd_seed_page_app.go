@@ -52,42 +52,17 @@ func seedPageApp(ctx context.Context, client *cli.Client, page seeddata.PageDef)
 		fmt.Fprintf(os.Stderr, "  = app %s: publication history retained\n", page.Slug)
 		return nil
 	}
-	// Convert the catalogue's duration strings to the authored document grammar.
-	var raw []byte
-	var err error
-	// PagePanelDef has YAML tags only; use its validated API body for JSON fields.
-	panels := make([]pages.PanelSpec, 0, len(page.Panels))
-	for _, p := range page.Panels {
-		body, err := seedPagePanelBody(p)
-		if err != nil {
-			return err
-		}
-		delete(body, "sla_seconds")
-		body["sla"] = p.SLA
-		raw, err = json.Marshal(body)
-		if err != nil {
-			return err
-		}
-		var spec pages.PanelSpec
-		if err = json.Unmarshal(raw, &spec); err != nil {
-			return err
-		}
-		panels = append(panels, spec)
+	definition, err := seedPageDefinition(page)
+	if err != nil {
+		return err
 	}
-	definition := pages.Document{APIVersion: pages.DocumentAPIVersion, Kind: pages.DocumentKind, Metadata: pages.Metadata{Name: page.Name, Slug: page.Slug, Description: page.Description}, Spec: pages.Spec{Panels: panels}}
 	// A slug collision or a panel edit must not be overwritten by publication.
 	// Read the authored wire shape, ignoring live measurements and ownership.
 	var live pageWriteJSON
 	if _, err = request("GET", "", nil, &live); err != nil {
 		return err
 	}
-	live.Owner = ""
-	// The avatar is not part of the definition either (#2563): a page someone
-	// gave an icon still has the seeded definition, and the seeder must not
-	// read the icon as an edit.
-	live.Icon, live.Color = nil, nil
-	// Test origin is creation-only catalog metadata, not an authored edit.
-	live.CreatedByTest = nil
+	seedAuthoredOnly(&live)
 	if !reflect.DeepEqual(&live, pageWriteFrom(&definition)) {
 		fmt.Fprintf(os.Stderr, "  = app %s: existing Page definition preserved\n", page.Slug)
 		return nil

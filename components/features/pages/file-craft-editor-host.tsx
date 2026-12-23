@@ -7,7 +7,7 @@ import { verifyEditorHello } from "@/lib/mooring/channel"
 import { craftApp, craftFileKind } from "@/lib/mooring/craft-apps"
 import { NATIVE_REAUTHORIZE_INTERVAL_MS } from "@/lib/mooring/native-revocation-bounds"
 import { NativeSaveError } from "@/lib/mooring/single-editor-save"
-import { createEditorFrame } from "./workbook-editor-host"
+import { createEditorFrame, editorFrameSupported } from "./workbook-editor-host"
 import { nativeCraftFrameURL, type NativeCraftHostStatus, type NativeLeaveOutcome } from "./native-craft-editor-host"
 import { useLeaveGuard } from "@/lib/editor-lifecycle/use-leave-guard"
 import { confirmFirstFileSave, confirmStopEditingUnsaved, confirmTakeOverUnsaved } from "@/components/features/chat/artifact-context/sheet/confirm-unsaved-sheet"
@@ -74,6 +74,9 @@ export function craftDownloadName(name: string | undefined, extension: string, s
   const stem = clean.toLowerCase().endsWith(`.${extension}`) ? clean.slice(0, -extension.length - 1).trim() : clean
   return `${Array.from(stem).slice(0, 120).join("") || "document"}${suffix}.${extension}`
 }
+/** Opening takes this long before the page says what it waits for, and then before it offers a reload. */
+const OPEN_SLOW_MS = 4_000
+const OPEN_STUCK_MS = 60_000
 /** How long the editor has to start a slide show. */
 const SHOW_START_MS = 10_000
 /** How long leaving waits for a save or a take-over already on its way: a whole save. */
@@ -121,6 +124,13 @@ export function FileCraftEditorHost({ workspaceId, pageId, applicationId, fileNa
   const [error, setError] = React.useState<string>()
   const [fatal, setFatal] = React.useState<string>()
   // Read or Comment only: the server does not give this person the file.
+  // Opening takes long: the browser downloads the application, some 10 to 20 MB the first time.
+  const [slow, setSlow] = React.useState<"slow" | "stuck">()
+  React.useEffect(() => {
+    if (phase !== "connecting" || fatal) return
+    const timers = [setTimeout(() => setSlow("slow"), OPEN_SLOW_MS), setTimeout(() => setSlow("stuck"), OPEN_STUCK_MS)]
+    return () => { timers.forEach(clearTimeout); setSlow(undefined) }
+  }, [phase, fatal])
   const [needsEdit, setNeedsEdit] = React.useState(false)
   const [canTake, setCanTake] = React.useState(false)
   const [extension, setExtension] = React.useState<string>()
@@ -156,6 +166,8 @@ export function FileCraftEditorHost({ workspaceId, pageId, applicationId, fileNa
 
   React.useEffect(() => {
     if (!app || app.format !== "file" || !host.current) { setFatal("This application cannot be opened here."); return }
+    // Without such a frame the server refuses the editor and the page would connect forever.
+    if (!editorFrameSupported()) { setFatal(`${app.label} documents open in Chrome or Edge on a computer. Open this page there.`); return }
     const lifetime = new AbortController()
     const signal = lifetime.signal
     const client: NativeDocumentClient = createNativeDocumentClient({ workspaceId, pageId })
@@ -586,6 +598,10 @@ export function FileCraftEditorHost({ workspaceId, pageId, applicationId, fileNa
         <Button size="sm" disabled={handover.waiting} onClick={() => control.current?.handOver()}>{FILE_HANDOVER.handOver}</Button>
         <Button size="sm" variant="outline" onClick={() => control.current?.keepEditing()}>{FILE_HANDOVER.keepEditing}</Button>
       </span>
+    </div>}
+    {phase === "connecting" && slow && <div role="status" aria-live="polite" data-testid="file-craft-slow" className="flex flex-wrap items-center gap-2 border-b px-3 py-1.5 text-sm text-muted-foreground">
+      <span>{slow === "slow" ? `Downloading ${app?.label}. This is needed only the first time.` : `${app?.label} is still loading. Check your connection, or try again.`}</span>
+      {slow === "stuck" && <Button size="sm" variant="outline" className="ml-auto" onClick={() => window.location.reload()}>Reload</Button>}
     </div>}
     {agentNote && !handover && <p role="status" aria-live="polite" data-testid="craft-agent-version-note" className="border-b px-3 py-1.5 text-sm text-muted-foreground">{agentNote}</p>}
     <CraftStatusBar tone={statusTone(phase, holder)} text={statusText(phase, holder, error, dirty)} actions={actions} busy={phase === "saving"} statusRole

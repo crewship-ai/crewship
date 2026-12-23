@@ -344,7 +344,7 @@ func (a *craftApps) activate(editor *editororigin.Handler, inst *craftassets.Ins
 	}
 	structural := a.structuralGridCraft(inst)
 	return goapi.CraftNativeDocumentProfile{Application: c.Application, EngineRevision: c.EngineRevision, EngineBuild: build, Engine: engine,
-		CLISHA256: c.Engine.SHA256, EditorBundle: c.Editor.Digest, EditorURL: editor.IndexURL(c.Editor.Digest), EngineModule: &goapi.EngineModuleSource{Load: inst.EngineLoader()}, CompatEditors: craftCompatEditors[c.Application], Bundled: true,
+		CLISHA256: c.Engine.SHA256, EditorBundle: c.Editor.Digest, EditorURL: editor.IndexURL(c.Editor.Digest), EditorCode: editor.CodeURL(c.Editor.Digest), EngineModule: &goapi.EngineModuleSource{Load: inst.EngineLoader()}, CompatEditors: craftCompatEditors[c.Application], Bundled: true,
 		Workbook: workbook, File: c.DocumentFormat == craftassets.DocumentFormatFile, GridCraftStructural: structural, ChatSheetPreviewOnly: workbook && !structural && !craftRealtimeChatSheetPin(c)}, comp, nil
 }
 
@@ -446,11 +446,12 @@ func craftServerEngine(application, sha256Hex string, wasm craftengine.Engine, l
 	var engine craftengine.Engine = wasm
 	// The engine runs in a worker process that can be killed (the in-process runtime has to
 	// poll its context, which made a real 235 000 cell workbook open in 122 s instead of 26 s).
-	// Where no worker can start, the in-process engine serves and says so: one WARN here and in
+	// Where no worker can start, the in-process engine serves and says so: a WARN here for each failed start and in
 	// the application's diagnostics (runtime, degraded, reason). CREWSHIP_CRAFT_ENGINE_INPROCESS=1
 	// chooses it on purpose and is not reported as degraded.
-	warn := func(reason string) {
-		slog.Warn("Craft engine runs in-process: slower, and a stuck run cannot be killed", "application", application, "reason", reason)
+	// cause is what the system said (never the arguments, which can hold a document).
+	warn := func(reason string, cause error) {
+		slog.Warn("Craft engine runs in-process: slower, and a stuck run cannot be killed", "application", application, "reason", reason, "cause", cause)
 	}
 	if os.Getenv("CREWSHIP_CRAFT_ENGINE_INPROCESS") != "1" {
 		reason := ""

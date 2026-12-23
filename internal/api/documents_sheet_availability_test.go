@@ -105,6 +105,19 @@ func TestDocumentAvailabilitySaysWhenASheetIsItsWorkbookFile(t *testing.T) {
 	}
 }
 
+// The library downloads an editor ahead only where a document can be opened.
+func TestDocumentAvailabilityNamesTheEditorCodeOfRunningApplications(t *testing.T) {
+	human := &craftNativeHTTP{enabled: true}
+	documents := newCraftNativeDocumentsHTTP(human, nil)
+	documents.applications["wordcraft"] = craftNativeApplication{EditorCode: "/_editor/b/x/word.wasm"}
+	documents.applications["gridcraft"] = craftNativeApplication{}
+	router := &Router{pages: &PageHandler{}, craftNativeHTTP: human, craftNativeDocuments: documents}
+	got := router.documentAvailability(httptest.NewRequest("GET", "/api/v1/documents/status", nil)).EditorCode
+	if len(got) != 1 || got["wordcraft"] != "/_editor/b/x/word.wasm" {
+		t.Fatalf("editor code %v", got)
+	}
+}
+
 // A file application that cannot make a file still reports its mode, so people
 // can be told whether it is turned off or not ready.
 func TestDocumentAvailabilityReportsTheModeOfFileApplications(t *testing.T) {

@@ -2,6 +2,7 @@
 
 import { useQuery } from "@tanstack/react-query"
 import { apiFetch } from "@/lib/api-fetch"
+import { isEditorCodePath } from "@/lib/mooring/editor-code"
 
 /** The instance administrator's mode for each Craft application ("open", "draining" or "closed"). */
 export type CraftApplicationMode = "open" | "draining" | "closed"
@@ -28,6 +29,17 @@ function craftFiles(value: unknown): Partial<Record<CraftFileApp, boolean>> {
   return out
 }
 
+/** Where each application's editor code is, for downloading it ahead. */
+function editorCode(value: unknown): Partial<Record<CraftApplicationId, string>> {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return {}
+  const out: Partial<Record<CraftApplicationId, string>> = {}
+  for (const app of ["wordcraft", "gridcraft", ...FILE_APPS] as const) {
+    const path = (value as Record<string, unknown>)[app]
+    if (isEditorCodePath(path)) out[app] = path
+  }
+  return out
+}
+
 /** An unavailable or unconfirmed service never offers document creation. */
 export function useDocumentsAvailability(workspaceId: string) {
   const query = useQuery({
@@ -49,10 +61,11 @@ export function useDocumentsAvailability(workspaceId: string) {
           ? value.wordcraft_sdk_prefix as string : undefined,
         applications: craftModes(value?.applications),
         craftFiles: craftFiles(value?.craft_files),
+        editorCode: editorCode(value?.editor_code),
       }
     },
   })
   // Failed refreshes must withdraw cached admission, while preserving the
   // query error for callers and the editor's separately retained local draft.
-  return {...query, data: query.isError ? false : query.data?.enabled, wordcraftNative: !query.isError && query.data?.wordcraftNative === true, gridcraftNative: !query.isError && query.data?.gridcraftNative === true, gridcraftWorkbook: !query.isError && query.data?.gridcraftNative === true && query.data?.gridcraftWorkbook === true, wordcraftCommands: !query.isError && query.data?.wordcraftCommands === true, wordcraftSDKPrefix: query.isError ? undefined : query.data?.wordcraftSDKPrefix, applications: query.isError ? {} : query.data?.applications ?? {}, craftFiles: query.isError ? {} : query.data?.craftFiles ?? {}}
+  return {...query, data: query.isError ? false : query.data?.enabled, wordcraftNative: !query.isError && query.data?.wordcraftNative === true, gridcraftNative: !query.isError && query.data?.gridcraftNative === true, gridcraftWorkbook: !query.isError && query.data?.gridcraftNative === true && query.data?.gridcraftWorkbook === true, wordcraftCommands: !query.isError && query.data?.wordcraftCommands === true, wordcraftSDKPrefix: query.isError ? undefined : query.data?.wordcraftSDKPrefix, applications: query.isError ? {} : query.data?.applications ?? {}, craftFiles: query.isError ? {} : query.data?.craftFiles ?? {}, editorCode: query.isError ? undefined : query.data?.editorCode}
 }

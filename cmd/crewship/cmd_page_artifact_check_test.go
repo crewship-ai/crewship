@@ -55,7 +55,7 @@ func TestPageArtifactCheckReportsProblems(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := os.Symlink(outside, filepath.Join(missing, "photos", "a.jpg")); err != nil {
-		t.Skip(err)
+		t.Fatal(err)
 	}
 	if out, _ = runParityArtifact(t, newPageArtifactCommand, "check", missing); !strings.Contains(out, "is not attached") {
 		t.Fatalf("link counted as a file: %s", out)

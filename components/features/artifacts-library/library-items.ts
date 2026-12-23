@@ -1,3 +1,4 @@
+import type { CraftApplicationId } from "@/hooks/use-documents-availability"
 import type { PageFolderRef, PageView } from "@/hooks/use-pages"
 
 /**
@@ -86,6 +87,20 @@ function kindOf(page: PageView): LibraryKind {
   if (page.hasSlides) return "slides"
   if (page.hasDocument) return "word"
   return "page"
+}
+
+/** The Craft application that opens an item, if one does. */
+function craftApplicationOf(item: LibraryItem): CraftApplicationId | null {
+  if (!item.native) return null
+  if (item.kind === "word") return "wordcraft"
+  if (item.kind === "sheet") return "gridcraft"
+  return (["pdfcraft", "cadcraft", "figcraft", "deckcraft"] as const).find(app => app === item.craftApp) ?? null
+}
+
+/** The applications of these items, the open one's first and then as listed. */
+export function craftApplicationsOf(items: readonly LibraryItem[], open: LibraryItem | null): CraftApplicationId[] {
+  const found = [...(open ? [open] : []), ...items].map(craftApplicationOf)
+  return [...new Set(found)].filter(app => app !== null)
 }
 
 /** Legacy storage with nothing to open: no typed kind, no Craft, no deck, no panel. */

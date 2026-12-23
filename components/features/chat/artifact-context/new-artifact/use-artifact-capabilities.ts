@@ -30,5 +30,6 @@ export function useArtifactCapabilities(workspaceId: string): ArtifactCapabiliti
     // Why a Craft application is missing, when the administrator turned it off (#5381).
     craftModes: documents.applications,
     craftFiles: documents.craftFiles,
+    editorCode: documents.editorCode,
   }
 }

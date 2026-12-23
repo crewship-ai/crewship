@@ -99,6 +99,12 @@ func (r *Router) documentAvailability(req *http.Request) DocumentAvailability {
 			_, running := d.application(app.ID)
 			status.CraftFiles[app.ID] = running && d.human.apps.allows(req.Context(), app.ID, craftapps.OpCreate)
 		}
+		status.EditorCode = map[string]string{}
+		for id, mode := range status.Applications {
+			if app, running := d.application(id); running && app.EditorCode != "" && mode != craftapps.ModeClosed {
+				status.EditorCode[id] = app.EditorCode
+			}
+		}
 	}
 	if m := r.mooringHTTP; m != nil && m.commandFactory != nil && m.commandFactory.editorBundle != nil {
 		f := m.commandFactory

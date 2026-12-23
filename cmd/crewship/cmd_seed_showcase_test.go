@@ -36,6 +36,8 @@ type showcaseKnobs struct {
 	gridMode               string
 	statusCode             int            // documents/status; 0 = 200
 	initializeStatus       int            // 0 = 201
+	edited                 string         // version a person saved before the sharing
+	sharePage              string         // another page took the address
 	calculating            int            // how often a new Sheet refuses to be shared
 	releaseStatus          map[string]int // application -> lease release refusal
 	releaseMessage         string         // its sentence
@@ -237,12 +239,19 @@ func (s *showcaseServer) handler(t *testing.T) http.Handler {
 				reply(201, map[string]string{"session_token": showcaseTestToken, "session_id": "sess-" + slug,
 					"application_id": body.Application, "page_id": "pg-" + slug, "generation": "3", "version": "1"})
 			case r.Method == "POST" && tail == "craft/sessions":
-				reply(201, map[string]string{"session_token": showcaseShareToken, "session_id": "share-" + slug, "page_id": "pg-" + slug, "application_id": p.native})
+				reply(201, map[string]string{"session_token": showcaseShareToken, "session_id": "share-" + slug, "page_id": k.sharePage + "pg-" + slug, "application_id": p.native})
 			case r.Method == "POST" && tail == "craft/lease":
 				p.leased = r.Header.Get("X-Craft-Session") == showcaseShareToken
 				reply(200, map[string]any{"mine": true, "generation": "4"})
 			case r.Method == "GET" && tail == "craft/document":
-				reply(200, map[string]any{"version": "2", "applicationId": p.native, "enginePin": "pin", "bytes": []byte("x")})
+				version := "1"
+				if p.native == "gridcraft" {
+					version = "2" // with the results the server filled in
+				}
+				if k.edited != "" {
+					version = k.edited
+				}
+				reply(200, map[string]any{"version": version, "applicationId": p.native, "enginePin": "pin", "bytes": []byte("x")})
 			case r.Method == "POST" && tail == "craft/document/share":
 				if k.shareStatus != 0 {
 					refuse(k.shareStatus)
@@ -254,7 +263,11 @@ func (s *showcaseServer) handler(t *testing.T) http.Handler {
 					return
 				}
 				var got craftShareSelection
-				if want := (craftShareSelection{showcaseTestWS, "pg-" + slug, p.native, "pin", "share-" + slug, "4", "2", "2"}); json.Unmarshal(raw, &got) != nil || got != want || !p.leased {
+				version := "1"
+				if p.native == "gridcraft" {
+					version = "2"
+				}
+				if want := (craftShareSelection{showcaseTestWS, "pg-" + slug, p.native, "pin", "share-" + slug, "4", version, version}); json.Unmarshal(raw, &got) != nil || got != want || !p.leased {
 					t.Errorf("share of %s = %+v, want %+v", slug, got, want)
 				}
 				p.shared = 2
@@ -815,6 +828,9 @@ func TestSeedShowcase_SharesTheDocumentsItMade(t *testing.T) {
 	refused, never := all, all
 	refused.shareStatus = 403
 	never.calculating = 1 << 30
+	edited, replaced := all, all
+	edited.edited = "3"
+	replaced.sharePage = "other-"
 	for name, tc := range map[string]struct {
 		knobs  showcaseKnobs
 		wait   time.Duration
@@ -822,6 +838,8 @@ func TestSeedShowcase_SharesTheDocumentsItMade(t *testing.T) {
 	}{
 		"ready":              {all, time.Minute, func(string) bool { return true }},
 		"refused":            {refused, time.Minute, func(string) bool { return false }},
+		"edited since":       {edited, time.Minute, func(string) bool { return false }},
+		"replaced since":     {replaced, time.Minute, func(string) bool { return false }},
 		"never calculated":   {never, 20 * time.Millisecond, func(application string) bool { return application != "gridcraft" }},
 		"calculated in time": {func() showcaseKnobs { k := all; k.calculating = 3; return k }(), time.Minute, func(string) bool { return true }},
 	} {

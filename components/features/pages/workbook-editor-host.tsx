@@ -9,6 +9,7 @@ import { useLeaveGuard } from "@/lib/editor-lifecycle/use-leave-guard"
 import { BRIDGE_MAX_PENDING, EDITOR_FRAME_ATTRIBUTES, createWorkbookBridge, type CellRef, type DraftConflict, type FrameWindow, type KillReason, type Refusal, type RefusalReason, type WorkbookBridge } from "@/lib/workbooks/bridge"
 import { WORKBOOK_COMMITTED_EVENT, WORKBOOK_SESSION_REOPEN_MAX_MS, createWorkbookEditorClient, editorFrameSrc, parseCommittedPush, type SessionCheck, type WorkbookEditorClient } from "@/lib/workbooks/editor-client"
 import { PageWorkbook } from "./page-workbook"
+import { serveEditorCode } from "@/lib/mooring/editor-code"
 
 /** How often the host reads the head revision while the editor is visible and no realtime push can arrive. */
 export const WORKBOOK_HEAD_POLL_MS = 2000
@@ -68,6 +69,7 @@ export function createEditorFrame(doc: Document, src: string, onLoad: () => void
   if (!frame.hasAttribute("credentialless") || frame.getAttribute("referrerpolicy") !== "no-referrer") return null
   // Where the browser reflects it, the property must agree with the attribute.
   if ("credentialless" in frame && (frame as { credentialless?: unknown }).credentialless !== true) return null
+  serveEditorCode(frame, src)
   frame.src = src
   return frame
 }

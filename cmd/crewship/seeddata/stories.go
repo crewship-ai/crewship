@@ -30,6 +30,23 @@ var storiesFS embed.FS
 
 var Stories = loadStories()
 
+// storySamples hold, per story and panel, what its Page shows before anybody ran
+// it. samples.py writes the file from story.py, so a sample is what the routine
+// would publish, labelled as a sample.
+var storySamples = loadStorySamples()
+
+func loadStorySamples() map[string]map[string]any {
+	b, err := storiesFS.ReadFile("stories/business/samples.json")
+	if err != nil {
+		panic(err)
+	}
+	var out map[string]map[string]any
+	if err = json.Unmarshal(b, &out); err != nil {
+		panic(fmt.Sprintf("seeddata: stories/business/samples.json: %v", err))
+	}
+	return out
+}
+
 func loadStories() []StoryDef {
 	b, err := storiesFS.ReadFile("stories/business/catalogue.json")
 	if err != nil {

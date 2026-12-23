@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"encoding/gob"
 	"encoding/hex"
 	"flag"
 	"fmt"
@@ -11,6 +12,7 @@ import (
 	"os"
 	"runtime"
 	"strconv"
+	"strings"
 
 	"github.com/tetratelabs/wazero"
 	"github.com/tetratelabs/wazero/sys"
@@ -36,6 +38,11 @@ const (
 //
 //	--app NAME --module PATH --sha HEX [--mem MiB] --dir DIR -- ENGINE ARGS...
 //
+// With --args-stdin the engine's arguments come on stdin (writeWorkerArgs)
+// instead of after "--", and the engine's own stdin is empty. A system bounds
+// the arguments of a process (Linux: 128 KiB for one), and an argument can be a
+// whole document.
+//
 // The module bytes must hash to --sha or the worker exits without running
 // anything. The guest sees DIR (as GuestRoot) and nothing else: no network,
 // minimal environment. Unlike Run, a worker does not poll its context: a
@@ -56,6 +63,7 @@ func WorkerMain(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	mem := fs.Int("mem", 1024, "linear memory limit in MiB")
 	dir := fs.String("dir", "", "working directory the engine sees")
 	readOnlyDir := fs.Bool("read-only-dir", false, "mount the guest working directory read-only")
+	argsStdin := fs.Bool("args-stdin", false, "read the engine's arguments from stdin")
 	cacheEntry := fs.String("cache-entry", "", "compiled module from the server's compilation cache")
 	cacheRel := fs.String("cache-rel", "", "its path inside the cache directory")
 	cacheSHA := fs.String("cache-sha", "", "its SHA-256")
@@ -65,6 +73,15 @@ func WorkerMain(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if *app == "" || *modulePath == "" || len(*sha) != 64 || *dir == "" {
 		fmt.Fprintln(stderr, "craft-engine-worker: --app, --module, --sha and --dir are required")
 		return workerExitUsage
+	}
+	engineArgs := fs.Args()
+	if *argsStdin {
+		var err error
+		if engineArgs, err = readWorkerArgs(stdin); err != nil {
+			fmt.Fprintln(stderr, "craft-engine-worker: engine arguments unreadable")
+			return workerExitUsage
+		}
+		stdin = strings.NewReader("")
 	}
 	module, err := os.ReadFile(*modulePath)
 	if err != nil {
@@ -100,7 +117,7 @@ func WorkerMain(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	}
 	cfg := wazero.NewModuleConfig().
 		WithName("").
-		WithArgs(append([]string{*app + "-cli"}, fs.Args()...)...).
+		WithArgs(append([]string{*app + "-cli"}, engineArgs...)...).
 		WithFSConfig(files).
 		WithEnv("LANG", "C.UTF-8").WithEnv("HOME", GuestRoot).WithEnv("TMPDIR", GuestRoot).
 		WithStdin(stdin).WithStdout(stdout).WithStderr(stderr).
@@ -116,4 +133,13 @@ func WorkerMain(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return int(exit.ExitCode())
 	}
 	return workerExitRun
+}
+
+// writeWorkerArgs and readWorkerArgs carry the engine's arguments to a worker
+// started with --args-stdin, byte for byte.
+func writeWorkerArgs(w io.Writer, args []string) error { return gob.NewEncoder(w).Encode(args) }
+
+func readWorkerArgs(r io.Reader) (args []string, err error) {
+	err = gob.NewDecoder(r).Decode(&args)
+	return args, err
 }

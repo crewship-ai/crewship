@@ -429,11 +429,7 @@ func New(o Options) (*Handler, error) {
 			errs = append(errs, fmt.Errorf("editor bundle %.12s: %w", digest, err))
 			continue
 		}
-		extra := ""
-		for _, hash := range inlineScriptHashes(files["index.html"].body) {
-			extra += " " + hash
-		}
-		h.bundles[digest] = bundle{files: files, inline: extra}
+		h.bundles[digest] = h.newBundle(files)
 		h.order = append(h.order, digest)
 	}
 	if err := h.loadCompiledPackages(); err != nil {
@@ -728,7 +724,7 @@ func contentType(name string) string {
 	case ".js", ".mjs":
 		return "text/javascript; charset=utf-8"
 	case ".wasm":
-		return "application/wasm"
+		return wasmType
 	case ".css":
 		return "text/css; charset=utf-8"
 	case ".json":
@@ -999,20 +995,24 @@ func carriesCrewshipCookie(r *http.Request) bool {
 //     self-navigation from the opaque origin is cross-site);
 //   - assets only cross-site, which is what an opaque origin sends, and never
 //     as a document. A Studio document loading the foreign code into the
-//     Studio origin sends same-origin and is refused.
-func sameHostRequestAllowed(r *http.Request, index bool) bool {
+//     Studio origin sends same-origin and is refused;
+//   - except that a Studio script may read a .wasm file as data (fetch, whose
+//     destination is "empty") to keep it for the frame, see codecache.go. A
+//     .wasm runs nowhere by itself, and nothing there instantiates it.
+func sameHostRequestAllowed(r *http.Request, f file) bool {
 	if carriesCrewshipCookie(r) {
 		return false
 	}
 	dest := r.Header.Get("Sec-Fetch-Dest")
-	if index {
+	if f.index {
 		return dest == "iframe"
 	}
 	switch dest {
 	case "", "document", "iframe", "frame", "embed", "object":
 		return false
 	}
-	return r.Header.Get("Sec-Fetch-Site") == "cross-site"
+	site := r.Header.Get("Sec-Fetch-Site")
+	return site == "cross-site" || site == "same-origin" && dest == "empty" && f.contentType == wasmType
 }
 
 func (h *Handler) setHeaders(w http.ResponseWriter, csp string) {
@@ -1099,7 +1099,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "the embedded editor is disabled: a proxy in front of Crewship redirects or rewrites "+SameHostPrefix+"/; an administrator can see the details", http.StatusServiceUnavailable)
 		return
 	}
-	if h.sameHost && !sameHostRequestAllowed(r, f.index) {
+	if h.sameHost && !sameHostRequestAllowed(r, f) {
 		http.Error(w, "the editor loads only in a credentialless sandboxed frame", http.StatusForbidden)
 		return
 	}

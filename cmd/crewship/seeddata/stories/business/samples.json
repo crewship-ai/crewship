@@ -1,0 +1,562 @@
+{
+ "sales": {
+  "records": {
+   "columns": [
+    {
+     "key": "id",
+     "label": "Sample record"
+    },
+    {
+     "key": "customer",
+     "label": "Customer"
+    },
+    {
+     "key": "detail",
+     "label": "Details"
+    },
+    {
+     "key": "status",
+     "label": "Status"
+    }
+   ],
+   "rows": [
+    {
+     "id": "L-101",
+     "customer": "Maya Chen",
+     "detail": "20 storage boxes",
+     "status": "Replied"
+    },
+    {
+     "id": "L-102",
+     "customer": "Owen Patel",
+     "detail": "Office delivery options",
+     "status": "Replied"
+    },
+    {
+     "id": "L-103",
+     "customer": "Ava Martin",
+     "detail": "50 storage boxes",
+     "status": "Waiting 26 hours"
+    }
+   ]
+  },
+  "finding": {
+   "verdict": "Sample result: Needs attention",
+   "blocks": [
+    {
+     "kind": "paragraph",
+     "text": "1 of 3 records need attention."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Ava asked for a quote for 50 storage boxes. Her inquiry has been waiting for 26 hours."
+    }
+   ]
+  },
+  "draft": {
+   "verdict": "Sample result: AI draft ready",
+   "blocks": [
+    {
+     "kind": "paragraph",
+     "text": "Hi Ava, sorry for the delay replying to your request for 50 storage boxes. Our team will prepare a quote and follow up with you."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Written for the demo. Your agent writes its own draft."
+    }
+   ]
+  },
+  "proposal": {
+   "verdict": "Sample result: Waiting for your decision",
+   "blocks": [
+    {
+     "kind": "paragraph",
+     "text": "Prepared sample template: Hi Ava, sorry for the delay replying to your request for 50 storage boxes. Our team will prepare a quote and follow up with you."
+    },
+    {
+     "kind": "paragraph",
+     "text": "In a real run the decision waits in Inbox."
+    }
+   ]
+  },
+  "outcome": {
+   "verdict": "Sample result: Completed",
+   "blocks": [
+    {
+     "kind": "paragraph",
+     "text": "Save an approved reply in the demo outbox."
+    },
+    {
+     "kind": "paragraph",
+     "text": "This is an example. No run has finished yet and nothing was sent."
+    }
+   ]
+  },
+  "resolved-records": {
+   "columns": [
+    {
+     "key": "id",
+     "label": "Sample record"
+    },
+    {
+     "key": "customer",
+     "label": "Customer"
+    },
+    {
+     "key": "detail",
+     "label": "Details"
+    },
+    {
+     "key": "status",
+     "label": "Status"
+    }
+   ],
+   "rows": [
+    {
+     "id": "L-101",
+     "customer": "Maya Chen",
+     "detail": "20 storage boxes",
+     "status": "Replied"
+    },
+    {
+     "id": "L-102",
+     "customer": "Owen Patel",
+     "detail": "Office delivery options",
+     "status": "Replied"
+    },
+    {
+     "id": "L-103",
+     "customer": "Ava Martin",
+     "detail": "50 storage boxes",
+     "status": "Reply saved in demo outbox"
+    }
+   ]
+  }
+ },
+ "finance": {
+  "records": {
+   "columns": [
+    {
+     "key": "id",
+     "label": "Sample record"
+    },
+    {
+     "key": "customer",
+     "label": "Customer"
+    },
+    {
+     "key": "detail",
+     "label": "Details"
+    },
+    {
+     "key": "status",
+     "label": "Status"
+    }
+   ],
+   "rows": [
+    {
+     "id": "INV-101",
+     "customer": "Maya Design",
+     "detail": "EUR 120 · paid EUR 120",
+     "status": "Paid"
+    },
+    {
+     "id": "INV-102",
+     "customer": "Owen Office",
+     "detail": "EUR 250 · paid EUR 250",
+     "status": "Paid"
+    },
+    {
+     "id": "INV-103",
+     "customer": "Northstar Studio",
+     "detail": "EUR 450 · paid EUR 0",
+     "status": "Overdue 7 days"
+    }
+   ]
+  },
+  "finding": {
+   "verdict": "Sample result: Needs attention",
+   "blocks": [
+    {
+     "kind": "paragraph",
+     "text": "1 of 3 records need attention."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Three invoices and two bank payments arrived. One invoice is overdue and needs a reminder."
+    }
+   ]
+  },
+  "draft": {
+   "verdict": "Sample result: AI draft ready",
+   "blocks": [
+    {
+     "kind": "paragraph",
+     "text": "Hello Northstar Studio, our records show invoice INV-103 for EUR 450 is still unpaid, seven days after its due date. Please let us know if payment is already on its way."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Written for the demo. Your agent writes its own draft."
+    }
+   ]
+  },
+  "proposal": {
+   "verdict": "Sample result: Waiting for your decision",
+   "blocks": [
+    {
+     "kind": "paragraph",
+     "text": "Prepared sample template: Hello Northstar Studio, our records show invoice INV-103 for EUR 450 is still unpaid, seven days after its due date. Please let us know if payment is already on its way."
+    },
+    {
+     "kind": "paragraph",
+     "text": "In a real run the decision waits in Inbox."
+    }
+   ]
+  },
+  "outcome": {
+   "verdict": "Sample result: Completed",
+   "blocks": [
+    {
+     "kind": "paragraph",
+     "text": "Save an approved reminder in the demo outbox."
+    },
+    {
+     "kind": "paragraph",
+     "text": "This is an example. No run has finished yet and nothing was sent."
+    }
+   ]
+  },
+  "resolved-records": {
+   "columns": [
+    {
+     "key": "id",
+     "label": "Sample record"
+    },
+    {
+     "key": "customer",
+     "label": "Customer"
+    },
+    {
+     "key": "detail",
+     "label": "Details"
+    },
+    {
+     "key": "status",
+     "label": "Status"
+    }
+   ],
+   "rows": [
+    {
+     "id": "INV-101",
+     "customer": "Maya Design",
+     "detail": "EUR 120 · paid EUR 120",
+     "status": "Paid"
+    },
+    {
+     "id": "INV-102",
+     "customer": "Owen Office",
+     "detail": "EUR 250 · paid EUR 250",
+     "status": "Paid"
+    },
+    {
+     "id": "INV-103",
+     "customer": "Northstar Studio",
+     "detail": "EUR 450 · paid EUR 0",
+     "status": "Reminder saved; payment still due"
+    }
+   ]
+  }
+ },
+ "marketing": {
+  "records": {
+   "columns": [
+    {
+     "key": "id",
+     "label": "Sample record"
+    },
+    {
+     "key": "customer",
+     "label": "Customer"
+    },
+    {
+     "key": "detail",
+     "label": "Details"
+    },
+    {
+     "key": "status",
+     "label": "Status"
+    }
+   ],
+   "rows": [
+    {
+     "id": "FORM-101",
+     "customer": "Maya Chen",
+     "detail": "Form accepted",
+     "status": "Delivered"
+    },
+    {
+     "id": "FORM-102",
+     "customer": "Owen Patel",
+     "detail": "Form accepted",
+     "status": "Delivered"
+    },
+    {
+     "id": "FORM-103",
+     "customer": "Ava Martin",
+     "detail": "Form accepted",
+     "status": "Delivery missing"
+    }
+   ]
+  },
+  "finding": {
+   "verdict": "Sample result: Needs attention",
+   "blocks": [
+    {
+     "kind": "paragraph",
+     "text": "1 of 3 records need attention."
+    },
+    {
+     "kind": "paragraph",
+     "text": "A customer submitted the contact form. The form accepted it, but the delivery log has no matching entry."
+    }
+   ]
+  },
+  "draft": {
+   "verdict": "Sample result: AI draft ready",
+   "blocks": [
+    {
+     "kind": "paragraph",
+     "text": "The form accepted submission FORM-103, but it is missing from the delivery log. Repair the local demo route and verify that the submission reaches the demo inbox."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Written for the demo. Your agent writes its own draft."
+    }
+   ]
+  },
+  "proposal": {
+   "verdict": "Sample result: Waiting for your decision",
+   "blocks": [
+    {
+     "kind": "paragraph",
+     "text": "Prepared sample template: The form accepted submission FORM-103, but it is missing from the delivery log. Repair the local demo route and verify that the submission reaches the demo inbox."
+    },
+    {
+     "kind": "paragraph",
+     "text": "A real run repairs the local demo delivery without asking."
+    }
+   ]
+  },
+  "outcome": {
+   "verdict": "Sample result: Completed",
+   "blocks": [
+    {
+     "kind": "paragraph",
+     "text": "Deliver the missing demo submission and verify the receipt."
+    },
+    {
+     "kind": "paragraph",
+     "text": "This is an example. No run has finished yet and nothing was sent."
+    }
+   ]
+  },
+  "resolved-records": {
+   "columns": [
+    {
+     "key": "id",
+     "label": "Sample record"
+    },
+    {
+     "key": "customer",
+     "label": "Customer"
+    },
+    {
+     "key": "detail",
+     "label": "Details"
+    },
+    {
+     "key": "status",
+     "label": "Status"
+    }
+   ],
+   "rows": [
+    {
+     "id": "FORM-101",
+     "customer": "Maya Chen",
+     "detail": "Form accepted",
+     "status": "Delivered"
+    },
+    {
+     "id": "FORM-102",
+     "customer": "Owen Patel",
+     "detail": "Form accepted",
+     "status": "Delivered"
+    },
+    {
+     "id": "FORM-103",
+     "customer": "Ava Martin",
+     "detail": "Form accepted",
+     "status": "Delivered"
+    }
+   ]
+  }
+ },
+ "shipping": {
+  "records": {
+   "columns": [
+    {
+     "key": "id",
+     "label": "Sample record"
+    },
+    {
+     "key": "customer",
+     "label": "Customer"
+    },
+    {
+     "key": "detail",
+     "label": "Details"
+    },
+    {
+     "key": "status",
+     "label": "Status"
+    }
+   ],
+   "rows": [
+    {
+     "id": "SHIP-101",
+     "customer": "Harbor Goods",
+     "detail": "0 days late · EUR 0",
+     "status": "On time"
+    },
+    {
+     "id": "SHIP-102",
+     "customer": "Harbor Goods",
+     "detail": "0 days late · EUR 0",
+     "status": "On time"
+    },
+    {
+     "id": "SHIP-103",
+     "customer": "Harbor Goods",
+     "detail": "0 days late · EUR 0",
+     "status": "On time"
+    },
+    {
+     "id": "SHIP-104",
+     "customer": "Harbor Goods",
+     "detail": "0 days late · EUR 0",
+     "status": "On time"
+    },
+    {
+     "id": "SHIP-105",
+     "customer": "Harbor Goods",
+     "detail": "2 days late · EUR 18",
+     "status": "Claim within 3 days"
+    }
+   ]
+  },
+  "finding": {
+   "verdict": "Sample result: Needs attention",
+   "blocks": [
+    {
+     "kind": "paragraph",
+     "text": "1 of 5 records need attention."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Five parcels were delivered. One arrived two days late and its demo claim window closes in three days."
+    }
+   ]
+  },
+  "draft": {
+   "verdict": "Sample result: AI draft ready",
+   "blocks": [
+    {
+     "kind": "paragraph",
+     "text": "Please review parcel SHIP-105, which was delivered two days later than the promised date. The sample service guarantee allows a EUR 18 claim; delivery evidence is attached to this demo claim."
+    },
+    {
+     "kind": "paragraph",
+     "text": "Written for the demo. Your agent writes its own draft."
+    }
+   ]
+  },
+  "proposal": {
+   "verdict": "Sample result: Waiting for your decision",
+   "blocks": [
+    {
+     "kind": "paragraph",
+     "text": "Prepared sample template: Please review parcel SHIP-105, which was delivered two days later than the promised date. The sample service guarantee allows a EUR 18 claim; delivery evidence is attached to this demo claim."
+    },
+    {
+     "kind": "paragraph",
+     "text": "In a real run the decision waits in Inbox."
+    }
+   ]
+  },
+  "outcome": {
+   "verdict": "Sample result: Completed",
+   "blocks": [
+    {
+     "kind": "paragraph",
+     "text": "Save approved claim evidence as a local file."
+    },
+    {
+     "kind": "paragraph",
+     "text": "This is an example. No run has finished yet and nothing was sent."
+    }
+   ]
+  },
+  "resolved-records": {
+   "columns": [
+    {
+     "key": "id",
+     "label": "Sample record"
+    },
+    {
+     "key": "customer",
+     "label": "Customer"
+    },
+    {
+     "key": "detail",
+     "label": "Details"
+    },
+    {
+     "key": "status",
+     "label": "Status"
+    }
+   ],
+   "rows": [
+    {
+     "id": "SHIP-101",
+     "customer": "Harbor Goods",
+     "detail": "0 days late · EUR 0",
+     "status": "On time"
+    },
+    {
+     "id": "SHIP-102",
+     "customer": "Harbor Goods",
+     "detail": "0 days late · EUR 0",
+     "status": "On time"
+    },
+    {
+     "id": "SHIP-103",
+     "customer": "Harbor Goods",
+     "detail": "0 days late · EUR 0",
+     "status": "On time"
+    },
+    {
+     "id": "SHIP-104",
+     "customer": "Harbor Goods",
+     "detail": "0 days late · EUR 0",
+     "status": "On time"
+    },
+    {
+     "id": "SHIP-105",
+     "customer": "Harbor Goods",
+     "detail": "2 days late · EUR 18",
+     "status": "Claim saved locally"
+    }
+   ]
+  }
+ }
+}

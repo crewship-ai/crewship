@@ -34,7 +34,7 @@ class FakeBroadcastChannel {
   constructor(readonly name: string) { FakeBroadcastChannel.instances.push(this) }
 }
 
-beforeEach(() => { mounts = 0; mockFetch = vi.fn(); vi.stubGlobal("fetch", mockFetch); sessionRetryPolicy.baseMs = 1; sessionRetryPolicy.capMs = 2 })
+beforeEach(() => { mounts = 0; mockFetch = vi.fn(); vi.stubGlobal("fetch", (...args: unknown[]) => String(args[0]).endsWith("/api/auth/token/refresh") ? Promise.resolve(signedOut()) : mockFetch(...args)); sessionRetryPolicy.baseMs = 1; sessionRetryPolicy.capMs = 2 })
 afterEach(() => { vi.unstubAllGlobals(); Object.assign(sessionRetryPolicy, realPolicy) })
 
 it.each([

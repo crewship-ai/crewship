@@ -74,7 +74,7 @@ func seedShowcase(ctx context.Context, client *cli.Client, out io.Writer) (showc
 	seedShowcaseFlags(client, out)
 
 	available, closed, statusErr := seedShowcaseCraftAvailability(client)
-	var fresh []seeddata.ShowcaseCraftDef
+	var fresh []showcaseMadeCraft
 	for _, item := range seeddata.ShowcaseCrafts {
 		if err := ctx.Err(); err != nil {
 			return stats, err
@@ -96,9 +96,9 @@ func seedShowcase(ctx context.Context, client *cli.Client, out io.Writer) (showc
 			stats.Unavailable++
 			continue
 		}
-		outcome := seedShowcaseCraft(client, out, item)
+		outcome, pageID := seedShowcaseCraft(client, out, item)
 		if outcome == showcaseCreated {
-			fresh = append(fresh, item)
+			fresh = append(fresh, showcaseMadeCraft{item, pageID})
 		}
 		seedShowcaseCount(&stats, out, item.Slug, outcome)
 	}
@@ -330,15 +330,15 @@ func seedShowcasePost(client *cli.Client, path string, body any) ([]byte, int, e
 	return raw, resp.StatusCode, err
 }
 
-func seedShowcaseCraft(client *cli.Client, out io.Writer, item seeddata.ShowcaseCraftDef) showcaseOutcome {
+func seedShowcaseCraft(client *cli.Client, out io.Writer, item seeddata.ShowcaseCraftDef) (outcome showcaseOutcome, pageID string) {
 	page, err := seedShowcaseLookup(client, out, item.Slug)
 	if err != nil {
-		return showcaseUnavailable
+		return showcaseUnavailable, ""
 	}
 	success := showcaseCreated
 	if page != nil {
 		if !page.emptyShell() {
-			return showcaseExists
+			return showcaseExists, ""
 		}
 		// The shell an earlier run created before initialization was refused.
 		// The server initializes only an empty Page its caller owns, so this
@@ -349,11 +349,11 @@ func seedShowcaseCraft(client *cli.Client, out io.Writer, item seeddata.Showcase
 			"slug": item.Slug, "name": item.Name, "panels": []any{}, "allow_empty": true,
 		})
 		if status == http.StatusConflict {
-			return showcaseExists
+			return showcaseExists, ""
 		}
 		if err != nil {
 			fmt.Fprintf(out, "  = %s: skipped (page create: %v)\n", item.Slug, err)
-			return showcaseUnavailable
+			return showcaseUnavailable, ""
 		}
 	}
 	raw, _, err := seedShowcasePost(client, "/api/v1/pages/"+pagePathEscape(item.Slug)+"/craft/initialize", struct {
@@ -362,10 +362,14 @@ func seedShowcaseCraft(client *cli.Client, out io.Writer, item seeddata.Showcase
 	}{item.Application, seeddata.ShowcaseFile(item.File)})
 	if err != nil {
 		fmt.Fprintf(out, "  ! %s: incomplete (%s refused initialization: %v); the empty Page is kept and the next seed initializes it\n", item.Slug, showcaseCraftLabel[item.Application], err)
-		return showcaseIncomplete
+		return showcaseIncomplete, ""
 	}
 	seedShowcaseReleaseLease(client, out, item, raw)
-	return success
+	var made struct {
+		Page string `json:"page_id" yaml:"page_id"`
+	}
+	_ = json.Unmarshal(raw, &made) // without it the document is not shared
+	return success, made.Page
 }
 
 // seedShowcaseReleaseLease closes what initialization opened. The initialize

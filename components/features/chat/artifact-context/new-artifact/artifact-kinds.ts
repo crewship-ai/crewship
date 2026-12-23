@@ -45,6 +45,8 @@ export interface ArtifactCapabilities {
   craftModes?: Partial<Record<CraftApplicationId, "open" | "draining" | "closed">>
   /** File applications a new file can be created in (`craft_files`): PDF, CAD, FigCraft and Presentation each need their own package. */
   craftFiles?: Partial<Record<CraftFileApp, boolean>>
+  /** Where each running application's editor code is (`editor_code`), for downloading it ahead. */
+  editorCode?: Partial<Record<CraftApplicationId, string>>
   /** The caller may create Pages at all (role or page.create). Every kind needs it, agent-made ones too. */
   pages: boolean
 }

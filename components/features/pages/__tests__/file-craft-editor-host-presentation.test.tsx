@@ -12,6 +12,7 @@ vi.mock("@/lib/mooring/channel", () => ({ verifyEditorHello: () => "accept" }))
 vi.mock("../native-craft-editor-host", () => ({ nativeCraftFrameURL: () => "https://editor.test/b/x/index.html" }))
 const framePost = vi.fn()
 vi.mock("../workbook-editor-host", () => ({
+  editorFrameSupported: () => true,
   createEditorFrame: () => {
     const frame = document.createElement("div")
     frame.dataset.frame = ""

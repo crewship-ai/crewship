@@ -51,6 +51,7 @@ var (
 	frameNav     = []string{"Sec-Fetch-Site", "same-origin", "Sec-Fetch-Mode", "navigate", "Sec-Fetch-Dest", "iframe"}
 	frameSelfNav = []string{"Sec-Fetch-Site", "cross-site", "Sec-Fetch-Mode", "navigate", "Sec-Fetch-Dest", "iframe"}
 	frameScript  = []string{"Sec-Fetch-Site", "cross-site", "Sec-Fetch-Mode", "cors", "Sec-Fetch-Dest", "script"}
+	studioFetch  = []string{"Sec-Fetch-Site", "same-origin", "Sec-Fetch-Mode", "cors", "Sec-Fetch-Dest", "empty"}
 	frameFetch   = []string{"Sec-Fetch-Site", "cross-site", "Sec-Fetch-Mode", "cors", "Sec-Fetch-Dest", "empty"}
 )
 
@@ -72,6 +73,7 @@ func TestSameHostServesBundleOnlyUnderPrefix(t *testing.T) {
 		{"index framed by studio", "GET", index, frameNav, 200, false},
 		{"index after self-navigation", "GET", index, frameSelfNav, 200, false},
 		{"module script", "GET", "/_editor/b/" + digest + "/app.js", frameScript, 200, false},
+		{"wasm read by studio", "GET", "/_editor/b/" + digest + "/app_bg.wasm", studioFetch, 200, false},
 		{"wasm fetch", "GET", "/_editor/b/" + digest + "/app_bg.wasm", frameFetch, 200, false},
 		{"head", "HEAD", "/_editor/b/" + digest + "/app.js", frameScript, 200, false},
 		// Every other path stays with the application; the prefix never does.
@@ -131,6 +133,7 @@ func TestSameHostRefusesRequestsASandboxedCredentiallessFrameWouldNotMake(t *tes
 	h, digest := sameHostFixture(t)
 	index := "/_editor/b/" + digest + "/index.html"
 	asset := "/_editor/b/" + digest + "/app.js"
+	wasm := "/_editor/b/" + digest + "/app_bg.wasm"
 	for _, tc := range []struct {
 		name, path string
 		header     []string
@@ -151,6 +154,11 @@ func TestSameHostRefusesRequestsASandboxedCredentiallessFrameWouldNotMake(t *tes
 		{"index without fetch metadata", index, nil},
 		{"index as script", index, frameScript},
 		// Studio itself must never load the foreign code into its origin.
+		{"wasm as a studio script", wasm, []string{"Sec-Fetch-Site", "same-origin", "Sec-Fetch-Mode", "no-cors", "Sec-Fetch-Dest", "script"}},
+		{"wasm with studio cookie", wasm, with(studioFetch, "Cookie", "__Secure-authjs.session-token=s")},
+		{"wasm from a sibling site", wasm, []string{"Sec-Fetch-Site", "same-site", "Sec-Fetch-Mode", "cors", "Sec-Fetch-Dest", "empty"}},
+		{"script read by studio", asset, studioFetch},
+		{"index read by studio", index, studioFetch},
 		{"asset from studio document", asset, []string{"Sec-Fetch-Site", "same-origin", "Sec-Fetch-Mode", "no-cors", "Sec-Fetch-Dest", "script"}},
 		{"asset same-site", asset, []string{"Sec-Fetch-Site", "same-site", "Sec-Fetch-Mode", "no-cors", "Sec-Fetch-Dest", "script"}},
 		{"asset typed url", asset, []string{"Sec-Fetch-Site", "none", "Sec-Fetch-Mode", "navigate", "Sec-Fetch-Dest", "document"}},

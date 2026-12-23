@@ -457,7 +457,7 @@ func covSeedStub(t *testing.T) *clitest.StubServer {
 	s.OnPost("/api/v1/workspaces/"+covSeedWSID+"/pipelines/save", clitest.JSONResponse(201, map[string]string{"id": "pipeline-demo"}))
 	for _, p := range seeddata.Pages {
 		s.OnGet("/api/v1/pages/"+p.Slug+"/project/publications", clitest.JSONResponse(200, map[string]int{"publication_version": 1}))
-		s.OnGet("/api/v1/pages/"+p.Slug, clitest.JSONResponse(200, map[string]any{"slug": p.Slug, "pages_version": 1, "folder": map[string]string{"slug": "existing-demo"}}))
+		stubSeedPanels(s, p)
 	}
 	s.OnGet("/api/v1/pages/demo-live/webhooks", clitest.JSONResponse(200, map[string]any{"webhooks": []any{}}))
 	s.OnPost("/api/v1/pages/demo-live/webhooks", clitest.JSONResponse(201, map[string]string{"token": "pgw_" + strings.Repeat("a", 64)}))

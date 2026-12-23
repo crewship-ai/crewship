@@ -16,6 +16,7 @@ vi.mock("@/lib/mooring/craft-apps", async importOriginal => ({
 }))
 vi.mock("../native-craft-editor-host", () => ({ nativeCraftFrameURL: () => "https://editor.test/b/x/index.html" }))
 vi.mock("../workbook-editor-host", () => ({
+  editorFrameSupported: () => true,
   createEditorFrame: () => {
     // A stand-in element: the test environment loads no frame pages.
     const frame = document.createElement("div")

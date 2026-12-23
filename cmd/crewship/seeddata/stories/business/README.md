@@ -18,6 +18,9 @@ Resolve waits for a human for Sales, Finance and Shipping. `Keep open` saves no
 artifact. Approval saves a local receipt with the source finding and closes the prepared Issue. Marketing
 is a deterministic local simulation, not a demonstration of a real email provider.
 
+Until the first run the Pages show `samples.json`, labelled as a sample. It is the
+output of `story.py`; run `python3 samples.py` after changing either file.
+
 The catalogue is `catalogue.json`; fixtures and Page storytelling use the same
 records. `story.py` is the executable check and SQLite/outbox store. `connector.py`
 is a small working MCP integration exposing the records to agents. The seed

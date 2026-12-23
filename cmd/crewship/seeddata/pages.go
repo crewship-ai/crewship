@@ -60,8 +60,8 @@ type PagePanelDef struct {
 	SLA      string `yaml:"sla"`
 	Span     int    `yaml:"span,omitempty"`
 	// An approval story runs only when a person presses its action. The
-	// routine-owned panels begin empty instead of creating a pending Inbox
-	// decision during every seed or re-seed.
+	// routine-owned panels begin with a labelled sample instead of creating a
+	// pending Inbox decision during every seed or re-seed.
 	SkipSeedRun bool `yaml:"skip_seed_run,omitempty"`
 
 	// The authored half — the sensor, the buttons and the publication flag.
@@ -81,6 +81,9 @@ type PagePanelDef struct {
 	Actions   any  `yaml:"actions,omitempty"`
 	Public    bool `yaml:"public,omitempty"`
 
+	// Demo fills the panel while it is empty; it never replaces what a run or a
+	// person wrote there. A routine-owned panel says in the payload that it is
+	// a sample.
 	Demo any `yaml:"demo,omitempty"`
 }
 
@@ -112,6 +115,24 @@ func catalogueProject(description string) *pages.SourceProject {
 	return project
 }
 
+// sampleStatus is the invented state of a workspace that the Lab pages show next
+// to the live measurement. The Lab samples below use the same numbers.
+func sampleStatus() any {
+	return map[string]any{"items": []map[string]string{
+		{"name": "Sample result", "state": "ok", "label": "Invented numbers, not measured here"},
+		{"name": "Runs today", "state": "ok", "label": "128"},
+		{"name": "Crews", "state": "ok", "label": "3"},
+		{"name": "Memory", "state": "ok", "label": "1,236 MB"},
+		{"name": "Response time", "state": "ok", "label": "240 ms"},
+	}}
+}
+
+// sampleMemory looks like a measurement of the Operations container; the unit
+// says that it is not one.
+func sampleMemory() any {
+	return map[string]any{"value": 348, "unit": "MB (sample)", "sparkline": []int{322, 326, 331, 329, 338, 344, 341, 348}}
+}
+
 func mustLoadPages() []PageDef {
 	data, err := builtinFS.ReadFile("builtin/pages.yaml")
 	if err != nil {
@@ -134,6 +155,11 @@ func mustLoadPages() []PageDef {
 		for _, story := range Stories {
 			if doc.Pages[i].Slug == "demo-"+story.Slug {
 				b, _ := json.Marshal(story)
+				for j := range doc.Pages[i].Panels {
+					if sample, ok := storySamples[story.Slug][doc.Pages[i].Panels[j].ID]; ok {
+						doc.Pages[i].Panels[j].Demo = sample
+					}
+				}
 				for j := range doc.Pages[i].Project.Files {
 					f := &doc.Pages[i].Project.Files[j]
 					if f.Path == "src/main.tsx" {

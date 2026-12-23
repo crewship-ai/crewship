@@ -491,7 +491,12 @@ failed mutation. Existing document content and versions remain available.
 ## Publish a native preview from the current connection
 
 Use the `share` NDJSON action inside `crewship craft connect <page>` after
-acquiring the current lease and confirming the saved native version. Its
+acquiring the current lease and confirming the saved native version. It works
+for every document application: `wordcraft`, `gridcraft`, `cadcraft`,
+`figcraft`, `pdfcraft` and `deckcraft`. The first row of the connection has the
+`page_id`, `application_id` and `session_id`; `enginePin` and the version come
+from `read`. When an action fails, the command ends and gives back the lease it
+holds. Its
 `snapshot` contains only `workspaceId`, `pageId`, `applicationId`, `enginePin`,
 public `sessionId`, `generation`, `baseVersion` and `targetVersion`. Versions and
 generations are canonical positive decimal strings. Do not include native bytes,

@@ -297,15 +297,16 @@ func plotString(content []byte, i int) (string, int) {
 			continue
 		}
 		digits := 0
+		var octal byte // a value over 255 loses its high bits, as PDF says
 		for digits < 3 && i+digits < len(content) && content[i+digits] >= '0' && content[i+digits] <= '7' {
+			octal = octal<<3 | (content[i+digits] - '0')
 			digits++
 		}
 		if digits == 0 {
 			out = append(out, content[i])
 			continue
 		}
-		v, _ := strconv.ParseUint(string(content[i:i+digits]), 8, 16)
-		out = append(out, byte(v))
+		out = append(out, octal)
 		i += digits - 1
 	}
 	return string(out), i + 1

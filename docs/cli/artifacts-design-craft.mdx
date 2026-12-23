@@ -393,8 +393,8 @@ edit rights or the workspace owner or admin read rule, and otherwise answer 403.
 
 ### Edit with a lease: acquire, read, save, release
 
-`craft connect` opens one human session, prints its public `session_id`, then
-reads one JSON action per stdin line and prints one response per action. The
+`craft connect` opens one human session, prints its public `session_id`, the
+`page_id` and the `application_id`, then reads one JSON action per stdin line and prints one response per action. The
 private session token stays in the process, and the session ends when the
 command exits.
 
@@ -410,7 +410,7 @@ crewship craft connect <artifact-slug>
 ```
 
 ```json
-{"session_id":"<session-id>"}
+{"application_id":"<application>","page_id":"<page-id>","session_id":"<session-id>"}
 ```
 
 1. Type `{"action":"acquire"}`. The lease view comes back: `holder`, `mine`,
@@ -427,14 +427,15 @@ crewship craft connect <artifact-slug>
    ```
 
 4. Type `{"action":"release","generation":"<generation>"}` to give the lease
-   back. End of input does not save or release.
+   back. End of input does not save or release. When an action fails, the
+   command ends and gives back the lease it holds.
 
 Where each snapshot field comes from:
 
 | Field | Source |
 |---|---|
 | `workspaceId` | The workspace **ID**, not its slug (the server compares it with the workspace's ID). Read it with `crewship workspace list -f json`. |
-| `pageId` | The artifact's page ID, for example `id` in `crewship page get <artifact-slug> -f json`. |
+| `pageId` | `page_id` printed when the command started. |
 | `applicationId`, `enginePin` | The `read` response. |
 | `sessionId` | `session_id` printed when the command started. |
 | `generation` | The `acquire` (or `status`) response. |

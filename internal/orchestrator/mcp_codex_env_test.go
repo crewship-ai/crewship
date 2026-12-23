@@ -19,7 +19,7 @@ func eachShell(t *testing.T, test func(t *testing.T, shell string)) {
 		t.Run(name, func(t *testing.T) {
 			shell, err := exec.LookPath(name)
 			if err != nil {
-				t.Skip(err)
+				t.Fatal(err)
 			}
 			test(t, shell)
 		})

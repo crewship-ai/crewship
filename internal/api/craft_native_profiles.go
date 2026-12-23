@@ -31,6 +31,8 @@ type CraftNativeDocumentProfile struct {
 	// documents this editor opens unchanged (a string keeps the profile comparable).
 	CompatEditors string
 	EditorURL     string
+	// EditorCode is the path of the editor's WebAssembly, for a page that downloads it ahead; "" when it cannot.
+	EditorCode string
 	// Engine runs the document engine. Release profiles carry the bundled WASM
 	// engine; when it is nil, CLIPath and CLISHA256 name a native development
 	// override (Linux only) and the engine is built from them.
@@ -117,7 +119,7 @@ func qualifyCraftNativeProfiles(input map[string]CraftNativeDocumentProfile, tru
 			kinds := craftNativeFileKinds(app)
 			store.Format, store.FileKinds, store.Validate = mooring.NativeFormatFile, kinds, mooring.ValidateNativeFile(kinds)
 		}
-		profiles[key] = craftNativeApplication{Store: store, EditorURL: p.EditorURL, EngineBuild: p.EngineBuild, ChatSheetPreviewOnly: p.ChatSheetPreviewOnly}
+		profiles[key] = craftNativeApplication{Store: store, EditorURL: p.EditorURL, EditorCode: p.EditorCode, EngineBuild: p.EngineBuild, ChatSheetPreviewOnly: p.ChatSheetPreviewOnly}
 		resolved[key] = p
 	}
 	return profiles, resolved, nil

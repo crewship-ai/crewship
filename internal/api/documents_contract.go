@@ -25,6 +25,10 @@ type DocumentAvailability struct {
 	// figcraft, deckcraft), whether a new file of it can be created here: installed,
 	// running and allowed by the administrator.
 	CraftFiles map[string]bool `json:"craft_files,omitempty"`
+	// EditorCode is, for each running application that is not closed, the path
+	// of its editor's WebAssembly, so the library downloads it before a
+	// document is opened.
+	EditorCode map[string]string `json:"editor_code,omitempty"`
 }
 type DocumentNode struct {
 	Type    string              `json:"type"`

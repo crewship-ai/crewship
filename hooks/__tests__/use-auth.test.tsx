@@ -52,7 +52,8 @@ describe("useAuth / AuthProvider", () => {
 
   beforeEach(() => {
     mockFetch = vi.fn()
-    vi.stubGlobal("fetch", mockFetch)
+    // No refresh cookie either; the queue below answers everything else.
+    vi.stubGlobal("fetch", (...args: unknown[]) => String(args[0]).endsWith("/api/auth/token/refresh") ? Promise.resolve(errJSON(401, { error: "no_credentials" })) : mockFetch(...args))
     sessionRetryPolicy.baseMs = 1
     sessionRetryPolicy.capMs = 2
     sessionRetryPolicy.maxAttempts = 4

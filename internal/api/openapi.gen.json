@@ -13877,6 +13877,13 @@
             "description": "For each file application (pdfcraft, cadcraft, figcraft, deckcraft), whether a new file of it can be created here.",
             "type": "object"
           },
+          "editor_code": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "The path of each running application's editor WebAssembly, which the web app downloads before a document is opened. Empty when the editor has its own origin.",
+            "type": "object"
+          },
           "enabled": {
             "type": "boolean"
           },
