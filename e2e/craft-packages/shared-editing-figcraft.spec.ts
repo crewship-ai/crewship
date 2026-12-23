@@ -175,7 +175,7 @@ sharedEditingTest("figcraft", "FigCraft", 1, async ({ api, agent, sidecar, brows
   const seen = answered<{ id: number; width: number; height: number }>(await read(run, "node.get", { id: found[0] }), doc.version)
   expect(seen.id).toBe(second.id)
   expect(seen.width).toBeCloseTo(second.width, 1)
-  const named = marker("checked")
+  let named = marker("checked")
   version = expectSaved(await write(run, "node.set", { ids: [seen.id], props: { name: named, fill: "#2563EB", width: seen.width + 40 } }, doc.version), doc.version)
   const afterSet = await head()
   expect(afterSet.version).toBe(version)
@@ -189,6 +189,18 @@ sharedEditingTest("figcraft", "FigCraft", 1, async ({ api, agent, sidecar, brows
   expectChanged(afterSet.raw)
   expect(layers(afterSet.raw).size, "no layer was added").toBe(layers(doc.raw).size)
   expectKept(doc.raw, afterSet.raw, [second.id])
+  await agentVersionOpens(version)
+
+  // The agent goes on in the same run, without waiting for the editor. A clean editor lets every write
+  // through and then belongs to the person again: point 3 starts with their next change.
+  for (let i = 0; i < 3; i++) {
+    named = marker("checked")
+    version = expectSaved(await write(run, "node.set", { ids: [seen.id], props: { name: named } }, version), version)
+  }
+  const afterAll = await head()
+  expect(afterAll.version).toBe(version)
+  expectChanged(afterAll.raw)
+  expectKept(afterSet.raw, afterAll.raw, [second.id])
   await agentVersionOpens(version)
 
   // 3: the person has an unsaved rectangle. The agent waits, is refused, and the rectangle is not lost.
@@ -209,8 +221,8 @@ sharedEditingTest("figcraft", "FigCraft", 1, async ({ api, agent, sidecar, brows
   // The button took the keyboard away from the design.
   await mine.focus()
   const saved = await mine.save(version)
-  const third = addedRectangle(afterSet.raw, saved.raw)
-  expectKept(afterSet.raw, saved.raw)
+  const third = addedRectangle(afterAll.raw, saved.raw)
+  expectKept(afterAll.raw, saved.raw)
   expectChanged(saved.raw)
 
   // 3: with that saved, a write from the version the agent read before is refused as well.

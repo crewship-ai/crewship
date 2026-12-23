@@ -260,6 +260,14 @@ if (hasPDF) sharedEditingTest("pdfcraft", "PDF", 0, async ({ api, agent, sidecar
   version = expectSaved(await write(run, "form_fill", { values: { city: `${seen} checked` } }, version), version)
   expect(await content((await head()).raw)).toMatchObject({ fields: { name: first, city: `${second} checked` }, notes: [note] })
   await pdf.ready(version)
+
+  // The agent goes on in the same run, without waiting for the editor. A clean editor lets every write
+  // through and then belongs to the person again: point 3 starts with their next change.
+  for (const state of ["read", "compared", "checked twice"]) {
+    version = expectSaved(await write(run, "form_fill", { values: { city: `${seen} ${state}` } }, version), version)
+  }
+  expect(await content((await head()).raw)).toMatchObject({ fields: { name: first, city: `${second} checked twice` }, notes: [note] })
+  await pdf.ready(version)
   expect(loads, "the open editor took the agent's versions without a reload").toBe(0)
 
   // 3: the person has an unsaved change. The agent waits, is refused, and nothing of the person's is lost.
@@ -279,7 +287,7 @@ if (hasPDF) sharedEditingTest("pdfcraft", "PDF", 0, async ({ api, agent, sidecar
   await pdf.save()
   const kept = await head()
   expect(BigInt(kept.version)).toBeGreaterThan(BigInt(version))
-  const both = { fields: { name: `${first} ${third}`, city: `${second} checked` }, notes: [note] }
+  const both = { fields: { name: `${first} ${third}`, city: `${second} checked twice` }, notes: [note] }
   expect(await content(kept.raw), "the person's text is saved after the refusal").toMatchObject(both)
 
   // 3: with that saved, a write from the version the agent read before is refused as well.

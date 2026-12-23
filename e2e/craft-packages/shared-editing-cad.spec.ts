@@ -165,12 +165,23 @@ sharedEditingTest("cadcraft", "CAD", 0, async ({ api, agent, sidecar, browser })
   const seen = await findLine(run, second, doc.version)
   const [dx, dy] = [randomInt(2000, 3000), -randomInt(2000, 3000)]
   version = expectSaved(await write(run, "move", { handles: [seen.handle], delta: [dx, dy] }, doc.version), doc.version)
-  const moved = seen.line.map(([x, y]) => [x + dx, y + dy]) as Line
+  let moved = seen.line.map(([x, y]) => [x + dx, y + dy]) as Line
   const afterMove = await head()
   expect(afterMove.version).toBe(version)
   expect(key(lineOf(entities(afterMove.raw).get(seen.handle))), "the person's own line was moved").toBe(key(moved))
   expect(lines(afterMove.raw), "and nothing else").toEqual(plus(lines(doc.raw).filter((line) => line !== key(second)), moved))
   expect(counts(afterMove.raw)).toEqual(counts(doc.raw))
+  await agentVersionOpens(version)
+
+  // The agent goes on in the same run, without waiting for the editor. A clean editor lets every write
+  // through and then belongs to the person again: point 3 starts with their next change.
+  for (const step of [[100, 0], [0, 100], [100, 100]]) {
+    version = expectSaved(await write(run, "move", { handles: [seen.handle], delta: step }, version), version)
+    moved = moved.map(([x, y]) => [x + step[0], y + step[1]]) as Line
+  }
+  const afterAll = await head()
+  expect(afterAll.version).toBe(version)
+  expect(lines(afterAll.raw), "all three moves are saved").toEqual(plus(lines(doc.raw).filter((line) => line !== key(second)), moved))
   await agentVersionOpens(version)
 
   // 3: the person has an unsaved line. The agent waits, is refused, and the line is not lost.
@@ -193,7 +204,7 @@ sharedEditingTest("cadcraft", "CAD", 0, async ({ api, agent, sidecar, browser })
   await mine.focus()
   await page.keyboard.press("Escape")
   const saved = await mine.save(version)
-  expect(lines(saved.raw), "the person's line is saved after the refusal").toEqual(plus(lines(afterMove.raw), third))
+  expect(lines(saved.raw), "the person's line is saved after the refusal").toEqual(plus(lines(afterAll.raw), third))
 
   // 3: with that saved, a write from the version the agent read before is refused as well.
   expectRefused(await write(run, "move", takesOver, version), "version_moved")
