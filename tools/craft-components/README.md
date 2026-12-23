@@ -109,7 +109,10 @@ and `playwright.craft-packages.config.ts` runs `e2e/craft-packages/` in full hea
 Chromium under Xvfb with software WebGL. For Word and for Sheet it opens a new
 document, takes over editing, types a marker, saves with ctrl+s, reopens it in a
 fresh browser context, types a second marker and saves again; the server's head must
-hold both markers. A legacy Sheet case starts from native JSON with a populated
+hold both markers. The `shared-editing-*`
+files then let a person and an agent work on one document; the agent's tool calls go
+through a `crewship-sidecar` the gate builds from the checkout (so the gate needs Go),
+and no model is called. A legacy Sheet case starts from native JSON with a populated
 cell, converts it in the browser, edits and reopens the workbook, checks the
 preserved and edited cells, then downloads and compares the original JSON byte
 for byte. Any host refusal ("did not connect safely", "cannot be opened
