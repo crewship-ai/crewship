@@ -862,6 +862,65 @@ describe('saving a workbook file',()=>{
   expect(screen.queryByText(/Not saved: a formula result/)).toBeNull()
   expect(screen.queryByText('Not saved')).toBeNull()
  })
+ // The first refusal pauses editing until the person decides.
+ const PAUSED={name:"Your last changes can't be saved"}
+ const inert=()=>document.querySelector('iframe')!.hasAttribute('inert')
+ const released=()=>client.leaseAction.mock.calls.some(call=>call[0]==='release')
+ it('pauses editing after a refused save and saves once the person went back and undid the change',async()=>{
+  arrays.found={cells:['Data!A6'],count:1}
+  await mount()
+  client.leaseAction.mockImplementation(async(action:string)=>{if(action==='acquire')client.lease.mockResolvedValue(owned);return owned})
+  client.save.mockImplementation(async(r:Record<string,unknown>)=>({...r,bytes:undefined,version:(BigInt(r.baseVersion as string)+1n).toString(),candidateHash:r.contentHash,durability:'node',issuedBy:'crewship',phase:'committed'}))
+  fireEvent.click(screen.getByRole('button',{name:'Edit'}))
+  fireEvent.click(screen.getByRole('button',{name:'Edit anyway'}));await settle()
+  expect(inert()).toBe(false)
+  refuse=[{code:'package_edit',count:1}]
+  await change();await settle(11000)
+  expect(screen.getByRole('alertdialog',PAUSED)).toHaveTextContent('Data!A6 holds an array formula.')
+  expect(inert(),'no more input reaches the editor').toBe(true)
+  await settle(60_000)
+  expect(inert(),'it stays so until the person decides').toBe(true)
+  expect(released(),'and nobody else gets the lease').toBe(false)
+  const leave=new Event('beforeunload',{cancelable:true});window.dispatchEvent(leave)
+  expect(leave.defaultPrevented,'the browser asks before the page is left').toBe(true)
+
+  fireEvent.click(screen.getByRole('button',{name:'Go back and undo'}))
+  expect(screen.queryByRole('alertdialog')).toBeNull()
+  expect(inert()).toBe(false)
+  // One step back is not enough yet: the person is not stopped again.
+  await change();await settle(11000)
+  expect(screen.queryByRole('alertdialog')).toBeNull()
+  expect(inert()).toBe(false)
+  expect(client.save).not.toHaveBeenCalled()
+  refuse=null
+  await change();await settle(11000)
+  expect(client.save).toHaveBeenCalledTimes(1)
+  expect(screen.queryByText('Not saved')).toBeNull()
+  // The next refusal is a new one.
+  refuse=[{code:'package_edit',count:1}]
+  await change();await settle(11000)
+  expect(screen.getByRole('alertdialog',PAUSED)).toBeInTheDocument()
+ })
+ it('discards refused changes only after a second question, and stays paused when the person declines',async()=>{
+  await editing()
+  refuse=[{code:'package_edit',count:1}]
+  await change();await settle(11000)
+  expect(screen.getByRole('alertdialog',PAUSED)).toHaveTextContent('such as SORT or FILTER')
+  mock.confirmStop.mockResolvedValue(false)
+  fireEvent.click(screen.getByRole('button',{name:'Discard changes…'}));await settle(2000)
+  expect(mock.confirmStop).toHaveBeenCalledTimes(1)
+  expect(released()).toBe(false)
+  expect(screen.getByRole('alertdialog',PAUSED)).toBeInTheDocument()
+  expect(inert()).toBe(true)
+  const reads=client.read.mock.calls.length
+  mock.confirmStop.mockResolvedValue(true)
+  client.leaseAction.mockImplementation(async()=>{client.lease.mockResolvedValue(vacant);return vacant})
+  fireEvent.click(screen.getByRole('button',{name:'Discard changes…'}));await settle(2000)
+  expect(released()).toBe(true)
+  expect(client.read.mock.calls.length,'the saved version is opened again').toBeGreaterThan(reads)
+  expect(screen.queryByRole('alertdialog')).toBeNull()
+  expect(client.save).not.toHaveBeenCalled()
+ })
  it('asks before Stop editing gives up a change the editor refused to save, and keeps editing unless the person says so',async()=>{
   await editing()
   refuse=[FORMULA_RESULT]
