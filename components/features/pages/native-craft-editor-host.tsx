@@ -2369,7 +2369,7 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
   {handover&&<HandoverBar name={handover.name} kind={handover.kind} pending={busy} onHandOver={()=>control.current(handover.action,handover.action==='handoff'?{generation:handover.generation,request_id:handover.requestId}:{generation:handover.generation})} onKeepEditing={()=>setKeptEditing(kept=>new Set(kept).add(handover.requestId))}/>}
   {applicationId==='wordcraft'&&<WordImportDroppedNotice dropped={importDropped}/>}
   {!realtimeSheet&&agentNotice&&<p role="status" data-testid="agent-changed-notice" className="px-3 py-2">{agentNotice}</p>}
-  {rebaseNote&&<RebaseNote key={`${rebaseNote.kind}:${rebaseNote.kind==='layout'?rebaseNote.head:rebaseNote.kind==='rebased'?rebaseNote.version:''}`} note={rebaseNote} refused={fidelityLoss!==null} savedVersion={savedVersion} historyHref={historyHref} onDismiss={()=>setRebaseNote(undefined)} onKeepMine={layout=>{const c=keepMine.current;return Boolean(c&&keepLocalOver(layout,c))}}/>}
+  {rebaseNote&&<RebaseNote key={`${rebaseNote.kind}:${rebaseNote.kind==='layout'?rebaseNote.head:rebaseNote.kind==='rebased'?rebaseNote.version:''}`} note={rebaseNote} savedVersion={savedVersion} historyHref={historyHref} onDismiss={()=>setRebaseNote(undefined)} onKeepMine={layout=>{const c=keepMine.current;return Boolean(c&&keepLocalOver(layout,c))}}/>}
   {error&&<p role="alert" className="px-3 py-2">{error}{mismatch&&error===mismatch.message&&<> <a className="underline" href={mismatch.address+window.location.pathname+window.location.search+window.location.hash} rel="noopener noreferrer">Open at {mismatch.address}</a></>}</p>}
   {(shownProposals.length>0||shownRecoveries.length>0)&&<div data-craft-banner={shownProposals.length>0?'proposal':'draft'} className={'mx-2 my-1.5 grid gap-0.5 rounded-lg border p-1 text-sm '+(shownProposals.length>0?'border-chip-violet-fg/30 bg-chip-violet-bg':'border-warn/40 bg-warn/10')}>
    {shownProposals.map(proposal=><div key={proposal.id} role="group" aria-label={`Proposal by ${proposal.authorName}`} className="flex flex-wrap items-center gap-2 px-2 py-1.5">
@@ -2402,7 +2402,7 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
 }
 
 /** After the agent's version was added to the person's unsaved work: the cells where the person's value was kept, or why it could not be added. Cell texts stay in this page. */
-function RebaseNote({note,refused,savedVersion,historyHref,onDismiss,onKeepMine}:{note:RebaseOutcome;/** The editor refuses to save the person's changes. */refused:boolean;/** Their last confirmed save, while nothing newer is unsaved. */savedVersion?:string;historyHref?:string;onDismiss():void;onKeepMine(layout:{head:string;headHash?:string}):boolean}){
+function RebaseNote({note,savedVersion,historyHref,onDismiss,onKeepMine}:{note:RebaseOutcome;/** Their last confirmed save, while nothing newer is unsaved. */savedVersion?:string;historyHref?:string;onDismiss():void;onKeepMine(layout:{head:string;headHash?:string}):boolean}){
  const [kept,setKept]=React.useState<'saving'|'yes'|'no'>(),head=note.kind==='layout'?note.head:undefined
  // Keep mine only starts the save: it may still be refused, so the note says it is saved once the server confirmed it.
  React.useEffect(()=>{if(kept==='saving'&&head&&savedVersion&&BigInt(savedVersion)>=BigInt(head))setKept('yes')},[kept,head,savedVersion])
@@ -2410,11 +2410,10 @@ function RebaseNote({note,refused,savedVersion,historyHref,onDismiss,onKeepMine}
  if(note.kind==='layout')return <div role="status" data-testid="agent-rebase-note" className="space-y-2 px-3 py-2 text-sm">
   <p>{kept==='yes'?`Your changes are saved on top. ${note.actorName??'The agent'}'s change from version ${note.head} is not in the Sheet; it stays in version ${note.head} in the history.`
    :kept==='saving'?`Your changes are not saved yet. Once they are, ${note.actorName??'the agent'}'s change from version ${note.head} will not be in the Sheet; it stays in version ${note.head} in the history.`
-   :refused?`${note.actorName??'The agent'} saved version ${note.head}, which changes the sheet's layout, so it was not added to your unsaved changes. Your changes can't be saved as they are. Undo the change that can't be saved; then you can keep yours.`
    :kept==='no'?'Your changes could not be put on top right now. They are kept here; try again in a moment.'
    :`${note.actorName??'The agent'} saved version ${note.head}, which changes the sheet's layout, so it was not added to your unsaved changes. Your changes are kept. If you keep yours, ${note.actorName??'the agent'}'s change in version ${note.head} will not be in the Sheet; it stays in the history.`}</p>
   <div className="flex flex-wrap items-center gap-2">
-  {kept!=='yes'&&kept!=='saving'&&!refused&&note.headHash&&<Button type="button" size="xs" variant="secondary" onClick={()=>setKept(onKeepMine(note)?'saving':'no')}>Keep mine</Button>}
+  {kept!=='yes'&&kept!=='saving'&&note.headHash&&<Button type="button" size="xs" variant="secondary" onClick={()=>setKept(onKeepMine(note)?'saving':'no')}>Keep mine</Button>}
   {historyHref&&<a className="underline underline-offset-2" href={agentVersionHref(historyHref,note.head)} target="_blank" rel="noopener noreferrer">Open the agent&apos;s version</a>}
   <Button type="button" size="xs" variant="ghost" onClick={onDismiss}>Dismiss</Button>
   </div>

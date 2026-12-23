@@ -166,7 +166,9 @@ describe('concurrent editing in the open Sheet',()=>{
   expect(screen.getByTestId('agent-rebase-note')).toHaveTextContent(SAVED_ON_TOP)
  })
 
- it('does not offer Keep mine while the editor refuses to save the changes',async()=>{
+ // Undoing only the refused change leaves other work that the server refuses over the agent's version:
+ // Keep mine is then the only way to save it, so it must never disappear.
+ it('still offers Keep mine after a refused save, and saves what is left over the agent\'s version',async()=>{
   await editing()
   refuse=REFUSED
   await change();await settle(12000)
@@ -174,10 +176,16 @@ describe('concurrent editing in the open Sheet',()=>{
   serveLog('layout')
   await act(async()=>{publishAgentVersion({pageId:'diagnostic-page',version:'4'})})
   await settle(1000)
-  const note=screen.getByTestId('agent-rebase-note')
-  expect(within(note).queryByRole('button',{name:'Keep mine'})).toBeNull()
-  expect(note).toHaveTextContent("Undo the change that can't be saved; then you can keep yours.")
-  expect(screen.getByText(/^Not saved\. Column widths/)).toBeInTheDocument()
+  expect(within(screen.getByTestId('agent-rebase-note')).getByRole('button',{name:'Keep mine'})).toBeInTheDocument()
+  const committed=client.save.getMockImplementation()!
+  client.save.mockImplementation(async(r:Record<string,unknown>)=>{if(r.baseVersion!=='4')throw Error('moved');return committed(r)})
+  fireEvent.click(screen.getByRole('button',{name:'Go back and undo'}))
+  refuse=null
+  await change();await settle(1000)
+  fireEvent.click(within(screen.getByTestId('agent-rebase-note')).getByRole('button',{name:'Keep mine'}))
+  await settle(12000)
+  expect(client.save.mock.calls.at(-1)![0]).toMatchObject({baseVersion:'4',rebase:'keep-local'})
+  expect(screen.getByTestId('agent-rebase-note')).toHaveTextContent(SAVED_ON_TOP)
  })
 
  // In a 410 px panel the sentence shared one flex row with the buttons, got no width and wrapped one word per line.

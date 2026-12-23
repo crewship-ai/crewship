@@ -4,7 +4,7 @@ import type { NativeRefusedPart } from "@/lib/mooring/single-editor-save"
 export const SHEET_SAVES_CELLS = "Saves text, numbers and formulas. Write 1.5, not 1,5 (1,500 is read as 1500), and dates as 2026-12-23 (5.6.2026 is read as May 6). Percentages, dates and amounts save only in cells that already have that format. New formatting and changes to rows, columns or sheets can't be saved yet."
 
 /** How to get out of a refused save. Undo goes back one step at a time, and the editor hears keys only once it is clicked. */
-export const SHEET_UNDO_REFUSED = "Click a cell, then press Ctrl+Z (⌘Z on a Mac) until the Sheet says it is saved. Undo also removes everything you typed after the change that can't be saved, so copy that first."
+export const SHEET_UNDO_REFUSED = "First copy any values you typed after the change that can't be saved: undo removes them too. Then click a cell and press Ctrl+Z (⌘Z on a Mac) until the Sheet says it is saved."
 
 /** The fields of a worksheet as the writer names them when it refuses their change. */
 const WORKSHEET_CHANGES: Record<string, string> = {
