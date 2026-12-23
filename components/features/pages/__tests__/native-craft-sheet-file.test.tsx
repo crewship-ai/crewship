@@ -978,7 +978,7 @@ describe('saving a workbook file',()=>{
   const banner=goBack()
   expect(banner).toHaveTextContent("Not saved: a formula result changed to an error (such as #VALUE! or #N/A) or to an empty value, and this editor can't save that yet.")
   expect(banner).toHaveTextContent('Your changes are only in this editor, not on the server and not in this browser: leaving or reloading this page loses them.')
-  expect(banner).toHaveTextContent('To save again, undo the change (Ctrl+Z) or enter a value the formula can use.')
+  expect(banner).toHaveTextContent('To save again, undo the change or enter a value the formula can use. Click a cell, then press Ctrl+Z')
   expect(banner).not.toHaveTextContent(/formula_cache_type|would drop parts/)
   expect(screen.getByText('Not saved'),'the bar never says saved while the change is refused').toBeInTheDocument()
   expect(screen.queryByText(/^Editing · saved/)).toBeNull()
@@ -1019,8 +1019,13 @@ describe('saving a workbook file',()=>{
   const leave=new Event('beforeunload',{cancelable:true});window.dispatchEvent(leave)
   expect(leave.defaultPrevented,'the browser asks before the page is left').toBe(true)
 
+  // Undo takes later values with it: said before the person goes back, and still there while they undo.
+  const undo=/Click a cell, then press Ctrl\+Z \(⌘Z on a Mac\).*Undo also removes everything you typed after the change that can't be saved, so copy that first\./
+  expect(screen.getByRole('alertdialog',PAUSED)).toHaveTextContent(undo)
+  expect(banner).not.toHaveTextContent('Click a cell')
   fireEvent.click(screen.getByRole('button',{name:'Go back and undo'}))
   expect(screen.queryByRole('alertdialog')).toBeNull()
+  expect(screen.getByText(/^Not saved\. Data!A6 holds an array formula/).closest('[data-craft-banner]')).toHaveTextContent(undo)
   expect(inert()).toBe(false)
   expect(screen.getByText(/^Not saved\. Data!A6 holds an array formula/).closest('[data-craft-banner]')).toHaveAttribute('role','alert')
   // One step back is not enough yet: the person is not stopped again.

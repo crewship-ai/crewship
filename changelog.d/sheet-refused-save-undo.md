@@ -1,0 +1,2 @@
+- **A Sheet says how to undo a change it cannot save, and what undo takes with it.** After **Go back and undo**, `Ctrl+Z` works only once you click a cell, and it also removes what you typed after that change. Both are now said before you go back and while the Sheet is not saved.
+- **Keep mine says your changes are saved only once they are.** When an agent had changed the layout of a Sheet, **Keep mine** said **Your changes are saved on top** before the save finished, also when the save was then refused. The button is not offered while your changes can't be saved.

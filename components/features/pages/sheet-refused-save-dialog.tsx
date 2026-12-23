@@ -2,6 +2,7 @@
 
 import * as React from "react"
 import { Button } from "@/components/ui/button"
+import { SHEET_UNDO_REFUSED } from "./sheet-save-limits"
 
 /**
  * The editor would not save the last changes. Editing is paused while this is shown, so nobody goes on working
@@ -14,7 +15,8 @@ export function SheetRefusedSaveDialog({ hint, busy, onUndo, onDiscard }: { hint
     <div ref={box} tabIndex={-1} role="alertdialog" aria-labelledby="sheet-refused-title" aria-describedby="sheet-refused-body" className="space-y-2 border-y px-3 py-3">
       <p id="sheet-refused-title" className="font-medium">Your last changes can&apos;t be saved</p>
       <div id="sheet-refused-body" className="space-y-1 text-sm">
-        <p>Editing is paused so you don&apos;t lose more work. Go back and undo (Ctrl+Z or ⌘Z) until the Sheet says it is saved, or discard the changes made since the last save and stop editing.</p>
+        <p>Editing is paused so you don&apos;t lose more work. Go back and undo, or discard the changes made since the last save and stop editing.</p>
+        <p>To undo: {SHEET_UNDO_REFUSED}</p>
         {hint && <p className="text-muted-foreground">{hint}</p>}
       </div>
       <div className="flex flex-wrap gap-2">
