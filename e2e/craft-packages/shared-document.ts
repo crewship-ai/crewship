@@ -9,7 +9,8 @@
 //     told why it was refused
 //   4 without the person's permission the agent cannot write, and another agent of
 //     the same person neither finds, reads nor changes the document
-//   5 reopened, the document holds both; an older version can be restored
+//   5 reopened, the document holds both; an older version can be restored. For CAD, FigCraft
+//     and PDF from the History panel, and the document opens and saves again after it
 //
 // Files run in name order, so these run after craft-package-gate.spec.ts, which installs
 // the new Word package when the gate starts with the retained one.
@@ -123,6 +124,31 @@ export async function restore(api: APIRequestContext, ref: N.NativeRef, app: App
   return restored
 }
 
+/** Turns version history on for the gate's workspace. No release defines the flag, so it is off until somebody does. */
+async function turnHistoryOn(api: APIRequestContext) {
+  const key = "craft_version_history"
+  const defined = await api.post(`/api/v1/feature-flags?${query}`, { data: { key, description: "Version history of Craft documents", enabled: false } })
+  expect([201, 409], `define ${key}: ${await defined.text()}`).toContain(defined.status())
+  const on = await api.put(`/api/v1/feature-flags/${key}/override?${query}`, { data: { enabled: true } })
+  expect(on.status(), `turn ${key} on: ${await on.text()}`).toBe(200)
+}
+
+/** In the open editor, restores `target` from the History panel. Returns the new version, which the editor then shows. */
+export async function restoreFromHistory(api: APIRequestContext, page: Page, ref: N.NativeRef, app: App, target: Stored): Promise<Stored> {
+  const before = await stored(api, ref, app)
+  await page.getByRole("group", { name: "Artifact" }).getByRole("button", { name: "History", exact: true }).click()
+  const history = page.getByRole("region", { name: "Version history" })
+  const row = history.getByRole("listitem").filter({ has: page.getByRole("button", { name: `Download version ${target.version}`, exact: true }) })
+  await row.getByRole("button", { name: "Restore", exact: true }).click()
+  await row.getByRole("button", { name: "Restore as a new version", exact: true }).click()
+  const version = String(BigInt(before.version) + 1n)
+  await expect(page.getByTestId("file-craft-editor"), "the editor shows the restored version").toHaveAttribute("data-shown-version", version, { timeout: 60_000 })
+  const restored = await stored(api, ref, app)
+  expect(restored.version, "a restore adds one version").toBe(version)
+  expect(restored.raw.equals(target.raw), `the document is version ${target.version} again, byte for byte`).toBe(true)
+  return restored
+}
+
 /** Keeps the browser's saves back until released: the person's change exists only in their editor. */
 export async function holdSaves(page: Page) {
   let release!: () => void
@@ -148,6 +174,7 @@ export function sharedEditingTest(app: App, title: string, agentIndex: number, b
     const api = await apiAs(ORIGIN, await loginStorageState(ORIGIN, ACCOUNT))
     let sidecar: Sidecar | undefined
     try {
+      await turnHistoryOn(api)
       const agent = await gateAgent(api, agentIndex)
       sidecar = await Sidecar.start(agent)
       await body({ api, agent, sidecar, browser })

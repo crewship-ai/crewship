@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs"
 import { expect, type Page } from "@playwright/test"
 import * as N from "../acceptance/prd/outage-lostack/native"
 import { expectRefused, expectSaved, openChat, read, write, type AgentRun } from "./agent-run"
-import { createDocument, holdSaves, marker, restore, SAVE_MS, sharedEditingTest, signedIn, stored } from "./shared-document"
+import { createDocument, holdSaves, marker, restoreFromHistory, SAVE_MS, sharedEditingTest, signedIn, stored } from "./shared-document"
 
 type Point = [number, number]
 type Line = [Point, Point]
@@ -68,6 +68,7 @@ sharedEditingTest("cadcraft", "CAD", 0, async ({ api, agent, sidecar, browser })
   const chat = await openChat(api, agent)
   const ref = await createDocument(api, "cadcraft", chat, sample)
   const head = () => stored(api, ref, "cadcraft")
+  const original = await head()
 
   // 0: in another chat the agent creates an empty drawing and draws into it. The person reads the result.
   let run = await sidecar.run(api, await openChat(api, agent), "Create a drawing with one line.")
@@ -232,8 +233,20 @@ sharedEditingTest("cadcraft", "CAD", 0, async ({ api, agent, sidecar, browser })
   const reopened = await head()
   expect(lines(reopened.raw), "the sample's lines, the person's and the one the agent moved").toEqual(plus(lines(sample), first, moved, third))
   expect(texts(reopened.raw)).toEqual([{ text: label, at: first[1] }])
+  const restored = await restoreFromHistory(api, again, ref, "cadcraft", original)
+  await reopenedEditor.ready(restored.version)
   await reopenedEditor.stop()
   await again.context().close()
-  const restored = await restore(api, ref, "cadcraft", withAgent.version)
-  expect(restored.raw.equals(withAgent.raw), "the restored version is the older one, byte for byte").toBe(true)
+
+  // 5: the restored document opens once more and takes the next save.
+  const lastPage = await (await signedIn(browser)).newPage()
+  await lastPage.goto(N.editorURL(ref))
+  const afterRestore = editor(lastPage)
+  await afterRestore.ready(restored.version)
+  expect((await head()).raw.equals(original.raw), "opening it changed nothing").toBe(true)
+  const fourth = newLine(5)
+  await afterRestore.draw(fourth)
+  expect(lines((await afterRestore.save(restored.version)).raw), "version 1 and the new line").toEqual(plus(lines(original.raw), fourth))
+  await afterRestore.stop()
+  await lastPage.context().close()
 })

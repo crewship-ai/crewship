@@ -5,7 +5,7 @@ import { expect, type Page } from "@playwright/test"
 import { strFromU8, unzipSync } from "fflate"
 import * as N from "../acceptance/prd/outage-lostack/native"
 import { expectRefused, expectSaved, openChat, read, write, type AgentRun, type ToolReply } from "./agent-run"
-import { createDocument, holdSaves, marker, restore, SAVE_MS, sharedEditingTest, signedIn, stored } from "./shared-document"
+import { createDocument, holdSaves, marker, restoreFromHistory, SAVE_MS, sharedEditingTest, signedIn, stored } from "./shared-document"
 
 interface Layer {
   id: number; type: string; name: string; parent?: number; characters?: string
@@ -69,6 +69,7 @@ sharedEditingTest("figcraft", "FigCraft", 1, async ({ api, agent, sidecar, brows
   const chat = await openChat(api, agent)
   const ref = await createDocument(api, "figcraft", chat, sample)
   const head = () => stored(api, ref, "figcraft")
+  const original = await head()
 
   // 0: in another chat the agent creates an empty design and draws into it. The person reads the result.
   let run = await sidecar.run(api, await openChat(api, agent), "Create a design with one rectangle.")
@@ -254,8 +255,21 @@ sharedEditingTest("figcraft", "FigCraft", 1, async ({ api, agent, sidecar, brows
   expect(captions(reopened.raw)).toEqual([{ type: "text", parent: frame, characters: caption }])
   expectChanged(reopened.raw)
   expect(box(layers(reopened.raw).get(third.id)!)).toEqual(box(third))
+  const restored = await restoreFromHistory(api, again, ref, "figcraft", original)
+  await reopenedEditor.ready(restored.version)
   await reopenedEditor.stop()
   await again.context().close()
-  const restored = await restore(api, ref, "figcraft", withAgent.version)
-  expect(restored.raw.equals(withAgent.raw), "the restored version is the older one, byte for byte").toBe(true)
+
+  // 5: the restored document opens once more and takes the next save.
+  const lastPage = await (await signedIn(browser)).newPage()
+  await lastPage.goto(N.editorURL(ref))
+  const afterRestore = editor(lastPage)
+  await afterRestore.ready(restored.version)
+  expect((await head()).raw.equals(original.raw), "opening it changed nothing").toBe(true)
+  await afterRestore.draw(-140)
+  const next = await afterRestore.save(restored.version)
+  addedRectangle(original.raw, next.raw)
+  expectKept(original.raw, next.raw)
+  await afterRestore.stop()
+  await lastPage.context().close()
 })

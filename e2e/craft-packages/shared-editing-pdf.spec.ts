@@ -6,7 +6,7 @@ import { expect, type Page } from "@playwright/test"
 import { getDocument } from "pdfjs-dist/legacy/build/pdf.mjs"
 import * as N from "../acceptance/prd/outage-lostack/native"
 import { expectRefused, expectSaved, openChat, read, write } from "./agent-run"
-import { createDocument, holdSaves, marker, restore, SAVE_MS, sharedEditingTest, signedIn, stored } from "./shared-document"
+import { createDocument, holdSaves, marker, restoreFromHistory, SAVE_MS, sharedEditingTest, signedIn, stored } from "./shared-document"
 
 const OPEN_MS = 60_000
 // Points of the sample page (300 x 400), from its bottom left corner.
@@ -210,6 +210,7 @@ if (hasPDF) sharedEditingTest("pdfcraft", "PDF", 0, async ({ api, agent, sidecar
   const chat = await openChat(api, agent)
   const ref = await createDocument(api, "pdfcraft", chat, readFileSync(new URL("../../public/craft-samples/form.pdf", import.meta.url)))
   const head = () => stored(api, ref, "pdfcraft")
+  const original = await head()
   const page = await (await signedIn(browser)).newPage()
   await page.goto(N.editorURL(ref))
   const pdf = editor(page)
@@ -316,8 +317,24 @@ if (hasPDF) sharedEditingTest("pdfcraft", "PDF", 0, async ({ api, agent, sidecar
   const reopened = editor(again)
   await reopened.ready(kept.version)
   expect(await content((await head()).raw), "the reopened document holds the work of both").toMatchObject(both)
+  const restored = await restoreFromHistory(api, again, ref, "pdfcraft", original)
+  await reopened.ready(restored.version)
   await reopened.stop()
   await again.context().close()
-  const restored = await restore(api, ref, "pdfcraft", withAgent.version)
-  expect(restored.raw.equals(withAgent.raw), "the restored version is the older one, byte for byte").toBe(true)
+
+  // 5: the restored document opens once more and takes the next save.
+  const lastPage = await (await signedIn(browser)).newPage()
+  await lastPage.goto(N.editorURL(ref))
+  const afterRestore = editor(lastPage)
+  await afterRestore.ready(restored.version)
+  expect((await head()).raw.equals(original.raw), "opening it changed nothing").toBe(true)
+  const fourth = marker("person")
+  await afterRestore.type("name", fourth)
+  await afterRestore.save()
+  const next = await head()
+  expect(BigInt(next.version), "the save adds a version").toBeGreaterThan(BigInt(restored.version))
+  const start = await content(original.raw)
+  expect(await content(next.raw), "version 1 and the new text").toEqual({ ...start, fields: { ...start.fields, name: fourth } })
+  await afterRestore.stop()
+  await lastPage.context().close()
 })
