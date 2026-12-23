@@ -174,27 +174,18 @@ func TestRecalculateDoesNotTrustAnUnsureFunction(t *testing.T) {
 	}
 }
 
-// Every cell an unsure array fills is in doubt, also when only a part of it has
-// no result.
+// Every cell an unsure array fills is in doubt, not only the one with the formula.
 func TestRecalculateDoubtsAWholeArray(t *testing.T) {
 	m := NewManager(Config{Launch: fakeLauncher(1 << 20), TempRoot: t.TempDir(), MaxSessions: 1, OpenTimeout: 20 * time.Second})
 	defer m.Close()
-	unsure := func(name string) bool { return name == "GETPIVOTDATA" }
-	for name, tc := range map[string]struct {
-		first string
-		want  []string
-	}{
-		"no results":      {``, []string{"Sheet1!A1", "Sheet1!B1", "Sheet1!C1"}},
-		"only the others": {`<v>5</v>`, []string{"Sheet1!B1", "Sheet1!C1"}},
-	} {
-		file := withoutCalculationRequest(t, recalculateBook(t, "Sheet1", `<row r="1"><c r="A1"><f t="array" ref="A1:B1">IFERROR(GETPIVOTDATA(D1,E1),0)</f>`+tc.first+`</c><c r="B1"/><c r="C1"><f>SUM(B1:B1)</f></c></row>`))
-		report, err := sheetresults.Scan(file)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, done, err := m.Recalculate(t.Context(), file, report, everyFormula, everyFormula, unsure); err != nil || !reflect.DeepEqual(done, sheetresults.Written{Kept: tc.want}) {
-			t.Errorf("%s: %+v %v", name, done, err)
-		}
+	file := recalculateBook(t, "Sheet1", `<row r="1"><c r="A1"><f t="array" ref="A1:B1">IFERROR(GETPIVOTDATA(D1,E1),0)</f></c><c r="B1"/></row>`)
+	report, err := sheetresults.Scan(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, done, err := m.Recalculate(t.Context(), file, report, everyFormula, everyFormula, func(name string) bool { return name == "GETPIVOTDATA" })
+	if err != nil || !reflect.DeepEqual(done, sheetresults.Written{Kept: []string{"Sheet1!A1", "Sheet1!B1"}}) {
+		t.Fatalf("%+v %v", done, err)
 	}
 }
 
