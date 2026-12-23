@@ -18,7 +18,7 @@ const ascii = (s: string) => Uint8Array.from(s, c => c.charCodeAt(0))
 export const CRAFT_APPS: readonly CraftApp[] = Object.freeze([
   { id: "wordcraft", label: "Word", alias: "word", format: "native", files: [] },
   { id: "gridcraft", label: "Sheet", alias: "sheet", format: "workbook", files: [] },
-  { id: "pdfcraft", label: "PDF", alias: "pdf", format: "file", files: [{ extension: "pdf", mediaType: "application/pdf", magic: ascii("%PDF-") }] },
+  { id: "pdfcraft", label: "PDF", alias: "pdf", format: "file", files: [{ extension: "pdf", mediaType: "application/pdf", magic: ascii("%PDF-") }], copies: true },
   { id: "cadcraft", label: "CAD", alias: "cad", format: "file", files: [{ extension: "dxf", mediaType: "image/vnd.dxf" }] },
   { id: "figcraft", label: "FigCraft", alias: "fig", format: "file", files: [{ extension: "figcraft", mediaType: "application/vnd.figcraft", magic: ascii("PK\x03\x04") }] },
   { id: "deckcraft", label: "Presentation", alias: "presentation", format: "file", files: [{ extension: "pptx", mediaType: "application/vnd.openxmlformats-officedocument.presentationml.presentation", magic: ascii("PK\x03\x04"), mainType: "application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml" }],

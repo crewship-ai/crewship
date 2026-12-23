@@ -175,7 +175,6 @@ func (p *Place) Thumbnail(ctx context.Context, r io.Reader, most int) (out Image
 		if err != nil {
 			return err
 		}
-		img = nil // the source's pixels are no longer needed
 		small = upright(small, h.orientation)
 		onWhite(small)
 		for _, try := range []struct{ side, quality int }{{MaxSmall, 75}, {MaxSmall, 50}, {400, 50}} {

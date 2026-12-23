@@ -1,0 +1,1 @@
+- **Copies from the PDF editor are downloaded.** Extracted pages, split files and smaller copies no longer replace the PDF you have open.

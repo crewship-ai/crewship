@@ -64,11 +64,11 @@ beforeEach(() => {
 })
 afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals() })
 
-async function mounted(fileName?: string) {
+async function mounted(fileName?: string, app = "deckcraft") {
   const statuses: NativeCraftHostStatus[] = []
-  const view = render(<FileCraftEditorHost workspaceId="w" pageId="p" applicationId="deckcraft" fileName={fileName} onStatus={s => statuses.push(s)} />)
+  const view = render(<FileCraftEditorHost workspaceId="w" pageId="p" applicationId={app} fileName={fileName} onStatus={s => statuses.push(s)} />)
   const frame = await waitFor(() => { const f = view.container.querySelector<HTMLElement & { contentWindow: unknown }>("[data-frame]"); expect(f).not.toBeNull(); return f! })
-  act(() => windowMessage!({ source: frame.contentWindow, origin: "null", data: { type: "deckcraft:hello" } }))
+  act(() => windowMessage!({ source: frame.contentWindow, origin: "null", data: { type: `${app}:hello` } }))
   const send = (data: Record<string, unknown>) => act(() => ports[0].onmessage!({ data: { protocol: 1, ...data } }))
   send({ type: "ready" })
   await waitFor(() => expect(statuses.at(-1)).toMatchObject({ ready: true, version: "1" }))
@@ -77,6 +77,21 @@ async function mounted(fileName?: string) {
   const save = (bytes: Uint8Array, more: Record<string, unknown> = {}) => { send({ type: "save", name: "document.pptx", bytes: bytes.slice().buffer, id: "s1", saveAs: false, ...more }); send({ type: "dirty", dirty: false }) }
   return { last, send, save }
 }
+
+describe("a PDF in the file editor", () => {
+  it("downloads extracted pages and other copies, and saves only the document itself", async () => {
+    const pdf = (text: string) => strToU8(`%PDF-1.7 ${text}`)
+    m.client.open.mockResolvedValue({ applicationId: "pdfcraft", sessionId: "s1" })
+    m.client.read.mockResolvedValue({ version: "1", bytes: pdf("contract"), fileFormat: "pdf", editorBundle: "a".repeat(64), editorURL: "/b/x/index.html", enginePin: "pin" })
+    const { last, send } = await mounted("Contract", "pdfcraft")
+    send({ type: "save", name: "Contract - pages 2-3.pdf", bytes: pdf("two pages").slice().buffer, saveAs: true })
+    expect(downloads).toEqual(["Contract - pages 2-3.pdf"])
+    expect(m.client.save).not.toHaveBeenCalled()
+    send({ type: "save", name: "Contract.pdf", bytes: pdf("signed").slice().buffer, id: "s1", saveAs: false })
+    await waitFor(() => expect(last()).toMatchObject({ version: "2" }))
+    expect(strFromU8((m.client.save.mock.calls[0][0] as { bytes: Uint8Array }).bytes)).toContain("signed")
+  })
+})
 
 describe("a presentation in the file editor", () => {
   it("downloads a copy (Save As, an export, a print) and leaves the document unsaved and at its version", async () => {
