@@ -108,7 +108,7 @@ function ShareBody({ workspaceId, item }: { workspaceId: string; item: LibraryIt
         <Button type="submit" size="sm" className="h-8 text-xs" disabled={!subject || add.isPending || !files.ready}>{add.isPending ? "Sharing…" : "Share"}</Button>
       </div>
       <p className="text-micro text-muted-foreground">{SHARE_LEVEL_LABEL[level]}: {SHARE_LEVEL_MEANING[level]}</p>
-      {editOnly && <p className="text-micro text-muted-foreground">{editOnly}</p>}
+      {editOnly && <p className="text-xs text-foreground">{editOnly}</p>}
       {files.notice}
       {add.error && <p role="alert" className="text-xs text-destructive">{sharingMessage(add.error)}</p>}
     </form>

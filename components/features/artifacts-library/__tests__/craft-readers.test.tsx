@@ -32,7 +32,7 @@ describe.each(FILES)("a %s file", (label, app) => {
   it("is shared with Edit only, and Share says why", async () => {
     share(file(app))
     expect(options("Level")).toEqual(["Edit"])
-    expect(screen.getByText(`${label} files open only with Edit, so Read and Comment aren’t offered.`)).toBeInTheDocument()
+    expect(screen.getByText(`${label} files open only with Edit, so Read and Comment aren’t offered. Whoever you add can also change the file.`)).toBeInTheDocument()
     fireEvent.change(screen.getByRole("combobox", { name: "Share with" }), { target: { value: "workspace:" } })
     fireEvent.click(screen.getByRole("button", { name: "Share" }))
     await waitFor(async () => expect(await mockSharingApi("ws1").access(file(app))).toContainEqual(expect.objectContaining({ subjectType: "workspace", level: "write" })), { timeout: 5000 })

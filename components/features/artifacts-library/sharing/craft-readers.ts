@@ -21,7 +21,7 @@ export const publishesPreview = (item: Pick<LibraryItem, "kind" | "native">) => 
 
 /** Why Share offers Edit alone; null where every level opens the artifact. */
 export const editOnlyReason = (item: Shared) => opensOnlyWithEdit(item)
-  ? `${labelOf(item)} files open only with Edit, so Read and Comment aren’t offered.` : null
+  ? `${labelOf(item)} files open only with Edit, so Read and Comment aren’t offered. Whoever you add can also change the file.` : null
 
 /** The note on access given earlier that does not open the file. An agent reads it another way, and an administrator or the owning crew opens it anyway. */
 export function unopenedNote(item: Shared, { entry, also }: Pick<AccessSubject, "entry" | "also">): string | null {
