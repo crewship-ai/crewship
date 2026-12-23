@@ -614,20 +614,6 @@ describe('a Sheet stored as its workbook file',()=>{
   await settle()
   expect(client.leaseAction.mock.calls.some(call=>call[0]==='acquire')).toBe(true)
  })
- it('says once in this browser what a Sheet saves when there is nothing else to ask',async()=>{
-  const seen=new Map<string,string>()
-  vi.mocked(localStorage.getItem).mockImplementation(key=>seen.get(key)??null)
-  vi.mocked(localStorage.setItem).mockImplementation((key,value)=>{seen.set(key,String(value))})
-  try{
-   await editing()
-   expect(screen.getByRole('note')).toHaveTextContent('Saving here keeps what you type: values and formulas.')
-   fireEvent.click(screen.getByRole('button',{name:'Got it'}))
-   expect(screen.queryByRole('note')).toBeNull()
-   cleanup();sent=[];client.lease.mockResolvedValue(vacant)
-   await editing()
-   expect(screen.queryByRole('note'),'not at every Edit').toBeNull()
-  }finally{vi.mocked(localStorage.getItem).mockReset().mockReturnValue(null);vi.mocked(localStorage.setItem).mockReset()}
- })
  it('waits for the look at the array formulas when Edit comes first, but not for long',async()=>{
   arrays.found={cells:['Data!A6'],count:1}
   let finish!:()=>void
@@ -709,6 +695,34 @@ describe('saving a workbook file',()=>{
   expect(sent.some(m=>m.type==='gridcraft:set-access'&&m.readOnly===false),'the editor was made writable').toBe(true)
  }
  const change=async()=>{revision=String(Number(revision)+1);await act(async()=>{wires.at(-1)!.onmessage?.({data:{type:'gridcraft:changed',document:'doc',revision,dirty:true}})})}
+ // While editing is paused the dialog alone is announced; the bar is an alert again once the person went back.
+ const pausedBar=()=>{
+  const bar=document.querySelector<HTMLElement>('[data-craft-banner="fidelity-loss"],[data-craft-banner="formula-result"]')!
+  expect(screen.queryByRole('alert')).toBeNull()
+  expect(bar).not.toHaveTextContent(/Ctrl\+Z|Saving is tried again/)
+  return bar
+ }
+ const goBack=()=>{
+  const bar=pausedBar()
+  fireEvent.click(screen.getByRole('button',{name:'Go back and undo'}))
+  expect(screen.getByRole('alert')).toBe(bar)
+  expect(bar).toHaveTextContent('Saving is tried again after your next change.')
+  return bar
+ }
+ it('says once in this browser what a Sheet saves when there is nothing else to ask',async()=>{
+  const seen=new Map<string,string>()
+  vi.mocked(localStorage.getItem).mockImplementation(key=>seen.get(key)??null)
+  vi.mocked(localStorage.setItem).mockImplementation((key,value)=>{seen.set(key,String(value))})
+  try{
+   await editing()
+   expect(screen.getByRole('note')).toHaveTextContent('Saving here keeps what you type: values and formulas.')
+   fireEvent.click(screen.getByRole('button',{name:'Got it'}))
+   expect(screen.queryByRole('note')).toBeNull()
+   cleanup();sent=[];client.lease.mockResolvedValue(vacant)
+   await editing()
+   expect(screen.queryByRole('note'),'not at every Edit').toBeNull()
+  }finally{vi.mocked(localStorage.getItem).mockReset().mockReturnValue(null);vi.mocked(localStorage.setItem).mockReset()}
+ })
  it('reports an unsaved structural edit to the chat instead of a pending save',async()=>{
   realtimeCapabilities=true
   const statuses:Array<{phase?:string;dirty:boolean}>=[]
@@ -780,7 +794,7 @@ describe('saving a workbook file',()=>{
   await editing()
   refuse=[{code:'charts',count:2},{code:'pivot_tables',count:1}]
   await change();await settle(11000)
-  const bar=screen.getByRole('alert')
+  const bar=goBack()
   expect(bar).toHaveTextContent('Saving here would drop parts of this workbook (2 charts, 1 pivot table). Your changes stay in the editor.')
   expect(bar).not.toHaveTextContent('Q3')
   expect(client.save).not.toHaveBeenCalled()
@@ -800,12 +814,13 @@ describe('saving a workbook file',()=>{
   await editing()
   refuse=[{code:'pivot_formats',count:583}]
   await change();await settle(11000)
-  const bar=screen.getByRole('alert')
+  const bar=pausedBar()
   expect(bar).toHaveTextContent('Saving here would drop parts of this workbook (583 pivot table formats). Your changes stay in the editor.')
   expect(bar).toHaveTextContent(/leaving or reloading this page loses them/)
   expect(bar).not.toHaveTextContent(/kept in this browser/)
   const leave=new Event('beforeunload',{cancelable:true});window.dispatchEvent(leave)
   expect(leave.defaultPrevented,'the browser asks before the page is left').toBe(true)
+  expect(goBack()).toHaveTextContent(/leaving or reloading this page loses them/)
  })
  it('keeps the file of a refused save in this browser as an incomplete copy to download, never on the server',async()=>{
   // The refusal carries the file as it would be written.
@@ -818,7 +833,7 @@ describe('saving a workbook file',()=>{
   expect(kept[0]).toMatchObject({format:'xlsx',lossy:[{code:'pivot_formats',count:583}]})
   expect(Array.from(kept[0].bytes)).toEqual([0x50,0x4b,9,9])
   expect(client.save).not.toHaveBeenCalled()
-  const bar=screen.getByRole('alert')
+  const bar=goBack()
   expect(bar).toHaveTextContent('Nothing was saved on the server. This browser keeps a copy of the file without those parts, to download only.')
   const leave=new Event('beforeunload',{cancelable:true});window.dispatchEvent(leave)
   expect(leave.defaultPrevented,'the editor still holds more than the incomplete copy').toBe(true)
@@ -860,7 +875,8 @@ describe('saving a workbook file',()=>{
   await editing()
   refuse=[FORMULA_RESULT]
   await change();await settle(11000)
-  const banner=screen.getByRole('alert')
+  expect(pausedBar()).toHaveTextContent('Not saved: a formula result changed to an error')
+  const banner=goBack()
   expect(banner).toHaveTextContent("Not saved: a formula result changed to an error (such as #VALUE! or #N/A) or to an empty value, and this editor can't save that yet.")
   expect(banner).toHaveTextContent('Your changes are only in this editor, not on the server and not in this browser: leaving or reloading this page loses them.')
   expect(banner).toHaveTextContent('To save again, undo the change (Ctrl+Z) or enter a value the formula can use.')

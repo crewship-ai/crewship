@@ -35,7 +35,7 @@ describe("the array formulas of a workbook file", () => {
   })
   it("gives up on a tag without an end and on an oversized list of sheets, instead of searching them again and again", async () => {
     const array = `<c r="A1"><f t="array" ref="A1">SUM(B1:B3)</f></c>`
-    expect(await readArrayFormulas(book([["Data", `${array}<c r="${"x".repeat(1 << 20)}`]]))).toBeNull()
+    expect(await readArrayFormulas(book([["Data", `${array}<c r="${"x".repeat(2 << 20)}`]]))).toBeNull()
     expect(await readArrayFormulas(book([["Data", array], ["x".repeat(8 << 20), ""]]))).toBeNull()
   })
   it("stops when the page is left", async () => {
