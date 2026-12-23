@@ -61,11 +61,12 @@ function formats(styles: string): Array<{ date: boolean; text: boolean }> {
   const codes = new Map<string, string>()
   for (const [tag] of styles.matchAll(/<(?:\w+:)?numFmt\s[^<>]*>/g)) {
     const code = attribute(tag, "formatCode") ?? ""
-    codes.set(attribute(tag, "numFmtId") ?? "", code.length > FORMAT_LIMIT ? "" : plain(code))
+    // Cleaned once here, not for every cell format that uses it.
+    codes.set(attribute(tag, "numFmtId") ?? "", code.length > FORMAT_LIMIT ? "" : plain(code).replace(/"[^"]*"|\\.|\[[^[\]]*\]/g, "").split(";")[0])
   }
   const from = styles.indexOf("cellXfs"), to = styles.indexOf("cellXfs>", from + 7), cells = from < 0 || to < 0 ? "" : styles.slice(from, to)
   return [...cells.matchAll(/<(?:\w+:)?xf\s[^<>]*>/g)].map(([tag]) => {
-    const id = attribute(tag, "numFmtId") ?? "0", code = codes.get(id)?.replace(/"[^"]*"|\\.|\[[^\]]*\]/g, "").split(";")[0]
+    const id = attribute(tag, "numFmtId") ?? "0", code = codes.get(id)
     return { date: code === undefined ? /^(?:14|15|16|22)$/.test(id) : /d/i.test(code) && /m/i.test(code), text: id === "49" || code === "@" || attribute(tag, "quotePrefix") === "1" }
   })
 }

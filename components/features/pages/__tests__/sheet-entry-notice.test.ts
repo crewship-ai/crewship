@@ -82,6 +82,7 @@ describe("the notice after a save", () => {
   })
   it.each([
     ["a number format of brackets", `<styleSheet><numFmts><numFmt numFmtId="164" formatCode="${"[".repeat(400_000)}"/></numFmts><cellXfs><xf numFmtId="164"/></cellXfs></styleSheet>`],
+    ["one number format many cell formats use", `<styleSheet><numFmts><numFmt numFmtId="164" formatCode="${"[".repeat(1000)}"/></numFmts><cellXfs>${'<xf numFmtId="164"/>'.repeat(300_000)}</cellXfs></styleSheet>`],
     ["many starts of the cell formats", `<styleSheet>${"<cellXfs ".repeat(100_000)}</styleSheet>`],
     ["a long run of blanks", `<styleSheet><numFmts><numFmt ${" ".repeat(400_000)}/></numFmts></styleSheet>`],
   ])("is not held up by %s in a prepared file", async (_, styles) => {
