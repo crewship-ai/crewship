@@ -163,18 +163,27 @@ when an `IFERROR` around it hides the error. Check such a result in Excel.
 
 ### What saving a Sheet keeps
 
-Saving a Sheet from the editor stores what you type: values and formulas. The
-editor offers more than it can save today. These changes are refused when you
-save, also in a new, empty Sheet:
+Saving a Sheet from the editor stores text, numbers and formulas. Formatting the
+workbook already has stays as it is. The editor offers more than it can save
+today, also in a new, empty Sheet. Everything else is refused when you save, for
+example:
 
-- formatting, such as bold text;
-- column widths;
-- new and renamed sheets and named ranges.
+- new formatting, such as bold text, or a pasted cell with another format;
+- a percentage, date, time or currency typed into a cell that does not have that
+  format yet;
+- inserting, deleting or sorting rows and columns, and their width and height;
+- new, renamed or removed sheets, and changed named ranges;
+- merged cells, filters, comments and charts.
 
-Formatting the workbook already has stays as it is. Make other changes in Excel
-and upload the file as a new Sheet. Crewship says this when you first edit, until
-you choose **Got it**, or in **Before you edit this workbook**. You can read it
-again with the status of the Sheet, or in the Sheet's menu beside a chat.
+Type numbers with a decimal point (`1.5`) and dates as `2026-12-23` into a cell
+formatted as a date. The editor keeps `1,5`, `23.12.2026` or `100 Kč` as text,
+without a warning, and formulas then do not count with it. Separate the
+arguments of a function with commas.
+
+To make other changes, use Excel and upload the file as a new Sheet. Crewship
+says this when you first edit, until you choose **Got it**, or in **Before you
+edit this workbook**. You can read it again with the status of the Sheet, or in
+the Sheet's menu beside a chat.
 
 ### When a Sheet has array formulas
 

@@ -58,7 +58,8 @@ const ENTITIES: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: '"'
 const plain = (value: string) => value.replace(/&(?:#x([0-9a-f]+)|#(\d+)|(\w+));/gi, (all, hex, decimal, name) => name ? ENTITIES[name] ?? all : String.fromCodePoint(parseInt(hex ?? decimal, hex ? 16 : 10)))
 const sheetName = (name: string) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(name) ? name : `'${name.replace(/'/g, "''")}'`
 
-const FORMULA = /<(?:\w+:)?f\s[^>]*>/g
+// `<` ends the search too: else text full of tag starts without an end is searched again from each of them.
+const FORMULA = /<(?:\w+:)?f\s[^<>]*>/g
 
 /** null: the file could not be read here, or `signal` ended it, which says nothing about its formulas. */
 export async function readArrayFormulas(bytes: Uint8Array, signal?: AbortSignal): Promise<SheetArrayFormulas | null> {
@@ -71,12 +72,12 @@ export async function readArrayFormulas(bytes: Uint8Array, signal?: AbortSignal)
     await readPart(bytes, book, text => { workbook += text }, small, signal)
     await readPart(bytes, links, text => { relations += text }, small, signal)
     const targets = new Map<string, string>()
-    for (const [tag] of relations.matchAll(/<(?:\w+:)?Relationship\s[^>]*>/g)) {
+    for (const [tag] of relations.matchAll(/<(?:\w+:)?Relationship\s[^<>]*>/g)) {
       const id = attribute(tag, "Id"), target = attribute(tag, "Target")
       if (id && target) targets.set(id, target.startsWith("/") ? target.slice(1) : `xl/${target}`)
     }
     const out: SheetArrayFormulas = { cells: [], count: 0 }
-    for (const [tag] of workbook.matchAll(/<(?:\w+:)?sheet\s[^>]*>/g)) {
+    for (const [tag] of workbook.matchAll(/<(?:\w+:)?sheet\s[^<>]*>/g)) {
       const name = attribute(tag, "name"), part = parts.get(targets.get(/\s\w+:id\s*=\s*["']([^"']*)["']/.exec(tag)?.[1] ?? "") ?? "")
       if (name === undefined || !part) continue
       let rest = ""

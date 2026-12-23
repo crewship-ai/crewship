@@ -4,8 +4,8 @@ import { refusedChangeText } from "../sheet-save-limits"
 
 const part = (part: string, element: string, check: string) => [{ code: "package_edit", count: 1, part, element, check }]
 it.each([
-  ["a new sheet or bold text", part("workbook", "workbook", "non_cell_change"), "Formatting, and new or renamed sheets and named ranges, can't be saved here yet."],
-  ["a cell style", part("worksheet", "cell", "style_changed"), "Formatting can't be saved here yet."],
+  ["a new sheet, an inserted row or a typed date", part("workbook", "workbook", "non_cell_change"), "Only text, numbers and formulas can be saved here yet, not new formatting (also of a typed percentage or date), inserted, deleted or sorted rows and columns, or changes to sheets."],
+  ["a cell style", part("worksheet", "cell", "style_changed"), "New formatting can't be saved here yet, also when it comes with a pasted cell or a typed percentage or date."],
   ["a column width", part("worksheet", "cols", "non_cell_change"), "Column widths can't be changed here yet."],
   ["a spilling formula", part("worksheet", "spill", "non_cell_change"), "A formula that fills several cells, such as SORT or FILTER, can't be saved here yet."],
   ["a field without a name of its own", part("worksheet", "preserved", "non_cell_change"), "This kind of change can't be saved here yet."],

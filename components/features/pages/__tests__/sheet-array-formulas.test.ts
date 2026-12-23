@@ -38,6 +38,15 @@ describe("the array formulas of a workbook file", () => {
     expect(await readArrayFormulas(book([["Data", `${array}<c r="${"x".repeat(2 << 20)}`]]))).toBeNull()
     expect(await readArrayFormulas(book([["Data", array], ["x".repeat(8 << 20), ""]]))).toBeNull()
   })
+  it("reads a file full of tag starts without an end in one go", async () => {
+    const starts = (tag: string) => `<${tag} `.repeat(100_000), file = (parts: Record<string, string>) => zipSync(Object.fromEntries(Object.entries(parts).map(([name, text]) => [name, strToU8(text)])))
+    const book = `<workbook><sheets><sheet name="Data" sheetId="1" r:id="rId1"/></sheets></workbook>`, links = `<Relationships><Relationship Id="rId1" Target="worksheets/sheet1.xml"/></Relationships>`, sheet = `<worksheet><c r="A1"><f t="array" ref="A1">SUM(B1:B3)</f></c></worksheet>`
+    const began = performance.now()
+    const found = await readArrayFormulas(file({ "xl/workbook.xml": starts("sheet") + book, "xl/_rels/workbook.xml.rels": starts("Relationship") + links, "xl/worksheets/sheet1.xml": `${starts("f")}t="array"${sheet}` }))
+    expect(found).toEqual({ cells: ["Data!A1"], count: 1 })
+    // Searched again from every start, this took far longer.
+    expect(performance.now() - began).toBeLessThan(5_000)
+  })
   it("stops when the page is left", async () => {
     const file = book([["Data", `<c r="A1"><f t="array" ref="A1">SUM(B1:B3)</f></c>`]]), left = new AbortController()
     expect((await readArrayFormulas(file, left.signal))?.count).toBe(1)

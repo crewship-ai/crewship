@@ -1,7 +1,7 @@
 import type { NativeRefusedPart } from "@/lib/mooring/single-editor-save"
 
 /** What saving a Sheet from the editor keeps today. The editor offers more than its writer can store. */
-export const SHEET_SAVES_CELLS = "Saving here keeps what you type: values and formulas. Formatting the workbook already has stays as it is, but new formatting, column widths, and new or renamed sheets and named ranges can't be saved yet."
+export const SHEET_SAVES_CELLS = "Saves text, numbers (1.5, not 1,5) and formulas. Percentages, dates and amounts save only in cells that already have that format; write dates as 2026-12-23. New formatting and changes to rows, columns or sheets can't be saved yet."
 
 /** The fields of a worksheet as the writer names them when it refuses their change. */
 const WORKSHEET_CHANGES: Record<string, string> = {
@@ -13,8 +13,8 @@ const WORKSHEET_CHANGES: Record<string, string> = {
 
 /**
  * Why the editor refused to store a change, in one sentence, from the codes it gave; "" when they say nothing.
- * `arrays` names the array formulas of the workbook. The writer has one code for everything that concerns the
- * whole workbook, so formatting and a new sheet read the same.
+ * `arrays` names the array formulas of the workbook. The writer has one code for everything that is not
+ * the content of a cell in a known format, so a new date, an inserted row and a new sheet read the same.
  */
 export function refusedChangeText(parts: NativeRefusedPart[], arrays: string): string {
   const edits = parts.filter(part => part.code === "package_edit")
@@ -22,8 +22,8 @@ export function refusedChangeText(parts: NativeRefusedPart[], arrays: string): s
   const formula = edits.some(part => part.element === "spill" || part.element === "spill_ranges"
     || part.element === "formula" && (part.check === "unsupported_attributes" || part.check === "unsupported_formula_kind"))
   if (formula) return arrays || "A formula that fills several cells, such as SORT or FILTER, can't be saved here yet."
-  if (edits.some(part => part.check === "style_changed")) return "Formatting can't be saved here yet."
-  if (edits.some(part => part.element === "workbook" && part.check === "non_cell_change")) return "Formatting, and new or renamed sheets and named ranges, can't be saved here yet."
+  if (edits.some(part => part.check === "style_changed")) return "New formatting can't be saved here yet, also when it comes with a pasted cell or a typed percentage or date."
+  if (edits.some(part => part.element === "workbook" && part.check === "non_cell_change")) return "Only text, numbers and formulas can be saved here yet, not new formatting (also of a typed percentage or date), inserted, deleted or sorted rows and columns, or changes to sheets."
   const field = edits.map(part => part.check === "non_cell_change" && part.element ? WORKSHEET_CHANGES[part.element] : undefined).find(Boolean)
   return field ? `${field} can't be changed here yet.` : "This kind of change can't be saved here yet."
 }

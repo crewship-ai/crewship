@@ -595,7 +595,7 @@ describe('a Sheet stored as its workbook file',()=>{
   const dialog=screen.getByRole('alertdialog',{name:'Before you edit this workbook'})
   expect(dialog).toHaveTextContent('Macros (VBA) are kept exactly as they are. They never run here.')
   expect(dialog).toHaveTextContent('12 cells use Excel functions this editor does not calculate. They keep the value Excel calculated.')
-  expect(dialog).toHaveTextContent("new formatting, column widths, and new or renamed sheets and named ranges can't be saved yet.")
+  expect(dialog).toHaveTextContent('Percentages, dates and amounts save only in cells that already have that format')
   expect(vi.mocked(localStorage.setItem).mock.calls.some(([key])=>key.startsWith('crewship:sheet-saves-cells:'))).toBe(false)
   expect(dialog).toHaveTextContent('The file as it was uploaded stays as version 1')
   expect(client.leaseAction).not.toHaveBeenCalled()
@@ -716,7 +716,7 @@ describe('saving a workbook file',()=>{
   vi.mocked(localStorage.setItem).mockImplementation((key,value)=>{seen.set(key,String(value))})
   try{
    await editing()
-   expect(screen.getByRole('note')).toHaveTextContent('Formatting the workbook already has stays as it is, but new formatting')
+   expect(screen.getByRole('note')).toHaveTextContent('Saves text, numbers (1.5, not 1,5) and formulas.')
    const read=()=>[...seen.keys()].some(key=>key.startsWith('crewship:sheet-saves-cells:'))
    expect(read(),'shown is not read').toBe(false)
    cleanup();sent=[];client.lease.mockResolvedValue(vacant)
@@ -949,8 +949,8 @@ describe('saving a workbook file',()=>{
   await editing()
   refuse=[{code:'package_edit',count:1,part:'workbook',element:'workbook',check:'non_cell_change'}]
   await change();await settle(11000)
-  expect(screen.getByRole('alertdialog',PAUSED),'nothing about formulas when they are not the reason').not.toHaveTextContent('formula')
-  expect(screen.getByRole('alertdialog',PAUSED)).toHaveTextContent("Formatting, and new or renamed sheets and named ranges, can't be saved here yet.")
+  expect(screen.getByRole('alertdialog',PAUSED),'nothing about array formulas when they are not the reason').not.toHaveTextContent(/array|SORT/)
+  expect(screen.getByRole('alertdialog',PAUSED)).toHaveTextContent('Only text, numbers and formulas can be saved here yet, not new formatting')
   fireEvent.click(screen.getByRole('button',{name:'Go back and undo'}))
   for(let i=0;i<5;i++){await change();await settle(20_000)}
   expect(screen.queryByRole('alertdialog'),'left alone while undoing').toBeNull()
