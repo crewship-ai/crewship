@@ -11,6 +11,7 @@ import type { ChatTurn, TurnPart } from "@/hooks/use-chat"
 import { splitAttachmentBlock } from "@/lib/attachment-message"
 import { MODEL_CREDENTIAL_MISSING, memoryReviewOf, parseMessageAttachments, type MessageAttachment } from "@/lib/chat-v5-api"
 import { visibleAgentText } from "@/lib/chat-text"
+import type { ChatAttachment } from "@/lib/crew-files/origins"
 import { cn } from "@/lib/utils"
 import { groupTurnParts } from "../../turn-grouping"
 import { ArtifactToolCard, liftArtifactToolNodes, sheetActivityOfTool, sheetRequestKey } from "../../artifact-context/projects/artifact-tool-card"
@@ -25,6 +26,7 @@ import { turnContentKey } from "../../turn-renderer"
 import { isNetworkContinuationTurn, NetworkContinuationNotice } from "../../network-continuation-notice"
 import { V5Activity } from "./v5-activity"
 import { V5Attachments, type V5Attachment } from "./v5-attachments"
+import { V5RunFiles } from "./v5-run-files"
 import { V5TurnActions } from "./v5-turn-actions"
 import type { V5VersionSwitchProps } from "./v5-version-switch"
 import { V5Working, type WorkingClock } from "./v5-working"
@@ -88,6 +90,8 @@ export interface V5TurnProps {
   onOpenAttachment?: (path: string) => void
   /** Opens a file the agent produced (ChatPanel's openFilePreview: Artifacts in the panel, or a note when restricted). */
   onFileClick?: (path: string) => void
+  /** Shows the chat's copy of a file the agent made beside the conversation. */
+  onOpenDocument?: (att: ChatAttachment) => void
   /** Files the browser still holds for a just-sent message, by attachment path. */
   attachmentDetails?: (path: string) => Pick<V5Attachment, "size" | "previewUrl"> | undefined
   /** Group-chat author, or null for the local person. */
@@ -295,6 +299,14 @@ function AssistantTurn(props: V5TurnProps) {
   const failedOnly = !streaming && !finished && parts.some((p) => p.type === "error")
   const working = streaming && isLast
   const createdFile = !streaming && props.onFileClick ? createdFilePath({ parts }) : null
+  const createdFileButton = createdFile && (
+    <button type="button" onClick={() => props.onFileClick?.(createdFile)}
+      className="inline-flex max-w-md items-center gap-2 self-start rounded-lg border px-3 py-2 text-label text-foreground transition-colors hover:bg-accent coarse:min-h-[44px]">
+      <FileText className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+      <span className="min-w-0 truncate">File created: <span className="font-mono">{createdFile}</span></span>
+      <span className="ml-auto shrink-0 text-muted-foreground">Preview</span>
+    </button>
+  )
 
   return (
     <div data-turn-id={turn.id} data-role="assistant" className="flex min-w-0 flex-col gap-2">
@@ -302,14 +314,9 @@ function AssistantTurn(props: V5TurnProps) {
       {body}
       {audit.filter((item) => !shownAudits.has(item.auditId)).map((item) => <SheetChatCard key={`audit-${item.auditId}`} activity={item} turnStreaming={false} />)}
       {agentId && workspaceId && turn.runId && !streaming && <InlineRunImages agentId={agentId} workspaceId={workspaceId} chatId={chatId} runId={turn.runId} quiet />}
-      {createdFile && (
-        <button type="button" onClick={() => props.onFileClick?.(createdFile)}
-          className="inline-flex max-w-md items-center gap-2 self-start rounded-lg border px-3 py-2 text-label text-foreground transition-colors hover:bg-accent coarse:min-h-[44px]">
-          <FileText className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
-          <span className="min-w-0 truncate">File created: <span className="font-mono">{createdFile}</span></span>
-          <span className="ml-auto shrink-0 text-muted-foreground">Preview</span>
-        </button>
-      )}
+      {agentId && workspaceId && turn.runId && !streaming && props.executionProfile === "trusted"
+        ? <V5RunFiles agentId={agentId} workspaceId={workspaceId} chatId={chatId} runId={turn.runId} onOpenDocument={props.onOpenDocument} onPreview={props.onFileClick} fallback={createdFileButton} />
+        : createdFileButton}
       {cardCtx && props.exchangeEnd && <V5TurnCards runId={turn.runId} triggerMessageId={props.triggerMessageId} ctx={cardCtx} />}
       {working && <V5Working label={props.workingLabel ?? liveStatusLabel({ parts, isStreaming: true })} startedAt={turn.timestamp} tokens={reportedTokens({ parts, metadata: turn.metadata })} stopping={stopping || !!turn.cancelRequested} clock={props.workingSince} />}
       {stopped && <V5StoppedLabel />}

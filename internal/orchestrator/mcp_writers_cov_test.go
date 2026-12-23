@@ -191,10 +191,10 @@ func TestWriteMCPCodex_EnvAndHeaderRepresentations(t *testing.T) {
 	}
 	body := w.body
 	if !strings.Contains(body, `env = { LITERAL = "plain-value" }`) {
-		t.Errorf("literal env must be written, ${VAR} refs omitted:\n%s", body)
+		t.Errorf("literal env must be written on its own:\n%s", body)
 	}
-	if strings.Contains(body, "${SECRET}") {
-		t.Errorf("env ref must not be written literally:\n%s", body)
+	if !strings.Contains(body, `env_vars = ["SECRET"]`) || strings.Contains(body, `REF = `) {
+		t.Errorf("env ref must be passed by name, not as a literal:\n%s", body)
 	}
 	if !strings.Contains(body, `env_http_headers = { "X-API-Key" = "APIKEY" }`) {
 		t.Errorf("whole-value env header must use env_http_headers:\n%s", body)

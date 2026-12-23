@@ -188,10 +188,18 @@ with `entrypoint`, `files` and an optional `message`; each file has `path`,
 `media_type` and UTF-8 `content`. Use `--file -` to read standard input. The
 manifest is limited to 9 MiB, and other top-level keys are rejected.
 
+`--template garden` starts from an App that Crewship fills in, a page for one
+customer of a garden company: pictures, a 3D model, a price offer and a drawing in
+PDF, tasks and a diary. All of it is marked as a sample for you to replace. It
+needs `artifact_dashboard_data` and a person's credentials.
+
 | Flag | Description |
 |---|---|
 | `--name <title>` | Artifact title (required). |
-| `--file <path>` | Complete manifest; `-` reads stdin (required). |
+| `--file <path>` | Complete manifest; `-` reads stdin (required without `--template`). |
+| `--template <name>` | Start from a template instead of `--file`. The only one is `garden`. |
+| `--language <en\|cs>` | Language of the template. Default `en`. |
+| `--time-zone <zone>` | Your time zone, such as `Europe/Prague`. The dates in the template are moved to around today there. Default UTC. |
 | `--test-item` | Mark the new artifact as a test item. Human credentials only. |
 
 ```json
@@ -202,6 +210,7 @@ manifest is limited to 9 MiB, and other top-level keys are rejected.
 
 ```bash
 crewship page artifact create quarterly-review --name "Quarterly review" --file manifest.json
+crewship page artifact create novak-garden --name "Novák garden" --template garden --language cs --time-zone Europe/Prague
 ```
 
 ```json
@@ -312,6 +321,322 @@ the quota or prunes versions.
 
 Readers with a Read or Comment grant see only the shared version.
 
+### `crewship page artifact check <folder>`
+
+Check an App made of blocks before you save it. The folder holds `app.json`,
+`dashboard.json` when the App reads data, and the photos and documents under the
+paths `app.json` uses. The command needs no sign-in and writes nothing. The
+server repeats the same check on every save.
+
+```bash
+crewship page artifact check ./sales-overview
+```
+
+```text
+error    screens[0].blocks[2].source.collection: "deal" is not declared in dashboard.json; did you mean "deals"?
+error    screens[0].blocks[3].columns[1].format: unknown value "money"; use text, number, percent, date or datetime
+warning  screens[0].blocks[0].image.file: "photos/hero.jpg" is not attached to this version yet; attach it before you share the App
+```
+
+Up to 20 errors are listed together and the command exits with `2`. Warnings
+alone exit with `0`. `-f json` prints `{"ok", "errors", "warnings"}`; each entry
+has a `path` in `app.json` and a `message`.
+
+Three complete samples with data and pictures are in
+[`examples/app-kit`](https://github.com/crewship-ai/crewship/tree/main/examples/app-kit).
+
+`create` and `publish` refuse an `app.json` with errors: `400 app_invalid`, with
+the same entries under `problems`, and nothing is saved. A saved App with
+warnings lists them under `warnings`.
+
+### `crewship page artifact address`
+
+Give an artifact a short address, `/artifacts/<name>`. It opens the shared
+version on the whole screen, and only for people who have access. Whoever may
+share the artifact may change its address; an agent cannot.
+
+#### `crewship page artifact address show <slug>`
+
+Print the address and the earlier ones that still work.
+
+```bash
+crewship page artifact address show quarterly-review
+```
+
+#### `crewship page artifact address set <slug> <name>`
+
+Set or change the address. The earlier one keeps working. A name that is not
+free is refused with a free one close to it.
+
+| Flag | Description |
+|---|---|
+| `--reassign` | Take a name that another artifact of the same workspace had. Only a workspace owner or admin can do that. |
+
+```bash
+crewship page artifact address set quarterly-review sales-2026
+```
+
+#### `crewship page artifact address remove <slug>`
+
+Stop every address of the artifact from opening it. Nobody else gets the names.
+
+```bash
+crewship page artifact address remove quarterly-review
+```
+
+#### `crewship page artifact address open <name>`
+
+Print which artifact and version an address opens for you.
+
+```bash
+crewship page artifact address open sales-2026
+```
+
+### `crewship page artifact clients`
+
+Let people without an account open one App made of blocks and answer its forms.
+Needs the workspace flag `artifact_client_links`.
+
+Links are sent, renewed and approved by the owner of the App only; an agent cannot.
+
+#### `crewship page artifact clients release <slug>`
+
+Read what clients see now and what the shared version offers to approve. It also
+lists the drawings of the App under `drawings`: whether the PDF is ready, how
+many dimensions could not be verified and what the PDF lacks.
+
+```bash
+crewship page artifact clients release garden
+```
+
+#### `crewship page artifact clients public <slug>`
+
+Read whether anyone with the link can open the App, its address and what they
+see: how many lists and pictures, and every other file by its path. Needs the
+workspace flag `artifact_public_links` too. Only the owner turns the
+link on, in **Share** in the web; no command does it, because an agent may hold
+the token of the command line. While the link is on, `clients approve` is
+refused for the same reason.
+
+```bash
+crewship page artifact clients public garden
+```
+
+#### `crewship page artifact clients public-off <slug>`
+
+Stop the public link with the next request, for good. A page that is open can
+show what it has until it asks again. Turning it on again makes
+another address. Workspace owners and admins can do this too.
+
+```bash
+crewship page artifact clients public-off garden
+```
+
+#### `crewship page artifact clients approve <slug>`
+
+Approve the fields, forms and files of the shared version that clients see.
+Everything you do not name stays hidden. The PDFs of drawings are copied for the
+clients; the approval is refused while one is not ready. Entries with photos need
+no flag: they go with their collection when its card shows photos.
+
+A chosen picture that can show where it was taken stops the approval with
+`409 client_pictures_location` and the paths. Repeat the command with
+`--remove-location`, or leave the picture out. A GIF with hidden data can only be
+left out or replaced. A JPEG XL or JPEG 2000 picture can't be checked, so it
+has to be left out or replaced too. A video, a ZIP archive with pictures or videos,
+and a PDF, 3D model or Office document (DOCX, XLSX, PPTX) with such a picture
+inside or with one that can't be checked, stops the approval too. So does a 3D
+model with a location in its own description. Look at the file, then leave it out or name it with `--accept-location`. Older Office formats
+(DOC, XLS, PPT) and other archives, such as RAR and 7z, are not checked.
+
+| Flag | Description |
+|---|---|
+| `--version <n>` | Shared version you looked at (required). |
+| `--base-release <n>` | Release this one replaces, from `clients release`. Default `0`, for the first. |
+| `--show <collection=field,field>` | Fields of a collection (repeatable). |
+| `--form <id>` | Form that keeps answers for each person (repeatable). |
+| `--file <path>` | Attached file (repeatable). Name a DXF only when clients may download it too. |
+| `--remove-location` | Put clean copies of such pictures under the same paths in a new version, share it with the team and approve that one. They are at most 2560 pixels wide or high. Earlier versions keep the originals, which clients cannot open. Refused with `409 client_newer_version` while a later version is not shared. |
+| `--accept-location <path>` | Give clients this file as it is, although it may show where it was made (repeatable). Not for pictures. |
+
+```bash
+crewship page artifact clients approve garden --version 4 --base-release 1 --show tasks=title,due --form wishes --file plan.pdf
+```
+
+#### `crewship page artifact clients list <slug>`
+
+List the clients, whether their links work and when they answered. Only the owner
+sees their addresses.
+
+```bash
+crewship page artifact clients list garden
+```
+
+#### `crewship page artifact clients add <slug> <email>...`
+
+Send each person a link of their own. A link that the server cannot mail is
+printed once: only its hash is stored.
+
+| Flag | Description |
+|---|---|
+| `--name <name>` | What the client is called in the App; only with one address. |
+| `--expires-in-days <n>` | How long the link works, 1 to 365. Default `30`. |
+| `--code-file <file>` | Also ask for the access code in this file. Tell it to the client another way. |
+| `--no-email` | Do not mail the link, print it instead. |
+
+```bash
+crewship page artifact clients add garden jana@example.com --name "Jana" --expires-in-days 60
+```
+
+#### `crewship page artifact clients renew <slug> <client-id>`
+
+Send the same client a new link. The one before stops working and the answers
+stay. A revoked client needs `--code-file` or `--no-code`.
+
+| Flag | Description |
+|---|---|
+| `--expires-in-days <n>` | How long the link works, 1 to 365. Default `30`. |
+| `--code-file <file>` | Also ask for the access code in this file. Tell it to the client another way. |
+| `--no-email` | Do not mail the link, print it instead. |
+| `--no-code` | Ask for no access code. Not together with `--code-file`. |
+
+```bash
+crewship page artifact clients renew garden c1 --no-code --no-email
+```
+
+#### `crewship page artifact clients close <slug> <client-id>`
+
+Stop a client from answering. The App stays open.
+
+```bash
+crewship page artifact clients close garden c1
+```
+
+#### `crewship page artifact clients reopen <slug> <client-id>`
+
+Let a client answer again.
+
+```bash
+crewship page artifact clients reopen garden c1
+```
+
+#### `crewship page artifact clients revoke <slug> <client-id>`
+
+End the link and every sign-in of the client now. The answers stay. Workspace
+owners and admins can do it too.
+
+```bash
+crewship page artifact clients revoke garden c1
+```
+
+#### `crewship page artifact clients erase <slug> <client-id>`
+
+Delete the client with the link, the answers and the messages for good. Workspace
+owners and admins can do it too.
+
+| Flag | Description |
+|---|---|
+| `--yes` | Confirm it. Without it nothing is deleted. |
+
+```bash
+crewship page artifact clients erase garden c1 --yes
+```
+
+#### `crewship page artifact clients answers <slug>`
+
+Read what clients and members sent last. For the owner and people with Edit.
+
+| Flag | Description |
+|---|---|
+| `--client <client-id>` | Only this client. |
+
+```bash
+crewship page artifact clients answers garden --client c1
+```
+
+#### `crewship page artifact clients messages <slug> <client-id>`
+
+Read the messages with one client.
+
+```bash
+crewship page artifact clients messages garden c1
+```
+
+#### `crewship page artifact clients message <slug> <client-id> <text>`
+
+Write to one client; other clients do not see it. For the owner and people with
+Edit.
+
+| Flag | Description |
+|---|---|
+| `--key <key>` | 16 to 64 letters, digits, `_` or `-` (required). The same key with the same content is sent once, so a repeat after a lost connection is safe. |
+
+```bash
+crewship page artifact clients message garden c1 "We start on Monday." --key monday-start-2026-05
+```
+
+#### `crewship page artifact clients own-answers <slug> <form>`
+
+Read your own draft and answers to a form, with the `revision` for the next save.
+
+```bash
+crewship page artifact clients own-answers garden wishes
+```
+
+#### `crewship page artifact clients save-draft <slug> <form>`
+
+Save a draft that only you see.
+
+| Flag | Description |
+|---|---|
+| `--file <file>` | JSON object with the answers by field name; `-` reads stdin (required). |
+| `--version <n>` | Version of the App whose form you filled in (required). |
+| `--revision <n>` | Revision from `own-answers`. Default `0`, for the first save. |
+
+```bash
+crewship page artifact clients save-draft garden wishes --version 4 --file answers.json
+```
+
+#### `crewship page artifact clients send <slug> <form>`
+
+Send your own answers to a form.
+
+| Flag | Description |
+|---|---|
+| `--file <file>` | JSON object with the answers by field name; `-` reads stdin (required). |
+| `--version <n>` | Version of the App whose form you filled in (required). |
+| `--revision <n>` | Revision from `own-answers`. Default `0`, for the first save. |
+| `--key <key>` | 16 to 64 letters, digits, `_` or `-` (required). The same key with the same content is sent once, so a repeat after a lost connection is safe. |
+
+```bash
+crewship page artifact clients send garden wishes --version 4 --revision 1 --file answers.json --key wishes-garden-2026-05
+```
+
+### `crewship page artifact content-access`
+
+See and end which agents may add entries to an App. For the App's owner and
+for workspace owners and admins. There is no command that allows an agent: the
+owner does that on the card in the chat, signed in to Crewship.
+
+#### `crewship page artifact content-access list <slug>`
+
+Print the agents that may add content, and the permissions that ended with the
+`reason`: `withdrawn`, `owner_changed`, `owner_left` (or restricted),
+`agent_removed`, `agent_moved` (to another crew) or `restored` (the workspace
+was restored from a backup).
+
+```bash
+crewship page artifact content-access list novak-garden
+```
+
+#### `crewship page artifact content-access remove <slug> <agent-id>`
+
+End the permission for good. What the agent added stays.
+
+```bash
+crewship page artifact content-access remove novak-garden agt_123
+```
+
 ### `crewship page artifact versions <slug>`
 
 Print the same snapshot as `get` for the latest version. Use the `versions`
@@ -369,6 +694,9 @@ The share `url` opens the shared version: a reader of that link sees version 2,
 never the latest one.
 
 A stale `--base-version` returns `409 artifact_version_conflict`.
+An App made of
+blocks whose files are not all attached to the version returns `409
+app_files_missing` and names them under `missing`.
 
 ## Library publication and pins
 
@@ -693,6 +1021,86 @@ crewship page artifact data get sales-dashboard sales --version 1
 The output has the same shape as `batch`. A collection that the version does
 not declare returns `404`.
 
+### `crewship page artifact data delete <slug> <collection> <document>`
+
+Delete one document for good. For the owner and people with Edit; an agent
+cannot. It is refused while a producer run of the collection is running.
+
+| Flag | Description |
+|---|---|
+| `--version <n>` | Latest code version (required). |
+| `--if-version <n>` | Version of the document as you read it (required). |
+
+```bash
+crewship page artifact data delete sales-dashboard sales north --version 1 --if-version 1
+```
+
+### `crewship page artifact data photo`
+
+Photos of one document, for the owner and people with Edit; an agent cannot.
+The server keeps two cleaned copies without the location, not your file.
+Changes made with a token make clients wait until the owner shows the entry
+again in the web.
+
+#### `crewship page artifact data photo add <slug> <collection> <document> <file>`
+
+Add one JPEG, PNG or WebP photo behind the others. The same file again adds
+nothing. A document holds at most 10 photos.
+
+| Flag | Description |
+|---|---|
+| `--version <n>` | Latest code version (required). |
+| `--alt <text>` | What the photo shows, at most 300 characters. |
+
+```bash
+crewship page artifact data photo add novak-garden diary 2026-12-22 ./beds.jpg --version 3 --alt "New beds"
+```
+
+#### `crewship page artifact data photo remove <slug> <collection> <document> <sha256>`
+
+Remove one photo for good. `data get` lists the digests.
+
+| Flag | Description |
+|---|---|
+| `--row-version <n>` | Version of the document as you read it (required). |
+
+```bash
+crewship page artifact data photo remove novak-garden diary 2026-12-22 <sha256> --row-version 4
+```
+
+### `crewship page artifact form send <slug> <form>`
+
+Fill in a form of an App made of blocks. It adds one row to the collection of
+the form, with the time in `sent_at`. For the owner and people with Edit; an
+agent cannot. The server checks every answer and names all problems at once.
+
+| Flag | Description |
+|---|---|
+| `--version <n>` | Shared or latest code version (required). |
+| `--file <path>` | JSON object of answers by field name; `-` reads stdin (required). |
+| `--key <key>` | 16 to 64 letters, digits, `_` or `-` (required). The same key and answers are saved once, so a repeated command is safe; if the row was deleted in between, it is added again. |
+
+```bash
+echo '{"house":"Lake","day":"2026-12-20","people":4}' \
+  | crewship page artifact form send site-visits new-visit --version 3 --key visit-2026-12-20-lake --file -
+```
+
+### `crewship page artifact task set <slug> <block> <task>`
+
+Mark one task of an App made of blocks as done, or as not done. `<block>` is
+the ID of the `tasks` block and `<task>` the ID of the row in its collection.
+For the owner and people with Edit; an agent writes the `done` collection with
+`data batch` instead. Repeating the command changes nothing.
+
+| Flag | Description |
+|---|---|
+| `--version <n>` | Shared or latest code version (required). |
+| `--done` | The task is done; `--done=false` marks it as not done (required). |
+
+```bash
+crewship page artifact task set garden to-do plant-hedge --version 3 --done
+```
+
 ### `crewship page artifact data collections <slug>`
 
 List the declared collections that already hold documents, with their size.
@@ -880,7 +1288,7 @@ crewship page artifact archive quarterly-review --dry-run --pages-version 0 -f j
 {
   "after": {"archived": true}, "before": {"archived": false},
   "changed": false, "dry_run": true,
-  "impact": {"access_changed": false, "content_deleted": false, "removed_from_default_lists": true},
+  "impact": {"access_changed": false, "client_links": 0, "content_deleted": false, "removed_from_default_lists": true},
   "page": "quarterly-review", "page_id": "<page-id>",
   "pages_version": 0,
   "review_token": "<review-token>"
@@ -902,6 +1310,9 @@ for `archive`.
 ```bash
 crewship page artifact unarchive quarterly-review --dry-run --pages-version 1
 ```
+
+To delete archived artifacts for good, use
+[`crewship page delete <page>... --archived`](/cli/page#crewship-page-delete-slug).
 
 ## Agent guides per kind
 

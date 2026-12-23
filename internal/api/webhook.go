@@ -1035,6 +1035,7 @@ func (h *WebhookHandler) runWebhookAgent(
 		// runs this handler explicitly allows would overwrite each other.
 		req.RuntimeUse = runtimeUse
 		req.RunID = runID
+		req.RecordToolSpans = true
 		// Externally-triggered runs are forced to restricted egress regardless
 		// of the crew's own mode: the payload comes from outside, so it must
 		// not be able to drive a `free` crew's agent to arbitrary hosts. The

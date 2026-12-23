@@ -51,6 +51,8 @@ Multi-document YAML is supported via `---` separators — each document is indep
 
 Shared between both kinds. Only `slug` is load-bearing for apply (it's the idempotency key); the rest is descriptive.
 
+For `kind: Crew`, `description`, `icon` and `color` are stored on the crew. They can also be written under `spec`; when both are set, `metadata` wins and the plan warns if the two differ. A `kind: Workspace` document does not store its `metadata`.
+
 | Field | Type | Notes |
 | --- | --- | --- |
 | `name` | string | Human-readable name. |
@@ -82,16 +84,16 @@ Shared between both kinds. Only `slug` is load-bearing for apply (it's the idemp
 
 | Field | Type | Notes |
 | --- | --- | --- |
-| `slug` | string | Override for nested crews. Standalone `kind: Crew` ignores this and uses `metadata.slug`. |
-| `name` | string | Override (nested only). |
-| `description` | string | |
-| `icon` | string | |
-| `color` | string | |
+| `slug` | string | Required for nested crews. In a standalone `kind: Crew` it overrides `metadata.slug`. |
+| `name` | string | The name of a nested crew. In a standalone `kind: Crew` it overrides `metadata.name`. |
+| `description` | string | Used when `metadata.description` is empty. |
+| `icon` | string | Used when `metadata.icon` is empty. |
+| `color` | string | Used when `metadata.color` is empty. |
 | `devcontainer` | `Devcontainer` | Container runtime. Nil → no container, agents run on the host. |
 | `credentials` | `[]Credential` | Crew-scope credential slots. Merged with workspace-scope. |
 | `mcp_servers` | `[]MCPServer` | Crew-scoped MCP integrations. |
 | `skills` | `[]Skill` | Crew-scope skills. Merged with workspace-scope. |
-| `services` | `[]Service` | Sidecar containers (Redis, Postgres, …). |
+| `services` | `[]Service` | Sidecar containers (Redis, Postgres, …). An empty list does not remove existing ones; the plan warns. |
 | `agents` | `[]Agent` | (required) At least one agent. |
 
 ## `Devcontainer`
@@ -125,9 +127,11 @@ Slot declaration. **Never** carries values — those arrive at apply-time throug
 | `provider` | string | ✓ | `ANTHROPIC`, `OPENAI`, `GITHUB`, `NONE`, … |
 | `type` | string | ✓ | `API_KEY`, `OAUTH2`, `CLI_TOKEN`, `AI_CLI_TOKEN`, `SECRET`, `USERPASS`, `SSH_KEY`, `CERTIFICATE`, `GENERIC_SECRET` |
 | `label` | string | — | UI label shown in the "Set value" wizard. |
-| `help_url` | string | — | Link to provider's "where do I find this?" docs. |
+| `help_url` | string | — | Link to provider's "where do I find this?" docs. For the reader of the manifest, not stored. |
 | `description` | string | — | |
 | `required` | bool | — | Reserved for a future "soft requirement" mode. Treated as required today. |
+
+A credential that already exists is never rewritten, because the whole workspace shares it. When its type, provider, label or description differs from the manifest, the plan line says that the server keeps its own.
 
 Apply behaviour when a value is **not** supplied:
 
@@ -145,8 +149,8 @@ Pick **exactly one** of `path:`, `source:`, or `inline:`.
 | `slug` | string | (required) Workspace-unique identity key. |
 | `path` | string | Relative path to a `SKILL.md` file beside the manifest. Recommended for skills longer than a paragraph. |
 | `source` | string | HTTPS URL to a `SKILL.md`. Fetched at apply time. |
-| `ref` | string | Git ref/tag/sha for URL sources (optional). |
-| `digest` | string | `sha256:…` digest for URL sources (optional). |
+| `ref` | string | Not applied; the plan warns. To pin a version, put the commit in the `source` URL. |
+| `digest` | string | Not checked; the plan warns. |
 | `inline` | string | `SKILL.md` body in the manifest itself. **Hard cap 8 KB.** |
 | `allow_unsafe_license` | bool | Bypass the SPDX allowlist gate (license-allow-list applies otherwise). |
 
@@ -164,9 +168,15 @@ Crew-scoped MCP integration. Mirrors what `POST /api/v1/crews/{id}/integrations`
 | `command` | string | conditional | Required for `stdio`. |
 | `args` | `[]string` | — | |
 | `endpoint` | string | conditional | Required for `streamable-http`. |
-| `env_mapping` | `map<string,string>` | — | `{server_env_var: credential_env_name}`. Resolved against the merged workspace + crew credential scope at apply time. |
+| `env_mapping` | `map<string,string>` | — | `{server_env_var: credential_env_name}`. The name must be declared in the merged workspace + crew credential scope. Stored as a `${credential_env_name}` reference that is resolved when the agent runs. |
 | `icon` | string | — | Brand logo hint. |
 | `enabled` | bool | — | Default `true`. |
+
+Applying a changed server updates it in place. The plan line names the fields that change, the variables that are added or replaced, and says when the server is turned on or off. It never shows a value.
+
+- A variable named in `env_mapping` replaces the value stored on the server. If that value was entered by hand, the plan also warns that it is lost.
+- Nothing is removed. An omitted field, an empty `args` and a variable taken out of `env_mapping` leave the server as it is, and the plan says what is kept. Remove them on the server.
+- Changing or removing an existing server needs the OWNER or ADMIN role. Without it apply stops before anything is changed; `--dry-run` still prints the whole plan and then the reason.
 
 ## `Agent`
 
@@ -187,7 +197,7 @@ Crew-scoped MCP integration. Mirrors what `POST /api/v1/crews/{id}/integrations`
 | `prompt` | string | — | Inline system prompt. Hard cap 64 KB. |
 | `prompt_file` | string | — | Relative path. Mutually exclusive with `prompt:`. |
 | `suggested_prompts` | string | — | The agent's own chat suggestions — the chips under an empty composer — **one per line**, written as a YAML block scalar. At most 8 lines, at most 120 characters each; blank lines are ignored. Omit it to leave the server's value alone and fall back to the role packs. |
-| `skills` | `[]string` | — | Slug references; must resolve in the merged workspace + crew scope. |
+| `skills` | `[]string` | — | Slug references; must resolve in the merged workspace + crew scope. Skills the list does not name are taken away from an existing agent, except the default ones every new agent gets. |
 | `env_refs` | `[]string` | — | Credential names bound as env vars. A name declared in the manifest is created by the same apply; any other name must already exist on the server (for example one created with `crewship credential create`, which keeps the value out of Git). The plan, including `--dry-run`, fails on a name that exists in neither. |
 
 ## `Service`

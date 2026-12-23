@@ -445,9 +445,13 @@ func TestStoredAuthorityDoesNotReviveAcrossMembershipChange(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer tx.Rollback()
-			// The grant also pins the broad workspace epoch, so it never outlives
-			// even a change elsewhere; that strictness predates this revision.
-			if err = m.checkOriginalGrant(t.Context(), tx, e.grant); !errors.Is(err, errCraftNativeAgentDenied) {
+			// The workspace's broad revision is not part of the grant, so only an
+			// unrelated change elsewhere leaves it alive.
+			err = m.checkOriginalGrant(t.Context(), tx, e.grant)
+			if test.unrelated && err != nil {
+				t.Fatalf("an unrelated change ended the native agent grant: %v", err)
+			}
+			if !test.unrelated && !errors.Is(err, errCraftNativeAgentDenied) {
 				t.Fatalf("a native agent grant outlived the change: %v", err)
 			}
 		})

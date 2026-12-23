@@ -19,6 +19,14 @@ export interface NativeVersion {version:string;createdAt:string;author:NativeVer
  /** Results in this version may be missing or wrong, when that is known. */
  calculationWarning?:string}
 export interface NativeVersionList {currentVersion:string;versions:NativeVersion[];truncated:boolean}
+/** The answer when version history is turned off in the workspace: versions are still saved, but none can be listed or opened. */
+export const NATIVE_HISTORY_OFF = "off"
+/** True only for the server's own refusal by the workspace flag; any other 404 is a failure like the rest. */
+export async function nativeHistoryOff(response:Response):Promise<boolean> {
+ if(response.status!==404)return false
+ const body:unknown=await response.json().catch(()=>null)
+ return object(body)&&body.code==="version_history_off"
+}
 /** The fenced restore binding, identical to a save's: holder session, generation and base version. */
 export interface NativeRestoreRequest {
  workspaceId:string;pageId:string;applicationId:string;enginePin:string;sessionId:string;generation:string;baseVersion:string;targetVersion:string

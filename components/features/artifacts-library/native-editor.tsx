@@ -47,7 +47,7 @@ type State = "loading" | "enabled" | "preview" | "readonly" | "off" | "disabled"
 export type NativeAvailability = Exclude<State, "off">
 
 export function ArtifactNativeEditor({ workspaceId, pageId, fallback, onStatus, onSaved, onAvailability, placeLease, editorHidden, historyPresence, handBackRef, prepareLeaveRef, leaveRef, toolbar, historyHref, realtimeChatId, agentName, agentActive, fileName, revision, application }: { workspaceId: string; pageId: string; fallback: ReactNode
-  /** The file's own name (a chat attachment), shown by the editor when the stored document carries none. */
+  /** The file's own name (a chat attachment), shown by the editor when the stored document carries none. For a file application, the name of a download. */
   fileName?: string
   /** The document's Craft application as the library lists it: the availability answer leaves it out for a person with Comment. */
   application?: string
@@ -121,16 +121,17 @@ export function ArtifactNativeEditor({ workspaceId, pageId, fallback, onStatus, 
   // A file application (PDF, CAD, FigCraft) has its own host: view only without the edit lease. It reports its
   // status and leave routine like Sheet and Word, and its confirmed saves through onSaved itself.
   const fileApp = availability?.scope === scope && isCraftFileApp(availability.application) ? availability.application! : null
-  if (fileApp && (state === "enabled" || state === "readonly" || state === "preview")) return <FileCraftEditorHost key={scope} workspaceId={workspaceId} pageId={pageId} applicationId={fileApp} onSaved={onSaved} onStatus={onStatus} leaveRef={leaveRef} />
+  if (fileApp && (state === "enabled" || state === "readonly" || state === "preview")) return <FileCraftEditorHost key={scope} workspaceId={workspaceId} pageId={pageId} applicationId={fileApp} fileName={fileName} onSaved={onSaved} onStatus={onStatus} leaveRef={leaveRef} />
   // With Comment there is no session to open the file in, and a file has no published preview.
   if (state === "preview" && isCraftFileApp(application)) return <FileNeedsEdit label={craftApp(application)!.label} />
+  const history = (node: ReactNode) => inHistory(node, historyPresence)
   // The host's UI and draft journal are remounted for every person and document.
   if (state === "enabled") return <div data-testid="native-editor" className={editorHidden ? "flex flex-col" : "flex min-h-[520px] flex-1 flex-col overflow-hidden"}>
     <NativeCraftEditorHost key={scope} workspaceId={workspaceId} pageId={pageId} humanId={humanId} enabled realtimeChatId={realtimeChatId} agentName={agentName} agentActive={agentActive} fileName={fileName}
-      placeHistory={node => inHistory(node, historyPresence)} placeAgentStart={asEditMode} onStatus={status} placeLease={placeLease} editorHidden={editorHidden} handBackRef={handBackRef} prepareLeaveRef={prepareLeaveRef} leaveRef={leaveRef} toolbar={toolbar} historyHref={historyHref} />
+      placeHistory={history} placeAgentStart={asEditMode} onStatus={status} placeLease={placeLease} editorHidden={editorHidden} handBackRef={handBackRef} prepareLeaveRef={prepareLeaveRef} leaveRef={leaveRef} toolbar={toolbar} historyHref={historyHref} />
   </div>
   if (state === "preview") return <div className="flex min-h-[520px] flex-1 flex-col overflow-hidden">
-    {inHistory(<NativeCraftReaderHistory key={scope} humanId={humanId} workspaceId={workspaceId} pageId={pageId} embedded />, historyPresence)}
+    <NativeCraftReaderHistory key={scope} humanId={humanId} workspaceId={workspaceId} pageId={pageId} embedded place={history} />
     <NativeCraftPreview key={scope} humanId={humanId} workspaceId={workspaceId} pageId={pageId} revision={revision} />
   </div>
   return <>
@@ -140,7 +141,7 @@ export function ArtifactNativeEditor({ workspaceId, pageId, fallback, onStatus, 
     </p> : <p role="status" className="text-sm text-muted-foreground">
       {state === "off" ? appOffText(availability?.app ?? "This application") : state === "readonly" ? "You can read this document but not edit it." : "Editing is not available here right now."}
     </p>}
-    {(state === "readonly" || state === "off") && inHistory(<NativeCraftReaderHistory key={scope} humanId={humanId} workspaceId={workspaceId} pageId={pageId} embedded />, historyPresence)}
+    {(state === "readonly" || state === "off") && <NativeCraftReaderHistory key={scope} humanId={humanId} workspaceId={workspaceId} pageId={pageId} embedded place={history} />}
     {fallback}
   </>
 }

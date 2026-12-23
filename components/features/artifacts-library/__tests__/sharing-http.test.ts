@@ -294,6 +294,41 @@ describe("bulk: per-page reviewed routes, no /pages/bulk", () => {
     expect(done.items.map(r => [r.slug, r.ok])).toEqual([["brief", true]])
   })
 
+  it("says that clients without an account can't open an archived App", async () => {
+    const impact = { removed_from_default_lists: true, access_changed: true, content_deleted: false, client_links: 2 }
+    serve({ method: "POST", path: "/api/v1/pages/brief/archive", body: archiveWire({ impact }) })
+    const archive = await api().bulk({ action: "archive", items: [item()], dryRun: true })
+    expect(archive.items[0].note).toBe("Clients can't open it while it is archived. 2 client links will stop working until you restore it.")
+    serve({ method: "POST", path: "/api/v1/pages/brief/unarchive", body: archiveWire({ before: { archived: true }, impact: { ...impact, client_links: 1 } }) })
+    const restore = await api().bulk({ action: "unarchive", items: [item()], dryRun: true })
+    expect(restore.items[0].note).toBe("Clients can open it again: 1 client link.")
+  })
+
+  it("delete previews and confirms by the immutable id, and reports each refusal", async () => {
+    const items = [item({ pageId: "p1", archived: true }), item({ slug: "two", pageId: "p2", pagesVersion: 3, archived: true }), item({ slug: "no-id", pageId: undefined, pagesVersion: 1 })]
+    const wire = (id: string, links: number) => ({ dry_run: true, page_id: id, page: "x", pages_version: 7, client_links: links })
+    serve(
+      { method: "POST", path: "/api/v1/pages/%40p1/archive/delete", body: wire("p1", 2) },
+      { method: "POST", path: "/api/v1/pages/%40p2/archive/delete", body: wire("p2", 0) },
+    )
+    const preview = await api().bulk({ action: "delete", items, dryRun: true })
+    expect(calls.map(c => c.body)).toEqual([{ dry_run: true, pages_version: 7 }, { dry_run: true, pages_version: 3 }])
+    expect(preview.items.map(r => [r.slug, r.ok])).toEqual([["brief", true], ["two", true], ["no-id", false]])
+    expect(preview.items[0].note).toBe("2 client links end for good.")
+
+    serve(
+      { method: "POST", path: "/api/v1/pages/%40p1/archive/delete", status: 204 },
+      { method: "POST", path: "/api/v1/pages/%40p2/archive/delete", status: 409, body: { error: "the page is not in the archive; archive it first" } },
+    )
+    const done = await api().bulk({ action: "delete", items: items.slice(0, 2), dryRun: false, reviewed: preview.items.filter(r => r.ok) })
+    expect(calls.map(c => c.body)).toEqual([{ confirm: true, pages_version: 7 }, { confirm: true, pages_version: 3 }])
+    expect(done.items.map(r => [r.slug, r.ok, r.reason ?? ""])).toEqual([["brief", true, ""], ["two", false, "the page is not in the archive; archive it first"]])
+
+    serve()
+    expect((await api().bulk({ action: "delete", items: items.slice(0, 1), dryRun: false })).items[0].ok).toBe(false)
+    expect(calls).toEqual([])
+  })
+
   it("never confirms an item without its preview", async () => {
     serve()
     const done = await api().bulk({ action: "unarchive", items: [item()], dryRun: false })

@@ -15,6 +15,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/crewship-ai/crewship/internal/artifacts"
+	"github.com/crewship-ai/crewship/internal/artifacts/appkit"
 	"github.com/crewship-ai/crewship/internal/featureflags"
 	"github.com/crewship-ai/crewship/internal/journal"
 	"github.com/crewship-ai/crewship/internal/pages"
@@ -66,6 +67,10 @@ type artifactProjectCreate struct {
 	EntryPoint    string                `json:"entrypoint"`
 	Files         []artifactProjectFile `json:"files"`
 	Message       string                `json:"message"`
+	// Template names an App that the server fills in instead of Files.
+	Template string `json:"template,omitempty"`
+	Language string `json:"language,omitempty"`
+	TimeZone string `json:"time_zone,omitempty"`
 }
 
 // artifactCanonicalURL is the one address of any artifact (#5129): its
@@ -130,7 +135,7 @@ func artifactProjectDecode(w http.ResponseWriter, r *http.Request, v any) bool {
 }
 
 func artifactProjectError(w http.ResponseWriter, err error) {
-	if artifactStorageRefusal(w, err) || artifactFilesRefusal(w, err, false) {
+	if artifactStorageRefusal(w, err) || artifactFilesRefusal(w, err, false) || appKitRefusal(w, err) {
 		return
 	}
 	switch {
@@ -337,6 +342,9 @@ func artifactProjectRequest(p artifactProjectPublish) (artifacts.VersionRequest,
 		}
 		files[f.Path] = artifacts.VersionFile{Content: []byte(f.Content), MediaType: f.MediaType}
 	}
+	if err := checkAppKitSource(p.EntryPoint, files); err != nil {
+		return artifacts.VersionRequest{}, err
+	}
 	return artifacts.VersionRequest{BaseVersion: *p.BaseVersion, EntryPoint: p.EntryPoint, Files: files, Message: p.Message}, nil
 }
 func (h *PageHandler) CreateArtifactProject(w http.ResponseWriter, r *http.Request) {
@@ -369,22 +377,31 @@ func (h *PageHandler) CreateArtifactProject(w http.ResponseWriter, r *http.Reque
 		artifactProjectError(w, artifacts.ErrVersionInvalid)
 		return
 	}
-	base := int64(0)
-	req, err := artifactProjectRequest(artifactProjectPublish{&base, p.EntryPoint, p.Files, p.Message})
-	if err != nil {
-		artifactProjectError(w, err)
-		return
-	}
 	user := UserFromContext(r.Context())
 	if user == nil {
 		artifactProjectError(w, errArtifactProjectAccess)
 		return
 	}
 	k := artifacts.VersionKey{WorkspaceID: WorkspaceIDFromContext(r.Context()), PageID: generateCUID()}
+	template, ok := h.artifactTemplate(w, r, p, k)
+	if !ok {
+		return
+	}
+	var req artifacts.VersionRequest
+	if template != nil {
+		req = template.request
+	} else {
+		base := int64(0)
+		var err error
+		if req, err = artifactProjectRequest(artifactProjectPublish{&base, p.EntryPoint, p.Files, p.Message}); err != nil {
+			artifactProjectError(w, err)
+			return
+		}
+	}
 	// Slides are parked: stored decks open, a new one needs artifact_slides.
 	if !h.artifactSlidesEnabled(r.Context()) {
 		if _, err := artifacts.ParseSlidesArtifact(k.PageID, req.Files); err == nil {
-			writeJSON(w, http.StatusForbidden, map[string]string{"error": "New Slides decks are turned off for this workspace. Existing decks still open.", "code": "artifact_slides_disabled"})
+			replyArtifactSlidesOff(w)
 			return
 		}
 	}
@@ -504,12 +521,27 @@ func (h *PageHandler) CreateArtifactProject(w http.ResponseWriter, r *http.Reque
 		staged = true
 		return actor, nil
 	}
-	receipt, err := h.artifactProjectStore(r.Context()).Apply(r.Context(), k, req, auth)
+	var receipt artifacts.VersionReceipt
+	save := func(files []artifacts.AttachedFile) (err error) {
+		req.Attached = files
+		receipt, err = h.artifactProjectStore(r.Context()).Apply(r.Context(), k, req, auth)
+		return err
+	}
+	var err error
+	if template != nil {
+		err = h.attachTemplateFiles(r.Context(), k.WorkspaceID, user.ID, template.attached, save)
+	} else {
+		err = save(nil)
+	}
 	if err != nil {
 		artifactProjectError(w, err)
 		return
 	}
-	writeJSON(w, 201, map[string]any{"page_id": k.PageID, "slug": p.Slug, "version": receipt.Version, "url": artifactProjectURL(k.PageID, k.WorkspaceID, 0)})
+	created := map[string]any{"page_id": k.PageID, "slug": p.Slug, "version": receipt.Version, "url": artifactProjectURL(k.PageID, k.WorkspaceID, 0)}
+	if warnings := h.appKitWarnings(r.Context(), k, receipt.Version, req); len(warnings) > 0 {
+		created["warnings"] = warnings
+	}
+	writeJSON(w, 201, created)
 }
 func (h *PageHandler) PublishArtifactProject(w http.ResponseWriter, r *http.Request) {
 	k, ok := h.artifactProjectStart(w, r)
@@ -537,12 +569,25 @@ func (h *PageHandler) PublishArtifactProject(w http.ResponseWriter, r *http.Requ
 		artifactProjectError(w, err)
 		return
 	}
-	out, err := h.artifactProjectStore(r.Context()).Apply(r.Context(), k, req, h.artifactProjectMutationAuthority(r, k, req.BaseVersion))
+	authority := h.artifactProjectMutationAuthority(r, k, req.BaseVersion)
+	// The same rule as at creation: an App does not turn into a new deck.
+	if !h.artifactSlidesEnabled(r.Context()) {
+		if _, e := artifacts.ParseSlidesArtifact(k.PageID, req.Files); e == nil {
+			authority = artifactSlidesKeptAuthority(authority, k, req.BaseVersion)
+		}
+	}
+	out, err := h.artifactProjectStore(r.Context()).Apply(r.Context(), k, req, authority)
+	if errors.Is(err, errArtifactSlidesOff) {
+		replyArtifactSlidesOff(w)
+		return
+	}
 	if err != nil {
 		artifactProjectError(w, err)
 		return
 	}
-	writeJSON(w, 200, h.artifactProjectReceipt(r, k, out))
+	receipt := h.artifactProjectReceipt(r, k, out)
+	receipt.Warnings = h.appKitWarnings(r.Context(), k, out.Version, req)
+	writeJSON(w, 200, receipt)
 }
 func (h *PageHandler) artifactProjectCheck(r *http.Request, k artifacts.VersionKey, write bool) error {
 	authority := h.artifactProjectAuthority(r, k, write, false)
@@ -584,6 +629,8 @@ func (h *PageHandler) RestoreArtifactProject(w http.ResponseWriter, r *http.Requ
 type artifactProjectShareResponse struct {
 	SharedVersion int64  `json:"shared_version"`
 	URL           string `json:"url"`
+	// Warnings are findings about a shared App made of blocks (app.json).
+	Warnings []appkit.Problem `json:"warnings,omitempty"`
 }
 
 func (h *PageHandler) ShareArtifactProject(w http.ResponseWriter, r *http.Request) {
@@ -609,6 +656,7 @@ func (h *PageHandler) ShareArtifactProject(w http.ResponseWriter, r *http.Reques
 	auth := h.artifactProjectAuthority(r, k, true, true)
 	sharedOnce := false
 	var notify func()
+	var warnings []appkit.Problem
 	err := h.artifactProjectStore(r.Context()).Share(r.Context(), k, *p.BaseVersion, p.Version, func(ctx context.Context, tx *sql.Tx) (string, error) {
 		actor, e := auth(ctx, tx)
 		if e != nil {
@@ -617,15 +665,11 @@ func (h *PageHandler) ShareArtifactProject(w http.ResponseWriter, r *http.Reques
 		if sharedOnce {
 			return actor, nil
 		}
-		stamp := tsformat.Format(h.clock.Now())
-		if _, e = tx.ExecContext(ctx, `INSERT INTO audit_logs(id,workspace_id,user_id,action,entity_type,entity_id,metadata,created_at) VALUES(?,?,?,?,?,?,?,?)`, generateCUID(), k.WorkspaceID, actor, "artifact.project_shared", "page", k.PageID, fmt.Sprintf(`{"version":%d}`, p.Version), stamp); e != nil {
+		if warnings, e = checkAppKitShare(ctx, tx, k, *p.BaseVersion, p.Version); e != nil {
 			return "", e
 		}
-		notify, e = appendAuthorizationAudit(ctx, tx, h.journal, journal.Entry{
-			WorkspaceID: k.WorkspaceID, Type: journalArtifactProjectShared, ActorType: journal.ActorUser, ActorID: actor,
-			Summary: "Artifact project shared version selected", Payload: map[string]any{"page_id": k.PageID, "version": p.Version},
-		})
-		if e != nil {
+		stamp := tsformat.Format(h.clock.Now())
+		if notify, e = h.auditProjectShared(ctx, tx, k, actor, p.Version, stamp); e != nil {
 			return "", e
 		}
 		_, e = tx.ExecContext(ctx, `UPDATE pages SET private_audience=0,updated_at=? WHERE id=? AND workspace_id=?`, stamp, k.PageID, k.WorkspaceID)
@@ -641,8 +685,21 @@ func (h *PageHandler) ShareArtifactProject(w http.ResponseWriter, r *http.Reques
 	if notify != nil {
 		notify()
 	}
-	writeJSON(w, 200, artifactProjectShareResponse{SharedVersion: p.Version, URL: artifactProjectURL(k.PageID, k.WorkspaceID, p.Version)})
+	writeJSON(w, 200, artifactProjectShareResponse{SharedVersion: p.Version, URL: artifactProjectURL(k.PageID, k.WorkspaceID, p.Version), Warnings: warnings})
 }
+
+// auditProjectShared records which version people see from now on. The returned
+// func runs after the commit.
+func (h *PageHandler) auditProjectShared(ctx context.Context, tx *sql.Tx, k artifacts.VersionKey, actor string, version int64, stamp string) (func(), error) {
+	if _, err := tx.ExecContext(ctx, `INSERT INTO audit_logs(id,workspace_id,user_id,action,entity_type,entity_id,metadata,created_at) VALUES(?,?,?,?,?,?,?,?)`, generateCUID(), k.WorkspaceID, actor, "artifact.project_shared", "page", k.PageID, fmt.Sprintf(`{"version":%d}`, version), stamp); err != nil {
+		return nil, err
+	}
+	return appendAuthorizationAudit(ctx, tx, h.journal, journal.Entry{
+		WorkspaceID: k.WorkspaceID, Type: journalArtifactProjectShared, ActorType: journal.ActorUser, ActorID: actor,
+		Summary: "Artifact project shared version selected", Payload: map[string]any{"page_id": k.PageID, "version": version},
+	})
+}
+
 func artifactProjectManifest(m artifacts.VersionManifest) map[string]any {
 	names := make([]string, 0, len(m.Files))
 	for name := range m.Files {

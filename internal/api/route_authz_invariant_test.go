@@ -266,6 +266,12 @@ var mutationRoutesOutsideTheRoleGate = map[string]string{
 		"per-agent secret itself, and the route is not even registered unless the loopback URL is configured (#538)",
 	"POST /api/v1/page-webhooks/{token}": "inbound page-webhook push: the token names one page's webhook and is " +
 		"looked up by hash; the issuer's CRUD surface next to it IS role-gated (router_pages_webhooks.go:99)",
+	"POST /api/v1/client/{id}/open":         "exchanges the 256-bit token of a client link, and its access code, for the cookie of one recipient (router_pages_client.go)",
+	"POST /api/v1/client/{id}/close":        "a client without an account signs its own device out (router_pages_client.go)",
+	"PUT /api/v1/client/{id}/forms/{form}":  "a client without an account: the cookie of one recipient is the sign-in, checked in the transaction (router_pages_client.go)",
+	"POST /api/v1/client/{id}/forms/{form}": "a client without an account: the cookie of one recipient is the sign-in, checked in the transaction (router_pages_client.go)",
+	"POST /api/v1/client/{id}/messages":     "a client without an account: the cookie of one recipient is the sign-in, checked in the transaction (router_pages_client.go)",
+	"POST /api/v1/client/links":             "a client asks for a new link by e-mail; the answer is the same for every address (router_pages_client.go)",
 	"POST /api/v1/public/pages/{token}/unlock": "public link password check (§7.3.3): the bcrypt password arrives " +
 		"in the body precisely so it never rides in the URL, and the token names one page; there is no session " +
 		"to scope from (router_pages_public.go:54)",

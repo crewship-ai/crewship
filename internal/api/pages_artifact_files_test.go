@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/crewship-ai/crewship/internal/artifacts"
@@ -27,13 +28,16 @@ var (
 
 // artifactSourceStub stands in for crewshipd's download funnel.
 type artifactSourceStub struct {
+	mu     sync.Mutex
 	files  map[string]string // crew + ":" + file
 	opened []string
 	during func()
 }
 
 func (f *artifactSourceStub) open(_ context.Context, crew, file string) (io.ReadCloser, error) {
+	f.mu.Lock()
 	f.opened = append(f.opened, crew+":"+file)
+	f.mu.Unlock()
 	if f.during != nil {
 		f.during()
 	}

@@ -1,14 +1,19 @@
 package seeddata
 
-import "embed"
+import (
+	"embed"
+	"io/fs"
+	"strings"
+)
 
 // The showcase is the part of the demo that is opened rather than read about:
-// native Word and Sheet documents, a Slides deck, a dashboard with data, two
-// interactive artifacts and a Design canvas. Every file is authored outside Go
-// (see showcase/README.md for how each one was produced) and posted verbatim;
-// the server is what judges the bytes.
+// Apps with data, native Word and Sheet documents, PDF files, CAD drawings,
+// FigCraft designs and presentations, for Crewship itself and for six lines of
+// work. Every file is authored outside Go (see
+// showcase/README.md for how each one was produced) and posted verbatim; the
+// server is what judges the bytes.
 //
-//go:embed showcase/word/*.json showcase/sheet/*.xlsx showcase/file/*.pdf showcase/file/*.dxf showcase/file/*.figcraft showcase/art/*.json showcase/mirror
+//go:embed showcase/app showcase/word/first-week.json showcase/word/how-to-share.json showcase/word/handover-protocol.json showcase/word/papers-request.json showcase/word/incident-report.json showcase/word/template-*.json showcase/sheet/*.xlsx showcase/file/*.pdf showcase/file/*.dxf showcase/file/*.figcraft showcase/file/*.pptx
 var showcaseFS embed.FS
 
 // ShowcaseFile returns one embedded showcase file. Panics on a missing path:
@@ -23,79 +28,118 @@ func ShowcaseFile(path string) []byte {
 }
 
 // ShowcaseCraftDef is one native Craft document: an empty Page initialized
-// with native WordCraft, GridCraft or file-application (PDF, CAD, FigCraft) bytes.
+// with native WordCraft, GridCraft or file-application (PDF, CAD, FigCraft, presentation) bytes.
 type ShowcaseCraftDef struct {
 	Slug        string
 	Name        string
-	Application string // "wordcraft", "gridcraft", "pdfcraft", "cadcraft" or "figcraft"
+	Application string // "wordcraft", "gridcraft", "pdfcraft", "cadcraft", "figcraft" or "deckcraft"
 	File        string
 }
 
-// ShowcaseDataDef is one data batch written into a dashboard collection.
-type ShowcaseDataDef struct {
-	Collection string
-	File       string
-}
-
-// ShowcaseArtifactDef is one multi-file artifact project (dashboard,
-// interactive app or Slides deck) created from a complete manifest.
-type ShowcaseArtifactDef struct {
+// ShowcaseAppDef is one App: app.json and dashboard.json are its first version,
+// rows/<collection>.json its data, and every other file is attached to it.
+type ShowcaseAppDef struct {
 	Slug string
 	Name string
-	File string
-	// Kind names the capability the artifact needs, for the one-line skip
-	// message when the server refuses it.
-	Kind string
-	Data []ShowcaseDataDef
+	Dir  string
 }
 
-// ShowcaseDesignDef is one Design canvas built from a list of operations and
-// retained as a snapshot.
-type ShowcaseDesignDef struct {
-	Slug string
-	Name string
-	File string
+// ShowcaseApp is the content of one App, by path inside its folder.
+type ShowcaseApp struct {
+	Sources, Rows, Attached map[string][]byte
 }
 
-// ShowcaseFeatureFlags are turned on for the seeded workspace so every surface
-// the showcase fills is also visible.
+// Files reads the App's folder. It panics on a missing one, like ShowcaseFile.
+func (d ShowcaseAppDef) Files() ShowcaseApp {
+	app := ShowcaseApp{Sources: map[string][]byte{}, Rows: map[string][]byte{}, Attached: map[string][]byte{}}
+	root := "showcase/" + d.Dir
+	err := fs.WalkDir(showcaseFS, root, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil || entry.IsDir() {
+			return err
+		}
+		content, err := showcaseFS.ReadFile(path)
+		name := strings.TrimPrefix(path, root+"/")
+		row, isRow := strings.CutPrefix(name, "rows/")
+		switch {
+		case isRow:
+			app.Rows[strings.TrimSuffix(row, ".json")] = content
+		case name == "app.json" || name == "dashboard.json":
+			app.Sources[name] = content
+		default:
+			app.Attached[name] = content
+		}
+		return err
+	})
+	if err != nil {
+		panic("missing showcase App: " + d.Dir)
+	}
+	return app
+}
+
+// ShowcaseFeatureFlags are turned on for the seeded workspace: what the
+// samples need to be opened and changed.
 var ShowcaseFeatureFlags = []string{
-	"artifact_projects", "artifact_slides", "artifact_interactive",
-	"artifact_dashboard_data", "artifacts_design", "gridcraft_editor",
-	"craft_version_history",
+	"artifact_projects", "artifact_interactive", "artifact_dashboard_data",
+	"gridcraft_editor", "craft_version_history",
 }
 
 // ShowcaseFeatureFlagsCreateFirst may have no instance-wide definition on a
 // fresh install, so the seed creates them before enabling them.
 var ShowcaseFeatureFlagsCreateFirst = []string{"craft_version_history"}
 
-// ShowcaseCrafts are the native documents, in the order the seed creates them.
+// ShowcaseCrafts are the native documents, in the order the seed creates them:
+// the newest is the first in the library, so what introduces Crewship is last.
+// Presentations are seeded only where the server has DeckCraft; no release
+// includes it yet.
 var ShowcaseCrafts = []ShowcaseCraftDef{
-	{"obchodni-nabidka", "Sales proposal – Acme Company", "wordcraft", "word/01-nabidka.json"},
-	{"zapis-z-porady", "Leadership meeting minutes, November 7", "wordcraft", "word/02-zapis-z-porady.json"},
-	{"shrnuti-smlouvy", "Service agreement summary", "wordcraft", "word/03-shrnuti-smlouvy.json"},
-	{"playbook-onboarding", "Sales onboarding: the first week", "wordcraft", "word/04-playbook-onboarding.json"},
+	// Templates
+	{"template-weekly-report", "Template: weekly report", "wordcraft", "word/template-weekly-report.json"},
+	{"template-meeting-notes", "Template: meeting notes", "wordcraft", "word/template-meeting-notes.json"},
+	// An online shop
+	{"margins-and-stock", "Margins and stock", "gridcraft", "sheet/margins-and-stock.xlsx"},
+	{"spring-catalogue", "Spring catalogue", "pdfcraft", "file/spring-catalogue.pdf"},
+	// IT services
+	{"cloud-costs", "Cloud costs", "gridcraft", "sheet/cloud-costs.xlsx"},
+	{"incident-report", "Incident: backup did not finish", "wordcraft", "word/incident-report.json"},
+	{"it-quarter", "The quarter in IT", "deckcraft", "file/it-quarter.pptx"},
+	// An agency
+	{"campaign-budget", "Campaign budget", "gridcraft", "sheet/campaign-budget.xlsx"},
+	{"spring-banners", "Spring banners", "figcraft", "file/spring-banners.figcraft"},
+	{"campaign-pitch", "Spring at home: campaign pitch", "deckcraft", "file/campaign-pitch.pptx"},
+	// Manufacturing
+	{"quote-calculation", "Quote calculation", "gridcraft", "sheet/quote-calculation.xlsx"},
+	{"bracket-quote", "Quote: motor bracket BR-120", "pdfcraft", "file/bracket-quote.pdf"},
+	{"motor-bracket", "Motor bracket BR-120: drawing", "cadcraft", "file/motor-bracket.dxf"},
+	// Accounting
+	{"payment-matching", "Payment matching", "gridcraft", "sheet/payment-matching.xlsx"},
+	{"papers-request", "Papers we still need", "wordcraft", "word/papers-request.json"},
+	{"client-month-summary", "Month in numbers for a client", "pdfcraft", "file/client-month-summary.pdf"},
+	// Jobs for a client
+	{"handover-protocol", "Handover protocol", "wordcraft", "word/handover-protocol.json"},
+	// Crewship
+	{"how-to-share", "How to share your work", "wordcraft", "word/how-to-share.json"},
+	{"first-week", "Your first week with Crewship", "wordcraft", "word/first-week.json"},
+	{"crew-cost-plan", "Crew cost plan", "gridcraft", "sheet/crew-cost-plan.xlsx"},
+	// The dataset's chat about a quote reads this workbook.
 	{"cenova-nabidka", "Price quote (estimate)", "gridcraft", "sheet/nabidka.xlsx"},
-	{"rozpocet-2027", "2027 budget", "gridcraft", "sheet/rozpocet.xlsx"},
-	{"pipeline-q4", "Q4 sales pipeline", "gridcraft", "sheet/pipeline.xlsx"},
-	// File applications: each file is copied unchanged from its upstream
-	// examples (showcase/file/SOURCE.md) and becomes version 1 as it is.
-	{"formular-smlouvy", "Form: agreement application", "pdfcraft", "file/smlouva-formular.pdf"},
-	{"pudorys-bytu", "Apartment floor plan", "cadcraft", "file/pudorys-bytu.dxf"},
-	{"navrh-aplikace", "Design: weather and vectors", "figcraft", "file/navrh-aplikace.figcraft"},
+	{"crewship-on-one-page", "Crewship on one page", "pdfcraft", "file/crewship-on-one-page.pdf"},
+	{"harbour-office-plan", "Harbour office: floor plan", "cadcraft", "file/harbour-office.dxf"},
+	{"crewship-on-your-phone", "Crewship on your phone", "figcraft", "file/crewship-on-your-phone.figcraft"},
+	{"meet-crewship-presentation", "Meet Crewship: presentation", "deckcraft", "file/meet-crewship.pptx"},
 }
 
-// ShowcaseArtifacts are the artifact projects, in creation order.
-var ShowcaseArtifacts = []ShowcaseArtifactDef{
-	{Slug: "obchod-dashboard", Name: "Sales dashboard: Q4 2026", File: "art/m-dash.json", Kind: "dashboard",
-		Data: []ShowcaseDataDef{{Collection: "pipeline", File: "art/data-pipeline.json"}}},
-	{Slug: "hlasovani-akce", Name: "Poll: holiday event", File: "art/m-poll.json", Kind: "interactive",
-		Data: []ShowcaseDataDef{{Collection: "votes", File: "art/data-votes.json"}}},
-	{Slug: "kalkulacka-roi", Name: "Return on investment calculator", File: "art/m-roi.json", Kind: "interactive"},
-	{Slug: "prodejni-prezentace", Name: "Presentation: Crewship for your business", File: "art/m-deck.json", Kind: "slides"},
-}
-
-// ShowcaseDesigns are the Design canvases.
-var ShowcaseDesigns = []ShowcaseDesignDef{
-	{Slug: "landing-page", Name: "Crewship landing page design", File: "art/design-landing.json"},
+// ShowcaseApps are the Apps, in creation order.
+var ShowcaseApps = []ShowcaseAppDef{
+	{"product-lamp", "Desk lamp", "app/product-lamp"},
+	{"shop-morning", "Shop this morning", "app/shop-morning"},
+	{"service-status", "Service status", "app/service-status"},
+	{"client-report", "Client report", "app/client-report"},
+	{"part-bracket", "Motor bracket BR-120", "app/part-bracket"},
+	{"month-close", "Month close", "app/month-close"},
+	{"app-blocks", "What an App can show", "app/app-blocks"},
+	{"showroom", "3D showroom", "app/showroom"},
+	{"crew-watch", "What the crew watches", "app/crew-watch"},
+	{"harbour-office", "Harbour office", "app/harbour-office"},
+	{"crew-at-work", "Crew at work", "app/crew-at-work"},
+	{"meet-crewship", "Meet Crewship", "app/meet-crewship"},
 }

@@ -1,7 +1,7 @@
 ---
 kind: dashboard
 title: Dashboard
-version: 1.0.0
+version: 1.0.1
 modes: [ask, comment, propose, edit]
 capabilities:
   supported: [collections, data.batch, bindings, meter]
@@ -15,6 +15,9 @@ is written as documents. Use `artifact_publish` and `artifact_versions` for
 code, and `artifact_data_collections`, `artifact_data_read` and
 `artifact_data_batch` for data (CLI `crewship page artifact ...`). Dashboards
 need the `artifact_projects` and `artifact_dashboard_data` features.
+
+When the entrypoint is `app.json`, the artifact is an App made of blocks: read
+the guide of kind `app` instead. The HTML bindings below do not apply to it.
 
 ## Data shape
 

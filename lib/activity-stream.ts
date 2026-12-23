@@ -299,6 +299,8 @@ export const ACTIVITY_SOURCES: ActivitySourceMeta[] = [
       "artifact.mooring_mandate_admitted",
       "artifact.mooring_mandate_revoked",
       "artifact.project_shared",
+      "artifact.client_access_changed",
+      "artifact.content_access_changed",
       "artifact.library_published",
       "artifact.library_pinned",
       "artifact.run_capability_withheld",

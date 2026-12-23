@@ -25,7 +25,7 @@ func TestFigCraftAgentToolsRegisterWithoutAStartupProfile(t *testing.T) {
 func TestCraftAgentRegistryBeforeAutoInstall(t *testing.T) {
 	reg := craftAgentRegistry(goapi.CraftNativeHTTPConfig{}, nil)
 	for _, app := range craftapps.Applications {
-		if app == craftapps.Sheet {
+		if known, _ := craftapps.Lookup(app); app == craftapps.Sheet || known.NoAgents {
 			continue
 		}
 		a, ok := reg.Lookup(app)

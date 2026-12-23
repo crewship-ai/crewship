@@ -1,0 +1,140 @@
+<!doctype html><meta charset="utf-8"><style>body{margin:0}</style><canvas id="c"></canvas>
+<script type="importmap">{"imports":{"three":"/three/build/three.module.js"}}</script>
+<script type="module">
+// The 3D models of the demo. Every shape is drawn here from numbers; nothing is taken from another project.
+import * as T from "three"
+import { GLTFExporter } from "/three/examples/jsm/exporters/GLTFExporter.js"
+import { mergeGeometries } from "/three/examples/jsm/utils/BufferGeometryUtils.js"
+
+const TURN = Math.PI * 2
+const mat = (name, color, metalness = 0, roughness = .75, more = {}) => Object.assign(new T.MeshStandardMaterial({ color, metalness, roughness, ...more }), { name })
+const M = {
+  steel: mat("steel", "#aeb9c6", .55, .38), dark: mat("dark steel", "#38485a", .5, .42), blue: mat("blue", "#1b75fe", .15, .42), orange: mat("orange", "#f0743e", .1, .45), brass: mat("brass", "#d9a441", .55, .35),
+  plaster: mat("plaster", "#f6f2ea"), wood: mat("wood", "#a8703f"), oak: mat("oak", "#d8b98c"), slate: mat("slate", "#33414f"), glass: mat("glass", "#8fc4e6", .1, .15, { transparent: true, opacity: .55 }),
+  grass: mat("grass", "#7fa968"), leaf: mat("leaf", "#4d8a4a"), water: mat("water", "#2c86d1", .1, .35), sand: mat("sand", "#ecd6a0"), rock: mat("rock", "#7e8b9b"), meadow: mat("meadow", "#79b24c"),
+  sail: mat("sail", "#fbf0da", 0, .8, { side: T.DoubleSide }), glow: mat("light", "#ffd34d", 0, .5, { emissive: "#ffb300", emissiveIntensity: .7 }), shade: mat("shade", "#1b75fe", .1, .4, { side: T.DoubleSide }),
+}
+class Model {
+  parts = []
+  put(geometry, material, x = 0, y = 0, z = 0, { turn = [0, 0, 0], scale = [1, 1, 1], smooth = false } = {}) {
+    const m = new T.Matrix4().compose(new T.Vector3(x, y, z), new T.Quaternion().setFromEuler(new T.Euler(...turn)), new T.Vector3(...scale))
+    let g = geometry.index ? geometry.toNonIndexed() : geometry.clone()
+    if (!smooth) { g.deleteAttribute("normal"); g.computeVertexNormals() }
+    g.deleteAttribute("uv"); g.applyMatrix4(m); this.parts.push([material, g]); return this
+  }
+  box(w, h, d, material, x, y, z) { return this.put(new T.BoxGeometry(w, h, d), material, x, y, z) }
+  cylinder(top, bottom, h, material, x, y, z, sides = 32, more) { return this.put(new T.CylinderGeometry(top, bottom, h, sides), material, x, y, z, { smooth: sides > 15, ...more }) }
+  rod(a, b, radius, material) {
+    const A = new T.Vector3(...a), B = new T.Vector3(...b), middle = A.clone().add(B).multiplyScalar(.5), e = new T.Euler().setFromQuaternion(new T.Quaternion().setFromUnitVectors(new T.Vector3(0, 1, 0), B.clone().sub(A).normalize()))
+    return this.cylinder(radius, radius, A.distanceTo(B), material, middle.x, middle.y, middle.z, 20, { turn: [e.x, e.y, e.z] })
+  }
+  // One mesh for each material: a phone draws a few parts instead of a hundred.
+  scene() {
+    const s = new T.Scene(), by = new Map
+    for (const [m, g] of this.parts) by.set(m, [...by.get(m) ?? [], g])
+    for (const [m, list] of by) { const mesh = new T.Mesh(mergeGeometries(list), m); mesh.name = m.name; s.add(mesh) }
+    return s
+  }
+}
+const circle = r => { const s = new T.Shape; s.absarc(0, 0, r, 0, TURN); return s }
+const hole = (s, r, x = 0, y = 0) => { const p = new T.Path; p.absarc(x, y, r, 0, TURN, true); s.holes.push(p); return s }
+const gear = (s, r, teeth, height) => {
+  for (let k = 0; k < teeth; k++) [[0, r], [.28, r], [.4, r + height], [.62, r + height], [.74, r]].forEach(([part, q], j) => { const a = (k + part) / teeth * TURN; s[k || j ? "lineTo" : "moveTo"](Math.cos(a) * q, Math.sin(a) * q) })
+  s.closePath(); return s
+}
+const plate = (s, depth) => new T.ExtrudeGeometry(s, { depth, bevelEnabled: true, bevelSize: .025, bevelThickness: .025, bevelSegments: 1, curveSegments: 40 })
+
+// apart: 0 is the finished gearbox, 1 shows its parts along the shaft.
+function gearbox(apart) {
+  const m = new Model, ring = circle(2.75); ring.holes.push(gear(new T.Path, 2.02, 36, .17)); m.put(plate(ring, .8), M.blue, 0, 0, -.4)
+  for (let k = 0; k < 8; k++) m.put(new T.CylinderGeometry(.11, .11, .95, 6), M.steel, Math.cos(k / 8 * TURN) * 2.45, Math.sin(k / 8 * TURN) * 2.45, .05, { turn: [Math.PI / 2, 0, 0] })
+  m.put(plate(hole(gear(new T.Shape, .68, 12, .17), .24), .8), M.orange, 0, 0, -.4 + 3.4 * apart)
+  m.put(new T.CylinderGeometry(.23, .23, 2, 24), M.dark, 0, 0, .7 + 3.4 * apart, { turn: [Math.PI / 2, 0, 0], smooth: true })
+  for (let k = 0; k < 3; k++) {
+    const a = k * TURN / 3, x = Math.cos(a) * 1.4, y = Math.sin(a) * 1.4
+    m.put(plate(hole(gear(new T.Shape, .56, 12, .15), .2), .7), M.brass, x, y, -.35 + 1.8 * apart)
+    m.put(new T.CylinderGeometry(.18, .18, 1.2, 20), M.steel, x, y, -.15 - 2.2 * apart, { turn: [Math.PI / 2, 0, 0], smooth: true })
+  }
+  m.put(plate(hole(circle(1.95), .32), .18), M.steel, 0, 0, -.75 - 2.2 * apart)
+  m.put(new T.CylinderGeometry(.42, .42, 1.3, 32), M.dark, 0, 0, -1.4 - 2.2 * apart, { turn: [Math.PI / 2, 0, 0], smooth: true })
+  return m
+}
+function house() {
+  const m = new Model
+  m.cylinder(5.6, 5.6, .3, M.grass, 0, -.15, 0, 48).box(4.6, 1.5, 3, M.plaster, 0, .75, 0).box(3, 1.4, 3.6, M.wood, .9, 2.25, .1).box(3.3, .16, 4, M.slate, .9, 3.03, .1).box(1.9, .14, 3.3, M.slate, -1.5, 1.57, 0)
+  m.box(2.6, 1.05, .1, M.glass, -.7, .72, 1.5).box(2.2, .9, .1, M.glass, .9, 2.28, 1.9).box(.8, 1.2, .1, M.slate, 1.6, .6, 1.52).box(4.8, .12, 1.9, M.oak, -.2, .06, 2.5).box(2.6, .1, 1.3, M.water, -2.1, .12, 3.9)
+  for (const x of [-1.95, -.7, .55]) m.box(.06, 1.05, .14, M.slate, x, .72, 1.5)
+  for (const x of [-.2, .9, 2]) m.box(.06, .9, .14, M.slate, x, 2.28, 1.9)
+  for (const [x, z] of [[-1.2, 2.7], [.3, 2.7]]) m.box(.75, .08, .75, M.plaster, x, .42, z).box(.75, .5, .08, M.plaster, x, .62, z - .34).box(.08, .3, .6, M.wood, x - .3, .25, z).box(.08, .3, .6, M.wood, x + .3, .25, z)
+  for (const [x, z, s] of [[-3.7, -1.7, 1], [-3.9, .8, .7], [3.6, -2, 1.2], [3.9, 1.5, .8], [.2, -3.9, 1]]) m.cylinder(.1 * s, .14 * s, .8 * s, M.wood, x, .4 * s, z, 7).put(new T.IcosahedronGeometry(.8 * s, 0), M.leaf, x, 1.3 * s, z)
+  return m
+}
+function island() {
+  const m = new Model
+  m.cylinder(5.7, 5.7, .3, M.water, 0, -.15, 0, 48).cylinder(2.7, 3.3, .35, M.sand, .7, .17, -.4, 11).cylinder(1.9, 2.6, .7, M.meadow, .7, .6, -.5, 9)
+  for (const [x, z, h, r] of [[1.6, -1.2, 3.2, 1.15], [.4, -1.6, 2.2, .9], [2.5, -.3, 1.7, .7]]) m.put(new T.ConeGeometry(r, h, 6), M.rock, x, .7 + h / 2, z)
+  m.cylinder(.24, .34, .7, M.plaster, -.6, 1.3, .3, 16).cylinder(.21, .24, .45, M.orange, -.6, 1.87, .3, 16).cylinder(.18, .21, .45, M.plaster, -.6, 2.3, .3, 16).cylinder(.15, .15, .25, M.glow, -.6, 2.65, .3, 16).put(new T.ConeGeometry(.26, .25, 16), M.orange, -.6, 2.9, .3)
+  m.box(.5, .3, .32, M.wood, 1.2, 1.1, 1).box(.52, .1, .34, M.brass, 1.2, 1.29, 1)
+  for (const [x, z] of [[-.2, -.9], [1.9, .7], [.2, .9]]) m.cylinder(.05, .07, .35, M.wood, x, 1.1, z, 6).put(new T.ConeGeometry(.28, .7, 7), M.leaf, x, 1.6, z)
+  const x = -2.9, z = 2.2, sail = new T.Shape; sail.moveTo(0, 0); sail.quadraticCurveTo(1.1, .3, 0, 2); sail.closePath()
+  m.put(new T.CylinderGeometry(.55, .3, .5, 8), M.wood, x, .3, z, { turn: [0, .5, 0], scale: [1.9, 1, .8] }).cylinder(.04, .05, 2.4, M.wood, x, 1.6, z, 8)
+  m.put(new T.ShapeGeometry(sail), M.sail, x + .06, .75, z, { turn: [0, .5, 0] }).put(new T.ShapeGeometry(sail), M.sail, x - .06, .75, z, { turn: [0, .5, 0], scale: [-.75, 1, 1] })
+  return m
+}
+function lamp() {
+  const m = new Model
+  m.cylinder(.95, 1.05, .2, M.blue, 0, .1, 0, 64).rod([0, .2, 0], [-1.2, 2.3, 0], .075, M.dark).rod([-1.2, 2.3, 0], [.9, 3.7, 0], .075, M.dark)
+  for (const p of [[0, .25, 0], [-1.2, 2.3, 0], [.9, 3.7, 0]]) m.put(new T.SphereGeometry(.17, 28, 18), M.blue, ...p, { smooth: true })
+  m.put(new T.CylinderGeometry(.24, .85, 1, 56, 1, true), M.shade, 1.2, 3.25, 0, { turn: [0, 0, .45], smooth: true }).put(new T.SphereGeometry(.27, 28, 18), M.glow, 1.3, 3, 0, { smooth: true })
+  return m
+}
+// Motor bracket BR-120, one unit is 20 mm. The numbers are those of bracket.py.
+function bracket() {
+  const m = new Model, s = new T.Shape, w = 3, h = 2.125, r = .4
+  s.moveTo(-w + r, -h); s.lineTo(w - r, -h); s.absarc(w - r, -h + r, r, -TURN / 4, 0); s.lineTo(w, h - r); s.absarc(w - r, h - r, r, 0, TURN / 4); s.lineTo(-w + r, h); s.absarc(-w + r, h - r, r, TURN / 4, TURN / 2); s.lineTo(-w, -h + r); s.absarc(-w + r, -h + r, r, TURN / 2, TURN * .75)
+  hole(s, .8); for (const x of [-2.375, 2.375]) for (const y of [-1.5, 1.5]) hole(s, .225, x, y)
+  m.put(plate(s, .6), M.steel, 0, 0, -.3).put(plate(hole(circle(1.2), .8), .7), M.steel, 0, 0, .3)
+  return m
+}
+function shelf() {
+  const m = new Model; m.box(5, .22, 1.5, M.oak, 0, 1.2, 0).box(5, .22, 1.5, M.oak, 0, 2.9, 0)
+  for (const x of [-1.9, 1.9]) m.box(.1, 2.5, .1, M.slate, x, 1.95, -.7).box(.1, .1, 1.4, M.slate, x, 1.04, 0).box(.1, .1, 1.4, M.slate, x, 2.74, 0)
+  for (const [x, h, w, c] of [[-1.4, 1.05, .3, M.blue], [-1.05, .9, .25, M.orange], [-.75, 1.1, .3, M.plaster], [-.4, .95, .28, M.brass]]) m.box(w, h, .9, c, x, 1.31 + h / 2, 0)
+  return m.cylinder(.32, .24, .5, M.plaster, 1.1, 3.26, 0, 24).put(new T.IcosahedronGeometry(.5, 1), M.leaf, 1.1, 3.9, 0)
+}
+function hook() {
+  const m = new Model; m.box(5, .7, .25, M.oak, 0, 2, 0)
+  for (const x of [-1.8, -.6, .6, 1.8]) m.rod([x, 2, .1], [x, 2, .75], .1, M.blue).put(new T.SphereGeometry(.2, 28, 18), M.blue, x, 2, .8, { smooth: true })
+  return m
+}
+function cushion() {
+  const g = new T.SphereGeometry(1, 64, 48), p = g.attributes.position, soft = v => Math.sign(v) * Math.abs(v) ** .42
+  for (let i = 0; i < p.count; i++) p.setXYZ(i, soft(p.getX(i)) * 1.7, soft(p.getY(i)) * 1.7, p.getZ(i) * .62)
+  g.computeVertexNormals(); return new Model().put(g, mat("linen", "#7a55e0", 0, .95), 0, 1.7, 0, { turn: [-.22, .25, 0], smooth: true })
+}
+const MODELS = { shelf, hook, cushion, gearbox: () => gearbox(0), "gearbox-parts": () => gearbox(1), house, island, lamp, bracket }
+// camera, where it looks, background from and to
+const VIEWS = {
+  shelf: [[3.6, 4, 9.4], [0, 2.2, 0], "#d9ecdf", "#f5faf6"], hook: [[2.6, 3.4, 8], [0, 1.8, 0], "#d3e4fd", "#f2f7fe"], cushion: [[2.6, 2.8, 7.6], [0, 1.5, 0], "#e4dcfb", "#f8f6fe"],
+  gearbox: [[4.6, 3.4, 7.2], [0, 0, 0], "#bcd6fb", "#eaf2fd"], "gearbox-parts": [[10.5, 5.2, 9.5], [0, 0, .3], "#bcd6fb", "#eaf2fd"], house: [[7.5, 5.6, 11], [0, .9, 0], "#bfe0dc", "#f1f7f3"],
+  island: [[-6.2, 5.2, 11], [.1, 1, 0], "#9fc7f5", "#fbeadd"], lamp: [[3.4, 3.6, 8.6], [.05, 1.95, 0], "#f8d9c4", "#fdf4ee"], bracket: [[3.6, 3, 7.2], [0, 0, 0], "#d6cdf7", "#f5f2fd"],
+}
+window.names = Object.keys(MODELS)
+window.glb = async name => {
+  const bytes = new Uint8Array(await new GLTFExporter().parseAsync(MODELS[name]().scene(), { binary: true })); let s = ""
+  for (let i = 0; i < bytes.length; i += 8192) s += String.fromCharCode(...bytes.subarray(i, i + 8192))
+  return btoa(s)
+}
+window.shot = (name, w, h) => {
+  const [at, to, from, till] = VIEWS[name], canvas = document.getElementById("c"), r = new T.WebGLRenderer({ canvas, antialias: true, preserveDrawingBuffer: true })
+  r.setPixelRatio(1); r.setSize(w, h); r.shadowMap.enabled = true; r.shadowMap.type = T.PCFSoftShadowMap; r.toneMapping = T.ACESFilmicToneMapping; r.toneMappingExposure = 1.02
+  const paper = Object.assign(document.createElement("canvas"), { width: w, height: h }), g = paper.getContext("2d"), fade = g.createLinearGradient(0, 0, w * .5, h); fade.addColorStop(0, from); fade.addColorStop(1, till); g.fillStyle = fade; g.fillRect(0, 0, w, h)
+  const s = MODELS[name]().scene(); s.traverse(o => { if (o.isMesh) o.castShadow = o.receiveShadow = true })
+  s.background = Object.assign(new T.CanvasTexture(paper), { colorSpace: T.SRGBColorSpace }); s.add(new T.HemisphereLight("#ffffff", "#b7c4d6", 1.9))
+  const sun = new T.DirectionalLight("#fff1dc", 3); sun.position.set(6, 12, 9); sun.castShadow = true; sun.shadow.mapSize.set(4096, 4096); Object.assign(sun.shadow.camera, { left: -8, right: 8, top: 8, bottom: -8 }); sun.shadow.bias = -.0004; sun.shadow.normalBias = .03; s.add(sun)
+  const box = new T.Box3().setFromObject(s), camera = new T.PerspectiveCamera(32, w / h, .1, 200); camera.position.set(...at).multiplyScalar(1.25); camera.lookAt(...to)
+  const floor = new T.Mesh(new T.PlaneGeometry(90, 90), new T.ShadowMaterial({ opacity: .16 })); floor.rotation.x = -Math.PI / 2; floor.position.y = box.min.y - .01; floor.receiveShadow = true; s.add(floor)
+  r.render(s, camera); return canvas.toDataURL("image/jpeg", .86)
+}
+window.ready = 1
+</script>

@@ -20,6 +20,7 @@ crewship craft version <page> <version> [--output FILE]
 crewship craft original-workbook <page> [--output FILE]
 crewship craft calculation <page> [--retry | --calculate-signed]
 crewship craft agent-access <page> --chat <chat-id>
+crewship craft agent-access <page> --chat <chat-id> --edits off
 crewship craft presence <page> [--client ID] [--leave]
 crewship craft connect <page>
 crewship craft initialize <page> [--application word|sheet] --file <file|->
@@ -54,7 +55,11 @@ function in the Sheet, a person can accept that inside `crewship craft connect`
 
 `agent-access` reads `GET /api/v1/pages/{slug}/craft/agent-access`: whether the
 agent of your private chat may change this Sheet if you attach it to your next
-message, and the reason when not. It changes nothing.
+message, and the reason when not. It changes nothing. With `--edits off`
+the owner of a document that this chat's agent created turns the agent's edits
+of it off (`PUT` on the same address). Off holds for every later message and
+stops a change already under way. Turn them back on in the browser: a token
+cannot.
 
 `availability` reads `GET /api/v1/pages/{slug}/craft/availability`. While an
 administrator has Word or Sheet draining or off, it reports `can_edit: false`

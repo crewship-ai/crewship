@@ -14,7 +14,7 @@ import {uploadWithProgress,type NativeUpload} from "./native-upload"
 import {nativeAppOffFrom} from "./native-app-off"
 import {parseSheetCalculation,sheetNotCalculatedFrom,sheetShareRefusedFrom,type SheetCalculation,type SheetCalculationAction} from "./sheet-calculation"
 import {NATIVE_REAUTHORIZE_DEADLINE_MS} from "./native-revocation-bounds"
-import {parseNativeRestoreReceipt,parseNativeVersionDocument,parseNativeVersionList,type NativeRestoreReceipt,type NativeRestoreRequest,type NativeVersionDocument,type NativeVersionList} from "./native-versions"
+import {NATIVE_HISTORY_OFF,nativeHistoryOff,parseNativeRestoreReceipt,parseNativeVersionDocument,parseNativeVersionList,type NativeRestoreReceipt,type NativeRestoreRequest,type NativeVersionDocument,type NativeVersionList} from "./native-versions"
 
 export interface NativeDocumentClientOptions {
  workspaceId:string;pageId:string;chatId?:string;fetch?:typeof fetch
@@ -80,7 +80,7 @@ export interface NativeDocumentClient {
  /** Accept is this admission's own fenced save; a "stale" result changed nothing. */
  decideProposal(id:string,decision:'accept'|'reject',generation:string|undefined,signal:AbortSignal):Promise<NativeProposal>
  /** Read-only history under this admission's Read authority; null while the workspace flag is off (404). */
- versions(signal:AbortSignal):Promise<NativeVersionList|null>
+ versions(signal:AbortSignal):Promise<NativeVersionList|typeof NATIVE_HISTORY_OFF>
  /** One saved version's bytes under this admission's Read authority, read-only; never a lease or a write. */
  version(version:string,signal:AbortSignal):Promise<NativeVersionDocument>
  /** The Sheet as an .xlsx file under this admission's Read authority: the confirmed head, or a saved version. */
@@ -577,7 +577,7 @@ export function createNativeDocumentClient(options: NativeDocumentClientOptions)
   },
   async versions(signal){
    ready();const response=await send(`${base}document/versions?${query}`,{method:'GET',cache:'no-store',signal,headers:{'X-Craft-Session':token!}})
-   ready();if(response.status===404)return null
+   ready();if(await nativeHistoryOff(response)){ready();return NATIVE_HISTORY_OFF}
    if(!response.ok)throw new Error('native_versions_unavailable')
    const list=parseNativeVersionList(await response.json());ready()
    if(!list)throw new Error('invalid_native_versions')

@@ -229,6 +229,7 @@ func TestRunScope_WriteNeedsTheHumansEditRight(t *testing.T) {
 // artifact joins the run's reach, and the next create is refused.
 func TestRunScope_CreateCapAndCreatedJoinTheScope(t *testing.T) {
 	g := newRunScopeRig(t)
+	mustExec(t, g.f.rig.db, `UPDATE workspace_artifact_creation_policy SET chat_run_create_cap=3 WHERE workspace_id=?`, g.f.a.WorkspaceID)
 	g.start(t)
 	for i := 1; i <= 3; i++ {
 		slug := fmt.Sprintf("scope-created-%d", i)
@@ -337,7 +338,7 @@ func TestRunScope_LimitsComeFromThePolicyOnEachUse(t *testing.T) {
 	}
 	var before, after int64
 	_ = g.f.rig.db.QueryRow(`SELECT version FROM workspace_artifact_creation_policy WHERE workspace_id=?`, g.f.a.WorkspaceID).Scan(&before)
-	mustExec(t, g.f.rig.db, `UPDATE workspace_artifact_creation_policy SET chat_run_create_limit=1, version=version+1 WHERE workspace_id=?`, g.f.a.WorkspaceID)
+	mustExec(t, g.f.rig.db, `UPDATE workspace_artifact_creation_policy SET chat_run_create_cap=1, version=version+1 WHERE workspace_id=?`, g.f.a.WorkspaceID)
 	if err := g.f.rig.db.QueryRow(`SELECT version FROM workspace_artifact_creation_policy WHERE workspace_id=?`, g.f.a.WorkspaceID).Scan(&after); err != nil || after != before+1 {
 		t.Fatalf("the fixture has no stored policy to lower: %d->%d %v", before, after, err)
 	}

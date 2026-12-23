@@ -5,22 +5,26 @@ import { apiFetch } from "@/lib/api-fetch"
 
 /** The instance administrator's mode for each Craft application ("open", "draining" or "closed"). */
 export type CraftApplicationMode = "open" | "draining" | "closed"
+/** The applications that keep a file of their own kind (craft_files). */
+export type CraftFileApp = "pdfcraft" | "cadcraft" | "figcraft" | "deckcraft"
+const FILE_APPS: readonly CraftFileApp[] = ["pdfcraft", "cadcraft", "figcraft", "deckcraft"]
+export type CraftApplicationId = "wordcraft" | "gridcraft" | CraftFileApp
 const MODES: readonly string[] = ["open", "draining", "closed"]
-function craftModes(value: unknown): Partial<Record<"wordcraft" | "gridcraft", CraftApplicationMode>> {
+function craftModes(value: unknown): Partial<Record<CraftApplicationId, CraftApplicationMode>> {
   if (!value || typeof value !== "object" || Array.isArray(value)) return {}
-  const out: Partial<Record<"wordcraft" | "gridcraft", CraftApplicationMode>> = {}
-  for (const app of ["wordcraft", "gridcraft"] as const) {
+  const out: Partial<Record<CraftApplicationId, CraftApplicationMode>> = {}
+  for (const app of ["wordcraft", "gridcraft", ...FILE_APPS] as const) {
     const mode = (value as Record<string, unknown>)[app]
     if (typeof mode === "string" && MODES.includes(mode)) out[app] = mode as CraftApplicationMode
   }
   return out
 }
 
-/** The file applications (PDF, CAD, FigCraft) a new file can be created in. Unknown is false. */
-function craftFiles(value: unknown): Partial<Record<"pdfcraft" | "cadcraft" | "figcraft", boolean>> {
+/** The file applications (PDF, CAD, FigCraft, Presentation) a new file can be created in. Unknown is false. */
+function craftFiles(value: unknown): Partial<Record<CraftFileApp, boolean>> {
   if (!value || typeof value !== "object" || Array.isArray(value)) return {}
-  const out: Partial<Record<"pdfcraft" | "cadcraft" | "figcraft", boolean>> = {}
-  for (const app of ["pdfcraft", "cadcraft", "figcraft"] as const) if ((value as Record<string, unknown>)[app] === true) out[app] = true
+  const out: Partial<Record<CraftFileApp, boolean>> = {}
+  for (const app of FILE_APPS) if ((value as Record<string, unknown>)[app] === true) out[app] = true
   return out
 }
 

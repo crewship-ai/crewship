@@ -168,6 +168,7 @@ type ChatInfo struct {
 	MCPServers         []orchestrator.MCPServerConfig
 	CrewMCPConfigJSON  string
 	AgentMCPConfigJSON string
+	MCPConfigNotices   []string
 	PreferredLanguage  string
 	InstalledSkills    []orchestrator.SkillBundle
 

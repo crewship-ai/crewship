@@ -140,7 +140,7 @@ func craftNativeValidator(p CraftNativeDocumentProfile, trusted func(CraftNative
 func craftNativeFileKinds(app craftapps.App) []mooring.NativeFileKind {
 	kinds := make([]mooring.NativeFileKind, 0, len(app.Files))
 	for _, k := range app.Files {
-		kinds = append(kinds, mooring.NativeFileKind{Extension: k.Extension, MediaType: k.MediaType, Magic: k.Magic})
+		kinds = append(kinds, mooring.NativeFileKind{Extension: k.Extension, MediaType: k.MediaType, Magic: k.Magic, MainType: k.MainType})
 	}
 	return kinds
 }

@@ -1,7 +1,7 @@
 ---
 kind: word
 title: Word (native Craft)
-version: 1.1.0
+version: 1.2.0
 modes: [ask, propose, edit]
 capabilities:
   supported: [read.text, apply.caretDocStart, apply.caretDocEnd, apply.textInsert, proposal]
@@ -15,10 +15,12 @@ a Docs artifact. In `crewship page list` it is `--kind word`
 (`artifact_kind: word`); a structured Docs document is `--kind docs` and
 follows the Docs guide.
 
-You cannot create a Word document. Only the Page's owner initializes an
-empty Page they own as Word (`crewship craft initialize <page>`); no agent tool
-does that. You work on an existing document only inside a native Craft task
-that a person confirmed for it. The task's tool server `crewship-craft`
+In a person's private chat you create a new Word document with `craft_create`
+(`crewship agent craft create word "<name>" --request-id <id>`) and may change
+it there until they turn your edits off. Elsewhere only the Page's owner
+initializes an empty Page they own as Word (`crewship craft initialize <page>`). In a chat you change a document with
+`craft_call` when the person allows it; outside a chat only inside a native
+Craft task that a person confirmed for it. The task's tool server `crewship-craft`
 offers `craft_read`, `craft_acquire`, `craft_renew`, `craft_apply`,
 `craft_propose` and `craft_release`; the `crewship-craft` playbook has the
 whole procedure and error table.

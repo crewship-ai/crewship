@@ -21,6 +21,9 @@ async function trustedSession(page: Page, reads: string[]) {
     else if (path === `/api/v1/pages/${PAGE.slug}` || path === `/api/v1/pages/%40${PAGE.id}` || path === `/api/v1/pages/@${PAGE.id}`) {
       reads.push(`${path}?${url.searchParams}`)
       body = PAGE
+    } else if (path.startsWith("/api/v1/artifact-addresses/")) {
+      // A segment that is not an ID may be a short address; here none is, so the server answers 404 and the slug is read as before.
+      return route.fulfill({ status: 404, contentType: "application/json", body: JSON.stringify({ error: "artifact not found" }) })
     } else if (path.startsWith("/api/v1/")) body = {}
     await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(body) })
   })

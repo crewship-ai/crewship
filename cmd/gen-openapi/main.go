@@ -382,7 +382,7 @@ func buildDocument(routes []route) map[string]any {
 		schemas[name] = schema
 	}
 	artifactCore := artifactProjectCoreComponents()
-	for _, name := range []string{"ArtifactProjectCreateRequest", "ArtifactProjectFileInput", "ArtifactProjectCreateResponse", "ArtifactProjectAvailability", "ArtifactStorageUsage", "ArtifactProjectError", "ArtifactProjectFile", "ArtifactProjectManifest", "ArtifactProjectVersion", "ArtifactProjectQuota", "ArtifactProjectPublishRequest", "ArtifactProjectMutationResponse", "ArtifactProjectVersionRequest", "ArtifactProjectShareResponse"} {
+	for _, name := range []string{"ArtifactProjectCreateRequest", "ArtifactProjectFileInput", "ArtifactProjectCreateResponse", "ArtifactProjectAvailability", "ArtifactStorageUsage", "ArtifactProjectError", "ArtifactProjectFile", "ArtifactProjectManifest", "ArtifactProjectVersion", "ArtifactProjectQuota", "ArtifactProjectPublishRequest", "ArtifactProjectMutationResponse", "ArtifactProjectVersionRequest", "ArtifactProjectShareResponse", "ArtifactAddress", "ArtifactAddressRequest", "ArtifactAddressTarget", "ArtifactContentAccess", "ArtifactContentAccessRequest", "ArtifactContentRequest", "ArtifactContentRequestAnswer"} {
 		schemas[name] = artifactCore[name]
 	}
 	_, kindGuideComponents := artifactKindGuideSchemaCatalog()
@@ -391,6 +391,10 @@ func buildDocument(routes []route) map[string]any {
 	}
 	_, artifactFilesComponents := artifactFilesSchemaCatalog()
 	for name, schema := range artifactFilesComponents {
+		schemas[name] = schema
+	}
+	_, artifactClientsComponents := artifactClientsSchemaCatalog()
+	for name, schema := range artifactClientsComponents {
 		schemas[name] = schema
 	}
 	_, artifactSlidesComponents := artifactSlidesSchemaCatalog()
@@ -464,7 +468,7 @@ func buildDocument(routes []route) map[string]any {
 				"schema":   map[string]any{"type": "string"},
 			})
 		}
-		if rt.method == "GET" && (rt.path == "/api/v1/pages/{slug}/artifact/data" || rt.path == "/api/v1/pages/{slug}/artifact/data/{collection}" || rt.path == "/api/v1/pages/{slug}/artifact/data-runs") {
+		if rt.method == "GET" && (rt.path == "/api/v1/pages/{slug}/artifact/data" || rt.path == "/api/v1/pages/{slug}/artifact/data/{collection}" || rt.path == "/api/v1/pages/{slug}/artifact/data/{collection}/{document}/photos/{sha256}" || rt.path == "/api/v1/pages/{slug}/artifact/data-runs") {
 			info.query["version"] = queryParam{typ: "integer", required: true}
 		}
 		for name, param := range info.query {
@@ -615,6 +619,10 @@ func routeSchemaCatalog() map[string]DomainSchema {
 	}
 	artifactSlidesRoutes, _ := artifactSlidesSchemaCatalog()
 	for key, schema := range artifactSlidesRoutes {
+		result[key] = schema
+	}
+	artifactClientsRoutes, _ := artifactClientsSchemaCatalog()
+	for key, schema := range artifactClientsRoutes {
 		result[key] = schema
 	}
 	dashboardDataRoutes, _ := artifactDashboardDataSchemaCatalog()

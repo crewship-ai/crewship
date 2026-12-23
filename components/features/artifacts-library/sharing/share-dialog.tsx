@@ -14,9 +14,13 @@ import { accessSubjects, accessVia, AGENT_LEVELS_DESC, alsoVia, LEVEL_TONE, LEVE
 import {
   ACCESS_LEVEL_LABEL, entryKey, SHARE_LEVEL_LABEL, SHARE_LEVEL_MEANING, useAccess, useSharingHuman, useSharingMutation,
   type AccessEntry, type AccessLevel, type ShareInput, type ShareLevel, sharingMessage } from "./sharing-api"
+import { ShareClients, useClientPeople } from "./clients/share-clients"
+import { usePublicLink } from "./clients/public-link"
 import { shownLabel } from "./share-controls"
 import { editOnlyReason, opensOnlyWithEdit, publishedNote, unopenedNote } from "./craft-readers"
 import { useShareFiles } from "./share-files"
+import { ShareAddress } from "./share-address"
+import { ShareContentAccess } from "./share-content-access"
 import { ShareVersion, type ShareVersionState } from "./share-version"
 
 const SELECT = "h-8 rounded-md border bg-transparent px-2 text-xs disabled:opacity-50"
@@ -40,6 +44,9 @@ export function ShareDialog({ workspaceId, item: listed, open, onOpenChange, ver
   // The open project knows its shared version sooner than the library's list does.
   const item = versions ? { ...listed, sharedVersion: versions.shared || null } : listed
   const app = item.projectBacked && kindOf(item).kind === "app"
+  const slug = item.pageId ? `@${item.pageId}` : item.slug
+  const clients = useClientPeople(workspaceId, slug, open && app).data?.clients?.some(client => client.state !== "revoked") === true
+  const anyone = usePublicLink(workspaceId, slug, open && app).data?.state === "on"
   // Slides and Designs are read in their shared version too.
   const pinned = item.projectBacked && !app && !versions
   const published = publishedNote(item, latest)
@@ -48,6 +55,7 @@ export function ShareDialog({ workspaceId, item: listed, open, onOpenChange, ver
     <CreateSurfaceHeader icon={Share2} title={`Share “${item.name}”`} description="Choose who in this workspace can open it, and how." onClose={close} />
     <CreateSurfaceBody>
       {open && versions && <ShareVersion workspaceId={workspaceId} slug={item.pageId ? `@${item.pageId}` : item.slug} versions={versions} />}
+      {open && app && <ShareAddress key={item.pageId ?? item.slug} workspaceId={workspaceId} slug={item.pageId ? `@${item.pageId}` : item.slug} />}
       {open && app && <p className="mb-3 text-xs text-muted-foreground">
         {!versions && <>{item.sharedVersion ? `Readers see only the shared version (v${item.sharedVersion}).` : "The owner must share a version before readers can open it."}{" "}</>}
         {item.private ? "Guests can’t access private apps." : "For guest access, select the guest by name and choose Read. Guests see a static view: an app’s own code doesn’t run for them."}
@@ -58,8 +66,10 @@ export function ShareDialog({ workspaceId, item: listed, open, onOpenChange, ver
       </p>}
       {open && published && <p data-share-published className="mb-3 text-xs text-muted-foreground">{published}</p>}
       {open && <ShareBody key={`${humanId ?? ""}:${workspaceId}:${item.slug}`} workspaceId={workspaceId} item={item} />}
+      {open && app && <ShareClients key={`clients:${slug}`} workspaceId={workspaceId} slug={slug} shared={item.sharedVersion ?? 0} privateApp={item.private} mine={item.ownerLabel === "You"} />}
+      {open && app && <ShareContentAccess key={`content:${item.pageId ?? item.slug}`} workspaceId={workspaceId} slug={item.pageId ? `@${item.pageId}` : item.slug} />}
     </CreateSurfaceBody>
-    <CreateSurfaceFooter hint={null} lead={<p className="mr-auto text-micro text-muted-foreground-soft">{app ? "Workspace only. A link alone doesn’t grant access." : "Only people in this workspace. No public links."}</p>} onCancel={close} cancelLabel="Done" />
+    <CreateSurfaceFooter hint={null} lead={<p className="mr-auto text-micro text-muted-foreground-soft">{anyone ? "Public. Anyone with the link can see this App." : clients ? "People in this workspace, and clients with their own link." : app ? "Workspace only. A link alone doesn’t grant access." : "Only people in this workspace. No public links."}</p>} onCancel={close} cancelLabel="Done" />
   </CreateSurface>
 }
 

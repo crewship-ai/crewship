@@ -40,6 +40,16 @@ const (
 	deniedPermissionsPolicy = "camera=(), microphone=(), geolocation=()"
 )
 
+const clientPageContentSecurityPolicy = "default-src 'none'; " +
+	"script-src 'self'; " +
+	"style-src 'self'; " +
+	"img-src 'self' data: blob:; " +
+	"font-src 'self'; " +
+	"connect-src 'self'; " +
+	"form-action 'none'; " +
+	"frame-ancestors 'none'; " +
+	"base-uri 'none'"
+
 func securityHeadersMiddleware(next http.Handler, pageRuntimeOrigin ...string) http.Handler {
 	var o securityHeaderOptions
 	if len(pageRuntimeOrigin) > 0 {
@@ -178,6 +188,14 @@ func securityHeadersMiddlewareWith(next http.Handler, o securityHeaderOptions) h
 					"form-action 'none'; "+
 					"frame-ancestors 'none'; "+
 					"base-uri 'none'")
+		case goapi.IsClientPagePath(path):
+			// The page of a client link: its own files and its own API, no
+			// inline code and nothing from anywhere else. Its address held a
+			// token, so it is never given on as a referrer.
+			w.Header().Set("Referrer-Policy", "no-referrer")
+			w.Header().Set("X-Robots-Tag", "noindex, nofollow, noarchive")
+			w.Header().Set("Permissions-Policy", deniedPermissionsPolicy)
+			w.Header().Set("Content-Security-Policy", clientPageContentSecurityPolicy)
 		case isUI:
 			// connect-src is just 'self' — earlier 'ws: wss:' was a
 			// scheme-only source that allows WebSocket to ANY host;

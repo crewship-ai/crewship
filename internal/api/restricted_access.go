@@ -78,6 +78,9 @@ var restrictedRoutes = map[string]restrictedRule{
 	"GET /api/v1/pages/{slug}/artifact":                restrictedSharedArtifact,
 	"GET /api/v1/pages/{slug}/artifact/files":          restrictedSharedArtifact,
 	"GET /api/v1/pages/{slug}/artifact/files/{sha256}": restrictedSharedArtifact,
+	"GET /api/v1/pages/{slug}/artifact/drawing":        restrictedSharedArtifact,
+	// Which of those a short address opens; the handler checks the same grant.
+	"GET /api/v1/artifact-addresses/{name}": restrictedPass,
 
 	"GET /api/v1/workspaces/{workspaceId}/restricted-issue-projects":                                   restrictedPass,
 	"GET /api/v1/workspaces/{workspaceId}/restricted-projects/{projectId}":                             restrictedPass,

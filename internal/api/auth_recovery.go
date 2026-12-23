@@ -119,18 +119,27 @@ func NewRecoveryHandler(db *sql.DB, logger *slog.Logger, mail mailer.Mailer, ses
 		}
 		return h
 	}
-	u, err := url.Parse(raw)
-	if err != nil || u.Scheme == "" || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
+	u, err := parsePublicBase(raw)
+	if err != nil {
 		logger.Error("CREWSHIP_PUBLIC_URL is malformed; password-reset emails will be skipped. Fix it to a fully-qualified http(s) URL with scheme + host.",
 			"value", raw, "parse_err", err)
 		return h
 	}
-	// Normalize: strip any path/query/fragment — we only need origin.
-	u.Path = ""
-	u.RawQuery = ""
-	u.Fragment = ""
 	h.publicBase = u
 	return h
+}
+
+// parsePublicBase reads the public origin that links in e-mails start with.
+// Path, query and fragment are dropped: only the origin is needed.
+func parsePublicBase(raw string) (*url.URL, error) {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil {
+		return nil, err
+	}
+	if u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
+		return nil, errors.New("an http(s) URL with a host is required")
+	}
+	return &url.URL{Scheme: u.Scheme, Host: u.Host}, nil
 }
 
 type forgotRequest struct {

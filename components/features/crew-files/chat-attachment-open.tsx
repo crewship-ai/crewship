@@ -14,7 +14,8 @@ import { useReportOpenDocument, versionNumber } from "@/components/features/chat
 import { useSheetPanel, type SheetPanelValue } from "@/components/features/chat/artifact-context/sheet/sheet-panel-context"
 import { chatAttachmentHref, type ChatAttachment } from "@/lib/crew-files/origins"
 import { announceChatAttachments } from "@/lib/crew-files/live-events"
-import { chatCraftApp, chatCraftFallbackReason, openChatDocument, shareChatDocument, type ChatCraftApp } from "@/lib/crew-files/chat-document"
+import { chatCraftApp, craftAppReady, chatCraftFallbackReason, openChatDocument, shareChatDocument, type ChatCraftApp } from "@/lib/crew-files/chat-document"
+import { isCraftFileApp } from "@/lib/mooring/craft-apps"
 import { ChatAttachmentPreview } from "./attachment-preview"
 import { fileKindIcon } from "./file-kind"
 
@@ -28,15 +29,6 @@ type Props = {
   onExpandedChange?: (expanded: boolean) => void
   /** Where "Share as artifact" goes once the document is in Artifacts. */
   navigate?: (href: string) => void
-}
-
-/** Whether this person's Craft application for the file is turned on and ready, as far as the page can tell before asking. */
-function appReady(app: ChatCraftApp, availability: ReturnType<typeof useDocumentsAvailability>): boolean | undefined {
-  if (availability.isLoading) return undefined
-  if (availability.isError) return false
-  if (app.id === "gridcraft") return availability.gridcraftWorkbook
-  if (app.id === "wordcraft") return availability.wordcraftNative
-  return availability.craftFiles[app.id] === true
 }
 
 /**
@@ -54,7 +46,7 @@ export function sheetPanelFor(panel: SheetPanelValue | null, app: ChatCraftApp |
 /**
  * A chat file clicked in the chat's Files (owner decision 2026-12-16): it opens
  * in its Craft application, as the chat's own document — Sheet for a workbook,
- * Word for a .docx, PDF for a PDF, CAD for a drawing, FigCraft for a design. The document belongs to the chat,
+ * Word for a .docx, PDF for a PDF, CAD for a drawing, FigCraft for a design, Presentation for a .pptx. The document belongs to the chat,
  * is seen by the chat's audience only and is not in Artifacts until "Share as
  * artifact". When the application is off, can't open that kind of file yet or
  * refuses, the read-only preview shows instead and one quiet line says why.
@@ -65,7 +57,7 @@ export function sheetPanelFor(panel: SheetPanelValue | null, app: ChatCraftApp |
 export function ChatAttachmentOpen({ att, workspaceId, agentId, onClose, expanded = false, onExpandedChange, navigate = href => window.location.assign(href) }: Props) {
   const app = chatCraftApp(att.filename)
   const availability = useDocumentsAvailability(workspaceId)
-  const ready = app?.opens ? appReady(app, availability) : false
+  const ready = app?.opens ? craftAppReady(app, availability) : false
   const [result, setResult] = useState<{ key: string; pageId?: string; reason?: string } | null>(null)
   const key = JSON.stringify([workspaceId, att.chatId, att.id])
   useEffect(() => {
@@ -92,6 +84,8 @@ export function ChatAttachmentOpen({ att, workspaceId, agentId, onClose, expande
   const fallback = (reason: string) => <ChatAttachmentPreview att={att} workspaceId={workspaceId} agentId={agentId} onClose={onClose} notice={reason} />
   if (!app.opens) return fallback(chatCraftFallbackReason(app, att.filename))
   if (ready === false && app.id === "pdfcraft" && !availability.isError) return fallback("PDF editing isn’t turned on — showing a read-only preview")
+  // On, but its package is missing or cannot run.
+  if (ready === false && !availability.isError && isCraftFileApp(app.id) && availability.applications?.[app.id] === "open") return fallback(`${app.label} isn’t available on this server — showing a preview`)
   if (ready === false) return fallback(availability.isError ? `${app.label} couldn’t be confirmed — showing a preview` : `${app.label} isn’t turned on — showing a preview`)
   if (current?.reason) return fallback(current.reason)
   if (handTo) return <p role="status" data-testid="chat-attachment-opening" className="p-4 text-sm text-muted-foreground">Opening in {app.label}…</p>
@@ -197,7 +191,7 @@ function ChatCraftDocument({ att, app, workspaceId, agentId, pageId, onClose, ex
     </div>}
     <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-auto">
       {pageId
-        ? <ArtifactNativeEditor workspaceId={workspaceId} pageId={pageId} fallback={null} onStatus={setStatus} leaveRef={leaveRef}
+        ? <ArtifactNativeEditor workspaceId={workspaceId} pageId={pageId} fileName={isCraftFileApp(app.id) ? att.filename : undefined} fallback={null} onStatus={setStatus} leaveRef={leaveRef}
             onSaved={version => { if (version !== "1") setSavedHere(true); announceChatAttachments(att.chatId) }} />
         : <p role="status" data-testid="chat-attachment-opening" className="p-4 text-sm text-muted-foreground">Opening in {app.label}…</p>}
     </div>

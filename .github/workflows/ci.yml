@@ -1664,7 +1664,7 @@ jobs:
           [ "$missing" -eq 0 ]
           echo "✓ out/chat.html and out/chat/_.html are in the export"
 
-      # The gzipped JavaScript the login, home and chat pages load first, each
+      # The gzipped JavaScript the login, home, chat and Artifacts pages load first, each
       # against its budget in scripts/ci/page-js-budget.py: an import that
       # pulls a whole feature onto every page fails here, not in the field.
       - name: First-load JavaScript budget

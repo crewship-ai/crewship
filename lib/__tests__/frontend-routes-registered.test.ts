@@ -37,6 +37,8 @@ const KNOWN: Record<string, string> = {
   "/api/v1/admin/users/X/X": "person sessions pick the tail (sessions, revoke) at run time",
   "/api/v1/workspaces/X/X": "invite picks invitations or members/provision at run time",
   "/api/v1/hooks/X/X": "enable or disable chosen at run time",
+  "/api/v1/client/X": "the page of a client joins a caller-built tail",
+  "/api/v1/pages/X/artifact/X": "client links in Share join a caller-built tail",
 }
 
 // Proposed clients may ship behind a default-off surface before their API.

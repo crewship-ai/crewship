@@ -1,4 +1,5 @@
 "use client"
+import dynamic from "next/dynamic"
 import Link from "next/link"
 import { useEffect, useMemo, useRef, useState } from "react"
 import { AlertTriangle, ArrowLeft, ArrowUpRight, ChevronLeft, Clock, Eye, Gauge, Info, Link2, Lock, MessageSquare, MousePointerClick, OctagonAlert, Search, Send, X } from "lucide-react"
@@ -22,11 +23,14 @@ import { artifactDesignSystem } from "@/lib/feature-flags"
 import { artifactsEditHref, artifactsItemHref } from "../artifacts-href"
 import { missingInteractiveRuntime } from "@/lib/pages/interactive-artifact"
 import { parseDashboardManifest } from "@/lib/pages/artifact-dashboard"
+import { checkApp, isAppKit } from "@/lib/pages/app-kit/check"
+import { accessTo } from "@/components/features/app-kit/context"
 import { artifactSlidesMode } from "@/lib/pages/artifact-slides"
 import { useArtifactViewer, type ArtifactViewerTarget } from "../projects/artifact-viewer-context"
 import { useArtifactProjectMutations, useArtifactProjectSnapshot } from "../projects/use-artifact-project-data"
 import type { ArtifactComment, ArtifactProjectSnapshot } from "../projects/types"
 import { ArtifactPreviewFrame, type PreviewSelection } from "./artifact-preview-frame"
+import { useArtifactFrame } from "@/components/features/artifacts-library/frame"
 import { StaticViewNote, staticReason } from "./static-view-note"
 import { ArtifactDashboardPreview } from "./artifact-dashboard-preview"
 import { ArtifactInteractivePreview } from "./artifact-interactive-preview"
@@ -39,8 +43,17 @@ import { isValidAnchorSelector, screenLabel, screenLabels } from "./element-sele
 
 export type ArtifactViewerVariant = "pane" | "fullscreen" | "library"
 
+/** Loaded with the first App made of blocks; no other artifact needs it. */
+const AppKitView = dynamic(() => import("@/components/features/app-kit/app-kit-view"), { ssr: false, loading: () => <Skeleton className="size-full" /> })
+
+/** In a frame, sharing is the frame's own dialog, for the viewer's question is not on screen there. */
+function FramedApp({ sharing, ...props }: React.ComponentProps<typeof AppKitView>) {
+  const frame = useArtifactFrame()
+  return <AppKitView {...props} sharing={sharing && frame ? { ...sharing, ask: sharing.ask && frame.share } : sharing} />
+}
+
 /** What the stage is drawing: the same chain the viewer always used, named for a host that lays it out itself. */
-export type ArtifactPreviewKind = "unsupported" | "slides" | "interactive" | "design-system" | "dashboard" | "static"
+export type ArtifactPreviewKind = "app-kit" | "unsupported" | "slides" | "interactive" | "design-system" | "dashboard" | "static"
 
 /**
  * The loaded viewer's pieces, for a host that places them itself (the
@@ -99,7 +112,7 @@ export function commentQueueChip(comment: ArtifactComment): { label: string; ton
   return null
 }
 
-type Banner = "conflict" | "quota_full" | "anchor" | "failed"
+type Banner = "conflict" | "quota_full" | "anchor" | "app_files" | "failed"
 interface Anchor extends PreviewSelection { version: number; path: string }
 
 function errorOf(error: unknown): { status?: number; code?: string } {
@@ -350,11 +363,15 @@ function LoadedViewer({ data, target, setViewing, readForRetry, refetch, workspa
   const shown = data.manifest.version
   const viewingOld = shown !== latest
   const isShared = sharedVersion > 0 && sharedVersion === latest
-  const slidesMode = artifactSlidesMode(data.artifact_kind, data.manifest.files)
-  const designSystem = !slidesMode && artifactDesignSystem() && hasDesignSystemFile(data.manifest.files)
-  const labels = useMemo(() => slidesMode
+  // An app.json entry point is drawn from blocks, or refused. It never falls back to an HTML screen beside it.
+  const appKit = useMemo(() => isAppKit(data.manifest) ? checkApp(data.manifest.files) : null, [data.manifest])
+  const slidesMode = appKit ? null : artifactSlidesMode(data.artifact_kind, data.manifest.files)
+  const designSystem = !appKit && !slidesMode && artifactDesignSystem() && hasDesignSystemFile(data.manifest.files)
+  const labels = useMemo(() => appKit
+    ? new Map(appKit.app?.screens.map(item => [item.id, item.title]))
+    : slidesMode
     ? new Map(data.manifest.files.filter(file => file.media_type === "text/html").map(file => [file.path, screenLabel(file.path)]))
-    : screenLabels(data.manifest), [data.manifest, slidesMode])
+    : screenLabels(data.manifest), [data.manifest, slidesMode, appKit])
   const screens = useMemo(() => [...labels.keys()], [labels])
   const labelOf = (path: string) => labels.get(path) ?? screenLabel(path)
   const screen = screenPath && screens.includes(screenPath) ? screenPath : screens[0] ?? ""
@@ -379,6 +396,7 @@ function LoadedViewer({ data, target, setViewing, readForRetry, refetch, workspa
     if (code === "artifact_version_conflict") setBanner("conflict")
     else if (code === "artifact_history_quota" || status === 413) setBanner("quota_full")
     else if (code === "artifact_anchor_mismatch") { setBanner("anchor"); setAnchor(null); setSelectMode(true) }
+    else if (code === "app_files_missing" || code === "app_invalid") setBanner("app_files")
     else setBanner("failed")
   }
 
@@ -532,7 +550,7 @@ function LoadedViewer({ data, target, setViewing, readForRetry, refetch, workspa
   const doShare = (version: number) => {
     if (!writeAllowed() || !mayShare) return
     share.mutate({ base_version: latest, version }, {
-      onSuccess: result => { if (!writeAllowed()) return; setConfirmShare(false); setNotice({ text: `Shared v${result.shared_version}` }) },
+      onSuccess: result => { if (!writeAllowed()) return; setConfirmShare(false); setBanner(null); setNotice({ text: `Shared v${result.shared_version}` }) },
       onError: error => { if (!writeAllowed()) return; setConfirmShare(false); fail(error) },
     })
   }
@@ -588,7 +606,7 @@ function LoadedViewer({ data, target, setViewing, readForRetry, refetch, workspa
 
   const compactScreens = screens.length > 4
   const subToolbar = <div className="flex shrink-0 items-center gap-1.5 border-b px-3 py-2">
-    {!slidesMode && screens.length > 1 && <>
+    {!appKit && !slidesMode && screens.length > 1 && <>
       {/* Up to four screens stay a segmented control at every width (labels truncate, as in the design);
           only more than that falls back to a select on a narrow pane. */}
       <div className={cn("min-w-0", compactScreens && "hidden @md:block")}>
@@ -601,7 +619,7 @@ function LoadedViewer({ data, target, setViewing, readForRetry, refetch, workspa
       </select>}
     </>}
     <div className="flex-1" />
-    {canComment && slidesMode !== "unsupported" && !viewingOld && <Button type="button" size="sm" variant={selectMode ? "secondary" : "ghost"} className="h-7 gap-1.5" aria-pressed={selectMode}
+    {canComment && !appKit && slidesMode !== "unsupported" && !viewingOld && <Button type="button" size="sm" variant={selectMode ? "secondary" : "ghost"} className="h-7 gap-1.5" aria-pressed={selectMode}
       onClick={() => { if (selectMode) setAnchor(null); else clearCommentNotice(); setSelectMode(on => !on) }}>
       <MousePointerClick className="size-3.5" aria-hidden />Select
     </Button>}
@@ -628,6 +646,7 @@ function LoadedViewer({ data, target, setViewing, readForRetry, refetch, workspa
       </div>
     </ViewerBanner>}
     {banner === "anchor" && <ViewerBanner tone="info">This element changed. Select it again.</ViewerBanner>}
+    {banner === "app_files" && <ViewerBanner tone="warn" title="Not shared yet"><span className="whitespace-pre-line break-words">{share.error?.message}</span></ViewerBanner>}
     {banner === "failed" && <ViewerBanner tone="bad">That did not go through. Nothing was changed; try again.</ViewerBanner>}
     {maySend && retryComment && <ViewerBanner tone="warn" title="The agent did not start" action={<Button type="button" size="sm" variant="secondary" className="h-7 shrink-0" disabled={checkingRetry} onClick={() => void retry(retryComment)}>Retry</Button>}>
       The comment is saved. Sending it to the agent in this chat did not go through.</ViewerBanner>}
@@ -640,8 +659,9 @@ function LoadedViewer({ data, target, setViewing, readForRetry, refetch, workspa
     </ViewerBanner>}
   </>
 
+  const hasDashboard = data.manifest.files.some(file => file.path === "dashboard.json")
   const versionList = versions.length > 0 && <div ref={historyRef} tabIndex={-1} role="region" aria-label="Version history" className="rounded-card border bg-card focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
-    <p className="border-b px-3 py-2 text-xs text-muted-foreground">{versions.length} {versions.length === 1 ? "version" : "versions"} · restore makes a new version, nothing is deleted</p>
+    <p className="border-b px-3 py-2 text-xs text-muted-foreground">{versions.length} {versions.length === 1 ? "version" : "versions"} · restore makes a new version, nothing is deleted{appKit && hasDashboard && ". A version keeps the layout and files; its data is live, so an older one shows today’s numbers too"}</p>
     <ul>{versions.map(v => <li key={v.version} className="flex flex-wrap items-center gap-2.5 border-t px-3 py-2 first:border-t-0">
       <span data-slot="version-number" className="shrink-0 rounded-sm border bg-muted px-[5px] font-mono text-micro font-semibold text-foreground/80">v{v.version}</span>
       <div className="grid min-w-0 flex-[1_1_180px] grid-cols-[minmax(0,1fr)]">
@@ -675,8 +695,7 @@ function LoadedViewer({ data, target, setViewing, readForRetry, refetch, workspa
 
   const selectingElement = canComment && selectMode && !viewingOld
   const unavailable = !slidesMode && !data.interactive && !selectingElement ? missingInteractiveRuntime(data.manifest.files) : null
-  const hasDashboard = data.manifest.files.some(file => file.path === "dashboard.json")
-  const previewKind: ArtifactPreviewKind = slidesMode === "unsupported" ? "unsupported" : slidesMode === "slides" ? "slides"
+  const previewKind: ArtifactPreviewKind = appKit ? "app-kit" : slidesMode === "unsupported" ? "unsupported" : slidesMode === "slides" ? "slides"
     : (unavailable || (data.interactive && !selectingElement)) ? "interactive" : designSystem ? "design-system"
       : hasDashboard ? "dashboard" : "static"
   const versionFiles = { workspaceId, slug: target.slug, version: shown, files: data.attached_files, onRefused: refetch }
@@ -686,7 +705,8 @@ function LoadedViewer({ data, target, setViewing, readForRetry, refetch, workspa
   // An interactive project is an App whatever data it declares (kinds.ts): its own screens, which need no data read.
   const staticPreview = !data.manifest.files.some(file => file.path === "interactive.json") && parseDashboardManifest(data.manifest.files) ? boundPreview : filePreview
   const inertReason = staticReason({ data, previewKind })
-  const preview = slidesMode === "unsupported" ? <div className="flex h-full flex-col"><p role="alert" className="px-3 py-2 text-sm">This Slides format is unsupported, so it is shown as plain pages.</p><div className="relative min-h-0 flex-1">{filePreview}</div></div>
+  const preview = appKit ? <FramedApp check={appKit} pageId={data.page_id} files={data.manifest.files} source={versionFiles} screen={screen} onScreen={setScreenPath} access={accessTo(canWrite, shown, latest, sharedVersion)} onChanged={refetch} sharing={{ version: sharedVersion, ...(canShare && { ask: () => setConfirmShare(true) }) }} />
+        : slidesMode === "unsupported" ? <div className="flex h-full flex-col"><p role="alert" className="px-3 py-2 text-sm">This Slides format is unsupported, so it is shown as plain pages.</p><div className="relative min-h-0 flex-1">{filePreview}</div></div>
         : slidesMode === "slides" ? <ArtifactSlidesPreview workspaceId={workspaceId} pageId={data.page_id} codeVersion={shown} artifactKind={data.artifact_kind} path={screenPath ?? ""} title={`Preview of ${labelOf(screen)}`} selectMode={canComment && selectMode && !viewingOld} onSelect={select} onNavigate={setScreenPath} pinnedFiles={pinned?.files} pinnedTheme={slideTheme} />
         // Select mode keeps the static preview so comments anchor to inert markup.
         : inertReason ? <div className="flex h-full flex-col"><div className="px-3 py-2"><StaticViewNote reason={inertReason} /></div><div className="relative min-h-0 flex-1">{staticPreview}</div></div>
@@ -703,7 +723,7 @@ function LoadedViewer({ data, target, setViewing, readForRetry, refetch, workspa
   </div>
 
   const queueItems = data.comments.length === 0
-    ? <p className="px-3 py-2.5 text-sm text-muted-foreground">{canComment ? "No comments yet. Turn on Select and click a part of the screen." : "No comments yet."}</p>
+    ? <p className="px-3 py-2.5 text-sm text-muted-foreground">{canComment && !appKit ? "No comments yet. Turn on Select and click a part of the screen." : "No comments yet."}</p>
     : <ul>{data.comments.map((c, index) => {
       const chip = commentQueueChip(c)
       return <li key={c.id} className="border-t first:border-t-0">
@@ -751,7 +771,8 @@ function LoadedViewer({ data, target, setViewing, readForRetry, refetch, workspa
 
   if(draftReadError?.key===draftKey&&draftReadError.revoked)return shell(header,<p role="alert" className="p-6">Page read access was removed. The local draft has been deleted where this browser could reach it.</p>)
   if (render) {
-    const selectable = canComment && slidesMode !== "unsupported" && !viewingOld
+    // The server anchors a comment to an element of an HTML file; an App made of blocks has none.
+    const selectable = canComment && !appKit && slidesMode !== "unsupported" && !viewingOld
     const laidOut = render({
       data, previewKind, canWrite, canComment, maySend,
       version: { latest, shared: sharedVersion, shown, viewingOld, pick: value => setViewing(value === "latest" || value === latest ? undefined : value === "shared" ? sharedVersion : value) },

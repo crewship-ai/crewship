@@ -189,6 +189,10 @@ const (
 	// SourceChatFile: a file of the run's chat it may read (#5917,
 	// chatqueue.RunFileAudience). Read only.
 	SourceChatFile Source = "chat_file"
+	// SourceCreated: the agent created it in this chat and the person still owns
+	// it. It may change it in every later message of the chat until the person
+	// turns its edits off.
+	SourceCreated Source = "created"
 )
 
 // Binding ties a call to a run and to what its person allowed. The host

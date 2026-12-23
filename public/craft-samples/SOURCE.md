@@ -1,6 +1,9 @@
 # Craft sample files
 
-Example files offered as "Sample file" in New artifact. Each is copied unchanged
+`blank.pptx` is the empty presentation "Blank" starts from. `scripts/make-blank-presentation.py`
+writes it; nothing in it comes from anybody else.
+
+The others are example files offered as "Sample file" in New artifact. Each is copied unchanged
 from the upstream application at the commit `tools/craft-components/components.json`
 pins, under that project's licence (MIT OR Apache-2.0).
 

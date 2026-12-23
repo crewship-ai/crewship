@@ -46,6 +46,7 @@ describe("RESTRICTED_FE_ENDPOINTS", () => {
     ["GET", "/api/v1/pages/private-page/project/history/rev/source"],
     ["GET", "/api/v1/pages/shared-artifact/artifact/files"],
     ["GET", "/api/v1/pages/shared-artifact/artifact/files/0a1b"],
+    ["GET", "/api/v1/artifact-addresses/sales"],
 
     ["GET", "/api/v1/workspaces"],
     ["POST", "/api/v1/workspaces/ws-1/restricted-routine-library/routine-1/draft/validate"],

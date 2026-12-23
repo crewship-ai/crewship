@@ -102,7 +102,8 @@ spec:
 | `env` | string | **yes** | The env-var name agents bind against — doubles as the credential's workspace-unique name. |
 | `provider` | string | **yes** | e.g. `ANTHROPIC`, `GITHUB`, `NONE`. |
 | `type` | string | **yes** | e.g. `API_KEY`, `CLI_TOKEN`. |
-| `label` / `help_url` / `description` | string | no | UI hints. |
+| `label` / `description` | string | no | Stored when the credential is created. An existing credential keeps its own; the plan line says so. |
+| `help_url` | string | no | For the reader of the manifest, not stored. |
 | `required` | bool | no | Defaults to true; metadata hint today. |
 
 ### `spec.skills[]`
@@ -115,8 +116,8 @@ detailed source semantics.
 |---|---|---|---|
 | `slug` | string | **yes** | Idempotency key; the `SKILL.md` front-matter `name:` should match. |
 | `inline` / `path` / `source` | string | one-of | The `SKILL.md` body source (`source` is an `https://…` URL). |
-| `ref` | string | no | Git ref / tag / sha to pin a `source:` checkout. |
-| `digest` | string | no | `sha256:…` integrity digest for a `source:` body. |
+| `ref` | string | no | Not applied; the plan warns. To pin a version, put the commit in the `source` URL. |
+| `digest` | string | no | Not checked; the plan warns. |
 | `allow_unsafe_license` | bool | no | Bypass the SPDX gate. |
 
 ### `spec.crews[]`

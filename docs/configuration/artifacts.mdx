@@ -62,6 +62,8 @@ unless an administrator had already changed it (see [Turning Projects off](#turn
 | `artifact_dashboard_data` | **on** | Dashboard datasets and reader-scoped data for Dashboard artifacts | `artifact_projects` |
 | `artifact_slides` | off | Creating new Slides decks. Existing decks open and export to PDF without it | `artifact_projects` |
 | `artifacts_design` | off | Collaborative Design artifacts | — |
+| `artifact_client_links` | off | People without an account open one App by a personal link and answer its forms | `artifact_projects` |
+| `artifact_public_links` | off | Anyone with the link reads one App, without a sign-in | `artifact_projects` and `artifact_client_links` |
 | `gridcraft_editor` | off | Live workbook editing: editor sessions, cell edits and the commits feed | Instance switches `gridcraft.enabled` and `gridcraft.editor_enabled` |
 
 The server resolves a flag in this order: the server environment bypass forces

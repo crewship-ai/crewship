@@ -204,9 +204,6 @@ func (h *InternalHandler) resolveAgentConfigWithOpener(w http.ResponseWriter, r 
 	if data.crewMCPConfigJSON.Valid && data.crewMCPConfigJSON.String != "" && data.crewID.Valid {
 		if err := MigrateJSONBlobToCrewServers(r.Context(), h.db, h.logger, data.crewID.String, data.wsID, data.crewMCPConfigJSON.String); err != nil {
 			h.logger.Warn("auto-migrate crew MCP config in resolveAgentConfig", "crew_id", data.crewID.String, "error", err)
-		} else {
-			data.crewMCPConfigJSON.String = ""
-			data.crewMCPConfigJSON.Valid = false
 		}
 	}
 
@@ -214,11 +211,11 @@ func (h *InternalHandler) resolveAgentConfigWithOpener(w http.ResponseWriter, r 
 	if data.agentMCPConfigJSON.Valid && data.agentMCPConfigJSON.String != "" && data.crewID.Valid {
 		if err := MigrateJSONBlobToAgentServers(r.Context(), h.db, h.logger, agentID, data.crewID.String, data.wsID, data.agentMCPConfigJSON.String); err != nil {
 			h.logger.Warn("auto-migrate agent MCP config in resolveAgentConfig", "agent_id", agentID, "error", err)
-		} else {
-			data.agentMCPConfigJSON.String = ""
-			data.agentMCPConfigJSON.Valid = false
 		}
 	}
+
+	// Whatever happened above, only what the integrations allow runs from JSON.
+	mcpNotices, replacedMCP := h.limitMCPConfigsToRunnable(r.Context(), data, agentID)
 
 	// One delivery gate for the whole resolution: every credential path below
 	// asks it before decrypting, and an enforced refusal fails the run with an
@@ -289,7 +286,7 @@ func (h *InternalHandler) resolveAgentConfigWithOpener(w http.ResponseWriter, r 
 
 	memoryMB, cpus, ttlHours := h.resolveContainerResources(data)
 
-	mcpServers := h.resolveAgentMCPServersGated(r, data, agentID, gate)
+	mcpServers := withoutReplaced(h.resolveAgentMCPServersGated(r, data, agentID, gate), replacedMCP, h.mcpGatewayV1.Load())
 	// #1032: resolveAgentMCPServers has its OWN independent credential path
 	// (agent_mcp_bindings.credential_id, decrypted into CredToken) — entirely
 	// separate from the agent_credentials path blockPrivilegedCreds already
@@ -320,6 +317,8 @@ func (h *InternalHandler) resolveAgentConfigWithOpener(w http.ResponseWriter, r 
 			creds = h.autoResolveMCPCredentialsGated(r.Context(), agentID, data.wsID, creds, gate, envJsons...)
 		}
 	}
+
+	h.warnBareCredentialNames(agentID, mcpServers, creds)
 
 	// For OAUTH2 credentials that were auto-resolved (client_id/secret),
 	// also include the access token so the orchestrator can write tokens.json.
@@ -501,6 +500,7 @@ func (h *InternalHandler) resolveAgentConfigWithOpener(w http.ResponseWriter, r 
 		"services_json":         data.crewServicesJSON.String,
 		"crew_mcp_config_json":  data.crewMCPConfigJSON.String,
 		"agent_mcp_config_json": data.agentMCPConfigJSON.String,
+		"mcp_config_notices":    append(mcpNotices, gate.notices...),
 		"installed_skills":      installedSkills,
 		"crew_resources":        crewResources,
 		"approval_mode":         approvalMode,
@@ -1621,6 +1621,47 @@ func (h *InternalHandler) mcpCredConsumer(transport string) creddelivery.Consume
 	return creddelivery.ConsumerAgentFile
 }
 
+// defaultComposioConnector reports whether the workspace's default connector
+// replaces its legacy MCP servers, and its user and server.
+func (h *InternalHandler) defaultComposioConnector(ctx context.Context, workspaceID string) (active bool, userID, serverID string) {
+	if !h.composioDefaultConnector.Load() {
+		return false, "", ""
+	}
+	var u, s sql.NullString
+	if err := h.db.QueryRowContext(ctx,
+		`SELECT default_user_id, default_mcp_server_id FROM composio_settings WHERE workspace_id = ?`, workspaceID).Scan(&u, &s); err != nil {
+		if !errors.Is(err, sql.ErrNoRows) {
+			h.logger.Warn("resolve default composio settings", "workspace_id", workspaceID, "error", err)
+		}
+		return false, "", ""
+	}
+	userID, serverID = strings.TrimSpace(u.String), strings.TrimSpace(s.String)
+	if userID == "" || serverID == "" {
+		return false, "", ""
+	}
+	return true, userID, serverID
+}
+
+// warnBareCredentialNames logs an MCP server variable whose stored value is
+// the plain name of a credential the agent receives. Recipes and kind:
+// Integration used to store env_mapping that way. It stays literal text: the
+// server cannot tell it from a value someone meant literally, and must not
+// hand a secret to a process on a guess. Names only, never a value.
+func (h *InternalHandler) warnBareCredentialNames(agentID string, servers []mcpServerEntry, creds []mcpCredEntry) {
+	names := make(map[string]bool, len(creds))
+	for _, cred := range creds {
+		names[cred.EnvVar] = true
+	}
+	for _, server := range servers {
+		for variable, value := range server.Env {
+			if names[value] {
+				h.logger.Warn("MCP server gets the name of a credential instead of its value; write the variable as ${NAME} to pass the credential",
+					"agent_id", agentID, "server", server.Name, "variable", variable, "credential", value)
+			}
+		}
+	}
+}
+
 // resolveAgentMCPServersGated is resolveAgentMCPServers under the run's
 // delivery gate (matrix rows A4, A5).
 func (h *InternalHandler) resolveAgentMCPServersGated(r *http.Request, data *agentConfigData, agentID string, gate *credDeliveryGate) []mcpServerEntry {
@@ -1665,24 +1706,7 @@ func (h *InternalHandler) resolveAgentMCPServersGated(r *http.Request, data *age
 	// byte unchanged. When active it (a) turns legacy non-Composio servers off
 	// during the build loop and (b) injects a workspace-wide default Composio
 	// connector for agents lacking a per-agent Composio binding.
-	var (
-		defaultActive bool
-		defaultUserID string
-		defaultSrvID  string
-	)
-	if h.composioDefaultConnector.Load() {
-		var u, s sql.NullString
-		if err := h.db.QueryRowContext(r.Context(),
-			`SELECT default_user_id, default_mcp_server_id FROM composio_settings WHERE workspace_id = ?`, data.wsID).Scan(&u, &s); err != nil {
-			if !errors.Is(err, sql.ErrNoRows) {
-				h.logger.Warn("resolve default composio settings", "workspace_id", data.wsID, "error", err)
-			}
-		} else if strings.TrimSpace(u.String) != "" && strings.TrimSpace(s.String) != "" {
-			defaultActive = true
-			defaultUserID = strings.TrimSpace(u.String)
-			defaultSrvID = strings.TrimSpace(s.String)
-		}
-	}
+	defaultActive, defaultUserID, defaultSrvID := h.defaultComposioConnector(r.Context(), data.wsID)
 
 	// Step 3: Agent bindings (opt-out + credential assignment)
 	type bindInfo struct {

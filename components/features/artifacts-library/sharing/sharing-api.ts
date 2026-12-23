@@ -12,8 +12,9 @@ import type { LibraryItem } from "../library-items"
 /*
  * Sharing for the Artifacts library, by the owner's decision of 28 October:
  * three levels, Read < Comment < Edit, workspace only, no expiry, no guests.
- * Test items are a server flag, archive never deletes, and every bulk change
- * is shown as a dry run before it is applied.
+ * Test items are a server flag, archive never deletes, only an archived item
+ * can be deleted here, and every bulk change is shown as a dry run before it is
+ * applied.
  *
  * The HTTP client speaks the routes #4444 serves, and only those:
  *
@@ -22,6 +23,7 @@ import type { LibraryItem } from "../library-items"
  *   GET/PUT        /api/v1/page-folders/{slug}/acl    can_write: Read or Edit, no Comment, no default audience
  *   DELETE         /api/v1/page-folders/{slug}/acl/{type}/{id}   the workspace spelled `workspace/workspace`
  *   POST           /api/v1/pages/{slug}/archive|unarchive        dry_run → review_token → confirm
+ *   POST           /api/v1/pages/{slug}/archive/delete           dry_run → pages_version → confirm; archived pages only
  *   POST           /api/v1/page-folders/{slug}/pages             the same review, with before/after access
  *   DELETE         /api/v1/page-folders/{slug}/pages/{page}      to Unfiled; the server does not preview it
  *
@@ -97,9 +99,9 @@ export interface FolderSettings {
   agents?: { level: FolderAgentLevel; aclVersion: number; suggestKinds?: readonly string[] } | null
 }
 
-export type BulkAction = "archive" | "unarchive" | "move" | "share"
+export type BulkAction = "archive" | "unarchive" | "move" | "share" | "delete"
 /** What a confirmation needs from its preview; opaque to the screens. */
-export interface BulkReview { token?: string; pagesVersion?: number; aclVersion?: number; from?: string }
+export interface BulkReview { token?: string; pagesVersion?: number; aclVersion?: number; from?: string; pageId?: string }
 export interface BulkRequest {
   action: BulkAction
   items: LibraryItem[]
@@ -128,7 +130,7 @@ export interface BulkResult { dryRun: boolean; items: BulkItemResult[] }
 export interface ShareInput { subjectType: ShareSubjectType | "agent"; subjectId: string; label: string; level: AccessLevel }
 
 /** Archive and test state the list needs before the page fields arrive. */
-export interface LibraryState { archived: ReadonlySet<string>; test: ReadonlySet<string>; moved?: ReadonlyMap<string, { slug: string; name: string } | null> }
+export interface LibraryState { archived: ReadonlySet<string>; test: ReadonlySet<string>; deleted?: ReadonlySet<string>; moved?: ReadonlyMap<string, { slug: string; name: string } | null> }
 
 /** What this implementation can do; the screens hide the rest. */
 export interface SharingCapabilities {
@@ -411,11 +413,36 @@ export function httpSharingApi(workspaceId: string, guard?: RequestGuard, operat
                 const body = await call(path, JSON_INIT("POST", { dry_run: true, pages_version: pagesVersion }))
                 if (!isRecord(body) || !isRecord(body.before) || typeof body.before.archived !== "boolean") throw unreadable("archive preview")
                 if (body.before.archived === archiving) return refuse(item.slug, archiving ? "Already archived" : "Not archived")
-                return { slug: item.slug, ok: true, gains: [], loses: [], review: { token: str(body.review_token), pagesVersion } }
+                const links = isRecord(body.impact) && typeof body.impact.client_links === "number" ? body.impact.client_links : 0
+                const clients = `${links} client link${links === 1 ? "" : "s"}`
+                return { slug: item.slug, ok: true, gains: [], loses: [], review: { token: str(body.review_token), pagesVersion },
+                  ...(links > 0 && { note: archiving ? `Clients can't open it while it is archived. ${clients} will stop working until you restore it.` : `Clients can open it again: ${clients}.` }) }
               }
               const review = reviewed.get(item.slug)
               if (!review?.token || review.pagesVersion === undefined) return needsPreview(item.slug)
               await call(path, JSON_INIT("POST", { confirm: true, review_token: review.token, pages_version: review.pagesVersion }))
+              return { slug: item.slug, ok: true, gains: [], loses: [] }
+            } catch (error) { return refuse(item.slug, reasonOf(error)) }
+          })
+          return { dryRun: request.dryRun, items }
+        }
+        case "delete": {
+          const items = await each(request.items, async (item): Promise<BulkItemResult> => {
+            // The immutable id: a slug could name another page by the time it is confirmed.
+            const path = (id: string) => `${page("@" + id)}/archive/delete?${ws}`
+            try {
+              if (request.dryRun) {
+                const pagesVersion = version(item)
+                if (pagesVersion === null || !item.pageId) return stale(item.slug)
+                const body = await call(path(item.pageId), JSON_INIT("POST", { dry_run: true, pages_version: pagesVersion }))
+                if (!isRecord(body) || body.dry_run !== true || body.page_id !== item.pageId || typeof body.client_links !== "number") throw unreadable("deletion preview")
+                const links = body.client_links
+                return { slug: item.slug, ok: true, gains: [], loses: [], review: { pageId: item.pageId, pagesVersion },
+                  ...(links > 0 && { note: `${links} client link${links === 1 ? " ends" : "s end"} for good.` }) }
+              }
+              const review = reviewed.get(item.slug)
+              if (!review?.pageId || review.pagesVersion === undefined) return needsPreview(item.slug)
+              await call(path(review.pageId), JSON_INIT("POST", { confirm: true, pages_version: review.pagesVersion }))
               return { slug: item.slug, ok: true, gains: [], loses: [] }
             } catch (error) { return refuse(item.slug, reasonOf(error)) }
           })
@@ -532,6 +559,7 @@ interface MockStore {
   grants: Record<string, AccessEntry[]>
   folders: Record<string, { defaultAudience: DefaultAudience | null; entries: AccessEntry[]; agents?: FolderAgentLevel; version?: number }>
   archived: string[]
+  deleted: string[]
   moved: Record<string, { slug: string; name: string } | null>
 }
 
@@ -541,7 +569,7 @@ const storageKey = (workspaceId: string) => `artifacts-sharing-mock:${workspaceI
 function storeFor(workspaceId: string): MockStore {
   let store = stores.get(workspaceId)
   if (store) return store
-  store = { grants: {}, folders: {}, archived: [], moved: {} }
+  store = { grants: {}, folders: {}, archived: [], deleted: [], moved: {} }
   try {
     const saved = window.localStorage.getItem(storageKey(workspaceId))
     if (saved) store = { ...store, ...JSON.parse(saved) as Partial<MockStore> }
@@ -642,6 +670,10 @@ export function mockSharingApi(workspaceId: string): SharingApi {
             return { slug: item.slug, ok: true, gains: [], loses: [] }
           case "unarchive":
             return archived.has(item.slug) ? { slug: item.slug, ok: true, gains: [], loses: [] } : refuse("Not archived")
+          case "delete":
+            if (!archived.has(item.slug) && !item.archived) return refuse("Not archived")
+            if (!owned) return refuse("Only its owner can delete it")
+            return { slug: item.slug, ok: true, gains: [], loses: [] }
           case "move": {
             const target = request.folder ?? null
             if ((folderOf(item)?.slug ?? null) === (target?.slug ?? null)) return refuse("Already there")
@@ -665,6 +697,7 @@ export function mockSharingApi(workspaceId: string): SharingApi {
           const item = request.items.find(i => i.slug === result.slug)!
           if (request.action === "archive") archived.add(item.slug)
           if (request.action === "unarchive") archived.delete(item.slug)
+          if (request.action === "delete") { archived.delete(item.slug); store().deleted = [...store().deleted, item.slug] }
           if (request.action === "move") store().moved[item.slug] = request.folder ?? null
           if (request.action === "share") {
             const entry = result.gains[0]
@@ -681,6 +714,7 @@ export function mockSharingApi(workspaceId: string): SharingApi {
         archived: new Set([...store().archived, ...items.filter(item => item.archived).map(item => item.slug)]),
         // The server's flag first; the name stands in for it only in the demo.
         test: new Set(items.filter(item => item.test || TEST_NAME.test(item.name)).map(item => item.slug)),
+        deleted: new Set(store().deleted),
         moved: new Map(Object.entries(store().moved)),
       }
     },

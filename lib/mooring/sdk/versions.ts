@@ -77,7 +77,7 @@ export function nativeCraftVersions(client: Pick<NativeDocumentClient, "versions
   return {
     async list(signal) {
       const list = await client.versions(signalOf(signal))
-      if (!list) throw new VersionsError("versions_unavailable")
+      if (list === "off") throw new VersionsError("versions_unavailable")
       return {
         head: list.currentVersion,
         truncated: list.truncated,

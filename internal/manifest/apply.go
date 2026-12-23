@@ -170,6 +170,10 @@ func Apply(ctx context.Context, c *Client, b *Bundle, opts Options) (*Result, er
 		return res, nil
 	}
 
+	if plan.Refusal != nil {
+		return res, fmt.Errorf("nothing was applied: %w", plan.Refusal)
+	}
+
 	// Checked against THIS plan, the one about to run. The CLI also
 	// refuses earlier, against the plan it rendered — but that is a
 	// different plan, built from an earlier read, and a delete that

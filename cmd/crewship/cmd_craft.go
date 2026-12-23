@@ -29,16 +29,25 @@ func newCraftCommand() *cobra.Command {
 		r, e := c.WithContext(cmd.Context()).Get("/api/v1/pages/" + pagePathEscape(args[0]) + "/craft/availability")
 		return craftResponse(cmd, r, e, "")
 	}})
-	access := &cobra.Command{Use: "agent-access <page>", Args: cobra.ExactArgs(1), Short: "Say whether the agent of your private chat may change this Sheet when you attach it, and why not", RunE: func(cmd *cobra.Command, args []string) error {
+	access := &cobra.Command{Use: "agent-access <page>", Args: cobra.ExactArgs(1), Short: "Say whether the agent of your private chat may change this document, and why not; --edits off for one it created", RunE: func(cmd *cobra.Command, args []string) error {
 		chat, _ := cmd.Flags().GetString("chat")
+		edits, _ := cmd.Flags().GetString("edits")
+		if cmd.Flags().Changed("edits") && edits != "off" {
+			return fmt.Errorf("--edits takes only off; turn the agent's edits back on in the browser")
+		}
 		c, e := pageClient()
 		if e != nil {
 			return e
+		}
+		if edits != "" {
+			r, e := c.WithContext(cmd.Context()).Put("/api/v1/pages/"+pagePathEscape(args[0])+"/craft/agent-access", map[string]any{"chat_id": chat, "allowed": false})
+			return craftResponse(cmd, r, e, "")
 		}
 		r, e := c.WithContext(cmd.Context()).Get("/api/v1/pages/" + pagePathEscape(args[0]) + "/craft/agent-access?chat_id=" + url.QueryEscape(chat))
 		return craftResponse(cmd, r, e, "")
 	}}
 	access.Flags().String("chat", "", "Your private chat with the agent")
+	access.Flags().String("edits", "", "off: stop the agent changing a document it created in this chat (owner only); back on only in the browser")
 	_ = access.MarkFlagRequired("chat")
 	craft.AddCommand(access)
 	craft.AddCommand(&cobra.Command{Use: "preview <page>", Args: cobra.ExactArgs(1), Short: "Read only the published native preview without opening an editor session", RunE: craftPreview})

@@ -171,10 +171,10 @@ func TestChatAttachmentDocumentRefusesWhatCannotOpen(t *testing.T) {
 		status   int
 		says     string
 	}{
-		{"att-docx", "app_off", http.StatusConflict, "Word isn't turned on."},
+		{"att-docx", "app_off", http.StatusConflict, "Word isn't available on this server."},
 		{"att-txt", "unsupported", http.StatusUnprocessableEntity, "No Craft application"},
-		{"att-pdf", "app_off", http.StatusConflict, "PDF isn't turned on."},
-		{"att-dxf", "app_off", http.StatusConflict, "CAD isn't turned on."},
+		{"att-pdf", "app_off", http.StatusConflict, "PDF isn't available on this server."},
+		{"att-dxf", "app_off", http.StatusConflict, "CAD isn't available on this server."},
 	} {
 		w := g.openInChat(g.upload, c.id)
 		if w.Code != c.status || !strings.Contains(w.Body.String(), `"code":"`+c.code+`"`) || !strings.Contains(w.Body.String(), c.says) {

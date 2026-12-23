@@ -28,7 +28,9 @@ crewship feature-flag enable artifact_slides
 
 An operator can instead allow new decks for every workspace on the instance
 with `CREWSHIP_ARTIFACT_SLIDES_ENABLED=true` in the server environment. Without
-either, creating a deck answers `403 artifact_slides_disabled`. See
+either, creating a deck answers `403 artifact_slides_disabled`, and so does
+publishing a deck as a new version of an App that has none. New versions of an
+existing deck are not affected. See
 [`crewship feature-flag`](/cli/feature-flag) for overrides and how to revert
 them.
 

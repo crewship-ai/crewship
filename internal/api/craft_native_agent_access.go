@@ -3,14 +3,18 @@ package api
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/crewship-ai/crewship/internal/chataudience"
 	"github.com/crewship-ai/crewship/internal/craftapps"
 	"github.com/crewship-ai/crewship/internal/mooring"
+	"github.com/crewship-ai/crewship/internal/tsformat"
 )
 
 // What an agent's Sheet refusal means for the person who would attach the
@@ -58,6 +62,136 @@ type craftNativeAgentAccessResponse struct {
 	HeadVersion string `json:"head_version,omitempty"`
 	SavedAt     string `json:"saved_at,omitempty"`
 	SavedByName string `json:"saved_by_name,omitempty"`
+	// CreatedByAgent: this chat's agent created the document here, so it may
+	// change it in every later message while EditsOn. The owner turns that off
+	// and on with PUT on the same path.
+	CreatedByAgent bool  `json:"created_by_agent,omitempty"`
+	EditsOn        *bool `json:"edits_on,omitempty"`
+}
+
+// craftNativeAgentEditsRequest turns the agent's edits of one document it
+// created in this chat on or off.
+type craftNativeAgentEditsRequest struct {
+	ChatID  string `json:"chat_id"`
+	Allowed *bool  `json:"allowed"`
+}
+
+type craftNativeAgentEditsResponse struct {
+	CreatedByAgent bool `json:"created_by_agent"`
+	EditsOn        bool `json:"edits_on"`
+}
+
+// craftAgentCreatedHere: this person's private chat is where its agent created
+// the document, and whether the agent's edits of it are off.
+func craftAgentCreatedHere(ctx context.Context, tx *sql.Tx, scope mooring.EditLeaseScope, chat, user string) (created, off bool, err error) {
+	err = tx.QueryRowContext(ctx, `SELECT c.edits_off_at IS NOT NULL FROM craft_agent_created_documents c
+ JOIN artifact_project_origins o ON o.page_id=c.page_id AND o.workspace_id=c.workspace_id
+ JOIN chats ch ON ch.id=o.chat_id AND ch.workspace_id=o.workspace_id AND ch.agent_id=o.agent_id AND ch.created_by=o.human_user_id AND ch.visibility='private'
+ WHERE c.page_id=? AND c.workspace_id=? AND c.state='ready' AND o.chat_id=? AND o.human_user_id=?`, scope.ArtifactID, scope.WorkspaceID, chat, user).Scan(&off)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, false, nil
+	}
+	return err == nil, off, err
+}
+
+// setAgentAccess stores the owner's choice whether the agent may go on changing
+// a document it created in this chat. Only the owner may call it. Turning edits
+// back on takes their browser sign-in: a CLI token may be within the reach of
+// the agent, which must never turn its own edits back on. Every save of a run reads the
+// choice in its own transaction (chatRunMayChange), so off also stops a change
+// already under way.
+func (m *craftNativeHTTP) setAgentAccess(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	if !m.enabled || m.pages == nil || m.clock == nil {
+		replyError(w, 503, "native Craft unavailable")
+		return
+	}
+	source, err := craftNativeHuman(r.Context())
+	if err != nil {
+		craftNativeHTTPError(w, err)
+		return
+	}
+	var req craftNativeAgentEditsRequest
+	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<10))
+	decoder.DisallowUnknownFields()
+	if err = decoder.Decode(&req); err == nil && decoder.Decode(new(any)) != io.EOF {
+		err = errors.New("one object expected")
+	}
+	if err != nil || req.Allowed == nil || !mooring.ValidWireIdentifier(req.ChatID) {
+		replyError(w, 400, "chat_id and allowed are required")
+		return
+	}
+	if *req.Allowed && source.Kind != AuthKindSession {
+		replyCode(w, 403, "browser_only", "Turn the agent's edits back on in the browser. A token can only turn them off.")
+		return
+	}
+	failed := func(err error) {
+		replyInternalError(w, m.pages.logger, "save Craft agent edits", err)
+	}
+	tx, err := m.pages.db.BeginTx(r.Context(), nil)
+	if err != nil {
+		failed(err)
+		return
+	}
+	defer tx.Rollback()
+	ws := WorkspaceIDFromContext(r.Context())
+	if _, err = tx.ExecContext(r.Context(), `UPDATE workspaces SET updated_at=updated_at WHERE id=?`, ws); err != nil {
+		failed(err)
+		return
+	}
+	ctx := context.WithValue(r.Context(), pageAuthReaderKey{}, tx)
+	rec, err := m.pages.loadPageForRead(ctx, ws, r.PathValue("slug"))
+	if err != nil {
+		craftNativeHTTPError(w, errCraftNativeAccess)
+		return
+	}
+	scope := mooring.EditLeaseScope{WorkspaceID: ws, ArtifactID: rec.ID}
+	if _, err = m.pageAuthority(ctx, tx, source, scope, true); err != nil || rec.OwnerUserID != source.UserID || rec.OwnerCrewID != "" {
+		craftNativeHTTPError(w, errCraftNativeAccess)
+		return
+	}
+	created, off, err := craftAgentCreatedHere(ctx, tx, scope, req.ChatID, source.UserID)
+	if err != nil {
+		failed(err)
+		return
+	}
+	if !created {
+		replyCode(w, 404, "not_created_here", "This chat's agent did not create this document.")
+		return
+	}
+	out := craftNativeAgentEditsResponse{CreatedByAgent: true, EditsOn: *req.Allowed}
+	if off != *req.Allowed {
+		writeJSON(w, 200, out) // already so
+		return
+	}
+	var at any
+	if !*req.Allowed {
+		at = tsformat.Format(time.Now().UTC())
+	}
+	res, err := tx.ExecContext(ctx, `UPDATE craft_agent_created_documents SET edits_off_at=? WHERE page_id=? AND workspace_id=?`, at, scope.ArtifactID, ws)
+	if err == nil {
+		if n, rowsErr := res.RowsAffected(); rowsErr != nil || n != 1 {
+			err = errors.Join(rowsErr, errors.New("agent edits not stored"))
+		}
+	}
+	if err != nil {
+		failed(err)
+		return
+	}
+	notify, err := appendSettingsAudit(r.WithContext(ctx), tx, m.pages.journal, "artifact.agent_edits.update", "page", scope.ArtifactID,
+		map[string]any{"chat_id": req.ChatID, "allowed": *req.Allowed})
+	if err != nil {
+		failed(err)
+		return
+	}
+	if err = tx.Commit(); err != nil {
+		failed(err)
+		return
+	}
+	if notify != nil {
+		notify()
+	}
+	writeJSON(w, 200, out)
 }
 
 // agentAccess is advice for the UI, never a permission: every agent call checks
@@ -113,9 +247,23 @@ func (m *craftNativeHTTP) agentAccess(w http.ResponseWriter, r *http.Request) {
 		// while that lease is held.
 		out.Reason = CraftSheetReasonHolderHuman
 	}
+	created, off, err := craftAgentCreatedHere(ctx, tx, scope, chat, source.UserID)
+	if err != nil {
+		replyError(w, 503, "native Craft unavailable")
+		return
+	}
+	if created {
+		on := !off
+		out.CreatedByAgent, out.EditsOn = true, &on
+		if off && out.Reason == "" {
+			out.Reason = CraftSheetReasonEditsOff
+		}
+	}
 	out.Allowed = out.Reason == ""
 	out.Message = craftSheetReasonText[out.Reason]
-	if !out.Allowed && proof.application != craftapps.Sheet {
+	if out.Reason == CraftSheetReasonEditsOff {
+		out.Message = "You turned the agent's edits of this document off."
+	} else if !out.Allowed && proof.application != craftapps.Sheet {
 		out.Message = "Agent edits are unavailable for this document in this chat."
 		if out.Detail == craftSheetDetailNotSheet || out.Detail == craftSheetDetailWorkspaceFlag {
 			out.Message = "Agent tools for this document are unavailable. Ask an administrator to check the application and workspace settings."

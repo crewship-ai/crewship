@@ -4,10 +4,12 @@ import (
 	"context"
 	"errors"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
 	"github.com/crewship-ai/crewship/internal/chataudience"
+	"github.com/crewship-ai/crewship/internal/craftapps"
 )
 
 // ErrArtifactRefUnavailable is the one answer for a reference the sender may
@@ -162,13 +164,26 @@ func AttachedCraftRun(message string, pageIDs, apps []string, gridCraftAdmitted 
 	for i, id := range pageIDs {
 		refs[i] = "@" + id + " (" + craftAppNoun(apps[i]) + ")"
 	}
+	if !slices.ContainsFunc(apps, agentsWorkIn) {
+		return message + "\n\nThe person attached " + strings.Join(refs, ", ") + " to this message; it is open beside the chat, where they see it. " +
+			"Agents have no tools for this kind of document yet: you cannot read or change it. Say so if the request needs it, and never say you read or changed it.", false
+	}
 	hint := ""
+	if slices.ContainsFunc(apps, func(app string) bool { return !agentsWorkIn(app) }) {
+		hint = "Agents have no tools for a presentation yet: say so if the request needs one, and never say you read or changed it. For the rest: "
+	}
 	if len(apps) == 1 && apps[0] == "pdfcraft" {
 		hint = "For a PDF highlight, use text_extract to read the whole target sentence. Pass its exact text including punctuation as find to comment_add with the page and type highlight. Never use a keyword match's quads for an entire sentence. "
 	}
 	return message + "\n\nThe person attached " + strings.Join(refs, ", ") + " to this message; it is open beside the chat, where they see it. " + hint +
-		"It is not a spreadsheet. Find it with craft_documents, look up its tools with craft_tools and edit it with craft_call. Use craft_undo when asked to undo your last edit. The same operations are available through crewship agent craft documents|tools|call|undo. " +
+		"It is not a spreadsheet. Find it with craft_documents, look up its tools with craft_tools and edit it with craft_call. Use craft_undo when asked to undo your last edit. The same operations are available through crewship agent craft documents|create|tools|call|undo. " +
 		"Do not open or change a copy of the file in your working directory with any other tool. If a tool refuses, tell the person what it said and stop.", false
+}
+
+// agentsWorkIn reports whether agents have tools for documents of app.
+func agentsWorkIn(app string) bool {
+	a, ok := craftapps.Lookup(app)
+	return !ok || !a.NoAgents
 }
 
 func craftAppNoun(app string) string {
@@ -181,6 +196,8 @@ func craftAppNoun(app string) string {
 		return "a WordCraft document"
 	case "pdfcraft":
 		return "a PdfCraft PDF"
+	case "deckcraft":
+		return "a presentation"
 	}
 	return "a Craft document"
 }
@@ -200,7 +217,8 @@ func attachedSheetRunPrompt(content string, pageIDs []string) string {
 		"Work on that Sheet, not the attached file in your working directory: read it with craft_sheet_read (document.inspect for the sheets, sheet.read for values) and change it with craft_sheet_acquire, then craft_sheet_apply, then craft_sheet_release. " +
 		"Name the sheet in every write with params.sheet (sheet L, cell B8 is 'L'!B8); a write without its sheet is refused. " +
 		"Each saved change is a new version the person can undo. If craft_sheet_apply returns proposal_required, use craft_sheet_propose over the same base_version and report the proposal. " +
-		"Never create new .xlsx or .xlsm files and never change a copy of the workbook with Python or any other tool: the Sheet changes only through craft_sheet_*. " +
+		"Never change a copy of the workbook with Python or any other tool: the Sheet changes only through craft_sheet_*. " +
+		"A separate new Sheet is made with craft_create. " +
 		"For any other refusal, tell the person at once what the tool said and stop; do not work around it."
 }
 

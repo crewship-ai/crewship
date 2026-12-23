@@ -308,30 +308,6 @@ func (h *CrewHandler) update(w http.ResponseWriter, r *http.Request, decision *n
 		}
 		ub.Set("max_ephemeral_agents", *req.MaxEphemeralAgents)
 	}
-	if req.MCPConfigJSON != nil {
-		if mcpConfigBlobHasRedacted(*req.MCPConfigJSON) {
-			replyError(w, http.StatusBadRequest, errIntegrationRedactedWrite)
-			return
-		}
-		if mcpBlobWriteRefused(role, *req.MCPConfigJSON) {
-			replyError(w, http.StatusForbidden, errMCPBlobCredentialRefs)
-			return
-		}
-		if *req.MCPConfigJSON != "" {
-			var mcpCheck struct {
-				MCPServers map[string]json.RawMessage `json:"mcpServers"`
-			}
-			if err := json.Unmarshal([]byte(*req.MCPConfigJSON), &mcpCheck); err != nil {
-				replyError(w, http.StatusBadRequest, "mcp_config_json is not valid JSON: "+err.Error())
-				return
-			}
-			if mcpCheck.MCPServers == nil {
-				replyError(w, http.StatusBadRequest, "mcp_config_json must contain a \"mcpServers\" object")
-				return
-			}
-		}
-		ub.Set("mcp_config_json", *req.MCPConfigJSON)
-	}
 	if req.IssuePrefix != nil {
 		// Format already checked above; "" clears the column, after which the
 		// prefix falls back to the first three letters of the slug.
@@ -506,6 +482,14 @@ func (h *CrewHandler) update(w http.ResponseWriter, r *http.Request, decision *n
 		return
 	}
 	defer tx.Rollback()
+	if req.MCPConfigJSON != nil {
+		stored, status, err := prepareMCPConfigWrite(r.Context(), tx, role, workspaceID, crewID, *req.MCPConfigJSON)
+		if err != nil {
+			replyMCPConfigWriteError(w, h.logger, status, err)
+			return
+		}
+		ub.Set("mcp_config_json", stored)
+	}
 	if decision != nil {
 		if !h.requireNetworkExpansion(w, r, tx, crewID, networkSpecificHost) {
 			return

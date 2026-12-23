@@ -13,10 +13,13 @@ export function previewMime(bytes: Uint8Array): PreviewMime | null {
   return null
 }
 
+/** The file is over the limit of a preview; a download still works. */
+export class PreviewTooLargeError extends Error {}
+
 export async function readPreviewBytes(url: string, signal: AbortSignal): Promise<Uint8Array<ArrayBuffer>> {
   const response = await apiFetch(url, { signal })
   if (!response.ok) throw new Error(`Could not load file (${response.status}).`)
-  const tooLarge = () => new Error('This file exceeds the 20 MiB preview limit. Download it to open locally.')
+  const tooLarge = () => new PreviewTooLargeError('This file exceeds the 20 MiB preview limit. Download it to open locally.')
   if (Number(response.headers.get('content-length')) > MAX_PREVIEW_BYTES) {
     await response.body?.cancel()
     throw tooLarge()

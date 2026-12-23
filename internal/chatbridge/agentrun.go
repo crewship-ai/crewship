@@ -89,6 +89,7 @@ func (info ChatInfo) ToAgentRunRequest(o AgentRunOverrides) orchestrator.AgentRu
 		MCPServers:            info.MCPServers,
 		CrewMCPConfigJSON:     info.CrewMCPConfigJSON,
 		AgentMCPConfigJSON:    info.AgentMCPConfigJSON,
+		MCPConfigNotices:      info.MCPConfigNotices,
 		PreferredLanguage:     info.PreferredLanguage,
 		Skills:                info.InstalledSkills,
 		OpenedByUserID:        info.OpenedByUserID,

@@ -154,7 +154,8 @@ mutation is disabled or unavailable. A generic denial does not prove read loss.
 | Method | Path | Request | Response / success status |
 |---|---|---|---|
 | GET | `/api/v1/pages/{slug}/craft/availability` | No Craft admission. | `{enabled: boolean, can_edit: boolean, preview_enabled: boolean, agents_enabled: boolean, applications?: {wordcraft, gridcraft: "open" \| "draining" \| "closed"}, application?: "wordcraft" \| "gridcraft", edit_refusal?: "app_draining" \| "app_disabled"}`, 200. `can_edit` is false while the document's application is not `open`. |
-| GET | `/api/v1/pages/{slug}/craft/agent-access?chat_id=` | No Craft admission. | `{allowed: boolean, reason?: "feature_off" \| "agent_policy" \| "not_attached" \| "holder_human" \| "engine_failed" \| "preview_only", message?: string, detail?: string, holder?: {kind: "human" \| "agent", mine: boolean}, max_sheets: 1, structural_edits_unavailable?: true}`, 200. Only an allowed Sheet with a verified workbook profile lacking structural edits reports this limitation. Omission makes no promise about agent tools. Human only; an unreadable page is 403 like a missing one. `reason` is what the agent of this chat would be told if the Sheet were attached to the next message; it is advice and grants nothing. |
+| GET | `/api/v1/pages/{slug}/craft/agent-access?chat_id=` | No Craft admission. | `{allowed: boolean, reason?: "feature_off" \| "agent_policy" \| "not_attached" \| "holder_human" \| "engine_failed" \| "preview_only" \| "edits_off", message?: string, detail?: string, holder?: {kind: "human" \| "agent", mine: boolean}, max_sheets: 1, structural_edits_unavailable?: true, created_by_agent?: true, edits_on?: boolean}`, 200. `created_by_agent` and `edits_on` are given for a document this chat's agent created. Only an allowed Sheet with a verified workbook profile lacking structural edits reports this limitation. Omission makes no promise about agent tools. Human only; an unreadable page is 403 like a missing one. `reason` is what the agent of this chat would be told if the Sheet were attached to the next message; it is advice and grants nothing. |
+| PUT | `/api/v1/pages/{slug}/craft/agent-access` | `{chat_id, allowed: boolean}`; no Craft admission. | `{created_by_agent: true, edits_on: boolean}`, 200. `allowed: true` takes the browser sign-in; a CLI token gets 403 `browser_only`. Only the owner, for a document the agent of that private chat created there; an agent run is refused (403), any other document is 404 `not_created_here`. Every save of a run reads the choice in its own transaction, so off also stops a change already under way. |
 | POST | `/api/v1/pages/{slug}/craft/sessions` | `{}` or `{chat_id}` for a workbook attached to the caller's private chat. | `session_token`, public `session_id`, `application_id`, `page_id`, `realtime_sheet`, `can_write` and a `generation` for a writable chat workbook, 201. |
 | POST | `/api/v1/pages/{slug}/craft/sessions/reauthorize` | Separately refreshed original authentication; no body consumed. | `{renewed: boolean}`, 200. |
 | POST | `/api/v1/pages/{slug}/craft/presence` | `{client: "tab-00000001"}`, optionally `leave: true`; no admission, canonical Page read on every heartbeat. | `{peers, color, editing, version?, shared_version?, ttl_ms, interval_ms}`, 200. |
@@ -984,7 +985,7 @@ The `internal/craftagent` package serves native tools from every Craft applicati
   allowlist is derived from the same file. Every layer still checks calls
   itself.
 - **Surface**: MCP tools `craft_documents`, `craft_tools` (compact search,
-  `tool` for one schema) `craft_call` and `craft_undo`, and `crewship agent craft documents|tools|call|undo`,
+  `tool` for one schema), `craft_create`, `craft_call` and `craft_undo`, and `crewship agent craft documents|create|tools|call|undo`,
   all through the internal host route `craft-native/agent-tools` (sidecar token only).
   The bundled guides prefer MCP for interactive work and the CLI for scripts.
   Both follow `next_offset` through the same catalog. A host operation may map
@@ -999,6 +1000,16 @@ The `internal/craftagent` package serves native tools from every Craft applicati
   qualified GridCraft structural flag by default. Existing administrator
   choices and workspace overrides still apply. A versioned edit request
   rejected at send time must not silently become a read-only turn.
+- **Creating** (`craft_create`): the run of a person's own message in their
+  private chat makes a document they own, private to them, under the rules of an
+  App an agent creates: the person's right to create and current sign-in, the
+  crew's artifact policy, the application open to agents. A question creates
+  nothing, and a run with no person behind it does not either. The first version
+  is the application's empty document or a file the run may read, stored through
+  the checks of a person's own upload. `request_id` names one document per run.
+  The agent keeps changing it in later messages of the same chat, with no
+  consent version, until the owner turns its edits off (`edits_off_at`); a newer
+  version by the person still answers `version_moved`.
 - **Writes**: `base_version` and `request_id` are required. The Service checks
   the head (`version_moved`), the consent version (`consent_stale`), takes
   the agent's edit lease (a person's lease refuses `holder_human`), runs the

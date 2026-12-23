@@ -1,0 +1,57 @@
+{
+  "base_version": 1,
+  "documents": [
+    {
+      "id": "r01",
+      "ifVersion": 0,
+      "value": {
+        "order": 1,
+        "what": "Offer for the Miller garden has no answer",
+        "crew": "Client jobs",
+        "next": "Sent nine days ago. A short reminder is ready to send.",
+        "status": "Waiting for you",
+        "state": "warning",
+        "day": "2027-04-13"
+      }
+    },
+    {
+      "id": "r02",
+      "ifVersion": 0,
+      "value": {
+        "order": 2,
+        "what": "Three receipts are missing for last month",
+        "crew": "Finance",
+        "next": "The list and a message for the client are ready.",
+        "status": "Waiting for you",
+        "state": "warning",
+        "day": "2027-04-13"
+      }
+    },
+    {
+      "id": "r03",
+      "ifVersion": 0,
+      "value": {
+        "order": 3,
+        "what": "Last night's backup did not finish",
+        "crew": "IT",
+        "next": "The disk was full. The agent proposes which old copies to remove.",
+        "status": "Decide today",
+        "state": "critical",
+        "day": "2027-04-14"
+      }
+    },
+    {
+      "id": "r04",
+      "ifVersion": 0,
+      "value": {
+        "order": 4,
+        "what": "Desk lamp sells faster than it arrives",
+        "crew": "Shop",
+        "next": "Stock ends in five days. An order for 120 pieces is prepared.",
+        "status": "Waiting for you",
+        "state": "warning",
+        "day": "2027-04-14"
+      }
+    }
+  ]
+}

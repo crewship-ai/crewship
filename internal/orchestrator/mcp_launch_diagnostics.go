@@ -112,3 +112,55 @@ func (o *Orchestrator) reportMCPLaunchDiagnostics(ctx context.Context, req Agent
 		})
 	}
 }
+
+// undeliveredMCPBindings names the servers whose credential is bound to the
+// agent but does not reach them under this CLI: only the Claude Code config
+// carries it. Putting it into the environment of the agent instead would show
+// it to the agent, so it stays out and the run says so.
+func undeliveredMCPBindings(req AgentRunRequest) []MCPServerConfig {
+	if req.CLIAdapter == "" || req.CLIAdapter == "CLAUDE_CODE" {
+		return nil
+	}
+	// Served by the gateway, or refused and reported as such.
+	excluded := mcpExcludedServers(req)
+	var out []MCPServerConfig
+	for _, server := range req.MCPServers {
+		if !excluded[server.Name] && server.Credential != nil && server.Credential.PlainValue != "" {
+			out = append(out, server)
+		}
+	}
+	return out
+}
+
+// reportMCPConfigNotices tells the user which servers of the crew's or the
+// agent's JSON config the run goes without, and which reference of an MCP
+// server gets a credential of another name.
+func (o *Orchestrator) reportMCPConfigNotices(ctx context.Context, req AgentRunRequest) {
+	for _, summary := range req.MCPConfigNotices {
+		o.loggerForRun(req).Warn(summary, "reason", "mcp_config_notice")
+		_, _ = o.journalForRun(req).Emit(ctx, JournalEntry{
+			WorkspaceID: req.WorkspaceID, CrewID: req.CrewID, AgentID: req.AgentID,
+			Type: string(journal.EntryRunMCPEnvironment), Severity: string(journal.SeverityWarn),
+			ActorType: "orchestrator", Summary: summary,
+			Payload: map[string]any{"reason": "mcp_config_notice"},
+			Refs:    map[string]any{"chat_id": req.ChatID, "run_id": req.RunID},
+		})
+	}
+}
+
+func (o *Orchestrator) reportUndeliveredMCPBindings(ctx context.Context, req AgentRunRequest) {
+	for _, server := range undeliveredMCPBindings(req) {
+		summary := "MCP server " + server.Name + " runs without the credential assigned to it for this agent: only agents on Claude Code receive it."
+		if server.Transport == "stdio" {
+			summary += " Name the credential in the server's env as ${NAME} (env_mapping in a manifest), assign it to the agent, and remove it from the agent's integration settings; this warning stays until then."
+		}
+		o.loggerForRun(req).Warn(summary, "server", server.Name, "credential_id", server.Credential.CredentialID, "cli_adapter", req.CLIAdapter)
+		_, _ = o.journalForRun(req).Emit(ctx, JournalEntry{
+			WorkspaceID: req.WorkspaceID, CrewID: req.CrewID, AgentID: req.AgentID,
+			Type: string(journal.EntryRunMCPEnvironment), Severity: string(journal.SeverityWarn),
+			ActorType: "orchestrator", Summary: summary,
+			Payload: map[string]any{"reason": "mcp_credential_not_delivered", "server": server.Name, "credential_id": server.Credential.CredentialID},
+			Refs:    map[string]any{"chat_id": req.ChatID, "run_id": req.RunID},
+		})
+	}
+}

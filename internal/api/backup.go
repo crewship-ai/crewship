@@ -653,6 +653,7 @@ func (h *BackupHandler) Restore(w http.ResponseWriter, r *http.Request) {
 		"revoked_rows_kept":      result.RevokedRowsKept,
 		"environment_rebuilds":   result.EnvironmentRebuilds,
 		"migration_replays":      result.MigrationReplays,
+		"addresses_kept_out":     result.AddressesKeptOut,
 		"allow_plaintext_legacy": req.AllowPlaintextLegacy,
 	})
 	if result.ColumnsDropped > 0 {
@@ -771,6 +772,7 @@ func restoreResponseFrom(result *backup.RestoreResult) backupRestoreResponse {
 		RevokedRowsKept:            result.RevokedRowsKept,
 		EnvironmentRebuilds:        nonNilStrings(result.EnvironmentRebuilds),
 		MigrationReplays:           nonNilInts(result.MigrationReplays),
+		AddressesKeptOut:           nonNilStrings(result.AddressesKeptOut),
 	}
 }
 
@@ -894,6 +896,9 @@ type backupRestoreResponse struct {
 	// the restored workspaces because the bundle predates them. Always arrays.
 	EnvironmentRebuilds []string `json:"environment_rebuilds"`
 	MigrationReplays    []int    `json:"migration_replays"`
+	// AddressesKeptOut names the short addresses of artifacts that were not
+	// brought back. Always an array.
+	AddressesKeptOut []string `json:"addresses_kept_out"`
 	// Result is ok | partial | failed (backup.ClassifyRestore): partial when
 	// the report names anything skipped, missing or lowered. ReportID is the
 	// restore_reports row this restore was recorded as ("" if the record

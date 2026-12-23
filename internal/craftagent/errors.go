@@ -40,6 +40,12 @@ const (
 	ReasonConfirmDeclined = "confirmation_declined" // the person said no
 	ReasonConfirmInvalid  = "confirmation_invalid"  // unknown, expired, used, or for another call
 	ReasonStorage         = "storage_full"
+	// Creating a document.
+	ReasonAppUnavailable = "app_unavailable" // the application is not installed, not on or not open to agents (detail.why)
+	ReasonCreateDenied   = "create_denied"   // this run may not create for its person (detail.why)
+	ReasonCreateLimit    = "create_limit"    // the run's or the workspace's limit is reached
+	ReasonSource         = "source_file"     // the named file cannot start a document (detail.code)
+	ReasonNameDocument   = "name_document"   // several documents: the call must name one with doc
 )
 
 // Retry says what the agent may do after a refusal.
@@ -100,6 +106,11 @@ var reasonText = map[string]reasonInfo{
 	ReasonConfirmDeclined: {403, "The person declined this change.", "Do not repeat it; ask the person what they want instead.", RetryNever},
 	ReasonConfirmInvalid:  {409, "This confirmation does not cover this call.", "Call again without confirmation_id to ask the person anew; a confirmation is single use and covers exactly one tool, params and base_version.", RetryFix},
 	ReasonProposal:        {403, "Only a proposal is allowed for this document.", "Describe the change for the person instead.", RetryAskPerson},
+	ReasonAppUnavailable:  {409, "This application isn't available to agents here, so nothing was created.", "Tell the person which application it is and why (detail). An administrator can install it or turn it on.", RetryNever},
+	ReasonCreateDenied:    {403, "This run can't create a document for the person.", "Tell the person why (detail.why): a document needs their own message in their private chat with you, their right to create, and a current sign-in; a question about a page changes nothing.", RetryNever},
+	ReasonCreateLimit:     {429, "The limit of new documents is reached; nothing was created.", "Stop creating documents and tell the person what you made so far. For the run's limit a new message starts a new run.", RetryNever},
+	ReasonSource:          {422, "This file can't start the document; nothing was created.", "Read detail.message. Use a file from your own output folder or /crew/shared/ that the application opens, or create an empty document.", RetryFix},
+	ReasonNameDocument:    {409, "There are several documents in this chat.", "Pass doc with the page_id of the one you mean (detail.documents, or craft_documents).", RetryFix},
 	ReasonStorage:         {507, "The server has no room to save; nothing was changed.", "Tell the person.", RetryNever},
 }
 

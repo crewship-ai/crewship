@@ -44,6 +44,7 @@ The library groups kinds as **Artifacts** (many people at once) and **Craft**
 | Word | Craft | A document that one person edits at a time | Yes (native documents) | You, or an agent from chat |
 | Sheet | Craft | A workbook with formulas | Yes (native workbooks) | You, when the workspace offers Sheet: blank, or from an `.xlsx` or `.xlsm` file |
 | PDF, CAD, FigCraft | Craft | A PDF, a DXF drawing or a `.figcraft` design in its own editor | Yes | You, from an uploaded or sample file, when the application is installed |
+| Presentation | Craft | A PowerPoint file (`.pptx`) in DeckCraft | Yes | You, blank or from an uploaded file, when DeckCraft is installed. No Crewship release includes it yet |
 
 Dashboard is not a separate kind. An App with data collections says in its
 header how old its data is and lists its **Sources** in the drawer; a Page with
@@ -64,6 +65,14 @@ Each item in the library shows its version state:
 - No chip: the kind has no versions, such as an App made from a Page with panels.
 
 Other marks show that an item is **Private**, **Test** or **Archived**.
+
+**Created by an agent** marks an artifact that an agent created in a chat. The
+gallery and the table show it as a small robot icon, the list as text. To see
+only these, open **Filter** and choose **Created by an agent** under
+**Origin**, or search for `is:agent`. An artifact without the mark is not
+necessarily made by a person: older artifacts, and pages that an agent saved
+in another way, have no such record. The mark stays when the agent or the chat
+is deleted. It goes away when the person whose chat it was is erased.
 
 ## Open the library
 
@@ -148,7 +157,7 @@ The main lists and **Tidy up** in the side panel:
   tidy up.
 - **Test items**: artifacts the server marks as made by tests or probes.
 - **Empty**: artifacts with nothing in them yet.
-- **Archive**: archived artifacts.
+- **Archive**: archived artifacts. Restore them here, or delete them for good.
 
 Empty, test and archived items appear only in their own view, never in
 **All artifacts**, **Mine** or **Favorites**. One exception: a blank item you
@@ -156,7 +165,8 @@ created yourself with **New artifact**, such as an empty **App**,
 stays in **All artifacts**, **Mine** and search, so you can find it again
 before crews fill it. It also stays in **Empty**. **Clean up**, **Test items**,
 **Empty** and **Archive** appear under **Tidy up** only when they hold
-something. Nothing in these views is deleted.
+something. Nothing in these views is deleted on its own; only **Archive** offers
+[deletion](/guides/artifacts/sharing-and-access#delete-archived-artifacts).
 
 **Folders** lists your folders with their item counts, and **Unfiled** for
 artifacts in no folder. Click a folder to list only what it holds; click it
@@ -266,15 +276,18 @@ the library shows **This artifact is not available.**
      **Artifacts**, **Craft**). **Find a kind or file type…** searches names,
      editors (WordCraft, GridCraft) and file types (`.docx`, `.xlsx`, `.csv`);
      **Enter** starts the first result. A kind this workspace can't create
-     shows **Off**.
+     shows **Off**. Its reason says whether an administrator turned the
+     application off or it is not ready on this server.
    - Click the star next to a kind to pin or unpin it. **Edit** reorders the
      pins and **Reset to default** brings back the first five kinds. A sixth
      pin is refused with **Pinned is full (5)**.
    - Pins and recent kinds are your own preferences: they follow you across
      devices and are kept per workspace. Nobody else sees them.
+   - On a phone there is one button, **+**. It opens the same menu.
 
    Over **All artifacts** you see the guide **Two kinds of things live here**
-   until you click **Got it**. Pick a kind there to list only that kind. **Show
+   until you click **Got it**. Pick a kind there to list only that kind; on a
+   phone the guide is shorter and you pick a kind from the row under it. **Show
    the guide on Home** in the menu brings it back.
 2. In the **New artifact** dialog you can still change the kind: **App**,
    **Word document**, **Sheet**, **PDF document**, **CAD drawing** or
@@ -302,6 +315,14 @@ the library shows **This artifact is not available.**
    - **Sheet**: **Blank**, or **Upload .xlsx or .xlsm**.
    - **PDF document**, **CAD drawing**, **FigCraft design**: **Upload a file**
      or **Sample file**.
+   - **Presentation**: **Blank**, or **Upload a file**. Crewship checks that
+     the file is a PowerPoint presentation before it becomes version 1; `.ppt`,
+     `.pptm` and password-protected files are refused. Before your first save
+     over an uploaded file, Crewship says what DeckCraft may not keep; the
+     uploaded file stays as version 1. **Save As** and exports in DeckCraft
+     download a copy and make no version. **Present** shows the slides in full
+     screen. **Presentation** stays **Off** until
+     DeckCraft is installed. Slides you already have keep opening.
 
 A new artifact starts as **Only you until you share it**. If you picked a
 folder, it starts as **People with access to** that folder.

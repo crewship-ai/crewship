@@ -66,6 +66,8 @@ An **agent** is an AI coding agent with a configurable role, CLI adapter, skills
 | POST | [/api/v1/agents/{agentId}/chats/{chatId}/attachments/{attachmentId}/document/share](#share-a-chat-files-document-as-an-artifact) | Share a chat file's document as an artifact |
 | GET | [/api/v1/agents/{agentId}/chats/{chatId}/craft-confirmations/{confirmationId}](#craft-agent-confirmation) | Read an agent's request to change a document's original content |
 | POST | [/api/v1/agents/{agentId}/chats/{chatId}/craft-confirmations/{confirmationId}](#craft-agent-confirmation) | Confirm or cancel it |
+| GET | [/api/v1/agents/{agentId}/chats/{chatId}/content-requests/{requestId}](#content-request) | Read an agent's request to add content to one of your Apps |
+| POST | [/api/v1/agents/{agentId}/chats/{chatId}/content-requests/{requestId}](#content-request) | Allow it for one App, or decline |
 | GET | [/api/v1/agents/{agentId}/card](#agent-card) | The agent card: runtime, version, tools, memory summary, skills |
 | GET | [/api/v1/agents/{agentId}/runs](#agent-runs) | List execution history |
 | GET | [/api/v1/agents/{agentId}/credential-bindings](#credential-bindings) | List MCP credential bindings |
@@ -2164,7 +2166,8 @@ POST /api/v1/agents/{agentId}/chats/{chatId}/attachments/{attachmentId}/document
 
 Makes, or returns, the chat's own document for a file attached in the chat:
 an Excel workbook (`.xlsx`, `.xlsm`) opens in Sheet, a Word file (`.docx`,
-`.doc`) in Word, a `.dxf` drawing in CAD and a `.figcraft` file in FigCraft.
+`.doc`) in Word, a `.dxf` drawing in CAD, a `.figcraft` file in FigCraft and a
+`.pptx` file in Presentation.
 Word keeps its own document model: the server converts a Word file with the
 Word engine of the installed package (the same engine that validates every
 Word save) before anything is made. The server creates a Page owned by the
@@ -2248,6 +2251,40 @@ and `expires_at`. Repeating the same answer changes nothing.
 
 **Statuses:** `400` invalid decision; `404` not found; `409`
 `confirmation_expired` or `confirmation_answered` (the other answer was given).
+
+### Content Request
+
+```
+GET  /api/v1/agents/{agentId}/chats/{chatId}/content-requests/{requestId}?workspace_id={workspaceId}
+POST /api/v1/agents/{agentId}/chats/{chatId}/content-requests/{requestId}?workspace_id={workspaceId}
+```
+
+The card an agent's `artifact_content_request` puts in a private chat. It asks
+the person to let the agent [add content](/guides/artifacts/sharing-and-access#let-an-agent-add-content)
+to one of their Apps. The server writes the texts and the list of Apps; the
+agent supplies neither.
+
+**Auth:** The person it asks, in their own private chat with that agent.
+Anyone else gets `404`. `POST` needs a signed-in session.
+
+**Request:** `GET` has no body. `POST` takes
+`{"decision":"allow","page_id":"…","collections":["…"]}` with one of `pages`
+and the `collection` of each of its lists, in the same order, or
+`{"decision":"decline"}`.
+
+**Response:** `200 OK` with `id`, `state` (`pending`, `allowed`, `declined`),
+`agent_name`, `title`, `text`, `blocked` (why it cannot be allowed, or empty),
+`pages[]` (`id`, `name`, `collections[]` with `collection` and `label`), `page`
+(the chosen one, or null), `active` (the agent may add to it now) and
+`continues`. After `allow` the server starts the agent's next turn, once per
+request, also when it restarts in between. `continues` is false when that turn
+cannot start by itself.
+Repeating the same answer changes nothing.
+
+**Statuses:** `400` invalid decision; `403` `content_needs_session` or
+`content_policy`; `404` not found; `409` `content_request_answered` (another
+answer was given) or `content_request_choice` (the App is no longer in the
+list, or shows other lists than the answer names).
 
 ### Agent Card
 

@@ -17,6 +17,7 @@ import (
 
 type showcaseCell struct {
 	Ref     string  `xml:"r,attr"`
+	Type    string  `xml:"t,attr"`
 	Formula *string `xml:"f"`
 	Value   string  `xml:"v"`
 	Text    string  `xml:"is>t"`
@@ -77,24 +78,46 @@ func showcaseWorkbookCells(t *testing.T, file string) []showcaseCell {
 	if err != nil {
 		t.Fatal(err)
 	}
+	read := func(part *zip.File, into any) {
+		t.Helper()
+		r, err := part.Open()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer r.Close()
+		if err := xml.NewDecoder(r).Decode(into); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// A cell of type "s" holds the position of its text in this list.
+	var shared struct {
+		Items []struct {
+			Text string   `xml:"t"`
+			Runs []string `xml:"r>t"`
+		} `xml:"si"`
+	}
+	for _, part := range z.File {
+		if part.Name == "xl/sharedStrings.xml" {
+			read(part, &shared)
+		}
+	}
 	var out []showcaseCell
 	for _, part := range z.File {
 		if !strings.HasPrefix(part.Name, "xl/worksheets/") || !strings.HasSuffix(part.Name, ".xml") {
 			continue
 		}
-		r, err := part.Open()
-		if err != nil {
-			t.Fatal(err)
-		}
 		var sheet struct {
 			Cells []showcaseCell `xml:"sheetData>row>c"`
 		}
-		err = xml.NewDecoder(r).Decode(&sheet)
-		_ = r.Close()
-		if err != nil {
-			t.Fatal(err)
-		}
+		read(part, &sheet)
 		for _, c := range sheet.Cells {
+			if c.Type == "s" {
+				n, err := strconv.Atoi(c.Value)
+				if err != nil || n < 0 || n >= len(shared.Items) {
+					t.Fatalf("%s: no shared text %q", c.Ref, c.Value)
+				}
+				c.Text = shared.Items[n].Text + strings.Join(shared.Items[n].Runs, "")
+			}
 			// A cell with only a style holds nothing to compare.
 			if c.Formula != nil || c.Value != "" || c.Text != "" {
 				out = append(out, c)

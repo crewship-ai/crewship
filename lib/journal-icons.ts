@@ -342,6 +342,8 @@ export const JOURNAL_ENTRY_ICONS: Partial<Record<JournalEntryType, LucideIcon>> 
   "artifact.mooring_mandate_admitted": KeyRound,
   "artifact.mooring_mandate_revoked": Ban,
   "artifact.project_shared": Globe,
+  "artifact.client_access_changed": KeyRound,
+  "artifact.content_access_changed": KeyRound,
   "artifact.library_published": Globe,
   "artifact.library_pinned": FilePen,
   "artifact.run_capability_withheld": Ban,

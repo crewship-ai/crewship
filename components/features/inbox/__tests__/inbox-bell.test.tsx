@@ -261,3 +261,21 @@ describe("inline waitpoint decision", () => {
     expect(push).toHaveBeenCalledWith("/activity?run=run-7")
   })
 })
+
+describe("where a message under Recent leads", () => {
+  it.each([
+  ["client answers", { subkind: "client_answers", page_id: "p1", recipient_id: "c1", url: "/artifacts?item=p1" }, "Open client answers", "/artifacts/p1?workspace_id=ws&clients=1"],
+  ["a client's message", { subkind: "client_message", page_id: "p1", recipient_id: "c1" }, "Open client answers", "/artifacts/p1?workspace_id=ws&clients=1"],
+  ["a finished document", { subkind: "agent_request_result", page_id: "p1" }, "Open document", "/artifacts/p1?workspace_id=ws"],
+  ["a reply in a chat", { chat_url: "/chat/atlas?session=s1" }, "Open chat", "/chat/atlas?session=s1"],
+  ["a provider login", { action: "relogin", credential_id: "cr1" }, "Open provider login", "/credentials?tab=providers&id=cr1"],
+  ["an audit check", { subkind: "audit_verification" }, "Open audit history", "/admin?tab=audit"],
+] as const)("opens %s and closes the bell", (_, payload, label, href) => {
+    ITEMS = [item({ id: "go", kind: "message", title: "Something for you", payload: { ...payload } })]
+    render(<InboxBell />)
+    fireEvent.click(screen.getByTestId("bell-trigger"))
+    fireEvent.click(within(screen.getByTestId("bell-popover")).getByRole("button", { name: label }))
+    expect(push).toHaveBeenCalledWith(href)
+    expect(screen.getByTestId("bell-trigger")).toHaveAttribute("aria-expanded", "false")
+  })
+})

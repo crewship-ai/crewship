@@ -316,7 +316,7 @@ export function InboxBellView({
         )}
 
         {shownRecent.length > 0 && (
-          <Section label="Recent" items={shownRecent} role={role} onOpenItem={closeAndOpenItem} />
+          <Section label="Recent" items={shownRecent} role={role} onOpenItem={closeAndOpenItem} onOpenHref={closeAndOpenHref} />
         )}
       </BarMenuBody>
 
@@ -352,7 +352,7 @@ function Section({
   role: WorkspaceRole | null
   tone?: "warn"
   onOpenItem: (id: string) => void
-  /** Decision section only — Recent rows never carry inline actions. */
+  /** Decision section only — Recent rows are never decided inline. */
   onDecideWaitpoint?: (item: InboxItem, approved: boolean) => Promise<void>
   onOpenHref?: (href: string) => void
 }) {

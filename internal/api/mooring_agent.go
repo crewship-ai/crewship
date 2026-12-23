@@ -56,13 +56,7 @@ func (m *mooringHTTP) mandate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := context.WithValue(r.Context(), pageAuthReaderKey{}, tx)
-	a, e := m.workbook.run(ctx, tx, req.RunID, k.WorkspaceID)
-	if e == sql.ErrNoRows {
-		e = m.workbook.retainOrdinaryHumanRun(r, tx, req.RunID, k.WorkspaceID, actor)
-		if e == nil {
-			a, e = m.workbook.run(ctx, tx, req.RunID, k.WorkspaceID)
-		}
-	}
+	a, e := m.workbook.approvedRun(ctx, r, tx, req.RunID, k.WorkspaceID, actor)
 	if e != nil || actor != "user:"+a.HumanUserID || m.workbook.pages.checkArtifactRunPrincipal(ctx, &a) != nil || !m.workbook.pages.artifactAgentPolicyAllows(ctx, a.WorkspaceID, a.CrewID) {
 		mooringError(w, appengine.ErrForbidden)
 		return

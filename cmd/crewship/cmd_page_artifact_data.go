@@ -78,6 +78,8 @@ For a producer refresh, include its run_id in the JSON batch file.`
     | crewship page artifact data batch sales-dashboard sales --file -`
 	batch.Flags().String("file", "", "Bounded JSON batch file; - reads stdin (required)")
 	root.AddCommand(batch)
+	root.AddCommand(newArtifactDataDeleteCommand())
+	root.AddCommand(newArtifactDataPhotoCommand())
 	root.AddCommand(newArtifactDataRunsCommand())
 	root.Long = `Read and write the JSON documents of a dashboard artifact.
 
@@ -97,14 +99,14 @@ func artifactDataHumanRequest(cmd *cobra.Command, method, path string, body any)
 		return err
 	}
 	var response *http.Response
-	if method == http.MethodGet {
-		response, err = client.Get(path)
+	if body == nil {
+		response, err = client.Do(method, path, nil)
 	} else {
 		raw, encodeErr := artifacts.MarshalDataJSON(body)
 		if encodeErr != nil {
 			return encodeErr
 		}
-		response, err = client.Post(path, bytes.NewReader(raw))
+		response, err = client.Do(method, path, bytes.NewReader(raw))
 	}
 	if err != nil {
 		return err

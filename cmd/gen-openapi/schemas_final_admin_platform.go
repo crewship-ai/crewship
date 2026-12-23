@@ -153,13 +153,15 @@ func finalAdminPlatformSchemaCatalog() (map[string]DomainSchema, map[string]any)
 		"revoked_rows_kept":    nullable(map[string]any{"type": "object", "additionalProperties": integer()}),
 		"environment_rebuilds": nullable(array(str())),
 		"migration_replays":    nullable(array(integer())),
+		// Short addresses of artifacts that were not brought back.
+		"addresses_kept_out": nullable(array(str())),
 		// ok | partial | failed, and the restore_reports row it was recorded as.
 		"result": str(), "report_id": str(),
 	}, "manifest", "restored_ws", "restored_workspace_id", "crews_count", "crews_restored", "rows_inserted", "docker_phase_skipped",
 		"dropped_crew_filesystems", "security_level_clamped", "security_level_clamps", "columns_dropped", "dropped_columns",
 		"issue_counters_migrated", "payload_row_count_mismatches", "rows_inserted_shortfalls", "journal_entries_resigned", "journal_checkpoints_resigned",
 		"capability_tokens_reminted", "attachments_restored", "attachments_already_present", "attachments_missing", "attachments_conflicts", "incomplete", "environments",
-		"users_created", "instance_roles_dropped", "revoked_rows_kept", "environment_rebuilds", "migration_replays", "result", "report_id")
+		"users_created", "instance_roles_dropped", "revoked_rows_kept", "environment_rebuilds", "migration_replays", "addresses_kept_out", "result", "report_id")
 	backupSelfTest := object(map[string]any{"ok": boolean(), "crew_id": str(), "crew_slug": str(), "canary_path": str(), "canary_bytes": integer(), "bundle_bytes": integer(), "elapsed_ms": integer(), "error": str()})
 	backupMetrics := object(map[string]any{"created_total": integer(), "created_by_scope": map[string]any{"type": "object", "additionalProperties": integer()}, "failed_total": integer(), "failed_by_reason": map[string]any{"type": "object", "additionalProperties": integer()}, "restored_total": integer(), "size_bytes_total": integer(), "duration_seconds_p50": numberSchema(), "duration_seconds_p95": numberSchema(), "duration_seconds_mean": numberSchema(), "lock_held_seconds_by_workspace": map[string]any{"type": "object", "additionalProperties": integer()}})
 	setup := object(map[string]any{

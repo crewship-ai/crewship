@@ -53,7 +53,7 @@ func init() {
 	seedCmd.Flags().Bool("ui-tour", false, "Add the UI tour on top of an already seeded demo workspace: scheduled routines in folders with run history (completed, waiting for a person, failed), a longer issue board and the inbox items they produce. Additive and idempotent; needs no provider credentials")
 	seedCmd.Flags().Bool("yes", false, "Skip the --nuke confirmation prompt (for CI/scripts). Without it, an interactive nuke requires typing the workspace slug.")
 	seedCmd.Flags().Bool("skip-issues", false, "Skip issue/project/label seeding")
-	seedCmd.Flags().Bool("skip-showcase", false, "Skip the showcase: native Word and Sheet documents, a Slides deck, a dashboard, interactive artifacts and a Design")
+	seedCmd.Flags().Bool("skip-showcase", false, "Skip the showcase: three Apps, native Word and Sheet documents, a PDF, a drawing and a design")
 	seedCmd.Flags().Bool("with-evals", false, "Also seed model-regression routines (kept out of the normal product demo)")
 	seedCmd.Flags().String("setup-token-file", "", setupTokenUsage)
 	seedCmd.Flags().Bool("password-stdin", false, "Read the initial admin password from standard input instead of the command line")
@@ -575,7 +575,9 @@ func runSeedBase(cmd *cobra.Command, client *cli.Client, userID string, full boo
 	fmt.Fprintln(os.Stderr, "")
 	cli.PrintSuccess(fmt.Sprintf("Seed complete: %d crews, %d agents", len(crewIDs), len(agentIDs)))
 	if !full {
-		fmt.Fprintln(os.Stderr, "Login: demo@crewship.ai")
+		if _, email := seedAccount(client); email != "" {
+			fmt.Fprintln(os.Stderr, "Login: "+email)
+		}
 	}
 
 	// ── Phase 12: Smoke test (optional) ──
@@ -765,19 +767,26 @@ func seedExistingAccount(ctx context.Context) (*cli.Client, string, error) {
 }
 
 // resolveCurrentUserID gets the current user's ID from the CLI token validation endpoint.
-
 func resolveCurrentUserID(client *cli.Client) string {
+	id, _ := seedAccount(client)
+	return id
+}
+
+// seedAccount is the account the client is signed in to, from the CLI token
+// validation endpoint; both are empty when that does not answer.
+func seedAccount(client *cli.Client) (id, email string) {
 	resp, err := client.Get("/api/v1/auth/cli-token/validate")
 	if err != nil {
-		return ""
+		return "", ""
 	}
 	var info struct {
 		UserID string `json:"user_id" yaml:"user_id"`
+		Email  string `json:"user_email" yaml:"user_email"`
 	}
-	if cli.ReadJSON(resp, &info) == nil {
-		return info.UserID
+	if cli.ReadJSON(resp, &info) != nil {
+		return "", ""
 	}
-	return ""
+	return info.UserID, info.Email
 }
 
 // ════════════════════════════════════════════════════════════════════════════

@@ -616,14 +616,7 @@ func (h *gridcraftHTTP) mandate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := context.WithValue(r.Context(), pageAuthReaderKey{}, tx)
-	a, err := h.run(ctx, tx, req.RunID, k.WorkspaceID)
-	if errors.Is(err, sql.ErrNoRows) {
-		err = h.retainOrdinaryHumanRun(r, tx, req.RunID, k.WorkspaceID, p.AuthorityID)
-		if err == nil {
-			a, err = h.run(ctx, tx, req.RunID, k.WorkspaceID)
-		}
-	}
-
+	a, err := h.approvedRun(ctx, r, tx, req.RunID, k.WorkspaceID, p.AuthorityID)
 	if err != nil || p.AuthorityID != "user:"+a.HumanUserID || h.pages.checkArtifactRunPrincipal(ctx, &a) != nil || !h.pages.artifactAgentPolicyAllows(ctx, a.WorkspaceID, a.CrewID) {
 		gridcraftError(w, appengine.ErrForbidden)
 		return
@@ -698,6 +691,25 @@ func (h *gridcraftHTTP) retainOrdinaryHumanRun(r *http.Request, tx *sql.Tx, run,
 func (h *gridcraftHTTP) run(ctx context.Context, tx *sql.Tx, run, workspace string) (a artifactRunAuthority, err error) {
 	err = tx.QueryRowContext(ctx, `SELECT run_id,workspace_id,agent_id,crew_id,human_user_id,chat_id,message_id FROM artifact_run_principals WHERE run_id=? AND workspace_id=?`, run, workspace).Scan(&a.RunID, &a.WorkspaceID, &a.AgentID, &a.CrewID, &a.HumanUserID, &a.ChatID, &a.MessageID)
 	return
+}
+
+// approvedRun is the run a person approves a change for. A run that carries
+// only its sender's record is approved here for the first time: its hour for
+// what was approved starts now, as for a run without any record. A later
+// approval, and one for a run recorded for its own purpose, extends nothing.
+func (h *gridcraftHTTP) approvedRun(ctx context.Context, r *http.Request, tx *sql.Tx, run, workspace, authority string) (a artifactRunAuthority, err error) {
+	var unapproved bool
+	err = tx.QueryRowContext(ctx, `SELECT COALESCE(approval_expires_at='',0) FROM artifact_run_principals WHERE run_id=? AND workspace_id=?`, run, workspace).Scan(&unapproved)
+	if errors.Is(err, sql.ErrNoRows) || err == nil && unapproved {
+		if err = h.retainOrdinaryHumanRun(r, tx, run, workspace, authority); err != nil {
+			return a, err
+		}
+		_, err = tx.ExecContext(ctx, `UPDATE artifact_run_principals SET approval_expires_at=? WHERE run_id=? AND approval_expires_at=''`, tsformat.Format(time.Now().UTC().Add(time.Hour)), run)
+	}
+	if err != nil {
+		return a, err
+	}
+	return h.run(ctx, tx, run, workspace)
 }
 func (h *gridcraftHTTP) revoke(w http.ResponseWriter, r *http.Request) {
 	artifactCommentHeaders(w)

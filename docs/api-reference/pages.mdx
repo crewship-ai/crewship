@@ -40,6 +40,7 @@ validation.
 | GET | [`/api/v1/pages/{slug}`](#get-a-page) | One page, its panels, and their current data |
 | PATCH | [`/api/v1/pages/{slug}`](#update-a-page) | Change a page's arrangement |
 | DELETE | [`/api/v1/pages/{slug}`](#delete-a-page) | Delete a page |
+| POST | [`/api/v1/pages/{slug}/archive/delete`](#delete-an-archived-page) | Delete a page only while it is archived |
 | PUT | [`/api/v1/pages/{slug}/panels/{panelId}/data`](#push-panel-data) | Push one panel's payload — the write path |
 | GET | [`/api/v1/pages/{slug}/grants`](#list-grants) | List a page's grants |
 | PUT | [`/api/v1/pages/{slug}/grants`](#issue-a-grant) | Grant read, produce, or write |
@@ -465,6 +466,49 @@ ADMIN/OWNER.
 | 401 | No session or token. |
 | 403 | Not the owner and not an admin. A `write` grant is not enough to delete. Only for a caller who reaches the page. |
 | 404 | No such page, or one the caller [cannot reach](#unreachable-pages-are-not-found). |
+
+---
+
+## Delete an archived page
+
+```
+POST /api/v1/pages/{slug}/archive/delete
+```
+
+Deletes a page or artifact for good, only while it is in the archive. Who may
+do it, what is audited and what is removed are the same as in
+[Delete a page](#delete-a-page). `{slug}` also accepts `@<page id>`; use it to
+confirm, because a slug can be reused.
+
+**Request**, a preview and then its confirmation:
+
+```json
+{"dry_run": true}
+```
+
+```json
+{"confirm": true, "pages_version": 4}
+```
+
+**Response 200** to the preview. Nothing is changed:
+
+```json
+{"dry_run": true, "page_id": "<page-id>", "page": "old-report", "pages_version": 4, "client_links": 0}
+```
+
+`client_links` counts links of clients without an account that end for good.
+
+| Status | Condition |
+|---|---|
+| 200 | Preview. |
+| 204 | Deleted. |
+| 400 | Neither or both of `dry_run` and `confirm`, `confirm` without `pages_version`, or an unknown field. |
+| 401 | No session or token. |
+| 403 | The caller may read the page but not delete it. |
+| 404 | No such page, or one the caller [cannot reach](#unreachable-pages-are-not-found). |
+| 409 | The page is not archived, or `pages_version` changed since the preview. |
+
+There is no bulk route: send one request per page.
 
 ---
 
@@ -2643,10 +2687,13 @@ The response is `no-store`.
 
 Authentication: a current human session or CLI credential and workspace
 membership. Response: `{ "enabled": false }` until the instance is configured
-for documents. While native Word and Sheet run, `applications` gives the
-instance administrator's mode for each, `{"wordcraft": "open" | "draining" |
-"closed", "gridcraft": …}`; `wordcraft_native` and `gridcraft_native` are true
-only while it is `open`. Statuses: 200 availability; 400 missing workspace; 401 invalid
+for documents. While native Craft runs, `applications` gives the instance
+administrator's mode for each application, `{"wordcraft": "open" | "draining" |
+"closed", "gridcraft": …, "pdfcraft": …, "cadcraft": …, "figcraft": …}`.
+`wordcraft_native`, `gridcraft_native` and each entry of `craft_files` (PDF,
+CAD and FigCraft) are true only while the mode is `open` and the application
+runs. One that is `open` but not true is not ready; the exact reason is shown
+to instance administrators only. Statuses: 200 availability; 400 missing workspace; 401 invalid
 credential; 403 workspace boundary; 500 unavailable storage. Responses are not
 cached. CLI: `crewship doc status`.
 
@@ -3029,7 +3076,9 @@ CLI: `crewship doc presence <page-slug>`.
 Page read and list responses include `has_document`, which identifies saved native
 document content. They also include `has_slides` and `slides_schema`: saved Slides
 content is reported even for an unknown schema, so a viewer can refuse unsupported
-content explicitly. Pages without a saved deck return `false` and `0`. The list also carries `artifact_kind`
+content explicitly. Pages without a saved deck return `false` and `0`. Both responses carry
+`created_by_agent: true` when an agent created the artifact in a chat; the field is omitted when
+that is not recorded, which does not mean that a person created it. The list also carries `artifact_kind`
 (`project`, `word` or `sheet`) for a Page with a version head and `artifact_shared_version`
 for the version shared with readers; both are omitted otherwise. The latest version is not
 in the list: a reader sees only the shared version, and the artifact read decides who sees more. Page creation accepts `allow_empty: true` to stage a human-owned
@@ -3071,7 +3120,8 @@ only, `artifact_kind: word`), `access=private|open`,
 facets. Repeat a facet or separate values with commas for OR; different facets
 are combined with AND. `folder` selects an exact slug or `~unfiled`. `empty=exclude|only|include`
 selects Pages with nothing to open yet (no typed kind, no Word, Sheet or Slides
-storage and no panels); omitted includes them.
+storage and no panels); omitted includes them. `created_by_agent=only|include` keeps
+only artifacts recorded as created by an agent in a chat; other values return 400.
 `sort=updated|name|kind` keeps the index order (most recent update, then slug)
 for ties, so every window is deterministic. Invalid facet values return 400.
 Filters and the `X-Total-Count` are evaluated only over authorized rows before
@@ -3120,6 +3170,11 @@ credentials require `pages:write`. The server determines the human owner.
 content is valid. A new project uses `base_version: 0` when supplied. Paths must
 be unique, relative and safe. Authored HTML can use stable `artifact-`-prefixed
 element IDs for later precise selection; files are preserved as authored.
+`template: "garden"` takes the place of `entrypoint` and `files`: the server saves
+an App with its pictures, documents and rows of data in one step. `language` is
+`en` (default) or `cs`. `time_zone`, such as `Europe/Prague`, decides which day the
+dates in it are moved to; UTC when left out. `name` becomes the title of the App.
+Only a person can use a template, and it needs data in Apps to be on.
 **Response:** HTTP 201 JSON `{ "page_id": "...", "slug": "demo", "version": 1,
 "url": "/artifacts/<page_id>?workspace_id=..." }`. Publish and restore return
 the same `url` form; share returns `/artifacts/<page_id>?version=N&workspace_id=...`,
@@ -3130,9 +3185,14 @@ The Page is private and the complete version commits atomically. A failure does 
 **Statuses:** 201 created, 400 invalid manifest or request, 401 invalid
 authentication, 403 missing current authority, 404 disabled feature, 409 occupied
 address (`code: "artifact_slug_taken"`), 413 request/history limit or a workspace
-that already holds 100 Pages, 500 internal failure, 503 unavailable durable
-storage. Retain the candidate after a refusal. CLI:
-`crewship page artifact create demo --name "Demo" --file manifest.json`.
+that already holds 100 Pages, 422 a template that does not exist, an unknown time
+zone, or a template together with files (`code: "artifact_template_unknown"` or
+`"artifact_template_invalid"`), 500 internal failure, 503 unavailable durable
+storage, 507 a full disk. With a template, 403 also means that the caller is not a
+person (`artifact_template_person`) or that data is off (`artifact_data_disabled`).
+Retain the candidate after a refusal. CLI:
+`crewship page artifact create demo --name "Demo" --file manifest.json`, or
+`--template garden` in place of `--file`.
 
 ## Artifact project versions
 
@@ -3166,7 +3226,10 @@ and the selected manifest is a valid authored deck. `can_share`, `can_restore`
 and `can_send_to_agent` are owner capabilities; `can_write` alone never implies
 them. `origin` (`{chat_id,agent_id}` or null) is shown only to the owner.
 Publication returns `{page_id,slug,version,url,actor}` and leaves the shared pin
-unchanged. It does not retry a conflicting candidate.
+unchanged. It does not retry a conflicting candidate. When `entrypoint` is
+`app.json`, the file is checked first: `400` with `code: "app_invalid"` lists
+what is wrong under `problems` (`{path,message}`), and a saved version may add
+`warnings` of the same shape.
 **Statuses:** 200 success; 400 invalid request or version; 401 invalid credential;
 403 missing current authority; 404 disabled, missing or inaccessible content;
 409 stale publication base (`code: "artifact_version_conflict"`); 413
@@ -3202,7 +3265,32 @@ pin and cannot comment or mutate.
 | --- | --- | --- |
 | GET | `/api/v1/pages/{slug}/artifact/comments` | No body; optional `?version=N`. Returns the same authorized, pinned `ArtifactProjectSnapshot`, including comments. |
 | POST | `/api/v1/pages/{slug}/artifact/restore` | `{base_version,version}` → a new latest version receipt; retained history and the shared pin remain. |
-| POST | `/api/v1/pages/{slug}/artifact/share` | `{base_version,version}` → `{shared_version,url}`. Page grants remain required. |
+| POST | `/api/v1/pages/{slug}/artifact/share` | `{base_version,version}` → `{shared_version,url}`. Page grants remain required. `409 app_files_missing` when the version is an App made of blocks and shows files that are not attached to it; they are listed under `missing`. |
+| GET | `/api/v1/pages/{slug}/artifact/address` | No body → `{name,url,earlier}`. Only for who may share. |
+| PUT | `/api/v1/pages/{slug}/artifact/address` | `{name,reassign?}` → `{name,url,earlier}`. `409 artifact_address_taken` with a free `suggestion`; `409 artifact_address_reassign` for a workspace owner or admin when another artifact of the workspace had the name; `429 artifact_address_tries` after too many tries. |
+| DELETE | `/api/v1/pages/{slug}/artifact/address` | No body → `{name,url,earlier}`, all empty. |
+| GET | `/api/v1/pages/{slug}/artifact/client-release` | Get client release. See [client links](/api-reference/artifacts#client-links). |
+| PUT | `/api/v1/pages/{slug}/artifact/client-release` | Approve client release. See [client links](/api-reference/artifacts#client-links). |
+| POST | `/api/v1/pages/{slug}/artifact/client-preview` | Preview App as client. See [client links](/api-reference/artifacts#client-links). |
+| GET | `/api/v1/pages/{slug}/artifact/client-preview/files/{sha256}` | Get file of client preview. See [client links](/api-reference/artifacts#client-links). |
+| GET | `/api/v1/pages/{slug}/artifact/public-link` | Get public link. See [public link](/api-reference/artifacts#public-link). |
+| PUT | `/api/v1/pages/{slug}/artifact/public-link` | Turn on public link. See [public link](/api-reference/artifacts#public-link). |
+| DELETE | `/api/v1/pages/{slug}/artifact/public-link` | Turn off public link. See [public link](/api-reference/artifacts#public-link). |
+| GET | `/api/v1/pages/{slug}/artifact/client-links` | List clients. See [client links](/api-reference/artifacts#client-links). |
+| POST | `/api/v1/pages/{slug}/artifact/client-links` | Create client links. See [client links](/api-reference/artifacts#client-links). |
+| PATCH | `/api/v1/pages/{slug}/artifact/client-links/{client}` | Update client. See [client links](/api-reference/artifacts#client-links). |
+| DELETE | `/api/v1/pages/{slug}/artifact/client-links/{client}` | Revoke client link. See [client links](/api-reference/artifacts#client-links). |
+| POST | `/api/v1/pages/{slug}/artifact/client-links/{client}/renew` | Renew client link. See [client links](/api-reference/artifacts#client-links). |
+| DELETE | `/api/v1/pages/{slug}/artifact/client-links/{client}/data` | Erase client. See [client links](/api-reference/artifacts#client-links). |
+| GET | `/api/v1/pages/{slug}/artifact/client-links/{client}/messages` | List messages with client. See [client links](/api-reference/artifacts#client-links). |
+| POST | `/api/v1/pages/{slug}/artifact/client-links/{client}/messages` | Send message to client. See [client links](/api-reference/artifacts#client-links). |
+| GET | `/api/v1/pages/{slug}/artifact/answers` | List sent answers. See [client links](/api-reference/artifacts#client-links). |
+| GET | `/api/v1/pages/{slug}/artifact/answers/{form}` | Get own answers. See [client links](/api-reference/artifacts#client-links). |
+| PUT | `/api/v1/pages/{slug}/artifact/answers/{form}` | Save own draft. See [client links](/api-reference/artifacts#client-links). |
+| POST | `/api/v1/pages/{slug}/artifact/answers/{form}` | Send own answers. See [client links](/api-reference/artifacts#client-links). |
+| GET | `/api/v1/pages/{slug}/artifact/content-access` | No body → `{can_allow,agents,ended}`: agents that may add entries to the App and permissions that ended, with the `reason`. App owner, workspace owner or admin. |
+| PUT | `/api/v1/pages/{slug}/artifact/content-access` | `{agent_id}` → the same list. Only the App's owner in a signed-in session: `403 content_needs_session` for an API token, `403 content_policy`, `409 content_no_place`. |
+| DELETE | `/api/v1/pages/{slug}/artifact/content-access` | `?agent_id=` → the same list. Ends the permission for good; what the agent added stays. |
 | GET | `/api/v1/pages/{slug}/artifact/library` | No body → `{published_version,published_by,published_at,can_publish}`. Library read authority. |
 | POST | `/api/v1/pages/{slug}/artifact/library/publish` | `{version}` → the publication. Library owner only (`403` for editors, readers, admins and agent runs); the version needs a `design-system.json` object of at most 32 KiB. |
 | GET | `/api/v1/pages/{slug}/artifact/library-pin` | No body → the pinned copy with a `tokens` JSON object and `files` metadata. `sha256` covers stored source bytes, whose whitespace and escaping may differ from the response. Consumer read authority only; the Library is not read. A copy whose SHA-256 no longer matches returns `409 artifact_library_pin_corrupt`. |
@@ -3465,15 +3553,30 @@ Select the workspace with `workspace_id`; `{slug}` also accepts `@page_id`.
 | Method | Route | Request / result |
 | --- | --- | --- |
 | GET | `/api/v1/pages/{slug}/artifact/data` | Required `version` query; returns `{code_version,collections}` for initialized collections declared by that code manifest. |
-| GET | `/api/v1/pages/{slug}/artifact/data/{collection}` | Required `version` query; returns `{collection,code_version,documents}`. |
+| GET | `/api/v1/pages/{slug}/artifact/data/{collection}` | Required `version` query; returns `{collection,code_version,documents,can_show_photos?,has_clients?}`. `has_clients` is `true` for people who may change the App when somebody outside the workspace can open it now. A document with photos has `photos:[{alt,media_type,large:{sha256,width,height},small:{sha256,width,height}}]`, and `photos_shown` while the App has a client. A document that an agent wrote after it had read what clients wrote has `photos_shown` too, also without photos. `older_waiting:true`, for the owner only, marks a document that clients have not seen since before the server kept why. `earlier_shown:true` says that clients see the document as it was approved last. `waiting_set:{digest,waiting,hidden,earlier_shown,refresh?}`, for the owner only, is there while the data of a chart waits as a whole. |
 | POST | `/api/v1/pages/{slug}/artifact/data/{collection}` | `{base_version,run_id?,documents:[{id,ifVersion,value}]}`; returns the changed documents with their new versions. |
+| GET | `/api/v1/pages/{slug}/artifact/data/{collection}/{document}/photos/{sha256}` | Required `version` query; returns the bytes of one copy. The digest must be in the document's current `photos`, otherwise `404`. |
+| POST | `/api/v1/pages/{slug}/artifact/data/{collection}/{document}/photos/add` | `multipart/form-data` with `change` (`{version,alt?}`, the latest code version) and one `file` → the document with its next version. The same file again returns `200` and changes nothing. `409 entry_photos_full`, `409 entry_photos_not_shown` when no card of the collection has `"photos": true`, `413 app_full`, `422 photo_…`, `503 photo_busy` with `Retry-After`. |
+| DELETE | `/api/v1/pages/{slug}/artifact/data/{collection}/{document}/photos/{sha256}` | Required `row_version` query, the document's version as the caller saw it → the document with its next version. |
+| POST | `/api/v1/pages/{slug}/artifact/data/{collection}/{document}/photos/show` | `{version,shown?}`, the document's version as the owner saw it → the document. `shown:false` hides it again. `409` when it changed since. Only the App's owner in a signed-in session: `403 content_needs_session` for an API token. |
+| POST | `/api/v1/pages/{slug}/artifact/data/{collection}/show` | `{digest,shown}` → `{shown}`. Shows all rows of a chart that wait, as `waiting_set.digest` names them, or hides all of them. `409` when the data changed since or is being refreshed (`artifact_data_refreshing`). Only the App's owner in a signed-in session. |
+| GET | `/api/v1/pages/{slug}/artifact/proposals` | Required `version` query; returns `{can_decide,proposals:[{id,collection,document,kind,value?,photo?,proposed_at,stale,can_accept,can_show,no_place?}]}` for the owner, and for others what came from their own messages. Signed-in session only. |
+| GET | `/api/v1/pages/{slug}/artifact/proposals/{proposal}/photos/{sha256}` | Required `version` query; returns the bytes of one copy of the photo that waits. |
+| POST | `/api/v1/pages/{slug}/artifact/proposals/{proposal}` | `{decision}`, one of `accept`, `show` and `discard` → `{decided:true}`. Only the App's owner in a signed-in session. `409` with `proposal_shows_more`, `proposal_hides`, `proposal_no_clients`, `proposal_no_place` or `proposal_stale`. |
+| DELETE | `/api/v1/pages/{slug}/artifact/data/{collection}/{document}` | Required `version` (latest) and `if_version` (stored version of the document) queries; returns `{deleted:true}`. |
+| POST | `/api/v1/pages/{slug}/artifact/forms/{form}` | `{version,key,values}`; adds one row for a `form` block of `app.json`; returns `{id,repeated}`. |
+| PUT | `/api/v1/pages/{slug}/artifact/tasks/{block}/{task}` | `{version,done}`; marks one task of a `tasks` block of `app.json`; returns `{done,changed}`. |
 
 A project code manifest declares up to 32 unique collections with
 `dashboard.json`: `{"schema_version":1,"collections":["sales"]}`. Collection and
 document IDs are 1–128 ASCII letters, digits, `_` or `-`, starting with a letter
 or digit. `value` is a JSON object. Each document response includes `id`,
 `version`, `value`, `updated_at`, `source_label` and `source_kind`; private
-account and run IDs are omitted for every reader, including owners.
+account and run IDs are omitted for every reader, including owners. An entry of
+a form with `"author": true` also has `author` as `{name,kind}` in a read, with
+kind `member` or `agent`: the current name of whoever wrote it last. The form
+tells the sender so. The name is not stored in the entry, and it is absent once
+the person is erased.
 
 **Authority:** reads require current Page read access and `pages:read` scope.
 Owners may select retained code versions, people with Edit the latest version or
@@ -3503,10 +3606,35 @@ values are carried without conversion through floating point.
 undeclared collection; 409 stale document/code base or shared pin; 413 byte/count
 limit; 500 internal failure; 503 durable transaction unavailable. Existing data
 is retained after a rejection. A collection is created by its first successful
-batch; there is no delete operation.
+batch.
 
-CLI commands are `crewship page artifact data collections`, `data get` and
-`data batch`. Original-run MCP tools are `artifact_data_collections`,
+**Deleting:** the owner or a human with Edit deletes one document for good; an
+agent run cannot. While a producer run of the collection is running the answer
+is `409 artifact_data_refreshing`. The audit entry names the document, not its
+content.
+
+**Forms:** the owner or a human with Edit sends a form; an agent run cannot.
+`version` is the shared or the latest version, and its `app.json` decides the
+fields, their kinds and limits. The server adds `sent_at` and the author. `key`
+has 16 to 64 letters, digits, `_` or `-`; the same key and answers are saved
+once and then answer `repeated:true`. After the row is deleted, the same request
+adds it again. `400 form_invalid` lists every problem in
+`problems` as `{field,code,message,limit?}` and saves nothing. `409 form_changed`
+means the version is neither shared nor latest, `429 form_limit` that one person
+sent more than 10 at once or 60 in an hour. A request over
+256 KiB answers `413 form_too_long`.
+
+**Tasks:** a `tasks` block lists the rows of its source collection. Whether a
+task is done is the row `{"done":true}` of the same ID in the block's `done`
+collection, so replacing the list keeps what was ticked. The owner or a human
+with Edit sets it here; an agent run writes the `done` collection with a data
+batch. The request names the wanted state, so repeating it changes nothing and
+answers `changed:false`. `404` means there is no such block or task, `409
+task_changed` that the version is neither shared nor latest, `429 task_limit`
+that one person made more than 60 changes at once or 600 in an hour.
+
+CLI commands are `crewship page artifact data collections`, `data get`,
+`data batch`, `data delete`, `crewship page artifact form send` and `crewship page artifact task set`. Original-run MCP tools are `artifact_data_collections`,
 `artifact_data_read` and `artifact_data_batch`.
 
 ### Dashboard producer runs
@@ -3528,7 +3656,8 @@ the request cannot supply them, and responses project them as `started_by`
 and `finished_by` (`You`, `Contributor`, `Agent` or `Former contributor`).
 
 **Data generation:** a collection's generation is the sum of its document
-versions. Documents are never deleted, so it only grows. The batch route
+versions. It only grows while a run is running, because no document can be
+deleted then; deleting one later lowers it. The batch route
 returns it as `generation`, and a run records it as `start_generation`. A
 success must name as `data_generation` the current generation returned by
 the producer's last batch linked by `run_id`. Both linked writes and success

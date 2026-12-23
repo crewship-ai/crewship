@@ -126,6 +126,9 @@ func (r *Router) registerCraftNativeRoutes() {
 		m.recalculations = d.recalculations
 	}
 	d.previews = newContentPreviews(r.db, r.logger)
+	if r.pages != nil {
+		r.pages.drawings = newArtifactDrawings(r.pages, d.cadEngine)
+	}
 	d.requireWordCompatibility = r.craftNativeHTTPConfig.RequireWordCompatibility
 	for _, p := range r.craftNativeHTTPConfig.RetainedWordProfiles {
 		if p.Application != "wordcraft" || !p.Bundled || p.CompatEditors != "" {
@@ -152,6 +155,10 @@ func (r *Router) registerCraftNativeRoutes() {
 	// message of the caller's chat, and the reason when not. Advice only.
 	// openapi: responses 200,400,401,403,503
 	r.mux.Handle("GET /api/v1/pages/{slug}/craft/agent-access", authed(wsCtx(r.providerAccountPolicy(http.HandlerFunc(m.agentAccess)))))
+	// The owner turns the edits of a document this chat's agent created off or
+	// on; an agent run is refused.
+	// openapi: responses 200,400,401,403,404
+	r.authedMut("PUT", "/api/v1/pages/{slug}/craft/agent-access", roleSelf, m.setAgentAccess)
 	// The artifacts a person attached to the messages of a chat they may read,
 	// each shown only while they may see it. Read-only, metadata only.
 	// openapi: responses 200,400,401,403,404,503

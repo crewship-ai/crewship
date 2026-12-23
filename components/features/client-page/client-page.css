@@ -1,0 +1,30 @@
+/* The page around a client's App. Small on purpose: it is all a phone loads before the App itself. */
+:root {
+  color-scheme: light dark;
+  --client-ground: #ffffff; --client-text: #12151c; --client-soft: #4b5363; --client-line: #8a909c; --client-edge: #e2e4e9; --client-problem: #b9241a;
+  font: 100%/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; -webkit-text-size-adjust: 100%;
+}
+@media (prefers-color-scheme: dark) {
+  :root { --client-ground: #101116; --client-text: #eceef2; --client-soft: #a9afba; --client-line: #6d7480; --client-edge: #2d313a; --client-problem: #f58075; }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--client-ground); color: var(--client-text); }
+:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
+h1:focus { outline: none; }
+
+.client-screen {
+  display: flex; min-height: 100dvh; max-width: 24rem; margin: 0 auto; flex-direction: column; justify-content: center; gap: 1rem;
+  padding: max(1.5rem, env(safe-area-inset-top)) max(1.5rem, env(safe-area-inset-right)) max(1.5rem, env(safe-area-inset-bottom)) max(1.5rem, env(safe-area-inset-left));
+}
+.client-screen h1 { margin: 0; font-size: 1.5rem; line-height: 1.25; text-wrap: balance; }
+.client-screen p { margin: 0; color: var(--client-soft); }
+.client-screen form { display: grid; gap: 0.75rem; }
+.client-screen label { font-weight: 600; }
+/* 16 px keeps an iPhone from zooming into the field. */
+.client-screen input { min-height: 48px; width: 100%; border: 1px solid var(--client-line); border-radius: 10px; background: transparent; padding: 0 0.875rem; color: inherit; font: inherit; font-size: max(1rem, 16px); }
+.client-screen input[aria-invalid] { border-color: var(--client-problem); }
+.client-button { min-height: 48px; border: 0; border-radius: 10px; background: var(--client-text); padding: 0 1.25rem; color: var(--client-ground); font: inherit; font-weight: 600; cursor: pointer; }
+.client-button[aria-disabled="true"] { opacity: 0.6; cursor: default; }
+.client-screen .client-problem, .client-problem { color: var(--client-problem); }
+.client-problem:empty { display: none; }
+textarea[readonly] { width: 100%; border: 1px solid var(--client-line); border-radius: 10px; background: transparent; padding: 0.75rem; color: inherit; font: inherit; font-size: max(1rem, 16px); }

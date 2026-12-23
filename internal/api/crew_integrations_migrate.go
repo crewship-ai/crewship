@@ -55,8 +55,10 @@ func parseMCPConfigBlob(mcpJSON string) ([]parsedMCPServer, error) {
 
 	servers := make([]parsedMCPServer, 0, len(config.MCPServers))
 	for name, srv := range config.MCPServers {
+		// Only known transports get here (mcpTablesCanHold).
+		declared := firstNonEmptyOf(srv.Transport, srv.Type)
 		transport := "stdio"
-		if srv.Transport == "streamable-http" || srv.Type == "http" || (srv.Command == "" && srv.URL != "") {
+		if declared == "http" || declared == "streamable-http" || (srv.Command == "" && srv.URL != "") {
 			transport = "streamable-http"
 		}
 
@@ -152,52 +154,30 @@ func verifyAllServersExist(ctx context.Context, tx *sql.Tx, crewID string, serve
 }
 
 // MigrateJSONBlobToCrewServers converts a crew's mcp_config_json blob into
-// individual crew_mcp_servers rows.  It is idempotent (INSERT OR IGNORE) and
-// clears the blob after successful migration.
+// individual crew_mcp_servers rows and removes them from the blob. It is
+// idempotent. Servers the table cannot hold, or whose name is taken, stay in
+// the blob (planMCPConversion).
 
 func MigrateJSONBlobToCrewServers(ctx context.Context, db *sql.DB, logger *slog.Logger, crewID, workspaceID, mcpJSON string) error {
-	servers, err := parseMCPConfigBlob(mcpJSON)
-	if err != nil || len(servers) == 0 {
-		return err
-	}
-
-	tx, err := db.BeginTx(ctx, nil)
-	if err != nil {
-		return fmt.Errorf("begin tx: %w", err)
-	}
-	defer tx.Rollback()
-
-	if err := insertCrewMCPServersFromBlob(ctx, tx, crewID, accessAll, servers); err != nil {
-		return err
-	}
-
-	// Clear the JSON blob only if all configured server names exist in the table.
-	allExist, err := verifyAllServersExist(ctx, tx, crewID, servers)
-	if err != nil {
-		return fmt.Errorf("count matching crew servers: %w", err)
-	}
-	if allExist {
-		if _, err := tx.ExecContext(ctx, `UPDATE crews SET mcp_config_json = NULL WHERE id = ?`, crewID); err != nil {
-			return fmt.Errorf("clear mcp_config_json: %w", err)
-		}
-	}
-
-	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("commit migration: %w", err)
-	}
-
-	logger.Info("migrated crew MCP config from JSON blob to tables", "crew_id", crewID, "servers", len(servers))
-	return nil
+	return convertMCPConfig(ctx, db, logger, mcpConfigOwner{workspaceID: workspaceID, crewID: crewID}, mcpJSON)
 }
 
 // MigrateJSONBlobToAgentServers converts an agent's mcp_config_json blob into
 // crew_mcp_servers rows (owned by the agent's crew) plus agent_mcp_bindings
-// that link the agent to each server.  It is idempotent and clears the blob
-// after successful migration.
+// that link the agent to each server, under the same rules.
 
 func MigrateJSONBlobToAgentServers(ctx context.Context, db *sql.DB, logger *slog.Logger, agentID, crewID, workspaceID, mcpJSON string) error {
-	servers, err := parseMCPConfigBlob(mcpJSON)
-	if err != nil || len(servers) == 0 {
+	return convertMCPConfig(ctx, db, logger, mcpConfigOwner{workspaceID: workspaceID, crewID: crewID, agentID: agentID}, mcpJSON)
+}
+
+func convertMCPConfig(ctx context.Context, db *sql.DB, logger *slog.Logger, owner mcpConfigOwner, mcpJSON string) error {
+	doc, err := readMCPConfigDoc(mcpJSON)
+	if err != nil {
+		return err
+	}
+	// Most configs left are the ones that stay: find that out without a write
+	// transaction.
+	if convert, _, err := planMCPConversion(ctx, db, owner, doc); err != nil || len(convert.MCPServers) == 0 {
 		return err
 	}
 
@@ -206,46 +186,49 @@ func MigrateJSONBlobToAgentServers(ctx context.Context, db *sql.DB, logger *slog
 		return fmt.Errorf("begin tx: %w", err)
 	}
 	defer tx.Rollback()
-
-	if err := insertCrewMCPServersFromBlob(ctx, tx, crewID, accessBoundOnly, servers); err != nil {
+	convert, keep, err := planMCPConversion(ctx, tx, owner, doc)
+	if err != nil {
+		return err
+	}
+	servers, err := parseMCPConfigBlob(convert.String())
+	if err != nil || len(servers) == 0 {
 		return err
 	}
 
-	// Resolve actual server IDs and create agent bindings.
-	now := time.Now().UTC().Format(time.RFC3339)
-	for _, srv := range servers {
-		var resolvedServerID string
-		if err := tx.QueryRowContext(ctx,
-			`SELECT id FROM crew_mcp_servers WHERE crew_id = ? AND name = ?`,
-			crewID, srv.name).Scan(&resolvedServerID); err != nil {
-			return fmt.Errorf("resolve crew server id %q: %w", srv.name, err)
-		}
-
-		bindingID := generateCUID()
-		if _, err := tx.ExecContext(ctx, `
-			INSERT OR IGNORE INTO agent_mcp_bindings
-				(id, agent_id, mcp_server_id, mcp_server_scope, enabled, created_at)
-			VALUES (?, ?, ?, 'crew', 1, ?)`,
-			bindingID, agentID, resolvedServerID, now); err != nil {
-			return fmt.Errorf("insert agent binding for server %q: %w", srv.name, err)
+	table, id, access := "crews", owner.crewID, accessAll
+	if owner.agentID != "" {
+		table, id, access = "agents", owner.agentID, accessBoundOnly
+	}
+	if err := insertCrewMCPServersFromBlob(ctx, tx, owner.crewID, access, servers); err != nil {
+		return err
+	}
+	if owner.agentID != "" {
+		now := time.Now().UTC().Format(time.RFC3339)
+		for _, srv := range servers {
+			if _, err := tx.ExecContext(ctx, `
+				INSERT OR IGNORE INTO agent_mcp_bindings
+					(id, agent_id, mcp_server_id, mcp_server_scope, enabled, created_at)
+				SELECT ?, ?, id, 'crew', 1, ? FROM crew_mcp_servers WHERE crew_id = ? AND name = ?`,
+				generateCUID(), owner.agentID, now, owner.crewID, srv.name); err != nil {
+				return fmt.Errorf("insert agent binding for server %q: %w", srv.name, err)
+			}
 		}
 	}
 
-	// Clear the JSON blob only if all configured server names exist in crew_mcp_servers.
-	allExist, err := verifyAllServersExist(ctx, tx, crewID, servers)
+	// Leave only the unconverted entries, and only if every converted server
+	// exists in the table and nobody wrote a new config since.
+	allExist, err := verifyAllServersExist(ctx, tx, owner.crewID, servers)
 	if err != nil {
-		return fmt.Errorf("count matching crew servers for agent: %w", err)
+		return fmt.Errorf("count matching crew servers: %w", err)
 	}
 	if allExist {
-		if _, err := tx.ExecContext(ctx, `UPDATE agents SET mcp_config_json = NULL WHERE id = ?`, agentID); err != nil {
-			return fmt.Errorf("clear agent mcp_config_json: %w", err)
+		if _, err := tx.ExecContext(ctx, `UPDATE `+table+` SET mcp_config_json = NULLIF(?, '') WHERE id = ? AND mcp_config_json = ?`, keep.String(), id, mcpJSON); err != nil {
+			return fmt.Errorf("clear mcp_config_json: %w", err)
 		}
 	}
-
 	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("commit agent migration: %w", err)
+		return fmt.Errorf("commit migration: %w", err)
 	}
-
-	logger.Info("migrated agent MCP config from JSON blob to tables", "agent_id", agentID, "crew_id", crewID, "servers", len(servers))
+	logger.Info("migrated MCP config from JSON blob to tables", "crew_id", owner.crewID, "agent_id", owner.agentID, "servers", len(servers), "kept_as_json", len(keep.MCPServers))
 	return nil
 }

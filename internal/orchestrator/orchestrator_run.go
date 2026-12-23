@@ -131,6 +131,7 @@ func (o *Orchestrator) RunAgentForAssignment(ctx context.Context, req AgentRunRe
 	// agent's reply and render as one confused turn. The delegation surfaces
 	// (peer_query_running / assignment events) are how those runs are reported.
 	req.SuppressSessionStream = true
+	req.RecordToolSpans = true
 	return o.RunAgent(ctx, req, handler)
 }
 
@@ -2419,6 +2420,8 @@ func (o *Orchestrator) preparePreflightDirs(ctx context.Context, req AgentRunReq
 	if mcpAdapter.SupportsMCP() {
 		o.reportMCPLaunchDiagnostics(ctx, req)
 		o.reportStdioMCPCredentialFindings(ctx, req)
+		o.reportUndeliveredMCPBindings(ctx, req)
+		o.reportMCPConfigNotices(ctx, req)
 		if err := mcpAdapter.WriteMCPConfig(ctx, batch, req.ContainerID, req, workDir, o.loggerForRun(req)); err != nil {
 			if hasMCP {
 				o.failRun(ctx, req, runID, "error")

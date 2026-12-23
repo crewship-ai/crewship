@@ -1,0 +1,429 @@
+{
+  "schema_version": 1,
+  "lang": "en",
+  "logo": {
+    "file": "brand/crewship.png",
+    "alt": "Crewship"
+  },
+  "title": "Meet Crewship",
+  "theme": {
+    "style": "crewship",
+    "accent": "#1B75FE"
+  },
+  "screens": [
+    {
+      "id": "tour",
+      "title": "Tour",
+      "blocks": [
+        {
+          "id": "cover",
+          "type": "hero",
+          "title": "Build a team of AI agents. Keep what they learn.",
+          "subtitle": "People and agents work together in Crewship, on a server you run yourself.",
+          "image": {
+            "file": "pictures/ship.jpg",
+            "alt": "A sailing ship heads for a green island with a lighthouse"
+          }
+        },
+        {
+          "id": "story",
+          "type": "heading",
+          "level": 2,
+          "text": "How one Friday report becomes a routine"
+        },
+        {
+          "id": "story-text",
+          "type": "text",
+          "content": [
+            {
+              "paragraph": "Somebody writes the same report every Friday. Follow it through Crewship, from the first question to a page the whole team can open."
+            }
+          ]
+        },
+        {
+          "id": "steps-1",
+          "type": "columns",
+          "columns": [
+            {
+              "width": 1,
+              "blocks": [
+                {
+                  "id": "ask-picture",
+                  "type": "gallery",
+                  "images": [
+                    {
+                      "file": "pictures/ask.jpg",
+                      "alt": "A chat: Draft the Friday report from these numbers. Casey answers that the draft is ready."
+                    }
+                  ]
+                },
+                {
+                  "id": "ask-step",
+                  "type": "section",
+                  "title": "Ask",
+                  "blocks": [
+                    {
+                      "id": "ask-text",
+                      "type": "text",
+                      "content": [
+                        {
+                          "paragraph": "Write to your agent in chat and give it the file. It works in its crew's Linux workspace with your files and tools."
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "width": 1,
+              "blocks": [
+                {
+                  "id": "remember-picture",
+                  "type": "gallery",
+                  "images": [
+                    {
+                      "file": "pictures/remember.jpg",
+                      "alt": "A memory file with four notes on how to write the Friday report"
+                    }
+                  ]
+                },
+                {
+                  "id": "remember-step",
+                  "type": "section",
+                  "title": "Remember",
+                  "blocks": [
+                    {
+                      "id": "remember-text",
+                      "type": "text",
+                      "content": [
+                        {
+                          "paragraph": "With memory on, the agent keeps your format and decisions as plain text on your server."
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "width": 1,
+              "blocks": [
+                {
+                  "id": "repeat-picture",
+                  "type": "gallery",
+                  "images": [
+                    {
+                      "file": "pictures/repeat.jpg",
+                      "alt": "A week with the Friday report planned for Friday"
+                    }
+                  ]
+                },
+                {
+                  "id": "repeat-step",
+                  "type": "section",
+                  "title": "Repeat",
+                  "blocks": [
+                    {
+                      "id": "repeat-text",
+                      "type": "text",
+                      "content": [
+                        {
+                          "paragraph": "Make it a routine. It starts every Friday at 3 PM and leaves a record of each run."
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": "steps-2",
+          "type": "columns",
+          "columns": [
+            {
+              "width": 1,
+              "blocks": [
+                {
+                  "id": "own-picture",
+                  "type": "gallery",
+                  "images": [
+                    {
+                      "file": "pictures/own.jpg",
+                      "alt": "An issue owned by Eva, with the agent Casey doing the work"
+                    }
+                  ]
+                },
+                {
+                  "id": "own-step",
+                  "type": "section",
+                  "title": "Own",
+                  "blocks": [
+                    {
+                      "id": "own-text",
+                      "type": "text",
+                      "content": [
+                        {
+                          "paragraph": "The report becomes an issue with a person and an agent on it, so nobody asks whose job it is."
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "width": 1,
+              "blocks": [
+                {
+                  "id": "check-picture",
+                  "type": "gallery",
+                  "images": [
+                    {
+                      "file": "pictures/check.jpg",
+                      "alt": "A request to approve the Friday report, with the buttons Approve and Reject"
+                    }
+                  ]
+                },
+                {
+                  "id": "check-step",
+                  "type": "section",
+                  "title": "Check",
+                  "blocks": [
+                    {
+                      "id": "check-text",
+                      "type": "text",
+                      "content": [
+                        {
+                          "paragraph": "The routine stops and waits. The report goes out only after a manager or admin approves it."
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "width": 1,
+              "blocks": [
+                {
+                  "id": "share-picture",
+                  "type": "gallery",
+                  "images": [
+                    {
+                      "file": "pictures/share.jpg",
+                      "alt": "The Artifacts library with an App, a sheet, a document and a PDF"
+                    }
+                  ]
+                },
+                {
+                  "id": "share-step",
+                  "type": "section",
+                  "title": "Share",
+                  "blocks": [
+                    {
+                      "id": "share-text",
+                      "type": "text",
+                      "content": [
+                        {
+                          "paragraph": "Save the finished work in Artifacts, next to your Apps, documents, sheets and drawings."
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "inside",
+      "title": "What is inside",
+      "blocks": [
+        {
+          "id": "inside-head",
+          "type": "heading",
+          "level": 1,
+          "text": "What is inside"
+        },
+        {
+          "id": "inside-text",
+          "type": "text",
+          "content": [
+            {
+              "paragraph": "Crewship is an open beta. Parts marked beta work, but may still change."
+            }
+          ]
+        },
+        {
+          "id": "inside-columns",
+          "type": "columns",
+          "columns": [
+            {
+              "width": 1,
+              "blocks": [
+                {
+                  "id": "work",
+                  "type": "section",
+                  "title": "Your workspace",
+                  "blocks": [
+                    {
+                      "id": "work-list",
+                      "type": "text",
+                      "content": [
+                        {
+                          "list": [
+                            "Chat: conversations with your agents that you can pick up later",
+                            "Inbox: messages, mentions and decisions that wait for you",
+                            "Issues: projects and tasks shared by people and agents",
+                            "Routines: work on a schedule, from a webhook or from chat",
+                            "Activity: what your agents are doing and why",
+                            "Artifacts (beta): Apps, documents, sheets and drawings"
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "width": 1,
+              "blocks": [
+                {
+                  "id": "team",
+                  "type": "section",
+                  "title": "Your AI team",
+                  "blocks": [
+                    {
+                      "id": "team-list",
+                      "type": "text",
+                      "content": [
+                        {
+                          "list": [
+                            "Agents: each with its own role, instructions and tools",
+                            "Crews: a lead plans the work and gives it to specialists",
+                            "Memory: kept per agent or shared by a crew",
+                            "Skills: playbooks that teach agents how you work",
+                            "Models: Claude Code, with Codex CLI and OpenCode as experimental options"
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "width": 1,
+              "blocks": [
+                {
+                  "id": "control",
+                  "type": "section",
+                  "title": "Your control",
+                  "blocks": [
+                    {
+                      "id": "control-list",
+                      "type": "text",
+                      "content": [
+                        {
+                          "list": [
+                            "Your server: the database, files and backups stay with you",
+                            "Roles: from Owner to Viewer, checked on every request",
+                            "Approvals (beta): a person decides before work goes on",
+                            "Vault (beta): keys and passwords stored encrypted",
+                            "Audit journal: a signed record of what agents did"
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": "note",
+          "type": "section",
+          "title": "Good to know",
+          "blocks": [
+            {
+              "id": "note-text",
+              "type": "text",
+              "content": [
+                {
+                  "paragraph": "The models and tools you connect receive the prompts and files that an agent sends them. Agents in one crew share a workspace and can read each other's files, so put together only agents you would trust with the same secrets."
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "start",
+      "title": "Your first week",
+      "blocks": [
+        {
+          "id": "start-head",
+          "type": "heading",
+          "level": 1,
+          "text": "Your first week"
+        },
+        {
+          "id": "start-text",
+          "type": "text",
+          "content": [
+            {
+              "paragraph": "One small step a day. Tick it off when it is done."
+            }
+          ]
+        },
+        {
+          "id": "days",
+          "type": "tasks",
+          "title": "Monday to Friday",
+          "source": {
+            "collection": "steps",
+            "sort": "order",
+            "limit": 10
+          },
+          "fields": {
+            "title": "task",
+            "note": "note"
+          },
+          "done": "steps-done"
+        },
+        {
+          "id": "look",
+          "type": "section",
+          "title": "More to open in Artifacts",
+          "blocks": [
+            {
+              "id": "look-text",
+              "type": "text",
+              "content": [
+                {
+                  "list": [
+                    "Crew at work: a week of a team on one page, with charts",
+                    "Harbour office: a page for one client, with a 3D model and a drawing",
+                    "Crew cost plan: a sheet that calculates as you type",
+                    "Your first week with Crewship: the longer guide, in Word"
+                  ]
+                },
+                {
+                  "paragraph": "A page like Harbour office starts as a request in chat: an agent builds it, its owner checks it, approves it and shares it with the client."
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

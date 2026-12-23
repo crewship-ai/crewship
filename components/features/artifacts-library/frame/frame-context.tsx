@@ -41,14 +41,16 @@ interface FrameContextValue {
   /** Opens the drawer on a tab, or closes it with null. */
   openDrawer: (tab: string | null) => void
   drawerTab: string | null
+  /** Opens the Share dialog of the header; missing when this person may not share. */
+  share?: () => void
 }
 
 export const FrameContext = React.createContext<FrameContextValue | null>(null)
 
 /** The open artifact's frame, for a body that needs its layout or drawer. Null outside a frame. */
-export function useArtifactFrame(): Pick<FrameContextValue, "layout" | "headerRoom" | "openDrawer" | "drawerTab"> | null {
+export function useArtifactFrame(): Pick<FrameContextValue, "layout" | "headerRoom" | "openDrawer" | "drawerTab" | "share"> | null {
   const frame = React.useContext(FrameContext)
-  return frame ? { layout: frame.layout, headerRoom: frame.headerRoom, openDrawer: frame.openDrawer, drawerTab: frame.drawerTab } : null
+  return frame ? { layout: frame.layout, headerRoom: frame.headerRoom, openDrawer: frame.openDrawer, drawerTab: frame.drawerTab, share: frame.share } : null
 }
 
 /** A body's control in the frame's one header row. A narrow row has no room for it (`headerRoom`): offer the same through `useFrameMenu`. */

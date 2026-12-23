@@ -605,7 +605,12 @@ func publicViewerHint(r *http.Request) string {
 	if h, _, err := net.SplitHostPort(r.RemoteAddr); err == nil {
 		host = h
 	}
-	ip := net.ParseIP(strings.TrimSpace(host))
+	return networkHint(host)
+}
+
+// networkHint is the network an address belongs to, not the address.
+func networkHint(address string) string {
+	ip := net.ParseIP(strings.TrimSpace(address))
 	if ip == nil {
 		return "an unrecorded address"
 	}
@@ -662,6 +667,8 @@ type pagePublicLimiter struct {
 	burst   int
 	buckets map[string]*pagePublicBucket
 	swept   time.Time
+	// most bounds buckets whose keys visitors can make up; 0 means no bound.
+	most int
 }
 
 type pagePublicBucket struct {
@@ -699,6 +706,9 @@ func (l *pagePublicLimiter) Allow(now time.Time, key string) (bool, time.Duratio
 
 	b, ok := l.buckets[key]
 	if !ok {
+		if l.most > 0 && len(l.buckets) >= l.most {
+			l.evictLocked()
+		}
 		b = &pagePublicBucket{lim: rate.NewLimiter(rate.Limit(float64(perHour)/3600.0), burst), perHour: perHour}
 		l.buckets[key] = b
 	} else if b.perHour != perHour {
@@ -720,6 +730,21 @@ func (l *pagePublicLimiter) Allow(now time.Time, key string) (bool, time.Duratio
 		return false, d
 	}
 	return true, 0
+}
+
+// evictLocked makes room for one bucket. Of a few it drops the one that was
+// asked for the longest ago, so whoever keeps asking mostly keeps their count.
+func (l *pagePublicLimiter) evictLocked() {
+	oldest, looked := "", 0
+	for key, b := range l.buckets {
+		if looked == 0 || b.lastSeen.Before(l.buckets[oldest].lastSeen) {
+			oldest = key
+		}
+		if looked++; looked == 16 {
+			break
+		}
+	}
+	delete(l.buckets, oldest)
 }
 
 func (l *pagePublicLimiter) sweepLocked(now time.Time) {

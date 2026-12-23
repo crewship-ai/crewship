@@ -838,9 +838,8 @@ func (d *CrewDocument) createBody() (map[string]any, error) {
 	if d.Metadata.Description != "" {
 		body["description"] = d.Metadata.Description
 	} else if d.Spec.Description != "" {
-		// Tolerate description in either place; spec.description
-		// wins when both are set (metadata.description is the older
-		// convention). Either way ends up in the same column.
+		// Either place is accepted and ends up in the same column;
+		// metadata.description wins when both are set.
 		body["description"] = d.Spec.Description
 	}
 	if d.Spec.Color != "" {

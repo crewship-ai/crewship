@@ -115,7 +115,7 @@ spec: { crew_slug: ops, prompt: be useful }
 			wantErr: `agent "amy": lookup remote`,
 		},
 		{
-			name: "agent plan fails resolving crew slug remotely",
+			name: "agent in a new crew fails when Codex support cannot be checked",
 			manifest: `
 apiVersion: crewship/v1
 kind: Crew
@@ -125,10 +125,10 @@ spec: { runtime_image: ghcr.io/x/runtime:1 }
 apiVersion: crewship/v1
 kind: Agent
 metadata: { name: Amy, slug: amy }
-spec: { crew_slug: ops, prompt: be useful }
+spec: { crew_slug: ops, prompt: be useful, cli_adapter: CODEX_CLI, tool_profile: CODING }
 `,
-			// Crews list stays empty (stub default), so the agent's
-			// plan-time crew_slug → crew_id resolution comes up empty.
+			// The crew is new, so the agent is put together at apply time;
+			// what can be checked before that still is.
 			routes:  map[string]covRoute{},
 			wantErr: `agent "amy": plan`,
 		},

@@ -31,6 +31,7 @@ if (card !== undefined) return card          // null = consumed, render nothing
 | `propose_memory` (crewship-notify MCP) | **Remember from this chat** `memory-proposal-card.tsx` | `renderV5Card` + its result, only with `ctx.memoryReview` (the person's own private agent chat). `null` while it runs (the working line says "<Agent> is reading this chat for things to remember…"); a failed call stays an activity row. Older proposals show as replaced. Saves through `…/memory-saves`; phone: peek row and bottom sheet. |
 | `craft_sheet_apply`, gridcraft writes, artifact tools | existing `ArtifactToolCard` / `SheetChatCard` | `renderV5Card` delegates. |
 | `craft_call` answered `needs_confirmation` | **Craft confirmation** `../../artifact-context/craft/craft-confirmation-card.tsx` | `renderV5Card` + its result, with `ctx.agentId`. Confirm / Cancel go to `…/craft-confirmations/{id}`; the server lets only the person whose message started the run answer, others see nothing. |
+| `artifact_content_request` answered `asked` | **Add content to a page** `../../artifact-context/content/content-request-card.tsx` | `renderV5Card` + its result, with `ctx.agentId`. Only the request's ID comes from the agent; the texts, the person's own Apps and their lists come from `…/content-requests/{id}`. Others see nothing. |
 
 Anything else returns `undefined` and stays with the turn renderer.
 

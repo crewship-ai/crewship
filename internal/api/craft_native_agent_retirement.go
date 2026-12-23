@@ -28,7 +28,7 @@ type craftNativeAgentStoppedProof struct {
 func (m *craftNativeAgentManager) stoppedProof(ctx context.Context, e *craftNativeAgentEntry) (*craftNativeAgentStoppedProof, error) {
 	m.mu.Lock()
 	rt := m.runtime
-	known := e != nil && e.seal == m.seal && m.runs[e.attempt.runID] == e
+	known := e != nil && e.seal == m.seal && m.registeredLocked(e)
 	m.mu.Unlock()
 	if !known || rt == nil || rt.manager != m {
 		return nil, errCraftNativeAgentDenied

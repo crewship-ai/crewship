@@ -1,8 +1,9 @@
+import type { useDocumentsAvailability } from "@/hooks/use-documents-availability"
 import { apiFetch } from "@/lib/api-fetch"
 import { releaseInitializedLease } from "@/lib/mooring/native-document-client"
 
 /** The Craft application a chat file opens in, and whether the server can open that kind of file in it yet. */
-export type ChatCraftApp = { id: "gridcraft" | "wordcraft" | "pdfcraft" | "cadcraft" | "figcraft"; label: string; opens: boolean }
+export type ChatCraftApp = { id: "gridcraft" | "wordcraft" | "pdfcraft" | "cadcraft" | "figcraft" | "deckcraft"; label: string; opens: boolean }
 
 export function chatCraftApp(name: string): ChatCraftApp | null {
   const ext = name.includes(".") ? name.split(".").pop()!.toLowerCase() : ""
@@ -14,7 +15,25 @@ export function chatCraftApp(name: string): ChatCraftApp | null {
   if (ext === "pdf") return { id: "pdfcraft", label: "PDF", opens: true }
   if (ext === "dxf") return { id: "cadcraft", label: "CAD", opens: true }
   if (ext === "figcraft") return { id: "figcraft", label: "FigCraft", opens: true }
+  if (ext === "pptx") return { id: "deckcraft", label: "Presentation", opens: true }
+  // The old PowerPoint format and files with macros are not opened.
+  if (ext === "ppt" || ext === "pptm") return { id: "deckcraft", label: "Presentation", opens: false }
   return null
+}
+
+/** Files the chat's own document viewer opens; a workbook becomes a Sheet, and a PDF has a full preview already. */
+export function opensAsChatDocument(name: string): boolean {
+  const app = chatCraftApp(name)
+  return Boolean(app?.opens && app.id !== "gridcraft" && app.id !== "pdfcraft")
+}
+
+/** Whether this person's Craft application for the file is turned on and ready, as far as the page can tell before asking. */
+export function craftAppReady(app: ChatCraftApp, availability: ReturnType<typeof useDocumentsAvailability>): boolean | undefined {
+  if (availability.isLoading) return undefined
+  if (availability.isError) return false
+  if (app.id === "gridcraft") return availability.gridcraftWorkbook
+  if (app.id === "wordcraft") return availability.wordcraftNative
+  return availability.craftFiles[app.id] === true
 }
 
 /** Why a chat file shows as a preview instead of in its application, as one quiet line. */

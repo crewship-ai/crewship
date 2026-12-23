@@ -18,6 +18,8 @@ vi.mock("@/components/features/settings/sections/privileged-credentials-card", (
   PrivilegedCredentialsCard: () => <div data-testid="privileged-credentials-card" />,
 }))
 
+vi.mock("@/components/features/settings/sections/client-links-card", () => ({ ClientLinksCard: () => null, PublicLinksCard: () => null }))
+
 const onUpdated = vi.fn()
 
 type SectionProps = ComponentProps<typeof GeneralSection>

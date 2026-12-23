@@ -28,7 +28,7 @@ func pageManagementSchemas(subject map[string]any) (map[string]any, map[string]a
 	response := object(map[string]any{
 		"dry_run": boolean, "page_id": text, "page": text, "pages_version": responseVersion,
 		"before": state, "after": state, "changed": boolean, "review_token": text,
-		"impact": object(map[string]any{"removed_from_default_lists": boolean, "access_changed": boolean, "content_deleted": boolean}, "removed_from_default_lists", "access_changed", "content_deleted"),
+		"impact": object(map[string]any{"removed_from_default_lists": boolean, "access_changed": boolean, "content_deleted": boolean, "client_links": map[string]any{"type": "integer", "minimum": 0, "description": "Links of clients without an account that stop working while the App is archived, or work again when it is restored."}}, "removed_from_default_lists", "access_changed", "content_deleted", "client_links"),
 	}, "dry_run", "page_id", "page", "pages_version", "before", "after", "impact", "changed")
 	folder := object(map[string]any{"id": text, "slug": text, "acl_version": aclVersion}, "id", "slug", "acl_version")
 	snapshot := object(map[string]any{"subjects": array(subject), "withheld": boolean}, "subjects", "withheld")
@@ -68,4 +68,32 @@ func pageReturnPrivateSchema(subject map[string]any) map[string]any {
 	}, "dry_run", "page_id", "page", "kind", "pages_version", "from_folder", "before", "after", "changes", "removed_grants", "revoked_public_links", "revoked_mandates", "released_edit_leases", "reshare", "notice", "changed")
 	out["description"] = "Same Page ID afterwards. Grants are deleted (recorded as retired issuances) and public links revoked, so a later share starts from nothing. Only workbooks and HTML artifact projects can be returned, because only they can be shared again (reshare names how); Docs, native Word and Sheet are refused with 409 reason no_reshare_path (#5617). Workspace OWNER and ADMIN keep the audited read."
 	return out
+}
+
+func pageArchiveDeleteSchema() DomainSchema {
+	boolean := map[string]any{"type": "boolean"}
+	version := map[string]any{"type": "integer", "minimum": 0}
+	only := func(field string) map[string]any {
+		return map[string]any{field: map[string]any{"type": "boolean", "enum": []bool{true}}}
+	}
+	response := map[string]any{"type": "object", "additionalProperties": false, "required": []string{"dry_run", "page_id", "page", "pages_version", "client_links"},
+		"description": "What a confirmation would delete. The deletion was run in full and rolled back.",
+		"properties": map[string]any{
+			"dry_run": boolean, "page_id": map[string]any{"type": "string"}, "page": map[string]any{"type": "string"}, "pages_version": version,
+			"client_links": map[string]any{"type": "integer", "minimum": 0, "description": "Links of clients without an account that end for good."},
+		}}
+	return DomainSchema{
+		Request: map[string]any{"type": "object", "additionalProperties": false,
+			"description": "Preview with dry_run=true. Deletion needs confirm=true and the pages_version of the preview.",
+			"properties":  map[string]any{"dry_run": boolean, "confirm": boolean, "pages_version": version},
+			"oneOf": []any{
+				map[string]any{"required": []string{"dry_run"}, "properties": only("dry_run")},
+				map[string]any{"required": []string{"confirm", "pages_version"}, "properties": only("confirm")},
+			}},
+		RequestRequired: true,
+		StatusResponses: map[string]map[string]any{
+			"200": {"description": "Dry run; nothing was changed", "content": map[string]any{"application/json": map[string]any{"schema": response}}},
+			"204": {"description": "Deleted for good"},
+		},
+	}
 }

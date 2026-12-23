@@ -38,6 +38,7 @@ var restrictedAllowedPatterns = []string{
 	"GET /api/v1/agents/{agentId}",
 	"GET /api/v1/agents/{agentId}/chats",
 	"GET /api/v1/agents/{agentId}/run-profile",
+	"GET /api/v1/artifact-addresses/{name}",
 	"GET /api/v1/auth/cli-token/validate",
 	"GET /api/v1/auth/cli-tokens",
 	"GET /api/v1/auth/pair/poll",
@@ -55,6 +56,7 @@ var restrictedAllowedPatterns = []string{
 	"GET /api/v1/crews/{crewId}/access/me",
 	"GET /api/v1/pages/{slug}/application/actions/{pendingId}",
 	"GET /api/v1/pages/{slug}/artifact",
+	"GET /api/v1/pages/{slug}/artifact/drawing",
 	"GET /api/v1/pages/{slug}/artifact/files",
 	"GET /api/v1/pages/{slug}/artifact/files/{sha256}",
 	"GET /api/v1/pages/{slug}/document",
@@ -320,6 +322,7 @@ func TestRestrictedAllowlistPatternsAreRegistered(t *testing.T) {
 	checked["GET /api/v1/pages/{slug}/artifact"] = true
 	checked["GET /api/v1/pages/{slug}/artifact/files"] = true
 	checked["GET /api/v1/pages/{slug}/artifact/files/{sha256}"] = true
+	checked["GET /api/v1/pages/{slug}/artifact/drawing"] = true
 	checked["POST /api/v1/auth/cli-token"] = true
 	checked["POST /api/v1/auth/pair/start"] = true
 	checked["GET /api/v1/auth/pair/poll"] = true

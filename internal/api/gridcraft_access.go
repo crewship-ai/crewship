@@ -131,7 +131,7 @@ const workbookOrphanSQL = `(pages.owner_user_id IS NULL OR NOT EXISTS(SELECT 1 F
 // workbook write. The owner may delete it. A workspace OWNER may delete it
 // only when it is orphaned (workbookOrphanSQL), and that deletion is audited
 // in the same transaction. Both rules are repeated in the DELETE itself.
-func (h *PageHandler) deleteWorkbookPage(r *http.Request, workspace string, rec *pageRecord, user *AuthUser) (string, error) {
+func (h *PageHandler) deleteWorkbookPage(r *http.Request, workspace string, rec *pageRecord, user *AuthUser, archive *archivedPageDelete) (string, error) {
 	ctx := r.Context()
 	if agent, _ := pageGrantCallerIsAgent(r); agent || projectAgentFrom(ctx) != nil || ctx.Value(artifactRunKey{}) != nil {
 		return workbookHumanDeleteRefusal, nil
@@ -154,6 +154,9 @@ func (h *PageHandler) deleteWorkbookPage(r *http.Request, workspace string, rec 
 	}
 	if collaboration {
 		return "collaboration documents cannot be deleted yet", nil
+	}
+	if err := archive.check(ctx, h, tx, workspace, rec.ID); err != nil {
+		return "", err
 	}
 	var notify func()
 	var res sql.Result
@@ -198,6 +201,9 @@ func (h *PageHandler) deleteWorkbookPage(r *http.Request, workspace string, rec 
 		return "", err
 	} else if n != 1 {
 		return workbookPageRefusal, nil
+	}
+	if archive.previewOnly() {
+		return "", nil
 	}
 	if err := tx.Commit(); err != nil {
 		return "", err

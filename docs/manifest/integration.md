@@ -48,9 +48,10 @@ Two env-related maps both land in the same `env_json` column:
 - **`env_mapping`** — the credential-indirection layer. Keys are the
   env-var the MCP server expects; values are the workspace
   credential's `name` (conventionally identical, but can differ — e.g.
-  `{GITHUB_PERSONAL_ACCESS_TOKEN: GH_TOKEN}`). At agent run time the
-  resolver looks up each credential by name and substitutes the value
-  before the MCP process starts.
+  `{GITHUB_PERSONAL_ACCESS_TOKEN: GH_TOKEN}`). It is stored as a
+  `${GH_TOKEN}` reference. When the agent runs, the value of that
+  credential takes its place, provided the credential is assigned to the
+  agent. Text without `${…}` reaches the MCP server as it is.
 
 On key collision, **`env` wins** (a literal value beats a credential
 reference for the same key).
@@ -237,6 +238,8 @@ Endpoints used:
   values; `args` has no empty entries.
 - When `WorkspaceContext` carries crew data, a crew-scoped `crew_slug`
   must reference a declared or remote crew.
+- `env_mapping` values are credential names (letters, digits and `_`).
+  A literal value belongs in `env`.
 
 ## Apply behavior
 
@@ -246,7 +249,10 @@ Endpoints used:
   crew endpoint.
 - Remote on the matching scope, fields drift → `ActionUpdate`: a
   **sparse PATCH**. `args_json` / `env_json` are compared after JSON
-  normalisation so key-reordering doesn't produce phantom drift.
+  normalisation so key-reordering doesn't produce phantom drift. The
+  plan names the fields and variables that change, never their values.
+  Unlike `mcp_servers` in a crew, the declared variables replace the
+  whole stored set, and the plan names those it removes.
 - Remote matches exactly → `ActionUnchanged`.
 
 ### Scope change (workspace ↔ crew)

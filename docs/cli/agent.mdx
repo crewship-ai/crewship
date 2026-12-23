@@ -46,6 +46,7 @@ crewship agent <subcommand> [flags]
 | `attachment read` | Inside an agent run: print one attachment of the run's chat |
 | `attachment save` | Inside an agent run: save one attachment of the run's chat to a file, whole |
 | `craft documents` | Inside an agent run: list the Craft documents of the run's chat it may use |
+| `craft create` | Inside an agent run: create a new Craft document for the person whose message started it |
 | `craft tools` | Inside an agent run: search a Craft document's native tools |
 | `craft call` | Inside an agent run: call one native tool of a Craft document |
 | `git-log` | Show git log inside the agent's container |
@@ -1007,7 +1008,7 @@ which streams the file from the server's internal attachment store.
 
 Run inside an agent run. Lists the Craft documents of the run's chat the run
 may use with its application's native tools: the one the person attached to
-the message or have open beside the chat. Naming a file alone grants no edit access. Each
+the message or have open beside the chat, and those the agent created there. Naming a file alone grants no edit access. Each
 document names its page id, application (gridcraft, wordcraft, cadcraft,
 figcraft, pdfcraft), format, version, whether the run may change it (the
 person's **Allow agent edits**), how an open editor takes an agent change
@@ -1025,6 +1026,41 @@ crewship agent craft documents
 
 Uses `CREWSHIP_AGENT_TOKEN` and the sidecar route `POST /craft/agent-tools`
 (`op: documents`). The same answer is the MCP tool `craft_documents`.
+
+---
+
+## `crewship agent craft create`
+
+Run inside an agent run that a person's message in their private chat started.
+Creates a document of a Craft application (`word`, `sheet`, `cad`, `figcraft`,
+`pdf`) that belongs to that person and is private to them. The agent may change
+it in this chat, in later messages too, until the person turns its edits off.
+Sharing stays with the person.
+
+```bash
+crewship agent craft create word "Offer for the garden" --request-id c-1
+crewship agent craft create sheet "Costs" --source /output/anna/costs.xlsx --request-id c-2
+```
+
+| Flag | Description |
+|---|---|
+| `--request-id` | Required. A new id for each document; the same id returns the document it already made |
+| `--source` | Start from a file in `/output/<agent>/` or `/crew/shared/` instead of an empty document |
+| `--sidecar` | Local sidecar origin, `http://127.0.0.1:9119` by default; loopback only, so the run token never leaves the container |
+
+**Allow agent edits** on another document open beside the chat does not matter
+here: with it off the agent may still create a separate new document. A message
+sent with **Ask in chat** creates nothing.
+
+The answer names `page_id`, `app`, `name`, `version` and `url`. Pass `page_id`
+as `<doc>` and `version` as `--base` to `craft call`. Refusals:
+`app_unavailable` (the application is not installed, is turned off or has no
+agent tools here), `create_denied` (no person behind the run, a chat that is not
+private, a question, or a person who may not create), `source_file` (the file
+cannot be read or opened) and `create_limit`.
+
+A run creates at most `chat_run_create_limit` documents (200 unless an
+administrator chose another number). The MCP tool is `craft_create`.
 
 ---
 

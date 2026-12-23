@@ -39,7 +39,7 @@ export interface LibraryItem {
   sharedVersion: number | null
   /** A Word or Sheet with a version head is a native Craft and carries an edit lease. */
   native: boolean
-  /** The Craft application of a file (pdfcraft, cadcraft, figcraft), which names its kind. */
+  /** The Craft application of a file (pdfcraft, cadcraft, figcraft, deckcraft), which names its kind. */
   craftApp?: string
   /** An explicit server kind backed by the artifact VersionStore, never legacy panels. */
   projectBacked: boolean
@@ -54,6 +54,8 @@ export interface LibraryItem {
   archived?: boolean
   /** Made by a test or probe (the server's `created_by_test`); only the Test items view shows it. */
   test?: boolean
+  /** Recorded as created by an agent (the server's `created_by_agent`); absent means unknown. */
+  createdByAgent?: boolean
   /** The Page's `pages_version`, which archive and folder moves are confirmed against. */
   pagesVersion?: number
   /** A published application exists; an App without one is Static. */
@@ -70,13 +72,7 @@ export interface LibraryItem {
   ownedByMe?: boolean
   /** A crew the caller belongs to owns it: the server lets its members manage access. A crew that owns only a panel does not count. */
   ownedByMyCrew?: boolean
-  /**
-   * A card may read the content by itself. The server records an
-   * administrator's read of someone else's content, and a gallery would leave
-   * one record per card, so only its owner and people without that right do.
-   */
-  previewable?: boolean
-  /** Reached only through the administrator's role: the server prepares no preview of it, so none is asked for. */
+  /** Reached only through the administrator's role: the server gives no preview of it, so none is asked for. */
   roleOnly?: boolean
   /** Panels whose last refresh failed, and panels past their freshness window, from the catalog rollup. */
   failedPanels?: number
@@ -127,6 +123,7 @@ export function libraryItems(pages: PageView[], options: { keepOrder?: boolean }
       // The server's catalog flags, exactly as sent; nothing is inferred from the name.
       ...(page.archived ? { archived: true } : {}),
       ...(page.createdByTest ? { test: true } : {}),
+      ...(page.createdByAgent ? { createdByAgent: true } : {}),
       ...(typeof page.pagesVersion === "number" ? { pagesVersion: page.pagesVersion } : {}),
       ...(page.hasApplication ? { hasApplication: true } : {}),
       ...(page.artifactProfile === "design_system" ? { designSystem: true } : {}),
@@ -136,7 +133,6 @@ export function libraryItems(pages: PageView[], options: { keepOrder?: boolean }
       ...(page.reach?.includes("owner") ? { ownedByMe: true } : {}),
       ...(page.ownerRef?.startsWith("crew/") && page.reach?.includes(`crew:${page.ownerRef.slice(5)}`) ? { ownedByMyCrew: true } : {}),
       ...(page.reach?.length && page.reach.every(path => path === "role") ? { roleOnly: true } : {}),
-      ...(page.reach && (page.reach.includes("owner") || !page.reach.includes("role")) ? { previewable: true } : {}),
       ...(page.tally.failed > 0 ? { failedPanels: page.tally.failed } : {}),
       ...(page.tally.stale > 0 ? { stalePanels: page.tally.stale } : {}),
     }
@@ -177,9 +173,9 @@ export function opensAsProject(item: Pick<LibraryItem, "projectBacked" | "kind">
 }
 
 export function withLibraryState(items: LibraryItem[], state: {
-  archived: ReadonlySet<string>; test: ReadonlySet<string>; moved?: ReadonlyMap<string, { slug: string; name: string } | null>
+  archived: ReadonlySet<string>; test: ReadonlySet<string>; deleted?: ReadonlySet<string>; moved?: ReadonlyMap<string, { slug: string; name: string } | null>
 }): LibraryItem[] {
-  return items.map(item => {
+  return items.filter(item => !state.deleted?.has(item.slug)).map(item => {
     const moved = state.moved?.get(item.slug)
     const folder = moved === undefined ? item.folder : moved && { slug: moved.slug, name: moved.name, icon: null, color: null }
     return { ...item, folder, archived: state.archived.has(item.slug), test: state.test.has(item.slug) }

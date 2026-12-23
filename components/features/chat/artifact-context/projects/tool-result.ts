@@ -40,7 +40,7 @@ function json(value: string): unknown {
 }
 
 /** Unwraps `[{type:"text",text}]` and `{content:[…], isError}` down to the text the tool returned. */
-function unwrap(raw: string): { text: string; isError: boolean } {
+export function unwrapToolText(raw: string): { text: string; isError: boolean } {
   let current = raw
   let isError = false
   for (let depth = 0; depth < 3; depth++) {
@@ -73,7 +73,7 @@ export function artifactToolActivity(call: { toolName: string; input?: unknown }
   }
   if (!result) return activity
 
-  const { text: body, isError } = unwrap(typeof result.content === "string" ? result.content : "")
+  const { text: body, isError } = unwrapToolText(typeof result.content === "string" ? result.content : "")
   const parsed = json(body)
   const failed = (message: string) => ({ ...activity, state: "failed" as const, error: short(message) || "The tool call failed." })
   if (result.isError || isError) return failed(object(parsed) && text(parsed.error) ? parsed.error : body)

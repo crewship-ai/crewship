@@ -341,7 +341,7 @@ func RecoverInstance(ctx context.Context, opts RecoverOptions) (_ *RecoverReport
 	rep.ServiceSnapshots = m.Contents.ServiceSnapshots
 	for _, store := range InstanceStores {
 		if cs := ex.cacheSkipped[store]; cs.files > 0 {
-			rep.Notes = append(rep.Notes, fmt.Sprintf("skipped %d regenerable cache file(s) (%d bytes) in the %s store (%s); the server rebuilds them", cs.files, cs.bytes, store, strings.Join(regenerableOutputDirs, ", ")))
+			rep.Notes = append(rep.Notes, fmt.Sprintf("skipped %d regenerable cache file(s) (%d bytes) in the %s store (%s); the server rebuilds them", cs.files, cs.bytes, store, strings.Join(regenerableOutputDirs, ", ")+", card pictures"))
 		}
 	}
 	if ex.loginSkipped.files > 0 {
@@ -1175,6 +1175,9 @@ var runtimeResets = []struct{ table, what string }{
 	{"document_iteration_intents", "document iteration intents"},
 	{"artifact_project_message_intents", "artifact project message permissions"},
 	{"artifact_project_run_consents", "artifact project run permissions"},
+	{"artifact_content_requests", "requests to add content to Apps"},
+	{"artifact_content_consents", "permissions of agents to add content to Apps"},
+	{"artifact_client_sessions", "sign-ins of clients to Apps"},
 	{"artifact_run_scope", "artifact run reference scopes"},
 	{"artifact_run_access", "artifact run created and read pages"},
 	{"artifact_unattended_run_access", "unattended artifact run read pages"},
@@ -1341,6 +1344,14 @@ func finishRecoveredDatabase(ctx context.Context, rep *RecoverReport, kit *Recov
 			if n > 0 {
 				rep.RuntimeReset = append(rep.RuntimeReset, fmt.Sprintf("%s (%d)", r.what, n))
 			}
+		}
+		// The bundle may be older than a revocation, so no client link comes back.
+		ended, err := revokeRecoveredClientLinks(ctx, db.DB)
+		if err != nil {
+			return err
+		}
+		if ended > 0 {
+			rep.RuntimeReset = append(rep.RuntimeReset, fmt.Sprintf("client and public links to Apps (%d); their owners make new ones", ended))
 		}
 		if err := resetRecoveredGridCraft(ctx, db.DB); err != nil {
 			return err

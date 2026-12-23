@@ -1084,3 +1084,78 @@ question was about, as ids only, because work that came from the question still
 does not change the page. Nothing is backfilled for messages deleted before the
 upgrade. The table rides backups, together with the questions whose message still
 exists; see [Backup & restore](/guides/backup).
+
+## 20261223020000 — Client links to Apps
+
+`20261223020000_artifact_client_links` adds empty tables for people without an
+account who open one App: what they see, who they are, their sign-ins, answers
+and messages, and the IDs of those whose data was erased. The IDs stay on this
+installation, so a restore of an older backup does not bring an erased client
+back. The workspace flag `artifact_client_links` is off. Existing data and
+access do not change.
+
+## 20261223030000 — Agents that add content to an App
+
+`20261223030000_artifact_content_consents` adds two empty tables:
+`artifact_content_consents` (which agent may add entries to which lists of
+which App, who allowed it, and when and why it ended) and `artifact_content_requests` (the
+cards that asked). Triggers end a permission for good when the App changes
+owner, the owner leaves or is restricted, or the agent is deleted or moves to
+another crew, and record it in the audit log. `artifact_run_principals` gets
+the column `approval_expires_at`, empty for existing runs: when the hour of a
+person's approval for a run ends, kept apart from the record of who sent the
+message. Existing data and access do not change.
+
+## 20261224020000 — Photos of an entry
+
+`20261224020000_artifact_entry_photos` adds the empty table
+`artifact_entry_photos`: the cleaned photos of one document of an App's data,
+and who added them. `artifact_data_documents` gets `awaits_show`, `shown_at` and
+`shown_by_user_id`: whether clients of the App may see a document that has or
+had photos. They are empty for existing documents, which stay as visible as
+they are. The files are stored with the
+attached files. A trigger gives up a file when no entry and no version of the
+App uses it; the hourly clean-up then removes it from disk. Existing data does
+not change.
+
+## 20261224030000 — Chats that hold text of clients
+
+`20261224030000_chat_client_text` adds the column `client_text_read_at` to
+`chats`: when an agent first read there what clients of an App wrote, or a row
+of another chat that waits for the App's owner. From then
+on what an agent writes in that chat into an App waits for the App's owner. It is empty for existing chats, also for those where an agent
+read such text before the update.
+
+## 20261224040000 — Public links to Apps
+
+`20261224040000_artifact_public_links` adds to `artifact_client_releases` the
+address of a public link, when it was turned on, and a list of files kept from
+the public until the owner confirms them. All are empty for existing releases. A
+trigger turns the link off for good when the App changes its owner and records
+that in the audit log. The workspace flag `artifact_public_links` is off.
+Existing data and access do not change.
+
+## 20261224050000 — Entries that wait for the App's owner
+
+`20261224050000_artifact_entry_proposals` adds the empty table
+`artifact_entry_proposals`: each text and each photo that an agent proposed for
+an entry of an App and the owner has not decided about, with the run, the chat
+and the person it came from. A row never changes. `artifact_data_documents` gets
+`client_state`, which says whether an entry waits to be shown or the owner hid
+it; it is empty for existing entries, and what the team and clients see of them
+does not change. `artifact_data_collections` gets `version_floor`: a deleted
+entry that comes again goes on from its last version. Deleting an entry deletes
+what waits for it. The trigger that gives up the files of a photo also looks at
+what waits.
+
+## 20261224060000 — What clients see while a change waits
+
+`20261224060000_artifact_entry_approved` adds the empty tables
+`artifact_entry_approved` and `artifact_entry_approved_photos`: the form of an
+entry that its owner approved last, kept only while a later change of it waits.
+Showing or hiding the entry ends it, and deleting the entry deletes it.
+`artifact_data_collections` gets `hidden_from_clients`, 0 for all existing data.
+The views `artifact_client_documents` and `artifact_client_photos` give what
+clients see, for every link and for the preview; what they see of existing
+entries does not change. The files of a photo are given up when no version,
+entry, proposal or approved form names them.

@@ -2,13 +2,13 @@ import { describe, expect, it } from "vitest"
 import { toPageView, type WirePage } from "@/hooks/use-pages"
 import { ARTIFACT_KINDS, artifactKind, artifactKindOfPage, comingKinds, creatableKinds, NO_CAPABILITIES, type ArtifactCapabilities } from "../artifact-kinds"
 
-const ALL: ArtifactCapabilities = { projects: true, dashboards: true, slides: true, documents: true, sheets: true, pages: true, craftFiles: { pdfcraft: true, cadcraft: true, figcraft: true } }
+const ALL: ArtifactCapabilities = { projects: true, dashboards: true, slides: true, documents: true, sheets: true, pages: true, craftFiles: { pdfcraft: true, cadcraft: true, figcraft: true, deckcraft: true } }
 
 describe("artifact kind registry", () => {
   it("is one ordered list with the library's keys and families", () => {
     expect(ARTIFACT_KINDS.map(k => [k.key, k.family])).toEqual([
       ["project", "web"], ["dashboard", "web"], ["page", "web"],
-      ["docs", "document"], ["word", "document"], ["sheet", "document"], ["slides", "document"], ["design", "document"], ["pdf", "document"], ["cad", "document"], ["fig", "document"],
+      ["docs", "document"], ["word", "document"], ["sheet", "document"], ["slides", "document"], ["design", "document"], ["pdf", "document"], ["cad", "document"], ["fig", "document"], ["presentation", "document"],
     ])
     for (const k of ARTIFACT_KINDS) {
       expect(k.label && k.plural && k.description && k.viewer).toBeTruthy()
@@ -23,7 +23,7 @@ describe("artifact kind registry", () => {
   })
 
   it("creates only kinds that work today, in registry order", () => {
-    expect(creatableKinds(ALL).map(k => k.key)).toEqual(["project", "word", "sheet", "pdf", "cad", "fig"])
+    expect(creatableKinds(ALL).map(k => k.key)).toEqual(["project", "word", "sheet", "pdf", "cad", "fig", "presentation"])
     expect(creatableKinds(NO_CAPABILITIES)).toEqual([])
     expect(creatableKinds({ ...NO_CAPABILITIES, documents: true, pages: true }).map(k => k.key)).toEqual(["page", "word"])
   })
@@ -36,6 +36,14 @@ describe("artifact kind registry", () => {
       expect(artifactKind(key).label).toBeTruthy()
     }
     expect(artifactKindOfPage(toPageView({ id: "canvas", slug: "canvas", name: "Canvas", artifact_kind: "design" } as WirePage))).toBe("design")
+  })
+
+  it("offers Presentation only while DeckCraft can create one, and never announces it as coming", () => {
+    for (const caps of [{ ...ALL, craftFiles: { figcraft: true } }, { ...ALL, craftFiles: undefined }, { ...ALL, pages: false }]) expect(artifactKind("presentation").live(caps)).toBe(false)
+    expect(comingKinds({ ...ALL, craftFiles: {} }).map(k => k.key)).not.toContain("presentation")
+    expect(artifactKindOfPage(toPageView({ id: "d", slug: "d", name: "D", artifact_kind: "file", native_craft_application: "deckcraft" } as WirePage))).toBe("presentation")
+    // Existing Slides stay Slides.
+    expect(artifactKindOfPage(toPageView({ id: "s", slug: "s", name: "S", has_slides: true } as WirePage))).toBe("slides")
   })
 
   it("offers Word only for a Word editor, never for the Doc format that opens as Docs", () => {
@@ -63,7 +71,7 @@ describe("artifact kind registry", () => {
     expect(artifactKind("dashboard").live(viewer)).toBe(false)
     expect(artifactKind("slides").live(viewer)).toBe(false)
     expect(creatableKinds(viewer)).toEqual([])
-    expect(creatableKinds({ ...ALL, designs: true }).map(k => k.key)).toEqual(["project", "word", "sheet", "pdf", "cad", "fig"])
+    expect(creatableKinds({ ...ALL, designs: true }).map(k => k.key)).toEqual(["project", "word", "sheet", "pdf", "cad", "fig", "presentation"])
   })
 
   it("reads a Page's kind from what the server says it stores", () => {

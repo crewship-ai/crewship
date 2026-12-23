@@ -55,6 +55,13 @@ func TestAttachedCraftRunNamesTheApplication(t *testing.T) {
 	if _, grid = AttachedCraftRun("x", []string{"sheet1"}, []string{"gridcraft"}, true); !grid {
 		t.Fatal("a single Sheet lost the GridCraft path")
 	}
+	// A presentation has no agent tools yet: the agent is told so, not sent to look for them.
+	if msg, grid = AttachedCraftRun("x", []string{"a"}, []string{"deckcraft"}, true); grid || !strings.Contains(msg, "a presentation") || !strings.Contains(msg, "no tools") || strings.Contains(msg, "craft_") {
+		t.Fatalf("presentation: grid=%v %q", grid, msg)
+	}
+	if msg, _ = AttachedCraftRun("x", []string{"a", "b"}, []string{"deckcraft", "figcraft"}, false); !strings.Contains(msg, "no tools for a presentation") || !strings.Contains(msg, "craft_call") {
+		t.Fatalf("presentation and design: %q", msg)
+	}
 	// Unknown or mixed attachments keep the Sheet path.
 	if msg, _ = AttachedCraftRun("x", []string{"a", "b"}, []string{"figcraft", ""}, false); !strings.Contains(msg, "craft_sheet_read") {
 		t.Fatalf("mixed: %q", msg)

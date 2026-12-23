@@ -63,3 +63,25 @@ it.each([
   expect(await screen.findByText("Includes 1 attached file")).toBeInTheDocument()
   expect(share()).toBeEnabled()
 })
+
+const app = (...more: object[]) => ({ version: 3, entrypoint: "app.json", files: [{ path: "app.json", media_type: "application/json",
+  content: `{"schema_version":1,"title":"T","screens":[{"id":"s","title":"S","blocks":[{"id":"h","type":"section","blocks":[{"id":"i","type":"hero","title":"H","image":{"file":"a.png","alt":"A"}},{"id":"j","type":"file","title":"F","file":"b.png"}]}]}]}` }, ...more] })
+
+it("says that an App made of blocks shows live data, and that guests do not get it", async () => {
+  const data = { path: "dashboard.json", media_type: "application/json", content: `{"schema_version":1,"collections":["rows"]}` }
+  request.mockImplementation(async () => Response.json({ manifest: app(data), attached_files: [] }))
+  ask()
+  expect(await screen.findByText(/members always see the current numbers.*Guests see v3 without its data/)).toBeInTheDocument()
+  expect(share()).toBeEnabled()
+})
+
+it("names a picture that is none, and still lets it be shared", async () => {
+  const other = (path: string) => ({ ...file(path, 5), media_type: "application/octet-stream", inline: false })
+  request.mockImplementation(async () => Response.json({ manifest: app(), attached_files: [other("a.png"), other("b.png")] }))
+  ask()
+  const notice = (await screen.findByText(/This file is not a picture inside/)).parentElement!
+  expect(notice).toHaveTextContent("a.png")
+  expect(notice).not.toHaveTextContent("b.png")
+  expect(screen.queryByText(/live data/)).toBeNull()
+  expect(share()).toBeEnabled()
+})

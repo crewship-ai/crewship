@@ -19,7 +19,7 @@ func artifactCreationPolicySchemaCatalog() (map[string]DomainSchema, map[string]
 	}
 	const saveRequiresRunToken = "With artifact_agent_access_modes on, refuse a sidecar page save without the agent run token (403 run_token_required). Default false: such a save is accepted under the crew hourly limit only."
 	limitProps := map[string]any{
-		"chat_run_create_limit":  limit(1, 20, "Artifacts one chat run may create (default 3)."),
+		"chat_run_create_limit":  limit(1, 200, "Artifacts one chat run may create, and separately Craft documents (default 200). A guard against a loop."),
 		"run_read_limit":         limit(1, 500, "Distinct artifacts one run may read through the agent's own access (default 50)."),
 		"crew_hourly_page_limit": limit(1, 1000, "Pages one crew may create per hour through the sidecar save path (default 20)."),
 	}

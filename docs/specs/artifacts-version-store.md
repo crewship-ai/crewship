@@ -133,6 +133,7 @@ meantime is a conflict for the agent too.
 | History per artifact | 256 MiB (16 GiB for native Word and Sheet) | `413` |
 | Project request body | 36 MiB | `413` |
 | Attached files per version | 256 | `413` |
+| Attached 3D model (`.glb`) | 1,000,000 triangles and 5,000 separate parts as drawn; textures 4096 px on a side and 48 Mpx together | `422` |
 | One attached file | 32 MiB | `413` |
 | Attached bytes added in one change | 64 MiB | `413` |
 | Attached bytes in one version | 256 MiB | `413` |

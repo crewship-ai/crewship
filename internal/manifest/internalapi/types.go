@@ -72,6 +72,13 @@ type PlanItem struct {
 	// output and in the destructive-action confirmation prompt.
 	Description string
 
+	// NeedsManage marks a change the server allows to an OWNER or ADMIN only.
+	NeedsManage bool
+
+	// NotCompared marks a resource with values the caller's role cannot read,
+	// so the plan could not compare all of it.
+	NotCompared bool
+
 	// Exec runs the mutation. nil for ActionUnchanged. Receives the
 	// same client + options the top-level Apply got.
 	Exec func(ctx context.Context, c Client) error

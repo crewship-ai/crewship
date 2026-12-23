@@ -79,31 +79,30 @@ func checkReadOnlyMessage(t *testing.T, defaults bool) {
 	}
 }
 
-// With the workspace flag off, the run of a message about a Craft document
-// records its human only when the instance switch and the application's
-// craft_agent_tools flag open it.
-func TestPlainRunRecordsHumanForACraftMessageDocument(t *testing.T) {
+// With the workspace flag off, a plain message records its human only while the
+// instance switch lets agents use Craft documents: whichever document the agent
+// makes belongs to the person who asked for it.
+func TestPlainRunRecordsHumanWhileAgentsMayUseCraftDocuments(t *testing.T) {
 	r := newChatRunSheetRig(t, false)
 	f := r.f
-	mustExec(t, f.rig.db, `UPDATE feature_flags SET enabled=0 WHERE key='craft_agent_tools_wordcraft'`)
 	h := NewInternalHandler(f.rig.db, "synthetic-chatrun-master", newTestLogger())
+	// Without the data of Apps, which every message records its human for.
+	t.Setenv("CREWSHIP_ARTIFACT_DASHBOARD_DATA_ENABLED", "")
+	mustExec(t, f.rig.db, `UPDATE feature_flags SET enabled=0 WHERE key='artifact_dashboard_data'`)
+	records := func() bool {
+		t.Helper()
+		ok, err := h.plainChatRunRecordsHuman(t.Context(), "USER", "", f.receipt, f.a.WorkspaceID, f.a.MessageID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ok
+	}
+	if records() {
+		t.Fatal("a plain message recorded its human with the switch off")
+	}
 	h.instanceAgents = enableInstanceAgents(t, f.rig.db, f.pages)
-	craftMessageWordVersion(t, f, `{"v":1}`)
-	if ok, err := h.plainChatRunRecordsHuman(t.Context(), "USER", "", f.receipt, f.a.WorkspaceID, f.a.MessageID); err != nil || ok {
-		t.Fatalf("a plain message recorded its human: %v %v", ok, err)
-	}
-	if err := f.pages.RecordCraftMessageDocument(t.Context(), f.receipt, f.a.MessageID, "word-own", craftMessageDocumentOpen, 1); err != nil {
-		t.Fatal(err)
-	}
-	if ok, _ := h.plainChatRunRecordsHuman(t.Context(), "USER", "", f.receipt, f.a.WorkspaceID, f.a.MessageID); ok {
-		t.Fatal("recorded while craft_agent_tools_wordcraft is off (nothing should have been recorded either)")
-	}
-	mustExec(t, f.rig.db, `INSERT INTO feature_flag_overrides(id,flag_id,workspace_id,enabled) VALUES('ffo_cat_word','ff_craft_agent_tools_wordcraft',?,1)`, f.a.WorkspaceID)
-	if err := f.pages.RecordCraftMessageDocument(t.Context(), f.receipt, f.a.MessageID, "word-own", craftMessageDocumentOpen, 1); err != nil {
-		t.Fatal(err)
-	}
-	if ok, err := h.plainChatRunRecordsHuman(t.Context(), "USER", "", f.receipt, f.a.WorkspaceID, f.a.MessageID); err != nil || !ok {
-		t.Fatalf("the open Word document's message did not record its human: %v %v", ok, err)
+	if !records() {
+		t.Fatal("a plain message did not record its human with the switch on")
 	}
 }
 

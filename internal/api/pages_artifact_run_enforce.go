@@ -37,7 +37,9 @@ import (
 
 // Defaults for a workspace without a policy row (and the column defaults).
 const (
-	defaultChatRunCreateLimit  = 3
+	// A guard against a loop, not a limit on work (owner decision, 23 Dec 2026).
+	defaultChatRunCreateLimit  = 200
+	maxChatRunCreateLimit      = 200
 	defaultRunReadLimit        = 50
 	defaultCrewHourlyPageLimit = 20
 )
@@ -51,7 +53,7 @@ type artifactRunLimits struct {
 
 func loadArtifactRunLimits(ctx context.Context, q pageAuthQueryer, workspace string) (artifactRunLimits, error) {
 	l := artifactRunLimits{defaultChatRunCreateLimit, defaultRunReadLimit, defaultCrewHourlyPageLimit}
-	err := q.QueryRowContext(ctx, `SELECT chat_run_create_limit,run_read_limit,crew_hourly_page_limit FROM workspace_artifact_creation_policy WHERE workspace_id=?`, workspace).Scan(&l.ChatRunCreate, &l.RunRead, &l.CrewHourlyPage)
+	err := q.QueryRowContext(ctx, `SELECT COALESCE(chat_run_create_cap,200),run_read_limit,crew_hourly_page_limit FROM workspace_artifact_creation_policy WHERE workspace_id=?`, workspace).Scan(&l.ChatRunCreate, &l.RunRead, &l.CrewHourlyPage)
 	if errors.Is(err, sql.ErrNoRows) {
 		return l, nil
 	}
@@ -93,9 +95,7 @@ func (h *PageHandler) checkScopedArtifactRun(ctx context.Context, a *artifactRun
 	if h.checkOriginalUserArtifactRunPrincipal(ctx, a) != nil || !h.artifactScopedPolicyAllows(ctx, a.WorkspaceID, a.CrewID) {
 		return errArtifactProjectAccess
 	}
-	var own int
-	if err := h.pageAuthReader(ctx).QueryRowContext(ctx, `SELECT count(*) FROM chats WHERE id=? AND workspace_id=? AND created_by=? AND agent_id=? AND visibility='private'`,
-		a.ChatID, a.WorkspaceID, a.HumanUserID, a.AgentID).Scan(&own); err != nil || own != 1 {
+	if !h.artifactRunInOwnPrivateChat(ctx, a) {
 		return errArtifactProjectAccess
 	}
 	if _, err := h.validateArtifactPrincipalOriginalCredential(ctx, a, scope); err != nil {
@@ -140,11 +140,14 @@ func (h *PageHandler) artifactRunReach(ctx context.Context, a *artifactRunAuthor
 		return runReachConsented, false, nil
 	}
 	// A question is read only: it is decided before the wider ways below.
-	asked, _, err := messageAsksAbout(ctx, q, a.WorkspaceID, a.ChatID, a.HumanUserID, a.MessageID, rec.ID)
+	// A Craft document merely open beside the chat (no version) is no question:
+	// one the agent created keeps its reach below.
+	asked, version, err := messageAsksAbout(ctx, q, a.WorkspaceID, a.ChatID, a.HumanUserID, a.MessageID, rec.ID)
 	if err != nil {
 		return runReachNone, false, err
 	}
-	if asked {
+	open := asked && version == 0 && craftNativeDocument(ctx, q, a.WorkspaceID, rec.ID)
+	if asked && !open {
 		return runReachAsked, false, nil
 	}
 	// Created in this chat by this agent and still owned by the human
@@ -155,6 +158,9 @@ WHERE o.page_id=? AND o.workspace_id=? AND o.human_user_id=? AND o.chat_id=? AND
 	}
 	if n == 1 {
 		return runReachCreated, false, nil
+	}
+	if asked {
+		return runReachAsked, false, nil
 	}
 	grants, err := h.agentGrants(ctx, a.WorkspaceID, rec, a.AgentID)
 	if err != nil {

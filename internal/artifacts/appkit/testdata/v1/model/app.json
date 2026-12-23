@@ -1,0 +1,14 @@
+{
+  "schema_version": 1,
+  "title": "Lake garden",
+  "theme": { "style": "clean" },
+  "screens": [{
+    "id": "design", "title": "Design",
+    "blocks": [
+      { "id": "garden", "type": "model", "title": "The garden", "file": "models/garden.glb",
+        "image": { "file": "models/garden.png", "alt": "The garden from above" }, "description": "Proposal of 12 December" },
+      { "id": "bench", "type": "model", "title": "Bench", "file": "models/bench.GLB", "image": { "file": "models/bench.webp", "alt": "", "decorative": true } },
+      { "id": "shed", "type": "model", "title": "Shed from a device", "file": "models/shed.glb" }
+    ]
+  }]
+}

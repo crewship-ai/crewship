@@ -154,8 +154,21 @@ describe("PageView", () => {
 
     cleanup()
     renderPage({ page: toPageView({ ...WIRE, panels: [] }) })
-    expect(screen.getByText(/declares no panels/i)).toBeTruthy()
-    expect(screen.getByText(/crewship page update/i)).toBeTruthy()
+    expect(screen.getByText("Nothing here yet")).toBeTruthy()
+  })
+
+  it("tells who may edit an empty App how to fill it, and a reader only that nothing is there", () => {
+    const page = toPageView({ ...WIRE, panels: [] })
+    renderPage({ page, mayEdit: true })
+    expect(screen.getByText("This App is empty")).toBeTruthy()
+    expect(screen.getByText("Ask an agent in chat to fill it, or start a new App from a template.")).toBeTruthy()
+    expect(document.body.textContent).not.toMatch(/panel|crewship page/i)
+
+    cleanup()
+    renderPage({ page })
+    expect(screen.getByText("Nothing here yet")).toBeTruthy()
+    expect(screen.queryByText(/agent|template/i)).toBeNull()
+    expect(document.body.textContent).not.toMatch(/panel|crewship page/i)
   })
 
   it("shows the failure rather than an empty grid", () => {

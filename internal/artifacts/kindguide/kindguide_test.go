@@ -139,7 +139,7 @@ func TestLookupReturnsDetachedDeclarations(t *testing.T) {
 }
 
 // Native Word and Sheet are Craft files, not Artifacts: their guides name the
-// original engine, say that an agent cannot create one, and point at the
+// original engine, say how an agent creates one, and point at the
 // crewship-craft tools a confirmed task offers (#5597).
 func TestCraftGuidesDescribeNativeWordAndSheet(t *testing.T) {
 	for kind, application := range map[string]string{"word": "wordcraft", "sheet": "gridcraft"} {
@@ -149,7 +149,7 @@ func TestCraftGuidesDescribeNativeWordAndSheet(t *testing.T) {
 		}
 		flat := strings.Join(strings.Fields(g.Content), " ")
 		for _, want := range []string{
-			"native Craft", "application `" + application + "`", "You cannot create",
+			"native Craft", "application `" + application + "`", "craft_create",
 			"crewship craft initialize", "craft_read", "craft_apply", "craft_propose", "crewship-craft",
 		} {
 			if !strings.Contains(flat, want) {

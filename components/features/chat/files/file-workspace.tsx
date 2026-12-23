@@ -41,6 +41,8 @@ export interface FileWorkspaceProps {
   subtitle?: ReactNode
   /** More buttons in the header, before Download (Share, Open in GridCraft…). */
   actions?: ReactNode
+  /** What to show for a file that is not text, around the usual preview. */
+  viewer?: (download: string, preview: ReactNode) => ReactNode
   /** The close button's name; "Back to chat" when the workspace replaces the thread. */
   closeLabel?: string
 }
@@ -123,6 +125,7 @@ function FileWorkspaceContent(props: FileWorkspaceProps) {
     }
   }, [agentId, canEdit, file.path, file.scope, onDirtyChange, saving, workspaceId])
 
+  const preview = <FilePreview url={route} name={file.name} onClose={onClose} showHeader={false} />
   return <section aria-label={`File workspace ${file.name}`} className="flex h-full min-h-0 min-w-0 flex-col bg-background">
     <header className="flex min-h-14 shrink-0 flex-wrap items-center gap-2 border-b border-border bg-card px-3 py-2">
       <Button variant="ghost" size="icon-sm" aria-label={props.closeLabel ?? "Back to chat"} title={props.closeLabel} disabled={saving} onClick={onClose}>{props.closeLabel ? <X className="size-4" /> : <ArrowLeft className="size-4" />}</Button>
@@ -167,7 +170,7 @@ function FileWorkspaceContent(props: FileWorkspaceProps) {
           readOnly={saving || !editing}
           autoFocus={!props.readOnly}
         />}
-      </> : <FilePreview url={route} name={file.name} onClose={onClose} showHeader={false} />}
+      </> : props.viewer ? props.viewer(route, preview) : preview}
     </div>
     <footer className="flex shrink-0 items-center justify-between border-t border-border bg-card px-3 py-1.5 text-xs text-muted-foreground">
       <span>{editing ? "Edit mode · Ctrl+S to save" : canEdit ? "Read-only preview · Select Edit to make changes" : "Read-only preview"}</span>

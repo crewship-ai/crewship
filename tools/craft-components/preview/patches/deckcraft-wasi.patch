@@ -1,0 +1,478 @@
+diff --git a/apps/deckcraft-web/index.html b/apps/deckcraft-web/index.html
+index ca570df3e613fac6f6120b8965640abaa9af6905..cc784efe065bfc08e907610a9879936bfd7d6c9f 100644
+--- a/apps/deckcraft-web/index.html
++++ b/apps/deckcraft-web/index.html
+@@ -5,7 +5,6 @@
+   <meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
+   <title>DeckCraft</title>
+   <link data-trunk rel="rust" data-bin="deckcraft-web" data-wasm-opt="z" data-weak-refs />
+-  <link data-trunk rel="icon" href="../../assets/app-icon/deckcraft.ico" />
+   <style>
+     html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; background: #262626; }
+     #deckcraft_canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+diff --git a/apps/deckcraft-web/src/host.rs b/apps/deckcraft-web/src/host.rs
+index d264b13c8df496ab36c59ffe814f66ab7538c39e..0edbd6a0bcdb94c4b92ad96c366616a8833e8b73 100644
+--- a/apps/deckcraft-web/src/host.rs
++++ b/apps/deckcraft-web/src/host.rs
+@@ -80,10 +80,11 @@ impl Bridge {
+         self.listen(ctx);
+         let bridge = self.clone();
+         services.host_save = Some(Box::new(move |name: &str, bytes: &[u8], save_as: bool| bridge.post_save(name, bytes, save_as)));
+-        // Exports and Print are copies.
++        // Exports and Print are copies (`saveAs` true): only the presentation the page sent comes
++        // back with `saveAs` false.
+         let bridge = self.clone();
+         services.download = Some(Box::new(move |name: &str, bytes: &[u8]| {
+-            if let Err(e) = bridge.post_save(name, bytes, false) {
++            if let Err(e) = bridge.post_save(name, bytes, true) {
+                 log::error!("couldn't hand {name} to the page: {e}");
+             }
+         }));
+diff --git a/crates/engine/Cargo.toml b/crates/engine/Cargo.toml
+index 0d1e4a8465d82b685511a6e2ccb4d570f5c0c2da..1095cbfe70dc114d901bcc4207d29e7dc7278e3f 100644
+--- a/crates/engine/Cargo.toml
++++ b/crates/engine/Cargo.toml
+@@ -33,7 +33,7 @@ chrono = { workspace = true }
+ deckcraft-anim = { workspace = true }
+ zip = { workspace = true }
+ 
+-# The browser clock for comment timestamps (wasm has no std::time::SystemTime).
+-[target.'cfg(target_arch = "wasm32")'.dependencies]
++# The browser clock for comment timestamps (a browser build has no std::time::SystemTime; WASI has).
++[target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
+ js-sys = "0.3"
+ 
+diff --git a/crates/engine/src/cmd/design.rs b/crates/engine/src/cmd/design.rs
+index 0a1202f74f3877bd1255aa1f2679092087582f40..9b55fa93dd49795834f023cb46af4a31de268005 100644
+--- a/crates/engine/src/cmd/design.rs
++++ b/crates/engine/src/cmd/design.rs
+@@ -168,12 +168,12 @@ fn browse_theme(s: &mut Session, p: &Value) -> Result<Value> {
+     let bytes = if let Some(data) = str_param(p, "data") {
+         super::base64_decode(data).ok_or_else(|| bad("design.browseTheme", "invalid base64 `data`"))?
+     } else {
+-        #[cfg(not(target_arch = "wasm32"))]
++        #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+         {
+             let path = str_param(p, "path").ok_or_else(|| bad("design.browseTheme", "give `path` or `data`"))?;
+             crate::io::read_file(path).map_err(crate::EngineError::Other)?
+         }
+-        #[cfg(target_arch = "wasm32")]
++        #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+         return Err(bad("design.browseTheme", "give `data`"));
+     };
+     if !deckcraft_pptx::sniff(&bytes) {
+diff --git a/crates/engine/src/cmd/file.rs b/crates/engine/src/cmd/file.rs
+index cdf1acf1bb6d790586d29a3648328b704df61ac3..9cde9d6af710d2660c800457046b0bd185de31a6 100644
+--- a/crates/engine/src/cmd/file.rs
++++ b/crates/engine/src/cmd/file.rs
+@@ -263,7 +263,7 @@ pub struct LoadedFile {
+ }
+ 
+ /// Read and parse the presentation at `path`.
+-#[cfg(not(target_arch = "wasm32"))]
++#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+ pub fn read_presentation_file(path: &str) -> Result<LoadedFile> {
+     let bytes = crate::io::read_file(path).map_err(EngineError::Other)?;
+     loaded_file(path, &bytes)
+@@ -293,7 +293,7 @@ fn adopt_loaded(s: &mut Session, f: LoadedFile) -> Result<Value> {
+     }))
+ }
+ 
+-#[cfg(not(target_arch = "wasm32"))]
++#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+ fn open(s: &mut Session, p: &Value) -> Result<Value> {
+     let path = str_param(p, "path").ok_or_else(|| bad("file.open", "missing `path`"))?;
+     adopt_loaded(s, read_presentation_file(path)?)
+@@ -307,13 +307,13 @@ fn adopt(s: &mut Session, p: &Value) -> Result<Value> {
+     let staged = p.get("token").and_then(Value::as_u64).and_then(|t| s.take_loaded(t)).filter(|f| f.path == path);
+     match staged {
+         Some(f) => adopt_loaded(s, f),
+-        #[cfg(not(target_arch = "wasm32"))]
++        #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+         None => adopt_loaded(s, read_presentation_file(path)?),
+-        #[cfg(target_arch = "wasm32")]
++        #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+         None => Err(bad("file.adopt", format!("{path} was not loaded"))),
+     }
+ }
+-#[cfg(target_arch = "wasm32")]
++#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+ fn open(_s: &mut Session, _p: &Value) -> Result<Value> {
+     Err(EngineError::Other("use file.openBytes in the browser".into()))
+ }
+@@ -687,9 +687,9 @@ fn export(s: &mut Session, p: &Value) -> Result<Value> {
+ fn info(s: &mut Session, _p: &Value) -> Result<Value> {
+     let st = s.doc()?;
+     let doc = &st.doc;
+-    #[cfg(not(target_arch = "wasm32"))]
++    #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+     let bytes = st.path.as_deref().and_then(crate::io::file_len);
+-    #[cfg(target_arch = "wasm32")]
++    #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+     let bytes: Option<u64> = None;
+     Ok(json!({
+         "title": st.title(),
+diff --git a/crates/engine/src/cmd/review.rs b/crates/engine/src/cmd/review.rs
+index 351ca29dcd8bd55ba0020db8092c4fa055bb2b75..8b047c290b37e963f641f5468b0d4db7143b536e 100644
+--- a/crates/engine/src/cmd/review.rs
++++ b/crates/engine/src/cmd/review.rs
+@@ -107,11 +107,11 @@ pub fn specs() -> Vec<CommandSpec> {
+ 
+ /// Seconds since the Unix epoch: the system clock, or the browser's on wasm (which has no `SystemTime`).
+ fn now_secs() -> u64 {
+-    #[cfg(not(target_arch = "wasm32"))]
++    #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+     {
+         std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+     }
+-    #[cfg(target_arch = "wasm32")]
++    #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+     {
+         (js_sys::Date::now() / 1000.0).max(0.0) as u64
+     }
+@@ -682,7 +682,7 @@ fn revised_bytes(p: &Value) -> Result<(String, Vec<u8>)> {
+         let bytes = base64_decode(data).ok_or_else(|| bad("review.compare", "invalid base64 `data`"))?;
+         return Ok((str_param(p, "name").unwrap_or("Revised").to_string(), bytes));
+     }
+-    #[cfg(not(target_arch = "wasm32"))]
++    #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+     if let Some(path) = str_param(p, "path") {
+         let bytes = crate::io::read_file(path).map_err(crate::EngineError::Other)?;
+         return Ok((path.to_string(), bytes));
+diff --git a/crates/engine/src/io.rs b/crates/engine/src/io.rs
+index 9a98f62a0f9ba1a2f5b2ae4ecdbfefeb56f8b2b5..496a3b1982a4f6f6c1df89b2359a7c167c7e6cfe 100644
+--- a/crates/engine/src/io.rs
++++ b/crates/engine/src/io.rs
+@@ -5,7 +5,7 @@
+ //! `std::fs` itself would bypass them; a test in `file_access` keeps that from happening.
+ 
+ /// The bytes of the file at `path`, inside the automation read root when there is one.
+-#[cfg(not(target_arch = "wasm32"))]
++#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+ pub fn read_file(path: &str) -> Result<Vec<u8>, String> {
+     crate::file_access::check_read(path)?;
+     let meta = std::fs::metadata(path).map_err(|e| format!("{path}: {e}"))?;
+@@ -19,17 +19,31 @@ pub fn read_file(path: &str) -> Result<Vec<u8>, String> {
+     std::fs::read(path).map_err(|e| format!("{path}: {e}"))
+ }
+ 
+-#[cfg(target_arch = "wasm32")]
++#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+ pub fn read_file(path: &str) -> Result<Vec<u8>, String> {
+     Err(format!("{path}: files are opened through the browser on the web"))
+ }
+ 
++/// Tells the temporary files of processes apart. WASI has no process IDs (`std::process::id()`
++/// panics there), and an engine is alone in its folder; the name is created anew in any case.
++#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
++fn process_tag() -> u32 {
++    #[cfg(target_os = "wasi")]
++    {
++        0
++    }
++    #[cfg(not(target_os = "wasi"))]
++    {
++        std::process::id()
++    }
++}
++
+ /// Write `bytes` to the file at `path`, inside the automation write root when there is one.
+ ///
+ /// The bytes go to a temporary sibling first and are renamed over `path`, so a failed save never
+ /// truncates the old file. The sibling is in the same folder, so it is inside the root whenever
+ /// `path` is.
+-#[cfg(not(target_arch = "wasm32"))]
++#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+ pub fn write_file(path: &str, bytes: &[u8]) -> Result<(), String> {
+     use std::io::Write;
+     use std::sync::atomic::{AtomicU64, Ordering};
+@@ -46,7 +60,7 @@ pub fn write_file(path: &str, bytes: &[u8]) -> Result<(), String> {
+     let mut attempts = 0;
+     let (tmp, mut file) = loop {
+         // A short fixed-size name: appending to the target's name could exceed the file name limit.
+-        let tmp_name = format!(".deckcraft.{}.{}.saving", std::process::id(), COUNTER.fetch_add(1, Ordering::Relaxed));
++        let tmp_name = format!(".deckcraft.{}.{}.saving", process_tag(), COUNTER.fetch_add(1, Ordering::Relaxed));
+         let tmp = target_path.with_file_name(tmp_name);
+         // The sibling must pass the same check: when `path` is the write root itself it lands outside.
+         crate::file_access::check_write(&tmp.to_string_lossy())?;
+@@ -69,20 +83,20 @@ pub fn write_file(path: &str, bytes: &[u8]) -> Result<(), String> {
+     Ok(())
+ }
+ 
+-#[cfg(target_arch = "wasm32")]
++#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+ pub fn write_file(path: &str, _bytes: &[u8]) -> Result<(), String> {
+     Err(format!("{path}: saving to a path is not available in the browser"))
+ }
+ 
+ /// The size in bytes of the file at `path`; `None` when it can't be read (or is outside the
+ /// automation read root, so File › Info doesn't reveal files the agent may not read).
+-#[cfg(not(target_arch = "wasm32"))]
++#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+ pub fn file_len(path: &str) -> Option<u64> {
+     crate::file_access::check_read(path).ok()?;
+     std::fs::metadata(path).ok().map(|m| m.len())
+ }
+ 
+-#[cfg(target_arch = "wasm32")]
++#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+ pub fn file_len(_path: &str) -> Option<u64> {
+     None
+ }
+diff --git a/crates/engine/src/recovery.rs b/crates/engine/src/recovery.rs
+index d8c9f23efbe286b27b543320e581de319a2d7ed0..a3962733f2a72cb28a0c22df2a6a64307e4f7399 100644
+--- a/crates/engine/src/recovery.rs
++++ b/crates/engine/src/recovery.rs
+@@ -46,11 +46,12 @@ pub fn instance_id() -> u64 {
+         let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+         // No PIDs and no std::time on wasm (`std::process::id()` and
+         // `SystemTime::now()` panic there): the browser clock stands in.
+-        #[cfg(target_arch = "wasm32")]
++        // WASI has a clock and still no PIDs.
++        #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+         h.write_u64(js_sys::Date::now() as u64);
+         #[cfg(not(target_arch = "wasm32"))]
+         h.write_u32(std::process::id());
+-        #[cfg(not(target_arch = "wasm32"))]
++        #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+         if let Ok(d) = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH) {
+             h.write_u128(d.as_nanos());
+         }
+@@ -120,11 +121,11 @@ fn files(dir: &Path, uid: u64) -> (PathBuf, PathBuf) {
+ }
+ 
+ fn now_secs() -> u64 {
+-    #[cfg(not(target_arch = "wasm32"))]
++    #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+     {
+         std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+     }
+-    #[cfg(target_arch = "wasm32")]
++    #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+     {
+         0
+     }
+diff --git a/crates/fonts/build.rs b/crates/fonts/build.rs
+index 6cf744f5b37211a9be00d604c43255b57c67170f..723972c269cc86a6e1df42a1248df8595bf4f8a1 100644
+--- a/crates/fonts/build.rs
++++ b/crates/fonts/build.rs
+@@ -4,8 +4,9 @@
+ //! `CRAFT_FONTS`, Latin first. Native builds additionally read
+ //! `fonts/simplified-chinese-manifest.txt`; it is optional for ordinary local builds but a required
+ //! native input (`CRAFT_FONTS_REQUIRED`) fails without it. Unset, `CRAFT_FONTS` is empty. Web
+-//! (wasm32) builds embed only Inter Regular/Bold (or a supported Variable face) and BIZ UDPGothic
+-//! Regular, to stay within the web size budget; native builds also carry BIZ UDPGothic Bold.
++//! (wasm32) builds embed Inter Regular/Bold (or a supported Variable face), BIZ UDPGothic Regular
++//! and the metric-compatible stand-ins for the common Office fonts (`is_wasm_face`); native builds
++//! also carry BIZ UDPGothic Bold.
+ //! Required builds verify the faces they promise survive exclusion (and, on wasm, the web filter),
+ //! so a pin without the Latin manifest or the native bold face fails instead of silently dropping
+ //! them. It only reads the local checkout: no network.
+@@ -27,6 +28,19 @@ fn is_excluded_family(family: &str) -> bool {
+         || family.starts_with("Noto Sans Mono CJK")
+ }
+ 
++/// The faces of a WebAssembly build. The browser editor and the WASI engine embed the same ones, so
++/// a slide breaks its lines alike in both; neither can look for installed fonts. Carlito, Caladea
++/// and the Liberation families have the metrics of Calibri, Cambria, Arial, Times New Roman and
++/// Courier New, which most presentations name.
++fn is_wasm_face(family: &str, style: &str) -> bool {
++    matches!(
++        (family, style),
++        ("BIZ UDPGothic", "Regular")
++            | ("Inter", "Regular" | "Bold" | "Variable")
++            | ("Carlito" | "Caladea" | "Liberation Sans" | "Liberation Serif" | "Liberation Mono", "Regular" | "Bold" | "Italic" | "Bold Italic")
++    )
++}
++
+ /// The generated initialisers plus the faces that were actually embedded after exclusion and web
+ /// filtering. Validation must use the latter, not the raw manifest text.
+ #[derive(Default)]
+@@ -149,7 +163,7 @@ fn manifest(dir: &std::path::Path, manifest: &std::path::Path, wasm: bool) -> Re
+         if is_excluded_family(family) {
+             continue;
+         }
+-        if wasm && !matches!((*family, *style), ("BIZ UDPGothic", "Regular") | ("Inter", "Regular" | "Bold" | "Variable")) {
++        if wasm && !is_wasm_face(family, style) {
+             continue;
+         }
+         let path = dir.join(file).canonicalize().map_err(|e| format!("{file}: {e}"))?;
+@@ -295,6 +309,18 @@ mod tests {
+         assert_eq!(input_fonts(Some(&fixture.0), true, true).unwrap(), before);
+     }
+ 
++    /// A WebAssembly build carries the stand-ins for Office fonts and no other Latin family.
++    #[test]
++    fn wasm_embeds_the_office_stand_ins() {
++        for family in ["Carlito", "Caladea", "Liberation Sans", "Liberation Serif", "Liberation Mono"] {
++            for style in ["Regular", "Bold", "Italic", "Bold Italic"] {
++                assert!(is_wasm_face(family, style), "{family} {style}");
++            }
++        }
++        assert!(!is_wasm_face("Inter", "Italic"));
++        assert!(!is_wasm_face("BIZ UDPGothic", "Bold"));
++    }
++
+     /// Required native builds fail without the Chinese manifest; optional native and wasm builds
+     /// stay valid.
+     #[test]
+diff --git a/crates/ui-egui/src/app.rs b/crates/ui-egui/src/app.rs
+index 845f591f162c6463e4f79df3ccb385889f418889..749a9171460cb6647262dd56f08a6904d923a26a 100644
+--- a/crates/ui-egui/src/app.rs
++++ b/crates/ui-egui/src/app.rs
+@@ -113,6 +113,7 @@ impl SlideApp {
+             next_file_id: 1,
+             pending_files: Vec::new(),
+             host_start: None,
++            host_file: None,
+             ime_tracker: egui::ime_context::ImeContextTracker::new(),
+             ime_pending: None,
+             ime_frame_viewport: None,
+diff --git a/crates/ui-egui/src/app/files.rs b/crates/ui-egui/src/app/files.rs
+index 5d2d49d37fa99c02a2f2f77986a0d2ff805ce7eb..32bf574136a4e959477c081a1d58daaaf9207bf3 100644
+--- a/crates/ui-egui/src/app/files.rs
++++ b/crates/ui-egui/src/app/files.rs
+@@ -456,7 +456,8 @@ impl SlideApp {
+ 
+     pub fn save_as_dialog(&mut self, format: &str) {
+         let name = self.session.active().map(|d| d.title()).unwrap_or_else(|| "Presentation".into());
+-        let ext = if format == "pptx" { "pptx" } else { "deckcraft" };
++        // A page that keeps the files gets PowerPoint files only.
++        let ext = if format == "pptx" || self.services.host_save.is_some() { "pptx" } else { "deckcraft" };
+         let suggested = format!("{name}.{ext}");
+         if let Some(pick) = self.services.pick_save.as_mut() {
+             if let Some(path) = pick(&suggested) {
+@@ -511,28 +512,32 @@ impl SlideApp {
+     }
+ 
+     /// Saves to the page that keeps the files ([`Services::host_save`](crate::Services::host_save)).
+-    /// Save (`ext` `None`) writes the presentation's own file (the one the page sent, or the
+-    /// last one saved there) in that file's format, as the desktop app does; a presentation with
+-    /// no file of its own is a new `.deckcraft` file, the name Save suggests on the desktop. Save
+-    /// As (`pptx`, `deckcraft`) is a new file named after the presentation. Once the page has the
+-    /// bytes, the presentation is saved and that name is its file. Returns the name, or why it
+-    /// wasn't saved (also shown in the status bar).
++    /// The page keeps one presentation, the one it sent. Save (`ext` `None`) writes that one
++    /// under the name the page sent, also when it opened as a repaired copy (`save_as` false).
++    /// Save As, and Save of any other presentation open here, hands over a copy (`save_as`
++    /// true): the page's presentation stays the page's, with its unsaved changes. Returns the
++    /// name, or why it wasn't saved (also shown in the status bar).
+     pub(super) fn save_to_host(&mut self, ext: Option<&str>) -> Result<String, String> {
+         use deckcraft_engine::cmd::file::{format_for_path, mark_saved, save_bytes};
+         let Some(d) = self.session.active() else { return Err("no presentation is open".into()) };
+-        let own = d.path.as_deref().and_then(|p| std::path::Path::new(p).file_name()).map(|n| n.to_string_lossy().to_string());
+-        let (name, save_as) = match (ext, own) {
+-            (None, Some(own)) => (own, false),
+-            (ext, _) => (format!("{}.{}", d.title(), ext.unwrap_or("deckcraft")), true),
++        let kept = self.host_file.as_ref().filter(|(uid, _)| *uid == d.uid).map(|(_, name)| name.clone());
++        let is_kept = kept.is_some();
++        let (name, save_as) = match (ext, kept) {
++            (None, Some(kept)) => (kept, false),
++            (ext, _) => (format!("{}.{}", d.title(), ext.unwrap_or("pptx")), true),
+         };
+         let saved = save_bytes(&d.doc, format_for_path(&name)).map_err(|e| e.to_string()).and_then(|bytes| {
+             let host = self.services.host_save.as_mut().ok_or("no page to save to")?;
+             host(&name, &bytes, save_as).map_err(|e| format!("Couldn't save {name}: {e}"))?;
+-            mark_saved(&mut self.session, Some(name.clone())).map_err(|e| e.to_string())
++            if !save_as {
++                return mark_saved(&mut self.session, Some(name.clone())).map_err(|e| e.to_string());
++            }
++            // A copy leaves the page's presentation as it is. Another one has no other place to go.
++            if is_kept { Ok(()) } else { mark_saved(&mut self.session, None).map_err(|e| e.to_string()) }
+         });
+         match saved {
+             Ok(()) => {
+-                self.set_status(format!("Saved {name}"));
++                self.set_status(if save_as { format!("Downloaded a copy: {name}") } else { format!("Saved {name}") });
+                 Ok(name)
+             }
+             Err(e) => {
+@@ -571,6 +576,9 @@ impl SlideApp {
+             return;
+         }
+         self.host_start = None;
++        if named && let Some(uid) = self.session.active().map(|d| d.uid) {
++            self.host_file = Some((uid, shown.to_string()));
++        }
+         if let Some(opened) = self.session.active().map(|d| d.uid)
+             && let Some(i) = self.session.documents().iter().position(|d| Some(d.uid) == blank)
+         {
+diff --git a/crates/ui-egui/src/backstage.rs b/crates/ui-egui/src/backstage.rs
+index 81466972865a943ea3b7a904d0ed4dbaf91b2f7f..fbb09cf2014ea184115c217aaae16976d035d430 100644
+--- a/crates/ui-egui/src/backstage.rs
++++ b/crates/ui-egui/src/backstage.rs
+@@ -251,7 +251,8 @@ fn act(app: &mut SlideApp, nav: Nav, current: Page) -> Option<Page> {
+         Nav::Save => {
+             // A page that keeps the files (`host_save`) saves as the desktop does.
+             let web = app.services.pick_save.is_none() && app.services.download.is_some() && app.services.host_save.is_none();
+-            let has_path = app.session.active().is_some_and(|d| d.path.is_some());
++            // The page that keeps the files has a place for its presentation, also for a repaired copy.
++            let has_path = app.services.host_save.is_some() || app.session.active().is_some_and(|d| d.path.is_some());
+             if !has_path && !web {
+                 // A presentation that was never saved goes to Save As first, as in PowerPoint.
+                 return Some(Page::SaveAs);
+diff --git a/crates/ui-egui/src/backstage/info.rs b/crates/ui-egui/src/backstage/info.rs
+index 5a9ed4aa52341f5c72f44f5b5d7b26854d0ffd65..9b55e02753bbff9dec66302a7de4b38c137734fb 100644
+--- a/crates/ui-egui/src/backstage/info.rs
++++ b/crates/ui-egui/src/backstage/info.rs
+@@ -162,7 +162,7 @@ pub(super) fn save_as(app: &mut SlideApp, ui: &mut Ui, bs: &mut Backstage, out:
+             .height(f32::INFINITY)
+             .selected_text(current)
+             .show_ui(ui, |ui| {
+-                for (id, label, _) in SAVE_TYPES {
++                for (id, label, _) in SAVE_TYPES.into_iter().filter(|s| s.0 != "deckcraft" || app.services.host_save.is_none()) {
+                     if ui.selectable_label(bs.file_type == id, label).clicked() {
+                         bs.file_type = id;
+                     }
+@@ -170,20 +170,11 @@ pub(super) fn save_as(app: &mut SlideApp, ui: &mut Ui, bs: &mut Backstage, out:
+             })
+             .response
+             .widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, "Save as type"));
+-        // A page that keeps the files (`host_save`) saves; plain web downloads.
+-        let web = app.services.pick_save.is_none() && app.services.host_save.is_none();
++        // On the web every Save As is a downloaded copy, also in a page that keeps the files.
++        let web = app.services.pick_save.is_none();
+         let label = if web { "Download" } else { "Save" };
+         let save = ui.add(egui::Button::new(RichText::new(label).color(t.accent_text)).fill(t.accent).min_size(vec2(84.0, 26.0)));
+-        if save
+-            .on_hover_text(if web {
+-                "Download the file"
+-            } else if app.services.host_save.is_some() {
+-                "Save to the page"
+-            } else {
+-                "Choose where to save"
+-            })
+-            .clicked()
+-        {
++        if save.on_hover_text(if web { "Download the file" } else { "Choose where to save" }).clicked() {
+             let fmt = bs.file_type;
+             let done = if matches!(fmt, "pptx" | "deckcraft") {
+                 // A save bumps the revision, also one under the same name that leaves the path
+diff --git a/crates/ui-egui/src/backstage/print.rs b/crates/ui-egui/src/backstage/print.rs
+index ba67c1e76a4e33866ba8095e56b7043d42ef689d..58cd98b0500f04590a9b7153c47bc8f071d75f40 100644
+--- a/crates/ui-egui/src/backstage/print.rs
++++ b/crates/ui-egui/src/backstage/print.rs
+@@ -340,7 +340,8 @@ pub(super) fn export(app: &mut SlideApp, ui: &mut Ui, bs: &mut Backstage) {
+                 ExportTask::FileType => {
+                     ui.label(RichText::new("Change File Type").font(theme::font(16.0)).color(t.text));
+                     ui.add_space(8.0);
+-                    for (id, label, detail) in SAVE_TYPES.iter().filter(|s| s.0 != "pdf") {
++                    for (id, label, detail) in SAVE_TYPES.iter().filter(|s| s.0 != "pdf" && (s.0 != "deckcraft" || app.services.host_save.is_none()))
++                    {
+                         let selected = bs.file_type == *id;
+                         let (rect, resp) = ui.allocate_exact_size(vec2(520.0, 46.0), Sense::click());
+                         resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, selected, *label));
+diff --git a/crates/ui-egui/src/lib.rs b/crates/ui-egui/src/lib.rs
+index f866144f48943c63f35a6abeaba87d7d85281cbd..57df7ceffe6e17e56d2ffef2918ee8c7f271816f 100644
+--- a/crates/ui-egui/src/lib.rs
++++ b/crates/ui-egui/src/lib.rs
+@@ -350,6 +350,9 @@ pub struct SlideApp {
+     /// The empty presentation host mode starts with ([`SlideApp::start_for_host`]), until the
+     /// first file the page sends takes its place.
+     host_start: Option<u64>,
++    /// The presentation the page keeps ([`SlideApp::open_from_host`]) and the name it sent it
++    /// under: the only one whose Save goes to the page.
++    host_file: Option<(u64, String)>,
+     /// Owner/generation/cause bookkeeping for the canvas text IME producer.
+     ime_tracker: egui::ime_context::ImeContextTracker,
+     /// Canvas IME geometry for this pass: the caret while editing, or the selected shape.

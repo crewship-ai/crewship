@@ -8,7 +8,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"regexp"
+	"slices"
 	"time"
 	"unicode/utf8"
 
@@ -29,6 +31,8 @@ var (
 	ErrDataInvalid  = errors.New("invalid artifact dataset request")
 	ErrDataConflict = errors.New("artifact document version conflict")
 	ErrDataQuota    = errors.New("artifact dataset quota exceeded")
+	// ErrDataRefreshing: rows are not deleted while a producer run counts on them.
+	ErrDataRefreshing = errors.New("artifact dataset is being refreshed")
 )
 
 // DataOptions configures a DataStore. Run limits left zero use the
@@ -38,8 +42,29 @@ type DataOptions struct {
 	RunsKept   int
 	RunsActive int
 	RunKeyTTL  time.Duration
-	// RunStalledAfter is only reported to clients; the server never ends a run.
+	// RunStalledAfter is reported to clients, and a run this old no longer keeps
+	// the owner from deciding what clients see; the server never ends a run.
 	RunStalledAfter time.Duration
+	// SignedIn: the caller is a person in a session of their own, so what they
+	// write as the owner of the artifact is as good as shown by them.
+	SignedIn bool
+	// Waits decides, in the transaction of a write by an agent, whether clients
+	// see what it writes only after the owner. Rows of a batch are held back
+	// from clients; the text of an entry becomes a proposal.
+	Waits func(ctx context.Context, tx *sql.Tx) (bool, error)
+	// TeamPhotos: in an artifact without clients, photos an agent adds to an
+	// entry the team has do not wait. They are stored as if the owner had
+	// accepted them, so clients who come later do not see them.
+	TeamPhotos bool
+	// ReadWaiting runs in the transaction of a Read that returns rows clients
+	// don't see yet, with who wrote each last. Its error fails the read.
+	ReadWaiting func(ctx context.Context, tx *sql.Tx, writers []string) error
+	// ReadSet gets what the owner decides about when the rows of a Read wait as
+	// a whole.
+	ReadSet **WaitingSet
+	// HeldBack runs in the transaction of a write by actor to a row clients see:
+	// they do not get what it changed. Its error undoes the write.
+	HeldBack func(ctx context.Context, tx *sql.Tx, actor, collection, document string) error
 }
 type DataWrite struct {
 	ID        string          `json:"id"`
@@ -52,6 +77,21 @@ type DataDocument struct {
 	Value     json.RawMessage `json:"value"`
 	UpdatedBy string          `json:"updated_by"`
 	UpdatedAt string          `json:"updated_at"`
+	// Photos are kept beside the value.
+	Photos []EntryPhoto `json:"-"`
+	// Show is whether clients may see the row; it is empty for a row that was
+	// never held back: it had no photos and no write to it had to wait.
+	Show ShowState `json:"-"`
+	// Older: the row waits since before the server kept why, so its owner either
+	// has not decided or has hidden it.
+	Older bool `json:"-"`
+	// Earlier: the row waits, and clients see the form approved last.
+	Earlier bool `json:"-"`
+
+	// KeptHidden: the owner has hidden the row by itself.
+	KeptHidden bool `json:"-"`
+	pending    bool // it waits, and the owner has not hidden it
+	held       bool // clients saw it until this write
 }
 type DataCollection struct {
 	Name      string `json:"name"`
@@ -66,6 +106,9 @@ type DataStore struct {
 func NewDataStore(db *sql.DB, opts DataOptions) *DataStore { return &DataStore{db: db, opts: opts} }
 
 var dataIdentifier = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$`)
+
+// ValidDataName reports whether name can be a collection or a document ID.
+func ValidDataName(name string) bool { return dataIdentifier.MatchString(name) }
 
 // transaction reuses the existing VersionStore durability, writer fence and
 // before/after authority checks. Data never changes a code manifest or its pins.
@@ -92,6 +135,7 @@ func (s *DataStore) transaction(ctx context.Context, key VersionKey, auth Versio
 
 // Batch creates a collection implicitly and atomically upserts documents. Zero
 // ifVersion means absent; positive values must match the exact stored counter.
+// A document that comes again after it was deleted goes on from its old version.
 // Input has no attribution fields: the current host authority supplies them.
 func (s *DataStore) Batch(ctx context.Context, key VersionKey, collection string, writes []DataWrite, auth VersionAuthorize) ([]DataDocument, error) {
 	out, _, err := s.BatchGeneration(ctx, key, collection, writes, "", 0, auth)
@@ -172,48 +216,33 @@ func (s *DataStore) BatchGeneration(ctx context.Context, key VersionKey, collect
 		if err := ConsumeStorageUpload(ctx, tx, key); err != nil {
 			return err
 		}
-		if err := CheckStorageHeadroom(ctx, tx, MaxDataBatchBytes); err != nil {
+		owner, err := s.ownerInPersonTx(ctx, tx, key, actor)
+		if err != nil {
 			return err
 		}
-
-		var exists bool
-		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM artifact_data_collections WHERE workspace_id=? AND page_id=? AND name=?)`, key.WorkspaceID, key.PageID, collection).Scan(&exists); err != nil {
+		holds := holdNone
+		if !owner {
+			holds = holdShown
+			if s.opts.Waits != nil {
+				waits, err := s.opts.Waits(ctx, tx)
+				if err != nil {
+					return err
+				}
+				if waits {
+					holds = holdAll
+				}
+			}
+		}
+		if out, err = writeDataRows(ctx, tx, key, collection, writes, actor, holds); err != nil {
 			return err
 		}
-		if !exists {
-			var count int
-			if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM artifact_data_collections WHERE workspace_id=? AND page_id=?`, key.WorkspaceID, key.PageID).Scan(&count); err != nil {
-				return err
-			}
-			if count >= MaxDataCollections {
-				return ErrDataQuota
-			}
-			if _, err := tx.ExecContext(ctx, `INSERT INTO artifact_data_collections(workspace_id,page_id,name) VALUES(?,?,?)`, key.WorkspaceID, key.PageID, collection); err != nil {
+		for _, d := range out {
+			if err = s.heldBack(ctx, tx, d.held, actor, collection, d.ID); err != nil {
 				return err
 			}
 		}
-		stamp := tsformat.Format(time.Now().UTC())
-		for _, w := range writes {
-			var version int64
-			err := tx.QueryRowContext(ctx, `SELECT version FROM artifact_data_documents WHERE workspace_id=? AND page_id=? AND collection=? AND id=?`, key.WorkspaceID, key.PageID, collection, w.ID).Scan(&version)
-			if err != nil && !errors.Is(err, sql.ErrNoRows) {
-				return err
-			}
-			if version != w.IfVersion {
-				return ErrDataConflict
-			}
-			if _, err = tx.ExecContext(ctx, `INSERT INTO artifact_data_documents(workspace_id,page_id,collection,id,version,value_json,updated_by,updated_at) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(workspace_id,page_id,collection,id) DO UPDATE SET version=excluded.version,value_json=excluded.value_json,updated_by=excluded.updated_by,updated_at=excluded.updated_at`, key.WorkspaceID, key.PageID, collection, w.ID, version+1, string(w.Value), actor, stamp); err != nil {
-				return err
-			}
-			out = append(out, DataDocument{ID: w.ID, Version: version + 1, Value: bytes.Clone(w.Value), UpdatedBy: actor, UpdatedAt: stamp})
-		}
-		var count int
-		var size int64
-		if err := tx.QueryRowContext(ctx, `SELECT count(*),coalesce(sum(length(CAST(value_json AS BLOB))),0) FROM artifact_data_documents WHERE workspace_id=? AND page_id=? AND collection=?`, key.WorkspaceID, key.PageID, collection).Scan(&count, &size); err != nil {
+		if err = attachPhotos(ctx, tx, key, collection, out); err != nil {
 			return err
-		}
-		if count > MaxDataDocuments || size > MaxDataCollectionBytes {
-			return ErrDataQuota
 		}
 		var genErr error
 		generation, genErr = dataGeneration(ctx, tx, key, collection)
@@ -227,6 +256,102 @@ func (s *DataStore) BatchGeneration(ctx context.Context, key VersionKey, collect
 		return nil, 0, err
 	}
 	return out, generation, nil
+}
+
+// WriteFirstRows stores the rows a new App starts with, in the transaction that
+// saves its first version. The caller has checked the authority there and has
+// decoded the rows with DecodeDataBatch.
+func WriteFirstRows(ctx context.Context, tx *sql.Tx, key VersionKey, rows map[string][]DataWrite, actor string) error {
+	for _, collection := range slices.Sorted(maps.Keys(rows)) {
+		if !dataIdentifier.MatchString(collection) {
+			return ErrDataInvalid
+		}
+		if _, err := writeDataRows(ctx, tx, key, collection, rows[collection], actor, holdNone); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// writeDataRows is the one place that stores rows, for a batch and for a form.
+// The caller has checked the authority in this transaction. holds says which of
+// them clients get later; once the data of a chart waits, all of them do.
+func writeDataRows(ctx context.Context, tx *sql.Tx, key VersionKey, collection string, writes []DataWrite, actor string, holds hold) ([]DataDocument, error) {
+	var out []DataDocument
+	if err := CheckStorageHeadroom(ctx, tx, MaxDataBatchBytes); err != nil {
+		return nil, err
+	}
+
+	var exists bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM artifact_data_collections WHERE workspace_id=? AND page_id=? AND name=?)`, key.WorkspaceID, key.PageID, collection).Scan(&exists); err != nil {
+		return nil, err
+	}
+	if !exists {
+		var count int
+		if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM artifact_data_collections WHERE workspace_id=? AND page_id=?`, key.WorkspaceID, key.PageID).Scan(&count); err != nil {
+			return nil, err
+		}
+		if count >= MaxDataCollections {
+			return nil, ErrDataQuota
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO artifact_data_collections(workspace_id,page_id,name) VALUES(?,?,?)`, key.WorkspaceID, key.PageID, collection); err != nil {
+			return nil, err
+		}
+	}
+	sets, err := setsTx(ctx, tx, key, collection)
+	if err != nil {
+		return nil, err
+	}
+	if set := sets[collection]; set.blocked() || holds == holdShown && set.shown {
+		holds = holdAll
+	}
+	ids := make([]string, len(writes))
+	for i, w := range writes {
+		ids[i] = w.ID
+	}
+	var held map[string]bool
+	if holds != holdNone {
+		if held, err = holdRowsTx(ctx, tx, key, collection, ids, holds == holdShown, true); err != nil {
+			return nil, err
+		}
+	}
+	stamp := tsformat.Format(time.Now().UTC())
+	for _, w := range writes {
+		var version int64
+		err := tx.QueryRowContext(ctx, `SELECT version FROM artifact_data_documents WHERE workspace_id=? AND page_id=? AND collection=? AND id=?`, key.WorkspaceID, key.PageID, collection, w.ID).Scan(&version)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return nil, err
+		}
+		if version != w.IfVersion {
+			return nil, ErrDataConflict
+		}
+		if version == 0 {
+			if err := tx.QueryRowContext(ctx, `SELECT version_floor FROM artifact_data_collections WHERE workspace_id=? AND page_id=? AND name=?`, key.WorkspaceID, key.PageID, collection).Scan(&version); err != nil {
+				return nil, err
+			}
+			if version >= MaxDataVersion {
+				return nil, ErrDataQuota
+			}
+		}
+		if _, err = tx.ExecContext(ctx, `INSERT INTO artifact_data_documents(workspace_id,page_id,collection,id,version,value_json,updated_by,updated_at) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(workspace_id,page_id,collection,id) DO UPDATE SET version=excluded.version,value_json=excluded.value_json,updated_by=excluded.updated_by,updated_at=excluded.updated_at`, key.WorkspaceID, key.PageID, collection, w.ID, version+1, string(w.Value), actor, stamp); err != nil {
+			return nil, err
+		}
+		out = append(out, DataDocument{ID: w.ID, Version: version + 1, Value: bytes.Clone(w.Value), UpdatedBy: actor, UpdatedAt: stamp, held: held[w.ID]})
+	}
+	if holds == holdAll { // the new ones
+		if _, err = holdRowsTx(ctx, tx, key, collection, ids, false, false); err != nil {
+			return nil, err
+		}
+	}
+	var count int
+	var size int64
+	if err := tx.QueryRowContext(ctx, `SELECT count(*),coalesce(sum(length(CAST(value_json AS BLOB))),0) FROM artifact_data_documents WHERE workspace_id=? AND page_id=? AND collection=?`, key.WorkspaceID, key.PageID, collection).Scan(&count, &size); err != nil {
+		return nil, err
+	}
+	if count > MaxDataDocuments || size > MaxDataCollectionBytes {
+		return nil, ErrDataQuota
+	}
+	return out, nil
 }
 
 func (s *DataStore) Read(ctx context.Context, key VersionKey, collection string, auth VersionAuthorize) ([]DataDocument, error) {
@@ -260,7 +385,30 @@ func (s *DataStore) Read(ctx context.Context, key VersionKey, collection string,
 			doc.Value = json.RawMessage(raw)
 			out = append(out, doc)
 		}
-		return rows.Err()
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		if err := attachPhotos(ctx, tx, key, collection, out); err != nil {
+			return err
+		}
+		if s.opts.ReadSet != nil {
+			if *s.opts.ReadSet, err = s.waitingSetTx(ctx, tx, key, collection, out); err != nil {
+				return err
+			}
+		}
+		if s.opts.ReadWaiting == nil {
+			return nil
+		}
+		var writers []string
+		for _, doc := range out {
+			if doc.Show == ShowWaits {
+				writers = append(writers, doc.UpdatedBy)
+			}
+		}
+		if len(writers) == 0 {
+			return nil
+		}
+		return s.opts.ReadWaiting(ctx, tx, writers)
 	})
 	if err != nil {
 		return nil, err

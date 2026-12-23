@@ -36,7 +36,7 @@ import type { InboxActFn } from "./run-needs-human-actions"
 import { WaitpointRunDetail } from "./waitpoint-run-detail"
 import {
   attentionBadge, canRole, deciderCopy, decisionMetaFor, expiresIn, linkToOpen, payloadNumber, remainingLabel, riskLevelOf,
-  payloadString, payloadStrings, safeChatURL, since, type WorkspaceRole,
+  messageDestination, payloadString, payloadStrings, safeChatURL, since, type WorkspaceRole,
 } from "./inbox-derive"
 
 /**
@@ -510,6 +510,9 @@ export function originLinks(
   if (item.kind === "message" && payloadString(item, "subkind") === "digest") {
     out.push({ label: "View in Activity", href: "/activity?status=done", icon: Activity })
   }
+  // Last of the message's own links, so the dock shows it as the primary button.
+  const own = messageDestination(item)
+  if (own) out.push(own)
   const crewID = crewIdOf(item)
   const crew = crewID && lookup ? lookup.crewById.get(crewID) : null
   if (crew) out.push({ label: `Open ${crew.name}`, href: entityHref({ kind: "crew", slug: crew.slug }), icon: Users })

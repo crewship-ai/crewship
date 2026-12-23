@@ -208,6 +208,9 @@ type AgentRunRequest struct {
 	// a turn of their own. Default false — a new dispatch path is watchable by
 	// construction, which is the point of #1823.
 	SuppressSessionStream bool
+	// RecordToolSpans journals this run's tool calls (see ChatSpanRecorder).
+	// The chat bridge and routine steps install their own recorder instead.
+	RecordToolSpans bool
 	// RequireCompleteChatOutput protects the durable transcript owned by the chat bridge.
 	RequireCompleteChatOutput bool
 	// RecordChatAudit stores bounded, credential-redacted capture under the caller's chat and run.
@@ -245,6 +248,7 @@ type AgentRunRequest struct {
 	MCPServers           []MCPServerConfig // Resolved MCP server configs for this agent
 	CrewMCPConfigJSON    string            // Raw crew .mcp.json (merged with agent's at runtime)
 	AgentMCPConfigJSON   string            // Raw agent .mcp.json additions
+	MCPConfigNotices     []string          // What the user should know about the MCP servers of this run
 	PreferredLanguage    string            // Workspace language (e.g. "Czech", "English")
 	Skills               []SkillBundle     // Installed skills, written to per-CLI discovery paths in addition to the [SKILLS AVAILABLE] system-prompt block
 

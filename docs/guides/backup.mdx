@@ -243,7 +243,7 @@ The practical consequence for an operator: a table added by a migration is picke
 
 The workspace's artifact creation policy (`workspace_artifact_creation_policy`, `workspace_artifact_creation_crews`) belongs to the `agents` category. A custom plan without `pages` therefore holds no artifacts at all.
 
-Runtime authority is never carried: editing leases and lease requests, delivery gates, session owners, chat-run consents and message intents, and pending creation consents are excluded. After a restore, an editor opens the document again to get a fresh lease, and an agent needs a new permission from a person. A whole-instance recovery keeps the lease rows but clears their holders, so no editor from before the recovery can keep writing.
+Runtime authority is never carried: editing leases and lease requests, delivery gates, session owners, chat-run consents and message intents, pending creation consents, and permissions for agents to add content to Apps are excluded. After a restore, an editor opens the document again to get a fresh lease, and an agent needs a new permission from a person. That also holds for a restore into a workspace that still exists: permissions to add content that were live there end, and **Share** says so. An entry of an App that is still there, deleted since the backup, comes back for the team; clients see it after the owner shows it. A whole-instance recovery keeps the lease rows but clears their holders, so no editor from before the recovery can keep writing.
 
 ## Create a workspace backup
 

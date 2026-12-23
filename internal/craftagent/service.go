@@ -340,6 +340,9 @@ func validRequestID(id string) bool {
 	return true
 }
 
+// ValidRequestID reports whether id can name one change or one new document.
+func ValidRequestID(id string) bool { return validRequestID(id) }
+
 func (s *Service) write(ctx context.Context, a Adapter, b Binding, t Tool, call Call) (out Outcome) {
 	switch {
 	case !b.Write:

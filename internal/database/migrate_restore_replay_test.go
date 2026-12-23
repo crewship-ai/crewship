@@ -344,6 +344,8 @@ var restoreReplayExemptions = map[int]string{
 	20261218140808: "global Craft tool defaults for an empty installation are outside workspace bundles",
 	20261218140805: "rebuilds craft_agent_message_documents to add its keys; the table is excluded from bundles (IntentExcludeRuntime), so a restore brings no rows to rewrite",
 	20261222010000: "turns on a global feature_flags default; global flag defaults are not part of a workspace bundle",
+	20261223020000: "seeds the global artifact_client_links feature_flags row; global flag defaults are not part of a workspace bundle",
+	20261224040000: "seeds the global artifact_public_links feature_flags row; global flag defaults are not part of a workspace bundle",
 }
 
 var (
@@ -641,5 +643,28 @@ func TestRestoreReplay_NoInsertedRowsLeavesLocalStateAlone(t *testing.T) {
 		f.count(`SELECT count(*) FROM assignments WHERE id='a' AND work_projected_at IS NULL`) != 1 ||
 		f.count(`SELECT count(*) FROM pipeline_runs WHERE id='run' AND ended_at=?1 AND updated_at=?1`, "2026-12-10 08:00:00.123") != 1 {
 		t.Fatal("a replay without inserted rows changed local data")
+	}
+}
+
+// A bundle from before 20261224080000 carries a chosen create limit in the
+// older column only. It is kept; the earlier default is not a choice.
+func TestRestoreReplay_ChatRunCreateCapInRestoredWorkspaceOnly(t *testing.T) {
+	f := newReplayFixture(t)
+	for ws, limit := range map[string]int{"ws_a": 7, "ws_b": 7, "ws_default": 3, "ws_chose_3": 3, "ws_saved_3": 3} {
+		f.exec(`INSERT INTO workspaces (id, name, slug) VALUES (?, ?, ?)`, ws, ws, strings.ReplaceAll(ws, "_", "-"))
+		f.exec(`INSERT INTO workspace_artifact_creation_policy (workspace_id, enabled, version, updated_at, chat_run_create_limit) VALUES (?, 1, 1, '2026-12-20T00:00:00Z', ?)`, ws, limit)
+	}
+	// The audit tells a 3 an administrator set from a 3 that was only saved along.
+	for ws, previous := range map[string]int{"ws_chose_3": 10, "ws_saved_3": 3} {
+		f.exec(`INSERT INTO audit_logs (id, workspace_id, action, entity_type, entity_id, metadata, created_at) VALUES (?, ?, 'workspace.artifact_creation_policy.update', 'workspace', ?, json_object('previous', json_object('limits', json_object('chat_run_create_limit', ?)), 'current', json_object('limits', json_object('chat_run_create_limit', 3))), '2026-12-20T00:00:00Z')`,
+			"audit_"+ws, ws, ws, previous)
+	}
+	for pass := 0; pass < 2; pass++ {
+		f.replay(20261224080000, "ws_a", "ws_default", "ws_chose_3", "ws_saved_3")
+		for ws, want := range map[string]int{"ws_a": 7, "ws_b": -1, "ws_default": -1, "ws_chose_3": 3, "ws_saved_3": -1} {
+			if n := f.count(`SELECT COALESCE(chat_run_create_cap, -1) FROM workspace_artifact_creation_policy WHERE workspace_id = ?`, ws); n != want {
+				t.Errorf("pass %d: %s has %d, want %d", pass, ws, n, want)
+			}
+		}
 	}
 }

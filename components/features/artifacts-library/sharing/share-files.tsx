@@ -2,7 +2,7 @@
 
 import { useState, type ReactNode } from "react"
 import { useQuery } from "@tanstack/react-query"
-import { fetchAttachedFiles } from "@/components/features/chat/artifact-context/projects/client"
+import { fetchShareContents } from "@/components/features/chat/artifact-context/projects/client"
 import { Button } from "@/components/ui/button"
 import { useSessionSafe } from "@/hooks/use-auth"
 import { fmtSize } from "@/lib/file-format"
@@ -20,7 +20,7 @@ function FileNames({ label, files }: { label: string; files: readonly { path: st
 }
 
 /**
- * The files that readers get with a version. `ready` is false until the server
+ * What readers get with a version: its files, and what they will not see. `ready` is false until the server
  * has listed them, so nobody shares files they were not told about. Without a
  * version there is nothing to list.
  */
@@ -29,7 +29,7 @@ export function useShareFiles(workspaceId: string, slug: string, version: number
   const query = useQuery({
     queryKey: ["artifact-share-files", workspaceId, userId, slug, version],
     enabled: Boolean(workspaceId && slug && version),
-    queryFn: ({ signal }) => fetchAttachedFiles(workspaceId, slug, version!, signal),
+    queryFn: ({ signal }) => fetchShareContents(workspaceId, slug, version!, signal),
     // A version never changes, but every new question asks the server.
     retry: false, gcTime: 0, staleTime: Infinity,
   })
@@ -39,17 +39,25 @@ export function useShareFiles(workspaceId: string, slug: string, version: number
     <span className="min-w-0 flex-1">The attached files of v{version} could not be listed, so it can’t be shared now.</span>
     <Button type="button" size="sm" variant="outline" className="coarse:min-h-[44px]" onClick={() => void query.refetch()}>Try again</Button>
   </div> }
-  const files = query.data
-  if (!files.length) return { ready: true, notice: null }
-  return { ready: true, notice: <div data-share-files className="rounded-md border p-2 text-xs">
-    <p className="font-medium">Includes {files.length} attached {files.length === 1 ? "file" : "files"}</p>
-    <FileNames label={`Files attached to v${version}`} files={files.slice(0, NAMED)} />
-    {files.length > NAMED && <details>
-      <summary className="cursor-pointer text-muted-foreground coarse:py-3.5">and {files.length - NAMED} more</summary>
-      <FileNames label={`More files attached to v${version}`} files={files.slice(NAMED)} />
-    </details>}
-    <p className="mt-1 text-muted-foreground">Everyone who can open this artifact can download them.</p>
-  </div> }
+  const { files, live, notPictures } = query.data
+  if (!files.length && !live) return { ready: true, notice: null }
+  return { ready: true, notice: <>
+    {live && <p data-share-live className="text-xs text-muted-foreground">This app shows live data: members always see the current numbers, also in an older version. Guests see v{version} without its data.</p>}
+    {notPictures.length > 0 && <div role="status" className="text-xs text-warn">
+      <p>{notPictures.length === 1 ? "This file is not a picture inside, so readers see its description instead:" : "These files are not pictures inside, so readers see their descriptions instead:"}</p>
+      <ul className="list-disc pl-4">{notPictures.slice(0, NAMED).map(path => <li key={path} className="break-all">{path}</li>)}</ul>
+      {notPictures.length > NAMED && <p>and {notPictures.length - NAMED} more</p>}
+    </div>}
+    {files.length > 0 && <div data-share-files className="rounded-md border p-2 text-xs">
+      <p className="font-medium">Includes {files.length} attached {files.length === 1 ? "file" : "files"}</p>
+      <FileNames label={`Files attached to v${version}`} files={files.slice(0, NAMED)} />
+      {files.length > NAMED && <details>
+        <summary className="cursor-pointer text-muted-foreground coarse:py-3.5">and {files.length - NAMED} more</summary>
+        <FileNames label={`More files attached to v${version}`} files={files.slice(NAMED)} />
+      </details>}
+      <p className="mt-1 text-muted-foreground">Everyone who can open this artifact can download them.</p>
+    </div>}
+  </> }
 }
 
 /** The question before a version is shared; render it only while it is asked. */

@@ -616,9 +616,15 @@ func (m *craftNativeAgentManager) applyTool(ctx context.Context, e *craftNativeA
 	seen := base
 	if e.chat != nil {
 		consented := e.chat.consentBase()
+		if e.chat.made {
+			consented = base // no consent version: the version the agent read
+		}
 		moved, err := m.chatRunConsentMoved(ctx, e, consented, state.LatestVersion)
 		if err != nil {
 			return zero, err
+		}
+		if e.chat.made && (moved || base > state.LatestVersion) {
+			return zero, artifacts.ErrVersionConflict
 		}
 		if moved || base > state.LatestVersion {
 			return zero, errCraftNativeConsentStale

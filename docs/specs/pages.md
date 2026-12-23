@@ -756,7 +756,7 @@ owner on 2026-11-13.
    Native Word and Sheet Craft tasks (`crewship craft task`) are a separate,
    explicitly consented runtime and are unchanged.
 7. **Limits, read from the workspace policy on every use.** One chat run
-   creates at most `chat_run_create_limit` artifacts (default 3, 1–20) and
+   creates at most `chat_run_create_limit` artifacts (default 200, 1–200; a guard against a loop) and
    reads at most `run_read_limit` distinct artifacts through standing access
    (default 50, 1–500); past either the run gets 429 `artifact_run_limit`.
    One crew creates at most `crew_hourly_page_limit` pages per hour through
@@ -1148,7 +1148,10 @@ makes it auditable.
    as publishing; revoking takes it too, except that anyone may revoke a link they created.
 4. **Every public link expires.** A required expiry, default 30 days, maximum 1 year. Tokens are
    high-entropy, revocable individually, and one page may have several so revoking the
-   accountant's link does not break the client's.
+   accountant's link does not break the client's. *Exception:* the public link of an App made of
+   blocks (`/c/<id>`, workspace flag `artifact_public_links`, off by default) has no expiry. The
+   owner alone turns it on for a release they approved, Share marks the App as public for as long
+   as it is on, and turning it off forgets the address for good.
 5. **Provenance is stripped by default.** Run ids, agent slugs, crew slugs and producer names are
    internal vocabulary. A public panel shows the value, the unit and the age — nothing that maps
    our org chart for a reader outside it. An author may opt provenance back in per page.
@@ -1824,6 +1827,7 @@ Repo rule: every endpoint gets a CLI command, and the acceptance test drives the
 | `POST /api/v1/pages` | `crewship page create` |
 | `PATCH /api/v1/pages/{slug}` | `crewship page update <slug>` |
 | `DELETE /api/v1/pages/{slug}` | `crewship page delete <slug>` |
+| `POST /api/v1/pages/{slug}/archive/delete` | `crewship page delete <page>... --archived` |
 | `POST /api/v1/pages/{slug}/archive` | `crewship page archive <slug>` |
 | `POST /api/v1/pages/{slug}/unarchive` | `crewship page unarchive <slug>` |
 | `PUT /api/v1/pages/{slug}/panels/{id}/data` | `crewship page set <slug>/<panel> --data -` |

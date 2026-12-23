@@ -1,4 +1,5 @@
 import { askConfirm, confirmHostMounted } from "@/components/ui/confirm-host"
+import { keptVersionText, type VersionHistoryState } from "@/lib/mooring/version-history-text"
 
 /**
  * Asks, in the app's own dialog, whether to leave a Sheet (or another Craft
@@ -75,19 +76,40 @@ export function confirmShareUncalculated(message: string): Promise<boolean> {
  * Asks, in the app's own dialog, whether to put changes kept in this browser back into the editor
  * although someone saved the document since they were made (they were made on `draftVersion`, the
  * document is now at `currentVersion`). Yes saves them as a new version on top; the other changes stay
- * in the version history. Without the shell's confirmation host nothing is restored.
+ * in their own version, which can be opened only when `history` is on. Without the shell's confirmation host nothing is restored.
  */
-export function confirmRestoreOverNewer(draftVersion: string, currentVersion: string): Promise<boolean> {
+export function confirmRestoreOverNewer(draftVersion: string, currentVersion: string, history: VersionHistoryState = "unknown"): Promise<boolean> {
   if (confirmHostMounted()) {
     return askConfirm({
       title: "Restore your changes over a newer version?",
       description: `Your changes were made on version ${draftVersion}. Someone saved version ${currentVersion} since.`,
       consequences: [
         { tone: "kept", text: "Your changes are saved as a new version on top." },
-        { tone: "warn", text: `What changed in version ${currentVersion} is not in that new version; it stays in the version history.` },
+        { tone: "warn", text: `What changed in version ${currentVersion} is not in that new version. ${keptVersionText(currentVersion, history)}` },
       ],
       confirmLabel: "Restore my changes",
       cancelLabel: "Keep the current version",
+    })
+  }
+  return Promise.resolve(false)
+}
+
+/**
+ * Asks, in the app's own dialog, before the first save over a file somebody uploaded in an application that
+ * rewrites it (`what` names the document, `description` and `lost` say what may not survive). Without the shell's
+ * confirmation host nothing is saved. Resolves true only on a clear yes.
+ */
+export function confirmFirstFileSave(what: string, { description, lost }: { description: string; lost: string }): Promise<boolean> {
+  if (confirmHostMounted()) {
+    return askConfirm({
+      title: `Save changes to this ${what.toLowerCase()}?`,
+      description,
+      consequences: [
+        { tone: "warn", text: lost },
+        { tone: "kept", text: "The uploaded file stays unchanged as version 1. Your changes become version 2." },
+      ],
+      confirmLabel: "Save as version 2",
+      cancelLabel: "Not now",
     })
   }
   return Promise.resolve(false)

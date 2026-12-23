@@ -90,6 +90,8 @@ func (f *integrationFakeClient) Get(_ context.Context, path string) (*internalap
 			out = append(out, r)
 		}
 		return integrationJSONResp(200, out), nil
+	case strings.HasPrefix(path, "/api/v1/agents?"):
+		return integrationJSONResp(200, []any{}), nil
 	case path == "/api/v1/crews":
 		if f.listCrewsStatus != 0 {
 			return integrationJSONResp(f.listCrewsStatus, map[string]any{"error": "forced"}), nil
@@ -406,6 +408,23 @@ func TestIntegration_Validate_EmptyEnvMappingValue(t *testing.T) {
 	}
 }
 
+func TestIntegration_Validate_EnvMappingNamesACredential(t *testing.T) {
+	for value, valid := range map[string]bool{"GH_TOKEN": true, "${GH_TOKEN}": true, "gh-token": false, "Bearer typed": false} {
+		doc := integrationSampleCrewDoc()
+		doc.Spec.EnvMapping = map[string]string{"FOO": value}
+		err := doc.Validate(integrationCtxWithCrew("engineering"))
+		if (err == nil) != valid {
+			t.Errorf("%q: %v", value, err)
+		}
+		if err != nil && strings.Contains(err.Error(), value) {
+			t.Errorf("the message repeats the value, which may be a secret: %v", err)
+		}
+	}
+	if got := integrationMergedEnv(nil, map[string]string{"FOO": "${GH_TOKEN}"})["FOO"]; got != "${GH_TOKEN}" {
+		t.Errorf("a value already written as a reference becomes %q", got)
+	}
+}
+
 func TestIntegration_Validate_EmptyArgsEntry(t *testing.T) {
 	doc := integrationSampleCrewDoc()
 	doc.Spec.Args = []string{"-y", ""}
@@ -492,8 +511,8 @@ func TestIntegration_Plan_CreateWorkspaceNoRemote(t *testing.T) {
 		if err := json.Unmarshal([]byte(envJSON), &got); err != nil {
 			t.Fatalf("env_json not parsable: %v", err)
 		}
-		if got["LINEAR_API_KEY"] != "LINEAR_API_KEY" {
-			t.Errorf("env_json[LINEAR_API_KEY] = %q, want LINEAR_API_KEY", got["LINEAR_API_KEY"])
+		if got["LINEAR_API_KEY"] != "${LINEAR_API_KEY}" {
+			t.Errorf("env_json[LINEAR_API_KEY] = %q, want a reference", got["LINEAR_API_KEY"])
 		}
 	}
 }
@@ -547,8 +566,8 @@ func TestIntegration_Plan_CreateCrewNoRemote(t *testing.T) {
 	if env["NODE_ENV"] != "production" {
 		t.Errorf("env[NODE_ENV] = %q, want production", env["NODE_ENV"])
 	}
-	if env["GOOGLE_ACCESS_TOKEN"] != "GOOGLE_ACCESS_TOKEN" {
-		t.Errorf("env[GOOGLE_ACCESS_TOKEN] = %q, want GOOGLE_ACCESS_TOKEN", env["GOOGLE_ACCESS_TOKEN"])
+	if env["GOOGLE_ACCESS_TOKEN"] != "${GOOGLE_ACCESS_TOKEN}" {
+		t.Errorf("env[GOOGLE_ACCESS_TOKEN] = %q, want a reference", env["GOOGLE_ACCESS_TOKEN"])
 	}
 }
 

@@ -26,7 +26,7 @@ export const artifactsEmptyShared = (agentName: string) => `Files ${agentName} m
 export const ARTIFACTS_NEUTRAL_FOOTER = "Each item keeps its own sharing. Open it to see who can open it."
 export const artifactsAudienceFooter = (crewName: string) => `Only people in this chat and ${crewName} can open these.`
 
-const FILE_KIND: readonly [RegExp, ArtifactKind][] = [[/^(XLSX|XLSM|XLS|CSV|TSV)$/, "sheet"], [/^(DOCX|DOC)$/, "word"], [/^PDF$/, "pdf"], [/^DXF$/, "cad"], [/^FIGCRAFT$/, "fig"]]
+const FILE_KIND: readonly [RegExp, ArtifactKind][] = [[/^(XLSX|XLSM|XLS|CSV|TSV)$/, "sheet"], [/^(DOCX|DOC)$/, "word"], [/^PDF$/, "pdf"], [/^DXF$/, "cad"], [/^FIGCRAFT$/, "fig"], [/^PPTX$/, "presentation"]]
 /** The drawing for a file, by its extension; anything else is a plain page. */
 const kindOfFile = (extension: string): ArtifactKind => FILE_KIND.find(([pattern]) => pattern.test(extension))?.[1] ?? "file"
 

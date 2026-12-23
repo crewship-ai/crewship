@@ -1,7 +1,8 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { FilePreview, noPreviewText } from './file-preview'
-import { readPreviewBytes } from './file-preview-data'
+import { FILE_WORDS_CS } from '@/lib/pages/file-words'
+import { PreviewTooLargeError, readPreviewBytes } from './file-preview-data'
 vi.mock('./file-preview-data', async original => ({...await original<typeof import('./file-preview-data')>(),readPreviewBytes:vi.fn()}))
 const pdf = vi.hoisted(() => ({destroy:vi.fn(),cancel:vi.fn(),getPage:vi.fn(),getDocument:vi.fn(),worker:{workerSrc:''}}))
 vi.mock('pdfjs-dist', () => ({GlobalWorkerOptions:pdf.worker,getDocument:pdf.getDocument}))
@@ -97,4 +98,19 @@ it('uses supplied artifact bytes without downloading the file again',async()=>{
  render(<FilePreview url="/api/file" name="cached.png" bytes={png} onClose={()=>{}} />)
  await screen.findByAltText('cached.png')
  expect(read).not.toHaveBeenCalled()
+})
+
+it('has no page buttons for a PDF of one page and speaks the words it is given',async()=>{
+ read.mockResolvedValue(pdfBytes)
+ pdf.getDocument.mockReturnValue({promise:Promise.resolve({numPages:1,getPage:pdf.getPage}),destroy:pdf.destroy})
+ render(<FilePreview url="/api/file" name="cenova-nabidka.pdf" title="Cenová nabídka" words={FILE_WORDS_CS} showHeader={false} onClose={()=>{}} />)
+ fireEvent.click(await screen.findByRole('button',{name:'Přiblížit'}));await screen.findByText('125%')
+ expect(screen.getByRole('region',{name:'Náhled: Cenová nabídka'})).toBeInTheDocument()
+ expect(screen.queryByRole('button',{name:'Další strana'})).not.toBeInTheDocument();expect(screen.queryByText(/Strana 1/)).not.toBeInTheDocument()
+})
+
+it('says in the given words that a file is too large',async()=>{
+ read.mockRejectedValue(new PreviewTooLargeError('This file exceeds the 20 MiB preview limit.'))
+ render(<FilePreview url="/api/file" name="a.pdf" words={FILE_WORDS_CS} onClose={()=>{}} />)
+ expect(await screen.findByRole('alert')).toHaveTextContent('Soubor je na náhled příliš velký.')
 })

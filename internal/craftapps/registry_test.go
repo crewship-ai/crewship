@@ -5,7 +5,7 @@ import "testing"
 // Word and Sheet keep their ids and formats; each file application names at least one kind and
 // resolves by id and alias.
 func TestRegistry(t *testing.T) {
-	want := map[string]string{Word: FormatNative, Sheet: FormatWorkbook, PDF: FormatFile, CAD: FormatFile, Fig: FormatFile}
+	want := map[string]string{Word: FormatNative, Sheet: FormatWorkbook, PDF: FormatFile, CAD: FormatFile, Fig: FormatFile, Deck: FormatFile}
 	if len(Apps()) != len(want) || len(Applications) != len(want) {
 		t.Fatalf("registry %v", Applications)
 	}

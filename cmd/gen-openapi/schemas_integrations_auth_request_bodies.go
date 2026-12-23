@@ -28,6 +28,7 @@ func integrationsAuthRequestBodySchemaCatalog() (map[string]DomainSchema, map[st
 		"name": str(), "display_name": str(), "transport": map[string]any{"type": "string", "enum": []string{"streamable-http", "stdio"}},
 		"endpoint": nullableString(), "command": nullableString(), "args_json": nullableString(),
 		"env_json": nullableString(), "config_json": nullableString(), "icon": nullableString(),
+		"enabled": boolean(),
 	}, "name")
 	integrationUpdate := object(map[string]any{
 		"display_name": nullableString(), "transport": nullableString(), "endpoint": nullableString(),
@@ -66,6 +67,7 @@ func integrationsAuthRequestBodySchemaCatalog() (map[string]DomainSchema, map[st
 			"transport": map[string]any{"type": "string", "enum": []string{"streamable-http", "stdio"}},
 			"endpoint":  nullableString(), "command": nullableString(), "args_json": nullableString(),
 			"env_json": nullableString(), "config_json": nullableString(), "icon": nullableString(),
+			"enabled": boolean(),
 		}, "name"),
 		"IntegrationsAuthUpdateRequest":          integrationUpdate,
 		"IntegrationsAuthComposioTriggerRequest": object(map[string]any{"slug": str(), "user_id": str(), "config": anyObject()}, "slug", "user_id"),

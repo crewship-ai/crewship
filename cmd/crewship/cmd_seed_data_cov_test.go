@@ -684,6 +684,57 @@ func TestSeedCrews_MidLoopCancellation(t *testing.T) {
 	})
 }
 
+// A second seed says what was there already and does not call it new.
+func TestSeedCrews_SaysWhatWasThere(t *testing.T) {
+	for _, again := range []bool{false, true} {
+		status := http.StatusCreated
+		if again {
+			status = http.StatusConflict
+		}
+		mux := http.NewServeMux()
+		mux.HandleFunc("GET /api/v1/crews", func(w http.ResponseWriter, _ *http.Request) {
+			crews := []map[string]string{}
+			for _, c := range seeddata.ActiveCrews() {
+				crews = append(crews, map[string]string{"id": covCrewIDCli2, "slug": c.Slug})
+			}
+			_ = json.NewEncoder(w).Encode(crews)
+		})
+		mux.HandleFunc("POST /api/v1/crews", func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(status)
+			_, _ = w.Write([]byte(`{"id":"` + covCrewIDCli2 + `"}`))
+		})
+		mux.HandleFunc("POST /api/v1/crew-connections", func(w http.ResponseWriter, _ *http.Request) {
+			// The server answers 200, not 409, for a pair that is connected.
+			if again {
+				w.WriteHeader(http.StatusOK)
+			} else {
+				w.WriteHeader(http.StatusCreated)
+			}
+			_, _ = w.Write([]byte(`{"id":"x"}`))
+		})
+		srv := httptest.NewServer(mux)
+		out := captureStdoutCovCli2(t, func() {
+			client := cli.NewClient(srv.URL, "tok", covWS)
+			if _, _, err := seedCrews(t.Context(), client, ""); err != nil {
+				t.Error(err)
+			}
+			if err := seedCrewConnections(t.Context(), client, map[string]string{"a": "c1", "b": "c2", "c": "c3"}); err != nil {
+				t.Error(err)
+			}
+		})
+		srv.Close()
+		want, never := []string{"  + Crew: ", "  + Connection: ", "Connected 3 new pair(s), 0 already present"}, "= Crew exists: "
+		if again {
+			want, never = []string{"  = Crew exists: ", "Connected 0 new pair(s), 3 already present"}, "  + "
+		}
+		for _, line := range want {
+			if !strings.Contains(out, line) || strings.Contains(out, never) {
+				t.Errorf("again %v, want %q and no %q:\n%s", again, line, never, out)
+			}
+		}
+	}
+}
+
 func TestSeedCrewConnections_TransportAndMidLoopCancel(t *testing.T) {
 	crews := map[string]string{"a": "c1", "b": "c2", "c": "c3"}
 

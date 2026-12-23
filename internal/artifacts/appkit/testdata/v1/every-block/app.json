@@ -1,0 +1,51 @@
+{
+  "schema_version": 1,
+  "title": "Every block (sample data)",
+  "lang": "en",
+  "theme": { "style": "editorial", "accent": "#7A3E9D", "radius": "none", "mode": "light", "density": "compact" },
+  "screens": [
+    { "id": "home", "title": "Home", "blocks": [
+      { "id": "top", "type": "hero", "title": "Finished houses", "subtitle": "Sample data", "align": "center",
+        "image": { "file": "photos/house.jpg", "alt": "A white house by a lake" } },
+      { "id": "about", "type": "heading", "text": "About", "level": 2 },
+      { "id": "words", "type": "text", "content": [
+        { "paragraph": "Three houses, <b>finished</b> this year. שלום" },
+        { "list": ["Timber frame", "Heat pump"] } ] },
+      { "id": "facts", "type": "columns", "columns": [
+        { "width": 2, "blocks": [
+          { "id": "area", "type": "metric", "label": "Built area", "unit": "m²", "format": "number", "good": "up",
+            "source": { "collection": "totals", "document": "year" },
+            "fields": { "value": "area", "delta": "change", "target": "plan" } } ] },
+        { "blocks": [
+          { "id": "share", "type": "metric", "label": "On time", "format": "percent",
+            "source": { "collection": "totals", "document": "year" }, "fields": { "value": "on_time" } } ] } ] },
+      { "id": "more", "type": "section", "title": "More", "blocks": [
+        { "id": "views", "type": "tabs", "tabs": [
+          { "id": "view-chart", "title": "Chart", "blocks": [
+            { "id": "bars", "type": "chart", "kind": "bar", "title": "Hours by month", "unit": "h",
+              "source": { "collection": "months", "sort": "order", "limit": 12 }, "label": "month",
+              "series": [{ "field": "plan", "name": "Plan" }, { "field": "real", "name": "Real" }] },
+            { "id": "lines", "type": "chart", "kind": "line", "title": "Cost by month",
+              "source": { "collection": "months" }, "label": "month", "series": [{ "field": "cost", "name": "Cost" }] } ] },
+          { "id": "view-table", "title": "Visits", "blocks": [
+            { "id": "visits", "type": "table", "title": "Visits",
+              "source": { "collection": "visits", "sort": "-when", "limit": 200 },
+              "columns": [
+                { "field": "house", "label": "House" },
+                { "field": "day", "label": "Day", "format": "date" },
+                { "field": "when", "label": "Start", "format": "datetime" },
+                { "field": "people", "label": "People", "format": "number", "align": "right" },
+                { "field": "done", "label": "Done", "format": "percent", "align": "center" } ] } ] } ] } ] } ] },
+    { "id": "gallery", "title": "Gallery", "blocks": [
+      { "id": "photos", "type": "gallery", "title": "Photos", "layout": "strip", "images": [
+        { "file": "photos/house.jpg", "alt": "A white house by a lake", "caption": "Lake house" },
+        { "file": "photos/line.webp", "decorative": true } ] },
+      { "id": "from-data", "type": "gallery", "layout": "grid",
+        "source": { "collection": "projects", "limit": 100 },
+        "fields": { "image": "photo", "alt": "photo_alt", "caption": "name" } },
+      { "id": "projects", "type": "cards", "title": "Projects", "source": { "collection": "projects", "sort": "name" },
+        "fields": { "title": "name", "subtitle": "place", "text": "note", "image": "photo", "image_alt": "photo_alt",
+                    "status": "phase", "state": "health" } },
+      { "id": "plan", "type": "file", "file": "docs/plan.pdf", "title": "Building plan", "description": "PDF, 4 pages" } ] }
+  ]
+}

@@ -1,0 +1,15 @@
+{
+  "base_version": 1,
+  "documents": [
+    {
+      "id": "r01",
+      "ifVersion": 0,
+      "value": {
+        "order": 1,
+        "what": "The first message",
+        "note": "Fill in the form below and yours appears here.",
+        "sent_at": "2027-04-13T09:00:00Z"
+      }
+    }
+  ]
+}

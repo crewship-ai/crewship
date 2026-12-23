@@ -36,6 +36,33 @@ function open(props?: Partial<React.ComponentProps<typeof ContentPreview>>) {
 }
 
 describe("ContentPreview", () => {
+  it("asks only whether the content changed when it holds one, and still loses it with access", async () => {
+    const held = () => apiFetch.mock.calls.at(-1)![1].headers?.["If-None-Match"]
+    const reply = (response: () => Response) => apiFetch.mockImplementation(async () => response())
+    const back = async (calls: number) => {
+      await act(async () => { document.dispatchEvent(new Event("visibilitychange")); window.dispatchEvent(new Event("visibilitychange")) })
+      await waitFor(() => expect(apiFetch).toHaveBeenCalledTimes(calls))
+    }
+    reply(() => Response.json(ready, { headers: { ETag: '"one"' } }))
+    open()
+    show()
+    await screen.findByText("Rent")
+    expect(held()).toBeUndefined()
+    reply(() => new Response(null, { status: 304 }))
+    await back(2)
+    expect(held()).toBe('"one"')
+    expect(screen.getByText("Rent")).toBeInTheDocument()
+    reply(() => Response.json({ ...ready, body: { sheet: "Budget", rows: [["Lease"]] } }, { headers: { ETag: '"two"' } }))
+    await back(3)
+    expect(held()).toBe('"one"')
+    await screen.findByText("Lease")
+    reply(() => new Response(null, { status: 404 }))
+    await back(4)
+    expect(held()).toBe('"two"')
+    expect(await screen.findByText("icon")).toBeInTheDocument()
+    expect(screen.queryByText("Lease")).toBeNull()
+  })
+
   it("asks only once the card is on the screen, then draws the cells as text", async () => {
     apiFetch.mockImplementation(async () => Response.json(ready))
     const { container } = open()

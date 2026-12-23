@@ -412,7 +412,7 @@ func projectCLIRequest(cmd *cobra.Command, method, endpoint string, body any, wa
 	if method == "GET" {
 		response, err = client.Get(endpoint)
 	} else {
-		response, err = client.Post(endpoint, body)
+		response, err = client.Do(method, endpoint, body)
 	}
 	if err != nil {
 		return err

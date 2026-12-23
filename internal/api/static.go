@@ -80,6 +80,27 @@ func placeholderHandler(body []byte) http.Handler {
 	})
 }
 
+// clientPageAssets holds the hashed files of the page of a client link, built
+// by vite.client-page.config.ts into the same export.
+const clientPageAssets = "c/assets/"
+
+// IsClientPagePath reports a path of the page that a client without an account
+// opens: /c/<id> and its files.
+func IsClientPagePath(p string) bool { return p == "/c" || strings.HasPrefix(p, "/c/") }
+
+// clientPageFile is the file for a path under c/. Every address gets the same
+// document, so it says nothing about which links exist.
+func clientPageFile(path string) string {
+	if strings.HasPrefix(path, clientPageAssets) {
+		return path
+	}
+	// The parts of PDF.js are in the binary once, for members and clients.
+	if parts, ok := strings.CutPrefix(path, "c/pdfjs/"); ok {
+		return "pdfjs/" + parts
+	}
+	return "c/index.html"
+}
+
 // StaticFileHandler returns an HTTP handler that serves the Next.js static export from the given filesystem.
 // It handles .html extension resolution, directory indexes, and SPA client-side routing fallback.
 func StaticFileHandler(webFS fs.FS) http.Handler {
@@ -121,7 +142,7 @@ func StaticFileHandler(webFS fs.FS) http.Handler {
 		w.Header().Set("Content-Type", ct)
 
 		switch {
-		case strings.HasPrefix(name, "_next/static/"):
+		case strings.HasPrefix(name, "_next/static/"), strings.HasPrefix(name, clientPageAssets):
 			// Hashed bundle assets — safe to cache for a year.
 			w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
 		case strings.HasSuffix(name, ".html"):
@@ -144,6 +165,19 @@ func StaticFileHandler(webFS fs.FS) http.Handler {
 		path := strings.TrimPrefix(r.URL.Path, "/")
 		if path == "" {
 			path = "index.html"
+		}
+
+		// The page of a client link has files of its own and never falls
+		// through to the export of the signed-in app: a client without an
+		// account could load neither its scripts nor anything it asks for.
+		if IsClientPagePath(r.URL.Path) {
+			name := clientPageFile(path)
+			if info, err := fs.Stat(webFS, name); err != nil || !info.Mode().IsRegular() {
+				http.NotFound(w, r)
+				return
+			}
+			serveFile(w, r, name)
+			return
 		}
 
 		// Serve _next/ static assets directly via FileServer (no redirect

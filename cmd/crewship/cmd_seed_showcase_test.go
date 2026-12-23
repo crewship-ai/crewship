@@ -5,15 +5,21 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"mime"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"path"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"unicode/utf8"
 
 	"github.com/crewship-ai/crewship/cmd/crewship/seeddata"
+	"github.com/crewship-ai/crewship/internal/api"
 	"github.com/crewship-ai/crewship/internal/artifacts"
+	"github.com/crewship-ai/crewship/internal/artifacts/appkit"
 	"github.com/crewship-ai/crewship/internal/cli"
 	"github.com/crewship-ai/crewship/internal/craftapps"
 )
@@ -29,22 +35,28 @@ type showcaseKnobs struct {
 	gridMode               string
 	statusCode             int            // documents/status; 0 = 200
 	initializeStatus       int            // 0 = 201
+	releaseStatus          map[string]int // application -> lease release refusal
+	releaseMessage         string         // its sentence
 	flagStatus             int            // override PUT; 0 = 200
 	artifactStatus         map[string]int // slug -> create refusal
 	dataStatus             int            // data batch POST; 0 = 200
-	designStatus           int            // design create; 0 = 201
-	designOpsStatus        int            // design operations; 0 = 200
-	docs                   bool           // documents/status enabled (Docs mirrors); their own tests turn it on
+	filesStatus            int            // attaching files; 0 = 200
+	shareStatus            int            // artifact share; 0 = 200
+	grantStatus            int            // Read for the workspace; 0 = 200
 	fileApps               bool           // documents/status craft_files: PDF, CAD and FigCraft installed
+	deck                   bool           // with fileApps: DeckCraft installed too
 }
 
 type fakeShowcasePage struct {
 	native   string
 	artifact bool
-	design   bool
 	panels   int
 	data     map[string]int
-	nodes    int
+	version  int
+	files    []string
+	sources  any // the files of the manifest
+	shared   int
+	readers  string
 }
 
 type fakeShowcaseFlag struct {
@@ -86,15 +98,15 @@ func (s *showcaseServer) fill() {
 	for _, c := range seeddata.ShowcaseCrafts {
 		s.pages[c.Slug] = &fakeShowcasePage{native: c.Application}
 	}
-	for _, a := range seeddata.ShowcaseArtifacts {
-		p := &fakeShowcasePage{artifact: true, data: map[string]int{}}
-		for _, d := range a.Data {
-			p.data[d.Collection] = 3
+	for _, a := range seeddata.ShowcaseApps {
+		p := &fakeShowcasePage{artifact: true, version: 1, data: map[string]int{}}
+		for collection := range a.Files().Rows {
+			p.data[collection] = 3
+		}
+		if len(a.Files().Attached) > 0 {
+			p.version, p.files = 2, []string{"one.jpg"}
 		}
 		s.pages[a.Slug] = p
-	}
-	for _, d := range seeddata.ShowcaseDesigns {
-		s.pages[d.Slug] = &fakeShowcasePage{design: true, nodes: 4}
 	}
 }
 
@@ -121,9 +133,9 @@ func (s *showcaseServer) handler(t *testing.T) http.Handler {
 				refuse(k.statusCode)
 				return
 			}
-			body := map[string]any{"enabled": k.docs, "wordcraft_native": k.wordNative, "gridcraft_native": k.gridNative, "applications": map[string]string{"gridcraft": k.gridMode}}
+			body := map[string]any{"enabled": false, "wordcraft_native": k.wordNative, "gridcraft_native": k.gridNative, "applications": map[string]string{"gridcraft": k.gridMode}}
 			if k.fileApps {
-				body["craft_files"] = map[string]bool{"pdfcraft": true, "cadcraft": true, "figcraft": true}
+				body["craft_files"] = map[string]bool{"pdfcraft": true, "cadcraft": true, "figcraft": true, "deckcraft": k.deck}
 			}
 			reply(200, body)
 		case r.Method == "GET" && path == "/api/v1/feature-flags":
@@ -180,17 +192,8 @@ func (s *showcaseServer) handler(t *testing.T) http.Handler {
 			if body["name"] == "" || body["entrypoint"] == nil || body["files"] == nil {
 				t.Errorf("artifact %s: incomplete manifest %v", slug, body)
 			}
-			s.pages[slug] = &fakeShowcasePage{artifact: true, data: map[string]int{}}
+			s.pages[slug] = &fakeShowcasePage{artifact: true, version: 1, data: map[string]int{}, sources: body["files"]}
 			reply(201, map[string]any{"slug": slug, "version": 1})
-		case r.Method == "POST" && path == "/api/v1/pages/design":
-			if k.designStatus != 0 {
-				refuse(k.designStatus)
-				return
-			}
-			var body map[string]any
-			_ = json.Unmarshal(raw, &body)
-			s.pages[body["slug"].(string)] = &fakeShowcasePage{design: true}
-			reply(201, body)
 		case strings.HasPrefix(path, "/api/v1/pages/"):
 			slug, tail, _ := strings.Cut(strings.TrimPrefix(path, "/api/v1/pages/"), "/")
 			p := s.pages[slug]
@@ -207,7 +210,7 @@ func (s *showcaseServer) handler(t *testing.T) http.Handler {
 					refuse(k.initializeStatus)
 					return
 				}
-				if p.native != "" || p.artifact || p.design || p.panels > 0 {
+				if p.native != "" || p.artifact || p.panels > 0 {
 					t.Errorf("initialize %s on a Page that already holds content", slug)
 				}
 				var body struct {
@@ -233,6 +236,14 @@ func (s *showcaseServer) handler(t *testing.T) http.Handler {
 				_ = json.Unmarshal(raw, &body)
 				s.released[slug] = body["generation"]
 				s.session[slug] = r.Header.Get("X-Craft-Session") == showcaseTestToken
+				if status := k.releaseStatus[p.native]; status != 0 {
+					message := k.releaseMessage
+					if message == "" {
+						message = "refused by test"
+					}
+					reply(status, map[string]string{"error": message})
+					return
+				}
 				reply(200, map[string]any{})
 			case strings.HasPrefix(tail, "artifact/data/"):
 				coll := strings.TrimPrefix(tail, "artifact/data/")
@@ -256,24 +267,39 @@ func (s *showcaseServer) handler(t *testing.T) http.Handler {
 				}
 				p.data[coll] = len(batch.Documents)
 				reply(200, map[string]any{})
-			case r.Method == "GET" && tail == "design":
-				reply(200, map[string]any{"can_edit": true, "nodes": make([]map[string]any, p.nodes)})
-			case r.Method == "POST" && tail == "design/operations":
-				if k.designOpsStatus != 0 {
-					refuse(k.designOpsStatus)
+			case r.Method == "GET" && tail == "artifact":
+				reply(200, map[string]any{"latest_version": p.version, "can_write": true, "attached_files": make([]map[string]any, len(p.files)), "manifest": map[string]any{"files": p.sources}})
+			case r.Method == "POST" && tail == "artifact/share":
+				var share struct {
+					Base    int `json:"base_version"`
+					Version int `json:"version"`
+				}
+				if k.shareStatus != 0 {
+					refuse(k.shareStatus)
 					return
 				}
-				if p.nodes > 0 {
-					t.Errorf("design operations applied over %d existing layers", p.nodes)
+				if json.Unmarshal(raw, &share) != nil || share.Base != p.version || share.Version != p.version {
+					t.Errorf("share of %s at version %d: %s", slug, p.version, raw)
 				}
-				var ops struct {
-					Operations []json.RawMessage `json:"operations"`
+				p.shared = share.Version
+				reply(200, map[string]any{"shared_version": share.Version})
+			case r.Method == "PUT" && tail == "grants":
+				if p.shared == 0 {
+					t.Errorf("%s opened to readers before a version is shared", slug)
 				}
-				_ = json.Unmarshal(raw, &ops)
-				p.nodes = len(ops.Operations)
+				if k.grantStatus != 0 {
+					refuse(k.grantStatus)
+					return
+				}
+				p.readers = string(bytes.TrimSpace(raw))
 				reply(200, map[string]any{})
-			case r.Method == "POST" && tail == "design/snapshots":
-				reply(201, map[string]any{"version": 1})
+			case r.Method == "POST" && tail == "artifact/files":
+				if k.filesStatus != 0 {
+					refuse(k.filesStatus)
+					return
+				}
+				s.attach(t, slug, p, r.Header.Get("Content-Type"), raw)
+				reply(200, map[string]any{"version": p.version, "added": len(p.files)})
 			default:
 				t.Errorf("unexpected %s %s", r.Method, path)
 				refuse(404)
@@ -283,6 +309,46 @@ func (s *showcaseServer) handler(t *testing.T) http.Handler {
 			refuse(404)
 		}
 	})
+}
+
+// attach reads the form as the server does: the change first, then the files in
+// the order it names them.
+func (s *showcaseServer) attach(t *testing.T, slug string, p *fakeShowcasePage, contentType string, raw []byte) {
+	_, params, err := mime.ParseMediaType(contentType)
+	if err != nil {
+		t.Errorf("files of %s: %v", slug, err)
+		return
+	}
+	form := multipart.NewReader(bytes.NewReader(raw), params["boundary"])
+	var change struct {
+		BaseVersion int `json:"base_version"`
+		Add         []struct{ Path string }
+	}
+	part, err := form.NextPart()
+	if err != nil || part.FormName() != "change" || json.NewDecoder(part).Decode(&change) != nil || change.BaseVersion != p.version {
+		t.Errorf("files of %s: change %+v for version %d: %v", slug, change, p.version, err)
+		return
+	}
+	for collection, n := range p.data {
+		if n == 0 {
+			t.Errorf("files of %s attached before the rows of %s", slug, collection)
+		}
+	}
+	for _, f := range change.Add {
+		part, err := form.NextPart()
+		if err != nil || part.FormName() != "file" || part.FileName() != path.Base(f.Path) {
+			t.Errorf("files of %s: no file for %s: %v", slug, f.Path, err)
+			return
+		}
+		if content, _ := io.ReadAll(part); len(content) == 0 {
+			t.Errorf("files of %s: %s is empty", slug, f.Path)
+		}
+		p.files = append(p.files, f.Path)
+	}
+	if _, err := form.NextPart(); err != io.EOF {
+		t.Errorf("files of %s: more files than names", slug)
+	}
+	p.version++
 }
 
 func (s *showcaseServer) count(match func(string) bool) int {
@@ -307,47 +373,17 @@ func prefixed(prefix string) func(string) bool {
 
 // showcaseWant is one run's expected outcome and request counts.
 type showcaseWant struct {
-	stats                                                                                 showcaseStats
-	pageCreates, initializes, releases, artifactCreates, dataWrites, designOps, overrides int
-	lines                                                                                 []string
+	stats                                                                          showcaseStats
+	pageCreates, initializes, releases, appCreates, dataWrites, uploads, overrides int
+	lines                                                                          []string
 }
 
 func runShowcaseOnce(t *testing.T, s *showcaseServer, url string, want showcaseWant) {
 	t.Helper()
 	var out bytes.Buffer
-	// Docs is off on this fake, so every mirrored Docs item counts as unavailable.
-	want.stats.Unavailable += showcaseMirrorDocs
-	if s.knobs.statusCode == 0 || s.knobs.statusCode == 200 {
-		want.stats.DocsDisabled = showcaseMirrorDocs
-	}
 	stats, err := seedShowcase(context.Background(), cli.NewClient(url, "tok", showcaseTestWS), &out)
 	if err != nil {
 		t.Fatalf("seedShowcase returned %v; the phase is fail-soft\n%s", err, out.String())
-	}
-	// Mirrored reference artifacts (slug prefix "ref-") are fixed-content
-	// extras with their own tests; here they only shift the totals by what
-	// each one reported.
-	for _, a := range seeddata.ShowcaseArtifacts {
-		if !strings.HasPrefix(a.Slug, "ref-") {
-			continue
-		}
-		switch text := out.String(); {
-		case strings.Contains(text, "  + "+a.Slug+"\n"):
-			want.stats.Created++
-			want.artifactCreates++
-			want.dataWrites += len(a.Data)
-		case strings.Contains(text, "  + "+a.Slug+": completed"):
-			want.stats.Completed++
-			want.dataWrites += len(a.Data)
-		case strings.Contains(text, "  ! "+a.Slug+": incomplete"):
-			want.stats.Incomplete++
-			want.artifactCreates++
-			want.dataWrites += len(a.Data)
-		case strings.Contains(text, "  = "+a.Slug+": already exists"):
-			want.stats.Skipped++
-		default:
-			t.Errorf("mirror item %s reported no outcome\n%s", a.Slug, text)
-		}
 	}
 	if stats != want.stats {
 		t.Errorf("stats = %+v, want %+v\n%s", stats, want.stats, out.String())
@@ -359,9 +395,9 @@ func runShowcaseOnce(t *testing.T, s *showcaseServer, url string, want showcaseW
 		{"page creates", s.count(exactly("POST /api/v1/pages")), want.pageCreates},
 		{"initializes", s.count(postSuffix("/craft/initialize")), want.initializes},
 		{"lease releases", s.count(postSuffix("/craft/lease/release")), want.releases},
-		{"artifact creates", s.count(exactly("POST /api/v1/pages/artifacts")), want.artifactCreates},
+		{"App creates", s.count(exactly("POST /api/v1/pages/artifacts")), want.appCreates},
 		{"data writes", s.count(func(c string) bool { return strings.HasPrefix(c, "POST ") && strings.Contains(c, "/artifact/data/") }), want.dataWrites},
-		{"design operations", s.count(postSuffix("/design/operations")), want.designOps},
+		{"uploads", s.count(postSuffix("/artifact/files")), want.uploads},
 		{"flag overrides", s.count(prefixed("PUT /api/v1/feature-flags/")), want.overrides},
 	}
 	for _, c := range checks {
@@ -386,7 +422,7 @@ func runShowcaseOnce(t *testing.T, s *showcaseServer, url string, want showcaseW
 
 var allOn = showcaseKnobs{wordNative: true, gridNative: true}
 
-// showcaseFileCrafts counts the showcase files of file applications (PDF, CAD, FigCraft).
+// showcaseFileCrafts counts the showcase files of file applications (PDF, CAD, FigCraft, presentation).
 func showcaseFileCrafts() int {
 	n := 0
 	for _, c := range seeddata.ShowcaseCrafts {
@@ -397,126 +433,143 @@ func showcaseFileCrafts() int {
 	return n
 }
 
-// mirrorSlugPrefix marks the mirrored reference artifacts each
-// seeddata/mirror_<slug>.go appends to the catalogue (showcase/mirror).
-const mirrorSlugPrefix = "ref-"
-
-// showcaseCoreOnly runs a test against the core catalogue: mirrored reference
-// copies (ref-*) register from their own files with their own tests, so the
-// phase counts below stay fixed. The test must not be parallel: it swaps the
-// package catalogue until it and its subtests finish.
-func showcaseCoreOnly(t *testing.T) {
-	t.Helper()
-	crafts, arts, designs := seeddata.ShowcaseCrafts, seeddata.ShowcaseArtifacts, seeddata.ShowcaseDesigns
-	t.Cleanup(func() {
-		seeddata.ShowcaseCrafts, seeddata.ShowcaseArtifacts, seeddata.ShowcaseDesigns = crafts, arts, designs
-	})
-	core := func(slug string) bool { return !strings.HasPrefix(slug, mirrorSlugPrefix) }
-	seeddata.ShowcaseCrafts = nil
-	for _, c := range crafts {
-		if core(c.Slug) {
-			seeddata.ShowcaseCrafts = append(seeddata.ShowcaseCrafts, c)
-		}
-	}
-	seeddata.ShowcaseArtifacts = nil
-	for _, a := range arts {
-		if core(a.Slug) {
-			seeddata.ShowcaseArtifacts = append(seeddata.ShowcaseArtifacts, a)
-		}
-	}
-	seeddata.ShowcaseDesigns = nil
-	for _, d := range designs {
-		if core(d.Slug) {
-			seeddata.ShowcaseDesigns = append(seeddata.ShowcaseDesigns, d)
-		}
-	}
-}
-
 func TestSeedShowcase_Phase(t *testing.T) {
-	showcaseCoreOnly(t)
-	full := showcaseWant{stats: showcaseStats{Created: 12}, pageCreates: 7, initializes: 7, releases: 7,
-		artifactCreates: 4, dataWrites: 2, designOps: 1, overrides: 7,
-		lines: []string{"+ feature flag craft_version_history enabled for workspace " + showcaseTestWS, "+ obchodni-nabidka"}}
+	// What the catalogue holds: documents are Word and Sheet, files the other applications.
+	count := map[string]int{}
+	for _, c := range seeddata.ShowcaseCrafts {
+		count[c.Application]++
+	}
+	word, grid, deck := count["wordcraft"], count["gridcraft"], count["deckcraft"]
+	docs, files, all := word+grid, showcaseFileCrafts(), len(seeddata.ShowcaseApps)
+	rows, uploads, officeRows := 0, 0, 0
+	for _, a := range seeddata.ShowcaseApps {
+		content := a.Files()
+		rows += len(content.Rows)
+		if len(content.Attached) > 0 {
+			uploads++
+		}
+		if a.Slug == "harbour-office" {
+			officeRows = len(content.Rows)
+		}
+	}
+	apps := func(w showcaseWant) showcaseWant {
+		w.stats.Created += all
+		w.appCreates, w.dataWrites, w.uploads, w.overrides = all, rows, uploads, 5
+		return w
+	}
+	full := apps(showcaseWant{stats: showcaseStats{Created: docs}, pageCreates: docs, initializes: docs, releases: docs,
+		lines: []string{"+ feature flag craft_version_history enabled for workspace " + showcaseTestWS, "+ first-week", "+ meet-crewship"}})
+	appsOnly := apps(showcaseWant{stats: showcaseStats{Unavailable: docs}})
 	cases := []struct {
 		name  string
 		setup func(*showcaseServer)
 		runs  []showcaseKnobs
 		want  []showcaseWant
 	}{
-		{name: "administrator closed GridCraft", runs: []showcaseKnobs{{wordNative: true, gridMode: "closed"}}, want: []showcaseWant{{stats: showcaseStats{Created: 9, Unavailable: 3, ClosedGrid: 3}, pageCreates: 4, initializes: 4, releases: 4, artifactCreates: 4, dataWrites: 2, designOps: 1, overrides: 7}}},
+		{name: "administrator closed GridCraft", runs: []showcaseKnobs{{wordNative: true, gridMode: "closed"}},
+			want: []showcaseWant{apps(showcaseWant{stats: showcaseStats{Created: word, Unavailable: grid, ClosedGrid: grid}, pageCreates: word, initializes: word, releases: word})}},
 		{name: "administrator opened GridCraft", runs: []showcaseKnobs{{wordNative: true, gridNative: true, gridMode: "open"}}, want: []showcaseWant{full}},
 		{name: "everything available", runs: []showcaseKnobs{allOn}, want: []showcaseWant{full}},
 		{
 			name: "file applications installed seed a PDF, a CAD drawing and a FigCraft file", runs: []showcaseKnobs{{wordNative: true, gridNative: true, fileApps: true}},
-			want: []showcaseWant{{stats: showcaseStats{Created: 15}, pageCreates: 10, initializes: 10, releases: 10,
-				artifactCreates: 4, dataWrites: 2, designOps: 1, overrides: 7,
-				lines: []string{"+ formular-smlouvy", "+ pudorys-bytu", "+ navrh-aplikace"}}},
+			want: []showcaseWant{apps(showcaseWant{stats: showcaseStats{Created: docs + files - deck, Unavailable: deck, UnavailableFiles: deck}, pageCreates: docs + files - deck, initializes: docs + files - deck, releases: docs + files - deck,
+				lines: []string{"+ crewship-on-one-page", "+ harbour-office-plan", "+ crewship-on-your-phone",
+					"= meet-crewship-presentation: skipped (Presentation (DeckCraft) is not available on this server)"}})},
+		},
+		{
+			name: "DeckCraft installed later adds the presentation only",
+			runs: []showcaseKnobs{{wordNative: true, gridNative: true, fileApps: true}, {wordNative: true, gridNative: true, fileApps: true, deck: true}},
+			want: []showcaseWant{
+				apps(showcaseWant{stats: showcaseStats{Created: docs + files - deck, Unavailable: deck, UnavailableFiles: deck}, pageCreates: docs + files - deck, initializes: docs + files - deck, releases: docs + files - deck}),
+				{stats: showcaseStats{Created: deck, Skipped: docs + files - deck + all}, pageCreates: deck, initializes: deck, releases: deck, lines: []string{"+ meet-crewship-presentation"}},
+			},
 		},
 		{
 			name: "native craft unavailable skips documents only", runs: []showcaseKnobs{{}},
-			want: []showcaseWant{{stats: showcaseStats{Created: 5, Unavailable: 7}, artifactCreates: 4, dataWrites: 2, designOps: 1, overrides: 7,
-				lines: []string{"= obchodni-nabidka: skipped (native Word (WordCraft) is not available on this server)"}}},
+			want: []showcaseWant{func() showcaseWant {
+				w := appsOnly
+				w.lines = []string{"= first-week: skipped (native Word (WordCraft) is not available on this server)"}
+				return w
+			}()},
 		},
 		{
 			name: "status check failure is not reported as unavailable", runs: []showcaseKnobs{{statusCode: 500}},
-			want: []showcaseWant{{stats: showcaseStats{Created: 5, Unavailable: 7}, artifactCreates: 4, dataWrites: 2, designOps: 1, overrides: 7,
-				lines: []string{"= pipeline-q4: skipped (native document status check failed: 500"}}},
+			want: []showcaseWant{func() showcaseWant {
+				w := appsOnly
+				w.lines = []string{"= crew-cost-plan: skipped (native document status check failed: 500"}
+				return w
+			}()},
 		},
 		{
-			name: "gridcraft unavailable skips sheets only", runs: []showcaseKnobs{{wordNative: true}},
-			want: []showcaseWant{{stats: showcaseStats{Created: 9, Unavailable: 3}, pageCreates: 4, initializes: 4, releases: 4,
-				artifactCreates: 4, dataWrites: 2, designOps: 1, overrides: 7}},
-		},
-		{
-			name: "slides flag off skips the deck only", runs: []showcaseKnobs{{artifactStatus: map[string]int{"prodejni-prezentace": 404}}},
-			want: []showcaseWant{{stats: showcaseStats{Created: 4, Unavailable: 8}, artifactCreates: 4, dataWrites: 2, designOps: 1, overrides: 7}},
-		},
-		{
-			name: "design disabled skips the canvas", runs: []showcaseKnobs{{designStatus: 404}},
-			want: []showcaseWant{{stats: showcaseStats{Created: 4, Unavailable: 8}, artifactCreates: 4, dataWrites: 2, overrides: 7}},
-		},
-		{
-			name: "design layers refused is incomplete, not created", runs: []showcaseKnobs{{designOpsStatus: 422}},
-			want: []showcaseWant{{stats: showcaseStats{Created: 4, Incomplete: 1, Unavailable: 7}, artifactCreates: 4, dataWrites: 2, designOps: 1, overrides: 7,
-				lines: []string{"! landing-page: incomplete (canvas created, layers refused"}}},
+			name: "a refused App is skipped alone", runs: []showcaseKnobs{{artifactStatus: map[string]int{"harbour-office": 404}}},
+			want: []showcaseWant{{stats: showcaseStats{Created: all - 1, Unavailable: docs + 1}, appCreates: all, dataWrites: rows - officeRows, uploads: uploads - 1, overrides: 5}},
 		},
 		{
 			name: "feature flags forbidden does not stop the phase", runs: []showcaseKnobs{{flagStatus: 403}},
-			want: []showcaseWant{{stats: showcaseStats{Created: 5, Unavailable: 7}, artifactCreates: 4, dataWrites: 2, designOps: 1, overrides: 7,
-				lines: []string{"! showcase feature flags not enabled: "}}},
+			want: []showcaseWant{func() showcaseWant {
+				w := appsOnly
+				w.lines = []string{"! showcase feature flags not enabled: "}
+				return w
+			}()},
 		},
 		{
 			name: "a workspace that switched a flag off keeps it off",
 			setup: func(s *showcaseServer) {
 				off := false
-				s.flags["artifact_slides"].override = &off
+				s.flags["artifact_interactive"].override = &off
 				s.flags["gridcraft_editor"].enabled = true
 			},
 			runs: []showcaseKnobs{allOn},
-			want: []showcaseWant{{stats: showcaseStats{Created: 12}, pageCreates: 7, initializes: 7, releases: 7,
-				artifactCreates: 4, dataWrites: 2, designOps: 1, overrides: 5,
-				lines: []string{"= feature flags left off (this workspace disabled them): artifact_slides"}}},
+			want: []showcaseWant{func() showcaseWant {
+				w := full
+				w.overrides, w.lines = 3, []string{"= feature flags left off (this workspace disabled them): artifact_interactive"}
+				return w
+			}()},
 		},
 		{
 			name: "existing content is never touched", setup: func(s *showcaseServer) { s.fill() },
 			runs: []showcaseKnobs{allOn},
-			want: []showcaseWant{{stats: showcaseStats{Skipped: 12}, overrides: 7}},
+			want: []showcaseWant{{stats: showcaseStats{Skipped: docs + all}, overrides: 5}},
 		},
 		{
-			// P2-1: a refused step is retried by the next run, which finishes
-			// the item instead of skipping its slug forever.
+			name: "somebody's own App at the address of a sample gets nothing",
+			setup: func(s *showcaseServer) {
+				for _, a := range seeddata.ShowcaseApps {
+					own := []map[string]string{{"path": "app.json", "content": `{"title":"Mine"}`}, {"path": "dashboard.json", "content": string(a.Files().Sources["dashboard.json"])}}
+					s.pages[a.Slug] = &fakeShowcasePage{artifact: true, version: 1, data: map[string]int{}, sources: own}
+				}
+			},
+			runs: []showcaseKnobs{{}},
+			want: []showcaseWant{{stats: showcaseStats{Skipped: all, Unavailable: docs}, overrides: 5,
+				lines: []string{"= harbour-office: left as it is (another App has this address)"}}},
+		},
+		{
+			name: "an App somebody changed is not finished again",
+			setup: func(s *showcaseServer) {
+				for _, a := range seeddata.ShowcaseApps {
+					s.pages[a.Slug] = &fakeShowcasePage{artifact: true, version: 3, data: map[string]int{}}
+				}
+			},
+			runs: []showcaseKnobs{{}},
+			want: []showcaseWant{{stats: showcaseStats{Skipped: all, Unavailable: docs}, overrides: 5}},
+		},
+		{
+			// A refused step is retried by the next run, which finishes the
+			// item instead of skipping its slug forever.
 			name: "refused steps are completed by the next run",
 			runs: []showcaseKnobs{
-				{wordNative: true, gridNative: true, initializeStatus: 503, dataStatus: 503, designOpsStatus: 503},
+				{wordNative: true, gridNative: true, initializeStatus: 503, dataStatus: 503},
+				{wordNative: true, gridNative: true, filesStatus: 503},
 				allOn,
 				allOn,
 			},
 			want: []showcaseWant{
-				{stats: showcaseStats{Created: 2, Incomplete: 10}, pageCreates: 7, initializes: 7, artifactCreates: 4, dataWrites: 2, designOps: 1, overrides: 7,
-					lines: []string{"! obchodni-nabidka: incomplete (native Word (WordCraft) refused initialization", "! obchod-dashboard: incomplete (data pipeline not written"}},
-				{stats: showcaseStats{Completed: 10, Skipped: 2}, initializes: 7, releases: 7, dataWrites: 2, designOps: 1,
-					lines: []string{"+ obchodni-nabidka: completed (an earlier seed left it incomplete)"}},
-				{stats: showcaseStats{Skipped: 12}},
+				{stats: showcaseStats{Incomplete: docs + all}, pageCreates: docs, initializes: docs, appCreates: all, dataWrites: all, overrides: 5,
+					lines: []string{"! first-week: incomplete (native Word (WordCraft) refused initialization", "! crew-at-work: incomplete (data crews not written"}},
+				{stats: showcaseStats{Completed: docs + all - uploads, Incomplete: uploads}, initializes: docs, releases: docs, dataWrites: rows, uploads: uploads,
+					lines: []string{"+ first-week: completed (an earlier seed left it incomplete)", "! harbour-office: incomplete (files not attached"}},
+				{stats: showcaseStats{Completed: uploads, Skipped: docs + all - uploads}, uploads: uploads},
+				{stats: showcaseStats{Skipped: docs + all}},
 			},
 		},
 	}
@@ -533,7 +586,7 @@ func TestSeedShowcase_Phase(t *testing.T) {
 				s.setKnobs(knobs)
 				want := tc.want[i]
 				if !knobs.fileApps {
-					// Without craft_files the PDF, CAD and FigCraft files are skipped as unavailable.
+					// Without craft_files the PDF, CAD, FigCraft and presentation files are skipped as unavailable.
 					want.stats.Unavailable += showcaseFileCrafts()
 					if knobs.statusCode == 0 || knobs.statusCode == http.StatusOK {
 						want.stats.UnavailableFiles = showcaseFileCrafts()
@@ -628,11 +681,13 @@ func TestShowcaseWordRunLengths(t *testing.T) {
 func TestShowcaseCatalogue_FilesExist(t *testing.T) {
 	t.Parallel()
 	wantSlugs := []string{
-		"obchodni-nabidka", "zapis-z-porady", "shrnuti-smlouvy", "playbook-onboarding",
-		"cenova-nabidka", "rozpocet-2027", "pipeline-q4",
-		"formular-smlouvy", "pudorys-bytu", "navrh-aplikace",
-		"obchod-dashboard", "hlasovani-akce", "kalkulacka-roi", "prodejni-prezentace",
-		"landing-page",
+		"template-weekly-report", "template-meeting-notes", "margins-and-stock", "spring-catalogue", "cloud-costs", "incident-report", "it-quarter",
+		"campaign-budget", "spring-banners", "campaign-pitch", "quote-calculation", "bracket-quote", "motor-bracket", "payment-matching", "papers-request",
+		"client-month-summary", "handover-protocol", "how-to-share",
+		"first-week", "crew-cost-plan", "cenova-nabidka", "crewship-on-one-page", "harbour-office-plan", "crewship-on-your-phone",
+		"meet-crewship-presentation",
+		"product-lamp", "shop-morning", "service-status", "client-report", "part-bracket", "month-close", "app-blocks", "showroom", "crew-watch",
+		"harbour-office", "crew-at-work", "meet-crewship",
 	}
 	var got []string
 	seen := map[string]bool{}
@@ -643,7 +698,7 @@ func TestShowcaseCatalogue_FilesExist(t *testing.T) {
 		}
 		raw := seeddata.ShowcaseFile(c.File)
 		switch c.Application {
-		case "pdfcraft", "cadcraft", "figcraft":
+		case "pdfcraft", "cadcraft", "figcraft", "deckcraft":
 			// A file application keeps the file itself; it must be a kind its application opens.
 			app, _ := craftapps.Lookup(c.Application)
 			if _, ok := app.FileKindOf(c.File); !ok || len(raw) > craftNativeBytesLimit {
@@ -660,42 +715,12 @@ func TestShowcaseCatalogue_FilesExist(t *testing.T) {
 			}
 		}
 	}
-	for _, a := range seeddata.ShowcaseArtifacts {
+	for _, a := range seeddata.ShowcaseApps {
 		got = append(got, a.Slug)
-		var manifest map[string]json.RawMessage
-		if err := json.Unmarshal(seeddata.ShowcaseFile(a.File), &manifest); err != nil {
-			t.Errorf("%s: %v", a.Slug, err)
-		}
-		for k := range manifest {
-			if k != "entrypoint" && k != "files" && k != "message" {
-				t.Errorf("%s: manifest field %q is refused by the server", a.Slug, k)
-			}
-		}
-		for _, d := range a.Data {
-			if _, err := artifacts.DecodeDataBatch(seeddata.ShowcaseFile(d.File)); err != nil {
-				t.Errorf("%s/%s: %v", a.Slug, d.Collection, err)
-			}
-		}
+		checkShowcaseApp(t, a)
 	}
-	for _, d := range seeddata.ShowcaseDesigns {
-		got = append(got, d.Slug)
-		var ops struct {
-			Operations []json.RawMessage `json:"operations"`
-		}
-		if err := json.Unmarshal(seeddata.ShowcaseFile(d.File), &ops); err != nil || len(ops.Operations) == 0 {
-			t.Errorf("%s: design operations unreadable: %v", d.Slug, err)
-		}
-	}
-	// Mirrored reference items (seeddata/mirror_*.go, slug prefix "ref-")
-	// append themselves and carry their own tests; the rest is fixed here.
-	var base []string
-	for _, s := range got {
-		if !strings.HasPrefix(s, "ref-") {
-			base = append(base, s)
-		}
-	}
-	if strings.Join(base, ",") != strings.Join(wantSlugs, ",") {
-		t.Errorf("slugs = %v, want %v", base, wantSlugs)
+	if !slices.Equal(got, wantSlugs) {
+		t.Errorf("slugs = %v, want %v", got, wantSlugs)
 	}
 	for _, s := range got {
 		if seen[s] {
@@ -706,6 +731,135 @@ func TestShowcaseCatalogue_FilesExist(t *testing.T) {
 	for _, p := range seeddata.Pages {
 		if seen[p.Slug] {
 			t.Errorf("showcase slug %s collides with a demo Page", p.Slug)
+		}
+	}
+}
+
+// An App this run finished is open to the workspace at its last version; one
+// that was there keeps what its owner chose, and a refusal fails nothing.
+func TestSeedShowcase_SharesOnlyWhatItMade(t *testing.T) {
+	run := func(s *showcaseServer) string {
+		t.Helper()
+		srv := httptest.NewServer(s.handler(t))
+		defer srv.Close()
+		var out bytes.Buffer
+		if stats, err := seedShowcase(t.Context(), cli.NewClient(srv.URL, "tok", showcaseTestWS), &out); err != nil || stats.Incomplete != 0 {
+			t.Fatalf("%+v %v", stats, err)
+		}
+		return out.String()
+	}
+	s := newShowcaseServer(showcaseKnobs{})
+	mine := seeddata.ShowcaseApps[1].Slug
+	s.pages[mine] = &fakeShowcasePage{artifact: true, version: 3, data: map[string]int{}}
+	run(s)
+	for _, a := range seeddata.ShowcaseApps {
+		p := s.pages[a.Slug]
+		if a.Slug == mine {
+			if p.shared != 0 || p.readers != "" {
+				t.Errorf("%s was there before and got shared", a.Slug)
+			}
+			continue
+		}
+		if p.shared != p.version || p.readers != `{"subject_type":"workspace","subject":"","level":"read"}` {
+			t.Errorf("%s: version %d, shared %d, readers %s", a.Slug, p.version, p.shared, p.readers)
+		}
+	}
+	s = newShowcaseServer(showcaseKnobs{shareStatus: 403})
+	out := run(s)
+	for _, a := range seeddata.ShowcaseApps {
+		if p := s.pages[a.Slug]; p.shared != 0 || p.readers != "" || !strings.Contains(out, a.Slug+": created, but not shared with the workspace") {
+			t.Errorf("%s: %+v\n%s", a.Slug, p, out)
+		}
+	}
+}
+
+// A private App with the very content of a sample may be somebody's own copy.
+// The seed finishes it, as it does its own, but never opens it to others.
+func TestSeedShowcase_NeverSharesAnAppThatWasThere(t *testing.T) {
+	s := newShowcaseServer(showcaseKnobs{})
+	for _, a := range seeddata.ShowcaseApps {
+		sources := []map[string]string{}
+		for name, content := range a.Files().Sources {
+			sources = append(sources, map[string]string{"path": name, "content": string(content)})
+		}
+		s.pages[a.Slug] = &fakeShowcasePage{artifact: true, version: 1, data: map[string]int{}, sources: sources}
+	}
+	srv := httptest.NewServer(s.handler(t))
+	defer srv.Close()
+	var out bytes.Buffer
+	stats, err := seedShowcase(t.Context(), cli.NewClient(srv.URL, "tok", showcaseTestWS), &out)
+	if err != nil || stats.Completed != len(seeddata.ShowcaseApps) {
+		t.Fatalf("%+v %v", stats, err)
+	}
+	for _, a := range seeddata.ShowcaseApps {
+		if p := s.pages[a.Slug]; p.shared != 0 || p.readers != "" || !strings.Contains(out.String(), a.Slug+": finished; its sharing was not changed") {
+			t.Errorf("%s: shared %d, readers %q\n%s", a.Slug, p.shared, p.readers, out.String())
+		}
+	}
+}
+
+// The version is shared and Read for the workspace is refused: the App stays
+// private, the output says so, and the next run leaves it to its owner.
+func TestSeedShowcase_ReadRefusedAfterSharing(t *testing.T) {
+	s := newShowcaseServer(showcaseKnobs{grantStatus: 403})
+	srv := httptest.NewServer(s.handler(t))
+	defer srv.Close()
+	for run := range 2 {
+		var out bytes.Buffer
+		stats, err := seedShowcase(t.Context(), cli.NewClient(srv.URL, "tok", showcaseTestWS), &out)
+		if err != nil || stats.Incomplete != 0 || run == 0 && stats.Created != len(seeddata.ShowcaseApps) || run == 1 && stats.Skipped != len(seeddata.ShowcaseApps) {
+			t.Fatalf("run %d: %+v %v", run, stats, err)
+		}
+		for _, a := range seeddata.ShowcaseApps {
+			p := s.pages[a.Slug]
+			if said := strings.Contains(out.String(), a.Slug+": created, but not shared with the workspace"); p.shared != p.version || p.readers != "" || said != (run == 0) {
+				t.Errorf("run %d, %s: %+v\n%s", run, a.Slug, p, out.String())
+			}
+		}
+		s.setKnobs(showcaseKnobs{})
+	}
+}
+
+// checkShowcaseApp: the App passes the server's own check without a warning,
+// every file it shows is there and every other one is shown, and each
+// collection it declares has rows.
+func checkShowcaseApp(t *testing.T, a seeddata.ShowcaseAppDef) {
+	t.Helper()
+	app := a.Files()
+	sources := map[string]artifacts.VersionFile{}
+	for name, content := range app.Sources {
+		sources[name] = artifacts.VersionFile{Content: content, MediaType: "application/json"}
+	}
+	result := appkit.CheckFiles(sources)
+	has := func(name string) bool { return len(app.Attached[name]) > 0 }
+	for _, problem := range slices.Concat(result.Errors, result.Warnings, result.MissingWarnings(has)) {
+		t.Errorf("%s: %+v", a.Slug, problem)
+	}
+	shown := map[string]bool{}
+	for _, file := range result.Files {
+		shown[file.Path] = true
+	}
+	for name := range app.Attached {
+		if !shown[name] {
+			t.Errorf("%s: %s is attached but not shown", a.Slug, name)
+		}
+	}
+	collections, err := artifacts.ParseDashboardCollections(app.Sources["dashboard.json"])
+	if err != nil {
+		t.Errorf("%s: %v", a.Slug, err)
+	}
+	for _, collection := range collections {
+		if collection == "steps-done" {
+			continue // the person who opens it ticks the first step
+		}
+		batch, err := artifacts.DecodeDataBatch(app.Rows[collection])
+		if err != nil || batch.BaseVersion != 1 || len(batch.Documents) == 0 {
+			t.Errorf("%s/%s: %v", a.Slug, collection, err)
+		}
+	}
+	for collection := range app.Rows {
+		if !slices.Contains(collections, collection) {
+			t.Errorf("%s: rows of the undeclared collection %s", a.Slug, collection)
 		}
 	}
 }
@@ -758,5 +912,32 @@ func TestRunSeed_SkipShowcaseGatesThePhase(t *testing.T) {
 				t.Errorf("showcase banner printed = %v, want %v", got, tc.wantHits)
 			}
 		})
+	}
+}
+
+// The server takes the lease of a workbook back when it calculates it first,
+// and answers a release of it with 409. Nothing failed, so nothing is said.
+func TestSeedShowcase_LeaseTakenBackForACalculation(t *testing.T) {
+	for name, tc := range map[string]struct {
+		refusals map[string]int
+		message  string
+		said     bool
+	}{
+		"Sheet, lease changed": {map[string]int{"gridcraft": 409}, api.CraftLeaseChanged, false},
+		"Sheet, another 409":   {map[string]int{"gridcraft": 409}, "native document or lease changed; keep the local draft", true},
+		"Sheet, 500":           {map[string]int{"gridcraft": 500}, api.CraftLeaseChanged, true},
+		"Word, lease changed":  {map[string]int{"wordcraft": 409}, api.CraftLeaseChanged, true},
+	} {
+		knobs := allOn
+		knobs.releaseStatus, knobs.releaseMessage = tc.refusals, tc.message
+		srv := httptest.NewServer(newShowcaseServer(knobs).handler(t))
+		var out bytes.Buffer
+		if _, err := seedShowcase(context.Background(), cli.NewClient(srv.URL, "tok", showcaseTestWS), &out); err != nil {
+			t.Fatal(err)
+		}
+		srv.Close()
+		if said := strings.Contains(out.String(), "releasing the edit lease failed"); said != tc.said {
+			t.Errorf("%s: said %v, want %v\n%s", name, said, tc.said, out.String())
+		}
 	}
 }

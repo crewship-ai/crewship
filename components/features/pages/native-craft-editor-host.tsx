@@ -47,7 +47,8 @@ import {confirmRestoreOverNewer,confirmStopEditingUnsaved} from "@/components/fe
 import {NativeCraftVersionHistory} from "./native-craft-version-history"
 import {isCraftApp} from "@/lib/mooring/craft-apps"
 import {NativeAppOffError,appDrainHolderText,appOffText,nativeAppOff} from "@/lib/mooring/native-app-off"
-import type {NativeVersionDocument,NativeVersionList} from "@/lib/mooring/native-versions"
+import type {NATIVE_HISTORY_OFF,NativeVersionDocument,NativeVersionList} from "@/lib/mooring/native-versions"
+import {keptVersionText,readHistoryState,type VersionHistoryState} from "@/lib/mooring/version-history-text"
 import {refusedChangeText,SHEET_SAVES_CELLS,SHEET_UNDO_REFUSED} from "./sheet-save-limits"
 import {datesTold,entryNoticeText,mergeEntries,newEntries,readEntries,withoutRanges,type SheetEntries} from "./sheet-entry-notice"
 import {arrayFormulaText,readArrayFormulas,type SheetArrayFormulas} from "./sheet-array-formulas"
@@ -309,8 +310,9 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
  const lastClient=React.useRef<ReturnType<typeof createNativeDocumentClient>|null>(null),[shareAsk,setShareAsk]=React.useState<{version:string;message:string}>()
  const uncalculated=React.useRef<SheetCalculation|undefined>(undefined)
  const calculationSource=React.useRef<SheetCalculationSource|null>(null),[calculationAsked,setCalculationAsked]=React.useState(0),[calculationStatus,setCalculationStatus]=React.useState<NativeCraftHostStatus['calculation']>(),editAfterOpen=React.useRef(false)
- const history=React.useRef<{load:(signal:AbortSignal)=>Promise<NativeVersionList|null>;loadVersion:(version:string,signal:AbortSignal)=>Promise<NativeVersionDocument>;restore:(version:string)=>void}>({load:async()=>null,loadVersion:async()=>{throw Error('native_editor_closed')},restore:()=>{}}),[historyKey,setHistoryKey]=React.useState(0),[openedVersion,setOpenedVersion]=React.useState<string>()
+ const history=React.useRef<{load:(signal:AbortSignal)=>Promise<NativeVersionList|typeof NATIVE_HISTORY_OFF|null>;loadVersion:(version:string,signal:AbortSignal)=>Promise<NativeVersionDocument>;restore:(version:string)=>void}>({load:async()=>null,loadVersion:async()=>{throw Error('native_editor_closed')},restore:()=>{}}),[historyKey,setHistoryKey]=React.useState(0),[openedVersion,setOpenedVersion]=React.useState<string>()
  const [sheetHistoryOpen,setSheetHistoryOpen]=React.useState(false)
+ const readHistory=React.useCallback((signal:AbortSignal)=>readHistoryState(s=>history.current.load(s),signal),[])
  // A2: the kept copy being compared (its row in `recoveries`) and what Compare read of both versions.
  const [compareFailed,setCompareFailed]=React.useState(false)
  const [conflictOpen,setConflictOpen]=React.useState<{recovery:NativeRecovery;comparison?:ConflictComparison}>()
@@ -451,6 +453,7 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
   let reauthorize:ReturnType<typeof setInterval>|undefined,leaseWatch:ReturnType<typeof setInterval>|undefined,proposalWatch:ReturnType<typeof setInterval>|undefined,keptDraftWatch:ReturnType<typeof setInterval>|undefined
   // Every server confirmation of read, however it arrives, supersedes earlier proofs.
   const readLossAbort=new AbortController()
+  let askingRestore=false
   const draftScope={human:humanId,workspace:workspaceId,page:pageId},readConfirmed=()=>{lastReadAt=Date.now();confirmNativeRead(draftScope)}
   // While a return waits for its read, an older answer grants nothing and cancels nothing.
   function readAccess(value:boolean){if(value){lastReadAt=Date.now();if(!offerStale){frameWithdrawn=false;readConfirmed();reveal()}}else{clearTimeout(accessNotice);setAccessCheck(false);if(realtimeSheet){presence.clear();paintPresence()}}readable=value;setReadVerified(value)}
@@ -1603,7 +1606,12 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
    if(realtimeSheet||dead||networkRetired||transition||acquiring||!readable||offerStale||!r||!r.ready||r.writable||r.blocked||viewNow.can_edit!==true||!sessionApplication||!restorableDraft(recovery,{applicationId:sessionApplication,format:r.format}))return
    if(viewNow.holder&&!viewNow.mine&&!ownEndedSession(viewNow)){setTakeNotice('held');return}
    const over=latest??r.version,newer=recovery.draft.baseVersion!==over
-   if(newer&&!await confirmRestoreOverNewer(recovery.draft.baseVersion,over))return
+   if(newer){
+    if(askingRestore)return
+    askingRestore=true
+    try{if(!await confirmRestoreOverNewer(recovery.draft.baseVersion,over,await readHistoryState(signal=>client.versions(signal),readLossAbort.signal)))return}
+    finally{askingRestore=false}
+   }
    // The reader may have moved to a newer version while the question was open. The answer still counts:
    // the take-over reads the document again and asks about a version the person was not told about.
    const now=current
@@ -2369,7 +2377,7 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
   {handover&&<HandoverBar name={handover.name} kind={handover.kind} pending={busy} onHandOver={()=>control.current(handover.action,handover.action==='handoff'?{generation:handover.generation,request_id:handover.requestId}:{generation:handover.generation})} onKeepEditing={()=>setKeptEditing(kept=>new Set(kept).add(handover.requestId))}/>}
   {applicationId==='wordcraft'&&<WordImportDroppedNotice dropped={importDropped}/>}
   {!realtimeSheet&&agentNotice&&<p role="status" data-testid="agent-changed-notice" className="px-3 py-2">{agentNotice}</p>}
-  {rebaseNote&&<RebaseNote key={`${rebaseNote.kind}:${rebaseNote.kind==='layout'?rebaseNote.head:rebaseNote.kind==='rebased'?rebaseNote.version:''}`} note={rebaseNote} savedVersion={savedVersion} historyHref={historyHref} onDismiss={()=>setRebaseNote(undefined)} onKeepMine={layout=>{const c=keepMine.current;return Boolean(c&&keepLocalOver(layout,c))}}/>}
+  {rebaseNote&&<RebaseNote key={`${rebaseNote.kind}:${rebaseNote.kind==='layout'?rebaseNote.head:rebaseNote.kind==='rebased'?rebaseNote.version:''}`} note={rebaseNote} savedVersion={savedVersion} historyHref={historyHref} loadHistory={readHistory} onDismiss={()=>setRebaseNote(undefined)} onKeepMine={layout=>{const c=keepMine.current;return Boolean(c&&keepLocalOver(layout,c))}}/>}
   {error&&<p role="alert" className="px-3 py-2">{error}{mismatch&&error===mismatch.message&&<> <a className="underline" href={mismatch.address+window.location.pathname+window.location.search+window.location.hash} rel="noopener noreferrer">Open at {mismatch.address}</a></>}</p>}
   {(shownProposals.length>0||shownRecoveries.length>0)&&<div data-craft-banner={shownProposals.length>0?'proposal':'draft'} className={'mx-2 my-1.5 grid gap-0.5 rounded-lg border p-1 text-sm '+(shownProposals.length>0?'border-chip-violet-fg/30 bg-chip-violet-bg':'border-warn/40 bg-warn/10')}>
    {shownProposals.map(proposal=><div key={proposal.id} role="group" aria-label={`Proposal by ${proposal.authorName}`} className="flex flex-wrap items-center gap-2 px-2 py-1.5">
@@ -2402,19 +2410,26 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
 }
 
 /** After the agent's version was added to the person's unsaved work: the cells where the person's value was kept, or why it could not be added. Cell texts stay in this page. */
-function RebaseNote({note,savedVersion,historyHref,onDismiss,onKeepMine}:{note:RebaseOutcome;/** Their last confirmed save, while nothing newer is unsaved. */savedVersion?:string;historyHref?:string;onDismiss():void;onKeepMine(layout:{head:string;headHash?:string}):boolean}){
- const [kept,setKept]=React.useState<'saving'|'yes'|'no'>(),head=note.kind==='layout'?note.head:undefined
+function RebaseNote({note,savedVersion,historyHref,loadHistory,onDismiss,onKeepMine}:{note:RebaseOutcome;/** Their last confirmed save, while nothing newer is unsaved. */savedVersion?:string;historyHref?:string;loadHistory(signal:AbortSignal):Promise<VersionHistoryState>;onDismiss():void;onKeepMine(layout:{head:string;headHash?:string}):boolean}){
+ const [kept,setKept]=React.useState<'saving'|'yes'|'no'>(),[history,setHistory]=React.useState<VersionHistoryState>('unknown')
+ const layout=note.kind==='layout',head=note.kind==='layout'?note.head:undefined
  // Keep mine only starts the save: it may still be refused, so the note says it is saved once the server confirmed it.
  React.useEffect(()=>{if(kept==='saving'&&head&&savedVersion&&BigInt(savedVersion)>=BigInt(head))setKept('yes')},[kept,head,savedVersion])
+ React.useEffect(()=>{
+  if(!layout)return
+  const abort=new AbortController()
+  void loadHistory(abort.signal).then(state=>{if(!abort.signal.aborted)setHistory(state)})
+  return()=>abort.abort()
+ },[layout,loadHistory])
  // The sentence has its own row: beside the buttons in a narrow panel it got no width and wrapped word by word.
  if(note.kind==='layout')return <div role="status" data-testid="agent-rebase-note" className="space-y-2 px-3 py-2 text-sm">
-  <p>{kept==='yes'?`Your changes are saved on top. ${note.actorName??'The agent'}'s change from version ${note.head} is not in the Sheet; it stays in version ${note.head} in the history.`
-   :kept==='saving'?`Your changes are not saved yet. Once they are, ${note.actorName??'the agent'}'s change from version ${note.head} will not be in the Sheet; it stays in version ${note.head} in the history.`
+  <p>{kept==='yes'?`Your changes are saved on top. ${note.actorName??'The agent'}'s change from version ${note.head} is not in the Sheet. ${keptVersionText(note.head,history)}`
+   :kept==='saving'?`Your changes are not saved yet. Once they are, ${note.actorName??'the agent'}'s change from version ${note.head} will not be in the Sheet. ${keptVersionText(note.head,history)}`
    :kept==='no'?'Your changes could not be put on top right now. They are kept here; try again in a moment.'
-   :`${note.actorName??'The agent'} saved version ${note.head}, which changes the sheet's layout, so it was not added to your unsaved changes. Your changes are kept. If you keep yours, ${note.actorName??'the agent'}'s change in version ${note.head} will not be in the Sheet; it stays in the history.`}</p>
+   :`${note.actorName??'The agent'} saved version ${note.head}, which changes the sheet's layout, so it was not added to your unsaved changes. Your changes are kept. If you keep yours, ${note.actorName??'the agent'}'s change in version ${note.head} will not be in the Sheet. ${keptVersionText(note.head,history)}`}</p>
   <div className="flex flex-wrap items-center gap-2">
   {kept!=='yes'&&kept!=='saving'&&note.headHash&&<Button type="button" size="xs" variant="secondary" onClick={()=>setKept(onKeepMine(note)?'saving':'no')}>Keep mine</Button>}
-  {historyHref&&<a className="underline underline-offset-2" href={agentVersionHref(historyHref,note.head)} target="_blank" rel="noopener noreferrer">Open the agent&apos;s version</a>}
+  {historyHref&&history!=='off'&&<a className="underline underline-offset-2" href={agentVersionHref(historyHref,note.head)} target="_blank" rel="noopener noreferrer">Open the agent&apos;s version</a>}
   <Button type="button" size="xs" variant="ghost" onClick={onDismiss}>Dismiss</Button>
   </div>
  </div>

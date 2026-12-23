@@ -1,0 +1,79 @@
+import { fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
+import { beforeEach, describe, expect, it, vi } from "vitest"
+import type { TurnPart } from "@/hooks/use-chat"
+
+const apiFetch = vi.hoisted(() => vi.fn())
+const page = vi.hoisted(() => ({ value: {} as Record<string, unknown> }))
+vi.mock("@/lib/api-fetch", async () => ({ ...await vi.importActual("@/lib/api-fetch"), apiFetch }))
+vi.mock("@/hooks/use-pages", () => ({ usePage: () => page.value }))
+vi.mock("@/components/features/artifacts-library/content-preview", () => ({ ContentPreview: () => null }))
+
+import { agentAccessAdvice } from "../../sheet/use-sheet-agent-access"
+import { SheetPanelProvider, type SheetPanelValue } from "../../sheet/sheet-panel-context"
+import { CraftCreatedCard, craftCreatedOfTool } from "../craft-created-card"
+
+const call = (name: string) => ({ id: "c", type: "tool_call", content: name, metadata: { tool_name: name } } as unknown as TurnPart)
+const result = (content: string) => ({ id: "r", type: "tool_result", content } as unknown as TurnPart)
+
+describe("craftCreatedOfTool", () => {
+  const made = JSON.stringify({ status: "created", page_id: "page-1", name: "Costs" })
+  it("finds the new document only on a craft_create that made one", () => {
+    expect(craftCreatedOfTool(call("mcp__crewship-routines__craft_create"), result(made))).toBe("page-1")
+    expect(craftCreatedOfTool(call("craft_create"), result(JSON.stringify([{ type: "text", text: made }])))).toBe("page-1")
+    expect(craftCreatedOfTool(call("craft_call"), result(made))).toBeUndefined()
+    expect(craftCreatedOfTool(call("craft_create"), result(JSON.stringify({ status: "refused" })))).toBeUndefined()
+    expect(craftCreatedOfTool(call("craft_create"), result(JSON.stringify({ status: "created", page_id: "../x" })))).toBeUndefined()
+    expect(craftCreatedOfTool(call("craft_create"))).toBeUndefined()
+  })
+})
+
+describe("the card of a document the agent created", () => {
+  let editsOn = true
+  const noteChanged = vi.fn()
+  const open = vi.fn()
+  const show = (live: boolean) => render(<QueryClientProvider client={new QueryClient()}>
+    <SheetPanelProvider value={{ open, noteChanged, activePageId: null } as SheetPanelValue} workspaceId="ws"><CraftCreatedCard pageId="page-1" workspaceId="ws" chatId="chat-1" live={live} /></SheetPanelProvider>
+  </QueryClientProvider>)
+  beforeEach(() => {
+    editsOn = true
+    noteChanged.mockReset(); open.mockReset(); apiFetch.mockReset()
+    page.value = { page: { id: "page-1", name: "Costs", nativeCraftApplication: "gridcraft", artifactKind: "sheet" }, loading: false, notFound: false }
+    apiFetch.mockImplementation(async (_url: string, init?: RequestInit) => {
+      if (init?.method === "PUT") editsOn = JSON.parse(String(init.body)).allowed
+      return new Response(JSON.stringify({ allowed: editsOn, reason: editsOn ? undefined : "edits_off", created_by_agent: true, edits_on: editsOn, max_sheets: 1 }), { status: 200 })
+    })
+  })
+
+  it("opens a new Sheet beside the chat in the live turn only", () => {
+    show(false)
+    expect(noteChanged).not.toHaveBeenCalled()
+    show(true)
+    expect(noteChanged).toHaveBeenCalledWith("page-1")
+  })
+
+  it("turns the agent's edits off on the server and shows it", async () => {
+    show(false)
+    const toggle = await screen.findByRole("switch", { name: "Allow agent edits" })
+    expect(toggle).toBeChecked()
+    fireEvent.click(toggle)
+    await waitFor(() => expect(screen.getByRole("switch", { name: "Allow agent edits" })).not.toBeChecked())
+    expect(apiFetch).toHaveBeenCalledWith("/api/v1/pages/%40page-1/craft/agent-access?workspace_id=ws", expect.objectContaining({ method: "PUT", body: JSON.stringify({ chat_id: "chat-1", allowed: false }) }))
+  })
+
+  it("names nothing to a reader without access", () => {
+    page.value = { page: null, loading: false, notFound: true }
+    show(true)
+    expect(screen.getByText("Not available")).toBeInTheDocument()
+    expect(screen.queryByText("Costs")).toBeNull()
+    expect(noteChanged).not.toHaveBeenCalled()
+  })
+})
+
+describe("the server's choice in its advice", () => {
+  it("is no refusal when the person turned edits off", () => {
+    expect(agentAccessAdvice({ allowed: false, reason: "edits_off", created_by_agent: true, edits_on: false }, false)).toEqual({ refusal: null, handOver: false, editsOn: false })
+    expect(agentAccessAdvice({ allowed: true, created_by_agent: true, edits_on: true }, false)).toEqual({ refusal: null, handOver: false, editsOn: true })
+    expect(agentAccessAdvice({ allowed: true, edits_on: true }, false).editsOn).toBeUndefined()
+  })
+})

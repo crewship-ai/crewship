@@ -414,6 +414,28 @@ func (h *PageHandler) commitReturnToPrivate(ctx context.Context, tx *sql.Tx, wsI
 			return nil, nil, err
 		}
 	}
+	if ended, err := endClientLinks(ctx, tx, stamp, `page_id=?`, rec.ID); err != nil {
+		return nil, nil, err
+	} else if ended > 0 {
+		if err := appendEntry(journal.Entry{
+			WorkspaceID: wsID, Type: journalArtifactClientAccess, Severity: journal.SeverityNotice, ActorType: journal.ActorUser, ActorID: actor.ID,
+			Summary: "Client links revoked: the page returned to its owner's private audience",
+			Payload: map[string]any{"page_id": rec.ID, "change": auditActionClientLinkRevoked, "count": ended, "reason": returnPrivateReason},
+		}); err != nil {
+			return nil, nil, err
+		}
+	}
+	if ended, err := endPublicLinks(ctx, tx, `page_id=?`, rec.ID); err != nil {
+		return nil, nil, err
+	} else if ended > 0 {
+		if err := appendEntry(journal.Entry{
+			WorkspaceID: wsID, Type: journalArtifactClientAccess, Severity: journal.SeverityNotice, ActorType: journal.ActorUser, ActorID: actor.ID,
+			Summary: "Public link turned off: the page returned to its owner's private audience",
+			Payload: map[string]any{"page_id": rec.ID, "change": auditActionPublicLinkOff, "reason": returnPrivateReason},
+		}); err != nil {
+			return nil, nil, err
+		}
+	}
 	var revoked int64
 	for _, table := range returnPrivateMandateTables {
 		res, err := tx.ExecContext(ctx, `UPDATE `+table+` SET revoked_at=? WHERE page_id=? AND revoked_at IS NULL`, stamp, rec.ID)
@@ -508,7 +530,7 @@ func (h *PageHandler) commitReturnToPrivate(ctx context.Context, tx *sql.Tx, wsI
 		return nil, nil, errReturnPrivateChanged
 	}
 	var left int64
-	if err := tx.QueryRowContext(ctx, `SELECT (SELECT count(*) FROM page_grants WHERE page_id=? AND retired_at IS NULL)+(SELECT count(*) FROM page_public_tokens WHERE page_id=? AND revoked_at IS NULL)`, rec.ID, rec.ID).Scan(&left); err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT (SELECT count(*) FROM page_grants WHERE page_id=? AND retired_at IS NULL)+(SELECT count(*) FROM page_public_tokens WHERE page_id=? AND revoked_at IS NULL)+(SELECT count(*) FROM artifact_client_recipients WHERE page_id=? AND revoked_at IS NULL)`, rec.ID, rec.ID, rec.ID).Scan(&left); err != nil {
 		return nil, nil, err
 	}
 	if left != 0 {

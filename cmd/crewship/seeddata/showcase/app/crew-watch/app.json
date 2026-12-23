@@ -1,0 +1,303 @@
+{
+  "schema_version": 1,
+  "lang": "en",
+  "title": "What your crew watches",
+  "logo": {
+    "file": "brand/crewship.png",
+    "alt": "Crewship"
+  },
+  "theme": {
+    "style": "crewship",
+    "accent": "#1B75FE"
+  },
+  "screens": [
+    {
+      "id": "today",
+      "title": "Today",
+      "blocks": [
+        {
+          "id": "cover",
+          "type": "hero",
+          "title": "Nothing goes quiet without you knowing.",
+          "subtitle": "Deadlines, unanswered offers, missing papers. A routine looks every morning, an agent prepares the next step and you decide."
+        },
+        {
+          "id": "numbers",
+          "type": "columns",
+          "columns": [
+            {
+              "width": 1,
+              "blocks": [
+                {
+                  "id": "checked",
+                  "type": "metric",
+                  "label": "Checked this morning",
+                  "source": {
+                    "collection": "today",
+                    "document": "now"
+                  },
+                  "fields": {
+                    "value": "checked"
+                  }
+                }
+              ]
+            },
+            {
+              "width": 1,
+              "blocks": [
+                {
+                  "id": "quiet",
+                  "type": "metric",
+                  "label": "In order",
+                  "source": {
+                    "collection": "today",
+                    "document": "now"
+                  },
+                  "fields": {
+                    "value": "ok"
+                  }
+                }
+              ]
+            },
+            {
+              "width": 1,
+              "blocks": [
+                {
+                  "id": "open",
+                  "type": "metric",
+                  "label": "Need a person",
+                  "source": {
+                    "collection": "today",
+                    "document": "now"
+                  },
+                  "fields": {
+                    "value": "open",
+                    "delta": "change"
+                  },
+                  "good": "down"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": "found",
+          "type": "cards",
+          "title": "What went quiet",
+          "source": {
+            "collection": "found",
+            "sort": "order"
+          },
+          "fields": {
+            "title": "what",
+            "subtitle": "crew",
+            "text": "next",
+            "status": "status",
+            "state": "state",
+            "date": "day"
+          }
+        }
+      ]
+    },
+    {
+      "id": "how",
+      "title": "How it works",
+      "blocks": [
+        {
+          "id": "how-head",
+          "type": "heading",
+          "level": 1,
+          "text": "Four steps, the same for every job"
+        },
+        {
+          "id": "steps",
+          "type": "columns",
+          "columns": [
+            {
+              "width": 1,
+              "blocks": [
+                {
+                  "id": "s1",
+                  "type": "section",
+                  "title": "1. Watch",
+                  "blocks": [
+                    {
+                      "id": "s1-text",
+                      "type": "text",
+                      "content": [
+                        {
+                          "paragraph": "A routine starts on a schedule and compares dates and files. Most mornings it finds nothing and stops there."
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "width": 1,
+              "blocks": [
+                {
+                  "id": "s2",
+                  "type": "section",
+                  "title": "2. Judge",
+                  "blocks": [
+                    {
+                      "id": "s2-text",
+                      "type": "text",
+                      "content": [
+                        {
+                          "paragraph": "Only when something is wrong does an agent read the case and prepare the next step: a reminder, an offer, a list."
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "width": 1,
+              "blocks": [
+                {
+                  "id": "s3",
+                  "type": "section",
+                  "title": "3. Decide",
+                  "blocks": [
+                    {
+                      "id": "s3-text",
+                      "type": "text",
+                      "content": [
+                        {
+                          "paragraph": "The draft waits in your Inbox. Nothing leaves the company before a person approves it."
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "width": 1,
+              "blocks": [
+                {
+                  "id": "s4",
+                  "type": "section",
+                  "title": "4. Show",
+                  "blocks": [
+                    {
+                      "id": "s4-text",
+                      "type": "text",
+                      "content": [
+                        {
+                          "paragraph": "The result is a page, a sheet or a document that your client can open."
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": "last",
+          "type": "table",
+          "title": "One case from start to end",
+          "source": {
+            "collection": "case",
+            "sort": "order"
+          },
+          "columns": [
+            {
+              "field": "time",
+              "label": "Time"
+            },
+            {
+              "field": "step",
+              "label": "Step"
+            },
+            {
+              "field": "who",
+              "label": "Who"
+            },
+            {
+              "field": "result",
+              "label": "Result"
+            }
+          ]
+        },
+        {
+          "id": "cost",
+          "type": "section",
+          "title": "Why it stays cheap",
+          "blocks": [
+            {
+              "id": "cost-text",
+              "type": "text",
+              "content": [
+                {
+                  "paragraph": "The morning check is a small script. The model you pay for is asked only about the few cases that need judgement."
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "work",
+      "title": "Your line of work",
+      "blocks": [
+        {
+          "id": "work-head",
+          "type": "heading",
+          "level": 1,
+          "text": "What people ask a crew to watch"
+        },
+        {
+          "id": "watch",
+          "type": "table",
+          "title": "Six examples",
+          "source": {
+            "collection": "work",
+            "sort": "order"
+          },
+          "columns": [
+            {
+              "field": "field",
+              "label": "Line of work"
+            },
+            {
+              "field": "silent",
+              "label": "What goes quiet"
+            },
+            {
+              "field": "does",
+              "label": "What the crew does"
+            },
+            {
+              "field": "open",
+              "label": "Open in Artifacts"
+            }
+          ]
+        },
+        {
+          "id": "sample",
+          "type": "section",
+          "title": "Good to know",
+          "blocks": [
+            {
+              "id": "sample-text",
+              "type": "text",
+              "content": [
+                {
+                  "paragraph": "The company, the people and all numbers on this page are made up. Tell an agent what you would hate to forget and ask for a routine that watches it."
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

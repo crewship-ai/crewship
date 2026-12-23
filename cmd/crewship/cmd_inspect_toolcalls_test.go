@@ -160,3 +160,18 @@ func TestInspectCodexMissingShellExit(t *testing.T) {
 		t.Errorf("missing shell outcome on a completed turn: %s", out)
 	}
 }
+
+// A refused file change and a failed MCP call name their cause in the timeline.
+func TestInspectToolCallCause(t *testing.T) {
+	entries := []map[string]any{
+		{"entry_type": "run.agent_span", "severity": "warn", "summary": "Tool call edit", "payload": map[string]any{
+			"status": "error", "attributes": map[string]any{"outcome": "denied", "cause": "Codex was not allowed to make this file change."},
+		}},
+	}
+	out := stripANSI(covCaptureStdoutCli9(t, func() {
+		printInspectTable("run", "agent", "id", "model", entries)
+	}))
+	if !strings.Contains(out, "[error] denied: Codex was not allowed to make this file change.") {
+		t.Errorf("missing cause: %s", out)
+	}
+}

@@ -36,7 +36,9 @@ import { groupTurnParts } from "./turn-grouping"
 import { useArtifactToolCardsEnabled } from "./artifact-context/projects/artifact-viewer-context"
 import { useSheetRunAudit } from "./artifact-context/sheet/sheet-run-audit"
 import { SheetChatCard } from "./artifact-context/sheet/sheet-chat-card"
+import { CraftCreatedCard, craftCreatedOfTool } from "./artifact-context/craft/craft-created-card"
 import { CraftConfirmationCard, craftConfirmationOfTool } from "./artifact-context/craft/craft-confirmation-card"
+import { ContentRequestCard, contentRequestOfTool } from "./artifact-context/content/content-request-card"
 import { useCraftAgentVersions } from "./artifact-context/craft/use-craft-agent-versions"
 import { useSheetCardsWorkspace } from "./artifact-context/sheet/sheet-panel-context"
 import { ArtifactToolCard, liftArtifactToolNodes, sheetActivityOfTool, sheetRequestKey } from "./artifact-context/projects/artifact-tool-card"
@@ -565,9 +567,14 @@ export function AssistantTurn({ turn, onCopy, onFileClick, agentId, chatId, work
   const turnTools = grouped.flatMap((node) => node.kind === "activity" ? node.tools : [])
   // A craft_call that saved a version reaches the open editor of that document.
   useCraftAgentVersions(turnTools)
-  // A Craft change the person must confirm first (craft_call needs_confirmation) is a card below the activity line.
+  // A Craft change the person must confirm first (craft_call needs_confirmation), or an agent asking to add
+  // content to one of their pages, is a card below the activity line.
   const confirmationCards = workspaceId && agentId && chatId
     ? turnTools.flatMap((t) => {
+        const request = contentRequestOfTool(t.call, t.result)
+        if (request) return [<ContentRequestCard key={`content-${request}`} requestId={request} workspaceId={workspaceId} agentId={agentId} chatId={chatId} />]
+        const created = craftCreatedOfTool(t.call, t.result)
+        if (created) return [<CraftCreatedCard key={`created-${created}`} pageId={created} workspaceId={workspaceId} chatId={chatId} live={turn.isStreaming} />]
         const confirmation = craftConfirmationOfTool(t.call, t.result)
         return confirmation ? [<CraftConfirmationCard key={`confirm-${confirmation.id}`} confirmation={confirmation} workspaceId={workspaceId} agentId={agentId} chatId={chatId} />] : []
       })

@@ -332,18 +332,12 @@ func (h *RecipeHandler) Install(w http.ResponseWriter, r *http.Request) {
 	resp.CrewID = crewID
 	resp.CrewSlug = resolvedSlug
 
-	// 3. MCP servers — env_json maps the recipe's EnvMapping into
-	//    actual credential references. The integration handlers
-	//    elsewhere consume env_json as a map[string]string of
-	//    "ENV_NAME" -> "$credential_name" for the agent runtime.
+	// 3. MCP servers — env_json holds "ENV_NAME" -> "${credential}": the
+	//    run resolves a credential only from such a reference.
 	for _, srv := range rec.MCPServers {
 		envMap := map[string]string{}
 		for envName, credEnvVar := range srv.EnvMapping {
-			// Recipe declares credEnvVar; integration code resolves
-			// the credential lookup at agent run time. We store the
-			// env_var_name (= credentials.name) so the integration
-			// can re-resolve even if credential IDs change.
-			envMap[envName] = credEnvVar
+			envMap[envName] = "${" + credEnvVar + "}"
 		}
 		envJSON, _ := json.Marshal(envMap)
 		argsJSON, _ := json.Marshal(srv.Args)

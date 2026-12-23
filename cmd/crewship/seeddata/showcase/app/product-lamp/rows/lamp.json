@@ -1,0 +1,14 @@
+{
+  "base_version": 1,
+  "documents": [
+    {
+      "id": "blue",
+      "ifVersion": 0,
+      "value": {
+        "price": 89,
+        "height": 58,
+        "years": 5
+      }
+    }
+  ]
+}

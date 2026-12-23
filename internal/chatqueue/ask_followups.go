@@ -32,11 +32,23 @@ type AskFollowup struct {
 // AddAskFollowup records the follow-up of one answered question. added is
 // false when the question already has one (a repeated answer, a replay).
 func (s *Store) AddAskFollowup(ctx context.Context, f AskFollowup) (added bool, err error) {
+	return addAskFollowup(ctx, s.db, s.now(), f)
+}
+
+// AddAskFollowupTx is AddAskFollowup in the caller's transaction, for a
+// follow-up that must exist exactly when what it follows is committed.
+func AddAskFollowupTx(ctx context.Context, tx *sql.Tx, now time.Time, f AskFollowup) (added bool, err error) {
+	return addAskFollowup(ctx, tx, now, f)
+}
+
+func addAskFollowup(ctx context.Context, db interface {
+	ExecContext(context.Context, string, ...any) (sql.Result, error)
+}, at time.Time, f AskFollowup) (added bool, err error) {
 	if f.EscalationID == "" || f.ChatID == "" || f.UserID == "" || strings.TrimSpace(f.Content) == "" || len(f.Content) > MaxContentBytes {
 		return false, ErrInvalid
 	}
-	now := formatTime(s.now())
-	res, err := s.db.ExecContext(ctx, `INSERT INTO chat_ask_followups (escalation_id, chat_id, user_id, content, state, created_at, updated_at, authority)
+	now := formatTime(at)
+	res, err := db.ExecContext(ctx, `INSERT INTO chat_ask_followups (escalation_id, chat_id, user_id, content, state, created_at, updated_at, authority)
 		VALUES (?, ?, ?, ?, 'pending', ?, ?, ?) ON CONFLICT(escalation_id) DO NOTHING`,
 		f.EscalationID, f.ChatID, f.UserID, f.Content, now, now, f.Authority)
 	if err != nil {

@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import type { MutableRefObject } from "react"
 import type { NativeCraftHostStatus, NativeLeaveOutcome } from "@/components/features/pages/native-craft-editor-host"
@@ -8,6 +8,7 @@ const m = vi.hoisted(() => ({
   confirm: vi.fn<() => Promise<boolean>>(),
   status: undefined as ((status: NativeCraftHostStatus) => void) | undefined,
   saved: undefined as ((version: string) => void) | undefined,
+  fileName: undefined as string | undefined,
 }))
 vi.mock("@/hooks/use-documents-availability", () => ({ useDocumentsAvailability: () => ({ isLoading: false, isError: false, gridcraftWorkbook: true, wordcraftNative: true, craftFiles: { cadcraft: true } }) }))
 vi.mock("@/lib/crew-files/chat-document", async importOriginal => ({ ...await importOriginal<typeof import("@/lib/crew-files/chat-document")>(), openChatDocument: vi.fn(async () => ({ pageId: "page-1" })) }))
@@ -15,10 +16,11 @@ vi.mock("@/components/features/chat/artifact-context/sheet/confirm-unsaved-sheet
 vi.mock("@/components/features/chat/files/authenticated-download", () => ({ AuthenticatedDownload: (p: { children: React.ReactNode; "aria-label"?: string }) => <a aria-label={p["aria-label"]}>{p.children}</a> }))
 // The editor stands in for the host: it fills the leave routine as NativeCraftEditorHost does.
 vi.mock("@/components/features/artifacts-library/native-editor", () => ({
-  ArtifactNativeEditor: (p: { leaveRef?: MutableRefObject<(() => Promise<NativeLeaveOutcome>) | null>; onStatus?: (status: NativeCraftHostStatus) => void; onSaved?: (version: string) => void }) => {
+  ArtifactNativeEditor: (p: { fileName?: string; leaveRef?: MutableRefObject<(() => Promise<NativeLeaveOutcome>) | null>; onStatus?: (status: NativeCraftHostStatus) => void; onSaved?: (version: string) => void }) => {
     if (p.leaveRef) p.leaveRef.current = m.leave
     m.status = p.onStatus
     m.saved = p.onSaved
+    m.fileName = p.fileName
     return <div data-testid="native-editor" />
   },
 }))
@@ -50,6 +52,14 @@ describe("the back arrow of a chat-opened Craft document", () => {
     await act(async () => finish({ state: "released" }))
     await waitFor(() => expect(onClose).toHaveBeenCalledOnce())
     expect(m.confirm).not.toHaveBeenCalled()
+  })
+
+  it("names a file application's downloads after the chat file, and leaves a Sheet its own name", async () => {
+    await opened(vi.fn(), { ...att, filename: "Floor plan.dxf", contentType: "image/vnd.dxf" })
+    expect(m.fileName).toBe("Floor plan.dxf")
+    cleanup()
+    await opened()
+    expect(m.fileName).toBeUndefined()
   })
 
   it("tells this chat's Files panel at once when a save is confirmed", async () => {

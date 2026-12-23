@@ -102,25 +102,53 @@ func (b *Bridge) SweepAskFollowups(ctx context.Context) int {
 	}
 	queued := 0
 	for _, f := range due {
-		// The claim and the queue item commit together; a chat whose queue
-		// already holds the card's own send of this answer gets nothing more.
-		item, claimed, err := b.queue.QueueAskFollowup(ctx, f)
-		if err != nil {
-			// Still pending: retry on a later sweep, with backoff.
-			if !errors.Is(err, chatqueue.ErrQueueFull) {
-				b.logger.Warn("cannot queue an ask_person answer", "chat_id", f.ChatID, "escalation_id", f.EscalationID, "error", err)
-			}
-			if derr := b.queue.DeferAskFollowup(ctx, f.EscalationID); derr != nil {
-				b.logger.Warn("cannot schedule an ask_person answer retry", "escalation_id", f.EscalationID, "error", derr)
-			}
-			continue
+		if b.queueFollowup(ctx, f) {
+			queued++
 		}
-		if !claimed || item.ID == "" {
-			continue
-		}
-		queued++
-		b.broadcastQueue(f.ChatID)
-		b.drainUnlessBusy(f.ChatID)
 	}
 	return queued
+}
+
+// queueFollowup puts one follow-up in its chat's queue and reports whether it
+// did. The claim and the queue item commit together; a chat whose queue
+// already holds the card's own send of this answer gets nothing more.
+func (b *Bridge) queueFollowup(ctx context.Context, f chatqueue.AskFollowup) bool {
+	item, claimed, err := b.queue.QueueAskFollowup(ctx, f)
+	if err != nil {
+		// Still pending: retry on a later sweep, with backoff.
+		if !errors.Is(err, chatqueue.ErrQueueFull) {
+			b.logger.Warn("cannot queue an ask_person answer", "chat_id", f.ChatID, "escalation_id", f.EscalationID, "error", err)
+		}
+		if derr := b.queue.DeferAskFollowup(ctx, f.EscalationID); derr != nil {
+			b.logger.Warn("cannot schedule an ask_person answer retry", "escalation_id", f.EscalationID, "error", derr)
+		}
+		return false
+	}
+	if !claimed || item.ID == "" {
+		return false
+	}
+	b.broadcastQueue(f.ChatID)
+	b.drainUnlessBusy(f.ChatID)
+	return true
+}
+
+// ContentAuthority is the person's authority receipt for the turn that follows
+// their permission to add content to a page. It is empty when the turn could
+// not start by itself: there is no queue, or the authority cannot be read now.
+func (b *Bridge) ContentAuthority(ctx context.Context, chatID, userID string, credential *auth.OriginalCredential) string {
+	if b.queue == nil {
+		return ""
+	}
+	return encodeAuthority(b.currentAuthority(ctx, userID, chatID, credential))
+}
+
+// ContentAllowed queues the agent's next turn after a person let it add
+// content to one of their pages (artifact_content_request). The follow-up was
+// recorded in the permission's own transaction, with the request's ID in place
+// of an escalation's. The browser sends nothing itself, so there is no grace
+// period; when this never runs, the sweep queues the same row.
+func (b *Bridge) ContentAllowed(ctx context.Context, f chatqueue.AskFollowup) {
+	if b.queue != nil {
+		b.queueFollowup(ctx, f)
+	}
 }

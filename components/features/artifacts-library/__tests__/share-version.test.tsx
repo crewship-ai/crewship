@@ -7,6 +7,7 @@ vi.mock("@/hooks/use-auth", () => ({ useSessionSafe: () => ({ data: { user: { id
 vi.mock("@/components/features/chat/artifact-context/projects/client", async original => ({ ...await original<object>(), shareArtifactVersion: api.share }))
 vi.mock("../sharing/share-files", () => ({ ShareVersionConfirm: ({ version, onShare }: { version: number; onShare: () => void }) => <div role="group" aria-label={`Share v${version} with readers?`}><p>added.csv</p><button type="button" onClick={onShare}>Confirm</button></div> }))
 
+import { ArtifactRequestError } from "@/components/features/chat/artifact-context/projects/client"
 import { artifactProjectKeys } from "@/components/features/chat/artifact-context/projects/use-artifact-project-data"
 import { ShareVersion } from "../sharing/share-version"
 
@@ -38,4 +39,12 @@ it("offers nothing when readers already see the latest", () => {
   mount({ latest: 5, shared: 5, shown: 5 })
   expect(screen.getByText("Readers see v5, the latest version.")).toBeInTheDocument()
   expect(screen.queryByRole("button")).toBeNull()
+})
+
+it("names the files an App misses instead of blaming a newer version", async () => {
+  api.share.mockRejectedValue(new ArtifactRequestError(409, "app_files_missing", "This version shows files that are not attached to it: photos/a.jpg."))
+  mount()
+  fireEvent.click(screen.getByRole("button", { name: "Share v5…" }))
+  fireEvent.click(screen.getByRole("button", { name: "Confirm" }))
+  expect(await screen.findByRole("alert")).toHaveTextContent("not attached to it: photos/a.jpg")
 })

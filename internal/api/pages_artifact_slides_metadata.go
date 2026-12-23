@@ -6,14 +6,16 @@ import (
 	"encoding/json"
 
 	"github.com/crewship-ai/crewship/internal/artifacts"
+	"github.com/crewship-ai/crewship/internal/artifacts/appkit"
 )
 
 func artifactSelectedMetadataKind(contentType string, dashboard []byte, dashboardEnabled bool, manifest, index []byte, slidesEnabled bool, profile string) string {
 	if contentType == "artifact_project" && slidesEnabled {
 		var marker struct {
-			Files map[string]json.RawMessage `json:"files"`
+			EntryPoint string                     `json:"entry_point"`
+			Files      map[string]json.RawMessage `json:"files"`
 		}
-		if len(manifest) <= 128<<10 && json.Unmarshal(manifest, &marker) == nil {
+		if len(manifest) <= 128<<10 && json.Unmarshal(manifest, &marker) == nil && marker.EntryPoint != appkit.EntryPoint {
 			if _, ok := marker.Files["deck.json"]; ok {
 				if artifacts.IsSlidesArtifactIndex(manifest, index) {
 					return "slides"

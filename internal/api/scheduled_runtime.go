@@ -135,6 +135,7 @@ func (rt *ScheduledRuntime) Run(ctx context.Context, a dispatch.Assignment, star
 		req.CrewID = cfg.ID
 	}
 	req.RunID = a.RunID
+	req.RecordToolSpans = true
 	// #5339: record this run without a human before its agent starts.
 	capability, endArtifactRun := recordUnattendedArtifactRun(runCtx, h.db, h.logger, artifactrun.Run{
 		WorkspaceID: a.Item.WorkspaceID, CrewID: info.CrewID, AgentID: in.AgentID, RunID: a.RunID,

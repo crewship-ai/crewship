@@ -1,0 +1,1 @@
+- **Team diary in Apps.** A form made of blocks can say that its entries are signed. Cards over the same data then show who wrote each entry and when. The name comes from the account that wrote the entry, not from anything typed in, and the form says beforehand that it will be shown.

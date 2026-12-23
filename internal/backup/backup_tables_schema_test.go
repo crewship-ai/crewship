@@ -60,6 +60,8 @@ var workspaceTablesNotBundled = map[string]string{
 	"agent_run_ends":                   "how long one run on this instance may last; no run survives a restore",
 	"agent_files":                      "initialize agent file access by attaching the Sheet on the destination",
 	"artifact_message_refs":            "checked chat references require fresh admission after restore; bundles must not replay them",
+	"artifact_content_consents":        "an owner's permission for an agent ends with a restore; the owner gives it again",
+	"artifact_content_requests":        "a question in one chat to one person; the permission it leads to does not travel either",
 	"artifact_project_run_consents":    "live original-run Page permissions cannot travel in a bundle",
 	"page_grant_retired_issuances":     "target-local memory of retired grants must survive logical replacement; a bundle must neither reset it nor bring a copy",
 	"workspace_member_removals":        "target-local memory of removed members must survive logical replacement; a bundle must neither reset it nor bring a copy",
@@ -98,6 +100,7 @@ var workspaceTablesNotBundled = map[string]string{
 	"agent_runs_archive":       "one-off snapshot taken by v61 drop_agent_runs; the live data was folded into journal_entries, which rides the bundle",
 	"journal_entries_archived": "compaction archive; BLOB/vector shape would corrupt under the TEXT-only round-trip path (see dbdump.go)",
 	"content_previews":         "derived card previews; made again from the stored versions, which ride the bundle",
+	"artifact_drawings":        "derived PDFs of attached drawings; made again from the attached files, which ride the bundle",
 	"journal_embeddings":       "derived vector index over journal_entries; rebuilt by the embedder, BLOB round-trip unsafe",
 
 	// --- This instance's own backup / audit bookkeeping ---

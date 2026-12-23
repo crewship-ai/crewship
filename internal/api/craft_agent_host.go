@@ -93,7 +93,9 @@ func (m *craftNativeAgentManager) bindCraftAgentGeneric(ctx context.Context, e *
 	var title string
 	_ = m.human.pages.db.QueryRowContext(ctx, `SELECT name FROM pages WHERE id=? AND workspace_id=?`, e.grant.Scope.ArtifactID, e.grant.Scope.WorkspaceID).Scan(&title)
 	source := craftagent.SourceAttached
-	if e.chat.messageDocument {
+	if e.chat.made {
+		source = craftagent.SourceCreated
+	} else if e.chat.messageDocument {
 		source = craftagent.SourceOpen
 	} else if e.chat.viaAgentFiles {
 		source = craftagent.SourceChatFile
@@ -101,7 +103,7 @@ func (m *craftNativeAgentManager) bindCraftAgentGeneric(ctx context.Context, e *
 	b := craftagent.Binding{
 		WorkspaceID: a.WorkspaceID, UserID: a.HumanUserID, AgentID: a.AgentID, CrewID: a.CrewID, RunID: a.RunID, ChatID: a.ChatID, MessageID: a.MessageID,
 		Document: craftagent.Document{WorkspaceID: a.WorkspaceID, PageID: e.grant.Scope.ArtifactID, App: app, Format: craftAgentFormat(app, title), Name: title, Head: versions[0].Version, EnginePin: store.EnginePin()},
-		Source:   source, Write: !e.chat.viaAgentFiles && m.directMandate(ctx, e) == nil, ConsentVersion: e.chat.consentVersion,
+		Source:   source, Write: !e.chat.viaAgentFiles && m.directMandate(ctx, e) == nil && m.chatRunWritable(ctx, e), ConsentVersion: e.chat.consentVersion,
 	}
 	engine, err := craftNativeProfileEngine(qualified.profile)
 	if err != nil {
@@ -168,8 +170,14 @@ func (h *craftAgentHost) Save(ctx context.Context, b craftagent.Binding, lease c
 		return craftagent.Saved{}, err
 	}
 	if err := h.m.directMandate(ctx, h.e); err != nil {
+		if errors.Is(err, errCraftNativeAgentProposalRequired) {
+			return craftagent.Saved{}, craftagent.Refuse(craftagent.ReasonProposal, nil)
+		}
 		return craftagent.Saved{}, craftagent.Refuse(craftagent.ReasonConsent, nil)
 	}
+	// The saving transaction checks the direct write again: the document may
+	// have been shared since.
+	ctx = context.WithValue(ctx, craftNativeAgentDirectWriteKey{}, true)
 	// The host issues both the token and its handle. SaveRecorded checks the
 	// handle against the live generation inside the version transaction.
 	l, ok := lease.Handle.(mooring.EditLease)
@@ -313,9 +321,14 @@ func (m *craftNativeAgentManager) appendCraftAgentTool(ctx context.Context, tx *
 // craftAgentStoreRefusal maps store and lease errors onto contract reasons.
 func craftAgentStoreRefusal(err error) error {
 	var r *craftagent.Refusal
+	var chat craftNativeChatRefusal
 	switch {
 	case errors.As(err, &r):
 		return r
+	case errors.As(err, &chat):
+		return gridCraftAgentRefusal(chat.reason)
+	case errors.Is(err, errCraftNativeAgentProposalRequired):
+		return craftagent.Refuse(craftagent.ReasonProposal, nil)
 	case errors.Is(err, artifacts.ErrVersionConflict):
 		return craftagent.Refuse(craftagent.ReasonVersionMoved, nil)
 	case errors.Is(err, mooring.ErrEditLeaseBusy):

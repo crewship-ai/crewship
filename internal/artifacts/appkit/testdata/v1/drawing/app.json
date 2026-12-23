@@ -1,0 +1,12 @@
+{
+  "schema_version": 1,
+  "title": "Lake garden",
+  "theme": {},
+  "screens": [{
+    "id": "drawings", "title": "Drawings",
+    "blocks": [
+      { "id": "plan", "type": "drawing", "title": "Ground plan", "file": "drawings/plan.dxf", "description": "Scale 1:100" },
+      { "id": "paving", "type": "drawing", "title": "Paving", "file": "drawings/PAVING.DXF" }
+    ]
+  }]
+}

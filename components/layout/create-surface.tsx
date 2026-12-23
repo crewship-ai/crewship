@@ -637,6 +637,8 @@ export interface CreateSurfaceHeaderProps {
    * nothing.
    */
   onClose?: () => void
+  /** The name of the ×, for a surface that speaks another language. */
+  closeLabel?: string
   /** Right of the title, left of the close — step counters, a mode switch. */
   meta?: React.ReactNode
   /**
@@ -661,6 +663,7 @@ export function CreateSurfaceHeader({
   accent,
   onBack,
   onClose,
+  closeLabel = "Close",
   meta,
   keepContext = false,
 }: CreateSurfaceHeaderProps) {
@@ -751,7 +754,7 @@ export function CreateSurfaceHeader({
             variant="ghost"
             size="icon-xs"
             onClick={() => guard(onClose)}
-            aria-label="Close"
+            aria-label={closeLabel}
             className="-mr-1 shrink-0 text-muted-foreground hover:text-foreground coarse:h-[44px] coarse:w-[44px] group-data-[mobile=true]/surface:h-[44px] group-data-[mobile=true]/surface:w-[44px]"
           >
             <X className="h-4 w-4" />

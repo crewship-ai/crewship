@@ -9,6 +9,13 @@ vi.mock("@/lib/api-fetch", () => ({ apiFetch: flags.fetch }))
 vi.mock("@/hooks/use-auth", () => ({ useSessionSafe: () => ({ data: { user: { id: "me" } }, status: "authenticated" }) }))
 vi.mock("@/hooks/use-issue-people", () => ({ useIssuePeople: () => ({ people: [{ id: "me", name: "Me Myself" }, { id: "u2", name: "Ada Lovelace" }, { id: "u3", name: "Alan Turing" }], error: false }) }))
 
+vi.mock("../sharing/share-address", () => ({ ShareAddress: () => null }))
+vi.mock("../sharing/share-content-access", () => ({ ShareContentAccess: () => null }))
+const clients = vi.hoisted(() => ({ people: undefined as { clients: { state: string }[] } | undefined }))
+vi.mock("../sharing/clients/share-clients", () => ({ ShareClients: () => null, useClientPeople: () => ({ data: clients.people }) }))
+const anyone = vi.hoisted(() => ({ state: "off" }))
+vi.mock("../sharing/clients/public-link", () => ({ usePublicLink: () => ({ data: anyone }) }))
+
 import { mockSharingApi, resetSharingMock } from "../sharing/sharing-api"
 import { ShareDialog } from "../sharing/share-dialog"
 
@@ -270,6 +277,23 @@ it("lists the shared version's attached files before a person is added", async (
   await act(async () => answer(Response.json({ manifest: { version: 2 }, attached_files: [{ path: "plan.pdf", sha256: "a".repeat(64), size: 5, media_type: "application/pdf", inline: true }] })))
   expect(await screen.findByText("Includes 1 attached file")).toBeInTheDocument()
   expect(screen.getByRole("button", { name: "Share" })).toBeEnabled()
+})
+
+it("does not say workspace only of an App that clients can open", async () => {
+  const app = item({ kind: "project", projectBacked: true, pageId: "p1", sharedVersion: 2 })
+  clients.people = { clients: [{ state: "revoked" }] }
+  renderDialog(app)
+  expect(screen.getByText("Workspace only. A link alone doesn’t grant access.")).toBeInTheDocument()
+  cleanup()
+  clients.people = { clients: [{ state: "active" }] }
+  renderDialog(app)
+  expect(screen.getByText("People in this workspace, and clients with their own link.")).toBeInTheDocument()
+  cleanup()
+  anyone.state = "on"
+  renderDialog(app)
+  expect(screen.getByText("Public. Anyone with the link can see this App.")).toBeInTheDocument()
+  anyone.state = "off"
+  clients.people = undefined
 })
 
 it("asks nothing about attached files for a Design, which has none", async () => {

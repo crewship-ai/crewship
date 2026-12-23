@@ -104,6 +104,8 @@ export type ArtifactErrorCode =
   | "artifact_anchor_mismatch"
   | "artifact_history_quota"
   | "artifact_file_missing"
+  | "app_invalid"
+  | "app_files_missing"
   | "pages_limit"
   | "forbidden"
   | "not_found"

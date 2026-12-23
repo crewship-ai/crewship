@@ -1,0 +1,224 @@
+{
+  "schema_version": 1,
+  "lang": "en",
+  "logo": {
+    "file": "brand/crewship.png",
+    "alt": "Crewship"
+  },
+  "title": "Harbour office",
+  "theme": {
+    "style": "crewship",
+    "accent": "#D9571E"
+  },
+  "screens": [
+    {
+      "id": "office",
+      "title": "Your office",
+      "blocks": [
+        {
+          "id": "cover",
+          "type": "hero",
+          "title": "Harbour office",
+          "subtitle": "A sample page for one client. The office, the studio and all amounts are made up.",
+          "image": {
+            "file": "pictures/cover.jpg",
+            "alt": "The office from above: a crew room with six desks, a meeting room, a server room and a kitchen"
+          }
+        },
+        {
+          "id": "intro",
+          "type": "text",
+          "content": [
+            {
+              "paragraph": "Everything about your new office is on this page: the design, the drawing, the offer and what we did each week. We add to it as the work goes on."
+            },
+            {
+              "paragraph": "We have five short questions for you before we order the furniture. You find them under Questions, the last item in the bar at the top."
+            }
+          ]
+        },
+        {
+          "id": "model",
+          "type": "model",
+          "title": "Walk around the office",
+          "file": "models/office.glb",
+          "image": {
+            "file": "pictures/model.jpg",
+            "alt": "The 3D model of the office from the entrance side"
+          },
+          "description": "The same plan as the drawing, in 3D."
+        },
+        {
+          "id": "rooms",
+          "type": "gallery",
+          "title": "How it will look",
+          "images": [
+            {
+              "file": "pictures/desks.jpg",
+              "alt": "Six desks with blue chairs, a plant and an orange sofa",
+              "caption": "Crew room, 57 m²"
+            },
+            {
+              "file": "pictures/meeting.jpg",
+              "alt": "An oval table with six chairs by the window",
+              "caption": "Meeting room, 21 m²"
+            },
+            {
+              "file": "pictures/server.jpg",
+              "alt": "Two dark server racks behind a blue door",
+              "caption": "Server room, 10.5 m²"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "progress",
+      "title": "Progress",
+      "blocks": [
+        {
+          "id": "tasks",
+          "type": "tasks",
+          "title": "What is ahead of us",
+          "source": {
+            "collection": "tasks",
+            "sort": "due",
+            "limit": 50
+          },
+          "fields": {
+            "title": "task",
+            "note": "note",
+            "due": "due"
+          },
+          "done": "tasks-done"
+        },
+        {
+          "id": "stages",
+          "type": "gallery",
+          "title": "Stage by stage",
+          "images": [
+            {
+              "file": "pictures/walls.jpg",
+              "alt": "The office with bare walls and a concrete floor",
+              "caption": "1. Walls"
+            },
+            {
+              "file": "pictures/floors.jpg",
+              "alt": "The office with floors, windows and doors, still empty",
+              "caption": "2. Floors, windows and doors"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "documents",
+      "title": "Documents",
+      "blocks": [
+        {
+          "id": "plan",
+          "type": "drawing",
+          "file": "docs/harbour-office.dxf",
+          "title": "Floor plan",
+          "description": "14 by 8 metres, dimensions in metres"
+        },
+        {
+          "id": "offer",
+          "type": "file",
+          "file": "docs/offer.pdf",
+          "title": "Price offer",
+          "description": "One page. A sample, all amounts are made up."
+        }
+      ]
+    },
+    {
+      "id": "diary",
+      "title": "Diary",
+      "blocks": [
+        {
+          "id": "entries",
+          "type": "cards",
+          "title": "What we did",
+          "source": {
+            "collection": "diary",
+            "sort": "-sent_at",
+            "limit": 50
+          },
+          "photos": true,
+          "fields": {
+            "title": "what",
+            "date": "sent_at",
+            "text": "note"
+          }
+        },
+        {
+          "id": "new-entry",
+          "type": "form",
+          "title": "New entry",
+          "collection": "diary",
+          "submit": "Add to the diary",
+          "author": true,
+          "fields": [
+            {
+              "name": "what",
+              "label": "What we did",
+              "kind": "text",
+              "required": true
+            },
+            {
+              "name": "note",
+              "label": "Details",
+              "kind": "long_text"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "questions",
+      "title": "Questions",
+      "blocks": [
+        {
+          "id": "wishes",
+          "type": "form",
+          "title": "Before we order the furniture",
+          "answers": true,
+          "submit": "Send answers",
+          "fields": [
+            {
+              "name": "people",
+              "label": "How many people will work here every day?",
+              "kind": "choice",
+              "required": true,
+              "options": [
+                "Up to 4",
+                "5 or 6",
+                "More than 6"
+              ]
+            },
+            {
+              "name": "calls",
+              "label": "Do you need a quiet place for calls?",
+              "kind": "yes_no"
+            },
+            {
+              "name": "bikes",
+              "label": "Will people come by bike?",
+              "kind": "yes_no"
+            },
+            {
+              "name": "colours",
+              "label": "Which colours do you like, and which not?",
+              "kind": "long_text"
+            },
+            {
+              "name": "wishes",
+              "label": "What else should we know?",
+              "kind": "long_text"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

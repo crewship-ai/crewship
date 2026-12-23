@@ -17,6 +17,7 @@ import (
 	"modernc.org/sqlite"
 
 	"github.com/crewship-ai/crewship/internal/artifacts"
+	"github.com/crewship-ai/crewship/internal/artifacts/glb"
 	"github.com/crewship-ai/crewship/internal/diskusage"
 	"github.com/crewship-ai/crewship/internal/safepath"
 )
@@ -127,6 +128,21 @@ func (s *artifactFileStage) add(ctx context.Context, file artifacts.AttachedFile
 	file.SHA256, file.Size = hex.EncodeToString(hash.Sum(nil)), n
 	s.files, s.temps = append(s.files, file), append(s.temps, tmp.Name())
 	s.total += n
+	return nil
+}
+
+// checkModel checks the file staged last as a 3D model and records its type.
+func (s *artifactFileStage) checkModel() error {
+	last := len(s.files) - 1
+	f, err := os.Open(s.temps[last])
+	if err != nil {
+		return artifactFilesDiskError(fmt.Errorf("open staged model: %w", err))
+	}
+	defer f.Close()
+	if err = glb.Check(f, s.files[last].Size); err != nil {
+		return err
+	}
+	s.files[last].MediaType = glb.MediaType
 	return nil
 }
 

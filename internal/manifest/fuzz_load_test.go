@@ -18,7 +18,7 @@ kind: Agent
 metadata:
   name: test-agent
 spec:
-  llm_provider: ANTHROPIC
+  llm: { provider: ANTHROPIC }
 `,
 		`apiVersion: crewship/v1
 kind: Crew

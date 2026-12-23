@@ -15,7 +15,7 @@ import (
 
 // `crewship agent craft …` — run INSIDE an agent run. The native tools of a
 // Craft document of the run's chat (Sheet, Word, CAD, FigCraft, PDF), through
-// the same host route as the craft_documents / craft_tools / craft_call / craft_undo MCP
+// the same host route as the craft_documents / craft_create / craft_tools / craft_call / craft_undo MCP
 // tools (docs/specs/craft-native.md). The server binds the document, the
 // person's consent and the application's catalog; the CLI only sends.
 var agentCraftCmd = &cobra.Command{
@@ -26,6 +26,8 @@ belongs to: GridCraft (.xlsx), WordCraft (.docx), CadCraft (.dxf), FigCraft
 (.figcraft) and PdfCraft (.pdf).
 
   crewship agent craft documents
+  crewship agent craft create word "Offer for the garden" --request-id c-1
+  crewship agent craft create sheet "Costs" --source /output/anna/costs.xlsx --request-id c-2
   crewship agent craft tools [<doc>] --search "insert table"
   crewship agent craft tools [<doc>] --offset 12 --withheld
   crewship agent craft tools [<doc>] --tool set_cell
@@ -40,7 +42,11 @@ read again; outcome_uncertain means repeat the exact command with the same
 --request-id. For needs_confirmation, wait for the person to approve and
 repeat the same call with --confirmation and the returned confirmation.id.
 Undo restores your last edit as a new version. Use Sheet undo for cell edits.
-Never change a copy of the file with another tool.`,
+Never change a copy of the file with another tool.
+
+"create" makes a new document that belongs to the person whose message started
+the run, private to them, empty or from a file in your own output folder or
+/crew/shared. You may change it in this chat until they turn your edits off.`,
 }
 
 func agentCraftSend(cmd *cobra.Command, body map[string]any) error {
@@ -120,6 +126,32 @@ func newAgentCraftDocumentsCmd() *cobra.Command {
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			return agentCraftSend(cmd, map[string]any{"op": "documents"})
 		},
+	}
+	return cmd
+}
+
+func newAgentCraftCreateCmd() *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "create <app> <name> --request-id <id>",
+		Short: "Create a new document for the person in this chat",
+		Args:  cobra.ExactArgs(2),
+	}
+	cmd.Flags().String("source", "", "Start from this file (/output/<agent>/… or /crew/shared/…) instead of an empty document")
+	cmd.Flags().String("request-id", "", "A new id for this document, reused only to retry the same one")
+	cmd.RunE = func(cmd *cobra.Command, args []string) error {
+		source, _ := cmd.Flags().GetString("source")
+		id, _ := cmd.Flags().GetString("request-id")
+		if strings.TrimSpace(args[1]) == "" {
+			return fmt.Errorf("the name must not be empty")
+		}
+		if strings.TrimSpace(id) == "" || len(id) > 128 {
+			return fmt.Errorf("--request-id must be non-empty and at most 128 bytes")
+		}
+		body := map[string]any{"op": "create", "app": args[0], "name": args[1], "request_id": id}
+		if source != "" {
+			body["source"] = source
+		}
+		return agentCraftSend(cmd, body)
 	}
 	return cmd
 }
@@ -231,7 +263,7 @@ func newAgentCraftUndoCmd() *cobra.Command {
 }
 
 func registerAgentCraftCommands(parent *cobra.Command) {
-	for _, sub := range []*cobra.Command{newAgentCraftDocumentsCmd(), newAgentCraftToolsCmd(), newAgentCraftCallCmd(), newAgentCraftUndoCmd()} {
+	for _, sub := range []*cobra.Command{newAgentCraftDocumentsCmd(), newAgentCraftCreateCmd(), newAgentCraftToolsCmd(), newAgentCraftCallCmd(), newAgentCraftUndoCmd()} {
 		sub.Flags().String("sidecar", "http://127.0.0.1:9119", "Local sidecar HTTP origin (loopback only)")
 		parent.AddCommand(sub)
 	}

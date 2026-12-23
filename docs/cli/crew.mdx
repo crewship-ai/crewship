@@ -806,6 +806,13 @@ crewship crew mcp <crew-slug> --set ''
 `--set` and `--set-file` are mutually exclusive. The JSON must contain a `"mcpServers"` top-level object.
 </Note>
 
+When an OWNER or ADMIN sets a server under the name of an existing integration,
+the JSON server runs instead of it. The exception is an HTTP integration on a
+server with the [MCP gateway](/configuration/environment) on
+(`CREWSHIP_MCP_GATEWAY_V1`, off by default): there the integration keeps
+running and the JSON server does not. Disable or delete the integration to use
+the JSON server.
+
 ---
 
 ## `crewship crew credential-readiness`

@@ -23,7 +23,7 @@ vi.mock("@/components/features/pages/native-craft-editor-host", async () => {
   } }
 })
 vi.mock("@/components/features/pages/native-craft-preview", () => ({ NativeCraftPreview: () => <div data-testid="native-preview" /> }))
-vi.mock("@/components/features/pages/native-craft-reader-history", () => ({ NativeCraftReaderHistory: () => <ol aria-label="Saved versions" /> }))
+vi.mock("@/components/features/pages/native-craft-reader-history", () => ({ NativeCraftReaderHistory: ({ place }: { place: (n: React.ReactNode) => React.ReactNode }) => state.history ? place(<ol aria-label="Saved versions" />) : null }))
 vi.mock("@/lib/mooring/native-read-loss", () => ({ verifyNativeReadLoss: () => Promise.resolve() }))
 vi.mock("@/lib/api-fetch", () => ({ apiFetch: () => Promise.resolve({ ok: true, json: () => Promise.resolve(state.availability) }), broadcastSessionExpired: vi.fn() }))
 vi.mock("@/hooks/use-auth", () => ({ useSessionSafe: () => ({ status: "authenticated", data: { user: { id: "u1" } } }) }))
@@ -133,6 +133,19 @@ describe("Craft body in the ArtifactFrame", () => {
     await mount()
     expect(document.querySelector("span[data-craft-version]")).toHaveTextContent("v5")
     expect(screen.queryByRole("button", { name: /Version history/ })).toBeNull()
+  })
+
+  it("offers a reader no History until the server lets them read it", async () => {
+    state.availability = { enabled: true, can_edit: false, preview_enabled: true }
+    state.history = false
+    render(<Harness kind="word" layout="desktop" />)
+    await screen.findByTestId("native-preview")
+    expect(screen.queryByRole("button", { name: /History/ })).toBeNull()
+    cleanup()
+    state.history = true
+    render(<Harness kind="word" layout="desktop" />)
+    fireEvent.click(await screen.findByRole("button", { name: "History" }))
+    expect(screen.getByRole("list", { name: "Saved versions" })).toBeVisible()
   })
 
   it("puts no Export in the output slot: the parent has no export path, the editor's own ribbon keeps it", async () => {

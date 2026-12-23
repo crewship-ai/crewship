@@ -1,0 +1,50 @@
+{
+  "base_version": 1,
+  "documents": [
+    {
+      "id": "terrace",
+      "ifVersion": 0,
+      "value": {
+        "task": "Postavit terasu",
+        "note": "Modřínová prkna, 10 × 3 metry",
+        "due": "2027-03-26"
+      }
+    },
+    {
+      "id": "pond",
+      "ifVersion": 0,
+      "value": {
+        "task": "Vykopat a vyložit jezírko",
+        "note": "Včetně kamenného okraje a nášlapných kamenů",
+        "due": "2027-04-09"
+      }
+    },
+    {
+      "id": "trees",
+      "ifVersion": 0,
+      "value": {
+        "task": "Vysadit čtyři stromy",
+        "note": "Ten den prosíme o přeparkování auta z příjezdu",
+        "due": "2027-04-23"
+      }
+    },
+    {
+      "id": "beds",
+      "ifVersion": 0,
+      "value": {
+        "task": "Osázet oba záhony a živý plot",
+        "note": "Až potvrdíte barvy",
+        "due": "2027-05-07"
+      }
+    },
+    {
+      "id": "handover",
+      "ifVersion": 0,
+      "value": {
+        "task": "Projít zahradu společně",
+        "note": "Dostanete i plán péče na první rok",
+        "due": "2027-05-14"
+      }
+    }
+  ]
+}

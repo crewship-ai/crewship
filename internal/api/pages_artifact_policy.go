@@ -35,7 +35,9 @@ type artifactRunLimitsUpdate struct {
 	CrewHourlyPage *int `json:"crew_hourly_page_limit,omitempty"`
 }
 
-// apply validates against the same ranges as the schema CHECKs.
+// apply validates against the same ranges as the schema CHECKs. The create
+// limit is stored in chat_run_create_cap; the older chat_run_create_limit
+// column, whose CHECK stops at 20, is no longer read.
 func (u *artifactRunLimitsUpdate) apply(l artifactRunLimits) (artifactRunLimits, bool) {
 	if u == nil {
 		return l, true
@@ -50,7 +52,7 @@ func (u *artifactRunLimitsUpdate) apply(l artifactRunLimits) (artifactRunLimits,
 		*dst = *v
 		return true
 	}
-	ok := set(&l.ChatRunCreate, u.ChatRunCreate, 1, 20) && set(&l.RunRead, u.RunRead, 1, 500) && set(&l.CrewHourlyPage, u.CrewHourlyPage, 1, 1000)
+	ok := set(&l.ChatRunCreate, u.ChatRunCreate, 1, maxChatRunCreateLimit) && set(&l.RunRead, u.RunRead, 1, 500) && set(&l.CrewHourlyPage, u.CrewHourlyPage, 1, 1000)
 	return l, ok
 }
 
@@ -135,7 +137,7 @@ func (h *PageHandler) artifactPolicyAdmin(w http.ResponseWriter, r *http.Request
 func (h *PageHandler) loadArtifactCreationPolicy(ctx context.Context, workspace string) (artifactCreationPolicy, error) {
 	result := artifactCreationPolicy{CrewIDs: []string{}, Limits: artifactRunLimits{defaultChatRunCreateLimit, defaultRunReadLimit, defaultCrewHourlyPageLimit}}
 	q := h.pageAuthReader(ctx)
-	err := q.QueryRowContext(ctx, `SELECT enabled,version,chat_run_create_limit,run_read_limit,crew_hourly_page_limit,save_requires_run_token FROM workspace_artifact_creation_policy WHERE workspace_id=?`, workspace).Scan(&result.Enabled, &result.Version, &result.Limits.ChatRunCreate, &result.Limits.RunRead, &result.Limits.CrewHourlyPage, &result.SaveRequiresRunToken)
+	err := q.QueryRowContext(ctx, `SELECT enabled,version,COALESCE(chat_run_create_cap,200),run_read_limit,crew_hourly_page_limit,save_requires_run_token FROM workspace_artifact_creation_policy WHERE workspace_id=?`, workspace).Scan(&result.Enabled, &result.Version, &result.Limits.ChatRunCreate, &result.Limits.RunRead, &result.Limits.CrewHourlyPage, &result.SaveRequiresRunToken)
 	if errors.Is(err, sql.ErrNoRows) {
 		return result, nil
 	}
@@ -245,7 +247,7 @@ func (h *PageHandler) UpdateArtifactCreationPolicy(w http.ResponseWriter, r *htt
 	}
 	limits, ok := req.Limits.apply(current.Limits)
 	if !ok {
-		replyError(w, 400, "limits out of range: chat_run_create_limit 1-20, run_read_limit 1-500, crew_hourly_page_limit 1-1000")
+		replyError(w, 400, "limits out of range: chat_run_create_limit 1-200, run_read_limit 1-500, crew_hourly_page_limit 1-1000")
 		return
 	}
 	requireToken := current.SaveRequiresRunToken
@@ -255,7 +257,7 @@ func (h *PageHandler) UpdateArtifactCreationPolicy(w http.ResponseWriter, r *htt
 	stamp := tsformat.Format(h.clock.Now().UTC())
 	// A limit change is a policy change: it bumps version, so the policy's
 	// authority epoch moves with it.
-	if _, err := tx.ExecContext(ctx, `INSERT INTO workspace_artifact_creation_policy(workspace_id,enabled,version,updated_by_user_id,updated_at,chat_run_create_limit,run_read_limit,crew_hourly_page_limit,save_requires_run_token) VALUES(?,?,1,?,?,?,?,?,?) ON CONFLICT(workspace_id) DO UPDATE SET enabled=excluded.enabled,version=workspace_artifact_creation_policy.version+1,updated_by_user_id=excluded.updated_by_user_id,updated_at=excluded.updated_at,chat_run_create_limit=excluded.chat_run_create_limit,run_read_limit=excluded.run_read_limit,crew_hourly_page_limit=excluded.crew_hourly_page_limit,save_requires_run_token=excluded.save_requires_run_token`, workspace, *req.Enabled, UserFromContext(ctx).ID, stamp, limits.ChatRunCreate, limits.RunRead, limits.CrewHourlyPage, requireToken); err != nil {
+	if _, err := tx.ExecContext(ctx, `INSERT INTO workspace_artifact_creation_policy(workspace_id,enabled,version,updated_by_user_id,updated_at,chat_run_create_cap,run_read_limit,crew_hourly_page_limit,save_requires_run_token) VALUES(?,?,1,?,?,?,?,?,?) ON CONFLICT(workspace_id) DO UPDATE SET enabled=excluded.enabled,version=workspace_artifact_creation_policy.version+1,updated_by_user_id=excluded.updated_by_user_id,updated_at=excluded.updated_at,chat_run_create_cap=excluded.chat_run_create_cap,run_read_limit=excluded.run_read_limit,crew_hourly_page_limit=excluded.crew_hourly_page_limit,save_requires_run_token=excluded.save_requires_run_token`, workspace, *req.Enabled, UserFromContext(ctx).ID, stamp, limits.ChatRunCreate, limits.RunRead, limits.CrewHourlyPage, requireToken); err != nil {
 		replyInternalError(w, h.logger, "save artifact creation policy", err)
 		return
 	}

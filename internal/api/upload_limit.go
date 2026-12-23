@@ -30,7 +30,7 @@ func withUploadLimit(store *ratelimitcfg.Store, next http.Handler) http.Handler 
 		if r.Method == http.MethodPost || r.Method == http.MethodPut {
 			r = r.WithContext(context.WithValue(r.Context(), uploadLimitKey{}, int64(mib)<<20))
 		}
-		if chatMultipartUpload(r) || fileSaveUpload(r) {
+		if chatMultipartUpload(r) || fileSaveUpload(r) || entryPhotoUpload(r) || artifactFilesUpload(r) {
 			n := uploadReservation(r)
 			if !reserveUpload(n) {
 				w.Header().Set("Retry-After", "60")
@@ -130,7 +130,11 @@ func releaseUpload(n int64) {
 // or the most the route accepts when the length is not announced.
 func uploadReservation(r *http.Request) int64 {
 	most := uploadLimit(r)
-	if chatMultipartUpload(r) {
+	if entryPhotoUpload(r) {
+		most = maxEntryPhotoForm
+	} else if artifactFilesUpload(r) {
+		most = maxArtifactFilesImportBytes + artifactFilesFormOverhead
+	} else if chatMultipartUpload(r) {
 		most += chatFormOverhead
 		if strings.HasSuffix(r.URL.EscapedPath(), "/chats/start") {
 			most = chatBatchLimit(r) + chatFormOverhead
@@ -148,6 +152,12 @@ func uploadReservation(r *http.Request) int64 {
 // The body is already capped by BodyCap at the upload limit.
 func spoolFileSave(w http.ResponseWriter, r *http.Request) (*os.File, int64, error) {
 	r.Body = uploadBody(w, r.Body)
+	return spoolUpload(r.Body)
+}
+
+// spoolUpload copies body into a private temporary file. The caller uses
+// closeUploadSpool.
+func spoolUpload(body io.Reader) (*os.File, int64, error) {
 	f, err := os.CreateTemp("", "crewship-files-save-*")
 	if err != nil {
 		return nil, 0, fmt.Errorf("create upload spool: %w", err)
@@ -160,7 +170,7 @@ func spoolFileSave(w http.ResponseWriter, r *http.Request) (*os.File, int64, err
 			return nil, 0, fmt.Errorf("unlink upload spool: %w", err)
 		}
 	}
-	n, err := io.Copy(f, r.Body)
+	n, err := io.Copy(f, body)
 	if err == nil {
 		_, err = f.Seek(0, io.SeekStart)
 	}

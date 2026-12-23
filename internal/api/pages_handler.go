@@ -39,17 +39,20 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"regexp"
 	"sort"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/crewship-ai/crewship/internal/artifactrun"
 	"github.com/crewship-ai/crewship/internal/craftapps"
 	"github.com/crewship-ai/crewship/internal/documents"
 	"github.com/crewship-ai/crewship/internal/journal"
+	"github.com/crewship-ai/crewship/internal/mailer"
 	"github.com/crewship-ai/crewship/internal/pagebuild"
 	"github.com/crewship-ai/crewship/internal/pages"
 	"github.com/crewship-ai/crewship/internal/policy"
@@ -74,6 +77,7 @@ type PageHandler struct {
 	// (pages_artifact_files.go): where they are copied from and kept.
 	crewFiles                        crewFileOpener
 	storagePath                      string
+	drawings                         *artifactDrawings
 	documentStoreOptions             documents.Options
 	documentCall                     func(context.Context, string, string, string, string, any) ([]byte, int, error)
 	restrictedWorkflow               func() *restrictedworkflow.Service
@@ -104,6 +108,24 @@ type PageHandler struct {
 	// Layer 2 — the floor that survives more than one replica — is in the push
 	// transaction itself (pages_data.go).
 	pushLimits *pages.PushLimiter
+	// addressTries bounds how many short addresses one person can try.
+	addressTries *pagePublicLimiter
+	// formSends bounds how many times one person can send forms.
+	formSends *pagePublicLimiter
+	// Client links (pages_client_link.go): limits, checks of access codes, and
+	// how a link is mailed. clientBackground runs work after the response; nil
+	// runs it at once.
+	clients          clientLimits
+	clientCodes      *pagePasswordAdmission
+	clientPDFs       *pagePasswordAdmission
+	publicPDFs       *pagePasswordAdmission
+	clientMail       mailer.Mailer
+	clientBase       *url.URL
+	clientBackground func(context.Context, func(context.Context))
+	// taskSets does the same for ticking off tasks.
+	taskSets *pagePublicLimiter
+	// contentFollowup continues an agent whose owner just let it add content.
+	contentFollowup atomic.Pointer[ContentFollowuper]
 	// automationRefresh reloads the in-memory automation registry after this
 	// handler has written wake-gate rules. Nil in tests and in any process
 	// that runs no registry; see SetAutomationRefresh in pages_wake.go for why
@@ -136,11 +158,18 @@ func (h *PageHandler) SetPolicyResolver(r *policy.Resolver) { h.policyResolver =
 // NewPageHandler builds the handler with the production clock.
 func NewPageHandler(db *sql.DB, hub *ws.Hub, logger *slog.Logger) *PageHandler {
 	return &PageHandler{
-		db:         db,
-		hub:        hub,
-		logger:     logger,
-		clock:      pages.SystemClock{},
-		pushLimits: pages.NewConfiguredPushLimiter(),
+		db:           db,
+		hub:          hub,
+		logger:       logger,
+		clock:        pages.SystemClock{},
+		pushLimits:   pages.NewConfiguredPushLimiter(),
+		addressTries: newPagePublicLimiter(func() int { return artifactAddressTriesPerHour }, artifactAddressTriesBurst),
+		formSends:    newPagePublicLimiter(func() int { return artifactFormSendsPerHour }, artifactFormSendsBurst),
+		clients:      newClientLimits(),
+		clientCodes:  newClientCodeAdmission(),
+		clientPDFs:   newClientDrawingAdmission(),
+		publicPDFs:   newPublicDrawingAdmission(),
+		taskSets:     newPagePublicLimiter(func() int { return artifactTaskSetsPerHour }, artifactTaskSetsBurst),
 	}
 }
 
@@ -292,6 +321,7 @@ type pageSealedPanelWire struct {
 // sealed placeholder, decided per panel and per viewer.
 type pageWire struct {
 	CreatedByTest          bool   `json:"created_by_test"`
+	CreatedByAgent         bool   `json:"created_by_agent,omitempty"`
 	Archived               bool   `json:"archived"`
 	ArchivedAt             string `json:"archived_at,omitempty"`
 	ArtifactKind           string `json:"artifact_kind,omitempty"`
@@ -384,6 +414,7 @@ type pageWire struct {
 // were conflated. They answer different questions.
 type pageListWire struct {
 	CreatedByTest          bool   `json:"created_by_test"`
+	CreatedByAgent         bool   `json:"created_by_agent,omitempty"`
 	Archived               bool   `json:"archived"`
 	ArchivedAt             string `json:"archived_at,omitempty"`
 	NativeCraftApplication string `json:"native_craft_application,omitempty"`
@@ -494,6 +525,10 @@ type pageWriteRequest struct {
 
 type pageRecord struct {
 	CreatedByTest bool
+	// CreatedByAgent: an agent's run in a chat created it. An origin without a
+	// message is a chat its owner connected later, or an erased person's; the
+	// agent and the chat may be gone. False means "not recorded".
+	CreatedByAgent bool
 	// InChatOnly: a chat file's document not shared as an artifact; the
 	// library leaves it out (chat_attachment_documents).
 	InChatOnly             bool
@@ -782,7 +817,7 @@ func (h *PageHandler) loadPageIndex(ctx context.Context, wsID string, viewer *pa
  EXISTS(SELECT 1 FROM slides_heads WHERE page_id=p.id AND workspace_id=p.workspace_id), COALESCE((SELECT schema_version FROM slides_heads WHERE page_id=p.id AND workspace_id=p.workspace_id),0),
  COALESCE(h.content_type,''), COALESCE(h.shared_version,0), COALESCE(ab.content,''),COALESCE(sb.content,''), CASE WHEN ?=1 AND length(CAST(av.manifest_json AS BLOB))<=131072 THEN CAST(av.manifest_json AS BLOB) ELSE '' END, `+artifactProfileSQL("av", "h.content_type")+`,
  COALESCE((SELECT application_id FROM craft_native_documents WHERE page_id=p.id AND workspace_id=p.workspace_id),''), p.created_by_test, COALESCE(p.archived_at,''),
- p.chat_document_hidden
+ p.chat_document_hidden, EXISTS(SELECT 1 FROM artifact_project_origins WHERE page_id=p.id AND message_id<>'')
 		FROM pages p LEFT JOIN page_project_live l ON l.page_id=p.id
 		LEFT JOIN artifact_version_heads h ON h.workspace_id=p.workspace_id AND h.page_id=p.id
  LEFT JOIN artifact_versions av ON av.workspace_id=h.workspace_id AND av.page_id=h.page_id AND av.version=CASE WHEN p.owner_user_id=? THEN h.latest_version ELSE h.shared_version END
@@ -801,7 +836,7 @@ func (h *PageHandler) loadPageIndex(ctx context.Context, wsID string, viewer *pa
 		if err := rows.Scan(&p.ID, &p.Slug, &p.Name, &p.Description,
 			&p.OwnerUserID, &p.OwnerCrewID, &p.FolderID, &p.PagesVersion,
 			&p.Icon, &p.Color,
-			&p.CreatedAt, &p.UpdatedAt, &p.HasProject, &p.HasApplication, &p.PublicationVersion, &p.HasDocument, &p.PrivateAudience, &p.HasWorkbook, &p.HasMooring, &p.HasCollaboration, &p.CollaborationFormat, &p.HasSlides, &p.SlidesSchema, &p.ArtifactContentType, &p.ArtifactSharedVersion, &p.ArtifactDashboardDeclaration, &p.ArtifactSlidesDeclaration, &p.ArtifactSelectedManifest, &p.ArtifactProfile, &p.NativeCraftApplication, &p.CreatedByTest, &p.ArchivedAt, &p.InChatOnly); err != nil {
+			&p.CreatedAt, &p.UpdatedAt, &p.HasProject, &p.HasApplication, &p.PublicationVersion, &p.HasDocument, &p.PrivateAudience, &p.HasWorkbook, &p.HasMooring, &p.HasCollaboration, &p.CollaborationFormat, &p.HasSlides, &p.SlidesSchema, &p.ArtifactContentType, &p.ArtifactSharedVersion, &p.ArtifactDashboardDeclaration, &p.ArtifactSlidesDeclaration, &p.ArtifactSelectedManifest, &p.ArtifactProfile, &p.NativeCraftApplication, &p.CreatedByTest, &p.ArchivedAt, &p.InChatOnly, &p.CreatedByAgent); err != nil {
 			return nil, err
 		}
 		p.ArtifactSlidesEnabled = slidesEnabled
@@ -939,7 +974,7 @@ func artifactListKind(contentType string) string {
 func (h *PageHandler) pageListRow(row *pageIndexRow, folders map[string]*pageFolderRecord, viewer *pageViewer) pageListWire {
 	rec := &row.rec
 	out := pageListWire{
-		CreatedByTest: rec.CreatedByTest, Archived: rec.ArchivedAt != "", ArchivedAt: rec.ArchivedAt,
+		CreatedByTest: rec.CreatedByTest, CreatedByAgent: rec.CreatedByAgent, Archived: rec.ArchivedAt != "", ArchivedAt: rec.ArchivedAt,
 		PrivateAudience: rec.PrivateAudience,
 		HasSlides:       rec.HasSlides, SlidesSchema: rec.SlidesSchema,
 		ArtifactKind:    artifactSelectedMetadataKind(rec.ArtifactContentType, rec.ArtifactDashboardDeclaration, true, rec.ArtifactSelectedManifest, rec.ArtifactSlidesDeclaration, rec.ArtifactSlidesEnabled, rec.ArtifactProfile),
@@ -1642,6 +1677,11 @@ func (h *PageHandler) Update(w http.ResponseWriter, r *http.Request) {
 
 // Delete removes the page and everything that cascades from it.
 func (h *PageHandler) Delete(w http.ResponseWriter, r *http.Request) {
+	h.deletePage(w, r, nil)
+}
+
+// deletePage is Delete, and DeleteArchivedPage with archive set.
+func (h *PageHandler) deletePage(w http.ResponseWriter, r *http.Request, archive *archivedPageDelete) {
 	user := UserFromContext(r.Context())
 	if user == nil {
 		replyError(w, http.StatusUnauthorized, "Unauthorized")
@@ -1675,7 +1715,11 @@ func (h *PageHandler) Delete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if rec.HasWorkbook || rec.HasMooring {
-		refusal, err := h.deleteWorkbookPage(r, wsID, rec, user)
+		refusal, err := h.deleteWorkbookPage(r, wsID, rec, user, archive)
+		if errors.Is(err, errPageNotArchived) || errors.Is(err, errPageChangedSince) {
+			replyError(w, http.StatusConflict, err.Error())
+			return
+		}
 		if err != nil {
 			replyInternalError(w, h.logger, "delete workbook page", err)
 			return
@@ -1685,7 +1729,11 @@ func (h *PageHandler) Delete(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	} else {
-		refusal, err := h.deleteOrdinaryPage(r, rec.ID)
+		refusal, err := h.deleteOrdinaryPage(r, rec.ID, archive)
+		if errors.Is(err, errPageNotArchived) || errors.Is(err, errPageChangedSince) {
+			replyError(w, http.StatusConflict, err.Error())
+			return
+		}
 		if err != nil {
 			replyInternalError(w, h.logger, "delete page", err)
 			return
@@ -1694,6 +1742,10 @@ func (h *PageHandler) Delete(w http.ResponseWriter, r *http.Request) {
 			h.refusePageAction(w, r, rec, refusal, "")
 			return
 		}
+	}
+	if archive.previewOnly() {
+		writeJSON(w, http.StatusOK, pageDeletePreviewWire{DryRun: true, PageID: rec.ID, Page: rec.Slug, PagesVersion: archive.version, ClientLinks: archive.clientLinks})
+		return
 	}
 	// Panels, data, versions and grants cascade from the page row; the wake
 	// gates' `automations` rows belong to another feature's table and do not.
@@ -1781,11 +1833,11 @@ func (h *PageHandler) loadPageWithPrivateAudience(ctx context.Context, wsID, slu
  EXISTS(SELECT 1 FROM documents WHERE page_id=pages.id), private_audience,
  EXISTS(SELECT 1 FROM gridcraft_heads WHERE page_id=pages.id), EXISTS(SELECT 1 FROM mooring_documents WHERE page_id=pages.id), EXISTS(SELECT 1 FROM mooring_collab_documents WHERE page_id=pages.id), COALESCE((SELECT format_profile FROM mooring_collab_documents WHERE page_id=pages.id),''),
  EXISTS(SELECT 1 FROM slides_heads WHERE page_id=pages.id AND workspace_id=pages.workspace_id), COALESCE((SELECT schema_version FROM slides_heads WHERE page_id=pages.id AND workspace_id=pages.workspace_id),0),
- COALESCE((SELECT application_id FROM craft_native_documents WHERE page_id=pages.id AND workspace_id=pages.workspace_id),''), created_by_test, COALESCE(archived_at,'')
+ COALESCE((SELECT application_id FROM craft_native_documents WHERE page_id=pages.id AND workspace_id=pages.workspace_id),''), created_by_test, COALESCE(archived_at,''), EXISTS(SELECT 1 FROM artifact_project_origins WHERE page_id=pages.id AND message_id<>'')
 		FROM pages WHERE workspace_id = ? AND `+column+` = ?`, wsID, slug).Scan(
 		&p.ID, &p.Slug, &p.Name, &p.Description, &p.OwnerUserID, &p.OwnerCrewID,
 		&p.FolderID, &p.PagesVersion, &p.Icon, &p.Color,
-		&p.CreatedAt, &p.UpdatedAt, &p.HasProject, &p.HasApplication, &p.PublicationVersion, &p.HasDocument, &p.PrivateAudience, &p.HasWorkbook, &p.HasMooring, &p.HasCollaboration, &p.CollaborationFormat, &p.HasSlides, &p.SlidesSchema, &p.NativeCraftApplication, &p.CreatedByTest, &p.ArchivedAt)
+		&p.CreatedAt, &p.UpdatedAt, &p.HasProject, &p.HasApplication, &p.PublicationVersion, &p.HasDocument, &p.PrivateAudience, &p.HasWorkbook, &p.HasMooring, &p.HasCollaboration, &p.CollaborationFormat, &p.HasSlides, &p.SlidesSchema, &p.NativeCraftApplication, &p.CreatedByTest, &p.ArchivedAt, &p.CreatedByAgent)
 	if err != nil {
 		return nil, err
 	}
@@ -2211,7 +2263,7 @@ func (h *PageHandler) pageDocumentFor(ctx context.Context, rec *pageRecord, pane
 	attached, _ := h.artifactProjectAttached(ctx, rec.ID)
 	kind, profile, shared := h.artifactPageMetadata(ctx, WorkspaceIDFromContext(ctx), rec.ID)
 	out := pageWire{
-		CreatedByTest: rec.CreatedByTest, Archived: rec.ArchivedAt != "", ArchivedAt: rec.ArchivedAt,
+		CreatedByTest: rec.CreatedByTest, CreatedByAgent: rec.CreatedByAgent, Archived: rec.ArchivedAt != "", ArchivedAt: rec.ArchivedAt,
 		ArtifactKind: kind, ArtifactProfile: profile, ArtifactSharedVersion: shared,
 		HasArtifactProject: attached,
 		HasSlides:          rec.HasSlides, SlidesSchema: rec.SlidesSchema,

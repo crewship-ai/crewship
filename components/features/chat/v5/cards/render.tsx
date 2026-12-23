@@ -5,6 +5,8 @@ import { Clock } from "lucide-react"
 import type { TurnPart } from "@/hooks/use-chat"
 import type { DecisionRef } from "@/lib/chat-e2-cards"
 import { ArtifactToolCard } from "../../artifact-context/projects/artifact-tool-card"
+import { ContentRequestCard, contentRequestOfTool } from "../../artifact-context/content/content-request-card"
+import { CraftCreatedCard, craftCreatedOfTool } from "../../artifact-context/craft/craft-created-card"
 import { CraftConfirmationCard, craftConfirmationOfTool } from "../../artifact-context/craft/craft-confirmation-card"
 import { isArtifactToolName } from "../../artifact-context/projects/tool-result"
 import { isGridCraftWriteToolName, isSheetApplyToolName } from "../../artifact-context/sheet/sheet-tool-result"
@@ -77,7 +79,11 @@ export function renderV5Card(part: TurnPart, ctx: V5CardContext, opts: RenderV5C
     // The saved card comes from <V5TurnCards>; the call itself only says "Drafting…".
     return running && ctx.turnStreaming ? <V5ResultCard key={part.id} title={draftingDocumentTitle(part)} drafting /> : null
   }
+  const created = craftCreatedOfTool(part, opts.result)
+  if (created && ctx.workspaceId) return <CraftCreatedCard key={part.id} pageId={created} workspaceId={ctx.workspaceId} chatId={ctx.chatId} live={ctx.turnStreaming ?? false} />
   if (ctx.agentId) {
+    const request = contentRequestOfTool(part, opts.result)
+    if (request) return <ContentRequestCard key={part.id} requestId={request} workspaceId={ctx.workspaceId} agentId={ctx.agentId} chatId={ctx.chatId} />
     const confirmation = craftConfirmationOfTool(part, opts.result)
     if (confirmation) return <CraftConfirmationCard key={part.id} confirmation={confirmation} workspaceId={ctx.workspaceId} agentId={ctx.agentId} chatId={ctx.chatId} />
   }

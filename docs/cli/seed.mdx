@@ -48,7 +48,7 @@ Full requires an existing authenticated workspace and refuses
 `--nuke` and `--offline-demo`.
 
 Before creating the showcase, `--dataset full` enables Word, Sheet, CAD,
-FigCraft and PDF at the instance level where the release offers them.
+FigCraft, PDF and presentations at the instance level where the release offers them.
 The server verifies the editor packages. A locked-off application or a file
 editor without a package is reported as `PREREQ`. The seed skips those files
 without creating empty Pages. An editor that is turned on but failed to
@@ -101,7 +101,7 @@ The backup incident checks the first recovery point of a dedicated, manually run
 | `--nuke` | `false` | Delete all workspace contents before seeding. Runs *after* auth, so a missing/invalid token won't wipe the wrong workspace. **Prompts for confirmation** — see below. |
 | `--yes` | `false` | Skip the `--nuke` confirmation prompt (for CI/scripts). Without it, an interactive nuke requires typing the workspace slug; a non-interactive session refuses to nuke unless `--yes` is set. |
 | `--skip-issues` | `false` | Skip the issue/project/label phase. Useful when you only need crews + agents and want a faster seed. |
-| `--skip-showcase` | `false` | Skip the [showcase](#showcase-documents-and-artifacts): native Word and Sheet documents, a Slides deck, a dashboard, interactive artifacts and a Design. Refused together with `--ui-tour`. |
+| `--skip-showcase` | `false` | Skip the [showcase](#showcase-documents-and-artifacts): three Apps, native Word and Sheet documents, a PDF, a drawing and a design. Refused together with `--ui-tour`. |
 | `--with-evals` | `false` | Also install the synthetic model-regression routine catalogue. Intended for eval development, not the normal product demo. |
 | `--password <pw>` | `password123` | Admin password used by bootstrap. The default is the dev convention `password123` — override in any non-local environment. |
 | `--password-stdin` | `false` | Read the initial admin password from standard input. Removes one trailing newline and rejects blank input. Conflicts with `--password`, `--dataset full`, `--ui-tour` and interactive `--nuke`. Does not reset an existing account. |
@@ -412,7 +412,7 @@ satisfies a pack's `env` gate.
 | Schedules | The normal seed creates no cron schedules. Create one explicitly after checking a routine, or use `crewship digest enable` for the workspace digest. | — |
 | 10. Issues | One TODO Issue per story plus the Crewship Lab issue, with their projects and labels (unless `--skip-issues`) | Fatal |
 | 10c. Pages | Six Pages (one per story, Crewship Lab, live monitor), their story folders and visual identity, demo payloads, then one run of every routine a panel names as producer | Fatal on spec, non-fatal per run |
-| 10d. Showcase (unless `--skip-showcase`) | Turns on the artifact and Craft feature flags for the seeded workspace, then creates four native Word documents, three native Sheets, the available CAD, FigCraft and PDF samples, a dashboard with data, a poll, an ROI calculator, a Slides deck and a Design canvas — see [below](#showcase-documents-and-artifacts) | Non-fatal per item: an unavailable capability skips that item with one line; a step refused part-way is finished by the next seed |
+| 10d. Showcase (unless `--skip-showcase`) | Turns on the artifact and Craft feature flags for the seeded workspace, then creates a native Word document, two native Sheets, the available PDF, CAD, FigCraft and presentation samples and three Apps with data and files — see [below](#showcase-documents-and-artifacts) | Non-fatal per item: an unavailable capability skips that item with one line; a step refused part-way is finished by the next seed |
 | 10b. Wait for provisioning | If `--wait-provision`, blocks until images are ready, then refreshes the Crewship Lab telemetry once the Ops sidecar exists | Fatal in sync mode, deferred otherwise |
 | 10c. Backup self-test | If `--test-backup`, full round-trip on one crew | Fatal |
 | 11. Summary | Prints `Seed complete: N crews, M agents` | — |
@@ -429,32 +429,31 @@ seeds it too; `--skip-showcase` leaves it out.
 
 | Slug | Name | Kind | Created like |
 | --- | --- | --- | --- |
-| `obchodni-nabidka` | Sales proposal – Acme Company | Word | `crewship page create --allow-empty` + `crewship craft initialize --application word` |
-| `zapis-z-porady` | Leadership meeting minutes, November 7 | Word | same |
-| `shrnuti-smlouvy` | Service agreement summary | Word | same |
-| `playbook-onboarding` | Sales onboarding: the first week | Word | same |
-| `cenova-nabidka` | Price quote (estimate) | Sheet | `crewship craft initialize --application sheet` |
-| `rozpocet-2027` | 2027 budget | Sheet | same |
-| `pipeline-q4` | Q4 sales pipeline | Sheet | same |
-| `pudorys-bytu` | Apartment floor plan | CAD | Native DXF file |
-| `navrh-aplikace` | Design: weather and vectors | FigCraft | Native FigCraft file |
-| `formular-smlouvy` | Form: agreement application | PDF | Native PDF file |
-| `obchod-dashboard` | Sales dashboard: Q4 2026 | Dashboard + `pipeline` data | `crewship page artifact create` + `page artifact data batch` |
-| `hlasovani-akce` | Poll: holiday event | Interactive poll + `votes` data | same |
-| `kalkulacka-roi` | Return on investment calculator | Interactive | `crewship page artifact create` |
-| `prodejni-prezentace` | Presentation: Crewship for your business | Slides | `crewship page artifact create` |
-| `landing-page` | Crewship landing page design | Design | `crewship page design create` + `apply` + `snapshot` |
+| `first-week` | Your first week with Crewship | Word | `crewship page create --allow-empty` + `crewship craft initialize --application word` |
+| `crew-cost-plan` | Crew cost plan | Sheet | `crewship craft initialize --application sheet` |
+| `cenova-nabidka` | Price quote (estimate) | Sheet | same; the full dataset's chat about a quote reads it |
+| `crewship-on-one-page` | Crewship on one page | PDF | Native PDF file with a form |
+| `harbour-office-plan` | Harbour office: floor plan | CAD | Native DXF file |
+| `crewship-on-your-phone` | Crewship on your phone | FigCraft | Native FigCraft file |
+| `meet-crewship-presentation` | Meet Crewship: presentation | Presentation | PowerPoint file; only where the server has DeckCraft |
+| `harbour-office` | Harbour office | App: a page for one client with a 3D model, a drawing, an offer, tasks, a diary and questions | `crewship page artifact create` + `page artifact data batch` + `page artifact files add --upload` |
+| `crew-at-work` | Crew at work | App: a sample week of three crews with charts | same, without files |
+| `meet-crewship` | Meet Crewship | App: a tour of the product and a first-week checklist | same as `harbour-office` |
 
-Before the items, the phase enables seven feature flags **for the seeded
+The people, companies and numbers in these samples are made up, and each sample
+says so where it matters. Dates in the Apps are moved to around the day of the
+seed. Samples that an earlier version seeded stay in the workspaces that have
+them; a new seed neither changes nor removes them.
+
+Before the items, the phase enables five feature flags **for the seeded
 workspace only** — the one the seed bootstrapped or the one selected for the
-`--server` profile: `artifact_projects`, `artifact_slides`,
-`artifact_interactive`, `artifact_dashboard_data`, `artifacts_design`,
-`gridcraft_editor` and `craft_version_history`. Each is a per-workspace
+`--server` profile: `artifact_projects`, `artifact_interactive`,
+`artifact_dashboard_data`, `gridcraft_editor` and `craft_version_history`. Each is a per-workspace
 override (`PUT /api/v1/feature-flags/{key}/override`), which needs workspace
 `OWNER` or `ADMIN`; no instance default is changed. Each flag actually turned on
 is printed (`+ feature flag <key> enabled for workspace <id>`); a flag already on
 is left alone, and a flag this workspace has explicitly switched off stays off
-and is listed. The one instance-wide write is the `craft_version_history`
+and is listed. Flags an earlier version of the seed turned on stay on. The one instance-wide write is the `craft_version_history`
 definition, created **off** when the instance has none — that needs an instance
 administrator. Refusals print one line and the phase continues.
 
@@ -466,13 +465,15 @@ Behaviour:
 - **Self-completing.** A step refused part-way leaves the item *incomplete*,
   reported as such (`! <slug>: incomplete (...)`), and the next seed finishes
   exactly that step: an empty Page whose native initialization was refused is
-  initialized, a dashboard collection that is still empty at code version 1
-  gets its data, and a Design canvas with no layers gets them. Anything holding
-  content is not touched.
+  initialized, and a sample App still at version 1 without its files gets its missing
+  rows and files. An App of your own at the same address is left as it is.
+  A new App is shared with the workspace for reading. One that only a later run
+  finishes is not: it stays private, and its owner has to share it.
+  Anything holding content is not touched.
 - **Fail-soft per capability.** Native Word or Sheet is skipped without creating
   a Page when `GET /api/v1/documents/status` does not report that engine; if
   that check itself fails, the line says so (`native document status check
-  failed`) rather than claiming the engine is missing. An artifact or Design
+  failed`) rather than claiming the engine is missing. An App
   refused by its flag or by artifact storage is skipped with the server's own
   sentence.
 - **No lingering edit lease.** Native initialization opens a session holding the
@@ -480,8 +481,7 @@ Behaviour:
   document is not asked to take it over. The session token is never printed.
 
 The content and its sources live in `cmd/crewship/seeddata/showcase/` — its
-README describes how the native files are regenerated from the Markdown and
-command-script sources.
+README describes how the files are regenerated from the scripts next to them.
 
 ## What the seeded chat surface shows
 

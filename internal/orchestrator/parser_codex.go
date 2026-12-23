@@ -33,9 +33,9 @@ import (
 //   - agent_message       — assistant text  → text events
 //   - reasoning           — chain-of-thought → thinking events
 //   - command_execution   — shell exec      → tool_call(shell) + tool_result
-//   - file_change         — write/edit      → tool_call(file_edit)
-//   - mcp_tool_call       — MCP server call → tool_call
-//   - web_search          — web search tool → tool_call
+//   - file_change         — write/edit      → tool_call(file_edit) + tool_result
+//   - mcp_tool_call       — MCP server call → tool_call + tool_result
+//   - web_search          — web search tool → tool_call + tool_result
 //   - plan_update         — plan/todo edit  → system meta event
 type codexEnvelope struct {
 	Type     string          `json:"type"`
@@ -68,8 +68,12 @@ type codexItem struct {
 	ExitCode         *int   `json:"exit_code,omitempty"`
 	Status           string `json:"status,omitempty"`
 
-	// file_change
-	Path string `json:"path,omitempty"`
+	// file_change. `path` is the shape of older builds.
+	Path    string            `json:"path,omitempty"`
+	Changes []codexFileChange `json:"changes,omitempty"`
+
+	// web_search
+	Query string `json:"query,omitempty"`
 
 	// mcp_tool_call — canonical field names from codex-rs upstream
 	Server    string          `json:"server,omitempty"`
@@ -93,6 +97,11 @@ type codexItem struct {
 	ReceiverThreadIDs json.RawMessage `json:"receiver_thread_ids,omitempty"`
 	Prompt            string          `json:"prompt,omitempty"`
 	AgentsStates      json.RawMessage `json:"agents_states,omitempty"`
+}
+
+type codexFileChange struct {
+	Path string `json:"path"`
+	Kind string `json:"kind,omitempty"`
 }
 
 func parseCodexStreamJSON(line []byte, handler EventHandler) {
@@ -298,17 +307,15 @@ func handleCodexItem(envelopeType string, item *codexItem, handler EventHandler)
 		}
 
 	case "file_change":
+		// The call and its result are both reported at completion, so a build
+		// that sends no item.started still yields a complete pair.
 		if envelopeType == "item.completed" {
-			handler(AgentEvent{
-				Type:    "tool_call",
-				Content: "file_edit",
-				Metadata: map[string]interface{}{
-					"tool_name": "file_edit",
-					"tool_id":   item.ID,
-					"input":     map[string]interface{}{"path": item.Path},
-				},
-				Timestamp: time.Now(),
-			})
+			changes := item.Changes
+			if len(changes) == 0 && item.Path != "" {
+				changes = []codexFileChange{{Path: item.Path}}
+			}
+			handler(codexFileChangeCall(item.ID, changes, time.Now()))
+			handler(codexToolResult(item))
 		}
 
 	case "mcp_tool_call":
@@ -418,21 +425,27 @@ func handleCodexItem(envelopeType string, item *codexItem, handler EventHandler)
 		})
 
 	case "web_search":
-		if envelopeType == "item.started" {
+		switch envelopeType {
+		case "item.started":
 			var input any
 			if len(item.Args) > 0 {
 				_ = json.Unmarshal(item.Args, &input)
+			} else if item.Query != "" {
+				input = map[string]interface{}{"query": item.Query}
 			}
 			handler(AgentEvent{
 				Type:    "tool_call",
 				Content: "web_search",
 				Metadata: map[string]interface{}{
-					"tool_name": "web_search",
-					"tool_id":   item.ID,
-					"input":     input,
+					"tool_name":  "web_search",
+					"codex_tool": true,
+					"tool_id":    item.ID,
+					"input":      input,
 				},
 				Timestamp: time.Now(),
 			})
+		case "item.completed":
+			handler(codexToolResult(item))
 		}
 
 	case "plan_update":
@@ -462,38 +475,110 @@ func handleCodexItem(envelopeType string, item *codexItem, handler EventHandler)
 	}
 }
 
+func codexFileChangeCall(id string, changes []codexFileChange, at time.Time) AgentEvent {
+	input := map[string]interface{}{}
+	if len(changes) > 0 {
+		input["path"] = changes[0].Path
+	}
+	if len(changes) > 1 {
+		input["changes"] = changes
+	}
+	return AgentEvent{
+		Type:    "tool_call",
+		Content: "file_edit",
+		Metadata: map[string]interface{}{
+			"tool_name":  "file_edit",
+			"codex_tool": true,
+			"tool_id":    id,
+			"input":      input,
+		},
+		Timestamp: at,
+	}
+}
+
+// codexMCPErrorText returns what the MCP tool or its server reported, bounded
+// for the chat.
+func codexMCPErrorText(item *codexItem) string {
+	text := strings.TrimSpace(codexErrorDetail(item.Error, item.Message))
+	if text == "" {
+		var result struct {
+			Content json.RawMessage `json:"content"`
+		}
+		_ = json.Unmarshal(item.Result, &result)
+		var parts []struct {
+			Text string `json:"text"`
+		}
+		if json.Unmarshal(result.Content, &text) != nil && json.Unmarshal(result.Content, &parts) == nil {
+			var lines []string
+			for _, part := range parts {
+				if part.Text != "" {
+					lines = append(lines, part.Text)
+				}
+			}
+			text = strings.Join(lines, "\n")
+		}
+		text = strings.TrimSpace(text)
+	}
+	text, _ = truncateBytes(text, codexToolErrorMax)
+	return text
+}
+
 // Keep tool content on the existing tool channel for scanning and rendering.
 // Only bounded classifications are eligible for the run journal.
 func codexToolResult(item *codexItem) AgentEvent {
 	meta := map[string]any{"tool_use_id": item.ID, "codex_tool": true}
+	if item.Type == "web_search" {
+		meta["tool_name"] = "web_search"
+	}
 	body := item.AggregatedOutput
+	cause := ""
 	var flags struct {
 		Error bool `json:"isError"`
 		Snake bool `json:"is_error"`
 	}
 	known := false
 	failed := len(item.Error) > 0 && string(item.Error) != "null"
-	if item.Type == "mcp_tool_call" {
+	switch item.Type {
+	case "file_change":
+		cause = "patch_failed"
+		lines := make([]string, 0, len(item.Changes))
+		for _, change := range item.Changes {
+			lines = append(lines, strings.TrimSpace(change.Kind+" "+change.Path))
+		}
+		body = strings.Join(lines, "\n")
+	case "web_search":
+		// The item has no outcome field. Codex sends it when the search ended.
+		known = true
+		if item.Query != "" {
+			body = "Searched: " + item.Query
+		}
+	case "mcp_tool_call":
 		meta["transport"] = "mcp"
+		cause = "mcp_call_failed"
 		if len(item.Result) > 0 && string(item.Result) != "null" {
 			known = true
 			if json.Unmarshal(item.Result, &body) != nil {
 				body = string(item.Result)
 			}
 			_ = json.Unmarshal(item.Result, &flags)
-			failed = failed || flags.Error || flags.Snake
+			if flags.Error || flags.Snake {
+				failed = true
+				cause = "mcp_tool_error"
+			}
 		}
-	} else if item.ExitCode != nil {
-		known = true
-		meta["exit_code"] = *item.ExitCode
-		failed = failed || *item.ExitCode != 0
+	default:
+		if item.ExitCode != nil {
+			known = true
+			meta["exit_code"] = *item.ExitCode
+			failed = failed || *item.ExitCode != 0
+		}
 	}
 	status := strings.ToLower(item.Status)
 	switch status {
 	case "completed", "success", "succeeded":
 		// A shell item can finish without reporting a process exit. Only
 		// an explicit zero exit can prove a blocked command recovered.
-		if item.Type == "mcp_tool_call" {
+		if item.Type != "command_execution" {
 			known = true
 		}
 	case "":
@@ -501,12 +586,20 @@ func codexToolResult(item *codexItem) AgentEvent {
 		failed = true
 	}
 	diagnostic := codexDiagnostic(strings.ToLower(codexErrorDetail(item.Error, item.Message)))
+	if codexPatchReasons[diagnostic] != "" && item.Type != "file_change" {
+		diagnostic = "" // another tool's own wording, not a Codex decision
+	}
 	if diagnostic == "" && item.Type == "command_execution" && (failed || !known) {
 		diagnostic = codexCommandDiagnostic(body)
 	}
 	switch {
 	case status == "declined" || status == "denied" || status == "rejected":
 		status = "denied"
+		if item.Type == "file_change" {
+			cause = "patch_denied"
+		}
+	case codexPatchReasons[diagnostic] != "":
+		status, cause = "denied", diagnostic
 	case diagnostic != "":
 		status = diagnostic
 	case failed:
@@ -516,14 +609,31 @@ func codexToolResult(item *codexItem) AgentEvent {
 	default:
 		status = "completed"
 	}
-	if message := codexDiagnosis(status); message != "" {
+	if status != "failed" && (status != "denied" || codexDiagnosis(cause) == "") {
+		cause = ""
+	}
+	if message := codexDiagnosis(cause); message != "" {
+		body = message
+	} else if message := codexDiagnosis(status); message != "" {
 		body = message
 	} else if status == "failed" {
 		body = "Codex tool call failed."
+		if message := codexToolCause(cause); message != "" {
+			body = message
+		}
+		if text := codexMCPErrorText(item); item.Type == "mcp_tool_call" && text != "" {
+			body = text
+		}
 	} else if status == "unknown" {
 		body = "Codex did not report a tool outcome."
 	}
 	meta["outcome"] = status
+	if cause != "" {
+		meta["cause"] = cause
+	}
+	if status == "denied" {
+		meta["denied"] = true
+	}
 	if status == "completed" && (item.Status == "success" || item.Status == "succeeded") {
 		status = item.Status
 	}

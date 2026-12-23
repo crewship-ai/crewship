@@ -1,7 +1,7 @@
 "use client"
 
 import { useEffect, useMemo, useState } from "react"
-import { Check, Code2, FolderInput, Pencil, Star } from "lucide-react"
+import { Check, Code2, FolderInput, MessagesSquare, Pencil, Star } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { StatusPill } from "@/components/ui/status-pill"
 import { useWorkspace } from "@/hooks/use-workspace"
@@ -32,6 +32,7 @@ import { versioned } from "./library-filter"
 import { KINDS, kindOf } from "./kinds"
 import { KindBadge } from "./kind-tile"
 import { DocsBody, type DocsFrameReport } from "./kinds/docs/docs-view"
+import { ClientAnswers, useClientAnswers } from "./sharing/clients/client-answers"
 import { ShareDialog } from "./sharing/share-dialog"
 import { mayChangeAccess } from "./sharing/access-reason"
 import { AccessTab } from "./sharing/access-tab"
@@ -129,6 +130,7 @@ function ArtifactInfo({ workspaceId, item, onShare }: { workspaceId: string; ite
       ? item.sharedVersion ? <StatusPill tone="success" label={`Shared v${item.sharedVersion}`} /> : <StatusPill tone="muted" label="Not shared" />
       : "No versions"],
     ["Owner", item.ownerLabel ?? "Someone else"],
+    ...(item.createdByAgent ? [["Created by", "An agent"] as [string, React.ReactNode]] : []),
     ["Folder", item.folder?.name ?? "Unfiled"],
     ["Edited", item.updatedAt ? formatRelativeShort(item.updatedAt.toISOString()) : "—"],
     ...(item.pageId ? [["Link", <span key="link" className="break-all font-mono text-xs text-muted-foreground">/artifacts/{item.pageId}</span>] as [string, React.ReactNode]] : []),
@@ -152,7 +154,7 @@ function ArtifactInfo({ workspaceId, item, onShare }: { workspaceId: string; ite
  * Nothing links out to /pages (owner, 8 Nov 2026), and
  * `edit` (`/artifacts/<id>?edit=1`) hosts the editor Pages used to open.
  */
-export function ArtifactDetail({ workspaceId, item, version, folders, onBack, favorite, onFavorite, edit = false, onEditChange, trail }: {
+export function ArtifactDetail({ workspaceId, item, version, folders, onBack, favorite, onFavorite, edit = false, onEditChange, clients = false, onClientsClose, trail }: {
   workspaceId: string; item: LibraryItem; version?: number; folders: { slug: string; name: string }[]; onBack: () => void; favorite: boolean; onFavorite: () => void
   /** The path to the list the artifact was opened from, each step a link (Harbor 4). */
   trail?: FrameCrumb[]
@@ -160,9 +162,13 @@ export function ArtifactDetail({ workspaceId, item, version, folders, onBack, fa
   edit?: boolean
   /** The frame entered or left the editor; the route keeps `?edit=1` in step. */
   onEditChange?: (edit: boolean) => void
+  /** `?clients=1`: opens with what clients sent. */
+  clients?: boolean
+  onClientsClose?: () => void
 }) {
   const resolved = kindOf(item)
-  const [dialog, setDialog] = useState<"share" | "move" | null>(null)
+  const [dialog, setDialog] = useState<"share" | "move" | "clients" | null>(clients ? "clients" : null)
+  useEffect(() => { if (clients) setDialog("clients") }, [clients])
   const [craft, setCraft] = useState<NativeCraftHostStatus | null>(null)
   const [availability, setAvailability] = useState<NativeAvailability>()
   // Status, edit right, presence and actions a kind body reports (Design, Slides).
@@ -202,6 +208,9 @@ export function ArtifactDetail({ workspaceId, item, version, folders, onBack, fa
   const userId = useSessionSafe()?.data?.user?.id ?? null
   const onShare = mayChangeAccess(item, role) ? () => setDialog("share") : undefined
   const projectRef = item.pageId ? "@" + item.pageId : item.slug
+  // What clients sent is also for people with Edit, who have no Share. The server says who may read it.
+  const forClients = project && resolved.kind === "app"
+  const clientAnswers = useClientAnswers(workspaceId, projectRef, forClients && (dialog === "clients" || kindReport?.blocks === true && (kindReport.canWrite === true || onShare !== undefined)))
   const versionHref = (pinned: number) => artifactsProjectHref(item.pageId ?? "", workspaceId, pinned)
 
   // The version on screen, which a question is about. Content without versions
@@ -222,6 +231,7 @@ export function ArtifactDetail({ workspaceId, item, version, folders, onBack, fa
       ...(item.canMove === false ? { disabledReason: "You can't move this artifact" } : {}) },
     { id: "favorite", label: favorite ? "Remove from favorites" : "Add to favorites", icon: Star, onSelect: onFavorite },
     ...editAction,
+    ...(forClients && clientAnswers.any ? [{ id: "client-answers", label: "Client answers", icon: MessagesSquare, onSelect: () => setDialog("clients"), separated: true }] : []),
   ]
   const caps: FrameCapabilities = {
     access: "ok",
@@ -277,6 +287,7 @@ export function ArtifactDetail({ workspaceId, item, version, folders, onBack, fa
     info={<ArtifactInfo workspaceId={workspaceId} item={known} onShare={onShare} />}>
     {body}
     {dialog === "share" && <ShareDialog workspaceId={workspaceId} item={kindFrame?.sharedVersion === undefined ? known : { ...item, sharedVersion: kindFrame.sharedVersion || null }} versions={kindFrame ? kindFrame.share : kindReport?.share} latest={craftVersions?.latest} open onOpenChange={open => { if (!open) setDialog(null) }} />}
+    {dialog === "clients" && forClients && <ClientAnswers workspaceId={workspaceId} slug={projectRef} name={item.name} onClose={() => { setDialog(null); if (clients) onClientsClose?.() }} />}
     {dialog === "move" && <MoveToFolderDialog workspaceId={workspaceId} item={item} folders={folders} open
       onOpenChange={open => { if (!open) setDialog(null) }} onDone={() => setDialog(null)} />}
   </ArtifactFrame>

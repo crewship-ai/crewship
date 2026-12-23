@@ -230,10 +230,14 @@ describe("facets answer to real fields", () => {
   })
 
   it("buckets a deadline without folding a distant one into today", () => {
-    expect(deadlineBucket(inboxEntry(at("2026-08-30T12:30:00Z")), NOW)).toBe("hour")
-    expect(deadlineBucket(inboxEntry(at("2026-08-30T22:00:00Z")), NOW)).toBe("today")
-    expect(deadlineBucket(inboxEntry(at("2026-09-04T10:00:00Z")), NOW)).toBe("later")
-    expect(deadlineBucket(inboxEntry(item({ kind: "waitpoint" })), NOW)).toBe("none")
+    // "Today" ends at the reader's own midnight, so the times are local ones.
+    const now = new Date(2026, 7, 30, 12, 0).getTime()
+    const local = (day: number, hour: number, minute = 0) => inboxEntry(at(new Date(2026, 7, day, hour, minute).toISOString()))
+    expect(deadlineBucket(local(30, 12, 30), now)).toBe("hour")
+    expect(deadlineBucket(local(30, 23, 59), now)).toBe("today")
+    expect(deadlineBucket(local(31, 0, 1), now)).toBe("later")
+    expect(deadlineBucket(local(35, 10), now)).toBe("later")
+    expect(deadlineBucket(inboxEntry(item({ kind: "waitpoint" })), now)).toBe("none")
   })
 
   it("counts every facet over the whole feed", () => {

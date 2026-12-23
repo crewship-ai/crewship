@@ -120,6 +120,7 @@ var restoreReplays = map[int]RestoreReplayFunc{
 	20261211100200: replayDeletedCredentialBindings,
 	20261217183356: replaySkillWorkspaceOwner,
 	20261222003000: replayRoutineOutputCrew,
+	20261224080000: replayChatRunCreateCap,
 }
 
 // RestoreReplayFor returns the scoped restore replay registered for the given
@@ -159,6 +160,19 @@ func runScopedReplay(ctx context.Context, tx *sql.Tx, version int, workspaceIDs 
 		}
 	}
 	return nil
+}
+
+// replayChatRunCreateCap restates 20261224080000: a bundle from before it
+// carries a chosen create limit only in the older column. A number the
+// destination already holds in the new one is left alone.
+func replayChatRunCreateCap(ctx context.Context, tx *sql.Tx, scope RestoreReplayScope) error {
+	return runScopedReplay(ctx, tx, 20261224080000, scope.WorkspaceIDs,
+		`UPDATE workspace_artifact_creation_policy SET chat_run_create_cap=chat_run_create_limit
+ WHERE chat_run_create_cap IS NULL AND (chat_run_create_limit<>3 OR EXISTS(SELECT 1 FROM audit_logs l
+  WHERE l.workspace_id=workspace_artifact_creation_policy.workspace_id AND l.action='workspace.artifact_creation_policy.update'
+  AND CASE WHEN json_valid(l.metadata) THEN json_extract(l.metadata,'$.previous.limits.chat_run_create_limit')<>3
+   AND json_extract(l.metadata,'$.current.limits.chat_run_create_limit')=3 ELSE 0 END))
+ AND workspace_id IN (SELECT value FROM json_each(?1))`)
 }
 
 // replayRetirePageGrantsOfGoneOwnerCrews restates the one-time sweep of

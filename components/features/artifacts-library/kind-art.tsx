@@ -141,6 +141,18 @@ function drawing(kind: ArtifactKind, id: string): ReactNode {
       <g fill="var(--kind)"><path d="M160 26l9 9-9 9-9-9Z"/>
       <path d="M148 38l9 9-9 9-9-9ZM172 38l9 9-9 9-9-9ZM160 50l9 9-9 9-9-9Z" opacity=".55"/></g>
     </>
+    case "presentation": return <>
+      <rect x="44" y="40" width="58" height="38" rx="5" fill="var(--kind)" opacity="0.75"/>
+      <rect x="44" y="88" width="58" height="38" rx="5" fill="var(--card)" stroke="var(--kind)" strokeOpacity=".55" strokeWidth="2"/>
+      <rect x="44" y="136" width="58" height="38" rx="5" fill="var(--card)" stroke="var(--kind)" strokeOpacity=".55" strokeWidth="2"/>
+      <rect x="116" y="40" width="160" height="134" rx="8" fill="var(--card)" stroke="var(--kind)" strokeOpacity=".55" strokeWidth="2"/>
+      <rect x="132" y="58" width="82" height="12" rx="6" fill="var(--kind)"/>
+      <rect x="132" y="82" width="58" height="6" rx="3" fill="var(--foreground)" opacity="0.16"/>
+      <rect x="132" y="95" width="48" height="6" rx="3" fill="var(--foreground)" opacity="0.16"/>
+      <rect x="206" y="128" width="13" height="28" rx="2" fill="var(--kind)" opacity="0.4"/>
+      <rect x="225" y="112" width="13" height="44" rx="2" fill="var(--kind)" opacity="0.7"/>
+      <rect x="244" y="94" width="13" height="62" rx="2" fill="var(--kind)"/>
+    </>
     // A file whose application is not known: a plain page.
     case "file": return <>
       <path d="M98 30h88l36 36v156H98Z" fill="var(--card)" stroke="var(--kind)" strokeOpacity=".55" strokeWidth="2"/>

@@ -1,4 +1,4 @@
-import { AppWindow, DraftingCompass, File, FileSpreadsheet, FileText, FileType, NotebookText, PenTool, Presentation, Shapes, type LucideIcon } from "lucide-react"
+import { AppWindow, DraftingCompass, File, FileSpreadsheet, FileText, FileType, NotebookText, PenTool, Presentation, Projector, Shapes, type LucideIcon } from "lucide-react"
 import { ACCENT, type Accent, type AccentName } from "@/lib/concept-accents"
 import type { LibraryKind } from "./library-items"
 
@@ -12,7 +12,7 @@ import type { LibraryKind } from "./library-items"
  * types) are not UI kinds: `kindOf` maps them here. The word "Page" is a
  * storage word and never a label.
  */
-export type ArtifactKind = "docs" | "slides" | "design" | "app" | "word" | "sheet" | "pdf" | "cad" | "fig" | "file"
+export type ArtifactKind = "docs" | "slides" | "design" | "app" | "word" | "sheet" | "pdf" | "cad" | "fig" | "presentation" | "file"
 
 /** Artifact: made and changed together, live or versioned. Craft: a .docx or .xlsx with one editor at a time. */
 export type KindFamily = "Artifact" | "Craft"
@@ -41,12 +41,13 @@ export const KINDS: Record<ArtifactKind, KindDef> = {
   pdf: { id: "pdf", label: "PDF", plural: "PDFs", icon: FileType, accent: "red", family: "Craft", noun: "document", description: "A PDF in PdfCraft with one editor at a time." },
   cad: { id: "cad", label: "CAD", plural: "CAD drawings", icon: DraftingCompass, accent: "teal", family: "Craft", noun: "drawing", description: "A DXF drawing in CADCraft with one editor at a time." },
   fig: { id: "fig", label: "FigCraft", plural: "FigCraft designs", icon: Shapes, accent: "purple", family: "Craft", noun: "design", description: "A .figcraft design in FigCraft with one editor at a time." },
+  presentation: { id: "presentation", label: "Presentation", plural: "Presentations", icon: Projector, accent: "amber", family: "Craft", noun: "presentation", description: "A .pptx file in DeckCraft with one editor at a time." },
   // A file Page whose application the catalog did not name.
   file: { id: "file", label: "File", plural: "Files", icon: File, accent: "slate", family: "Craft", noun: "file", description: "A file with its Craft editor, one editor at a time." },
 }
 
 /** Display order: the Artifact family first, then Craft. */
-export const KIND_ORDER: readonly ArtifactKind[] = ["docs", "slides", "design", "app", "word", "sheet", "pdf", "cad", "fig", "file"]
+export const KIND_ORDER: readonly ArtifactKind[] = ["docs", "slides", "design", "app", "word", "sheet", "pdf", "cad", "fig", "presentation", "file"]
 
 export const kindDef = (kind: ArtifactKind): KindDef => KINDS[kind]
 export const kindAccent = (kind: ArtifactKind): Accent => ACCENT[KINDS[kind].accent]
@@ -98,11 +99,11 @@ export interface KindSource {
   interactive?: boolean
   /** That version declares data collections (`artifact_has_data`). */
   hasData?: boolean
-  /** The Craft application of a file Page (`native_craft_application`): PDF, CAD and FigCraft are kinds of their own. */
+  /** The Craft application of a file Page (`native_craft_application`): PDF, CAD, FigCraft and Presentation are kinds of their own. */
   craftApp?: string
 }
 
-const FILE_KIND: Record<string, ArtifactKind> = { pdfcraft: "pdf", cadcraft: "cad", figcraft: "fig" }
+const FILE_KIND: Record<string, ArtifactKind> = { pdfcraft: "pdf", cadcraft: "cad", figcraft: "fig", deckcraft: "presentation" }
 
 /**
  * Storage → UI kind. Pure and total: every LibraryKind and content type lands

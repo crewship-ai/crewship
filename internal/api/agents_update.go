@@ -6,7 +6,6 @@ package api
 
 import (
 	"database/sql"
-	"encoding/json"
 	"errors"
 	"net/http"
 	"time"
@@ -228,31 +227,6 @@ func (h *AgentHandler) Update(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// Validate mcp_config_json if being updated
-	if mcpVal, ok := body["mcp_config_json"]; ok {
-		if mcpStr, ok := mcpVal.(string); ok && mcpStr != "" {
-			if mcpConfigBlobHasRedacted(mcpStr) {
-				replyError(w, http.StatusBadRequest, errIntegrationRedactedWrite)
-				return
-			}
-			if mcpBlobWriteRefused(role, mcpStr) {
-				replyError(w, http.StatusForbidden, errMCPBlobCredentialRefs)
-				return
-			}
-			var mcpCheck struct {
-				MCPServers map[string]json.RawMessage `json:"mcpServers"`
-			}
-			if err := json.Unmarshal([]byte(mcpStr), &mcpCheck); err != nil {
-				replyError(w, http.StatusBadRequest, "mcp_config_json is not valid JSON: "+err.Error())
-				return
-			}
-			if mcpCheck.MCPServers == nil {
-				replyError(w, http.StatusBadRequest, "mcp_config_json must contain a \"mcpServers\" object")
-				return
-			}
-		}
-	}
-
 	// Validate crew_id if being updated. crew_id is a relational field —
 	// without this check a PATCH could reassign an agent into a crew that
 	// belongs to ANOTHER workspace (cross-tenant IDOR), since the update
@@ -279,6 +253,13 @@ func (h *AgentHandler) Update(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
+	}
+
+	// The rest of mcp_config_json is checked with the write, below.
+	mcpConfig, setsMCPConfig := body["mcp_config_json"].(string)
+	if body["mcp_config_json"] != nil && !setsMCPConfig {
+		replyError(w, http.StatusBadRequest, "mcp_config_json must be a string")
+		return
 	}
 
 	// Validate and canonicalise suggested_prompts before anything is written.
@@ -314,6 +295,9 @@ func (h *AgentHandler) Update(w http.ResponseWriter, r *http.Request) {
 	ub := newUpdate()
 	for jsonKey, col := range allowed {
 		if val, ok := body[jsonKey]; ok {
+			if col == "mcp_config_json" && setsMCPConfig {
+				continue
+			}
 			if col == "suggested_prompts" && hasSuggestedPrompts {
 				val = suggestedPrompts
 			}
@@ -365,7 +349,7 @@ func (h *AgentHandler) Update(w http.ResponseWriter, r *http.Request) {
 		ub.Set("avatar_svg_hash", nil)
 	}
 
-	if ub.Empty() {
+	if ub.Empty() && !setsMCPConfig {
 		replyError(w, http.StatusBadRequest, "No fields to update")
 		return
 	}
@@ -397,10 +381,28 @@ func (h *AgentHandler) Update(w http.ResponseWriter, r *http.Request) {
 	var beforeCrewID, beforeAdapter string
 	{
 		var c, a sql.NullString
-		_ = tx.QueryRowContext(r.Context(),
+		err := tx.QueryRowContext(r.Context(),
 			"SELECT crew_id, cli_adapter FROM agents WHERE id = ? AND workspace_id = ? AND deleted_at IS NULL",
 			agentID, workspaceID).Scan(&c, &a)
+		if err != nil {
+			replyInternalError(w, h.logger, "read agent crew", err)
+			return
+		}
 		beforeCrewID, beforeAdapter = c.String, a.String
+	}
+	// Checked against the crew the agent ends up in.
+	if setsMCPConfig {
+		crewID, moves := body["crew_id"].(string)
+		if !moves {
+			crewID = beforeCrewID
+		}
+		stored, status, err := prepareMCPConfigWrite(r.Context(), tx, role, workspaceID, crewID, mcpConfig)
+		if err != nil {
+			replyMCPConfigWriteError(w, h.logger, status, err)
+			return
+		}
+		body["mcp_config_json"] = stored
+		ub.Set("mcp_config_json", stored)
 	}
 	if hasCron || hasEnabled {
 		var storedCron, storedNext sql.NullString

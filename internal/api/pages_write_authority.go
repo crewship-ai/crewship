@@ -112,7 +112,7 @@ const pageDeleteRefusal = "only the page owner or a workspace admin may delete t
 // The right to delete, the audit of an administrator deleting someone else's
 // page and the DELETE are one transaction: without the audit nothing is
 // deleted. Content attached after the page was loaded is never deleted here.
-func (h *PageHandler) deleteOrdinaryPage(r *http.Request, pageID string) (string, error) {
+func (h *PageHandler) deleteOrdinaryPage(r *http.Request, pageID string, archive *archivedPageDelete) (string, error) {
 	tx, err := h.db.BeginTx(r.Context(), nil)
 	if err != nil {
 		return "", err
@@ -140,6 +140,9 @@ func (h *PageHandler) deleteOrdinaryPage(r *http.Request, pageID string) (string
 	if workbook {
 		return workbookPageRefusal, nil
 	}
+	if err := archive.check(ctx, h, tx, workspace, rec.ID); err != nil {
+		return "", err
+	}
 	var notify func()
 	if !owner {
 		if notify, err = h.auditAdminPageDelete(ctx, tx, workspace, user.ID, role, rec); err != nil {
@@ -148,6 +151,9 @@ func (h *PageHandler) deleteOrdinaryPage(r *http.Request, pageID string) (string
 	}
 	if err := execOneRow(ctx, tx, `DELETE FROM pages WHERE id = ? AND workspace_id = ?`, rec.ID, workspace); err != nil {
 		return "", err
+	}
+	if archive.previewOnly() {
+		return "", nil
 	}
 	if err := tx.Commit(); err != nil {
 		return "", err

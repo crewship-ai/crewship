@@ -134,6 +134,10 @@ var identityShapes = map[string]struct {
 	"chat_queued_messages_removed":           {"chat_queued_messages", 1},
 	"chat_credential_waits_removed":          {"chat_credential_waits", 1},
 	"chat_ask_followups_removed":             {"chat_ask_followups", 1},
+	"artifact_content_requests_removed":      {"artifact_content_requests", 1},
+	"artifact_content_consents_removed":      {"artifact_content_consents", 1},
+	"artifact_content_consents_anonymised":   {"artifact_content_consents", 1},
+	"artifact_run_principals_removed":        {"artifact_run_principals", 1},
 	"chat_send_acceptances_removed":          {"chat_send_acceptances", 1},
 	"chat_rerun_requests_removed":            {"chat_rerun_requests", 1},
 	"chat_memory_saves_removed":              {"chat_memory_saves", 1},
@@ -320,6 +324,16 @@ func (r *pagesIdentityRig) seedIdentityShapes(t *testing.T, wsID, tag, crew stri
 	pidExec(t, r.db, `INSERT INTO chat_ask_followups (escalation_id, chat_id, user_id, content, created_at, updated_at)
 		VALUES (?,?,?,'Q — A','2026-01-01T00:00:00Z','2026-01-01T00:00:00Z'), (?,?,?,'Q — B','2026-01-01T00:00:00Z','2026-01-01T00:00:00Z')`,
 		id("af"), id("cs-chat"), u, id("af-o"), id("cs-chat"), o)
+	page := "pid-page-" + tag
+	pidExec(t, r.db, `INSERT INTO artifact_content_requests (id, workspace_id, chat_id, agent_id, human_user_id, run_id, created_at)
+		VALUES (?,?,?,?,?,?,'2026-01-01T00:00:00Z'), (?,?,?,?,?,?,'2026-01-01T00:00:00Z')`,
+		id("acq"), wsID, id("cs-chat"), id("ag-o"), u, id("acq-run"), id("acq-o"), wsID, id("cs-chat"), id("ag-o"), o, id("acq-run-o"))
+	pidExec(t, r.db, `INSERT INTO artifact_content_consents (id, workspace_id, page_id, agent_id, granted_by_user_id, granted_at, collections_json, ended_at, end_reason, ended_by_user_id)
+		VALUES (?,?,?,?,?,'2026-01-01T00:00:00Z','["diary"]',NULL,NULL,NULL), (?,?,?,?,?,'2026-01-01T00:00:00Z','["diary"]','2026-01-02T00:00:00Z','withdrawn',?)`,
+		id("acc"), wsID, page, id("ag-o"), u, id("acc-o"), wsID, page, id("ag-o"), o, u)
+	pidExec(t, r.db, `INSERT INTO artifact_run_principals (run_id, workspace_id, agent_id, crew_id, human_user_id, chat_id, message_id, member_id, member_revision, chat_generation, chat_revision, expires_at)
+		VALUES (?,?,?,?,?,?,'m1','mem',1,'g',1,'2026-01-01T01:00:00Z'), (?,?,?,?,?,?,'m2','mem-o',1,'g',1,'2026-01-01T01:00:00Z')`,
+		id("arp"), wsID, id("ag-o"), crew, u, id("cs-chat"), id("arp-o"), wsID, id("ag-o"), crew, o, id("cs-chat"))
 	pidExec(t, r.db, `INSERT INTO chat_rerun_requests (user_id, chat_id, idempotency_key, request_hash, status_code, response)
 		VALUES (?,?,'k','h',202,'{}'), (?,?,'k','h',202,'{}')`,
 		u, id("cs-chat"), o, id("cs-chat"))
@@ -544,14 +558,15 @@ func TestGDPRErasure_PageTableCountsInAuditScope(t *testing.T) {
 
 	// Anonymising is not deleting: rows_deleted counts rows that went away,
 	// and a version whose author was cleared did not. 4 from the Pages
-	// tables, plus the sixteen rows seedIdentityShapes plants that the
+	// tables, plus the nineteen rows seedIdentityShapes plants that the
 	// identity step DELETES (their own five records, an invitation, a trust
 	// grant, the operator-model evidence row of #1693, a workbook editor
 	// session, a first-send key, four rows of pending chat work, a send
-	// acceptance and a Remember-from-this-chat save); the
+	// acceptance, a Remember-from-this-chat save, and a card, a permission
+	// and the run record of an agent that adds content); the
 	// thirty-odd anonymised and the re-attributed credential are not in it.
-	if got, _ := body["rows_deleted"].(float64); got != 20 {
-		t.Errorf("rows_deleted = %v, want 20 (2 grants + 1 token + 1 webhook + 7 #2308 deletes + 1 #1693 delete + 1 editor session + 1 first-send key + 4 pending chat work + 1 send acceptance + 1 memory save; anonymised rows are not deletions)", got)
+	if got, _ := body["rows_deleted"].(float64); got != 23 {
+		t.Errorf("rows_deleted = %v, want 23 (2 grants + 1 token + 1 webhook + 7 #2308 deletes + 1 #1693 delete + 1 editor session + 1 first-send key + 4 pending chat work + 1 send acceptance + 1 memory save + 3 agent content rows; anonymised rows are not deletions)", got)
 	}
 }
 

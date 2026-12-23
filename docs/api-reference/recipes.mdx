@@ -64,7 +64,7 @@ Each MCP server entry:
 | `command` | string \| omitted | Launch command for stdio servers. |
 | `args` | string[] \| omitted | Argv for stdio servers. |
 | `endpoint` | string \| omitted | URL for HTTP transports. |
-| `env_mapping` | object \| omitted | Map of `ENV_NAME` → recipe credential `env_var_name`. The install flow turns this into the `env_json` the integration handlers consume. |
+| `env_mapping` | object \| omitted | Map of `ENV_NAME` → recipe credential `env_var_name`. The install stores each as a `${env_var_name}` reference in `env_json`, which is resolved when the agent runs. |
 | `icon` | string \| omitted | Brand logo hint. |
 
 ## Browse & preview

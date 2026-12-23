@@ -3,11 +3,11 @@ import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from "@t
 import { afterEach, expect, it, vi } from "vitest"
 import { observeUploadLimit } from "@/lib/upload-limit"
 import { useWorkbookImporter } from "@/components/features/chat/artifact-context/sheet/use-workbook-importer"
-import OpenInGridCraft from "./open-in-craft"
+import OpenInGridCraft, { ChatDocumentOpener, WorkbookOpener } from "./open-in-craft"
 
 const m = vi.hoisted(() => ({ send: vi.fn(), push: vi.fn(), fail: vi.fn(), allowed: true, native: true, workbook: true }))
 vi.mock("next/navigation", () => ({ useRouter: () => ({ push: m.push }) }))
-vi.mock("@/hooks/use-documents-availability", () => ({ useDocumentsAvailability: () => ({ gridcraftNative: m.native, gridcraftWorkbook: m.workbook }) }))
+vi.mock("@/hooks/use-documents-availability", () => ({ useDocumentsAvailability: () => ({ gridcraftNative: m.native, gridcraftWorkbook: m.workbook, wordcraftNative: m.native, craftFiles: {} }) }))
 vi.mock("@/hooks/use-page-creation-access", () => ({ usePageCreationAccess: () => m.allowed }))
 vi.mock("@/lib/api-fetch", async original => ({ ...await original<typeof import("@/lib/api-fetch")>(), apiFetch: m.send }))
 
@@ -90,4 +90,59 @@ it.each([new Response(null, { status: 403 }), new Response("wrong format"), new 
   await waitFor(() => expect(m.fail).toHaveBeenCalledOnce())
   expect(m.send).toHaveBeenCalledOnce()
   expect(m.push).not.toHaveBeenCalled()
+})
+
+it("in the chat's file panel, opens the agent's workbook beside the chat instead of offering only a download", async () => {
+  m.send.mockResolvedValueOnce(download()).mockResolvedValueOnce(created()).mockResolvedValueOnce(initialized()).mockResolvedValueOnce(Response.json({}))
+  const onOpen = vi.fn()
+  render(<WorkbookOpener workspaceId="ws" chatId="chat-1" download="/download" name="report.xlsx" onOpen={onOpen} fallback={<p>Download it</p>} />, { wrapper })
+  expect(screen.queryByText("Download it")).toBeNull()
+  fireEvent.click(screen.getByRole("button", { name: "Open as a Sheet" }))
+  await waitFor(() => expect(onOpen).toHaveBeenCalledExactlyOnceWith("page"))
+  expect(m.push).not.toHaveBeenCalled()
+  expect(m.send.mock.calls[2][1].headers["X-Craft-Chat"]).toBe("chat-1")
+})
+
+it("says why the workbook did not open and lets the person try again", async () => {
+  m.send.mockResolvedValueOnce(new Response(null, { status: 404 }))
+  render(<WorkbookOpener workspaceId="ws" download="/download" name="report.xlsx" onOpen={vi.fn()} fallback={null} />, { wrapper })
+  fireEvent.click(screen.getByRole("button", { name: "Open as a Sheet" }))
+  expect((await screen.findByRole("alert")).textContent).toContain("could not be downloaded")
+  expect(screen.getByRole("button", { name: "Open as a Sheet" })).toHaveProperty("disabled", false)
+})
+
+it("keeps the usual preview where no Sheet can be made", () => {
+  m.native = false
+  render(<WorkbookOpener workspaceId="ws" download="/download" name="report.xlsx" fallback={<p>Download it</p>} />, { wrapper })
+  expect(screen.getByText("Download it")).toBeTruthy()
+  expect(screen.queryByRole("button")).toBeNull()
+})
+
+const word = (onAttached = vi.fn(), name = "Offer.docx") => {
+  render(<ChatDocumentOpener workspaceId="ws" agentId="alex" chatId="chat-1" download="/download" name={name} onAttached={onAttached} fallback={<p>Download it</p>} />, { wrapper })
+  return onAttached
+}
+
+it("attaches a copy of the agent's Word file to this chat only and opens it there", async () => {
+  m.send.mockResolvedValueOnce(download()).mockResolvedValueOnce(Response.json({ id: "att-1", filename: "Offer.docx", storage: "blob" }, { status: 201 }))
+  const onAttached = word()
+  fireEvent.click(screen.getByRole("button", { name: "Open in Word" }))
+  await waitFor(() => expect(onAttached).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: "att-1", chatId: "chat-1", filename: "Offer.docx" })))
+  const [url, init] = m.send.mock.calls[1]
+  expect(url).toBe("/api/v1/agents/alex/chats/chat-1/attachments?workspace_id=ws")
+  expect(init.body.get("share")).toBe("chat")
+  expect(init.body.get("file").name).toBe("Offer.docx")
+})
+
+it("says the server's reason when the copy is refused", async () => {
+  m.send.mockResolvedValueOnce(download()).mockResolvedValueOnce(Response.json({ error: "The file is too large." }, { status: 413 }))
+  const onAttached = word()
+  fireEvent.click(screen.getByRole("button", { name: "Open in Word" }))
+  expect((await screen.findByRole("alert")).textContent).toContain("The file is too large.")
+  expect(onAttached).not.toHaveBeenCalled()
+})
+
+it("keeps the usual preview for a drawing while CAD is not available", () => {
+  word(vi.fn(), "plan.dxf")
+  expect(screen.getByText("Download it")).toBeTruthy()
 })

@@ -126,23 +126,8 @@ func setupMCPConfigWithPolicy(
 	}
 	var mcpJSON string
 
-	// Primary path: raw JSON configs from crew/agent DB fields
-	usedPrimaryPath := false
-	if crewMCPJSON != "" || agentMCPJSON != "" {
-		usedPrimaryPath = true
-		merged, err := mergeMCPConfigs(crewMCPJSON, agentMCPJSON)
-		if err != nil {
-			return fmt.Errorf("merge MCP configs: %w", err)
-		}
-		// Check if any stdio servers in merged config require npx/npm.
-		// If all servers are filtered out, filtered will be "" and we skip
-		// writing the config file entirely (do not fall through to legacy).
-		filtered, _ := filterMergedMCPConfigNpx(ctx, container, containerID, merged, logger)
-		mcpJSON = filtered
-	}
-
-	// Fallback: legacy per-binding model (only when primary path was not used)
-	if !usedPrimaryPath && mcpJSON == "" && len(servers) > 0 {
+	// The servers of the integration tables.
+	if len(servers) > 0 {
 		servers = filterNpxServers(ctx, container, containerID, servers, logger)
 
 		var err error
@@ -153,6 +138,21 @@ func setupMCPConfigWithPolicy(
 		}
 		if err != nil {
 			return fmt.Errorf("build MCP config: %w", err)
+		}
+	}
+
+	// The raw JSON configs of the crew and the agent. The API server has
+	// already left out every entry that may not take the place of an integration
+	// of its name, so what is here wins, as in normaliseMCPInputs.
+	if crewMCPJSON != "" || agentMCPJSON != "" {
+		merged, err := mergeMCPConfigs(crewMCPJSON, agentMCPJSON)
+		if err != nil {
+			return fmt.Errorf("merge MCP configs: %w", err)
+		}
+		// Check if any stdio servers in merged config require npx/npm.
+		filtered, _ := filterMergedMCPConfigNpx(ctx, container, containerID, merged, logger)
+		if mcpJSON, err = mergeMCPConfigs(mcpJSON, filtered); err != nil {
+			return fmt.Errorf("merge MCP configs: %w", err)
 		}
 	}
 

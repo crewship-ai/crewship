@@ -67,7 +67,6 @@
   "components/features/chat/messages/typing-indicator.tsx": 1,
   "components/features/crews/agent-channels-card.tsx": 2,
   "components/features/orchestration/orchestration-activity.tsx": 2,
-  "components/features/pages/panels/series-panel.tsx": 1,
   "components/features/routines/routine-calendar.tsx": 1,
   "components/features/routines/routine-reach-card.tsx": 1,
   "components/features/routines/routine-touches.tsx": 1,

@@ -1,0 +1,49 @@
+"use client"
+
+import { useCallback, useRef, useState } from "react"
+import { useDrawerStore } from "@/stores/drawer-store"
+import type { V5AttachmentTarget } from "./attachment-preview"
+
+/** How long a file waits for the open document to save and close. */
+const NEXT_MS = 60_000
+
+type Session = string | null | undefined
+
+/** Closes the panel's document through the viewer's own Close, so its unsaved-changes check runs. */
+export function closePanelDocument() {
+  window.document.querySelector<HTMLElement>('[data-v5-document-host] :is([aria-label="Close Sheet"], [aria-label="Back to artifacts"], [aria-label="Back to chat"], [aria-label="Back to files"], [aria-label^="Close"])')?.click()
+}
+
+/**
+ * The file of a message shown on top of the chat's right panel. Opening another one never asks the person to close
+ * the first: it comes back in sight, finishes its save and closes, and the next file opens in its place. A document
+ * that cannot close (unsaved work) stays with its own reason, even when the panel had been closed over it.
+ */
+export function useTopDocument(sessionId: Session) {
+  const [top, setTop] = useState<{ sessionId: Session; target: V5AttachmentTarget } | null>(null)
+  const next = useRef<{ sessionId: Session; target: V5AttachmentTarget; at: number } | null>(null)
+  const target = top && top.sessionId === sessionId ? top.target : null
+
+  const show = useCallback((wanted: V5AttachmentTarget) => {
+    const drawer = useDrawerStore.getState()
+    if (drawer.activeTab !== "files") drawer.setActiveTab("artifacts")
+    drawer.setOpen(true)
+    if (target?.craft && target.craft.id !== wanted.craft?.id) {
+      next.current = { sessionId, target: wanted, at: Date.now() }
+      closePanelDocument()
+      return
+    }
+    next.current = null
+    setTop({ sessionId, target: wanted })
+  }, [sessionId, target])
+
+  /** The document closed by itself: the file waiting for it opens, unless the person has moved on. */
+  const closed = useCallback(() => {
+    const waiting = next.current
+    next.current = null
+    setTop(waiting && waiting.sessionId === sessionId && Date.now() - waiting.at < NEXT_MS ? { sessionId, target: waiting.target } : null)
+  }, [sessionId])
+
+  const clear = useCallback(() => { next.current = null; setTop(null) }, [])
+  return { target, show, closed, clear }
+}

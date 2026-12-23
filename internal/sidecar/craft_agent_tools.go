@@ -8,7 +8,7 @@ import (
 )
 
 // Native tools of every Craft application through one compact surface
-// (docs/specs/craft-native.md): craft_documents, craft_tools, craft_call and craft_undo as
+// (docs/specs/craft-native.md): craft_documents, craft_create, craft_tools, craft_call and craft_undo as
 // MCP tools, and POST /craft/agent-tools for "crewship agent craft". The
 // sidecar only proves which run asks and forwards a bounded request; the host
 // binds the document, the person's consent and the application's catalog.
@@ -21,8 +21,13 @@ const craftAgentToolsBodyLimit = 272 << 10
 var craftAgentMCPTools = []memoryMCPToolDescriptor{
 	{
 		Name:        "craft_documents",
-		Description: "List the Craft documents (Sheet .xlsx, Word .docx, CAD .dxf, FigCraft, PDF) of this chat that you may use: the one the person attached or has open beside the chat. Each line says the app, version, whether you may write, and whether the app's agent tools are on. Never work on a copy of such a file with another tool.",
+		Description: "List the Craft documents (Sheet .xlsx, Word .docx, CAD .dxf, FigCraft, PDF) of this chat that you may use: the one the person attached or has open beside the chat, and those you created here. Each line says the app, version, whether you may write, and whether the app's agent tools are on. Never work on a copy of such a file with another tool.",
 		InputSchema: json.RawMessage(`{"type":"object","properties":{},"additionalProperties":false}`),
+	},
+	{
+		Name:        "craft_create",
+		Description: "Create a new document for the person in this chat: sheet (.xlsx), word (.docx), cad (.dxf), figcraft or pdf. It is private to them, a card in the chat opens it, and you may fill and change it here and in later messages with craft_tools and craft_call; pass its page_id as doc and the version from the result as base_version. name is the title people see. Leave source out for an empty document, or give the full path of a file you made in /output/<your agent>/ or /crew/shared/ to start from it. Use a new request_id for each document and repeat it only to retry the same one. On a refusal tell the person what it said.",
+		InputSchema: json.RawMessage(`{"type":"object","required":["app","name","request_id"],"properties":{"app":{"type":"string","maxLength":32},"name":{"type":"string","minLength":1,"maxLength":120},"source":{"type":"string","maxLength":1024},"request_id":{"type":"string","minLength":1,"maxLength":128}},"additionalProperties":false}`),
 	},
 	{
 		Name:        "craft_tools",
@@ -57,6 +62,7 @@ func craftAgentPacket(op string, args json.RawMessage) ([]byte, bool) {
 	}
 	allowed, known := map[string][]string{
 		"documents": {},
+		"create":    {"app", "name", "source", "request_id"},
 		"tools":     {"doc", "query", "tool", "limit", "offset", "withheld"},
 		"call":      {"doc", "tool", "params", "base_version", "request_id", "confirmation_id"},
 		"undo":      {"doc", "version", "request_id"},
@@ -85,10 +91,9 @@ func (s *Server) craftAgentRun(r *http.Request) (string, bool) {
 	return slug, strings.HasPrefix(token, "agtv2.") && present && valid
 }
 
-// respondCraftAgentMCPToolCall serves craft_documents, craft_tools and
-// craft_call or craft_undo, returning false for any other tool.
+// respondCraftAgentMCPToolCall serves the craftAgentMCPTools, returning false for any other tool.
 func (s *Server) respondCraftAgentMCPToolCall(w http.ResponseWriter, r *http.Request, req memoryMCPRequest, name string, args json.RawMessage) bool {
-	op := map[string]string{"craft_documents": "documents", "craft_tools": "tools", "craft_call": "call", "craft_undo": "undo"}[name]
+	op := map[string]string{"craft_documents": "documents", "craft_create": "create", "craft_tools": "tools", "craft_call": "call", "craft_undo": "undo"}[name]
 	if op == "" {
 		return false
 	}
@@ -122,7 +127,7 @@ func (s *Server) respondCraftAgentMCPToolCall(w http.ResponseWriter, r *http.Req
 }
 
 // handleCraftAgentTools serves POST /craft/agent-tools for the CLI. The body
-// is the host request shape; op must be one of the four operations.
+// is the host request shape; op must be one of craftAgentPacket's operations.
 func (s *Server) handleCraftAgentTools(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	if s.ipc == nil || !s.ipc.CraftSheetEnabled || r.Header.Get("Origin") != "" {
@@ -162,8 +167,8 @@ func (s *Server) handleCraftAgentTools(w http.ResponseWriter, r *http.Request) {
 
 // craftAgentTransportRefusal answers a host request that brought no answer.
 // Listing documents or tools changes nothing, so it is never uncertain: it
-// is an engine error the agent may ask again once. Only craft_call and undo,
-// which may have saved, are outcome_uncertain.
+// is an engine error the agent may ask again once. Only create, call and
+// undo, which may have saved, are outcome_uncertain.
 func craftAgentTransportRefusal(op string) map[string]any {
 	if op == "documents" || op == "tools" {
 		return map[string]any{"status": "refused", "refusal": map[string]string{"reason": "engine_error", "message": "The Craft engine did not answer; nothing was changed.", "hint": "Ask once more; if it fails again, tell the person.", "retry": "same_request"}}

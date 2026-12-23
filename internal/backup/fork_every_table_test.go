@@ -321,6 +321,8 @@ var genColumnOverrides = map[string]any{
 	// onboarding_proposals: PENDING requires every applied_* column to be NULL.
 	"onboarding_proposals.status":          "PENDING",
 	"onboarding_proposals.applied_crew_id": nil,
+	// artifact_addresses: a name is small letters, digits and hyphens.
+	"artifact_addresses.name": "gen-artifact-address",
 }
 
 // seedOneBackupTable attempts to synthesise a single row into table. Reports
@@ -661,6 +663,15 @@ func TestForkedRestore_EveryBackupTable(t *testing.T) {
 			if got := after[table] - before[table]; got != 0 {
 				t.Errorf("%s is listed in knownForkDrops (%s) but the fork added %d row(s) — "+
 					"if that gap is fixed, delete the knownForkDrops entry", table, reason, got)
+			}
+			continue
+		}
+		if table == "artifact_addresses" {
+			// An address belongs to one workspace of the installation. A copy
+			// takes none and the restore names them
+			// (TestArtifactAddressesReturnOnlyToTheirWorkspace).
+			if got := after[table] - before[table]; got != 0 {
+				t.Errorf("fork took %d short address(es)", got)
 			}
 			continue
 		}

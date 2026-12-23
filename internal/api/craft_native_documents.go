@@ -282,6 +282,10 @@ func craftNativeDocumentError(w http.ResponseWriter, err error) {
 		replyError(w, 410, "native save attempt did not commit and never will; save the current draft again")
 	case errors.Is(err, mooring.ErrEditLeaseBusy), errors.Is(err, mooring.ErrEditLeaseStale), errors.Is(err, artifacts.ErrVersionConflict), errors.Is(err, mooring.ErrNativeUnconfirmed), errors.Is(err, mooring.ErrNativeAttemptRetired), errors.Is(err, mooring.ErrNativeRetirementLimit):
 		replyCode(w, 409, "conflict", "native document or lease changed; keep the local draft")
+	case errors.Is(err, mooring.ErrNativeFileTooLarge), errors.Is(err, mooring.ErrNativeFileUnpacks):
+		replyCode(w, 413, "too_large", "The file is too large for this application.")
+	case errors.Is(err, mooring.ErrNativeFileKind):
+		replyCode(w, 422, "file_kind", "This is not a file this application opens.")
 	case errors.Is(err, mooring.ErrNativeValidation), errors.Is(err, mooring.ErrInvalid), errors.Is(err, artifacts.ErrVersionInvalid):
 		replyError(w, 422, "invalid native document")
 	default:

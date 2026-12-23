@@ -1,0 +1,1 @@
+- **Agents build Apps from blocks.** The agent guide for Apps explains `app.json` with a complete example, when blocks fit and when to write HTML, and what every reader of an App can open. Three sample Apps with data and pictures (a sales overview, a gallery of houses and a customer report) are in `examples/app-kit`.

@@ -38,6 +38,9 @@ interface AppState {
   setSecondaryPanel: (panel: { id: string; label: string; kind: "list" | "filter" } | null) => void
   /** The layout's panel column, beside the column with the top bar. */
   panelSlot: HTMLElement | null
+  /** The screen fills the window: the shell leaves out its navigation (short addresses of artifacts). */
+  fullArea: boolean
+  setFullArea: (full: boolean) => void
   setPanelSlot: (el: HTMLElement | null) => void
   secondaryPanelOpen: boolean
   setSecondaryPanelOpen: (open: boolean) => void
@@ -64,6 +67,8 @@ export const useAppStore = create<AppState>((set) => ({
   secondaryPanelOpen: false,
   setSecondaryPanelOpen: (open) => set({ secondaryPanelOpen: open }),
   panelSlot: null,
+  fullArea: false,
+  setFullArea: (full) => set({ fullArea: full }),
   setPanelSlot: (el) => set({ panelSlot: el }),
   pageBarSlot: null,
   setPageBarSlot: (el) => set({ pageBarSlot: el }),

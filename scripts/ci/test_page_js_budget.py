@@ -77,7 +77,7 @@ class PageJsBudgetTests(unittest.TestCase):
         self.assertEqual(self.run_with(1000)[0], 1)
 
     def test_covers_login_dashboard_and_chat(self):
-        self.assertEqual(set(budget.BUDGETS), {'login.html', 'index.html', 'chat.html'})
+        self.assertEqual(set(budget.BUDGETS), {'login.html', 'index.html', 'chat.html', 'artifacts.html'})
 
 
 if __name__ == '__main__':

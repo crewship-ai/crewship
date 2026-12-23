@@ -76,8 +76,19 @@ var fileBytesExemptHandlers = map[string]string{
 		"shared storage using os.Root and declaredSharedPath, which refuses the memory folder",
 	"AttachmentHandler.Download": "reads a content-addressed blob keyed by workspace_id+sha256 " +
 		"(readAttachmentBlob, attachments.go) — never touches the crew/agent output tree at all",
-	"PageHandler.GetArtifactFile": "reads a content-addressed blob of the artifact version the caller may read; the digest must be in " +
+	"PageHandler.GetArtifactFile": "through serveArtifactFile: a content-addressed blob of the artifact version the caller may read; the digest must be in " +
 		"that version's file list, and the bytes were copied through the guarded funnel when the file was added",
+	"PageHandler.GetArtifactEntryPhoto": "through serveArtifactFile: one of the two cleaned copies of a photo of the row in the address, in an artifact the " +
+		"caller may read; the server encoded the copy itself, so it holds pixels and no byte of the crew's file",
+	"PageHandler.GetArtifactProposalPhoto": "through serveArtifactFile: one of the two cleaned copies of a photo an agent proposed. Only a person signed in " +
+		"who may read the artifact now (artifactProposalReader refuses tokens and runs), and then only the owner, or whoever the proposal came from " +
+		"(proposalsTx); ProposalPhotoFile checks both and that the digest is of this proposal in one transaction, on every request",
+	"PageHandler.GetArtifactDrawing": "a PDF the server plotted from a DXF attached to the artifact version the caller may read, kept in artifact_drawings; " +
+		"the path must be in that version's file list and the digest must be of its drawing",
+	"PageHandler.GetClientPreviewFile": "through serveArtifactFile: the owner's preview of a client release; only the App's owner, and the digest must be in " +
+		"the file list of the version they preview, of the PDF of a drawing it shows, or of a photo of a row clients may see",
+	"PageHandler.GetClientFile": "through serveArtifactFile: a client link with a live session; the digest must be of a file of the released version " +
+		"whose path the owner approved for clients, of the release's PDF of a drawing, or of a photo of a row the client sees",
 	"MemoryPortabilityHandler.Export": "reads through memport.ReadSource(FormatCrewship); readCrewship " +
 		"(memport/read.go) skips every source file whose extension isn't \".md\" — none of the six " +
 		"protected files (.json / .toml) can ever match, regardless of which directory is read",
@@ -109,7 +120,8 @@ func (h fileBytesHandler) key() string { return h.receiver + "." + h.method }
 
 // scanFileBytesHandlers finds every handler method in this package (by
 // CONTENT — filepath.Glob("*.go") over the whole package directory, not a
-// naming convention) whose body sets a Content-Disposition header.
+// naming convention) whose body sets a Content-Disposition header, itself or
+// through serveArtifactFile.
 func scanFileBytesHandlers(t *testing.T) []fileBytesHandler {
 	t.Helper()
 
@@ -134,7 +146,8 @@ func scanFileBytesHandlers(t *testing.T) []fileBytesHandler {
 			if !ok {
 				t.Fatalf("%s:%d: could not find a matching closing brace for %s", f, i+1, line)
 			}
-			if strings.Contains(body, "Content-Disposition") {
+			// These two set the header for their callers.
+			if strings.Contains(body, "Content-Disposition") || strings.Contains(body, "h.serveArtifactFile(") || strings.Contains(body, "serveDrawingPDF(") {
 				found = append(found, fileBytesHandler{file: f, receiver: m[1], method: m[2], line: i + 1})
 			}
 		}
@@ -257,6 +270,26 @@ func TestFileBytesScanFindsKnownHandlers(t *testing.T) {
 			"which would make TestEveryFileBytesHandlerIsClassified pass vacuously", len(handlers), minHandlers)
 	}
 
+	// A call of the shared writer from anywhere but a handler would hide a route.
+	calls, inHandlers := 0, 0
+	files, err := filepath.Glob("*.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range files {
+		if !strings.HasSuffix(f, "_test.go") {
+			calls += strings.Count(readPackageFile(t, f), ".serveArtifactFile(")
+		}
+	}
+	for _, h := range handlers {
+		if strings.Contains(fileBytesExemptHandlers[h.key()], "through serveArtifactFile") {
+			inHandlers++
+		}
+	}
+	if calls == 0 || calls != inHandlers {
+		t.Errorf("%d calls of serveArtifactFile, %d handlers say that they serve through it", calls, inHandlers)
+	}
+
 	live := make(map[string]bool, len(handlers))
 	for _, h := range handlers {
 		live[h.key()] = true
@@ -268,6 +301,12 @@ func TestFileBytesScanFindsKnownHandlers(t *testing.T) {
 		"AttachmentHandler.Download",
 		"MemoryPortabilityHandler.Export",
 		"BackupHandler.Download",
+		"PageHandler.GetArtifactFile",
+		"PageHandler.GetArtifactEntryPhoto",
+		"PageHandler.GetArtifactProposalPhoto",
+		"PageHandler.GetArtifactDrawing",
+		"PageHandler.GetClientPreviewFile",
+		"PageHandler.GetClientFile",
 	} {
 		if !live[want] {
 			t.Errorf("expected the scan to find %s (a known Content-Disposition handler) but it did not", want)

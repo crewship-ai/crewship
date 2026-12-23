@@ -157,7 +157,11 @@ func (d *craftNativeDocumentsHTTP) chatAttachmentDocument(w http.ResponseWriter,
 	}
 	// The application must be installed, running and open for new documents.
 	profile, running := d.creationProfile(application)
-	if !running || !m.apps.allows(r.Context(), application, craftapps.OpCreate) || application == craftapps.Sheet && !d.workbookSheets() {
+	if !running {
+		replyCode(w, http.StatusConflict, "app_off", craftAppLabel(application)+" isn't available on this server.")
+		return
+	}
+	if !m.apps.allows(r.Context(), application, craftapps.OpCreate) || application == craftapps.Sheet && !d.workbookSheets() {
 		replyCode(w, http.StatusConflict, "app_off", craftAppLabel(application)+" isn't turned on.")
 		return
 	}

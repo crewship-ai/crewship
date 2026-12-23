@@ -18,6 +18,8 @@ func ChatFileApplication(filename string) string {
 		return CAD
 	case ".figcraft":
 		return Fig
+	case ".pptx":
+		return Deck
 	}
 	return ""
 }

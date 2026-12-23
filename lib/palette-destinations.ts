@@ -23,7 +23,7 @@ import {
   Gauge,
   Inbox,
   KeyRound,
-  Link2,
+  Globe, Link2,
   Lock,
   Palette,
   Plug,
@@ -108,6 +108,8 @@ const ENTRIES: Entry[] = [
   settingsCard("general", "General", "Usage", Gauge, ["counts", "agent avatars", "store missing avatars"]),
   settingsCard("general", "General", "Artifacts appearance", Palette, ["theme", "pages colours", "pages colors", "branding"]),
   settingsCard("general", "General", "Privileged credentials", ShieldAlert, ["security", "privileged", "fail closed"]),
+  settingsCard("general", "General", "Client links", Link2, ["clients", "guests", "share app", "without an account"]),
+  settingsCard("general", "General", "Public links", Globe, ["public", "anyone with the link", "website"]),
   settingsCard("general", "General", "Danger zone", Trash2, ["delete workspace", "remove workspace"], (ctx) => isOwner(ctx.role)),
   // Members is a page of its own (/settings/members), not a card in a tab.
   {

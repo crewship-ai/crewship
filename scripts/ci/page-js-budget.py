@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Limit the JavaScript three pages load first, in the static export.
+"""Limit the JavaScript four pages load first, in the static export.
 
 Counts every script a page's HTML names, gzipped, once each. The `nomodule`
 polyfill is left out: browsers the app supports never fetch it. Chunks loaded
@@ -14,11 +14,12 @@ from pathlib import Path
 import sys
 from urllib.parse import unquote, urlsplit
 
-# KiB, about 5 % above the sizes of 10 December 2026 (329, 784 and 2050). Over
+# KiB, about 5 % above the sizes of 10 December 2026 (329, 784 and 2050),
+# and for the Artifacts library of 23 December (755). Over
 # the limit, look first for an import that moved a whole feature onto every
 # page: app/not-found.tsx, app/layout.tsx and the top bar are on all of them.
 # Raise a limit only for something the first view needs.
-BUDGETS = {'login.html': 345, 'index.html': 825, 'chat.html': 2150}
+BUDGETS = {'login.html': 345, 'index.html': 825, 'chat.html': 2150, 'artifacts.html': 795}
 
 
 class Scripts(HTMLParser):

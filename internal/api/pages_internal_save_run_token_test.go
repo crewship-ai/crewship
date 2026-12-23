@@ -70,6 +70,7 @@ func (g *runScopeRig) pageCount(t *testing.T) int {
 // artifact_run_limit, and the three created pages are recorded for the run.
 func TestPageSaveRunToken_FourthSaveInOneRunRefused(t *testing.T) {
 	g := runTokenSaveRig(t)
+	mustExec(t, g.f.rig.db, `UPDATE workspace_artifact_creation_policy SET chat_run_create_cap=3 WHERE workspace_id=?`, g.f.a.WorkspaceID)
 	g.start(t)
 	for _, name := range []string{"Run save one", "Run save two", "Run save three"} {
 		if w := g.save(t, name, g.runToken); w.Code != http.StatusCreated {
@@ -90,7 +91,7 @@ func TestPageSaveRunToken_FourthSaveInOneRunRefused(t *testing.T) {
 		t.Fatalf("created pages not recorded for the run: access=%v pages=%v", created, pages)
 	}
 	// The limit is per run, read from the policy: raising it admits the next.
-	mustExec(t, g.f.rig.db, `UPDATE workspace_artifact_creation_policy SET chat_run_create_limit=4 WHERE workspace_id=?`, g.f.a.WorkspaceID)
+	mustExec(t, g.f.rig.db, `UPDATE workspace_artifact_creation_policy SET chat_run_create_cap=4 WHERE workspace_id=?`, g.f.a.WorkspaceID)
 	if w := g.save(t, "Run save four", g.runToken); w.Code != http.StatusCreated {
 		t.Fatalf("raised limit: %d %s", w.Code, w.Body)
 	}
@@ -190,7 +191,7 @@ func TestPageSaveRunToken_FlagOffUnchanged(t *testing.T) {
 	g := runTokenSaveRig(t)
 	g.start(t)
 	mustExec(t, g.f.rig.db, `DELETE FROM feature_flag_overrides WHERE flag_id='ff_artifact_agent_access_modes'`)
-	mustExec(t, g.f.rig.db, `UPDATE workspace_artifact_creation_policy SET save_requires_run_token=1, chat_run_create_limit=1, crew_hourly_page_limit=1 WHERE workspace_id=?`, g.f.a.WorkspaceID)
+	mustExec(t, g.f.rig.db, `UPDATE workspace_artifact_creation_policy SET save_requires_run_token=1, chat_run_create_cap=1, crew_hourly_page_limit=1 WHERE workspace_id=?`, g.f.a.WorkspaceID)
 	before := PageSaveWithoutRunTokenTotal()
 	keys := func(w *httptest.ResponseRecorder) []string {
 		var m map[string]json.RawMessage
@@ -324,7 +325,7 @@ func TestPageSaveRunToken_StalePrincipalUsesTheCrewLimit(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			g := runTokenSaveRig(t)
 			g.start(t)
-			mustExec(t, g.f.rig.db, `UPDATE workspace_artifact_creation_policy SET save_requires_run_token=1, chat_run_create_limit=1, crew_hourly_page_limit=3 WHERE workspace_id=?`, g.f.a.WorkspaceID)
+			mustExec(t, g.f.rig.db, `UPDATE workspace_artifact_creation_policy SET save_requires_run_token=1, chat_run_create_cap=1, crew_hourly_page_limit=3 WHERE workspace_id=?`, g.f.a.WorkspaceID)
 			mustExec(t, g.f.rig.db, stale, g.f.a.RunID)
 			before := PageSaveWithoutRunTokenTotal()
 			for _, page := range []string{"Stale one", "Stale two", "Stale three"} {

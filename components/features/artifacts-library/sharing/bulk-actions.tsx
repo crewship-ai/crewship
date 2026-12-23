@@ -1,7 +1,7 @@
 "use client"
 
 import { useEffect, useMemo, useState } from "react"
-import { Archive, ArchiveRestore, FolderInput, Share2 } from "lucide-react"
+import { Archive, ArchiveRestore, FolderInput, Share2, Trash2 } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Spinner } from "@/components/ui/spinner"
 import { StatusPill } from "@/components/ui/status-pill"
@@ -21,7 +21,7 @@ export interface BulkBarProps {
   workspaceId: string
   selected: LibraryItem[]
   folders: FolderRef[]
-  /** The Archive view offers Unarchive instead of Archive. */
+  /** The Archive view offers Unarchive and Delete instead of Archive. */
   archivedView?: boolean
   onClear: () => void
   onDone: (result: BulkResult) => void
@@ -29,19 +29,24 @@ export interface BulkBarProps {
 
 /** What is selected and what can be done to all of it; every action previews first. */
 export function BulkBar({ workspaceId, selected, folders, archivedView = false, onClear, onDone }: BulkBarProps) {
-  const [action, setAction] = useState<BulkAction | null>(null)
-  if (selected.length === 0) return null
-  return <div role="toolbar" aria-label="Selection" className="flex flex-wrap items-center gap-2 rounded-md border border-border bg-card px-2.5 py-1.5 text-xs">
+  // The dialog keeps the items it was opened with: its report stays readable after the list and the selection change.
+  const [job, setJob] = useState<{ action: BulkAction; items: LibraryItem[] } | null>(null)
+  const setAction = (action: BulkAction) => setJob({ action, items: selected })
+  // One place in the tree with or without a selection, so an emptied selection does not remount it.
+  const dialog = job && <BulkPreviewDialog workspaceId={workspaceId} action={job.action} items={job.items} folders={folders} open
+    onOpenChange={open => { if (!open) setJob(null) }} onDone={onDone} />
+  return <>{selected.length > 0 && <div role="toolbar" aria-label="Selection" className="flex flex-wrap items-center gap-2 rounded-md border border-border bg-card px-2.5 py-1.5 text-xs">
     <span className="mr-auto tabular-nums">{selected.length} selected</span>
     <Button size="xs" variant="outline" onClick={() => setAction("move")}>Move…</Button>
     <Button size="xs" variant="outline" onClick={() => setAction("share")}>Share…</Button>
     {archivedView
-      ? <Button size="xs" variant="outline" onClick={() => setAction("unarchive")}>Unarchive</Button>
+      ? <>
+        <Button size="xs" variant="outline" onClick={() => setAction("unarchive")}>Unarchive</Button>
+        <Button size="xs" variant="outline" className="text-destructive" onClick={() => setAction("delete")}>Delete…</Button>
+      </>
       : <Button size="xs" variant="outline" onClick={() => setAction("archive")}>Archive</Button>}
     <Button size="xs" variant="ghost" onClick={onClear}>Clear</Button>
-    {action && <BulkPreviewDialog workspaceId={workspaceId} action={action} items={selected} folders={folders} open
-      onOpenChange={open => { if (!open) setAction(null) }} onDone={onDone} />}
-  </div>
+  </div>}{dialog}</>
 }
 
 export interface MoveToFolderDialogProps {
@@ -68,10 +73,10 @@ export interface BulkPreviewDialogProps {
   onDone?: (result: BulkResult) => void
 }
 
-const TITLE: Record<BulkAction, string> = { move: "Move", share: "Share", archive: "Archive", unarchive: "Unarchive" }
-const WILL: Record<BulkAction, string> = { move: "will move", share: "will be shared", archive: "will be archived", unarchive: "will be restored" }
-const DID: Record<BulkAction, string> = { move: "moved", share: "shared", archive: "archived", unarchive: "restored" }
-const ICON: Record<BulkAction, SurfaceIcon> = { move: FolderInput, share: Share2, archive: Archive, unarchive: ArchiveRestore }
+const TITLE: Record<BulkAction, string> = { move: "Move", share: "Share", archive: "Archive", unarchive: "Unarchive", delete: "Delete" }
+const WILL: Record<BulkAction, string> = { move: "will move", share: "will be shared", archive: "will be archived", unarchive: "will be restored", delete: "will be deleted" }
+const DID: Record<BulkAction, string> = { move: "moved", share: "shared", archive: "archived", unarchive: "restored", delete: "deleted" }
+const ICON: Record<BulkAction, SurfaceIcon> = { move: FolderInput, share: Share2, archive: Archive, unarchive: ArchiveRestore, delete: Trash2 }
 const UNFILED = "__unfiled"
 
 const listEntries = (entries: AccessEntry[]) => entries.map(e => `${e.label} (${ACCESS_LEVEL_LABEL[e.level]})`).join(", ")
@@ -142,6 +147,7 @@ export function BulkPreviewDialog({ workspaceId, action, items, folders, open, o
   const count = items.length === 1 ? items[0].name : `${items.length} artifacts`
   const description = action === "archive" ? "Archived artifacts are hidden, not deleted. You can restore them from Archive."
     : action === "unarchive" ? "Restored artifacts return to the library where they were."
+    : action === "delete" ? "Deleting removes an artifact for good, with all its versions, data and comments. This cannot be undone. Save any content you need first."
     : action === "move" ? "Moving changes who can open an artifact to match the folder. Check the preview before you confirm."
     : "Shares within this workspace. Check the preview before you confirm."
 
@@ -186,7 +192,7 @@ export function BulkPreviewDialog({ workspaceId, action, items, folders, open, o
                   </li>)}
                 </ul>
               </>}
-            {apply.error && <p role="alert" className="text-destructive">Nothing was confirmed: {apply.error.message}</p>}
+            {apply.error && <p role="alert" className="text-destructive">{action === "delete" ? "Stopped before the end; some may already be deleted" : "Nothing was confirmed"}: {apply.error.message}</p>}
           </>}
       </div>
     </CreateSurfaceBody>
@@ -198,8 +204,14 @@ export function BulkPreviewDialog({ workspaceId, action, items, folders, open, o
 }
 
 function ImpactLines({ action, gains, loses, note }: { action: BulkAction; gains: AccessEntry[]; loses: AccessEntry[]; note?: string }) {
-  if (action === "archive") return <span className="text-muted-foreground">Hidden from the library, not deleted.</span>
-  if (action === "unarchive") return <span className="text-muted-foreground">Back in the library.</span>
+  if (action === "archive" || action === "unarchive") return <>
+    <span className="text-muted-foreground">{action === "archive" ? "Hidden from the library, not deleted." : "Back in the library."}</span>
+    {note && <span>{note}</span>}
+  </>
+  if (action === "delete") return <>
+    <span className="text-muted-foreground">Deleted for good.</span>
+    {note && <span>{note}</span>}
+  </>
   // A note means the preview could not show the change; "no change" would be a claim nobody checked.
   if (!gains.length && !loses.length) return <span className="text-muted-foreground">{note ?? "No change in who can open it."}</span>
   return <>

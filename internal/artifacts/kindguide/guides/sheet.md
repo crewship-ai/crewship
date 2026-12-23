@@ -1,7 +1,7 @@
 ---
 kind: sheet
 title: Sheet (native Craft)
-version: 2.2.0
+version: 2.3.0
 modes: [ask, propose, edit]
 capabilities:
   supported: [read.cellGet, read.sheetRead, read.documentInspect, apply.cellSet, apply.rangeSetValues, proposal]
@@ -13,9 +13,11 @@ A Sheet is a native Craft file: an `.xlsx` workbook that the original Sheet
 engine (application `gridcraft`) opens, with one editor at a time. In
 `crewship page list` it is `--kind sheet` (`artifact_kind: sheet`).
 
-You cannot create a Sheet. Only the Page's owner initializes an empty Page
-they own as Sheet (`crewship craft initialize <page>`); no agent tool does that.
-Work on the Sheet itself: never create a new workbook, and never change a
+In a person's private chat you create a new Sheet with `craft_create`
+(`crewship agent craft create sheet "<name>" --request-id <id>`) and may change
+it there until they turn your edits off. Elsewhere only the Page's owner
+initializes an empty Page they own as Sheet (`crewship craft initialize <page>`).
+Work on an existing Sheet itself: never replace it with a new workbook, and never change a
 copy of the file with Python or another tool instead.
 
 ## Which path this run uses

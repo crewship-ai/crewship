@@ -39,7 +39,7 @@ func (m *craftNativeAgentManager) holderEntry(l mooring.EditLease) *craftNativeA
 	run := strings.TrimPrefix(l.Holder.SessionID, "native-agent:")
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	e := m.runs[run]
+	e := m.runEntryLocked(run, l.Scope)
 	if e == nil || e.grant.Scope != l.Scope || craftNativeAgentPrincipal(e) != l.Holder {
 		return nil
 	}
@@ -59,7 +59,7 @@ func (m *craftNativeAgentManager) authorizeCancel(ctx context.Context, tx *sql.T
 		return err
 	}
 	m.mu.Lock()
-	registered := m.entries[p.entry.workID] == p.entry && m.runs[p.entry.attempt.runID] == p.entry && p.entry.seal == m.seal
+	registered := m.entries[p.entry.workID] == p.entry && m.registeredLocked(p.entry) && p.entry.seal == m.seal
 	m.mu.Unlock()
 	if !registered {
 		return errCraftNativeAgentDenied

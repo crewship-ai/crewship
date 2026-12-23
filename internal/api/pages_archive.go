@@ -30,6 +30,9 @@ type pageArchiveImpact struct {
 	RemovedFromDefaultLists bool `json:"removed_from_default_lists"`
 	AccessChanged           bool `json:"access_changed"`
 	ContentDeleted          bool `json:"content_deleted"`
+	// ClientLinks work now and stop until the App is restored, or start again
+	// when it is.
+	ClientLinks int `json:"client_links"`
 }
 type pageArchiveWire struct {
 	DryRun       bool              `json:"dry_run"`
@@ -43,7 +46,8 @@ type pageArchiveWire struct {
 	ReviewToken  string            `json:"review_token,omitempty"`
 }
 
-// ArchivePage changes only catalog discovery state, never content or access.
+// ArchivePage changes only catalog discovery state, never content or the access
+// of members. Clients without an account can't open an archived App.
 func (h *PageHandler) ArchivePage(w http.ResponseWriter, r *http.Request) {
 	h.setPageArchived(w, r, true)
 }
@@ -94,6 +98,13 @@ func (h *PageHandler) setPageArchived(w http.ResponseWriter, r *http.Request, ar
 		return
 	}
 	out := pageArchiveWire{DryRun: req.DryRun, PageID: rec.ID, Page: rec.Slug, PagesVersion: rec.PagesVersion, Before: pageArchiveState{Archived: rec.ArchivedAt != ""}, After: pageArchiveState{Archived: archived}, Impact: pageArchiveImpact{RemovedFromDefaultLists: archived}}
+	if out.Before.Archived != archived {
+		if out.Impact.ClientLinks, err = h.liveClientLinks(r.Context(), read.tx, rec.ID); err != nil {
+			replyInternalError(w, h.logger, "count client links", err)
+			return
+		}
+		out.Impact.AccessChanged = out.Impact.ClientLinks > 0
+	}
 	token, err := pageReviewToken(struct {
 		Actor, Workspace string
 		Page             *pageRecord

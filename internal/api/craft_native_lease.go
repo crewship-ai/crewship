@@ -140,6 +140,12 @@ func (m *craftNativeHTTP) availability(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, 200, craftNativeAvailabilityResponse{Enabled: enabled, CanEdit: canEdit, PreviewEnabled: previewEnabled, AgentsEnabled: agentsEnabled, Applications: modes, Application: application, EditRefusal: refusal})
 }
+
+// CraftLeaseChanged is the sentence of the 409 for a lease somebody else holds
+// or that has moved on. It is exported for the CLI, which tells it from other
+// conflicts.
+const CraftLeaseChanged = "native editor lease changed"
+
 func craftNativeHTTPError(w http.ResponseWriter, err error) {
 	if artifactStorageRefusal(w, err) {
 		return
@@ -149,8 +155,13 @@ func craftNativeHTTPError(w http.ResponseWriter, err error) {
 		replySheetNotCalculated(w, notCalculated)
 		return
 	}
+	var refusal craftNativeChatRefusal
+	if errors.As(err, &refusal) && (refusal.reason == CraftSheetReasonEditsOff || refusal.reason == CraftSheetReasonQuestion) {
+		replyChatSheetRefusal(w, 403, refusal.reason)
+		return
+	}
 	if errors.Is(err, mooring.ErrEditLeaseBusy) || errors.Is(err, mooring.ErrEditLeaseStale) {
-		replyError(w, 409, "native editor lease changed")
+		replyError(w, 409, CraftLeaseChanged)
 		return
 	}
 	replyError(w, 403, "native Craft access denied")

@@ -26,7 +26,7 @@ vi.mock("@/lib/mooring/native-document-client", async () => ({ ...await vi.impor
 
 import { NewArtifactDialog } from "../new-artifact-dialog"
 
-const ALL: ArtifactCapabilities = { projects: true, dashboards: true, slides: true, documents: true, sheets: true, pages: true, craftFiles: { pdfcraft: true, cadcraft: true, figcraft: true } }
+const ALL: ArtifactCapabilities = { projects: true, dashboards: true, slides: true, documents: true, sheets: true, pages: true, craftFiles: { pdfcraft: true, cadcraft: true, figcraft: true, deckcraft: true } }
 const folder = (slug: string, name: string, over: Partial<PageFolderView> = {}): PageFolderView => ({
   id: slug, slug, name, icon: null, color: null, ownerRef: "crew/sales", ownerLabel: "Sales", pageCount: 0, aclVersion: 3, shared: "crews", createdAt: null, updatedAt: null, ...over,
 })
@@ -63,7 +63,7 @@ const create = () => screen.getByRole("button", { name: /^Create/ })
 
 it("shows a thumbnail for every creatable kind, a Coming line for the rest, and no search under twelve kinds", () => {
   mount()
-  expect(kinds().map(b => b.getAttribute("data-kind"))).toEqual(["project", "word", "sheet", "pdf", "cad", "fig"])
+  expect(kinds().map(b => b.getAttribute("data-kind"))).toEqual(["project", "word", "sheet", "pdf", "cad", "fig", "presentation"])
   expect(screen.queryByText(/Coming:/)).toBeNull()
   expect(screen.queryByRole("searchbox")).toBeNull()
   expect(kinds()[0]).toHaveAttribute("aria-pressed", "true")
@@ -232,6 +232,46 @@ it("seeds the chat draft from an agent template", () => {
   expect(screen.queryByRole("button", { name: "Support SLA" })).toBeNull()
 })
 
+it("makes a garden page at once, in the language picked, and files it", async () => {
+  m.fetch.mockReturnValue(response({ page_id: "p1", slug: "novakova-zahrada", version: 1, url: "/artifacts/p1" }, 201))
+  m.addPage.mockResolvedValue(null)
+  const { onCreated } = mount({ defaultKind: "project", defaultFolderSlug: "sales" })
+  fireEvent.click(screen.getByRole("radio", { name: "From template" }))
+  fireEvent.click(screen.getByRole("button", { name: "Garden project" }))
+  expect(screen.getByRole("button", { name: "Create app" })).toBeDisabled()
+  name("Novákova zahrada")
+  fireEvent.change(screen.getByLabelText("Language of the page"), { target: { value: "cs" } })
+  fireEvent.click(screen.getByRole("button", { name: "Create app" }))
+  await waitFor(() => expect(onCreated).toHaveBeenCalledWith("novakova-zahrada", "p1"))
+  expect(m.fetch).toHaveBeenCalledTimes(1)
+  expect(m.fetch.mock.calls[0][0]).toBe("/api/v1/pages/artifacts?workspace_id=ws1")
+  expect(JSON.parse(m.fetch.mock.calls[0][1].body)).toEqual({ name: "Novákova zahrada", slug: "novakova-zahrada", template: "garden", language: "cs", time_zone: Intl.DateTimeFormat().resolvedOptions().timeZone })
+  expect(m.addPage).toHaveBeenCalledWith({ folder: "sales", page: "novakova-zahrada", pagesVersion: 0, aclVersion: 3 })
+  expect(m.push).not.toHaveBeenCalled()
+})
+
+it("keeps a garden page that was not confirmed, and never repeats it or sends it to chat", async () => {
+  m.fetch.mockRejectedValue(new Error("Connection lost"))
+  mount({ defaultKind: "project" })
+  fireEvent.click(screen.getByRole("radio", { name: "From template" }))
+  fireEvent.click(screen.getByRole("button", { name: "Garden project" }))
+  name("Novak garden")
+  fireEvent.click(screen.getByRole("button", { name: "Create app" }))
+  expect(await screen.findByText("Connection lost")).toBeInTheDocument()
+  m.caps = { ...ALL, dashboards: false }
+  fireEvent.click(screen.getByRole("button", { name: "Create app" }))
+  expect(await screen.findByText(/Check the library before starting again/)).toBeInTheDocument()
+  expect(m.fetch).toHaveBeenCalledTimes(1)
+  expect(m.push).not.toHaveBeenCalled()
+})
+
+it("offers the garden page only with live data", () => {
+  m.caps = { ...ALL, dashboards: false }
+  mount({ defaultKind: "project" })
+  fireEvent.click(screen.getByRole("radio", { name: "From template" }))
+  expect(screen.queryByRole("button", { name: "Garden project" })).toBeNull()
+})
+
 it("offers .xlsx upload for a Sheet, asks for the file, and keeps the button off without one", () => {
   mount({ defaultKind: "sheet" })
   const upload = screen.getByRole("radio", { name: /Upload \.xlsx/ })
@@ -328,7 +368,7 @@ it("creates Docs in the Doc format and opens the confirmed Page identity", async
   m.caps = { ...ALL, docs: true, words: false }; unpark("docs", c => c.docs === true)
   m.wordCreate.mockResolvedValue({ slug: "team-notes", pageId: "confirmed-doc-id", pagesVersion: 0 })
   const { onCreated } = mount({ defaultKind: "docs" })
-  expect(kinds().map(b => b.getAttribute("data-kind"))).toEqual(["project", "docs", "sheet", "pdf", "cad", "fig"])
+  expect(kinds().map(b => b.getAttribute("data-kind"))).toEqual(["project", "docs", "sheet", "pdf", "cad", "fig", "presentation"])
   expect(screen.getByRole("button", { name: /^Docs/ })).toHaveAttribute("aria-pressed", "true")
   name("Team notes")
   fireEvent.click(create())
@@ -355,4 +395,34 @@ it("never creates a Word document in the Doc format when commands are the Word e
   fireEvent.click(create())
   await waitFor(() => expect(m.wordCreate).toHaveBeenCalled())
   expect(m.wordCreate.mock.calls[0][0]).toMatchObject({ format: "commands" })
+})
+
+it("refuses a file that is not a presentation before anything is created", async () => {
+  mount()
+  fireEvent.click(kinds().find(b => b.getAttribute("data-kind") === "presentation")!)
+  expect(screen.queryByRole("radio", { name: "Sample file" })).toBeNull()
+  fireEvent.click(screen.getByRole("radio", { name: "Upload a file" }))
+  name("Review")
+  const file = new File(["PK\x03\x04 not a presentation"], "Review.pptx")
+  Object.defineProperty(file, "arrayBuffer", { value: async () => new TextEncoder().encode("PK\x03\x04 not a presentation").buffer })
+  fireEvent.change(screen.getByLabelText(/^File/), { target: { files: [file] } })
+  fireEvent.click(screen.getByRole("button", { name: "Upload and open" }))
+  expect(await screen.findByText("This is not a .pptx file Presentation can open.")).toBeInTheDocument()
+  expect(m.fetch).not.toHaveBeenCalled()
+})
+
+it("starts a Presentation blank, without a file, and creates nothing when the blank file does not load", async () => {
+  mount()
+  fireEvent.click(kinds().find(b => b.getAttribute("data-kind") === "presentation")!)
+  expect(screen.getByRole("radio", { name: "Blank" })).toBeChecked()
+  const load = vi.fn(async () => ({ ok: false, status: 404 }))
+  vi.stubGlobal("fetch", load)
+  try {
+    name("Review")
+    expect(create()).toBeEnabled()
+    fireEvent.click(create())
+    expect(await screen.findByText("The blank file could not be loaded.")).toBeInTheDocument()
+    expect(load).toHaveBeenCalledWith("/craft-samples/blank.pptx")
+    expect(m.fetch).not.toHaveBeenCalled()
+  } finally { vi.unstubAllGlobals() }
 })

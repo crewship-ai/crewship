@@ -16,12 +16,13 @@ vi.mock("@/components/features/artifacts-library/restricted-artifacts", () => ({
   },
 }))
 vi.mock("@/components/features/artifacts-library/artifacts-library", () => ({
-  ArtifactsLibrary: ({ workspaceId, item, version, bySlug, onSelect, onCanonical, filters, onFiltersChange, edit, onEditChange }: {
+  ArtifactsLibrary: ({ workspaceId, item, version, bySlug, onSelect, onCanonical, filters, onFiltersChange, edit, onEditChange, clients, onClientsClose }: {
     workspaceId: string; item: string | null; version?: number; bySlug?: boolean; onSelect: (id: string | null, slug?: string) => void
     onCanonical: (id: string) => void; filters: { view: string; q: string }; onFiltersChange: (next: unknown) => void
-    edit?: boolean; onEditChange?: (edit: boolean) => void
+    edit?: boolean; onEditChange?: (edit: boolean) => void; clients?: boolean; onClientsClose?: () => void
   }) =>
-    <div data-testid="library" data-ws={workspaceId} data-item={item ?? ""} data-version={version ?? ""} data-by-slug={String(Boolean(bySlug))} data-view={filters.view} data-q={filters.q} data-edit={String(Boolean(edit))}>
+    <div data-testid="library" data-ws={workspaceId} data-item={item ?? ""} data-version={version ?? ""} data-by-slug={String(Boolean(bySlug))} data-view={filters.view} data-q={filters.q} data-edit={String(Boolean(edit))} data-clients={String(Boolean(clients))}>
+      <button onClick={onClientsClose}>close clients</button>
       <button onClick={() => onEditChange?.(true)}>start editing</button><button onClick={() => onEditChange?.(false)}>stop editing</button>
       <button onClick={() => onSelect("page-site")}>pick</button><button onClick={() => onSelect(null)}>back</button>
       <button onClick={() => onSelect(null, "no-id")}>pick without ID</button><button onClick={() => onCanonical("page-brief")}>resolved</button>
@@ -30,6 +31,10 @@ vi.mock("@/components/features/artifacts-library/artifacts-library", () => ({
 }))
 
 vi.mock("next/dynamic", () => ({ default: () => ({ slug, initialVersion }: { slug: string; initialVersion?: number }) => <div data-testid="design" data-slug={slug} data-version={initialVersion ?? ""} /> }))
+
+// Short addresses have their own test; here one that opens nothing falls back to the library.
+const addressed = vi.hoisted(() => vi.fn())
+vi.mock("@/components/features/artifact-address/address-page", () => ({ ArtifactAddressPage: ({ name, fallback }: { name: string; fallback: React.ReactNode }) => { addressed(name); return fallback } }))
 
 import ArtifactsPage from "../page"
 import ArtifactRoute from "../[id]/page"
@@ -63,6 +68,16 @@ it("reads the ID from the live URL, not the exported placeholder", () => {
   at("/artifacts/_")
   render(<ArtifactRoute />)
   expect(screen.getByTestId("library").dataset.item).toBe("")
+})
+
+it("asks for a short address only where the segment is not an ID", () => {
+  for (const [segment, asked] of [["sales-overview", true], ["cmabcdefghijklmnopqrstuv", false], ["0f8fad5b-d9cb-469f-a165-70867728950e", false], ["_", false], ["Sales", false]] as const) {
+    addressed.mockReset()
+    at(`/artifacts/${segment}`)
+    render(<ArtifactRoute />)
+    expect(addressed.mock.calls.length > 0).toBe(asked)
+    cleanup()
+  }
 })
 
 it("opens a link from before IDs, /artifacts?item=<slug>, by slug and then moves to the ID address", () => {
@@ -225,4 +240,18 @@ describe("old artifact addresses (#G04)", () => {
     expect(nav.replace).toHaveBeenCalledWith("/artifacts/page-site?workspace_id=ws1")
     expect(nav.catalog).not.toHaveBeenCalled()
   })
+})
+
+it("opens what clients sent from ?clients=1, also from an old address, and forgets it when closed", () => {
+  at("/artifacts/page-site")
+  nav.params = new URLSearchParams("workspace_id=ws1&clients=1")
+  render(<ArtifactRoute />)
+  expect(screen.getByTestId("library").dataset.clients).toBe("true")
+  fireEvent.click(screen.getByText("close clients"))
+  expect(nav.replace).toHaveBeenLastCalledWith("/artifacts/page-site?workspace_id=ws1")
+  cleanup()
+  nav.params = new URLSearchParams("workspace_id=ws1&item=brief&clients=1")
+  render(<ArtifactsPage />)
+  fireEvent.click(screen.getByText("resolved"))
+  expect(nav.replace).toHaveBeenLastCalledWith("/artifacts/page-brief?workspace_id=ws1&clients=1")
 })

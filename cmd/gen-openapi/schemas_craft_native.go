@@ -50,7 +50,7 @@ func craftNativeSchemaCatalog() (map[string]DomainSchema, map[string]any) {
 	schemas["NativeCraftShareReceipt"] = obj(map[string]any{"version": generation(false), "durability": map[string]any{"type": "string", "enum": []string{"node"}}, "issuedBy": map[string]any{"type": "string", "enum": []string{"crewship"}}, "phase": map[string]any{"type": "string", "enum": []string{"shared"}}}, "version", "durability", "issuedBy", "phase")
 	schemas["NativeCraftAgentAccess"] = obj(map[string]any{
 		"allowed":         boolean(),
-		"reason":          map[string]any{"type": "string", "enum": []string{"feature_off", "agent_policy", "not_attached", "holder_human", "engine_failed", "preview_only"}, "description": "Why the agent may not change this Sheet: the reason the agent itself would be told. Absent when allowed."},
+		"reason":          map[string]any{"type": "string", "enum": []string{"feature_off", "agent_policy", "not_attached", "holder_human", "engine_failed", "preview_only", "edits_off"}, "description": "Why the agent may not change this Sheet: the reason the agent itself would be told. Absent when allowed."},
 		"message":         map[string]any{"type": "string", "description": "The reason as a sentence."},
 		"detail":          map[string]any{"type": "string", "description": "A finer code for the caller, who may read the Sheet: workspace_flag_off, chat_not_private, not_a_sheet, not_owner, not_in_personal_space, no_write_access, agent_unavailable, agents_app_disabled, or an application status reason. New codes may be added."},
 		"holder":          obj(map[string]any{"kind": map[string]any{"type": "string", "enum": []string{"human", "agent"}}, "mine": map[string]any{"type": "boolean", "description": "The caller's own editor holds it."}}, "kind", "mine"),
@@ -61,7 +61,18 @@ func craftNativeSchemaCatalog() (map[string]DomainSchema, map[string]any) {
 		"saved_by_name":   map[string]any{"type": "string", "description": "Who saved it, named as in the version history."},
 
 		"structural_edits_unavailable": map[string]any{"type": "boolean", "description": "True only for an allowed Sheet whose installed GridCraft profile cannot offer agents new worksheets or charts. Absence does not imply support."},
+
+		"created_by_agent": map[string]any{"type": "boolean", "description": "This chat's agent created the document here. It may change it in every later message of the chat while edits_on; its owner turns that off and on with PUT."},
+		"edits_on":         map[string]any{"type": "boolean", "description": "Only with created_by_agent: whether the agent's edits are on."},
 	}, "allowed", "max_sheets", "default_allowed")
+	schemas["NativeCraftAgentEditsRequest"] = obj(map[string]any{
+		"chat_id": map[string]any{"type": "string", "description": "The caller's own private chat in which the agent created the document."},
+		"allowed": boolean(),
+	}, "chat_id", "allowed")
+	schemas["NativeCraftAgentEdits"] = obj(map[string]any{
+		"created_by_agent": boolean(),
+		"edits_on":         boolean(),
+	}, "created_by_agent", "edits_on")
 	schemas["ChatArtifactReference"] = obj(map[string]any{
 		"message_id":  str(),
 		"page_id":     str(),
@@ -137,6 +148,7 @@ func craftNativeSchemaCatalog() (map[string]DomainSchema, map[string]any) {
 	access := routes["GET "+prefix+"/agent-access"]
 	access.Parameters = []map[string]any{{"name": "chat_id", "in": "query", "required": true, "schema": map[string]any{"type": "string"}, "description": "The caller's own private chat the Sheet would be attached in."}}
 	routes["GET "+prefix+"/agent-access"] = access
+	add("PUT", "/agent-access", "NativeCraftAgentEditsRequest", "NativeCraftAgentEdits", "200", false)
 	add("GET", "/preview", "", "NativeCraftPreview", "200", false)
 	add("POST", "/document/share", "NativeCraftShareRequest", "NativeCraftShareReceipt", "200", true)
 	add("POST", "/sessions", "NativeCraftSessionRequest", "NativeCraftSession", "201", false)

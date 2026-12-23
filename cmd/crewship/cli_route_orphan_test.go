@@ -202,6 +202,17 @@ var browserOrInboundNoCLI = map[string]string{
 
 	// Public share-link surface — no Crewship account, no bearer token; the
 	// visitor is a browser holding (at most) the page's own unlock password.
+	"POST /api/v1/client/{}/open":         "client link: browser visitor, no account, no CLI credential to present",
+	"POST /api/v1/client/{}/close":        "client link: browser visitor, no account, no CLI credential to present",
+	"GET /api/v1/client/{}/app":           "client link: browser visitor, no account, no CLI credential to present",
+	"GET /api/v1/client/{}/data":          "client link: browser visitor, no account, no CLI credential to present",
+	"GET /api/v1/client/{}/files/{}":      "client link: browser visitor, no account, no CLI credential to present",
+	"GET /api/v1/client/{}/forms/{}":      "client link: browser visitor, no account, no CLI credential to present",
+	"PUT /api/v1/client/{}/forms/{}":      "client link: browser visitor, no account, no CLI credential to present",
+	"POST /api/v1/client/{}/forms/{}":     "client link: browser visitor, no account, no CLI credential to present",
+	"GET /api/v1/client/{}/messages":      "client link: browser visitor, no account, no CLI credential to present",
+	"POST /api/v1/client/{}/messages":     "client link: browser visitor, no account, no CLI credential to present",
+	"POST /api/v1/client/links":           "client link: browser visitor, no account, no CLI credential to present",
 	"GET /api/v1/public/pages/{}":         "public page share link: browser visitor, no account, no CLI credential to present",
 	"POST /api/v1/public/pages/{}/unlock": "public page unlock: browser visitor supplying the page's own password, not a CLI session",
 }

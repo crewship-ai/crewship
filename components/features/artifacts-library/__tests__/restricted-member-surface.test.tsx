@@ -64,6 +64,9 @@ vi.mock("@/lib/mooring/native-read-loss", () => ({ verifyNativeReadLoss: readLos
 vi.mock("@/components/features/pages/native-craft-editor-host", () => ({ NativeCraftEditorHost: () => <p>EDITOR HOST MOUNTED</p> }))
 vi.mock("@/components/features/pages/native-craft-preview", () => ({ NativeCraftPreview: () => <p>EDITOR PREVIEW MOUNTED</p> }))
 
+// The names below stand for real IDs, which are never looked up as a short address.
+vi.mock("@/lib/pages/artifact-address", () => ({ mayBeAddress: () => false }))
+
 import PagesPage from "@/app/(dashboard)/pages/page"
 import CraftPage from "@/app/(dashboard)/pages/craft/editor/page"
 import PageDetailRoute from "@/app/(dashboard)/pages/[slug]/page"

@@ -1,0 +1,3 @@
+- **Demo samples for six lines of work.** `crewship seed` adds sets for jobs for a client, accounting, manufacturing, an agency, IT services and an online shop: Apps, Word documents, sheets, PDF files, drawings, designs, presentations and two document templates.
+- **One look.** All samples share the look of crewship.ai and show the Crewship logo. Apps can use it with the theme style `crewship`.
+- **The Crewship icon on client pages.** The page of a client link shows it in the browser tab. The four logo files in `public/brand` no longer draw empty.

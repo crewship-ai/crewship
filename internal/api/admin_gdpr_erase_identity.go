@@ -221,6 +221,24 @@ var identitySteps = []identityStep{
 	{key: "chat_ask_followups_removed", deletes: true,
 		sql:  `DELETE FROM chat_ask_followups WHERE chat_id IN (SELECT id FROM chats WHERE workspace_id = ?) AND user_id = ?`,
 		args: []identityArg{argWorkspace, argSubject}},
+	// What the subject let agents add to their Apps, and the questions agents
+	// asked them for it. A permission lives on its owner's rights, so it goes
+	// with them; one the subject only withdrew keeps its owner.
+	{key: "artifact_content_requests_removed", deletes: true,
+		sql:  `DELETE FROM artifact_content_requests WHERE workspace_id = ? AND human_user_id = ?`,
+		args: []identityArg{argWorkspace, argSubject}},
+	{key: "artifact_content_consents_removed", deletes: true,
+		sql:  `DELETE FROM artifact_content_consents WHERE workspace_id = ? AND granted_by_user_id = ?`,
+		args: []identityArg{argWorkspace, argSubject}},
+	{key: "artifact_content_consents_anonymised",
+		sql:  `UPDATE artifact_content_consents SET ended_by_user_id = NULL WHERE workspace_id = ? AND ended_by_user_id = ?`,
+		args: []identityArg{argWorkspace, argSubject}},
+	// Whose message started which agent run, with the sign-in it came from.
+	// It lets that run act for the person and goes with the consents and
+	// mandates bound to it. What the run made stays, with its own attribution.
+	{key: "artifact_run_principals_removed", deletes: true,
+		sql:  `DELETE FROM artifact_run_principals WHERE workspace_id = ? AND human_user_id = ?`,
+		args: []identityArg{argWorkspace, argSubject}},
 	{key: "chat_rerun_requests_removed", deletes: true,
 		sql:  `DELETE FROM chat_rerun_requests WHERE chat_id IN (SELECT id FROM chats WHERE workspace_id = ?) AND user_id = ?`,
 		args: []identityArg{argWorkspace, argSubject}},

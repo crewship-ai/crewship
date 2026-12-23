@@ -133,7 +133,40 @@ class LicensePolicy(unittest.TestCase):
             # MPL alone is still not an allowed license.
             self.assertFalse(build.license_allowed('MPL-2.0'))
 
+    def test_deckcraft_mpl_exceptions_are_pinned_and_stay_in_its_recipe(self):
+        entries = build.PREVIEW_LICENSES
+        self.assertEqual(sum(e[1]['name'].startswith('symphonia') for e in entries), 16)
+        self.assertEqual({(e[0], e[1]['license']) for e in entries}, {('deckcraft', 'MPL-2.0')})
+        crates = [e[1] for e in entries]
+        with tempfile.TemporaryDirectory() as d:
+            lock = Path(d) / 'Cargo.lock'
+            text = ''.join('[[package]]\n' + ''.join(f'{k} = {json.dumps(v)}\n' for k, v in e[2].items()) for e in entries)
+            lock.write_text(text)
+            notices = build.check_licenses(crates, 'deckcraft', lock, build.PREVIEW)
+            for _, crate, pin, folder, files in entries:
+                self.assertIn(b'Mozilla Public License', notices[f'{folder}/{files[0]}'])
+                source = notices[f'{folder}/SOURCE.md'].decode()
+                self.assertIn(f'https://crates.io/crates/{crate["name"]}/{crate["version"]}', source)
+                self.assertIn(pin['checksum'], source)
+            core = next(c for c in crates if c['name'] == 'symphonia-core')
+            self.assertEqual({n.split('/')[0] for n in build.check_licenses([core], 'deckcraft', lock, build.PREVIEW)}, {'symphonia-0.5.5'})
+            # Another application, recipe, version, license or crate still stops the build.
+            for app, crate, directory in [
+                    ('figcraft', core, build.PREVIEW), ('deckcraft', core, build.RECIPE), ('deckcraft', core, build.CANDIDATE),
+                    ('deckcraft', {**core, 'version': '0.5.6'}, build.PREVIEW),
+                    ('deckcraft', {'name': 'other', 'version': '1.0.0', 'license': 'MPL-2.0'}, build.PREVIEW),
+                    ('deckcraft', {'name': 'webpki-root-certs', 'version': '1.0.11', 'license': 'CDLA-Permissive-2.0'}, build.PREVIEW),
+                    ('deckcraft', {'name': 'libfuzzer-sys', 'version': '0.4.13', 'license': '(MIT OR Apache-2.0) AND NCSA'}, build.PREVIEW)]:
+                with self.subTest(app=app, crate=crate, directory=directory), self.assertRaises(ValueError):
+                    build.check_licenses([crate], app, lock, directory)
+            lock.write_text(text.replace(build.DECK_SYMPHONIA['symphonia-core'], '0' * 64))
+            with self.assertRaises(ValueError):
+                build.check_licenses([core], 'deckcraft', lock, build.PREVIEW)
+
     def test_every_exception_names_existing_notices(self):
+        for app, _, _, folder, files in build.PREVIEW_LICENSES:
+            for name in files:
+                self.assertTrue((build.PREVIEW / 'notices' / folder / name).is_file(), f'{app}: {folder}/{name}')
         for app, _, _, folder, files in build.LICENSE_EXCEPTIONS:
             for name in files:
                 self.assertTrue((build.RECIPE / 'notices' / folder / name).is_file(), f'{app}: {folder}/{name}')
@@ -363,6 +396,24 @@ class Qualification(unittest.TestCase):
             pins.assert_not_called()
             with self.assertRaises(ValueError):
                 build.build_candidate('/rust/bin', 'unknown')
+
+    def test_preview_stays_out_of_release_and_candidate(self):
+        with mock.patch.object(build, 'build_packages') as package:
+            build.build_preview('/rust/bin', 'deckcraft')
+            args = package.call_args.args
+            self.assertEqual(args[3], build.PREVIEW_OUTPUT / 'deckcraft')
+            self.assertEqual([c['application'] for c in args[4]['components']], ['deckcraft'])
+            self.assertEqual(args[5], build.PREVIEW)
+            with self.assertRaises(ValueError):
+                build.build_preview('/rust/bin', 'pdfcraft')
+        preview = build.load_recipe(build.PREVIEW)
+        self.make_packages(preview)
+        with self.assertRaisesRegex(ValueError, 'known Craft applications'):
+            build.write_catalog(self.out, preview, self.manifests)
+        catalog = build.write_catalog(self.out, preview, self.manifests, build.known_applications(build.PREVIEW))
+        self.assertTrue(catalog.startswith('deckcraft='))
+        for recipe in (build.load_recipe(), build.candidate_recipe()):
+            self.assertNotIn('deckcraft', [c['application'] for c in recipe['components']])
 
     def test_candidate_dependencies_remain_separate_from_release(self):
         with tempfile.TemporaryDirectory() as d:
