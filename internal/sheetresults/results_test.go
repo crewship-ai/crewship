@@ -348,7 +348,12 @@ func TestUncalculatedLargeWorkbook(t *testing.T) {
 	if err != nil || !test("Q4 & more", "B10000") || test("Q4 & more", "C10000") {
 		t.Fatal(err)
 	}
-	if took := time.Since(start); took > 20*time.Second {
+	limit := 20 * time.Second
+	if raceEnabled {
+		// The race detector makes this many times slower on a shared runner.
+		limit = 2 * time.Minute
+	}
+	if took := time.Since(start); took > limit {
 		t.Fatalf("took %s", took)
 	} else {
 		t.Log(took)
