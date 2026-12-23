@@ -1,7 +1,7 @@
 import type { NativeRefusedPart } from "@/lib/mooring/single-editor-save"
 
 /** What saving a Sheet from the editor keeps today. The editor offers more than its writer can store. */
-export const SHEET_SAVES_CELLS = "Saving here keeps what you type: values and formulas. Formatting, column widths, and new or renamed sheets and named ranges can't be saved yet."
+export const SHEET_SAVES_CELLS = "Saving here keeps what you type: values and formulas. Formatting the workbook already has stays as it is, but new formatting, column widths, and new or renamed sheets and named ranges can't be saved yet."
 
 /** The fields of a worksheet as the writer names them when it refuses their change. */
 const WORKSHEET_CHANGES: Record<string, string> = {

@@ -2224,13 +2224,15 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
  const refusedChange=fidelityLoss?refusedChangeText(fidelityLoss,arrayNote):''
  // Said once: in the question before the first edit, or, when there is nothing else to ask, beside the open editor.
  const [savesNote,setSavesNote]=React.useState(false),savesSeen=SHEET_SAVES_SEEN+humanId
+ const savesRead=React.useCallback(()=>{setSavesNote(false);try{globalThis.localStorage?.setItem(savesSeen,'1')}catch{/* shown again next time */}},[savesSeen])
  const sheetEditing=Boolean(openedFile)&&ownsEditor&&!connectionRetired
  React.useEffect(()=>{
   if(!sheetEditing){setSavesNote(false);return}
-  if(fidelity.current.accepted)return
-  try{if(globalThis.localStorage?.getItem(savesSeen))return;globalThis.localStorage?.setItem(savesSeen,'1')}catch{/* shown again next time */}
+  // The question before the first edit said it, and the person went on to edit.
+  if(fidelity.current.accepted){savesRead();return}
+  try{if(globalThis.localStorage?.getItem(savesSeen))return}catch{/* shown again next time */}
   setSavesNote(true)
- },[sheetEditing,savesSeen])
+ },[sheetEditing,savesSeen,savesRead])
  const [keepsOpen,setKeepsOpen]=React.useState(false)
  const keeps=!realtimeSheet&&openedFile&&readVerified&&!connectionRetired&&!fidelityAsk&&sheetNotes.length>0?sheetNotes:null
  // One dot and one sentence: what fails wins over what is proposed or recovered, and that over who edits.
@@ -2273,7 +2275,7 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
  ]
  const statusBar=<CraftStatusBar tone={status.tone} text={status.text} note={<><SheetCalculationMark state={calculation.state}/>{!placeLease&&lease.note}{quotaNote&&<span>{quotaNote}</span>}</>}
   actions={placeLease?[]:[...(newestDraft&&mayRestore?[{key:'restore',label:'Restore',variant:'outline' as const,hint:'Opens your unsaved changes in the editor and saves them.',onClick:()=>restoreDraft.current(newestDraft)}]:[]),...(reacquire?[{key:'reacquire',label:LEASE_LABELS.acquire,variant:'primary' as const,disabled:busy||resuming,hint:TAKE_OVER_HINT,onClick:()=>control.current('acquire',{})}]:[]),...lease.actions]}
-  info={savedValues?<p>{SAVED_VALUES_HINT}</p>:undefined} infoLabel={SAVED_VALUES} menu={placeLease?[]:menu} busy={busy} label={placeLease?'Document status':undefined}/>
+  info={openedFile?<>{savedValues&&<p>{SAVED_VALUES_HINT}</p>}<p>{SHEET_SAVES_CELLS}</p></>:undefined} infoLabel={savedValues?SAVED_VALUES:'What saving keeps'} menu={placeLease?[]:menu} busy={busy} label={placeLease?'Document status':undefined}/>
  // Who works on the Sheet now: the agent's current operation, else its run that was given this Sheet.
  const shownPresence=realtimeSheet?presenceNotice??(agentActive&&readVerified&&!connectionRetired?`${agentName?.trim()||'The agent'} is editing…`:undefined):undefined
  const bar=toolbar&&stateScope===identityKey&&enabled?createPortal(<TooltipProvider><div className="flex w-full min-w-0 flex-wrap items-center gap-1.5">
@@ -2287,6 +2289,7 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
     {realtimeSheet&&(realtimeDetail||agentNotice)&&<p className="px-2 py-1.5 text-xs text-muted-foreground">{realtimeDetail??agentNotice}</p>}
     {realtimeSheet&&openedFile&&sheetNotes.length>0&&<details className="px-2 py-1.5 text-xs"><summary>Workbook details</summary><ul>{sheetNotes.map(note=><li key={note.code}>{note.text}</li>)}</ul></details>}
     {savedValues&&<><HintTooltip hint={SAVED_VALUES_HINT} side="left"><p className="px-2 py-1.5 text-xs text-muted-foreground">{SAVED_VALUES_NOTE}</p></HintTooltip><DropdownMenuSeparator/></>}
+    {openedFile&&<details className="px-2 py-1.5 text-xs text-muted-foreground"><summary>What saving keeps</summary><p>{SHEET_SAVES_CELLS}</p></details>}
     {mayDownload&&<DropdownMenuItem disabled={downloadBlocked} onSelect={()=>downloadXlsx.current()}><span>{realtimeSheet?'Download Excel':`Download .${openedFile?.format??'xlsx'}`}{dirty&&<small className="block text-muted-foreground">Last saved version, without unsaved changes</small>}</span></DropdownMenuItem>}
     {mayDownload&&openedFile&&<DropdownMenuItem disabled={exporting} onSelect={()=>downloadXlsx.current('1')}>{realtimeSheet?'Download original':'Download original (version 1)'}</DropdownMenuItem>}
     {historyInSheetPanel?<DropdownMenuItem disabled={!historyReady} onSelect={()=>setSheetHistoryOpen(true)}>Version history</DropdownMenuItem>:historyHref&&<DropdownMenuItem asChild><a href={historyHref} target="_blank" rel="noopener noreferrer">Version history</a></DropdownMenuItem>}
@@ -2298,7 +2301,7 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
  return <section className={editorHidden?'flex flex-col':'flex h-full min-h-[600px] flex-col'} aria-label={applicationId==='gridcraft'?'GridCraft workbook':'WordCraft document'}>
   {bar}
   {/* The frame keeps the lock controls in its status popover; the route and the chat's Files get them in the one status bar. */}
-  {placeLease&&!compact&&!realtimeSheet&&placeLease(<><NativeCraftLeaseBar variant="popover" editElsewhere view={view} self={humanId} mayEdit={mayEditLease} pending={busy} requested={leaseRequested} onAction={(action,body)=>control.current(action,body)} onStopAgent={()=>stopAgent.current()}/>{savedValues&&<p className="text-xs text-muted-foreground">{SAVED_VALUES_HINT}</p>}</>,leaseEdit,menu)}
+  {placeLease&&!compact&&!realtimeSheet&&placeLease(<><NativeCraftLeaseBar variant="popover" editElsewhere view={view} self={humanId} mayEdit={mayEditLease} pending={busy} requested={leaseRequested} onAction={(action,body)=>control.current(action,body)} onStopAgent={()=>stopAgent.current()}/>{savedValues&&<p className="text-xs text-muted-foreground">{SAVED_VALUES_HINT}</p>}{openedFile&&<p className="text-xs text-muted-foreground">{SHEET_SAVES_CELLS}</p>}</>,leaseEdit,menu)}
   {/* The frame's header says who edits and holds the menu, so there the row is drawn only for what the header cannot say: something was not saved. */}
   {!compact&&!realtimeSheet&&!browserUnsupported&&(!placeLease||status.tone==='error'||quotaNote)&&statusBar}
   <NativeCraftAgentTaskStatus workspaceId={workspaceId} pageId={pageId} humanId={humanId} enabled={readVerified&&!retainedBuffer&&view.can_edit===true&&!connectionRetired} workId={agentWork}/>
@@ -2307,7 +2310,7 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
   {largeOpen&&!connectionRetired&&<p aria-live="polite" className="px-3 py-2 text-sm text-muted-foreground">Opening a large {largeOpen}… this can take a few minutes.</p>}
   {exportNote&&(exportNote.alert?<p role="alert" className="px-3 py-2">{exportNote.text}</p>:<p aria-live="polite" className="px-3 py-2 text-sm text-muted-foreground">{exportNote.text}</p>)}
   <div role="status" className="sr-only" data-save-phase={saveTrace?.phase} data-save-reason={saveTrace?.reason} data-quota-used={quota?.usedBytes} data-quota-limit={quota?.limitBytes} data-quota-level={quota?.level}>{(realtimeSheet||placeLease)&&offlineText?<span>{offlineText}</span>:<><span>{label}</span>{savedVersion&&<span> · version {savedVersion}</span>}</>}{(compact||realtimeSheet)&&quota&&(quota.level==='full'||quota.level==='critical'||quota.warning)&&<span className="ml-3 text-muted-foreground">{quota.level==='full'?'Version history is full':quota.level==='critical'?'Version history is almost full':'Version history is nearing its limit'}</span>}</div>
-  {savesNote&&sheetEditing&&!fidelityLoss&&<div role="note" data-craft-banner="sheet-saves" className="flex flex-wrap items-center gap-2 border-y px-3 py-2 text-sm"><p className="min-w-0 flex-1">{SHEET_SAVES_CELLS}</p><Button size="sm" variant="outline" onClick={()=>setSavesNote(false)}>Got it</Button></div>}
+  {savesNote&&sheetEditing&&!fidelityLoss&&<div role="note" data-craft-banner="sheet-saves" className="flex flex-wrap items-center gap-2 border-y px-3 py-2 text-sm"><p className="min-w-0 flex-1">{SHEET_SAVES_CELLS}</p><Button size="sm" variant="outline" onClick={savesRead}>Got it</Button></div>}
   {!realtimeSheet&&openedFile&&readVerified&&!connectionRetired&&fidelityAsk&&<div role="alertdialog" aria-labelledby="sheet-fidelity-title" aria-describedby="sheet-fidelity-body" className="space-y-2 border-y px-3 py-3">
    <p id="sheet-fidelity-title" className="font-medium">Before you edit this workbook</p>
    <div id="sheet-fidelity-body" className="space-y-2 text-sm">
