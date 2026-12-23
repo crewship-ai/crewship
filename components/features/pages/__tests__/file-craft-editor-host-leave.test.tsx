@@ -410,3 +410,19 @@ describe("changes typed during an automatic hand-over", () => {
     await waitFor(() => expect(frames()[0]).not.toBe(first))
   })
 })
+
+describe("opening a file without Edit", () => {
+  const show = () => render(<FileCraftEditorHost workspaceId="w" pageId="p" applicationId="cadcraft" />)
+
+  it("tells a person with Read to ask the owner for edit access", async () => {
+    m.client.read = vi.fn(async () => { throw new Error("native_private_read_refused") })
+    show()
+    expect(await screen.findByRole("alert")).toHaveTextContent("You need Edit access to open this CAD file. Ask the owner for edit access.")
+  })
+
+  it("keeps the general message for any other failure", async () => {
+    m.client.read = vi.fn(async () => { throw new Error("native_document_unavailable") })
+    show()
+    expect(await screen.findByRole("alert")).toHaveTextContent("The CAD document could not be opened.")
+  })
+})

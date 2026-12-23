@@ -159,7 +159,7 @@ export function CraftBody({ workspaceId, item, craft, onStatus, onAvailability, 
   return <div data-craft-body={kind} data-craft-reading={reading ? "" : undefined} className="flex min-h-0 flex-1 flex-col">
     {reading && <WordReader workspaceId={workspaceId} item={item} version={craft?.version} onNoText={onNoText} />}
     <ArtifactNativeEditor workspaceId={workspaceId} pageId={item.pageId!} onStatus={onStatus} onAvailability={onAvailability}
-      placeLease={placeLease} revision={revision} editorHidden={reading} fallback={fallback} historyPresence={<HistoryPresence onChange={setHistory} />} />
+      placeLease={placeLease} revision={revision} application={item.craftApp} editorHidden={reading} fallback={fallback} historyPresence={<HistoryPresence onChange={setHistory} />} />
     <CraftVersion version={craft?.ready ? craft.version : undefined} history={history} />
   </div>
 }

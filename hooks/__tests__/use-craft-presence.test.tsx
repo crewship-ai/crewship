@@ -3,7 +3,7 @@
 import { act, cleanup, render, renderHook, screen, waitFor } from "@testing-library/react"
 import { afterEach, expect, it, vi } from "vitest"
 import { DocsPresence } from "@/components/features/artifacts-library/kinds/docs/docs-presence"
-import { useCraftPresence } from "../use-craft-presence"
+import { presenceVersions, useCraftPresence } from "../use-craft-presence"
 
 const request = vi.hoisted(() => vi.fn())
 vi.mock("@/lib/api-fetch", () => ({ apiFetch: request, broadcastSessionExpired: vi.fn() }))
@@ -95,4 +95,10 @@ it.each([
     await pass(60_000)
     expect(hook.result.current.peers).toHaveLength(2)
   } finally { vi.useRealTimers() }
+})
+
+it("names the latest and the shared version only once the server named the latest", () => {
+  expect(presenceVersions("5/2")).toEqual({ latest: 5, shared: 2 })
+  expect(presenceVersions("5/")).toEqual({ latest: 5, shared: 0 })
+  for (const none of ["", "/2", "refused"]) expect(presenceVersions(none)).toBeNull()
 })

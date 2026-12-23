@@ -10,6 +10,12 @@ export interface CraftPresence {
   revision: string
 }
 
+/** The latest and the shared version a revision names (0: nothing shared); null until the server named them. */
+export function presenceVersions(revision: string): { latest: number; shared: number } | null {
+  const match = /^([1-9]\d*)\/(\d*)$/.exec(revision)
+  return match ? { latest: Number(match[1]), shared: Number(match[2]) } : null
+}
+
 const NOBODY: CraftPresence = { peers: [], revision: "" }
 /** The longest pause between attempts while the server cannot answer. */
 const LONGEST_PAUSE_MS = 60_000

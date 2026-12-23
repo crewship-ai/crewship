@@ -6,6 +6,7 @@ import { StatusPill } from "@/components/ui/status-pill"
 import type { LibraryItem } from "../library-items"
 import { ACCESS_LEVELS_DESC, accessSubjects, accessVia, alsoVia, LEVEL_TONE, lockedReason } from "./access-reason"
 import { ACCESS_LEVEL_LABEL, ACCESS_LEVEL_MEANING, entryKey, SharingError, sharingMessage, useAccess, useSharingHuman } from "./sharing-api"
+import { unopenedNote } from "./craft-readers"
 import { shownLabel } from "./share-controls"
 
 export interface AccessTabProps {
@@ -47,9 +48,10 @@ export function AccessTab({ workspaceId, item, onShare }: AccessTabProps) {
         <ul className="flex flex-col divide-y">
           {entries.map(({ entry, also }, index) => {
             const locked = lockedReason(entry, item.ownedByMe === true)
+            const unopened = unopenedNote(item, { entry, also })
             return <li key={`${entryKey(entry)}:${index}`} className="flex items-baseline gap-2 py-1.5">
               <span className="min-w-0 flex-1 truncate text-xs">{shownLabel(entry, humanId)}</span>
-              <span className="shrink-0 text-micro text-muted-foreground">{accessVia(entry)}{entry.via === "folder" && locked ? ` · ${locked}` : ""}{also.length > 0 && <span className="block text-right">{alsoVia(also)}</span>}</span>
+              <span className="shrink-0 text-micro text-muted-foreground">{accessVia(entry)}{entry.via === "folder" && locked ? ` · ${locked}` : ""}{also.length > 0 && <span className="block text-right">{alsoVia(also)}</span>}{unopened && <span className="block text-right text-foreground">{unopened}</span>}</span>
             </li>
           })}
         </ul>

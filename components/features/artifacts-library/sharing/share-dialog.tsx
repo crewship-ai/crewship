@@ -15,6 +15,7 @@ import {
   ACCESS_LEVEL_LABEL, entryKey, SHARE_LEVEL_LABEL, SHARE_LEVEL_MEANING, useAccess, useSharingHuman, useSharingMutation,
   type AccessEntry, type AccessLevel, type ShareInput, type ShareLevel, sharingMessage } from "./sharing-api"
 import { shownLabel } from "./share-controls"
+import { editOnlyReason, opensOnlyWithEdit, publishedNote, unopenedNote } from "./craft-readers"
 import { useShareFiles } from "./share-files"
 import { ShareVersion, type ShareVersionState } from "./share-version"
 
@@ -28,10 +29,12 @@ export interface ShareDialogProps {
   onOpenChange: (open: boolean) => void
   /** An open project's versions: the dialog then also says which one readers see and can give them a newer one. */
   versions?: ShareVersionState
+  /** The latest version of an open Word or Sheet, so the dialog can say that readers see an older one. */
+  latest?: number
 }
 
 /** The kit's form surface (dialogs-through-kit guard): each change saves as it is made, so the footer only closes. */
-export function ShareDialog({ workspaceId, item: listed, open, onOpenChange, versions }: ShareDialogProps) {
+export function ShareDialog({ workspaceId, item: listed, open, onOpenChange, versions, latest }: ShareDialogProps) {
   // A new session or item starts a new form: nothing typed or read for the previous one carries over.
   const { humanId } = useSharingHuman()
   // The open project knows its shared version sooner than the library's list does.
@@ -39,6 +42,7 @@ export function ShareDialog({ workspaceId, item: listed, open, onOpenChange, ver
   const app = item.projectBacked && kindOf(item).kind === "app"
   // Slides and Designs are read in their shared version too.
   const pinned = item.projectBacked && !app && !versions
+  const published = publishedNote(item, latest)
   const close = () => onOpenChange(false)
   return <CreateSurface open={open} onOpenChange={onOpenChange} size="md" restoreOpenerFocus>
     <CreateSurfaceHeader icon={Share2} title={`Share “${item.name}”`} description="Choose who in this workspace can open it, and how." onClose={close} />
@@ -52,6 +56,7 @@ export function ShareDialog({ workspaceId, item: listed, open, onOpenChange, ver
         {item.sharedVersion ? `Readers see only the shared version (v${item.sharedVersion}).`
           : `No version is shared yet, so readers can’t open it. ${item.ownedByMe ? "Share one in Version history." : "Its owner must share one first."}`}
       </p>}
+      {open && published && <p data-share-published className="mb-3 text-xs text-muted-foreground">{published}</p>}
       {open && <ShareBody key={`${humanId ?? ""}:${workspaceId}:${item.slug}`} workspaceId={workspaceId} item={item} />}
     </CreateSurfaceBody>
     <CreateSurfaceFooter hint={null} lead={<p className="mr-auto text-micro text-muted-foreground-soft">{app ? "Workspace only. A link alone doesn’t grant access." : "Only people in this workspace. No public links."}</p>} onCancel={close} cancelLabel="Done" />
@@ -65,7 +70,10 @@ function ShareBody({ workspaceId, item }: { workspaceId: string; item: LibraryIt
   const { people } = useIssuePeople(workspaceId)
   const access = useAccess(workspaceId, item)
   const [subject, setSubject] = useState("")
-  const [level, setLevel] = useState<ShareLevel>("read")
+  const [level, setLevel] = useState<ShareLevel>(opensOnlyWithEdit(item) ? "write" : "read")
+  // Levels that would not open the artifact are not offered; one given earlier stays on its row.
+  const offered = (held?: AccessLevel) => LEVELS_DESC.filter(l => !opensOnlyWithEdit(item) || l === "write" || l === held)
+  const editOnly = editOnlyReason(item)
   const add = useSharingMutation<ShareInput, void>(workspaceId, (api, input) => api.share(item, input), item.slug)
   const change = useSharingMutation<RowChange, void>(workspaceId, (api, { entry, level }) => level
     ? api.share(item, { subjectType: entry.subjectType, subjectId: entry.subjectId, label: entry.label, level })
@@ -95,11 +103,12 @@ function ShareBody({ workspaceId, item }: { workspaceId: string; item: LibraryIt
           {people.filter(p => p.id !== humanId).map(p => <option key={p.id} value={`user:${p.id}`}>{p.name}</option>)}
         </select>
         <select aria-label="Level" className={SELECT} value={level} disabled={add.isPending} onChange={e => setLevel(e.target.value as ShareLevel)}>
-          {LEVELS_DESC.map(l => <option key={l} value={l}>{SHARE_LEVEL_LABEL[l]}</option>)}
+          {offered().map(l => <option key={l} value={l}>{SHARE_LEVEL_LABEL[l]}</option>)}
         </select>
         <Button type="submit" size="sm" className="h-8 text-xs" disabled={!subject || add.isPending || !files.ready}>{add.isPending ? "Sharing…" : "Share"}</Button>
       </div>
       <p className="text-micro text-muted-foreground">{SHARE_LEVEL_LABEL[level]}: {SHARE_LEVEL_MEANING[level]}</p>
+      {editOnly && <p className="text-micro text-muted-foreground">{editOnly}</p>}
       {files.notice}
       {add.error && <p role="alert" className="text-xs text-destructive">{sharingMessage(add.error)}</p>}
     </form>
@@ -114,7 +123,8 @@ function ShareBody({ workspaceId, item }: { workspaceId: string; item: LibraryIt
           {entries.map(({ entry, also, grant }, index) => {
             const key = entryKey(entry)
             const locked = lockedReason(entry, item.ownedByMe === true)
-            const rowLevels: readonly AccessLevel[] = entry.subjectType === "agent" ? AGENT_LEVELS_DESC : LEVELS_DESC
+            const rowLevels: readonly AccessLevel[] = entry.subjectType === "agent" ? AGENT_LEVELS_DESC : offered(entry.level)
+            const unopened = unopenedNote(item, { entry, also })
             const busy = busyKey === key
             const more = alsoVia(also)
             // A direct grant under a stronger way in: it changes nothing now, and can still be taken back.
@@ -124,6 +134,7 @@ function ShareBody({ workspaceId, item }: { workspaceId: string; item: LibraryIt
                 <p className="truncate text-xs font-medium">{shownLabel(entry, humanId)}</p>
                 <p className="text-micro text-muted-foreground">{accessVia(entry)}{locked && entry.via !== "owner" ? ` · ${locked}` : ""}</p>
                 {more && <p className="text-micro text-muted-foreground">{more}</p>}
+                {unopened && <p className="text-micro text-foreground">{unopened}</p>}
               </div>
               {locked ? <span title={locked} className="flex items-center gap-1.5">
                 <Lock aria-hidden className="size-3 text-muted-foreground" />

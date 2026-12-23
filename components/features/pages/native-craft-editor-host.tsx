@@ -2245,7 +2245,7 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
     {mayDownload&&<DropdownMenuItem disabled={downloadBlocked} onSelect={()=>downloadXlsx.current()}><span>{realtimeSheet?'Download Excel':`Download .${openedFile?.format??'xlsx'}`}{dirty&&<small className="block text-muted-foreground">Last saved version, without unsaved changes</small>}</span></DropdownMenuItem>}
     {mayDownload&&openedFile&&<DropdownMenuItem disabled={exporting} onSelect={()=>downloadXlsx.current('1')}>{realtimeSheet?'Download original':'Download original (version 1)'}</DropdownMenuItem>}
     {historyInSheetPanel?<DropdownMenuItem disabled={!historyReady} onSelect={()=>setSheetHistoryOpen(true)}>Version history</DropdownMenuItem>:historyHref&&<DropdownMenuItem asChild><a href={historyHref} target="_blank" rel="noopener noreferrer">Version history</a></DropdownMenuItem>}
-    {mayPublish&&<DropdownMenuItem disabled={busy} onSelect={()=>publishPreview.current()}><span>{realtimeSheet?'Share preview':'Publish preview'}{calculation.state?.confirmed&&<small className="block text-muted-foreground">Some totals may be wrong. Readers see a note.</small>}</span></DropdownMenuItem>}
+    {mayPublish&&<DropdownMenuItem disabled={busy} onSelect={()=>publishPreview.current()}><span>Publish preview{calculation.state?.confirmed&&<small className="block text-muted-foreground">Some totals may be wrong. Readers see a note.</small>}</span></DropdownMenuItem>}
    </DropdownMenuContent></DropdownMenu>
  </div></TooltipProvider>,toolbar):null
  if(stateScope!==identityKey)return <p role="status" className="p-6">Connecting…</p>

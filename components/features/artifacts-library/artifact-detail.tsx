@@ -23,7 +23,7 @@ import { FramePageEditor } from "./edit/frame-page-editor"
 import { LegacyDeckBody, LegacyWorkbookBody } from "./kinds/legacy/legacy-views"
 import type { NativeAvailability } from "./native-editor"
 import { DocsPresence } from "./kinds/docs/docs-presence"
-import { useCraftPresence } from "@/hooks/use-craft-presence"
+import { presenceVersions, useCraftPresence } from "@/hooks/use-craft-presence"
 import { CRAFT_LOCK_RULE, CraftBody, useCraftLeaseTarget } from "./kinds/craft/craft-body"
 import { ProjectKindView } from "./kinds/project-kind-view"
 import type { KindReport } from "./kinds/project-parts"
@@ -195,6 +195,9 @@ export function ArtifactDetail({ workspaceId, item, version, folders, onBack, fa
   const legacyWorkbook = item.kind === "sheet" && !item.native && Boolean(item.pageId)
   // A pinned address (a shared-version link) opens that version, not Latest.
   const target = useMemo(() => ({ slug: item.slug, tab: "preview" as const, ...(version === undefined ? {} : { version }) }), [item.slug, version])
+  // The open document's presence knows what was saved and published sooner than the library's list does.
+  const craftVersions = nativeEditor && item.kind !== "file" ? presenceVersions(craftPresence.revision) : null
+  const known = craftVersions ? { ...item, sharedVersion: craftVersions.shared || null } : item
   const { role } = useWorkspace()
   const userId = useSessionSafe()?.data?.user?.id ?? null
   const onShare = mayChangeAccess(item, role) ? () => setDialog("share") : undefined
@@ -271,9 +274,9 @@ export function ArtifactDetail({ workspaceId, item, version, folders, onBack, fa
     href={item.pageId ? `/artifacts/${encodeURIComponent(item.pageId)}` : undefined} onShare={onShare} presence={kindFrame?.presence ?? (docsPage ? docs?.presence : craftPresence.peers.length ? <DocsPresence peers={craftPresence.peers} /> : undefined)}
     statusActions={docsPage ? docs?.statusActions : nativeEditor ? craftLease.statusActions : undefined}
     statusFoot={docsPage && docs?.statusFoot ? docs.statusFoot : item.kind === "word" || item.kind === "sheet" ? CRAFT_LOCK_RULE : `${KINDS[resolved.kind].label}${item.sharedVersion ? ` · shared v${item.sharedVersion}` : ""}${item.ownerLabel ? ` · owned by ${item.ownerLabel}` : ""}`}
-    info={<ArtifactInfo workspaceId={workspaceId} item={item} onShare={onShare} />}>
+    info={<ArtifactInfo workspaceId={workspaceId} item={known} onShare={onShare} />}>
     {body}
-    {dialog === "share" && <ShareDialog workspaceId={workspaceId} item={kindFrame?.sharedVersion === undefined ? item : { ...item, sharedVersion: kindFrame.sharedVersion || null }} versions={kindFrame ? kindFrame.share : kindReport?.share} open onOpenChange={open => { if (!open) setDialog(null) }} />}
+    {dialog === "share" && <ShareDialog workspaceId={workspaceId} item={kindFrame?.sharedVersion === undefined ? known : { ...item, sharedVersion: kindFrame.sharedVersion || null }} versions={kindFrame ? kindFrame.share : kindReport?.share} latest={craftVersions?.latest} open onOpenChange={open => { if (!open) setDialog(null) }} />}
     {dialog === "move" && <MoveToFolderDialog workspaceId={workspaceId} item={item} folders={folders} open
       onOpenChange={open => { if (!open) setDialog(null) }} onDone={() => setDialog(null)} />}
   </ArtifactFrame>

@@ -1,5 +1,6 @@
 "use client"
 
+import { bulkReaders } from "./craft-readers"
 import { useEffect, useMemo, useRef } from "react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { apiFetch } from "@/lib/api-fetch"
@@ -477,12 +478,14 @@ export function httpSharingApi(workspaceId: string, guard?: RequestGuard, operat
           const level = request.level ?? "read"
           const entry: AccessEntry = { subjectType: type, subjectId: id, label: request.subjectLabel ?? (type === "workspace" ? EVERYONE : id), level, via: "grant" }
           const items = await each(request.items, async (item): Promise<BulkItemResult> => {
+            const { refusal, note } = bulkReaders(item, level)
+            if (refusal) return refuse(item.slug, refusal)
             try {
               if (request.dryRun) {
                 // The real access list is the dry run: a 403 is "you cannot share it", a stronger path is "already has it".
                 const held = (await access(item)).filter(e => entryKey(e) === entryKey(entry) && !e.inactive)
                 if (held.some(e => levelRank(e.level) >= levelRank(level))) return refuse(item.slug, "Already has this access")
-                return { slug: item.slug, ok: true, gains: [entry], loses: [] }
+                return { slug: item.slug, ok: true, gains: [entry], loses: [], ...(note ? { note } : {}) }
               }
               if (!reviewed.has(item.slug)) return needsPreview(item.slug)
               await put(item.slug, type, id, level)
@@ -647,10 +650,12 @@ export function mockSharingApi(workspaceId: string): SharingApi {
           case "share": {
             if (!owned) return refuse("Only its owner can share it")
             const entry: AccessEntry = { subjectType: request.subjectType ?? "workspace", subjectId: request.subjectId ?? "", label: request.subjectLabel ?? EVERYONE, level: request.level ?? "read", via: "grant" }
+            const { refusal, note } = bulkReaders(item, request.level ?? "read")
+            if (refusal) return refuse(refusal)
             const before = effective(item)
             const held = before.find(e => entryKey(e) === entryKey(entry))
             if (held && levelRank(held.level) >= levelRank(entry.level)) return refuse("Already has this access")
-            return { slug: item.slug, ok: true, gains: [entry], loses: [] }
+            return { slug: item.slug, ok: true, gains: [entry], loses: [], ...(note ? { note } : {}) }
           }
         }
       })

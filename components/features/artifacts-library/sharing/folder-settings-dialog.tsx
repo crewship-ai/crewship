@@ -143,6 +143,7 @@ function SettingsForm({ workspaceId, folder, initial, capabilities, onClose }: {
       </div>
       {peopleError && <p role="status" className="text-muted-foreground">People could not be read; Everyone is still available.</p>}
       {!levels.includes("comment") && <p className="text-muted-foreground">A folder shares Read or Edit. Give Comment on each artifact from Share.</p>}
+      <p className="text-muted-foreground">PDF, CAD and FigCraft files in the folder open only with Edit.</p>
     </section>
 
     {agents !== null && <section aria-labelledby="folder-crew-agents" className="flex flex-col gap-1.5">
