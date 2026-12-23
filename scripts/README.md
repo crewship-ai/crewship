@@ -127,6 +127,7 @@ name as proof that it never contacts a server.
 
 | Location | Requirements and effects |
 | --- | --- |
+| [ci/smoke-customer-image.sh](ci/smoke-customer-image.sh) | `bash scripts/ci/smoke-customer-image.sh IMAGE`, disposable GitHub-hosted Linux runner only: starts the image with the unmodified production Compose file and runs a Codex agent with a fake model through a shell command, a customer MCP server, an allowed and a refused address and a version 5 lock; `ci/customer_image_fixture.py` holds the fixtures |
 | [ci/native-runtime.py](ci/native-runtime.md) | Explicitly approved released native GHCR digest and reviewed AppArmor host required; runs the named restricted Codex race acceptance, verifies image/binary identity and removes run-labeled containers/volumes on timeout/cancellation; no paid provider |
 | [ci/managed-environments.py](ci/managed-environments.py) | Requires preloaded `alpine:3`, `postgres:16` and `redis:7` on an isolated GitHub-hosted Docker runner. Checks synthetic fixtures for both run and pass events. Uses no provider credentials or global cleanup |
 | [api-contract/](api-contract/README.md) | API contract/fuzz checks; use its isolation, authentication and pacing instructions |

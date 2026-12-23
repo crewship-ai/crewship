@@ -33,14 +33,15 @@ jobs:
   build:
     if: ${{ !inputs.registry_image }}
     name: PR Image Build
-    runs-on: ubuntu-latest
+    runs-on: ${{ inputs.platform == 'linux/arm64' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
     # release.yml's docker job gets 45 for a multi-arch (amd64+arm64) push
-    # under QEMU. This builds linux/amd64 only, natively, with no push and no
-    # signing — a PR wants a verdict quickly, and every failure class this
-    # guards against (#849/#886's missing COPY, a `pnpm prisma generate` or
-    # `pnpm build` break, the #1567 web/out gate) is architecture-independent,
-    # so the default stays amd64; dispatch can rehearse ARM before release.
-    timeout-minutes: 20
+    # under QEMU. This builds one platform natively, with no push and no
+    # signing. The build failures it guards against (#849/#886's missing COPY,
+    # a `pnpm prisma generate` or `pnpm build` break, the #1567 web/out gate)
+    # do not depend on the architecture, so an ordinary PR gets amd64 only.
+    # Running an agent does: the merge queue and main also run arm64, on a
+    # native runner because Codex and the crew build are too slow under QEMU.
+    timeout-minutes: 30
     env:
       PLATFORM: ${{ inputs.platform || 'linux/amd64' }}
     steps:
@@ -56,7 +57,7 @@ jobs:
             linux/arm64) scope=pr-image-build-arm64 ;;
             *) echo 'Unsupported image smoke platform' >&2; exit 1 ;;
           esac
-          # CI builds AMD64 on push. Only the manual rehearsal builds ARM64.
+          # Only AMD64 exports layers on push. ARM64 exports on manual dispatch.
           echo "scope=$scope" >> "$GITHUB_OUTPUT"
           case "$GITHUB_REF:$GITHUB_EVENT_NAME:$PLATFORM" in
             refs/heads/main:push:linux/amd64|refs/heads/main:workflow_dispatch:linux/arm64)
@@ -90,11 +91,6 @@ jobs:
              printf 'ok\n' > "$RUNNER_TEMP/buildkit-export"; then
             echo "cache_to=type=gha,mode=max,scope=$SCOPE" >> "$GITHUB_OUTPUT"
           fi
-
-      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1
-        if: inputs.platform == 'linux/arm64'
-        with:
-          platforms: arm64
 
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
@@ -163,6 +159,12 @@ jobs:
       - name: Exercise managed Codex through the server image and socket proxy
         if: env.PLATFORM == 'linux/amd64'
         run: bash scripts/ci/smoke-managed-image.sh
+
+      # Both architectures. After the managed check: production Compose uses
+      # fixed container and network names, so the two cannot overlap.
+      - name: Run a Codex agent in the image as customers start it
+        timeout-minutes: 12
+        run: bash scripts/ci/smoke-customer-image.sh crewship:pr-build
 
       - name: Save BuildKit export marker
         if: success() && steps.metadata.outputs.cache_to != '' && steps.build.outcome == 'success'

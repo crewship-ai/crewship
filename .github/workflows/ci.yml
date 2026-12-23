@@ -162,7 +162,15 @@ jobs:
   image:
     needs: [changes]
     if: needs.changes.outputs.code == 'true'
+    # A Codex agent runs in the built image. arm64 joins with the full plan:
+    # always in the merge queue and on main, on a PR only when `full` is true.
+    strategy:
+      fail-fast: false
+      matrix:
+        platform: ${{ fromJSON(needs.changes.outputs.full == 'true' && '["linux/amd64","linux/arm64"]' || '["linux/amd64"]') }}
     uses: ./.github/workflows/pr-image-build.yml
+    with:
+      platform: ${{ matrix.platform }}
 
   # ── PR-light matrix (#4752) ──
   # `full` is false only on a pull_request that does not change CI control,
