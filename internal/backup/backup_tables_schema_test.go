@@ -45,6 +45,8 @@ import (
 var workspaceTablesNotBundled = map[string]string{
 	"credential_file_cleanups":         "unfinished removals from this instance's running containers; the containers do not travel with a bundle",
 	"chat_memory_saves":                "the Undo record of a Remember-from-this-chat save; the saved lines ride the memory tree, and Undo starts fresh after a restore",
+	"sheet_calculation_confirmations":  "a person's decision to edit a Sheet that is not calculated; asked again after a restore",
+	"sheet_recalculations":             "whether a stored Sheet file has usable formula results; worked out again from that file, which rides the bundle",
 	"chat_start_requests":              "first-send idempotency keys protect a request in flight; a restored copy must not answer an old retry",
 	"artifact_storage_pages":           "derived Page-to-workspace accounting scope; rebuilt by triggers when payload rows are restored",
 	"artifact_storage_reservations":    "in-flight upload reservations expire within minutes and never survive a restore",
@@ -55,6 +57,7 @@ var workspaceTablesNotBundled = map[string]string{
 	"craft_agent_confirmations":        "ten-minute questions to the person about one agent call; never valid after a restore",
 	"craft_agent_message_documents":    "which document one chat message was about requires fresh admission after restore",
 	"craft_agent_consent_off":          "which document one chat message was about requires fresh admission after restore",
+	"agent_run_ends":                   "how long one run on this instance may last; no run survives a restore",
 	"agent_files":                      "initialize agent file access by attaching the Sheet on the destination",
 	"artifact_message_refs":            "checked chat references require fresh admission after restore; bundles must not replay them",
 	"artifact_project_run_consents":    "live original-run Page permissions cannot travel in a bundle",

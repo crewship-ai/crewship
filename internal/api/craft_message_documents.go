@@ -13,6 +13,7 @@ import (
 	"github.com/crewship-ai/crewship/internal/chataudience"
 	"github.com/crewship-ai/crewship/internal/craftapps"
 	"github.com/crewship-ai/crewship/internal/featureflags"
+	"github.com/crewship-ai/crewship/internal/runauthority"
 	"github.com/crewship-ai/crewship/internal/tsformat"
 )
 
@@ -29,7 +30,7 @@ import (
 
 // craftMessageDocumentSources are the sources a message document is recorded with.
 const (
-	craftMessageDocumentOpen  = "open_document"
+	craftMessageDocumentOpen  = runauthority.PageQuestionSource
 	craftMessageDocumentNamed = "named"
 )
 
@@ -67,7 +68,7 @@ func ownPrivateChatMessage(ctx context.Context, q pageAuthQueryer, receipt *chat
 // message admission after the message is stored. Anything that does not hold
 // (another chat, a page the person cannot read as a member, not a native
 // Craft document, the switch closed) records nothing and is not an error.
-func (h *PageHandler) RecordCraftMessageDocument(ctx context.Context, receipt *chataudience.Receipt, message, page, source string, version int64) error {
+func (h *PageHandler) RecordCraftMessageDocument(ctx context.Context, receipt *chataudience.Receipt, message, page, source string, _ int64) error {
 	if receipt == nil || message == "" || !artifactRefID.MatchString(page) || (source != craftMessageDocumentOpen && source != craftMessageDocumentNamed) ||
 		InternalTokenWorkspaceFromContext(ctx) != "" || InternalTokenCrewFromContext(ctx) != "" {
 		return nil
@@ -90,13 +91,11 @@ func (h *PageHandler) RecordCraftMessageDocument(ctx context.Context, receipt *c
 	if ok, err := h.delegableRead(ctx, receipt.WorkspaceID, page, viewer); err != nil || !ok {
 		return err
 	}
-	var v any
-	if version > 0 {
-		v = version
-	}
-	if _, err = tx.ExecContext(ctx, `INSERT INTO craft_agent_message_documents(message_id,workspace_id,chat_id,human_user_id,page_id,source,version,created_at)
- VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(message_id,workspace_id) DO NOTHING`,
-		message, receipt.WorkspaceID, receipt.ChatID, receipt.UserID, page, source, v, tsformat.Format(time.Now().UTC())); err != nil {
+	// The version is not kept: this message reads the live document. Only a
+	// question names one version (pages_ask_in_chat.go).
+	if _, err = tx.ExecContext(ctx, `INSERT INTO craft_agent_message_documents(message_id,workspace_id,chat_id,human_user_id,page_id,source,created_at)
+ VALUES(?,?,?,?,?,?,?) ON CONFLICT(message_id,workspace_id) DO UPDATE SET version=NULL WHERE page_id=excluded.page_id AND source=excluded.source`,
+		message, receipt.WorkspaceID, receipt.ChatID, receipt.UserID, page, source, tsformat.Format(time.Now().UTC())); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -188,6 +187,24 @@ func messageCraftDocument(ctx context.Context, q pageAuthQueryer, agents *crafta
 		return "", false
 	}
 	return page, true
+}
+
+// craftQuestionVersion refuses a run whose message asks about one version of
+// the document (pages_ask_in_chat.go) once that is no longer the current one:
+// the Craft tools read only the current document.
+func craftQuestionVersion(ctx context.Context, q pageAuthQueryer, a *artifactRunAuthority, page string) error {
+	_, version, err := messageAsksAbout(ctx, q, a.WorkspaceID, a.ChatID, a.HumanUserID, a.MessageID, page)
+	if err != nil || version == 0 {
+		return err
+	}
+	var latest int64
+	if err = q.QueryRowContext(ctx, `SELECT latest_version FROM artifact_version_heads WHERE workspace_id=? AND page_id=?`, a.WorkspaceID, page).Scan(&latest); err != nil {
+		return err
+	}
+	if latest != version {
+		return craftNativeChatRefusal{CraftSheetReasonQuestionVersion}
+	}
+	return nil
 }
 
 // messageHasCraftDocument is messageCraftDocument for the run start: the

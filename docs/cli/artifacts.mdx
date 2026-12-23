@@ -410,7 +410,7 @@ Publishing the version already published is a no-op. A non-owner gets `403`.
 Pin the Library's published version into project `<slug>`, or update the pin
 to a newer publication. You need Edit on the project, and you must be able to
 read the published version through your own access: the owner reads any
-version, an editor of the Library only its latest version, everyone else only
+version, an editor of the Library its latest or shared version, everyone else only
 its shared version. The workspace owner and admin read path does **not** count:
 an administrator can read a private Library (with an audit record), but cannot
 turn that read into a copy. Agent runs cannot pin.
@@ -717,7 +717,7 @@ A deck is an
 ordinary artifact version that follows a closed Slides profile. Content
 outside the profile returns `422 artifact_slides_unsupported`. Both commands
 need an exact `--version` (at most 9007199254740991); owners can read any
-retained version, Edit grants the latest version, and readers only the shared
+retained version, Edit grants the latest and the shared version, and readers only the shared
 version.
 
 This manifest creates a two-slide deck with every supported element:

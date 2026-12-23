@@ -8,14 +8,12 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { afterEach, beforeEach, expect, it, vi } from "vitest"
 import { setArtifactDraftStore } from "@/lib/artifact-drafts"
-const state = vi.hoisted(() => ({ user: "owner", token: "", save: vi.fn(), comment: vi.fn(), dispatch: vi.fn(), data: { page_id:"demo", can_write: true, can_comment: false, can_share: true, can_restore: true, can_send_to_agent: true, latest_version: 2, shared_version: 1, manifest: { version: 2, entrypoint: "index.html", files: [{ path: "index.html", content: "<h1>Hello</h1>", media_type: "text/html" }, { path: "details.html", content: "<h1>Details</h1>", media_type: "text/html" }] }, versions: [{ version: 2 }, { version: 1 }], quota: { used_bytes: 10, limit_bytes: 100, warning: false }, comments: [] }, restore: vi.fn(), share: vi.fn() }))
+const state = vi.hoisted(() => ({ user: "owner", save: vi.fn(), comment: vi.fn(), dispatch: vi.fn(), data: { page_id:"demo", can_write: true, can_comment: false, can_share: true, can_restore: true, can_send_to_agent: true, latest_version: 2, shared_version: 1, manifest: { version: 2, entrypoint: "index.html", files: [{ path: "index.html", content: "<h1>Hello</h1>", media_type: "text/html" }, { path: "details.html", content: "<h1>Details</h1>", media_type: "text/html" }] }, versions: [{ version: 2 }, { version: 1 }], quota: { used_bytes: 10, limit_bytes: 100, warning: false }, comments: [] }, restore: vi.fn(), share: vi.fn() }))
 vi.mock("@/hooks/use-artifact-agent-dispatch", () => ({ useArtifactAgentDispatch: () => ({ dispatch: state.dispatch, ready: false }) }))
 vi.mock("@/hooks/use-auth", () => ({ useSessionSafe: () => ({ data: { user: { id: state.user } } }) }))
 vi.mock("@/hooks/use-artifact-project", () => ({ useArtifactProject: () => ({ query: { data: state.data }, restore: { mutate: state.restore }, share: { mutate: state.share }, comment: { mutate: state.comment }, save: { mutate: state.save } }) }))
-vi.mock("@/lib/pages/artifact-project-preview", async importOriginal => ({ ...await importOriginal<typeof import("@/lib/pages/artifact-project-preview")>(), artifactProjectDocument: vi.fn((_files: unknown, _path: string, token: string) => { state.token = token; return "safe document" }) }))
 vi.mock("@/components/features/chat/artifact-context/viewer/artifact-slides-preview", () => ({ ArtifactSlidesPreview: ({selectMode,onSelect}:{selectMode:boolean;onSelect:(value:{selector:string;quote:string})=>void}) => <div>Typed Page Slides<button disabled={!selectMode} onClick={() => onSelect({selector:"#typed",quote:"Typed heading"})}>Pick typed element</button></div> }))
 vi.mock("@/components/features/chat/artifact-context/viewer/artifact-dashboard-preview", () => ({ ArtifactDashboardPreview: ({selectMode,onSelect}:{selectMode:boolean;onSelect:(value:{selector:string;quote:string})=>void}) => <button disabled={!selectMode} onClick={() => onSelect({selector:"#typed",quote:"Typed heading"})}>Pick typed element</button> }))
-import { artifactProjectDocument } from "@/lib/pages/artifact-project-preview"
 import { INTERACTIVE_REQUEST } from "@/lib/pages/interactive-artifact"
 import { apiFetch } from "@/lib/api-fetch"
 vi.mock("@/lib/api-fetch", async original => ({ ...await original<typeof import("@/lib/api-fetch")>(), apiFetch: vi.fn() }))
@@ -46,7 +44,7 @@ it("switches screens, restores with the latest base and shares only the selected
  vi.mocked(apiFetch).mockImplementation(async () => Response.json({ manifest: { version: 1 }, attached_files: [{ path: "photos/team.jpg", sha256: "a".repeat(64), size: 2048, media_type: "image/jpeg", inline: true }] }))
  render(<QueryClientProvider client={new QueryClient()}><ArtifactProject workspaceId="w" slug="demo" /></QueryClientProvider>)
  fireEvent.click(screen.getByRole("button", { name: "details.html" }))
- expect(screen.getByTitle("Artifact preview")).toHaveAttribute("data-screen", "details.html")
+ expect(screen.getByRole("button", { name: "details.html" })).toHaveAttribute("data-variant", "secondary")
  fireEvent.change(screen.getByLabelText("Version"), { target: { value: "1" } })
  fireEvent.click(screen.getByRole("button", { name: "Restore version 1" }))
  expect(state.restore).toHaveBeenCalledWith({ version: 1, base_version: 2 }, expect.objectContaining({ onSuccess: expect.any(Function) }))
@@ -56,6 +54,22 @@ it("switches screens, restores with the latest base and shares only the selected
  expect(state.share).not.toHaveBeenCalled()
  fireEvent.click(screen.getByRole("button", { name: "Share v1" }))
  expect(state.share).toHaveBeenCalledWith({ version: 1, base_version: 2 })
+})
+it("previews an App exactly as it opens: its own body, photo and file link, with nothing of ours added", () => {
+ const previous = state.data
+ const file = (path: string, media_type: string) => ({ path, media_type, sha256: "a".repeat(64), size: 9, inline: true })
+ state.data = Object.assign({}, previous, { attached_files: [file("photos/team.jpg", "image/jpeg"), file("docs/plan.pdf", "application/pdf")], manifest: { ...previous.manifest, files: [
+  { path: "index.html", media_type: "text/html", content: '<body class="shop" style="margin:0"><h1 id="title">Shop</h1><img src="photos/team.jpg" alt="Team"><a href="docs/plan.pdf">Plan</a></body>' }] } })
+ try {
+  render(<ArtifactProject workspaceId="w" slug="demo" />)
+  const shown = new DOMParser().parseFromString(screen.getByTitle("Artifact preview").getAttribute("srcdoc")!, "text/html")
+  expect(shown.body).toHaveClass("shop")
+  expect(shown.body).toHaveAttribute("style", "margin:0")
+  expect(shown.querySelector("#title")).toHaveTextContent("Shop")
+  expect(shown.querySelector("style")).toBeNull()
+  // The attached-files bridge is there, so photos load and file links open. Its marks need a real browser (artifact-version-files.browser.test.ts).
+  expect(shown.documentElement.innerHTML).toContain("crewship-artifact-file-open")
+ } finally { state.data = previous }
 })
 it("keeps all write controls unavailable to a reader", async () => {
  state.data.can_write = false
@@ -89,7 +103,7 @@ it("retains 500 Unicode codepoints in a normalized selected quote sent to the ag
  fireEvent.click(screen.getByRole("button", { name: "Select an element" }))
  const frame = screen.getByTitle("Artifact preview") as HTMLIFrameElement
  const quote = "  \ufeffŽluťoučký\u0085  kůň\u00a0pěl\nďábelské\tódy  " + "🙂".repeat(520)
- fireEvent(window, new MessageEvent("message", { origin: "null", source: frame.contentWindow, data: { token: state.token, selector: "#artifact-unicode-quote", quote } }))
+ fireEvent(window, new MessageEvent("message", { origin: "null", source: frame.contentWindow, data: { type: "crewship-artifact-select", selector: "#artifact-unicode-quote", quote } }))
  await waitFor(()=>expect(screen.getByLabelText("Comment for agent")).not.toBeDisabled()); fireEvent.change(screen.getByLabelText("Comment for agent"), { target: { value: "Uprav nadpis" } })
  fireEvent.click(screen.getByRole("button", { name: "Send to agent" }))
  const expected = Array.from("\ufeffŽluťoučký kůň pěl ďábelské ódy " + "🙂".repeat(520)).slice(0,500).join("")
@@ -104,14 +118,13 @@ it.each([["slides", "typed"], [undefined, "unsupported"]] as const)("keeps the P
   render(<ArtifactProject workspaceId="w" slug="demo" />)
   expect(screen.getByText(mode === "typed" ? "Typed Page Slides" : "This Slides format is unsupported.")).toBeInTheDocument()
   expect(screen.queryByTitle("Artifact preview")).toBeNull()
-  expect(artifactProjectDocument).not.toHaveBeenCalled()
  } finally { state.data = previous; vi.unstubAllEnvs() }
 })
 
 function selectAnchor() {
  fireEvent.click(screen.getByRole("button", { name: "Select an element" }))
  const frame = screen.getByTitle("Artifact preview") as HTMLIFrameElement
- fireEvent(window, new MessageEvent("message", { origin: "null", source: frame.contentWindow, data: { token: state.token, selector: "#shared", quote: "Shared heading" } }))
+ fireEvent(window, new MessageEvent("message", { origin: "null", source: frame.contentWindow, data: { type: "crewship-artifact-select", selector: "#shared", quote: "Shared heading" } }))
 }
 function sharedCommenter() {
  state.data = { ...state.data, can_write: false, can_comment: true, manifest: { ...state.data.manifest, version: 1 }, versions: [{version: 1}] }

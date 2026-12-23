@@ -96,6 +96,10 @@ type artifactRunAuthority struct {
 	// Trigger and Source are copied from that record for the audit.
 	Unattended      bool
 	Trigger, Source string
+	// StartedBy is the person who started the routine of an Unattended run
+	// ("" for a webhook or a schedule). They did not act themselves, but the
+	// run reaches only what they may reach.
+	StartedBy string
 }
 type artifactRunKey struct{}
 

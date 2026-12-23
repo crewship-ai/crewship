@@ -679,6 +679,9 @@ type Orchestrator struct {
 	// agentLive refuses process creation for an agent that may no longer run
 	// (soft-deleted). Asked at the creation boundary of every run.
 	agentLive func(context.Context, string) error
+	// runEndRecorder keeps how long a run that is about to start may last
+	// (run_end.go).
+	runEndRecorder func(context.Context, RunEnd) error
 	// credentialLive drops a credential deleted or revoked after the run
 	// read it. Asked under the delivery hold (credential_delivery_guard.go).
 	credentialLive CredentialLiveness

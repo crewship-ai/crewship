@@ -110,7 +110,7 @@ func (h *PageHandler) ListVersions(w http.ResponseWriter, r *http.Request) {
 		replyInternalError(w, h.logger, "load page for versions", err)
 		return
 	}
-	if !rec.PrivateAudience && !h.mayEditSpec(r.Context(), wsID, user.ID, RoleFromContext(r.Context()), rec) {
+	if !rec.PrivateAudience && !h.mayReadWholeArtifact(r.Context(), wsID, user.ID, RoleFromContext(r.Context()), rec) {
 		h.refusePageAction(w, r, rec, "a version carries the page's whole arrangement, including panels sealed to you; "+
 			"only the page owner, a workspace admin, or a write grantee may read the history", "")
 		return
@@ -250,7 +250,7 @@ func (h *PageHandler) Rollback(w http.ResponseWriter, r *http.Request) {
 	// A rollback is an edit of the arrangement, so it is the `write` verb —
 	// the same gate PATCH runs (§7.1b rule 2).
 	if !h.mayEditSpec(r.Context(), wsID, user.ID, RoleFromContext(r.Context()), rec) {
-		h.refusePageAction(w, r, rec, "only the page owner, a workspace admin, or a write grantee may roll this page back", "")
+		h.refusePageAction(w, r, rec, pageRollbackRefusal, "")
 		return
 	}
 	if !workbookPageOwnerOnly(rec, user.ID) {
@@ -351,6 +351,11 @@ func (h *PageHandler) Rollback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	rules, ok := h.admitPageRules(w, r, wsID, rec, originalSpec, &doc, pageRuleSave{UserID: user.ID, Existing: true})
+	if !ok {
+		return
+	}
+
 	// The arrangement being replaced, read before anything is written.
 	beforeArrangement := pageArrangementFingerprint(current)
 
@@ -374,6 +379,10 @@ func (h *PageHandler) Rollback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer func() { _ = tx.Rollback() }()
+	if _, _, err := h.pageEditAuthority(r, tx, rec.ID, current, &doc); err != nil {
+		h.replyPageWriteRefused(w, r, tx, rec, err, pageRollbackRefusal)
+		return
+	}
 
 	result, err := tx.ExecContext(r.Context(),
 		`UPDATE pages SET name = ?, description = NULLIF(?, ''), spec_json = ?, updated_at = ? WHERE id = ? AND spec_json = ?`,
@@ -410,6 +419,10 @@ func (h *PageHandler) Rollback(w http.ResponseWriter, r *http.Request) {
 		replyInternalError(w, h.logger, "compile page rules for rollback", err)
 		return
 	}
+	if err := recordPageRules(r.Context(), tx, rec.ID, rules, now); err != nil {
+		replyInternalError(w, h.logger, "record page rule authors", err)
+		return
+	}
 
 	var seq int64
 	if err := tx.QueryRowContext(r.Context(),
@@ -429,6 +442,7 @@ func (h *PageHandler) Rollback(w http.ResponseWriter, r *http.Request) {
 		replyInternalError(w, h.logger, "commit page rollback", err)
 		return
 	}
+	rules.announceApprovals()
 
 	updated, err := h.loadPage(r.Context(), wsID, rec.Slug)
 	if err != nil {
@@ -440,6 +454,7 @@ func (h *PageHandler) Rollback(w http.ResponseWriter, r *http.Request) {
 		replyInternalError(w, h.logger, "reload rolled-back panels", err)
 		return
 	}
+	h.reportPageRulesOnHold(r.Context(), wsID, updated, rules, now)
 	h.refreshAutomations(r.Context())
 	// A rollback that restores a different panel list IS an arrangement change,
 	// and the fingerprint decides: rolling back to a version whose panels are
@@ -451,7 +466,7 @@ func (h *PageHandler) Rollback(w http.ResponseWriter, r *http.Request) {
 		map[string]any{"page_id": updated.ID, "slug": updated.Slug})
 
 	writeJSON(w, http.StatusOK, map[string]any{
-		"page":           h.pageDocument(producerAuthorizationContext(r), updated, panels, h.reviewViewer(r.Context(), wsID)),
+		"page":           h.withRulesOnHold(r, wsID, updated, h.pageDocument(producerAuthorizationContext(r), updated, panels, h.reviewViewer(r.Context(), wsID))),
 		"rolled_back_to": target,
 		"version":        seq,
 		// The panels a viewer is about to find dimmed, named — so the operator

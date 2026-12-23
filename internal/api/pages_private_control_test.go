@@ -36,15 +36,15 @@ func TestPrivatePageControlIntrinsicAuthority(t *testing.T) {
 				t.Errorf("private grant administration=%v want%v", got, tc.allowed)
 			}
 			for _, kind := range []string{"script", "webhook"} {
-				allowed, reason := h.mayProduce(ctx, workspace, tc.user, tc.role, rec, &panelRecord{PanelID: "fixture", ProducerKind: kind})
+				allowed, reason, _ := h.mayProduce(ctx, workspace, tc.user, tc.role, rec, &panelRecord{PanelID: "fixture", ProducerKind: kind})
 				if allowed != tc.allowed || (!allowed && reason == "") {
 					t.Errorf("private %s production=%v reason=%q want%v", kind, allowed, reason, tc.allowed)
 				}
 			}
-			// The editor boundary is unchanged. The read audience additionally
-			// admits every workspace OWNER/ADMIN (PRD §5, #4825), audited.
+			// Editing is narrower than custody: only the page's owner. The read
+			// audience admits every workspace OWNER/ADMIN (PRD §5, #4825), audited.
 			if privatePageCustodian(rec, &pageViewer{UserID: tc.user, Role: tc.role}) != tc.allowed ||
-				h.mayEditSpec(ctx, workspace, tc.user, tc.role, rec) != tc.allowed {
+				h.mayEditSpec(ctx, workspace, tc.user, tc.role, rec) != (tc.user == author) {
 				t.Error("private custodian/editor intrinsic boundary changed")
 			}
 			if !privatePageViewer(rec, &pageViewer{UserID: tc.user, Role: tc.role}) {
@@ -53,7 +53,7 @@ func TestPrivatePageControlIntrinsicAuthority(t *testing.T) {
 			// Stronger agent/routine producer identity is not bypassed even by
 			// custodians or OWNER; no explicit producer grant exists here.
 			for _, kind := range []string{"agent", "routine"} {
-				if allowed, _ := h.mayProduce(ctx, workspace, tc.user, tc.role, rec, &panelRecord{PanelID: "fixture", ProducerKind: kind}); allowed {
+				if allowed, _, _ := h.mayProduce(ctx, workspace, tc.user, tc.role, rec, &panelRecord{PanelID: "fixture", ProducerKind: kind}); allowed {
 					t.Errorf("%s producer identity bypassed", kind)
 				}
 			}
@@ -76,7 +76,7 @@ func TestPrivatePageControlLegacyProduceDoesNotElevate(t *testing.T) {
 		t.Fatalf("fixture must exercise an otherwise live legacy produce grant: %#v %v", grants, err)
 	}
 	for _, kind := range []string{"script", "webhook", "agent", "routine"} {
-		if allowed, reason := h.mayProduce(ctx, workspace, admin, "ADMIN", rec, &panelRecord{PanelID: "fixture", ProducerKind: kind}); allowed || reason == "" {
+		if allowed, reason, _ := h.mayProduce(ctx, workspace, admin, "ADMIN", rec, &panelRecord{PanelID: "fixture", ProducerKind: kind}); allowed || reason == "" {
 			t.Errorf("legacy grant elevated private %s producer: allowed=%v reason=%q", kind, allowed, reason)
 		}
 	}
@@ -85,7 +85,7 @@ func TestPrivatePageControlLegacyProduceDoesNotElevate(t *testing.T) {
 	public := *rec
 	public.PrivateAudience = false
 	for _, kind := range []string{"agent", "routine"} {
-		if allowed, reason := h.mayProduce(ctx, workspace, admin, "ADMIN", &public, &panelRecord{PanelID: "fixture", ProducerKind: kind}); !allowed {
+		if allowed, reason, _ := h.mayProduce(ctx, workspace, admin, "ADMIN", &public, &panelRecord{PanelID: "fixture", ProducerKind: kind}); !allowed {
 			t.Errorf("ordinary %s grant rejected: %s", kind, reason)
 		}
 	}
@@ -100,7 +100,7 @@ func TestPrivatePageControlPublicManagementUnchanged(t *testing.T) {
 		t.Fatal("ordinary ADMIN grant management changed")
 	}
 	for _, kind := range []string{"script", "webhook"} {
-		if allowed, reason := h.mayProduce(ctx, workspace, admin, "ADMIN", &public, &panelRecord{PanelID: "fixture", ProducerKind: kind}); !allowed {
+		if allowed, reason, _ := h.mayProduce(ctx, workspace, admin, "ADMIN", &public, &panelRecord{PanelID: "fixture", ProducerKind: kind}); !allowed {
 			t.Errorf("ordinary ADMIN %s production rejected: %s", kind, reason)
 		}
 	}

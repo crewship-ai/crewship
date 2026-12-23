@@ -67,8 +67,7 @@ func (h *PageHandler) PublicationHistory(w http.ResponseWriter, r *http.Request)
 		items = items[:50]
 		next = items[49].Version
 	}
-	user := UserFromContext(r.Context())
-	canPublish := user != nil && h.mayAdministerGrants(r.Context(), WorkspaceIDFromContext(r.Context()), user.ID, RoleFromContext(r.Context()), rec)
+	canPublish := h.requestMayPublishPage(r.Context(), rec)
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, 200, map[string]any{"publications": items, "publication_version": live, "published": published, "next_before": next, "can_publish": canPublish})
 }
@@ -106,6 +105,13 @@ func (h *PageHandler) UnpublishProject(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer tx.Rollback()
+	if ctx, live, err := h.pageEditAuthority(r, tx, rec.ID); err != nil {
+		h.replyPageWriteRefused(w, r, tx, rec, err, "Withdrawing an application requires Page ownership or workspace administration")
+		return
+	} else if !h.mayAdministerGrants(ctx, ws, user.ID, RoleFromContext(ctx), live) {
+		h.replyPageWriteRefused(w, r, tx, rec, errPageWriteRefused, "Withdrawing an application requires Page ownership or workspace administration")
+		return
+	}
 	res, err := tx.ExecContext(r.Context(), `UPDATE page_project_live SET published=0 WHERE page_id=? AND version=?`, rec.ID, req.Expected)
 	if err != nil {
 		replyInternalError(w, h.logger, "withdraw application", err)

@@ -89,7 +89,9 @@ func (m *craftNativeAgentManager) taskStatus(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	scope := mooring.EditLeaseScope{WorkspaceID: workspace, ArtifactID: page.ID}
-	if _, err = m.human.pageAuthority(ctx, tx, source, scope, true); err != nil {
+	// Watching one's own task is a read; starting and stopping it stay writes.
+	var proof craftNativeProof
+	if proof, err = m.human.pageAuthority(ctx, tx, source, scope, false); err != nil || !proof.privateRead {
 		replyError(w, 403, "native task status denied")
 		return
 	}
@@ -137,12 +139,15 @@ func (m *craftNativeAgentManager) taskStatus(w http.ResponseWriter, r *http.Requ
 	result.RunID = e.attempt.runID
 	result.GrantClosed = e.closed
 	m.mu.Unlock()
-	if _, err = m.human.pageAuthority(ctx, tx, source, scope, true); err != nil {
+	if proof, err = m.human.pageAuthority(ctx, tx, source, scope, false); err != nil || !proof.privateRead {
 		replyError(w, 403, "native task status denied")
 		return
 	}
 	if err = tx.Commit(); err != nil {
 		craftNativeDocumentError(w, err)
+		return
+	}
+	if !m.human.pages.auditNativeDocumentRead(w, r, proof.record, 0) {
 		return
 	}
 	writeJSON(w, 200, result)

@@ -144,6 +144,7 @@ export function NativeCraftVersionHistory({ load, loadVersion, Preview, scope, r
             <span className="grid min-w-0 flex-1">
               <b className="font-medium">{plainEntry(version)}</b>
               <small className="text-xs text-muted-foreground">{when(version.createdAt)}</small>
+              {version.calculationWarning && <small className="block text-xs text-warn">{version.calculationWarning}</small>}
             </span>
             <span className="shrink-0 font-mono text-xs text-muted-foreground">v{version.version}</span>
             {version.current && <StatusPill tone="blue" label="Latest" />}
@@ -151,6 +152,7 @@ export function NativeCraftVersionHistory({ load, loadVersion, Preview, scope, r
             <b>Version {version.version}</b>
             {version.current && <span className="ml-2 rounded border px-1 text-xs">current</span>}
             <span className="block text-muted-foreground">{when(version.createdAt)} · {author(version)}{version.restoredFrom ? ` · restored from version ${version.restoredFrom}` : ""}</span>
+            {version.calculationWarning && <small className="block text-xs text-warn">{version.calculationWarning}</small>}
           </span>}
           {loadVersion && <Button type="button" size="sm" variant="ghost" aria-label={`Preview of version ${version.version}`} aria-pressed={panel?.kind === "preview" && panel.version === version.version} onClick={event => show("preview", version.version, event)}>Preview</Button>}
           {loadVersion && version.format !== "native" && !version.current && <Button type="button" size="sm" variant="ghost" aria-label={`Compare version ${version.version} with the current one`} aria-pressed={panel?.kind === "compare" && panel.version === version.version} onClick={event => show("compare", version.version, event)}>Compare</Button>}

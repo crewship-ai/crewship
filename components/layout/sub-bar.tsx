@@ -232,7 +232,7 @@ export function SubBar<T extends string = string>({
     return (
       <>
         {createPortal(
-          <div className="flex min-w-0 flex-1 items-center gap-2" role="group" aria-label={ariaLabel} data-slot="sub-bar">
+          <div className="@container/bar flex min-w-0 flex-1 items-center gap-2" role="group" aria-label={ariaLabel} data-slot="sub-bar">
             {leading && <div className="flex shrink-0 items-center">{leading}</div>}
             {path && path.length > 0 ? (
               <Heading className="flex min-w-0 items-center gap-1.5 whitespace-nowrap text-sm" data-slot="sub-bar-path">

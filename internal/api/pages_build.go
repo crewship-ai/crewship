@@ -155,8 +155,22 @@ func (h *PageHandler) BuildProject(w http.ResponseWriter, r *http.Request) {
 	}
 	job := pageBuildRecord{ID: generateCUID(), SourceRevision: draft.Revision, SourceDigest: draft.Digest, State: "running", CreatedAt: tsformat.Format(time.Now())}
 	actorUser, _, actorJSON := projectAuthor(r)
-	if _, err := h.db.ExecContext(r.Context(), `INSERT INTO page_project_builds(id,page_id,source_revision,source_digest,state,requested_by,created_at,actor_json) VALUES(?,?,?,?,?,NULLIF(?,''),?,?)`, job.ID, rec.ID, job.SourceRevision, job.SourceDigest, job.State, actorUser, job.CreatedAt, actorJSON); err != nil {
+	tx, err := h.db.BeginTx(r.Context(), nil)
+	if err != nil {
+		replyInternalError(w, h.logger, "begin Page build", err)
+		return
+	}
+	defer tx.Rollback()
+	if _, _, err := h.pageEditAuthority(r, tx, rec.ID); err != nil {
+		h.replyPageWriteRefused(w, r, tx, rec, err, pageProjectRefusal)
+		return
+	}
+	if _, err := tx.ExecContext(r.Context(), `INSERT INTO page_project_builds(id,page_id,source_revision,source_digest,state,requested_by,created_at,actor_json) VALUES(?,?,?,?,?,NULLIF(?,''),?,?)`, job.ID, rec.ID, job.SourceRevision, job.SourceDigest, job.State, actorUser, job.CreatedAt, actorJSON); err != nil {
 		replyInternalError(w, h.logger, "create Page build", err)
+		return
+	}
+	if err := tx.Commit(); err != nil {
+		replyInternalError(w, h.logger, "commit Page build", err)
 		return
 	}
 	started = true

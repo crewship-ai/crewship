@@ -368,3 +368,48 @@ func TestCraftNativeVersionSaveRestoreReopenKeepsEveryVersion(t *testing.T) {
 		t.Fatalf("history after restore: %+v", list)
 	}
 }
+
+// An administrator who also holds Read or Comment is covered by it for the
+// shared version alone. The head, another version, the version list and the
+// proposals are read through the role, and audited; Edit covers them all.
+func TestCraftNativeAdminReadIsAuditedPerVersion(t *testing.T) {
+	for _, tc := range []struct {
+		level        string
+		shared, rest int
+	}{{"", 1, 1}, {"read", 0, 1}, {"comment", 0, 1}, {"write", 0, 0}} {
+		t.Run("grant "+tc.level, func(t *testing.T) {
+			f, h, d, _, _, _, _ := craftNativeDocumentsFixture(t)
+			craftNativeEnableVersionHistory(t, f.db, true)
+			mustExec(t, f.db, `UPDATE pages SET private_audience=0 WHERE id='native-page'`)
+			admin := craftNativeVersionsMember(t, f, "native-version-admin", "Admin Adam", "ADMIN", "")
+			if tc.level != "" {
+				mustExec(t, f.db, `INSERT INTO page_grants(page_id,subject_type,subject_id,level,granted_by_user_id) VALUES('native-page','user','native-version-admin',?,?)`, tc.level, f.userID)
+			}
+			token, _ := craftNativeIssued(t, h, admin)
+			audited := func(name string, want int, call func() *httptest.ResponseRecorder) {
+				t.Helper()
+				before := adminReadAudits(t, h.pages, auditActionWorkspaceAdminArtifactRead, "native-version-admin", "native-page")
+				if w := call(); w.Code != 200 {
+					t.Fatalf("%s: %d %s", name, w.Code, w.Body)
+				}
+				if n := adminReadAudits(t, h.pages, auditActionWorkspaceAdminArtifactRead, "native-version-admin", "native-page") - before; n != want {
+					t.Errorf("%s: %d audits, want %d", name, n, want)
+				}
+			}
+			version := func() *httptest.ResponseRecorder { return craftNativeVersionReadCall(d, admin, token, "1") }
+			mustExec(t, f.db, `UPDATE artifact_version_heads SET shared_version=0 WHERE page_id='native-page'`)
+			audited("version that is not shared", tc.rest, version)
+			mustExec(t, f.db, `UPDATE artifact_version_heads SET shared_version=1 WHERE page_id='native-page'`)
+			audited("shared version", tc.shared, version)
+			audited("version list", tc.rest, func() *httptest.ResponseRecorder { return craftNativeVersionsCall(d, admin, token) })
+			audited("proposals", tc.rest, func() *httptest.ResponseRecorder {
+				r := httptest.NewRequest("GET", "/", nil).WithContext(admin)
+				r.Header.Set("X-Craft-Session", token)
+				r.SetPathValue("slug", "native-page")
+				w := httptest.NewRecorder()
+				d.listProposals(w, r)
+				return w
+			})
+		})
+	}
+}

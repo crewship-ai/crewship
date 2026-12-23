@@ -11,7 +11,9 @@ import { Button } from "@/components/ui/button"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
 import { ShareVersionConfirm } from "@/components/features/artifacts-library/sharing/share-files"
 import { useArtifactProject, type ArtifactAnchor, type ArtifactProjectSave } from "@/hooks/use-artifact-project"
-import { artifactProjectDocument, artifactProjectQuote } from "@/lib/pages/artifact-project-preview"
+import { artifactProjectQuote } from "@/lib/pages/artifact-project-preview"
+import { ArtifactPreviewFrame } from "@/components/features/chat/artifact-context/viewer/artifact-preview-frame"
+import { screensOf } from "@/components/features/chat/artifact-context/viewer/element-select"
 import { parseInteractive } from "@/components/features/chat/artifact-context/projects/client"
 import { ArtifactInteractivePreview } from "@/components/features/chat/artifact-context/viewer/artifact-interactive-preview"
 import { missingInteractiveRuntime } from "@/lib/pages/interactive-artifact"
@@ -69,7 +71,6 @@ export function ArtifactProject({ workspaceId, slug, initialVersion, hosted }: {
   void writeArtifactDraft(draftKey,text).then(()=>setStorageError(false),()=>setStorageError(true))
  }
  const [storageError, setStorageError] = useState(false)
- const frame = useRef<HTMLIFrameElement>(null)
  const lastPage = useRef<{address:string;page?:string}>({address:""})
  const address = JSON.stringify([human,workspaceId,slug])
  if(lastPage.current.address!==address)lastPage.current={address}
@@ -148,12 +149,9 @@ export function ArtifactProject({ workspaceId, slug, initialVersion, hosted }: {
  const setSelecting = useCallback((value:boolean) => setSelection(previous => ({...(previous?.scope === selectionScope ? previous : {}),scope:selectionScope,selecting:value})), [selectionScope])
  const setAnchor = useCallback((value:ArtifactAnchor | undefined) => setSelection(previous => ({scope:selectionScope,selecting:previous?.scope === selectionScope && previous.selecting,anchor:value})), [selectionScope])
  useEffect(() => { setSelection(undefined) }, [selectionScope])
- const token = useMemo(() => [path, manifest?.version, selecting, typeof crypto !== "undefined" ? Array.from(crypto.getRandomValues(new Uint8Array(16)), value => value.toString(16).padStart(2, "0")).join("") : ""].join(":"), [path, manifest?.version, selecting])
  // Only the hosted Artifacts view uses the broker. Selection always uses inert markup.
  const runtime = hosted && !selecting ? parseInteractive(data?.interactive) : undefined
  const unavailable = hosted && !selecting && !runtime && manifest && !slidesMode ? missingInteractiveRuntime(manifest.files) : null
- const inert = !runtime && !unavailable && !slidesMode
- const source = useMemo(() => manifest && inert ? artifactProjectDocument(manifest.files, path, token, selecting) : "", [manifest, path, token, selecting, inert])
  useEffect(() => {
   if (!draftKey) { setDraftState(null); return }
   let live = true
@@ -230,17 +228,6 @@ export function ArtifactProject({ workspaceId, slug, initialVersion, hosted }: {
   })).catch(()=>{})
   return()=>{active=false}
  },[accessStatus,address,human,workspaceId,refusal,returned])
- useEffect(() => {
-  const receive = (event: MessageEvent) => {
-   if (event.origin !== "null" || event.source !== frame.current?.contentWindow || event.data?.token !== token || !manifest) return
-   if (typeof event.data.screen === "string" && manifest.files.some(file => file.path === event.data.screen && file.media_type === "text/html")) { setScreenPath(event.data.screen); setAnchor(undefined); return }
-   if (!selecting || !canComment || typeof event.data.selector !== "string" || event.data.selector.length > 2000 || typeof event.data.quote !== "string") return
-   setAnchor({ version: manifest.version, path, selector: event.data.selector, quote: artifactProjectQuote(event.data.quote) })
-   setSelecting(false)
-  }
-  window.addEventListener("message", receive)
-  return () => window.removeEventListener("message", receive)
- }, [token, manifest, path, selecting, canComment, setAnchor, setSelecting])
  // A query error immediately removes cached content, including after revocation.
  if (readDenied) return <p role="alert" className="p-6">Page read access was removed. The local draft has been deleted where this browser could reach it.</p>
  if (query.isError) return <section className="p-6"><p role="alert">{query.error.message}</p></section>
@@ -340,7 +327,10 @@ export function ArtifactProject({ workspaceId, slug, initialVersion, hosted }: {
      : manifest?.files.some(file => file.path === "dashboard.json")
      ? <ArtifactDashboardPreview workspaceId={workspaceId} pageId={data.page_id} codeVersion={manifest.version} files={manifest.files} path={path} title="Artifact preview" selectMode={selecting && canComment}
        className="min-h-72 flex-1" onSelect={selection => { if (!canComment || !selecting) return; setAnchor({ version: manifest.version, path, ...selection }); setSelecting(false) }} onNavigate={next => { setScreenPath(next); setAnchor(undefined) }} />
-     : <iframe ref={frame} key={`${manifest?.version}:${path}:${token}`} title="Artifact preview" data-screen={path} className="min-h-72 w-full flex-1 border-0 bg-white" sandbox="allow-scripts" referrerPolicy="no-referrer" srcDoc={source} />}
+     // The same frame the App itself opens in, so the preview here cannot look different.
+     : manifest && <div className="relative flex min-h-72 flex-1 flex-col"><ArtifactPreviewFrame key={manifest.version} title="Artifact preview" html={manifest.files.find(file => file.path === path)?.content ?? ""} files={manifest.files} screens={screensOf(manifest)} path={path}
+       versionFiles={{ workspaceId, slug: "@" + data.page_id, version: manifest.version, files: data.attached_files, onRefused: () => void query.refetch() }} selectMode={selecting && canComment} className="min-h-72 flex-1"
+       onSelect={({ selector, quote }) => { if (!canComment || !selecting) return; setAnchor({ version: manifest.version, path, selector, quote: artifactProjectQuote(quote) }); setSelecting(false) }} onNavigate={next => { setScreenPath(next); setAnchor(undefined) }} /></div>}
    </section>
    {/* On a phone the preview keeps the screen: Comments is one row under it
        that opens on a tap, or when an element has been picked (#5621). */}

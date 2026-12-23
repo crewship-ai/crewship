@@ -19,6 +19,7 @@ vi.mock("@/components/features/pages/native-craft-editor-host", () => ({
     <div data-testid="native-host" data-workspace={props.workspaceId} data-page={props.pageId} data-human={props.humanId} data-enabled={String(props.enabled)} />,
 }))
 vi.mock("@/components/features/pages/native-craft-preview", () => ({ NativeCraftPreview: () => <div data-testid="native-preview" /> }))
+vi.mock("@/components/features/pages/file-craft-editor-host", () => ({ FileCraftEditorHost: () => <div data-testid="file-host" /> }))
 vi.mock("../page-content", () => ({ ArtifactPageContent: () => <div data-testid="page-content" /> }))
 vi.mock("@/components/features/chat/artifact-context/projects/use-artifact-project-data", () => ({ useArtifactProjectsAvailable: () => false, useArtifactProjectSnapshot: () => ({ data: undefined, error: null }) }))
 vi.mock("@/hooks/use-auth", () => ({ useSessionSafe: () => ({ status: "authenticated", data: { user: { id: state.userId } } }) }))
@@ -161,4 +162,12 @@ it.each([
   // A Docs page asks the documents service, never the Craft availability.
   expect(state.fetch).not.toHaveBeenCalledWith(expect.stringContaining("/craft/availability"))
   expect(screen.queryByTestId("native-host")).toBeNull()
+})
+
+it.each([["PDF", "pdfcraft"], ["CAD", "cadcraft"], ["FigCraft", "figcraft"]])("tells a person with Comment on a %s file to ask for edit access", async (label, app) => {
+  state.availability = { enabled: false, can_edit: false, preview_enabled: true }
+  state.pages = [page({ artifact_kind: "file", native_craft_application: app, reach: ["grant:user"] })]
+  open()
+  expect(await screen.findByText(`You need Edit access to open this ${label} file. Ask the owner for edit access.`)).toBeInTheDocument()
+  expect(screen.queryByTestId("native-preview")).toBeNull()
 })

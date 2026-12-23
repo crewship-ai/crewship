@@ -1,6 +1,6 @@
 "use client"
 
-import { useEffect, useMemo, useRef, useState } from "react"
+import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react"
 import { ArrowDown, ArrowUp, ChevronDown, ChevronLeft, LayoutGrid, Plus, Search, Sparkles, Star, X } from "lucide-react"
 import { Popover, PopoverAnchor, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
 import { Button } from "@/components/ui/button"
@@ -8,8 +8,9 @@ import { SubBarPrimary } from "@/components/layout/sub-bar"
 import { useUserPreference } from "@/hooks/use-user-preference"
 import { cn } from "@/lib/utils"
 import { OFFERED_KINDS, KINDS, type ArtifactKind, type KindFamily } from "./kinds"
+import { KindArt } from "./kind-art"
 import { KindTile } from "./kind-tile"
-import { effectivePins, KIND_EDITOR, lastKind, matchesKind, movePin, PIN_MAX, pushRecent, togglePin, type PinResult } from "./new-artifact-prefs"
+import { effectivePins, KIND_EDITOR, lastKind, matchesKind, movePin, offeredKind, PIN_MAX, pushRecent, togglePin, type PinResult } from "./new-artifact-prefs"
 
 /** One creatable UI kind and the creation flow it opens (see CREATE_FLOW in library-home). */
 export interface NewEntry<Flow extends string = string> { kind: ArtifactKind; flow: Flow }
@@ -34,7 +35,7 @@ export function useNewArtifactPrefs(workspaceId: string, available: readonly Art
   const [dismissed, setDismissed] = useUserPreference<boolean>("artifacts.newGuideDismissed", false)
   const key = available.join(",")
   const pins = useMemo(() => effectivePins(storedPins, available), [storedPins, key]) // eslint-disable-line react-hooks/exhaustive-deps -- key stands for available
-  const recent = useMemo(() => (Array.isArray(storedRecent) ? storedRecent : []).filter(kind => (OFFERED_KINDS as readonly string[]).includes(kind)), [storedRecent])
+  const recent = useMemo(() => (Array.isArray(storedRecent) ? storedRecent : []).flatMap(kind => offeredKind(kind) ?? []).filter((kind, at, all) => all.indexOf(kind) === at), [storedRecent])
   return {
     pins,
     recent,
@@ -273,46 +274,52 @@ export function NewArtifactButton<Flow extends string>({ entries, prefs, onNew, 
   </Popover>
 }
 
+const GUIDE: readonly { family: KindFamily; title: string; text: string; kinds: readonly ArtifactKind[] }[] = [
+  { family: "Artifact", title: "Artifacts", text: "Pages your crew builds and keeps current.", kinds: ["app", "docs", "slides", "design"] },
+  { family: "Craft", title: "Craft", text: "Real files. Each opens in its own editor.", kinds: ["word", "sheet", "cad", "pdf", "fig"] },
+]
+
 /**
- * First-run guide on Home: what Artifacts and Craft are, with the kinds of
- * each. "Got it" hides it for this person; the New menu brings it back.
+ * First-run guide over the library: what Artifacts and Craft are, one drawing
+ * per kind; a kind shows only its items. A kind nobody has and this workspace
+ * cannot make is left out, so the guide promises nothing. "Got it" hides it
+ * for this person; the New menu brings it back.
  */
-export function NewArtifactGuide({ available, onNew, onBrowse, onDismiss, reasons }: {
+export function NewArtifactGuide({ counts, available, onPick, onDismiss }: {
+  /** How many items of each kind the library holds. */
+  counts: readonly (readonly [ArtifactKind, number])[]
+  /** The kinds this workspace can make. */
   available: readonly ArtifactKind[]
-  reasons?: NewArtifactReasons
-  onNew: (kind: ArtifactKind) => void
-  onBrowse: (family: KindFamily) => void
+  onPick: (kind: ArtifactKind) => void
   onDismiss: () => void
 }) {
-  const way = (family: KindFamily, title: string, text: string) => {
-    const kinds = OFFERED_KINDS.filter(kind => KINDS[kind].family === family)
-    return <div className="grid content-start gap-2 rounded-xl border bg-card p-3">
-      <div className="flex items-center gap-2"><b className="text-sm font-semibold">{title}</b>
-        <span className="ml-auto font-mono text-xs text-muted-foreground">{kinds.filter(kind => available.includes(kind)).length}/{kinds.length}</span></div>
-      <p className="text-xs text-muted-foreground">{text}</p>
-      <div className="flex flex-wrap gap-1.5">
-        {kinds.map(kind => {
-          const live = available.includes(kind)
-          return <button key={kind} type="button" aria-label={`Start ${KINDS[kind].label}`} disabled={!live} title={live ? `New ${KINDS[kind].label}` : reasons?.[kind] ?? UNAVAILABLE}
-            onClick={() => onNew(kind)} className="rounded-lg p-0.5 hover:ring-2 hover:ring-primary/25 disabled:cursor-default disabled:opacity-45 disabled:grayscale disabled:hover:ring-0 coarse:min-h-[44px]">
-            <KindTile kind={kind} />
-          </button>
-        })}
-      </div>
-      <div><Button type="button" variant="outline" size="sm" onClick={() => onBrowse(family)}>Browse</Button></div>
-    </div>
-  }
-  return <section aria-labelledby="new-guide-heading" className="grid gap-3 rounded-xl border bg-gradient-to-b from-primary/5 to-card p-4">
-    <div className="flex items-start gap-3">
+  const count = new Map(counts)
+  return <section aria-labelledby="new-guide-heading" className="@container rounded-xl border bg-card p-4">
+    <header className="mb-3.5 flex items-start gap-3">
       <div className="min-w-0 flex-1">
         <h2 id="new-guide-heading" className="text-base font-semibold">Two kinds of things live here</h2>
-        <p className="text-sm text-muted-foreground">Artifacts are live and versioned; agents build and update them. Craft files open in their own editor, one person at a time. Star the kinds you use in <b className="font-medium text-foreground">New artifact</b> and they come first.</p>
+        <p className="mt-0.5 text-sm text-muted-foreground">Agents and people work on both. Pick a kind to see only that.</p>
       </div>
-      <Button type="button" variant="ghost" size="sm" onClick={onDismiss}>Got it</Button>
-    </div>
-    <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,260px),1fr))] gap-2.5">
-      {way("Artifact", "Artifacts", "Docs, dashboards, slides, designs and apps. Live, versioned and shareable.")}
-      {way("Craft", "Craft", "Word, Sheet, PDF, CAD and FigCraft files, each in its own Craft editor, one person at a time. In Word and Sheet agents propose changes while you hold the lock.")}
+      <Button type="button" variant="ghost" size="sm" className="coarse:min-h-[44px]" onClick={onDismiss}>Got it</Button>
+    </header>
+    <div className="grid gap-3.5 @3xl:grid-cols-2">
+      {GUIDE.map(({ family, title, text, kinds }) => {
+        const shown = kinds.filter(kind => count.has(kind) || available.includes(kind))
+        return shown.length > 0 && <section key={family} aria-label={title} className="min-w-0 rounded-xl border bg-background p-3.5">
+          <h3 className="text-sm font-semibold">{title}</h3>
+          <p className="mt-0.5 text-sm text-muted-foreground">{text}</p>
+          <ul className="mt-3 grid grid-cols-3 gap-2 @xl:grid-cols-[repeat(var(--kinds),minmax(0,1fr))]" style={{ "--kinds": Math.max(shown.length, 4) } as CSSProperties}>
+            {shown.map(kind => <li key={kind} className="min-w-0">
+              <button type="button" aria-label={`Show ${KINDS[kind].plural}, ${count.get(kind) ?? 0}`} onClick={() => onPick(kind)}
+                className="block w-full overflow-hidden rounded-lg border bg-card text-left transition-colors hover:border-foreground/25 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary">
+                <KindArt kind={kind} className="aspect-[16/10]" />
+                <span className="flex items-baseline gap-2 px-2.5 py-2"><b className="min-w-0 flex-1 truncate text-xs font-semibold">{KINDS[kind].label}</b>
+                  <small className="text-xs tabular-nums text-muted-foreground">{count.get(kind) ?? 0}</small></span>
+              </button>
+            </li>)}
+          </ul>
+        </section>
+      })}
     </div>
   </section>
 }

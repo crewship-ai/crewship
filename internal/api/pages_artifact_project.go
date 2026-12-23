@@ -232,6 +232,13 @@ func (h *PageHandler) artifactProjectAuthority(r *http.Request, k artifacts.Vers
 			if h.checkArtifactProjectRunConsent(ctx, run, k.PageID) != nil {
 				return "", errArtifactProjectAccess
 			}
+			operation := "read"
+			if write {
+				operation = "write"
+			}
+			if err := h.recordConsentedRunAccess(ctx, tx, run, k.PageID, operation); err != nil {
+				return "", err
+			}
 			return "agent:" + run.AgentID + ":" + run.RunID, nil
 		}
 		agent, _ := pageGrantCallerIsAgent(request)
@@ -658,7 +665,8 @@ type artifactProjectReader struct {
 }
 
 // artifactProjectView decides which version the caller reads: the owner and an
-// administrator any, an editor the latest, everyone else the shared one. Every
+// administrator any, an editor the latest or the shared one, everyone else the
+// shared one. Every
 // read of a version's content goes through it. r must carry the request's audit
 // scope (ensureDesignAdminAuditRequest); selected 0 is the caller's default.
 func (h *PageHandler) artifactProjectView(r *http.Request, k artifacts.VersionKey, selected int64, out *artifactProjectReader) artifacts.VersionViewAuthorize {
@@ -671,7 +679,8 @@ func (h *PageHandler) artifactProjectView(r *http.Request, k artifacts.VersionKe
 		if u := unattendedRunFrom(ctx); u != nil {
 			// A run without a human (#5339) reads the shared version, or the
 			// latest when the owner gave its agent a write grant (it must
-			// publish against the latest). Never history, never provenance.
+			// publish against the latest) and, for a routine a person started,
+			// that person may edit it too. Never history, never provenance.
 			out.owner, out.adminRead, out.origin = false, false, nil
 			if e = tx.QueryRowContext(ctx, `SELECT name,slug FROM pages WHERE id=? AND workspace_id=?`, k.PageID, k.WorkspaceID).Scan(&out.name, &out.slug); e != nil {
 				return "", artifacts.VersionSelection{}, e
@@ -682,6 +691,11 @@ func (h *PageHandler) artifactProjectView(r *http.Request, k artifacts.VersionKe
 			}
 			if out.editor, e = h.unattendedOwnerWriteGrant(context.WithValue(ctx, pageAuthReaderKey{}, tx), u, rec); e != nil {
 				return "", artifacts.VersionSelection{}, e
+			}
+			if out.editor {
+				if out.editor, e = h.unattendedStarterMay(context.WithValue(ctx, pageAuthReaderKey{}, tx), u, rec, true); e != nil {
+					return "", artifacts.VersionSelection{}, e
+				}
 			}
 			out.canWrite = out.editor
 			if out.editor && selected != 0 {
@@ -769,11 +783,11 @@ func (h *PageHandler) artifactProjectView(r *http.Request, k artifacts.VersionKe
 			}
 		}
 		if out.editor && !out.adminRead && selected != 0 {
-			var latest int64
-			if e = tx.QueryRowContext(ctx, `SELECT latest_version FROM artifact_version_heads WHERE workspace_id=? AND page_id=?`, k.WorkspaceID, k.PageID).Scan(&latest); e != nil {
+			var latest, shared int64
+			if e = tx.QueryRowContext(ctx, `SELECT latest_version,shared_version FROM artifact_version_heads WHERE workspace_id=? AND page_id=?`, k.WorkspaceID, k.PageID).Scan(&latest, &shared); e != nil {
 				return "", artifacts.VersionSelection{}, e
 			}
-			if selected != latest {
+			if !artifactEditorReads(ctx, selected, latest, shared) {
 				return "", artifacts.VersionSelection{}, artifacts.ErrVersionNotFound
 			}
 		}
@@ -804,11 +818,15 @@ func (h *PageHandler) GetArtifactProject(w http.ResponseWriter, r *http.Request)
 	commentsReq := r.WithContext(context.WithValue(r.Context(), artifactAuditProbeKey{}, true))
 	unattended := unattendedRunFrom(r.Context()) != nil
 	comments := []artifactProjectComment{}
+	_, asked := r.Context().Value(questionReadKey{}).(questionRead)
+	if asked {
+		view.Versions, view.Retention = questionVersions(r.Context(), view.Versions), nil
+	}
 	if !unattended && !reader.guest {
 		// A run without a human gets no comment text: other people's free text
 		// is not offered to a run nobody is watching (#5339). Neither does a
 		// Guest: the discussion and its authors are internal to the workspace.
-		comments, err = h.artifactProjectComments(commentsReq, k, view.State.Manifest.Version, !reader.owner && !reader.adminRead)
+		comments, err = h.artifactProjectComments(commentsReq, k, view.State.Manifest.Version, asked || !reader.owner && !reader.adminRead)
 		if err != nil {
 			artifactProjectError(w, err)
 			return
@@ -912,9 +930,25 @@ func (h *PageHandler) artifactAdminReader(ctx context.Context, workspace, user s
 	return err == nil && workspaceArtifactReader(role), err
 }
 
+// artifactEditorReads is the one rule for which versions Edit opens: the
+// latest, and for a person also the one shared right now, which every reader
+// sees. An agent run gets nothing beyond the latest from its human's Edit,
+// except the one version its human's question is about.
+func artifactEditorReads(ctx context.Context, version, latest, shared int64) bool {
+	if asked, ok := ctx.Value(questionReadKey{}).(questionRead); ok {
+		return version == asked.version && (version == latest || shared > 0 && version == shared)
+	}
+	if version == latest {
+		return true
+	}
+	person := ctx.Value(artifactRunKey{}) == nil && projectAgentFrom(ctx) == nil
+	return person && shared > 0 && version == shared
+}
+
 // artifactVersionCoveredWithoutAdmin reports whether the caller's own,
 // non-administrator standing already serves this exact version: the owner
-// any version; an editor (live write grant or folder write) only the latest;
+// any version; an editor (live write grant or folder write) what
+// artifactEditorReads says;
 // any other non-role reach (crew, read/comment grant, folder read) only the
 // shared pin. Private output admits none of those. An administrator read
 // outside this coverage is audited (recordArtifactAdminRead).
@@ -926,7 +960,7 @@ func (h *PageHandler) artifactVersionCoveredWithoutAdmin(ctx context.Context, k 
 		return false, nil
 	}
 	if editor {
-		return version == latest, nil
+		return artifactEditorReads(ctx, version, latest, shared), nil
 	}
 	roleOnly, err := h.reachedOnlyByAdminRole(ctx, k.WorkspaceID, rec, user)
 	if err != nil {

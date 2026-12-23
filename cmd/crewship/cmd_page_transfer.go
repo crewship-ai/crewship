@@ -495,6 +495,7 @@ itself be rolled back.`,
 		}
 		fmt.Printf("Page %s restored to version %d, saved as version %d.\n",
 			args[0], out.RolledBackTo, out.Version)
+		pagePrintRulesOnHold(out.Page)
 		if len(out.AwaitingData) > 0 {
 			fmt.Printf("Waiting for first data (no old payload is shown as current): %s\n",
 				strings.Join(out.AwaitingData, ", "))

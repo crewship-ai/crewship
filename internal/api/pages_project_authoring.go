@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 
@@ -11,10 +12,23 @@ import (
 // therefore refuse partial readers, rather than handing them a filtered
 // document that a subsequent PUT could mistake for a deliberate deletion.
 func (h *PageHandler) requireProjectDefinitions(w http.ResponseWriter, r *http.Request, definitions ...*pages.Document) bool {
-	auth, err := h.reviewDefinitionAuthorizer(r.Context(), WorkspaceIDFromContext(r.Context()))
+	visible, err := h.projectDefinitionsVisible(r.Context(), definitions...)
 	if err != nil {
 		replyInternalError(w, h.logger, "authorize project definition", err)
 		return false
+	}
+	if !visible {
+		replyError(w, http.StatusForbidden, "Whole-document authoring requires access to every panel in the document. Ask a workspace administrator to read or edit it.")
+	}
+	return visible
+}
+
+// projectDefinitionsVisible reports whether the caller sees every panel the
+// definitions declare. It reads through the context's transaction when it has one.
+func (h *PageHandler) projectDefinitionsVisible(ctx context.Context, definitions ...*pages.Document) (bool, error) {
+	auth, err := h.reviewDefinitionAuthorizer(ctx, WorkspaceIDFromContext(ctx))
+	if err != nil {
+		return false, err
 	}
 	for _, doc := range definitions {
 		if doc == nil {
@@ -22,12 +36,11 @@ func (h *PageHandler) requireProjectDefinitions(w http.ResponseWriter, r *http.R
 		}
 		for _, panel := range doc.Spec.Panels {
 			if !auth.visible(panel.Owner) {
-				replyError(w, http.StatusForbidden, "Whole-document authoring requires access to every panel in the document. Ask a workspace administrator to read or edit it.")
-				return false
+				return false, nil
 			}
 		}
 	}
-	return true
+	return true, nil
 }
 
 func (h *PageHandler) requireStoredProjectDefinitions(w http.ResponseWriter, r *http.Request, specs ...string) bool {

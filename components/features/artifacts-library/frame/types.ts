@@ -18,9 +18,18 @@ export interface AgentSend {
   send: (prompt: string, scope: string) => Promise<boolean>
 }
 
+/** Which agents can read the artifact for this person, or why none can. */
+export interface AskAdvice { agents: { slug: string; name: string }[]; refusal: string | null }
+
 export interface AgentSupport {
-  /** Ask: opens the existing chat with this artifact as context (`/chat?page=`), the prompt as an unsent draft. */
-  ask?: { chatHref: (prompt: string) => string }
+  /**
+   * Ask: opens a NEW chat with this artifact as context (`?new=1&page=`) in
+   * the version on screen. `keepDraft` keeps the typed question in this tab
+   * under the key `chatHref` names; the text itself is never in the URL.
+   * `advice` is the server's answer, read when the
+   * drawer opens, so the drawer never offers what the send would refuse.
+   */
+  ask?: { chatHref: (agentSlug?: string, draftKey?: string) => string; keepDraft?: (key: string, text: string) => void; advice?: (signal: AbortSignal) => Promise<AskAdvice> }
   propose?: AgentSend
   edit?: AgentSend
   /** Scope chips; the first is the default. */
@@ -30,7 +39,7 @@ export interface AgentSupport {
   permission?: string
 }
 
-/** One title-menu entry. An action the backend lacks is left out; one this person may not use stays, disabled, with its reason. */
+/** One entry of the header's "…" menu. An action the backend lacks is left out; one this person may not use stays, disabled, with its reason. */
 export interface FrameAction {
   id: string
   label: string
@@ -42,6 +51,12 @@ export interface FrameAction {
   /** A separator before this entry. */
   separated?: boolean
   shortcut?: string
+  /** A second, quieter line under the label. */
+  detail?: string
+  /** The chosen one of a set (a page, a preview size). */
+  checked?: boolean
+  /** Opens a second level instead of acting itself. */
+  items?: FrameAction[]
 }
 
 /**

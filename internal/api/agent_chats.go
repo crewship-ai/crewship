@@ -158,12 +158,12 @@ func (h *AgentHandler) ListChats(w http.ResponseWriter, r *http.Request) {
 			COALESCE(c.last_activity_at,
 				strftime('%Y-%m-%dT%H:%M:%fZ', c.started_at),
 				c.started_at) AS last_activity_at,
-			c.visibility, COALESCE(c.created_by = ?, 0)
+			c.visibility, COALESCE(c.created_by = ?, 0), `+callerParticipatesSQL+`
 		FROM chats c
 		WHERE c.agent_id = ? AND c.workspace_id = ?`+audienceWhere+kindWhere+`
 		ORDER BY last_activity_at DESC
 		LIMIT ? OFFSET ?
-	`, append(append([]any{userID}, args...), limit, offset)...)
+	`, append(append([]any{userID, userID, userID}, args...), limit, offset)...)
 	if err != nil {
 		replyInternalError(w, h.logger, "list agent chats", err)
 		return
@@ -180,7 +180,7 @@ func (h *AgentHandler) ListChats(w http.ResponseWriter, r *http.Request) {
 		if err := rows.Scan(&c.ID, &c.AgentID, &c.WorkspaceID, &c.Title,
 			&c.Mode, &c.Status, &c.MessageCount,
 			&c.StartedAt, &c.EndedAt, &c.CreatedAt, &c.Origin,
-			&c.LastActivityAt, &c.Visibility, &c.CreatedByCaller); err != nil {
+			&c.LastActivityAt, &c.Visibility, &c.CreatedByCaller, &c.CallerParticipates); err != nil {
 			replyInternalError(w, h.logger, "scan chat", err)
 			return
 		}

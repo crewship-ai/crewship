@@ -25,6 +25,9 @@ import (
 // with a two-cell model (B1 = A1 * 2), so the process boundary, the kill and
 // the bounds are real and no compiled engine is needed.
 func TestMain(m *testing.M) {
+	if len(os.Args) > 1 && os.Args[1] == WorkerFlag {
+		os.Exit(craftengine.WorkerMain(os.Args[2:], os.Stdin, os.Stdout, os.Stderr))
+	}
 	if os.Getenv("CRAFTSESSION_FAKE_ENGINE") == "1" {
 		fakeEngine()
 		return
@@ -168,7 +171,9 @@ func fakeEngine() {
 				continue
 			case "sheet.read":
 				p, _ := a["params"].(map[string]any)
-				if p["formulas"] == true {
+				if p["range"] == "'It''s'!A1:E1" { // every kind of result, one held (TestRecalculate)
+					reply(req.ID, `{"range":"A1:E1","sheet":"It's","heldValues":["D1"],"values":[["a&b",true,{"error":"#DIV/0!"},9,{"error":"#NAME?"}]]}`)
+				} else if p["formulas"] == true {
 					reply(req.ID, `{"range":"A1:B1","sheet":"Sheet1","values":[["1","=A1*2"]]}`)
 				} else {
 					reply(req.ID, `{"range":"A1:B1","sheet":"Sheet1","values":[[1,2]]}`)

@@ -183,6 +183,9 @@ func (d *craftNativeDocumentsHTTP) saveWorkbook(w http.ResponseWriter, r *http.R
 		return
 	}
 	timing.outcome, timing.version = "saved", receipt.Version
+	if source == craftSheetSavedByImport {
+		d.sheetReplaced(ctx, entry, lease)
+	}
 	writeJSON(w, 200, craftWorkbookSaveReceipt{NativeSaveReceipt: receipt, SignatureInvalidated: signed})
 }
 
@@ -430,7 +433,7 @@ func (d *craftNativeDocumentsHTTP) listOperations(w http.ResponseWriter, r *http
 		craftNativeDocumentError(w, err)
 		return
 	}
-	if !d.auditRead(w, r, entry) {
+	if !d.auditRead(w, r, entry, 0) {
 		return
 	}
 	out := craftOperationsResponse{From: strconv.FormatInt(from, 10), To: strconv.FormatInt(head.Version, 10), Head: strconv.FormatInt(head.Version, 10), HeadContentHash: "sha256:" + head.EntryHash, Replayable: true, Versions: []craftOperationsVersion{}}

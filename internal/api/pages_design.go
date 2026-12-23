@@ -245,6 +245,18 @@ func (h *PageHandler) designAuthority(r *http.Request, k artifacts.VersionKey, w
 		request := r.WithContext(ctx)
 		agent, _ := ctx.Value(artifactRunKey{}).(*artifactRunAuthority)
 		undelegated := false
+		// A run under its exact-run consent is recorded like any other kind,
+		// once every check of the access passed.
+		recordRun := func() error {
+			operation := "read"
+			if write {
+				operation = "write"
+			}
+			if agent == nil || undelegated {
+				return nil
+			}
+			return h.recordConsentedRunAccess(ctx, tx, agent, k.PageID, operation)
+		}
 		if agent != nil && h.artifactRunModesOn(ctx, k.WorkspaceID) {
 			// Flag on (#5317 5.3): the run's scope replaces the exact-run
 			// consent, as for an artifact project.
@@ -288,10 +300,11 @@ func (h *PageHandler) designAuthority(r *http.Request, k artifacts.VersionKey, w
 		if err != nil {
 			return "", sql.ErrNoRows
 		}
-		// Workspace managers read and edit every Design under the owner's
-		// decision. Other Page families keep their existing audience rules.
-		// liveContentHumanRole already rejects restricted memberships.
-		if canRole(role, "manage") {
+		// Workspace managers read every Design, audited. They write one only as
+		// its owner or with Edit, like everybody else, so a write falls through
+		// to the common rule. liveContentHumanRole already rejects restricted
+		// memberships.
+		if !write && canRole(role, "manage") {
 			var ownerUser, ownerCrew string
 			if err := tx.QueryRowContext(ctx, `SELECT coalesce(p.owner_user_id,''),coalesce(p.owner_crew_id,'') FROM pages p JOIN artifact_design_documents d ON d.workspace_id=p.workspace_id AND d.page_id=p.id JOIN artifact_version_heads h ON h.workspace_id=p.workspace_id AND h.page_id=p.id AND h.content_type='design' WHERE p.workspace_id=? AND p.id=?`, k.WorkspaceID, k.PageID).Scan(&ownerUser, &ownerCrew); err != nil {
 				return "", err
@@ -314,6 +327,9 @@ func (h *PageHandler) designAuthority(r *http.Request, k artifacts.VersionKey, w
 					return "", err
 				}
 			}
+			if err := recordRun(); err != nil {
+				return "", err
+			}
 			// Audit INSERT triggers must not revoke a credential or change
 			// policy before this proof admits a delivery callback.
 			current, err := designAuthorityRevision(ctx, tx, k.WorkspaceID)
@@ -324,16 +340,9 @@ func (h *PageHandler) designAuthority(r *http.Request, k artifacts.VersionKey, w
 				return "", artifacts.ErrVersionAuthority
 			}
 			if agent == nil {
-				scope := "pages:read"
-				if write {
-					scope = "pages:write"
-				}
-				if err := validateContentHumanCredential(request, tx, scope); err != nil {
+				if err := validateContentHumanCredential(request, tx, "pages:read"); err != nil {
 					return "", errDesignAccess
 				}
-			}
-			if undelegated {
-				return "", errDesignAgentNotDelegated
 			}
 			return stamp.admit(actor, revision)
 		}
@@ -353,6 +362,9 @@ func (h *PageHandler) designAuthority(r *http.Request, k artifacts.VersionKey, w
 		}
 		if write && !h.mayEditSpec(ctx, k.WorkspaceID, u.ID, role, rec) {
 			return "", errDesignAccess
+		}
+		if err = recordRun(); err != nil {
+			return "", err
 		}
 		if err = designCaptureGenerations(ctx, tx, k); err != nil {
 			return "", err
@@ -783,7 +795,7 @@ func (h *PageHandler) DesignVersions(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	notifyDesignAdminAudit(r)
-	writeJSON(w, 200, designVersionListResponse{Versions: view.Versions, LatestVersion: view.State.LatestVersion, SharedVersion: view.State.SharedVersion})
+	writeJSON(w, 200, designVersionListResponse{Versions: questionVersions(r.Context(), view.Versions), LatestVersion: view.State.LatestVersion, SharedVersion: view.State.SharedVersion})
 }
 
 func (h *PageHandler) RestoreDesign(w http.ResponseWriter, r *http.Request) {

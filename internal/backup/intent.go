@@ -93,17 +93,19 @@ var BackupTableIntent = map[string]ScopedTableIntent{
 	"mooring_edit_lease_workspaces": IntentExcludeRuntime, // issued target fences outlive Page deletion
 	"mooring_edit_lease_requests":   IntentExcludeRuntime,
 
-	"craft_version_ops":              IntentInclude,        // history of saved versions, with the same Page scope
-	"craft_version_undos":            IntentInclude,        // durable Undo results
-	"craft_version_signature_breaks": IntentInclude,        // signature warnings for saved versions
-	"craft_workbook_migrations":      IntentInclude,        // durable Sheet conversion and exact source references
-	"craft_native_documents":         IntentInclude,        // immutable native compatibility pins, never runtime authority
-	"craft_native_import_losses":     IntentInclude,        // what a Word import left out, the page's lasting record
-	"content_previews":               IntentExcludeRuntime, // card previews, made again from the stored versions
-	"crew_shared_documents":          IntentInclude,        // the crew's content access to a shared chat file's document
-	"craft_native_proposals":         IntentInclude,        // reviewable document DATA; accept re-checks live rights and lease
-	"craft_native_retired_attempts":  IntentExcludeRuntime, // fences in-flight save attempts of live admissions; never portable
-	"craft_realtime_attempts":        IntentExcludeRuntime, // receipts and fences expire with the originating chat editor admission
+	"craft_version_ops":               IntentInclude,        // history of saved versions, with the same Page scope
+	"craft_version_undos":             IntentInclude,        // durable Undo results
+	"craft_version_signature_breaks":  IntentInclude,        // signature warnings for saved versions
+	"craft_workbook_migrations":       IntentInclude,        // durable Sheet conversion and exact source references
+	"sheet_calculation_confirmations": IntentExcludeRuntime, // a decision about that state; asked again after a restore
+	"sheet_recalculations":            IntentExcludeRuntime, // state of formula results, made again from the stored file
+	"craft_native_documents":          IntentInclude,        // immutable native compatibility pins, never runtime authority
+	"craft_native_import_losses":      IntentInclude,        // what a Word import left out, the page's lasting record
+	"crew_shared_documents":           IntentInclude,        // the crew's content access to a shared chat file's document
+	"craft_native_proposals":          IntentInclude,        // reviewable document DATA; accept re-checks live rights and lease
+	"craft_native_retired_attempts":   IntentExcludeRuntime, // fences in-flight save attempts of live admissions; never portable
+	"craft_realtime_attempts":         IntentExcludeRuntime, // receipts and fences expire with the originating chat editor admission
+	"content_previews":                IntentExcludeRuntime, // card previews, made again from the stored versions
 
 	// Workbook content and immutable receipts travel; live authority does not.
 	"gridcraft_heads":        IntentInclude,
@@ -295,6 +297,13 @@ var BackupTableIntent = map[string]ScopedTableIntent{
 	"pages":           IntentInclude,
 	"page_panels":     IntentInclude,
 	"page_versions":   IntentInclude,
+	// page_rule_authors names who each panel rule acts for. Without it a
+	// restored page would have to work that out from its trimmed history.
+	"page_rule_authors": IntentInclude,
+	// page_question_holds says which execution_origins rows are questions about a
+	// page. A routine saved from one must not start writing the page after a
+	// restore (page_question_holds.go adds the questions whose message is kept).
+	"page_question_holds": IntentInclude,
 	// Durable draft metadata and revision audit. Source files live outside
 	// SQLite; until file-phase integration, back up page_projects_path alongside
 	// the DB (docs/prd/pages-apps-v1.md). Never silently drop the metadata.
@@ -383,6 +392,8 @@ var BackupTableIntent = map[string]ScopedTableIntent{
 	// a restore must not hand an old message a document again.
 	"craft_agent_message_documents": IntentExcludeRuntime,
 	"craft_agent_consent_off":       IntentExcludeRuntime,
+	// How long a run on this instance may last; no run survives a restore.
+	"agent_run_ends": IntentExcludeRuntime,
 	// Derived from the transcript by the next run's context build.
 	"chat_context_summaries": IntentExcludeRuntime,
 	"backup_locks":           IntentExcludeOperational,

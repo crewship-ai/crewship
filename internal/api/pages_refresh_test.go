@@ -93,7 +93,7 @@ func newPageRefreshRig(t *testing.T, panels string) *pageRefreshRig {
 		VALUES ('pl-rozbor', ?, 'incident-rozbor', 'Rozbor', '{}', 'hash')`, wsID)
 
 	enq := &pageRefreshEnqueueSpy{}
-	reg := automation.NewRegistry(automation.NewStore(h.db), enq, automation.Options{
+	reg := automation.NewRegistry(automation.NewStore(h.db), NewPagesRefreshEnqueuer(h.db, enq, spy, newTestLogger()), automation.Options{
 		Logger: newTestLogger(),
 		Now:    func() time.Time { return clock.now },
 	})

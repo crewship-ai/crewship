@@ -1,0 +1,31 @@
+"use client"
+
+import { useState } from "react"
+import { Button } from "@/components/ui/button"
+import { useArtifactProjectMutations } from "@/components/features/chat/artifact-context/projects/use-artifact-project-data"
+import { ShareVersionConfirm } from "./share-files"
+
+/** The versions of an open project: `shared` is 0 until one is shared, `shown` is the one on screen. */
+export interface ShareVersionState { latest: number; shared: number; shown: number }
+
+/**
+ * Which version readers see, and the way to give them a newer one. The files
+ * that come with it are listed before the question can be answered.
+ */
+export function ShareVersion({ workspaceId, slug, versions }: { workspaceId: string; slug: string; versions: ShareVersionState }) {
+  const { latest, shared, shown } = versions
+  const { share } = useArtifactProjectMutations(workspaceId, slug)
+  const [asked, setAsked] = useState<number | null>(null)
+  // Newest first; the one on screen too when it is neither the newest nor what readers already see.
+  const offered = [...new Set([latest, shown])].filter(version => version !== shared)
+  return <section aria-label="Shared version" className="mb-4 grid gap-2 rounded-card border p-3 text-sm">
+    <div className="flex flex-wrap items-center gap-2">
+      <p className="min-w-0 flex-1">{shared === 0 ? "No version is shared yet, so readers can’t open it." : shared === latest ? `Readers see v${shared}, the latest version.` : `Readers see v${shared}, latest is v${latest}.`}</p>
+      {asked === null && offered.map((version, index) => <Button key={version} type="button" size="sm" variant={index === 0 ? "secondary" : "ghost"} className="coarse:min-h-[44px]"
+        onClick={() => { share.reset(); setAsked(version) }}>Share v{version}…</Button>)}
+    </div>
+    {asked !== null && <ShareVersionConfirm key={asked} workspaceId={workspaceId} slug={slug} version={asked} pending={share.isPending} onCancel={() => setAsked(null)}
+      onShare={() => share.mutate({ base_version: latest, version: asked }, { onSettled: () => setAsked(null) })} />}
+    {share.isError && <p role="alert" className="text-xs text-destructive">{share.error.status === 409 ? "Someone saved a newer version meanwhile. Nothing was shared; check it and try again." : "The version could not be shared. Readers still see what they saw before."}</p>}
+  </section>
+}

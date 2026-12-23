@@ -9,7 +9,7 @@ import { ArtifactNativeEditor } from "@/components/features/artifacts-library/na
 import { nativeLeaveCloses, type NativeCraftHostStatus, type NativeLeaveOutcome } from "@/components/features/pages/native-craft-editor-host"
 import { AuthenticatedDownload } from "@/components/features/chat/files/authenticated-download"
 import { artifactsItemHref } from "@/components/features/chat/artifact-context/artifacts-href"
-import { confirmLeaveUnsavedSheet } from "@/components/features/chat/artifact-context/sheet/confirm-unsaved-sheet"
+import { confirmLeaveUnsavedSheet, confirmShareUncalculated } from "@/components/features/chat/artifact-context/sheet/confirm-unsaved-sheet"
 import { useReportOpenDocument, versionNumber } from "@/components/features/chat/artifact-context/open-document"
 import { useSheetPanel, type SheetPanelValue } from "@/components/features/chat/artifact-context/sheet/sheet-panel-context"
 import { chatAttachmentHref, type ChatAttachment } from "@/lib/crew-files/origins"
@@ -155,9 +155,9 @@ function ChatCraftDocument({ att, app, workspaceId, agentId, pageId, onClose, ex
     if (!pageId) return
     setSharing(true); setMessage(null)
     try {
-      const shared = await shareChatDocument({ workspaceId, agentId, chatId: att.chatId, attachmentId: att.id })
+      const shared = await shareChatDocument({ workspaceId, agentId, chatId: att.chatId, attachmentId: att.id, confirm: confirmShareUncalculated })
       if ("pageId" in shared) navigate(artifactsItemHref(workspaceId, shared.pageId))
-      else setMessage(shared.error)
+      else setMessage(shared.error || null)
     } finally { setSharing(false) }
   }
   return <section aria-label={`${att.filename} in ${app.label}`} data-testid="chat-attachment-craft" data-app={app.id} data-page={pageId ?? ""}

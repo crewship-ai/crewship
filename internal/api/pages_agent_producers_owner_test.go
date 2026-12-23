@@ -192,6 +192,7 @@ func TestAgentProducerDesignationIsOwnerOnly(t *testing.T) {
 		if rr := pagesPatchAs(t, h, wsID, ownerID, "OWNER", pagesPanelsWithProducer("agent/"+pagesProducerAgentSlug, "Jede to?")); rr.Code != http.StatusOK {
 			t.Fatalf("owner names the producer: %d %s", rr.Code, rr.Body.String())
 		}
+		mustExec(t, h.db, `INSERT INTO page_grants(page_id,subject_type,subject_id,level,granted_by_user_id) VALUES(?,'user','admin','write',?)`, pageID, ownerID)
 		if rr := pagesPatchAs(t, h, wsID, "admin", "ADMIN", pagesPanelsWithProducer("agent/"+pagesProducerAgentSlug, "Retitled")); rr.Code != http.StatusOK {
 			t.Fatalf("admin retitles: %d %s", rr.Code, rr.Body.String())
 		}

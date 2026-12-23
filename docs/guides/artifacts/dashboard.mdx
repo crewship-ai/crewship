@@ -1,25 +1,30 @@
 ---
-title: Dashboards
-description: "Keep the numbers in a Dashboard artifact current without publishing new versions, and see where every value came from."
+title: Apps with live data
+description: "Keep the numbers in an App current without publishing new versions, and see where every value came from."
 stability: stable
 tag: Stable
 ---
 
-A Dashboard is an artifact whose layout and numbers are stored separately. The
-layout is ordinary versioned HTML, like any other project artifact. The
+An App can show live data, as a dashboard does: its layout and its numbers are
+stored separately. The layout is ordinary versioned HTML, like any other App. The
 numbers live in **data collections** next to it. An agent (or you, from the
-CLI) updates the numbers in place, so the dashboard stays current without a new
+CLI) updates the numbers in place, so the App stays current without a new
 version for every change. Every bound value on screen carries its source: who
 last wrote it and when.
 
+Dashboard is not a kind of its own. In the library, the filters, the New menu
+and chat it is an **App**; the App that has data collections also says how old
+its data is and lists its **Sources**. The API, the CLI and the workspace flags
+keep the word `dashboard`, and this page uses it for such an App.
+
 <Note>
-Dashboards are on by default. Both of these workspace flags must be on, and are
+Live data is on by default. Both of these workspace flags must be on, and are
 unless someone turned one off:
 
 | Switch | Kind | What it does |
 |---|---|---|
-| `artifact_projects` | Workspace flag | Project artifacts, the base every Dashboard is built on. On by default. |
-| `artifact_dashboard_data` | Workspace flag | The data collections and the **Dashboard** kind in the library. |
+| `artifact_projects` | Workspace flag | Project artifacts, the base every App with data is built on. On by default. |
+| `artifact_dashboard_data` | Workspace flag | The data collections, and the templates with live data under **New artifact**. |
 
 A workspace owner or admin turns the data flag back on with
 `crewship feature-flag enable artifact_dashboard_data` (see
@@ -119,13 +124,13 @@ the reader.
 `dashboard.json` keeps `schema_version` 1. Version 2 is reserved for the
 planned widget profile, which is not available yet.
 
-## Ask an agent for a Dashboard
+## Ask an agent for a dashboard
 
 <Steps>
   <Step title="Start a new artifact">
     Open **Artifacts** in the sidebar and click **New artifact**. Pick
-    **Dashboard** ("Numbers and tables agents keep current"). The kind is
-    listed only when the switches above are on.
+    **App** ("A dashboard with live data, a site or a tool"). The templates
+    with live data are listed only when the switches above are on.
   </Step>
   <Step title="Describe it or pick a template">
     Under **Start with**, choose **Describe it** and fill in *What should it
@@ -137,15 +142,14 @@ planned widget profile, which is not available yet.
   <Step title="Review the draft and send it">
     **Chat** opens. Pick an agent in the list on the left. The request is
     waiting, unsent, in that conversation's composer, for example
-    `Create a dashboard from the Sales pipeline template`. Edit it if needed.
-    Press **Create artifact project** in the composer. The status then reads
-    *Private project · Sharing requires your approval*. That button is your
-    consent: an agent creates an artifact only for a message sent with it on.
+    `Create an app with live data from the Sales pipeline template`. Edit it if needed.
+    In the composer, click **+**, then **New artifact…**, then **App**. That choice is
+    your consent: an agent creates an artifact only for a message sent with it on.
     It is offered in a direct chat with an agent. Send the message.
   </Step>
   <Step title="Open the result">
     The agent saves version 1 with `dashboard.json`, then fills the collections.
-    The new Dashboard is private to you until you share it. Open it from the
+    The new App is private to you until you share it. Open it from the
     library as described below.
   </Step>
 </Steps>
@@ -154,17 +158,16 @@ planned widget profile, which is not available yet.
 
 <Steps>
   <Step title="Find it in the library">
-    Open **Artifacts**. Dashboards carry the **Dashboard** kind label, for
-    example *Dashboard · You · 2m ago*. To list them together, open **All
-    artifacts** and set **Group** to **Kind** (the **Home** view has no
-    **Group** control). Click a Dashboard to see a summary on the right, then click
-    **Open** (or press Enter).
+    Open **Artifacts**. It carries the **App** kind label, like every App.
+    To list only the Apps with data, search for `kind:dashboard`. Click one to
+    see its details under the row, then click **Open** (or press Enter).
   </Step>
   <Step title="Read the preview">
-    The detail shows the artifact name with a **Dashboard** badge, the
-    **Latest** and **Shared** versions, and the **Preview**, **History** and
-    **Comments** tabs. **Preview** renders the screens filled with the current
-    data. While it says *Loading Dashboard data…* the values are being fetched.
+    The header shows the name, the version and how old the data is, for example
+    *Updated 10:32 · HubSpot* or *Stale*. The page below it is filled with the
+    current data. While it says *Loading the app’s data…* the values are being
+    fetched. **Sources** in the drawer lists each collection, its last write
+    and who made it.
   </Step>
   <Step title="Watch it update">
     Leave the tab open. The preview checks for new data every five seconds
@@ -175,7 +178,7 @@ planned widget profile, which is not available yet.
 
 ### Your filters are your own
 
-An interactive Dashboard can opt in by including `viewer-filters.json` with
+An interactive App with data can opt in by including `viewer-filters.json` with
 the content `{"schema_version":1}`. A filter
 you pick (a crew, say) changes only your
 view; it never changes the shared data or what anyone else sees. The page can
@@ -379,7 +382,7 @@ finishes it.
 | Person | Layout version shown | Collections they can read | Can write data |
 |---|---|---|---|
 | Owner | Latest | All declared by that version | Yes |
-| Someone with edit access | Latest | All declared by that version | Yes, at the latest version only |
+| Someone with edit access | Latest, or the shared version when they open it | All declared by that version | Yes, at the latest version only |
 | Everyone else with access (Read or Comment) | Shared version only | Only those declared by the shared version | No (`403`) |
 | Not a member, or the Dashboard is not shared with them | — | None | No (`404`, the Dashboard looks absent) |
 
@@ -423,10 +426,10 @@ nothing is sent or written. For example, use `ifVersion`, not `if_version`.
 
 | Message | Meaning and what to do |
 |---|---|
-| *Dashboard preview is unavailable.* | The manifest is invalid or this data scope is no longer active. HTTP 401/403/404/409 or an authentication change stops refreshing and removes the previous data. Reload to recheck access, flags and the version. Without a Dashboard manifest or its UI flag, the outer viewer uses the plain project preview. |
-| *Dashboard data is unavailable. Reload to check access.* | A network/server error or an invalid data response prevented loading. Previous values are hidden. The visible tab continues polling every five seconds; reload if the problem persists. |
-| *Dashboard exceeds the preview data limit* | The collections together exceed 16 MiB. Ask the agent to split or trim the data. |
-| *Dashboard exceeds the preview rendering limit* | Repeated rows would produce too many elements or too much text to render. Ask the agent to show fewer rows. |
+| *This app’s data preview is unavailable.* | The manifest is invalid or this data scope is no longer active. HTTP 401/403/404/409 or an authentication change stops refreshing and removes the previous data. Reload to recheck access, flags and the version. Without a Dashboard manifest or its UI flag, the outer viewer uses the plain project preview. |
+| *The app’s data is unavailable. Reload to check access.* | A network/server error or an invalid data response prevented loading. Previous values are hidden. The visible tab continues polling every five seconds; reload if the problem persists. |
+| *The app’s data exceeds the preview limit* | The collections together exceed 16 MiB. Ask the agent to split or trim the data. |
+| *The app’s data is too large to draw here* | Repeated rows would produce too many elements or too much text to render. Ask the agent to show fewer rows. |
 | `A document changed…` (HTTP 409, `artifact_data_conflict`) | A document was written since you read it. Read again and reconcile. |
 | `This project changed…` (HTTP 409, `artifact_version_conflict`) | `base_version` is not the latest layout version. Read the artifact and use its latest version. |
 | `Dataset limit exceeded…` (HTTP 413, `artifact_data_quota`) | A limit from the table above was reached. Nothing was written. |

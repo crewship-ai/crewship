@@ -38,6 +38,7 @@ package api
 
 import (
 	"context"
+	"fmt"
 	"github.com/crewship-ai/crewship/internal/pages"
 )
 
@@ -283,27 +284,34 @@ func (g pageGrant) covers(panelID string) bool {
 // must not keep owner rights. pageOwnerForDelegation, pageGrantIssuerCurrent
 // and the issuer_standing arm of page_grant_verdicts read the same rule.
 func (h *PageHandler) isPageOwner(ctx context.Context, wsID, userID string, rec *pageRecord) bool {
-	if rec.OwnerUserID != "" {
-		return rec.OwnerUserID == userID
-	}
-	if rec.OwnerCrewID == "" {
-		return false
-	}
-	var one int
-	err := h.pageAuthReader(ctx).QueryRowContext(ctx,
-		`SELECT 1 FROM crew_members cm JOIN crews c ON c.id = cm.crew_id
-		 WHERE cm.crew_id = ? AND cm.user_id = ? AND c.workspace_id = ? AND c.deleted_at IS NULL`,
-		rec.OwnerCrewID, userID, wsID).Scan(&one)
-	return err == nil
+	owner, err := h.ownsPage(ctx, wsID, userID, rec)
+	return err == nil && owner
 }
 
-// mayEditSpec answers the `write` verb: add, remove and re-arrange panels.
+// ownsPage is isPageOwner for a caller that tells "no" from "could not read".
+func (h *PageHandler) ownsPage(ctx context.Context, wsID, userID string, rec *pageRecord) (owner bool, err error) {
+	if rec.OwnerUserID != "" {
+		return rec.OwnerUserID == userID, nil
+	}
+	if rec.OwnerCrewID == "" {
+		return false, nil
+	}
+	err = h.pageAuthReader(ctx).QueryRowContext(ctx,
+		`SELECT EXISTS(SELECT 1 FROM crew_members cm JOIN crews c ON c.id = cm.crew_id
+		 WHERE cm.crew_id = ? AND cm.user_id = ? AND c.workspace_id = ? AND c.deleted_at IS NULL)`,
+		rec.OwnerCrewID, userID, wsID).Scan(&owner)
+	return owner, err
+}
+
+// mayEditSpec answers the `write` verb for every kind of page and artifact:
+// its owner, the members of its owning crew, and whoever holds Edit through a
+// page grant or a folder. The workspace OWNER and ADMIN roles are not Edit:
+// they read other people's artifacts, audited (mayReadWholeArtifact), and an
+// administrator who needs to change one gives themselves Edit, which is
+// recorded. A private page takes no grants, so only its owner edits it.
 func (h *PageHandler) mayEditSpec(ctx context.Context, wsID, userID, role string, rec *pageRecord) bool {
 	if rec.PrivateAudience {
-		return privatePageCustodian(rec, &pageViewer{UserID: userID, Role: role})
-	}
-	if canRole(role, "manage") {
-		return true
+		return rec.OwnerUserID != "" && rec.OwnerUserID == userID
 	}
 	if h.isPageOwner(ctx, wsID, userID, rec) {
 		return true
@@ -312,6 +320,7 @@ func (h *PageHandler) mayEditSpec(ctx context.Context, wsID, userID, role string
 	if err != nil {
 		return false
 	}
+	viewer.Role = role
 	grants, err := h.grantsFor(ctx, wsID, rec, viewer)
 	if err != nil {
 		return false
@@ -349,41 +358,55 @@ func (h *PageHandler) mayEditSpec(ctx context.Context, wsID, userID, role string
 //     against: `script/watch-services.sh` is a name, not a principal, and the
 //     script runs under whichever human's CLI token invoked it. The honest
 //     gate is therefore "who may act as this page's producer at all" — the
-//     page's owner, or a workspace ADMIN/OWNER, who can issue themselves the
-//     grant in one call anyway.
+//     page's owner, or, for a webhook issued before migration 20261222140000,
+//     a workspace ADMIN/OWNER. What a person sends or sets up themselves is decided by
+//     mayProduceByHand, which has no role arm.
 //
 // Returns the reason on refusal so the 403, the journal entry and the owner's
-// notification all say the same thing.
-func (h *PageHandler) mayProduce(ctx context.Context, wsID, userID, role string, rec *pageRecord, panel *panelRecord) (bool, string) {
+// notification all say the same thing. A check that could not read its own
+// state is an error, never a refusal.
+func (h *PageHandler) mayProduce(ctx context.Context, wsID, userID, role string, rec *pageRecord, panel *panelRecord) (bool, string, error) {
 	// Read visibility must never turn role management or an ordinary legacy
 	// produce grant into control of another human's private output.
 	if rec.PrivateAudience && !privatePageCustodian(rec, &pageViewer{UserID: userID, Role: role}) {
-		return false, "private output production requires its custodian or workspace OWNER"
+		return false, "private output production requires its custodian or workspace OWNER", nil
 	}
 	viewer, err := h.loadViewer(ctx, wsID, userID)
 	if err != nil {
-		return false, "the caller's crew membership could not be read"
+		return false, "", fmt.Errorf("read the caller's crew membership: %w", err)
 	}
 	grants, err := h.grantsFor(ctx, wsID, rec, viewer)
 	if err != nil {
-		return false, "the page's grants could not be read"
+		return false, "", fmt.Errorf("read the page's grants: %w", err)
 	}
 	for _, g := range grants {
 		if g.Level == pageGrantProduce && g.covers(panel.PanelID) {
-			return true, ""
+			return true, "", nil
 		}
 	}
 	switch panel.ProducerKind {
 	case "script", "webhook":
-		if h.isPageOwner(ctx, wsID, userID, rec) || canRole(role, "manage") {
-			return true, ""
+		owner, err := h.ownsPage(ctx, wsID, userID, rec)
+		if err != nil {
+			return false, "", fmt.Errorf("read the page's owner crew: %w", err)
+		}
+		if owner || canRole(role, "manage") {
+			return true, "", nil
 		}
 		return false, "panel " + panel.PanelID + " is produced by " + panel.producerRef() +
-			"; pushing to it needs a produce grant, or ownership of the page"
+			"; pushing to it needs a produce grant, or ownership of the page", nil
 	default:
 		return false, "panel " + panel.PanelID + " is produced by " + panel.producerRef() +
-			"; only that producer may write it, and a human push needs an explicit produce grant"
+			"; only that producer may write it, and a human push needs an explicit produce grant", nil
 	}
+}
+
+// mayProduceByHand is mayProduce for a person who pushes data themselves or
+// issues a webhook that will. A workspace role reads other people's pages and
+// does not write them, so an ADMIN or OWNER needs what anybody else needs: to
+// own the page, or a produce grant.
+func (h *PageHandler) mayProduceByHand(ctx context.Context, wsID, userID string, rec *pageRecord, panel *panelRecord) (bool, string, error) {
+	return h.mayProduce(ctx, wsID, userID, "MEMBER", rec, panel)
 }
 
 // pageOwnerUserID returns the user to notify about something that happened to

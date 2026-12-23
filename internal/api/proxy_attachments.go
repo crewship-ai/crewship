@@ -20,6 +20,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/crewship-ai/crewship/internal/chataudience"
+	"github.com/crewship-ai/crewship/internal/craftapps"
 	"github.com/crewship-ai/crewship/internal/mooring"
 )
 
@@ -440,6 +441,28 @@ var chatAttachmentInlineTypes = map[string]bool{
 	"image/png": true, "image/jpeg": true, "image/gif": true, "image/webp": true, "application/pdf": true,
 }
 
+// setSheetCalculation sets the header of the Sheet's own download on that of a
+// chat file. The upload (current is nil) is version 1 of its Sheet; nothing is
+// said about one whose results are not in doubt, which may be no Sheet at all.
+func (h *ProxyHandler) setSheetCalculation(w http.ResponseWriter, r *http.Request, workspaceID, chatID, attachmentID string, current *chatAttachmentCurrent) {
+	if h.sheetFile == nil || current != nil && current.application != craftapps.Sheet {
+		return
+	}
+	version, state := int64(1), ""
+	if current != nil {
+		version, state = current.version, "current"
+	}
+	// A download never waits for its results, so what is not known is said too.
+	if found, err := h.sheetFile(r.Context(), workspaceID, chatID, attachmentID, version); err != nil {
+		state = sheetUnchecked
+	} else if found != nil && !found.foreign() {
+		state = found.State
+	}
+	if state != "" {
+		w.Header().Set(craftSheetCalculationHeader, state)
+	}
+}
+
 // DownloadAgentChatAttachment serves one attachment's bytes (V15 preview).
 //
 // GET /api/v1/agents/{agentId}/chats/{chatId}/attachments/{attachmentId}[?version=latest|original]
@@ -447,7 +470,8 @@ var chatAttachmentInlineTypes = map[string]bool{
 // A file saved in its Craft application is served as its latest saved version
 // (chat_attachment_current.go); ?version=original serves the upload. The
 // X-Crewship-Attachment-Source header says which (upload or document), and
-// X-Crewship-Attachment-Version the document's version.
+// X-Crewship-Attachment-Version the document's version. X-Craft-Calculation says
+// whether the formula results of a file opened as a Sheet can be used.
 //
 // The same audience check as list and delete, before and again after the
 // storage read: a reader who cannot see this chat gets 404, as for a chat
@@ -519,6 +543,7 @@ func (h *ProxyHandler) DownloadAgentChatAttachment(w http.ResponseWriter, r *htt
 			setChatAttachmentDownloadHeaders(w)
 			w.Header().Set(chatAttachmentSourceHeader, chatAttachmentSourceDocument)
 			w.Header().Set(chatAttachmentVersionHeader, strconv.FormatInt(current.version, 10))
+			h.setSheetCalculation(w, r, workspaceID, chatID, attachmentID, current)
 			w.Header().Set("Content-Length", strconv.Itoa(len(current.content)))
 			if _, err := w.Write(current.content); err != nil {
 				h.logger.Debug("chat attachment download stream error", "error", err, "chat_id", chatID)
@@ -527,6 +552,7 @@ func (h *ProxyHandler) DownloadAgentChatAttachment(w http.ResponseWriter, r *htt
 		}
 	}
 	w.Header().Set(chatAttachmentSourceHeader, chatAttachmentSourceUpload)
+	h.setSheetCalculation(w, r, workspaceID, chatID, attachmentID, nil)
 	if storage == attachmentStorageBlob {
 		f, size, ok := h.openChatAttachmentBlob(w, chatID, workspaceID, digest)
 		if !ok {

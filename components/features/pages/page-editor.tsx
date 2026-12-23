@@ -72,6 +72,7 @@ import {
   CreateSurfaceRefusal,
 } from "@/components/layout/create-surface"
 import { FileEditor } from "@/components/features/files/file-editor"
+import { PageRulesOnHold, rulesStillOnHold } from "@/components/features/pages/page-rules-on-hold"
 import { ApiMutationError, useApiMutation } from "@/hooks/use-api-mutation"
 import { pagesKeys, type WirePage, type WirePanel } from "@/hooks/use-pages"
 import { PANEL_SCHEMAS } from "@/components/features/pages/panels/types"
@@ -867,7 +868,7 @@ export function PageEditor({
     onOk: (data, v) => {
       const slug = (data && typeof data.slug === "string" && data.slug) || v.body.slug || v.slug
       toast.success(v.method === "POST" ? `Page ${slug} created` : `Page ${slug} saved`, {
-        description: "Every save is a version — roll one back with crewship page rollback.",
+        description: rulesStillOnHold(data) ?? "Every save is a version — roll one back with crewship page rollback.",
       })
       setRefusal(null)
       setDirty(false)
@@ -1065,6 +1066,16 @@ export function PageEditor({
               </span>
             </div>
           </div>
+        )}
+
+        {mode === "edit" && page?.slug && (
+          <PageRulesOnHold
+            workspaceId={workspaceId}
+            slug={page.slug}
+            rules={page.rules_on_hold}
+            unavailable={page.rules_on_hold_unavailable}
+            className="max-h-[35%] shrink-0 overflow-y-auto rounded-none border-0 border-b"
+          />
         )}
 
         {/* `relative` + `absolute inset-0`, not `flex-1` alone.

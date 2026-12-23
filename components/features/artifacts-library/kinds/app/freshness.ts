@@ -99,7 +99,7 @@ export function freshnessLabel(freshness: DashboardFreshness, now?: Date): strin
 }
 
 /**
- * The chip for a Dashboard from its data read and datasets.json. An error
+ * The chip for an App with data from its data read and datasets.json. An error
  * when the read fails; Stale when planned or live data is older than its
  * stated maximum age; Sample data when the author marked a dataset as
  * sample; Fixed when every dataset is declared fixed. A failed or stalled run

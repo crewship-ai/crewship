@@ -9,6 +9,7 @@ import {createNativeEditorPort,type NativeEditorPort} from '@/lib/mooring/native
 import {downloadNativeExport} from '@/lib/mooring/native-export-download'
 import {nativeCraftFrameURL,nativeOpenBudget} from './native-craft-editor-host'
 import {createEditorFrame,editorFrameSupported} from './workbook-editor-host'
+import {EDITOR_BROWSER_REQUIREMENT,EditorBrowserUnsupportedError} from '@/lib/mooring/editor-browser'
 
 interface Props {
  humanId:string;workspaceId:string;pageId:string
@@ -28,7 +29,7 @@ export function NativeCraftPreview(props:Props){
 function PreviewSession({humanId,workspaceId,pageId,retry,read:source,label='Shared preview',revision}:Props&{retry:()=>void}){
  const reader=React.useRef(source);reader.current=source
  const mount=React.useRef<HTMLDivElement>(null)
- const [version,setVersion]=React.useState<string>(),[latest,setLatest]=React.useState(false),[error,setError]=React.useState<string>()
+ const [version,setVersion]=React.useState<string>(),[latest,setLatest]=React.useState(false),[error,setError]=React.useState<string>(),[warning,setWarning]=React.useState<string>()
  const [legacy,setLegacy]=React.useState(false)
  const recheck=React.useRef<()=>void>(()=>{})
  const downloadLegacy=React.useRef<()=>void>(()=>{})
@@ -47,7 +48,7 @@ function PreviewSession({humanId,workspaceId,pageId,retry,read:source,label='Sha
   const fail=(cause?:unknown)=>{
    if(dead)return
    dead=true;abort.abort();clearTimeout(readDeadline);clearInterval(poll);clearFrame();setVersion(undefined);setLegacy(false)
-   setError(!reader.current&&cause instanceof NativePreviewError&&cause.status===404?'The shared preview is not published yet.':`${label} is not available. Access was not confirmed.`)
+   setError(cause instanceof EditorBrowserUnsupportedError?EDITOR_BROWSER_REQUIREMENT:!reader.current&&cause instanceof NativePreviewError&&cause.status===404?'The shared preview is not published yet.':`${label} is not available. Access was not confirmed.`)
   }
   const unregister=registerDocumentDraftWriter(humanId,async()=>fail())
   function show(snapshot:NativePreviewSnapshot){
@@ -62,7 +63,8 @@ function PreviewSession({humanId,workspaceId,pageId,retry,read:source,label='Sha
     return
    }
    const src=nativeCraftFrameURL({...documentSnapshot,...(format?{format}:{}),quota:{usedBytes:'0',limitBytes:'0',warning:false,retention:'shared-version-only'}},window.location.origin)
-   if(!src||!editorFrameSupported())throw Error('isolated_native_preview_unavailable')
+   if(!src)throw Error('isolated_native_preview_unavailable')
+   if(!editorFrameSupported())throw new EditorBrowserUnsupportedError()
    frame=createEditorFrame(document,src,()=>port?.loaded())??undefined
    if(!frame)throw Error('isolated_native_preview_unavailable')
    frame.title=`${snapshot.applicationId==='gridcraft'?'GridCraft':'WordCraft'} · ${label.toLowerCase()}`
@@ -102,6 +104,7 @@ function PreviewSession({humanId,workspaceId,pageId,retry,read:source,label='Sha
     if(dead||abort.signal.aborted)return
     // A delivered version is a read of this Page, so older draft proofs are stale.
     confirmNativeRead({human:humanId,workspace:workspaceId,page:pageId})
+    setWarning(snapshot.calculationWarning)
     if(!current||snapshot.version!==current.version||snapshot.format!==current.format||snapshot.enginePin!==current.enginePin||snapshot.editorBundle!==current.editorBundle||snapshot.editorURL!==current.editorURL||snapshot.applicationId!==current.applicationId){setVersion(undefined);show(snapshot)}
    }catch(cause){fail(cause)}finally{clearTimeout(readDeadline);reading=false;if(again&&!dead){again=false;void read()}}
   }
@@ -126,5 +129,5 @@ function PreviewSession({humanId,workspaceId,pageId,retry,read:source,label='Sha
   void read()
   return()=>{dead=true;recheck.current=()=>{};downloadLegacy.current=()=>{};abort.abort();clearTimeout(readDeadline);clearInterval(poll);unregister();clearFrame();window.removeEventListener('message',message);window.removeEventListener('focus',focus);window.removeEventListener('online',focus)}
  },[humanId,workspaceId,pageId,label])
- return <section className="flex h-full min-h-96 flex-col"><p className="p-3" role={error?'alert':'status'}>{error??(version?(latest?`Latest version · ${version}`:`${label} · version ${version}`):(source?`${label} · loading…`:'Loading the shared preview…'))}</p>{error&&<button type="button" className="self-start rounded border px-3 py-2 coarse:min-h-[44px]" onClick={retry}>Reload the preview</button>}{legacy?<button type="button" className="mx-3 self-start rounded border px-3 py-2 coarse:min-h-[44px]" onClick={()=>downloadLegacy.current()}>Download Sheet version as JSON</button>:null}<div ref={mount} className={legacy?"hidden":"relative min-h-80 flex-1"}/></section>
+ return <section className="flex h-full min-h-96 flex-col"><p className="p-3" role={error?'alert':'status'}>{error??(version?(latest?`Latest version · ${version}`:`${label} · version ${version}`):(source?`${label} · loading…`:'Loading the shared preview…'))}</p>{!error&&version&&warning&&<p className="px-3 pb-2 text-sm text-muted-foreground">{warning}</p>}{error&&<button type="button" className="self-start rounded border px-3 py-2 coarse:min-h-[44px]" onClick={retry}>Reload the preview</button>}{legacy?<button type="button" className="mx-3 self-start rounded border px-3 py-2 coarse:min-h-[44px]" onClick={()=>downloadLegacy.current()}>Download Sheet version as JSON</button>:null}<div ref={mount} className={legacy?"hidden":"relative min-h-80 flex-1"}/></section>
 }

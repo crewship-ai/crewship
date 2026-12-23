@@ -96,7 +96,7 @@ func TestDashboardDataEditPredicateBoundaries(t *testing.T) {
 }
 
 // Granting writes did not widen reads: Read/Comment holders still see only
-// the shared pin, an editor only the latest head.
+// the shared pin, an editor the latest head and that pin.
 func TestDashboardDataEditReadersUnchanged(t *testing.T) {
 	h, ws, _, _ := dashboardEditFixture(t)
 	for _, tc := range []struct {
@@ -108,7 +108,7 @@ func TestDashboardDataEditReadersUnchanged(t *testing.T) {
 		{"data-commenter", "?version=1", 200},
 		{"data-commenter", "?version=2", 409},
 		{"data-editor", "?version=2", 200},
-		{"data-editor", "?version=1", 409},
+		{"data-editor", "?version=1", 200},
 		{"data-revoked", "?version=1", 404},
 		{"data-stranger", "?version=1", 404},
 	} {

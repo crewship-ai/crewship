@@ -1293,7 +1293,7 @@ export function WebhooksCard({
     },
   })
 
-  const liveCount = webhooks.reduce((n, w) => (w.live ? n + 1 : n), 0)
+  const liveCount = webhooks.reduce((n, w) => (w.revoked_at ? n : n + 1), 0)
   // Counted in the only word the list can stand behind. "N live" would be the
   // same overclaim as a green "Working" on the row.
   const answer = loading ? "…" : liveCount === 0 ? "none" : `${liveCount} not revoked`
@@ -1354,11 +1354,12 @@ export function WebhooksCard({
                         next write is accepted — which is why the live pill
                         is the neutral tone and never the success green. */}
                     <span data-slot="token-status">
-                      <Pill tone={w.live ? "default" : "warn"}>{w.live ? "Not revoked" : "Revoked"}</Pill>
+                      <Pill tone={w.live ? "default" : "warn"}>{w.revoked_at ? "Revoked" : w.live ? "Not revoked" : "Inactive"}</Pill>
                     </span>
                   </div>
                   <div className="type-page-meta text-muted-foreground">
-                    {w.live ? `Minted ${when(w.created_at)}` : `Revoked ${when(w.revoked_at)}`}
+                    {w.revoked_at ? `Revoked ${when(w.revoked_at)}` : `Minted ${when(w.created_at)}`}
+                    {!w.live && !w.revoked_at && " · its issuer is not an active member"}
                     {" · "}
                     {/* A past success, named as one. */}
                     {w.fire_count > 0
@@ -1369,7 +1370,7 @@ export function WebhooksCard({
                   </div>
                 </div>
                 <div className="shrink-0">
-                  {w.live && !canManage ? null : w.live ? (
+                  {canManage && !w.revoked_at ? (
                     <Button
                       size="sm"
                       variant="ghost"

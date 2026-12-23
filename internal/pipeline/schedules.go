@@ -334,6 +334,9 @@ func createSchedule(ctx context.Context, x sqlExecQuerier, in SaveScheduleInput)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return nil, fmt.Errorf("insert schedule origin: %w", err)
 		}
+		if err = pinMayBind(ctx, x, in, in.ChatOriginID); err != nil {
+			return nil, err
+		}
 	}
 
 	prepared.in.ChatOriginID = in.ChatOriginID
@@ -490,19 +493,23 @@ func upsertTriggerSchedule(ctx context.Context, x sqlExecQuerier, in SaveSchedul
 	}
 	var existingID string
 	var existingSpread int
-	var existingCron, existingTZ string
+	var existingCron, existingTZ, existingOrigin string
 	var existingNext sql.NullString
 	err = x.QueryRowContext(ctx,
-		`SELECT id, spread_seconds, cron_expr, timezone, next_run_at FROM pipeline_schedules
+		`SELECT id, spread_seconds, cron_expr, timezone, next_run_at, COALESCE(chat_origin_id,'') FROM pipeline_schedules
 		 WHERE workspace_id = ? AND target_pipeline_id = ? AND deleted_at IS NULL
 		 ORDER BY created_at ASC LIMIT 1`,
 		in.WorkspaceID, in.TargetPipelineID,
-	).Scan(&existingID, &existingSpread, &existingCron, &existingTZ, &existingNext)
+	).Scan(&existingID, &existingSpread, &existingCron, &existingTZ, &existingNext, &existingOrigin)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
 		return insertScheduleRow(ctx, x, generateScheduleID(), prepared)
 	case err != nil:
 		return nil, fmt.Errorf("look up existing trigger schedule: %w", err)
+	}
+	origin, err := scheduleOrigin(ctx, x, in, existingOrigin)
+	if err != nil {
+		return nil, fmt.Errorf("existing trigger schedule: origin: %w", err)
 	}
 	now := time.Now().UTC()
 	creator, err := resolveScheduleCreator(ctx, x, in.WorkspaceID, in.CreatorKind, in.CreatorUserID)
@@ -529,14 +536,14 @@ SET name = ?, cron_expr = ?, timezone = ?, inputs_json = ?, enabled = ?,
     spread_seconds = ?, spread_offset_seconds = ?,
     next_run_at = ?, catchup_policy = ?,
     max_consecutive_failures = COALESCE(?, max_consecutive_failures),
-    activation = ?, updated_at = ?, chat_origin_id = COALESCE(?,chat_origin_id),
+    activation = ?, updated_at = ?, chat_origin_id = ?,
     creator_kind = ?, creator_user_id = ?, creator_member_id = ?, creator_set_at = ?
 WHERE id = ?`,
 		prepared.in.Name, prepared.in.CronExpr, prepared.in.Timezone, string(prepared.inputsJSON),
 		boolToInt(prepared.enabled), existingSpread, ScheduleSpreadOffset(existingID, existingSpread),
 		tsformat.Format(nextRunToStore), prepared.in.CatchupPolicy,
 		nullIntIfPositive(prepared.in.MaxConsecutiveFailures),
-		nullStr(prepared.in.Activation), tsformat.Format(now), nullableStr(in.ChatOriginID),
+		nullStr(prepared.in.Activation), tsformat.Format(now), nullableStr(origin),
 		creator.kind, creator.user, creator.member, creator.setAt,
 		existingID,
 	); err != nil {
@@ -577,8 +584,18 @@ func updateSchedule(ctx context.Context, x sqlExecQuerier, in SaveScheduleInput)
 	if gerr != nil {
 		return nil, fmt.Errorf("update schedule: load existing: %w", gerr)
 	}
-	if in.ChatOriginID == "" {
-		in.ChatOriginID = existingRow.ChatOriginID
+	if in.ChatOriginID, gerr = scheduleOrigin(ctx, x, in, existingRow.ChatOriginID); gerr != nil {
+		return nil, fmt.Errorf("update schedule: origin: %w", gerr)
+	}
+	if in.ChatOriginID == "" && in.TargetPipelineVersion != nil &&
+		(existingRow.TargetPipelineID != in.TargetPipelineID || existingRow.TargetPipelineVersion == nil || *existingRow.TargetPipelineVersion != *in.TargetPipelineVersion) {
+		var version string
+		if gerr = x.QueryRowContext(ctx, `SELECT COALESCE(chat_origin_id,'') FROM pipeline_versions WHERE pipeline_id=? AND version=?`, in.TargetPipelineID, *in.TargetPipelineVersion).Scan(&version); gerr != nil && !errors.Is(gerr, sql.ErrNoRows) {
+			return nil, fmt.Errorf("update schedule: version origin: %w", gerr)
+		}
+		if gerr = pinMayBind(ctx, x, in, version); gerr != nil {
+			return nil, gerr
+		}
 	}
 	creator, err := resolveScheduleCreator(ctx, x, in.WorkspaceID, in.CreatorKind, in.CreatorUserID)
 	if err != nil {

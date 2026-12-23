@@ -57,11 +57,13 @@ function mount(props: Partial<React.ComponentProps<typeof NewArtifactDialog>> = 
 }
 const kinds = () => within(screen.getByRole("group", { name: "Kind" })).getAllByRole("button")
 const name = (value: string) => fireEvent.change(screen.getByLabelText(/^Name/), { target: { value } })
+/** An App of panels starts empty; it is one of the ways to start an App. */
+const emptyApp = () => fireEvent.click(screen.getByRole("radio", { name: "Empty, with panels" }))
 const create = () => screen.getByRole("button", { name: /^Create/ })
 
 it("shows a thumbnail for every creatable kind, a Coming line for the rest, and no search under twelve kinds", () => {
   mount()
-  expect(kinds().map(b => b.getAttribute("data-kind"))).toEqual(["project", "dashboard", "page", "word", "sheet", "pdf", "cad", "fig"])
+  expect(kinds().map(b => b.getAttribute("data-kind"))).toEqual(["project", "word", "sheet", "pdf", "cad", "fig"])
   expect(screen.queryByText(/Coming:/)).toBeNull()
   expect(screen.queryByRole("searchbox")).toBeNull()
   expect(kinds()[0]).toHaveAttribute("aria-pressed", "true")
@@ -71,7 +73,7 @@ it("leaves out kinds the workspace cannot create", () => {
   m.caps = { ...ALL, projects: false, sheets: false, slides: false, craftFiles: { pdfcraft: true } }
   mount()
   expect(kinds().map(b => b.getAttribute("data-kind"))).toEqual(["page", "word", "pdf"])
-  expect(screen.getByText(/Coming:/)).toHaveTextContent("Coming: Project, Dashboard, Sheet")
+  expect(screen.getByText(/Coming:/)).toHaveTextContent("Coming: Sheet")
 })
 
 it("defaults to the requested kind and folder, and says who can open it", () => {
@@ -106,7 +108,8 @@ it("creates a blank Word document through the shared document creation, then fil
 it("creates an empty Page with allow_empty and puts it in the chosen folder", async () => {
   m.fetch.mockImplementation(() => response({ id: "p1", slug: "overdue-invoices", pages_version: 0 }, 201))
   m.addPage.mockResolvedValue(null)
-  const { onCreated } = mount({ defaultKind: "page" })
+  const { onCreated } = mount({ defaultKind: "project" })
+  emptyApp()
   fireEvent.change(screen.getByLabelText("Folder"), { target: { value: "sales" } })
   name("Overdue invoices")
   fireEvent.click(create())
@@ -119,7 +122,8 @@ it("creates an empty Page with allow_empty and puts it in the chosen folder", as
 
 it("does not file an unfiled Page and shows the server's refusal inline", async () => {
   m.fetch.mockImplementation(() => response({ error: "slug already taken" }, 409))
-  const { onCreated } = mount({ defaultKind: "page" })
+  const { onCreated } = mount({ defaultKind: "project" })
+  emptyApp()
   name("Overdue invoices")
   fireEvent.click(create())
   expect(await screen.findByRole("alert")).toHaveTextContent("slug already taken")
@@ -129,12 +133,13 @@ it("does not file an unfiled Page and shows the server's refusal inline", async 
 
 it("shows the page limit sentence, with the limit, when a Design or Page is refused at the cap", async () => {
   const sentence = "This workspace has reached its page limit: it holds 100 pages and the limit is 100. Nothing was created."
-  for (const kind of ["design", "page"] as const) {
+  for (const kind of ["design", "project"] as const) {
     cleanup()
     m.caps = { ...ALL, designs: true }; unpark("design", c => c.designs === true)
     m.fetch.mockReset()
     m.fetch.mockImplementation(() => response({ error: sentence, message: sentence, code: "pages_limit", kind: "cap", rejected: true, detail: { pages_existing: 100, pages_limit: 100 } }, 422))
     const { onCreated } = mount({ defaultKind: kind })
+    if (kind === "project") emptyApp()
     name("Checkout")
     fireEvent.click(create())
     const alert = await screen.findByRole("alert")
@@ -148,7 +153,8 @@ it("shows the page limit sentence, with the limit, when a Design or Page is refu
 it("keeps a created Page when filing fails and offers to open it", async () => {
   m.fetch.mockImplementation(() => response({ id: "p1", slug: "monitor", pages_version: 0 }, 201))
   m.addPage.mockRejectedValue(new Error("folder changed"))
-  const { onCreated } = mount({ defaultKind: "page", defaultFolderSlug: "sales" })
+  const { onCreated } = mount({ defaultKind: "project", defaultFolderSlug: "sales" })
+  emptyApp()
   name("Monitor")
   fireEvent.click(create())
   expect(await screen.findByRole("alert")).toHaveTextContent("Monitor was created but not put in Sales: folder changed")
@@ -206,17 +212,24 @@ it("hands agent kinds to chat as an unsent draft with Describe it", () => {
   const url = new URL(m.push.mock.calls[0][0], "http://x")
   expect(url.pathname).toBe("/chat")
   expect(url.searchParams.get("draft")).toBe("1")
-  expect(url.searchParams.get("prompt")).toBe('Create a project "Pricing site": plans, compare, FAQ')
+  expect(url.searchParams.get("prompt")).toBe('Create an app "Pricing site": plans, compare, FAQ')
   expect(onOpenChange).toHaveBeenCalledWith(false)
   expect(m.fetch).not.toHaveBeenCalled()
 })
 
 it("seeds the chat draft from an agent template", () => {
-  mount({ defaultKind: "dashboard" })
+  mount({ defaultKind: "project" })
   fireEvent.click(screen.getByRole("radio", { name: "From template" }))
   fireEvent.click(screen.getByRole("button", { name: "Support SLA" }))
   fireEvent.click(screen.getByRole("button", { name: "Continue in chat" }))
-  expect(new URL(m.push.mock.calls[0][0], "http://x").searchParams.get("prompt")).toBe("Create a dashboard from the Support SLA template")
+  expect(new URL(m.push.mock.calls[0][0], "http://x").searchParams.get("prompt")).toBe("Create an app with live data from the Support SLA template")
+  cleanup()
+  // Without live data on the server, no template promises it.
+  m.caps = { ...ALL, dashboards: false }
+  mount({ defaultKind: "project" })
+  fireEvent.click(screen.getByRole("radio", { name: "From template" }))
+  expect(screen.getByRole("button", { name: "Pricing site" })).toBeInTheDocument()
+  expect(screen.queryByRole("button", { name: "Support SLA" })).toBeNull()
 })
 
 it("offers .xlsx upload for a Sheet, asks for the file, and keeps the button off without one", () => {
@@ -315,7 +328,7 @@ it("creates Docs in the Doc format and opens the confirmed Page identity", async
   m.caps = { ...ALL, docs: true, words: false }; unpark("docs", c => c.docs === true)
   m.wordCreate.mockResolvedValue({ slug: "team-notes", pageId: "confirmed-doc-id", pagesVersion: 0 })
   const { onCreated } = mount({ defaultKind: "docs" })
-  expect(kinds().map(b => b.getAttribute("data-kind"))).toEqual(["project", "dashboard", "page", "docs", "sheet", "pdf", "cad", "fig"])
+  expect(kinds().map(b => b.getAttribute("data-kind"))).toEqual(["project", "docs", "sheet", "pdf", "cad", "fig"])
   expect(screen.getByRole("button", { name: /^Docs/ })).toHaveAttribute("aria-pressed", "true")
   name("Team notes")
   fireEvent.click(create())

@@ -27,9 +27,17 @@ export async function lockControls(page: Page, timeout = 60_000): Promise<Locato
 export async function lockButton(page: Page, name: string, timeout = 60_000): Promise<Locator> {
   const bar = await lockControls(page, timeout)
   // On the route every lock action is in the status bar; the frame's popover holds the toolbar and,
-  // beside it, the acquire-after-reconnect button. Their common parent keeps a plain "Edit" from
+  // beside it, its notes. Their common parent keeps a plain name from
   // matching another button of the page.
-  return bar.first().locator("..").getByRole("button", { name, exact: true })
+  const button = bar.first().locator("..").getByRole("button", { name, exact: true })
+  // The frame shows Edit once, in its header.
+  return name === "Edit" ? button.or(page.locator("[data-craft-edit]")) : button
+}
+
+/** Opens the document's "More" menu (Publish preview, downloads): the "…" of the frame's header, or the route's status bar. */
+export async function openMore(page: Page): Promise<void> {
+  const header = page.getByRole("button", { name: /, artifact menu$/ })
+  await header.or(page.getByTestId("craft-status-bar").getByRole("button", { name: "More", exact: true })).first().click({ timeout: 30_000 })
 }
 
 /** The Craft agent task form ("Edit with an agent"): opened from its toggle on the route, or the Agent drawer's Edit mode in the frame. */

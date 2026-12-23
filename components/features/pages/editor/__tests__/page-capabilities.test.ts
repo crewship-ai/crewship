@@ -36,6 +36,16 @@ describe("derivePageCapabilities", () => {
     expect(caps.mayViewSourceHistory).toBe(true)
   })
 
+  it("a person who only reads the page, an administrator included, edits and publishes nothing", () => {
+    const caps = derivePageCapabilities(page([plain], { can_edit: false, has_application: true }))
+    expect(caps.mayEditMetadata).toBe(false)
+    expect(caps.mayEditDocument).toBe(false)
+    expect(caps.documentRefusal).toContain("Editing needs Edit access")
+    expect(caps.mayPublishApplication).toBe(false)
+    expect(caps.mayManageAccess).toBe(true)
+    expect(caps.mayViewSourceHistory).toBe(true)
+  })
+
   it("a sealed panel closes the document editor and nothing else", () => {
     const caps = derivePageCapabilities(page([plain, sealed]))
     expect(caps.mayEditDocument).toBe(false)

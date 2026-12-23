@@ -10,7 +10,7 @@ import type { PageFolderView } from "@/hooks/use-page-folders"
 import { formatRelativeShort } from "@/lib/time"
 import type { AttentionEntry } from "./attention"
 import type { LibraryItem } from "./library-items"
-import { KINDS, kindOf, type ArtifactKind } from "./kinds"
+import { kindOf } from "./kinds"
 import { KindTile } from "./kind-tile"
 import {
   activeFacetCount, EMPTY_FILTERS, facetCounts, inView, OWNER_NONE,
@@ -80,12 +80,6 @@ export function LibraryPanel({ items, folders, filters, personal, attention = []
   const viewCount = (view: LibraryView) => inView(items, view, personal).length
   const inAll = inView(items, "all", personal)
   const folderCount = (slug: string) => inAll.filter(item => (item.folder?.slug ?? "") === slug).length
-  const kindCounts = (() => {
-    const pool = filters.folder === null ? inAll : inAll.filter(item => (item.folder?.slug ?? "") === filters.folder)
-    const map = new Map<ArtifactKind, number>()
-    for (const item of pool) { const kind = kindOf(item).kind; map.set(kind, (map.get(kind) ?? 0) + 1) }
-    return [...map.entries()]
-  })()
   const unfiled = folderCount("")
   // The kinds have their own rows; the Filter count is what the block holds.
   const active = activeFacetCount(filters) - filters.kinds.length - (filters.folder !== null ? 1 : 0)
@@ -138,17 +132,6 @@ export function LibraryPanel({ items, folders, filters, personal, attention = []
         </SidebarRow>)}
       </PanelShortList>}
 
-      {(kindCounts.length > 1 || filters.kinds.length > 0) && <SidebarSection label="Kinds" count={kindCounts.length}>
-        {[...kindCounts].sort((a, b) => b[1] - a[1]).map(([kind, n]) => {
-          const on = filters.kinds.length === 1 && filters.kinds[0] === kind
-          return <SidebarRow key={kind} selected={on} aria-current={on ? "page" : undefined} data-kind={kind}
-            onSelect={() => narrow({ kinds: on ? [] : [kind] })}>
-            <KindTile kind={kind} size="sm" neutral className="size-3.5" />
-            <span className="min-w-0 flex-1 truncate">{KINDS[kind].plural}</span>{meta(n)}
-          </SidebarRow>
-        })}
-      </SidebarSection>}
-
       {(folders.length > 0 || unfiled > 0) && <SidebarSection label="Folders" count={folders.length || undefined}
         actions={folderInView && onFolderSettings ? <button type="button" aria-label="Folder settings" title={`${folderInView.name} settings`}
           onClick={() => onFolderSettings({ slug: folderInView.slug, name: folderInView.name })}
@@ -193,7 +176,7 @@ export function LibraryPanel({ items, folders, filters, personal, attention = []
  */
 export function ArtifactLevelPanel({ item, parent, siblings, onBack, onOpen }: {
   item: LibraryItem
-  /** The list the artifact was opened from ("All artifacts", "Demo Lab", "Dashboards"). */
+  /** The list the artifact was opened from ("All artifacts", "Demo Lab", "Apps"). */
   parent: string
   /** That list, in its order. */
   siblings: LibraryItem[]

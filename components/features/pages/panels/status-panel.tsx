@@ -16,6 +16,7 @@ import {
   PanelValue,
   resolveNow,
 } from "./panel-frame"
+import { usePanelLook } from "./panel-look"
 import type { PanelProps, StatusItem, StatusPayload } from "./types"
 
 /**
@@ -45,6 +46,7 @@ import type { PanelProps, StatusItem, StatusPayload } from "./types"
  */
 export function StatusPanel({ panel, data, now, publicView = false, className }: PanelProps) {
   const clock = resolveNow(now)
+  const look = usePanelLook()
   const gate = panelGate(data)
   const payload = (data.payload ?? {}) as StatusPayload
   const items = Array.isArray(payload.items) ? payload.items : []
@@ -82,7 +84,7 @@ export function StatusPanel({ panel, data, now, publicView = false, className }:
           ) : (
             <div
               data-slot="panel-container"
-              className="@container/panel grid grid-cols-1 gap-2 @md/panel:grid-cols-2"
+              className={cn("@container/panel grid grid-cols-1 @md/panel:grid-cols-2", look === "page" ? "gap-x-12" : "gap-2")}
             >
               {items.map((item, i) => {
                 const key = statusRowKey(item, i)
@@ -168,6 +170,26 @@ function StatusRow({ item, marked }: { item: StatusItem; marked: boolean }) {
   const presentation = known ? STATE_PRESENTATION[rawState] : UNKNOWN_PRESENTATION
   const name = typeof item?.name === "string" && item.name.trim() ? item.name : "unnamed"
   const label = typeof item?.label === "string" ? item.label.trim() : ""
+  const look = usePanelLook()
+
+  if (look === "page") return (
+    <div
+      data-slot="status-item"
+      data-state={known ? rawState : "unknown"}
+      data-panel-change={marked ? "marked" : "idle"}
+      className="flex min-w-0 items-baseline gap-3 border-b border-border/60 py-2.5"
+    >
+      <span className="type-page-value min-w-0 flex-1">{name}</span>
+      {label ? <span className="type-page-value min-w-0 text-right font-semibold tabular-nums">{label}</span> : null}
+      {/* A row that is fine needs a mark, not a badge; the others keep both. */}
+      {rawState === "ok"
+        ? <span className="text-success"><span data-slot="status-glyph" aria-hidden="true">{presentation.glyph}</span><span data-slot="status-word" className="sr-only">{presentation.word}</span></span>
+        : <StatusBadge status={presentation.badge} className="shrink-0 self-center" label={<>
+            <span data-slot="status-glyph" aria-hidden="true" className="font-semibold">{presentation.glyph}</span>
+            <span data-slot="status-word">{presentation.word}</span>
+          </>} />}
+    </div>
+  )
 
   return (
     <div

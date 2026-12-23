@@ -1,5 +1,6 @@
 "use client"
 
+import { bulkReaders } from "./craft-readers"
 import { useEffect, useMemo, useRef } from "react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { apiFetch } from "@/lib/api-fetch"
@@ -159,9 +160,27 @@ const WITHHELD = "A crew you cannot see"
 
 // ── HTTP, as #4444 serves it ───────────────────────────────────────────────
 
-/** The server's sentence with its status, so a 403 is told apart from a failure. */
+/** A failure with its status, so a 403 is told apart from a fault. `fromServer`: the text is the server's own, not ours. */
 export class SharingError extends Error {
-  constructor(message: string, readonly status: number) { super(message) }
+  constructor(message: string, readonly status: number, readonly fromServer = false) { super(message) }
+}
+
+/**
+ * What the Share dialog says about a failure. The server's own text is written
+ * for logs and the CLI ("page "x" not found") and never shown here; its status
+ * decides the sentence. Our own sentences pass through.
+ */
+export function sharingMessage(error: Error): string {
+  if (!(error instanceof SharingError)) return "The server could not be reached. Check the connection and try again."
+  if (!error.fromServer) return error.message
+  switch (error.status) {
+    case 401: return "You are signed out. Sign in and try again."
+    case 403: return "You can't change who opens this artifact. Ask its owner."
+    case 404: return "This artifact isn't available to you for sharing. Ask its owner."
+    case 409: return "This can't be shared as it is now. Close this dialog, check the artifact and try again."
+    case 429: return "Too many changes at once. Wait a moment and try again."
+  }
+  return error.status >= 500 ? "The server did not confirm this. Open it again to see who has access." : "The server did not accept this. Nothing was changed."
 }
 
 async function send(path: string, init?: RequestInit): Promise<unknown> {
@@ -169,7 +188,7 @@ async function send(path: string, init?: RequestInit): Promise<unknown> {
   const text = await res.text()
   let body: unknown = null
   try { body = text ? JSON.parse(text) : null } catch { body = { detail: text } }
-  if (!res.ok) throw new SharingError(apiErrorMessage(body, `Request failed (${res.status})`), res.status)
+  if (!res.ok) throw new SharingError(apiErrorMessage(body, `Request failed (${res.status})`), res.status, true)
   return body
 }
 const JSON_INIT = (method: string, body: unknown): RequestInit => ({ method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) })
@@ -336,7 +355,7 @@ export function httpSharingApi(workspaceId: string, guard?: RequestGuard, operat
       for (const level of held) {
         if (level === input.level) continue
         try { await remove(item.slug, input.subjectType, input.subjectId, level) } catch (error) {
-          throw new SharingError(`${ACCESS_LEVEL_LABEL[input.level]} was added, but ${input.label} still has ${ACCESS_LEVEL_LABEL[level]}: ${reasonOf(error)}`, error instanceof SharingError ? error.status : 500)
+          throw new SharingError(`${ACCESS_LEVEL_LABEL[input.level]} was added, but ${input.label} still has ${ACCESS_LEVEL_LABEL[level]}: ${error instanceof Error ? sharingMessage(error) : reasonOf(error)}`, error instanceof SharingError ? error.status : 500)
         }
       }
     },
@@ -459,12 +478,14 @@ export function httpSharingApi(workspaceId: string, guard?: RequestGuard, operat
           const level = request.level ?? "read"
           const entry: AccessEntry = { subjectType: type, subjectId: id, label: request.subjectLabel ?? (type === "workspace" ? EVERYONE : id), level, via: "grant" }
           const items = await each(request.items, async (item): Promise<BulkItemResult> => {
+            const { refusal, note } = bulkReaders(item, level)
+            if (refusal) return refuse(item.slug, refusal)
             try {
               if (request.dryRun) {
                 // The real access list is the dry run: a 403 is "you cannot share it", a stronger path is "already has it".
                 const held = (await access(item)).filter(e => entryKey(e) === entryKey(entry) && !e.inactive)
                 if (held.some(e => levelRank(e.level) >= levelRank(level))) return refuse(item.slug, "Already has this access")
-                return { slug: item.slug, ok: true, gains: [entry], loses: [] }
+                return { slug: item.slug, ok: true, gains: [entry], loses: [], ...(note ? { note } : {}) }
               }
               if (!reviewed.has(item.slug)) return needsPreview(item.slug)
               await put(item.slug, type, id, level)
@@ -629,10 +650,12 @@ export function mockSharingApi(workspaceId: string): SharingApi {
           case "share": {
             if (!owned) return refuse("Only its owner can share it")
             const entry: AccessEntry = { subjectType: request.subjectType ?? "workspace", subjectId: request.subjectId ?? "", label: request.subjectLabel ?? EVERYONE, level: request.level ?? "read", via: "grant" }
+            const { refusal, note } = bulkReaders(item, request.level ?? "read")
+            if (refusal) return refuse(refusal)
             const before = effective(item)
             const held = before.find(e => entryKey(e) === entryKey(entry))
             if (held && levelRank(held.level) >= levelRank(entry.level)) return refuse("Already has this access")
-            return { slug: item.slug, ok: true, gains: [entry], loses: [] }
+            return { slug: item.slug, ok: true, gains: [entry], loses: [], ...(note ? { note } : {}) }
           }
         }
       })

@@ -76,5 +76,10 @@ func WriteAssignmentResultCommentTx(ctx context.Context, tx *sql.Tx, assignmentI
 	if err != nil {
 		return false, err
 	}
+	if n == 1 {
+		if err := runauthority.KeepIssueQuestion(ctx, tx, missionID, workspaceID, originID); err != nil {
+			return false, err
+		}
+	}
 	return n == 1, nil
 }

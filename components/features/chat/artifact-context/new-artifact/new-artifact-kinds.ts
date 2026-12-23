@@ -20,7 +20,7 @@ const CHAT_KINDS: readonly ArtifactKindId[] = ["project", "word", "design"]
 /**
  * Kinds the composer may offer, given what the backend serves right now, read
  * from the shared registry. Kinds the composer has no creation intent for
- * (dashboards, sheets, pages, slides) are left out entirely rather than shown
+ * (sheets, panel pages, slides) are left out entirely rather than shown
  * as planned or disabled tiles.
  */
 export function availableArtifactKinds(caps: { projects: boolean; documents: boolean; designs?: boolean }): ArtifactKind[] {

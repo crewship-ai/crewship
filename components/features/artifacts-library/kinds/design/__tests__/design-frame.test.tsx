@@ -28,7 +28,7 @@ vi.mock("@/components/features/artifacts-design/use-design", () => ({ useDesign:
   }
 } }))
 
-const ask = { ask: { chatHref: (prompt: string) => `/chat?page=landing&prompt=${prompt}` } }
+const ask = { ask: { chatHref: (agentSlug?: string, draftKey?: string) => `/chat/${agentSlug ?? ""}?page=landing&ask=${draftKey ?? ""}` } }
 function mount(layout: FrameLayout = "desktop", onFrameState?: (state: DesignEditorFrameState) => void) {
   const caps: FrameCapabilities = { ...NO_FRAME_CAPABILITIES, canEdit: state.editable, agent: ask }
   return render(<ArtifactFrame name="Landing" kind={{ kind: "design", mode: "canvas" }} caps={caps} onHome={vi.fn()} layout={layout}>

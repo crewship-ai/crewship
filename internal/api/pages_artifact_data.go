@@ -63,18 +63,26 @@ func (h *PageHandler) artifactDataAuthority(r *http.Request, k artifacts.Version
 		}
 		user := UserFromContext(ctx)
 		isOwner := user != nil && user.ID == owner
-		if run, _ := ctx.Value(artifactRunKey{}).(*artifactRunAuthority); run != nil {
+		run, _ := ctx.Value(artifactRunKey{}).(*artifactRunAuthority)
+		if run != nil {
 			isOwner = run.HumanUserID == owner
 		}
 		isEditor := false
 		var rec *pageRecord
-		if user != nil && !isOwner && ctx.Value(artifactRunKey{}) == nil {
+		// A run answering a question reads the asked version with the person's
+		// own Edit; any other run reads the shared version only.
+		_, asked := ctx.Value(questionReadKey{}).(questionRead)
+		if user != nil && !isOwner && (run == nil || asked) {
 			var e error
 			rec, e = h.loadPageForRead(ctx, k.WorkspaceID, "@"+k.PageID)
 			if e != nil {
 				return "", e
 			}
-			viewer, e := h.loadViewer(ctx, k.WorkspaceID, user.ID)
+			loadViewer := h.loadViewer
+			if run != nil {
+				loadViewer = h.delegableViewer
+			}
+			viewer, e := loadViewer(ctx, k.WorkspaceID, user.ID)
 			if e != nil {
 				return "", e
 			}
@@ -84,7 +92,7 @@ func (h *PageHandler) artifactDataAuthority(r *http.Request, k artifacts.Version
 		// select any retained version, like the owner. Writes never take it.
 		// Independent of grants: an Edit or Read grant never narrows it.
 		isAdmin := false
-		if !write && rec != nil {
+		if !write && run == nil && rec != nil {
 			if isAdmin, err = h.artifactAdminReader(ctx, k.WorkspaceID, user.ID, false); err != nil {
 				return "", err
 			}
@@ -100,7 +108,7 @@ func (h *PageHandler) artifactDataAuthority(r *http.Request, k artifacts.Version
 				}
 			}
 		}
-		if write && latest != version || !isOwner && !isAdmin && ((!isEditor && shared != version) || (isEditor && latest != version)) {
+		if write && latest != version || !isOwner && !isAdmin && ((!isEditor && shared != version) || (isEditor && !artifactEditorReads(ctx, version, latest, shared))) {
 			return "", artifacts.ErrVersionConflict
 		}
 		collections, err := artifacts.DashboardCollectionsTx(ctx, tx, k, version)

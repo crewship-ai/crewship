@@ -40,6 +40,10 @@ func craftProveRealtimeHistory(ctx context.Context, s *mooring.NativeStore, scop
 			}
 			after = file.Content
 		}
+		if entry.recalculated {
+			before = after
+			continue
+		}
 		if lost := craftWorkbookPartsLost(ctx, before, after, entry.edits); lost != nil {
 			return nil, &craftsession.FidelityLossError{Parts: lost}
 		}

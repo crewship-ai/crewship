@@ -8,6 +8,8 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+
+	"github.com/crewship-ai/crewship/internal/auth/internaltoken"
 )
 
 // issue_verbs_test.go — the security contract of the new issue surface.
@@ -610,5 +612,28 @@ func TestHandleIssueWorkUsesTrustedActorAndWorkspace(t *testing.T) {
 	}
 	if got.body["note"] != "Verify the result" || got.body["operation_id"] != "handoff-1" {
 		t.Fatal("handoff payload lost")
+	}
+}
+
+// The run that hands an issue off comes from the token, never from the request.
+func TestHandleIssueWorkNamesTheRunFromTheToken(t *testing.T) {
+	var body map[string]any
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/api/v1/internal/issues/authority" {
+			_, _ = w.Write([]byte(`{"mode":"autonomous"}`))
+			return
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		_, _ = w.Write([]byte(`{"revision":4}`))
+	}))
+	defer upstream.Close()
+	server, key := newRunIdentityServer(t)
+	server.ipc.BaseURL, server.ipc.Token = upstream.URL, "host-token"
+	token := internaltoken.DeriveAgentRunToken(key, "ws-1", "agent-boot", "verified-run")
+	w := httptest.NewRecorder()
+	server.handleIssueWork(w, issueReq(http.MethodPost, "/issue/ENG-7/work", `{"author_run_id":"forged","action":"handoff_agent","target_id":"peer","note":"n","operation_id":"o","revision":3}`, token))
+	if w.Code != http.StatusOK || body["author_run_id"] != "verified-run" || body["agent_id"] != "agent-boot" {
+		t.Fatalf("%d %s, forwarded %v", w.Code, w.Body, body)
 	}
 }

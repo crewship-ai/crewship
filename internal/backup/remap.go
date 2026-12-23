@@ -114,6 +114,7 @@ var virtualForeignKeys = map[string][]foreignKeyEdge{
 	// t.id=c.task_id, so a stale value hides the pending feedback for good.
 	"artifact_project_comments":         {{column: "task_id", refTable: "artifact_project_comment_tasks", refColumn: "id"}},
 	"execution_origins":                 {{column: "chat_id", refTable: "chats", refColumn: "id"}},           // historical TEXT; follow an extant chat on fork
+	"page_question_holds":               {{column: "chat_id", refTable: "chats", refColumn: "id"}},           // matched against execution_origins.chat_id
 	"issue_mutation_outbox":             {{column: "mission_id", refTable: "missions", refColumn: "id"}},     // historical audit target; an absent issue is valid
 	"pending_runs":                      {{column: "workspace_id", refTable: "workspaces", refColumn: "id"}}, // legacy bare TEXT; queued provenance must follow its fork
 	"workspace_conversation_messages":   {{column: "subject_agent_id", refTable: "agents", refColumn: "id"}},

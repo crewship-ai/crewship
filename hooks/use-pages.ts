@@ -38,6 +38,7 @@ import {
   useRealtimeStatusSafe,
 } from "@/hooks/use-realtime"
 import { pageLiveness, type PageLiveness } from "@/components/features/pages/live-indicator"
+import type { PageRuleOnHoldWire } from "@/lib/pages/editor-contract"
 import { isCraftApp } from "@/lib/mooring/craft-apps"
 import {
   normalizePanelActions,
@@ -133,8 +134,16 @@ export interface WirePanel {
 
 export interface WirePage {
   created_by_test?: boolean
+  /** This person may change the Page (detail only); an administrator who only reads it gets false. */
+  can_edit?: boolean
   archived?: boolean
   archived_at?: string
+  /** The panels carry their authored half: rules, actions and `public`. */
+  authored?: boolean
+  /** Rules that wait for somebody to allow them; only for a caller who may edit the page. */
+  rules_on_hold?: readonly PageRuleOnHoldWire[]
+  /** The server could not read that list, so its absence does not mean that no rule waits. */
+  rules_on_hold_unavailable?: boolean
   native_craft_application?: string
   /** Explicit server classification, independent of folder or owner. */
   private_audience?: boolean
@@ -147,6 +156,7 @@ export interface WirePage {
   artifact_kind?: string
   /** What the selected project version is beyond its kind: an interactive App or a design system (#5152). */
   artifact_profile?: string
+  artifact_has_data?: boolean
   /** The version shared with readers; absent when nothing is shared. */
   artifact_shared_version?: number
   has_mooring?: boolean
@@ -523,6 +533,8 @@ export interface PageView {
   artifactKind?: "project" | "word" | "sheet" | "dashboard" | "slides" | "design" | "file"
   /** From the same selected manifest as `artifactKind`: an App that runs its own scripts, or a design system. */
   artifactProfile?: "interactive" | "design_system"
+  /** The version this person may open declares data collections. */
+  artifactHasData?: boolean
   /** The version readers see; undefined when nothing is shared. */
   artifactSharedVersion?: number
   hasMooring?: boolean
@@ -685,6 +697,7 @@ export function toPageView(raw: WirePage): PageView {
     ...(isCraftApp(raw.native_craft_application) ? { nativeCraftApplication: raw.native_craft_application } : {}),
     ...(raw.artifact_kind === "project" || raw.artifact_kind === "word" || raw.artifact_kind === "sheet" || raw.artifact_kind === "dashboard" || raw.artifact_kind === "slides" || raw.artifact_kind === "design" || raw.artifact_kind === "file" ? { artifactKind: raw.artifact_kind } : {}),
     ...(raw.artifact_profile === "interactive" || raw.artifact_profile === "design_system" ? { artifactProfile: raw.artifact_profile } : {}),
+    ...(raw.artifact_has_data === true ? { artifactHasData: true } : {}),
     ...(Number.isSafeInteger(raw.artifact_shared_version) && raw.artifact_shared_version! > 0 ? { artifactSharedVersion: raw.artifact_shared_version } : {}),
     hasMooring: raw.has_mooring === true,
     hasCollaboration: raw.has_collaboration === true,

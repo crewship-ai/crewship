@@ -177,7 +177,7 @@ func (m *craftNativeAgentManager) gridCraftMCP(w http.ResponseWriter, r *http.Re
 				refuse(reason)
 				return
 			}
-			reply(result, nil)
+			reply(gridCraftMCPAddNotes(result, m.sheetWarnings(ctx, e)), nil)
 			return
 		}
 	case "resources/read":
@@ -205,6 +205,9 @@ func (m *craftNativeAgentManager) gridCraftMCP(w http.ResponseWriter, r *http.Re
 	}
 	if req.Method == "tools/call" && (call.Name == "list_commands" || call.Name == "inspect_workbook") {
 		result = gridCraftMCPAddWithheld(result, m.gridCraftStructuralReady(ctx, a.WorkspaceID, qualified))
+	}
+	if req.Method == "tools/call" {
+		result = gridCraftMCPAddNotes(result, m.sheetWarnings(ctx, e))
 	}
 	reply(result, nil)
 }
@@ -417,6 +420,9 @@ func (m *craftNativeAgentManager) gridCraftHostedRead(ctx context.Context, e *cr
 	state, err := store.Read(ctx, e.grant.Scope)
 	if err != nil {
 		return nil, 0, CraftSheetReasonEngineFailed
+	}
+	if reason, _ := m.sheetGate(ctx, e, false); reason != "" {
+		return nil, 0, reason
 	}
 	key := craftsession.HostedWorkbookKey{
 		WorkspaceID: a.WorkspaceID, PageID: e.grant.Scope.ArtifactID,

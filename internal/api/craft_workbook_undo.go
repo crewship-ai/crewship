@@ -389,7 +389,7 @@ func (d *craftNativeDocumentsHTTP) readUndoReceipt(w http.ResponseWriter, r *htt
 		return
 	}
 	privateReadAuditSeam(scope.ArtifactID)
-	if pages.auditPrivateOwnerAccess(w, r, proof.record) {
+	if pages.auditNativeDocumentRead(w, r, proof.record, 0) {
 		writeJSON(w, 200, receipt)
 	}
 }

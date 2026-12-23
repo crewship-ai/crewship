@@ -3469,7 +3469,7 @@
             "type": "integer"
           },
           "retention": {
-            "description": "Owner views use keep-all with history usage; non-owner editors use latest-version-only and other readers shared-version-only, with zero usage/limit values. These visibility labels do not prune stored versions; quota refusal preserves existing data.",
+            "description": "Owner views use keep-all with history usage; non-owner editors use latest-version-only (they can also open the shared version) and other readers shared-version-only, with zero usage/limit values. These visibility labels do not prune stored versions; quota refusal preserves existing data.",
             "type": "string"
           },
           "storage_level": {
@@ -4250,6 +4250,17 @@
           "state",
           "shared"
         ],
+        "type": "object"
+      },
+      "ChatAttachmentDocumentShareRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "share_anyway": {
+            "description": "Only for a Sheet with formulas Crewship cannot calculate, after 409 share_unconfirmed: the version it named.",
+            "pattern": "^[1-9][0-9]{0,18}$",
+            "type": "string"
+          }
+        },
         "type": "object"
       },
       "ChatContextSummary": {
@@ -13797,6 +13808,9 @@
             "agent_id": {
               "type": "string"
             },
+            "caller_participates": {
+              "type": "boolean"
+            },
             "created_at": {
               "type": "string"
             },
@@ -17784,6 +17798,19 @@
         ],
         "type": "object"
       },
+      "NativeCraftAcquireRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "purpose": {
+            "description": "Acquire the lease of a Sheet that cannot be edited because it could not be calculated. Only a restore or an import goes through with it.",
+            "enum": [
+              "restore"
+            ],
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "NativeCraftAgentAccess": {
         "properties": {
           "allowed": {
@@ -18845,6 +18872,10 @@
             "maxLength": 357913944,
             "type": "string"
           },
+          "calculationWarning": {
+            "description": "Sheets only: results in this version may be missing or wrong.",
+            "type": "string"
+          },
           "editorBundle": {
             "type": "string"
           },
@@ -19384,6 +19415,94 @@
         ],
         "type": "object"
       },
+      "NativeCraftSheetCalculation": {
+        "additionalProperties": false,
+        "properties": {
+          "canCalculate": {
+            "description": "The workbook is digitally signed and is calculated only after calculate_signed, which saves a new version whose signature is no longer valid.",
+            "type": "boolean"
+          },
+          "canConfirm": {
+            "type": "boolean"
+          },
+          "canEdit": {
+            "description": "The results do not stand in the way of editing. Says nothing about the caller's rights.",
+            "type": "boolean"
+          },
+          "canRestore": {
+            "description": "The caller can restore an earlier version although this one cannot be edited.",
+            "type": "boolean"
+          },
+          "canRetry": {
+            "type": "boolean"
+          },
+          "cell": {
+            "description": "The first formula without a result, with its sheet.",
+            "type": "string"
+          },
+          "confirmed": {
+            "description": "This person decided to edit the Sheet anyway, in this editor.",
+            "type": "boolean"
+          },
+          "count": {
+            "description": "How many formulas have no result.",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "message": {
+            "description": "What to tell the person; absent when current.",
+            "type": "string"
+          },
+          "state": {
+            "description": "current: the formula results in the stored file can be used. unchecked: nobody checked them yet, or the file was just saved from a checked one; canEdit says which. pending: they wait to be calculated. incomplete: some formulas cannot be calculated. failed: the calculation did not finish.",
+            "enum": [
+              "current",
+              "unchecked",
+              "pending",
+              "incomplete",
+              "failed"
+            ],
+            "type": "string"
+          },
+          "version": {
+            "description": "Canonical bounded int64 decimal string; maximum 9223372036854775807. Never parse as a JavaScript number.",
+            "maxLength": 19,
+            "pattern": "^[1-9][0-9]{0,18}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "state",
+          "version",
+          "canEdit"
+        ],
+        "type": "object"
+      },
+      "NativeCraftSheetCalculationRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "enum": [
+              "retry",
+              "calculate_signed",
+              "edit_anyway",
+              "share_anyway"
+            ],
+            "type": "string"
+          },
+          "version": {
+            "description": "Canonical bounded int64 decimal string; maximum 9223372036854775807. Never parse as a JavaScript number.",
+            "maxLength": 19,
+            "pattern": "^[1-9][0-9]{0,18}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "action",
+          "version"
+        ],
+        "type": "object"
+      },
       "NativeCraftSheetPresence": {
         "additionalProperties": false,
         "properties": {
@@ -19706,6 +19825,10 @@
           "author": {
             "$ref": "#/components/schemas/NativeCraftVersionAuthor"
           },
+          "calculationWarning": {
+            "description": "Workbook Sheets only: results in this version may be missing or wrong, in words. Absent when nothing is known; a version is checked when it is opened, downloaded or shared.",
+            "type": "string"
+          },
           "contentHash": {
             "description": "Workbook Sheets only: SHA-256 of the version's file.",
             "pattern": "^sha256:[a-f0-9]{64}$",
@@ -19804,6 +19927,10 @@
             "description": "Complete file as base64. Workbook Sheets allow up to 256 MiB decoded. Other documents retain the 32 MiB limit.",
             "format": "byte",
             "maxLength": 357913944,
+            "type": "string"
+          },
+          "calculationWarning": {
+            "description": "Workbook Sheets only: results in this version may be missing or wrong, in words.",
             "type": "string"
           },
           "createdAt": {
@@ -63634,6 +63761,9 @@
                     "agent_id": {
                       "type": "string"
                     },
+                    "caller_participates": {
+                      "type": "boolean"
+                    },
                     "created_at": {
                       "type": "string"
                     },
@@ -64599,6 +64729,19 @@
             },
             "description": "OK",
             "headers": {
+              "X-Craft-Calculation": {
+                "description": "For a file opened as a Sheet: whether its formula results can be used; unchecked when that could not be found out. Absent for other files, and for an upload whose results are not in doubt.",
+                "schema": {
+                  "enum": [
+                    "current",
+                    "unchecked",
+                    "pending",
+                    "incomplete",
+                    "failed"
+                  ],
+                  "type": "string"
+                }
+              },
               "X-Crewship-Attachment-Source": {
                 "description": "Where the bytes come from: the upload, or the latest saved version of the file's Craft document.",
                 "schema": {
@@ -65021,6 +65164,15 @@
             }
           }
         ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChatAttachmentDocumentShareRequest"
+              }
+            }
+          }
+        },
         "responses": {
           "200": {
             "content": {
@@ -65031,6 +65183,24 @@
               }
             },
             "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Bad Request"
           },
           "401": {
             "content": {
@@ -65085,6 +65255,24 @@
               }
             },
             "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Conflict"
           },
           "503": {
             "content": {
@@ -150837,6 +151025,65 @@
                     "publication_version": {
                       "type": "integer"
                     },
+                    "rules_on_hold": {
+                      "description": "The page's rules that do nothing until a person allows them. Only for a caller who may edit the page, and only on panels they may see; absent when there are none.",
+                      "items": {
+                        "properties": {
+                          "can_approve": {
+                            "description": "This caller holds the right the rule needs, and their token, if they use one, has its scope.",
+                            "type": "boolean"
+                          },
+                          "effect": {
+                            "description": "What the rule does once it is allowed, in a sentence.",
+                            "type": "string"
+                          },
+                          "hash": {
+                            "description": "Stands for the rule's current content. Send it back to allow exactly this rule.",
+                            "type": "string"
+                          },
+                          "panel": {
+                            "description": "The panel's id.",
+                            "type": "string"
+                          },
+                          "panel_title": {
+                            "description": "The panel's title, when it has one.",
+                            "type": "string"
+                          },
+                          "reason": {
+                            "description": "Why it does nothing now.",
+                            "type": "string"
+                          },
+                          "rule": {
+                            "enum": [
+                              "refresh",
+                              "wake",
+                              "on_failure",
+                              "public"
+                            ],
+                            "type": "string"
+                          },
+                          "who_can_approve": {
+                            "description": "Who can allow it.",
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "panel",
+                          "rule",
+                          "hash",
+                          "effect",
+                          "reason",
+                          "can_approve",
+                          "who_can_approve"
+                        ],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "rules_on_hold_unavailable": {
+                      "description": "The list of rules on hold could not be read, so rules_on_hold is missing; absent otherwise.",
+                      "type": "boolean"
+                    },
                     "slug": {
                       "type": "string"
                     },
@@ -151114,6 +151361,65 @@
                     },
                     "publication_version": {
                       "type": "integer"
+                    },
+                    "rules_on_hold": {
+                      "description": "The page's rules that do nothing until a person allows them. Only for a caller who may edit the page, and only on panels they may see; absent when there are none.",
+                      "items": {
+                        "properties": {
+                          "can_approve": {
+                            "description": "This caller holds the right the rule needs, and their token, if they use one, has its scope.",
+                            "type": "boolean"
+                          },
+                          "effect": {
+                            "description": "What the rule does once it is allowed, in a sentence.",
+                            "type": "string"
+                          },
+                          "hash": {
+                            "description": "Stands for the rule's current content. Send it back to allow exactly this rule.",
+                            "type": "string"
+                          },
+                          "panel": {
+                            "description": "The panel's id.",
+                            "type": "string"
+                          },
+                          "panel_title": {
+                            "description": "The panel's title, when it has one.",
+                            "type": "string"
+                          },
+                          "reason": {
+                            "description": "Why it does nothing now.",
+                            "type": "string"
+                          },
+                          "rule": {
+                            "enum": [
+                              "refresh",
+                              "wake",
+                              "on_failure",
+                              "public"
+                            ],
+                            "type": "string"
+                          },
+                          "who_can_approve": {
+                            "description": "Who can allow it.",
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "panel",
+                          "rule",
+                          "hash",
+                          "effect",
+                          "reason",
+                          "can_approve",
+                          "who_can_approve"
+                        ],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "rules_on_hold_unavailable": {
+                      "description": "The list of rules on hold could not be read, so rules_on_hold is missing; absent otherwise.",
+                      "type": "boolean"
                     },
                     "slug": {
                       "type": "string"
@@ -152484,6 +152790,65 @@
                     "publication_version": {
                       "type": "integer"
                     },
+                    "rules_on_hold": {
+                      "description": "The page's rules that do nothing until a person allows them. Only for a caller who may edit the page, and only on panels they may see; absent when there are none.",
+                      "items": {
+                        "properties": {
+                          "can_approve": {
+                            "description": "This caller holds the right the rule needs, and their token, if they use one, has its scope.",
+                            "type": "boolean"
+                          },
+                          "effect": {
+                            "description": "What the rule does once it is allowed, in a sentence.",
+                            "type": "string"
+                          },
+                          "hash": {
+                            "description": "Stands for the rule's current content. Send it back to allow exactly this rule.",
+                            "type": "string"
+                          },
+                          "panel": {
+                            "description": "The panel's id.",
+                            "type": "string"
+                          },
+                          "panel_title": {
+                            "description": "The panel's title, when it has one.",
+                            "type": "string"
+                          },
+                          "reason": {
+                            "description": "Why it does nothing now.",
+                            "type": "string"
+                          },
+                          "rule": {
+                            "enum": [
+                              "refresh",
+                              "wake",
+                              "on_failure",
+                              "public"
+                            ],
+                            "type": "string"
+                          },
+                          "who_can_approve": {
+                            "description": "Who can allow it.",
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "panel",
+                          "rule",
+                          "hash",
+                          "effect",
+                          "reason",
+                          "can_approve",
+                          "who_can_approve"
+                        ],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "rules_on_hold_unavailable": {
+                      "description": "The list of rules on hold could not be read, so rules_on_hold is missing; absent otherwise.",
+                      "type": "boolean"
+                    },
                     "slug": {
                       "type": "string"
                     },
@@ -152761,6 +153126,65 @@
                     },
                     "publication_version": {
                       "type": "integer"
+                    },
+                    "rules_on_hold": {
+                      "description": "The page's rules that do nothing until a person allows them. Only for a caller who may edit the page, and only on panels they may see; absent when there are none.",
+                      "items": {
+                        "properties": {
+                          "can_approve": {
+                            "description": "This caller holds the right the rule needs, and their token, if they use one, has its scope.",
+                            "type": "boolean"
+                          },
+                          "effect": {
+                            "description": "What the rule does once it is allowed, in a sentence.",
+                            "type": "string"
+                          },
+                          "hash": {
+                            "description": "Stands for the rule's current content. Send it back to allow exactly this rule.",
+                            "type": "string"
+                          },
+                          "panel": {
+                            "description": "The panel's id.",
+                            "type": "string"
+                          },
+                          "panel_title": {
+                            "description": "The panel's title, when it has one.",
+                            "type": "string"
+                          },
+                          "reason": {
+                            "description": "Why it does nothing now.",
+                            "type": "string"
+                          },
+                          "rule": {
+                            "enum": [
+                              "refresh",
+                              "wake",
+                              "on_failure",
+                              "public"
+                            ],
+                            "type": "string"
+                          },
+                          "who_can_approve": {
+                            "description": "Who can allow it.",
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "panel",
+                          "rule",
+                          "hash",
+                          "effect",
+                          "reason",
+                          "can_approve",
+                          "who_can_approve"
+                        ],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "rules_on_hold_unavailable": {
+                      "description": "The list of rules on hold could not be read, so rules_on_hold is missing; absent otherwise.",
+                      "type": "boolean"
                     },
                     "slug": {
                       "type": "string"
@@ -153523,6 +153947,65 @@
                     "publication_version": {
                       "type": "integer"
                     },
+                    "rules_on_hold": {
+                      "description": "The page's rules that do nothing until a person allows them. Only for a caller who may edit the page, and only on panels they may see; absent when there are none.",
+                      "items": {
+                        "properties": {
+                          "can_approve": {
+                            "description": "This caller holds the right the rule needs, and their token, if they use one, has its scope.",
+                            "type": "boolean"
+                          },
+                          "effect": {
+                            "description": "What the rule does once it is allowed, in a sentence.",
+                            "type": "string"
+                          },
+                          "hash": {
+                            "description": "Stands for the rule's current content. Send it back to allow exactly this rule.",
+                            "type": "string"
+                          },
+                          "panel": {
+                            "description": "The panel's id.",
+                            "type": "string"
+                          },
+                          "panel_title": {
+                            "description": "The panel's title, when it has one.",
+                            "type": "string"
+                          },
+                          "reason": {
+                            "description": "Why it does nothing now.",
+                            "type": "string"
+                          },
+                          "rule": {
+                            "enum": [
+                              "refresh",
+                              "wake",
+                              "on_failure",
+                              "public"
+                            ],
+                            "type": "string"
+                          },
+                          "who_can_approve": {
+                            "description": "Who can allow it.",
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "panel",
+                          "rule",
+                          "hash",
+                          "effect",
+                          "reason",
+                          "can_approve",
+                          "who_can_approve"
+                        ],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "rules_on_hold_unavailable": {
+                      "description": "The list of rules on hold could not be read, so rules_on_hold is missing; absent otherwise.",
+                      "type": "boolean"
+                    },
                     "slug": {
                       "type": "string"
                     },
@@ -153667,6 +154150,35 @@
             "application/json": {
               "schema": {
                 "properties": {
+                  "approve_rules": {
+                    "description": "Rules on hold this caller allows, by the values rules_on_hold gave. Needs the same right as writing the rule (403), and a rule that has changed since is a 409; nothing is saved in either case. Rules not named stay on hold, whatever else is saved. A request with nothing else records no version.",
+                    "items": {
+                      "properties": {
+                        "hash": {
+                          "type": "string"
+                        },
+                        "panel": {
+                          "type": "string"
+                        },
+                        "rule": {
+                          "enum": [
+                            "refresh",
+                            "wake",
+                            "on_failure",
+                            "public"
+                          ],
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "panel",
+                        "rule",
+                        "hash"
+                      ],
+                      "type": "object"
+                    },
+                    "type": "array"
+                  },
                   "color": {
                     "description": "The page's colour, a crew palette key. Same pointer rule as icon; a value outside the palette is refused by name (400).",
                     "type": "string"
@@ -154062,6 +154574,65 @@
                     },
                     "publication_version": {
                       "type": "integer"
+                    },
+                    "rules_on_hold": {
+                      "description": "The page's rules that do nothing until a person allows them. Only for a caller who may edit the page, and only on panels they may see; absent when there are none.",
+                      "items": {
+                        "properties": {
+                          "can_approve": {
+                            "description": "This caller holds the right the rule needs, and their token, if they use one, has its scope.",
+                            "type": "boolean"
+                          },
+                          "effect": {
+                            "description": "What the rule does once it is allowed, in a sentence.",
+                            "type": "string"
+                          },
+                          "hash": {
+                            "description": "Stands for the rule's current content. Send it back to allow exactly this rule.",
+                            "type": "string"
+                          },
+                          "panel": {
+                            "description": "The panel's id.",
+                            "type": "string"
+                          },
+                          "panel_title": {
+                            "description": "The panel's title, when it has one.",
+                            "type": "string"
+                          },
+                          "reason": {
+                            "description": "Why it does nothing now.",
+                            "type": "string"
+                          },
+                          "rule": {
+                            "enum": [
+                              "refresh",
+                              "wake",
+                              "on_failure",
+                              "public"
+                            ],
+                            "type": "string"
+                          },
+                          "who_can_approve": {
+                            "description": "Who can allow it.",
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "panel",
+                          "rule",
+                          "hash",
+                          "effect",
+                          "reason",
+                          "can_approve",
+                          "who_can_approve"
+                        ],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "rules_on_hold_unavailable": {
+                      "description": "The list of rules on hold could not be read, so rules_on_hold is missing; absent otherwise.",
+                      "type": "boolean"
                     },
                     "slug": {
                       "type": "string"
@@ -154526,6 +155097,41 @@
               "application/json": {
                 "schema": {
                   "properties": {
+                    "ask": {
+                      "properties": {
+                        "agents": {
+                          "description": "Agents that could read this page for the caller, read only, from the caller's own new chat. Checked again when the message is sent.",
+                          "items": {
+                            "properties": {
+                              "id": {
+                                "type": "string"
+                              },
+                              "name": {
+                                "type": "string"
+                              },
+                              "slug": {
+                                "type": "string"
+                              }
+                            },
+                            "type": "object"
+                          },
+                          "type": "array"
+                        },
+                        "reason": {
+                          "description": "Why `agents` is empty; absent otherwise.",
+                          "enum": [
+                            "agent_access_off",
+                            "agent_policy",
+                            "unsupported",
+                            "personal_only",
+                            "role_only",
+                            "no_agents"
+                          ],
+                          "type": "string"
+                        }
+                      },
+                      "type": "object"
+                    },
                     "folder": {
                       "description": "The slug of the folder the page is in; absent when unfiled.",
                       "type": "string"
@@ -154569,7 +155175,8 @@
                     "subject_type",
                     "subject_id",
                     "label",
-                    "paths"
+                    "paths",
+                    "ask"
                   ],
                   "type": "object"
                 }
@@ -155956,7 +156563,7 @@
     },
     "/api/v1/pages/{slug}/artifact": {
       "get": {
-        "description": "Read one consistent artifact snapshot: the selected version's files, latest and shared version numbers, history quota, comments and the caller's capabilities. The owner reads any version (optional `version` query) and the full history; an editor reads the latest version; other readers see only the shared version. An artifact the caller may not see returns 404.",
+        "description": "Read one consistent artifact snapshot: the selected version's files, latest and shared version numbers, history quota, comments and the caller's capabilities. The owner reads any version (optional `version` query) and the full history; an editor reads the latest version, or the shared one when `version` names it; other readers see only the shared version. An artifact the caller may not see returns 404.",
         "operationId": "get_api_v1_pages_slug_artifact",
         "parameters": [
           {
@@ -156476,7 +157083,7 @@
     },
     "/api/v1/pages/{slug}/artifact/data": {
       "get": {
-        "description": "List the data collections declared by `dashboard.json` in code `version`, with their document counts and sizes. A declared collection that has never been written to is not listed. The owner may pass any version, an editor the latest version and other readers only the shared version. Requires the `artifact_projects` and `artifact_dashboard_data` feature flags.",
+        "description": "List the data collections declared by `dashboard.json` in code `version`, with their document counts and sizes. A declared collection that has never been written to is not listed. The owner may pass any version, an editor the latest or the shared version and other readers only the shared version. Requires the `artifact_projects` and `artifact_dashboard_data` feature flags.",
         "operationId": "get_api_v1_pages_slug_artifact_data",
         "parameters": [
           {
@@ -157360,7 +157967,7 @@
             }
           },
           {
-            "description": "Exact immutable code version to project; required for every caller. The owner may select any version, an editor only the latest version and other readers only the shared version.",
+            "description": "Exact immutable code version to project; required for every caller. The owner may select any version, an editor the latest or the shared version and other readers only the shared version.",
             "in": "query",
             "name": "version",
             "required": true,
@@ -157485,7 +158092,7 @@
     },
     "/api/v1/pages/{slug}/artifact/files": {
       "get": {
-        "description": "List the photos, PDFs and other files attached to the version the caller may read. The owner reads any version, an editor the latest and other readers, Guests included, only the shared one. `since` adds the difference from an older version (owner and workspace administrators). Where a file was copied from is returned to the owner and administrators only. Works while the crew is stopped.",
+        "description": "List the photos, PDFs and other files attached to the version the caller may read. The owner reads any version, an editor the latest or the shared one and other readers, Guests included, only the shared one. `since` adds the difference from an older version (owner and workspace administrators). Where a file was copied from is returned to the owner and administrators only. Works while the crew is stopped.",
         "operationId": "get_api_v1_pages_slug_artifact_files",
         "parameters": [
           {
@@ -157508,7 +158115,7 @@
             }
           },
           {
-            "description": "Exact version. The owner and workspace administrators may read any, an editor the latest, other readers and Guests the shared one. Without it the caller's default version is used.",
+            "description": "Exact version. The owner and workspace administrators may read any, an editor the latest or the shared one, other readers and Guests the shared one. Without it the caller's default version is used.",
             "in": "query",
             "name": "version",
             "schema": {
@@ -157792,7 +158399,7 @@
             }
           },
           {
-            "description": "Exact version. The owner and workspace administrators may read any, an editor the latest, other readers and Guests the shared one. Without it the caller's default version is used.",
+            "description": "Exact version. The owner and workspace administrators may read any, an editor the latest or the shared one, other readers and Guests the shared one. Without it the caller's default version is used.",
             "in": "query",
             "name": "version",
             "schema": {
@@ -159002,7 +159609,7 @@
     },
     "/api/v1/pages/{slug}/artifact/slides": {
       "get": {
-        "description": "Return the Slides projection (deck and comment anchors) of an artifact whose code version contains `deck.json` and one file per slide. The `version` query is required: the owner may choose any version, an editor the latest and other readers only the shared version. Unsupported content returns 422. Requires the `artifact_projects` and `artifact_slides` feature flags.",
+        "description": "Return the Slides projection (deck and comment anchors) of an artifact whose code version contains `deck.json` and one file per slide. The `version` query is required: the owner may choose any version, an editor the latest or the shared version and other readers only the shared version. Unsupported content returns 422. Requires the `artifact_projects` and `artifact_slides` feature flags.",
         "operationId": "get_api_v1_pages_slug_artifact_slides",
         "parameters": [
           {
@@ -159023,7 +159630,7 @@
             }
           },
           {
-            "description": "Exact immutable code version to project; required for every caller. The owner may select any version, an editor only the latest version and other readers only the shared version.",
+            "description": "Exact immutable code version to project; required for every caller. The owner may select any version, an editor the latest or the shared version and other readers only the shared version.",
             "in": "query",
             "name": "version",
             "required": true,
@@ -159819,6 +160426,311 @@
         "x-crewship-read-only": true
       }
     },
+    "/api/v1/pages/{slug}/craft/document/calculation": {
+      "get": {
+        "description": "Say whether the formula results in the current file of a workbook Sheet can be used. A Sheet whose results are missing is calculated before it can be edited. A file nobody checked yet answers unchecked and this read has it checked. While one is pending or could not finish, changes by people and all access by agents are refused with 409 (calculating or not_calculated). A Sheet with formulas Crewship cannot calculate can be read by agents, but not changed by them.",
+        "operationId": "get_api_v1_pages_slug_craft_document_calculation",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Workspace ID or slug.",
+            "in": "header",
+            "name": "X-Workspace-ID",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Private original-human admission for this exact Page; sessionId in JSON is the distinct public connection ID.",
+            "in": "header",
+            "name": "X-Craft-Session",
+            "required": true,
+            "schema": {
+              "pattern": "^[a-f0-9]{64}$",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NativeCraftSheetCalculation"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "sessionCookie": []
+          },
+          {
+            "secureSessionCookie": []
+          }
+        ],
+        "summary": "Get Sheet calculation state",
+        "tags": [
+          "pages"
+        ],
+        "x-crewship-read-only": true
+      },
+      "post": {
+        "description": "Answer for a Sheet that could not be calculated. retry calculates it again after a failure. A digitally signed workbook is not calculated by itself; calculate_signed does it and saves a new version whose signature is no longer valid, while the signed file stays in its own version. When Crewship cannot calculate some formulas, edit_anyway lets this person edit it in this editor until another formula has no result (when a function is unknown, a version whose formulas show #NAME? is saved first and the state is pending until then), and share_anyway lets the page owner share exactly this version. These decisions are recorded in the audit log, a retry is not. Needs Edit rights and the version the state was read for; 403 when share_anyway does not come from the owner, 409 conflict when the Sheet or its state changed.",
+        "operationId": "post_api_v1_pages_slug_craft_document_calculation",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Private original-human admission for this exact Page; sessionId in JSON is the distinct public connection ID.",
+            "in": "header",
+            "name": "X-Craft-Session",
+            "required": true,
+            "schema": {
+              "pattern": "^[a-f0-9]{64}$",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NativeCraftSheetCalculationRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NativeCraftSheetCalculation"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "sessionCookie": []
+          },
+          {
+            "secureSessionCookie": []
+          }
+        ],
+        "summary": "Decide about a Sheet that is not calculated",
+        "tags": [
+          "pages"
+        ],
+        "x-crewship-read-only": false
+      }
+    },
     "/api/v1/pages/{slug}/craft/document/export.xlsx": {
       "get": {
         "description": "Download a native Sheet as one Excel workbook (.xlsx) written by the Sheet engine: the confirmed head, or with `version` a saved version. Same private `X-Craft-Session` admission, Edit-or-administrator authority and workspace OWNER/ADMIN read audit as Read Craft document; whoever that read refuses gets the same answer and nothing is converted. Each export is audited as `artifact.sheet_exported` with the version, size and digest prefix, never cell values. The file is named after the Page (Content-Disposition) and X-Craft-Version names the exported version. A Word document answers 422, a workbook over the export limit 413, a busy server 503 with Retry-After.",
@@ -159852,7 +160764,7 @@
             }
           },
           {
-            "description": "Saved version to export; omitted, the confirmed head. Needs the `craft_version_history` workspace flag, like Read Craft document version.",
+            "description": "Saved version to export; omitted, the confirmed head. Needs the `craft_version_history` workspace flag, like Read Craft document version, except version 1 of a workbook Sheet: the file it was started from.",
             "in": "query",
             "name": "version",
             "required": false,
@@ -159872,7 +160784,22 @@
                 }
               }
             },
-            "description": "OK"
+            "description": "OK",
+            "headers": {
+              "X-Craft-Calculation": {
+                "description": "Whether the formula results in this file can be used; unchecked when that could not be found out.",
+                "schema": {
+                  "enum": [
+                    "current",
+                    "unchecked",
+                    "pending",
+                    "incomplete",
+                    "failed"
+                  ],
+                  "type": "string"
+                }
+              }
+            }
           },
           "400": {
             "content": {
@@ -161467,7 +162394,7 @@
     },
     "/api/v1/pages/{slug}/craft/document/share": {
       "post": {
-        "description": "Pin an existing version of a native Word or Sheet document as the shared version that Read and Comment callers see, and record an audit entry in the same transaction. Page owner only: an Edit grant, a folder ACL or a workspace role answers 403, and the lease reports the same answer as `can_share`. The caller must hold the current lease.",
+        "description": "Pin an existing version of a native Word or Sheet document as the shared version that Read and Comment callers see, and record an audit entry in the same transaction. Page owner only: an Edit grant, a folder ACL or a workspace role answers 403, and the lease reports the same answer as `can_share`. The caller must hold the current lease. A Sheet version whose formula results are not known answers 409 with calculating, not_calculated, restore_first or share_unconfirmed.",
         "operationId": "post_api_v1_pages_slug_craft_document_share",
         "parameters": [
           {
@@ -163751,7 +164678,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/NativeCraftEmptyRequest"
+                "$ref": "#/components/schemas/NativeCraftAcquireRequest"
               }
             }
           },
@@ -163905,7 +164832,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/NativeCraftEmptyRequest"
+                "$ref": "#/components/schemas/NativeCraftAcquireRequest"
               }
             }
           },
@@ -181855,6 +182782,35 @@
                     "description": "Publish even though the live publication's retained source cannot be read back. Without it that case is refused with 409 and conflict:\"baseline\". It states that nobody compared the candidate with what is running; it proves nothing about the candidate, whose own integrity is verified either way, and it is recorded in the publication's checks as baseline_source. An initial publication has no prior source and never needs it.",
                     "type": "boolean"
                   },
+                  "approve_rules": {
+                    "description": "Rules of the candidate this caller allows, by the values rules_on_hold on the review gave. Needs the right each rule needs (403); one that is not in the candidate as reviewed is a 409 with conflict:\"definition\". A rule not named is published on hold, unless a person who may set it wrote it into the draft.",
+                    "items": {
+                      "properties": {
+                        "hash": {
+                          "type": "string"
+                        },
+                        "panel": {
+                          "type": "string"
+                        },
+                        "rule": {
+                          "enum": [
+                            "refresh",
+                            "wake",
+                            "on_failure",
+                            "public"
+                          ],
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "panel",
+                        "rule",
+                        "hash"
+                      ],
+                      "type": "object"
+                    },
+                    "type": "array"
+                  },
                   "build_id": {
                     "type": "string"
                   },
@@ -181935,6 +182891,65 @@
                       "type": "boolean"
                     },
                     "replayed": {
+                      "type": "boolean"
+                    },
+                    "rules_on_hold": {
+                      "description": "The page's rules that do nothing until a person allows them; absent when there are none.",
+                      "items": {
+                        "properties": {
+                          "can_approve": {
+                            "description": "This caller holds the right the rule needs, and their token, if they use one, has its scope.",
+                            "type": "boolean"
+                          },
+                          "effect": {
+                            "description": "What the rule does once it is allowed, in a sentence.",
+                            "type": "string"
+                          },
+                          "hash": {
+                            "description": "Stands for the rule's current content. Send it back to allow exactly this rule.",
+                            "type": "string"
+                          },
+                          "panel": {
+                            "description": "The panel's id.",
+                            "type": "string"
+                          },
+                          "panel_title": {
+                            "description": "The panel's title, when it has one.",
+                            "type": "string"
+                          },
+                          "reason": {
+                            "description": "Why it does nothing now.",
+                            "type": "string"
+                          },
+                          "rule": {
+                            "enum": [
+                              "refresh",
+                              "wake",
+                              "on_failure",
+                              "public"
+                            ],
+                            "type": "string"
+                          },
+                          "who_can_approve": {
+                            "description": "Who can allow it.",
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "panel",
+                          "rule",
+                          "hash",
+                          "effect",
+                          "reason",
+                          "can_approve",
+                          "who_can_approve"
+                        ],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "rules_on_hold_unavailable": {
+                      "description": "The list of rules on hold could not be read, so rules_on_hold is missing; absent otherwise.",
                       "type": "boolean"
                     },
                     "source_digest": {
@@ -182708,6 +183723,61 @@
                         "type": "object"
                       },
                       "type": "array"
+                    },
+                    "rules_on_hold": {
+                      "description": "The candidate's rules that would be published on hold unless the publication names them in approve_rules.",
+                      "items": {
+                        "properties": {
+                          "can_approve": {
+                            "description": "This caller holds the right the rule needs, and their token, if they use one, has its scope.",
+                            "type": "boolean"
+                          },
+                          "effect": {
+                            "description": "What the rule does once it is allowed, in a sentence.",
+                            "type": "string"
+                          },
+                          "hash": {
+                            "description": "Stands for the rule's current content. Send it back to allow exactly this rule.",
+                            "type": "string"
+                          },
+                          "panel": {
+                            "description": "The panel's id.",
+                            "type": "string"
+                          },
+                          "panel_title": {
+                            "description": "The panel's title, when it has one.",
+                            "type": "string"
+                          },
+                          "reason": {
+                            "description": "Why it does nothing now.",
+                            "type": "string"
+                          },
+                          "rule": {
+                            "enum": [
+                              "refresh",
+                              "wake",
+                              "on_failure",
+                              "public"
+                            ],
+                            "type": "string"
+                          },
+                          "who_can_approve": {
+                            "description": "Who can allow it.",
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "panel",
+                          "rule",
+                          "hash",
+                          "effect",
+                          "reason",
+                          "can_approve",
+                          "who_can_approve"
+                        ],
+                        "type": "object"
+                      },
+                      "type": "array"
                     }
                   },
                   "required": [
@@ -182717,7 +183787,8 @@
                     "routines",
                     "capabilities",
                     "blockers",
-                    "initial_publication"
+                    "initial_publication",
+                    "rules_on_hold"
                   ],
                   "type": "object"
                 }
@@ -184943,6 +186014,65 @@
                         },
                         "publication_version": {
                           "type": "integer"
+                        },
+                        "rules_on_hold": {
+                          "description": "The page's rules that do nothing until a person allows them. Only for a caller who may edit the page, and only on panels they may see; absent when there are none.",
+                          "items": {
+                            "properties": {
+                              "can_approve": {
+                                "description": "This caller holds the right the rule needs, and their token, if they use one, has its scope.",
+                                "type": "boolean"
+                              },
+                              "effect": {
+                                "description": "What the rule does once it is allowed, in a sentence.",
+                                "type": "string"
+                              },
+                              "hash": {
+                                "description": "Stands for the rule's current content. Send it back to allow exactly this rule.",
+                                "type": "string"
+                              },
+                              "panel": {
+                                "description": "The panel's id.",
+                                "type": "string"
+                              },
+                              "panel_title": {
+                                "description": "The panel's title, when it has one.",
+                                "type": "string"
+                              },
+                              "reason": {
+                                "description": "Why it does nothing now.",
+                                "type": "string"
+                              },
+                              "rule": {
+                                "enum": [
+                                  "refresh",
+                                  "wake",
+                                  "on_failure",
+                                  "public"
+                                ],
+                                "type": "string"
+                              },
+                              "who_can_approve": {
+                                "description": "Who can allow it.",
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "panel",
+                              "rule",
+                              "hash",
+                              "effect",
+                              "reason",
+                              "can_approve",
+                              "who_can_approve"
+                            ],
+                            "type": "object"
+                          },
+                          "type": "array"
+                        },
+                        "rules_on_hold_unavailable": {
+                          "description": "The list of rules on hold could not be read, so rules_on_hold is missing; absent otherwise.",
+                          "type": "boolean"
                         },
                         "slug": {
                           "type": "string"

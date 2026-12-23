@@ -552,6 +552,22 @@ export interface ReviewBlockerWire {
   readonly message: string
 }
 
+/** A rule named by what the reader was shown; `hash` stands for its content. */
+export interface PageRuleApprovalWire {
+  readonly panel: string
+  readonly rule: "refresh" | "wake" | "on_failure" | "public"
+  readonly hash: string
+}
+
+/** A rule that does nothing until a person allows it (docs/specs/pages.md §7.1d). */
+export interface PageRuleOnHoldWire extends PageRuleApprovalWire {
+  readonly panel_title?: string
+  readonly effect: string
+  readonly reason: string
+  readonly can_approve: boolean
+  readonly who_can_approve: string
+}
+
 export interface ReviewSnapshotWire {
   readonly issued_at: string
   readonly candidate: ReviewCandidateWire | null
@@ -564,6 +580,8 @@ export interface ReviewSnapshotWire {
   readonly blockers: readonly ReviewBlockerWire[]
   /** True when there is no previous publication at all: review the whole candidate. */
   readonly initial_publication: boolean
+  /** The candidate's rules that are published on hold unless the publisher allows them. */
+  readonly rules_on_hold?: readonly PageRuleOnHoldWire[]
 }
 
 /**
@@ -597,6 +615,8 @@ export interface FencedPublishRequest {
    * Publish button is the opposite of that.
    */
   readonly acknowledged_unavailable_baseline?: boolean
+  /** Rules from the review's `rules_on_hold` that the publisher allows. */
+  readonly approve_rules?: readonly PageRuleApprovalWire[]
 }
 
 /**

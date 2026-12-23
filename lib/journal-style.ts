@@ -365,6 +365,9 @@ export const TYPE_TO_GROUP: Record<string, EntryGroup> = {
   "page.public_view": "page",
   "page.webhook_issued": "page",
   "page.webhook_revoked": "page",
+  "page.rule_held": "page",
+  "page.rule_approved": "page",
+  "page.agent_call_refused": "page",
 
   // ── Memory, beyond the three that were already mapped. The skill_*
   // trio is the memory→Skills bridge, so it groups with memory (where the

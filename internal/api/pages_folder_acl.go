@@ -70,6 +70,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -809,11 +810,17 @@ func (h *PageHandler) BatchMoveFolderPages(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	defer func() { _ = tx.Rollback() }()
+	var announce []func()
 	for _, m := range moves {
 		if m.rec.FolderID == f.ID {
 			continue // already here: nothing changes, nothing bumps
 		}
-		res, err := tx.ExecContext(r.Context(), folderMoveStatement, f.ID, m.rec.ID, m.rec.PagesVersion, f.ID, f.ACLVersion, user.ID)
+		ctx, edited, err := h.folderMoveAuthority(r, tx, m.rec.ID, f, true)
+		if err != nil {
+			h.replyPageWriteRefused(w, r, tx, m.rec, err, folderMoveRevoked)
+			return
+		}
+		res, err := tx.ExecContext(ctx, folderMoveStatement, f.ID, m.rec.ID, m.rec.PagesVersion, f.ID, f.ACLVersion, user.ID)
 		if err != nil {
 			replyInternalError(w, h.logger, "move page into folder", err)
 			return
@@ -825,18 +832,24 @@ func (h *PageHandler) BatchMoveFolderPages(w http.ResponseWriter, r *http.Reques
 			h.writeFolderFenceConflict(w, r, wsID, viewer, m.rec, f, acl, "")
 			return
 		}
+		m.rec.FolderID = f.ID
+		m.rec.PagesVersion++
+		publish, err := h.recordFolderMove(ctx, tx, wsID, user, folderMove{m.rec, "moved", m.from, f.Slug}, edited)
+		if err != nil {
+			replyInternalError(w, h.logger, "record batch move", err)
+			return
+		}
+		announce = append(announce, publish)
 	}
 	if err := tx.Commit(); err != nil {
 		replyInternalError(w, h.logger, "commit batch move", err)
 		return
 	}
+	for _, publish := range announce {
+		publish()
+	}
 	out := make([]pageListWire, 0, len(moves))
 	for _, m := range moves {
-		if m.rec.FolderID != f.ID {
-			m.rec.FolderID = f.ID
-			m.rec.PagesVersion++
-			h.publishFolderMembership(r.Context(), wsID, user, m.rec, "moved", m.from, f.Slug)
-		}
 		index, err := h.loadPageIndex(r.Context(), wsID, viewer, pageOnly(m.rec.ID))
 		if err != nil {
 			replyInternalError(w, h.logger, "render moved page", err)
@@ -877,6 +890,8 @@ type pageAccessMeWire struct {
 	Paths       []string `json:"paths"`
 	Folder      string   `json:"folder,omitempty"`
 	Shared      string   `json:"shared,omitempty"`
+	// Ask: which agents the caller could ask about this page in a new chat.
+	Ask pageAskWire `json:"ask"`
 }
 
 // MyPageAccess answers anyone who can see the page (§3/10). A page the caller
@@ -922,6 +937,10 @@ func (h *PageHandler) MyPageAccess(w http.ResponseWriter, r *http.Request) {
 		out.Folder = f.Slug
 		out.Shared = folderSharedLabel(index.acl[f.ID])
 	}
+	if out.Ask, err = h.pageAskFor(r.Context(), wsID, user.ID, rec); err != nil {
+		replyInternalError(w, h.logger, "resolve agents for a page question", err)
+		return
+	}
 	if !h.finishMetadataRead(w, r, read) {
 		return
 	}
@@ -948,7 +967,7 @@ func (h *PageHandler) journalFolderACLTx(ctx context.Context, tx *sql.Tx, wsID s
 	if op == "removed" {
 		summary = fmt.Sprintf("%s removed %s from page folder %s", actor.Email, subject, f.Slug)
 	}
-	return appendAuthorizationAudit(ctx, tx, h.journal, journal.Entry{
+	entry := journal.Entry{
 		ID:          id,
 		WorkspaceID: wsID,
 		Type:        entryPageFolderACLChanged,
@@ -964,5 +983,14 @@ func (h *PageHandler) journalFolderACLTx(ctx context.Context, tx *sql.Tx, wsID s
 			"previous_acl":         folderACLAuditSnapshot(change.Before),
 			"acl":                  folderACLAuditSnapshot(change.After),
 		},
-	})
+	}
+	if op == "set" && e.CanWrite {
+		had := slices.ContainsFunc(change.Before, func(b pageFolderACLRecord) bool {
+			return b.SubjectType == e.SubjectType && b.SubjectID == e.SubjectID && b.CanWrite
+		})
+		if err := h.markActorGainsEdit(context.WithValue(ctx, pageAuthReaderKey{}, tx), entry.Payload, wsID, actor.ID, e.SubjectType, e.SubjectID, had); err != nil {
+			return nil, err
+		}
+	}
+	return appendAuthorizationAudit(ctx, tx, h.journal, entry)
 }

@@ -102,17 +102,20 @@ func TestArtifactProjectEditorTypedLatestProjection(t *testing.T) {
 	t.Run("slides", func(t *testing.T) {
 		h, ws, _, editor, page := slidesAPIFixture(t)
 		mustExec(t, h.db, `UPDATE page_grants SET level='write' WHERE page_id=? AND subject_id=?`, page, editor)
-		for _, version := range []string{"2", "1"} {
+		read := func(version string, want int) {
+			t.Helper()
 			w := httptest.NewRecorder()
 			h.GetArtifactSlides(w, slidesAPIRequest(t, h, ws, editor, page, "slides?version="+version))
-			want := 200
-			if version == "1" {
-				want = 404
-			}
 			if w.Code != want {
 				t.Fatal("editor typed selection", version, w.Code, w.Body)
 			}
 		}
+		read("2", 200)
+		read("1", 200)
+		mustExec(t, h.db, `UPDATE artifact_version_heads SET shared_version=2 WHERE page_id=?`, page)
+		read("1", 404)
+		// Back to version 1, or a reader could open version 2 as the shared one.
+		mustExec(t, h.db, `UPDATE artifact_version_heads SET shared_version=1 WHERE page_id=?`, page)
 		mustExec(t, h.db, `UPDATE page_grants SET level='comment' WHERE page_id=? AND subject_id=?`, page, editor)
 		w := httptest.NewRecorder()
 		h.GetArtifactSlides(w, slidesAPIRequest(t, h, ws, editor, page, "slides?version=2"))

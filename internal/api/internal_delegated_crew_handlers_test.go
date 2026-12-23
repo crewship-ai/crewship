@@ -36,6 +36,8 @@ func guideDelegationFixture(t *testing.T) (*PageHandler, string, string, string)
 
 	h := NewPageHandler(db, nil, newTestLogger())
 	h.SetPolicyResolver(policy.NewResolver(db))
+	seedAgentRow(t, db, "a-guide", wsID, guideCrew, "Guide", "guide", "LEAD")
+	seedScheduledRun(t, db, wsID, guideCrew, "a-guide", "guide-run")
 	return h, wsID, guideCrew, ownerCrew
 }
 
@@ -52,6 +54,9 @@ func pageSaveBody(wsID, crewID, targetSlug, ownerSlug, producerSlug string) stri
 			"sla_seconds": 30,
 			"span":        4,
 		}},
+	}
+	if crewID == "c-guide" {
+		b["agent_id"] = "a-guide"
 	}
 	if targetSlug != "" {
 		b["target_crew_slug"] = targetSlug

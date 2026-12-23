@@ -1,5 +1,6 @@
-import { describe, it, expect, beforeEach } from "vitest"
+import { describe, it, expect, beforeEach, vi } from "vitest"
 import {
+  composerDraftKey,
   useComposerStore,
   attachmentsForOwner,
   messageOwnAttachments,
@@ -213,5 +214,28 @@ describe("attachment ownership", () => {
     // session is indistinguishable from one that never had an attachment.
     useComposerStore.getState().clearAttachments("s1")
     expect(useComposerStore.getState().attachments.s1).toBeUndefined()
+  })
+})
+
+describe("the artifact of an unsent question", () => {
+  const key = composerDraftKey("u1", "s1")
+  // The test setup's localStorage keeps nothing: what was written is read from its calls.
+  const stored = () => JSON.parse(vi.mocked(localStorage.setItem).mock.lastCall![1]).state
+
+  beforeEach(() => { useComposerStore.setState({ drafts: {}, pageContexts: {} }) })
+
+  it("is stored beside the draft until it is settled", () => {
+    useComposerStore.getState().setDraft(key, "What is this?")
+    useComposerStore.getState().setPageContext(key, { slug: "plan", version: 3 })
+    expect(stored()).toMatchObject({ drafts: { [key]: "What is this?" }, pageContexts: { [key]: { slug: "plan", version: 3 } } })
+    useComposerStore.getState().clearPageContext(key)
+    expect(stored().pageContexts).toEqual({})
+    expect(stored().drafts[key]).toBe("What is this?")
+  })
+
+  it("reads what an older version of the app stored, which had no artifacts", async () => {
+    vi.mocked(localStorage.getItem).mockReturnValueOnce(JSON.stringify({ state: { modelId: null, drafts: { [key]: "Hello" } }, version: 0 }))
+    await useComposerStore.persist.rehydrate()
+    expect(useComposerStore.getState()).toMatchObject({ drafts: { [key]: "Hello" }, pageContexts: {} })
   })
 })

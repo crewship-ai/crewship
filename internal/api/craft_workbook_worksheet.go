@@ -349,7 +349,7 @@ func craftWorksheetCell(d *xml.Decoder, el xml.StartElement, addressed, allowSca
 	if sharedCache {
 		formulaText = sharedText
 	}
-	computed := formula.present && craftFormulaComputed(formulaText, namesComputed)
+	computed := formula.present && CraftFormulaComputed(formulaText, namesComputed)
 	if allowCacheRetype && scalarCacheCell && computed &&
 		craftValidFormulaCache(cellType, value.text) && craftUniqueFormulaCacheAttrs(el.Attr) {
 		// Both packages must independently prove the same formula and, for shared formulas, its group.

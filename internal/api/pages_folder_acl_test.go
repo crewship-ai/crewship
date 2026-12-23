@@ -37,6 +37,16 @@ func (f *foldersFixture) share(t *testing.T, folder, subjectType, subjectID stri
 	return decodeFoldersJSON(t, rr)
 }
 
+// seedProject gives fleet-201 a source project, saved by an administrator who
+// holds Edit just for that.
+func (f *foldersFixture) seedProject(t *testing.T) *httptest.ResponseRecorder {
+	t.Helper()
+	mustExec(t, f.h.db, `INSERT INTO page_grants(page_id,subject_type,subject_id,level,granted_by_user_id) SELECT id,'user','erin','write',owner_user_id FROM pages WHERE slug='fleet-201'`)
+	rr := projectPut(t, f.h, f.wsID, "erin", "ADMIN", "fleet-201", 0, projectTestSource())
+	mustExec(t, f.h.db, `DELETE FROM page_grants WHERE subject_id='erin'`)
+	return rr
+}
+
 func (f *foldersFixture) unshare(t *testing.T, folder, subjectType, subjectID string) {
 	t.Helper()
 	rr := f.call(t, "DELETE", "/api/v1/page-folders/"+folder+"/acl/"+subjectType+"/"+subjectID, "erin", "ADMIN", "")
@@ -150,7 +160,7 @@ func TestPageFolderACL_WriteHolderArrangesAndEditsButNeverMovesDeletesOrShares(t
 	f.share(t, "engine-ops", "user", "frank", true)
 	f.share(t, "engine-ops", "crew", "engine", false)
 	f.share(t, "engine-two", "user", "frank", true)
-	if rr := projectPut(t, f.h, f.wsID, "erin", "ADMIN", "fleet-201", 0, projectTestSource()); rr.Code != http.StatusOK {
+	if rr := f.seedProject(t); rr.Code != http.StatusOK {
 		t.Fatalf("seed project: %d %s", rr.Code, rr.Body.String())
 	}
 
@@ -571,7 +581,7 @@ func TestPageFolderACL_AHiddenFolderIsNotConfirmedByAMove(t *testing.T) {
 // ── A10 ────────────────────────────────────────────────────────────────────
 
 func TestPageFolderACL_RevocationBoundary(t *testing.T) {
-	t.Run("a write that began with `w` completes; the next request is refused (A10)", func(t *testing.T) {
+	t.Run("a write whose `w` is gone before it is stored is refused (A10)", func(t *testing.T) {
 		f := newFoldersFixture(t)
 		f.h.SetProjectStore(&pages.ProjectStore{Directory: t.TempDir()})
 		f.createFolder(t, "engine-ops", "Engine ops", "crew/engine")
@@ -579,7 +589,7 @@ func TestPageFolderACL_RevocationBoundary(t *testing.T) {
 		f.share(t, "engine-ops", "user", "frank", true)
 		// frank sees every panel, so #2502 is not what refuses him.
 		pagesJoinCrew(t, f.h, "frank", "crew-lookout")
-		if rr := projectPut(t, f.h, f.wsID, "erin", "ADMIN", "fleet-201", 0, projectTestSource()); rr.Code != http.StatusOK {
+		if rr := f.seedProject(t); rr.Code != http.StatusOK {
 			t.Fatalf("seed project: %d %s", rr.Code, rr.Body.String())
 		}
 		production := f.h.db
@@ -593,8 +603,11 @@ func TestPageFolderACL_RevocationBoundary(t *testing.T) {
 		if !hook.didFire() {
 			t.Fatal("the interleaved removal did not run")
 		}
-		expectStatus(t, rr, http.StatusOK)
-		rr = projectPut(t, f.h, f.wsID, "frank", "MEMBER", "fleet-201", 2, projectTestSource())
+		expectStatus(t, rr, http.StatusForbidden)
+		if n := pageAuthorityCount(t, production, `SELECT revision FROM page_project_drafts`); n != 1 {
+			t.Errorf("draft revision %d after a refused save, want 1", n)
+		}
+		rr = projectPut(t, f.h, f.wsID, "frank", "MEMBER", "fleet-201", 1, projectTestSource())
 		expectStatus(t, rr, http.StatusForbidden)
 		if got := f.reachOf(t, "frank", "MEMBER", "fleet-201"); !reflect.DeepEqual(got, []string{"panel_crew:lookout"}) {
 			t.Errorf("frank's reach = %v, want the crew path alone now that the folder path is gone", got)
@@ -605,7 +618,7 @@ func TestPageFolderACL_RevocationBoundary(t *testing.T) {
 		f.createFolder(t, "engine-ops", "Engine ops", "crew/engine")
 		f.share(t, "engine-ops", "user", "alice", true)
 		production := f.h.db
-		hook := &reviewQueryHook{match: "UPDATE pages SET folder_id", nth: 1, run: func() {
+		hook := &reviewQueryHook{match: "FROM page_panels", nth: 1, run: func() {
 			f.share(t, "engine-ops", "user", "frank", false)
 		}}
 		f.h.db = reviewHookedDB(t, reviewDBPath(t, production), hook)

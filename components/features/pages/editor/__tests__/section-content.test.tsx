@@ -270,6 +270,19 @@ afterEach(() => vi.unstubAllGlobals())
 // ── 1. The ordinary Page is complete ───────────────────────────────────────
 
 describe("an ordinary panel Page renders as a complete product", () => {
+  it("lists the rules that are on hold, and shows no notice when there are none", () => {
+    mount()
+    expect(screen.queryByRole("region", { name: "Rules on hold" })).toBeNull()
+    cleanup()
+    mount({
+      page: {
+        ...PANEL_PAGE,
+        rules_on_hold: [{ panel: "sluzby", rule: "wake", hash: "h1", effect: "Creates an issue for crew/devops.", reason: "r", can_approve: true, who_can_approve: "an admin" }],
+      },
+    })
+    expect(screen.getByRole("region", { name: "Rules on hold" }).textContent).toContain("Creates an issue for crew/devops.")
+  })
+
   it("shows the identity as a form in a card named for it", () => {
     mount()
 

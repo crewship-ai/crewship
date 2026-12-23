@@ -114,7 +114,7 @@ func TestNonOwnerAgentDelegationIsRetiredForGood(t *testing.T) {
 		if h.agentMayEditSpec(ctx, wsID, rec, "agt-w") {
 			t.Errorf("%s: the non-owner-issued agent write grant edits the spec", stage)
 		}
-		if h.agentMayProduce(ctx, wsID, rec, "agt-p", "sluzby") {
+		if mayProduceNow(h, ctx, wsID, rec, "agt-p", "sluzby") {
 			t.Errorf("%s: the non-owner-issued agent produce grant pushes data", stage)
 		}
 	}
@@ -155,7 +155,7 @@ func TestNonOwnerAgentDelegationIsRetiredForGood(t *testing.T) {
 	if err != nil {
 		t.Fatalf("load page: %v", err)
 	}
-	if !h.agentMayEditSpec(ctx, wsID, rec, "agt-w") || !h.agentMayProduce(ctx, wsID, rec, "agt-p", "sluzby") {
+	if !h.agentMayEditSpec(ctx, wsID, rec, "agt-w") || !mayProduceNow(h, ctx, wsID, rec, "agt-p", "sluzby") {
 		t.Fatal("the new owner's explicit grant did not delegate")
 	}
 }
@@ -245,7 +245,7 @@ func TestDeletedOwningCrewDelegatesNothing(t *testing.T) {
 	if err != nil {
 		t.Fatalf("load page: %v", err)
 	}
-	if h.agentMayEditSpec(ctx, wsID, rec, "agt-w") || h.agentMayProduce(ctx, wsID, rec, "agt-p", "sluzby") {
+	if h.agentMayEditSpec(ctx, wsID, rec, "agt-w") || mayProduceNow(h, ctx, wsID, rec, "agt-p", "sluzby") {
 		t.Fatal("an agent still acts on a delegation from a deleted crew")
 	}
 	if h.mayDelegateAgentEdit(ctx, wsID, "crewmate", rec) {

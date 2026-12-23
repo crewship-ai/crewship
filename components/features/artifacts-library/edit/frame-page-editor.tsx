@@ -76,6 +76,7 @@ export function FramePageEditor({ workspaceId, pageId, onLeave }: { workspaceId:
   const slug = detail.page?.slug || null
   if (detail.loading && !detail.page) return <p role="status" className="p-6 text-sm text-muted-foreground">Loading the editor…</p>
   if (detail.accessDenied || detail.notFound || detail.error || !slug) return <p role="alert" className="p-6 text-sm">This artifact can&apos;t be edited right now. Nothing was changed.</p>
+  if (detail.raw?.can_edit === false) return <p role="status" className="p-6 text-sm">You can read this artifact but not change it. Editing needs Edit access, which its owner or a workspace admin gives in Share.</p>
   if (!panelEditorApplies(detail.page)) return <p role="status" className="p-6 text-sm">This artifact is edited in its own view, not here.</p>
   return <LoadedEditor key={`${workspaceId}:${pageId}`} workspaceId={workspaceId} slug={slug} detail={detail} onLeave={onLeave} />
 }

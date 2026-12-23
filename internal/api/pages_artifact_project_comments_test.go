@@ -3,13 +3,17 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/crewship-ai/crewship/internal/artifacts"
 	"github.com/crewship-ai/crewship/internal/auth/internaltoken"
+	"github.com/crewship-ai/crewship/internal/tsformat"
 )
 
 // A Comment grant is feedback only. Queuing an agent task needs Edit, as for
@@ -225,5 +229,33 @@ func TestArtifactCommentListGroupsRepliesPerComment(t *testing.T) {
 	}
 	if seen != 3 {
 		t.Fatalf("listed %d of the 3 comments: %s", seen, got.Body)
+	}
+}
+
+// A run started by an administrator reads the comments an ordinary reader of
+// that version gets, also when sharing changes while the answer is prepared.
+func TestArtifactProjectComments_AdministratorsRunReadsAsAMember(t *testing.T) {
+	g := newRunScopeRig(t, humanAdmin)
+	body := func(base int) string { return artifactProjectBody(base, "Screen") }
+	id := g.theirs(t, "admin-run", "read", body) // five versions, the third one shared
+	db, ws := g.f.rig.db, g.f.a.WorkspaceID
+	for version := 1; version <= 5; version++ {
+		mustExec(t, db, `INSERT INTO artifact_project_comments(id,workspace_id,page_id,version,path,selector,quote,text,author,created_at) VALUES(?,?,?,?,'index.html','','',?,?,?)`,
+			fmt.Sprintf("admin-run-%d", version), ws, id, version, fmt.Sprintf("note-on-v%d", version), g.f.rig.adminID, tsformat.Format(time.Now()))
+	}
+	g.start(t, id)
+	if w := g.tool("artifact_comments", "admin-run", `{}`); w.Code != 200 || !strings.Contains(w.Body.String(), "note-on-v3") || strings.Count(w.Body.String(), "note-on-v") != 1 {
+		t.Fatalf("the shared version: %d %s", w.Code, w.Body)
+	}
+
+	ctx := context.WithValue(context.WithValue(t.Context(), ctxUser, &AuthUser{ID: g.f.a.HumanUserID}), artifactRunKey{}, &g.f.a)
+	r := httptest.NewRequest(http.MethodGet, "/", nil).WithContext(ctx)
+	k := artifacts.VersionKey{WorkspaceID: ws, PageID: id}
+	if got, err := g.router.pages.artifactProjectComments(r, k, 3, true); err != nil || len(got) != 1 {
+		t.Fatalf("the shared version: %+v %v", got, err)
+	}
+	mustExec(t, db, `UPDATE artifact_version_heads SET shared_version=0 WHERE page_id=?`, id)
+	if got, err := g.router.pages.artifactProjectComments(r, k, 3, true); !errors.Is(err, artifacts.ErrVersionNotFound) {
+		t.Fatalf("a version no longer shared: %+v %v", got, err)
 	}
 }

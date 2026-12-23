@@ -9,13 +9,14 @@ describe("kindOf", () => {
     ["project without an application is a static App", { kind: "project" }, { kind: "app", badge: "Static" }],
     ["project with a published application is an App", { kind: "project", hasApplication: true }, { kind: "app" }],
     ["legacy Page with panels and an application (Page · ops) is an App", { kind: "page", hasApplication: true }, { kind: "app" }],
-    ["legacy Page without an application (data panels) is a Dashboard", { kind: "page" }, { kind: "dashboard" }],
-    ["dashboard", { kind: "dashboard" }, { kind: "dashboard" }],
+    ["legacy Page without an application (data panels) is an App with data", { kind: "page" }, { kind: "app", data: true }],
+    ["a dashboard is an App with data", { kind: "dashboard" }, { kind: "app", data: true }],
     ["slides", { kind: "slides" }, { kind: "slides" }],
     ["design is a Canvas design", { kind: "design" }, { kind: "design", mode: "canvas" }],
     ["design system manifest is a Design Library", { kind: "project", designSystem: true }, { kind: "design", mode: "library", badge: "Library" }],
     ["interactive project is an App, not Static", { kind: "project", interactive: true }, { kind: "app" }],
-    ["interactive project with a helper collection is an App, never a Dashboard", { kind: "dashboard", interactive: true }, { kind: "app" }],
+    ["interactive project whose readable version declares data is an App with data", { kind: "project", interactive: true, hasData: true }, { kind: "app", data: true }],
+    ["interactive project with a helper collection is an App with data, never Static", { kind: "dashboard", interactive: true }, { kind: "app", data: true }],
     ["native Word is Craft Word", { kind: "word", native: true }, { kind: "word" }],
     ["legacy doc (Word storage without a version head) is Docs", { kind: "word", native: false }, { kind: "docs", mode: "page" }],
     ["Sheet", { kind: "sheet", native: true }, { kind: "sheet" }],
@@ -34,7 +35,7 @@ describe("kindOf", () => {
     ["html", { kind: "page" }, { kind: "app", badge: "Static" }],
     ["application", { kind: "page" }, { kind: "app" }],
     ["mooring-app", { kind: "page" }, { kind: "app" }],
-    ["panels", { kind: "page" }, { kind: "dashboard" }],
+    ["panels", { kind: "page" }, { kind: "app", data: true }],
     ["panels", { kind: "page", hasApplication: true }, { kind: "app" }],
   ]
   it.each(content)("content type %s (%o)", (contentType, source, expected) => {
@@ -63,7 +64,7 @@ describe("kindOf", () => {
   })
 
   it("groups the registry into Artifact and Craft families", () => {
-    expect(KIND_ORDER.filter(kind => KINDS[kind].family === "Artifact")).toEqual(["docs", "dashboard", "slides", "design", "app"])
+    expect(KIND_ORDER.filter(kind => KINDS[kind].family === "Artifact")).toEqual(["docs", "slides", "design", "app"])
     expect(KIND_ORDER.filter(kind => KINDS[kind].family === "Craft")).toEqual(["word", "sheet", "pdf", "cad", "fig", "file"])
   })
 
@@ -84,22 +85,21 @@ describe("kindOf", () => {
     ].map(toPageView))
     const bySlug = Object.fromEntries(items.map(item => [item.slug, kindText(kindOf(item))]))
     expect(bySlug).toEqual({
-      "landing-page": "Design", deck: "Slides", roi: "App · Static", sales: "Dashboard", "demo-live": "App", brief: "Word", "old-doc": "Docs",
+      "landing-page": "Design", deck: "Slides", roi: "App · Static", sales: "App", "demo-live": "App", brief: "Word", "old-doc": "Docs",
       "ref-crewship-showcase": "App", "ref-design-system": "Design · Library", "unknown-profile": "App · Static",
     })
-    expect(uiKindCounts(items)).toEqual([["docs", 1], ["dashboard", 1], ["slides", 1], ["design", 2], ["app", 4], ["word", 1]])
+    expect(uiKindCounts(items)).toEqual([["docs", 1], ["slides", 1], ["design", 2], ["app", 5], ["word", 1]])
   })
 })
 
 // #5152: what New <kind> makes is shown as that kind once it exists.
 describe("New artifact makes what it names", () => {
-  it("makes a Page with panels from New Dashboard, never New App", async () => {
+  it("makes an App through an agent, and an App of panels where agents cannot make one", async () => {
     const { creatableUiKinds } = await import("../library-home")
-    expect(creatableUiKinds(["page"])).toEqual([{ kind: "dashboard", flow: "page" }])
-    expect(creatableUiKinds(["project", "page"])).toEqual([{ kind: "dashboard", flow: "page" }, { kind: "app", flow: "project" }])
-    expect(creatableUiKinds(["dashboard", "page", "project"])).toEqual([{ kind: "dashboard", flow: "dashboard" }, { kind: "app", flow: "project" }])
+    expect(creatableUiKinds(["page"])).toEqual([{ kind: "app", flow: "page" }])
+    expect(creatableUiKinds(["project", "page"])).toEqual([{ kind: "app", flow: "project" }])
     // What each flow makes, read back through the one derivation.
-    expect(kindOf({ kind: "page" }).kind).toBe("dashboard")
+    expect(kindOf({ kind: "page" }).kind).toBe("app")
     expect(kindOf({ kind: "project" }).kind).toBe("app")
   })
 })

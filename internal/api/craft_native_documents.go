@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log/slog"
 	"net/http"
 	"strconv"
 	"strings"
@@ -40,6 +41,8 @@ type craftNativeDocumentsHTTP struct {
 	computed func(CraftNativeDocumentProfile, []byte)
 	// trusted vouches for a Sheet the server computed (CraftNativeHTTPConfig.SheetTrusted).
 	trusted func(CraftNativeDocumentProfile, []byte) bool
+	// recalculations fills in missing formula results (sheet_recalculation.go); nil without an engine.
+	recalculations *sheetRecalculations
 	// sharedFiles reads the crew's shared chat files (crew_shared_document_create.go).
 	sharedFiles *ProxyHandler
 	// wordImport replaces the Word engine's conversion of a .docx or .doc in tests
@@ -299,14 +302,49 @@ type craftNativeReadCapture struct{ record *pageRecord }
 // captured in the read's own transaction, never a later lookup: a custody
 // transfer to the reader after the read must not skip the audit. A failed
 // audit, or a read without a captured record, releases nothing.
-func (d *craftNativeDocumentsHTTP) auditRead(w http.ResponseWriter, r *http.Request, entry *craftNativeSession) bool {
+//
+// version is the saved version the response releases, 0 for the history: the
+// version list, the operations, proposals and an undo receipt. A shared
+// document is audited unless the reader's own standing covers exactly that.
+func (d *craftNativeDocumentsHTTP) auditRead(w http.ResponseWriter, r *http.Request, entry *craftNativeSession, version int64) bool {
 	capture, _ := r.Context().Value(craftNativeReadCaptureKey{}).(*craftNativeReadCapture)
 	if capture == nil || capture.record == nil || capture.record.ID != entry.scope.ArtifactID {
 		craftNativeDocumentError(w, errCraftNativeAccess)
 		return false
 	}
 	privateReadAuditSeam(entry.scope.ArtifactID)
-	return d.human.pages.auditPrivateOwnerAccess(w, r, capture.record)
+	return d.human.pages.auditNativeDocumentRead(w, r, capture.record, version)
+}
+
+// auditNativeDocumentRead audits an administrator's read of a Word, Sheet or
+// other native document. Without the role, the document's crew and a person
+// with Edit read the head and the whole history; Read, Comment or any other
+// reach serves the shared version only.
+func (h *PageHandler) auditNativeDocumentRead(w http.ResponseWriter, r *http.Request, rec *pageRecord, version int64) bool {
+	if rec.PrivateAudience {
+		return h.auditPrivateOwnerAccess(w, r, rec)
+	}
+	return h.auditWorkspaceAdminReadBeyond(w, r, rec, func(ctx context.Context, workspace, userID string) (bool, error) {
+		if h.mayEditSpec(ctx, workspace, userID, "MEMBER", rec) {
+			return false, nil
+		}
+		crew, _, err := crewSharedContentAccess(ctx, h.pageAuthReader(ctx), workspace, rec.ID, userID, "MEMBER")
+		if err != nil || crew {
+			return false, err
+		}
+		if version < 1 {
+			return true, nil
+		}
+		var shared int64
+		err = h.pageAuthReader(ctx).QueryRowContext(ctx, `SELECT shared_version FROM artifact_version_heads WHERE workspace_id=? AND page_id=?`, workspace, rec.ID).Scan(&shared)
+		if errors.Is(err, sql.ErrNoRows) || err == nil && shared != version {
+			return true, nil
+		}
+		if err != nil {
+			return false, err
+		}
+		return h.reachedOnlyByAdminRole(ctx, workspace, rec, userID)
+	})
 }
 
 func (d *craftNativeDocumentsHTTP) readSnapshot(w http.ResponseWriter, r *http.Request) {
@@ -331,7 +369,7 @@ func (d *craftNativeDocumentsHTTP) readSnapshot(w http.ResponseWriter, r *http.R
 		craftNativeDocumentError(w, err)
 		return
 	}
-	if !d.auditRead(w, r, entry) {
+	if !d.auditRead(w, r, entry, state.LatestVersion) {
 		return
 	}
 	file, err := s.DocumentFile(state.Manifest)
@@ -385,6 +423,14 @@ func (d *craftNativeDocumentsHTTP) mutateSnapshotFrom(w http.ResponseWriter, r *
 	if !d.human.apps.allows(r.Context(), entry.application, craftSnapshotOperation(operation)) {
 		d.human.apps.refuse(w, r.Context(), entry.application)
 		return
+	}
+	if s.Workbook() && (operation == "restore" || source == craftSheetSavedByImport) {
+		ctx, e := d.recalculations.replacing(r.Context(), entry.scope, sheetPersonOf(entry))
+		if e != nil {
+			craftNativeDocumentError(w, e)
+			return
+		}
+		r = r.WithContext(ctx)
 	}
 	var body craftNativeSnapshotBody
 	binary := workbookBinaryRequest(r)
@@ -498,7 +544,17 @@ func (d *craftNativeDocumentsHTTP) mutateSnapshotFrom(w http.ResponseWriter, r *
 			replyError(w, 400, "invalid target version")
 			return
 		}
-		receipt, e := s.RestoreRecorded(r.Context(), lease, base, target, craftSheetRecord(entry.scope, entry.application, entry.source.UserID, craftSheetSavedByRestore))
+		restore := s.RestoreRecorded
+		if entry.chatID != "" {
+			// A chat session holds no edit lease; the base version alone orders its writes.
+			if !entry.realtimeRestore || body.Generation != craftRealtimeGeneration || !s.Workbook() {
+				craftNativeDocumentError(w, errCraftNativeAccess)
+				return
+			}
+			r = r.WithContext(context.WithValue(r.Context(), craftRealtimeWriteKey{}, true))
+			restore = s.RestoreConcurrentWorkbook
+		}
+		receipt, e := restore(r.Context(), lease, base, target, craftSheetRecord(entry.scope, entry.application, entry.source.UserID, craftSheetSavedByRestore))
 		if errors.Is(e, artifacts.ErrVersionNotFound) {
 			// Write and lease authority ran first, so only the holder learns this.
 			replyError(w, 404, "native version not found")
@@ -508,8 +564,25 @@ func (d *craftNativeDocumentsHTTP) mutateSnapshotFrom(w http.ResponseWriter, r *
 			craftNativeDocumentError(w, e)
 			return
 		}
+		if s.Workbook() {
+			d.sheetReplaced(r.Context(), entry, lease)
+		}
 		writeJSON(w, 200, craftNativeRestoreResponse{Version: strconv.FormatInt(receipt.Version, 10), Durability: "node", IssuedBy: "crewship", Phase: "committed"})
 	}
+}
+
+// sheetReplaced checks a restored or imported file before the answer. While it
+// waits for its results nobody can save it, and a held lease would only keep
+// the calculation waiting, so the lease goes back.
+func (d *craftNativeDocumentsHTTP) sheetReplaced(ctx context.Context, entry *craftNativeSession, lease mooring.EditLease) {
+	if d.recalculations.replaced(ctx, entry.scope) || entry.chatID != "" {
+		return
+	}
+	if err := d.human.leases.Release(ctx, lease); err != nil {
+		slog.Default().Warn("Sheet lease after a replaced file", "error", err)
+		return
+	}
+	d.human.agentVersions.signal(entry.scope)
 }
 func (d *craftNativeDocumentsHTTP) saveSnapshot(w http.ResponseWriter, r *http.Request) {
 	d.mutateSnapshot(w, r, "save")

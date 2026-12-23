@@ -14,6 +14,7 @@ package api
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -45,6 +46,17 @@ func (s *wakeJournalSpy) Emit(_ context.Context, e journal.Entry) (string, error
 }
 
 func (s *wakeJournalSpy) Flush(_ context.Context) error { return nil }
+
+func (s *wakeJournalSpy) AppendTx(ctx context.Context, tx *sql.Tx, e journal.Entry) (func(), error) {
+	notify, err := journal.AppendTx(ctx, tx, e)
+	if err != nil {
+		return nil, err
+	}
+	return func() {
+		notify()
+		_, _ = s.Emit(ctx, e)
+	}, nil
+}
 
 func (s *wakeJournalSpy) firstOfType(t journal.EntryType) *journal.Entry {
 	for i := range s.entries {

@@ -84,6 +84,10 @@ func seedCrews(ctx context.Context, client *cli.Client, userID string) (map[stri
 	}
 	if userID != "" {
 		fmt.Fprintf(os.Stderr, "  Linked user to %d/%d crews\n", linked, len(ids))
+	} else {
+		// The crews own the demo pages, and only their members edit them: a
+		// workspace role alone reads.
+		fmt.Fprintln(os.Stderr, "  ! Could not tell which user is seeding, so nobody was added to the crews; the demo pages they own will refuse changes from anyone outside them")
 	}
 	return ids, created, nil
 }

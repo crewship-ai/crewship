@@ -6,7 +6,9 @@ import {act,cleanup,fireEvent,render,screen} from '@testing-library/react'
 import {afterEach,beforeEach,describe,expect,it,vi,type Mock} from 'vitest'
 import type {NativeDraft,NativeDraftJournal,NativeRecovery} from '@/lib/mooring/native-draft'
 import type {NativeEditorPortOptions} from '@/lib/mooring/native-editor-port'
-import {NativeCraftEditorHost} from '../native-craft-editor-host'
+import {useState} from 'react'
+import {ArtifactFrame,craftFrameStatus,NO_FRAME_CAPABILITIES} from '@/components/features/artifacts-library/frame'
+import {NativeCraftEditorHost,type NativeCraftHostStatus} from '../native-craft-editor-host'
 
 type Route='sessions'|'reauthorize'|'lease'|'document'|'save'|'events'|'action'|'draft-key'|'proposals'|'other'
 const m=vi.hoisted(()=>({server:undefined as unknown as (input:string,init:RequestInit)=>Promise<Response>,port:vi.fn(),journal:vi.fn(),capture:vi.fn(),purge:vi.fn(),peek:vi.fn(),confirmNewer:vi.fn()}))
@@ -32,7 +34,9 @@ const jana=()=>({can_edit:true,holder:{actor_id:'user:jana',display_name:'Jana',
 /** What the lease route answers; a take-over always answers ours. */
 let leaseNow:()=>unknown=mineLease
 /** What a take-over answers; by default it is granted. */
-let actionNow:()=>Response=()=>json(mineLease())
+let actionNow:(url:string)=>Response=()=>json(mineLease())
+/** A server that gives the edit access on a take-over and takes it back on a release. */
+const leaseByAction=(url:string)=>{leaseNow=url.includes('/lease/release')?vacant:mineLease;return json(leaseNow())}
 const bundle='b'.repeat(64)
 const bytes=btoa('{"body":[]}')
 const json=(value:unknown,status=200)=>new Response(JSON.stringify(value),{status})
@@ -87,7 +91,7 @@ function scriptedServer(){
    case 'sessions':return json({session_token:'a'.repeat(64),session_id:'private-session',application_id:'wordcraft',page_id:'p'},201)
    case 'reauthorize':return json({renewed:false})
    case 'lease':return json(leaseNow())
-   case 'action':return actionNow()
+   case 'action':return actionNow(String(input))
    case 'save':{const request=JSON.parse(String(init.body));return json({...request,bytes:undefined,version:String(BigInt(request.baseVersion)+1n),candidateHash:request.contentHash,durability:'node',issuedBy:'crewship',phase:'committed'})}
    case 'proposals':return json({proposals:[]})
    case 'document':return json({version:docVersion,bytes,applicationId:'wordcraft',enginePin:'a'.repeat(64),editorBundle:bundle,editorURL:`https://editor.example/b/${bundle}/index.html`,quota:{usedBytes:'1',limitBytes:'100',warning:false,retention:'all'}})
@@ -110,9 +114,17 @@ async function advance(ms:number){let left=ms;while(left>0){const step=Math.min(
 const realTimeout=globalThis.setTimeout
 async function settle(ready:()=>boolean,rounds=300){for(let i=0;i<rounds&&!ready();i++){await advance(20);await new Promise(resolve=>realTimeout(resolve,5))}}
 const kept=(draft:Partial<NativeDraft>={},savedAt=Date.now()-60_000):NativeRecovery=>({draft:{applicationId:'wordcraft',enginePin:'a'.repeat(64),sessionId:'earlier',generation:'5',baseVersion:'1',editorRevision:'r-earlier',bytes:encoder.encode('{"body":["kept"]}'),...draft},actions:['compare','copy'],source:{id:'row-1',snapshot:'s'},savedAt})
-function show(){render(<NativeCraftEditorHost workspaceId="w" pageId="p" humanId="human" enabled/>)}
-async function edit(){
- show()
+/** The host as Artifacts shows it: its status is the chip in the frame's header, and its own row is not drawn. */
+function Framed(){
+ const [craft,setCraft]=useState<NativeCraftHostStatus|null>(null)
+ return <ArtifactFrame name="Plan" kind={{kind:'sheet'}} caps={{...NO_FRAME_CAPABILITIES,status:craft?craftFrameStatus(craft):null}} onHome={()=>{}} layout="desktop">
+  <NativeCraftEditorHost workspaceId="w" pageId="p" humanId="human" enabled onStatus={setCraft} placeLease={(controls,edit)=><div>{controls}{edit&&<button type="button" disabled={edit.disabled} onClick={edit.onEdit}>{edit.label}</button>}</div>}/>
+ </ArtifactFrame>
+}
+const chip=()=>screen.queryByRole('button',{name:/^Status: /})?.getAttribute('aria-label')
+function show(framed=false){render(framed?<Framed/>:<NativeCraftEditorHost workspaceId="w" pageId="p" humanId="human" enabled/>)}
+async function edit(framed=false){
+ show(framed)
  await advance(50)
  server.push('lease',mineLease());await advance(50)
  fireEvent.click(screen.getByRole('button',{name:/^(Take over editing|Edit)$/}))
@@ -200,6 +212,49 @@ describe('Restore',()=>{
   fireEvent.click(screen.getByRole('button',{name:'Restore my changes'}))
   await settle(()=>saves()>0&&journal.discardRecovered.mock.calls.length>0)
   expect(saves()).toBe(1);expect(journal.discardRecovered).toHaveBeenCalledWith(row)
+ })
+ it('asks again when somebody saved while the person decided, and saves nothing on No',async()=>{
+  leaseNow=vacant;docVersion='2';const row=kept();m.peek.mockResolvedValue([row]);journal.recovery.mockResolvedValue([row])
+  show()
+  await settle(()=>Boolean(screen.queryByRole('button',{name:'Restore'})))
+  actionNow=leaseByAction
+  m.confirmNewer.mockImplementationOnce(async()=>{docVersion='3';return true}).mockResolvedValueOnce(false)
+  fireEvent.click(screen.getByRole('button',{name:'Restore'}))
+  await settle(()=>m.confirmNewer.mock.calls.length>1)
+  expect(m.confirmNewer.mock.calls).toEqual([['1','2'],['1','3']])
+  await advance(2_000)
+  expect(saves()).toBe(0);expect(journal.discardRecovered).not.toHaveBeenCalled()
+ })
+ it('counts the answer when the reader moved to a newer version while the question was open',async()=>{
+  leaseNow=vacant;docVersion='2';const row=kept();m.peek.mockResolvedValue([row]);journal.recovery.mockResolvedValue([row])
+  show()
+  await settle(()=>Boolean(screen.queryByRole('button',{name:'Restore'})))
+  actionNow=leaseByAction
+  let answer!:(yes:boolean)=>void
+  m.confirmNewer.mockImplementationOnce(()=>new Promise<boolean>(resolve=>{answer=resolve})).mockResolvedValueOnce(true)
+  fireEvent.click(screen.getByRole('button',{name:'Restore'}))
+  await settle(()=>m.confirmNewer.mock.calls.length>0)
+  // Somebody saves; the lease event makes the reader open the new version behind the question.
+  const readers=m.port.mock.calls.length
+  docVersion='3';server.push('lease',vacant())
+  await settle(()=>m.port.mock.calls.length>readers);await advance(500)
+  expect(m.port.mock.calls.length).toBeGreaterThan(readers)
+  await act(async()=>{answer(true)})
+  await settle(()=>saves()>0&&journal.discardRecovered.mock.calls.length>0)
+  expect(m.confirmNewer.mock.calls).toEqual([['1','2'],['1','3']])
+  expect(saves()).toBe(1);expect(journal.discardRecovered).toHaveBeenCalledWith(row)
+ })
+ it('does not ask again, and saves nothing, when giving the edit access back was not confirmed',async()=>{
+  leaseNow=vacant;docVersion='2';const row=kept();m.peek.mockResolvedValue([row]);journal.recovery.mockResolvedValue([row])
+  show()
+  await settle(()=>Boolean(screen.queryByRole('button',{name:'Restore'})))
+  // The server still names this editor as the holder after the release.
+  actionNow=()=>{leaseNow=mineLease;return json(mineLease())}
+  m.confirmNewer.mockImplementationOnce(async()=>{docVersion='3';return true})
+  fireEvent.click(screen.getByRole('button',{name:'Restore'}))
+  await settle(()=>Boolean(screen.queryByText(/Editing could not be released with confirmation/)))
+  expect(screen.getByText(/Editing could not be released with confirmation/)).toBeInTheDocument()
+  expect(m.confirmNewer).toHaveBeenCalledOnce();expect(saves()).toBe(0);expect(journal.discardRecovered).not.toHaveBeenCalled()
  })
 })
 describe('a lost network',()=>{
@@ -314,6 +369,17 @@ describe('back after a lost network with nothing unsaved',()=>{
   expect(server.count('action')-actions).toBe(1)
   expect(barText()).not.toContain('Reconnecting')
   expect(saves()).toBe(0)
+ })
+ it('inside the Artifacts frame the header says it is reconnecting while the editing is resumed',async()=>{
+  await edit(true)
+  await offlineClean()
+  expect(chip()).toBe('Status: Offline')
+  const lapse=Date.now()+10_000
+  const ended=()=>({can_edit:true,holder:{...holder,live:false},mine:false,generation:'7',can_write:false,acquired_at:new Date().toISOString(),expires_at:new Date(lapse).toISOString(),handoff_requested_by:[]})
+  leaseNow=()=>Date.now()<lapse?ended():vacant()
+  await comeBack()
+  await settle(()=>chip()==='Status: Reconnecting…',300)
+  expect(chip()).toBe('Status: Reconnecting…')
  })
  it('stays view only when the document moved on meanwhile',async()=>{
   await edit()

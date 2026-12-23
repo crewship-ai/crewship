@@ -63,11 +63,11 @@ it("says who may see the list when the server refuses", async () => {
   expect(screen.getByRole("button", { name: "Share…" })).toBeTruthy()
 })
 
-it("shows any other error as the server wrote it", async () => {
+it("says any other error in plain words, not in the server's", async () => {
   flags.mock = false
   flags.fetch.mockResolvedValue(new Response(JSON.stringify({ detail: "Access is temporarily unavailable." }), { status: 503 }))
   renderTab()
-  expect((await screen.findByRole("alert")).textContent).toBe("Access is temporarily unavailable.")
+  expect((await screen.findByRole("alert")).textContent).toBe("The server did not confirm this. Open it again to see who has access.")
 })
 
 /** GET …/access and GET …/grants as #4444 serves them. */

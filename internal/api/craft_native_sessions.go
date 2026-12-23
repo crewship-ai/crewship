@@ -45,6 +45,10 @@ func (m *craftNativeHTTP) leaseAuthority(ctx context.Context, tx *sql.Tx, a moor
 	if entry == nil || entry.scope != a.Scope || a.Principal.ActorID != "user:"+entry.source.UserID || a.Intent == "revoke" {
 		return errCraftNativeAccess
 	}
+	// Letting go of the Sheet is allowed while its results are missing: a recalculation waits for it.
+	if a.Intent == "release" {
+		ctx = context.WithValue(ctx, sheetCalculationBypassKey{}, true)
+	}
 	_, err := m.checkEntry(ctx, tx, entry, a.Intent != "read")
 	return err
 }
@@ -75,6 +79,11 @@ func (m *craftNativeHTTP) checkEntry(ctx context.Context, tx *sql.Tx, entry *cra
 	if write {
 		if err = m.checkChatSheetWrite(ctx, tx, entry.scope, entry.application); err != nil {
 			return proof, err
+		}
+		if entry.application == "gridcraft" && ctx.Value(sheetCalculationBypassKey{}) == nil {
+			if err = m.recalculations.fence(ctx, tx, entry.scope, ctx.Value(sheetSavingKey{}) != nil, sheetPersonOf(entry)); err != nil {
+				return proof, err
+			}
 		}
 	}
 	boot, now, err := m.clock.Now()

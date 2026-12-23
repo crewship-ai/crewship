@@ -45,3 +45,28 @@ func TestSavePageForwardsTheRunToken(t *testing.T) {
 		t.Fatalf("forwarded Authorization headers = %q, want run token then none", got)
 	}
 }
+
+// A panel push carries the run token the same way, so the host can tell that
+// the run behind it is still going on.
+func TestPagePushForwardsTheRunToken(t *testing.T) {
+	s, key := newRunIdentityServer(t)
+	runToken := internaltoken.DeriveAgentRunToken(key, "ws-1", "agent-boot", "run-boot")
+	legacy := internaltoken.DeriveAgentToken(runTestMaster, "ws-1", "agent-boot")
+	var got []string
+	host := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got = append(got, r.Header.Get("Authorization"))
+		_, _ = w.Write([]byte(`{"seq":1}`))
+	}))
+	defer host.Close()
+	s.ipc.BaseURL, s.ipc.Token = host.URL, "synthetic-crew-ipc"
+	for _, bearer := range []string{runToken, legacy} {
+		w := httptest.NewRecorder()
+		s.handlePagePush(w, pushReq("/pages/ops/p1", `{"value":1}`, bearer))
+		if w.Code != http.StatusOK {
+			t.Fatalf("push: %d %s", w.Code, w.Body)
+		}
+	}
+	if len(got) != 2 || got[0] != "Bearer "+runToken || got[1] != "" {
+		t.Fatalf("forwarded Authorization headers = %q, want run token then none", got)
+	}
+}

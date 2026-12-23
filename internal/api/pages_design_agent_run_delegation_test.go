@@ -31,7 +31,8 @@ func TestDesignAgentRunWritesOnlyWithOwnerDelegation(t *testing.T) {
 		{"owner's own run writes", "MEMBER", false, false, false, http.StatusOK},
 		{"workspace admin who no longer owns it may not write through the run", "ADMIN", true, false, false, http.StatusForbidden},
 		{"human Edit grantee may not write through the run", "MEMBER", true, true, false, http.StatusForbidden},
-		{"admin's run writes when the owner delegated Edit to the agent", "ADMIN", true, false, true, http.StatusOK},
+		{"admin without Edit: the owner's delegation to the agent is not enough", "ADMIN", true, false, true, http.StatusForbidden},
+		{"admin with Edit writes when the owner delegated Edit to the agent", "ADMIN", true, true, true, http.StatusOK},
 		{"grantee's run writes when the owner delegated Edit to the agent", "MEMBER", true, true, true, http.StatusOK},
 	}
 	for _, tc := range cases {

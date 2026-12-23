@@ -2,8 +2,8 @@ import type { PageFolderRef, PageView } from "@/hooks/use-pages"
 
 /**
  * The kinds the library shows: each has a backend that stores and opens it.
- * A legacy Page whose body is panels is its own kind, Page, and is never
- * called a dashboard: only the server's explicit kind names a Dashboard.
+ * These are the server's words; people see the kinds of kinds.ts, where a
+ * dashboard and a legacy Page of panels are both an App.
  */
 export type LibraryKind = "project" | "dashboard" | "page" | "word" | "sheet" | "slides" | "design" | "file"
 
@@ -12,11 +12,11 @@ export type LibraryFamily = "web" | "document"
 
 /**
  * Storage kinds, labelled in the UI's words (kinds.ts): a project is a static
- * App and a legacy Page with panels an App. "Page" is never a label (#5132).
+ * App, a dashboard and a legacy Page with panels an App. "Page" is never a label (#5132).
  */
 export const LIBRARY_KINDS: { kind: LibraryKind; label: string; plural: string; family: LibraryFamily }[] = [
   { kind: "project", label: "Static app", plural: "Static apps", family: "web" },
-  { kind: "dashboard", label: "Dashboard", plural: "Dashboards", family: "web" },
+  { kind: "dashboard", label: "App", plural: "Apps", family: "web" },
   { kind: "page", label: "App", plural: "Apps", family: "web" },
   { kind: "word", label: "Word", plural: "Word", family: "document" },
   { kind: "sheet", label: "Sheet", plural: "Sheets", family: "document" },
@@ -60,12 +60,24 @@ export interface LibraryItem {
   hasApplication?: boolean
   /** The server's profile of the selected version (#5152): a design system is a Design library… */
   designSystem?: boolean
-  /** …and a project that runs its own scripts is an App, never Static and never a Dashboard. */
+  /** …and a project that runs its own scripts is an App, never Static. */
   interactive?: boolean
+  /** The server says the version this person may open declares data collections; an interactive one keeps the kind `project`. */
+  hasData?: boolean
   /** The server says whether the caller may move it; undefined on a server that does not say. */
   canMove?: boolean
   /** The caller reaches it as its owner (`reach` has `owner`). */
   ownedByMe?: boolean
+  /** A crew the caller belongs to owns it: the server lets its members manage access. A crew that owns only a panel does not count. */
+  ownedByMyCrew?: boolean
+  /**
+   * A card may read the content by itself. The server records an
+   * administrator's read of someone else's content, and a gallery would leave
+   * one record per card, so only its owner and people without that right do.
+   */
+  previewable?: boolean
+  /** Reached only through the administrator's role: the server prepares no preview of it, so none is asked for. */
+  roleOnly?: boolean
   /** Panels whose last refresh failed, and panels past their freshness window, from the catalog rollup. */
   failedPanels?: number
   stalePanels?: number
@@ -119,8 +131,12 @@ export function libraryItems(pages: PageView[], options: { keepOrder?: boolean }
       ...(page.hasApplication ? { hasApplication: true } : {}),
       ...(page.artifactProfile === "design_system" ? { designSystem: true } : {}),
       ...(page.artifactProfile === "interactive" ? { interactive: true } : {}),
+      ...(page.artifactHasData ? { hasData: true } : {}),
       ...(page.canMove === undefined ? {} : { canMove: page.canMove }),
       ...(page.reach?.includes("owner") ? { ownedByMe: true } : {}),
+      ...(page.ownerRef?.startsWith("crew/") && page.reach?.includes(`crew:${page.ownerRef.slice(5)}`) ? { ownedByMyCrew: true } : {}),
+      ...(page.reach?.length && page.reach.every(path => path === "role") ? { roleOnly: true } : {}),
+      ...(page.reach && (page.reach.includes("owner") || !page.reach.includes("role")) ? { previewable: true } : {}),
       ...(page.tally.failed > 0 ? { failedPanels: page.tally.failed } : {}),
       ...(page.tally.stale > 0 ? { stalePanels: page.tally.stale } : {}),
     }
@@ -151,7 +167,7 @@ export function artifactsProjectHref(id: string, workspaceId: string, version?: 
 
 /**
  * Whether the Artifacts frame opens this item as a versioned project: an App,
- * a Dashboard or Slides. Every one of them opens in the frame, in its kind's
+ * an App or Slides. Every one of them opens in the frame, in its kind's
  * view or, while that view's build switch is off, in the project's own
  * read-only view; never on Pages. A Design is a project too, but opens in
  * its canvas, read-only while Design is off.
