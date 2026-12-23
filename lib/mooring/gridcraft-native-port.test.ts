@@ -160,6 +160,18 @@ it("asks the editor once per revision after it refused for fidelity, and tells t
   expect(await r.adapter.ack(await receipt(r as unknown as Rig, "doc:4", taken.bytes), taken.captureId)).toBe(true)
   expect(r.onSaveRefused).toHaveBeenLastCalledWith(null)
 })
+it("ends the refusal once the change is undone, though nothing is left to save", async () => {
+  const r = refusalRig(); await bootstrap(r as unknown as Rig)
+  r.receive({ type: "gridcraft:changed", document: "doc", revision: "3", dirty: true })
+  const first = r.adapter.snapshot(signal()); r.receive(lossy(latest(r as unknown as Rig).requestId))
+  await expect(first).rejects.toThrow("fidelity_loss")
+  // One step back of several: still something unsaved.
+  r.receive({ type: "gridcraft:changed", document: "doc", revision: "4", dirty: true })
+  expect(r.onSaveRefused).toHaveBeenCalledTimes(1)
+  r.receive({ type: "gridcraft:changed", document: "doc", revision: "5", dirty: false })
+  expect(r.onSaveRefused).toHaveBeenCalledTimes(2)
+  expect(r.onSaveRefused).toHaveBeenLastCalledWith(null)
+})
 it("hands the host the file a fidelity refusal carries, with the revision it is of", async () => {
   const r = refusalRig(); await bootstrap(r as unknown as Rig)
   r.receive({ type: "gridcraft:changed", document: "doc", revision: "3", dirty: true })

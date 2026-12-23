@@ -9,7 +9,11 @@ export interface SheetArrayFormulas { cells: string[]; count: number }
 /** How many cells are named; `count` says how many there are. */
 export const SHEET_ARRAY_CELL_LIMIT = 20
 /** More than this, unpacked, is not looked at: the warning is a help, not a check. */
-const EXPANDED_LIMIT = 1024 * 1024 * 1024
+const EXPANDED_LIMIT = 128 * 1024 * 1024
+/** The list of sheets and its links are held whole, so they are kept smaller. */
+const DIRECTORY_LIMIT = 8 * 1024 * 1024
+/** A tag longer than this is no formula: every new piece would search it again from its start. */
+const TAG_LIMIT = 1024 * 1024
 
 interface Entry { offset: number; size: number; compression: number }
 
@@ -34,15 +38,18 @@ function directory(bytes: Uint8Array): Map<string, Entry> | null {
 }
 
 /** One part as text, piece by piece. */
-async function readPart(bytes: Uint8Array, entry: Entry, piece: (text: string) => void, budget: { left: number }): Promise<void> {
+async function readPart(bytes: Uint8Array, entry: Entry, piece: (text: string) => void, budget: { left: number }, signal?: AbortSignal): Promise<void> {
   const data = new Blob([bytes.subarray(entry.offset, entry.offset + entry.size) as Uint8Array<ArrayBuffer>]).stream()
   if (entry.compression !== 0 && entry.compression !== 8) throw Error("unsupported_compression")
   const reader = (entry.compression === 0 ? data : data.pipeThrough(new DecompressionStream("deflate-raw"))).getReader(), text = new TextDecoder()
   for (;;) {
     const { done, value } = await reader.read()
     if (done) break
-    if ((budget.left -= value.byteLength) < 0) { await reader.cancel(); throw Error("too_large") }
-    piece(text.decode(value, { stream: true }))
+    try {
+      signal?.throwIfAborted()
+      if ((budget.left -= value.byteLength) < 0) throw Error("too_large")
+      piece(text.decode(value, { stream: true }))
+    } catch (error) { void reader.cancel().catch(() => {}); throw error }
   }
 }
 
@@ -53,16 +60,16 @@ const sheetName = (name: string) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(name) ? name
 
 const FORMULA = /<(?:\w+:)?f\s[^>]*>/g
 
-/** null: the file could not be read here, which says nothing about its formulas. */
-export async function readArrayFormulas(bytes: Uint8Array): Promise<SheetArrayFormulas | null> {
+/** null: the file could not be read here, or `signal` ended it, which says nothing about its formulas. */
+export async function readArrayFormulas(bytes: Uint8Array, signal?: AbortSignal): Promise<SheetArrayFormulas | null> {
   try {
     if (typeof DecompressionStream === "undefined") return null
     const parts = directory(bytes), book = parts?.get("xl/workbook.xml"), links = parts?.get("xl/_rels/workbook.xml.rels")
     if (!parts || !book || !links) return null
-    const budget = { left: EXPANDED_LIMIT }
+    const budget = { left: EXPANDED_LIMIT }, small = { left: DIRECTORY_LIMIT }
     let workbook = "", relations = ""
-    await readPart(bytes, book, text => { workbook += text }, budget)
-    await readPart(bytes, links, text => { relations += text }, budget)
+    await readPart(bytes, book, text => { workbook += text }, small, signal)
+    await readPart(bytes, links, text => { relations += text }, small, signal)
     const targets = new Map<string, string>()
     for (const [tag] of relations.matchAll(/<(?:\w+:)?Relationship\s[^>]*>/g)) {
       const id = attribute(tag, "Id"), target = attribute(tag, "Target")
@@ -78,13 +85,14 @@ export async function readArrayFormulas(bytes: Uint8Array): Promise<SheetArrayFo
         // A tag cut at the end of this piece is read with the next one.
         const cut = text.lastIndexOf("<"), whole = cut < 0 || text.indexOf(">", cut) >= 0
         rest = whole ? "" : text.slice(cut)
+        if (rest.length > TAG_LIMIT) throw Error("too_large")
         if (!/["']array["']/.test(text)) return
         for (const [formula] of (whole ? text : text.slice(0, cut)).matchAll(FORMULA)) {
           if (attribute(formula, "t") !== "array") continue
           out.count++
           if (out.cells.length < SHEET_ARRAY_CELL_LIMIT) out.cells.push(`${sheetName(plain(name))}!${(attribute(formula, "ref") ?? "").split(":")[0]}`)
         }
-      }, budget)
+      }, budget, signal)
     }
     return out
   } catch {

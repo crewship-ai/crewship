@@ -1,0 +1,1 @@
+- **A Sheet says what saving keeps before you start.** The editor saves values and formulas, but not yet formatting, column widths, or new and renamed sheets and named ranges. People found out only when a save was refused. The Sheet now says so up front, and a refused save names the kind of change instead of an internal code.

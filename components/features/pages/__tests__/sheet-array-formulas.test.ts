@@ -33,6 +33,17 @@ describe("the array formulas of a workbook file", () => {
     const file = book([["Data", ""]])
     expect(await readArrayFormulas(file.subarray(0, file.length - 30))).toBeNull()
   })
+  it("gives up on a tag without an end and on an oversized list of sheets, instead of searching them again and again", async () => {
+    const array = `<c r="A1"><f t="array" ref="A1">SUM(B1:B3)</f></c>`
+    expect(await readArrayFormulas(book([["Data", `${array}<c r="${"x".repeat(1 << 20)}`]]))).toBeNull()
+    expect(await readArrayFormulas(book([["Data", array], ["x".repeat(8 << 20), ""]]))).toBeNull()
+  })
+  it("stops when the page is left", async () => {
+    const file = book([["Data", `<c r="A1"><f t="array" ref="A1">SUM(B1:B3)</f></c>`]]), left = new AbortController()
+    expect((await readArrayFormulas(file, left.signal))?.count).toBe(1)
+    left.abort()
+    expect(await readArrayFormulas(file, left.signal)).toBeNull()
+  })
   it("is told in one short sentence", () => {
     expect(arrayFormulaText({ cells: [], count: 0 })).toBe("")
     expect(arrayFormulaText({ cells: ["Data!A6"], count: 1 })).toBe("Data!A6 holds an array formula. A change that alters its result can't be saved here yet.")

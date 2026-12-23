@@ -161,6 +161,20 @@ functions only another program has.
 Crewship does not notice a formula with `GETPIVOTDATA` that you type yourself
 when an `IFERROR` around it hides the error. Check such a result in Excel.
 
+### What saving a Sheet keeps
+
+Saving a Sheet from the editor stores what you type: values and formulas. The
+editor offers more than it can save today. These changes are refused when you
+save, also in a new, empty Sheet:
+
+- formatting, such as bold text;
+- column widths;
+- new and renamed sheets and named ranges.
+
+Formatting the workbook already has stays as it is. Make other changes in Excel
+and upload the file as a new Sheet. Crewship says this once in each browser,
+or in **Before you edit this workbook**.
+
 ### When a Sheet has array formulas
 
 An array formula calculates with a whole range at once, for example
@@ -172,11 +186,14 @@ When a save is refused for this or a similar reason, editing pauses and you
 choose what to do:
 
 - **Go back and undo**: you can edit again. Undo your last changes until the
-  Sheet says it is saved.
-- **Discard changes…**: asks once more, then opens the last saved version.
+  **Not saved** message is gone. If a save is still refused after two minutes,
+  editing pauses again.
+- **Discard changes…**: asks once more, then stops editing and opens the last
+  saved version.
 
-Until you choose, and while the page stays open, nobody else can take over
-editing.
+Until you choose, nobody else can take over editing as long as the page stays
+open and connected. A Sheet opened in a chat does not pause; it only says that
+the change is not saved.
 
 ### Stop editing
 

@@ -48,6 +48,7 @@ import {NativeCraftVersionHistory} from "./native-craft-version-history"
 import {isCraftApp} from "@/lib/mooring/craft-apps"
 import {NativeAppOffError,appDrainHolderText,appOffText,nativeAppOff} from "@/lib/mooring/native-app-off"
 import type {NativeVersionDocument,NativeVersionList} from "@/lib/mooring/native-versions"
+import {refusedChangeText,SHEET_SAVES_CELLS} from "./sheet-save-limits"
 import {arrayFormulaText,readArrayFormulas,type SheetArrayFormulas} from "./sheet-array-formulas"
 import {conflictCells,readConflictValues,cellKey,UNKNOWN,type ConflictRow} from "./sheet-conflict-cells"
 import {SheetRefusedSaveDialog} from "./sheet-refused-save-dialog"
@@ -90,6 +91,10 @@ const RETURN_READ_DEADLINE_MS=10_000
 const ACCESS_NOTICE_MS=1_000
 /** Edit waits at most this long to hear whether the workbook holds array formulas. */
 const ARRAY_SCAN_WAIT_MS=2_000
+/** After "Go back and undo" the person is left alone this long; a save still refused later pauses editing again. */
+const REFUSED_UNDO_MS=120_000
+/** Kept in this browser once the person has seen what a Sheet saves. */
+const SHEET_SAVES_SEEN='crewship:sheet-saves-cells:'
 // Each of the three import steps (snapshot, open, snapshot) has 10s, plus 2s per
 // whole MiB of the document, at most 120s. The frame cap is 20s for ready plus all
 // three steps, never under the 50s it has always been.
@@ -331,14 +336,14 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
  const [largeOpen,setLargeOpen]=React.useState<'workbook'|'document'>()
  // The opened workbook file: its format, whether its values are Excel's, and what it holds that
  // the editor keeps as it is or cannot keep. Asked once, before the first edit.
- const [openedFile,setOpenedFile]=React.useState<GridcraftOpened>(),[fidelityAsk,setFidelityAsk]=React.useState(false),[fidelityLoss,setFidelityLoss]=React.useState<Array<{code:string;count:number}>|null>(null),[fidelityKept,setFidelityKept]=React.useState(false)
+ const [openedFile,setOpenedFile]=React.useState<GridcraftOpened>(),[fidelityAsk,setFidelityAsk]=React.useState(false),[fidelityLoss,setFidelityLoss]=React.useState<NativeRefusedPart[]|null>(null),[fidelityKept,setFidelityKept]=React.useState(false)
  // The array formulas of the opened workbook, read beside the editor; `scan` while that is still going on.
  const [arrayFormulas,setArrayFormulas]=React.useState<SheetArrayFormulas|null>(null)
  const fidelity=React.useRef<{warnings:number;accepted:boolean;scan?:Promise<void>}>({warnings:0,accepted:false})
  // The editor refused to save its current changes (fidelity_loss); Stop editing then asks before giving them up.
  const refusedSave=React.useRef(false)
  // The first refused save pauses editing until the person decides; `asked` until a save goes through again.
- const refusalHold=React.useRef({held:false,asked:false}),[refusalAsk,setRefusalAsk]=React.useState(false),goBackToUndo=React.useRef<()=>void>(()=>{})
+ const refusalHold=React.useRef({held:false,quietUntil:0}),[refusalAsk,setRefusalAsk]=React.useState(false),goBackToUndo=React.useRef<()=>void>(()=>{})
  const mount=React.useRef<HTMLDivElement>(null),control=React.useRef<(action:NativeCraftLeaseAction,body:{generation?:string;request_id?:string},settled?:(released:boolean)=>void)=>void>(()=>{}),handBack=React.useRef<()=>Promise<NativeCraftHandBack>>(async()=>({state:'not_held'}))
  const prepareLeave=React.useRef<(options?:{keepLocal?:boolean})=>Promise<NativeLeaveOutcome>>(async()=>({state:'left'}))
  const [view,setView]=React.useState<Lease>(vacant),[busy,setBusy]=React.useState(false),[label,setLabel]=React.useState('Connecting…'),[savedVersion,setSavedVersion]=React.useState<string>(),[error,setError]=React.useState<string>(),[mismatch,setMismatch]=React.useState<{message:string;address:string}>(),[dirty,setDirty]=React.useState(false),[recoveries,setRecoveries]=React.useState<NativeRecovery[]>([]),[comparison,setComparison]=React.useState<Comparison>(),[ownsEditor,setOwnsEditor]=React.useState(false),[connectionRetired,setConnectionRetired]=React.useState(false),[quota,setQuota]=React.useState<NativeDocumentSnapshot['quota']>()
@@ -389,7 +394,7 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
  React.useEffect(()=>{statusSink.current?.({ready:readVerified&&!connectionRetired,phase:fidelityLoss?'draft':saveTrace?.phase,savedVersion,dirty:dirty||!!fidelityLoss,canEdit:view.can_edit===true,editing:ownsEditor,holder:view.holder?{kind:view.holder.kind,name:view.holder.display_name}:null,holderIsMe:!realtimeSheet&&view.mine,openProposals,recoveredDrafts:recoveries.length,version:savedVersion??openedVersion,...(conflictShown?{conflict:true}:{}),...(agentConflicts>0?{agentConflicts}:{}),...(offlineText?{offlineText}:{}),...(resumingShown?{resuming:true}:{}),...(starting?{starting}:{}),...(calculationStatus?{calculation:calculationStatus}:{})})},[calculationStatus,readVerified,connectionRetired,fidelityLoss,saveTrace?.phase,savedVersion,openedVersion,dirty,view.can_edit,ownsEditor,view.holder,view.mine,realtimeSheet,openProposals,recoveries.length,conflictShown,agentConflicts,offlineText,resumingShown,starting])
  React.useEffect(()=>{
   if(!enabled||!humanId||!workspaceId||!pageId)return
-  setOpenedFile(undefined);setFidelityAsk(false);setFidelityLoss(null);setFidelityKept(false);setArrayFormulas(null);fidelity.current={warnings:0,accepted:false};refusedSave.current=false;refusalHold.current={held:false,asked:false};setRefusalAsk(false)
+  setOpenedFile(undefined);setFidelityAsk(false);setFidelityLoss(null);setFidelityKept(false);setArrayFormulas(null);fidelity.current={warnings:0,accepted:false};refusedSave.current=false;refusalHold.current={held:false,quietUntil:0};setRefusalAsk(false)
   setOfferWithdrawn(false);setAccessCheck(false);setStateScope(identityKey);setOpening(reopened);setReadVerified(false);setRetainedBuffer(false);setAuthEnded(false);setView(vacant);setRecoveries([]);setComparison(undefined);setProposals([]);setQuota(undefined);setApplicationId(undefined);setExporting(false);setExportNote(undefined);setExportRefused(undefined);setPublishedVersion(undefined);setHistoryKey(0);setSheetHistoryOpen(false);setOpenedVersion(undefined);setSavedVersion(undefined);setDirty(false);setOwnsEditor(false);setError(undefined);setAppOff(undefined);setMismatch(undefined);setSaveTrace(undefined);setLocalKept(true);setLabel('Connecting…')
   setRealtimeDetail(undefined);setPresenceNotice(undefined);setConflictOpen(undefined);setCompareFailed(false);setOffline(undefined);setResuming(false);setNetworkDown(typeof navigator!=='undefined'&&navigator.onLine===false);restoreRequest.current=undefined
   setBusy(true);setConnectionRetired(false);setHandoffRequest(undefined);setAgentNotice(undefined);setAgentWorking(false);setTakeNotice(undefined);setLegacySource(false);setBrowserUnsupported(false)
@@ -694,15 +699,15 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
   function resumeViewing(r:Runtime){if(live(r)&&!(refusalHold.current.held&&r.writable)&&(r.nativeReadOnly||!r.blocked)){r.frame.removeAttribute('inert');if(concealed!==r){r.frame.removeAttribute('tabindex');r.frame.style.pointerEvents=''}}setBusy(false)}
   // Only this page stops passing input on. The editor stays as it is, its undo steps too, and the lease with it.
   function holdRefused(r:Runtime){
-   refusalHold.current={held:true,asked:true}
+   refusalHold.current={held:true,quietUntil:0}
    r.frame.setAttribute('inert','');r.frame.tabIndex=-1;r.frame.style.pointerEvents='none';r.frame.blur();setRefusalAsk(true)
   }
-  function endRefusedHold(r:Runtime|undefined,asked:boolean){
+  function endRefusedHold(r:Runtime|undefined,quietUntil:number){
    const held=refusalHold.current.held
-   refusalHold.current={held:false,asked};setRefusalAsk(false)
+   refusalHold.current={held:false,quietUntil};setRefusalAsk(false)
    if(held&&r&&live(r)&&r.writable&&!transition)resumeViewing(r)
   }
-  goBackToUndo.current=()=>{const r=current;endRefusedHold(r,true);if(r&&live(r)&&r.writable&&!transition)r.frame.focus()}
+  goBackToUndo.current=()=>{const r=current;endRefusedHold(r,Date.now()+REFUSED_UNDO_MS);if(r&&live(r)&&r.writable&&!transition)r.frame.focus()}
   function detach(r:Runtime){r.abort.abort();r.port.close();r.frame.remove()}
   function admissionExpired(epoch:number){if(epoch!==admissionEpoch)return;if(metadataOnly)retryMetadata();else stop('The document cannot be opened safely. The connection timed out; reload the page to try again.')}
   function armAdmissionDeadline(){
@@ -923,9 +928,9 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
    ready.then(finish,finish)
    let port:NativeEditorPort
    try{port=(file?(o:Parameters<typeof createNativeEditorPort>[0])=>createGridcraftNativePort({...o,fileName:file.fileName,refreshManualCapture:realtimeSheet,saveTimeoutMs:budget.stepMs,onCalculated(){if(liveMount())setOpenedFile(f=>f?{...f,calculated:true}:f)},onOpened(opened){if(!liveMount())return;const known:typeof fidelity.current={warnings:opened.warnings.length,accepted:false};fidelity.current=known;setOpenedFile(opened)
-     known.scan=readArrayFormulas(snapshot.bytes).then(found=>{known.scan=undefined;if(fidelity.current!==known||!found?.count||!liveMount())return;known.warnings++;setArrayFormulas(found)})},onSaveRefused(refusal){if(!liveMount())return;refusedSave.current=refusal!==null;setFidelityLoss(refusal?refusal.parts:null);setFidelityKept(false)
-     if(!refusal)endRefusedHold(r,false)
-     else if(!realtimeSheet&&!transition&&!refusalHold.current.asked&&r&&live(r)&&r.writable)holdRefused(r)
+     known.scan=readArrayFormulas(snapshot.bytes,abort.signal).then(found=>{known.scan=undefined;if(fidelity.current!==known||!found?.count||!liveMount())return;known.warnings++;setArrayFormulas(found)})},onSaveRefused(refusal){if(!liveMount())return;refusedSave.current=refusal!==null;setFidelityLoss(refusal?refusal.parts:null);setFidelityKept(false)
+     if(!refusal)endRefusedHold(r,0)
+     else if(!realtimeSheet&&!transition&&!refusalHold.current.held&&Date.now()>=refusalHold.current.quietUntil&&r&&live(r)&&r.writable)holdRefused(r)
      // The file as it would be written is kept in this browser as an incomplete copy, only to download.
      const at=r,journal=at?.journal
      if(!refusal?.bytes||!refusal.format||!refusal.editorRevision||!at||!journal||!live(at))return
@@ -2216,6 +2221,16 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
  React.useEffect(()=>{if(label==='Saved')setSavedAt(new Date().toLocaleTimeString(undefined,{hour:'2-digit',minute:'2-digit'}))},[label,savedVersion])
  const arrayNote=arrayFormulaText(arrayFormulas)
  const sheetNotes=[...(openedFile?.warnings??[]).map(w=>({code:w.code,text:sheetWarningText(w.code,w.count)})),...(arrayNote?[{code:'array_formulas',text:arrayNote}]:[])]
+ const refusedChange=fidelityLoss?refusedChangeText(fidelityLoss,arrayNote):''
+ // Said once: in the question before the first edit, or, when there is nothing else to ask, beside the open editor.
+ const [savesNote,setSavesNote]=React.useState(false),savesSeen=SHEET_SAVES_SEEN+humanId
+ const sheetEditing=Boolean(openedFile)&&ownsEditor&&!connectionRetired
+ React.useEffect(()=>{
+  if(!sheetEditing){setSavesNote(false);return}
+  if(fidelity.current.accepted)return
+  try{if(globalThis.localStorage?.getItem(savesSeen))return;globalThis.localStorage?.setItem(savesSeen,'1')}catch{/* shown again next time */}
+  setSavesNote(true)
+ },[sheetEditing,savesSeen])
  const [keepsOpen,setKeepsOpen]=React.useState(false)
  const keeps=!realtimeSheet&&openedFile&&readVerified&&!connectionRetired&&!fidelityAsk&&sheetNotes.length>0?sheetNotes:null
  // One dot and one sentence: what fails wins over what is proposed or recovered, and that over who edits.
@@ -2292,10 +2307,11 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
   {largeOpen&&!connectionRetired&&<p aria-live="polite" className="px-3 py-2 text-sm text-muted-foreground">Opening a large {largeOpen}… this can take a few minutes.</p>}
   {exportNote&&(exportNote.alert?<p role="alert" className="px-3 py-2">{exportNote.text}</p>:<p aria-live="polite" className="px-3 py-2 text-sm text-muted-foreground">{exportNote.text}</p>)}
   <div role="status" className="sr-only" data-save-phase={saveTrace?.phase} data-save-reason={saveTrace?.reason} data-quota-used={quota?.usedBytes} data-quota-limit={quota?.limitBytes} data-quota-level={quota?.level}>{(realtimeSheet||placeLease)&&offlineText?<span>{offlineText}</span>:<><span>{label}</span>{savedVersion&&<span> · version {savedVersion}</span>}</>}{(compact||realtimeSheet)&&quota&&(quota.level==='full'||quota.level==='critical'||quota.warning)&&<span className="ml-3 text-muted-foreground">{quota.level==='full'?'Version history is full':quota.level==='critical'?'Version history is almost full':'Version history is nearing its limit'}</span>}</div>
+  {savesNote&&sheetEditing&&!fidelityLoss&&<div role="note" data-craft-banner="sheet-saves" className="flex flex-wrap items-center gap-2 border-y px-3 py-2 text-sm"><p className="min-w-0 flex-1">{SHEET_SAVES_CELLS}</p><Button size="sm" variant="outline" onClick={()=>setSavesNote(false)}>Got it</Button></div>}
   {!realtimeSheet&&openedFile&&readVerified&&!connectionRetired&&fidelityAsk&&<div role="alertdialog" aria-labelledby="sheet-fidelity-title" aria-describedby="sheet-fidelity-body" className="space-y-2 border-y px-3 py-3">
    <p id="sheet-fidelity-title" className="font-medium">Before you edit this workbook</p>
    <div id="sheet-fidelity-body" className="space-y-2 text-sm">
-    <ul className="list-disc space-y-1 pl-5">{sheetNotes.map(note=><li key={note.code}>{note.text}</li>)}</ul>
+    <ul className="list-disc space-y-1 pl-5"><li>{SHEET_SAVES_CELLS}</li>{sheetNotes.map(note=><li key={note.code}>{note.text}</li>)}</ul>
     <p className="text-muted-foreground">Saving stores a new version. The file as it was uploaded stays as version 1, and you can download it at any time.</p>
    </div>
    <div className="flex flex-wrap gap-2"><Button onClick={()=>{fidelity.current.accepted=true;setFidelityAsk(false);control.current('acquire',{})}}>Edit anyway</Button><Button variant="outline" onClick={()=>setFidelityAsk(false)}>Keep reading</Button></div>
@@ -2325,9 +2341,9 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
    <div className="flex shrink-0 flex-wrap gap-2"><Button size="sm" onClick={()=>{if(realtimeSheet)void prepareLeave.current({keepLocal:true}).then(outcome=>{if(nativeLeaveCloses(outcome))setReopened(n=>n+1)});else setReopened(n=>n+1)}}>Load the latest version</Button><Button size="sm" variant="outline" onClick={()=>downloadDraft.current()}>Download my changes</Button></div>
    <details className="basis-full text-xs text-muted-foreground"><summary className="cursor-pointer">What happens</summary>{realtimeSheet?'Your changes stay in this editor. Loading the latest version keeps a local draft for comparison or download.':'Your changes stay in this editor and in this browser. Load the latest version to see what changed; your changes are offered beside it to compare or keep as a copy. Saving again here would be refused, because the server already holds a newer version.'}</details>
   </div>}
-  {fidelityLoss&&!connectionRetired&&fidelityLoss.some(part=>part.code==='formula_cache_type')?<div role="alert" data-craft-banner="formula-result" className="space-y-1 border-y px-3 py-2"><p><b>Not saved: a formula result changed to an error (such as #VALUE! or #N/A) or to an empty value, and this editor can't save that yet.</b> Your changes are only in this editor, not on the server and not in this browser: leaving or reloading this page loses them.</p><p className="text-sm text-muted-foreground">To save again, undo the change (Ctrl+Z) or enter a value the formula can use. Saving is tried again after your next change.</p></div>
-  :fidelityLoss&&!connectionRetired&&<div role="alert" data-craft-banner="fidelity-loss" className="space-y-1 border-y px-3 py-2"><p><b>Saving here would drop parts of this workbook ({fidelityPartsText(fidelityLoss)}). Your changes stay in the editor.</b> {fidelityKept?'Nothing was saved on the server. This browser keeps a copy of the file without those parts, to download only.':'Nothing was saved, on the server or in this browser: leaving or reloading this page loses them.'}</p><p className="text-sm text-muted-foreground">{realtimeSheet&&fidelityLoss.some(part=>part.code==='package_edit')&&'The agent can only see the last saved workbook. New sheets and other unsaved changes are unavailable to the agent. '}The stored version and the original file (version 1) keep every part. Saving is tried again after your next change.</p></div>}
-  {fidelityLoss&&refusalAsk&&ownsEditor&&!connectionRetired&&<SheetRefusedSaveDialog hint={fidelityLoss.some(part=>part.code==='package_edit')?arrayFormulas?.count?arrayNote:'A formula that fills several cells, such as SORT or FILTER, cannot be saved here yet.':''} busy={busy} onUndo={()=>goBackToUndo.current()} onDiscard={()=>{if(view.generation)control.current('release',{generation:view.generation})}}/>}
+  {fidelityLoss&&!connectionRetired&&fidelityLoss.some(part=>part.code==='formula_cache_type')?<div role={refusalAsk?undefined:'alert'} data-craft-banner="formula-result" className="space-y-1 border-y px-3 py-2"><p><b>Not saved: a formula result changed to an error (such as #VALUE! or #N/A) or to an empty value, and this editor can't save that yet.</b> Your changes are only in this editor, not on the server and not in this browser: leaving or reloading this page loses them.</p>{!refusalAsk&&<p className="text-sm text-muted-foreground">To save again, undo the change (Ctrl+Z) or enter a value the formula can use. Saving is tried again after your next change.</p>}</div>
+  :fidelityLoss&&!connectionRetired&&<div role={refusalAsk?undefined:'alert'} data-craft-banner="fidelity-loss" className="space-y-1 border-y px-3 py-2"><p><b>{refusedChange?`Not saved. ${refusedChange}`:`Saving here would drop parts of this workbook (${fidelityPartsText(fidelityLoss)}).`} Your changes stay in the editor.</b> {fidelityKept?'Nothing was saved on the server. This browser keeps a copy of the file without those parts, to download only.':'Nothing was saved, on the server or in this browser: leaving or reloading this page loses them.'}</p><p className="text-sm text-muted-foreground">{realtimeSheet&&fidelityLoss.some(part=>part.code==='package_edit')&&'The agent can only see the last saved workbook. New sheets and other unsaved changes are unavailable to the agent. '}The stored version and the original file (version 1) keep every part.{!refusalAsk&&' Saving is tried again after your next change.'}</p></div>}
+  {fidelityLoss&&refusalAsk&&ownsEditor&&!connectionRetired&&<SheetRefusedSaveDialog hint={refusedChange} busy={busy} onUndo={()=>goBackToUndo.current()} onDiscard={()=>{if(view.generation)control.current('release',{generation:view.generation})}}/>}
   {saveTrace?.phase==='draft'&&saveTrace.reason==='busy'&&!connectionRetired&&<div role="alert" className="flex flex-wrap items-center gap-2 border-y px-3 py-2 text-sm"><p>The Sheet engine is still busy. Your draft stays in this browser.</p><Button size="sm" onClick={()=>retrySave.current()}>Save again</Button></div>}
   {saveTrace?.phase==='draft'&&saveTrace.reason==='fidelity_loss'&&!connectionRetired&&<p role="alert" data-craft-banner="save-refused" className="border-y px-3 py-2 text-sm">{refusedSaveText(saveTrace.parts)}</p>}
   {quotaFull&&<div role="alert" className="space-y-2 border-y px-3 py-2"><p><b>Storage is full, so nothing more can be saved. Your changes are not saved on the server yet.</b> The editor keeps them and the draft stays in this browser. All earlier versions stay.</p><p className="text-sm text-muted-foreground">Do not close the editor. As soon as space is free, choose Save again (or Ctrl+S). To be safe, download your work as a file.</p><div className="flex flex-wrap gap-2"><Button onClick={()=>retrySave.current()}>Save again</Button><Button variant="outline" onClick={()=>downloadDraft.current()}>Download draft</Button></div></div>}

@@ -595,6 +595,7 @@ describe('a Sheet stored as its workbook file',()=>{
   const dialog=screen.getByRole('alertdialog',{name:'Before you edit this workbook'})
   expect(dialog).toHaveTextContent('Macros (VBA) are kept exactly as they are. They never run here.')
   expect(dialog).toHaveTextContent('12 cells use Excel functions this editor does not calculate. They keep the value Excel calculated.')
+  expect(dialog).toHaveTextContent("Formatting, column widths, and new or renamed sheets and named ranges can't be saved yet.")
   expect(dialog).toHaveTextContent('The file as it was uploaded stays as version 1')
   expect(client.leaseAction).not.toHaveBeenCalled()
   fireEvent.click(screen.getByRole('button',{name:'Keep reading'}))
@@ -612,6 +613,20 @@ describe('a Sheet stored as its workbook file',()=>{
   fireEvent.click(screen.getByRole('button',{name:'Edit anyway'}))
   await settle()
   expect(client.leaseAction.mock.calls.some(call=>call[0]==='acquire')).toBe(true)
+ })
+ it('says once in this browser what a Sheet saves when there is nothing else to ask',async()=>{
+  const seen=new Map<string,string>()
+  vi.mocked(localStorage.getItem).mockImplementation(key=>seen.get(key)??null)
+  vi.mocked(localStorage.setItem).mockImplementation((key,value)=>{seen.set(key,String(value))})
+  try{
+   await editing()
+   expect(screen.getByRole('note')).toHaveTextContent('Saving here keeps what you type: values and formulas.')
+   fireEvent.click(screen.getByRole('button',{name:'Got it'}))
+   expect(screen.queryByRole('note')).toBeNull()
+   cleanup();sent=[];client.lease.mockResolvedValue(vacant)
+   await editing()
+   expect(screen.queryByRole('note'),'not at every Edit').toBeNull()
+  }finally{vi.mocked(localStorage.getItem).mockReset().mockReturnValue(null);vi.mocked(localStorage.setItem).mockReset()}
  })
  it('waits for the look at the array formulas when Edit comes first, but not for long',async()=>{
   arrays.found={cells:['Data!A6'],count:1}
@@ -864,6 +879,7 @@ describe('saving a workbook file',()=>{
  })
  // The first refusal pauses editing until the person decides.
  const PAUSED={name:"Your last changes can't be saved"}
+ const ARRAY_PART={code:'package_edit',count:1,part:'worksheet',element:'formula',check:'unsupported_attributes'}
  const inert=()=>document.querySelector('iframe')!.hasAttribute('inert')
  const released=()=>client.leaseAction.mock.calls.some(call=>call[0]==='release')
  it('pauses editing after a refused save and saves once the person went back and undid the change',async()=>{
@@ -874,10 +890,14 @@ describe('saving a workbook file',()=>{
   fireEvent.click(screen.getByRole('button',{name:'Edit'}))
   fireEvent.click(screen.getByRole('button',{name:'Edit anyway'}));await settle()
   expect(inert()).toBe(false)
-  refuse=[{code:'package_edit',count:1}]
+  refuse=[ARRAY_PART]
   await change();await settle(11000)
   expect(screen.getByRole('alertdialog',PAUSED)).toHaveTextContent('Data!A6 holds an array formula.')
   expect(inert(),'no more input reaches the editor').toBe(true)
+  // One message at a time for a screen reader, and no advice that needs the paused editor.
+  const banner=screen.getByText(/^Not saved\. Data!A6 holds an array formula/).closest('[data-craft-banner]')
+  expect(banner).not.toHaveAttribute('role')
+  expect(banner).not.toHaveTextContent('Saving is tried again')
   await settle(60_000)
   expect(inert(),'it stays so until the person decides').toBe(true)
   expect(released(),'and nobody else gets the lease').toBe(false)
@@ -887,6 +907,7 @@ describe('saving a workbook file',()=>{
   fireEvent.click(screen.getByRole('button',{name:'Go back and undo'}))
   expect(screen.queryByRole('alertdialog')).toBeNull()
   expect(inert()).toBe(false)
+  expect(screen.getByText(/^Not saved\. Data!A6 holds an array formula/).closest('[data-craft-banner]')).toHaveAttribute('role','alert')
   // One step back is not enough yet: the person is not stopped again.
   await change();await settle(11000)
   expect(screen.queryByRole('alertdialog')).toBeNull()
@@ -901,9 +922,25 @@ describe('saving a workbook file',()=>{
   await change();await settle(11000)
   expect(screen.getByRole('alertdialog',PAUSED)).toBeInTheDocument()
  })
+ it('pauses again when saves are still refused two minutes after the person went back',async()=>{
+  await editing()
+  refuse=[{code:'package_edit',count:1,part:'workbook',element:'workbook',check:'non_cell_change'}]
+  await change();await settle(11000)
+  expect(screen.getByRole('alertdialog',PAUSED),'nothing about formulas when they are not the reason').not.toHaveTextContent('formula')
+  expect(screen.getByRole('alertdialog',PAUSED)).toHaveTextContent("Formatting, and new or renamed sheets and named ranges, can't be saved here yet.")
+  fireEvent.click(screen.getByRole('button',{name:'Go back and undo'}))
+  for(let i=0;i<5;i++){await change();await settle(20_000)}
+  expect(screen.queryByRole('alertdialog'),'left alone while undoing').toBeNull()
+  await settle(20_000)
+  expect(screen.queryByRole('alertdialog'),'time alone does not pause it').toBeNull()
+  await change();await settle(11000)
+  expect(screen.getByRole('alertdialog',PAUSED)).toBeInTheDocument()
+  expect(inert()).toBe(true)
+  expect(released()).toBe(false)
+ })
  it('discards refused changes only after a second question, and stays paused when the person declines',async()=>{
   await editing()
-  refuse=[{code:'package_edit',count:1}]
+  refuse=[{...ARRAY_PART,element:'spill',check:'non_cell_change'}]
   await change();await settle(11000)
   expect(screen.getByRole('alertdialog',PAUSED)).toHaveTextContent('such as SORT or FILTER')
   mock.confirmStop.mockResolvedValue(false)
