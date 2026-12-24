@@ -20,7 +20,7 @@ type startTools struct {
 	// is not offered. also comes with either.
 	batch string
 	// first is the tool a read names for the next change, when it has a Next.
-	first string
+	first        string
 	single, also []string
 }
 
