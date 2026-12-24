@@ -18,6 +18,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/crewship-ai/crewship/internal/chataudience"
 	"github.com/crewship-ai/crewship/internal/craftagent"
 	"github.com/crewship-ai/crewship/internal/craftapps"
 )
@@ -249,7 +250,7 @@ func TestAChatsPictureStaysWithItsReaders(t *testing.T) {
 			r := newCraftPictureRig(t, app)
 			r.attach(t, "att-logo", r.a.ChatID, r.logo)
 			mustExec(t, r.db, `INSERT INTO users(id,email,full_name) VALUES('outsider','outsider@example.test','Outsider'),('admin','admin@example.test','Admin')`)
-			mustExec(t, r.db, `INSERT INTO workspace_members(id,workspace_id,user_id,role) VALUES('m-outsider',?,'outsider','MEMBER'),('m-admin',?,'admin','ADMIN')`, r.a.WorkspaceID, r.a.WorkspaceID)
+			mustExec(t, r.db, `INSERT INTO workspace_members(id,workspace_id,user_id,role) VALUES('m-outsider',?,'outsider','MEMBER'),('m-admin',?,'admin','MEMBER')`, r.a.WorkspaceID, r.a.WorkspaceID)
 			invite := func(page, kind, subject string) {
 				t.Helper()
 				if w := r.grant(t, r.a.HumanUserID, AuthKindSession, page, kind, subject, "read"); w.Code != http.StatusOK {
@@ -319,14 +320,89 @@ func TestAChatsPictureStaysWithItsReaders(t *testing.T) {
 					versions(page, 2)
 				}
 			}
-			// Nobody new: only the person, and an administrator, who reads the
-			// person's private documents as well.
-			page, run := r.sharedDocument(t, "same")
-			invite(page, "user", "admin")
+			page, run := r.sharedDocument(t, "same") // only the person reads it
 			if w := r.pictureIn(run, page, "attachment:att-logo", "same"); w.Code != 200 {
 				t.Errorf("%d %s", w.Code, w.Body)
 			}
 			versions(page, 2)
+			page, run = r.sharedDocument(t, "admin")
+			mustExec(t, r.db, `UPDATE workspace_members SET role='ADMIN' WHERE id='m-admin'`)
+			r.refused(t, r.pictureIn(run, page, "attachment:att-logo", "admin"), craftagent.ReasonSource, "A workspace administrator can open the document but not this chat")
+			versions(page, 1)
+		})
+	}
+}
+
+// craftPictureCopier can save its change only as a new document.
+type craftPictureCopier struct{ craftPictureApp }
+
+func (a craftPictureCopier) Write(ctx context.Context, doc craftagent.Document, call craftagent.Call, current []byte) (craftagent.Candidate, error) {
+	out, err := a.craftPictureApp.Write(ctx, doc, call, current)
+	out.Losses = []craftagent.Loss{{Part: "Slide 3", Reason: "would lose 1 animation"}}
+	return out, err
+}
+
+func (a craftPictureCopier) WriteCopy(ctx context.Context, doc craftagent.Document, call craftagent.Call, base []byte) (craftagent.Candidate, error) {
+	return a.Write(ctx, doc, call, base)
+}
+
+// In a workspace with an ADMIN a picture from the chat goes into the document
+// the agent made in that chat, also into a copy. Another private document,
+// which the ADMIN reads and the chat's file not, does not take it.
+func TestAnAdministratorDoesNotBlockTheChatsOwnDocument(t *testing.T) {
+	for _, app := range []string{"word", "presentation"} {
+		t.Run(app, func(t *testing.T) {
+			r := newCraftPictureRig(t, app)
+			r.attach(t, "att-logo", r.a.ChatID, r.logo)
+			mustExec(t, r.db, `INSERT INTO users(id,email,full_name) VALUES('admin','admin@example.test','Admin')`)
+			mustExec(t, r.db, `INSERT INTO workspace_members(id,workspace_id,user_id,role) VALUES('m-admin',?,'admin','ADMIN')`, r.a.WorkspaceID)
+			reads := func(chat string) bool {
+				t.Helper()
+				ok, err := chataudience.CanReadInWorkspace(t.Context(), r.db, chat, "admin", r.a.WorkspaceID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return ok
+			}
+			if !reads(r.a.ChatID) {
+				t.Fatal("the ADMIN can't read a chat where nothing was made")
+			}
+			made := r.create(t, app, "Nabídka", "", "doc").PageID
+			if reads(r.a.ChatID) {
+				t.Fatal("the ADMIN reads the chat, so this proves nothing")
+			}
+			if w := r.picture(made, "attachment:att-logo", "made"); w.Code != 200 {
+				t.Errorf("the chat's own document: %d %s", w.Code, w.Body)
+			}
+
+			// A private document from another chat, shared with this agent.
+			mustExec(t, r.db, `INSERT INTO chats(id,workspace_id,agent_id,created_by,visibility) VALUES('earlier-chat',?,?,?,'private')`, r.a.WorkspaceID, r.a.AgentID, r.a.HumanUserID)
+			other := r.create(t, app, "Smlouva", "", "other").PageID
+			mustExec(t, r.db, `UPDATE artifact_project_origins SET chat_id='earlier-chat' WHERE page_id=?`, other)
+			r.share(t, other, r.a.AgentID, "write")
+			r.next(t, "run-other", "message-other")
+			w := r.pictureIn("run-other", other, "attachment:att-logo", "other")
+			r.refused(t, w, craftagent.ReasonSource, "A workspace administrator can open the document but not this chat")
+			if !strings.Contains(w.Body.String(), "Copy to Crew shared") {
+				t.Errorf("does not say what to do: %s", w.Body)
+			}
+			if w := r.pictureIn("run-other", other, "/crew/shared/logo.png", "other-crew"); w.Code != 200 {
+				t.Errorf("from the crew: %d %s", w.Code, w.Body)
+			}
+			if app != "presentation" {
+				return
+			}
+			// The copy is made in this chat, whatever its original is.
+			reg := &craftagent.Registry{}
+			if err := reg.Register(craftPictureCopier{craftPictureApp{craftCreateFileApp{app: craftapps.Deck, tool: r.tool}}}); err != nil {
+				t.Fatal(err)
+			}
+			r.m.config.CraftAgents = reg
+			w = r.tools("run-other", map[string]any{"op": "call", "doc": other, "tool": r.tool, "params": map[string]any{"picture": "attachment:att-logo"}, "base_version": 2, "request_id": "copy", "copy_as": "Kopie"})
+			var out craftagent.Outcome
+			if json.Unmarshal(w.Body.Bytes(), &out) != nil || out.Status != craftagent.StatusCopied || !slices.Equal(out.Files, []string{"attachment:att-logo"}) {
+				t.Errorf("copy: %d %s", w.Code, w.Body)
+			}
 		})
 	}
 }

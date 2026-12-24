@@ -1059,8 +1059,11 @@ The `internal/craftagent` package serves native tools from every Craft applicati
   chat answers like one that does not exist. The right is checked before the
   file is read and again in the transaction that saves. That transaction also
   refuses an attachment when the document has a reader the chat doesn't
-  (`craftWiderThanChat`: `documentReader` against `chataudience`, administrators
-  aside; a public or client link always counts as wider). A repeated request
+  (`craftWiderThanChat`: `documentReader` against `chataudience`; a public or
+  client link always counts as wider). An ADMIN reads private documents but not
+  a chat where an agent made something; only a private document made in that
+  same chat takes its attachments all the same. The check does not follow a file
+  the agent itself saved to its output folder; the agent's guides forbid that. A repeated request
   leaves out `files` the run may no longer read, and then `warnings`.
   `craftagent.ReadPictures`
   takes whole PNG and JPEG files, 10 MiB each, 24 MiB and 64 million pixels in

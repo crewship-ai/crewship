@@ -46,7 +46,10 @@ of a file the person attached to this chat, or a file in your output folder or
 `/crew/shared/`. `alt` says what it shows. Look for the company's logo in
 `/crew/shared/` first and otherwise ask the person to attach it; never use a web
 address or draw a logo of your own. `files` in the answer says where each
-picture came from; tell the person. A document whose original file had content the
+picture came from; tell the person. When an attachment is refused because others
+can open the document, tell the person: only they may put it into Crew shared.
+Never carry an attachment of a private chat to people who can't open the chat,
+not through a file of your own either. A document whose original file had content the
 editor can't keep reads `writable: false`; say so and stop.
 
 ## Limits

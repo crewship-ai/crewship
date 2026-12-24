@@ -135,18 +135,15 @@ func (p *craftRunPictures) allowed(ctx context.Context, tx *sql.Tx, page string)
 	if !attached {
 		return nil
 	}
-	wider, err := p.m.human.pages.craftWiderThanChat(ctx, tx, p.a.WorkspaceID, page, p.a.ChatID)
-	if err != nil {
+	who, err := p.m.human.pages.craftWiderThanChat(ctx, tx, p.a.WorkspaceID, page, p.a.ChatID)
+	if err != nil || who == "" {
 		return err
 	}
-	if wider {
-		r := craftagent.Refuse(craftagent.ReasonSource, map[string]string{"code": "document_has_more_readers",
-			"message": "People who can't open this chat can open the document, so a file attached to the chat can't go into it."})
-		r.Message = "This picture can't be used; nothing was saved."
-		r.Hint = "Tell the person why. If the others may see the file, the person copies it in Files with Copy to Crew shared; then use it from /crew/shared/. Don't copy it there yourself."
-		return r
-	}
-	return nil
+	r := craftagent.Refuse(craftagent.ReasonSource, map[string]string{"code": "document_has_more_readers",
+		"message": who + " can open the document but not this chat, so a file attached to the chat can't go into it."})
+	r.Message = "This picture can't be used; nothing was saved."
+	r.Hint = "Tell the person why. If the crew and everyone who can open the document may see the file, the person copies it in Files with Copy to Crew shared; then use it from /crew/shared/. Never carry it over yourself, not through a file of your own either."
+	return r
 }
 
 // readable: the run may read this source now.
@@ -173,56 +170,73 @@ func (p *craftRunPictures) repeated(ctx context.Context, tx *sql.Tx, out *crafta
 	}
 }
 
-// craftWiderThanChat: somebody who can't read the chat can read the document.
-// The readers are those of documentReader, and the chat's those of chataudience.
-// Workspace administrators don't count: they read every private document too.
-// A crew's document and one open by a public or client link are always wider.
-func (h *PageHandler) craftWiderThanChat(ctx context.Context, tx *sql.Tx, workspace, page, chat string) (bool, error) {
-	if crew, err := pageIsCrewShared(ctx, tx, workspace, page); err != nil || crew {
-		return crew, err
+// craftWiderThanChat says who can read the document but not the chat, or "".
+// The document's readers are those of documentReader, and the chat's those of
+// chataudience. A crew's document and one open by a public or client link are
+// always wider. A chat where an agent made something is closed to an ADMIN,
+// who still reads the private documents made in it: those, and only those, are
+// not wider for that, or no picture could go into them.
+func (h *PageHandler) craftWiderThanChat(ctx context.Context, tx *sql.Tx, workspace, page, chat string) (string, error) {
+	if crew, err := pageIsCrewShared(ctx, tx, workspace, page); err != nil {
+		return "", err
+	} else if crew {
+		return "The crew", nil
 	}
 	rec := &pageRecord{ID: page}
-	var linked bool
+	var linked, madeHere bool
 	if err := tx.QueryRowContext(ctx, `SELECT COALESCE(owner_user_id,''),COALESCE(owner_crew_id,''),COALESCE(folder_id,''),private_audience,
   private_audience=0 AND (EXISTS(SELECT 1 FROM page_public_tokens t WHERE t.page_id=pages.id AND t.revoked_at IS NULL)
    OR EXISTS(SELECT 1 FROM artifact_client_releases r WHERE r.page_id=pages.id AND r.public_id IS NOT NULL)
-   OR EXISTS(SELECT 1 FROM artifact_client_recipients c WHERE c.page_id=pages.id AND c.revoked_at IS NULL))
- FROM pages WHERE id=? AND workspace_id=?`, page, workspace).Scan(&rec.OwnerUserID, &rec.OwnerCrewID, &rec.FolderID, &rec.PrivateAudience, &linked); err != nil || linked {
-		return linked, err
+   OR EXISTS(SELECT 1 FROM artifact_client_recipients c WHERE c.page_id=pages.id AND c.revoked_at IS NULL)),
+  private_audience=1 AND folder_id IS NULL AND owner_crew_id IS NULL
+   AND EXISTS(SELECT 1 FROM artifact_project_origins o WHERE o.page_id=pages.id AND o.workspace_id=pages.workspace_id AND o.chat_id=? AND o.human_user_id=pages.owner_user_id)
+ FROM pages WHERE id=? AND workspace_id=?`, chat, page, workspace).Scan(&rec.OwnerUserID, &rec.OwnerCrewID, &rec.FolderID, &rec.PrivateAudience, &linked, &madeHere); err != nil {
+		return "", err
+	}
+	if linked {
+		return "Anyone with its link", nil
 	}
 	audience, args := documentPeopleAudience(rec)
-	rows, err := tx.QueryContext(ctx, `SELECT u.id FROM workspace_members m JOIN users u ON u.id=m.user_id AND u.suspended_at IS NULL
- WHERE m.workspace_id=? AND m.role NOT IN ('OWNER','ADMIN')`+audience, append([]any{workspace}, args...)...)
+	rows, err := tx.QueryContext(ctx, `SELECT u.id,m.role FROM workspace_members m JOIN users u ON u.id=m.user_id AND u.suspended_at IS NULL
+ WHERE m.workspace_id=?`+audience, append([]any{workspace}, args...)...)
 	if err != nil {
-		return false, err
+		return "", err
 	}
 	defer rows.Close()
-	var people []string
+	var people []pageViewer
 	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
-			return false, err
+		var person pageViewer
+		if err := rows.Scan(&person.UserID, &person.Role); err != nil {
+			return "", err
 		}
-		people = append(people, id)
+		people = append(people, person)
 	}
 	if err := rows.Err(); err != nil {
-		return false, err
+		return "", err
 	}
 	if err := rows.Close(); err != nil {
-		return false, err
+		return "", err
 	}
 	ctx = context.WithValue(ctx, pageAuthReaderKey{}, tx)
 	for _, person := range people {
-		inChat, err := chataudience.CanReadInWorkspaceQuery(ctx, tx, chat, person, workspace)
-		if err != nil {
-			return false, err
-		}
-		if inChat {
+		admin := workspaceArtifactReader(person.Role)
+		if admin && madeHere {
 			continue
 		}
-		if reads, err := h.documentReader(ctx, workspace, rec, person); err != nil || reads {
-			return reads, err
+		if inChat, err := chataudience.CanReadInWorkspaceQuery(ctx, tx, chat, person.UserID, workspace); err != nil {
+			return "", err
+		} else if inChat {
+			continue
+		}
+		reads, err := h.documentReader(ctx, workspace, rec, person.UserID)
+		switch {
+		case err != nil:
+			return "", err
+		case reads && admin:
+			return "A workspace administrator", nil
+		case reads:
+			return "Somebody", nil
 		}
 	}
-	return false, nil
+	return "", nil
 }

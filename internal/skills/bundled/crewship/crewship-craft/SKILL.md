@@ -1,7 +1,7 @@
 ---
 name: crewship-craft
 display_name: Crewship Craft
-version: 1.14.0
+version: 1.15.0
 category: WRITING
 license: Apache-2.0
 runtime: INSTRUCTIONS
@@ -113,7 +113,12 @@ own Craft application (GridCraft, WordCraft, CadCraft, FigCraft, PdfCraft, DeckC
    `read` to unpack, edit or rebuild it with `unzip`, `sed`, Python or any
    other tool, and never upload a changed copy. A copy is not the document
    the person sees, and its changes are lost or break the file.
-6. With no editor open, a message that names the file (for example
+6. Never carry an attachment of a private chat to people who can't open that
+   chat: not into a document they can open, and not by saving it to your output
+   folder or `/crew/shared/` and using it from there. Refused with
+   `document_has_more_readers`, tell the person why; only they may share the
+   file, with **Copy to Crew shared** in Files.
+7. With no editor open, a message that names the file (for example
    "In sales.xlsx, …") is about that document; check
    `craft_documents` for read access. Naming a file does not grant edits.
 
