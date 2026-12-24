@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -79,12 +80,35 @@ func (e *oneCellEngine) Calculate(_ context.Context, file []byte, _ sheetresults
 // editScenario is a chat run on a workbook, as craft_call binds it.
 func editScenario(t *testing.T, workbook []byte, engine sheetedit.Engine) (*sitScenario, *gridCraftAgentAdapter, craftagent.Binding, context.Context) {
 	t.Helper()
+	return editScenarioFrom(t, workbook, engine, func(*sitScenario) {})
+}
+
+// editScenarioMadeHere is the same with a workbook that began empty in Crewship:
+// what it holds is its second version.
+func editScenarioMadeHere(t *testing.T, workbook []byte, engine sheetedit.Engine) (*sitScenario, *gridCraftAgentAdapter, craftagent.Binding, context.Context) {
+	t.Helper()
+	s, g, b, ctx := editScenarioFrom(t, workbook, engine, func(s *sitScenario) {
+		s.savedBy("user:"+s.f.a.HumanUserID, 1)
+		_, blank, _ := craftapps.Blank(craftapps.Sheet)
+		digest := sha256.Sum256(blank)
+		mustExec(t, s.f.rig.db, `UPDATE artifact_versions SET manifest_json=replace(manifest_json,
+			(SELECT json_extract(f.value,'$.hash') FROM json_each(manifest_json,'$.files') f WHERE f.key=json_extract(manifest_json,'$.entry_point')),?) WHERE page_id='sheet-own' AND version=1`, hex.EncodeToString(digest[:]))
+	})
+	if !g.m.sheetMadeHere(ctx, b.WorkspaceID, b.Document.PageID) || b.Document.Head != 2 {
+		t.Fatalf("not a workbook made here: %+v", b.Document)
+	}
+	return s, g, b, ctx
+}
+
+func editScenarioFrom(t *testing.T, workbook []byte, engine sheetedit.Engine, before func(*sitScenario)) (*sitScenario, *gridCraftAgentAdapter, craftagent.Binding, context.Context) {
+	t.Helper()
 	s := newSheetITScenarioWithWorkbook(t, workbook, "workbook.xlsx", mooring.WorkbookMediaTypeXLSX)
 	manager := craftsession.NewManager(craftsession.Config{HostedGridcraft: true})
 	t.Cleanup(manager.Close)
 	s.m.config.GridCraftMCPReader = func(CraftNativeDocumentProfile) *craftsession.Manager { return manager }
 	s.m.config.GridCraftMCPPilot = func(context.Context, string, string) bool { return true }
 	s.m.config.GridCraftMCPWritePilot = func(context.Context, *sql.Tx, string, string) bool { return true }
+	before(s)
 	s.humanSession()
 	s.send("Fill in the workbook", true)
 	a := s.f.a
@@ -474,6 +498,16 @@ func TestEditWorkbookChangesAForeignWorkbookInPlace(t *testing.T) {
 		refused, err := g.Commit(ctx, b, editTool, craftagent.Call{Tool: gridCraftEditTool, BaseVersion: head + 1, RequestID: params, Params: json.RawMessage(params)})
 		raw, _ := json.Marshal(refused.Refusal)
 		if err != nil || refused.Status != craftagent.StatusRefused || !strings.Contains(string(raw), "not made in Crewship") {
+			t.Errorf("%s: %s %v", params, raw, err)
+		}
+	}
+	_, locked, lb, lctx := editScenario(t, lockedWorkbook(t, `<sheetProtection sheet="1"/>`, ""), engine)
+	for params, want := range map[string]string{
+		`{"sheets":[{"sheet":"Data","formats":[{"range":"A1","bold":true}]}]}`: "locks the format of cells",
+		`{"sheets":[{"sheet":"Data","widths":[{"columns":"A","chars":9}]}]}`:   "locks column widths",
+	} {
+		out, err := locked.Commit(lctx, lb, editTool, craftagent.Call{Tool: gridCraftEditTool, BaseVersion: lb.Document.Head, RequestID: params, Params: json.RawMessage(params)})
+		if raw, _ := json.Marshal(out.Refusal); err != nil || !strings.Contains(string(raw), want) {
 			t.Errorf("%s: %s %v", params, raw, err)
 		}
 	}

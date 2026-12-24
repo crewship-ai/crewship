@@ -191,7 +191,7 @@ func TestEditWorkbookRefusesABatchWithOneLockedCell(t *testing.T) {
 		t.Fatalf("locked: %v %v %v", l.Cell(1, 90), l.Cell(2, 90), l.Cell(3, 90))
 	}
 	engine := &oneCellEngine{value: "5"}
-	_, g, b, ctx := editScenario(t, base, engine)
+	_, g, b, ctx := editScenarioMadeHere(t, base, engine)
 	head := b.Document.Head
 	for values, cell := range map[string]string{`[[1,2]]`: "B90", `[[1,null]]`: "B90"} {
 		params := `{"sheets":[{"sheet":"Data","cells":[{"at":"A90","values":` + values + `}]}]}`
@@ -216,7 +216,7 @@ func TestEditWorkbookRefusesABatchWithOneLockedCell(t *testing.T) {
 // runs no engine and saves nothing.
 func TestEditWorkbookKeepsTheLocks(t *testing.T) {
 	engine := &oneCellEngine{value: "5"}
-	s, g, b, ctx := editScenario(t, lockedWorkbook(t, `<sheetProtection sheet="1" objects="1"/>`, `<workbookProtection lockStructure="1"/>`), engine)
+	s, g, b, ctx := editScenarioMadeHere(t, lockedWorkbook(t, `<sheetProtection sheet="1" objects="1"/>`, `<workbookProtection lockStructure="1"/>`), engine)
 	head := b.Document.Head
 	for params, want := range map[string]string{
 		`{"sheets":[{"sheet":"Data","cells":[{"at":"A1","values":[[5]]}]}]}`:   "A1 is a locked cell",
