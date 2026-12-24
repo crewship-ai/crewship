@@ -5,6 +5,7 @@ import (
 	"math"
 	"slices"
 	"strconv"
+	"strings"
 
 	"github.com/crewship-ai/crewship/internal/sheetproof"
 )
@@ -124,9 +125,17 @@ func formats(root, data *element, columns []column, asked []sheetproof.Format, s
 	}
 	i := 0
 	var fresh bytes.Buffer // rows the file does not have
+	hidden := false
+	if f := root.child("sheetFormatPr"); f != nil {
+		v := strings.TrimSpace(f.get("zeroHeight"))
+		hidden = v != "" && v != "0" && v != "false"
+	}
 	missing := func(before int) error {
 		for i < len(cells) && cells[i].row < before {
 			row := cells[i].row
+			if hidden {
+				return refuse("a sheet hides every row it does not list, and row %d would show", row)
+			}
 			fresh.WriteString(`<` + p + `row r="` + strconv.Itoa(row) + `">`)
 			for ; i < len(cells) && cells[i].row == row; i++ {
 				c, err := blank(cells[i], nil)

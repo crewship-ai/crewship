@@ -15,6 +15,8 @@ var ordered = map[string][]string{
 		"autoFilter", "sortState", "dataConsolidate", "customSheetViews", "mergeCells", "phoneticPr", "conditionalFormatting", "dataValidations", "hyperlinks",
 		"printOptions", "pageMargins", "pageSetup", "headerFooter", "rowBreaks", "colBreaks", "customProperties", "cellWatches", "ignoredErrors", "smartTags",
 		"drawing", "legacyDrawing", "legacyDrawingHF", "picture", "oleObjects", "controls", "webPublishItems", "tableParts", "extLst"},
+	"sheetPr":    {"tabColor", "outlinePr", "pageSetUpPr"},
+	"border":     {"start", "end", "left", "right", "top", "bottom", "diagonal", "vertical", "horizontal"},
 	"sheetView":  {"pane", "selection", "pivotSelection", "extLst"},
 	"styleSheet": {"numFmts", "fonts", "fills", "borders", "cellStyleXfs", "cellXfs", "cellStyles", "dxfs", "tableStyles", "colors", "extLst"},
 	"xf":         {"alignment", "protection", "extLst"},

@@ -575,7 +575,13 @@ func (c *comparer) views(where string, xs *sheet, x []*node, ys *sheet, y []*nod
 			if p := v.child("pane"); p != nil {
 				got.Rows, _ = strconv.Atoi(p.get("ySplit"))
 				got.Cols, _ = strconv.Atoi(p.get("xSplit"))
-				if p.get("state") != "frozen" {
+				// Which part is active, and where it begins, may be left out.
+				corner := map[[2]bool]string{{true, false}: "bottomLeft", {false, true}: "topRight", {true, true}: "bottomRight"}[[2]bool{got.Rows > 0, got.Cols > 0}]
+				begins := ref{got.Cols + 1, got.Rows + 1}.String()
+				if a, ok := p.attr("activePane"); ok && a != corner {
+					got = Freeze{-1, -1}
+				}
+				if at, ok := p.attr("topLeftCell"); p.get("state") != "frozen" || ok && at != begins {
 					got = Freeze{-1, -1}
 				}
 			}
