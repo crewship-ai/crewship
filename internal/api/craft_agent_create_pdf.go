@@ -24,6 +24,22 @@ type craftMadeFrom struct {
 	PageID  string `json:"page_id"`
 	Name    string `json:"name,omitempty"`
 	Version int64  `json:"version"`
+	// check is how a PDF compared with that version, kept so that a repeat of
+	// the request gets the same answer.
+	check *craftPDFCheck
+}
+
+// craftPDFCheck is what was compared: numbers only, none of the text.
+type craftPDFCheck struct {
+	Pages    int  `json:"pages"`
+	Pieces   int  `json:"pieces"`  // of the Word document's text
+	Checked  int  `json:"checked"` // looked for in the PDF
+	Found    int  `json:"found"`
+	Headers  bool `json:"headers,omitempty"` // the page header and footer are among them
+	Rest     bool `json:"rest,omitempty"`    // there is other text, which was not looked for
+	Comments int  `json:"comments,omitempty"`
+	Changes  int  `json:"changes,omitempty"`
+	Editing  bool `json:"editing,omitempty"` // somebody had the Word document open
 }
 
 // createPDFFromWord serves op create with from_doc. The right to read the Word
@@ -32,7 +48,6 @@ type craftMadeFrom struct {
 // same: no such document.
 func (m *craftNativeAgentManager) createPDFFromWord(r *http.Request, a *artifactRunAuthority, name string, req craftAgentToolsRequest) (*craftCreated, error) {
 	var source *craftMadeFrom
-	var stored json.RawMessage
 	var bound context.Context
 	var host *craftAgentHost
 	notBound := craftCreateRefuse(craftagent.ReasonNotBound, nil)
@@ -72,9 +87,12 @@ func (m *craftNativeAgentManager) createPDFFromWord(r *http.Request, a *artifact
 			if int64(len(drawn.PDF)) > limit {
 				return nil, craftCreateRefuse(craftagent.ReasonTooLarge, map[string]int64{"max_bytes": limit})
 			}
-			source = &craftMadeFrom{PageID: b.Document.PageID, Name: b.Document.Name, Version: b.Document.Head}
-			stored, err = m.craftPDFStored(ctx, host, drawn, source.Version)
-			return drawn.PDF, err
+			check, err := m.checkCraftPDF(ctx, host, drawn)
+			if err != nil {
+				return nil, err
+			}
+			source = &craftMadeFrom{PageID: b.Document.PageID, Name: b.Document.Name, Version: b.Document.Head, check: check}
+			return drawn.PDF, nil
 		}()
 		if err != nil {
 			release()
@@ -96,15 +114,17 @@ func (m *craftNativeAgentManager) createPDFFromWord(r *http.Request, a *artifact
 	if made.Existing {
 		made.MadeFrom = craftMadeFromOf(r.Context(), m.human.pages.db, a.WorkspaceID, made.PageID)
 	} else {
-		made.MadeFrom, made.Stored = source, stored
+		made.MadeFrom = source
+	}
+	if made.MadeFrom != nil && made.MadeFrom.check != nil {
+		made.Stored = made.MadeFrom.check.stored(made.MadeFrom.Version)
 	}
 	return made, nil
 }
 
-// craftPDFStored reads the PDF back with the PDF application and says how it
-// compares with the Word document: its pages, whether its text is all there,
-// and what a page of it does not show.
-func (m *craftNativeAgentManager) craftPDFStored(ctx context.Context, host *craftAgentHost, drawn craftagent.PDFExport, version int64) (json.RawMessage, error) {
+// checkCraftPDF reads the PDF back with the PDF application and looks in it for
+// the Word document's text.
+func (m *craftNativeAgentManager) checkCraftPDF(ctx context.Context, host *craftAgentHost, drawn craftagent.PDFExport) (*craftPDFCheck, error) {
 	application, ok := m.documents.creationProfile(craftapps.PDF)
 	if !ok {
 		return nil, craftCreateRefuse(craftagent.ReasonFeatureOff, nil)
@@ -127,30 +147,57 @@ func (m *craftNativeAgentManager) craftPDFStored(ctx context.Context, host *craf
 	if json.Unmarshal(raw, &read) != nil || len(read.Pages) == 0 {
 		return nil, craftCreateRefuse(craftagent.ReasonEngine, nil)
 	}
-	var text strings.Builder
-	for _, p := range read.Pages {
-		text.WriteString(p.Text + "\n")
+	pages, empty := make([]string, len(read.Pages)), true
+	for i, p := range read.Pages {
+		pages[i] = p.Text
+		empty = empty && strings.TrimSpace(p.Text) == ""
 	}
-	out := map[string]any{"pages": len(read.Pages)}
-	switch missing, total := craftagent.MissingText(drawn.Text, text.String()); {
-	case missing == 0:
-		out["checked"] = "All text of the Word document is in the PDF. How the pages look was not compared."
-	case missing == total:
+	if empty && len(drawn.Text) != 0 {
 		return nil, craftCreateRefuse(craftagent.ReasonEngine, nil)
+	}
+	found := craftagent.FindPDFText(drawn.Text, pages)
+	return &craftPDFCheck{Pages: len(pages), Pieces: found.Total, Checked: found.Checked, Found: found.Found, Headers: drawn.Pages, Rest: drawn.Rest,
+		Comments: drawn.Comments, Changes: drawn.Changes, Editing: m.craftPersonEditing(ctx, host)}, nil
+}
+
+// stored says what was compared and how it came out, and what a page of the
+// PDF does not show.
+func (c *craftPDFCheck) stored(version int64) json.RawMessage {
+	out := map[string]any{"pages": c.Pages}
+	of := "the body of the Word document"
+	if c.Headers {
+		of = "the body, the page header and the page footer of the Word document"
+	}
+	switch {
+	case c.Checked == 0:
+		out["not_checked"] = "The Word document has no text that could be looked for in the PDF, so nothing was compared. Ask the person to look it over."
+	case c.Found < c.Checked:
+		out["differs"] = fmt.Sprintf("%d of %d pieces of text from %s were not found whole in the PDF. The text may only be laid out differently there. Ask the person to look it over.", c.Checked-c.Found, c.Checked, of)
 	default:
-		out["differs"] = fmt.Sprintf("%d of %d letters and digits of the Word document were not found in the PDF. Ask the person to look it over.", missing, total)
+		out["checked"] = fmt.Sprintf("Each of %d pieces of text (paragraphs and table cells) from %s was found in the PDF.", c.Checked, of)
 	}
-	if drawn.Comments != 0 {
-		out["comments"] = fmt.Sprintf("The Word document has comments (%d). They are not in the PDF. Tell the person.", drawn.Comments)
+	if c.Checked != 0 {
+		rest := "Their order, how the pages look, pictures, list numbers and fields such as page numbers."
+		if c.Rest {
+			rest = "Other headers and footers, notes and text boxes. " + rest
+		}
+		if c.Checked < c.Pieces {
+			rest = fmt.Sprintf("%d shorter pieces of text: the document is too long. ", c.Pieces-c.Checked) + rest
+		}
+		out["not_compared"] = rest
 	}
-	if drawn.Changes != 0 {
+	if c.Comments != 0 {
+		out["comments"] = fmt.Sprintf("The Word document has comments (%d). They are not in the PDF. Tell the person.", c.Comments)
+	}
+	if c.Changes != 0 {
 		out["tracked_changes"] = "The Word document has tracked changes that nobody has accepted yet. The PDF shows the text as if they were accepted. Tell the person."
 	}
 	out["source"] = fmt.Sprintf("Made from saved version %d. What is not saved in the Word document is not in the PDF.", version)
-	if m.craftPersonEditing(ctx, host) {
-		out["source"] = fmt.Sprintf("Made from saved version %d. Somebody has the Word document open for editing now; their changes since that version are not in the PDF. Tell the person.", version)
+	if c.Editing {
+		out["source"] = fmt.Sprintf("Made from saved version %d. Somebody had the Word document open for editing at that time; their changes since that version are not in the PDF. Tell the person.", version)
 	}
-	return json.Marshal(out)
+	raw, _ := json.Marshal(out)
+	return raw
 }
 
 // craftPersonEditing: a person holds the document's editor now. The server
@@ -189,6 +236,7 @@ func craftMadeFromOf(ctx context.Context, db *sql.DB, workspace, page string) *c
 	var meta struct {
 		Page    string `json:"made_from_page_id"`
 		Version string `json:"made_from_version"`
+		Check   string `json:"made_from_check"`
 	}
 	version, err := int64(0), json.Unmarshal([]byte(raw), &meta)
 	if err == nil {
@@ -197,5 +245,9 @@ func craftMadeFromOf(ctx context.Context, db *sql.DB, workspace, page string) *c
 	if err != nil || meta.Page == "" {
 		return nil
 	}
-	return &craftMadeFrom{PageID: meta.Page, Version: version}
+	source := &craftMadeFrom{PageID: meta.Page, Version: version}
+	if meta.Check != "" && json.Unmarshal([]byte(meta.Check), &source.check) != nil {
+		source.check = nil
+	}
+	return source
 }

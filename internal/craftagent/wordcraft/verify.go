@@ -151,6 +151,9 @@ func (m *model) hasStyle(id string) bool { return m.styles[id] }
 
 func parseModel(raw []byte) (*model, error) {
 	m := &model{styles: map[string]bool{}}
+	if len(raw) > MaxDocumentBytes {
+		return nil, craftagent.Refuse(craftagent.ReasonEngine, nil)
+	}
 	if err := json.Unmarshal(raw, &m.top); err != nil || m.top == nil {
 		return nil, craftagent.Refuse(craftagent.ReasonEngine, nil)
 	}

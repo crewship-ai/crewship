@@ -1078,9 +1078,12 @@ sent with **Ask in chat** creates nothing.
 `--from-doc` draws the last saved version of the Word document as a PDF. The
 answer names that version in `made_from`, and so does `craft documents`, so a
 PDF older than its Word document can be told. The version is also in the audit
-log. `stored` says how many pages the PDF has, whether all text of the Word
-document is in it, and what it does not show: comments are left out, tracked
-changes are shown as accepted, and changes not saved in the editor are missing.
+log. `stored` says how many pages the PDF has, how many pieces of the Word
+document's text (paragraphs and table cells) were looked for in it, whether each
+was found, and what was not compared. Without any text to look for it says that
+nothing was compared. It also says what the PDF does not show: comments are left
+out, tracked changes are shown as accepted, and changes not saved in the editor
+are missing. A repeat of the same request returns the same `stored`.
 A document the run may not read answers `not_bound`, whether it exists or not. A
 character no font can draw answers `not_savable` and nothing is created.
 

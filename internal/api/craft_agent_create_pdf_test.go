@@ -45,7 +45,7 @@ func newCraftPDFRig(t *testing.T) *craftPDFRig {
 	t.Helper()
 	r := &craftPDFRig{craftCreateRig: newCraftCreateRig(t, nil), text: "Nabídka 12"}
 	_, blank, _ := craftapps.Blank(craftapps.PDF)
-	r.drawn = craftagent.PDFExport{PDF: blank, Text: "Nabídka 12"}
+	r.drawn = craftagent.PDFExport{PDF: blank, Text: []string{"Nabídka 12"}}
 	reader := craftPDFReader{craftCreateFileApp{app: craftapps.PDF, tool: "page_rotate"}, &r.text}
 	r.fileApp(t, reader)
 	reg := &craftagent.Registry{}
@@ -86,10 +86,13 @@ func TestCraftAgentMakesAPDFFromASavedWordVersion(t *testing.T) {
 	if len(r.exported) != 1 || !strings.Contains(r.exported[0], `"was"`) {
 		t.Fatalf("drawn from %q, want version 2", r.exported)
 	}
-	for _, want := range []string{`"pages":2`, "All text of the Word document", "comments (2)", "tracked changes", "saved version 2"} {
+	for _, want := range []string{`"pages":2`, "Each of 1 pieces of text", "not_compared", "comments (2)", "tracked changes", "saved version 2"} {
 		if !strings.Contains(string(made.Stored), want) {
 			t.Errorf("stored lacks %q: %s", want, made.Stored)
 		}
+	}
+	if strings.Contains(string(made.Stored), "page header") {
+		t.Errorf("claims a header nobody compared: %s", made.Stored)
 	}
 	if n := r.count(t, `SELECT count(*) FROM pages WHERE id=? AND owner_user_id=? AND private_audience=1 AND folder_id IS NULL AND owner_crew_id IS NULL`, made.PageID, r.a.HumanUserID); n != 1 {
 		t.Error("the PDF is not the person's private document")
@@ -109,8 +112,8 @@ func TestCraftAgentMakesAPDFFromASavedWordVersion(t *testing.T) {
 		t.Fatalf("write: %d %s", w.Code, w.Body)
 	}
 	again := r.pdf(t, word.PageID, "pdf")
-	if !again.Existing || again.PageID != made.PageID || again.MadeFrom == nil || again.MadeFrom.Version != 2 {
-		t.Fatalf("again: %+v", again)
+	if !again.Existing || again.PageID != made.PageID || again.MadeFrom == nil || again.MadeFrom.Version != 2 || string(again.Stored) != string(made.Stored) {
+		t.Fatalf("again: %+v\n%s\n%s", again, again.Stored, made.Stored)
 	}
 	if w := r.tools(r.a.RunID, map[string]any{"op": "documents"}); !strings.Contains(w.Body.String(), `"made_from":{"page_id":"`+word.PageID+`","version":2}`) {
 		t.Errorf("documents: %s", w.Body)
@@ -124,7 +127,7 @@ func TestCraftAgentPDFSaysWhatIsMissing(t *testing.T) {
 	r := newCraftPDFRig(t)
 	word := r.create(t, "word", "Nabídka", "", "word")
 	r.text = "Nabídka 1"
-	if made := r.pdf(t, word.PageID, "short"); !strings.Contains(string(made.Stored), "1 of 9 letters") || strings.Contains(string(made.Stored), "All text") {
+	if made := r.pdf(t, word.PageID, "short"); !strings.Contains(string(made.Stored), "1 of 1 pieces") || strings.Contains(string(made.Stored), `"checked"`) {
 		t.Errorf("%s", made.Stored)
 	}
 	before := r.count(t, `SELECT count(*) FROM pages`)
@@ -134,7 +137,15 @@ func TestCraftAgentPDFSaysWhatIsMissing(t *testing.T) {
 		t.Error("an empty PDF was kept")
 	}
 
-	r.text = "Nabídka 12"
+	r.text = ""
+	r.drawn.Text = nil
+	if made := r.pdf(t, word.PageID, "no-text"); !strings.Contains(string(made.Stored), "nothing was compared") || strings.Contains(string(made.Stored), `"checked"`) {
+		t.Errorf("%s", made.Stored)
+	}
+	r.text, r.drawn.Text, r.drawn.Pages, r.drawn.Rest = "Nabídka 12", []string{"Nabídka 12"}, true, true
+	if made := r.pdf(t, word.PageID, "pages"); !strings.Contains(string(made.Stored), "the page header and the page footer") || !strings.Contains(string(made.Stored), "Other headers and footers") {
+		t.Errorf("%s", made.Stored)
+	}
 	boot, now, err := r.m.human.clock.Now()
 	if err != nil {
 		t.Fatal(err)
@@ -144,7 +155,7 @@ func TestCraftAgentPDFSaysWhatIsMissing(t *testing.T) {
 	r.m.human.mu.Lock()
 	r.m.human.live = map[string]bool{"tab": true}
 	r.m.human.mu.Unlock()
-	if made := r.pdf(t, word.PageID, "open"); !strings.Contains(string(made.Stored), "open for editing now") {
+	if made := r.pdf(t, word.PageID, "open"); !strings.Contains(string(made.Stored), "open for editing at that time") {
 		t.Errorf("%s", made.Stored)
 	}
 }

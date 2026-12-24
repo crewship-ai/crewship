@@ -97,19 +97,20 @@ func TestExportPDF(t *testing.T) {
 			t.Errorf("%s: %+v", name, err)
 			continue
 		}
-		if !strings.Contains(out.Text, f.has) || strings.Contains(out.Text, secret[1:]) || out.Comments != f.comments || (out.Changes != 0) != (f.changes != 0) {
-			t.Errorf("%s: %d comments, %d changes, %q", name, out.Comments, out.Changes, out.Text)
+		text := strings.Join(out.Text, "\n")
+		if !strings.Contains(text, f.has) || strings.Contains(text, secret[1:]) || out.Rest || out.Comments != f.comments || (out.Changes != 0) != (f.changes != 0) {
+			t.Errorf("%s: %d comments, %d changes, %q", name, out.Comments, out.Changes, text)
 		}
 		t.Logf("%s: %d bytes, %d comments, %d changes", name, len(out.PDF), out.Comments, out.Changes)
 		if dir := os.Getenv("WORDCRAFT_PDF_OUT"); dir != "" {
-			if os.WriteFile(filepath.Join(dir, name+".pdf"), out.PDF, 0o600) != nil || os.WriteFile(filepath.Join(dir, name+".txt"), []byte(out.Text), 0o600) != nil {
+			if os.WriteFile(filepath.Join(dir, name+".pdf"), out.PDF, 0o600) != nil || os.WriteFile(filepath.Join(dir, name+".txt"), []byte(text), 0o600) != nil {
 				t.Error("not written")
 			}
 		}
 	}
 	// A character no font here draws is refused with its name, not drawn as a box.
 	_, err = a.ExportPDF(t.Context(), craftagent.Document{}, blocks(empty, `{"after":0,"blocks":[{"text":"𒀀 klín"}]}`))
-	if r := craftagent.AsRefusal(err); err == nil || r.Reason != craftagent.ReasonNotSavable || !strings.Contains(mustText(t, r.Detail), "12000") {
+	if r := craftagent.AsRefusal(err); err == nil || r.Reason != craftagent.ReasonNotSavable || !strings.Contains(mustText(t, r.Detail), `{"characters":["U+12000"]}`) {
 		t.Errorf("%+v", err)
 	}
 }

@@ -109,6 +109,13 @@ func recordCraftSheetSaved(ctx context.Context, tx *sql.Tx, s craftSheetSaved) e
 	}
 	if s.MadeFrom != nil {
 		fields["made_from_page_id"], fields["made_from_version"] = s.MadeFrom.PageID, strconv.FormatInt(s.MadeFrom.Version, 10)
+		if s.MadeFrom.check != nil {
+			check, err := json.Marshal(s.MadeFrom.check)
+			if err != nil {
+				return err
+			}
+			fields["made_from_check"] = string(check)
+		}
 	}
 	action, prefix := auditActionCraftSheetSaved, "sheet-saved-"
 	if s.Application == "wordcraft" {

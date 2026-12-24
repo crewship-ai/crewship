@@ -1038,6 +1038,12 @@ The `internal/craftagent` package serves native tools from every Craft applicati
   the answer, in `craft_documents` and in the audit row of version 1, and the
   PDF's description names the version without the document's name. The export
   shows the final text without comments, and `stored` says so when there are any.
+  Each paragraph and table cell of the body, and the page header and footer when
+  the document has only one of each, is looked for in the PDF's text whole
+  (`craftagent.FindPDFText`); `stored` names what was compared and what was not.
+  The counts are kept in the audit row of version 1 (`made_from_check`), so a
+  repeated request gets the same answer. Of the engine's own message only the
+  code points it can't draw, and that a picture is missing, are passed on.
 - **Writes**: `base_version` and `request_id` are required. The Service checks
   the head (`version_moved`) and the consent version (`consent_stale`), runs the
   adapter on the base bytes, refuses any engine-reported loss or failed host

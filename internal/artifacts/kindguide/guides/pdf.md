@@ -15,7 +15,8 @@ editor at a time. In a person's private chat you create one with
 For a PDF with a layout, such as an invoice, an offer or a certificate, write a
 Word document first and then call `craft_create` with `app: pdf` and `from_doc`
 set to its page id. Tell the person from which saved version the PDF was made,
-and what `stored` says about comments, tracked changes and unsaved work. The PDF
+and what `stored` says about comments, tracked changes and unsaved work. Claim
+no more about the PDF than `checked` says. The PDF
 does not follow the Word document: after a change make a new one.
 
 ## Data shape
