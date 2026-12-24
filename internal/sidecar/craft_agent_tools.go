@@ -26,8 +26,8 @@ var craftAgentMCPTools = []memoryMCPToolDescriptor{
 	},
 	{
 		Name:        "craft_create",
-		Description: "Create a new document for the person in this chat: sheet (.xlsx), word (.docx), cad (.dxf), figcraft, pdf or presentation (.pptx). It is private to them and a card in the chat opens it; change it with craft_call. Pass its page_id as doc and the version from the result as base_version. name is the title people see. Make your first craft_call from start in the result (content, tool names, schemas) without looking things up. Leave source out for an empty document, or give the full path of a file you made in /output/<your agent>/ or /crew/shared/ to start from it. Use a new request_id for each document and repeat it only to retry the same one. On a refusal tell the person what it said.",
-		InputSchema: json.RawMessage(`{"type":"object","required":["app","name","request_id"],"properties":{"app":{"type":"string","maxLength":32},"name":{"type":"string","minLength":1,"maxLength":120},"source":{"type":"string","maxLength":1024},"request_id":{"type":"string","minLength":1,"maxLength":128}},"additionalProperties":false}`),
+		Description: "New document for the person in this chat: sheet (.xlsx), word (.docx), cad (.dxf), figcraft, pdf or presentation (.pptx). It is private to them and a card in the chat opens it; change it with craft_call. Pass its page_id as doc and the version as base_version. name is the title. Make your first craft_call from start in the result. Leave source out for an empty document, or give the path of a file you made in /output/<your agent>/ or /crew/shared/. For a designed PDF (invoice, offer, certificate) write a word document first, then create the pdf with from_doc. Use a new request_id for each document and repeat it only to retry the same one. On a refusal tell the person what it said.",
+		InputSchema: json.RawMessage(`{"type":"object","required":["app","name","request_id"],"properties":{"app":{"type":"string","maxLength":32},"name":{"type":"string","minLength":1,"maxLength":120},"source":{"type":"string","maxLength":1024},"from_doc":{"type":"string","minLength":1,"maxLength":128,"description":"with app pdf: page_id of a Word document of this chat; its last saved version becomes the PDF"},"request_id":{"type":"string","minLength":1,"maxLength":128}},"additionalProperties":false}`),
 	},
 	{
 		Name:        "craft_tools",
@@ -62,7 +62,7 @@ func craftAgentPacket(op string, args json.RawMessage) ([]byte, bool) {
 	}
 	allowed, known := map[string][]string{
 		"documents": {},
-		"create":    {"app", "name", "source", "request_id"},
+		"create":    {"app", "name", "source", "from_doc", "request_id"},
 		"tools":     {"doc", "query", "tool", "limit", "offset", "withheld"},
 		"call":      {"doc", "tool", "params", "base_version", "request_id", "confirmation_id", "copy_as"},
 		"undo":      {"doc", "version", "request_id"},

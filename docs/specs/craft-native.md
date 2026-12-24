@@ -1031,6 +1031,13 @@ The `internal/craftagent` package serves native tools from every Craft applicati
   The agent keeps changing it in later messages of the same chat, with no
   consent version, until the owner turns its edits off (`edits_off_at`); a newer
   version by the person still answers `version_moved`.
+  With `from_doc` a new PDF is drawn by the Word engine from the head version of
+  a Word document of the run (`from_doc` excludes `source`). The right to read it
+  is checked before it is read and in the transaction that stores the PDF; every
+  failure answers the same `not_bound`. `made_from` names the page and version in
+  the answer, in `craft_documents` and in the audit row of version 1, and the
+  PDF's description names the version without the document's name. The export
+  shows the final text without comments, and `stored` says so when there are any.
 - **Writes**: `base_version` and `request_id` are required. The Service checks
   the head (`version_moved`) and the consent version (`consent_stale`), runs the
   adapter on the base bytes, refuses any engine-reported loss or failed host
