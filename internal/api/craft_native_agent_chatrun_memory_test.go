@@ -174,3 +174,48 @@ func (g *runScopeRig) nextMessage(t *testing.T) string {
 	}
 	return "next-run"
 }
+
+// The history of started runs grows without end, so the lookup may read only
+// the runs of its own chat, and one damaged entry must not stop it.
+func TestArtifactLearningLookupReadsOnlyItsChat(t *testing.T) {
+	f := artifactRefsFixture(t, true)
+	db, ws := f.rig.db, f.a.WorkspaceID
+	started := func(run, payload string) {
+		t.Helper()
+		mustExec(t, db, `INSERT INTO journal_entries(id,workspace_id,agent_id,entry_type,actor_type,summary,trace_id,payload) VALUES(?,?,?,'run.started','orchestrator','started',?,?)`, "started-"+run, ws, f.a.AgentID, run, payload)
+	}
+	blocked := func(run string) bool {
+		t.Helper()
+		got, err := ArtifactLearningBlocked(t.Context(), db, run)
+		if err != nil {
+			t.Fatalf("%s: %v", run, err)
+		}
+		return got
+	}
+	check := func() {
+		t.Helper()
+		plan := strings.Join(explainPlan(t, db, artifactLearningBlockedSQL, "plain"), "\n")
+		if !strings.Contains(plan, "SEARCH j USING INDEX idx_journal_run_started_chat (<expr>=?)") {
+			t.Errorf("the runs of the chat are not looked up:\n%s", plan)
+		}
+		for _, line := range strings.Split(plan, "\n") {
+			if strings.HasPrefix(line, "SCAN ") && line != "SCAN c" && line != "SCAN chat" && line != "SCAN CONSTANT ROW" || strings.HasPrefix(line, "SEARCH journal_entries") && !strings.Contains(line, "trace_id=?") {
+				t.Errorf("reads more than its chat: %s\n%s", line, plan)
+			}
+		}
+	}
+	started("plain", `{"chat_id":"chat-plain"}`)
+	started("unattended", `{"chat_id":"chat-unattended"}`)
+	started("after", `{"chat_id":"chat-unattended"}`)
+	started("no-chat", `{}`)
+	started("damaged", `{broken`)
+	mustExec(t, db, `INSERT INTO artifact_unattended_runs(run_id,workspace_id,crew_id,agent_id,trigger_type,capability_sha256,created_at,expires_at) VALUES('unattended',?,?,?,'ROUTINE',?,'2026-12-24T00:00:00.000Z','2026-12-24T01:00:00.000Z')`, ws, f.a.CrewID, f.a.AgentID, strings.Repeat("d", 64))
+	for run, want := range map[string]bool{"plain": false, "no-chat": false, "after": true, "damaged": true} {
+		if got := blocked(run); got != want {
+			t.Errorf("%s: blocked %v, want %v", run, got, want)
+		}
+	}
+	check()
+	mustExec(t, db, `ANALYZE`)
+	check()
+}

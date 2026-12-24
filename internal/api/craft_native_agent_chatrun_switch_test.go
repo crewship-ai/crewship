@@ -1,14 +1,18 @@
 package api
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
+	"github.com/crewship-ai/crewship/internal/artifacts"
+	"github.com/crewship-ai/crewship/internal/auth/internaltoken"
 	"github.com/crewship-ai/crewship/internal/chatbridge"
 	"github.com/crewship-ai/crewship/internal/craftapps"
 )
@@ -279,6 +283,67 @@ func TestChatRunSheetSwitchKeepsAgentFilesOnTheSavedPolicy(t *testing.T) {
 	}
 	if json.Unmarshal([]byte(text), &answer) != nil || !isError || answer.Reason != CraftSheetReasonAgentPolicy {
 		t.Fatalf("acquire through agent_files: error=%v %s, want reason %q", isError, text, CraftSheetReasonAgentPolicy)
+	}
+}
+
+// A Sheet given to the agent earlier stays closed without a saved policy, but
+// the agent may still make documents in a new chat. Its first question there
+// is often the list, which answers empty instead of "not allowed". A policy
+// that keeps the crew out still refuses the list.
+func TestCraftDocumentsOfANewChatListPastAnEarlierAgentFile(t *testing.T) {
+	for name, tc := range map[string]struct{ policy, want string }{
+		"no saved policy":   {`DELETE FROM workspace_artifact_creation_policy`, `"documents":[]`},
+		"crew kept out":     {``, `"reason":"agent_policy"`},
+		"policy turned off": {`UPDATE workspace_artifact_creation_policy SET enabled=0`, `"reason":"agent_policy"`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := newChatRunScenario(t, true)
+			db, workspace := s.f.rig.db, s.f.a.WorkspaceID
+			mustExec(t, db, `DELETE FROM workspace_artifact_creation_crews WHERE workspace_id=?`, workspace)
+			if tc.policy != "" {
+				mustExec(t, db, tc.policy)
+			}
+			mustExec(t, db, `INSERT INTO agent_files(agent_id,page_id,workspace_id,added_by,added_at) VALUES(?,'sheet-own',?,?,'2026-11-26T00:00:00Z')`, s.f.a.AgentID, workspace, s.f.a.HumanUserID)
+			s.resolver.internal.instanceAgents = enableInstanceAgents(t, db, s.f.pages)
+			if err := s.trySend("Create a spreadsheet"); !errors.Is(err, errScenarioModel) {
+				t.Fatalf("the message did not reach a run: %v", err)
+			}
+			ask := func(body string) string {
+				t.Helper()
+				req := httptest.NewRequest(http.MethodPost, "/api/v1/internal/craft-native/agent-tools", strings.NewReader(body))
+				req.Header.Set("Authorization", "Bearer "+internaltoken.DeriveAgentRunToken(internaltoken.DeriveAgentRunKey(s.f.pages.artifactMasterToken, workspace, s.f.a.CrewID), workspace, s.f.a.AgentID, s.resolver.runID))
+				ctx := context.WithValue(context.WithValue(req.Context(), ctxInternalTokenWS, workspace), ctxInternalTokenCrew, s.f.a.CrewID)
+				w := httptest.NewRecorder()
+				s.m.craftAgentTools(w, req.WithContext(ctx))
+				return w.Body.String()
+			}
+			if text := ask(`{"op":"documents"}`); !strings.Contains(text, tc.want) || strings.Contains(text, "sheet-own") {
+				t.Fatalf("craft_documents: %s, want %s", text, tc.want)
+			}
+			// What the agent made here is listed; what it made for the same
+			// person in another chat is not, and the earlier Sheet stays shut.
+			mustExec(t, db, `INSERT INTO chats(id,workspace_id,agent_id,created_by,visibility) VALUES('chat-elsewhere',?,?,?,'private')`, workspace, s.f.a.AgentID, s.f.a.HumanUserID)
+			versions := artifacts.NewVersionStore(db, artifacts.VersionOptions{Enabled: true, ContentType: "gridcraft"})
+			for page, chat := range map[string]string{"made-here": s.f.a.ChatID, "made-elsewhere": "chat-elsewhere"} {
+				s.seedSheet(page, s.f.a.HumanUserID)
+				if _, err := versions.Apply(t.Context(), artifacts.VersionKey{WorkspaceID: workspace, PageID: page}, artifacts.VersionRequest{EntryPoint: "document.json", Files: map[string]artifacts.VersionFile{"document.json": {MediaType: "application/json", Content: scenarioSheetBytes("10")}}}, func(context.Context, *sql.Tx) (string, error) { return "agent:" + s.f.a.AgentID, nil }); err != nil {
+					t.Fatal(err)
+				}
+				mustExec(t, db, `INSERT INTO artifact_project_origins(page_id,workspace_id,human_user_id,chat_id,agent_id,message_id,created_at) VALUES(?,?,?,?,?,'m1','2026-12-23T10:00:00.000Z')`, page, workspace, s.f.a.HumanUserID, chat, s.f.a.AgentID)
+				mustExec(t, db, `INSERT INTO craft_agent_created_documents(page_id,workspace_id,run_id,request_id,params_sha256,application,state,created_at) VALUES(?,?,'run-earlier',?,?,'gridcraft','ready','2026-12-23T10:00:00.000Z')`, page, workspace, page, strings.Repeat("a", 64))
+			}
+			allowed := tc.want == `"documents":[]`
+			if text := ask(`{"op":"documents"}`); strings.Contains(text, "made-here") != allowed || strings.Contains(text, "made-elsewhere") || strings.Contains(text, "sheet-own") {
+				t.Fatalf("with documents made in two chats: %s", text)
+			}
+			for _, page := range []string{"sheet-own", "made-elsewhere"} {
+				for _, body := range []string{`{"op":"tools","doc":"%s"}`, `{"op":"call","doc":"%s","tool":"inspect","params":{}}`, `{"op":"undo","doc":"%s","request_id":"back"}`} {
+					if text := ask(fmt.Sprintf(body, page)); !strings.Contains(text, `"refusal"`) {
+						t.Fatalf("%s opened: %s", page, text)
+					}
+				}
+			}
+		})
 	}
 }
 

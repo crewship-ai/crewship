@@ -75,7 +75,9 @@ func (m *craftNativeAgentManager) craftAgentAnswers(ctx context.Context, a *arti
 // craftConfirmations reads questions and their results in one snapshot. args
 // start with the workspace, chat, agent and person.
 func (m *craftNativeAgentManager) craftConfirmations(ctx context.Context, now time.Time, query string, args ...any) ([]craftConfirmationRow, error) {
-	tx, err := m.human.pages.db.BeginTx(ctx, nil)
+	// ReadOnly: a waiting card asks every few seconds, and a default
+	// transaction would take the write lock each time (_txlock=immediate).
+	tx, err := m.human.pages.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return nil, err
 	}

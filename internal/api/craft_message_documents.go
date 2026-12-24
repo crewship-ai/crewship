@@ -116,7 +116,7 @@ func (h *PageHandler) OpenCraftPage(ctx context.Context, receipt *chataudience.R
 		return none, unavailable
 	}
 	ctx = context.WithValue(ctx, ctxWorkspaceID, receipt.WorkspaceID)
-	tx, err := h.db.BeginTx(ctx, nil)
+	tx, err := h.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return none, err
 	}
@@ -190,7 +190,7 @@ func (h *PageHandler) NamedCraftDocument(ctx context.Context, receipt *chataudie
 		return "", 0, nil
 	}
 	ctx = context.WithValue(ctx, ctxWorkspaceID, receipt.WorkspaceID)
-	tx, err := h.db.BeginTx(ctx, nil)
+	tx, err := h.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return "", 0, err
 	}

@@ -129,6 +129,12 @@ func (m *craftNativeAgentManager) craftAgentTools(w http.ResponseWriter, r *http
 		return
 	}
 	svc, bound, adapter, ctx, refusal := m.bindCraftAgent(r, a, req.Doc)
+	// A file the agent was given earlier needs a saved agent policy. Without
+	// one only that file is closed: the chat default still lets the agent list
+	// and make documents here, so the list must not answer "not allowed".
+	if req.Op == "documents" && refusal != nil && refusal.Reason == craftagent.ReasonAgentPolicy && m.human.pages.artifactChatSheetPolicyAllows(r.Context(), a.WorkspaceID, a.CrewID) {
+		refusal = craftagent.Refuse(craftagent.ReasonNotBound, nil)
+	}
 	if req.Op == "documents" && (refusal == nil || refusal.Reason == craftagent.ReasonNotBound || refusal.Reason == craftagent.ReasonNameDocument || refusal.Reason == craftagent.ReasonFeatureOff) {
 		documents := []craftAgentDocumentLine{}
 		listed := ""

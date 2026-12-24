@@ -1,0 +1,1 @@
+- **A reply that broke off and was asked for again no longer ends as a failed run.** When the connection to Claude dropped in the middle of a tool call and Claude Code repeated it by itself, the finished work was reported with "couldn't finish the run".

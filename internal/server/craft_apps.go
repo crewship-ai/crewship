@@ -370,7 +370,8 @@ func (a *craftApps) structuralGridCraft(inst *craftassets.Installed) bool {
 	source := inst.Component.Source
 	if source.Commit != "fc9fd456b70041e7beced6d295085b83349c3ea3" ||
 		(source.PatchSHA256 != "ab7f8e84f9c7a654b70f1166fa6baf2e1925d894dbe33ae98b955cf9eaa523ac" &&
-			source.PatchSHA256 != "e83a62279ab44e621b57a3a9c4f37c7a372c93ea343cb75c7031e259bc1f5b74") {
+			source.PatchSHA256 != "e83a62279ab44e621b57a3a9c4f37c7a372c93ea343cb75c7031e259bc1f5b74" &&
+			source.PatchSHA256 != "17787abf2c06759b6b71f31dfec6e462e0369511f756ba4905a28971f0633a8d") {
 		return false
 	}
 	if build, ok := a.offline[craftapps.Sheet]; ok {

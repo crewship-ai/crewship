@@ -1,0 +1,1 @@
+- **Checking a run's chat and an open document takes less from the database.** Deciding whether a run may feed learning reads only the runs of its own chat, and one damaged history entry no longer stops it. The confirmation card and the document open beside a chat are read without the write lock.
