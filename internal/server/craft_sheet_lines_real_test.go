@@ -360,3 +360,66 @@ func TestRealEngineLinesRefuseByName(t *testing.T) {
 		}
 	}
 }
+
+// A rule that compares neighbours keeps its meaning or the change is refused.
+func TestRealEngineRulesOverNeighbours(t *testing.T) {
+	e := realSheetEditor(t)
+	base := hardBook(t, e, sheetedit.Command{ID: "home.conditionalFormat", Params: map[string]any{"range": "Sheet1!E2:E8", "rule": map[string]any{"type": "expression", "formula": "=E2=E1", "style": map[string]any{"fill": "#FF0000"}}}})
+	_, err := editWorkbook(t, e, base, `{"sheets":[{"sheet":"Sheet1","insert_rows":[{"before":2}]}]}`)
+	var problem *sheetedit.Problem
+	if !errors.As(err, &problem) || !strings.Contains(problem.Why, "the same distance apart") {
+		t.Errorf("%v", err)
+	}
+	if _, err := editWorkbook(t, e, base, `{"sheets":[{"sheet":"Sheet1","insert_rows":[{"before":4}]}]}`); err != nil {
+		t.Error(err)
+	}
+}
+
+// A name such as Sheet1!A$1 means "row 1 of my column". The engine moves it
+// with a new column, and then every formula with it reads the next one.
+func TestRealEngineNamesThatCountFromTheirCell(t *testing.T) {
+	e := realSheetEditor(t)
+	_, blank, _ := craftapps.Blank(craftapps.Sheet)
+	base, err := e.Run(t.Context(), blank, []sheetedit.Command{
+		{ID: "range.setValues", Params: map[string]any{"range": "Sheet1!A1:C1", "parse": false, "values": [][]any{{10, 20, 30}}}},
+		{ID: "formulas.defineName", Params: map[string]any{"name": "Sazba", "refersTo": "=Sheet1!A$1"}},
+		{ID: "range.setValues", Params: map[string]any{"range": "Sheet1!A2:C2", "parse": false, "values": [][]any{{"=Sazba*1", "=Sazba*1", "=Sazba*1"}}}},
+		{ID: "home.insertSheet", Params: map[string]any{"name": "Jiný"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	shows := func(file []byte) string {
+		o, err := sheetproof.Read(t.Context(), file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return fmt.Sprint(o.Sheets[0].Shows(1, 2), " ", o.Sheets[0].Shows(2, 2), " ", o.Sheets[0].Shows(3, 2))
+	}
+	if got := shows(base); got != "10 20 30" {
+		t.Fatalf("before: %s", got)
+	}
+	for request, refused := range map[string]bool{
+		`{"sheet":"Sheet1","insert_columns":[{"before":"A"}]}`: true, `{"sheet":"Sheet1","insert_columns":[{"before":"C"}]}`: true,
+		`{"sheet":"Sheet1","delete_columns":["A"]}`: true, `{"sheet":"Jiný","insert_columns":[{"before":"A"}]}`: true,
+		`{"sheet":"Sheet1","insert_rows":[{"before":2}]}`: false, `{"sheet":"Sheet1","name":"Data"}`: false, `{"sheet":"Jiný","delete":true}`: false,
+	} {
+		got, err := editWorkbook(t, e, base, `{"sheets":[`+request+`]}`)
+		var problem *sheetedit.Problem
+		if refused {
+			if !errors.As(err, &problem) || !strings.Contains(problem.Why, `the name "Sazba"`) {
+				t.Errorf("%s: %v", request, err)
+			}
+			continue
+		}
+		if err != nil {
+			t.Errorf("%s: %v", request, err)
+			continue
+		}
+		if !strings.Contains(request, "insert_rows") {
+			if now := shows(got.File); now != "10 20 30" {
+				t.Errorf("%s: %s", request, now)
+			}
+		}
+	}
+}

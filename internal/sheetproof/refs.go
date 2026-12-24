@@ -279,6 +279,11 @@ func movesAddresses(formula string) bool {
 			name.Reset()
 			continue
 		}
+		if formula[i] == '[' { // in a table column ' escapes a sign and opens no text
+			i += max(1, bracketLen(formula[i:]))
+			name.Reset()
+			continue
+		}
 		r, n := utf8.DecodeRuneInString(formula[i:])
 		i += n
 		if r == '(' {

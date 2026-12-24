@@ -696,7 +696,15 @@ func (s *sheet) readGroups() error {
 	return nil
 }
 
+// hidesRest: rows that the sheet does not list are hidden, so an empty one it
+// lists is seen.
+func (s *sheet) hidesRest() bool {
+	v := strings.TrimSpace(s.part.doc.child("sheetFormatPr").get("zeroHeight"))
+	return v != "" && v != "0" && v != "false"
+}
+
 func (b *book) readRows(s *sheet, data *node, strs, texts []string) error {
+	rest := s.hidesRest()
 	at := 0
 	for _, k := range data.kids {
 		if !k.is("row") {
@@ -716,6 +724,9 @@ func (b *book) readRows(s *sheet, data *node, strs, texts []string) error {
 		}
 		r := &row{format: f, styled: k.get("customFormat") == "1" || k.get("customFormat") == "true",
 			height: attrsOnly(k, "ht", "customHeight"), attrs: attrsWithout(k, "r", "spans", "s", "ht", "customHeight", "customFormat")}
+		if rest {
+			r.attrs += " listed"
+		}
 		if r.attrs != "" || r.height != "" || r.styled || r.format != b.xfs[0] {
 			s.rows[at] = r
 		}

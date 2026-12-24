@@ -132,6 +132,39 @@ func TestShift(t *testing.T) {
 			t.Errorf("%s: %v, want %s", name, err, c.why)
 		}
 	}
+	// A rule that compares each cell with one beside it is written once for all
+	// of them, from the first cell.
+	for name, c := range map[string]struct {
+		area, rule string
+		l          Lines
+		refused    bool
+	}{
+		"between the first cell and the one above": {"B2:B4", "B2=B1", Lines{At: 2, Count: 1}, true},
+		"between it and the one below":             {"B2:B4", "B2=B3", Lines{At: 3, Count: 1}, true},
+		"further down":                             {"B2:B4", "B2=B1", Lines{At: 4, Count: 1}, false},
+		"above both":                               {"B3:B4", "B3=B2", Lines{At: 2, Count: 1}, false},
+		"the same row":                             {"A2:C4", "$C2>1", Lines{At: 2, Count: 1}, false},
+		"a fixed cell":                             {"B2:B4", "B2>$B$1", Lines{At: 2, Count: 1}, false},
+		"one cell":                                 {"B2", "B2=B1", Lines{At: 2, Count: 1}, false},
+		"the first cell goes":                      {"B2:B4", "B2>1", Lines{Delete: true, At: 2, Count: 1}, true},
+		"between two columns":                      {"B2:C4", "B2=A2", Lines{Columns: true, At: 2, Count: 1}, true},
+	} {
+		book := edit(t, listBook(t), s1, `<pageSetup orientation="landscape"/>`, `<conditionalFormatting sqref="`+c.area+`"><cfRule type="expression" dxfId="0" priority="9"><formula>`+strings.ReplaceAll(c.rule, ">", "&gt;")+`</formula></cfRule></conditionalFormatting><pageSetup orientation="landscape"/>`)
+		if _, _, err := shift(book, c.l); (err != nil && strings.Contains(err.Error(), "the same distance apart")) != c.refused || !c.refused && err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	// The same when the rule reads another sheet, and with several areas.
+	for name, c := range map[string]struct{ area, rule, why string }{
+		"another sheet":       {"B2:B4", "B2='Přehled'!B2", "the same distance apart"},
+		"another sheet, once": {"B2:B4", "B2='Přehled'!$B$2", ""},
+		"areas out of order":  {"B4:B5 B2", "$B4>1", "the same distance apart"},
+	} {
+		book := edit(t, listBook(t), s1, `<pageSetup orientation="landscape"/>`, `<conditionalFormatting sqref="`+c.area+`"><cfRule type="expression" dxfId="0" priority="9"><formula>`+strings.ReplaceAll(c.rule, ">", "&gt;")+`</formula></cfRule></conditionalFormatting><pageSetup orientation="landscape"/>`)
+		if _, _, err := shift(book, Lines{At: 2, Count: 1}); (err != nil) != (c.why != "") || err != nil && !strings.Contains(err.Error(), c.why) {
+			t.Errorf("%s: %v, want %q", name, err, c.why)
+		}
+	}
 	// A note, and what holds a sheet in place.
 	noted := edit(t, simpleBook(t), s1, `<autoFilter ref="A1:C4"/>`, ``, s1, `<hyperlink ref="D2" location="Data!A1"/>`, ``)
 	if _, _, err := shift(noted, Lines{At: 2, Count: 1}); err == nil || !strings.Contains(err.Error(), "cell B2 has a note") {
@@ -324,5 +357,66 @@ func TestAPlainRowLookIsCompared(t *testing.T) {
 		if err := Compare(t.Context(), pack(t, c.a), pack(t, c.b), same); (err == nil) != c.ok {
 			t.Errorf("%s: %v", name, err)
 		}
+	}
+}
+
+// A reference without $ in a name counts from the cell that uses the name.
+func TestNamesThatCountFromTheirCell(t *testing.T) {
+	rows, columns := Lines{At: 3, Count: 1}, Lines{Columns: true, At: 1, Count: 1}
+	for _, c := range []struct {
+		text    string
+		l       Lines
+		refused bool
+	}{
+		{`Data!A$5`, columns, true}, {`Data!A$5`, rows, false},
+		{`Data!$B3`, rows, true}, {`Data!$B3`, columns, false},
+		{`Data!B3`, rows, true}, {`Data!B3`, columns, true},
+		{`Data!$B$2:$B4`, rows, true}, {`Data!$B2:$B$4`, rows, true}, {`Data!$B$2:$B$4`, rows, false}, {`Data!$B$2:C$4`, columns, true},
+		{`Data!B:B`, rows, false}, {`Data!B:B`, columns, true}, {`Data!3:3`, rows, true}, {`Data!3:3`, columns, false}, {`Data!$3:$3`, rows, false},
+		{`Přehled!$B3`, rows, true}, {`SUM(Data!$A$1,Přehled!B$1)`, columns, true},
+		{`0.21`, rows, false},
+	} {
+		for _, attrs := range []string{``, ` localSheetId="1"`, ` hidden="1"`} {
+			b, err := readBook(t.Context(), pack(t, edit(t, listBook(t), wb, `</definedNames>`, `<definedName name="Sazba"`+attrs+`>`+c.text+`</definedName></definedNames>`)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = b.shift(t.Context(), map[string][]Lines{"Data": {c.l}})
+			if c.refused && (err == nil || !strings.Contains(err.Error(), `the name "Sazba"`) || !strings.Contains(err.Error(), "counted from its own place")) || !c.refused && err != nil {
+				t.Errorf("%s%s, %+v: %v", c.text, attrs, c.l, err)
+			}
+		}
+	}
+}
+
+// In a table column an apostrophe escapes the next sign and opens no text.
+func TestAddressesFromTextAreFound(t *testing.T) {
+	for formula, want := range map[string]bool{
+		`Tab1['# ks]*INDIRECT("B"&'Data'!A1)`: true, `Tab1[[#All],['[a'']]]+indirect (A1)`: true,
+		`Tab1['# ks]*2`: false, `"INDIRECT("&A1`: false, `Tab1[INDIRECT(]`: false, `HYPERLINK("#Data!A1",'Data'!B1)`: true,
+	} {
+		if got := movesAddresses(formula); got != want {
+			t.Errorf("%s: %v", formula, got)
+		}
+	}
+}
+
+// Where a sheet hides the rows it does not list, an empty one it lists is seen.
+func TestListedRowsCountWhereTheRestIsHidden(t *testing.T) {
+	zero := []string{s1, `<sheetFormatPr defaultRowHeight="15"/>`, `<sheetFormatPr defaultRowHeight="15" zeroHeight="1"/>`}
+	shown := append([]string{s1, `</row></sheetData>`, `</row><row r="8"/></sheetData>`}, zero...)
+	a, b := pack(t, edit(t, full(), shown...)), pack(t, edit(t, full(), zero...))
+	if Compare(t.Context(), a, b, Change{}) == nil || Compare(t.Context(), b, a, Change{}) == nil {
+		t.Error("a row shows or is hidden, and nobody noticed")
+	}
+	if err := Compare(t.Context(), a, a, Change{}); err != nil {
+		t.Error(err)
+	}
+	book, err := readBook(t.Context(), a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := book.shift(t.Context(), map[string][]Lines{"Data": {{At: 3, Count: 1}}}); err == nil || !strings.Contains(err.Error(), "hides every row") {
+		t.Errorf("%v", err)
 	}
 }

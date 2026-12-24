@@ -171,6 +171,115 @@ func (l Lines) span(s *span) error {
 	return nil
 }
 
+// neighbours refuses lines between the first cell of a rule's range and a cell
+// that its formula finds from there. The formula is written once for the whole
+// range, so moving that one reference would point every cell at another
+// neighbour: =B2=B1 would compare each row with the one two rows above.
+// own is the sheet of the rule, on the sheet of the lines.
+func (l Lines) neighbours(own, on string, rules, f *node, formula, what string) error {
+	var at []ref
+	var find func(n *node, areas string) bool
+	find = func(n *node, areas string) bool {
+		if own := n.get("sqref"); own != "" {
+			areas = own
+		}
+		if n == f {
+			// Of several areas, programs count from the first or from the
+			// corner of all of them: both have to hold.
+			list := strings.Fields(areas)
+			corner := ref{lastCol, lastRow}
+			for _, text := range list {
+				if a, ok := ParseArea(text); ok && (len(list) > 1 || a.Col1 != a.Col2 || a.Row1 != a.Row2) {
+					at = append(at, ref{a.Col1, a.Row1})
+					corner = ref{min(corner.col, a.Col1), min(corner.row, a.Row1)}
+				}
+			}
+			if len(at) > 0 {
+				at = []ref{at[0], corner}
+			}
+			return true
+		}
+		return slices.ContainsFunc(n.kids, func(k *node) bool { return find(k, areas) })
+	}
+	find(rules, "")
+	moved := func(sheet string, line int, fixed bool) bool {
+		if fixed {
+			return false
+		}
+		one := func(line int) Area {
+			if l.Columns {
+				return Area{line, 1, line, 1}
+			}
+			return Area{1, line, 1, line}
+		}
+		by := func(sheet string, line int) (int, bool) {
+			if !strings.EqualFold(sheet, on) {
+				return 0, true
+			}
+			after, left := l.area(one(line))
+			where, _ := l.axis(after)
+			return where - line, left
+		}
+		return slices.ContainsFunc(at, func(r ref) bool {
+			first := r.row
+			if l.Columns {
+				first = r.col
+			}
+			a, stays := by(own, first)
+			b, left := by(sheet, line)
+			return !stays || !left || a != b
+		})
+	}
+	_, err := eachRef(formula, own, func(sheet string, x *span) error {
+		if l.Columns && x.rows || !l.Columns && x.cols {
+			return nil
+		}
+		from, end := l.axis(x.Area)
+		k := 1
+		if l.Columns {
+			k = 0
+		}
+		if moved(sheet, from, x.fixed[k]) || x.two && moved(sheet, end, x.fixed[k+2]) {
+			return errors.New("it compares cells that would no longer be the same distance apart; put the lines in or delete them elsewhere, or take the rule off first")
+		}
+		return nil
+	})
+	if err != nil {
+		return fmt.Errorf("%s: %w", what, err)
+	}
+	return nil
+}
+
+func clipped(s string) string {
+	if r := []rune(s); len(r) > 60 {
+		return string(r[:60]) + "..."
+	}
+	return s
+}
+
+// counted refuses a name with a reference that has no $ along the lines. Such a
+// name reads a cell counted from the one that uses it, on whatever sheet that
+// is. Neither moving the reference nor leaving it keeps what the formulas read.
+func (l Lines) counted(d definedName) error {
+	if strings.HasPrefix(strings.ToLower(d.name), "_xlnm.") {
+		return nil // print areas and filters belong to a sheet, not to a cell
+	}
+	k, lines := 1, "rows"
+	if l.Columns {
+		k, lines = 0, "columns"
+	}
+	_, err := eachRef(d.text, d.sheet, func(_ string, x *span) error {
+		if l.Columns && x.rows || !l.Columns && x.cols || x.fixed[k] && (!x.two || x.fixed[k+2]) {
+			return nil
+		}
+		return fmt.Errorf("it stands for %s, without a $ that fixes its %s, so every formula with it reads a cell counted from its own place and would read another one; a person can fix it with $ in the workbook's list of names, or write the cells into the formulas instead of the name", clipped(d.text), lines)
+	})
+	if err != nil {
+		return fmt.Errorf("the name %q: %w", d.name, err)
+	}
+	return nil
+}
+
 // ending: the range takes in rows put in below the row last.
 func (s span) ending(last int) bool {
 	return s.two && !s.cols && s.Row2 == last && (s.Row1 < last || s.Row1 == last && s.Col1 == s.Col2 && !s.rows)
@@ -545,6 +654,9 @@ func (b *book) fixed(s *sheet, l Lines) error {
 	if l.Columns {
 		breaks, split = "colBreaks", "xSplit"
 	}
+	if !l.Columns && s.hidesRest() {
+		return errors.New("this sheet hides every row it does not list, so rows could show or vanish; show its rows first")
+	}
 	for _, n := range s.rest[breaks] {
 		for _, k := range n.kids {
 			if id, err := strconv.Atoi(k.get("id")); err != nil || id >= l.At-1 {
@@ -704,7 +816,11 @@ func (b *book) formulas(s *sheet, l Lines, m *Moved) error {
 				}
 				what := map[string]string{"conditionalFormatting": "a conditional format", "dataValidations": "a data validation"}[name] + " on sheet " + strconv.Quote(x.name)
 				for _, f := range list {
+					was := *f
 					if err := text(f, x.name, what); err != nil {
+						return err
+					}
+					if err := l.neighbours(x.name, s.name, n, f, was.text, what); err != nil {
 						return err
 					}
 				}
@@ -755,6 +871,9 @@ func (b *book) formulas(s *sheet, l Lines, m *Moved) error {
 		}
 	}
 	for i, d := range b.names {
+		if err := l.counted(d); err != nil {
+			return err
+		}
 		n := &node{text: d.text}
 		what := "the name " + strconv.Quote(d.name)
 		switch strings.ToLower(d.name) {
