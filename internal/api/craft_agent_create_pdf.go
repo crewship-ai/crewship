@@ -181,8 +181,10 @@ func (c *craftPDFCheck) stored(version int64) json.RawMessage {
 		of = "the body, the page header and the page footer of the Word document"
 	}
 	switch {
-	case c.Checked == 0:
+	case c.Pieces == 0:
 		out["not_checked"] = "The Word document has no text that could be looked for in the PDF, so nothing was compared. Ask the person to look it over."
+	case c.Checked == 0:
+		out["not_checked"] = fmt.Sprintf("The Word document is too long to compare: the search did not finish for any of its %d pieces of text, so nothing is verified. Ask the person to look the PDF over.", c.Pieces)
 	case c.Found < c.Checked:
 		out["not_verified"] = fmt.Sprintf("%d of %d pieces of text (%s) from %s could not be verified. That does not mean they are missing: the PDF may only lay them out differently, for example with a word divided at the end of a line. Ask the person to look it over.", c.Checked-c.Found, c.Checked, craftPDFPieces, of)
 	default:

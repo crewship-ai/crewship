@@ -239,6 +239,15 @@ func TestAuditHidesWhatAPDFWasMadeFrom(t *testing.T) {
 	}
 }
 
+func TestCraftPDFCheckThatFinishedNothing(t *testing.T) {
+	for pieces, want := range map[int]string{0: "no text that could be looked for", 7: "did not finish for any of its 7 pieces"} {
+		got := string((&craftPDFCheck{Pages: 3, Pieces: pieces}).stored(1))
+		if !strings.Contains(got, want) || strings.Contains(got, `"checked"`) || strings.Contains(got, "not_verified") || strings.Contains(got, "not_compared") {
+			t.Errorf("%d pieces: %s", pieces, got)
+		}
+	}
+}
+
 func TestCraftAgentPDFNeedsADocumentOfTheRun(t *testing.T) {
 	r := newCraftPDFRig(t)
 	word := r.create(t, "word", "Nabídka", "", "word")
