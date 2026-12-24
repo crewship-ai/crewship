@@ -1,0 +1,1 @@
+- **Owners and admins can see what a person can do, and why, on one page.** Settings → Access overview shows the person's role, reach, abilities and every individual share with the server's reason for it. The page only reads; changes stay in Members. It does not yet cover crew membership, artifacts, individual secrets or suspended accounts, and says so.

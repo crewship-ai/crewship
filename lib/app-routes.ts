@@ -57,6 +57,7 @@ export const APP_ROUTE_PATTERNS = [
   "/routines",
   "/runs",
   "/settings",
+  "/settings/access",
   "/settings/audit",
   "/settings/crew-links",
   "/settings/hooks",

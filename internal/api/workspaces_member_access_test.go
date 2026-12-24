@@ -231,3 +231,33 @@ func TestEffectiveAccessNameDeletionAfterCheck(t *testing.T) {
 		t.Fatalf("missing resource not mapped to unavailable row: %s", rr.Body.String())
 	}
 }
+
+// Settings > Access overview reads this route for any person in the workspace.
+// Only OWNER and ADMIN get an answer; a trusted role below them gets no data.
+func TestMemberEffectiveAccessIsForAdministratorsOnly(t *testing.T) {
+	db := setupTestDB(t)
+	owner := seedTestUser(t, db)
+	workspace := seedTestWorkspace(t, db, owner)
+	execOrFatal(t, db, `INSERT INTO users(id,email) VALUES ('overview-target','overview-target@example.test')`)
+	execOrFatal(t, db, `INSERT INTO workspace_members(id,workspace_id,user_id,role) VALUES ('overview-target-member',?,'overview-target','MEMBER')`, workspace)
+	h := NewWorkspaceHandler(db, newTestLogger())
+	for role, want := range map[string]int{"ADMIN": 200, "MANAGER": 404, "MEMBER": 404, "VIEWER": 404} {
+		t.Run(role, func(t *testing.T) {
+			caller := "overview-" + role
+			execOrFatal(t, db, `INSERT INTO users(id,email) VALUES (?,?)`, caller, caller+"@example.test")
+			execOrFatal(t, db, `INSERT INTO workspace_members(id,workspace_id,user_id,role) VALUES (?,?,?,?)`, caller+"-member", workspace, caller, role)
+			req := httptest.NewRequest("GET", "/api/v1/workspaces/"+workspace+"/members/overview-target-member/access/effective", nil)
+			req.SetPathValue("workspaceId", workspace)
+			req.SetPathValue("memberId", "overview-target-member")
+			req = withWorkspaceUser(req, caller, workspace, role)
+			rr := httptest.NewRecorder()
+			h.GetMemberEffectiveAccess(rr, req)
+			if rr.Code != want {
+				t.Fatalf("%s: %d want %d: %s", role, rr.Code, want, rr.Body.String())
+			}
+			if want != 200 && (strings.Contains(rr.Body.String(), "decisions") || strings.Contains(rr.Body.String(), "overview-target")) {
+				t.Fatalf("%s was sent access data: %s", role, rr.Body.String())
+			}
+		})
+	}
+}
