@@ -6,6 +6,8 @@ import (
 	"io"
 	"slices"
 	"strings"
+
+	"github.com/crewship-ai/crewship/internal/sheetproof"
 )
 
 // element is one XML element and where its pieces are in the part.
@@ -109,12 +111,10 @@ func (e *element) attr(name string) (string, bool) {
 
 func (e *element) get(name string) string { v, _ := e.attr(name); return v }
 
-func (e *element) on(name string, missing bool) bool {
-	v, ok := e.attr(name)
-	if !ok {
-		return missing
-	}
-	return v == "1" || v == "true"
+// holds says whether an attribute of a protection is on: what is unclear is.
+func (e *element) holds(name string, missing bool) bool {
+	v, said := e.attr(name)
+	return sheetproof.Holds(v, said, missing)
 }
 
 func (e *element) raw() []byte { return e.body[e.start:e.end] }
@@ -207,6 +207,8 @@ type splice struct {
 	text     []byte
 }
 
+// spliced puts the pieces into the part. Pieces for the same place stay in the
+// order they were given in.
 func spliced(body []byte, list []splice) []byte {
 	slices.SortStableFunc(list, func(a, b splice) int {
 		if a.from != b.from {

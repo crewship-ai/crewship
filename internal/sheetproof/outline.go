@@ -54,9 +54,13 @@ func Off(v string) bool { return v == "0" || v == "false" }
 // or a workbook whose attribute says something else for one without protection.
 func Known(v string) bool { return Off(v) || v == "1" || v == "true" || v == "on" }
 
+// Holds: an attribute of a protection is on, given its value, whether the file
+// says it at all, and what leaving it out means. All that write a workbook ask here.
+func Holds(v string, said, missing bool) bool { return !said && missing || said && !Off(v) }
+
 func on(n *node, name string) bool {
 	v, said := n.attr(name)
-	return said && !Off(v)
+	return Holds(v, said, false)
 }
 
 // unlocked: a protected sheet lets a person write cells of this format. Only the
@@ -82,8 +86,8 @@ func (b *book) locks(s *sheet) Locks {
 			continue
 		}
 		forbids := func(name string, missing bool) bool {
-			_, said := n.attr(name)
-			return !said && missing || on(n, name)
+			v, said := n.attr(name)
+			return Holds(v, said, missing)
 		}
 		return Locks{On: true, Formats: forbids("formatCells", true), Columns: forbids("formatColumns", true), Objects: forbids("objects", false), open: func(r ref) bool {
 			if c := s.cells[r]; c != nil {

@@ -23,11 +23,11 @@ func patchSheet(body []byte, want sheetproof.Sheet, st *styles) ([]byte, error) 
 	if !root.is("worksheet") || data == nil {
 		return nil, ErrUnreadable
 	}
-	if p := root.child("sheetProtection"); p.on("sheet", false) {
-		if len(want.Formats) > 0 && p.on("formatCells", true) {
+	if p := root.child("sheetProtection"); p.holds("sheet", false) {
+		if len(want.Formats) > 0 && p.holds("formatCells", true) {
 			return nil, refuse("sheet %q is protected and its protection locks the format of cells", want.Name)
 		}
-		if len(want.Widths) > 0 && p.on("formatColumns", true) {
+		if len(want.Widths) > 0 && p.holds("formatColumns", true) {
 			return nil, refuse("sheet %q is protected and its protection locks column widths", want.Name)
 		}
 	}
@@ -43,15 +43,17 @@ func patchSheet(body []byte, want sheetproof.Sheet, st *styles) ([]byte, error) 
 		}
 		out = append(out, more...)
 	}
-	if len(want.Widths) > 0 {
-		out = append(out, widths(root, data, columns, want.Widths))
-	}
+	// A sheet with neither views nor columns takes both right before its cells:
+	// the views come first.
 	if want.Freeze != nil {
 		s, err := freeze(root, data, *want.Freeze, want.Name)
 		if err != nil {
 			return nil, err
 		}
 		out = append(out, s)
+	}
+	if len(want.Widths) > 0 {
+		out = append(out, widths(root, data, columns, want.Widths))
 	}
 	return spliced(body, out), nil
 }
@@ -104,7 +106,7 @@ func formats(root, data *element, columns []column, asked []sheetproof.Format, s
 				}
 			}
 		}
-		if row.on("customFormat", false) {
+		if v := row.get("customFormat"); v == "1" || v == "true" {
 			var err error
 			if old, err = styleOf(row); err != nil {
 				return nil, err

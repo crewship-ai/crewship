@@ -14,7 +14,7 @@ const OtherProgram = "This workbook was made in another program. An agent can ch
 const inPlaceInstead = " This call takes only formats, widths and freeze: write values and formulas with write_range or set_cell, and use insert_chart, insert_sheet and set_row_height for those."
 
 // ApplyInPlace makes the change on a workbook another program made. Only how it
-// looks can change; the rest of the file keeps its bytes. The engine writes
+// looks can change; values and formulas stay as they are. The engine writes
 // nothing of it, it only shows that it can open the result.
 func (r Request) ApplyInPlace(ctx context.Context, engine Engine, base []byte) (Result, error) {
 	for _, e := range r.sheets {
@@ -81,6 +81,6 @@ func (r Request) ApplyInPlace(ctx context.Context, engine Engine, base []byte) (
 	}
 	plan.Commands = nil
 	out := saved(plan, after, nil, nil, nil)
-	out.Checked = "Compared with the saved file: what was asked for is in it and nothing else changed, so do not read it again. Values and formulas are as they were."
+	out.Checked = "Compared with the saved file: what was asked for is in it, so do not read it again. Values and formulas are as they were."
 	return Result{File: file, Plan: plan, Saved: out}, nil
 }

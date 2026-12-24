@@ -130,7 +130,7 @@ var InPlaceSchema = `{"type":"object","additionalProperties":false,"required":["
 	`"sheet":{"type":"string","description":"The sheet to change."},"freeze":{"type":"string","description":"The first cell that scrolls: A2 keeps row 1 in view. A1 keeps nothing."},` +
 	formatsSchema + strings.TrimSuffix(widthsSchema, ",") + `}}}}}`
 
-const InPlaceDescription = "Change how a workbook looks in one call and one saved version: number formats, fonts, colours, borders, alignment, column widths and the rows and columns kept in view, on any of its sheets. Put every such change the person asked for into one call. This workbook came from another program: everything else in it stays exactly as it is, and what cells hold is changed with the other tools. The answer lists what is saved, checked against the saved file: do not read it again to check it. A refusal names the parameter and the reason; nothing was saved then."
+const InPlaceDescription = "Change how a workbook looks in one call and one saved version: number formats, fonts, colours, borders, alignment, column widths and the rows and columns kept in view, on any of its sheets. Put every such change the person asked for into one call. This workbook came from another program: its values and formulas stay as they are, and what cells hold is changed with the other tools. Freezing also scrolls that sheet to its start and selects its first cell that scrolls. The answer lists what is saved, checked against the saved file: do not read it again to check it. A refusal names the parameter and the reason; nothing was saved then."
 
 // strict reads an object with known fields only and says which one is wrong.
 func strict(param string, raw json.RawMessage, into any) error {

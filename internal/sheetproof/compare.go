@@ -131,6 +131,7 @@ func (c *comparer) run(candidate []byte) (err error) {
 			sheets = append(sheets, Sheet{Name: s.name, From: s.name})
 		}
 	}
+	c.order()
 	before := map[string]*sheet{}
 	for _, s := range c.a.sheets {
 		before[s.name] = s

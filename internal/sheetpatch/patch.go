@@ -4,8 +4,9 @@
 // The Sheet engine writes a whole workbook anew, in its own words, and a
 // workbook from another program then loses what the engine does not know. Here
 // new cell formats go to the end of the style lists, a cell gets the number of
-// its new one, and everything else keeps its bytes: other parts of the file
-// whole, and the rest of the parts that change.
+// its new one, and other parts of the file keep their bytes, as does the rest of
+// the parts that change. Frozen rows also replace what the sheet had selected
+// and how far it was scrolled.
 //
 // It writes no value and no formula, so no result can change. The outcome is
 // proved by internal/sheetproof, which reads both files itself.
