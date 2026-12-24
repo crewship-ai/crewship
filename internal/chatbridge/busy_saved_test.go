@@ -103,6 +103,7 @@ func TestEveryRunRefusalKeepsThePersonsMessage(t *testing.T) {
 		}, setup: func(b *Bridge) { b.SetProvisioningEnqueuer(&stubEnqueuer{returnError: errors.New("rate limited")}) }, code: "provision_failed"},
 		"a missing environment": {info: func(i *ChatInfo) {
 			i.DevcontainerConfig = `{"image":"x","features":{"ghcr.io/devcontainers/features/go:1":{}}}`
+			i.CachedImage = "sha256:gone"
 		}, setup: func(b *Bridge) { b.SetProvisioningEnqueuer(&stubEnqueuer{returnError: ErrEnvironmentMissing}) }, code: "provision_failed", note: notRunEnvironmentMissing},
 		"an environment that did not start": {code: "runtime_unavailable"},
 	} {
@@ -131,6 +132,11 @@ func TestEveryRunRefusalKeepsThePersonsMessage(t *testing.T) {
 					note++
 					if c.note != "" && m.Content != c.note {
 						t.Fatalf("note = %q, want %q", m.Content, c.note)
+					}
+					// A reload offers the rebuild from the note alone.
+					meta, _ := m.Metadata.(map[string]any)
+					if missing := c.note == notRunEnvironmentMissing; missing != (meta["reason"] == environmentMissingReason) || missing != (meta["missing_image"] == "sha256:gone") {
+						t.Fatalf("note metadata = %v", m.Metadata)
 					}
 				}
 			}

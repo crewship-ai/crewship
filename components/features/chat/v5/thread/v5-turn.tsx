@@ -11,7 +11,9 @@ import type { ChatTurn, TurnPart } from "@/hooks/use-chat"
 import { splitAttachmentBlock } from "@/lib/attachment-message"
 import { MODEL_CREDENTIAL_MISSING, memoryReviewOf, parseMessageAttachments, type MessageAttachment } from "@/lib/chat-v5-api"
 import { visibleAgentText } from "@/lib/chat-text"
+import { isEnvironmentMissing, notRunMessage } from "@/lib/chat-not-run"
 import { cn } from "@/lib/utils"
+import { CrewProvisioningCard } from "../../crew-provisioning-card"
 import { groupTurnParts } from "../../turn-grouping"
 import { ArtifactToolCard, liftArtifactToolNodes, sheetActivityOfTool, sheetRequestKey } from "../../artifact-context/projects/artifact-tool-card"
 import { useArtifactToolCardsEnabled } from "../../artifact-context/projects/artifact-viewer-context"
@@ -349,25 +351,36 @@ export function isHeldRunNote(metadata: Record<string, unknown> | undefined): bo
   )
 }
 
+const textOf = (value: unknown) => (typeof value === "string" && value ? value : undefined)
+
 function SystemTurn({ turn, sendAgain, onAnswerAgain, onCopy, chatId, workspaceId }: { turn: ChatTurn; sendAgain?: V5TurnProps["sendAgain"]; onAnswerAgain?: () => void; onCopy: V5TurnProps["onCopy"]; chatId: string; workspaceId?: string }) {
   const part = turn.parts[0]
   if (!part || part.type === "system_init" || !part.content) return null
   // The block above the composer is the one place a held run is explained.
   if (isHeldRunNote(turn.metadata)) return null
+  // A missing environment has one card. A saved message shows it on its note, live and after a reload, while
+  // Send again can still run it; an older note stays a sentence. Only an unsaved message shows it on the event.
+  const isEvent = part.type === "crew_provisioning"
+  if (isEvent && isEnvironmentMissing(part.metadata) && notRunMessage(part.metadata)) return null
+  const facts = isEvent ? part.metadata : sendAgain && turn.metadata
+  const missing = facts && isEnvironmentMissing(facts) ? facts : undefined
   return (
     <div data-turn-id={turn.id} data-role="system" className="flex flex-col items-start gap-1">
-      <p role={part.type === "error" ? "alert" : undefined}
+      {missing ? <div className="w-full">
+        <CrewProvisioningCard crewId={textOf(missing.crew_id)} crewSlug={textOf(missing.crew_slug)} message={part.content}
+          enqueueStatus="failed" enqueueReason="environment_missing" refusedAt={part.timestamp?.getTime()} missingImage={textOf(missing.missing_image)} />
+      </div> : <p role={part.type === "error" ? "alert" : undefined}
         className={cn("flex items-start gap-2 text-body", part.type === "error" ? "text-destructive" : "text-muted-foreground")}>
         <AlertCircle className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
         <span>{part.content}</span>
-      </p>
+      </p>}
       {sendAgain && (
         <button type="button" onClick={sendAgain.run} className="inline-flex items-center gap-1 rounded-md text-label text-muted-foreground hover:text-foreground coarse:min-h-[44px]">
           <RefreshCw className="size-3" aria-hidden="true" />{sendAgain.label ?? "Send again"}
         </button>
       )}
       {/* The saved error of a failed run, last in the thread (V7): Answer again runs the question again. */}
-      {!sendAgain && part.type === "error" && onAnswerAgain && (
+      {!sendAgain && !missing && part.type === "error" && onAnswerAgain && (
         <V5TurnActions turn={turn} text="" onCopy={onCopy} onAnswerAgain={onAnswerAgain} chatId={chatId} workspaceId={workspaceId} failed />
       )}
     </div>

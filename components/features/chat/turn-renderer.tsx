@@ -324,6 +324,7 @@ function TurnBody({ turn, onCopy, onFileClick, isLastAssistant, onRegenerate, on
             enqueueError={enqueueError}
             enqueueReason={fieldText(meta.reason) || undefined}
             refusedAt={part?.timestamp?.getTime()}
+            missingImage={fieldText(meta.missing_image) || undefined}
           />
         </motion.div>
       )

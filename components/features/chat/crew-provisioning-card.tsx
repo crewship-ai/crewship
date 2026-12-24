@@ -37,6 +37,8 @@ interface CrewProvisioningCardProps {
   enqueueReason?: string
   /** When the refusal arrived (epoch ms). A build finished before it is old news. */
   refusedAt?: number
+  /** The image that was gone. Once the crew selects another, it was rebuilt. */
+  missingImage?: string
 }
 
 /** Inline build-progress card rendered inside the chat when a user's first
@@ -52,6 +54,7 @@ export function CrewProvisioningCard({
   enqueueError,
   enqueueReason,
   refusedAt,
+  missingImage,
 }: CrewProvisioningCardProps) {
   const { workspaceId } = useWorkspace()
   // Track the crew this card is ABOUT, even when the crews list excludes it.
@@ -77,7 +80,8 @@ export function CrewProvisioningCard({
   const buildSeen = !!crew && (crew.status === "running" || (crew.recent?.at ?? 0) > (refusedAt ?? mountedAt))
   const [buildStarted, setBuildStarted] = useState(false)
   useEffect(() => { if (buildSeen) setBuildStarted(true) }, [buildSeen])
-  const showRefusal = refused && !buildSeen && !buildStarted
+  const rebuilt = !!missingImage && !!crew?.cachedImage && crew.cachedImage !== missingImage
+  const showRefusal = refused && !buildSeen && !buildStarted && !rebuilt
 
   // Pre-feed state.
   if (!crew || showRefusal) {

@@ -1454,10 +1454,14 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 			var kept map[string]any
 			missing := errors.Is(enqErr, ErrEnvironmentMissing)
 			note := notRunProvisionReason
+			var noteMeta map[string]any
 			if missing {
+				// The note names the image that was gone, so a chat opened
+				// later offers the rebuild only while the crew still selects it.
 				note = notRunEnvironmentMissing
+				noteMeta = map[string]any{"reason": environmentMissingReason, "crew_id": info.CrewID, "crew_slug": info.CrewSlug, "missing_image": info.CachedImage}
 			}
-			enqRefusal, kept = keepNotRun(fmt.Errorf("auto-provision enqueue failed for crew %q: %w", info.CrewSlug, enqErr), "provision_failed", note)
+			enqRefusal, kept = keepNotRunWith(fmt.Errorf("auto-provision enqueue failed for crew %q: %w", info.CrewSlug, enqErr), "provision_failed", note, noteMeta)
 			if errors.Is(enqRefusal, ErrArtifactConsentStale) {
 				return enqRefusal
 			}
@@ -1466,6 +1470,7 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 			evtContent = fmt.Sprintf("Could not start build for %s: %s", info.CrewSlug, enqErr.Error())
 			if missing {
 				evtMeta["reason"] = environmentMissingReason
+				evtMeta["missing_image"] = info.CachedImage
 				evtContent = "This crew's environment is missing from the server. A workspace owner, admin or manager can rebuild it. Then send your message again."
 				if kept != nil {
 					evtContent = notRunEnvironmentMissing

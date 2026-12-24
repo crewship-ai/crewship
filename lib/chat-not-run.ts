@@ -28,6 +28,11 @@ export function notRunMessage(metadata: Record<string, unknown> | undefined): st
   return metadata?.status === "not_run" || typeof metadata?.not_run_reason === "string" ? id : undefined
 }
 
+/** The crew's environment image is gone: only a rebuild helps, so the live note is the card that offers it. */
+export function isEnvironmentMissing(metadata: Record<string, unknown> | undefined): boolean {
+  return metadata?.reason === "environment_missing"
+}
+
 export function staleSheetOfNotRun(metadata: Record<string, unknown> | undefined): string | undefined {
   const refs = metadata?.artifact_refs
   if (metadata?.reason !== SHEET_CONSENT_STALE || !Array.isArray(refs) || refs.length !== 1) return undefined
