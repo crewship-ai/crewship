@@ -16,6 +16,7 @@ import (
 	"github.com/crewship-ai/crewship/internal/craftagent"
 	"github.com/crewship-ai/crewship/internal/craftapps"
 	"github.com/crewship-ai/crewship/internal/craftsession"
+	"github.com/crewship-ai/crewship/internal/sheetproof"
 )
 
 // For structural edits, the hosted GridCraft
@@ -348,6 +349,9 @@ func (g *gridCraftAgentAdapter) commitStructural(ctx context.Context, b craftage
 		if run.edit != nil && run.edit.failed != nil {
 			g.m.editFailures.note(b.Document.WorkspaceID, b.Document.PageID, call.BaseVersion, b.RunID, run.edit.failed)
 			refusal.Detail = run.edit.detail(run.edit.failed)
+			if differs := (sheetproof.Differences)(nil); errors.As(run.edit.failed, &differs) && len(differs) > 0 {
+				refusal.Message += " What would differ: " + differs[0].Where + ": " + differs[0].What + "."
+			}
 		}
 		return refused(refusal, r.AuditID)
 	}

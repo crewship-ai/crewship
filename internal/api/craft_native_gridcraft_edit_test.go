@@ -221,6 +221,9 @@ func TestEditWorkbookRefusals(t *testing.T) {
 			t.Errorf("%s: %+v %v", tc.params, out, err)
 			continue
 		}
+		if tc.reason == craftagent.ReasonLostFidelity && i == 0 && !strings.Contains(refusal.Message, `What would differ: sheet "Sheet1", cell A1: `) {
+			t.Errorf("%s: message %q", tc.params, refusal.Message)
+		}
 		detail, _ := json.Marshal(refusal.Detail)
 		var plain any
 		_ = json.Unmarshal(detail, &plain)
@@ -248,7 +251,7 @@ func TestEditWorkbookWritesAnewOnlyAWorkbookMadeHere(t *testing.T) {
 			t.Errorf("%s: not offered: %s", name, why)
 		}
 		out, err := g.Commit(ctx, b, editTool, craftagent.Call{Tool: gridCraftEditTool, BaseVersion: b.Document.Head, RequestID: "x", Params: json.RawMessage(`{"sheets":[{"sheet":"Sheet1","cells":[{"at":"A1","values":[[5]]}]}]}`)})
-		if raw, _ := json.Marshal(out.Refusal); err != nil || !strings.Contains(string(raw), "not made in Crewship") {
+		if raw, _ := json.Marshal(out.Refusal); err != nil || !strings.Contains(string(raw), sheetedit.OtherProgram) {
 			t.Errorf("%s: %s %v", name, raw, err)
 		}
 	}
@@ -319,6 +322,9 @@ func TestEditWorkbookIsFoundFirst(t *testing.T) {
 		catalog, err := svc.Catalog(ctx, sheet, b)
 		if err != nil {
 			t.Fatal(err)
+		}
+		if format, _ := catalog.FindWithheld("format_range"); (format.Withheld == craftagent.WithheldUse+gridCraftEditTool) != (c.edit != nil) {
+			t.Errorf("%s: format_range %q", name, format.Withheld)
 		}
 		for _, tool := range replaced {
 			if _, offered := catalog.Find(tool); offered == c.made {
@@ -497,7 +503,7 @@ func TestEditWorkbookChangesAForeignWorkbookInPlace(t *testing.T) {
 	for _, params := range []string{`{"sheets":[{"sheet":"Data","cells":[{"at":"A1","values":[[1]]}]}]}`, `{"sheets":[{"name":"New"}]}`, `{"sheets":[{"sheet":"Data","delete":true}]}`} {
 		refused, err := g.Commit(ctx, b, editTool, craftagent.Call{Tool: gridCraftEditTool, BaseVersion: head + 1, RequestID: params, Params: json.RawMessage(params)})
 		raw, _ := json.Marshal(refused.Refusal)
-		if err != nil || refused.Status != craftagent.StatusRefused || !strings.Contains(string(raw), "not made in Crewship") {
+		if err != nil || refused.Status != craftagent.StatusRefused || !strings.Contains(string(raw), sheetedit.OtherProgram) {
 			t.Errorf("%s: %s %v", params, raw, err)
 		}
 	}

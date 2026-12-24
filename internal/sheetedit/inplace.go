@@ -8,6 +8,11 @@ import (
 	"github.com/crewship-ai/crewship/internal/sheetproof"
 )
 
+// OtherProgram says what an agent can change in a workbook another program made.
+const OtherProgram = "This workbook was made in another program. An agent can change its values and formulas, its formats, column widths, row heights and frozen rows, and add a chart or an empty sheet. Other changes are not possible yet. Nothing was changed."
+
+const inPlaceInstead = " This call takes only formats, widths and freeze: write values and formulas with write_range or set_cell, and use insert_chart, insert_sheet and set_row_height for those."
+
 // ApplyInPlace makes the change on a workbook another program made. Only how it
 // looks can change; the rest of the file keeps its bytes. The engine writes
 // nothing of it, it only shows that it can open the result.
@@ -40,7 +45,7 @@ func (r Request) ApplyInPlace(ctx context.Context, engine Engine, base []byte) (
 			return Result{}, problem(e.lines[0].param, "this workbook was not made in Crewship, so this call takes only formats, widths and freeze on its sheets; use the other tools for values and charts")
 		}
 		if other != "" {
-			return Result{}, problem(e.param+other, "this workbook was not made in Crewship, so this call takes only formats, widths and freeze on its sheets; use the other tools for values and charts")
+			return Result{}, problem(e.param+other, "%s", OtherProgram+inPlaceInstead)
 		}
 	}
 	if len(base) > maxFile {

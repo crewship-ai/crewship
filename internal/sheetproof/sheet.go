@@ -3,6 +3,7 @@ package sheetproof
 import (
 	"math"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -209,8 +210,12 @@ func (c *comparer) cells(where string, x, y *sheet, want Sheet) {
 		switch {
 		case (old.formula == nil) != (now.formula == nil), old.first != now.first:
 			c.add(at, "the formula differs")
+		case shared(old.formula) && !shared(now.formula):
+			c.add(at, "it shares one formula with other cells, and saving would write it out for each cell")
 		case old.formula != nil && c.sameNode(x.part, old.formula, y.part, now.formula) != "":
 			c.add(at, "the formula differs")
+		case old.value != now.value && old.formula == nil && old.text != "" && old.text == now.text:
+			c.add(at, "a part of its text has a format of its own, and saving would change that")
 		case old.value != now.value:
 			if old.formula == nil || c.reached == nil || !c.reached(y.name, r.String()) || c.a.readsOutside(old.formula.text) {
 				c.add(at, "the value or its formatting differs")
@@ -218,6 +223,11 @@ func (c *comparer) cells(where string, x, y *sheet, want Sheet) {
 			c.results = true
 		}
 	}
+}
+
+// shared: other cells take this formula from the same place in the file.
+func shared(formula *node) bool {
+	return formula != nil && slices.ContainsFunc(formula.attrs, func(a attr) bool { return a.space == "" && a.name == "t" && a.value == "shared" })
 }
 
 var otherWorkbook = regexp.MustCompile(`\[[0-9]+\]`)

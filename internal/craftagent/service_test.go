@@ -159,8 +159,8 @@ func TestCatalogIsPolicyCutToEngineAndSavable(t *testing.T) {
 		withheld[tl.Name] = tl.Withheld
 	}
 	// insert_chart is declared (variant C2) and offered when the engine lists it and the
-	// adapter can save it; format_range stays blocked in the policy.
-	if !offered["set_cell"] || !offered["replace_in_range"] || !offered["insert_chart"] || offered["format_range"] || withheld["format_range"] != craftagent.WithheldBlocked {
+	// adapter can save it; format_range stays blocked in the policy and names the tool that does its work.
+	if !offered["set_cell"] || !offered["replace_in_range"] || !offered["insert_chart"] || offered["format_range"] || withheld["format_range"] != craftagent.WithheldUse+"edit_workbook" {
 		t.Fatalf("offered %v withheld %v", offered, withheld)
 	}
 	// Read-only binding: no write tool offered.
@@ -623,7 +623,7 @@ func TestCraftToolPages(t *testing.T) {
 		for _, write := range []bool{false, true} {
 			q := craftagent.Query{Text: query, Limit: 50, Withheld: true}
 			all, err := svc.Tools(context.Background(), a, binding(write), q)
-			if err != nil || all.NextOffset != 0 || len(all.Tools) != all.Total || all.Total == 0 || all.Withheld[craftagent.WithheldBlocked] == 0 {
+			if err != nil || all.NextOffset != 0 || len(all.Tools) != all.Total || all.Total == 0 || all.Withheld[craftagent.WithheldBlocked]+all.Withheld[craftagent.WithheldUse+"edit_workbook"] == 0 {
 				t.Fatalf("all: %+v %v", all, err)
 			}
 			q.Limit = 1
