@@ -24,7 +24,7 @@ type source struct {
 // It comes before the values, so a date formula still brings its own format,
 // and before the formats asked for, which win.
 func (p *planner) neighbours(t *target, merged []sheetproof.Area) {
-	if t.before == "" || t.hidden {
+	if t.before == "" || t.hidden || t.outline.Locks.Formats {
 		return
 	}
 	o := t.outline

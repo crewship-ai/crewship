@@ -78,6 +78,7 @@ type book struct {
 	formats  []format
 	looks    []look
 	off      [][facets]bool // the parts of a format its xf says not to apply
+	open     []bool         // formats of cells that a protected sheet lets a person change
 	index    map[format]int
 	xfs      []int // cellXfs index → formats
 	named    []string
@@ -547,6 +548,8 @@ func (b *book) readStyles() error {
 				l.number = code
 			}
 			b.looks = append(b.looks, l)
+			locked, said := k.child("protection").attr("locked")
+			b.open = append(b.open, said && !truth(locked))
 			b.off = append(b.off, [facets]bool{facetNumber: !applied(k, "applyNumberFormat"), facetFont: !applied(k, "applyFont"), facetFill: !applied(k, "applyFill"),
 				facetBorder: !applied(k, "applyBorder"), facetAlign: !applied(k, "applyAlignment")})
 		}

@@ -40,6 +40,8 @@ const (
 type Problem struct {
 	Param string `json:"param"`
 	Why   string `json:"why"`
+	// Locked: a protection of the workbook forbids it, not the request itself.
+	Locked bool `json:"-"`
 }
 
 func (p *Problem) Error() string { return p.Param + ": " + p.Why }

@@ -1,0 +1,1 @@
+- **Changing a whole workbook in one call respects its protection.** Locked cells, formats, column widths, charts and the list of sheets stay as they are when the person who protected the workbook locked them, and the agent says what is protected.

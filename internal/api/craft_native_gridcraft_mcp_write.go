@@ -313,7 +313,12 @@ func (m *craftNativeAgentManager) saveGridCraftMCPWrite(ctx, active context.Cont
 	if structural != nil {
 		apply = func(ctx context.Context, _ CraftNativeDocumentProfile, base []byte, _ json.RawMessage) ([]byte, error) {
 			if structural.edit != nil {
-				return structural.edit.apply(ctx, base)
+				file, err := structural.edit.apply(ctx, base)
+				var refusal craftNativeChatRefusal
+				if errors.As(err, &refusal) && refusal.reason == CraftSheetReasonProtected {
+					structural.lock = "edit"
+				}
+				return file, err
 			}
 			return gridCraftStructuralApply(ctx, session, closeSession, base, call, plan, structural, &notes)
 		}

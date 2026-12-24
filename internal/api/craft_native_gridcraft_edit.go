@@ -79,6 +79,8 @@ func (w *gridCraftWorkbookEdit) apply(ctx context.Context, base []byte) ([]byte,
 	switch {
 	case w.failed == nil:
 		return w.result.File, nil
+	case errors.As(w.failed, &problem) && problem.Locked:
+		return nil, craftNativeChatRefusal{reason: CraftSheetReasonProtected}
 	case errors.As(w.failed, &problem):
 		return nil, craftNativeChatRefusal{reason: CraftSheetReasonInvalid}
 	case errors.As(w.failed, &differs), errors.Is(w.failed, sheetedit.ErrResults):

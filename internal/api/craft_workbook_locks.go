@@ -12,6 +12,7 @@ var craftWorkbookLockWhy = map[string]string{
 	"add_charts": "The sheet is protected and its protection locks objects, so no chart can be added to it.",
 	"columns":    "The sheet is protected and its protection locks column widths.",
 	"rows":       "The sheet is protected and its protection locks row heights.",
+	"edit":       "The workbook is protected and its protection forbids this change.",
 	"sheets":     "The structure of the workbook is protected, so no sheet can be added to it.",
 }
 

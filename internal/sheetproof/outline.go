@@ -13,6 +13,8 @@ type Outline struct {
 	Active int
 	// Fixed says what keeps its sheets from being renamed, moved or deleted, or "".
 	Fixed string
+	// Locked: a protection keeps the list of sheets as it is.
+	Locked bool
 }
 
 // SheetOutline is one sheet. Used is the area that holds values, zero for none.
@@ -23,11 +25,56 @@ type SheetOutline struct {
 	Merged  []Area
 	Tables  bool
 	Objects []Object
-	cells   map[ref]*cell
+	// Locks is what the protection of the sheet forbids a person.
+	Locks Locks
+	cells map[ref]*cell
 	// plain: a cell that is not written has no format of its own, nor has its
 	// row or column; zero is the number of that format.
 	plain func(ref) bool
 	zero  int
+}
+
+// Locks of a protected sheet. The zero value is a sheet without protection.
+type Locks struct {
+	// On: the sheet is protected. Cells can't be merged then, whatever else is allowed.
+	On                        bool
+	Formats, Columns, Objects bool
+	// open: the cell itself is not locked.
+	open func(ref) bool
+}
+
+// Cell: the cell may not be written.
+func (l Locks) Cell(col, row int) bool { return l.On && (l.open == nil || !l.open(ref{col, row})) }
+
+func truth(v string) bool { return v == "1" || v == "true" }
+
+// locks reads the protection of a sheet. An attribute left out locks formats and
+// columns, but not objects (ECMA-376 part 1, 18.3.1.85).
+func (b *book) locks(s *sheet) Locks {
+	for _, n := range s.rest["sheetProtection"] {
+		if !truth(n.get("sheet")) {
+			continue
+		}
+		forbids := func(name string, missing bool) bool {
+			v, said := n.attr(name)
+			return !said && missing || said && truth(v)
+		}
+		return Locks{On: true, Formats: forbids("formatCells", true), Columns: forbids("formatColumns", true), Objects: forbids("objects", false), open: func(r ref) bool {
+			if c := s.cells[r]; c != nil {
+				return b.open[c.format]
+			}
+			if x := s.rows[r.row]; x != nil && x.styled {
+				return b.open[x.format]
+			}
+			for _, c := range s.cols {
+				if r.col >= c.min && r.col <= c.max && c.format >= 0 {
+					return b.open[c.format]
+				}
+			}
+			return b.open[b.xfs[0]]
+		}}
+	}
+	return Locks{}
 }
 
 // Object is one drawing object of a sheet, in the order Chart.Index counts.
@@ -42,7 +89,7 @@ func Read(ctx context.Context, file []byte) (Outline, error) {
 	if err != nil {
 		return Outline{}, err
 	}
-	out := Outline{Fixed: b.unplain()}
+	out := Outline{Fixed: b.unplain(), Locked: truth(b.main.doc.child("workbookProtection").get("lockStructure"))}
 	for _, v := range b.main.doc.child("bookViews").list() {
 		out.Active, _ = strconv.Atoi(v.get("activeTab"))
 		break
@@ -52,7 +99,7 @@ func Read(ctx context.Context, file []byte) (Outline, error) {
 	}
 	for _, s := range b.sheets {
 		zero, rows, cols := b.xfs[0], s.rows, s.cols
-		o := SheetOutline{Name: s.name, Hidden: s.state != "", cells: s.cells, zero: zero, plain: func(r ref) bool {
+		o := SheetOutline{Name: s.name, Hidden: s.state != "", Locks: b.locks(s), cells: s.cells, zero: zero, plain: func(r ref) bool {
 			if x := rows[r.row]; x != nil && x.styled && x.format != zero {
 				return false
 			}

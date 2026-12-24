@@ -108,6 +108,9 @@ func (r Request) Plan(book sheetproof.Outline) (Plan, error) {
 	if err := p.sheets(r, book); err != nil {
 		return Plan{}, err
 	}
+	if err := p.locks(); err != nil {
+		return Plan{}, err
+	}
 	// The order of the commands: what names charts and merged areas as they are
 	// now, then the sheets, then what is written into them, then charts, which
 	// show it, then what takes sheets away or hides them.
@@ -255,6 +258,11 @@ func (p *planner) sheets(r Request, book sheetproof.Outline) error {
 		}
 		t := p.kept[i]
 		p.kept = slices.Insert(slices.Delete(p.kept, i, i+1), e.place-1, t)
+	}
+	if book.Locked {
+		if err := p.lockedStructure(); err != nil {
+			return err
+		}
 	}
 	if structure != "" && book.Fixed != "" {
 		return problem(structure, "sheets of this workbook can't be renamed, moved or deleted safely, because it holds %s", book.Fixed)

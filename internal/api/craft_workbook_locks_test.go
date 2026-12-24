@@ -1,9 +1,15 @@
 package api
 
 import (
+	"encoding/json"
 	"os"
+	"regexp"
+	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/crewship-ai/crewship/internal/craftagent"
+	"github.com/crewship-ai/crewship/internal/sheetproof"
 )
 
 // lockedWorkbook is the foreign workbook with a lock on its first sheet, on its
@@ -59,4 +65,68 @@ func TestCraftWorkbookLocked(t *testing.T) {
 	if r.Reason != "not_savable" || !strings.Contains(r.Message, "locks objects") || !strings.Contains(r.Hint, "Do not work around it") {
 		t.Errorf("%+v", r)
 	}
+}
+
+// What the file says is what the request is held to: the lock of a cell comes
+// from its own format, then its row's, then its column's.
+func TestLocksOfAWorkbookAreRead(t *testing.T) {
+	base := lockedWorkbook(t, `<sheetProtection sheet="1" objects="1" formatColumns="0"/>`, `<workbookProtection lockStructure="1"/>`)
+	styles := string(sitParts(t, base)["xl/styles.xml"])
+	i := strings.Index(styles, "</cellXfs>")
+	if i < 0 {
+		t.Fatal("no cell formats")
+	}
+	n := strings.Count(styles[strings.Index(styles, "<cellXfs"):i], "<xf ")
+	styles = regexp.MustCompile(`<cellXfs count="\d+"`).ReplaceAllString(styles[:i]+`<xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0" applyProtection="1"><protection locked="0"/></xf>`+styles[i:], `<cellXfs count="`+strconv.Itoa(n+1)+`"`)
+	sheet := string(sitParts(t, base)["xl/worksheets/sheet1.xml"])
+	sheet = strings.Replace(sheet, "</sheetData>", `<row r="90" s="`+strconv.Itoa(n)+`" customFormat="1"/><row r="91"><c r="B91" s="`+strconv.Itoa(n)+`"/></row></sheetData>`, 1)
+	sheet = regexp.MustCompile(`<dimension ref="[^"]*"`).ReplaceAllString(sheet, `<dimension ref="A1:Z99"`)
+	book, err := sheetproof.Read(t.Context(), workbookEdited(t, base, "", map[string]string{"xl/styles.xml": styles, "xl/worksheets/sheet1.xml": sheet}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	l := book.Sheets[0].Locks
+	if !book.Locked || !l.On || !l.Formats || l.Columns || !l.Objects || book.Sheets[1].Locks.On {
+		t.Errorf("%v %+v", book.Locked, l)
+	}
+	for cell, want := range map[[2]int]bool{{1, 1}: true, {3, 90}: false, {2, 91}: false, {1, 91}: true, {5, 200}: true} {
+		if l.Cell(cell[0], cell[1]) != want {
+			t.Errorf("column %d row %d: locked %v", cell[0], cell[1], !want)
+		}
+	}
+	if free := book.Sheets[1].Locks; free.Cell(1, 1) {
+		t.Error("a cell of a sheet without protection is locked")
+	}
+}
+
+// A person protected the workbook in the editor: the call says what is locked,
+// runs no engine and saves nothing.
+func TestEditWorkbookKeepsTheLocks(t *testing.T) {
+	engine := &oneCellEngine{value: "5"}
+	s, g, b, ctx := editScenario(t, lockedWorkbook(t, `<sheetProtection sheet="1" objects="1"/>`, `<workbookProtection lockStructure="1"/>`), engine)
+	head := b.Document.Head
+	for params, want := range map[string]string{
+		`{"sheets":[{"sheet":"Data","cells":[{"at":"A1","values":[[5]]}]}]}`:   "A1 is a locked cell",
+		`{"sheets":[{"sheet":"Data","formats":[{"range":"A1","bold":true}]}]}`: "locks the format of cells",
+		`{"sheets":[{"sheet":"Data","widths":[{"columns":"A","chars":9}]}]}`:   "locks column widths",
+		`{"sheets":[{"sheet":"Data","charts":[{"chart":1,"delete":true}]}]}`:   "locks objects",
+		`{"sheets":[{"name":"New"}]}`:                                          "structure of this workbook is protected",
+	} {
+		out, err := g.Commit(ctx, b, editTool, craftagent.Call{Tool: gridCraftEditTool, BaseVersion: head, RequestID: params, Params: json.RawMessage(params)})
+		if err != nil || out.Refusal == nil {
+			t.Errorf("%s: %+v %v", params, out, err)
+			continue
+		}
+		detail, _ := json.Marshal(out.Refusal.Detail)
+		if out.Refusal.Reason != craftagent.ReasonNotSavable || !strings.Contains(string(detail), want) || !strings.Contains(out.Refusal.Message, "Nothing was changed") || !strings.Contains(out.Refusal.Hint, "Do not work around it") {
+			t.Errorf("%s: %+v %s", params, out.Refusal, detail)
+		}
+	}
+	if engine.runs != 0 {
+		t.Errorf("the engine ran %d times", engine.runs)
+	}
+	if state, err := g.store.Read(ctx, g.e.grant.Scope); err != nil || state.LatestVersion != head {
+		t.Errorf("version %d, %v", state.LatestVersion, err)
+	}
+	_ = s
 }
