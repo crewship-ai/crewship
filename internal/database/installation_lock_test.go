@@ -33,3 +33,25 @@ func TestInstallationOperationRefusesEscapedRunAndLockSymlinks(t *testing.T) {
 		})
 	}
 }
+
+// Start-up removes what earlier servers left in run/tmp; that is only safe
+// because a second server on the same data never gets past this lock.
+func TestInstallationOperationExcludesSecondServer(t *testing.T) {
+	root := t.TempDir()
+	first, err := AcquireInstallationOperation(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if second, err := AcquireInstallationOperation(root); err == nil {
+		second.Close()
+		t.Fatal("two servers hold one installation")
+	}
+	if err := first.Close(); err != nil {
+		t.Fatal(err)
+	}
+	again, err := AcquireInstallationOperation(root)
+	if err != nil {
+		t.Fatalf("after the first server ended: %v", err)
+	}
+	_ = again.Close()
+}

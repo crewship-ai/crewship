@@ -1,0 +1,1 @@
+- **Document engines no longer leave files behind.** Each server start used to add about 100 MB per Craft application under `run/tmp` in the data directory. The server now removes these files when it stops, and clears those left by earlier versions or a crash when it starts.

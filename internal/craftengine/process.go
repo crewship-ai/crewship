@@ -9,7 +9,6 @@ import (
 	"io"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -43,6 +42,7 @@ type Process struct {
 	slots   chan struct{}
 	mu      sync.Mutex
 	closed  bool
+	runs    sync.WaitGroup // runs in flight; added to under mu, never after closed
 }
 
 // NewProcess prepares the engine. exe and exeArgs re-execute the program that
@@ -85,14 +85,8 @@ func (p *Process) materialize() error {
 			p.initErr = fmt.Errorf("%w: module digest mismatch", ErrUnavailable)
 			return
 		}
-		dir, err := os.MkdirTemp(p.tempRoot, "crewship-craft-engine-")
+		dir, path, err := WriteModule(p.tempRoot, module)
 		if err != nil {
-			p.initErr = fmt.Errorf("%w: %v", ErrUnavailable, err)
-			return
-		}
-		path := filepath.Join(dir, "engine.wasm")
-		if err = os.WriteFile(path, module, 0o600); err != nil {
-			_ = os.RemoveAll(dir)
 			p.initErr = fmt.Errorf("%w: %v", ErrUnavailable, err)
 			return
 		}
@@ -124,6 +118,10 @@ func (p *Process) Run(ctx context.Context, dir string, args []string, stdout, st
 	if err := p.materialize(); err != nil {
 		return err
 	}
+	if err := p.begin(); err != nil {
+		return err
+	}
+	defer p.runs.Done()
 	select {
 	case p.slots <- struct{}{}:
 	case <-ctx.Done():
@@ -181,21 +179,39 @@ func (p *Process) Prepare(context.Context) error {
 	return nil
 }
 
-// Close removes the private module file.
-func (p *Process) Close(context.Context) error {
+// begin counts a run in, so Close does not remove the module file under it.
+func (p *Process) begin() error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.closed {
+		return ErrClosed
+	}
+	p.runs.Add(1)
+	return nil
+}
+
+// Close refuses new runs, waits for the ones in flight and removes the private
+// module file. When ctx ends first the file stays (the next server start removes
+// it, see RemoveLeftovers). Closing again is harmless.
+func (p *Process) Close(ctx context.Context) error {
 	// mu orders Close with the module file being written: a background
 	// preparation still writing it finishes first, one not yet started
 	// refuses (ErrClosed) and leaves no directory behind.
 	p.mu.Lock()
-	defer p.mu.Unlock()
-	if p.closed {
+	p.closed = true
+	dir := p.dir
+	p.mu.Unlock()
+	idle := make(chan struct{})
+	go func() { p.runs.Wait(); close(idle) }()
+	select {
+	case <-idle:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	if dir == "" {
 		return nil
 	}
-	p.closed = true
-	if p.dir != "" {
-		_ = os.RemoveAll(p.dir)
-	}
-	return nil
+	return os.RemoveAll(dir)
 }
 
 // ProbeProcess reports whether exe, started with exeArgs and ProbeFlag, answers as an engine

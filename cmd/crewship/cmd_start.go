@@ -33,6 +33,7 @@ import (
 	"github.com/crewship-ai/crewship/internal/chatqueue"
 	"github.com/crewship-ai/crewship/internal/config"
 	"github.com/crewship-ai/crewship/internal/consolidate"
+	"github.com/crewship-ai/crewship/internal/craftengine"
 	"github.com/crewship-ai/crewship/internal/crashreport"
 	"github.com/crewship-ai/crewship/internal/crewstart"
 	"github.com/crewship-ai/crewship/internal/database"
@@ -185,6 +186,16 @@ var startCmd = &cobra.Command{
 		serverTemp := filepath.Join(root, "run", "tmp")
 		if err := os.MkdirAll(serverTemp, 0700); err != nil {
 			return err
+		}
+		// Engine modules an earlier server left (a crash, or a release that
+		// never removed them). The installation lock above keeps every other
+		// server out, and this one has not started an engine yet.
+		stale, err := craftengine.RemoveLeftovers(serverTemp)
+		if err != nil {
+			bootstrapLogger.Warn("document engine files an earlier server left were not all removed", "error", err)
+		}
+		if stale > 0 {
+			bootstrapLogger.Info("removed document engine files an earlier server left", "directories", stale)
 		}
 		for _, name := range []string{"TMPDIR", "TMP", "TEMP"} {
 			previous, existed := os.LookupEnv(name)

@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/crewship-ai/crewship/internal/database"
 	"github.com/spf13/cobra"
 )
 
@@ -86,6 +87,58 @@ func TestStartDataDirFlagRestoresPublishedEnvironmentOnFailure(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(root, "crewship.db")); !os.IsNotExist(err) {
 		t.Fatal("database created before secret validation", err)
+	}
+}
+
+// A start removes the engine files earlier servers left, and nothing else; one
+// refused because another server runs on the same data removes nothing.
+func TestStartRemovesLeftEngineFiles(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "selected")
+	tmp := filepath.Join(root, "run", "tmp")
+	stale, foreign := filepath.Join(tmp, "crewship-craft-engine-123"), filepath.Join(tmp, "someone-else")
+	for _, dir := range []string{stale, foreign} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "engine.wasm"), []byte("module"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, name := range []string{"CREWSHIP_HOME", "CREWSHIP_DATA_DIR", "DATABASE_URL", "TMPDIR", "TMP", "TEMP",
+		"CREWSHIP_STORAGE_BASE_PATH", "CREWSHIP_LOG_PATH", "CREWSHIP_STORAGE_MEMORY_ROOT", "CREWSHIP_BOLT_PATH", "CREWSHIP_SOCKET_PATH"} {
+		t.Setenv(name, "")
+	}
+	t.Setenv("CREWSHIP_SKIP_SIDECAR", "1")
+	t.Setenv("ENCRYPTION_KEY", "invalid-bootstrap-key") // the start stops right after the cleanup
+	start := func() error {
+		cmd := &cobra.Command{}
+		cmd.Flags().String("config", "", "")
+		cmd.Flags().String("db", "", "")
+		cmd.Flags().String("data-dir", root, "")
+		cmd.Flags().Bool("no-docker", true, "")
+		return startCmd.RunE(cmd, nil)
+	}
+	running, err := database.AcquireInstallationOperation(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := start(); err == nil || !strings.Contains(err.Error(), "installation is running") {
+		t.Fatalf("second server: %v", err)
+	}
+	if _, err := os.Stat(stale); err != nil {
+		t.Fatalf("a refused start removed the running server's engine: %v", err)
+	}
+	if err := running.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := start(); err == nil || !strings.Contains(err.Error(), "bootstrap secrets") {
+		t.Fatalf("got %v", err)
+	}
+	if _, err := os.Stat(stale); !os.IsNotExist(err) {
+		t.Fatalf("left behind after a start: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(foreign, "engine.wasm")); err != nil {
+		t.Fatalf("removed another file: %v", err)
 	}
 }
 
