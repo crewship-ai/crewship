@@ -158,7 +158,7 @@ func (inst *Installer) InstallFeature(ctx context.Context, containerID string, f
 func (inst *Installer) copyFeature(ctx context.Context, containerID, dest string, archive io.Reader) error {
 	useExec, err := inst.rootlessPodmanFeatureCopy(ctx, containerID)
 	if err != nil {
-		return err
+		return fmt.Errorf("choose how to copy the feature: %w", err)
 	}
 	if useExec {
 		// Podman's archive API joins the running scratch container's mount
@@ -191,40 +191,6 @@ func (inst *Installer) copyFeature(ctx context.Context, containerID, dest string
 	return err
 }
 
-// A read-only engine query that decides how a build continues. A busy engine
-// has answered one after more than eight seconds, so each attempt gets a wide
-// limit, and a missed one is repeated before the build is given up.
-const (
-	engineQueryTimeout  = 20 * time.Second
-	engineQueryAttempts = 3
-	engineQueryPause    = time.Second
-)
-
-// engineQuery runs a read-only query until it answers. Cancelling ctx ends it
-// at once; an engine that never answers is an error, never a guess.
-func (inst *Installer) engineQuery(ctx context.Context, what string, query func(context.Context) error) error {
-	for attempt := 1; ; attempt++ {
-		probe, cancel := context.WithTimeout(ctx, engineQueryTimeout)
-		err := query(probe)
-		cancel()
-		if err == nil {
-			return nil
-		}
-		if ctx.Err() != nil {
-			return fmt.Errorf("%s: %w", what, ctx.Err())
-		}
-		if attempt == engineQueryAttempts {
-			return fmt.Errorf("%s: the container engine did not answer after %d attempts; check that it is running and not overloaded, then build again: %w", what, attempt, err)
-		}
-		inst.logger.Warn("container engine query failed; retrying", "query", what, "attempt", attempt, "error", err)
-		select {
-		case <-ctx.Done():
-			return fmt.Errorf("%s: %w", what, ctx.Err())
-		case <-time.After(engineQueryPause):
-		}
-	}
-}
-
 func (inst *Installer) rootlessPodmanFeatureCopy(ctx context.Context, containerID string) (bool, error) {
 	daemon, ok := inst.docker.(interface {
 		Info(context.Context, client.InfoOptions) (client.SystemInfoResult, error)
@@ -241,7 +207,7 @@ func (inst *Installer) rootlessPodmanFeatureCopy(ctx context.Context, containerI
 	}
 
 	var podman bool
-	if err := inst.engineQuery(ctx, "detect feature copy runtime", func(ctx context.Context) (err error) {
+	if err := dockerutil.QueryEngine(ctx, "detect feature copy runtime", func(ctx context.Context) (err error) {
 		podman, err = dockerutil.DetectPodman(ctx, daemon)
 		return err
 	}); err != nil {
@@ -249,7 +215,7 @@ func (inst *Installer) rootlessPodmanFeatureCopy(ctx context.Context, containerI
 	}
 	useExec = false
 	if podman {
-		if err := inst.engineQuery(ctx, "inspect Podman feature copy runtime", func(ctx context.Context) error {
+		if err := dockerutil.QueryEngine(ctx, "inspect Podman feature copy runtime", func(ctx context.Context) error {
 			info, err := daemon.Info(ctx, client.InfoOptions{})
 			useExec = err == nil && slices.Contains(info.Info.SecurityOptions, "name=rootless")
 			return err

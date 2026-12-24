@@ -287,7 +287,7 @@ func TestFeatureCopyFailsClearlyWhenTheEngineNeverAnswers(t *testing.T) {
 func TestFeatureCopyStopsAtOnceWhenTheBuildIsCancelled(t *testing.T) {
 	for name, after := range map[string]time.Duration{
 		"during a query": 3 * time.Second,
-		"between two":    engineQueryTimeout + engineQueryPause/2,
+		"between two":    20500 * time.Millisecond,
 	} {
 		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -298,6 +298,51 @@ func TestFeatureCopyStopsAtOnceWhenTheBuildIsCancelled(t *testing.T) {
 				_, err := NewInstaller(f, testLogger()).rootlessPodmanFeatureCopy(ctx, "scratch-id")
 				if !errors.Is(err, context.Canceled) || time.Since(start) != after || f.versions != 1 {
 					t.Fatalf("err=%v after %s, versions=%d", err, time.Since(start), f.versions)
+				}
+			})
+		})
+	}
+}
+
+// refusingEngine answers one of the two queries with an error at once.
+type refusingEngine struct {
+	slowEngine
+	versionErr, infoErr error
+}
+
+func (f *refusingEngine) ServerVersion(ctx context.Context, opts client.ServerVersionOptions) (client.ServerVersionResult, error) {
+	res, err := f.slowEngine.ServerVersion(ctx, opts)
+	return res, errors.Join(err, f.versionErr)
+}
+
+func (f *refusingEngine) Info(ctx context.Context, opts client.InfoOptions) (client.SystemInfoResult, error) {
+	res, err := f.slowEngine.Info(ctx, opts)
+	return res, errors.Join(err, f.infoErr)
+}
+
+func TestFeatureCopyReportsAnEngineErrorAtOnce(t *testing.T) {
+	denied := errors.New("permission denied")
+	for _, tt := range []struct {
+		name                string
+		versionErr, infoErr error
+		versions, infos     int
+	}{
+		{"detecting the engine", denied, nil, 1, 0},
+		{"inspecting Podman", nil, denied, 1, 1},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				f := &refusingEngine{slowEngine{featureCopyEngine: featureCopyEngine{engine: "Podman Engine", rootless: true}}, tt.versionErr, tt.infoErr}
+				start := time.Now()
+				err := NewInstaller(f, testLogger()).copyFeature(t.Context(), "scratch-id", "/tmp/features", strings.NewReader("archive"))
+				if !errors.Is(err, denied) || strings.Contains(err.Error(), "did not answer") {
+					t.Fatalf("error = %v", err)
+				}
+				if f.versions != tt.versions || f.infos != tt.infos || time.Since(start) != 0 {
+					t.Fatalf("versions=%d infos=%d after %s", f.versions, f.infos, time.Since(start))
+				}
+				if len(f.copiedTars) != 0 || len(f.execCreated) != 0 {
+					t.Fatal("a copy path was chosen without an answer")
 				}
 			})
 		})

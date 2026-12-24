@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/moby/moby/api/types/container"
@@ -216,6 +217,20 @@ func TestPodmanSELinuxAsksASlowServiceAgain(t *testing.T) {
 	if conn != nil || err == nil || !strings.Contains(err.Error(), "did not answer after 3 attempts") || calls.Load() != 3 {
 		t.Fatalf("silent service: conn=%v err=%v calls=%d", conn, err, calls.Load())
 	}
+}
+
+func TestPodmanSELinuxLateRefusalIsFinal(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		refusal, calls := &relabelRefusal{os.ErrPermission}, 0
+		conn, err := queryPodmanBinds(t.Context(), func(ctx context.Context) (net.Conn, error) {
+			calls++
+			<-ctx.Done() // the check took longer than the attempt
+			return nil, refusal
+		})
+		if conn != nil || !errors.Is(err, refusal) || calls != 1 || strings.Contains(err.Error(), "did not answer") {
+			t.Fatalf("conn=%v err=%v calls=%d", conn, err, calls)
+		}
+	})
 }
 
 func TestPodmanSELinuxCancellationInterruptsTheReply(t *testing.T) {

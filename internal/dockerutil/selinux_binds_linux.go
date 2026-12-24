@@ -20,12 +20,16 @@ import (
 // can forward to another machine, and the listener's SO_PEERCRED may identify
 // systemd. SCM_CREDENTIALS on the HTTP reply names the actual writer.
 func dialPodmanBinds(ctx context.Context, socket string, binds []string) (net.Conn, error) {
+	return queryPodmanBinds(ctx, func(ctx context.Context) (net.Conn, error) {
+		return dialPodmanBindsOnce(ctx, socket, binds)
+	})
+}
+
+func queryPodmanBinds(ctx context.Context, dial func(context.Context) (net.Conn, error)) (net.Conn, error) {
 	var conn net.Conn
 	var refused error
 	err := QueryEngine(ctx, "verify the local Podman connection", func(ctx context.Context) error {
-		c, err := retryPodmanBindView(ctx, func(ctx context.Context) (net.Conn, error) {
-			return dialPodmanBindsOnce(ctx, socket, binds)
-		})
+		c, err := retryPodmanBindView(ctx, dial)
 		// A refused peer or path is final, however long the check took.
 		var refusal *relabelRefusal
 		if errors.As(err, &refusal) {
