@@ -184,11 +184,13 @@ func pagesSchemaCatalog() map[string]DomainSchema {
 
 	kindMetadata := map[string]any{"type": "string", "enum": []string{"project", "dashboard", "slides", "word", "sheet"}, "description": "Artifact family derived from the authorized code manifest: the current owner's latest code, other readers' current shared pin. Dashboard and Slides classifications require their enabled backends."}
 	sharedMetadata := map[string]any{"type": "integer", "minimum": 1, "description": "Current shared code pin; omitted when nothing has been shared."}
+	createdByAgent := map[string]any{"type": "boolean", "description": "True when an agent created it in a chat. Omitted when that is not recorded; its absence does not mean that a person created it."}
 	page := obj(map[string]any{
 		"rules_on_hold":             pageRulesOnHoldSchema("The page's rules that do nothing until a person allows them. Only for a caller who may edit the page, and only on panels they may see; absent when there are none."),
 		"rules_on_hold_unavailable": pageRulesUnavailableSchema(),
 		"artifact_kind":             kindMetadata, "artifact_shared_version": sharedMetadata,
 		"created_by_test": boolean(), "archived": boolean(), "archived_at": timeString(),
+		"created_by_agent":         createdByAgent,
 		"has_document":             boolean(),
 		"native_craft_application": map[string]any{"type": "string", "enum": []string{"wordcraft", "gridcraft"}, "description": "Existing whole-native Craft profile; open through the native editor and its independent admission."},
 		"has_workbook":             map[string]any{"type": "boolean", "description": "This Page holds a workbook (read through GET /api/v1/pages/{slug}/workbook). A workbook Page carries no panels."},
@@ -207,6 +209,7 @@ func pagesSchemaCatalog() map[string]DomainSchema {
 	pageRow := obj(map[string]any{
 		"artifact_kind": kindMetadata, "artifact_shared_version": sharedMetadata,
 		"created_by_test": boolean(), "archived": boolean(), "archived_at": timeString(),
+		"created_by_agent":         createdByAgent,
 		"private_audience":         map[string]any{"type": "boolean", "readOnly": true, "description": "Explicit private-audience classification of this authorized index row. A personal view also requires that the caller is its owner; workspace OWNER custody is separate. This read-only field does not grant permission to publish, move or change an audience."},
 		"has_document":             boolean(),
 		"native_craft_application": map[string]any{"type": "string", "enum": []string{"wordcraft", "gridcraft"}, "description": "Existing whole-native Craft profile; open through the native editor and its independent admission."},
@@ -327,6 +330,9 @@ func pagesSchemaCatalog() map[string]DomainSchema {
 			"description": "Rows affected by an issue or a revoke. 0 on a revoke naming a subject that held no grant — a revoke that changed nothing still succeeded."},
 		"can_delegate_agent_edit": map[string]any{"type": "boolean",
 			"description": "Whether the caller may grant an agent `write` or `produce`, or a crew `produce`. Only the page's owner (the owning user, or a member of the owning crew) delegates Edit, of the spec or of the data, to an agent or to the crew its agents push with; a workspace ADMIN/OWNER role does not imply it. Anyone else gets 403 for `subject_type=agent, level=write|produce` and `subject_type=crew, level=produce`, and such a grant the owner did not issue is listed with `live: false` and stays retired."},
+		"creator_agent": map[string]any{"type": "object",
+			"description": "Only for the owner of a Craft document that an agent made in their private chat. While `edits_on`, that agent may change the document in that chat without any grant, so removing its grant does not stop it; `PUT /api/v1/pages/{slug}/craft/agent-access` with `chat_id` and `allowed: false` does.",
+			"properties":  map[string]any{"agent_id": str(), "chat_id": str(), "edits_on": boolean()}},
 	})
 
 	// ── Effective access (pages-collections-access-analysis §5/10, F2) ─────
@@ -507,6 +513,7 @@ func pagesSchemaCatalog() map[string]DomainSchema {
 	pageRow["required"] = []string{"created_by_test", "archived"}
 	return map[string]DomainSchema{
 		"POST /api/v1/pages/{slug}/archive":        {Request: archiveRequest, RequestRequired: true, Response: archiveResponse},
+		"POST /api/v1/pages/{slug}/archive/delete": pageArchiveDeleteSchema(),
 		"POST /api/v1/pages/{slug}/unarchive":      {Request: archiveRequest, RequestRequired: true, Response: archiveResponse},
 		"POST /api/v1/pages/{slug}/return-private": {Request: archiveRequest, RequestRequired: true, Response: pageReturnPrivateSchema(accessSubject)},
 		"GET /api/v1/pages": {

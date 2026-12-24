@@ -46,12 +46,9 @@ func (h *Handler) loadPackages(source fs.FS, root string) error {
 		if err != nil {
 			return err
 		}
-		extra := ""
-		for _, hash := range inlineScriptHashes(files["index.html"].body) {
-			extra += " " + hash
-		}
+		loaded := h.newBundle(files)
 		h.mu.Lock()
-		h.bundles[digest] = bundle{files: files, inline: extra}
+		h.bundles[digest] = loaded
 		h.mu.Unlock()
 	}
 	return nil

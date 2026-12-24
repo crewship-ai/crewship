@@ -220,6 +220,9 @@ func printInspectTable(runID, agentSlug, agentID, model string, entries []map[st
 				switch outcome, _ := attrs["outcome"].(string); outcome {
 				case "namespace", "proxy", "denied", "failed", "unknown", "incomplete":
 					summary += " " + outcome
+					if cause, _ := attrs["cause"].(string); cause != "" {
+						summary += ": " + cause
+					}
 				}
 			}
 		}

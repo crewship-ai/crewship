@@ -175,17 +175,17 @@ describe("PagesLayout", () => {
     expect(screen.getByRole("button", { name: "Collapse sidebar" })).toBeInTheDocument()
   }, 60_000)
 
-  it.each(["dashboard", "slides", "project", "word", "sheet"] as const)("never says a typed %s with no panels declares none", async kind => {
+  it.each(["dashboard", "slides", "project", "word", "sheet"] as const)("never says a typed %s with no panels is empty", async kind => {
     renderLayout([{...FLEET, panels: [], artifact_kind: kind}], FLEET.slug!)
     // Its own reader where one is mounted, otherwise the explicit state; never the panels empty state.
     await waitFor(() => expect(screen.queryByTestId("artifact-reader") ?? screen.queryByText("Can't show this artifact here")).toBeTruthy())
-    expect(screen.queryByText(/declares no panels/i)).toBeNull()
+    expect(screen.queryByText(/This App is empty|Nothing here yet/)).toBeNull()
   })
 
   it("treats a version head without a kind as an artifact, never as empty panels", async () => {
     renderLayout([{...FLEET, panels: [], has_artifact_project: true}], FLEET.slug!)
     expect(await screen.findByText("Can't show this artifact here")).toBeTruthy()
-    expect(screen.queryByText(/declares no panels/i)).toBeNull()
+    expect(screen.queryByText(/This App is empty|Nothing here yet/)).toBeNull()
   })
 
   it("does not mount either content reader before initial selected metadata is authorized", () => {

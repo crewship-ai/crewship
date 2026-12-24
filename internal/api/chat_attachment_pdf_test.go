@@ -36,7 +36,7 @@ func TestChatAttachmentPDFOpensInPdfCraft(t *testing.T) {
 	g := newCrewDocRig(t)
 	pdf := []byte("%PDF-1.7\n1 0 obj << /Type /Catalog >> endobj\ntrailer << /Root 1 0 R >>\n%%EOF\n")
 	g.wordAttachment(t, "att-pdf", "Smlouva.pdf", pdf)
-	if w := g.openInChat(g.upload, "att-pdf"); w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "PDF isn't turned on.") {
+	if w := g.openInChat(g.upload, "att-pdf"); w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "PDF isn't available on this server.") {
 		t.Fatalf("PdfCraft not installed: %d %s", w.Code, w.Body)
 	}
 

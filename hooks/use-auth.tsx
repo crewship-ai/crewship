@@ -11,8 +11,8 @@ import {
   type ReactNode,
 } from "react"
 import { z } from "zod"
-import { AUTH_EVENT, AUTH_CHANNEL, broadcastSignOut } from "@/lib/api-fetch"
-import { serverFetch } from "@/lib/server-base"
+import { AUTH_EVENT, AUTH_CHANNEL, broadcastSignOut, tryRefresh } from "@/lib/api-fetch"
+import { getAuthMode, serverFetch } from "@/lib/server-base"
 import { purgeOtherE2Recovery } from "@/lib/chat-e2-recovery"
 import { isKnownAppPath } from "@/lib/app-routes"
 import { SIGNED_OUT_URL, rememberSignedOut, signedOutKind } from "@/lib/signed-out"
@@ -144,7 +144,21 @@ function parseRetryAfterMs(res: Response): number | undefined {
   }
 }
 
+/**
+ * The session endpoint reads only the access cookie, which lives 15 minutes.
+ * Opening the app later than that says "nobody" although the refresh cookie
+ * still holds the session, so "nobody" counts only once a refresh was refused.
+ * The login page keeps its form without asking.
+ */
 async function fetchSession(): Promise<SessionResult> {
+  const first = await readSession()
+  if (first.kind !== "settled" || first.session || getAuthMode() === "bearer" || window.location.pathname === "/login") return first
+  const refreshed = await tryRefresh()
+  if (refreshed === "auth_failed") return first
+  return refreshed === "ok" ? readSession() : { kind: "retry" }
+}
+
+async function readSession(): Promise<SessionResult> {
   try {
 
     const res = await serverFetch("/api/auth/session")

@@ -873,3 +873,108 @@ func TestMemoryOpProtectionFromHostUnknownRelay(t *testing.T) {
 		t.Fatal("the host's unknown answer for a pending intent did not start the guard")
 	}
 }
+
+// A write the sidecar performs itself follows the host's decision about the run,
+// over both transports. An ordinary run keeps such writes; a run the host
+// refuses, and a host that does not answer, leave nothing on disk.
+func TestR6_LocalWritesFollowTheHostsDecision(t *testing.T) {
+	for _, tc := range []struct {
+		name, wantCode string
+		prepare        func(t *testing.T, host *r6Host)
+	}{
+		{"an ordinary run", "", func(*testing.T, *r6Host) {}},
+		{"a run that works with artifacts", "memory_write_not_allowed", func(t *testing.T, host *r6Host) {
+			if _, err := host.db.Exec(`INSERT INTO artifact_unattended_runs(run_id,workspace_id,crew_id,agent_id,trigger_type,capability_sha256,created_at,expires_at)
+				VALUES(?,?,?,?,'SCHEDULED',?,'2026-12-01T00:00:00Z','2126-01-01T00:00:00Z')`, r6RunA, r6WS, r6Crew, r6AgentID, strings.Repeat("a", 64)); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"a run that ended", "memory_write_not_allowed", func(t *testing.T, host *r6Host) { host.endAttempt(t, r6RunA) }},
+		{"a host that does not answer", "memory_permission_unavailable", func(_ *testing.T, host *r6Host) { host.srv.Close() }},
+	} {
+		for _, call := range []string{"persona", "peers", "replace"} {
+			t.Run(tc.name+"/"+call, func(t *testing.T) {
+				host := newR6Host(t)
+				host.seedAttempt(t, "work-r6-a", r6RunA, 1)
+				s, base := newR6Sidecar(t, host.srv.URL)
+				tc.prepare(t, host)
+				var code, file string
+				if call == "replace" {
+					file = "AGENT.md"
+					status, out := httpWrite(t, s, r6RunToken(r6RunA), MemoryWriteRequest{File: file, Scope: "agent", Mode: "replace", Content: "kept fact\n"})
+					code, _ = out["code"].(string)
+					if (tc.wantCode == "") != (status == http.StatusCreated) {
+						t.Fatalf("status %d: %v", status, out)
+					}
+				} else {
+					args := map[string]any{"tier": "PERSONA", "mode": "append", "content": "kept fact"}
+					file = "PERSONA.md"
+					if call == "peers" {
+						args["tier"], args["key"], file = "peers", "robin", "peers/robin.md"
+					}
+					if res := mcpCall(t, s, r6RunToken(r6RunA), "memory.write", args); res.IsError {
+						code = res.errorCode(t)
+					}
+				}
+				if code != tc.wantCode {
+					t.Fatalf("code %q, want %q", code, tc.wantCode)
+				}
+				if _, err := os.Stat(filepath.Join(base, filepath.FromSlash(file))); os.IsNotExist(err) != (tc.wantCode != "") {
+					t.Fatalf("%s on disk: %v, want refused %v", file, err, tc.wantCode != "")
+				}
+			})
+		}
+	}
+}
+
+// endsTheRun is a request body whose first read happens after its run ended.
+type endsTheRun struct {
+	io.Reader
+	end func()
+}
+
+func (b *endsTheRun) Read(p []byte) (int, error) {
+	b.end()
+	return b.Reader.Read(p)
+}
+
+// A run may end after its request was let in and before the body is read. Its
+// token is then present and no longer valid, and nothing is written.
+func TestR6_ARunThatEndsDuringTheRequestWritesNothing(t *testing.T) {
+	mcp := func(args string) string {
+		return `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"memory.write","arguments":` + args + `}}`
+	}
+	for name, tc := range map[string]struct{ path, body string }{
+		"MCP persona":  {"/mcp/memory", mcp(`{"tier":"PERSONA","mode":"append","content":"kept fact"}`)},
+		"MCP agent":    {"/mcp/memory", mcp(`{"tier":"AGENT","mode":"append","content":"kept fact"}`)},
+		"HTTP append":  {"/memory/write", `{"file":"AGENT.md","scope":"agent","mode":"append","content":"kept fact"}`},
+		"HTTP replace": {"/memory/write", `{"file":"AGENT.md","scope":"agent","mode":"replace","content":"kept fact"}`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			host := newR6Host(t)
+			host.seedAttempt(t, "work-r6-a", r6RunA, 1)
+			s, base := newR6Sidecar(t, host.srv.URL)
+			ended := false
+			r := httptest.NewRequest("POST", tc.path, &endsTheRun{strings.NewReader(tc.body), func() { ended = true; s.runs.end(r6RunA) }})
+			r.Host, r.RemoteAddr = "127.0.0.1:9119", "127.0.0.1:40000"
+			r.Header.Set("Content-Type", "application/json")
+			r.Header.Set("Authorization", "Bearer "+r6RunToken(r6RunA))
+			w := httptest.NewRecorder()
+			s.buildHandler(nil).ServeHTTP(w, r)
+			if !ended {
+				t.Fatalf("refused before the body was read: %d %s", w.Code, w.Body)
+			}
+			if !strings.Contains(w.Body.String(), "memory_write_not_allowed") {
+				t.Fatalf("%d %s", w.Code, w.Body)
+			}
+			for _, file := range []string{"AGENT.md", "PERSONA.md"} {
+				if _, err := os.Stat(filepath.Join(base, file)); !os.IsNotExist(err) {
+					t.Fatalf("%s was written: %v", file, err)
+				}
+			}
+			if got := host.hostFile(t, "AGENT.md"); got != "" {
+				t.Fatalf("the host wrote %q", got)
+			}
+		})
+	}
+}

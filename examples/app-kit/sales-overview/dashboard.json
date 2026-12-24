@@ -1,0 +1,10 @@
+{
+  "schema_version": 1,
+  "collections": [
+    "totals",
+    "months",
+    "regions",
+    "deals",
+    "people"
+  ]
+}

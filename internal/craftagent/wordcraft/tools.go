@@ -39,10 +39,24 @@ type toolSpec struct {
 	plan        func(m *model, params json.RawMessage) (plan, error)
 }
 
+// commands are the registry commands the tool needs: its own, and the one that
+// turns AutoCorrect off before any write.
+func (s toolSpec) commands() []string {
+	if s.plan == nil {
+		return s.engine
+	}
+	return append([]string{"tools.autocorrect"}, s.engine...)
+}
+
 type plan struct {
 	commands []command
 	changes  []craftagent.Change
 	warnings []string
+	// styles the commands name: when the engine fails, one the document does
+	// not have is the likely reason, and the agent can fix that.
+	styles []string
+	// stored is Candidate.Stored: only what verify.go proves of the result.
+	stored json.RawMessage
 }
 
 const paragraphNote = " Use read_document's index for paragraph or after. Match an ordinal such as 'second paragraph' to paragraph_number (headings count), unless the user specifies body text only. If unclear, confirm the opening words before editing."
@@ -88,6 +102,19 @@ var tools = map[string]toolSpec{
 		description: "Make one paragraph a bulleted or numbered list item, or take it out of a list (none)." + paragraphNote,
 		schema:      `{"type":"object","required":["paragraph","kind"],"properties":{"paragraph":{"type":"integer","minimum":0},"kind":{"enum":["bullet","numbered","none"]}},"additionalProperties":false}`,
 		plan:        planList,
+	},
+	"start_on_new_page": {
+		engine:      []string{"caret.set", "para.pageBreakBefore"},
+		description: "Make one paragraph start on a new page (Word's \"Page break before\"), for example a heading. Its text and formatting stay and no blank paragraph is added. Send `enabled` false to stop it. A paragraph inside a table cannot be named." + paragraphNote,
+		schema:      `{"type":"object","required":["paragraph"],"properties":{"paragraph":{"type":"integer","minimum":0},"enabled":{"type":"boolean","description":"true when left out"}},"additionalProperties":false}`,
+		plan:        planNewPage,
+	},
+	"insert_blocks": {
+		engine: []string{"caret.set", "text.newParagraph", "para.reset", "format.clear", "para.style", "para.bullets", "para.numbering",
+			"para.align", "para.pageBreakBefore", "text.insert", "insert.spreadsheet"},
+		description: "Write several blocks in one call and one version: paragraphs with a style, lists and tables, in order, after a paragraph. Use it to draft a document or a section instead of one call per paragraph. Text is saved exactly as sent." + paragraphNote,
+		schema:      blocksSchema,
+		plan:        planBlocks,
 	},
 	"insert_table": {
 		engine:      []string{"caret.set", "insert.spreadsheet"},
@@ -256,15 +283,18 @@ func planInsert(m *model, raw json.RawMessage) (plan, error) {
 		return plan{}, err
 	}
 	i := *p.After
+	var styles []string
 	commands := []command{
 		cmd("caret.set", map[string]any{"pos": pos(i, len(b.Text))}),
 		cmd("text.newParagraph", map[string]any{}),
 		cmd("text.insert", map[string]any{"text": p.Text}),
 	}
 	if p.Style != "" {
+		p.Style = m.styleName(p.Style)
 		commands = append(commands, cmd("para.style", map[string]any{"style": p.Style}))
+		styles = append(styles, p.Style)
 	}
-	return plan{commands: commands, changes: []craftagent.Change{{Kind: "paragraph_inserted", Target: target(i + 1), Count: 1}}}, nil
+	return plan{commands: commands, styles: styles, changes: []craftagent.Change{{Kind: "paragraph_inserted", Target: target(i + 1), Count: 1}}}, nil
 }
 
 func planStyle(m *model, raw json.RawMessage) (plan, error) {
@@ -282,8 +312,10 @@ func planStyle(m *model, raw json.RawMessage) (plan, error) {
 		return plan{}, err
 	}
 	i := *p.Paragraph
+	name := m.styleName(p.Style)
 	return plan{
-		commands: []command{cmd("caret.set", map[string]any{"pos": pos(i, 0)}), cmd("para.style", map[string]any{"style": p.Style})},
+		commands: []command{cmd("caret.set", map[string]any{"pos": pos(i, 0)}), cmd("para.style", map[string]any{"style": name})},
+		styles:   []string{name},
 		changes:  []craftagent.Change{{Kind: "paragraph_style", Target: target(i), Count: 1}},
 	}, nil
 }
@@ -396,6 +428,37 @@ func planList(m *model, raw json.RawMessage) (plan, error) {
 	}, nil
 }
 
+type newPageParams struct {
+	Paragraph *int  `json:"paragraph"`
+	Enabled   *bool `json:"enabled"`
+}
+
+// decode returns the paragraph and whether it is to start on a new page.
+func (p *newPageParams) decode(raw json.RawMessage) (int, bool, error) {
+	if err := decodeParams(raw, p); err != nil {
+		return 0, false, err
+	}
+	if p.Paragraph == nil {
+		return 0, false, invalid("paragraph is required")
+	}
+	return *p.Paragraph, p.Enabled == nil || *p.Enabled, nil
+}
+
+func planNewPage(m *model, raw json.RawMessage) (plan, error) {
+	i, on, err := new(newPageParams).decode(raw)
+	if err != nil {
+		return plan{}, err
+	}
+	if _, err := m.paragraph(i); err != nil {
+		return plan{}, err
+	}
+	return plan{
+		// The value is always sent: without it the engine toggles.
+		commands: []command{cmd("caret.set", map[string]any{"pos": pos(i, 0)}), cmd("para.pageBreakBefore", map[string]any{"value": on})},
+		changes:  []craftagent.Change{{Kind: "page_break_before", Target: target(i), Count: 1}},
+	}, nil
+}
+
 func planTable(m *model, raw json.RawMessage) (plan, error) {
 	var p struct {
 		After  *int       `json:"after"`
@@ -408,40 +471,56 @@ func planTable(m *model, raw json.RawMessage) (plan, error) {
 	if p.After == nil || len(p.Rows) == 0 || len(p.Rows) > maxTableRows {
 		return plan{}, invalid("after and 1 to 200 rows are required")
 	}
-	width, total := len(p.Rows[0]), 0
-	for _, row := range p.Rows {
-		if len(row) == 0 || len(row) != width || width > maxTableCols {
-			return plan{}, invalid("every row needs the same 1 to 20 cells")
-		}
-		for _, cell := range row {
-			if !textOK(cell, true) {
-				return plan{}, invalid("a cell is a single line of text")
-			}
-			total += len(cell)
-		}
-	}
-	if total > maxText {
-		return plan{}, invalid("the table holds too much text")
+	if _, err := tableSize(p.Rows); err != nil {
+		return plan{}, err
 	}
 	b, err := m.paragraph(*p.After)
 	if err != nil {
 		return plan{}, err
 	}
-	params := map[string]any{"values": p.Rows, "header": p.Header}
-	var warnings []string
-	// The pinned engine's default style (Grid Table 1 Light) is refused in a
-	// file that lacks it until the upstream fix ships (patch 58d51a54); name
-	// a table style the file has instead.
-	if !m.hasStyle("GridTable1Light") && m.hasStyle("TableGrid") {
-		params["style"] = "TableGrid"
-		warnings = append(warnings, "table style Table Grid: the file has no Grid Table 1 Light")
-	}
+	params, warnings := m.tableParams(p.Rows, p.Header)
 	i := *p.After
 	return plan{
 		commands: []command{cmd("caret.set", map[string]any{"pos": pos(i, len(b.Text))}), cmd("insert.spreadsheet", params)},
 		changes:  []craftagent.Change{{Kind: "table", Target: target(i + 1), Count: len(p.Rows)}},
 		warnings: warnings,
 	}, nil
+}
+
+// tableSize checks a table's rows and returns the bytes of text they hold.
+func tableSize(rows [][]string) (int, error) {
+	if len(rows) == 0 || len(rows) > maxTableRows {
+		return 0, invalid("1 to 200 rows are required")
+	}
+	width, total := len(rows[0]), 0
+	for _, row := range rows {
+		if len(row) == 0 || len(row) != width || width > maxTableCols {
+			return 0, invalid("every row needs the same 1 to 20 cells")
+		}
+		for _, cell := range row {
+			if !textOK(cell, true) {
+				return 0, invalid("a cell is a single line of text")
+			}
+			total += len(cell)
+		}
+	}
+	if total > maxText {
+		return 0, invalid("the table holds too much text")
+	}
+	return total, nil
+}
+
+// tableParams are insert.spreadsheet's params for rows.
+func (m *model) tableParams(rows [][]string, header bool) (map[string]any, []string) {
+	params := map[string]any{"values": rows, "header": header}
+	// The pinned engine's default style (Grid Table 1 Light) is refused in a
+	// file that lacks it until the upstream fix ships (patch 58d51a54); name
+	// a table style the file has instead.
+	if !m.hasStyle("GridTable1Light") && m.hasStyle("TableGrid") {
+		params["style"] = "TableGrid"
+		return params, []string{"table style Table Grid: the file has no Grid Table 1 Light"}
+	}
+	return params, nil
 }
 
 // read_document

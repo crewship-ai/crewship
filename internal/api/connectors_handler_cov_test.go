@@ -602,3 +602,23 @@ func TestCovCon_Install_BeginTxError_500(t *testing.T) {
 		t.Errorf("status = %d, want 500 (begin tx on closed db)", rr.Code)
 	}
 }
+
+// A connector installed by a MANAGER does not take the name of a server in the
+// JSON MCP config of a crew.
+func TestCovCon_Install_NameInCrewJSON_SuffixesRow(t *testing.T) {
+	h := covConHandler(t, covConNoneManifest)
+	userID := seedTestUser(t, h.db)
+	wsID := seedTestWorkspace(t, h.db, userID)
+	mustExec(t, h.db, `INSERT INTO crews (id, workspace_id, name, slug, mcp_config_json) VALUES ('c1', ?, 'C', 'c', '{"mcpServers":{"Cov-None":{"command":"own"}}}')`, wsID)
+	for _, role := range []string{"MANAGER", "ADMIN"} {
+		mustExec(t, h.db, `DELETE FROM workspace_mcp_servers`)
+		req := httptest.NewRequest("POST", "/api/v1/connectors/cov-none/install?workspace_id="+wsID, bytes.NewBufferString(`{"fields":{}}`))
+		req.SetPathValue("connectorId", "cov-none")
+		rr := httptest.NewRecorder()
+		h.Install(rr, withWorkspaceUser(req, userID, wsID, role))
+		var name string
+		if err := h.db.QueryRow(`SELECT name FROM workspace_mcp_servers`).Scan(&name); err != nil || (name == "cov-none") != (role == "ADMIN") {
+			t.Errorf("%s: %d, name %q, %v", role, rr.Code, name, err)
+		}
+	}
+}

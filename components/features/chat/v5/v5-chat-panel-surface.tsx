@@ -1,6 +1,7 @@
 "use client"
 
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react"
+import type { ChatAttachment } from "@/lib/crew-files/origins"
 import type { ChatTurn } from "@/hooks/use-chat"
 import type { WSReason } from "@/hooks/use-websocket"
 import { getModelLabel } from "@/lib/cli-adapters"
@@ -73,6 +74,8 @@ export interface V5ChatPanelSurfaceProps {
   onOpenAttachment?: (path: string) => void
   /** ChatPanel's openFilePreview, for files the agent produced. */
   onFileClick: (path: string) => void
+  /** Shows the chat's copy of a file the agent made in the right panel. */
+  onOpenDocument?: (att: ChatAttachment) => void
   renderEntityCards: (turn: ChatTurn) => ReactNode
   /** The chat's v5 card context (v5/cards/README.md). */
   cards?: V5CardContext
@@ -154,7 +157,7 @@ export function V5ChatPanelSurface(props: V5ChatPanelSurfaceProps) {
   const {
     agentId, agentSlug, agentName, agentMeta, sessionId, sessionKind, sessionTitle, onSessionRenamed, workspaceId, currentUserId, canChat,
     isPrivate, executionProfile, turns, turnKeys, isStreaming: runActive, stopping, historyLoading, virtual, pinNonce, lastUserTurnId,
-    connectionStatus, connectionReason, retryConnection, onCopy, onAnswerAgain, onEditLast, onContinue, runView, onOpenAttachment, onFileClick,
+    connectionStatus, connectionReason, retryConnection, onCopy, onAnswerAgain, onEditLast, onContinue, runView, onOpenAttachment, onFileClick, onOpenDocument,
     renderEntityCards, cards: chatCards, resolveAuthorName, resolveAskProvenance, sendAgain, suggestions, onPickSuggestion, suggestionsDisabled,
     onNewConversation, onCommands, onExport, rightPanel, modelRetry, contextReport, queue, onRunHeld, queueing = false, credentialWillAnswerAfter, credentialMessageKept = false, verifiedChatReadScope,
     recovery, hideComposer = false, unavailable, sharedRestrictedChat, threadFooter, aboveComposer, composer, overlays,
@@ -293,6 +296,7 @@ export function V5ChatPanelSurface(props: V5ChatPanelSurfaceProps) {
       stopping={stopping}
       onOpenAttachment={attachmentHandler}
       onFileClick={onFileClick}
+      onOpenDocument={onOpenDocument}
       resolveAuthorName={resolveAuthorName}
       resolveAskProvenance={resolveAskProvenance}
       sendAgain={sendAgain?.turnId === turn.id ? sendAgain : undefined}

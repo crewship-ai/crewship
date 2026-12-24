@@ -264,6 +264,7 @@ func TestGridCraftAdmitsOrdinaryHumanRunWithoutDocsIntent(t *testing.T) {
 		t.Run(scenario, func(t *testing.T) {
 			rig := pagesTransferSetupWithDB(t, gridcraftFullDB(t))
 			f := newArtifactPrincipalFixtureWithRig(t, rig)
+			agentModesDefaultOff(t, rig.db)
 			mustExec(t, rig.db, `UPDATE chats SET visibility='private' WHERE id=?`, f.a.ChatID)
 			receipt, err := chataudience.CaptureTrusted(t.Context(), rig.db, f.a.ChatID, f.a.HumanUserID, nil)
 			if err != nil || receipt == nil {
@@ -288,9 +289,23 @@ func TestGridCraftAdmitsOrdinaryHumanRunWithoutDocsIntent(t *testing.T) {
 			started := httptest.NewRecorder()
 			internal.CreateRun(started, httptest.NewRequest("POST", "/api/v1/internal/runs", bytes.NewReader(raw)))
 			wantCode(t, started, 201, "ordinary host run start")
-			var principals int
-			if err := rig.db.QueryRow(`SELECT count(*) FROM artifact_run_principals`).Scan(&principals); err != nil || principals != 0 {
-				t.Fatalf("ordinary run unexpectedly requires Docs binding: %d %v", principals, err)
+			// A person's message in their own private chat records them as its
+			// sender, so an agent can ask to add content to an App for them. The
+			// record approves nothing ('' in approval_expires_at) and belongs to no
+			// Docs, Slides or workbook request; a run without it stays without.
+			principals := func() (all, sender int) {
+				t.Helper()
+				if err := rig.db.QueryRow(`SELECT count(*),COALESCE(SUM(approval_expires_at='' AND slides_request_origin IS NULL AND human_user_id=?),0) FROM artifact_run_principals`, f.a.HumanUserID).Scan(&all, &sender); err != nil {
+					t.Fatal(err)
+				}
+				return all, sender
+			}
+			recorded := 1
+			if scenario == "no-human-receipt" || scenario == "message-author" {
+				recorded = 0
+			}
+			if all, sender := principals(); all != recorded || sender != recorded {
+				t.Fatalf("ordinary run has %d records, %d of its sender, want %d", all, sender, recorded)
 			}
 			wmSeedPage(t, rig.db, f.a.WorkspaceID, "ordinary-workbook", "ordinary-workbook", "Workbook", f.a.HumanUserID, "")
 			mustExec(t, rig.db, `UPDATE pages SET private_audience=1 WHERE id='ordinary-workbook'`)
@@ -322,23 +337,30 @@ func TestGridCraftAdmitsOrdinaryHumanRunWithoutDocsIntent(t *testing.T) {
 			case "stale-chat":
 				mustExec(t, rig.db, `UPDATE chats SET authority_revision=authority_revision+1 WHERE id=?`, f.a.ChatID)
 			}
+			token := internaltoken.DeriveAgentRunToken(internaltoken.DeriveAgentRunKey(f.pages.artifactMasterToken, f.a.WorkspaceID, f.a.CrewID), f.a.WorkspaceID, f.a.AgentID, f.a.RunID)
+			edit := func() *httptest.ResponseRecorder {
+				w := httptest.NewRecorder()
+				h.agent(w, documentDraftRequest(f, token, "POST", `{"action":"apply","artifact_id":"ordinary-workbook","mandate_id":"ordinary-cell","request":{"mutation_id":"ordinary-agent-edit","mandate_id":"ordinary-cell","base_rev":1,"generation":1,"command":{"kind":"cell.set","sheet":"Sheet1","cell":"B2","input":"42"}}}`))
+				return w
+			}
+			if w := edit(); w.Code < 400 || w.Code >= 500 {
+				t.Fatalf("the sender's record let the agent edit: %d %s", w.Code, w.Body)
+			}
 			grant := httptest.NewRecorder()
 			h.mandate(grant, human(fmt.Sprintf(`{"mandate_id":"ordinary-cell","run_id":%q,"base_rev":1,"generation":1,"targets":["Sheet1!B2"]}`, f.a.RunID)))
 			if scenario != "ordinary" {
 				wantCode(t, grant, 404, "invalid ordinary authority refused")
-				for _, table := range []string{"artifact_run_principals", "gridcraft_intents"} {
-					var n int
-					if err := rig.db.QueryRow("SELECT count(*) FROM " + table).Scan(&n); err != nil || n != 0 {
-						t.Fatalf("rejected admission persisted %s: %d %v", table, n, err)
-					}
+				var n int
+				if err := rig.db.QueryRow(`SELECT count(*) FROM gridcraft_intents`).Scan(&n); err != nil || n != 0 {
+					t.Fatalf("rejected admission persisted an intent: %d %v", n, err)
+				}
+				if all, sender := principals(); all != recorded || sender != recorded {
+					t.Fatalf("rejected admission approved the run: %d records, %d of its sender", all, sender)
 				}
 				return
 			}
 			wantCode(t, grant, 200, "explicit ordinary human mandate")
-			token := internaltoken.DeriveAgentRunToken(internaltoken.DeriveAgentRunKey(f.pages.artifactMasterToken, f.a.WorkspaceID, f.a.CrewID), f.a.WorkspaceID, f.a.AgentID, f.a.RunID)
-			applied := httptest.NewRecorder()
-			h.agent(applied, documentDraftRequest(f, token, "POST", `{"action":"apply","artifact_id":"ordinary-workbook","mandate_id":"ordinary-cell","request":{"mutation_id":"ordinary-agent-edit","mandate_id":"ordinary-cell","base_rev":1,"generation":1,"command":{"kind":"cell.set","sheet":"Sheet1","cell":"B2","input":"42"}}}`))
-			wantCode(t, applied, 200, "ordinary signed agent operation")
+			wantCode(t, edit(), 200, "ordinary signed agent operation")
 			var docsIntents int
 			if err := rig.db.QueryRow(`SELECT count(*) FROM document_creation_consents`).Scan(&docsIntents); err != nil || docsIntents != 0 {
 				t.Fatalf("workbook created Docs consent: %d %v", docsIntents, err)

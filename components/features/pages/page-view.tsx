@@ -273,10 +273,12 @@ export interface PageViewProps {
    * Defaults to false: a view that does not say so draws a plain tile.
    */
   mayEditAvatar?: boolean
+  /** Whether the viewer may change the content; an empty App then says how to fill it. */
+  mayEdit?: boolean
   /**
    * The artifact kind the layout resolved for this Page, from the detail read
    * or the list. A typed artifact opens in its own viewer; if it lands here
-   * anyway it says so and links there, never "declares no panels".
+   * anyway it says so and links there, never that it is empty.
    */
   artifactKind?: string
   /**
@@ -308,6 +310,7 @@ export function PageView({
   now,
   workspaceId,
   mayEditAvatar,
+  mayEdit,
   live = "offline",
   artifactKind,
   hosted = false,
@@ -414,6 +417,7 @@ export function PageView({
             now={now}
             workspaceId={workspaceId}
             mayEditAvatar={mayEditAvatar}
+            mayEdit={mayEdit}
             artifactKind={artifactKind ?? page?.artifactKind}
             hosted={hosted}
             silentProducers={silentProducers}
@@ -479,6 +483,7 @@ function PageBody({
   now,
   workspaceId,
   mayEditAvatar = false,
+  mayEdit = false,
   artifactKind,
   hosted = false,
   silentProducers,
@@ -568,8 +573,7 @@ function PageBody({
             {page.description && <p className="max-w-3xl text-lg text-pretty text-muted-foreground">{page.description}</p>}
             {silentProducers.length > 0 && <p className="mt-2 print:hidden"><SilentProducers producers={silentProducers} /></p>}
           </> : <p className="text-xs text-muted-foreground">
-            {panels.length} {panels.length === 1 ? "panel" : "panels"}
-            {page.description ? ` · ${page.description}` : ""}
+            {[panels.length > 0 && `${panels.length} ${panels.length === 1 ? "panel" : "panels"}`, page.description].filter(Boolean).join(" · ")}
           </p>}
         </div>
         {/* The Artifacts header says the page's state, once. */}
@@ -590,8 +594,8 @@ function PageBody({
       ) : panels.length === 0 ? (
         <EmptyState
           icon={CONCEPT_ICON.pages}
-          title="This page declares no panels"
-          description={`A page with no panel has nothing to render and nothing to push to. Add a panel to the spec and save it with crewship page update ${slug} --file page.yaml.`}
+          title={mayEdit ? "This App is empty" : "Nothing here yet"}
+          description={mayEdit ? "Ask an agent in chat to fill it, or start a new App from a template." : undefined}
         />
       ) : <PanelLookProvider value={hosted ? "page" : "card"}><PanelGrid
         panels={panels}

@@ -31,6 +31,9 @@ ROOT = Path(__file__).resolve().parents[1]
 RECIPE = ROOT / 'tools/craft-components'
 CANDIDATE = RECIPE / 'candidate'
 CANDIDATE_OUTPUT = ROOT / 'build/craft-candidate'
+# Applications being prepared: in neither the release nor the candidate recipe.
+PREVIEW = RECIPE / 'preview'
+PREVIEW_OUTPUT = ROOT / 'build/craft-preview'
 OUTPUT = ROOT / 'build/craft-components/dist'
 # The pins this recipe is expected to produce. A build that produces others
 # fails: the recipe changed without its pins, or the build is not
@@ -74,7 +77,7 @@ def load_recipe(directory=RECIPE):
         raise ValueError('a component fonts_commit must be a full commit id')
     seen = set()
     for c in recipe['components']:
-        if c['application'] not in APPLICATIONS or c['application'] in seen:
+        if c['application'] not in known_applications(directory) or c['application'] in seen:
             raise ValueError('unknown or repeated application')
         seen.add(c['application'])
         if not HEX40.fullmatch(c['commit']) or not HEX64.fullmatch(c['patch_sha256']):
@@ -87,9 +90,18 @@ def load_recipe(directory=RECIPE):
 
 # The bundled applications (internal/craftapps/registry.go). A file application keeps its own
 # native file as each version and is hosted through crewship-host.js (FILE_APPLICATIONS).
-FILE_APPLICATIONS = ('pdfcraft', 'cadcraft', 'figcraft')
-APPLICATIONS = ('wordcraft', 'gridcraft') + FILE_APPLICATIONS
+APPLICATIONS = ('wordcraft', 'gridcraft', 'pdfcraft', 'cadcraft', 'figcraft')
+PREVIEW_APPLICATIONS = ('deckcraft',)
+FILE_APPLICATIONS = ('pdfcraft', 'cadcraft', 'figcraft') + PREVIEW_APPLICATIONS
 HOST_BRIDGE = RECIPE / 'crewship-host.js'
+# A second script for an application whose document can be presented as a slide show. It is its own
+# file, so the bundles of the other applications stay as they are.
+SHOW_BRIDGES = {'deckcraft': PREVIEW / 'deckcraft-show.js'}
+
+
+def known_applications(directory):
+    """The applications a recipe may name; a preview never enters the release or the candidate."""
+    return PREVIEW_APPLICATIONS if directory == PREVIEW else APPLICATIONS
 
 
 def document_format(c):
@@ -275,6 +287,10 @@ def build_editor(c, source, fonts, cargo, env, target_dir, bindgen, binaryen, te
         html, workers = re.subn(r'[ \t]*(<!--[^\n]*-->\n[ \t]*)?<link data-trunk rel="rust"[^\n]*data-type="worker"[^\n]*\n', '', html)
         bridge = f'<script defer src="./crewship-host.js" data-app="{app}"></script>'
         shutil.copyfile(HOST_BRIDGE, out / 'crewship-host.js')
+        if app in SHOW_BRIDGES:
+            # First: in a view-only editor crewship-host.js stops the keys that turn slides.
+            bridge = f'<script defer src="./{SHOW_BRIDGES[app].name}"></script>' + bridge
+            shutil.copyfile(SHOW_BRIDGES[app], out / SHOW_BRIDGES[app].name)
     else:
         bridge = ''
     icon = f'{app}.ico'
@@ -413,30 +429,19 @@ def license_allowed(expression):
         return False
 
 
-WORD_JPEG_LICENSE = {
+JPEG_071_LICENSE = {
     'name': 'jpeg-encoder',
     'version': '0.7.1',
     'license': '(MIT OR Apache-2.0) AND IJG',
 }
-WORD_JPEG_LOCK_PIN = {
-    'name': WORD_JPEG_LICENSE['name'],
-    'version': WORD_JPEG_LICENSE['version'],
+JPEG_071_LOCK_PIN = {
+    'name': JPEG_071_LICENSE['name'],
+    'version': JPEG_071_LICENSE['version'],
     'source': 'registry+https://github.com/rust-lang/crates.io-index',
     'checksum': 'a0370574b86f7eca156b9f298392b5e69a23f8c86f3f865add60bbc2e79467a6',
 }
 
 
-CAD_JPEG_LICENSE = {
-    'name': 'jpeg-encoder',
-    'version': '0.6.1',
-    'license': '(MIT OR Apache-2.0) AND IJG',
-}
-CAD_JPEG_LOCK_PIN = {
-    'name': CAD_JPEG_LICENSE['name'],
-    'version': CAD_JPEG_LICENSE['version'],
-    'source': 'registry+https://github.com/rust-lang/crates.io-index',
-    'checksum': 'b454d911ac55068f53495488d8ccd0646eaa540c033a28ee15b07838afafb01f',
-}
 REGISTRY = 'registry+https://github.com/rust-lang/crates.io-index'
 
 
@@ -453,10 +458,10 @@ def _exception(application, name, version, license, checksum, folder, files):
 #    copyleft; the package carries the license and where its source is.
 #    Approved by the owner on 10 Dec 2026 for exactly these pinned versions.
 LICENSE_EXCEPTIONS = [
-    ('wordcraft', WORD_JPEG_LICENSE, WORD_JPEG_LOCK_PIN, 'jpeg-encoder-0.7.1',
+    ('wordcraft', JPEG_071_LICENSE, JPEG_071_LOCK_PIN, 'jpeg-encoder-0.7.1',
      ('ATTRIBUTION.md', 'LICENSE-IJG', 'LICENSE-MIT')),
-    ('cadcraft', CAD_JPEG_LICENSE, CAD_JPEG_LOCK_PIN, 'jpeg-encoder-0.6.1',
-     ('ATTRIBUTION.md', 'IJG-NOTICE.txt', 'SIMD-NOTICE.txt', 'LICENSE-MIT', 'LICENSE-APACHE', 'SOURCE.json')),
+    ('cadcraft', JPEG_071_LICENSE, JPEG_071_LOCK_PIN, 'jpeg-encoder-0.7.1',
+     ('ATTRIBUTION.md', 'LICENSE-IJG', 'LICENSE-MIT')),
     _exception('figcraft', 'jpeg-encoder', '0.7.1', '(MIT OR Apache-2.0) AND IJG',
                'a0370574b86f7eca156b9f298392b5e69a23f8c86f3f865add60bbc2e79467a6',
                'figcraft-jpeg-encoder-0.7.1', ('ATTRIBUTION.md', 'LICENSE-IJG', 'LICENSE-MIT')),
@@ -466,14 +471,6 @@ LICENSE_EXCEPTIONS = [
     _exception('figcraft', 'imbl-sized-chunks', '0.2.0', 'MPL-2.0+',
                '2a0813be332553f857953298749fa19549e8b61b80589757c29b4e2a804fa9c6',
                'imbl-sized-chunks-0.2.0', ('LICENCE.md', 'SOURCE.md')),
-]
-
-
-# The candidate has its own CadCraft and PdfCraft dependency pins. Do not
-# broaden the release exceptions when qualifying a replacement package.
-CANDIDATE_LICENSES = [
-    ('cadcraft', WORD_JPEG_LICENSE, WORD_JPEG_LOCK_PIN, 'jpeg-encoder-0.7.1',
-     ('ATTRIBUTION.md', 'LICENSE-IJG', 'LICENSE-MIT')),
     _exception('pdfcraft', 'jpeg-encoder', '0.6.1', '(MIT OR Apache-2.0) AND IJG',
                'b454d911ac55068f53495488d8ccd0646eaa540c033a28ee15b07838afafb01f', 'pdfcraft-jpeg-encoder-0.6.1',
                ('ATTRIBUTION.md', 'IJG-NOTICE.txt', 'SIMD-NOTICE.txt', 'LICENSE-MIT', 'LICENSE-APACHE', 'SOURCE.json')),
@@ -484,11 +481,69 @@ CANDIDATE_LICENSES = [
     _exception('pdfcraft', 'webpki-roots', '1.0.11', 'CDLA-Permissive-2.0',
                'f5f280bbb2b287bc8e7de7e3852945a0ff50d1bbcb5ed42b6c7a568c546df171',
                'pdfcraft-webpki-roots-1.0.11', ('LICENSE', 'SOURCE.md')),
-] + [entry for entry in LICENSE_EXCEPTIONS if entry[0] not in ('cadcraft', 'pdfcraft')]
+]
+
+
+# The candidate recipe equals the release now. A candidate crate that the release
+# does not carry gets its exception here, not in the list above.
+CANDIDATE_LICENSES = LICENSE_EXCEPTIONS
+
+
+# DeckCraft reads the sound of a presentation with Symphonia (MPL-2.0, unmodified,
+# file-level copyleft). The package carries the license and where the source of
+# every crate is. Approved by the owner on 23 Dec 2026 for DeckCraft's MPL-2.0
+# crates, so for exactly these pinned versions and no other license.
+# colored and option-ext are in Cargo.lock too; they reach the package, and their
+# notices with them, only when a WebAssembly target really links them.
+DECK_SYMPHONIA = {
+    'symphonia':
+        '5773a4c030a19d9bfaa090f49746ff35c75dfddfa700df7a5939d5e076a57039',
+    'symphonia-bundle-flac':
+        'c91565e180aea25d9b80a910c546802526ffd0072d0b8974e3ebe59b686c9976',
+    'symphonia-bundle-mp3':
+        '4872dd6bb56bf5eac799e3e957aa1981086c3e613b27e0ac23b176054f7c57ed',
+    'symphonia-codec-aac':
+        '4c263845aa86881416849c1729a54c7f55164f8b96111dba59de46849e73a790',
+    'symphonia-codec-adpcm':
+        '2dddc50e2bbea4cfe027441eece77c46b9f319748605ab8f3443350129ddd07f',
+    'symphonia-codec-alac':
+        '8413fa754942ac16a73634c9dfd1500ed5c61430956b33728567f667fdd393ab',
+    'symphonia-codec-pcm':
+        '4e89d716c01541ad3ebe7c91ce4c8d38a7cf266a3f7b2f090b108fb0cb031d95',
+    'symphonia-codec-vorbis':
+        'f025837c309cd69ffef572750b4a2257b59552c5399a5e49707cc5b1b85d1c73',
+    'symphonia-core':
+        'ea00cc4f79b7f6bb7ff87eddc065a1066f3a43fe1875979056672c9ef948c2af',
+    'symphonia-format-caf':
+        'b8faf379316b6b6e6bbc274d00e7a592e0d63ff1a7e182ce8ba25e24edd3d096',
+    'symphonia-format-isomp4':
+        '243739585d11f81daf8dac8d9f3d18cc7898f6c09a259675fc364b382c30e0a5',
+    'symphonia-format-mkv':
+        '122d786d2c43a49beb6f397551b4a050d8229eaa54c7ddf9ee4b98899b8742d0',
+    'symphonia-format-ogg':
+        '2b4955c67c1ed3aa8ae8428d04ca8397fbef6a19b2b051e73b5da8b1435639cb',
+    'symphonia-format-riff':
+        'c2d7c3df0e7d94efb68401d81906eae73c02b40d5ec1a141962c592d0f11a96f',
+    'symphonia-metadata':
+        '36306ff42b9ffe6e5afc99d49e121e0bd62fe79b9db7b9681d48e29fa19e6b16',
+    'symphonia-utils-xiph':
+        'ee27c85ab799a338446b68eec77abf42e1a6f1bb490656e121c6e27bfbab9f16',
+}
+PREVIEW_LICENSES = [
+    _exception('deckcraft', name, '0.5.5', 'MPL-2.0', checksum, 'symphonia-0.5.5', ('LICENSE', 'SOURCE.md'))
+    for name, checksum in DECK_SYMPHONIA.items()
+] + [
+    _exception('deckcraft', 'colored', '2.2.0', 'MPL-2.0',
+               '117725a109d387c937a1533ce01b450cbde6b88abceea8473c4d7a85853cda3c',
+               'colored-2.2.0', ('LICENSE', 'SOURCE.md')),
+    _exception('deckcraft', 'option-ext', '0.2.0', 'MPL-2.0',
+               '04744f49eae99ab78e0d5c0b603ab218f515ea8cfe5a456d7629ad883a3b6e7d',
+               'option-ext-0.2.0', ('LICENSE.txt', 'SOURCE.md')),
+]
 
 
 def check_licenses(crates, application=None, lock_path=None, directory=RECIPE):
-    exceptions = CANDIDATE_LICENSES if directory == CANDIDATE else LICENSE_EXCEPTIONS
+    exceptions = {CANDIDATE: CANDIDATE_LICENSES, PREVIEW: PREVIEW_LICENSES}.get(directory, LICENSE_EXCEPTIONS)
     notices = {}
     refused = []
     packages = None
@@ -575,10 +630,10 @@ def write_package(stage, component, toolchain, out):
     return manifest
 
 
-def write_catalog(out, recipe, manifests):
+def write_catalog(out, recipe, manifests, known=APPLICATIONS):
     """Derive both catalogs from the same package manifest bytes before checking expected pins."""
     recipes = {c['application']: c for c in recipe['components']}
-    if not recipes or len(recipes) != len(recipe['components']) or not recipes.keys() <= set(APPLICATIONS):
+    if not recipes or len(recipes) != len(recipe['components']) or not recipes.keys() <= set(known):
         raise ValueError('qualification requires unique recipes for known Craft applications')
     entries = {}
     for raw in manifests:
@@ -647,7 +702,7 @@ def build_packages(rust_bin, keep, build_dir, out, recipe, directory):
                 or tomllib.loads((source / 'apps' / c['cli_package'] / 'Cargo.toml').read_text())['package']['version']
             # CadCraft's workspace metadata includes native TLS roots. Like
             # WordCraft, inventory both actual WASM builds and verify their roots.
-            artifacts = {} if app == 'wordcraft' or (directory == CANDIDATE and app == 'cadcraft') else None
+            artifacts = {} if app in ('wordcraft', 'cadcraft') else None
             engine = add_file(stage, f'{app}/engine.wasm', build_engine(c, source, fonts, cargo, component_env, target_dir, artifacts))
             editor_dir, editor_digest = build_editor(c, source, fonts, cargo, component_env, target_dir, bindgen, binaryen, temp,
                                                      rustc_version, config['tools']['wasm-bindgen']['version'], artifacts)
@@ -674,7 +729,7 @@ def build_packages(rust_bin, keep, build_dir, out, recipe, directory):
         if out.exists():
             shutil.rmtree(out)
         manifests = [write_package(stage, c, toolchain, out) for c in components]
-        catalog = write_catalog(out, recipe, manifests)
+        catalog = write_catalog(out, recipe, manifests, known_applications(directory))
         if keep:
             shutil.copytree(temp, Path(keep), dirs_exist_ok=False)
     print('Craft packages written to ' + str(out))
@@ -697,6 +752,14 @@ def build_candidate(rust_bin, app):
     # Preserve the release build root so remapped source paths stay identical.
     build_packages(rust_bin, None, None, CANDIDATE_OUTPUT / app,
                    dict(recipe, components=selected), CANDIDATE)
+
+
+def build_preview(rust_bin, app):
+    recipe = load_recipe(PREVIEW)
+    selected = [c for c in recipe['components'] if c['application'] == app]
+    if len(selected) != 1:
+        raise ValueError('unknown preview application')
+    build_packages(rust_bin, None, None, PREVIEW_OUTPUT / app, dict(recipe, components=selected), PREVIEW)
 
 
 def package_manifests(directory, recipe, metadata=()):
@@ -754,6 +817,7 @@ if __name__ == '__main__':
     parser.add_argument('--update-catalog', action='store_true', help='write the produced pins to ' + str(EXPECTED.relative_to(ROOT)))
     candidates = parser.add_mutually_exclusive_group()
     candidates.add_argument('--candidate-app', choices=APPLICATIONS)
+    candidates.add_argument('--preview-app', choices=PREVIEW_APPLICATIONS)
     candidates.add_argument('--assemble-candidate', action='store_true')
     candidates.add_argument('--verify-packages', type=Path, help='verify both catalogs and all package manifests before installation')
     args = parser.parse_args()
@@ -764,11 +828,13 @@ if __name__ == '__main__':
         raise SystemExit(0)
     if not args.assemble_candidate and not args.rust_bin:
         parser.error('--rust-bin is required to build packages')
-    if args.candidate_app or args.assemble_candidate:
+    if args.candidate_app or args.assemble_candidate or args.preview_app:
         if args.update_catalog or args.out or args.keep or args.build_dir:
-            parser.error('candidate packages use a separate fixed output directory')
+            parser.error('candidate and preview packages use a separate fixed output directory')
         if args.assemble_candidate:
             print(assemble_candidate(CANDIDATE_OUTPUT / 'dist').strip())
+        elif args.preview_app:
+            build_preview(args.rust_bin, args.preview_app)
         else:
             build_candidate(args.rust_bin, args.candidate_app)
     else:

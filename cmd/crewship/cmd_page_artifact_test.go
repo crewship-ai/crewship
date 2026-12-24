@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"maps"
 	"net/http"
 	"strings"
 	"testing"
@@ -135,5 +136,39 @@ func TestPageArtifactPublishRequiresPositiveBaseBeforeNetwork(t *testing.T) {
 	}
 	if len(stub.CallsFor("POST", "/api/v1/pages/demo/artifact/versions")) != 0 {
 		t.Fatal("zero base reached server")
+	}
+}
+
+func TestPageArtifactCreateFromATemplate(t *testing.T) {
+	stub := pageStub(t)
+	route := "/api/v1/pages/artifacts"
+	stub.OnPost(route, func(_ *http.Request, raw []byte) (int, []byte, string) {
+		var body map[string]any
+		if err := json.Unmarshal(raw, &body); err != nil {
+			t.Error(err)
+		}
+		want := map[string]any{"slug": "novak", "name": "Novák", "template": "garden", "language": "cs", "time_zone": "Europe/Prague"}
+		if !maps.Equal(body, want) {
+			t.Errorf("sent %v", body)
+		}
+		return 201, []byte(`{"page_id":"p","slug":"novak","version":1,"url":"/artifacts/p"}`), "application/json"
+	})
+	run := func(args ...string) error {
+		cmd := newPageArtifactCommand()
+		cmd.PersistentPreRun = rootCmd.PersistentPreRun
+		cmd.SetOut(&bytes.Buffer{})
+		cmd.SetArgs(append([]string{"create", "novak", "--name", "Novák"}, args...))
+		return cmd.Execute()
+	}
+	if err := run("--template", "garden", "--language", "cs", "--time-zone", "Europe/Prague"); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{{"--template", "garden", "--file", "-"}, {"--language", "cs"}, {"--time-zone", "UTC"}, {}} {
+		if err := run(args...); err == nil {
+			t.Errorf("accepted %v", args)
+		}
+	}
+	if n := len(stub.CallsFor("POST", route)); n != 1 {
+		t.Errorf("%d requests", n)
 	}
 }

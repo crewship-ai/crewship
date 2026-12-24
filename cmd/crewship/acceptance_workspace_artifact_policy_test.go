@@ -128,7 +128,7 @@ func TestAcceptance_WorkspaceArtifactPolicy(t *testing.T) {
 	}
 	// #5317 PR2: limits travel through the same command; omitted ones keep
 	// their value, out-of-range ones are refused before anything is saved.
-	if policy.Limits.ChatRunCreate != 3 || policy.Limits.RunRead != 50 || policy.Limits.CrewHourlyPage != 20 {
+	if policy.Limits.ChatRunCreate != 25 || policy.Limits.RunRead != 50 || policy.Limits.CrewHourlyPage != 20 {
 		t.Fatalf("default limits %+v", policy.Limits)
 	}
 	if output, err := run("set", "--base-version", "3", "--enabled=true", "--crew-id", "policy-crew", "--chat-run-create-limit", "5", "--crew-hourly-page-limit", "7"); err != nil {

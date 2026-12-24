@@ -1,0 +1,53 @@
+{
+  "base_version": 1,
+  "documents": [
+    {
+      "id": "r01",
+      "ifVersion": 0,
+      "value": {
+        "order": 1,
+        "name": "Desk lamp",
+        "sold": 6,
+        "price": 89,
+        "stock": 34,
+        "days": 5
+      }
+    },
+    {
+      "id": "r02",
+      "ifVersion": 0,
+      "value": {
+        "order": 2,
+        "name": "Wall hook",
+        "sold": 41,
+        "price": 12,
+        "stock": 410,
+        "days": 10
+      }
+    },
+    {
+      "id": "r03",
+      "ifVersion": 0,
+      "value": {
+        "order": 3,
+        "name": "Oak shelf",
+        "sold": 9,
+        "price": 64,
+        "stock": 98,
+        "days": 10
+      }
+    },
+    {
+      "id": "r04",
+      "ifVersion": 0,
+      "value": {
+        "order": 4,
+        "name": "Linen cushion",
+        "sold": 22,
+        "price": 29,
+        "stock": 264,
+        "days": 12
+      }
+    }
+  ]
+}

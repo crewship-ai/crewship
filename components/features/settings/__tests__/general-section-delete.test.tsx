@@ -6,6 +6,7 @@ import { GeneralSection } from "../sections/general-section"
 // sends { confirm_slug } in the DELETE body (the server re-validates it).
 
 const apiFetch = vi.fn()
+vi.mock("@/components/features/settings/sections/client-links-card", () => ({ ClientLinksCard: () => null, PublicLinksCard: () => null }))
 vi.mock("@/lib/api-fetch", () => ({ apiFetch: (...a: unknown[]) => apiFetch(...a) }))
 
 const toastError = vi.fn()

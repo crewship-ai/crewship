@@ -16,7 +16,7 @@ const okJSON = (body: unknown) => ({ ok: true, status: 200, json: async () => bo
 const signedOut = () => ({ ok: false, status: 401, json: async () => ({}) }) as unknown as Response
 const user = (id: string) => okJSON({ user: { id, name: id, email: `${id}@b` }, expires: "2099-01-01" })
 const realPolicy = { ...sessionRetryPolicy }
-let mockFetch: ReturnType<typeof vi.fn>
+let mockFetch: ReturnType<typeof vi.fn<(...args: unknown[]) => unknown>>
 let mounts = 0
 let auth!: ReturnType<typeof useAuth>
 
@@ -34,7 +34,7 @@ class FakeBroadcastChannel {
   constructor(readonly name: string) { FakeBroadcastChannel.instances.push(this) }
 }
 
-beforeEach(() => { mounts = 0; mockFetch = vi.fn(); vi.stubGlobal("fetch", mockFetch); sessionRetryPolicy.baseMs = 1; sessionRetryPolicy.capMs = 2 })
+beforeEach(() => { mounts = 0; mockFetch = vi.fn<(...args: unknown[]) => unknown>(); vi.stubGlobal("fetch", (...args: unknown[]) => String(args[0]).endsWith("/api/auth/token/refresh") ? Promise.resolve(signedOut()) : mockFetch(...args)); sessionRetryPolicy.baseMs = 1; sessionRetryPolicy.capMs = 2 })
 afterEach(() => { vi.unstubAllGlobals(); Object.assign(sessionRetryPolicy, realPolicy) })
 
 it.each([

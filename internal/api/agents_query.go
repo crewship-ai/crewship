@@ -318,6 +318,12 @@ func (h *AgentHandler) Get(w http.ResponseWriter, r *http.Request) {
 	if a.LLMProvider != nil {
 		llmProvider = *a.LLMProvider
 	}
+	if a.ScheduleCron != nil && *a.ScheduleCron != "" {
+		a.ScheduleArtifactAccess, a.ScheduleStoppedReason = h.vouchedArtifactAccess(r, workspaceID, a.ID, readAgentScheduleAuthor)
+	}
+	if secretSet {
+		a.WebhookArtifactAccess, a.WebhookStoppedReason = h.vouchedArtifactAccess(r, workspaceID, a.ID, readWebhookKeyIssuer)
+	}
 	a.PaysWith = loadAgentPaysWith(r.Context(), h.db, h.logger, a.ID, a.CLIAdapter, llmProvider)
 	// Readiness is an advisory summary next to the agent, not the agent
 	// itself: a failure to compute it omits the field (the dedicated

@@ -411,8 +411,9 @@ func TestIntegrationCov_Plan_CreateExec_CrewScope(t *testing.T) {
 	doc.Spec.Scope = integrationScopeCrew
 	doc.Spec.CrewSlug = "eng"
 	c := newCovClient(map[string]covRoute{
-		"GET /api/v1/crews":                  {body: `[{"id":"c1","slug":"eng"}]`},
-		"POST /api/v1/crews/c1/integrations": {err: errors.New("down")},
+		"GET /api/v1/crews":                       {body: `[{"id":"c1","slug":"eng"}]`},
+		"GET /api/v1/agents?limit=500&crew_id=c1": {body: `[]`},
+		"POST /api/v1/crews/c1/integrations":      {err: errors.New("down")},
 	})
 	items, err := doc.Plan(context.Background(), c, nil)
 	if err != nil || len(items) != 1 {
@@ -476,7 +477,7 @@ func TestIntegrationCov_CreateBody_AllFields(t *testing.T) {
 			Command:    "npx",
 			Args:       []string{"-y", "@mcp/x"},
 			Env:        map[string]string{"NODE_ENV": "production"},
-			EnvMapping: map[string]string{"TOKEN": "GH_TOKEN", "NODE_ENV": "ignored-loses-to-env"},
+			EnvMapping: map[string]string{"TOKEN": "GH_TOKEN", "NODE_ENV": "LOSES_TO_ENV"},
 			Icon:       "wrench",
 			Enabled:    &enabled,
 		},
@@ -495,7 +496,7 @@ func TestIntegrationCov_CreateBody_AllFields(t *testing.T) {
 		t.Fatalf("args_json = %v", body["args_json"])
 	}
 	envJSON, _ := body["env_json"].(string)
-	if !strings.Contains(envJSON, `"NODE_ENV":"production"`) || !strings.Contains(envJSON, `"TOKEN":"GH_TOKEN"`) {
+	if !strings.Contains(envJSON, `"NODE_ENV":"production"`) || !strings.Contains(envJSON, `"TOKEN":"${GH_TOKEN}"`) {
 		t.Fatalf("env_json = %q (env literal must win on collision)", envJSON)
 	}
 	if body["icon"] != "wrench" || body["enabled"] != false {
@@ -556,7 +557,7 @@ func TestIntegrationCov_UpdatePatch_AllFields(t *testing.T) {
 			Icon:        &icon,
 			Enabled:     true,
 		}
-		patch, err := doc.updatePatch(remote)
+		patch, _, err := doc.updatePatch(remote)
 		if err != nil {
 			t.Fatalf("updatePatch: %v", err)
 		}
@@ -594,7 +595,7 @@ func TestIntegrationCov_UpdatePatch_AllFields(t *testing.T) {
 			Endpoint:    &endpoint,
 			Enabled:     true,
 		}
-		patch, err := doc.updatePatch(remote)
+		patch, _, err := doc.updatePatch(remote)
 		if err != nil {
 			t.Fatalf("updatePatch: %v", err)
 		}
@@ -624,7 +625,7 @@ func TestIntegrationCov_UpdatePatch_AllFields(t *testing.T) {
 			Icon:        &icon,
 			Enabled:     true,
 		}
-		patch, err := doc.updatePatch(remote)
+		patch, _, err := doc.updatePatch(remote)
 		if err != nil {
 			t.Fatalf("updatePatch: %v", err)
 		}

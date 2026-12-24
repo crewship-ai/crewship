@@ -1,0 +1,1 @@
+- **Time zones work in the official image.** The server and the CLI bring their own zone data, so a schedule or a backup plan in a zone such as Europe/Prague is no longer refused or run in UTC.

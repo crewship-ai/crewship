@@ -37,7 +37,7 @@ func TestFallbackPreparesTheEngineRunUses(t *testing.T) {
 	if primary.prepared != 1 || secondary.prepared != 0 {
 		t.Fatalf("worker available: primary %d, secondary %d", primary.prepared, secondary.prepared)
 	}
-	d, err := NewDegraded(secondary, "no worker", nil)
+	d, err := NewDegraded(secondary, "no worker", nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

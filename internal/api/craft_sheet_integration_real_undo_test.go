@@ -348,3 +348,14 @@ func TestSheetITCalcChainClearWithTheRealEngine(t *testing.T) {
 		})
 	}
 }
+
+// engineTestDigest is the SHA-256 of the engine under test.
+func engineTestDigest(t *testing.T) string {
+	t.Helper()
+	module, err := os.ReadFile(os.Getenv("GRIDCRAFT_ENGINE_WASM"))
+	if err != nil {
+		t.Fatalf("real GridCraft module at GRIDCRAFT_ENGINE_WASM: %v", err)
+	}
+	sum := sha256.Sum256(module)
+	return hex.EncodeToString(sum[:])
+}

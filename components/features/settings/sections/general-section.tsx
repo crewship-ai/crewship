@@ -20,6 +20,7 @@ import { SettingsCard, SettingsCounts, SettingsRow, SettingsDangerCard, settings
 import { PagesAppearanceCard } from "./pages-appearance-card"
 import { WorkspaceLogoRow } from "./workspace-logo-row"
 import { cn } from "@/lib/utils"
+import { ClientLinksCard, PublicLinksCard } from "@/components/features/settings/sections/client-links-card"
 import { PrivilegedCredentialsCard } from "@/components/features/settings/sections/privileged-credentials-card"
 import { reportBackfill } from "@/components/features/crews/avatar-backfill-button"
 import { backfillAgentAvatars } from "@/lib/agent-avatar-persist"
@@ -283,6 +284,8 @@ export function GeneralSection({
           above the danger zone because it is the other switch on this page
           that changes what the whole workspace is allowed to do. */}
       <PrivilegedCredentialsCard workspaceId={workspaceId} />
+      <ClientLinksCard key={`client-links:${workspaceId}`} workspaceId={workspaceId} />
+      <PublicLinksCard key={`public-links:${workspaceId}`} workspaceId={workspaceId} />
 
       {/* ── Danger Zone ── */}
       {isOwner(role) && (

@@ -393,6 +393,8 @@ var backupRestoreCmd = &cobra.Command{
 			RevokedRowsKept      map[string]int `json:"revoked_rows_kept" yaml:"revoked_rows_kept"`
 			EnvironmentRebuilds  []string       `json:"environment_rebuilds" yaml:"environment_rebuilds"`
 			MigrationReplays     []int          `json:"migration_replays" yaml:"migration_replays"`
+			// Short addresses of artifacts that stayed where they are.
+			AddressesKeptOut []string `json:"addresses_kept_out" yaml:"addresses_kept_out"`
 			// ok | partial | failed, as the server classified it, and the
 			// restore_reports row it was recorded as. Empty from a server
 			// older than the classification.
@@ -641,6 +643,7 @@ var backupRestoreCmd = &cobra.Command{
 			RevokedRowsKept:      out.RevokedRowsKept,
 			EnvironmentRebuilds:  out.EnvironmentRebuilds,
 			MigrationReplays:     out.MigrationReplays,
+			AddressesKeptOut:     out.AddressesKeptOut,
 		}, dryRun)
 		if out.Result != "" {
 			line := "Result: " + out.Result
@@ -711,6 +714,7 @@ type restoreRepairs struct {
 	RevokedRowsKept      map[string]int
 	EnvironmentRebuilds  []string
 	MigrationReplays     []int
+	AddressesKeptOut     []string
 }
 
 // printRestoreIdentityAndRepairs prints restoreRepairs in the human form.
@@ -750,6 +754,14 @@ func printRestoreIdentityAndRepairs(r restoreRepairs, dryRun bool) {
 		}
 		cli.PrintSuccess(fmt.Sprintf("The bundle predates %d database migration(s) this instance has run; they %s to the restored rows: %s.",
 			len(r.MigrationReplays), verb, joinInts(r.MigrationReplays)))
+	}
+	if len(r.AddressesKeptOut) > 0 {
+		verb := "were not restored"
+		if dryRun {
+			verb = "would not be restored"
+		}
+		cli.PrintWarning(fmt.Sprintf("%d short address(es) of artifacts %s, because an address belongs to one workspace of an instance: %s. Choose new ones where they are needed.",
+			len(r.AddressesKeptOut), verb, strings.Join(r.AddressesKeptOut, ", ")))
 	}
 }
 

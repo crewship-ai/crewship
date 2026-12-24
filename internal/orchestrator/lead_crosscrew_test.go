@@ -3,6 +3,8 @@ package orchestrator
 import (
 	"strings"
 	"testing"
+
+	"github.com/crewship-ai/crewship/internal/untrusted"
 )
 
 // A lead that is linked to another crew still could not use the link: the
@@ -21,8 +23,7 @@ func TestBuildLeadContext_NamesTheCrewsThisLeadCanReach(t *testing.T) {
 				{Slug: "morgan", RoleTitle: "SRE / Ops Lead", IsLead: true},
 				{Slug: "riley", RoleTitle: "Platform Engineer"},
 			},
-		}},
-	)
+		}}, untrusted.New())
 
 	for _, want := range []string{"ops", "morgan", "SRE / Ops Lead", "riley"} {
 		if !strings.Contains(out, want) {
@@ -36,7 +37,7 @@ func TestBuildLeadContext_NamesTheCrewsThisLeadCanReach(t *testing.T) {
 }
 
 func TestBuildLeadContext_NoConnectedCrews_SaysNothingAboutThem(t *testing.T) {
-	out := BuildLeadContext([]CrewMember{{Name: "Sam", Slug: "sam"}}, nil)
+	out := BuildLeadContext([]CrewMember{{Name: "Sam", Slug: "sam"}}, nil, untrusted.New())
 	if strings.Contains(strings.ToLower(out), "crews you can reach") {
 		t.Errorf("unlinked lead was told about cross-crew reach:\n%s", out)
 	}
@@ -52,8 +53,7 @@ func TestBuildLeadContext_NoConnectedCrews_SaysNothingAboutThem(t *testing.T) {
 func TestBuildLeadContext_InboundOnlyLink_IsNotListedAsReachable(t *testing.T) {
 	out := BuildLeadContext(
 		[]CrewMember{{Name: "Sam", Slug: "sam"}},
-		[]ConnectedCrew{{Name: "Quality", Slug: "quality", Direction: "inbound"}},
-	)
+		[]ConnectedCrew{{Name: "Quality", Slug: "quality", Direction: "inbound"}}, untrusted.New())
 	// Match the roster line, not the bare word: the static cheat-sheet
 	// already says "self-assessed quality".
 	if strings.Contains(out, "crew slug: quality") {
@@ -67,7 +67,7 @@ func TestBuildLeadContext_NoMembersButLinked_StillRendersTheReach(t *testing.T) 
 	out := BuildLeadContext(nil, []ConnectedCrew{{
 		Name: "Ops", Slug: "ops", Direction: "unidirectional",
 		Agents: []ConnectedAgent{{Slug: "morgan", RoleTitle: "Ops Lead", IsLead: true}},
-	}})
+	}}, untrusted.New())
 	if !strings.Contains(out, "morgan") {
 		t.Errorf("solo lead lost its only reachable target:\n%s", out)
 	}

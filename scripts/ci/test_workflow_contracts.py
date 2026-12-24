@@ -733,6 +733,11 @@ class WorkflowContracts(unittest.TestCase):
         self.assertIn('platform: ${{ matrix.platform }}\n', caller)
         script = (ROOT / 'scripts/ci/smoke-customer-image.sh').read_text()
         self.assertIn('compose=(docker compose -f "$root/docker/docker-compose.prod.yml")\n', script)
+        # The App is opened in a browser on x86_64, so the browser is installed there first.
+        browser = image.index('uses: ./.github/actions/setup-playwright-browser\n        if: env.PLATFORM == \'linux/amd64\'\n')
+        self.assertGreater(browser, image.index('uses: ./.github/actions/setup-node-pnpm\n        if: env.PLATFORM == \'linux/amd64\'\n'))
+        self.assertGreater(image.index(name), browser)
+        self.assertIn('if [[ $(uname -m) == x86_64 ]]; then\n  CUSTOMER_IMAGE_PASSWORD=$password node "$here/customer-image/app.mjs"', script)
 
     def test_image_build_is_native_and_cross_compiles(self):
         dockerfile = (ROOT / 'Dockerfile').read_text()

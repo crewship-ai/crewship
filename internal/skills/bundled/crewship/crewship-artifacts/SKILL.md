@@ -1,7 +1,7 @@
 ---
 name: crewship-artifacts
 display_name: Crewship Artifacts
-version: 1.1.0
+version: 1.2.0
 category: CODING
 license: Apache-2.0
 runtime: INSTRUCTIONS
@@ -146,6 +146,14 @@ most 256 KiB; a batch has at most 50 writes and 1 MiB; a collection has at most
 wire budget and 16 MiB expanded text budget, plus 100,000 estimated elements;
 valid storage can exceed preview capacity and must show a refusal, not partial
 data. Unsafe integer values are unavailable in the browser, never rounded.
+
+Rows in an App or a Dashboard are a snapshot: they change only when a person
+asks you to write them, and no routine can. When the request is for live
+numbers, a status board or a regular report, say in your first answer, before
+you build anything, that an App would show numbers from one moment. Offer the
+ready way instead: a Page whose panels a routine refreshes on a schedule with
+the `page.write` step (see Routine Author). Build the App when the person
+still wants it, and show in it the time its numbers are from.
 
 Data-only writes do not publish a new code version, answer a design comment,
 or move the shared code pin. A selected static design comment instead uses

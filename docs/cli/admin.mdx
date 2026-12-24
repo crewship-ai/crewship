@@ -954,7 +954,10 @@ crewship admin instance applications disable word --now
 `POST /api/v1/admin/instance/artifacts/applications/{app}/diagnostics`. Starts
 the application's document engine and checks that it answers; the first run
 after a server start compiles the engine and takes a few seconds. It reads and
-writes no document. Exits non-zero when the check fails.
+writes no document. Exits non-zero when the check fails. When the engine has no
+worker process and runs in the server instead, it says so with the reason
+(`degraded`, `degraded_reason`) and still passes; see
+[Artifacts configuration](/configuration/artifacts).
 
 ```
 crewship admin instance applications doctor word

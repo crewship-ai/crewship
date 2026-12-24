@@ -35,6 +35,10 @@ var encKeyOnce sync.Once
 // Tests that need encryption to be *unavailable* still override it with
 // t.Setenv("ENCRYPTION_KEY", ""), which restores this value afterwards.
 func TestMain(m *testing.M) {
+	if build := os.Getenv(fakeGridCraftBuildEnv); build != "" {
+		fakeGridCraftEngine(build)
+		os.Exit(0)
+	}
 	if len(os.Args) > 1 && os.Args[1] == craftsession.WorkerFlag {
 		os.Exit(craftengine.WorkerMain(os.Args[2:], os.Stdin, os.Stdout, os.Stderr))
 	}

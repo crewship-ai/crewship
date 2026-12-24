@@ -20,13 +20,14 @@ describe("native version history adapter",()=>{
   expect(parseNativeVersionList({...listing,versions:[{...listing.versions[0],author:{...listing.versions[0].author,kind:"robot"}}]})).toBeNull()
   expect(parseNativeVersionList({...listing,versions:[]})).toBeNull()
  })
- it("lists under the private admission and treats 404 as history switched off",async()=>{
-  const send=vi.fn().mockResolvedValueOnce(admission()).mockResolvedValueOnce(new Response(JSON.stringify(listing))).mockResolvedValueOnce(new Response('{"error":"off"}',{status:404}))
+ it("lists under the private admission and tells history turned off from every other refusal",async()=>{
+  const send=vi.fn().mockResolvedValueOnce(admission()).mockResolvedValueOnce(new Response(JSON.stringify(listing))).mockResolvedValueOnce(new Response('{"error":"reworded","code":"version_history_off"}',{status:404})).mockResolvedValueOnce(new Response('{"error":"native version history is not enabled"}',{status:404})).mockResolvedValueOnce(new Response("not found",{status:404})).mockResolvedValueOnce(new Response('{"error":"native version history is not enabled","code":"version_history_off"}',{status:500}))
   const client=createNativeDocumentClient({workspaceId:"ws",pageId:"page",fetch:send});await client.open(signal())
   await expect(client.versions(signal())).resolves.toEqual(listing)
   expect(String(send.mock.calls[1][0])).toBe("/api/v1/pages/%40page/craft/document/versions?workspace_id=ws")
   expect(new Headers(send.mock.calls[1][1].headers).get("X-Craft-Session")).toBe("b".repeat(64))
-  await expect(client.versions(signal())).resolves.toBeNull()
+  await expect(client.versions(signal())).resolves.toBe("off")
+  for(let i=0;i<3;i++)await expect(client.versions(signal())).rejects.toThrow("native_versions_unavailable")
  })
  it("restores through the fenced route with the exact binding and requires base+1",async()=>{
   const send=vi.fn().mockResolvedValueOnce(admission()).mockResolvedValueOnce(new Response(JSON.stringify({version:"9007199254740996",durability:"node",issuedBy:"crewship",phase:"committed"})))

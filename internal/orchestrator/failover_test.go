@@ -191,17 +191,17 @@ func TestBuildCLICommand(t *testing.T) {
 			// a value (crew container boundary for the CODING profile).
 			"codex cli default (CODING-equivalent → crew container boundary)",
 			AgentRunRequest{CLIAdapter: "CODEX_CLI", UserMessage: "hello"},
-			[]string{"codex", "exec", "--json", "--skip-git-repo-check", "--config", "check_for_update_on_startup=false", "--sandbox", "danger-full-access", "--config", "approval_policy=never", "--", codexDroidPrompt("hello")},
+			[]string{"codex", "exec", "--json", "--skip-git-repo-check", "--config", "check_for_update_on_startup=false", "--config", "features.apps=false", "--config", "features.remote_plugin=false", "--config", "features.plugins=false", "--sandbox", "danger-full-access", "--config", "approval_policy=never", "--", codexDroidPrompt("hello")},
 		},
 		{
 			"codex cli minimal profile downgrades sandbox to read-only",
 			AgentRunRequest{CLIAdapter: "CODEX_CLI", ToolProfile: "MINIMAL", UserMessage: "audit"},
-			[]string{"codex", "exec", "--json", "--skip-git-repo-check", "--config", "check_for_update_on_startup=false", "--sandbox", "read-only", "--config", "approval_policy=never", "--", codexDroidPrompt("audit")},
+			[]string{"codex", "exec", "--json", "--skip-git-repo-check", "--config", "check_for_update_on_startup=false", "--config", "features.apps=false", "--config", "features.remote_plugin=false", "--config", "features.plugins=false", "--sandbox", "read-only", "--config", "approval_policy=never", "--", codexDroidPrompt("audit")},
 		},
 		{
 			"codex cli with model override",
 			AgentRunRequest{CLIAdapter: "CODEX_CLI", LLMModel: "gpt-5", UserMessage: "hello"},
-			[]string{"codex", "exec", "--json", "--skip-git-repo-check", "--config", "check_for_update_on_startup=false", "--sandbox", "danger-full-access", "--config", "approval_policy=never", "--model", "gpt-5", "--", codexDroidPrompt("hello")},
+			[]string{"codex", "exec", "--json", "--skip-git-repo-check", "--config", "check_for_update_on_startup=false", "--config", "features.apps=false", "--config", "features.remote_plugin=false", "--config", "features.plugins=false", "--sandbox", "danger-full-access", "--config", "approval_policy=never", "--model", "gpt-5", "--", codexDroidPrompt("hello")},
 		},
 		{
 			// gemini-cli has no documented --system-instruction flag in

@@ -15,6 +15,8 @@ import type { ChatTurn } from "@/hooks/use-chat"
 /** A file the person sent, opened from its tile in the thread (V15). */
 export interface V5AttachmentTarget {
   craft?: ChatAttachment
+  /** A document of this chat's agent, by its page: it has no chat file behind it. */
+  page?: { id: string; chatId: string }
   path: string
   name: string
   contentType: string

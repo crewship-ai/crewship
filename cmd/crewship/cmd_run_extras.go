@@ -91,7 +91,7 @@ func addRunExtrasFlags(cmd *cobra.Command, withAskForm, withCreate bool) {
 // addRunArtifactFlag registers --artifact on `run` only: references are
 // admitted in the human's own chat, which `ask` does not offer.
 func addRunArtifactFlag(cmd *cobra.Command) {
-	cmd.Flags().StringArray("artifact", nil, "Attach an artifact (page slug, or @<page id>) as a reference the agent may read (repeatable, at most 10; needs the artifact_agent_access_modes flag)")
+	cmd.Flags().StringArray("artifact", nil, "Attach an artifact (page slug, or @<page id>) the agent may read; attaching a Craft document (Word, Sheet and others) also allows the agent to change it (repeatable, at most 10; needs the artifact_agent_access_modes flag)")
 }
 
 func readRunExtrasFlags(cmd *cobra.Command) runExtrasFlags {

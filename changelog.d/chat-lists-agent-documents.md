@@ -1,0 +1,1 @@
+- **Everything an agent makes in a chat is listed there, with Codex too.** "Made in this chat" now has Word documents, PDFs, drawings, designs, presentations and Apps next to Sheets, and still has them after a reload. Cards and questions from agents on Codex show up the way they do with Claude.

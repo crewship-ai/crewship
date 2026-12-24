@@ -30,9 +30,29 @@ func ContextEngine(ctx context.Context, _ Document) (craftengine.Engine, error) 
 type EngineScoped struct {
 	Adapter
 	Engine craftengine.Engine
+	// Files reads a file a call names, with the run's rights. Nil: none.
+	Files FileReader
 }
 
-func (s EngineScoped) ctx(ctx context.Context) context.Context { return WithEngine(ctx, s.Engine) }
+func (s EngineScoped) ctx(ctx context.Context) context.Context {
+	return context.WithValue(WithEngine(ctx, s.Engine), filesKey{}, s.Files)
+}
+
+// FileReader reads a file of the run, /output/<agent>/… or /crew/shared/…, of
+// at most limit bytes. It refuses with a *Refusal.
+type FileReader func(ctx context.Context, path string, limit int64) ([]byte, error)
+
+type filesKey struct{}
+
+// ReadFile reads a file a call names through the host. An adapter never opens
+// a path itself.
+func ReadFile(ctx context.Context, path string, limit int64) ([]byte, error) {
+	read, _ := ctx.Value(filesKey{}).(FileReader)
+	if read == nil {
+		return nil, Refuse(ReasonSource, map[string]string{"message": "Files can't be read here."})
+	}
+	return read(ctx, path, limit)
+}
 
 func (s EngineScoped) EngineTools(ctx context.Context, doc Document) ([]EngineTool, error) {
 	return s.Adapter.EngineTools(s.ctx(ctx), doc)
@@ -48,4 +68,23 @@ func (s EngineScoped) Write(ctx context.Context, doc Document, call Call, base [
 }
 func (s EngineScoped) Verify(ctx context.Context, doc Document, t Tool, call Call, base, candidate []byte) error {
 	return s.Adapter.Verify(s.ctx(ctx), doc, t, call, base, candidate)
+}
+
+// copierOf is the adapter's Copier, with the bound engine where it has one.
+func copierOf(a Adapter) (Copier, bool) {
+	if s, ok := a.(EngineScoped); ok {
+		c, ok := copierOf(s.Adapter)
+		return scopedCopier{c, s}, ok
+	}
+	c, ok := a.(Copier)
+	return c, ok
+}
+
+type scopedCopier struct {
+	copier Copier
+	scope  EngineScoped
+}
+
+func (c scopedCopier) WriteCopy(ctx context.Context, doc Document, call Call, base []byte) (Candidate, error) {
+	return c.copier.WriteCopy(c.scope.ctx(ctx), doc, call, base)
 }

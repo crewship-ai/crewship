@@ -643,6 +643,19 @@ Plan:
 Plan includes 1 destructive operation. Continue? [y/N]
 ```
 
+A field the manifest format does not have stops the apply before anything is
+planned. The error names the document, the line and the field, and suggests a
+near match:
+
+```
+document 2 (Agent "lead"), line 11: unknown field "spec.tool_profil" (did you mean "tool_profile"?)
+```
+
+This holds for crew and workspace bundles as well as for the single-resource
+kinds. The exception is `kind: Routine`: its `spec` is the routine DSL and is
+passed to the server whole, so a key that DSL does not know is a plan warning.
+A manifest written for a newer Crewship needs a CLI of that version.
+
 `--dry-run` runs the plan phase only — perfect for code review or CI:
 
 ```bash

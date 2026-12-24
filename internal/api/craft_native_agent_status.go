@@ -6,14 +6,17 @@ import (
 	"time"
 
 	"github.com/crewship-ai/crewship/internal/mooring"
+	"github.com/crewship-ai/crewship/internal/work"
 )
 
 type craftNativeAgentToolEvent struct {
-	Operation  string                     `json:"operation"`
-	Status     int                        `json:"status"`
-	At         string                     `json:"at"`
-	HolderKind string                     `json:"holder_kind,omitempty"`
-	Receipt    *mooring.NativeSaveReceipt `json:"receipt,omitempty"`
+	Operation  string `json:"operation"`
+	Status     int    `json:"status"`
+	At         string `json:"at"`
+	HolderKind string `json:"holder_kind,omitempty"`
+	// Reason is the refusal's code (craftagent), never document content.
+	Reason  string                     `json:"reason,omitempty"`
+	Receipt *mooring.NativeSaveReceipt `json:"receipt,omitempty"`
 }
 
 type craftNativeAgentTaskStatus struct {
@@ -32,6 +35,11 @@ type craftNativeAgentTaskStatus struct {
 	// "proposal" when it recorded a proposal for the human to review.
 	Outcome    string `json:"outcome,omitempty"`
 	ProposalID string `json:"proposal_id,omitempty"`
+	// Reply is the agent's own closing answer once it ended. Failure says why
+	// nothing changed when there is no answer. Both are for the person who
+	// started the task and live only in this server's memory.
+	Reply   string `json:"reply,omitempty"`
+	Failure string `json:"failure,omitempty"`
 }
 
 type nativeAgentStatusWriter struct {
@@ -138,7 +146,14 @@ func (m *craftNativeAgentManager) taskStatus(w http.ResponseWriter, r *http.Requ
 	m.mu.Lock()
 	result.RunID = e.attempt.runID
 	result.GrantClosed = e.closed
+	ended := e.ended
+	if ended {
+		result.Reply = e.reply
+	}
 	m.mu.Unlock()
+	if ended && result.Reply == "" && result.Outcome == "" && !result.Uncertain && state != string(work.StateCancelled) {
+		result.Failure = craftAgentTaskFailure(lastCraftAgentRefusal(result.Events))
+	}
 	if proof, err = m.human.pageAuthority(ctx, tx, source, scope, false); err != nil || !proof.privateRead {
 		replyError(w, 403, "native task status denied")
 		return
@@ -154,16 +169,21 @@ func (m *craftNativeAgentManager) taskStatus(w http.ResponseWriter, r *http.Requ
 }
 
 func recordNativeAgentToolEvent(e *craftNativeAgentEntry, input craftNativeAgentToolRequest, event craftNativeAgentToolEvent, status int) {
-	event.Status = status
-	event.At = time.Now().UTC().Format(time.RFC3339Nano)
 	if input.Operation == "apply" && status == 200 {
 		if attempt := e.tool.requests[input.RequestID]; attempt != nil && attempt.receipt != nil {
 			copy := *attempt.receipt
 			event.Receipt = &copy
 		}
 	}
-	e.tool.events = append(e.tool.events, event)
-	if len(e.tool.events) > 64 {
-		e.tool.events = append([]craftNativeAgentToolEvent(nil), e.tool.events[len(e.tool.events)-64:]...)
+	appendNativeAgentToolEvent(e.tool, event, status)
+}
+
+// appendNativeAgentToolEvent keeps the last 64 events of a task.
+func appendNativeAgentToolEvent(state *craftNativeAgentToolState, event craftNativeAgentToolEvent, status int) {
+	event.Status = status
+	event.At = time.Now().UTC().Format(time.RFC3339Nano)
+	state.events = append(state.events, event)
+	if len(state.events) > 64 {
+		state.events = append([]craftNativeAgentToolEvent(nil), state.events[len(state.events)-64:]...)
 	}
 }

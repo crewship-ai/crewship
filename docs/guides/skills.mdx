@@ -31,6 +31,8 @@ request matches each skill's "When to Activate" criteria.
 [END SKILLS AVAILABLE]
 ```
 
+The block holds at most 20,000 characters, because every message pays for it. When the assigned skills are longer together, Crewship Craft keeps its full text, the others follow in alphabetical order while they fit, and the rest appear with their description and the path of their full text in the run's working directory (`.agents/skills/<slug>/SKILL.md`). The agent reads that file when a request matches. A skill is cut in the middle only when it alone is longer than the limit.
+
 ## Built-in Skills
 
 Crewship ships with five built-in skills, defined in `cmd/crewship/seeddata/builtin/skills.yaml` and loaded at startup by `cmd/crewship/seeddata/skills.go`:

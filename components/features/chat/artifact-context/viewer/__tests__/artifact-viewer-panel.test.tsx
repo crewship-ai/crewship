@@ -40,6 +40,8 @@ vi.mock("../artifact-dashboard-preview", () => ({ ArtifactDashboardPreview: () =
 vi.mock("../artifact-slides-preview", () => ({ ArtifactSlidesPreview: () => <div>Typed slides preview</div> }))
 vi.mock("../artifact-interactive-preview", () => ({ ArtifactInteractivePreview: (props: { canWrite: boolean; codeVersion: number; rememberViewerPrefs?: boolean }) => <div data-viewer-filters={String(Boolean(props.rememberViewerPrefs))}>Interactive runtime canWrite={String(props.canWrite)} v{props.codeVersion}</div> }))
 
+vi.mock("@/components/features/app-kit/app-kit-view", () => ({ default: ({ check }: { check: { app: { title: string } | null } }) => <div>{check.app ? `App ${check.app.title}` : "App refused"}</div> }))
+
 import { ArtifactViewerPanel, commentQueueChip } from "../artifact-viewer-panel"
 import * as projectClient from "../../projects/client"
 
@@ -48,7 +50,7 @@ const render = (view: ReactElement) => renderPlain(view, { wrapper: ({ children 
 /** The attached files are listed before Share can be pressed. */
 async function confirmShare() {
   await waitFor(() => expect(screen.getByRole("button", { name: "Share v3" })).toBeEnabled())
-  expect(projectClient.fetchAttachedFiles).toHaveBeenCalledWith("ws1", "launch", 3, expect.anything())
+  expect(projectClient.fetchShareContents).toHaveBeenCalledWith("ws1", "launch", 3, expect.anything())
   fireEvent.click(screen.getByRole("button", { name: "Share v3" }))
 }
 
@@ -71,7 +73,7 @@ const err = (status: number, code: string) => Object.assign(new Error(code), { s
 beforeEach(() => {
   // Only desktop Chrome runs an App; elsewhere it shows its static view.
   vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Chrome/130.0")
-  vi.spyOn(projectClient, "fetchAttachedFiles").mockResolvedValue([])
+  vi.spyOn(projectClient, "fetchShareContents").mockResolvedValue({ files: [], live: false, notPictures: [] })
   state.userId = "user-me"
   state.target = { slug: "launch" }
   state.snapshot = { data: snap(), isLoading: false, error: null, refetch: vi.fn() }
@@ -784,11 +786,14 @@ it("links the chat viewer, not the library detail, to the artifact's own address
 })
 
 it.each([
-  ['{"schema_version":1}', "dashboard.json"],
-  ['{"schema_version":2}', "invalid interactive.json"],
-  ['{"schema_version":1,"schema_version":1}', "invalid interactive.json"],
-])("explains a rejected declaration %s above its static view", (content, reason) => {
+  // An App without shared data needs no dashboard.json.
+  ['{"schema_version":1}', undefined, "The server did not enable interactive preview"],
+  ['{"schema_version":1}', '{"schema_version":2}', "invalid dashboard.json"],
+  ['{"schema_version":2}', undefined, "invalid interactive.json"],
+  ['{"schema_version":1,"schema_version":1}', undefined, "invalid interactive.json"],
+])("explains why %s with dashboard.json %s stays a static view", (content, dashboard, reason) => {
   const snapshot = snap()
+  if (dashboard) snapshot.manifest.files.push({ path: "dashboard.json", media_type: "application/json", content: dashboard })
   snapshot.manifest.files.push({ path: "interactive.json", media_type: "application/json", content })
   state.snapshot.data = snapshot
   render(<ArtifactViewerPanel />)
@@ -868,4 +873,26 @@ it.each([
     render(<ArtifactViewerPanel />)
     expect(screen.getByText(/Interactive runtime/)).toHaveAttribute("data-viewer-filters", String(enabled))
   } finally { vi.unstubAllEnvs() }
+})
+
+it("draws what the entry point names, never HTML that lies beside app.json", async () => {
+  const app = { path: "app.json", media_type: "application/json", content: `{"schema_version":1,"title":"Houses","screens":[{"id":"s","title":"S","blocks":[{"id":"h","type":"heading","text":"a","level":1}]}]}` }
+  const show = (entrypoint: string, ...files: ReturnType<typeof html>[]) => {
+    state.target = { slug: "launch" } as ArtifactViewerTarget
+    state.snapshot.data = snap({ manifest: { version: 3, entrypoint, files } })
+    return render(<ArtifactViewerPanel variant="pane" />)
+  }
+  const { container } = show("app.json", app)
+  expect(await screen.findByText("App Houses")).toBeInTheDocument()
+  expect(container.querySelector("iframe")).toBeNull()
+  cleanup()
+  // Two descriptions are refused; the HTML is still not shown.
+  const both = show("app.json", app, html("index.html"))
+  expect(await screen.findByText("App refused")).toBeInTheDocument()
+  expect(both.container.querySelector("iframe")).toBeNull()
+  cleanup()
+  // An HTML App may carry a file of that name for itself.
+  const own = show("index.html", app, html("index.html"))
+  await waitFor(() => expect(own.container.querySelector("iframe")).not.toBeNull())
+  expect(screen.queryByText(/^App (Houses|refused)$/)).toBeNull()
 })

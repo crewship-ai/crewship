@@ -135,7 +135,9 @@ document (`has_document: true`, no `artifact_kind`); `word` is native Word only
 different filters are ANDed. Owners use canonical identifiers, never display names;
 `me` means the signed-in human. `--folder <slug>` selects a folder and
 `--folder '~unfiled'` selects Pages outside folders. `--empty exclude|only|include`
-selects Pages with nothing to open yet; omitted includes them. `--sort updated|name|kind`
+selects Pages with nothing to open yet; omitted includes them. `--created-by-agent`
+keeps artifacts recorded as created by an agent in a chat (`created_by_agent: true`);
+a row without that field has no recorded origin. `--sort updated|name|kind`
 orders the authorized filtered results. These flags preserve the JSON array response
 and the existing `--audience`, `--test-items`, `--archived`, `--limit`, and `--offset` options.
 
@@ -203,7 +205,9 @@ restrictions remain effective. Request body uses `pages_version` and either
 `dry_run: true` or `confirm: true` with the returned `review_token`.
 Response 200 contains `dry_run`, `page_id`, `page`, `pages_version`, `before`,
 `after`, `impact`, `changed` and a preview-only `review_token`. Impact records
-removal from default lists; access and content are retained.
+removal from default lists; content and the
+access of members are retained. `client_links` counts the clients without an
+account who can't open an archived App.
 Statuses: 400 invalid review request, 401 unauthenticated, 403 forbidden,
 404 hidden/missing Page, 409 stale version or changed authority, 500 storage
 failure. Preview never mutates; confirmation never silently retries a stale
@@ -224,7 +228,9 @@ restrictions remain effective. Request body uses `pages_version` and either
 `dry_run: true` or `confirm: true` with the returned `review_token`.
 Response 200 contains `dry_run`, `page_id`, `page`, `pages_version`, `before`,
 `after`, `impact`, `changed` and a preview-only `review_token`. Impact records
-removal from default lists; access and content are retained.
+removal from default lists; content and the
+access of members are retained. `client_links` counts the clients without an
+account who can't open an archived App.
 Statuses: 400 invalid review request, 401 unauthenticated, 403 forbidden,
 404 hidden/missing Page, 409 stale version or changed authority, 500 storage
 failure. Preview never mutates; confirmation never silently retries a stale
@@ -298,7 +304,9 @@ restrictions remain effective. Request body uses `pages_version` and either
 `dry_run: true` or `confirm: true` with the returned `review_token`.
 Response 200 contains `dry_run`, `page_id`, `page`, `pages_version`, `before`,
 `after`, `impact`, `changed` and a preview-only `review_token`. Impact records
-removal from default lists; access and content are retained.
+removal from default lists; content and the
+access of members are retained. `client_links` counts the clients without an
+account who can't open an archived App.
 Statuses: 400 invalid review request, 401 unauthenticated, 403 forbidden,
 404 hidden/missing Page, 409 stale version or changed authority, 500 storage
 failure. Preview never mutates; confirmation never silently retries a stale
@@ -319,7 +327,9 @@ restrictions remain effective. Request body uses `pages_version` and either
 `dry_run: true` or `confirm: true` with the returned `review_token`.
 Response 200 contains `dry_run`, `page_id`, `page`, `pages_version`, `before`,
 `after`, `impact`, `changed` and a preview-only `review_token`. Impact records
-removal from default lists; access and content are retained.
+removal from default lists; content and the
+access of members are retained. `client_links` counts the clients without an
+account who can't open an archived App.
 Statuses: 400 invalid review request, 401 unauthenticated, 403 forbidden,
 404 hidden/missing Page, 409 stale version or changed authority, 500 storage
 failure. Preview never mutates; confirmation never silently retries a stale
@@ -375,17 +385,18 @@ crewship page preview budget-2026
 ```
 
 Backed by `GET /api/v1/pages/{slug}/preview`. Prints up to 12 rows and 6 columns
-from the top left of a Sheet's first visible worksheet, as text. You see the
-latest version if you may read it, otherwise the shared one.
+from the top left of a Sheet's first visible worksheet, as text. A Word
+document, PDF, CAD drawing or FigCraft design has a picture instead, a JPEG in
+`body.content` with `--format json`. You see the latest version if you may read it, otherwise the shared one.
 
 The server prepares a preview when it is first asked for. The command asks once
 and does not wait:
 
 | State | What it means |
 |---|---|
-| `ready` | The cells are printed. |
+| `ready` | The cells are printed, or the command says that the preview is not text. |
 | `pending` | The preview is being prepared. Run the command again in a few seconds. |
-| `unsupported` | There is no preview, for example because the page is not a Sheet. |
+| `unsupported` | There is no preview, for example because the application that draws it is not installed. |
 | `failed` | The preview could not be prepared from this version. |
 
 All four exit 0. `--format json` prints the server's response, and
@@ -669,8 +680,33 @@ crewship page delete fleet-201 --yes
 | Flag | Required | Description |
 |---|:---:|---|
 | `--yes`, `-y` | ✓ | Confirms the delete. Consistent with every other destructive Crewship CLI command — a delete an agent cannot script non-interactively is unusable. |
+| `--archived` | | Delete only pages that are in the archive. Takes 1 to 200 pages. |
+| `--dry-run` | | With `--archived`: show what would be deleted and change nothing. |
 
-Backed by `DELETE /api/v1/pages/{slug}`.
+Backed by `DELETE /api/v1/pages/{slug}`, and with `--archived` by
+`POST /api/v1/pages/{slug}/archive/delete` once per page.
+
+With `--archived` the command previews every page, asks once, and then deletes
+the pages it previewed. The rights are the same as for deleting one page. It
+reports each page and exits with an error when any page was not deleted, for
+example because it is not archived, was changed after the preview, or is not
+yours to delete. With `--yes`, pages that cannot be deleted are skipped and the
+others are deleted.
+
+```bash
+crewship page delete old-report smoke-test-1 --archived --dry-run
+crewship page delete old-report smoke-test-1 --archived --yes -f json
+```
+
+```json
+{
+  "dry_run": false,
+  "items": [
+    {"page": "old-report", "page_id": "<page-id>", "pages_version": 4, "client_links": 0, "deleted": true},
+    {"page": "smoke-test-1", "pages_version": 0, "client_links": 0, "deleted": false, "error": "the page is not in the archive; archive it first"}
+  ]
+}
+```
 
 ---
 
@@ -2404,16 +2440,19 @@ crewship page artifact reply demo COMMENT_ID --version 1 --text "Please select t
 ### `crewship page artifact files`
 
 Photos, PDFs and other binary files are attached to a version separately from
-the manifest. The server copies them from a crew, so an artifact keeps working
+the manifest. The server keeps its own copy, so an artifact keeps working
 when the source changes or the crew stops. Publishing sources keeps them.
 
 ```bash
 crewship page artifact files add demo --base-version 3 --crew travel --to photos --message "Trip photos" shared/trip/a.jpg shared/trip/b.jpg
+crewship page artifact files add demo --base-version 4 --upload --as docs/offer.pdf ./price-offer.pdf
 crewship page artifact files list demo
 crewship page artifact files list demo --version 4 --since 2
 crewship page artifact files status demo --to photos ./trip/a.jpg ./trip/b.jpg
 crewship page artifact files remove demo --base-version 4 --message "Drop b" photos/b.jpg
 crewship page artifact files get demo photos/a.jpg --version 4 --out a.jpg
+crewship page artifact files drawing demo drawings/plan.dxf
+crewship page artifact files drawing demo drawings/plan.dxf --version 4 --out plan.pdf
 ```
 
 - `add` copies files into a new version. A person names the source crew with
@@ -2421,6 +2460,11 @@ crewship page artifact files get demo photos/a.jpg --version 4 --out a.jpg
   `<crew-id>/<agent>/...`. In an agent run, pass container paths under the
   agent's own `/output/<agent>/` or `/crew/shared/` and no `--crew`. Files
   must be regular files, not links.
+- `add --upload` sends files from your own computer instead, without a crew.
+  `--as` gives one file its path in the artifact: use the path of a file that is
+  already there to replace it. Of a picture the server keeps a cleaned copy
+  without the place where it was taken; HEIC and TIFF are refused. Not available
+  in an agent run.
 - `remove` drops files from a new version. Earlier versions keep them, so this
   does not free storage.
 - `--message` names the version that `add` or `remove` makes.
@@ -2428,12 +2472,30 @@ crewship page artifact files get demo photos/a.jpg --version 4 --out a.jpg
   workspace administrator.
 - `get` saves one file to `--out` after checking its SHA-256. It is not
   available in an agent run.
+- `drawing` shows how far the PDF of an attached DXF drawing is: `pending`,
+  `ready`, `refused` or `unavailable` when the server has no CAD application.
+  The first request starts it. `missing` counts what the PDF does not show. A
+  drawing is refused when a dimension would show another number or something
+  would be cut off. `--out` saves the finished PDF; it is not available in an
+  agent run.
 - `status` compares local files with the latest version you may read and prints
   `new`, `changed` and `same`.
 
 Limits are 32 MiB per file, 64 MiB per call, 256 files and 256 MiB per version,
 and 1 GiB per artifact across all versions. Refer to a file from a screen by its
 relative path, for example `<img src="photos/a.jpg">`.
+
+### `crewship page artifact check`
+
+Check the `app.json` of a local folder, with the same rules the server applies on
+every save. It needs no sign-in and writes nothing.
+
+```bash
+crewship page artifact check ./sales-overview
+```
+
+Exits with `2` when there are errors. See
+[Artifacts](/cli/artifacts) for the output.
 
 ### `crewship page artifact availability`
 
@@ -2558,6 +2620,9 @@ manifest declares its collections in a `dashboard.json` file:
 crewship page artifact data collections demo --version 1
 crewship page artifact data get demo sales --version 1
 crewship page artifact data batch demo sales --file batch.json
+crewship page artifact data delete demo sales north --version 1 --if-version 1
+crewship page artifact form send demo new-visit --version 1 --key visit-2026-12-20-lake --file answers.json
+crewship page artifact task set demo to-do plant-hedge --version 1 --done
 ```
 
 `batch.json` carries the current code version and exact document versions:

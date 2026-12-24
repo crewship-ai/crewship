@@ -51,8 +51,8 @@ func TestArtifactSkillReleaseReachesEveryCLIDiscoveryFile(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if parsed.Meta.Version != "1.1.0" {
-				t.Errorf("skill version = %q, want 1.1.0", parsed.Meta.Version)
+			if parsed.Meta.Version != "1.2.0" {
+				t.Errorf("skill version = %q, want 1.2.0", parsed.Meta.Version)
 			}
 		})
 	}

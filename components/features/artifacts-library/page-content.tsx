@@ -49,9 +49,10 @@ export function ArtifactPageContent({ workspaceId, pageId, onBack, onReport }: {
   const stage = React.useRef<HTMLDivElement>(null)
   const fullScreen = useFullScreen(stage)
   useFrameMenu("page", running ? [...(short && fullScreen ? [{ id: "full-screen", label: "Open full screen", icon: Maximize2, onSelect: fullScreen }] : []), ...size.menu] : [])
-  useKindReport(onReport, { status: running ? { key: "live", label: "Running", detail: `The application runs isolated on its own origin. ${capabilityNote(PAGE_APPLICATION_CAPABILITIES)}` } : pageStatus(detail.page?.panels?.map(panel => panel.snapshot.state)), canEdit: false, canWrite: detail.raw != null && detail.raw.can_edit !== false })
+  const canWrite = detail.raw != null && detail.raw.can_edit !== false
+  useKindReport(onReport, { status: running ? { key: "live", label: "Running", detail: `The application runs isolated on its own origin. ${capabilityNote(PAGE_APPLICATION_CAPABILITIES)}` } : pageStatus(detail.page?.panels?.map(panel => panel.snapshot.state)), canEdit: false, canWrite })
   const view = <PageView page={detail.page} slug={slug} loading={detail.loading} error={detail.error} notFound={detail.notFound}
-    onBack={onBack} backLabel="All artifacts" workspaceId={workspaceId} live={detail.live} hosted />
+    onBack={onBack} backLabel="All artifacts" workspaceId={workspaceId} live={detail.live} mayEdit={canWrite} hosted />
   const loaded = detail.page && !detail.loading && !detail.error && !detail.accessDenied
   return <div className="relative flex min-h-[520px] flex-1 flex-col overflow-hidden">
     <div className={cn("flex min-h-0 flex-1 flex-col", running && "items-center")}>

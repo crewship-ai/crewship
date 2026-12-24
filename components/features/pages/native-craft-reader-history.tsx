@@ -5,15 +5,19 @@ import { apiFetch } from "@/lib/api-fetch"
 import { useRealtimeEventSafe } from "@/hooks/use-realtime"
 import { registerDocumentDraftWriter } from "@/lib/document-queue"
 import { createNativeDocumentClient } from "@/lib/mooring/native-document-client"
-import { CRAFT_VERSION_HISTORY_FLAG, nativeFlagEnabled } from "@/lib/mooring/native-versions"
+import { CRAFT_VERSION_HISTORY_FLAG, NATIVE_HISTORY_OFF, nativeFlagEnabled } from "@/lib/mooring/native-versions"
 import { NativeCraftVersionHistory } from "./native-craft-version-history"
+
+type Place = (history: React.ReactNode) => React.ReactNode
 
 /**
  * The history for a person who reads the document without the editor (the
  * Artifacts preview or read-only detail): the workspace OWNER/ADMIN read rule.
- * A Read or Comment grantee is refused, and retires it without showing anything.
- * It checks the workspace flag first,
- * and only then opens its own native admission, read-only: it never acquires
+ * A Read or Comment grantee is refused, and retires it without showing anything:
+ * `place`, the History tab, is used only once the server has allowed this person.
+ * It checks the workspace flag first. While the flag is off it asks the server
+ * once, so that only a person who may read the history is told it is turned off.
+ * Its own native admission is read-only: it never acquires
  * the lease and offers no restore. Preview and comparison of a saved version
  * are read-only reads under that same admission.
  *
@@ -23,13 +27,13 @@ import { NativeCraftVersionHistory } from "./native-craft-version-history"
  * the authorized listing. Any refusal or failure retires the history: the list,
  * times and names leave the DOM and the admission is dropped.
  */
-export function NativeCraftReaderHistory({ humanId, workspaceId, pageId, embedded }: { humanId: string; workspaceId: string; pageId: string; /** In a drawer tab: always open, plain-language entries. */ embedded?: boolean }) {
-  return <ReaderHistorySession key={JSON.stringify([humanId, workspaceId, pageId])} humanId={humanId} workspaceId={workspaceId} pageId={pageId} embedded={embedded} />
+export function NativeCraftReaderHistory({ humanId, workspaceId, pageId, embedded, place }: { humanId: string; workspaceId: string; pageId: string; /** In a drawer tab: always open, plain-language entries. */ embedded?: boolean; place?: Place }) {
+  return <ReaderHistorySession key={JSON.stringify([humanId, workspaceId, pageId])} humanId={humanId} workspaceId={workspaceId} pageId={pageId} embedded={embedded} place={place} />
 }
-function ReaderHistorySession({ humanId, workspaceId, pageId, embedded }: { humanId: string; workspaceId: string; pageId: string; embedded?: boolean }) {
+function ReaderHistorySession({ humanId, workspaceId, pageId, embedded, place }: { humanId: string; workspaceId: string; pageId: string; embedded?: boolean; place?: Place }) {
   const client = React.useMemo(() => createNativeDocumentClient({ workspaceId, pageId }), [workspaceId, pageId])
   const [retired, setRetired] = React.useState(false), [tick, setTick] = React.useState(0)
-  const dead = React.useRef(false), opened = React.useRef<Promise<unknown>>(undefined)
+  const dead = React.useRef(false), opened = React.useRef<Promise<unknown>>(undefined), toldOff = React.useRef(false)
   const retire = React.useCallback(() => { dead.current = true; opened.current = undefined; client.close(); setRetired(true) }, [client])
   React.useEffect(() => {
     const unregister = registerDocumentDraftWriter(humanId, async () => retire())
@@ -41,13 +45,16 @@ function ReaderHistorySession({ humanId, workspaceId, pageId, embedded }: { huma
   const load = React.useCallback(async (signal: AbortSignal) => {
     if (dead.current) return null
     const response = await apiFetch(`/api/v1/feature-flags?${new URLSearchParams({ workspace_id: workspaceId })}`, { cache: "no-store", signal })
-    if (!response.ok || !nativeFlagEnabled(await response.json(), CRAFT_VERSION_HISTORY_FLAG)) { if (!signal.aborted) retire(); return null }
+    const flags: unknown = response.ok ? await response.json() : null
+    if (!Array.isArray(flags)) { if (!signal.aborted) retire(); return null }
+    if (nativeFlagEnabled(flags, CRAFT_VERSION_HISTORY_FLAG)) toldOff.current = false
+    else if (toldOff.current) return NATIVE_HISTORY_OFF
     try {
       opened.current ??= client.open(signal)
       await opened.current
       const list = await client.versions(signal)
       if (dead.current) return null
-      if (!list && !signal.aborted) retire()
+      if (list === NATIVE_HISTORY_OFF) toldOff.current = true
       return list
     } catch (cause) {
       // No private read right (Read or Comment only, revoked, outside the
@@ -73,5 +80,5 @@ function ReaderHistorySession({ humanId, workspaceId, pageId, embedded }: { huma
   }, [client, retire])
   const scope = React.useMemo(() => ({ humanId, workspaceId, pageId }), [humanId, workspaceId, pageId])
   if (retired) return null
-  return <NativeCraftVersionHistory load={load} loadVersion={loadVersion} scope={scope} refreshKey={tick} canRestore={false} restoreHint="Only the person editing the document now can restore a version." embedded={embedded} />
+  return <NativeCraftVersionHistory load={load} loadVersion={loadVersion} scope={scope} refreshKey={tick} canRestore={false} restoreHint="Only the person editing the document now can restore a version." embedded={embedded} place={place} />
 }

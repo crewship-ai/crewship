@@ -76,6 +76,25 @@ describe("native agent start control",()=>{
   expect(screen.queryByRole("button",{name:"Cancel"})).toBeNull()
   expect(start()).toBeDisabled()
  })
+ it("says where an agent can change a Sheet instead of offering a start",async()=>{
+  availability=()=>json({enabled:true,can_edit:true,agents_enabled:false,agents_refusal:"chat_only"})
+  const place=vi.fn((node:React.ReactNode)=><div data-testid="drawer">{node}</div>)
+  render(<NativeCraftAgentStart {...props} place={place}/>)
+  expect(await screen.findByTestId("drawer")).toHaveTextContent("open it in the chat where it was made or added and turn on Allow agent edits")
+  expect(place).toHaveBeenLastCalledWith(expect.anything(),"note")
+  expect(screen.queryByRole("combobox",{name:"Agent"})).toBeNull()
+  expect(calls("/chats")).toHaveLength(0)
+ })
+ it.each([
+  {name:"agents are off",value:{enabled:true,can_edit:true,agents_enabled:false}},
+  {name:"the person can't edit",value:{enabled:true,can_edit:false,agents_enabled:false,agents_refusal:"chat_only"}},
+ ])("explains nothing when $name",async({value})=>{
+  availability=()=>json(value)
+  render(<NativeCraftAgentStart {...props} place={node=><div data-testid="drawer">{node}</div>}/>)
+  await waitFor(()=>expect(calls("/craft/availability")).toHaveLength(1))
+  await act(async()=>{await Promise.resolve()})
+  expect(screen.queryByTestId("drawer")).toBeNull()
+ })
  it("needs an explicit whole-document consent before anything is created",async()=>{
   render(<NativeCraftAgentStart {...props}/>);await openForm()
   const box=screen.getByRole("checkbox",{name:"The agent may edit the whole document"})
@@ -146,6 +165,11 @@ describe("native agent start control",()=>{
   await screen.findByRole("status");transport.connected=true
   await act(async()=>{view.rerender(<NativeCraftAgentStart {...props} enabled={false}/>)})
   expect(sends()).toHaveLength(0)
+ })
+ it("says why the server refused",async()=>{
+  task=()=>json({error:"denied",reason:"workspace_policy_disabled"},403);render(<NativeCraftAgentStart {...props}/>);await openForm();consent();fireEvent.click(start())
+  const payload=await sent();echo(payload.content);done()
+  expect(await screen.findByRole("alert")).toHaveTextContent("An administrator can turn it on. No task was created.")
  })
  it("does not resend a refused or unconfirmed task",async()=>{
   task=()=>json({error:"denied"},403);render(<NativeCraftAgentStart {...props}/>);await openForm();consent();fireEvent.click(start())

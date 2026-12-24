@@ -2,16 +2,20 @@ package manifest
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 
 	"github.com/crewship-ai/crewship/internal/askforms"
+	"github.com/crewship-ai/crewship/internal/credprovider"
 
 	"github.com/crewship-ai/crewship/internal/manifest/internalapi"
 	"github.com/crewship-ai/crewship/internal/serviceconfig"
 	"github.com/crewship-ai/crewship/internal/skills"
+	"github.com/crewship-ai/crewship/internal/skills/bundled"
 )
 
 // Action enumerates the per-resource operations a plan can describe.
@@ -43,6 +47,8 @@ func (a Action) String() string {
 // BuildPlan and consumed by Apply.
 type PlanItem struct {
 	consentPatch bool // Apply with crew creates, before dependent agent POSTs.
+	needsManage  bool // The server allows it to an OWNER or ADMIN only.
+	notCompared  bool // The caller's role cannot read all of it.
 	Action       Action
 	Kind         string // "crew", "agent", "skill", "credential", "mcp", "agent_skill", "agent_credential"
 	Description  string // human label, e.g. "code-review/daniel"
@@ -83,6 +89,9 @@ type Plan struct {
 	// production runner does not yet wire (see
 	// internal/pipeline/runner_code.go).
 	Warnings []string
+	// Refusal is why Apply will not run this plan: the caller's role does not
+	// allow a part of it. The plan is complete, so a dry run can show it.
+	Refusal error
 }
 
 // HasDestructive returns true when the plan includes any delete.
@@ -113,6 +122,18 @@ func (p *Plan) Summary() (int, int, int, int) {
 		}
 	}
 	return c, u, n, d
+}
+
+// NotCompared counts the resources the plan could not compare in full, because
+// the caller's role cannot read all of their values.
+func (p *Plan) NotCompared() int {
+	n := 0
+	for _, it := range p.Items {
+		if it.notCompared {
+			n++
+		}
+	}
+	return n
 }
 
 // Line renders one plan item the way the plan preview prints it —
@@ -239,6 +260,8 @@ func BuildPlan(ctx context.Context, c *Client, b *Bundle, opts Options) (*Plan, 
 		return nil, err
 	}
 
+	pb.checkRole(ctx)
+
 	// Sort: bucket by action (create / update / unchanged / delete)
 	// then by dependency-aware kind order within each bucket so
 	// children land after parents on create, and parents land after
@@ -263,6 +286,28 @@ func BuildPlan(ctx context.Context, c *Client, b *Bundle, opts Options) (*Plan, 
 	})
 
 	return p, nil
+}
+
+// checkRole finds a plan the server would stop halfway: a MANAGER may create
+// an MCP server of a crew, but only an OWNER or ADMIN may change or remove
+// one, or create one for the workspace. When the role cannot be read, the
+// server decides at apply time.
+func (pb *planBuilder) checkRole(ctx context.Context) {
+	var refused []string
+	for _, item := range pb.plan.Items {
+		if item.needsManage {
+			refused = append(refused, "  "+item.Line())
+		}
+	}
+	if len(refused) == 0 {
+		return
+	}
+	role := pb.client.workspaceRole(ctx)
+	if role == "" || role == "OWNER" || role == "ADMIN" {
+		return
+	}
+	pb.plan.Refusal = fmt.Errorf("these changes to MCP servers need the OWNER or ADMIN role; yours is %s:\n%s",
+		role, strings.Join(refused, "\n"))
 }
 
 // planActionOrder controls the bucket ordering of plan items.
@@ -296,6 +341,7 @@ func kindOrder(kind string, action Action) int {
 		"service":          3, // sidecar services land alongside agents
 		"agent":            4,
 		"mcp":              5,
+		"integration":      5, // may be scoped to a crew
 		"agent_skill":      6,
 		"agent_credential": 6,
 
@@ -441,6 +487,9 @@ func (pb *planBuilder) planCredential(ctx context.Context, cred *Credential, cre
 		if statusNote == "PENDING" {
 			pb.plan.PendingCredentials = append(pb.plan.PendingCredentials, cred.EnvVar)
 		}
+		if kept := credentialKeeps(existing, cred); len(kept) > 0 {
+			statusNote += "; the server keeps its own " + strings.Join(kept, ", ")
+		}
 		pb.appendItem(ActionUnchanged, "credential",
 			fmt.Sprintf("%s (%s, %s)", cred.EnvVar, cred.Provider, statusNote),
 			nil)
@@ -489,6 +538,10 @@ func (pb *planBuilder) planSkill(ctx context.Context, s *Skill, scope string) er
 	skill := *s
 	skill.SetResolved(s.Resolved())
 	desc := fmt.Sprintf("%s (%s)", skill.Slug, scope)
+	if skill.Ref != "" || skill.Digest != "" {
+		pb.plan.Warnings = append(pb.plan.Warnings, fmt.Sprintf(
+			"skill %s: `ref` and `digest` are not applied or checked; put the exact commit in `source`", skill.Slug))
+	}
 	// #5334: an existing skill whose stored row already holds what importing
 	// this body would write is unchanged, with no write. The row values are
 	// derived by the importer's own function (skills.ContentImportFields).
@@ -556,6 +609,14 @@ func (pb *planBuilder) planCrew(ctx context.Context, meta Metadata, spec *CrewSp
 	// them so the credential row and the sidecar env stay in lockstep
 	// across consecutive applies.
 	specCopy := deepCopyCrewSpec(spec)
+	for _, field := range applyCrewMetadata(meta, &specCopy) {
+		pb.plan.Warnings = append(pb.plan.Warnings, fmt.Sprintf(
+			"crew %s: metadata.%s and spec.%s differ; metadata.%s is used", slug, field, field, field))
+	}
+	if existing != nil && spec.Services != nil && len(spec.Services) == 0 && hasServices(existing.ServicesJSON) {
+		pb.plan.Warnings = append(pb.plan.Warnings, fmt.Sprintf(
+			"crew %s: `services: []` does not remove the crew's existing services", slug))
+	}
 	var existingServicesJSON string
 	if existing != nil && existing.ServicesJSON != nil {
 		existingServicesJSON = *existing.ServicesJSON
@@ -860,30 +921,63 @@ func (pb *planBuilder) planCrewChildren(ctx context.Context, crewSlug, crewID st
 	for _, m := range existingMCPs {
 		mcpExisting[m.Name] = m
 	}
+	var existingAgents []AgentResponse
+	if crewID != "" {
+		agents, err := pb.client.ListAgentsByCrew(ctx, crewID)
+		if err != nil {
+			return fmt.Errorf("list agents for crew %q: %w", crewSlug, err)
+		}
+		existingAgents = agents
+	}
+	var jsonConfigs []*string
+	if crewID != "" && len(spec.MCPServers) > 0 {
+		crews, err := pb.client.ListCrews(ctx)
+		if err != nil {
+			return err
+		}
+		for i := range crews {
+			if crews[i].ID == crewID {
+				jsonConfigs = append(jsonConfigs, crews[i].MCPConfigJSON)
+			}
+		}
+		for i := range existingAgents {
+			jsonConfigs = append(jsonConfigs, existingAgents[i].MCPConfigJSON)
+		}
+	}
 	mcpDeclared := map[string]bool{}
 	for i := range spec.MCPServers {
 		mcp := spec.MCPServers[i]
 		mcpDeclared[mcp.Name] = true
 		body := buildMCPBody(&mcp)
 		if existing, ok := mcpExisting[mcp.Name]; ok {
-			if mcpBodyDiffers(&existing, &mcp) {
-				// MCP integrations don't expose a PATCH endpoint
-				// at the server today — the only way to "update"
-				// an MCP server config is delete + recreate, which
-				// would interrupt the running agent. We surface
-				// drift as an Unchanged-with-warning entry so the
-				// operator sees the mismatch in the plan and can
-				// decide to re-create manually, without misleading
-				// them with an ActionUpdate that has no exec
-				// closure attached.
-				pb.appendItem(ActionUnchanged, "mcp",
-					fmt.Sprintf("%s/%s (drift detected — server keeps existing config; recreate manually if needed)", crewSlug, mcp.Name),
-					nil)
-			} else {
-				pb.appendItem(ActionUnchanged, "mcp", crewSlug+"/"+mcp.Name, nil)
+			patch, notes, lost, unread := mcpPatch(&existing, &mcp)
+			desc := crewSlug + "/" + mcp.Name
+			if len(lost) > 0 {
+				pb.plan.Warnings = append(pb.plan.Warnings, fmt.Sprintf(
+					"mcp %q: apply replaces the value entered on the server for %s with the credential from env_mapping; the old value is lost",
+					desc, strings.Join(lost, ", ")))
 			}
+			if len(notes) > 0 {
+				desc += " (" + strings.Join(notes, "; ") + ")"
+			}
+			if len(patch) > 0 {
+				existingID := existing.ID
+				pb.appendItem(ActionUpdate, "mcp", desc,
+					func(ctx context.Context, client *Client, opts Options) error {
+						return client.UpdateCrewIntegration(ctx, crewID, existingID, patch)
+					})
+				pb.plan.Items[len(pb.plan.Items)-1].needsManage = true
+			} else {
+				pb.appendItem(ActionUnchanged, "mcp", desc, nil)
+			}
+			pb.plan.Items[len(pb.plan.Items)-1].notCompared = unread
 		} else {
-			pb.appendItem(ActionCreate, "mcp", crewSlug+"/"+mcp.Name,
+			desc := crewSlug + "/" + mcp.Name
+			overJSON := internalapi.MCPJSONUses(mcp.Name, jsonConfigs...)
+			if overJSON {
+				desc += " (" + internalapi.MCPJSONNote + ")"
+			}
+			pb.appendItem(ActionCreate, "mcp", desc,
 				func(ctx context.Context, client *Client, opts Options) error {
 					id := crewID
 					if id == "" {
@@ -895,6 +989,7 @@ func (pb *planBuilder) planCrewChildren(ctx context.Context, crewSlug, crewID st
 					}
 					return client.CreateCrewIntegration(ctx, id, body)
 				})
+			pb.plan.Items[len(pb.plan.Items)-1].needsManage = overJSON
 		}
 	}
 	// Sync: queue deletes for MCPs the manifest doesn't declare.
@@ -909,18 +1004,11 @@ func (pb *planBuilder) planCrewChildren(ctx context.Context, crewSlug, crewID st
 				func(ctx context.Context, client *Client, opts Options) error {
 					return client.DeleteCrewIntegration(ctx, crewID, id)
 				})
+			pb.plan.Items[len(pb.plan.Items)-1].needsManage = true
 		}
 	}
 
 	// Agents
-	var existingAgents []AgentResponse
-	if crewID != "" {
-		agents, err := pb.client.ListAgentsByCrew(ctx, crewID)
-		if err != nil {
-			return fmt.Errorf("list agents for crew %q: %w", crewSlug, err)
-		}
-		existingAgents = agents
-	}
 	agentExisting := map[string]AgentResponse{}
 	for _, a := range existingAgents {
 		agentExisting[a.Slug] = a
@@ -958,6 +1046,12 @@ func (pb *planBuilder) planCrewChildren(ctx context.Context, crewSlug, crewID st
 			}
 			if a.ToolProfile == "" {
 				delete(updateBody, "tool_profile")
+			}
+			if a.AgentRole == "" {
+				delete(updateBody, "agent_role")
+			}
+			if a.TimeoutSeconds == 0 {
+				delete(updateBody, "timeout_seconds")
 			}
 			if agentBodyDiffers(&existing, &a) {
 				existingID := existing.ID
@@ -1072,7 +1166,9 @@ func (pb *planBuilder) planAgentLinks(ctx context.Context, agentID string, a *Ag
 	// Drift: skills bound on the agent but no longer declared.
 	if pb.opts.Mode == ApplyUpsert {
 		for slug, skillID := range existingSkillSlugs {
-			if declaredSkillSlugs[slug] {
+			// The server gives every new agent the default skills. A manifest
+			// that does not name them has not asked for their removal.
+			if declaredSkillSlugs[slug] || slices.Contains(bundled.DefaultAgentSkills, slug) {
 				continue
 			}
 			id := skillID
@@ -1286,7 +1382,16 @@ func agentBodyDiffers(existing *AgentResponse, a *Agent) bool {
 	if a.MemoryEnabled != existing.MemoryEnabled {
 		return true
 	}
-	if a.Prompt != deref(existing.SystemPrompt) {
+	// Omitted means "not declared here", as for every other text field: the
+	// PATCH carries the key only when it is set, so comparing an empty prompt
+	// would plan the same update forever.
+	if a.Prompt != "" && a.Prompt != deref(existing.SystemPrompt) {
+		return true
+	}
+	if a.Description != "" && a.Description != deref(existing.Description) {
+		return true
+	}
+	if a.LeadMode != "" && a.LeadMode != deref(existing.LeadMode) {
 		return true
 	}
 	if a.RoleTitle != "" && a.RoleTitle != deref(existing.RoleTitle) {
@@ -1366,17 +1471,156 @@ func canonicalAskForms(raw string) string {
 	return normalized
 }
 
-func mcpBodyDiffers(existing *MCPServerResponse, m *MCPServer) bool {
-	if m.Transport != existing.Transport {
-		return true
+// redactedIntegrationValue is what the server returns in place of args, env
+// values and secret URL parts to a role that may not read them.
+const redactedIntegrationValue = internalapi.RedactedValue
+
+// mcpPatch returns the PATCH that brings an existing MCP server to the
+// manifest, and notes for the plan line: what changes and what the server
+// keeps. lost names the variables whose stored value is not a ${NAME}
+// reference and is overwritten. Notes hold names only, never a stored value.
+// Nothing is removed: a field or variable the manifest leaves out stays. Of a
+// value the role cannot read, notCompared, only what shows is compared.
+func mcpPatch(existing *MCPServerResponse, m *MCPServer) (patch map[string]any, notes, lost []string, notCompared bool) {
+	patch = map[string]any{}
+	var changes, unread []string
+	text := func(key, want, have string) {
+		if want == "" || want == have {
+			return
+		}
+		if internalapi.Redacted(&have) && !internalapi.RedactedEndpointDiffers(want, have) {
+			unread = append(unread, key)
+			return
+		}
+		patch[key] = want
+		changes = append(changes, key)
 	}
-	if m.Command != "" && m.Command != deref(existing.Command) {
-		return true
+	text("transport", m.Transport, existing.Transport)
+	text("command", m.Command, deref(existing.Command))
+	text("endpoint", m.Endpoint, deref(existing.Endpoint))
+	text("display_name", m.DisplayName, existing.DisplayName)
+	text("icon", m.Icon, deref(existing.Icon))
+
+	var args []string
+	_ = json.Unmarshal([]byte(deref(existing.ArgsJSON)), &args)
+	keepsArgs := len(m.Args) == 0 && len(args) > 0
+	switch {
+	case len(m.Args) == 0:
+	case slices.Contains(args, redactedIntegrationValue) && !internalapi.RedactedArgsDiffer(m.Args, args):
+		unread = append(unread, "args")
+	case !slices.Equal(args, m.Args):
+		patch["args_json"] = mustJSONText(m.Args)
+		changes = append(changes, "args")
 	}
-	if m.Endpoint != "" && m.Endpoint != deref(existing.Endpoint) {
-		return true
+
+	merged := map[string]any{}
+	_ = json.Unmarshal([]byte(deref(existing.EnvJSON)), &merged)
+	if merged == nil { // a stored JSON null
+		merged = map[string]any{}
 	}
-	return false
+	want := mcpEnv(m)
+	var added, replaced, kept []string
+	redacted := false
+	for name := range merged {
+		if _, declared := want[name]; !declared {
+			kept = append(kept, name)
+		}
+	}
+	for name, value := range want {
+		have, stored := merged[name]
+		switch {
+		case !stored:
+			added = append(added, name)
+		case have == redactedIntegrationValue:
+			redacted = true
+		case have != value:
+			replaced = append(replaced, name)
+			if old, _ := have.(string); !strings.HasPrefix(old, "${") || !strings.HasSuffix(old, "}") {
+				lost = append(lost, name)
+			}
+		}
+		merged[name] = value
+	}
+	if redacted {
+		unread = append(unread, "env_mapping")
+	}
+	// A placeholder still in there makes the server refuse the patch.
+	if len(added)+len(replaced) > 0 {
+		patch["env_json"] = mustJSONText(merged)
+	}
+
+	note := func(format string, names []string) {
+		if len(names) > 0 {
+			sort.Strings(names)
+			notes = append(notes, fmt.Sprintf(format, strings.Join(names, ", ")))
+		}
+	}
+	if m.Enabled != nil && *m.Enabled != existing.Enabled {
+		patch["enabled"] = *m.Enabled
+		if *m.Enabled {
+			notes = append(notes, "turns it on")
+		} else {
+			notes = append(notes, "turns it off")
+		}
+	}
+	note("changes %s", changes)
+	note("adds variable %s", added)
+	note("replaces the value of %s", replaced)
+	note("keeps variable %s, which is not in the manifest", kept)
+	if keepsArgs {
+		notes = append(notes, "keeps its args, the manifest sets none")
+	}
+	note("%s not compared: your role cannot read it", unread)
+	sort.Strings(lost)
+	return patch, notes, lost, len(unread) > 0
+}
+
+// applyCrewMetadata fills the crew's description, icon and color from the
+// document's metadata, the documented place for them. Metadata wins over spec,
+// as docs/manifest/crew.md says for the description; the fields set to two
+// different values are returned so the plan can say which one is used.
+func applyCrewMetadata(meta Metadata, spec *CrewSpec) (conflicts []string) {
+	for _, f := range []struct {
+		name string
+		from string
+		to   *string
+	}{
+		{"description", meta.Description, &spec.Description},
+		{"icon", meta.Icon, &spec.Icon},
+		{"color", meta.Color, &spec.Color},
+	} {
+		if f.from == "" {
+			continue
+		}
+		if *f.to != "" && *f.to != f.from {
+			conflicts = append(conflicts, f.name)
+		}
+		*f.to = f.from
+	}
+	return conflicts
+}
+
+func hasServices(servicesJSON *string) bool {
+	v := strings.TrimSpace(deref(servicesJSON))
+	return v != "" && v != "[]" && v != "null"
+}
+
+// credentialKeeps names the declared fields that differ on a credential that
+// already exists. Credentials are shared by the whole workspace, so a manifest
+// never rewrites one, but the plan must not pass the difference off as equal.
+func credentialKeeps(existing *CredentialResponse, cred *Credential) []string {
+	var kept []string
+	for _, f := range []struct{ name, want, have string }{
+		{"type", cred.Type, existing.Type},
+		{"provider", credprovider.Canonical(cred.Provider), credprovider.Canonical(existing.Provider)},
+		{"label", cred.Label, deref(existing.AccountLabel)},
+		{"description", cred.Description, deref(existing.Description)},
+	} {
+		if f.want != "" && !strings.EqualFold(f.want, f.have) {
+			kept = append(kept, f.name)
+		}
+	}
+	return kept
 }
 
 func buildAgentBody(a *Agent, crewID, crewSlug string) map[string]any {
@@ -1458,7 +1702,7 @@ func buildMCPBody(s *MCPServer) map[string]any {
 		body["command"] = s.Command
 	}
 	if len(s.Args) > 0 {
-		body["args"] = s.Args
+		body["args_json"] = mustJSONText(s.Args)
 	}
 	if s.Endpoint != "" {
 		body["endpoint"] = s.Endpoint
@@ -1467,9 +1711,26 @@ func buildMCPBody(s *MCPServer) map[string]any {
 		body["icon"] = s.Icon
 	}
 	if len(s.EnvMapping) > 0 {
-		body["env_mapping"] = s.EnvMapping
+		body["env_json"] = mustJSONText(mcpEnv(s))
 	}
 	return body
+}
+
+// mcpEnv turns env_mapping into the server's env_json. The run resolves a
+// credential only from a ${NAME} reference; a bare name would reach the MCP
+// server as that literal text.
+func mcpEnv(s *MCPServer) map[string]string {
+	env := make(map[string]string, len(s.EnvMapping))
+	for name, credential := range s.EnvMapping {
+		env[name] = "${" + credential + "}"
+	}
+	return env
+}
+
+// mustJSONText encodes strings and string maps, which cannot fail to marshal.
+func mustJSONText(v any) string {
+	data, _ := json.Marshal(v)
+	return string(data)
 }
 
 // checkCrewQuotaTransition fails the plan when the manifest changes a quota

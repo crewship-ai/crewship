@@ -15,14 +15,20 @@ type DocumentAvailability struct {
 	GridCraftNative    bool   `json:"gridcraft_native"`
 	WordCraftSDKPrefix string `json:"wordcraft_sdk_prefix,omitempty"`
 	WordCraftCommands  bool   `json:"wordcraft_commands,omitempty"`
-	// Applications is the instance administrator's mode for Word and Sheet
-	// ("open", "draining" or "closed"), present while native Craft runs, so
-	// "New Word" can say it is turned off rather than unavailable (#5381).
+	// Applications is the instance administrator's mode for each Craft
+	// application ("open", "draining" or "closed"), present while native Craft
+	// runs, so "New Word" can say it is turned off rather than unavailable
+	// (#5381). An open application that cannot create a file is not ready; why
+	// is for the administrator only.
 	Applications map[string]craftapps.Mode `json:"applications,omitempty"`
 	// CraftFiles says, for each file application (pdfcraft, cadcraft,
-	// figcraft), whether a new file of it can be created here: installed,
+	// figcraft, deckcraft), whether a new file of it can be created here: installed,
 	// running and allowed by the administrator.
 	CraftFiles map[string]bool `json:"craft_files,omitempty"`
+	// EditorCode is, for each running application that is not closed, the path
+	// of its editor's WebAssembly, so the library downloads it before a
+	// document is opened.
+	EditorCode map[string]string `json:"editor_code,omitempty"`
 }
 type DocumentNode struct {
 	Type    string              `json:"type"`

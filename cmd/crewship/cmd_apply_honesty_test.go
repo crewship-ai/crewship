@@ -217,4 +217,48 @@ func TestRunApply_NoDeleteFailsDryRunToo(t *testing.T) {
 	}
 }
 
+// A plan the role may not apply: the dry run shows all of it and succeeds, the
+// real run stops before the first write.
+func TestRunApply_RoleRefusal(t *testing.T) {
+	for _, dryRun := range []string{"true", "false"} {
+		stub := covSetupCli4(t)
+		stub.OnGet("/api/v1/crews", clitest.JSONResponse(200, []map[string]any{
+			{"id": covCrewIDCli4, "workspace_id": covWorkspaceIDCli4, "name": "Cov Crew", "slug": "cov-crew"},
+		}))
+		stub.OnGet("/api/v1/crews/"+covCrewIDCli4+"/integrations", clitest.JSONResponse(200, []map[string]any{
+			{"id": "m1", "name": "srv", "transport": "stdio", "command": "old", "env_json": `{"EXTRA":"typed"}`},
+		}))
+		stub.OnGet("/api/v1/workspaces/"+covWorkspaceIDCli4, clitest.JSONResponse(200, map[string]any{"currentUserRole": "MANAGER"}))
+		stub.SetFallback(clitest.JSONResponse(200, []map[string]any{}))
+
+		path := writeCovManifest(t, `
+apiVersion: crewship/v1
+kind: Crew
+metadata: {name: Cov Crew, slug: cov-crew}
+spec:
+  mcp_servers: [{name: srv, transport: stdio, command: new}]
+  services: []
+  agents: [{slug: a, name: A}]
+`)
+		c := covFreshCmd(applyCmd, declareApplyFlags)
+		covSetFlagsCli4(t, c, map[string]string{"file": path, "dry-run": dryRun})
+		out, err := covCaptureStdoutCli4(t, func() error { return runApply(c, nil) })
+		if !strings.Contains(out, "cov-crew/srv (changes command") {
+			t.Errorf("dry-run=%s: the plan is missing: %q", dryRun, out)
+		}
+		if dryRun == "true" {
+			if err != nil || !strings.Contains(out, "Apply would be refused:") || !strings.Contains(out, "yours is MANAGER") {
+				t.Errorf("dry run = %v: %q", err, out)
+			}
+		} else if err == nil || !strings.Contains(err.Error(), "nothing was applied") {
+			t.Errorf("apply = %v", err)
+		}
+		for _, call := range stub.Calls() {
+			if call.Method != "GET" {
+				t.Errorf("dry-run=%s issued a %s %s", dryRun, call.Method, call.Path)
+			}
+		}
+	}
+}
+
 var errBoom = errors.New("boom")

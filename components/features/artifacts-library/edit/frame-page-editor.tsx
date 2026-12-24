@@ -6,6 +6,7 @@ import { usePageGrants } from "@/hooks/use-page-grants"
 import { PageEditorShell } from "@/components/features/pages/editor/page-editor-shell"
 import { usePageCapabilities } from "@/components/features/pages/editor/use-page-capabilities"
 import type { EditorNavigation } from "@/components/features/pages/editor/use-editor-route"
+import { AskBeforeLosingWork } from "@/components/features/pages/document-leave-guard"
 import { DEFAULT_EDITOR_SECTION, type EditorMode, type EditorPane, type EditorSection } from "@/lib/pages/editor-contract"
 
 /**
@@ -32,14 +33,6 @@ export function useFrameEditorNavigation(slug: string, onLeave: (reason: "done" 
       keep: () => setPending(null),
     })
   }, [slug])
-
-  // Reload and tab close: only the browser's own question, as on the Pages route.
-  React.useEffect(() => {
-    if (!dirty) return
-    const warn = (event: BeforeUnloadEvent) => event.preventDefault()
-    window.addEventListener("beforeunload", warn)
-    return () => window.removeEventListener("beforeunload", warn)
-  }, [dirty])
 
   return React.useMemo<EditorNavigation>(() => ({
     slug, ...route, dirty, pending,
@@ -88,5 +81,6 @@ function LoadedEditor({ workspaceId, slug, detail, onLeave }: { workspaceId: str
   return <div data-frame-editor="page" className="flex min-h-[520px] flex-1 flex-col overflow-hidden">
     <PageEditorShell workspaceId={workspaceId} slug={slug} page={detail.error ? null : detail.raw} loading={detail.loading}
       capabilities={capabilities} navigation={navigation} />
+    {navigation.dirty && <AskBeforeLosingWork />}
   </div>
 }

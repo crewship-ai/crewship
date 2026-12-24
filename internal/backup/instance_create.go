@@ -1078,6 +1078,9 @@ func copyTreeNoting(ctx context.Context, src, dst string, skip []string, sc *sta
 			}
 			return nil
 		}
+		if !carryRegenerableCaches && regenerableStorePath(store, relOf(p)) {
+			return nil
+		}
 		if !d.Type().IsRegular() {
 			skipped++
 			if losses != nil && d.Type()&fs.ModeSymlink != 0 {

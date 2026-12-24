@@ -1,0 +1,1 @@
+- **`crewship inspect` showed 0 tool calls and 0 errors for scheduled runs and assignments that did use tools.** Scheduled, webhook, assignment and peer runs now journal their tool calls the way chat runs do: tool type, status, duration and outcome, without arguments or output. Runs made before the update still show none.

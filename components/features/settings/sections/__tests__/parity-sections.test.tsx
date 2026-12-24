@@ -7,6 +7,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 // e2e/settings-h2.spec.ts measures them in a browser.
 
 const api = vi.hoisted(() => vi.fn())
+vi.mock("@/components/features/settings/sections/client-links-card", () => ({ ClientLinksCard: () => null, PublicLinksCard: () => null }))
 vi.mock("@/lib/api-fetch", () => ({ apiFetch: (...a: unknown[]) => api(...a) }))
 const hooks = vi.hoisted(() => ({ theme: {} as unknown, hex: null as string | null | undefined, themeName: "dark" }))
 vi.mock("@/hooks/use-workspace", () => ({ useWorkspacePagesTheme: () => hooks.theme, useWorkspace: () => ({ workspace: null, workspaceId: null, role: null }), refreshWorkspaceSettings: vi.fn() }))

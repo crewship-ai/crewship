@@ -91,7 +91,7 @@ func newWorkspaceArtifactPolicyCommand() *cobra.Command {
 	set.Flags().Bool("enabled", false, "Explicitly enable or disable agent artifact publication")
 	set.Flags().StringSlice("crew-id", nil, "Complete allowlist of crew IDs, comma-separated or repeated")
 	set.Flags().Bool("clear-crews", false, "Explicitly replace the allowlist with an empty list")
-	set.Flags().Int("chat-run-create-limit", 0, "Artifacts one chat run may create (1-20, default 3); omitted keeps the current value")
+	set.Flags().Int("chat-run-create-limit", 0, "Artifacts one chat run may create (1-200, default 25); omitted keeps the current value")
 	set.Flags().Int("run-read-limit", 0, "Distinct artifacts one run may read through the agent's own access (1-500, default 50)")
 	set.Flags().Int("crew-hourly-page-limit", 0, "Pages one crew may create per hour through the internal save path (1-1000, default 20)")
 	set.Flags().Bool("save-requires-run-token", false, "Refuse an agent page save without the agent run token (403 run_token_required); omitted keeps the current value")
@@ -99,11 +99,12 @@ func newWorkspaceArtifactPolicyCommand() *cobra.Command {
 agents may create or change artifacts on a person's behalf, and which crews
 may do so. Requires the OWNER or ADMIN role and a token with workspace:admin.
 
-With agent access modes on (feature flag artifact_agent_access_modes), the
-policy also carries limits: artifacts one chat run may create, distinct
+With agent access modes on (feature flag artifact_agent_access_modes, on by
+default), the policy also carries limits: artifacts one chat run may create, distinct
 artifacts one run may read through the agent's own access, and pages one crew
-may create per hour. A workspace that never saved a policy uses the defaults
-(3, 50, 20) and, with the flag on, allows every live crew.
+may create per hour. The first saved policy starts from 25, 50 and 20. A
+workspace that never saved one allows every live crew with the flag on and has
+no hourly limit.
 
 A page save from the crew sidecar that carries the agent run token counts
 against its run's create limit. One without the token (an older sidecar) is

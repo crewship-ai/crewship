@@ -1,0 +1,125 @@
+{
+  "base_version": 1,
+  "documents": [
+    {
+      "id": "r01",
+      "ifVersion": 0,
+      "value": {
+        "order": 1,
+        "client": "Bright Bakery",
+        "day": "4th",
+        "supplier": "Flour & Co",
+        "amount": 412.5,
+        "asked": "2027-04-12"
+      }
+    },
+    {
+      "id": "r02",
+      "ifVersion": 0,
+      "value": {
+        "order": 2,
+        "client": "Bright Bakery",
+        "day": "12th",
+        "supplier": "City Parking",
+        "amount": 18,
+        "asked": "2027-04-12"
+      }
+    },
+    {
+      "id": "r03",
+      "ifVersion": 0,
+      "value": {
+        "order": 3,
+        "client": "Bright Bakery",
+        "day": "26th",
+        "supplier": "Oven Service",
+        "amount": 260,
+        "asked": "2027-04-12"
+      }
+    },
+    {
+      "id": "r04",
+      "ifVersion": 0,
+      "value": {
+        "order": 4,
+        "client": "Fern Studio",
+        "day": "9th",
+        "supplier": "Print House",
+        "amount": 184.9,
+        "asked": "2027-04-12"
+      }
+    },
+    {
+      "id": "r05",
+      "ifVersion": 0,
+      "value": {
+        "order": 5,
+        "client": "Fern Studio",
+        "day": "23rd",
+        "supplier": "Rail tickets",
+        "amount": 67.4,
+        "asked": "2027-04-12"
+      }
+    },
+    {
+      "id": "r06",
+      "ifVersion": 0,
+      "value": {
+        "order": 6,
+        "client": "Old Mill Cafe",
+        "day": "2nd",
+        "supplier": "Green Market",
+        "amount": 96.2,
+        "asked": "2027-04-12"
+      }
+    },
+    {
+      "id": "r07",
+      "ifVersion": 0,
+      "value": {
+        "order": 7,
+        "client": "Old Mill Cafe",
+        "day": "8th",
+        "supplier": "Green Market",
+        "amount": 88.1,
+        "asked": "2027-04-12"
+      }
+    },
+    {
+      "id": "r08",
+      "ifVersion": 0,
+      "value": {
+        "order": 8,
+        "client": "Old Mill Cafe",
+        "day": "15th",
+        "supplier": "Coffee Roasters",
+        "amount": 540,
+        "asked": "2027-04-12"
+      }
+    },
+    {
+      "id": "r09",
+      "ifVersion": 0,
+      "value": {
+        "order": 9,
+        "client": "Old Mill Cafe",
+        "day": "19th",
+        "supplier": "Glassware Shop",
+        "amount": 132.6,
+        "asked": "2027-04-12"
+      }
+    },
+    {
+      "id": "r10",
+      "ifVersion": 0,
+      "value": {
+        "order": 10,
+        "client": "Old Mill Cafe",
+        "day": "28th",
+        "supplier": "Green Market",
+        "amount": 101.3,
+        "asked": "2027-04-12"
+      }
+    }
+  ]
+}

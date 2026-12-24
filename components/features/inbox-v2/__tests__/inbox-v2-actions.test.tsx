@@ -416,3 +416,31 @@ describe("history and the states nobody looks at until they happen", () => {
     expect(panel().getByText(/No decisions recorded yet/)).toBeInTheDocument()
   })
 })
+
+// The link was derived and tested on its own, and the page never drew it: so
+// the message is opened on the page and its button is clicked.
+describe("where a message leads", () => {
+  it.each([
+  ["client answers", { subkind: "client_answers", page_id: "p1", recipient_id: "c1", url: "/artifacts?item=p1" }, "Open client answers", "/artifacts/p1?workspace_id=ws-test&clients=1"],
+  ["a client's message", { subkind: "client_message", page_id: "p1", recipient_id: "c1" }, "Open client answers", "/artifacts/p1?workspace_id=ws-test&clients=1"],
+  ["a finished document", { subkind: "agent_request_result", page_id: "p1" }, "Open document", "/artifacts/p1?workspace_id=ws-test"],
+  ["a reply in a chat", { chat_url: "/chat/atlas?session=s1" }, "Open chat", "/chat/atlas?session=s1"],
+  ["a provider login", { action: "relogin", credential_id: "cr1" }, "Open provider login", "/credentials?tab=providers&id=cr1"],
+  ["an audit check", { subkind: "audit_verification" }, "Open audit history", "/admin?tab=audit"],
+] as const)("opens %s from the page", (_, payload, label, href) => {
+    m.items = [item({ id: "go", kind: "message", title: "Something for you", payload: { ...payload } })]
+    let went: string | null = null
+    const onClick = (event: MouseEvent) => {
+      const link = (event.target as HTMLElement).closest("a")
+      if (link) { went = link.getAttribute("href"); event.preventDefault() }
+    }
+    document.addEventListener("click", onClick, true)
+    try {
+      show()
+      open("Something for you")
+      fireEvent.click(pane().getByRole("link", { name: label }))
+    } finally { document.removeEventListener("click", onClick, true) }
+    expect(went).toBe(href)
+    expect(pane().getByRole("button", { name: "Dismiss" })).toBeEnabled()
+  })
+})

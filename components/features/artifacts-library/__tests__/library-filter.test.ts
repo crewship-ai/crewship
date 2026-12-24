@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest"
 import { toPageView, type WirePage } from "@/hooks/use-pages"
 import { libraryItems, withLibraryState } from "../library-items"
 import { applyFilters, EMPTY_FILTERS, facetCounts, filtersFromParams, filtersToParams, groupItems, libraryTrail, parseQuery, serverCatalogParams, sortItems, type LibraryFilters } from "../library-filter"
+import type { LibraryItem } from "../library-items"
 
 const page = (over: Partial<WirePage>): WirePage => ({ id: over.slug ?? "p", slug: "p", name: "P", owner: "user/u1", updated_at: "2026-10-27T10:00:00Z", reach: ["owner"], ...over } as WirePage)
 
@@ -221,5 +222,28 @@ describe("Harbor 4 path", () => {
     expect(trail[2].filters).toEqual(deep)
     expect(libraryTrail({ ...EMPTY_FILTERS, folder: "" }, name).map(step => step.label)).toEqual(["Unfiled"])
     expect(libraryTrail({ ...EMPTY_FILTERS, kinds: ["docs", "app"] }, name).map(step => step.label)).toEqual(["All artifacts"])
+  })
+})
+
+describe("created by an agent", () => {
+  const made = (slug: string, over: Partial<LibraryItem> = {}): LibraryItem => ({
+    slug, name: slug, kind: "project", family: "artifact", sharedVersion: null, native: false, projectBacked: true, empty: false,
+    private: false, ownerLabel: "You", folder: null, updatedAt: null, ...over,
+  } as LibraryItem)
+  const items = [made("app", { createdByAgent: true }), made("sheet", { kind: "sheet", native: true, createdByAgent: true }), made("unknown")]
+  const on: LibraryFilters = { ...EMPTY_FILTERS, byAgent: true }
+
+  it("keeps Apps and Craft files that are recorded, by facet and by is:agent", () => {
+    expect(applyFilters(items, on).map(i => i.slug)).toEqual(["app", "sheet"])
+    expect(applyFilters(items, { ...EMPTY_FILTERS, q: "is:agent" }).map(i => i.slug)).toEqual(["app", "sheet"])
+    expect(applyFilters(items, EMPTY_FILTERS)).toHaveLength(3)
+    expect(facetCounts(items, on).byAgent).toBe(2)
+  })
+
+  it("survives the URL and reaches the server window", () => {
+    expect(filtersToParams(on).toString()).toBe("created_by=agent")
+    expect(filtersFromParams(new URLSearchParams("created_by=agent"))).toEqual(on)
+    expect(filtersFromParams(new URLSearchParams("created_by=person"))).toEqual(EMPTY_FILTERS)
+    expect(serverCatalogParams(on, "updated")?.get("created_by_agent")).toBe("only")
   })
 })

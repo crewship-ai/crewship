@@ -58,7 +58,8 @@ web integration form's args field, or the MCP config editor — it is split into
 [mcp_servers.fs]
 command = "npx"
 args = ["-y", "@scope/pkg"]
-# env block omitted when values are ${VAR} refs — Codex doesn't interpolate
+env_vars = ["VAR"]                    # FOO: ${FOO}, copied from the agent's environment
+env = { "MODE" = "production" }       # literal values
 ```
 
 ### HTTP servers (remote)
@@ -96,7 +97,19 @@ http_headers = { "X-Custom" = "literal-value" }      # literal headers
 
 ### 2. Codex doesn't interpolate `${VAR}`
 
-If you write `env = { LINEAR_TOKEN = "${LINEAR_TOKEN}" }` to Codex's config, Codex passes the LITERAL string `"${LINEAR_TOKEN}"` as the env var to spawned MCP servers — they get the raw `${LINEAR_TOKEN}` string instead of the secret. Crewship's writer omits `${VAR}`-style entries from the env block; Codex inherits container env instead.
+If you write `env = { LINEAR_TOKEN = "${LINEAR_TOKEN}" }` to Codex's config, Codex passes the LITERAL string `"${LINEAR_TOKEN}"` as the env var to spawned MCP servers — they get the raw `${LINEAR_TOKEN}` string instead of the secret. Nor does Codex pass its own environment on: a stdio server starts with a few basics (`HOME`, `PATH`, `LANG`, …), the variables named in `env_vars` and the literal ones in `env` (measured on Codex 0.177.4).
+
+Crewship translates each variable:
+
+- `FOO: ${FOO}` is listed in `env_vars`.
+- `FOO: ${BAR}` or `FOO: "Bearer ${BAR}"` cannot be written for Codex, which has no way to rename a variable. The server is started through `/bin/sh`, which sets `FOO`, removes `BAR` and replaces itself with the server. The config holds names only, never the value.
+- A variable whose credential the agent does not have is left out, and the server log names it.
+- A name the shell reserves (`UID`, `PPID`, `OPTIND`, `IFS`, `BASH_ENV`, …) cannot be used together with a reference. The variable is left out and the server log names it.
+- The proxy variables of the crew's sidecar are passed on, so the server follows the crew's network policy.
+
+### Credentials assigned to an agent
+
+A credential assigned to an agent for one MCP server (instead of being named in the server's `env`) reaches the server only when the agent runs on Claude Code. On other CLIs the server starts without it and the run's activity shows a warning. For a stdio server, name the credential in `env` as `${NAME}`, or in `env_mapping` in a manifest, assign it to the agent, and remove the direct assignment; the warning stays until you do.
 
 ### 3. OpenCode `{env:VAR}` syntax
 

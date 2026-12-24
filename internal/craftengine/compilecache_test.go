@@ -5,8 +5,11 @@ package craftengine
 import (
 	"bytes"
 	"context"
+	"errors"
+	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sync"
 	"testing"
 
@@ -89,7 +92,7 @@ func TestCompileCacheEntryIsVerifiedAndAChangedOneFallsBackSilently(t *testing.T
 	module := wasiPrinting("hello\n")
 	p := newTestProcess(t, module, Limits{})
 	runHello(t, p, "hello\n")
-	if err := p.materialize(); err != nil {
+	if err := p.materialize(false); err != nil {
 		t.Fatal(err)
 	}
 	entry, rel, hash, ok := activeCompileCache().entry(p.sha, p.path)
@@ -145,5 +148,34 @@ func TestCompileCacheRefusesAShareableDirectoryAndStartsEmpty(t *testing.T) {
 	}
 	if list, _ := os.ReadDir(root); len(list) != 0 {
 		t.Fatalf("left over: %v", list)
+	}
+}
+
+// A compiled module is read in parts, never held in memory whole, and one over
+// the limit is refused.
+func TestCopyEntryDoesNotLoadTheEntryWhole(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "entry")
+	f, err := os.Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if err := f.Truncate(64 << 20); err != nil {
+		t.Fatal(err)
+	}
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	if _, err := copyEntry(io.Discard, path); err != nil {
+		t.Fatal(err)
+	}
+	runtime.ReadMemStats(&after)
+	if used := after.TotalAlloc - before.TotalAlloc; used > 4<<20 {
+		t.Fatalf("reading a 64 MiB entry allocated %d MiB", used>>20)
+	}
+	if err := f.Truncate(MaxCompileCacheEntry + 1); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := copyEntry(io.Discard, path); !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("an entry over the limit: %v", err)
 	}
 }

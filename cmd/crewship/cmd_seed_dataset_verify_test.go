@@ -81,7 +81,7 @@ func TestAcceptance_SeedDatasetReadOnly(t *testing.T) {
 			t.Fatal("missing rows must fail")
 		}
 		text := out.String()
-		for _, want := range []string{"memory.record OK 1 " + verifyMemoryID("crew", "daily/2026-10-01.md"), "memory.entries OK 2", "users.demo-owner OK 1 demo", "inbox.missed_schedule OK 1 ibx_s:2026-11-30T00:01:00Z", "inbox.history.resolved OK 1 ibx_h:2026-11-29T00:01:00Z", "chat.reply POLICY 0", "showcase.obchodni-nabidka PREREQ 0", "inbox.dm SKIP 0"} {
+		for _, want := range []string{"memory.record OK 1 " + verifyMemoryID("crew", "daily/2026-10-01.md"), "memory.entries OK 2", "users.demo-owner OK 1 demo", "inbox.missed_schedule OK 1 ibx_s:2026-11-30T00:01:00Z", "inbox.history.resolved OK 1 ibx_h:2026-11-29T00:01:00Z", "chat.reply POLICY 0", "showcase.first-week PREREQ 0", "inbox.dm SKIP 0"} {
 			if !strings.Contains(strings.Join(strings.Fields(text), " "), want) {
 				t.Errorf("missing %q", want)
 			}
@@ -788,22 +788,23 @@ func TestSeedVerifyDatasetFileAvailability(t *testing.T) {
 	const apps = `{"applications":[` +
 		`{"id":"cadcraft","desired":"enabled","component":{"reason":"component_install_failed"}},` +
 		`{"id":"figcraft","desired":"disabled","locked":true,"component":{"reason":"component_not_installed"}},` +
-		`{"id":"pdfcraft","desired":"disabled","component":{"reason":"component_missing"}}]}`
+		`{"id":"pdfcraft","desired":"disabled","component":{"reason":"component_missing"}},` +
+		`{"id":"deckcraft","desired":"disabled","component":{"reason":"component_missing"}}]}`
 	for _, tc := range []struct {
 		name, files string
 		want        map[string]string
 		adminReads  int
 	}{
 		// A missing package is a prerequisite; offered editors need their file.
-		{"offered", `{"cadcraft":true,"figcraft":true,"pdfcraft":false}`,
-			map[string]string{"pudorys-bytu": "OK", "navrh-aplikace": "MISSING", "formular-smlouvy": "PREREQ"}, 1},
+		{"offered", `{"cadcraft":true,"figcraft":true,"pdfcraft":false,"deckcraft":false}`,
+			map[string]string{"harbour-office-plan": "OK", "crewship-on-your-phone": "MISSING", "crewship-on-one-page": "PREREQ", "meet-crewship-presentation": "PREREQ"}, 1},
 		// An editor turned on that failed to install is a failure; a locked-off
 		// editor and a missing package are prerequisites.
 		{"install failed", `{"cadcraft":false,"figcraft":false,"pdfcraft":false}`,
-			map[string]string{"pudorys-bytu": "FAILED", "navrh-aplikace": "PREREQ", "formular-smlouvy": "PREREQ"}, 1},
+			map[string]string{"harbour-office-plan": "FAILED", "crewship-on-your-phone": "PREREQ", "crewship-on-one-page": "PREREQ", "meet-crewship-presentation": "PREREQ"}, 1},
 		// Older servers omit craft_files.
 		{"older server", "",
-			map[string]string{"pudorys-bytu": "PREREQ", "navrh-aplikace": "PREREQ", "formular-smlouvy": "PREREQ"}, 0},
+			map[string]string{"harbour-office-plan": "PREREQ", "crewship-on-your-phone": "PREREQ", "crewship-on-one-page": "PREREQ", "meet-crewship-presentation": "PREREQ"}, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			adminReads := 0
@@ -818,9 +819,9 @@ func TestSeedVerifyDatasetFileAvailability(t *testing.T) {
 				case datasetCraftAppsPath:
 					adminReads++
 					fmt.Fprint(w, apps)
-				case "/api/v1/pages/pudorys-bytu":
+				case "/api/v1/pages/harbour-office-plan":
 					fmt.Fprint(w, `{"id":"drawing","native_craft_application":"cadcraft"}`)
-				case "/api/v1/pages/formular-smlouvy":
+				case "/api/v1/pages/crewship-on-one-page":
 					t.Error("looked up an unavailable PDF")
 					http.NotFound(w, r)
 				default:

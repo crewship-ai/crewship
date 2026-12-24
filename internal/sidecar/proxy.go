@@ -104,9 +104,10 @@ type Proxy struct {
 	onGraceFallback    GraceFallbackObserver
 	resolveBedrock     func(*http.Request, string, string, string) (*Credential, error)
 	resolveLLMIdentity func(*http.Request) (agentID, configFingerprint string, present, ok bool)
-	billingMode        string // "metered" | "flat_rate" | "" — set from env at startup
-	subPlan            string // human label for flat-rate (e.g. "Anthropic Max 20×")
-	buildHash          string // #1008: content hash of the running sidecar binary, advertised on /health
+	recheckGrants      func(context.Context) // asks the server for current grants; nil without one
+	billingMode        string                // "metered" | "flat_rate" | "" — set from env at startup
+	subPlan            string                // human label for flat-rate (e.g. "Anthropic Max 20×")
+	buildHash          string                // #1008: content hash of the running sidecar binary, advertised on /health
 	// policyDomainsHash (#1160) is a hash of ONLY the per-crew policy
 	// domains (restricted mode's cfg.NetworkPolicy.AllowedDomains), NEVER
 	// the DefaultAllowedDomains merged into `allowlist` — see the doc
@@ -177,6 +178,9 @@ type ProxyConfig struct {
 	// fingerprint must match this sidecar's keyed credential-set fingerprint.
 	ResolveBedrock     func(*http.Request, string, string, string) (*Credential, error)
 	ResolveLLMIdentity func(*http.Request) (agentID, configFingerprint string, present, ok bool)
+	// RecheckGrants asks the server which agents may use the credentials this
+	// sidecar holds. See selectGranted.
+	RecheckGrants func(context.Context)
 	// BillingMode and SubscriptionPlan come from the agent container's
 	// CREWSHIP_BILLING_MODE / CREWSHIP_SUBSCRIPTION_PLAN env vars (set by
 	// orchestrator/exec_env.go based on credential type). Pass-through
@@ -236,6 +240,7 @@ func NewProxy(cfg ProxyConfig) *Proxy {
 		onLLMAdmission:     cfg.OnLLMAdmission,
 		onGraceFallback:    cfg.OnGraceFallback,
 		resolveLLMIdentity: cfg.ResolveLLMIdentity,
+		recheckGrants:      cfg.RecheckGrants,
 		resolveBedrock:     cfg.ResolveBedrock,
 		billingMode:        cfg.BillingMode,
 		subPlan:            cfg.SubscriptionPlan,
@@ -495,7 +500,7 @@ func (p *Proxy) handleHTTP(w http.ResponseWriter, r *http.Request) {
 		// (#2052): the store is crew-wide, and a credential an operator granted
 		// to one member must not be handed to a sibling because a round-robin
 		// counter landed on it.
-		cred = p.credStore.Select(ProviderType(spec.ID), actorID)
+		cred = p.selectGranted(r.Context(), ProviderType(spec.ID), actorID)
 		if cred == nil {
 			p.logger.Error("no credential available", "provider", provider, "agent_id", actorID)
 			http.Error(w, "no credential available for "+provider, http.StatusServiceUnavailable)
@@ -852,7 +857,7 @@ func (p *Proxy) reverseProxyToProvider(w http.ResponseWriter, r *http.Request, s
 		}
 		r.Header.Del(bedrock.AccountHeader)
 	} else {
-		cred = p.credStore.Select(ProviderType(s.ID), actorID)
+		cred = p.selectGranted(r.Context(), ProviderType(s.ID), actorID)
 	}
 	// A nil credential means two different things now, and only one of them may
 	// fall through. An EMPTY store for a spec that does not RequireCredential is

@@ -3,7 +3,7 @@
 import * as React from "react"
 import { Button } from "@/components/ui/button"
 import { StatusPill } from "@/components/ui/status-pill"
-import { nativeLineDiff, nativeVersionText, type NativeDiffLine, type NativeVersion, type NativeVersionDocument, type NativeVersionList } from "@/lib/mooring/native-versions"
+import { NATIVE_HISTORY_OFF, nativeLineDiff, nativeVersionText, type NativeDiffLine, type NativeVersion, type NativeVersionDocument, type NativeVersionList } from "@/lib/mooring/native-versions"
 import { NativeCraftVersionFramePreview } from "./native-craft-version-preview"
 
 export interface NativeCraftVersionPreviewProps {
@@ -14,8 +14,8 @@ export interface NativeCraftVersionPreviewProps {
 }
 
 export interface NativeCraftVersionHistoryProps {
-  /** Loads the listing under the caller's native admission. Null hides the panel (flag off). */
-  load(signal: AbortSignal): Promise<NativeVersionList | null>
+  /** Loads the listing under the caller's native admission. "off" says that history is turned off in the workspace; null hides the panel. */
+  load(signal: AbortSignal): Promise<NativeVersionList | typeof NATIVE_HISTORY_OFF | null>
   /** Reads one saved version's bytes, read-only, for preview and comparison. Without it neither is offered. */
   loadVersion?(version: string, signal: AbortSignal): Promise<NativeVersionDocument>
   /** Renders a read-only preview; the default is the isolated native editor frame, in read-only mode. */
@@ -30,8 +30,12 @@ export interface NativeCraftVersionHistoryProps {
   restoreHint?: string
   pending?: boolean
   onRestore?(version: string): void
+  /** Gives one saved version to the person as a file. For the file applications, which have no preview of an old version. */
+  onDownload?(version: string): void
   /** Inside a drawer tab (the Artifacts frame): always open, no toggle row, entries in plain language. */
   embedded?: boolean
+  /** Puts the history in its place, e.g. a drawer tab. Called only while there is something to show, so the tab is not offered before. */
+  place?(history: React.ReactNode): React.ReactNode
 }
 
 function when(value: string): string {
@@ -48,6 +52,8 @@ export function plainEntry(version: NativeVersion): string {
   return version.restoredFrom ? `${author(version)} restored version ${version.restoredFrom}` : `Saved by ${author(version)}`
 }
 
+const asIs = (history: React.ReactNode) => history
+
 interface Comparison {
   version: string
   current: string
@@ -60,15 +66,16 @@ interface Comparison {
 type Panel = { kind: "preview" | "compare"; version: string; opener: HTMLElement | null }
 
 /**
- * Version history of a native Word or Sheet. Advisory UI only: listing,
+ * Version history of a Craft document. Advisory UI only: listing,
  * version reads and restore are authorized by the server; restore is the
  * existing fenced write and appends a new version, so nothing in this list is
  * ever removed. Preview and comparison are read-only and disappear with the
  * list when a reload fails (for example after access is revoked).
  */
-export function NativeCraftVersionHistory({ load, loadVersion, Preview, scope, refreshKey, canRestore, restoreHint, pending = false, onRestore, embedded = false }: NativeCraftVersionHistoryProps) {
+export function NativeCraftVersionHistory({ load, loadVersion, Preview, scope, refreshKey, canRestore, restoreHint, pending = false, onRestore, onDownload, embedded = false, place = asIs }: NativeCraftVersionHistoryProps) {
   const [list, setList] = React.useState<NativeVersionList | null>()
   const [failed, setFailed] = React.useState(false)
+  const [off, setOff] = React.useState(false)
   const [expanded, setOpen] = React.useState(false)
   const open = embedded || expanded
   const [confirm, setConfirm] = React.useState<string>()
@@ -95,9 +102,11 @@ export function NativeCraftVersionHistory({ load, loadVersion, Preview, scope, r
     // A loader that throws synchronously is a failed load, never a failed render.
     void Promise.resolve().then(() => loader.current(abort.signal)).then(value => {
       if (abort.signal.aborted) return
-      setList(value)
-      if (!value) { setPanel(undefined); setComparison(undefined) }
-    }, () => { if (!abort.signal.aborted) { setList(undefined); setConfirm(undefined); setPanel(undefined); setComparison(undefined); setPanelError(undefined); setFailed(true) } })
+      const listed = value === NATIVE_HISTORY_OFF ? null : value
+      setOff(value === NATIVE_HISTORY_OFF)
+      setList(listed)
+      if (!listed) { setPanel(undefined); setComparison(undefined) }
+    }, () => { if (!abort.signal.aborted) { setOff(false); setList(undefined); setConfirm(undefined); setPanel(undefined); setComparison(undefined); setPanelError(undefined); setFailed(true) } })
     return () => abort.abort()
   }, [refreshKey])
   React.useEffect(() => { if (!canRestore) setConfirm(undefined) }, [canRestore])
@@ -124,6 +133,9 @@ export function NativeCraftVersionHistory({ load, loadVersion, Preview, scope, r
     }, () => { if (!abort.signal.aborted) { setComparison(undefined); setPanelError("The version could not be loaded for comparison. Nothing changed.") } })
     return () => abort.abort()
   }, [panel, list])
+  if (off) return place(<section aria-label="Version history" className={embedded ? "p-3.5 text-sm" : "border-b px-3 py-2 text-sm"}>
+    <p role="status" className="text-muted-foreground">Version history is turned off in this workspace. Every save is still kept as a version on the server; to see and restore them here, ask a workspace owner or admin to turn it on. An instance administrator may have to make it available first.</p>
+  </section>)
   if (list === null) return null
   if (list === undefined && !failed) return null
   const count = list?.versions.length ?? 0
@@ -131,7 +143,7 @@ export function NativeCraftVersionHistory({ load, loadVersion, Preview, scope, r
   const keys = (event: React.KeyboardEvent) => { if (event.key === "Escape") { event.stopPropagation(); closePanel() } }
   const read = panel && loadVersion ? (signal: AbortSignal) => loadVersion(panel.version, signal) : undefined
   const PreviewView = Preview ?? NativeCraftVersionFramePreview
-  return <section aria-label="Version history" className={embedded ? "grid content-start gap-1 p-3.5 text-sm" : "border-b px-3 py-2 text-sm"}>
+  return place(<section aria-label="Version history" className={embedded ? "grid content-start gap-1 p-3.5 text-sm" : "border-b px-3 py-2 text-sm"}>
     {!embedded && <Button type="button" size="sm" variant="ghost" aria-expanded={open} onClick={() => setOpen(v => !v)}>
       Version history{list ? ` (${count}${list.truncated ? "+" : ""})` : ""}
     </Button>}
@@ -156,6 +168,7 @@ export function NativeCraftVersionHistory({ load, loadVersion, Preview, scope, r
           </span>}
           {loadVersion && <Button type="button" size="sm" variant="ghost" aria-label={`Preview of version ${version.version}`} aria-pressed={panel?.kind === "preview" && panel.version === version.version} onClick={event => show("preview", version.version, event)}>Preview</Button>}
           {loadVersion && version.format !== "native" && !version.current && <Button type="button" size="sm" variant="ghost" aria-label={`Compare version ${version.version} with the current one`} aria-pressed={panel?.kind === "compare" && panel.version === version.version} onClick={event => show("compare", version.version, event)}>Compare</Button>}
+          {onDownload && <Button type="button" size="sm" variant="ghost" aria-label={`Download version ${version.version}`} onClick={() => onDownload(version.version)}>Download</Button>}
           {version.format !== "native" && !version.current && confirm !== version.version && <Button type="button" size="sm" variant="outline" disabled={!canRestore || pending} onClick={() => setConfirm(version.version)}>Restore</Button>}
           {version.format !== "native" && !version.current && confirm === version.version && <span role="group" aria-label={`Restore version ${version.version}`} className="flex flex-wrap items-center gap-2">
             <span>This adds a new version with the content of version {version.version}. Nothing is deleted.</span>
@@ -179,8 +192,7 @@ export function NativeCraftVersionHistory({ load, loadVersion, Preview, scope, r
         {panel.kind === "compare" && comparison && <ComparisonView comparison={comparison} />}
       </div>}
     </>}
-  </section>
-
+  </section>)
 }
 
 function ComparisonView({ comparison }: { comparison: Comparison }) {

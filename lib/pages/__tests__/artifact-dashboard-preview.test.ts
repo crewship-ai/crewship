@@ -19,6 +19,21 @@ describe("reader data projection", () => {
     expect(parseDashboardCollection(body, "sales", 99)).toBeNull()
     expect(parseDashboardCollection(body, "private", 2)).toBeNull()
   })
+  it("reads photos beside a row, never from its values, and keeps the place of those it cannot read", () => {
+    const copy = { sha256: "a".repeat(64), width: 480, height: 360 }, photo = { alt: " Birches ", media_type: "image/jpeg", large: copy, small: copy }
+    const read = (row: object, collection: object = {}) => parseDashboardCollection({ ...body, ...collection, documents: [{ ...doc, ...row }] }, "sales", 2)!
+    const bad = [{ ...photo, media_type: "image/svg+xml" }, { ...photo, small: { ...copy, sha256: "../a" } }, { ...photo, large: { ...copy, width: 0 } }, null]
+    expect(read({ photos: [photo, ...bad], photos_shown: true }).documents[0]).toMatchObject({ photos: [{ ...photo, alt: "Birches" }, null, null, null, null], photos_shown: true })
+    // An App without clients says nothing about them.
+    expect(read({ photos: [photo] }).documents[0]).not.toHaveProperty("photos_shown")
+    expect(read({ value: { photos: [photo], photos_shown: true } }).documents[0]).not.toHaveProperty("photos")
+    expect(read({ photos: "x", photos_shown: false }).documents[0]).toMatchObject({ photos: [null], photos_shown: false })
+    expect(read({ photos: Array(12).fill(photo) }).documents[0].photos?.map(Boolean)).toEqual([...Array(10).fill(true), false])
+    expect(read({}, { can_show_photos: true }).can_show_photos).toBe(true)
+    expect(read({}, { can_show_photos: "yes" })).not.toHaveProperty("can_show_photos")
+    expect(read({}, { has_clients: true }).has_clients).toBe(true)
+    expect(read({}, { has_clients: 1 })).not.toHaveProperty("has_clients")
+  })
   it("rejects duplicate documents, invalid counters and unsafe identifiers", () => {
     expect(parseDashboardCollection({ ...body, documents: [doc, doc] }, "sales", 2)).toBeNull()
     expect(parseDashboardCollection({ ...body, documents: [{ ...doc, version: 9007199254740992 }] }, "sales", 2)).toBeNull()

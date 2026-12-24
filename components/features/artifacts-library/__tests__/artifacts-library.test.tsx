@@ -1,5 +1,5 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
-import { afterEach, beforeEach, expect, it, vi } from "vitest"
+import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest"
 import { toPageView, type PageView, type WirePage } from "@/hooks/use-pages"
 
 const state = vi.hoisted(() => ({ pages: [] as PageView[], loading: false, error: null as string | null, refresh: vi.fn(), projectsOn: true, item: null as string | null, select: vi.fn(), folders: [] as { id: string; slug: string; name: string; pageCount: number }[], reads: [] as { target: { pageId: string } | null; enabled: boolean; chatId: string }[], readStatus: "ready" as string, pagesArgs: [] as unknown[], mobile: false, caps: {} as Record<string, boolean | Record<string, boolean>>, access: "unknown" as string, accessRefs: [] as (string | null)[] }))
@@ -55,7 +55,6 @@ vi.mock("@/hooks/use-page-folders", () => ({ usePageFolders: () => ({ folders: s
 vi.mock("@/components/features/chat/artifact-context/new-artifact/use-artifact-capabilities", () => ({
   useArtifactCapabilities: () => ({ projects: true, dashboards: false, slides: false, documents: true, docs:docsState.enabled, sheets: false, pages: true, ...state.caps }),
 }))
-vi.mock("../app-preview", () => ({ AppPreview: ({ fallback }: { fallback: React.ReactNode }) => <div data-testid="app-preview">{fallback}</div> }))
 vi.mock("../new-artifact-dialog", () => ({
   NewArtifactDialog: ({ defaultKind, defaultFolderSlug, onCreated }: { defaultKind?: string; defaultFolderSlug?: string; onCreated: (slug: string, id?: string) => void }) =>
     <div role="dialog" aria-label="New artifact" data-kind={defaultKind ?? ""} data-folder={defaultFolderSlug ?? ""}>
@@ -98,13 +97,28 @@ vi.mock("../sharing/share-dialog", () => ({ ShareDialog: ({ item }: { item: { na
 vi.mock("../sharing/access-tab", () => ({ AccessTab: ({ item }: { item: { name: string } }) => <section aria-label={`Access to ${item.name}`} /> }))
 vi.mock("../sharing/folder-settings-dialog", () => ({ FolderSettingsDialog: ({ folder }: { folder: { name: string } }) => <div role="dialog" aria-label={`Settings for ${folder.name}`} /> }))
 vi.mock("../sharing/bulk-actions", () => ({
-  BulkBar: ({ selected, archivedView }: { selected: { slug: string }[]; archivedView?: boolean }) =>
-    <div role="toolbar" aria-label="Bulk actions" data-slugs={selected.map(item => item.slug).join(",")} data-archived={String(Boolean(archivedView))} />,
+  // Like the real bar: always mounted, no toolbar without a selection. Its button finishes with the first item done and the rest refused.
+  BulkBar: ({ selected, archivedView, onDone }: { selected: { slug: string }[]; archivedView?: boolean; onDone: (result: { items: { slug: string; ok: boolean }[] }) => void }) => selected.length === 0 ? null :
+    <div role="toolbar" aria-label="Bulk actions" data-slugs={selected.map(item => item.slug).join(",")} data-archived={String(Boolean(archivedView))}>
+      <button type="button" onClick={() => onDone({ items: selected.map((item, i) => ({ slug: item.slug, ok: i === 0 })) })}>Finish bulk</button>
+    </div>,
   MoveToFolderDialog: ({ item }: { item: { name: string } }) => <div role="dialog" aria-label={`Move ${item.name}`} />,
 }))
 
+// A test may put a part whose code has not arrived in place of the real one.
+const parts = vi.hoisted(() => ({ detail: null as React.ComponentType<object> | null, dialog: null as React.ComponentType<object> | null }))
+vi.mock("../later", async importOriginal => {
+  const real = await importOriginal<typeof import("../later")>()
+  const either = (name: "detail" | "dialog", Real: React.ComponentType<object>) => (props: object) => { const Part = parts[name] ?? Real; return <Part {...props} /> }
+  return { ...real, LaterArtifactDetail: either("detail", real.LaterArtifactDetail as unknown as React.ComponentType<object>), LaterNewArtifactDialog: either("dialog", real.LaterNewArtifactDialog as unknown as React.ComponentType<object>) }
+})
+
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { ArtifactsLibrary } from "../artifacts-library"
+import { fetchLater, later } from "../later"
+
+// Here already, as after a moment on the library; later.test.tsx covers the wait.
+beforeAll(async () => { await fetchLater() })
 let client = new QueryClient()
 beforeEach(() => { client = new QueryClient({ defaultOptions: { queries: { retry: false } } }) })
 const withQuery = (ui: React.ReactElement) => <QueryClientProvider client={client}>{ui}</QueryClientProvider>
@@ -145,14 +159,15 @@ it("lists every kind with something in it, a panel Page as an App, and keeps emp
   openAll()
   fireEvent.click(screen.getByRole("radio", { name: "Gallery" }))
   const cards = shelfCards()
-  expect(cards.map(card => within(card).getByRole("heading").textContent)).toEqual(["Pricing site", "Weekly report", "Partner brief", "Price model"])
-  expect(screen.getAllByRole("heading", { level: 2 }).map(node => node.textContent)).toEqual(expect.arrayContaining(["Artifacts 2", "Craft files 2"]))
+  expect(cards.map(card => within(card).getByRole("heading").textContent)).toEqual(["Pricing site", "Partner brief", "Price model", "Weekly report"])
+  // One list: pages and files are not split into two shelves.
+  expect(screen.getAllByRole("list", { name: "Artifacts" })).toHaveLength(1)
   expect(within(cards[0]).getByText("App")).toBeTruthy()
   expect(within(cards[0]).getByText("Shared v2")).toBeTruthy()
-  expect(within(cards[2]).getByText("Not shared")).toBeTruthy()
-  expect(within(cards[3]).queryByText(/shared/i)).toBeNull()
+  expect(within(cards[1]).getByText("Not shared")).toBeTruthy()
+  expect(within(cards[2]).queryByText(/shared/i)).toBeNull()
   // A Page of data panels is an App in the UI's words: neither "Page" nor "Dashboard" is a label.
-  expect(within(cards[1]).getByText("App")).toBeTruthy()
+  expect(within(cards[3]).getByText("App")).toBeTruthy()
   expect(screen.queryByText("Dashboard")).toBeNull()
   expect(screen.queryByText("Page")).toBeNull()
   expect(screen.queryByText("Calculator")).toBeNull()
@@ -278,8 +293,8 @@ it("opens on All artifacts (no Home): each artifact once, the row of kinds filte
   expect(screen.getByRole("table")).toBeTruthy()
   const menu = openNewMenu()
   fireEvent.click(within(menu).getByRole("button", { name: /All kinds/ }))
-  expect(within(screen.getByRole("region", { name: "Artifacts · live, versioned, agents help" })).getByRole("button", { name: "New App" })).toBeTruthy()
-  expect(within(screen.getByRole("region", { name: "Craft · files, one editor at a time" })).getByRole("button", { name: "New Word" })).toBeTruthy()
+  expect(within(screen.getByRole("region", { name: "All kinds" })).getByRole("button", { name: "New App" })).toBeTruthy()
+  expect(within(screen.getByRole("region", { name: "All kinds" })).getByRole("button", { name: "New Word" })).toBeTruthy()
   // What this workspace cannot make stays visible with the reason, never as a working entry.
   expect(within(menu).getByRole("button", { name: "New Sheet" })).toHaveAttribute("aria-disabled", "true")
   fireEvent.click(within(menu).getByRole("button", { name: "New Sheet" }))
@@ -594,6 +609,15 @@ it("an unknown or removed item falls back to the gallery", () => {
   expect(state.accessRefs.at(-1)).toBe("@page-gone")
 })
 
+it("explains a chat's file opened by its address and leads back to the library", () => {
+  state.access = "chatfile"
+  render(withQuery(<ArtifactsLibrary workspaceId="ws1" item="page-gone" onSelect={state.select} />))
+  expect(screen.getByText("This file belongs to a chat. Open it from that chat.")).toBeInTheDocument()
+  expect(screen.queryByLabelText("Loading artifact")).toBeNull()
+  fireEvent.click(screen.getByRole("button", { name: "All artifacts" }))
+  expect(state.select).toHaveBeenCalledWith(null)
+})
+
 it.each([
   ["signedout", "Sign in to open this artifact"],
   ["denied", "You don’t have access"],
@@ -743,7 +767,7 @@ it("each kind wears its colour and the gallery draws a thumbnail per kind", () =
   openAll()
   fireEvent.click(screen.getByRole("radio", { name: "Gallery" }))
   const thumbs = [...document.querySelectorAll("[data-thumb]")].map(node => node.getAttribute("data-thumb"))
-  expect(thumbs).toEqual(["app", "app", "word", "sheet"])
+  expect(thumbs).toEqual(["app", "word", "sheet", "app"])
 })
 
 it("selecting rows in the list opens the bulk bar with exactly those items", () => {
@@ -756,6 +780,18 @@ it("selecting rows in the list opens the bulk bar with exactly those items", () 
   expect(screen.getByRole("toolbar", { name: "Bulk actions" }).dataset.slugs).toBe("site,brief")
   fireEvent.click(screen.getByRole("checkbox", { name: "Select Pricing site" }))
   expect(screen.getByRole("toolbar", { name: "Bulk actions" }).dataset.slugs).toBe("brief")
+})
+
+it("after a bulk action only what failed stays selected", () => {
+  state.item = null
+  render(withQuery(<ArtifactsLibrary workspaceId="ws1" item={null} onSelect={state.select} filters={{ view: "all", q: "", kinds: [], access: [], version: [], owners: [], folder: null }} />))
+  asList()
+  fireEvent.click(screen.getByRole("checkbox", { name: "Select Partner brief" }))
+  fireEvent.click(screen.getByRole("checkbox", { name: "Select Pricing site" }))
+  fireEvent.click(screen.getByRole("button", { name: "Finish bulk" }))
+  expect(screen.getByRole("toolbar", { name: "Bulk actions" }).dataset.slugs).toBe("brief")
+  fireEvent.click(screen.getByRole("button", { name: "Finish bulk" }))
+  expect(screen.queryByRole("toolbar", { name: "Bulk actions" })).toBeNull()
 })
 
 it("a new search is a new list: the selection made before it is dropped", () => {
@@ -882,7 +918,7 @@ it("search finds a kind by its editor or file type, and Enter starts the first l
 it("N opens the dialog on the last kind and Shift+N opens every kind, never while typing", () => {
   renderLibrary()
   fireEvent.keyDown(window, { key: "N", shiftKey: true })
-  expect(within(screen.getByRole("dialog", { name: "New artifact menu" })).getByRole("group", { name: "Family" })).toBeTruthy()
+  expect(within(screen.getByRole("dialog", { name: "New artifact menu" })).getByRole("region", { name: "All kinds" })).toBeTruthy()
   fireEvent.keyDown(screen.getByRole("dialog", { name: "New artifact menu" }), { key: "Escape" })
   const search = screen.getAllByRole("textbox")[0]
   fireEvent.keyDown(search, { key: "n" })
@@ -901,7 +937,7 @@ it("the arrow toggles the menu, gives focus back on Escape, and Shift+N inside i
   const menu = screen.getByRole("dialog", { name: "New artifact menu" })
   // Shift+N on a row (not the search box) switches the open menu to every kind.
   fireEvent.keyDown(within(menu).getByRole("button", { name: "New App" }), { key: "N", shiftKey: true })
-  expect(within(menu).getByRole("group", { name: "Family" })).toBeTruthy()
+  expect(within(menu).getByRole("region", { name: "All kinds" })).toBeTruthy()
   // Ctrl+1 is the browser's, not a pinned kind.
   fireEvent.click(within(menu).getByRole("button", { name: "Back" }))
   fireEvent.keyDown(within(menu).getByRole("button", { name: "New App" }), { key: "1", ctrlKey: true })
@@ -918,9 +954,17 @@ it("the arrow toggles the menu, gives focus back on Escape, and Shift+N inside i
   expect(screen.getAllByRole("dialog", { name: "New artifact" })).toHaveLength(1)
 })
 
+it("a phone has one New artifact button, and it opens the menu with every kind", () => {
+  state.mobile = true
+  renderLibrary()
+  expect(screen.queryByRole("button", { name: "All ways to make an artifact" })).toBeNull()
+  fireEvent.click(screen.getByRole("button", { name: "New artifact" }))
+  expect(within(screen.getByRole("dialog", { name: "New artifact menu" })).getByRole("button", { name: /^All kinds/ })).toBeTruthy()
+})
+
 it("the guide over All artifacts shows one kind, promises nothing it cannot give, hides on Got it and comes back from the menu", () => {
   renderLibrary()
-  const name = "Two kinds of things live here"
+  const name = "Everything your crew makes"
   const guide = screen.getByRole("region", { name })
   expect(within(guide).getAllByRole("button").map(button => button.getAttribute("aria-label") ?? button.textContent)).toEqual(expect.arrayContaining(["Got it", "Show Apps, 2", "Show Word, 1", "Show Sheets, 1"]))
   // Nobody has a deck and nobody can make one here.
@@ -948,21 +992,6 @@ it("a row does not repeat the kind the path already names, and the chosen kind s
   expect(change).toHaveBeenLastCalledWith(expect.objectContaining({ kinds: [] }))
 })
 
-// The server records an administrator's read of someone else's content; opening the library must not leave one per card.
-it.each([
-  ["its owner", ["owner", "role"], true],
-  ["a member of its crew", ["crew:ops"], true],
-  ["a person it is shared with", ["grant"], true],
-  ["an administrator", ["role"], false],
-  ["an administrator in its crew", ["role", "crew:ops"], false],
-  ["an older server that does not say", undefined, false],
-])("a card reads an App's first page by itself for %s: %s -> %s", (_, reach, reads) => {
-  state.pages = [wire({ slug: "site", name: "Pricing site", artifact_kind: "project", reach })]
-  renderLibrary()
-  expect(screen.getByRole("button", { name: "Open Pricing site" })).toBeTruthy()
-  expect(screen.queryAllByTestId("app-preview")).toHaveLength(reads ? 1 : 0)
-})
-
 it("groups from the same menu as the order, and the layout names stay for a screen reader", () => {
   renderLibrary()
   expect(within(screen.getByRole("toolbar", { name: "Display" })).queryByRole("combobox")).toBeNull()
@@ -971,8 +1000,64 @@ it("groups from the same menu as the order, and the layout names stay for a scre
   expect(screen.getAllByRole("heading", { level: 2 }).map(node => node.textContent)).toEqual(expect.arrayContaining([expect.stringMatching(/^Apps/), expect.stringMatching(/^Word/)]))
 })
 
-it.each([[["role"], 0], [["role", "crew:ops"], 1], [["grant"], 1], [["owner"], 1], [undefined, 1]])("asks for a Sheet's preview unless only the administrator's role reaches it: %s", (reach, asked) => {
-  state.pages = [wire({ slug: "model", name: "Price model", artifact_kind: "sheet", reach })]
+it.each(["pdfcraft", "cadcraft", "figcraft", "deckcraft"])("a card asks for the preview of a %s file", app => {
+  state.pages = [wire({ slug: "model", name: "Model", artifact_kind: "file", native_craft_application: app, reach: ["owner"] })]
+  renderLibrary()
+  expect(document.querySelectorAll("[data-content-preview]")).toHaveLength(1)
+})
+
+it.each(["sheet", "project", "dashboard"].flatMap(kind => [[kind, ["role"], 0], [kind, ["role", "crew:ops"], 1], [kind, ["grant"], 1], [kind, ["owner"], 1], [kind, undefined, 1]] as const))("a card asks for the preview of a %s unless only the administrator's role reaches it: %s", (kind, reach, asked) => {
+  state.pages = [wire({ slug: "model", name: "Price model", artifact_kind: kind, reach: reach && [...reach] })]
   renderLibrary()
   expect(document.querySelectorAll("[data-content-preview]")).toHaveLength(asked)
+})
+
+it("offers the way back while an artifact's code is on its way and when it did not arrive, and keeps the focus on Try again", async () => {
+  let settle: { ok: (code: React.ComponentType) => void; fail: (error: Error) => void } | undefined
+  parts.detail = later(() => new Promise<React.ComponentType>((ok, fail) => { settle = { ok, fail } }))
+  try {
+    state.item = "page-site"
+    renderLibrary()
+    // One status only: a nested one is announced twice.
+    expect(within(screen.getByLabelText("Loading artifact")).getAllByRole("status")).toHaveLength(1)
+    expect(screen.getByLabelText("Loading artifact").closest('[role="status"]')).toBeNull()
+    fireEvent.click(screen.getByRole("button", { name: "All artifacts" }))
+    expect(state.select).toHaveBeenLastCalledWith(null)
+    settle!.fail(new Error("offline"))
+    const again = await screen.findByRole("button", { name: "Try again" })
+    expect(screen.getByRole("button", { name: "All artifacts" })).toBeTruthy()
+    again.focus()
+    fireEvent.click(again)
+    expect(screen.queryByRole("button", { name: "Try again" })).toBeNull()
+    const focused = document.activeElement
+    expect(focused).not.toBe(document.body)
+    settle!.ok(() => <p>The artifact</p>)
+    expect(focused!.contains(await screen.findByText("The artifact"))).toBe(true)
+    expect(document.activeElement).toBe(focused)
+  } finally { parts.detail = null }
+})
+
+it("says that a New dialog is loading while its code is on its way", () => {
+  parts.dialog = later(() => new Promise<React.ComponentType>(() => {}))
+  try {
+    renderLibrary()
+    newFrom("New App")
+    expect(screen.getByText("Loading…").getAttribute("role")).toBe("status")
+  } finally { parts.dialog = null }
+})
+
+it("marks what an agent created, an App or a Craft file, and filters it in the panel", () => {
+  state.pages = [
+    wire({ slug: "site", id: "page-site", name: "Pricing site", artifact_kind: "project", created_by_agent: true }),
+    wire({ slug: "brief", id: "page-brief", name: "Partner brief", artifact_kind: "word", has_document: true, created_by_agent: true }),
+    wire({ slug: "calc", id: "page-calc", name: "Calculator", has_application: true } as Partial<WirePage>),
+  ]
+  renderLibrary()
+  openAll()
+  expect(screen.getAllByTitle("Created by an agent")).toHaveLength(2)
+  fireEvent.click(screen.getByRole("button", { name: /^Filter/ }))
+  fireEvent.click(screen.getByRole("button", { name: "Origin" }))
+  fireEvent.click(within(screen.getByRole("group", { name: "Origin" })).getByText("Created by an agent"))
+  expect(screen.queryByRole("button", { name: "Open Calculator" })).toBeNull()
+  expect(screen.getByRole("button", { name: "Open Pricing site" })).toBeTruthy()
 })

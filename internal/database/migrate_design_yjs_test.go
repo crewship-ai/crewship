@@ -48,9 +48,18 @@ func TestDesignMigrationPreservesExistingArtifactsAndDashboardData(t *testing.T)
 	}
 	exec(`INSERT INTO artifact_data_collections(workspace_id,page_id,name) VALUES('design-upgrade-ws','artifact_project','orders'),('design-upgrade-ws','artifact_project','empty')`)
 	exec(`INSERT INTO artifact_data_documents(workspace_id,page_id,collection,id,version,value_json,updated_by,updated_at) VALUES('design-upgrade-ws','artifact_project','orders','order-1',7,'{"total":1499,"currency":"CZK","nested":{"items":[1,2]}}','design-upgrade-user','2026-10-28T20:00:00Z')`)
+	// Later migrations may add columns; the ones from before keep their values.
+	existing := map[string]string{}
 	snapshot := func(table string) string {
 		t.Helper()
-		rows, err := db.QueryContext(t.Context(), "SELECT * FROM "+table+" ORDER BY 1,2")
+		if existing[table] == "" {
+			var names string
+			if err := db.QueryRowContext(t.Context(), `SELECT group_concat('"'||name||'"') FROM pragma_table_info(?)`, table).Scan(&names); err != nil {
+				t.Fatal(err)
+			}
+			existing[table] = names
+		}
+		rows, err := db.QueryContext(t.Context(), "SELECT "+existing[table]+" FROM "+table+" ORDER BY 1,2")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -115,6 +124,11 @@ func TestDesignMigrationPreservesExistingArtifactsAndDashboardData(t *testing.T)
 		}
 		if !reflect.DeepEqual(before, after) {
 			t.Fatalf("existing artifact content changed on pass %d:\nbefore %v\nafter %v", pass, before, after)
+		}
+		// A row from before photos is not held back from clients.
+		var held int
+		if err = db.QueryRowContext(t.Context(), `SELECT count(*) FROM artifact_data_documents WHERE awaits_show<>0 OR shown_at IS NOT NULL OR shown_by_user_id IS NOT NULL`).Scan(&held); err != nil || held != 0 {
+			t.Fatalf("%d rows from before are held back or shown: %v", held, err)
 		}
 		current := schemaObjects()
 		for name, object := range objects {

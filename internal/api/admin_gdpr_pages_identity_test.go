@@ -134,6 +134,10 @@ var identityShapes = map[string]struct {
 	"chat_queued_messages_removed":           {"chat_queued_messages", 1},
 	"chat_credential_waits_removed":          {"chat_credential_waits", 1},
 	"chat_ask_followups_removed":             {"chat_ask_followups", 1},
+	"artifact_content_requests_removed":      {"artifact_content_requests", 1},
+	"artifact_content_consents_removed":      {"artifact_content_consents", 1},
+	"artifact_content_consents_anonymised":   {"artifact_content_consents", 1},
+	"artifact_run_principals_removed":        {"artifact_run_principals", 1},
 	"chat_send_acceptances_removed":          {"chat_send_acceptances", 1},
 	"chat_rerun_requests_removed":            {"chat_rerun_requests", 1},
 	"chat_memory_saves_removed":              {"chat_memory_saves", 1},
@@ -249,6 +253,8 @@ func (r *pagesIdentityRig) seedIdentityShapes(t *testing.T, wsID, tag, crew stri
 		VALUES (?,?,?,?,?,?,?), (?,?,?,?,?,?,NULL)`,
 		id("ag"), wsID, crew, "Agent "+tag, "agent-"+tag, u, u,
 		id("ag-o"), wsID, crew, "Other "+tag, "other-"+tag, o)
+	pidExec(t, r.db, `UPDATE agents SET schedule_set_by_user_id=?, schedule_set_by_member_id=?, schedule_set_at='2026-01-01T00:00:00Z', schedule_set_config_sha256='h',
+		webhook_secret_set_by_user_id=?, webhook_secret_set_by_member_id=?, webhook_secret_set_at='2026-01-01T00:00:00Z', webhook_secret_set_config_sha256='h' WHERE id=?`, u, id("m"), u, id("m"), id("ag"))
 	pidExec(t, r.db, `INSERT INTO notification_channel_agents (id, workspace_id, channel_id, agent_id, granted_by)
 		VALUES (?,?,?,?,?)`, id("nca"), wsID, id("nc-ws"), id("ag"), u)
 	pidExec(t, r.db, `INSERT INTO hooks_config (id, workspace_id, event, handler_kind, created_by) VALUES (?,?,'run.failed','shell',?)`,
@@ -258,8 +264,8 @@ func (r *pagesIdentityRig) seedIdentityShapes(t *testing.T, wsID, tag, crew stri
 	pidExec(t, r.db, `INSERT INTO recurring_issues (id, workspace_id, crew_id, title, cron_expression, created_by)
 		VALUES (?,?,?,'weekly','0 9 * * 1',?)`, id("ri"), wsID, crew, u)
 	// A schedule the subject saved names them as its person creator (#5339).
-	pidExec(t, r.db, `INSERT INTO pipeline_schedules (id, workspace_id, name, target_pipeline_id, cron_expr, creator_kind, creator_user_id, creator_member_id, creator_set_at)
-		VALUES (?,?,'nightly',?,'0 3 * * *','human',?,?,'2026-01-01T00:00:00Z')`, id("ps"), wsID, id("pl"), u, id("m"))
+	pidExec(t, r.db, `INSERT INTO pipeline_schedules (id, workspace_id, name, target_pipeline_id, cron_expr, creator_kind, creator_user_id, creator_member_id, creator_set_at, creator_setup_sha256)
+		VALUES (?,?,'nightly',?,'0 3 * * *','human',?,?,'2026-01-01T00:00:00Z','h')`, id("ps"), wsID, id("pl"), u, id("m"))
 	pidExec(t, r.db, `INSERT INTO composio_settings (workspace_id, encrypted_api_key, created_by, default_user_id)
 		VALUES (?,'enc',?,?)`, wsID, u, u)
 
@@ -320,6 +326,16 @@ func (r *pagesIdentityRig) seedIdentityShapes(t *testing.T, wsID, tag, crew stri
 	pidExec(t, r.db, `INSERT INTO chat_ask_followups (escalation_id, chat_id, user_id, content, created_at, updated_at)
 		VALUES (?,?,?,'Q — A','2026-01-01T00:00:00Z','2026-01-01T00:00:00Z'), (?,?,?,'Q — B','2026-01-01T00:00:00Z','2026-01-01T00:00:00Z')`,
 		id("af"), id("cs-chat"), u, id("af-o"), id("cs-chat"), o)
+	page := "pid-page-" + tag
+	pidExec(t, r.db, `INSERT INTO artifact_content_requests (id, workspace_id, chat_id, agent_id, human_user_id, run_id, created_at)
+		VALUES (?,?,?,?,?,?,'2026-01-01T00:00:00Z'), (?,?,?,?,?,?,'2026-01-01T00:00:00Z')`,
+		id("acq"), wsID, id("cs-chat"), id("ag-o"), u, id("acq-run"), id("acq-o"), wsID, id("cs-chat"), id("ag-o"), o, id("acq-run-o"))
+	pidExec(t, r.db, `INSERT INTO artifact_content_consents (id, workspace_id, page_id, agent_id, granted_by_user_id, granted_at, collections_json, ended_at, end_reason, ended_by_user_id)
+		VALUES (?,?,?,?,?,'2026-01-01T00:00:00Z','["diary"]',NULL,NULL,NULL), (?,?,?,?,?,'2026-01-01T00:00:00Z','["diary"]','2026-01-02T00:00:00Z','withdrawn',?)`,
+		id("acc"), wsID, page, id("ag-o"), u, id("acc-o"), wsID, page, id("ag-o"), o, u)
+	pidExec(t, r.db, `INSERT INTO artifact_run_principals (run_id, workspace_id, agent_id, crew_id, human_user_id, chat_id, message_id, member_id, member_revision, chat_generation, chat_revision, expires_at)
+		VALUES (?,?,?,?,?,?,'m1','mem',1,'g',1,'2026-01-01T01:00:00Z'), (?,?,?,?,?,?,'m2','mem-o',1,'g',1,'2026-01-01T01:00:00Z')`,
+		id("arp"), wsID, id("ag-o"), crew, u, id("cs-chat"), id("arp-o"), wsID, id("ag-o"), crew, o, id("cs-chat"))
 	pidExec(t, r.db, `INSERT INTO chat_rerun_requests (user_id, chat_id, idempotency_key, request_hash, status_code, response)
 		VALUES (?,?,'k','h',202,'{}'), (?,?,'k','h',202,'{}')`,
 		u, id("cs-chat"), o, id("cs-chat"))
@@ -544,14 +560,15 @@ func TestGDPRErasure_PageTableCountsInAuditScope(t *testing.T) {
 
 	// Anonymising is not deleting: rows_deleted counts rows that went away,
 	// and a version whose author was cleared did not. 4 from the Pages
-	// tables, plus the sixteen rows seedIdentityShapes plants that the
+	// tables, plus the nineteen rows seedIdentityShapes plants that the
 	// identity step DELETES (their own five records, an invitation, a trust
 	// grant, the operator-model evidence row of #1693, a workbook editor
 	// session, a first-send key, four rows of pending chat work, a send
-	// acceptance and a Remember-from-this-chat save); the
+	// acceptance, a Remember-from-this-chat save, and a card, a permission
+	// and the run record of an agent that adds content); the
 	// thirty-odd anonymised and the re-attributed credential are not in it.
-	if got, _ := body["rows_deleted"].(float64); got != 20 {
-		t.Errorf("rows_deleted = %v, want 20 (2 grants + 1 token + 1 webhook + 7 #2308 deletes + 1 #1693 delete + 1 editor session + 1 first-send key + 4 pending chat work + 1 send acceptance + 1 memory save; anonymised rows are not deletions)", got)
+	if got, _ := body["rows_deleted"].(float64); got != 23 {
+		t.Errorf("rows_deleted = %v, want 23 (2 grants + 1 token + 1 webhook + 7 #2308 deletes + 1 #1693 delete + 1 editor session + 1 first-send key + 4 pending chat work + 1 send acceptance + 1 memory save + 3 agent content rows; anonymised rows are not deletions)", got)
 	}
 }
 
@@ -1114,6 +1131,12 @@ func TestGDPRErasure_ScheduleCreatorGoesAsAWhole(t *testing.T) {
 	}
 	if kind.Valid || user.Valid || member.Valid || setAt.Valid {
 		t.Errorf("creator after erasure = (%v, %v, %v, %v), want all NULL", kind, user, member, setAt)
+	}
+	var authors int
+	if err := r.db.QueryRow(`SELECT count(*) FROM agents WHERE id='pid-ag-a' AND schedule_set_by_user_id IS NULL AND schedule_set_by_member_id IS NULL AND schedule_set_at IS NULL AND schedule_set_config_sha256 IS NULL
+		AND webhook_secret_set_by_user_id IS NULL AND webhook_secret_set_by_member_id IS NULL AND webhook_secret_set_at IS NULL AND webhook_secret_set_config_sha256 IS NULL
+		AND (SELECT creator_setup_sha256 FROM pipeline_schedules WHERE id='pid-ps-a') IS NULL`).Scan(&authors); err != nil || authors != 1 {
+		t.Errorf("the agent's own schedule or webhook secret still names its author: %d %v", authors, err)
 	}
 	if err := r.db.QueryRow(`SELECT creator_kind, creator_user_id FROM pipeline_schedules WHERE id = 'pid-ps-b'`).Scan(&kind, &user); err != nil {
 		t.Fatalf("load other workspace's schedule: %v", err)

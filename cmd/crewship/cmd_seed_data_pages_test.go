@@ -31,32 +31,15 @@ func TestSeedPages_EveryDemoPayloadSatisfiesItsSchema(t *testing.T) {
 	}
 	for _, page := range seeddata.Pages {
 		for _, panel := range page.Panels {
-			// `routine` and `agent` are the two kinds the seeder cannot push to:
-			// mayProduce (pages_authz.go) admits an owner push for `script` and
-			// `webhook` and refuses every other kind. So they must NOT carry a
-			// demo payload — one authored here would be marshalled, sent, and
-			// answered with a 403 the seeder prints and steps over, leaving a
-			// catalogue that looks like it fills a panel it cannot fill.
-			//
-			// The two are not filled the same way afterwards. A routine panel is
-			// filled by firing its producer, which seedPageProducerRoutines does
-			// and TestSeedPages_EveryRoutineProducedPanelIsWrittenByItsRoutine
-			// checks. An AGENT panel is filled by that agent pushing from inside
-			// its crew container, which no seed can make happen — so it opens on
-			// never_produced, deliberately, and the page says so in its own
-			// description.
-			if kind, _ := seedPanelProducer(panel); kind == pages.ProducerRoutine || kind == pages.ProducerAgent {
+			// An agent's panel is filled by that agent, from inside its crew
+			// container. A routine's panel opens on a sample (seedPageDemo).
+			if kind, _ := seedPanelProducer(panel); kind == pages.ProducerAgent {
 				if panel.Demo != nil {
-					t.Errorf("%s/%s is %s-produced but carries a demo payload — the seeder "+
-						"pushes as the page owner and that push is refused, so this payload can "+
-						"only ever become a 403", page.Slug, panel.ID, kind)
+					t.Errorf("%s/%s is agent-produced; the seed has no way to fill it", page.Slug, panel.ID)
 				}
 				continue
 			}
 			if panel.Demo == nil {
-				if page.Slug == "demo-live" && panel.ID == "memory" {
-					continue
-				} // Real measurements start only on request.
 				t.Errorf("%s/%s has no demo payload — a seeded panel with no data reads as "+
 					"never_produced, which is how the app says nobody wired it up",
 					page.Slug, panel.ID)
@@ -647,13 +630,11 @@ func TestSeedPages_PanelPayloadsSurviveMissingAppStorage(t *testing.T) {
 			s.OnGet("/api/v1/pages/"+page.Slug+"/project/publications",
 				clitest.ErrorResponse(503, "Page project storage is not configured"))
 		}
+		stubSeedPanels(s, page)
 		for _, panel := range page.Panels {
-			if panel.Demo == nil {
-				continue
+			if panel.Demo != nil {
+				wantPushes++
 			}
-			wantPushes++
-			s.OnPut("/api/v1/pages/"+page.Slug+"/panels/"+panel.ID+"/data",
-				clitest.JSONResponse(200, map[string]any{"accepted": true}))
 		}
 	}
 	for _, slug := range pageProducerRoutineSlugs(seeddata.Pages) {
@@ -719,13 +700,11 @@ func TestSeedPages_AppsNotEnabledIsOneMessage(t *testing.T) {
 					apps++
 					s.OnGet("/api/v1/pages/"+page.Slug+"/project/publications", tc.response)
 				}
+				stubSeedPanels(s, page)
 				for _, panel := range page.Panels {
-					if panel.Demo == nil {
-						continue
+					if panel.Demo != nil {
+						wantPushes++
 					}
-					wantPushes++
-					s.OnPut("/api/v1/pages/"+page.Slug+"/panels/"+panel.ID+"/data",
-						clitest.JSONResponse(200, map[string]any{"accepted": true}))
 				}
 			}
 			for _, slug := range pageProducerRoutineSlugs(seeddata.Pages) {

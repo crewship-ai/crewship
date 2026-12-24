@@ -115,6 +115,7 @@ type chatResolveResponse struct {
 	MCPServers         []mcpServerResponse   `json:"mcp_servers,omitempty"`
 	CrewMCPConfigJSON  string                `json:"crew_mcp_config_json"`
 	AgentMCPConfigJSON string                `json:"agent_mcp_config_json"`
+	MCPConfigNotices   []string              `json:"mcp_config_notices,omitempty"`
 	InstalledSkills    []installedSkillEntry `json:"installed_skills,omitempty"`
 
 	// PR-E F6 — opener identity + role title for PERSONA / peer
@@ -995,6 +996,7 @@ func (r *IPCResolver) resolve(ctx context.Context, resolveURL string) (*ChatInfo
 		MCPServers:            mcpServers,
 		CrewMCPConfigJSON:     data.CrewMCPConfigJSON,
 		AgentMCPConfigJSON:    data.AgentMCPConfigJSON,
+		MCPConfigNotices:      data.MCPConfigNotices,
 		InstalledSkills:       convertInstalledSkills(data.InstalledSkills),
 		LocalModelBaseURL:     data.LocalModelBaseURL,
 		LocalModelAPIKey:      data.LocalModelAPIKey,

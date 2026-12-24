@@ -6,6 +6,7 @@ import type {NativeEditorPortOptions} from "@/lib/mooring/native-editor-port"
 import {NativeSaveError,type NativeSaveRequest} from "@/lib/mooring/single-editor-save"
 import {NativeCraftEditorHost,nativeCraftFrameURL,nativeOpenBudget,type NativeCraftHandBack,type NativeLeaveOutcome} from "../native-craft-editor-host"
 import {publishAgentVersion} from "@/lib/mooring/native-agent-version"
+import {noteCraftAgentCall} from "@/lib/craft-agent-activity"
 import {publishCraftAgentVersion,routeCraftAgentStreamEvent} from "@/lib/mooring/craft-agent-tools"
 
 const m=vi.hoisted(()=>({apiFetch:vi.fn(),createClient:vi.fn(),openJournal:vi.fn(),createPort:vi.fn(),registerPrivacy:vi.fn(),purge:vi.fn()}))
@@ -2085,6 +2086,78 @@ describe('a Craft agent tool saves a new version of the open Word document',()=>
   // The same version again: already shown.
   act(()=>publishCraftAgentVersion(event('2','1')));await settle();expect(client.read).toHaveBeenCalledOnce()
  })
+ const frames=()=>[...document.querySelectorAll('iframe')]
+ const seen=(frame:HTMLElement)=>frame.isConnected&&!unseen(frame)
+ it('the document stays in view until the new version is open and access to it is confirmed',async()=>{
+  mount();await ready()
+  const before=frames()[0]
+  const opened=deferred<unknown>(),create=m.createPort.getMockImplementation()!
+  m.createPort.mockImplementation((options:NativeEditorPortOptions)=>{const port=create(options);port.bootstrap.mockReturnValue(opened.promise);return port})
+  client.read.mockResolvedValue({...await client.read(),version:'2'})
+  act(()=>publishCraftAgentVersion(event('2','1')))
+  await waitFor(()=>expect(ports[1]?.bootstrap).toHaveBeenCalled())
+  expect(seen(before)).toBe(true)
+  const after=frames().find(f=>f!==before)!
+  expect(seen(after)).toBe(false)
+  await act(async()=>opened.resolve({bytes:new TextEncoder().encode('{"body":[1]}'),editorRevision:'initial',documentId:'doc'}))
+  await waitFor(()=>expect(before.isConnected).toBe(false))
+  expect(seen(after)).toBe(true);expect(frames()).toHaveLength(1)
+ })
+ it.each(['read removed','session ended','tab shown again','read answer refused'] as const)('the kept document leaves at once: %s',async(kind)=>{
+  mount();await ready()
+  const before=frames()[0],create=m.createPort.getMockImplementation()!
+  m.createPort.mockImplementation((options:NativeEditorPortOptions)=>{const port=create(options);port.bootstrap.mockReturnValue(new Promise(()=>{}));return port})
+  client.read.mockResolvedValue({...await client.read(),version:'2'})
+  act(()=>publishCraftAgentVersion(event('2','1')))
+  await waitFor(()=>expect(ports[1]?.bootstrap).toHaveBeenCalled())
+  expect(seen(before)).toBe(true)
+  if(kind==='read removed')act(()=>{void privacyRetire!()})
+  if(kind==='session ended')act(()=>{void authSuspend!().catch(()=>{})})
+  if(kind==='tab shown again')act(()=>{window.dispatchEvent(new Event('pageshow'))})
+  if(kind==='read answer refused')await act(async()=>{portOptions[1].onError('native_port_protocol');await Promise.resolve()})
+  expect(before.isConnected).toBe(false)
+  for(const frame of frames())expect(seen(frame)).toBe(false)
+ })
+ it('says what the agent does and did, only from the tool it called',async()=>{
+  mount();await ready()
+  const pill=()=>screen.queryByTestId('agent-working')
+  let end=()=>{}
+  act(()=>{end=noteCraftAgentCall('p','call-1',{tool:'insert_paragraph',params:{},agentName:'Alex'})})
+  expect(pill()).toHaveTextContent('Alex is adding a paragraph…')
+  act(()=>end());expect(pill()).toBeNull()
+  act(()=>{end=noteCraftAgentCall('p','call-2',{tool:'read_document',params:{},agentName:'Alex'})})
+  expect(pill()).toBeNull();act(()=>end())
+  const create=m.createPort.getMockImplementation()!
+  m.createPort.mockImplementation((options:NativeEditorPortOptions)=>{const port=create(options);port.bootstrap.mockReturnValue(new Promise(()=>{}));return port})
+  client.read.mockResolvedValue({...await client.read(),version:'2'})
+  act(()=>publishCraftAgentVersion({...event('2','1'),tool:'insert_table'}))
+  await waitFor(()=>expect(pill()).toHaveTextContent('The agent added a table. Opening the new version…'))
+ })
+ it('versions saved right after another open once, as the newest one',async()=>{
+  mount();await ready()
+  const base=await client.read();let head='2'
+  client.read.mockImplementation(async()=>({...base,version:head}));client.read.mockClear()
+  act(()=>publishCraftAgentVersion(event('2','1')))
+  await waitFor(()=>expect(frames()).toHaveLength(1));await waitFor(()=>expect(ports[1]?.bootstrap).toHaveBeenCalled())
+  await act(async()=>{await new Promise(r=>setTimeout(r,250))})
+  for(const next of ['3','4','5','6']){head=next;act(()=>publishCraftAgentVersion(event(next,String(Number(next)-1))));await act(async()=>{await new Promise(r=>setTimeout(r,50))})}
+  expect(ports).toHaveLength(2)
+  await waitFor(()=>expect(ports).toHaveLength(3),{timeout:4000})
+  expect(portOptions[2].scope.baseVersion).toBe('6')
+  await act(async()=>{await new Promise(r=>setTimeout(r,300))})
+  expect(ports).toHaveLength(3);expect(client.read).toHaveBeenCalledTimes(2)
+  expect(screen.queryByTestId('agent-changed-notice')).not.toBeInTheDocument()
+ })
+ it('a large document is closed before its next version opens',async()=>{
+  client.read.mockResolvedValue({...await client.read(),bytes:new Uint8Array(9*1024*1024).fill(32)})
+  mount();await ready()
+  const before=frames()[0],create=m.createPort.getMockImplementation()!
+  m.createPort.mockImplementation((options:NativeEditorPortOptions)=>{const port=create(options);port.bootstrap.mockReturnValue(new Promise(()=>{}));return port})
+  client.read.mockResolvedValue({...await client.read(),version:'2'})
+  act(()=>publishCraftAgentVersion(event('2','1')))
+  await waitFor(()=>expect(ports[1]?.bootstrap).toHaveBeenCalled())
+  expect(before.isConnected).toBe(false)
+ })
  it('unsaved work is never replaced: the version waits and the notice says so',async()=>{
   mount();await ready();await acquire();await screen.findByText('Ready to edit')
   const port=ports.at(-1)!
@@ -2127,6 +2200,8 @@ describe('a Craft agent tool saves a new version of the open Word document',()=>
   fireEvent.click(screen.getByRole('button',{name:'Keep editing'}))
   expect(screen.queryByText('Riley wants to edit')).not.toBeInTheDocument()
   expect(client.leaseAction.mock.calls.some(c=>c[0]==='release')).toBe(false)
+  const answers=(client.leaseAction.mock.calls as unknown as [string,{agent_answer?:string}?][]).filter(c=>c[0]==='renew').map(c=>c[1]?.agent_answer)
+  expect(answers).toEqual(['unsaved','keep_editing'])
  })
  it('Save and hand over saves the person\'s work first, then gives the lease back',async()=>{
   mount();await ready();await acquire();await screen.findByText('Ready to edit')

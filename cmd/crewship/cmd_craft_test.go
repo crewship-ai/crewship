@@ -348,3 +348,26 @@ func TestCraftCLIAgentAccessAsksForTheChat(t *testing.T) {
 		t.Fatalf("ran without --chat: %v, server asked with %q", err, query)
 	}
 }
+
+func TestCraftCLITurnsAgentEditsOffAndOn(t *testing.T) {
+	stub := pageStub(t)
+	var sent string
+	stub.OnPut("/api/v1/pages/health/craft/agent-access", func(_ *http.Request, body []byte) (int, []byte, string) {
+		sent = string(body)
+		return 200, []byte(`{"created_by_agent":true,"edits_on":false}`), "application/json"
+	})
+	access, _, _ := rootCmd.Find([]string{"craft", "agent-access"})
+	t.Cleanup(func() {
+		for _, name := range []string{"chat", "edits"} {
+			_ = access.Flags().Set(name, "")
+			access.Flags().Lookup(name).Changed = false
+		}
+	})
+	if _, err := runPageCLI(t, "", "craft", "agent-access", "health", "--chat", "c1", "--edits", "off"); err != nil || !strings.Contains(sent, `"allowed":false`) || !strings.Contains(sent, `"chat_id":"c1"`) {
+		t.Fatalf("sent %s: %v", sent, err)
+	}
+	sent = ""
+	if _, err := runPageCLI(t, "", "craft", "agent-access", "health", "--chat", "c1", "--edits", "on"); err == nil || sent != "" {
+		t.Fatalf("a wrong value reached the server: %q %v", sent, err)
+	}
+}

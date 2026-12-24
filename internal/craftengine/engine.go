@@ -16,6 +16,7 @@ package craftengine
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 )
 
@@ -31,6 +32,11 @@ var ErrUnavailable = errors.New("document engine unavailable")
 // ErrFailed means one run did not complete (non-zero exit, trap, timeout or
 // an output limit). It never carries the engine's own output.
 var ErrFailed = errors.New("document engine run failed")
+
+// ErrRefused is an ErrFailed that the engine itself ended with on this input,
+// so the same run ends the same way. Without it the run was cut short: the
+// process was killed, crashed or ran out of time.
+var ErrRefused = fmt.Errorf("%w: refused by the engine", ErrFailed)
 
 // Engine runs one engine command on a working directory.
 type Engine interface {

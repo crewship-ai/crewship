@@ -255,7 +255,7 @@ export function SeriesPanel({ panel, data, now, publicView = false, className }:
                         data-slot="series-swatch"
                         aria-hidden="true"
                         className={cn(
-                          "h-2 w-2 shrink-0 rounded-[2px]",
+                          "h-2 w-2 shrink-0 rounded-xs",
                           // A hidden series keeps its colour and loses its
                           // fill: the swatch stays identifiable, which is the
                           // whole reason the palette is assigned by name.

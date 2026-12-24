@@ -53,7 +53,7 @@ A crew file (`files:`) whose bytes already match the crew's copy plans as unchan
 crewship apply --file team.yaml --dry-run
 ```
 
-Prints the plan, never mutates. Exit code is 0 unless validation fails. Useful as a PR check that catches "this manifest is malformed before review".
+Prints the plan, never mutates. Exit code is 0 unless the manifest is invalid, the plan cannot be built, or `--no-delete` finds a delete. A plan your role may not apply is still printed in full with exit code 0, followed by `Apply would be refused:` and the reason; the same apply without `--dry-run` fails before it changes anything. Useful as a PR check that catches "this manifest is malformed before review".
 
 ### Strict mode for ephemeral workspaces
 

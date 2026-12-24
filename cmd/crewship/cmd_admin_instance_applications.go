@@ -81,15 +81,18 @@ type adminCraftApplications struct {
 }
 
 type adminCraftDiagnostics struct {
-	ID         string `json:"id" yaml:"id"`
-	Passed     bool   `json:"passed" yaml:"passed"`
-	Reason     string `json:"reason,omitempty" yaml:"reason,omitempty"`
-	Message    string `json:"message,omitempty" yaml:"message,omitempty"`
-	Runtime    string `json:"runtime,omitempty" yaml:"runtime,omitempty"`
-	EngineSHA  string `json:"engine_sha256,omitempty" yaml:"engine_sha256,omitempty"`
-	Version    string `json:"version,omitempty" yaml:"version,omitempty"`
-	DurationMS int64  `json:"duration_ms" yaml:"duration_ms"`
-	Editor     string `json:"editor" yaml:"editor"`
+	ID      string `json:"id" yaml:"id"`
+	Passed  bool   `json:"passed" yaml:"passed"`
+	Reason  string `json:"reason,omitempty" yaml:"reason,omitempty"`
+	Message string `json:"message,omitempty" yaml:"message,omitempty"`
+	Runtime string `json:"runtime,omitempty" yaml:"runtime,omitempty"`
+	// Degraded: no worker process, so the engine runs in the server itself.
+	Degraded       bool   `json:"degraded,omitempty" yaml:"degraded,omitempty"`
+	DegradedReason string `json:"degraded_reason,omitempty" yaml:"degraded_reason,omitempty"`
+	EngineSHA      string `json:"engine_sha256,omitempty" yaml:"engine_sha256,omitempty"`
+	Version        string `json:"version,omitempty" yaml:"version,omitempty"`
+	DurationMS     int64  `json:"duration_ms" yaml:"duration_ms"`
+	Editor         string `json:"editor" yaml:"editor"`
 	// For Sheet: whether an agent can work on it in a chat and in a task.
 	AgentChatRun *adminCraftAgentPath `json:"agent_chat_run,omitempty" yaml:"agent_chat_run,omitempty"`
 	AgentTasks   *adminCraftAgentPath `json:"agent_tasks,omitempty" yaml:"agent_tasks,omitempty"`
@@ -297,6 +300,9 @@ It reads and writes no document. Exits non-zero when the check fails.`,
 				fmt.Fprintf(w, "%s: passed in %d ms (%s, %s)\n", out.ID, out.DurationMS, out.Runtime, out.Version)
 			} else {
 				fmt.Fprintf(w, "%s: failed: %s\n", out.ID, out.Message)
+			}
+			if out.Degraded {
+				fmt.Fprintf(w, "Warning: no worker process (%s). Documents open more slowly; previews and drawings for clients wait until it starts.\n", out.DegradedReason)
 			}
 			fmt.Fprint(w, out.AgentChatRun.line("agent in a chat"), out.AgentTasks.line("agent in a task"))
 			fmt.Fprintf(w, "Editor isolation: %s\n", out.Editor)

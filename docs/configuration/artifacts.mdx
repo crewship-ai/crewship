@@ -8,7 +8,7 @@ tag: Stable
 
 # Artifacts configuration
 
-The Artifacts library at `/artifacts` is always on; other experimental surfaces are **off by default**. A
+The Artifacts library at `/artifacts` is always on, and Projects, Dashboard data and agent access from chat are on by default; other experimental surfaces are **off by default**. A
 surface appears only when each layer it depends on is switched on:
 
 | Layer | Where it is set | When it takes effect | Scope |
@@ -51,17 +51,20 @@ place for this work: old `/pages` addresses lead there too (see
 
 These flags are stored in the database. Each one is created by a migration with
 its instance default **off**, so upgrading an existing instance never turns a
-surface on. A migration that runs again leaves a changed default alone. The two
-exceptions are `artifact_projects` and `artifact_dashboard_data`: both are
-supported defaults, and a later migration turns each instance default **on**
+surface on. A migration that runs again leaves a changed default alone. The three
+exceptions are `artifact_projects`, `artifact_dashboard_data` and
+`artifact_agent_access_modes`: they are supported defaults, and a later migration turns each instance default **on**
 unless an administrator had already changed it (see [Turning Projects off](#turning-projects-off)).
 
 | Key | Instance default | Turns on | Also needs |
 |---|---|---|---|
 | `artifact_projects` | **on** | Multi-screen HTML artifact projects with immutable versions and anchored comments, their availability check, and the artifact project cards in chat | — |
 | `artifact_dashboard_data` | **on** | Dashboard datasets and reader-scoped data for Dashboard artifacts | `artifact_projects` |
+| `artifact_agent_access_modes` | **on** | Agents read artifacts people attach in chat, and the ones they were granted; where the workspace turns it on itself, also scheduled, routine and webhook runs, which then run without memory; see [Agent access to artifacts from chat](/security/rbac#agent-access-to-artifacts-from-chat) | — |
 | `artifact_slides` | off | Creating new Slides decks. Existing decks open and export to PDF without it | `artifact_projects` |
 | `artifacts_design` | off | Collaborative Design artifacts | — |
+| `artifact_client_links` | off | People without an account open one App by a personal link and answer its forms | `artifact_projects` |
+| `artifact_public_links` | off | Anyone with the link reads one App, without a sign-in | `artifact_projects` and `artifact_client_links` |
 | `gridcraft_editor` | off | Live workbook editing: editor sessions, cell edits and the commits feed | Instance switches `gridcraft.enabled` and `gridcraft.editor_enabled` |
 
 The server resolves a flag in this order: the server environment bypass forces
@@ -275,11 +278,19 @@ report `runtime` (`wasm-process` or `wasm`), `degraded: true` and a short
 engine on purpose (it is then not reported as degraded). A fallback is slower
 for large workbooks and cannot stop a stuck run.
 
+Without a worker process Crewship makes no previews of Word documents, PDFs and
+CAD drawings and no PDF of a drawing in an App, so a version with such a drawing
+cannot be approved for a client. Crewship tries to start the worker again every
+minute or two while such work waits. If it stays that way, let the server start
+its own executable and write to its temporary directory, or set
+`CREWSHIP_CRAFT_ENGINE_INPROCESS=1` to do this work in the server process.
+`crewship admin instance applications doctor <app>` shows the state and the reason.
+
 | Environment variable | Default | Effect |
 |---|---|---|
 | `CREWSHIP_CRAFT_COMPILE_CACHE` | On when the data directory is writable | Uses the private `craft-compile-cache` directory under the server data root to reuse compiled engine modules. Set to `0` to compile in each worker. |
 | `CREWSHIP_CRAFT_SAVED_VALUES` | On for engine digests explicitly verified to support it | Lets Sheet sessions open bytes already computed by this server's engine using their saved values. Browser uploads still use normal validation. Set to `0` to disable the optimization. |
-| `CREWSHIP_CONTENT_PREVIEWS` | On | Prepares small previews of Sheets for cards, in the background, one at a time: files up to 20 MB, at most 10 seconds each. Set to `0` to turn it off; cards then keep their icon. |
+| `CREWSHIP_CONTENT_PREVIEWS` | On | Prepares small previews of Sheets, Word documents, PDFs, CAD drawings and FigCraft designs for cards, in the background, one at a time: files up to 20 MB, at most 10 seconds each (30 seconds where the document's engine draws the page). A preview is made when a card first asks for it. One that failed for want of the server is made again when a card asks an hour later (a day later when it ran out of time twice); a file its engine refuses keeps the icon. Set to `0` to turn it off; cards then keep their icon. |
 | `CREWSHIP_SHEET_WORKBOOK` | Unset | Optional development and test assertion. Set to `1` to require a Sheet package whose manifest declares `document_format: workbook`. Startup fails if that package is unavailable. |
 
 #### Memory and time

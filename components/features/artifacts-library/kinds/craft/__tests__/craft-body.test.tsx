@@ -10,6 +10,9 @@ import type { LibraryItem } from "../../../library-items"
 // where it was asked to put its controls, and reports the status it is given.
 const state = vi.hoisted(() => ({ refresh: vi.fn(), status: null as NativeCraftHostStatus | null, availability: { enabled: true, can_edit: true } as unknown, history: true, read: null as unknown, edit: null as LeaseEdit | null, menu: [] as CraftStatusMenuItem[] }))
 const ready = (text: string) => ({ status: "ready", title: "Brief", content: { schema: 3, rev: 2, content: { type: "doc", text } } })
+// The parallel read and the surface over the opening have their own tests.
+vi.mock("@/components/features/pages/native-early-open", () => ({ startEarlyOpen: () => undefined }))
+vi.mock("@/hooks/use-content-preview", () => ({ useContentPreview: () => ({ state: "none" }) }))
 vi.mock("@/components/features/pages/native-craft-editor-host", async () => {
   const { useEffect } = await import("react")
   return { NativeCraftEditorHost: (props: { placeLease?: PlaceLease; placeHistory?: (n: React.ReactNode) => React.ReactNode; onStatus?: (s: NativeCraftHostStatus) => void; editorHidden?: boolean }) => {
@@ -23,7 +26,7 @@ vi.mock("@/components/features/pages/native-craft-editor-host", async () => {
   } }
 })
 vi.mock("@/components/features/pages/native-craft-preview", () => ({ NativeCraftPreview: () => <div data-testid="native-preview" /> }))
-vi.mock("@/components/features/pages/native-craft-reader-history", () => ({ NativeCraftReaderHistory: () => <ol aria-label="Saved versions" /> }))
+vi.mock("@/components/features/pages/native-craft-reader-history", () => ({ NativeCraftReaderHistory: ({ place }: { place: (n: React.ReactNode) => React.ReactNode }) => state.history ? place(<ol aria-label="Saved versions" />) : null }))
 vi.mock("@/lib/mooring/native-read-loss", () => ({ verifyNativeReadLoss: () => Promise.resolve() }))
 vi.mock("@/lib/api-fetch", () => ({ apiFetch: () => Promise.resolve({ ok: true, json: () => Promise.resolve(state.availability) }), broadcastSessionExpired: vi.fn() }))
 vi.mock("@/hooks/use-auth", () => ({ useSessionSafe: () => ({ status: "authenticated", data: { user: { id: "u1" } } }) }))
@@ -133,6 +136,19 @@ describe("Craft body in the ArtifactFrame", () => {
     await mount()
     expect(document.querySelector("span[data-craft-version]")).toHaveTextContent("v5")
     expect(screen.queryByRole("button", { name: /Version history/ })).toBeNull()
+  })
+
+  it("offers a reader no History until the server lets them read it", async () => {
+    state.availability = { enabled: true, can_edit: false, preview_enabled: true }
+    state.history = false
+    render(<Harness kind="word" layout="desktop" />)
+    await screen.findByTestId("native-preview")
+    expect(screen.queryByRole("button", { name: /History/ })).toBeNull()
+    cleanup()
+    state.history = true
+    render(<Harness kind="word" layout="desktop" />)
+    fireEvent.click(await screen.findByRole("button", { name: "History" }))
+    expect(screen.getByRole("list", { name: "Saved versions" })).toBeVisible()
   })
 
   it("puts no Export in the output slot: the parent has no export path, the editor's own ribbon keeps it", async () => {

@@ -8,8 +8,9 @@ import (
 	"github.com/crewship-ai/crewship/internal/journal"
 )
 
-// ChatSpanRecorder is installed only by the chat bridge. Routine children
-// already have a recorder anchored to the parent pipeline and step.
+// ChatSpanRecorder is installed by the chat bridge and, through
+// RecordToolSpans, for scheduled, webhook, assignment and peer runs. Routine
+// children already have a recorder anchored to the parent pipeline and step.
 func (o *Orchestrator) ChatSpanRecorder(ctx context.Context, req AgentRunRequest) *AgentSpanRecorder {
 	if req.strictContentPrivacy || req.RunID == "" {
 		return nil
@@ -50,6 +51,9 @@ func (r *AgentSpanRecorder) emitMetadata(p pendingToolUse, end time.Time, meta m
 		switch outcome, _ := meta["outcome"].(string); outcome {
 		case "completed", "failed", "namespace", "proxy", "denied", "unknown":
 			attrs["outcome"] = outcome
+		}
+		if cause, _ := meta["cause"].(string); codexToolCause(cause) != "" {
+			attrs["cause"] = codexToolCause(cause)
 		}
 		if code, ok := meta["exit_code"].(int); ok {
 			attrs["exit_code"] = strconv.Itoa(code)

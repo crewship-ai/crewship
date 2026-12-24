@@ -1,0 +1,1 @@
+- **Coming back does not ask you to sign in again.** Opening Crewship after a break of more than 15 minutes renews the session that is still valid instead of showing the login page.

@@ -376,6 +376,7 @@ export function PagesLayout({ workspaceId, slug, initialArtifactVersion, now }: 
       now={now}
       workspaceId={workspaceId}
       mayEditAvatar={capabilities.mayEditMetadata}
+      mayEdit={capabilities.mayEditDocument}
       // Straight from the subscription `usePage` registered — the
       // header indicator is lit only while this page's channel is
       // on a live socket, never on a timer of its own (epic #1935).

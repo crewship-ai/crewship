@@ -1,0 +1,53 @@
+{
+  "base_version": 1,
+  "documents": [
+    {
+      "id": "r01",
+      "ifVersion": 0,
+      "value": {
+        "order": 1,
+        "step": "Cut the plate",
+        "machine": "Laser",
+        "note": "200 of 200 pieces",
+        "status": "Done",
+        "state": "ok"
+      }
+    },
+    {
+      "id": "r02",
+      "ifVersion": 0,
+      "value": {
+        "order": 2,
+        "step": "Weld the boss",
+        "machine": "Welding cell",
+        "note": "200 of 200 pieces",
+        "status": "Done",
+        "state": "ok"
+      }
+    },
+    {
+      "id": "r03",
+      "ifVersion": 0,
+      "value": {
+        "order": 3,
+        "step": "Mill the bearing seat",
+        "machine": "Mill 2",
+        "note": "140 of 200 pieces, tool changed after 100",
+        "status": "Running",
+        "state": "ok"
+      }
+    },
+    {
+      "id": "r04",
+      "ifVersion": 0,
+      "value": {
+        "order": 4,
+        "step": "Zinc plating",
+        "machine": "Partner company",
+        "note": "Truck is booked for Tuesday",
+        "status": "Planned",
+        "state": "warning"
+      }
+    }
+  ]
+}

@@ -128,3 +128,15 @@ describe("TriggersTab webhook secret rotation (#1378)", () => {
     expect(screen.queryByTestId("webhook-rotate-secret")).not.toBeInTheDocument()
   })
 })
+
+it("says why webhook runs reach no artifacts and confirms the same secret", async () => {
+  canUpdate = true
+  apiFetch.mockImplementation(async (url: string) => url.includes("/webhook-secret/confirm")
+    ? jsonResponse(null, 204)
+    : jsonResponse({ ...AGENT, webhook_secret_set: true, webhook_artifact_access: "stopped", webhook_stopped_reason: "changed_since_saved" }))
+  render(<TriggersTab agentId="agent-1" workspaceId="ws-1" />)
+  expect(await screen.findByText(/The agent changed after somebody vouched/)).toBeInTheDocument()
+  fireEvent.click(screen.getByRole("button", { name: "Confirm secret" }))
+  await waitFor(() => expect(screen.queryByText(/reach no artifacts/)).toBeNull())
+  expect(apiFetch).toHaveBeenCalledWith("/api/v1/agents/agent-1/webhook-secret/confirm?workspace_id=ws-1", { method: "POST" })
+})

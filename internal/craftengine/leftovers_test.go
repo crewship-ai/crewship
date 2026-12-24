@@ -47,7 +47,7 @@ func TestFallbackCloseRemovesModuleFile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := p.materialize(); err != nil {
+	if err := p.materialize(false); err != nil {
 		t.Fatal(err)
 	}
 	if len(entries(t, root)) != 1 {
@@ -73,7 +73,7 @@ func TestFallbackCloseRemovesModuleFile(t *testing.T) {
 // next start to remove rather than disappearing under the run.
 func TestProcessCloseWaitsForRuns(t *testing.T) {
 	p, root := leftoverProcess(t)
-	if err := p.materialize(); err != nil {
+	if err := p.materialize(false); err != nil {
 		t.Fatal(err)
 	}
 	if err := p.begin(); err != nil {
@@ -178,4 +178,56 @@ func TestRemoveLeftovers(t *testing.T) {
 		t.Fatalf("the next start found %v, %v", found, err)
 	}
 	_, _ = found.Remove(context.Background())
+}
+
+// A server that got its worker only later (NewDegraded) closes that one too,
+// and gets none once it is closed, not even one that was just starting.
+func TestFallbackCloseCoversAWorkerStartedLater(t *testing.T) {
+	for _, closing := range []string{"after", "during", "before"} {
+		t.Run(closing, func(t *testing.T) {
+			p, root := leftoverProcess(t)
+			wasm := newTestWASM(t, wasiModule(writeHello, 1), Limits{})
+			p.sha, p.application = wasm.SHA256(), wasm.Application()
+			var f *Fallback
+			starts := 0
+			f, err := NewDegraded(wasm, "slow start", func(ctx context.Context) (Engine, error) {
+				starts++
+				if closing == "during" {
+					if err := f.Close(ctx); err != nil {
+						t.Error(err)
+					}
+				}
+				return p, nil
+			}, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			f.now = func() time.Time { return time.Now().Add(time.Hour) }
+			ctx := Background(t.Context())
+			if closing == "before" {
+				if err := f.Close(ctx); err != nil {
+					t.Fatal(err)
+				}
+			}
+			err = f.Prepare(ctx)
+			if closing == "after" {
+				if !errors.Is(err, ErrNotCompiled) || len(entries(t, root)) != 1 {
+					t.Fatalf("prepare: %v, %v", err, entries(t, root))
+				}
+				if err := f.Close(ctx); err != nil {
+					t.Fatal(err)
+				}
+				err = f.Run(ctx, t.TempDir(), nil, io.Discard, io.Discard)
+			}
+			if want := map[string]int{"after": 1, "during": 1, "before": 0}[closing]; !errors.Is(err, ErrClosed) || starts != want {
+				t.Fatalf("closed: %v, %d starts, want %d", err, starts, want)
+			}
+			if err := p.materialize(false); closing != "before" && !errors.Is(err, ErrClosed) {
+				t.Fatalf("the worker stayed open: %v", err)
+			}
+			if left := entries(t, root); closing != "before" && len(left) != 0 {
+				t.Fatalf("left behind: %v", left)
+			}
+		})
+	}
 }

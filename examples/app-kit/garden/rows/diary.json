@@ -1,0 +1,23 @@
+{
+  "base_version": 1,
+  "documents": [
+    {
+      "id": "d01",
+      "ifVersion": 0,
+      "value": {
+        "what": "The terrace is finished",
+        "note": "The boards will turn grey over the first year. That is how larch ages.",
+        "sent_at": "2027-03-25T15:10:00Z"
+      }
+    },
+    {
+      "id": "d02",
+      "ifVersion": 0,
+      "value": {
+        "what": "Water in the pond",
+        "note": "It holds. We leave it a week before we plant around it.",
+        "sent_at": "2027-04-08T14:30:00Z"
+      }
+    }
+  ]
+}

@@ -77,6 +77,7 @@ func (r *Router) registerPageRoutes() {
 	r.registerArtifactSlidesRoutes()
 	r.registerArtifactKindGuideRoutes()
 	r.registerArtifactDataRoutes()
+	r.registerArtifactClientRoutes()
 	if r.pageProjectsPath != "" {
 		p.SetProjectStore(&pages.ProjectStore{Directory: r.pageProjectsPath})
 	}
@@ -125,7 +126,7 @@ func (r *Router) registerPageRoutes() {
 	r.mux.Handle("GET /api/v1/workspaces/{workspaceId}/restricted-pages", authed(wsCtx(http.HandlerFunc(p.RestrictedCatalog))))
 
 	// Catalog filters and paging run after existing per-object authorization.
-	// openapi: query workspace_id:string audience:string test_items:string archived:string limit:integer offset:integer q:string kind:string access:string version:string owner:string folder:string empty:string sort:string; responses 200,400,401,403,404,500
+	// openapi: query workspace_id:string audience:string test_items:string archived:string limit:integer offset:integer q:string kind:string access:string version:string owner:string folder:string empty:string created_by_agent:string sort:string; responses 200,400,401,403,404,500
 	r.mux.Handle("GET /api/v1/pages", authed(wsCtx(http.HandlerFunc(p.List))))
 	r.mux.Handle("GET /api/v1/pages/{slug}", authed(wsCtx(http.HandlerFunc(p.Get))))
 	r.mux.Handle("GET /api/v1/pages/{slug}/grants", authed(wsCtx(http.HandlerFunc(p.ListGrants))))
@@ -143,6 +144,7 @@ func (r *Router) registerPageRoutes() {
 	r.authedMut("DELETE", "/api/v1/pages/{slug}", roleSelf, p.Delete)
 	// openapi: responses 200,400,401,403,404,409,413,500
 	r.authedMut("POST", "/api/v1/pages/{slug}/archive", roleSelf, p.ArchivePage)
+	r.authedMut("POST", "/api/v1/pages/{slug}/archive/delete", roleSelf, p.DeleteArchivedPage)
 	// openapi: responses 200,400,401,403,404,409,413,500
 	r.authedMut("POST", "/api/v1/pages/{slug}/unarchive", roleSelf, p.UnarchivePage)
 	// PX-11: the human owner returns a shared artifact to their personal space,

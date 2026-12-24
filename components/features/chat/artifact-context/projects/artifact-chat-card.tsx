@@ -9,6 +9,7 @@ import { parseDashboardManifest } from "@/lib/pages/artifact-dashboard"
 import { artifactSlidesMode } from "@/lib/pages/artifact-slides"
 import type { ArtifactKindKey } from "../new-artifact/artifact-kinds"
 import { ArtifactKindBadge, ArtifactKindThumb, ArtifactKindTile } from "./artifact-kind-tile"
+import { useSheetPanel } from "../sheet/sheet-panel-context"
 import { useArtifactViewer } from "./artifact-viewer-context"
 import { useArtifactProjectSnapshot } from "./use-artifact-project-data"
 import type { ArtifactToolActivity } from "./tool-result"
@@ -21,6 +22,8 @@ interface ArtifactChatCardProps {
   activity?: ArtifactToolActivity | null
   /** Stable id of this card (its tool call id); the viewer rings only the card that opened it. */
   source?: string
+  /** The step ran in the turn running now: the App opens beside the chat, once per conversation. */
+  live?: boolean
 }
 
 const CARD = "flex w-full min-w-0 max-w-[520px] flex-wrap items-center gap-2.5 rounded-xl border bg-card py-2 pl-2 pr-2.5"
@@ -56,7 +59,7 @@ function StateChips({ snapshot }: { snapshot: ArtifactProjectSnapshot }) {
 }
 
 /** Chat card for an artifact project. Everything shown comes from the live snapshot, never from tool text. */
-export function ArtifactChatCard({ slug, fallbackName, activity, source }: ArtifactChatCardProps) {
+export function ArtifactChatCard({ slug, fallbackName, activity, source, live = false }: ArtifactChatCardProps) {
   const viewer = useArtifactViewer()
   const query = useArtifactProjectSnapshot(viewer?.workspaceId ?? "", slug)
   const { data, error, isPending, refetch } = query
@@ -65,6 +68,10 @@ export function ArtifactChatCard({ slug, fallbackName, activity, source }: Artif
   useEffect(() => {
     if (stepVersion !== undefined && cachedVersion !== undefined && stepVersion > cachedVersion) void refetch()
   }, [stepVersion, cachedVersion, refetch])
+
+  const noteProject = useSheetPanel()?.noteProject
+  const opens = live && activity?.state === "done" && Boolean(viewer) && Boolean(data) && !error
+  useEffect(() => { if (opens) noteProject?.(slug, source) }, [opens, slug, source, noteProject])
 
   if (!viewer) return null
   const isOpen = viewer.target?.slug === slug && viewer.target.source === source

@@ -6,6 +6,7 @@ import type { ArtifactViewerParts } from "@/components/features/chat/artifact-co
 import { staticReason, staticStatus, StaticViewNote } from "@/components/features/chat/artifact-context/viewer/static-view-note"
 import { useArtifactFrame, type FrameAction, type FrameStatus } from "../../frame"
 import { PageStage, ProjectDrawer, ProjectHeader, shareState, useKindReport, type KindReport } from "../project-parts"
+import { isAppKit } from "@/lib/pages/app-kit/check"
 import { parseDashboardManifest } from "@/lib/pages/artifact-dashboard"
 import { useAppData, type AppData } from "./app-data"
 import { appCapabilities, appFrameStatus, capabilityNote } from "./app-status"
@@ -83,7 +84,7 @@ function AppStage({ parts, onReport, data: appData }: AppViewProps & { data?: Ap
   const uses = gate ? "" : capabilityNote(appCapabilities(data.interactive, parts.canWrite && !version.viewingOld))
   useKindReport(onReport, {
     status: status && uses ? { ...status, detail: [status.detail, uses].filter(Boolean).join(" ") } : status,
-    canEdit: parts.canWrite && parts.maySend, canWrite: parts.canWrite, version: version.shown, share: shareState(parts),
+    canEdit: parts.canWrite && parts.maySend, canWrite: parts.canWrite, blocks: isAppKit(data.manifest), version: version.shown, share: shareState(parts),
   })
   return <>
     <PageStage parts={parts} page={page} note={gate && <StaticViewNote reason={gate} />} frameStyle={size.style} frameClass={!phone && size.device !== "desktop" ? "border-x" : undefined} data-app-stage="" data-device={phone ? "phone" : size.device}>

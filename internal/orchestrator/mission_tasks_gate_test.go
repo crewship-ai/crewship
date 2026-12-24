@@ -21,6 +21,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/crewship-ai/crewship/internal/untrusted"
 )
 
 // --- areCrewsConnected helper tests ---
@@ -423,8 +425,8 @@ func TestMissionTasks_OnAssignmentCompleted_CompletedPersistsResultSummary(t *te
 // The existing TestBuildLeadContext exercises shape and per-field
 // inclusion. This adds a focused regression on the agent-list
 // ORDERING and the slug-link contract: the lead's system prompt
-// must list members in the order received, with each slug appearing
-// in the same line as its name. If membership order regressed (e.g.
+// must list members in the order received, with each slug followed
+// by its own name. If membership order regressed (e.g.
 // from a map iteration), the lead would receive a non-deterministic
 // roster and downstream prompt-caching would silently invalidate.
 func TestLead_BuildLeadContext_PreservesMemberOrderAndSlugLinkage(t *testing.T) {
@@ -433,7 +435,7 @@ func TestLead_BuildLeadContext_PreservesMemberOrderAndSlugLinkage(t *testing.T) 
 		{Name: "Bravo", Slug: "bravo", RoleTitle: "Builder"},
 		{Name: "Charlie", Slug: "charlie", RoleTitle: "Coder"},
 	}
-	out := BuildLeadContext(members, nil)
+	out := BuildLeadContext(members, nil, untrusted.New())
 
 	if out == "" {
 		t.Fatal("expected non-empty lead context")
@@ -450,11 +452,12 @@ func TestLead_BuildLeadContext_PreservesMemberOrderAndSlugLinkage(t *testing.T) 
 		t.Errorf("expected member order alpha < bravo < charlie, got positions %d, %d, %d", idxA, idxB, idxC)
 	}
 
-	// And each name must precede its slug on the same line.
+	// And each name must follow its slug, before the next member's.
 	for _, m := range members {
-		needle := m.Name + " (@" + m.Slug
-		if !strings.Contains(out, needle) {
-			t.Errorf("expected %q to appear in context (name-slug linkage)", needle)
+		_, after, _ := strings.Cut(out, "- @"+m.Slug+": ")
+		own, _, _ := strings.Cut(after, "\n- @")
+		if !strings.Contains(own, "Name: "+m.Name+"\n") {
+			t.Errorf("expected %q right after @%s (name-slug linkage), got %q", m.Name, m.Slug, own)
 		}
 	}
 

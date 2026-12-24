@@ -128,11 +128,21 @@ func TestWorkspaceDelete_Success_CascadeSoftDelete(t *testing.T) {
 	seedOtherWorkspace(t, h, "ws-other", "other", userID)
 	seedCrew(t, h.db, "c1", wsID, "Crew 1", "c1")
 	seedAgent(t, h.db, "a1", wsID, "c1", "Agent 1", "a1")
+	mustExec(t, h.db, `INSERT INTO artifact_addresses(name,workspace_id,created_at) VALUES('its-name',?,'2026-01-01T00:00:00Z'),('other-name','ws-other','2026-01-01T00:00:00Z')`, wsID)
+
+	for ws, id := range map[string]string{wsID: "own", "ws-other": "other"} {
+		mustExec(t, h.db, `INSERT INTO pages(id,workspace_id,slug,name,owner_user_id,spec_json) VALUES(?,?,?,'App',?,'{}')`, id+"-app", ws, id+"-app", userID)
+		mustExec(t, h.db, `INSERT INTO artifact_client_recipients(id,workspace_id,page_id,name,email,token_hash,ttl_days,expires_at,created_at,link_issued_at) VALUES(?,?,?,'C','c@example.com',?,30,'2099-01-01T00:00:00Z','2026-01-01T00:00:00Z','2026-01-01T00:00:00Z')`, id, ws, id+"-app", id)
+	}
 
 	rr := httptest.NewRecorder()
 	h.Delete(rr, deleteReq(t, userID, wsID, "OWNER", "test"))
 	if rr.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200; body=%s", rr.Code, rr.Body.String())
+	}
+	var linked string
+	if err := h.db.QueryRow("SELECT group_concat(id) FROM artifact_client_recipients WHERE revoked_at IS NULL OR token_hash IS NOT NULL").Scan(&linked); err != nil || linked != "other" {
+		t.Fatalf("client links left: %q %v", linked, err)
 	}
 
 	// Workspace soft-deleted.
@@ -166,6 +176,12 @@ func TestWorkspaceDelete_Success_CascadeSoftDelete(t *testing.T) {
 	}
 	if memberCount != 0 {
 		t.Fatalf("workspace_members not removed: %d rows", memberCount)
+	}
+
+	// Its short addresses are free again; those of others stay.
+	var names string
+	if err := h.db.QueryRow("SELECT group_concat(name) FROM artifact_addresses").Scan(&names); err != nil || names != "other-name" {
+		t.Fatalf("addresses left: %q %v", names, err)
 	}
 
 	// Deleted workspace must no longer surface in the owner's List.

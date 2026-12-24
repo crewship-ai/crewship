@@ -58,16 +58,13 @@
 //   - env_mapping: the indirection layer. Keys are the env-var name
 //     the MCP server EXPECTS; values are the workspace credential's
 //     env_var_name (which is conventionally identical to the key but
-//     can differ — e.g. the recipes path uses {GITHUB_PERSONAL_ACCESS_TOKEN:
-//     GH_TOKEN}). The runtime resolver in agent_config.go reads these
-//     pairs from `env_json`, looks up the credential by name, and
-//     substitutes the resolved value before the MCP process starts.
+//     can differ — e.g. {GITHUB_PERSONAL_ACCESS_TOKEN: GH_TOKEN}). It is
+//     stored as "${GH_TOKEN}": the run resolves a credential only from a
+//     reference, and a bare name would reach the MCP server as that text.
 //
-// Both end up merged into the SAME env_json column. The convention:
-// env values win on key collision (a literal "production" beats a
-// credential reference for NODE_ENV) — that matches the recipes path
-// at internal/api/recipes.go where EnvMapping populates env_json
-// directly and no separate static-env field exists.
+// Both end up merged into the SAME env_json column. env values win on key
+// collision (a literal "production" beats a credential reference for
+// NODE_ENV).
 //
 // All non-exported helpers carry an `integration` prefix to avoid
 // collisions with the crew/agent/label helpers already in this
@@ -80,6 +77,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
+	"net/url"
+	"regexp"
 	"sort"
 	"strings"
 
@@ -253,6 +253,8 @@ type integrationCrewStub struct {
 	ID   string `json:"id"`
 	Slug string `json:"slug"`
 	Name string `json:"name"`
+	// Set on crews and on agents alike.
+	MCPConfigJSON *string `json:"mcp_config_json"`
 }
 
 // ── Validate ────────────────────────────────────────────────────────────────
@@ -391,6 +393,12 @@ func (d *IntegrationDocument) Validate(wsCtx internalapi.WorkspaceContext) error
 			return fmt.Errorf("integration %q: spec.env_mapping[%q] is empty (must reference a credential's env_var_name)",
 				d.Metadata.Slug, k)
 		}
+		if !integrationCredentialRef.MatchString(v) {
+			// The run could never resolve it. The value stays out of the
+			// message: someone may have put a secret here.
+			return fmt.Errorf("integration %q: spec.env_mapping[%q] is not a credential name (letters, digits and _); put a literal value in spec.env",
+				d.Metadata.Slug, k)
+		}
 	}
 
 	// Args: stdio-only sanity. We don't reject Args under
@@ -459,7 +467,7 @@ func (d *IntegrationDocument) Plan(ctx context.Context, c internalapi.Client, re
 	// server-side DELETE handler).
 	if remote != nil && remote.Scope != "" && remote.Scope != scope {
 		delItem := integrationDeleteItem(remote, "scope change "+remote.Scope+" → "+scope)
-		createItem, err := d.createPlanItem(crewID, scope)
+		createItem, err := d.createPlanItem(ctx, c, crewID, scope)
 		if err != nil {
 			return nil, err
 		}
@@ -470,7 +478,7 @@ func (d *IntegrationDocument) Plan(ctx context.Context, c internalapi.Client, re
 	// item; the Exec closure POSTs to the workspace OR crew endpoint
 	// depending on scope.
 	if remote == nil {
-		item, err := d.createPlanItem(crewID, scope)
+		item, err := d.createPlanItem(ctx, c, crewID, scope)
 		if err != nil {
 			return nil, err
 		}
@@ -480,16 +488,25 @@ func (d *IntegrationDocument) Plan(ctx context.Context, c internalapi.Client, re
 	// Update case: remote on the matching scope, compute a sparse
 	// patch. The patch is empty when the manifest matches the server
 	// exactly — Plan turns that into an Unchanged item.
-	patch, err := d.updatePatch(remote)
+	patch, unread, err := d.updatePatch(remote)
 	if err != nil {
 		return nil, fmt.Errorf("integration %q: build update patch: %w", d.Metadata.Slug, err)
 	}
+	note := ""
+	if len(unread) > 0 {
+		note = "; " + strings.Join(unread, ", ") + " not compared: your role cannot read it"
+	}
 	if len(patch) == 0 {
+		matches := "already matches manifest"
+		if note != "" {
+			matches = "matches the manifest as far as your role can read" + note
+		}
 		return []internalapi.PlanItem{{
 			Kind:        "integration",
 			Slug:        d.Metadata.Slug,
 			Action:      internalapi.ActionUnchanged,
-			Description: fmt.Sprintf("integration %q already matches manifest", d.Metadata.Slug),
+			Description: fmt.Sprintf("integration %q %s", d.Metadata.Slug, matches),
+			NotCompared: len(unread) > 0,
 		}}, nil
 	}
 
@@ -504,7 +521,9 @@ func (d *IntegrationDocument) Plan(ctx context.Context, c internalapi.Client, re
 		Kind:        "integration",
 		Slug:        slug,
 		Action:      internalapi.ActionUpdate,
-		Description: fmt.Sprintf("update integration %q (%s scope, %d field(s))", slug, scope, len(patch)),
+		Description: fmt.Sprintf("update integration %q (%s scope; %s)", slug, scope, integrationChanges(remote, patch)+note),
+		NeedsManage: true,
+		NotCompared: len(unread) > 0,
 		Exec: func(ctx context.Context, c internalapi.Client) error {
 			path := integrationPatchPath(scope, crewIDForPath, intID)
 			resp, err := c.Patch(ctx, path, patch)
@@ -520,7 +539,7 @@ func (d *IntegrationDocument) Plan(ctx context.Context, c internalapi.Client, re
 // pure-create path and the second half of the scope-change replace.
 // Extracted so the closure capture rules stay consistent across the
 // two call sites.
-func (d *IntegrationDocument) createPlanItem(crewID, scope string) (internalapi.PlanItem, error) {
+func (d *IntegrationDocument) createPlanItem(ctx context.Context, c internalapi.Client, crewID, scope string) (internalapi.PlanItem, error) {
 	body, err := d.createBody()
 	if err != nil {
 		return internalapi.PlanItem{}, fmt.Errorf("integration %q: assemble create body: %w", d.Metadata.Slug, err)
@@ -530,12 +549,23 @@ func (d *IntegrationDocument) createPlanItem(crewID, scope string) (internalapi.
 	if scope == integrationScopeCrew {
 		desc = fmt.Sprintf("create integration %q (crew=%s, transport=%s)", slug, d.Spec.CrewSlug, d.Spec.Transport)
 	}
+	overJSON := false
+	if scope == integrationScopeCrew && crewID != "" {
+		configs, err := integrationJSONConfigs(ctx, c, crewID)
+		if err != nil {
+			return internalapi.PlanItem{}, fmt.Errorf("integration %q: %w", slug, err)
+		}
+		if overJSON = internalapi.MCPJSONUses(d.Metadata.Name, configs...); overJSON {
+			desc += "; " + internalapi.MCPJSONNote
+		}
+	}
 
 	return internalapi.PlanItem{
 		Kind:        "integration",
 		Slug:        slug,
 		Action:      internalapi.ActionCreate,
 		Description: desc,
+		NeedsManage: scope == integrationScopeWorkspace || overJSON,
 		Exec: func(ctx context.Context, c internalapi.Client) error {
 			path := integrationCreatePath(scope, crewID)
 			resp, err := c.Post(ctx, path, body)
@@ -562,6 +592,7 @@ func integrationDeleteItem(remote *IntegrationRemote, reason string) internalapi
 		Slug:        slug,
 		Action:      internalapi.ActionDelete,
 		Description: fmt.Sprintf("delete integration %q (%s)", slug, reason),
+		NeedsManage: true,
 		Exec: func(ctx context.Context, c internalapi.Client) error {
 			path := integrationDeletePath(scope, crewID, intID)
 			resp, err := c.Delete(ctx, path)
@@ -648,11 +679,15 @@ func (d *IntegrationDocument) createBody() (map[string]any, error) {
 // "leave server value alone" — so a manifest that omits Icon won't
 // blank out an icon a UI user picked after the initial apply.
 //
+// A value the server returns redacted (args, env, parts of an endpoint for a
+// role below ADMIN) is left out and named in unread, unless what shows of it,
+// such as the names of variables, already differs.
+//
 // args_json / env_json comparisons normalise via jsonStringEqual
 // (defined in crew.go) so a server-side re-emission with different
 // key order doesn't trigger a phantom drift.
-func (d *IntegrationDocument) updatePatch(remote *IntegrationRemote) (map[string]any, error) {
-	patch := map[string]any{}
+func (d *IntegrationDocument) updatePatch(remote *IntegrationRemote) (patch map[string]any, unread []string, err error) {
+	patch = map[string]any{}
 
 	if d.Spec.DisplayName != "" && d.Spec.DisplayName != remote.DisplayName {
 		patch["display_name"] = d.Spec.DisplayName
@@ -667,7 +702,11 @@ func (d *IntegrationDocument) updatePatch(remote *IntegrationRemote) (map[string
 	// migrating away from.
 	if d.Spec.Transport == integrationTransportHTTP {
 		if d.Spec.Endpoint != "" && d.Spec.Endpoint != deref(remote.Endpoint) {
-			patch["endpoint"] = d.Spec.Endpoint
+			if internalapi.Redacted(remote.Endpoint) && !internalapi.RedactedEndpointDiffers(d.Spec.Endpoint, *remote.Endpoint) {
+				unread = append(unread, "endpoint")
+			} else {
+				patch["endpoint"] = d.Spec.Endpoint
+			}
 		}
 	}
 	if d.Spec.Transport == integrationTransportStdio {
@@ -677,9 +716,13 @@ func (d *IntegrationDocument) updatePatch(remote *IntegrationRemote) (map[string
 		if len(d.Spec.Args) > 0 {
 			argsJSON, err := json.Marshal(d.Spec.Args)
 			if err != nil {
-				return nil, fmt.Errorf("marshal args: %w", err)
+				return nil, nil, fmt.Errorf("marshal args: %w", err)
 			}
-			if !jsonStringEqual(string(argsJSON), deref(remote.ArgsJSON)) {
+			var have []string
+			_ = json.Unmarshal([]byte(deref(remote.ArgsJSON)), &have)
+			if internalapi.Redacted(remote.ArgsJSON) && !internalapi.RedactedArgsDiffer(d.Spec.Args, have) {
+				unread = append(unread, "args")
+			} else if !jsonStringEqual(string(argsJSON), deref(remote.ArgsJSON)) {
 				patch["args_json"] = string(argsJSON)
 			}
 		}
@@ -688,9 +731,14 @@ func (d *IntegrationDocument) updatePatch(remote *IntegrationRemote) (map[string
 	if len(envMap) > 0 {
 		envJSON, err := json.Marshal(envMap)
 		if err != nil {
-			return nil, fmt.Errorf("marshal env: %w", err)
+			return nil, nil, fmt.Errorf("marshal env: %w", err)
 		}
-		if !jsonStringEqual(string(envJSON), deref(remote.EnvJSON)) {
+		var have map[string]any
+		_ = json.Unmarshal([]byte(deref(remote.EnvJSON)), &have)
+		sameNames := maps.EqualFunc(envMap, have, func(string, any) bool { return true })
+		if internalapi.Redacted(remote.EnvJSON) && sameNames {
+			unread = append(unread, "env")
+		} else if !jsonStringEqual(string(envJSON), deref(remote.EnvJSON)) {
 			patch["env_json"] = string(envJSON)
 		}
 	}
@@ -700,7 +748,7 @@ func (d *IntegrationDocument) updatePatch(remote *IntegrationRemote) (map[string
 	if d.Spec.Enabled != nil && *d.Spec.Enabled != remote.Enabled {
 		patch["enabled"] = *d.Spec.Enabled
 	}
-	return patch, nil
+	return patch, unread, nil
 }
 
 // integrationMergedEnv combines the literal `env` map with the
@@ -719,12 +767,76 @@ func integrationMergedEnv(env, envMapping map[string]string) map[string]string {
 	}
 	out := make(map[string]string, len(env)+len(envMapping))
 	for k, v := range envMapping {
+		if !strings.HasPrefix(v, "${") {
+			v = "${" + v + "}"
+		}
 		out[k] = v
 	}
 	for k, v := range env {
 		out[k] = v
 	}
 	return out
+}
+
+// integrationCredentialRef matches a credential name, bare or already written
+// as a ${NAME} reference.
+var integrationCredentialRef = regexp.MustCompile(`^([A-Za-z_][A-Za-z0-9_]*|\$\{[A-Za-z_][A-Za-z0-9_]*\})$`)
+
+// integrationChanges says what a patch does, by name only: a stored value may
+// be a secret and never goes into a plan.
+func integrationChanges(remote *IntegrationRemote, patch map[string]any) string {
+	var fields, notes []string
+	for key := range patch {
+		switch key {
+		case "enabled":
+			if patch[key] == true {
+				notes = append(notes, "turns it on")
+			} else {
+				notes = append(notes, "turns it off")
+			}
+		case "env_json":
+		case "args_json":
+			fields = append(fields, "args")
+		default:
+			fields = append(fields, key)
+		}
+	}
+	add := func(format string, names []string) {
+		if len(names) > 0 {
+			sort.Strings(names)
+			notes = append(notes, fmt.Sprintf(format, strings.Join(names, ", ")))
+		}
+	}
+	add("changes %s", fields)
+	if text, changed := patch["env_json"].(string); changed {
+		var want, have map[string]any
+		_ = json.Unmarshal([]byte(text), &want)
+		_ = json.Unmarshal([]byte(deref(remote.EnvJSON)), &have)
+		var added, replaced, lost, removed []string
+		for name, value := range want {
+			old, stored := have[name]
+			oldText, _ := old.(string)
+			switch {
+			case !stored:
+				added = append(added, name)
+			case old == value:
+			case strings.HasPrefix(oldText, "${"):
+				replaced = append(replaced, name)
+			default:
+				lost = append(lost, name)
+			}
+		}
+		for name := range have {
+			if _, declared := want[name]; !declared {
+				removed = append(removed, name)
+			}
+		}
+		add("adds variable %s", added)
+		add("replaces the reference in %s", replaced)
+		add("replaces the value entered for %s, which is lost", lost)
+		add("removes variable %s, which is not in the manifest", removed)
+	}
+	return strings.Join(notes, "; ")
 }
 
 // integrationCreatePath returns the correct POST URL for the given
@@ -881,16 +993,42 @@ func integrationListCrew(ctx context.Context, c internalapi.Client, crewID strin
 // integrationListCrews pulls GET /api/v1/crews and decodes the
 // minimal shape we need for slug↔id round-tripping.
 func integrationListCrews(ctx context.Context, c internalapi.Client) ([]integrationCrewStub, error) {
-	resp, err := c.Get(ctx, "/api/v1/crews")
+	return integrationListStubs(ctx, c, "crews", "/api/v1/crews")
+}
+
+// integrationJSONConfigs reads the raw JSON MCP configs of a crew and its agents.
+func integrationJSONConfigs(ctx context.Context, c internalapi.Client, crewID string) ([]*string, error) {
+	crews, err := integrationListCrews(ctx, c)
 	if err != nil {
-		return nil, fmt.Errorf("GET /api/v1/crews: %w", err)
+		return nil, err
 	}
-	if err := checkStatus(resp, "list crews"); err != nil {
+	agents, err := integrationListStubs(ctx, c, "agents", "/api/v1/agents?limit=500&crew_id="+url.QueryEscape(crewID))
+	if err != nil {
+		return nil, err
+	}
+	var configs []*string
+	for _, crew := range crews {
+		if crew.ID == crewID {
+			configs = append(configs, crew.MCPConfigJSON)
+		}
+	}
+	for _, agent := range agents {
+		configs = append(configs, agent.MCPConfigJSON)
+	}
+	return configs, nil
+}
+
+func integrationListStubs(ctx context.Context, c internalapi.Client, what, path string) ([]integrationCrewStub, error) {
+	resp, err := c.Get(ctx, path)
+	if err != nil {
+		return nil, fmt.Errorf("GET %s: %w", path, err)
+	}
+	if err := checkStatus(resp, "list "+what); err != nil {
 		return nil, err
 	}
 	body, err := readAll(resp.Body)
 	if err != nil {
-		return nil, fmt.Errorf("read /api/v1/crews body: %w", err)
+		return nil, fmt.Errorf("read %s body: %w", path, err)
 	}
 	if len(body) == 0 {
 		return nil, nil
@@ -902,7 +1040,7 @@ func integrationListCrews(ctx context.Context, c internalapi.Client) ([]integrat
 			Crews []integrationCrewStub `json:"crews"`
 		}
 		if err2 := json.Unmarshal(body, &wrapped); err2 != nil {
-			return nil, fmt.Errorf("decode /api/v1/crews: %w", err)
+			return nil, fmt.Errorf("decode %s: %w", path, err)
 		}
 		return wrapped.Crews, nil
 	}

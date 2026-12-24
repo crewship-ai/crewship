@@ -60,6 +60,8 @@ const server = createServer(async (req, res) => {
   else { if (url.pathname !== "/favicon.ico") reads.push(url.pathname); res.statusCode = 404; res.end() }
 }).listen(0, "127.0.0.1")
 await new Promise(resolve => server.once("listening", resolve))
+// The PDF's page is on the canvas; one page has no page numbers.
+const drawn = async dialog => { await dialog.getByText("100%").waitFor(); await dialog.getByRole("status").waitFor({ state: "detached" }); assert.equal(await dialog.getByRole("alert").count(), 0); assert.ok((await dialog.locator("canvas").boundingBox()).height > 100) }
 const browser = await playwright[engine].launch()
 try {
   for (const mode of ["", "?dashboard"]) {
@@ -83,14 +85,14 @@ try {
     for (const id of ["unknown", "fakelink"]) await frame.locator(`#${id}`).click()
     assert.equal(await page.getByRole("dialog").count(), 0)
     await frame.locator("#pdf").focus(); await page.keyboard.press("Enter")
-    await page.getByRole("dialog", { name: "a.pdf" }).getByText("Page 1 of 1").waitFor()
+    await drawn(page.getByRole("dialog", { name: "a.pdf" }))
     await page.keyboard.press("Escape"); await page.getByRole("dialog").waitFor({ state: "detached" })
     // Focus moves back just after the dialog leaves the page.
     await page.waitForFunction(() => document.activeElement?.tagName === "IFRAME", undefined, { timeout: 2000 }).catch(async () => assert.fail(`${mode}: focus is on ${await page.evaluate(() => document.activeElement?.outerHTML.slice(0, 200))}`))
     await page.setViewportSize({ width: 390, height: 844 })
     await frame.locator("#pdf").focus(); await page.keyboard.press("Enter")
     const sheet = page.getByRole("dialog", { name: "a.pdf" })
-    await sheet.getByText("Page 1 of 1").waitFor()
+    await drawn(sheet)
     for (const name of ["Download", "Close"]) assert.ok(await sheet.getByRole("button", { name, exact: true }).first().isVisible(), `${mode}: ${name} on a phone`)
     if (process.env.VERSION_FILES_SHOT && !mode) await page.screenshot({ path: process.env.VERSION_FILES_SHOT })
     await sheet.getByRole("button", { name: "Close", exact: true }).first().click(); await sheet.waitFor({ state: "detached" })
@@ -145,7 +147,7 @@ try {
     assert.ok(await image.evaluate(node => node.naturalWidth), `guide example: ${id}`)
   }
   await frame.getByRole("link", { name: "Travel plan (PDF)" }).click()
-  await page.getByRole("dialog", { name: "plan.pdf" }).getByText("Page 1 of 1").waitFor()
+  await drawn(page.getByRole("dialog", { name: "plan.pdf" }))
   await page.close()
   console.log(`${engine}: attached images and file links work`)
 } finally { await browser.close(); server.close() }

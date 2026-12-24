@@ -328,6 +328,31 @@ export function safeChatURL(item: InboxItem): string | null {
 }
 
 /**
+ * Where a message sends its reader when that is more specific than the chat,
+ * issue or run it names: the provider login, the audit history, the document
+ * an agent made, or a client's answers. The one list of these, read by the
+ * bell (jumpFor) and by the Inbox page (originLinks).
+ */
+export function messageDestination(
+  item: InboxItem,
+): { label: string; icon: LucideIcon; href: string } | null {
+  if (item.kind !== "message") return null
+  const subkind = payloadString(item, "subkind")
+  if (payloadString(item, "action") === "relogin") {
+    const id = payloadString(item, "credential_id")
+    if (id) return { label: "Open provider login", icon: ArrowUpRight, href: `/credentials?tab=providers&id=${encodeURIComponent(id)}` }
+  }
+  if (subkind === "audit_verification") return { label: "Open audit history", icon: ArrowUpRight, href: "/admin?tab=audit" }
+  const page = payloadString(item, "page_id")
+  if (!page) return null
+  if (subkind === "agent_request_result") return { label: "Open document", icon: ArrowUpRight, href: artifactsItemHref(item.workspace_id, page) }
+  if (subkind === "client_answers" || subkind === "client_message") {
+    return { label: "Open client answers", icon: ArrowUpRight, href: `${artifactsItemHref(item.workspace_id, page)}&clients=1` }
+  }
+  return null
+}
+
+/**
  * Non-decision rows still have somewhere to go.
  *
  * `href` is not optional decoration: this returned a label and an icon only,
@@ -338,17 +363,8 @@ export function safeChatURL(item: InboxItem): string | null {
 export function jumpFor(
   item: InboxItem,
 ): { label: string; icon: LucideIcon; href: string } | null {
-  if (item.kind === "message" && payloadString(item, "action") === "relogin") {
-    const id = payloadString(item, "credential_id")
-    if (id) return { label: "Open provider login", icon: ArrowUpRight, href: `/credentials?tab=providers&id=${encodeURIComponent(id)}` }
-  }
-  if (item.kind === "message" && payloadString(item, "subkind") === "audit_verification") {
-    return { label: "Open audit history", icon: ArrowUpRight, href: "/admin?tab=audit" }
-  }
-  if (item.kind === "message" && payloadString(item, "subkind") === "agent_request_result") {
-    const page = payloadString(item, "page_id")
-    if (page) return { label: "Open document", icon: ArrowUpRight, href: artifactsItemHref(item.workspace_id, page) }
-  }
+  const own = messageDestination(item)
+  if (own) return own
   const chat = safeChatURL(item)
   if (chat) return { label: "Open chat", icon: MessageSquare, href: chat }
   const issue = payloadString(item, "issue_identifier")

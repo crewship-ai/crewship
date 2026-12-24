@@ -4,6 +4,7 @@ title: Library (design system)
 version: 1.1.0
 modes: [ask, comment, propose]
 capabilities:
+  describes: "the parts of a design system file"
   supported: [tokens.colors, tokens.typography, tokens.spacing, tokens.radii, components, themes, aliases, fonts]
   unsupported: [install]
 ---

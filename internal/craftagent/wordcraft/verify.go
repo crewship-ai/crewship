@@ -17,6 +17,8 @@ type model struct {
 	top    map[string]json.RawMessage
 	body   []block
 	styles map[string]bool
+	// styleList is every style, in the file's order.
+	styleList []style
 }
 
 type block struct {
@@ -158,14 +160,13 @@ func parseModel(raw []byte) (*model, error) {
 		}
 	}
 	var styles struct {
-		Styles []struct {
-			ID string `json:"id"`
-		} `json:"styles"`
+		Styles []style `json:"styles"`
 	}
 	if raw, ok := m.top["styles"]; ok && json.Unmarshal(raw, &styles) == nil {
 		for _, s := range styles.Styles {
 			m.styles[s.ID] = true
 		}
+		m.styleList = styles.Styles
 	}
 	return m, nil
 }
@@ -185,7 +186,9 @@ var mayChange = map[string][]string{
 	"set_paragraph_style": {"styles"},
 	"format_text":         nil,
 	"set_list":            {"numbering", "styles"},
-	"insert_table":        {"styles"}, // a built-in table style the file lacked
+	"start_on_new_page":   nil,
+	"insert_blocks":       {"numbering", "styles"}, // new entries only (verifyBlocks)
+	"insert_table":        {"styles"},              // a built-in table style the file lacked
 }
 
 func semantic(raw json.RawMessage) (any, error) {
@@ -356,6 +359,8 @@ func verify(tool string, base, candidate []byte) error {
 		return lostFidelity("body unreadable")
 	}
 	switch tool {
+	case "insert_blocks":
+		return nil // verifyBlocks compares the whole body with the request
 	case "insert_paragraph":
 		return insertedOnly(ab, bb, a.body, b.body, []string{"para"})
 	case "insert_table":
@@ -424,3 +429,45 @@ func insertedOnly(ab, bb []json.RawMessage, am, bm []block, kinds []string) erro
 	}
 	return lostFidelity("the body changed beyond the inserted block")
 }
+
+// verifyNewPage is the further rule of start_on_new_page: the named paragraph
+// holds the value asked for, and that property is all that differs in the body.
+func verifyNewPage(params json.RawMessage, base, candidate []byte) error {
+	at, on, err := new(newPageParams).decode(params)
+	if err != nil {
+		return err
+	}
+	bodies := make([][]map[string]any, 2)
+	for i, document := range [][]byte{base, candidate} {
+		m, err := parseModel(document)
+		if err != nil {
+			return lostFidelity("document unreadable")
+		}
+		d := json.NewDecoder(bytes.NewReader(m.top["body"]))
+		d.UseNumber()
+		if d.Decode(&bodies[i]) != nil {
+			return lostFidelity("body unreadable")
+		}
+	}
+	if len(bodies[0]) != len(bodies[1]) || at < 0 || at >= len(bodies[0]) {
+		return lostFidelity("the number of blocks changed")
+	}
+	// Off has to be written too: left out, the paragraph's style would decide.
+	if props, _ := bodies[1][at]["props"].(map[string]any); props[pageBreakBefore] != on {
+		return lostFidelity("the paragraph does not have the page setting asked for")
+	}
+	for _, body := range bodies {
+		props, _ := body[at]["props"].(map[string]any)
+		delete(props, pageBreakBefore)
+		if len(props) == 0 {
+			delete(body[at], "props") // the engine writes no properties as none
+		}
+	}
+	if !reflect.DeepEqual(bodies[0], bodies[1]) {
+		return lostFidelity("more than the paragraph's page setting changed")
+	}
+	return nil
+}
+
+// pageBreakBefore is the native document's paragraph property.
+const pageBreakBefore = "pageBreakBefore"

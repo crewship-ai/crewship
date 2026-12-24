@@ -22,6 +22,7 @@ import (
 	"github.com/crewship-ai/crewship/internal/journal"
 	"github.com/crewship-ai/crewship/internal/orchestrator"
 	"github.com/crewship-ai/crewship/internal/runauthority"
+	"github.com/crewship-ai/crewship/internal/textblock"
 	"github.com/crewship-ai/crewship/internal/work"
 	"github.com/crewship-ai/crewship/internal/ws"
 )
@@ -1354,13 +1355,8 @@ func (h *AssignmentHandler) runAssignment(
 // is separated from the last one by a blank line.
 func appendAssignmentText(parts []string, text string, newBlock bool) []string {
 	if newBlock && len(parts) > 0 {
-		last := parts[len(parts)-1]
-		switch {
-		case strings.HasPrefix(text, "\n\n"), strings.HasSuffix(last, "\n\n"):
-		case strings.HasSuffix(last, "\n") || strings.HasPrefix(text, "\n"):
-			parts = append(parts, "\n")
-		default:
-			parts = append(parts, "\n\n")
+		if separator := textblock.Separator(parts[len(parts)-1], text); separator != "" {
+			parts = append(parts, separator)
 		}
 	}
 	return append(parts, text)

@@ -44,8 +44,20 @@ const Header = "X-Crewship-Run-Capability"
 const Prefix = "urcv1."
 
 // FlagKey is the workspace flag the unattended mode sits behind (the same
-// flag as every other agent access mode, artifact_agent_access_modes).
+// flag as every other agent access mode, artifact_agent_access_modes). Here
+// only the workspace's own choice counts (On): the instance default opens
+// chat, never a run without a human.
 const FlagKey = "artifact_agent_access_modes"
+
+// On reports whether runs without a human may reach artifacts in the
+// workspace: only where the workspace itself turned the flag on.
+func On(ctx context.Context, db featureflags.RowQuerier, workspaceID string) (bool, error) {
+	return featureflags.IsChosenOnWith(ctx, db, workspaceID, FlagKey)
+}
+
+// SourceAgentSchedule is the source of a run started by the schedule set on
+// the agent itself, not by a routine's schedule.
+const SourceAgentSchedule = "schedule"
 
 // MaxTTL bounds a recorded run even when its end is never reported.
 const MaxTTL = 2 * time.Hour
@@ -91,7 +103,7 @@ type Execer interface {
 }
 
 // Record records run and returns its capability. It returns "" and no error
-// when the workspace flag is off, so nothing is minted and the run reaches
+// when the workspace did not turn the flag on itself, so nothing is minted and the run reaches
 // nothing through the artifact path, exactly as before. The capability is
 // returned once and never stored in clear.
 func Record(ctx context.Context, db Execer, run Run, ttl time.Duration) (string, error) {
@@ -103,7 +115,7 @@ func Record(ctx context.Context, db Execer, run Run, ttl time.Duration) (string,
 	default:
 		return "", ErrInvalid
 	}
-	on, err := featureflags.IsEnabledWith(ctx, db, run.WorkspaceID, FlagKey)
+	on, err := On(ctx, db, run.WorkspaceID)
 	if err != nil {
 		return "", err
 	}

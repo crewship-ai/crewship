@@ -54,6 +54,11 @@ per workspace with "crewship feature-flag enable <key>":
                              shared data; also needs artifact_projects and
                              artifact_dashboard_data
   artifacts_design           Design artifacts
+  artifact_client_links      people without an account open one App by a
+                             personal link and answer its forms; also needs
+                             artifact_projects
+  artifact_public_links      anyone with the link reads one App, without a
+                             sign-in; also needs artifact_client_links
   gridcraft_editor           live workbook editing; also needs the server
                              to run the workbook engine with a qualified
                              worker and editor: gridcraft.enabled and

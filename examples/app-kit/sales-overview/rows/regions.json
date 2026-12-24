@@ -1,0 +1,45 @@
+{
+  "base_version": 1,
+  "documents": [
+    {
+      "id": "r01",
+      "ifVersion": 0,
+      "value": {
+        "region": "North",
+        "revenue": 1120
+      }
+    },
+    {
+      "id": "r02",
+      "ifVersion": 0,
+      "value": {
+        "region": "South",
+        "revenue": 760
+      }
+    },
+    {
+      "id": "r03",
+      "ifVersion": 0,
+      "value": {
+        "region": "East",
+        "revenue": 540
+      }
+    },
+    {
+      "id": "r04",
+      "ifVersion": 0,
+      "value": {
+        "region": "West",
+        "revenue": 402
+      }
+    },
+    {
+      "id": "r05",
+      "ifVersion": 0,
+      "value": {
+        "region": "Online",
+        "revenue": 225
+      }
+    }
+  ]
+}

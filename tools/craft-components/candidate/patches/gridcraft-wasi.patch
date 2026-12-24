@@ -5761,7 +5761,7 @@ index 00000000..18bf3704
 +    stage_local(doc, &doc.saved, Arc::new(baseline), bytes.into(), &scopes, false, 0)
 +}
 diff --git a/apps/gridcraft-web/src/web.rs b/apps/gridcraft-web/src/web.rs
-index 428772f3..4734976f 100644
+index 428772f3..9984cf9d 100644
 --- a/apps/gridcraft-web/src/web.rs
 +++ b/apps/gridcraft-web/src/web.rs
 @@ -42,8 +42,13 @@ pub fn start() {
@@ -5839,7 +5839,7 @@ index 428772f3..4734976f 100644
      prefs: crate::prefs::PrefsSync,
  }
  
-@@ -143,8 +168,12 @@ fn stored(key: &str) -> Option<String> {
+@@ -143,8 +168,15 @@ fn stored(key: &str) -> Option<String> {
  
  impl eframe::App for WebShell {
      fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
@@ -5848,12 +5848,15 @@ index 428772f3..4734976f 100644
 +        }
          let dropped = ctx.input_mut(|i| std::mem::take(&mut i.raw.dropped_files));
 -        for f in dropped {
-+        // A port-hosted editor opens only the workbook its host sends.
++        // A port-hosted editor opens only the workbook its host sends, and says so.
++        if self.port.is_some() && !dropped.is_empty() {
++            self.app.run_or_alert("file.open", serde_json::json!({}));
++        }
 +        for f in dropped.into_iter().filter(|_| self.port.is_none()) {
              let inbox = self.inbox.clone();
              let ctx = ctx.clone();
              wasm_bindgen_futures::spawn_local(async move {
-@@ -178,15 +207,28 @@ impl eframe::App for WebShell {
+@@ -178,15 +210,28 @@ impl eframe::App for WebShell {
  
      /// Forwards a browser frame's raw input to the shared app before eframe handles it.
      fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
@@ -9798,14 +9801,23 @@ index 00000000..e86f0583
 +    }
 +}
 diff --git a/crates/ui-egui/src/app/commands.rs b/crates/ui-egui/src/app/commands.rs
-index 68694b00..53148c80 100644
+index 68694b00..ee73f01a 100644
 --- a/crates/ui-egui/src/app/commands.rs
 +++ b/crates/ui-egui/src/app/commands.rs
-@@ -17,6 +17,18 @@ impl SheetApp {
+@@ -17,6 +17,24 @@ impl SheetApp {
      }
  
      pub(super) fn run_command(&mut self, id: &str, params: Json) -> Result<Json, String> {
 +        // Refuse before file/window commands can settle native drafts.
++        if self.session.is_managed_document() {
++            // The host loads its workbook through `import_host_bytes`, never through a command.
++            if matches!(id, "file.new" | "file.open") {
++                return Err(super::managed_document::HOST_OPENS_WORKBOOKS.into());
++            }
++            if matches!(id, "file.close" | "window.close" | "view.newWindow") {
++                return Err("The embedding host owns document creation and closing.".into());
++            }
++        }
 +        if self.is_read_only() {
 +            if let Some(spec) = gridcraft_engine::find_command(id) {
 +                spec.availability(&self.session)?;
@@ -9814,13 +9826,10 @@ index 68694b00..53148c80 100644
 +                return Err("The workbook is read-only; native drafts are retained.".into());
 +            }
 +        }
-+        if self.session.is_managed_document() && matches!(id, "file.new" | "file.close" | "window.close" | "view.newWindow") {
-+            return Err("The embedding host owns document creation and closing.".into());
-+        }
          let switches_window = id.starts_with("window.")
              || matches!(id, "view.newWindow" | "view.hideWindow" | "view.unhideWindow")
              || (id == "view.switchWindows" && ["window", "doc"].iter().any(|k| params.get(*k).is_some_and(|d| !d.is_null())));
-@@ -29,6 +41,12 @@ impl SheetApp {
+@@ -29,6 +47,12 @@ impl SheetApp {
          if let Some(refused) = dialogs::refuse_sheet_change(self, id) {
              return Err(refused);
          }
@@ -9833,7 +9842,7 @@ index 68694b00..53148c80 100644
          if matches!(
              id,
              "sheet.activate"
-@@ -43,7 +61,8 @@ impl SheetApp {
+@@ -43,7 +67,8 @@ impl SheetApp {
                  | "edit.redo"
                  | "object.delete"
                  | "object.move"
@@ -9843,7 +9852,7 @@ index 68694b00..53148c80 100644
              self.commit_text_box_edit()?;
          }
          if let Some(r) = self.run_ui_command(id, &params) {
-@@ -69,7 +88,9 @@ impl SheetApp {
+@@ -69,7 +94,9 @@ impl SheetApp {
          }
          // Requests the command made (a dialog, a draft) belong to the window it left active.
          self.follow_active_window();
@@ -9854,7 +9863,7 @@ index 68694b00..53148c80 100644
          if id == "formulas.autoSum"
              && let Some(ed) = self.editor.as_mut()
              && ed.text.starts_with('=')
-@@ -120,7 +141,7 @@ impl SheetApp {
+@@ -120,7 +147,7 @@ impl SheetApp {
      pub fn run_or_alert(&mut self, id: &str, params: Json) {
          // A menu/shortcut opens the settings first; the Print page's button submits explicitly.
          if id == "file.print" {
@@ -9863,7 +9872,7 @@ index 68694b00..53148c80 100644
                  self.open_backstage(backstage::Page::Print);
                  return;
              }
-@@ -377,6 +398,13 @@ impl SheetApp {
+@@ -377,6 +404,13 @@ impl SheetApp {
  
      /// Picks up requests commands made (dialogs, edit mode…).
      pub fn after_engine(&mut self) {
@@ -9877,7 +9886,7 @@ index 68694b00..53148c80 100644
          // The requests belong to the window the command left active.
          self.follow_active_window();
          self.prune_selected_object();
-@@ -396,13 +424,16 @@ impl SheetApp {
+@@ -396,13 +430,16 @@ impl SheetApp {
                  }
                  UiRequest::InsertName(name) => dialogs::insert_name(self, &name),
                  UiRequest::OpenUrl(u) => {
@@ -9895,7 +9904,7 @@ index 68694b00..53148c80 100644
      }
  
      /// Whether the active sheet of the active document is protected (drives the Protect/Unprotect
-@@ -416,7 +447,13 @@ impl SheetApp {
+@@ -416,7 +453,13 @@ impl SheetApp {
      }
  
      pub fn open_dialog(&mut self, name: &str, params: Json) {
@@ -9910,15 +9919,24 @@ index 68694b00..53148c80 100644
              self.message = Some(("Text Box".into(), clean_error(&e)));
              return;
          }
-@@ -504,7 +541,7 @@ impl SheetApp {
-     /// Opens the File tab's Backstage view on `page`, committing a cell still being edited first
-     /// (File actions work on the whole workbook). A draft that can't be committed keeps the sheet.
-     pub fn open_backstage(&mut self, page: backstage::Page) {
--        if !self.chrome.file_tab {
-+        if !self.chrome.file_tab || !self.show_command("file.new") && page == backstage::Page::New {
+@@ -449,6 +492,8 @@ impl SheetApp {
              return;
          }
+         match name {
++            // The picker would only hand over a workbook that is then refused.
++            "open" if self.session.is_managed_document() => self.alert(super::managed_document::HOST_OPENS_WORKBOOKS.into()),
+             "open" => {
+                 if let Some(start) = &self.services.open_async {
+                     start();
+@@ -507,6 +552,8 @@ impl SheetApp {
+         if !self.chrome.file_tab {
+             return;
+         }
++        // Home, New and Open are there to open or make a workbook; the host's own starts at Info.
++        let page = if !self.show_command("file.open") && page.opens_workbooks() { backstage::Page::Info } else { page };
          if !self.commit_edit(0, 0, false, false) {
+             return;
+         }
 diff --git a/crates/ui-egui/src/app/editing.rs b/crates/ui-egui/src/app/editing.rs
 index 3cd9f9eb..44683e59 100644
 --- a/crates/ui-egui/src/app/editing.rs
@@ -9986,11 +10004,14 @@ index 3cd9f9eb..44683e59 100644
  
 diff --git a/crates/ui-egui/src/app/managed_document.rs b/crates/ui-egui/src/app/managed_document.rs
 new file mode 100644
-index 00000000..b07031b7
+index 00000000..0a1ff184
 --- /dev/null
 +++ b/crates/ui-egui/src/app/managed_document.rs
-@@ -0,0 +1,137 @@
+@@ -0,0 +1,149 @@
 +use super::SheetApp;
++
++/// What opening or making another workbook answers while the host owns the one shown.
++pub(super) const HOST_OPENS_WORKBOOKS: &str = "Add this file to Crewship to open it. Your document was not changed.";
 +
 +impl SheetApp {
 +    /// Keep the host-owned lifecycle and unsupported clipboard reads out of
@@ -10016,7 +10037,7 @@ index 00000000..b07031b7
 +        if id == "file.print" {
 +            return self.services.print_native.is_some() || self.services.print.is_some();
 +        }
-+        if matches!(id, "file.new" | "file.close" | "window.close" | "view.newWindow") {
++        if matches!(id, "file.new" | "file.open" | "file.close" | "window.close" | "view.newWindow") {
 +            return false;
 +        }
 +        !matches!(id, "edit.paste" | "edit.pasteSpecial" | "ui:pasteSpecial" | "dialog:pasteSpecial") || self.services.paste_text.is_some()
@@ -10094,7 +10115,7 @@ index 00000000..b07031b7
 +
 +    #[test]
 +    fn managed_lifecycle_refuses_before_settling_the_current_draft() {
-+        for id in ["file.new", "file.close", "window.close", "view.newWindow"] {
++        for id in ["file.new", "file.open", "file.close", "window.close", "view.newWindow"] {
 +            let (mut app, _, _) = app();
 +            app.begin_edit(Some("retained".into()), false);
 +            let before = app.session.active().unwrap().wb.clone();
@@ -10105,12 +10126,21 @@ index 00000000..b07031b7
 +    }
 +
 +    #[test]
-+    fn managed_open_keeps_a_settled_draft_when_the_import_is_refused() {
-+        let (mut app, _, _) = app();
-+        app.begin_edit(Some("previous pending content".into()), false);
-+        assert!(app.run("file.open", json!({"name":"other.json","base64":"e30="})).is_err());
-+        assert_eq!(app.run("cell.get", json!({"cell":"A1"})).unwrap()["value"], "previous pending content");
-+        assert!(app.session.active().unwrap().is_dirty());
++    fn another_workbook_never_takes_the_place_of_the_hosts() {
++        let (mut app, saves, _) = app();
++        app.run("cell.set", json!({"cell":"A1","input":"the host's"})).unwrap();
++        let other = app.native_snapshot_bytes_as("xlsx").unwrap()["base64"].clone();
++        let document = app.session.active().unwrap().uid;
++        app.begin_edit(Some("still being typed".into()), false);
++        let refused = app.run("file.open", json!({"name":"other.xlsx","base64":other})).unwrap_err();
++        assert_eq!(refused, super::HOST_OPENS_WORKBOOKS);
++        app.open_dialog("open", json!({}));
++        assert!(app.message.as_ref().is_some_and(|(_, text)| text == super::HOST_OPENS_WORKBOOKS), "the picker says why it stays closed");
++        assert_eq!(app.session.active().unwrap().uid, document);
++        assert_eq!(app.session.documents().len(), 1);
++        assert_eq!(app.cell_draft().unwrap().text, "still being typed");
++        assert_eq!(saves.load(Ordering::SeqCst), 0);
++        assert!(!app.show_command("file.open"));
 +    }
 +
 +    #[test]
@@ -10273,20 +10303,32 @@ index 00000000..2122f496
 +    }
 +}
 diff --git a/crates/ui-egui/src/backstage.rs b/crates/ui-egui/src/backstage.rs
-index 01484423..19c4680a 100644
+index 01484423..138a5584 100644
 --- a/crates/ui-egui/src/backstage.rs
 +++ b/crates/ui-egui/src/backstage.rs
-@@ -205,6 +205,9 @@ pub fn show(app: &mut SheetApp, ui: &mut Ui) {
+@@ -46,6 +46,11 @@ pub enum Page {
+ }
+ 
+ impl Page {
++    /// The pages that are there to open or make a workbook.
++    pub(crate) fn opens_workbooks(self) -> bool {
++        matches!(self, Page::Home | Page::New | Page::Open)
++    }
++
+     pub const ALL: [Page; 9] = [Page::Home, Page::New, Page::Open, Page::Info, Page::SaveAs, Page::Print, Page::Export, Page::Options, Page::Account];
+ 
+     /// The id `ui.backstage` and `ui.dialog {"name": "backstage", "page": …}` take.
+@@ -205,6 +210,9 @@ pub fn show(app: &mut SheetApp, ui: &mut Ui) {
              }
              ui.add_space(10.0);
              for page in [Page::Home, Page::New, Page::Open] {
-+                if page == Page::New && !app.show_command("file.new") {
++                if page.opens_workbooks() && !app.show_command("file.open") {
 +                    continue;
 +                }
                  if nav_item(ui, page.icon(), lang.tr(page.label()), bs.page == page, nav_text, nav_sel).clicked() {
                      out.page = Some(page);
                  }
-@@ -221,7 +224,7 @@ pub fn show(app: &mut SheetApp, ui: &mut Ui) {
+@@ -221,7 +229,7 @@ pub fn show(app: &mut SheetApp, ui: &mut Ui) {
                      out.page = Some(page);
                  }
              }
@@ -10295,7 +10337,7 @@ index 01484423..19c4680a 100644
                  // A cell still being edited is part of the workbook; Close keeps the unsaved prompt.
                  if app.commit_edit(0, 0, false, false) {
                      app.run_or_alert("file.close", json!({}));
-@@ -278,7 +281,7 @@ fn save(app: &mut SheetApp, out: &mut Outcome) {
+@@ -278,7 +286,7 @@ fn save(app: &mut SheetApp, out: &mut Outcome) {
      if !app.commit_edit(0, 0, false, false) {
          return;
      }
@@ -10304,7 +10346,7 @@ index 01484423..19c4680a 100644
          app.run_or_alert("file.save", json!({}));
          out.close = true;
      } else {
-@@ -364,6 +367,9 @@ fn tile(ui: &mut Ui, label: &str, sample: Option<usize>) -> egui::Response {
+@@ -364,6 +372,9 @@ fn tile(ui: &mut Ui, label: &str, sample: Option<usize>) -> egui::Response {
  
  /// Blank workbook and the built-in samples.
  fn new_tiles(app: &mut SheetApp, ui: &mut Ui, out: &mut Outcome) {
@@ -10314,7 +10356,7 @@ index 01484423..19c4680a 100644
      let lang = app.ui.language;
      ui.horizontal_wrapped(|ui| {
          ui.spacing_mut().item_spacing = vec2(18.0, 14.0);
-@@ -630,6 +636,7 @@ fn info(app: &mut SheetApp, ui: &mut Ui, bs: &mut Backstage) {
+@@ -630,6 +641,7 @@ fn info(app: &mut SheetApp, ui: &mut Ui, bs: &mut Backstage) {
      };
      let title = d.display_title();
      let path = d.path.clone();
@@ -10322,7 +10364,7 @@ index 01484423..19c4680a 100644
      let sheets = d.wb.sheets.len();
      let protected = d.wb.protected_structure;
      let current: Vec<String> = {
-@@ -641,10 +648,7 @@ fn info(app: &mut SheetApp, ui: &mut Ui, bs: &mut Backstage) {
+@@ -641,10 +653,7 @@ fn info(app: &mut SheetApp, ui: &mut Ui, bs: &mut Backstage) {
          ui.add_space(38.0);
          ui.vertical(|ui| {
              ui.label(RichText::new(&title).font(theme::ui_bold(16.0)).color(t.text));
@@ -10334,7 +10376,7 @@ index 01484423..19c4680a 100644
          });
      });
      ui.add_space(18.0);
-@@ -668,7 +672,7 @@ fn info(app: &mut SheetApp, ui: &mut Ui, bs: &mut Backstage) {
+@@ -668,7 +677,7 @@ fn info(app: &mut SheetApp, ui: &mut Ui, bs: &mut Backstage) {
      section(ui, lang, "Properties");
      egui::Grid::new("backstage_props").num_columns(2).spacing(vec2(18.0, 8.0)).show(ui, |ui| {
          ui.label(RichText::new(lang.tr("Location")).color(t.text_dim));
@@ -11641,7 +11683,7 @@ index d68b7e3d..97935bbc 100644
          std::mem::swap(&mut self.backstage, backstage);
          std::mem::swap(&mut self.message, message);
 diff --git a/crates/ui-egui/tests/it/clipboard.rs b/crates/ui-egui/tests/it/clipboard.rs
-index 38c6ea25..9da50b3c 100644
+index 38c6ea25..db51c84b 100644
 --- a/crates/ui-egui/tests/it/clipboard.rs
 +++ b/crates/ui-egui/tests/it/clipboard.rs
 @@ -559,3 +559,64 @@ fn ribbon_paste_prefers_clipboard_text_over_a_picture() {
@@ -11700,11 +11742,11 @@ index 38c6ea25..9da50b3c 100644
 +    }
 +    let mut h = harness(Services::default());
 +    h.state_mut().run("edit.copy", json!({})).unwrap();
-+    for id in ["edit.paste", "edit.pasteSpecial", "file.new", "file.close", "window.close", "view.newWindow"] {
++    for id in ["edit.paste", "edit.pasteSpecial", "file.new", "file.open", "file.close", "window.close", "view.newWindow"] {
 +        assert!(offered(&mut h, id), "standalone offers {id}");
 +    }
 +    h.state_mut().set_managed_document_save(Some(Box::new(|| Ok(()))));
-+    for id in ["edit.paste", "edit.pasteSpecial", "file.new", "file.close", "window.close", "view.newWindow"] {
++    for id in ["edit.paste", "edit.pasteSpecial", "file.new", "file.open", "file.close", "window.close", "view.newWindow"] {
 +        assert!(!offered(&mut h, id), "managed search must not offer {id}");
 +    }
 +    assert!(h.state().session.commands().into_iter().any(|c| c.id == "edit.paste"), "engine introspection remains intact");

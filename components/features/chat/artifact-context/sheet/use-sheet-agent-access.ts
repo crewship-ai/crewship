@@ -22,24 +22,31 @@ export interface AgentAccessAdvice {
   /** The server starts the choice on (own private chat, a Sheet uploaded there); present only when true. Never a permission. */
   defaultAllowed?: true
   structuralEditsUnavailable?: true
+  /** Only for a document this chat's agent created: whether the server lets the agent go on changing it. */
+  editsOn?: boolean
 }
+
+export const sheetAgentAccessKey = (workspaceId: string | null | undefined, pageId: string | null, chatId: string | null | undefined) => ["sheet-agent-access", workspaceId, pageId, chatId]
 
 /** Reads the server's advice. It is never a permission: the server checks every agent call again. */
 export function agentAccessAdvice(value: unknown, editingHere: boolean): AgentAccessAdvice {
   const v = value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : null
   if (!v || typeof v.allowed !== "boolean") return { refusal: UNCHECKED, handOver: false }
+  const created = v.created_by_agent === true && typeof v.edits_on === "boolean" ? { editsOn: v.edits_on } : {}
+  // Turned off by the person: no refusal, the switch is off and they may turn it on.
+  if (v.reason === "edits_off" && created.editsOn === false) return { refusal: null, handOver: false, ...created }
   if (v.allowed) return {
-    refusal: null, handOver: false,
+    refusal: null, handOver: false, ...created,
     ...(v.default_allowed === true ? { defaultAllowed: true as const } : {}),
     ...(v.structural_edits_unavailable === true ? { structuralEditsUnavailable: true as const } : {}),
   }
   const holder = v.holder && typeof v.holder === "object" ? v.holder as Record<string, unknown> : null
   if (v.reason === "holder_human" && holder?.mine === true) {
-    return editingHere ? { refusal: null, handOver: true, ...(v.default_allowed === true ? { defaultAllowed: true as const } : {}) }
-      : { refusal: "You are editing this Sheet in another tab or window. Hand it back there to let the agent change it.", handOver: false }
+    return editingHere ? { refusal: null, handOver: true, ...created, ...(v.default_allowed === true ? { defaultAllowed: true as const } : {}) }
+      : { refusal: "You are editing this Sheet in another tab or window. Hand it back there to let the agent change it.", handOver: false, ...created }
   }
   const message = typeof v.message === "string" && v.message.trim() ? v.message.trim() : REASON_TEXT[typeof v.reason === "string" ? v.reason : ""]
-  return { refusal: message ?? UNCHECKED, handOver: false }
+  return { refusal: message ?? UNCHECKED, handOver: false, ...created }
 }
 
 /** The version the server names as the Sheet's head, for leave given without an editor open; null when it named none it can stand behind. */
@@ -54,7 +61,7 @@ export function seenVersion(value: unknown): SeenVersion | null {
 export function useSheetAgentAccess(workspaceId: string | null | undefined, pageId: string | null, chatId: string | null | undefined, editingHere: boolean) {
   const enabled = Boolean(workspaceId && pageId && chatId)
   const query = useQuery({
-    queryKey: ["sheet-agent-access", workspaceId, pageId, chatId],
+    queryKey: sheetAgentAccessKey(workspaceId, pageId, chatId),
     enabled,
     retry: false,
     staleTime: 0,
@@ -67,8 +74,8 @@ export function useSheetAgentAccess(workspaceId: string | null | undefined, page
       return response.json() as Promise<unknown>
     },
   })
-  if (!enabled) return { checking: false, refreshing: false, refusal: null, handOver: false, seen: null }
-  if (query.isPending) return { checking: true, refreshing: true, refusal: null, handOver: false, seen: null }
-  if (query.isError) return { checking: false, refreshing: false, refusal: UNCHECKED, handOver: false, seen: null }
-  return { checking: false, refreshing: query.isFetching, ...agentAccessAdvice(query.data, editingHere), seen: seenVersion(query.data) }
+  if (!enabled) return { editsOn: undefined, checking: false, refreshing: false, refusal: null, handOver: false, seen: null }
+  if (query.isPending) return { editsOn: undefined, checking: true, refreshing: true, refusal: null, handOver: false, seen: null }
+  if (query.isError) return { editsOn: undefined, checking: false, refreshing: false, refusal: UNCHECKED, handOver: false, seen: null }
+  return { editsOn: undefined, checking: false, refreshing: query.isFetching, ...agentAccessAdvice(query.data, editingHere), seen: seenVersion(query.data) }
 }

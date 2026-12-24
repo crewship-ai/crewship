@@ -91,6 +91,11 @@ func parseGridCraftMCPTool(raw json.RawMessage, formulas bool) (gridCraftMCPTool
 			call.Arguments, _ = json.Marshal(args)
 		}
 	}
+	if args, ok := gridCraftMCPSheetInAddress(call); ok {
+		call.Arguments = args
+	} else {
+		return call, CraftSheetReasonInvalid
+	}
 	var required, optional []string
 	switch call.Name {
 	case "read_range":
@@ -184,6 +189,31 @@ func parseGridCraftMCPTool(raw json.RawMessage, formulas bool) (gridCraftMCPTool
 		return call, CraftSheetReasonInvalid
 	}
 	return call, ""
+}
+
+// gridCraftMCPSheetInAddress moves a separate sheet argument into the address of
+// the tools whose schema names the sheet only there ("Notes!A1"). read_range and
+// replace_in_range take a sheet of their own. A sheet that is no sheet name, or
+// differs from the one in the address, is refused.
+func gridCraftMCPSheetInAddress(call gridCraftMCPToolCall) (json.RawMessage, bool) {
+	key := map[string]string{"write_range": "range", "clear_range": "range", "set_cell": "cell", "get_cell": "cell"}[call.Name]
+	var args map[string]json.RawMessage
+	if key == "" || json.Unmarshal(call.Arguments, &args) != nil || args["sheet"] == nil {
+		return call.Arguments, true
+	}
+	var sheet, address string
+	if json.Unmarshal(args["sheet"], &sheet) != nil || !nativeAgentEngineOptionalSheet(args) || json.Unmarshal(args[key], &address) != nil {
+		return nil, false
+	}
+	quoted := "'" + strings.ReplaceAll(sheet, "'", "''") + "'"
+	if split := strings.LastIndexByte(address, '!'); split < 0 {
+		args[key], _ = json.Marshal(quoted + "!" + address)
+	} else if named := address[:split]; !strings.EqualFold(named, sheet) && !strings.EqualFold(named, quoted) {
+		return nil, false
+	}
+	delete(args, "sheet")
+	out, err := json.Marshal(args)
+	return out, err == nil
 }
 
 func gridCraftMCPArea(raw json.RawMessage) (nativeAgentEngineArea, bool) {

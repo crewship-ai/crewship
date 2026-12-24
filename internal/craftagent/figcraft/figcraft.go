@@ -51,6 +51,10 @@ const (
 	// maxBatchSteps bounds one command.batch.
 	maxBatchSteps  = 100
 	defaultTimeout = 60 * time.Second
+	// openName is the file name the engine is given. It names a document that
+	// is still called "Untitled" after its file, so the file has that name too
+	// and the save keeps it.
+	openName = "Untitled.figcraft"
 )
 
 // Adapter implements craftagent.Adapter for FigCraft. Engine returns the
@@ -245,7 +249,7 @@ func (a *Adapter) script(ctx context.Context, doc craftagent.Document, base []by
 	if len(base) == 0 || len(base) > maxDocumentBytes {
 		return nil, craftagent.Refuse(craftagent.ReasonTooLarge, nil)
 	}
-	open, _ := json.Marshal(map[string]string{"name": "document.figcraft", "data": base64.StdEncoding.EncodeToString(base)})
+	open, _ := json.Marshal(map[string]string{"name": openName, "data": base64.StdEncoding.EncodeToString(base)})
 	all := append([]step{{Command: "file.open", Params: open}}, steps...)
 	if save {
 		all = append(all, step{Command: "file.saveAs", Params: json.RawMessage(`{"data":true}`)})

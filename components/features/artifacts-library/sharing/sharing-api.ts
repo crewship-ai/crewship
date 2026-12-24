@@ -12,8 +12,9 @@ import type { LibraryItem } from "../library-items"
 /*
  * Sharing for the Artifacts library, by the owner's decision of 28 October:
  * three levels, Read < Comment < Edit, workspace only, no expiry, no guests.
- * Test items are a server flag, archive never deletes, and every bulk change
- * is shown as a dry run before it is applied.
+ * Test items are a server flag, archive never deletes, only an archived item
+ * can be deleted here, and every bulk change is shown as a dry run before it is
+ * applied.
  *
  * The HTTP client speaks the routes #4444 serves, and only those:
  *
@@ -22,6 +23,7 @@ import type { LibraryItem } from "../library-items"
  *   GET/PUT        /api/v1/page-folders/{slug}/acl    can_write: Read or Edit, no Comment, no default audience
  *   DELETE         /api/v1/page-folders/{slug}/acl/{type}/{id}   the workspace spelled `workspace/workspace`
  *   POST           /api/v1/pages/{slug}/archive|unarchive        dry_run → review_token → confirm
+ *   POST           /api/v1/pages/{slug}/archive/delete           dry_run → pages_version, content_state → confirm; archived pages only
  *   POST           /api/v1/page-folders/{slug}/pages             the same review, with before/after access
  *   DELETE         /api/v1/page-folders/{slug}/pages/{page}      to Unfiled; the server does not preview it
  *
@@ -38,7 +40,7 @@ import type { LibraryItem } from "../library-items"
 export const SHARE_LEVELS = ["read", "comment", "write"] as const
 export type ShareLevel = (typeof SHARE_LEVELS)[number]
 export type ShareSubjectType = "user" | "crew" | "workspace"
-/** Agents appear in access lists (their grants are made with the CLI), never in the Share picker. */
+/** Only an artifact's owner adds an agent; a folder has no such entry. */
 export type AccessSubjectType = ShareSubjectType | "agent"
 export type AccessVia = "owner" | "grant" | "folder" | "role" | "crew"
 
@@ -51,7 +53,7 @@ export const SHARE_LEVEL_MEANING: Record<ShareLevel, string> = {
 /**
  * Every level the Access list can show. `propose` is an agent's only (R71
  * §0.14/7): it reads and proposes, a person accepts or rejects, and it never
- * edits. People never hold it, and the Share picker never offers it.
+ * edits. People never hold it, and the Share picker offers it for agents only.
  */
 export type AccessLevel = ShareLevel | "propose"
 export const AGENT_LEVELS = ["read", "propose", "write"] as const
@@ -60,6 +62,12 @@ export const ACCESS_LEVEL_LABEL: Record<AccessLevel, string> = { ...SHARE_LEVEL_
 export const ACCESS_LEVEL_MEANING: Record<AccessLevel, string> = {
   ...SHARE_LEVEL_MEANING,
   propose: "An agent that reads and proposes changes; a person accepts or rejects each one. It never edits.",
+}
+/** What a level means for an agent, which never publishes or shares. */
+export const AGENT_LEVEL_MEANING: Record<AgentLevel, string> = {
+  read: "The agent finds and reads it in your own chat with it.",
+  propose: ACCESS_LEVEL_MEANING.propose,
+  write: "The agent finds, reads and changes it in your own chat with it. It never shares it.",
 }
 const ACCESS_RANK: Record<AccessLevel, number> = { read: 0, comment: 1, propose: 2, write: 3 }
 export const levelRank = (level: AccessLevel) => ACCESS_RANK[level]
@@ -79,6 +87,12 @@ export interface AccessEntry {
   inactive?: string
 }
 
+/**
+ * The agent that made the owner's Craft document in a private chat with them.
+ * It may change the document in that chat without any share while `editsOn`.
+ */
+export interface CreatorAgent { agentId: string; chatId: string; editsOn: boolean }
+
 export type DefaultAudience = "private" | "folder"
 /** What the agents of a folder's crew may do with its non-private artifacts (#5317 D2): never edit. */
 export type FolderAgentLevel = "none" | "read" | "propose"
@@ -97,9 +111,9 @@ export interface FolderSettings {
   agents?: { level: FolderAgentLevel; aclVersion: number; suggestKinds?: readonly string[] } | null
 }
 
-export type BulkAction = "archive" | "unarchive" | "move" | "share"
+export type BulkAction = "archive" | "unarchive" | "move" | "share" | "delete"
 /** What a confirmation needs from its preview; opaque to the screens. */
-export interface BulkReview { token?: string; pagesVersion?: number; aclVersion?: number; from?: string }
+export interface BulkReview { token?: string; pagesVersion?: number; aclVersion?: number; from?: string; pageId?: string; contentState?: string }
 export interface BulkRequest {
   action: BulkAction
   items: LibraryItem[]
@@ -128,7 +142,7 @@ export interface BulkResult { dryRun: boolean; items: BulkItemResult[] }
 export interface ShareInput { subjectType: ShareSubjectType | "agent"; subjectId: string; label: string; level: AccessLevel }
 
 /** Archive and test state the list needs before the page fields arrive. */
-export interface LibraryState { archived: ReadonlySet<string>; test: ReadonlySet<string>; moved?: ReadonlyMap<string, { slug: string; name: string } | null> }
+export interface LibraryState { archived: ReadonlySet<string>; test: ReadonlySet<string>; deleted?: ReadonlySet<string>; moved?: ReadonlyMap<string, { slug: string; name: string } | null> }
 
 /** What this implementation can do; the screens hide the rest. */
 export interface SharingCapabilities {
@@ -144,7 +158,10 @@ export interface SharingApi {
   capabilities: SharingCapabilities
   access(item: LibraryItem, signal?: AbortSignal): Promise<AccessEntry[]>
   share(item: LibraryItem, input: ShareInput): Promise<void>
-  revoke(item: LibraryItem, subjectType: AccessSubjectType, subjectId: string): Promise<void>
+  /** Answers which agent made the document, when the server says so: its own edits outlast its share. */
+  revoke(item: LibraryItem, subjectType: AccessSubjectType, subjectId: string): Promise<CreatorAgent | null>
+  /** Turns off "Allow agent edits" of the document in the chat whose agent made it. */
+  stopCreatorEdits(item: LibraryItem, chatId: string): Promise<void>
   folderSettings(slug: string, signal?: AbortSignal): Promise<FolderSettings>
   saveFolderSettings(slug: string, settings: Pick<FolderSettings, "defaultAudience" | "entries">): Promise<void>
   /** Compare-and-set against the version the settings were read at (a stale one is refused); returns the new acl_version. */
@@ -222,6 +239,11 @@ function grantRows(body: unknown): WireGrant[] {
     if (!type || !LISTED_LEVEL(type, level)) return []
     return [{ subject_type: type, subject: str(raw.subject), subject_id: type === "workspace" ? "" : str(raw.subject_id), level, live: raw.live !== false, ...(str(raw.inert_reason) ? { inert_reason: str(raw.inert_reason) } : {}) }]
   })
+}
+
+function creatorAgent(body: unknown): CreatorAgent | null {
+  const c = isRecord(body) ? body.creator_agent : null
+  return isRecord(c) && str(c.agent_id) && str(c.chat_id) && typeof c.edits_on === "boolean" ? { agentId: str(c.agent_id), chatId: str(c.chat_id), editsOn: c.edits_on } : null
 }
 
 /** One row per path that is not a grant: owner, role, owning crew, folder. */
@@ -361,7 +383,12 @@ export function httpSharingApi(workspaceId: string, guard?: RequestGuard, operat
     },
     async revoke(item, type, id) {
       // Each human level by name: an agent's produce grant on the same subject is not this dialog's.
-      for (const level of new Set(heldLevels(await readGrants(item.slug), type, id))) await remove(item.slug, type, id, level)
+      let creator: CreatorAgent | null = null
+      for (const level of new Set(heldLevels(await readGrants(item.slug), type, id))) creator = creatorAgent(await remove(item.slug, type, id, level))
+      return creator
+    },
+    async stopCreatorEdits(item, chatId) {
+      await call(`${page(item.slug)}/craft/agent-access?${ws}`, JSON_INIT("PUT", { chat_id: chatId, allowed: false }))
     },
     folderSettings: readFolder,
     async saveFolderAgents(slug, level, aclVersion) {
@@ -411,11 +438,36 @@ export function httpSharingApi(workspaceId: string, guard?: RequestGuard, operat
                 const body = await call(path, JSON_INIT("POST", { dry_run: true, pages_version: pagesVersion }))
                 if (!isRecord(body) || !isRecord(body.before) || typeof body.before.archived !== "boolean") throw unreadable("archive preview")
                 if (body.before.archived === archiving) return refuse(item.slug, archiving ? "Already archived" : "Not archived")
-                return { slug: item.slug, ok: true, gains: [], loses: [], review: { token: str(body.review_token), pagesVersion } }
+                const links = isRecord(body.impact) && typeof body.impact.client_links === "number" ? body.impact.client_links : 0
+                const clients = `${links} client link${links === 1 ? "" : "s"}`
+                return { slug: item.slug, ok: true, gains: [], loses: [], review: { token: str(body.review_token), pagesVersion },
+                  ...(links > 0 && { note: archiving ? `Clients can't open it while it is archived. ${clients} will stop working until you restore it.` : `Clients can open it again: ${clients}.` }) }
               }
               const review = reviewed.get(item.slug)
               if (!review?.token || review.pagesVersion === undefined) return needsPreview(item.slug)
               await call(path, JSON_INIT("POST", { confirm: true, review_token: review.token, pages_version: review.pagesVersion }))
+              return { slug: item.slug, ok: true, gains: [], loses: [] }
+            } catch (error) { return refuse(item.slug, reasonOf(error)) }
+          })
+          return { dryRun: request.dryRun, items }
+        }
+        case "delete": {
+          const items = await each(request.items, async (item): Promise<BulkItemResult> => {
+            // The immutable id: a slug could name another page by the time it is confirmed.
+            const path = (id: string) => `${page("@" + id)}/archive/delete?${ws}`
+            try {
+              if (request.dryRun) {
+                const pagesVersion = version(item)
+                if (pagesVersion === null || !item.pageId) return stale(item.slug)
+                const body = await call(path(item.pageId), JSON_INIT("POST", { dry_run: true, pages_version: pagesVersion }))
+                if (!isRecord(body) || body.dry_run !== true || body.page_id !== item.pageId || typeof body.client_links !== "number" || !str(body.content_state)) throw unreadable("deletion preview")
+                const links = body.client_links
+                return { slug: item.slug, ok: true, gains: [], loses: [], review: { pageId: item.pageId, pagesVersion, contentState: str(body.content_state) },
+                  ...(links > 0 && { note: `${links} client link${links === 1 ? " ends" : "s end"} for good.` }) }
+              }
+              const review = reviewed.get(item.slug)
+              if (!review?.pageId || !review.contentState || review.pagesVersion === undefined) return needsPreview(item.slug)
+              await call(path(review.pageId), JSON_INIT("POST", { confirm: true, pages_version: review.pagesVersion, content_state: review.contentState }))
               return { slug: item.slug, ok: true, gains: [], loses: [] }
             } catch (error) { return refuse(item.slug, reasonOf(error)) }
           })
@@ -532,6 +584,7 @@ interface MockStore {
   grants: Record<string, AccessEntry[]>
   folders: Record<string, { defaultAudience: DefaultAudience | null; entries: AccessEntry[]; agents?: FolderAgentLevel; version?: number }>
   archived: string[]
+  deleted: string[]
   moved: Record<string, { slug: string; name: string } | null>
 }
 
@@ -541,7 +594,7 @@ const storageKey = (workspaceId: string) => `artifacts-sharing-mock:${workspaceI
 function storeFor(workspaceId: string): MockStore {
   let store = stores.get(workspaceId)
   if (store) return store
-  store = { grants: {}, folders: {}, archived: [], moved: {} }
+  store = { grants: {}, folders: {}, archived: [], deleted: [], moved: {} }
   try {
     const saved = window.localStorage.getItem(storageKey(workspaceId))
     if (saved) store = { ...store, ...JSON.parse(saved) as Partial<MockStore> }
@@ -608,7 +661,9 @@ export function mockSharingApi(workspaceId: string): SharingApi {
       await pause()
       store().grants[item.slug] = seeded(item).filter(e => entryKey(e) !== entryKey({ subjectType, subjectId }))
       persist(workspaceId, held)
+      return null
     },
+    async stopCreatorEdits() { await pause() },
     async folderSettings(slug) {
       await pause()
       const saved = store().folders[slug]
@@ -642,6 +697,10 @@ export function mockSharingApi(workspaceId: string): SharingApi {
             return { slug: item.slug, ok: true, gains: [], loses: [] }
           case "unarchive":
             return archived.has(item.slug) ? { slug: item.slug, ok: true, gains: [], loses: [] } : refuse("Not archived")
+          case "delete":
+            if (!archived.has(item.slug) && !item.archived) return refuse("Not archived")
+            if (!owned) return refuse("Only its owner can delete it")
+            return { slug: item.slug, ok: true, gains: [], loses: [] }
           case "move": {
             const target = request.folder ?? null
             if ((folderOf(item)?.slug ?? null) === (target?.slug ?? null)) return refuse("Already there")
@@ -665,6 +724,7 @@ export function mockSharingApi(workspaceId: string): SharingApi {
           const item = request.items.find(i => i.slug === result.slug)!
           if (request.action === "archive") archived.add(item.slug)
           if (request.action === "unarchive") archived.delete(item.slug)
+          if (request.action === "delete") { archived.delete(item.slug); store().deleted = [...store().deleted, item.slug] }
           if (request.action === "move") store().moved[item.slug] = request.folder ?? null
           if (request.action === "share") {
             const entry = result.gains[0]
@@ -681,6 +741,7 @@ export function mockSharingApi(workspaceId: string): SharingApi {
         archived: new Set([...store().archived, ...items.filter(item => item.archived).map(item => item.slug)]),
         // The server's flag first; the name stands in for it only in the demo.
         test: new Set(items.filter(item => item.test || TEST_NAME.test(item.name)).map(item => item.slug)),
+        deleted: new Set(store().deleted),
         moved: new Map(Object.entries(store().moved)),
       }
     },

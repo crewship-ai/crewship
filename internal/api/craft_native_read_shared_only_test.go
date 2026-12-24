@@ -168,7 +168,7 @@ func TestCraftNativeReaderRefusalIsIndependentOfHistoryFlag(t *testing.T) {
 	if w := craftNativeVersionReadCall(s.d, reader, token, "3"); w.Code != 403 {
 		t.Fatalf("version with the flag off: %d %s", w.Code, w.Body)
 	}
-	if w := craftNativeVersionReadCall(s.d, s.owner, s.token, "3"); w.Code != 404 {
+	if w := craftNativeVersionReadCall(s.d, s.owner, s.token, "3"); w.Code != 404 || !strings.Contains(w.Body.String(), `"error":"native version history is not enabled"`) || !strings.Contains(w.Body.String(), `"code":"version_history_off"`) {
 		t.Fatalf("the flag still governs an editor: %d %s", w.Code, w.Body)
 	}
 }

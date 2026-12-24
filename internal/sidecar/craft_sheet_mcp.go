@@ -18,8 +18,8 @@ var craftSheetOperations = []string{"read", "acquire", "renew", "apply", "propos
 func craftSheetToolName(op string) string { return "craft_sheet_" + op }
 
 // craftSheetOnly is said with the read and the apply: the attached workbook is the Sheet, and it
-// changes only through these tools.
-const craftSheetOnly = " The Sheet is the person's attached workbook: never change a copy of the .xlsx/.xlsm with Python or another tool and never create a new workbook; if a craft_sheet tool refuses, tell the person what it said and stop."
+// changes only through these tools. A new Sheet is craft_create's.
+const craftSheetOnly = " The Sheet is the person's attached workbook: never change a copy of the .xlsx/.xlsm with Python or another tool; for a separate new Sheet use craft_create; if a craft_sheet tool refuses, tell the person what it said and stop."
 
 func craftSheetDescription(op string) string {
 	return craftSheetDescriptionText(op) + map[string]string{"read": craftSheetOnly, "apply": craftSheetOnly}[op]

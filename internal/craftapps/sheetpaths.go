@@ -137,7 +137,8 @@ func sheetMentions(text string) (mentions []toolMention, unknown []string) {
 		for _, loc := range identifierToken.FindAllStringIndex(s.text, -1) {
 			name := s.text[loc[0]:loc[1]]
 			if !slices.Contains(known, name) {
-				if name != "craft_sheet" && toolLike.MatchString(name) && !slices.Contains(unknown, name) {
+				// craft_create makes another document, whichever path changes this Sheet.
+				if name != "craft_sheet" && name != "craft_create" && toolLike.MatchString(name) && !slices.Contains(unknown, name) {
 					unknown = append(unknown, name)
 				}
 				continue

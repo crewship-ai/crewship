@@ -60,7 +60,10 @@ func ImportWordDocument(ctx context.Context, engine craftengine.Engine, source [
 		return nil, err
 	}
 	defer os.RemoveAll(dir)
-	input := "source." + ext
+	input := "source.docx" // a name of ours, never the caller's text
+	if ext == "doc" {
+		input = "source.doc"
+	}
 	if err = os.WriteFile(filepath.Join(dir, input), source, 0o600); err != nil {
 		return nil, err
 	}

@@ -1,0 +1,1 @@
+- **Agents on Codex no longer ask for access to github.com and files.openai.com at every start.** The CLI was fetching its own plugin catalog, which agents do not use.

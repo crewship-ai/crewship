@@ -87,7 +87,7 @@ func TestSeedDatasetCraftAppsTurnsSheetAndWordOnOnce(t *testing.T) {
 			}))
 			defer srv.Close()
 			rows, err := seedDatasetCraftApps(context.Background(), cli.NewClient(srv.URL, "owner", ""), 10*time.Millisecond, dir)
-			if (err != nil) != tc.wantErr || len(rows) != 5 || rows[2].Status != "PREREQ" || rows[3].Status != "PREREQ" || rows[4].Status != "PREREQ" || rows[0].Status != tc.wantSheet || rows[1].Status != tc.wantWord || patches != tc.wantPatches || (uploads == 2) != tc.fromFile {
+			if (err != nil) != tc.wantErr || len(rows) != 6 || rows[2].Status != "PREREQ" || rows[3].Status != "PREREQ" || rows[4].Status != "PREREQ" || rows[0].Status != tc.wantSheet || rows[1].Status != tc.wantWord || patches != tc.wantPatches || (uploads == 2) != tc.fromFile {
 				t.Fatalf("rows=%+v err=%v patches=%d", rows, err, patches)
 			}
 		})
@@ -103,12 +103,12 @@ func TestSeedDatasetCraftAppsFilePackages(t *testing.T) {
 		defer mu.Unlock()
 		if r.Method == http.MethodGet && r.URL.Path == datasetCraftAppsPath {
 			var apps []datasetCraftApp
-			for _, id := range []string{"gridcraft", "wordcraft", "cadcraft", "figcraft", "pdfcraft"} {
+			for _, id := range []string{"gridcraft", "wordcraft", "cadcraft", "figcraft", "pdfcraft", "deckcraft"} {
 				a := datasetCraftApp{ID: id, Desired: "disabled", State: "unavailable"}
 				switch {
 				case enabled[id]:
 					a.Desired, a.State = "enabled", "ready"
-				case id == "pdfcraft":
+				case id == "pdfcraft" || id == "deckcraft":
 					a.Component.Reason = "component_missing"
 				default:
 					a.Component.Reason = "component_not_installed"
@@ -131,7 +131,7 @@ func TestSeedDatasetCraftAppsFilePackages(t *testing.T) {
 	defer srv.Close()
 	for _, want := range []string{"CREATED", "EXISTING"} {
 		rows, err := seedDatasetCraftApps(t.Context(), cli.NewClient(srv.URL, "owner", ""), time.Second, "")
-		if err != nil || len(rows) != 5 || rows[2].Status != want || rows[3].Status != want || rows[4].Status != "PREREQ" {
+		if err != nil || len(rows) != 6 || rows[2].Status != want || rows[3].Status != want || rows[4].Status != "PREREQ" || rows[5].Status != "PREREQ" {
 			t.Fatalf("rows=%+v err=%v", rows, err)
 		}
 	}
@@ -163,7 +163,7 @@ func TestSeedDatasetCraftAppsRetriesFailedInstall(t *testing.T) {
 						cad = datasetCraftApp{ID: "cadcraft", Desired: "enabled", State: "ready"}
 					}
 					apps = append(apps, cad)
-					for _, id := range []string{"figcraft", "pdfcraft"} {
+					for _, id := range []string{"figcraft", "pdfcraft", "deckcraft"} {
 						a := datasetCraftApp{ID: id, Desired: "disabled", State: "unavailable"}
 						a.Component.Reason = "component_missing"
 						apps = append(apps, a)
@@ -182,7 +182,7 @@ func TestSeedDatasetCraftAppsRetriesFailedInstall(t *testing.T) {
 			}))
 			defer srv.Close()
 			rows, err := seedDatasetCraftApps(t.Context(), cli.NewClient(srv.URL, "owner", ""), time.Second, "")
-			if err != nil || len(rows) != 5 || rows[2].Status != "CREATED" {
+			if err != nil || len(rows) != 6 || rows[2].Status != "CREATED" {
 				t.Fatalf("rows=%+v err=%v", rows, err)
 			}
 			mu.Lock()

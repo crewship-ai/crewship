@@ -112,7 +112,7 @@ var chatAttachmentsOpenDocumentCmd = &cobra.Command{
 	Short: "Open a chat file as the chat's own Craft document",
 	Long: `Open a file attached to a chat in its Craft application: a workbook
 (.xlsx, .xlsm) in Sheet, a drawing (.dxf) in CAD, a .figcraft file in
-FigCraft. The first open makes one document per attachment, owned by the
+FigCraft, a PowerPoint file (.pptx) in Presentation. The first open makes one document per attachment, owned by the
 person who started the chat and kept with the chat; later opens return the
 same document. It stays out of the Artifacts library until
 'share-document'.

@@ -1,0 +1,1 @@
+- **Opening an artifact, chat, issue, skill or page no longer reloads the whole app.** The server answered the app's request for such a page with the wrong file, so the browser loaded everything again. That also threw away the editor download a click had just started.

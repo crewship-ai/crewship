@@ -417,7 +417,8 @@ Restore a bundle into the current workspace.
   "instance_roles_dropped": 0,
   "revoked_rows_kept": null,
   "environment_rebuilds": [],
-  "migration_replays": []
+  "migration_replays": [],
+  "addresses_kept_out": []
 }
 ```
 
@@ -468,10 +469,18 @@ image is neither in the bundle nor on this instance; they rebuild their
 environment on their next start, which may install newer dependencies.
 `migration_replays` lists the database migrations this instance has run that
 the bundle predates and that were re-applied to the restored rows (on a
-`dry_run`, the ones that would be). Both are always arrays.
+`dry_run`, the ones that would be). `addresses_kept_out` names the short
+addresses of artifacts that were not restored: a copy under a new name takes
+none, because an address belongs to one workspace of an instance, and an
+address another workspace uses now stays there. All three are always arrays.
 
-The `backup.restore` and `backup.restore.dry_run` audit rows carry the same five
+The `backup.restore` and `backup.restore.dry_run` audit rows carry the same six
 fields, plus `allow_plaintext_legacy`.
+
+Client links of Apps are never in a bundle. The clients, their answers and
+messages come back with every restore, and each link is revoked: the owner sends
+a new one. Public links are turned off the same way, and turning one on again
+makes another address.
 
 `capability_tokens_reminted` is non-null only on a **forked** restore
 (`as_workspace` / `as_crew`): per-table counts of the capability tokens that

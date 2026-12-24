@@ -69,8 +69,8 @@ func (a archive) document() (map[string]any, error) {
 }
 
 // Losses compares base with the engine's untouched save of it (no command
-// run): every member must still be there, members other than the document
-// and its thumbnail byte for byte, and every non-empty value of the document
+// run): every member but the thumbnail must still be there, members other
+// than the document byte for byte, and every non-empty value of the document
 // must still be held, at its place or (for an object or a list the writer
 // moves, such as a shared vector network) anywhere in the saved document.
 // What is not held is a loss.
@@ -86,9 +86,11 @@ func Losses(base, untouched []byte) ([]craftagent.Loss, error) {
 	var losses []craftagent.Loss
 	for _, name := range sortedKeys(b) {
 		switch got, ok := u[name]; {
+		case name == thumbnailMember:
+			// The writer draws it from the document, and none for an empty page.
 		case !ok:
 			losses = append(losses, craftagent.Loss{Part: name, Reason: "the pinned FigCraft does not write this part"})
-		case name != documentMember && name != thumbnailMember && !bytes.Equal(got, b[name]):
+		case name != documentMember && !bytes.Equal(got, b[name]):
 			losses = append(losses, craftagent.Loss{Part: name, Reason: "the pinned FigCraft rewrites this part"})
 		}
 	}
@@ -104,6 +106,9 @@ func Losses(base, untouched []byte) ([]craftagent.Loss, error) {
 	// mirror holding only its differences; a file written in full is not losing what its mirror
 	// inherits. Both sides are compared expanded.
 	bd, ud = expandMirrors(bd), expandMirrors(ud)
+	if empty(bd["name"]) {
+		delete(bd, "name") // the engine gives a document without a name one
+	}
 	held := map[[32]byte]bool{}
 	collect(ud, held)
 	var paths []string
@@ -319,11 +324,14 @@ func verify(tool craftagent.Tool, base, candidate []byte) error {
 		return err
 	}
 	for _, name := range sortedKeys(b) {
+		if name == thumbnailMember {
+			continue // drawn from the document; an empty page has none
+		}
 		got, ok := c[name]
 		if !ok {
 			return errorf("part %s is missing", name)
 		}
-		if name != documentMember && name != thumbnailMember && !bytes.Equal(got, b[name]) {
+		if name != documentMember && !bytes.Equal(got, b[name]) {
 			return errorf("part %s changed", name)
 		}
 	}

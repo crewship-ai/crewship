@@ -340,22 +340,33 @@ var BackupTables = []string{
 	"artifact_design_documents",
 	"artifact_version_blobs",
 	"artifact_versions",
-	"artifact_file_blobs",            // FK pages; the bytes ride attachment-blobs/
-	"artifact_version_files",         // FK artifact_versions and artifact_file_blobs
-	"craft_version_ops",              // durable workbook replay history; FK pages and workspaces
-	"craft_version_undos",            // durable Undo results; FK pages, workspaces and users
-	"craft_version_signature_breaks", // stored version signature warnings; FK pages and workspaces
-	"craft_workbook_migrations",      // immutable conversion receipt; FK to the native profile and source version/blob
-	"artifact_library_publications",  // FK artifact_version_heads
-	"artifact_library_pins",          // FK artifact_version_heads; library_page_id is a soft Page reference
-	"artifact_library_pin_files",     // FK artifact_library_pins
+	"artifact_file_blobs",              // FK pages; the bytes ride attachment-blobs/
+	"artifact_version_files",           // FK artifact_versions and artifact_file_blobs
+	"craft_version_ops",                // durable workbook replay history; FK pages and workspaces
+	"craft_version_undos",              // durable Undo results; FK pages, workspaces and users
+	"craft_version_signature_breaks",   // stored version signature warnings; FK pages and workspaces
+	"craft_workbook_migrations",        // immutable conversion receipt; FK to the native profile and source version/blob
+	"artifact_addresses",               // FK workspaces and pages
+	"artifact_client_releases",         // FK pages
+	"artifact_client_release_drawings", // FK pages
+	"artifact_client_recipients",       // FK pages; without link and code (withoutClientLink)
+	"artifact_client_answers",          // FK artifact_client_recipients and users
+	"artifact_client_messages",         // FK artifact_client_recipients
+	"artifact_library_publications",    // FK artifact_version_heads
+	"artifact_library_pins",            // FK artifact_version_heads; library_page_id is a soft Page reference
+	"artifact_library_pin_files",       // FK artifact_library_pins
 	"artifact_data_collections",
 	"artifact_data_documents",
+	"artifact_entry_photos",          // FK artifact_data_documents and artifact_file_blobs
+	"artifact_entry_proposals",       // FK pages, artifact_file_blobs, agents, chats and users
+	"artifact_entry_approved",        // FK artifact_data_documents
+	"artifact_entry_approved_photos", // FK artifact_entry_approved and artifact_file_blobs
 	"artifact_data_runs",
 	"artifact_project_comments",
 	"artifact_project_comment_tasks",
 	"artifact_project_comment_replies",
 	"artifact_project_origins",
+	"craft_agent_created_documents",
 	"documents",
 	"gridcraft_heads",
 	"gridcraft_revisions",
@@ -555,6 +566,8 @@ func workspaceFilterForSchema(table, workspaceID string, hasSkillOwners bool) (s
 		return `request_id IN (SELECT r.id FROM crew_network_requests r JOIN crews c ON c.id = r.crew_id WHERE c.workspace_id = ?) AND chat_id IN (SELECT id FROM chats WHERE workspace_id = ?)`, []any{workspaceID, workspaceID}, true
 	case "crew_members", "service_runtime_intents", "crew_network_requests":
 		return "crew_id IN (SELECT id FROM crews WHERE workspace_id = ?)", []any{workspaceID}, true
+	case "craft_agent_created_documents":
+		return "workspace_id = ? AND state = 'ready'", []any{workspaceID}, true
 	case "chat_attachment_documents":
 		return "workspace_id = ? AND state = 'ready' AND attachment_id IS NOT NULL", []any{workspaceID}, true
 	case "chats":
@@ -868,7 +881,7 @@ func DumpWorkspace(ctx context.Context, db *sql.DB, workspaceID string) (*DBDump
 			for i, c := range cols {
 				row[c] = normalizeDocumentScan(table, c, raw[i])
 			}
-			out = append(out, row)
+			out = append(out, withoutClientLink(table, row, false))
 		}
 		if err := rows.Err(); err != nil {
 			_ = rows.Close()
@@ -1137,9 +1150,9 @@ func quoteIdent(name string) string {
 // Rows are inserted in the order recorded in BackupTables so parent
 // rows land before children and FK enforcement does not explode on
 // crew.workspace_id etc.
-// orphanGuardedChildren names the child tables whose NOT NULL parent
-// reference may point at a row that legitimately did not land. Today
-// that is one table: inbox_item_reads follows inbox_items, whose
+// orphanGuardedChildren names the child tables whose parent reference
+// may point at a row that legitimately did not land. The first was
+// inbox_item_reads, which follows inbox_items, whose
 // UNIQUE(kind, source_id) was instance-wide and ate every row on a
 // fork (#2274) — before the key was scoped per workspace, that is.
 // With the scoping in place inbox_items lands on forks and the guard
@@ -1153,6 +1166,11 @@ var orphanGuardedChildren = map[string]struct {
 	parent string // the referenced table, whose PK is `id`
 }{
 	"inbox_item_reads": {column: "inbox_item_id", parent: "inbox_items"},
+	// A client who was erased and invited again has another row for the same
+	// address here, so the one of the bundle does not land. An answer of a
+	// member has no recipient.
+	"artifact_client_answers":  {column: "recipient_id", parent: artifactClientsTable},
+	"artifact_client_messages": {column: "recipient_id", parent: artifactClientsTable},
 }
 
 func RestoreDump(ctx context.Context, db *sql.DB, dump *DBDump) error {
@@ -1413,6 +1431,9 @@ func RestoreDumpTxHooks(ctx context.Context, db *sql.DB, dump *DBDump, hooks *Re
 	if err := restoreTargetPreflightsIn(ctx, tx, dump, hooks.legacySourceVersions); err != nil {
 		return stats, err
 	}
+	if err := withoutErasedClients(ctx, tx, dump); err != nil {
+		return stats, err
+	}
 	checks := hooks.credentialRelations
 	if checks == nil {
 		checks, err = credentialRelationBatches(dump)
@@ -1460,6 +1481,7 @@ func RestoreDumpTxHooks(ctx context.Context, db *sql.DB, dump *DBDump, hooks *Re
 	}
 	var dropped droppedColumnTally
 	restoredMissions := map[string]bool{}
+	entries := restoredEntries{apps: map[string]bool{}, entries: map[[4]string]bool{}}
 	hasIssueWork, err := tableExistsTx(ctx, tx, "issue_work")
 	if err != nil {
 		return stats, fmt.Errorf("backup: probe issue_work: %w", err)
@@ -1664,6 +1686,16 @@ func RestoreDumpTxHooks(ctx context.Context, db *sql.DB, dump *DBDump, hooks *Re
 			// would send them after a row that is already correct.
 			var pendingClamp *SecurityLevelClamp
 			pendingInstanceRoleDrop := false
+			addressEarlier := false
+			row = withoutClientLink(table, row, true)
+			if table == artifactAddressesTable {
+				if addressEarlier, err = makeRoomForArtifactAddress(ctx, tx, row); err != nil {
+					return stats, err
+				}
+			}
+			if row = entries.prepare(table, row, allowed); row == nil {
+				continue
+			}
 			cols := make([]string, 0, len(row))
 			placeholders := make([]string, 0, len(row))
 			args := make([]any, 0, len(row))
@@ -1683,6 +1715,9 @@ func RestoreDumpTxHooks(ctx context.Context, db *sql.DB, dump *DBDump, hooks *Re
 					continue
 				}
 				val := row[k]
+				if addressEarlier && k == "is_current" {
+					val = 0
+				}
 				// Bundle data cannot authorize callbacks on the destination.
 				if table == "pipeline_waitpoints" && k == "callback_token_hash" {
 					val = nil
@@ -1787,13 +1822,13 @@ func RestoreDumpTxHooks(ctx context.Context, db *sql.DB, dump *DBDump, hooks *Re
 				// whole restore. Insert it only when the parent exists;
 				// a row skipped here is a genuine, reported shortfall.
 				query = fmt.Sprintf(
-					"INSERT OR IGNORE INTO %s (%s) SELECT %s WHERE EXISTS (SELECT 1 FROM %s WHERE id = ?)",
+					"INSERT OR IGNORE INTO %s (%s) SELECT %s WHERE ? IS NULL OR EXISTS (SELECT 1 FROM %s WHERE id = ?)",
 					quoteIdent(table),
 					strings.Join(cols, ","),
 					strings.Join(placeholders, ","),
 					quoteIdent(guard.parent),
 				)
-				args = append(args, row[guard.column])
+				args = append(args, row[guard.column], row[guard.column])
 			}
 			if replaceWork {
 				query = strings.Replace(query, "INSERT OR IGNORE", "INSERT", 1)
@@ -1862,6 +1897,9 @@ func RestoreDumpTxHooks(ctx context.Context, db *sql.DB, dump *DBDump, hooks *Re
 					stats.InstanceRolesDropped++
 				}
 			}
+			if landed {
+				entries.inserted(table, row)
+			}
 			if table == "missions" && landed {
 				if id, ok := row["id"].(string); ok {
 					restoredMissions[id] = true
@@ -1880,6 +1918,9 @@ func RestoreDumpTxHooks(ctx context.Context, db *sql.DB, dump *DBDump, hooks *Re
 			stats.RowsInsertedByTable = map[string]int{}
 		}
 		stats.RowsInsertedByTable[table] += tableInserted
+	}
+	if err := entries.dropUnusedFiles(ctx, tx); err != nil {
+		return stats, err
 	}
 	if err := checkChatDocumentTargets(ctx, tx, dump, true); err != nil {
 		return stats, err
@@ -1927,6 +1968,12 @@ func RestoreDumpTxHooks(ctx context.Context, db *sql.DB, dump *DBDump, hooks *Re
 	}
 	if err := retireRestoredPageGrants(ctx, tx, dump); err != nil {
 		return stats, fmt.Errorf("backup: retire restored page grants: %w", err)
+	}
+	if err := endRestoredContentAccess(ctx, tx, dump); err != nil {
+		return stats, fmt.Errorf("backup: end permissions to add content: %w", err)
+	}
+	if err := forgetAbsentProposers(ctx, tx); err != nil {
+		return stats, fmt.Errorf("backup: clear absent proposers: %w", err)
 	}
 	if err := clearMissingPageAuthors(ctx, tx, dump); err != nil {
 		return stats, fmt.Errorf("backup: clear missing page authors: %w", err)

@@ -14,6 +14,7 @@ import { cn } from "@/lib/utils"
 import { ConfigReadOnly, ConfigRow, ConfigSwitch } from "../canvas/config-field"
 import { AskFormsBuilder } from "../ask-forms-builder"
 import { AgentHooksCard } from "../agent-hooks-card"
+import { agentScheduleArtifactAccess } from "@/lib/schedule-artifact-access"
 import type { AgentRecord } from "./types"
 
 // =============================================================================
@@ -191,6 +192,9 @@ export function ConfigTab({ agent, patch, learning }: ConfigTabProps) {
             />
             {agent.schedule_prompt && (
               <ConfigReadOnly label="Prompt" value={agent.schedule_prompt} />
+            )}
+            {agentScheduleArtifactAccess(agent) && (
+              <ConfigReadOnly label="Artifacts" value={agentScheduleArtifactAccess(agent)?.reason ?? ""} />
             )}
             <ConfigSwitch
               label="Still firing" hint="Turn this off once the work lives in a routine."

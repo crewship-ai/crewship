@@ -49,6 +49,40 @@ These live under `crewship crew` and `crewship agent`, registered from this file
 | `crew mcp <crew-slug>` | Show, set, or clear the crew's `mcp_config_json`. |
 | `agent mcp <agent-slug>` | Show, set, or clear the agent's `mcp_config_json`. Supports `--resolved` for merged view. |
 
+Servers set this way become integrations of the crew the next time they are listed or an
+agent runs, and then show under `crewship integration`. These stay in the JSON and run
+from there; `crewship integration` does not list them:
+
+- a server with a field an integration cannot hold, such as `headers`, `httpUrl` or
+  `cwd`, or with a transport other than `stdio`, `http` or `streamable-http` (`sse`);
+- a server whose name an integration already has, or which another agent of the crew, or
+  the crew itself, uses in its JSON for a different server.
+
+An integration keeps its name. Only an OWNER or ADMIN may set a JSON server under the name
+of an existing crew or workspace integration, and that server then runs in its place.
+Anyone else gets an error for the whole JSON, even if they changed a different server in it,
+and has to ask an OWNER or ADMIN or pick another name. That includes a server they set
+themselves once it has become an integration. The other way round, only an OWNER or ADMIN
+may create an integration under the name of a server in the JSON of the crew or one of its
+agents. Names that differ only in case or in spaces around them count as the same. If the integration came later, or
+the JSON was saved before this rule, the integration runs and the run's activity names the
+JSON server that was left out. If the integration is switched off, or the agent opted out
+of it, neither of the two runs. `agent mcp --resolved` merges the JSON of the crew and the
+agent without these rules, so it can show a server the run leaves out.
+
+Values in `env` and `headers`, and the items of `args`, must be text: write
+`"PORT": "3000"`, not `"PORT": 3000`. The API refuses anything else. A server like that
+saved earlier is left out of the run, which says so and goes on with the others.
+
+<Warning>
+A value written directly into the JSON ends up in a file the agent can read. For a secret,
+write `${NAME}` and store the value as a credential of that name.
+</Warning>
+
+Only Claude Code gets the entry as written. For the other CLIs Crewship writes the command,
+arguments, `env`, URL and `headers` in their own format and leaves out everything else,
+including `cwd`.
+
 ## Flags
 
 ### `mcp audit list`

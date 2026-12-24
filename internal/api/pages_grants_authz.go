@@ -468,7 +468,9 @@ func (h *PageHandler) grantsFor(ctx context.Context, wsID string, rec *pageRecor
 
 // agentGrants returns the live grants held by one agent on one page.
 func (h *PageHandler) agentGrants(ctx context.Context, wsID string, rec *pageRecord, agentID string) ([]pageGrant, error) {
-	if strings.TrimSpace(agentID) == "" {
+	// A private document's agent works with it only in its owner's own private
+	// chat, which asks ownerChatAgentGrants. Every other caller gets nothing.
+	if strings.TrimSpace(agentID) == "" || rec.PrivateAudience {
 		return nil, nil
 	}
 	return h.livePageGrants(ctx, wsID, rec, func(g pageGrantRecord) bool {

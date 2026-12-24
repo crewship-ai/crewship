@@ -23,6 +23,7 @@ crewship agent <subcommand> [flags]
 | `create` | Create a new agent |
 | `update` | Update an agent |
 | `rotate-webhook-secret` | Mint a new webhook signing secret (shown once) |
+| `confirm-webhook-secret` | Vouch for the current webhook secret without a new one |
 | `revoke-previous-webhook-secret` | End a webhook secret rotation overlap now |
 | `delete` | Delete an agent |
 | `runs` | List runs for an agent |
@@ -46,6 +47,7 @@ crewship agent <subcommand> [flags]
 | `attachment read` | Inside an agent run: print one attachment of the run's chat |
 | `attachment save` | Inside an agent run: save one attachment of the run's chat to a file, whole |
 | `craft documents` | Inside an agent run: list the Craft documents of the run's chat it may use |
+| `craft create` | Inside an agent run: create a new Craft document for the person whose message started it |
 | `craft tools` | Inside an agent run: search a Craft document's native tools |
 | `craft call` | Inside an agent run: call one native tool of a Craft document |
 | `git-log` | Show git log inside the agent's container |
@@ -329,6 +331,12 @@ once; the previous secret stops validating immediately.
 crewship agent rotate-webhook-secret viktor
 ```
 
+Where the workspace itself turned `artifact_agent_access_modes` on, runs started
+with this secret can read artifacts only as far as the person who issued or last
+confirmed it can, and only while the agent is set up as it was then. A secret
+nobody vouches for, or one already replaced by a rotation, gives no artifact
+access; the runs still start.
+
 Backed by `POST /api/v1/agents/{id}/webhook-secret/rotate`. Table output shows
 the secret once; `--format json` or `--format yaml` returns `webhook_secret`
 and `rotated_at`.
@@ -336,6 +344,20 @@ and `rotated_at`.
 | Flag | Default | Description |
 |---|---|---|
 | `--previous-secret-ttl <dur>` | none | Keep the replaced secret valid for this long (60s to 7d, e.g. `24h`) so the sender can migrate. Each use is audited. |
+
+## `crewship agent confirm-webhook-secret`
+
+Vouch for the current webhook secret and for the agent as it is now, without a
+new secret. Use it after the agent changed, when `crewship agent get` shows
+`Webhook Artifacts` as `stopped: changed_since_saved`. From then on your own access
+to artifacts bounds what the webhook's runs read. It takes the same right as
+rotating the secret.
+
+```bash
+crewship agent confirm-webhook-secret viktor
+```
+
+Backed by `POST /api/v1/agents/{id}/webhook-secret/confirm`.
 
 ## `crewship agent revoke-previous-webhook-secret`
 
@@ -1007,9 +1029,9 @@ which streams the file from the server's internal attachment store.
 
 Run inside an agent run. Lists the Craft documents of the run's chat the run
 may use with its application's native tools: the one the person attached to
-the message or have open beside the chat. Naming a file alone grants no edit access. Each
+the message or have open beside the chat, and those the agent created there. Naming a file alone grants no edit access. Each
 document names its page id, application (gridcraft, wordcraft, cadcraft,
-figcraft, pdfcraft), format, version, whether the run may change it (the
+figcraft, pdfcraft, deckcraft), format, version, whether the run may change it (the
 person's **Allow agent edits**), how an open editor takes an agent change
 (`handoff`) and whether the application's agent tools are turned on in this
 workspace (`enabled`, the workspace flag `craft_agent_tools_<app>`). A run
@@ -1025,6 +1047,41 @@ crewship agent craft documents
 
 Uses `CREWSHIP_AGENT_TOKEN` and the sidecar route `POST /craft/agent-tools`
 (`op: documents`). The same answer is the MCP tool `craft_documents`.
+
+---
+
+## `crewship agent craft create`
+
+Run inside an agent run that a person's message in their private chat started.
+Creates a document of a Craft application (`word`, `sheet`, `cad`, `figcraft`,
+`pdf`, `presentation`) that belongs to that person and is private to them. The agent may change
+it in this chat, in later messages too, until the person turns its edits off.
+Sharing stays with the person.
+
+```bash
+crewship agent craft create word "Offer for the garden" --request-id c-1
+crewship agent craft create sheet "Costs" --source /output/anna/costs.xlsx --request-id c-2
+```
+
+| Flag | Description |
+|---|---|
+| `--request-id` | Required. A new id for each document; the same id returns the document it already made |
+| `--source` | Start from a file in `/output/<agent>/` or `/crew/shared/` instead of an empty document |
+| `--sidecar` | Local sidecar origin, `http://127.0.0.1:9119` by default; loopback only, so the run token never leaves the container |
+
+**Allow agent edits** on another document open beside the chat does not matter
+here: with it off the agent may still create a separate new document. A message
+sent with **Ask in chat** creates nothing.
+
+The answer names `page_id`, `app`, `name`, `version` and `url`. Pass `page_id`
+as `<doc>` and `version` as `--base` to `craft call`. Refusals:
+`app_unavailable` (the application is not installed, is turned off or has no
+agent tools here), `create_denied` (no person behind the run, a chat that is not
+private, a question, or a person who may not create), `source_file` (the file
+cannot be read or opened) and `create_limit`.
+
+A run creates at most `chat_run_create_limit` documents (25 unless an
+administrator chose another number). The MCP tool is `craft_create`.
 
 ---
 
@@ -1067,10 +1124,26 @@ the first result and never applies a change twice.
 
 When the server refuses, the command prints the refusal and exits non-zero:
 `version_moved` (read again, then a new request id), `outcome_uncertain`
-(repeat the exact command with the same request id), `holder_human` or
-`refused_by_consent` (tell the person), `not_savable` or `lost_fidelity`
+(repeat the exact command with the same request id), `holder_human` (the person
+is editing: read again and try once more with a new request id, then tell
+them), `refused_by_consent` (tell the person), `not_savable` or `lost_fidelity`
 (the change cannot be saved without losing part of the document; nothing was
 saved). Never change a copy of the file with another tool.
+
+In a presentation a change refused with `lost_fidelity` may go to a new
+document: repeat it with `--copy-as "<name>"` and a new request id. The copy is
+private to the person, the original stays as it is, and `losses` in the answer
+says what the copy lacks. A copy refused while the person had the agent's edits
+turned off needs a new request id once they allow them again; the old one
+repeats the refusal.
+
+`slides.insert` writes several slides at once. Each takes a title, body text,
+speaker notes and one table, chart or picture. The slides become one version
+that one undo takes back. If a text does not fit its slide, the answer names
+the slide in `too_long`. `design.theme` changes the theme or its colours.
+
+`insert.picture` puts in only PNG and JPEG pictures. Convert any other picture
+first.
 
 ```bash
 crewship agent craft call get_cell --params '{"cell":"B2"}'
@@ -1083,7 +1156,8 @@ crewship agent craft call set_cell --params '{"cell":"B2","input":5}' --base 6 -
 | `--params` | string | `{}` | The tool's parameters as a JSON object. |
 | `--base` | int | `0` | For a change: the version last read. |
 | `--request-id` | string | | For a change: a new id; reuse it only to retry the same change. |
-| `--confirmation` | string | | Repeat a `needs_confirmation` call after the person confirmed it, with the confirmation's id. |
+| `--confirmation` | string | | Repeat a `needs_confirmation` call with the confirmation's id. Not needed: Crewship makes the change itself once the person confirms. |
+| `--copy-as` | string | | Presentations: put the result into a new document of this name and leave this one as it is. |
 
 Uses the sidecar route `POST /craft/agent-tools` (`op: call`); the MCP tool is `craft_call`.
 

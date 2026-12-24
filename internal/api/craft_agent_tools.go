@@ -26,7 +26,7 @@ import (
 
 // craftAgentToolsRequest is the one wire shape of the route.
 type craftAgentToolsRequest struct {
-	// Op is documents, tools, call or undo.
+	// Op is documents, tools, call, undo or create.
 	Op string `json:"op"`
 	// Doc names a bound document: its page id or attachment id. Empty
 	// means the run's only bound document.
@@ -43,13 +43,22 @@ type craftAgentToolsRequest struct {
 	RequestID   string          `json:"request_id,omitempty"`
 	// ConfirmationID repeats a needs_confirmation call the person confirmed.
 	ConfirmationID string `json:"confirmation_id,omitempty"`
+	// CopyAs puts the result of a change into a new document of this name.
+	CopyAs string `json:"copy_as,omitempty"`
 	// undo
 	Version int64 `json:"version,omitempty"`
+	// create: the application, the name people see and, optionally, a file to
+	// start from (/output/<agent>/… or /crew/shared/…).
+	App    string `json:"app,omitempty"`
+	Name   string `json:"name,omitempty"`
+	Source string `json:"source,omitempty"`
 }
 
 // craftAgentDocumentsReply lists what the run may use. Names are untrusted.
 type craftAgentDocumentsReply struct {
 	Documents []craftAgentDocumentLine `json:"documents"`
+	// Confirmations are the agent's recent questions in this chat, newest first.
+	Confirmations []craftAgentConfirmationView `json:"confirmations,omitempty"`
 }
 
 type craftAgentDocumentLine struct {
@@ -76,6 +85,9 @@ func (m *craftNativeAgentManager) craftAgentTools(w http.ResponseWriter, r *http
 		replyCraftAgentRefusal(w, craftagent.Refuse(craftagent.ReasonFeatureOff, nil))
 		return
 	}
+	if m.craftAgentTaskTools(w, r) {
+		return
+	}
 	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, craftagent.MaxParamsBytes+16<<10))
 	var req craftAgentToolsRequest
 	if err != nil || json.Unmarshal(raw, &req) != nil {
@@ -91,34 +103,71 @@ func (m *craftNativeAgentManager) craftAgentTools(w http.ResponseWriter, r *http
 		}
 		replyCraftAgentRefusal(w, craftagent.Refuse(craftagent.ReasonNotBound, nil))
 	}
+	// nobody: no person stands behind this run, so it has no document and
+	// makes none.
+	nobody := func() {
+		if req.Op == "create" {
+			replyCraftAgentRefusal(w, craftagent.Refuse(craftagent.ReasonCreateDenied, map[string]string{"why": "no_person"}))
+			return
+		}
+		unbound()
+	}
 	gate := &craftNativeChatBuffer{header: http.Header{}}
 	r, allowed := m.human.pages.artifactAgentRequestMode(gate, r, false)
 	if !allowed {
-		unbound()
+		nobody()
 		return
 	}
 	a, _ := r.Context().Value(artifactRunKey{}).(*artifactRunAuthority)
 	if a == nil || a.Unattended || a.HumanUserID == "" {
-		unbound()
+		nobody()
 		return
 	}
 	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(craftNativeChatRunWriteWindow))
+	if req.Op == "create" {
+		m.craftAgentCreate(w, r, a, req)
+		return
+	}
 	svc, bound, adapter, ctx, refusal := m.bindCraftAgent(r, a, req.Doc)
-	if refusal != nil {
-		if req.Op == "documents" && refusal.Reason == craftagent.ReasonNotBound {
-			unbound()
+	// A file the agent was given earlier needs a saved agent policy. Without
+	// one only that file is closed: the chat default still lets the agent list
+	// and make documents here, so the list must not answer "not allowed".
+	if req.Op == "documents" && refusal != nil && refusal.Reason == craftagent.ReasonAgentPolicy && m.human.pages.artifactChatSheetPolicyAllows(r.Context(), a.WorkspaceID, a.CrewID) {
+		refusal = craftagent.Refuse(craftagent.ReasonNotBound, nil)
+	}
+	if req.Op == "documents" && (refusal == nil || refusal.Reason == craftagent.ReasonNotBound || refusal.Reason == craftagent.ReasonNameDocument || refusal.Reason == craftagent.ReasonFeatureOff) {
+		documents := []craftAgentDocumentLine{}
+		listed := ""
+		if refusal == nil {
+			d := bound.Document
+			listed = d.PageID
+			documents = append(documents, craftAgentDocumentLine{
+				PageID: d.PageID, AttachmentID: d.AttachmentID, App: d.App, Format: d.Format, Name: d.Name, Version: d.Head,
+				Source: bound.Source, Write: bound.Write, Handoff: adapter.Handoff(d), Enabled: svc.Flags.Enabled(ctx, bound.WorkspaceID, d.App),
+			})
+		}
+		created, err := m.craftAgentCreatedLines(r.Context(), a, listed)
+		if err != nil {
+			replyCraftAgentRefusal(w, craftagent.Refuse(craftagent.ReasonEngine, nil))
 			return
 		}
+		if len(created) == 0 && refusal != nil && refusal.Reason == craftagent.ReasonFeatureOff {
+			replyCraftAgentRefusal(w, refusal)
+			return
+		}
+		answers, err := m.craftAgentAnswers(r.Context(), a)
+		if err != nil {
+			replyCraftAgentRefusal(w, craftagent.Refuse(craftagent.ReasonEngine, nil))
+			return
+		}
+		writeJSON(w, http.StatusOK, craftAgentDocumentsReply{Documents: append(documents, created...), Confirmations: answers})
+		return
+	}
+	if refusal != nil {
 		replyCraftAgentRefusal(w, refusal)
 		return
 	}
 	switch req.Op {
-	case "documents":
-		d := bound.Document
-		writeJSON(w, http.StatusOK, craftAgentDocumentsReply{Documents: []craftAgentDocumentLine{{
-			PageID: d.PageID, AttachmentID: d.AttachmentID, App: d.App, Format: d.Format, Name: d.Name, Version: d.Head,
-			Source: bound.Source, Write: bound.Write, Handoff: adapter.Handoff(d), Enabled: svc.Flags.Enabled(ctx, bound.WorkspaceID, d.App),
-		}}})
 	case "tools":
 		res, err := svc.Tools(ctx, adapter, bound, craftagent.Query{Text: req.Query, Tool: req.Tool, Limit: req.Limit, Offset: req.Offset, Withheld: req.Withheld})
 		if err != nil {
@@ -127,7 +176,7 @@ func (m *craftNativeAgentManager) craftAgentTools(w http.ResponseWriter, r *http
 		}
 		writeJSON(w, http.StatusOK, res)
 	case "call":
-		call := craftagent.Call{Tool: req.Tool, Params: req.Params, BaseVersion: req.BaseVersion, RequestID: req.RequestID, ConfirmationID: req.ConfirmationID}
+		call := craftagent.Call{Tool: req.Tool, Params: req.Params, BaseVersion: req.BaseVersion, RequestID: req.RequestID, ConfirmationID: req.ConfirmationID, CopyAs: req.CopyAs}
 		out := svc.Call(ctx, adapter, bound, call)
 		if svc.Auditor == nil {
 			// GridCraft audits in its own ledger and read journal; the unified
@@ -182,8 +231,12 @@ func (m *craftNativeAgentManager) craftAgentTools(w http.ResponseWriter, r *http
 // catalog read was refused and answered engine_error (QA D10).
 func (m *craftNativeAgentManager) bindCraftAgent(r *http.Request, a *artifactRunAuthority, doc string) (*craftagent.Service, craftagent.Binding, craftagent.Adapter, context.Context, *craftagent.Refusal) {
 	none := craftagent.Binding{}
-	bound, e, err := m.bindChatRun(r, a)
+	bound, e, err := m.bindChatRunDocument(r, a, doc)
 	if err != nil {
+		var several errCraftNameDocument
+		if errors.As(err, &several) {
+			return nil, none, nil, nil, craftagent.Refuse(craftagent.ReasonNameDocument, map[string]any{"documents": several.documents})
+		}
 		var refusal craftNativeChatRefusal
 		if errors.As(err, &refusal) {
 			return nil, none, nil, nil, gridCraftAgentRefusal(refusal.reason)
@@ -205,6 +258,21 @@ func (m *craftNativeAgentManager) bindCraftAgent(r *http.Request, a *artifactRun
 		return nil, none, nil, nil, refusal
 	}
 	b.Document.AttachmentID = attachment
+	if scoped, ok := adapter.(craftagent.EngineScoped); ok {
+		scoped.Files = func(ctx context.Context, source string, limit int64) ([]byte, error) {
+			// The request carries who asks; the call's own time runs out sooner.
+			timed, cancel := context.WithCancel(r.Context())
+			defer cancel()
+			defer context.AfterFunc(ctx, cancel)()
+			data, err := m.craftCreateSource(r.WithContext(timed), a, source, limit)
+			if refusal := craftagent.AsRefusal(err); refusal != nil && refusal.Reason == craftagent.ReasonSource {
+				refusal.Message, refusal.Hint = "This file can't be used; nothing was saved.", "Read detail.message. Use a file from your own output folder or /crew/shared/."
+				return nil, refusal
+			}
+			return data, err
+		}
+		adapter = scoped
+	}
 	return svc, b, adapter, ctx, nil
 }
 
@@ -249,9 +317,13 @@ func (m *craftNativeAgentManager) bindCraftAgentDocument(ctx context.Context, e 
 	if strings.HasSuffix(strings.ToLower(title), ".xlsm") {
 		format = "xlsm"
 	}
-	write := !e.chat.viaAgentFiles && m.gridCraftMCPWriteAllowed(ctx, nil, a) && m.directMandate(ctx, e) == nil
+	write := !e.chat.viaAgentFiles && m.gridCraftMCPWriteAllowed(ctx, nil, a) && m.directMandate(ctx, e) == nil && m.chatRunWritable(ctx, e)
 	source := craftagent.SourceAttached
-	if e.chat.messageDocument {
+	if e.chat.shared {
+		source = craftagent.SourceShared
+	} else if e.chat.made {
+		source = craftagent.SourceCreated
+	} else if e.chat.messageDocument {
 		source = craftagent.SourceOpen
 	} else if e.chat.viaAgentFiles {
 		source = craftagent.SourceChatFile
@@ -316,6 +388,10 @@ func gridCraftAgentRefusal(reason string) *craftagent.Refusal {
 		CraftSheetReasonAuthExpired:       craftagent.ReasonNotBound,
 		CraftSheetReasonQuestionVersion:   craftagent.ReasonQuestionVersion,
 		CraftSheetReasonAgentPolicy:       craftagent.ReasonAgentPolicy,
+		CraftSheetReasonEditsOff:          craftagent.ReasonConsent,
+		CraftSheetReasonQuestion:          craftagent.ReasonConsent,
+		CraftSheetReasonNameDocument:      craftagent.ReasonNameDocument,
+		CraftSheetReasonProtected:         craftagent.ReasonNotSavable,
 		artifactStorageHeadroomCode:       craftagent.ReasonStorage,
 		gridCraftMCPClaimExpired:          craftagent.ReasonUncertain,
 	}[reason]
@@ -360,7 +436,7 @@ func (g *gridCraftAgentAdapter) EngineTools(ctx context.Context, _ craftagent.Do
 	var raws []json.RawMessage
 	structural := false
 	if g.structural != nil {
-		if result, _, reason := g.m.gridCraftHostedRead(ctx, g.e, g.store, g.structural, gridCraftEngineCatalogMethod, gridCraftMCPToolCall{}, "", false); reason == "" {
+		if result, _, reason := g.m.gridCraftHostedRead(ctx, g.e, g.store, g.structural, gridCraftEngineCatalogMethod, gridCraftMCPToolCall{}, ""); reason == "" {
 			raws, _ = result.([]json.RawMessage)
 			structural = true
 		} else {
@@ -369,7 +445,7 @@ func (g *gridCraftAgentAdapter) EngineTools(ctx context.Context, _ craftagent.Do
 		}
 	}
 	if !structural {
-		result, _, reason := g.m.gridCraftHostedRead(ctx, g.e, g.store, g.manager, gridCraftEngineCatalogMethod, gridCraftMCPToolCall{}, "", false)
+		result, _, reason := g.m.gridCraftHostedRead(ctx, g.e, g.store, g.manager, gridCraftEngineCatalogMethod, gridCraftMCPToolCall{}, "")
 		if reason != "" {
 			return nil, gridCraftAgentRefusal(reason)
 		}
@@ -462,7 +538,7 @@ func (g *gridCraftAgentAdapter) Read(ctx context.Context, _ craftagent.Document,
 	if parsed.Name == "list_commands" && g.structural != nil {
 		manager = g.structural
 	}
-	result, _, reason := g.m.gridCraftHostedRead(ctx, g.e, g.store, manager, "tools/call", parsed, "", false)
+	result, _, reason := g.m.gridCraftHostedRead(ctx, g.e, g.store, manager, "tools/call", parsed, "")
 	if reason != "" {
 		return nil, gridCraftAgentRefusal(reason)
 	}
@@ -546,7 +622,7 @@ func gridCraftAgentTarget(s craftNativeChangeSummary) string {
 // auditCraftAgentOutcome writes the unified craft.agent_tool line for an
 // application whose own path audited the call already (GridCraft).
 func (m *craftNativeAgentManager) auditCraftAgentOutcome(ctx context.Context, b craftagent.Binding, call craftagent.Call, out craftagent.Outcome) {
-	e, _ := m.chatRunEntry(b.RunID)
+	e, _ := m.chatRunEntry(b)
 	if e == nil {
 		return
 	}
@@ -564,9 +640,9 @@ func (m *craftNativeAgentManager) auditCraftAgentOutcome(ctx context.Context, b 
 	}
 }
 
-func (m *craftNativeAgentManager) chatRunEntry(runID string) (*craftNativeAgentEntry, bool) {
+func (m *craftNativeAgentManager) chatRunEntry(b craftagent.Binding) (*craftNativeAgentEntry, bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	e := m.runs[runID]
+	e := m.runEntryLocked(b.RunID, mooring.EditLeaseScope{WorkspaceID: b.WorkspaceID, ArtifactID: b.Document.PageID})
 	return e, e != nil && e.chat != nil
 }

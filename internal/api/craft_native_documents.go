@@ -8,12 +8,14 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/crewship-ai/crewship/internal/artifacts"
+	"github.com/crewship-ai/crewship/internal/craftapps"
 	"github.com/crewship-ai/crewship/internal/craftengine"
 	"github.com/crewship-ai/crewship/internal/mooring"
 )
@@ -23,6 +25,7 @@ import (
 type craftNativeApplication struct {
 	Store                mooring.NativeStoreConfig
 	EditorURL            string
+	EditorCode           string
 	EngineBuild          string
 	ChatSheetPreviewOnly bool
 }
@@ -157,16 +160,63 @@ func (d *craftNativeDocumentsHTTP) activate(p CraftNativeDocumentProfile) error 
 		return err
 	}
 	d.mu.Lock()
-	defer d.mu.Unlock()
 	if _, running := d.applications[p.Application]; running {
+		d.mu.Unlock()
 		return errCraftAppRunning
 	}
 	d.applications[p.Application] = applications[p.Application]
 	d.profiles[p.Application] = profiles[p.Application]
+	d.mu.Unlock()
 	// Prepare the new version's engine now, in the background, so the first
 	// document does not wait for its compile.
 	craftengine.Warm(profiles[p.Application].Engine)
+	if p.Application == craftapps.Sheet {
+		d.human.agents.preloadGridCraftTools()
+	}
 	return nil
+}
+
+// engineOrder is the order engines are prepared in after a start: people open
+// Word and Sheet first. The earlier Word versions, which existing documents
+// may need, follow those two.
+var engineOrder = []string{craftapps.Word, craftapps.Sheet, "", craftapps.Deck, craftapps.PDF, craftapps.Fig, craftapps.CAD}
+
+// startupEngines returns the engines of every profile in the order to prepare.
+func (d *craftNativeDocumentsHTTP) startupEngines() []craftengine.Engine {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	var list []craftengine.Engine
+	for _, app := range engineOrder {
+		if app != "" {
+			if p, ok := d.profiles[app]; ok {
+				list = append(list, p.Engine)
+			}
+			continue
+		}
+		var earlier []craftengine.Engine
+		for _, retained := range d.retainedWord {
+			if engine := retained.profile.Engine; engine != nil {
+				earlier = append(earlier, engine)
+			}
+		}
+		slices.SortFunc(earlier, func(a, b craftengine.Engine) int { return strings.Compare(a.SHA256(), b.SHA256()) })
+		list = append(list, earlier...)
+	}
+	for app, p := range d.profiles {
+		if !slices.Contains(engineOrder, app) {
+			list = append(list, p.Engine)
+		}
+	}
+	return list
+}
+
+// warmEngines prepares every engine in the background, one at a time.
+// Readiness does not wait: a request that needs an engine sooner moves it
+// ahead, and waits briefly for it or is told it is being prepared.
+func (d *craftNativeDocumentsHTTP) warmEngines() {
+	for _, engine := range d.startupEngines() {
+		craftengine.Warm(engine)
+	}
 }
 
 // forgetEngines releases the background-preparation state of every engine this
@@ -307,6 +357,10 @@ func craftNativeDocumentError(w http.ResponseWriter, err error) {
 		replyError(w, 410, "native save attempt did not commit and never will; save the current draft again")
 	case errors.Is(err, mooring.ErrEditLeaseBusy), errors.Is(err, mooring.ErrEditLeaseStale), errors.Is(err, artifacts.ErrVersionConflict), errors.Is(err, mooring.ErrNativeUnconfirmed), errors.Is(err, mooring.ErrNativeAttemptRetired), errors.Is(err, mooring.ErrNativeRetirementLimit):
 		replyCode(w, 409, "conflict", "native document or lease changed; keep the local draft")
+	case errors.Is(err, mooring.ErrNativeFileTooLarge), errors.Is(err, mooring.ErrNativeFileUnpacks):
+		replyCode(w, 413, "too_large", "The file is too large for this application.")
+	case errors.Is(err, mooring.ErrNativeFileKind):
+		replyCode(w, 422, "file_kind", "This is not a file this application opens.")
 	case errors.Is(err, mooring.ErrNativeValidation), errors.Is(err, mooring.ErrInvalid), errors.Is(err, artifacts.ErrVersionInvalid):
 		replyError(w, 422, "invalid native document")
 	default:

@@ -39,9 +39,10 @@ type nativeAgentRuntimeRunner struct {
 
 func (r *nativeAgentRuntimeRunner) RunAgent(ctx context.Context, req orchestrator.AgentRunRequest, handler orchestrator.EventHandler) error {
 	r.run = req.RunID
-	if handler != nil {
-		return errors.New("private task installed a content handler")
+	if handler == nil {
+		return errors.New("the agent's answer reaches nobody")
 	}
+	handler(orchestrator.AgentEvent{Type: "text", Content: nativeAgentRuntimeReply})
 	if err := req.ExecGate(ctx); err != nil {
 		return err
 	}
@@ -103,6 +104,10 @@ func (r *nativeAgentRuntimeRunner) RunAgent(ctx context.Context, req orchestrato
 }
 func (*nativeAgentRuntimeRunner) StopRun(context.Context, string) (bool, error)    { return false, nil }
 func (*nativeAgentRuntimeRunner) RunIsAlive(context.Context, string) (bool, error) { return false, nil }
+
+// nativeAgentRuntimeReply is what the stub agent answers; only the task's
+// person may ever see it.
+const nativeAgentRuntimeReply = "synthetic closing answer of the agent"
 
 type nativeAgentRuntimeResolver struct{ *collaborationRuntimeResolver }
 
@@ -168,6 +173,14 @@ func TestCraftNativeAgentNormalDispatcherPublishesOnlyConfirmedMandateAndQualifi
 			}
 			if err != nil || item.State != wantState {
 				t.Fatalf("unqualified outcome state=%v runner=%s err=%v", item, runner.run, err)
+			}
+			if e.reply != nativeAgentRuntimeReply || !e.ended {
+				t.Fatalf("the answer was not kept for its person: %q", e.reply)
+			}
+			for _, table := range []string{"journal_entries", "work_items", "work_attempts", "chats", "artifact_versions"} {
+				if raw := nativeTableText(t, f.rig.db, table); strings.Contains(raw, nativeAgentRuntimeReply) {
+					t.Fatalf("the agent's answer is stored in %s", table)
+				}
 			}
 			if !noReceipt && !cancelled {
 				var actor, message string
@@ -241,4 +254,36 @@ func TestCraftNativeAgentNormalDispatcherPublishesOnlyConfirmedMandateAndQualifi
 
 		})
 	}
+}
+
+// nativeTableText is every value of a table as text.
+func nativeTableText(t *testing.T, db *sql.DB, table string) string {
+	t.Helper()
+	rows, err := db.Query("SELECT * FROM " + table)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	cols, err := rows.Columns()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out strings.Builder
+	for rows.Next() {
+		values, targets := make([]sql.RawBytes, len(cols)), make([]any, len(cols))
+		for i := range values {
+			targets[i] = &values[i]
+		}
+		if err := rows.Scan(targets...); err != nil {
+			t.Fatal(err)
+		}
+		for _, v := range values {
+			out.Write(v)
+			out.WriteByte('\n')
+		}
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	return out.String()
 }

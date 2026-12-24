@@ -363,7 +363,7 @@ it("keeps a real focus destination when the loaded Page has no panels", () => {
   const heading = createRef<HTMLHeadingElement>()
   render(<PageView page={toPageView({ ...wire({}), panels: [] })} slug="flotila"
     loading={false} error={null} notFound={false} onBack={vi.fn()} now={NOW} headingRef={heading} />)
-  expect(screen.getByText("This page declares no panels")).toBeInTheDocument()
+  expect(screen.getByText("Nothing here yet")).toBeInTheDocument()
   expect(heading.current).toBe(screen.getByRole("heading", { name: "Flotila" }))
   act(() => heading.current?.focus())
   expect(document.activeElement).toBe(heading.current)

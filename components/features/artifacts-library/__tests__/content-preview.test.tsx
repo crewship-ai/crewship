@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
-import { act, cleanup, render, screen, waitFor } from "@testing-library/react"
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 const apiFetch = vi.hoisted(() => vi.fn())
@@ -36,6 +36,33 @@ function open(props?: Partial<React.ComponentProps<typeof ContentPreview>>) {
 }
 
 describe("ContentPreview", () => {
+  it("asks only whether the content changed when it holds one, and still loses it with access", async () => {
+    const held = () => apiFetch.mock.calls.at(-1)![1].headers?.["If-None-Match"]
+    const reply = (response: () => Response) => apiFetch.mockImplementation(async () => response())
+    const back = async (calls: number) => {
+      await act(async () => { document.dispatchEvent(new Event("visibilitychange")); window.dispatchEvent(new Event("visibilitychange")) })
+      await waitFor(() => expect(apiFetch).toHaveBeenCalledTimes(calls))
+    }
+    reply(() => Response.json(ready, { headers: { ETag: '"one"' } }))
+    open()
+    show()
+    await screen.findByText("Rent")
+    expect(held()).toBeUndefined()
+    reply(() => new Response(null, { status: 304 }))
+    await back(2)
+    expect(held()).toBe('"one"')
+    expect(screen.getByText("Rent")).toBeInTheDocument()
+    reply(() => Response.json({ ...ready, body: { sheet: "Budget", rows: [["Lease"]] } }, { headers: { ETag: '"two"' } }))
+    await back(3)
+    expect(held()).toBe('"one"')
+    await screen.findByText("Lease")
+    reply(() => new Response(null, { status: 404 }))
+    await back(4)
+    expect(held()).toBe('"two"')
+    expect(await screen.findByText("icon")).toBeInTheDocument()
+    expect(screen.queryByText("Lease")).toBeNull()
+  })
+
   it("asks only once the card is on the screen, then draws the cells as text", async () => {
     apiFetch.mockImplementation(async () => Response.json(ready))
     const { container } = open()
@@ -77,6 +104,29 @@ describe("ContentPreview", () => {
     expect(apiFetch).toHaveBeenCalledTimes(1)
   })
 
+  it.each(["word", "pdf", "cad", "fig", "presentation"])("draws a picture of a %s, and its icon when the picture is broken", async kind => {
+    apiFetch.mockImplementation(async () => Response.json({ state: "ready", kind, version: "2", body: { media_type: "image/jpeg", content: "AAAA", width: 4, height: 3 } }))
+    const { container } = open()
+    show()
+    await waitFor(() => expect(container.querySelector("[data-picture-preview]")).not.toBeNull())
+    const picture = container.querySelector("img")!
+    expect(picture).toHaveAttribute("src", "data:image/jpeg;base64,AAAA")
+    expect(picture).toHaveAttribute("alt", "")
+    fireEvent.error(picture)
+    expect(await screen.findByText("icon")).toBeInTheDocument()
+    expect(container.querySelector("img")).toBeNull()
+  })
+
+  it.each([
+    ["an SVG", { media_type: "image/svg+xml", content: "AAAA" }],
+    ["markup", { media_type: "image/jpeg", content: "<svg onload=x>" }],
+    ["another address", { media_type: "image/jpeg", content: "AA,https://example.test/x" }],
+    ["nothing", { media_type: "image/jpeg", content: "" }],
+    ["no body", undefined],
+  ])("takes no picture from %s", (_name, body) => {
+    expect(parseContentPreview({ state: "ready", kind: "pdf", version: "1", body })).toEqual({ state: "none" })
+  })
+
   it("asks again while the preview is being made", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true })
     apiFetch.mockImplementationOnce(async () => Response.json(pending)).mockImplementation(async () => Response.json(ready))
@@ -90,14 +140,21 @@ describe("ContentPreview", () => {
     expect(apiFetch).toHaveBeenCalledTimes(2)
   })
 
-  it("does not ask forever, and then says there is no preview", async () => {
+  it("shows the icon after a while, asks more slowly, and draws a preview that comes late", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true })
     apiFetch.mockImplementation(async () => Response.json(pending))
     open()
     show()
     await act(() => vi.advanceTimersByTimeAsync(120_000))
-    expect(apiFetch).toHaveBeenCalledTimes(10)
+    expect(apiFetch).toHaveBeenCalledTimes(13)
     expect(screen.getByText("icon")).toBeInTheDocument()
+    show(false)
+    await act(() => vi.advanceTimersByTimeAsync(120_000))
+    expect(apiFetch).toHaveBeenCalledTimes(13)
+    apiFetch.mockImplementation(async () => Response.json(ready))
+    show()
+    await act(() => vi.advanceTimersByTimeAsync(31_000))
+    expect(await screen.findByText("Rent")).toBeInTheDocument()
   })
 
   it.each([

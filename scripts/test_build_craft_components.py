@@ -82,11 +82,11 @@ class LicensePolicy(unittest.TestCase):
         self.assertNotIn('ok 1', str(refused.exception))
 
     def test_word_jpeg_exception_requires_the_exact_registry_crate_and_carries_notices(self):
-        crate = build.WORD_JPEG_LICENSE
+        crate = build.JPEG_071_LICENSE
         with tempfile.TemporaryDirectory() as d:
             lock = Path(d) / 'Cargo.lock'
             pinned_entry = '[[package]]\n' + ''.join(
-                f'{key} = {json.dumps(value)}\n' for key, value in build.WORD_JPEG_LOCK_PIN.items())
+                f'{key} = {json.dumps(value)}\n' for key, value in build.JPEG_071_LOCK_PIN.items())
             lock.write_text(pinned_entry)
             notices = build.check_licenses([crate], 'wordcraft', lock)
             root = 'jpeg-encoder-0.7.1/'
@@ -97,24 +97,39 @@ class LicensePolicy(unittest.TestCase):
                                     ('wordcraft', {**crate, 'name': 'other'}), ('wordcraft', {**crate, 'license': 'IJG'})]:
                 with self.subTest(app=app, dependency=dependency), self.assertRaises(ValueError):
                     build.check_licenses([dependency], app, lock)
-            lock.write_text(pinned_entry.replace(build.WORD_JPEG_LOCK_PIN['checksum'], '0' * 64))
+            lock.write_text(pinned_entry.replace(build.JPEG_071_LOCK_PIN['checksum'], '0' * 64))
             with self.assertRaises(ValueError):
                 build.check_licenses([crate], 'wordcraft', lock)
 
 
-    def test_cad_jpeg_exception_is_its_own_pin(self):
-        crate = build.CAD_JPEG_LICENSE
+    def test_pdf_jpeg_exception_is_its_own_pin(self):
+        crate = {'name': 'jpeg-encoder', 'version': '0.6.1', 'license': '(MIT OR Apache-2.0) AND IJG'}
+        entry = next(e for e in build.LICENSE_EXCEPTIONS if e[0] == 'pdfcraft' and e[1] == crate)
         with tempfile.TemporaryDirectory() as d:
             lock = Path(d) / 'Cargo.lock'
-            lock.write_text('[[package]]\n' + ''.join(
-                f'{key} = {json.dumps(value)}\n' for key, value in build.CAD_JPEG_LOCK_PIN.items()))
-            notices = build.check_licenses([crate], 'cadcraft', lock)
-            self.assertIn(b'Independent JPEG Group', notices['jpeg-encoder-0.6.1/ATTRIBUTION.md'])
-            self.assertIn('jpeg-encoder-0.6.1/IJG-NOTICE.txt', notices)
-            # Word's exception does not admit 0.6.1, and applications without the pin are refused.
-            for app in ('wordcraft', 'gridcraft', 'figcraft'):
+            lock.write_text('[[package]]\n' + ''.join(f'{k} = {json.dumps(v)}\n' for k, v in entry[2].items()))
+            notices = build.check_licenses([crate], 'pdfcraft', lock)
+            self.assertIn(b'Independent JPEG Group', notices['pdfcraft-jpeg-encoder-0.6.1/ATTRIBUTION.md'])
+            self.assertIn('pdfcraft-jpeg-encoder-0.6.1/IJG-NOTICE.txt', notices)
+            # The 0.7.1 exceptions do not admit 0.6.1, and applications without the pin are refused.
+            for app in ('wordcraft', 'cadcraft', 'gridcraft', 'figcraft'):
                 with self.subTest(app=app), self.assertRaises(ValueError):
                     build.check_licenses([crate], app, lock)
+
+    def test_pdf_root_certificate_data_is_pinned_and_carries_the_license(self):
+        entries = [e for e in build.LICENSE_EXCEPTIONS if e[1]['license'] == 'CDLA-Permissive-2.0']
+        self.assertEqual({(e[0], e[1]['name'], e[1]['version']) for e in entries},
+                         {('pdfcraft', 'webpki-root-certs', '1.0.10'), ('pdfcraft', 'webpki-roots', '1.0.11')})
+        for _, crate, pin, folder, _ in entries:
+            with self.subTest(crate=crate['name']), tempfile.TemporaryDirectory() as d:
+                lock = Path(d) / 'Cargo.lock'
+                lock.write_text('[[package]]\n' + ''.join(f'{k} = {json.dumps(v)}\n' for k, v in pin.items()))
+                notices = build.check_licenses([crate], 'pdfcraft', lock)
+                self.assertIn(b'Community Data License Agreement - Permissive - Version 2.0', notices[f'{folder}/LICENSE'])
+                with self.assertRaises(ValueError):
+                    build.check_licenses([crate], 'wordcraft', lock)
+                with self.assertRaises(ValueError):
+                    build.check_licenses([{**crate, 'version': '9.9.9'}], 'pdfcraft', lock)
 
     def test_figcraft_mpl_exception_is_pinned_and_carries_the_license(self):
         imbl = {'name': 'imbl', 'version': '7.0.2', 'license': 'MPL-2.0+'}
@@ -133,7 +148,40 @@ class LicensePolicy(unittest.TestCase):
             # MPL alone is still not an allowed license.
             self.assertFalse(build.license_allowed('MPL-2.0'))
 
+    def test_deckcraft_mpl_exceptions_are_pinned_and_stay_in_its_recipe(self):
+        entries = build.PREVIEW_LICENSES
+        self.assertEqual(sum(e[1]['name'].startswith('symphonia') for e in entries), 16)
+        self.assertEqual({(e[0], e[1]['license']) for e in entries}, {('deckcraft', 'MPL-2.0')})
+        crates = [e[1] for e in entries]
+        with tempfile.TemporaryDirectory() as d:
+            lock = Path(d) / 'Cargo.lock'
+            text = ''.join('[[package]]\n' + ''.join(f'{k} = {json.dumps(v)}\n' for k, v in e[2].items()) for e in entries)
+            lock.write_text(text)
+            notices = build.check_licenses(crates, 'deckcraft', lock, build.PREVIEW)
+            for _, crate, pin, folder, files in entries:
+                self.assertIn(b'Mozilla Public License', notices[f'{folder}/{files[0]}'])
+                source = notices[f'{folder}/SOURCE.md'].decode()
+                self.assertIn(f'https://crates.io/crates/{crate["name"]}/{crate["version"]}', source)
+                self.assertIn(pin['checksum'], source)
+            core = next(c for c in crates if c['name'] == 'symphonia-core')
+            self.assertEqual({n.split('/')[0] for n in build.check_licenses([core], 'deckcraft', lock, build.PREVIEW)}, {'symphonia-0.5.5'})
+            # Another application, recipe, version, license or crate still stops the build.
+            for app, crate, directory in [
+                    ('figcraft', core, build.PREVIEW), ('deckcraft', core, build.RECIPE), ('deckcraft', core, build.CANDIDATE),
+                    ('deckcraft', {**core, 'version': '0.5.6'}, build.PREVIEW),
+                    ('deckcraft', {'name': 'other', 'version': '1.0.0', 'license': 'MPL-2.0'}, build.PREVIEW),
+                    ('deckcraft', {'name': 'webpki-root-certs', 'version': '1.0.11', 'license': 'CDLA-Permissive-2.0'}, build.PREVIEW),
+                    ('deckcraft', {'name': 'libfuzzer-sys', 'version': '0.4.13', 'license': '(MIT OR Apache-2.0) AND NCSA'}, build.PREVIEW)]:
+                with self.subTest(app=app, crate=crate, directory=directory), self.assertRaises(ValueError):
+                    build.check_licenses([crate], app, lock, directory)
+            lock.write_text(text.replace(build.DECK_SYMPHONIA['symphonia-core'], '0' * 64))
+            with self.assertRaises(ValueError):
+                build.check_licenses([core], 'deckcraft', lock, build.PREVIEW)
+
     def test_every_exception_names_existing_notices(self):
+        for app, _, _, folder, files in build.PREVIEW_LICENSES:
+            for name in files:
+                self.assertTrue((build.PREVIEW / 'notices' / folder / name).is_file(), f'{app}: {folder}/{name}')
         for app, _, _, folder, files in build.LICENSE_EXCEPTIONS:
             for name in files:
                 self.assertTrue((build.RECIPE / 'notices' / folder / name).is_file(), f'{app}: {folder}/{name}')
@@ -364,17 +412,33 @@ class Qualification(unittest.TestCase):
             with self.assertRaises(ValueError):
                 build.build_candidate('/rust/bin', 'unknown')
 
-    def test_candidate_dependencies_remain_separate_from_release(self):
-        with tempfile.TemporaryDirectory() as d:
+    def test_preview_stays_out_of_release_and_candidate(self):
+        with mock.patch.object(build, 'build_packages') as package:
+            build.build_preview('/rust/bin', 'deckcraft')
+            args = package.call_args.args
+            self.assertEqual(args[3], build.PREVIEW_OUTPUT / 'deckcraft')
+            self.assertEqual([c['application'] for c in args[4]['components']], ['deckcraft'])
+            self.assertEqual(args[5], build.PREVIEW)
+            with self.assertRaises(ValueError):
+                build.build_preview('/rust/bin', 'pdfcraft')
+        preview = build.load_recipe(build.PREVIEW)
+        self.make_packages(preview)
+        with self.assertRaisesRegex(ValueError, 'known Craft applications'):
+            build.write_catalog(self.out, preview, self.manifests)
+        catalog = build.write_catalog(self.out, preview, self.manifests, build.known_applications(build.PREVIEW))
+        self.assertTrue(catalog.startswith('deckcraft='))
+        for recipe in (build.load_recipe(), build.candidate_recipe()):
+            self.assertNotIn('deckcraft', [c['application'] for c in recipe['components']])
+
+    def test_a_candidate_exception_does_not_reach_the_release(self):
+        crate = {'name': 'made-up', 'version': '1.0.0', 'license': 'MPL-2.0'}
+        entry = build._exception('cadcraft', 'made-up', '1.0.0', 'MPL-2.0', '0' * 64, 'jpeg-encoder-0.7.1', ('ATTRIBUTION.md',))
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(build, 'CANDIDATE_LICENSES', [*build.LICENSE_EXCEPTIONS, entry]):
             lock = Path(d) / 'Cargo.lock'
-            lock.write_text('[[package]]\n' + ''.join(
-                f'{key} = {json.dumps(value)}\n' for key, value in build.WORD_JPEG_LOCK_PIN.items()))
-            notices = build.check_licenses([build.WORD_JPEG_LICENSE], 'cadcraft', lock, build.CANDIDATE)
-            self.assertIn('jpeg-encoder-0.7.1/LICENSE-IJG', notices)
+            lock.write_text('[[package]]\n' + ''.join(f'{k} = {json.dumps(v)}\n' for k, v in entry[2].items()))
+            self.assertIn('jpeg-encoder-0.7.1/ATTRIBUTION.md', build.check_licenses([crate], 'cadcraft', lock, build.CANDIDATE))
             with self.assertRaises(ValueError):
-                build.check_licenses([build.WORD_JPEG_LICENSE], 'cadcraft', lock)
-            with self.assertRaises(ValueError):
-                build.check_licenses([build.CAD_JPEG_LICENSE], 'cadcraft', lock, build.CANDIDATE)
+                build.check_licenses([crate], 'cadcraft', lock)
 
     def test_exact_package_bytes_stable_order_and_mismatch(self):
         with mock.patch('sys.stdout', new_callable=io.StringIO) as log:

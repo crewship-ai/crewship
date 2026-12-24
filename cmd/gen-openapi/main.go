@@ -382,7 +382,7 @@ func buildDocument(routes []route) map[string]any {
 		schemas[name] = schema
 	}
 	artifactCore := artifactProjectCoreComponents()
-	for _, name := range []string{"ArtifactProjectCreateRequest", "ArtifactProjectFileInput", "ArtifactProjectCreateResponse", "ArtifactProjectAvailability", "ArtifactStorageUsage", "ArtifactProjectError", "ArtifactProjectFile", "ArtifactProjectManifest", "ArtifactProjectVersion", "ArtifactProjectQuota", "ArtifactProjectPublishRequest", "ArtifactProjectMutationResponse", "ArtifactProjectVersionRequest", "ArtifactProjectShareResponse"} {
+	for _, name := range []string{"ArtifactProjectCreateRequest", "ArtifactProjectFileInput", "ArtifactProjectCreateResponse", "ArtifactProjectAvailability", "ArtifactStorageUsage", "ArtifactProjectError", "ArtifactProjectFile", "ArtifactProjectManifest", "ArtifactProjectVersion", "ArtifactProjectQuota", "ArtifactProjectPublishRequest", "ArtifactProjectMutationResponse", "ArtifactProjectVersionRequest", "ArtifactProjectShareResponse", "ArtifactAddress", "ArtifactAddressRequest", "ArtifactAddressTarget", "ArtifactContentAccess", "ArtifactContentAccessRequest", "ArtifactContentRequest", "ArtifactContentRequestAnswer"} {
 		schemas[name] = artifactCore[name]
 	}
 	_, kindGuideComponents := artifactKindGuideSchemaCatalog()
@@ -391,6 +391,10 @@ func buildDocument(routes []route) map[string]any {
 	}
 	_, artifactFilesComponents := artifactFilesSchemaCatalog()
 	for name, schema := range artifactFilesComponents {
+		schemas[name] = schema
+	}
+	_, artifactClientsComponents := artifactClientsSchemaCatalog()
+	for name, schema := range artifactClientsComponents {
 		schemas[name] = schema
 	}
 	_, artifactSlidesComponents := artifactSlidesSchemaCatalog()
@@ -464,7 +468,7 @@ func buildDocument(routes []route) map[string]any {
 				"schema":   map[string]any{"type": "string"},
 			})
 		}
-		if rt.method == "GET" && (rt.path == "/api/v1/pages/{slug}/artifact/data" || rt.path == "/api/v1/pages/{slug}/artifact/data/{collection}" || rt.path == "/api/v1/pages/{slug}/artifact/data-runs") {
+		if rt.method == "GET" && (rt.path == "/api/v1/pages/{slug}/artifact/data" || rt.path == "/api/v1/pages/{slug}/artifact/data/{collection}" || rt.path == "/api/v1/pages/{slug}/artifact/data/{collection}/{document}/photos/{sha256}" || rt.path == "/api/v1/pages/{slug}/artifact/data-runs") {
 			info.query["version"] = queryParam{typ: "integer", required: true}
 		}
 		for name, param := range info.query {
@@ -615,6 +619,10 @@ func routeSchemaCatalog() map[string]DomainSchema {
 	}
 	artifactSlidesRoutes, _ := artifactSlidesSchemaCatalog()
 	for key, schema := range artifactSlidesRoutes {
+		result[key] = schema
+	}
+	artifactClientsRoutes, _ := artifactClientsSchemaCatalog()
+	for key, schema := range artifactClientsRoutes {
 		result[key] = schema
 	}
 	dashboardDataRoutes, _ := artifactDashboardDataSchemaCatalog()
@@ -1178,6 +1186,10 @@ func responseComponents() map[string]any {
 		"avatar_seed": nullable("string"), "avatar_style": nullable("string"), "avatar_url": nullable("string"), "timeout_seconds": scalar("integer"),
 		"tool_profile": scalar("string"), "memory_enabled": scalar("boolean"), "cli_tools": nullable("string"), "schedule_cron": nullable("string"),
 		"schedule_prompt": nullable("string"), "schedule_enabled": scalar("boolean"), "schedule_last_run": nullable("string"), "schedule_next_run": nullable("string"),
+		"schedule_artifact_access":  map[string]any{"type": "string", "enum": []string{"active", "stopped"}},
+		"schedule_stopped_reason":   map[string]any{"type": "string"},
+		"webhook_artifact_access":   map[string]any{"type": "string"},
+		"webhook_stopped_reason":    map[string]any{"type": "string"},
 		"webhook_require_timestamp": scalar("boolean"), "webhook_secret_set": nullable("boolean"), "mcp_config_json": nullable("string"),
 		"created_at": scalar("string"), "updated_at": scalar("string"), "crew": ref("AgentCrew"), "_count": ref("AgentCounts"),
 		"created_by_user_id": scalar("string"), "ephemeral": scalar("boolean"), "expires_at": nullable("string"), "expired_at": nullable("string"),

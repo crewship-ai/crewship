@@ -1,0 +1,13 @@
+{
+  "schema_version": 1,
+  "collections": [
+    "night",
+    "services",
+    "certificates",
+    "backups",
+    "nights",
+    "timeline",
+    "after",
+    "after-done"
+  ]
+}

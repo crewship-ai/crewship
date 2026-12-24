@@ -1,0 +1,338 @@
+{
+  "schema_version": 1,
+  "lang": "en",
+  "title": "Service status",
+  "logo": {
+    "file": "brand/crewship.png",
+    "alt": "Crewship"
+  },
+  "theme": {
+    "style": "crewship",
+    "accent": "#0F7F90"
+  },
+  "screens": [
+    {
+      "id": "now",
+      "title": "Now",
+      "blocks": [
+        {
+          "id": "cover",
+          "type": "hero",
+          "title": "Three services fine, one needs you.",
+          "subtitle": "Backups, certificates and versions, checked every night at two."
+        },
+        {
+          "id": "numbers",
+          "type": "columns",
+          "columns": [
+            {
+              "width": 1,
+              "blocks": [
+                {
+                  "id": "backups",
+                  "type": "metric",
+                  "label": "Backups finished",
+                  "source": {
+                    "collection": "night",
+                    "document": "last"
+                  },
+                  "fields": {
+                    "value": "backups",
+                    "target": "backups_all"
+                  },
+                  "good": "up"
+                }
+              ]
+            },
+            {
+              "width": 1,
+              "blocks": [
+                {
+                  "id": "certificates-ok",
+                  "type": "metric",
+                  "label": "Certificates in order",
+                  "source": {
+                    "collection": "night",
+                    "document": "last"
+                  },
+                  "fields": {
+                    "value": "certificates",
+                    "target": "certificates_all"
+                  },
+                  "good": "up"
+                }
+              ]
+            },
+            {
+              "width": 1,
+              "blocks": [
+                {
+                  "id": "updates",
+                  "type": "metric",
+                  "label": "Updates waiting",
+                  "source": {
+                    "collection": "night",
+                    "document": "last"
+                  },
+                  "fields": {
+                    "value": "updates",
+                    "delta": "change"
+                  },
+                  "good": "down"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": "services",
+          "type": "cards",
+          "title": "Services",
+          "source": {
+            "collection": "services",
+            "sort": "order"
+          },
+          "fields": {
+            "title": "name",
+            "subtitle": "where",
+            "text": "note",
+            "status": "status",
+            "state": "state"
+          }
+        }
+      ]
+    },
+    {
+      "id": "checks",
+      "title": "Checks",
+      "blocks": [
+        {
+          "id": "checks-head",
+          "type": "heading",
+          "level": 1,
+          "text": "What was checked last night"
+        },
+        {
+          "id": "certificates",
+          "type": "table",
+          "title": "Certificates",
+          "source": {
+            "collection": "certificates",
+            "sort": "order"
+          },
+          "columns": [
+            {
+              "field": "name",
+              "label": "Name"
+            },
+            {
+              "field": "ends",
+              "label": "Ends",
+              "format": "date"
+            },
+            {
+              "field": "renews",
+              "label": "Renewal"
+            }
+          ]
+        },
+        {
+          "id": "backups-table",
+          "type": "table",
+          "title": "Backups",
+          "source": {
+            "collection": "backups",
+            "sort": "order"
+          },
+          "columns": [
+            {
+              "field": "service",
+              "label": "Service"
+            },
+            {
+              "field": "at",
+              "label": "Finished",
+              "format": "datetime"
+            },
+            {
+              "field": "size",
+              "label": "Size in GB",
+              "format": "number",
+              "align": "right"
+            },
+            {
+              "field": "restore",
+              "label": "Last tested restore",
+              "format": "date"
+            }
+          ]
+        },
+        {
+          "id": "nights",
+          "type": "chart",
+          "kind": "line",
+          "title": "Length of the nightly backup",
+          "source": {
+            "collection": "nights",
+            "sort": "order"
+          },
+          "label": "night",
+          "series": [
+            {
+              "field": "minutes",
+              "name": "Minutes"
+            }
+          ],
+          "unit": "min"
+        }
+      ]
+    },
+    {
+      "id": "incident",
+      "title": "Last incident",
+      "blocks": [
+        {
+          "id": "incident-head",
+          "type": "heading",
+          "level": 1,
+          "text": "The backup disk was full"
+        },
+        {
+          "id": "timeline",
+          "type": "table",
+          "title": "Timeline",
+          "source": {
+            "collection": "timeline",
+            "sort": "order"
+          },
+          "columns": [
+            {
+              "field": "time",
+              "label": "Time"
+            },
+            {
+              "field": "event",
+              "label": "What happened"
+            },
+            {
+              "field": "who",
+              "label": "Who"
+            }
+          ]
+        },
+        {
+          "id": "after",
+          "type": "tasks",
+          "title": "So it does not happen again",
+          "source": {
+            "collection": "after",
+            "sort": "order"
+          },
+          "fields": {
+            "title": "task",
+            "note": "note",
+            "due": "due"
+          },
+          "done": "after-done"
+        }
+      ]
+    },
+    {
+      "id": "about",
+      "title": "How it works",
+      "blocks": [
+        {
+          "id": "about-head",
+          "type": "heading",
+          "level": 1,
+          "text": "A night watch that asks first"
+        },
+        {
+          "id": "about-columns",
+          "type": "columns",
+          "columns": [
+            {
+              "width": 1,
+              "blocks": [
+                {
+                  "id": "watch",
+                  "type": "section",
+                  "title": "Watch",
+                  "blocks": [
+                    {
+                      "id": "watch-text",
+                      "type": "text",
+                      "content": [
+                        {
+                          "paragraph": "A routine runs the checks and writes the rows you see here."
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "width": 1,
+              "blocks": [
+                {
+                  "id": "fix",
+                  "type": "section",
+                  "title": "Prepare",
+                  "blocks": [
+                    {
+                      "id": "fix-text",
+                      "type": "text",
+                      "content": [
+                        {
+                          "paragraph": "When a check fails, an agent reads the log and prepares a fix."
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "width": 1,
+              "blocks": [
+                {
+                  "id": "ask",
+                  "type": "section",
+                  "title": "Ask",
+                  "blocks": [
+                    {
+                      "id": "ask-text",
+                      "type": "text",
+                      "content": [
+                        {
+                          "paragraph": "A person approves it. The crew changes nothing on your servers on its own."
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": "sample",
+          "type": "section",
+          "title": "Good to know",
+          "blocks": [
+            {
+              "id": "sample-text",
+              "type": "text",
+              "content": [
+                {
+                  "paragraph": "The services, dates and numbers on this page are made up."
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

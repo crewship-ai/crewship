@@ -36,6 +36,8 @@ export interface AgentRecord {
   schedule_enabled?: boolean | null
   schedule_last_run?: string | null
   schedule_next_run?: string | null
+  schedule_artifact_access?: string
+  schedule_stopped_reason?: string
   avatar_seed: string | null
   avatar_style: string | null
   /** Stored avatar render (#1297); null means generate from the seed. */

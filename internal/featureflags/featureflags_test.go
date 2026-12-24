@@ -189,3 +189,25 @@ func TestIsEnabledDefaultOnWith_OnlyAnOverrideDecides(t *testing.T) {
 		}
 	}
 }
+
+func TestIsChosenOnWith_OnlyTheWorkspacesOwnOnCounts(t *testing.T) {
+	db := openTestDB(t)
+	defer db.Close()
+	insertFlag(t, db, "flag_1", "modes", true)
+	insertOverride(t, db, "flag_1", "ws_on", true)
+	insertOverride(t, db, "flag_1", "ws_off", false)
+	insertOverride(t, db, "flag_gone", "ws_on", true)
+	for _, c := range []struct {
+		ws, key string
+		want    bool
+	}{
+		{"ws_on", "modes", true},
+		{"ws_off", "modes", false},
+		{"ws_inherit", "modes", false}, // the instance default never counts
+		{"ws_on", "gone", false},       // an override of a deleted flag
+	} {
+		if got, err := IsChosenOnWith(t.Context(), db, c.ws, c.key); err != nil || got != c.want {
+			t.Errorf("%s/%s = %v, %v; want %v", c.ws, c.key, got, err, c.want)
+		}
+	}
+}

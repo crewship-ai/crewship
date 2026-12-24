@@ -1,5 +1,7 @@
 package api
 
+import "github.com/crewship-ai/crewship/internal/artifacts/appkit"
+
 // Artifact profiles: what the selected version of an artifact project IS
 // beyond its storage kind, so the catalog, its facets and the Page detail
 // name it the same way before anyone opens it (#5152).
@@ -24,6 +26,8 @@ func artifactProfileSQL(v, contentType string) string {
 	// byte limit has been checked (SQL OR does not guarantee short circuiting).
 	return "CASE WHEN COALESCE(" + contentType + ",'')<>'artifact_project' OR " + v + ".manifest_json IS NULL OR length(CAST(" + v + ".manifest_json AS BLOB))>131072 THEN ''" +
 		" WHEN NOT json_valid(" + v + ".manifest_json) THEN ''" +
+		// An App made of blocks is an App, whatever markers lie beside it.
+		" WHEN json_extract(" + v + ".manifest_json,'$.entry_point')='" + appkit.EntryPoint + "' THEN ''" +
 		" WHEN ?=1 AND " + files("deck.json") + " THEN ''" +
 		" WHEN " + files("design-system.json") + " THEN '" + artifactProfileDesignSystem + "'" +
 		" WHEN " + files("interactive.json") + " THEN '" + artifactProfileInteractive + "'" +

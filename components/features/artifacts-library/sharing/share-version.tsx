@@ -26,6 +26,6 @@ export function ShareVersion({ workspaceId, slug, versions }: { workspaceId: str
     </div>
     {asked !== null && <ShareVersionConfirm key={asked} workspaceId={workspaceId} slug={slug} version={asked} pending={share.isPending} onCancel={() => setAsked(null)}
       onShare={() => share.mutate({ base_version: latest, version: asked }, { onSettled: () => setAsked(null) })} />}
-    {share.isError && <p role="alert" className="text-xs text-destructive">{share.error.status === 409 ? "Someone saved a newer version meanwhile. Nothing was shared; check it and try again." : "The version could not be shared. Readers still see what they saw before."}</p>}
+    {share.isError && <p role="alert" className="whitespace-pre-line break-words text-xs text-destructive">{share.error.code === "app_files_missing" || share.error.code === "app_invalid" ? share.error.message : share.error.status === 409 ? "Someone saved a newer version meanwhile. Nothing was shared; check it and try again." : "The version could not be shared. Readers still see what they saw before."}</p>}
   </section>
 }

@@ -158,3 +158,37 @@ func TestAskFollowup_ScopedAnswerWaitsForTheAuthor(t *testing.T) {
 		t.Fatal("an answer given with a scoped token ran on the author's authority")
 	}
 }
+
+// A person's Allow starts the agent's next turn at once, and only one however
+// it is delivered: directly, by the sweep after a restart, or by both.
+func TestContentAllowed_RunsOnce(t *testing.T) {
+	const text = "Let Flora add content to a page? — Allow: Novak garden"
+	for name, direct := range map[string]int{"direct": 3, "only the sweep": 0} {
+		t.Run(name, func(t *testing.T) {
+			shortAskGrace(t)
+			b, store, _, ctr, conv := queueBridge(t, queueChatInfo())
+			ctx := context.Background()
+			f := chatqueue.AskFollowup{EscalationID: "acr_1", ChatID: queueChat, UserID: "user-2", Content: text, Authority: b.ContentAuthority(ctx, queueChat, "user-2", nil)}
+			if f.Authority == "" {
+				t.Fatal("no authority to continue on")
+			}
+			// As the permission's own transaction records it.
+			if added, err := store.AddAskFollowup(ctx, f); err != nil || !added {
+				t.Fatal(added, err)
+			}
+			for range direct {
+				b.ContentAllowed(ctx, f)
+			}
+			time.Sleep(2 * askFollowupGrace)
+			for range 2 {
+				b.SweepAskFollowups(ctx)
+			}
+			waitFor(t, "the agent to continue", func() bool { return userTurns(t, conv, text) == 1 && !b.runInFlight(queueChat) })
+			b.SweepAskFollowups(ctx)
+			time.Sleep(50 * time.Millisecond)
+			if turns, runs := userTurns(t, conv, text), ctr.starts.Load(); turns != 1 || runs != 1 {
+				t.Fatalf("%d turns, %d runs", turns, runs)
+			}
+		})
+	}
+}

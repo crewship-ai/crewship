@@ -230,6 +230,22 @@ export function useCurrentWorkspaceId(): string | null {
   )
 }
 
+/**
+ * A document's address names its workspace, and the page follows the address:
+ * left as it was, it took the person straight back to the workspace they had
+ * just switched away from.
+ */
+function moveAddressTo(id: string | null) {
+  if (typeof window === "undefined" || id === null) return
+  const url = new URL(window.location.href)
+  if (!url.searchParams.has("workspace_id") || url.searchParams.get("workspace_id") === id) return
+  url.searchParams.set("workspace_id", id)
+  // The router ignores an entry that carries its own marks, and useSearchParams
+  // would keep naming the old workspace.
+  const { __NA: _own, __PRIVATE_NEXTJS_INTERNALS_TREE: _tree, ...state } = (window.history.state ?? {}) as Record<string, unknown>
+  window.history.replaceState(state, "", url)
+}
+
 export function useWorkspace(): UseWorkspaceReturn {
   const state = useSyncExternalStore(subscribe, getSnapshot, getServerSnapshot)
 
@@ -248,6 +264,7 @@ export function useWorkspace(): UseWorkspaceReturn {
     // re-keyed and typed edits vanished with no prompt.
     if (!navigationAllowed(() => setWorkspaceId(id))) return
     persistId(id)
+    moveAddressTo(id)
     setSnapshot({ ...snapshot, currentId: id })
   }, [])
 

@@ -101,10 +101,10 @@ spec:
 
   webhook:                              # optional — at most one per routine
     enabled: true                       # required
-    require_token: true                 # optional, default true (false = open dispatch)
-    token_env_ref: WEBHOOK_TOKEN_ENV    # optional — name of a workspace env var
-                                        # carrying the public token. Surfaced as a
-                                        # warning at Plan time if it does not resolve.
+    require_token: true                 # optional; the server always issues a token,
+                                        # so false has no effect and the plan warns
+    token_env_ref: WEBHOOK_TOKEN_ENV    # optional; not used, the server issues its
+                                        # own token and the plan warns
 ```
 
 ## Examples
@@ -211,14 +211,9 @@ spec:
         channels: announcements,community
 
   # One webhook for inbound Vendor invocations (e.g. third-party
-  # alert sources). require_token: true (default) means the webhook
-  # token must match the value of $DISCORD_WEBHOOK_TOKEN at dispatch
-  # time; setting require_token: false would make the endpoint
-  # publicly invokable (only safe behind a private network gateway).
+  # alert sources). The server issues the token in the webhook URL.
   webhook:
     enabled: true
-    require_token: true
-    token_env_ref: DISCORD_WEBHOOK_TOKEN
 ```
 
 ## CLI reference
@@ -250,7 +245,7 @@ How each manifest field lands on a REST call and ultimately a DB column:
 | `spec.schedules[].enabled` | (same as above) | (same as above) | `pipeline_schedules.enabled` |
 | `spec.webhook` | `POST` | `/api/v1/workspaces/{ws}/pipeline-webhooks` | `pipeline_webhooks.*` |
 | `spec.webhook.enabled` | (same as above) | (same as above) | `pipeline_webhooks.enabled` |
-| `spec.webhook.token_env_ref` | (resolved at Plan time; not persisted) | (n/a — the server mints its own token) | — |
+| `spec.webhook.token_env_ref` | (not sent; the plan warns) | (n/a — the server mints its own token) | — |
 
 Plan-then-Apply order is fixed: routine row first, then schedules,
 then webhook. Schedules and the webhook foreign-key back to the
@@ -275,10 +270,8 @@ Validate (client-side, before any REST call fires):
   `github.com/robfig/cron/v3`'s standard parser (5 fields + descriptor
   support).
 - Every schedule's `timezone` must parse via `time.LoadLocation`.
-- Webhook `token_env_ref` is NOT validated here — workspace creds
-  aren't in `WorkspaceContext` today. A Plan-time advisory line on
-  the report flags missing resolution; Validate stays purely
-  structural so Export → re-apply round-trips cleanly.
+- Webhook `token_env_ref` and `require_token: false` are accepted but have
+  no effect; the plan warns about them.
 
 The DSL itself (step shapes, validation blocks, outcomes, etc.) is
 re-validated server-side by `internal/pipeline.Parse` and
@@ -352,13 +345,7 @@ What does NOT round-trip (manifest-only fields):
 - `spec.webhook.require_token` — the server stores
   `signing_secret_set` instead; export emits `require_token: true`
   implicitly via the default.
-- `spec.webhook.token_env_ref` — purely a Plan-time hint to the CLI
-  about which env var holds the public token; not persisted.
-
-Operators editing an exported document should re-add `token_env_ref`
-manually before re-applying, otherwise the Plan layer will print a
-warning that the webhook's public URL won't be discoverable from the
-env.
+- `spec.webhook.token_env_ref` — not used; the server issues its own token.
 
 ## Code steps: wired runtimes (`expr`, `cel`) vs shell runtimes (rejected)
 

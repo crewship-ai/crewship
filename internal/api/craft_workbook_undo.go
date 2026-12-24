@@ -501,6 +501,11 @@ func (d *craftNativeDocumentsHTTP) undoOperation(w http.ResponseWriter, r *http.
 	var hosted *craftsession.Manager
 	if agents.config.GridCraftMCPReader != nil {
 		hosted = agents.config.GridCraftMCPReader(profile)
+		// Still held after this, the engine answers busy as it does for any
+		// other work in progress.
+		settling, cancel := context.WithTimeout(ctx, 20*time.Second)
+		agents.gridCraftLists.settle(settling)
+		cancel()
 	}
 	var prepared *craftHostedUndo
 	if hosted != nil && !legacyInverse && agentVersion == state.LatestVersion && !craftWorkbookSigned(f.Content) {

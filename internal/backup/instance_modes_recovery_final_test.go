@@ -14,14 +14,19 @@ import (
 	"github.com/crewship-ai/crewship/internal/writerlease"
 )
 
+// cardPictureFile is the small copy kept beside an attached picture.
+var cardPictureFile = "attachments/ws_cards/ab/" + strings.Repeat("ab", 32) + ".card2"
+
 // seedRegenerableCaches writes the caches the server rebuilds on its own: a
-// staged agent CLI generation and a downloaded devcontainer feature.
+// staged agent CLI generation, a downloaded devcontainer feature and a card
+// picture.
 func seedRegenerableCaches(t *testing.T, output string) {
 	t.Helper()
 	for p, mode := range map[string]os.FileMode{
 		filepath.Join(output, ".runtime", "agent-cli", "crewship-agent-cli-0123"): 0o555,
 		filepath.Join(output, ".runtime", "crewship-sidecar"):                     0o755,
 		filepath.Join(output, "feature-cache", "3f2a", "bootstrap.sh"):            0o755,
+		filepath.Join(output, filepath.FromSlash(cardPictureFile)):                0o640,
 	} {
 		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
 			t.Fatal(err)
@@ -45,7 +50,7 @@ func cacheNotes(rep *backup.RecoverReport) []string {
 func assertNoCacheLanded(t *testing.T, target string) {
 	t.Helper()
 	out := backup.RecoveredStoreDir(target, backup.StoreOutput)
-	for _, d := range []string{".runtime", "feature-cache"} {
+	for _, d := range []string{".runtime", "feature-cache", cardPictureFile} {
 		if _, err := os.Lstat(filepath.Join(out, d)); !os.IsNotExist(err) {
 			t.Errorf("%s landed in the recovered output store (err %v)", d, err)
 		}
@@ -123,8 +128,8 @@ func TestInstanceRecoverSkipsCarriedRegenerableCaches(t *testing.T) {
 		}
 		assertNoCacheLanded(t, target)
 		notes := cacheNotes(rep)
-		if len(notes) != 1 || !strings.Contains(notes[0], "skipped 3 regenerable cache file(s)") || !strings.Contains(notes[0], "output store") {
-			t.Errorf("force %v: cache notes = %v, want one note for 3 files", force, notes)
+		if len(notes) != 1 || !strings.Contains(notes[0], "skipped 4 regenerable cache file(s)") || !strings.Contains(notes[0], "output store") {
+			t.Errorf("force %v: cache notes = %v, want one note for 4 files", force, notes)
 		}
 		for _, it := range rep.Incomplete {
 			if it.Kind == backup.IncompleteFileMissing || it.Kind == backup.IncompleteFileMismatch {

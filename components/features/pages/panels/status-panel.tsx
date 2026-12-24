@@ -179,8 +179,9 @@ function StatusRow({ item, marked }: { item: StatusItem; marked: boolean }) {
       data-panel-change={marked ? "marked" : "idle"}
       className="flex min-w-0 items-baseline gap-3 border-b border-border/60 py-2.5"
     >
-      <span className="type-page-value min-w-0 flex-1">{name}</span>
-      {label ? <span className="type-page-value min-w-0 text-right font-semibold tabular-nums">{label}</span> : null}
+      {/* A floor for the name: a long value would squeeze it to nothing and run over it. */}
+      <span className="type-page-value min-w-28 flex-1 break-words">{name}</span>
+      {label ? <span className="type-page-value min-w-0 break-words text-right font-semibold tabular-nums">{label}</span> : null}
       {/* A row that is fine needs a mark, not a badge; the others keep both. */}
       {rawState === "ok"
         ? <span className="text-success"><span data-slot="status-glyph" aria-hidden="true">{presentation.glyph}</span><span data-slot="status-word" className="sr-only">{presentation.word}</span></span>

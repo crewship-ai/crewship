@@ -1,0 +1,15 @@
+{
+  "schema_version": 1,
+  "title": "Your garden",
+  "theme": {},
+  "screens": [{
+    "id": "questions", "title": "Questions",
+    "blocks": [
+      { "id": "wishes", "type": "form", "title": "Your wishes", "answers": true, "submit": "Send answers",
+        "fields": [
+          { "name": "terrace", "label": "Do you want a terrace?", "kind": "yes_no", "required": true },
+          { "name": "style", "label": "Style", "kind": "choice", "options": ["Natural", "Formal"] },
+          { "name": "note", "label": "Anything else?", "kind": "long_text" }] }
+    ]
+  }]
+}

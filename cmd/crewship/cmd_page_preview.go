@@ -29,7 +29,7 @@ type pagePreviewJSON struct {
 
 var pagePreviewCmd = &cobra.Command{
 	Use:   "preview <slug>",
-	Short: "Show the first cells of a Sheet, as its library card does",
+	Short: "Show the preview a library card draws: the first cells of a Sheet",
 	Args:  cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		client, err := pageClient()
@@ -60,6 +60,10 @@ var pagePreviewCmd = &cobra.Command{
 		}
 		if doc.State != "ready" || doc.Body == nil {
 			fmt.Println(pagePreviewSentence(args[0], doc.State))
+			return nil
+		}
+		if doc.Kind != "sheet" {
+			fmt.Printf("The preview of %s, version %s, is not text. --format json returns it.\n", args[0], pagePreviewCell(doc.Version))
 			return nil
 		}
 		fmt.Printf("%s, version %s\n", pagePreviewCell(doc.Body.Sheet), pagePreviewCell(doc.Version))

@@ -98,7 +98,8 @@ function scriptedServer(){
 }
 let server:ReturnType<typeof scriptedServer>,options:NativeEditorPortOptions[],journal:{persist:Mock<NativeDraftJournal['persist']>,confirm:ReturnType<typeof vi.fn>,recovery:ReturnType<typeof vi.fn>,discardRecovered:ReturnType<typeof vi.fn>,onRetire:ReturnType<typeof vi.fn>,close:ReturnType<typeof vi.fn>,revokeRead:ReturnType<typeof vi.fn>,eraseOwnRow:ReturnType<typeof vi.fn>}
 const recovered={draft:{applicationId:'wordcraft',enginePin:'a'.repeat(64),sessionId:'old',generation:'1',baseVersion:'1',editorRevision:'old',bytes:new Uint8Array([99])},actions:['compare','copy'] as const}
-const frame=()=>document.querySelector('iframe') as HTMLIFrameElement|null
+// The newest one: an editor being replaced stays before it until the new one is shown.
+const frame=()=>[...document.querySelectorAll('iframe')].at(-1)??null
 // The host conceals a frame by opacity first (#5060, #5073); visibility follows only after
 // the write capture, which hashes with real crypto that fake time does not move.
 const contentVisible=()=>{const f=frame();return Boolean(f&&f.style.visibility!=='hidden'&&f.style.opacity!=='0')}

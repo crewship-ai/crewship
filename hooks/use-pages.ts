@@ -134,6 +134,8 @@ export interface WirePanel {
 
 export interface WirePage {
   created_by_test?: boolean
+  /** An agent created it in a chat; absent when that is not recorded. */
+  created_by_agent?: boolean
   /** This person may change the Page (detail only); an administrator who only reads it gets false. */
   can_edit?: boolean
   archived?: boolean
@@ -514,6 +516,8 @@ function emptyTally(): PanelTally {
 /** A page as every Pages surface consumes it. */
 export interface PageView {
   createdByTest?: boolean
+  /** Recorded as created by an agent; false or absent means unknown, not "by a person". */
+  createdByAgent?: boolean
   archived?: boolean
   archivedAt?: string
   nativeCraftApplication?: string
@@ -686,6 +690,7 @@ export function toPageView(raw: WirePage): PageView {
   return {
     id: trimmed(raw.id) ?? slug,
     createdByTest: raw.created_by_test === true,
+    ...(raw.created_by_agent === true ? { createdByAgent: true } : {}),
     archived: raw.archived === true,
     archivedAt: typeof raw.archived_at === "string" && raw.archived_at ? raw.archived_at : undefined,
     immutablePageId: typeof raw.id === "string" && /^[A-Za-z0-9_-]{1,128}$/.test(raw.id) ? raw.id : undefined,

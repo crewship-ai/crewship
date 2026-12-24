@@ -114,6 +114,12 @@ func pageCatalogQueryRows(r *http.Request, index *pageIndex, rows []pageIndexRow
 	if empty != "" && empty != "exclude" && empty != "only" && empty != "include" {
 		return nil, errors.New("empty must be exclude, only or include")
 	}
+	// Only what is recorded can be asked for: a page without a record is of
+	// unknown origin, so there is no "created by a person" value.
+	agent := query.Get("created_by_agent")
+	if agent != "" && agent != "only" && agent != "include" {
+		return nil, errors.New("created_by_agent must be only or include")
+	}
 	sortBy := query.Get("sort")
 	if sortBy != "" && sortBy != "updated" && sortBy != "name" && sortBy != "kind" {
 		return nil, errors.New("sort must be updated, name or kind")
@@ -128,6 +134,9 @@ func pageCatalogQueryRows(r *http.Request, index *pageIndex, rows []pageIndexRow
 	for _, row := range rows {
 		rec := &row.rec
 		if text != "" && !strings.Contains(strings.ToLower(rec.Name), text) && !strings.Contains(strings.ToLower(rec.Slug), text) {
+			continue
+		}
+		if agent == "only" && !rec.CreatedByAgent {
 			continue
 		}
 		typedKind := artifactSelectedMetadataKind(rec.ArtifactContentType, rec.ArtifactDashboardDeclaration, true, rec.ArtifactSelectedManifest, rec.ArtifactSlidesDeclaration, rec.ArtifactSlidesEnabled, rec.ArtifactProfile)

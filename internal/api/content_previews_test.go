@@ -29,7 +29,7 @@ func newContentPreviewRig(t *testing.T) contentPreviewRig {
 	mustExec(t, f.db, `DELETE FROM craft_native_documents WHERE page_id='native-page'`)
 	mustExec(t, f.db, `INSERT INTO craft_native_documents(page_id,workspace_id,application_id,engine_revision,engine_sha256,editor_bundle) VALUES('native-page',?,'gridcraft',?,?,?)`, f.wsID, strings.Repeat("a", 40), strings.Repeat("b", 64), strings.Repeat("c", 64))
 	d := newCraftNativeDocumentsHTTP(h, nil)
-	d.previews = newContentPreviews(f.db, newTestLogger())
+	d.previews = newContentPreviews(f.db, newTestLogger(), nil)
 	rig := contentPreviewRig{f, d, owner}
 	rig.save(t, 0, contentPreviewBook(t, "shared"))
 	store := artifacts.NewVersionStore(f.db, artifacts.VersionOptions{Enabled: true, ContentType: "gridcraft"})
@@ -57,12 +57,17 @@ func (rig contentPreviewRig) save(t *testing.T, base int64, content []byte) {
 	}
 }
 
-func (rig contentPreviewRig) get(t *testing.T, ctx context.Context) (int, contentPreviewResponse) {
-	t.Helper()
+func (rig contentPreviewRig) raw(ctx context.Context) *httptest.ResponseRecorder {
 	r := httptest.NewRequest(http.MethodGet, "/api/v1/pages/@native-page/preview", nil).WithContext(ctx)
 	r.SetPathValue("slug", "@native-page")
 	w := httptest.NewRecorder()
 	rig.d.contentPreview(w, r)
+	return w
+}
+
+func (rig contentPreviewRig) get(t *testing.T, ctx context.Context) (int, contentPreviewResponse) {
+	t.Helper()
+	w := rig.raw(ctx)
 	if got := w.Header().Get("Cache-Control"); got != "private, no-store" {
 		t.Fatalf("Cache-Control %q", got)
 	}
@@ -217,7 +222,7 @@ func TestContentPreviewFailuresAreFinal(t *testing.T) {
 			rig := newContentPreviewRig(t)
 			rig.save(t, 2, tc.content)
 			if tc.render != nil {
-				rig.d.previews.render = tc.render
+				rig.d.previews.maker("sheet").render = tc.render
 			}
 			rig.get(t, rig.owner)
 			rig.work(t)
@@ -234,8 +239,9 @@ func TestContentPreviewFailuresAreFinal(t *testing.T) {
 func TestContentPreviewRetriesAreBounded(t *testing.T) {
 	rig := newContentPreviewRig(t)
 	p := rig.d.previews
-	p.timeout = 20 * time.Millisecond
-	p.render = func(ctx context.Context, _ []byte) ([]byte, error) { <-ctx.Done(); return nil, ctx.Err() }
+	sheet := p.maker("sheet")
+	sheet.timeout = 20 * time.Millisecond
+	sheet.render = func(ctx context.Context, _ []byte) ([]byte, error) { <-ctx.Done(); return nil, ctx.Err() }
 	rig.get(t, rig.owner)
 	for attempt := 1; attempt <= contentPreviewAttempts; attempt++ {
 		rig.work(t) // a second look within the minute does nothing
@@ -256,7 +262,7 @@ func TestContentPreviewWorkerContinuesAfterARestart(t *testing.T) {
 	}
 	// The process ended during the first attempt; a new one starts.
 	mustExec(t, rig.db, `UPDATE content_previews SET attempts=1,updated_at=?`, tsformat.Format(time.Now().Add(-time.Hour)))
-	rig.d.previews = newContentPreviews(rig.db, newTestLogger())
+	rig.d.previews = newContentPreviews(rig.db, newTestLogger(), nil)
 	ctx, stop := context.WithCancel(t.Context())
 	(&Router{craftNativeDocuments: rig.d}).StartContentPreviews(ctx)
 	deadline := time.Now().Add(20 * time.Second)
@@ -280,6 +286,11 @@ func TestContentPreviewWorkerContinuesAfterARestart(t *testing.T) {
 	if state, reason, attempts := rig.row(t); state != "failed" || reason != "attempts" || attempts != contentPreviewAttempts {
 		t.Fatalf("%s %s %d", state, reason, attempts)
 	}
+	// For good: it may end the process again.
+	mustExec(t, rig.db, `UPDATE content_previews SET updated_at=?`, tsformat.Format(time.Now().Add(-2*contentPreviewSlow)))
+	if _, out := rig.get(t, rig.owner); out.State != "failed" || len(rig.d.previews.queue) != 0 {
+		t.Fatalf("%+v, %d queued", out, len(rig.d.previews.queue))
+	}
 }
 
 func TestContentPreviewQueuesEachSourceOnce(t *testing.T) {
@@ -296,7 +307,7 @@ func TestContentPreviewQueuesEachSourceOnce(t *testing.T) {
 	// A request that found the queue full is not remembered as waiting, and
 	// neither is one the worker has admitted.
 	p.queue = make(chan contentPreviewSource, 1)
-	first, second := contentPreviewSource{"w", "p", "1"}, contentPreviewSource{"w", "p", "2"}
+	first, second := contentPreviewSource{"w", "p", "1", "sheet/2"}, contentPreviewSource{"w", "p", "2", "sheet/2"}
 	p.request(first)
 	p.request(second)
 	if err := p.admit(t.Context(), <-p.queue); err != nil {
@@ -355,5 +366,42 @@ func TestContentPreviewOfOtherKinds(t *testing.T) {
 	}
 	if w := call(craftNativeVersionsMember(t, rig.pagesTransferRig, "plain-admin", "Admin", "ADMIN", "")); w.Code != 404 {
 		t.Fatalf("administrator: %d %s", w.Code, w.Body)
+	}
+}
+
+// A document that runs out of time is tried again after an hour, and when that
+// ends the same way, after a day.
+func TestContentPreviewWaitsLongerForASlowDocument(t *testing.T) {
+	rig := newContentPreviewRig(t)
+	sheet := rig.d.previews.maker("sheet")
+	works := sheet.render
+	sheet.timeout = 20 * time.Millisecond
+	sheet.render = func(ctx context.Context, _ []byte) ([]byte, error) { <-ctx.Done(); return nil, ctx.Err() }
+	asked := func(after time.Duration) bool {
+		t.Helper()
+		mustExec(t, rig.db, `UPDATE content_previews SET updated_at=?`, tsformat.Format(time.Now().Add(-after)))
+		_, out := rig.get(t, rig.owner)
+		return out.State == "pending"
+	}
+	rig.get(t, rig.owner)
+	for round, want := range []string{"timeout", "slow", "slow"} {
+		for range contentPreviewAttempts {
+			rig.work(t)
+			mustExec(t, rig.db, `UPDATE content_previews SET updated_at=? WHERE state='pending'`, tsformat.Format(time.Now().Add(-2*contentPreviewRetry)))
+		}
+		if state, reason, _ := rig.row(t); state != "failed" || reason != want {
+			t.Fatalf("round %d: %s %s", round, state, reason)
+		}
+		if hour := asked(contentPreviewAgain + time.Minute); hour != (want == "timeout") {
+			t.Fatalf("round %d, after an hour: %v", round, hour)
+		}
+		if want == "slow" && !asked(contentPreviewSlow+time.Minute) {
+			t.Fatalf("round %d: not after a day", round)
+		}
+	}
+	sheet.render, sheet.timeout = works, contentPreviewJobTimeout
+	rig.work(t)
+	if state, reason, _ := rig.row(t); state != "ready" || reason != "" {
+		t.Fatalf("%s %s", state, reason)
 	}
 }

@@ -1,5 +1,6 @@
 /**
- * Reading the Pages type register out of `app/globals.css`.
+ * Reading the Pages type register out of `app/styles/type-page.css`, and the
+ * sizes behind it out of `app/globals.css`.
  *
  * Not a test — a reader, shared by the tests that assert the register. It
  * exists because the assertions worth making about type are about the SCALE,
@@ -22,6 +23,8 @@ import path from "node:path"
 
 const REPO_ROOT = path.resolve(__dirname, "../../../..")
 const GLOBALS = path.join(REPO_ROOT, "app", "globals.css")
+/** Its own file, because the page of a client link uses it too. */
+const REGISTER = path.join(REPO_ROOT, "app", "styles", "type-page.css")
 export const PAGES_DIR = path.join(REPO_ROOT, "components", "features", "pages")
 
 /** The roles the register declares, and the job each one does. */
@@ -38,7 +41,7 @@ export type PageTypeRole = (typeof PAGE_TYPE_ROLES)[number]
 let cachedCss: string | null = null
 
 export function globalsCss(): string {
-  if (cachedCss === null) cachedCss = readFileSync(GLOBALS, "utf8")
+  if (cachedCss === null) cachedCss = `${readFileSync(GLOBALS, "utf8")}\n${readFileSync(REGISTER, "utf8")}`
   return cachedCss
 }
 
@@ -47,7 +50,7 @@ export function ruleBody(selector: string): string {
   const css = globalsCss()
   const re = new RegExp(`\\.${selector}\\s*\\{([^}]*)\\}`)
   const m = css.match(re)
-  if (!m) throw new Error(`no .${selector} rule in app/globals.css`)
+  if (!m) throw new Error(`no .${selector} rule in app/styles/type-page.css`)
   return m[1].replace(/\/\*[\s\S]*?\*\//g, "")
 }
 

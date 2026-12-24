@@ -561,6 +561,9 @@ func unlinkAttachmentBlobIfUnreferenced(
 	if err := os.Remove(abs); err != nil && !os.IsNotExist(err) && logger != nil {
 		logger.Warn("unlink attachment blob", "workspace_id", workspaceID, "error", err)
 	}
+	if !blobExists(abs) {
+		_ = os.Remove(abs + cardPictureSuffix)
+	}
 }
 
 // reclaimAttachmentDigests unlinks each of a known set of digests whose rows
@@ -763,6 +766,10 @@ func reclaimAttachmentBlobs(ctx context.Context, db *sql.DB, root, workspaceID s
 			if os.Remove(path) == nil {
 				removed++
 			}
+			return nil
+		}
+		// After its original in the walk's order, so both go in one pass.
+		if sweepCardPicture(path, workspaceID) {
 			return nil
 		}
 		if !isAttachmentDigest(name) {

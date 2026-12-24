@@ -239,6 +239,7 @@ func (pb *planBuilder) planNewKinds(ctx context.Context, b *Bundle) error {
 	// docs (`crew_slug:`) can resolve. Legacy bundle Crew (with
 	// nested agents/skills) is dispatched elsewhere via b.Documents.
 	targetConsent := map[string]*bool{}
+	newCrews := map[string]bool{}
 	for i := range b.Crews {
 		doc := &b.Crews[i]
 		remote, err := kinds.LookupCrewRemoteBySlug(ctx, c, doc.Metadata.Slug)
@@ -253,6 +254,7 @@ func (pb *planBuilder) planNewKinds(ctx context.Context, b *Bundle) error {
 		// rather than inside kinds.CrewDocument.Plan because the kinds
 		// package has no warnings channel, and giving it one for a single
 		// advisory is more plumbing than the warning is worth.
+		newCrews[doc.Metadata.Slug] = remote == nil
 		if remote != nil {
 			pb.warnIfCrewStopped(ctx, doc.Metadata.Slug, remote.ID, crewFilesToWrite(items))
 		}
@@ -272,6 +274,14 @@ func (pb *planBuilder) planNewKinds(ctx context.Context, b *Bundle) error {
 		remote, err := kinds.LookupAgentRemoteBySlug(ctx, c, doc.Metadata.Slug)
 		if err != nil {
 			return fmt.Errorf("agent %q: lookup remote: %w", doc.Metadata.Slug, err)
+		}
+		if newCrews[doc.Spec.CrewSlug] {
+			item, err := planAgentInNewCrew(ctx, c, doc, remote, targetConsent[doc.Spec.CrewSlug])
+			if err != nil {
+				return fmt.Errorf("agent %q: plan: %w", doc.Metadata.Slug, err)
+			}
+			pb.appendKindItems([]internalapi.PlanItem{item})
+			continue
 		}
 		items, err := doc.PlanWithConsent(ctx, c, remote, targetConsent[doc.Spec.CrewSlug])
 		if err != nil {
@@ -294,6 +304,16 @@ func (pb *planBuilder) planNewKinds(ctx context.Context, b *Bundle) error {
 			} else {
 				scope = "workspace"
 			}
+		}
+		if scope == "crew" && newCrews[doc.Spec.CrewSlug] {
+			pb.appendKindItems([]internalapi.PlanItem{{
+				Kind: "integration", Slug: doc.Metadata.Slug, Action: internalapi.ActionCreate,
+				Description: fmt.Sprintf("create integration %q in new crew %q", doc.Metadata.Slug, doc.Spec.CrewSlug),
+				Exec: planAndRun(func(ctx context.Context, c internalapi.Client) ([]internalapi.PlanItem, error) {
+					return doc.Plan(ctx, c, nil)
+				}),
+			}})
+			continue
 		}
 		remote, err := kinds.LookupIntegrationRemoteBySlug(ctx, c, doc.Metadata.Slug, scope, doc.Spec.CrewSlug)
 		if err != nil {
@@ -683,8 +703,53 @@ func (pb *planBuilder) appendKindItems(items []internalapi.PlanItem) {
 			Action:      action,
 			Kind:        it.Kind,
 			Description: planItemDesc(it),
+			needsManage: it.NeedsManage,
+			notCompared: it.NotCompared,
 			exec:        exec,
 		})
+	}
+}
+
+// planAgentInNewCrew plans an agent whose crew this apply creates. The crew has
+// no id yet, so the request is put together once it exists.
+func planAgentInNewCrew(ctx context.Context, c internalapi.Client, doc *kinds.AgentDocument, remote *kinds.AgentRemote, consent *bool) (internalapi.PlanItem, error) {
+	item := internalapi.PlanItem{Kind: "agent", Slug: doc.Metadata.Slug, Action: internalapi.ActionCreate,
+		Description: fmt.Sprintf("create agent %q in new crew %q", doc.Metadata.Slug, doc.Spec.CrewSlug)}
+	adapter, profile := doc.Spec.CLIAdapter, doc.Spec.ToolProfile
+	if remote != nil {
+		item.Action = internalapi.ActionUpdate
+		item.Description = fmt.Sprintf("move agent %q to new crew %q", doc.Metadata.Slug, doc.Spec.CrewSlug)
+		adapter, profile = defaultStr(adapter, remote.CLIAdapter), defaultStr(profile, remote.ToolProfile)
+	}
+	note, err := internalapi.CodexSelection(ctx, c, "", adapter, profile, false, consent)
+	if err != nil {
+		return item, err
+	}
+	if note != "" {
+		item.Description += " — " + note
+	}
+	item.Exec = planAndRun(func(ctx context.Context, c internalapi.Client) ([]internalapi.PlanItem, error) {
+		return doc.PlanWithConsent(ctx, c, remote, consent)
+	})
+	return item, nil
+}
+
+// planAndRun plans at apply time and runs what comes out.
+func planAndRun(plan func(context.Context, internalapi.Client) ([]internalapi.PlanItem, error)) func(context.Context, internalapi.Client) error {
+	return func(ctx context.Context, c internalapi.Client) error {
+		items, err := plan(ctx, c)
+		if err != nil {
+			return err
+		}
+		for _, item := range items {
+			if item.Exec == nil {
+				continue
+			}
+			if err := item.Exec(ctx, c); err != nil {
+				return err
+			}
+		}
+		return nil
 	}
 }
 

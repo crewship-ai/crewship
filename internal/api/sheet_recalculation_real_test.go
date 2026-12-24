@@ -140,6 +140,7 @@ func exerciseAgentSaveAfterRecalculation(t *testing.T, stored string) {
 		}
 		return texts
 	}
+	loadGridCraftTools(t, s.m)
 	call(1, "initialize", struct{}{})
 	read := call(2, "tools/call", map[string]any{"name": "read_range", "arguments": map[string]any{"range": "Pipeline!D5:F12"}})
 	if !strings.Contains(read[0], "4183000") {

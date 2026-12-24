@@ -90,6 +90,7 @@ func TestAgentRotateWebhookSecret_PreviousSecretTTLAndRevoke(t *testing.T) {
 			"webhook_secret": "whsec_new_value", "rotated_at": "2026-07-12T00:00:00Z",
 			"previous_secret_expires_at": "2026-07-13T00:00:00Z",
 		}))
+	s.OnPost("/api/v1/agents/cagentviktor000000001/webhook-secret/confirm", clitest.JSONResponse(200, map[string]string{}))
 	s.OnDelete("/api/v1/agents/cagentviktor000000001/webhook-secret/previous",
 		clitest.JSONResponse(200, map[string]bool{"revoked": true}))
 	covSetupCli10(t, s.URL())
@@ -124,6 +125,12 @@ func TestAgentRotateWebhookSecret_PreviousSecretTTLAndRevoke(t *testing.T) {
 		return agentRevokePreviousWebhookSecretCmd.RunE(agentRevokePreviousWebhookSecretCmd, []string{"viktor"})
 	}); err != nil {
 		t.Fatalf("revoke: %v", err)
+	}
+	out, err := captureStdoutCovCli10(t, func() error {
+		return agentConfirmWebhookSecretCmd.RunE(agentConfirmWebhookSecretCmd, []string{"viktor"})
+	})
+	if err != nil || !strings.Contains(out, "did not change") || len(s.CallsFor("POST", "/api/v1/agents/cagentviktor000000001/webhook-secret/confirm")) != 1 {
+		t.Fatalf("confirm: %q %v", out, err)
 	}
 	if n := len(s.CallsFor("DELETE", "/api/v1/agents/cagentviktor000000001/webhook-secret/previous")); n != 1 {
 		t.Fatalf("revoke calls = %d, want 1", n)

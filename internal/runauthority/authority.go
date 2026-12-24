@@ -47,6 +47,17 @@ func TriggerMessageFromContext(ctx context.Context) string {
 // Resolve must run in the mutation transaction when its result authorizes a
 // write. Both a DB and a caller-owned transaction implement Queryer.
 func Resolve(ctx context.Context, q Queryer, runID, agentID, workspaceID string) (Authority, error) {
+	return resolve(ctx, q, runID, agentID, workspaceID, false)
+}
+
+// ResolveEnded is Resolve for a run that may have ended. Only for one exact
+// action of the run that its person has approved themselves; everything but the
+// end of the run is checked as in Resolve.
+func ResolveEnded(ctx context.Context, q Queryer, runID, agentID, workspaceID string) (Authority, error) {
+	return resolve(ctx, q, runID, agentID, workspaceID, true)
+}
+
+func resolve(ctx context.Context, q Queryer, runID, agentID, workspaceID string, mayHaveEnded bool) (Authority, error) {
 	a := Authority{RunID: runID, AgentID: agentID, WorkspaceID: workspaceID}
 	if q == nil || runID == "" || agentID == "" || workspaceID == "" {
 		return a, ErrUnavailable
@@ -66,7 +77,7 @@ func Resolve(ctx context.Context, q Queryer, runID, agentID, workspaceID string)
 	if err := q.QueryRowContext(ctx, `SELECT COUNT(*) FROM journal_entries WHERE trace_id=? AND workspace_id=? AND entry_type IN ('run.completed','run.failed','run.cancelled','run.timeout','run.recovered_stop')`, runID, workspaceID).Scan(&ended); err != nil {
 		return a, fmt.Errorf("resolve run terminal: %w", err)
 	}
-	if ended != 0 {
+	if ended != 0 && !mayHaveEnded {
 		return a, ErrIdentityMismatch
 	}
 	var payload struct {

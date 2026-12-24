@@ -1,0 +1,1 @@
+- **An empty App says what to do next.** It spoke about panels and sent people to the command line. Whoever may edit it now reads that an agent in chat can fill it, or that a new App can start from a template; a reader only sees that nothing is there yet.

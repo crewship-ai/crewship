@@ -219,6 +219,9 @@ func (m *craftNativeAgentManager) runGridCraftMCPWrite(ctx context.Context, e *c
 	defer cancel()
 	key := craftsession.HostedWorkbookKey{WorkspaceID: e.grant.Scope.WorkspaceID, PageID: e.grant.Scope.ArtifactID, Version: base, EnginePin: store.EnginePin()}
 	craftsession.RecordWritePhase(active, "hosted_prep", 1, time.Since(started))
+	if !m.gridCraftLists.settle(active) {
+		return zero, sheetApplyPhase(active, sheetApplyOpen, craftsession.ErrBusy)
+	}
 	started = time.Now()
 	session, closeSession, err := manager.OpenHostedWriteFromRead(active, key, func() ([]byte, error) { return native, nil })
 	craftsession.RecordWritePhase(active, "wasi_open", 1, time.Since(started))
@@ -234,6 +237,12 @@ func (m *craftNativeAgentManager) runGridCraftMCPWrite(ctx context.Context, e *c
 		craftsession.RecordWritePhase(active, "hosted_plan", 1, time.Since(started))
 		if err != nil {
 			return zero, sheetApplyPhase(active, sheetApplyPlan, err)
+		}
+		if lock, err := craftWorkbookLocked(native, structural.op.engineClass, structural.footprint.Kind, structural.footprint.Sheet); err != nil {
+			return zero, sheetApplyPhase(active, sheetApplyPlan, err)
+		} else if lock != "" {
+			structural.lock = lock
+			return zero, sheetApplyPhase(active, sheetApplyPlan, craftNativeChatRefusal{reason: CraftSheetReasonProtected})
 		}
 		return m.saveGridCraftMCPWrite(ctx, active, e, store, profile, session, closeSession, call, plan, base, requestID, slug, audit, structural, false)
 	}
@@ -330,6 +339,7 @@ func (m *craftNativeAgentManager) gridCraftMCPLease(ctx context.Context, e *craf
 		if coErr == nil || !errors.Is(coErr, mooring.ErrEditLeaseBusy) && !errors.Is(coErr, mooring.ErrEditLeaseStale) {
 			return lease, coErr
 		}
+		m.human.logLeaseRefusal(ctx, m.human.craftLeaseHolder(ctx, e.grant.Scope), nil, 0)
 	}
 	return lease, err
 }

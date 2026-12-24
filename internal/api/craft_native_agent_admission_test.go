@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/crewship-ai/crewship/internal/auth"
+	"github.com/crewship-ai/crewship/internal/craftagent"
 	"github.com/crewship-ai/crewship/internal/mooring"
 )
 
@@ -75,7 +76,8 @@ func TestCraftNativeAgentTaskRefusedOutsideWorkspaceArtifactPolicy(t *testing.T)
 	for _, tc := range []struct{ name, sql string }{
 		{"crew excluded", `DELETE FROM workspace_artifact_creation_crews`},
 		{"policy disabled", `UPDATE workspace_artifact_creation_policy SET enabled=0`},
-		{"no policy", `DELETE FROM workspace_artifact_creation_crews; DELETE FROM workspace_artifact_creation_policy`},
+		// With agent access modes on, live crews are allowed then: TestCraftNativeAgentTaskWithoutASavedPolicy.
+		{"no policy", `INSERT INTO feature_flag_overrides(id,flag_id,workspace_id,enabled) SELECT 'modes-off','ff_artifact_agent_access_modes',id,0 FROM workspaces; DELETE FROM workspace_artifact_creation_crews; DELETE FROM workspace_artifact_creation_policy`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f, m, ctx := nativeAgentAdmissionFixture(t)
@@ -286,8 +288,9 @@ func TestCraftNativeAgentTaskRejectsReadOnlyOriginalCredentialBeforeAccept(t *te
 	}
 }
 
-// A file application (PDF, CAD, FigCraft) keeps its own format, which no agent
-// tool edits: a task is refused before it could take the edit lease.
+// A file application (PDF, CAD, FigCraft) keeps its own format, which only its
+// craft_call tools edit: without them a task is refused before it could take
+// the edit lease, with them it starts.
 func TestCraftNativeAgentTaskRefusedForAFileApplication(t *testing.T) {
 	f, source := originalSessionFixture(t)
 	f.rig.seedPage(t, "native-file-page", "native-file-page", "PDF", source.UserID, "")
@@ -310,5 +313,14 @@ func TestCraftNativeAgentTaskRefusedForAFileApplication(t *testing.T) {
 	var items int
 	if err = f.rig.db.QueryRow(`SELECT count(*) FROM work_items WHERE domain_kind=?`, craftNativeAgentDomain).Scan(&items); err != nil || items != 0 {
 		t.Fatal("refused task left a work item", items, err)
+	}
+	reg := &craftagent.Registry{}
+	if err = reg.Register(taskPDF{}); err != nil {
+		t.Fatal(err)
+	}
+	m.config.CraftAgents = reg
+	mustExec(t, f.rig.db, `INSERT INTO feature_flag_overrides(id,flag_id,workspace_id,enabled) VALUES('ffo_task_pdf','ff_craft_agent_tools_pdfcraft',?,1)`, f.rig.wsID)
+	if accepted, err = m.produceTask(ctx, "@native-file-page", craftNativeAgentTaskRequest{ChatID: f.a.ChatID, MessageID: f.a.MessageID, WholeDocument: true, Mode: craftNativeAgentModeApply}); err != nil || accepted.WorkID == "" {
+		t.Fatalf("task refused although PDF has agent tools: %+v %v", accepted, err)
 	}
 }

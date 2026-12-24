@@ -255,8 +255,8 @@ export function ArtifactFrame({ name, kind, folder, trail, caps, onHome, href, o
   const toggle = (tab: string) => setDrawer(current => (current === tab ? null : tab))
 
   const context = React.useMemo(() => ({
-    layout, headerRoom, slotLayer, topDock: { view: viewDock, output: outputDock }, headerDock: { version: versionDock, tools: toolsDock }, registerMenu, sections, register, target: (id: string) => targets.get(id) ?? null, openDrawer: setDrawer, drawerTab: open,
-  }), [layout, headerRoom, slotLayer, viewDock, outputDock, versionDock, toolsDock, registerMenu, sections, register, targets, open])
+    layout, headerRoom, slotLayer, topDock: { view: viewDock, output: outputDock }, headerDock: { version: versionDock, tools: toolsDock }, registerMenu, sections, register, target: (id: string) => targets.get(id) ?? null, openDrawer: setDrawer, drawerTab: open, share: onShare,
+  }), [layout, headerRoom, slotLayer, viewDock, outputDock, versionDock, toolsDock, registerMenu, sections, register, targets, open, onShare])
 
   const own = [...menus.values()].flatMap(menu => menu.actions)
   const ownComments = [...menus.values()].some(menu => menu.comments)

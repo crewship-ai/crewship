@@ -25,7 +25,8 @@ import (
 // readers may see values of a refresh that is still running or that failed.
 //
 // A run is bound to the collection's data generation (the sum of its document
-// versions; documents are never deleted, so it only grows). Start records the
+// versions; DeleteRow refuses while a run of the collection is running, so it
+// only grows during a run). Start records the
 // current generation. Only the producer that started a run may finish it as
 // succeeded, and only by naming the generation recorded by its tagged batch, which must still be
 // current; a success over unchanged data must say so explicitly. Any writer

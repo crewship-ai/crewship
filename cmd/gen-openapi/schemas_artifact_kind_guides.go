@@ -7,7 +7,7 @@ func artifactKindGuideSchemaCatalog() (map[string]DomainSchema, map[string]any) 
 		return map[string]any{"type": "string", "description": description}
 	}
 	summary := map[string]any{
-		"kind":          map[string]any{"type": "string", "enum": []string{"docs", "slides", "design", "library", "dashboard", "app", "word", "sheet"}},
+		"kind":          map[string]any{"type": "string", "enum": []string{"docs", "slides", "design", "library", "dashboard", "app", "word", "sheet", "cad", "figcraft", "pdf", "presentation"}},
 		"title":         text("Display name of the kind."),
 		"version":       text("Semantic version of this kind's guide."),
 		"rules_version": text("Semantic version of the shared rules appended to every guide."),
@@ -18,7 +18,7 @@ func artifactKindGuideSchemaCatalog() (map[string]DomainSchema, map[string]any) 
 	required := []string{"kind", "title", "version", "rules_version", "sha256", "bytes", "modes"}
 	strs := map[string]any{"type": "array", "items": map[string]any{"type": "string"}}
 	full := map[string]any{
-		"capabilities": map[string]any{"type": "object", "properties": map[string]any{"supported": strs, "unsupported": strs}, "required": []string{"supported", "unsupported"}, "additionalProperties": false, "description": "What the agent profile supports and, by name, what it does not. Grants nothing."},
+		"capabilities": map[string]any{"type": "object", "properties": map[string]any{"describes": text("What the names are, such as the methods an App's scripts may call or the tools craft_tools may offer."), "supported": strs, "unsupported": strs}, "required": []string{"describes", "supported", "unsupported"}, "additionalProperties": false, "description": "What the agent profile supports and, by name, what it does not. A native Craft kind takes supported from the craft_tools catalog and leaves unsupported empty. Grants nothing."},
 		"content":      text("Markdown guide: data shapes and limits, write order, version check, conflicts, agent modes, verification and untrusted content.")}
 	for key, value := range summary {
 		full[key] = value

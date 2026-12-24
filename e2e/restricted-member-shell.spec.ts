@@ -20,6 +20,7 @@ const ALLOWED: RegExp[] = [
 
   /^GET \/api\/v1\/workspaces\/[^/]+\/restricted-routine-library(\/[^/]+)?$/,
   /^GET \/api\/v1\/workspaces$/,
+  /^GET \/api\/v1\/artifact-addresses\/[^/]+$/,
   /^GET \/api\/v1\/agents$/,
   /^GET \/api\/v1\/agents\/[^/]+$/,
   /^GET \/api\/v1\/workspaces\/[^/]+\/restricted-(pages|routines|routine-runs|issues)(\/[^/]+)?$/,
@@ -647,13 +648,14 @@ const EXPECTED_CATALOG = {
   requests: ["GET /api/v1/workspaces/ws-a/restricted-pages?include_shared=true"],
   items: ["Brief — Archive", "Brief — Publish", "Launch plan — Notify"],
 }
+// Shaped like real IDs: such an address is never asked about as a short one.
 const RESTRICTED_CATALOG = [
-  { id: "page-brief", slug: "brief", name: "Brief", publication: 3, actions: [
+  { id: "cbrief00000000000000001", slug: "brief", name: "Brief", publication: 3, actions: [
     { intent_hash: "i1", panel_id: "p", id: "publish", label: "Publish", inputs: [] },
     { intent_hash: "i2", panel_id: "p", id: "archive", label: "Archive", inputs: [] },
   ] },
-  { id: "page-launch", slug: "launch", name: "Launch plan", actions: [{ intent_hash: "i3", panel_id: "q", id: "notify", label: "Notify", inputs: [] }] },
-  { id: "page-silent", slug: "silent", name: "Silent draft", actions: [] },
+  { id: "claunch0000000000000002", slug: "launch", name: "Launch plan", actions: [{ intent_hash: "i3", panel_id: "q", id: "notify", label: "Notify", inputs: [] }] },
+  { id: "csilent0000000000000003", slug: "silent", name: "Silent draft", actions: [] },
 ]
 async function installRestrictedArtifactCatalog(page: Page, includePin = false) {
   const forbidden: string[] = []
@@ -673,9 +675,11 @@ async function installRestrictedArtifactCatalog(page: Page, includePin = false) 
     else if (path === "/api/v1/workspaces") body = ROWS
     else if (path === "/api/v1/workspaces/ws-a/restricted-pages") {
       body = includePin && search === "?include_shared=true"
-        ? [...RESTRICTED_CATALOG, { id: "page-design", slug: "design", name: "Brand guide", shared_version: 2, actions: [] }]
+        ? [...RESTRICTED_CATALOG, { id: "cdesign0000000000000004", slug: "design", name: "Brand guide", shared_version: 2, actions: [] }]
         : RESTRICTED_CATALOG
     }
+    // No short address opens anything for this member. The server says so in one way for every reason.
+    else if (path.startsWith("/api/v1/artifact-addresses/")) return route.fulfill({ status: 404, contentType: "application/json", body: JSON.stringify({ error: "artifact not found" }) })
     await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(body) })
   })
   return { forbidden, seen, main: page.locator("main, [data-slot=content-column]").first() }
@@ -685,7 +689,7 @@ test("restricted member's Artifacts lists the shared version without fetching it
   const { forbidden, seen } = await installRestrictedArtifactCatalog(page, true)
   await page.goto("/artifacts?workspace_id=ws-a")
   const home = page.getByRole("region", { name: "Shared with me" })
-  await expect(home.getByRole("link", { name: /Brand guide.*Read only.*Version 2/ })).toHaveAttribute("href", "/artifacts/page-design?workspace_id=ws-a")
+  await expect(home.getByRole("link", { name: /Brand guide.*Read only.*Version 2/ })).toHaveAttribute("href", "/artifacts/cdesign0000000000000004?workspace_id=ws-a")
   await expect(home.getByRole("link")).toHaveCount(1)
   await expect(page.getByRole("region", { name: /Available actions/ }).getByRole("link")).toHaveCount(2)
   await expect(page.getByText("Silent draft")).toHaveCount(0)
@@ -717,9 +721,9 @@ test("restricted member's Artifacts shows exactly their old Pages catalog and au
     ["/pages?workspace_id=ws-a", "/artifacts?workspace_id=ws-a"],
     ["/pages/brief?workspace_id=ws-a", "/artifacts?workspace_id=ws-a&item=brief"],
     ["/pages/brief?artifact=1&version=2&workspace_id=ws-a", "/artifacts?workspace_id=ws-a&item=brief"],
-    ["/pages/%40page-brief?workspace_id=ws-a", "/artifacts/page-brief?workspace_id=ws-a"],
-    ["/pages?ref=page-brief&workspace_id=ws-a", "/artifacts/page-brief?workspace_id=ws-a"],
-    ["/pages/craft/editor?page_id=page-brief&workspace_id=ws-a", "/artifacts/page-brief?workspace_id=ws-a"],
+    ["/pages/%40cbrief00000000000000001?workspace_id=ws-a", "/artifacts/cbrief00000000000000001?workspace_id=ws-a"],
+    ["/pages?ref=cbrief00000000000000001&workspace_id=ws-a", "/artifacts/cbrief00000000000000001?workspace_id=ws-a"],
+    ["/pages/craft/editor?page_id=cbrief00000000000000001&workspace_id=ws-a", "/artifacts/cbrief00000000000000001?workspace_id=ws-a"],
   ]) {
     await page.goto(link)
     await expect.poll(() => { const url = new URL(page.url()); return url.pathname + url.search }, { message: link }).toBe(landing)
@@ -730,7 +734,7 @@ test("restricted member's Artifacts shows exactly their old Pages catalog and au
   await expect(page.getByText("Launch plan")).toHaveCount(0)
 
   // #5135: a granted artifact's own ID address opens the same actions as its slug link.
-  for (const link of ["/artifacts/page-brief?workspace_id=ws-a", "/pages/%40page-brief?workspace_id=ws-a", "/pages/craft/editor?page_id=page-brief&workspace_id=ws-a"]) {
+  for (const link of ["/artifacts/cbrief00000000000000001?workspace_id=ws-a", "/pages/%40cbrief00000000000000001?workspace_id=ws-a", "/pages/craft/editor?page_id=cbrief00000000000000001&workspace_id=ws-a"]) {
     await page.goto(link)
     await expect(page.getByRole("heading", { name: "Brief" }), link).toBeVisible()
     await expect(page.getByRole("combobox", { name: "Action" }).locator("option:not([value=''])")).toHaveText(["Publish", "Archive"])
@@ -754,17 +758,17 @@ test("restricted member's Artifacts hides ungranted items and preserves the side
   await expect(page.getByRole("heading", { name: "Brief" })).toBeVisible()
 
   // Anything not granted: the gate, never the address's or another artifact's name.
-  for (const link of ["/pages/secret-plan?workspace_id=ws-a", "/artifacts?item=secret-plan&workspace_id=ws-a", "/artifacts/page-secret?workspace_id=ws-a", "/pages/%40page-secret?workspace_id=ws-a", "/pages/craft/editor?page_id=page-secret&workspace_id=ws-a"]) {
+  for (const link of ["/pages/secret-plan?workspace_id=ws-a", "/artifacts?item=secret-plan&workspace_id=ws-a", "/artifacts/csecret0000000000000005?workspace_id=ws-a", "/pages/%40csecret0000000000000005?workspace_id=ws-a", "/pages/craft/editor?page_id=csecret0000000000000005&workspace_id=ws-a"]) {
     await page.goto(link)
     await expect(page.getByRole("heading", { name: "This artifact isn’t part of your access" })).toBeVisible()
     await expect(page.getByRole("link", { name: "Go to Artifacts" })).toHaveAttribute("href", "/artifacts?workspace_id=ws-a")
-    for (const secret of ["secret-plan", "page-secret", "Brief", "Launch plan", "Silent draft"]) await expect(main, link).not.toContainText(secret)
+    for (const secret of ["secret-plan", "csecret0000000000000005", "Brief", "Launch plan", "Silent draft"]) await expect(main, link).not.toContainText(secret)
   }
 
   // No existence oracle: a never-granted, a nonexistent, a deleted and an
   // action-less ID render the same gate after the same ID-free catalog read.
   const gates: string[] = []
-  for (const id of ["page-secret", "page-never-existed", "page-deleted", "page-silent"]) {
+  for (const id of ["csecret0000000000000005", "cnever00000000000000006", "cdeleted000000000000007", "csilent0000000000000003"]) {
     const sent: string[] = []
     const api: string[] = []
     const record = (request: { url: () => string; method: () => string }) => {
@@ -779,6 +783,18 @@ test("restricted member's Artifacts hides ungranted items and preserves the side
     page.off("request", record)
     expect(api.some(url => url.includes(id)), id).toBe(false)
     expect([...new Set(sent)], id).toEqual(EXPECTED_CATALOG.requests)
+    gates.push(await main.innerHTML())
+  }
+  // A name may be a short address, so the server is asked about that name alone; the gate stays the same.
+  for (const name of ["secret-plan", "never-existed"]) {
+    const asked: string[] = []
+    const record = (request: { url: () => string }) => { const { pathname } = new URL(request.url()); if (pathname.includes(name) && pathname.startsWith("/api/")) asked.push(pathname) }
+    page.on("request", record)
+    await page.goto(`/artifacts/${name}?workspace_id=ws-a`)
+    await expect(page.getByRole("heading", { name: "This artifact isn’t part of your access" })).toBeVisible()
+    await page.waitForTimeout(300)
+    page.off("request", record)
+    expect([...new Set(asked)]).toEqual([`/api/v1/artifact-addresses/${name}`])
     gates.push(await main.innerHTML())
   }
   for (const gate of gates) expect(gate).toBe(gates[0])

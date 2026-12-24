@@ -29,13 +29,15 @@ var AllEntryTypes = []EntryType{
 	EntryApprovalTimeout,
 	EntryTrustGranted,
 	EntryTrustRevoked,
+	EntryType("artifact.client_access_changed"),    // journalArtifactClientAccess, internal/api/pages_client_link.go:67:7
+	EntryType("artifact.content_access_changed"),   // journalArtifactContentAccess, internal/api/pages_artifact_content.go:44:7
 	EntryType("artifact.library_pinned"),           // journalArtifactLibraryPinned, internal/api/pages_artifact_library.go:32:2
 	EntryType("artifact.library_published"),        // journalArtifactLibraryPublished, internal/api/pages_artifact_library.go:31:2
 	EntryType("artifact.mooring_committed"),        // mooringCommitted, internal/api/mooring.go:23:2
 	EntryType("artifact.mooring_created"),          // mooringCreated, internal/api/mooring.go:22:2
 	EntryType("artifact.mooring_mandate_admitted"), // mooringMandateAdmitted, internal/api/mooring.go:24:2
 	EntryType("artifact.mooring_mandate_revoked"),  // mooringMandateRevoked, internal/api/mooring.go:25:2
-	EntryType("artifact.project_shared"),           // journalArtifactProjectShared, internal/api/pages_artifact_project.go:24:7
+	EntryType("artifact.project_shared"),           // journalArtifactProjectShared, internal/api/pages_artifact_project.go:25:7
 	EntryType("artifact.returned_to_private"),      // journalArtifactReturnedToPrivate, internal/api/pages_return_private.go:20:7
 	EntryType("artifact.run_capability_lost"),      // journalArtifactRunCapabilityLost, internal/api/pages_artifact_unattended_run.go:81:7
 	EntryType("artifact.run_capability_withheld"),  // EntryArtifactRunCapabilityWithheld, internal/pipeline/routine_artifact_run.go:19:7

@@ -57,6 +57,17 @@ func routinePlanWarnings(doc *kinds.RoutineDocument) []string {
 		))
 	}
 
+	if wh := doc.Spec.Webhook; wh != nil {
+		if wh.RequireToken != nil && !*wh.RequireToken {
+			out = append(out, fmt.Sprintf(
+				"routine %q: webhook.require_token: false has no effect — the server always issues a token for the webhook URL", doc.Metadata.Slug))
+		}
+		if wh.TokenEnvRef != "" {
+			out = append(out, fmt.Sprintf(
+				"routine %q: webhook.token_env_ref is not used — the server issues its own token", doc.Metadata.Slug))
+		}
+	}
+
 	for _, step := range doc.Spec.Steps {
 		if step.Type != "code" {
 			continue

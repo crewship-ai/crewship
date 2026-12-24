@@ -255,7 +255,10 @@ type Server struct {
 	mcpV1Enabled       bool
 	logger             *slog.Logger
 	grantRefreshFailed atomic.Bool
-	readyCh            chan struct{} // closed when the TCP listener is bound
+	// grantRefreshMu keeps an older answer from replacing a newer one.
+	grantRefreshMu sync.Mutex
+	grantsAsked    time.Time
+	readyCh        chan struct{} // closed when the TCP listener is bound
 	// memoryExec runs post-write side effects (FTS reindex + the
 	// memory.updated journal emit) off the request hot path so a slow
 	// reindex can't delay the 201 the agent is blocked on. Strict FIFO,
@@ -486,6 +489,7 @@ func NewServer(cfg ServerConfig) *Server {
 		OnLLMAdmission:     s.buildLLMAdmission(),
 		OnGraceFallback:    s.buildGraceFallbackObserver(),
 		ResolveLLMIdentity: s.llmRouteIdentity,
+		RecheckGrants:      s.recheckCredentialGrants,
 		ResolveBedrock:     s.resolveBedrock,
 		BillingMode:        billingMode,
 		SubscriptionPlan:   subscriptionPlan,

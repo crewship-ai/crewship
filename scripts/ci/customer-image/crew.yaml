@@ -1,0 +1,27 @@
+# A crew kept in Git, as smoke-customer-image.sh applies it to the image under
+# test. TestCustomerImageManifest applies the same file to the API without Docker.
+apiVersion: crewship/v1
+kind: Crew
+metadata:
+  name: Settings from Git
+  slug: settings
+  description: Applied from a file
+  icon: wrench
+  color: "#3B82F6"
+spec:
+  devcontainer:
+    # Built by the check: the default crew image with the fixture's CA.
+    image: ghcr.io/crewship-ai/customer-image-smoke:local
+    network_mode: restricted
+    allowed_domains: ["192.88.99.10"]
+  mise:
+    tools:
+      codex: "0.177.4"
+      # Not the version of the crew image's own jq, so the answer shows which one runs.
+      jq: "1.8.1"
+  agents:
+    - slug: keeper
+      name: Keeper
+      cli_adapter: CODEX_CLI
+      llm: { model: openai_compat/gpt-5.5 }
+      prompt: Look after the settings.

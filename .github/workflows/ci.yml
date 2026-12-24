@@ -1672,7 +1672,7 @@ jobs:
           [ "$missing" -eq 0 ]
           echo "✓ out/chat.html and out/chat/_.html are in the export"
 
-      # The gzipped JavaScript the login, home and chat pages load first, each
+      # The gzipped JavaScript the login, home, chat and Artifacts pages load first, each
       # against its budget in scripts/ci/page-js-budget.py: an import that
       # pulls a whole feature onto every page fails here, not in the field.
       - name: First-load JavaScript budget
@@ -2152,7 +2152,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [0, 1, 2]
+        shard: [0, 1, 2, 3]
     # Same invariant as `go`: cap MUST exceed overhead + `go test -timeout`
     # so Go's goroutine dump wins over GitHub's opaque cancel. Measured at
     # 11m52s for the full suite (job 90889450094) back when internal/api and
@@ -2169,10 +2169,15 @@ jobs:
     #
     # 20m → 30m and cap 30 → 40 with #5214: internal/api shuffled took
     # 1182.0 s in main run 42525002068, 18 s under the bound, and the plain
-    # lane's copy hit it (1200.6 s). Unlike go-test this lane must NOT split
-    # the package by test name — order dependence needs the whole binary in
-    # one shuffled run — so it gets a bound instead: 30m is 1.5x the worst
-    # measured package, and 3m07s + 30m keeps ~7m of daylight under 40m.
+    # lane's copy hit it (1200.6 s). 30m was 1.5x the worst measured package,
+    # and 3m07s + 30m keeps ~7m of daylight under 40m.
+    #
+    # internal/api then reached 1781.1 s (run 51459129786) and 30m itself (job
+    # 159373481362) with nothing stuck, so it is split here too: each of the
+    # four shards runs a shuffled quarter beside its whole packages. The deal
+    # is drawn from the run id, not fixed, because order dependence needs the
+    # two tests in one binary: a pair meets in one run out of four instead of
+    # never. The bounds stay.
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -2191,13 +2196,15 @@ jobs:
         # Reproducing needs the WHOLE package — the dependency is on other
         # tests in it, so narrowing with -run will make it pass. That is the
         # tell that you are looking at shared state, not a broken assertion.
+        # For internal/api repeat the shard's own slice: run the command below
+        # with the SHUFFLE_PARTITION_SEED and -shuffle seed from the log.
         # No skip list: every package is shuffled, in exactly one partition.
         # go-package-shard.py refuses a truncated listing (< 90 packages;
         # `go test` with zero packages exits 0) and proves the partitions
         # cover `go list ./...` exactly once.
         env:
           SHARD_INDEX: ${{ matrix.shard }}
-        run: python3 scripts/ci/go-package-shard.py shuffle "$SHARD_INDEX" 3 -count=1 -shuffle=on -timeout 30m
+        run: python3 scripts/ci/go-package-shard.py shuffle "$SHARD_INDEX" 4 -count=1 -shuffle=on -timeout 30m
 
   # ── Go: race detector ──
   #
@@ -3201,8 +3208,8 @@ jobs:
           python3 scripts/ci/verify-retained-word.py "$CRAFT_GATE_RETAINED_WORD_DIR"
           go test -tags craftpackages -count=1 -timeout 10m -run '^TestReleaseCraftPackagesWordAgentProfiles$' -v ./internal/api/
       # Word and Sheet in one headed Chromium under xvfb, software WebGL.
-      - name: Browser gate (open, edit, save, reopen through the real host)
-        timeout-minutes: 15
+      - name: Browser gate (open, edit, save, reopen through the real host; then every demo sample)
+        timeout-minutes: 25
         env:
           CI: "1"
         run: bash scripts/ci/craft-package-gate.sh ./crewship build/craft-components/dist craft-gate-results

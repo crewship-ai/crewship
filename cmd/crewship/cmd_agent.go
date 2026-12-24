@@ -179,6 +179,11 @@ var agentGetCmd = &cobra.Command{
 				wh = "configured (rotate-webhook-secret to replace)"
 			}
 			pairs = append(pairs, []string{"Webhook secret", wh})
+			if agent.WebhookArtifactAccess == "stopped" {
+				pairs = append(pairs, []string{"Webhook Artifacts", "stopped: " + agent.WebhookStoppedReason + " (confirm-webhook-secret restores it)"})
+			} else if agent.WebhookArtifactAccess != "" {
+				pairs = append(pairs, []string{"Webhook Artifacts", agent.WebhookArtifactAccess})
+			}
 		}
 		if agent.ScheduleCron != nil && *agent.ScheduleCron != "" {
 			state := "disabled"
@@ -188,6 +193,13 @@ var agentGetCmd = &cobra.Command{
 			pairs = append(pairs, []string{"Schedule", *agent.ScheduleCron + " (" + state + ")"})
 			if agent.SchedulePrompt != nil && *agent.SchedulePrompt != "" {
 				pairs = append(pairs, []string{"Schedule Prompt", *agent.SchedulePrompt})
+			}
+			switch agent.ScheduleArtifactAccess {
+			case "":
+			case "stopped":
+				pairs = append(pairs, []string{"Schedule Artifacts", "stopped: " + agent.ScheduleStoppedReason + " (save the schedule again to restore it)"})
+			default:
+				pairs = append(pairs, []string{"Schedule Artifacts", agent.ScheduleArtifactAccess})
 			}
 			if agent.ScheduleNextRun != nil && *agent.ScheduleNextRun != "" {
 				pairs = append(pairs, []string{"Next Run", *agent.ScheduleNextRun})
@@ -296,6 +308,7 @@ func init() {
 	agentCmd.AddCommand(agentUpdateCmd)
 	agentCmd.AddCommand(agentRotateWebhookSecretCmd)
 	agentCmd.AddCommand(agentRevokePreviousWebhookSecretCmd)
+	agentCmd.AddCommand(agentConfirmWebhookSecretCmd)
 	agentCmd.AddCommand(agentDeleteCmd)
 	agentCmd.AddCommand(agentRunsCmd)
 	agentCmd.AddCommand(agentStopCmd)
@@ -358,6 +371,11 @@ type AgentDetailResponse struct {
 	ScheduleEnabled bool    `json:"schedule_enabled" yaml:"schedule_enabled"`
 	ScheduleLastRun *string `json:"schedule_last_run" yaml:"schedule_last_run"`
 	ScheduleNextRun *string `json:"schedule_next_run" yaml:"schedule_next_run"`
+	// Whether runs of this schedule reach artifacts, and why not.
+	ScheduleArtifactAccess string `json:"schedule_artifact_access,omitempty" yaml:"schedule_artifact_access,omitempty"`
+	ScheduleStoppedReason  string `json:"schedule_stopped_reason,omitempty" yaml:"schedule_stopped_reason,omitempty"`
+	WebhookArtifactAccess  string `json:"webhook_artifact_access,omitempty" yaml:"webhook_artifact_access,omitempty"`
+	WebhookStoppedReason   string `json:"webhook_stopped_reason,omitempty" yaml:"webhook_stopped_reason,omitempty"`
 	// WebhookRequireTimestamp is the read side of `agent update
 	// --webhook-require-timestamp` (#815).
 	WebhookRequireTimestamp bool `json:"webhook_require_timestamp" yaml:"webhook_require_timestamp"`

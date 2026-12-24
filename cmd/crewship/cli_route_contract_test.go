@@ -239,13 +239,14 @@ var wrapperShapes = map[string]callShape{
 	// These wrappers forward the caller-selected HTTP method and endpoint.
 	// Tracking their call sites covers room and Page project commands as well
 	// as preventing the fixed-method forwarder discovery from dropping them.
-	"chatRoomRequest":   {MethodArg: 0, Templates: []string{hole(1)}, MinArgs: 3},
-	"projectCLIRequest": {MethodArg: 1, Templates: []string{hole(2)}, MinArgs: 4},
-	"getJSON":           {Method: "GET", Templates: []string{hole(1)}, MinArgs: 2},
-	"postJSON":          {Method: "POST", Templates: []string{hole(1)}, MinArgs: 2},
-	"patchJSON":         {Method: "PATCH", Templates: []string{hole(1)}, MinArgs: 2},
-	"putJSON":           {Method: "PUT", Templates: []string{hole(1)}, MinArgs: 2},
-	"deleteJSON":        {Method: "DELETE", Templates: []string{hole(1)}, MinArgs: 2},
+	"chatRoomRequest":    {MethodArg: 0, Templates: []string{hole(1)}, MinArgs: 3},
+	"projectCLIRequest":  {MethodArg: 1, Templates: []string{hole(2)}, MinArgs: 4},
+	"artifactCLIRequest": {MethodArg: 1, Templates: []string{hole(2)}, MinArgs: 4},
+	"getJSON":            {Method: "GET", Templates: []string{hole(1)}, MinArgs: 2},
+	"postJSON":           {Method: "POST", Templates: []string{hole(1)}, MinArgs: 2},
+	"patchJSON":          {Method: "PATCH", Templates: []string{hole(1)}, MinArgs: 2},
+	"putJSON":            {Method: "PUT", Templates: []string{hole(1)}, MinArgs: 2},
+	"deleteJSON":         {Method: "DELETE", Templates: []string{hole(1)}, MinArgs: 2},
 }
 
 // ─── path resolution ─────────────────────────────────────────────────────

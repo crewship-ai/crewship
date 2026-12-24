@@ -128,11 +128,11 @@ func TestAcceptance_ArtifactKindGuideBinary(t *testing.T) {
 		t.Fatalf("human guide: %v %s", err, out)
 	}
 
-	// Native Craft kinds are listed and served (#5597); the human view says an
-	// agent cannot create one.
+	// Native Craft kinds are listed and served (#5597); the human view says how
+	// an agent creates one.
 	for _, kind := range []string{"word", "sheet"} {
 		out, err = run(signedIn, "--format", "table", kind)
-		if err != nil || !strings.Contains(string(out), "native Craft") || !strings.Contains(string(out), "You cannot create") {
+		if err != nil || !strings.Contains(string(out), "native Craft") || !strings.Contains(string(out), "craft_create") {
 			t.Fatalf("%s guide: %v %s", kind, err, out)
 		}
 	}

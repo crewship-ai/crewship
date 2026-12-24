@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -29,16 +30,25 @@ func newCraftCommand() *cobra.Command {
 		r, e := c.WithContext(cmd.Context()).Get("/api/v1/pages/" + pagePathEscape(args[0]) + "/craft/availability")
 		return craftResponse(cmd, r, e, "")
 	}})
-	access := &cobra.Command{Use: "agent-access <page>", Args: cobra.ExactArgs(1), Short: "Say whether the agent of your private chat may change this Sheet when you attach it, and why not", RunE: func(cmd *cobra.Command, args []string) error {
+	access := &cobra.Command{Use: "agent-access <page>", Args: cobra.ExactArgs(1), Short: "Say whether the agent of your private chat may change this document, and why not; --edits off for one it created", RunE: func(cmd *cobra.Command, args []string) error {
 		chat, _ := cmd.Flags().GetString("chat")
+		edits, _ := cmd.Flags().GetString("edits")
+		if cmd.Flags().Changed("edits") && edits != "off" {
+			return fmt.Errorf("--edits takes only off; turn the agent's edits back on in the browser")
+		}
 		c, e := pageClient()
 		if e != nil {
 			return e
+		}
+		if edits != "" {
+			r, e := c.WithContext(cmd.Context()).Put("/api/v1/pages/"+pagePathEscape(args[0])+"/craft/agent-access", map[string]any{"chat_id": chat, "allowed": false})
+			return craftResponse(cmd, r, e, "")
 		}
 		r, e := c.WithContext(cmd.Context()).Get("/api/v1/pages/" + pagePathEscape(args[0]) + "/craft/agent-access?chat_id=" + url.QueryEscape(chat))
 		return craftResponse(cmd, r, e, "")
 	}}
 	access.Flags().String("chat", "", "Your private chat with the agent")
+	access.Flags().String("edits", "", "off: stop the agent changing a document it created in this chat (owner only); back on only in the browser")
 	_ = access.MarkFlagRequired("chat")
 	craft.AddCommand(access)
 	craft.AddCommand(&cobra.Command{Use: "preview <page>", Args: cobra.ExactArgs(1), Short: "Read only the published native preview without opening an editor session", RunE: craftPreview})
@@ -46,6 +56,9 @@ func newCraftCommand() *cobra.Command {
 	version := &cobra.Command{Use: "version <page> <version>", Args: cobra.ExactArgs(2), Short: "Read one saved native version's bytes, read-only (preview or diagnose; restore through connect)", RunE: craftVersion}
 	version.Flags().StringP("output", "o", "", "Write the decoded native document to this file (- for stdout) and print only its metadata")
 	craft.AddCommand(version)
+	view := &cobra.Command{Use: "view <page>", Args: cobra.ExactArgs(1), Short: "Read a PDF or drawing as a PDF without opening an editor session", RunE: craftView}
+	view.Flags().String("output", "", "Save the PDF to this file (- for standard output)")
+	craft.AddCommand(view)
 	original := &cobra.Command{Use: "original-workbook <page>", Args: cobra.ExactArgs(1), Short: "Download a legacy Sheet's original JSON", RunE: craftOriginalWorkbook}
 	original.Flags().StringP("output", "o", "-", "Write the original bytes to a private file or - for stdout")
 	craft.AddCommand(original)
@@ -53,7 +66,7 @@ func newCraftCommand() *cobra.Command {
 	calculation.Flags().Bool("retry", false, "Calculate the Sheet again after a failure")
 	calculation.Flags().Bool("calculate-signed", false, "Calculate a digitally signed Sheet; the new version no longer matches the signature")
 	craft.AddCommand(calculation)
-	craft.AddCommand(&cobra.Command{Use: "connect <page>", Args: cobra.ExactArgs(1), Short: "Read bounded NDJSON actions; watch keeps the lease stream alive", Long: "Read bounded NDJSON actions; watch keeps the lease stream alive.\n\nThe share action needs the page's owner: Edit rights or a workspace role exit 4. Each lease row says so in can_share.\n\nA Sheet with formulas Crewship cannot calculate: calculation says which, edit-anyway and share-anyway accept that for the version you name. Both hold only in this connection.\n\nA Sheet that could not be calculated cannot be edited, but an earlier version can be restored: acquire with purpose restore, then restore.", RunE: craftConnect})
+	craft.AddCommand(&cobra.Command{Use: "connect <page>", Args: cobra.ExactArgs(1), Short: "Read bounded NDJSON actions; watch keeps the lease stream alive", Long: "Read bounded NDJSON actions; watch keeps the lease stream alive.\n\nThe first row has the session_id and page_id a snapshot takes. When an action fails, the command ends and gives the edit lease back.\n\nThe share action needs the page's owner: Edit rights or a workspace role exit 4. Each lease row says so in can_share.\n\nA Sheet with formulas Crewship cannot calculate: calculation says which, edit-anyway and share-anyway accept that for the version you name. Both hold only in this connection.\n\nA Sheet that could not be calculated cannot be edited, but an earlier version can be restored: acquire with purpose restore, then restore.", RunE: craftConnect})
 	initialize := &cobra.Command{Use: "initialize <page>", Args: cobra.ExactArgs(1), Short: "Initialize an existing empty owned Page as native Word or Sheet; keep its admission in this process", RunE: craftInitialize}
 	initialize.Flags().String("application", "word", `Application to create: "word" or "sheet"`)
 	initialize.Flags().String("file", "", "Word native JSON or Sheet workbook (.xlsx/.xlsm), or - for stdin")
@@ -129,19 +142,37 @@ func craftUseAdmission(cmd *cobra.Command, args []string, c *cli.Client, r *http
 	httpClient.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	c.HTTPClient = &httpClient
 	fields := map[string]string{"session_id": admission.ID}
+	if admission.Page != "" {
+		fields["page_id"] = admission.Page
+	}
+	if admission.Application != "" {
+		fields["application_id"] = admission.Application
+	}
+	// held is the generation of this session's edit lease, "" without one.
+	held := ""
 	if initialized != "" {
 		if !craftPositiveVersion(admission.Generation) || admission.Version != "1" || admission.Application != initialized || admission.Page == "" {
 			return fmt.Errorf("invalid native initialization response")
 		}
-		fields["application_id"] = admission.Application
-		fields["page_id"] = admission.Page
+		held = admission.Generation
 		fields["generation"] = admission.Generation
 		fields["version"] = admission.Version
 	}
 	public, _ := json.Marshal(fields)
-	if e = craftEmit(cmd, public, token); e != nil {
-		return e
+	if e = craftEmit(cmd, public, token); e == nil {
+		e = craftActions(cmd, args, c, admission.ID, token, &held)
 	}
+	if e != nil && held != "" {
+		// Nobody can use the lease once this process and its session end.
+		craftGiveBack(cmd, c, args[0], held)
+	}
+	return e
+}
+
+// craftActions reads and runs the actions; held follows the session's lease.
+func craftActions(cmd *cobra.Command, args []string, c *cli.Client, sessionID, token string, held *string) error {
+	var r *http.Response
+	var e error
 	scanner := bufio.NewScanner(cmd.InOrStdin())
 	scanner.Buffer(make([]byte, 1024), craftNativeJSONLimit)
 	for n := 0; scanner.Scan(); n++ {
@@ -162,7 +193,7 @@ func craftUseAdmission(cmd *cobra.Command, args []string, c *cli.Client, r *http
 			return fmt.Errorf("invalid native action")
 		}
 		if craftDocumentMutation(a.Action) {
-			if e = craftValidateDocumentAction(a, admission.ID); e != nil {
+			if e = craftValidateDocumentAction(a, sessionID); e != nil {
 				return e
 			}
 		} else if a.Snapshot != nil || len(scanner.Bytes()) > 16<<10 {
@@ -239,7 +270,7 @@ func craftUseAdmission(cmd *cobra.Command, args []string, c *cli.Client, r *http
 		case "proposal":
 			r, e = c.Get("/api/v1/pages/" + pagePathEscape(args[0]) + "/craft/proposals/" + a.ProposalID)
 		case "accept-proposal":
-			r, e = c.Post("/api/v1/pages/"+pagePathEscape(args[0])+"/craft/proposals/"+a.ProposalID+"/accept", map[string]string{"sessionId": admission.ID, "generation": a.Generation})
+			r, e = c.Post("/api/v1/pages/"+pagePathEscape(args[0])+"/craft/proposals/"+a.ProposalID+"/accept", map[string]string{"sessionId": sessionID, "generation": a.Generation})
 		case "reject-proposal":
 			r, e = c.Post("/api/v1/pages/"+pagePathEscape(args[0])+"/craft/proposals/"+a.ProposalID+"/reject", struct{}{})
 		case "calculation":
@@ -257,14 +288,56 @@ func craftUseAdmission(cmd *cobra.Command, args []string, c *cli.Client, r *http
 		} else if a.Action == "versions" {
 			limit = craftNativeVersionsLimit
 		}
-		if e = craftResponseLimit(cmd, r, e, token, limit); e != nil {
+		raw, e := craftResponseRaw(r, e, token, limit)
+		if e != nil {
 			if craftLeaseAction(a.Action) {
 				return craftWithLeaseHolder(c, args[0], e, token)
 			}
 			return e
 		}
+		if craftLeaseAction(a.Action) {
+			craftFollowLease(a.Action, raw, held)
+		}
+		if e = craftEmit(cmd, raw, token); e != nil {
+			return e
+		}
 	}
 	return scanner.Err()
+}
+
+// craftFollowLease keeps held at the generation this session holds after a
+// lease action the server accepted. A Sheet edited together has no lease.
+func craftFollowLease(action string, raw json.RawMessage, held *string) {
+	var lease struct {
+		Realtime   bool    `json:"realtime_sheet" yaml:"realtime_sheet"`
+		Mine       bool    `json:"mine" yaml:"mine"`
+		Generation *string `json:"generation" yaml:"generation"`
+	}
+	switch {
+	case action == "release" || action == "handoff":
+		*held = ""
+	case json.Unmarshal(raw, &lease) == nil && lease.Mine && !lease.Realtime && lease.Generation != nil && craftPositiveVersion(*lease.Generation):
+		*held = *lease.Generation
+	}
+}
+
+// craftGiveBack releases the lease after a failed action, once, also when the
+// command was interrupted. It never changes the error the command ends with.
+func craftGiveBack(cmd *cobra.Command, c *cli.Client, page, generation string) {
+	parent := cmd.Context()
+	if parent == nil {
+		parent = context.Background()
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(parent), 10*time.Second)
+	defer cancel()
+	r, e := c.WithContext(ctx).Post("/api/v1/pages/"+pagePathEscape(page)+"/craft/lease/release", map[string]string{"generation": generation})
+	if e == nil {
+		defer r.Body.Close()
+		if r.StatusCode >= 200 && r.StatusCode < 300 || r.StatusCode == http.StatusConflict {
+			return // released, or no longer this session's
+		}
+	}
+	fmt.Fprintln(cmd.ErrOrStderr(), "The edit lease could not be given back. It ends by itself.")
 }
 
 // craftProposalID accepts only the server's opaque ncp_ identifier, so an
@@ -325,18 +398,23 @@ func craftResponse(cmd *cobra.Command, r *http.Response, err error, secret strin
 	return craftResponseLimit(cmd, r, err, secret, 64<<10)
 }
 func craftResponseLimit(cmd *cobra.Command, r *http.Response, err error, secret string, limit int64) error {
+	raw, err := craftResponseRaw(r, err, secret, limit)
 	if err != nil {
-		return craftTransportError("native request failed")
+		return err
+	}
+	return craftEmit(cmd, raw, secret)
+}
+
+// craftResponseRaw is the body as sent: only craftEmit may print it.
+func craftResponseRaw(r *http.Response, err error, secret string, limit int64) (json.RawMessage, error) {
+	if err != nil {
+		return nil, craftTransportError("native request failed")
 	}
 	defer r.Body.Close()
 	if r.StatusCode < 200 || r.StatusCode >= 300 {
-		return craftHTTPError(r, secret)
+		return nil, craftHTTPError(r, secret)
 	}
-	raw, e := craftReadJSONLimit(r.Body, limit)
-	if e != nil {
-		return e
-	}
-	return craftEmit(cmd, raw, secret)
+	return craftReadJSONLimit(r.Body, limit)
 }
 func craftWatch(cmd *cobra.Command, c *cli.Client, page, secret string) error {
 	// The shared WithTimeout(0) retains the ordinary timeout. Clone only this

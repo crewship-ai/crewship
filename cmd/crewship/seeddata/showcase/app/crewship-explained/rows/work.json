@@ -1,0 +1,85 @@
+{
+  "base_version": 1,
+  "documents": [
+    {
+      "id": "r01",
+      "ifVersion": 0,
+      "value": {
+        "order": 1,
+        "part": "Chat",
+        "does": "A conversation with each agent. Close it and continue tomorrow.",
+        "state": "Ready"
+      }
+    },
+    {
+      "id": "r02",
+      "ifVersion": 0,
+      "value": {
+        "order": 2,
+        "part": "Crews",
+        "does": "Teams of agents with a lead who splits the work.",
+        "state": "Ready"
+      }
+    },
+    {
+      "id": "r03",
+      "ifVersion": 0,
+      "value": {
+        "order": 3,
+        "part": "Issues",
+        "does": "A list of work with an owner, a state and comments. Mention an agent and it starts.",
+        "state": "Ready"
+      }
+    },
+    {
+      "id": "r04",
+      "ifVersion": 0,
+      "value": {
+        "order": 4,
+        "part": "Routines",
+        "does": "Work that repeats: by the clock, by a button or when another service calls.",
+        "state": "Ready"
+      }
+    },
+    {
+      "id": "r05",
+      "ifVersion": 0,
+      "value": {
+        "order": 5,
+        "part": "Calendar",
+        "does": "What runs when, in one view.",
+        "state": "Ready"
+      }
+    },
+    {
+      "id": "r06",
+      "ifVersion": 0,
+      "value": {
+        "order": 6,
+        "part": "Inbox",
+        "does": "Everything that waits for you, in one list.",
+        "state": "Ready"
+      }
+    },
+    {
+      "id": "r07",
+      "ifVersion": 0,
+      "value": {
+        "order": 7,
+        "part": "Artifacts",
+        "does": "Pages, documents, sheets, drawings and designs.",
+        "state": "Early"
+      }
+    },
+    {
+      "id": "r08",
+      "ifVersion": 0,
+      "value": {
+        "order": 8,
+        "part": "Automations",
+        "does": "A routine that starts when something happens in Crewship.",
+        "state": "Early"
+      }
+    }
+  ]
+}

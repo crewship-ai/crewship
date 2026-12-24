@@ -55,6 +55,7 @@ One row per documented internal route, grouped by family. See [Route catalog](#r
 | `GET` | [/api/v1/internal/runs/\{runId\}/status](#runs) | Is this run still the live attempt of live work? (sidecar run authority) |
 | `POST` | [/api/v1/internal/memory/mutation](#memory) | Guaranteed-profile memory write against the host ledger |
 | `GET` | [/api/v1/internal/memory/canonical](#memory) | Read a memory file with its current revision |
+| `GET` | [/api/v1/internal/memory/write-permission](#memory) | May the calling run write memory? |
 | `POST` | [/api/v1/internal/memory/search/hybrid](#memory) | Hybrid memory search scoped to the acting agent |
 | `POST` | [/api/v1/internal/crew-messages](#crew-messaging-and-files) | Send a peer message |
 | `GET` | [/api/v1/internal/crew-messages](#crew-messaging-and-files) | List peer messages |
@@ -262,6 +263,7 @@ The host side of the agent memory contract. `X-Internal-Token` authenticates the
 |---|---|---|
 | `POST` | `/api/v1/internal/memory/mutation` | Perform a memory write against the real ledger on the host side of the crew bind mount — the only route that can satisfy the **guaranteed** profile (caller-supplied `operation_id`, `expected_revision` + declared removals on a replace, durable ledger). Also requires the original per-run bearer capability, matched against workspace, agent and run; a live sibling run of the same agent does not authorize the caller. |
 | `GET` | `/api/v1/internal/memory/canonical?scope=agent\|crew&file=…` | Read one memory file with its current revision — the other half of the same contract, since a client cannot supply `expected_revision` without having been told the revision. |
+| `GET` | `/api/v1/internal/memory/write-permission` | Answers whether the run named by the caller's own run capability (`Authorization: Bearer`) may write memory: `200 {"run_id", "may_write": bool, "reason"}`. The sidecar asks before a write it performs inside the container instead of forwarding, and writes nothing on `false` or on any other status. `503` when the run's authority cannot be read. |
 | `POST` | `/api/v1/internal/memory/search/hybrid` | Hybrid (lexical + embedding) memory search resolved strictly inside the acting agent's workspace/crew. Registered only when the hybrid search handler is wired. |
 
 See [Agent memory](/guides/agent-memory) for the profiles and conflict vocabulary.

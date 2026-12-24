@@ -4,6 +4,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"testing/fstest"
 )
@@ -257,5 +258,39 @@ func TestStaticFileHandler_WellKnownNotBlocked(t *testing.T) {
 		// we must NOT have been short-circuited to 404 by the
 		// dotfile guard.
 		t.Fatal(".well-known/* must not be blocked by sensitive-path guard")
+	}
+}
+
+// The router of an open page asks for a dynamic page's data at <address>.txt.
+// Answered with HTML it reloads the whole document, which ended the download of
+// the editor the page had just started for the document being opened.
+func TestStaticFileHandler_DynamicRouteDataForTheRouter(t *testing.T) {
+	t.Parallel()
+	h := StaticFileHandler(fstest.MapFS{
+		"index.html":       {Data: []byte("ROOT")},
+		"artifacts/_.html": {Data: []byte("ARTIFACT_PAGE")},
+		"artifacts/_.txt":  {Data: []byte("ARTIFACT_DATA")},
+		"artifacts.txt":    {Data: []byte("LIBRARY_DATA")},
+		"chat/_.html":      {Data: []byte("CHAT_PAGE")},
+	})
+	for _, tc := range []struct {
+		name, target, rsc, want, contentType, cache string
+	}{
+		{"by header", "/artifacts/a1.txt", "1", "ARTIFACT_DATA", "text/plain", "no-cache, must-revalidate"},
+		{"by query", "/artifacts/a1.txt?_rsc=x", "", "ARTIFACT_DATA", "text/plain", "no-cache, must-revalidate"},
+		{"a document whose address ends in .txt", "/artifacts/notes.txt", "", "ARTIFACT_PAGE", "text/html", "no-cache, must-revalidate"},
+		{"an exported page", "/artifacts.txt", "1", "LIBRARY_DATA", "text/plain", "public, max-age=300"},
+		{"no data in the export", "/chat/a1.txt", "1", "CHAT_PAGE", "text/html", "no-cache, must-revalidate"},
+		{"two levels down", "/artifacts/a/b.txt", "1", "ROOT", "text/html", "no-cache, must-revalidate"},
+	} {
+		r := httptest.NewRequest(http.MethodGet, tc.target, nil)
+		if tc.rsc != "" {
+			r.Header.Set("RSC", tc.rsc)
+		}
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if w.Code != http.StatusOK || w.Body.String() != tc.want || !strings.HasPrefix(w.Header().Get("Content-Type"), tc.contentType) || w.Header().Get("Cache-Control") != tc.cache {
+			t.Errorf("%s: %d %q %q %q", tc.name, w.Code, w.Body.String(), w.Header().Get("Content-Type"), w.Header().Get("Cache-Control"))
+		}
 	}
 }

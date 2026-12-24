@@ -5,9 +5,10 @@ import { ArrowDown, ArrowUp, ChevronDown, ChevronLeft, LayoutGrid, Plus, Search,
 import { Popover, PopoverAnchor, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
 import { Button } from "@/components/ui/button"
 import { SubBarPrimary } from "@/components/layout/sub-bar"
+import { useIsMobile } from "@/hooks/use-mobile"
 import { useUserPreference } from "@/hooks/use-user-preference"
 import { cn } from "@/lib/utils"
-import { OFFERED_KINDS, KINDS, type ArtifactKind, type KindFamily } from "./kinds"
+import { OFFERED_KINDS, KINDS, type ArtifactKind } from "./kinds"
 import { KindArt } from "./kind-art"
 import { KindTile } from "./kind-tile"
 import { effectivePins, KIND_EDITOR, lastKind, matchesKind, movePin, offeredKind, PIN_MAX, pushRecent, togglePin, type PinResult } from "./new-artifact-prefs"
@@ -50,17 +51,26 @@ export function useNewArtifactPrefs(workspaceId: string, available: readonly Art
 
 const UNAVAILABLE = "Not available in this workspace yet"
 /** The reason a Craft kind is off when the instance administrator turned its application off or it is draining (#5381). */
-export const TURNED_OFF = "Turned off on this server by an administrator"
-/** Why each unavailable kind cannot be made; kinds without one say UNAVAILABLE. */
+export const TURNED_OFF = "Turned off on this server; ask an administrator to turn it on"
+/** Presentation off: its package may not exist for this release, and then no administrator can turn it on. */
+export const NOT_YET = "Not available on this server yet"
+/** The application is on but cannot run (not installed, failed to start…); the exact reason is in Admin only. */
+export const NOT_READY = "Not ready on this server; ask an administrator to check it"
+/** Why each unavailable kind cannot be made; see unavailableText for kinds without one. */
 export type NewArtifactReasons = Partial<Record<ArtifactKind, string>>
-/** Word and Sheet the administrator turned off (or is draining) say so instead of "not available yet". */
-export function newArtifactReasons(modes: Partial<Record<"wordcraft" | "gridcraft", string>>): NewArtifactReasons {
-  const off = (mode?: string) => mode === "draining" || mode === "closed"
+const CRAFT_KINDS = { wordcraft: "word", gridcraft: "sheet", pdfcraft: "pdf", cadcraft: "cad", figcraft: "fig", deckcraft: "presentation" } as const satisfies Record<string, ArtifactKind>
+type CraftApp = keyof typeof CRAFT_KINDS
+/** A Craft application that is turned off (or draining), or on but not `ready`, says so instead of "not available yet". */
+export function newArtifactReasons(modes: Partial<Record<CraftApp, string>>, ready: Partial<Record<CraftApp, boolean>> = {}): NewArtifactReasons {
   const reasons: NewArtifactReasons = {}
-  if (off(modes.wordcraft)) reasons.word = TURNED_OFF
-  if (off(modes.gridcraft)) reasons.sheet = TURNED_OFF
+  for (const app of Object.keys(CRAFT_KINDS) as CraftApp[]) {
+    if (modes[app] === "draining" || modes[app] === "closed") reasons[CRAFT_KINDS[app]] = app === "deckcraft" ? NOT_YET : TURNED_OFF
+    else if (modes[app] === "open" && ready[app] === false) reasons[CRAFT_KINDS[app]] = NOT_READY
+  }
   return reasons
 }
+const unavailableText = (kind: ArtifactKind, reasons?: NewArtifactReasons) =>
+  reasons?.[kind] ?? (KINDS[kind].family === "Craft" ? `${UNAVAILABLE}; ask an administrator` : UNAVAILABLE)
 const lower = (text: string) => text.charAt(0).toLowerCase() + text.slice(1)
 const typing = (target: EventTarget | null) => {
   const el = target as HTMLElement | null
@@ -77,22 +87,20 @@ type Mode = "short" | "all" | "edit"
  * Kinds this workspace cannot make stay visible with the reason and cannot be
  * pinned. Built for many kinds: search and grouping, not one tile per kind.
  */
-export function NewArtifactButton<Flow extends string>({ entries, prefs, onNew, open, onOpenChange, family = null, reasons }: {
+export function NewArtifactButton<Flow extends string>({ entries, prefs, onNew, open, onOpenChange, reasons }: {
   entries: readonly NewEntry<Flow>[]
   prefs: NewArtifactPrefs
   /** Start making this flow; `fromMain` is the main button (the dialog may still switch kind). */
   onNew: (flow: Flow, fromMain?: boolean) => void
   open: boolean
   onOpenChange: (open: boolean) => void
-  /** Opened from the Home guide: show every kind of this family. */
-  family?: KindFamily | null
   /** Why an unavailable kind cannot be made, when it is more than "not available yet". */
   reasons?: NewArtifactReasons
 }) {
-  const reasonOf = (kind: ArtifactKind) => reasons?.[kind] ?? UNAVAILABLE
+  const reasonOf = (kind: ArtifactKind) => unavailableText(kind, reasons)
   const [mode, setMode] = useState<Mode>("short")
+  const isMobile = useIsMobile()
   const [query, setQuery] = useState("")
-  const [famFilter, setFamFilter] = useState<KindFamily | null>(null)
   const [note, setNote] = useState<string | null>(null)
   const search = useRef<HTMLInputElement>(null)
   const available = entries.map(entry => entry.kind)
@@ -101,14 +109,14 @@ export function NewArtifactButton<Flow extends string>({ entries, prefs, onNew, 
   const pins = prefs.pins
   const pinnedLive = pins.filter(kind => available.includes(kind))
 
-  // Shift+N asks for every kind; a fresh open otherwise starts at Pinned (or the guide's family).
+  // Shift+N asks for every kind; a fresh open otherwise starts at Pinned.
   const wantAll = useRef(false)
   useEffect(() => {
     if (!open) return
     setQuery(""); setNote(null)
-    setMode(family || wantAll.current ? "all" : "short"); setFamFilter(family)
+    setMode(wantAll.current ? "all" : "short")
     wantAll.current = false
-  }, [open, family])
+  }, [open])
 
   const start = (kind: ArtifactKind, fromMain = false) => {
     const flow = flowOf(kind)
@@ -131,7 +139,7 @@ export function NewArtifactButton<Flow extends string>({ entries, prefs, onNew, 
       if (document.querySelector("[role=dialog][data-state=open]:not([data-new-artifact-menu]), [role=alertdialog]")) return
       if (!available.length) return
       event.preventDefault()
-      if (event.shiftKey) { if (open) { setFamFilter(null); setMode("all") } else { wantAll.current = true; onOpenChange(true) } }
+      if (event.shiftKey) { if (open) { setMode("all") } else { wantAll.current = true; onOpenChange(true) } }
       else if (last) start(last, true)
     }
     window.addEventListener("keydown", onKey)
@@ -197,19 +205,12 @@ export function NewArtifactButton<Flow extends string>({ entries, prefs, onNew, 
       </div>
     </section>
   } else if (mode === "all") {
-    const fam = famFilter
-    const tabs: [KindFamily | null, string][] = [[null, "All"], ["Artifact", "Artifacts"], ["Craft", "Craft"]]
     body = <>
       <div className="flex items-center gap-2 px-1">
         <Button type="button" variant="ghost" size="xs" onClick={() => setMode("short")}><ChevronLeft aria-hidden />Back</Button>
         <span className="ml-auto text-xs text-muted-foreground">Star to pin · up to {PIN_MAX}</span>
       </div>
-      <div role="group" aria-label="Family" className="flex gap-1 px-1 pb-1 pt-1.5">
-        {tabs.map(([value, label]) => <button key={label} type="button" aria-pressed={fam === value} onClick={() => setFamFilter(value)}
-          className={cn("inline-flex h-6 items-center rounded-full border px-2.5 text-xs font-medium coarse:min-h-[44px]", fam === value ? "border-primary/40 bg-primary/12 text-primary-hover" : "bg-card hover:bg-accent")}>{label}</button>)}
-      </div>
-      {(!fam || fam === "Artifact") && group("Artifacts · live, versioned, agents help", byLive(OFFERED_KINDS.filter(kind => KINDS[kind].family === "Artifact")))}
-      {(!fam || fam === "Craft") && group("Craft · files, one editor at a time", byLive(OFFERED_KINDS.filter(kind => KINDS[kind].family === "Craft")))}
+      {group("All kinds", byLive(OFFERED_KINDS))}
     </>
   } else {
     const recent = prefs.recent.filter(kind => available.includes(kind) && !pins.includes(kind)).slice(0, 3)
@@ -221,7 +222,7 @@ export function NewArtifactButton<Flow extends string>({ entries, prefs, onNew, 
       </section>
       {recent.length > 0 && <section aria-label="Recent">{caption("Recent")}<ul className="grid gap-px">{recent.map(kind => row(kind))}</ul></section>}
       <div className="mt-1 grid gap-px border-t pt-1">
-        <button type="button" onClick={() => { setFamFilter(null); setMode("all") }} className="flex items-center gap-2.5 rounded-md px-2 py-1.5 text-left text-sm hover:bg-accent coarse:min-h-[44px]">
+        <button type="button" onClick={() => { setMode("all") }} className="flex items-center gap-2.5 rounded-md px-2 py-1.5 text-left text-sm hover:bg-accent coarse:min-h-[44px]">
           <LayoutGrid aria-hidden className="mx-1 size-4 text-muted-foreground" /><span className="flex-1">All kinds <small className="text-xs text-muted-foreground">{available.length} of {OFFERED_KINDS.length} here</small></span>
           <kbd className="rounded border px-1 font-mono text-micro text-muted-foreground">⇧N</kbd>
         </button>
@@ -249,14 +250,17 @@ export function NewArtifactButton<Flow extends string>({ entries, prefs, onNew, 
   return <Popover open={open} onOpenChange={onOpenChange}>
     <PopoverAnchor asChild>
       <span className="inline-flex">
+        {/* A phone's top bar has room for one button: it opens the menu, which offers every kind. */}
+        {isMobile ? <PopoverTrigger asChild><SubBarPrimary icon={Plus} aria-label="New artifact" /></PopoverTrigger> : <>
         <SubBarPrimary icon={Plus} aria-label="New artifact" onClick={() => last && start(last, true)}
           title={last ? `New artifact · starts as ${KIND_EDITOR[last]?.app ?? KINDS[last].label} · N` : "New artifact"}
-          className="rounded-r-none max-md:rounded-r-none">New artifact</SubBarPrimary>
+          className="rounded-r-none">New artifact</SubBarPrimary>
         {/* The arrow is the Radix trigger: it toggles the menu, gets focus back on close and carries aria-expanded. */}
         <PopoverTrigger asChild>
           <SubBarPrimary icon={ChevronDown} aria-label="All ways to make an artifact" title="All ways to make an artifact · Shift+N"
-            className="rounded-l-none border-l border-white/30 px-1.5 max-md:rounded-l-none" />
+            className="rounded-l-none border-l border-white/30 px-1.5" />
         </PopoverTrigger>
+        </>}
       </span>
     </PopoverAnchor>
     <PopoverContent align="end" aria-label="New artifact menu" data-new-artifact-menu="" onKeyDown={onMenuKey}
@@ -274,16 +278,15 @@ export function NewArtifactButton<Flow extends string>({ entries, prefs, onNew, 
   </Popover>
 }
 
-const GUIDE: readonly { family: KindFamily; title: string; text: string; kinds: readonly ArtifactKind[] }[] = [
-  { family: "Artifact", title: "Artifacts", text: "Pages your crew builds and keeps current.", kinds: ["app", "docs", "slides", "design"] },
-  { family: "Craft", title: "Craft", text: "Real files. Each opens in its own editor.", kinds: ["word", "sheet", "cad", "pdf", "fig"] },
-]
+/** The order of the guide: what is made most often comes first. */
+const GUIDE: readonly ArtifactKind[] = ["app", "word", "sheet", "presentation", "pdf", "cad", "fig", "docs", "slides", "design"]
 
 /**
- * First-run guide over the library: what Artifacts and Craft are, one drawing
- * per kind; a kind shows only its items. A kind nobody has and this workspace
- * cannot make is left out, so the guide promises nothing. "Got it" hides it
- * for this person; the New menu brings it back.
+ * First-run guide over the library: one drawing per kind; a kind shows only its
+ * items. A kind nobody has and this workspace cannot make is left out, so the
+ * guide promises nothing. "Got it" hides it for this person; the New menu brings
+ * it back. A phone shows only the words: the kinds to pick from are the chips
+ * right under the guide.
  */
 export function NewArtifactGuide({ counts, available, onPick, onDismiss }: {
   /** How many items of each kind the library holds. */
@@ -294,32 +297,24 @@ export function NewArtifactGuide({ counts, available, onPick, onDismiss }: {
   onDismiss: () => void
 }) {
   const count = new Map(counts)
-  return <section aria-labelledby="new-guide-heading" className="@container rounded-xl border bg-card p-4">
-    <header className="mb-3.5 flex items-start gap-3">
+  const shown = GUIDE.filter(kind => count.has(kind) || available.includes(kind))
+  return <section aria-labelledby="new-guide-heading" className="@container rounded-xl border bg-card p-4 max-md:py-2">
+    <header className="flex items-start gap-3 max-md:items-center">
       <div className="min-w-0 flex-1">
-        <h2 id="new-guide-heading" className="text-base font-semibold">Two kinds of things live here</h2>
-        <p className="mt-0.5 text-sm text-muted-foreground">Agents and people work on both. Pick a kind to see only that.</p>
+        <h2 id="new-guide-heading" className="text-base font-semibold">Everything your crew makes</h2>
+        <p className="mt-0.5 text-sm text-muted-foreground max-md:text-xs">Agents and people work on it together. Pick a kind to see only that.</p>
       </div>
       <Button type="button" variant="ghost" size="sm" className="coarse:min-h-[44px]" onClick={onDismiss}>Got it</Button>
     </header>
-    <div className="grid gap-3.5 @3xl:grid-cols-2">
-      {GUIDE.map(({ family, title, text, kinds }) => {
-        const shown = kinds.filter(kind => count.has(kind) || available.includes(kind))
-        return shown.length > 0 && <section key={family} aria-label={title} className="min-w-0 rounded-xl border bg-background p-3.5">
-          <h3 className="text-sm font-semibold">{title}</h3>
-          <p className="mt-0.5 text-sm text-muted-foreground">{text}</p>
-          <ul className="mt-3 grid grid-cols-3 gap-2 @xl:grid-cols-[repeat(var(--kinds),minmax(0,1fr))]" style={{ "--kinds": Math.max(shown.length, 4) } as CSSProperties}>
-            {shown.map(kind => <li key={kind} className="min-w-0">
-              <button type="button" aria-label={`Show ${KINDS[kind].plural}, ${count.get(kind) ?? 0}`} onClick={() => onPick(kind)}
-                className="block w-full overflow-hidden rounded-lg border bg-card text-left transition-colors hover:border-foreground/25 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary">
-                <KindArt kind={kind} className="aspect-[16/10]" />
-                <span className="flex items-baseline gap-2 px-2.5 py-2"><b className="min-w-0 flex-1 truncate text-xs font-semibold">{KINDS[kind].label}</b>
-                  <small className="text-xs tabular-nums text-muted-foreground">{count.get(kind) ?? 0}</small></span>
-              </button>
-            </li>)}
-          </ul>
-        </section>
-      })}
-    </div>
+    <ul className="mt-3.5 grid max-md:hidden grid-cols-3 gap-2.5 @xl:grid-cols-4 @3xl:grid-cols-[repeat(var(--kinds),minmax(0,1fr))]" style={{ "--kinds": Math.min(Math.max(shown.length, 5), 7) } as CSSProperties}>
+      {shown.map(kind => <li key={kind} className="min-w-0">
+        <button type="button" aria-label={`Show ${KINDS[kind].plural}, ${count.get(kind) ?? 0}`} onClick={() => onPick(kind)}
+          className="block w-full overflow-hidden rounded-lg border bg-background text-left transition-colors hover:border-foreground/25 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary">
+          <KindArt kind={kind} className="aspect-[16/10]" />
+          <span className="flex items-baseline gap-2 px-2.5 py-2"><b className="min-w-0 flex-1 truncate text-xs font-semibold">{KINDS[kind].label}</b>
+            <small className="text-xs tabular-nums text-muted-foreground">{count.get(kind) ?? 0}</small></span>
+        </button>
+      </li>)}
+    </ul>
   </section>
 }

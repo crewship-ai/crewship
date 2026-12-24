@@ -152,18 +152,20 @@ func jsonArrayLen(raw json.RawMessage) int {
 }
 
 type pageJSON struct {
-	CreatedByTest bool            `json:"created_by_test" yaml:"created_by_test"`
-	Archived      bool            `json:"archived" yaml:"archived"`
-	ArchivedAt    string          `json:"archived_at,omitempty" yaml:"archived_at,omitempty"`
-	ID            string          `json:"id" yaml:"id"`
-	Slug          string          `json:"slug" yaml:"slug"`
-	Name          string          `json:"name" yaml:"name"`
-	Description   string          `json:"description" yaml:"description"`
-	Owner         string          `json:"owner" yaml:"owner"`
-	Icon          string          `json:"icon" yaml:"icon"`
-	Color         string          `json:"color" yaml:"color"`
-	Panels        []pagePanelJSON `json:"panels" yaml:"panels"`
-	UpdatedAt     string          `json:"updated_at" yaml:"updated_at"`
+	CreatedByTest bool `json:"created_by_test" yaml:"created_by_test"`
+	// CreatedByAgent is absent when the server does not know.
+	CreatedByAgent bool            `json:"created_by_agent,omitempty" yaml:"created_by_agent,omitempty"`
+	Archived       bool            `json:"archived" yaml:"archived"`
+	ArchivedAt     string          `json:"archived_at,omitempty" yaml:"archived_at,omitempty"`
+	ID             string          `json:"id" yaml:"id"`
+	Slug           string          `json:"slug" yaml:"slug"`
+	Name           string          `json:"name" yaml:"name"`
+	Description    string          `json:"description" yaml:"description"`
+	Owner          string          `json:"owner" yaml:"owner"`
+	Icon           string          `json:"icon" yaml:"icon"`
+	Color          string          `json:"color" yaml:"color"`
+	Panels         []pagePanelJSON `json:"panels" yaml:"panels"`
+	UpdatedAt      string          `json:"updated_at" yaml:"updated_at"`
 	// RulesOnHold is there for a caller who may edit the page.
 	RulesOnHold            []pageRuleOnHoldJSON `json:"rules_on_hold,omitempty" yaml:"rules_on_hold,omitempty"`
 	RulesOnHoldUnavailable bool                 `json:"rules_on_hold_unavailable,omitempty" yaml:"rules_on_hold_unavailable,omitempty"`
@@ -174,6 +176,7 @@ type pageJSON struct {
 // the plural noun is the other reasonable shape and reading both costs a line.
 type pageListRowJSON struct {
 	CreatedByTest       bool           `json:"created_by_test" yaml:"created_by_test"`
+	CreatedByAgent      bool           `json:"created_by_agent,omitempty" yaml:"created_by_agent,omitempty"`
 	Archived            bool           `json:"archived" yaml:"archived"`
 	ArchivedAt          string         `json:"archived_at,omitempty" yaml:"archived_at,omitempty"`
 	CanMove             bool           `json:"can_move" yaml:"can_move"`
@@ -338,6 +341,9 @@ var pageListCmd = &cobra.Command{
 			if cmd.Flags().Changed(flag) {
 				query.Set(strings.ReplaceAll(flag, "-", "_"), value)
 			}
+		}
+		if agent, _ := cmd.Flags().GetBool("created-by-agent"); agent {
+			query.Set("created_by_agent", "only")
 		}
 		for _, flag := range []string{"limit", "offset"} {
 			if cmd.Flags().Changed(flag) {
@@ -749,9 +755,22 @@ func pagePrintWriteResult(resp *http.Response, verb string) error {
 
 var pageDeleteCmd = &cobra.Command{
 	Use:   "delete <slug>",
-	Short: "Delete a page and its panels",
-	Args:  cobra.ExactArgs(1),
+	Short: "Delete a page and its panels, or several archived pages with --archived",
+	Long: `Delete a page with its panels, versions, data and comments. This cannot be undone.
+
+With --archived the command takes up to 200 pages and deletes only those that
+are in the archive. It previews every page, asks once, and reports each page.
+The rights are the same as for deleting one page. A page that was restored or
+changed after the preview is left alone. The exit code is not 0 when any page
+was not deleted.`,
+	Example: `  crewship page delete fleet-201 --yes
+  crewship page delete old-report smoke-test-1 --archived --dry-run
+  crewship page delete old-report smoke-test-1 --archived --yes`,
+	Args: pageDeleteArgs,
 	RunE: func(cmd *cobra.Command, args []string) error {
+		if archived, _ := cmd.Flags().GetBool("archived"); archived {
+			return runPageArchiveDelete(cmd, args)
+		}
 		// §11b decision 5: every destructive command in this CLI gates on
 		// confirmAction, and --yes is what makes it scriptable. A delete an
 		// agent cannot run non-interactively is not usable by an agent.
@@ -1018,6 +1037,7 @@ func init() {
 	pageListCmd.Flags().String("sort", "", "Catalog order: updated,name,kind")
 	pageListCmd.Flags().String("empty", "", "Pages with nothing to open yet (exclude|only|include); omitted includes them")
 	pageListCmd.Flags().String("test-items", "exclude", "Test item filter (exclude|only|include)")
+	pageListCmd.Flags().Bool("created-by-agent", false, "Only artifacts recorded as created by an agent in a chat; older ones may be unrecorded")
 	pageListCmd.Flags().String("archived", "exclude", "Archive filter (exclude|only|include)")
 	pageListCmd.Flags().String("audience", "", "List all accessible Pages or only your explicitly private Pages (all|personal)")
 	pageListCmd.Flags().Int("limit", 100, "Maximum rows after authorization and audience filtering (1-500; unpaged when omitted)")

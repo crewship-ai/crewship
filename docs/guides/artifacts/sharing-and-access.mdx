@@ -51,9 +51,12 @@ How a private artifact opens depends on its type:
 | Workbook | Naming its first editor with `crewship workbook share --publish`. |
 | Native Word or Sheet | Nothing yet. Sharing a version moves the shared version but the document stays private, so only its owner and workspace owners and admins can read it. |
 
-While it is private, the **Share** dialog refuses to add anyone and shows:
+While it is private, the **Share** dialog refuses to add a person, a crew or the
+workspace and shows:
 *private artifact audience requires explicit publication; ordinary grants cannot
-widen it*. In the list, a private artifact carries a **Private** pill.
+widen it*. A Craft document (Word, Sheet, CAD, FigCraft, PDF, presentation) is the
+one exception: its owner can add a named agent (see
+[Let an agent work with your document](#let-an-agent-work-with-your-document)). In the list, a private artifact carries a **Private** pill.
 
 ### Workspace owners and admins
 
@@ -205,6 +208,83 @@ offers **Share v&lt;latest&gt;** directly.
 From the CLI, `crewship page artifact share <slug> --base-version <latest>
 --version <n>` does the same. An agent run cannot share a version.
 
+## Give an App a short address
+
+In **Share**, type a name after `/artifacts/` and choose **Save address**. The
+link opens the shared version on the whole screen, without Crewship's
+navigation. It does not give anyone access: people without it see the same as
+for an address that does not exist.
+
+- A name is used once in the whole installation. If it is not free, Crewship offers one that is.
+- When you change the address, the earlier one keeps working.
+- **Remove** stops all addresses of the App. Nobody else gets the names, and you can take them back.
+- The name of a deleted App stays taken. A workspace owner or admin can give it to another App of the same workspace.
+
+## Open an App to a client without an account
+
+A client link opens one App made of blocks for one named person, on a phone too.
+The client reads what you approved, fills in the questionnaire and writes
+messages. An administrator first turns on the workspace flag
+`artifact_client_links`.
+
+In the browser, a workspace owner or admin turns it on in **Settings → General →
+Client links**. The owner of the App then opens **Share → Client links**, chooses
+what clients see in the words of the App, previews it and sends the links. From
+the command line:
+
+1. Share the App and approve what clients see: `crewship page artifact clients approve`. Name the fields, forms and files; the rest stays hidden.
+2. Send the link: `crewship page artifact clients add <slug> <email>`. Without configured e-mail you get the link to send yourself, once.
+3. Read the answers with `crewship page artifact clients answers <slug>`, or ask your agent. You get an Inbox notice when a client sends them or writes a message. In the web app you and people with Edit read and answer them in the App under **… → Client answers**.
+
+- Use one App for one job. Every client of an App sees the same approved content.
+- An unfinished answer is only the client's. You see what was sent.
+- Whoever has the link acts as the client. Add an access code (`--code-file`) for personal data, and tell it to the client another way.
+- A new shared version is not shown to clients before you approve it.
+- Before you approve, **Share** and the preview list the blocks clients do not get, such as a table without an approved field, and the files the App names but clients can't open.
+- Clients read the name of the App in the version you approved, which is `title` in `app.json`, on the page and in the e-mail. When you rename the App in Crewship, only the team sees the new name. To change it for clients, change `title`, share the version and approve it.
+- Drawings (DXF) go to the client as PDF, exactly as they were when you approved them. `clients release` first shows how many dimensions could not be verified and what the PDF lacks; the client is told too. The DXF itself is given only when you approve it with `--file`.
+- A photo from a phone can hold the place where it was taken. When you choose such a picture, the approval stops and names it. **Remove location and continue** makes a new shared version with clean copies and approves it; earlier versions keep the originals and clients can't open them. A picture that can't be cleaned, such as a GIF, can be left out, or replaced in the App. When the App has a newer version that is not shared yet, share and approve that one instead. A PDF, 3D model or Office document (DOCX, XLSX, PPTX) with such a picture inside also stops the approval, and so does one with a picture that Crewship can't read. A 3D model stops it also when its own description, such as the notes of the program that made it, has a location. Every video and every ZIP archive with a picture or video inside stops it too, because Crewship can't check or clean them. Leave the file out, or tick that you have checked it and clients may get it as it is. Files in the older Office formats (DOC, XLS, PPT) and other archives, such as RAR and 7z, are not checked.
+- `clients revoke` ends access with the next request. `clients erase` also deletes the answers and messages.
+- A revoked link loses its access code. `clients renew` then needs `--code-file` or `--no-code`.
+- While the App is archived, clients can't open it. The links work again when you restore it from the archive.
+- The e-mail with the link and the word "Team" are in the language of the App, English or Czech.
+- Only you see the e-mail addresses of clients. People with Edit and administrators see their names.
+- After a restore from a backup, also of the whole server, every link is revoked. Send new ones with `clients renew`; the answers are there. A client you erased does not come back.
+- The client page also works for an App whose owner is you. When the App gets another owner, every link and sign-in ends for good, also when the App later returns to you. The new owner approves the App and sends new links; the answers stay.
+
+## Let anyone with the link see an App
+
+A public link needs no account and no invitation: a finished project to show to
+new customers, or a page for a whole street. People read; they cannot answer or
+write.
+
+1. A workspace owner or admin turns on **Settings → General → Public links**, beside **Client links**.
+2. Approve what clients see, as for a client link.
+3. In **Share → Client links**, turn on **Anyone with the link**. The question before it names every document that becomes public. Read it: a price offer that clients may see becomes public too.
+
+Only you, signed in to the web, turn it on. `crewship page artifact clients
+public <slug>` reads its state and `public-off` turns it off.
+
+- The public sees what clients see, without forms and their questions, messages, names of people and the name of the workspace. Neither gets the names or labels of data fields and forms you did not approve. Names of files the App shows, titles and names of approved data are part of the page.
+- **Each version you approve for clients later is public too**, with every file and price in it. While the link is on, you approve in the web only.
+- A video or a document that can show where it was made is asked about again by its name, even when you confirmed it for clients. After a later approval such a file waits in **Share**, and anyone with the link sees an App without it.
+- Entries an agent wrote earlier, which clients see already, become public at once. The question says how many there are.
+- **While the link is on, everything an agent writes waits for you.** You select **Show to client** in the App. What people write shows at once.
+- The link works until you turn it off. **Share** marks the App as public all that time. Search engines are asked not to list it, but anyone can pass the link on, and you don't see who opened it.
+- After you turn it off, the server refuses every further request, for good: the next link has another address, so a printed one stops working. A page somebody has open keeps showing what it has until it asks again, which it does every few minutes and when they come back to it. Without a connection that can take longer, and nothing takes back what was saved or copied.
+- You alone turn it on. Workspace owners and admins can turn it off.
+- It also turns off when you make the App private, when the App gets another owner, and after a restore from a backup. While the App is archived it opens nothing and works again afterwards.
+
+<Note>
+Behind a reverse proxy, set `CREWSHIP_TRUSTED_PROXY_CIDRS` to its addresses.
+Otherwise all visitors share the limit of one, and a busy link stops for
+everybody. With Cloudflare Tunnel on the same machine the default is enough.
+When Cloudflare Access guards the server, let `/c/*` and `/api/v1/client/*`
+through without its sign-in, and nothing else. Do not use a rule that
+caches everything on `/api/v1/client/*`, or the App stays readable after you
+turn the link off.
+</Note>
+
 ## Share an artifact with people
 
 <Steps>
@@ -300,7 +380,37 @@ folder has now.
 </Step>
 </Steps>
 
+### Let an agent work with your document
+
+You own a Craft document, also one that an agent made for you in a chat, and
+you want another agent to work with it. Open **Share**, choose the agent under
+**Agents**, then the level, and click **Share**. The document stays private: no
+person, crew or other agent gets anything.
+
+- **Read** and **Can propose** let the agent find and read the document. **Edit** lets it
+  change the document too.
+- The agent sees the document only in your own private chats with it. It does not see
+  it in a group chat, in somebody else's chat, in a routine or in work another
+  agent hands on.
+- For a private document only you can add or remove an agent, and only in the
+  browser. The agent cannot share it further.
+- **Remove** in **Share** ends the access at the agent's next step, also in the middle of
+  its work. It does not erase what the agent already read.
+- An agent that created the document can still change it in the chat where it
+  made it. When you remove such an agent, **Share** says so and offers **Turn off agent
+  edits**. You can turn **Allow agent edits** back on in that chat.
+- With the document open beside the chat and **Allow agent edits** off, the agent
+  only reads it in that message.
+
+Without this, an agent changes a document it did not create only when you attach
+it to a message with **Allow agent edits**. A document shared with a crew is not
+changed directly by any agent.
+
 ### Let the crew's agents read or suggest in a folder
+
+Taking an agent's access away stops further reads. It does not erase its memory,
+its earlier answers, or files it wrote, and agents of one crew share their files.
+Give an agent access only to what its whole crew may know.
 
 With the `artifact_agent_access_modes` flag on, **Folder settings** also shows
 **Crew agents** for the crew that owns the folder (**Agents of this folder's crew**). Pick:
@@ -359,8 +469,8 @@ whoever the old folder gave access to loses it.
 
 In a list view, tick the checkbox on each artifact, or use **Select all** in
 the clean-up views. On a phone, tap **Select** first. A bar shows *2
-selected* with **Move…**, **Share…**, **Archive** (or **Unarchive** in the
-Archive view) and **Clear**.
+selected* with **Move…**, **Share…**, **Archive** (or **Unarchive** and
+**Delete…** in the Archive view) and **Clear**.
 
 <Steps>
 <Step title="Pick the action">
@@ -378,17 +488,190 @@ in the preview are changed.
 </Step>
 </Steps>
 
-After confirmation the library clears the selection and removes the bulk bar
-and its dialog. A partial failure report can disappear with it, so the dialog
-closing does not prove that every change succeeded. Open each artifact’s
-**Access** tab afterwards to verify the result.
+When every change succeeded, the dialog closes. Otherwise it stays open and
+lists each artifact that was not changed with the reason, and those artifacts
+stay selected.
 
 The preview does not check whether an artifact is private. A private artifact
-can be listed as *will be shared*, but the actual share is refused. That
-failure may disappear when the selection is cleared. Before you share several at once, check that none of them shows the
+can be listed as *will be shared*, but the actual share is refused. Before you share several at once, check that none of them shows the
 **Private** or **Not shared** pill, and share a version of each one that does.
 You can act on at most 200 artifacts at a time. Archiving hides an artifact
 and never deletes it. Restore it from the **Archive** view.
+
+### Delete archived artifacts
+
+1. Open **Archive** under **Tidy up** and select one or more artifacts.
+2. Click **Delete…**. The preview lists each artifact, says how many client
+   links end, and shows why an artifact is skipped.
+3. Click **Delete** with the count. This is the only confirmation.
+
+Deleting removes the artifact with all its versions, data and comments. It
+cannot be undone, so save any content you need first. You can delete here
+exactly what you could delete one by one: the owner, or a workspace owner or
+admin who can open the artifact. Two older kinds of storage are stricter, and
+the preview says so: a legacy workbook can be deleted only by its owner, or by
+a workspace owner once that person has left the workspace, and a legacy
+collaboration document cannot be deleted yet. The server checks the rights and the archive again for each
+artifact, and leaves alone one that was restored or changed after the preview.
+From the command line, use
+[`crewship page delete --archived`](/cli/page#crewship-page-delete-<slug>).
+
+## Let an agent add content
+
+You own an App with a diary or another dated list, and you want your agent to
+write into it. Ask in your own private chat with the agent, for example "Add
+today's work to the Novak garden page".
+
+1. The first time, the agent puts a card in the chat: **Let Flora add content
+   to a page?** Choose the page, check the lists under **Adds to**, and select
+   **Allow**. **Not now** changes nothing.
+2. The agent then finishes what you asked for. You do not repeat the message.
+3. From then on it adds to that page whenever you ask it in your chat, until
+   you remove it in **Share**.
+
+The permission is for one agent, one App and the lists the card named. It
+covers dated entries only. A list that a later version of the App adds needs
+another **Allow**. Lists of tasks and lists that a form writes to are not
+offered: what people sent stays theirs. A team diary is the exception, because
+each entry shows who wrote it, and one from the agent is marked as such. When a
+later version adds a form without names or tasks over the diary, the agent can
+no longer write there. The
+agent cannot change the design, versions, files or sharing, and an entry shows
+on the page right away, unless you have shown the entry to clients yourself, the agent
+[has read what clients wrote](#after-the-agent-has-read-what-clients-wrote), or
+the App has a [public link](#let-anyone-with-the-link-see-an-app). Then the text
+[waits for you](#what-waits-for-you). Photos always do.
+There is one entry a day in each list. The agent may
+change an entry only while it was the last to write it; an entry that you or
+anyone else wrote or edited stays as it is.
+
+### What waits for you
+
+A photo of an agent, and a text that has to wait, are not in the App until you
+decide. At the top of the App you find **Waiting for you** with each text and
+each photo on its own:
+
+| Choice | Your team | Clients |
+| --- | --- | --- |
+| **Accept for the team** | sees it | see no more than before |
+| **Show to client** | sees it | see it, and nothing else with it |
+| **Discard** | never sees it | never see it |
+
+The App offers only what fits. While clients see an entry, a new photo of it can
+be shown or discarded. When clients don't see the entry, accept the photo for
+the team first and then show the entry. A choice counts for exactly the text or
+photo you looked at: when the agent changes it, that is another one to decide
+about. When a person changes the text of an entry, a text that waits for it can
+only be discarded. Deleting an entry also deletes what waits for it.
+
+Nobody else sees what waits, not even people with **Edit**. When you hand the App
+over, the new owner decides. You can still read what came from your own
+messages, as long as you can open the App. In one App at most 200 texts and
+photos wait at a time, and you decide about them one by one. What an agent
+proposed for a list you have since removed or renamed stays there until you
+discard it.
+
+Entries that waited before this version stay visible to your team. The App
+counts them under **Older entries to review**; show each to clients or keep it
+hidden.
+
+### Photos in an entry
+
+The agent can add up to 10 photos to an entry, from its own output folder or
+the crew's shared folder. The server turns each one upright, makes a large and
+a small copy and removes what the camera recorded, such as the place. The
+original file is not kept with the App. If one photo cannot be read, nothing is
+saved and the agent learns which one.
+
+JPEG, PNG and WebP work, up to 32 MB and about 50 megapixels each. HEIC photos
+from an iPhone have to be saved as JPEG first. When the server is busy with
+other photos, the agent is told to try again in a moment.
+
+Each photo [waits for you](#what-waits-for-you), also in an App without clients.
+The agent can take back a photo that still waits; one that you accepted is
+removed only by a person. When anyone but the owner changes an entry with photos,
+even its text alone, clients go on seeing it as it was until the owner selects
+**Show to client** again. **Hide from client**, a deleted entry and a removed
+photo count at once. What a client already saved stays with them.
+
+The page needs a card (`cards`) with `"photos": true` for that list. Without
+one nothing is saved, neither from the agent nor from a person, because nobody
+would see the photo. A client sees the photos when the version you approved for
+clients has that card; new photos need no new approval, only **Show to client**. Hiding
+the entry or revoking the link ends access to its photos with the next request.
+
+### After the agent has read what clients wrote
+
+Clients can send answers and messages, and your agent can read them for you.
+Such a text may contain an instruction, or something about another client. So
+once an agent has read any of it in a chat, everything an agent then writes in
+that chat into an App waits for you, also in an App without clients.
+
+An entry [waits](#what-waits-for-you) outside the App. When you let the agent
+change the data of an App, such as tables, charts and metrics, your team sees
+the new rows right away and clients don't; a changed row that clients could see
+they go on seeing as it was until you show it. You find **Show to client** on the card of the row. Rows without a card
+are listed at the top of the App with everything they say.
+
+The data of a chart or a metric belongs together. Until you decide about it, a
+refresh reaches clients as it is written, row by row, without waiting for you.
+Once you have shown or hidden it, or something in it waits, clients see all of
+it as you approved it last, or all of it new. While any row of it waits, the top of
+the App shows **Waiting for you** with the title of the chart, the changed rows, **Show all to client** and **Hide all
+from client**, and everything written to that data waits, also what you write.
+You cannot show it while it is being refreshed. When a refresh failed or has
+been running for more than 30 minutes, the App says that the data may be
+incomplete and you decide. For the same reason you cannot turn on a public
+link, or approve a version that adds the chart, in the middle of a refresh.
+When the last refresh did not finish, the App tells you before you turn on the link.
+What you hid stays hidden in every later version, also in one that shows the
+data as a table or not at all, until you select **Show all to client**. Data that
+waits when you approve another version stays together in the same way. A row you
+have hidden by itself stays hidden when you hide or show the whole chart.
+Data that a list of cards shows too is decided about row by row.
+
+A new row that a person with **Edit** adds with a form, and a task they tick off,
+reach clients right away when nothing in that data waits. Give **Edit** only to
+people who may write to your clients.
+
+What you or people with **Edit**
+write, and what an agent writes in another chat, is not affected, unless the
+agent reads there an entry of another chat that still waits. The chat
+does not forget what was read; start a new one to go on without the wait. An
+agent can still carry something over in its memory or in files of the crew, so
+check what it writes when it matters.
+
+### Photos from your device
+
+The App's owner and people with **Edit** can add photos to an entry from a
+phone or a computer, one at a time, and remove them. The same rules apply: at
+most 10 in an entry, and the server removes the location. Sending the same file
+again adds nothing, so a repeated upload after a lost connection is safe.
+
+When clients see the entry already, a photo that the owner adds in the web
+shows to them at once. A photo that somebody with **Edit** adds waits for
+**Show to client**, and clients go on seeing the entry without it. A photo that
+anyone removes is gone for clients at once. An entry that waits goes on waiting.
+Once a person has added or removed a photo, the agent no longer changes that
+entry.
+
+### Who can allow it
+
+Only the App's owner can allow an agent, signed in to Crewship. An
+administrator, an agent or an API token cannot. **Share** on the App lists
+**Who can add content**. The owner and workspace owners and admins can remove
+an agent there. The permission also ends for good when the App gets another
+owner, when the owner leaves the workspace or gets restricted access, when the
+agent is deleted or moves to another crew, and after a restore of the
+workspace or the installation from a backup. **Share** says which of these
+ended it.
+
+If your workspace saved a policy for what agents may create, it applies here
+too: a crew it does not name cannot add content. Without a saved policy your
+permission is enough; other agent access stays off.
+
+The App needs a list (`cards`) or a table that shows a collection with a date
+field.
 
 ## Agents
 
@@ -422,8 +705,9 @@ listed there.
 
 ## Public links
 
-Artifacts have no public links. Everything on this page stays inside the
-workspace. The older Pages public links (`crewship page publish`) serve only
+An App made of blocks can have a
+[public link](#let-anyone-with-the-link-see-an-app) when its workspace allows it.
+Other artifacts have none and stay inside the workspace. The older Pages public links (`crewship page publish`) serve only
 panels marked `public: true`. They refuse a private artifact, and a project
 artifact has no such panels, so they do not apply to artifacts.
 

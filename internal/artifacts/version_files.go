@@ -2,9 +2,13 @@ package artifacts
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"path"
 	"strings"
 	"time"
@@ -20,6 +24,10 @@ import (
 
 // MaxAttachedFileBytes caps one attached file.
 const MaxAttachedFileBytes int64 = 32 << 20
+
+// maxAttachedHistoryBytes caps all files of one artifact, in every version and
+// with the photos of its data, unless the store says otherwise.
+const maxAttachedHistoryBytes int64 = 1 << 30
 
 // ErrAttachedFileQuota refuses files that exceed a per-file, per-version or
 // per-artifact limit. Existing versions stay as they are.
@@ -71,8 +79,16 @@ type FilesRequest struct {
 	Add         []AttachedFile
 	Remove      []string
 	Message     string
+	// Source also changes one source file of the base, in the same version.
+	Source *SourceEdit
 	// Record runs like VersionRequest.Record, for a new version only.
 	Record func(ctx context.Context, tx *sql.Tx, r VersionReceipt) error
+}
+
+// SourceEdit is the new content of a source file that the base version has.
+type SourceEdit struct {
+	Path    string
+	Content []byte
 }
 
 type FilesReceipt struct {
@@ -105,6 +121,9 @@ func checkAttachedPath(name string) error {
 	}
 	return nil
 }
+
+// ValidAttachedPath reports whether name can be the path of an attached file.
+func ValidAttachedPath(name string) bool { return checkAttachedPath(name) == nil }
 
 func isTextDirection(r rune) bool {
 	return r >= 0x202A && r <= 0x202E || r >= 0x2066 && r <= 0x2069 || r == 0x200E || r == 0x200F || r == 0x061C
@@ -167,6 +186,11 @@ func carryVersionFiles(ctx context.Context, tx *sql.Tx, k VersionKey, from, vers
 		SELECT workspace_id,page_id,?,path,sha256,media_type,source_crew_id,source_path,source_user_id FROM artifact_version_files WHERE workspace_id=? AND page_id=? AND version=?`,
 		version, k.WorkspaceID, k.PageID, from)
 	return err
+}
+
+// VersionFilesTx lists the files attached to a saved version.
+func VersionFilesTx(ctx context.Context, tx *sql.Tx, k VersionKey, version int64) ([]AttachedFile, error) {
+	return versionFiles(ctx, tx, k, version)
 }
 
 func versionFiles(ctx context.Context, tx *sql.Tx, k VersionKey, version int64) ([]AttachedFile, error) {
@@ -338,6 +362,47 @@ func (s *VersionStore) ApplyFiles(ctx context.Context, k VersionKey, r FilesRequ
 	return out, nil
 }
 
+// ErrVersionNotShared: the latest version is not the shared one.
+var ErrVersionNotShared = errors.New("artifact has a later version that is not shared")
+
+// ReplaceSharedFilesTx puts files in the place of those at the same paths and
+// shares the version this makes. base has to be both shared and the latest: a
+// later one is somebody's unshared work, which must neither be shared with it
+// nor left behind. Earlier versions keep their files. The transaction holds the
+// writer fence and has checked the right of actor to change and share.
+func (s *VersionStore) ReplaceSharedFilesTx(ctx context.Context, tx *sql.Tx, k VersionKey, base int64, files []AttachedFile, message, actor string) (int64, error) {
+	latest, shared, err := versionHead(ctx, tx, k)
+	if err != nil {
+		return 0, err
+	}
+	if base < 1 || shared != base {
+		return 0, ErrVersionConflict
+	}
+	if latest != shared {
+		return 0, ErrVersionNotShared
+	}
+	if err = CheckStorageHeadroom(ctx, tx, 32<<20); err != nil {
+		return 0, err
+	}
+	old, err := versionFiles(ctx, tx, k, base)
+	if err != nil {
+		return 0, err
+	}
+	r := FilesRequest{BaseVersion: base, Add: files, Message: message}
+	next, changed, _, err := r.change(old)
+	if err != nil {
+		return 0, err
+	}
+	if changed == 0 || len(next) != len(old) {
+		return 0, fmt.Errorf("%w: nothing to replace", ErrVersionInvalid)
+	}
+	if err = s.appendFilesVersion(ctx, tx, k, r, actor, latest, next); err != nil {
+		return 0, err
+	}
+	_, err = tx.ExecContext(ctx, `UPDATE artifact_version_heads SET shared_version=? WHERE workspace_id=? AND page_id=?`, latest+1, k.WorkspaceID, k.PageID)
+	return latest + 1, err
+}
+
 func (s *VersionStore) appendFilesVersion(ctx context.Context, tx *sql.Tx, k VersionKey, r FilesRequest, actor string, latest int64, next map[string]AttachedFile) error {
 	if err := s.checkAttachedLimits(ctx, tx, k, latest, next); err != nil {
 		return err
@@ -349,27 +414,34 @@ func (s *VersionStore) appendFilesVersion(ctx context.Context, tx *sql.Tx, k Ver
 	if err = checkPathCollisions(m.Files, next); err != nil {
 		return err
 	}
+	manifest, err := r.manifest(m)
+	if err != nil {
+		return err
+	}
 	q, err := s.quota(ctx, tx, k)
 	if err != nil {
 		return err
 	}
-	if q.UsedBytes >= s.opts.MaxHistoryBytes {
+	additional := int64(len(manifest.String))
+	if r.Source != nil {
+		additional += int64(len(r.Source.Content))
+	}
+	if q.UsedBytes+additional >= s.opts.MaxHistoryBytes {
 		return ErrVersionQuota
+	}
+	if r.Source != nil {
+		if _, err = tx.ExecContext(ctx, `INSERT OR IGNORE INTO artifact_version_blobs(workspace_id,page_id,hash,content) VALUES(?,?,?,?)`, k.WorkspaceID, k.PageID, r.Source.hash(), r.Source.Content); err != nil {
+			return err
+		}
 	}
 	version := latest + 1
 	if _, err = tx.ExecContext(ctx, `INSERT INTO artifact_versions(workspace_id,page_id,version,manifest_json,message,actor,created_at,restored_from)
-		SELECT workspace_id,page_id,?,manifest_json,?,?,?,0 FROM artifact_versions WHERE workspace_id=? AND page_id=? AND version=?`,
-		version, r.Message, actor, tsformat.Format(time.Now()), k.WorkspaceID, k.PageID, latest); err != nil {
+		SELECT workspace_id,page_id,?,coalesce(?,manifest_json),?,?,?,0 FROM artifact_versions WHERE workspace_id=? AND page_id=? AND version=?`,
+		version, manifest, r.Message, actor, tsformat.Format(time.Now()), k.WorkspaceID, k.PageID, latest); err != nil {
 		return err
 	}
-	for _, f := range next {
-		if _, err = tx.ExecContext(ctx, `INSERT OR IGNORE INTO artifact_file_blobs(workspace_id,page_id,sha256,size_bytes) VALUES(?,?,?,?)`, k.WorkspaceID, k.PageID, f.SHA256, f.Size); err != nil {
-			return err
-		}
-		if _, err = tx.ExecContext(ctx, `INSERT INTO artifact_version_files(workspace_id,page_id,version,path,sha256,media_type,source_crew_id,source_path,source_user_id) VALUES(?,?,?,?,?,?,nullif(?,''),nullif(?,''),nullif(?,''))`,
-			k.WorkspaceID, k.PageID, version, f.Path, f.SHA256, f.MediaType, f.SourceCrewID, f.SourcePath, f.SourceUserID); err != nil {
-			return err
-		}
+	if err = insertVersionFiles(ctx, tx, k, version, next); err != nil {
+		return err
 	}
 	if _, err = tx.ExecContext(ctx, `UPDATE artifact_version_heads SET latest_version=? WHERE workspace_id=? AND page_id=?`, version, k.WorkspaceID, k.PageID); err != nil {
 		return err
@@ -378,6 +450,59 @@ func (s *VersionStore) appendFilesVersion(ctx context.Context, tx *sql.Tx, k Ver
 		return r.Record(ctx, tx, VersionReceipt{version, actor})
 	}
 	return nil
+}
+
+func (e *SourceEdit) hash() string {
+	sum := sha256.Sum256(e.Content)
+	return hex.EncodeToString(sum[:])
+}
+
+// manifest is what the new version stores instead of the manifest of its base;
+// NULL without a change of a source.
+func (r FilesRequest) manifest(base storedManifest) (sql.NullString, error) {
+	if r.Source == nil {
+		return sql.NullString{}, nil
+	}
+	file, ok := base.Files[r.Source.Path]
+	if !ok {
+		return sql.NullString{}, fmt.Errorf("%w: the source file to change is not in this version", ErrVersionInvalid)
+	}
+	files := maps.Clone(base.Files)
+	files[r.Source.Path] = storedFile{r.Source.hash(), file.MediaType}
+	raw, err := json.Marshal(storedManifest{base.EntryPoint, files})
+	return sql.NullString{String: string(raw), Valid: true}, err
+}
+
+func insertVersionFiles(ctx context.Context, tx *sql.Tx, k VersionKey, version int64, files map[string]AttachedFile) error {
+	for _, f := range files {
+		if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO artifact_file_blobs(workspace_id,page_id,sha256,size_bytes) VALUES(?,?,?,?)`, k.WorkspaceID, k.PageID, f.SHA256, f.Size); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO artifact_version_files(workspace_id,page_id,version,path,sha256,media_type,source_crew_id,source_path,source_user_id) VALUES(?,?,?,?,?,?,nullif(?,''),nullif(?,''),nullif(?,''))`,
+			k.WorkspaceID, k.PageID, version, f.Path, f.SHA256, f.MediaType, f.SourceCrewID, f.SourcePath, f.SourceUserID); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// firstFiles checks the attached files of a first version like a change of
+// them. None is the ordinary case, and any later version refuses them.
+func (s *VersionStore) firstFiles(ctx context.Context, tx *sql.Tx, k VersionKey, latest int64, add []AttachedFile, sources map[string]storedFile) (map[string]AttachedFile, error) {
+	if len(add) == 0 {
+		return nil, nil
+	}
+	if latest != 0 {
+		return nil, fmt.Errorf("%w: only a first version starts with attached files", ErrVersionInvalid)
+	}
+	files, _, _, err := FilesRequest{Add: add}.change(nil)
+	if err != nil {
+		return nil, err
+	}
+	if err = checkPathCollisions(sources, files); err != nil {
+		return nil, err
+	}
+	return files, s.checkAttachedLimits(ctx, tx, k, 0, files)
 }
 
 func (s *VersionStore) checkAttachedLimits(ctx context.Context, tx *sql.Tx, k VersionKey, latest int64, next map[string]AttachedFile) error {
@@ -434,10 +559,18 @@ func replayedFiles(ctx context.Context, tx *sql.Tx, k VersionKey, r FilesRequest
 	if r.BaseVersion < 1 || latest != r.BaseVersion+1 {
 		return FilesReceipt{}, ErrVersionConflict
 	}
+	stored, err := readStoredManifest(ctx, tx, k, r.BaseVersion)
+	if err != nil {
+		return FilesReceipt{}, err
+	}
+	manifest, err := r.manifest(stored)
+	if err != nil {
+		return FilesReceipt{}, ErrVersionConflict
+	}
 	var same int
-	if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM artifact_versions h JOIN artifact_versions b ON b.workspace_id=h.workspace_id AND b.page_id=h.page_id AND b.version=?
-		WHERE h.workspace_id=? AND h.page_id=? AND h.version=? AND h.actor=? AND h.message=? AND h.restored_from=0 AND h.manifest_json=b.manifest_json`,
-		r.BaseVersion, k.WorkspaceID, k.PageID, latest, actor, r.Message).Scan(&same); err != nil {
+	if err = tx.QueryRowContext(ctx, `SELECT count(*) FROM artifact_versions h JOIN artifact_versions b ON b.workspace_id=h.workspace_id AND b.page_id=h.page_id AND b.version=?
+		WHERE h.workspace_id=? AND h.page_id=? AND h.version=? AND h.actor=? AND h.message=? AND h.restored_from=0 AND h.manifest_json=coalesce(?,b.manifest_json)`,
+		r.BaseVersion, k.WorkspaceID, k.PageID, latest, actor, r.Message, manifest).Scan(&same); err != nil {
 		return FilesReceipt{}, err
 	}
 	if same != 1 {

@@ -1,7 +1,7 @@
 "use client"
 
 import { useMemo, useRef, useState } from "react"
-import { useRouter } from "next/navigation"
+import { useGuardedRouter as useRouter } from "@/hooks/use-navigation-guard"
 import { useMutation, useQueryClient } from "@tanstack/react-query"
 import { Eye, FileSpreadsheet, Plus, Search, TriangleAlert } from "lucide-react"
 import { apiFetch } from "@/lib/api-fetch"
@@ -35,7 +35,8 @@ import {
   type ArtifactKindKey,
 } from "@/components/features/chat/artifact-context/new-artifact/artifact-kinds"
 import { useArtifactCapabilities } from "@/components/features/chat/artifact-context/new-artifact/use-artifact-capabilities"
-import { craftFileAppFor } from "@/lib/mooring/craft-apps"
+import { craftFileAppFor, craftFileKind } from "@/lib/mooring/craft-apps"
+import { pageSlug } from "@/lib/pages/page-slug"
 import { initializeNativeFile, releaseInitializedLease } from "@/lib/mooring/native-document-client"
 import { WORKBOOK_ACCEPT, workbookBaseName } from "@/components/features/chat/artifact-context/sheet/workbook-file"
 
@@ -50,7 +51,7 @@ const SEARCH_FROM = 12
  */
 function startOptions(kind: ArtifactKindEntry): SegmentedOption<Start>[] {
   if (kind.make === "canvas") return [{ value: "blank", label: "Blank canvas" }]
-  if (kind.make === "upload") return [{ value: "upload", label: "Upload a file" }, ...(kind.sample ? [{ value: "sample" as const, label: "Sample file" }] : [])]
+  if (kind.make === "upload") return [...(kind.blank ? [{ value: "blank" as const, label: "Blank" }] : []), { value: "upload", label: "Upload a file" }, ...(kind.sample ? [{ value: "sample" as const, label: "Sample file" }] : [])]
   if (kind.make === "agent") return [{ value: "describe", label: "Describe it" }, { value: "tmpl", label: "From template" }, ...(kind.key === "project" ? [{ value: "blank" as const, label: "Empty, with panels" }] : [])]
   const tmpl: SegmentedOption<Start> = { value: "tmpl", label: "From template", disabled: true, title: "Coming" }
   if (kind.make === "panels") return [{ value: "blank", label: "Empty, with panels" }, tmpl]
@@ -65,11 +66,9 @@ function startOptions(kind: ArtifactKindEntry): SegmentedOption<Start>[] {
   ]
 }
 
-const slugify = (name: string) => name.toLowerCase().normalize("NFKD").replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 60).replace(/-$/, "")
-
 /** An address no Page in the cached list uses; the server still refuses a clash. */
 function freeSlug(name: string, fallback: string, pages: readonly PageView[]): string {
-  const base = slugify(name) || fallback
+  const base = pageSlug(name, fallback)
   const taken = new Set(pages.map(p => p.slug))
   let slug = base
   for (let n = 2; taken.has(slug); n++) slug = `${base}-${n}`
@@ -124,6 +123,7 @@ function NewArtifactForm({ workspaceId, onOpenChange, defaultFolderSlug, default
   const [prompt, setPrompt] = useState("")
   const [template, setTemplate] = useState<string>()
   const [startPick, setStartPick] = useState<Start>()
+  const [language, setLanguage] = useState(() => typeof navigator !== "undefined" && navigator.language?.toLowerCase().startsWith("cs") ? "cs" : "en")
   // Only a folder the caller may file into; one marked otherwise starts unfiled.
   const [folderPick, setFolderPick] = useState(() => folders.find(f => f.slug === defaultFolderSlug && f.canAcceptPages !== false)?.slug)
   const [created, setCreated] = useState<{ slug: string; id?: string; name: string; folder: string; error: string } | null>(null)
@@ -138,11 +138,14 @@ function NewArtifactForm({ workspaceId, onOpenChange, defaultFolderSlug, default
   const kindFrozen = word.frozen || Boolean(pageIntent.current) || Boolean(created)
   // An uncertain create must keep its kind even when that capability disappears.
   // Falling back to a live kind here would bypass the original creation intent.
-  const kind = kindFrozen ? ARTIFACT_KINDS.find(k => k.key === picked) : creatable.find(k => k.key === picked) ?? creatable[0]
+  const kind = kindFrozen ? creatable.find(k => k.key === picked) ?? ARTIFACT_KINDS.find(k => k.key === picked) : creatable.find(k => k.key === picked) ?? creatable[0]
   const starts = kind ? startOptions(kind) : []
   const start = starts.find(o => o.value === startPick && !o.disabled)?.value ?? starts[0]?.value ?? "blank"
-  const handoff = start === "describe" || (kind?.make === "agent" && start === "tmpl")
-  const chosenTemplate = template && kind?.templates.includes(template) ? template : kind?.templates[0] ?? ""
+  // The same holds for its template: a retry must not turn into a chat with an agent.
+  const chosenTemplate = template && (kind?.templates.includes(template) || kindFrozen && kind?.serverTemplates?.[template]) ? template : kind?.templates[0] ?? ""
+  // The server makes the App from this one at once; every other template is a prompt for an agent.
+  const serverTemplate = start === "tmpl" ? kind?.serverTemplates?.[chosenTemplate] : undefined
+  const handoff = start === "describe" || (kind?.make === "agent" && start === "tmpl" && !serverTemplate)
   // A defaultFolderSlug may arrive before the folder list; keep it once the list has it.
   const folderSlug = folderPick ?? folders.find(f => f.slug === defaultFolderSlug && f.canAcceptPages !== false)?.slug ?? ""
   const folder: PageFolderView | undefined = handoff ? undefined : folders.find(f => f.slug === folderSlug)
@@ -179,17 +182,25 @@ function NewArtifactForm({ workspaceId, onOpenChange, defaultFolderSlug, default
       return { slug: doc.slug, pagesVersion: doc.pagesVersion, ...(pageId ? { id: pageId } : {}) }
     }
     let sampleFile: File | undefined
-    if (k.craftApp && start === "sample" && k.sample) {
-      // The example ships with the web app; it becomes version 1 like an uploaded file.
-      const res = await fetch(k.sample.path)
-      if (!res.ok) throw new Error("The sample file could not be loaded.")
-      sampleFile = new File([await res.blob()], k.sample.name)
+    const shipped = !k.craftApp ? undefined : start === "sample" ? k.sample : start === "blank" ? k.blank : undefined
+    if (shipped) {
+      // The example (or the empty file) ships with the web app; it becomes version 1 like an uploaded file.
+      const res = await fetch(shipped.path)
+      if (!res.ok) throw new Error(start === "blank" ? "The blank file could not be loaded." : "The sample file could not be loaded.")
+      sampleFile = new File([await res.blob()], shipped.name)
     }
-    const intent = pageIntent.current ??= { slug: freeSlug(trimmed, k.key === "design" ? "design" : "page", pages) }
+    // Checked before anything is created; the server checks the file again.
+    if (k.craftApp && !shipped && file) {
+      const app = craftFileAppFor(file.name)
+      if (app && !craftFileKind(app, new Uint8Array(await file.arrayBuffer()))) throw new Error(`This is not a ${k.uploadExtensions.join(" or ")} file ${app.label} can open.`)
+    }
+    const intent = pageIntent.current ??= { slug: freeSlug(trimmed, k.key === "design" ? "design" : serverTemplate ?? "page", pages) }
     if (intent.created) return intent.created
     if (intent.uncertain) throw new Error("Page creation could not be confirmed. Check the library before starting again.")
     intent.uncertain = true
-    const response = await apiFetch(`/api/v1/pages${k.key === "design" ? "/design" : ""}?workspace_id=${encodeURIComponent(workspaceId)}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(k.key === "design" ? { name: trimmed, slug: intent.slug } : { name: trimmed, slug: intent.slug, panels: [], allow_empty: true }) })
+    const response = serverTemplate
+      ? await apiFetch(`/api/v1/pages/artifacts?workspace_id=${encodeURIComponent(workspaceId)}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name: trimmed, slug: intent.slug, template: serverTemplate, language, time_zone: Intl.DateTimeFormat().resolvedOptions().timeZone }) })
+      : await apiFetch(`/api/v1/pages${k.key === "design" ? "/design" : ""}?workspace_id=${encodeURIComponent(workspaceId)}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(k.key === "design" ? { name: trimmed, slug: intent.slug } : { name: trimmed, slug: intent.slug, panels: [], allow_empty: true }) })
     const value = await response.json().catch(() => null)
     if (!response.ok) {
       // A clear refusal created nothing, so the person may change the name and try again.
@@ -197,10 +208,10 @@ function NewArtifactForm({ workspaceId, onOpenChange, defaultFolderSlug, default
       throw new Error(value?.error ?? "Page creation could not be confirmed.")
     }
     intent.uncertain = false
-    const confirmedId = k.key === "design" ? value?.page_id : value?.id
+    const confirmedId = k.key === "design" || serverTemplate ? value?.page_id : value?.id
     if (k.craftApp) {
       // The file becomes the document's first version as it is, in the application that opens it.
-      const source = start === "sample" ? sampleFile : file
+      const source = sampleFile ?? file
       const app = source ? craftFileAppFor(source.name) : undefined
       if (!app || app.id !== k.craftApp || !source || typeof confirmedId !== "string" || !confirmedId) throw new Error(`Choose a ${k.uploadExtensions.join(" or ")} file.`)
       const init = await initializeNativeFile({ workspaceId, pageId: confirmedId, applicationId: app.id, file: source })
@@ -249,9 +260,9 @@ function NewArtifactForm({ workspaceId, onOpenChange, defaultFolderSlug, default
 
   const canSubmit = Boolean(kind) && !busy && (created ? true
     : kind?.live(caps) === true && (handoff ? start === "tmpl" || Boolean(prompt.trim() || trimmed)
-    : Boolean(trimmed) && (!kind?.craftApp || start === "sample" || (Boolean(file) && Boolean(file && craftFileAppFor(file.name)?.id === kind.craftApp) && (file?.size ?? 0) <= 32 * 1024 * 1024)) && (kind?.key !== "word" || (word.allowed && wordFormatAvailable)) && (kind?.key !== "sheet" || (word.allowed && word.availability.gridcraftNative === true && (start !== "upload" || (Boolean(file) && (file?.size ?? 0) <= workbookUploadLimitBytes())))) && (kind?.key !== "docs" || (word.allowed && word.availability.data === true))))
+    : Boolean(trimmed) && (!kind?.craftApp || start === "sample" || start === "blank" || (Boolean(file) && Boolean(file && craftFileAppFor(file.name)?.id === kind.craftApp) && (file?.size ?? 0) <= 32 * 1024 * 1024)) && (kind?.key !== "word" || (word.allowed && wordFormatAvailable)) && (kind?.key !== "sheet" || (word.allowed && word.availability.gridcraftNative === true && (start !== "upload" || (Boolean(file) && (file?.size ?? 0) <= workbookUploadLimitBytes())))) && (kind?.key !== "docs" || (word.allowed && word.availability.data === true))))
   const panels = kind?.make === "panels" || kind?.make === "agent" && start === "blank"
-  const primaryLabel = created ? "Open it" : start === "upload" && busy ? "Uploading…" : start === "upload" && !word.retrying ? "Upload and open" : handoff ? "Continue in chat" : busy ? "Creating…" : word.retrying && (kind?.key === "word" || kind?.key === "sheet" || kind?.key === "docs") ? "Retry initialization" : panels ? "Create app" : "Create and edit"
+  const primaryLabel = created ? "Open it" : start === "upload" && busy ? "Uploading…" : start === "upload" && !word.retrying ? "Upload and open" : handoff ? "Continue in chat" : busy ? "Creating…" : word.retrying && (kind?.key === "word" || kind?.key === "sheet" || kind?.key === "docs") ? "Retry initialization" : panels || serverTemplate ? "Create app" : "Create and edit"
   const cancelled = create.error?.name === "AbortError"
   const refusal = cancelled ? "The upload was cancelled. The empty Sheet was created: choose the file again to continue, or open it from the library." : created ? `${created.name} was created but not put in ${created.folder}: ${created.error}` : create.error?.message ?? null
 
@@ -309,9 +320,15 @@ function NewArtifactForm({ workspaceId, onOpenChange, defaultFolderSlug, default
           <Textarea id="new-artifact-prompt" rows={3} value={prompt} placeholder={kind.starterPrompts[0]} onChange={e => setPrompt(e.target.value)} />
         </CreateSurfaceField>}
         {start === "tmpl" && <div role="group" aria-label="Templates" className="flex flex-wrap gap-1.5">
-          {kind.templates.map(t => <button key={t} type="button" aria-pressed={t === chosenTemplate} onClick={() => setTemplate(t)}
+          {kind.templates.map(t => <button key={t} type="button" disabled={frozen} aria-pressed={t === chosenTemplate} onClick={() => setTemplate(t)}
             className={cn("rounded-card border px-2.5 py-1.5 text-xs hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring coarse:min-h-[44px]", t === chosenTemplate && "border-transparent ring-2 ring-primary")}>{t}</button>)}
         </div>}
+        {serverTemplate && <CreateSurfaceField label="Language of the page" htmlFor="new-artifact-language" hint="The page starts with sample texts, pictures and a price offer, all marked as a sample. Replace them with your own.">
+          <select id="new-artifact-language" className={cn(CREATE_SURFACE_INPUT, "rounded-md border bg-transparent px-2")} disabled={frozen} value={language} onChange={e => setLanguage(e.target.value)}>
+            <option value="cs">Čeština</option>
+            <option value="en">English</option>
+          </select>
+        </CreateSurfaceField>}
         {start === "sample" && kind.sample && <p className="text-xs text-muted-foreground">Starts from <b className="font-medium text-foreground">{kind.sample.name}</b>, an example file. It opens in {kind.viewer} as the first version.</p>}
         {start === "upload" && kind.craftApp && <div className="flex flex-col gap-2">
           <CreateSurfaceField label="File" htmlFor="new-artifact-file" hint={`A ${kind.uploadExtensions.join(" or ")} file up to 32 MiB. It becomes the first version as it is.`}>

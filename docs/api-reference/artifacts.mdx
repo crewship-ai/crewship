@@ -194,9 +194,17 @@ Too many concurrent uploads answer `503 artifact_storage_busy` with
 | POST | `/api/v1/pages/{slug}/artifact/versions` | Publish a new version against `base_version` |
 | GET | `/api/v1/pages/{slug}/artifact/files` | List the files attached to a version; `since` compares two versions |
 | GET | `/api/v1/pages/{slug}/artifact/files/{sha256}` | Read one attached file |
-| POST | `/api/v1/pages/{slug}/artifact/files` | Copy files from a crew, or remove attached files, as a new version. An agent run that no person started cannot add files (`403 person_required`) |
+| GET | `/api/v1/pages/{slug}/artifact/drawing` | The PDF made of the attached DXF drawing named by `path`. Without `pdf` it returns `state` (`pending`, `ready`, `refused`, or `unavailable` without the CAD application), the digest of the PDF and `missing`, what the PDF does not show; the first request starts the work, so ask again after `retry_after_ms`. With `pdf=<sha256>` it returns exactly that PDF. Needs the same rights as the file |
+| POST | `/api/v1/pages/{slug}/artifact/files` | Copy files from a crew, upload files from a device, or remove attached files, as a new version. An upload is `multipart/form-data`: a part `change` with the JSON of the request, without `source`, then one part `file` for each entry of `add`, in the same order. Only a person uploads files (`403 person_required`); a file that is not what its path says is refused (`422 file_type`). Of a picture the server keeps a cleaned JPEG or PNG copy without the place where it was taken, at most 2560 pixels on the longer side, and never the original; a GIF is kept as it is when nothing is hidden in it. A picture that cannot be cleaned, such as HEIC or TIFF, returns `422` with a `photo_…` code, and `503 photo_busy` asks to try again. To show the file in an App made of blocks in the same version, add `"show": {"title": "Price offer", "after": "<block ID>"}` to `change`; the entry of `add` then holds only the name of the file and the answer says its `path` and `screen`. Without `after` it follows the last document or gallery of the App, or starts a screen for documents. A picture joins the gallery in `after`, or gets a new one, with `title` as its description. A full App returns `409 app_blocks_full`. An agent run that no person started cannot add files (`403 person_required`) |
 | POST | `/api/v1/pages/{slug}/artifact/restore` | Restore an old version as a new one |
 | POST | `/api/v1/pages/{slug}/artifact/share` | Move the shared version |
+| GET | `/api/v1/pages/{slug}/artifact/address` | The short address and the earlier ones; only for who may share |
+| PUT | `/api/v1/pages/{slug}/artifact/address` | Set or change the short address |
+| DELETE | `/api/v1/pages/{slug}/artifact/address` | Stop every address of the artifact from opening it |
+| GET | `/api/v1/pages/{slug}/artifact/content-access` | Agents that may add entries to an App, and permissions that ended; App owner, workspace owner or admin |
+| PUT | `/api/v1/pages/{slug}/artifact/content-access` | Allow one agent; only the App's owner, signed in |
+| DELETE | `/api/v1/pages/{slug}/artifact/content-access?agent_id={id}` | End an agent's permission for good |
+| GET | `/api/v1/artifact-addresses/{name}` | Which artifact and shared version an address opens for the caller |
 | GET | `/api/v1/pages/{slug}/artifact/library` | Published Library version and `can_publish` |
 | POST | `/api/v1/pages/{slug}/artifact/library/publish` | Publish a Library version (owner only) |
 | GET | `/api/v1/pages/{slug}/artifact/library-pin` | The project's self-contained pinned Library copy |
@@ -207,6 +215,160 @@ Too many concurrent uploads answer `503 artifact_storage_busy` with
 | POST | `/api/v1/pages/{slug}/artifact/comments` | Add an anchored comment; `send_to_agent` hands it to the agent |
 | POST | `/api/v1/pages/{slug}/artifact/comments/{commentId}/reply` | Reply in a thread |
 
+A short address, `/artifacts/<name>`, belongs to one artifact in the whole
+installation and opens its shared version, for the owner too. It grants no
+access: an address that does not exist and an artifact the caller cannot read
+are the same `404`. After a change the earlier address keeps working. The names
+of a deleted artifact stay taken for other workspaces and go when the workspace
+is deleted.
+
+### Client links
+
+A client link lets one named person without an account open one App made of
+blocks and answer its forms. It is off by default: an administrator turns on
+the workspace flag `artifact_client_links`.
+
+| Method | Path | Purpose |
+|---|---|---|
+| GET | `/api/v1/pages/{slug}/artifact/client-release` | Get client release |
+| PUT | `/api/v1/pages/{slug}/artifact/client-release` | Approve client release |
+| POST | `/api/v1/pages/{slug}/artifact/client-preview` | Preview App as client |
+| GET | `/api/v1/pages/{slug}/artifact/client-preview/files/{sha256}` | Get file of client preview |
+| GET | `/api/v1/pages/{slug}/artifact/client-links` | List clients |
+| POST | `/api/v1/pages/{slug}/artifact/client-links` | Create client links |
+| PATCH | `/api/v1/pages/{slug}/artifact/client-links/{client}` | Update client |
+| DELETE | `/api/v1/pages/{slug}/artifact/client-links/{client}` | Revoke client link |
+| POST | `/api/v1/pages/{slug}/artifact/client-links/{client}/renew` | Renew client link |
+| DELETE | `/api/v1/pages/{slug}/artifact/client-links/{client}/data` | Erase client |
+| GET | `/api/v1/pages/{slug}/artifact/client-links/{client}/messages` | List messages with client |
+| POST | `/api/v1/pages/{slug}/artifact/client-links/{client}/messages` | Send message to client |
+| GET | `/api/v1/pages/{slug}/artifact/answers` | List sent answers |
+| GET | `/api/v1/pages/{slug}/artifact/answers/{form}` | Get own answers |
+| PUT | `/api/v1/pages/{slug}/artifact/answers/{form}` | Save own draft |
+| POST | `/api/v1/pages/{slug}/artifact/answers/{form}` | Send own answers |
+
+The owner first approves a release: a shared version with the fields, forms and
+files that clients see. Nothing else reaches them, and a later version is not
+shown before it is approved. Each client has one record per App; a new link or
+code changes on it, so answers and messages stay. Their addresses are given only
+to the owner; people with Edit and administrators see names and states.
+
+`client-preview` takes the same lists for any stored version and returns `app`
+and `data` as a client would get them, without approving anything or leaving a
+trace. Only the owner can call it. Files, drawings and photos are at the `url`
+beside them.
+
+A document of the data has its `photos` when cards of the approved version say
+`"photos": true` for that collection. A document that waits for the owner, or
+that the owner hid again, is not in the data at all and its photos answer
+`404`. New photos need no new approval of the release, only **Show**.
+
+An App that shows DXF drawings gives clients their PDFs. The approval copies
+each PDF into the release, and clients get only that copy, in `drawings`; the
+DXF itself only when it is named in `files`. `shared.drawings` tells the owner
+before the approval how far each one is, how many dimensions could not be
+verified (`unchecked_dimensions`) and what the PDF lacks (`missing`); clients get
+both numbers as they were at the approval. A drawing
+that is not ready stops the approval; `client-preview` leaves it out of
+`drawings` and shows the rest.
+
+An attached picture is kept as it came, so the approval reads the pictures in
+`files` by their content. One that can show where it was taken stops it with
+`409 client_pictures_location`, and `pictures` names each. With
+`"remove_location": true` the server puts clean copies under the same paths in a
+new version, shares it and approves it, all or nothing; earlier versions keep
+the originals, which clients cannot reach. Of a GIF only frames, timing and
+repetition pass; one with more has to be replaced or left out.
+
+Other files with a location stop the approval in the same way, with
+`can_accept: true` in `pictures`: a PDF, 3D model or Office document
+(DOCX, XLSX, PPTX) with such a picture inside, or with one that the server can't
+read; a 3D model whose own description, such as `extras` or XMP, has a location
+or can't be read; every video; and every ZIP archive with a picture or video inside, because
+the server does not look for a location in them. A JPEG XL or JPEG 2000 picture
+can't be read either, but has to be replaced or left out. Clients get such a file only when
+`"accept_location": ["walk.mp4"]` names it. The audit log keeps the names of
+accepted files. Files of other types, such as older Office formats (DOC, XLS,
+PPT), RAR and 7z, are not checked.
+
+Files and PDFs of drawings go to a client with `Cache-Control: private, no-store`.
+At most 4 drawings at once are sent to one client and 32 to all of them; one more
+answers `429 client_limit` with `Retry-After`.
+
+The page of a client calls only these:
+
+| Method | Path | Purpose |
+|---|---|---|
+| POST | `/api/v1/client/{id}/open` | Open client link |
+| POST | `/api/v1/client/{id}/close` | Close client link |
+| GET | `/api/v1/client/{id}/app` | Get App as client |
+| GET | `/api/v1/client/{id}/data` | Get App data as client |
+| GET | `/api/v1/client/{id}/files/{sha256}` | Get App file as client |
+| GET | `/api/v1/client/{id}/forms/{form}` | Get client answers |
+| PUT | `/api/v1/client/{id}/forms/{form}` | Save client draft |
+| POST | `/api/v1/client/{id}/forms/{form}` | Send client answers |
+| GET | `/api/v1/client/{id}/messages` | List client messages |
+| POST | `/api/v1/client/{id}/messages` | Send client message |
+| POST | `/api/v1/client/links` | Ask for client link |
+
+A link is `/c/<id>#<token>`. The browser keeps the part behind `#` to itself;
+the page sends it once to `open` and gets a cookie for this one App. Writes need
+the `Origin` of the server and the header `X-Crewship-Client: 1`. A link that
+is wrong, expired or revoked, an App that is private again or archived and an owner who has
+left all answer the same `404 client_link_unavailable`, from the next request.
+Its `new_link_by_email` says only whether this server can mail a new link.
+
+When another service guards the server, such as an access proxy, only `/c/*` and
+`/api/v1/client/*` have to be reachable without its sign-in. The page, its
+fonts, scripts and the parts that show PDF files and 3D models are all under
+`/c/`.
+
+### Public link
+
+A public link lets anyone who has it read one App, without an account and
+without a personal link. It is off by default: an administrator turns on the
+workspace flag `artifact_public_links`, beside `artifact_client_links`.
+
+| Method | Path | Purpose |
+|---|---|---|
+| GET | `/api/v1/pages/{slug}/artifact/public-link` | Get public link |
+| PUT | `/api/v1/pages/{slug}/artifact/public-link` | Turn on public link |
+| DELETE | `/api/v1/pages/{slug}/artifact/public-link` | Turn off public link |
+
+It shows the release that the owner approved for clients, and each later one.
+The server leaves out forms with their questions, messages, the names of people
+and the name of the workspace. `shows` in the answer counts the lists and
+pictures, names every other file and says how many entries an agent wrote
+(`agent_entries`). `incomplete_data` is true when the last refresh of a chart in
+it did not finish. The owner turns the link on in the web, with the `release`
+they looked at. A CLI token gets `403 public_link_sign_in`, because an agent may
+hold one; while the link is on, so does a token that approves another release.
+A file that can show where it was made has to be named in `accept_location`
+again, whatever was accepted for clients. After a later approval such files are
+in `unconfirmed` and stay with clients until then. The owner and workspace owners and admins turn it off.
+
+The address is `/c/<id>` and nothing else. It works until it is turned off, and
+turning it on again makes another one. It also ends for good when the App is
+made private or gets another owner, and after a restore from a backup.
+While the App is archived or the flag is off, `state` is `paused`.
+
+Its page reads `app`, `data` and `files` of `/api/v1/client/{id}` without a
+cookie; `viewer.kind` is `public`. Every other route of a client answers `404`. An
+address that never existed, was turned off or is paused gives the same
+`404 client_link_unavailable`, for files too. No answer may be indexed or
+stored in a shared cache. Each visitor's address, or the
+/64 of an IPv6 address, may make 6000 reads and 12 000 file requests an hour, a
+whole /48 of IPv6 12 000 of each, and one link 60 000 and 120 000. Four drawings at once go to one visitor, eight
+to one link and sixteen to all public links. Beyond that the answer is
+`429 client_limit`. An open page reads again every one and a half to two and a
+half minutes, and when somebody comes back to it.
+
+While the link is on, every document an agent writes waits for the owner: an
+entry as a proposal, any other row with `photos_shown` false until **Show to client**.
+Until then clients go on seeing the row as the owner approved it last
+(`earlier_shown`), or nothing of it when they never saw it. The rows of a chart
+or a number wait and are shown together (`waiting_set`).
+
 ### Dashboard data
 
 A Dashboard is a project whose version declares JSON collections.
@@ -216,9 +378,31 @@ A Dashboard is a project whose version declares JSON collections.
 | GET | `/api/v1/pages/{slug}/artifact/data` | List the declared collections |
 | GET | `/api/v1/pages/{slug}/artifact/data/{collection}` | Read a collection's documents with `version`, `updated_at`, `source_label` and `source_kind` |
 | POST | `/api/v1/pages/{slug}/artifact/data/{collection}` | Write a batch of documents with `ifVersion` (owner or Edit share, latest version only) |
+| GET | `/api/v1/pages/{slug}/artifact/data/{collection}/{document}/photos/{sha256}` | One copy of a photo of the document |
+| POST | `/api/v1/pages/{slug}/artifact/data/{collection}/{document}/photos/add` | Add one photo from a device (owner or Edit share; not an agent run) |
+| DELETE | `/api/v1/pages/{slug}/artifact/data/{collection}/{document}/photos/{sha256}` | Remove one photo (owner or Edit share; not an agent run) |
+| POST | `/api/v1/pages/{slug}/artifact/data/{collection}/{document}/photos/show` | Let clients see the document with its photos, or hide it again; only the App's owner, signed in |
+| POST | `/api/v1/pages/{slug}/artifact/data/{collection}/show` | Let clients see all data of a chart that waits, or hide all of it; only the App's owner, signed in |
+| GET | `/api/v1/pages/{slug}/artifact/proposals` | What agents proposed for entries and the owner has not decided about |
+| GET | `/api/v1/pages/{slug}/artifact/proposals/{proposal}/photos/{sha256}` | One copy of a photo that waits |
+| POST | `/api/v1/pages/{slug}/artifact/proposals/{proposal}` | Accept one of them for the team, show it to clients too, or discard it; only the App's owner, signed in |
+| DELETE | `/api/v1/pages/{slug}/artifact/data/{collection}/{document}` | Delete one document for good (owner or Edit share, latest version only; not an agent run) |
+| POST | `/api/v1/pages/{slug}/artifact/forms/{form}` | Save one filled-in form of an App as a row (owner or Edit share, shared or latest version; not an agent run) |
+| PUT | `/api/v1/pages/{slug}/artifact/tasks/{block}/{task}` | Mark one task of an App as done or not done (owner or Edit share, shared or latest version; not an agent run) |
 | POST | `/api/v1/pages/{slug}/artifact/data/{collection}/runs` | Start a producer run with an idempotency key (same authority as a batch) |
 | POST | `/api/v1/pages/{slug}/artifact/data/{collection}/runs/{run}` | Finish a run: `succeeded` by its producer with the current `data_generation` from a batch linked by `run_id` (or explicit unchanged), or `failed` by any writer with a cleaned reason |
 | GET | `/api/v1/pages/{slug}/artifact/data-runs` | Latest run, last attempt and last success per declared collection |
+
+The data of a collection never holds a proposal. The owner reads all of them;
+anybody else gets only what came from their own messages, while they may read
+the App. All three routes need a signed-in session: a token gets `403
+content_needs_session`. A decision names one proposal, whose content never
+changes. `409 proposal_shows_more`: clients would see more of the entry than
+this; `proposal_hides`: clients would lose the entry; `proposal_no_clients`: the
+App was never approved for clients; `proposal_stale`: the text of the entry has
+changed since; `proposal_no_place`: the version people see no longer has the
+collection, so the proposal can only be discarded. The owner's list marks such
+a proposal with `no_place`.
 
 Writing needs the same authority as saving a version: the owner, the owner's
 consented agent run, or a human with a current Edit share or inherited folder
@@ -261,9 +445,10 @@ documented in [`crewship craft`](/cli/craft).
 
 | Method | Path | Purpose |
 |---|---|---|
-| GET | `/api/v1/pages/{slug}/craft/availability` | Whether Craft, preview and agents are available for this artifact; `can_edit` is false and `edit_refusal` says `app_draining` or `app_disabled` while an administrator has its application off |
+| GET | `/api/v1/pages/{slug}/craft/availability` | Whether Craft, preview and agents are available for this artifact; `can_edit` is false and `edit_refusal` says `app_draining` or `app_disabled` while an administrator has its application off. While this server cannot open the document's editor, `editor_state` says `preparing` (it is being installed, as after an upgrade), `failed` (an administrator has to finish the installation) or `off`; the document is unchanged and the field goes away once the editor is there |
 | GET | `/api/v1/pages/{slug}/craft/agent-access?chat_id=…` | Whether an agent may change this Sheet if you attach it to the next message of your own private chat: `allowed`, or `reason` (the one the agent would be told), `message`, `detail` and the current `holder`. To a caller who may read the latest revision (not Read or Comment grantees) it also names that revision: `head_version`, `saved_at`, `saved_by_name`, allowed or not. Advice only; every agent call is checked again |
-| GET | `/api/v1/chats/{chatId}/artifact-refs?cursor=…&limit=…` | The artifacts attached to messages of a chat you may read, oldest first: `refs[]` with `message_id`, `page_id`, `slug`, `name`, `application` and `created_at`, and `next_cursor` while more may follow (at most 100 per page). Each one is listed only while you may see that page; a hidden one is neither listed nor counted. A chat you may not read is 404 |
+| PUT | `/api/v1/pages/{slug}/craft/agent-access` | Turn the agent's edits of a document it created in your private chat off or on: `{chat_id, allowed}`. Only the document's owner; back on only from the browser (a CLI token gets 403 `browser_only`); an agent run gets 403 and a document this chat's agent did not create 404 `not_created_here`. Off holds for every later message and stops a change already under way. The GET above then says `created_by_agent` and `edits_on` |
+| GET | `/api/v1/chats/{chatId}/artifact-refs?cursor=…&limit=…` | The artifacts of a chat you may read, oldest first: attached to its messages, opened from its files or made in it by an agent. `refs[]` has `message_id`, `page_id`, `slug`, `name`, `application`, `created_at` and `source` (`message`, `upload` or `created`), and `next_cursor` while more may follow (at most 100 per page). Each one is listed only while you may see that page; a hidden one is neither listed nor counted. A chat you may not read is 404 |
 | POST | `/api/v1/pages/{slug}/craft/sessions` | Open an editing session |
 | POST | `/api/v1/pages/{slug}/craft/sessions/reauthorize` | Refresh the session's credential |
 | GET | `/api/v1/pages/{slug}/craft/events` | Server-sent heartbeat that keeps the lease alive |
@@ -281,7 +466,8 @@ documented in [`crewship craft`](/cli/craft).
 | GET | `/api/v1/pages/{slug}/craft/import/{id}/document` | Authentication requires the original uploader who still owns the Page in the same workspace and has `pages:write`. Response 200 is the engine's native Sheet JSON with a `sheets` array. Status 404 means the job is unavailable, and 409 means it is not ready. |
 | POST | `/api/v1/pages/{slug}/craft/import/{id}/initialize` | Authentication requires the original uploader who still owns the empty Page and has `pages:write`. The request has no body. Optional `X-Craft-Chat` attaches the Sheet to a chat owned by the caller. Response 201 contains the first version and private editing admission. Status 404 means the job is unavailable, and 409 applies when the import is not ready or the Page is already initialized. |
 | GET | `/api/v1/pages/{slug}/craft/preview` | Read-only preview of the shared version |
-| GET | `/api/v1/pages/{slug}/preview` | The small prepared preview a card draws, for any page. `state` is `ready`, `pending` (ask again after `retry_after_ms`), `unsupported` or `failed`. Only Sheets have content for now: `body` holds up to 12 rows and 6 columns of the first visible worksheet as text, with numbers in their usual formats (date, time, percent, decimals, thousands, currency; English names and a decimal point). A number whose format is not known is shown as it is. The server picks the version: the latest if you may read it, otherwise the shared one. Every refusal is 404. A workspace administrator gets 404 for a page they reach only through that role, and nothing is audited. Guests get 404 |
+| GET | `/api/v1/pages/{slug}/craft/view` | A PDF or CAD document to read, without an editing session or the edit lease. `state` is `ready`, `pending` while a drawing is being prepared (ask again after `retry_after_ms`) or `unsupported`, when only the editor can show it. `pdf` is a digest: the same address with `?pdf=<digest>` returns the PDF, which for a drawing is made from the DXF. `missing` counts what the drawing has and the PDF does not show. The version and the refusals are those of `/preview`, checked again for the bytes |
+| GET | `/api/v1/pages/{slug}/preview` | The small prepared preview a card draws, for any page. `state` is `ready`, `pending` (ask again after `retry_after_ms`), `unsupported` or `failed`. Sheets and Apps have content. For an App, `body` holds its opening page or screen with the rows it shows and small copies of its pictures, at most 640 pixels on the longer side; `width` and `height` are then the size of the original. A picture that cannot be made smaller is sent as it is. For a Sheet, `body` holds up to 12 rows and 6 columns of the first visible worksheet as text, with numbers in their usual formats (date, time, percent, decimals, thousands, currency; English names and a decimal point). A number whose format is not known is shown as it is. The server picks the version: the latest if you may read it, otherwise the shared one. Every refusal is 404. A workspace administrator gets 404 for a page they reach only through that role, and nothing is audited. Guests get 404. A `ready` answer has an `ETag`: sent back as `If-None-Match`, it gets `304` without content when you still have access and would get the same preview. `?slide=N` returns one slide of a presentation to read, up to 1280 pixels wide, counted from 1 without the hidden ones, with `slides`, `hidden` and `more` in `body`; it is `unsupported` unless you may read the whole document |
 | GET | `/api/v1/pages/{slug}/craft/document` | Document bytes, version and quota |
 | GET | `/api/v1/pages/{slug}/craft/document/versions` | Version history, newest first (needs the `craft_version_history` workspace flag) |
 | GET | `/api/v1/pages/{slug}/craft/document/versions/{version}` | One saved version's bytes and metadata, read-only, same rights and admin audit as the document read (needs the `craft_version_history` workspace flag) |
@@ -308,7 +494,7 @@ CLI: [`crewship artifacts kind-guide`](/cli/artifacts#agent-guides-per-kind).
 | Method | Path | Purpose |
 |---|---|---|
 | GET | `/api/v1/artifact-kind-guides` | List `{guides:[{kind, title, version, rules_version, sha256, bytes, modes}]}` |
-| GET | `/api/v1/artifact-kind-guides/{kind}` | One guide with its `modes`, `capabilities` (`supported`, `unsupported`) and `content`; aliases `design-system`, `project`, `wordcraft` and `gridcraft` resolve to `library`, `app`, `word` and `sheet`. The native Craft kinds `word` and `sheet` declare `create` and `comment` unsupported: an agent cannot create one. Unknown kinds are `404` |
+| GET | `/api/v1/artifact-kind-guides/{kind}` | One guide with its `modes`, `capabilities` (`describes`, `supported`, `unsupported`) and `content`; aliases `design-system`, `project`, `wordcraft` and `gridcraft` resolve to `library`, `app`, `word` and `sheet`. `cad`, `figcraft`, `pdf` and `presentation` are the other native Craft kinds, under the names `craft_create` takes. A native Craft kind takes `supported` from the catalog `craft_tools` uses and leaves `unsupported` empty: `craft_tools` decides what one document offers. Unknown kinds are `404` |
 
 ### Related families
 
@@ -338,7 +524,44 @@ status for those.
 | 404 | — | Feature off, artifact not found, or not visible to the caller |
 | 409 | `artifact_version_conflict` | `base_version` is not the latest version |
 | 409 | `artifact_slug_taken` | The slug is already used in this workspace |
+| 400 | `artifact_address_invalid` | A short address has 3 to 64 small letters, digits and hyphens |
+| 409 | `artifact_address_taken` | The short address is reserved, in use or somebody else's; `suggestion` is a free one |
+| 409 | `artifact_address_reassign` | Another artifact of the workspace had this address; a workspace owner or admin can take it with `reassign` |
+| 429 | `artifact_address_tries` | Too many addresses tried by this person; wait for `Retry-After` |
+| 404 | `client_link_unavailable` | The client link does not work: wrong, expired, revoked, or the App is not open to clients |
+| 401 | `client_code_required`, `client_code_wrong` | The client link also needs its access code |
+| 409 | `client_app_archived` | Restore the App from the archive before sending or renewing a link |
+| 409 | `client_code_choice` | The link was revoked with its access code; send a new `code`, or an empty one for none |
+| 409 | `client_messages_full` | The client wrote as many messages as fit; the team can still answer |
+| 429 | `client_limit` | Too many tries; wait as long as `Retry-After` says |
+| 409 | `client_release_missing` | Approve what clients see before sending a link |
+| 404 | `public_links_disabled` | Public links are not turned on in this workspace |
+| 409 | `client_data_refreshing` | The data of a chart that clients would start to see is being refreshed; try again when the producer run has ended, or has been running for longer than `CREWSHIP_ARTIFACT_DATA_RUN_STALLED_AFTER` |
+| 409 | `public_link_changed` | Another release was approved since you looked; read the public link again |
+| 409 | `public_link_nothing` | The App has only forms, which a public link leaves out |
+| 403 | `public_link_sign_in` | Only the owner, signed in to the web, decides what anyone with the link sees |
+| 409 | `public_link_pictures` | A file can show where it was made; `pictures` says which `accept_location` lets through. Clean, replace or leave out the others and approve again |
+| 409 | `client_pictures_location` | A chosen file can show where it was made; `pictures` names each and whether `remove_location` can clean it or `accept_location` let it through |
+| 409 | `client_newer_version` | The pictures cannot be cleaned while a later version is not shared |
+| 409 | `client_drawings_not_ready` | A drawing of the App has no finished PDF; `drawings` names each with its state and reason |
+| 409 | `client_release_changed` | Another release was approved meanwhile; load again |
+| 409 | `client_answers_changed` | The same person saved these answers on another device; load again |
+| 409 | `client_answers_closed` | The owner closed the answers of this client |
+| 409 | `client_exists` | The address already has a link to this App; renew it instead |
+| 409 | `form_answers` | This form keeps answers for each person; use `/artifact/answers/{form}` |
+| 403 | `content_needs_session` | Allowing an agent to add content needs a signed-in session; an API token cannot do it |
+| 403 | `content_policy` | The workspace does not let this agent's crew change pages |
+| 409 | `content_no_place` | The App shows no list or table with a date to add entries to |
 | 409 | `artifact_anchor_mismatch` | A comment anchor no longer matches the selected version |
+| 400 | `form_invalid` | Answers of a form do not pass; `problems` lists all of them and nothing was saved |
+| 409 | `form_changed` | The form was sent from a version that is neither shared nor the latest |
+| 413 | `form_too_long` | The answers of a form are over 256 KiB together |
+| 429 | `form_limit` | Too many forms sent by this person; wait for `Retry-After` |
+| 422 | `model_refused` | A `.glb` file cannot be shown as a 3D model: it is damaged, loads other files, is compressed or is too large to draw on a phone; the message says which and what to do. A file added with `show` is refused only when it is damaged; otherwise the App offers it as a download and the answer has `model_problem` |
+| 409 | `task_changed` | A task was ticked off from a version that is neither shared nor the latest |
+| 429 | `task_limit` | Too many tasks changed by this person; wait for `Retry-After` |
+| 404 | `version_history_off` | Craft: the workspace has version history turned off (`craft_version_history`), so saved versions cannot be listed, read or restored |
+| 409 | `artifact_data_refreshing` | A document cannot be deleted while a producer run of its collection is running |
 | 409 | `artifact_data_conflict` | A Dashboard document's `ifVersion` is stale |
 | 409 | — | Design: "Design changed; reload and reapply". Craft: "native editor lease changed" or "native document or lease changed; keep the local draft" |
 | 413 | `artifact_history_quota` | Project history or version size limit reached |

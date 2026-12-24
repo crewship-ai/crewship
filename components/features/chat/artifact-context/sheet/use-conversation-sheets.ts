@@ -20,7 +20,8 @@ export function sheetIdsFromRefs(pages: unknown[], openedHere: string[]): string
     const refs = page && typeof page === "object" && Array.isArray((page as { refs?: unknown }).refs) ? (page as { refs: unknown[] }).refs : []
     for (const ref of refs) {
       if (!ref || typeof ref !== "object") continue
-      const { page_id: id, application } = ref as { page_id?: unknown; application?: unknown }
+      const { page_id: id, application, source } = ref as { page_id?: unknown; application?: unknown; source?: unknown }
+      if (source === "created" && application === undefined) continue // an App the agent made
       if (typeof id !== "string" || !id || (application !== undefined && application !== "gridcraft")) continue
       if (!ids.includes(id)) ids.push(id)
     }
@@ -62,6 +63,30 @@ function useConversationRefs(workspaceId: string | null | undefined, chatId: str
 /** The Sheets messages in this conversation carried, as the server lists them for this reader, plus those opened here. */
 export function useConversationSheets(workspaceId: string | null | undefined, chatId: string | null | undefined, openedHere: string[]): string[] {
   return sheetIdsFromRefs(useConversationRefs(workspaceId, chatId), openedHere)
+}
+
+/** One saved item of a conversation that is not a Sheet; without an application it is an App. */
+export type ConversationDocument = { id: string; name: string; application?: string }
+
+/** Everything but Sheets the server lists for a conversation, oldest first and each once. */
+export function documentsFromRefs(pages: unknown[]): ConversationDocument[] {
+  const found = new Map<string, ConversationDocument>()
+  for (const page of pages) {
+    const refs = page && typeof page === "object" && Array.isArray((page as { refs?: unknown }).refs) ? (page as { refs: unknown[] }).refs : []
+    for (const ref of refs) {
+      if (!ref || typeof ref !== "object") continue
+      const { page_id: id, name, application, source } = ref as { page_id?: unknown; name?: unknown; application?: unknown; source?: unknown }
+      if (typeof id !== "string" || !id || application === "gridcraft" || found.has(id)) continue
+      if (typeof application === "string" && application) found.set(id, { id, name: typeof name === "string" ? name : "", application })
+      else if (source === "created") found.set(id, { id, name: typeof name === "string" ? name : "" })
+    }
+  }
+  return [...found.values()]
+}
+
+/** The documents and Apps of this conversation, as the server lists them for this reader. */
+export function useConversationDocuments(workspaceId: string | null | undefined, chatId: string | null | undefined): ConversationDocument[] {
+  return documentsFromRefs(useConversationRefs(workspaceId, chatId))
 }
 
 /**

@@ -45,6 +45,12 @@ type AskFollowuper interface {
 // SetAskFollowup wires the bridge. Without it an answer is only stored, as
 // before: the chat card still sends the follow-up itself.
 func (r *Router) SetAskFollowup(f AskFollowuper) {
+	if r.pages != nil {
+		r.pages.contentFollowup.Store(nil)
+		if next, ok := f.(ContentFollowuper); ok {
+			r.pages.contentFollowup.Store(&next)
+		}
+	}
 	if r.queryHandler == nil {
 		return
 	}

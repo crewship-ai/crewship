@@ -8,7 +8,7 @@ import (
 )
 
 // InteractiveMarkerPath marks a Project whose HTML may run its own scripts in
-// the isolated application runtime. Its data collections stay declared by
+// the isolated application runtime. Any data collections stay declared by
 // dashboard.json, so reads and writes use the existing data authority.
 const InteractiveMarkerPath = "interactive.json"
 
@@ -41,11 +41,15 @@ func ParseInteractiveArtifact(files map[string]VersionFile) ([]string, error) {
 	if err := d.Decode(new(any)); !errors.Is(err, io.EOF) {
 		return nil, ErrVersionInvalid
 	}
+	// An App that keeps no shared data, such as a counter, declares no collection.
 	dashboard, ok := files["dashboard.json"]
-	if !ok || dashboard.MediaType != "application/json" {
+	if !ok {
+		return []string{}, nil
+	}
+	if dashboard.MediaType != "application/json" {
 		return nil, ErrVersionInvalid
 	}
-	return ParseDashboardCollections(dashboard.Content)
+	return parseCollections(dashboard.Content, 0)
 }
 
 // InteractiveViewerFilters reports whether the selected manifest explicitly

@@ -1,18 +1,18 @@
 package main
 
 // Seeding the showcase: the content a demo is opened for rather than read
-// about — native Word and Sheet documents, a Slides deck, a dashboard with
-// data, two interactive artifacts and a Design canvas.
+// about — Apps with data, native Word and Sheet documents, PDF files, CAD
+// drawings, FigCraft designs and presentations.
 //
 // Everything goes through the same REST routes the CLI commands use
 // (`page create --allow-empty` + `craft initialize`, `page artifact create`,
-// `page artifact data batch`, `page design create|apply|snapshot`,
+// `page artifact data batch`, `page artifact files add --upload`,
 // `feature-flag create|enable`), so a refusal here is the refusal a person
 // would get.
 //
 // The phase is fail-soft per item. Each surface sits behind its own server
-// capability (native Craft engines, artifact projects, Slides, interactive
-// artifacts, dashboard data, Design), and a server without one is a normal
+// capability (native Craft engines, artifact projects, data for Apps, file
+// storage), and a server without one is a normal
 // configuration, not a broken seed. Such an item gets one line and is skipped;
 // the rest of the showcase and the rest of the seed carry on. Only a cancelled
 // context stops the phase.
@@ -20,9 +20,9 @@ package main
 // Idempotent by slug, and self-completing. An item whose Page already holds
 // content is left untouched, so a re-seed never overwrites a document somebody
 // has since edited. An item a previous run left INCOMPLETE — a Page whose
-// native initialization was refused, a dashboard whose data was not written, a
-// Design canvas whose layers were refused — is still empty in exactly the part
-// that failed, and the next run fills that part and nothing else.
+// native initialization was refused, an App whose data or files were — is still
+// empty in exactly the part that failed, and the next run fills that part and
+// nothing else.
 
 import (
 	"bytes"
@@ -31,12 +31,19 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
+	"mime/multipart"
 	"net/http"
 	"net/url"
+	"path"
+	"slices"
 	"strings"
+	"time"
 
 	"github.com/crewship-ai/crewship/cmd/crewship/seeddata"
+	"github.com/crewship-ai/crewship/internal/api"
 	"github.com/crewship-ai/crewship/internal/artifacts"
+	"github.com/crewship-ai/crewship/internal/artifacts/appkit"
 	"github.com/crewship-ai/crewship/internal/cli"
 	"github.com/crewship-ai/crewship/internal/craftapps"
 )
@@ -49,12 +56,12 @@ type showcaseStats struct {
 	// or holding content the seed did not write. Incomplete: created, but a
 	// later step was refused; the next run retries that step. Unavailable: the
 	// server cannot hold it right now; nothing was created.
-	Created, Completed, Skipped, Incomplete, Unavailable   int
-	ClosedWord, ClosedGrid, UnavailableFiles, DocsDisabled int
+	Created, Completed, Skipped, Incomplete, Unavailable int
+	ClosedWord, ClosedGrid, UnavailableFiles             int
 }
 
 var showcaseCraftLabel = map[string]string{"wordcraft": "native Word (WordCraft)", "gridcraft": "native Sheet (GridCraft)",
-	"pdfcraft": "PDF (PdfCraft)", "cadcraft": "CAD (CADCraft)", "figcraft": "FigCraft"}
+	"pdfcraft": "PDF (PdfCraft)", "cadcraft": "CAD (CADCraft)", "figcraft": "FigCraft", "deckcraft": "Presentation (DeckCraft)"}
 
 func seedShowcase(ctx context.Context, client *cli.Client, out io.Writer) (showcaseStats, error) {
 	var stats showcaseStats
@@ -67,6 +74,7 @@ func seedShowcase(ctx context.Context, client *cli.Client, out io.Writer) (showc
 	seedShowcaseFlags(client, out)
 
 	available, closed, statusErr := seedShowcaseCraftAvailability(client)
+	var fresh []showcaseMadeCraft
 	for _, item := range seeddata.ShowcaseCrafts {
 		if err := ctx.Err(); err != nil {
 			return stats, err
@@ -88,21 +96,22 @@ func seedShowcase(ctx context.Context, client *cli.Client, out io.Writer) (showc
 			stats.Unavailable++
 			continue
 		}
-		seedShowcaseCount(&stats, out, item.Slug, seedShowcaseCraft(client, out, item))
+		outcome, pageID := seedShowcaseCraft(client, out, item)
+		if outcome == showcaseCreated {
+			fresh = append(fresh, showcaseMadeCraft{item, pageID})
+		}
+		seedShowcaseCount(&stats, out, item.Slug, outcome)
 	}
-	for _, item := range seeddata.ShowcaseArtifacts {
+	for _, item := range seeddata.ShowcaseApps {
 		if err := ctx.Err(); err != nil {
 			return stats, err
 		}
-		seedShowcaseCount(&stats, out, item.Slug, seedShowcaseArtifact(client, out, item))
+		seedShowcaseCount(&stats, out, item.Slug, seedShowcaseApp(ctx, client, out, item))
 	}
-	for _, item := range seeddata.ShowcaseDesigns {
-		if err := ctx.Err(); err != nil {
-			return stats, err
-		}
-		seedShowcaseCount(&stats, out, item.Slug, seedShowcaseDesign(client, out, item))
+	// Last, so that the server had time to calculate the Sheets.
+	if err := seedShowcaseShareCrafts(ctx, client, out, fresh); err != nil {
+		return stats, err
 	}
-	seedShowcaseCount(&stats, out, seeddata.MirrorQakfDoc.Slug, seedShowcaseMirrorQakf(client, out))
 
 	fmt.Fprintf(out, "  showcase: %d created, %d completed, %d already present, %d incomplete (retried next seed), %d unavailable on this server\n",
 		stats.Created, stats.Completed, stats.Skipped, stats.Incomplete, stats.Unavailable)
@@ -117,7 +126,6 @@ const (
 	showcaseExists
 	showcaseIncomplete
 	showcaseUnavailable
-	showcaseDocsDisabled
 )
 
 // seedShowcaseCount prints the success lines; refusals print their own line
@@ -133,9 +141,6 @@ func seedShowcaseCount(stats *showcaseStats, out io.Writer, slug string, o showc
 	case showcaseExists:
 		fmt.Fprintf(out, "  = %s: already exists, left unchanged\n", slug)
 		stats.Skipped++
-	case showcaseDocsDisabled:
-		stats.DocsDisabled++
-		stats.Unavailable++
 	case showcaseIncomplete:
 		stats.Incomplete++
 	default:
@@ -325,15 +330,20 @@ func seedShowcasePost(client *cli.Client, path string, body any) ([]byte, int, e
 	return raw, resp.StatusCode, err
 }
 
-func seedShowcaseCraft(client *cli.Client, out io.Writer, item seeddata.ShowcaseCraftDef) showcaseOutcome {
+// showcaseInitializeWait bounds one initialization. The first document of a
+// kind can wait while a server that has just started prepares its editor. One
+// given up on is finished by the next seed, but then opens for its owner only.
+const showcaseInitializeWait = 3 * time.Minute
+
+func seedShowcaseCraft(client *cli.Client, out io.Writer, item seeddata.ShowcaseCraftDef) (outcome showcaseOutcome, pageID string) {
 	page, err := seedShowcaseLookup(client, out, item.Slug)
 	if err != nil {
-		return showcaseUnavailable
+		return showcaseUnavailable, ""
 	}
 	success := showcaseCreated
 	if page != nil {
 		if !page.emptyShell() {
-			return showcaseExists
+			return showcaseExists, ""
 		}
 		// The shell an earlier run created before initialization was refused.
 		// The server initializes only an empty Page its caller owns, so this
@@ -344,23 +354,27 @@ func seedShowcaseCraft(client *cli.Client, out io.Writer, item seeddata.Showcase
 			"slug": item.Slug, "name": item.Name, "panels": []any{}, "allow_empty": true,
 		})
 		if status == http.StatusConflict {
-			return showcaseExists
+			return showcaseExists, ""
 		}
 		if err != nil {
 			fmt.Fprintf(out, "  = %s: skipped (page create: %v)\n", item.Slug, err)
-			return showcaseUnavailable
+			return showcaseUnavailable, ""
 		}
 	}
-	raw, _, err := seedShowcasePost(client, "/api/v1/pages/"+pagePathEscape(item.Slug)+"/craft/initialize", struct {
+	raw, _, err := seedShowcasePost(client.WithTimeout(showcaseInitializeWait), "/api/v1/pages/"+pagePathEscape(item.Slug)+"/craft/initialize", struct {
 		Application string `json:"application_id" yaml:"application_id"`
 		Bytes       []byte `json:"bytes" yaml:"bytes"`
 	}{item.Application, seeddata.ShowcaseFile(item.File)})
 	if err != nil {
 		fmt.Fprintf(out, "  ! %s: incomplete (%s refused initialization: %v); the empty Page is kept and the next seed initializes it\n", item.Slug, showcaseCraftLabel[item.Application], err)
-		return showcaseIncomplete
+		return showcaseIncomplete, ""
 	}
-	seedShowcaseReleaseLease(client, out, item.Slug, raw)
-	return success
+	seedShowcaseReleaseLease(client, out, item, raw)
+	var made struct {
+		Page string `json:"page_id" yaml:"page_id"`
+	}
+	_ = json.Unmarshal(raw, &made) // without it the document is not shared
+	return success, made.Page
 }
 
 // seedShowcaseReleaseLease closes what initialization opened. The initialize
@@ -368,7 +382,8 @@ func seedShowcaseCraft(client *cli.Client, out io.Writer, item seeddata.Showcase
 // to expire, but a seed that did the same would make the first person to open
 // the document wait for, or take over, a lease nobody is using. The token is
 // used for this one request and never printed.
-func seedShowcaseReleaseLease(client *cli.Client, out io.Writer, slug string, raw []byte) {
+func seedShowcaseReleaseLease(client *cli.Client, out io.Writer, item seeddata.ShowcaseCraftDef, raw []byte) {
+	slug := item.Slug
 	var admission struct {
 		Token      string `json:"session_token" yaml:"session_token"`
 		Generation string `json:"generation" yaml:"generation"`
@@ -383,125 +398,201 @@ func seedShowcaseReleaseLease(client *cli.Client, out io.Writer, slug string, ra
 	httpClient := *scoped.HTTPClient
 	httpClient.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	scoped.HTTPClient = &httpClient
-	if _, _, err := seedShowcasePost(scoped, "/api/v1/pages/"+pagePathEscape(slug)+"/craft/lease/release",
-		map[string]string{"generation": admission.Generation}); err != nil {
+	_, status, err := seedShowcasePost(scoped, "/api/v1/pages/"+pagePathEscape(slug)+"/craft/lease/release",
+		map[string]string{"generation": admission.Generation})
+	refused := (*seedPageAPIError)(nil)
+	if status == http.StatusConflict && item.Application == "gridcraft" && errors.As(err, &refused) && refused.Message == api.CraftLeaseChanged {
+		// The server took the lease back itself to calculate the workbook.
+		return
+	}
+	if err != nil {
 		fmt.Fprintf(out, "  ! %s: initialized, but releasing the edit lease failed (%v); it expires on its own\n", slug, err)
 	}
 }
 
-func seedShowcaseArtifact(client *cli.Client, out io.Writer, item seeddata.ShowcaseArtifactDef) showcaseOutcome {
+// showcaseAppState is the part of GET /api/v1/pages/{slug}/artifact that says
+// how far an earlier run got.
+type showcaseAppState struct {
+	LatestVersion int64             `json:"latest_version" yaml:"latest_version"`
+	CanWrite      bool              `json:"can_write" yaml:"can_write"`
+	AttachedFiles []json.RawMessage `json:"attached_files" yaml:"attached_files"`
+	Manifest      struct {
+		Files []struct {
+			Path    string `json:"path" yaml:"path"`
+			Content string `json:"content" yaml:"content"`
+		} `json:"files" yaml:"files"`
+	} `json:"manifest" yaml:"manifest"`
+}
+
+// isSample reports whether an App still has exactly the sources of the sample.
+// Another one at the same address is somebody's own.
+func (s showcaseAppState) isSample(app seeddata.ShowcaseApp) bool {
+	for _, file := range s.Manifest.Files {
+		if source, ok := app.Sources[file.Path]; !ok || string(source) != file.Content {
+			return false
+		}
+	}
+	return len(s.Manifest.Files) == len(app.Sources)
+}
+
+// seedShowcaseApp creates an App, writes its rows and attaches its files. Rows
+// are written for the latest version, and attaching makes a new one, so the
+// files come last: an App with files is complete.
+func seedShowcaseApp(ctx context.Context, client *cli.Client, out io.Writer, item seeddata.ShowcaseAppDef) showcaseOutcome {
 	page, err := seedShowcaseLookup(client, out, item.Slug)
 	if err != nil {
 		return showcaseUnavailable
 	}
-	if page != nil {
-		// Only the data half can be missing from an artifact that exists: the
-		// manifest is saved atomically with the Page. A collection that is
-		// still empty at code version 1 is exactly what a refused batch leaves.
-		if len(item.Data) == 0 || !page.HasArtifactProject {
-			return showcaseExists
-		}
-		wrote, failed := seedShowcaseArtifactData(client, out, item, true)
-		switch {
-		case failed:
-			return showcaseIncomplete
-		case wrote:
-			return showcaseCompleted
-		}
-		return showcaseExists
-	}
-	var body map[string]json.RawMessage
-	if err := json.Unmarshal(seeddata.ShowcaseFile(item.File), &body); err != nil {
-		fmt.Fprintf(out, "  = %s: skipped (manifest: %v)\n", item.Slug, err)
-		return showcaseUnavailable
-	}
-	body["slug"], _ = json.Marshal(item.Slug)
-	body["name"], _ = json.Marshal(item.Name)
-	_, status, err := seedShowcasePost(client, "/api/v1/pages/artifacts", body)
-	if status == http.StatusConflict {
-		return showcaseExists
-	}
-	if err != nil {
-		fmt.Fprintf(out, "  = %s: skipped (%s artifacts unavailable: %v)\n", item.Slug, item.Kind, err)
-		return showcaseUnavailable
-	}
-	if _, failed := seedShowcaseArtifactData(client, out, item, false); failed {
-		return showcaseIncomplete
-	}
-	return showcaseCreated
-}
-
-// seedShowcaseArtifactData writes each declared batch. With onlyIfEmpty it
-// first reads the collection and leaves one that holds any document alone.
-func seedShowcaseArtifactData(client *cli.Client, out io.Writer, item seeddata.ShowcaseArtifactDef, onlyIfEmpty bool) (wrote, failed bool) {
-	for _, data := range item.Data {
-		path := "/api/v1/pages/" + pagePathEscape(item.Slug) + "/artifact/data/" + pagePathEscape(data.Collection)
-		batch, err := artifacts.DecodeDataBatch(seeddata.ShowcaseFile(data.File))
-		if err == nil && onlyIfEmpty {
-			var raw []byte
-			if raw, err = seedShowcaseGet(client, fmt.Sprintf("%s?version=%d", path, batch.BaseVersion)); err == nil {
-				var current struct {
-					Documents []json.RawMessage `json:"documents" yaml:"documents"`
-				}
-				if err = json.Unmarshal(raw, &current); err == nil && len(current.Documents) > 0 {
-					continue
-				}
-			}
-		}
-		if err == nil {
-			var raw []byte
-			if raw, err = artifacts.MarshalDataJSON(batch); err == nil {
-				_, _, err = seedShowcasePost(client, path, bytes.NewReader(raw))
-			}
-		}
-		if err != nil {
-			fmt.Fprintf(out, "  ! %s: incomplete (data %s not written: %v); the next seed writes it\n", item.Slug, data.Collection, err)
-			failed = true
-			continue
-		}
-		wrote = true
-	}
-	return wrote, failed
-}
-
-func seedShowcaseDesign(client *cli.Client, out io.Writer, item seeddata.ShowcaseDesignDef) showcaseOutcome {
-	page, err := seedShowcaseLookup(client, out, item.Slug)
-	if err != nil {
-		return showcaseUnavailable
-	}
-	base := "/api/v1/pages/" + pagePathEscape(item.Slug) + "/design"
+	base, app := "/api/v1/pages/"+pagePathEscape(item.Slug), item.Files()
 	success := showcaseCreated
 	if page != nil {
-		// A canvas with no layers that the seeding account may edit is the one
-		// an earlier run created before its layers were refused. Any layer at
-		// all is somebody's content.
-		raw, err := seedShowcaseGet(client, base)
-		var view struct {
-			CanEdit bool              `json:"can_edit" yaml:"can_edit"`
-			Nodes   []json.RawMessage `json:"nodes" yaml:"nodes"`
+		if !page.HasArtifactProject {
+			return showcaseExists
 		}
-		if err != nil || json.Unmarshal(raw, &view) != nil || !view.CanEdit || len(view.Nodes) > 0 {
+		var state showcaseAppState
+		raw, err := seedShowcaseGet(client, base+"/artifact")
+		if err != nil || json.Unmarshal(raw, &state) != nil || !state.CanWrite || state.LatestVersion != 1 ||
+			len(state.AttachedFiles) > 0 || len(app.Attached) == 0 && seedShowcaseHasRows(client, base, app) {
+			return showcaseExists
+		}
+		if !state.isSample(app) {
+			fmt.Fprintf(out, "  = %s: left as it is (another App has this address)\n", item.Slug)
 			return showcaseExists
 		}
 		success = showcaseCompleted
 	} else {
-		_, status, err := seedShowcasePost(client, "/api/v1/pages/design", map[string]any{"slug": item.Slug, "name": item.Name})
+		files := []map[string]string{}
+		for _, name := range slices.Sorted(maps.Keys(app.Sources)) {
+			files = append(files, map[string]string{"path": name, "content": string(app.Sources[name]), "media_type": "application/json"})
+		}
+		_, status, err := seedShowcasePost(client, "/api/v1/pages/artifacts", map[string]any{
+			"slug": item.Slug, "name": item.Name, "entrypoint": "app.json", "files": files, "message": "Demo content",
+		})
 		if status == http.StatusConflict {
 			return showcaseExists
 		}
 		if err != nil {
-			fmt.Fprintf(out, "  = %s: skipped (Design unavailable: %v)\n", item.Slug, err)
+			fmt.Fprintf(out, "  = %s: skipped (Apps unavailable: %v)\n", item.Slug, err)
 			return showcaseUnavailable
 		}
 	}
-	if _, _, err := seedShowcasePost(client, base+"/operations", bytes.NewReader(seeddata.ShowcaseFile(item.File))); err != nil {
-		fmt.Fprintf(out, "  ! %s: incomplete (canvas created, layers refused: %v); the next seed applies them\n", item.Slug, err)
+	// An App that was there before may be somebody's own copy of the sample, so
+	// only one that this run created is opened to the workspace.
+	share := func(version int) {
+		if page == nil {
+			seedShowcaseShare(client, out, item.Slug, base, version)
+		} else {
+			fmt.Fprintf(out, "  = %s: finished; its sharing was not changed\n", item.Slug)
+		}
+	}
+	now := time.Now()
+	for _, collection := range slices.Sorted(maps.Keys(app.Rows)) {
+		if err := seedShowcaseRows(client, base, collection, appkit.MoveSampleDates(app.Rows[collection], now)); err != nil {
+			fmt.Fprintf(out, "  ! %s: incomplete (data %s not written: %v); the next seed writes it\n", item.Slug, collection, err)
+			return showcaseIncomplete
+		}
+	}
+	if len(app.Attached) == 0 {
+		share(1)
+		return success
+	}
+	if err := seedShowcaseAttach(ctx, client, base, app.Attached); err != nil {
+		fmt.Fprintf(out, "  ! %s: incomplete (files not attached: %v); the next seed attaches them\n", item.Slug, err)
 		return showcaseIncomplete
 	}
-	if _, _, err := seedShowcasePost(client, base+"/snapshots", map[string]any{"message": ""}); err != nil {
-		// The live canvas is the content; a missing retained version only
-		// means the history starts at the next save.
-		fmt.Fprintf(out, "  ! %s: canvas filled, but its first retained version was refused (%v)\n", item.Slug, err)
-	}
+	share(2)
 	return success
+}
+
+// seedShowcaseShare lets the whole workspace read an App this run created. A
+// refusal of either step leaves the App private to its owner and fails nothing:
+// a shared version alone opens it to nobody.
+func seedShowcaseShare(client *cli.Client, out io.Writer, slug, base string, version int) {
+	_, _, err := seedShowcasePost(client, base+"/artifact/share", map[string]int{"base_version": version, "version": version})
+	if err == nil {
+		err = teamSeedJSON(client, "PUT", base+"/grants", pageGrantWriteBody{SubjectType: "workspace", Level: "read"}, nil)
+	}
+	if err != nil {
+		fmt.Fprintf(out, "  ! %s: created, but not shared with the workspace (%v); its owner can share it\n", slug, err)
+	}
+}
+
+// seedShowcaseHasRows reports whether every collection of an App holds rows. An
+// unanswered question counts as yes: what cannot be read is left alone.
+func seedShowcaseHasRows(client *cli.Client, base string, app seeddata.ShowcaseApp) bool {
+	for collection := range app.Rows {
+		if n, err := seedShowcaseRowCount(client, base, collection); err == nil && n == 0 {
+			return false
+		}
+	}
+	return true
+}
+
+func seedShowcaseRowCount(client *cli.Client, base, collection string) (int, error) {
+	raw, err := seedShowcaseGet(client, base+"/artifact/data/"+pagePathEscape(collection)+"?version=1")
+	if err != nil {
+		return 0, err
+	}
+	var current struct {
+		Documents []json.RawMessage `json:"documents" yaml:"documents"`
+	}
+	err = json.Unmarshal(raw, &current)
+	return len(current.Documents), err
+}
+
+// seedShowcaseRows writes the rows of one collection, unless it holds any.
+func seedShowcaseRows(client *cli.Client, base, collection string, rows []byte) error {
+	batch, err := artifacts.DecodeDataBatch(rows)
+	if err != nil {
+		return err
+	}
+	if n, err := seedShowcaseRowCount(client, base, collection); err != nil || n > 0 {
+		return err
+	}
+	raw, err := artifacts.MarshalDataJSON(batch)
+	if err != nil {
+		return err
+	}
+	_, _, err = seedShowcasePost(client, base+"/artifact/data/"+pagePathEscape(collection), bytes.NewReader(raw))
+	return err
+}
+
+// seedShowcaseAttach uploads the files as one new version, the way a person
+// attaches files from their own computer.
+func seedShowcaseAttach(ctx context.Context, client *cli.Client, base string, files map[string][]byte) error {
+	names := slices.Sorted(maps.Keys(files))
+	add := make([]map[string]string, 0, len(names))
+	for _, name := range names {
+		add = append(add, map[string]string{"path": name})
+	}
+	change, err := json.Marshal(map[string]any{"base_version": 1, "add": add, "message": "Demo files"})
+	if err != nil {
+		return err
+	}
+	var form bytes.Buffer
+	mw := multipart.NewWriter(&form)
+	if err := mw.WriteField("change", string(change)); err != nil {
+		return err
+	}
+	for _, name := range names {
+		part, err := mw.CreateFormFile("file", path.Base(name))
+		if err != nil {
+			return err
+		}
+		if _, err := part.Write(files[name]); err != nil {
+			return err
+		}
+	}
+	if err := mw.Close(); err != nil {
+		return err
+	}
+	resp, err := postMultipart(ctx, client, base+"/artifact/files", mw.FormDataContentType(), &form)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode >= 300 {
+		return seedPageError(resp)
+	}
+	return nil
 }

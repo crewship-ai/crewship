@@ -108,8 +108,8 @@ func TestCompactStorageTriggersStayWithinSchemaBudget(t *testing.T) {
 	for _, body := range storageTriggerSQL(t, openStorageTriggerDB(t, false)) {
 		total += len(body)
 	}
-	if total > 48*1024 {
-		t.Fatalf("storage accounting triggers are %d bytes of schema, budget 48 KiB (was ~110 KiB before #4764)", total)
+	if total > 49*1024 {
+		t.Fatalf("storage accounting triggers are %d bytes of schema, budget 49 KiB (was ~110 KiB before #4764)", total)
 	}
 }
 

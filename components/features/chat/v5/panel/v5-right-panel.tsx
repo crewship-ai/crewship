@@ -1,8 +1,12 @@
 "use client"
 
 import { FileWorkspace } from "../../files/file-workspace"
+import { useSheetPanel } from "../../artifact-context/sheet/sheet-panel-context"
+import { isWorkbookName } from "../../artifact-context/sheet/workbook-file"
 import { ChatAttachmentOpen } from "@/components/features/crew-files/chat-attachment-open"
+import { opensAsChatDocument } from "@/lib/crew-files/chat-document"
 import type { ChatAttachment } from "@/lib/crew-files/origins"
+import dynamic from "next/dynamic"
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from "react"
 import { Activity, Brain, Folder, LayoutGrid, X, type LucideIcon } from "lucide-react"
 
@@ -22,6 +26,8 @@ import { V5_PANEL_TABS, V5_PANEL_TAB_LABELS, type V5PanelDocument, type V5PanelF
 import { useV5PanelLayout, type V5PanelLayout } from "./use-panel-layout"
 import { clampV5PanelWidth, nextV5Preset, v5PanelMax, v5PanelWidthKey, V5_PANEL_CLOSE_BELOW, V5_PANEL_DEFAULT, V5_PANEL_MIN, V5_PANEL_STEP } from "./width"
 
+const WorkbookOpener = dynamic(() => import("@/components/features/crew-files/open-in-craft").then(module => module.WorkbookOpener))
+const ChatDocumentOpener = dynamic(() => import("@/components/features/crew-files/open-in-craft").then(module => module.ChatDocumentOpener))
 const ICONS: Record<V5PanelTab, LucideIcon> = { artifacts: LayoutGrid, work: Activity, memory: Brain, files: Folder }
 export const V5_PANEL_ID = "v5-right-panel"
 /** Tabs that show an open document instead of their list (as in the prototype: Work and Memory never cover it). */
@@ -49,6 +55,7 @@ function useV5PanelWidth(): [number, (width: number) => void] {
 function V5RightPanelBody({ sessionId, agentId, agentName, crewName, open, onOpenChange, activeTab, onTabChange, openDocument, onCloseDocument, onAddFileToMessage, runActive,
   workspaceId, viewerId, workHeader, workTakeover, artifactDrafts, artifactAudienceConfirmed }: V5RightPanelProps) {
   const layout = useV5PanelLayout()
+  const sheetPanel = useSheetPanel()
   const [savedWidth, saveWidth] = useV5PanelWidth()
   const asideRef = useRef<HTMLElement>(null)
   const closeRef = useRef<HTMLButtonElement>(null)
@@ -76,7 +83,12 @@ function V5RightPanelBody({ sessionId, agentId, agentName, crewName, open, onOpe
     title: file.name,
     opener: filePreview?.opener,
     content: <FileWorkspace file={{ path: file.path, name: file.name, scope: { kind: "crew", crewId: file.crewId } }}
-      agentId={agentId} workspaceId={workspaceId} readOnly={!file.canEdit} canEdit={file.canEdit} subtitle={file.where} onClose={closeFile} />,
+      agentId={agentId} workspaceId={workspaceId} readOnly={!file.canEdit} canEdit={file.canEdit} subtitle={file.where} onClose={closeFile}
+      viewer={isWorkbookName(file.name) ? (download, preview) => <WorkbookOpener key={download} workspaceId={workspaceId} chatId={sheetPanel?.chatId ?? undefined}
+        download={download} name={file.name} onOpen={sheetPanel ? pageId => { closeFile(); sheetPanel.open(pageId) } : undefined} fallback={preview} />
+        : opensAsChatDocument(file.name) ? (download, preview) => <ChatDocumentOpener key={download} workspaceId={workspaceId} agentId={agentId} chatId={sessionId ?? undefined}
+          download={download} name={file.name} fallback={preview} onAttached={att => { setAttPreview({ att, crewId: file.crewId, opener: filePreview.opener }); closeFile() }} />
+        : undefined} />,
   } : openDocument ?? null
   const docShown = Boolean(doc && doc.visible !== false && DOCUMENT_TABS.includes(activeTab))
   const docOnScreen = open && docShown

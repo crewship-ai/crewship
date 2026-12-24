@@ -196,6 +196,7 @@ func TestDashboardDataRunOfNonOwnerEditorRefused(t *testing.T) {
 	t.Setenv("CREWSHIP_ARTIFACT_PROJECTS_ENABLED", "true")
 	t.Setenv("CREWSHIP_ARTIFACT_DASHBOARD_DATA_ENABLED", "true")
 	f := artifactProjectOriginalRunFixture(t)
+	agentModesDefaultOff(t, f.rig.db)
 	f.admit(t)
 	f.pages.artifactMasterToken = "synthetic-dashboard-editor-run-master"
 	humanToken := mintTokenFor(t, f.rig.db, f.a.HumanUserID, "dashboard-editor-run")

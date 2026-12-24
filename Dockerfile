@@ -151,7 +151,7 @@ COPY --from=frontend /app/out ./web/out
 # copied into this stage, so the check is inlined rather than calling
 # scripts/embed-web-out.sh; _next/ is what a Next.js export always emits and
 # a placeholder or hand-rolled stub never does.
-RUN test -f ./web/out/index.html && test -d ./web/out/_next \
+RUN test -f ./web/out/index.html && test -d ./web/out/_next && test -f ./web/out/c/index.html \
     || (echo "ERROR: web/out/ has no Next.js static export — refusing to build an image with no web UI" >&2; exit 1)
 ARG VERSION=dev
 ARG COMMIT=none

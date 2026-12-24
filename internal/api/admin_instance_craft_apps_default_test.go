@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -187,5 +188,33 @@ func TestStartCraftInstallsNeedsAutoInstall(t *testing.T) {
 	time.Sleep(50 * time.Millisecond)
 	if n := installs.count(craftapps.Word) + installs.count(craftapps.Sheet); n != 0 || h.component(craftapps.Word).Reason != craftapps.ReasonNotInstalled {
 		t.Fatalf("installed without AutoInstall: %d attempts", n)
+	}
+}
+
+// Documents that cannot open without their package come first.
+func TestStartCraftInstallsStartsWithDocumentsThatCannotOpen(t *testing.T) {
+	order := craftInstallOrder()
+	if want := []string{craftapps.Sheet, craftapps.CAD, craftapps.Fig, craftapps.Word, craftapps.PDF}; !slices.Equal(order[:len(want)], want) {
+		t.Fatalf("order = %v", order)
+	}
+	sorted, all := slices.Sorted(slices.Values(order)), slices.Sorted(slices.Values(craftapps.Applications))
+	if !slices.Equal(sorted, all) {
+		t.Fatalf("order %v is not every application once: %v", sorted, all)
+	}
+
+	var installs recordedInstalls
+	install := func(_ context.Context, app string, _ io.Reader) (CraftNativeDocumentProfile, craftapps.Component, error) {
+		installs.add(app)
+		return CraftNativeDocumentProfile{}, craftapps.Component{}, errors.New("offline")
+	}
+	policy := &craftapps.Policy{DefaultOn: map[string]bool{craftapps.Word: true, craftapps.Sheet: true}}
+	router, h := craftAutoInstallRouter(t, policy, true, install)
+	craftInstallRetryFirst = time.Hour // one round
+	router.StartCraftInstalls()
+	waitCraft(t, "both attempts", func() bool { return h.component(craftapps.Word).Reason == craftapps.ReasonInstallFailed })
+	installs.mu.Lock()
+	defer installs.mu.Unlock()
+	if !slices.Equal(installs.calls, []string{craftapps.Sheet, craftapps.Word}) {
+		t.Fatalf("installed in the order %v", installs.calls)
 	}
 }

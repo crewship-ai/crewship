@@ -32,6 +32,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -257,6 +258,15 @@ type credDeliveryGate struct {
 	// env (peerQueryConsumer).
 	peerQuery bool
 	refused   []credDeliveryRefusal
+	// notices are what the user should see in the run's activity.
+	notices []string
+}
+
+// note adds a notice once. A nil gate has no run to tell.
+func (g *credDeliveryGate) note(text string) {
+	if g != nil && !slices.Contains(g.notices, text) {
+		g.notices = append(g.notices, text)
+	}
 }
 
 // agentRunShape is what decides whether a run's CLI reads an LLM key from its

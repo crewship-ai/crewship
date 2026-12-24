@@ -1,4 +1,5 @@
 import DOMPurify from "dompurify"
+import { isAppKit } from "@/lib/pages/app-kit/check"
 import { markVersionFiles, projectPath, VERSION_FILES_BRIDGE, type VersionFile } from "@/lib/pages/version-files"
 import type { ArtifactFile, ArtifactManifest } from "../projects/types"
 
@@ -70,8 +71,9 @@ const ANCHOR = /^#(?:[A-Za-z0-9_\u0080-\uFFFF-]|\\[0-9a-fA-F]{1,6} ?|\\[^0-9a-fA
 /** The server accepts only a single `#id` anchor. */
 export function isValidAnchorSelector(selector: string): boolean { return ANCHOR.test(selector) }
 
-/** HTML files of a manifest, entrypoint first, the rest in manifest order. */
+/** HTML files of a manifest, entrypoint first, the rest in manifest order. An App made of blocks has none, whatever lies beside its app.json. */
 export function screensOf(manifest: Pick<ArtifactManifest, "entrypoint" | "files">): string[] {
+  if (isAppKit(manifest)) return []
   const html = manifest.files.map(file => file.path).filter(path => /\.html?$/i.test(path))
   return html.includes(manifest.entrypoint) ? [manifest.entrypoint, ...html.filter(path => path !== manifest.entrypoint)] : html
 }

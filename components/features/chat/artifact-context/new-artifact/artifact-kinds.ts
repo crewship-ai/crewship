@@ -1,4 +1,5 @@
-import { AppWindow, DraftingCompass, FileText, FileType, Frame, NotebookText, Presentation, Shapes, Sheet, type LucideIcon } from "lucide-react"
+import { AppWindow, DraftingCompass, FileText, FileType, Frame, NotebookText, Presentation, Projector, Shapes, Sheet, type LucideIcon } from "lucide-react"
+import type { CraftApplicationId, CraftFileApp } from "@/hooks/use-documents-availability"
 import type { PageView } from "@/hooks/use-pages"
 import { ACCENT, type Accent, type AccentName } from "@/lib/concept-accents"
 
@@ -7,7 +8,7 @@ import { ACCENT, type Accent, type AccentName } from "@/lib/concept-accents"
  * the chat "+" menu all read it, so a new kind is one entry here and no UI
  * change. Keys match the library's kinds and the server's `artifact_kind`.
  */
-export type ArtifactKindKey = "project" | "dashboard" | "page" | "docs" | "word" | "sheet" | "slides" | "design" | "pdf" | "cad" | "fig"
+export type ArtifactKindKey = "project" | "dashboard" | "page" | "docs" | "word" | "sheet" | "slides" | "design" | "pdf" | "cad" | "fig" | "presentation"
 
 /** Web kinds render as screens or panels; document kinds are files with an editor. */
 export type ArtifactFamily = "web" | "document"
@@ -40,10 +41,12 @@ export interface ArtifactCapabilities {
   words?: boolean
   /** GridCraft workbook creation is switched on for the workspace. */
   sheets: boolean
-  /** The instance administrator's mode for Word and Sheet ("open", "draining", "closed"), when the server reports it. */
-  craftModes?: Partial<Record<"wordcraft" | "gridcraft", "open" | "draining" | "closed">>
-  /** File applications a new file can be created in (`craft_files`): PDF, CAD and FigCraft each need their own package. */
-  craftFiles?: Partial<Record<"pdfcraft" | "cadcraft" | "figcraft", boolean>>
+  /** The instance administrator's mode for each Craft application ("open", "draining", "closed"), when the server reports it. */
+  craftModes?: Partial<Record<CraftApplicationId, "open" | "draining" | "closed">>
+  /** File applications a new file can be created in (`craft_files`): PDF, CAD, FigCraft and Presentation each need their own package. */
+  craftFiles?: Partial<Record<CraftFileApp, boolean>>
+  /** Where each running application's editor code is (`editor_code`), for downloading it ahead. */
+  editorCode?: Partial<Record<CraftApplicationId, string>>
   /** The caller may create Pages at all (role or page.create). Every kind needs it, agent-made ones too. */
   pages: boolean
 }
@@ -71,14 +74,18 @@ export interface ArtifactKindEntry {
   uploadExtensions: string[]
   /** Templates that need the live data switch (`dashboards`), offered after the others. */
   dataTemplates?: string[]
+  /** Templates the server fills in by itself, by the name shown; they need live data too. */
+  serverTemplates?: Record<string, string>
   /** An agent can write v1 from a chat prompt ("Describe it"). */
   drafted: boolean
   /** Starters for the chat "+" menu; the person edits them before sending. */
   starterPrompts: string[]
-  /** The Craft application that opens a file kind (pdfcraft, cadcraft, figcraft); the Page is stored as a file. */
+  /** The Craft application that opens a file kind (pdfcraft, cadcraft, figcraft, deckcraft); the Page is stored as a file. */
   craftApp?: string
   /** A small example file the person can start from instead of uploading one. */
   sample?: { path: string; name: string }
+  /** An empty file of this kind, offered first: a new document without a file of one's own. */
+  blank?: { path: string; name: string }
   /** Existing ones open; new ones are neither offered nor announced. */
   parked?: boolean
   /** Creatable now. False for a planned kind whatever the capabilities say. */
@@ -91,6 +98,7 @@ export const ARTIFACT_KINDS: readonly ArtifactKindEntry[] = [
     description: "A dashboard with live data, a site or a tool", viewer: "Screens · Data · Compare", make: "agent",
     placeholder: "Pricing site", templates: ["Pricing site", "Sign-up flow", "Landing page", "Status page"], uploadExtensions: [],
     dataTemplates: ["Sales pipeline", "Support SLA", "Cash flow", "Release health"],
+    serverTemplates: { "Garden project": "garden" },
     starterPrompts: ["A three-screen pricing site: plans, compare, FAQ", "A sign-up flow with a confirmation screen"],
     // Only an agent makes a project, through the explicit project-creation intent;
     // the server admits it only for a person who may create Pages (#4534).
@@ -147,7 +155,7 @@ export const ARTIFACT_KINDS: readonly ArtifactKindEntry[] = [
     starterPrompts: ["Add a Cart screen and unify the colors on this Design"],
     parked: true, live: () => false,
   },
-  // PDF, CAD and FigCraft are each their own kind, offered only where their package is installed and allowed.
+  // PDF, CAD, FigCraft and Presentation are each their own kind, offered only where their package is installed and allowed.
   {
     key: "pdf", drafted: false, family: "document", accent: "red", label: "PDF", newLabel: "PDF document", plural: "PDFs", icon: FileType,
     description: "Fill, annotate and sign a PDF in PdfCraft", viewer: "PdfCraft", make: "upload", craftApp: "pdfcraft",
@@ -169,6 +177,13 @@ export const ARTIFACT_KINDS: readonly ArtifactKindEntry[] = [
     sample: { path: "/craft-samples/glass-and-vectors.figcraft", name: "glass-and-vectors.figcraft" },
     live: caps => caps.pages && caps.craftFiles?.figcraft === true,
   },
+  {
+    key: "presentation", drafted: false, family: "document", accent: "amber", label: "Presentation", plural: "Presentations", icon: Projector,
+    description: "Make or edit a PowerPoint file in DeckCraft", viewer: "DeckCraft", make: "upload", craftApp: "deckcraft",
+    placeholder: "Quarterly review", templates: [], uploadExtensions: [".pptx"], starterPrompts: [],
+    blank: { path: "/craft-samples/blank.pptx", name: "blank.pptx" },
+    live: caps => caps.pages && caps.craftFiles?.deckcraft === true,
+  },
 ]
 
 const BY_KEY = new Map(ARTIFACT_KINDS.map(k => [k.key, k]))
@@ -185,7 +200,7 @@ export function creatableKinds(caps: ArtifactCapabilities): ArtifactKindEntry[] 
   const live = ARTIFACT_KINDS.filter(k => k.live(caps))
   const app = live.some(k => k.key === "project")
   return live.filter(k => !(app && k.key === "page"))
-    .map(k => k.dataTemplates && caps.dashboards ? { ...k, templates: [...k.templates, ...k.dataTemplates] } : k)
+    .map(k => k.dataTemplates && caps.dashboards ? { ...k, templates: [...k.templates, ...k.dataTemplates, ...Object.keys(k.serverTemplates ?? {})] } : k)
 }
 
 /** Listed in a "Coming" line rather than offered. */
@@ -195,9 +210,11 @@ export function comingKinds(caps: ArtifactCapabilities): ArtifactKindEntry[] {
   return ARTIFACT_KINDS.filter((k, at) => !k.live(caps) && !k.craftApp && !k.parked && !offered.has(k.label) && ARTIFACT_KINDS.findIndex(o => o.label === k.label) === at)
 }
 
+const FILE_KIND: Record<string, ArtifactKindKey> = { cadcraft: "cad", figcraft: "fig", deckcraft: "presentation" }
+
 /** The kind of an existing Page: the version head first, then the storage it reports; a plain Page is a Page. */
 export function artifactKindOfPage(page: PageView): ArtifactKindKey {
-  if (page.artifactKind === "file") return page.nativeCraftApplication === "cadcraft" ? "cad" : page.nativeCraftApplication === "figcraft" ? "fig" : "pdf"
+  if (page.artifactKind === "file") return FILE_KIND[page.nativeCraftApplication ?? ""] ?? "pdf"
   if (page.artifactKind) return page.artifactKind
   if (page.hasWorkbook) return "sheet"
   if (page.hasSlides) return "slides"

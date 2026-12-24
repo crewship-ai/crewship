@@ -247,6 +247,7 @@ func remainingCrewAgentSchemaCatalogV1() (map[string]DomainSchema, map[string]an
 	add("DELETE", "/api/v1/agents/{agentId}", "RemainingAgentDeletedV1", agentDeleted)
 	add("POST", "/api/v1/agents/{agentId}/webhook-secret/rotate", "RemainingAgentWebhookSecretV1", object(map[string]any{"webhook_secret": str(), "rotated_at": str(), "previous_secret_expires_at": str()}))
 	addNoContent("DELETE", "/api/v1/agents/{agentId}/webhook-secret/previous")
+	addNoContent("POST", "/api/v1/agents/{agentId}/webhook-secret/confirm")
 	addAction("DELETE", "/api/v1/agents/{agentId}/persona", "RemainingAgentPersonaDeletedV1")
 	add("PUT", "/api/v1/agents/{agentId}/persona", "RemainingAgentPersonaUpdatedV1", ref("RemainingAgentPersonaV1"))
 	add("POST", "/api/v1/agents/{agentId}/persona/suggest", "RemainingAgentPersonaSuggestionV1", object(map[string]any{"content": str(), "rationale": str()}))

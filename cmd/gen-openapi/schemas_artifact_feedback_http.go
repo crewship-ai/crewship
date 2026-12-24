@@ -14,6 +14,22 @@ func artifactProjectFeedbackSchemaCatalog() map[string]DomainSchema {
 	add("GET", "/comments", "ArtifactProjectSnapshot", "", "200")
 	add("POST", "/restore", "ArtifactProjectMutationResponse", "ArtifactProjectVersionRequest", "200")
 	add("POST", "/share", "ArtifactProjectShareResponse", "ArtifactProjectVersionRequest", "200")
+	add("GET", "/address", "ArtifactAddress", "", "200")
+	add("PUT", "/address", "ArtifactAddress", "ArtifactAddressRequest", "200")
+	put := routes["PUT /api/v1/pages/{slug}/artifact/address"]
+	put.ErrorStatuses = []string{"400", "401", "403", "404", "409", "413", "429", "500", "503"}
+	routes["PUT /api/v1/pages/{slug}/artifact/address"] = put
+	add("DELETE", "/address", "ArtifactAddress", "", "200")
+	routes["GET /api/v1/artifact-addresses/{name}"] = DomainSchema{NoRequest: true, Response: ref("ArtifactAddressTarget"), SuccessStatuses: []string{"200"}, ErrorStatuses: []string{"401", "404", "500"}}
+	add("GET", "/content-access", "ArtifactContentAccess", "", "200")
+	add("PUT", "/content-access", "ArtifactContentAccess", "ArtifactContentAccessRequest", "200")
+	add("DELETE", "/content-access", "ArtifactContentAccess", "", "200")
+	remove := routes["DELETE /api/v1/pages/{slug}/artifact/content-access"]
+	remove.Parameters = []map[string]any{{"name": "agent_id", "in": "query", "required": true, "schema": map[string]any{"type": "string"}, "description": "The agent whose permission ends."}}
+	routes["DELETE /api/v1/pages/{slug}/artifact/content-access"] = remove
+	const card = "/api/v1/agents/{agentId}/chats/{chatId}/content-requests/{requestId}"
+	routes["GET "+card] = DomainSchema{NoRequest: true, Response: ref("ArtifactContentRequest"), SuccessStatuses: []string{"200"}, ErrorStatuses: []string{"401", "403", "404", "500"}}
+	routes["POST "+card] = DomainSchema{Request: ref("ArtifactContentRequestAnswer"), RequestRequired: true, Response: ref("ArtifactContentRequest"), SuccessStatuses: []string{"200"}, ErrorStatuses: []string{"400", "401", "403", "404", "409", "413", "500"}}
 	add("POST", "/comments", "ArtifactProjectComment", "ArtifactProjectCommentRequest", "201")
 	add("POST", "/comments/{commentId}/reply", "ArtifactProjectReply", "ArtifactProjectReplyRequest", "200")
 	return routes

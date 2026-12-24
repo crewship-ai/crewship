@@ -41,7 +41,7 @@ The version 1 envelope identifies the workspace, source kind, source ID and orig
 | `chat attachments list <chat-id>` | List the files attached to a chat: id, name, size, checksum and the path the agent reads. Alias: `attachment`. |
 | `crewship chat attachments get <chat-id> <attachment-id>` | Download one attachment to a file (`--out`, default its own name) or to standard output (`--out -`). Alias: `download`. |
 | `chat attachments delete <chat-id> <attachment-id>` | Remove one attachment — the row and the stored bytes. Idempotent. Aliases: `rm` / `remove`. |
-| `chat attachments open-document <chat-id> <attachment-id>` | Open a workbook, drawing or `.figcraft` file as the chat's own Craft document (`--yes`). |
+| `chat attachments open-document <chat-id> <attachment-id>` | Open a workbook, drawing, `.figcraft` or `.pptx` file as the chat's own Craft document (`--yes`). |
 | `chat attachments share-document <chat-id> <attachment-id>` | Put that document into the Artifacts library, like the chat's Share as artifact button (`--yes`). |
 | `chat craft-confirmation <chat-id> <confirmation-id>` | Show, confirm (`--confirm`) or cancel (`--cancel`) an agent's change that alters a Craft document's original content. |
 | `chat artifacts-audience <chat-id>` | Whether what the agent makes in this chat stays with the people in it, and why not. |
@@ -86,9 +86,9 @@ The version 1 envelope identifies the workspace, source kind, source ID and orig
 
 ## `crewship chat artifact-refs <chat-id>`
 
-List artifacts attached to chat messages and Sheets opened from uploads,
-oldest first. You must still have access to the chat and the referenced
-artifact. Each entry identifies its `source` as `message` or `upload`.
+List artifacts attached to chat messages, Sheets opened from uploads and
+artifacts an agent made in the chat, oldest first. You must still have access to the chat and the referenced
+artifact. Each entry identifies its `source` as `message`, `upload` or `created`.
 
 ```bash
 crewship chat artifact-refs c_abc123 --limit 25
@@ -213,7 +213,7 @@ Idempotent: deleting an attachment that is already gone succeeds, because what y
 | `--agent <slug-or-id>` | (auto) | Override the auto-resolved agent (same lookup as `chat attach`). |
 | `--yes` | `false` | Confirm. The first open creates a document, so the command refuses without it. |
 
-Calls `POST /api/v1/agents/{agentId}/chats/{chatId}/attachments/{attachmentId}/document`. A workbook (`.xlsx`, `.xlsm`) opens in Sheet, a Word file (`.docx`, `.doc`) in Word, a drawing (`.dxf`) in CAD and a `.figcraft` file in FigCraft; any other file is refused with `unsupported`. The first open makes one document per attachment, owned by the person who started the chat and kept with the chat. Later opens return the same document. Only the person who started the chat can make it (`chat_owner_only`). A `409 preparing` means another open is still making it; try again in a moment.
+Calls `POST /api/v1/agents/{agentId}/chats/{chatId}/attachments/{attachmentId}/document`. A workbook (`.xlsx`, `.xlsm`) opens in Sheet, a Word file (`.docx`, `.doc`) in Word, a drawing (`.dxf`) in CAD, a `.figcraft` file in FigCraft and a PowerPoint file (`.pptx`) in Presentation; any other file is refused with `unsupported`, and a file whose application this server does not have or has turned off with `app_off`. The first open makes one document per attachment, owned by the person who started the chat and kept with the chat. Later opens return the same document. Only the person who started the chat can make it (`chat_owner_only`). A `409 preparing` means another open is still making it; try again in a moment.
 
 Prints `Opened <slug> (<application>, <state>).`; with `--format json` it prints `{page_id, slug, application, state, shared}`. The editor session the first open returns is never printed. The document stays out of the Artifacts library until `share-document`.
 
@@ -232,12 +232,14 @@ Calls `POST /api/v1/agents/{agentId}/chats/{chatId}/attachments/{attachmentId}/d
 | Flag | Default | Effect |
 | --- | --- | --- |
 | `--agent <slug-or-id>` | (auto) | Override the auto-resolved agent (same lookup as `chat attach`). |
-| `--confirm` | `false` | Confirm the change. The agent may then run exactly that call once. |
+| `--confirm` | `false` | Confirm the change. Crewship then makes exactly that change, once. |
 | `--cancel` | `false` | Decline the change. |
 
-An agent's Craft tool call that changes a document's original content (deleting PDF pages, replacing or redacting text) answers `needs_confirmation`, and the chat asks the person with Confirm / Cancel. Without a flag this command calls `GET /api/v1/agents/{agentId}/chats/{chatId}/craft-confirmations/{confirmationId}` and prints the question and its state (`pending`, `confirmed`, `declined`, `used`, `expired`). With `--confirm` or `--cancel` it calls `POST` on the same path. Only the person whose message started the run sees or answers it; anyone else gets `404`. A question expires after ten minutes (`409 confirmation_expired`); answering the other way after an answer is `409 confirmation_answered`.
+An agent's Craft tool call that changes a document's original content (deleting PDF pages, replacing or redacting text) answers `needs_confirmation`, and the chat asks the person with Confirm / Cancel. It does not ask about a document the same agent created empty in the same chat while only that agent has saved versions of it and **Allow agent edits** is on. Without a flag this command calls `GET /api/v1/agents/{agentId}/chats/{chatId}/craft-confirmations/{confirmationId}` and prints the question and its state (`pending`, `confirmed`, `declined`, `used`, `expired`). With `--confirm` or `--cancel` it calls `POST` on the same path. Only the person whose message started the run sees or answers it; anyone else gets `404`. A question expires after ten minutes (`409 confirmation_expired`); answering the other way after an answer is `409 confirmation_answered`.
 
-Prints `<id>: <summary> (<state>, expires <time>).`; with `--format json` it prints `{id, page_id, app, tool, base_version, summary, state, expires_at}`.
+On `--confirm` Crewship makes the change itself, also when the agent has already finished, and waits for the result. `used` with a `version` means it was saved. `used` with a `reason` and `message` means nothing was changed, for example because the document has a newer version. `confirmed` with a `reason` means it is not finished yet: run the command again.
+
+Prints `<id>: <summary> (<state>, expires <time>).`, then the saved version or why nothing was changed; with `--format json` it prints `{id, page_id, app, tool, base_version, summary, state, expires_at, version, reason, message}`.
 
 Like the upload, the removal goes through the crew container, so **a stopped crew refuses it** with `failed to delete attachment: …`. Nothing is lost — the row is kept and re-running the command after starting the crew completes the deletion.
 

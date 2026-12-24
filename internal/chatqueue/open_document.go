@@ -36,7 +36,8 @@ const (
 // nothing: the agent reads it through the read door like any chat file, and a
 // change still needs the person's "Allow agent edits" for that document.
 type OpenDocument struct {
-	AttachmentID string `json:"attachment_id"`
+	// AttachmentID is empty for a Craft document that is no file of the chat.
+	AttachmentID string `json:"attachment_id,omitempty"`
 	PageID       string `json:"page_id,omitempty"`
 	// Name is the file's name as uploaded: untrusted text.
 	Name string `json:"name"`
@@ -127,25 +128,49 @@ func (l *AttachmentLookup) ResolveOpenDocument(ctx context.Context, workspaceID,
 	if req.PageID != "" && req.PageID != doc.PageID {
 		return none, ErrOpenDocumentUnavailable
 	}
-	doc.Version = req.Version
-	if doc.Version == 0 {
-		doc.Version = doc.LatestVersion
-	}
-	if doc.Version > doc.LatestVersion {
-		return none, ErrOpenDocumentUnavailable
-	}
-	if doc.Version > 1 && doc.Version < doc.LatestVersion {
-		var n int
-		if err := l.db.QueryRowContext(ctx, `SELECT count(*) FROM artifact_versions WHERE workspace_id = ? AND page_id = ? AND version = ?`,
-			workspaceID, doc.PageID, doc.Version).Scan(&n); err != nil {
-			return none, fmt.Errorf("check open document version: %w", err)
-		}
-		if n == 0 {
-			return none, ErrOpenDocumentUnavailable
-		}
+	if doc.Version, err = openVersion(ctx, l.db, workspaceID, doc.PageID, req.Version, doc.LatestVersion); err != nil {
+		return none, err
 	}
 	doc.Format = fileFormat(doc.Name)
 	return doc, nil
+}
+
+// OpenDocumentQueryer is a transaction or a database.
+type OpenDocumentQueryer interface {
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+}
+
+// OpenPageVersion checks the version of an open document known by its page
+// alone, like ResolveOpenDocument does: the version the person sees (the
+// latest for 0) and the latest saved one.
+func OpenPageVersion(ctx context.Context, q OpenDocumentQueryer, workspaceID, pageID string, requested int64) (version, latest int64, err error) {
+	err = q.QueryRowContext(ctx, `SELECT latest_version FROM artifact_version_heads WHERE workspace_id = ? AND page_id = ?`, workspaceID, pageID).Scan(&latest)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return 0, 0, fmt.Errorf("look up open document version: %w", err)
+	}
+	latest = max(latest, 1)
+	version, err = openVersion(ctx, q, workspaceID, pageID, requested, latest)
+	return version, latest, err
+}
+
+func openVersion(ctx context.Context, q OpenDocumentQueryer, workspaceID, pageID string, version, latest int64) (int64, error) {
+	if version == 0 {
+		return latest, nil
+	}
+	if version < 0 || version > latest {
+		return 0, ErrOpenDocumentUnavailable
+	}
+	if version > 1 && version < latest {
+		var n int
+		if err := q.QueryRowContext(ctx, `SELECT count(*) FROM artifact_versions WHERE workspace_id = ? AND page_id = ? AND version = ?`,
+			workspaceID, pageID, version).Scan(&n); err != nil {
+			return 0, fmt.Errorf("check open document version: %w", err)
+		}
+		if n == 0 {
+			return 0, ErrOpenDocumentUnavailable
+		}
+	}
+	return version, nil
 }
 
 // fileFormat is a file name's extension in lower case when it is a plain

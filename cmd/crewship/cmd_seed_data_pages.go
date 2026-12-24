@@ -28,12 +28,10 @@ package main
 // it is also an honest one: that is exactly what the reader would see if a real
 // producer had stopped.
 //
-// The catalogue also carries panels the seeder CANNOT fill this way. A panel
-// declaring `routine/<slug>` is refused an owner push (pages_authz.go
-// mayProduce admits one only for `script` and `webhook`), so those panels carry
-// no demo payload and are filled instead by firing their producer — see
-// seedPageProducerRoutines. That is the second half of the same demo: one page
-// showing what a producer pushed, one showing the loop that pushes it.
+// A panel declaring `routine/<slug>` is refused an owner push (pages_authz.go
+// mayProduce admits one only for `script` and `webhook`). It still opens on a
+// labelled sample (seedPageDemo), so the demo needs no container, model or
+// project storage; its routine then replaces the sample with a real result.
 
 import (
 	"context"
@@ -83,10 +81,15 @@ func seedPages(ctx context.Context, client *cli.Client, deferCrewTelemetry bool,
 			continue
 		}
 		created++
-		// The app half is skipped when storage is missing, but the loop must
-		// still fall through to the panel pushes below: every catalogue page
-		// carries a Project now, so a `continue` here would leave a workspace
-		// without CREWSHIP_PAGE_PROJECTS_PATH with no demo payloads at all.
+		// Before the App: it is published only for an unchanged definition.
+		n, err := seedPageDemo(client, wsID, page)
+		pushed += n
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "  %s: %v\n", page.Slug, err)
+			failed++
+		}
+		// Without page project storage only this half is skipped; the panels above
+		// already have their data.
 		if page.Project != nil && !appsUnavailable {
 			if err := seedPageApp(ctx, client, page); err != nil {
 				if reason, skip := seedPageAppSkip(err); skip {
@@ -97,18 +100,6 @@ func seedPages(ctx context.Context, client *cli.Client, deferCrewTelemetry bool,
 					failed++
 				}
 			}
-		}
-		for _, panel := range page.Panels {
-
-			if panel.Demo == nil {
-				continue
-			}
-			if err := seedPagePanelData(client, wsID, page.Slug, panel); err != nil {
-				fmt.Fprintf(os.Stderr, "  %s/%s: %v\n", page.Slug, panel.ID, err)
-				failed++
-				continue
-			}
-			pushed++
 		}
 	}
 
@@ -122,7 +113,7 @@ func seedPages(ctx context.Context, client *cli.Client, deferCrewTelemetry bool,
 		return fmt.Errorf("demo seed incomplete: %d page operations failed", failed)
 	}
 	if len(offline) > 0 && offline[0] {
-		fmt.Fprintln(os.Stderr, "Offline demo: routine-backed panels await provider configuration; no producer runs started.")
+		fmt.Fprintln(os.Stderr, "Offline demo: routine-backed panels show labelled samples; no producer runs started.")
 		return nil
 	}
 	return seedPageProducerRoutines(ctx, client, wsID, deferCrewTelemetry)
@@ -133,12 +124,9 @@ func seedPages(ctx context.Context, client *cli.Client, deferCrewTelemetry bool,
 //
 // This is not a convenience. A panel declaring `routine/<slug>` is one the
 // seeding owner may not write — mayProduce (pages_authz.go) admits an owner
-// push for `script` and `webhook` and refuses every other kind — so a routine-
-// produced panel cannot carry a `demo` payload the way the rest of the
-// catalogue does. Its only path to holding data is its own producer running,
-// and at seed time nothing else makes that happen: the seed deliberately
-// creates no schedules, so without this the page would open on the
-// never-produced em dash, which is the state that means "nobody wired this up".
+// push for `script` and `webhook` and refuses every other kind. The seed leaves
+// a labelled sample there (seedPageDemo); only its own producer running puts a
+// real result in its place, and the seed deliberately creates no schedules.
 //
 // The slugs are derived from the pages rather than listed here, so a panel that
 // changes producer is followed automatically and a routine that is renamed

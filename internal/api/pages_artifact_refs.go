@@ -37,6 +37,10 @@ var artifactRefID = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
 // sender's own readable Sheet gets here, so it tells nothing new.
 var errArtifactConsentStale = chatbridge.ErrArtifactConsentStale
 
+// errArtifactAgentsOff refuses a Craft document while agents may not use Craft
+// documents here. Only a document the sender may read gets here.
+var errArtifactAgentsOff = chatbridge.ErrArtifactAgentsOff
+
 // CheckArtifactRefs is the read-only pre-check the chat bridge runs before it
 // persists the human message: the same rules as RecordArtifactRefs. Access
 // lost between this check and the record still refuses the record; the
@@ -156,6 +160,11 @@ func (h *PageHandler) admitArtifactRefs(ctx context.Context, receipt *chataudien
 			// Not a native Craft document: no consent revision.
 		case err != nil:
 			return err
+		case h.instanceAgents != nil && !craftapps.AgentsOpen(ctx, h.instanceAgents, tx) || !craftAgentModes(ctx, tx, h.instanceAgents, receipt.WorkspaceID) && !chatSheetAgentsOpen(ctx, tx, h.instanceAgents, receipt.WorkspaceID, id):
+			// The run could not open it: say so now, not after it started. With
+			// agents turned off for the server that holds in every workspace,
+			// also in one that turned agent access on itself.
+			return errArtifactAgentsOff
 		case contentType != "gridcraft":
 			// Only the revision the person saw; the agent's own later versions
 			// are followed for a Sheet only (sheetConsentFollowsAgentWrites).
@@ -415,7 +424,12 @@ func (h *InternalHandler) plainChatRunRecordsHuman(ctx context.Context, triggerT
 	// With the flag off, a message about a Craft document (open beside the
 	// chat or named, KONTRAKT 6b) whose application the switch opens still
 	// records its human, so the run may read that document.
-	if !on && !messageHasCraftDocument(ctx, h.db, h.instanceAgents, workspace, receipt.ChatID, receipt.UserID, message) {
+	// So does every message while Apps are on: an agent may add content only
+	// for the person who asked, and the record is how that is known. It
+	// grants nothing by itself (pages_artifact_content.go).
+	// Likewise while agents may use Craft documents: a new document belongs to
+	// the person who asked for it (craft_agent_create.go).
+	if !on && !NewPageHandler(h.db, nil, h.logger).artifactContentOpen(ctx, workspace) && !chatSheetSwitchOpen(ctx, h.db, h.instanceAgents, workspace) && !messageHasCraftDocument(ctx, h.db, h.instanceAgents, workspace, receipt.ChatID, receipt.UserID, message) {
 		return false, nil
 	}
 	var own int
@@ -454,8 +468,13 @@ func (h *InternalHandler) admitArtifactChatRunStart(r *http.Request, entry journ
 			return http.StatusInternalServerError, err
 		}
 	}
+	senderOnly := false
 	if !enabled && !requireRefs {
 		enabled = messageHasCraftDocument(ctx, tx, h.instanceAgents, receipt.WorkspaceID, receipt.ChatID, receipt.UserID, message)
+		if !enabled {
+			senderOnly = NewPageHandler(h.db, nil, h.logger).artifactContentOpen(ctx, receipt.WorkspaceID) || chatSheetSwitchOpen(ctx, tx, h.instanceAgents, receipt.WorkspaceID)
+			enabled = senderOnly
+		}
 	}
 	if !enabled {
 		return 0, errArtifactRefsDisabled
@@ -516,8 +535,24 @@ func (h *InternalHandler) admitArtifactChatRunStart(r *http.Request, entry journ
 			return http.StatusInternalServerError, err
 		}
 	}
+	if senderOnly {
+		// A retry, or a run recorded for its own purpose before it started,
+		// keeps the record it has.
+		var recorded bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM artifact_run_principals WHERE run_id=?)`, entry.TraceID).Scan(&recorded); err != nil {
+			return http.StatusInternalServerError, err
+		}
+		senderOnly = !recorded
+	}
 	if err := captureArtifactChatPrincipalQuery(r, tx, entry.TraceID, entry.WorkspaceID, entry.AgentID, entry.CrewID, receipt.ChatID, message, receipt); err != nil {
 		return http.StatusForbidden, err
+	}
+	if senderOnly {
+		// The person can still approve something for this run later, with its own
+		// hour (approvedRun).
+		if _, err := tx.ExecContext(ctx, `UPDATE artifact_run_principals SET approval_expires_at='' WHERE run_id=?`, entry.TraceID); err != nil {
+			return http.StatusInternalServerError, err
+		}
 	}
 	n, err := bindArtifactRunScopeTx(ctx, tx, entry.TraceID, entry.WorkspaceID, message, receipt.UserID)
 	if err != nil {

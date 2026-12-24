@@ -11,15 +11,19 @@
  *      link? (§7.3.3 — it must not, and the UI is the easiest place to break
  *      a property the API got right.)
  */
-import { describe, it, expect, vi, afterEach } from "vitest"
+import { describe, it, expect, vi, afterEach, beforeEach } from "vitest"
 import { render, screen, within, fireEvent, act, cleanup } from "@testing-library/react"
 
 import { PublicPageView, publicPanelProps } from "../public-page-view"
 import type { PublicPage } from "../types"
 
+// Times are shown in the reader's own zone, whatever zone the test machine is in.
+beforeEach(() => { vi.stubEnv("TZ", "UTC") })
+
 afterEach(() => {
   cleanup()
   vi.useRealTimers()
+  vi.unstubAllEnvs()
 })
 
 const NOW = new Date("2026-08-12T13:00:00Z")

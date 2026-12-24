@@ -6,12 +6,12 @@ package api
 
 import (
 	"database/sql"
-	"encoding/json"
 	"errors"
 	"net/http"
 	"time"
 
 	"github.com/crewship-ai/crewship/internal/avatarstyle"
+	"github.com/crewship-ai/crewship/internal/pipeline"
 	"github.com/crewship-ai/crewship/internal/scheduler"
 )
 
@@ -228,31 +228,6 @@ func (h *AgentHandler) Update(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// Validate mcp_config_json if being updated
-	if mcpVal, ok := body["mcp_config_json"]; ok {
-		if mcpStr, ok := mcpVal.(string); ok && mcpStr != "" {
-			if mcpConfigBlobHasRedacted(mcpStr) {
-				replyError(w, http.StatusBadRequest, errIntegrationRedactedWrite)
-				return
-			}
-			if mcpBlobWriteRefused(role, mcpStr) {
-				replyError(w, http.StatusForbidden, errMCPBlobCredentialRefs)
-				return
-			}
-			var mcpCheck struct {
-				MCPServers map[string]json.RawMessage `json:"mcpServers"`
-			}
-			if err := json.Unmarshal([]byte(mcpStr), &mcpCheck); err != nil {
-				replyError(w, http.StatusBadRequest, "mcp_config_json is not valid JSON: "+err.Error())
-				return
-			}
-			if mcpCheck.MCPServers == nil {
-				replyError(w, http.StatusBadRequest, "mcp_config_json must contain a \"mcpServers\" object")
-				return
-			}
-		}
-	}
-
 	// Validate crew_id if being updated. crew_id is a relational field —
 	// without this check a PATCH could reassign an agent into a crew that
 	// belongs to ANOTHER workspace (cross-tenant IDOR), since the update
@@ -279,6 +254,13 @@ func (h *AgentHandler) Update(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
+	}
+
+	// The rest of mcp_config_json is checked with the write, below.
+	mcpConfig, setsMCPConfig := body["mcp_config_json"].(string)
+	if body["mcp_config_json"] != nil && !setsMCPConfig {
+		replyError(w, http.StatusBadRequest, "mcp_config_json must be a string")
+		return
 	}
 
 	// Validate and canonicalise suggested_prompts before anything is written.
@@ -314,6 +296,9 @@ func (h *AgentHandler) Update(w http.ResponseWriter, r *http.Request) {
 	ub := newUpdate()
 	for jsonKey, col := range allowed {
 		if val, ok := body[jsonKey]; ok {
+			if col == "mcp_config_json" && setsMCPConfig {
+				continue
+			}
 			if col == "suggested_prompts" && hasSuggestedPrompts {
 				val = suggestedPrompts
 			}
@@ -365,7 +350,7 @@ func (h *AgentHandler) Update(w http.ResponseWriter, r *http.Request) {
 		ub.Set("avatar_svg_hash", nil)
 	}
 
-	if ub.Empty() {
+	if ub.Empty() && !setsMCPConfig {
 		replyError(w, http.StatusBadRequest, "No fields to update")
 		return
 	}
@@ -397,10 +382,41 @@ func (h *AgentHandler) Update(w http.ResponseWriter, r *http.Request) {
 	var beforeCrewID, beforeAdapter string
 	{
 		var c, a sql.NullString
-		_ = tx.QueryRowContext(r.Context(),
+		err := tx.QueryRowContext(r.Context(),
 			"SELECT crew_id, cli_adapter FROM agents WHERE id = ? AND workspace_id = ? AND deleted_at IS NULL",
 			agentID, workspaceID).Scan(&c, &a)
+		if err != nil {
+			replyInternalError(w, h.logger, "read agent crew", err)
+			return
+		}
 		beforeCrewID, beforeAdapter = c.String, a.String
+	}
+	// Checked against the crew the agent ends up in.
+	if setsMCPConfig {
+		crewID, moves := body["crew_id"].(string)
+		if !moves {
+			crewID = beforeCrewID
+		}
+		stored, status, err := prepareMCPConfigWrite(r.Context(), tx, role, workspaceID, crewID, mcpConfig)
+		if err != nil {
+			replyMCPConfigWriteError(w, h.logger, status, err)
+			return
+		}
+		body["mcp_config_json"] = stored
+		ub.Set("mcp_config_json", stored)
+	}
+	_, hasPrompt := body["schedule_prompt"]
+	if hasCron || hasPrompt {
+		// Whoever saves when it runs or what it asks vouches for all of it.
+		// Only turning it on or off changes nobody, as for routines.
+		user, member, at, err := agentScheduleAuthorColumns(r, tx, workspaceID)
+		if err != nil {
+			replyInternalError(w, h.logger, "record agent schedule author", err)
+			return
+		}
+		ub.Set("schedule_set_by_user_id", user)
+		ub.Set("schedule_set_by_member_id", member)
+		ub.Set("schedule_set_at", at)
 	}
 	if hasCron || hasEnabled {
 		var storedCron, storedNext sql.NullString
@@ -528,6 +544,18 @@ func (h *AgentHandler) Update(w http.ResponseWriter, r *http.Request) {
 		// Model choice and account provenance are independent.
 		if _, err := tx.ExecContext(r.Context(), `UPDATE credential_bindings SET bedrock_model_overridden=1 WHERE workspace_id=? AND agent_id=? AND scope='AGENT' AND slot='AWS_BEARER_TOKEN_BEDROCK'`, workspaceID, agentID); err != nil {
 			replyInternalError(w, h.logger, "record individual model override", err)
+			return
+		}
+	}
+
+	if hasCron || hasPrompt {
+		// The author vouches for the agent as it is now, with this change in.
+		setup, err := pipeline.AgentSetup(r.Context(), tx, workspaceID, agentID)
+		if err == nil {
+			_, err = tx.ExecContext(r.Context(), `UPDATE agents SET schedule_set_config_sha256=CASE WHEN schedule_set_by_user_id IS NOT NULL THEN ? END WHERE id=? AND workspace_id=?`, setup, agentID, workspaceID)
+		}
+		if err != nil {
+			replyInternalError(w, h.logger, "record agent schedule setup", err)
 			return
 		}
 	}

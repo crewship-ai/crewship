@@ -1,0 +1,1 @@
+- **A Sheet change the agent had to send again shows once.** When a refused attempt is followed by a saved one in the same answer, the chat shows the saved change; the refused attempt stays in the steps of the answer. When nothing was saved, the refusal shows as before.

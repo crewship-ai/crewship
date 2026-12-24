@@ -9,7 +9,9 @@
 # HOME and port, nothing shared) trusts exactly those pins, the packages are
 # installed and turned on through the CLI, and playwright.craft-packages.config.ts
 # runs under xvfb: open, edit, save, reopen for Word, CAD, FigCraft, Sheet and a converted legacy
-# Sheet, plus opening and verifying the PDF sample. Exit status is the test result. CRAFT_GATE_PORT picks the port (default 18480).
+# Sheet, plus opening and verifying the PDF sample, and a person and an agent editing one document
+# (the agent's tools through a sidecar built from this checkout, without a model). Then playwright.demo-walk.config.ts
+# opens every sample of the demo seed (CRAFT_GATE_ONLY=demo runs only that). Exit status is the test result. CRAFT_GATE_PORT picks the port (default 18480).
 set -euo pipefail
 
 binary="$(realpath "$1")"
@@ -43,7 +45,8 @@ retained_pin="$(jq -er .pin "$retained_source")"
 retained_bundle="$(jq -er .editor_bundle "$retained_source")"
 retained_archive=""
 word_profile=()
-if [[ ",$pins," != *",$retained_pin,"* ]]; then
+# The demo walk alone does not upgrade Word, so it needs no older release.
+if [[ ",$pins," != *",$retained_pin,"* && "${CRAFT_GATE_ONLY:-}" != demo ]]; then
   : "${CRAFT_GATE_RETAINED_WORD_DIR:?a new Word package needs the signed retained Word release}"
   python3 "$root/scripts/ci/verify-retained-word.py" "$CRAFT_GATE_RETAINED_WORD_DIR"
   retained_archive="$(realpath "$CRAFT_GATE_RETAINED_WORD_DIR/crewship-craft-wordcraft.craftpkg")"
@@ -71,12 +74,34 @@ cleanup() {
          invalid: ($known | index("invalid") != null),
          deadline: ($known | index("deadline") != null)}
     ' "$state/server.log" 2>/dev/null | tail -5 >&2 || true
+    # Which check left an agent's run without its document: the number only.
+    jq -Rc '
+      fromjson? | select(type == "object" and .msg == "craft chat run sheet call refused" and .stage == "binding")
+      | {agent_document_refused_by_check: (.cause | strings | capture("chat run check (?<n>[0-9]{1,3})$").n | tonumber)}
+    ' "$state/server.log" 2>/dev/null | tail -5 >&2 || true
   fi
   cp "$state/server.log" "$output/server.log" 2>/dev/null || true
   rm -rf "$state"
+  # The host key opens every internal route. It and the tokens made from it
+  # must not be in anything the gate leaves behind, traces included.
+  if [ -n "$internal_token" ] && ! CRAFT_GATE_SECRET="$internal_token" python3 "$root/e2e/craft-packages/check-output-secrets.py" "$output"; then
+    exit 1
+  fi
+  exit "$result"
 }
+internal_token=""
 trap cleanup EXIT
 mkdir -p "$state/home" "$state/data" "$state/logs"
+
+# The agent's side of the shared editing tests: the crew sidecar of this commit.
+# Without it those tests cannot run, so a missing Go or a failed build ends the gate.
+if [ "${CRAFT_GATE_ONLY:-}" != demo ]; then
+  command -v go >/dev/null || { echo "the gate builds crewship-sidecar and needs Go" >&2; exit 2; }
+  started=$SECONDS
+  (cd "$root" && CGO_ENABLED=0 go build -trimpath -o "$state/crewship-sidecar" ./cmd/crewship-sidecar)
+  echo "crewship-sidecar built in $((SECONDS - started)) s"
+  internal_token="$(openssl rand -hex 32)"
+fi
 
 # Every crewship process, server and CLI, starts without the caller's Crewship
 # settings and credentials (no CREWSHIP_*, no token, key, secret or password
@@ -90,6 +115,15 @@ cli_extra=()
 # Reopen the same isolated store and CLI session when qualifying a candidate.
 auth_secret="$(openssl rand -hex 32)"
 encryption_key="$(openssl rand -hex 32)"
+# Nothing here runs a container; a Mac without one running can still walk the demo.
+start_flags=()
+if [ "${CRAFT_GATE_ONLY:-}" = demo ]; then start_flags=(--no-docker); fi
+# The document applications need a Linux server (their edit locks use its clock),
+# so elsewhere the demo walk covers the Apps and the pages only.
+if [ "${CRAFT_GATE_ONLY:-}" = demo ] && [ "$(uname -s)" != Linux ]; then
+  echo "not Linux: walking Apps and pages, without documents" >&2
+  apps=()
+fi
 start_server() {
   env "${clean[@]}" \
     HOME="$state/home" \
@@ -104,9 +138,10 @@ start_server() {
     CREWSHIP_SKIP_SIDECAR=1 \
     NEXTAUTH_SECRET="$auth_secret" \
     ENCRYPTION_KEY="$encryption_key" \
+    ${internal_token:+CREWSHIP_INTERNAL_TOKEN="$internal_token"} \
     CREWSHIP_CRAFT_COMPONENT_PINS="$pins" \
     CREWSHIP_CRAFT_COMPONENTS_DIR="$state/data/craft-components" \
-    "${word_profile[@]}" "$@" "$binary" start >>"$state/server.log" 2>&1 &
+    "${word_profile[@]}" "$@" "$binary" start "${start_flags[@]}" >>"$state/server.log" 2>&1 &
   server_pid=$!
   for _ in $(seq 1 120); do
     curl -sf -o /dev/null "$origin/healthz" && break
@@ -149,9 +184,35 @@ if [ -n "$catalog_sha" ]; then
     CREWSHIP_CRAFT_CATALOG_SHA256="$catalog_sha" CREWSHIP_CRAFT_CATALOG_APPS=gridcraft
 fi
 
+# The first seed ran before the applications were there, so it skipped their
+# samples. This one adds them, as on a server that has the applications from
+# the start; then the demo walk opens every sample as its owner and as a member.
+demo_walk() {
+  local kinds=app app
+  for app in "${apps[@]}"; do kinds+=",${app%%:*}"; done
+  run_crewship seed --offline-demo --skip-issues --server "$origin" >"$output/seed-demo.log" 2>&1 || { tail -50 "$output/seed-demo.log" >&2; return 1; }
+  grep -E '^  (showcase:|!)' "$output/seed-demo.log" || true
+  if grep -E '^  ! .*(incomplete|not shared)' "$output/seed-demo.log" >/dev/null; then
+    echo "a demo sample was not completed or not shared" >&2; return 1
+  fi
+  # Every sample in a minute or two is far more than one person asks for.
+  cli_extra=(CREWSHIP_WORKSPACE="$workspace")
+  run_crewship admin ratelimits set http.api_per_min 20000 --server "$origin" >/dev/null
+  cli_extra=()
+  DEMO_WALK_ORIGIN="$origin" DEMO_WALK_WORKSPACE="$workspace" DEMO_WALK_KINDS="$kinds" DEMO_WALK_OUTPUT="$output/demo-walk" \
+  DEMO_WALK_EMAIL=demo@crewship.ai DEMO_WALK_PASSWORD=password123 \
+    "${screen[@]}" pnpm exec playwright test --config=playwright.demo-walk.config.ts
+}
+
 cd "$root"
+screen=()
+if command -v xvfb-run >/dev/null; then screen=(xvfb-run -a -s "-screen 0 1600x1200x24"); fi
+if [ "${CRAFT_GATE_ONLY:-}" = demo ]; then demo_walk; exit; fi
 CRAFT_GATE_CATALOG="$packages/catalog.txt" CRAFT_GATE_ORIGIN="$origin" CRAFT_GATE_WORKSPACE="$workspace" CRAFT_GATE_LEGACY_DB="$state/data/crewship.db" \
 CRAFT_GATE_RETAINED_WORD_BUNDLE="${retained_archive:+$retained_bundle}" \
 CRAFT_GATE_NEW_WORD_PACKAGE="$packages/crewship-craft-wordcraft.craftpkg" \
 CRAFT_GATE_EMAIL=demo@crewship.ai CRAFT_GATE_PASSWORD=password123 CRAFT_GATE_OUTPUT="$output" \
-  xvfb-run -a -s "-screen 0 1600x1200x24" pnpm exec playwright test --config=playwright.craft-packages.config.ts
+CRAFT_GATE_SIDECAR="$state/crewship-sidecar" CRAFT_GATE_INTERNAL_TOKEN="$internal_token" \
+  "${screen[@]}" pnpm exec playwright test --config=playwright.craft-packages.config.ts
+# After the package tests: with a new Word package they are what installs it.
+demo_walk

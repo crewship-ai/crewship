@@ -1,0 +1,1 @@
+- **Documents open beside the chat by themselves.** When an agent makes or changes a Word document, PDF, drawing, design or presentation, or leaves a file in its reply, it opens on the right. It never replaces something you have not saved.

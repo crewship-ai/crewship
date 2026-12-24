@@ -29,6 +29,8 @@ type createCrewIntegrationRequest struct {
 	// audience is stored, not inferred from how many agents happen to be
 	// bound.
 	DefaultAccess *string `json:"default_access"`
+	// Enabled defaults to true.
+	Enabled *bool `json:"enabled"`
 }
 
 // ==========================================
@@ -121,18 +123,46 @@ func (h *IntegrationHandler) CreateCrewIntegration(w http.ResponseWriter, r *htt
 		access = normalized
 	}
 
+	// The name is checked and taken in one write transaction.
+	tx, err := h.db.BeginTx(r.Context(), nil)
+	if err != nil {
+		replyInternalError(w, h.logger, "begin create integration", err)
+		return
+	}
+	defer func() { _ = tx.Rollback() }()
+	// The integration would run in place of the JSON server of its name.
+	if !canRole(role, "manage") {
+		used, err := mcpJSONNameUsed(r.Context(), tx, workspaceID, crewID, req.Name)
+		if err != nil {
+			replyInternalError(w, h.logger, "check integration name", err)
+			return
+		}
+		if used {
+			replyError(w, http.StatusForbidden, fmt.Sprintf("The JSON MCP config of this crew or of one of its agents has a server named %q. Ask an OWNER or ADMIN to create the integration, or give it another name.", req.Name))
+			return
+		}
+	}
+
 	now := time.Now().UTC().Format(time.RFC3339)
 	id := generateCUID()
+	enabled := req.Enabled == nil || *req.Enabled
 
-	_, err = h.db.ExecContext(r.Context(), `
+	_, err = tx.ExecContext(r.Context(), `
 		INSERT INTO crew_mcp_servers (id, crew_id, workspace_mcp_server_id, name, display_name, transport,
 			endpoint, command, args_json, env_json, config_json, icon, enabled, default_access, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)`,
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		id, crewID, req.WorkspaceMCPServerID, req.Name, req.DisplayName, req.Transport,
-		req.Endpoint, req.Command, req.ArgsJSON, req.EnvJSON, req.ConfigJSON, req.Icon, access, now, now)
-	if err != nil {
-		h.logger.Error("create crew integration", "error", err)
+		req.Endpoint, req.Command, req.ArgsJSON, req.EnvJSON, req.ConfigJSON, req.Icon, enabled, access, now, now)
+	if isUniqueViolationOn(err, "crew_mcp_servers.crew_id", "crew_mcp_servers.name") {
 		replyError(w, http.StatusConflict, "Integration with this name already exists in this crew")
+		return
+	}
+	if err != nil {
+		replyInternalError(w, h.logger, "create crew integration", err)
+		return
+	}
+	if err := tx.Commit(); err != nil {
+		replyInternalError(w, h.logger, "commit create integration", err)
 		return
 	}
 
@@ -145,7 +175,7 @@ func (h *IntegrationHandler) CreateCrewIntegration(w http.ResponseWriter, r *htt
 		Name: req.Name, DisplayName: req.DisplayName, Transport: req.Transport,
 		Endpoint: req.Endpoint, Command: req.Command,
 		ArgsJSON: req.ArgsJSON, EnvJSON: req.EnvJSON, ConfigJSON: req.ConfigJSON,
-		Icon: req.Icon, Enabled: true, DefaultAccess: access, CreatedAt: now, UpdatedAt: now,
+		Icon: req.Icon, Enabled: enabled, DefaultAccess: access, CreatedAt: now, UpdatedAt: now,
 	}
 	// A MANAGER may create (roleCreate) but not read secret values back.
 	redactCrewMCPServer(role, &created)

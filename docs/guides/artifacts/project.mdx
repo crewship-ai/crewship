@@ -263,6 +263,9 @@ Agents work on Projects through these tools:
 | `artifact_create` | Creates one private Project with all its files in one step |
 | `artifact_publish` | Saves a complete new set of files as the next version |
 | `artifact_versions` | Reads the current files, retained versions and storage use |
+| `artifact_content_targets` | Lists the Apps the person lets the agent add entries to, with their fields |
+| `artifact_entry_add` | Adds one dated entry, with up to 10 photos, to such an App, or changes the agent's own |
+| `artifact_content_request` | Shows the person a card to [let the agent add content](/guides/artifacts/sharing-and-access#let-an-agent-add-content) |
 | `artifact_restore` | Restores an older version as a new version |
 | `artifact_comments` | Reads the comments, each anchored to a version, file, element and quote |
 | `artifact_reply` | Replies to a comment with the version that changed, or asks for a new selection |
@@ -274,6 +277,9 @@ Rules the server enforces:
   Project only in the run that created it, or in a run started by **Send to
   agent** on that Project, and only in a private chat that you started. The
   permission ends with the run.
+- **Entries are the exception.** With a lasting permission for one App, an
+  agent adds dated entries whenever you ask it in your private chat. See
+  [Let an agent add content](/guides/artifacts/sharing-and-access#let-an-agent-add-content).
 - **Crew policy.** The workspace artifact policy must be on and include the
   agent's crew. The policy is a ceiling and never replaces your permission for
   the run.

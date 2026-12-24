@@ -88,6 +88,7 @@ export function LibraryPanel({ items, folders, filters, personal, attention = []
     ...filters.access.map(access => ({ key: `access:${access}`, text: `Who can open: ${ACCESS_LABEL[access]}`, remove: () => set({ access: toggle(filters.access, access) }) })),
     ...filters.version.map(version => ({ key: `version:${version}`, text: `Version: ${VERSION_LABEL[version]}`, remove: () => set({ version: toggle(filters.version, version) }) })),
     ...filters.owners.map(owner => ({ key: `owner:${owner}`, text: `Owner: ${ownerText(owner)}`, remove: () => set({ owners: toggle(filters.owners, owner) }) })),
+    ...(filters.byAgent ? [{ key: "agent", text: "Created by an agent", remove: () => set({ byAgent: undefined }) }] : []),
   ]
   const folderInView = filters.folder ? folders.find(folder => folder.slug === filters.folder) : undefined
 
@@ -109,6 +110,8 @@ export function LibraryPanel({ items, folders, filters, personal, attention = []
         selected={filters.version} onToggle={version => narrow({ version: toggle(filters.version, version as VersionState) })} onClear={() => set({ version: [] })} />
       {counts.owners.length > 0 && <SidebarInlineFacet label="Owner" values={counts.owners.map(([owner, n]) => ({ value: owner, label: ownerText(owner), count: n }))}
         selected={filters.owners} onToggle={owner => narrow({ owners: toggle(filters.owners, owner) })} onClear={() => set({ owners: [] })} />}
+      {(counts.byAgent > 0 || filters.byAgent) && <SidebarInlineFacet label="Origin" values={[{ value: "agent", label: "Created by an agent", count: counts.byAgent }]}
+        selected={filters.byAgent ? ["agent"] : []} onToggle={() => narrow({ byAgent: filters.byAgent ? undefined : true })} onClear={() => set({ byAgent: undefined })} />}
     </SidebarFacetBlock>
 
     <div className="min-h-0 flex-1 overflow-y-auto pb-2">

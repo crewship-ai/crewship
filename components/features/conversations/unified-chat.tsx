@@ -16,6 +16,7 @@ import { CreateConversation, ConversationThread } from "./workspace-conversation
 import { ConversationIcon, conversationTitle } from "./conversation-identity"
 import { DirectMessagePicker } from "./direct-message-picker"
 import { FavoriteButton } from "@/components/features/chat/chat-favorites"
+import { chatHistoryState } from "@/components/features/chat/chat-arrival"
 import { useStableOrder } from "@/components/features/chat/use-stable-order"
 import { chatSidebarViews } from "@/lib/feature-flags"
 import { cn } from "@/lib/utils"
@@ -70,8 +71,8 @@ function WorkspaceChatProvider({ workspaceId, userId, children }: { workspaceId:
       for (const key of ["agent", "session", "prompt", "kind", "new"]) url.searchParams.delete(key)
       if (id) url.searchParams.set("conversation", id)
       else url.searchParams.delete("conversation")
-      if (`${window.location.pathname}${window.location.search}` !== `${url.pathname}${url.search}`) window.history.pushState(null, "", url)
-      else window.history.replaceState(null, "", url)
+      if (`${window.location.pathname}${window.location.search}` !== `${url.pathname}${url.search}`) window.history.pushState(chatHistoryState(), "", url)
+      else window.history.replaceState(chatHistoryState(), "", url)
     }
     if (id !== null && id === selectedId || navigationAllowed(open)) open()
   }

@@ -1,5 +1,5 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react"
-import { afterEach, beforeEach, expect, it, vi } from "vitest"
+import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest"
 import { toPageView, type PageView, type WirePage } from "@/hooks/use-pages"
 
 // A native Word whose Craft lock was lost while edits were unsaved: the detail
@@ -36,6 +36,10 @@ vi.mock("@/components/features/chat/artifact-context/craft/use-craft-lease", () 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { saveLocalDraft } from "@/components/features/chat/artifact-context/craft/local-draft"
 import { ArtifactsLibrary } from "../artifacts-library"
+import { fetchLater } from "../later"
+
+// Here already, as after a moment on the library; later.test.tsx covers the wait.
+beforeAll(async () => { await fetchLater() })
 
 // vitest.setup.ts replaces localStorage with inert vi.fn stubs; back them with a real map here.
 const store = new Map<string, string>()

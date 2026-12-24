@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/crewship-ai/crewship/internal/cli"
+	"github.com/crewship-ai/crewship/internal/textblock"
 	"github.com/spf13/cobra"
 )
 
@@ -262,6 +263,8 @@ type chatStreamRenderer struct {
 	// wroteText tracks whether stdout ended mid-line, so the final newline is
 	// added once rather than after every chunk (text arrives in fragments).
 	wroteText bool
+	// blocks keeps the text before and after a tool step apart on stdout.
+	blocks textblock.Joiner
 }
 
 // streamFrame is the wire shape of one NDJSON line. Only the fields the
@@ -278,6 +281,14 @@ type streamFrame struct {
 	// Metadata is a chat event's metadata, or a session broadcast's payload
 	// (assignment_*, escalation_*, …), which the server passes through here.
 	Metadata any `json:"metadata,omitempty" yaml:"metadata,omitempty"`
+}
+
+// endBlock ends the reply's paragraph at a step of the agent itself. A
+// subagent's steps run beside the reply and may fall inside a sentence.
+func (r *chatStreamRenderer) endBlock(f streamFrame) {
+	if meta, ok := f.Metadata.(map[string]any); !ok || meta["subagent"] != true {
+		r.blocks.EndBlock()
+	}
 }
 
 func (r *chatStreamRenderer) line(raw []byte) error {
@@ -339,18 +350,21 @@ func (r *chatStreamRenderer) line(raw []byte) error {
 		if !r.passthrough {
 			// Strip control characters before they reach the terminal — a tool
 			// result must not be able to rewrite the user's scrollback.
-			fmt.Print(sanitizeTerminal(f.Content))
+			fmt.Print(r.blocks.Next(f.Content) + sanitizeTerminal(f.Content))
 			r.wroteText = true
 		}
 	case "thinking":
+		r.endBlock(f)
 		if !r.quiet && !r.passthrough {
 			fmt.Fprintf(os.Stderr, "%s[thinking]%s %s\n", cli.Gray, cli.Reset, truncate(sanitizeTerminal(f.Content), 100))
 		}
 	case "tool_call":
+		r.endBlock(f)
 		if !r.quiet && !r.passthrough {
 			fmt.Fprintf(os.Stderr, "%s[tool]%s %s\n", cli.Cyan, cli.Reset, truncate(sanitizeTerminal(f.Content), 100))
 		}
 	case "tool_result":
+		r.endBlock(f)
 		if !r.quiet && !r.passthrough && flagVerbose {
 			fmt.Fprintf(os.Stderr, "%s[result]%s %s\n", cli.Gray, cli.Reset, truncate(sanitizeTerminal(f.Content), 200))
 		}
@@ -376,6 +390,9 @@ func (r *chatStreamRenderer) line(raw []byte) error {
 		// cost/usage summary, a busy bounce, an environment build, delegation
 		// and escalation progress. Informational, so stderr and never quiet-
 		// proof; an unknown type is still named under -v rather than dropped.
+		if f.Type == "image" {
+			r.endBlock(f)
+		}
 		if r.quiet || r.passthrough {
 			return nil
 		}
@@ -396,5 +413,6 @@ func (r *chatStreamRenderer) flushText() {
 	if r.wroteText {
 		fmt.Println()
 		r.wroteText = false
+		r.blocks = textblock.Joiner{}
 	}
 }

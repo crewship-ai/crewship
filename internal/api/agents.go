@@ -294,6 +294,15 @@ type agentResponse struct {
 	ScheduleEnabled bool    `json:"schedule_enabled"`
 	ScheduleLastRun *string `json:"schedule_last_run"`
 	ScheduleNextRun *string `json:"schedule_next_run"`
+	// ScheduleArtifactAccess is "active" or "stopped": whether runs of this
+	// schedule reach artifacts. ScheduleStoppedReason says why not. Both are
+	// absent without a schedule, in lists, and where the workspace did not turn
+	// agent access modes on.
+	ScheduleArtifactAccess string `json:"schedule_artifact_access,omitempty"`
+	ScheduleStoppedReason  string `json:"schedule_stopped_reason,omitempty"`
+	// The same for runs started with the current webhook secret.
+	WebhookArtifactAccess string `json:"webhook_artifact_access,omitempty"`
+	WebhookStoppedReason  string `json:"webhook_stopped_reason,omitempty"`
 	// WebhookRequireTimestamp opts this agent into mandatory timestamped
 	// webhook signatures (#815); replayable body-only/plaintext deliveries are
 	// then rejected 400.
