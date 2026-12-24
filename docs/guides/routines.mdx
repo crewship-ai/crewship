@@ -2214,6 +2214,9 @@ protections apply automatically, with no DSL changes required:
   policy's `restricted` floor regardless of the crew's actual `network_mode`
   — see [Egress enforcement](#http) above.
 
+Both also apply in every routine the run calls with `call_pipeline`. There, all
+input values are fenced, whatever the called routine names them.
+
 **Delivery is asynchronous.** The endpoint verifies the signature, rate limit, governance status, and the routine's `concurrency_key` gate synchronously, reserves a run id, then answers immediately:
 
 ```json

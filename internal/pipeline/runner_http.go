@@ -83,7 +83,7 @@ func (e *Executor) runHTTPStep(ctx context.Context, step Step, parentRender Rend
 	scope := RunScope{
 		WorkspaceID:           in.WorkspaceID,
 		AuthorCrewID:          in.AuthorCrewID,
-		WebhookTriggered:      in.TriggeredVia == TriggeredViaWebhook,
+		WebhookTriggered:      in.startedByWebhook(),
 		RoutineDeclaresEgress: len(parentRender.EgressTargets) > 0,
 	}
 
