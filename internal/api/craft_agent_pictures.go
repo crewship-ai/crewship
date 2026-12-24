@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/crewship-ai/crewship/internal/chataudience"
 	"github.com/crewship-ai/crewship/internal/craftagent"
 	"github.com/crewship-ai/crewship/internal/runauthority"
 )
@@ -116,24 +117,112 @@ func (p *craftRunPictures) attachment(ctx context.Context, q runauthority.Querye
 }
 
 // allowed checks on the saving transaction that the run may still read every
-// picture it used.
-func (p *craftRunPictures) allowed(ctx context.Context, tx *sql.Tx) error {
+// picture it used, and that nobody gets to see a file of the chat only because
+// page, which now has it, has more readers than the chat.
+func (p *craftRunPictures) allowed(ctx context.Context, tx *sql.Tx, page string) error {
 	if p == nil {
 		return nil
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	attached := false
 	for _, source := range p.used {
-		if id, ok := strings.CutPrefix(source, craftAttachmentSource); ok {
-			if _, err := p.attachment(ctx, tx, id); err != nil {
-				return err
-			}
-			continue
+		if err := p.readable(ctx, tx, source); err != nil {
+			return err
 		}
-		asked := context.WithValue(p.r.Context(), ctxWorkspaceID, p.a.WorkspaceID)
-		if _, err := p.m.human.pages.artifactSourceResolver(p.r.WithContext(asked), tx).resolveForRun(p.a, artifactFileSource{Path: source}); err != nil {
-			return craftPictureRefusal("source_forbidden", "You may no longer read this file.")
-		}
+		attached = attached || strings.HasPrefix(source, craftAttachmentSource)
+	}
+	if !attached {
+		return nil
+	}
+	wider, err := p.m.human.pages.craftWiderThanChat(ctx, tx, p.a.WorkspaceID, page, p.a.ChatID)
+	if err != nil {
+		return err
+	}
+	if wider {
+		r := craftagent.Refuse(craftagent.ReasonSource, map[string]string{"code": "document_has_more_readers",
+			"message": "People who can't open this chat can open the document, so a file attached to the chat can't go into it."})
+		r.Message = "This picture can't be used; nothing was saved."
+		r.Hint = "Tell the person why. If the others may see the file, the person copies it in Files with Copy to Crew shared; then use it from /crew/shared/. Don't copy it there yourself."
+		return r
 	}
 	return nil
+}
+
+// readable: the run may read this source now.
+func (p *craftRunPictures) readable(ctx context.Context, tx *sql.Tx, source string) error {
+	if id, ok := strings.CutPrefix(source, craftAttachmentSource); ok {
+		_, err := p.attachment(ctx, tx, id)
+		return err
+	}
+	asked := context.WithValue(p.r.Context(), ctxWorkspaceID, p.a.WorkspaceID)
+	if _, err := p.m.human.pages.artifactSourceResolver(p.r.WithContext(asked), tx).resolveForRun(p.a, artifactFileSource{Path: source}); err != nil {
+		return craftPictureRefusal("source_forbidden", "You may no longer read this file.")
+	}
+	return nil
+}
+
+// repeated is a stored answer without the names of files the run may no longer
+// read; a warning can name one too.
+func (p *craftRunPictures) repeated(ctx context.Context, tx *sql.Tx, out *craftagent.Outcome) {
+	may := slices.DeleteFunc(slices.Clone(out.Files), func(source string) bool {
+		return p == nil || p.readable(ctx, tx, source) != nil
+	})
+	if len(may) < len(out.Files) {
+		out.Files, out.Warnings = may, nil
+	}
+}
+
+// craftWiderThanChat: somebody who can't read the chat can read the document.
+// The readers are those of documentReader, and the chat's those of chataudience.
+// Workspace administrators don't count: they read every private document too.
+// A crew's document and one open by a public or client link are always wider.
+func (h *PageHandler) craftWiderThanChat(ctx context.Context, tx *sql.Tx, workspace, page, chat string) (bool, error) {
+	if crew, err := pageIsCrewShared(ctx, tx, workspace, page); err != nil || crew {
+		return crew, err
+	}
+	rec := &pageRecord{ID: page}
+	var linked bool
+	if err := tx.QueryRowContext(ctx, `SELECT COALESCE(owner_user_id,''),COALESCE(owner_crew_id,''),COALESCE(folder_id,''),private_audience,
+  private_audience=0 AND (EXISTS(SELECT 1 FROM page_public_tokens t WHERE t.page_id=pages.id AND t.revoked_at IS NULL)
+   OR EXISTS(SELECT 1 FROM artifact_client_releases r WHERE r.page_id=pages.id AND r.public_id IS NOT NULL)
+   OR EXISTS(SELECT 1 FROM artifact_client_recipients c WHERE c.page_id=pages.id AND c.revoked_at IS NULL))
+ FROM pages WHERE id=? AND workspace_id=?`, page, workspace).Scan(&rec.OwnerUserID, &rec.OwnerCrewID, &rec.FolderID, &rec.PrivateAudience, &linked); err != nil || linked {
+		return linked, err
+	}
+	audience, args := documentPeopleAudience(rec)
+	rows, err := tx.QueryContext(ctx, `SELECT u.id FROM workspace_members m JOIN users u ON u.id=m.user_id AND u.suspended_at IS NULL
+ WHERE m.workspace_id=? AND m.role NOT IN ('OWNER','ADMIN')`+audience, append([]any{workspace}, args...)...)
+	if err != nil {
+		return false, err
+	}
+	defer rows.Close()
+	var people []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return false, err
+		}
+		people = append(people, id)
+	}
+	if err := rows.Err(); err != nil {
+		return false, err
+	}
+	if err := rows.Close(); err != nil {
+		return false, err
+	}
+	ctx = context.WithValue(ctx, pageAuthReaderKey{}, tx)
+	for _, person := range people {
+		inChat, err := chataudience.CanReadInWorkspaceQuery(ctx, tx, chat, person, workspace)
+		if err != nil {
+			return false, err
+		}
+		if inChat {
+			continue
+		}
+		if reads, err := h.documentReader(ctx, workspace, rec, person); err != nil || reads {
+			return reads, err
+		}
+	}
+	return false, nil
 }

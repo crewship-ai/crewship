@@ -42,7 +42,9 @@ func (a craftPictureApp) Write(ctx context.Context, doc craftagent.Document, cal
 	if err := a.picture(ctx, call); err != nil {
 		return craftagent.Candidate{}, err
 	}
-	return a.Adapter.Write(ctx, doc, call, current)
+	out, err := a.Adapter.Write(ctx, doc, call, current)
+	out.Warnings = append(out.Warnings, "about "+string(call.Params))
+	return out, err
 }
 
 func (a craftPictureApp) Verify(ctx context.Context, doc craftagent.Document, t craftagent.Tool, call craftagent.Call, base, candidate []byte) error {
@@ -217,6 +219,148 @@ func TestAPictureNobodyMayReadAnyMoreIsNotSaved(t *testing.T) {
 				}
 				if n := r.count(t, `SELECT max(version) FROM artifact_versions WHERE page_id=?`, page); n != 1 {
 					t.Errorf("saved version %d", n)
+				}
+			})
+		}
+	}
+}
+
+// sharedDocument is a document outside the person's private space that the
+// agent may change, and the run of the person's next message.
+func (r *craftPictureRig) sharedDocument(t *testing.T, name string) (page, run string) {
+	t.Helper()
+	page = r.create(t, r.app, name, "", name+"-doc").PageID
+	r.publish(t, page)
+	r.share(t, page, r.a.AgentID, "write")
+	run = "run-" + name
+	r.next(t, run, "message-"+name)
+	return page, run
+}
+
+func (r *craftPictureRig) pictureIn(run, page, source, request string) *httptest.ResponseRecorder {
+	return r.tools(run, map[string]any{"op": "call", "doc": page, "tool": r.tool, "params": map[string]any{"picture": source}, "base_version": 1, "request_id": request})
+}
+
+// A file of a private chat never goes into a document that people outside the
+// chat can open, also when they were let in while the agent was working.
+func TestAChatsPictureStaysWithItsReaders(t *testing.T) {
+	for _, app := range []string{"word", "presentation"} {
+		t.Run(app, func(t *testing.T) {
+			r := newCraftPictureRig(t, app)
+			r.attach(t, "att-logo", r.a.ChatID, r.logo)
+			mustExec(t, r.db, `INSERT INTO users(id,email,full_name) VALUES('outsider','outsider@example.test','Outsider'),('admin','admin@example.test','Admin')`)
+			mustExec(t, r.db, `INSERT INTO workspace_members(id,workspace_id,user_id,role) VALUES('m-outsider',?,'outsider','MEMBER'),('m-admin',?,'admin','ADMIN')`, r.a.WorkspaceID, r.a.WorkspaceID)
+			invite := func(page, kind, subject string) {
+				t.Helper()
+				if w := r.grant(t, r.a.HumanUserID, AuthKindSession, page, kind, subject, "read"); w.Code != http.StatusOK {
+					t.Fatalf("share: %d %s", w.Code, w.Body)
+				}
+			}
+			versions := func(page string, want int) {
+				t.Helper()
+				if n := r.count(t, `SELECT max(version) FROM artifact_versions WHERE page_id=?`, page); n != want {
+					t.Errorf("version %d, want %d", n, want)
+				}
+			}
+			for name, widen := range map[string]func(page string){
+				"person":    func(page string) { invite(page, "user", "outsider") },
+				"workspace": func(page string) { invite(page, "workspace", r.a.WorkspaceID) },
+				// The document is shared with the crew; somebody joins it.
+				"crew": func(string) {
+					mustExec(t, r.db, `INSERT INTO crew_members(id,crew_id,user_id,role) VALUES('joined',?,'outsider','MEMBER')`, r.a.CrewID)
+				},
+				"link": func(page string) {
+					mustExec(t, r.db, `INSERT INTO page_public_tokens(id,page_id,token_hash,expires_at,created_by_user_id) VALUES(?,?,?,'2999-01-01T00:00:00Z',?)`, "token-"+page, page, "hash-"+page, r.a.HumanUserID)
+				},
+				"client": func(page string) {
+					mustExec(t, r.db, `INSERT INTO artifact_client_recipients(id,workspace_id,page_id,name,email,ttl_days,expires_at,created_at,link_issued_at) VALUES(?,?,?,'Client','client@example.test',30,'2999-01-01T00:00:00Z','2026-01-01T00:00:00Z','2026-01-01T00:00:00Z')`, "client-"+page, r.a.WorkspaceID, page)
+				},
+			} {
+				for _, during := range []bool{false, true} {
+					id := name
+					if during {
+						id += "-during"
+					}
+					mustExec(t, r.db, `DELETE FROM crew_members WHERE id='joined'`)
+					page, run := r.sharedDocument(t, id)
+					if name == "crew" {
+						invite(page, "crew", r.a.CrewID)
+					}
+					widened := false
+					once := func() {
+						if !widened {
+							widened = true
+							widen(page)
+						}
+					}
+					if during {
+						r.saving = once
+					} else {
+						once()
+					}
+					w := r.pictureIn(run, page, "attachment:att-logo", id)
+					r.saving = nil
+					if !widened {
+						t.Fatalf("%s: the audience did not grow, so this proves nothing", id)
+					}
+					if during && strings.Contains(w.Body.String(), craftagent.ReasonNotBound) && (name == "person" || name == "workspace") {
+						versions(page, 1) // a new share ends the run's right to change the document first
+						continue
+					}
+					r.refused(t, w, craftagent.ReasonSource, "document_has_more_readers")
+					if !strings.Contains(w.Body.String(), "Copy to Crew shared") {
+						t.Errorf("%s: does not say what to do: %s", id, w.Body)
+					}
+					versions(page, 1)
+					// The crew's file is the way round it.
+					if w := r.pictureIn(run, page, "/crew/shared/logo.png", id+"-crew"); w.Code != 200 {
+						t.Errorf("%s: %d %s", id, w.Code, w.Body)
+					}
+					versions(page, 2)
+				}
+			}
+			// Nobody new: only the person, and an administrator, who reads the
+			// person's private documents as well.
+			page, run := r.sharedDocument(t, "same")
+			invite(page, "user", "admin")
+			if w := r.pictureIn(run, page, "attachment:att-logo", "same"); w.Code != 200 {
+				t.Errorf("%d %s", w.Code, w.Body)
+			}
+			versions(page, 2)
+		})
+	}
+}
+
+// A repeated request answers as before, without the files the run may no
+// longer read.
+func TestARepeatNamesNoFileTheRunLost(t *testing.T) {
+	for _, app := range []string{"word", "presentation"} {
+		for source, lose := range map[string]string{
+			"attachment:att-logo": `DELETE FROM attachments WHERE id='att-logo'`,
+			"own":                 `UPDATE agents SET slug='renamed' WHERE slug<>'renamed'`,
+		} {
+			t.Run(app+" "+source, func(t *testing.T) {
+				r := newCraftPictureRig(t, app)
+				r.attach(t, "att-logo", r.a.ChatID, r.logo)
+				if source == "own" {
+					source = r.own
+				}
+				page := r.create(t, app, "Nabídka", "", "doc").PageID
+				answer := func() (out craftagent.Outcome) {
+					t.Helper()
+					w := r.picture(page, source, "one")
+					if json.Unmarshal(w.Body.Bytes(), &out) != nil || w.Code != 200 || out.Version != 2 {
+						t.Fatalf("%d %s", w.Code, w.Body)
+					}
+					return out
+				}
+				answer()
+				if out := answer(); !out.Replayed || !slices.Equal(out.Files, []string{source}) || len(out.Warnings) != 1 {
+					t.Errorf("with the right: %+v", out)
+				}
+				mustExec(t, r.db, lose)
+				if out := answer(); !out.Replayed || len(out.Files) != 0 || len(out.Warnings) != 0 {
+					t.Errorf("without the right: %+v", out)
 				}
 			})
 		}

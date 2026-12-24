@@ -332,7 +332,7 @@ func (h *craftAgentHost) CreateCopy(ctx context.Context, b craftagent.Binding, n
 		if _, err := h.m.authorize(write, tx, h.e.grant.Scope, "write"); err != nil {
 			return nil, craftAgentStoreRefusal(err)
 		}
-		if err := h.pictures.allowed(ctx, tx); err != nil {
+		if err := h.pictures.allowed(ctx, tx, pageID); err != nil {
 			return nil, err
 		}
 		answer.Copy = &craftagent.Copy{PageID: pageID, Slug: craftCreateSlug(pageID), Name: name, Version: version, URL: artifactProjectURL(pageID, b.WorkspaceID, 0)}

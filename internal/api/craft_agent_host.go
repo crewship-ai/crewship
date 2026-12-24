@@ -221,7 +221,7 @@ func (h *craftAgentHost) Save(ctx context.Context, b craftagent.Binding, lease c
 	// at all (mooring.NativeRecord runs on the saving transaction).
 	receipt, err := h.store.SaveRecorded(ctx, l, base, candidate, func(ctx context.Context, tx *sql.Tx, r artifacts.VersionReceipt, _ []byte) error {
 		rec.Version = r.Version
-		if err := h.pictures.allowed(ctx, tx); err != nil {
+		if err := h.pictures.allowed(ctx, tx, b.Document.PageID); err != nil {
 			return err
 		}
 		var e error

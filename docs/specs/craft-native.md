@@ -1057,7 +1057,12 @@ The `internal/craftagent` package serves native tools from every Craft applicati
   what was read. An attachment is read by the
   rule of every attachment read (`chatqueue.RunFileAudience`); one of another
   chat answers like one that does not exist. The right is checked before the
-  file is read and again in the transaction that saves. `craftagent.ReadPictures`
+  file is read and again in the transaction that saves. That transaction also
+  refuses an attachment when the document has a reader the chat doesn't
+  (`craftWiderThanChat`: `documentReader` against `chataudience`, administrators
+  aside; a public or client link always counts as wider). A repeated request
+  leaves out `files` the run may no longer read, and then `warnings`.
+  `craftagent.ReadPictures`
   takes whole PNG and JPEG files, 10 MiB each, 24 MiB and 64 million pixels in
   one call. WordCraft compares the embedded file with the source byte for byte.
 - **Writes**: `base_version` and `request_id` are required. The Service checks

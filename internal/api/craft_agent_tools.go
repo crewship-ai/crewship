@@ -267,6 +267,9 @@ func (m *craftNativeAgentManager) bindCraftAgent(r *http.Request, a *artifactRun
 		scoped.Files = pictures.read
 		if host, ok := svc.Store.(*craftAgentHost); ok {
 			host.pictures = pictures
+			if ledger, ok := svc.Ledger.(*craftAgentDBLedger); ok {
+				ledger.pictures = pictures
+			}
 		} else {
 			scoped.Files = nil // nobody would check the right again when saving
 		}
