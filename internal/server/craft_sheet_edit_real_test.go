@@ -14,6 +14,7 @@ import (
 	"io"
 	"os"
 	"reflect"
+	"regexp"
 	"runtime"
 	"strconv"
 	"strings"
@@ -327,7 +328,10 @@ func TestRealEngineFirstRequests(t *testing.T) {
 }
 
 // chartParts are the charts of a workbook as they are written.
-func chartParts(t *testing.T, file []byte) string {
+func chartParts(t *testing.T, file []byte) string { return zipParts(t, file, "xl/charts/chart") }
+
+// zipParts is the text of the parts whose names start with prefix.
+func zipParts(t *testing.T, file []byte, prefix string) string {
 	t.Helper()
 	in, err := zip.NewReader(bytes.NewReader(file), int64(len(file)))
 	if err != nil {
@@ -335,7 +339,7 @@ func chartParts(t *testing.T, file []byte) string {
 	}
 	var out strings.Builder
 	for _, f := range in.File {
-		if !strings.HasPrefix(f.Name, "xl/charts/chart") {
+		if !strings.HasPrefix(f.Name, prefix) {
 			continue
 		}
 		r, err := f.Open()
@@ -577,5 +581,23 @@ func TestRealEngineMemory(t *testing.T) {
 		}
 		_, err := editWorkbook(t, e, blank, `{"sheets":[{"sheet":"Sheet1","cells":[{"at":"A1","values":[`+strings.Join(rows, ",")+`]}]}]}`)
 		t.Logf("%d cells: %d MiB, %v", n*5, peak(), err)
+	}
+}
+
+// A wrapped heading makes its row as tall as its text needs in the width the
+// columns get in the same call.
+func TestRealEngineWrappedHeadingIsNotTooTall(t *testing.T) {
+	e := realSheetEditor(t)
+	_, blank, _ := craftapps.Blank(craftapps.Sheet)
+	out, err := editWorkbook(t, e, blank, `{"sheets":[{"sheet":"Sheet1","cells":[{"at":"A1","values":[["Položka","Cena bez DPH v korunách","DPH 21 %","Cena s DPH v korunách"],["Káva",1,2,3]]}],"formats":[{"range":"A1:D1","bold":true,"wrap":true}],"widths":[{"columns":"A:D","chars":18}]}]}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	row := regexp.MustCompile(`<row r="1"[^>]* ht="([0-9.]+)"`).FindStringSubmatch(zipParts(t, out.File, "xl/worksheets/sheet1.xml"))
+	if row == nil {
+		t.Fatal("the row has no height")
+	}
+	if tall, _ := strconv.ParseFloat(row[1], 64); tall < 28 || tall > 34 {
+		t.Errorf("two lines of text are %s points tall", row[1])
 	}
 }

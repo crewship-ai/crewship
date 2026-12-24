@@ -344,6 +344,12 @@ func (p *planner) content(t *target) error {
 			}
 		}
 	}
+	// Before the text: a row is as tall as its text needs in columns this wide.
+	for i, w := range e.widths {
+		p.do(e.param+".widths["+strconv.Itoa(i)+"]", "home.columnWidth", map[string]any{
+			"cols": at(sheetproof.ColumnName(w.First) + ":" + sheetproof.ColumnName(w.Last)), "chars": w.Chars})
+	}
+	t.changes.Widths = e.widths
 	written := map[[2]int]int{} // a cell written twice holds what came last
 	for _, b := range e.cells {
 		// The engine writes rectangles, and a short row says nothing about the
@@ -403,11 +409,6 @@ func (p *planner) content(t *target) error {
 		p.format(f, at(f.Area.String()))
 		t.changes.Formats = append(t.changes.Formats, f.Format)
 	}
-	for i, w := range e.widths {
-		p.do(e.param+".widths["+strconv.Itoa(i)+"]", "home.columnWidth", map[string]any{
-			"cols": at(sheetproof.ColumnName(w.First) + ":" + sheetproof.ColumnName(w.Last)), "chars": w.Chars})
-	}
-	t.changes.Widths = e.widths
 	if e.freeze != nil {
 		params := map[string]any{"sheet": name}
 		if *e.freeze != (sheetproof.Freeze{}) {
