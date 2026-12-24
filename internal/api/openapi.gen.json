@@ -21104,7 +21104,7 @@
             "type": "boolean"
           },
           "detail": {
-            "description": "A finer code for the caller, who may read the Sheet: workspace_flag_off, chat_not_private, not_a_sheet, not_owner, not_in_personal_space, no_write_access, agent_unavailable, agents_app_disabled, or an application status reason. New codes may be added.",
+            "description": "A finer code for the caller, who may read the Sheet: workspace_flag_off, chat_not_private, not_a_sheet, not_owner, not_in_personal_space, needs_edit_in_share, no_write_access, agent_unavailable, agents_app_disabled, or an application status reason. New codes may be added.",
             "type": "string"
           },
           "edits_on": {

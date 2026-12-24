@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -410,4 +411,91 @@ func TestCraftAgentPrivateReadAndAttached(t *testing.T) {
 	}
 	other.ask(t, "later", nil)
 	other.refused(t, other.write("later", page, 2, "two"), craftagent.ReasonConsent, "")
+}
+
+// What the agent is told never says whether a document exists: one that does
+// not, one it was not given and one of another person get the same bytes, and
+// the hint names the way that works for a person's own document.
+func TestCraftAgentRefusalDoesNotTellADocumentExists(t *testing.T) {
+	for alias, tool := range map[string]string{"word": "insert_paragraph", "sheet": "set_cells", "cad": "move"} {
+		t.Run(alias, func(t *testing.T) {
+			r := newCraftCreateRig(t, nil)
+			if known, _ := craftapps.ByAlias(alias); known.Format == craftapps.FormatFile {
+				r.fileApp(t, craftCreateFileApp{app: known.ID, tool: tool})
+			}
+			private := r.create(t, alias, "Private", "", "one").PageID
+			open := r.create(t, alias, "Open", "", "two").PageID
+			r.publish(t, open)
+			foreign := r.create(t, alias, "Foreign", "", "three").PageID
+			mustExec(t, r.db, `INSERT INTO users(id,email,full_name) VALUES('someone-else','else@example.test','Else')`)
+			mustExec(t, r.db, `UPDATE pages SET owner_user_id='someone-else' WHERE id=?`, foreign)
+			other := r.colleague(t)
+			for _, body := range []map[string]any{
+				{"op": "tools"},
+				{"op": "call", "tool": "inspect", "params": map[string]any{}},
+				{"op": "call", "tool": tool, "params": map[string]any{}, "base_version": 1, "request_id": "write"},
+				{"op": "undo", "version": 1, "request_id": "undo"},
+			} {
+				ask := func(page string) *httptest.ResponseRecorder {
+					body["doc"] = page
+					return other.tools(other.a.RunID, body)
+				}
+				missing := ask("cdoesnotexist000000000000")
+				other.refused(t, missing, craftagent.ReasonNotBound, "choose Share and give you Edit")
+				for name, page := range map[string]string{"private": private, "open": open, "foreign": foreign} {
+					if got := ask(page); got.Code != missing.Code || got.Body.String() != missing.Body.String() {
+						t.Errorf("%v, %s: %d %s, a missing one: %d %s", body["op"], name, got.Code, got.Body, missing.Code, missing.Body)
+					}
+				}
+			}
+		})
+	}
+}
+
+// The switch names Share to the owner exactly while giving Edit there would
+// turn it on.
+func TestCraftAgentAccessNamesShareToTheOwner(t *testing.T) {
+	r := newCraftCreateRig(t, nil)
+	page := r.create(t, "word", "Zahrada", "", "one").PageID
+	r.publish(t, page)
+	other := r.colleague(t)
+	advice := func() (out craftNativeAgentAccessResponse) {
+		req := httptest.NewRequest(http.MethodGet, "/?chat_id="+other.a.ChatID, nil).WithContext(r.person(r.a.HumanUserID, r.source))
+		req.SetPathValue("slug", "@"+page)
+		w := httptest.NewRecorder()
+		r.m.human.agentAccess(w, req)
+		if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil || w.Code != 200 {
+			t.Fatalf("%d %s", w.Code, w.Body)
+		}
+		return out
+	}
+	for _, level := range []string{"", "read"} {
+		if level != "" {
+			r.share(t, page, other.a.AgentID, level)
+		}
+		if got := advice(); got.Allowed || got.Detail != craftSheetDetailShareEdit || !strings.Contains(got.Message, "Open Share and give it Edit") {
+			t.Errorf("%q: %+v", level, got)
+		}
+	}
+	r.share(t, page, other.a.AgentID, "write")
+	if got := advice(); !got.Allowed || got.Detail != "" {
+		t.Errorf("with Edit: %+v", got)
+	}
+	// Where Edit in Share would not help, Share is not offered.
+	rec := &pageRecord{ID: page, OwnerUserID: r.a.HumanUserID}
+	for name, c := range map[string]struct {
+		change func(*pageRecord)
+		opens  bool
+	}{
+		"own":               {func(*pageRecord) {}, true},
+		"someone else's":    {func(p *pageRecord) { p.OwnerUserID = "someone-else" }, false},
+		"a crew's":          {func(p *pageRecord) { p.OwnerCrewID = "crew" }, false},
+		"private in folder": {func(p *pageRecord) { p.PrivateAudience, p.FolderID = true, "folder" }, false},
+	} {
+		p := *rec
+		c.change(&p)
+		if opens, err := r.f.pages.craftShareOpensEdits(t.Context(), r.a.WorkspaceID, r.a.HumanUserID, &p); err != nil || opens != c.opens {
+			t.Errorf("%s: %v %v", name, opens, err)
+		}
+	}
 }

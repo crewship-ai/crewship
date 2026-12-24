@@ -7,6 +7,7 @@ import { Switch } from "@/components/ui/switch"
 import { HintTooltip } from "@/components/ui/hint-tooltip"
 import { usePage } from "@/hooks/use-pages"
 import { artifactsItemHref } from "../artifacts-href"
+import { ShareWithAgent } from "../craft/share-with-agent"
 
 function formatSaved(iso: string): string {
   const at = new Date(iso)
@@ -18,7 +19,7 @@ function formatSaved(iso: string): string {
  * agent change it in the next message. The choice is separate from the Sheet
  * being shown, and what it means is always visible, before anything is sent.
  */
-export function SheetMessageChip({ workspaceId, pageId, allowed, blocked, warning, notice = null, seen = null, sending, checking, refusal, onAllowedChange, onRemove, standing = false, offline = false, structuralEditsUnavailable = false, chosen = allowed, stored = false }: {
+export function SheetMessageChip({ workspaceId, pageId, allowed, blocked, warning, notice = null, seen = null, sending, checking, refusal, shareLifts = false, onAllowedChange, onRemove, standing = false, offline = false, structuralEditsUnavailable = false, chosen = allowed, stored = false }: {
   /** The server keeps this choice for the whole chat; it can be changed while the agent works. */
   stored?: boolean
   /** The Sheet is offline: the switch keeps showing the person's choice, disabled, until the network is back. */
@@ -44,6 +45,8 @@ export function SheetMessageChip({ workspaceId, pageId, allowed, blocked, warnin
   checking: boolean
   /** The server's reason the agent may not change this Sheet; the choice is then not offered. */
   refusal: string | null
+  /** The person may lift the refusal themselves in Share. */
+  shareLifts?: boolean
   onAllowedChange: (allowed: boolean) => void
   onRemove: () => void
 }) {
@@ -78,7 +81,7 @@ export function SheetMessageChip({ workspaceId, pageId, allowed, blocked, warnin
     </p>}
     {/* What the choice means and what to expect read as one line, so they are not two unrelated notes. */}
     <p id={`${id}-about`} className="basis-full text-muted-foreground">
-      <span>{explanation}</span>{" "}<span aria-live="polite">{(on ? warning : notice) ?? ""}</span>
+      <span>{explanation}</span>{" "}{notPrivate && shareLifts && <><ShareWithAgent workspaceId={workspaceId} pageId={pageId} />{" "}</>}<span aria-live="polite">{(on ? warning : notice) ?? ""}</span>
       {on && !offline && !notFound && structuralEditsUnavailable && <>{" "}<span>The agent can’t add worksheets or charts with this version of GridCraft.</span></>}
     </p>
   </div>
