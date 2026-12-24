@@ -117,5 +117,57 @@ describe("crew provisioning card", () => {
       view.rerender(<CrewProvisioningCard {...missing} />)
       expect(screen.getByText("Workspace ready — send your message again")).toBeTruthy()
     })
+
+    // The card stays mounted: a note written by Send again keeps its id.
+    it.each([["with live events", true], ["from polling only", false]])("offers the rebuild again after a failed build, %s", async (_name, live) => {
+      const failure = crew({ status: "failed", recent: live ? { outcome: "failed", at: Date.now(), stepCount: 1, features: [] } : undefined })
+      detail = [crew({ status: "completed" })]
+      const view = render(<CrewProvisioningCard {...missing} />)
+      const show = (next: ProvisioningCrewState, refusedAt = missing.refusedAt) => {
+        detail = [next]
+        view.rerender(<CrewProvisioningCard {...missing} refusedAt={refusedAt} />)
+      }
+      fireEvent.click(rebuildButton()!)
+      await screen.findByText(/The rebuild has started/)
+      show(crew({ status: "running" }))
+      expect(rebuildButton()).toBeNull()
+      show(failure)
+      expect(screen.getByText("Build failed for Operations")).toBeTruthy()
+      expect(rebuildButton()).not.toBeNull()
+
+      show(failure, Date.now() + 1_000) // Send again, refused again
+      expect(rebuildButton()).not.toBeNull()
+      fireEvent.click(rebuildButton()!)
+      await screen.findByText(/The rebuild has started/)
+      expect(apiFetch).toHaveBeenCalledTimes(2)
+      show(crew({ status: "running" }))
+      show(crew({ status: "completed" }))
+      expect(screen.getByText("Workspace ready — send your message again")).toBeTruthy()
+      expect(rebuildButton()).toBeNull()
+    })
+
+    it("does not call the workspace ready once the server forgets the failed build", () => {
+      const recent = { outcome: "failed" as const, at: Date.now(), stepCount: 1, features: [] }
+      detail = [crew({ status: "running" })]
+      const view = render(<CrewProvisioningCard {...missing} />)
+      detail = [crew({ status: "failed", recent })]
+      view.rerender(<CrewProvisioningCard {...missing} />)
+      for (const lingering of [recent, undefined]) {
+        detail = [crew({ status: "completed", recent: lingering })]
+        view.rerender(<CrewProvisioningCard {...missing} />)
+        expect(view.container.textContent).not.toContain("Workspace ready")
+        expect(rebuildButton()).not.toBeNull()
+      }
+    })
+
+    it("tells a member whom to ask after a failed build", () => {
+      role = "MEMBER"
+      detail = [crew({ status: "running" })]
+      const view = render(<CrewProvisioningCard {...missing} />)
+      detail = [crew({ status: "failed" })]
+      view.rerender(<CrewProvisioningCard {...missing} />)
+      expect(screen.getByText(/Ask a workspace owner, admin or manager to rebuild it/)).toBeTruthy()
+      expect(rebuildButton()).toBeNull()
+    })
   })
 })

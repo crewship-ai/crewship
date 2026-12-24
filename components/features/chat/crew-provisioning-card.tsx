@@ -75,13 +75,21 @@ export function CrewProvisioningCard({
 
   // A refused enqueue created no job. The crew list still says "completed"
   // from the image the database names, so only a build seen after the refusal
-  // may replace it.
+  // may replace it. A failed one is remembered too: the server forgets it after
+  // a while and reports "completed" again, although the image is still gone.
   const refused = enqueueStatus === "failed"
-  const buildSeen = !!crew && (crew.status === "running" || (crew.recent?.at ?? 0) > (refusedAt ?? mountedAt))
-  const [buildStarted, setBuildStarted] = useState(false)
-  useEffect(() => { if (buildSeen) setBuildStarted(true) }, [buildSeen])
+  const status = crew?.status
+  const recentOutcome = (crew?.recent?.at ?? 0) > (refusedAt ?? mountedAt) ? crew?.recent?.outcome : undefined
+  const [build, setBuild] = useState<"none" | "started" | "failed">("none")
+  useEffect(() => {
+    if (status === "running" || recentOutcome === "completed") setBuild("started")
+    else if (recentOutcome === "failed") setBuild("failed")
+    else if (status === "failed") setBuild((b) => (b === "started" ? "failed" : b))
+  }, [status, recentOutcome])
+  const buildSeen = status === "running"
+    || (status === "failed" ? !!recentOutcome || build !== "none" : recentOutcome === "completed" || (build === "started" && !recentOutcome))
   const rebuilt = !!missingImage && !!crew?.cachedImage && crew.cachedImage !== missingImage
-  const showRefusal = refused && !buildSeen && !buildStarted && !rebuilt
+  const showRefusal = refused && !buildSeen && !rebuilt
 
   // Pre-feed state.
   if (!crew || showRefusal) {
@@ -207,6 +215,9 @@ export function CrewProvisioningCard({
         )}
 
         {crew.status === "failed" && <ProvisioningFailure crew={crew} />}
+        {failed && refused && enqueueReason === "environment_missing" && (
+          <RebuildEnvironment key={crew.recent?.at} crewId={crewId} workspaceId={workspaceId} />
+        )}
 
         {refused && recentCompleted && <div className="text-xs text-muted-foreground">Send your message again.</div>}
         {recentCompleted && crew.recent && <RecentBuildSummary recent={crew.recent} />}
@@ -215,9 +226,24 @@ export function CrewProvisioningCard({
   )
 }
 
-/** The crew's image is gone. Whoever may update crews (the role POST /rebuild
- *  asks for) rebuilds it here; everyone else reads whom to ask. */
+/** The crew's image is gone. */
 function MissingEnvironment({ crewId, crewName, workspaceId }: { crewId?: string; crewName?: string; workspaceId: string | null }) {
+  return (
+    <div className="rounded-lg border border-destructive/30 bg-destructive/5 px-4 py-3 flex items-start gap-3">
+      <AlertTriangle className="h-4 w-4 text-destructive shrink-0 mt-0.5" />
+      <div className="flex-1 min-w-0">
+        <div className="text-sm font-medium text-foreground mb-0.5">
+          {crewName ? `The environment of ${crewName} is missing` : "This crew's environment is missing"}
+        </div>
+        <RebuildEnvironment crewId={crewId} workspaceId={workspaceId} />
+      </div>
+    </div>
+  )
+}
+
+/** Whoever may update crews (the role POST /rebuild asks for) rebuilds the
+ *  environment here; everyone else reads whom to ask. */
+function RebuildEnvironment({ crewId, workspaceId }: { crewId?: string; workspaceId: string | null }) {
   const { abilities } = useAbilities()
   const [state, setState] = useState<"idle" | "sending" | "queued">("idle")
   const [error, setError] = useState<string | null>(null)
@@ -239,26 +265,20 @@ function MissingEnvironment({ crewId, crewName, workspaceId }: { crewId?: string
   }
 
   return (
-    <div className="rounded-lg border border-destructive/30 bg-destructive/5 px-4 py-3 flex items-start gap-3">
-      <AlertTriangle className="h-4 w-4 text-destructive shrink-0 mt-0.5" />
-      <div className="flex-1 min-w-0">
-        <div className="text-sm font-medium text-foreground mb-0.5">
-          {crewName ? `The environment of ${crewName} is missing` : "This crew's environment is missing"}
-        </div>
-        <div className="text-xs text-muted-foreground" role="status">
-          {state === "queued"
-            ? "The rebuild has started. Send your message again when it finishes."
-            : canRebuild
-              ? "Your message did not run. Rebuild the environment, then send your message again."
-              : "Your message did not run. Ask a workspace owner, admin or manager to rebuild it."}
-        </div>
-        {error && <div role="alert" className="text-xs text-destructive mt-1">{error}</div>}
-        {canRebuild && state !== "queued" && (
-          <Button type="button" size="sm" variant="outline" className="mt-2 coarse:min-h-[44px]" disabled={state === "sending"} onClick={() => void rebuild()}>
-            Rebuild environment
-          </Button>
-        )}
+    <>
+      <div className="text-xs text-muted-foreground" role="status">
+        {state === "queued"
+          ? "The rebuild has started. Send your message again when it finishes."
+          : canRebuild
+            ? "Your message did not run. Rebuild the environment, then send your message again."
+            : "Your message did not run. Ask a workspace owner, admin or manager to rebuild it."}
       </div>
-    </div>
+      {error && <div role="alert" className="text-xs text-destructive mt-1">{error}</div>}
+      {canRebuild && state !== "queued" && (
+        <Button type="button" size="sm" variant="outline" className="mt-2 coarse:min-h-[44px]" disabled={state === "sending"} onClick={() => void rebuild()}>
+          Rebuild environment
+        </Button>
+      )}
+    </>
   )
 }
