@@ -363,6 +363,10 @@ const hostedGridCraft020EngineSHA256 = "6f5ef422f156de49982900a75bd6a5e5072e85dd
 // result change kind when the engine calculates every function it calls.
 const hostedGridCraft020FormulaCacheEngineSHA256 = "fa81b49466430e8e9ebd0b2764ca3370c186b0345a0eec8fe7b39189c18377d4"
 
+// GridCraft 0.20.0 with the patch that keeps the editor on the document
+// Crewship opened. Its editor and engine are the ones in catalog.txt.
+const hostedGridCraft020OneDocumentEngineSHA256 = "ab85ccf02560cae606c5183ae1a6538138a729e4227f3e0608185fcad39c677d"
+
 // A new engine and editor must be approved together. A generic pin or a
 // matching version string alone never enables the structural write path.
 func (a *craftApps) structuralGridCraft(inst *craftassets.Installed) bool {
@@ -404,6 +408,8 @@ func craftRealtimeChatSheetPin(c craftassets.Component) bool {
 		return c.Editor.Digest == "d08b9a501895811c0d8e77a29d0989e5aa1ae0b00792d87a05bfb50d1481048d"
 	case hostedGridCraft020FormulaCacheEngineSHA256:
 		return c.Editor.Digest == "beaaf1db06691eb4d01c136bd2f7c20866694874f630576af42b29ddbd719b78"
+	case hostedGridCraft020OneDocumentEngineSHA256:
+		return c.Editor.Digest == "00588471e2ee1f1b18e85bf5e37f25c5db7cdfb9351ed393c69c04b7a373d9eb"
 	default:
 		return false
 	}
