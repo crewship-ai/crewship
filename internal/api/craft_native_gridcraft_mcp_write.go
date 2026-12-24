@@ -215,6 +215,11 @@ func (m *craftNativeAgentManager) runGridCraftMCPWrite(ctx context.Context, e *c
 	if signed := craftWorkbookEditSignatures(native); len(signed) != 0 {
 		return zero, sheetApplyPhase(ctx, sheetApplyPlan, &craftsession.FidelityLossError{Parts: signed})
 	}
+	if known, err := craftWorkbookLocksKnown(native); err != nil {
+		return zero, sheetApplyPhase(ctx, sheetApplyPlan, err)
+	} else if !known {
+		return zero, sheetApplyPhase(ctx, sheetApplyPlan, craftNativeChatRefusal{reason: CraftSheetReasonProtected})
+	}
 	active, cancel := context.WithTimeout(ctx, craftNativeChatRunEngineWindow)
 	defer cancel()
 	key := craftsession.HostedWorkbookKey{WorkspaceID: e.grant.Scope.WorkspaceID, PageID: e.grant.Scope.ArtifactID, Version: base, EnginePin: store.EnginePin()}

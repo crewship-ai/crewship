@@ -104,6 +104,60 @@ func TestLocksOfAWorkbookAreRead(t *testing.T) {
 	}
 }
 
+// A protection nobody can read refuses every write before an engine opens the
+// workbook, because the engine would take it for none.
+func TestWritesRefuseAnUnknownProtection(t *testing.T) {
+	for _, c := range []struct {
+		sheet, structure string
+		known            bool
+	}{
+		{"", "", true},
+		{`<sheetProtection sheet="1"/>`, `<workbookProtection lockStructure="1"/>`, true},
+		{`<sheetProtection sheet="on"/>`, `<workbookProtection lockStructure="false"/>`, true},
+		{`<sheetProtection objects="1"/>`, `<workbookProtection/>`, true},
+		{`<sheetProtection sheet="maybe"/>`, "", false},
+		{`<sheetProtection sheet=""/>`, "", false},
+		{"", `<workbookProtection lockStructure="maybe"/>`, false},
+	} {
+		base := lockedWorkbook(t, c.sheet, c.structure)
+		if known, err := craftWorkbookLocksKnown(base); err != nil || known != c.known {
+			t.Errorf("%s %s: known %v, %v", c.sheet, c.structure, known, err)
+		}
+		if c.known {
+			continue
+		}
+		engine := &oneCellEngine{value: "5"}
+		_, g, b, ctx := editScenario(t, base, engine)
+		head := b.Document.Head
+		for tool, params := range map[string]string{
+			"write_range":     `{"range":"Data!A1","values":[[5]]}`,
+			"set_cell":        `{"cell":"Data!A1","input":"5"}`,
+			gridCraftEditTool: `{"sheets":[{"sheet":"Souhrn","cells":[{"at":"A1","values":[[5]]}]}]}`,
+		} {
+			raw, _ := json.Marshal(map[string]any{"name": tool, "arguments": json.RawMessage(params)})
+			if _, reason := parseGridCraftMCPTool(raw, true); tool != gridCraftEditTool && reason != "" {
+				t.Fatalf("%s: %s", tool, reason)
+			}
+			offered := editTool
+			if tool != gridCraftEditTool {
+				offered = craftagent.Tool{Name: tool, Access: craftagent.AccessWrite, Class: craftagent.ClassContent}
+			}
+			out, err := g.Commit(ctx, b, offered, craftagent.Call{Tool: tool, BaseVersion: head, RequestID: tool, Params: json.RawMessage(params)})
+			if refusal := craftagent.AsRefusal(err); refusal != nil {
+				out.Refusal = refusal
+			} else if err != nil {
+				t.Errorf("%s: %v", tool, err)
+			}
+			if out.Refusal == nil || out.Refusal.Reason != craftagent.ReasonNotSavable {
+				t.Errorf("%s with %s%s: %+v", tool, c.sheet, c.structure, out)
+			}
+		}
+		if state, err := g.store.Read(ctx, g.e.grant.Scope); err != nil || state.LatestVersion != head || engine.runs != 0 {
+			t.Errorf("version %d, %v, %d runs", state.LatestVersion, err, engine.runs)
+		}
+	}
+}
+
 // One locked cell refuses the whole batch before the engine runs, also when the
 // named style of its format says the opposite.
 func TestEditWorkbookRefusesABatchWithOneLockedCell(t *testing.T) {

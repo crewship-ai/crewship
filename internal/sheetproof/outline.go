@@ -50,6 +50,10 @@ func (l Locks) Cell(col, row int) bool { return l.On && (l.open == nil || !l.ope
 // or unknown, and the unknown never opens a lock.
 func Off(v string) bool { return v == "0" || v == "false" }
 
+// Known: an attribute of a protection says yes or no. The engine takes a sheet
+// or a workbook whose attribute says something else for one without protection.
+func Known(v string) bool { return Off(v) || v == "1" || v == "true" || v == "on" }
+
 func on(n *node, name string) bool {
 	v, said := n.attr(name)
 	return said && !Off(v)
