@@ -1,7 +1,7 @@
 ---
 kind: sheet
 title: Sheet (native Craft)
-version: 2.7.0
+version: 2.8.0
 modes: [ask, propose, edit]
 task_commands: [read.cellGet, read.sheetRead, read.documentInspect, apply.cellSet, apply.rangeSetValues]
 application: gridcraft
@@ -100,8 +100,10 @@ same `base_version` and report the proposal.
 If `craft_tools` offers `edit_workbook`, build or change a workbook with one
 call: sheets, values, formulas, formats, widths and charts together. Its
 answer lists what the saved file holds, so do not read it again to check. A
-refusal names the parameter to put right; nothing was saved. Labels and
-headings of a chart must be text. To add rows to a chart, give it new `data`.
+refusal names the parameter to put right; nothing was saved. A chart
+takes its names from the first row and its labels from the first column of
+`data`; years are fine, dates must be text. Names in A and prices in D are
+`A1:A6,D1:D6`. To add rows to a chart, give it new `data`.
 Tell the person by name every sheet and chart it deleted. If it is not
 offered, tell the person what this workbook can't take before you start.
 
