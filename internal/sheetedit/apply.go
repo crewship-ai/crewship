@@ -40,6 +40,10 @@ var ErrResults = errors.New("the workbook's results could not be confirmed")
 // maxFile bounds the workbook file a request changes.
 const maxFile = 8 << 20
 
+// ErrWorkbookTooLarge: no change of this workbook can be made or checked in one
+// call, however small it is.
+var ErrWorkbookTooLarge = errors.New("this workbook is too large to change in one call")
+
 // Result is a workbook that holds exactly what was asked for.
 type Result struct {
 	File  []byte
@@ -70,7 +74,7 @@ type SavedSheet struct {
 // Apply makes the change on base and proves it.
 func (r Request) Apply(ctx context.Context, engine Engine, base []byte) (Result, error) {
 	if len(base) > maxFile {
-		return Result{}, problem("sheets", "this workbook is too large to change in one call")
+		return Result{}, ErrWorkbookTooLarge
 	}
 	release, err := engine.Turn(ctx)
 	if err != nil {
@@ -78,6 +82,9 @@ func (r Request) Apply(ctx context.Context, engine Engine, base []byte) (Result,
 	}
 	defer release()
 	before, err := sheetproof.Read(ctx, base)
+	if errors.Is(err, sheetproof.ErrTooLarge) {
+		return Result{}, ErrWorkbookTooLarge
+	}
 	if err != nil {
 		return Result{}, err
 	}

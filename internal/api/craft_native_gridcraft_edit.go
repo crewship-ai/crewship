@@ -8,6 +8,7 @@ import (
 	"errors"
 	"net/http"
 	"slices"
+	"sync"
 	"time"
 
 	"github.com/crewship-ai/crewship/internal/craftagent"
@@ -81,7 +82,7 @@ func (w *gridCraftWorkbookEdit) apply(ctx context.Context, base []byte) ([]byte,
 		return w.result.File, nil
 	case errors.As(w.failed, &problem) && problem.Locked:
 		return nil, craftNativeChatRefusal{reason: CraftSheetReasonProtected}
-	case errors.As(w.failed, &problem):
+	case errors.As(w.failed, &problem), errors.Is(w.failed, sheetedit.ErrWorkbookTooLarge):
 		return nil, craftNativeChatRefusal{reason: CraftSheetReasonInvalid}
 	case errors.As(w.failed, &differs), errors.Is(w.failed, sheetedit.ErrResults):
 		return nil, sheetApplyPhase(ctx, sheetApplyVerify, &craftsession.FidelityLossError{})
@@ -93,29 +94,79 @@ func (w *gridCraftWorkbookEdit) apply(ctx context.Context, base []byte) ([]byte,
 // gridCraftEditInstead: agents repeat a refused call unless told what to do.
 const gridCraftEditInstead = "Nothing was saved. Do not send this request again, also not in parts. If write_range, set_cell and insert_chart can do what the person asked for, use them; otherwise tell the person what could not be done."
 
-// gridCraftEditTooLarge: a smaller change helps only when the change was the
-// large part.
-const gridCraftEditTooLarge = "Nothing was saved. If this call wrote many cells, send fewer of them with a new request_id. If it was a small change, the workbook itself is too large for edit_workbook: use write_range, set_cell, insert_chart and insert_sheet if they can do what the person asked for; otherwise tell the person what could not be done."
+// gridCraftEditSmaller: this call was too large to check, not the workbook.
+const gridCraftEditSmaller = "Nothing was saved. If this call wrote many cells, send fewer of them with a new request_id. If it was a small change, use write_range, set_cell, insert_chart and insert_sheet if they can do what the person asked for; otherwise tell the person what could not be done."
 
-// editCannot: edit_workbook could not make or check a change of this workbook,
-// so the tools it stands in for are offered there. Until it saves one again.
-func (m *craftNativeAgentManager) editCannot(workspaceID, pageID string, failed error) {
-	key := workspaceID + "/" + pageID
+// gridCraftEditFailures remembers where edit_workbook could not do its work,
+// so that the single tools it stands in for are offered there. Each of them
+// checks what it saves by itself. A record is of one version of a workbook: of
+// every run when the workbook is too large, else of the run that failed.
+type gridCraftEditFailures struct {
+	mu   sync.Mutex
+	list map[gridCraftEditFailure]time.Time
+}
+
+type gridCraftEditFailure struct {
+	workspaceID, pageID string
+	version             int64
+	runID               string // "" for every run
+}
+
+const (
+	maxEditFailures = 256
+	editFailureLife = time.Hour
+)
+
+func (f *gridCraftEditFailures) note(workspaceID, pageID string, version int64, runID string, failed error) {
 	var differs sheetproof.Differences
 	switch {
-	case failed == nil:
-		m.editFailed.Delete(key)
+	case errors.Is(failed, sheetedit.ErrWorkbookTooLarge):
+		runID = ""
+	case runID == "":
+		return
 	case errors.As(failed, &differs), errors.Is(failed, sheetedit.ErrResults), errors.Is(failed, sheetproof.ErrTooLarge):
-		m.editFailed.Store(key, struct{}{})
+	default:
+		return
+	}
+	now := time.Now()
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.list == nil {
+		f.list = map[gridCraftEditFailure]time.Time{}
+	}
+	f.list[gridCraftEditFailure{workspaceID, pageID, version, runID}] = now
+	for key, at := range f.list {
+		if now.Sub(at) > editFailureLife {
+			delete(f.list, key)
+		}
+	}
+	for len(f.list) > maxEditFailures {
+		var oldest gridCraftEditFailure
+		first := now.Add(time.Second)
+		for key, at := range f.list {
+			if at.Before(first) {
+				oldest, first = key, at
+			}
+		}
+		delete(f.list, oldest)
 	}
 }
 
-// editStandsIn: edit_workbook takes the place of the single structural tools.
-func (m *craftNativeAgentManager) editStandsIn(ctx context.Context, workspaceID, pageID string) bool {
-	if _, failed := m.editFailed.Load(workspaceID + "/" + pageID); failed || !gridCraftEditOffered {
-		return false
+func (f *gridCraftEditFailures) has(workspaceID, pageID string, version int64, runID string) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, run := range []string{"", runID} {
+		if at, ok := f.list[gridCraftEditFailure{workspaceID, pageID, version, run}]; ok && time.Since(at) <= editFailureLife {
+			return true
+		}
 	}
-	return m.sheetMadeHere(ctx, workspaceID, pageID)
+	return false
+}
+
+// editStandsIn: edit_workbook takes the place of the single structural tools.
+func (g *gridCraftAgentAdapter) editStandsIn(ctx context.Context, doc craftagent.Document) bool {
+	return gridCraftEditOffered && !g.m.editFailures.has(doc.WorkspaceID, doc.PageID, doc.Head, g.e.chat.authority.RunID) &&
+		g.m.sheetMadeHere(ctx, doc.WorkspaceID, doc.PageID)
 }
 
 // detail tells the agent which parameter is wrong and why, or what the saved
@@ -130,8 +181,10 @@ func (w *gridCraftWorkbookEdit) detail(err error) any {
 		return map[string]string{"why": "the workbook would not have held exactly what was asked for: " + differs.Error(), "next": gridCraftEditInstead}
 	case errors.Is(err, sheetedit.ErrResults):
 		return map[string]string{"why": "the results of its formulas could not be confirmed", "next": gridCraftEditInstead}
+	case errors.Is(err, sheetedit.ErrWorkbookTooLarge):
+		return map[string]string{"why": err.Error(), "next": gridCraftEditInstead}
 	case errors.Is(err, sheetproof.ErrTooLarge):
-		return map[string]string{"why": "the workbook or this change is too large to check in one call", "next": gridCraftEditTooLarge}
+		return map[string]string{"why": "this change is too large to check in one call", "next": gridCraftEditSmaller}
 	default:
 		return nil
 	}

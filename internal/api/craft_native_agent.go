@@ -158,8 +158,7 @@ type craftNativeAgentManager struct {
 	prewarmChats map[string]time.Time
 	// gridCraftLists remembers the hosted engine's tool list.
 	gridCraftLists gridCraftCatalogs
-	// editFailed holds the workbooks edit_workbook could not change last time.
-	editFailed sync.Map
+	editFailures   gridCraftEditFailures
 }
 
 func newCraftNativeAgentManager(h *craftNativeHTTP, d *craftNativeDocumentsHTTP, cfg CraftNativeHTTPConfig) *craftNativeAgentManager {

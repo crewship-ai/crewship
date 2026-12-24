@@ -13,7 +13,9 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/crewship-ai/crewship/internal/artifacts"
 	"github.com/crewship-ai/crewship/internal/auth/internaltoken"
 	"github.com/crewship-ai/crewship/internal/craftagent"
 	"github.com/crewship-ai/crewship/internal/craftapps"
@@ -28,6 +30,7 @@ import (
 type oneCellEngine struct {
 	value string
 	runs  int
+	made  []byte // the last file it wrote
 }
 
 func (e *oneCellEngine) Turn(context.Context) (func(), error) { return func() {}, nil }
@@ -64,6 +67,7 @@ func (e *oneCellEngine) Run(_ context.Context, file []byte, _ []sheetedit.Comman
 		}
 	}
 	err = z.Close()
+	e.made = out.Bytes()
 	return out.Bytes(), err
 }
 
@@ -295,29 +299,6 @@ func TestEditWorkbookIsFoundFirst(t *testing.T) {
 		if out.Refusal == nil || !strings.Contains(out.Refusal.Hint, "Call edit_workbook instead") {
 			t.Errorf("the refusal: %+v", out.Refusal)
 		}
-		// A workbook it could not change gets the single tools its answer names.
-		offered := func() bool {
-			c, err := svc.Catalog(ctx, sheet, b)
-			if err != nil {
-				t.Fatal(err)
-			}
-			_, ok := c.Find("insert_chart")
-			return ok
-		}
-		for _, failed := range []error{sheetproof.ErrTooLarge, sheetedit.ErrResults, sheetproof.Differences{{}}} {
-			g.m.editCannot(b.WorkspaceID, b.Document.PageID, failed)
-			if !offered() {
-				t.Errorf("after %v: insert_chart is withheld", failed)
-			}
-			g.m.editCannot(b.WorkspaceID, b.Document.PageID, nil)
-			if offered() {
-				t.Error("insert_chart is offered again although edit_workbook works")
-			}
-		}
-		g.m.editCannot(b.WorkspaceID, b.Document.PageID, &sheetedit.Problem{})
-		if offered() {
-			t.Error("a wrong parameter gave the single tools back")
-		}
 		start, err := svc.Start(ctx, sheet, b)
 		if err != nil || start == nil {
 			t.Fatalf("start %+v: %v", start, err)
@@ -325,5 +306,118 @@ func TestEditWorkbookIsFoundFirst(t *testing.T) {
 		if _, ok := start.Schemas[gridCraftEditTool]; !ok || len(start.Schemas) != 1 {
 			t.Errorf("schemas %v", start.Schemas)
 		}
+	}
+}
+
+// Where edit_workbook could not do its work, the next list of tools has the
+// single ones that its answer names, and only there. What it refused to save,
+// none of them would save either.
+func TestEditWorkbookGivesTheSingleToolsBack(t *testing.T) {
+	_, blank, _ := craftapps.Blank(craftapps.Sheet)
+	engine := &oneCellEngine{value: "7"}
+	s, g, b, ctx := editScenario(t, blank, engine)
+	g.structural = g.manager
+	svc := &craftagent.Service{Flags: craftagent.StaticFlags{craftapps.Sheet: true}}
+	offered := func(b craftagent.Binding, runID string) bool {
+		t.Helper()
+		was := g.e.chat.authority.RunID
+		defer func() { g.e.chat.authority.RunID = was }()
+		g.e.chat.authority.RunID, b.RunID = runID, runID
+		c, err := svc.Catalog(ctx, catalogSheet{g}, b)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, ok := c.Find("insert_chart")
+		return ok
+	}
+	edit := func(b craftagent.Binding, id string) string {
+		t.Helper()
+		out := svc.Call(ctx, catalogSheet{g}, b, craftagent.Call{Tool: gridCraftEditTool, BaseVersion: b.Document.Head, RequestID: id,
+			Params: json.RawMessage(`{"sheets":[{"sheet":"Sheet1","cells":[{"at":"A1","values":[[5]]}]}]}`)})
+		if out.Refusal == nil {
+			t.Fatalf("%s was saved: %+v", id, out)
+		}
+		detail, _ := json.Marshal(out.Refusal.Detail)
+		return string(detail)
+	}
+	run := b.RunID
+	if offered(b, run) {
+		t.Fatal("insert_chart is offered before anything failed")
+	}
+	// Another number than the one asked for in a cell nobody named.
+	engine.value = "6</v></c><c r=\"B1\"><v>9"
+	if said := edit(b, "wrong"); !strings.Contains(said, "insert_chart") {
+		t.Errorf("wrong result: %s", said)
+	}
+	if !offered(b, run) {
+		t.Error("the answer names insert_chart, and it is withheld")
+	}
+	if offered(b, "another-run") {
+		t.Error("one run's failure changed the tools of another")
+	}
+	for name, op := range gridCraftStructuralOps {
+		if lost := op.verify(ctx, blank, engine.made); len(lost) == 0 {
+			t.Errorf("%s would save what edit_workbook refused", name)
+		}
+	}
+
+	// The next version is larger than it can change, for whoever asks.
+	var large bytes.Buffer
+	in, err := zip.NewReader(bytes.NewReader(blank), int64(len(blank)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	z := zip.NewWriter(&large)
+	for _, f := range in.File {
+		if err := z.Copy(f); err != nil {
+			t.Fatal(err)
+		}
+	}
+	w, err := z.CreateHeader(&zip.FileHeader{Name: "xl/media/image1.png", Method: zip.Store})
+	if err == nil {
+		_, err = w.Write(make([]byte, 9<<20))
+	}
+	if err != nil || z.Close() != nil {
+		t.Fatal(err)
+	}
+	versions := artifacts.NewVersionStore(s.f.rig.db, artifacts.VersionOptions{Enabled: true, ContentType: "gridcraft"})
+	if _, err := versions.Apply(t.Context(), artifacts.VersionKey{WorkspaceID: b.WorkspaceID, PageID: b.Document.PageID}, artifacts.VersionRequest{EntryPoint: "workbook.xlsx", BaseVersion: b.Document.Head,
+		Files: map[string]artifacts.VersionFile{"workbook.xlsx": {MediaType: mooring.WorkbookMediaTypeXLSX, Content: large.Bytes()}}}, func(context.Context, *sql.Tx) (string, error) { return "agent:" + b.AgentID, nil }); err != nil {
+		t.Fatal(err)
+	}
+	b.Document.Head++
+	if offered(b, run) {
+		t.Error("the failure of one version changed the tools of the next")
+	}
+	runs := engine.runs
+	if said := edit(b, "large"); !strings.Contains(said, "this workbook is too large") || !strings.Contains(said, "insert_chart") || strings.Contains(said, "smaller") || engine.runs != runs {
+		t.Errorf("too large: %s, %d runs", said, engine.runs-runs)
+	}
+	if !offered(b, run) || !offered(b, "another-run") {
+		t.Error("a workbook too large for edit_workbook has no other tool")
+	}
+}
+
+func TestEditFailuresAreBounded(t *testing.T) {
+	var f gridCraftEditFailures
+	f.note("w", "p", 1, "r", &sheetedit.Problem{})
+	f.note("w", "p", 1, "", sheetedit.ErrResults)
+	if len(f.list) != 0 {
+		t.Errorf("%d records of what is no failure of the tool", len(f.list))
+	}
+	for v := int64(1); v <= maxEditFailures+5; v++ {
+		f.note("w", "p", v, "r", sheetedit.ErrResults)
+	}
+	if len(f.list) != maxEditFailures || !f.has("w", "p", maxEditFailures+5, "r") {
+		t.Errorf("%d records", len(f.list))
+	}
+	old := gridCraftEditFailure{"w", "p", maxEditFailures + 5, "r"}
+	f.list[old] = time.Now().Add(-editFailureLife - time.Minute)
+	if f.has("w", "p", old.version, "r") {
+		t.Error("a record outlived its time")
+	}
+	f.note("w", "q", 1, "r", sheetproof.ErrTooLarge)
+	if _, ok := f.list[old]; ok {
+		t.Error("an old record stays")
 	}
 }
