@@ -47,8 +47,8 @@ lists the database tests with `go test ./internal/database -list .` and takes
 every third sorted Test, Example or Fuzz parent, including all its subtests.
 The split refuses `-run`, `-skip`, `-shuffle` and `-list`.
 
-Go Shuffle runs internal/database whole and internal/api in four shuffled
-slices, one beside the packages of each shard. The slices are blocks of
+Go Shuffle runs internal/api and internal/database in four shuffled slices
+each, one of both beside the packages of each shard. The slices are blocks of
 neighbouring test names dealt by the workflow run id: every test runs in exactly
 one slice, and any two blocks share a binary in one run out of four. To repeat a
 failure, run `go-package-shard.py shuffle N 4 -count=1 -shuffle=<seed>` with

@@ -8,6 +8,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -173,6 +174,49 @@ func (d *craftNativeDocumentsHTTP) activate(p CraftNativeDocumentProfile) error 
 		d.human.agents.preloadGridCraftTools()
 	}
 	return nil
+}
+
+// engineOrder is the order engines are prepared in after a start: people open
+// Word and Sheet first. The earlier Word versions, which existing documents
+// may need, follow those two.
+var engineOrder = []string{craftapps.Word, craftapps.Sheet, "", craftapps.Deck, craftapps.PDF, craftapps.Fig, craftapps.CAD}
+
+// startupEngines returns the engines of every profile in the order to prepare.
+func (d *craftNativeDocumentsHTTP) startupEngines() []craftengine.Engine {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	var list []craftengine.Engine
+	for _, app := range engineOrder {
+		if app != "" {
+			if p, ok := d.profiles[app]; ok {
+				list = append(list, p.Engine)
+			}
+			continue
+		}
+		var earlier []craftengine.Engine
+		for _, retained := range d.retainedWord {
+			if engine := retained.profile.Engine; engine != nil {
+				earlier = append(earlier, engine)
+			}
+		}
+		slices.SortFunc(earlier, func(a, b craftengine.Engine) int { return strings.Compare(a.SHA256(), b.SHA256()) })
+		list = append(list, earlier...)
+	}
+	for app, p := range d.profiles {
+		if !slices.Contains(engineOrder, app) {
+			list = append(list, p.Engine)
+		}
+	}
+	return list
+}
+
+// warmEngines prepares every engine in the background, one at a time.
+// Readiness does not wait: a request that needs an engine sooner moves it
+// ahead, and waits briefly for it or is told it is being prepared.
+func (d *craftNativeDocumentsHTTP) warmEngines() {
+	for _, engine := range d.startupEngines() {
+		craftengine.Warm(engine)
+	}
 }
 
 // forgetEngines releases the background-preparation state of every engine this

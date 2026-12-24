@@ -34,7 +34,9 @@ type params struct {
 	Source *string `json:"source,omitempty"`
 	Alt    *string `json:"alt,omitempty"`
 	// Rect is left, top, width and height in points.
-	Rect []float64 `json:"rect,omitempty"`
+	Rect   []float64         `json:"rect,omitempty"`
+	Theme  *string           `json:"theme,omitempty"`
+	Colors map[string]string `json:"colors,omitempty"`
 }
 
 // takes are the parameters of each tool: the needed ones, then the optional.
@@ -49,12 +51,14 @@ var takes = map[string][2][]string{
 	"slide.move":       {{"slide", "to"}, nil},
 	"slide.delete":     {{"slide"}, nil},
 	"insert.picture":   {{"slide", "source", "alt"}, {"rect"}},
+	setTheme:           {nil, {"theme", "colors"}},
 }
 
 // step is one call of the agent's, checked.
 type step struct {
 	tool string
 	params
+	insert *slidesParams // of insertSlides
 }
 
 func decode(tool string, raw json.RawMessage) (step, error) {
@@ -103,6 +107,12 @@ func decode(tool string, raw json.RawMessage) (step, error) {
 	if s.Alt != nil && strings.TrimSpace(*s.Alt) == "" {
 		return step{}, invalid("`alt` says what the picture shows, for people who can't see it")
 	}
+	if tool == setTheme && s.Theme == nil && len(s.Colors) == 0 {
+		return step{}, invalid("%s needs `theme`, `colors` or both", tool)
+	}
+	if err := checkLook(s.Theme, s.Colors); err != nil {
+		return step{}, err
+	}
 	return s, nil
 }
 
@@ -113,6 +123,10 @@ func unprintable(r rune) bool {
 
 // stepsOf are the steps of one write call.
 func stepsOf(tool string, raw json.RawMessage) ([]step, error) {
+	if tool == insertSlides {
+		in, err := decodeSlides(raw)
+		return []step{{tool: tool, insert: in}}, err
+	}
 	if tool != batch {
 		s, err := decode(tool, raw)
 		return []step{s}, err
@@ -134,6 +148,9 @@ func stepsOf(tool string, raw json.RawMessage) ([]step, error) {
 	writes := craftagent.MustPolicy(App).Allowed(craftagent.AccessWrite)
 	steps := make([]step, 0, len(b.Commands))
 	for i, c := range b.Commands {
+		if c.Command == insertSlides {
+			return nil, invalid("command %d: call %s on its own; it already is one version", i+1, insertSlides)
+		}
 		if c.Command == batch || !slices.Contains(writes, c.Command) {
 			return nil, invalid("command %d: %q is not a tool that changes a presentation", i+1, clip(c.Command, 40))
 		}
@@ -156,6 +173,9 @@ type planned struct {
 	// title and body of a new slide. Its layout may have no place for them, and the engine then drops them
 	// without a word.
 	title, body *string
+	table       table
+	chart       *chart
+	alt         string
 }
 
 // textSet is the last text set on one object or table cell.
@@ -191,6 +211,7 @@ type command struct {
 	params map[string]any
 	step   int
 	asks   bool
+	slide  int    // the new slide it is for, from 1; 0 for none
 	empty  *bool  // takes from the answer whether the text to be replaced is empty
 	source string // the run's file that becomes params.path
 }
@@ -202,11 +223,18 @@ type plan struct {
 	commands []command
 	changes  []craftagent.Change
 	warnings []string
+	// What the whole presentation should look like afterwards.
+	theme  *string
+	colors map[string]string
+	// The slides of insertSlides, from place first on.
+	first    int
+	inserted []newSlide
+	tooLong  []tooLong
 }
 
-func planOf(steps []step, slides int) (*plan, error) {
+func planOf(steps []step, was *inventory, untouched bool) (*plan, error) {
 	p := &plan{}
-	for i := range slides {
+	for i := range was.slides {
 		p.slides = append(p.slides, planned{from: i})
 	}
 	for n, s := range steps {
@@ -262,6 +290,18 @@ func planOf(steps []step, slides int) (*plan, error) {
 			p.commands = append(p.commands, command{id: s.tool, params: set, step: n, source: *s.Source})
 			run("shape.altText", map[string]any{"text": *s.Alt}) // the new picture is selected
 			p.slides[i].added++
+		case setTheme:
+			p.look(was, s.Theme, s.Colors, n)
+			if s.Theme != nil && !slices.Contains(ownFont, *s.Theme) {
+				p.warnings = append(p.warnings, "The font of the theme "+*s.Theme+" is not available here; the text is shown in a similar one. Tell the person.")
+			}
+			target = "theme"
+		case insertSlides:
+			if err := p.insert(s.insert, was, untouched); err != nil {
+				return nil, err
+			}
+			p.changes = append(p.changes, craftagent.Change{Kind: s.tool, Target: "slide:" + strconv.Itoa(p.first+1), Count: len(p.inserted)})
+			continue
 		case "slide.duplicate":
 			run(s.tool, map[string]any{"index": i})
 			p.slides = slices.Insert(p.slides, i+1, p.slides[i])
@@ -299,8 +339,14 @@ func (p *plan) landed(result *inventory) error {
 	if len(result.slides) != len(p.slides) {
 		return nil // check says it
 	}
+	if err := p.looks(result); err != nil {
+		return err
+	}
 	for i, want := range p.slides {
 		is := result.slides[i]
+		if err := want.holdsObjects(result, i); err != nil {
+			return err
+		}
 		for _, t := range want.texts {
 			if !holds(is, kindText, t.text) {
 				return invalid("slide %d would not show the new text of object %d; nothing was saved. Read the slide again: the object may hold no text of its own (a table needs row and column)", i+1, t.id)

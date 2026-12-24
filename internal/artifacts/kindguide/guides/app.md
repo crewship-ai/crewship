@@ -1,9 +1,10 @@
 ---
 kind: app
 title: App
-version: 1.8.0
+version: 1.9.0
 modes: [ask, comment, propose]
 capabilities:
+  describes: "what the scripts of an interactive App may call on window.crewship; your own tools are named in the guide"
   supported: [data.get, data.list, data.batch, viewer, prefs.get, prefs.set]
   unsupported: [user.profile, room, presence, model, mcp, downloads, comments, publish]
 ---
@@ -73,7 +74,7 @@ media_type}]}`. Paths are relative, unique and never leave the project.
   yes_no, or choice with `"options": ["A", "B"]`. Give every form its own
   collection. The server adds `sent_at`; show it as datetime. Everyone in the
   workspace who can open the App can read the entries: never ask for secrets.
-  You cannot send a form or delete a row. For a team diary add `"author": true`
+  You cannot send forms or delete rows. For a team diary add `"author": true`
   and `cards` over the same collection, sorted by `-sent_at` with that field as
   date; each entry shows who wrote it. People who only read an App see no form,
   so say nothing about it in the text around. Never ask for the name or write it into a row.
@@ -112,6 +113,8 @@ media_type}]}`. Paths are relative, unique and never leave the project.
   is one row. Write rows with `artifact_data_batch`; needs the
   `artifact_dashboard_data` feature. Never invent numbers: mark samples as
   samples in the text. Guests from outside see no collection data.
+- Rows are a snapshot: no routine can update them. Asked for live numbers, say
+  so in your first answer and offer a Page that a routine refreshes.
 - A picture or document is an attached file named by its path. Every reader
   can open every attached file of the version, also one that only a row names,
   so never attach a file that some readers must not see.
@@ -154,13 +157,11 @@ selectable element a prefixed ID, like `artifact-hero-heading`.
 For HTML screens only. Crewship shows `index.html` edge to edge and adds
 nothing inside it.
 
-- Set `body { margin: 0 }` and give sections their own padding. Backgrounds
+- Set `body { margin: 0 }` and pad the sections yourself. Backgrounds
   reach every edge; make it work from 360 px wide.
-- Several screens need navigation: the same links on every screen, the current
-  one marked.
-- Do not draw Crewship controls: no version, Share, Comment, Edit or full
-  screen buttons, no Crewship sidebar, top bar or logo. Follow the look the
-  person asks for.
+- Several screens need the same navigation, with the current one marked.
+- Do not draw Crewship controls (Share, Comment, Edit, version, full screen),
+  its sidebar, top bar or logo.
 
 ## Photos and documents
 
@@ -191,7 +192,7 @@ Attach binary files to the version; never embed them as base64 or link to
   file, and neither can the scripts of an interactive App.
 - A link opens or downloads its file only when a person clicks it. PDF, PNG,
   JPEG and WebP files open; other types download.
-- Write `src` and `href` relative to the screen that contains them, and always
+- Write `src` and `href` relative to their screen, and always
   write `alt`.
 - A run that no person started, such as a scheduled or webhook run, cannot add
   files (`403 person_required`). Ask a person to request it in a chat with you.
@@ -204,8 +205,7 @@ Attach binary files to the version; never embed them as base64 or link to
 
 ## Limits
 
-- The interactive marker is at most 1 KiB and closed: unknown fields are
-  refused.
+- The interactive marker is at most 1 KiB; no unknown fields.
 - Data limits are those of Dashboard collections: 32 collections, 256 KiB
   per value, 50 writes and 1 MiB per batch.
 

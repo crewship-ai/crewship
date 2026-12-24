@@ -200,8 +200,12 @@ func AttachedCraftRun(message string, pageIDs, apps, toolless []string, gridCraf
 	}
 	return attached + hint +
 		"It is not a spreadsheet. Find it with craft_documents, look up its tools with craft_tools and edit it with craft_call. Use craft_undo when asked to undo your last edit. The same operations are available through crewship agent craft documents|create|tools|call|undo. " +
-		"Do not open or change a copy of the file in your working directory with any other tool. If a tool refuses, tell the person what it said and stop.", false
+		"Do not open or change a copy of the file in your working directory with any other tool. If a tool refuses, do what its hint says; if it still refuses, tell the person what it said and stop." + attachedFocus, false
 }
+
+// attachedFocus: the Sheet attached in the composer stays attached for the
+// next messages, which may be about something else.
+const attachedFocus = " When the request is about another file or a new one, work on that one and do not mention what is attached, not even to say that you left it unchanged."
 
 func craftAppNoun(app string) string {
 	switch app {
@@ -236,7 +240,7 @@ func attachedSheetRunPrompt(content string, pageIDs []string) string {
 		"Each saved change is a new version the person can undo. If craft_sheet_apply returns proposal_required, use craft_sheet_propose over the same base_version and report the proposal. " +
 		"Never change a copy of the workbook with Python or any other tool: the Sheet changes only through craft_sheet_*. " +
 		"A separate new Sheet is made with craft_create. " +
-		"For any other refusal, tell the person at once what the tool said and stop; do not work around it."
+		"For any other refusal, tell the person at once what the tool said and stop; do not work around it." + attachedFocus
 }
 
 // The run flag selects the native tools. The current catalogue and server
@@ -248,5 +252,5 @@ func attachedGridCraftRunPrompt(content, pageID string) string {
 		"If replace_in_range is offered and the edit changes a text prefix in many cells or formula literals, send one replace_in_range call with the read_receipt instead of rewriting each cell. " +
 		"Never issue parallel writes to the same workbook. A save changes the version and invalidates earlier read receipts. " +
 		"The server checks consent and permissions. If no write tool is offered or the server refuses the edit, tell the person why. " +
-		"Keep the work on the attached Sheet and do not open or edit a copy."
+		"Keep the work on the attached Sheet and do not open or edit a copy." + attachedFocus
 }

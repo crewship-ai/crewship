@@ -46,6 +46,7 @@ type gridCraftCatalogKey struct{ pin, module string }
 
 type gridCraftCatalogEntry struct {
 	key     gridCraftCatalogKey
+	engine  craftengine.Engine
 	cancel  context.CancelFunc
 	loaded  chan struct{}     // closed once catalog is set
 	catalog *gridCraftCatalog // read only after loaded is closed
@@ -81,7 +82,7 @@ func (c *gridCraftCatalogs) ensure(ctx context.Context, qualified qualifiedNativ
 		c.current.cancel()
 	}
 	ctx, cancel := context.WithCancel(ctx)
-	entry := &gridCraftCatalogEntry{key: key, cancel: cancel, loaded: make(chan struct{}), idle: make(chan struct{})}
+	entry := &gridCraftCatalogEntry{key: key, engine: qualified.profile.Engine, cancel: cancel, loaded: make(chan struct{}), idle: make(chan struct{})}
 	c.current = entry
 	if c.closed {
 		cancel()
@@ -99,8 +100,9 @@ func (c *gridCraftCatalogs) ensure(ctx context.Context, qualified qualifiedNativ
 
 func (c *gridCraftCatalogs) load(ctx context.Context, entry *gridCraftCatalogEntry, engine craftengine.Engine, open func() *craftsession.Manager) {
 	started := time.Now()
-	// Compiling the engine takes no worker slot, so it is waited for here.
-	for ctx.Err() == nil && craftengine.WaitPrepared(ctx, engine, craftNativeChatRunEngineWindow) != nil {
+	// Compiling the engine takes no worker slot, so it is waited for here. The
+	// list itself is background work: wait and settle hurry the engine.
+	for ctx.Err() == nil && craftengine.WaitPrepared(craftengine.Background(ctx), engine, craftNativeChatRunEngineWindow) != nil {
 	}
 	manager := open()
 	if manager == nil {
@@ -196,6 +198,7 @@ func (c *gridCraftCatalogs) wait(ctx context.Context, entry *gridCraftCatalogEnt
 	if failed {
 		return nil, CraftSheetReasonEngineFailed
 	}
+	craftengine.Hurry(entry.engine)
 	timer := time.NewTimer(limit)
 	defer timer.Stop()
 	select {
@@ -216,8 +219,14 @@ func (c *gridCraftCatalogs) settle(ctx context.Context) bool {
 		c.mu.Unlock()
 		return true
 	}
-	idle := c.current.idle
+	idle, engine := c.current.idle, c.current.engine
 	c.mu.Unlock()
+	select {
+	case <-idle:
+		return true
+	default:
+	}
+	craftengine.Hurry(engine)
 	select {
 	case <-idle:
 		return true

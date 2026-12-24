@@ -10,6 +10,9 @@ import type { LibraryItem } from "../../../library-items"
 // where it was asked to put its controls, and reports the status it is given.
 const state = vi.hoisted(() => ({ refresh: vi.fn(), status: null as NativeCraftHostStatus | null, availability: { enabled: true, can_edit: true } as unknown, history: true, read: null as unknown, edit: null as LeaseEdit | null, menu: [] as CraftStatusMenuItem[] }))
 const ready = (text: string) => ({ status: "ready", title: "Brief", content: { schema: 3, rev: 2, content: { type: "doc", text } } })
+// The parallel read and the surface over the opening have their own tests.
+vi.mock("@/components/features/pages/native-early-open", () => ({ startEarlyOpen: () => undefined }))
+vi.mock("@/hooks/use-content-preview", () => ({ useContentPreview: () => ({ state: "none" }) }))
 vi.mock("@/components/features/pages/native-craft-editor-host", async () => {
   const { useEffect } = await import("react")
   return { NativeCraftEditorHost: (props: { placeLease?: PlaceLease; placeHistory?: (n: React.ReactNode) => React.ReactNode; onStatus?: (s: NativeCraftHostStatus) => void; editorHidden?: boolean }) => {

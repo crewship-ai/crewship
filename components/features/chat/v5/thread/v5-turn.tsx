@@ -31,7 +31,7 @@ import { V5TurnActions } from "./v5-turn-actions"
 import type { V5VersionSwitchProps } from "./v5-version-switch"
 import { V5Working, type WorkingClock } from "./v5-working"
 import { V5EditBox, V5EditButton } from "./v5-user-edit"
-import { useCraftAgentVersions, useOpenChangedDocument } from "../../artifact-context/craft/use-craft-agent-versions"
+import { useCraftAgentVersions, useOpenChangedDocument, useRunningCraftCall } from "../../artifact-context/craft/use-craft-agent-versions"
 import { noteLiveRun } from "./live-runs"
 import { activityRows, createdFilePath, endOfTurnMeta, isInterruptedTurn, isStoppedTurn, liveStatusLabel, replyText, reportedTokens } from "./v5-turn-model"
 import { V5StoppedLabel, V5InterruptedBlock } from "../states/v5-run-states"
@@ -235,6 +235,7 @@ function AssistantTurn(props: V5TurnProps) {
   const craftTools = grouped.flatMap(node => node.kind === "activity" ? node.tools : node.kind === "part" ? [{ call: node.part }] : [])
   useCraftAgentVersions(craftTools)
   useOpenChangedDocument(craftTools, streaming)
+  useRunningCraftCall(craftTools, streaming, agentName)
   const { runId } = turn
   useEffect(() => { if (streaming && runId) noteLiveRun(runId) }, [streaming, runId])
 

@@ -56,11 +56,13 @@ class GoPackageShardTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             SHARD.shuffle_slices(names[:20], 4, '1')
 
-    def test_shuffle_shards_run_every_package_and_api_test_once(self):
+    def test_shuffle_shards_run_every_package_and_split_test_once(self):
         tests, listing = api_inventory(200)
+        db_tests = [f'TestMigration{i:03}' for i in range(120)]
+        inventory = {'api': (API, tests), 'database': (DB, db_tests)}
         packages = [API, DB, *[P + f'internal/package{i}' for i in range(100)]]
         for fault in (None, 'missing', 'failed'):
-            ran, api = [], []
+            ran, split = [], {'api': [], 'database': []}
             with self.subTest(fault=fault), tempfile.TemporaryDirectory() as tmp:
                 root = Path(tmp)
                 (root / 'scripts/ci').mkdir(parents=True)
@@ -74,15 +76,20 @@ class GoPackageShardTests(unittest.TestCase):
                         return Mock(wait=Mock(), returncode=0)
                     self.assertIn('-shuffle=on', args)
                     pattern = args[args.index('-run') + 1]
-                    chosen = [name for name in tests if re.fullmatch(pattern, name)]
-                    api.extend(chosen)
-                    events = [dict(Package=API, Test=name, Action='pass') for name in chosen[fault == 'missing':]]
+                    package, names = inventory[directory.name]
+                    self.assertEqual(args[2], package)
+                    chosen = [name for name in names if re.fullmatch(pattern, name)]
+                    split[directory.name].extend(chosen)
+                    missing = fault == 'missing' and directory.name == 'database'
+                    events = [dict(Package=package, Test=name, Action='pass') for name in chosen[missing:]]
                     (directory / 'go-test.jsonl').write_text(''.join(json.dumps(e) + '\n' for e in [
-                        *events, dict(Package=API, Action='pass', Elapsed=1)]))
+                        *events, dict(Package=package, Action='pass', Elapsed=1)]))
                     return Mock(wait=Mock(), returncode=int(fault == 'failed'))
 
                 def listed(args, **_):
-                    return Mock(stdout=listing if '-list' in args else '\n'.join(packages))
+                    if '-list' in args:
+                        return Mock(stdout=listing if args[2] == './internal/api' else '\n'.join(db_tests))
+                    return Mock(stdout='\n'.join(packages))
 
                 environ = {'GITHUB_RUN_ID': '51', 'CI_RESULTS_DIR': str(root / 'results')}
                 with patch.object(SHARD, 'ROOT', root), patch.dict(SHARD.os.environ, environ), \
@@ -94,8 +101,9 @@ class GoPackageShardTests(unittest.TestCase):
                                 SHARD.run_shuffle(index, 4, ['-count=1', '-shuffle=on'])
                         else:
                             self.assertEqual(SHARD.run_shuffle(index, 4, ['-count=1', '-shuffle=on']), int(fault == 'failed'))
-                self.assertEqual(sorted(ran), sorted(p for p in packages if p != API))
-                self.assertEqual(sorted(api), sorted(tests))
+                self.assertEqual(sorted(ran), sorted(p for p in packages if p not in (API, DB)))
+                self.assertEqual(sorted(split['api']), sorted(tests))
+                self.assertEqual(sorted(split['database']), sorted(db_tests))
 
     def test_native_receipt_requires_all_terminal_package_events(self):
         cli = P + 'cmd/crewship'
@@ -226,7 +234,7 @@ class GoPackageShardTests(unittest.TestCase):
                                      {'skips': 2, 'timings': [{'Elapsed': 12}, {'Elapsed': 3}]})
 
     def weights(self):
-        costs = json.loads(Path(__file__).with_name("general-race-costs.json").read_text())
+        costs = json.loads(Path(__file__).with_name("go-package-costs.json").read_text())
         return dict(costs["packages"], **SHARD.EXTRA_COSTS), costs["default_seconds"]
 
     def test_partitions_cover_every_package_once_and_heaviest_lead(self):

@@ -1124,8 +1124,9 @@ the first result and never applies a change twice.
 
 When the server refuses, the command prints the refusal and exits non-zero:
 `version_moved` (read again, then a new request id), `outcome_uncertain`
-(repeat the exact command with the same request id), `holder_human` or
-`refused_by_consent` (tell the person), `not_savable` or `lost_fidelity`
+(repeat the exact command with the same request id), `holder_human` (the person
+is editing: read again and try once more with a new request id, then tell
+them), `refused_by_consent` (tell the person), `not_savable` or `lost_fidelity`
 (the change cannot be saved without losing part of the document; nothing was
 saved). Never change a copy of the file with another tool.
 
@@ -1135,6 +1136,11 @@ private to the person, the original stays as it is, and `losses` in the answer
 says what the copy lacks. A copy refused while the person had the agent's edits
 turned off needs a new request id once they allow them again; the old one
 repeats the refusal.
+
+`slides.insert` writes several slides at once. Each takes a title, body text,
+speaker notes and one table, chart or picture. The slides become one version
+that one undo takes back. If a text does not fit its slide, the answer names
+the slide in `too_long`. `design.theme` changes the theme or its colours.
 
 `insert.picture` puts in only PNG and JPEG pictures. Convert any other picture
 first.

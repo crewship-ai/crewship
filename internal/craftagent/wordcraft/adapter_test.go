@@ -354,6 +354,333 @@ func TestEveryWriteToolKeepsTheRestOfARichDocument(t *testing.T) {
 	}
 }
 
+// Saved as a .docx and opened again, the document differs from the untouched one
+// in the named paragraph's page setting alone. Undo brings the bytes back.
+func TestStartOnNewPageSurvivesSavingAndChangesNothingElse(t *testing.T) {
+	h := newHarness(t, "rich.docx")
+	reopen := func(document []byte) ([]map[string]any, map[string]string) {
+		t.Helper()
+		file, err := mooring.ExportWordDocument(t.Context(), h.e, document)
+		if err != nil {
+			t.Fatal(err)
+		}
+		z, err := zip.NewReader(bytes.NewReader(file), int64(len(file)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		parts := map[string]string{}
+		for _, f := range z.File {
+			r, err := f.Open()
+			if err != nil {
+				t.Fatal(err)
+			}
+			data, err := io.ReadAll(r)
+			r.Close()
+			if err != nil {
+				t.Fatal(err)
+			}
+			parts[f.Name] = string(data)
+		}
+		again, err := mooring.ImportWordDocument(t.Context(), h.e, file, "docx")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var d struct {
+			Body []map[string]any `json:"body"`
+		}
+		if err := json.Unmarshal(again, &d); err != nil {
+			t.Fatal(err)
+		}
+		return d.Body, parts
+	}
+	_, original := h.head()
+	wantBody, wantParts := reopen(original)
+	blocks := h.read(t)
+	table := -1
+	for _, b := range blocks {
+		if b.Type == "table" {
+			table = b.Index
+		}
+	}
+	marker := regexp.MustCompile(`<w:pageBreakBefore[^>]*/>`)
+	if table < 0 || marker.MatchString(wantParts["word/document.xml"]) {
+		t.Fatalf("fixture: table %d", table)
+	}
+
+	for name, at := range map[string]int{"the first paragraph": 0, "a heading": find(blocks, "Goals"), "the paragraph after a table": table + 1} {
+		if at < 0 {
+			t.Fatalf("%s is not in the fixture", name)
+		}
+		mustSave(t, h.call("start_on_new_page", map[string]any{"paragraph": at}))
+		version, changed := h.head()
+		if out := h.call("start_on_new_page", map[string]any{"paragraph": at}); out.Status != craftagent.StatusUnchanged {
+			t.Errorf("%s, asked twice: %s %+v", name, out.Status, out.Refusal)
+		}
+		gotBody, gotParts := reopen(changed)
+		if len(gotBody) != len(wantBody) {
+			t.Fatalf("%s: %d blocks, want %d", name, len(gotBody), len(wantBody))
+		}
+		props, _ := gotBody[at]["props"].(map[string]any)
+		if props["pageBreakBefore"] != true {
+			t.Errorf("%s does not start on a new page after opening again: %v", name, props)
+		}
+		delete(props, "pageBreakBefore")
+		if len(props) == 0 {
+			delete(gotBody[at], "props")
+		}
+		for i := range wantBody {
+			if want, _ := wantBody[i]["props"].(map[string]any); len(want) == 0 {
+				delete(wantBody[i], "props")
+			}
+			if !equalAny(gotBody[i], wantBody[i]) {
+				t.Errorf("%s: block %d changed", name, i)
+			}
+		}
+		if n := len(marker.FindAllString(gotParts["word/document.xml"], -1)); n != 1 {
+			t.Errorf("%s: %d page settings in the file, want 1", name, n)
+		}
+		if len(gotParts) != len(wantParts) {
+			t.Errorf("%s: %d parts, want %d", name, len(gotParts), len(wantParts))
+		}
+		for part, want := range wantParts {
+			if part != "word/document.xml" && part != "docProps/core.xml" && part != "docProps/app.xml" && gotParts[part] != want {
+				t.Errorf("%s: %s changed", name, part)
+			}
+		}
+
+		if out := h.svc.Undo(t.Context(), h.a, h.b, version, "undo-"+string(rune('a'+h.n))); out.Status != craftagent.StatusSaved {
+			t.Fatalf("undo %s: %s %+v", name, out.Status, out.Refusal)
+		}
+		if _, now := h.head(); !bytes.Equal(now, original) {
+			t.Fatalf("undo of %s did not bring the document back", name)
+		}
+	}
+
+	// Taking it off is a change of its own and lasts too.
+	goals := find(blocks, "Goals")
+	mustSave(t, h.call("start_on_new_page", map[string]any{"paragraph": goals}))
+	mustSave(t, h.call("start_on_new_page", map[string]any{"paragraph": goals, "enabled": false}))
+	version, off := h.head()
+	body, _ := reopen(off)
+	if props, _ := body[goals]["props"].(map[string]any); props["pageBreakBefore"] == true {
+		t.Error("the heading still starts on a new page")
+	}
+
+	// A table's paragraphs have no index of their own: nothing is written.
+	if out := h.call("start_on_new_page", map[string]any{"paragraph": table}); out.Refusal == nil || out.Refusal.Reason != craftagent.ReasonInvalid {
+		t.Errorf("in a table: %s %+v", out.Status, out.Refusal)
+	}
+	if now, _ := h.head(); now != version {
+		t.Errorf("the refused call saved version %d", now)
+	}
+}
+
+// One call drafts a section; opened again as a .docx it is there as asked, the
+// rest of the document is as it was, and one undo takes all of it back.
+func TestInsertBlocksDraftsASectionInOneVersion(t *testing.T) {
+	h := newHarness(t, "rich.docx")
+	reopen := func(document []byte) []json.RawMessage {
+		t.Helper()
+		file, err := mooring.ExportWordDocument(t.Context(), h.e, document)
+		if err != nil {
+			t.Fatal(err)
+		}
+		again, err := mooring.ImportWordDocument(t.Context(), h.e, file, "docx")
+		if err != nil {
+			t.Fatal(err)
+		}
+		m, err := parseModel(again)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var body []json.RawMessage
+		if err := json.Unmarshal(m.top["body"], &body); err != nil {
+			t.Fatal(err)
+		}
+		return body
+	}
+	_, original := h.head()
+	before := reopen(original)
+	blocks := h.read(t)
+	request := []map[string]any{
+		{"text": "teh scope -- \"as is\" (c)", "style": "Nadpis 1", "new_page": true},
+		{"text": "první odstavec teh", "align": "center"},
+		{"items": []string{"jedna teh", "dvě", "tři"}, "numbered": true},
+		{"text": "mezi"},
+		{"items": []string{"čtyři", "pět"}, "numbered": true},
+		{"items": []string{"odrážka"}},
+		{"rows": [][]string{{"Měsíc", "teh"}, {"leden", ""}}, "header": true},
+		{"text": "konec"},
+	}
+	want := []string{"teh scope -- \"as is\" (c)", "první odstavec teh", "jedna teh", "dvě", "tři", "mezi", "čtyři", "pět", "odrážka", "", "konec"}
+	for name, after := range map[string]int{
+		"the first paragraph": 0,
+		"a heading":           find(blocks, "Goals"),
+		"a list item":         find(blocks, "Number one"),
+		"a commented text":    find(blocks, "Commented paragraph"),
+		"the last paragraph":  len(blocks) - 1,
+	} {
+		out := h.call("insert_blocks", map[string]any{"after": after, "blocks": request})
+		if out.Status != craftagent.StatusSaved {
+			t.Errorf("after %s: %s %+v", name, out.Status, out.Refusal)
+			continue
+		}
+		version, changed := h.head()
+		got := reopen(changed)
+		var stored struct{ First, Last int }
+		if err := json.Unmarshal(out.Stored, &stored); err != nil || stored.First != after+1 || stored.Last != after+len(want) {
+			t.Errorf("after %s: stored %s (%v)", name, out.Stored, err)
+		}
+		if len(got) != len(before)+len(want) {
+			t.Fatalf("after %s: %d blocks, want %d", name, len(got), len(before)+len(want))
+		}
+		for i := range before {
+			j := i
+			if i > after {
+				j += len(want)
+			}
+			if !equalJSON(before[i], got[j]) && !sameButMark(before[i], got[j]) {
+				t.Errorf("after %s: block %d changed", name, i)
+			}
+		}
+		for i, text := range want {
+			var b block
+			if err := json.Unmarshal(got[after+1+i], &b); err != nil || b.Text != text {
+				t.Errorf("after %s: block %d is %q, want %q (%v)", name, i, b.Text, text, err)
+			}
+		}
+		if out := h.svc.Undo(t.Context(), h.a, h.b, version, "undo-"+string(rune('a'+h.n))); out.Status != craftagent.StatusSaved {
+			t.Fatalf("undo: %s %+v", out.Status, out.Refusal)
+		}
+		if _, now := h.head(); !bytes.Equal(now, original) {
+			t.Fatalf("undo after %s did not bring the document back", name)
+		}
+	}
+}
+
+// In an empty document the first block takes the empty paragraph's place.
+func TestInsertBlocksFillsAnEmptyDocument(t *testing.T) {
+	h := newHarness(t, "project-brief.docx")
+	dir := t.TempDir()
+	var out, errOut bytes.Buffer
+	if err := h.e.Run(t.Context(), dir, []string{"run", "--save", h.e.Root(dir) + "/new.docx"}, &out, &errOut); err != nil {
+		t.Fatal(err, errOut.String())
+	}
+	file, err := os.ReadFile(filepath.Join(dir, "new.docx"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	empty, err := mooring.ImportWordDocument(t.Context(), h.e, file, "docx")
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.b.ConsentVersion = h.store.HumanSave(empty)
+	for name, c := range map[string]struct {
+		blocks []map[string]any
+		types  string
+	}{
+		"a contract":    {[]map[string]any{{"text": "Smlouva o dílo", "style": "Název"}, {"text": "Úvod"}, {"text": "Předmět", "style": "Heading 1"}, {"text": "Cena", "style": "Heading 1", "new_page": true}}, "Title Normal Heading1 Heading1"},
+		"a table first": {[]map[string]any{{"rows": [][]string{{"a", "b"}}}, {"text": "x"}}, "GridTable1Light Normal"},
+		"a table alone": {[]map[string]any{{"rows": [][]string{{"a", "b"}}}}, "GridTable1Light Normal"},
+		"a list":        {[]map[string]any{{"items": []string{"a", "b"}}}, "ListParagraph ListParagraph"},
+	} {
+		mustSave(t, h.call("insert_blocks", map[string]any{"after": 0, "blocks": c.blocks}))
+		var styles []string
+		for _, b := range h.read(t) {
+			styles = append(styles, b.Style)
+		}
+		if got := strings.Join(styles, " "); got != c.types {
+			t.Errorf("%s: %s, want %s", name, got, c.types)
+		}
+		version, _ := h.head()
+		if out := h.svc.Undo(t.Context(), h.a, h.b, version, "undo-"+string(rune('a'+h.n))); out.Status != craftagent.StatusSaved {
+			t.Fatalf("undo: %s %+v", out.Status, out.Refusal)
+		}
+	}
+}
+
+// AutoCorrect would rewrite the end of the person's paragraph and what the
+// agent sends; an unknown style is refused with the styles there are.
+func TestWritesKeepTheTextAndNameTheStyles(t *testing.T) {
+	h := newHarness(t, "project-brief.docx")
+	mustSave(t, h.call("rewrite_paragraph", map[string]any{"paragraph": 0, "text": "kotva teh"}))
+	mustSave(t, h.call("insert_paragraph", map[string]any{"after": 0, "text": "i teh", "style": "Normální"}))
+	mustSave(t, h.call("insert_paragraph", map[string]any{"after": 1, "text": "dál"}))
+	if b := h.read(t); b[0].Text != "kotva teh" || b[1].Text != "i teh" || b[1].Style != "Normal" {
+		t.Errorf("%+v", b[:3])
+	}
+	version, _ := h.head()
+	for tool, params := range map[string]any{
+		"set_paragraph_style": map[string]any{"paragraph": 0, "style": "Můj styl"},
+		"insert_paragraph":    map[string]any{"after": 0, "text": "x", "style": "Můj styl"},
+		"insert_blocks":       map[string]any{"after": 0, "blocks": []any{map[string]any{"text": "x", "style": "Můj styl"}}},
+	} {
+		out := h.call(tool, params)
+		if out.Refusal == nil || out.Refusal.Reason != craftagent.ReasonInvalid {
+			t.Errorf("%s: %s %+v", tool, out.Status, out.Refusal)
+			continue
+		}
+		if detail, _ := json.Marshal(out.Refusal.Detail); !strings.Contains(string(detail), "Můj styl") || !strings.Contains(string(detail), `"Title"`) {
+			t.Errorf("%s: %s", tool, detail)
+		}
+	}
+	if now, _ := h.head(); now != version {
+		t.Errorf("a refused call saved version %d", now)
+	}
+}
+
+// The engine writes "off" out, for a paragraph that never had the setting and for
+// one whose style turns it on, and the .docx keeps it.
+func TestStartOnNewPageCanBeTurnedOffWhereItWasNeverSet(t *testing.T) {
+	for name, byStyle := range map[string]bool{"never set": false, "set by the style": true} {
+		t.Run(name, func(t *testing.T) {
+			h := newHarness(t, "rich.docx")
+			if byStyle {
+				_, document := h.head()
+				var d map[string]any
+				numbers := json.NewDecoder(bytes.NewReader(document))
+				numbers.UseNumber() // as the engine writes them
+				if err := numbers.Decode(&d); err != nil {
+					t.Fatal(err)
+				}
+				changed := 0
+				for _, s := range d["styles"].(map[string]any)["styles"].([]any) {
+					if style := s.(map[string]any); style["id"] == "Heading2" {
+						style["para"].(map[string]any)["pageBreakBefore"] = true
+						changed++
+					}
+				}
+				if changed != 1 {
+					t.Fatalf("fixture: %d styles changed", changed)
+				}
+				h.b.ConsentVersion = h.store.HumanSave(mustJSON(t, d))
+			}
+			goals := find(h.read(t), "Goals")
+			mustSave(t, h.call("start_on_new_page", map[string]any{"paragraph": goals, "enabled": false}))
+			_, saved := h.head()
+			file, err := mooring.ExportWordDocument(t.Context(), h.e, saved)
+			if err != nil {
+				t.Fatal(err)
+			}
+			again, err := mooring.ImportWordDocument(t.Context(), h.e, file, "docx")
+			if err != nil {
+				t.Fatal(err)
+			}
+			for state, document := range map[string][]byte{"saved": saved, "opened again": again} {
+				var d struct {
+					Body []struct{ Props map[string]any }
+				}
+				if err := json.Unmarshal(document, &d); err != nil {
+					t.Fatal(err)
+				}
+				if got, ok := d.Body[goals].Props["pageBreakBefore"]; !ok || got != false {
+					t.Errorf("%s: %v, want an explicit false", state, d.Body[goals].Props)
+				}
+			}
+		})
+	}
+}
+
 func TestWritesThatWouldLoseOrMisplaceAreRefused(t *testing.T) {
 	h := newHarness(t, "rich.docx")
 	blocks := h.read(t)

@@ -175,6 +175,9 @@ type Document struct {
 	// Head is the latest saved version when the binding was made.
 	Head      int64  `json:"head"`
 	EnginePin string `json:"engine_pin,omitempty"`
+	// Untouched: the agent made it in this chat and nobody has saved it since.
+	// Service sets it for a write.
+	Untouched bool `json:"-"`
 }
 
 // Source says how the run reached the document.
@@ -287,6 +290,8 @@ type Candidate struct {
 	Commands json.RawMessage `json:"commands,omitempty"`
 	// Unchanged: the tool matched nothing; no version is written.
 	Unchanged bool `json:"unchanged,omitempty"`
+	// Stored becomes Outcome.Stored once Verify passed and the save committed.
+	Stored json.RawMessage `json:"-"`
 }
 
 // Status of a call outcome.
@@ -319,7 +324,11 @@ type Outcome struct {
 	BaseVersion int64    `json:"base_version,omitempty"`
 	RequestID   string   `json:"request_id,omitempty"`
 	Changes     []Change `json:"changes,omitempty"`
-	Warnings    []string `json:"warnings,omitempty"`
+	// Stored says briefly what a saved write left in the document, in the
+	// application's own terms, so that the agent need not read it again. It
+	// holds only what the host compared with the saved bytes, and no content.
+	Stored   json.RawMessage `json:"stored,omitempty"`
+	Warnings []string        `json:"warnings,omitempty"`
 	// AuditID names the audit record of a write.
 	AuditID string `json:"audit_id,omitempty"`
 	// Replayed: the same request_id was answered before; nothing new ran.

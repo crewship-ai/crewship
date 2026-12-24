@@ -16,3 +16,17 @@ func WithConfirmForTest(app, tool string) func() {
 	policies[app] = p
 	return func() { p.Tools = saved; policies[app] = p }
 }
+
+// StartTools lists, for each application, its read tool and then every tool
+// Start may give a schema of.
+func StartTools() map[string][]string {
+	out := map[string][]string{}
+	for app, w := range startOf {
+		names := []string{w.read}
+		if w.batch != "" {
+			names = append(names, w.batch)
+		}
+		out[app] = append(append(names, w.single...), w.also...)
+	}
+	return out
+}

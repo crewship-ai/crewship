@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -142,5 +143,81 @@ func TestWarmSaysWhenNothingWasCompiled(t *testing.T) {
 	Forget(e)
 	if Prepared(e) {
 		t.Fatal("a forgotten engine still counts as prepared")
+	}
+}
+
+// gatedEngine's preparation lasts until the test lets it go.
+type gatedEngine struct {
+	countingEngine
+	begun chan struct{}
+	let   chan struct{}
+	now   *atomic.Int32
+	most  *atomic.Int32
+	order *[]*gatedEngine
+}
+
+func (g *gatedEngine) Prepare(context.Context) error {
+	if n := g.now.Add(1); n > g.most.Load() {
+		g.most.Store(n)
+	}
+	*g.order = append(*g.order, g)
+	close(g.begun)
+	<-g.let
+	g.now.Add(-1)
+	return nil
+}
+
+// A request made while another engine is prepared in the background starts no
+// second preparation: the running one finishes, then the wanted engine comes
+// before those nobody waits for, and background work gets no such priority.
+func TestARequestGoesAheadInTheOneQueue(t *testing.T) {
+	captureWarmerLog(t)
+	var now, most atomic.Int32
+	var order []*gatedEngine
+	gated := func() *gatedEngine {
+		return &gatedEngine{begun: make(chan struct{}), let: make(chan struct{}), now: &now, most: &most, order: &order}
+	}
+	running, other, listed, wanted, dropped, unknown := gated(), gated(), gated(), gated(), gated(), gated()
+	Warm(running)
+	<-running.begun
+	Warm(other)
+	Warm(listed)
+	Warm(wanted)
+	Warm(dropped)
+	if err := WaitPrepared(Background(t.Context()), listed, time.Millisecond); !errors.Is(err, ErrPreparing) {
+		t.Fatalf("background work: %v", err)
+	}
+	for _, e := range []*gatedEngine{wanted, unknown, wanted} {
+		if err := WaitPrepared(t.Context(), e, time.Millisecond); !errors.Is(err, ErrPreparing) {
+			t.Fatalf("a request: %v", err)
+		}
+	}
+	select {
+	case <-wanted.begun:
+		t.Fatal("a request started a second preparation beside the running one")
+	case <-time.After(50 * time.Millisecond):
+	}
+	waiting := make(chan error, 1)
+	go func() { waiting <- WaitPrepared(Background(t.Context()), dropped, time.Minute) }()
+	time.Sleep(20 * time.Millisecond)
+	Forget(dropped)
+	if err := <-waiting; err != nil {
+		t.Fatalf("waiting for a dropped engine: %v", err)
+	}
+	want := []*gatedEngine{running, wanted, unknown, other, listed}
+	for _, e := range want {
+		close(e.let)
+		if err := WaitPrepared(Background(t.Context()), e, 5*time.Second); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !slices.Equal(order, want) {
+		t.Fatalf("prepared in a different order: %d engines", len(order))
+	}
+	if most.Load() != 1 {
+		t.Fatalf("%d preparations ran at the same time", most.Load())
+	}
+	if Prepared(dropped) {
+		t.Fatal("a dropped engine was prepared")
 	}
 }

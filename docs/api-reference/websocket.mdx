@@ -195,7 +195,8 @@ else are not. A claim that fails any check is dropped
 and logged; the send itself is never refused for it. The verified document
 (id, name, format, version, latest saved version, view) is saved on the
 message and the agent's turn gets one line naming it and the command that
-reads it, so a document opened later during the run does not change it. It is
+reads it. The line also says that a request about another file or a new one has
+nothing to do with it. It is fixed at the send, so a document opened later during the run does not change it. It is
 read-only context: it never lets the agent change the document, which still
 needs **Allow agent edits** for that document. A send whose only metadata is
 `open_document` can still be queued (`queue_if_busy`); a queued message keeps

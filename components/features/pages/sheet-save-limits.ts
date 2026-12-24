@@ -3,6 +3,14 @@ import type { NativeRefusedPart } from "@/lib/mooring/single-editor-save"
 /** What saving a Sheet from the editor keeps today. The editor offers more than its writer can store. */
 export const SHEET_SAVES_CELLS = "Saves text, numbers and formulas. Write 1.5, not 1,5 (1,500 is read as 1500), and dates as 2026-12-23 (5.6.2026 is read as May 6). Percentages, dates and amounts save only in cells that already have that format. New formatting and changes to rows, columns or sheets can't be saved yet."
 
+/** The same for the bar beside the open editor: what to type now, and the rest on request. */
+export const SHEET_SAVES_SHORT = "Write decimals as 1.5 and dates as 2026-12-23."
+export const SHEET_SAVES_MORE = [
+  "1,500 is read as 1500, and 5.6.2026 as May 6.",
+  "You can save text, numbers and formulas. Percentages, dates and amounts save only in cells that already have that format.",
+  "New formatting and changes to rows, columns or sheets can't be saved yet.",
+]
+
 /** How to get out of a refused save. Undo goes back one step at a time, and the editor hears keys only once it is clicked. */
 export const SHEET_UNDO_REFUSED = "First copy any values you typed after the change that can't be saved: undo removes them too. Then click a cell and press Ctrl+Z (⌘Z on a Mac) until the Sheet says it is saved."
 

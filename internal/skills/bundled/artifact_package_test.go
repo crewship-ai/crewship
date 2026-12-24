@@ -24,7 +24,7 @@ func TestArtifactPackageSkillRelease(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if parsed.Meta.Version != "1.1.0" || parsed.Meta.Category != "CODING" {
+	if parsed.Meta.Version != "1.2.0" || parsed.Meta.Category != "CODING" {
 		t.Fatalf("actual parsed metadata: %+v", parsed.Meta)
 	}
 	for _, instruction := range []string{"## Project", "## Dashboard", "## Slides", "artifact_data_batch", "ifVersion", "data-row", "artifact_slides_read", "artifact_export_pdf", "Go Regular", "base_version"} {
@@ -84,7 +84,7 @@ func TestArtifactPackageUpgradePreservesAssignmentAndContent(t *testing.T) {
 	if err := db.QueryRow(`SELECT s.id,s.version,s.category,s.content FROM agent_skills a JOIN skills s ON s.id=a.skill_id WHERE a.id='package-assignment' AND a.enabled=1`).Scan(&actualID, &version, &category, &body); err != nil {
 		t.Fatal(err)
 	}
-	if actualID != id || version != "1.1.0" || category != "CODING" || !strings.Contains(body, "## Dashboard") {
+	if actualID != id || version != "1.2.0" || category != "CODING" || !strings.Contains(body, "## Dashboard") {
 		t.Fatalf("upgrade lost identity or new instructions: %s %s %s", actualID, version, category)
 	}
 	state, err := store.Read(ctx, key, authorize)

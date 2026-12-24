@@ -102,7 +102,7 @@ func (a *Adapter) EngineTools(ctx context.Context, doc craftagent.Document) ([]c
 	var tools []craftagent.EngineTool
 	for _, t := range craftagent.MustPolicy(App).Tools {
 		// Object ids mean nothing without going to their slide first.
-		if t.Name == batch || has[t.Name] && !slices.ContainsFunc(also[t.Name], func(id string) bool { return !has[id] }) {
+		if t.Name == batch || t.Name == insertSlides && !slices.ContainsFunc(insertNeeds, func(id string) bool { return !has[id] }) || has[t.Name] && !slices.ContainsFunc(also[t.Name], func(id string) bool { return !has[id] }) {
 			tools = append(tools, craftagent.EngineTool{Name: t.Name, Description: guide[t.Name], InputSchema: schema(t.Name)})
 		}
 	}
@@ -116,7 +116,7 @@ func (a *Adapter) EngineTools(ctx context.Context, doc craftagent.Document) ([]c
 }
 
 // also are the other commands a tool needs.
-var also = map[string][]string{"text.set": {"slide.go", "shape.inspect"}, "insert.picture": {"slide.go", "shape.altText"}}
+var also = map[string][]string{"text.set": {"slide.go", "shape.inspect"}, "insert.picture": {"slide.go", "shape.altText"}, setTheme: {"slide.go", "design.colors"}}
 
 // Savable: every declared write goes through the engine's own writer, and Write refuses a presentation that
 // writer would cut.
@@ -245,11 +245,11 @@ func (a *Adapter) write(ctx context.Context, doc craftagent.Document, call craft
 		r.Hint = "Tell the person. They can remove the signature in PowerPoint first."
 		return craftagent.Candidate{}, r
 	}
-	p, err := planOf(steps, len(was.slides))
+	p, err := planOf(steps, was, doc.Untouched)
 	if err != nil {
 		return craftagent.Candidate{}, err
 	}
-	pictures, err := readPictures(ctx, p.commands)
+	pictures, err := readPictures(ctx, p.sources())
 	if err != nil {
 		return craftagent.Candidate{}, err
 	}
@@ -271,6 +271,11 @@ func (a *Adapter) write(ctx context.Context, doc craftagent.Document, call craft
 	if losses := was.lost(untouched); len(losses) != 0 && !lossy {
 		return craftagent.Candidate{Losses: losses}, nil
 	}
+	if len(p.inserted) != 0 {
+		if pictures, err = a.arrange(ctx, doc, base, p, was, pictures); err != nil {
+			return craftagent.Candidate{}, err
+		}
+	}
 	results, out, err := a.script(ctx, doc, base, p.commands, pictures, true)
 	if err != nil {
 		return craftagent.Candidate{}, err
@@ -291,7 +296,7 @@ func (a *Adapter) write(ctx context.Context, doc craftagent.Document, call craft
 	if err != nil {
 		return craftagent.Candidate{}, unusable(err)
 	}
-	c := craftagent.Candidate{Bytes: out, Changes: p.changes, Warnings: slices.Concat(p.warnings, p.deadLinks(was), p.sideEffects(was, is)), Losses: p.check(was, is), Unchanged: unchanged}
+	c := craftagent.Candidate{Bytes: out, Changes: p.changes, Warnings: slices.Concat(p.warnings, p.deadLinks(was), p.sideEffects(was, is)), Losses: p.check(was, is), Unchanged: unchanged, Stored: p.stored(is)}
 	for i, r := range results {
 		if s := steps[p.commands[i].step]; p.commands[i].asks && mixed(r, s) {
 			c.Warnings = append(c.Warnings, "Object "+strconv.FormatInt(*s.ID, 10)+" had text in more than one format; the new text has the format of its beginning. Tell the person.")
@@ -315,7 +320,7 @@ func (a *Adapter) Verify(ctx context.Context, doc craftagent.Document, _ craftag
 	if err != nil {
 		return unusable(err)
 	}
-	p, err := planOf(steps, len(was.slides))
+	p, err := planOf(steps, was, doc.Untouched)
 	if err != nil {
 		return err
 	}
@@ -409,7 +414,12 @@ func (a *Adapter) script(ctx context.Context, doc craftagent.Document, base []by
 		if m := failedLine.FindStringSubmatch(stderr); m != nil {
 			if n, _ := strconv.Atoi(m[1]); n >= 1 && n <= len(commands) {
 				c := commands[n-1]
-				return nil, nil, craftagent.Refuse(craftagent.ReasonInvalid, map[string]any{"step": c.step + 1, "command": c.id, "error": clip(strings.TrimSpace(strings.NewReplacer(dir+"/", "", dir, "", root+"/", "", root, "").Replace(m[2])), 400)})
+				detail := map[string]any{"step": c.step + 1, "command": c.id}
+				if c.slide != 0 {
+					detail = map[string]any{"new_slide": c.slide, "command": c.id}
+				}
+				detail["error"] = clip(strings.TrimSpace(strings.NewReplacer(dir+"/", "", dir, "", root+"/", "", root, "").Replace(m[2])), 400)
+				return nil, nil, craftagent.Refuse(craftagent.ReasonInvalid, detail)
 			}
 		}
 		return nil, nil, err

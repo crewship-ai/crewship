@@ -31,6 +31,7 @@ type KindGuideSummary struct {
 }
 
 type kindGuideCapabilities struct {
+	Describes   string   `json:"describes" yaml:"describes"`
 	Supported   []string `json:"supported" yaml:"supported"`
 	Unsupported []string `json:"unsupported" yaml:"unsupported"`
 }
@@ -47,11 +48,11 @@ func newArtifactsKindGuideCommand() *cobra.Command {
 		Short: "Show the versioned agent guide for an artifact kind, or list the guides",
 		Long: `Without a kind, list every artifact kind guide with its version and digest.
 With a kind (docs, slides, design, library, dashboard, app, and the native
-Craft kinds word and sheet; aliases such as design-system, project, wordcraft
-and gridcraft are accepted), print that guide: the data shapes and limits,
+Craft kinds word, sheet, cad, figcraft, pdf and presentation; aliases such as
+design-system, project, wordcraft and gridcraft are accepted), print that
+guide: the data shapes and limits,
 write order, version check, conflict rule, agent modes and verification rule
-agents follow for that kind. Agents receive the same text. An agent cannot
-create a Word or Sheet; it works on one only inside a confirmed Craft task.`,
+agents follow for that kind. Agents receive the same text.`,
 		Example: `  crewship artifacts kind-guide
   crewship artifacts kind-guide docs
   crewship artifacts kind-guide sheet
@@ -101,7 +102,11 @@ create a Word or Sheet; it works on one only inside a confirmed Craft task.`,
 			}
 			return formatter.AutoHuman(g, func() {
 				fmt.Fprintf(formatter.Writer, "%s guide %s (rules %s, sha256 %s)\n", g.Title, g.Version, g.RulesVersion, g.SHA256)
-				fmt.Fprintf(formatter.Writer, "Modes: %s\nSupported: %s\nUnsupported: %s\n\n", strings.Join(g.Modes, ", "), strings.Join(g.Capabilities.Supported, ", "), strings.Join(g.Capabilities.Unsupported, ", "))
+				fmt.Fprintf(formatter.Writer, "Modes: %s\nCapabilities: %s\nSupported: %s\n", strings.Join(g.Modes, ", "), g.Capabilities.Describes, strings.Join(g.Capabilities.Supported, ", "))
+				if len(g.Capabilities.Unsupported) > 0 {
+					fmt.Fprintf(formatter.Writer, "Unsupported: %s\n", strings.Join(g.Capabilities.Unsupported, ", "))
+				}
+				fmt.Fprintln(formatter.Writer)
 				fmt.Fprint(formatter.Writer, g.Content)
 			})
 		},

@@ -138,6 +138,7 @@ import { V5ChatPanelSurface } from "./v5/v5-chat-panel-surface"
 import { v5PaletteShortcuts } from "./v5/v5-slots"
 import { skillDraftHref } from "@/components/features/skills/skill-draft-handoff"
 import { artifactDraftsOf } from "./v5/panel/artifact-drafts"
+import { useHeldOpen } from "./v5/panel/use-held-open"
 import { closePanelDocument, panelHasUnsavedWork, useTopDocument } from "./v5/panel/use-top-document"
 import { chatAttachmentHref, type ChatAttachment } from "@/lib/crew-files/origins"
 import { ChatAttachmentOpen, ChatPageDocument } from "@/components/features/crew-files/chat-attachment-open"
@@ -1812,12 +1813,6 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
         setSheetOffers(previous => previous.filter(entry => entry.id !== offer.id))
       }} />)}
   </>
-  // The agent's first change of a Sheet opens it; after the person closed it, or
-  // it was opened once, a later change never opens it again.
-  const noteSheetChanged = useCallback((pageId: string) => {
-    if (sheetKnown.current.has(pageId)) return
-    openSheet(pageId, false)
-  }, [openSheet])
   useEffect(() => { sheetKnown.current.clear() }, [artifactScope])
   useEffect(() => { if (documentPreview || linked || project) setSheet(previous => previous && previous.shown ? { ...previous, shown: false } : previous) }, [documentPreview, linked, project])
   // The same for any other document the agent made or changed; the person's Open always shows it.
@@ -1827,16 +1822,25 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
     documentKnown.current.add(pageId)
     showTopDocument({ page: { id: pageId, chatId: sessionId }, path: `page:${pageId}`, name: "Document", contentType: "", src: "" })
   }, [sessionId, showTopDocument])
+  // The agent's first change of a file opens it; after the person closed it, or it was opened once, a later change
+  // never opens it again. Over unsaved work it waits for the save (useHeldOpen).
+  const openByItself = useHeldOpen<{ sheet: string } | { page: string } | { app: string; source?: string }>(
+    JSON.stringify([artifactScope, topDocument?.path, documentTarget && documentPreview?.activation, linkedTarget?.activation, projectTarget?.slug, sheetTarget?.pageId, sheetTarget?.shown]),
+    file => {
+      if ("sheet" in file) { openSheet(file.sheet, false); return }
+      if ("page" in file) { openPageDocument(file.page); return }
+      documentKnown.current.add(`app:${file.app}`)
+      changeProject({ slug: file.app, ...(file.source === undefined ? {} : { source: file.source }) })
+    })
+  const noteSheetChanged = useCallback((pageId: string) => {
+    if (!sheetKnown.current.has(pageId)) openByItself({ sheet: pageId })
+  }, [openByItself])
   const notePageDocument = useCallback((pageId: string) => {
-    if (documentKnown.current.has(pageId) || panelHasUnsavedWork()) return
-    openPageDocument(pageId)
-  }, [openPageDocument])
+    if (!documentKnown.current.has(pageId)) openByItself({ page: pageId })
+  }, [openByItself])
   const noteProject = useCallback((slug: string, source?: string) => {
-    const key = `app:${slug}`
-    if (documentKnown.current.has(key) || panelHasUnsavedWork()) return
-    documentKnown.current.add(key)
-    changeProject({ slug, ...(source === undefined ? {} : { source }) })
-  }, [changeProject])
+    if (!documentKnown.current.has(`app:${slug}`)) openByItself({ app: slug, source })
+  }, [openByItself])
   const mayOpenByItself = useCallback(() => !panelHasUnsavedWork(), [])
   useEffect(() => { documentKnown.current.clear() }, [artifactScope])
   // A comment saved for the agent starts its run here, in the chat that holds the project.

@@ -193,7 +193,7 @@ func (a *Adapter) EngineTools(ctx context.Context, doc craftagent.Document) ([]c
 			continue
 		}
 		present := true
-		for _, id := range spec.engine {
+		for _, id := range spec.commands() {
 			if _, ok := registry[id]; !ok {
 				present = false
 			}
@@ -300,15 +300,23 @@ func (a *Adapter) Write(ctx context.Context, doc craftagent.Document, call craft
 	}
 	_, result, err := a.run(ctx, e, base, func(input, output string) []string {
 		args := []string{"run", "--file", input}
+		if len(plan.commands) > 0 {
+			// AutoCorrect rewrites what is typed, and the end of the paragraph
+			// before a new one, which is the person's text.
+			args = append(args, "--cmd", autoCorrectOff)
+		}
 		for _, c := range plan.commands {
 			args = append(args, "--cmd", c.name+"="+string(c.params))
 		}
 		return append(args, "--save", output)
 	}, true)
 	if err != nil {
+		if unknown := model.unknownStyle(plan.styles); unknown != nil && craftagent.AsRefusal(err).Reason == craftagent.ReasonEngine {
+			return craftagent.Candidate{}, unknown
+		}
 		return craftagent.Candidate{}, err
 	}
-	cand := craftagent.Candidate{Bytes: result, Changes: plan.changes, Warnings: plan.warnings}
+	cand := craftagent.Candidate{Bytes: result, Changes: plan.changes, Warnings: plan.warnings, Stored: plan.stored}
 	if commands, err := json.Marshal(plan.commands); err == nil {
 		cand.Commands = commands
 	}
@@ -322,10 +330,23 @@ func (a *Adapter) Write(ctx context.Context, doc craftagent.Document, call craft
 }
 
 // Verify is the host's own check of the engine's result for the tool, from
-// the two native documents alone (verify.go).
-func (a *Adapter) Verify(_ context.Context, _ craftagent.Document, tool craftagent.Tool, _ craftagent.Call, base, candidate []byte) error {
-	return verify(tool.Name, base, candidate)
+// the two native documents (verify.go). start_on_new_page and insert_blocks
+// are also compared with what the call asks for.
+func (a *Adapter) Verify(_ context.Context, _ craftagent.Document, tool craftagent.Tool, call craftagent.Call, base, candidate []byte) error {
+	if err := verify(tool.Name, base, candidate); err != nil {
+		return err
+	}
+	switch tool.Name {
+	case "start_on_new_page":
+		return verifyNewPage(call.Params, base, candidate)
+	case "insert_blocks":
+		return verifyBlocks(call.Params, base, candidate)
+	}
+	return nil
 }
+
+// autoCorrectOff precedes the commands of every write.
+const autoCorrectOff = `tools.autocorrect={"enabled":false}`
 
 // command is one registry command and its params.
 type command struct {

@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/crewship-ai/crewship/internal/logcollector"
+	"github.com/crewship-ai/crewship/internal/textblock"
 )
 
 // Accumulator captures the optional side outputs of a buffering EventHandler:
@@ -14,10 +15,26 @@ import (
 // without touching the handler's internals.
 type Accumulator struct {
 	text              strings.Builder
+	blocks            textblock.Joiner
 	resultMeta        map[string]any
 	subscriptionUsage bool
 	resolvedModel     string
 	sessionInit       map[string]any
+}
+
+// textSeparator follows one reply's events and returns what to write before
+// the event's text, so a sentence before a tool step and the one after it do
+// not run together. A subagent's steps end no block of the reply.
+func textSeparator(blocks *textblock.Joiner, event AgentEvent) string {
+	switch event.Type {
+	case "text":
+		return blocks.Next(event.Content)
+	case "thinking", "tool_call", "tool_result", "image":
+		if meta, ok := event.Metadata.(map[string]any); !ok || meta["subagent"] != true {
+			blocks.EndBlock()
+		}
+	}
+	return ""
 }
 
 // Text returns the assistant text accumulated from "text" events. It is empty
@@ -120,8 +137,11 @@ type BufferingHandlerOpts struct {
 func NewBufferingHandler(opts BufferingHandlerOpts) (EventHandler, *Accumulator) {
 	acc := &Accumulator{}
 	handler := func(event AgentEvent) {
-		if opts.AccumulateText && event.Type == "text" {
-			acc.text.WriteString(event.Content)
+		if opts.AccumulateText {
+			separator := textSeparator(&acc.blocks, event)
+			if event.Type == "text" {
+				acc.text.WriteString(separator + event.Content)
+			}
 		}
 		if opts.CaptureResultMeta && event.Type == "result" {
 			if m, ok := event.Metadata.(map[string]any); ok {

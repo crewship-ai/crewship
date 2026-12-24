@@ -167,6 +167,12 @@ When `catalog.txt` changes, the nightly fails until a release (or a build with
 the release recipe) provides the matching pair and `nightly-source.json` names
 it. Update the file in the same change as the catalog.
 
+When the Word pin changes, add the replaced pin to `previousWordPackagePins` in
+`internal/server/craft_apps.go` in the same change.
+`TestEveryReleasedWordPackageKeepsItsDocuments` fails until you do. A Word
+document opens only with the package that wrote it, and while one such package
+is missing no new Word document can be created.
+
 ### Installations without internet access
 
 The two `crewship-craft-*.craftpkg` files are assets of every nightly release,
@@ -191,8 +197,8 @@ cannot publish a release or change the active pins. Promotion requires
 the usual release recipe, reproducibility checks, server and browser gates,
 and a verified signed release for the nightly source.
 
-The active release includes Word, Sheet, CAD and FigCraft. The candidate adds
-PdfCraft and tests the newer workbook operations. Its qualification job
+The active release includes Word, Sheet, CAD, FigCraft and PDF. The candidate
+recipe is the same until the next application update. Its qualification job
 reassembles the five archives, compares both catalogs and package checksums,
 runs the server and agent tests, and opens the editors through the browser gate.
 The release jobs continue to compare their own packages to the committed pins.

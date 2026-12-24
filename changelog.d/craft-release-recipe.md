@@ -1,0 +1,1 @@
+- **New Craft editors join the release packages, and PDF is one of them.** The release recipe now builds the updated Word, Sheet, CAD and FigCraft and, for the first time, PDF. The open editors no longer replace a document with another file. Installations get the packages with the first signed release that carries them.

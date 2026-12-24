@@ -338,6 +338,18 @@ describe("the steps popup", () => {
     await waitFor(() => expect(onCopy).toHaveBeenCalledWith("$ wc -l loans.csv\n\n577 loans.csv"))
   })
 
+  it("copies the text before and after a step as separate paragraphs", async () => {
+    const onCopy = vi.fn(async () => true)
+    renderTurn(turn([
+      part("text", {}, "Both exist."),
+      part("tool_call", { tool_id: "a", tool_name: "Bash", input: { command: "ls" } }, "Bash"),
+      part("tool_result", { tool_id: "a" }, "ok"),
+      part("text", {}, "Done."),
+    ]), onCopy)
+    fireEvent.click(screen.getAllByRole("button")[1])
+    await waitFor(() => expect(onCopy).toHaveBeenCalledWith("Both exist.\n\nDone."))
+  })
+
   it("never shows a secret from a step's input", () => {
     const { container } = renderTurn(turn([
       part("tool_call", { tool_id: "a", tool_name: "mcp__x__login", input: { api_key: "test", user: "demo" } }, "mcp__x__login"),

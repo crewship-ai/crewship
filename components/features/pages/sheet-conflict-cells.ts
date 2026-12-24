@@ -54,6 +54,17 @@ export const cellKey = (c: ConflictCell) => `${c.sheet}\u0000${c.cell}`
 /** 'Sheet name'!B2, as the editor's commands name a cell. */
 export const qualifiedCell = (c: ConflictCell) => `'${c.sheet.replace(/'/g, "''")}'!${c.cell}`
 
+/** The workbook's own id of each sheet, by name: a renamed sheet keeps its id, a new one with the old name has another. */
+export function readSheetIds(bytes: Uint8Array): Map<string, string> {
+  const files = unpackConflictWorkbook(bytes, new Set(["xl/workbook.xml"]), XLSX_LIMITS.expandedBytes), workbook = files.get("xl/workbook.xml")
+  if (!workbook || files.cut?.has("xl/workbook.xml")) throw workbookRefusal("Workbook is missing a required part.")
+  const ids = new Map<string, string>()
+  inspectWorkbookXml(workbook, { nodes: 0 }, { open(name, attrs, stack) {
+    if (name === "sheet" && stack.at(-2) === "sheets" && attrs.name && attrs.sheetId) ids.set(attrs.name, attrs.sheetId)
+  } })
+  return ids
+}
+
 const REL = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
 // Typed into a cell, these would not come back as the same text (a number, a date, a formula, TRUE).
 const AMBIGUOUS_TEXT = /^\s*$|^[=+\-@']|^[\d.,\s%$€£¥()/:-]+$|^(true|false)$/i
@@ -202,7 +213,8 @@ export function conflictCommands(rows: readonly ConflictRow[], choices: Readonly
     const mine = row.mine
     if (mine === UNKNOWN) continue
     commands.push(mine === null
-      ? { command: "edit.clearContents", params: { range: qualifiedCell(row) } }
+      // The editor takes a person's own change only as typed input; edit.clearContents is for an agent's log.
+      ? { command: "cell.set", params: { cell: qualifiedCell(row), input: "" } }
       : { command: "cell.set", params: { cell: qualifiedCell(row), input: mine.input! } })
   }
   const batches: NativeExecuteCommand[][] = []

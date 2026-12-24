@@ -10,7 +10,7 @@ import (
 )
 
 // Every command the crewship-craft tool schema offers a confirmed native task
-// is declared by the Word or Sheet guide header, and nothing more is.
+// is declared as a task command by the Word or Sheet guide, and nothing more is.
 func TestNativeCraftSchemaCommandsAreTheDeclaredCapabilities(t *testing.T) {
 	var schema struct {
 		Properties struct {
@@ -31,13 +31,9 @@ func TestNativeCraftSchemaCommandsAreTheDeclaredCapabilities(t *testing.T) {
 	offered := schema.Properties.Commands.Items.Properties.Command.Enum
 	var declared []string
 	for _, kind := range []string{"word", "sheet"} {
-		guide, err := kindguide.Lookup(kind)
-		if err != nil {
-			t.Fatal(err)
-		}
-		for _, capability := range guide.Capabilities.Supported {
+		for _, capability := range kindguide.TaskCommands(kind) {
 			_, name, ok := strings.Cut(capability, ".")
-			if !ok || capability == "proposal" {
+			if !ok {
 				continue
 			}
 			command := name

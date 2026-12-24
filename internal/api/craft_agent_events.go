@@ -150,5 +150,9 @@ func (c *craftAgentVersionCursor) announceWaiting(ctx context.Context, send func
 		return true
 	}
 	c.asked = w.RunID + "|" + w.Until
-	return send(craftAgentLeaseWantedEvent, w)
+	if !send(craftAgentLeaseWantedEvent, w) {
+		return false
+	}
+	c.m.agentWaiting.note(c.scope, w.Generation, func(v *craftAgentLeaseWanted) { v.sent = true })
+	return true
 }

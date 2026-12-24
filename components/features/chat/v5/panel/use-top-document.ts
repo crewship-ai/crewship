@@ -13,7 +13,7 @@ type Session = string | null | undefined
 const editorOf = (target: V5AttachmentTarget | null) => target?.craft?.id ?? target?.page?.id
 
 /** Whether the document or Sheet in the panel has changes that are not saved yet. */
-export const panelHasUnsavedWork = () => Boolean(window.document.querySelector('[data-v5-document-host] [data-dirty="true"]'))
+export const panelHasUnsavedWork = () => Boolean(window.document.querySelector('[data-v5-document-host] [data-dirty="true"], [data-testid="sheet-panel-state"][data-dirty="true"]'))
 
 /** Closes the panel's document through the viewer's own Close, so its unsaved-changes check runs. */
 export function closePanelDocument() {

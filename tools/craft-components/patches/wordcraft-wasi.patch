@@ -1,9 +1,124 @@
+diff --git a/Cargo.lock b/Cargo.lock
+index c04d2f7d..e570e0b7 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -1534,26 +1534,10 @@ dependencies = [
+  "wuff",
+ ]
+
+-[[package]]
+-name = "craft-font-subset"
+-version = "0.1.0"
+-source = "git+https://github.com/storytold/craft-libs?rev=21804e1e7e523b7d17d6ad6b80d401eee3e14320#21804e1e7e523b7d17d6ad6b80d401eee3e14320"
+-dependencies = [
+- "brotli 9.1.3",
+- "harfbuzz-subset-sys",
+- "skrifa 0.49.0",
+- "thiserror 2.0.21",
+- "unicode-normalization",
+- "write-fonts 0.55.0",
+-]
+-
+ [[package]]
+ name = "craft-fonts-build"
+ version = "0.1.0"
+ source = "git+https://github.com/storytold/craft-libs?rev=21804e1e7e523b7d17d6ad6b80d401eee3e14320#21804e1e7e523b7d17d6ad6b80d401eee3e14320"
+-dependencies = [
+- "craft-font-subset",
+-]
+
+ [[package]]
+ name = "craft-geom"
+@@ -3782,14 +3766,6 @@ dependencies = [
+  "zerocopy",
+ ]
+
+-[[package]]
+-name = "harfbuzz-subset-sys"
+-version = "0.1.0+harfbuzz-15.0.0"
+-source = "git+https://github.com/storytold/harfbuzz.git?rev=f32ed1e548eaa8852bff47e49a90629a013a2faa#f32ed1e548eaa8852bff47e49a90629a013a2faa"
+-dependencies = [
+- "cc",
+-]
+-
+ [[package]]
+ name = "harfrust"
+ version = "0.12.0"
+@@ -6937,19 +6913,6 @@ dependencies = [
+  "read-fonts 0.44.0",
+ ]
+
+-[[package]]
+-name = "skrifa"
+-version = "0.49.0"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "a7459fb60888ad9a5f367dd293fa2fb9df142cb451aa6bfd6cd66a7d6a9b739d"
+-dependencies = [
+- "bytemuck",
+- "once_cell",
+- "read-fonts 0.46.0",
+- "smallvec",
+- "yoke",
+-]
+-
+ [[package]]
+ name = "slab"
+ version = "0.4.12"
+@@ -7127,7 +7090,7 @@ dependencies = [
+  "kurbo",
+  "rustc-hash 2.1.3",
+  "skrifa 0.42.1",
+- "write-fonts 0.48.1",
++ "write-fonts",
+ ]
+
+ [[package]]
+@@ -8735,6 +8698,7 @@ dependencies = [
+  "base64 0.23.1",
+  "cfb",
+  "craft-docx",
++ "craft-opc",
+  "craft-wordmodel",
+  "craft-xml",
+  "craft-zip",
+@@ -9006,19 +8970,6 @@ dependencies = [
+  "read-fonts 0.39.2",
+ ]
+
+-[[package]]
+-name = "write-fonts"
+-version = "0.55.0"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "3e91ad74b39f48f456560ed1ccc75959efa19bf6f0817d1560751bb49db84f6c"
+-dependencies = [
+- "font-types 0.12.7",
+- "indexmap",
+- "kurbo",
+- "log",
+- "read-fonts 0.46.0",
+-]
+-
+ [[package]]
+ name = "write16"
+ version = "1.0.0"
+diff --git a/Cargo.toml b/Cargo.toml
+index 05a18835..fbfe6cbb 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -107,6 +107,7 @@ craft-xls = { git = "https://github.com/storytold/craft-libs", rev = "21804e1e7e
+ craft-xlsx = { git = "https://github.com/storytold/craft-libs", rev = "21804e1e7e523b7d17d6ad6b80d401eee3e14320", version = "=0.1.0" }
+ craft-xml = { git = "https://github.com/storytold/craft-libs", rev = "21804e1e7e523b7d17d6ad6b80d401eee3e14320", version = "=0.1.0" }
+ craft-zip = { git = "https://github.com/storytold/craft-libs", rev = "21804e1e7e523b7d17d6ad6b80d401eee3e14320", version = "=0.1.0" }
++craft-opc = { git = "https://github.com/storytold/craft-libs", rev = "21804e1e7e523b7d17d6ad6b80d401eee3e14320", version = "=0.1.0" }
+ # zlib streams (compressed metafile pictures in `.doc` drawings); already in the lock as a dependency of other crates.
+ miniz_oxide = "0.9"
+ cfb = "0.15"
 diff --git a/apps/wordcraft-cli/src/main.rs b/apps/wordcraft-cli/src/main.rs
-index cf934afc7..45cb33e9f 100644
+index d0fb9995..7541ca15 100644
 --- a/apps/wordcraft-cli/src/main.rs
 +++ b/apps/wordcraft-cli/src/main.rs
 @@ -215,7 +215,13 @@ fn session(doc: wordcraft_doc::Document) -> Session {
- 
+
  /// The system region, read as the app reads it (locale variables, else the platform's locale).
  fn system_region() -> wordcraft_engine::Region {
 -    wordcraft_engine::Region::from_locale_vars(|name| std::env::var(name).ok(), sys_locale::get_locale)
@@ -15,11 +130,11 @@ index cf934afc7..45cb33e9f 100644
 +    let platform_locale = sys_locale::get_locale;
 +    wordcraft_engine::Region::from_locale_vars(|name| std::env::var(name).ok(), platform_locale)
  }
- 
+
  /// The body text for `text`: the plain-text export, so list items keep their bullet or number label.
 @@ -434,12 +440,18 @@ fn take_connect(args: &mut Vec<String>) -> bool {
  }
- 
+
  /// The suite's AI-MCP flag and whether the ArtCraft Launcher's switch lets agents use WordCraft.
 -#[cfg(not(test))]
 +#[cfg(all(not(test), not(target_arch = "wasm32")))]
@@ -27,7 +142,7 @@ index cf934afc7..45cb33e9f 100644
      let flag = wordcraft_mcp::live::mcp_flag();
      (flag, flag && wordcraft_mcp::live::agents_allowed_now())
  }
- 
+
 +/// A WASI engine has no desktop window or launcher switch: agents always get a headless session.
 +#[cfg(all(not(test), target_arch = "wasm32"))]
 +fn agents_state() -> (bool, bool) {
@@ -37,7 +152,42 @@ index cf934afc7..45cb33e9f 100644
  /// Unit tests run `mcp` as without the suite's flag, whatever this machine's flags say; the plan
  /// itself is tested for every combination (`mcp_plan`), and the binary's tests set the flag.
  #[cfg(test)]
-@@ -926,6 +938,11 @@ fn run_mcp(rest: &[String]) -> Result<(), Failure> {
+@@ -601,6 +613,22 @@ fn plain_copy(path: &str) -> bool {
+     !wordcraft_engine::io::can_encrypt(path)
+ }
+
++/// Record on the document what the Word package it was opened from marks ignorable
++/// (`mc:Ignorable`) and the document doesn't keep, and warn about each part. A file of another
++/// kind, or one that can't be read again, records nothing.
++fn record_ignored_markup(s: &mut Session) {
++    let Some(path) = s.path.clone() else { return };
++    let ext = path.extension().and_then(OsStr::to_str).unwrap_or("").to_ascii_lowercase();
++    if !wordcraft_engine::io::is_word_package(&ext) {
++        return;
++    }
++    let Ok(source) = wordcraft_engine::io::read_document(&path) else { return };
++    let mut err = std::io::stderr().lock();
++    for d in wordcraft_engine::io::record_ignored_markup(&source, &mut s.doc) {
++        let _ = writeln!(err, "wordcraft-cli: warning: {}: markup in {} is not kept", escape_text(&d.part, false), escape_text(&d.namespaces.join(", "), false));
++    }
++}
++
+ /// `convert <in> <out>`: `rest` is the command line after `convert`, `open` opens the input.
+ fn run_convert(rest: &[String], open: impl Fn(&str, Option<&str>) -> Result<Session, Failure>) -> Result<(), Failure> {
+     validate_options("convert", rest, CONVERT_OPTIONS)?;
+@@ -627,6 +655,11 @@ fn run_convert(rest: &[String], open: impl Fn(&str, Option<&str>) -> Result<Sess
+     if rest.iter().any(|a| a == "--update-fields") {
+         update_fields(&mut s)?;
+     }
++    // A Word file kept as native JSON: what it marks ignorable that the document can't keep is
++    // recorded on the document and said here, never left out silently.
++    if lower_output.ends_with(".json") {
++        record_ignored_markup(&mut s);
++    }
+     let r = if to_png {
+         s.run("file.exportPng", &json!({"path": o, "page": 1, "markup": markup, "strict": strict}))
+     } else {
+@@ -948,6 +981,11 @@ fn run_mcp(rest: &[String]) -> Result<(), Failure> {
          eprintln!("{MCP_CONNECT_DEPRECATED}");
      }
      validate_options("mcp", &rest, MCP_OPTIONS)?;
@@ -49,7 +199,7 @@ index cf934afc7..45cb33e9f 100644
      let when_closed = match (rest.iter().any(|a| a == "--when-closed"), arg_value(&rest, "--when-closed")) {
          (false, _) => None,
          (true, value) => {
-@@ -943,6 +960,9 @@ fn run_mcp(rest: &[String]) -> Result<(), Failure> {
+@@ -965,6 +1003,9 @@ fn run_mcp(rest: &[String]) -> Result<(), Failure> {
              eprintln!("wordcraft-cli: files confined: read root {}, write root {}", show(roots.read_root()), show(roots.write_root()));
              Box::new(headless_mcp(roots, author.as_deref())?)
          }
@@ -59,7 +209,7 @@ index cf934afc7..45cb33e9f 100644
          McpPlan::Live(roots) => {
              let mut config = wordcraft_mcp::LiveConfig::installed()
                  .ok_or("mcp: can't find WordCraft's settings folder (no home folder; set WORDCRAFT_PROFILE_DIR)")?;
-@@ -1224,6 +1244,7 @@ fn main() -> ExitCode {
+@@ -1243,6 +1284,7 @@ fn main() -> ExitCode {
      }
      // Language packs installed in the suite's font store are used; `proof.installPack` installs
      // only while the person has turned downloading on in the app.
@@ -68,21 +218,21 @@ index cf934afc7..45cb33e9f 100644
      if let Some(source) = wordcraft_engine::packs::index_override() {
          eprintln!("wordcraft-cli: Language packs come from a test source: {source}");
 diff --git a/apps/wordcraft-web/Cargo.toml b/apps/wordcraft-web/Cargo.toml
-index 78cbf5aa4..41532f3a6 100644
+index 5cf1a2f0..539693d7 100644
 --- a/apps/wordcraft-web/Cargo.toml
 +++ b/apps/wordcraft-web/Cargo.toml
 @@ -32,7 +32,7 @@ web-time = "1.1"
  wasm-bindgen = "0.2"
  wasm-bindgen-futures = "0.4"
  js-sys = "0.3"
--web-sys = { version = "0.3", features = ["Window", "Document", "Element", "HtmlElement", "HtmlCanvasElement", "Blob", "Location", "CssStyleDeclaration", "Event", "EventTarget", "BeforeUnloadEvent", "ClipboardEvent", "DataTransfer", "FileList", "File", "DomStringList", "IdbFactory", "IdbOpenDbRequest", "IdbRequest", "IdbDatabase", "IdbObjectStore", "IdbTransaction", "IdbTransactionMode", "MessageEvent", "UrlSearchParams", "CustomEvent", "CustomEventInit"] }
-+web-sys = { version = "0.3", features = ["Window", "Document", "Element", "HtmlElement", "HtmlCanvasElement", "Blob", "Location", "CssStyleDeclaration", "Event", "EventTarget", "BeforeUnloadEvent", "ClipboardEvent", "DataTransfer", "FileList", "File", "DomStringList", "IdbFactory", "IdbOpenDbRequest", "IdbRequest", "IdbDatabase", "IdbObjectStore", "IdbTransaction", "IdbTransactionMode", "MessageEvent", "MessagePort", "Url", "UrlSearchParams", "CustomEvent", "CustomEventInit"] }
- 
+-web-sys = { version = "0.3", features = ["Window", "Document", "Element", "HtmlElement", "HtmlCanvasElement", "Blob", "Location", "CssStyleDeclaration", "Event", "EventTarget", "BeforeUnloadEvent", "ClipboardEvent", "DataTransfer", "FileList", "File", "DomStringList", "IdbFactory", "IdbOpenDbRequest", "IdbRequest", "IdbDatabase", "IdbObjectStore", "IdbTransaction", "IdbTransactionMode", "MessageEvent", "Storage", "UrlSearchParams", "CustomEvent", "CustomEventInit"] }
++web-sys = { version = "0.3", features = ["Window", "Document", "Element", "HtmlElement", "HtmlCanvasElement", "Blob", "Location", "CssStyleDeclaration", "Event", "EventTarget", "BeforeUnloadEvent", "ClipboardEvent", "DataTransfer", "FileList", "File", "DomStringList", "IdbFactory", "IdbOpenDbRequest", "IdbRequest", "IdbDatabase", "IdbObjectStore", "IdbTransaction", "IdbTransactionMode", "MessageEvent", "MessagePort", "Url", "Storage", "UrlSearchParams", "CustomEvent", "CustomEventInit"] }
+
  [dev-dependencies]
  # The in-memory settings files the host-author trial runs over.
 diff --git a/apps/wordcraft-web/src/capability.rs b/apps/wordcraft-web/src/capability.rs
 new file mode 100644
-index 000000000..806302384
+index 00000000..80630238
 --- /dev/null
 +++ b/apps/wordcraft-web/src/capability.rs
 @@ -0,0 +1,146 @@
@@ -233,13 +383,13 @@ index 000000000..806302384
 +    }
 +}
 diff --git a/apps/wordcraft-web/src/main.rs b/apps/wordcraft-web/src/main.rs
-index 7a5cc7365..ab3d633b6 100644
+index 7a5cc736..ab3d633b 100644
 --- a/apps/wordcraft-web/src/main.rs
 +++ b/apps/wordcraft-web/src/main.rs
 @@ -16,6 +16,15 @@
  //! either host mode.
  #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
- 
+
 +// The private Crewship protocol has native unit tests as well as browser coverage.
 +#[cfg(any(target_arch = "wasm32", test))]
 +mod capability;
@@ -251,10 +401,10 @@ index 7a5cc7365..ab3d633b6 100644
 +mod private_host;
  #[cfg(any(target_arch = "wasm32", test))]
  mod prefs;
- 
+
 diff --git a/apps/wordcraft-web/src/managed.rs b/apps/wordcraft-web/src/managed.rs
 new file mode 100644
-index 000000000..ca33f4b2e
+index 00000000..ca33f4b2
 --- /dev/null
 +++ b/apps/wordcraft-web/src/managed.rs
 @@ -0,0 +1,227 @@
@@ -487,10 +637,10 @@ index 000000000..ca33f4b2e
 +}
 diff --git a/apps/wordcraft-web/src/private_host.rs b/apps/wordcraft-web/src/private_host.rs
 new file mode 100644
-index 000000000..51bed7307
+index 00000000..608066cb
 --- /dev/null
 +++ b/apps/wordcraft-web/src/private_host.rs
-@@ -0,0 +1,476 @@
+@@ -0,0 +1,477 @@
 +//! Crewship's private MessagePort host. The upstream same-origin and in-page hosts use host.rs.
 +use std::cell::{Cell, RefCell};
 +use std::rc::Rc;
@@ -626,7 +776,8 @@ index 000000000..51bed7307
 +        let message = message(&[
 +            ("type", "wordcraft:save".into()),
 +            ("name", name.as_str().into()),
-+            ("saveAs", false.into()),
++            // Always a copy: a version of the host's document goes through a snapshot request.
++            ("saveAs", true.into()),
 +            ("bytes", buffer.clone().into()),
 +        ])
 +        .ok_or_else(|| "couldn't build the message".to_string())?;
@@ -969,7 +1120,7 @@ index 000000000..51bed7307
 +}
 diff --git a/apps/wordcraft-web/src/snapshot.rs b/apps/wordcraft-web/src/snapshot.rs
 new file mode 100644
-index 000000000..bb2f85e01
+index 00000000..bb2f85e0
 --- /dev/null
 +++ b/apps/wordcraft-web/src/snapshot.rs
 @@ -0,0 +1,122 @@
@@ -1096,7 +1247,7 @@ index 000000000..bb2f85e01
 +    }
 +}
 diff --git a/apps/wordcraft-web/src/web.rs b/apps/wordcraft-web/src/web.rs
-index c1ee1abab..2e90952a0 100644
+index e7a3f04c..367bc4a4 100644
 --- a/apps/wordcraft-web/src/web.rs
 +++ b/apps/wordcraft-web/src/web.rs
 @@ -41,8 +41,18 @@ pub fn start() {
@@ -1120,7 +1271,7 @@ index c1ee1abab..2e90952a0 100644
          let mut options = eframe::WebOptions::default();
          if query().contains("webgl")
 @@ -94,7 +104,7 @@ pub fn start() {
- 
+
                      // Files: the browser's pickers and downloads; a host page stores what is saved instead.
                      let browser = Arc::new(BrowserFiles::new(waker(&ctx)));
 -                    if app_bridge.is_none()
@@ -1128,15 +1279,17 @@ index c1ee1abab..2e90952a0 100644
                          && let Err(e) = guard_unload(dirty.clone(), browser.clone())
                      {
                          log::error!("no unsaved-changes guard: {e}");
-@@ -114,45 +124,57 @@ pub fn start() {
+@@ -114,22 +124,28 @@ pub fn start() {
                      let (intake, sender) = FileIntake::new(Wake::new(waker(&ctx)));
- 
+
                      // In host mode the parent sends the document to edit; no sample meanwhile.
 -                    let sample = app_bridge.is_none() && query().contains("sample");
 +                    let sample = app_bridge.is_none() && app_private.is_none() && query().contains("sample");
-                     let doc = if sample { wordcraft_engine::sample::sample_document() } else { wordcraft_engine::blank_document(&region) };
+                     // A blank document is made below, once the preferences and the Normal template are in.
+                     let doc = if sample { wordcraft_engine::sample::sample_document() } else { wordcraft_engine::doc::Document::new() };
                      let mut session = Session::new(doc);
                      session.system_region = region;
+                     session.normal_store = Some(std::sync::Arc::new(NormalStore));
 +                    session.set_host_read_only(app_private.is_some());
                      let messages = Rc::new(RefCell::new(Vec::new()));
                      let mut services = services(&host, ctx.clone(), dirty, messages.clone(), intake);
@@ -1157,10 +1310,11 @@ index c1ee1abab..2e90952a0 100644
 +                    }
                      app.autosave = false;
 -                    app.tell_about_font_downloads();
-                     // A region chosen in File › Options replaces the browser's for the first blank
-                     // document too (#838).
-                     if !sample && app.session.prefs.region.is_some() {
-                         let doc = app.session.blank_document();
+                     // The first blank document, like every other: the Normal template's formatting
+                     // (#4237), on the paper of the region chosen in File › Options, else the
+                     // browser's (#838).
+@@ -137,25 +153,31 @@ pub fn start() {
+                         let doc = app.session.normal_document();
                          app.session.set_document(doc);
                      }
 -                    // No document to show: start on File › Home, as the desktop app does (#766).
@@ -1195,15 +1349,15 @@ index c1ee1abab..2e90952a0 100644
          if let Some(bridge) = &bridge {
              match &result {
                  Ok(()) => bridge.post_ready(),
-@@ -198,6 +220,7 @@ struct WebShell {
+@@ -201,6 +223,7 @@ struct WebShell {
      settings: SharedSettings<Prefs>,
      /// Set when a host page named the user: its name is not kept in the stored preferences.
      author: Option<crate::prefs::HostAuthor>,
 +    private: Option<crate::private_host::Bridge>,
  }
- 
+
  impl eframe::App for WebShell {
-@@ -209,7 +232,13 @@ impl eframe::App for WebShell {
+@@ -212,7 +235,13 @@ impl eframe::App for WebShell {
          for msg in msgs {
              self.app.status(msg);
          }
@@ -1217,11 +1371,307 @@ index c1ee1abab..2e90952a0 100644
          if let Some(author) = &self.author {
              author.keep_own_author(&self.settings);
          }
+diff --git a/crates/doc/src/document.rs b/crates/doc/src/document.rs
+index 35f31ae8..b6b35a5a 100644
+--- a/crates/doc/src/document.rs
++++ b/crates/doc/src/document.rs
+@@ -79,6 +79,7 @@ impl Document {
+             kept: Default::default(),
+             missing_pictures: Default::default(),
+             fit_state: None,
++            import_dropped: Vec::new(),
+         }
+     }
+
+@@ -158,6 +159,8 @@ impl Document {
+             kept: _,
+             missing_pictures: _,
+             fit_state: _,
++            // How the file was imported, not what it holds: no command changes it.
++            import_dropped: _,
+         } = self;
+         let Document {
+             body: other_body,
+@@ -180,6 +183,7 @@ impl Document {
+             kept: _,
+             missing_pictures: _,
+             fit_state: _,
++            import_dropped: _,
+         } = other;
+         same_blocks(body, other_body)
+             && same_parts(parts, other_parts)
+diff --git a/crates/doc/src/lib.rs b/crates/doc/src/lib.rs
+index ee89da02..be28439e 100644
+--- a/crates/doc/src/lib.rs
++++ b/crates/doc/src/lib.rs
+@@ -149,6 +149,23 @@ pub struct Document {
+     /// Cumulative fit-to-page typography reduction state; internal tracking outside user-visible custom properties.
+     #[serde(default, skip_serializing_if = "Option::is_none")]
+     pub fit_state: Option<shrink::FitState>,
++    /// Markup the Word file this document was imported from marked ignorable (`mc:Ignorable`)
++    /// that the document doesn't keep, by part: recorded when the file is converted to native
++    /// JSON so the loss is never silent, and kept with the document, which can no longer give it
++    /// back. Empty for a document made here or opened without loss.
++    #[serde(default, skip_serializing_if = "Vec::is_empty")]
++    pub import_dropped: Vec<DroppedMarkup>,
++}
++
++/// Ignorable markup of one part of an imported file that the document doesn't keep
++/// ([`Document::import_dropped`]).
++#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
++#[serde(rename_all = "camelCase")]
++pub struct DroppedMarkup {
++    /// The part, as the file names it (`word/document.xml`).
++    pub part: String,
++    /// The namespaces of the markup left out, sorted.
++    pub namespaces: Vec<String>,
+ }
+
+ #[cfg(test)]
+diff --git a/crates/docx/Cargo.toml b/crates/docx/Cargo.toml
+index f8206c72..d027721e 100644
+--- a/crates/docx/Cargo.toml
++++ b/crates/docx/Cargo.toml
+@@ -13,6 +13,7 @@ craft-docx = { workspace = true }
+ craft-wordmodel = { workspace = true }
+ wordcraft-doc = { workspace = true }
+ craft-xml = { workspace = true }
++craft-opc = { workspace = true }
+ serde = { workspace = true }
+ serde_json = { workspace = true }
+ log = { workspace = true }
+diff --git a/crates/docx/src/ignored.rs b/crates/docx/src/ignored.rs
+new file mode 100644
+index 00000000..a7ce70fa
+--- /dev/null
++++ b/crates/docx/src/ignored.rs
+@@ -0,0 +1,201 @@
++//! Markup a file marks ignorable that a document read from it doesn't keep.
++//!
++//! Markup Compatibility (ECMA-376 Part 3) lets a producer put markup in namespaces a consumer
++//! may not understand and mark them ignorable (`mc:Ignorable`): a consumer that doesn't know
++//! one skips its elements and attributes. Reading a package skips them the same way, and
++//! writing the document again leaves them out, so nothing would say they are gone.
++//! [`ignored_markup`] compares the package with the package written from the document read from
++//! it and names, part by part, the ignorable namespaces whose markup the written package no
++//! longer carries.
++
++use std::collections::BTreeSet;
++
++use craft_xml::{El, Node, Options};
++
++const MC: &str = "http://schemas.openxmlformats.org/markup-compatibility/2006";
++const XML: &str = "http://www.w3.org/XML/1998/namespace";
++
++/// Ignorable namespaces whose markup is identifiers Word makes again when it saves (durable ids
++/// of lists, comments and the like): leaving them out loses nothing a person made.
++const REGENERATED: &[&str] = &["http://schemas.microsoft.com/office/word/2016/wordml/cid"];
++
++/// The limits both packages are read within: as many parts and as large as a package that opens.
++const LIMITS: craft_opc::Limits = craft_opc::Limits::new(20_000, 64 << 20, 1 << 30);
++
++/// Each part of `source` with markup in a namespace the part marks ignorable that `written` (the
++/// package written from the document read from `source`) doesn't declare in that part, with
++/// those namespaces, sorted, in part order. A part either package can't read says nothing, so a
++/// `source` that isn't a package (or is encrypted) gives none.
++pub fn ignored_markup(source: &[u8], written: &[u8]) -> Vec<(String, Vec<String>)> {
++    let Ok(mut from) = craft_opc::LazyPackage::open(source, &LIMITS) else {
++        return Vec::new();
++    };
++    let mut to = craft_opc::LazyPackage::open(written, &LIMITS).ok();
++    let names: Vec<String> = from.names().into_iter().filter(|n| n.ends_with(".xml")).map(str::to_string).collect();
++    let mut out = Vec::new();
++    for name in names {
++        let Ok(Some(root)) = from.read_xml(&name, &Options::default()) else {
++            continue;
++        };
++        let scan = Scan::of(&root);
++        let mut lost: BTreeSet<&str> = scan.used.intersection(&scan.ignorable).map(String::as_str).collect();
++        lost.retain(|ns| !REGENERATED.contains(ns));
++        if lost.is_empty() {
++            continue;
++        }
++        let kept = match to.as_mut().map(|p| p.read_xml(&name, &Options::default())) {
++            Some(Ok(Some(root))) => Scan::of(&root).declared,
++            _ => BTreeSet::new(),
++        };
++        lost.retain(|ns| !kept.contains(*ns));
++        if !lost.is_empty() {
++            let part = from.canonical(&name).unwrap_or(name);
++            out.push((part, lost.into_iter().map(str::to_string).collect()));
++        }
++    }
++    out
++}
++
++/// The namespaces a part declares, uses (on an element or an attribute) and marks ignorable.
++#[derive(Default)]
++struct Scan {
++    declared: BTreeSet<String>,
++    used: BTreeSet<String>,
++    ignorable: BTreeSet<String>,
++}
++
++impl Scan {
++    fn of(root: &El) -> Scan {
++        enum Step<'a> {
++            Enter(&'a El),
++            Leave(usize),
++        }
++        let mut scan = Scan::default();
++        // In-scope prefix bindings, innermost last; "" is the default namespace.
++        let mut scope: Vec<(&str, &str)> = Vec::new();
++        let mut steps = vec![Step::Enter(root)];
++        while let Some(step) = steps.pop() {
++            let e = match step {
++                Step::Enter(e) => e,
++                Step::Leave(len) => {
++                    scope.truncate(len);
++                    continue;
++                }
++            };
++            steps.push(Step::Leave(scope.len()));
++            for (k, v) in &e.attrs {
++                let prefix = if k == "xmlns" { Some("") } else { k.strip_prefix("xmlns:") };
++                if let Some(prefix) = prefix {
++                    scope.push((prefix, v));
++                    if !v.is_empty() {
++                        scan.declared.insert(v.clone());
++                    }
++                }
++            }
++            let resolve = |prefix: &str| -> Option<&str> {
++                if prefix == "xml" {
++                    return Some(XML);
++                }
++                scope.iter().rev().find(|(p, _)| *p == prefix).map(|(_, u)| *u).filter(|u| !u.is_empty())
++            };
++            let (prefix, _) = split(&e.name);
++            if let Some(ns) = resolve(prefix.unwrap_or("")) {
++                scan.used.insert(ns.to_string());
++            }
++            for (k, v) in &e.attrs {
++                if k == "xmlns" || k.starts_with("xmlns:") {
++                    continue;
++                }
++                // An attribute without a prefix is in no namespace.
++                let (Some(prefix), local) = split(k) else {
++                    continue;
++                };
++                let Some(ns) = resolve(prefix) else {
++                    continue;
++                };
++                if ns == MC && local == "Ignorable" {
++                    scan.ignorable.extend(v.split_whitespace().filter_map(&resolve).map(str::to_string));
++                } else {
++                    scan.used.insert(ns.to_string());
++                }
++            }
++            for c in e.children.iter().rev() {
++                if let Node::El(c) = c {
++                    steps.push(Step::Enter(c));
++                }
++            }
++        }
++        scan
++    }
++}
++
++/// A qualified name's prefix, if any, and local part.
++fn split(name: &str) -> (Option<&str>, &str) {
++    match name.split_once(':') {
++        Some((p, l)) => (Some(p), l),
++        None => (None, name),
++    }
++}
++
++#[cfg(test)]
++#[allow(clippy::unwrap_used, clippy::expect_used)]
++mod tests {
++    use super::*;
++
++    const W: &str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
++
++    fn package(parts: &[(&str, &str)]) -> Vec<u8> {
++        let mut out = craft_opc::ZipOut::new();
++        for (name, xml) in parts {
++            out.add(name, xml.as_bytes(), craft_opc::Compression::Deflate).unwrap();
++        }
++        out.finish().unwrap()
++    }
++
++    fn body(extra_ns: &str, ignorable: &str, inner: &str) -> String {
++        format!(
++            r#"<w:document xmlns:w="{W}" xmlns:mc="{MC}" xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml"{extra_ns} mc:Ignorable="{ignorable}"><w:body>{inner}</w:body></w:document>"#
++        )
++    }
++
++    #[test]
++    fn markup_in_an_ignorable_namespace_the_written_part_drops_is_named() {
++        let source = package(&[(
++            "word/document.xml",
++            &body(r#" xmlns:zz="urn:x-zz""#, "w14 zz", r#"<w:p w14:paraId="1" zz:mark="m"><zz:note>kept?</zz:note></w:p>"#),
++        )]);
++        // The written part declares w14 (it understands it) but not zz.
++        let written = package(&[("word/document.xml", &body("", "w14", "<w:p/>"))]);
++        assert_eq!(ignored_markup(&source, &written), vec![("word/document.xml".to_string(), vec!["urn:x-zz".to_string()])]);
++    }
++
++    #[test]
++    fn nothing_is_named_when_the_markup_is_kept_declared_unused_or_regenerated() {
++        let zz = r#" xmlns:zz="urn:x-zz""#;
++        let marked = body(zz, "zz", r#"<w:p zz:mark="m"/>"#);
++        // Written back with its namespace: kept.
++        assert!(ignored_markup(&package(&[("word/document.xml", &marked)]), &package(&[("word/document.xml", &marked)])).is_empty());
++        // Marked ignorable but never used: nothing to lose.
++        let unused = package(&[("word/document.xml", &body(zz, "zz", "<w:p/>"))]);
++        assert!(ignored_markup(&unused, &package(&[("word/document.xml", &body("", "", "<w:p/>"))])).is_empty());
++        // Durable ids Word makes again.
++        let cid = r#" xmlns:w16cid="http://schemas.microsoft.com/office/word/2016/wordml/cid""#;
++        let ids = package(&[("word/numbering.xml", &body(cid, "w16cid", r#"<w:p w16cid:durableId="7"/>"#))]);
++        assert!(ignored_markup(&ids, &package(&[])).is_empty());
++        // Not a package at all.
++        assert!(ignored_markup(b"not a zip", b"").is_empty());
++    }
++
++    #[test]
++    fn an_ignorable_prefix_is_read_where_it_is_bound() {
++        // The same prefix names another namespace inside; only the outer one is ignorable.
++        let xml = format!(
++            r#"<w:document xmlns:w="{W}" xmlns:mc="{MC}" xmlns:p="urn:x-outer" mc:Ignorable="p"><w:body><w:p xmlns:p="urn:x-inner" p:a="1"/><w:p p:b="2"/></w:body></w:document>"#
++        );
++        let written = package(&[("word/document.xml", &body("", "", "<w:p/>"))]);
++        assert_eq!(ignored_markup(&package(&[("word/document.xml", &xml)]), &written), vec![(
++            "word/document.xml".to_string(),
++            vec!["urn:x-outer".to_string()]
++        )]);
++    }
++}
+diff --git a/crates/docx/src/lib.rs b/crates/docx/src/lib.rs
+index 25ed40b4..f8031d68 100644
+--- a/crates/docx/src/lib.rs
++++ b/crates/docx/src/lib.rs
+@@ -5,6 +5,7 @@
+ #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
+
+ mod fit;
++mod ignored;
+ mod model_bridge;
+
+ pub use craft_docx::{
+@@ -22,6 +23,7 @@ pub fn is_encrypted(bytes: &[u8]) -> bool {
+     wordcraft_doc::cfb_guard::check(bytes).is_ok() && craft_docx::is_encrypted(bytes)
+ }
+
++pub use ignored::ignored_markup;
+ pub use model_bridge::{from_shared_model, to_shared_model};
+
+ /// An alternative format chunk's content, as a [`ChunkImporter`] gets it.
 diff --git a/crates/engine/src/cmd/file.rs b/crates/engine/src/cmd/file.rs
-index c6c309d76..06be75538 100644
+index c188b1ae..0422a1bc 100644
 --- a/crates/engine/src/cmd/file.rs
 +++ b/crates/engine/src/cmd/file.rs
-@@ -94,6 +94,10 @@ pub fn specs() -> Vec<CommandSpec> {
+@@ -93,6 +93,10 @@ pub fn specs() -> Vec<CommandSpec> {
              .key("Mod+O / Mod+F12 / Mod+Alt+F2")
              .params(r#"{"path": string, "data"?: base64 (the file's bytes; `path` then only names it), "password"?: string (for a password-protected Word or OpenDocument text file)}"#)
              .pure(),
@@ -1231,11 +1681,11 @@ index c6c309d76..06be75538 100644
 +            .pure(),
          CommandSpec::new("file.save", "Save", "File", save)
              .key("Mod+S / Shift+F12 / Alt+Shift+F2")
-             .params(r#"{"path"?: string (required with `copy`), "password"?: string (encrypt this and later saves with it, as file.encrypt does), "markup"?: bool (Print Markup for a PDF, PNG, HTML, Markdown or text copy: comments shown; default file.printMarkup), "format"?: "wordml2003" (an .xml file as a Word 2003 XML Document) | "flatopc" (as a Word XML Document, the default; saving over a Word 2003 XML file keeps that format), "strict"?: bool (a .pdf or .png only: refuse, writing nothing, if a character can't be drawn or a picture is missing; see file.strictReport), "copy"?: bool (write a copy at `path`, as File › Export does: the document keeps its own file, unsaved changes and save stamps; not with `password`), "ifUnchanged"?: bool (AutoSave: refuse, writing nothing, if the document's own file was changed or removed by another program since it was opened or saved here)}"#)
-@@ -359,6 +363,40 @@ pub(crate) fn new_from_template(s: &mut Session, v: &Value) -> CmdResult {
+             .params(r#"{"path"?: string (required with `copy`), "password"?: string (encrypt this and later saves with it, as file.encrypt does), "markup"?: bool (Print Markup for a PDF, PNG, HTML, Markdown or text copy: comments shown; default file.printMarkup), "format"?: "wordml2003" (an .xml file as a Word 2003 XML Document) | "flatopc" (as a Word XML Document, the default; saving over a Word 2003 XML file keeps that format), "strict"?: bool (a .pdf or .png only: refuse, writing nothing, if a character can't be drawn or a picture is missing; see file.strictReport), "metricFontNotices"?: bool (for a native PDF save, include the output's [core family, drawn family] pairs in the result), "copy"?: bool (write a copy at `path`, as File › Export does: the document keeps its own file, unsaved changes and save stamps; not with `password`), "ifUnchanged"?: bool (AutoSave: refuse, writing nothing, if the document's own file was changed or removed by another program since it was opened or saved here)}"#)
+@@ -347,6 +351,40 @@ pub(crate) fn new_from_template(s: &mut Session, v: &Value) -> CmdResult {
      sel_result(s)
  }
- 
+
 +/// Import an entire file into the current host-owned document. Parsing completes before any
 +/// edit, and the same whole-document protection rule as version restore applies. Opening a
 +/// separate document remains `file.open`; imports keep identity, path, host access and history.
@@ -1273,18 +1723,83 @@ index c6c309d76..06be75538 100644
  /// Close a document with no window to ask about it (agents, headless sessions).
  fn close_document(s: &mut Session, v: &Value) -> CmdResult {
      let id = match v.get("id").filter(|x| !x.is_null()) {
+diff --git a/crates/engine/src/cmd/insert/objects.rs b/crates/engine/src/cmd/insert/objects.rs
+index 09b24f6f..1232360c 100644
+--- a/crates/engine/src/cmd/insert/objects.rs
++++ b/crates/engine/src/cmd/insert/objects.rs
+@@ -34,7 +34,10 @@ pub(super) fn table(s: &mut Session, v: &Value) -> CmdResult {
+     let width = s.doc.sections().first().map(|(_, sp)| sp.text_width()).unwrap_or(468.0);
+     let mut t = Table::new(rows, cols, width);
+     if let Some(st) = p::str(v, "style") {
+-        let id = s.doc.styles.find(st).map(|x| x.id.clone()).ok_or_else(|| CmdError::Params(format!("no table style `{st}`")))?;
++        let id = match s.doc.styles.find(st) {
++            Some(x) => x.id.clone(),
++            None => ensure_builtin_table_style(s, st).ok_or_else(|| CmdError::Params(format!("no table style `{st}`")))?,
++        };
+         t.props.style = Some(id);
+     }
+     // Like Word, a table inserted in a right-to-left paragraph is a right-to-left table (#2634):
+@@ -51,6 +54,22 @@ pub(super) fn table(s: &mut Session, v: &Value) -> CmdResult {
+     Ok(json!({"table": path.0}))
+ }
+
++/// Like Word, a built-in table style the file didn't bring (a document from another program has
++/// only the styles it used) is added from the built-in set when a table asks for it, with the
++/// styles it is based on; the id it got, or `None` when `name` is no built-in table style.
++fn ensure_builtin_table_style(s: &mut Session, name: &str) -> Option<String> {
++    let builtin = wordcraft_doc::styles::StyleSheet::builtin();
++    let st = builtin.find(name).filter(|x| x.kind == wordcraft_doc::styles::StyleKind::Table)?;
++    let id = st.id.clone();
++    let mut chain: Vec<_> = builtin.chain(&id).into_iter().cloned().collect();
++    chain.retain(|x| s.doc.styles.get(&x.id).is_none());
++    let styles = std::sync::Arc::make_mut(&mut s.doc.styles);
++    for x in chain {
++        styles.upsert(x);
++    }
++    Some(id)
++}
++
+ /// Like Word, a new table is in the language of the text it is inserted in (#6013): each cell's
+ /// paragraph mark takes `at`'s languages and Do not check spelling, so what is typed in the cells
+ /// is proofed in that language rather than the document's default. Unset ones stay unset.
+diff --git a/crates/engine/src/cmd/insert/tests.rs b/crates/engine/src/cmd/insert/tests.rs
+index 5ca6a875..f9c0a5ca 100644
+--- a/crates/engine/src/cmd/insert/tests.rs
++++ b/crates/engine/src/cmd/insert/tests.rs
+@@ -604,3 +604,21 @@ fn shared_base64_preserves_command_payload_bytes() {
+     assert_eq!(super::objects::base64_decode("Z g\n"), Some(b"f".to_vec()));
+     assert_eq!(super::objects::base64_decode("!!!!"), None);
+ }
++
++/// A document from another program holds only the table styles it used: a table asking for a
++/// built-in one (Insert › Spreadsheet's default Grid Table 1 Light) adds it, as Word does,
++/// instead of failing with `no table style`.
++#[test]
++fn a_built_in_table_style_the_file_lacks_is_added_when_a_table_asks_for_it() {
++    let mut doc = wordcraft_doc::Document::new();
++    std::sync::Arc::make_mut(&mut doc.styles).styles.retain(|st| st.kind != wordcraft_doc::styles::StyleKind::Table);
++    let mut s = Session::new(doc);
++    s.run("insert.spreadsheet", &json!({"values": [["Month", "Cases"], ["January", "12"]], "header": true})).unwrap();
++    assert!(s.doc.styles.get("GridTable1Light").is_some());
++    assert!(s.doc.styles.get("TableNormal").is_some(), "the style it is based on comes along");
++    let saved = crate::io::save_bytes("a.json", &s.doc).unwrap();
++    let back = crate::io::open_bytes("a.json", &saved).unwrap();
++    assert!(back.styles.get("GridTable1Light").is_some());
++    let err = s.run("insert.table", &json!({"rows": 1, "cols": 1, "style": "No Such Style"})).unwrap_err();
++    assert!(err.to_string().contains("no table style"), "{err}");
++}
 diff --git a/crates/engine/src/io.rs b/crates/engine/src/io.rs
-index ef1b2b67f..f907378f3 100644
+index 1e2826e3..e383a51e 100644
 --- a/crates/engine/src/io.rs
 +++ b/crates/engine/src/io.rs
 @@ -2,7 +2,7 @@
- 
+
  use wordcraft_doc::Document;
- 
+
 -#[cfg(not(target_arch = "wasm32"))]
 +#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
  mod safe_save;
- 
+
  /// Formats WordCraft opens.
 @@ -114,27 +114,27 @@ pub fn wrong_password(err: &str) -> bool {
  /// Is the file at `path` empty, zero bytes long? File Explorer's New › Microsoft Word Document
@@ -1295,14 +1810,14 @@ index ef1b2b67f..f907378f3 100644
  pub fn is_empty_file(path: &std::path::Path) -> bool {
      crate::file_access::check_read(&path.to_string_lossy()).is_ok() && std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.len() == 0)
  }
- 
+
  /// [`is_empty_file`]: on the web files come through the browser, never by path.
 -#[cfg(target_arch = "wasm32")]
 +#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
  pub fn is_empty_file(_path: &std::path::Path) -> bool {
      false
  }
- 
+
  /// The canonical form of `path` (symbolic links and `.`/`..` resolved), for telling whether two
  /// spellings name one file; `None` when it can't be resolved or is outside the readable roots.
 -#[cfg(not(target_arch = "wasm32"))]
@@ -1311,37 +1826,59 @@ index ef1b2b67f..f907378f3 100644
      crate::file_access::check_read(&path.to_string_lossy()).ok()?;
      std::fs::canonicalize(path).ok()
  }
- 
+
  /// [`canonical`]: on the web files come through the browser, never by path.
 -#[cfg(target_arch = "wasm32")]
 +#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
  pub(crate) fn canonical(_path: &std::path::Path) -> Option<std::path::PathBuf> {
      None
  }
-@@ -485,13 +485,13 @@ pub fn open_path(path: &std::path::Path) -> Result<Document, String> {
+@@ -447,6 +447,21 @@ fn open_by_content(
+     Ok((doc, encrypted))
  }
- 
+
++/// Record on `doc`, read from the Word package `source`, the markup `source` marks ignorable
++/// (`mc:Ignorable`) that `doc` doesn't keep ([`Document::import_dropped`]), and return it: what
++/// a package written from `doc` no longer carries, part by part. A file that isn't a package (or
++/// is encrypted) records nothing.
++pub fn record_ignored_markup<'a>(source: &[u8], doc: &'a mut Document) -> &'a [wordcraft_doc::DroppedMarkup] {
++    doc.import_dropped = match save_bytes("document.docx", doc) {
++        Ok(written) => wordcraft_docx::ignored_markup(source, &written)
++            .into_iter()
++            .map(|(part, namespaces)| wordcraft_doc::DroppedMarkup { part, namespaces })
++            .collect(),
++        Err(_) => Vec::new(),
++    };
++    &doc.import_dropped
++}
++
+ /// Serialise a document; `name` gives the format by extension.
+ pub fn save_bytes(name: &str, doc: &Document) -> Result<Vec<u8>, String> {
+     save_bytes_opts(name, doc, &ExportOptions::default())
+@@ -485,13 +500,13 @@ pub fn open_path(path: &std::path::Path) -> Result<Document, String> {
+ }
+
  /// [`open_path`] for a file that may be password-protected (see [`open_bytes_with`]).
 -#[cfg(not(target_arch = "wasm32"))]
 +#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
  pub fn open_path_with(path: &std::path::Path, password: Option<&str>) -> Result<(Document, bool), String> {
      open_path_in(path, password, &wordcraft_geom::Region::default())
  }
- 
+
  /// [`open_path_with`] in `region` (see [`open_bytes_in`]).
 -#[cfg(not(target_arch = "wasm32"))]
 +#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
  pub fn open_path_in(path: &std::path::Path, password: Option<&str>, region: &wordcraft_geom::Region) -> Result<(Document, bool), String> {
      let bytes = read_document(path)?;
      let name = path.to_string_lossy();
-@@ -508,14 +508,14 @@ pub fn open_path_in(path: &std::path::Path, password: Option<&str>, region: &wor
+@@ -508,14 +523,14 @@ pub fn open_path_in(path: &std::path::Path, password: Option<&str>, region: &wor
  }
- 
+
  /// Largest document file opened by path.
 -#[cfg(not(target_arch = "wasm32"))]
 +#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
  const MAX_DOCUMENT: u64 = 2u64 << 30;
- 
+
  /// The bytes of the document at `path`, read as `file.open` reads a path: inside the automation
  /// read root, and only a regular file of at most 2 GB. A named pipe would block the open and a
  /// device such as `/dev/zero` would never end ([`read_regular_file`]). Public for the app, which
@@ -1351,7 +1888,7 @@ index ef1b2b67f..f907378f3 100644
  pub fn read_document(path: &std::path::Path) -> Result<Vec<u8>, String> {
      crate::file_access::check_read(&path.to_string_lossy())?;
      let meta = std::fs::metadata(path).map_err(|e| format!("{}: {e}", path.display()))?;
-@@ -540,7 +540,7 @@ pub fn read_document(path: &std::path::Path) -> Result<Vec<u8>, String> {
+@@ -540,7 +555,7 @@ pub fn read_document(path: &std::path::Path) -> Result<Vec<u8>, String> {
  /// (`http:`, `file:`…) and absolute paths are not followed. Each file is read at most once and
  /// at most `max_file` bytes of it; every reference, cached or not, counts against a budget for
  /// the whole document, so one large picture can't be multiplied by referencing it many times.
@@ -1360,16 +1897,16 @@ index ef1b2b67f..f907378f3 100644
  pub(crate) struct LocalImages {
      /// The folder, canonical; `None` when it can't be resolved (nothing loads then).
      dir: Option<std::path::PathBuf>,
-@@ -550,7 +550,7 @@ pub(crate) struct LocalImages {
+@@ -550,7 +565,7 @@ pub(crate) struct LocalImages {
      cache: std::cell::RefCell<Vec<(std::path::PathBuf, std::sync::Arc<Vec<u8>>)>>,
  }
- 
+
 -#[cfg(not(target_arch = "wasm32"))]
 +#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
  impl LocalImages {
      /// Largest picture file read.
      const MAX_FILE: u64 = 256 << 20;
-@@ -625,13 +625,13 @@ impl LocalImages {
+@@ -625,13 +640,13 @@ impl LocalImages {
  /// and may never end, so the path is checked before opening, the opened handle is checked again,
  /// and the read is bounded whatever length the file reports. Public for the app (a copied picture
  /// file, Paste Special).
@@ -1379,13 +1916,13 @@ index ef1b2b67f..f907378f3 100644
      let (file, meta) = open_regular_file(path).ok()?;
      read_bounded(file, &meta, limit).ok()
  }
- 
+
 -#[cfg(target_arch = "wasm32")]
 +#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
  pub fn read_regular_file(_path: &std::path::Path, _limit: u64) -> Option<Vec<u8>> {
      None
  }
-@@ -640,7 +640,7 @@ pub fn read_regular_file(_path: &std::path::Path, _limit: u64) -> Option<Vec<u8>
+@@ -640,7 +655,7 @@ pub fn read_regular_file(_path: &std::path::Path, _limit: u64) -> Option<Vec<u8>
  /// anything else. A file whose opened handle reports more than `limit` bytes is refused before
  /// anything is read; the read stays bounded for a file that grows after the check. Public for the
  /// app (a copied picture file, Paste Special).
@@ -1394,16 +1931,16 @@ index ef1b2b67f..f907378f3 100644
  pub fn read_regular_file_within(path: &std::path::Path, limit: u64) -> Option<Vec<u8>> {
      let (file, meta) = open_regular_file(path).ok()?;
      if meta.len() > limit {
-@@ -649,7 +649,7 @@ pub fn read_regular_file_within(path: &std::path::Path, limit: u64) -> Option<Ve
+@@ -649,7 +664,7 @@ pub fn read_regular_file_within(path: &std::path::Path, limit: u64) -> Option<Ve
      read_bounded(file, &meta, limit).ok().filter(|b| b.len() as u64 <= limit)
  }
- 
+
 -#[cfg(target_arch = "wasm32")]
 +#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
  pub fn read_regular_file_within(_path: &std::path::Path, _limit: u64) -> Option<Vec<u8>> {
      None
  }
-@@ -657,7 +657,7 @@ pub fn read_regular_file_within(_path: &std::path::Path, _limit: u64) -> Option<
+@@ -657,7 +672,7 @@ pub fn read_regular_file_within(_path: &std::path::Path, _limit: u64) -> Option<
  /// The regular file at `path`, opened once, with the opened handle's metadata. The path is
  /// checked before opening (a named pipe blocks in `open` until a writer appears) and the handle
  /// after (the path may have been swapped in between); anything but a regular file is "not a file".
@@ -1412,16 +1949,16 @@ index ef1b2b67f..f907378f3 100644
  fn open_regular_file(path: &std::path::Path) -> Result<(std::fs::File, std::fs::Metadata), String> {
      let meta = std::fs::metadata(path).map_err(|e| format!("{}: {e}", path.display()))?;
      if !meta.is_file() {
-@@ -678,7 +678,7 @@ fn open_regular_file(path: &std::path::Path) -> Result<(std::fs::File, std::fs::
+@@ -678,7 +693,7 @@ fn open_regular_file(path: &std::path::Path) -> Result<(std::fs::File, std::fs::
  }
- 
+
  /// Up to `limit + 1` bytes of `file` (more than `limit` means too large), however long it says it is.
 -#[cfg(not(target_arch = "wasm32"))]
 +#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
  fn read_bounded(file: std::fs::File, meta: &std::fs::Metadata, limit: u64) -> std::io::Result<Vec<u8>> {
      use std::io::Read;
      let mut out = Vec::with_capacity(usize::try_from(meta.len().min(limit)).unwrap_or(0));
-@@ -694,12 +694,12 @@ pub const MAX_READ_FILE: u64 = 2 << 30;
+@@ -694,12 +709,12 @@ pub const MAX_READ_FILE: u64 = 2 << 30;
  /// Every such read goes through here so the automation read root applies ([`crate::file_access`]).
  /// Only a regular file is read, and at most [`MAX_READ_FILE`] bytes of it: a named pipe blocks
  /// when opened and a device like `/dev/zero` never reaches end of file.
@@ -1430,13 +1967,13 @@ index ef1b2b67f..f907378f3 100644
  pub fn read_file(path: &str) -> Result<Vec<u8>, String> {
      read_file_capped(path, MAX_READ_FILE, "file")
  }
- 
+
 -#[cfg(target_arch = "wasm32")]
 +#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
  pub fn read_file(path: &str) -> Result<Vec<u8>, String> {
      Err(format!("{path}: files are opened through the browser on the web"))
  }
-@@ -707,7 +707,7 @@ pub fn read_file(path: &str) -> Result<Vec<u8>, String> {
+@@ -707,7 +722,7 @@ pub fn read_file(path: &str) -> Result<Vec<u8>, String> {
  /// [`read_file`] for a file that must be a regular file of at most `max` bytes, checked before
  /// anything is read (a font named by the user, which could be any size). The file is opened once
  /// and the read stops past `max`, so a file swapped or grown after the check is refused too (#3666).
@@ -1445,7 +1982,7 @@ index ef1b2b67f..f907378f3 100644
  pub fn read_file_capped(path: &str, max: u64, what: &str) -> Result<Vec<u8>, String> {
      crate::file_access::check_read(path)?;
      let too_large = || format!("{path}: the {what} is larger than {} MB", max >> 20);
-@@ -725,7 +725,7 @@ pub fn read_file_capped(path: &str, max: u64, what: &str) -> Result<Vec<u8>, Str
+@@ -725,7 +740,7 @@ pub fn read_file_capped(path: &str, max: u64, what: &str) -> Result<Vec<u8>, Str
  /// The first `max` bytes of the file at `path` (fewer when it is shorter), inside the automation
  /// read root when there is one: enough to tell a file's format by its start. Only a regular file
  /// is opened: a named pipe would block the open until a writer appeared (#3666).
@@ -1454,23 +1991,23 @@ index ef1b2b67f..f907378f3 100644
  pub fn read_file_head(path: &str, max: u64) -> Result<Vec<u8>, String> {
      use std::io::Read;
      crate::file_access::check_read(path)?;
-@@ -742,13 +742,13 @@ pub fn wasm_read_file_fallback(path: &str) -> Result<Vec<u8>, String> {
+@@ -742,13 +757,13 @@ pub fn wasm_read_file_fallback(path: &str) -> Result<Vec<u8>, String> {
  }
- 
+
  /// Web fallback for [`read_file_capped`].
 -#[cfg(target_arch = "wasm32")]
 +#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
  pub fn read_file_capped(path: &str, _max: u64, _what: &str) -> Result<Vec<u8>, String> {
      wasm_read_file_fallback(path)
  }
- 
+
  /// Web fallback for [`read_file_head`].
 -#[cfg(target_arch = "wasm32")]
 +#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
  pub fn read_file_head(path: &str, _max: u64) -> Result<Vec<u8>, String> {
      wasm_read_file_fallback(path)
  }
-@@ -781,7 +781,7 @@ impl std::fmt::Display for FileCheckError {
+@@ -781,7 +796,7 @@ impl std::fmt::Display for FileCheckError {
  ///
  /// Ensures the path is within automation read and write roots, exists, is not a symbolic link,
  /// is not a directory, is a regular writable file, and does not exceed `max` bytes.
@@ -1479,23 +2016,23 @@ index ef1b2b67f..f907378f3 100644
  pub fn check_regular_file_setting(path: &std::path::Path, max: u64, key: &str) -> Result<(), FileCheckError> {
      crate::file_access::check_read(&path.to_string_lossy()).map_err(FileCheckError::Access)?;
      crate::file_access::check_write(&path.to_string_lossy()).map_err(FileCheckError::Access)?;
-@@ -818,13 +818,13 @@ pub fn check_regular_file_setting(path: &std::path::Path, max: u64, key: &str) -
+@@ -818,13 +833,13 @@ pub fn check_regular_file_setting(path: &std::path::Path, max: u64, key: &str) -
  }
- 
+
  /// Web fallback for [`check_regular_file_setting`].
 -#[cfg(target_arch = "wasm32")]
 +#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
  pub fn check_regular_file_setting(path: &std::path::Path, _max: u64, _key: &str) -> Result<(), FileCheckError> {
      Err(FileCheckError::Access(format!("{}: files are opened through the browser on the web", path.display())))
  }
- 
+
  /// An entry of [`list_dir`]: a file or folder (links followed).
 -#[cfg(not(target_arch = "wasm32"))]
 +#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
  #[derive(Clone, Debug)]
  pub struct DirEntry {
      pub name: String,
-@@ -839,7 +839,7 @@ pub struct DirEntry {
+@@ -839,7 +854,7 @@ pub struct DirEntry {
  /// The files and folders in the folder at `path`, inside the automation read root (entries
  /// leading outside it, and ones that can't be read, are left out); at most `max` entries are
  /// looked at, and `true` says the listing was cut short there.
@@ -1504,8 +2041,8 @@ index ef1b2b67f..f907378f3 100644
  pub fn list_dir(path: &std::path::Path, max: usize) -> Result<(Vec<DirEntry>, bool), String> {
      crate::file_access::check_read(&path.to_string_lossy())?;
      let read = std::fs::read_dir(path).map_err(|e| format!("{}: {e}", path.display()))?;
-@@ -866,7 +866,7 @@ pub fn list_dir(path: &std::path::Path, max: usize) -> Result<(Vec<DirEntry>, bo
- 
+@@ -866,7 +881,7 @@ pub fn list_dir(path: &std::path::Path, max: usize) -> Result<(Vec<DirEntry>, bo
+
  /// The title in the core properties of the Word package at `path` (a file of at most `max_file`
  /// bytes; at most `max_part` bytes of the part are read), inside the automation read root.
 -#[cfg(not(target_arch = "wasm32"))]
@@ -1513,17 +2050,17 @@ index ef1b2b67f..f907378f3 100644
  pub fn package_title(path: &std::path::Path, max_file: u64, max_part: u64) -> Option<String> {
      crate::file_access::check_read(&path.to_string_lossy()).ok()?;
      let (file, meta) = open_regular_file(path).ok()?;
-@@ -935,7 +935,7 @@ pub fn file_stamp(_path: &std::path::Path) -> Option<FileStamp> {
+@@ -938,7 +953,7 @@ pub fn file_stamp(_path: &std::path::Path) -> Option<FileStamp> {
  }
- 
+
  /// Rename without replacing another file, respecting both automation access roots.
 -#[cfg(not(target_arch = "wasm32"))]
 +#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
  pub fn rename_file(source: &std::path::Path, destination: &std::path::Path) -> Result<(), String> {
      crate::file_access::check_read(&source.to_string_lossy())?;
      crate::file_access::check_write(&source.to_string_lossy())?;
-@@ -956,7 +956,7 @@ pub fn rename_file(source: &std::path::Path, destination: &std::path::Path) -> R
- 
+@@ -959,7 +974,7 @@ pub fn rename_file(source: &std::path::Path, destination: &std::path::Path) -> R
+
  /// Whether `destination` names `source` in the same directory spelled with different case, and
  /// the directory holds no entry spelled exactly as `destination`.
 -#[cfg(not(target_arch = "wasm32"))]
@@ -1531,9 +2068,9 @@ index ef1b2b67f..f907378f3 100644
  fn only_case_differs(source: &std::path::Path, destination: &std::path::Path) -> bool {
      let (Some(dir), Some(from), Some(to)) = (source.parent(), source.file_name(), destination.file_name()) else {
          return false;
-@@ -969,24 +969,24 @@ fn only_case_differs(source: &std::path::Path, destination: &std::path::Path) ->
+@@ -1004,24 +1019,24 @@ pub(crate) fn remove_app_file(path: &std::path::Path) -> Result<(), String> {
  }
- 
+
  /// Write `bytes` to the file at `path`, inside the automation write root when there is one.
 -#[cfg(not(target_arch = "wasm32"))]
 +#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
@@ -1542,65 +2079,65 @@ index ef1b2b67f..f907378f3 100644
      // Like a document save: the old file is replaced only once the new bytes are fully written.
      safe_save::write(std::path::Path::new(path), bytes).map_err(|e| format!("{path}: {e}"))
  }
- 
+
 -#[cfg(target_arch = "wasm32")]
 +#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
  pub fn write_file(path: &str, _bytes: &[u8]) -> Result<(), String> {
      Err(format!("{path}: files are saved through the browser on the web"))
  }
- 
+
 -#[cfg(target_arch = "wasm32")]
 +#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
  pub fn open_path_with(path: &std::path::Path, _password: Option<&str>) -> Result<(Document, bool), String> {
      Err(format!("{}: files are opened through the browser on the web", path.display()))
  }
- 
+
 -#[cfg(target_arch = "wasm32")]
 +#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
  pub fn open_path_in(path: &std::path::Path, password: Option<&str>, _region: &wordcraft_geom::Region) -> Result<(Document, bool), String> {
      open_path_with(path, password)
  }
-@@ -996,7 +996,7 @@ pub fn save_path(path: &std::path::Path, doc: &Document) -> Result<(), String> {
+@@ -1031,7 +1046,7 @@ pub fn save_path(path: &std::path::Path, doc: &Document) -> Result<(), String> {
  }
- 
+
  /// [`save_path`], encrypted with `password` as [`save_bytes_with`] does.
 -#[cfg(not(target_arch = "wasm32"))]
 +#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
  pub fn save_path_with(path: &std::path::Path, doc: &Document, password: Option<&str>, opts: &ExportOptions) -> Result<(), String> {
      save_path_checked(path, doc, password, opts, None).map(|_| ())
  }
-@@ -1017,13 +1017,13 @@ pub fn save_path_checked(
+@@ -1084,13 +1099,13 @@ fn save_generated_path(
  }
- 
+
  /// Saves a document to `path` with optional password and export options on web targets.
 -#[cfg(target_arch = "wasm32")]
 +#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
  pub fn save_path_with(path: &std::path::Path, _doc: &Document, _password: Option<&str>, _opts: &ExportOptions) -> Result<(), String> {
      Err(format!("{}: files are saved through the browser on the web", path.display()))
  }
- 
+
  /// Write `text` to `path` as it is (a Markdown file's own text), as safely as [`save_path_with`].
 -#[cfg(not(target_arch = "wasm32"))]
 +#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
  pub fn save_text_path(path: &std::path::Path, text: &str) -> Result<(), String> {
      save_text_path_checked(path, text, None).map(|_| ())
  }
-@@ -1037,17 +1037,45 @@ pub fn save_text_path_checked(path: &std::path::Path, text: &str, unchanged: Opt
+@@ -1104,17 +1119,45 @@ pub fn save_text_path_checked(path: &std::path::Path, text: &str, unchanged: Opt
  }
- 
+
  /// Write `text` to `path` as it is (a Markdown file's own text), as safely as [`save_path_with`].
 -#[cfg(target_arch = "wasm32")]
 +#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
  pub fn save_text_path(path: &std::path::Path, _text: &str) -> Result<(), String> {
      Err(format!("{}: files are saved through the browser on the web", path.display()))
  }
- 
+
 -#[cfg(target_arch = "wasm32")]
 +#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
  pub fn save_text_path_checked(path: &std::path::Path, _text: &str, _unchanged: Option<FileStamp>) -> Result<FileStamp, String> {
      Err(format!("{}: files are saved through the browser on the web", path.display()))
  }
- 
+
 -#[cfg(target_arch = "wasm32")]
 +/// A WASI engine writes into the host's private scratch directory, which nothing else changes
 +/// while it runs, so it writes the file whole and skips AutoSave's unchanged-on-disk check.
@@ -1635,13 +2172,13 @@ index ef1b2b67f..f907378f3 100644
      path: &std::path::Path,
      _doc: &Document,
 diff --git a/crates/engine/src/io/safe_save.rs b/crates/engine/src/io/safe_save.rs
-index 735ac211e..ba9a0cd4e 100644
+index 735ac211..ba9a0cd4 100644
 --- a/crates/engine/src/io/safe_save.rs
 +++ b/crates/engine/src/io/safe_save.rs
 @@ -11,6 +11,18 @@ use std::io::{self, Write};
  use std::path::{Path, PathBuf};
  use std::sync::atomic::{AtomicU64, Ordering};
- 
+
 +/// WASI instances have their own directory and no process ID.
 +fn process_tag() -> u32 {
 +    #[cfg(target_os = "wasi")]
@@ -1676,7 +2213,7 @@ index 735ac211e..ba9a0cd4e 100644
              Self(path)
          }
 diff --git a/crates/engine/src/session.rs b/crates/engine/src/session.rs
-index 1616e9fe2..99eced2af 100644
+index 9158e2c5..033fa0d8 100644
 --- a/crates/engine/src/session.rs
 +++ b/crates/engine/src/session.rs
 @@ -16,6 +16,7 @@ pub use documents::{DocInfo, DocState};
@@ -1687,7 +2224,7 @@ index 1616e9fe2..99eced2af 100644
  mod ime;
  mod layout;
  mod lifecycle;
-@@ -46,6 +47,8 @@ pub use view::{StylesPaneDock, ViewState};
+@@ -45,6 +46,8 @@ pub use view::{StylesPaneDock, ViewState};
  /// every command works on; the other open documents wait in [`DocState`] values and are swapped
  /// in when they become active (see [`Session::documents`]).
  pub struct Session {
@@ -1697,7 +2234,7 @@ index 1616e9fe2..99eced2af 100644
      pub sel: Selection,
      pub view: ViewState,
 diff --git a/crates/engine/src/session/documents.rs b/crates/engine/src/session/documents.rs
-index 68c608a53..298c15cc4 100644
+index 0c45f670..dc99409c 100644
 --- a/crates/engine/src/session/documents.rs
 +++ b/crates/engine/src/session/documents.rs
 @@ -258,6 +258,7 @@ impl Session {
@@ -1706,11 +2243,11 @@ index 68c608a53..298c15cc4 100644
              review_target: _,
 +            host_read_only: _,
              user_dict_path: _,
-             default_user_dict_path: _,
-             clipboard: _,
+             normal_store: _,
+             pending_template: _,
 diff --git a/crates/engine/src/session/host_access.rs b/crates/engine/src/session/host_access.rs
 new file mode 100644
-index 000000000..dcb7ffd8a
+index 00000000..dcb7ffd8
 --- /dev/null
 +++ b/crates/engine/src/session/host_access.rs
 @@ -0,0 +1,180 @@
@@ -1895,10 +2432,10 @@ index 000000000..dcb7ffd8a
 +    }
 +}
 diff --git a/crates/engine/src/session/layout.rs b/crates/engine/src/session/layout.rs
-index 96dde3660..b92f4043d 100644
+index d27ea1dd..d378e36c 100644
 --- a/crates/engine/src/session/layout.rs
 +++ b/crates/engine/src/session/layout.rs
-@@ -158,6 +158,9 @@ impl Session {
+@@ -169,6 +169,9 @@ impl Session {
      /// which is where the caret would be. The document, the selection, the undo history and Repeat
      /// are untouched. `None` when the command fails or isn't allowed here.
      pub fn preview_layout(&mut self, id: &str, params: &Value) -> Option<(Document, Selection, Arc<DocLayout>)> {
@@ -1909,7 +2446,7 @@ index 96dde3660..b92f4043d 100644
          // the copy's caret off it and may split its paragraph, so it is found again by its place.
          let typing = self.typing_word();
 diff --git a/crates/engine/src/session/lifecycle.rs b/crates/engine/src/session/lifecycle.rs
-index eb68c9c78..83be7f6e1 100644
+index 18a5e753..0fd2ec9c 100644
 --- a/crates/engine/src/session/lifecycle.rs
 +++ b/crates/engine/src/session/lifecycle.rs
 @@ -90,6 +90,7 @@ impl Session {
@@ -1921,7 +2458,7 @@ index eb68c9c78..83be7f6e1 100644
              sel,
              view,
 diff --git a/crates/engine/src/session/run.rs b/crates/engine/src/session/run.rs
-index 8c7dcd190..a64b0d665 100644
+index 590f9404..fde5b3a0 100644
 --- a/crates/engine/src/session/run.rs
 +++ b/crates/engine/src/session/run.rs
 @@ -75,6 +75,20 @@ impl Session {
@@ -1946,7 +2483,7 @@ index 8c7dcd190..a64b0d665 100644
              && let Some(mutates) = self.registry.get(id).map(|spec| spec.mutates)
          {
 diff --git a/crates/engine/src/session/snapshot.rs b/crates/engine/src/session/snapshot.rs
-index c56b1d6de..2985d5f0e 100644
+index 41a3cc9f..c5894753 100644
 --- a/crates/engine/src/session/snapshot.rs
 +++ b/crates/engine/src/session/snapshot.rs
 @@ -72,6 +72,8 @@ impl Session {
@@ -1958,7 +2495,7 @@ index c56b1d6de..2985d5f0e 100644
              doc,
              sel,
              view: _,
-@@ -278,6 +280,9 @@ impl Session {
+@@ -284,6 +286,9 @@ impl Session {
      /// Why command `id` can't run now, for greying it out: its own `enabled` check, then what
      /// Restrict Editing refuses outright. `None` when it can run (or doesn't exist).
      pub fn why_disabled(&self, id: &str) -> Option<&'static str> {
@@ -1969,10 +2506,10 @@ index c56b1d6de..2985d5f0e 100644
          (spec.enabled)(self)
              .or_else(|| crate::cmd::md_source::refusal(self, id, spec.mutates))
 diff --git a/crates/engine/src/tests.rs b/crates/engine/src/tests.rs
-index 4fabf14ab..7f7c71f0e 100644
+index 6b8dc6c4..19902866 100644
 --- a/crates/engine/src/tests.rs
 +++ b/crates/engine/src/tests.rs
-@@ -14,10 +14,12 @@ use crate::{Session, cmd};
+@@ -14,11 +14,13 @@ use crate::{Session, cmd};
  mod bidi;
  mod documents;
  mod find_apostrophes;
@@ -1980,14 +2517,15 @@ index 4fabf14ab..7f7c71f0e 100644
  mod fit_one_page;
  mod font_sizes;
  mod fonts;
+ mod format_painter;
  mod home_borders_cells;
 +mod host_readonly;
  mod ime_noop;
- mod page_number_formats_in_lists;
- mod para_tools;
+ mod linked_styles;
+ mod normal_template;
 diff --git a/crates/engine/src/tests/file_import.rs b/crates/engine/src/tests/file_import.rs
 new file mode 100644
-index 000000000..120249a72
+index 00000000..120249a7
 --- /dev/null
 +++ b/crates/engine/src/tests/file_import.rs
 @@ -0,0 +1,58 @@
@@ -2051,7 +2589,7 @@ index 000000000..120249a72
 +}
 diff --git a/crates/engine/src/tests/host_readonly.rs b/crates/engine/src/tests/host_readonly.rs
 new file mode 100644
-index 000000000..0cb20d1cc
+index 00000000..0cb20d1c
 --- /dev/null
 +++ b/crates/engine/src/tests/host_readonly.rs
 @@ -0,0 +1,133 @@
@@ -2189,7 +2727,7 @@ index 000000000..0cb20d1cc
 +    assert_eq!(native(&s), before);
 +}
 diff --git a/crates/fonts/build.rs b/crates/fonts/build.rs
-index 8efb2ce3c..1a948267d 100644
+index 8efb2ce3..1a948267 100644
 --- a/crates/fonts/build.rs
 +++ b/crates/fonts/build.rs
 @@ -19,7 +19,7 @@ fn main() {
@@ -2203,7 +2741,7 @@ index 8efb2ce3c..1a948267d 100644
                          println!("cargo::error=CRAFT_FONTS_DIR={}: no {s} font in fonts/manifest.txt (craft-fonts too old?)", dir.display());
 @@ -44,11 +44,16 @@ fn main() {
  const REQUIRED_SCRIPTS: &[&str] = &["Jpan", "Hans"];
- 
+
  /// One `CraftFont { .. }` initialiser per manifest line, and the scripts the embedded fonts cover.
 +fn is_browser_target() -> bool {
 +    std::env::var("CARGO_CFG_TARGET_ARCH").is_ok_and(|arch| arch == "wasm32")
@@ -2220,48 +2758,60 @@ index 8efb2ce3c..1a948267d 100644
      let mut covered = Vec::new();
      for line in text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')) {
 diff --git a/crates/ui-egui/src/app/commands.rs b/crates/ui-egui/src/app/commands.rs
-index d9b65304f..01d75e6a1 100644
+index b882e80d..f34c2241 100644
 --- a/crates/ui-egui/src/app/commands.rs
 +++ b/crates/ui-egui/src/app/commands.rs
-@@ -39,6 +39,7 @@ impl WordApp {
+@@ -13,6 +13,9 @@ use crate::{colors, paste_picture};
+ /// The document's own save stamps: zoom, last-modified-by, created, modified and revision.
+ type SaveStamps = (Option<wordcraft_doc::Zoom>, String, String, String, u32);
+
++/// What a command that would open another document answers while the host owns the one shown.
++pub(crate) const HOST_OPENS_DOCUMENTS: &str = "Add this file to Crewship to open it. Your document was not changed.";
++
+ impl WordApp {
+     /// Runs a command from a pointer gesture without automatically scrolling to the caret.
+     /// Table and ruler gestures and picture or shape selection use this when the pointer
+@@ -39,6 +42,8 @@ impl WordApp {
      /// Close, Envelopes, Labels and Finish & Merge on a document with unsaved changes first ask
      /// Save / Don't Save / Cancel, and the command runs once that is answered (`ui.saveChanges`).
      pub fn run(&mut self, id: &str, params: Value) -> Result<Value, String> {
++        self.refuse_other_document(id, &params)?;
 +        self.check_host_access(id)?;
          if id == "file.close"
              && let Some(result) = self.raise_closing()
          {
-@@ -84,7 +85,7 @@ impl WordApp {
-         };
+@@ -89,7 +94,7 @@ impl WordApp {
+         let empty_comment = id == "review.newComment" && params.get("text").and_then(Value::as_str).is_none_or(|t| t.trim().is_empty());
          let applied = applied_font(id, &params);
          let previous = std::mem::replace(&mut self.user_origin, true);
 -        let r = if bitmap_if_empty { self.execute_command(id, params, true) } else { self.execute_user(id, params) };
 +        let r = if bitmap_if_empty { self.execute_command(id, params, true, false) } else { self.execute_user(id, params) };
          self.user_origin = previous;
-         // A save error already on the status line is the reason to see; the refusal shows otherwise.
-         if let (Some(e), true) = (refused, r.is_ok()) {
-@@ -154,7 +155,7 @@ impl WordApp {
+         if empty_comment
+             && let Ok(v) = &r
+@@ -198,7 +203,7 @@ impl WordApp {
      /// Run a command for a script or an agent (control channel, MCP bridge): never asks first.
      /// UI-level commands (`ui.*`) are handled here, the rest by the engine.
      pub fn execute(&mut self, id: &str, params: Value) -> Result<Value, String> {
 -        self.execute_command(id, params, false)
 +        self.execute_command(id, params, false, false)
      }
- 
+
      /// Resolving a comment saves the text typed in an open edit of its thread first and flushes
-@@ -193,7 +194,10 @@ impl WordApp {
+@@ -237,7 +242,11 @@ impl WordApp {
          }
      }
- 
+
 -    fn execute_command(&mut self, id: &str, params: Value, bitmap_if_empty: bool) -> Result<Value, String> {
 +    fn execute_command(&mut self, id: &str, params: Value, bitmap_if_empty: bool, host_import: bool) -> Result<Value, String> {
 +        if !host_import {
++            self.refuse_other_document(id, &params)?;
 +            self.check_host_access(id)?;
 +        }
          self.clear_command_targets(id);
          if let Some(error) = self.document_required_error(id) {
              return Err(error);
-@@ -231,12 +235,26 @@ impl WordApp {
+@@ -275,12 +284,26 @@ impl WordApp {
              }
              return r;
          }
@@ -2288,33 +2838,25 @@ index d9b65304f..01d75e6a1 100644
              // `copy` (File › Export, #6131) writes a copy: the document keeps its unsaved changes,
              // its name and its save stamps, as for a PDF.
              let as_copy = self.copy_save(id, &name, &params)?;
-@@ -326,7 +344,21 @@ impl WordApp {
-         let math_session = self.session.math.as_ref().map(|m| m.session);
+@@ -379,7 +402,13 @@ impl WordApp {
          let composing_before = !self.canvas.ime_preedit.is_empty();
          let old_path = self.session.path.clone();
+         let stroke_undo_keeps_view = id == "edit.undo" && self.session.stroke_undo_keeps_selection();
 -        let r = if self.ime_origin { self.session.run_ime(id, &params) } else { self.session.run(id, &params) };
-+        if self.services.host_document_fixed && id == "file.open" && !host_import && params.get("data").is_some() && self.document_unsaved() {
-+            return Err("Save the current document before importing another file.".into());
-+        }
-+        let command = if self.services.host_document_fixed && id == "file.open" && !host_import && params.get("data").is_some() {
-+            "file.import"
-+        } else {
-+            id
-+        };
 +        let r = if host_import {
 +            self.session.open_from_host(&params)
 +        } else if self.ime_origin {
-+            self.session.run_ime(command, &params)
++            self.session.run_ime(id, &params)
 +        } else {
-+            self.session.run(command, &params)
++            self.session.run(id, &params)
 +        };
          // Only the engine's no-content result can fall back. Protection and insertion failures
          // still report their own error, and the empty paste did not create an undo step.
          if bitmap_if_empty
-@@ -391,6 +423,110 @@ impl WordApp {
+@@ -444,6 +473,137 @@ impl WordApp {
          r
      }
- 
+
 +    pub(crate) fn host_command_visible(&self, id: &str) -> bool {
 +        if !self.services.host_document_fixed || id.is_empty() {
 +            return true;
@@ -2330,7 +2872,8 @@ index d9b65304f..01d75e6a1 100644
 +        !matches!(
 +            id,
 +            "file.new"
-+                | "file.import" // Binary-data API; the visible Open picker supplies its payload.
++                | "file.open"
++                | "file.import" // Replaces the document's contents: only the host decides what is in it.
 +                | "file.newFromTemplate"
 +                | "file.close"
 +                | "file.closeDocument"
@@ -2389,6 +2932,32 @@ index d9b65304f..01d75e6a1 100644
 +        self.session.host_command_allowed(id) || (self.session.host_read_only() && view_ui)
 +    }
 +
++    /// With a host-owned document, whether `id` would open or make another one, or put another
++    /// file's contents in its place. The host saves what the window holds as the next version of
++    /// its document, so only its own `open` ([`WordApp::open_host_document`]) brings one in.
++    pub(crate) fn opens_other_document(&self, id: &str, params: &Value) -> bool {
++        if !self.services.host_document_fixed {
++            return false;
++        }
++        match id {
++            "file.new" | "file.newFromTemplate" | "file.open" | "file.import" | "ui.openFileDialog" => true,
++            // The other purposes pick a picture, an object, recipients or a place to save.
++            "ui.fileBrowser" => matches!(params.get("purpose").and_then(Value::as_str), None | Some("document" | "open")),
++            _ => false,
++        }
++    }
++
++    /// Refuse a command that would bring in another document and say so on the status bar, which
++    /// the File page would hide. Nothing about the open document changes.
++    fn refuse_other_document(&mut self, id: &str, params: &Value) -> Result<(), String> {
++        if !self.opens_other_document(id, params) {
++            return Ok(());
++        }
++        self.ui.backstage = false;
++        self.status_long(HOST_OPENS_DOCUMENTS);
++        Err(HOST_OPENS_DOCUMENTS.into())
++    }
++
 +    fn check_host_access(&self, id: &str) -> Result<(), String> {
 +        if !self.host_command_routable(id) {
 +            return Err("this command is managed by the embedding host and is not available inside this document".into());
@@ -2423,7 +2992,7 @@ index d9b65304f..01d75e6a1 100644
      fn keep_web_font(&self, id: &str, params: &Value, result: &Value) {
          match id {
 diff --git a/crates/ui-egui/src/app/files.rs b/crates/ui-egui/src/app/files.rs
-index 0751d3e2b..7d9790fad 100644
+index 0751d3e2..7d9790fa 100644
 --- a/crates/ui-egui/src/app/files.rs
 +++ b/crates/ui-egui/src/app/files.rs
 @@ -369,6 +369,9 @@ impl WordApp {
@@ -2437,7 +3006,7 @@ index 0751d3e2b..7d9790fad 100644
          self.saves_in_flight.iter().any(|s| s.marked_saved && s.document == document)
      }
 diff --git a/crates/ui-egui/src/panes.rs b/crates/ui-egui/src/panes.rs
-index d259b4fff..949dd5a26 100644
+index d259b4ff..949dd5a2 100644
 --- a/crates/ui-egui/src/panes.rs
 +++ b/crates/ui-egui/src/panes.rs
 @@ -23,7 +23,7 @@ use comments::comments;
@@ -2450,13 +3019,13 @@ index d259b4fff..949dd5a26 100644
  use host::Content;
  #[cfg(test)]
 diff --git a/crates/ui-egui/src/panes/comments.rs b/crates/ui-egui/src/panes/comments.rs
-index 1b05ecd0d..ab4a3c381 100644
+index 70194638..9da3e008 100644
 --- a/crates/ui-egui/src/panes/comments.rs
 +++ b/crates/ui-egui/src/panes/comments.rs
-@@ -176,6 +176,19 @@ pub(crate) fn resolved_comment_draft(app: &WordApp) -> Option<u32> {
+@@ -180,6 +180,19 @@ pub(crate) fn resolved_comment_draft(app: &WordApp) -> Option<u32> {
      app.canvas.comment_draft_id.filter(|id| app.canvas.comments.editing.is_some() && app.session.doc.comments.get(id).is_some_and(|c| c.resolved))
  }
- 
+
 +pub(crate) fn native_draft_revision(app: &WordApp) -> u64 {
 +    use std::hash::{Hash, Hasher};
 +    let state = &app.canvas.comments;
@@ -2474,7 +3043,7 @@ index 1b05ecd0d..ab4a3c381 100644
  /// kept after the document refused it): closing the page would lose it.
  pub(crate) fn has_comment_drafts(app: &WordApp) -> bool {
 diff --git a/crates/ui-egui/src/services.rs b/crates/ui-egui/src/services.rs
-index ff3090a89..2b5bf817d 100644
+index ff3090a8..2b5bf817 100644
 --- a/crates/ui-egui/src/services.rs
 +++ b/crates/ui-egui/src/services.rs
 @@ -1,7 +1,15 @@
@@ -2493,3 +3062,355 @@ index ff3090a89..2b5bf817d 100644
      /// Printing: the print job layer over the host's jobs (desktop printers, the browser's print
      /// dialog on the web).
      pub print: Option<craft::print::spool::Spool>,
+diff --git a/crates/ui-egui/src/app/frame.rs b/crates/ui-egui/src/app/frame.rs
+index 0242d083..11929c1c 100644
+--- a/crates/ui-egui/src/app/frame.rs
++++ b/crates/ui-egui/src/app/frame.rs
+@@ -19,6 +19,11 @@ impl WordApp {
+     /// whatever handed it over (the command line, a macOS open event, a drop). Returns the message.
+     pub fn report_open_failure(&mut self, path: &str, error: &str) -> String {
+         log::warn!("{path}: {error}");
++        // Nothing is wrong with the file: the refusal says what to do instead.
++        if error == super::commands::HOST_OPENS_DOCUMENTS {
++            self.status_long(error);
++            return error.to_owned();
++        }
+         let dir = crate::chrome::interface_direction();
+         let msg = i18n::fmt(crate::tl!("Couldn't open {path}: {error}"), &[("path", &craft::i18n::path(path, dir)), ("error", error)]);
+         self.post_status(msg.clone(), STATUS_MS, Tone::Bad);
+diff --git a/crates/ui-egui/src/backstage.rs b/crates/ui-egui/src/backstage.rs
+index c7c491f4..24cf7886 100644
+--- a/crates/ui-egui/src/backstage.rs
++++ b/crates/ui-egui/src/backstage.rs
+@@ -172,6 +172,11 @@ pub(crate) fn show(ui: &mut Ui, cx: &mut BodyCx<'_>, app: &mut WordApp) {
+     if !has_document && !works_without_document(&app.ui.backstage_page) {
+         app.ui.backstage_page = "home".into();
+     }
++    // A host-owned document: nothing here opens or makes another one, so File starts at Info.
++    let host_document = app.services.host_document_fixed;
++    if host_document && opens_documents(&app.ui.backstage_page) {
++        app.ui.backstage_page = "info".into();
++    }
+     while let Some((command, _)) = cx.take_command::<BackstagePageCommand>() {
+         match command {
+             BackstagePageCommand::Back => {
+@@ -190,10 +195,10 @@ pub(crate) fn show(ui: &mut Ui, cx: &mut BodyCx<'_>, app: &mut WordApp) {
+     let page_band = (band - craft::ui::contract::pad_of(&craft::ui::runtime::env::Env::of(ui).tokens, Pad::Page)).max(0.0);
+     let choice = MenuChoice::default();
+     let current = app.ui.backstage_page.clone();
+-    let show_discord = app.ui.show_discord;
++    let show_discord = app.ui.show_discord && !host_document;
+     // The row starts at the reading start, so the side menu is at the right in a mirrored interface.
+     let _ = Row::new().fill().show(ui, |ui, _| {
+-        side_menu(ui, band, &current, has_document, show_discord, &choice);
++        side_menu(ui, band, &current, has_document, host_document, show_discord, &choice);
+         let print = current == "print";
+         // Stacked rows' spacing between a page's controls, as production's (Browse… over Browse in WordCraft…).
+         // The page stands on the window's background (production's `t.ribbon`, #f9f9f9 light), not the white panel,
+@@ -242,7 +247,7 @@ fn page_body(ui: &mut Ui, app: &mut WordApp, page: &str) {
+ /// The side menu: Back, one button per page (the page buttons are one inspected region, from which
+ /// the keytips take their rects), then About and the community link unless the user turned the
+ /// community button off, as the title bar's pill does.
+-fn side_menu(ui: &mut Ui, band: f32, current: &str, has_document: bool, show_discord: bool, choice: &MenuChoice) {
++fn side_menu(ui: &mut Ui, band: f32, current: &str, has_document: bool, host_document: bool, show_discord: bool, choice: &MenuChoice) {
+     // At least the side menu's width and as tall as the window, About at its foot (production's 200 pt full-height
+     // rail); its rows are the side menu place's (production's 38 pt rows of 14 pt names).
+     let _ = Stack::new()
+@@ -285,7 +290,7 @@ fn side_menu(ui: &mut Ui, band: f32, current: &str, has_document: bool, show_dis
+                     |overrides| {
+                         overrides.values.set(ControlPlace::SideMenu);
+                     },
+-                    |ui| page_rows(ui, current, has_document, choice),
++                    |ui| page_rows(ui, current, has_document, host_document, choice),
+                 );
+             });
+         });
+@@ -313,8 +318,11 @@ fn footer_links(ui: &mut Ui, show_discord: bool, choice: &MenuChoice) {
+ }
+
+ /// The side menu's page rows, one full-width button per page.
+-fn page_rows(ui: &mut Ui, current: &str, has_document: bool, choice: &MenuChoice) {
++fn page_rows(ui: &mut Ui, current: &str, has_document: bool, host_document: bool, choice: &MenuChoice) {
+     for (id, name, icon) in PAGES {
++        if host_document && opens_documents(id) {
++            continue;
++        }
+         // No document open (#1129): Info, Save, Save As, Print and Export are greyed out.
+         let on = has_document || works_without_document(id);
+         let row = Button::new(label(name))
+@@ -367,6 +375,11 @@ pub(crate) fn go_to_page(app: &mut WordApp, id: &str) {
+     }
+ }
+
++/// The Backstage pages that are there to open or make a document.
++fn opens_documents(page: &str) -> bool {
++    matches!(page, "home" | "new" | "open")
++}
++
+ /// The Backstage pages that work while no document is open (#1129).
+ fn works_without_document(page: &str) -> bool {
+     matches!(page, "home" | "new" | "open" | "options")
+diff --git a/crates/ui-egui/src/chrome.rs b/crates/ui-egui/src/chrome.rs
+index 262eb374..708b50e1 100644
+--- a/crates/ui-egui/src/chrome.rs
++++ b/crates/ui-egui/src/chrome.rs
+@@ -132,6 +132,9 @@ pub(super) const QAT_MENU: [&str; 10] =
+
+ /// Match the toolbar's enabled state for keyboard activation too.
+ pub(crate) fn qat_enabled(ctx: &egui::Context, app: &WordApp, id: &str) -> bool {
++    if app.opens_other_document(id, &serde_json::Value::Null) {
++        return false;
++    }
+     match id {
+         // In the Markdown Source pane Undo and Redo are the field's own typing history (S-L187), which the
+         // runtime resolves; the session's steps are not what they act on.
+diff --git a/crates/ui-egui/src/tests.rs b/crates/ui-egui/src/tests.rs
+index 28e9a01a..4659550e 100644
+--- a/crates/ui-egui/src/tests.rs
++++ b/crates/ui-egui/src/tests.rs
+@@ -2706,6 +2706,81 @@ fn host_saves_go_back_to_the_opened_file() {
+     assert!(got.iter().all(|(_, _, len)| *len > 0));
+ }
+
++/// A window whose document the private host owns and has opened, with writing allowed.
++fn owned_app() -> WordApp {
++    let mut a = app();
++    a.services.host_document_fixed = true;
++    let bytes = wordcraft_engine::io::save_bytes("contract.json", &wordcraft_doc::Document::from_text("Owned text")).unwrap();
++    a.open_host_document("contract.json", &bytes).unwrap();
++    a
++}
++
++/// In a page that owns the document the links to the community are left out; elsewhere they stay.
++#[test]
++fn a_host_owned_document_shows_no_community_links() {
++    use egui::accesskit::Role;
++    use egui_kittest::kittest::Queryable;
++    for (a, shown) in [(app(), true), (owned_app(), false)] {
++        let mut h = harness(a);
++        h.run_steps(2);
++        assert_eq!(h.query_by_role_and_label(Role::Button, "Discord").is_some(), shown, "the title bar");
++        h.state_mut().run("ui.backstage", json!({"value": true})).unwrap();
++        h.run_steps(2);
++        assert_eq!(h.query_by_role_and_label(Role::Button, "Discord community").is_some(), shown, "the File page");
++        assert!(h.query_by_role_and_label(Role::Button, "About").is_some(), "the File page is open");
++    }
++}
++
++/// Every way a person has of bringing in another document is refused with the same message, and
++/// the host's document keeps its identity, contents, revision and saved state.
++#[test]
++fn a_host_owned_document_is_never_replaced_by_another_file() {
++    use wordcraft_engine::cmd::insert::base64_encode;
++    let refusal = "Add this file to Crewship to open it. Your document was not changed.";
++    let mut a = owned_app();
++    let other = wordcraft_engine::io::save_bytes("other.docx", &wordcraft_doc::Document::from_text("Someone else's text")).unwrap();
++    let data = base64_encode(&other);
++    let (document, revision, dirty) = (a.session.document_id(), a.session.rev(), a.session.dirty);
++    for (id, params) in [
++        ("file.open", json!({})),
++        ("file.open", json!({"path": "other.docx"})),
++        ("file.open", json!({"path": "other.docx", "data": data})),
++        ("file.import", json!({"path": "other.docx", "data": data})),
++        ("file.new", json!({"template": "blank"})),
++        ("file.newFromTemplate", json!({"path": "other.dotx", "data": data})),
++        ("ui.openFileDialog", json!({})),
++        ("ui.fileBrowser", json!({"purpose": "open"})),
++    ] {
++        a.ui.backstage = true;
++        a.status = None;
++        assert_eq!(a.run(id, params.clone()).unwrap_err(), refusal, "{id}");
++        assert_eq!(status_text(&a), Some(refusal), "{id}");
++        assert!(!a.ui.backstage, "{id}: the File page would hide the message");
++        assert_eq!(a.execute(id, params).unwrap_err(), refusal, "{id}");
++    }
++    a.status = None;
++    a.open_dropped(&[dropped_bytes("other.docx", other)]);
++    assert_eq!(status_text(&a), Some(refusal), "a dropped document says the same");
++    assert_eq!((a.session.document_id(), a.session.rev(), a.session.dirty), (document, revision, dirty));
++    assert_eq!(a.session.documents().len(), 1);
++    assert_eq!(body_text(&a).trim(), "Owned text");
++}
++
++/// What goes into the host's document, and the host's next open, still work.
++#[test]
++fn a_host_owned_document_takes_pictures_and_the_hosts_next_open() {
++    let mut a = owned_app();
++    let picture =
++        "iVBORw0KGgoAAAANSUhEUgAAACAAAAAQCAYAAAB3AH1ZAAAAKElEQVR4nGMQibrznxJ8R0ODIsww6oBRB4w6YNQBow4YdcCoAwbaAQCfenQ9EOdSfAAAAABJRU5ErkJggg==";
++    a.run("insert.picture", json!({"data": picture})).unwrap();
++    assert!(a.session.dirty, "the picture is in the document");
++    let next = wordcraft_engine::io::save_bytes("contract.json", &wordcraft_doc::Document::from_text("The agent's version")).unwrap();
++    a.open_host_document("contract.json", &next).unwrap();
++    assert_eq!(body_text(&a).trim(), "The agent's version");
++    a.run("text.insert", json!({"text": "Edited "})).unwrap();
++    assert!(a.session.dirty);
++}
++
+ /// A Markdown file goes back as Markdown, which doesn't keep everything: the document stays
+ /// unsaved, as on the desktop.
+ #[test]
+diff --git a/crates/ui-egui/src/chrome/title_bar.rs b/crates/ui-egui/src/chrome/title_bar.rs
+index 34636adb..e082448a 100644
+--- a/crates/ui-egui/src/chrome/title_bar.rs
++++ b/crates/ui-egui/src/chrome/title_bar.rs
+@@ -276,7 +276,7 @@ const DISCORD_ICON: CustomVariant = CustomVariant::new::<IconButtonStyleKey>("wo
+ /// search shows its magnifier alone as well.
+ fn trailing(app: &mut WordApp, ui: &mut Ui, step: usize) -> Option<egui::Rect> {
+     let mut rects = vec![super::search::show(app, ui, step >= 2)];
+-    if app.ui.show_discord {
++    if app.ui.show_discord && app.host_command_visible("ui.discord") {
+         let tip = TooltipSpec::new(tl!("Join the ArtCraft community on Discord").to_string());
+         let clicked = if step >= 1 {
+             let out = IconButton::new(IconId::new("discordPill"))
+diff --git a/crates/ui-egui/src/credits.rs b/crates/ui-egui/src/credits.rs
+index a104ca92..1a7e0a1d 100644
+--- a/crates/ui-egui/src/credits.rs
++++ b/crates/ui-egui/src/credits.rs
+@@ -122,10 +122,15 @@ fn about_info_for(identity: crate::os_window::LaunchIdentity, commit: Option<&st
+ }
+
+ /// The About dialog opened on `tab`, with the Language data tab after Models (`AboutTab::App(0)`). The name
+-/// table of the dialogs opens it for `about`, `contributors`, `models` and `languageData`.
+-pub(crate) fn about(tab: AboutTab) -> HostedAbout {
++/// table of the dialogs opens it for `about`, `contributors`, `models` and `languageData`. `community`: with the
++/// link to the community, which a page that owns the document leaves out.
++pub(crate) fn about(tab: AboutTab, community: bool) -> HostedAbout {
++    let mut info = about_info();
++    if !community {
++        info.links.retain(|link| link.url != "https://discord.gg/artcraft");
++    }
+     // PLAN: assumed `HostedAbout::layout(self, AboutLayout) -> Self` (look-dialogs-b framework fix)
+-    HostedAbout::new(about_info(), credits()).app_tab(language_data_tab()).tab(tab).layout(AboutLayout::Listed)
++    HostedAbout::new(info, credits()).app_tab(language_data_tab()).tab(tab).layout(AboutLayout::Listed)
+ }
+
+ /// A Nightly window's About names its channel, keeps the full feed version and commit, invents
+diff --git a/crates/ui-egui/src/dialogs/host.rs b/crates/ui-egui/src/dialogs/host.rs
+index fb61ef4c..80e5b6ee 100644
+--- a/crates/ui-egui/src/dialogs/host.rs
++++ b/crates/ui-egui/src/dialogs/host.rs
+@@ -132,7 +132,7 @@ pub(crate) fn close_all(app: &mut WordApp, ctx: &Context) {
+ /// Opens the About dialog on `tab`. A second About while one is open opens nothing: the first keeps the input.
+ pub(crate) fn open_about(app: &mut WordApp, tab: AboutTab) -> Option<DialogId> {
+     // PLAN: assumed `credits::about(tab: AboutTab) -> HostedAbout` (chrome-w12)
+-    let about = crate::credits::about(tab);
++    let about = crate::credits::about(tab, app.host_command_visible("ui.discord"));
+     let id = app.dialog_host.open_unless_open(about).ok()?;
+     register(app, id, &[DialogHooks { prepare: None, settle: about_settle }]);
+     Some(id)
+diff --git a/crates/ui-egui/src/keytips.rs b/crates/ui-egui/src/keytips.rs
+index 932b3e28..2810900f 100644
+--- a/crates/ui-egui/src/keytips.rs
++++ b/crates/ui-egui/src/keytips.rs
+@@ -477,6 +477,10 @@ impl KeytipCache {
+     fn build_tab_controls(app: &WordApp, tab: &str) -> Vec<KeytipControl<'static>> {
+         let mut out: Vec<KeytipControl<'static>> = controls(tab)
+             .into_iter()
++            .filter(|control| {
++                let id: &str = &control.command.id;
++                id != "ui.discord" || app.host_command_visible(id)
++            })
+             .map(|control| {
+                 let letters = shortcut_letter(app, &control.command.id).and_then(ascii_upper_str);
+                 KeytipControl::new(control.command, control.tip, letters)
+diff --git a/crates/ui-egui/src/options.rs b/crates/ui-egui/src/options.rs
+index c10bfc4a..3e36f58f 100644
+--- a/crates/ui-egui/src/options.rs
++++ b/crates/ui-egui/src/options.rs
+@@ -356,7 +356,8 @@ impl PreferencesModel for OptionsModel<'_> {
+                         b("general.miniToolbar", tl!("Show the mini toolbar when text is selected"), app.ui.mini_toolbar),
+                         b("general.darkPage", tl!("Dark page (white text on black)"), app.session.view.dark_mode)
+                             .help(tl!("Show documents with their colours inverted, like View › Switch Modes. Saving, printing and PDFs are unchanged.")),
+-                        b("general.showCommunity", tl!("Show the community button in the title bar"), app.ui.show_discord),
++                        b("general.showCommunity", tl!("Show the community button in the title bar"), app.ui.show_discord)
++                            .visible(app.host_command_visible("ui.discord")),
+                         b(
+                             "general.fontDownloadNotice",
+                             tl!("Tell me when a document's missing fonts can be downloaded"),
+diff --git a/crates/ui-egui/src/ribbon/review.rs b/crates/ui-egui/src/ribbon/review.rs
+index 7402e251..e21d5048 100644
+--- a/crates/ui-egui/src/ribbon/review.rs
++++ b/crates/ui-egui/src/ribbon/review.rs
+@@ -227,7 +227,8 @@ pub(super) fn developer(row: &mut RibbonRow<'_>, app: &mut WordApp) {
+ }
+
+ /// The Help tab.
+-pub(super) fn help(row: &mut RibbonRow<'_>, _app: &mut WordApp) {
++pub(super) fn help(row: &mut RibbonRow<'_>, app: &mut WordApp) {
++    let community = app.host_command_visible("ui.discord");
+     row.group(RibbonGroup::new("help.help", tl!("Help").to_string(), crate::icons::spec("help")), |ui| {
+         Button::command(CommandRef::with_params("ui.dialog", json!({"name": "about"})))
+             .label(tl!("Help").to_string())
+@@ -239,11 +240,13 @@ pub(super) fn help(row: &mut RibbonRow<'_>, _app: &mut WordApp) {
+             .icon(IconId::new("update"))
+             .arrangement(Arrangement::Stacked)
+             .show(ui);
+-        Button::command(CommandRef::new("ui.discord"))
+-            .label(tl!("Community\nDiscord").to_string())
+-            .icon(IconId::new("discord"))
+-            .arrangement(Arrangement::Stacked)
+-            .show(ui);
++        if community {
++            Button::command(CommandRef::new("ui.discord"))
++                .label(tl!("Community\nDiscord").to_string())
++                .icon(IconId::new("discord"))
++                .arrangement(Arrangement::Stacked)
++                .show(ui);
++        }
+     });
+     row.group(RibbonGroup::new("help.agents", tl!("Agents").to_string(), IconId::new("macros").into()), |ui| {
+         Button::command(CommandRef::with_params("ui.dialog", json!({"name": "commands"})))
+diff --git a/crates/ui-egui/Cargo.toml b/crates/ui-egui/Cargo.toml
+index 3ba57f4a..c89a1cf8 100644
+--- a/crates/ui-egui/Cargo.toml
++++ b/crates/ui-egui/Cargo.toml
+@@ -77,7 +77,10 @@ craft-ui-test-kit = { workspace = true }
+ craft = { workspace = true, features = ["ui-testing"] }
+
+ [build-dependencies]
+-craft-fonts-build = { git = "https://github.com/storytold/craft-libs", rev = "21804e1e7e523b7d17d6ad6b80d401eee3e14320", features = ["subset"] }
++# Crewship: without `subset`. It compiles HarfBuzz with a C++ compiler and cuts the CJK interface face to the
++# translation catalogs; Crewship builds without CRAFT_I18N_DIR, so there is nothing to cut to and no such face is
++# embedded. To embed the translations, turn `subset` on again and build with a C++ compiler.
++craft-fonts-build = { git = "https://github.com/storytold/craft-libs", rev = "21804e1e7e523b7d17d6ad6b80d401eee3e14320" }
+ serde_json = { workspace = true }
+ toml = "1"
+
+diff --git a/crates/ui-egui/build.rs b/crates/ui-egui/build.rs
+index 01c61c2f..2f2697c7 100644
+--- a/crates/ui-egui/build.rs
++++ b/crates/ui-egui/build.rs
+@@ -30,24 +30,22 @@ fn main() {
+     if let Err(e) = std::fs::write(&out, generate(&json, &people)) {
+         println!("cargo::warning=writing {}: {e}", out.display());
+     }
+-    let (table, catalogs) = craft_i18n();
++    let (table, _) = craft_i18n();
+     let out = out.with_file_name("craft_i18n.rs");
+     if let Err(e) = std::fs::write(&out, table) {
+         println!("cargo::error=writing {}: {e}", out.display());
+     }
+-    embed_fonts(catalogs);
++    embed_fonts();
+ }
+
+-/// Write `craft_fonts.rs`: the craft-fonts faces (from `CRAFT_FONTS_DIR`) with the CJK interface faces
+-/// cut to the characters of the embedded catalogs. A web build has a size budget, so it embeds only
+-/// the Japanese interface face.
+-fn embed_fonts(catalogs: Vec<std::path::PathBuf>) {
++/// Write `craft_fonts.rs`: the craft-fonts faces (from `CRAFT_FONTS_DIR`). A web build embeds none: it has a size
++/// budget, and Crewship builds without the translation catalogs the Japanese interface face would be cut to
++/// (the `subset` feature, see Cargo.toml).
++fn embed_fonts() {
+     println!("cargo::rerun-if-changed=build.rs");
+     let wasm = craft_fonts_build::target_is_wasm();
+-    // The web build embeds only the cut Japanese interface face, which needs a craft-fonts checkout whose
+-    // manifest marks interface faces (`role` `ui`); with an older one it embeds none and falls back to the
+-    // Latin faces, so `CRAFT_FONTS_REQUIRED` binds the native build only.
+-    let embed = craft_fonts_build::Embed::new().subset_to(catalogs).filter(move |face| !wasm || face.has_script("Jpan"));
++    // Without this filter the web build would embed the whole CJK faces.
++    let embed = craft_fonts_build::Embed::new().filter(move |_| !wasm);
+     let embed = if wasm { embed.required(false) } else { embed };
+     let embedded = embed.write("craft_fonts.rs");
+     if let Err(e) = embedded {

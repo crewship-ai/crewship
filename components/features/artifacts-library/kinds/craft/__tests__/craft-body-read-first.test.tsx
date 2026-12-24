@@ -3,6 +3,9 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest"
 import type { LibraryItem } from "../../../library-items"
 
 const m = vi.hoisted(() => ({ availability: {} as unknown, view: null as { onVersion: (v?: string) => void; onUnavailable: () => void; revision?: string } | null }))
+// The parallel read and the surface over the opening have their own tests.
+vi.mock("@/components/features/pages/native-early-open", () => ({ startEarlyOpen: () => undefined }))
+vi.mock("@/hooks/use-content-preview", () => ({ useContentPreview: () => ({ state: "none" }) }))
 vi.mock("@/components/features/pages/file-craft-editor-host", () => ({ FileCraftEditorHost: () => <div data-testid="file-editor" /> }))
 vi.mock("@/components/features/pages/native-craft-editor-host", () => ({ NativeCraftEditorHost: () => null }))
 vi.mock("@/components/features/pages/file-needs-edit", () => ({ FileNeedsEdit: () => <div data-testid="needs-edit" /> }))

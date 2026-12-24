@@ -18,6 +18,7 @@ import (
 	"unicode"
 
 	"github.com/crewship-ai/crewship/internal/artifacts"
+	"github.com/crewship-ai/crewship/internal/artifacts/kindguide"
 	"github.com/crewship-ai/crewship/internal/auth"
 	"github.com/crewship-ai/crewship/internal/craftagent"
 	"github.com/crewship-ai/crewship/internal/craftapps"
@@ -69,6 +70,35 @@ type craftCreated struct {
 	URL     string `json:"url"`
 	// Existing: this request had already made the document.
 	Existing bool `json:"existing,omitempty"`
+	// Start saves the agent the calls that would look the same things up; it is
+	// left out when the engine is not ready.
+	Start *craftCreateStart `json:"start,omitempty"`
+}
+
+// craftCreateStart is craftagent.Start with the kind guide's short note.
+type craftCreateStart struct {
+	*craftagent.Start
+	Note string `json:"note,omitempty"`
+}
+
+// craftCreateStartWait bounds the reading for Start: the document is made
+// already, and its card must not wait for a slow engine.
+const craftCreateStartWait = 20 * time.Second
+
+// craftCreateStart reads the new document as the agent's own first calls
+// would, with the same checks and records. A failure only leaves it out.
+func (m *craftNativeAgentManager) craftCreateStart(r *http.Request, a *artifactRunAuthority, made *craftCreated) *craftCreateStart {
+	timed, cancel := context.WithTimeout(r.Context(), craftCreateStartWait)
+	defer cancel()
+	svc, bound, adapter, ctx, refusal := m.bindCraftAgent(r.WithContext(timed), a, made.PageID)
+	if refusal != nil {
+		return nil
+	}
+	start, err := svc.Start(ctx, adapter, bound)
+	if err != nil || start == nil {
+		return nil
+	}
+	return &craftCreateStart{Start: start, Note: kindguide.StartNote(made.App)}
 }
 
 // valuelessContext keeps a request's cancellation and none of its values.
@@ -235,6 +265,7 @@ func (m *craftNativeAgentManager) craftAgentCreate(w http.ResponseWriter, r *htt
 	if out.Existing {
 		status = http.StatusOK
 	}
+	out.Start = m.craftCreateStart(r, a, out)
 	writeJSON(w, status, out)
 }
 

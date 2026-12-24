@@ -4,6 +4,9 @@ import {ArtifactNativeEditor} from '../native-editor'
 
 // A file editor starts no agent task, so its Agent panel says where an agent can change the file.
 const m=vi.hoisted(()=>({fetch:vi.fn()}))
+// The parallel read and the surface over the opening have their own tests.
+vi.mock('@/components/features/pages/native-early-open', () => ({ startEarlyOpen: () => undefined }))
+vi.mock('@/hooks/use-content-preview', () => ({ useContentPreview: () => ({ state: 'none' }) }))
 vi.mock('@/hooks/use-auth',()=>({useSessionSafe:()=>({status:'authenticated',data:{user:{id:'human'}}})}))
 vi.mock('@/lib/api-fetch',async original=>({...await original<typeof import('@/lib/api-fetch')>(),apiFetch:m.fetch}))
 vi.mock('@/lib/mooring/native-read-loss',()=>({verifyNativeReadLoss:()=>Promise.resolve(false)}))

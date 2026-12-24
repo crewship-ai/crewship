@@ -79,7 +79,7 @@ describe("reading the cells of an overlap (A2)", () => {
     const mine = new Map(rows.map(row => [cellKey(row), "mine" as const]))
     expect(conflictCommands(rows, mine)).toEqual([[
       { command: "cell.set", params: { cell: "'Data'!B2", input: "5" } },
-      { command: "edit.clearContents", params: { range: "'Data'!B3" } },
+      { command: "cell.set", params: { cell: "'Data'!B3", input: "" } },
       { command: "cell.set", params: { cell: "'Q''1'!B6", input: "x" } },
     ]])
     expect(conflictCommands(rows, new Map(rows.map(row => [cellKey(row), "agent" as const])))).toEqual([])
@@ -152,8 +152,8 @@ describe("a cell this page can't read is never taken as empty", () => {
     expect(rows.map(row => row.mine)).toEqual([{ text: "5", input: "5" }, null, null])
     expect(commands).toEqual([[
       { command: "cell.set", params: { cell: "'Data'!B2", input: "5" } },
-      { command: "edit.clearContents", params: { range: "'Data'!C2" } },
-      { command: "edit.clearContents", params: { range: "'Data'!D2" } },
+      { command: "cell.set", params: { cell: "'Data'!C2", input: "" } },
+      { command: "cell.set", params: { cell: "'Data'!D2", input: "" } },
     ]])
   })
 

@@ -68,6 +68,7 @@ const (
 	CraftSheetReasonEditsOff        = "edits_off"
 	CraftSheetReasonQuestion        = "question"
 	CraftSheetReasonNameDocument    = "name_document"
+	CraftSheetReasonProtected       = "protected"
 	craftSheetReasonUnavailableText = "Native Craft agents are not available."
 	craftSheetInvalidReadQuery      = "Use a plain A1 address for range or cell and pass the sheet name separately."
 )

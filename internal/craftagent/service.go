@@ -283,6 +283,7 @@ func callSHA(call Call) string {
 }
 
 func (s *Service) refused(ctx context.Context, b Binding, t Tool, call Call, r *Refusal) Outcome {
+	r = r.withSchema(t)
 	out := Outcome{Status: StatusRefused, App: b.Document.App, PageID: b.Document.PageID, Tool: call.Tool, BaseVersion: call.BaseVersion, RequestID: call.RequestID, Refusal: r}
 	if s.Auditor != nil && t.Name != "" {
 		_, _ = s.Auditor.Record(ctx, AuditRecord{At: s.now(), Binding: b, Tool: t.Name, Class: t.Class, Access: t.Access, RequestID: call.RequestID, BaseVersion: call.BaseVersion, Status: StatusRefused, Reason: r.Reason, ParamsSHA256: callSHA(call)})
@@ -390,16 +391,20 @@ func validRequestID(id string) bool {
 func ValidRequestID(id string) bool { return validRequestID(id) }
 
 func (s *Service) write(ctx context.Context, a Adapter, b Binding, t Tool, call Call) (out Outcome) {
+	// What is wrong with the call around the parameters is not in the schema.
+	bare := t
+	bare.InputSchema = nil
 	switch {
 	case !b.Write:
 		return s.refused(ctx, b, t, call, Refuse(ReasonConsent, nil))
 	case call.BaseVersion < 1 || !validRequestID(call.RequestID):
-		return s.refused(ctx, b, t, call, Refuse(ReasonInvalid, map[string]string{"need": "base_version and request_id"}))
+		return s.refused(ctx, b, bare, call, Refuse(ReasonInvalid, map[string]string{"need": "base_version and request_id"}))
 	}
 	copier, copies := copierOf(a)
+	b.Document.Untouched = false
 	copies = copies && s.Copies != nil
 	if call.CopyAs != "" && !copies {
-		return s.refused(ctx, b, t, call, Refuse(ReasonInvalid, map[string]string{"error": "copy_as works only in a presentation"}))
+		return s.refused(ctx, b, bare, call, Refuse(ReasonInvalid, map[string]string{"error": "copy_as works only in a presentation"}))
 	}
 	if committer, ok := a.(Committer); ok {
 		if t.Confirm {
@@ -411,6 +416,7 @@ func (s *Service) write(ctx context.Context, a Adapter, b Binding, t Tool, call 
 		if err != nil {
 			return s.refused(ctx, b, t, call, refusalOr(err, ReasonEngine))
 		}
+		out.Refusal = out.Refusal.withSchema(t)
 		return out
 	}
 	if s.Store == nil || s.Leases == nil || s.Ledger == nil {
@@ -445,6 +451,7 @@ func (s *Service) write(ctx context.Context, a Adapter, b Binding, t Tool, call 
 	if head != call.BaseVersion {
 		return s.refused(ctx, b, t, call, Refuse(ReasonVersionMoved, map[string]int64{"head": head}))
 	}
+	b.Document.Untouched = b.Source == SourceCreated && head == 1
 	if b.ConsentVersion > 0 && head > b.ConsentVersion {
 		moved, err := s.Store.HumanChangedSince(ctx, b, b.ConsentVersion, head)
 		if err != nil {
@@ -510,7 +517,7 @@ func (s *Service) write(ctx context.Context, a Adapter, b Binding, t Tool, call 
 		}
 		return s.refused(ctx, b, t, call, r)
 	}
-	out = Outcome{Status: StatusSaved, App: b.Document.App, PageID: b.Document.PageID, Tool: t.Name, Version: saved.Version, BaseVersion: head, RequestID: call.RequestID, Changes: cand.Changes, Warnings: cand.Warnings, AuditID: saved.AuditID}
+	out = Outcome{Status: StatusSaved, App: b.Document.App, PageID: b.Document.PageID, Tool: t.Name, Version: saved.Version, BaseVersion: head, RequestID: call.RequestID, Changes: cand.Changes, Stored: cand.Stored, Warnings: cand.Warnings, AuditID: saved.AuditID}
 	ev := HandoffEvent{Type: HandoffEventType, App: b.Document.App, PageID: b.Document.PageID, Version: strconv.FormatInt(saved.Version, 10), BaseVersion: strconv.FormatInt(head, 10), ContentHash: saved.ContentHash, Mode: mode, Tool: t.Name, RequestID: call.RequestID, Changes: cand.Changes, AgentID: b.AgentID, RunID: b.RunID}
 	if mode == HandoffReplay {
 		ev.Commands = cand.Commands

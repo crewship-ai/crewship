@@ -206,6 +206,9 @@ export function routeCraftAgentStreamEvent(pageId: string, event: string, data: 
 export type CraftAgentLeaseAnswer = "release" | "ask" | "stale"
 export const AGENT_LEASE_HOLD_OFF_MS = 20_000
 
+/** Why the editor keeps the lease an agent waits for; the server only logs it. */
+export type CraftAgentLeaseKept = "unsaved" | "saving" | "keep_editing" | "save_first"
+
 export function decideCraftAgentLeaseWanted(request: CraftAgentLeaseWanted, editor: { generation?: string; dirty: boolean; saving?: boolean; now?: number }): CraftAgentLeaseAnswer {
   const now = editor.now ?? Date.now()
   if (now >= request.until || (editor.generation !== undefined && editor.generation !== request.generation)) return "stale"

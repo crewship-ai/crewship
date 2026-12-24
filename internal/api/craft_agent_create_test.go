@@ -821,3 +821,38 @@ func TestCraftAgentCopyStopsWithTheOriginal(t *testing.T) {
 		}
 	}
 }
+
+// startWord offers the real tool names with schemas.
+type startWord struct{ craftCreateWord }
+
+func (startWord) EngineTools(context.Context, craftagent.Document) ([]craftagent.EngineTool, error) {
+	schema := json.RawMessage(`{"type":"object"}`)
+	return []craftagent.EngineTool{{Name: "document.inspect", InputSchema: schema}, {Name: "text.newParagraph", Description: "Insert a paragraph.", InputSchema: schema}}, nil
+}
+
+// A new document's answer holds what the first change needs: the first
+// craft_call goes straight from it. When the engine does not answer, the
+// document is made all the same.
+func TestCraftAgentCreateAnswersWithWhatTheFirstChangeNeeds(t *testing.T) {
+	r := newCraftCreateRig(t, nil)
+	reg := &craftagent.Registry{}
+	if err := reg.Register(startWord{}); err != nil {
+		t.Fatal(err)
+	}
+	r.m.config.CraftAgents = reg
+	made := r.create(t, "word", "Nabídka", "", "one")
+	if made.Start == nil || made.Start.Read != "read_document" || !strings.Contains(string(made.Start.Document), "word") || made.Start.Note == "" {
+		t.Fatalf("start: %+v", made.Start)
+	}
+	if _, ok := made.Start.Schemas["insert_paragraph"]; !ok || len(made.Start.Tools) != 2 {
+		t.Fatalf("tools %v schemas %v", made.Start.Tools, made.Start.Schemas)
+	}
+	if w := r.write(r.a.RunID, made.PageID, made.Version, "first"); w.Code != http.StatusOK {
+		t.Fatalf("the first change: %d %s", w.Code, w.Body)
+	}
+
+	r = newCraftCreateRig(t, nil) // its engines have no Sheet tools
+	if made = r.create(t, "sheet", "Náklady", "", "one"); made.Start != nil || made.Version != 1 {
+		t.Fatalf("a Sheet whose engine does not answer: %+v", made)
+	}
+}

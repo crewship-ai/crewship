@@ -161,8 +161,8 @@ describe("the editor of a Craft file application", () => {
     await waitFor(() => expect(statuses.at(-1)).toMatchObject({ dirty: false, holderIsMe: false, editing: false }))
     // The saved version goes to a fresh editor, never as a second open into the app that holds the given-up
     // changes (CAD would add a second drawing beside them).
-    const second = await waitFor(() => { const f = document.querySelector<HTMLElement & { contentWindow: unknown }>("[data-frame]"); expect(f).not.toBe(first); return f! })
-    expect(document.querySelectorAll("[data-frame]")).toHaveLength(1)
+    const second = await waitFor(() => { const f = document.querySelector<HTMLElement & { contentWindow: unknown }>("[data-frame]:last-child"); expect(f).not.toBe(first); return f! })
+    expect(first?.isConnected).toBe(true) // in view until the fresh one has the document
     expect(opens()).toBe(before)
     act(() => windowMessage!({ source: second.contentWindow, origin: "null", data: { type: "cadcraft:hello" } }))
     send({ type: "ready" })
@@ -251,8 +251,8 @@ describe("an agent's version in the editor of a Craft file application", () => {
     const before = opens().length
     agentVersion()
     act(() => publishAgentVersion({ pageId: "p", version: "2" }))
-    const second = await waitFor(() => { const f = document.querySelector<HTMLElement & { contentWindow: unknown }>("[data-frame]"); expect(f).not.toBe(first); return f! })
-    expect(document.querySelectorAll("[data-frame]")).toHaveLength(1)
+    const second = await waitFor(() => { const f = document.querySelector<HTMLElement & { contentWindow: unknown }>("[data-frame]:last-child"); expect(f).not.toBe(first); return f! })
+    expect(first?.isConnected).toBe(true) // in view until the fresh one has the document
     expect(opens()).toHaveLength(before)
     act(() => windowMessage!({ source: second.contentWindow, origin: "null", data: { type: "cadcraft:hello" } }))
     send({ type: "ready" })
@@ -273,7 +273,7 @@ describe("an agent's version in the editor of a Craft file application", () => {
     // The person saves (v2 on the server); the agent's v3 then goes to a fresh editor.
     m.client.read.mockResolvedValue({ version: "3", bytes: new Uint8Array([50]), fileFormat: "dxf", editorBundle: "a".repeat(64), editorURL: "/b/x/index.html", enginePin: "pin" })
     send({ type: "save", bytes: new Uint8Array([51]).buffer, id: "s" })
-    await waitFor(() => expect(document.querySelector("[data-frame]")).not.toBe(first))
+    await waitFor(() => expect(document.querySelector("[data-frame]:last-child")).not.toBe(first))
   })
 
   it("ignores a version it already shows", async () => {
@@ -305,6 +305,10 @@ describe("the document stream's agent events in a Craft file editor", () => {
     act(() => { routeCraftAgentStreamEvent("p", "agent_waiting_for_lease", waiting(Date.now() + 300)) })
     await waitFor(() => expect(screen.getByTestId("craft-agent-handover")).toHaveTextContent("Riley wants to edit"))
     expect(releases()).toHaveLength(0)
+    const told = () => m.client.leaseAction.mock.calls.filter(c => c[0] === "renew").map(c => c[1])
+    expect(told()).toEqual([{ generation: "5", agent_answer: "unsaved" }])
+    fireEvent.click(screen.getByRole("button", { name: "Keep editing" }))
+    expect(told()).toEqual([{ generation: "5", agent_answer: "unsaved" }, { generation: "5", agent_answer: "keep_editing" }])
     await waitFor(() => expect(screen.queryByTestId("craft-agent-handover")).toBeNull(), { timeout: 2000 })
     expect(releases()).toHaveLength(0)
   })
@@ -340,10 +344,13 @@ describe("the document stream's agent events in a Craft file editor", () => {
     await waitFor(() => expect(editor).toHaveAttribute("data-shown-version", "1"))
     m.client.read.mockResolvedValue({ version: "2", bytes: new Uint8Array([49]), fileFormat: "dxf", editorBundle: "a".repeat(64), editorURL: "/b/x/index.html", enginePin: "pin" })
     act(() => { routeCraftAgentStreamEvent("p", "agent_version", version("2")) })
-    const second = await waitFor(() => { const f = view.container.querySelector<HTMLElement & { contentWindow: unknown }>("[data-frame]"); expect(f).not.toBe(first); return f! })
+    const second = await waitFor(() => { const f = view.container.querySelector<HTMLElement & { contentWindow: unknown }>("[data-frame]:last-child"); expect(f).not.toBe(first); return f! })
     act(() => windowMessage!({ source: second.contentWindow, origin: "null", data: { type: "cadcraft:hello" } }))
     send({ type: "ready" })
+    expect(editor).toHaveAttribute("data-shown-version", "1")
+    send({ type: "opened", requestId: port.postMessage.mock.calls.map(c => c[0] as { type: string; requestId?: string }).findLast(x => x.type === "open")!.requestId })
     await waitFor(() => expect(editor).toHaveAttribute("data-shown-version", "2"))
+    expect(first.isConnected).toBe(false)
     const opened = port.postMessage.mock.calls.map(c => c[0] as { type: string; bytes?: ArrayBuffer }).filter(x => x.type === "open")
     expect(new Uint8Array(opened.at(-1)!.bytes!)).toEqual(new Uint8Array([49]))
     expect(screen.getByTestId("craft-agent-version-note")).toHaveTextContent("Showing the agent's version 2")
@@ -408,7 +415,7 @@ describe("changes typed during an automatic hand-over", () => {
     m.confirmTake.mockResolvedValue(true)
     m.client.leaseAction.mockImplementation(async (action: string) => action === "acquire" ? lease(true) : lease(false))
     fireEvent.click(screen.getByRole("button", { name: "Take over" }))
-    await waitFor(() => expect(frames()[0]).not.toBe(first))
+    await waitFor(() => expect([...frames()].at(-1)).not.toBe(first))
   })
 })
 

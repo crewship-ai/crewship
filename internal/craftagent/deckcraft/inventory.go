@@ -72,6 +72,9 @@ type inventory struct {
 	// matter when a writer numbers objects anew.
 	objects []map[int64]int
 	signed  bool
+	tables  [][]table        // of each slide, in its order
+	masters []string         // of each slide: the part of its master
+	themes  map[string]theme // by the master's part
 }
 
 // inspecting bounds how many presentations are read at once: a large one takes much memory for its size in
@@ -232,7 +235,8 @@ func inspect(ctx context.Context, raw []byte) (*inventory, error) {
 		return nil, err
 	}
 	// Masters with their layouts, and data other programs keep in the file.
-	names := map[string]string{}
+	names, masterOf := map[string]string{}, map[string]string{}
+	inv.themes = map[string]theme{}
 	for _, r := range sorted(rels) {
 		switch {
 		case r.External:
@@ -245,6 +249,16 @@ func inspect(ctx context.Context, raw []byte) (*inventory, error) {
 				return nil, err
 			}
 			for _, l := range sorted(under) {
+				if l.Kind == "theme" && !l.External {
+					t, err := p.theme(l.Target)
+					if err != nil && !errors.Is(err, errUnreadable) {
+						return nil, err
+					}
+					inv.themes[r.Target] = t
+				}
+				if l.Kind == "slideLayout" && !l.External {
+					masterOf[strings.ToLower(l.Target)] = r.Target
+				}
 				if l.Kind != "slideLayout" || l.External || seen[strings.ToLower(l.Target)] {
 					continue
 				}
@@ -280,7 +294,7 @@ func inspect(ctx context.Context, raw []byte) (*inventory, error) {
 	}
 	for _, s := range slides {
 		f := facts{}
-		p.links, p.objects = map[string]int{}, map[int64]int{}
+		p.links, p.objects, p.tables, p.layout = map[string]int{}, map[int64]int{}, nil, ""
 		if err := p.slide(f, s, names); err != nil {
 			return nil, err
 		}
@@ -292,6 +306,8 @@ func inspect(ctx context.Context, raw []byte) (*inventory, error) {
 		}
 		inv.slides, inv.links = append(inv.slides, f), append(inv.links, links)
 		inv.objects = append(inv.objects, p.objects)
+		inv.tables = append(inv.tables, p.tables)
+		inv.masters = append(inv.masters, masterOf[strings.ToLower(p.layout)])
 	}
 	return inv, nil
 }
@@ -365,6 +381,7 @@ func (p *pptx) slide(f facts, name string, layouts map[string]string) error {
 		}
 		switch r.Kind {
 		case "slideLayout":
+			p.layout = r.Target
 			err = p.add(f, kindLayout, layouts[strings.ToLower(r.Target)])
 		case "notesSlide":
 			err = p.part(f, r.Target, true, nil)
@@ -476,7 +493,10 @@ func (p *pptx) part(f facts, name string, notes bool, names map[string]string) e
 			}
 		}
 	}
-	type table struct{ rows, cells, merged int }
+	type grid struct {
+		rows, cells, merged int
+		texts               table
+	}
 	type effect struct {
 		preset, target string
 		depth          int
@@ -486,7 +506,7 @@ func (p *pptx) part(f facts, name string, notes bool, names map[string]string) e
 		inBody, inRun, inEquation bool
 		placeholder               string
 		skip, math, ext           int // depth of the element that began it, 0 for none
-		tables                    []table
+		tables                    []grid
 		objects                   int
 		effects                   []effect // open ones; one may stand in another
 	)
@@ -578,14 +598,18 @@ func (p *pptx) part(f facts, name string, notes bool, names map[string]string) e
 					text.WriteByte('\n')
 				}
 			case "tbl":
-				tables = append(tables, table{})
+				tables = append(tables, grid{})
 			case "tr", "tc":
 				if n := len(tables); n != 0 {
 					if local == "tr" {
 						tables[n-1].rows++
+						tables[n-1].texts = append(tables[n-1].texts, nil)
 						break
 					}
 					tables[n-1].cells++
+					if t := tables[n-1].texts; len(t) != 0 {
+						t[len(t)-1] = append(t[len(t)-1], "")
+					}
 					if attr(t, "gridSpan") != "" || attr(t, "rowSpan") != "" {
 						tables[n-1].merged++
 					}
@@ -625,6 +649,11 @@ func (p *pptx) part(f facts, name string, notes bool, names map[string]string) e
 				}
 			case "txBody":
 				inBody = false
+				if n := len(tables); n != 0 && !notes {
+					if t := tables[n-1].texts; len(t) != 0 && len(t[len(t)-1]) != 0 {
+						t[len(t)-1][len(t[len(t)-1])-1] = tidy(text.String())
+					}
+				}
 				if s := tidy(text.String()); s != "" && (!notes || placeholder == "body") {
 					return p.add(f, k, s)
 				}
@@ -632,6 +661,9 @@ func (p *pptx) part(f facts, name string, notes bool, names map[string]string) e
 				if n := len(tables); n != 0 {
 					b := tables[n-1]
 					tables = tables[:n-1]
+					if !notes {
+						p.tables = append(p.tables, b.texts)
+					}
 					return add(kindTable, strconv.Itoa(b.rows)+"/"+strconv.Itoa(b.cells)+"/"+strconv.Itoa(b.merged))
 				}
 			}

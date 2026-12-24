@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"slices"
 	"sync"
 	"time"
 )
@@ -13,10 +14,12 @@ import (
 // A Craft engine's one-time setup (writing its module, the cold wazero compile
 // into the server's compile cache) takes seconds on a quiet host and minutes on
 // a busy one. It starts right after a server start, an installation or the live
-// activation of a new version, one engine at a time, and readiness does not
-// wait for it. A request that needs an engine before its preparation finished
-// waits for that same preparation (never a second compile) for a short while,
-// and is otherwise told that the engine is still being prepared.
+// activation of a new version and readiness does not wait for it. Every
+// preparation goes through one queue and one runs at a time. A request that
+// needs an engine before its preparation finished moves it ahead of the engines
+// nobody waits for (one already running is left to finish), waits for that same
+// preparation (never a second compile) for a short while, and is otherwise told
+// that the engine is still being prepared.
 
 // PrepareBudget is how long one background preparation is expected to take at
 // most. Past it the preparation keeps running (a compile cannot be interrupted)
@@ -31,104 +34,130 @@ var ErrPreparing = errors.New("craft engine is still being prepared")
 var ErrNotCompiled = errors.New("engine module ready but not compiled ahead (no compile cache entry); each run compiles it")
 
 type preparation struct {
-	once    sync.Once
+	engine  Engine
 	done    chan struct{}
-	err     error
-	started time.Time
+	started bool
+	// wanted is set once a request waits for it.
+	wanted bool
 }
 
 type warmer struct {
 	mu    sync.Mutex
 	state map[Engine]*preparation
-	queue chan Engine
-	start sync.Once
+	// wanted and queue are the preparations not started yet: those a request
+	// waits for, and those nobody waits for. Each is in the order it was asked.
+	wanted, queue []*preparation
+	running       bool
 	// budget and logger are variables for tests.
 	budget time.Duration
 	logger func() *slog.Logger
 }
 
-var engines = &warmer{state: map[Engine]*preparation{}, queue: make(chan Engine, 64), budget: PrepareBudget, logger: slog.Default}
+var engines = &warmer{state: map[Engine]*preparation{}, budget: PrepareBudget, logger: slog.Default}
 
-func (w *warmer) prep(e Engine) *preparation {
+// add queues e's preparation unless it is known already, moves it ahead of the
+// background ones when a request waits for it, and starts the queue.
+func (w *warmer) add(e Engine, wanted bool) *preparation {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	p := w.state[e]
 	if p == nil {
-		p = &preparation{done: make(chan struct{})}
+		p = &preparation{engine: e, done: make(chan struct{}), wanted: wanted}
 		w.state[e] = p
+		if wanted {
+			w.wanted = append(w.wanted, p)
+		} else {
+			w.queue = append(w.queue, p)
+		}
+	} else if wanted && !p.started && !p.wanted {
+		p.wanted = true
+		w.queue = without(w.queue, p)
+		w.wanted = append(w.wanted, p)
+	}
+	if !w.running && len(w.wanted)+len(w.queue) > 0 {
+		w.running = true
+		go w.work()
 	}
 	return p
 }
 
-// run prepares e once; every caller shares the one preparation.
-func (w *warmer) run(e Engine, p *preparation, pr Preparer) {
-	p.once.Do(func() {
-		p.started = time.Now()
-		log, budget := w.logger(), w.budget
-		attrs := []any{"application", e.Application(), "runtime", e.Runtime(), "engine_sha256", short(e.SHA256())}
-		log.Info("Craft engine preparation started", attrs...)
-		finished := make(chan struct{})
-		go func() {
-			select {
-			case <-finished:
-			case <-time.After(budget):
-				log.Warn("Craft engine preparation is taking longer than expected", append(attrs, "budget", budget)...)
-			}
-		}()
-		p.err = pr.Prepare(context.Background())
-		close(finished)
-		took := time.Since(p.started).Round(time.Millisecond)
-		switch {
-		case errors.Is(p.err, ErrNotCompiled):
-			log.Warn("Craft engine prepared without a compiled module; each run compiles it", append(attrs, "duration", took)...)
-		case p.err != nil:
-			log.Warn("Craft engine preparation failed", append(attrs, "duration", took, "error", p.err)...)
-		default:
-			log.Info("Craft engine preparation finished", append(attrs, "duration", took)...)
+func without(list []*preparation, p *preparation) []*preparation {
+	return slices.DeleteFunc(list, func(q *preparation) bool { return q == p })
+}
+
+// work runs the queued preparations one after another until none is left.
+func (w *warmer) work() {
+	for {
+		w.mu.Lock()
+		from := &w.wanted
+		if len(*from) == 0 {
+			from = &w.queue
 		}
-		close(p.done)
-	})
+		if len(*from) == 0 {
+			w.running = false
+			w.mu.Unlock()
+			return
+		}
+		p := (*from)[0]
+		*from = slices.Delete(*from, 0, 1)
+		p.started = true
+		w.mu.Unlock()
+		w.run(p)
+	}
 }
 
-// Warm queues e's preparation in the background. Engines are prepared one at a
-// time in the order they were queued; an engine without setup is ignored.
-func Warm(e Engine) {
-	pr, ok := e.(Preparer)
-	if !ok {
-		return
-	}
-	engines.start.Do(func() {
-		go func() {
-			for next := range engines.queue {
-				engines.run(next, engines.prep(next), next.(Preparer))
-			}
-		}()
+func (w *warmer) run(p *preparation) {
+	defer close(p.done)
+	e, started := p.engine, time.Now()
+	log, budget := w.logger(), w.budget
+	attrs := []any{"application", e.Application(), "runtime", e.Runtime(), "engine_sha256", short(e.SHA256())}
+	log.Info("Craft engine preparation started", attrs...)
+	late := time.AfterFunc(budget, func() {
+		log.Warn("Craft engine preparation is taking longer than expected", append(slices.Clone(attrs), "budget", budget)...)
 	})
-	select {
-	case engines.queue <- e:
+	err := e.(Preparer).Prepare(context.Background())
+	late.Stop()
+	result := append(slices.Clone(attrs), "duration", time.Since(started).Round(time.Millisecond))
+	switch {
+	case errors.Is(err, ErrNotCompiled):
+		log.Warn("Craft engine prepared without a compiled module; each run compiles it", result...)
+	case err != nil:
+		log.Warn("Craft engine preparation failed", append(result, "error", err)...)
 	default:
-		// The queue is full: prepare this one on its own rather than drop it.
-		go engines.run(e, engines.prep(e), pr)
+		log.Info("Craft engine preparation finished", result...)
 	}
 }
 
-// WaitPrepared waits at most wait for e's preparation, starting it now when no
-// background preparation has (a person's request does not queue behind other
-// engines; the compile cache still compiles one module at a time). It never starts a second compile. ErrPreparing
-// means the preparation is still running; a failed preparation returns nil and
-// leaves its error to Run, which reports it as it always has.
+// Warm queues e's preparation in the background, behind the ones queued before
+// it; an engine without setup is ignored.
+func Warm(e Engine) {
+	if _, ok := e.(Preparer); ok {
+		engines.add(e, false)
+	}
+}
+
+// Hurry moves e's preparation ahead of those nobody waits for.
+func Hurry(e Engine) {
+	if _, ok := e.(Preparer); ok {
+		engines.add(e, true)
+	}
+}
+
+// WaitPrepared waits at most wait for e's preparation, queueing it when nothing
+// has. A request goes ahead of the engines nobody waits for; work marked with
+// Background keeps its place among them. It never starts a second compile.
+// ErrPreparing means the preparation has not finished; a failed preparation
+// returns nil and leaves its error to Run, which reports it as it always has.
 func WaitPrepared(ctx context.Context, e Engine, wait time.Duration) error {
-	pr, ok := e.(Preparer)
-	if !ok {
+	if _, ok := e.(Preparer); !ok {
 		return nil
 	}
-	p := engines.prep(e)
+	p := engines.add(e, !inBackground(ctx))
 	select {
 	case <-p.done:
 		return nil
 	default:
 	}
-	go engines.run(e, p, pr)
 	timer := time.NewTimer(wait)
 	defer timer.Stop()
 	select {
@@ -146,8 +175,14 @@ func Prepared(e Engine) bool {
 	if _, ok := e.(Preparer); !ok {
 		return true
 	}
+	engines.mu.Lock()
+	p := engines.state[e]
+	engines.mu.Unlock()
+	if p == nil {
+		return false
+	}
 	select {
-	case <-engines.prep(e).done:
+	case <-p.done:
 		return true
 	default:
 		return false
@@ -162,12 +197,22 @@ func short(sha string) string {
 }
 
 // Forget drops what the warmer knows about e: called when e no longer serves
-// (its router shut down), so a replaced engine is not kept alive by it.
+// (its router shut down), so a replaced engine is not kept alive by it. A
+// preparation not started yet is dropped, and nobody waits for it any longer.
 func Forget(e Engine) {
 	if e == nil {
 		return
 	}
 	engines.mu.Lock()
+	defer engines.mu.Unlock()
+	p := engines.state[e]
+	if p == nil {
+		return
+	}
 	delete(engines.state, e)
-	engines.mu.Unlock()
+	if !p.started {
+		p.started = true
+		engines.wanted, engines.queue = without(engines.wanted, p), without(engines.queue, p)
+		close(p.done)
+	}
 }

@@ -1,8 +1,9 @@
-import { renderHook } from "@testing-library/react"
+import { act, renderHook } from "@testing-library/react"
 import { expect, it, vi } from "vitest"
 import type { TurnPart } from "@/hooks/use-chat"
 import { subscribeAgentVersions } from "@/lib/mooring/native-agent-version"
-import { craftAgentVersionsOfTools, useCraftAgentVersions } from "../use-craft-agent-versions"
+import { CRAFT_AGENT_BETWEEN_MS, CRAFT_AGENT_LINGER_MS, useCraftAgentActivity, useCraftAgentLabel } from "@/lib/craft-agent-activity"
+import { craftAgentVersionsOfTools, useCraftAgentVersions, useRunningCraftCall } from "../use-craft-agent-versions"
 
 const editor = { type: "craft.agent_version", app: "wordcraft", page_id: "pg1", version: "3", base_version: "2", mode: "lease_handoff", tool: "rewrite_paragraph", changes: [], agent_id: "riley", run_id: "run" }
 const call = (name: string) => ({ kind: "tool", content: name, activity: { name } }) as unknown as TurnPart
@@ -26,4 +27,67 @@ it("refused, read or malformed results publish nothing", () => {
     { call: call("craft_call"), result: result({ status: "saved", editor: { ...editor, version: "x" } }) },
     { call: call("craft_call") },
   ])).toEqual([])
+})
+
+it("one label stays from the first step to the end of the turn; only its words change", () => {
+  vi.useFakeTimers()
+  try {
+    const step = (id: string, doc = "pg1", tool = "insert_paragraph", name = "mcp__crewship__craft_call") => ({ id, type: "tool_call", content: name, metadata: { tool_name: name, input: { doc, tool, params: {} } } }) as unknown as TurnPart
+    const text = { id: "t1", type: "text", content: "Next, the table." } as unknown as TurnPart
+    const saved = result({ status: "saved" })
+    type Props = { tools: { call: TurnPart; result?: TurnPart }[]; live: boolean; opening?: string }
+    const { result: shown, rerender } = renderHook(({ tools, live, opening }: Props) => {
+      useRunningCraftCall(tools, live, "Alex")
+      return useCraftAgentLabel("pg1", "wordcraft", opening)
+    }, { initialProps: { tools: [{ call: step("c1") }], live: true } as Props })
+    const first = { call: step("c1"), result: saved }
+    expect(shown.current).toBe("Alex is adding a paragraph…")
+    rerender({ tools: [first], live: true, opening: "Alex added a paragraph. Opening the new version…" })
+    expect(shown.current).toBe("Alex added a paragraph. Opening the new version…")
+    rerender({ tools: [first], live: true })
+    expect(shown.current).toBe("Alex is working on this document…")
+    rerender({ tools: [first, { call: text }], live: true })
+    act(() => { vi.advanceTimersByTime(10_000) })
+    expect(shown.current).toBe("Alex is working on this document…")
+    rerender({ tools: [first, { call: text }, { call: step("c2", "pg1", "insert_table") }], live: true })
+    expect(shown.current).toBe("Alex is adding a table…")
+    // The turn ends: nothing is claimed any more.
+    rerender({ tools: [first, { call: step("c2", "pg1", "insert_table"), result: saved }], live: false })
+    expect(shown.current).toBeUndefined()
+    // A step elsewhere ends it too, and so does a long silence.
+    rerender({ tools: [first], live: true })
+    expect(shown.current).toBe("Alex is working on this document…")
+    rerender({ tools: [first, { call: step("b1", "", "", "Bash") }], live: true })
+    expect(shown.current).toBeUndefined()
+    rerender({ tools: [first], live: true })
+    act(() => { vi.advanceTimersByTime(CRAFT_AGENT_BETWEEN_MS) })
+    expect(shown.current).toBeUndefined()
+    // Without the chat only versions are known: the last one is said until the next.
+    rerender({ tools: [], live: false, opening: "The agent added a table. Opening the new version…" })
+    rerender({ tools: [], live: false })
+    expect(shown.current).toBe("The agent added a table.")
+    act(() => { vi.advanceTimersByTime(CRAFT_AGENT_LINGER_MS) })
+    expect(shown.current).toBeUndefined()
+  } finally { vi.useRealTimers() }
+})
+
+it("a craft_call is said while it runs, in the document it names, and only from its tool", () => {
+  const step = (input: Record<string, unknown>, id = "c1") => ({ id, type: "tool_call", content: "mcp__crewship__craft_call", metadata: { tool_name: "mcp__crewship__craft_call", input } }) as unknown as TurnPart
+  const comment = { doc: "pg1", tool: "comment_add", params: { page: 3, text: "secret" } }
+  type Props = { tools: { call: TurnPart; result?: TurnPart }[]; live: boolean }
+  const { result: shown, rerender } = renderHook(({ tools, live }: Props) => {
+    useRunningCraftCall(tools, live, "Alex")
+    return [useCraftAgentActivity("pg1", "pdfcraft"), useCraftAgentActivity("pg2", "pdfcraft")]
+  }, { initialProps: { tools: [{ call: step(comment) }], live: true } as Props })
+  expect(shown.current).toEqual(["Alex is adding a comment on page 3…", undefined])
+  rerender({ tools: [{ call: step(comment), result: result({ status: "refused" }) }], live: true })
+  expect(shown.current[0]).toBeUndefined()
+  for (const input of [{ ...comment, doc: undefined }, { ...comment, copy_as: "Copy" }, { ...comment, tool: "toString" }, { ...comment, tool: "text_find" }]) {
+    rerender({ tools: [{ call: step(input, "c2") }], live: true })
+    expect(shown.current[0]).toBeUndefined()
+  }
+  rerender({ tools: [{ call: step(comment, "c3") }], live: true })
+  expect(shown.current[0]).toBeDefined()
+  rerender({ tools: [{ call: step(comment, "c3") }], live: false })
+  expect(shown.current[0]).toBeUndefined()
 })

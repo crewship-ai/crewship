@@ -14,8 +14,8 @@ change the selection or the build (-run, -skip, -shuffle, -list, -bench, -fuzz,
 -tags, -race, also as --x or -test.x) are refused.
 
 shuffle INDEX COUNT [go test args...] is the order-dependence lane. Every package
-runs whole in one partition, except internal/api: its tests are dealt to all
-COUNT partitions in small blocks of neighbouring names. The deal is drawn from
+runs whole in one partition, except internal/api and internal/database: their
+tests are dealt to all COUNT partitions in small blocks of neighbouring names. The deal is drawn from
 the workflow run id, so all jobs of a run agree on it, every test runs in
 exactly one of them, and any two blocks meet in one binary in one run out of
 COUNT. SHUFFLE_PARTITION_SEED repeats the deal of an earlier run.
@@ -39,8 +39,10 @@ DATABASE = PREFIX + "internal/database"
 DATABASE_SHARDS = (0, 4, 5)
 MAC_API_WORKERS = (0, 2)
 SHUFFLE_BLOCK = 16
+# Too long for one shuffle partition: directory and worker name -> package.
+SHUFFLE_SPLIT = {"api": API, "database": DATABASE}
 MIN_PACKAGES = 90
-# Packages the race costs file does not carry (they have dedicated race jobs).
+# Packages go-package-costs.json does not carry.
 EXTRA_COSTS = {API: 2300, PREFIX + "cmd/crewship": 880}
 # Flags that change which tests run, or build a binary unlike the -list one.
 SELECTION_FLAGS = ("-run", "-skip", "-shuffle", "-list", "-bench", "-fuzz", "-tags", "-race")
@@ -104,12 +106,12 @@ def shuffle_slices(names, count, seed):
     names = sorted(names)
     blocks = [names[i:i + SHUFFLE_BLOCK] for i in range(0, len(names), SHUFFLE_BLOCK)]
     if count < 1 or len(blocks) < count:
-        raise ValueError("internal/api has too few tests for the shuffle partitions")
+        raise ValueError("too few tests for the shuffle partitions")
     random.Random(f"shuffle-{seed}").shuffle(blocks)
     slices = [sorted(name for block in blocks[i::count] for name in block) for i in range(count)]
     dealt = [name for chunk in slices for name in chunk]
     if len(dealt) != len(set(dealt)) or sorted(dealt) != names:
-        raise ValueError("internal/api shuffle slices do not cover its tests exactly once")
+        raise ValueError("shuffle slices do not cover the tests exactly once")
     return slices
 
 
@@ -126,31 +128,37 @@ def run_shuffle(index, count, extra):
     baseline = json.loads((ROOT / "scripts/ci/go-platform-costs.json").read_text())
     packages = subprocess.run(["go", "list", "./..."], cwd=ROOT, text=True, stdout=subprocess.PIPE,
                               check=True).stdout.split()
-    if packages.count(API) != 1:
-        raise ValueError(f"go list must contain {API} exactly once")
-    groups, totals = partition([p for p in packages if p != API], count,
-                               baseline["platforms"]["shuffle"], baseline["default_seconds"])
-    listing = subprocess.run(["go", "test", "./internal/api", "-list", "."], cwd=ROOT, text=True,
-                             stdout=subprocess.PIPE, check=True).stdout
+    for package in SHUFFLE_SPLIT.values():
+        if packages.count(package) != 1:
+            raise ValueError(f"go list must contain {package} exactly once")
+    whole = [p for p in packages if p not in SHUFFLE_SPLIT.values()]
+    groups, totals = partition(whole, count, baseline["platforms"]["shuffle"], baseline["default_seconds"])
     race = _api_race_shard()
-    names, _ = race.partition(listing, 1)
-    selected = shuffle_slices(names, count, seed)[index]
+    selected, described = {}, []
+    for name, package in SHUFFLE_SPLIT.items():
+        listing = subprocess.run(["go", "test", "./" + package[len(PREFIX):], "-list", "."], cwd=ROOT, text=True,
+                                 stdout=subprocess.PIPE, check=True).stdout
+        names, _ = race.partition(listing, 1, package=package)
+        chosen = shuffle_slices(names, count, seed)[index]
+        selected[name] = (chosen, race.selection_pattern(chosen, names))
+        described.append(f"internal/{name} slice of {len(chosen)} of {len(names)} top-level tests "
+                         f"(inventory sha256 {race.fingerprint(names)})")
     results = Path(os.environ.get("CI_RESULTS_DIR", ROOT / ".ci-results")).resolve()
-    for name in ("packages", "api"):
+    for name in ("packages", *SHUFFLE_SPLIT):
         (results / name).mkdir(parents=True, exist_ok=True)
         for stale in ("go-test.jsonl", "timings.json"):
             (results / name / stale).unlink(missing_ok=True)
-    print(f"Go shuffle shard {index + 1}/{count}: {len(groups[index])} of {len(packages) - 1} packages "
-          f"(estimated weight {totals[index]:.0f}) + internal/api slice of {len(selected)} of {len(names)} "
-          f"top-level tests (inventory sha256 {race.fingerprint(names)}). Repeat this selection with "
+    print(f"Go shuffle shard {index + 1}/{count}: {len(groups[index])} of {len(whole)} packages "
+          f"(estimated weight {totals[index]:.0f}) + {' + '.join(described)}. Repeat this selection with "
           f"SHUFFLE_PARTITION_SEED={seed} and the printed -test.shuffle seeds.", flush=True)
     code = run_partitions(index, started, results, {
         "packages": [*groups[index], *extra],
-        "api": [API, *extra, "-run", race.selection_pattern(selected, names)],
+        **{name: [SHUFFLE_SPLIT[name], *extra, "-run", pattern] for name, (_, pattern) in selected.items()},
     })
     if code:
         return code
-    verify_slice(race, API, selected, results / "api")
+    for name, (chosen, _) in selected.items():
+        verify_slice(race, SHUFFLE_SPLIT[name], chosen, results / name)
     return 0
 
 
@@ -208,7 +216,7 @@ def run(index, count, extra, split_api=False):
             directory.mkdir(parents=True, exist_ok=True)
             for name in ("go-test.jsonl", "timings.json"):
                 (directory / name).unlink(missing_ok=True)
-    baseline = json.loads((ROOT / "scripts/ci/general-race-costs.json").read_text())
+    baseline = json.loads((ROOT / "scripts/ci/go-package-costs.json").read_text())
     costs = dict(baseline["packages"], **EXTRA_COSTS)
     listed = subprocess.run(["go", "list", "./..."], cwd=ROOT, text=True, stdout=subprocess.PIPE, check=True)
     packages = listed.stdout.split()

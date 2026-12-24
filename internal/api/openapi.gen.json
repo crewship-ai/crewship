@@ -4925,8 +4925,12 @@
           },
           "capabilities": {
             "additionalProperties": false,
-            "description": "What the agent profile supports and, by name, what it does not. Grants nothing.",
+            "description": "What the agent profile supports and, by name, what it does not. A native Craft kind takes supported from the craft_tools catalog and leaves unsupported empty. Grants nothing.",
             "properties": {
+              "describes": {
+                "description": "What the names are, such as the methods an App's scripts may call or the tools craft_tools may offer.",
+                "type": "string"
+              },
               "supported": {
                 "items": {
                   "type": "string"
@@ -4941,6 +4945,7 @@
               }
             },
             "required": [
+              "describes",
               "supported",
               "unsupported"
             ],
@@ -4959,7 +4964,11 @@
               "dashboard",
               "app",
               "word",
-              "sheet"
+              "sheet",
+              "cad",
+              "figcraft",
+              "pdf",
+              "presentation"
             ],
             "type": "string"
           },
@@ -5037,7 +5046,11 @@
               "dashboard",
               "app",
               "word",
-              "sheet"
+              "sheet",
+              "cad",
+              "figcraft",
+              "pdf",
+              "presentation"
             ],
             "type": "string"
           },
@@ -21457,6 +21470,15 @@
             ],
             "type": "string"
           },
+          "editor_state": {
+            "description": "Present while this server cannot open the document's editor: preparing while the server installs it, failed when an administrator has to finish the installation, off when an administrator turned the application off. The document itself is unchanged; ask again later. The cause is only in the instance administration.",
+            "enum": [
+              "preparing",
+              "failed",
+              "off"
+            ],
+            "type": "string"
+          },
           "enabled": {
             "type": "boolean"
           },
@@ -22452,6 +22474,32 @@
           "baseVersion",
           "editorRevision",
           "contentHash"
+        ],
+        "type": "object"
+      },
+      "NativeCraftRenewRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "agent_answer": {
+            "description": "Why this editor keeps the lease an agent waits for. Written to the server log; it changes nothing.",
+            "enum": [
+              "unsaved",
+              "saving",
+              "keep_editing",
+              "save_first"
+            ],
+            "type": "string"
+          },
+          "generation": {
+            "description": "Canonical decimal int64 in1..9223372036854775807. Never convert to a JavaScript number.",
+            "maxLength": 19,
+            "nullable": false,
+            "pattern": "^[1-9][0-9]{0,18}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "generation"
         ],
         "type": "object"
       },
@@ -175903,7 +175951,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/NativeCraftGenerationRequest"
+                "$ref": "#/components/schemas/NativeCraftRenewRequest"
               }
             }
           },

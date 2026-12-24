@@ -5,12 +5,10 @@ import (
 	"database/sql"
 	"io"
 	"net/http"
-	"slices"
 
 	"github.com/crewship-ai/crewship/internal/config"
 	"github.com/crewship-ai/crewship/internal/craftagent"
 	"github.com/crewship-ai/crewship/internal/craftapps"
-	"github.com/crewship-ai/crewship/internal/craftengine"
 	"github.com/crewship-ai/crewship/internal/craftsession"
 	"github.com/crewship-ai/crewship/internal/mooring"
 )
@@ -142,9 +140,10 @@ func (r *Router) registerCraftNativeRoutes() {
 		}
 		app := apps["wordcraft"]
 		d.retainedWord[app.documentPin()] = qualifiedNativeDocumentProfile{application: app, profile: profiles["wordcraft"]}
-		craftengine.Warm(profiles["wordcraft"].Engine)
 	}
+	d.warmEngines()
 	r.craftNativeDocuments = d
+	m.editorState = r.craftEditorState
 	m.agents = newCraftNativeAgentManager(m, d, r.craftNativeHTTPConfig)
 	_ = m.agents.start(r.webhookHandler)
 	m.agents.startConfirmationSweep(craftConfirmationSweep)
@@ -332,17 +331,6 @@ func (r *Router) qualifyStartupProfiles() (map[string]craftNativeApplication, ma
 			continue
 		}
 		applications[app], profiles[app] = a[app], q[app]
-	}
-	// Prepare every engine in the background, one at a time. Readiness does
-	// not wait: a request that needs an engine sooner waits briefly for the
-	// same preparation or is told it is being prepared.
-	order := make([]string, 0, len(profiles))
-	for app := range profiles {
-		order = append(order, app)
-	}
-	slices.Sort(order)
-	for _, app := range order {
-		craftengine.Warm(profiles[app].Engine)
 	}
 	return applications, profiles, nil
 }

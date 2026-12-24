@@ -18,6 +18,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/crewship-ai/crewship/internal/craftagent"
 	"gopkg.in/yaml.v3"
 )
 
@@ -33,9 +34,10 @@ var files embed.FS
 
 // order is the served order as the UI lists it: the Artifact family, with
 // Library (a Design whose content is a design system) after Design, then the
-// native Craft kinds. Word and Sheet are single-editor files an agent cannot
-// create; their guides summarise the crewship-craft task tools (#5597).
-var order = []string{"docs", "slides", "design", "library", "dashboard", "app", "word", "sheet"}
+// native Craft kinds under the names craft_create takes. Their guides hold what
+// is particular to one application, so the crewship-craft playbook in every
+// prompt stays short; Word and Sheet also summarise the task tools (#5597).
+var order = []string{"docs", "slides", "design", "library", "dashboard", "app", "word", "sheet", "cad", "figcraft", "pdf", "presentation"}
 
 // aliases maps storage and UI words agents meet to a guide kind.
 var aliases = map[string]string{
@@ -44,6 +46,7 @@ var aliases = map[string]string{
 	"design-system": "library", "design_system": "library",
 	"project": "app", "application": "app",
 	"wordcraft": "word", "gridcraft": "sheet",
+	"cadcraft": "cad", "pdfcraft": "pdf", "deckcraft": "presentation",
 }
 
 // Guide is one kind's served guide.
@@ -64,7 +67,14 @@ type Guide struct {
 // Capabilities declares what the agent profile of a kind supports and, by
 // name, what it does not, so a client hides an unsupported feature instead
 // of imitating it. The declaration grants nothing.
+//
+// A native Craft kind declares no list of its own: Supported is the policy
+// craft_tools cuts its catalog from, and Unsupported stays empty, because only
+// craft_tools knows what one document in one run lacks.
 type Capabilities struct {
+	// Describes says what the names below are: an App's are the methods its
+	// scripts may call, not the agent's tools.
+	Describes   string   `json:"describes" yaml:"describes"`
 	Supported   []string `json:"supported" yaml:"supported"`
 	Unsupported []string `json:"unsupported" yaml:"unsupported"`
 }
@@ -72,18 +82,54 @@ type Capabilities struct {
 // AgentModes is the closed mode vocabulary, in increasing authority.
 var AgentModes = []string{"ask", "comment", "propose", "edit"}
 
+// craftDescribes is Capabilities.Describes of every native Craft kind.
+const craftDescribes = "the tools craft_tools may offer for this document; craft_tools itself decides what this run has, so search it before you say that something is not possible"
+
 type frontMatter struct {
 	Kind         string       `yaml:"kind"`
 	Title        string       `yaml:"title"`
 	Version      string       `yaml:"version"`
 	Modes        []string     `yaml:"modes"`
 	Capabilities Capabilities `yaml:"capabilities"`
+	// Application is the Craft application of a native Craft kind.
+	Application string `yaml:"application"`
+	// TaskCommands are the commands of the older task tools (craft_read,
+	// craft_apply) as role.command; they are not the document's capabilities.
+	TaskCommands []string `yaml:"task_commands"`
+	// StartNote is the one thing to know before filling a new document.
+	StartNote string `yaml:"start_note"`
+}
+
+// startNotes holds each application's StartNote.
+var startNotes = map[string]string{}
+
+// StartNote is the short note craft_create gives with a new document of a
+// Craft application, so that the agent can fill it without the whole guide.
+func StartNote(application string) string { return startNotes[application] }
+
+// taskCommands holds each kind's TaskCommands.
+var taskCommands = map[string][]string{}
+
+// TaskCommands names the commands a kind's guide documents for the older task
+// tools, such as "apply.textInsert". Empty for every other kind.
+func TaskCommands(kind string) []string { return append([]string(nil), taskCommands[kind]...) }
+
+// craftCapabilities reads what an application may offer an agent from the
+// policy craft_tools uses, so the two cannot differ.
+func craftCapabilities(application string) Capabilities {
+	policy := craftagent.MustPolicy(application)
+	supported := append([]string{"craft_create"}, policy.Allowed(craftagent.AccessRead)...)
+	return Capabilities{Describes: craftDescribes, Supported: append(supported, policy.Allowed(craftagent.AccessWrite)...), Unsupported: []string{}}
 }
 
 var registry = mustLoad()
 
 func mustLoad() map[string]Guide {
 	rulesMeta, rules, err := parse("guides/rules.md")
+	if err != nil {
+		panic(err)
+	}
+	_, craft, err := parse("guides/craft.md")
 	if err != nil {
 		panic(err)
 	}
@@ -95,6 +141,14 @@ func mustLoad() map[string]Guide {
 		}
 		if meta.Kind != kind {
 			panic(fmt.Sprintf("kindguide: guides/%s.md declares kind %q", kind, meta.Kind))
+		}
+		if meta.Application != "" {
+			if len(meta.Capabilities.Supported)+len(meta.Capabilities.Unsupported) > 0 {
+				panic(fmt.Sprintf("kindguide: guides/%s.md lists capabilities by hand; they come from the craft_tools policy", kind))
+			}
+			meta.Capabilities = craftCapabilities(meta.Application)
+			body = strings.TrimRight(body, "\n") + "\n\n" + craft
+			taskCommands[kind], startNotes[meta.Application] = meta.TaskCommands, meta.StartNote
 		}
 		content := strings.TrimRight(body, "\n") + "\n\n" + rules
 		sum := sha256.Sum256([]byte(content))

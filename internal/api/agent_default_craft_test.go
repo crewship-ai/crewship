@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/crewship-ai/crewship/internal/artifacts/kindguide"
 	"github.com/crewship-ai/crewship/internal/skills"
 	"github.com/crewship-ai/crewship/internal/skills/bundled"
 )
@@ -57,7 +58,7 @@ func TestCreateAgent_DefaultCraftCanBeReplaced(t *testing.T) {
 	first, err := config.resolveInstalledSkills(req, agent.ID)
 	firstCraft := installedSkillBySlug(first, "crewship-craft")
 	if err != nil || len(first) != len(bundled.DefaultAgentSkills) || firstCraft == nil ||
-		!strings.Contains(firstCraft.Content, `version: "1.11.0"`) ||
+		!strings.Contains(firstCraft.Content, `version: "1.14.0"`) ||
 		!strings.Contains(firstCraft.Content, "read_range") || !strings.Contains(firstCraft.Content, "formulas: true") ||
 		!strings.Contains(firstCraft.Content, "formula_not_allowed") {
 		t.Fatalf("first-run skills: %v (%v)", first, err)
@@ -69,7 +70,17 @@ func TestCreateAgent_DefaultCraftCanBeReplaced(t *testing.T) {
 	if !strings.Contains(excel.Content, `version: "1.5.0"`) || !strings.Contains(excel.Content, "Live Sheet from Files") {
 		t.Fatal("first run lacks the current Excel guide for open workbooks")
 	}
-	for _, guide := range []string{firstCraft.Content, excel.Content} {
+	// What is particular to one application is in its kind guide, which the
+	// playbook sends the agent to.
+	guides := ""
+	for _, kind := range []string{"word", "sheet", "cad", "figcraft", "pdf", "presentation"} {
+		guide, err := kindguide.Lookup(kind)
+		if err != nil || !strings.Contains(firstCraft.Content, "`"+kind+"`") {
+			t.Fatalf("playbook does not send the agent to the %s guide (%v)", kind, err)
+		}
+		guides += guide.Content
+	}
+	for _, guide := range []string{firstCraft.Content + guides, excel.Content} {
 		for _, term := range []string{"Prefer MCP", "craft_tools", "crewship agent craft tools", "next_offset", "insert_chart", "set_column_width", "set_row_height"} {
 			if !strings.Contains(guide, term) {
 				t.Errorf("first-run guide missing %q", term)
@@ -77,7 +88,7 @@ func TestCreateAgent_DefaultCraftCanBeReplaced(t *testing.T) {
 		}
 	}
 	for _, term := range []string{"bookmark_list", "measure_info", "print_readiness", "comment_list", "redact_apply", "drawing.inspect", "command.batch", "read_document"} {
-		if !strings.Contains(firstCraft.Content, term) {
+		if !strings.Contains(guides, term) {
 			t.Errorf("missing Craft guidance for %q", term)
 		}
 	}

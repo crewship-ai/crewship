@@ -25,6 +25,8 @@ func craftNativeSchemaCatalog() (map[string]DomainSchema, map[string]any) {
 	sessionRequest["additionalProperties"] = false
 	generationRequest := obj(map[string]any{"generation": generation(false)}, "generation")
 	generationRequest["additionalProperties"] = false
+	renewRequest := obj(map[string]any{"generation": generation(false), "agent_answer": map[string]any{"type": "string", "enum": []string{"unsaved", "saving", "keep_editing", "save_first"}, "description": "Why this editor keeps the lease an agent waits for. Written to the server log; it changes nothing."}}, "generation")
+	renewRequest["additionalProperties"] = false
 	handoffRequest := obj(map[string]any{"generation": generation(false), "request_id": str()}, "generation", "request_id")
 	handoffRequest["additionalProperties"] = false
 	acquireRequest := obj(map[string]any{"purpose": map[string]any{"type": "string", "enum": []string{"restore"}, "description": "Acquire the lease of a Sheet that cannot be edited because it could not be calculated. Only a restore or an import goes through with it."}})
@@ -36,8 +38,9 @@ func craftNativeSchemaCatalog() (map[string]DomainSchema, map[string]any) {
 		"NativeCraftAcquireRequest":    acquireRequest,
 		"NativeCraftSessionRequest":    sessionRequest,
 		"NativeCraftGenerationRequest": generationRequest,
+		"NativeCraftRenewRequest":      renewRequest,
 		"NativeCraftHandoffRequest":    handoffRequest,
-		"NativeCraftAvailability":      obj(map[string]any{"enabled": boolean(), "can_edit": boolean(), "preview_enabled": boolean(), "agents_enabled": boolean(), "agents_refusal": map[string]any{"type": "string", "enum": []string{"chat_only"}, "description": "Present when agents are on but this document cannot be handed to one: a Sheet is changed by an agent only in a chat. agents_enabled is then false."}, "applications": map[string]any{"type": "object", "additionalProperties": map[string]any{"type": "string", "enum": []string{"open", "draining", "closed"}}}, "application": map[string]any{"type": "string", "enum": []string{"wordcraft", "gridcraft"}, "description": "This document's application, present when the caller may open it."}, "edit_refusal": map[string]any{"type": "string", "enum": []string{"app_draining", "app_disabled"}, "description": "Present when the caller has Edit but the instance administrator turned the application off or it is draining; can_edit is then false. The same reason lease acquire answers with."}}, "enabled", "can_edit", "preview_enabled", "agents_enabled"),
+		"NativeCraftAvailability":      obj(map[string]any{"enabled": boolean(), "can_edit": boolean(), "preview_enabled": boolean(), "agents_enabled": boolean(), "agents_refusal": map[string]any{"type": "string", "enum": []string{"chat_only"}, "description": "Present when agents are on but this document cannot be handed to one: a Sheet is changed by an agent only in a chat. agents_enabled is then false."}, "applications": map[string]any{"type": "object", "additionalProperties": map[string]any{"type": "string", "enum": []string{"open", "draining", "closed"}}}, "application": map[string]any{"type": "string", "enum": []string{"wordcraft", "gridcraft"}, "description": "This document's application, present when the caller may open it."}, "edit_refusal": map[string]any{"type": "string", "enum": []string{"app_draining", "app_disabled"}, "description": "Present when the caller has Edit but the instance administrator turned the application off or it is draining; can_edit is then false. The same reason lease acquire answers with."}, "editor_state": map[string]any{"type": "string", "enum": []string{"preparing", "failed", "off"}, "description": "Present while this server cannot open the document's editor: preparing while the server installs it, failed when an administrator has to finish the installation, off when an administrator turned the application off. The document itself is unchanged; ask again later. The cause is only in the instance administration."}}, "enabled", "can_edit", "preview_enabled", "agents_enabled"),
 		"NativeCraftSession":           obj(map[string]any{"session_token": map[string]any{"type": "string", "pattern": "^[a-f0-9]{64}$", "description": "Private mounted host admission bearer; never deliver to an iframe or local draft."}, "session_id": str(), "application_id": map[string]any{"type": "string", "enum": []string{"wordcraft", "gridcraft"}}, "page_id": str(), "realtime_sheet": boolean(), "can_write": boolean(), "generation": generation(false)}, "session_token", "session_id", "application_id", "page_id", "realtime_sheet", "can_write"),
 		"NativeCraftRenewal":           obj(map[string]any{"renewed": boolean()}, "renewed"),
 		"NativeCraftHandoffReceipt":    obj(map[string]any{"request_id": str(), "generation": generation(false)}, "request_id", "generation"),
@@ -184,7 +187,11 @@ func craftNativeSchemaCatalog() (map[string]DomainSchema, map[string]any) {
 		add("POST", suffix, "NativeCraftAcquireRequest", "NativeCraftLease", "200", true)
 	}
 	for _, suffix := range []string{"/lease/renew", "/lease/release"} {
-		add("POST", suffix, "NativeCraftGenerationRequest", "NativeCraftLease", "200", true)
+		request := "NativeCraftGenerationRequest"
+		if suffix == "/lease/renew" {
+			request = "NativeCraftRenewRequest"
+		}
+		add("POST", suffix, request, "NativeCraftLease", "200", true)
 	}
 	add("POST", "/lease/request-handoff", "NativeCraftEmptyRequest", "NativeCraftHandoffReceipt", "201", true)
 	add("POST", "/lease/handoff", "NativeCraftHandoffRequest", "NativeCraftLease", "200", true)

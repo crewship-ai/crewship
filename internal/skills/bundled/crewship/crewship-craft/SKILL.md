@@ -1,7 +1,7 @@
 ---
 name: crewship-craft
 display_name: Crewship Craft
-version: 1.11.0
+version: 1.14.0
 category: WRITING
 license: Apache-2.0
 runtime: INSTRUCTIONS
@@ -26,6 +26,9 @@ craft create <app> "<name>" --request-id <id>`.
 - Leave `source` out for an empty document and fill it with `craft_call`, or
   make the file in your own output folder and pass its path as `source`.
 - Use the `page_id` from the result as `doc` and its version as `base_version`.
+- `start` in the result has the document as it is now, all tool names and the
+  schemas that fill it. Make the first `craft_call` from it at once. Look up
+  only what it lacks. Without `start`, look things up as below.
 - Fill an empty document right away, in the same answer. Nobody has to approve
   your changes to it until the person edits it themselves.
 - The person gets a card that opens it. Say in one sentence what is in it.
@@ -38,6 +41,33 @@ craft create <app> "<name>" --request-id <id>`.
 - The person may turn your edits off. Then say so and stop.
 - A refusal says why: an application that is not installed or is turned off, or
   a run that may not create. Tell the person.
+
+## A whole file in one go
+
+When the person asks for a file, make all of it before you answer, not a first
+part with an offer to continue:
+
+1. List what they asked for: every sheet, page or slide, the formulas, the
+   formatting, the chart. Use numbers they gave you or a source you read. Mark
+   made-up numbers as samples, in the file too.
+2. Before the first change find a tool for every item in `start` or with `craft_tools`. The
+   catalog is the only list of what this document can do; a guide, your memory
+   or another application is not. What no tool here can make, you may make in a
+   file of your own and pass it as `source` when you create the document.
+3. Make it in as few calls as you can. Totals and results in a Sheet are
+   formulas, not typed numbers.
+4. Read the finished document once and compare it with your list: everything
+   is there, formulas give values and no errors. Correct what is wrong.
+5. Then answer. Say what the file holds, and name plainly what you could not
+   make. Never promise or offer something no tool in the catalog does.
+
+## How one application works: artifact_kind_guide
+
+Before the first change of a document that came without `start`, call
+`artifact_kind_guide` with its `kind`: `word`, `sheet`, `cad`, `figcraft`, `pdf` or `presentation`, the same
+name `craft_create` takes. It says how that application names things and what
+goes wrong. Read it once per application in a chat. When the tool is not
+offered, go on with `craft_tools` and the schemas it returns.
 
 ## Any Craft document: craft_documents, craft_tools, craft_call, craft_undo
 
@@ -74,9 +104,10 @@ own Craft application (GridCraft, WordCraft, CadCraft, FigCraft, PdfCraft, DeckC
    waits.
 4. On a refusal follow `refusal.hint`: `version_moved` means read again;
    `outcome_uncertain` means repeat the exact call with the same
-   `request_id`; `holder_human`, `refused_by_consent` and `not_savable` mean
+   `request_id`; `holder_human` means read again and try once more with a new
+   `request_id`. Refused again, or on `refused_by_consent` and `not_savable`,
    tell the person and stop.
-5. When these tools refuse, list no document or cannot do what was asked,
+5. When these tools still refuse, list no document or cannot do what was asked,
    tell the person what they said and stop. Never fall back to a copy of
    the file: do not fetch it with `crewship agent attachment save` or
    `read` to unpack, edit or rebuild it with `unzip`, `sed`, Python or any
@@ -93,111 +124,6 @@ Inside a run, the same operations are available through
 `crewship agent craft documents|tools|call|undo`. Use `tools --offset N`
 for another page and `tools --tool NAME` for the schema. The same permissions
 apply to both interfaces. Never switch interfaces to bypass a refusal.
-
-## Word document (WordCraft)
-
-For a Word document use `craft_call` with WordCraft's tools:
-`read_document` first (paragraph indexes, styles, and for a paragraph with
-mixed formatting its `runs`), then one change: `rewrite_paragraph`,
-`replace_text`, `insert_paragraph`, `set_paragraph_style`, `format_text`,
-`set_list` or `insert_table`. "The second paragraph" is the second body
-paragraph after the title or heading, as `read_document` numbers them.
-To rewrite a paragraph and keep its formatting, send `runs` with one new
-text per run, in order; `text` gives the whole paragraph the first run's
-formatting. Send `expect` with the paragraph's text as read. If the person
-is editing, the call waits for them to hand editing over or answers
-`holder_human`: tell the person and stop. A document whose original file had
-content the editor can't keep reads `writable: false`; say so and stop.
-
-## PDF (PdfCraft)
-
-Crewship binds the current PDF automatically. Omit the PDF engine's numeric
-document id from the parameters. Look up exact schemas before invoking
-`text_word_count`, `bookmark_list`, `accessibility_check`, `measure_info`,
-`pdfa_verify`, `print_readiness` or `doc_audit_redactions`. Explain any
-limitations of an automated check. Only offer tools in the current catalog.
-
-Check `doc_info` and `sign_list` before editing. Locate text with
-`text_find` and `text_extract`. Read `form_fields` before `form_fill`.
-For a sentence highlight read the full sentence with `text_extract`. Use
-`comment_add` with `type=highlight`, the page and the full exact sentence
-including punctuation in `find`. A keyword's quads cover only that match.
-For replies or edits use `comment_list` and the current page and index.
-IDs can repeat across replies. Refresh the list after each change.
-For page operations inspect page count and use the schema's one-based
-positions. Confirm the target before deleting pages or replacing text.
-`redact_mark` only marks content. `redact_apply` asks for confirmation unless only you have worked on the document.
-Explain that earlier versions may retain the original text. Never claim
-a marked file is sanitized or apply a person's digital signature.
-
-## Drawing (CadCraft)
-
-Inspect `drawing.inspect` and `units` before geometric changes. Locate
-objects with `texts` and `entities`, then check handles with `properties`.
-Convert the requested distance into drawing units. Use `move` on the
-verified handles only. Ask which object or direction if ambiguous.
-
-## Design file (FigCraft)
-
-For a FigCraft design: one `craft_tools` query of one word, "tlačítko" or "button",
-lists `node.find`, `node.set`, `text.set` and `command.batch`. Find with
-`node.find` by the text the person names (`{"text": "Odeslat"}`): each hit
-in `layers` says its type, text and whether it is inside an instance
-(`in_instance`) or a main component (`in_main_component`). "The button X"
-is the instance whose text is X: change that instance by its id
-(`node.set` for colour, size, stroke) and its own text layer (`text.set`
-on the hit that is `in_instance`), as overrides, in one `command.batch`.
-Never change the main component, or a layer inside it, unless the person
-asks for every button; then send `"mainComponent": true`. Layer ids are
-numbers. Omit `onError` or use `abort` for an atomic batch.
-`text.set` takes `id`, `node.set` takes `ids`.
-
-## Presentation (DeckCraft)
-
-Read `document.inspect` for the slides, their titles and layouts, then
-`slide.inspect` for the slide you change: `text.set` takes the object ids it
-lists. Slides count from 1. Put changes that belong together in one
-`command.batch`. After `slide.delete` say which slide you deleted, by number
-and title. `insert.picture` takes a picture from your output folder or
-`/crew/shared/`; `alt` says what it shows. It takes only PNG and JPEG, so
-convert a GIF, WebP or any other picture first.
-
-`not_kept` in `document.inspect` lists what no save would keep, such as an
-equation. Tell the person before you change anything: the original stays as it
-is and the change can only go to a copy without those parts. A digitally
-signed presentation is neither changed nor copied. Crewship compares
-what the slides hold, not how they look, so after changing a presentation made
-elsewhere ask the person to look it over.
-
-`lost_fidelity` means the save would lose something, such as an animation;
-nothing was saved. Send the same change again with `copy_as` (the original
-name and what is different) and a new `request_id`: the result is a new
-presentation with its own card, made from the last saved version, and the
-original stays as it was. Then say
-that you made a copy, and everything `losses` lists. If a copy was refused
-because the person had turned your edits off, use a new `request_id` once they
-allow them again; the old one repeats the refusal.
-
-## Live Sheet from Files
-
-For an open workbook check `craft_documents` and `craft_tools` first when
-offered. The CLI equivalents are `crewship agent craft documents` and
-`crewship agent craft tools --limit 50 --withheld`. Follow `next_offset`
-with `--offset N`. For an exact schema use `tools --tool NAME`. Use the
-offered name and schema with `craft_call` or `crewship agent craft call`.
-Keep the same document, read version and permissions throughout. Give each
-new write a fresh `request_id`. Reuse it only for an identical retry.
-
-For a new worksheet, check for `insert_sheet`. Invoke it only if explicitly
-requested and available. Verify the saved sheet name before the next write.
-A sheet that exists only in the editor may be unsaved. Avoid creating a duplicate.
-
-For a chart, inspect the source range including headers, then look up
-`insert_chart`. For dimensions look up `set_column_width` or
-`set_row_height`. Only invoke an operation returned for this workbook.
-If it is missing, report the limitation without changing source cells or
-creating a replacement workbook. The attached Sheet paths below apply
-only when the run offers those tools.
 
 ## Sheet attached in chat
 
@@ -284,5 +210,7 @@ unchanged until a person reviews it.
 - For Project, Dashboard or Slides artifacts, use the offered artifact tools
   and follow Crewship Artifacts if installed. For a Design canvas, follow
   Crewship Design. Keep changes within the authorized artifact and audience.
+- Numbers in an App or Dashboard are a snapshot. Asked for live ones, say so in
+  your first answer and offer a Page that a routine refreshes.
 - For a repeatable routine, use the offered routine draft tools and follow
   Routine Author if installed. Return the saved draft for human review.

@@ -429,30 +429,19 @@ def license_allowed(expression):
         return False
 
 
-WORD_JPEG_LICENSE = {
+JPEG_071_LICENSE = {
     'name': 'jpeg-encoder',
     'version': '0.7.1',
     'license': '(MIT OR Apache-2.0) AND IJG',
 }
-WORD_JPEG_LOCK_PIN = {
-    'name': WORD_JPEG_LICENSE['name'],
-    'version': WORD_JPEG_LICENSE['version'],
+JPEG_071_LOCK_PIN = {
+    'name': JPEG_071_LICENSE['name'],
+    'version': JPEG_071_LICENSE['version'],
     'source': 'registry+https://github.com/rust-lang/crates.io-index',
     'checksum': 'a0370574b86f7eca156b9f298392b5e69a23f8c86f3f865add60bbc2e79467a6',
 }
 
 
-CAD_JPEG_LICENSE = {
-    'name': 'jpeg-encoder',
-    'version': '0.6.1',
-    'license': '(MIT OR Apache-2.0) AND IJG',
-}
-CAD_JPEG_LOCK_PIN = {
-    'name': CAD_JPEG_LICENSE['name'],
-    'version': CAD_JPEG_LICENSE['version'],
-    'source': 'registry+https://github.com/rust-lang/crates.io-index',
-    'checksum': 'b454d911ac55068f53495488d8ccd0646eaa540c033a28ee15b07838afafb01f',
-}
 REGISTRY = 'registry+https://github.com/rust-lang/crates.io-index'
 
 
@@ -469,10 +458,10 @@ def _exception(application, name, version, license, checksum, folder, files):
 #    copyleft; the package carries the license and where its source is.
 #    Approved by the owner on 10 Dec 2026 for exactly these pinned versions.
 LICENSE_EXCEPTIONS = [
-    ('wordcraft', WORD_JPEG_LICENSE, WORD_JPEG_LOCK_PIN, 'jpeg-encoder-0.7.1',
+    ('wordcraft', JPEG_071_LICENSE, JPEG_071_LOCK_PIN, 'jpeg-encoder-0.7.1',
      ('ATTRIBUTION.md', 'LICENSE-IJG', 'LICENSE-MIT')),
-    ('cadcraft', CAD_JPEG_LICENSE, CAD_JPEG_LOCK_PIN, 'jpeg-encoder-0.6.1',
-     ('ATTRIBUTION.md', 'IJG-NOTICE.txt', 'SIMD-NOTICE.txt', 'LICENSE-MIT', 'LICENSE-APACHE', 'SOURCE.json')),
+    ('cadcraft', JPEG_071_LICENSE, JPEG_071_LOCK_PIN, 'jpeg-encoder-0.7.1',
+     ('ATTRIBUTION.md', 'LICENSE-IJG', 'LICENSE-MIT')),
     _exception('figcraft', 'jpeg-encoder', '0.7.1', '(MIT OR Apache-2.0) AND IJG',
                'a0370574b86f7eca156b9f298392b5e69a23f8c86f3f865add60bbc2e79467a6',
                'figcraft-jpeg-encoder-0.7.1', ('ATTRIBUTION.md', 'LICENSE-IJG', 'LICENSE-MIT')),
@@ -482,14 +471,6 @@ LICENSE_EXCEPTIONS = [
     _exception('figcraft', 'imbl-sized-chunks', '0.2.0', 'MPL-2.0+',
                '2a0813be332553f857953298749fa19549e8b61b80589757c29b4e2a804fa9c6',
                'imbl-sized-chunks-0.2.0', ('LICENCE.md', 'SOURCE.md')),
-]
-
-
-# The candidate has its own CadCraft and PdfCraft dependency pins. Do not
-# broaden the release exceptions when qualifying a replacement package.
-CANDIDATE_LICENSES = [
-    ('cadcraft', WORD_JPEG_LICENSE, WORD_JPEG_LOCK_PIN, 'jpeg-encoder-0.7.1',
-     ('ATTRIBUTION.md', 'LICENSE-IJG', 'LICENSE-MIT')),
     _exception('pdfcraft', 'jpeg-encoder', '0.6.1', '(MIT OR Apache-2.0) AND IJG',
                'b454d911ac55068f53495488d8ccd0646eaa540c033a28ee15b07838afafb01f', 'pdfcraft-jpeg-encoder-0.6.1',
                ('ATTRIBUTION.md', 'IJG-NOTICE.txt', 'SIMD-NOTICE.txt', 'LICENSE-MIT', 'LICENSE-APACHE', 'SOURCE.json')),
@@ -500,7 +481,12 @@ CANDIDATE_LICENSES = [
     _exception('pdfcraft', 'webpki-roots', '1.0.11', 'CDLA-Permissive-2.0',
                'f5f280bbb2b287bc8e7de7e3852945a0ff50d1bbcb5ed42b6c7a568c546df171',
                'pdfcraft-webpki-roots-1.0.11', ('LICENSE', 'SOURCE.md')),
-] + [entry for entry in LICENSE_EXCEPTIONS if entry[0] not in ('cadcraft', 'pdfcraft')]
+]
+
+
+# The candidate recipe equals the release now. A candidate crate that the release
+# does not carry gets its exception here, not in the list above.
+CANDIDATE_LICENSES = LICENSE_EXCEPTIONS
 
 
 # DeckCraft reads the sound of a presentation with Symphonia (MPL-2.0, unmodified,
@@ -716,7 +702,7 @@ def build_packages(rust_bin, keep, build_dir, out, recipe, directory):
                 or tomllib.loads((source / 'apps' / c['cli_package'] / 'Cargo.toml').read_text())['package']['version']
             # CadCraft's workspace metadata includes native TLS roots. Like
             # WordCraft, inventory both actual WASM builds and verify their roots.
-            artifacts = {} if app == 'wordcraft' or (directory == CANDIDATE and app == 'cadcraft') else None
+            artifacts = {} if app in ('wordcraft', 'cadcraft') else None
             engine = add_file(stage, f'{app}/engine.wasm', build_engine(c, source, fonts, cargo, component_env, target_dir, artifacts))
             editor_dir, editor_digest = build_editor(c, source, fonts, cargo, component_env, target_dir, bindgen, binaryen, temp,
                                                      rustc_version, config['tools']['wasm-bindgen']['version'], artifacts)

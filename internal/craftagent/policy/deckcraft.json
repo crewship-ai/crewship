@@ -13,6 +13,8 @@
     {"name": "slide.move", "access": "write", "class": "structure", "formats": ["pptx"]},
     {"name": "slide.delete", "access": "write", "class": "structure", "formats": ["pptx"]},
     {"name": "insert.picture", "access": "write", "class": "structure", "formats": ["pptx"], "note": "the picture is a file of the run, read by Crewship with the run's rights"},
+    {"name": "slides.insert", "access": "write", "class": "structure", "formats": ["pptx"], "note": "whole slides with text, notes and one table, chart or picture each; one version, all or nothing; put together by Crewship"},
+    {"name": "design.theme", "access": "write", "class": "structure", "formats": ["pptx"], "note": "one of the application's own themes, or colours of the present one"},
     {"name": "command.batch", "access": "write", "class": "structure", "formats": ["pptx"], "note": "steps limited to the write tools above; one version, all or nothing; put together by Crewship"}
   ]
 }

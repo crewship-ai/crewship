@@ -27,7 +27,7 @@ vi.mock("../workbook-editor-host", () => ({
 
 import { FileCraftEditorHost } from "../file-craft-editor-host"
 import { publishAgentVersion } from "@/lib/mooring/native-agent-version"
-import { routeCraftAgentStreamEvent } from "@/lib/mooring/craft-agent-tools"
+import { publishCraftAgentVersion, routeCraftAgentStreamEvent } from "@/lib/mooring/craft-agent-tools"
 
 const lease = (mine: boolean) => ({ can_edit: true, mine, can_write: mine, generation: mine ? "5" : null, holder: mine ? { display_name: "Me", kind: "human" } : null })
 let port: { onmessage: ((event: { data: unknown }) => void) | null; postMessage: ReturnType<typeof vi.fn>; start: () => void; close: () => void }
@@ -81,7 +81,7 @@ describe("an agent's version of an open FigCraft document", () => {
     await waitFor(() => expect(statuses.at(-1)).toMatchObject({ version: "2", savedVersion: "2", editing: false }))
     // The app opens each document it is given as another one, so the version goes to a fresh editor instance,
     // which asks for it with its own ready and gets exactly one open.
-    const second = await waitFor(() => { const f = document.querySelector<HTMLElement & { contentWindow: unknown }>("[data-frame]"); expect(f).not.toBe(first); return f! })
+    const second = await waitFor(() => { const f = document.querySelector<HTMLElement & { contentWindow: unknown }>("[data-frame]:last-child"); expect(f).not.toBe(first); return f! })
     expect(opens()).toHaveLength(1)
     act(() => windowMessage!({ source: second.contentWindow, origin: "null", data: { type: "figcraft:hello" } }))
     send({ type: "ready" })
@@ -91,6 +91,84 @@ describe("an agent's version of an open FigCraft document", () => {
     act(() => publishAgentVersion({ pageId: "p", version: "2" }))
     act(() => publishAgentVersion({ pageId: "other", version: "9" }))
     expect(m.client.read).toHaveBeenCalledTimes(2)
+  })
+
+  const v = (version: string, size = 1) => ({ version, bytes: new Uint8Array(size).fill(49), fileFormat: "figcraft", editorBundle: "a".repeat(64), editorURL: "/b/x/index.html", enginePin: "pin" })
+  const all = () => [...document.querySelectorAll<HTMLElement & { contentWindow: unknown }>("[data-frame]")]
+  const viewing = () => { m.client.lease = vi.fn(async () => lease(false)); return mounted(false) }
+
+  it("leaves the shown version in view, without input, until the app took the new one", async () => {
+    const { send } = await viewing()
+    const [first] = all()
+    m.client.read.mockResolvedValue(v("2"))
+    act(() => publishAgentVersion({ pageId: "p", version: "2" }))
+    await waitFor(() => expect(all()).toHaveLength(2))
+    const second = all()[1]
+    expect(first.style.opacity).toBe("")
+    expect(first.hasAttribute("inert")).toBe(true)
+    expect(second.style.opacity).toBe("0")
+    act(() => windowMessage!({ source: second.contentWindow, origin: "null", data: { type: "figcraft:hello" } }))
+    send({ type: "ready" })
+    send({ type: "opened", requestId: "another" })
+    await new Promise(resolve => setTimeout(resolve, 350))
+    expect(first.isConnected).toBe(true)
+    send({ type: "opened", requestId: opens().at(-1)!.requestId })
+    await waitFor(() => expect(all()).toEqual([second]))
+    expect(second.style.opacity).toBe("")
+    expect(second.hasAttribute("inert")).toBe(false)
+    expect(screen.getByTestId("craft-agent-version-note")).toHaveTextContent("Showing the agent's version 2")
+  })
+
+  it("takes both away when access ends while the new version opens", async () => {
+    m.client.events = vi.fn((_signal: unknown, on: (event: string) => void) => { end = () => on("session_retired"); return new Promise(() => {}) })
+    let end = () => {}
+    await viewing()
+    m.client.read.mockResolvedValue(v("2"))
+    act(() => publishAgentVersion({ pageId: "p", version: "2" }))
+    await waitFor(() => expect(all()).toHaveLength(2))
+    act(() => end())
+    expect(all()).toHaveLength(0)
+  })
+
+  it("says what the agent changed until that version is in view", async () => {
+    const { send } = await viewing()
+    m.client.read.mockResolvedValue(v("2"))
+    act(() => publishCraftAgentVersion({ type: "craft.agent_version", app: "figcraft", pageId: "p", version: "2", baseVersion: "1", mode: "lease_handoff", tool: "component.create", changes: [], agentId: "a", runId: "r" }))
+    await waitFor(() => expect(all()).toHaveLength(2))
+    expect(screen.getByTestId("agent-working")).toHaveTextContent("The agent created a component. Opening the new version…")
+    act(() => windowMessage!({ source: all()[1].contentWindow, origin: "null", data: { type: "figcraft:hello" } }))
+    send({ type: "ready" })
+    send({ type: "opened", requestId: opens().at(-1)!.requestId })
+    await waitFor(() => expect(all()).toHaveLength(1))
+    // Then what it did, for a moment: a series of steps does not make the label blink.
+    expect(screen.getByTestId("agent-working")).toHaveTextContent(/^The agent created a component\.$/)
+  })
+
+  it("opens versions saved right after another once, as the newest one", async () => {
+    await viewing()
+    m.client.read.mockResolvedValue(v("2"))
+    act(() => publishAgentVersion({ pageId: "p", version: "2" }))
+    await waitFor(() => expect(all()).toHaveLength(2))
+    const second = all()[1]
+    for (const next of ["3", "4", "5"]) { m.client.read.mockResolvedValue(v(next)); act(() => publishAgentVersion({ pageId: "p", version: next })) }
+    await new Promise(resolve => setTimeout(resolve, 100))
+    expect(m.client.read).toHaveBeenCalledTimes(2)
+    expect(all()[1]).toBe(second)
+    await waitFor(() => expect(m.client.read).toHaveBeenCalledTimes(3), { timeout: 4000 })
+    await waitFor(() => expect(screen.getByTestId("file-craft-editor")).toHaveAttribute("data-version", "5"))
+    await new Promise(resolve => setTimeout(resolve, 100))
+    expect(m.client.read).toHaveBeenCalledTimes(3)
+    expect(all()).toHaveLength(2)
+  })
+
+  it("closes a large file before its next version opens", async () => {
+    m.client.read.mockResolvedValue(v("1", 9 * 1024 * 1024))
+    await viewing()
+    const [first] = all()
+    m.client.read.mockResolvedValue(v("2"))
+    act(() => publishAgentVersion({ pageId: "p", version: "2" }))
+    await waitFor(() => expect(all()[0]).not.toBe(first))
+    expect(all()).toHaveLength(1)
   })
 
   it("never replaces the person's editor", async () => {
@@ -215,7 +293,7 @@ describe("the version history of a file document", () => {
     fireEvent.click(screen.getByRole("button", { name: "Restore as a new version" }))
     await waitFor(() => expect(statuses.at(-1)).toMatchObject({ version: "3", savedVersion: "3", editing: true, dirty: false }))
     expect(m.client.restore).toHaveBeenCalledWith({ workspaceId: "w", pageId: "p", applicationId: "figcraft", enginePin: "pin", sessionId: "s1", generation: "5", baseVersion: "2", targetVersion: "1" }, expect.anything())
-    expect(document.querySelector("[data-frame]")).not.toBe(first)
+    expect(document.querySelector("[data-frame]:last-child")).not.toBe(first)
     expect(saved).toHaveBeenCalledWith("3")
     expect(screen.getByTestId("craft-agent-version-note")).toHaveTextContent("Version 1 is restored as version 3.")
   })

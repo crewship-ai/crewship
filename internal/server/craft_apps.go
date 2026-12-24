@@ -166,10 +166,12 @@ func resolveCraftApps(cfg *config.Config, logger *slog.Logger) *craftApps {
 
 // The published WordCraft packages documents were written with, independently
 // of the new default. A Word document stays pinned to the engine that wrote it,
-// so every earlier release package keeps serving its documents.
+// so every earlier release package keeps serving its documents. A change of the
+// Word pin in tools/craft-components/catalog.txt adds the replaced one here.
 var previousWordPackagePins = []string{
 	"wordcraft=0.11.0+b0fb5cb571b6=50a30fdc4bb6ffc9c040cdeca2af4930a2cdbfecf0cbd18c5fdf7624bc7636e4",
 	"wordcraft=0.18.1+5796c665b9fe=a8d3fbb8646dcf4360cdbac46329f392cc1456fe917aea8cf5f188d33881b7ac",
+	"wordcraft=0.20.2+683cf4f8c89b=b350b87b1606dddd6f4247fa8ca826fee15efee478052a32873b876ab2451eee",
 }
 
 // retainedWordPackagePins are the earlier WordCraft packages this server keeps

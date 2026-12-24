@@ -60,6 +60,8 @@ type pptx struct {
 	links  map[string]int // of the slide being read: links to other slides, by the part's lower-case name
 	// objects of the slide being read: their places by id, from 1
 	objects map[int64]int
+	tables  []table // of the slide being read
+	layout  string  // its layout
 }
 
 func openPackage(ctx context.Context, raw []byte) (*pptx, error) {

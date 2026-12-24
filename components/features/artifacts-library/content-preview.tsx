@@ -65,7 +65,7 @@ function DocumentPicture({ picture, fallback }: { picture: PicturePreview; fallb
 }
 
 /** The first cells at one readable size; the frame cuts off what does not fit. */
-function SheetCorner({ sheet }: { sheet: SheetPreview }) {
+export function SheetCorner({ sheet }: { sheet: SheetPreview }) {
   return <div data-sheet-preview="" className="absolute inset-0 grid content-start overflow-hidden bg-card text-left">
     {sheet.rows.map((row, r) => <div key={r} className="flex">
       {row.map((cell, c) => <span key={c} className="h-[18px] w-[72px] shrink-0 truncate border-b border-r border-border px-1 text-micro leading-[18px] text-foreground">{cell}</span>)}

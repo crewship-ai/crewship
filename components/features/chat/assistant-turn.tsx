@@ -55,7 +55,7 @@ import {
 import { TurnActivity } from "./turn-activity"
 import { thinkingHeadline } from "@/lib/chat-thinking"
 import { cn } from "@/lib/utils"
-import { visibleAgentText } from "@/lib/chat-text"
+import { joinReplyText, visibleAgentText } from "@/lib/chat-text"
 import { chatTurnStatusNote } from "@/lib/chat-turn-status"
 import { formatCost } from "@/lib/utils/format"
 import { formatDurationMillis } from "@/lib/time"
@@ -543,10 +543,7 @@ export function AssistantTurn({ turn, onCopy, onFileClick, agentId, chatId, work
   const partOrder = new Map(visibleParts.map((part, index) => [part.id, index] as const))
   const orderOf = (part: TurnPart) => partOrder.get(part.id)
   // Collect all text content for copy action
-  const fullText = visibleParts
-    .filter((p) => p.type === "text")
-    .map((p) => p.content)
-    .join("")
+  const fullText = joinReplyText(turn.parts)
 
   // Check if any text part has delegation content
   const hasDelegation = visibleParts.some(

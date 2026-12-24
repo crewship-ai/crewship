@@ -24,6 +24,49 @@ type textAdapter struct {
 	busy *int
 }
 
+// Start names tools of the policy; a batch tool may come later.
+func TestStartToolsAreInTheirPolicies(t *testing.T) {
+	for app, want := range craftagent.StartTools() {
+		policy := craftagent.MustPolicy(app)
+		if tool, ok := policy.Tool(want[0]); !ok || tool.Access != craftagent.AccessRead {
+			t.Errorf("%s: %s is not a read of its policy", app, want[0])
+		}
+		known := 0
+		for _, name := range want[1:] {
+			if tool, ok := policy.Tool(name); ok && tool.Access == craftagent.AccessWrite {
+				known++
+			}
+		}
+		if known == 0 {
+			t.Errorf("%s: none of %v can fill a new document", app, want[1:])
+		}
+	}
+}
+
+// A new document's start holds the document, the names of its tools and the
+// schemas that fill it, and leaves out what would not fit.
+func TestStartIsBounded(t *testing.T) {
+	svc, _, _, _, _ := craftagenttest.Service("gridcraft", []byte("a"))
+	start, err := svc.Start(t.Context(), textAdapter{engine: engineAll(), savable: true}, binding(true))
+	if err != nil || start.Read != "inspect_workbook" || !strings.Contains(string(start.Document), `"text":"a"`) {
+		t.Fatalf("%+v %v", start, err)
+	}
+	if len(start.Schemas) != 2 || start.Schemas["write_range"].InputSchema == nil || start.Schemas["insert_chart"].InputSchema == nil || !slices.Contains(start.Tools, "set_cell") {
+		t.Fatalf("schemas %v tools %v", start.Schemas, start.Tools)
+	}
+	engine := engineAll()
+	for i := range engine {
+		if engine[i].Name == "write_range" {
+			engine[i].InputSchema = json.RawMessage(`{"type":"object","description":"` + strings.Repeat("x", craftagent.MaxStartBytes) + `"}`)
+		}
+	}
+	start, err = svc.Start(t.Context(), textAdapter{engine: engine, savable: true}, binding(true))
+	raw, _ := json.Marshal(start)
+	if err != nil || len(raw) > craftagent.MaxStartBytes || len(start.Schemas) != 1 || !slices.Contains(start.Tools, "write_range") {
+		t.Fatalf("%d bytes, %v", len(raw), err)
+	}
+}
+
 func (textAdapter) App() string { return "gridcraft" }
 func (textAdapter) Handoff(craftagent.Document) craftagent.HandoffMode {
 	return craftagent.HandoffAdopt
@@ -605,6 +648,39 @@ func TestCraftToolPages(t *testing.T) {
 	for _, q := range []craftagent.Query{{Offset: -1}, {Offset: 1, Tool: "get_cell"}} {
 		if _, err := svc.Tools(context.Background(), a, binding(true), q); err == nil {
 			t.Fatalf("accepted %+v", q)
+		}
+	}
+}
+
+// A refusal of the parameters carries the tool's schema; one of the call around
+// them, of a tool with a very long schema or for another reason does not.
+func TestInvalidParamsCarryTheSchema(t *testing.T) {
+	engine := engineAll()
+	for i := range engine {
+		if engine[i].Name == "clear_range" {
+			engine[i].InputSchema = json.RawMessage(`{"type":"object","description":"` + strings.Repeat("x", craftagent.MaxRefusalSchemaBytes) + `"}`)
+		}
+	}
+	a := textAdapter{engine: engine, savable: true}
+	svc, _, _, _, _ := craftagenttest.Service("gridcraft", []byte("a"))
+	for _, tc := range []struct {
+		name   string
+		call   craftagent.Call
+		reason string
+		schema string
+	}{
+		{"wrong parameters", craftagent.Call{Tool: "set_cell", BaseVersion: 1, RequestID: "a"}, craftagent.ReasonInvalid, `{"type":"object"}`},
+		{"no request_id", craftagent.Call{Tool: "set_cell", BaseVersion: 1}, craftagent.ReasonInvalid, ""},
+		{"long schema", craftagent.Call{Tool: "clear_range", BaseVersion: 1, RequestID: "b"}, craftagent.ReasonInvalid, ""},
+		{"old version", craftagent.Call{Tool: "set_cell", BaseVersion: 7, RequestID: "c"}, craftagent.ReasonVersionMoved, ""},
+	} {
+		out := svc.Call(t.Context(), a, binding(true), tc.call)
+		if out.Refusal == nil || out.Refusal.Reason != tc.reason || string(out.Refusal.InputSchema) != tc.schema {
+			t.Errorf("%s: %+v", tc.name, out.Refusal)
+			continue
+		}
+		if tc.schema != "" && !strings.Contains(out.Refusal.Hint, "new request_id") || tc.schema == "" && strings.Contains(out.Refusal.Hint, "given here") {
+			t.Errorf("%s: hint %q", tc.name, out.Refusal.Hint)
 		}
 	}
 }

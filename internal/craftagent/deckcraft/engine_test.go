@@ -175,7 +175,7 @@ func TestPinnedEngineRunsEveryTool(t *testing.T) {
 	r.saved("slide.hide", `{"slide":2,"hidden":false}`)
 	r.saved("slide.move", `{"slide":3,"to":1}`)
 	r.saved("slide.duplicate", `{"slide":1}`)
-	r.saved("slide.new", `{"at":2,"title":"Přidaný","body":"První\n\tDruhý"}`)
+	r.saved("slide.new", `{"at":2,"title":"Přidaný","layout":"Title and Content","body":"První\n\tDruhý"}`)
 	r.saved("slide.delete", `{"slide":2}`)
 	r.saved("insert.picture", `{"slide":1,"source":"/output/eva/logo.png","alt":"Logo"}`)
 	out, _ := r.saved(batch, `{"commands":[{"command":"slide.new","params":{"title":"Dávka"}},{"command":"slide.hide","params":{"slide":5,"hidden":true}},{"command":"slide.move","params":{"slide":5,"to":1}}]}`)
@@ -251,4 +251,34 @@ func TestPinnedEngineNamesALostEquation(t *testing.T) {
 	if out.Status == craftagent.StatusSaved {
 		t.Log("this engine keeps the equation")
 	}
+}
+
+// A whole presentation from one call, in the real engine: the layouts have the places arrange looks for, the
+// ids of the first run hold in the second, and a text that runs off its slide is named.
+func TestPinnedEngineWritesAWholePresentation(t *testing.T) {
+	r := pinnedRig(t, newDeck)
+	r.binding.Source = craftagent.SourceCreated
+	started := time.Now()
+	out, inv := r.saved(insertSlides, wholeDeck)
+	t.Logf("%s: %s", time.Since(started).Round(time.Millisecond), out.Stored)
+	if len(inv.slides) != 5 || strings.Contains(string(out.Stored), "too_long") {
+		t.Errorf("%d slides, %s", len(inv.slides), out.Stored)
+	}
+	for i := range inv.slides {
+		t.Logf("slide %d: %s", i+1, r.call("slide.inspect", fmt.Sprintf(`{"slide":%d}`, i+1)).Result)
+	}
+	long := strings.TrimSuffix(strings.Repeat(`Tahle odrážka je dost dlouhá na to, aby se na snímku zalomila na dva řádky, a proto zabere víc místa.\n`, 14), `\n`)
+	if out, _ = r.saved(insertSlides, `{"slides":[{"title":"Dlouhý","body":"`+long+`"},{"title":"Krátký","body":"Jedna\nDva"}]}`); !strings.Contains(string(out.Stored), `"too_long":[{"slide":6,"part":"body"}]`) {
+		t.Errorf("%s", out.Stored)
+	}
+	for _, name := range themes {
+		if _, inv = r.saved(setTheme, `{"theme":"`+name+`"}`); inv.themes[inv.masters[0]].name != name {
+			t.Errorf("%s: %+v", name, inv.themes)
+		}
+	}
+	for _, kind := range chartTypes {
+		r.saved(insertSlides, `{"slides":[{"title":"`+kind+`","chart":{"type":"`+kind+`","categories":["A","B"],"series":[{"name":"S","values":[1,2.25]}]}}]}`)
+	}
+	r = pinnedRig(t, "testdata/notes.pptx")
+	r.saved(insertSlides, `{"at":2,"slides":[{"title":"Uprostřed","body":"Text","table":[["a","b"],["1","2"]]}]}`)
 }

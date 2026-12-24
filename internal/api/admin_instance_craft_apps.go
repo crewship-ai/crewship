@@ -96,6 +96,10 @@ func (h *CraftAppsAdminHandler) component(app string) craftapps.Component {
 func (h *CraftAppsAdminHandler) setComponent(app string, c craftapps.Component) {
 	h.r.craftComponentsMu.Lock()
 	defer h.r.craftComponentsMu.Unlock()
+	if h.r.craftInstallFailed == nil {
+		h.r.craftInstallFailed = map[string]bool{}
+	}
+	h.r.craftInstallFailed[app] = c.Reason == craftapps.ReasonInstallFailed
 	if h.r.craftNativeHTTPConfig.Components == nil {
 		h.r.craftNativeHTTPConfig.Components = map[string]craftapps.Component{}
 	}
@@ -203,6 +207,25 @@ var (
 	craftInstallRetryMax   = time.Hour
 )
 
+// craftInstallOrder is the order of the startup installation. Documents of an
+// application without its package cannot open at all, while Word keeps the
+// packages its earlier documents were written with, and a phone reads a PDF
+// without its editor: those two come last. An application this list does not
+// name follows.
+func craftInstallOrder() []string {
+	order := []string{craftapps.Sheet, craftapps.CAD, craftapps.Fig, craftapps.Word, craftapps.PDF}
+	named := make(map[string]bool, len(order))
+	for _, app := range order {
+		named[app] = true
+	}
+	for _, app := range craftapps.Applications {
+		if !named[app] {
+			order = append(order, app)
+		}
+	}
+	return order
+}
+
 // StartCraftInstalls installs, in the background, every application that is
 // on (by default or by the administrator) and not installed yet, so a fresh
 // install works without a visit to Admin. It returns at once: an offline
@@ -224,7 +247,7 @@ func (r *Router) StartCraftInstalls() {
 		// an installed editor is held in memory.
 		for ctx.Err() == nil {
 			retry := false
-			for _, app := range craftapps.Applications {
+			for _, app := range craftInstallOrder() {
 				retry = h.installIfOn(ctx, app) || retry
 			}
 			if !retry {

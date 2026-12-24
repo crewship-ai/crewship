@@ -45,7 +45,7 @@ var (
 
 func (e *standIn) Run(_ context.Context, _ string, args []string, stdout, stderr io.Writer) error {
 	if args[0] == "commands" {
-		for _, id := range []string{"document.inspect", "slide.inspect", "slide.go", "shape.inspect", "text.set", "slide.notes", "slide.new", "slide.duplicate", "slide.hide", "slide.move", "slide.delete", "insert.picture", "shape.altText", "file.saveAs"} {
+		for _, id := range []string{"document.inspect", "slide.inspect", "slide.go", "shape.inspect", "text.set", "slide.notes", "slide.new", "slide.duplicate", "slide.hide", "slide.move", "slide.delete", "insert.picture", "shape.altText", "file.saveAs", "design.theme", "design.colors", "edit.select", "edit.selectAll", "edit.delete", "format.autofit", "format.size", "insert.table", "insert.chart"} {
 			fmt.Fprintf(stdout, "%s — Label: {}\n", id)
 		}
 		return nil
@@ -82,7 +82,7 @@ func (e *standIn) Run(_ context.Context, _ string, args []string, stdout, stderr
 			`<Relationship Id="`+id+`" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="`+name[len("ppt/"):]+`"/></Relationships>`, 1)
 		slides = slices.Insert(slides, at, fmt.Sprintf(`<p:sldId id="%d" r:id="%s"/>`, 900+added, id))
 	}
-	current, list := 0, opt("--cmd-file")
+	current, grown, list := 0, map[string]bool{}, opt("--cmd-file")
 	if list != "" {
 		script, err := os.ReadFile(list)
 		if err != nil {
@@ -95,8 +95,15 @@ func (e *standIn) Run(_ context.Context, _ string, args []string, stdout, stderr
 				Index, From, To, At int
 				ID                  int64
 				Text, Title, Path   string
+				Layout, Body, Name  string
+				Data                [][]string
+				IDs                 []int64
+				Categories          []string
+				Series              []series
+				Colors              map[string]string
 				Cell                []int
 				Hidden              bool
+				Mode                string
 			}
 			if err := json.Unmarshal([]byte(params), &p); err != nil {
 				return err
@@ -119,6 +126,9 @@ func (e *standIn) Run(_ context.Context, _ string, args []string, stdout, stderr
 					return fail(fmt.Sprintf("slide.inspect: no slide %d", p.Index))
 				}
 				result = fmt.Sprintf(`{"index":%d,"shapes":[{"id":3}],"notesBody":{}}`, p.Index)
+				if strings.Contains(parts[part(p.Index)], "<!--new-->") {
+					result = `{"shapes":` + newShapes(parts[part(p.Index)], grown[part(p.Index)]) + `}`
+				}
 			case "slide.go":
 				current = p.Index
 			case "shape.inspect":
@@ -150,6 +160,11 @@ func (e *standIn) Run(_ context.Context, _ string, args []string, stdout, stderr
 				})
 			case "slide.notes":
 				name := strings.Replace(part(p.Index), "slides/slide", "notesSlides/notesSlide", 1)
+				if strings.Contains(parts[part(p.Index)], "<!--new-->") {
+					rels := "ppt/slides/_rels/" + part(p.Index)[len("ppt/slides/"):] + ".rels"
+					parts[name], order = `<p:notes xmlns:a="a" xmlns:p="p"><p:sp><p:nvPr><p:ph type="body"/></p:nvPr><p:txBody><a:p><a:r><a:t></a:t></a:r></a:p></p:txBody></p:sp></p:notes>`, append(order, name)
+					parts[rels] = strings.Replace(parts[rels], "</Relationships>", `<Relationship Id="rIdN" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/notesSlide" Target="../notesSlides/`+name[strings.LastIndex(name, "/")+1:]+`"/></Relationships>`, 1)
+				}
 				first := true
 				parts[name] = runText.ReplaceAllStringFunc(parts[name], func(string) string {
 					defer func() { first = false }()
@@ -176,7 +191,48 @@ func (e *standIn) Run(_ context.Context, _ string, args []string, stdout, stderr
 			case "slide.duplicate":
 				from := part(p.Index)
 				add(p.Index+1, parts[from], parts["ppt/slides/_rels/"+from[len("ppt/slides/"):]+".rels"])
+			case "edit.selectAll", "edit.select", "format.size":
+			case "format.autofit":
+				grown[part(current)] = p.Mode == "resize"
+			case "edit.delete":
+				parts[part(current)] = regexp.MustCompile(fmt.Sprintf(`<p:sp><p:nvSpPr><p:cNvPr id="%d".*?</p:sp>`, p.IDs[0])).ReplaceAllString(parts[part(current)], "")
+			case "insert.table":
+				rows := ""
+				for _, row := range p.Data {
+					rows += "<a:tr>"
+					for _, c := range row {
+						rows += "<a:tc><a:txBody><a:p><a:r><a:t>" + c + "</a:t></a:r></a:p></a:txBody></a:tc>"
+					}
+					rows += "</a:tr>"
+				}
+				parts[part(current)] = strings.Replace(parts[part(current)], "</p:spTree>", "<p:graphicFrame><a:tbl>"+rows+"</a:tbl></p:graphicFrame></p:spTree>", 1)
+			case "insert.chart":
+				added++
+				name, slide := fmt.Sprintf("ppt/charts/added%d.xml", added), part(current)
+				rels, words := "ppt/slides/_rels/"+slide[len("ppt/slides/"):]+".rels", "<c:t>"+p.Title+"</c:t>"
+				for _, c := range p.Categories {
+					words += "<c:v>" + c + "</c:v>"
+				}
+				for _, one := range p.Series {
+					words += "<c:v>" + one.Name + "</c:v>"
+					for _, v := range one.Values {
+						words += fmt.Sprintf("<c:v>%v</c:v>", v)
+					}
+				}
+				parts[name], order = `<c:chartSpace xmlns:c="c">`+words+`</c:chartSpace>`, append(order, name)
+				parts[rels] = strings.Replace(parts[rels], "</Relationships>", fmt.Sprintf(`<Relationship Id="rIdC%d" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/chart" Target="../charts/added%d.xml"/></Relationships>`, added, added), 1)
+				parts[slide] = strings.Replace(parts[slide], "</p:spTree>", fmt.Sprintf(`<p:graphicFrame><c:chart xmlns:c="c" r:id="rIdC%d"/></p:graphicFrame></p:spTree>`, added), 1)
+			case "design.theme":
+				parts["ppt/theme/theme1.xml"] = regexp.MustCompile(`(<a:theme [^>]*name=")[^"]*`).ReplaceAllString(parts["ppt/theme/theme1.xml"], "${1}"+p.Name)
+			case "design.colors":
+				for k, v := range p.Colors {
+					parts["ppt/theme/theme1.xml"] = regexp.MustCompile(`<a:`+k+`>.*?</a:`+k+`>`).ReplaceAllString(parts["ppt/theme/theme1.xml"], `<a:`+k+`><a:srgbClr val="`+v[1:]+`"/></a:`+k+`>`)
+				}
 			case "slide.new":
+				if p.Layout != "" {
+					add(p.At, newSlideXML(p.Layout, p.Title, p.Body, 100*added), regexp.MustCompile(`(?s)<Relationship [^>]*/(notesSlide|image|comments)"[^>]*>`).ReplaceAllString(parts["ppt/slides/_rels/"+part(0)[len("ppt/slides/"):]+".rels"], ""))
+					break
+				}
 				from := part(0)
 				first := true
 				add(p.At, runText.ReplaceAllStringFunc(parts[from], func(string) string {

@@ -137,6 +137,11 @@ func savedOpenDocumentClaim(saved any) (map[string]any, bool) {
 	return claim, true
 }
 
+// openDocumentFocus keeps the open document a pointer for words like "this":
+// an agent asked for a new App or PDF went on reporting about the open Sheet.
+const openDocumentFocus = "It only shows what words like 'this' or 'the table' may refer to. " +
+	"When the request is about another file or a new one, do not mention this document, not even to say that you left it unchanged. "
+
 // openDocumentLine is the one line a run is told about the document open
 // beside the chat. The name is untrusted: control characters, quotes and
 // backticks are removed and it is cut short. The line states that it is no
@@ -172,13 +177,13 @@ func openDocumentLine(doc *chatqueue.OpenDocument) string {
 	if doc.PageID != "" {
 		// A Craft document: its own tools, never a copy (QA run 2: an agent
 		// whose Craft tools refused read a copy with unzip and sed).
-		return fmt.Sprintf("The person has \"%s\" (%s, %s) open beside the chat as a Craft document. "+
-			"Prefer MCP tools craft_documents, craft_tools, craft_call and craft_undo for interactive editing. For automation use their CLI equivalents (crewship agent craft documents|tools|call|undo). Follow next_offset to see more tools. If refused, tell the person what they said and stop, "+
+		return fmt.Sprintf("The person has \"%s\" (%s, %s) open beside the chat as a Craft document. "+openDocumentFocus+
+			"Prefer MCP tools craft_documents, craft_tools, craft_call and craft_undo for interactive editing. For automation use their CLI equivalents (crewship agent craft documents|tools|call|undo). Follow next_offset to see more tools. If refused, do what the refusal's hint says; if still refused, tell the person what they said and stop, "+
 			"never read or change a copy of the file with another tool. "+
 			"Having it open does not let you change it; that still needs Allow agent edits for that document.",
 			string(chars), version, view)
 	}
-	return fmt.Sprintf("The person has \"%s\" (%s, %s) open beside the chat. Read it with: crewship agent attachment read %s. "+
+	return fmt.Sprintf("The person has \"%s\" (%s, %s) open beside the chat. "+openDocumentFocus+"Read it with: crewship agent attachment read %s. "+
 		"Having it open does not let you change it; that still needs Allow agent edits for that document.",
 		string(chars), version, view, doc.AttachmentID)
 }

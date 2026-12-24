@@ -49,12 +49,12 @@ vi.mock("../artifact-context/sheet/sheet-side-panel", async () => {
     if (handBackRef) handBackRef.current = editor.handBack
     editor.status = onStatus
     useEffect(() => { if (!editor.silent) onStatus?.({ ready: true, dirty: false, canEdit: true, editing: false, holder: null, holderIsMe: false, openProposals: 0, recoveredDrafts: 0, version: "3" }) }, []) // eslint-disable-line react-hooks/exhaustive-deps -- once, as the editor opens
-    return <div data-testid="sheet-editor" data-page-id={pageId} />
+    return <div data-testid="sheet-editor" data-page-id={pageId}><span data-testid="sheet-panel-state" data-dirty={editor.dirty} /></div>
   } }
 })
 vi.mock("../turn-renderer", async () => {
   const { useSheetPanel } = await import("../artifact-context/sheet/sheet-panel-context")
-  return { TurnRenderer: () => { const panel = useSheetPanel(); return panel ? <><button type="button" onClick={() => panel.open("pg_1")}>Open Sheet</button><button type="button" onClick={() => panel.open("pg_2")}>Open second workbook</button></> : null } }
+  return { TurnRenderer: () => { const panel = useSheetPanel(); return panel ? <><button type="button" onClick={() => panel.open("pg_1")}>Open Sheet</button><button type="button" onClick={() => panel.open("pg_2")}>Open second workbook</button><button type="button" onClick={() => panel.noteChanged("pg_2")}>Agent made a workbook</button></> : null } }
 })
 vi.mock("sonner", () => ({ toast }))
 
@@ -127,6 +127,21 @@ it("asks for a fresh Allow after refusal and waits until the editor shows the cu
   send()
   expect(chat.sendMessage).toHaveBeenLastCalledWith("Update it", { artifact_refs: [{ page_id: "pg_1", version: "4" }] })
   expect(screen.queryByText(/Turn Allow agent edits on again/)).toBeNull()
+})
+
+it("never puts the agent's new Sheet over unsaved work; it opens once that work is saved", async () => {
+  await openSheet()
+  editor.dirty = true
+  act(() => editor.status?.({ ...opened, dirty: true, editing: true }))
+  await waitFor(() => expect(screen.getByTestId("sheet-panel-state")).toHaveAttribute("data-dirty", "true"))
+  const save = vi.fn(() => Promise.resolve(true))
+  editor.prepareLeave = save
+  fireEvent.click(screen.getByRole("button", { name: "Agent made a workbook" }))
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 50)) })
+  expect(screen.getByTestId("sheet-editor")).toHaveAttribute("data-page-id", "pg_1")
+  editor.dirty = false
+  act(() => editor.status?.({ ...opened, version: "4", editing: true }))
+  await waitFor(() => expect(screen.getByTestId("sheet-editor")).toHaveAttribute("data-page-id", "pg_2"), { timeout: 4000 })
 })
 
 it("keeps the choice when the message did not go", async () => {

@@ -30,6 +30,7 @@ import (
 	"github.com/crewship-ai/crewship/internal/runauthority"
 	"github.com/crewship-ai/crewship/internal/scrubber"
 	"github.com/crewship-ai/crewship/internal/telemetry"
+	"github.com/crewship-ai/crewship/internal/textblock"
 	"github.com/crewship-ai/crewship/internal/tokenutil"
 	"github.com/crewship-ai/crewship/internal/ws"
 )
@@ -964,13 +965,16 @@ func (o *Orchestrator) runAgent(ctx context.Context, req AgentRunRequest, handle
 	// preserving the typical "thinking + final answer" payload size.
 	const responseCap = 8 * 1024
 	var responseBuf strings.Builder
+	var responseBlocks textblock.Joiner
 	journalTap := EventHandler(func(event AgentEvent) {
+		separator := textSeparator(&responseBlocks, event)
 		if !req.strictContentPrivacy && event.Type == "text" && responseBuf.Len() < responseCap {
 			remaining := responseCap - responseBuf.Len()
-			if len(event.Content) <= remaining {
-				responseBuf.WriteString(event.Content)
+			text := separator + event.Content
+			if len(text) <= remaining {
+				responseBuf.WriteString(text)
 			} else {
-				responseBuf.WriteString(event.Content[:remaining])
+				responseBuf.WriteString(text[:remaining])
 			}
 		}
 		// handler may be nil (no live consumer); the scrubber still runs so the
@@ -2942,8 +2946,9 @@ chmod 0666 "$f"`
 
 // ReplyLanguageInstruction describes the default for agent conversation.
 func ReplyLanguageInstruction(preference string) string {
+	const notes = " Short notes between tool steps are part of the reply: write them in the same language, or leave them out."
 	if preference == "" || preference == "English" {
-		return "Default reply language: English. Use the user’s language when they write or ask to converse in another language."
+		return "Default reply language: English. Use the user’s language when they write or ask to converse in another language." + notes
 	}
-	return "Default reply language: " + preference + ". Write issue comments, summaries and handoffs in it too. Follow the user's requested language when they ask to switch."
+	return "Default reply language: " + preference + ". Write issue comments, summaries and handoffs in it too. Follow the user's requested language when they ask to switch." + notes
 }
