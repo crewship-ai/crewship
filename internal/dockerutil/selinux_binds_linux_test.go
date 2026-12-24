@@ -11,7 +11,9 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/client"
@@ -169,6 +171,61 @@ func TestPodmanSELinuxRetriesOnlyTransientAuthenticatedViewOnce(t *testing.T) {
 				t.Fatalf("calls=%d, error=%v, want calls=%d, error=%v", calls, err, tc.calls, want)
 			}
 		})
+	}
+}
+
+// silentThenPodman accepts connections, leaves the first n unanswered and
+// replies to the rest with Podman headers. It is not the installed Podman, so
+// a verified connection must still be refused.
+func silentThenPodman(t *testing.T, n int32) (string, *atomic.Int32) {
+	t.Helper()
+	socket := filepath.Join(t.TempDir(), "p.sock")
+	l, err := net.Listen("unix", socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var calls atomic.Int32
+	release := make(chan struct{})
+	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if calls.Add(1) <= n {
+			<-release
+			return
+		}
+		w.Header().Set("Libpod-Api-Version", "6.2.0")
+	})}
+	go srv.Serve(l)
+	t.Cleanup(func() { close(release); srv.Close() })
+	return socket, &calls
+}
+
+func TestPodmanSELinuxAsksASlowServiceAgain(t *testing.T) {
+	timeout, pause := engineQueryTimeout, engineQueryPause
+	engineQueryTimeout, engineQueryPause = 300*time.Millisecond, time.Millisecond
+	t.Cleanup(func() { engineQueryTimeout, engineQueryPause = timeout, pause })
+	binds := []string{"/tmp:/mnt:rw,z"}
+
+	socket, calls := silentThenPodman(t, 1)
+	conn, err := dialPodmanBinds(t.Context(), socket, binds)
+	var refusal *relabelRefusal
+	if conn != nil || !errors.As(err, &refusal) || calls.Load() != 2 {
+		t.Fatalf("late impostor: conn=%v err=%v calls=%d", conn, err, calls.Load())
+	}
+
+	socket, calls = silentThenPodman(t, 99)
+	conn, err = dialPodmanBinds(t.Context(), socket, binds)
+	if conn != nil || err == nil || !strings.Contains(err.Error(), "did not answer after 3 attempts") || calls.Load() != 3 {
+		t.Fatalf("silent service: conn=%v err=%v calls=%d", conn, err, calls.Load())
+	}
+}
+
+func TestPodmanSELinuxCancellationInterruptsTheReply(t *testing.T) {
+	socket, _ := silentThenPodman(t, 99)
+	ctx, cancel := context.WithCancel(t.Context())
+	time.AfterFunc(100*time.Millisecond, cancel)
+	start := time.Now()
+	conn, err := dialPodmanBinds(ctx, socket, []string{"/tmp:/mnt:rw,z"})
+	if conn != nil || !errors.Is(err, context.Canceled) || time.Since(start) > 5*time.Second {
+		t.Fatalf("conn=%v err=%v after %s", conn, err, time.Since(start))
 	}
 }
 
