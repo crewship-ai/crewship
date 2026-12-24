@@ -41,10 +41,10 @@ func TestCraftConfirmationIsReadWhileSomebodyWrites(t *testing.T) {
 		}
 		return err
 	})
-	whileWriting(t, r.db, "the card", func(ctx context.Context) error {
+	whileWriting(t, r.db, "the card", func(deadline context.Context) error {
 		ctx, cancel := context.WithCancel(r.person(r.a.HumanUserID, r.source))
 		defer cancel()
-		time.AfterFunc(3*time.Second, cancel)
+		defer context.AfterFunc(deadline, cancel)()
 		req := httptest.NewRequest(http.MethodGet, "/x", nil).WithContext(ctx)
 		req.SetPathValue("agentId", r.a.AgentID)
 		req.SetPathValue("chatId", r.a.ChatID)
