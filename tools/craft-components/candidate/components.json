@@ -66,7 +66,7 @@
       "web_package": "pdfcraft-web",
       "license": {"name": "PdfCraft", "spdx": "MIT OR Apache-2.0"},
       "notices": ["LICENSE-MIT", "LICENSE-APACHE", "NOTICE", "ATTRIBUTION.md"],
-      "patch_sha256": "8b4b5b0a7ad9814909d737b55af07dd75a0b346e62d48fe57ca505c7ceb8b865"
+      "patch_sha256": "e44605a6cb0b9dc66e08ec147815cc29926e222a2f868e4ab952860d4984dd49"
     }
   ]
 }
