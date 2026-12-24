@@ -1,6 +1,9 @@
 package sheetproof
 
 import (
+	"regexp"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -64,6 +67,20 @@ func TestShift(t *testing.T) {
 		t.Errorf("%v %+v", err, moved)
 	}
 
+	// A new column right before a total of the row: the total does not count it,
+	// and the answer says so. A total further right, or one that names each cell,
+	// is not found; the guide says that too.
+	for formula, want := range map[string]string{`SUM(A5:B5)`: "'Data'!D5", `SUM($A$5:$B5)`: "'Data'!D5", `SUM(A5,B5)`: "", `SUM(B2:B3)`: "", `SUM(A5:A5)`: ""} {
+		_, moved, err := shift(edit(t, listBook(t), s1, `<f>1+6</f>`, `<f>`+formula+`</f>`), Lines{Columns: true, At: 3, Count: 1})
+		got := ""
+		if err == nil && len(moved[0].Short) > 0 {
+			got = moved[0].Short[0].String()
+		}
+		if err != nil || got != want {
+			t.Errorf("%s: %v, %q, want %q", formula, err, got, want)
+		}
+	}
+
 	for name, c := range map[string]struct {
 		lines Lines
 		edits []string
@@ -92,5 +109,165 @@ func TestShift(t *testing.T) {
 	pivot := edit(t, full(), wb, `<workbookProtection lockStructure="1"/>`, ``, wb, `<externalReferences><externalReference r:id="rId7"/></externalReferences>`, ``)
 	if _, _, err := shift(pivot, Lines{At: 9, Count: 1}); err == nil || !strings.Contains(err.Error(), "a pivot table") {
 		t.Errorf("pivot: %v", err)
+	}
+}
+
+var marked = regexp.MustCompile(`\{([rcde])([0-9A-Z]+)\}`)
+
+// markedBook holds an address in every place a workbook can have one. {r5} is
+// row 5, {cC} column C, {d5} and {e5} the row and column 5 counted from 0.
+func markedBook(t *testing.T) map[string]string {
+	corner := func(name, col, row string) string {
+		return `<xdr:` + name + `><xdr:col>` + col + `</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>` + row + `</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:` + name + `>`
+	}
+	return edit(t, listBook(t),
+		s1, "", head+`<worksheet `+xm+`><sheetViews><sheetView tabSelected="1" workbookViewId="0"><selection activeCell="B9" sqref="B9"/></sheetView></sheetViews><cols><col min="{e4}" max="{e4}" width="20" customWidth="1"/></cols><sheetData>`+
+			`<row r="1"><c r="A1"><v>1</v></c></row><row r="{r5}" ht="30" customHeight="1"><c r="{cD}{r5}"><f>SUM({cC}{r3}:{cC}{r4})+Přehled!A1+Data!${cC}${r7}</f><v>0</v></c></row>`+
+			`<row r="{r6}"><c r="{cD}{r6}"><f t="array" ref="{cD}{r6}:{cE}{r6}">{cC}{r4}*2</f><v>0</v></c></row></sheetData><autoFilter ref="{cC}{r20}:{cD}{r23}"/><mergeCells count="1"><mergeCell ref="{cC}{r8}:{cD}{r9}"/></mergeCells>`+
+			`<conditionalFormatting sqref="{cC}{r4}:{cC}{r5} {cE}{r9}"><cfRule type="expression" dxfId="0" priority="1"><formula>{cC}{r4}&gt;$A$1+{cD}{r9}</formula></cfRule></conditionalFormatting>`+
+			`<conditionalFormatting sqref="A1"><cfRule type="colorScale" priority="2"><colorScale><cfvo type="min"/><cfvo type="formula" val="${cC}${r5}"/><color rgb="FFA10000"/><color rgb="FF00FF00"/></colorScale></cfRule></conditionalFormatting>`+
+			`<conditionalFormatting sqref="A2"><cfRule type="dataBar" priority="3"><dataBar><cfvo type="num" val="${cC}${r6}"/><cfvo type="max"/><color rgb="FF00FF00"/></dataBar></cfRule></conditionalFormatting>`+
+			`<conditionalFormatting sqref="B1"><cfRule type="iconSet" priority="4"><iconSet iconSet="3Arrows"><cfvo type="percent" val="0"/><cfvo type="num" val="33"/><cfvo type="formula" val="SUM({cC}{r5},{cD}{r7})"/></iconSet></cfRule></conditionalFormatting>`+
+			`<conditionalFormatting sqref="B2"><cfRule type="top10" dxfId="0" priority="5" rank="3"/></conditionalFormatting>`+
+			`<dataValidations count="1"><dataValidation type="whole" sqref="{cC}{r9} {cE}{r10}:{cE}{r11}" prompt="Q1"><formula1>{cC}{r5}</formula1><formula2>{cD}{r6}+Data!{cC}{r7}</formula2></dataValidation></dataValidations>`+
+			`<hyperlinks><hyperlink ref="{cD}{r9}" r:id="rId2"/><hyperlink ref="{cE}{r8}" location="Data!A1"/></hyperlinks><drawing r:id="rId3"/><tableParts count="1"><tablePart r:id="rId4"/></tableParts></worksheet>`,
+		"xl/worksheets/_rels/sheet1.xml.rels", "", relsXML("rId2|hyperlink|https://example.com/a|x", "rId3|drawing|../drawings/drawing2.xml", "rId4|table|../tables/table2.xml"),
+		"xl/drawings/drawing2.xml", "", head+`<xdr:wsDr xmlns:xdr="`+nsDraw+`"><xdr:twoCellAnchor>`+corner("from", "{e3}", "{d5}")+corner("to", "{e6}", "{d9}")+`<xdr:sp macro="" textlink=""/></xdr:twoCellAnchor>`+
+			`<xdr:oneCellAnchor>`+corner("from", "{e4}", "{d12}")+`<xdr:sp macro="" textlink=""/></xdr:oneCellAnchor></xdr:wsDr>`,
+		"xl/tables/table2.xml", "", head+`<table `+xm+` id="2" name="T2" displayName="T2" ref="{cH}{r11}:{cI}{r14}"><autoFilter ref="{cH}{r11}:{cI}{r14}"/><tableColumns count="2"><tableColumn id="1" name="Q1"/><tableColumn id="2" name="b" totalsRowLabel="R2"><calculatedColumnFormula>{cC}{r5}*2</calculatedColumnFormula><totalsRowFormula>SUM({cI}{r12}:{cI}{r14})</totalsRowFormula></tableColumn></tableColumns></table>`,
+		ct, `</Types>`, `<Override PartName="/xl/tables/table2.xml" ContentType="`+cs+`table+xml"/><Override PartName="/xl/drawings/drawing2.xml" ContentType="application/vnd.openxmlformats-officedocument.drawing+xml"/></Types>`,
+		s2, `<f>Data!B5*2</f>`, `<f>'Data'!{cC}{r5}*2</f>`,
+		"xl/tables/table1.xml", `Data!B2`, `Data!{cC}{r4}`, "xl/charts/chart1.xml", `Data!$B$1`, `Data!${cD}$1`, "xl/charts/chart1.xml", `Data!$B$2:$B$4`, `Data!${cC}${r4}:${cC}${r6}`,
+		wb, `Data!$A$1:$C$5`, `Data!$A$1:${cC}${r5}`, wb, `Data!$B$2:$B$4`, `Data!${cD}${r5},Data!${cE}${r6}`,
+		"xl/calcChain.xml", `B5`, `{cC}{r5}`)
+}
+
+// render writes the addresses as they are after n lines came in before at, but
+// for the one numbered skip. at is 0 for the workbook before.
+func render(parts map[string]string, columns bool, at, skip int) (map[string]string, []string) {
+	names := make([]string, 0, len(parts))
+	for name := range parts {
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	out, all := map[string]string{}, []string{}
+	for _, name := range names {
+		out[name] = marked.ReplaceAllStringFunc(parts[name], func(m string) string {
+			kind, text := m[1], m[2:len(m)-1]
+			n := atoi(text)
+			if kind == 'c' {
+				n = columnNumber(text)
+			}
+			if kind == 'e' && name == s1 { // the numbers of cols count from 1
+				n--
+			}
+			line := n
+			if kind == 'd' || kind == 'e' {
+				line++
+			}
+			if (kind == 'c' || kind == 'e') == columns && at > 0 && line >= at {
+				if all = append(all, name+" "+m); len(all)-1 != skip {
+					n++
+				}
+			}
+			if kind == 'c' {
+				return ColumnName(n)
+			}
+			if kind == 'e' && name == s1 {
+				n++
+			}
+			return strconv.Itoa(n)
+		})
+	}
+	return out, all
+}
+
+// An engine that leaves any one address where it was does not pass.
+func TestEveryAddressIsChecked(t *testing.T) {
+	for _, columns := range []bool{false, true} {
+		before, _ := render(markedBook(t), columns, 0, -1)
+		base := pack(t, before)
+		change := Change{Sheets: []Sheet{{Name: "Data", From: "Data", Lines: []Lines{{Columns: columns, At: 3, Count: 1}}}, {Name: "Přehled", From: "Přehled"}}}
+		without := func(parts map[string]string) map[string]string { // the order of calculation is left out
+			return edit(t, parts, "xl/calcChain.xml", "", "", wr, `<Relationship Id="rId6" Type="`+ro+`calcChain" Target="calcChain.xml"/>`, ``, ct, `<Override PartName="/xl/calcChain.xml" ContentType="`+cs+`calcChain+xml"/>`, ``)
+		}
+		after, all := render(markedBook(t), columns, 3, -1)
+		if err := Compare(t.Context(), base, pack(t, without(after)), change); err != nil {
+			t.Fatalf("columns %v: %v", columns, err)
+		}
+		stale, _ := render(markedBook(t), columns, 3, slices.IndexFunc(all, func(s string) bool { return strings.HasPrefix(s, "xl/calcChain") }))
+		if Compare(t.Context(), base, pack(t, stale), change) == nil {
+			t.Error("a stale order of calculation passes")
+		}
+		checked := 0
+		for i, where := range all {
+			if strings.HasPrefix(where, "xl/calcChain") {
+				continue
+			}
+			wrong, _ := render(markedBook(t), columns, 3, i)
+			if Compare(t.Context(), base, pack(t, without(wrong)), change) == nil {
+				t.Errorf("columns %v: %s, address %d, stayed and nobody noticed", columns, where, i)
+			}
+			checked++
+		}
+		if checked < 40 {
+			t.Errorf("only %d addresses", checked)
+		}
+	}
+}
+
+// An address in a place nobody knows, and a formula that can be read in more
+// than one way, stop the change.
+func TestUnknownPlacesStopTheChange(t *testing.T) {
+	for name, c := range map[string]struct {
+		edits []string
+		why   string
+	}{
+		"attribute":     {[]string{s1, `<mergeCells count="1">`, `<mergeCells count="1" near="B5">`}, "mergeCells near"},
+		"synchronised":  {[]string{s1, `<sheetPr>`, `<sheetPr syncRef="B5">`}, "sheetPr syncRef"},
+		"text":          {[]string{s1, `<pageSetup orientation="landscape"/>`, `<pageSetup orientation="landscape">Data!B5</pageSetup>`}, "pageSetup"},
+		"data table":    {[]string{s1, `<f>1+6</f>`, `<f t="dataTable" ref="C5" dt2D="0" dtr="0" r1="B2"/>`}, "formula"},
+		"input cell":    {[]string{s1, `<f>1+6</f>`, `<f t="array" ref="C5" r1="B2">1</f>`}, "formula r1"},
+		"range apart":   {[]string{s2, `<f>Data!B5*2</f>`, `<f>SUM(Data!B2 : B5)</f>`}, "several ways"},
+		"threshold":     {[]string{s1, `<cfRule type="cellIs" dxfId="0" priority="1" operator="greaterThan"><formula>100</formula></cfRule>`, `<cfRule type="colorScale" priority="1"><colorScale><cfvo type="formula" val="Data!B2 : B5"/></colorScale></cfRule>`}, "several ways"},
+		"link":          {[]string{s1, `<hyperlink ref="D1" r:id="rId2"/>`, `<hyperlink ref="D1" r:id="rId2"/><hyperlink ref="A1" location="Data!B2 : B5"/>`}, "leads to"},
+		"link to lines": {[]string{s1, `<hyperlink ref="D1" r:id="rId2"/>`, `<hyperlink ref="D1" r:id="rId2"/><hyperlink ref="A1" location="Data!$B:$B"/>`}, ""},
+	} {
+		b, err := readBook(t.Context(), pack(t, edit(t, listBook(t), c.edits...)))
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		_, err = b.shift(t.Context(), map[string][]Lines{"Data": {{At: 9, Count: 1}, {At: 3, Count: 1}}})
+		if c.why == "" && err != nil || c.why != "" && (err == nil || !strings.Contains(err.Error(), c.why)) {
+			t.Errorf("%s: %v, want %q", name, err, c.why)
+		}
+	}
+}
+
+// New lines are as large as the ones before them. They are not hidden with them.
+func TestNewLinesTakeTheSize(t *testing.T) {
+	parts := edit(t, listBook(t), s1, "", head+`<worksheet `+xm+`><cols><col min="2" max="3" width="20" hidden="1" customWidth="1"/></cols><sheetData><row r="2" s="1" customFormat="1" ht="40" hidden="1" customHeight="1"><c r="A2"><v>1</v></c></row></sheetData></worksheet>`,
+		"xl/worksheets/_rels/sheet1.xml.rels", "", relsXML())
+	for _, l := range []Lines{{At: 3, Count: 2}, {Columns: true, At: 4, Count: 2}, {Columns: true, At: 3, Count: 1}} {
+		b, err := readBook(t.Context(), pack(t, parts))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := b.shift(t.Context(), map[string][]Lines{"Data": {l}}); err != nil {
+			t.Fatal(err)
+		}
+		s := b.sheets[0]
+		for n := l.At; n < l.At+l.Count; n++ {
+			if l.Columns {
+				if c := s.col(n); !strings.Contains(c.width, `"20"`) || c.attrs != "" {
+					t.Errorf("%s: %+v", l, c)
+				}
+			} else if r := s.rows[n]; r == nil || !strings.Contains(r.height, `"40"`) || r.attrs != "" || !r.styled || r.format != s.rows[2].format {
+				t.Errorf("%s: %+v", l, r)
+			}
+		}
+		if l.Columns && s.col(l.At-1).attrs == "" || l.Columns && l.At == 3 && s.col(4).attrs == "" || s.col(l.At+l.Count+1).width != "" {
+			t.Errorf("%s: the old columns: %+v", l, s.cols)
+		}
 	}
 }

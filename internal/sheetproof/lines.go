@@ -270,6 +270,10 @@ func (b *book) move(s *sheet, l Lines) (Moved, error) {
 		}
 		return m, errors.New("this workbook holds " + why + ", which can't be moved safely")
 	}
+	if err := b.known(); err != nil {
+		return m, err
+	}
+	b.dropOrder()
 	for _, x := range b.sheets {
 		for _, g := range x.groups {
 			if g.cells != nil {
@@ -555,15 +559,14 @@ func (b *book) fixed(s *sheet, l Lines) error {
 		for _, n := range x.rest["hyperlinks"] {
 			for _, k := range n.kids {
 				to := strings.TrimPrefix(k.get("location"), "#")
-				sheet, a, ok := readArea(to)
-				if !strings.Contains(to, "!") {
-					sheet = x.name
-					a, ok = ParseArea(strings.ReplaceAll(to, "$", ""))
-				}
-				if ok && strings.EqualFold(sheet, s.name) {
-					if now, stays := l.area(a); !stays || now != a {
-						return fmt.Errorf("the link in %s leads to %s, which would move away from it", Quoted(x.name, k.get("ref")), to)
+				now, err := eachRef(to, x.name, func(sheet string, y *span) error {
+					if !strings.EqualFold(sheet, s.name) {
+						return nil
 					}
+					return l.span(y)
+				})
+				if err != nil || now != to {
+					return fmt.Errorf("the link in %s leads to %s, which would move away from it", Quoted(x.name, k.get("ref")), to)
 				}
 			}
 		}
@@ -670,6 +673,9 @@ func (b *book) formulas(s *sheet, l Lines, m *Moved) error {
 					if err := text(f, x.name, what); err != nil {
 						return err
 					}
+				}
+				if err := b.thresholds(n, func(f *node) error { return text(f, x.name, what) }); err != nil {
+					return err
 				}
 			}
 		}
@@ -1051,10 +1057,12 @@ func (b *book) grid(s *sheet, l Lines, m *Moved) {
 	if l.Columns {
 		var cols []column
 		for _, c := range s.cols {
-			if !l.Delete && c.min < l.At && c.max >= l.At {
-				left, right := c, c
+			if !l.Delete && c.min < l.At && c.max >= l.At-1 {
+				// New columns are as wide as the one before them, but not hidden.
+				left, added, right := c, c, c
 				left.max, right.min, right.max = l.At-1, l.At+l.Count, c.max+l.Count
-				cols = append(cols, left, right)
+				added.min, added.max, added.attrs = l.At, l.At+l.Count-1, ""
+				cols = append(cols, left, added, right)
 				continue
 			}
 			var ok bool
@@ -1078,6 +1086,11 @@ func (b *book) grid(s *sheet, l Lines, m *Moved) {
 		}
 		if to, _, ok := l.run(n, n); ok {
 			rows[to] = x
+		}
+	}
+	if above := s.rows[l.At-1]; above != nil && !l.Delete && m.Last == 0 {
+		for n := range l.Count { // like the one above, but not hidden
+			rows[l.At+n] = &row{format: above.format, styled: above.styled, height: above.height}
 		}
 	}
 	s.rows = rows

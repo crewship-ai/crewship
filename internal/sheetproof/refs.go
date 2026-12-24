@@ -110,7 +110,9 @@ var errFormula = errors.New("a formula that can't be read")
 // eachRef gives each reference of a formula to change, with the sheet it names
 // or own, and returns the formula with what change made of them. It leaves out
 // text, names, table columns and other workbooks. It refuses a reference over
-// several sheets.
+// several sheets, and whatever it could take apart in more than one way: a
+// range written with blanks or from two references, a name that could be a
+// function or a reference, the cells a formula spills into.
 func eachRef(formula, own string, change func(sheet string, s *span) error) (string, error) {
 	var b strings.Builder
 	sheet, outside := own, false
@@ -136,6 +138,9 @@ func eachRef(formula, own string, change func(sheet string, s *span) error) (str
 			}
 			b.WriteString(rest[:n+1])
 			i += n + 1
+			if !named(formula[i:]) {
+				return "", errFormula
+			}
 			continue // what follows is on that sheet
 		case c == '[':
 			n := bracketLen(rest)
@@ -145,6 +150,9 @@ func eachRef(formula, own string, change func(sheet string, s *span) error) (str
 			if m := wordLen(rest[n:]); m > 0 && n+m < len(rest) && rest[n+m] == '!' {
 				b.WriteString(rest[:n+m+1])
 				i += n + m + 1
+				if !named(formula[i:]) {
+					return "", errFormula
+				}
 				outside = true
 				continue
 			}
@@ -163,6 +171,9 @@ func eachRef(formula, own string, change func(sheet string, s *span) error) (str
 				sheet, outside = rest[:n], false
 				b.WriteString(rest[:n+1])
 				i += n + 1
+				if !named(formula[i:]) {
+					return "", errFormula
+				}
 				continue
 			}
 			if n > 0 && n < len(rest) && rest[n] == ':' {
@@ -183,9 +194,18 @@ func eachRef(formula, own string, change func(sheet string, s *span) error) (str
 						text = s.String()
 					}
 				}
+				if after := strings.TrimLeft(formula[i+k:], blanks); strings.HasPrefix(after, "(") {
+					return "", errFormula // LOG10 (2)
+				}
 				b.WriteString(text)
 				i += k
 				break
+			}
+			if c == '$' || c == '!' || n > 0 && (strings.ContainsRune(rest[:n], '#') || strings.Contains(rest[:n], "..") || zeroRow.MatchString(rest[:n])) {
+				return "", errFormula
+			}
+			if c == ':' && !joins(formula[:i], rest[1:]) {
+				return "", errors.New("a range that can be read in several ways")
 			}
 			if n == 0 {
 				_, n = utf8.DecodeRuneInString(rest)
@@ -196,6 +216,27 @@ func eachRef(formula, own string, change func(sheet string, s *span) error) (str
 		sheet, outside = own, false
 	}
 	return b.String(), nil
+}
+
+const blanks = " \t\r\n\u00a0"
+
+// zeroRow is a cell with zeros before its row, which some programs read.
+var zeroRow = regexp.MustCompile(`^[A-Za-z]{1,3}0[0-9]*$`)
+
+// named: what stands after "Sheet!" is written right behind it.
+func named(rest string) bool {
+	return rest != "" && (wordLen(rest) > 0 || rest[0] == '$')
+}
+
+// joins: a colon that readSpan did not take stands between two references that
+// each say for themselves where they are. That is so only when a function or a
+// table column follows it.
+func joins(before, after string) bool {
+	if before == "" || strings.ContainsAny(before[len(before)-1:], blanks) {
+		return false
+	}
+	n := wordLen(after)
+	return n > 0 && n < len(after) && (after[n] == '(' || after[n] == '[')
 }
 
 // quotedLen is the length of the quoted text s begins with, 0 when it doesn't end.

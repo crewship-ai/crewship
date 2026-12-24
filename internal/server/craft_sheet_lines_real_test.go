@@ -135,6 +135,8 @@ func hardBook(t *testing.T, e *sheetEditor, more ...sheetedit.Command) []byte {
 		do("home.hideRows", map[string]any{"rows": "9:9"}),
 		do("home.mergeCells", map[string]any{"range": "Sheet1!A7:C7"}),
 		do("home.conditionalFormat", map[string]any{"range": "Sheet1!C2:C4", "rule": fill("cellIs", map[string]any{"operator": "greater", "value": 60})}),
+		do("home.conditionalFormat", map[string]any{"range": "Sheet1!B2:B4", "rule": map[string]any{"type": "colorScale", "stops": []any{map[string]any{"type": "min", "color": "#FF0000"}, map[string]any{"type": "formula", "value": "=$B$5", "color": "#00FF00"}}}}),
+		do("home.conditionalFormat", map[string]any{"range": "Sheet1!D2:D4", "rule": map[string]any{"type": "dataBar", "min": map[string]any{"type": "formula", "value": "=$B$2"}, "max": map[string]any{"type": "formula", "value": "=$B$5"}, "color": "#FF0000"}}),
 		do("home.conditionalFormat", map[string]any{"range": "Sheet1!A2:D4", "rule": fill("expression", map[string]any{"formula": "=$C2>$C$5/2"})}),
 		do("data.validation", map[string]any{"range": "Sheet1!B2:B4", "type": "whole", "operator": "between", "formula1": "0", "formula2": "=$B$5"}),
 		do("formulas.defineName", map[string]any{"name": "Ceny", "refersTo": "=Sheet1!$C$2:$C$4"}),
@@ -204,6 +206,77 @@ func TestRealEngineMovesWhatABookHolds(t *testing.T) {
 			}
 			t.Log(got.Saved.Inserted, got.Saved.Extended, got.Saved.Deleted, got.Saved.Short)
 		})
+	}
+}
+
+// The total moves with its look and its results, and a column put in right
+// before a total of the row is said not to be counted.
+func TestRealEngineTotalsMove(t *testing.T) {
+	e := realSheetEditor(t)
+	base, err := editWorkbook(t, e, linesBook(t, e), `{"sheets":[{"sheet":"Data","cells":[{"at":"E1","values":[["Kusy a cena"],["=SUM(B2:C2)"],["=SUM(B3:C3)"],["=SUM(B4,C4)"]]}]}]}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	below, err := editWorkbook(t, e, base.File, `{"sheets":[{"sheet":"Data","insert_rows":[{"before":5,"count":2}]}]}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	was, err := sheetproof.Read(t.Context(), base.File)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now, err := sheetproof.Read(t.Context(), below.File)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for col := 1; col <= 4; col++ {
+		if a, b := was.Sheets[0].Shows(col, 5), now.Sheets[0].Shows(col, 7); a != b || a == "" || now.Sheets[0].Shows(col, 5) != "" {
+			t.Errorf("column %d: %q is now %q", col, a, b)
+		}
+	}
+	beside, err := editWorkbook(t, e, base.File, `{"sheets":[{"sheet":"Data","insert_columns":[{"before":"E"}]}]}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(beside.Saved.Short) != 0 {
+		t.Errorf("not counted, though the new column is not beside the range: %v", beside.Saved.Short)
+	}
+	moved, err := editWorkbook(t, e, base.File, `{"sheets":[{"sheet":"Data","cells":[{"at":"D2","values":[["=SUM(B2:C2)"],["=SUM(B3:C3)"],["=SUM(B4,C4)"]]}]}]}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if beside, err = editWorkbook(t, e, moved.File, `{"sheets":[{"sheet":"Data","insert_columns":[{"before":"D"}]}]}`); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(beside.Saved.Short, " "); got != "'Data'!E2 'Data'!E3" || !strings.Contains(beside.Saved.Tell, "not_counted") {
+		t.Errorf("%q, %s", got, beside.Saved.Tell)
+	}
+}
+
+// New rows and columns take the size of the ones before them, not that these
+// are hidden.
+func TestRealEngineTotalsAndSizesOfNewLines(t *testing.T) {
+	e := realSheetEditor(t)
+	base := linesBook(t, e)
+	do := func(id string, p map[string]any) sheetedit.Command { return sheetedit.Command{ID: id, Params: p} }
+	for name, set := range map[string][]sheetedit.Command{
+		"plain":       nil,
+		"hidden":      {do("home.hideColumns", map[string]any{"cols": "D:D"}), do("home.hideRows", map[string]any{"rows": "3:3"})},
+		"high":        {do("home.rowHeight", map[string]any{"sheet": "Data", "rows": "3:3", "points": 40})},
+		"high hidden": {do("home.rowHeight", map[string]any{"sheet": "Data", "rows": "3:3", "points": 40}), do("home.hideRows", map[string]any{"rows": "3:3"})},
+		"look":        {do("home.bold", map[string]any{"range": "Data!3:3"}), do("home.bold", map[string]any{"range": "Data!D:D"})},
+		"fill":        {do("home.fillColor", map[string]any{"range": "Data!3:3", "color": "#FFC000"}), do("home.fillColor", map[string]any{"range": "Data!D:D", "color": "#00B050"})},
+		"wrapped":     {do("home.wrapText", map[string]any{"range": "Data!A3"}), do("range.setValues", map[string]any{"range": "Data!A3", "parse": false, "values": [][]any{{"Energie za cely lonsky rok vcetne doplatku a zalohy"}}})},
+	} {
+		b, err := e.Run(t.Context(), base, append([]sheetedit.Command{do("sheet.activate", map[string]any{"sheet": "Data"})}, set...))
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		for _, in := range []string{`"insert_columns":[{"before":"E","count":2}]`, `"insert_columns":[{"before":"D"}]`, `"insert_rows":[{"before":4,"count":2}]`, `"insert_rows":[{"before":3}]`} {
+			if _, err := editWorkbook(t, e, b, `{"sheets":[{"sheet":"Data",`+in+`}]}`); err != nil {
+				t.Errorf("%s, %s: %v", name, in, err)
+			}
+		}
 	}
 }
 

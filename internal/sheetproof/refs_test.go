@@ -13,7 +13,6 @@ func TestEachRef(t *testing.T) {
 		`SUM(B2:B4)`:                       `SUM(B3:B5)`,
 		`$C2/$C$5+C$5`:                     `$C3/$C$6+C$6`,
 		`Data!B2+'Data'!B2+Other!B2`:       `Data!B3+'Data'!B3+Other!B2`,
-		`SUM(Data!B2:Data!B4)`:             `SUM(Data!B3:Data!B5)`,
 		`"B2"&B2&"""B3"`:                   `"B2"&B3&"""B3"`,
 		`LOG10(B2)+A1B+Rate2x+_A1`:         `LOG10(B3)+A1B+Rate2x+_A1`,
 		`Tab1[B2]+Tab1[[#This Row],[C3]]`:  `Tab1[B2]+Tab1[[#This Row],[C3]]`,
@@ -24,13 +23,17 @@ func TestEachRef(t *testing.T) {
 		`SUM(B2:B4 B3:C3,B2)`:              `SUM(B3:B5 B4:C4,B3)`,
 		`XFE1+XFD1+A1048577`:               `XFE1+XFD2+A1048577`,
 		`B2:INDEX(C2:C4,1)`:                `B3:INDEX(C3:C5,1)`,
+		`Tab1[a]:Tab1[b]+B2`:               `Tab1[a]:Tab1[b]+B3`,
 		`Žluť2+'It''s'!A1+1.5+2`:           `Žluť2+'It''s'!A1+1.5+2`,
 	} {
 		if got, err := eachRef(in, "Data", mark); err != nil || got != want {
 			t.Errorf("%s: %s %v, want %s", in, got, err, want)
 		}
 	}
-	for _, bad := range []string{`SUM(Jan:Mar!A1)`, `SUM('Jan:Mar'!A1)`, `"open`, `'open`, `Tab[open`} {
+	for _, bad := range []string{`SUM(Jan:Mar!A1)`, `SUM('Jan:Mar'!A1)`, `"open`, `'open`, `Tab[open`,
+		`SUM(Data!A1 : A5)`, `SUM(Data!A1: A5)`, `SUM(Data!A1 :A5)`, `SUM(Data!A1:Data!A5)`, `SUM('Data'!A1:'Data'!A5)`, `SUM(A1:(A5))`, `SUM((A1):A5)`, `SUM(A1:Rate)`, `SUM(Rate:A5)`,
+		`INDEX(Data!A1:A5,1):A5`, `SUM(A : B)`, `SUM(3 : 5)`, `SUM(A1:B)`, `SUM(Data! A1)`, `SUM('Data'! A1)`, `[1]List1! A1`, `SUM(A1#)`, `LOG10 (A1)`, `A01+1`, `$XFE$1`, `SUM($A 1)`, `SUM(A1:B2:C3)`,
+		"SUM(Data!A1\u00a0:\u00a0A5)", `SUM(Data!A1` + "\n" + `:A5)`, `A1..A5`} {
 		if got, err := eachRef(bad, "Data", mark); err == nil {
 			t.Errorf("%s is read as %s", bad, got)
 		}
