@@ -295,6 +295,29 @@ func TestEditWorkbookIsFoundFirst(t *testing.T) {
 		if out.Refusal == nil || !strings.Contains(out.Refusal.Hint, "Call edit_workbook instead") {
 			t.Errorf("the refusal: %+v", out.Refusal)
 		}
+		// A workbook it could not change gets the single tools its answer names.
+		offered := func() bool {
+			c, err := svc.Catalog(ctx, sheet, b)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, ok := c.Find("insert_chart")
+			return ok
+		}
+		for _, failed := range []error{sheetproof.ErrTooLarge, sheetedit.ErrResults, sheetproof.Differences{{}}} {
+			g.m.editCannot(b.WorkspaceID, b.Document.PageID, failed)
+			if !offered() {
+				t.Errorf("after %v: insert_chart is withheld", failed)
+			}
+			g.m.editCannot(b.WorkspaceID, b.Document.PageID, nil)
+			if offered() {
+				t.Error("insert_chart is offered again although edit_workbook works")
+			}
+		}
+		g.m.editCannot(b.WorkspaceID, b.Document.PageID, &sheetedit.Problem{})
+		if offered() {
+			t.Error("a wrong parameter gave the single tools back")
+		}
 		start, err := svc.Start(ctx, sheet, b)
 		if err != nil || start == nil {
 			t.Fatalf("start %+v: %v", start, err)

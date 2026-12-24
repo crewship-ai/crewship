@@ -146,6 +146,8 @@ describe("the person's unsaved cells over an agent's new sheet", () => {
     expect(kept(edit("4", range, stays))).toBe(false)
     // Deleted in one version, made again under the same name and number in the next.
     expect(kept(edit("4", stays, { kind: "sheet_deleted", target: "Data" }), edit("5", stays, { kind: "sheet_added", target: "Data" }))).toBe(false)
+    // A formula typed before still names the sheet as it was called.
+    expect(kept(edit("4", stays, { kind: "sheet_renamed", target: "Costs 2027" }))).toBe(false)
     expect(addsSheet(edit("4", stays, { kind: "sheet_added", target: "Costs" })[1])).toBe(true)
     expect(addsSheet(edit("4", stays, range)[1])).toBe(false)
   })

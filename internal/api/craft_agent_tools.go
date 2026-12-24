@@ -468,7 +468,7 @@ func (g *gridCraftAgentAdapter) EngineTools(ctx context.Context, doc craftagent.
 	}
 	tools := gridCraftEngineTools(append(raws, gridCraftMCPReplaceDefinition), structural)
 	if g.edit != nil {
-		if gridCraftEditOffered && g.m.sheetMadeHere(ctx, doc.WorkspaceID, doc.PageID) {
+		if g.m.editStandsIn(ctx, doc.WorkspaceID, doc.PageID) {
 			for i := range tools {
 				if tools[i].Name == "write_range" {
 					tools[i].Description += " Only for values in one range: for values with formats, or in several places, call " + gridCraftEditTool + " once instead."
@@ -537,7 +537,7 @@ func (g *gridCraftAgentAdapter) Savable(ctx context.Context, doc craftagent.Docu
 		if g.structural == nil {
 			return false, craftagent.WithheldHostDisabled
 		}
-		if g.edit != nil && gridCraftEditOffered && g.m.sheetMadeHere(ctx, doc.WorkspaceID, doc.PageID) {
+		if g.edit != nil && g.m.editStandsIn(ctx, doc.WorkspaceID, doc.PageID) {
 			// Agents picked these first and then could not finish the request.
 			return false, craftagent.WithheldUse + gridCraftEditTool
 		}

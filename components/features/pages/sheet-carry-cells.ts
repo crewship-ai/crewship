@@ -12,9 +12,10 @@ import { UNKNOWN, cellKey, conflictCells, conflictCommands, isNumber, readConfli
 const KEEPS_ADDRESSES = new Set(["insert_sheet", "insert_chart", "set_column_width", "set_row_height"])
 
 // A whole workbook changed in one call says itself whether an address still means the same place. A sheet it deleted
-// may come back in a later version under the same name and even the same number, as another sheet.
+// may come back in a later version under the same name and even the same number, as another sheet. A sheet with another
+// name is not where a formula typed before looks for it.
 function saysKept(changes: CraftAgentVersionEvent["changes"]): boolean {
-  return changes[0]?.kind === "addresses" && changes[0].target === "kept" && !changes.some(change => change.kind === "sheet_deleted")
+  return changes[0]?.kind === "addresses" && changes[0].target === "kept" && !changes.some(change => change.kind === "sheet_deleted" || change.kind === "sheet_renamed")
 }
 
 /** Whether the change added a sheet, for the words that wait for the person's cell. */

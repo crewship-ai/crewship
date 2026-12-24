@@ -346,9 +346,13 @@ func (g *gridCraftAgentAdapter) commitStructural(ctx context.Context, b craftage
 		_ = json.Unmarshal([]byte(text), &r)
 		refusal := gridCraftStructuralWhy(gridCraftAgentRefusal(r.Reason), t.Name, call.Params, run.lock)
 		if run.edit != nil && run.edit.failed != nil {
+			g.m.editCannot(b.Document.WorkspaceID, b.Document.PageID, run.edit.failed)
 			refusal.Detail = run.edit.detail(run.edit.failed)
 		}
 		return refused(refusal, r.AuditID)
+	}
+	if run.edit != nil {
+		g.m.editCannot(b.Document.WorkspaceID, b.Document.PageID, nil)
 	}
 	var result craftNativeChatApplyResult
 	if json.Unmarshal([]byte(text), &result) != nil {
