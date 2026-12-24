@@ -1060,9 +1060,13 @@ The `internal/craftagent` package serves native tools from every Craft applicati
   file is read and again in the transaction that saves. That transaction also
   refuses an attachment when the document has a reader the chat doesn't
   (`craftWiderThanChat`: `documentReader` against `chataudience`; a public or
-  client link always counts as wider). An ADMIN reads private documents but not
-  a chat where an agent made something; only a private document made in that
-  same chat takes its attachments all the same. The check does not follow a file
+  client link always counts as wider). A workspace
+  administrator (OWNER or ADMIN) may read the person's private document but not
+  the chat. When nobody else is wider, the document is private and it is the
+  person's own, the call answers `needs_confirmation`: the question names the
+  files, the document (or the copy) and who else will see them. The confirmation
+  holds for that call only; the saving transaction works the question out again
+  and saves nothing unless it is still the confirmed one. The check does not follow a file
   the agent itself saved to its output folder; the agent's guides forbid that. A repeated request
   leaves out `files` the run may no longer read, and then `warnings`.
   `craftagent.ReadPictures`

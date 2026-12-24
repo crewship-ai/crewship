@@ -267,6 +267,7 @@ func (m *craftNativeAgentManager) bindCraftAgent(r *http.Request, a *artifactRun
 		scoped.Files = pictures.read
 		if host, ok := svc.Store.(*craftAgentHost); ok {
 			host.pictures = pictures
+			svc.Sharing = pictures
 			if ledger, ok := svc.Ledger.(*craftAgentDBLedger); ok {
 				ledger.pictures = pictures
 			}

@@ -113,6 +113,14 @@ type Confirmations interface {
 	Consume(ctx context.Context, b Binding, t Tool, call Call, callSHA256 string) error
 }
 
+// FileQuestions decides about the files a change puts into the document
+// (Candidate.Files), or into its copy when copyAs is not "". FileQuestion is
+// what the person must confirm first, at most MaxSummaryBytes, or "" when there
+// is nothing to ask. It refuses files that may not go there at all.
+type FileQuestions interface {
+	FileQuestion(ctx context.Context, b Binding, copyAs string) (string, error)
+}
+
 // Proposals keeps a finished change for a person to accept or reject; the
 // document stays as it is. A later proposal of the same run replaces its
 // earlier one, which it contains.
@@ -147,6 +155,8 @@ type Service struct {
 	// Confirmations is required for tools with Confirm; without it they are
 	// refused (proposal_required).
 	Confirmations Confirmations
+	// Sharing asks about the files a change uses; nil: nobody is asked.
+	Sharing FileQuestions
 	// Copies is optional; without it copy_as is refused.
 	Copies Copies
 	// Proposals is optional. With it a change that may not be saved directly
@@ -487,6 +497,9 @@ func (s *Service) write(ctx context.Context, a Adapter, b Binding, t Tool, call 
 	if propose {
 		return s.propose(ctx, a, b, t, call, cand)
 	}
+	if asked, o := s.askAboutFiles(ctx, b, t, call, cand); asked {
+		return o
+	}
 	mode := a.Handoff(b.Document)
 	lease, err := s.Leases.Acquire(ctx, b, mode)
 	if err != nil {
@@ -582,6 +595,9 @@ func (s *Service) copy(ctx context.Context, a Copier, b Binding, t Tool, call Ca
 	}
 	if cand.Unchanged && len(cand.Losses) == 0 {
 		return Outcome{Status: StatusUnchanged, App: b.Document.App, PageID: b.Document.PageID, Tool: t.Name, Version: call.BaseVersion, BaseVersion: call.BaseVersion, RequestID: call.RequestID, Warnings: cand.Warnings}
+	}
+	if asked, o := s.askAboutFiles(ctx, b, t, call, cand); asked {
+		return o
 	}
 	out := Outcome{Status: StatusCopied, App: b.Document.App, PageID: b.Document.PageID, Tool: t.Name, BaseVersion: call.BaseVersion, RequestID: call.RequestID, Changes: cand.Changes, Warnings: cand.Warnings, Files: cand.Files, Losses: cand.Losses}
 	made, err := s.Copies.CreateCopy(ctx, b, call.CopyAs, callSHA(call), cand.Bytes, out)
@@ -707,12 +723,8 @@ func (s *Service) confirm(ctx context.Context, a Adapter, b Binding, t Tool, cal
 	if own {
 		return false, Outcome{}
 	}
-	sha := callSHA(call)
 	if call.ConfirmationID != "" {
-		if err := s.Confirmations.Consume(ctx, b, t, call, sha); err != nil {
-			return true, s.refused(ctx, b, t, call, refusalOr(err, ReasonConfirmInvalid))
-		}
-		return false, Outcome{}
+		return s.answered(ctx, b, t, call)
 	}
 	if s.Store != nil {
 		head, _, err := s.Store.Head(ctx, b)
@@ -734,9 +746,42 @@ func (s *Service) confirm(ctx context.Context, a Adapter, b Binding, t Tool, cal
 	if len(summary) > MaxSummaryBytes {
 		summary = strings.ToValidUTF8(summary[:MaxSummaryBytes], "")
 	}
-	c, err := s.Confirmations.Ask(ctx, b, t, call, sha, summary)
-	if err != nil {
-		return true, s.refused(ctx, b, t, call, refusalOr(err, ReasonEngine))
+	return true, s.ask(ctx, b, t, call, summary)
+}
+
+// answered consumes the person's yes for exactly this call, or refuses.
+func (s *Service) answered(ctx context.Context, b Binding, t Tool, call Call) (bool, Outcome) {
+	if err := s.Confirmations.Consume(ctx, b, t, call, callSHA(call)); err != nil {
+		return true, s.refused(ctx, b, t, call, refusalOr(err, ReasonConfirmInvalid))
 	}
-	return true, Outcome{Status: StatusNeedsConfirmation, App: b.Document.App, PageID: b.Document.PageID, Tool: t.Name, BaseVersion: call.BaseVersion, RequestID: call.RequestID, Confirmation: &c}
+	return false, Outcome{}
+}
+
+// askAboutFiles asks the person about the files a finished change would share
+// with somebody new. Nothing is saved until they confirm; the host decides
+// again in the transaction that saves.
+func (s *Service) askAboutFiles(ctx context.Context, b Binding, t Tool, call Call, cand Candidate) (bool, Outcome) {
+	if s.Sharing == nil || len(cand.Files) == 0 {
+		return false, Outcome{}
+	}
+	question, err := s.Sharing.FileQuestion(ctx, b, call.CopyAs)
+	switch {
+	case err != nil:
+		return true, s.refused(ctx, b, t, call, refusalOr(err, ReasonBusy))
+	case question == "" && (call.ConfirmationID == "" || t.Confirm):
+		return false, Outcome{}
+	case s.Confirmations == nil:
+		return true, s.refused(ctx, b, t, call, Refuse(ReasonProposal, nil))
+	case call.ConfirmationID != "":
+		return s.answered(ctx, b, t, call)
+	}
+	return true, s.ask(ctx, b, t, call, question)
+}
+
+func (s *Service) ask(ctx context.Context, b Binding, t Tool, call Call, summary string) Outcome {
+	c, err := s.Confirmations.Ask(ctx, b, t, call, callSHA(call), summary)
+	if err != nil {
+		return s.refused(ctx, b, t, call, refusalOr(err, ReasonEngine))
+	}
+	return Outcome{Status: StatusNeedsConfirmation, App: b.Document.App, PageID: b.Document.PageID, Tool: t.Name, BaseVersion: call.BaseVersion, RequestID: call.RequestID, Confirmation: &c}
 }

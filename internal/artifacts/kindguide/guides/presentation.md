@@ -30,7 +30,9 @@ lists. Slides count from 1. Put changes that belong together in one
 and title. `insert.picture` takes a picture the person attached to
 this chat (`attachment:<id>`) or one from your output folder or `/crew/shared/`,
 and `files` in the answer says which; `alt` says what it shows. It takes only PNG and JPEG, so
-convert a GIF, WebP or any other picture first. When an attachment is refused
+convert a GIF, WebP or any other picture first. On `needs_confirmation` the chat
+asks the person whether administrators may see an attached file: end your turn.
+When an attachment is refused
 because others can open the presentation, tell the person: only they may put it
 into Crew shared. Never carry an attachment of a private chat to people who
 can't open the chat, not through a file of your own either.

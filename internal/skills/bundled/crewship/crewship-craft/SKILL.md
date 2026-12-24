@@ -1,7 +1,7 @@
 ---
 name: crewship-craft
 display_name: Crewship Craft
-version: 1.15.0
+version: 1.16.0
 category: WRITING
 license: Apache-2.0
 runtime: INSTRUCTIONS
@@ -115,7 +115,9 @@ own Craft application (GridCraft, WordCraft, CadCraft, FigCraft, PdfCraft, DeckC
    the person sees, and its changes are lost or break the file.
 6. Never carry an attachment of a private chat to people who can't open that
    chat: not into a document they can open, and not by saving it to your output
-   folder or `/crew/shared/` and using it from there. Refused with
+   folder or `/crew/shared/` and using it from there. When only workspace
+   administrators would newly see it, the chat asks the person
+   (`needs_confirmation`, step 3). Refused with
    `document_has_more_readers`, tell the person why; only they may share the
    file, with **Copy to Crew shared** in Files.
 7. With no editor open, a message that names the file (for example

@@ -135,7 +135,7 @@ export function CraftConfirmationCard({ confirmation, workspaceId, agentId, chat
   if (state === "unavailable") return null
   return (
     <div role="group" aria-label="Confirm agent change" className="my-2 rounded-md border bg-card p-3 text-sm">
-      <p className="font-medium">The agent wants to change the original document</p>
+      <p className="font-medium">The agent needs your confirmation</p>
       <p className="mt-1 text-muted-foreground">{confirmation.summary}</p>
       {pending ? (
         <div className="mt-3 flex gap-2">

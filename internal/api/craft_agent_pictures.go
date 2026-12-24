@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"unicode"
 
 	"github.com/crewship-ai/crewship/internal/chataudience"
 	"github.com/crewship-ai/crewship/internal/craftagent"
@@ -97,7 +98,7 @@ func (p *craftRunPictures) attachment(ctx context.Context, q runauthority.Querye
 	if id == "" || len(id) > 128 {
 		return "", missing
 	}
-	run, err := runauthority.Resolve(ctx, q, p.a.RunID, p.a.AgentID, p.a.WorkspaceID)
+	run, err := resolveCraftRun(ctx, q, p.a.RunID, p.a.AgentID, p.a.WorkspaceID)
 	if err != nil || run.ChatID == "" || run.HumanAuthority == nil {
 		return "", missing
 	}
@@ -118,32 +119,140 @@ func (p *craftRunPictures) attachment(ctx context.Context, q runauthority.Querye
 
 // allowed checks on the saving transaction that the run may still read every
 // picture it used, and that nobody gets to see a file of the chat only because
-// page, which now has it, has more readers than the chat.
-func (p *craftRunPictures) allowed(ctx context.Context, tx *sql.Tx, page string) error {
+// page, which now has it, has more readers than the chat. Administrators may,
+// when the person confirmed exactly that question for this call.
+func (p *craftRunPictures) allowed(ctx context.Context, tx *sql.Tx, b craftagent.Binding, page, request, callSHA256 string) error {
 	if p == nil {
 		return nil
 	}
+	ctx = p.confirmedRun(ctx)
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	attached := false
 	for _, source := range p.used {
 		if err := p.readable(ctx, tx, source); err != nil {
 			return err
 		}
-		attached = attached || strings.HasPrefix(source, craftAttachmentSource)
 	}
-	if !attached {
-		return nil
-	}
-	who, err := p.m.human.pages.craftWiderThanChat(ctx, tx, p.a.WorkspaceID, page, p.a.ChatID)
-	if err != nil || who == "" {
+	question, err := p.question(ctx, tx, craftPictureTarget{page: page})
+	if err != nil || question == "" {
 		return err
 	}
+	var confirmed bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM craft_agent_confirmations WHERE workspace_id=? AND page_id=? AND chat_id=? AND run_id=? AND user_id=? AND agent_id=?
+ AND request_id=? AND call_sha256=? AND state='used' AND summary=?)`, b.WorkspaceID, b.Document.PageID, b.ChatID, b.RunID, b.UserID, b.AgentID, request, callSHA256, question).Scan(&confirmed); err != nil {
+		return err
+	}
+	if !confirmed {
+		r := craftMoreReaders("A workspace administrator")
+		r.Hint = "The file, the document or who can open it changed meanwhile. Send the call again with a new request_id: Crewship then asks the person."
+		return r
+	}
+	return nil
+}
+
+// craftMoreReaders refuses a file of the chat in a document who can open.
+func craftMoreReaders(who string) *craftagent.Refusal {
 	r := craftagent.Refuse(craftagent.ReasonSource, map[string]string{"code": "document_has_more_readers",
 		"message": who + " can open the document but not this chat, so a file attached to the chat can't go into it."})
 	r.Message = "This picture can't be used; nothing was saved."
 	r.Hint = "Tell the person why. If the crew and everyone who can open the document may see the file, the person copies it in Files with Copy to Crew shared; then use it from /crew/shared/. Never carry it over yourself, not through a file of your own either."
 	return r
+}
+
+// confirmedRun is ctx for the run whose confirmed call the server is making.
+func (p *craftRunPictures) confirmedRun(ctx context.Context) context.Context {
+	return context.WithValue(ctx, craftConfirmedRunKey{}, p.r.Context().Value(craftConfirmedRunKey{}))
+}
+
+// FileQuestion implements craftagent.FileQuestions, before anything is saved.
+func (p *craftRunPictures) FileQuestion(ctx context.Context, b craftagent.Binding, copyAs string) (string, error) {
+	tx, err := p.m.human.pages.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return "", err
+	}
+	defer tx.Rollback()
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	target := craftPictureTarget{page: b.Document.PageID}
+	if copyAs != "" {
+		target = craftPictureTarget{copyName: craftCreateName(copyAs, b.Document.App)}
+	}
+	return p.question(p.confirmedRun(ctx), tx, target)
+}
+
+// craftPictureTarget is a document, or the private one a copy will be.
+type craftPictureTarget struct{ page, copyName string }
+
+// question names the files of the chat, the document and who else would see
+// them, or is "" when nobody would. Only administrators can be asked about,
+// and only for the person's own private document: anybody else refuses.
+func (p *craftRunPictures) question(ctx context.Context, tx *sql.Tx, target craftPictureTarget) (string, error) {
+	var files []string
+	for _, source := range p.used {
+		id, ok := strings.CutPrefix(source, craftAttachmentSource)
+		if !ok {
+			continue
+		}
+		var name string
+		if err := tx.QueryRowContext(ctx, `SELECT filename FROM attachments WHERE id=? AND workspace_id=?`, id, p.a.WorkspaceID).Scan(&name); err != nil {
+			return "", craftPictureRefusal("not_in_chat", "This chat has no such file.")
+		}
+		files = append(files, craftQuestionName(name))
+	}
+	if len(files) == 0 {
+		return "", nil
+	}
+	rec, name := &pageRecord{OwnerUserID: p.a.HumanUserID, PrivateAudience: true}, target.copyName
+	if target.page != "" {
+		if err := tx.QueryRowContext(ctx, `SELECT id,name,COALESCE(owner_user_id,''),COALESCE(owner_crew_id,''),COALESCE(folder_id,''),private_audience FROM pages WHERE id=? AND workspace_id=?`,
+			target.page, p.a.WorkspaceID).Scan(&rec.ID, &name, &rec.OwnerUserID, &rec.OwnerCrewID, &rec.FolderID, &rec.PrivateAudience); err != nil {
+			return "", err
+		}
+	}
+	who, admins, err := p.m.human.pages.craftWiderThanChat(ctx, tx, p.a.WorkspaceID, p.a.ChatID, rec)
+	switch {
+	case err != nil:
+		return "", err
+	case who != "":
+		return "", craftMoreReaders(who)
+	case !admins:
+		return "", nil
+	case !craftNativePersonalSpace(rec, p.a.HumanUserID):
+		return "", craftMoreReaders("A workspace administrator")
+	}
+	list := files[0]
+	if n := len(files) - 1; n > 0 {
+		list = strings.Join(files[:n], ", ") + " and " + files[n]
+	}
+	question := "Add " + list + " to " + craftQuestionName(name) + "? Workspace administrators can open this document, but not this chat."
+	if len(question) > craftagent.MaxSummaryBytes {
+		// Never cut: the person must see every name they confirm.
+		r := craftPictureRefusal("too_many_files", "The person must be asked about these files, and their names don't fit in one question. Use fewer in one call.").(*craftagent.Refusal)
+		r.Hint = "Read detail.message."
+		return "", r
+	}
+	return question, nil
+}
+
+// craftQuestionName is a name inside a question: on one line, in quotes it
+// can't end itself, and with both its ends when it is long.
+func craftQuestionName(name string) string {
+	clean := strings.Map(func(r rune) rune {
+		switch {
+		case r == '“' || r == '”':
+			return '"'
+		case unicode.IsSpace(r):
+			return ' '
+		case !unicode.IsPrint(r):
+			return -1
+		}
+		return r
+	}, name)
+	r := []rune(strings.Join(strings.Fields(clean), " "))
+	if len(r) > 60 {
+		r = append(append(append([]rune{}, r[:40]...), '…'), r[len(r)-19:]...)
+	}
+	return "“" + string(r) + "”"
 }
 
 // readable: the run may read this source now.
@@ -170,73 +279,62 @@ func (p *craftRunPictures) repeated(ctx context.Context, tx *sql.Tx, out *crafta
 	}
 }
 
-// craftWiderThanChat says who can read the document but not the chat, or "".
-// The document's readers are those of documentReader, and the chat's those of
-// chataudience. A crew's document and one open by a public or client link are
-// always wider. A chat where an agent made something is closed to an ADMIN,
-// who still reads the private documents made in it: those, and only those, are
-// not wider for that, or no picture could go into them.
-func (h *PageHandler) craftWiderThanChat(ctx context.Context, tx *sql.Tx, workspace, page, chat string) (string, error) {
-	if crew, err := pageIsCrewShared(ctx, tx, workspace, page); err != nil {
-		return "", err
+// craftWiderThanChat says who can read the document but not the chat, or "";
+// administrators are told apart. The document's readers are those of
+// documentReader, and the chat's those of chataudience. A crew's document and
+// one open by a public or client link are always wider. rec without an ID is a
+// document still to be made.
+func (h *PageHandler) craftWiderThanChat(ctx context.Context, tx *sql.Tx, workspace, chat string, rec *pageRecord) (who string, admins bool, err error) {
+	if crew, err := pageIsCrewShared(ctx, tx, workspace, rec.ID); err != nil {
+		return "", false, err
 	} else if crew {
-		return "The crew", nil
+		return "The crew", false, nil
 	}
-	rec := &pageRecord{ID: page}
-	var linked, madeHere bool
-	if err := tx.QueryRowContext(ctx, `SELECT COALESCE(owner_user_id,''),COALESCE(owner_crew_id,''),COALESCE(folder_id,''),private_audience,
-  private_audience=0 AND (EXISTS(SELECT 1 FROM page_public_tokens t WHERE t.page_id=pages.id AND t.revoked_at IS NULL)
-   OR EXISTS(SELECT 1 FROM artifact_client_releases r WHERE r.page_id=pages.id AND r.public_id IS NOT NULL)
-   OR EXISTS(SELECT 1 FROM artifact_client_recipients c WHERE c.page_id=pages.id AND c.revoked_at IS NULL)),
-  private_audience=1 AND folder_id IS NULL AND owner_crew_id IS NULL
-   AND EXISTS(SELECT 1 FROM artifact_project_origins o WHERE o.page_id=pages.id AND o.workspace_id=pages.workspace_id AND o.chat_id=? AND o.human_user_id=pages.owner_user_id)
- FROM pages WHERE id=? AND workspace_id=?`, chat, page, workspace).Scan(&rec.OwnerUserID, &rec.OwnerCrewID, &rec.FolderID, &rec.PrivateAudience, &linked, &madeHere); err != nil {
-		return "", err
+	var linked bool
+	if err := tx.QueryRowContext(ctx, `SELECT NOT ?2 AND (EXISTS(SELECT 1 FROM page_public_tokens WHERE page_id=?1 AND revoked_at IS NULL)
+   OR EXISTS(SELECT 1 FROM artifact_client_releases WHERE page_id=?1 AND public_id IS NOT NULL)
+   OR EXISTS(SELECT 1 FROM artifact_client_recipients WHERE page_id=?1 AND revoked_at IS NULL))`, rec.ID, rec.PrivateAudience).Scan(&linked); err != nil {
+		return "", false, err
 	}
 	if linked {
-		return "Anyone with its link", nil
+		return "Anyone with its link", false, nil
 	}
 	audience, args := documentPeopleAudience(rec)
 	rows, err := tx.QueryContext(ctx, `SELECT u.id,m.role FROM workspace_members m JOIN users u ON u.id=m.user_id AND u.suspended_at IS NULL
  WHERE m.workspace_id=?`+audience, append([]any{workspace}, args...)...)
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 	defer rows.Close()
 	var people []pageViewer
 	for rows.Next() {
 		var person pageViewer
 		if err := rows.Scan(&person.UserID, &person.Role); err != nil {
-			return "", err
+			return "", false, err
 		}
 		people = append(people, person)
 	}
 	if err := rows.Err(); err != nil {
-		return "", err
+		return "", false, err
 	}
 	if err := rows.Close(); err != nil {
-		return "", err
+		return "", false, err
 	}
 	ctx = context.WithValue(ctx, pageAuthReaderKey{}, tx)
 	for _, person := range people {
-		admin := workspaceArtifactReader(person.Role)
-		if admin && madeHere {
-			continue
-		}
 		if inChat, err := chataudience.CanReadInWorkspaceQuery(ctx, tx, chat, person.UserID, workspace); err != nil {
-			return "", err
+			return "", false, err
 		} else if inChat {
 			continue
 		}
 		reads, err := h.documentReader(ctx, workspace, rec, person.UserID)
-		switch {
-		case err != nil:
-			return "", err
-		case reads && admin:
-			return "A workspace administrator", nil
-		case reads:
-			return "Somebody", nil
+		if err != nil {
+			return "", false, err
 		}
+		if reads && !workspaceArtifactReader(person.Role) {
+			return "Somebody", false, nil
+		}
+		admins = admins || reads
 	}
-	return "", nil
+	return "", admins, nil
 }

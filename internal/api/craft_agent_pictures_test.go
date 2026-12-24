@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"image"
 	"image/png"
 	"io"
@@ -18,7 +19,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/crewship-ai/crewship/internal/chataudience"
 	"github.com/crewship-ai/crewship/internal/craftagent"
 	"github.com/crewship-ai/crewship/internal/craftapps"
 )
@@ -30,12 +30,13 @@ type craftPictureApp struct{ craftagent.Adapter }
 
 func (a craftPictureApp) picture(ctx context.Context, call craftagent.Call) error {
 	var p struct {
-		Picture string `json:"picture"`
+		Picture string   `json:"picture"`
+		More    []string `json:"more"`
 	}
 	if err := json.Unmarshal(call.Params, &p); err != nil {
 		return err
 	}
-	_, err := craftagent.ReadPictures(ctx, []string{p.Picture})
+	_, err := craftagent.ReadPictures(ctx, append([]string{p.Picture}, p.More...))
 	return err
 }
 
@@ -65,6 +66,10 @@ type craftPictureRig struct {
 
 func (r *craftPictureRig) picture(page, source, request string) *httptest.ResponseRecorder {
 	return r.tools(r.a.RunID, map[string]any{"op": "call", "doc": page, "tool": r.tool, "params": map[string]any{"picture": source}, "base_version": 1, "request_id": request})
+}
+
+func (r *craftPictureRig) pictureAt(page, source, request string, base int64) *httptest.ResponseRecorder {
+	return r.tools(r.a.RunID, r.pictures(page, request, map[string]any{"base_version": base}, source))
 }
 
 // attach stores a file as an attachment of a chat.
@@ -333,6 +338,171 @@ func TestAChatsPictureStaysWithItsReaders(t *testing.T) {
 	}
 }
 
+// ask is one change that uses pictures of the chat, and the question it is
+// answered with; the confirmation is then answered through the person's card.
+func (r *craftPictureRig) ask(t *testing.T, run, page, request string, more map[string]any, sources ...string) (*craftConfirmRig, string) {
+	t.Helper()
+	w := r.tools(run, r.pictures(page, request, more, sources...))
+	var out craftagent.Outcome
+	if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil || out.Status != craftagent.StatusNeedsConfirmation || out.Confirmation == nil {
+		t.Fatalf("not asked: %d %s", w.Code, w.Body)
+	}
+	return &craftConfirmRig{craftCreateRig: r.craftCreateRig, page: page, id: out.Confirmation.ID}, out.Confirmation.Summary
+}
+
+func (r *craftPictureRig) pictures(page, request string, more map[string]any, sources ...string) map[string]any {
+	call := map[string]any{"op": "call", "doc": page, "tool": r.tool, "params": map[string]any{"picture": sources[0], "more": sources[1:]}, "base_version": 1, "request_id": request}
+	for k, v := range more {
+		call[k] = v
+	}
+	return call
+}
+
+func (r *craftPictureRig) ended(t *testing.T, run string) {
+	t.Helper()
+	mustExec(t, r.db, `INSERT INTO journal_entries(id,workspace_id,agent_id,entry_type,actor_type,summary,trace_id) VALUES(?,?,?,'run.completed','orchestrator','done',?)`, "ended-"+run, r.a.WorkspaceID, r.a.AgentID, run)
+}
+
+func (r *craftPictureRig) admin(t *testing.T) {
+	t.Helper()
+	mustExec(t, r.db, `INSERT INTO users(id,email,full_name) VALUES('admin','admin@example.test','Admin')`)
+	mustExec(t, r.db, `INSERT INTO workspace_members(id,workspace_id,user_id,role) VALUES('m-admin',?,'admin','ADMIN')`, r.a.WorkspaceID)
+}
+
+// An ADMIN reads the person's private documents, but not a chat where the
+// agent made one. The person decides about their file: what they confirm is
+// made by the server, after the run, and only that.
+func TestThePersonDecidesWhetherAdministratorsSeeAChatsPicture(t *testing.T) {
+	const ask = "? Workspace administrators can open this document, but not this chat."
+	for _, app := range []string{"word", "presentation"} {
+		start := func(t *testing.T) (*craftPictureRig, string) {
+			r := newCraftPictureRig(t, app)
+			r.admin(t)
+			r.attach(t, "att-photo", r.a.ChatID, r.logo)
+			mustExec(t, r.db, `UPDATE attachments SET filename='photo.jpg' WHERE id='att-photo'`)
+			r.attach(t, "att-logo", r.a.ChatID, r.logo)
+			return r, r.create(t, app, "Offer", "", "doc").PageID
+		}
+		t.Run(app+" confirmed", func(t *testing.T) {
+			r, page := start(t)
+			q, summary := r.ask(t, r.a.RunID, page, "one", nil, "attachment:att-photo", "attachment:att-logo", "/crew/shared/logo.png")
+			if summary != "Add “photo.jpg” and “logo.png” to “Offer”"+ask {
+				t.Errorf("asked %q", summary)
+			}
+			q.check(t, 1, true)
+			if again, _ := r.ask(t, r.a.RunID, page, "one", nil, "attachment:att-photo", "attachment:att-logo", "/crew/shared/logo.png"); again.id != q.id {
+				t.Error("the same call asks twice")
+			}
+			r.ended(t, r.a.RunID)
+			if code, v := q.answer(r.a.HumanUserID, "confirm"); code != 200 || v.State != "used" || v.Version != 2 {
+				t.Fatalf("%d %+v", code, v)
+			}
+			q.check(t, 2, false)
+			// It was for that picture only.
+			r.next(t, "run-next", "message-next")
+			if _, summary := r.ask(t, "run-next", page, "two", map[string]any{"base_version": 2}, "attachment:att-logo"); summary != "Add “logo.png” to “Offer”"+ask {
+				t.Errorf("asked %q", summary)
+			}
+		})
+		t.Run(app+" declined", func(t *testing.T) {
+			r, page := start(t)
+			q, _ := r.ask(t, r.a.RunID, page, "one", nil, "attachment:att-photo")
+			if code, v := q.answer(r.a.HumanUserID, "cancel"); code != 200 || v.State != "declined" {
+				t.Fatalf("%d %+v", code, v)
+			}
+			r.refused(t, r.tools(r.a.RunID, r.pictures(page, "one", map[string]any{"confirmation_id": q.id}, "attachment:att-photo")), craftagent.ReasonConfirmDeclined, "")
+			q.check(t, 1, false)
+		})
+		for name, change := range map[string]string{
+			"shared":  `UPDATE pages SET private_audience=0`,
+			"renamed": `UPDATE pages SET name='Annual report'`,
+			"file":    `UPDATE attachments SET filename='other.jpg' WHERE id='att-photo'`,
+		} {
+			for _, during := range []bool{false, true} {
+				t.Run(fmt.Sprintf("%s confirmed, then %s, during the save %v", app, name, during), func(t *testing.T) {
+					r, page := start(t)
+					q, _ := r.ask(t, r.a.RunID, page, "one", nil, "attachment:att-photo")
+					changed := false
+					once := func() {
+						if !changed {
+							changed = true
+							mustExec(t, r.db, change)
+						}
+					}
+					if during {
+						r.saving = once
+					} else {
+						once()
+					}
+					if _, v := q.answer(r.a.HumanUserID, "confirm"); v.Version != 0 || v.Reason == "" || v.Message == "" {
+						t.Errorf("%+v", v)
+					}
+					if !changed {
+						t.Fatal("nothing changed, so this proves nothing")
+					}
+					if n := r.count(t, `SELECT count(*) FROM artifact_versions WHERE page_id=?`, page); n != 1 {
+						t.Errorf("%d versions", n)
+					}
+				})
+			}
+		}
+		t.Run(app+" confirmed after the administrator left", func(t *testing.T) {
+			r, page := start(t)
+			q, _ := r.ask(t, r.a.RunID, page, "one", nil, "attachment:att-photo")
+			mustExec(t, r.db, `DELETE FROM workspace_members WHERE id='m-admin'`)
+			if code, v := q.answer(r.a.HumanUserID, "confirm"); code != 200 || v.State != "used" || v.Version != 2 {
+				t.Fatalf("%d %+v", code, v)
+			}
+			q.check(t, 2, false)
+		})
+		t.Run(app+" an administrator comes during the save", func(t *testing.T) {
+			r := newCraftPictureRig(t, app)
+			r.attach(t, "att-logo", r.a.ChatID, r.logo)
+			page := r.create(t, app, "Offer", "", "doc").PageID
+			came := false
+			r.saving = func() {
+				if !came {
+					came = true
+					r.admin(t)
+				}
+			}
+			r.refused(t, r.picture(page, "attachment:att-logo", "one"), craftagent.ReasonSource, "new request_id")
+			if !came {
+				t.Fatal("nobody came, so this proves nothing")
+			}
+			r.ask(t, r.a.RunID, page, "two", nil, "attachment:att-logo")
+		})
+		t.Run(app+" nobody new", func(t *testing.T) {
+			r := newCraftPictureRig(t, app) // no ADMIN
+			r.attach(t, "att-logo", r.a.ChatID, r.logo)
+			page := r.create(t, app, "Offer", "", "doc").PageID
+			if w := r.picture(page, "attachment:att-logo", "one"); w.Code != 200 || !strings.Contains(w.Body.String(), `"saved"`) {
+				t.Errorf("%d %s", w.Code, w.Body)
+			}
+			r.admin(t)
+			if w := r.pictureAt(page, "/crew/shared/logo.png", "two", 2); !strings.Contains(w.Body.String(), `"saved"`) {
+				t.Errorf("a file of the crew: %d %s", w.Code, w.Body)
+			}
+		})
+	}
+}
+
+// A chat nothing was made in is open to an ADMIN too, so nobody is asked.
+func TestAnAdministratorWhoReadsTheChatIsNoNewReader(t *testing.T) {
+	r := newCraftPictureRig(t, "word")
+	r.admin(t)
+	r.attach(t, "att-logo", r.a.ChatID, r.logo)
+	page := r.create(t, "word", "Offer", "", "doc").PageID
+	var trigger string
+	if err := r.db.QueryRow(`SELECT name FROM sqlite_master WHERE type='trigger' AND tbl_name='chats' AND sql LIKE '%OF private_artifact_author_user_id%'`).Scan(&trigger); err == nil {
+		mustExec(t, r.db, `DROP TRIGGER `+trigger)
+	}
+	mustExec(t, r.db, `UPDATE chats SET private_artifact_author_user_id=NULL WHERE id=?`, r.a.ChatID)
+	if w := r.picture(page, "attachment:att-logo", "one"); !strings.Contains(w.Body.String(), `"saved"`) {
+		t.Errorf("%d %s", w.Code, w.Body)
+	}
+}
+
 // craftPictureCopier can save its change only as a new document.
 type craftPictureCopier struct{ craftPictureApp }
 
@@ -346,64 +516,46 @@ func (a craftPictureCopier) WriteCopy(ctx context.Context, doc craftagent.Docume
 	return a.Write(ctx, doc, call, base)
 }
 
-// In a workspace with an ADMIN a picture from the chat goes into the document
-// the agent made in that chat, also into a copy. Another private document,
-// which the ADMIN reads and the chat's file not, does not take it.
-func TestAnAdministratorDoesNotBlockTheChatsOwnDocument(t *testing.T) {
-	for _, app := range []string{"word", "presentation"} {
-		t.Run(app, func(t *testing.T) {
-			r := newCraftPictureRig(t, app)
-			r.attach(t, "att-logo", r.a.ChatID, r.logo)
-			mustExec(t, r.db, `INSERT INTO users(id,email,full_name) VALUES('admin','admin@example.test','Admin')`)
-			mustExec(t, r.db, `INSERT INTO workspace_members(id,workspace_id,user_id,role) VALUES('m-admin',?,'admin','ADMIN')`, r.a.WorkspaceID)
-			reads := func(chat string) bool {
-				t.Helper()
-				ok, err := chataudience.CanReadInWorkspace(t.Context(), r.db, chat, "admin", r.a.WorkspaceID)
-				if err != nil {
-					t.Fatal(err)
-				}
-				return ok
-			}
-			if !reads(r.a.ChatID) {
-				t.Fatal("the ADMIN can't read a chat where nothing was made")
-			}
-			made := r.create(t, app, "Nabídka", "", "doc").PageID
-			if reads(r.a.ChatID) {
-				t.Fatal("the ADMIN reads the chat, so this proves nothing")
-			}
-			if w := r.picture(made, "attachment:att-logo", "made"); w.Code != 200 {
-				t.Errorf("the chat's own document: %d %s", w.Code, w.Body)
-			}
+// A copy is asked about by its own name, and the server makes it once the
+// person confirms, also when the run has ended.
+func TestACopyWithAChatsPictureIsAskedAbout(t *testing.T) {
+	r := newCraftPictureRig(t, "presentation")
+	reg := &craftagent.Registry{}
+	if err := reg.Register(craftPictureCopier{craftPictureApp{craftCreateFileApp{app: craftapps.Deck, tool: r.tool}}}); err != nil {
+		t.Fatal(err)
+	}
+	r.m.config.CraftAgents = reg
+	r.admin(t)
+	r.attach(t, "att-logo", r.a.ChatID, r.logo)
+	page := r.create(t, "presentation", "Offer", "", "doc").PageID
+	r.refused(t, r.picture(page, "attachment:att-logo", "lossy"), craftagent.ReasonLostFidelity, "copy_as")
+	q, summary := r.ask(t, r.a.RunID, page, "copy", map[string]any{"copy_as": "Offer 2.pptx"}, "attachment:att-logo")
+	if !strings.HasPrefix(summary, "Add “logo.png” to “Offer 2”? Workspace administrators") {
+		t.Errorf("asked %q", summary)
+	}
+	if n := r.count(t, `SELECT count(*) FROM craft_agent_created_documents`); n != 1 {
+		t.Fatalf("%d documents before the answer", n)
+	}
+	r.ended(t, r.a.RunID)
+	for range 2 {
+		if code, v := q.answer(r.a.HumanUserID, "confirm"); code != 200 || v.State != "used" || v.Reason != "" {
+			t.Fatalf("%d %+v", code, v)
+		}
+	}
+	if n := r.count(t, `SELECT count(*) FROM pages WHERE name='Offer 2' AND private_audience=1 AND owner_user_id=?`, r.a.HumanUserID); n != 1 {
+		t.Errorf("%d copies", n)
+	}
+	q.check(t, 1, false)
+}
 
-			// A private document from another chat, shared with this agent.
-			mustExec(t, r.db, `INSERT INTO chats(id,workspace_id,agent_id,created_by,visibility) VALUES('earlier-chat',?,?,?,'private')`, r.a.WorkspaceID, r.a.AgentID, r.a.HumanUserID)
-			other := r.create(t, app, "Smlouva", "", "other").PageID
-			mustExec(t, r.db, `UPDATE artifact_project_origins SET chat_id='earlier-chat' WHERE page_id=?`, other)
-			r.share(t, other, r.a.AgentID, "write")
-			r.next(t, "run-other", "message-other")
-			w := r.pictureIn("run-other", other, "attachment:att-logo", "other")
-			r.refused(t, w, craftagent.ReasonSource, "A workspace administrator can open the document but not this chat")
-			if !strings.Contains(w.Body.String(), "Copy to Crew shared") {
-				t.Errorf("does not say what to do: %s", w.Body)
-			}
-			if w := r.pictureIn("run-other", other, "/crew/shared/logo.png", "other-crew"); w.Code != 200 {
-				t.Errorf("from the crew: %d %s", w.Code, w.Body)
-			}
-			if app != "presentation" {
-				return
-			}
-			// The copy is made in this chat, whatever its original is.
-			reg := &craftagent.Registry{}
-			if err := reg.Register(craftPictureCopier{craftPictureApp{craftCreateFileApp{app: craftapps.Deck, tool: r.tool}}}); err != nil {
-				t.Fatal(err)
-			}
-			r.m.config.CraftAgents = reg
-			w = r.tools("run-other", map[string]any{"op": "call", "doc": other, "tool": r.tool, "params": map[string]any{"picture": "attachment:att-logo"}, "base_version": 2, "request_id": "copy", "copy_as": "Kopie"})
-			var out craftagent.Outcome
-			if json.Unmarshal(w.Body.Bytes(), &out) != nil || out.Status != craftagent.StatusCopied || !slices.Equal(out.Files, []string{"attachment:att-logo"}) {
-				t.Errorf("copy: %d %s", w.Code, w.Body)
-			}
-		})
+func TestAQuestionNamesFilesPlainly(t *testing.T) {
+	for in, want := range map[string]string{
+		"photo.jpg": "“photo.jpg”", "a”? Yes “b\n.png": "“a\"? Yes \"b .png”", "gpj.\u202eexe": "“gpj.exe”",
+		strings.Repeat("a", 80) + "konec.png": "“" + strings.Repeat("a", 40) + "…" + strings.Repeat("a", 10) + "konec.png”",
+	} {
+		if got := craftQuestionName(in); got != want {
+			t.Errorf("%q: %q, want %q", in, got, want)
+		}
 	}
 }
 

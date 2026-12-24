@@ -20,7 +20,7 @@ const (
 
 // PictureSource says in a tool's schema where a picture may come from. The
 // host decides it (FileReader); every tool that takes a picture says the same.
-const PictureSource = "attachment:<id> for a file the person attached to this chat, or the full path of a file in /output/<your agent>/ or /crew/shared/. PNG or JPEG, up to 10 MB and 64 million pixels; convert any other picture to one of them first. No web address: ask the person to attach the picture. Never carry an attachment of a private chat to people who can't open the chat, not through a file of your own either"
+const PictureSource = "attachment:<id> for a file the person attached to this chat, or the full path of a file in /output/<your agent>/ or /crew/shared/. PNG or JPEG, up to 10 MB and 64 million pixels; convert any other picture to one of them first. No web address: ask the person to attach the picture. When only workspace administrators would newly see an attached file, the chat asks the person first (needs_confirmation). Never carry an attachment of a private chat to people who can't open the chat, not through a file of your own either"
 
 // Picture is a PNG or JPEG file and its size in pixels.
 type Picture struct {
