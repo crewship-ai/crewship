@@ -5,9 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"image"
-	_ "image/jpeg" // DecodeConfig
-	_ "image/png"  // DecodeConfig
 	"io"
 	"maps"
 	"os"
@@ -30,9 +27,6 @@ const (
 	maxDocumentBytes = 32 << 20 // mooring.MaxNativeFileBytes
 	maxOutputBytes   = 8 << 20
 	defaultTimeout   = 60 * time.Second
-	maxPictureBytes  = 10 << 20
-	maxPicturesBytes = 24 << 20 // of one call
-	maxPicturesSize  = 64 << 20 // pixels of one call; the engine holds each picture unpacked
 )
 
 // Adapter implements craftagent.Adapter for DeckCraft: `deckcraft-cli run` on a copy of the document in a
@@ -335,26 +329,19 @@ func (a *Adapter) Verify(ctx context.Context, doc craftagent.Document, _ craftag
 
 // readPictures reads the pictures the commands put in, by the command's place.
 func readPictures(ctx context.Context, commands []command) (map[int][]byte, error) {
-	pictures, left, size := map[int][]byte{}, int64(maxPicturesBytes), int64(maxPicturesSize)
+	sources := make([]string, len(commands))
 	for i, c := range commands {
-		if c.source == "" {
-			continue
+		sources[i] = c.source
+	}
+	read, err := craftagent.ReadPictures(ctx, sources)
+	if err != nil {
+		return nil, err
+	}
+	pictures := map[int][]byte{}
+	for i, p := range read {
+		if p.Data != nil {
+			pictures[i] = p.Data
 		}
-		b, err := craftagent.ReadFile(ctx, c.source, min(maxPictureBytes, left))
-		if err != nil {
-			return nil, err
-		}
-		name := clip(filepath.Base(c.source), 80)
-		header, format, err := image.DecodeConfig(bytes.NewReader(b))
-		// Others can hold a picture larger than their header says.
-		if err != nil || !slices.Contains([]string{"png", "jpeg"}, format) || header.Width < 1 || header.Height < 1 {
-			return nil, invalid("insert.picture: %s is not a PNG or JPEG picture. Convert it to PNG or JPEG first", name)
-		}
-		if int64(header.Width) > size/int64(header.Height) {
-			return nil, invalid("insert.picture: %s is %d × %d pixels; the pictures of one call may have %d million together. Make it smaller first", name, header.Width, header.Height, maxPicturesSize/1_000_000)
-		}
-		size -= int64(header.Width) * int64(header.Height)
-		pictures[i], left = b, left-int64(len(b))
 	}
 	return pictures, nil
 }

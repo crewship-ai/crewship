@@ -517,7 +517,7 @@ func (s *Service) write(ctx context.Context, a Adapter, b Binding, t Tool, call 
 		}
 		return s.refused(ctx, b, t, call, r)
 	}
-	out = Outcome{Status: StatusSaved, App: b.Document.App, PageID: b.Document.PageID, Tool: t.Name, Version: saved.Version, BaseVersion: head, RequestID: call.RequestID, Changes: cand.Changes, Stored: cand.Stored, Warnings: cand.Warnings, AuditID: saved.AuditID}
+	out = Outcome{Status: StatusSaved, App: b.Document.App, PageID: b.Document.PageID, Tool: t.Name, Version: saved.Version, BaseVersion: head, RequestID: call.RequestID, Changes: cand.Changes, Stored: cand.Stored, Warnings: cand.Warnings, Files: cand.Files, AuditID: saved.AuditID}
 	ev := HandoffEvent{Type: HandoffEventType, App: b.Document.App, PageID: b.Document.PageID, Version: strconv.FormatInt(saved.Version, 10), BaseVersion: strconv.FormatInt(head, 10), ContentHash: saved.ContentHash, Mode: mode, Tool: t.Name, RequestID: call.RequestID, Changes: cand.Changes, AgentID: b.AgentID, RunID: b.RunID}
 	if mode == HandoffReplay {
 		ev.Commands = cand.Commands
@@ -548,7 +548,7 @@ func (s *Service) propose(ctx context.Context, a Adapter, b Binding, t Tool, cal
 		}
 		return s.refused(ctx, b, t, call, r)
 	}
-	return Outcome{Status: StatusProposed, App: b.Document.App, PageID: b.Document.PageID, Tool: t.Name, Version: call.BaseVersion, BaseVersion: call.BaseVersion, RequestID: call.RequestID, Changes: cand.Changes, Warnings: cand.Warnings, ProposalID: id}
+	return Outcome{Status: StatusProposed, App: b.Document.App, PageID: b.Document.PageID, Tool: t.Name, Version: call.BaseVersion, BaseVersion: call.BaseVersion, RequestID: call.RequestID, Changes: cand.Changes, Warnings: cand.Warnings, Files: cand.Files, ProposalID: id}
 }
 
 // summarize is the adapter's one-line description of a call, or "".
@@ -583,7 +583,7 @@ func (s *Service) copy(ctx context.Context, a Copier, b Binding, t Tool, call Ca
 	if cand.Unchanged && len(cand.Losses) == 0 {
 		return Outcome{Status: StatusUnchanged, App: b.Document.App, PageID: b.Document.PageID, Tool: t.Name, Version: call.BaseVersion, BaseVersion: call.BaseVersion, RequestID: call.RequestID, Warnings: cand.Warnings}
 	}
-	out := Outcome{Status: StatusCopied, App: b.Document.App, PageID: b.Document.PageID, Tool: t.Name, BaseVersion: call.BaseVersion, RequestID: call.RequestID, Changes: cand.Changes, Warnings: cand.Warnings, Losses: cand.Losses}
+	out := Outcome{Status: StatusCopied, App: b.Document.App, PageID: b.Document.PageID, Tool: t.Name, BaseVersion: call.BaseVersion, RequestID: call.RequestID, Changes: cand.Changes, Warnings: cand.Warnings, Files: cand.Files, Losses: cand.Losses}
 	made, err := s.Copies.CreateCopy(ctx, b, call.CopyAs, callSHA(call), cand.Bytes, out)
 	if err != nil {
 		if ctx.Err() != nil {

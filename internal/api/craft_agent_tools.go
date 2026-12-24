@@ -263,17 +263,12 @@ func (m *craftNativeAgentManager) bindCraftAgent(r *http.Request, a *artifactRun
 	}
 	b.Document.AttachmentID = attachment
 	if scoped, ok := adapter.(craftagent.EngineScoped); ok {
-		scoped.Files = func(ctx context.Context, source string, limit int64) ([]byte, error) {
-			// The request carries who asks; the call's own time runs out sooner.
-			timed, cancel := context.WithCancel(r.Context())
-			defer cancel()
-			defer context.AfterFunc(ctx, cancel)()
-			data, err := m.craftCreateSource(r.WithContext(timed), a, source, limit)
-			if refusal := craftagent.AsRefusal(err); refusal != nil && refusal.Reason == craftagent.ReasonSource {
-				refusal.Message, refusal.Hint = "This file can't be used; nothing was saved.", "Read detail.message. Use a file from your own output folder or /crew/shared/."
-				return nil, refusal
-			}
-			return data, err
+		pictures := &craftRunPictures{m: m, r: r, a: a}
+		scoped.Files = pictures.read
+		if host, ok := svc.Store.(*craftAgentHost); ok {
+			host.pictures = pictures
+		} else {
+			scoped.Files = nil // nobody would check the right again when saving
 		}
 		adapter = scoped
 	}

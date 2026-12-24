@@ -5,10 +5,10 @@ package wordcraft
 import (
 	"bytes"
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"image"
 	"image/color"
+	"image/jpeg"
 	"image/png"
 	"os"
 	"path/filepath"
@@ -32,12 +32,30 @@ func TestExportPDF(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	pic := image.NewRGBA(image.Rect(0, 0, 320, 120))
+	for x := range 320 {
+		for y := range 120 {
+			pic.Set(x, y, color.RGBA{uint8(40 + x/2), 90, uint8(200 - y), 255})
+		}
+	}
+	var logo, photo bytes.Buffer
+	if png.Encode(&logo, pic) != nil || jpeg.Encode(&photo, pic, nil) != nil {
+		t.Fatal("not encoded")
+	}
+	ctx := pictureFiles(t, map[string][]byte{"attachment:logo": logo.Bytes(), "/output/eva/photo.jpg": photo.Bytes()})
+	var warnings []string
 	blocks := func(on []byte, params string) []byte {
 		t.Helper()
-		c, err := a.Write(t.Context(), craftagent.Document{}, craftagent.Call{Tool: "insert_blocks", Params: json.RawMessage(params)}, on)
-		if err != nil {
+		call := craftagent.Call{Tool: "insert_blocks", Params: json.RawMessage(params)}
+		c, err := a.Write(ctx, craftagent.Document{}, call, on)
+		if err != nil || len(c.Losses) != 0 {
+			raw, _ := json.Marshal(craftagent.AsRefusal(err))
+			t.Fatalf("%s %+v", raw, c.Losses)
+		}
+		if err := a.Verify(ctx, craftagent.Document{}, craftagent.Tool{Name: call.Tool}, call, on, c.Bytes); err != nil {
 			t.Fatalf("%+v", err)
 		}
+		warnings = c.Warnings
 		return c.Bytes
 	}
 	person := func(on []byte, commands ...string) []byte {
@@ -54,16 +72,6 @@ func TestExportPDF(t *testing.T) {
 		}
 		return x.file
 	}
-	pic := image.NewRGBA(image.Rect(0, 0, 320, 120))
-	for x := range 320 {
-		for y := range 120 {
-			pic.Set(x, y, color.RGBA{uint8(40 + x/2), 90, uint8(200 - y), 255})
-		}
-	}
-	var logo bytes.Buffer
-	if err := png.Encode(&logo, pic); err != nil {
-		t.Fatal(err)
-	}
 	long := strings.TrimSpace(strings.Repeat("Druhá strana navazuje na první a drží stejné záhlaví i číslo. ", 12))
 	invoice := `{"after":0,"page_header":"Příklad s. r. o.","page_footer":"IČO 00000000","page_number":"center","blocks":[
 {"text":"Faktura č. 2026-118","style":"Title"},{"text":"Splatnost: 7. 1. 2027","align":"right"},
@@ -78,14 +86,20 @@ func TestExportPDF(t *testing.T) {
 	two += `]}`
 	const secret = "VYNECHAT"
 	doc := blocks(empty, `{"after":0,"blocks":[{"text":"Smlouva","style":"Title"},{"text":"`+secret+` Cena je pevná."},{"text":"Podpis"}]}`)
+	offer := blocks(empty, `{"after":0,"page_header":"Příklad s. r. o.","blocks":[{"picture":"attachment:logo","alt":"Logo Příklad","width":4,"align":"right"},
+{"text":"Nabídka zahrady","style":"Title"},{"text":"Návrh, výsadba a péče na jeden rok."},
+{"picture":"/output/eva/photo.jpg","alt":"Návrh záhonu","width":40,"align":"center","caption":"Obrázek 1: Návrh záhonu"},
+{"rows":[["Položka","Cena"],["Celkem","48 000 Kč"]],"header":true,"columns":["left","right"]},{"picture":"attachment:logo","alt":"Logo po tabulce"},{"text":"Platí 30 dní."}]}`)
+	if len(warnings) != 1 || !strings.Contains(warnings[0], "The picture in block 3 is 1") {
+		t.Errorf("a picture wider than the text: %q", warnings)
+	}
 	files := map[string]struct {
 		doc               []byte
 		comments, changes int
 		has               string
 	}{
-		"faktura": {blocks(empty, invoice), 0, 0, "17 500 Kč"},
-		"nabidka": {person(blocks(empty, `{"after":0,"blocks":[{"text":"Nabídka zahrady","style":"Title"},{"text":"Návrh, výsadba a péče na jeden rok."},{"text":"Cena","style":"Heading 2"},{"text":"48 000 Kč včetně DPH."}]}`),
-			`caret.set={"pos":{"block":2,"off":0}}`, `insert.picture={"data":"`+base64.StdEncoding.EncodeToString(logo.Bytes())+`","name":"zahrada.png"}`), 0, 0, "48 000 Kč"},
+		"faktura":    {blocks(empty, invoice), 0, 0, "17 500 Kč"},
+		"nabidka":    {offer, 0, 0, "Obrázek 1: Návrh záhonu"},
 		"dve-strany": {blocks(empty, two), 0, 0, "Kapitola 6"},
 		"zmeny": {person(doc, `review.trackChanges={"value":true}`, `select.range={"anchor":{"story":"body","path":[1],"off":0},"focus":{"story":"body","path":[1],"off":9}}`, `text.delete`,
 			`caret.set={"pos":{"block":2,"off":0}}`, `text.insert={"text":"Vložený ","raw":true}`, `review.trackChanges={"value":false}`,

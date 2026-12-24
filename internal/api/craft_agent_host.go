@@ -141,6 +141,8 @@ type craftAgentHost struct {
 	m     *craftNativeAgentManager
 	e     *craftNativeAgentEntry
 	store *mooring.NativeStore
+	// pictures are the files the call reads, or nil.
+	pictures *craftRunPictures
 }
 
 func (h *craftAgentHost) authorised(ctx context.Context) error {
@@ -219,6 +221,9 @@ func (h *craftAgentHost) Save(ctx context.Context, b craftagent.Binding, lease c
 	// at all (mooring.NativeRecord runs on the saving transaction).
 	receipt, err := h.store.SaveRecorded(ctx, l, base, candidate, func(ctx context.Context, tx *sql.Tx, r artifacts.VersionReceipt, _ []byte) error {
 		rec.Version = r.Version
+		if err := h.pictures.allowed(ctx, tx); err != nil {
+			return err
+		}
 		var e error
 		if notify, auditID, e = h.m.appendCraftAgentTool(ctx, tx, h.e, rec); e != nil {
 			return e

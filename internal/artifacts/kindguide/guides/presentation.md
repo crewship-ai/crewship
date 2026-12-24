@@ -1,7 +1,7 @@
 ---
 kind: presentation
 title: Presentation (native Craft)
-version: 1.5.0
+version: 1.6.0
 modes: [ask, propose, edit]
 application: deckcraft
 start_note: "Write all slides in one slides.insert; it chooses layouts and replaces the empty first slide. Slides count from 1."
@@ -27,8 +27,9 @@ Read `document.inspect` for the slides, their titles and layouts, then
 `slide.inspect` for the slide you change: `text.set` takes the object ids it
 lists. Slides count from 1. Put changes that belong together in one
 `command.batch`. After `slide.delete` say which slide you deleted, by number
-and title. `insert.picture` takes a picture from your output folder or
-`/crew/shared/`; `alt` says what it shows. It takes only PNG and JPEG, so
+and title. `insert.picture` takes a picture the person attached to
+this chat (`attachment:<id>`) or one from your output folder or `/crew/shared/`,
+and `files` in the answer says which; `alt` says what it shows. It takes only PNG and JPEG, so
 convert a GIF, WebP or any other picture first.
 
 `not_kept` in `document.inspect` lists what no save would keep, such as an

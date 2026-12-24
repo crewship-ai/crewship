@@ -1,0 +1,2 @@
+- **An agent can put a picture into a Word document.** `insert_blocks` takes a PNG or JPEG with a required alternative text, and optionally a width, an alignment and a caption. The picture stays in a PDF made from the document.
+- **A picture attached to the chat can go straight into a document.** In Word documents and presentations an agent uses a file the person attached (`attachment:<id>`), its own file or one from the crew's shared folder. The answer says which files were used, and the right to them is checked again when the document is saved.

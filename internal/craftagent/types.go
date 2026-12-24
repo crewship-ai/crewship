@@ -292,6 +292,8 @@ type Candidate struct {
 	Unchanged bool `json:"unchanged,omitempty"`
 	// Stored becomes Outcome.Stored once Verify passed and the save committed.
 	Stored json.RawMessage `json:"-"`
+	// Files become Outcome.Files.
+	Files []string `json:"-"`
 }
 
 // Status of a call outcome.
@@ -329,6 +331,9 @@ type Outcome struct {
 	// holds only what the host compared with the saved bytes, and no content.
 	Stored   json.RawMessage `json:"stored,omitempty"`
 	Warnings []string        `json:"warnings,omitempty"`
+	// Files are where the pictures a write put in came from, as the call
+	// named them.
+	Files []string `json:"files,omitempty"`
 	// AuditID names the audit record of a write.
 	AuditID string `json:"audit_id,omitempty"`
 	// Replayed: the same request_id was answered before; nothing new ran.

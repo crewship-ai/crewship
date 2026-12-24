@@ -1051,6 +1051,15 @@ The `internal/craftagent` package serves native tools from every Craft applicati
   `GET /api/v1/audit` leaves `made_from_*` out for a reader who would not see the
   Word document's own rows, and `craft_documents` for a run without it. Of the engine's own message only the
   code points it can't draw, and that a picture is missing, are passed on.
+- **Pictures**: a call names a picture as `attachment:<id>` or as a file of the
+  run's crew in the agent's output folder or `/crew/shared/` (`craftRunPictures`,
+  the rule of `craft_create`; links are refused). `files` in the answer names
+  what was read. An attachment is read by the
+  rule of every attachment read (`chatqueue.RunFileAudience`); one of another
+  chat answers like one that does not exist. The right is checked before the
+  file is read and again in the transaction that saves. `craftagent.ReadPictures`
+  takes whole PNG and JPEG files, 10 MiB each, 24 MiB and 64 million pixels in
+  one call. WordCraft compares the embedded file with the source byte for byte.
 - **Writes**: `base_version` and `request_id` are required. The Service checks
   the head (`version_moved`) and the consent version (`consent_stale`), runs the
   adapter on the base bytes, refuses any engine-reported loss or failed host

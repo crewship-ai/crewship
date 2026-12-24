@@ -1,9 +1,12 @@
 package wordcraft
 
 import (
+	"context"
 	"encoding/json"
+	"math"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/crewship-ai/crewship/internal/craftagent"
 )
@@ -16,6 +19,9 @@ const (
 	// paragraphs they become (a list is one block of many).
 	maxBlocks          = 100
 	maxBlockParagraphs = 400
+	maxBlockPictures   = 20
+	maxAlt             = 1000
+	pointsPerCm        = 72 / 2.54
 )
 
 const blocksSchema = `{"type":"object","required":["after","blocks"],"additionalProperties":false,"properties":{` +
@@ -24,9 +30,13 @@ const blocksSchema = `{"type":"object","required":["after","blocks"],"additional
 	`"text":{"type":"string","minLength":1,"description":"a paragraph"},` +
 	`"items":{"type":"array","minItems":1,"items":{"type":"string","minLength":1},"description":"a list, one entry per item"},` +
 	`"rows":{"type":"array","minItems":1,"maxItems":200,"items":{"type":"array","minItems":1,"maxItems":20,"items":{"type":"string"}},"description":"a table"},` +
+	`"picture":{"type":"string","minLength":1,"description":"a picture on a line of its own: ` + craftagent.PictureSource + `"},` +
+	`"alt":{"type":"string","minLength":1,"maxLength":1000,"description":"for picture, required: what it shows, for people who can't see it"},` +
+	`"width":{"type":"number","minimum":0.5,"maximum":50,"description":"for picture: centimetres; its own size when left out. Never wider than the text"},` +
+	`"caption":{"type":"string","minLength":1,"description":"for picture: a line below it, a paragraph of its own, in the style Caption when the document has it"},` +
 	`"style":{"type":"string","description":"paragraph style, for text; Normal when left out"},` +
-	`"align":{"enum":["left","center","right","justify"],"description":"for text"},` +
-	`"new_page":{"type":"boolean","description":"start this text on a new page"},` +
+	`"align":{"enum":["left","center","right","justify"],"description":"for text and picture"},` +
+	`"new_page":{"type":"boolean","description":"start this text or picture on a new page"},` +
 	`"numbered":{"type":"boolean","description":"for items: numbers instead of bullets"},` +
 	`"header":{"type":"boolean","description":"for rows: the first row repeats on each page"},` +
 	`"columns":{"type":"array","minItems":1,"maxItems":20,"items":{"enum":["left","center","right"]},"description":"for rows: the alignment of each column; right for amounts and numbers"}}}},` +
@@ -42,6 +52,10 @@ type blockParams struct {
 	Numbered bool       `json:"numbered"`
 	Header   bool       `json:"header"`
 	Columns  []string   `json:"columns"`
+	Picture  string     `json:"picture"`
+	Alt      string     `json:"alt"`
+	Width    float64    `json:"width"` // centimetres
+	Caption  string     `json:"caption"`
 }
 
 type blocksParams struct {
@@ -61,6 +75,11 @@ type newBlock struct {
 	rows    [][]string // a table
 	header  bool
 	columns []string // the alignment of its columns, or nil
+	// A picture: where it comes from, what it shows and its width in points, or
+	// 0. captioned: the next block is its caption.
+	picture, alt string
+	width        float64
+	captioned    bool
 }
 
 // decode checks the request and returns the paragraph to insert after and the
@@ -79,20 +98,28 @@ func (p *blocksParams) decode(m *model, raw json.RawMessage) (int, []newBlock, e
 		return 0, nil, err
 	}
 	var out []newBlock
-	total, table := 0, false
+	total, pictures, table := 0, 0, false
 	for i, b := range p.Blocks {
 		wrong := func(problem string) error { return invalid("block " + strconv.Itoa(i) + ": " + problem) }
 		kinds := 0
-		for _, set := range []bool{b.Text != "", b.Items != nil, b.Rows != nil} {
+		for _, set := range []bool{b.Text != "", b.Items != nil, b.Rows != nil, b.Picture != ""} {
 			if set {
 				kinds++
 			}
 		}
 		if kinds != 1 {
-			return 0, nil, wrong("give exactly one of text, items or rows")
+			return 0, nil, wrong("give exactly one of text, items, rows or picture")
 		}
-		if b.Text == "" && (b.Style != "" || b.Align != "" || b.NewPage) {
-			return 0, nil, wrong("style, align and new_page go with text")
+		if b.Text == "" && (b.Style != "" || b.Picture == "" && (b.Align != "" || b.NewPage)) {
+			return 0, nil, wrong("style goes with text, align and new_page with text or picture")
+		}
+		if b.Picture == "" && (b.Alt != "" || b.Width != 0 || b.Caption != "") {
+			return 0, nil, wrong("alt, width and caption go with picture")
+		}
+		switch b.Align {
+		case "", "left", "center", "right", "justify":
+		default:
+			return 0, nil, wrong("align is left, center, right or justify")
 		}
 		if b.Numbered && b.Items == nil || (b.Header || b.Columns != nil) && b.Rows == nil {
 			return 0, nil, wrong("numbered goes with items, header and columns with rows")
@@ -101,11 +128,6 @@ func (p *blocksParams) decode(m *model, raw json.RawMessage) (int, []newBlock, e
 		case b.Text != "":
 			if !textOK(b.Text, false) {
 				return 0, nil, wrong("text is a single line; give each paragraph its own block")
-			}
-			switch b.Align {
-			case "", "left", "center", "right", "justify":
-			default:
-				return 0, nil, wrong("align is left, center, right or justify")
 			}
 			style := "Normal"
 			if b.Style != "" {
@@ -116,6 +138,29 @@ func (p *blocksParams) decode(m *model, raw json.RawMessage) (int, []newBlock, e
 			}
 			total += len(b.Text)
 			out = append(out, newBlock{text: b.Text, style: style, align: b.Align, newPage: b.NewPage})
+		case b.Picture != "":
+			if pictures++; pictures > maxBlockPictures {
+				return 0, nil, wrong("at most " + strconv.Itoa(maxBlockPictures) + " pictures in one call")
+			}
+			if strings.TrimSpace(b.Alt) == "" || !textOK(b.Alt, false) || utf8.RuneCountInString(b.Alt) > maxAlt {
+				return 0, nil, wrong("a picture needs alt: one line of at most 1000 characters that says what it shows")
+			}
+			if b.Width != 0 && !(b.Width >= 0.5 && b.Width <= 50) {
+				return 0, nil, wrong("width is 0.5 to 50 centimetres")
+			}
+			if b.Caption != "" && (!textOK(b.Caption, false) || strings.TrimSpace(b.Caption) == "") {
+				return 0, nil, wrong("caption is a single line of text")
+			}
+			total += len(b.Alt) + len(b.Caption)
+			out = append(out, newBlock{style: "Normal", align: b.Align, newPage: b.NewPage, picture: b.Picture, alt: b.Alt,
+				width: math.Round(b.Width*pointsPerCm*100) / 100, captioned: b.Caption != ""})
+			if b.Caption != "" {
+				style := m.styleName("Caption")
+				if m.unknownStyle([]string{style}) != nil {
+					style = m.styleName("Normal")
+				}
+				out = append(out, newBlock{text: b.Caption, style: style, align: b.Align})
+			}
 		case b.Items != nil:
 			if len(b.Items) == 0 {
 				return 0, nil, wrong("a list needs an item")
@@ -237,6 +282,15 @@ func planBlocks(m *model, raw json.RawMessage) (plan, error) {
 		if b.newPage {
 			add("para.pageBreakBefore", map[string]any{"value": true})
 		}
+		if b.picture != "" {
+			if b.captioned {
+				add("para.keepNext", map[string]any{"value": true})
+			}
+			p.pictures = append(p.pictures, b.picture)
+			p.at = append(p.at, at)
+			p.commands = append(p.commands, command{name: "insert.picture", picture: len(p.pictures), alt: b.alt, width: b.width})
+			continue
+		}
 		add("text.insert", map[string]any{"text": b.text, "raw": true})
 	}
 	request.commands(add)
@@ -276,13 +330,15 @@ type storedTable struct {
 // on. It names only what verifyBlocks compares with the result; a header row is
 // not among that. What would be too long is counted instead.
 func storedBlocks(first int, blocks []newBlock, page pageParams) json.RawMessage {
-	var pages []int
+	var pages, pictures []int
 	var lists []storedList
 	var tables []storedTable
 	styles := map[string]int{}
 	for i, b := range blocks {
 		at := first + i
 		switch {
+		case b.picture != "":
+			pictures = append(pictures, at)
 		case b.rows != nil:
 			tables = append(tables, storedTable{Index: at, Rows: len(b.rows), Columns: len(b.rows[0])})
 		case b.first:
@@ -296,7 +352,7 @@ func storedBlocks(first int, blocks []newBlock, page pageParams) json.RawMessage
 			pages = append(pages, at)
 		}
 	}
-	out := map[string]any{"checked": "Text, styles, alignment, page starts, lists and table cells match the saved document. No need to read it again."}
+	out := map[string]any{"checked": "Text, styles, alignment, page starts, lists, table cells and pictures match the saved document. No need to read it again."}
 	if len(blocks) != 0 {
 		last := first + len(blocks) - 1
 		if blocks[len(blocks)-1].rows != nil {
@@ -318,7 +374,7 @@ func storedBlocks(first int, blocks []newBlock, page pageParams) json.RawMessage
 		name  string
 		count int
 		value any
-	}{{"new_page", len(pages), pages}, {"styles", len(styles), styles}, {"lists", len(lists), lists}, {"tables", len(tables), tables}} {
+	}{{"new_page", len(pages), pages}, {"styles", len(styles), styles}, {"lists", len(lists), lists}, {"tables", len(tables), tables}, {"pictures", len(pictures), pictures}} {
 		if part.count == 0 {
 			continue
 		}
@@ -335,7 +391,7 @@ func storedBlocks(first int, blocks []newBlock, page pageParams) json.RawMessage
 // verifyBlocks is the further rule of insert_blocks: the body is the base with
 // exactly the blocks asked for at the place asked for, and the styles and lists
 // the file had are all still there, unchanged.
-func verifyBlocks(params json.RawMessage, base, candidate []byte) error {
+func verifyBlocks(ctx context.Context, params json.RawMessage, base, candidate []byte) error {
 	a, err := parseModel(base)
 	if err != nil {
 		return lostFidelity("base unreadable")
@@ -375,9 +431,25 @@ func verifyBlocks(params json.RawMessage, base, candidate []byte) error {
 			return lostFidelity("the body changed beyond the inserted blocks")
 		}
 	}
+	// Read again, with the right to: the result holds these files and no others.
+	sources := make([]string, len(want))
+	for k, w := range want {
+		sources[k] = w.picture
+	}
+	pictures, err := craftagent.ReadPictures(ctx, sources)
+	if err != nil {
+		return err
+	}
+	media, err := newMedia(a, b, pictures)
+	if err != nil {
+		return err
+	}
 	list := -1
 	for k, w := range want {
 		num, problem := w.differs(b, bb[from+k])
+		if problem == "" && w.picture != "" {
+			problem = w.pictureDiffers(bb[from+k], pictures[k], media)
+		}
 		if problem != "" {
 			return lostFidelity("inserted block " + strconv.Itoa(k) + ": " + problem)
 		}
@@ -454,8 +526,12 @@ func (w newBlock) differs(m *model, raw json.RawMessage) (num int, problem strin
 		}
 		return -1, ""
 	}
+	text, objects := w.text, 0
+	if w.picture != "" {
+		text, objects = "\ufffc", 1
+	}
 	switch {
-	case got.Kind != "para" || got.Text != w.text || len(got.Objects) > 0:
+	case got.Kind != "para" || got.Text != text || len(got.Objects) != objects:
 		return -1, "the text differs"
 	case got.Props.Align != w.align && !(w.align == "left" && got.Props.Align == ""):
 		return -1, "the alignment differs"
