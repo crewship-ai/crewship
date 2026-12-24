@@ -135,6 +135,10 @@ person asked to delete.
 Tell the person by name every sheet, chart, row and column it deleted. If it is not
 offered, tell the person what this workbook can't take before you start.
 
+For a workbook another program made, `edit_workbook` takes only `formats`,
+`widths` and `freeze`: its schema says so. The rest of the file stays as it is.
+Write values with `write_range`, then format in one call.
+
 ### Attached in chat: GridCraft tools
 
 Call `inspect_workbook` for a short summary of the sheet names and used

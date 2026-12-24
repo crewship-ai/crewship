@@ -283,7 +283,7 @@ func (g *gridCraftAgentAdapter) commitStructural(ctx context.Context, b craftage
 	var err error
 	if t.Name == gridCraftEditTool && g.edit != nil {
 		// A request that can't be read never claims its request_id.
-		run.edit, err = newGridCraftWorkbookEdit(g.edit, call.Params)
+		run.edit, err = newGridCraftWorkbookEdit(g.edit, !g.m.sheetMadeHere(ctx, b.WorkspaceID, b.Document.PageID), call.Params)
 		if err != nil {
 			return craftagent.Outcome{}, craftagent.Refuse(craftagent.ReasonInvalid, run.edit.detail(err))
 		}

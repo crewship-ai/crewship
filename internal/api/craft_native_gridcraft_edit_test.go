@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"reflect"
 	"strings"
 	"testing"
@@ -212,24 +213,31 @@ func TestEditWorkbookRefusals(t *testing.T) {
 	}
 }
 
-// Only a workbook that began empty here, and that no file replaced.
-func TestEditWorkbookOnlyForAWorkbookMadeHere(t *testing.T) {
+// Only a workbook that began empty here, and that no file replaced, is written
+// anew; any other takes the change into its own file.
+func TestEditWorkbookWritesAnewOnlyAWorkbookMadeHere(t *testing.T) {
 	_, blank, _ := craftapps.Blank(craftapps.Sheet)
 	tool := craftagent.PolicyTool{Name: gridCraftEditTool, Class: craftagent.ClassStructure}
-	s, g, b, ctx := editScenario(t, blank, &oneCellEngine{})
+	refused := func(name string, g *gridCraftAgentAdapter, b craftagent.Binding, ctx context.Context) {
+		t.Helper()
+		if ok, why := g.Savable(ctx, b.Document, tool); !ok {
+			t.Errorf("%s: not offered: %s", name, why)
+		}
+		out, err := g.Commit(ctx, b, editTool, craftagent.Call{Tool: gridCraftEditTool, BaseVersion: b.Document.Head, RequestID: "x", Params: json.RawMessage(`{"sheets":[{"sheet":"Sheet1","cells":[{"at":"A1","values":[[5]]}]}]}`)})
+		if raw, _ := json.Marshal(out.Refusal); err != nil || !strings.Contains(string(raw), "not made in Crewship") {
+			t.Errorf("%s: %s %v", name, raw, err)
+		}
+	}
+	s, g, b, ctx := editScenario(t, blank, &oneCellEngine{value: "5"})
 	mustExec(t, s.f.rig.db, `INSERT INTO audit_logs(id,workspace_id,action,entity_type,entity_id,metadata) VALUES('import-1',?,?,'page',?,'{"source":"import"}')`,
 		b.WorkspaceID, auditActionCraftSheetSaved, b.Document.PageID)
-	if ok, _ := g.Savable(ctx, b.Document, tool); ok {
-		t.Error("offered although a file replaced the workbook")
-	}
+	refused("a file replaced the workbook", g, b, ctx)
 	uploaded, err := (&oneCellEngine{value: "1"}).Run(t.Context(), blank, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, g, b, ctx = editScenario(t, uploaded, &oneCellEngine{})
-	if ok, _ := g.Savable(ctx, b.Document, tool); ok {
-		t.Error("offered for an uploaded workbook")
-	}
+	_, g, b, ctx = editScenario(t, uploaded, &oneCellEngine{value: "5"})
+	refused("an uploaded workbook", g, b, ctx)
 	g.edit = nil
 	if ok, why := g.Savable(ctx, b.Document, tool); ok || why != craftagent.WithheldHostDisabled {
 		t.Error("offered without an engine")
@@ -434,5 +442,42 @@ func TestEditWorkbookFitsTheStart(t *testing.T) {
 	tool.Description = strings.Repeat("x", craftagent.MaxStartBytes)
 	if craftagent.StartFits(craftapps.Sheet, tool) {
 		t.Error("a schema over the limit fits")
+	}
+}
+
+// A workbook another program made: only how it looks changes, in its own file,
+// and undo brings the version before back.
+func TestEditWorkbookChangesAForeignWorkbookInPlace(t *testing.T) {
+	file, err := os.ReadFile("../sheetpatch/testdata/everything.xlsx")
+	if err != nil {
+		t.Fatal(err)
+	}
+	engine := &oneCellEngine{value: "5"}
+	s, g, b, ctx := editScenario(t, file, engine)
+	head := b.Document.Head
+	call := craftagent.Call{Tool: gridCraftEditTool, BaseVersion: head, RequestID: "look-1", Params: json.RawMessage(`{"sheets":[{"sheet":"Data","freeze":"A2","widths":[{"columns":"B","chars":20}],"formats":[{"range":"A1:D1","fill":"#FFE699","bold":true}]}]}`)}
+	out, err := g.Commit(ctx, b, editTool, call)
+	if err != nil || out.Status != craftagent.StatusSaved || out.Version != head+1 {
+		t.Fatalf("%+v %+v %v", out, out.Refusal, err)
+	}
+	if !strings.Contains(string(out.Stored), "Values and formulas are as they were") {
+		t.Errorf("%s", out.Stored)
+	}
+	before, after := sitParts(t, file), sitParts(t, s.stored(head+1))
+	for name, old := range before {
+		if changed := !bytes.Equal(old, after[name]); changed != (name == "xl/styles.xml" || name == "xl/worksheets/sheet1.xml") {
+			t.Errorf("%s changed: %v", name, changed)
+		}
+	}
+	for _, params := range []string{`{"sheets":[{"sheet":"Data","cells":[{"at":"A1","values":[[1]]}]}]}`, `{"sheets":[{"name":"New"}]}`, `{"sheets":[{"sheet":"Data","delete":true}]}`} {
+		refused, err := g.Commit(ctx, b, editTool, craftagent.Call{Tool: gridCraftEditTool, BaseVersion: head + 1, RequestID: params, Params: json.RawMessage(params)})
+		raw, _ := json.Marshal(refused.Refusal)
+		if err != nil || refused.Status != craftagent.StatusRefused || !strings.Contains(string(raw), "not made in Crewship") {
+			t.Errorf("%s: %s %v", params, raw, err)
+		}
+	}
+	undone := g.undoStructural(ctx, b, head+1, "undo-1")
+	if undone.Refusal != nil || !bytes.Equal(s.stored(undone.Version), file) {
+		t.Errorf("%+v %+v", undone, undone.Refusal)
 	}
 }

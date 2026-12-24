@@ -102,7 +102,8 @@ func TestCraftDocumentsStartsAWorkbookMadeHere(t *testing.T) {
 			t.Fatalf("%s: %s", name, said)
 		}
 		write := ask(`{"op":"tools","tool":"write_range"}`)
-		if made := name == "made here"; made != (whole.Next != nil && len(whole.Next.Schemas["edit_workbook"]) != 0) || made != (part.Next != nil && part.Next.Schemas == nil && strings.Contains(part.Next.Hint, "edit_workbook")) || made != strings.Contains(write, "edit_workbook") {
+		if made := name == "made here"; whole.Next == nil || part.Next == nil || part.Next.Schemas != nil || !strings.Contains(part.Next.Hint, "edit_workbook") ||
+			made != strings.Contains(string(whole.Next.Schemas["edit_workbook"]), `"charts"`) || !strings.Contains(string(whole.Next.Schemas["edit_workbook"]), `"formats"`) || made != strings.Contains(write, "edit_workbook") {
 			t.Errorf("%s: %s %+v %s", name, said, part, write)
 		}
 		t.Logf("%s: the first read answers with %d bytes", name, len(said))

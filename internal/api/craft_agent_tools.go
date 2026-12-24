@@ -468,6 +468,10 @@ func (g *gridCraftAgentAdapter) EngineTools(ctx context.Context, doc craftagent.
 	}
 	tools := gridCraftEngineTools(append(raws, gridCraftMCPReplaceDefinition), structural)
 	if g.edit != nil {
+		edit := craftagent.EngineTool{Name: gridCraftEditTool, Description: sheetedit.InPlaceDescription, InputSchema: json.RawMessage(sheetedit.InPlaceSchema), Next: gridCraftInPlaceNext}
+		if g.m.sheetMadeHere(ctx, doc.WorkspaceID, doc.PageID) {
+			edit.Description, edit.InputSchema, edit.Next, edit.Whole = sheetedit.Description, json.RawMessage(sheetedit.Schema), gridCraftEditNext, true
+		}
 		if g.editStandsIn(ctx, doc) {
 			for i := range tools {
 				if tools[i].Name == "write_range" {
@@ -475,7 +479,7 @@ func (g *gridCraftAgentAdapter) EngineTools(ctx context.Context, doc craftagent.
 				}
 			}
 		}
-		tools = append(tools, craftagent.EngineTool{Name: gridCraftEditTool, Description: sheetedit.Description, InputSchema: json.RawMessage(sheetedit.Schema)})
+		tools = append(tools, edit)
 	}
 	return tools, nil
 }
@@ -526,9 +530,6 @@ func (g *gridCraftAgentAdapter) Savable(ctx context.Context, doc craftagent.Docu
 	case t.Name == gridCraftEditTool:
 		if g.edit == nil {
 			return false, craftagent.WithheldHostDisabled
-		}
-		if !g.m.sheetMadeHere(ctx, doc.WorkspaceID, doc.PageID) {
-			return false, craftagent.WithheldNotSavable
 		}
 	case t.Class == craftagent.ClassStructure:
 		if _, ok := gridCraftStructuralOps[t.EngineName()]; !ok {

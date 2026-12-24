@@ -1,0 +1,1 @@
+- **An agent can format a workbook you uploaded.** Number formats, fonts, colours, borders, alignment, column widths and frozen rows are written into the workbook's own file; everything else in it keeps its bytes, and a change that would touch more is refused. Signed workbooks, workbooks with macros and protected sheets are left alone.

@@ -210,7 +210,7 @@ func BuildCatalog(p Policy, doc Document, handoff HandoffMode, engine []EngineTo
 		}
 		et, inEngine := byName[pt.EngineName()]
 		if inEngine {
-			t.Description, t.InputSchema = et.Description, et.InputSchema
+			t.Description, t.InputSchema, t.Next, t.Whole = et.Description, et.InputSchema, et.Next, et.Whole
 		}
 		switch {
 		case pt.Blocked != "":
