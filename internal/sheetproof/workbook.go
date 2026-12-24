@@ -26,7 +26,9 @@ type format [facets]string
 type cell struct {
 	value   string // "" when empty; otherwise its kind and content
 	formula *node
-	format  int // index into book.formats
+	first   ref    // the cell a shared formula is written in
+	text    string // what a text cell shows, without its formatting
+	format  int    // index into book.formats
 	other   string
 }
 
@@ -40,6 +42,7 @@ type row struct {
 type column struct {
 	min, max int
 	width    string // width, customWidth, bestFit
+	chars    float64
 	attrs    string
 	format   int
 }
@@ -51,7 +54,15 @@ type sheet struct {
 	cells       map[ref]*cell
 	rows        map[int]*row
 	cols        []column
+	groups      []group
 	rest        map[string][]*node // the other top-level elements, by name
+}
+
+// group is a formula that several cells share, or that fills them.
+type group struct {
+	area  Area
+	first ref
+	cells []ref // the cells of a shared formula
 }
 
 type ref struct{ col, row int }
@@ -63,6 +74,8 @@ type book struct {
 	main     *part
 	styles   *part
 	formats  []format
+	looks    []look
+	off      [][facets]bool // the parts of a format its xf says not to apply
 	index    map[format]int
 	xfs      []int // cellXfs index → formats
 	named    []string
@@ -181,6 +194,11 @@ func readBook(file []byte) (*book, error) {
 	if err != nil {
 		return nil, err
 	}
+	return bookOf(p)
+}
+
+func bookOf(p *pkg) (*book, error) {
+	var err error
 	b := &book{pkg: p, index: map[format]int{}, reserved: map[*part]bool{}}
 	if b.main, err = p.one(p.root, "officeDocument"); err != nil {
 		return nil, err
@@ -198,7 +216,16 @@ func readBook(file []byte) (*book, error) {
 	if err != nil {
 		return nil, err
 	}
-	var strs []string
+	fonts := b.styles.doc.child("fonts").list()
+	for _, p := range b.parts {
+		if p.doc == nil || p == b.styles {
+			continue
+		}
+		if err := nameFonts(p.doc, fonts); err != nil {
+			return nil, fmt.Errorf("%s: %w", p.name, err)
+		}
+	}
+	var strs, texts []string
 	if shared != nil {
 		b.reserved[shared] = true
 		if !shared.doc.is("sst") || len(shared.rels) > 0 {
@@ -212,7 +239,7 @@ func readBook(file []byte) (*book, error) {
 			if err != nil {
 				return nil, err
 			}
-			strs = append(strs, s)
+			strs, texts = append(strs, s), append(texts, visible(k))
 		}
 	}
 	seen, numbers := map[string]bool{}, map[string]bool{}
@@ -245,7 +272,7 @@ func readBook(file []byte) (*book, error) {
 			return nil, errors.New("sheets")
 		}
 		b.reserved[s.part] = true
-		if err := b.readSheet(s, strs); err != nil {
+		if err := b.readSheet(s, strs, texts); err != nil {
 			return nil, fmt.Errorf("sheet %q: %w", s.name, err)
 		}
 		b.sheets = append(b.sheets, s)
@@ -297,6 +324,44 @@ func richText(n *node) (string, error) {
 	return out, nil
 }
 
+// visible is the text of a string item without its formatting and phonetics.
+func visible(n *node) string {
+	if n.is("t") {
+		return n.text
+	}
+	out := ""
+	for _, k := range n.kids {
+		if !k.is("rPh") {
+			out += visible(k)
+		}
+	}
+	return out
+}
+
+// nameFonts puts the font itself where phonetics name one by its number.
+func nameFonts(n *node, fonts []*node) error {
+	if n.is("phoneticPr") {
+		for i := range n.attrs {
+			if n.attrs[i].space != "" || n.attrs[i].name != "fontId" {
+				continue
+			}
+			id, err := strconv.Atoi(n.attrs[i].value)
+			if err != nil || id < 0 || id >= len(fonts) {
+				return errors.New("a font that does not exist")
+			}
+			if n.attrs[i].value, err = plain(fonts[id]); err != nil {
+				return err
+			}
+		}
+	}
+	for _, k := range n.kids {
+		if err := nameFonts(k, fonts); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (b *book) readStyles() error {
 	if b.styles == nil {
 		return errors.New("missing")
@@ -329,13 +394,24 @@ func (b *book) readStyles() error {
 	if err != nil {
 		return err
 	}
-	codes := map[string]string{}
+	codes, extended := map[string]string{}, map[string]bool{}
 	for _, k := range doc.child("numFmts").list() {
 		id := k.get("numFmtId")
 		if _, twice := codes[id]; twice || !k.is("numFmt") {
 			return errors.New("number formats")
 		}
-		codes[id] = "code:" + k.get("formatCode")
+		rest := *k
+		rest.attrs = nil
+		for _, a := range k.attrs {
+			if a.space != "" || a.name != "numFmtId" {
+				rest.attrs = append(rest.attrs, a)
+			}
+		}
+		text, err := plain(&rest)
+		if err != nil {
+			return err
+		}
+		codes[id], extended[id] = "code:"+text, len(rest.attrs) != 1 || len(rest.kids) > 0
 	}
 	read := func(xf *node, base string) (format, error) {
 		var f format
@@ -438,6 +514,23 @@ func (b *book) readStyles() error {
 			n = len(b.formats)
 			b.index[f] = n
 			b.formats = append(b.formats, f)
+			id := k.get("numFmtId")
+			if id == "" {
+				id = "0"
+			}
+			at := func(list, name string) *node { // read checked the numbers
+				i, _ := strconv.Atoi(k.get(name))
+				return doc.child(list).kids[i]
+			}
+			l := look{number: "built in " + id, extended: extended[id], font: at("fonts", "fontId"), fill: at("fills", "fillId"), border: at("borders", "borderId"), align: k.child("alignment")}
+			for _, code := range doc.child("numFmts").list() {
+				if code.get("numFmtId") == id {
+					l.number = code.get("formatCode")
+				}
+			}
+			b.looks = append(b.looks, l)
+			b.off = append(b.off, [facets]bool{facetNumber: !applied(k, "applyNumberFormat"), facetFont: !applied(k, "applyFont"), facetFill: !applied(k, "applyFill"),
+				facetBorder: !applied(k, "applyBorder"), facetAlign: !applied(k, "applyAlignment")})
 		}
 		b.xfs = append(b.xfs, n)
 	}
@@ -466,7 +559,7 @@ var sheetDefaults = map[string]string{
 	"pageSetup":     `<` + nsMain + ` pageSetup :orientation="portrait">""</>`,
 }
 
-func (b *book) readSheet(s *sheet, strs []string) error {
+func (b *book) readSheet(s *sheet, strs, texts []string) error {
 	doc := s.part.doc
 	if !doc.is("worksheet") {
 		return errors.New("not a worksheet")
@@ -488,7 +581,7 @@ func (b *book) readSheet(s *sheet, strs []string) error {
 		case "dimension":
 			dimension = k.get("ref")
 		case "sheetData":
-			if err := b.readRows(s, k, strs); err != nil {
+			if err := b.readRows(s, k, strs, texts); err != nil {
 				return err
 			}
 		case "cols":
@@ -526,11 +619,56 @@ func (b *book) readSheet(s *sheet, strs []string) error {
 			}
 		}
 	}
+	if err := s.readGroups(); err != nil {
+		return err
+	}
 	b.dropBlank(s)
 	return nil
 }
 
-func (b *book) readRows(s *sheet, data *node, strs []string) error {
+// readGroups ties every cell of a shared formula to the cell that holds it.
+func (s *sheet) readGroups() error {
+	shared := map[string]int{}
+	refs := make([]ref, 0, len(s.cells))
+	for r, c := range s.cells {
+		if c.formula == nil {
+			continue
+		}
+		switch c.formula.get("t") {
+		case "", "normal":
+			continue
+		case "shared":
+			if _, ok := c.formula.attr("ref"); !ok {
+				refs = append(refs, r)
+				continue
+			}
+		}
+		a, ok := ParseArea(c.formula.get("ref"))
+		if !ok || !a.holds(r) {
+			return errors.New(r.String() + ": a formula for no cells")
+		}
+		s.groups = append(s.groups, group{area: a, first: r})
+		if c.formula.get("t") == "shared" {
+			si := c.formula.get("si")
+			if _, twice := shared[si]; twice || c.formula.text == "" {
+				return errors.New(r.String() + ": a shared formula given twice")
+			}
+			shared[si] = len(s.groups) - 1
+			s.groups[len(s.groups)-1].cells = []ref{r}
+		}
+	}
+	for _, r := range refs {
+		i, ok := shared[s.cells[r].formula.get("si")]
+		if !ok || !s.groups[i].area.holds(r) {
+			return errors.New(r.String() + ": a shared formula nobody holds")
+		}
+		s.cells[r].first = s.groups[i].first
+		s.groups[i].cells = append(s.groups[i].cells, r)
+	}
+	return nil
+}
+
+func (b *book) readRows(s *sheet, data *node, strs, texts []string) error {
 	at := 0
 	for _, k := range data.kids {
 		if !k.is("row") {
@@ -566,7 +704,7 @@ func (b *book) readRows(s *sheet, data *node, strs []string) error {
 				}
 				col = p.col
 			}
-			x, err := b.readCell(c, strs)
+			x, err := b.readCell(c, strs, texts)
 			if err != nil {
 				return fmt.Errorf("%s: %w", ref{col, at}, err)
 			}
@@ -576,7 +714,7 @@ func (b *book) readRows(s *sheet, data *node, strs []string) error {
 	return nil
 }
 
-func (b *book) readCell(c *node, strs []string) (*cell, error) {
+func (b *book) readCell(c *node, strs, texts []string) (*cell, error) {
 	f, err := b.xf(c, "s")
 	if err != nil {
 		return nil, err
@@ -601,13 +739,16 @@ func (b *book) readCell(c *node, strs []string) (*cell, error) {
 			}
 			if kind != "s" {
 				x.value = kind + ":" + k.text
+				if kind == "str" {
+					x.text = k.text
+				}
 				continue
 			}
 			i, err := strconv.Atoi(k.text)
 			if err != nil || i < 0 || i >= len(strs) {
 				return nil, errors.New("a string that does not exist")
 			}
-			x.value = strs[i]
+			x.value, x.text = strs[i], texts[i]
 		case "is":
 			if kind != "inlineStr" {
 				return nil, errors.New("cell content")
@@ -615,6 +756,7 @@ func (b *book) readCell(c *node, strs []string) (*cell, error) {
 			if x.value, err = richText(k); err != nil {
 				return nil, err
 			}
+			x.text = visible(k)
 		default:
 			return nil, errors.New("cell content")
 		}
@@ -635,7 +777,8 @@ func (b *book) readCols(s *sheet, cols *node) error {
 			return errors.New("columns")
 		}
 		last = hi
-		s.cols = append(s.cols, column{min: lo, max: hi, format: f, width: attrsOnly(k, "width", "customWidth", "bestFit"),
+		chars, _ := strconv.ParseFloat(k.get("width"), 64)
+		s.cols = append(s.cols, column{min: lo, max: hi, format: f, chars: chars, width: attrsOnly(k, "width", "customWidth", "bestFit"),
 			attrs: attrsWithout(k, "min", "max", "style", "width", "customWidth", "bestFit")})
 	}
 	return nil

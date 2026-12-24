@@ -99,11 +99,11 @@ func full() map[string]string {
 }
 
 func anchor(col, id string) string {
-	return `<xdr:twoCellAnchor><xdr:from><xdr:col>` + col + `</xdr:col></xdr:from><xdr:to><xdr:col>8</xdr:col></xdr:to><xdr:graphicFrame><a:graphic><a:graphicData uri="` + nsChart + `"><c:chart r:id="` + id + `"/></a:graphicData></a:graphic></xdr:graphicFrame></xdr:twoCellAnchor>`
+	return `<xdr:twoCellAnchor><xdr:from><xdr:col>` + col + `</xdr:col><xdr:row>0</xdr:row></xdr:from><xdr:to><xdr:col>8</xdr:col></xdr:to><xdr:graphicFrame><a:graphic><a:graphicData uri="` + nsChart + `"><c:chart r:id="` + id + `"/></a:graphicData></a:graphic></xdr:graphicFrame></xdr:twoCellAnchor>`
 }
 
 func chartXML(title, values, point string) string {
-	return head + `<c:chartSpace xmlns:c="` + nsChart + `"><c:chart><c:title><c:t>` + title + `</c:t></c:title><c:plotArea><c:barChart><c:ser><c:tx><c:strRef><c:f>Data!$B$1</c:f></c:strRef></c:tx><c:val><c:numRef><c:f>` + values + `</c:f><c:numCache><c:pt idx="0"><c:v>` + point + `</c:v></c:pt></c:numCache></c:numRef></c:val></c:ser></c:barChart></c:plotArea></c:chart></c:chartSpace>`
+	return head + `<c:chartSpace xmlns:c="` + nsChart + `" xmlns:a="` + nsDrawing + `"><c:chart><c:title><a:t>` + title + `</a:t></c:title><c:plotArea><c:barChart><c:barDir val="col"/><c:ser><c:tx><c:strRef><c:f>Data!$B$1</c:f></c:strRef></c:tx><c:val><c:numRef><c:f>` + values + `</c:f><c:numCache><c:ptCount val="3"/><c:pt idx="0"><c:v>` + point + `</c:v></c:pt><c:pt idx="1"><c:v>120.5</c:v></c:pt></c:numCache></c:numRef></c:val></c:ser></c:barChart></c:plotArea></c:chart></c:chartSpace>`
 }
 
 func pack(t *testing.T, parts map[string]string) []byte {
@@ -255,7 +255,7 @@ func TestNotationPassesAndTheLossBesideItDoesNot(t *testing.T) {
 					t.Errorf("the same workbook written another way: %v", err)
 				}
 			}
-			for name, change := range map[string]Change{"no change": {}, "another sheet's change": {Sheets: []Sheet{{Name: "Data", From: "Data"}, {Name: "Přehled", From: "Přehled", Cells: []Area{{30, 30, 31, 31}}}}}} {
+			for name, change := range map[string]Change{"no change": {}, "another sheet's change": {Sheets: []Sheet{{Name: "Data", From: "Data"}, {Name: "Přehled", From: "Přehled", Cells: []Cell{{30, 30, nil}}}}}} {
 				if Compare(base, pack(t, edit(t, full(), c.loses...)), change) == nil {
 					t.Errorf("%s: the loss was not found", name)
 				}

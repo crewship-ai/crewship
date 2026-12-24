@@ -1,6 +1,7 @@
 package sheetproof
 
 import (
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -9,15 +10,6 @@ import (
 func inAreas(areas []Area, r ref) bool {
 	for _, a := range areas {
 		if a.holds(r) {
-			return true
-		}
-	}
-	return false
-}
-
-func inSpans(spans []Span, n int) bool {
-	for _, s := range spans {
-		if n >= s.First && n <= s.Last {
 			return true
 		}
 	}
@@ -35,16 +27,7 @@ func (b *book) place(s *sheet, r ref) int {
 	return b.xfs[0]
 }
 
-func (c *comparer) sameFormat(x, y int, free [facets]bool) string {
-	names := [facets]string{"number format", "font", "fill", "border", "alignment", "protection", "cell style"}
-	f, g := c.a.formats[x], c.b.formats[y]
-	for i := range f {
-		if f[i] != g[i] && !free[i] {
-			return "the " + names[i] + " differs"
-		}
-	}
-	return ""
-}
+func (c *comparer) sameFormat(x, y int) string { return c.wrongFormat(x, y, ref{}, nil, false, false) }
 
 func (c *comparer) sheet(x, y *sheet, want Sheet) {
 	where := "sheet " + strconv.Quote(y.name)
@@ -66,17 +49,26 @@ func (c *comparer) sheet(x, y *sheet, want Sheet) {
 		order = append(order, k)
 	}
 	sort.Strings(order)
+	c.merges(where, x, x.rest["mergeCells"], y, y.rest["mergeCells"], want)
+	if want.TabColor != nil {
+		got := ""
+		for _, n := range y.rest["sheetPr"] {
+			got += attrsOf(n.child("tabColor"))
+		}
+		if got != ` :rgb="FF`+*want.TabColor+`"` {
+			c.add(where, "its tab does not have the colour asked for")
+		}
+	}
 	for _, k := range order {
 		old, now := x.rest[k], y.rest[k]
 		switch k {
 		case "mergeCells":
-			c.merges(where, old, now, want)
 			continue
 		case "sheetViews":
 			c.views(where, x, old, y, now, want)
 			continue
 		case "sheetPr":
-			if want.TabColor {
+			if want.TabColor != nil {
 				old, now = withoutChild(old, "tabColor"), withoutChild(now, "tabColor")
 			}
 		case "drawing":
@@ -112,17 +104,42 @@ func withoutChild(list []*node, name string) []*node {
 	return out
 }
 
+// maxTouched bounds the cells one change writes or formats.
+const maxTouched = 200_000
+
 func (c *comparer) cells(where string, x, y *sheet, want Sheet) {
-	seen := make(map[ref]bool, len(x.cells)+len(y.cells))
-	refs := make([]ref, 0, len(x.cells)+len(y.cells))
-	for _, m := range []map[ref]*cell{x.cells, y.cells} {
-		for r := range m {
-			if !seen[r] {
-				seen[r] = true
-				refs = append(refs, r)
+	written := make(map[ref]any, len(want.Cells))
+	seen := make(map[ref]bool, len(x.cells)+len(y.cells)+len(want.Cells))
+	refs := make([]ref, 0, len(x.cells)+len(y.cells)+len(want.Cells))
+	visit := func(r ref) {
+		if !seen[r] {
+			seen[r] = true
+			refs = append(refs, r)
+		}
+	}
+	for r := range x.cells {
+		visit(r)
+	}
+	for r := range y.cells {
+		visit(r)
+	}
+	for _, w := range want.Cells {
+		written[ref{w.Col, w.Row}] = w.Value
+		visit(ref{w.Col, w.Row})
+	}
+	touched := len(want.Cells)
+	for _, f := range want.Formats {
+		if touched += (f.Col2 - f.Col1 + 1) * (f.Row2 - f.Row1 + 1); touched > maxTouched {
+			c.add(where, "the change is too large to compare")
+			return
+		}
+		for row := f.Row1; row <= f.Row2; row++ {
+			for col := f.Col1; col <= f.Col2; col++ {
+				visit(ref{col, row})
 			}
 		}
 	}
+	c.guards(where, x, written)
 	sort.Slice(refs, func(i, j int) bool {
 		return refs[i].row < refs[j].row || refs[i].row == refs[j].row && refs[i].col < refs[j].col
 	})
@@ -138,46 +155,121 @@ func (c *comparer) cells(where string, x, y *sheet, want Sheet) {
 			now = &cell{format: c.b.place(y, r)}
 		}
 		at := where + ", cell " + r.String()
-		var free [facets]bool
-		for _, f := range want.Formats {
-			if f.holds(r) {
-				for i, on := range []bool{f.Number, f.Font, f.Fill, f.Border, f.Align} {
-					free[i] = free[i] || on
-				}
-			}
-		}
-		written := inAreas(want.Cells, r)
-		// Writing a date or an amount gives the cell its number format.
-		free[facetNumber] = free[facetNumber] || written
-		if why := c.sameFormat(old.format, now.format, free); why != "" {
+		value, writes := written[r]
+		text, _ := value.(string)
+		_, formula := value.(Formula)
+		if why := c.wrongFormat(old.format, now.format, r, want.Formats, strings.Contains(text, "\n"), formula); why != "" {
 			c.add(at, why)
+		}
+		if writes {
+			if now.other != "" {
+				c.add(at, "it has attributes nobody asked for")
+			}
+			if why := wrongValue(value, now); why != "" {
+				c.add(at, why)
+			}
+			c.results = c.results || formula
+			continue
 		}
 		if old.other != now.other {
 			c.add(at, "its attributes differ")
 		}
-		if written {
-			continue
-		}
 		switch {
-		case (old.formula == nil) != (now.formula == nil):
+		case (old.formula == nil) != (now.formula == nil), old.first != now.first:
 			c.add(at, "the formula differs")
 		case old.formula != nil && c.sameNode(x.part, old.formula, y.part, now.formula) != "":
 			c.add(at, "the formula differs")
 		case old.value != now.value:
-			if old.formula == nil || old.formula.text == "" || c.change.Calculated == nil || !c.change.Calculated(old.formula.text) {
+			if old.formula == nil || c.reached == nil || !c.reached(y.name, r.String()) || c.a.readsOutside(old.formula.text) {
 				c.add(at, "the value or its formatting differs")
 			}
+			c.results = true
+		}
+	}
+}
+
+var otherWorkbook = regexp.MustCompile(`\[[0-9]+\]`)
+
+// readsOutside: the formula reads another workbook, itself or by a name. Its
+// stored result is all there is of it.
+func (b *book) readsOutside(formula string) bool {
+	if otherWorkbook.MatchString(formula) {
+		return true
+	}
+	formula = strings.ToLower(formula)
+	for _, d := range b.names {
+		if otherWorkbook.MatchString(d.text) && strings.Contains(formula, strings.ToLower(d.name)) {
+			return true
+		}
+	}
+	return false
+}
+
+// guards refuses a write that would leave a second copy of the cell behind, or
+// take away the formula other cells share.
+func (c *comparer) guards(where string, x *sheet, written map[ref]any) {
+	if len(written) == 0 {
+		return
+	}
+	areas, _, _, ok := c.a.guarded(x)
+	if !ok {
+		c.add(where, "its tables can't be read")
+		return
+	}
+	for r := range written {
+		if inAreas(areas, r) {
+			c.add(where+", cell "+r.String(), "it belongs to a table's heading, its total row or a pivot table")
+			return
+		}
+	}
+	for _, g := range x.groups {
+		cells, hit, all := g.cells, false, true
+		if cells != nil {
+			_, hit = written[g.first]
+		} else {
+			for r := range written {
+				hit = hit || g.area.holds(r)
+			}
+			if size := (g.area.Col2 - g.area.Col1 + 1) * (g.area.Row2 - g.area.Row1 + 1); hit && size > len(written) {
+				all = false
+			} else if hit {
+				for row := g.area.Row1; row <= g.area.Row2; row++ {
+					for col := g.area.Col1; col <= g.area.Col2; col++ {
+						cells = append(cells, ref{col, row})
+					}
+				}
+			}
+		}
+		for _, r := range cells {
+			_, w := written[r]
+			all = all && w
+		}
+		if hit && !all {
+			c.add(where+", cell "+g.first.String(), "its formula also belongs to cells that are not written")
+			return
 		}
 	}
 }
 
 func (c *comparer) lines(where string, x, y *sheet, want Sheet) {
-	rows := map[int]bool{}
+	rows, touchedRows := map[int]bool{}, map[int]bool{}
+	edges, touchedCols := map[int]bool{}, map[int]bool{}
 	for r := range x.rows {
 		rows[r] = true
 	}
 	for r := range y.rows {
 		rows[r] = true
+	}
+	for _, w := range want.Cells {
+		touchedRows[w.Row], touchedCols[w.Col] = true, true
+	}
+	for _, f := range want.Formats {
+		for r := f.Row1; r <= f.Row2 && f.Row2-f.Row1 < maxTouched; r++ {
+			touchedRows[r] = true
+		}
+		for n := f.Col1; n <= f.Col2; n++ {
+			touchedCols[n] = true
+		}
 	}
 	for r := range rows {
 		old, now := x.rows[r], y.rows[r]
@@ -187,13 +279,12 @@ func (c *comparer) lines(where string, x, y *sheet, want Sheet) {
 		if now == nil {
 			now = &row{format: c.b.xfs[0]}
 		}
-		grown := old.height == "" && !strings.Contains(now.height, "customHeight") && touchesRow(want, r)
-		if old.attrs != now.attrs || old.styled != now.styled || old.height != now.height && !grown && !inSpans(want.Heights, r) ||
-			c.sameFormat(old.format, now.format, [facets]bool{}) != "" {
+		// A row nobody sized takes the height its text needs.
+		grown := old.height == "" && !strings.Contains(now.height, "customHeight") && touchedRows[r]
+		if old.attrs != now.attrs || old.styled != now.styled || old.height != now.height && !grown || c.sameFormat(old.format, now.format) != "" {
 			c.add(where, "row "+strconv.Itoa(r)+" differs")
 		}
 	}
-	edges := map[int]bool{}
 	for _, s := range [][]column{x.cols, y.cols} {
 		for _, col := range s {
 			edges[col.min], edges[col.max+1] = true, true
@@ -202,10 +293,8 @@ func (c *comparer) lines(where string, x, y *sheet, want Sheet) {
 	for _, w := range want.Widths {
 		edges[w.First], edges[w.Last+1] = true, true
 	}
-	for _, list := range [][]Area{want.Cells, formatAreas(want.Formats)} {
-		for _, a := range list {
-			edges[a.Col1], edges[a.Col2+1] = true, true
-		}
+	for n := range touchedCols {
+		edges[n], edges[n+1] = true, true
 	}
 	for n := range edges {
 		if n < 1 || n > 16384 {
@@ -219,41 +308,25 @@ func (c *comparer) lines(where string, x, y *sheet, want Sheet) {
 		if g < 0 {
 			g = c.b.xfs[0]
 		}
+		asked := -1.0
+		for _, w := range want.Widths {
+			if n >= w.First && n <= w.Last {
+				asked = w.Chars
+			}
+		}
 		// A column nobody sized is widened to show what is written in it.
-		grown := old.width == "" && touchesCol(want, n)
-		if old.attrs != now.attrs || old.width != now.width && !grown && !inSpans(want.Widths, n) || c.sameFormat(f, g, [facets]bool{}) != "" {
+		same := old.width == now.width || old.width == "" && touchedCols[n] && now.chars > 8 && now.chars <= 255
+		if asked >= 0 {
+			// The file adds the cell's padding to the width a person sets.
+			same = now.chars >= asked && now.chars < asked+1 && strings.Contains(now.width, `customWidth="1"`)
+		}
+		if old.attrs != now.attrs || !same || c.sameFormat(f, g) != "" {
 			c.add(where, "column "+ColumnName(n)+" differs")
 		}
 	}
 }
 
-func formatAreas(list []Format) []Area {
-	var out []Area
-	for _, f := range list {
-		out = append(out, f.Area)
-	}
-	return out
-}
-
-func touchesRow(want Sheet, n int) bool {
-	for _, a := range append(formatAreas(want.Formats), want.Cells...) {
-		if n >= a.Row1 && n <= a.Row2 {
-			return true
-		}
-	}
-	return false
-}
-
-func touchesCol(want Sheet, n int) bool {
-	for _, a := range append(formatAreas(want.Formats), want.Cells...) {
-		if n >= a.Col1 && n <= a.Col2 {
-			return true
-		}
-	}
-	return false
-}
-
-func (c *comparer) merges(where string, x, y []*node, want Sheet) {
+func (c *comparer) merges(where string, xs *sheet, x []*node, ys *sheet, y []*node, want Sheet) {
 	read := func(list []*node) (map[Area]bool, bool) {
 		out := map[Area]bool{}
 		for _, n := range list {
@@ -274,10 +347,42 @@ func (c *comparer) merges(where string, x, y []*node, want Sheet) {
 		return
 	}
 	for _, a := range want.Unmerge {
+		if !old[a] {
+			c.add(where, "there is no merged area to split")
+		}
 		delete(old, a)
 	}
+	_, tables, _, ok := c.a.guarded(xs)
+	if !ok {
+		c.add(where, "its tables can't be read")
+	}
 	for _, a := range want.Merge {
+		for b := range old {
+			if a.meets(b) {
+				c.add(where, "merged areas overlap")
+			}
+		}
+		for _, b := range tables {
+			if a.meets(b) {
+				c.add(where, "cells of a table are merged")
+			}
+		}
 		old[a] = true
+		// Only the first cell of a merged area shows; nothing may hide behind it.
+		for r, cell := range ys.cells {
+			if a.holds(r) && (r.col != a.Col1 || r.row != a.Row1) && (cell.value != "" || cell.formula != nil) {
+				c.add(where+", cell "+r.String(), "it is hidden in a merged area")
+				return
+			}
+		}
+	}
+	for _, w := range want.Cells {
+		for a := range old {
+			if a.holds(ref{w.Col, w.Row}) && (w.Col != a.Col1 || w.Row != a.Row1) && w.Value != nil && w.Value != "" {
+				c.add(where+", cell "+ref{w.Col, w.Row}.String(), "it is hidden in a merged area")
+				return
+			}
+		}
 	}
 	same := len(old) == len(now)
 	for a := range old {
@@ -358,215 +463,4 @@ func (c *comparer) newSheet(s *sheet) string {
 		}
 	}
 	return ""
-}
-
-const nsDraw = "http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing"
-
-// drawing returns the sheet's drawing part and its objects in order.
-func (b *book) drawing(s *sheet) (*part, []*node, string) {
-	list := s.rest["drawing"]
-	if len(list) == 0 || s.part == nil {
-		return nil, nil, ""
-	}
-	r, ok := s.part.relOf[relID(list[0])]
-	if !ok || r.external || r.kind != relDoc+"drawing" {
-		return nil, nil, "its drawing can't be read"
-	}
-	p := b.parts[r.target]
-	if p.doc == nil || p.doc.space != nsDraw || p.doc.name != "wsDr" {
-		return nil, nil, "its drawing can't be read"
-	}
-	return p, p.doc.kids, ""
-}
-
-func relID(n *node) string {
-	for _, a := range n.attrs {
-		if a.space == nsRel && a.name == "id" {
-			return a.value
-		}
-	}
-	return ""
-}
-
-func (n *node) find(space, name string, out *[]*node) {
-	if n.space == space && n.name == name {
-		*out = append(*out, n)
-	}
-	for _, k := range n.kids {
-		k.find(space, name, out)
-	}
-}
-
-// chartOf is the chart part of a drawing object that is one chart, or nil.
-func (b *book) chartOf(p *part, object *node) *part {
-	var charts []*node
-	object.find(nsChart, "chart", &charts)
-	ids := map[string]bool{}
-	namedIDs(object, ids)
-	if len(charts) != 1 || len(ids) != 1 {
-		return nil
-	}
-	r, ok := p.relOf[relID(charts[0])]
-	if !ok || r.external || r.kind != relDoc+"chart" {
-		return nil
-	}
-	x := b.parts[r.target]
-	if x.doc == nil || x.doc.space != nsChart || x.doc.name != "chartSpace" {
-		return nil
-	}
-	return x
-}
-
-// charts compares the drawing objects of a sheet whose charts change.
-func (c *comparer) charts(where string, y *sheet, want Sheet) {
-	part, objects, why := c.b.drawing(y)
-	if why != "" {
-		c.add(where, why)
-		return
-	}
-	if len(objects) != len(want.Charts) {
-		c.add(where, "the number of charts and pictures is not the one asked for")
-		return
-	}
-	used := map[string]bool{}
-	for i, w := range want.Charts {
-		at := where + ", chart " + strconv.Itoa(i+1)
-		if w.Sheet == "" {
-			p := c.b.chartOf(part, objects[i])
-			if p == nil {
-				c.add(at, "it is not a chart")
-				continue
-			}
-			for _, r := range p.rels {
-				if r.external || r.kind != "http://schemas.microsoft.com/office/2011/relationships/chartStyle" && r.kind != "http://schemas.microsoft.com/office/2011/relationships/chartColorStyle" {
-					c.add(at, "a new chart that points elsewhere")
-				}
-			}
-			continue
-		}
-		var from *sheet
-		for _, s := range c.a.sheets {
-			if s.name == w.Sheet {
-				from = s
-			}
-		}
-		if from == nil {
-			c.add(at, "no such chart")
-			continue
-		}
-		p, list, why := c.a.drawing(from)
-		if key := w.Sheet + "\x00" + strconv.Itoa(w.Index); why != "" || w.Index < 0 || w.Index >= len(list) || used[key] {
-			c.add(at, "no such chart")
-			continue
-		} else {
-			used[key] = true
-		}
-		old, now := list[w.Index], objects[i]
-		if !w.Moved && !w.Edited {
-			if why := c.sameNode(p, old, part, now); why != "" {
-				c.add(at, why)
-			}
-			continue
-		}
-		x, z := c.a.chartOf(p, old), c.b.chartOf(part, now)
-		if x == nil || z == nil {
-			c.add(at, "it is not a chart")
-			continue
-		}
-		if !w.Moved {
-			if why := c.samePlace(old, now); why != "" {
-				c.add(at, why)
-			}
-		}
-		if !w.Edited {
-			if why := c.sameParts(x, z); why != "" {
-				c.add(at, why)
-			}
-			continue
-		}
-		if why := c.sameData(x, z); why != "" {
-			c.add(at, why)
-		}
-	}
-	// A drawing holds nothing beside the objects compared here.
-	if part != nil {
-		if attrsWithout(part.doc) != "" {
-			c.add(where, "its drawing has attributes")
-		}
-		ids := map[string]bool{}
-		namedIDs(part.doc, ids)
-		if len(ids) != len(part.rels) {
-			c.add(where, "its drawing leads to something no object shows")
-		}
-	}
-}
-
-func (c *comparer) samePlace(x, y *node) string {
-	if x.name != y.name || attrsWithout(x) != attrsWithout(y) {
-		return "its place differs"
-	}
-	for _, name := range []string{"from", "to", "ext", "pos"} {
-		var a, b []*node
-		for _, k := range x.kids {
-			if k.space == nsDraw && k.name == name {
-				a = append(a, k)
-			}
-		}
-		for _, k := range y.kids {
-			if k.space == nsDraw && k.name == name {
-				b = append(b, k)
-			}
-		}
-		if len(a) != len(b) {
-			return "its place differs"
-		}
-		for i := range a {
-			s, err1 := plain(a[i])
-			t, err2 := plain(b[i])
-			if err1 != nil || err2 != nil || s != t {
-				return "its place differs"
-			}
-		}
-	}
-	return ""
-}
-
-// sameData: a chart whose look changed still reads the same cells, in the same
-// order, and leads to nothing new.
-func (c *comparer) sameData(x, y *part) string {
-	read := func(p *part) []string {
-		var list []*node
-		p.doc.find(nsChart, "ser", &list)
-		var out []string
-		for _, s := range list {
-			line := ""
-			for _, k := range s.kids {
-				var refs []*node
-				k.find(nsChart, "f", &refs)
-				for _, r := range refs {
-					line += k.name + "=" + r.text + "\n"
-				}
-			}
-			out = append(out, line)
-		}
-		return out
-	}
-	a, b := read(x), read(y)
-	if len(a) != len(b) {
-		return "it shows other data"
-	}
-	for i := range a {
-		p, q := strings.Split(a[i], "\n"), strings.Split(b[i], "\n")
-		if len(p) != len(q) {
-			return "it shows other data"
-		}
-		for j := range p {
-			s, f, _ := strings.Cut(p[j], "=")
-			t, g, _ := strings.Cut(q[j], "=")
-			if s != t || !c.sameFormula(f, g) {
-				return "it shows other data"
-			}
-		}
-	}
-	return c.sameLeftovers(x, y)
 }

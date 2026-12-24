@@ -34,6 +34,8 @@ var Notation = []string{
 	"a row's spans, and the sheet's dimension when it covers every cell",
 	"rows and cells that hold nothing and have no format",
 	"the calculation order (calcChain) left out: it is built again from the formulas",
+	"the request to calculate everything when the file opens, added",
+	"in a workbook without a theme: the usual theme, the names it gives the usual font and colour, and empty properties, added",
 	"a sheet's view, row height, margins and page setup left out or written with their defaults",
 }
 
@@ -67,6 +69,9 @@ type node struct {
 func (n *node) is(name string) bool { return n != nil && n.space == nsMain && n.name == name }
 
 func (n *node) attr(name string) (string, bool) {
+	if n == nil {
+		return "", false
+	}
 	for _, a := range n.attrs {
 		if a.space == "" && a.name == name {
 			return a.value, true
@@ -285,10 +290,16 @@ func open(file []byte) (*pkg, error) {
 	byExt, byPart := map[string]string{}, map[string]string{}
 	for _, k := range types.kids {
 		switch k.name {
-		case "Default":
-			byExt[strings.ToLower(k.get("Extension"))] = k.get("ContentType")
-		case "Override":
-			byPart[strings.TrimPrefix(k.get("PartName"), "/")] = k.get("ContentType")
+		case "Default", "Override":
+			list, name := byExt, k.get("Extension")
+			if k.name == "Override" {
+				list, name = byPart, strings.TrimPrefix(k.get("PartName"), "/")
+			}
+			name = strings.ToLower(name)
+			if _, twice := list[name]; twice || name == "" || k.get("ContentType") == "" {
+				return nil, errors.New("content type given twice or empty")
+			}
+			list[name] = k.get("ContentType")
 		default:
 			return nil, errors.New("content types")
 		}
@@ -307,7 +318,7 @@ func open(file []byte) (*pkg, error) {
 			rels[owner] = list
 			continue
 		}
-		x := &part{name: name, kind: byPart[name], raw: raw, relOf: map[string]relationship{}}
+		x := &part{name: name, kind: byPart[strings.ToLower(name)], raw: raw, relOf: map[string]relationship{}}
 		if x.kind == "" {
 			x.kind = byExt[strings.ToLower(strings.TrimPrefix(path.Ext(name), "."))]
 		}

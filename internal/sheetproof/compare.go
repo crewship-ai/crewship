@@ -2,70 +2,15 @@ package sheetproof
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"sort"
 	"strconv"
 	"strings"
+
+	"github.com/crewship-ai/crewship/internal/sheetresults"
 )
-
-// Change is what a save was asked to change. The zero Change is none.
-type Change struct {
-	// Sheets are the workbook's sheets after the change, in order. Nil: the same
-	// sheets, unchanged.
-	Sheets []Sheet
-	// Calculated says whether the result of an unchanged formula may be another
-	// one than the file held. Nil: results stay.
-	Calculated func(formula string) bool
-}
-
-// Sheet is one sheet after the change.
-type Sheet struct {
-	Name string
-	// From is the sheet's name before, "" for a new sheet.
-	From string
-	// Hidden is set when the change hides or shows the sheet.
-	Hidden *bool
-	// Cells hold whatever the change writes there.
-	Cells []Area
-	// Formats are areas whose format changes, only as named.
-	Formats []Format
-	// Widths and Heights are columns and rows whose size changes (1-based).
-	Widths, Heights []Span
-	// Merge and Unmerge are merged areas added and removed.
-	Merge, Unmerge []Area
-	// Freeze are the rows and columns to keep in view.
-	Freeze *Freeze
-	// TabColor is set when the tab's colour changes.
-	TabColor bool
-	// Charts are the sheet's charts after the change, when it changes them.
-	Charts []Chart
-	// ChangesCharts says Charts is meant.
-	ChangesCharts bool
-}
-
-// Format is an area and the parts of its format that change.
-type Format struct {
-	Area
-	Number, Font, Fill, Border, Align bool
-}
-
-// Span is a run of columns or rows.
-type Span struct{ First, Last int }
-
-// Freeze is a frozen pane; zero is none.
-type Freeze struct{ Rows, Cols int }
-
-// Chart is one drawing object of a sheet after the change: one the sheet had
-// before, or a new chart.
-type Chart struct {
-	// Sheet and Index name the object before the change (0-based, in the sheet's
-	// order). A new chart has Sheet "".
-	Sheet string
-	Index int
-	// Moved: its place may differ. Edited: its look may, never its data.
-	Moved, Edited bool
-}
 
 // Difference is one thing that is not the same, in words for a person.
 type Difference struct {
@@ -86,10 +31,14 @@ func (d Differences) Error() string {
 const maxDifferences = 20
 
 type comparer struct {
-	a, b    *book
-	change  Change
-	renamed map[string]string // lower-case sheet name before → after; "" when deleted
-	moved   bool              // the list of sheets changed
+	a, b     *book
+	change   Change
+	renamed  map[string]string // lower-case sheet name before → after; "" when deleted
+	moved    bool              // the list of sheets changed
+	shuffled bool              // a sheet was renamed, moved, deleted or put between others
+	// reached says whether a formula's result can follow from the change.
+	reached func(sheet, ref string) bool
+	results bool // some result is not the one the file held
 	out     Differences
 	open    map[[2]*part]bool
 	same    map[[2]*part]string
@@ -102,12 +51,21 @@ func Compare(base, candidate []byte, change Change) error {
 	if err != nil {
 		return fmt.Errorf("before: %w", err)
 	}
-	b, err := readBook(candidate)
+	files, err := open(candidate)
+	if err != nil {
+		return fmt.Errorf("after: %w", err)
+	}
+	if a.bare() {
+		if err := files.dropUsual(a.pkg); err != nil {
+			return Differences{{"workbook", err.Error()}}
+		}
+	}
+	b, err := bookOf(files)
 	if err != nil {
 		return fmt.Errorf("after: %w", err)
 	}
 	c := &comparer{a: a, b: b, change: change, renamed: map[string]string{}, open: map[[2]*part]bool{}, same: map[[2]*part]string{}}
-	return c.run()
+	return c.run(candidate)
 }
 
 func (c *comparer) add(where, what string) {
@@ -116,7 +74,7 @@ func (c *comparer) add(where, what string) {
 	}
 }
 
-func (c *comparer) run() error {
+func (c *comparer) run(candidate []byte) (err error) {
 	sheets := c.change.Sheets
 	if sheets == nil {
 		for _, s := range c.a.sheets {
@@ -129,6 +87,7 @@ func (c *comparer) run() error {
 		c.renamed[strings.ToLower(s.name)] = ""
 	}
 	c.moved = len(sheets) != len(c.a.sheets)
+	c.shuffled = len(sheets) < len(c.a.sheets)
 	for i, s := range sheets {
 		if s.From != "" {
 			if before[s.From] == nil || c.renamed[strings.ToLower(s.From)] != "" {
@@ -137,10 +96,40 @@ func (c *comparer) run() error {
 			c.renamed[strings.ToLower(s.From)] = strings.ToLower(s.Name)
 		}
 		c.moved = c.moved || c.a.sheets[i].name != s.From
+		if i < len(c.a.sheets) {
+			c.shuffled = c.shuffled || c.a.sheets[i].name != s.From || s.Name != s.From
+		} else {
+			c.shuffled = c.shuffled || s.From != ""
+		}
+	}
+	if c.shuffled {
+		for _, b := range []*book{c.a, c.b} {
+			if why := b.unplain(); why != "" {
+				c.add("workbook", "its sheets can't be renamed, moved or deleted safely, it has "+why)
+				return c.out
+			}
+		}
+		for _, s := range c.a.sheets {
+			if _, _, tables, _ := c.a.guarded(s); tables && c.renamed[strings.ToLower(s.name)] == "" {
+				c.add("sheet "+strconv.Quote(s.name), "a sheet with a table can't be deleted safely")
+				return c.out
+			}
+		}
 	}
 	if len(sheets) != len(c.b.sheets) {
 		c.add("workbook", "the number of sheets differs")
 		return c.out
+	}
+	if c.change.Sheets != nil {
+		var changed []sheetresults.Cell
+		for _, s := range sheets {
+			for _, w := range s.Cells {
+				changed = append(changed, sheetresults.Cell{Sheet: s.Name, Column: w.Col, Row: w.Row})
+			}
+		}
+		if c.reached, err = sheetresults.Reached(context.Background(), candidate, changed); err != nil {
+			return fmt.Errorf("after: %w", err)
+		}
 	}
 	for i, s := range sheets {
 		now := c.b.sheets[i]
@@ -167,6 +156,9 @@ func (c *comparer) run() error {
 	c.workbook()
 	c.styles()
 	c.packages()
+	if on := c.b.main.doc.child("calcPr"); c.results && (on == nil || on.get("fullCalcOnLoad") != "1") {
+		c.add("workbook", "it has new results and does not ask to have them calculated again")
+	}
 	if len(c.out) > 0 {
 		return c.out
 	}
@@ -197,6 +189,18 @@ func (c *comparer) workbook() {
 						view.attrs = append(view.attrs, a)
 					}
 					copied.kids = append(copied.kids, &view)
+				}
+				k = &copied
+			case k.is("calcPr") && n == y && x.child("calcPr").get("fullCalcOnLoad") == "":
+				copied := *k
+				copied.attrs = nil
+				for _, a := range k.attrs {
+					if a.space != "" || a.name != "fullCalcOnLoad" || a.value != "1" {
+						copied.attrs = append(copied.attrs, a)
+					}
+				}
+				if len(copied.attrs) == 0 && x.child("calcPr") == nil {
+					continue
 				}
 				k = &copied
 			}
@@ -415,9 +419,6 @@ func (c *comparer) sameNode(px *part, x *node, py *part, y *node) string {
 	if x.space != y.space || x.name != y.name {
 		return "it has " + y.name + " in place of " + x.name
 	}
-	if x.space == nsChart && (x.name == "numCache" || x.name == "strCache") && c.change.Calculated != nil {
-		return "" // the points of a chart follow its cells
-	}
 	if len(x.attrs) != len(y.attrs) {
 		return x.name + " has other attributes"
 	}
@@ -436,8 +437,11 @@ func (c *comparer) sameNode(px *part, x *node, py *part, y *node) string {
 			if why := c.sameTarget(r, q); why != "" {
 				return x.name + ": " + why
 			}
+		case x.space == nsMain && x.name == "hyperlink" && a.name == "location" && c.shuffled:
+			if !c.sameLocation(a.value, b.value) {
+				return "a link inside the workbook leads elsewhere"
+			}
 		case a.value == b.value:
-		case x.space == nsMain && x.name == "hyperlink" && a.name == "location" && c.sameFormula(a.value, b.value):
 		default:
 			return x.name + " " + a.name + " differs"
 		}
@@ -452,6 +456,14 @@ func (c *comparer) sameNode(px *part, x *node, py *part, y *node) string {
 		return x.name + " has other content"
 	}
 	for i := range x.kids {
+		if k := x.kids[i]; k.space == nsChart && (k.name == "numCache" || k.name == "strCache") && c.change.Sheets != nil {
+			a, err1 := plain(k)
+			b, err2 := plain(y.kids[i])
+			if err1 != nil || err2 != nil || a != b && c.sameCache(y) != "" {
+				return "the points of a chart differ"
+			}
+			continue
+		}
 		if why := c.sameNode(px, x.kids[i], py, y.kids[i]); why != "" {
 			return why
 		}
@@ -459,15 +471,25 @@ func (c *comparer) sameNode(px *part, x *node, py *part, y *node) string {
 	return ""
 }
 
-// sameFormula: y is x with the sheets' new names.
+// blind are functions whose result depends on a sheet's name, number or
+// neighbours without a reference that says so.
+var blind = map[string]bool{"INDIRECT": true, "HYPERLINK": true, "SHEET": true, "SHEETS": true, "CELL": true, "INFO": true, "FORMULATEXT": true}
+
+// sameFormula: y is x with the sheets' new names, and means the same cells.
 func (c *comparer) sameFormula(x, y string) bool {
-	if c.change.Sheets == nil {
+	if !c.shuffled {
 		return x == y
 	}
+	for _, name := range sheetresults.Calls(strings.ReplaceAll(x, " (", "(")) {
+		if blind[strings.TrimPrefix(strings.ToUpper(name), "_XLFN.")] {
+			return false
+		}
+	}
 	lost := false
-	renaming := false
+	var before []string
 	mapped, ok := sheetRefs(x, func(s string) string {
 		s = strings.ToLower(s)
+		before = append(before, s)
 		now, known := c.renamed[s]
 		if !known {
 			return s
@@ -475,15 +497,83 @@ func (c *comparer) sameFormula(x, y string) bool {
 		lost = lost || now == ""
 		return now
 	})
-	for old, now := range c.renamed {
-		renaming = renaming || old != now
-	}
-	// INDIRECT finds a sheet by a text nobody rewrites.
-	if !ok || lost || renaming && strings.Contains(strings.ToUpper(x), "INDIRECT(") {
+	if !ok || lost {
 		return false
 	}
-	now, ok := sheetRefs(y, strings.ToLower)
-	return ok && mapped == now
+	var after []string
+	now, ok := sheetRefs(y, func(s string) string {
+		s = strings.ToLower(s)
+		after = append(after, s)
+		return s
+	})
+	if !ok || mapped != now {
+		return false
+	}
+	// Jan:Mar!A1 reads every sheet between the two, whichever they are.
+	if !strings.Contains(mapped, "'!:'") {
+		return true
+	}
+	return c.sameRuns(before, after)
+}
+
+// sameRuns: between any two sheets a formula names lie the same sheets as
+// before. It asks this of every pair, also of those that are no range.
+func (c *comparer) sameRuns(before, after []string) bool {
+	place := func(list []*sheet, name string) int {
+		for i, s := range list {
+			if strings.EqualFold(s.name, name) {
+				return i
+			}
+		}
+		return -1
+	}
+	for i := 1; i < len(before); i++ {
+		a, b := place(c.a.sheets, before[i-1]), place(c.a.sheets, before[i])
+		p, q := place(c.b.sheets, after[i-1]), place(c.b.sheets, after[i])
+		if a < 0 || b < 0 || p < 0 || q < 0 {
+			return false
+		}
+		was, is := map[string]bool{}, map[string]bool{}
+		for _, s := range c.a.sheets[min(a, b) : max(a, b)+1] {
+			was[c.renamed[strings.ToLower(s.name)]] = true
+		}
+		for _, s := range c.b.sheets[min(p, q) : max(p, q)+1] {
+			is[strings.ToLower(s.name)] = true
+		}
+		if len(was) != len(is) {
+			return false
+		}
+		for name := range was {
+			if !is[name] {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// sameLocation compares where a link inside the workbook leads.
+func (c *comparer) sameLocation(x, y string) bool {
+	split := func(s string) (string, string) {
+		s = strings.TrimPrefix(s, "#")
+		i := strings.LastIndexByte(s, '!')
+		if i < 0 {
+			return "", s
+		}
+		name := s[:i]
+		if len(name) > 1 && name[0] == '\'' && name[len(name)-1] == '\'' {
+			name = strings.ReplaceAll(name[1:len(name)-1], "''", "'")
+		}
+		return strings.ToLower(name), s[i+1:]
+	}
+	a, b := split(x)
+	p, q := split(y)
+	if a != "" {
+		if a = c.renamed[a]; a == "" {
+			return false
+		}
+	}
+	return a == p && b == q
 }
 
 func (c *comparer) nodes(where string, px *part, x []*node, py *part, y []*node) {

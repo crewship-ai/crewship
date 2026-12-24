@@ -216,28 +216,52 @@ func write(file []byte, result, answer func(sheet, ref string) (Value, bool), sh
 	if len(changed) == 0 {
 		return file, done, nil
 	}
+	out, err := book.with(changed)
+	if err != nil {
+		return nil, Written{}, err
+	}
+	return out, done, nil
+}
+
+// RequestCalculation returns the workbook asking for a full calculation when it
+// opens, so that no program takes its stored results for the final ones.
+// Nothing else in the file changes.
+func RequestCalculation(file []byte) ([]byte, error) {
+	book, err := openBook(file)
+	if err != nil || book.requested {
+		return file, err
+	}
+	body, err := book.withRequest()
+	if err != nil {
+		return nil, err
+	}
+	return book.with(map[string][]byte{book.part.Name: body})
+}
+
+// with is the file with other content in some of its parts.
+func (b *book) with(changed map[string][]byte) ([]byte, error) {
 	var out bytes.Buffer
 	zw := zip.NewWriter(&out)
-	for _, part := range book.archive.File {
+	for _, part := range b.archive.File {
 		body, ok := changed[part.Name]
 		if !ok {
 			if err := zw.Copy(part); err != nil {
-				return nil, Written{}, err
+				return nil, err
 			}
 			continue
 		}
 		w, err := zw.CreateHeader(&zip.FileHeader{Name: part.Name, Method: zip.Deflate, Modified: part.Modified})
 		if err != nil {
-			return nil, Written{}, err
+			return nil, err
 		}
 		if _, err := w.Write(body); err != nil {
-			return nil, Written{}, err
+			return nil, err
 		}
 	}
 	if err := zw.Close(); err != nil {
-		return nil, Written{}, err
+		return nil, err
 	}
-	return out.Bytes(), done, nil
+	return out.Bytes(), nil
 }
 
 func (v Value) valid() bool {
