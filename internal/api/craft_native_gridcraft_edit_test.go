@@ -262,7 +262,8 @@ func (catalogSheet) EngineTools(context.Context, craftagent.Document) ([]craftag
 }
 
 // In a workbook made in Crewship one tool does it all: a search finds it first
-// and the single tools it replaces point to it. Another workbook keeps them.
+// and the single tools it replaces point to it. Another workbook keeps them, and
+// has it only for what no single tool does: formats.
 func TestEditWorkbookIsFoundFirst(t *testing.T) {
 	_, blank, _ := craftapps.Blank(craftapps.Sheet)
 	uploaded, err := (&oneCellEngine{value: "1"}).Run(t.Context(), blank, nil)
@@ -287,7 +288,7 @@ func TestEditWorkbookIsFoundFirst(t *testing.T) {
 			if err != nil {
 				t.Fatal(name, query, err)
 			}
-			if first := len(found.Tools) != 0 && found.Tools[0].Name == gridCraftEditTool; first != c.made {
+			if first := len(found.Tools) != 0 && found.Tools[0].Name == gridCraftEditTool; first != (c.made || name == "uploaded" && query == "format") {
 				t.Errorf("%s: %q finds %+v", name, query, found.Tools)
 			}
 		}
