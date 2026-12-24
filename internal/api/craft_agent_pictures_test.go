@@ -363,10 +363,35 @@ func (r *craftPictureRig) ended(t *testing.T, run string) {
 	mustExec(t, r.db, `INSERT INTO journal_entries(id,workspace_id,agent_id,entry_type,actor_type,summary,trace_id) VALUES(?,?,?,'run.completed','orchestrator','done',?)`, "ended-"+run, r.a.WorkspaceID, r.a.AgentID, run)
 }
 
+func (r *craftPictureRig) stopped(t *testing.T) {
+	t.Helper()
+	mustExec(t, r.db, `INSERT INTO journal_entries(id,workspace_id,agent_id,entry_type,actor_type,summary,trace_id) VALUES('stopped',?,?,'run.cancelled','user','stopped',?)`, r.a.WorkspaceID, r.a.AgentID, r.a.RunID)
+}
+
 func (r *craftPictureRig) admin(t *testing.T) {
 	t.Helper()
 	mustExec(t, r.db, `INSERT INTO users(id,email,full_name) VALUES('admin','admin@example.test','Admin')`)
 	mustExec(t, r.db, `INSERT INTO workspace_members(id,workspace_id,user_id,role) VALUES('m-admin',?,'admin','ADMIN')`, r.a.WorkspaceID)
+}
+
+// craftPictureLosses are the ways a confirmed picture loses its right before
+// the change is made; "nothing" is the control.
+var craftPictureLosses = map[string]func(*testing.T, *craftPictureRig, string){
+	"nothing": func(*testing.T, *craftPictureRig, string) {},
+	"membership": func(t *testing.T, r *craftPictureRig, _ string) {
+		mustExec(t, r.db, `DELETE FROM workspace_members WHERE user_id=?`, r.a.HumanUserID)
+	},
+	"the chat": func(t *testing.T, r *craftPictureRig, _ string) {
+		mustExec(t, r.db, `DELETE FROM chats WHERE id=?`, r.a.ChatID)
+	},
+	"the file": func(t *testing.T, r *craftPictureRig, _ string) {
+		mustExec(t, r.db, `DELETE FROM attachments`)
+	},
+	"agent edits": func(t *testing.T, r *craftPictureRig, page string) {
+		if w := r.edits(r.person(r.a.HumanUserID, r.source), page, r.a.ChatID, false); w.Code != 200 {
+			t.Fatalf("edits off: %d %s", w.Code, w.Body)
+		}
+	},
 }
 
 // An ADMIN reads the person's private documents, but not a chat where the
@@ -461,27 +486,11 @@ func TestThePersonDecidesWhetherAdministratorsSeeAChatsPicture(t *testing.T) {
 			}
 		})
 		// The person's answer counts after a stopped run, their lost rights too.
-		for name, lose := range map[string]func(*testing.T, *craftPictureRig, string){
-			"nothing": func(*testing.T, *craftPictureRig, string) {},
-			"membership": func(t *testing.T, r *craftPictureRig, _ string) {
-				mustExec(t, r.db, `DELETE FROM workspace_members WHERE user_id=?`, r.a.HumanUserID)
-			},
-			"the chat": func(t *testing.T, r *craftPictureRig, _ string) {
-				mustExec(t, r.db, `DELETE FROM chats WHERE id=?`, r.a.ChatID)
-			},
-			"the file": func(t *testing.T, r *craftPictureRig, _ string) {
-				mustExec(t, r.db, `DELETE FROM attachments WHERE id='att-photo'`)
-			},
-			"agent edits": func(t *testing.T, r *craftPictureRig, page string) {
-				if w := r.edits(r.person(r.a.HumanUserID, r.source), page, r.a.ChatID, false); w.Code != 200 {
-					t.Fatalf("edits off: %d %s", w.Code, w.Body)
-				}
-			},
-		} {
+		for name, lose := range craftPictureLosses {
 			t.Run(app+" stopped run, lost "+name, func(t *testing.T) {
 				r, page := start(t)
 				q, _ := r.ask(t, r.a.RunID, page, "one", nil, "attachment:att-photo")
-				mustExec(t, r.db, `INSERT INTO journal_entries(id,workspace_id,agent_id,entry_type,actor_type,summary,trace_id) VALUES('stopped',?,?,'run.cancelled','user','stopped',?)`, r.a.WorkspaceID, r.a.AgentID, r.a.RunID)
+				r.stopped(t)
 				lose(t, r, page)
 				code, v := q.answer(r.a.HumanUserID, "confirm")
 				versions := 1
@@ -566,9 +575,8 @@ func (a craftPictureCopier) WriteCopy(ctx context.Context, doc craftagent.Docume
 	return a.Write(ctx, doc, call, base)
 }
 
-// A copy is asked about as a new copy, also under the name of the original, and the server makes it once the
-// person confirms, also when the run has ended.
-func TestACopyWithAChatsPictureIsAskedAbout(t *testing.T) {
+func newCraftPictureCopyRig(t *testing.T) (*craftPictureRig, string) {
+	t.Helper()
 	r := newCraftPictureRig(t, "presentation")
 	reg := &craftagent.Registry{}
 	if err := reg.Register(craftPictureCopier{craftPictureApp{craftCreateFileApp{app: craftapps.Deck, tool: r.tool}}}); err != nil {
@@ -578,6 +586,40 @@ func TestACopyWithAChatsPictureIsAskedAbout(t *testing.T) {
 	r.admin(t)
 	r.attach(t, "att-logo", r.a.ChatID, r.logo)
 	page := r.create(t, "presentation", "Offer", "", "doc").PageID
+	return r, page
+}
+
+// After a stopped run a confirmed copy is made only while every right holds.
+func TestAConfirmedCopyNeedsEveryRightAfterAStoppedRun(t *testing.T) {
+	for name, lose := range craftPictureLosses {
+		t.Run("lost "+name, func(t *testing.T) {
+			r, page := newCraftPictureCopyRig(t)
+			q, _ := r.ask(t, r.a.RunID, page, "copy", map[string]any{"copy_as": "Offer.pptx"}, "attachment:att-logo")
+			before := r.count(t, `SELECT count(*) FROM artifact_versions`)
+			r.stopped(t)
+			lose(t, r, page)
+			code, v := q.answer(r.a.HumanUserID, "confirm")
+			want := 0
+			if name == "nothing" {
+				want = 1
+			}
+			if made := code == 200 && v.State == "used" && v.Reason == ""; made != (want == 1) || code == 200 && !made && v.Reason == "" {
+				t.Errorf("%d %+v", code, v)
+			}
+			if n := r.count(t, `SELECT count(*) FROM artifact_versions`) - before; n != want {
+				t.Errorf("%d new versions, want %d", n, want)
+			}
+			if n := r.count(t, `SELECT count(*) FROM artifact_versions WHERE page_id=?`, page); n != 1 {
+				t.Errorf("the original has %d versions", n)
+			}
+		})
+	}
+}
+
+// A copy is asked about as a new copy, also under the name of the original, and the server makes it once the
+// person confirms, also when the run has ended.
+func TestACopyWithAChatsPictureIsAskedAbout(t *testing.T) {
+	r, page := newCraftPictureCopyRig(t)
 	r.refused(t, r.picture(page, "attachment:att-logo", "lossy"), craftagent.ReasonLostFidelity, "copy_as")
 	q, summary := r.ask(t, r.a.RunID, page, "copy", map[string]any{"copy_as": "Offer.pptx"}, "attachment:att-logo")
 	if !strings.HasPrefix(summary, "Create a new private copy “Offer” with “logo.png”? Workspace owners and administrators") {
