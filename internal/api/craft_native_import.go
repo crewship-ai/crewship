@@ -8,7 +8,6 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
-	"path/filepath"
 	"sync"
 	"time"
 
@@ -74,6 +73,8 @@ type craftNativeImports struct {
 
 	moduleOnce sync.Once
 	modulePath string
+	moduleDir  string
+	closed     bool // the server stops: no new conversion or export
 	moduleErr  error
 	// convert replaces the engine conversion in tests.
 	convert  func(ctx context.Context, data []byte) (*craftsession.ImportResult, error)
@@ -119,7 +120,7 @@ func (im *craftNativeImports) sweepLocked(now time.Time) {
 // admitLocked claims the person's conversion slot, or says why not. Their oldest finished
 // imports make room for the new one.
 func (im *craftNativeImports) admitLocked(user, workspace string) bool {
-	if im.receiving[user] || im.active >= craftNativeImportMaxActive {
+	if im.closed || im.receiving[user] || im.active >= craftNativeImportMaxActive {
 		return false
 	}
 	for {
@@ -180,18 +181,42 @@ func (im *craftNativeImports) launch(p CraftNativeDocumentProfile) (craftsession
 			im.moduleErr = err
 			return
 		}
-		dir, err := os.MkdirTemp(im.tempRoot, "crewship-craft-engine-")
-		if err != nil {
-			im.moduleErr = err
-			return
-		}
-		im.modulePath = filepath.Join(dir, "engine.wasm")
-		im.moduleErr = os.WriteFile(im.modulePath, module, 0o600)
+		im.moduleDir, im.modulePath, im.moduleErr = craftengine.WriteModule(im.tempRoot, module)
 	})
 	if im.moduleErr != nil {
 		return nil, craftengine.ErrUnavailable
 	}
 	return craftsession.ExecLauncher(p.Application, im.modulePath, p.CLISHA256, 4096), nil
+}
+
+// close refuses new conversions and exports, waits for the ones in flight and
+// removes the engine's module file. When ctx ends first the file stays for the
+// next server start to remove. Closing again is harmless.
+func (im *craftNativeImports) close(ctx context.Context) error {
+	im.mu.Lock()
+	im.closed = true
+	im.mu.Unlock()
+	tick := time.NewTicker(20 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		im.mu.Lock()
+		busy := im.active + im.exporting
+		im.mu.Unlock()
+		if busy == 0 {
+			break
+		}
+		select {
+		case <-tick.C:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	// A module never written is not written any more.
+	im.moduleOnce.Do(func() { im.moduleErr = craftengine.ErrClosed })
+	if im.moduleDir == "" {
+		return nil
+	}
+	return os.RemoveAll(im.moduleDir)
 }
 
 func (d *craftNativeDocumentsHTTP) importStart(w http.ResponseWriter, r *http.Request) {

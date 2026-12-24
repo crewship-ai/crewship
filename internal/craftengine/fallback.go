@@ -114,7 +114,7 @@ func (f *Fallback) note(runtime string, degraded bool, reason string) {
 func (f *Fallback) Run(ctx context.Context, dir string, args []string, stdout, stderr io.Writer) error {
 	if primary := f.primaryIfAvailable(); primary != nil {
 		err := primary.Run(ctx, dir, args, stdout, stderr)
-		if err == nil || !errors.Is(err, ErrUnavailable) || errors.Is(err, ErrFailed) {
+		if err == nil || !errors.Is(err, ErrUnavailable) || errors.Is(err, ErrFailed) || errors.Is(err, ErrClosed) {
 			f.note(primary.Runtime(), false, "")
 			return err
 		}
@@ -146,6 +146,16 @@ func (f *Fallback) Prepare(ctx context.Context) error {
 	}
 	if p, ok := f.secondary.(Preparer); ok {
 		return p.Prepare(ctx)
+	}
+	return nil
+}
+
+// Close closes the worker engine, which removes its module file. The in-process
+// engine is left alone: it holds only memory, and closing it would wait for a
+// compile that cannot be interrupted.
+func (f *Fallback) Close(ctx context.Context) error {
+	if primary, ok := f.primary.(interface{ Close(context.Context) error }); ok {
+		return primary.Close(ctx)
 	}
 	return nil
 }

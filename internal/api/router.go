@@ -1139,6 +1139,9 @@ func (r *Router) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	SecurityHeaders(VersionHeader(r.version, EnforceOrigin(quiesceGate(http.HandlerFunc(r.routeWithRateLimiting))))).ServeHTTP(w, req)
 }
 
+// craftEnginesShutdownTimeout bounds waiting for engine work still running.
+const craftEnginesShutdownTimeout = 5 * time.Second
+
 // Shutdown releases the router's background resources, including its rate
 // limiter sweeps. The server calls it after the HTTP listener stops accepting
 // connections. It is safe on a partially constructed router and on repeat calls.
@@ -1176,6 +1179,12 @@ func (r *Router) Shutdown() {
 	r.craftNativeDocuments.forgetEngines()
 	if r.mooringHTTP != nil {
 		r.mooringHTTP.Close()
+	}
+	// Everything that starts an engine worker has been told to stop.
+	enginesCtx, cancelEngines := context.WithTimeout(context.Background(), craftEnginesShutdownTimeout)
+	defer cancelEngines()
+	if err := r.craftNativeDocuments.closeEngines(enginesCtx); err != nil && r.logger != nil {
+		r.logger.Warn("shutdown: Craft engine files were not all removed; the next start removes them", "error", err)
 	}
 	if r.documentsClient != nil {
 		r.documentsClient.CloseIdleConnections()

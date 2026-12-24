@@ -185,6 +185,31 @@ func (d *craftNativeDocumentsHTTP) forgetEngines() {
 	}
 }
 
+// closeEngines removes the module files this router's engines and imports keep
+// for their workers, once the work that reads them has ended.
+func (d *craftNativeDocumentsHTTP) closeEngines(ctx context.Context) error {
+	if d == nil {
+		return nil
+	}
+	d.mu.RLock()
+	engines, imports := []craftengine.Engine{}, d.imports
+	for _, p := range d.profiles {
+		engines = append(engines, p.Engine)
+	}
+	for _, retained := range d.retainedWord {
+		engines = append(engines, retained.profile.Engine)
+	}
+	d.mu.RUnlock()
+	var err error
+	if imports != nil {
+		err = imports.close(ctx)
+	}
+	for _, e := range engines {
+		err = errors.Join(err, craftengine.Release(ctx, e))
+	}
+	return err
+}
+
 // craftEnginePreparingMessage is the answer a person reads while an engine is
 // prepared after a start or an installation.
 func craftEnginePreparingMessage(app string) string {
