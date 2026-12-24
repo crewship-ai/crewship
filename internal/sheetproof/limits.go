@@ -20,6 +20,9 @@ const (
 	maxTouched = 200_000
 	// maxAsked bounds the formats, merged areas, widths and charts of a change.
 	maxAsked = 1_000
+	// maxLines bounds the runs of rows and columns that come and go on a sheet;
+	// each reads every formula of the workbook.
+	maxLines = 20
 	// maxSteps bounds work that grows with one thing times another.
 	maxSteps = 50_000_000
 )
@@ -36,6 +39,9 @@ func (c Change) bounded() error {
 	for _, s := range c.Sheets {
 		cells += len(s.Cells) + len(s.Likes)
 		asked += len(s.Formats) + len(s.Widths) + len(s.Merge) + len(s.Unmerge) + len(s.Charts)
+		if len(s.Lines) > maxLines {
+			return ErrTooLarge
+		}
 		if cells > maxTouched || asked > maxAsked {
 			return ErrTooLarge
 		}

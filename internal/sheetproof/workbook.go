@@ -58,6 +58,7 @@ type sheet struct {
 	cols        []column
 	groups      []group
 	rest        map[string][]*node // the other top-level elements, by name
+	moved       map[ref]bool       // cells whose results may differ after lines came or went
 }
 
 // group is a formula that several cells share, or that fills them.

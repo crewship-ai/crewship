@@ -29,6 +29,9 @@ type Plan struct {
 	Deleted []string
 	// Taken are the areas that took the format of the cells beside them.
 	Taken []string
+	// Inserted are the rows and columns put in, Extended what grew to take them
+	// in, Short the totals beside a new column that do not count it.
+	Inserted, Extended, Short []string
 	// Moved: a cell may no longer be where, or what, it was under its address.
 	Moved bool
 	// Gone names the sheets deleted.
@@ -89,7 +92,9 @@ func (p *planner) after(param, name string) (*target, error) {
 }
 
 // Plan checks the request against the workbook.
-func (r Request) Plan(book sheetproof.Outline) (Plan, error) {
+// The book is as it is after the request's rows and columns came and went;
+// moved says for each sheet what that did.
+func (r Request) Plan(book sheetproof.Outline, moved map[string][]sheetproof.Moved) (Plan, error) {
 	p := &planner{}
 	number := 0
 	for i := range book.Sheets {
@@ -121,6 +126,9 @@ func (r Request) Plan(book sheetproof.Outline) (Plan, error) {
 		if t.before != "" && t.hidden && t.entry.hidden != nil && !*t.entry.hidden {
 			p.do(t.entry.param+".hidden", "sheet.unhide", map[string]any{"sheet": t.before})
 			t.hidden = false
+		}
+		if err := p.lines(t, moved[t.before]); err != nil {
+			return Plan{}, err
 		}
 		if err := p.oldCharts(t); err != nil {
 			return Plan{}, err

@@ -13,6 +13,9 @@ type Sheet struct {
 	Name string
 	// From is the sheet's name before, "" for a new sheet.
 	From string
+	// Lines are rows and columns put in and taken away, one after another, before
+	// anything else: every address below is one of the sheet after them.
+	Lines []Lines
 	// Hidden is set when the change hides or shows the sheet.
 	Hidden *bool
 	// Cells are the cells written, each with what it holds afterwards.

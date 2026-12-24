@@ -53,14 +53,18 @@ type Result struct {
 
 // Saved tells the caller what the file holds, read from the file itself.
 type Saved struct {
-	Checked string            `json:"checked"`
-	Sheets  []SavedSheet      `json:"sheets"`
-	Written []string          `json:"written,omitempty"`
-	Format  string            `json:"format,omitempty"`
-	Deleted []string          `json:"deleted,omitempty"`
-	Tell    string            `json:"tell,omitempty"`
-	Results map[string]string `json:"results,omitempty"`
-	More    string            `json:"more,omitempty"`
+	Checked string       `json:"checked"`
+	Sheets  []SavedSheet `json:"sheets"`
+	Written []string     `json:"written,omitempty"`
+	Format  string       `json:"format,omitempty"`
+	Deleted []string     `json:"deleted,omitempty"`
+	// Inserted, Extended and Short are those of Plan.
+	Inserted []string          `json:"inserted,omitempty"`
+	Extended []string          `json:"extended,omitempty"`
+	Short    []string          `json:"not_counted,omitempty"`
+	Tell     string            `json:"tell,omitempty"`
+	Results  map[string]string `json:"results,omitempty"`
+	More     string            `json:"more,omitempty"`
 }
 
 // SavedSheet is one sheet, in the workbook's order.
@@ -81,14 +85,14 @@ func (r Request) Apply(ctx context.Context, engine Engine, base []byte) (Result,
 		return Result{}, err
 	}
 	defer release()
-	before, err := sheetproof.Read(ctx, base)
+	before, moved, err := r.shifted(ctx, base)
 	if errors.Is(err, sheetproof.ErrTooLarge) {
 		return Result{}, ErrWorkbookTooLarge
 	}
 	if err != nil {
 		return Result{}, err
 	}
-	plan, err := r.Plan(before)
+	plan, err := r.Plan(before, moved)
 	if err != nil {
 		return Result{}, err
 	}
@@ -203,6 +207,13 @@ func saved(plan Plan, book sheetproof.Outline) Saved {
 	// All of it, however long: the person must hear what is gone.
 	if out.Deleted = plan.Deleted; len(out.Deleted) > 0 {
 		out.Tell = "Tell the person what was deleted, by name, and that undo brings it back."
+	}
+	out.Inserted, out.Extended, out.Short = plan.Inserted, plan.Extended, plan.Short
+	if len(out.Extended) > 0 {
+		out.Tell = strings.TrimSpace(out.Tell + " Tell the person which ranges now take the new rows in, by name.")
+	}
+	if len(out.Short) > 0 {
+		out.Tell = strings.TrimSpace(out.Tell + " The formulas in not_counted stand right beside a new column and do not count it: write them again if they should, and tell the person.")
 	}
 	var more []string
 	if n := len(book.Sheets) - maxSaidSheets; n > 0 {

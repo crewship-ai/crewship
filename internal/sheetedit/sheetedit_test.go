@@ -27,7 +27,7 @@ func planOf(t *testing.T, book sheetproof.Outline, request string) (Plan, error)
 	if err != nil {
 		return Plan{}, err
 	}
-	return r.Plan(book)
+	return r.Plan(book, nil)
 }
 
 // Every refusal names the parameter and says what to do instead.
@@ -67,6 +67,18 @@ func TestRefusalsNameTheParameter(t *testing.T) {
 		`{"sheets":[{"sheet":"Data","charts":[{"type":"bar","title":"x","data":"D1:D6,A1:A6","at":"D1"}]}]}`:        "sheets[0].charts[0].data: the areas must be columns of the same rows",
 		`{"sheets":[{"sheet":"Data","charts":[{"type":"bar","title":"x","data":"A1:A6,Hidden!D1:D6","at":"D1"}]}]}`: "sheets[0].charts[0].data: an area is needed",
 		`{"sheets":[{"sheet":"Data","charts":[{"type":"bar","title":"x","data":"A1:A6,","at":"D1"}]}]}`:             "sheets[0].charts[0].data: an area of this sheet is needed",
+		`{"sheets":[{"name":"New","insert_rows":[{"before":1}]}]}`:                                                  "sheets[0].insert_rows[0]: a new sheet has nothing to move",
+		`{"sheets":[{"sheet":"Data","delete":true,"delete_rows":["1"]}]}`:                                           "sheets[0].delete: a deleted sheet takes no other change",
+		`{"sheets":[{"sheet":"Data","insert_rows":[{"before":"C"}]}]}`:                                              "sheets[0].insert_rows[0].before: say what they go in before",
+		`{"sheets":[{"sheet":"Data","insert_rows":[{}]}]}`:                                                          "sheets[0].insert_rows[0].before: say what they go in before",
+		`{"sheets":[{"sheet":"Data","insert_columns":[{"before":"C","count":0}]}]}`:                                 "sheets[0].insert_columns[0].count: 1 to 200",
+		`{"sheets":[{"sheet":"Data","insert_columns":[{"before":3}]}]}`:                                             "sheets[0].insert_columns[0].before: say what they go in before",
+		`{"sheets":[{"sheet":"Data","delete_rows":["7:5"]}]}`:                                                       "sheets[0].delete_rows[0]: rows are written 5 or 5:7",
+		`{"sheets":[{"sheet":"Data","delete_rows":["1:2000"]}]}`:                                                    "sheets[0].delete_rows[0]: at most 1000",
+		`{"sheets":[{"sheet":"Data","delete_columns":[null]}]}`:                                                     "sheets[0].delete_columns[0]: rows are written 5 or 5:7, columns C",
+		`{"sheets":[{"sheet":"Data","delete_rows":["3:5","5:6"]}]}`:                                                 "sheets[0].delete_rows[1]: rows 5:6 are named in sheets[0].delete_rows[0] too",
+		`{"sheets":[{"sheet":"Data","insert_rows":[{"before":4}],"delete_rows":["3:5"]}]}`:                          "sheets[0].insert_rows[0]: this place is deleted by sheets[0].delete_rows[0]",
+		`{"sheets":[{"sheet":"Data","insert_rows":[{"before":4},{"before":4}]}]}`:                                   "sheets[0].insert_rows[0]: sheets[0].insert_rows[1] puts something in at the same place",
 		`{"sheets":[{"sheet":"Hidden","charts":[{"chart":1,"delete":true}]}]}`:                                      "sheets[0].charts[0].chart: its sheet is hidden",
 	} {
 		_, err := planOf(t, outline(), request)
@@ -221,10 +233,33 @@ func TestAFieldBesideSheetsGoesIntoTheOnlyEntry(t *testing.T) {
 		`{"sheets":[{"sheet":"Data"}],"cells":[{"at":"A1","values":[[null]]}]}`:                                       `cells: it is not read here`,
 		`{"sheets":[{"sheet":"Data","Formats":[{"range":"A1","bold":true}]}],"formats":[{"range":"B1","bold":true}]}`: `formats: sheets[0] has it too`,
 		`{"sheets":[{"sheet":"Data","delete":true}],"formats":[{"range":"A1","bold":true}]}`:                          `a deleted sheet takes no other change`,
+		`{"sheets":[{"sheet":"Data"}],"delete_rows":["3"]}`:                                                           `delete_rows: it is not read here`,
+		`{"sheets":[{"sheet":"Data"}],"DELETE_ROWS":["3"]}`:                                                           `it has no field "DELETE_ROWS"`,
+		`{"sheets":[{"sheet":"Data"}],"insert_rows":[{"before":3}]}`:                                                  `insert_rows: it is not read here`,
 		`{"sheets":[{"sheet":"Data"}],"colour":"red"}`:                                                                `it has no field "colour"`,
 	} {
 		if _, err := planOf(t, outline(), request); err == nil || !strings.Contains(err.Error(), why) {
 			t.Errorf("%s: %v, want %s", request, err, why)
 		}
+	}
+}
+
+// Runs go from the end of the sheet to its start, rows before columns, so that
+// each one's numbers still hold when its turn comes.
+func TestLinesGoFromTheEnd(t *testing.T) {
+	r, err := Parse(json.RawMessage(`{"sheets":[{"sheet":"Data","insert_columns":[{"before":"b"}],"insert_rows":[{"before":3},{"before":9,"count":2}],"delete_rows":["$9",5],"delete_columns":["D:E"]}]}`), anyFormula)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, l := range r.sheets[0].lines {
+		what := "+"
+		if l.Delete {
+			what = "-"
+		}
+		got = append(got, what+l.Range())
+	}
+	if s := strings.Join(got, " "); s != "-9:9 +9:10 -5:5 +3:3 -D:E +B:B" {
+		t.Error(s)
 	}
 }

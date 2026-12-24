@@ -78,6 +78,17 @@ func Compare(ctx context.Context, base, candidate []byte, change Change) error {
 	if err != nil {
 		return fmt.Errorf("before: %w", err)
 	}
+	lines := map[string][]Lines{}
+	for _, s := range change.Sheets {
+		if s.From != "" && len(s.Lines) > 0 {
+			lines[s.From] = s.Lines
+		}
+	}
+	if len(lines) > 0 {
+		if _, err := a.shift(ctx, lines); err != nil {
+			return fmt.Errorf("the change: %w", err)
+		}
+	}
 	files, err := open(ctx, candidate)
 	if err != nil {
 		return fmt.Errorf("after: %w", err)
@@ -159,6 +170,11 @@ func (c *comparer) run(candidate []byte) (err error) {
 		for _, s := range sheets {
 			for _, w := range s.Cells {
 				changed = append(changed, sheetresults.Cell{Sheet: s.Name, Column: w.Col, Row: w.Row})
+			}
+			if old := before[s.From]; old != nil {
+				for r := range old.moved {
+					changed = append(changed, sheetresults.Cell{Sheet: s.Name, Column: r.col, Row: r.row})
+				}
 			}
 		}
 		if c.reached, err = sheetresults.Reached(c.ctx, candidate, changed); err != nil {

@@ -107,7 +107,12 @@ takes its names from the first row and its labels from the first column of
 A row right under a table looks like the row above it, number format too. A
 column right beside a table takes the look but not the number format: give
 that in `formats`.
-Tell the person by name every sheet and chart it deleted. If it is not
+`insert_rows`, `insert_columns`, `delete_rows` and `delete_columns` name rows
+and columns as the sheet has them now; addresses in the rest of the call are
+those after them. Rows put in right above a total are counted by it, and the
+answer names every range that grew: tell the person. Delete only what the
+person asked to delete.
+Tell the person by name every sheet, chart, row and column it deleted. If it is not
 offered, tell the person what this workbook can't take before you start.
 
 ### Attached in chat: GridCraft tools
