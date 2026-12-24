@@ -19,6 +19,7 @@ import (
 
 	"github.com/crewship-ai/crewship/internal/craftagent"
 	"github.com/crewship-ai/crewship/internal/craftagent/craftagenttest"
+	"github.com/crewship-ai/crewship/internal/craftapps"
 	"github.com/crewship-ai/crewship/internal/craftengine"
 	"github.com/crewship-ai/crewship/internal/mooring"
 )
@@ -596,6 +597,53 @@ func TestInsertBlocksFillsAnEmptyDocument(t *testing.T) {
 		if out := h.svc.Undo(t.Context(), h.a, h.b, version, "undo-"+string(rune('a'+h.n))); out.Status != craftagent.StatusSaved {
 			t.Fatalf("undo: %s %+v", out.Status, out.Refusal)
 		}
+	}
+}
+
+// The page's header, footer and number, aligned columns and the space below a table, through the engine and
+// its own .docx.
+func TestInsertBlocksWritesAnInvoiceWithItsPage(t *testing.T) {
+	h := newHarness(t, "project-brief.docx")
+	_, blank, _ := craftapps.Blank(App)
+	empty, err := mooring.ImportWordDocument(t.Context(), h.e, blank, "docx")
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.b.ConsentVersion = h.store.HumanSave(empty)
+	mustSave(t, h.call("insert_blocks", map[string]any{"after": 0, "page_header": "Příklad s. r. o.", "page_footer": "Děkujeme", "page_number": "right", "blocks": []map[string]any{
+		{"text": "Faktura", "style": "Title"},
+		{"rows": [][]string{{"Položka", "Cena"}, {"Práce", "1 200 Kč"}, {"Celkem", "1 200 Kč"}}, "header": true, "columns": []string{"left", "right"}},
+		{"items": []string{"Převodem", "Do 14 dnů"}},
+		{"rows": [][]string{{"x"}}}, {"text": "Konec"}, {"text": "Opravdu"}}}))
+	_, saved := h.head()
+	var got struct {
+		Body []struct {
+			Text  string `json:"text"`
+			Props struct {
+				Before *float64 `json:"spaceBefore"`
+			} `json:"props"`
+		} `json:"body"`
+	}
+	if err := json.Unmarshal(saved, &got); err != nil {
+		t.Fatal(err)
+	}
+	for i, want := range map[int]float64{2: 12, 3: 0, 5: 12} {
+		if b := got.Body[i].Props.Before; b == nil || *b != want {
+			t.Errorf("%q: space before %v, want %v", got.Body[i].Text, b, want)
+		}
+	}
+	parts := h.docxParts(t)
+	all := ""
+	for name, part := range parts {
+		if strings.Contains(name, "header") || strings.Contains(name, "footer") {
+			all += part
+		}
+	}
+	if !strings.Contains(all, "Příklad s. r. o.") || !strings.Contains(all, "Děkujeme") || !strings.Contains(all, "PAGE") {
+		t.Errorf("the file has no such header and footer: %s", all)
+	}
+	if out := h.call("insert_blocks", map[string]any{"after": 0, "blocks": []any{}, "page_header": "Jiné"}); out.Refusal == nil || out.Refusal.Reason != craftagent.ReasonInvalid {
+		t.Errorf("a second header: %+v", out)
 	}
 }
 

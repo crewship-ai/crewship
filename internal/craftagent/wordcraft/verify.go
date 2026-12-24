@@ -187,8 +187,8 @@ var mayChange = map[string][]string{
 	"format_text":         nil,
 	"set_list":            {"numbering", "styles"},
 	"start_on_new_page":   nil,
-	"insert_blocks":       {"numbering", "styles"}, // new entries only (verifyBlocks)
-	"insert_table":        {"styles"},              // a built-in table style the file lacked
+	"insert_blocks":       {"numbering", "styles", "parts", "lastSection"}, // new entries and the page asked for only (verifyBlocks)
+	"insert_table":        {"styles"},                                      // a built-in table style the file lacked
 }
 
 func semantic(raw json.RawMessage) (any, error) {

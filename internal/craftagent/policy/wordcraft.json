@@ -19,7 +19,7 @@
     {"name": "start_on_new_page", "upstream": "para.pageBreakBefore", "access": "write", "class": "format", "formats": ["docx"],
      "note": "para.pageBreakBefore with an explicit value on one body paragraph; only that property may change"},
     {"name": "insert_blocks", "upstream": "para.reset", "access": "write", "class": "structure", "formats": ["docx"],
-     "note": "paragraphs, lists and tables in one run; the result is compared with the request block by block"},
+     "note": "paragraphs, lists, tables and the page header, footer and number in one run; the result is compared with the request block by block"},
     {"name": "insert_table", "upstream": "insert.spreadsheet", "access": "write", "class": "structure", "formats": ["docx"],
      "note": "until the admin rebuild (patch 58d51a54) the engine refuses its default table style in a file that lacks it; the adapter then names Table Grid when the file has it"}
   ]

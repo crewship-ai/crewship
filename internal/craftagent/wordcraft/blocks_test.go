@@ -99,6 +99,11 @@ func TestInsertBlocksNamesWhatIsWrong(t *testing.T) {
 		t.Fatal(err)
 	}
 	for params, want := range map[string]string{
+		`{"after":1,"blocks":[],"page_number":"middle"}`:                                 "page_number is",
+		`{"after":1,"blocks":[],"page_header":"a\nb"}`:                                   "single line",
+		`{"after":1,"blocks":[{"rows":[["a","b"]],"columns":["right"]}]}`:                "one alignment for each column",
+		`{"after":1,"blocks":[{"rows":[["a"]],"columns":["top"]}]}`:                      "columns are left",
+		`{"after":1,"blocks":[{"text":"a","columns":["right"]}]}`:                        "block 0: numbered",
 		`{"after":1,"blocks":[]}`:                                                        "1 to 100 blocks",
 		`{"after":99,"blocks":[{"text":"a"}]}`:                                           "no paragraph 99",
 		`{"after":1,"blocks":[{"text":"a"},{}]}`:                                         "block 1: give exactly one",
@@ -195,5 +200,78 @@ func TestInsertBlocksSaysWhatIsStored(t *testing.T) {
 	p, err := planBlocks(m, long)
 	if err != nil || len(p.stored) > maxStoredBytes || !strings.Contains(string(p.stored), `"styles_count":50`) || !strings.Contains(string(p.stored), `"tables_count":50`) {
 		t.Errorf("%d bytes: %s %v", len(p.stored), p.stored, err)
+	}
+}
+
+// paged is a base with the engine's own page properties, and what the engine makes of a request for all three.
+func paged() (map[string]any, map[string]any) {
+	section := func(header, footer any) map[string]any {
+		return map[string]any{"pageW": 595.3, "headers": map[string]any{"default": header, "first": nil, "even": nil}, "footers": map[string]any{"default": footer, "first": nil, "even": nil}}
+	}
+	was, now := blockBase(), blockBase()
+	was["lastSection"], was["parts"] = section(nil, nil), map[string]any{"1": map[string]any{"kind": "comment"}}
+	number := para("\ufffc", "props", `{"style":"Footer","align":"right"}`, "objects", `[{"type":"field","instr":"PAGE","result":"1"}]`)
+	now["lastSection"] = section(2, 3)
+	now["parts"] = map[string]any{"1": map[string]any{"kind": "comment"}, "2": map[string]any{"kind": "header", "blocks": []any{para("Nahoře")}},
+		"3": map[string]any{"kind": "footer", "blocks": []any{para("Dole"), number}}}
+	return was, now
+}
+
+func TestInsertBlocksSetsThePageAskedForAndNoOther(t *testing.T) {
+	const request = `{"after":1,"blocks":[],"page_header":"Nahoře","page_footer":"Dole","page_number":"right"}`
+	check := func(params string, was, now map[string]any) error {
+		return (&Adapter{}).Verify(t.Context(), craftagent.Document{}, craftagent.Tool{Name: "insert_blocks"}, craftagent.Call{Params: json.RawMessage(params)}, raw(t, was), raw(t, now))
+	}
+	part := func(d map[string]any, id string) map[string]any {
+		return d["parts"].(map[string]any)[id].(map[string]any)
+	}
+	for name, c := range map[string]struct {
+		change func(map[string]any)
+		want   string
+	}{
+		"as asked":         {func(map[string]any) {}, ""},
+		"another text":     {func(d map[string]any) { part(d, "2")["blocks"] = []any{para("Jinak")} }, craftagent.ReasonLostFidelity},
+		"no number":        {func(d map[string]any) { part(d, "3")["blocks"] = []any{para("Dole")} }, craftagent.ReasonLostFidelity},
+		"a comment lost":   {func(d map[string]any) { delete(d["parts"].(map[string]any), "1") }, craftagent.ReasonLostFidelity},
+		"a part too many":  {func(d map[string]any) { d["parts"].(map[string]any)["9"] = map[string]any{"kind": "footer"} }, craftagent.ReasonLostFidelity},
+		"the page resized": {func(d map[string]any) { d["lastSection"].(map[string]any)["pageW"] = 100 }, craftagent.ReasonLostFidelity},
+	} {
+		was, now := paged()
+		c.change(now)
+		if got := reason(check(request, was, now)); got != c.want {
+			t.Errorf("%s: %q, want %q", name, got, c.want)
+		}
+	}
+	was, now := paged()
+	if got := reason(check(`{"after":1,"blocks":[],"page_header":"Nahoře"}`, was, now)); got != craftagent.ReasonLostFidelity {
+		t.Errorf("a footer nobody asked for: %q", got)
+	}
+	// What the document has is not written over.
+	if got := reason(check(request, now, now)); got != craftagent.ReasonInvalid {
+		t.Errorf("a second header: %q", got)
+	}
+	m, err := parseModel(raw(t, was))
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := planBlocks(m, json.RawMessage(request))
+	if err != nil || len(p.commands) != 3 || !strings.Contains(string(p.stored), `"page":{"footer":true,"header":true,"number":true}`) {
+		t.Errorf("%+v %s %v", p.commands, p.stored, err)
+	}
+	body(was)[0]["section"] = map[string]any{"pageW": 100}
+	if got := reason(check(request, was, now)); got != craftagent.ReasonInvalid {
+		t.Errorf("several sections: %q", got)
+	}
+}
+
+func TestAlignedColumnsAreCompared(t *testing.T) {
+	request := strings.Replace(blocksRequest, `[["A","B"]]`, `[["A","B"]],"columns":["left","right"]`, 1)
+	for align, want := range map[string]string{"right": "", "": craftagent.ReasonLostFidelity, "center": craftagent.ReasonLostFidelity} {
+		d := inserted()
+		body(d)[5]["rows"] = []any{map[string]any{"cells": []any{map[string]any{"blocks": []any{para("A")}}, map[string]any{"blocks": []any{para("B", "props", `{"align":"`+align+`"}`)}}}}}
+		err := (&Adapter{}).Verify(t.Context(), craftagent.Document{}, craftagent.Tool{Name: "insert_blocks"}, craftagent.Call{Params: json.RawMessage(request)}, raw(t, blockBase()), raw(t, d))
+		if got := reason(err); got != want {
+			t.Errorf("%q: %q, want %q", align, got, want)
+		}
 	}
 }

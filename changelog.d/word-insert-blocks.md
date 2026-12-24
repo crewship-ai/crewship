@@ -2,3 +2,4 @@
 - **An agent's text in a Word document is saved exactly as it was sent.** AutoCorrect no longer changes its capitals or spelling, or the end of the paragraph before it.
 - **An unknown Word style is refused with the list of styles the document has.** Before, the agent only learned that the editor had failed. Built-in styles can also be named in Czech, such as "Nadpis 1".
 - **The answer to `insert_blocks` says what is stored.** It names where the new paragraphs, page starts, lists and tables are and which styles they have, so the agent does not read the document again to check.
+- **An agent can give a Word document a page header, a footer and page numbers** in the same `insert_blocks` step, and align the columns of a table. A header or footer that is already there is not touched. Text right after a table now keeps a gap from it.

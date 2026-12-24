@@ -111,8 +111,9 @@ var tools = map[string]toolSpec{
 	},
 	"insert_blocks": {
 		engine: []string{"caret.set", "text.newParagraph", "para.reset", "format.clear", "para.style", "para.bullets", "para.numbering",
-			"para.align", "para.pageBreakBefore", "text.insert", "insert.spreadsheet"},
-		description: "Write several blocks in one call and one version: paragraphs with a style, lists and tables, in order, after a paragraph. Use it to draft a document or a section instead of one call per paragraph. Text is saved exactly as sent." + paragraphNote,
+			"para.align", "para.spacing", "para.pageBreakBefore", "text.insert", "insert.spreadsheet", "table.selectColumn",
+			"insert.header", "insert.footer", "insert.pageNumber"},
+		description: "Write several blocks in one call and one version: paragraphs with a style, lists and tables, in order, after a paragraph, and the page's header, footer and number. Use it to draft a document or a section instead of one call per paragraph. Text is saved exactly as sent." + paragraphNote,
 		schema:      blocksSchema,
 		plan:        planBlocks,
 	},
