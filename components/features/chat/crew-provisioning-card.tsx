@@ -1,7 +1,10 @@
 "use client"
 
-import { useMemo } from "react"
+import { useEffect, useMemo, useState } from "react"
 import { AlertTriangle, Check, X } from "lucide-react"
+import { Button } from "@/components/ui/button"
+import { useAbilities } from "@/hooks/use-abilities"
+import { apiFetch } from "@/lib/api-fetch"
 import { WorkingMark } from "./messages/working-mark"
 import { useWorkspace } from "@/hooks/use-workspace"
 import { useProvisioningStatus } from "@/hooks/use-provisioning-status"
@@ -29,6 +32,13 @@ interface CrewProvisioningCardProps {
   enqueueStatus?: string
   /** Error string from the bridge when `enqueueStatus === "failed"`. */
   enqueueError?: string
+  /** Why the build was refused. "environment_missing": the crew's image is
+   *  gone from the server and only an explicit rebuild brings it back. */
+  enqueueReason?: string
+  /** When the refusal arrived (epoch ms). A build finished before it is old news. */
+  refusedAt?: number
+  /** The image that was gone. Once the crew selects another, it was rebuilt. */
+  missingImage?: string
 }
 
 /** Inline build-progress card rendered inside the chat when a user's first
@@ -42,6 +52,9 @@ export function CrewProvisioningCard({
   message,
   enqueueStatus,
   enqueueError,
+  enqueueReason,
+  refusedAt,
+  missingImage,
 }: CrewProvisioningCardProps) {
   const { workspaceId } = useWorkspace()
   // Track the crew this card is ABOUT, even when the crews list excludes it.
@@ -52,6 +65,7 @@ export function CrewProvisioningCard({
   const extraCrewIds = useMemo(() => (crewId ? [crewId] : []), [crewId])
   const provisioning = useProvisioningStatus(workspaceId, extraCrewIds)
   const { acknowledge } = provisioning
+  const [mountedAt] = useState(() => Date.now())
 
   const crew = crewId
     ? provisioning.detail.find((d) => d.id === crewId)
@@ -59,13 +73,32 @@ export function CrewProvisioningCard({
       ? provisioning.detail.find((d) => d.slug === crewSlug)
       : undefined
 
+  // A refused enqueue created no job. The crew list still says "completed"
+  // from the image the database names, so only a build seen after the refusal
+  // may replace it. A failed one is remembered too: the server forgets it after
+  // a while and reports "completed" again, although the image is still gone.
+  const refused = enqueueStatus === "failed"
+  const status = crew?.status
+  const recentOutcome = (crew?.recent?.at ?? 0) > (refusedAt ?? mountedAt) ? crew?.recent?.outcome : undefined
+  const [build, setBuild] = useState<"none" | "started" | "failed">("none")
+  useEffect(() => {
+    if (status === "running" || recentOutcome === "completed") setBuild("started")
+    else if (recentOutcome === "failed") setBuild("failed")
+    else if (status === "failed") setBuild((b) => (b === "started" ? "failed" : b))
+  }, [status, recentOutcome])
+  const buildSeen = status === "running"
+    || (status === "failed" ? !!recentOutcome || build !== "none" : recentOutcome === "completed" || (build === "started" && !recentOutcome))
+  const rebuilt = !!missingImage && !!crew?.cachedImage && crew.cachedImage !== missingImage
+  const showRefusal = refused && !buildSeen && !rebuilt
+
   // Pre-feed state.
-  if (!crew) {
-    // Enqueue failed — no job was created so the WS feed will never produce
-    // updates for this crew. Render a hard failure instead of a perpetual
-    // spinner. Common causes: rate-limit, Docker provisioner not wired up,
-    // crew has no devcontainer config.
-    if (enqueueStatus === "failed") {
+  if (!crew || showRefusal) {
+    // Render a hard failure instead of a perpetual spinner. Common causes:
+    // rate-limit, Docker provisioner not wired up, the crew's image is gone.
+    if (refused && enqueueReason === "environment_missing") {
+      return <MissingEnvironment crewId={crewId} crewName={crew?.name ?? crewSlug} workspaceId={workspaceId} />
+    }
+    if (refused) {
       return (
         <div className="rounded-lg border border-destructive/30 bg-destructive/5 px-4 py-3 flex items-start gap-3">
           <AlertTriangle className="h-4 w-4 text-destructive shrink-0 mt-0.5" />
@@ -121,7 +154,7 @@ export function CrewProvisioningCard({
     : recentCompleted && crew.recent
       ? `Workspace ready — built ${formatProvisionAgo(crew.recent.at)}`
       : ready
-        ? "Workspace ready — sending your message"
+        ? refused ? "Workspace ready — send your message again" : "Workspace ready — sending your message"
         : "Preparing the workspace…"
   const detailLine = !failed && !ready && crew.activeFeature ? `Installing ${crew.activeFeature}` : undefined
 
@@ -182,9 +215,70 @@ export function CrewProvisioningCard({
         )}
 
         {crew.status === "failed" && <ProvisioningFailure crew={crew} />}
+        {failed && refused && enqueueReason === "environment_missing" && (
+          <RebuildEnvironment key={crew.recent?.at} crewId={crewId} workspaceId={workspaceId} />
+        )}
 
+        {refused && recentCompleted && <div className="text-xs text-muted-foreground">Send your message again.</div>}
         {recentCompleted && crew.recent && <RecentBuildSummary recent={crew.recent} />}
       </div>
     </div>
+  )
+}
+
+/** The crew's image is gone. */
+function MissingEnvironment({ crewId, crewName, workspaceId }: { crewId?: string; crewName?: string; workspaceId: string | null }) {
+  return (
+    <div className="rounded-lg border border-destructive/30 bg-destructive/5 px-4 py-3 flex items-start gap-3">
+      <AlertTriangle className="h-4 w-4 text-destructive shrink-0 mt-0.5" />
+      <div className="flex-1 min-w-0">
+        <div className="text-sm font-medium text-foreground mb-0.5">
+          {crewName ? `The environment of ${crewName} is missing` : "This crew's environment is missing"}
+        </div>
+        <RebuildEnvironment crewId={crewId} workspaceId={workspaceId} />
+      </div>
+    </div>
+  )
+}
+
+/** Whoever may update crews (the role POST /rebuild asks for) rebuilds the
+ *  environment here; everyone else reads whom to ask. */
+function RebuildEnvironment({ crewId, workspaceId }: { crewId?: string; workspaceId: string | null }) {
+  const { abilities } = useAbilities()
+  const [state, setState] = useState<"idle" | "sending" | "queued">("idle")
+  const [error, setError] = useState<string | null>(null)
+  const canRebuild = abilities.can("update", "Crew") && !!crewId && !!workspaceId
+
+  const rebuild = async () => {
+    setState("sending")
+    setError(null)
+    try {
+      const res = await apiFetch(`/api/v1/crews/${crewId}/rebuild?workspace_id=${workspaceId}`, { method: "POST" })
+      // 409 means a build of this crew already runs.
+      if (res.ok || res.status === 409) { setState("queued"); return }
+      const body = await res.json().catch(() => null)
+      setError(body?.detail || body?.error || `The rebuild could not start (HTTP ${res.status}).`)
+    } catch {
+      setError("The rebuild could not start. Check your connection and try again.")
+    }
+    setState("idle")
+  }
+
+  return (
+    <>
+      <div className="text-xs text-muted-foreground" role="status">
+        {state === "queued"
+          ? "The rebuild has started. Send your message again when it finishes."
+          : canRebuild
+            ? "Your message did not run. Rebuild the environment, then send your message again."
+            : "Your message did not run. Ask a workspace owner, admin or manager to rebuild it."}
+      </div>
+      {error && <div role="alert" className="text-xs text-destructive mt-1">{error}</div>}
+      {canRebuild && state !== "queued" && (
+        <Button type="button" size="sm" variant="outline" className="mt-2 coarse:min-h-[44px]" disabled={state === "sending"} onClick={() => void rebuild()}>
+          Rebuild environment
+        </Button>
+      )}
+    </>
   )
 }

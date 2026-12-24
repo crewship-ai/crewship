@@ -94,12 +94,17 @@ func TestEveryRunRefusalKeepsThePersonsMessage(t *testing.T) {
 		info  func(*ChatInfo)
 		setup func(*Bridge)
 		code  string
+		note  string
 	}{
 		"the chat is still answering": {setup: func(b *Bridge) { b.tryMarkRunStart("chat-r") }, code: "agent_busy_chat"},
 		"a hire awaiting approval":    {info: func(i *ChatInfo) { i.AgentStatus = AgentStatusPendingReview }, code: "pending_review"},
 		"a build that was not queued": {info: func(i *ChatInfo) {
 			i.DevcontainerConfig = `{"image":"x","features":{"ghcr.io/devcontainers/features/go:1":{}}}`
 		}, setup: func(b *Bridge) { b.SetProvisioningEnqueuer(&stubEnqueuer{returnError: errors.New("rate limited")}) }, code: "provision_failed"},
+		"a missing environment": {info: func(i *ChatInfo) {
+			i.DevcontainerConfig = `{"image":"x","features":{"ghcr.io/devcontainers/features/go:1":{}}}`
+			i.CachedImage = "sha256:gone"
+		}, setup: func(b *Bridge) { b.SetProvisioningEnqueuer(&stubEnqueuer{returnError: ErrEnvironmentMissing}) }, code: "provision_failed", note: notRunEnvironmentMissing},
 		"an environment that did not start": {code: "runtime_unavailable"},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -125,6 +130,14 @@ func TestEveryRunRefusalKeepsThePersonsMessage(t *testing.T) {
 				}
 				if m.ID == "notrun-"+kept.MessageID {
 					note++
+					if c.note != "" && m.Content != c.note {
+						t.Fatalf("note = %q, want %q", m.Content, c.note)
+					}
+					// A reload offers the rebuild from the note alone.
+					meta, _ := m.Metadata.(map[string]any)
+					if missing := c.note == notRunEnvironmentMissing; missing != (meta["reason"] == environmentMissingReason) || missing != (meta["missing_image"] == "sha256:gone") {
+						t.Fatalf("note metadata = %v", m.Metadata)
+					}
 				}
 			}
 			if user != 1 || note != 1 {

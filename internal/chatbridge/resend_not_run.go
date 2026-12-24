@@ -29,6 +29,14 @@ var errResendNoteMissing = fmt.Errorf("%w: not-run note not written yet", ErrRes
 // the chat's previous turn still holds its session (ErrChatSessionBusy).
 const notRunSessionBusyCode = "chat_session_busy"
 
+// ErrEnvironmentMissing marks an enqueue refused because the crew's selected
+// environment image is not on this host. Only an explicit rebuild helps.
+var ErrEnvironmentMissing = errors.New("the crew's environment is missing")
+
+// environmentMissingReason is the crew_provisioning metadata reason clients
+// match to offer the rebuild.
+const environmentMissingReason = "environment_missing"
+
 const (
 	notRunAgentBusyReason      = "Your message was saved but did not run: the agent is busy with another run. Send it again once the agent is free."
 	notRunSessionBusyReason    = "Your message was saved but did not run: the agent is still finishing or recovering a previous turn in this chat. Send it again shortly."
@@ -37,6 +45,7 @@ const (
 	notRunPendingReviewReason  = "Your message was saved but did not run: the agent's hire is awaiting operator approval. Send it again once it is approved."
 	notRunRuntimeReason        = "Your message was saved but did not run: the agent's environment could not start. Send it again."
 	notRunProvisionReason      = "Your message was saved but did not run: the agent's environment could not be built. Send it again."
+	notRunEnvironmentMissing   = "Your message was saved but did not run: this crew's environment is missing from the server. A workspace owner, admin or manager can rebuild it. Then send your message again."
 )
 
 // A queued item cannot carry version-bound artifact references. Explain why

@@ -193,6 +193,17 @@ type ChatEvent struct {
 	KeptNotRun bool `json:"-"`
 }
 
+// ReportsFailure reports whether the event already tells the user why the
+// message did not run: an error, or the card of an environment build that was
+// refused. The generic fallback error must not be stacked under either.
+func (ev ChatEvent) ReportsFailure() bool {
+	if ev.Type == "error" {
+		return true
+	}
+	md, ok := ev.Metadata.(map[string]any)
+	return ok && ev.Type == CrewProvisioningEventType && md["status"] == "failed"
+}
+
 // Hub manages WebSocket connections, channel subscriptions, and message
 // broadcasting. It authenticates clients via JWT and routes chat messages
 // to the configured ChatHandler.

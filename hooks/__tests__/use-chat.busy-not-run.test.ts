@@ -192,6 +192,8 @@ describe("a message the busy agent did not run", () => {
     act(() => { event("user_message", "Doplň Loan ID", { author_user_id: "user-1", message_id: "m2" }) })
     act(() => { event(type, "Your message was saved but did not run: no runtime is available.", { ...extra, message_id: "m2", status: "not_run", not_run_reason: "runtime_unavailable" }) })
     expect(result.current.turns.filter(turn => turn.id === "notrun-m2")).toHaveLength(1)
+    // The reason travels with the live note: the thread offers the rebuild from it.
+    expect(result.current.turns.find(turn => turn.id === "notrun-m2")?.metadata).toMatchObject({ message_id: "m2", not_run_reason: "runtime_unavailable" })
     expect(resendableNotRun(result.current.turns)).toBe("m2")
     expect(refused).not.toHaveBeenCalledWith("refused", expect.anything())
   })

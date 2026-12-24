@@ -98,6 +98,8 @@ export interface ProvisioningCrewState {
   /** Feature IDs active on this crew, derived from devcontainer_config.
    *  Used by the popover to render feature icons next to each crew. */
   featureIds: string[]
+  /** The image the crew selects now; a rebuild always selects a new one. */
+  cachedImage?: string
   /** What the last build actually resolved each feature ref to, keyed by ref.
    *  Absent when the crew was provisioned before provenance was recorded —
    *  which is a different answer from "no features" (#1779). */
@@ -310,6 +312,7 @@ export function useProvisioningStatus(
             status,
             error: data.error,
             featureIds,
+            cachedImage: data.cached_image ?? undefined,
             resolvedFeatures: data.resolved_features
               ? Object.fromEntries(
                   data.resolved_features.map((f) => [

@@ -1003,7 +1003,7 @@ func (b *Bridge) runServerTurn(userID, chatID, content string, opt ws.ChatMessag
 				run = nopSessionRun{}
 			}
 		})
-		if ev.Type == "error" {
+		if ev.ReportsFailure() {
 			mu.Lock()
 			streamedError = true
 			mu.Unlock()

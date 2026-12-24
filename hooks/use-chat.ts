@@ -1482,7 +1482,7 @@ export function useChat({ sendOptIns, canSend = true, realtimeEnabled = true, ws
           handleCrewProvisioningEvent(content, metadata)
           // A build that could not start leaves the saved message not run.
           const saved = notRunMessage(metadata)
-          if (saved) { awaitingOwnEchoRef.current = false; handleNotRunEvent(saved, content || NOT_RUN_FALLBACK) }
+          if (saved) { awaitingOwnEchoRef.current = false; handleNotRunEvent(saved, content || NOT_RUN_FALLBACK, metadata) }
           break
         }
         case "user_message": handleUserMessageEvent(content, metadata); break
