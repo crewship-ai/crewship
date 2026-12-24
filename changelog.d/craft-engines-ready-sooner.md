@@ -1,1 +1,2 @@
 - **After a server restart, the kind of document you worked on last is ready first.** The editors' engines are prepared one after another in the background, always Word and Sheet first, so a presentation could wait for several of them. The order now follows the documents saved last on the server; a new server keeps the earlier order.
+- **An engine somebody is waiting for is prepared faster on a server with four or more processors.** It may use up to four processors, never more than half. Engines nobody waits for still use one, and only one engine is prepared at a time.

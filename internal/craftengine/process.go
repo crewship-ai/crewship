@@ -195,11 +195,11 @@ func (p *Process) Run(ctx context.Context, dir string, args []string, stdout, st
 // it, the work the first Run would otherwise do before starting its worker.
 // Without an entry (no compile cache, or its compile failed) the module file is
 // ready but every worker compiles on its own: ErrNotCompiled says so.
-func (p *Process) Prepare(context.Context) error {
+func (p *Process) Prepare(ctx context.Context) error {
 	if err := p.materialize(true); err != nil {
 		return err
 	}
-	if workerCacheArgs(p.sha, p.path) == nil {
+	if workerCacheArgsWith(p.sha, p.path, compileWorkers(ctx)) == nil {
 		return ErrNotCompiled
 	}
 	return nil
