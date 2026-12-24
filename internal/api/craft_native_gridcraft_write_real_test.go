@@ -73,6 +73,22 @@ func TestHostedGridcraftMCPClearTransaction(t *testing.T) {
 	exerciseHostedGridCraftWrite(t, base, 2, false, true, false)
 }
 
+// loadGridCraftTools reads the engine's tool list as the server does when it
+// starts. Until then a run is told that the engine is still starting.
+func loadGridCraftTools(t *testing.T, m *craftNativeAgentManager) {
+	t.Helper()
+	m.preloadGridCraftTools()
+	m.gridCraftLists.mu.Lock()
+	entry := m.gridCraftLists.current
+	m.gridCraftLists.mu.Unlock()
+	if entry == nil {
+		t.Fatal("the engine's tool list is not read ahead")
+	}
+	if _, reason := m.gridCraftLists.wait(t.Context(), entry, 2*time.Minute); reason != "" {
+		t.Fatal("the engine's tool list: ", reason)
+	}
+}
+
 func exerciseHostedGridCraftWrite(t *testing.T, base []byte, count int, checkStorageRefusal, clear, replace bool) {
 	t.Helper()
 	var fullDisk atomic.Bool
@@ -198,6 +214,7 @@ func exerciseHostedGridCraftWrite(t *testing.T, base []byte, count int, checkSto
 	}
 	setPolicy(craftapps.Enabled, 0)
 	writeEnabled.Store(true)
+	loadGridCraftTools(t, s.m)
 	_, session = rpc("initialize", 2, struct{}{})
 	if session == "" {
 		t.Fatal("write pilot did not start a session")

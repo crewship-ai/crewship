@@ -533,8 +533,8 @@ export function ArtifactsLibrary({ workspaceId, item, version, bySlug, onSelect,
       trail={crumbs(trail, false).map(step => ({ label: step.label, onClick: step.onClick ?? (() => goList(filters)) }))}
       favorite={personal.favorites?.has(selected.slug) ?? false} onFavorite={() => toggleFavorite(selected.slug)} edit={edit} onEditChange={onEditChange} clients={clients} onClientsClose={onClientsClose} />
       : access === "loading" ? <div aria-label="Loading artifact"><PageLoading variant="cards" /></div>
-        : access === "unknown" || access === "ok" ? <div className="grid gap-2 p-4 text-sm md:p-6">
-          <p>This artifact is not available.</p>
+        : access === "unknown" || access === "ok" || access === "chatfile" ? <div className="grid gap-2 p-4 text-sm md:p-6">
+          <p>{access === "chatfile" ? "This file belongs to a chat. Open it from that chat." : "This artifact is not available."}</p>
           <div>{allArtifacts}</div>
         </div>
           : <ArtifactFrame name="" kind={{ kind: "app" }} caps={{ ...NO_FRAME_CAPABILITIES, access }} onHome={() => onSelect(null)}>{null}</ArtifactFrame>

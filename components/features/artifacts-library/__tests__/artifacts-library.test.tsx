@@ -609,6 +609,15 @@ it("an unknown or removed item falls back to the gallery", () => {
   expect(state.accessRefs.at(-1)).toBe("@page-gone")
 })
 
+it("explains a chat's file opened by its address and leads back to the library", () => {
+  state.access = "chatfile"
+  render(withQuery(<ArtifactsLibrary workspaceId="ws1" item="page-gone" onSelect={state.select} />))
+  expect(screen.getByText("This file belongs to a chat. Open it from that chat.")).toBeInTheDocument()
+  expect(screen.queryByLabelText("Loading artifact")).toBeNull()
+  fireEvent.click(screen.getByRole("button", { name: "All artifacts" }))
+  expect(state.select).toHaveBeenCalledWith(null)
+})
+
 it.each([
   ["signedout", "Sign in to open this artifact"],
   ["denied", "You don’t have access"],
