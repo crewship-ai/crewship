@@ -357,5 +357,12 @@ func (m *craftNativeAgentManager) craftAgentCreatedLines(ctx context.Context, a 
 			return nil, err
 		}
 	}
+	// What a PDF was made from is said to a run that has that document too.
+	for i := range lines {
+		from := lines[i].MadeFrom
+		if from != nil && from.PageID != listed && !slices.ContainsFunc(lines, func(l craftAgentDocumentLine) bool { return l.PageID == from.PageID }) {
+			lines[i].MadeFrom = nil
+		}
+	}
 	return lines, nil
 }

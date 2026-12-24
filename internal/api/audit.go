@@ -61,6 +61,19 @@ const auditEntityNameExpr = `
 		WHEN 'USER'       THEN (SELECT email FROM users       WHERE id = a.entity_id)
 	END AS entity_name`
 
+// auditMetadataExpr is a row's metadata. The row of a document made from
+// another one says so only to who would see the rows of that other one: a
+// private one belongs to its owner and the workspace OWNER, and of one that is
+// gone nobody can tell. Its two arguments are both the reader.
+const auditMetadataExpr = `
+	CASE WHEN json_valid(a.metadata) THEN
+		CASE WHEN json_extract(a.metadata,'$.made_from_page_id') IS NULL OR EXISTS(SELECT 1 FROM pages s
+			WHERE s.id=json_extract(a.metadata,'$.made_from_page_id') AND s.workspace_id=a.workspace_id AND (s.private_audience=0 OR s.owner_user_id=?
+				OR EXISTS(SELECT 1 FROM workspace_members am WHERE am.workspace_id=s.workspace_id AND am.user_id=? AND am.role='OWNER')))
+		THEN a.metadata
+		ELSE json_remove(a.metadata,'$.made_from_page_id','$.made_from_version','$.made_from_check') END
+	ELSE a.metadata END`
+
 type auditListResponse struct {
 	Data       []auditResponse `json:"data"`
 	Pagination pagination      `json:"pagination"`
@@ -126,7 +139,7 @@ func (h *AuditHandler) List(w http.ResponseWriter, r *http.Request) {
 	// diverging. LEFT JOIN keeps rows where user_id is NULL (system events).
 	query := `
 		SELECT a.id, a.workspace_id, a.user_id, a.action, a.entity_type, a.entity_id,
-			a.metadata, a.ip_address, a.user_agent, a.created_at,
+			` + auditMetadataExpr + `, a.ip_address, a.user_agent, a.created_at,
 			u.email, u.full_name,
 			` + auditEntityNameExpr + `
 		FROM audit_logs a
@@ -136,7 +149,8 @@ func (h *AuditHandler) List(w http.ResponseWriter, r *http.Request) {
 		SELECT COUNT(*) FROM audit_logs a
 		LEFT JOIN users u ON u.id = a.user_id
 		WHERE a.workspace_id = ?`
-	args := []interface{}{workspaceID}
+	actorID := privateAudienceActorID(r.Context())
+	args := []interface{}{actorID, actorID, workspaceID}
 	countArgs := []interface{}{workspaceID}
 
 	// Private artifact audit rows must not become a catalog for other roles.
@@ -144,7 +158,6 @@ func (h *AuditHandler) List(w http.ResponseWriter, r *http.Request) {
 	// The page of an audited deletion or archiving may be gone; the record says
 	// it was private.
 	privateFilter += ` AND NOT (a.action IN ('` + auditActionWorkspaceAdminArtifactDelete + `','` + auditActionPageArchived + `','` + auditActionPageUnarchived + `') AND json_extract(a.metadata,'$.private_audience')=1 AND json_extract(a.metadata,'$.owner_user_id')<>? AND NOT EXISTS(SELECT 1 FROM workspace_members am WHERE am.workspace_id=a.workspace_id AND am.user_id=? AND am.role='OWNER'))`
-	actorID := privateAudienceActorID(r.Context())
 	query += privateFilter
 	countQuery += privateFilter
 	args = append(args, actorID, actorID, actorID, actorID)

@@ -24,11 +24,28 @@ func TestFindPDFText(t *testing.T) {
 		"over three pages":     {[]string{long}, []string{"Druhá strana", "navazuje na první", "a drží stejné záhlaví"}, 1},
 		"a page left out":      {[]string{long}, []string{"Druhá strana navazuje na", "nic", "první a drží stejné záhlaví"}, 0},
 		"one word over":        {[]string{"cena 21"}, []string{"cena", "21"}, 0},
+		"a taken middle":       {[]string{"a b dlouhé pokračování", "x a b y"}, []string{"x a b y", "dlouhé pokračování"}, 1},
 		"nothing":              {nil, []string{"x"}, 0},
 	} {
 		if got := FindPDFText(c.pieces, c.pages); got.Found != c.found || got.Total != len(c.pieces) || got.Checked != got.Total {
 			t.Errorf("%s: %+v, want %d", name, got, c.found)
 		}
+	}
+}
+
+// A search that ran out of its budget proves nothing, so it is not counted.
+func TestFindPDFTextStopsUnfinished(t *testing.T) {
+	pages := []string{strings.Repeat("a ab ", 2000), strings.Repeat("b ba ", 2000)}
+	pieces := []string{"tohle v textu není vůbec", "a"}
+	if got := findPDFText(pieces, pages, 1000); got.Total != 2 || got.Checked != 0 || got.Found != 0 {
+		t.Errorf("%+v", got)
+	}
+	// Many places that all fail are paid for as well.
+	if got := findPDFText([]string{"b"}, []string{strings.Repeat("ab", 1<<16)}, 1<<16); got.Checked != 0 {
+		t.Errorf("%+v", got)
+	}
+	if got := findPDFText(pieces, pages, 1<<20); got.Checked != 2 || got.Found != 1 {
+		t.Errorf("%+v", got)
 	}
 }
 

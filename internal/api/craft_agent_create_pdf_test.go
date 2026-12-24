@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -112,8 +113,23 @@ func TestCraftAgentMakesAPDFFromASavedWordVersion(t *testing.T) {
 		t.Fatalf("write: %d %s", w.Code, w.Body)
 	}
 	again := r.pdf(t, word.PageID, "pdf")
-	if !again.Existing || again.PageID != made.PageID || again.MadeFrom == nil || again.MadeFrom.Version != 2 || string(again.Stored) != string(made.Stored) {
-		t.Fatalf("again: %+v\n%s\n%s", again, again.Stored, made.Stored)
+	if !again.Existing || again.PageID != made.PageID || again.MadeFrom == nil || again.MadeFrom.Version != 2 {
+		t.Fatalf("again: %+v", again)
+	}
+	var first, second map[string]any
+	if json.Unmarshal(made.Stored, &first) != nil || json.Unmarshal(again.Stored, &second) != nil {
+		t.Fatalf("%s\n%s", made.Stored, again.Stored)
+	}
+	for _, key := range []string{"pages", "checked", "not_compared", "source"} {
+		if first[key] == nil || first[key] != second[key] {
+			t.Errorf("%s: %v, first %v", key, second[key], first[key])
+		}
+	}
+	if second["comments"] != nil || second["tracked_changes"] != nil || second["repeated"] == nil {
+		t.Errorf("a repeat claims to know the comments: %s", again.Stored)
+	}
+	if n := r.count(t, `SELECT count(*) FROM audit_logs WHERE entity_id=? AND (json_extract(metadata,'$.made_from_check') LIKE '%comments%' OR json_extract(metadata,'$.made_from_check') LIKE '%changes%' OR json_extract(metadata,'$.made_from_check') LIKE '%editing%')`, made.PageID); n != 0 {
+		t.Error("the audit says something of the Word document's comments or editor")
 	}
 	if w := r.tools(r.a.RunID, map[string]any{"op": "documents"}); !strings.Contains(w.Body.String(), `"made_from":{"page_id":"`+word.PageID+`","version":2}`) {
 		t.Errorf("documents: %s", w.Body)
@@ -127,7 +143,7 @@ func TestCraftAgentPDFSaysWhatIsMissing(t *testing.T) {
 	r := newCraftPDFRig(t)
 	word := r.create(t, "word", "Nabídka", "", "word")
 	r.text = "Nabídka 1"
-	if made := r.pdf(t, word.PageID, "short"); !strings.Contains(string(made.Stored), "1 of 1 pieces") || strings.Contains(string(made.Stored), `"checked"`) {
+	if made := r.pdf(t, word.PageID, "short"); !strings.Contains(string(made.Stored), "1 of 1 pieces") || !strings.Contains(string(made.Stored), "does not mean they are missing") || strings.Contains(string(made.Stored), `"checked"`) {
 		t.Errorf("%s", made.Stored)
 	}
 	before := r.count(t, `SELECT count(*) FROM pages`)
@@ -157,6 +173,69 @@ func TestCraftAgentPDFSaysWhatIsMissing(t *testing.T) {
 	r.m.human.mu.Unlock()
 	if made := r.pdf(t, word.PageID, "open"); !strings.Contains(string(made.Stored), "open for editing at that time") {
 		t.Errorf("%s", made.Stored)
+	}
+}
+
+// A repeated request answers with what it made only while both documents may
+// still be read.
+func TestCraftAgentPDFRepeatNeedsBothDocuments(t *testing.T) {
+	for _, lost := range []string{"word", "pdf"} {
+		t.Run(lost, func(t *testing.T) {
+			r := newCraftPDFRig(t)
+			word := r.create(t, "word", "Tajná nabídka", "", "word")
+			made := r.pdf(t, word.PageID, "pdf")
+			if again := r.pdf(t, word.PageID, "pdf"); !again.Existing || again.PageID != made.PageID {
+				t.Fatalf("the repeat does not work at all: %+v", again)
+			}
+			page := map[string]string{"word": word.PageID, "pdf": made.PageID}[lost]
+			mustExec(t, r.db, `UPDATE pages SET owner_user_id=? WHERE id=?`, r.f.rig.adminID, page)
+			w := r.tools(r.a.RunID, r.ask(word.PageID, "pdf"))
+			r.refused(t, w, craftagent.ReasonNotBound, "")
+			for _, told := range []string{made.PageID, "stored", "made_from", "pieces"} {
+				if strings.Contains(w.Body.String(), told) {
+					t.Errorf("the refusal tells %q: %s", told, w.Body)
+				}
+			}
+			if lost == "word" {
+				if w := r.tools(r.a.RunID, map[string]any{"op": "documents"}); !strings.Contains(w.Body.String(), made.PageID) || strings.Contains(w.Body.String(), word.PageID) || strings.Contains(w.Body.String(), "made_from") {
+					t.Errorf("documents: %s", w.Body)
+				}
+			}
+		})
+	}
+}
+
+// Who may see the PDF's row in the audit log, but not the Word document, does
+// not learn from it what the PDF was made from.
+func TestAuditHidesWhatAPDFWasMadeFrom(t *testing.T) {
+	r := newCraftPDFRig(t)
+	word := r.create(t, "word", "Tajná nabídka", "", "word")
+	made := r.pdf(t, word.PageID, "pdf")
+	reader := r.f.rig.adminID
+	list := func(role string) string {
+		t.Helper()
+		mustExec(t, r.db, `UPDATE workspace_members SET role=? WHERE workspace_id=? AND user_id=?`, role, r.a.WorkspaceID, reader)
+		w := httptest.NewRecorder()
+		NewAuditHandler(r.db, newTestLogger()).List(w, withWorkspaceUser(httptest.NewRequest("GET", "/api/v1/audit?entity_id="+made.PageID, nil), reader, r.a.WorkspaceID, role))
+		if w.Code != 200 {
+			t.Fatalf("%s: %d %s", role, w.Code, w.Body)
+		}
+		return w.Body.String()
+	}
+	mustExec(t, r.db, `UPDATE pages SET private_audience=0 WHERE id=?`, made.PageID)
+	if got := list("ADMIN"); !strings.Contains(got, made.PageID) || !strings.Contains(got, "sha256") || strings.Contains(got, "made_from") || strings.Contains(got, word.PageID) {
+		t.Errorf("a reader without the Word document: %s", got)
+	}
+	if got := list("OWNER"); !strings.Contains(got, "made_from_check") || !strings.Contains(got, word.PageID) {
+		t.Errorf("the workspace owner: %s", got)
+	}
+	mustExec(t, r.db, `UPDATE pages SET private_audience=0 WHERE id=?`, word.PageID)
+	if got := list("ADMIN"); !strings.Contains(got, word.PageID) {
+		t.Errorf("a reader of both: %s", got)
+	}
+	mustExec(t, r.db, `UPDATE audit_logs SET metadata=json_set(metadata,'$.made_from_page_id','gone') WHERE entity_id=?`, made.PageID)
+	if got := list("OWNER"); !strings.Contains(got, "sha256") || strings.Contains(got, "made_from") {
+		t.Errorf("a Word document that is gone: %s", got)
 	}
 }
 

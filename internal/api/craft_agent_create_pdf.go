@@ -29,7 +29,9 @@ type craftMadeFrom struct {
 	check *craftPDFCheck
 }
 
-// craftPDFCheck is what was compared: numbers only, none of the text.
+// craftPDFCheck is what was compared: numbers only, none of the text. What it
+// says of the Word document itself is only in the first answer, not in the
+// audit, which others read.
 type craftPDFCheck struct {
 	Pages    int  `json:"pages"`
 	Pieces   int  `json:"pieces"`  // of the Word document's text
@@ -37,9 +39,10 @@ type craftPDFCheck struct {
 	Found    int  `json:"found"`
 	Headers  bool `json:"headers,omitempty"` // the page header and footer are among them
 	Rest     bool `json:"rest,omitempty"`    // there is other text, which was not looked for
-	Comments int  `json:"comments,omitempty"`
-	Changes  int  `json:"changes,omitempty"`
-	Editing  bool `json:"editing,omitempty"` // somebody had the Word document open
+	Comments int  `json:"-"`
+	Changes  int  `json:"-"`
+	Editing  bool `json:"-"` // somebody had the Word document open
+	repeated bool // read from the audit
 }
 
 // createPDFFromWord serves op create with from_doc. The right to read the Word
@@ -113,6 +116,13 @@ func (m *craftNativeAgentManager) createPDFFromWord(r *http.Request, a *artifact
 	}
 	if made.Existing {
 		made.MadeFrom = craftMadeFromOf(r.Context(), m.human.pages.db, a.WorkspaceID, made.PageID)
+		// The answer says something of both documents, so the run must still
+		// be allowed to read both.
+		for _, doc := range []string{made.PageID, req.FromDoc} {
+			if _, _, _, _, refusal := m.bindCraftAgent(r, a, doc); refusal != nil {
+				return nil, notBound
+			}
+		}
 	} else {
 		made.MadeFrom = source
 	}
@@ -160,6 +170,8 @@ func (m *craftNativeAgentManager) checkCraftPDF(ctx context.Context, host *craft
 		Comments: drawn.Comments, Changes: drawn.Changes, Editing: m.craftPersonEditing(ctx, host)}, nil
 }
 
+const craftPDFPieces = "paragraphs and table cells, in parts where a tab, a line break, a field or a picture divides them"
+
 // stored says what was compared and how it came out, and what a page of the
 // PDF does not show.
 func (c *craftPDFCheck) stored(version int64) json.RawMessage {
@@ -172,12 +184,12 @@ func (c *craftPDFCheck) stored(version int64) json.RawMessage {
 	case c.Checked == 0:
 		out["not_checked"] = "The Word document has no text that could be looked for in the PDF, so nothing was compared. Ask the person to look it over."
 	case c.Found < c.Checked:
-		out["differs"] = fmt.Sprintf("%d of %d pieces of text from %s were not found whole in the PDF. The text may only be laid out differently there. Ask the person to look it over.", c.Checked-c.Found, c.Checked, of)
+		out["not_verified"] = fmt.Sprintf("%d of %d pieces of text (%s) from %s could not be verified. That does not mean they are missing: the PDF may only lay them out differently, for example with a word divided at the end of a line. Ask the person to look it over.", c.Checked-c.Found, c.Checked, craftPDFPieces, of)
 	default:
-		out["checked"] = fmt.Sprintf("Each of %d pieces of text (paragraphs and table cells) from %s was found in the PDF.", c.Checked, of)
+		out["checked"] = fmt.Sprintf("Each of %d pieces of text (%s) from %s was found in the PDF.", c.Checked, craftPDFPieces, of)
 	}
 	if c.Checked != 0 {
-		rest := "Their order, how the pages look, pictures, list numbers and fields such as page numbers."
+		rest := "Text without any letter or digit. The order of the pieces, how the pages look, pictures, list numbers and fields such as page numbers."
 		if c.Rest {
 			rest = "Other headers and footers, notes and text boxes. " + rest
 		}
@@ -195,6 +207,9 @@ func (c *craftPDFCheck) stored(version int64) json.RawMessage {
 	out["source"] = fmt.Sprintf("Made from saved version %d. What is not saved in the Word document is not in the PDF.", version)
 	if c.Editing {
 		out["source"] = fmt.Sprintf("Made from saved version %d. Somebody had the Word document open for editing at that time; their changes since that version are not in the PDF. Tell the person.", version)
+	}
+	if c.repeated {
+		out["repeated"] = "This is the answer to a repeated request. It does not say whether the Word document had comments or tracked changes, or whether somebody had it open."
 	}
 	raw, _ := json.Marshal(out)
 	return raw
@@ -246,8 +261,11 @@ func craftMadeFromOf(ctx context.Context, db *sql.DB, workspace, page string) *c
 		return nil
 	}
 	source := &craftMadeFrom{PageID: meta.Page, Version: version}
-	if meta.Check != "" && json.Unmarshal([]byte(meta.Check), &source.check) != nil {
-		source.check = nil
+	if meta.Check != "" {
+		check := craftPDFCheck{repeated: true}
+		if json.Unmarshal([]byte(meta.Check), &check) == nil {
+			source.check = &check
+		}
 	}
 	return source
 }
