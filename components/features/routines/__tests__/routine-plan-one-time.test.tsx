@@ -1,5 +1,5 @@
 import { fireEvent, render, screen, within } from "@testing-library/react"
-import { beforeEach, describe, expect, it, vi } from "vitest"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { RoutineSchedulesTab, defaultScheduleName, scheduleVersionLine } from "../routine-schedules-tab"
 const h = vi.hoisted(() => ({
   access: { role: "OWNER", capabilities: [] as string[] },
@@ -71,13 +71,19 @@ describe("routine Plan", () => {
     expect(screen.queryByText(h.mode.message, { exact: false })).not.toBeInTheDocument()
   })
 
-  it.each([false, true])("shows one-time starts beside repeating plans: %s", async (recurring) => {
+  // A one-time start is shown in the reader's own zone, whatever zone the test machine is in.
+  afterEach(() => { vi.restoreAllMocks() })
+  it.each([
+    [false, "UTC", "08:00"],
+    [true, "Europe/Prague", "10:00"],
+  ])("shows one-time starts beside repeating plans: %s, read in %s", async (recurring, timeZone, clock) => {
+    vi.spyOn(Intl.DateTimeFormat.prototype, "resolvedOptions").mockReturnValue({ timeZone } as Intl.ResolvedDateTimeFormatOptions)
     h.mode.recurring = recurring
     h.mode.message = "Daily summary"
     h.extra = []
     renderPlan({ headVersion: 3 })
     const once = within(screen.getByRole("region", { name: "One-time starts" }))
-    expect(await once.findByText(/9 Sept 2026, 08:00 · UTC/)).toBeInTheDocument()
+    expect(await once.findByText(`9 Sept 2026, ${clock} · ${timeZone}`)).toBeInTheDocument()
     expect(once.getByTestId("pending-uses-from-calendar")).toHaveTextContent(
       "Pinned to v2 — publishing a newer version does not change this start · with: message: Once summary",
     )
