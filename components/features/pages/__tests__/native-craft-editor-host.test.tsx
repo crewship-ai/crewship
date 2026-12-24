@@ -2200,7 +2200,8 @@ describe('a Craft agent tool saves a new version of the open Word document',()=>
   fireEvent.click(screen.getByRole('button',{name:'Keep editing'}))
   expect(screen.queryByText('Riley wants to edit')).not.toBeInTheDocument()
   expect(client.leaseAction.mock.calls.some(c=>c[0]==='release')).toBe(false)
-  expect(client.leaseAction.mock.calls.filter(c=>c[0]==='renew').map(c=>c[1].agent_answer)).toEqual(['unsaved','keep_editing'])
+  const answers=(client.leaseAction.mock.calls as unknown as [string,{agent_answer?:string}?][]).filter(c=>c[0]==='renew').map(c=>c[1]?.agent_answer)
+  expect(answers).toEqual(['unsaved','keep_editing'])
  })
  it('Save and hand over saves the person\'s work first, then gives the lease back',async()=>{
   mount();await ready();await acquire();await screen.findByText('Ready to edit')
