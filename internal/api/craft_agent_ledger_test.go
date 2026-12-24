@@ -234,7 +234,9 @@ func TestCraftAgentLeaseAsksThePersonsEditor(t *testing.T) {
 	holder := r.m.human.agentVersionCursor(context.Background(), scope, human)
 	other := r.m.human.agentVersionCursor(context.Background(), scope, mooring.EditLeasePrincipal{ActorID: "user:other", SessionID: "x"})
 	got := make(chan craftAgentLeaseWanted, 1)
+	announced := make(chan struct{}) // a cursor belongs to one goroutine at a time
 	go func() {
+		defer close(announced)
 		<-holder.wake()
 		other.announce(context.Background(), func(name string, _ any) bool { t.Errorf("non-holder got %s", name); return true })
 		holder.announce(context.Background(), func(name string, v any) bool {
@@ -259,6 +261,7 @@ func TestCraftAgentLeaseAsksThePersonsEditor(t *testing.T) {
 	default:
 		t.Fatal("holder was not asked")
 	}
+	<-announced
 
 	// A dirty editor keeps the lease: the agent gives up after the wait.
 	mustExec(t, db, `UPDATE mooring_edit_leases SET actor_id=?, session_id=?, generation=generation+1, boot_id='chatrun', expires_ns=? WHERE page_id='word-own'`, human.ActorID, human.SessionID, int64(time.Hour))
@@ -268,12 +271,12 @@ func TestCraftAgentLeaseAsksThePersonsEditor(t *testing.T) {
 	log := captureLeaseLog(t)
 	held := r.m.human.craftLeaseHolder(ctx, scope)
 	r.m.human.leaseAges.held(held)
+	holder.arm()
 	go func() {
 		<-holder.wake()
 		holder.announce(context.Background(), func(string, any) bool { return true })
 		r.m.human.agentWaiting.note(scope, strconv.FormatInt(held.Generation, 10), func(w *craftAgentLeaseWanted) { w.answer = craftLeaseAnswerUnsaved })
 	}()
-	holder.arm()
 	_, err = h.Acquire(ctx, b, craftagent.HandoffLease)
 	ref := craftagent.AsRefusal(err)
 	if ref == nil || ref.Reason != craftagent.ReasonHolderHuman || ref.Detail.(map[string]any)["asked"] != true {

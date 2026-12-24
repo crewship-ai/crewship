@@ -28,10 +28,12 @@ vi.mock('@/lib/mooring/native-editor-port',async()=>({...await vi.importActual('
 vi.mock('@/lib/mooring/gridcraft-native-port',()=>({createGridcraftNativePort:mock.gridcraft}))
 vi.mock('../native-craft-agent-start',()=>({NativeCraftAgentStart:()=>null}))
 // Compare reads cells of real workbook files; these tests carry stand-in bytes, so the values are given here.
-const cellValues=vi.hoisted(()=>({fail:false,mine:new Map<string,unknown>(),agent:new Map<string,unknown>(),of:undefined as ((bytes:Uint8Array)=>Map<string,unknown>)|undefined,ids:undefined as ((bytes:Uint8Array)=>Map<string,string>)|undefined}))
+const cellValues=vi.hoisted(()=>({fail:false,percent:false,mine:new Map<string,unknown>(),agent:new Map<string,unknown>(),of:undefined as ((bytes:Uint8Array)=>Map<string,unknown>)|undefined,ids:undefined as ((bytes:Uint8Array)=>Map<string,string>)|undefined}))
 vi.mock('../sheet-conflict-cells',async()=>{
  const actual=await vi.importActual<typeof import('../sheet-conflict-cells')>('../sheet-conflict-cells')
- return {...actual,readSheetIds:(bytes:Uint8Array)=>cellValues.ids?cellValues.ids(bytes):actual.readSheetIds(bytes),readConflictValues:(bytes:Uint8Array)=>{if(cellValues.fail)throw Error('part too large');if(cellValues.of)return cellValues.of(bytes);return bytes[0]===0x50?cellValues.mine:cellValues.agent}}
+ const readConflictValues=(bytes:Uint8Array)=>{if(cellValues.fail)throw Error('part too large');if(cellValues.of)return cellValues.of(bytes);return bytes[0]===0x50?cellValues.mine:cellValues.agent}
+ const readConflictCells=(bytes:Uint8Array,cells:{sheet:string;cell:string}[])=>({values:readConflictValues(bytes),entry:new Map(cells.map(cell=>[actual.cellKey(cell),cellValues.percent?'percent' as const:'plain' as const]))})
+ return {...actual,readConflictValues,readConflictCells,readSheetIds:(bytes:Uint8Array)=>cellValues.ids?cellValues.ids(bytes):actual.readSheetIds(bytes)}
 })
 // The array formulas are read from real workbook files too, see sheet-array-formulas.test.ts.
 const arrays=vi.hoisted(()=>({found:null as {cells:string[];count:number}|null,wait:undefined as Promise<void>|undefined}))
@@ -67,6 +69,10 @@ function makeClient(format:'xlsx'|'xlsm'){
 let realtimeCapabilities: boolean | readonly SheetRealtimeCapability[]
 let adoptRefusal: "head_range_conflict" | "too_large" | "stale_base" | undefined
 let adoptDelay=0
+// How long the editor takes to answer a save request.
+let saveDelay:(()=>number)|undefined
+// Editors after the first mark their own files (5 in place of 4), and report a change they were told to make.
+let laterEditors=false
 // What the editor answers to a version it should take in place.
 let adoptVersionRefusal:((version:string)=>string|undefined)|undefined,adoptVersionDirty=false
 let executed:Record<string,unknown>|null=null
@@ -107,7 +113,7 @@ beforeEach(()=>{
  vi.spyOn(webcrypto.subtle,'digest').mockImplementation((algorithm,data)=>{const hash=digest(algorithm,data);hashes.push(hash);return hash})
  // No network here: a draft key the journal might ask for is simply not given.
  network=vi.fn(async()=>new Response(null,{status:404}));vi.stubGlobal('fetch',network)
- calculation=undefined;entries.read.mockReset().mockResolvedValue(null);entries.touched=undefined;arrays.found=null;arrays.wait=undefined;cellValues.fail=false;cellValues.of=undefined;cellValues.ids=undefined;cellOpenNow=undefined;refuse=null;refuseFile=false;leaveRef=undefined;realtimeCapabilities=false;adoptRefusal=undefined;adoptDelay=0;adoptVersionRefusal=undefined;adoptVersionDirty=false;executed=null;wires=[];revision='1';sent=[];adapters=[];seen=[];opened={calculated:false,warnings:[]}
+ calculation=undefined;entries.read.mockReset().mockResolvedValue(null);entries.touched=undefined;arrays.found=null;arrays.wait=undefined;cellValues.fail=false;cellValues.percent=false;cellValues.of=undefined;cellValues.ids=undefined;cellOpenNow=undefined;refuse=null;refuseFile=false;leaveRef=undefined;realtimeCapabilities=false;adoptRefusal=undefined;adoptDelay=0;saveDelay=undefined;laterEditors=false;adoptVersionRefusal=undefined;adoptVersionDirty=false;executed=null;wires=[];revision='1';sent=[];adapters=[];seen=[];opened={calculated:false,warnings:[]}
  mock.journal.mockResolvedValue({persist:vi.fn(),confirm:vi.fn(),discardRecovered:vi.fn(),recovery:vi.fn().mockResolvedValue([]),onRetire:vi.fn(()=>()=>{}),close:vi.fn(),revokeRead:vi.fn().mockResolvedValue(undefined),eraseOwnRow:vi.fn()})
  mock.legacy.mockImplementation(()=>{throw Error('a workbook file never opens through the native JSON port')})
  mock.gridcraft.mockImplementation((options:GridcraftNativePortOptions)=>{
@@ -124,11 +130,14 @@ beforeEach(()=>{
     else if(m.type==='gridcraft:adopt-merged')wire.onmessage?.({data:{type:'gridcraft:merged-adopted',requestId:m.requestId,captureId:m.captureId,document:'doc',revision:'4',savedRevision:'saved-4',version:m.version,dirty:false}})
     else if(m.type==='gridcraft:adopt-version')wire.onmessage?.({data:{type:'gridcraft:version-adopted',requestId:m.requestId,...(adoptVersionRefusal?.(m.version as string)?{code:adoptVersionRefusal(m.version as string),error:'kept'}:{document:'doc',revision:'9',savedRevision:'saved-9',dirty:adoptVersionDirty})}})
     else if(m.type==='gridcraft:execute'&&m.keep==='human'&&cellOpenNow!==undefined)wire.onmessage?.({data:{type:'gridcraft:executed',requestId:m.requestId,code:cellOpenNow?'busy':'not_replayable',error:'kept'}})
-    else if(m.type==='gridcraft:execute'&&executed)wire.onmessage?.({data:{type:'gridcraft:executed',requestId:m.requestId,...executed}})
+    else if(m.type==='gridcraft:execute'&&executed){
+     if(laterEditors&&typeof executed.revision==='string'){revision=executed.revision;wire.onmessage?.({data:{type:'gridcraft:changed',document:'doc',revision,dirty:true}})}
+     wire.onmessage?.({data:{type:'gridcraft:executed',requestId:m.requestId,...executed}})
+    }
     else if(m.type==='gridcraft:save-request'&&refuse)wire.onmessage?.({data:{type:'gridcraft:save',requestId:m.requestId,code:'fidelity_loss',error:"would drop charts in 'Q3'",parts:refuse,...(refuseFile?{bytes:new Uint8Array([0x50,0x4b,9,9]).buffer}:{})}})
-    else if(m.type==='gridcraft:save-request')wire.onmessage?.({data:{type:'gridcraft:save',requestId:m.requestId,document:'doc',revision,name:'Plan.xlsx',format:'xlsx',bytes:new Uint8Array([0x50,0x4b,3,4,Number(revision)]).buffer,...(entries.touched?{touched:entries.touched}:{})}})
+    else if(m.type==='gridcraft:save-request')wire.onmessage?.({data:{type:'gridcraft:save',requestId:m.requestId,document:'doc',revision,name:'Plan.xlsx',format:'xlsx',bytes:new Uint8Array([0x50,0x4b,3,laterEditors&&wires.indexOf(wire)>0?5:4,Number(revision)]).buffer,...(entries.touched?{touched:entries.touched}:{})}})
     else if(m.type==='gridcraft:open')wire.onmessage?.({data:{type:'gridcraft:opened',requestId:m.requestId,document:'doc',revision:'1',format:(m.name as string).endsWith('.xlsm')?'xlsm':'xlsx',calculated:opened.calculated,warnings:opened.warnings}})
-   },m.type==='gridcraft:adopt-merged'?adoptDelay:0)
+   },m.type==='gridcraft:adopt-merged'?adoptDelay:m.type==='gridcraft:save-request'?saveDelay?.()??0:0)
   }}
   wires.push(wire)
   const frame={postMessage(){queueMicrotask(()=>wire.onmessage?.({data:{type:'gridcraft:ready',version:'diagnostic',accessProtocol:1,readOnly:true,build:ENGINE_BUILD,...(realtimeCapabilities?{capabilities:realtimeCapabilities===true?SHEET_REALTIME_CAPABILITIES:realtimeCapabilities}:{})}}))}}
@@ -390,21 +399,22 @@ describe('a Sheet stored as its workbook file',()=>{
   })
   describe('the person\'s unsaved cells over a new sheet',()=>{
    const rows=():Map<string,NativeDraft>=>kept
-   let kept:Map<string,NativeDraft>,opened=0,values:Record<string,unknown>
+   let failing:()=>boolean,kept:Map<string,NativeDraft>,opened=0,values:Record<string,unknown>
    const discarded=vi.fn()
    const typed=(input:string)=>({text:input,input}),cell=(value:unknown)=>new Map([['Data\u0000B2',value]])
-   // Version files are 6 bytes, ending in their number; an editor's own copy is 5.
-   const version=(bytes:Uint8Array)=>bytes.length===6?String(bytes[5]):'mine'
+   // Version files are 6 bytes, ending in their number; an editor's own copy is 5, also after that editor is gone.
+   const version=(bytes:Uint8Array)=>bytes.length===6?String(bytes[5]):bytes[3]===5?'opened':'mine'
    const written=()=>sent.filter(m=>m.type==='gridcraft:execute'&&m.keep===undefined).map(m=>JSON.parse(m.commands as string))
    const edit=(next:string)=>{revision=next;act(()=>wires.at(-1)!.onmessage?.({data:{type:'gridcraft:changed',document:'doc',revision,dirty:true}}))}
    beforeEach(()=>{
-    kept=new Map();opened=0;discarded.mockReset();cellOpenNow=false;entries.touched=["'Data'!B2"];executed={document:'doc',revision:'3',applied:1}
+    laterEditors=true;failing=()=>false;kept=new Map();opened=0;discarded.mockReset();cellOpenNow=false;entries.touched=["'Data'!B2"];executed={document:'doc',revision:'3',applied:1}
     values={'mine':typed('=A2*2'),'3':null,'4':null,'5':null}
-    cellValues.of=bytes=>cell(values[version(bytes)]);cellValues.ids=()=>new Map([['Data','1']])
+    // The editor that opened on the new version holds that version's cell until it is typed in.
+    cellValues.of=bytes=>cell(version(bytes)!=='opened'?values[version(bytes)]:written().length?values.mine:null);cellValues.ids=()=>new Map([['Data','1']])
     // One stored row for each opened editor, as the browser keeps them; another editor's row is offered for recovery.
     mock.journal.mockImplementation(async()=>{
      const id=`row-${++opened}`
-     return {persist:vi.fn(async(draft:NativeDraft)=>{kept.set(id,draft)}),confirm:vi.fn(async()=>{kept.delete(id)}),
+     return {persist:vi.fn(async(draft:NativeDraft)=>{if(failing())throw Error('storage');kept.set(id,draft)}),confirm:vi.fn(async()=>{kept.delete(id)}),
       discardRecovered:vi.fn(async(row:{source:{id:string}})=>{discarded(row.source.id);kept.delete(row.source.id)}),
       recovery:vi.fn(async()=>[...kept].filter(([row])=>row!==id).map(([row,draft])=>({draft,actions:['compare','copy'],source:{id:row,snapshot:'s'}}))),
       onRetire:vi.fn(()=>()=>{}),close:vi.fn(),revokeRead:vi.fn(),eraseOwnRow:vi.fn()}
@@ -472,6 +482,67 @@ describe('a Sheet stored as its workbook file',()=>{
     await settle(12000)
     asked(frame)
    })
+   it('types a number into a percent cell so that it stays that number',async()=>{
+    values.mine=typed('2.5');cellValues.percent=true
+    await start();edit('2');orders.stream('4','sheet')
+    await settle(6000)
+    quiet();expect(opens()).toBe(2)
+    expect(written()).toEqual([[{command:'cell.set',params:{cell:"'Data'!B2",input:'2.5E0'}}]])
+   })
+   it('brings the opened editor back and offers the kept copy when it made another number of the cell',async()=>{
+    const [mine,wrong]=[typed('2.5'),typed('0.025')]
+    cellValues.of=bytes=>cell(version(bytes)==='opened'?[null,wrong,null][written().length]:version(bytes)==='mine'?mine:null)
+    await start();edit('2');orders.stream('4','sheet')
+    await settle(6000)
+    expect(opens()).toBe(2)
+    expect(written().flat().map(command=>command.params.input)).toEqual(['2.5',''])
+    expect(discarded).not.toHaveBeenCalled();expect(rows().size).toBe(1)
+    expect(screen.getByRole('button',{name:'Restore my changes'})).toBeEnabled()
+   })
+   it.each([
+    ['waits for the check before it saves',true,false],
+    ['an access check that ends first does not let it save',true,true],
+    ['closes without saving when neither value can be proven',false,false],
+   ])('a check that takes longer than the autosave: %s',async(_,proven,returned)=>{
+    values.mine=typed('2.5')
+    if(!proven)cellValues.of=bytes=>cell(version(bytes)==='opened'?written().length?typed('0.025'):null:version(bytes)==='mine'?typed('2.5'):null)
+    await start();edit('2');orders.stream('4','sheet')
+    // The first answer after the value went in takes 12 s; the editor reports the edit at once.
+    let slow=0
+    saveDelay=()=>written().length&&!slow++?12_000:0
+    for(let i=0;i<60&&!written().length;i++)await settle(100)
+    expect(written()).toHaveLength(1)
+    expect(document.querySelector('iframe'),'no key reaches it meanwhile').toHaveAttribute('inert')
+    if(returned){await settle(1000);await act(async()=>{window.dispatchEvent(new Event('pageshow'))})}
+    const saves=()=>client.save.mock.calls.filter(call=>call[0].baseVersion==='4')
+    await settle(10_500)
+    expect(saves()).toEqual([])
+    await settle(15_000)
+    if(proven){expect(saves().length).toBeGreaterThan(0);quiet();expect(rows().size).toBe(0);return}
+    expect(saves()).toEqual([])
+    expect(discarded).not.toHaveBeenCalled()
+    expect([...rows().values()].map(draft=>draft.baseVersion),'only the copy from before').toEqual(['3'])
+    expect(document.querySelector('iframe')).toBeNull()
+    expect(document.body).toHaveTextContent('Your copy is still kept.')
+   },30_000)
+   it('offers the kept copy when this browser holds only a copy from before the cells were typed in',async()=>{
+    await start();edit('2')
+    // The editor opens on a version nobody has described yet: until that is told, it is open and waits.
+    const read=client.read.getMockImplementation()!;let reads=0
+    client.read.mockImplementation(async(...args)=>{const file=await read(...args);return reads++?{...file,version:'5',bytes:Uint8Array.of(...file.bytes.slice(0,5),5)}:file})
+    orders.stream('4','sheet')
+    for(let i=0;i<60&&opens()<2;i++)await settle(100)
+    await settle(500)
+    expect(written()).toEqual([])
+    edit('2')
+    failing=()=>written().length>0
+    craft('5','cells')
+    await settle(6000)
+    expect(written()).toHaveLength(1)
+    expect(kept.get('row-2')?.editorRevision,'the older copy').toBe('doc:2')
+    expect(discarded).not.toHaveBeenCalled();expect(kept.has('row-1')).toBe(true)
+    expect(screen.getByRole('button',{name:'Restore my changes'})).toBeEnabled()
+   })
    it('offers the kept copy when the opened editor doesn\'t take the cells',async()=>{
     executed={code:'invalid',error:'refused'}
     await start();edit('2');orders.stream('4','sheet')
@@ -498,7 +569,13 @@ describe('a Sheet stored as its workbook file',()=>{
    expect(screen.queryByRole('button',{name:'Load the latest version'})).toBeNull()
   })
  })
- it('A2: names the agent, never says Saved, and puts the person\'s chosen values back as an unsaved change',async()=>{
+ it.each([
+  ['puts the person\'s chosen values back as an unsaved change',false,true],
+  ['puts a number back into a percent cell as that number',true,true],
+  ['keeps the copy and the agent\'s value when the editor made another number of it',true,false],
+ ['types nothing over a value the editor got since Compare read it',false,undefined],
+ ])('A2: names the agent, never says Saved, and %s',async(_,percent,exact)=>{
+  cellValues.percent=percent
   realtimeCapabilities=true
   const ranges=[{sheet:'Data',a1:'B2:B3'}]
   const discardRecovered=vi.fn(async()=>{})
@@ -539,13 +616,30 @@ describe('a Sheet stored as its workbook file',()=>{
   expect(compare.querySelector('[data-cell="Data!B2"]')).toHaveTextContent('—59')
   fireEvent.click(within(compare).getAllByRole('radio',{name:'Riley’s'})[1])
   executed={document:'doc',revision:'5',applied:1}
+  const typedIn=()=>sent.filter(m=>m.type==='gridcraft:execute')
+  // The editor took the agent's version: it holds the agent's values until one is typed over.
+  cellValues.of=()=>typedIn().length!==1?cellValues.agent:exact?cellValues.mine:new Map([['Data\u0000B2',{text:'0.05',input:'0.05'}]])
+  if(exact===undefined)cellValues.of=()=>new Map([['Data\u0000B2',{text:'77',input:'77'}]])
   fireEvent.click(within(compare).getByRole('button',{name:'Apply choices'}))
-  await settle(100)
-  const put=sent.filter(m=>m.type==='gridcraft:execute')
+  await settle(500)
+  const put=typedIn()
+  if(exact===undefined){
+   expect(put).toEqual([])
+   expect(discardRecovered).not.toHaveBeenCalled()
+   expect(compare).toHaveTextContent('Compare again before applying your choices.')
+   expect(document.querySelector('iframe')).not.toHaveAttribute('inert')
+   return
+  }
+  if(!exact){
+   expect(put.map(m=>JSON.parse(m.commands as string)[0].params.input)).toEqual(['5E0','9E0'])
+   expect(discardRecovered).not.toHaveBeenCalled()
+   expect(compare).toHaveTextContent('Your copy is still kept.')
+   return
+  }
   expect(put).toHaveLength(1)
   expect(put[0]).toMatchObject({saved:false})
   expect(put[0]).not.toHaveProperty('keep')
-  expect(JSON.parse(put[0].commands as string)).toEqual([{command:'cell.set',params:{cell:"'Data'!B2",input:'5'}}])
+  expect(JSON.parse(put[0].commands as string)).toEqual([{command:'cell.set',params:{cell:"'Data'!B2",input:percent?'5E0':'5'}}])
   expect(discardRecovered).toHaveBeenCalledOnce()
   expect(screen.queryByTestId('sheet-agent-conflict')).toBeNull()
   expect(statuses.at(-1)?.agentConflicts).toBeUndefined()
@@ -611,6 +705,7 @@ describe('a Sheet stored as its workbook file',()=>{
   fireEvent.click(screen.getByRole('button',{name:'Compare'}))
   await settle(100)
   executed={document:'doc',revision:'5',applied:1}
+  cellValues.of=()=>sent.some(m=>m.type==='gridcraft:execute')?cellValues.mine:cellValues.agent
   fireEvent.click(within(compare).getByRole('button',{name:'Keep all mine'}))
   await settle(500)
   // The editor took the merged head first, then the person's value went on top as an unsaved change.

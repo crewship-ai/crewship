@@ -233,6 +233,35 @@ func TestCraftAgentCreatesWordAndSheet(t *testing.T) {
 	}
 }
 
+// A repeated request names the document it made only while the run reaches it.
+func TestCraftAgentCreateRepeatNeedsTheDocument(t *testing.T) {
+	for _, alias := range []string{"word", "sheet", "cad", "fig", "pdf", "presentation"} {
+		t.Run(alias, func(t *testing.T) {
+			r := newCraftCreateRig(t, nil)
+			known, _ := craftapps.ByAlias(alias)
+			if known.Format == craftapps.FormatFile {
+				r.fileApp(t, craftCreateFileApp{app: known.ID, tool: "text.set"})
+			}
+			made := r.create(t, alias, "Tajná nabídka", "", "one")
+			if again := r.create(t, alias, "Tajná nabídka", "", "one"); !again.Existing || again.PageID != made.PageID {
+				t.Fatalf("the repeat does not work at all: %+v", again)
+			}
+			mustExec(t, r.db, `UPDATE pages SET owner_user_id=? WHERE id=?`, r.f.rig.adminID, made.PageID)
+			mustExec(t, r.db, `UPDATE pages SET name='Nové jméno' WHERE id=?`, made.PageID)
+			w := r.tools(r.a.RunID, map[string]any{"op": "create", "app": alias, "name": "Tajná nabídka", "request_id": "one"})
+			r.refused(t, w, craftagent.ReasonNotBound, "")
+			for _, told := range []string{made.PageID, made.Slug, "Tajná", "Nové", "version", "url"} {
+				if strings.Contains(w.Body.String(), told) {
+					t.Errorf("the refusal tells %q: %s", told, w.Body)
+				}
+			}
+			if n := r.count(t, `SELECT count(*) FROM craft_agent_created_documents`); n != 1 {
+				t.Errorf("%d documents after a refused repeat", n)
+			}
+		})
+	}
+}
+
 func TestCraftAgentCreatesFromItsOwnFile(t *testing.T) {
 	r := newCraftCreateRig(t, nil)
 	r.files["costs.xlsx"] = craftTestWorkbook(t, "xlsx", "costs")

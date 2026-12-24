@@ -2,8 +2,7 @@
 
 import * as React from "react"
 import { Button } from "@/components/ui/button"
-import { cellKey, conflictCommands, restorable, sameValue, unread, UNKNOWN, type ConflictChoice, type ConflictRow, type ConflictValue } from "./sheet-conflict-cells"
-import type { NativeExecuteCommand } from "@/lib/mooring/native-editor-port"
+import { cellKey, restorable, sameContent, unread, UNKNOWN, type ConflictChoice, type ConflictRow, type ConflictValue } from "./sheet-conflict-cells"
 
 /** What Compare shows: the cells read in this page, or why they could not be. */
 export type ConflictComparison = { rows: ConflictRow[] } | { error: string }
@@ -21,15 +20,20 @@ export function SheetConflictNotice({ agentName, cells, onCompare, onDownload }:
   </div>
 }
 
-const shown = (value: ConflictValue | undefined) => value === undefined ? "—" : value === UNKNOWN ? "Couldn’t read this cell" : value === null ? "(empty)" : value.text
+const known = (value: ConflictValue | undefined) => typeof value === "object" && value ? value : undefined
+// The number 2.5 and the text 2.5 read the same: the text says that it is one.
+const shown = (value: ConflictValue | undefined, other?: ConflictValue) => value === undefined ? "—" : value === UNKNOWN ? "Couldn’t read this cell" : value === null ? "(empty)"
+  : (value.kind ? value.kind === "text" : value.input === undefined) && known(other)?.text === value.text && !sameContent(value, other) ? `${value.text} (text)` : value.text
+/** A value of the person's that differs and can't go back into the Sheet exactly. */
+const fixedRow = (row: ConflictRow) => !restorable(row) && !sameContent(row.mine, row.agent)
 
 export function SheetConflictCompare({ agentName, comparison, editing, onApply, onLater, onDownload }: {
   agentName: string
   comparison: ConflictComparison | undefined
   /** The person edits this Sheet now: only then can their values go back into it. */
   editing: boolean
-  /** Puts the chosen values back (empty: all of the agent's stay) and retires the kept copy; rejects with a sentence. */
-  onApply(batches: NativeExecuteCommand[][]): Promise<void>
+  /** Puts the person's value back in these cells (none: all of the agent's stay) and retires the kept copy; rejects with a sentence. */
+  onApply(mine: ConflictRow[]): Promise<void>
   onLater(): void
   onDownload(): void
 }) {
@@ -40,13 +44,15 @@ export function SheetConflictCompare({ agentName, comparison, editing, onApply, 
   React.useEffect(() => { setChoices(new Map(rows.map(row => [cellKey(row), "mine" as const]))) }, [comparison]) // eslint-disable-line react-hooks/exhaustive-deps -- a new comparison starts from the person's values
   const apply = async (next: Map<string, ConflictChoice>) => {
     setBusy(true); setProblem(undefined)
-    try { await onApply(conflictCommands(rows, next)) }
+    try { await onApply(rows.filter(row => next.get(cellKey(row)) === "mine")) }
     catch (error) { setProblem(error instanceof Error && error.message ? error.message : "Your values could not be put back. Your copy is still kept.") }
     finally { setBusy(false) }
   }
+  // What the table shows as chosen: a value of theirs that can't go back stays the agent's here, but not in Keep all mine.
+  const chosen = () => new Map(rows.map(row => [cellKey(row), fixedRow(row) ? "agent" as const : choices.get(cellKey(row)) ?? "mine" as const]))
   const all = (choice: ConflictChoice) => new Map(rows.map(row => [cellKey(row), choice]))
   const unreadable = rows.filter(unread)
-  const unrestorable = rows.filter(row => !unread(row) && !restorable(row) && !sameValue(row.mine, row.agent))
+  const unrestorable = rows.filter(row => !unread(row) && fixedRow(row))
   const owner = `${agentName}’s`
   return <section role="region" aria-label="Compare changes" data-testid="sheet-conflict-compare" className="mx-2 my-1.5 grid gap-2 rounded-lg border p-2 text-sm">
     <p className="font-medium">Cells you and {agentName} both changed</p>
@@ -56,12 +62,12 @@ export function SheetConflictCompare({ agentName, comparison, editing, onApply, 
       <table className="w-full border-collapse text-xs">
         <thead><tr className="text-left text-muted-foreground"><th className="p-1">Cell</th><th className="p-1">Before</th><th className="p-1">Yours</th><th className="p-1">{owner}</th><th className="p-1">Keep</th></tr></thead>
         <tbody>{rows.map(row => {
-          const key = cellKey(row), choice = choices.get(key) ?? "mine", same = sameValue(row.mine, row.agent), fixed = !restorable(row) && !same
+          const key = cellKey(row), choice = choices.get(key) ?? "mine", same = sameContent(row.mine, row.agent), fixed = fixedRow(row)
           return <tr key={key} className="border-t align-top" data-cell={`${row.sheet}!${row.cell}`}>
             <th scope="row" className="p-1 text-left font-normal">{row.sheet}!{row.cell}</th>
             <td className="max-w-40 break-words p-1 text-muted-foreground">{shown(row.before)}</td>
-            <td className="max-w-40 break-words p-1">{shown(row.mine)}</td>
-            <td className="max-w-40 break-words p-1">{shown(row.agent)}</td>
+            <td className="max-w-40 break-words p-1">{shown(row.mine, row.agent)}</td>
+            <td className="max-w-40 break-words p-1">{shown(row.agent, row.mine)}</td>
             <td className="p-1">{same ? <span className="text-muted-foreground">Same</span>
               : <fieldset className="flex gap-2" aria-label={`Keep for ${row.sheet}!${row.cell}`}>
                 <label className="flex items-center gap-1"><input type="radio" name={key} checked={choice === "mine" && !fixed} disabled={busy || fixed} onChange={() => setChoices(c => new Map(c).set(key, "mine"))} />Yours</label>
@@ -77,7 +83,7 @@ export function SheetConflictCompare({ agentName, comparison, editing, onApply, 
     {problem && <p role="alert" className="text-xs">{problem}</p>}
     <div className="flex flex-wrap gap-2">
       {rows.length > 0 && <>
-        <Button size="sm" disabled={busy || !editing} onClick={() => void apply(choices)}>Apply choices</Button>
+        <Button size="sm" disabled={busy || !editing} onClick={() => void apply(chosen())}>Apply choices</Button>
         <Button size="sm" variant="outline" disabled={busy || !editing} onClick={() => void apply(all("mine"))}>Keep all mine</Button>
         <Button size="sm" variant="outline" disabled={busy} onClick={() => void apply(all("agent"))}>Keep all {owner}</Button>
       </>}

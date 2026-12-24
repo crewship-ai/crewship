@@ -163,9 +163,13 @@ func TestANewPresentationHasEndsAndALook(t *testing.T) {
 		t.Error("the schema offers a theme")
 	}
 	// A theme with a font that is not here takes the person's own wish, and they learn of the font.
-	for theme, warned := range map[string]bool{"Harbor": true, "Nocturne": false} {
-		if out, inv := r.saved(setTheme, `{"theme":"`+theme+`"}`); inv.themes[inv.masters[0]].name != theme || strings.Contains(strings.Join(out.Warnings, " "), "font of the theme") != warned {
-			t.Errorf("%s: %+v %q", theme, inv.themes, out.Warnings)
+	// Harbor comes first: the presentation has Nocturne already, and asking for that changes nothing.
+	for _, c := range []struct {
+		theme  string
+		warned bool
+	}{{"Harbor", true}, {"Nocturne", false}} {
+		if out, inv := r.saved(setTheme, `{"theme":"`+c.theme+`"}`); inv.themes[inv.masters[0]].name != c.theme || strings.Contains(strings.Join(out.Warnings, " "), "font of the theme") != c.warned {
+			t.Errorf("%s: %+v %q", c.theme, inv.themes, out.Warnings)
 		}
 	}
 }

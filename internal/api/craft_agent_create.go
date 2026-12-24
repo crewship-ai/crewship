@@ -343,7 +343,7 @@ func (m *craftNativeAgentManager) makeCraftDocument(ctx context.Context, a *arti
 	if err != nil {
 		return nil, err
 	}
-	if prior, err := craftCreatePrior(ctx, db, a, requestID, paramsSHA); err != nil || prior != nil {
+	if prior, err := m.craftCreatePrior(ctx, a, requestID, paramsSHA); err != nil || prior != nil {
 		return prior, err
 	}
 
@@ -357,7 +357,7 @@ func (m *craftNativeAgentManager) makeCraftDocument(ctx context.Context, a *arti
 	if err != nil {
 		if errors.Is(err, errCraftCreateBusy) {
 			// The same request, sent twice at once: the first one makes it.
-			prior, err := craftCreatePrior(ctx, db, a, requestID, paramsSHA)
+			prior, err := m.craftCreatePrior(ctx, a, requestID, paramsSHA)
 			if err == nil && prior == nil {
 				err = craftCreateRefuse(craftagent.ReasonInFlight, nil)
 			}
@@ -401,8 +401,10 @@ func (m *craftNativeAgentManager) craftCreateAllowed(ctx context.Context, a *art
 }
 
 // craftCreatePrior answers a repeated request: the document it made, or that it
-// is still being made. One abandoned before its first version is cleared.
-func craftCreatePrior(ctx context.Context, db *sql.DB, a *artifactRunAuthority, requestID, paramsSHA string) (*craftCreated, error) {
+// is still being made. A document the run no longer reaches, by the rule of
+// op documents, is not named. One abandoned before its first version is cleared.
+func (m *craftNativeAgentManager) craftCreatePrior(ctx context.Context, a *artifactRunAuthority, requestID, paramsSHA string) (*craftCreated, error) {
+	db := m.human.pages.db
 	var out craftCreated
 	var params, state string
 	var stale bool
@@ -419,6 +421,19 @@ func craftCreatePrior(ctx context.Context, db *sql.DB, a *artifactRunAuthority, 
 	case params != paramsSHA:
 		return nil, craftCreateRefuse(craftagent.ReasonRequestReused, nil)
 	case state == "ready":
+		created, err := craftCreatedOfRun(ctx, db, a, out.PageID)
+		if err != nil {
+			return nil, err
+		}
+		if len(created) == 0 {
+			shared, err := m.human.pages.craftSharedOfRun(ctx, a, out.PageID)
+			if err != nil {
+				return nil, err
+			}
+			if len(shared) == 0 {
+				return nil, craftCreateRefuse(craftagent.ReasonNotBound, nil)
+			}
+		}
 		out.Status, out.Existing, out.Format, out.URL = "created", true, craftAgentFormat(out.App, out.Name), artifactProjectURL(out.PageID, a.WorkspaceID, 0)
 		return &out, nil
 	case !stale:
