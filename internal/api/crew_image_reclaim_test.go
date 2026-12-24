@@ -108,6 +108,35 @@ func TestImageReclaimKeepsImagesBuiltMomentsAgo(t *testing.T) {
 	}
 }
 
+// No crew in this database selects the image. A tag outside Crewship's own
+// names still keeps it, and without that tag the same pass removes it.
+func TestImageReclaimKeepsForeignTaggedImages(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		tag  string
+		kept bool
+	}{{"tagged", "keep-image:one", true}, {"tagged by podman", "localhost/keep-image:one", true}, {"untagged", "", false}} {
+		t.Run(tc.name, func(t *testing.T) {
+			img := collectionImage("c", collectionOwner, devcontainer.ImageKindCrew)
+			img.Created = time.Now().Add(-48 * time.Hour).Unix()
+			if tc.tag != "" {
+				img.RepoTags = append(img.RepoTags, tc.tag)
+			}
+			fake := &pruningGCClient{fakeGCClient: &fakeGCClient{images: []image.Summary{img}}}
+			h := newGCTestHandler(t, fake.fakeGCClient)
+			h.gcClient = fake
+			h.instanceID = collectionOwner
+			h.imageStorageUsage = storageReadings(5)
+			if got := h.reclaimImageStorage(t.Context()); !got.Ran {
+				t.Fatalf("reclaim did not run: %+v", got)
+			}
+			if kept := len(fake.removedImages) == 0; kept != tc.kept {
+				t.Fatalf("removed %v, want kept=%v", fake.removedImages, tc.kept)
+			}
+		})
+	}
+}
+
 func TestImageReclaimSkipsUnmeasurableStorage(t *testing.T) {
 	rig := newReclaimRig(t, 48*time.Hour)
 	rig.h.imageStorageUsage = func(context.Context) (diskusage.Stats, error) {
