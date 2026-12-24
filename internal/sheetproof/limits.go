@@ -34,13 +34,18 @@ func (a Area) size() int { return (a.Col2 - a.Col1 + 1) * (a.Row2 - a.Row1 + 1) 
 func (c Change) bounded() error {
 	cells, asked, points := 0, len(c.Sheets), 0
 	for _, s := range c.Sheets {
-		cells += len(s.Cells)
+		cells += len(s.Cells) + len(s.Likes)
 		asked += len(s.Formats) + len(s.Widths) + len(s.Merge) + len(s.Unmerge) + len(s.Charts)
 		if cells > maxTouched || asked > maxAsked {
 			return ErrTooLarge
 		}
 		for _, w := range s.Cells {
 			if !(Area{w.Col, w.Row, w.Col, w.Row}).valid() {
+				return ErrTooLarge
+			}
+		}
+		for _, l := range s.Likes {
+			if !(Area{l.Col, l.Row, l.Col, l.Row}).valid() || !(Area{l.FromCol, l.FromRow, l.FromCol, l.FromRow}).valid() {
 				return ErrTooLarge
 			}
 		}

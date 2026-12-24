@@ -17,6 +17,8 @@ type Sheet struct {
 	Hidden *bool
 	// Cells are the cells written, each with what it holds afterwards.
 	Cells []Cell
+	// Likes are cells that take the format another cell had before the change.
+	Likes []Like
 	// Formats are applied in order; what one does not name stays.
 	Formats []Format
 	Widths  []Width
@@ -42,6 +44,14 @@ type Formula string
 type Cell struct {
 	Col, Row int
 	Value    any
+}
+
+// Like is a cell that takes the format the cell From had before the change,
+// its number format only when Number is set. Formats are applied after it.
+type Like struct {
+	Col, Row         int
+	FromCol, FromRow int
+	Number           bool
 }
 
 // Format is an area and what its format becomes; nil stays as it is.

@@ -24,6 +24,10 @@ type SheetOutline struct {
 	Tables  bool
 	Objects []Object
 	cells   map[ref]*cell
+	// plain: a cell that is not written has no format of its own, nor has its
+	// row or column; zero is the number of that format.
+	plain func(ref) bool
+	zero  int
 }
 
 // Object is one drawing object of a sheet, in the order Chart.Index counts.
@@ -47,7 +51,18 @@ func Read(ctx context.Context, file []byte) (Outline, error) {
 		out.Active = 0
 	}
 	for _, s := range b.sheets {
-		o := SheetOutline{Name: s.name, Hidden: s.state != "", cells: s.cells}
+		zero, rows, cols := b.xfs[0], s.rows, s.cols
+		o := SheetOutline{Name: s.name, Hidden: s.state != "", cells: s.cells, zero: zero, plain: func(r ref) bool {
+			if x := rows[r.row]; x != nil && x.styled && x.format != zero {
+				return false
+			}
+			for _, c := range cols {
+				if r.col >= c.min && r.col <= c.max && c.format >= 0 && c.format != zero {
+					return false
+				}
+			}
+			return true
+		}}
 		for r, c := range s.cells {
 			if c.value == "" && c.formula == nil {
 				continue
@@ -93,6 +108,29 @@ func (s SheetOutline) Shows(col, row int) string {
 	}
 	return c.shows()
 }
+
+// Holds: the cell holds a value or a formula.
+func (s SheetOutline) Holds(col, row int) bool {
+	c := s.cells[ref{col, row}]
+	return c != nil && (c.value != "" || c.formula != nil)
+}
+
+// Plain: the cell is empty and nothing gives it a format.
+func (s SheetOutline) Plain(col, row int) bool {
+	c := s.cells[ref{col, row}]
+	return !s.Holds(col, row) && (c == nil || c.format == s.zero) && (s.plain == nil || s.plain(ref{col, row}))
+}
+
+// Format numbers the format of a written cell: the same number, the same format.
+func (s SheetOutline) Format(col, row int) int {
+	if c := s.cells[ref{col, row}]; c != nil {
+		return c.format
+	}
+	return s.zero
+}
+
+// Bare: the cell has the format a new workbook's cells have.
+func (s SheetOutline) Bare(col, row int) bool { return s.Format(col, row) == s.zero }
 
 // Number: the cell holds a number, a date or yes or no, not a text.
 func (s SheetOutline) Number(col, row int) bool {

@@ -601,3 +601,88 @@ func TestRealEngineWrappedHeadingIsNotTooTall(t *testing.T) {
 		t.Errorf("two lines of text are %s points tall", row[1])
 	}
 }
+
+// A total row and a new column look like the table they are added to, without
+// the request saying so, and nothing else takes a format.
+func TestRealEngineNewCellsLookLikeTheTable(t *testing.T) {
+	e := realSheetEditor(t)
+	_, blank, _ := craftapps.Blank(craftapps.Sheet)
+	base, err := editWorkbook(t, e, blank, `{"sheets":[{"sheet":"Sheet1","name":"Ceník",
+	 "cells":[{"at":"A1","values":[["Kód","Název","Datum","Cena"],["a","A","=DATE(2026,1,2)",10],["b","B","=DATE(2026,1,3)",20.5],["c","C","=DATE(2026,1,4)",30]]}],
+	 "formats":[{"range":"A1:D1","bold":true,"fill":"#DDEBF7","border":"all","wrap":true},{"range":"D2:D4","number":"#,##0.00 \"Kč\"","font":"Georgia","size":13},{"range":"C2:C4","number":"d.m.yyyy"}]},{"name":"Jiný"}]}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	style := func(file []byte, cell string) string {
+		m := regexp.MustCompile(`<c r="` + cell + `"(?: s="([0-9]+)")?`).FindStringSubmatch(zipParts(t, file, "xl/worksheets/sheet1.xml"))
+		if m == nil {
+			t.Fatalf("no cell %s", cell)
+		}
+		xfs := regexp.MustCompile(`(?s)<cellXfs.*?</cellXfs>`).FindString(zipParts(t, file, "xl/styles.xml"))
+		all := regexp.MustCompile(`(?s)<xf [^>]*?(?:/>|>.*?</xf>)`).FindAllString(xfs, -1)
+		n, _ := strconv.Atoi(m[1])
+		return all[n]
+	}
+	same := func(file []byte, a, b string, want bool) {
+		t.Helper()
+		if x, y := style(file, a), style(file, b); (x == y) != want {
+			t.Errorf("%s is %s\n%s is %s, want equal %v", a, x, b, y, want)
+		}
+	}
+	number := func(file []byte, cell string) string {
+		return regexp.MustCompile(`numFmtId="[0-9]+"`).FindString(style(file, cell))
+	}
+
+	row, err := editWorkbook(t, e, base.File, `{"sheets":[{"sheet":"Ceník","cells":[{"at":"A5","values":[["Celkem",null,null,"=SUM(D2:D4)"]]}]}]}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Log(row.Saved.Format)
+	same(row.File, "D5", "D4", true)
+	if row.Saved.Format != "'Ceník'!D5 looks like D4, number format too" {
+		t.Error(row.Saved.Format)
+	}
+
+	column, err := editWorkbook(t, e, base.File, `{"sheets":[{"sheet":"Ceník","cells":[{"at":"E1","values":[["Za 10 ks","Od"],["=D2*10","=DATE(2026,5,6)"],["=D3*10",1],["=D4*10",2]]}],"formats":[{"range":"E1","italic":true}]}]}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Log(column.Saved.Format)
+	same(column.File, "F1", "D1", true)
+	same(column.File, "E1", "D1", false) // its italic
+	if got := number(column.File, "E2"); got != `numFmtId="0"` {
+		t.Errorf("the new column took a number format: %s", got)
+	}
+	if got := number(column.File, "F2"); got != `numFmtId="14"` {
+		t.Errorf("a date in the new column shows as a number: %s", got)
+	}
+	if fontOf := regexp.MustCompile(`fontId="[0-9]+"`); fontOf.FindString(style(column.File, "E3")) != fontOf.FindString(style(base.File, "D3")) {
+		t.Error("the new column has another font")
+	}
+
+	// A new chart has the usual style, in the colours of the theme.
+	chart, err := editWorkbook(t, e, base.File, `{"sheets":[{"sheet":"Ceník","charts":[{"type":"column","title":"Ceny","data":"B1:B4,D1:D4","at":"F2"}]}]}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if parts := chartParts(t, chart.File); !strings.Contains(parts, `<c:style val="2"/>`) || strings.Contains(parts, "<a:srgbClr") {
+		t.Errorf("%s", parts)
+	}
+
+	// Both at once, with the total bold on top of what the row takes.
+	both, err := editWorkbook(t, e, base.File, `{"sheets":[{"sheet":"Ceník","cells":[{"at":"E1","values":[["Za 10 ks"],["=D2*10"],["=D3*10"],["=D4*10"]]},{"at":"A5","values":[["Celkem",null,null,"=SUM(D2:D4)","=SUM(E2:E4)"]]}],"formats":[{"range":"A5:E5","bold":true},{"range":"E2:E5","number":"#,##0.00 \"Kč\""}]}]}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Log(both.Saved.Format)
+	same(both.File, "D5", "E5", true)
+
+	// Apart from the table nothing is taken, and neither is the look of a heading
+	// or a total row.
+	for _, request := range []string{`{"at":"G9","values":[["Poznámka",5]]}`, `{"at":"A6","values":[["mimo",1]]}`} {
+		apart, err := editWorkbook(t, e, both.File, `{"sheets":[{"sheet":"Ceník","cells":[`+request+`]}]}`)
+		if err != nil || apart.Saved.Format != "" {
+			t.Errorf("%s: %q %v", request, apart.Saved.Format, err)
+		}
+	}
+}

@@ -84,6 +84,16 @@ func TestOnlyTheChangeAskedForPasses(t *testing.T) {
 				"a chart's cells":                    {"xl/charts/chart1.xml", `$B$4`, `$B$9`},
 				"the width somebody chose":           {s1, `width="14"`, `width="20"`},
 			}},
+		{"the format of a cell beside", Change{Sheets: data(Sheet{Cells: []Cell{{4, 4, 1.0}}, Likes: []Like{{4, 4, 2, 3, true}}})}, false,
+			[]string{onLoad[0], onLoad[1], onLoad[2], s1, `<c r="B4" s="0"/>`, `<c r="B4" s="0"/><c r="D4" s="1"><v>1</v></c>`},
+			map[string][]string{
+				"no format":             {s1, `<c r="D4" s="1">`, `<c r="D4">`},
+				"another format":        {s1, `<c r="D4" s="1">`, `<c r="D4" s="2">`},
+				"the cell it came from": {s1, `<c r="B3" s="1">`, `<c r="B3">`},
+			}},
+		{"the format of a cell beside but its number format", Change{Sheets: data(Sheet{Cells: []Cell{{4, 4, 1.0}}, Likes: []Like{{4, 4, 2, 3, false}}})}, false,
+			[]string{onLoad[0], onLoad[1], onLoad[2], s1, `<c r="B4" s="0"/>`, `<c r="B4" s="0"/><c r="D4"><v>1</v></c>`},
+			map[string][]string{"its number format": {s1, `<c r="D4">`, `<c r="D4" s="1">`}}},
 		{"a font", Change{Sheets: data(Sheet{Formats: []Format{{Area: Area{2, 2, 2, 2}, Bold: yes()}}})}, false,
 			[]string{s1, `<c r="B2" s="1">`, `<c r="B2" s="5">`, st, `</cellXfs>`, `<xf numFmtId="164" fontId="1" fillId="0" borderId="0" xfId="0" applyNumberFormat="1" applyFont="1"/></cellXfs>`},
 			map[string][]string{

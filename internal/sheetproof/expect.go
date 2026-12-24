@@ -71,12 +71,19 @@ func applied(n *node, name string) bool {
 	return !ok || v == "1" || v == "true"
 }
 
-// wrongFormat says which part of a cell's format is neither what it was nor
+// wrongFormat is wrongLook for a cell that keeps its own format.
+func (c *comparer) wrongFormat(old, now int, r ref, formats []Format, breaks bool, formula string) string {
+	return c.wrongLook(old, old, now, r, formats, breaks, formula)
+}
+
+// wrongLook says which part of a cell's format is neither what it was nor
 // what the change made of it. formula is the
 // one written into it, or "": one that gives a date brings the date format.
-func (c *comparer) wrongFormat(old, now int, r ref, formats []Format, breaks bool, formula string) string {
+// The number format was the one of number, the rest that of old.
+func (c *comparer) wrongLook(old, number, now int, r ref, formats []Format, breaks bool, formula string) string {
 	var free [facets]bool
 	x, y := c.a.looks[old], c.b.looks[now]
+	x.number, x.extended = c.a.looks[number].number, c.a.looks[number].extended
 	code, coded := "", false
 	font, fill, side, align := parts(x.font), "", parts(x.border), map[string]string{}
 	if x.align != nil {
@@ -210,6 +217,7 @@ func (c *comparer) wrongFormat(old, now int, r ref, formats []Format, breaks boo
 		}
 	}
 	f, g := c.a.formats[old], c.b.formats[now]
+	f[facetNumber] = c.a.formats[number][facetNumber]
 	for i, name := range [facets]string{"number format", "font", "fill", "border", "alignment", "protection", "cell style"} {
 		if f[i] != g[i] && !free[i] {
 			return "the " + name + " differs"

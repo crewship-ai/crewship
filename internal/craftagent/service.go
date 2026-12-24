@@ -328,7 +328,9 @@ func (s *Service) call(ctx context.Context, a Adapter, b Binding, call Call) Out
 		return s.refused(ctx, b, none, call, Refuse(ReasonUnknownTool, nil))
 	}
 	if t.Access == AccessRead {
-		return s.read(ctx, a, b, t, call)
+		out := s.read(ctx, a, b, t, call)
+		c.next(b, t.Name, &out)
+		return out
 	}
 	return s.write(ctx, a, b, t, call)
 }

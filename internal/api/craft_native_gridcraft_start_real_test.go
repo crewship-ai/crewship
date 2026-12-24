@@ -88,6 +88,24 @@ func TestCraftDocumentsStartsAWorkbookMadeHere(t *testing.T) {
 		start := documents.Documents[0].Start
 		chart := ask(`{"op":"tools","query":"chart"}`)
 		first := strings.Index(chart, `"name":"edit_workbook"`)
+		// The first read already says how to make the change, and with what.
+		type read struct {
+			Status string
+			Next   *struct {
+				Hint    string
+				Schemas map[string]json.RawMessage
+			}
+		}
+		var whole, part read
+		said := ask(`{"op":"call","tool":"inspect_workbook"}`)
+		if json.Unmarshal([]byte(said), &whole) != nil || json.Unmarshal([]byte(ask(`{"op":"call","tool":"read_range","params":{"range":"A1:B2"}}`)), &part) != nil || whole.Status != "read" || part.Status != "read" {
+			t.Fatalf("%s: %s", name, said)
+		}
+		write := ask(`{"op":"tools","tool":"write_range"}`)
+		if made := name == "made here"; made != (whole.Next != nil && len(whole.Next.Schemas["edit_workbook"]) != 0) || made != (part.Next != nil && part.Next.Schemas == nil && strings.Contains(part.Next.Hint, "edit_workbook")) || made != strings.Contains(write, "edit_workbook") {
+			t.Errorf("%s: %s %+v %s", name, said, part, write)
+		}
+		t.Logf("%s: the first read answers with %d bytes", name, len(said))
 		if name == "uploaded" {
 			if start != nil || first >= 0 || !strings.Contains(chart, `"name":"insert_chart"`) {
 				t.Errorf("%s: %s %s", name, raw, chart)

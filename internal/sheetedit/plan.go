@@ -27,6 +27,8 @@ type Plan struct {
 	Sheets []string
 	// Deleted names every sheet and chart the request takes away.
 	Deleted []string
+	// Taken are the areas that took the format of the cells beside them.
+	Taken []string
 	// Moved: a cell may no longer be where, or what, it was under its address.
 	Moved bool
 	// Gone names the sheets deleted.
@@ -350,6 +352,7 @@ func (p *planner) content(t *target) error {
 			"cols": at(sheetproof.ColumnName(w.First) + ":" + sheetproof.ColumnName(w.Last)), "chars": w.Chars})
 	}
 	t.changes.Widths = e.widths
+	p.neighbours(t, merged)
 	written := map[[2]int]int{} // a cell written twice holds what came last
 	for _, b := range e.cells {
 		// The engine writes rectangles, and a short row says nothing about the
@@ -608,6 +611,9 @@ func (p *planner) newCharts() error {
 			p.do(c.param, "sheet.activate", map[string]any{"sheet": data.name()})
 			show, more := labelled(data, c.chartData)
 			p.do(c.param, "insert.chart", map[string]any{"range": sheetproof.Quoted(data.name(), show.String()), "type": c.kind, "title": *c.title, "at": cell})
+			// The engine's own style of a new chart is the grey one; this is the
+			// usual one, in the colours of the workbook's theme.
+			p.do(c.param, "chart.set", map[string]any{"style": 2})
 			if more != nil {
 				more["range"] = sheetproof.Quoted(data.name(), show.String())
 				p.do(c.param+".data", "chart.selectData", more) // the new chart is the selected one

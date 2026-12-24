@@ -52,6 +52,7 @@ type Saved struct {
 	Checked string            `json:"checked"`
 	Sheets  []SavedSheet      `json:"sheets"`
 	Written []string          `json:"written,omitempty"`
+	Format  string            `json:"format,omitempty"`
 	Deleted []string          `json:"deleted,omitempty"`
 	Tell    string            `json:"tell,omitempty"`
 	Results map[string]string `json:"results,omitempty"`
@@ -165,6 +166,7 @@ const (
 	maxSaidAreas   = 20
 	maxSaidResults = 20
 	maxSaidText    = 60
+	maxSaidTaken   = 6
 )
 
 func short(s string) string {
@@ -186,6 +188,11 @@ func result(s sheetproof.SheetOutline, col, row int) string {
 
 func saved(plan Plan, book sheetproof.Outline) Saved {
 	out := Saved{Checked: "Compared with the saved file: what was asked for is in it and nothing else changed, so do not read it again. Results come from the Sheet engine; whether a formula is the right one is not checked.", Written: plan.Areas}
+	if n := len(plan.Taken); n > maxSaidTaken {
+		out.Format = strings.Join(plan.Taken[:maxSaidTaken], "; ") + fmt.Sprintf("; %d more", n-maxSaidTaken)
+	} else {
+		out.Format = strings.Join(plan.Taken, "; ")
+	}
 	// All of it, however long: the person must hear what is gone.
 	if out.Deleted = plan.Deleted; len(out.Deleted) > 0 {
 		out.Tell = "Tell the person what was deleted, by name, and that undo brings it back."

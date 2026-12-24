@@ -447,7 +447,7 @@ func (g *gridCraftAgentAdapter) Handoff(craftagent.Document) craftagent.HandoffM
 // With the structural profile the catalog comes from that worker: it lists a structural tool,
 // and a structural command of execute_command (x-crewship-commands), only when its preserving
 // writer saves that class. Such an entry is kept only when the host verifies the same class.
-func (g *gridCraftAgentAdapter) EngineTools(ctx context.Context, _ craftagent.Document) ([]craftagent.EngineTool, error) {
+func (g *gridCraftAgentAdapter) EngineTools(ctx context.Context, doc craftagent.Document) ([]craftagent.EngineTool, error) {
 	var raws []json.RawMessage
 	structural := false
 	if g.structural != nil {
@@ -468,6 +468,13 @@ func (g *gridCraftAgentAdapter) EngineTools(ctx context.Context, _ craftagent.Do
 	}
 	tools := gridCraftEngineTools(append(raws, gridCraftMCPReplaceDefinition), structural)
 	if g.edit != nil {
+		if gridCraftEditOffered && g.m.sheetMadeHere(ctx, doc.WorkspaceID, doc.PageID) {
+			for i := range tools {
+				if tools[i].Name == "write_range" {
+					tools[i].Description += " Only for values in one range: for values with formats, or in several places, call " + gridCraftEditTool + " once instead."
+				}
+			}
+		}
 		tools = append(tools, craftagent.EngineTool{Name: gridCraftEditTool, Description: sheetedit.Description, InputSchema: json.RawMessage(sheetedit.Schema)})
 	}
 	return tools, nil

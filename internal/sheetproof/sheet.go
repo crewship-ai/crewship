@@ -141,6 +141,11 @@ func (c *comparer) cells(where string, x, y *sheet, want Sheet) {
 		written[ref{w.Col, w.Row}] = w.Value
 		visit(ref{w.Col, w.Row})
 	}
+	likes := make(map[ref]Like, len(want.Likes))
+	for _, l := range want.Likes {
+		likes[ref{l.Col, l.Row}] = l
+		visit(ref{l.Col, l.Row})
+	}
 	for _, f := range want.Formats {
 		for row := f.Row1; row <= f.Row2; row++ {
 			for col := f.Col1; col <= f.Col2; col++ {
@@ -170,7 +175,17 @@ func (c *comparer) cells(where string, x, y *sheet, want Sheet) {
 		value, writes := written[r]
 		text, _ := value.(string)
 		f, formula := value.(Formula)
-		if why := c.wrongFormat(old.format, now.format, r, want.Formats, strings.Contains(text, "\n"), string(f)); why == wrongBrought && want.Ref != "" {
+		look, number := old.format, old.format
+		if l, ok := likes[r]; ok {
+			from := ref{l.FromCol, l.FromRow}
+			if look = c.a.place(x, from); x.cells[from] != nil {
+				look = x.cells[from].format
+			}
+			if l.Number {
+				number = look
+			}
+		}
+		if why := c.wrongLook(look, number, now.format, r, want.Formats, strings.Contains(text, "\n"), string(f)); why == wrongBrought && want.Ref != "" {
 			c.ask(want.Ref, at, why)
 		} else if why != "" {
 			c.add(at, why)
@@ -282,6 +297,9 @@ func (c *comparer) lines(where string, x, y *sheet, want Sheet) {
 	}
 	for _, w := range want.Cells {
 		touchedRows[w.Row], touchedCols[w.Col] = true, true
+	}
+	for _, l := range want.Likes {
+		touchedRows[l.Row], touchedCols[l.Col] = true, true
 	}
 	for _, f := range want.Formats {
 		for r := f.Row1; r <= f.Row2; r++ {
