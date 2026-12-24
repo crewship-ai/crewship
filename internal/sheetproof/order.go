@@ -20,10 +20,10 @@ var ordered = map[string][]string{
 	"xf":         {"alignment", "protection", "extLst"},
 }
 
-// misplaced finds the elements that stand behind one they belong before. An
-// element that is not in the list is left out.
-func (b *book) misplaced() map[string]bool {
-	out := map[string]bool{}
+// misplaced counts the elements of one part that stand behind one they belong
+// before. An element that is not in the list is left out.
+func misplaced(p *part) map[string]int {
+	out := map[string]int{}
 	var look func(n *node, depth int)
 	look = func(n *node, depth int) {
 		if n == nil || depth == 0 || n.space != nsMain || n.name == "sheetData" {
@@ -33,33 +33,32 @@ func (b *book) misplaced() map[string]bool {
 		for _, k := range n.kids {
 			if i := slices.Index(order, k.name); i >= 0 && k.space == nsMain {
 				if i < last {
-					out[k.name+" stands after "+order[last]] = true
+					out[k.name+" stands after "+order[last]]++
 				}
 				last = max(last, i)
 			}
 			look(k, depth-1)
 		}
 	}
-	for _, p := range b.parts {
-		if p.doc.is("workbook") || p.doc.is("worksheet") || p.doc.is("styleSheet") {
-			look(p.doc, 3)
-		}
+	if p != nil {
+		look(p.doc, 3)
 	}
 	return out
 }
 
-// order refuses a file whose elements are out of order where those of the file
-// before were not.
-func (c *comparer) order() {
-	was := c.a.misplaced()
+// order refuses a part with elements out of order that the same part did not
+// have before. Whose part it was is for the caller to say, not for its file
+// name: the engine names the files anew. A new sheet has no part before.
+func (c *comparer) order(where string, before, after *part) {
+	was := misplaced(before)
 	var found []string
-	for what := range c.b.misplaced() {
-		if !was[what] {
+	for what, n := range misplaced(after) {
+		if n > was[what] {
 			found = append(found, what)
 		}
 	}
 	sort.Strings(found)
 	for _, what := range found {
-		c.add("workbook", "its parts are not in the order Excel needs, "+what)
+		c.add(where, "its parts are not in the order Excel needs, "+what)
 	}
 }

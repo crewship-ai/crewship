@@ -131,7 +131,6 @@ func (c *comparer) run(candidate []byte) (err error) {
 			sheets = append(sheets, Sheet{Name: s.name, From: s.name})
 		}
 	}
-	c.order()
 	before := map[string]*sheet{}
 	for _, s := range c.a.sheets {
 		before[s.name] = s
@@ -210,8 +209,11 @@ func (c *comparer) run(candidate []byte) (err error) {
 		if c.change.Sheets != nil && old.id != "" && old.id != now.id {
 			c.add("sheet "+strconv.Quote(s.Name), "it is another sheet of that name")
 		}
+		c.order("sheet "+strconv.Quote(s.Name), old.part, now.part)
 		c.sheet(old, now, s)
 	}
+	c.order("workbook", c.a.main, c.b.main)
+	c.order("styles", c.a.styles, c.b.styles)
 	c.workbook()
 	c.styles()
 	c.packages()
