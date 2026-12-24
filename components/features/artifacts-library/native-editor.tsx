@@ -34,6 +34,9 @@ function OnceAgentOpened({ children }: { children: ReactNode }) {
   return seen || opened ? <>{children}</> : null
 }
 
+/** A file editor (PDF, CAD, FigCraft, presentation) shows no proposals yet, so its Agent panel says where an agent can change the file. */
+const FILE_AGENT_NOTE = "An agent can’t edit this file from here yet. To have an agent change it, open the file in a private chat and turn on Allow agent edits if it is available."
+
 type State = "loading" | "enabled" | "preview" | "readonly" | "off" | "disabled" | "error"
 
 
@@ -126,9 +129,9 @@ export function ArtifactNativeEditor({ workspaceId, pageId, fallback, onStatus, 
   const history = (node: ReactNode) => inHistory(node, historyPresence)
   const fileApp = availability?.scope === scope && isCraftFileApp(availability.application) ? availability.application! : null
   if (fileApp && state === "enabled" && readFirst) return <>{readFirst}</>
-  if (fileApp && (state === "enabled" || state === "readonly" || state === "preview")) return <DocumentLeaveGuard key={scope} leaveRef={leaveRef}>{guard =>
+  if (fileApp && (state === "enabled" || state === "readonly" || state === "preview")) return <><DocumentLeaveGuard key={scope} leaveRef={leaveRef}>{guard =>
     <FileCraftEditorHost workspaceId={workspaceId} pageId={pageId} applicationId={fileApp} fileName={fileName} onSaved={onSaved} onStatus={next => { guard.onStatus(next); onStatus?.(next) }} leaveRef={guard.leaveRef} placeHistory={history} />}
-  </DocumentLeaveGuard>
+  </DocumentLeaveGuard>{state === "enabled" && asEditMode(<p className="text-xs text-muted-foreground">{FILE_AGENT_NOTE}</p>, "note")}</>
   // With Comment there is no session to open the file in, and a file has no published preview.
   if (state === "preview" && isCraftFileApp(application)) return <FileNeedsEdit label={craftApp(application)!.label} />
   // The host's UI and draft journal are remounted for every person and document.
