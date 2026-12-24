@@ -1,0 +1,1 @@
+- **When an agent changes the Word document or Sheet you have open, the page says where.** A short note over the document names the cells, or quotes the start of the changed paragraph, once the new version is on the screen. It is read out once, takes no focus, and leaves by itself or as soon as your access is in question. When the exact place is not known, no place is named.

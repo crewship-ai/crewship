@@ -341,7 +341,7 @@ describe('a Sheet stored as its workbook file',()=>{
   }
   const announce=(version:string)=>act(()=>client.events.mock.calls[0][1]('sheet_agent_presence_snapshot',{operations:[],committed_version:version}))
   const TOOLS={sheet:'insert_sheet',chart:'insert_chart',cells:'write_range'}
-  const craft=(version:string,kind:Kind)=>act(()=>publishAgentVersion({pageId:'diagnostic-page',version,craft:{type:'craft.agent_version',app:'gridcraft',pageId:'diagnostic-page',version,baseVersion:String(Number(version)-1),contentHash:hashOf(version),mode:kind==='cells'?'replay':'adopt_bytes',tool:TOOLS[kind],changes:[],agentId:'agent-1',runId:'run-1'}}))
+  const craft=(version:string,kind:Kind,changes:{kind:string;target?:string;count?:number}[]=[])=>act(()=>publishAgentVersion({pageId:'diagnostic-page',version,craft:{type:'craft.agent_version',app:'gridcraft',pageId:'diagnostic-page',version,baseVersion:String(Number(version)-1),contentHash:hashOf(version),mode:kind==='cells'?'replay':'adopt_bytes',tool:TOOLS[kind],changes,agentId:'agent-1',runId:'run-1'}}))
   const quiet=()=>{
    expect(screen.queryByRole('button',{name:'Load the latest version'})).toBeNull()
    expect(screen.queryByText('Not saved')).toBeNull()
@@ -378,6 +378,17 @@ describe('a Sheet stored as its workbook file',()=>{
    await settle(4000)
    expect(client.read.mock.calls.length,'version 6 is what is open').toBe(reads)
    expect(client.save.mock.calls.length).toBe(saves)
+  })
+  it('names the cells an agent wrote once the open editor has them, and stays silent about a version it does not show',async()=>{
+   await mount('xlsx',undefined,'chat-1','1')
+   const wrote=[{kind:'cells',target:"'Data'!B2:B9",count:8}],note=()=>screen.queryByTestId('agent-change-note')
+   craft('3','cells',wrote);expect(note()).toBeNull()
+   serve(['cells']);craft('4','cells',wrote);expect(note()).toBeNull()
+   announce('4');await settle(4000)
+   expect(note()).toHaveTextContent('The agent wrote cells in Data!B2:B9.')
+   quiet();expect(opens()).toBe(1)
+   await settle(12000)
+   expect(note()).toBeNull()
   })
   it('opens the newest version when nothing said what changed and the server refuses the merge',async()=>{
    await mount('xlsx',undefined,'chat-1','1')
