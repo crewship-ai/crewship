@@ -169,8 +169,56 @@ func kindName(t reflect.Type) string {
 	}
 }
 
+// settle puts what stands beside sheets into the entry it belongs to: agents
+// write formats there, and with one entry there is no doubt which sheet they
+// mean. An empty list says nothing and is left out. A deletion is never moved.
+func settle(raw json.RawMessage) (json.RawMessage, error) {
+	var top map[string]json.RawMessage
+	if json.Unmarshal(raw, &top) != nil {
+		return raw, nil // strict says what is wrong with it
+	}
+	var stray []string
+	t := reflect.TypeFor[rawSheet]()
+	for i := 0; i < t.NumField(); i++ {
+		name := t.Field(i).Tag.Get("json")
+		value, there := top[name]
+		if !there || name == "delete" {
+			continue
+		}
+		switch strings.Join(strings.Fields(string(value)), "") {
+		case "null", "[]", "{}":
+			delete(top, name)
+		default:
+			stray = append(stray, name)
+		}
+	}
+	if len(stray) > 0 {
+		var entries []map[string]json.RawMessage
+		if json.Unmarshal(top["sheets"], &entries) != nil || len(entries) != 1 || entries[0] == nil {
+			return nil, problem(stray[0], `it belongs into the entry of its sheet: {"sheets":[{"sheet":"Data",%q:…}]}`, stray[0])
+		}
+		for _, name := range stray {
+			if _, twice := entries[0][name]; twice {
+				return nil, problem(name, "sheets[0] has it too; give it only there")
+			}
+			entries[0][name] = top[name]
+			delete(top, name)
+		}
+		list, err := json.Marshal(entries)
+		if err != nil {
+			return nil, err
+		}
+		top["sheets"] = list
+	}
+	return json.Marshal(top)
+}
+
 // Parse checks a request. formula says why a formula can't be written, or "".
 func Parse(raw json.RawMessage, formula func(string) string) (Request, error) {
+	raw, err := settle(raw)
+	if err != nil {
+		return Request{}, err
+	}
 	var in struct {
 		Sheets []json.RawMessage `json:"sheets"`
 	}
@@ -204,22 +252,25 @@ func (p *parser) count(param string, n int) error {
 	return nil
 }
 
+// rawSheet is one entry of sheets as it is sent.
+type rawSheet struct {
+	Sheet    *string           `json:"sheet"`
+	Name     *string           `json:"name"`
+	Delete   bool              `json:"delete"`
+	Position *int              `json:"position"`
+	Hidden   *bool             `json:"hidden"`
+	TabColor *string           `json:"tab_color"`
+	Freeze   *string           `json:"freeze"`
+	Cells    []json.RawMessage `json:"cells"`
+	Formats  []json.RawMessage `json:"formats"`
+	Widths   []json.RawMessage `json:"widths"`
+	Merge    []string          `json:"merge"`
+	Unmerge  []string          `json:"unmerge"`
+	Charts   []json.RawMessage `json:"charts"`
+}
+
 func (p *parser) sheet(at string, raw json.RawMessage) (sheetEntry, error) {
-	var in struct {
-		Sheet    *string           `json:"sheet"`
-		Name     *string           `json:"name"`
-		Delete   bool              `json:"delete"`
-		Position *int              `json:"position"`
-		Hidden   *bool             `json:"hidden"`
-		TabColor *string           `json:"tab_color"`
-		Freeze   *string           `json:"freeze"`
-		Cells    []json.RawMessage `json:"cells"`
-		Formats  []json.RawMessage `json:"formats"`
-		Widths   []json.RawMessage `json:"widths"`
-		Merge    []string          `json:"merge"`
-		Unmerge  []string          `json:"unmerge"`
-		Charts   []json.RawMessage `json:"charts"`
-	}
+	var in rawSheet
 	out := sheetEntry{param: at}
 	if err := strict(at, raw, &in); err != nil {
 		return out, err

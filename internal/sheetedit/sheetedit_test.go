@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -168,5 +169,33 @@ func TestApplyTrustsNoEngine(t *testing.T) {
 	}
 	if _, err := r.Apply(t.Context(), fakeEngine{run: func([]Command) ([]byte, error) { return []byte("x"), nil }}, base); err == nil {
 		t.Error("a file that is no workbook")
+	}
+}
+
+// Agents put a field of an entry beside sheets.
+func TestAFieldBesideSheetsGoesIntoTheOnlyEntry(t *testing.T) {
+	want, err := planOf(t, outline(), `{"sheets":[{"sheet":"Data","cells":[{"at":"A1","values":[[12345678901234.5]]}],"formats":[{"range":"A1","bold":true}],"freeze":"A2"}]}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, request := range []string{
+		`{"sheets":[{"sheet":"Data","cells":[{"at":"A1","values":[[12345678901234.5]]}]}],"formats":[{"range":"A1","bold":true}],"freeze":"A2"}`,
+		`{"charts":[],"widths":null,"merge":[ ],"sheets":[{"sheet":"Data","cells":[{"at":"A1","values":[[12345678901234.5]]}],"formats":[{"range":"A1","bold":true}],"freeze":"A2"}]}`,
+	} {
+		got, err := planOf(t, outline(), request)
+		if err != nil || !reflect.DeepEqual(got, want) {
+			t.Errorf("%s: %v\n got %+v\nwant %+v", request, err, got, want)
+		}
+	}
+	for request, why := range map[string]string{
+		`{"sheets":[{"sheet":"Data"},{"sheet":"Table"}],"formats":[{"range":"A1","bold":true}]}`:                      `formats: it belongs into the entry of its sheet`,
+		`{"formats":[{"range":"A1","bold":true}]}`:                                                                    `formats: it belongs into the entry of its sheet`,
+		`{"sheets":[{"sheet":"Data","formats":[{"range":"A1","bold":true}]}],"formats":[{"range":"B1","bold":true}]}`: `formats: sheets[0] has it too`,
+		`{"sheets":[{"sheet":"Data"}],"delete":true}`:                                                                 `it has no field "delete"`,
+		`{"sheets":[{"sheet":"Data"}],"colour":"red"}`:                                                                `it has no field "colour"`,
+	} {
+		if _, err := planOf(t, outline(), request); err == nil || !strings.Contains(err.Error(), why) {
+			t.Errorf("%s: %v, want %s", request, err, why)
+		}
 	}
 }

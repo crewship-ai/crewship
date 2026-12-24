@@ -1,0 +1,1 @@
+- **An agent that writes formats beside the sheet instead of into it no longer loses a step.** With one sheet in the call they belong to that sheet; with more, the refusal shows where they go.
