@@ -322,6 +322,8 @@ function TurnBody({ turn, onCopy, onFileClick, isLastAssistant, onRegenerate, on
             message={content}
             enqueueStatus={enqueueStatus}
             enqueueError={enqueueError}
+            enqueueReason={fieldText(meta.reason) || undefined}
+            refusedAt={part?.timestamp?.getTime()}
           />
         </motion.div>
       )

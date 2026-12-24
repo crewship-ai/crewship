@@ -1,9 +1,12 @@
 import { describe, it, expect, vi, beforeEach } from "vitest"
-import { render, screen, cleanup } from "@testing-library/react"
+import { render, screen, cleanup, fireEvent } from "@testing-library/react"
 import type { ProvisioningCrewState } from "@/hooks/use-provisioning-status"
 
 let detail: ProvisioningCrewState[] = []
-vi.mock("@/hooks/use-workspace", () => ({ useWorkspace: () => ({ workspaceId: "ws-1" }) }))
+let role: string | null = "OWNER"
+const apiFetch = vi.hoisted(() => vi.fn())
+vi.mock("@/lib/api-fetch", () => ({ apiFetch }))
+vi.mock("@/hooks/use-workspace", () => ({ useWorkspace: () => ({ workspaceId: "ws-1", role }) }))
 vi.mock("@/hooks/use-provisioning-status", () => ({
   useProvisioningStatus: () => ({ detail, acknowledge: vi.fn() }),
 }))
@@ -27,7 +30,12 @@ const crew = (over: Partial<ProvisioningCrewState>): ProvisioningCrewState => ({
 // AttachPendingMessage, api.ProvisioningHandler.resumePending), so the card
 // never asks the person to send it again.
 describe("crew provisioning card", () => {
-  beforeEach(() => { cleanup(); detail = [] })
+  beforeEach(() => {
+    cleanup()
+    detail = []
+    role = "OWNER"
+    apiFetch.mockReset().mockResolvedValue(new Response("{}", { status: 202 }))
+  })
 
   it("before the first progress event it says the workspace is being prepared, calmly", () => {
     const { container } = render(<CrewProvisioningCard crewId="crew-1" crewSlug="operations" />)
@@ -60,26 +68,54 @@ describe("crew provisioning card", () => {
     expect(screen.getByText("Build failed for Operations")).toBeTruthy()
   })
 
-  // The server refused to start a build because the crew's selected image is
-  // gone. The database still names that image, so the crew list reports
-  // "completed" (hooks/use-provisioning-status.ts).
-  const refused = {
-    crewId: "crew-1", crewSlug: "operations", enqueueStatus: "failed",
-    message: "Could not start build for operations: selected environment unavailable",
-    enqueueError: "selected environment unavailable; restore its image or explicitly rebuild",
-  }
+  // The server refused to start a build. The database still names the crew's
+  // image, so the crew list reports "completed" (use-provisioning-status.ts).
+  describe("a refused build", () => {
+    const refused = { crewId: "crew-1", crewSlug: "operations", enqueueStatus: "failed", refusedAt: 1_000 }
+    const missing = { ...refused, enqueueReason: "environment_missing", message: "This crew's environment is missing" }
+    const rebuildButton = () => screen.queryByRole("button", { name: "Rebuild environment" })
 
-  it("a refused build says so until the crew list arrives, and offers no action", () => {
-    render(<CrewProvisioningCard {...refused} />)
-    expect(screen.getByText("Could not start build for operations")).toBeTruthy()
-    expect(screen.queryByRole("button")).toBeNull()
-  })
+    it.each([["before", false], ["after", true]])("still says so %s the crew list arrives", (_when, listed) => {
+      if (listed) detail = [crew({ status: "completed", recent: { outcome: "completed", at: 500, stepCount: 1, features: [] } })]
+      const { container } = render(<CrewProvisioningCard {...refused} message="rate limited" />)
+      expect(screen.getByText("Could not start build for operations")).toBeTruthy()
+      expect(container.textContent).not.toContain("Workspace ready")
+      expect(rebuildButton()).toBeNull()
+    })
 
-  // Known defect, fix waits for a product decision: "ready" replaces the refusal.
-  it.fails("a refused build still says so once the crew list arrives", () => {
-    detail = [crew({ status: "completed" })]
-    const { container } = render(<CrewProvisioningCard {...refused} />)
-    expect(container.textContent).not.toContain("Workspace ready")
-    expect(container.textContent).toContain("Could not start build")
+    it.each(["OWNER", "ADMIN", "MANAGER"])("offers the rebuild of a missing environment to %s", async (as) => {
+      role = as
+      detail = [crew({ status: "completed" })]
+      render(<CrewProvisioningCard {...missing} />)
+      fireEvent.click(rebuildButton()!)
+      await screen.findByText(/The rebuild has started/)
+      expect(apiFetch).toHaveBeenCalledExactlyOnceWith("/api/v1/crews/crew-1/rebuild?workspace_id=ws-1", { method: "POST" })
+      expect(rebuildButton()).toBeNull()
+    })
+
+    it.each(["MEMBER", "VIEWER", null])("tells %s whom to ask instead", (as) => {
+      role = as
+      detail = [crew({ status: "completed" })]
+      render(<CrewProvisioningCard {...missing} />)
+      expect(screen.getByText(/Ask a workspace owner, admin or manager to rebuild it/)).toBeTruthy()
+      expect(rebuildButton()).toBeNull()
+    })
+
+    it("keeps the button and says why when the rebuild is refused", async () => {
+      apiFetch.mockResolvedValue(new Response(JSON.stringify({ detail: "Too many builds" }), { status: 429 }))
+      render(<CrewProvisioningCard {...missing} />)
+      fireEvent.click(rebuildButton()!)
+      expect((await screen.findByRole("alert")).textContent).toBe("Too many builds")
+      expect(rebuildButton()).not.toBeNull()
+    })
+
+    it("follows the new build and then asks to send the message, which the server did not keep in line", () => {
+      detail = [crew({ status: "running" })]
+      const view = render(<CrewProvisioningCard {...missing} />)
+      expect(screen.getByText("Preparing the workspace…")).toBeTruthy()
+      detail = [crew({ status: "completed" })]
+      view.rerender(<CrewProvisioningCard {...missing} />)
+      expect(screen.getByText("Workspace ready — send your message again")).toBeTruthy()
+    })
   })
 })

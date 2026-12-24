@@ -355,13 +355,13 @@ func TestHandleChatMessage_ReprovisionsWhenCachedImageMissing(t *testing.T) {
 
 // The crew's selected image is gone and the server refuses to replace it on its
 // own (an older database restored next to a cleaned-up image store). The
-// message is not run and no build starts; the event says "failed" and carries
-// the runtime's text, but no field a client could turn into a rebuild action.
+// message is not run and no build starts; the event says "failed", why, and
+// who can rebuild the environment. Any other refusal carries no such reason.
 func TestHandleChatMessage_MissingSelectedImageReportsRefusedBuild(t *testing.T) {
 	t.Parallel()
 	ref := "sha256:" + strings.Repeat("b", 64)
 	b := testBridgeWithContainer(t, &mockResolver{info: cacheMissingInfo(ref)}, &cacheCheckContainer{present: false})
-	refused := fmt.Errorf("selected environment %q unavailable; restore its image or explicitly rebuild: not found", ref)
+	refused := fmt.Errorf("selected environment %q unavailable: %w", ref, ErrEnvironmentMissing)
 	enq := &stubEnqueuer{returnError: refused}
 	b.SetProvisioningEnqueuer(enq)
 
@@ -386,8 +386,17 @@ func TestHandleChatMessage_MissingSelectedImageReportsRefusedBuild(t *testing.T)
 	if meta["status"] != "failed" || meta["crew_id"] != "crew-1" || meta["error"] != refused.Error() {
 		t.Fatalf("metadata = %+v", meta)
 	}
-	if !strings.Contains(got.Content, "Could not start build for engineering") {
-		t.Fatalf("content = %q", got.Content)
+	if meta["reason"] != environmentMissingReason || !strings.Contains(got.Content, "owner, admin or manager can rebuild it") || strings.Contains(got.Content, ref) {
+		t.Fatalf("reason = %v, content = %q", meta["reason"], got.Content)
+	}
+
+	events = nil
+	enq.returnError = errors.New("rate limited")
+	_ = b.HandleChatMessage(context.Background(), "user-1", "sess-1", "hello", func(e ws.ChatEvent) { events = append(events, e) })
+	for _, e := range events {
+		if m, _ := e.Metadata.(map[string]any); e.Type == ws.CrewProvisioningEventType && (m["reason"] != nil || !strings.Contains(e.Content, "rate limited")) {
+			t.Fatalf("another refusal reads as a missing environment: %+v", e)
+		}
 	}
 }
 

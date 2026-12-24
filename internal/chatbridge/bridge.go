@@ -1452,13 +1452,25 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 		var enqRefusal error
 		if enqErr != nil {
 			var kept map[string]any
-			enqRefusal, kept = keepNotRun(fmt.Errorf("auto-provision enqueue failed for crew %q: %w", info.CrewSlug, enqErr), "provision_failed", notRunProvisionReason)
+			missing := errors.Is(enqErr, ErrEnvironmentMissing)
+			note := notRunProvisionReason
+			if missing {
+				note = notRunEnvironmentMissing
+			}
+			enqRefusal, kept = keepNotRun(fmt.Errorf("auto-provision enqueue failed for crew %q: %w", info.CrewSlug, enqErr), "provision_failed", note)
 			if errors.Is(enqRefusal, ErrArtifactConsentStale) {
 				return enqRefusal
 			}
 			evtMeta = withNotRun(evtMeta, kept)
 			evtMeta["error"] = enqErr.Error()
 			evtContent = fmt.Sprintf("Could not start build for %s: %s", info.CrewSlug, enqErr.Error())
+			if missing {
+				evtMeta["reason"] = environmentMissingReason
+				evtContent = "This crew's environment is missing from the server. A workspace owner, admin or manager can rebuild it. Then send your message again."
+				if kept != nil {
+					evtContent = notRunEnvironmentMissing
+				}
+			}
 		} else {
 			// Actionable, not alarming: this is the first time (or the first
 			// time since its cached image was pruned) that %s needs a build
