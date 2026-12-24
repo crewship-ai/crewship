@@ -89,3 +89,22 @@ func TestCommandsCmd_TableModeIsHumanTree(t *testing.T) {
 		t.Errorf("tree output missing commands: %q", out[:min(len(out), 400)])
 	}
 }
+
+// Every command the help lists says what it does.
+func TestEveryVisibleCommandHasADescription(t *testing.T) {
+	var check func([]commandManifest)
+	seen := 0
+	check = func(cmds []commandManifest) {
+		for _, c := range cmds {
+			seen++
+			if strings.TrimSpace(c.Short) == "" {
+				t.Errorf("crewship %s has no short description", c.Path)
+			}
+			check(c.Commands)
+		}
+	}
+	check(collectCommands(rootCmd, ""))
+	if seen < 500 {
+		t.Errorf("only %d commands checked", seen)
+	}
+}

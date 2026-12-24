@@ -54,9 +54,17 @@ func workbookInput(cmd *cobra.Command) ([]byte, error) {
 func newWorkbookCommand() *cobra.Command { return newWorkbookCommandWithTransport(nil) }
 func newWorkbookCommandWithTransport(transport http.RoundTripper) *cobra.Command {
 	root := &cobra.Command{Use: "workbook", Short: "Experimental offline workbook import and targeted agent operations", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error { return cmd.Help() }}
+	short := map[string]string{
+		"read":   "Read the workbook's current content, revision and generation",
+		"import": "Import a native workbook into a Page, as a new revision",
+		"edit":   "Set 1-64 cells of one sheet in an open editor session",
+		"status": "Show whether an import or edit was saved, by its mutation ID",
+		"admit":  "Allow one live agent run to change one cell of your private workbook",
+		"revoke": "Withdraw a permission given with admit",
+	}
 	for _, op := range []string{"read", "import", "edit", "status", "admit", "revoke"} {
 		operation := op
-		cmd := &cobra.Command{Use: operation + " <page-slug|@ID>", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
+		cmd := &cobra.Command{Use: operation + " <page-slug|@ID>", Short: short[operation], Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
 			if os.Getenv("CREWSHIP_AGENT_TOKEN") != "" {
 				return errors.New("human workbook operations require a human credential; use workbook agent for an admitted run")
 			}
