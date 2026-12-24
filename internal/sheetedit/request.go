@@ -97,14 +97,14 @@ const Schema = `{"type":"object","additionalProperties":false,"required":["sheet
 	`"name":{"type":"string","maxLength":31,"description":"A new sheet's name, or the new name of sheet."},` +
 	`"delete":{"type":"boolean"},"position":{"type":"integer","minimum":1,"description":"Its place among the sheets, 1 is first."},"hidden":{"type":"boolean"},` +
 	`"tab_color":{"type":"string","description":"#RRGGBB"},"freeze":{"type":"string","description":"The first cell that scrolls: A2 keeps row 1 in view. A1 keeps nothing."},` +
-	`"cells":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["at","values"],"properties":{"at":{"type":"string","description":"The first cell, such as A1."},"values":{"type":"array","items":{"type":"array"},"description":"Rows of values. Text starting with = is a formula, in English with commas. Other text stays exactly as given, so give numbers as numbers and a date as =DATE(2026,1,31). null empties the cell."}}}},` +
+	`"cells":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["at","values"],"properties":{"at":{"type":"string","description":"The first cell, such as A1."},"values":{"type":"array","items":{"type":"array"},"description":"Rows of values. Text starting with = is a formula, in English with commas. Other text stays exactly as given, so give numbers as numbers and a date as =DATE(2026,1,31). null or \"\" empties the cell, ISBLANK is then true."}}}},` +
 	`"formats":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["range"],"properties":{"range":{"type":"string"},"number":{"type":"string","description":"A number format, such as #,##0.00 \"Kč\", 0% or d.m.yyyy."},"bold":{"type":"boolean"},"italic":{"type":"boolean"},"underline":{"type":"boolean"},"color":{"type":"string","description":"#RRGGBB"},"fill":{"type":"string","description":"#RRGGBB or none"},"font":{"type":"string"},"size":{"type":"number"},"align":{"type":"string","enum":["left","center","right"]},"valign":{"type":"string","enum":["top","center","bottom"]},"wrap":{"type":"boolean"},"border":{"type":"string","enum":["all","outside","top","bottom"]},"border_style":{"type":"string","enum":["thin","medium","thick","dashed","dotted","double"]},"border_color":{"type":"string"}}}},` +
 	`"widths":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["columns","chars"],"properties":{"columns":{"type":"string","description":"B or B:D"},"chars":{"type":"number","description":"Width in characters."}}}},` +
 	`"merge":{"type":"array","items":{"type":"string"}},"unmerge":{"type":"array","items":{"type":"string"}},` +
-	`"charts":{"type":"array","items":{"type":"object","additionalProperties":false,"properties":{"chart":{"type":"integer","minimum":1,"description":"Which existing chart of this sheet. Leave out for a new chart."},"type":{"type":"string","enum":["column","bar","line","pie","doughnut","area"]},"title":{"type":"string","description":"Required for a new chart."},"data":{"type":"string","description":"The labels and values with their headings, on any sheet: 'Data'!A1:B5."},"at":{"type":"string","description":"The cell under its upper left corner."},"move_to":{"type":"string","description":"The sheet to move an existing chart to."},"delete":{"type":"boolean"}}}}}}}}}`
+	`"charts":{"type":"array","items":{"type":"object","additionalProperties":false,"properties":{"chart":{"type":"integer","minimum":1,"description":"Which existing chart of this sheet. Leave out for a new chart."},"type":{"type":"string","enum":["column","bar","line","pie","doughnut","area"]},"title":{"type":"string","description":"Required for a new chart."},"data":{"type":"string","description":"The labels and values with their headings, on any sheet: 'Data'!A1:B5. Headings and labels must be text: a year or a date there is written as \"2026\", or it is drawn as a value. With chart it is the new data of that chart, which keeps its place, size and title."},"at":{"type":"string","description":"The cell under its upper left corner."},"move_to":{"type":"string","description":"The sheet to move an existing chart to."},"delete":{"type":"boolean"}}}}}}}}}`
 
 // Description says what the tool does and what it leaves to others.
-const Description = "Build or change a workbook in one call and one saved version: name, add, move, hide and delete sheets, write values and formulas, format cells, set column widths, merge cells, freeze rows, and add, move, rename or delete charts on any sheet. Put everything the person asked for into one call. Only for a workbook made in Crewship. It does not sort, filter, insert rows, change a chart's type or make pivot tables. The answer lists what is saved, checked against the saved file: do not read it again to check it. A refusal names the parameter and the reason; nothing was saved then."
+const Description = "Build or change a workbook in one call and one saved version: name, add, move, hide and delete sheets, write values and formulas, format cells, set column widths, merge cells, freeze rows, and add, move, rename or delete charts on any sheet, or show other data in one. Put everything the person asked for into one call. Only for a workbook made in Crewship. It does not sort, filter, insert rows, change a chart's type or make pivot tables. The answer lists what is saved, checked against the saved file: do not read it again to check it. What it deletes is listed by name: tell the person. A refusal names the parameter and the reason; nothing was saved then."
 
 // strict reads an object with known fields only and says which one is wrong.
 func strict(param string, raw json.RawMessage, into any) error {
@@ -582,7 +582,7 @@ func (p *parser) chart(at string, raw json.RawMessage, sheet string) (chartEntry
 		MoveTo *string `json:"move_to"`
 		Delete bool    `json:"delete"`
 	}
-	out := chartEntry{param: at}
+	out, entry := chartEntry{param: at}, sheet
 	err := strict(at, raw, &in)
 	if err != nil {
 		return out, err
@@ -624,27 +624,17 @@ func (p *parser) chart(at string, raw json.RawMessage, sheet string) (chartEntry
 		if err != nil {
 			return out, err
 		}
-		on, area, ok := address(*in.Data, sheet)
-		if !ok {
-			return out, problem(at+".data", "an area is needed, such as 'Data'!A1:B5")
-		}
-		if out.data, err = p.area(at+".data", area); err != nil {
-			return out, err
-		}
-		if out.data.Row1 == out.data.Row2 || out.data.Col1 == out.data.Col2 {
-			return out, problem(at+".data", "the labels and at least one row or column of values are needed, such as A1:B5")
-		}
-		out.kind, out.sheet = *kind, on
-		return out, nil
+		out.kind = *kind
+		return out, p.chartData(at, *in.Data, sheet, &out)
 	}
 	if out.number = *in.Chart; out.number < 1 {
 		return out, problem(at+".chart", "1 is the first chart of this sheet")
 	}
-	if in.Type != nil || in.Data != nil {
-		return out, problem(at, "the type and the data of an existing chart can't be changed; delete it and add a new one")
+	if in.Type != nil {
+		return out, problem(at+".type", "the type of an existing chart can't be changed; delete it and add a new one")
 	}
 	if out.delete = in.Delete; out.delete {
-		if in.Title != nil || in.At != nil || in.MoveTo != nil {
+		if in.Title != nil || in.At != nil || in.MoveTo != nil || in.Data != nil {
 			return out, problem(at+".delete", "a deleted chart takes no other change")
 		}
 		return out, nil
@@ -654,10 +644,30 @@ func (p *parser) chart(at string, raw json.RawMessage, sheet string) (chartEntry
 			return out, problem(at+".at", "say where on the other sheet the chart goes, such as E2")
 		}
 	}
-	if in.Title == nil && in.At == nil {
-		return out, problem(at, "it changes nothing; give title, at, move_to or delete")
+	if in.Title == nil && in.At == nil && in.Data == nil {
+		return out, problem(at, "it changes nothing; give data, title, at, move_to or delete")
+	}
+	if in.Data != nil {
+		return out, p.chartData(at, *in.Data, entry, &out)
 	}
 	return out, nil
+}
+
+// chartData reads the cells a chart shows, on entry's sheet when none is named.
+func (p *parser) chartData(at, data, entry string, out *chartEntry) error {
+	on, area, ok := address(data, entry)
+	if !ok {
+		return problem(at+".data", "an area is needed, such as 'Data'!A1:B5")
+	}
+	a, err := p.area(at+".data", area)
+	if err != nil {
+		return err
+	}
+	if a.Row1 == a.Row2 || a.Col1 == a.Col2 {
+		return problem(at+".data", "the labels and at least one row or column of values are needed, such as A1:B5")
+	}
+	out.sheet, out.data = on, a
+	return nil
 }
 
 func quote(names []string) string {

@@ -24,6 +24,8 @@ type Plan struct {
 	Cells  int
 	Areas  []string
 	Sheets []string
+	// Deleted names every sheet and chart the request takes away.
+	Deleted []string
 }
 
 // target is one sheet on its way from before to after.
@@ -147,6 +149,14 @@ func (r Request) Plan(book sheetproof.Outline) (Plan, error) {
 	for _, t := range p.all {
 		if t.entry != nil && t.entry.deleted {
 			p.do(t.entry.param+".delete", "home.deleteSheet", map[string]any{"sheet": t.before})
+			p.Deleted = append(p.Deleted, "sheet "+strconv.Quote(t.before))
+			for _, x := range t.outline.Objects {
+				what := "picture"
+				if x.Chart {
+					what = "chart " + strconv.Quote(x.Title)
+				}
+				p.Deleted = append(p.Deleted, what+" on sheet "+strconv.Quote(t.before))
+			}
 		}
 	}
 	p.order()
@@ -156,6 +166,9 @@ func (r Request) Plan(book sheetproof.Outline) (Plan, error) {
 	for _, t := range p.kept {
 		s := t.changes
 		s.Name, s.From = t.name(), t.before
+		if t.entry != nil {
+			s.Ref = t.entry.param + ".formats"
+		}
 		if s.ChangesCharts {
 			s.Charts = t.objects
 		}
@@ -295,12 +308,16 @@ func (p *planner) oldCharts(t *target) error {
 		}
 		t.changes.ChangesCharts = true
 		at := t.find(i)
+		if c.number > 0 && c.sheet != "" {
+			t.objects[at].Ref = c.param + ".data"
+		}
 		if !c.delete && c.title == nil {
 			continue
 		}
 		p.do(c.param, "sheet.activate", map[string]any{"sheet": t.before})
 		if c.delete {
 			p.do(c.param+".delete", "chart.delete", map[string]any{"chart": t.numbers[at]})
+			p.Deleted = append(p.Deleted, "chart "+strconv.Quote(t.outline.Objects[i].Title)+" on sheet "+strconv.Quote(t.before))
 			t.objects, t.numbers = slices.Delete(t.objects, at, at+1), slices.Delete(t.numbers, at, at+1)
 			continue
 		}
@@ -448,13 +465,31 @@ func (p *planner) newCharts() error {
 			continue
 		}
 		for _, c := range t.entry.charts {
-			if c.delete || c.number > 0 && c.at == nil {
+			if c.delete || c.number > 0 && c.at == nil && c.sheet == "" {
 				continue
 			}
-			cell := sheetproof.ColumnName(c.at.Col1) + strconv.Itoa(c.at.Row1)
+			cell := ""
+			if c.at != nil {
+				cell = sheetproof.ColumnName(c.at.Col1) + strconv.Itoa(c.at.Row1)
+			}
 			if c.number > 0 {
 				i := t.find(t.index(c.number))
 				to := t
+				if c.sheet != "" {
+					data, err := p.after(c.param+".data", c.sheet)
+					if err != nil {
+						return err
+					}
+					if data.hidden || t.hidden {
+						return problem(c.param+".data", "a chart can't be changed on or from a hidden sheet; show it first with hidden false")
+					}
+					p.do(c.param, "sheet.activate", map[string]any{"sheet": t.name()})
+					p.do(c.param+".data", "chart.selectData", map[string]any{"chart": t.numbers[i], "range": sheetproof.Quoted(data.name(), c.data.String())})
+					t.objects[i].DataSheet, t.objects[i].Data = data.name(), c.data
+					if c.at == nil {
+						continue
+					}
+				}
 				if c.moveTo != "" {
 					var err error
 					if to, err = p.after(c.param+".move_to", c.moveTo); err != nil {
@@ -493,7 +528,7 @@ func (p *planner) newCharts() error {
 			if data != t {
 				p.do(c.param+".at", "chart.move", map[string]any{"sheet": t.name(), "at": cell})
 			}
-			t.objects = append(t.objects, sheetproof.Chart{At: c.at, Title: c.title, Type: c.kind, DataSheet: data.name(), Data: c.data})
+			t.objects = append(t.objects, sheetproof.Chart{At: c.at, Title: c.title, Type: c.kind, DataSheet: data.name(), Data: c.data, Ref: c.param + ".data"})
 			t.numbers = append(t.numbers, 0)
 			t.changes.ChangesCharts = true
 		}

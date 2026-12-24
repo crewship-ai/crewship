@@ -47,6 +47,8 @@ type Saved struct {
 	Checked string            `json:"checked"`
 	Sheets  []SavedSheet      `json:"sheets"`
 	Written []string          `json:"written,omitempty"`
+	Deleted []string          `json:"deleted,omitempty"`
+	Tell    string            `json:"tell,omitempty"`
 	Results map[string]string `json:"results,omitempty"`
 	More    string            `json:"more,omitempty"`
 }
@@ -80,12 +82,16 @@ func (r Request) Apply(ctx context.Context, engine Engine, base []byte) (Result,
 		}
 		return Result{}, err
 	}
+	// The engine leaves the points of the charts there were as they are.
+	if made, err = sheetproof.RefreshCharts(ctx, made); err != nil {
+		return Result{}, err
+	}
 	asking, err := sheetresults.RequestCalculation(made)
 	if err != nil {
 		return Result{}, err
 	}
 	if err := sheetproof.Compare(ctx, base, asking, plan.Change); err != nil {
-		return Result{}, err
+		return Result{}, avoidable(err)
 	}
 	// The results so far are the ones the engine wrote beside the change. The
 	// file is opened again and every formula calculated from its cells. It is
@@ -103,6 +109,9 @@ func (r Request) Apply(ctx context.Context, engine Engine, base []byte) (Result,
 		}
 		if len(written.Kept) > 0 {
 			return Result{}, problem("sheets", "the engine can't calculate %s, so its result would be missing", written.Kept[0])
+		}
+		if final, err = sheetproof.RefreshCharts(ctx, final); err != nil {
+			return Result{}, err
 		}
 		again, err := sheetresults.RequestCalculation(final)
 		if err != nil {
@@ -126,6 +135,20 @@ func (r Request) Apply(ctx context.Context, engine Engine, base []byte) (Result,
 	return Result{File: final, Plan: plan, Saved: saved(plan, after)}, nil
 }
 
+// avoidable is the problem of the request, when that is all that differs.
+func avoidable(err error) error {
+	var all sheetproof.Differences
+	if !errors.As(err, &all) || len(all) == 0 {
+		return err
+	}
+	for _, d := range all {
+		if d.Ref == "" {
+			return err
+		}
+	}
+	return problem(all[0].Ref, "%s: %s", all[0].Where, all[0].What)
+}
+
 // How much an answer says. The caller pays for every word of it.
 const (
 	maxSaidSheets  = 20
@@ -143,6 +166,10 @@ func short(s string) string {
 
 func saved(plan Plan, book sheetproof.Outline) Saved {
 	out := Saved{Checked: "Read from the saved file. Everything asked for is in it and nothing else changed; no need to read it again.", Written: plan.Areas}
+	// All of it, however long: the person must hear what is gone.
+	if out.Deleted = plan.Deleted; len(out.Deleted) > 0 {
+		out.Tell = "Tell the person what was deleted, by name, and that undo brings it back."
+	}
 	var more []string
 	if n := len(book.Sheets) - maxSaidSheets; n > 0 {
 		more = append(more, fmt.Sprintf("%d more sheets", n))

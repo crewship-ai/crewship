@@ -61,7 +61,7 @@ func TestRefusalsNameTheParameter(t *testing.T) {
 		`{"sheets":[{"sheet":"Data","charts":[{"type":"bar","title":"x","data":"A1:B2","at":"'Table'!D1"}]}]}`: `sheets[0].charts[0].at: it is a cell of this entry's sheet, "Data"; to place a chart on "Table"`,
 		`{"sheets":[{"sheet":"Data","charts":[{"type":"bar","title":"x","data":"Hidden!A1:B2","at":"D1"}]}]}`:  "sheets[0].charts[0].data: a chart can't be made on or from a hidden sheet",
 		`{"sheets":[{"sheet":"Data","charts":[{"chart":3,"title":"x"}]}]}`:                                     `sheets[0].charts[0].chart: sheet "Data" has 2 charts, in this order: "Old", "Other"`,
-		`{"sheets":[{"sheet":"Data","charts":[{"chart":1,"type":"pie"}]}]}`:                                    "sheets[0].charts[0]: the type and the data of an existing chart",
+		`{"sheets":[{"sheet":"Data","charts":[{"chart":1,"type":"pie"}]}]}`:                                    "sheets[0].charts[0].type: the type of an existing chart",
 		`{"sheets":[{"sheet":"Hidden","charts":[{"chart":1,"delete":true}]}]}`:                                 "sheets[0].charts[0].chart: its sheet is hidden",
 	} {
 		_, err := planOf(t, outline(), request)
@@ -91,6 +91,13 @@ func TestCommandsAreTheListedOnes(t *testing.T) {
 	 {"sheet":"Hidden","hidden":false},{"sheet":"Table","hidden":true},{"name":"New"}]}`)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if len(plan.Deleted) != 1 || plan.Deleted[0] != `chart "Old" on sheet "Data"` {
+		t.Errorf("deleted %q", plan.Deleted)
+	}
+	gone, err := planOf(t, outline(), `{"sheets":[{"sheet":"Data","delete":true},{"sheet":"Hidden","hidden":false}]}`)
+	if err != nil || strings.Join(gone.Deleted, "; ") != `sheet "Data"; chart "Old" on sheet "Data"; picture on sheet "Data"; chart "Other" on sheet "Data"` {
+		t.Errorf("deleted %q, %v", gone.Deleted, err)
 	}
 	var ids []string
 	for _, c := range plan.Commands {
