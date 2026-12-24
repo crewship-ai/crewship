@@ -41,10 +41,11 @@ import (
 const MaxCompileCacheEntry = 256 << 20
 
 // maxManyWorkersModule is the largest module compiled with more than one
-// worker. More workers need more memory: a 40 MB module took 475 MB with one
+// worker. More workers need more memory: a 42 MB module took 475 MB with one
 // and 624 MB with four, still less than the 810 MB the largest module (Word,
-// 99 MiB) takes with one at every start. Larger modules would raise that peak.
-const maxManyWorkersModule = 48 << 20
+// 104 MB) takes with one at every start. A 47 MB module already took 875 MB
+// with four (measured on an arm64 Mac).
+const maxManyWorkersModule = 42 << 20
 
 // workersFor is how many of the allowed workers compile a module of size bytes.
 func workersFor(size, allowed int) int {
