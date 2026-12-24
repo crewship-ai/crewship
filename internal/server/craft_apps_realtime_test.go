@@ -54,6 +54,16 @@ func TestCraftRealtimeChatSheetRequiresTheExactEditorAndEngine(t *testing.T) {
 	if !craftRealtimeChatSheetPin(oneDocument) {
 		t.Fatal("the GridCraft 0.20.0 one-document pair should be admitted")
 	}
+	// A person edits with the pair; an agent needs its engine too. The pilot
+	// engine has no tools for agents.
+	for _, component := range []craftassets.Component{hosted, clear, preserveLayout, v020, formulaCache, oneDocument} {
+		if !hostedGridCraftEngine(component.Engine.SHA256) {
+			t.Fatalf("engine %s edits chat workbooks but gives agents no Sheet tools", component.Engine.SHA256)
+		}
+	}
+	if hostedGridCraftEngine(pilot.Engine.SHA256) || hostedGridCraftEngine("") {
+		t.Fatal("an engine without agent tools was admitted")
+	}
 	oneDocumentEngine, oneDocumentEditor := oneDocument, oneDocument
 	oneDocumentEngine.Editor, oneDocumentEditor.Engine = formulaCache.Editor, formulaCache.Engine
 	formulaCacheEngine, formulaCacheEditor := formulaCache, formulaCache

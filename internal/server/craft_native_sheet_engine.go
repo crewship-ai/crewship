@@ -35,10 +35,18 @@ func (s *sheetSessions) manager(profile goapi.CraftNativeDocumentProfile) *craft
 	return s.managerMode(profile, false)
 }
 
+// hostedGridCraftEngine: the engine modules that answer an agent's Sheet tools.
+func hostedGridCraftEngine(sha256 string) bool {
+	switch sha256 {
+	case hostedGridCraftEngineSHA256, hostedGridCraftClearEngineSHA256, hostedGridCraftPreserveLayoutEngineSHA256,
+		hostedGridCraft020EngineSHA256, hostedGridCraft020FormulaCacheEngineSHA256, hostedGridCraft020OneDocumentEngineSHA256:
+		return true
+	}
+	return false
+}
+
 func (s *sheetSessions) hostedGridCraftManager(profile goapi.CraftNativeDocumentProfile) *craftsession.Manager {
-	engine := profile.CLISHA256
-	if profile.Application != "gridcraft" || !profile.Workbook ||
-		(!profile.GridCraftStructural && engine != hostedGridCraftEngineSHA256 && engine != hostedGridCraftClearEngineSHA256 && engine != hostedGridCraftPreserveLayoutEngineSHA256 && engine != hostedGridCraft020EngineSHA256 && engine != hostedGridCraft020FormulaCacheEngineSHA256) {
+	if profile.Application != "gridcraft" || !profile.Workbook || (!profile.GridCraftStructural && !hostedGridCraftEngine(profile.CLISHA256)) {
 		return nil
 	}
 	return s.managerMode(profile, true)
