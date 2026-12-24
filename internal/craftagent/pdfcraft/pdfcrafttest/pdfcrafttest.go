@@ -518,6 +518,15 @@ func fillsAFormAndTurnsAPage(t *testing.T, e *scenarios) {
 	if out.Status != craftagent.StatusSaved || pdfcraft.VerifyIncremental(st.Versions[1], st.Versions[2]) != nil {
 		t.Fatalf("rotate %+v %+v", out, out.Refusal)
 	}
+	// One button by its place, and an option by its label, over the earlier choices.
+	out = svc.Call(ctx, a, Binding(true, 3), craftagent.Call{Tool: "form_fill", Params: json.RawMessage(`{"values":{"size":{"widget":2},"country":"Canada","agree":{"widget":1}}}`), BaseVersion: 3, RequestID: "f-2"})
+	if out.Status != craftagent.StatusSaved || !strings.Contains(string(out.Stored), `"other_name":["country"]`) {
+		t.Fatalf("refill %+v %+v %s", out, out.Refusal, out.Stored)
+	}
+	fields = svc.Call(ctx, a, Binding(true, 4), craftagent.Call{Tool: "form_fields"})
+	if !strings.Contains(string(fields.Result), `"value":"L"`) || !strings.Contains(string(fields.Result), `"value":"ca"`) {
+		t.Fatalf("fields %s", fields.Result)
+	}
 }
 
 func keepsASignature(t *testing.T, e *scenarios) {

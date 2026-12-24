@@ -287,15 +287,16 @@ func TestAFormValueMayRewriteOnlyAnUnsignedFile(t *testing.T) {
 
 func TestFormFillComparesWhatIsStored(t *testing.T) {
 	const values = `{"values":{"name":"Tajné jméno","agree":true,"size":"S"}}`
+	const sizeS = `"value":"S","on_widgets":[1]`
 	fields := func(name, agree, size string) string {
-		return `{"fields":[{"name":"name","type":"text","value":` + name + `},{"name":"agree","type":"checkbox","value":` + agree + `},{"name":"size","type":"radio","value":` + size + `}]}`
+		return `{"fields":[{"name":"name","type":"text","value":` + name + `},{"name":"agree","type":"checkbox","value":` + agree + `},{"name":"size","type":"radio","export_values":["S","M"],` + size + `}]}`
 	}
 	for name, c := range map[string]struct{ params, fields, reason, contains string }{
-		"stored":            {values, fields(`"Tajné jméno"`, "true", `"S"`), "", `"filled":3,"fields":["agree","name","size"]`},
-		"option renamed":    {values, fields(`"Tajné jméno"`, "true", `"small"`), "", `"other_name":["size"]`},
-		"cut":               {values, fields(`"Tajné"`, "true", `"S"`), craftagent.ReasonLostFidelity, `"name"`},
-		"not checked":       {values, fields(`"Tajné jméno"`, "false", `"S"`), craftagent.ReasonLostFidelity, `"agree"`},
-		"no option":         {values, fields(`"Tajné jméno"`, "true", "null"), craftagent.ReasonLostFidelity, `"size"`},
+		"stored":            {values, fields(`"Tajné jméno"`, "true", sizeS), "", `"filled":3,"fields":["agree","name","size"]`},
+		"option kept":       {values, fields(`"Tajné jméno"`, "true", `"value":"M","on_widgets":[2]`), craftagent.ReasonLostFidelity, `"size"`},
+		"cut":               {values, fields(`"Tajné"`, "true", sizeS), craftagent.ReasonLostFidelity, `"name"`},
+		"not checked":       {values, fields(`"Tajné jméno"`, "false", sizeS), craftagent.ReasonLostFidelity, `"agree"`},
+		"no option":         {values, fields(`"Tajné jméno"`, "true", `"value":null,"on_widgets":[]`), craftagent.ReasonLostFidelity, `"size"`},
 		"field gone":        {values, `{"fields":[]}`, craftagent.ReasonLostFidelity, `"count":3`},
 		"nothing to fill":   {`{"values":{}}`, "", craftagent.ReasonInvalid, "form_fields"},
 		"a value too long":  {`{"values":{"name":"` + strings.Repeat("x", 10001) + `"}}`, "", craftagent.ReasonInvalid, "10000"},
