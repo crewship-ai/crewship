@@ -46,18 +46,40 @@ type Locks struct {
 // Cell: the cell may not be written.
 func (l Locks) Cell(col, row int) bool { return l.On && (l.open == nil || !l.open(ref{col, row})) }
 
-func truth(v string) bool { return v == "1" || v == "true" }
+// off: an attribute says no. Any other value is unknown and never opens a lock.
+func off(v string) bool { return v == "0" || v == "false" }
+
+// on: an attribute says yes, or something unknown.
+func on(n *node, name string) bool {
+	v, said := n.attr(name)
+	return said && !off(v)
+}
+
+// unlocked: a protected sheet lets a person write cells of this format. Only the
+// format's own word opens a cell, as in the engine and in Excel. Where the
+// format says that its protection doesn't apply, readers differ, so its named
+// style has to open the cell too.
+func unlocked(xf, style *node) bool {
+	own := func(n *node) bool {
+		v, said := n.child("protection").attr("locked")
+		return said && off(v)
+	}
+	if !own(xf) || applied(xf, "applyProtection") {
+		return own(xf)
+	}
+	return style != nil && own(style) && applied(style, "applyProtection")
+}
 
 // locks reads the protection of a sheet. An attribute left out locks formats and
 // columns, but not objects (ECMA-376 part 1, 18.3.1.85).
 func (b *book) locks(s *sheet) Locks {
 	for _, n := range s.rest["sheetProtection"] {
-		if !truth(n.get("sheet")) {
+		if !on(n, "sheet") {
 			continue
 		}
 		forbids := func(name string, missing bool) bool {
-			v, said := n.attr(name)
-			return !said && missing || said && truth(v)
+			_, said := n.attr(name)
+			return !said && missing || on(n, name)
 		}
 		return Locks{On: true, Formats: forbids("formatCells", true), Columns: forbids("formatColumns", true), Objects: forbids("objects", false), open: func(r ref) bool {
 			if c := s.cells[r]; c != nil {
@@ -89,7 +111,7 @@ func Read(ctx context.Context, file []byte) (Outline, error) {
 	if err != nil {
 		return Outline{}, err
 	}
-	out := Outline{Fixed: b.unplain(), Locked: truth(b.main.doc.child("workbookProtection").get("lockStructure"))}
+	out := Outline{Fixed: b.unplain(), Locked: on(b.main.doc.child("workbookProtection"), "lockStructure")}
 	for _, v := range b.main.doc.child("bookViews").list() {
 		out.Active, _ = strconv.Atoi(v.get("activeTab"))
 		break

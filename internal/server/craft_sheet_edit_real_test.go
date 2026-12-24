@@ -686,3 +686,34 @@ func TestRealEngineNewCellsLookLikeTheTable(t *testing.T) {
 		}
 	}
 }
+
+// Emptying the hidden cells of a merged area leaves its first cell; emptying the
+// whole area empties it. The area itself stays.
+func TestRealEngineEmptiesInsideAMergedArea(t *testing.T) {
+	e := realSheetEditor(t)
+	_, blank, _ := craftapps.Blank(craftapps.Sheet)
+	base, err := editWorkbook(t, e, blank, `{"sheets":[{"sheet":"Sheet1","cells":[{"at":"A1","values":[["x",1,2],["stays",null,4],["z",5,6]]}],"merge":["A2:B2"]}]}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for request, want := range map[string]string{
+		`{"at":"B2","values":[[null]]}`:           "stays 4",
+		`{"at":"B2","values":[[null,9]]}`:         "stays 9",
+		`{"at":"B1","values":[[7],[null],[8]]}`:   "stays 4",
+		`{"at":"A2","values":[[null,null,null]]}`: " ",
+	} {
+		out, err := editWorkbook(t, e, base.File, `{"sheets":[{"sheet":"Sheet1","cells":[`+request+`]}]}`)
+		if err != nil {
+			t.Errorf("%s: %v", request, err)
+			continue
+		}
+		book, err := sheetproof.Read(t.Context(), out.File)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s := book.Sheets[0]
+		if got := s.Shows(1, 2) + " " + s.Shows(3, 2); got != want || len(s.Merged) != 1 || s.Merged[0].String() != "A2:B2" {
+			t.Errorf("%s: %q, merged %v", request, got, s.Merged)
+		}
+	}
+}

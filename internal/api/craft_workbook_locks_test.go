@@ -99,6 +99,60 @@ func TestLocksOfAWorkbookAreRead(t *testing.T) {
 	}
 }
 
+// One locked cell refuses the whole batch before the engine runs, also when the
+// named style of its format says the opposite.
+func TestEditWorkbookRefusesABatchWithOneLockedCell(t *testing.T) {
+	base := lockedWorkbook(t, `<sheetProtection sheet="1"/>`, "")
+	parts := sitParts(t, base)
+	styles, sheet := string(parts["xl/styles.xml"]), string(parts["xl/worksheets/sheet1.xml"])
+	add := func(list, xfs string) (first int) {
+		m := regexp.MustCompile(`<` + list + ` count="(\d+)"`).FindStringSubmatch(styles)
+		if m == nil {
+			t.Fatalf("no %s", list)
+		}
+		first, _ = strconv.Atoi(m[1])
+		styles = strings.Replace(styles, m[0], `<`+list+` count="`+strconv.Itoa(first+strings.Count(xfs, "<xf "))+`"`, 1)
+		styles = strings.Replace(styles, "</"+list+">", xfs+"</"+list+">", 1)
+		return first
+	}
+	const core = `<xf numFmtId="0" fontId="0" fillId="0" borderId="0"`
+	const locked, open = `<protection locked="1"/></xf>`, `<protection locked="0"/></xf>`
+	style := add("cellStyleXfs", core+` applyProtection="1">`+open+core+` applyProtection="1">`+locked)
+	of := func(i int) string { return ` xfId="` + strconv.Itoa(style+i) + `" applyProtection="1">` }
+	first := add("cellXfs", core+of(1)+open+core+of(0)+locked+core+of(1)+`<protection locked="maybe"/></xf>`)
+	s := func(i int) string { return `s="` + strconv.Itoa(first+i) + `"` }
+	sheet = strings.Replace(sheet, "</sheetData>", `<row r="90"><c r="A90" `+s(0)+`/><c r="B90" `+s(1)+`/><c r="C90" `+s(2)+`/></row></sheetData>`, 1)
+	sheet = regexp.MustCompile(`<dimension ref="[^"]*"`).ReplaceAllString(sheet, `<dimension ref="A1:Z99"`)
+	base = workbookEdited(t, base, "", map[string]string{"xl/styles.xml": styles, "xl/worksheets/sheet1.xml": sheet})
+	book, err := sheetproof.Read(t.Context(), base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if l := book.Sheets[0].Locks; l.Cell(1, 90) || !l.Cell(2, 90) || !l.Cell(3, 90) {
+		t.Fatalf("locked: %v %v %v", l.Cell(1, 90), l.Cell(2, 90), l.Cell(3, 90))
+	}
+	engine := &oneCellEngine{value: "5"}
+	_, g, b, ctx := editScenario(t, base, engine)
+	head := b.Document.Head
+	for values, cell := range map[string]string{`[[1,2]]`: "B90", `[[1,null]]`: "B90"} {
+		params := `{"sheets":[{"sheet":"Data","cells":[{"at":"A90","values":` + values + `}]}]}`
+		out, err := g.Commit(ctx, b, editTool, craftagent.Call{Tool: gridCraftEditTool, BaseVersion: head, RequestID: params, Params: json.RawMessage(params)})
+		if err != nil || out.Refusal == nil || out.Refusal.Reason != craftagent.ReasonNotSavable {
+			t.Errorf("%s: %+v %v", values, out, err)
+			continue
+		}
+		if detail, _ := json.Marshal(out.Refusal.Detail); !strings.Contains(string(detail), cell+" is a locked cell") {
+			t.Errorf("%s: %s", values, detail)
+		}
+	}
+	if engine.runs != 0 {
+		t.Errorf("the engine ran %d times", engine.runs)
+	}
+	if state, err := g.store.Read(ctx, g.e.grant.Scope); err != nil || state.LatestVersion != head {
+		t.Errorf("version %d, %v", state.LatestVersion, err)
+	}
+}
+
 // A person protected the workbook in the editor: the call says what is locked,
 // runs no engine and saves nothing.
 func TestEditWorkbookKeepsTheLocks(t *testing.T) {

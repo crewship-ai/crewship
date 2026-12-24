@@ -172,6 +172,24 @@ func TestApplyTrustsNoEngine(t *testing.T) {
 	}
 }
 
+// Emptying the hidden cells of a merged area leaves its first cell, which shows.
+func TestEmptyingInsideAMergedAreaKeepsItsFirstCell(t *testing.T) {
+	plan, err := planOf(t, outline(), `{"sheets":[{"sheet":"Data","cells":[{"at":"B9","values":[[null,5]]}]}]}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []sheetproof.Cell{{Col: 2, Row: 9}, {Col: 3, Row: 9, Value: 5.0}}
+	if got := plan.Change.Sheets[0].Cells; !reflect.DeepEqual(got, want) {
+		t.Errorf("%+v", got)
+	}
+	if len(plan.Areas) != 1 || plan.Areas[0] != "'Data'!B9:C9" {
+		t.Errorf("written %q", plan.Areas)
+	}
+	if _, err := planOf(t, outline(), `{"sheets":[{"sheet":"Data","cells":[{"at":"B9","values":[[5]]}]}]}`); err == nil || !strings.Contains(err.Error(), "hidden in the merged area A9:B9") {
+		t.Errorf("a value in a hidden cell: %v", err)
+	}
+}
+
 // Agents put a field of an entry beside sheets.
 func TestAFieldBesideSheetsGoesIntoTheOnlyEntry(t *testing.T) {
 	want, err := planOf(t, outline(), `{"sheets":[{"sheet":"Data","cells":[{"at":"A1","values":[[12345678901234.5]]}],"formats":[{"range":"A1","bold":true}],"freeze":"A2"}]}`)

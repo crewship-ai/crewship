@@ -489,11 +489,13 @@ func (b *book) readStyles() error {
 		return f, nil
 	}
 	var bases []string
+	var styles []*node
 	for _, k := range doc.child("cellStyleXfs").list() {
 		f, err := read(k, "")
 		if err != nil {
 			return err
 		}
+		styles = append(styles, k)
 		bases = append(bases, strings.Join(f[:], "\x1f"))
 	}
 	styleOf := map[int]string{}
@@ -548,8 +550,11 @@ func (b *book) readStyles() error {
 				l.number = code
 			}
 			b.looks = append(b.looks, l)
-			locked, said := k.child("protection").attr("locked")
-			b.open = append(b.open, said && !truth(locked))
+			var style *node
+			if len(styles) > 0 {
+				style = styles[i]
+			}
+			b.open = append(b.open, unlocked(k, style))
 			b.off = append(b.off, [facets]bool{facetNumber: !applied(k, "applyNumberFormat"), facetFont: !applied(k, "applyFont"), facetFill: !applied(k, "applyFill"),
 				facetBorder: !applied(k, "applyBorder"), facetAlign: !applied(k, "applyAlignment")})
 		}

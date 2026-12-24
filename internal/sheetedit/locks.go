@@ -7,9 +7,9 @@ import (
 	"github.com/crewship-ai/crewship/internal/sheetproof"
 )
 
-// The engine writes past a protection, so the request is held to it here: what
-// a person could not do in the workbook without lifting it, an agent can't do
-// either.
+// The engine does not check every protection, so the request is held to it here,
+// before the engine runs. Where Excel looks closer this refuses more: a sheet
+// that locks objects locks all its charts, also one unlocked by itself.
 
 func locked(param, format string, args ...any) error {
 	return &Problem{Param: param, Why: fmt.Sprintf(format, args...), Locked: true}

@@ -245,3 +245,60 @@ func TestChartOfColumnsApart(t *testing.T) {
 		}
 	}
 }
+
+// Which cells of a protected sheet a person may write. A format that opens the
+// cell counts only where nothing contradicts it, and an unknown value locks.
+func TestOnlyACertainFormatUnlocksACell(t *testing.T) {
+	const locked, open = `<protection locked="1"/>`, `<protection locked="0"/>`
+	for _, c := range []struct {
+		name                         string
+		styleApply, style, apply, xf string
+		open                         bool
+	}{
+		{"nothing said", "", "", "", "", false},
+		{"its own", "", "", `applyProtection="1"`, open, true},
+		{"its own, nothing about applying", "", "", "", open, true},
+		{"written as false", "", "", `applyProtection="true"`, `<protection locked="false"/>`, true},
+		{"locked style, open cell", "", locked, `applyProtection="1"`, open, true},
+		{"open style, locked cell", "", open, `applyProtection="1"`, locked, false},
+		{"open style, the cell says nothing", "", open, "", "", false},
+		{"open style, the cell applies nothing and says locked", "", open, `applyProtection="0"`, locked, false},
+		{"locked style, the cell says it doesn't apply", "", locked, `applyProtection="0"`, open, false},
+		{"plain style, the cell says it doesn't apply", "", "", `applyProtection="false"`, open, false},
+		{"both open, the cell doesn't apply its own", "", open, `applyProtection="0"`, open, true},
+		{"both open, neither applies", `applyProtection="0"`, open, `applyProtection="0"`, open, false},
+		{"hidden formulas only", "", "", `applyProtection="1"`, `<protection hidden="1"/>`, false},
+		{"unknown value", "", "", `applyProtection="1"`, `<protection locked="maybe"/>`, false},
+		{"empty value", "", "", `applyProtection="1"`, `<protection locked=""/>`, false},
+		{"unknown apply", "", "", `applyProtection="maybe"`, open, false},
+		{"unknown value of the style", "", `<protection locked="maybe"/>`, `applyProtection="0"`, open, false},
+	} {
+		parts := edit(t, full(),
+			st, `<xf numFmtId="0" fontId="1" fillId="0" borderId="0"/></cellStyleXfs>`, `<xf numFmtId="0" fontId="1" fillId="0" borderId="0" `+c.styleApply+`>`+c.style+`</xf></cellStyleXfs>`,
+			// Two formats share the style; the second one is locked by itself.
+			st, `<cellXfs count="5">`, `<cellXfs count="7">`,
+			st, `</cellXfs>`, `<xf numFmtId="0" fontId="1" fillId="0" borderId="0" xfId="1" `+c.apply+`>`+c.xf+`</xf><xf numFmtId="0" fontId="1" fillId="0" borderId="0" xfId="1" applyProtection="1"><protection locked="1"/></xf></cellXfs>`,
+			s1, `<c r="A4"/><c r="B4" s="0"/>`, `<c r="A4" s="5"/><c r="B4" s="6"/>`)
+		book, err := Read(t.Context(), pack(t, parts))
+		if err != nil {
+			t.Errorf("%s: %v", c.name, err)
+			continue
+		}
+		if l := book.Sheets[0].Locks; l.Cell(1, 4) == c.open || !l.Cell(2, 4) || l.Cell(3, 2) {
+			t.Errorf("%s: locked %v, want %v; its neighbour %v, C2 %v", c.name, l.Cell(1, 4), !c.open, l.Cell(2, 4), l.Cell(3, 2))
+		}
+	}
+}
+
+// A protection written with a value nobody knows protects.
+func TestAnUnknownProtectionProtects(t *testing.T) {
+	for value, want := range map[string]bool{"1": true, "true": true, "maybe": true, "": true, "0": false, "false": false} {
+		book, err := Read(t.Context(), pack(t, edit(t, full(), s1, `<sheetProtection sheet="1" password="C7B2"/>`, `<sheetProtection sheet="`+value+`" objects="`+value+`" formatCells="`+value+`"/>`, wb, `lockStructure="1"`, `lockStructure="`+value+`"`)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if l := book.Sheets[0].Locks; l.On != want || l.Objects != want || l.Formats != want || book.Locked != want {
+			t.Errorf("%q: %+v, structure %v", value, l, book.Locked)
+		}
+	}
+}
