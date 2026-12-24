@@ -215,3 +215,37 @@ func TestRenamingRefusesIndirect(t *testing.T) {
 		t.Error("a sheet was renamed under INDIRECT")
 	}
 }
+
+// The limit of a colour scale, data bar or icon set is a formula in an
+// attribute. It follows its sheet, or the change does not pass.
+func TestLimitsOfScalesFollowTheirSheet(t *testing.T) {
+	const wasNamed, isNamed = `name="Přehled"`, `name="Souhrn"`
+	rule := func(limit string) string {
+		return `<conditionalFormatting sqref="B2:B4"><cfRule type="colorScale" priority="9"><colorScale><cfvo type="min"/><cfvo type="formula" val="` + limit + `"/><color rgb="FFA10000"/><color rgb="FF00FF00"/></colorScale></cfRule></conditionalFormatting><pageSetup orientation="landscape"/>`
+	}
+	book := func(limit, name string) []byte {
+		return pack(t, edit(t, simpleBook(t), s1, `<pageSetup orientation="landscape"/>`, rule(limit), wb, wasNamed, name))
+	}
+	renamed := Change{Sheets: []Sheet{{Name: "Data", From: "Data"}, {Name: "Souhrn", From: "Přehled"}}}
+	for name, c := range map[string]struct {
+		before, after string
+		ok            bool
+	}{
+		"follows":               {"Přehled!$B$3", "Souhrn!$B$3", true},
+		"follows quoted":        {"'Přehled'!$B$3", "'Souhrn'!$B$3", true},
+		"left behind":           {"Přehled!$B$3", "Přehled!$B$3", false},
+		"another cell":          {"Přehled!$B$3", "Souhrn!$B$4", false},
+		"of its own sheet":      {"$B$5", "$B$5", true},
+		"of an unchanged sheet": {"Data!$B$5", "Data!$B$5", true},
+		"a number":              {"33", "33", true},
+		"another number":        {"33", "34", false},
+	} {
+		if err := Compare(t.Context(), book(c.before, wasNamed), book(c.after, isNamed), renamed); (err == nil) != c.ok {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	same := book("Přehled!$B$3", wasNamed)
+	if err := Compare(t.Context(), same, same, Change{}); err != nil {
+		t.Errorf("nothing changed: %v", err)
+	}
+}

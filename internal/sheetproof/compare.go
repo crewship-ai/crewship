@@ -480,7 +480,14 @@ func (c *comparer) sameNode(px *part, x *node, py *part, y *node) string {
 			if !c.sameLocation(a.value, b.value) {
 				return "a link inside the workbook leads elsewhere"
 			}
+		case x.space == nsMain && x.name == "cfvo" && a.name == "val" && c.shuffled:
+			if a.value != b.value && !c.sameFormula(a.value, b.value) || c.stale(b.value) {
+				return "the limit of a colour scale, data bar or icon set names a sheet that changed"
+			}
 		case a.value == b.value:
+			if c.shuffled && c.stale(b.value) {
+				return x.name + " " + a.name + " names a sheet that changed"
+			}
 		default:
 			return x.name + " " + a.name + " differs"
 		}
@@ -513,6 +520,21 @@ func (c *comparer) sameNode(px *part, x *node, py *part, y *node) string {
 // blind are functions whose result depends on a sheet's name, number or
 // neighbours without a reference that says so.
 var blind = map[string]bool{"INDIRECT": true, "HYPERLINK": true, "SHEET": true, "SHEETS": true, "CELL": true, "INFO": true, "FORMULATEXT": true}
+
+// stale: an attribute names a sheet as it was called before, as the limit of a
+// colour scale or the cell a shape shows do.
+func (c *comparer) stale(value string) bool {
+	if !strings.Contains(value, "!") {
+		return false
+	}
+	found := false
+	_, _ = sheetRefs(value, func(s string) string {
+		now, known := c.renamed[strings.ToLower(s)]
+		found = found || known && now != strings.ToLower(s)
+		return s
+	})
+	return found
+}
 
 // sameFormula: y is x with the sheets' new names, and means the same cells.
 func (c *comparer) sameFormula(x, y string) bool {

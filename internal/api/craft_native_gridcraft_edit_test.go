@@ -386,6 +386,8 @@ func TestEditWorkbookGivesTheSingleToolsBack(t *testing.T) {
 		t.Fatal(err)
 	}
 	b.Document.Head++
+	// The person allows changes to this version.
+	b.ConsentVersion, g.e.chat.consentVersion = b.Document.Head, b.Document.Head
 	if offered(b, run) {
 		t.Error("the failure of one version changed the tools of the next")
 	}
