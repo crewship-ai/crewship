@@ -1,0 +1,1 @@
+- **Sentences an agent writes around a tool step no longer run together** in a chat opened through a shared link and in an answer one agent gives another. A long answer between agents is not cut in the middle of a character either.

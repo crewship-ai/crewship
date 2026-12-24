@@ -94,7 +94,7 @@ func TestChatShareBoundary_ProjectsOnlyConversationText(t *testing.T) {
 	const secret = "SENSITIVE_CANARY"
 	fixture := fmt.Sprintf(`{"messages":[
 		{"id":"u","role":"user","content":"public user","ts":"2026-01-01T00:00:00Z","metadata":{"secret":"%s"},"author_user_id":"%s"},
-		{"id":"a","role":"assistant","content":"flattened %s","parts":[{"type":"thinking","content":"%s"},{"type":"text","content":"public assistant"},{"type":"tool_call","content":"%s","tool_name":"secret_tool"},{"type":"tool_result","content":"%s"},{"type":"image","content":"%s"}],"tool_name":"%s","tool_summary":"%s","metadata":{"reasoning":"%s"},"ts":"2026-01-01T00:00:01Z"},
+		{"id":"a","role":"assistant","content":"flattened %s","parts":[{"type":"thinking","content":"%s"},{"type":"text","content":"public assistant"},{"type":"tool_call","content":"%s","tool_name":"secret_tool"},{"type":"tool_result","content":"%s"},{"type":"text","content":"after the step"},{"type":"image","content":"%s"}],"tool_name":"%s","tool_summary":"%s","metadata":{"reasoning":"%s"},"ts":"2026-01-01T00:00:01Z"},
 		{"id":"sys","role":"system","content":"%s","ts":"2026-01-01T00:00:02Z"},
 		{"id":"tool","role":"tool","content":"%s","ts":"2026-01-01T00:00:03Z"}
 	]}`, secret, secret, secret, secret, secret, secret, secret, secret, secret, secret, secret, secret)
@@ -118,7 +118,7 @@ func TestChatShareBoundary_ProjectsOnlyConversationText(t *testing.T) {
 	if err := json.Unmarshal(rr.Body.Bytes(), &body); err != nil {
 		t.Fatal(err)
 	}
-	if len(body.Messages) != 2 || body.Messages[0].Content != "public user" || body.Messages[1].Content != "public assistant" {
+	if len(body.Messages) != 2 || body.Messages[0].Content != "public user" || body.Messages[1].Content != "public assistant\n\nafter the step" {
 		t.Fatalf("unexpected projection: %+v", body.Messages)
 	}
 }

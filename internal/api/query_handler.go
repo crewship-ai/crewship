@@ -477,20 +477,13 @@ func (h *QueryHandler) Create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Collect agent output. The shared buffering handler runs underneath for
-	// its session-init capture only; the answer text keeps its own collection
-	// (it is truncated below before it becomes the peer response).
-	var outputParts []string
-	base, bufAcc := orchestrator.NewBufferingHandler(orchestrator.BufferingHandlerOpts{
+	// The answer is the agent's text, with what it wrote before and after a
+	// tool step kept apart.
+	handler, bufAcc := orchestrator.NewBufferingHandler(orchestrator.BufferingHandlerOpts{
+		AccumulateText:    true,
 		CaptureResultMeta: true,
 	})
 	acc = bufAcc
-	handler := func(event orchestrator.AgentEvent) {
-		if event.Type == "text" && event.Content != "" {
-			outputParts = append(outputParts, event.Content)
-		}
-		base(event)
-	}
 
 	// The [PEER QUERY] block is prepended to the ASSEMBLED system prompt so
 	// the answering agent keeps its skills/persona/MCP context but knows this
@@ -550,10 +543,7 @@ Question: %s`, body.FromSlug, body.Question)
 	}
 
 	// Build result
-	result := strings.Join(outputParts, "")
-	if len(result) > 10000 {
-		result = result[:10000] + "...(truncated)"
-	}
+	result := peerAnswer(acc.Text())
 
 	h.finishQuery(r.Context(), convID, runID, body.ChatID, body.FromSlug, body.TargetSlug, body.WorkspaceID, body.CrewID, target.ID, result, "", startTime, acc)
 
@@ -852,3 +842,12 @@ func (h *QueryHandler) ListPeerConversations(w http.ResponseWriter, r *http.Requ
 type peerQueryRefusedError struct{ msg string }
 
 func (e *peerQueryRefusedError) Error() string { return e.msg }
+
+// peerAnswer shortens a long answer without cutting a character in half.
+func peerAnswer(text string) string {
+	const most = 10000
+	if len(text) <= most {
+		return text
+	}
+	return strings.ToValidUTF8(text[:most], "") + "...(truncated)"
+}
