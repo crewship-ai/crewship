@@ -5,6 +5,7 @@ import (
 	"io"
 
 	"github.com/crewship-ai/crewship/internal/craftsession"
+	"github.com/crewship-ai/crewship/internal/sheetproof"
 )
 
 // What a refusal for a lock tells the agent, by the engine class of its change.
@@ -84,13 +85,12 @@ func craftWorkbookLocked(base []byte, engineClass, kind, sheet string) (string, 
 			continue
 		}
 		set := func(name string, missing bool) bool {
-			switch craftWorkbookAttr(el, name) {
-			case "":
-				return missing
-			case "1", "true", "on":
-				return true
+			for _, a := range el.Attr {
+				if a.Name == (xml.Name{Local: name}) {
+					return !sheetproof.Off(a.Value)
+				}
 			}
-			return false
+			return missing
 		}
 		if element == "sheetProtection" && !set("sheet", false) || !set(attribute, missing) {
 			return "", nil

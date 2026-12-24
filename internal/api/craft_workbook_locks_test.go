@@ -42,6 +42,11 @@ var lockCases = []struct {
 	{name: "formats allowed", sheet: `<sheetProtection sheet="1" objects="1" formatColumns="0" formatRows="0"/>`, chart: "add_charts"},
 	{name: "written as true", sheet: `<sheetProtection sheet="true" objects="true" formatColumns="false"/>`, chart: "add_charts", rows: "rows"},
 	{name: "switched off", sheet: `<sheetProtection objects="1"/>`},
+	{name: "switched off by a word", sheet: `<sheetProtection sheet="false" objects="1"/>`},
+	{name: "unknown value", sheet: `<sheetProtection sheet="maybe" objects="maybe" formatColumns="maybe" formatRows=""/>`, chart: "add_charts", columns: "columns", rows: "rows"},
+	{name: "unknown and allowed", sheet: `<sheetProtection sheet="" objects="0" formatColumns="0" formatRows="false"/>`},
+	{name: "structure allowed", structure: `<workbookProtection lockStructure="0"/>`},
+	{name: "structure unknown", structure: `<workbookProtection lockStructure="maybe"/>`, newSheet: "sheets"},
 	{name: "structure", structure: `<workbookProtection lockStructure="1"/>`, newSheet: "sheets"},
 }
 

@@ -169,9 +169,13 @@ func kindName(t reflect.Type) string {
 	}
 }
 
+// settles are the fields settle moves. Which sheet an entry is for, its name,
+// its place, its cells and whatever deletes are never filled in for the caller.
+var settles = map[string]bool{"formats": true, "widths": true, "merge": true, "charts": true, "freeze": true, "tab_color": true}
+
 // settle puts what stands beside sheets into the entry it belongs to: agents
 // write formats there, and with one entry there is no doubt which sheet they
-// mean. An empty list says nothing and is left out. A deletion is never moved.
+// mean. An empty list says nothing and is left out.
 func settle(raw json.RawMessage) (json.RawMessage, error) {
 	var top map[string]json.RawMessage
 	if json.Unmarshal(raw, &top) != nil {
@@ -198,8 +202,13 @@ func settle(raw json.RawMessage) (json.RawMessage, error) {
 			return nil, problem(stray[0], `it belongs into the entry of its sheet: {"sheets":[{"sheet":"Data",%q:…}]}`, stray[0])
 		}
 		for _, name := range stray {
-			if _, twice := entries[0][name]; twice {
-				return nil, problem(name, "sheets[0] has it too; give it only there")
+			if !settles[name] || name == "charts" && deletes(top[name]) {
+				return nil, problem(name, "it is not read here; give it in the entry of its sheet, in sheets")
+			}
+			for has := range entries[0] { // a field is read in any case
+				if strings.EqualFold(has, name) {
+					return nil, problem(name, "sheets[0] has it too; give it only there")
+				}
 			}
 			entries[0][name] = top[name]
 			delete(top, name)
@@ -211,6 +220,22 @@ func settle(raw json.RawMessage) (json.RawMessage, error) {
 		top["sheets"] = list
 	}
 	return json.Marshal(top)
+}
+
+// deletes: one of the charts is to be deleted, or that can't be read.
+func deletes(charts json.RawMessage) bool {
+	var list []struct {
+		Delete bool `json:"delete"`
+	}
+	if json.Unmarshal(charts, &list) != nil {
+		return true
+	}
+	for _, c := range list {
+		if c.Delete {
+			return true
+		}
+	}
+	return false
 }
 
 // Parse checks a request. formula says why a formula can't be written, or "".

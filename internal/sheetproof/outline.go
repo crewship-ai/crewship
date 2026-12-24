@@ -46,13 +46,13 @@ type Locks struct {
 // Cell: the cell may not be written.
 func (l Locks) Cell(col, row int) bool { return l.On && (l.open == nil || !l.open(ref{col, row})) }
 
-// off: an attribute says no. Any other value is unknown and never opens a lock.
-func off(v string) bool { return v == "0" || v == "false" }
+// Off: an attribute of a protection says no. Any other value it is given is yes
+// or unknown, and the unknown never opens a lock.
+func Off(v string) bool { return v == "0" || v == "false" }
 
-// on: an attribute says yes, or something unknown.
 func on(n *node, name string) bool {
 	v, said := n.attr(name)
-	return said && !off(v)
+	return said && !Off(v)
 }
 
 // unlocked: a protected sheet lets a person write cells of this format. Only the
@@ -62,7 +62,7 @@ func on(n *node, name string) bool {
 func unlocked(xf, style *node) bool {
 	own := func(n *node) bool {
 		v, said := n.child("protection").attr("locked")
-		return said && off(v)
+		return said && Off(v)
 	}
 	if !own(xf) || applied(xf, "applyProtection") {
 		return own(xf)

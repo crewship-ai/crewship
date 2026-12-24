@@ -210,6 +210,17 @@ func TestAFieldBesideSheetsGoesIntoTheOnlyEntry(t *testing.T) {
 		`{"formats":[{"range":"A1","bold":true}]}`:                                                                    `formats: it belongs into the entry of its sheet`,
 		`{"sheets":[{"sheet":"Data","formats":[{"range":"A1","bold":true}]}],"formats":[{"range":"B1","bold":true}]}`: `formats: sheets[0] has it too`,
 		`{"sheets":[{"sheet":"Data"}],"delete":true}`:                                                                 `it has no field "delete"`,
+		`{"sheets":[{"sheet":"Data"}],"charts":[{"chart":1,"delete":true}]}`:                                          `charts: it is not read here`,
+		`{"sheets":[{"sheet":"Data"}],"charts":[{"chart":2,"title":"x"},{"chart":1,"DELETE":true}]}`:                  `charts: it is not read here`,
+		`{"sheets":[{"sheet":"Data"}],"charts":[{"chart":1,"delete":"yes"}]}`:                                         `charts: it is not read here`,
+		`{"sheets":[{"delete":true}],"sheet":"Data"}`:                                                                 `sheet: it is not read here`,
+		`{"sheets":[{"sheet":"Data"}],"name":"X"}`:                                                                    `name: it is not read here`,
+		`{"sheets":[{"sheet":"Data"}],"position":2}`:                                                                  `position: it is not read here`,
+		`{"sheets":[{"sheet":"Data"}],"hidden":true}`:                                                                 `hidden: it is not read here`,
+		`{"sheets":[{"sheet":"Data"}],"unmerge":["A9:B9"]}`:                                                           `unmerge: it is not read here`,
+		`{"sheets":[{"sheet":"Data"}],"cells":[{"at":"A1","values":[[null]]}]}`:                                       `cells: it is not read here`,
+		`{"sheets":[{"sheet":"Data","Formats":[{"range":"A1","bold":true}]}],"formats":[{"range":"B1","bold":true}]}`: `formats: sheets[0] has it too`,
+		`{"sheets":[{"sheet":"Data","delete":true}],"formats":[{"range":"A1","bold":true}]}`:                          `a deleted sheet takes no other change`,
 		`{"sheets":[{"sheet":"Data"}],"colour":"red"}`:                                                                `it has no field "colour"`,
 	} {
 		if _, err := planOf(t, outline(), request); err == nil || !strings.Contains(err.Error(), why) {
