@@ -15,6 +15,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/moby/moby/client"
@@ -39,6 +40,12 @@ type DockerClient interface {
 type Installer struct {
 	docker DockerClient
 	logger *slog.Logger
+
+	// How features are staged, remembered for the last scratch container: a
+	// build has its own, so the engine is asked once per build.
+	copyMu   sync.Mutex
+	copyFor  string
+	copyExec bool
 }
 
 // NewInstaller creates an Installer that uses docker for container operations.
@@ -149,7 +156,7 @@ func (inst *Installer) InstallFeature(ctx context.Context, containerID string, f
 }
 
 func (inst *Installer) copyFeature(ctx context.Context, containerID, dest string, archive io.Reader) error {
-	useExec, err := inst.rootlessPodmanFeatureCopy(ctx)
+	useExec, err := inst.rootlessPodmanFeatureCopy(ctx, containerID)
 	if err != nil {
 		return err
 	}
@@ -184,7 +191,41 @@ func (inst *Installer) copyFeature(ctx context.Context, containerID, dest string
 	return err
 }
 
-func (inst *Installer) rootlessPodmanFeatureCopy(ctx context.Context) (bool, error) {
+// A read-only engine query that decides how a build continues. A busy engine
+// has answered one after more than eight seconds, so each attempt gets a wide
+// limit, and a missed one is repeated before the build is given up.
+const (
+	engineQueryTimeout  = 20 * time.Second
+	engineQueryAttempts = 3
+	engineQueryPause    = time.Second
+)
+
+// engineQuery runs a read-only query until it answers. Cancelling ctx ends it
+// at once; an engine that never answers is an error, never a guess.
+func (inst *Installer) engineQuery(ctx context.Context, what string, query func(context.Context) error) error {
+	for attempt := 1; ; attempt++ {
+		probe, cancel := context.WithTimeout(ctx, engineQueryTimeout)
+		err := query(probe)
+		cancel()
+		if err == nil {
+			return nil
+		}
+		if ctx.Err() != nil {
+			return fmt.Errorf("%s: %w", what, ctx.Err())
+		}
+		if attempt == engineQueryAttempts {
+			return fmt.Errorf("%s: the container engine did not answer after %d attempts; check that it is running and not overloaded, then build again: %w", what, attempt, err)
+		}
+		inst.logger.Warn("container engine query failed; retrying", "query", what, "attempt", attempt, "error", err)
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("%s: %w", what, ctx.Err())
+		case <-time.After(engineQueryPause):
+		}
+	}
+}
+
+func (inst *Installer) rootlessPodmanFeatureCopy(ctx context.Context, containerID string) (bool, error) {
 	daemon, ok := inst.docker.(interface {
 		Info(context.Context, client.InfoOptions) (client.SystemInfoResult, error)
 		ServerVersion(context.Context, client.ServerVersionOptions) (client.ServerVersionResult, error)
@@ -192,20 +233,34 @@ func (inst *Installer) rootlessPodmanFeatureCopy(ctx context.Context) (bool, err
 	if !ok {
 		return false, nil
 	}
-	probe, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-	podman, err := dockerutil.DetectPodman(probe, daemon)
-	if err != nil {
-		return false, fmt.Errorf("detect feature copy runtime: %w", err)
+	inst.copyMu.Lock()
+	known, useExec := inst.copyFor == containerID, inst.copyExec
+	inst.copyMu.Unlock()
+	if known {
+		return useExec, nil
 	}
-	if !podman {
-		return false, nil
+
+	var podman bool
+	if err := inst.engineQuery(ctx, "detect feature copy runtime", func(ctx context.Context) (err error) {
+		podman, err = dockerutil.DetectPodman(ctx, daemon)
+		return err
+	}); err != nil {
+		return false, err
 	}
-	info, err := daemon.Info(probe, client.InfoOptions{})
-	if err != nil {
-		return false, fmt.Errorf("inspect Podman feature copy runtime: %w", err)
+	useExec = false
+	if podman {
+		if err := inst.engineQuery(ctx, "inspect Podman feature copy runtime", func(ctx context.Context) error {
+			info, err := daemon.Info(ctx, client.InfoOptions{})
+			useExec = err == nil && slices.Contains(info.Info.SecurityOptions, "name=rootless")
+			return err
+		}); err != nil {
+			return false, err
+		}
 	}
-	return slices.Contains(info.Info.SecurityOptions, "name=rootless"), nil
+	inst.copyMu.Lock()
+	inst.copyFor, inst.copyExec = containerID, useExec
+	inst.copyMu.Unlock()
+	return useExec, nil
 }
 
 // execInContainer runs a command inside the container as root (0:0) and returns
