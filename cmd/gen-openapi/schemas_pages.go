@@ -330,6 +330,9 @@ func pagesSchemaCatalog() map[string]DomainSchema {
 			"description": "Rows affected by an issue or a revoke. 0 on a revoke naming a subject that held no grant — a revoke that changed nothing still succeeded."},
 		"can_delegate_agent_edit": map[string]any{"type": "boolean",
 			"description": "Whether the caller may grant an agent `write` or `produce`, or a crew `produce`. Only the page's owner (the owning user, or a member of the owning crew) delegates Edit, of the spec or of the data, to an agent or to the crew its agents push with; a workspace ADMIN/OWNER role does not imply it. Anyone else gets 403 for `subject_type=agent, level=write|produce` and `subject_type=crew, level=produce`, and such a grant the owner did not issue is listed with `live: false` and stays retired."},
+		"creator_agent": map[string]any{"type": "object",
+			"description": "Only for the owner of a Craft document that an agent made in their private chat. While `edits_on`, that agent may change the document in that chat without any grant, so removing its grant does not stop it; `PUT /api/v1/pages/{slug}/craft/agent-access` with `chat_id` and `allowed: false` does.",
+			"properties":  map[string]any{"agent_id": str(), "chat_id": str(), "edits_on": boolean()}},
 	})
 
 	// ── Effective access (pages-collections-access-analysis §5/10, F2) ─────

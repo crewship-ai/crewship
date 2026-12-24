@@ -109,10 +109,7 @@ and `playwright.craft-packages.config.ts` runs `e2e/craft-packages/` in full hea
 Chromium under Xvfb with software WebGL. For Word and for Sheet it opens a new
 document, takes over editing, types a marker, saves with ctrl+s, reopens it in a
 fresh browser context, types a second marker and saves again; the server's head must
-hold both markers. The `shared-editing-*`
-files then let a person and an agent work on one document; the agent's tool calls go
-through a `crewship-sidecar` the gate builds from the checkout (so the gate needs Go),
-and no model is called. A legacy Sheet case starts from native JSON with a populated
+hold both markers. A legacy Sheet case starts from native JSON with a populated
 cell, converts it in the browser, edits and reopens the workbook, checks the
 preserved and edited cells, then downloads and compares the original JSON byte
 for byte. Any host refusal ("did not connect safely", "cannot be opened
@@ -170,6 +167,12 @@ When `catalog.txt` changes, the nightly fails until a release (or a build with
 the release recipe) provides the matching pair and `nightly-source.json` names
 it. Update the file in the same change as the catalog.
 
+When the Word pin changes, add the replaced pin to `previousWordPackagePins` in
+`internal/server/craft_apps.go` in the same change.
+`TestEveryReleasedWordPackageKeepsItsDocuments` fails until you do. A Word
+document opens only with the package that wrote it, and while one such package
+is missing no new Word document can be created.
+
 ### Installations without internet access
 
 The two `crewship-craft-*.craftpkg` files are assets of every nightly release,
@@ -194,8 +197,8 @@ cannot publish a release or change the active pins. Promotion requires
 the usual release recipe, reproducibility checks, server and browser gates,
 and a verified signed release for the nightly source.
 
-The active release includes Word, Sheet, CAD and FigCraft. The candidate adds
-PdfCraft and tests the newer workbook operations. Its qualification job
+The active release includes Word, Sheet, CAD, FigCraft and PDF. The candidate
+recipe is the same until the next application update. Its qualification job
 reassembles the five archives, compares both catalogs and package checksums,
 runs the server and agent tests, and opens the editors through the browser gate.
 The release jobs continue to compare their own packages to the committed pins.
@@ -212,6 +215,7 @@ as [the candidate workflow](../../.github/workflows/craft-candidate.yml).
 | PdfCraft | `PDFCRAFT_WASM` |
 | WordCraft | `WORDCRAFT_AGENT_TEST_WASM` |
 | GridCraft | `GRIDCRAFT_ENGINE_WASM` |
+| DeckCraft ([preview](preview/README.md)) | `DECKCRAFT_ENGINE_WASM` |
 
 ```sh
 go test -count=1 -tags real_craft_engines ./internal/craftagent/wordcraft -run '^TestEveryWriteToolKeepsTheRestOfARichDocument$'

@@ -133,6 +133,9 @@ type Schedule struct {
 	// when unknown). A revocation of the creator's access after it voids
 	// the vouching.
 	CreatorSetAt string
+	// CreatorSetup is the digest of what the schedule ran when its human
+	// creator was written (ScheduleSetup), "" when unknown.
+	CreatorSetup string
 	// CreatorMemberID is the workspace_members row the person creator held
 	// when they saved it; leaving and rejoining does not restore it.
 	CreatorMemberID string
@@ -471,7 +474,29 @@ INSERT INTO pipeline_schedules (
 	if err != nil {
 		return nil, fmt.Errorf("insert schedule: %w", err)
 	}
+	if err := saveCreatorSetup(ctx, x, id); err != nil {
+		return nil, err
+	}
 	return getScheduleByID(ctx, x, id)
+}
+
+// saveCreatorSetup records what the schedule runs, as written, for the person
+// just stored as its creator. Until it is recorded the schedule
+// reaches no artifact.
+func saveCreatorSetup(ctx context.Context, x sqlExecQuerier, id string) error {
+	var kind string
+	err := x.QueryRowContext(ctx, `SELECT COALESCE(creator_kind,'') FROM pipeline_schedules WHERE id=?`, id).Scan(&kind)
+	setup := ""
+	if err == nil && kind == ScheduleCreatorHuman {
+		setup, err = savableScheduleSetup(ctx, x, id)
+	}
+	if err == nil {
+		_, err = x.ExecContext(ctx, `UPDATE pipeline_schedules SET creator_setup_sha256=NULLIF(?,'') WHERE id=?`, setup, id)
+	}
+	if err != nil {
+		return fmt.Errorf("schedule creator setup: %w", err)
+	}
+	return nil
 }
 
 // upsertTriggerSchedule is the atomic routine-authoring path's write
@@ -548,6 +573,9 @@ WHERE id = ?`,
 		existingID,
 	); err != nil {
 		return nil, fmt.Errorf("update existing trigger schedule: %w", err)
+	}
+	if err := saveCreatorSetup(ctx, x, existingID); err != nil {
+		return nil, err
 	}
 	return getScheduleByID(ctx, x, existingID)
 }
@@ -706,6 +734,11 @@ WHERE id = ? AND deleted_at IS NULL`,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("update schedule: %w", err)
+	}
+	if !in.KeepCreator {
+		if err := saveCreatorSetup(ctx, x, in.ID); err != nil {
+			return nil, err
+		}
 	}
 	return getScheduleByID(ctx, x, in.ID)
 }
@@ -1869,7 +1902,8 @@ SELECT id, workspace_id, name, target_pipeline_id, target_pipeline_version,
        COALESCE(disabled_reason, ''),
        COALESCE(activation, ''),
        created_at, updated_at, deleted_at, COALESCE(chat_origin_id,''),
-       COALESCE(creator_kind,''), COALESCE(creator_user_id,''), COALESCE(creator_set_at,''), COALESCE(creator_member_id,'')
+       COALESCE(creator_kind,''), COALESCE(creator_user_id,''), COALESCE(creator_set_at,''), COALESCE(creator_member_id,''),
+       COALESCE(creator_setup_sha256,'')
 FROM pipeline_schedules`
 
 func scanSchedule(rs rowScanner) (*Schedule, error) {
@@ -1901,6 +1935,7 @@ func scanSchedule(rs rowScanner) (*Schedule, error) {
 		&s.Activation,
 		&createdAt, &updatedAt, &deletedAt, &s.ChatOriginID,
 		&s.CreatorKind, &s.CreatorUserID, &s.CreatorSetAt, &s.CreatorMemberID,
+		&s.CreatorSetup,
 	)
 	if err != nil {
 		return nil, err

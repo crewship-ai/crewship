@@ -26,6 +26,9 @@ type chatCraftConfirmationOut struct {
 	Summary     string `json:"summary" yaml:"summary"`
 	State       string `json:"state" yaml:"state"`
 	ExpiresAt   string `json:"expires_at" yaml:"expires_at"`
+	Version     int64  `json:"version,omitempty" yaml:"version,omitempty"`
+	Reason      string `json:"reason,omitempty" yaml:"reason,omitempty"`
+	Message     string `json:"message,omitempty" yaml:"message,omitempty"`
 }
 
 var chatCraftConfirmationCmd = &cobra.Command{
@@ -34,7 +37,9 @@ var chatCraftConfirmationCmd = &cobra.Command{
 	Long: `An agent's write that changes a Craft document's original content (deleting
 PDF pages, replacing or redacting text …) runs only after the person whose
 message started the run confirms it. The chat shows the question with
-Confirm / Cancel; this command shows it and answers it the same way.
+Confirm / Cancel; this command shows it and answers it the same way. On
+--confirm Crewship makes the change at once and the answer names the new
+version, or why nothing was changed.
 
 Without --confirm or --cancel it only shows the question and its state
 (pending, confirmed, declined, used, expired).
@@ -96,14 +101,22 @@ Examples:
 			}
 		}
 		return resolvedFormatter(cmd).AutoHuman(out, func() {
-			cli.PrintSuccess(fmt.Sprintf("%s: %s (%s, expires %s).", sanitizeTerminal(out.ID), sanitizeTerminal(out.Summary), sanitizeTerminal(out.State), sanitizeTerminal(out.ExpiresAt)))
+			line := fmt.Sprintf("%s: %s (%s, expires %s).", sanitizeTerminal(out.ID), sanitizeTerminal(out.Summary), sanitizeTerminal(out.State), sanitizeTerminal(out.ExpiresAt))
+			switch {
+			case out.Message != "":
+				cli.PrintWarning(line + " " + sanitizeTerminal(out.Message))
+			case out.Version > 0:
+				cli.PrintSuccess(fmt.Sprintf("%s Saved as version %d.", line, out.Version))
+			default:
+				cli.PrintSuccess(line)
+			}
 		})
 	},
 }
 
 func init() {
 	chatCraftConfirmationCmd.Flags().String("agent", "", "Override the auto-resolved agent slug or ID")
-	chatCraftConfirmationCmd.Flags().Bool("confirm", false, "Confirm the change; the agent may then run it once")
+	chatCraftConfirmationCmd.Flags().Bool("confirm", false, "Confirm the change; Crewship makes it at once")
 	chatCraftConfirmationCmd.Flags().Bool("cancel", false, "Decline the change")
 	chatCmd.AddCommand(chatCraftConfirmationCmd)
 }

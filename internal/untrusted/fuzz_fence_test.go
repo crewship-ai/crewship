@@ -34,7 +34,7 @@ func FuzzFenceWrap(f *testing.F) {
 	const fixedNonce = "deadbeefcafefeed00112233"
 	fence := &Fence{
 		scan:     lookout.ScanInput,
-		newNonce: func() string { return fixedNonce },
+		newNonce: func(string, string) string { return fixedNonce },
 	}
 
 	f.Fuzz(func(t *testing.T, source, content string) {

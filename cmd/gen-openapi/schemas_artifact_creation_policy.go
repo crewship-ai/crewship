@@ -19,7 +19,7 @@ func artifactCreationPolicySchemaCatalog() (map[string]DomainSchema, map[string]
 	}
 	const saveRequiresRunToken = "With artifact_agent_access_modes on, refuse a sidecar page save without the agent run token (403 run_token_required). Default false: such a save is accepted under the crew hourly limit only."
 	limitProps := map[string]any{
-		"chat_run_create_limit":  limit(1, 200, "Artifacts one chat run may create, and separately Craft documents (default 200). A guard against a loop."),
+		"chat_run_create_limit":  limit(1, 200, "Artifacts one chat run may create, and separately Craft documents (default 25). A guard against a loop."),
 		"run_read_limit":         limit(1, 500, "Distinct artifacts one run may read through the agent's own access (default 50)."),
 		"crew_hourly_page_limit": limit(1, 1000, "Pages one crew may create per hour through the sidecar save path (default 20)."),
 	}
@@ -29,7 +29,7 @@ func artifactCreationPolicySchemaCatalog() (map[string]DomainSchema, map[string]
 			"crew_ids": described(crews, "Active crews of this workspace that may create artifacts."),
 			"version":  described(version, "Policy version; 0 until the policy is first saved. Send it back as base_version."),
 			"limits": described(object(limitProps, "chat_run_create_limit", "run_read_limit", "crew_hourly_page_limit"),
-				"Per-run and per-crew limits, applied with the artifact_agent_access_modes flag on."),
+				"Per-run and per-crew limits, applied with the artifact_agent_access_modes flag on. At version 0 these are the values a first save starts from: until then the hourly limit does not apply."),
 			"scoped_default": described(map[string]any{"type": "boolean"},
 				"True while no policy was ever saved and artifact_agent_access_modes is on: chat runs of every live crew may use their artifact scope."),
 			"save_requires_run_token": described(map[string]any{"type": "boolean"}, saveRequiresRunToken),

@@ -251,6 +251,31 @@ describe("Sheet card without artifact projects", () => {
     expect(bus.publish).not.toHaveBeenCalled()
   })
 
+  const refusedFor = (id: string, reason: string) => part("tool_result", { tool_use_id: id, is_error: true }, JSON.stringify({ reason, error: "x" }))
+  const shownIn = (t: ChatTurn) => {
+    const { unmount } = render(<SheetPanelProvider workspaceId="ws-1" value={null}>{el(t)}</SheetPanelProvider>)
+    const count = { saved: screen.queryAllByTestId("sheet-chat-card").length, refused: screen.queryAllByTestId("sheet-refusal").length }
+    unmount()
+    return count
+  }
+
+  it("shows one card for a change the agent sent again after a refusal it could repair", () => {
+    const attempts = [apply("a"), refusedFor("a", "formula_not_allowed"), apply("b"), refusedFor("b", "invalid_request")]
+    expect(shownIn(turn([...attempts, apply("c"), applied("c")]))).toEqual({ saved: 1, refused: 0 })
+    // None was saved, or only before the refusal: each refusal keeps its card.
+    expect(shownIn(turn(attempts))).toEqual({ saved: 0, refused: 2 })
+    expect(shownIn(turn([apply("c"), applied("c"), ...attempts]))).toEqual({ saved: 1, refused: 2 })
+  })
+
+  it("keeps the refusal when the turn saved several Sheets, as it does not say which one it was", () => {
+    const other = part("tool_result", { tool_id: "c" }, JSON.stringify({ page_id: "pg_2", slug: "other", version: 2, base_version: 1, content_hash: "sha256:" + "a".repeat(64) }))
+    expect(shownIn(turn([apply("a"), applied("a"), apply("b"), refusedFor("b", "stale"), apply("c"), other]))).toEqual({ saved: 2, refused: 1 })
+  })
+
+  it.each(["cells_changed", "fidelity_loss", "not_attached"])("keeps a refusal for %s although a later change was saved", reason => {
+    expect(shownIn(turn([apply("a"), refusedFor("a", reason), apply("b"), applied("b")]))).toEqual({ saved: 1, refused: 1 })
+  })
+
   it("keeps a confirmed change and its Undo alongside a later workbook refusal in history", () => {
     const confirmed = part("tool_result", { tool_use_id: "saved" }, JSON.stringify({
       page_id: "pg_1", version: 2, base_version: 1, operation_id: "saved-operation", undoable: true,

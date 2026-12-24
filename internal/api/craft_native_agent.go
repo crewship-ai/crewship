@@ -131,6 +131,8 @@ type craftNativeAgentEntry struct {
 	attempt           collaborationAgentAttemptBinding
 	bearerHash        [sha256.Size]byte
 	closed            bool
+	ended             bool   // the agent's run returned
+	reply             string // its closing answer, for the task's person only
 	claimedRun        string
 	claimedAttempt    int
 	claimedGeneration int64
@@ -154,6 +156,8 @@ type craftNativeAgentManager struct {
 	// prewarmChats remembers when each conversation last started a Sheet prewarm.
 	prewarmMu    sync.Mutex
 	prewarmChats map[string]time.Time
+	// gridCraftLists remembers the hosted engine's tool list.
+	gridCraftLists gridCraftCatalogs
 }
 
 func newCraftNativeAgentManager(h *craftNativeHTTP, d *craftNativeDocumentsHTTP, cfg CraftNativeHTTPConfig) *craftNativeAgentManager {
@@ -218,7 +222,7 @@ func (m *craftNativeAgentManager) checkOriginalGrant(ctx context.Context, tx *sq
 	}
 	// Rechecked on every agent write: excluding the crew or disabling the
 	// policy stops a task already running (#4681).
-	policyAllows := m.human.pages.artifactAgentPolicyAllows
+	policyAllows := m.human.pages.artifactScopedPolicyAllows
 	if g.ChatSheet {
 		policyAllows = m.human.pages.artifactChatSheetPolicyAllows
 	}

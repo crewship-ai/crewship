@@ -13,9 +13,11 @@
 //	doc_save   {doc:1}               (writes) saving in place
 //	sign_list                       (writes) signature verdicts after the change
 //
-// Ordinary saves must preserve the original bytes as a prefix. Changes
-// to original content need explicit confirmation. Full rewrites also pass
-// VerifyRewrite and signature checks. Only the person can sign a document.
+// Saves that only add must preserve the original bytes as a prefix. A change
+// that removes or replaces something is written as a new file without it, so
+// the version holds nothing it no longer shows; such changes need explicit
+// confirmation, except a form value. Full rewrites also pass VerifyRewrite and
+// signature checks. Only the person can sign a document.
 package pdfcraft
 
 import (
@@ -265,9 +267,7 @@ func (a *Adapter) Write(ctx context.Context, doc craftagent.Document, call craft
 	var saved struct {
 		Incremental bool `json:"incremental"`
 	}
-	// Only a change the person confirmed may rewrite the file (page deletion,
-	// redaction); every other write must append an incremental update.
-	if json.Unmarshal(res.result(4), &saved) != nil || !saved.Incremental && !pt.Confirm {
+	if json.Unmarshal(res.result(4), &saved) != nil || !saved.Incremental && !mayRewrite(call.Tool, pt.Confirm, base) {
 		cand.Losses = append(cand.Losses, craftagent.Loss{Part: "document", Reason: "full_rewrite"})
 	}
 	cand.Losses = append(cand.Losses, signatureLosses(res.result(2), res.result(5))...)
@@ -279,14 +279,13 @@ func (a *Adapter) Write(ctx context.Context, doc craftagent.Document, call craft
 // Verify is the host's own check, independent of what the engine said: the
 // base is a byte prefix of the candidate and the rest is one incremental
 // update section that adds no new kind of action or embedded file. A change
-// the person confirmed may instead be a whole new PDF (VerifyRewrite).
+// that replaces content may instead be a whole new PDF (VerifyRewrite).
 func (a *Adapter) Verify(_ context.Context, _ craftagent.Document, t craftagent.Tool, _ craftagent.Call, base, candidate []byte) error {
 	if t.Access != craftagent.AccessWrite {
 		return craftagent.Refuse(craftagent.ReasonLostFidelity, nil)
 	}
 	verify := VerifyIncremental
-	if t.Confirm && !bytes.HasPrefix(candidate, base) {
-		// The person confirmed a change PdfCraft saves as a new file.
+	if !bytes.HasPrefix(candidate, base) && mayRewrite(t.Name, t.Confirm, base) {
 		verify = VerifyRewrite
 	}
 	if loss := verify(base, candidate); loss != nil {
@@ -294,6 +293,14 @@ func (a *Adapter) Verify(_ context.Context, _ craftagent.Document, t craftagent.
 			Hint: craftagent.Refuse(craftagent.ReasonLostFidelity, nil).Hint, Retry: craftagent.RetryNever, Detail: []craftagent.Loss{*loss}}
 	}
 	return nil
+}
+
+// mayRewrite reports whether a change may be saved as a new file: one the
+// person confirmed (replaced text, a deleted page, redaction), and a form
+// value, which replaces the earlier one, in a file nobody signed. Every other
+// write must append an incremental update.
+func mayRewrite(tool string, confirmed bool, base []byte) bool {
+	return confirmed || tool == "form_fill" && !bytes.Contains(base, []byte("/ByteRange"))
 }
 
 type step struct {

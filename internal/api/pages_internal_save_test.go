@@ -11,6 +11,7 @@ import (
 	"bytes"
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -173,6 +174,7 @@ func TestPageInternalSave_InvalidPanelSchemaRejected(t *testing.T) {
 // the flag off the same request is unaffected.
 func TestPageInternalSave_CrewHourlyLimitWithTheFlagOn(t *testing.T) {
 	h, wsID, crewID, agentID := pageInternalSaveFixture(t)
+	agentModesDefaultOff(t, h.db)
 	execOrFatal(t, h.db, `UPDATE crews SET autonomy_level = 'full' WHERE id = ?`, crewID)
 	execOrFatal(t, h.db, `INSERT INTO workspace_artifact_creation_policy(workspace_id,enabled,version,updated_at,crew_hourly_page_limit) VALUES(?,1,1,'2026-11-14T00:00:00Z',1)`, wsID)
 	save := func(name string) *httptest.ResponseRecorder {
@@ -213,5 +215,25 @@ func TestPageInternalSave_CrewHourlyLimitWithTheFlagOn(t *testing.T) {
 	execOrFatal(t, h.db, `UPDATE workspace_artifact_creation_policy SET crew_hourly_page_limit=1 WHERE workspace_id=?`, wsID)
 	if rr := save("Hourly five"); rr.Code != http.StatusCreated {
 		t.Fatalf("older pages must not count: %d %s", rr.Code, rr.Body)
+	}
+}
+
+// Without a saved policy a crew keeps saving pages past the default hourly
+// limit, with or without an acting agent (a routine step, the setup guide).
+func TestPageInternalSave_NoHourlyLimitWithoutASavedPolicy(t *testing.T) {
+	h, wsID, crewID, agentID := pageInternalSaveFixture(t)
+	execOrFatal(t, h.db, `UPDATE crews SET autonomy_level = 'full' WHERE id = ?`, crewID)
+	execOrFatal(t, h.db, `INSERT INTO feature_flag_overrides(id,flag_id,workspace_id,enabled) VALUES('hourly-flag-on','ff_artifact_agent_access_modes',?,1)`, wsID)
+	for i := 0; i <= defaultCrewHourlyPageLimit; i++ {
+		agent := `"agent_id":"` + agentID + `",`
+		if i%2 == 1 {
+			agent = ""
+		}
+		body := fmt.Sprintf(`{"workspace_id":%q,"crew_id":%q,%s"name":"Page %d","panels":[{"id":"p1","schema":"status.v1","owner":"crew/eng-pages","producer":"agent/lead-pages","sla_seconds":30,"span":4}]}`, wsID, crewID, agent, i)
+		rr := httptest.NewRecorder()
+		h.InternalSave(rr, hostCall(httptest.NewRequest("POST", "/api/v1/internal/pages/save", bytes.NewBufferString(body))))
+		if rr.Code != http.StatusCreated {
+			t.Fatalf("page %d: %d %s", i, rr.Code, rr.Body)
+		}
 	}
 }

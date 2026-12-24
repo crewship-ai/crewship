@@ -574,10 +574,10 @@ func (h *InternalHandler) UpdateRun(w http.ResponseWriter, r *http.Request) {
 	// (a user-aborted run has no goal outcome to assess) and whenever
 	// the run_summary aux slot has no buildable provider (SetRunVerdict
 	// wired nil) or the workspace has the feature flag off.
-	// A run bound to attached artifacts feeds no learning (verdict summaries
-	// and consolidation read it later); an unanswerable lookup feeds none either.
-	scoped, scopeErr := artifactScopedRun(r.Context(), h.db, runID)
-	learns := scopeErr == nil && !scoped
+	// A run in a chat that worked with artifacts (artifactLearningBlocked) feeds no learning
+	// (verdict summaries and consolidation read it later); an unanswerable lookup feeds none either.
+	blocked, scopeErr := artifactLearningBlocked(r.Context(), h.db, runID)
+	learns := scopeErr == nil && !blocked
 	if scopeErr != nil {
 		h.logger.Warn("run artifact scope lookup failed; no verdict or consolidation for this run", "run_id", runID, "error", scopeErr)
 	}
@@ -673,13 +673,21 @@ func (h *InternalHandler) UpdateRun(w http.ResponseWriter, r *http.Request) {
 	if body.Status == "FAILED" || body.Status == "CANCELLED" || body.Status == "TIMEOUT" {
 		eventType = "run.failed"
 	}
-	broadcastWorkspaceEvent(h.hub, workspaceID, eventType,
-		map[string]string{
-			"run_id":     runID,
-			"agent_id":   agentID,
-			"agent_name": agentName.String,
-			"status":     body.Status,
-		})
+	runEvent := map[string]string{
+		"run_id":     runID,
+		"agent_id":   agentID,
+		"agent_name": agentName.String,
+		"status":     body.Status,
+	}
+	var runMeta struct {
+		DocumentTask bool `json:"native_runtime_stopped"`
+	}
+	if json.Unmarshal(body.Metadata, &runMeta) == nil && runMeta.DocumentTask {
+		// Its reason is in the document, for the person who asked; Activity
+		// has none.
+		runEvent["document_task"] = "true"
+	}
+	broadcastWorkspaceEvent(h.hub, workspaceID, eventType, runEvent)
 	broadcastWorkspaceEvent(h.hub, workspaceID, "agent.status",
 		map[string]string{
 			"agent_id":   agentID,

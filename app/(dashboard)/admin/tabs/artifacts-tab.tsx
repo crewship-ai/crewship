@@ -198,7 +198,7 @@ export function ArtifactsTab() {
         onOpenChange={(open) => { if (!open) setConfirm(null) }}
         title={`Turn off ${confirm?.label ?? ""}?`}
         description={confirm?.id === "agents"
-          ? "Agents will lose access to the Word and Sheet tools. People can still use the applications that are on."
+          ? "Agents lose the Word and Sheet tools in every workspace, and these documents can no longer be attached for them in chat. This does not stop agent work a person explicitly approved for one document. A workspace that turned agent access on itself still lets its agents read what they were given. People can still use the applications that are on."
           : "People will no longer be able to start creating or editing these documents."}
         consequences={[{ tone: "kept", text: "Existing documents will remain readable." }]}
         confirmLabel={`Turn off ${confirm?.label ?? ""}`}

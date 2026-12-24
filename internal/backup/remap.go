@@ -635,6 +635,7 @@ func RemapIDs(ctx context.Context, db *sql.DB, dump *DBDump) error {
 	if err := remapApprovalSources(dump, idMap); err != nil {
 		return err
 	}
+	dropForkedVouching(dump)
 	remapDocumentCreationRuns(dump)
 	remapChatEntityHistory(dump, idMap)
 	remapChatAttachmentKeys(dump, idMap)

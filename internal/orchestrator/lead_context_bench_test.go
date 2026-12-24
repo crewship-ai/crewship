@@ -1,6 +1,10 @@
 package orchestrator
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/crewship-ai/crewship/internal/untrusted"
+)
 
 // BenchmarkBuildLeadContext measures the cost of building the LEAD system-
 // prompt block. Called on every LEAD agent run — the dynamic part is the
@@ -15,6 +19,6 @@ func BenchmarkBuildLeadContext(b *testing.B) {
 	b.ReportAllocs()
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		_ = BuildLeadContext(members, nil)
+		_ = BuildLeadContext(members, nil, untrusted.New())
 	}
 }

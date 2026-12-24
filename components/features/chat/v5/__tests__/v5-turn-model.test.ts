@@ -110,4 +110,12 @@ describe("v5 turn model", () => {
   it("copies only the reply text", () => {
     expect(replyText(turn([part({ id: "a", type: "text", content: "One " }), ...read("b", "x.md"), part({ id: "c", type: "text", content: "two" })]))).toBe("One\n\ntwo")
   })
+
+  it("copies text that arrived in pieces as it was written, with no break", () => {
+    const text = (id: string, content: string) => part({ id, type: "text", content })
+    expect(replyText(turn([text("a", "hello "), text("b", "world")]))).toBe("hello world")
+    expect(replyText(turn([text("a", "hello "), part({ id: "s", type: "status", content: "Working" }), text("b", "world")]))).toBe("hello world")
+    expect(replyText(turn([text("a", "hello "), part({ id: "g", type: "activity", content: "Read", parent_tool_call_id: "agent" }), text("b", "world")]))).toBe("hello world")
+    expect(replyText(turn([text("a", "One.\n"), part({ id: "t", type: "thinking", content: "" }), text("b", "\nTwo"), text("c", " more")]))).toBe("One.\n\nTwo more")
+  })
 })

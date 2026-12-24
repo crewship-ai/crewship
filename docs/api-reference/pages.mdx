@@ -615,6 +615,12 @@ ADMIN/OWNER.
 only the page's owner (the owning user, or a member of the owning crew) may. A
 client hides that choice when it is `false`.
 
+`creator_agent` (`agent_id`, `chat_id`, `edits_on`) is present only for the owner
+of a Craft document that an agent made in their private chat. While `edits_on` is
+`true`, that agent may change the document in that chat without any grant, so
+removing its grant does not stop it. `PUT /api/v1/pages/{slug}/craft/agent-access`
+with that `chat_id` and `allowed: false` does.
+
 `live` is not stored. A grant is only as wide as the human who issued it: if
 that human loses access to the crew the grant names, the grant reports `live:
 false` with an `inert_reason` saying so, and stops working at the same moment.

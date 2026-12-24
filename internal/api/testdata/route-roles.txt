@@ -248,6 +248,7 @@ POST /api/v1/agents/{agentId}/release roleCreate
 POST /api/v1/agents/{agentId}/restricted-cli-chats roleSelf
 POST /api/v1/agents/{agentId}/skills roleCreate
 POST /api/v1/agents/{agentId}/stop roleCreate
+POST /api/v1/agents/{agentId}/webhook-secret/confirm roleInline
 POST /api/v1/agents/{agentId}/webhook-secret/rotate roleInline
 POST /api/v1/approvals/reset-auto-tuning roleManage
 POST /api/v1/approvals/{id}/cancel roleManage

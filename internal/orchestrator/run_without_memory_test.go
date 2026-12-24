@@ -4,6 +4,8 @@ import (
 	"context"
 	"strings"
 	"testing"
+
+	"github.com/crewship-ai/crewship/internal/memory"
 )
 
 func TestWithoutMemoryWithholdsMemory(t *testing.T) {
@@ -29,5 +31,40 @@ func TestWithoutMemoryWithholdsMemory(t *testing.T) {
 	}
 	if memoryWithheld(AgentRunRequest{}.memoryContext(context.Background())) {
 		t.Fatal("an ordinary run is withheld")
+	}
+}
+
+// A run without a person that may reach artifacts gets nothing somebody wrote
+// to the agent's or the crew's memory; the same run without that access does.
+func TestAnArtifactRunReadsNoMemory(t *testing.T) {
+	const slug = "agent-1"
+	mc := mockContainerForMemory(map[string]string{
+		"/crew/agents/" + slug + "/.memory/AGENT.md": "agent-note-canary\n",
+		memory.ContainerCrewMemoryRoot + "/CREW.md":  "crew-note-canary\n",
+		"/crew/agents/" + slug + "/.memory/pins.md":  "pin-canary\n",
+	})
+	o := New(mc, newMemState(), covQuietLogger())
+	recaller := &privacyRecaller{}
+	o.SetEpisodicRecall(recaller)
+	base := covRunReq()
+	base.ContainerID, base.AgentSlug, base.CrewID, base.CrewSlug, base.MemoryEnabled = "c1", slug, "crew1", "alpha", true
+	for capability, want := range map[string]bool{"": true, "urcv1.x": false} {
+		recaller.calls = 0
+		req := base.WithArtifactRun(capability)
+		if req.ArtifactRunCapability != capability {
+			t.Fatal("the capability was not handed over")
+		}
+		if err := o.assembleSystemPrompt(t.Context(), &req); err != nil {
+			t.Fatal(err)
+		}
+		prompt := req.SystemPrompt + req.UserMessage
+		for _, canary := range []string{"agent-note-canary", "crew-note-canary", "pin-canary"} {
+			if strings.Contains(prompt, canary) != want {
+				t.Fatalf("capability %q: %s in the prompt, want %v", capability, canary, want)
+			}
+		}
+		if (recaller.calls != 0) != want {
+			t.Fatalf("capability %q: recalled %d times", capability, recaller.calls)
+		}
 	}
 }

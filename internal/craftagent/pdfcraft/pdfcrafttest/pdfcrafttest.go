@@ -8,13 +8,17 @@ package pdfcrafttest
 
 import (
 	"bytes"
+	"compress/zlib"
 	"context"
 	"embed"
 	"encoding/json"
+	"fmt"
+	"io"
 	"os"
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf16"
 
 	"github.com/crewship-ai/crewship/internal/craftagent"
 	"github.com/crewship-ai/crewship/internal/craftagent/craftagenttest"
@@ -72,7 +76,12 @@ func (s scenarioService) Call(ctx context.Context, a craftagent.Adapter, b craft
 
 func setup(t *testing.T, e *scenarios, first string) (scenarioService, *craftagenttest.Store, *craftagenttest.Notifier, *pdfcraft.Adapter) {
 	t.Helper()
-	svc, st, _, no, _ := craftagenttest.Service("pdfcraft", Fixture(t, first))
+	return setupBytes(t, e, Fixture(t, first))
+}
+
+func setupBytes(t *testing.T, e *scenarios, first []byte) (scenarioService, *craftagenttest.Store, *craftagenttest.Notifier, *pdfcraft.Adapter) {
+	t.Helper()
+	svc, st, _, no, _ := craftagenttest.Service("pdfcraft", first)
 	svc.Confirmations = &craftagenttest.Confirmations{}
 	a := Adapter(e.engine, st)
 	a.Timeout = 3 * time.Minute
@@ -91,7 +100,11 @@ func RunEngineScenarios(t *testing.T, engine craftengine.Engine) {
 	t.Run("KeepsASignature", func(t *testing.T) { keepsASignature(t, e) })
 	t.Run("DeletesAPageOnceConfirmed", func(t *testing.T) { deletesAPageOnceConfirmed(t, e) })
 	t.Run("RedactsOnceConfirmed", func(t *testing.T) { redactsOnceConfirmed(t, e) })
+	t.Run("RemovedTextLeavesTheFile", func(t *testing.T) { removedTextLeavesTheFile(t, e) })
+	t.Run("ReplacedAddedTextLeavesTheFile", func(t *testing.T) { replacedAddedTextLeavesTheFile(t, e) })
+	t.Run("AnEarlierCopyOfAddedTextLeavesTheFile", func(t *testing.T) { anEarlierCopyOfAddedTextLeavesTheFile(t, e) })
 	t.Run("RefusesAConfirmedEditThatBreaksASignature", func(t *testing.T) { refusesAConfirmedEditThatBreaksASignature(t, e) })
+	t.Run("ASignedFormTakesValuesAndNotes", func(t *testing.T) { aSignedFormTakesValuesAndNotes(t, e) })
 	for _, tool := range craftagent.MustPolicy(pdfcraft.App).Tools {
 		if tool.Blocked == "" && !e.passed[tool.Name] {
 			t.Errorf("no successful read or save for %s", tool.Name)
@@ -146,11 +159,269 @@ func redactsOnceConfirmed(t *testing.T, e *scenarios) {
 	}
 }
 
+// holds looks for text in the bytes of a PDF and in each of its streams once
+// decompressed, reachable or not: what anyone who gets the file could find.
+func holds(t *testing.T, pdf []byte, text string) bool {
+	t.Helper()
+	if bytes.Contains(pdf, []byte(text)) {
+		return true
+	}
+	for rest := pdf; ; {
+		i := bytes.Index(rest, []byte("stream"))
+		if i < 0 {
+			return false
+		}
+		rest = rest[i+len("stream"):]
+		z, err := zlib.NewReader(bytes.NewReader(bytes.TrimLeft(rest, "\r\n")))
+		if err != nil {
+			continue // not compressed, so already searched
+		}
+		data, _ := io.ReadAll(io.LimitReader(z, 64<<20))
+		if bytes.Contains(data, []byte(text)) {
+			return true
+		}
+	}
+}
+
+// What a change removes or replaces is in no byte of the new version, so a
+// download, a preview and a shared version cannot give it away. The earlier
+// version in the history keeps it.
+func removedTextLeavesTheFile(t *testing.T, e *scenarios) {
+	type change struct {
+		tool, params string
+		ask          bool
+	}
+	for name, c := range map[string]struct {
+		fixture, gone, stays string
+		changes              []change
+	}{
+		"replaced text":   {"invoice.pdf", "14 dni", "30 dni", []change{{"text_replace", `{"find":"14 dni","replace":"30 dni"}`, true}}},
+		"redacted text":   {"invoice.pdf", "48 400", "14 dni", []change{{"redact_mark", `{"find":"48 400 Kc"}`, false}, {"redact_apply", `{}`, true}}},
+		"changed field":   {"form.pdf", "Alfa Novak", "Beta Novak", []change{{"form_fill", `{"values":{"name":"Alfa Novak"}}`, false}, {"form_fill", `{"values":{"name":"Beta Novak"}}`, false}}},
+		"deleted comment": {"invoice.pdf", "Alfa note", "14 dni", []change{{"comment_add", `{"page":1,"type":"note","at":[60,165],"contents":"Alfa note"}`, false}, {"comment_delete", `{"page":1,"index":0}`, true}}},
+		"changed comment": {"invoice.pdf", "Alfa note", "Beta note", []change{{"comment_add", `{"page":1,"type":"note","at":[60,165],"contents":"Alfa note"}`, false}, {"comment_edit", `{"page":1,"index":0,"contents":"Beta note"}`, true}}},
+		"changed title":   {"invoice.pdf", "Alfa title", "Beta title", []change{{"doc_set_info", `{"key":"Title","value":"Alfa title"}`, true}, {"doc_set_info", `{"key":"Title","value":"Beta title"}`, true}}},
+		// An addition is appended to a file that no longer has the text.
+		"then a rotation": {"invoice.pdf", "14 dni", "30 dni", []change{{"text_replace", `{"find":"14 dni","replace":"30 dni"}`, true}, {"page_rotate", `{"pages":[1],"degrees":90}`, false}}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			svc, st, _, a := setup(t, e, c.fixture)
+			for i, x := range c.changes {
+				n := int64(i + 1)
+				call := craftagent.Call{Tool: x.tool, Params: json.RawMessage(x.params), BaseVersion: n, RequestID: fmt.Sprintf("gone-%d", i)}
+				var out craftagent.Outcome
+				if x.ask {
+					out = confirmed(t, svc, a, Binding(true, n), call)
+				} else {
+					out = svc.Call(t.Context(), a, Binding(true, n), call)
+				}
+				if out.Status != craftagent.StatusSaved {
+					t.Fatalf("%s: %+v %s", x.tool, out, refusalDetail(out))
+				}
+			}
+			held := false
+			for _, earlier := range st.Versions[:len(st.Versions)-1] {
+				held = held || holds(t, earlier, c.gone)
+			}
+			if !held {
+				t.Fatalf("no earlier version holds %q in a form this test can find", c.gone)
+			}
+			last := st.Versions[len(st.Versions)-1]
+			if holds(t, last, c.gone) {
+				t.Errorf("the saved file still holds %q", c.gone)
+			}
+			if !holds(t, last, c.stays) {
+				t.Errorf("the saved file lost %q", c.stays)
+			}
+		})
+	}
+}
+
+// textForms are the ways a PDF writes text: one byte a letter, or UTF-16, raw
+// or in hexadecimal.
+func textForms(text string) []string {
+	var wide strings.Builder
+	for _, u := range utf16.Encode([]rune(text)) {
+		wide.WriteByte(byte(u >> 8))
+		wide.WriteByte(byte(u))
+	}
+	return []string{text, wide.String(), fmt.Sprintf("%X", text), fmt.Sprintf("%X", wide.String())}
+}
+
+func holdsAnyForm(t *testing.T, pdf []byte, text string) bool {
+	t.Helper()
+	for _, form := range textForms(text) {
+		if holds(t, pdf, form) {
+			return true
+		}
+	}
+	return false
+}
+
+type confirmedStep struct {
+	tool, params string
+	ask          bool
+}
+
+// runSteps saves one version for each step.
+func runSteps(t *testing.T, svc scenarioService, a *pdfcraft.Adapter, steps []confirmedStep) {
+	t.Helper()
+	for i, x := range steps {
+		n := int64(i + 1)
+		call := craftagent.Call{Tool: x.tool, Params: json.RawMessage(x.params), BaseVersion: n, RequestID: fmt.Sprintf("step-%d", i)}
+		var out craftagent.Outcome
+		if x.ask {
+			out = confirmed(t, svc, a, Binding(true, n), call)
+		} else {
+			out = svc.Call(t.Context(), a, Binding(true, n), call)
+		}
+		if out.Status != craftagent.StatusSaved {
+			t.Fatalf("%s: %+v %s", x.tool, out, refusalDetail(out))
+		}
+	}
+}
+
+// found opens the saved version and searches its pages for the text.
+func found(t *testing.T, svc scenarioService, a *pdfcraft.Adapter, version int64, text string) int {
+	t.Helper()
+	query, _ := json.Marshal(map[string]string{"query": text})
+	out := svc.Call(t.Context(), a, Binding(true, version), craftagent.Call{Tool: "text_find", Params: query})
+	var got struct {
+		Count *int `json:"count"`
+	}
+	if err := json.Unmarshal(out.Result, &got); err != nil || got.Count == nil {
+		t.Fatalf("search: %v %s %s", err, out.Result, refusalDetail(out))
+	}
+	return *got.Count
+}
+
+// PdfCraft records the text it adds to a page beside what the page draws, to
+// keep it editable. Changing the text as page text changes the record too.
+func replacedAddedTextLeavesTheFile(t *testing.T, e *scenarios) {
+	add := func(text string) confirmedStep {
+		return confirmedStep{"page_add_text", `{"page":1,"text":"` + text + `","at":[70,60]}`, true}
+	}
+	replace := func(find, with string) confirmedStep {
+		return confirmedStep{"text_replace", `{"find":"` + find + `","replace":"` + with + `"}`, true}
+	}
+	for name, c := range map[string]struct {
+		gone, stays string
+		steps       []confirmedStep
+	}{
+		"replaced":              {"ALFA-1", "BETA-2", []confirmedStep{add("ALFA-1 is ready."), replace("ALFA-1 is ready.", "BETA-2 is ready.")}},
+		"part replaced":         {"ALFA-1", "BETA-2", []confirmedStep{add("ALFA-1 is ready."), replace("ALFA-1", "BETA-2")}},
+		"rewritten":             {"ALFA-1", "BETA-2", []confirmedStep{add("ALFA-1 is ready."), {"text_edit", "", true}}},
+		"redacted":              {"ALFA-1", "14 dni", []confirmedStep{add("ALFA-1 is ready."), {"redact_mark", `{"find":"ALFA-1 is ready."}`, false}, {"redact_apply", `{}`, true}}},
+		"deleted":               {"ALFA-1", "14 dni", []confirmedStep{add("ALFA-1 is ready."), replace("ALFA-1 is ready.", "")}},
+		"outside WinAnsi":       {"řeka ALFA", "BETA-2", []confirmedStep{add("řeka ALFA"), {"text_edit", "", true}}},
+		"beside an added text":  {"ALFA-1", "GAMA-3", []confirmedStep{add("ALFA-1 is ready."), {"page_add_text", `{"page":1,"text":"GAMA-3 is new","at":[70,90]}`, true}, replace("ALFA-1", "BETA-2")}},
+		"and then a rotation":   {"ALFA-1", "BETA-2", []confirmedStep{add("ALFA-1 is ready."), replace("ALFA-1", "BETA-2"), {"page_rotate", `{"pages":[1],"degrees":90}`, false}}},
+		"changed text box note": {"ALFA-1", "BETA-2", []confirmedStep{{"comment_add", `{"page":1,"type":"textbox","rect":[60,60,260,100],"contents":"ALFA-1 is ready."}`, false}, {"comment_edit", `{"page":1,"index":0,"contents":"BETA-2 is ready."}`, true}}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			svc, st, _, a := setup(t, e, "invoice.pdf")
+			if c.steps[1].tool == "text_edit" {
+				c.steps[1].params = rewriteAddedText(t, e, c.steps[0])
+			}
+			runSteps(t, svc, a, c.steps)
+			if !holdsAnyForm(t, st.Versions[1], c.gone) {
+				t.Fatalf("the first version does not hold %q in a form this test can find", c.gone)
+			}
+			last := st.Versions[len(st.Versions)-1]
+			if holdsAnyForm(t, last, c.gone) {
+				t.Errorf("the saved file still holds %q", c.gone)
+			}
+			if !holdsAnyForm(t, last, c.stays) {
+				t.Errorf("the saved file lost %q", c.stays)
+			}
+			if n := found(t, svc, a, int64(len(st.Versions)), c.gone); n != 0 {
+				t.Errorf("a search of the reopened file finds %q %d times", c.gone, n)
+			}
+		})
+	}
+}
+
+// rewriteAddedText finds the paragraph the step adds, in a file of its own.
+func rewriteAddedText(t *testing.T, e *scenarios, add confirmedStep) string {
+	t.Helper()
+	svc, _, _, a := setup(t, e, "invoice.pdf")
+	runSteps(t, svc, a, []confirmedStep{add})
+	out := svc.Call(t.Context(), a, Binding(true, 2), craftagent.Call{Tool: "text_paragraphs", Params: json.RawMessage(`{"page":1}`)})
+	var got struct {
+		Paragraphs []struct {
+			Text string `json:"text"`
+		} `json:"paragraphs"`
+	}
+	if err := json.Unmarshal(out.Result, &got); err != nil {
+		t.Fatalf("paragraphs: %v %s", err, out.Result)
+	}
+	for i, p := range got.Paragraphs {
+		if strings.Contains(p.Text, "ALFA") {
+			return fmt.Sprintf(`{"page":1,"paragraph":%d,"text":"BETA-2 is ready."}`, i+1)
+		}
+	}
+	t.Fatalf("no paragraph with the added text: %s", out.Result)
+	return ""
+}
+
+// A file saved before may record an earlier text. The next change that writes
+// the file anew takes the record out and keeps those that are right.
+func anEarlierCopyOfAddedTextLeavesTheFile(t *testing.T, e *scenarios) {
+	svc, st, _, a := setup(t, e, "invoice.pdf")
+	runSteps(t, svc, a, []confirmedStep{
+		{"page_add_text", `{"page":1,"text":"BETA-2 is ready.","at":[70,60]}`, true},
+		{"page_add_text", `{"page":1,"text":"GAMA-3 is new","at":[70,90]}`, true},
+	})
+	record := []byte("/Text (BETA-2 is ready.)")
+	saved := st.Versions[2]
+	if bytes.Count(saved, record) != 1 {
+		t.Fatalf("the saved file has %d records of the text", bytes.Count(saved, record))
+	}
+	earlier := bytes.Replace(saved, record, []byte("/Text (ALFA-1 is ready.)"), 1)
+	svc, st, _, a = setupBytes(t, e, earlier)
+	runSteps(t, svc, a, []confirmedStep{{"doc_set_info", `{"key":"Title","value":"Offer"}`, true}})
+	last := st.Versions[1]
+	if holdsAnyForm(t, last, "ALFA-1") {
+		t.Error("the saved file still holds the earlier text")
+	}
+	if !holdsAnyForm(t, last, "BETA-2") || !bytes.Contains(last, []byte("/Text (GAMA-3 is new)")) {
+		t.Error("the saved file lost what the page shows or a record that is right")
+	}
+	if gone, stays := found(t, svc, a, 2, "ALFA-1"), found(t, svc, a, 2, "BETA-2"); gone != 0 || stays != 1 {
+		t.Errorf("a search of the reopened file finds the earlier text %d times and the present one %d times", gone, stays)
+	}
+}
+
 func refusesAConfirmedEditThatBreaksASignature(t *testing.T, e *scenarios) {
 	svc, st, _, a := setup(t, e, "signed.pdf")
 	out := confirmed(t, svc, a, Binding(true, 1), craftagent.Call{Tool: "text_replace", Params: json.RawMessage(`{"find":"14 dni","replace":"30 dni"}`), BaseVersion: 1, RequestID: "t-1"})
-	if out.Refusal == nil || out.Refusal.Reason != craftagent.ReasonLostFidelity || len(st.Versions) != 1 {
-		t.Fatalf("a confirmed edit broke the signature: %+v %+v", out, out.Refusal)
+	// The engine refuses it itself, or the broken signature does.
+	refused := out.Refusal != nil && (out.Refusal.Reason == craftagent.ReasonLostFidelity ||
+		out.Refusal.Reason == craftagent.ReasonInvalid && strings.Contains(refusalDetail(out), "signed document"))
+	if !refused || len(st.Versions) != 1 {
+		t.Fatalf("a confirmed edit broke the signature: %+v %+v %s", out, out.Refusal, refusalDetail(out))
+	}
+}
+
+// Filling in a field and adding a note leave the signed bytes and the
+// signature as they were.
+func aSignedFormTakesValuesAndNotes(t *testing.T, e *scenarios) {
+	svc, st, _, a := setup(t, e, "signed-form.pdf")
+	base := Fixture(t, "signed-form.pdf")
+	for i, c := range []craftagent.Call{
+		{Tool: "form_fill", Params: json.RawMessage(`{"values":{"name":"Alfa Novak"}}`)},
+		{Tool: "comment_add", Params: json.RawMessage(`{"page":1,"type":"note","at":[60,165],"contents":"Alfa note"}`)},
+	} {
+		n := int64(i + 1)
+		c.BaseVersion, c.RequestID = n, fmt.Sprintf("sf-%d", i)
+		out := svc.Call(t.Context(), a, Binding(true, n), c)
+		if out.Status != craftagent.StatusSaved || !bytes.HasPrefix(st.Versions[n], base) {
+			t.Fatalf("%s on a signed form: %+v %s", c.Tool, out, refusalDetail(out))
+		}
+		sigs := svc.Call(t.Context(), a, Binding(true, n+1), craftagent.Call{Tool: "sign_list"})
+		if !strings.Contains(string(sigs.Result), `"modification":"allowed"`) || strings.Contains(string(sigs.Result), `"status":"invalid"`) {
+			t.Fatalf("signature after %s: %s", c.Tool, sigs.Result)
+		}
 	}
 }
 

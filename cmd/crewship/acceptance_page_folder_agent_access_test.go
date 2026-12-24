@@ -75,6 +75,9 @@ func TestAcceptance_PageFolderAgentAccess(t *testing.T) {
 	if got, _ := level(); got != "none" {
 		t.Fatalf("default level %q", got)
 	}
+	if _, err := db.Exec(`UPDATE feature_flags SET enabled=0 WHERE key='artifact_agent_access_modes'`); err != nil {
+		t.Fatal(err)
+	}
 	if out, err := run("page", "folder", "agent-access", "ops-board", "--level", "read"); err == nil || !strings.Contains(out, "artifact_agent_access_modes") {
 		t.Fatalf("flag off accepted read: %v %s", err, out)
 	}

@@ -346,13 +346,15 @@ describe('back after a lost network with nothing unsaved',()=>{
   expect(options.at(-1)?.scope.baseVersion).toBe('2')
   expect(saves()).toBe(0)
  })
+ // The lease is back before its editor has opened: editing is back once that editor takes input.
+ const unlocked=()=>(m.port.mock.results.at(-1)!.value as {setReadOnly:Mock}).setReadOnly.mock.calls.at(-1)?.[0]===false&&Boolean(screen.queryByRole('button',{name:/^(Stop editing|Done)$/}))
  it('takes the editing back by itself, without a save',async()=>{
   await edit()
   await offlineClean()
   leaseNow=vacant
   await comeBack()
   leaseNow=mineLease
-  await settle(()=>server.count('action')>1&&Boolean(screen.queryByRole('button',{name:/^(Stop editing|Done)$/})),600)
+  await settle(()=>server.count('action')>1&&unlocked(),600)
   expect(server.count('action')).toBe(2)
   expect(screen.getByRole('button',{name:/^(Stop editing|Done)$/})).toBeInTheDocument()
   expect((m.port.mock.results.at(-1)!.value as {setReadOnly:Mock}).setReadOnly.mock.calls.at(-1)?.[0]).toBe(false)
@@ -376,7 +378,7 @@ describe('back after a lost network with nothing unsaved',()=>{
   expect(barText()).not.toContain('View only')
   expect(screen.queryByText(/Your earlier session ends in a moment/)).toBeNull()
   expect(screen.queryByRole('button',{name:/^(Take over editing|Edit)$/})??{disabled:true}).toHaveProperty('disabled',true)
-  await settle(()=>Boolean(screen.queryByRole('button',{name:/^(Stop editing|Done)$/})),1_200)
+  await settle(()=>unlocked(),1_200)
   expect(screen.getByRole('button',{name:/^(Stop editing|Done)$/})).toBeInTheDocument()
   expect(refused,'nothing is asked before the earlier session lapsed').toBe(0)
   expect(server.count('action')-actions).toBe(1)

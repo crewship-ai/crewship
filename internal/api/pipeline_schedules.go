@@ -626,14 +626,14 @@ func (h *PipelineHandler) applyEffectiveVersions(ctx context.Context, rows []sch
 
 // Seams for the per-request read counts (tests only).
 var (
-	scheduleArtifactFlag = featureflags.IsEnabledWith
+	scheduleArtifactFlag = featureflags.IsChosenOnWith
 	newScheduleAccess    = func(q pipeline.RowQuerier, workspaceID string) *pipeline.ScheduleAccess {
 		return pipeline.NewScheduleAccess(q, workspaceID)
 	}
 )
 
-// scheduleAccess is the check for one response's schedules, nil with the
-// flag off (or unreadable): then no artifact state is shown.
+// scheduleAccess is the check for one response's schedules, nil unless the
+// workspace turned the flag on itself (or it is unreadable): then no artifact state is shown.
 func (h *PipelineHandler) scheduleAccess(ctx context.Context, workspaceID string) *pipeline.ScheduleAccess {
 	if on, err := scheduleArtifactFlag(ctx, h.db, workspaceID, artifactrun.FlagKey); err != nil || !on {
 		return nil
@@ -667,7 +667,7 @@ func (h *PipelineHandler) withArtifactAccess(r *http.Request, access *pipeline.S
 		return row
 	}
 	ctx := r.Context()
-	reason, err := access.Stopped(ctx, pipeline.CreatorOf(s), routineAuthorAgentID)
+	reason, err := access.Stopped(ctx, pipeline.CreatorOf(h.db, s), routineAuthorAgentID)
 	if err != nil {
 		h.logger.Warn("schedule artifact access state", "schedule", s.ID, "error", err)
 		return row

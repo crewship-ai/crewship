@@ -8,12 +8,14 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/crewship-ai/crewship/internal/artifacts"
+	"github.com/crewship-ai/crewship/internal/craftapps"
 	"github.com/crewship-ai/crewship/internal/craftengine"
 	"github.com/crewship-ai/crewship/internal/mooring"
 )
@@ -158,16 +160,63 @@ func (d *craftNativeDocumentsHTTP) activate(p CraftNativeDocumentProfile) error 
 		return err
 	}
 	d.mu.Lock()
-	defer d.mu.Unlock()
 	if _, running := d.applications[p.Application]; running {
+		d.mu.Unlock()
 		return errCraftAppRunning
 	}
 	d.applications[p.Application] = applications[p.Application]
 	d.profiles[p.Application] = profiles[p.Application]
+	d.mu.Unlock()
 	// Prepare the new version's engine now, in the background, so the first
 	// document does not wait for its compile.
 	craftengine.Warm(profiles[p.Application].Engine)
+	if p.Application == craftapps.Sheet {
+		d.human.agents.preloadGridCraftTools()
+	}
 	return nil
+}
+
+// engineOrder is the order engines are prepared in after a start: people open
+// Word and Sheet first. The earlier Word versions, which existing documents
+// may need, follow those two.
+var engineOrder = []string{craftapps.Word, craftapps.Sheet, "", craftapps.Deck, craftapps.PDF, craftapps.Fig, craftapps.CAD}
+
+// startupEngines returns the engines of every profile in the order to prepare.
+func (d *craftNativeDocumentsHTTP) startupEngines() []craftengine.Engine {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	var list []craftengine.Engine
+	for _, app := range engineOrder {
+		if app != "" {
+			if p, ok := d.profiles[app]; ok {
+				list = append(list, p.Engine)
+			}
+			continue
+		}
+		var earlier []craftengine.Engine
+		for _, retained := range d.retainedWord {
+			if engine := retained.profile.Engine; engine != nil {
+				earlier = append(earlier, engine)
+			}
+		}
+		slices.SortFunc(earlier, func(a, b craftengine.Engine) int { return strings.Compare(a.SHA256(), b.SHA256()) })
+		list = append(list, earlier...)
+	}
+	for app, p := range d.profiles {
+		if !slices.Contains(engineOrder, app) {
+			list = append(list, p.Engine)
+		}
+	}
+	return list
+}
+
+// warmEngines prepares every engine in the background, one at a time.
+// Readiness does not wait: a request that needs an engine sooner moves it
+// ahead, and waits briefly for it or is told it is being prepared.
+func (d *craftNativeDocumentsHTTP) warmEngines() {
+	for _, engine := range d.startupEngines() {
+		craftengine.Warm(engine)
+	}
 }
 
 // forgetEngines releases the background-preparation state of every engine this
@@ -184,6 +233,31 @@ func (d *craftNativeDocumentsHTTP) forgetEngines() {
 	for _, retained := range d.retainedWord {
 		craftengine.Forget(retained.profile.Engine)
 	}
+}
+
+// closeEngines removes the module files this router's engines and imports keep
+// for their workers, once the work that reads them has ended.
+func (d *craftNativeDocumentsHTTP) closeEngines(ctx context.Context) error {
+	if d == nil {
+		return nil
+	}
+	d.mu.RLock()
+	engines, imports := []craftengine.Engine{}, d.imports
+	for _, p := range d.profiles {
+		engines = append(engines, p.Engine)
+	}
+	for _, retained := range d.retainedWord {
+		engines = append(engines, retained.profile.Engine)
+	}
+	d.mu.RUnlock()
+	var err error
+	if imports != nil {
+		err = imports.close(ctx)
+	}
+	for _, e := range engines {
+		err = errors.Join(err, craftengine.Release(ctx, e))
+	}
+	return err
 }
 
 // craftEnginePreparingMessage is the answer a person reads while an engine is

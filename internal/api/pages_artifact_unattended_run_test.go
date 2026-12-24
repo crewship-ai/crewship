@@ -14,7 +14,9 @@ import (
 	"github.com/crewship-ai/crewship/internal/artifactrun"
 	"github.com/crewship-ai/crewship/internal/auth/internaltoken"
 	"github.com/crewship-ai/crewship/internal/journal"
+	"github.com/crewship-ai/crewship/internal/pipeline"
 	"github.com/crewship-ai/crewship/internal/runauthority"
+	"github.com/crewship-ai/crewship/internal/tsformat"
 )
 
 // #5317 step 5 (#5339): a run without a human (routine, webhook, scheduled)
@@ -32,7 +34,48 @@ type unattendedRun struct {
 // does before the agent starts.
 func (g *runScopeRig) unattended(t *testing.T, runID, agentID, trigger string) unattendedRun {
 	t.Helper()
-	return g.unattendedFrom(t, runID, agentID, trigger, "test-source")
+	source := "test-source"
+	if trigger == artifactrun.TriggerScheduled {
+		g.savesSchedule(t, agentID, g.f.a.HumanUserID)
+		source = artifactrun.SourceAgentSchedule
+	}
+	if trigger == artifactrun.TriggerWebhook {
+		g.issuesWebhookKey(t, agentID, g.f.a.HumanUserID)
+	}
+	return g.unattendedFrom(t, runID, agentID, trigger, source)
+}
+
+// savesSchedule records person, made a MANAGER, as who last saved the agent's
+// own schedule, a minute ago.
+func (g *runScopeRig) savesSchedule(t *testing.T, agentID, person string) {
+	t.Helper()
+	mustExec(t, g.f.rig.db, `UPDATE workspace_members SET role=CASE role WHEN 'MEMBER' THEN 'MANAGER' ELSE role END WHERE workspace_id=? AND user_id=?`, g.f.a.WorkspaceID, person)
+	mustExec(t, g.f.rig.db, `UPDATE agents SET schedule_set_by_user_id=?,schedule_set_at=?,
+ schedule_set_by_member_id=(SELECT id FROM workspace_members WHERE workspace_id=? AND user_id=?) WHERE id=?`,
+		person, tsformat.Format(time.Now().Add(-time.Minute)), g.f.a.WorkspaceID, person, agentID)
+	g.vouchForSetup(t, agentID)
+}
+
+// vouchForSetup records the agent's setup as it is now as what its schedule
+// was saved and its webhook key issued with.
+func (g *runScopeRig) vouchForSetup(t *testing.T, agentID string) {
+	t.Helper()
+	setup, err := pipeline.AgentSetup(t.Context(), g.f.rig.db, g.f.a.WorkspaceID, agentID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustExec(t, g.f.rig.db, `UPDATE agents SET schedule_set_config_sha256=?,webhook_secret_set_config_sha256=? WHERE id=?`, setup, setup, agentID)
+}
+
+// issuesWebhookKey records person, made a MANAGER, as who issued the agent's
+// webhook secret, a minute ago.
+func (g *runScopeRig) issuesWebhookKey(t *testing.T, agentID, person string) {
+	t.Helper()
+	mustExec(t, g.f.rig.db, `UPDATE workspace_members SET role=CASE role WHEN 'MEMBER' THEN 'MANAGER' ELSE role END WHERE workspace_id=? AND user_id=?`, g.f.a.WorkspaceID, person)
+	mustExec(t, g.f.rig.db, `UPDATE agents SET webhook_secret_set_by_user_id=?,webhook_secret_set_at=?,
+ webhook_secret_set_by_member_id=(SELECT id FROM workspace_members WHERE workspace_id=? AND user_id=?) WHERE id=?`,
+		person, tsformat.Format(time.Now().Add(-time.Minute)), g.f.a.WorkspaceID, person, agentID)
+	g.vouchForSetup(t, agentID)
 }
 
 // routineBy records a routine run that person started.
@@ -295,7 +338,7 @@ func TestUnattendedRun_WritesOnlyWithAnOwnerIssuedWriteGrant(t *testing.T) {
 	g.grant(t, byAdmin, "user", g.f.rig.adminID, "write")
 	g.standing(t, "ua-write-read", g.f.a.AgentID, "read", g.f.a.HumanUserID)
 	byOwner := g.standing(t, "ua-write-owner", g.f.a.AgentID, "write", g.f.a.HumanUserID)
-	u := g.unattended(t, "ua-run-write", g.f.a.AgentID, "WEBHOOK")
+	u := g.unattended(t, "ua-run-write", g.f.a.AgentID, "SCHEDULED")
 	if w := u.tool(g, "artifact_publish", "ua-write-admin", artifactProjectBody(1, "Second")); w.Code == 200 {
 		t.Fatal("a write grant not issued by the owner wrote")
 	}
@@ -599,6 +642,15 @@ func TestUnattendedRun_LostCapabilityIsSaidPlainly(t *testing.T) {
 func TestUnattendedRun_ScheduledReadIsAuditedWithItsSchedule(t *testing.T) {
 	g := newRunScopeRig(t)
 	id := g.standing(t, "ua-sched", g.f.a.AgentID, "read", g.f.rig.adminID)
+	seedPipelineRow(t, g.f.rig.db, g.f.a.WorkspaceID, "pln_x", "sched-x")
+	mustExec(t, g.f.rig.db, `UPDATE workspace_members SET role='MANAGER' WHERE workspace_id=? AND user_id=?`, g.f.a.WorkspaceID, g.f.a.HumanUserID)
+	mustExec(t, g.f.rig.db, `INSERT INTO pipeline_schedules(id,workspace_id,name,target_pipeline_id,cron_expr,creator_kind,creator_user_id,creator_member_id,creator_set_at,creator_setup_sha256)
+ SELECT 'psch_nightly',workspace_id,'nightly','pln_x','0 3 * * *','human',user_id,id,'2026-01-01T00:00:00Z',NULL FROM workspace_members WHERE workspace_id=? AND user_id=?`, g.f.a.WorkspaceID, g.f.a.HumanUserID)
+	setup, err := pipeline.ScheduleSetup(t.Context(), g.f.rig.db, "psch_nightly", "")
+	if err != nil || setup == "" {
+		t.Fatalf("schedule setup %q %v", setup, err)
+	}
+	mustExec(t, g.f.rig.db, `UPDATE pipeline_schedules SET creator_setup_sha256=? WHERE id='psch_nightly'`, setup)
 	u := g.unattendedFrom(t, "ua-run-sched", g.f.a.AgentID, "SCHEDULED", "schedule:psch_nightly/routine:pln_x/step_a")
 	if w := u.tool(g, "artifact_versions", "ua-sched", `{}`); w.Code != 200 {
 		t.Fatalf("scheduled read: %d %s", w.Code, w.Body)
@@ -623,7 +675,7 @@ func TestUnattendedRun_ScheduledReadIsAuditedWithItsSchedule(t *testing.T) {
 }
 
 // A routine a person started reaches what both its agent and that person may:
-// asked on every use, as an ordinary member. A webhook has no such person.
+// asked on every use, as an ordinary member.
 func TestUnattendedRun_ARoutineNeedsItsStartersOwnAccess(t *testing.T) {
 	g := newRunScopeRig(t)
 	owner, other := g.f.a.HumanUserID, g.f.rig.adminID
@@ -675,7 +727,7 @@ func TestUnattendedRun_ARoutineNeedsItsStartersOwnAccess(t *testing.T) {
 	mustExec(t, g.f.rig.db, `DELETE FROM page_grants WHERE page_id=? AND subject_type='user' AND subject_id=?`, id, other)
 	sameRefusal(t, "a starter who lost access", read(), missing)
 	if w := g.unattended(t, "ua-starter-hook", g.f.a.AgentID, "WEBHOOK").tool(g, "artifact_versions", "ua-starter", `{}`); w.Code != 200 {
-		t.Fatalf("a webhook is decided by its agent alone: %d %s", w.Code, w.Body)
+		t.Fatalf("a webhook follows its key's issuer, not the routine's starter: %d %s", w.Code, w.Body)
 	}
 }
 
@@ -704,5 +756,23 @@ func TestUnattendedRun_ARoutineEndsWithItsStartersStanding(t *testing.T) {
 				t.Fatal("still reads")
 			}
 		})
+	}
+}
+
+// A webhook's run reads what its agent was granted and never writes it, even
+// with a write grant the owner issued.
+func TestUnattendedRun_AWebhookNeverWrites(t *testing.T) {
+	g := newRunScopeRig(t)
+	page := g.standing(t, "ua-hook-write", g.f.a.AgentID, "write", g.f.a.HumanUserID)
+	u := g.unattended(t, "ua-run-hook", g.f.a.AgentID, "WEBHOOK")
+	if w := u.tool(g, "artifact_versions", "ua-hook-write", `{}`); w.Code != 200 {
+		t.Fatalf("a webhook run lost its read: %d %s", w.Code, w.Body)
+	}
+	if w := u.tool(g, "artifact_publish", "ua-hook-write", artifactProjectBody(1, "Second")); w.Code != http.StatusForbidden {
+		t.Fatalf("a webhook run's write: %d %s", w.Code, w.Body)
+	}
+	var latest int
+	if err := g.f.rig.db.QueryRow(`SELECT latest_version FROM artifact_version_heads WHERE page_id=?`, page).Scan(&latest); err != nil || latest != 1 {
+		t.Fatalf("a refused write left version %d: %v", latest, err)
 	}
 }

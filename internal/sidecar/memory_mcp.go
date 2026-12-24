@@ -348,6 +348,11 @@ func (s *Server) respondMemoryMCPToolsCall(w http.ResponseWriter, r *http.Reques
 				return
 			}
 		}
+		if refusal := s.localMemoryWriteRefusal(r); refusal != nil {
+			result, _ := json.Marshal(mcpToolError(params.Name, refusal.code, refusal.message, nil))
+			writeJSONResponse(w, http.StatusOK, memoryMCPResponse{JSONRPC: "2.0", ID: req.ID, Result: result})
+			return
+		}
 	}
 
 	// Compatible serial deployments keep the local legacy dispatcher. R6's

@@ -255,3 +255,13 @@ Item subtypes: `agent_message`, `reasoning`, `command_execution` (uses `aggregat
 **`unknown flag: --quiet`** — adapter regression; ensure orchestrator pinned to current schema (see `cli_adapter_versions_test.go`).
 
 **MCP server returns 401** — verify `bearer_token_env_var` references a credential present in the container env. Run `crewship agent mcp <slug> --resolved` to dump the effective merged MCP config (crew + agent, including each server's bound credential name) and confirm the expected credential is wired.
+
+## The ChatGPT account's own apps
+
+Crewship starts Codex with `features.apps`, `features.remote_plugin` and
+`features.plugins` turned off. An agent signed in with a ChatGPT subscription therefore does not use the
+apps, connectors or shared plugins of that account: a presentation or document
+asked for in a chat is made in Crewship, where people in the crew can open and
+share it. MCP servers you add to the agent or crew in Crewship still work. The CLI
+also no longer downloads its plugin catalog when it starts, so a restricted crew
+does not have to allow `github.com` or `files.openai.com` for it.

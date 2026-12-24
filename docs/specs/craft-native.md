@@ -153,7 +153,7 @@ mutation is disabled or unavailable. A generic denial does not prove read loss.
 
 | Method | Path | Request | Response / success status |
 |---|---|---|---|
-| GET | `/api/v1/pages/{slug}/craft/availability` | No Craft admission. | `{enabled: boolean, can_edit: boolean, preview_enabled: boolean, agents_enabled: boolean, applications?: {wordcraft, gridcraft: "open" \| "draining" \| "closed"}, application?: "wordcraft" \| "gridcraft", edit_refusal?: "app_draining" \| "app_disabled"}`, 200. `can_edit` is false while the document's application is not `open`. |
+| GET | `/api/v1/pages/{slug}/craft/availability` | No Craft admission. | `{enabled: boolean, can_edit: boolean, preview_enabled: boolean, agents_enabled: boolean, agents_refusal?: "chat_only", applications?: {wordcraft, gridcraft: "open" \| "draining" \| "closed"}, application?: "wordcraft" \| "gridcraft", edit_refusal?: "app_draining" \| "app_disabled", editor_state?: "preparing" \| "failed" \| "off"}`, 200. `can_edit` is false while the document's application is not `open`. `editor_state` is present while this server has no package that opens this document; it never says why, Admin does. |
 | GET | `/api/v1/pages/{slug}/craft/agent-access?chat_id=` | No Craft admission. | `{allowed: boolean, reason?: "feature_off" \| "agent_policy" \| "not_attached" \| "holder_human" \| "engine_failed" \| "preview_only" \| "edits_off", message?: string, detail?: string, holder?: {kind: "human" \| "agent", mine: boolean}, max_sheets: 1, structural_edits_unavailable?: true, created_by_agent?: true, edits_on?: boolean}`, 200. `created_by_agent` and `edits_on` are given for a document this chat's agent created. Only an allowed Sheet with a verified workbook profile lacking structural edits reports this limitation. Omission makes no promise about agent tools. Human only; an unreadable page is 403 like a missing one. `reason` is what the agent of this chat would be told if the Sheet were attached to the next message; it is advice and grants nothing. |
 | PUT | `/api/v1/pages/{slug}/craft/agent-access` | `{chat_id, allowed: boolean}`; no Craft admission. | `{created_by_agent: true, edits_on: boolean}`, 200. `allowed: true` takes the browser sign-in; a CLI token gets 403 `browser_only`. Only the owner, for a document the agent of that private chat created there; an agent run is refused (403), any other document is 404 `not_created_here`. Every save of a run reads the choice in its own transaction, so off also stops a change already under way. |
 | POST | `/api/v1/pages/{slug}/craft/sessions` | `{}` or `{chat_id}` for a workbook attached to the caller's private chat. | `session_token`, public `session_id`, `application_id`, `page_id`, `realtime_sheet`, `can_write` and a `generation` for a writable chat workbook, 201. |
@@ -840,7 +840,9 @@ than assuming the process has stopped. Mutations are not replayed on failure.
 
 The native editor offers the same start in the browser ("Upravit agentem")
 without any further endpoint. It appears only when `/craft/availability` answers
-a literal true for `agents_enabled` and `can_edit`, and never while the host is
+a literal true for `agents_enabled` and `can_edit` (for a Sheet the answer carries
+`agents_refusal: "chat_only"` instead, and the Agent drawer says how to have an
+agent change it in a chat), and never while the host is
 read-only, retired, blocked on an uncaptured draft or retiring its write. The
 person picks an agent, writes the instruction and ticks "Agent smí upravit celý
 dokument"; nothing is created before that deliberate action and consent is never
@@ -882,7 +884,25 @@ or in-flight later attempt is not Saved. Append `craft_task_id=<work_id>` to the
 normal native editor URL to inspect this task in the editor. That selector is
 not authority and never starts or resumes a run.
 
-The task's original agent calls the fixed sidecar MCP tools `craft_read`,
+When the application has craft agent tools and the workspace flag
+`craft_agent_tools_<app>` is on (every application except Sheet), the task's
+agent gets the same tools as in a chat: `craft_documents`, `craft_tools`,
+`craft_call` and `craft_undo`, on the task's one document. The host runs them
+through the same service, engine, verification and saving path; only the
+authority differs. Every read and write is checked against the task's grant,
+and there is no chat card, so what may not be saved directly becomes a
+proposal: a change on a shared document, a change a chat would ask the person
+to confirm, and a change while a person holds the editor. A later change of the
+same task continues from its own open proposal and replaces it, so one
+proposal holds the whole task. `craft_create` and `copy_as` are refused.
+
+When the agent ends, its closing answer (at most 4,000 bytes) is in `reply` of
+the task status. Only the person who started the task reads it, and it is kept
+only in the server's memory: it is not logged, journaled or stored, and is gone
+after a restart. Without an answer, `failure` says why nothing changed.
+
+A Sheet, and an application without those tools, keeps the calls below.
+The task's original agent then calls the fixed sidecar MCP tools `craft_read`,
 `craft_acquire`, `craft_renew`, `craft_apply` and `craft_release`. They forward the
 actual run credential and crew IPC identity to the fixed private native-task
 RPC endpoint. Requests cannot select a Page, actor,
@@ -996,9 +1016,10 @@ The `internal/craftagent` package serves native tools from every Craft applicati
   chat run binding of `artifact_run_scope`); the agent only names a bound
   document. An application other than GridCraft binds only with a registered
   adapter and its workspace flag `craft_agent_tools_<app>` on (missing = off).
-  Fresh installs and upgrades enable the five seeded tool flags and the
+  Fresh installs and upgrades enable the six seeded tool flags and the
   qualified GridCraft structural flag by default. Existing administrator
-  choices and workspace overrides still apply. A versioned edit request
+  choices and workspace overrides still apply. DeckCraft's flag opens nothing
+  until its package is installed: no release includes it yet. A versioned edit request
   rejected at send time must not silently become a read-only turn.
 - **Creating** (`craft_create`): the run of a person's own message in their
   private chat makes a document they own, private to them, under the rules of an
@@ -1011,10 +1032,15 @@ The `internal/craftagent` package serves native tools from every Craft applicati
   consent version, until the owner turns its edits off (`edits_off_at`); a newer
   version by the person still answers `version_moved`.
 - **Writes**: `base_version` and `request_id` are required. The Service checks
-  the head (`version_moved`), the consent version (`consent_stale`), takes
-  the agent's edit lease (a person's lease refuses `holder_human`), runs the
+  the head (`version_moved`) and the consent version (`consent_stale`), runs the
   adapter on the base bytes, refuses any engine-reported loss or failed host
-  verification (`lost_fidelity`), saves through the NativeStore's compare and
+  verification (`lost_fidelity`; an adapter that is a `Copier`, DeckCraft, may
+  put that result into a new document with `copy_as`, which lists the losses
+  and leaves the original alone; a refused copy needs a new `request_id`, the
+  old one repeats the refusal; the transaction that stores the copy finishes
+  the request, so a repeat never makes a second one), takes the agent's edit lease (a person's lease
+  refuses `holder_human`) for the save alone, checks the head again
+  (`version_moved`), saves through the NativeStore's compare and
   swap, writes a `craft.agent_tool` journal line and returns the editor
   hand-off event (`craft.agent_version`: mode `replay`, `adopt_bytes`,
   `lease_handoff` or `reload`). GridCraft keeps its hardened chat-run save

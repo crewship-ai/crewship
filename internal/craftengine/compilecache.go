@@ -196,7 +196,7 @@ func (c *CompileCache) fill(key, moduleSHA, modulePath string) (string, string, 
 		_ = os.RemoveAll(dir)
 		return "", "", ""
 	}
-	raw, err := readBounded(found[0], MaxCompileCacheEntry)
+	hash, err := copyEntry(io.Discard, found[0])
 	if err != nil {
 		_ = os.RemoveAll(dir)
 		return "", "", ""
@@ -207,24 +207,26 @@ func (c *CompileCache) fill(key, moduleSHA, modulePath string) (string, string, 
 		_ = os.RemoveAll(dir)
 		return "", "", ""
 	}
-	sum := sha256.Sum256(raw)
-	return found[0], rel, hex.EncodeToString(sum[:])
+	return found[0], rel, hash
 }
 
-func readBounded(path string, max int64) ([]byte, error) {
+// copyEntry copies a compiled module to w and returns its SHA-256. An entry is as
+// large as 180 MB, so it is never held in memory whole.
+func copyEntry(w io.Writer, path string) (string, error) {
 	f, err := os.Open(path)
 	if err != nil {
-		return nil, err
+		return "", err
 	}
 	defer f.Close()
-	raw, err := io.ReadAll(io.LimitReader(f, max+1))
+	sum := sha256.New()
+	n, err := io.Copy(io.MultiWriter(w, sum), io.LimitReader(f, MaxCompileCacheEntry+1))
 	if err != nil {
-		return nil, err
+		return "", err
 	}
-	if int64(len(raw)) > max {
-		return nil, ErrUnavailable
+	if n > MaxCompileCacheEntry {
+		return "", ErrUnavailable
 	}
-	return raw, nil
+	return hex.EncodeToString(sum.Sum(nil)), nil
 }
 
 // workerCacheArgs are the worker flags naming the compiled entry of the module, or nil.
@@ -261,20 +263,22 @@ func compileFromEntry(ctx context.Context, cfg wazero.RuntimeConfig, module []by
 	if filepath.IsAbs(rel) || strings.HasPrefix(filepath.Clean(rel), "..") {
 		return nil, nil, false
 	}
-	raw, err := readBounded(entry, MaxCompileCacheEntry)
-	if err != nil {
-		return nil, nil, false
-	}
-	if sum := sha256.Sum256(raw); hex.EncodeToString(sum[:]) != hash {
-		return nil, nil, false
-	}
 	tmp, err := os.MkdirTemp("", "craft-engine-cache-")
 	if err != nil {
 		return nil, nil, false
 	}
 	defer os.RemoveAll(tmp)
 	dst := filepath.Join(tmp, filepath.Clean(rel))
-	if err = os.MkdirAll(filepath.Dir(dst), 0o700); err != nil || os.WriteFile(dst, raw, 0o600) != nil {
+	if err = os.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
+		return nil, nil, false
+	}
+	// The digest is of the bytes in the private copy, the only ones wazero reads.
+	copied, err := os.OpenFile(dst, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
+		return nil, nil, false
+	}
+	got, err := copyEntry(copied, entry)
+	if closed := copied.Close(); err != nil || closed != nil || got != hash {
 		return nil, nil, false
 	}
 	cache, err := wazero.NewCompilationCacheWithDir(tmp)

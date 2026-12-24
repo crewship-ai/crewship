@@ -1,6 +1,7 @@
 "use client"
 
 import { useCallback, useEffect, useRef, useState } from "react"
+import { useQueryClient } from "@tanstack/react-query"
 import { ChevronRight, Lock } from "lucide-react"
 
 import { apiFetch } from "@/lib/api-fetch"
@@ -17,7 +18,8 @@ import { isClientArtifactPath } from "../../../artifact/artifact-scope"
 import { relativeToAgent } from "../../../files/file-scope"
 import { useSheetPanel } from "../../../artifact-context/sheet/sheet-panel-context"
 import { conversationSheets } from "../../../artifact-context/sheet/conversation-sheets"
-import { useConversationSheets } from "../../../artifact-context/sheet/use-conversation-sheets"
+import { conversationRefsKey, useConversationDocuments, useConversationSheets, type ConversationDocument } from "../../../artifact-context/sheet/use-conversation-sheets"
+import { artifactsItemHref } from "../../../artifact-context/artifacts-href"
 import { ChatDocumentAccess } from "../../../right-panel-tabs/chat-document-access"
 import { formatFileSize } from "./format"
 
@@ -45,6 +47,17 @@ function SheetRow({ workspaceId, pageId }: { workspaceId: string; pageId: string
   const panel = useSheetPanel()
   if (!page || (page.artifactKind !== "sheet" && page.nativeCraftApplication !== "gridcraft")) return null
   return <Row kind="sheet" title={page.name || "Sheet"} meta="Sheet" onOpen={panel ? () => panel.open(page.id) : undefined} />
+}
+
+const DOCUMENT_KIND: Record<string, [ArtifactKind, string]> = { wordcraft: ["word", "Word document"], cadcraft: ["cad", "Drawing"], pdfcraft: ["pdf", "PDF"], figcraft: ["fig", "Design"], deckcraft: ["presentation", "Presentation"] }
+
+/** A document opens beside the chat; an App, or where the chat has no document panel, in Artifacts. */
+function DocumentRow({ workspaceId, document }: { workspaceId: string; document: ConversationDocument }) {
+  const panel = useSheetPanel()
+  const [kind, label] = document.application ? DOCUMENT_KIND[document.application] ?? ["file", "Document"] as const : ["app", "App"] as const
+  const open = panel?.openDocument
+  return <Row kind={kind} title={document.name || label} meta={label}
+    onOpen={document.application && open ? () => open(document.id) : () => window.location.assign(artifactsItemHref(workspaceId, document.id))} />
 }
 
 /**
@@ -105,13 +118,21 @@ export function V5ArtifactsTab({ agentId, agentName, crewName, workspaceId, chat
   runActive: boolean; drafts?: string[]; audienceConfirmed?: boolean
 }) {
   const sheetIds = useConversationSheets(workspaceId, chatId, workspaceId && chatId && viewerId ? conversationSheets({ userId: viewerId, workspaceId, chatId }) : [])
+  const documents = useConversationDocuments(workspaceId, chatId)
+  const queryClient = useQueryClient()
+  // What the agent made in the run shows up here when the run ends.
+  useRealtimeEventSafe("run.completed", useCallback((event: { payload: Record<string, unknown> }) => {
+    if (event.payload?.agent_id === agentId) void queryClient.invalidateQueries({ queryKey: conversationRefsKey(workspaceId, chatId) })
+  }, [agentId, chatId, queryClient, workspaceId]))
   const outputs = useAgentOutputs(agentId, workspaceId)
   const openArtifact = useArtifactStore(s => s.openFile)
   const shownDrafts = runActive ? drafts : []
-  const audience = useArtifactsAudience(workspaceId, chatId, sheetIds, agentId)
-  const confirmed = audienceConfirmed || audience?.audience_confirmed === true
+  const listed = [...sheetIds, ...documents.map(d => d.id)]
+  const audience = useArtifactsAudience(workspaceId, chatId, listed, agentId)
+  // The server checks ten items at most: with more, the line stays neutral.
+  const confirmed = audienceConfirmed || listed.length <= 10 && audience?.audience_confirmed === true
   const crew = (audience?.audience_confirmed && audience.crew_name) || crewName
-  const made = sheetIds.length + shownDrafts.length
+  const made = sheetIds.length + documents.length + shownDrafts.length
   // Nothing at all yet: each section explains what will show up in it (P6 empty state).
   const nothingYet = made === 0 && outputs.files.length === 0 && !outputs.loading
 
@@ -127,6 +148,7 @@ export function V5ArtifactsTab({ agentId, agentName, crewName, workspaceId, chat
       {made > 0 ? <ul className="flex flex-col gap-2">
         {shownDrafts.map(title => <Row key={`draft:${title}`} kind="docs" title={title} meta={<span className="motion-safe:animate-pulse">Drafting…</span>} busy />)}
         {workspaceId && sheetIds.map(id => <SheetRow key={id} workspaceId={workspaceId} pageId={id} />)}
+        {workspaceId && documents.map(document => <DocumentRow key={document.id} workspaceId={workspaceId} document={document} />)}
       </ul> : nothingYet && <p data-testid="v5-artifacts-empty-made" className={hint}>{ARTIFACTS_EMPTY_MADE}</p>}
     </section>
     <section aria-labelledby="v5-art-shared">

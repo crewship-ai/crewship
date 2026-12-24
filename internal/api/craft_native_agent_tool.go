@@ -55,6 +55,7 @@ type craftNativeAgentToolState struct {
 	events           []craftNativeAgentToolEvent
 	lastReceipt      *mooring.NativeSaveReceipt
 	uncertain        bool
+	uncertainRequest string // the craft_call request whose outcome is unknown
 	uncertainAttempt *craftNativeAgentToolAttempt
 	currentAttempt   *craftNativeAgentToolAttempt
 	lease            mooring.EditLease
@@ -293,6 +294,7 @@ func (m *craftNativeAgentManager) serveToolCall(w http.ResponseWriter, r *http.R
 		if err != nil {
 			if errors.Is(err, mooring.ErrEditLeaseBusy) {
 				current, readErr := m.human.leases.Read(bound.Context(), e.grant.Scope, craftNativeAgentPrincipal(e))
+				m.human.logLeaseRefusal(bound.Context(), m.human.craftLeaseHolder(bound.Context(), e.grant.Scope), nil, 0)
 				if readErr == nil {
 					event.HolderKind = nativeAgentHolderKind(current)
 					writeJSON(w, 409, map[string]string{"error": "document already has an editor", "holder_kind": nativeAgentHolderKind(current)})

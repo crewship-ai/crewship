@@ -134,7 +134,8 @@ func TestDesignTypedRunCanEditOfflineOnlyItsSelectedCanvas(t *testing.T) {
 		}
 	}
 	mustExec(t, f.rig.db, `UPDATE artifact_project_message_intents SET revoked_at='2026-10-28T00:00:00Z' WHERE run_id=?`, f.a.RunID)
-	if w := tool("design_apply", "review-design-a", op); w.Code != 403 {
+	// Without its intent the run no longer reaches the Design at all.
+	if w := tool("design_apply", "review-design-a", op); w.Code != 404 {
 		t.Fatalf("revoked typed Design intent still writes %d %s", w.Code, w.Body)
 	}
 	var versions int

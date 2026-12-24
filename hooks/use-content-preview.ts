@@ -1,6 +1,6 @@
 "use client"
 
-import { useQuery } from "@tanstack/react-query"
+import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { useRealtimeEventSafe } from "@/hooks/use-realtime"
 import { apiFetch } from "@/lib/api-fetch"
 import { parseDashboardCollection, type DashboardCollection } from "@/lib/pages/artifact-dashboard"
@@ -11,7 +11,7 @@ export interface SheetPreview { sheet: string; rows: string[][] }
 /** The page an App opens on, its stylesheets and its pictures (base64). Markup as data: only the viewer's sandbox draws it. */
 export interface AppPagePreview { entrypoint: string; files: ArtifactFile[]; images: { path: string; media_type: string; content: string; /** The original's size, when this is a smaller copy. */ width?: number; height?: number }[]; /** The rows of an App made of blocks. */ data?: DashboardCollection[] }
 /** One page of a document as a small picture (base64). */
-export interface PicturePreview { kind: "word" | "pdf" | "cad" | "fig"; src: string }
+export interface PicturePreview { kind: "word" | "pdf" | "cad" | "fig" | "presentation"; src: string }
 export type ContentPreview =
   | { state: "ready"; sheet: SheetPreview }
   | { state: "ready"; page: AppPagePreview }
@@ -31,7 +31,7 @@ const RECHECK_PAGE_MS = 5 * RECHECK_MS
 const RETRY_MS = 5000
 
 const PICTURE = /^image\/(?:png|jpeg|gif|webp)$/
-const PICTURE_KINDS = ["word", "pdf", "cad", "fig"] as const
+const PICTURE_KINDS = ["word", "pdf", "cad", "fig", "presentation"] as const
 const BASE64 = /^[A-Za-z0-9+/]*={0,2}$/
 
 function parseAppPage(body: Record<string, unknown>): AppPagePreview | null {
@@ -84,10 +84,16 @@ class PreviewRefused extends Error {}
  * a reconnect, on return to the tab and once a minute. `revision` is anything
  * that changes when the content does; it only makes the client ask again.
  * Returns undefined until the first answer.
+ *
+ * `opening` names one opening of a document by one person. Such a preview is
+ * shared with no card and no other opening, so it shows only what the server
+ * answered to this one, and a change of access hides it until the next answer.
  */
-export function useContentPreview(workspaceId: string, pageRef: string, revision?: string): ContentPreview | undefined {
+export function useContentPreview(workspaceId: string, pageRef: string, revision?: string, opening?: string): ContentPreview | undefined {
+  const client = useQueryClient()
+  const queryKey = ["content-preview", workspaceId, pageRef, revision ?? "", ...(opening === undefined ? [] : [opening])]
   const query = useQuery({
-    queryKey: ["content-preview", workspaceId, pageRef, revision ?? ""],
+    queryKey,
     queryFn: async ({ client, queryKey, signal }): Promise<Held> => {
       const before = client.getQueryData<Held>(queryKey)
       const response = await apiFetch(`/api/v1/pages/${encodeURIComponent(pageRef)}/preview?${new URLSearchParams({ workspace_id: workspaceId })}`, { signal, ...(before?.tag && { headers: { "If-None-Match": before.tag } }) })
@@ -113,12 +119,14 @@ export function useContentPreview(workspaceId: string, pageRef: string, revision
     refetchIntervalInBackground: false,
   })
   const { refetch } = query
+  // A reset also ends a request that was sent before the change.
+  const again = () => void (opening === undefined ? refetch() : client.resetQueries({ queryKey, exact: true }))
   useRealtimeEventSafe("page.access_recheck", event => {
     // No page: check everything. A card that knows only the slug cannot tell.
     const id = event.payload.page_id
-    if (id === undefined || !pageRef.startsWith("@") || pageRef === `@${id}`) void refetch()
+    if (id === undefined || !pageRef.startsWith("@") || pageRef === `@${id}`) again()
   })
-  useRealtimeEventSafe("realtime.reconnected", () => void refetch())
+  useRealtimeEventSafe("realtime.reconnected", again)
   // An error is "none" too, so earlier content does not stay on the screen.
   const none = query.isError || query.data?.state === "pending" && query.data.answers >= QUICK_ANSWERS
   return none ? { state: "none" } : query.data

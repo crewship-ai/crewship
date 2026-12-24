@@ -134,3 +134,47 @@ and changes nothing.`,
 func init() {
 	agentRotateWebhookSecretCmd.Flags().String("previous-secret-ttl", "", "keep the replaced secret valid for this long (60s to 7d, e.g. 24h; default none) so senders can migrate")
 }
+
+var agentConfirmWebhookSecretCmd = &cobra.Command{
+	Use:   "confirm-webhook-secret <slug-or-id>",
+	Short: "Vouch for the current webhook secret and the agent as it is now, without a new secret",
+	Long: `Makes you the person whose access to artifacts bounds the runs this agent's
+webhook starts, for the agent as it is set up now. The secret stays the same, so
+the sender changes nothing. Needed after somebody changed the agent. It takes
+the same right as rotate-webhook-secret.`,
+	Args:              cobra.ExactArgs(1),
+	ValidArgsFunction: completeAgentSlug,
+	RunE: func(cmd *cobra.Command, args []string) error {
+		if err := requireAuth(); err != nil {
+			return err
+		}
+		if err := requireWorkspace(); err != nil {
+			return err
+		}
+		client := newAPIClient()
+		agentID, err := resolveAgentID(client, args[0])
+		if err != nil {
+			return err
+		}
+		resp, err := client.Post(fmt.Sprintf("/api/v1/agents/%s/webhook-secret/confirm", agentID), nil)
+		if err != nil {
+			return err
+		}
+		defer resp.Body.Close()
+		if err := cli.CheckError(resp); err != nil {
+			return err
+		}
+		out := struct {
+			Confirmed bool `json:"confirmed" yaml:"confirmed"`
+		}{true}
+		f := newFormatter()
+		switch f.Format {
+		case "json":
+			return f.JSON(out)
+		case "yaml":
+			return f.YAML(out)
+		}
+		fmt.Printf("You now vouch for the webhook secret of %s; the secret did not change.\n", args[0])
+		return nil
+	},
+}

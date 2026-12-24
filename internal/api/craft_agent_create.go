@@ -18,6 +18,7 @@ import (
 	"unicode"
 
 	"github.com/crewship-ai/crewship/internal/artifacts"
+	"github.com/crewship-ai/crewship/internal/artifacts/kindguide"
 	"github.com/crewship-ai/crewship/internal/auth"
 	"github.com/crewship-ai/crewship/internal/craftagent"
 	"github.com/crewship-ai/crewship/internal/craftapps"
@@ -50,6 +51,11 @@ type agentCreatedPublication struct {
 	run     artifactRunAuthority
 	pageID  string
 	version int64 // set once published
+	// from checks, in the transaction that stores the first version, the right
+	// to the document this one is made from, and records there what was made of
+	// it; refusal is its answer.
+	from    func(ctx context.Context, tx *sql.Tx, pageID string, version int64) error
+	refusal error
 }
 
 // craftCreated is what the agent, the CLI and the chat card get.
@@ -64,6 +70,35 @@ type craftCreated struct {
 	URL     string `json:"url"`
 	// Existing: this request had already made the document.
 	Existing bool `json:"existing,omitempty"`
+	// Start saves the agent the calls that would look the same things up; it is
+	// left out when the engine is not ready.
+	Start *craftCreateStart `json:"start,omitempty"`
+}
+
+// craftCreateStart is craftagent.Start with the kind guide's short note.
+type craftCreateStart struct {
+	*craftagent.Start
+	Note string `json:"note,omitempty"`
+}
+
+// craftCreateStartWait bounds the reading for Start: the document is made
+// already, and its card must not wait for a slow engine.
+const craftCreateStartWait = 20 * time.Second
+
+// craftCreateStart reads the new document as the agent's own first calls
+// would, with the same checks and records. A failure only leaves it out.
+func (m *craftNativeAgentManager) craftCreateStart(r *http.Request, a *artifactRunAuthority, made *craftCreated) *craftCreateStart {
+	timed, cancel := context.WithTimeout(r.Context(), craftCreateStartWait)
+	defer cancel()
+	svc, bound, adapter, ctx, refusal := m.bindCraftAgent(r.WithContext(timed), a, made.PageID)
+	if refusal != nil {
+		return nil
+	}
+	start, err := svc.Start(ctx, adapter, bound)
+	if err != nil || start == nil {
+		return nil
+	}
+	return &craftCreateStart{Start: start, Note: kindguide.StartNote(made.App)}
 }
 
 // valuelessContext keeps a request's cancellation and none of its values.
@@ -100,7 +135,7 @@ func (m *craftNativeAgentManager) craftCreateAuthority(ctx context.Context, tx *
 	}
 	pagesH := m.human.pages
 	ctx = context.WithValue(ctx, pageAuthReaderKey{}, tx)
-	if !pagesH.artifactRunModesOn(ctx, a.WorkspaceID) {
+	if !pagesH.craftAgentModesOn(ctx, a.WorkspaceID) {
 		if !chatSheetSwitchOpen(ctx, tx, pagesH.instanceAgents, a.WorkspaceID) {
 			return none, craftCreateRefuse(craftagent.ReasonFeatureOff, nil)
 		}
@@ -122,6 +157,11 @@ func (m *craftNativeAgentManager) craftCreateAuthority(ctx context.Context, tx *
 	}
 	if _, err := pagesH.validateArtifactPrincipalOriginalCredential(ctx, a, "pages:write"); err != nil {
 		return none, craftCreateRefuse(craftagent.ReasonCreateDenied, map[string]string{"why": "sign_in"})
+	}
+	if withdrawn, err := runCreationWithdrawn(ctx, tx, a.RunID); err != nil {
+		return none, err
+	} else if withdrawn {
+		return none, craftCreateRefuse(craftagent.ReasonCreateDenied, map[string]string{"why": "request_withdrawn"})
 	}
 	if !pagesH.artifactChatSheetPolicyAllows(ctx, a.WorkspaceID, a.CrewID) {
 		return none, craftCreateRefuse(craftagent.ReasonAgentPolicy, nil)
@@ -163,7 +203,7 @@ func (m *craftNativeAgentManager) craftCreateApp(ctx context.Context, tx *sql.Tx
 	if !installed || app == craftapps.Sheet && !m.documents.workbookSheets() {
 		return unavailable("not_installed")
 	}
-	if known, ok := craftapps.Lookup(app); !ok || known.NoAgents || !m.chatRunAccepts(ctx, tx, workspace, app) {
+	if _, ok := craftapps.Lookup(app); !ok || !m.chatRunAccepts(ctx, tx, workspace, app) {
 		return unavailable("no_agent_tools")
 	}
 	if profile.ChatSheetPreviewOnly {
@@ -187,6 +227,13 @@ func craftMessageIsQuestion(ctx context.Context, q pageAuthQueryer, a *artifactR
  OR EXISTS(SELECT 1 FROM page_question_holds h WHERE h.message_id=? AND h.workspace_id=? AND h.source=?)`,
 		a.MessageID, a.WorkspaceID, craftMessageDocumentOpen, a.MessageID, a.WorkspaceID, craftMessageDocumentOpen).Scan(&asked)
 	return asked, err
+}
+
+// craftCreateParams is the digest of what a create request asks for.
+func craftCreateParams(app, name, source string) string {
+	params, _ := json.Marshal([]string{app, name, source})
+	digest := sha256.Sum256(params)
+	return hex.EncodeToString(digest[:])
 }
 
 // craftCreateName is the name people see: without the file's extension, one
@@ -218,11 +265,12 @@ func (m *craftNativeAgentManager) craftAgentCreate(w http.ResponseWriter, r *htt
 	if out.Existing {
 		status = http.StatusOK
 	}
+	out.Start = m.craftCreateStart(r, a, out)
 	writeJSON(w, status, out)
 }
 
 func (m *craftNativeAgentManager) createCraftDocument(r *http.Request, a *artifactRunAuthority, req craftAgentToolsRequest) (*craftCreated, error) {
-	ctx, db := r.Context(), m.human.pages.db
+	ctx := r.Context()
 	if m.documents == nil || m.human.clock == nil {
 		return nil, craftCreateRefuse(craftagent.ReasonFeatureOff, nil)
 	}
@@ -245,29 +293,71 @@ func (m *craftNativeAgentManager) createCraftDocument(r *http.Request, a *artifa
 	if !craftagent.ValidRequestID(req.RequestID) {
 		return nil, craftCreateRefuse(craftagent.ReasonInvalid, map[string]string{"need": "request_id"})
 	}
-	params, _ := json.Marshal([]string{app, name, req.Source})
-	digest := sha256.Sum256(params)
-	paramsSHA := hex.EncodeToString(digest[:])
+	paramsSHA := craftCreateParams(app, name, req.Source)
 
+	return m.makeCraftDocument(ctx, a, app, name, req.RequestID, paramsSHA, req.Source != "", nil, func() ([]byte, func(), error) {
+		return m.craftCreateBytes(r, a, app, req.Source)
+	})
+}
+
+// CreateCopy makes a document from the result of a write that would have lost
+// something of the one it was read from (craftagent.Copies).
+func (h *craftAgentHost) CreateCopy(ctx context.Context, b craftagent.Binding, name, callSHA256 string, content []byte, answer craftagent.Outcome) (craftagent.Copy, error) {
+	if err := h.authorised(ctx); err != nil {
+		return craftagent.Copy{}, err
+	}
+	if name = craftCreateName(name, b.Document.App); name == "" {
+		return craftagent.Copy{}, craftCreateRefuse(craftagent.ReasonInvalid, map[string]string{"need": "copy_as"})
+	}
+	// A request id of a copy counts for its original, and never meets one of craft_create.
+	id := sha256.Sum256([]byte(b.Document.PageID + "|" + answer.RequestID))
+	// The copy needs all that saving over the original needs, up to the
+	// transaction that stores it.
+	write := context.WithValue(ctx, craftNativeAgentDirectWriteKey{}, true)
+	original := func(ctx context.Context, tx *sql.Tx, pageID string, version int64) error {
+		if _, err := h.m.authorize(write, tx, h.e.grant.Scope, "write"); err != nil {
+			return craftAgentStoreRefusal(err)
+		}
+		answer.Copy = &craftagent.Copy{PageID: pageID, Slug: craftCreateSlug(pageID), Name: name, Version: version, URL: artifactProjectURL(pageID, b.WorkspaceID, 0)}
+		if err := craftAgentLedgerCopiedTx(ctx, tx, b, answer); err != nil {
+			slog.Error("craft agent copy: request not finished", "page_id", b.Document.PageID, "run_id", b.RunID, "error", err)
+			return craftagent.Refuse(craftagent.ReasonBusy, nil)
+		}
+		return nil
+	}
+	made, err := h.m.makeCraftDocument(ctx, &h.e.chat.authority, b.Document.App, name, "copy-"+hex.EncodeToString(id[:]), callSHA256, false, original, func() ([]byte, func(), error) {
+		return content, func() {}, nil
+	})
+	if err != nil {
+		return craftagent.Copy{}, err
+	}
+	return craftagent.Copy{PageID: made.PageID, Slug: made.Slug, Name: made.Name, Version: made.Version, URL: made.URL}, nil
+}
+
+// makeCraftDocument makes the document and publishes its first version, which
+// content returns once the run is known to be allowed to create it. from is
+// agentCreatedPublication.from.
+func (m *craftNativeAgentManager) makeCraftDocument(ctx context.Context, a *artifactRunAuthority, app, name, requestID, paramsSHA string, fromFile bool, from func(ctx context.Context, tx *sql.Tx, pageID string, version int64) error, content func() ([]byte, func(), error)) (*craftCreated, error) {
+	db := m.human.pages.db
 	source, err := m.craftCreateAllowed(ctx, a, app)
 	if err != nil {
 		return nil, err
 	}
-	if prior, err := craftCreatePrior(ctx, db, a, req.RequestID, paramsSHA); err != nil || prior != nil {
+	if prior, err := m.craftCreatePrior(ctx, a, requestID, paramsSHA); err != nil || prior != nil {
 		return prior, err
 	}
 
-	native, release, err := m.craftCreateBytes(r, a, app, req.Source)
+	native, release, err := content()
 	if err != nil {
 		return nil, err
 	}
 	defer release()
 
-	pageID, slug, err := m.insertCreatedPage(ctx, a, app, name, req.RequestID, paramsSHA)
+	pageID, slug, err := m.insertCreatedPage(ctx, a, app, name, requestID, paramsSHA)
 	if err != nil {
 		if errors.Is(err, errCraftCreateBusy) {
 			// The same request, sent twice at once: the first one makes it.
-			prior, err := craftCreatePrior(ctx, db, a, req.RequestID, paramsSHA)
+			prior, err := m.craftCreatePrior(ctx, a, requestID, paramsSHA)
 			if err == nil && prior == nil {
 				err = craftCreateRefuse(craftagent.ReasonInFlight, nil)
 			}
@@ -284,7 +374,7 @@ func (m *craftNativeAgentManager) createCraftDocument(r *http.Request, a *artifa
 		return nil, err
 	}
 	init.SetPathValue("slug", "@"+pageID)
-	publication := &agentCreatedPublication{manager: m, run: *a, pageID: pageID}
+	publication := &agentCreatedPublication{manager: m, run: *a, pageID: pageID, from: from}
 	answer := &craftNativeChatBuffer{header: http.Header{}}
 	m.documents.initializeFrom(answer, init, &craftNativeImportSource{native: native, application: app, agent: publication})
 	if answer.status != http.StatusCreated {
@@ -292,7 +382,10 @@ func (m *craftNativeAgentManager) createCraftDocument(r *http.Request, a *artifa
  AND NOT EXISTS(SELECT 1 FROM artifact_versions v WHERE v.page_id=pages.id)`, pageID, a.WorkspaceID, a.HumanUserID); err != nil {
 			slog.Warn("craft agent create: empty page not removed", "page_id", pageID, "error", err)
 		}
-		return nil, craftCreatePublishRefusal(answer.status, answer.body.Bytes(), req.Source != "")
+		if publication.refusal != nil {
+			return nil, publication.refusal
+		}
+		return nil, craftCreatePublishRefusal(answer.status, answer.body.Bytes(), fromFile)
 	}
 	return &craftCreated{Status: "created", PageID: pageID, Slug: slug, App: app, Name: name, Format: craftAgentFormat(app, name), Version: publication.version, URL: artifactProjectURL(pageID, a.WorkspaceID, 0)}, nil
 }
@@ -308,8 +401,10 @@ func (m *craftNativeAgentManager) craftCreateAllowed(ctx context.Context, a *art
 }
 
 // craftCreatePrior answers a repeated request: the document it made, or that it
-// is still being made. One abandoned before its first version is cleared.
-func craftCreatePrior(ctx context.Context, db *sql.DB, a *artifactRunAuthority, requestID, paramsSHA string) (*craftCreated, error) {
+// is still being made. A document the run no longer reaches, by the rule of
+// op documents, is not named. One abandoned before its first version is cleared.
+func (m *craftNativeAgentManager) craftCreatePrior(ctx context.Context, a *artifactRunAuthority, requestID, paramsSHA string) (*craftCreated, error) {
+	db := m.human.pages.db
 	var out craftCreated
 	var params, state string
 	var stale bool
@@ -326,6 +421,19 @@ func craftCreatePrior(ctx context.Context, db *sql.DB, a *artifactRunAuthority, 
 	case params != paramsSHA:
 		return nil, craftCreateRefuse(craftagent.ReasonRequestReused, nil)
 	case state == "ready":
+		created, err := craftCreatedOfRun(ctx, db, a, out.PageID)
+		if err != nil {
+			return nil, err
+		}
+		if len(created) == 0 {
+			shared, err := m.human.pages.craftSharedOfRun(ctx, a, out.PageID)
+			if err != nil {
+				return nil, err
+			}
+			if len(shared) == 0 {
+				return nil, craftCreateRefuse(craftagent.ReasonNotBound, nil)
+			}
+		}
 		out.Status, out.Existing, out.Format, out.URL = "created", true, craftAgentFormat(out.App, out.Name), artifactProjectURL(out.PageID, a.WorkspaceID, 0)
 		return &out, nil
 	case !stale:
@@ -398,7 +506,7 @@ func (m *craftNativeAgentManager) craftCreateSource(r *http.Request, a *artifact
 		if errors.Is(err, errArtifactProjectAccess) {
 			return craftCreateRefuse(craftagent.ReasonCreateDenied, map[string]string{"why": "no_person"})
 		}
-		return craftCreateSourceRefusal("source_unavailable", "The file could not be read. Nothing was created; try again.")
+		return craftCreateSourceRefusal("source_unavailable", "The file could not be read. Nothing was saved; try again.")
 	}
 	resolved, err := h.artifactSourceResolver(r.WithContext(ctx), nil).resolveForRun(a, artifactFileSource{Path: source})
 	if err != nil {
@@ -446,13 +554,17 @@ func craftCreatePublishRefusal(status int, body []byte, fromFile bool) error {
 	return craftCreateRefuse(craftagent.ReasonEngine, nil)
 }
 
+func craftCreateSlug(pageID string) string {
+	return craftCreateSlugPrefix + strings.ToLower(pageID)
+}
+
 var errCraftCreateBusy = errors.New("the same request already makes a document")
 
 // insertCreatedPage makes the empty Page, private to the person, with its
 // origin and its "preparing" row, in one transaction.
 func (m *craftNativeAgentManager) insertCreatedPage(ctx context.Context, a *artifactRunAuthority, app, name, requestID, paramsSHA string) (pageID, slug string, err error) {
 	pageID = generateCUID()
-	slug = craftCreateSlugPrefix + strings.ToLower(pageID)
+	slug = craftCreateSlug(pageID)
 	spec := pages.Document{APIVersion: pages.DocumentAPIVersion, Kind: pages.DocumentKind, Metadata: pages.Metadata{Slug: slug, Name: name}}
 	if spec.ValidateEmpty() != nil {
 		return "", "", craftCreateRefuse(craftagent.ReasonInvalid, map[string]string{"need": "name"})
@@ -534,6 +646,11 @@ func agentCreatedInitializeAllowed(ctx context.Context, db *sql.DB, workspaceID,
 func agentCreatedRecord(scope mooring.EditLeaseScope, app string, p *agentCreatedPublication) mooring.NativeRecord {
 	return func(ctx context.Context, tx *sql.Tx, r artifacts.VersionReceipt, native []byte) error {
 		a := &p.run
+		if p.from != nil {
+			if p.refusal = p.from(ctx, tx, scope.ArtifactID, r.Version); p.refusal != nil {
+				return errCraftNativeAccess
+			}
+		}
 		if _, err := p.manager.craftCreateAuthority(ctx, tx, a, app); err != nil {
 			var refusal *craftagent.Refusal
 			if errors.As(err, &refusal) {

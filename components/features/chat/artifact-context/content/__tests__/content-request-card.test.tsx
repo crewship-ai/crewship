@@ -82,7 +82,9 @@ it("shows the answer given in another window", async () => {
     : Response.json(reads++ === 0 ? { ...PENDING, pages: PENDING.pages.slice(0, 1) } : ALLOWED))
   mount()
   fireEvent.click(await screen.findByRole("button", { name: "Not now" }))
-  expect(await screen.findByText(/Allowed: Lake park/)).toHaveFocus()
+  const outcome = await screen.findByText(/Allowed: Lake park/)
+  // The focus follows in an effect after the text is shown.
+  await waitFor(() => expect(outcome).toHaveFocus())
   expect(screen.getByRole("alert")).toHaveTextContent("already answered")
 })
 

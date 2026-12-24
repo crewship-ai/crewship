@@ -125,6 +125,10 @@ func TestIndependentAgentWhileFirstExecBlockedFIFO(t *testing.T) {
 	}
 }
 
+// A busy runner can stop for several seconds. Waiting longer hides nothing here:
+// agent-1 is held until release, so an agent-2 that waits for it never completes.
+const independentAgentWait = 30 * time.Second
+
 func exerciseIndependentAgent(t *testing.T) {
 	c := &gatedPair{recordingContainer: successContainer(), entered: make(chan struct{}), release: make(chan struct{})}
 	release := sync.OnceFunc(func() { close(c.release) })
@@ -165,7 +169,7 @@ func exerciseIndependentAgent(t *testing.T) {
 	l.End("agent-1")
 	select {
 	case <-c.entered:
-	case <-time.After(5 * time.Second):
+	case <-time.After(independentAgentWait):
 		t.Fatal("A1 never entered Exec")
 	}
 	checkTrace(1)
@@ -179,7 +183,7 @@ func exerciseIndependentAgent(t *testing.T) {
 	}
 	queueSend(t, b, "user-1", "chat-b", "B1")
 	l.End("agent-2")
-	waitFor(t, "B completes before A is released", func() bool {
+	waitForWithin(t, independentAgentWait, "B completes before A is released", func() bool {
 		return c.runs.Load() == 1 && chatUserTurns(conv, "chat-b", "B1") == 1 && !l.InFlight("agent-2") && !b.runInFlight("chat-b")
 	})
 	checkTrace(2)
@@ -192,7 +196,7 @@ func exerciseIndependentAgent(t *testing.T) {
 	}
 	release()
 	chats := []string{"chat-m1", "chat-m2", "chat-b"}
-	waitFor(t, "drain", func() bool { return c.runs.Load() == 4 && settled(b, chats...) && !l.InFlight("agent-2") })
+	waitForWithin(t, independentAgentWait, "drain", func() bool { return c.runs.Load() == 4 && settled(b, chats...) && !l.InFlight("agent-2") })
 	for _, chat := range chats {
 		if rows, e := q.List(t.Context(), chat); e != nil || len(rows) != 0 {
 			t.Fatalf("remaining %s %v %v", chat, rows, e)

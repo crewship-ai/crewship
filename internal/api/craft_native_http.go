@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"crypto/sha256"
 	"net/http"
 	"sync"
@@ -45,8 +46,11 @@ type craftNativeRequest struct {
 	generation int64
 }
 type craftNativeHTTP struct {
-	agents         *craftNativeAgentManager
-	apps           *craftAppsGate
+	agents *craftNativeAgentManager
+	apps   *craftAppsGate
+	// editorState says why a document's editor cannot open; nil in tests
+	// without a router (craft_native_editor_state.go).
+	editorState    func(ctx context.Context, apps *craftAppsGate, app string, pin craftNativeDocumentPin) string
 	pages          *PageHandler
 	enabled        bool
 	clock          mooring.OwnerClock
@@ -69,6 +73,8 @@ type craftNativeHTTP struct {
 	// agentWaiting names the agent waiting for a person's lease on a document
 	// (craft_agent_lease_wait.go); the holder's stream announces it.
 	agentWaiting craftAgentWaiting
+	// leaseAges is since when somebody edits a document, for the log.
+	leaseAges craftLeaseAges
 }
 
 func newCraftNativeHTTP(pages *PageHandler, enabled bool, clock mooring.OwnerClock) *craftNativeHTTP {

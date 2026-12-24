@@ -143,17 +143,21 @@ workspace, turn the flag off there explicitly:
 crewship feature-flag disable artifact_agent_access_modes   # this workspace only
 ```
 
-Turn it on only if the workspace wants the rest. It does **more than
-Sheets**. With it on in a workspace:
+It is on by default and does **more than Sheets**. With it on in a workspace:
 
 - an agent's chat run reaches an artifact only when the person attached it
   to the message, the agent created it in that chat, or the agent holds its
   own grant on it, and the person's own access is rechecked on every use;
-- routines, schedules and webhooks that a person started can reach
-  artifacts their agent holds a grant on;
+- an attached artifact other than a Craft document is read only;
+- only where the workspace turned the flag on itself, routines, schedules and
+  webhooks can reach artifacts their agent holds a grant on. The person who
+  started the routine or saved the schedule must have access too; a webhook's
+  run only reads;
 - folders can let their crew's agents read (and on Docs, propose);
-- per-run limits apply: 3 artifacts created, 50 distinct reads, and
-  20 pages per crew per hour; page saves count against the chat-run limit;
+- one run reads at most 50 distinct artifacts and creates at most 25. Where
+  the workspace saved an artifact policy (`crewship workspace
+  artifact-policy`), a crew also creates at most 20 pages per hour. Page saves
+  count against the run's limit;
 - every access is audited as `artifact.agent_run_accessed`, naming the
   person, the agent, the run and the operation.
 

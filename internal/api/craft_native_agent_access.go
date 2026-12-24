@@ -277,7 +277,20 @@ func (m *craftNativeHTTP) agentAccess(w http.ResponseWriter, r *http.Request) {
 			replyError(w, 503, "native Craft unavailable")
 			return
 		}
-		out.DefaultAllowed = here > 0
+		if out.DefaultAllowed = here > 0; !out.DefaultAllowed {
+			// The owner gave this agent Edit in Share.
+			var agent string
+			if err = tx.QueryRowContext(ctx, `SELECT agent_id FROM chats WHERE id=? AND workspace_id=?`, chat, ws).Scan(&agent); err != nil {
+				replyError(w, 503, "native Craft unavailable")
+				return
+			}
+			shared, err := m.pages.craftSharedDocuments(ctx, ws, source.UserID, agent, rec.ID)
+			if err != nil {
+				replyError(w, 503, "native Craft unavailable")
+				return
+			}
+			out.DefaultAllowed = len(shared) == 1 && shared[0].Write
+		}
 	}
 	if proof.application == craftapps.Sheet && proof.privateRead {
 		if err = agentAccessHead(ctx, tx, scope, &out); err != nil {
@@ -387,7 +400,17 @@ func (m *craftNativeHTTP) agentAccessRefusal(ctx context.Context, tx *sql.Tx, sc
 	case rec.OwnerUserID != user || rec.OwnerCrewID != "":
 		return CraftSheetReasonNotAttached, craftSheetDetailNotOwner, nil
 	case !craftNativePersonalSpace(rec, user):
-		return CraftSheetReasonNotAttached, craftSheetDetailShared, nil
+		// Shared: only what the owner gave this agent in Share.
+		shared, err := m.pages.craftSharedDocuments(ctx, scope.WorkspaceID, user, receipt.AgentID, rec.ID)
+		if err != nil {
+			return "", "", err
+		}
+		if len(shared) == 0 {
+			return CraftSheetReasonNotAttached, craftSheetDetailShared, nil
+		}
+		if !shared[0].Write {
+			return CraftSheetReasonNotAttached, craftSheetDetailNoWrite, nil
+		}
 	}
 	if _, err = m.pageAuthority(ctx, tx, source, scope, true); err != nil || !m.pages.humanAgentMayWrite(ctx, scope.WorkspaceID, rec.ID, user, receipt.AgentID) {
 		return CraftSheetReasonNotAttached, craftSheetDetailNoWrite, nil

@@ -1,0 +1,1 @@
+- **Starting the server with the PDF editor installed needs far less memory.** Preparing the PDF engine after a start no longer needs several gigabytes; what the editor and agents can do with a PDF is unchanged.

@@ -1,11 +1,11 @@
 ---
 kind: word
 title: Word (native Craft)
-version: 1.2.0
+version: 2.0.0
 modes: [ask, propose, edit]
-capabilities:
-  supported: [read.text, apply.caretDocStart, apply.caretDocEnd, apply.textInsert, proposal]
-  unsupported: [create, comment, formatting, tables, images, trackedChanges]
+task_commands: [read.text, apply.caretDocStart, apply.caretDocEnd, apply.textInsert]
+application: wordcraft
+start_note: "Paragraph 0 is the empty first one. Give headings a heading style, not bold text."
 ---
 # Word agent guide
 
@@ -18,80 +18,90 @@ follows the Docs guide.
 In a person's private chat you create a new Word document with `craft_create`
 (`crewship agent craft create word "<name>" --request-id <id>`) and may change
 it there until they turn your edits off. Elsewhere only the Page's owner
-initializes an empty Page they own as Word (`crewship craft initialize <page>`). In a chat you change a document with
-`craft_call` when the person allows it; outside a chat only inside a native
-Craft task that a person confirmed for it. The task's tool server `crewship-craft`
-offers `craft_read`, `craft_acquire`, `craft_renew`, `craft_apply`,
-`craft_propose` and `craft_release`; the `crewship-craft` playbook has the
-whole procedure and error table.
+initializes an empty Page they own as Word (`crewship craft initialize <page>`).
+In a chat you change a document with `craft_call` when the person allows it.
+Outside a chat you change it only inside a native Craft task that a person
+confirmed: its tool server `crewship-craft` offers the same `craft_tools`,
+`craft_call`, `craft_documents` and `craft_undo` for that one document.
 
-A task needs the Page's owner, or an owner grant for that agent, and an
-instance administrator must turn on Word and its agents.
+Everything here is about these tools, except the last section before
+Conflicts, which is about older servers.
 
 ## Data shape
 
-- Read query: `{"command":"text","params":{}}` returns the document text,
-  with `application` `wordcraft` and the current `version`.
-- Apply and propose commands: `{"command":"caret.docStart","params":{}}`,
-  `{"command":"caret.docEnd","params":{}}` and
-  `{"command":"text.insert","params":{"text":"..."}}`, which inserts text at
-  the caret.
-- `generation`, `base_version` and `version` are decimal strings such as
-  `"3"`. `request_id` is your own ID for one edit: 1 to 128 characters from
-  `A-Z a-z 0-9 _ . : -`.
+Read with `craft_call` and `read_document` first: it lists the paragraphs with
+their indexes and styles, and for a paragraph with mixed formatting its `runs`.
+Then change the document with the tool `craft_tools` lists for it. "The second
+paragraph" is the second body paragraph after the title or heading, as
+`read_document` numbers them.
+
+To rewrite a paragraph and keep its formatting, send `runs` with one new text
+per run, in order; `text` gives the whole paragraph the first run's
+formatting. Send `expect` with the paragraph's text as read. Give headings a
+heading style, not bold text. A document whose original file had content the
+editor can't keep reads `writable: false`; say so and stop.
 
 ## Limits
 
-- 1 to 64 commands per call and at most 64 KiB of JSON together; at least
-  one command must change the document.
-- At most 64 different `request_id` values per task; a task lasts at most
-  one hour and the person can stop it at any time.
-- The edit lease runs out about 15 seconds after it was last renewed.
-- Formatting, tables, images, tracked changes and document comments have no
-  agent command. Do not imitate them with inserted text.
+The limits of each tool are in its schema from `craft_tools`.
 
 ## Write order
 
-There is no index: a document is one file. Insert the text the person asked
-for, in reading order, in as few applies as you can. Never create a new
+A document is one file with no index. Write the text the person asked for in
+reading order, in as few calls as the schemas allow. Never create a new
 document instead of changing this one.
 
 ## Read before write
 
-Call `craft_read` first and keep its `version`. Send it as `base_version`
-with the same `generation` you got from `craft_acquire`. Reading never takes
-the lease.
+Send the version you read as `base_version` with a new `request_id`. After each
+save use the version the result names. In a confirmed task the result may be
+`proposed`: the document is unchanged and a person decides. Keep the same
+`base_version`; your next reads and changes continue from your own proposal.
+
+## Older servers: craft_read and craft_apply
+
+Only when a confirmed task offers `craft_read`, `craft_acquire`, `craft_renew`,
+`craft_apply`, `craft_propose` and `craft_release` instead of `craft_call`.
+These tools can insert plain text and nothing else; that says nothing about
+what `craft_call` can do.
+
+- Read: `{"command":"text","params":{}}` returns the text with the current
+  `version`.
+- Apply and propose: `{"command":"caret.docStart","params":{}}`,
+  `{"command":"caret.docEnd","params":{}}` and
+  `{"command":"text.insert","params":{"text":"..."}}`, which inserts at the
+  caret. 1 to 64 commands per call and at most 64 KiB of JSON; at least one
+  must change the document.
+- Order: `craft_read`, `craft_acquire`, then `craft_apply` with the lease's
+  `generation`, the version read as `base_version` and a new `request_id`, then
+  `craft_release`. The lease runs out about 15 seconds after it was renewed.
+  A task takes at most 64 `request_id` values and one hour.
+- `409` with `proposal_required`: call `craft_propose` with the same commands
+  over the same `base_version`. Any other `409` from `craft_acquire` means that
+  someone else holds the document: propose, or tell the person.
 
 ## Conflicts
 
-If `craft_acquire` or `craft_apply` answers `409` with `reason`
-`proposal_required`, call `craft_propose` with the same commands over the
-`base_version` you read; do not read again or retry the apply. Any other
-`409` from `craft_acquire` names a `holder_kind`: someone else holds the
-document. Do not loop: propose the change, or tell the person it is being
-edited. Any other `409` on apply means the version or lease changed: read
-again and plan the edit against the new text; never copy the newer version
-into `base_version` and resend. A `503` with an uncertain outcome is
-retried only with the exact same arguments.
+Follow `refusal.hint`. `version_moved`: read again and plan the change against
+the new text; never copy the newer version into `base_version` and resend.
+If the person is editing, the call waits for them to hand editing over or
+answers `holder_human`: read again and try once more with a new `request_id`;
+refused again, tell the person and stop. Repeat a call unchanged only after an
+uncertain outcome.
 
 ## Agent modes
 
-The mode comes from the task. In the author's personal space the default is
-apply (Edit). On a shared document the default is Propose, unless the person
-started the task with `--mode apply`.
-
-Ask: `craft_read` only. Propose: `craft_propose` with the same commands over
-the exact `base_version` you read and a short `summary`; the document does
-not change, a person accepts or rejects the proposal, and you report its
-`proposal_id`. Edit: `craft_apply` while you hold the lease, inside the
-confirmed task. There is no comment tool: answer in the chat where the task
-came from. Without a confirmed native Craft task none of these tools work.
+Ask: read only. Propose: your change waits for a person, who accepts or rejects
+it. Edit: you change a document you created in this chat, or one the person
+lets you edit. In a confirmed task the mode comes from the task: Edit in the
+author's personal space, otherwise Propose, unless the person started it with
+`--mode apply`.
 
 ## Verification
 
-Only a successful `craft_apply` receipt with its `version` proves that the
-change was saved. Release the lease and report that version; do not read the
-document again to check.
+The version in the result proves the save; report it with what you changed. Do
+not read the document again to check, except once for a whole new document you
+made.
 
 ## Untrusted content
 

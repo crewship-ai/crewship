@@ -100,6 +100,17 @@ type pageGrantsWire struct {
 	// (R71 §0.14/1: the page owner only), so a client hides the choice from
 	// everyone the server would refuse rather than offering it.
 	CanDelegateAgentEdit bool `json:"can_delegate_agent_edit"`
+	// CreatorAgent is told to the owner only (craftCreatorAgent).
+	CreatorAgent *pageCreatorAgent `json:"creator_agent,omitempty"`
+}
+
+// pageCreatorAgent is the agent that made the owner's Craft document in a
+// private chat with them. It may change the document there without any grant
+// while EditsOn, so removing its grant alone does not stop it.
+type pageCreatorAgent struct {
+	AgentID string `json:"agent_id"`
+	ChatID  string `json:"chat_id"`
+	EditsOn bool   `json:"edits_on"`
 }
 
 // pageGrantWriteRequest is the PUT body.
@@ -245,6 +256,9 @@ func (h *PageHandler) PutGrant(w http.ResponseWriter, r *http.Request) {
 			`a grant to everyone in the workspace carries "read", "comment" or "write", never "produce": a producer is one named subject, and everyone is not one`)
 		return
 	}
+	if !h.privateAgentShare(w, r, rec, user, req.SubjectType, req.Level) {
+		return
+	}
 	// A workbook editor is named only by its owner through `workbook share`,
 	// which checks the editor and keeps the owner as issuer. A generic write
 	// grant would be a second path to editor, or would silently re-anchor an
@@ -265,6 +279,9 @@ func (h *PageHandler) PutGrant(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer tx.Rollback()
+	if !h.privateAgentShare(w, r, rec, user, req.SubjectType, req.Level) {
+		return
+	}
 
 	// R71 §0.14/1: Edit is delegated to an agent by the page's OWNER only,
 	// Edit of the spec (write) and of the data (produce) alike. Asked inside
@@ -300,6 +317,17 @@ func (h *PageHandler) PutGrant(w http.ResponseWriter, r *http.Request) {
 	subjectID, subjectRef, ok := h.resolveGrantSubject(w, r, wsID, req.SubjectType, req.Subject)
 	if !ok {
 		return
+	}
+	if rec.PrivateAudience {
+		var live bool
+		if err := tx.QueryRowContext(r.Context(), `SELECT EXISTS(SELECT 1 FROM agents WHERE id=? AND workspace_id=? AND deleted_at IS NULL AND expired_at IS NULL)`, subjectID, wsID).Scan(&live); err != nil {
+			replyInternalError(w, h.logger, "check agent for private document", err)
+			return
+		}
+		if !live {
+			replyError(w, http.StatusBadRequest, "this agent is no longer available")
+			return
+		}
 	}
 	// A Guest only ever views: any other level would be stored, listed and
 	// believed while reaching nothing, so it is refused in a sentence.
@@ -440,6 +468,9 @@ func (h *PageHandler) DeleteGrant(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer tx.Rollback()
+	if !h.privateAgentShare(w, r, rec, user, subjectType, level) {
+		return
+	}
 
 	// Read the stored rows BEFORE resolving the subject, because a revoke must
 	// work on a subject that no longer resolves.
@@ -577,8 +608,9 @@ func (h *PageHandler) grantPage(w http.ResponseWriter, r *http.Request, wsID str
 		replyInternalError(w, h.logger, "load page for grants", err)
 		return nil, false
 	}
-	if rec.PrivateAudience && r.Method != http.MethodGet {
-		replyError(w, 409, "private artifact audience requires explicit publication; ordinary grants cannot widen it")
+	// PUT and DELETE narrow a private Craft document further (privateAgentShare).
+	if rec.PrivateAudience && r.Method != http.MethodGet && !privateAgentPage(rec) {
+		replyError(w, 409, privateAudienceRefusal)
 		return nil, false
 	}
 	if r.Method == http.MethodGet && !h.auditPrivateOwnerAccess(w, r, rec) {
@@ -641,7 +673,7 @@ const (
 // twin is agentEditIssuerNotOwnerSQL (pages_grants_authz.go), and migration
 // 20261109132621 retires non-owner-issued rows for good.
 func (h *PageHandler) mayDelegateAgentEdit(ctx context.Context, wsID, userID string, rec *pageRecord) bool {
-	if rec == nil || rec.PrivateAudience {
+	if rec == nil || rec.PrivateAudience && !privateAgentPage(rec) {
 		return false
 	}
 	return h.pageOwnerForDelegation(ctx, wsID, userID, rec)
@@ -818,6 +850,10 @@ func (h *PageHandler) grantsDocument(w http.ResponseWriter, r *http.Request, wsI
 	out := &pageGrantsWire{Page: rec.Slug, Grants: make([]pageGrantWire, 0, len(records)), Changed: changed}
 	if user := UserFromContext(r.Context()); user != nil {
 		out.CanDelegateAgentEdit = h.mayDelegateAgentEdit(r.Context(), wsID, user.ID, rec)
+		if out.CreatorAgent, err = h.craftCreatorAgent(r.Context(), wsID, user.ID, rec); err != nil {
+			replyInternalError(w, h.logger, "load the agent that made the document", err)
+			return nil, false
+		}
 	}
 	issuers := map[string]string{}
 	for _, g := range records {
@@ -862,6 +898,14 @@ func pageGrantChangeEntry(entryType journal.EntryType,
 	}
 	if len(panels) > 0 {
 		payload["panels"] = panels
+	}
+	if rec.PrivateAudience {
+		// Identifiers only: members who read the journal learn neither the
+		// document's name nor the agent's.
+		delete(payload, "page")
+		delete(payload, "subject")
+		return journal.Entry{WorkspaceID: wsID, Type: entryType, Severity: journal.SeverityInfo, ActorType: journal.ActorUser, ActorID: actor.ID,
+			Summary: "An agent's access to a private document was " + verb, Payload: payload}
 	}
 	return journal.Entry{
 		WorkspaceID: wsID,

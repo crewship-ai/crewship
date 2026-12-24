@@ -2,6 +2,7 @@ package chatbridge
 
 import (
 	"context"
+	"slices"
 
 	"github.com/crewship-ai/crewship/internal/chataudience"
 	"github.com/crewship-ai/crewship/internal/chatqueue"
@@ -23,24 +24,46 @@ type CraftMessageDocumentRecorder interface {
 	RecordCraftConsentOff(ctx context.Context, receipt *chataudience.Receipt, ref, page, attachment string) error
 }
 
+// CraftOpenPages is optional on the ArtifactRefRecorder: it verifies an open
+// Craft document that is no file of the chat, known only by its page.
+type CraftOpenPages interface {
+	// OpenCraftPage returns the document when the receipt's person has it as
+	// their own personal document, otherwise ErrOpenDocumentUnavailable.
+	OpenCraftPage(ctx context.Context, receipt *chataudience.Receipt, req chatqueue.OpenDocumentRequest) (chatqueue.OpenDocument, error)
+}
+
 // CraftDocumentApplications is optional on the ArtifactRefRecorder: it names
 // the Craft application of an attached native document ("" for none).
 type CraftDocumentApplications interface {
 	CraftApplicationOf(ctx context.Context, receipt *chataudience.Receipt, page string) string
+	// CraftAgentTools reports whether agents have tools for documents of app
+	// in the receipt's workspace.
+	CraftAgentTools(ctx context.Context, receipt *chataudience.Receipt, app string) (bool, error)
 }
 
 // craftAttachedApps returns the Craft application of each attached page
-// ("" when unknown or not a native Craft document).
-func (b *Bridge) craftAttachedApps(ctx context.Context, info *ChatInfo, pages []string) []string {
-	apps := make([]string, len(pages))
+// ("" when unknown or not a native Craft document), and which of them agents
+// have no tools for in this workspace.
+func (b *Bridge) craftAttachedApps(ctx context.Context, info *ChatInfo, pages []string) (apps, toolless []string) {
+	apps = make([]string, len(pages))
 	r, ok := b.artifactRefRecorder.(CraftDocumentApplications)
 	if !ok || info == nil || info.HumanAuthority == nil {
-		return apps
+		return apps, nil
 	}
 	for i, p := range pages {
 		apps[i] = r.CraftApplicationOf(ctx, info.HumanAuthority, p)
+		if apps[i] == "" || slices.Contains(toolless, apps[i]) {
+			continue
+		}
+		on, err := r.CraftAgentTools(ctx, info.HumanAuthority, apps[i])
+		if err != nil {
+			// Not known is not "off": the run gets the usual text, and the tools say themselves if they are.
+			b.logger.Warn("agent tools of an attached document", "application", apps[i], "chat_id", info.HumanAuthority.ChatID, "error", err)
+		} else if !on {
+			toolless = append(toolless, apps[i])
+		}
 	}
-	return apps
+	return apps, toolless
 }
 
 type craftNamedDocument struct {

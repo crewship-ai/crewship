@@ -4,15 +4,15 @@ import { useCallback, useEffect, useRef, useState } from "react"
 import { Button } from "@/components/ui/button"
 import type { TurnPart } from "@/hooks/use-chat"
 import { answerContentRequest, ContentError, readContentRequest, type ContentPage, type ContentRequest } from "@/lib/pages/artifact-content"
+import { isTool } from "../../v5/cards/tool-part"
 import { unwrapToolText } from "../projects/tool-result"
 
-const TOOL = /(^|__)artifact_content_request$/
 const REQUEST_ID = /^acr_[A-Za-z0-9_-]{1,80}$/
 const toolName = (p: TurnPart): string => p.activity?.name || (typeof p.metadata?.tool_name === "string" ? p.metadata.tool_name : "") || p.content || ""
 
 /** The ID of the request an artifact_content_request step made, or undefined. Nothing else is read from the agent's side. */
 export function contentRequestOfTool(call: TurnPart, result?: TurnPart): string | undefined {
-  if (!TOOL.test(toolName(call))) return undefined
+  if (!isTool(toolName(call), "artifact_content_request")) return undefined
   const output = result ? result.content : call.activity?.output
   if (typeof output !== "string") return undefined
   try {

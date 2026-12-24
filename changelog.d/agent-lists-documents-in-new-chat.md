@@ -1,0 +1,1 @@
+- **An agent that was once given a spreadsheet can make documents in a new chat again.** When it first asked which documents the chat has, it was told the workspace does not allow it to change documents, and gave up.

@@ -9,6 +9,7 @@ package api
 // → the previous secret stops validating immediately.
 
 import (
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"io"
@@ -16,6 +17,7 @@ import (
 	"time"
 
 	"github.com/crewship-ai/crewship/internal/encryption"
+	"github.com/crewship-ai/crewship/internal/pipeline"
 	"github.com/crewship-ai/crewship/internal/tsformat"
 )
 
@@ -118,13 +120,26 @@ func (h *AgentHandler) RotateWebhookSecret(w http.ResponseWriter, r *http.Reques
 	if ttl > 0 {
 		prevExpires = tsformat.Format(nowT.Add(time.Duration(ttl) * time.Second))
 	}
-	res, err := h.db.ExecContext(r.Context(), `
+	// Runs this key starts reach artifacts only as far as its issuer does.
+	tx, err := h.db.BeginTx(r.Context(), nil)
+	if err != nil {
+		replyInternalError(w, h.logger, "begin webhook secret rotate", err)
+		return
+	}
+	defer func() { _ = tx.Rollback() }()
+	vouch, err := webhookKeyVouching(r, tx, workspaceID, agentID)
+	if err != nil {
+		replyInternalError(w, h.logger, "record webhook key issuer", err)
+		return
+	}
+	res, err := tx.ExecContext(r.Context(), `
 		UPDATE agents SET
+			webhook_secret_set_by_user_id = ?, webhook_secret_set_by_member_id = ?, webhook_secret_set_at = ?, webhook_secret_set_config_sha256 = ?,
 			previous_webhook_secret = CASE WHEN ? IS NOT NULL AND webhook_secret IS NOT NULL AND webhook_secret != '' THEN webhook_secret ELSE NULL END,
 			previous_webhook_secret_expires_at = CASE WHEN ? IS NOT NULL AND webhook_secret IS NOT NULL AND webhook_secret != '' THEN ? ELSE NULL END,
 			webhook_secret = ?, updated_at = ?
 		WHERE id = ? AND workspace_id = ? AND deleted_at IS NULL`,
-		prevExpires, prevExpires, prevExpires, storedSecret, now, agentID, workspaceID)
+		append(vouch, prevExpires, prevExpires, prevExpires, storedSecret, now, agentID, workspaceID)...)
 	if err != nil {
 		h.logger.Error("webhook secret rotate", "agent_id", agentID, "error", err)
 		replyError(w, http.StatusInternalServerError, "Internal server error")
@@ -134,6 +149,10 @@ func (h *AgentHandler) RotateWebhookSecret(w http.ResponseWriter, r *http.Reques
 	// agent shows up as a zero-row UPDATE instead.
 	if n, _ := res.RowsAffected(); n == 0 {
 		replyError(w, http.StatusNotFound, "Agent not found")
+		return
+	}
+	if err := tx.Commit(); err != nil {
+		replyInternalError(w, h.logger, "commit webhook secret rotate", err)
 		return
 	}
 
@@ -193,5 +212,70 @@ func (h *AgentHandler) RevokePreviousWebhookSecret(w http.ResponseWriter, r *htt
 		return
 	}
 	auditFromRequest(r, h.db, "agent.webhook_previous_secret.revoked", "AGENT", agentID, nil)
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// webhookKeyVouching is who vouches for the agent's webhook key from now on, and
+// for which setup: the signed-in person of r with their membership, or nobody.
+func webhookKeyVouching(r *http.Request, tx *sql.Tx, workspaceID, agentID string) ([]any, error) {
+	user, member, at, err := agentScheduleAuthorColumns(r, tx, workspaceID)
+	if err != nil || user == nil {
+		return []any{nil, nil, nil, nil}, err
+	}
+	setup, err := pipeline.AgentSetup(r.Context(), tx, workspaceID, agentID)
+	if errors.Is(err, sql.ErrNoRows) {
+		err = nil // no such agent: the caller's UPDATE finds none and says so
+	}
+	return []any{user, member, at, setup}, err
+}
+
+// ConfirmWebhookSecret makes the signed-in person the one who vouches for the
+// agent's current webhook secret and for the agent as it is now, without a new
+// secret for the sender. It takes the same right as issuing one.
+// POST /api/v1/agents/{agentId}/webhook-secret/confirm
+func (h *AgentHandler) ConfirmWebhookSecret(w http.ResponseWriter, r *http.Request) {
+	agentID, workspaceID := r.PathValue("agentId"), WorkspaceIDFromContext(r.Context())
+	role, callerUserID := RoleFromContext(r.Context()), ""
+	if user := UserFromContext(r.Context()); user != nil {
+		callerUserID = user.ID
+	}
+	ok, err := canEditAgent(r.Context(), h.db, callerUserID, role, agentID)
+	if err != nil {
+		replyInternalError(w, h.logger, "webhook secret confirm gate", err)
+		return
+	}
+	if !ok {
+		replyForbidden(w, h.logger, callerUserID, role, "agent.webhook_secret.confirm", "agent:"+agentID)
+		return
+	}
+	tx, err := h.db.BeginTx(r.Context(), nil)
+	if err != nil {
+		replyInternalError(w, h.logger, "begin webhook secret confirm", err)
+		return
+	}
+	defer func() { _ = tx.Rollback() }()
+	vouch, err := webhookKeyVouching(r, tx, workspaceID, agentID)
+	if err != nil {
+		replyInternalError(w, h.logger, "record webhook key issuer", err)
+		return
+	}
+	if vouch[0] == nil {
+		replyError(w, http.StatusForbidden, "Only a signed-in person can confirm a webhook secret")
+		return
+	}
+	res, err := tx.ExecContext(r.Context(), `UPDATE agents SET webhook_secret_set_by_user_id=?,webhook_secret_set_by_member_id=?,webhook_secret_set_at=?,webhook_secret_set_config_sha256=?,updated_at=?
+ WHERE id=? AND workspace_id=? AND deleted_at IS NULL AND COALESCE(webhook_secret,'')!=''`, append(vouch, tsformat.Format(time.Now()), agentID, workspaceID)...)
+	if err == nil {
+		if n, _ := res.RowsAffected(); n == 0 {
+			replyError(w, http.StatusNotFound, "Agent not found, or it has no webhook secret")
+			return
+		}
+		err = tx.Commit()
+	}
+	if err != nil {
+		replyInternalError(w, h.logger, "confirm webhook secret", err)
+		return
+	}
+	auditFromRequest(r, h.db, "agent.webhook_secret.confirmed", "AGENT", agentID, nil)
 	w.WriteHeader(http.StatusNoContent)
 }

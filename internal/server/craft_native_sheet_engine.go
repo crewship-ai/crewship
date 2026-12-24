@@ -26,6 +26,9 @@ type sheetSessions struct {
 	adapters map[*craftsession.Manager]*goapi.CraftNativeSheetAgentAdapter
 	// dirs hold the engine modules of installed packages; removed on Close.
 	dirs []string
+	// closed: the server stops. A request still being answered starts no other
+	// worker, which nothing would end, and writes no other module.
+	closed bool
 }
 
 func (s *sheetSessions) manager(profile goapi.CraftNativeDocumentProfile) *craftsession.Manager {
@@ -71,6 +74,9 @@ func (s *sheetSessions) recalculationManager(profile goapi.CraftNativeDocumentPr
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.closed {
+		return nil
+	}
 	key := "recalculate:" + profile.CLISHA256
 	if m := s.managers[key]; m != nil {
 		return m
@@ -100,6 +106,9 @@ func (s *sheetSessions) managerKind(profile goapi.CraftNativeDocumentProfile, ho
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.closed {
+		return nil
+	}
 	// One manager per engine digest. An operator profile names its module by
 	// path; an installed package carries it as verified bytes, written once to
 	// a private file for the workers (as the import does).
@@ -193,7 +202,7 @@ func (s *sheetSessions) Close() {
 	for _, dir := range s.dirs {
 		_ = os.RemoveAll(dir)
 	}
-	s.managers, s.adapters, s.dirs = nil, nil, nil
+	s.managers, s.adapters, s.dirs, s.closed = nil, nil, nil, true
 }
 
 // sheetEngine adapts a craftsession.Manager to the narrow interface the Sheet

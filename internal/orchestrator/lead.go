@@ -165,7 +165,7 @@ when you size the work.
 //
 // Returns empty string when the lead has neither — a solo lead with no links
 // has nothing to orchestrate.
-func BuildLeadContext(members []CrewMember, connected []ConnectedCrew) string {
+func BuildLeadContext(members []CrewMember, connected []ConnectedCrew, fence *untrusted.Fence) string {
 	reachable := make([]ConnectedCrew, 0, len(connected))
 	for _, c := range connected {
 		if c.CanDispatch() {
@@ -199,31 +199,8 @@ func BuildLeadContext(members []CrewMember, connected []ConnectedCrew) string {
 	}
 
 	for _, m := range members {
-		if m.RoleTitle != "" {
-			fmt.Fprintf(&b, "- %s (@%s, %s)", m.Name, m.Slug, m.RoleTitle)
-		} else {
-			fmt.Fprintf(&b, "- %s (@%s)", m.Name, m.Slug)
-		}
-		if m.Description != "" {
-			// A member's free-text description is attacker-influenceable (agents
-			// can be provisioned by lower-trust callers), so fence it as data
-			// before it lands in the lead's prompt (#808 M1). The @slug/name/role
-			// identifiers above stay unfenced — the delegation protocol reads them
-			// structurally.
-			fmt.Fprintf(&b, ": %s", untrusted.Wrap("crew_member", m.Description))
-		}
+		writeCrewMember(&b, m, true, fence)
 		b.WriteString("\n")
-		if len(m.Integrations) > 0 {
-			var parts []string
-			for _, ig := range m.Integrations {
-				if len(ig.Tools) > 0 {
-					parts = append(parts, fmt.Sprintf("%s (%s)", ig.Name, strings.Join(ig.Tools, ", ")))
-				} else {
-					parts = append(parts, ig.Name)
-				}
-			}
-			fmt.Fprintf(&b, "  Integrations: %s\n", strings.Join(parts, ", "))
-		}
 	}
 
 	// The crews this lead may hand work to, and who is in them. Without this
@@ -233,18 +210,17 @@ func BuildLeadContext(members []CrewMember, connected []ConnectedCrew) string {
 	if len(reachable) > 0 {
 		b.WriteString("\nCrews you can reach (linked to yours):\n")
 		for _, c := range reachable {
-			fmt.Fprintf(&b, "- %s (crew slug: %s)\n", c.Name, c.Slug)
+			// Names and roles are fenced as in writeCrewMember.
+			fmt.Fprintf(&b, "- crew slug: %s %s\n", c.Slug, fence.Wrap("crew", "Name: "+c.Name))
 			for _, a := range c.Agents {
-				switch {
-				case a.IsLead && a.RoleTitle != "":
-					fmt.Fprintf(&b, "  - @%s — %s (their lead; address the lead unless you need a specialist)\n", a.Slug, a.RoleTitle)
-				case a.IsLead:
-					fmt.Fprintf(&b, "  - @%s (their lead; address the lead unless you need a specialist)\n", a.Slug)
-				case a.RoleTitle != "":
-					fmt.Fprintf(&b, "  - @%s — %s\n", a.Slug, a.RoleTitle)
-				default:
-					fmt.Fprintf(&b, "  - @%s\n", a.Slug)
+				fmt.Fprintf(&b, "  - @%s", a.Slug)
+				if a.IsLead {
+					b.WriteString(" (their lead; address the lead unless you need a specialist)")
 				}
+				if a.RoleTitle != "" {
+					fmt.Fprintf(&b, " %s", fence.Wrap("crew_member", "Role: "+a.RoleTitle))
+				}
+				b.WriteString("\n")
 			}
 		}
 	}

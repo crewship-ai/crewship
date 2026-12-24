@@ -102,6 +102,41 @@ describe("the answers of one person", () => {
     expect(port.send).toHaveBeenCalledTimes(1)
   })
 
+  it("keeps to copy what was written to a question that is gone, until the question is back", async () => {
+    const form = await opened(saved(3, null, { area: 5 }))
+    port.save.mockImplementation(async (_, revision, values) => saved(revision + 1, values))
+    form.write("style", "Wild"); form.write("kids", "yes")
+    const [style, area, kids] = BLOCK.fields
+    form.follow({ ...BLOCK, fields: [kids] }, false)
+    expect(form.leftover()).toEqual(["Wild"])
+    expect(form.unsentAnswers()).toEqual(["Wild", "Ano"])
+    await form.save()
+    expect(port.save).toHaveBeenLastCalledWith("wishes", 3, { kids: true }, false)
+    expect(form.leftover()).toEqual(["Wild"])
+    form.follow({ ...BLOCK, fields: [style, area] }, false)
+    expect(form.leftover()).toEqual(["Ano"])
+    expect(form.read().values.style).toBe("Wild")
+  })
+
+  it("keeps an answer whose option is gone or whose question asks for something else", async () => {
+    const choice = (options: string[]): FormBlock => ({ ...BLOCK, fields: [{ name: "style", label: "Style", kind: "choice", options }, { name: "kids", label: "Kids", kind: "yes_no" }] })
+    port.load.mockResolvedValue(saved(0))
+    port.save.mockImplementation(async (_, revision, values) => saved(revision + 1, values))
+    const form = new AnswersForm(choice(["Wild", "Formal"]), "cs", port, false)
+    form.start(); await vi.advanceTimersByTimeAsync(0)
+    form.write("style", "Wild"); form.write("kids", "no")
+    form.follow({ ...BLOCK, fields: [choice(["Formal"]).fields[0], { name: "kids", label: "Which kids", kind: "text" }] }, false)
+    expect(form.leftover()).toEqual(["Wild", "Ne"])
+    form.write("kids", "Ema"); await form.save()
+    expect(port.save).toHaveBeenLastCalledWith("wishes", 0, { kids: "Ema" }, false)
+  })
+
+  it("finds in a draft of an earlier form what is not asked any more", async () => {
+    const form = await opened(saved(4, { style: "Wild", pond: true, area: 2, fence: "Old" }, { fence: "Old" }))
+    expect(form.leftover()).toEqual(["Ano"])
+    expect(form.read()).toMatchObject({ values: { style: "Wild", area: "2" }, unsaved: false })
+  })
+
   it("saves nothing once answers are closed or the link has ended", async () => {
     const closed = await opened(saved(0), true)
     closed.write("style", "x"); await closed.save()

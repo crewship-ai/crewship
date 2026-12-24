@@ -16,6 +16,7 @@ func TestGridCraftMCPClaudePilotOwnsItsServerEntry(t *testing.T) {
 			URL        string
 			Headers    map[string]string
 			AlwaysLoad bool
+			Timeout    int
 		} `json:"mcpServers"`
 	}
 	if err := json.Unmarshal([]byte(out), &cfg); err != nil {
@@ -23,7 +24,7 @@ func TestGridCraftMCPClaudePilotOwnsItsServerEntry(t *testing.T) {
 	}
 	grid := cfg.MCPServers["gridcraft"]
 	if len(cfg.MCPServers) != 2 || grid.URL != "http://127.0.0.1:9119/mcp/gridcraft" ||
-		grid.Headers["Authorization"] != "Bearer ${CREWSHIP_AGENT_TOKEN}" || !grid.AlwaysLoad {
+		grid.Headers["Authorization"] != "Bearer ${CREWSHIP_AGENT_TOKEN}" || !grid.AlwaysLoad || grid.Timeout <= 180_000 {
 		t.Fatalf("pilot MCP configuration: %s", out)
 	}
 	o := &Orchestrator{}

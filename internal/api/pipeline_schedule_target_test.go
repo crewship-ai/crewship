@@ -21,6 +21,7 @@ func TestScheduleTargetAvailability_DeletedTargetExcludedFromList(t *testing.T) 
 		t.Run(name, func(t *testing.T) {
 			h, db, owner, ws := scheduleHandlerRig(t)
 			seedPipelineRow(t, db, ws, "pln_target", "target")
+			agentModesDefaultOff(t, db)
 			if flag {
 				mustExec(t, db, `INSERT INTO feature_flag_overrides(id,flag_id,workspace_id,enabled) VALUES('target-flag','ff_artifact_agent_access_modes',?,1)`, ws)
 			}

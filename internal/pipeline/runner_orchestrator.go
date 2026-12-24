@@ -517,7 +517,7 @@ func (r *OrchestratorRunner) RunStep(ctx context.Context, req AgentStepRequest) 
 	// recordRoutineArtifactRun for which routine runs qualify).
 	capability, endArtifactRun := recordRoutineArtifactRun(ctx, r.db, r.logger, r.journalE, req, info.CrewID, agentID, childRunID, time.Duration(runReq.TimeoutSecs)*time.Second)
 	defer endArtifactRun()
-	runReq.ArtifactRunCapability = capability
+	runReq = runReq.WithArtifactRun(capability)
 	runErr := r.orch.RunAgent(ctx, runReq, finalHandler)
 	recorder.Finish()
 	if terminalErr := r.recordChildTerminal(ctx, childRunID, runErr); terminalErr != nil && runErr == nil {

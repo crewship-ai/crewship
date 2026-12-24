@@ -218,7 +218,10 @@ work as for Projects, except that Design `restore` takes no `--base-version`. Wh
 
 Native documents are edited under a lease. People use `crewship craft
 availability|preview|connect <page>`; `preview` reads without opening a
-session. An agent task works only with the `craft_*` tools: `craft_read`
+session. An agent task works only with the `craft_*` tools. When it offers
+`craft_call`, use that: `craft_tools` lists the document's own tools, a change
+needs the `base_version` you read and a new `request_id`, `saved` names the new
+version and `proposed` means a person decides. Otherwise: `craft_read`
 (never takes a lease), `craft_acquire` (keep the returned `generation`),
 `craft_apply` with `generation`, `base_version`, a new `request_id` and 1-64
 `commands`, `craft_renew` while working, and `craft_release` after you have

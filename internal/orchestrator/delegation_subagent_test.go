@@ -13,13 +13,15 @@ import (
 	"context"
 	"strings"
 	"testing"
+
+	"github.com/crewship-ai/crewship/internal/untrusted"
 )
 
 func TestPeerContext_TellsANonLeadHowToDelegate(t *testing.T) {
 	out := BuildPeerContext([]CrewMember{
 		{Name: "Ada", Slug: "ada", RoleTitle: "engineer"},
 		{Name: "Bo", Slug: "bo"},
-	}, "cy")
+	}, "cy", untrusted.New())
 
 	if !strings.Contains(out, "9119/assign") {
 		t.Error("a non-lead agent is never told /assign exists, so the endpoint stays a secret rather than a permission")
@@ -33,7 +35,7 @@ func TestPeerContext_TellsANonLeadHowToDelegate(t *testing.T) {
 // mid-task and does not know a limit exists reports "Crewship is broken";
 // one that knows reports "I hit the delegation depth limit".
 func TestPeerContext_NamesTheDelegationCap(t *testing.T) {
-	out := BuildPeerContext([]CrewMember{{Name: "Ada", Slug: "ada"}}, "cy")
+	out := BuildPeerContext([]CrewMember{{Name: "Ada", Slug: "ada"}}, "cy", untrusted.New())
 	for _, want := range []string{"depth", "fan-out", "refused"} {
 		if !strings.Contains(strings.ToLower(out), want) {
 			t.Errorf("peer context must warn about %q — the cap is enforced server-side and the agent meets it as a 403", want)
@@ -44,7 +46,7 @@ func TestPeerContext_NamesTheDelegationCap(t *testing.T) {
 // Same obligation on the lead side: the recipe it has always had now has a
 // limit behind it.
 func TestLeadContext_NamesTheDelegationCap(t *testing.T) {
-	out := BuildLeadContext([]CrewMember{{Name: "Ada", Slug: "ada"}}, nil)
+	out := BuildLeadContext([]CrewMember{{Name: "Ada", Slug: "ada"}}, nil, untrusted.New())
 	if !strings.Contains(strings.ToLower(out), "fan-out") {
 		t.Error("lead context does not mention the fan-out limit its /assign recipe now runs into")
 	}

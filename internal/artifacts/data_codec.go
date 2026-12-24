@@ -143,7 +143,9 @@ func versionSourceTx(ctx context.Context, tx *sql.Tx, key VersionKey, version in
 
 // ParseDashboardCollections validates the bounded code declaration shared by
 // authorized data reads and Page kind metadata.
-func ParseDashboardCollections(raw []byte) ([]string, error) {
+func ParseDashboardCollections(raw []byte) ([]string, error) { return parseCollections(raw, 1) }
+
+func parseCollections(raw []byte, least int) ([]string, error) {
 	if len(raw) > 16384 || !validDataObject(raw) {
 		return nil, ErrVersionInvalid
 	}
@@ -153,7 +155,7 @@ func ParseDashboardCollections(raw []byte) ([]string, error) {
 	}
 	d := json.NewDecoder(bytes.NewReader(raw))
 	d.DisallowUnknownFields()
-	if !canonicalDataFields(raw, "schema_version", "collections") || d.Decode(&declaration) != nil || declaration.SchemaVersion != 1 || len(declaration.Collections) < 1 || len(declaration.Collections) > MaxDataCollections {
+	if !canonicalDataFields(raw, "schema_version", "collections") || d.Decode(&declaration) != nil || declaration.SchemaVersion != 1 || declaration.Collections == nil || len(declaration.Collections) < least || len(declaration.Collections) > MaxDataCollections {
 		return nil, ErrVersionInvalid
 	}
 	seen := map[string]bool{}

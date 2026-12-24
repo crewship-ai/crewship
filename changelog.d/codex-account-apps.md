@@ -1,0 +1,1 @@
+- **Agents on Codex work only with Crewship's tools.** A ChatGPT sign-in no longer brings that account's own apps into a run, so a presentation or document asked for in a chat is made in Crewship and not in the account.

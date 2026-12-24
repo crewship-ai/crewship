@@ -14,7 +14,8 @@ import (
 )
 
 // Runs without a human (#5317 step 5, #5339), behind the workspace flag
-// artifact_agent_access_modes.
+// artifact_agent_access_modes, and only where the workspace turned it on
+// itself: the instance default opens chat, never these runs.
 //
 // A routine, webhook or scheduled run has no human principal. It reaches an
 // artifact only when the HOST recorded the run before the agent started
@@ -34,7 +35,8 @@ import (
 // artifacts per run. It writes only through a live `write` grant on the
 // artifact itself that the artifact's owner issued, re-checked on every write;
 // never through a folder. A routine a person started also needs that person's
-// own access to the artifact, asked on every use. It reads (artifact_versions,
+// own access to the artifact, asked on every use, and a scheduled run needs
+// the same of the person who saved the schedule. It reads (artifact_versions,
 // artifact_files_list), publishes (artifact_publish) and removes attached files
 // (artifact_files_remove); it does not create, share, restore, comment, reply or
 // touch dashboard data or slides. It cannot add files, which needs a person's
@@ -58,7 +60,7 @@ var errUnattendedRun = errors.New("unattended artifact run not current")
 func (h *PageHandler) unattendedArtifactRequest(r *http.Request, ws, crew, agent, run string) *artifactRunAuthority {
 	capability := r.Header.Get(artifactrun.Header)
 	ctx := r.Context()
-	if capability == "" || !h.artifactRunModesOn(ctx, ws) {
+	if capability == "" || !h.unattendedModesOn(ctx, ws) {
 		return nil
 	}
 	a := h.lookupUnattendedRun(ctx, ws, crew, agent, run, capability)
@@ -66,6 +68,12 @@ func (h *PageHandler) unattendedArtifactRequest(r *http.Request, ws, crew, agent
 		return nil
 	}
 	return a
+}
+
+// unattendedModesOn: the workspace itself turned agent access modes on.
+func (h *PageHandler) unattendedModesOn(ctx context.Context, workspace string) bool {
+	on, err := artifactrun.On(ctx, h.pageAuthReader(ctx), workspace)
+	return err == nil && on
 }
 
 // errCodeRunCapabilityLost is the refusal a recorded run gets when its call
@@ -86,7 +94,7 @@ const journalArtifactRunCapabilityLost journal.EntryType = "artifact.run_capabil
 // such call per run is journaled.
 func (h *PageHandler) unattendedCapabilityLost(r *http.Request, ws, crew, agent, run string) bool {
 	ctx := r.Context()
-	if r.Header.Get(artifactrun.Header) != "" || !h.artifactRunModesOn(ctx, ws) {
+	if r.Header.Get(artifactrun.Header) != "" || !h.unattendedModesOn(ctx, ws) {
 		return false
 	}
 	a := &artifactRunAuthority{WorkspaceID: ws, CrewID: crew, AgentID: agent, RunID: run, Unattended: true}
@@ -139,7 +147,7 @@ func (h *PageHandler) lookupUnattendedRun(ctx context.Context, ws, crew, agent, 
 // the run live in the journal (started, no terminal entry), its work attempt
 // (if any) current, and the workspace policy.
 func (h *PageHandler) checkUnattendedArtifactRun(ctx context.Context, a *artifactRunAuthority) error {
-	if a == nil || !a.Unattended || a.HumanUserID != "" || !h.artifactRunModesOn(ctx, a.WorkspaceID) || !h.artifactRunFamilyEnabled(ctx, a.WorkspaceID, "") {
+	if a == nil || !a.Unattended || a.HumanUserID != "" || !h.unattendedModesOn(ctx, a.WorkspaceID) || !h.artifactRunFamilyEnabled(ctx, a.WorkspaceID, "") {
 		return errUnattendedRun
 	}
 	q := h.pageAuthReader(ctx)
@@ -239,8 +247,8 @@ WHERE p.id=? AND p.workspace_id=? AND p.private_audience=0 AND f.agent_access IN
 		}
 		reach = runReachFolder
 	}
-	// A routine a person started never reaches more than that person: they
-	// must read the artifact themselves, as an ordinary member. Refused like
+	// A routine a person started, or a schedule they saved, never reaches more
+	// than that person: they must read the artifact themselves, as an ordinary member. Refused like
 	// a miss, so the run learns nothing about it.
 	if ok, err := h.unattendedStarterMay(ctx, a, rec, false); err != nil {
 		return "", err
@@ -251,6 +259,11 @@ WHERE p.id=? AND p.workspace_id=? AND p.private_audience=0 AND f.agent_access IN
 		return "", errArtifactProjectAccess
 	}
 	if write {
+		// What a webhook sends comes from outside the workspace: its run reads
+		// and never writes, whatever grant the agent holds.
+		if a.Trigger == artifactrun.TriggerWebhook {
+			return "", errArtifactProjectAccess
+		}
 		if ok, err := h.unattendedStarterMay(ctx, a, rec, true); err != nil {
 			return "", err
 		} else if !ok {
@@ -317,11 +330,21 @@ func (h *PageHandler) unattendedRunAsked(ctx context.Context, a *artifactRunAuth
 }
 
 // unattendedStarterMay: a routine a person started also needs that person's own
-// access. A webhook or a schedule has no such person and is decided by the
-// agent's access alone.
+// access, a scheduled run that of the person who saved the schedule, and a
+// webhook's (read only) that of the person who issued its key.
 func (h *PageHandler) unattendedStarterMay(ctx context.Context, a *artifactRunAuthority, rec *pageRecord, edit bool) (bool, error) {
-	if a.Trigger != artifactrun.TriggerRoutine {
-		return true, nil
+	switch a.Trigger {
+	case artifactrun.TriggerWebhook, artifactrun.TriggerScheduled:
+		author, err := h.unattendedVouchedBy(ctx, a)
+		if err != nil || author == "" {
+			return false, err
+		}
+		a.VouchedBy = author
+		may, _, err := h.runPersonMay(ctx, a.WorkspaceID, author, rec, edit)
+		return may, err
+	case artifactrun.TriggerRoutine:
+	default:
+		return false, nil
 	}
 	may, _, err := h.routineStarterMay(ctx, a.WorkspaceID, a.RunID, a.StartedBy, rec, edit)
 	return may, err

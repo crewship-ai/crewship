@@ -5,12 +5,10 @@ import (
 	"database/sql"
 	"io"
 	"net/http"
-	"slices"
 
 	"github.com/crewship-ai/crewship/internal/config"
 	"github.com/crewship-ai/crewship/internal/craftagent"
 	"github.com/crewship-ai/crewship/internal/craftapps"
-	"github.com/crewship-ai/crewship/internal/craftengine"
 	"github.com/crewship-ai/crewship/internal/craftsession"
 	"github.com/crewship-ai/crewship/internal/mooring"
 )
@@ -142,11 +140,14 @@ func (r *Router) registerCraftNativeRoutes() {
 		}
 		app := apps["wordcraft"]
 		d.retainedWord[app.documentPin()] = qualifiedNativeDocumentProfile{application: app, profile: profiles["wordcraft"]}
-		craftengine.Warm(profiles["wordcraft"].Engine)
 	}
+	d.warmEngines()
 	r.craftNativeDocuments = d
+	m.editorState = r.craftEditorState
 	m.agents = newCraftNativeAgentManager(m, d, r.craftNativeHTTPConfig)
 	_ = m.agents.start(r.webhookHandler)
+	m.agents.startConfirmationSweep(craftConfirmationSweep)
+	m.agents.preloadGridCraftTools()
 	authed, wsCtx := r.authMw.RequireAuth, r.authMw.RequireWorkspace
 	// Availability is Page-scoped and never treats an old profile as native.
 	// openapi: responses 200,401,403
@@ -230,8 +231,11 @@ func (r *Router) registerCraftNativeRoutes() {
 	// openapi: responses 200,401,403,404,422,503
 	r.mux.Handle("GET /api/v1/pages/{slug}/craft/preview", authed(wsCtx(r.providerAccountPolicy(http.HandlerFunc(d.preview)))))
 	// The small prepared preview of any page, for a card (content_preview_route.go).
-	// openapi: responses 200,401,403,404,500,503
+	// openapi: query slide:integer; responses 200,401,403,404,500,503
 	r.mux.Handle("GET /api/v1/pages/{slug}/preview", authed(wsCtx(r.providerAccountPolicy(http.HandlerFunc(d.contentPreview)))))
+	// A PDF or CAD document to read as a PDF, without an editing session (craft_native_view.go).
+	// openapi: query pdf:string; responses 200,206,304,401,403,404,416,500,503
+	r.mux.Handle("GET /api/v1/pages/{slug}/craft/view", authed(wsCtx(r.providerAccountPolicy(http.HandlerFunc(d.view)))))
 	// openapi: responses 200,400,401,403,409,422,500,503
 	r.authedMut("POST", "/api/v1/pages/{slug}/craft/document/share", roleSelf, d.shareSnapshot)
 	// openapi: responses 200,401,403,409,422,503
@@ -327,17 +331,6 @@ func (r *Router) qualifyStartupProfiles() (map[string]craftNativeApplication, ma
 			continue
 		}
 		applications[app], profiles[app] = a[app], q[app]
-	}
-	// Prepare every engine in the background, one at a time. Readiness does
-	// not wait: a request that needs an engine sooner waits briefly for the
-	// same preparation or is told it is being prepared.
-	order := make([]string, 0, len(profiles))
-	for app := range profiles {
-		order = append(order, app)
-	}
-	slices.Sort(order)
-	for _, app := range order {
-		craftengine.Warm(profiles[app].Engine)
 	}
 	return applications, profiles, nil
 }

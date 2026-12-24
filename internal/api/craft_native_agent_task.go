@@ -80,10 +80,10 @@ func (m *craftNativeAgentManager) produceTask(ctx context.Context, slug string, 
 		return zero, refuse(craftNativeAgentReasonCapacity)
 	}
 	if application, ok := m.documents.resolveDocument(proof.application, proof.pin); !ok || application.application.Store.Format == mooring.NativeFormatWorkbook ||
-		application.application.Store.Format == mooring.NativeFormatFile {
+		application.application.Store.Format == mooring.NativeFormatFile && !m.craftAgentOn(ctx, tx, ws, proof.application) {
 		// An agent edits only a document it can read and write: a file
-		// application's bytes are its own format, which no agent tool edits, so
-		// a task would only hold the edit lease until it expired.
+		// application's bytes are its own format, which only its craft_call
+		// tools edit. A workbook's tools are bound to a chat run.
 		return zero, mooring.ErrNativeDisabled
 	}
 	original, err := chataudience.CaptureTrustedQuery(ctx, tx, input.ChatID, source.UserID, nil)
@@ -108,8 +108,10 @@ func (m *craftNativeAgentManager) produceTask(ctx context.Context, slug string, 
 		return zero, refuse(craftNativeAgentReasonInstructionUnusable)
 	}
 	// The workspace agent artifact policy is the ceiling for every agent write
-	// to an artifact; whole-document consent works only inside it (#4681).
-	if !m.human.pages.artifactAgentPolicyAllows(ctx, ws, crew) {
+	// to an artifact; whole-document consent works only inside it (#4681). With
+	// agent access modes on, a workspace that never saved a policy allows its
+	// live crews, as in the chat: the person consents to this one document here.
+	if !m.human.pages.artifactScopedPolicyAllows(ctx, ws, crew) {
 		return zero, refuse(craftNativeAgentPolicyReason(ctx, tx, ws))
 	}
 	// R71 §0.14/1 (#5235): the author's own Edit is lent to the agent only

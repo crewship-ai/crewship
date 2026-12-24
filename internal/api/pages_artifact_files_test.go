@@ -365,6 +365,7 @@ func sourceUser(t *testing.T, g *runScopeRig, page, path string) string {
 func TestArtifactFilesAgentReachesOnlyItsOwnFolders(t *testing.T) {
 	g, src, crew := artifactFilesRig(t)
 	id := g.create(t, g.f.a.HumanUserID, "MEMBER", "agent-files")
+	g.madeHere(t, id)
 	g.create(t, g.f.a.HumanUserID, "MEMBER", "agent-other")
 	g.start(t, id)
 	for _, source := range []string{
@@ -418,6 +419,7 @@ func TestArtifactFilesAgentReachesOnlyItsOwnFolders(t *testing.T) {
 func TestArtifactFilesUnattendedRun(t *testing.T) {
 	g, src, _ := artifactFilesRig(t)
 	id := g.standing(t, "unattended-files", g.f.a.AgentID, "write", g.f.a.HumanUserID)
+	g.madeHere(t, id)
 	g.start(t, id)
 	add := `{"base_version":%d,"add":[{"path":"a.png","source":"/crew/shared/a.png"},{"path":"b.png","source":"/crew/shared/a.png"}]}`
 	if w := g.tool("artifact_files_add", "unattended-files", fmt.Sprintf(add, 1)); w.Code != 200 {
@@ -486,6 +488,7 @@ func TestArtifactFilesRefuseLinks(t *testing.T) {
 
 	g, _, _ := artifactFilesRig(t)
 	id := g.create(t, g.f.a.HumanUserID, "MEMBER", "agent-links")
+	g.madeHere(t, id)
 	g.start(t, id)
 	g.router.pages.crewFiles = NewProxyHandler(g.f.rig.db, newTestLogger(), sock).openCrewFile
 	check(g.tool("artifact_files_add", "agent-links", `{"base_version":1,"add":[{"path":"a.png","source":"/output/principal-agent/a.png"}]}`))

@@ -55,7 +55,8 @@ chat_origin_id TEXT,
     creator_kind             TEXT,
     creator_user_id          TEXT,
     creator_member_id        TEXT,
-    creator_set_at           TEXT
+    creator_set_at           TEXT,
+    creator_setup_sha256  TEXT
 );
 `
 

@@ -220,14 +220,19 @@ The system prompt for each role reflects this equality:
 
 ## Agent access to artifacts from chat
 
-Behind the workspace feature flag `artifact_agent_access_modes`, off by
-default (`crewship feature-flag` turns it on per workspace). One exception: when the
-instance switch for agents in Word and Sheet is on (the default wherever an
-application is installed; `crewship admin instance applications enable agents`), a native Sheet
-attached to a message in the person's own private chat works without the
-flag, unless the workspace has an explicit override turning it off. A message
-that references anything else, and every other rule below, still needs the
-flag. With it off the `artifact_refs` message key is ignored, and turning it off later
+Behind the workspace feature flag `artifact_agent_access_modes`, on by
+default (`crewship feature-flag disable artifact_agent_access_modes` turns it
+off for one workspace). Native Sheets and other Craft documents also follow the
+instance switch for agents in Word and Sheet (on wherever an application is
+installed; `crewship admin instance applications disable agents`): while an administrator has it off, agents in every workspace lose the Word and
+Sheet tools and a message that attaches such a document for an agent is refused
+at once, also where the workspace turned the flag on itself. The switch does
+not stop two things: work on one document that a person explicitly approved (an
+exact-run consent or a mandate), and, in a workspace that turned the flag on
+itself, reading a document the agent was already given. With the instance switch on,
+a native Sheet attached to a message in the person's own private chat works
+even where the flag's instance default is off, unless the workspace has an
+explicit override turning it off. Every other rule below needs the flag. With it off the `artifact_refs` message key is ignored, and turning it off later
 starts already-referenced runs the ordinary way, binding nothing.
 
 - An agent reaches an artifact from a chat run only through a **structured
@@ -246,8 +251,19 @@ starts already-referenced runs the ordinary way, binding nothing.
 - With the flag on, a chat run reads an artifact only if it was attached, was
   created by the agent in this chat and is still the human's, or the agent
   holds its own grant on it; the human's member-level access is rechecked on
-  every use. Writes are limited to the human's own attached or created
-  artifacts; agents never share or publish.
+  every use. An attached artifact is read only, except a native Craft
+  document attached with **Allow agent edits**. Other writes are limited to the
+  human's own artifacts that the agent created in this chat or was given
+  through "edit with agent"; agents never share or publish.
+- The owner of a private native Craft document can grant one named live agent
+  `read`, `propose` or `write` on it; the document stays private, and every
+  other grant on a private page is refused (409). Only the owner's own browser session
+  may add or remove it, never a token, an agent or a workspace administrator.
+  The grant counts only for a run that answers a message the owner wrote in
+  their own private chat with that agent, never in a group chat, a routine or
+  delegated work, and only while the owner who issued it still owns the document. It is
+  read again on every call and in the transaction that saves. The journal
+  records each change by identifiers, without the document's name.
 - A folder can let the agents of its owning crew read its non-private
   pages (`crewship page folder agent-access`, or **Can suggest** / **Viewer** in Folder settings; admin or the crew's
   MANAGER+). Never edit, never another crew's agents, never Personal pages;
@@ -304,25 +320,71 @@ starts already-referenced runs the ordinary way, binding nothing.
   once they can no longer be confirmed. "Run now" on a schedule always runs the
   schedule's saved inputs and is not the start of the person who pressed it;
   a run started through the run API is always its caller's own start, whatever
-  `triggered_via` says. For a schedule only the creator's
-  standing above is checked, not their access to each artifact. Such a run
+  `triggered_via` says. A scheduled run needs
+  the same access from the person who saved the schedule, besides their
+  standing above; for a schedule set on an agent itself that is whoever last
+  saved its time or prompt; turning it on or off changes nobody. They vouch for
+  what they saved: when the agent's instructions, model, tools, skills,
+  integrations or persona changed since, the schedule runs without artifacts
+  until a person saves it again. For a routine's schedule that covers its
+  definition, every agent its steps name (in any branch, loop or check), and the
+  same for each routine it calls; one that cannot be found counts as changed.
+  Nobody vouches for a script's file, which can change without the routine: a
+  scheduled routine with a script step, its own or in a routine it calls, runs
+  without artifacts, and its history says so. A person who starts such a routine
+  themselves vouches for the script's file as it is at that moment too. What a
+  script prints reaches a later agent step marked as untrusted data, however the
+  routine started.
+  A run that may reach artifacts without a person reads no memory, neither the
+  agent's nor the crew's, because others may write there. Crewship saves none for
+  it and feeds no learning from it either, and the same goes for a chat run once it
+  opened an artifact
+  that was attached or that its agent has standing access to. In a chat where any
+  run did so, later messages feed no automatic learning (outcome summary,
+  learning after the run) either. The agent can still save to memory in such a
+  later message; it is told to do so only when a person asks for it in that chat
+  and to say what it saved, which is an instruction and not a guarantee. Other
+  runs keep theirs. All of this is about writes through Crewship, see
+  [what a process in the container can change](/guides/agent-memory#common-pitfalls).
+  When Crewship cannot confirm that a run may write memory, nothing
+  is saved and the agent is told so. A schedule with no
+  recorded person, one an agent changed last, or one changed after the run began
+  reaches nothing. A webhook's run needs the same access and standing from the
+  person who issued the agent's webhook secret or last confirmed it, and the
+  agent must be set up as it was then. Someone who may issue a secret can confirm
+  the current one (`crewship agent confirm-webhook-secret`) and then vouches for
+  it; the sender changes nothing. A secret nobody has vouched for since the
+  upgrade, or the replaced secret of a rotation overlap, reaches nothing.
+  Replaying a run reaches artifacts only when the original was a person's own
+  start, never for a scheduled run. All
+  of this applies only in a workspace that turned the flag on itself: the
+  instance default opens chat, never a run without a person. Such a run
   reaches at most `run_read_limit` distinct artifacts
-  per run (429 `artifact_run_limit`). It writes only through a live `write`
-  grant the artifact's owner gave the agent on that artifact, never through a
-  folder, and it does not create, share, restore, comment or touch dashboard
+  per run (429 `artifact_run_limit`). A run a webhook started only reads. Any
+  other writes only through a live `write` grant the artifact's owner gave the
+  agent on that artifact, never through a folder, and none does create, share, restore, comment or touch dashboard
   data. Not solved: agents of one crew container share UID 1001, so a
   sibling that steals another agent's run token (for example from
   `/proc/<pid>/environ`) also gets that run's capability through the
   sidecar. The capability adds nothing beyond the token; this is the same
   exposure chat runs have.
-- Per-run limits (3 created, 50 distinct standing reads) and a per-crew hourly
-  page limit (20) come from `crewship workspace artifact-policy`.
+- Taking access away stops further reads. It does not erase what an agent already
+  read: its memory, its earlier answers, and files it wrote stay. The security
+  boundary is the crew: its agents share one container and its files, so give an
+  agent access only to what its whole crew may know.
+- One run reads at most 50 distinct artifacts through standing access and
+  creates at most 25. A workspace that saved a policy (`crewship workspace
+  artifact-policy`) can set other limits, and there a crew also creates at most
+  20 pages per hour unless it set another number. Without a saved policy there
+  is no hourly limit.
 - A Design is reached the same way as an artifact project. A run reads the
   version its human is entitled to: the shared version for a Viewer or
   Commenter, the latest for an Editor (edit held only through the ADMIN or
   OWNER role does not count). In a project a person with Edit can also open the
-  shared version by its number; a run acting for them cannot. Agents still never
-  create a Design.
+  shared version by its number; a run acting for them cannot. Through "edit with
+  agent" a run also changes a Design its human does not own, if that human has
+  Edit there themselves and the Design's owner gave the agent Edit. Agents still
+  never create a Design.
 - Word documents, Sheets (GridCraft) and Mooring documents are read through
   the run's scope like any other artifact, with the human's own read of that
   kind rechecked on every use: a Word document as an ordinary member reads

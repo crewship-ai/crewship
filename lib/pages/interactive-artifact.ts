@@ -308,8 +308,10 @@ export function missingInteractiveRuntime(files: ArtifactFile[]): string | null 
       !/^\s*\{\s*"schema_version"\s*:\s*1\s*\}\s*$/.test(marker.content)) {
     return 'This version has an invalid interactive.json. Ask the author to save it as application/json with only {"schema_version":1}.'
   }
-  if (!files.some(file => file.path === "dashboard.json" && file.media_type === "application/json") || !parseDashboardManifest(files)) {
-    return "This version needs a valid dashboard.json. Ask the author to declare the app’s data collections and save a new version."
+  // An App that keeps no shared data needs no dashboard.json, or one with an empty list.
+  const declared = files.find(file => file.path === "dashboard.json")
+  if (declared && (declared.media_type !== "application/json" || !parseDashboardManifest(files, 0))) {
+    return "This version has an invalid dashboard.json. Ask the author to correct the app’s data collections and save a new version."
   }
   return "The server did not enable interactive preview for this version. Ask an administrator to check artifact_interactive and artifact_dashboard_data for this workspace."
 }

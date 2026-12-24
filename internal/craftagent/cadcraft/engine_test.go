@@ -53,6 +53,11 @@ func TestTextAndLayerEditsKeepTheRest(t *testing.T) {
 	cadcrafttest.TextAndLayerEdits(t, testEngine(t), apartment(t))
 }
 
+func TestAgentDrawsInABlankDrawing(t *testing.T) {
+	_, blank, _ := craftapps.Blank(craftapps.CAD)
+	cadcrafttest.BlankDrawing(t, testEngine(t), blank)
+}
+
 func TestAgentVerifiesTheDoorBeforeMoving(t *testing.T) {
 	cadcrafttest.VerifyBeforeMove(t, testEngine(t), apartment(t))
 }

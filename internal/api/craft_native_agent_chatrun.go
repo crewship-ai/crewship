@@ -22,7 +22,6 @@ import (
 	"github.com/crewship-ai/crewship/internal/craftapps"
 	"github.com/crewship-ai/crewship/internal/journal"
 	"github.com/crewship-ai/crewship/internal/mooring"
-	"github.com/crewship-ai/crewship/internal/runauthority"
 )
 
 // Sheet tools for an ordinary chat run (#5317 D1, native Sheet).
@@ -69,6 +68,7 @@ const (
 	CraftSheetReasonEditsOff        = "edits_off"
 	CraftSheetReasonQuestion        = "question"
 	CraftSheetReasonNameDocument    = "name_document"
+	CraftSheetReasonProtected       = "protected"
 	craftSheetReasonUnavailableText = "Native Craft agents are not available."
 	craftSheetInvalidReadQuery      = "Use a plain A1 address for range or cell and pass the sheet name separately."
 )
@@ -139,7 +139,11 @@ type craftNativeChatRun struct {
 	authority artifactRunAuthority
 	created   time.Time
 	// made: the agent created the document in this chat (craft_native_agent_created.go).
+	// It is also set for a document shared with the agent, with shared: both are
+	// bound by their own page and need no consent version.
 	made bool
+	// shared: the owner gave the agent access in Share (craft_native_agent_shared.go).
+	shared bool
 	// prewarmed is set by the run's first prewarm request; later ones are no-ops.
 	prewarmed atomic.Bool
 	// consentVersion is the revision the person allowed the agent to change
@@ -341,7 +345,7 @@ func (m *craftNativeAgentManager) replyChatRunGate(w http.ResponseWriter, r *htt
 	}
 	if gate.status == http.StatusForbidden && json.Unmarshal(gate.body.Bytes(), &answer) == nil && answer.Error == "no_human_principal" {
 		reason := CraftSheetReasonNotAttached
-		if ws := InternalTokenWorkspaceFromContext(r.Context()); !m.human.pages.artifactRunModesOn(r.Context(), ws) && !chatSheetSwitchOpen(r.Context(), m.human.pages.db, m.human.pages.instanceAgents, ws) {
+		if ws := InternalTokenWorkspaceFromContext(r.Context()); !m.human.pages.craftAgentModesOn(r.Context(), ws) && !chatSheetSwitchOpen(r.Context(), m.human.pages.db, m.human.pages.instanceAgents, ws) {
 			reason = CraftSheetReasonFeatureOff
 		}
 		replyChatSheetRefusal(w, http.StatusForbidden, reason)
@@ -445,7 +449,7 @@ func (b *craftNativeChatBuffer) finish(ctx context.Context, w http.ResponseWrite
 		if status == http.StatusForbidden {
 			logChatRunRefusal(context.Background(), "tool", status, b.body.Bytes(), nil)
 		}
-		reason := craftNativeChatReason(status, b.body.Bytes(), input, parsed)
+		reason := craftNativeChatReason(status, b.body.Bytes())
 		if craftNativeChatPassThrough(w, status, reason, b.body.Bytes()) {
 			return
 		}
@@ -523,7 +527,7 @@ func replyChatRunEngineFailure(ctx context.Context, w http.ResponseWriter, statu
 
 // craftNativeChatReason names a failed tool call from its status and the
 // tool's own answer, never from engine text or document content.
-func craftNativeChatReason(status int, body []byte, input craftNativeAgentToolRequest, parsed bool) string {
+func craftNativeChatReason(status int, body []byte) string {
 	var answer struct {
 		Reason     string `json:"reason"`
 		Code       string `json:"code"`
@@ -555,7 +559,7 @@ func craftNativeChatReason(status int, body []byte, input craftNativeAgentToolRe
 		return artifactStorageHeadroomCode
 	case status == http.StatusRequestEntityTooLarge:
 		return CraftSheetReasonTooLarge
-	case status == http.StatusBadRequest && (answer.Reason == CraftSheetReasonFormula || parsed && nativeAgentFormulaLike(input.Commands)):
+	case status == http.StatusBadRequest && answer.Reason == CraftSheetReasonFormula:
 		return CraftSheetReasonFormula
 	case status == http.StatusBadRequest:
 		return CraftSheetReasonInvalid
@@ -610,7 +614,7 @@ func (m *craftNativeAgentManager) bindChatRunDocument(r *http.Request, a *artifa
 		return nil, nil, chatRunDenied(1)
 	}
 	hash := sha256.Sum256([]byte(parts[1]))
-	made, err := m.chatRunTarget(r.Context(), a, doc)
+	made, shared, err := m.chatRunTarget(r.Context(), a, doc)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -621,7 +625,7 @@ func (m *craftNativeAgentManager) bindChatRunDocument(r *http.Request, a *artifa
 	}
 	m.mu.Unlock()
 	if e == nil {
-		if e, err = m.attachChatRunDocument(r.Context(), a, hash, made); err != nil {
+		if e, err = m.attachChatRunDocument(r.Context(), a, hash, made, shared); err != nil {
 			return nil, nil, err
 		}
 	}
@@ -645,12 +649,13 @@ func (m *craftNativeAgentManager) bindChatRunDocument(r *http.Request, a *artifa
 // the same writer transaction that checks its reach. It refuses anything but
 // exactly one attached native Sheet that the run's human owns personally.
 func (m *craftNativeAgentManager) attachChatRunEntry(ctx context.Context, a *artifactRunAuthority, hash [sha256.Size]byte) (*craftNativeAgentEntry, error) {
-	return m.attachChatRunDocument(ctx, a, hash, "")
+	return m.attachChatRunDocument(ctx, a, hash, "", false)
 }
 
 // attachChatRunDocument is attachChatRunEntry, or, with made, the same for the
-// one document of that id the agent created in this chat.
-func (m *craftNativeAgentManager) attachChatRunDocument(ctx context.Context, a *artifactRunAuthority, hash [sha256.Size]byte, made string) (*craftNativeAgentEntry, error) {
+// one document of that id the agent created in this chat or, with shared, was
+// given in Share.
+func (m *craftNativeAgentManager) attachChatRunDocument(ctx context.Context, a *artifactRunAuthority, hash [sha256.Size]byte, made string, shared bool) (*craftNativeAgentEntry, error) {
 	if m == nil || !m.enabled || m.human == nil || m.human.clock == nil || m.documents == nil || a == nil ||
 		!mooring.ValidWireIdentifier(a.RunID) || !mooring.ValidWireIdentifier(a.AgentID) || !mooring.ValidWireIdentifier(a.CrewID) || !mooring.ValidWireIdentifier(a.ChatID) || !mooring.ValidWireIdentifier(a.MessageID) {
 		return nil, chatRunDenied(3)
@@ -665,11 +670,11 @@ func (m *craftNativeAgentManager) attachChatRunDocument(ctx context.Context, a *
 	// With the workspace flag off nothing here exists: the run has no Sheet,
 	// unless the instance switch opens the one Sheet attached to the message
 	// (checked below, once that Sheet is known).
-	flagOn := pages.artifactRunModesOn(ctx, a.WorkspaceID)
+	flagOn := pages.craftAgentModesOn(ctx, a.WorkspaceID)
 	if !flagOn && !chatSheetSwitchOpen(ctx, tx, pages.instanceAgents, a.WorkspaceID) {
 		return nil, craftNativeChatRefusal{CraftSheetReasonFeatureOff}
 	}
-	origin, err := runauthority.Resolve(ctx, tx, a.RunID, a.AgentID, a.WorkspaceID)
+	origin, err := resolveCraftRun(ctx, tx, a.RunID, a.AgentID, a.WorkspaceID)
 	if err != nil || origin.HumanAuthority == nil || origin.ChatID != a.ChatID || origin.TriggerMessageID != a.MessageID {
 		return nil, chatRunDenied(4)
 	}
@@ -694,7 +699,11 @@ func (m *craftNativeAgentManager) attachChatRunDocument(ctx context.Context, a *
 		return nil, chatRunDenied(8)
 	}
 	if made != "" {
-		if created, err := craftCreatedOfRun(ctx, tx, a, made); err != nil || len(created) != 1 {
+		if shared {
+			if given, err := pages.craftSharedOfRun(ctx, a, made); err != nil || len(given) != 1 {
+				return nil, chatRunDenied(19)
+			}
+		} else if created, err := craftCreatedOfRun(ctx, tx, a, made); err != nil || len(created) != 1 {
 			return nil, chatRunDenied(18)
 		}
 		attached = []string{made}
@@ -774,15 +783,20 @@ func (m *craftNativeAgentManager) attachChatRunDocument(ctx context.Context, a *
 	if rec == nil {
 		return nil, chatRunDenied(100 + skipped)
 	}
-	if rec.OwnerUserID != a.HumanUserID || rec.OwnerCrewID != "" || !craftNativePersonalSpace(rec, a.HumanUserID) {
+	if rec.OwnerUserID != a.HumanUserID || rec.OwnerCrewID != "" || !shared && !craftNativePersonalSpace(rec, a.HumanUserID) {
 		return nil, chatRunDenied(10)
 	}
 	var consent sql.NullInt64
-	if !viaFiles {
+	if shared {
+		// The grant lets the run read; what it may change is chatRunMayChange's.
+		if _, err = pages.authorizeScopedArtifactRun(ctx, tx, a, a.WorkspaceID, rec, false, false); err != nil {
+			return nil, chatRunDenied(12)
+		}
+	} else if !viaFiles {
 		if reach, _, reachErr := pages.artifactRunReach(ctx, a, rec); reachErr != nil || !chatRunReach(reach, made != "") {
 			return nil, chatRunDenied(11)
 		}
-		if _, err = pages.authorizeScopedArtifactRun(ctx, tx, a, a.WorkspaceID, rec, true, false); err != nil {
+		if _, err = pages.authorizeScopedArtifactRun(withScopedRunKind(ctx, scopedRunKind{AttachedWrites: true}), tx, a, a.WorkspaceID, rec, true, false); err != nil {
 			return nil, chatRunDenied(12)
 		}
 		if made != "" {
@@ -809,6 +823,11 @@ func (m *craftNativeAgentManager) attachChatRunDocument(ctx context.Context, a *
 	}
 	g := craftNativeAgentGrant{Scope: scope, Application: proof.application, Source: source, Original: *origin.HumanAuthority, MessageID: a.MessageID, AgentID: a.AgentID, CrewID: a.CrewID, Proof: proof, Boot: boot, Deadline: now + ttl, Instruction: instruction, ChatSheet: useChatPolicy}
 	g.Mode, g.ModeExplicit = craftNativeAgentMode("", true)
+	if shared {
+		// Outside the personal space a direct change takes the owner's explicit
+		// choice: their Edit grant, checked with every change (chatRunMayChange).
+		g.ModeExplicit = true
+	}
 	if g.Epochs, err = craftNativeAgentEpochs(ctx, tx, g, true); err != nil {
 		return nil, err
 	}
@@ -820,7 +839,7 @@ func (m *craftNativeAgentManager) attachChatRunDocument(ctx context.Context, a *
 	}
 	sum := sha256.Sum256([]byte(a.RunID + "|" + rec.ID))
 	e := &craftNativeAgentEntry{grant: g, workID: craftNativeChatRunPrefix + a.RunID, inputSHA256: hex.EncodeToString(sum[:]), id: a.RunID, seal: m.seal, bearerHash: hash,
-		chat: &craftNativeChatRun{authority: *a, created: time.Now(), consentVersion: consent.Int64, viaAgentFiles: viaFiles, messageDocument: viaMessage, made: made != ""}}
+		chat: &craftNativeChatRun{authority: *a, created: time.Now(), consentVersion: consent.Int64, viaAgentFiles: viaFiles, messageDocument: viaMessage, made: made != "", shared: shared}}
 	e.attempt.runID = a.RunID
 	if made != "" {
 		e.workID += "|" + made
@@ -879,7 +898,7 @@ func (m *craftNativeAgentManager) checkChatRun(ctx context.Context, tx *sql.Tx, 
 	}
 	a := e.chat.authority
 	g := e.grant
-	origin, err := runauthority.Resolve(ctx, tx, a.RunID, g.AgentID, g.Scope.WorkspaceID)
+	origin, err := resolveCraftRun(ctx, tx, a.RunID, g.AgentID, g.Scope.WorkspaceID)
 	if err != nil || origin.HumanAuthority == nil || *origin.HumanAuthority != g.Original || origin.ChatID != g.Original.ChatID || origin.TriggerMessageID != g.MessageID {
 		return errCraftNativeAgentDenied
 	}
@@ -887,7 +906,7 @@ func (m *craftNativeAgentManager) checkChatRun(ctx context.Context, tx *sql.Tx, 
 	ctx = context.WithValue(ctx, pageAuthReaderKey{}, tx)
 	// Turning the flag off ends every chat run's access at its next call; so
 	// does turning the instance switch off when it alone opened this Sheet.
-	if !pages.artifactRunModesOn(ctx, g.Scope.WorkspaceID) {
+	if !pages.craftAgentModesOn(ctx, g.Scope.WorkspaceID) {
 		if (e.chat.viaAgentFiles && !e.chat.messageDocument) || !chatSheetAgentsOpen(ctx, tx, pages.instanceAgents, g.Scope.WorkspaceID, g.Scope.ArtifactID) {
 			return errCraftNativeAgentDenied
 		}
@@ -909,6 +928,15 @@ func (m *craftNativeAgentManager) checkChatRun(ctx context.Context, tx *sql.Tx, 
 		}
 		return nil
 	}
+	if e.chat.shared {
+		if given, err := pages.craftSharedOfRun(ctx, &a, g.Scope.ArtifactID); err != nil || len(given) != 1 {
+			return errCraftNativeAgentDenied
+		}
+		if _, err = pages.authorizeScopedArtifactRun(ctx, tx, &a, g.Scope.WorkspaceID, rec, false, false); err != nil {
+			return errCraftNativeAgentDenied
+		}
+		return nil
+	}
 	if e.chat.made {
 		if created, err := craftCreatedOfRun(ctx, tx, &a, g.Scope.ArtifactID); err != nil || len(created) != 1 {
 			return errCraftNativeAgentDenied
@@ -917,7 +945,7 @@ func (m *craftNativeAgentManager) checkChatRun(ctx context.Context, tx *sql.Tx, 
 	if reach, _, reachErr := pages.artifactRunReach(ctx, &a, rec); reachErr != nil || !chatRunReach(reach, e.chat.made) {
 		return errCraftNativeAgentDenied
 	}
-	if _, err = pages.authorizeScopedArtifactRun(ctx, tx, &a, g.Scope.WorkspaceID, rec, true, false); err != nil {
+	if _, err = pages.authorizeScopedArtifactRun(withScopedRunKind(ctx, scopedRunKind{AttachedWrites: true}), tx, &a, g.Scope.WorkspaceID, rec, true, false); err != nil {
 		return errCraftNativeAgentDenied
 	}
 	return nil

@@ -1,0 +1,1 @@
+- **An interactive App needs no data collections.** An App that keeps no shared data, such as a counter, runs without `dashboard.json` or with an empty list. Agents now make a new App from blocks first, which work in every browser.

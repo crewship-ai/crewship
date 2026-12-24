@@ -77,6 +77,7 @@ func TestArtifactLibraryPinFilesShareThePinAuthority(t *testing.T) {
 	// A run whose consent binds it to the library page cannot read the deck's
 	// pinned files, nor its pin.
 	db := f.h.db
+	agentModesDefaultOff(t, db)
 	mustExec(t, db, `INSERT INTO crews(id,workspace_id,name,slug) VALUES('pin-crew',?,'Pin crew','pin-crew')`, f.ws)
 	mustExec(t, db, `INSERT INTO agents(id,workspace_id,crew_id,name,slug) VALUES('pin-agent',?,'pin-crew','Pin agent','pin-agent')`, f.ws)
 	mustExec(t, db, `INSERT INTO chats(id,workspace_id,agent_id,title) VALUES('pin-chat',?,'pin-agent','')`, f.ws)

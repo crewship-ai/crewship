@@ -18,7 +18,9 @@
 //
 // The nonce is random per call and stripped from the content, so an attacker
 // cannot forge the id-matching closing tag to break out of the fence: a bare
-// </untrusted> inside the payload is inert — it lacks the nonce. lookout
+// </untrusted> inside the payload is inert — it lacks the nonce. NewStable
+// derives it from a secret instead, for text that must stay the same between
+// runs. lookout
 // scans the content and annotates the block's suspicion level rather than
 // blocking, so a legitimate issue that quotes an injection example is
 // fenced-and-flagged, not dropped (blocking it would be its own bug).
@@ -29,7 +31,9 @@
 package untrusted
 
 import (
+	"crypto/hmac"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
 	"strings"
@@ -48,7 +52,7 @@ const nonceBytes = 16
 // tests can pin a deterministic nonce; production always uses the defaults.
 type Fence struct {
 	scan     func(string) lookout.ScanResult
-	newNonce func() string
+	newNonce func(source, content string) string
 	// onFlag, when set, is invoked whenever Wrap fences content the scanner
 	// rated at elevated suspicion (medium or higher). It gives ops visibility
 	// into injection attempts at the chokepoint without changing the
@@ -62,8 +66,30 @@ type Fence struct {
 func New() *Fence {
 	return &Fence{
 		scan:     lookout.ScanInput,
-		newNonce: randomNonce,
+		newNonce: func(string, string) string { return randomNonce() },
 	}
+}
+
+// stableNonceContext separates these markers from every other use of the key.
+const stableNonceContext = "crewship untrusted fence marker v1\x00"
+
+// NewStable returns a Fence whose nonce is derived from secret, scope (who
+// reads the block) and the block itself: the same input gives the same text, so
+// a cached prompt prefix stays valid. The content's author cannot forge the
+// close: they do not know the secret, and a marker learned from an earlier
+// block stops matching once it is written into the content. Without a secret
+// it is New.
+func NewStable(secret, scope string) *Fence {
+	f := New()
+	if secret == "" {
+		return f
+	}
+	f.newNonce = func(source, content string) string {
+		m := hmac.New(sha256.New, []byte(secret))
+		fmt.Fprintf(m, "%s%q %q %q", stableNonceContext, scope, source, content)
+		return hex.EncodeToString(m.Sum(nil)[:nonceBytes])
+	}
+	return f
 }
 
 // WithObserver registers a callback invoked when Wrap fences content rated at
@@ -91,7 +117,7 @@ func Wrap(source, content string) string {
 // Wrap emits the nonce-delimited fenced block for content. See the package
 // doc for the contract the model is told to honor.
 func (f *Fence) Wrap(source, content string) string {
-	nonce := f.newNonce()
+	nonce := f.newNonce(source, content)
 
 	// Defense in depth: strip any literal occurrence of the nonce from the
 	// content. The nonce is random and unknown to the attacker, but this

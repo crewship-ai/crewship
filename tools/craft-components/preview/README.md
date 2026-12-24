@@ -1,10 +1,10 @@
 # Preview recipe
 
 Craft applications being prepared. They are in neither the release nor the
-candidate recipe, no server knows them, and nothing in CI builds them.
-
-**DeckCraft (presentations) has not been built or run with this recipe.** The
-patch was written from the source alone.
+candidate recipe and in no catalog, so no server offers them. The `presentation`
+job of [the candidate workflow](../../../.github/workflows/craft-candidate.yml)
+builds DeckCraft when a change concerns it and runs the agent's presentation
+tools on the packaged engine. It publishes no package.
 
 DeckCraft links 16 `symphonia` 0.5.5 crates under MPL-2.0. The build admits them,
 and `colored` 2.2.0 and `option-ext` 0.2.0 if a WebAssembly target links them, by

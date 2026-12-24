@@ -29,6 +29,7 @@ func TestArtifactProjectRunWritesOnlyForTheOwner(t *testing.T) {
 			t.Setenv("CREWSHIP_ARTIFACT_PROJECTS_ENABLED", "true")
 			t.Setenv("CREWSHIP_ARTIFACT_DASHBOARD_DATA_ENABLED", "true")
 			f := artifactProjectOriginalRunFixture(t)
+			agentModesDefaultOff(t, f.rig.db)
 			mustExec(t, f.rig.db, `UPDATE workspace_members SET role=? WHERE workspace_id=? AND user_id=?`, tc.role, f.a.WorkspaceID, f.a.HumanUserID)
 			f.receipt = artifactRunFreshReceipt(t, f)
 			f.admit(t)

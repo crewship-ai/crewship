@@ -50,10 +50,17 @@ export interface AnswersView {
 const PAUSE = 1500, APART = 5000, RETRY = 10_000, WAIT = 60_000
 
 /** An answer of the server as it is typed into its field. */
-function writtenOf(field: FormField, value: unknown, lang: AppLanguage): string {
+function writtenOf(value: unknown, lang: AppLanguage): string {
   if (typeof value === "boolean") return value ? "yes" : "no"
   if (typeof value === "number") return lang === "cs" ? String(value).replace(".", ",") : String(value)
   return typeof value === "string" ? value : ""
+}
+
+/** Whether an answer typed into a field of the kind `from` can be shown in this one. */
+function fits(from: FormField["kind"], field: FormField, text: string): boolean {
+  if (from === "yes_no" || field.kind === "yes_no") return from === field.kind
+  if (field.kind === "date") return /^\d{4}-\d{2}-\d{2}$/.test(text)
+  return writtenIn({ key: "", values: { [field.name]: text } }, field) !== ""
 }
 
 export class AnswersForm {
@@ -69,6 +76,8 @@ export class AnswersForm {
   private started = 0
   private timer: ReturnType<typeof setTimeout> | undefined
   private over = false
+  /** Unsent answers whose question or option the form no longer has, by the name of their field. */
+  private readonly homeless = new Map<string, string>()
   /** A send that did not get through is tried again as a send, with the same key. */
   private resend = false
 
@@ -83,19 +92,32 @@ export class AnswersForm {
   /** The same form in the release on screen now. */
   follow(block: FormBlock, closed: boolean) {
     if (block === this.block && closed === this.view.closed) return
+    const values = { ...this.view.values }
+    const sent = this.sent === null ? [] : JSON.parse(this.sent) as string[]
+    this.block.fields.forEach((field, index) => {
+      const text = writtenIn(this.draft(), field).trim(), now = block.fields.find(({ name }) => name === field.name)
+      if (!text || text === sent[index] || now && fits(field.kind, now, text)) return
+      this.homeless.set(field.name, this.asRead(field.kind, text))
+      if (now && now.kind !== field.kind) values[field.name] = ""
+    })
+    // A question that came back has its answer again.
+    for (const field of block.fields) {
+      const text = writtenIn({ key: "", values }, field).trim()
+      if (text && this.homeless.get(field.name) === this.asRead(field.kind, text)) this.homeless.delete(field.name)
+    }
     this.block = block
-    this.show({ closed })
+    this.show({ closed, values })
   }
 
   /** Nothing is saved any more: the link has ended or the person signed out. */
   stop() { this.over = true; clearTimeout(this.timer) }
 
+  /** What the person wrote, did not send, and has no place in the form any more. */
+  leftover(): string[] { return [...this.homeless.values()] }
+
   /** What the person wrote and has not sent, in the order of the questions. */
   unsentAnswers(): string[] {
-    return this.view.unsent ? this.block.fields.map(field => {
-      const text = writtenIn(this.draft(), field).trim()
-      return text && field.kind === "yes_no" ? WORDS[this.lang][text === "yes" ? "yes" : "no"] : text
-    }).filter(Boolean) : []
+    return this.leftover().concat(this.view.unsent ? this.block.fields.map(field => this.asRead(field.kind, writtenIn(this.draft(), field).trim())).filter(Boolean) : [])
   }
 
   start() { if (this.view.at === "loading" && !this.running) void this.run("", () => this.load()) }
@@ -162,6 +184,7 @@ export class AnswersForm {
   }
 
   private can() { return !this.over && this.view.at === "ready" && !this.view.closed && !this.view.conflict }
+  private asRead(kind: FormField["kind"], text: string) { return text && kind === "yes_no" ? WORDS[this.lang][text === "yes" ? "yes" : "no"] : text }
   private draft() { return { key: "", values: this.view.values } }
   private answers(): Record<string, unknown> {
     return Object.fromEntries(this.block.fields.map(field => [field.name, answer(field, writtenIn(this.draft(), field), this.lang)] as const).filter(([, value]) => value !== undefined))
@@ -171,7 +194,10 @@ export class AnswersForm {
     return JSON.stringify(this.block.fields.map(field => writtenIn({ key: "", values }, field).trim().replace(/\r\n?/g, "\n")))
   }
   private written(values: Record<string, unknown>) {
-    return Object.fromEntries(this.block.fields.map(field => [field.name, Object.hasOwn(values, field.name) ? writtenOf(field, values[field.name], this.lang) : ""]))
+    return Object.fromEntries(this.block.fields.map(field => {
+      const value = Object.hasOwn(values, field.name) ? values[field.name] : "", text = writtenOf(value, this.lang)
+      return [field.name, fits(typeof value === "boolean" ? "yes_no" : "text", field, text) ? text : ""]
+    }))
   }
 
   private show(change: Partial<AnswersView>) {
@@ -187,6 +213,11 @@ export class AnswersForm {
   }
   private adopt(saved: SavedAnswers) {
     this.know(saved)
+    // A draft from before the form changed may answer what is not asked any more.
+    for (const [name, value] of Object.entries(saved.draft ?? {})) {
+      const kind = typeof value === "boolean" ? "yes_no" : "text", text = writtenOf(value, this.lang).trim(), field = this.block.fields.find(item => item.name === name)
+      if (text && value !== saved.sent?.values[name] && !(field && fits(kind, field, text))) this.homeless.set(name, this.asRead(kind, text))
+    }
     this.show({ at: "ready", values: this.written(saved.draft ?? saved.sent?.values ?? {}), said: "", problems: [], conflict: false })
   }
   private arrived(revision: number, texts: string) {

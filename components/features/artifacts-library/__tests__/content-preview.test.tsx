@@ -104,7 +104,7 @@ describe("ContentPreview", () => {
     expect(apiFetch).toHaveBeenCalledTimes(1)
   })
 
-  it.each(["word", "pdf", "cad", "fig"])("draws a picture of a %s, and its icon when the picture is broken", async kind => {
+  it.each(["word", "pdf", "cad", "fig", "presentation"])("draws a picture of a %s, and its icon when the picture is broken", async kind => {
     apiFetch.mockImplementation(async () => Response.json({ state: "ready", kind, version: "2", body: { media_type: "image/jpeg", content: "AAAA", width: 4, height: 3 } }))
     const { container } = open()
     show()

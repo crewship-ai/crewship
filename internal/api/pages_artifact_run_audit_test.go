@@ -71,6 +71,7 @@ func TestRunAudit_ReadIsRecordedOncePerRunAndArtifact(t *testing.T) {
 func TestRunAudit_WritesOncePerArtifactCreatesEachTime(t *testing.T) {
 	g := newRunScopeRig(t)
 	id := g.create(t, g.f.a.HumanUserID, "MEMBER", "audit-write")
+	g.madeHere(t, id)
 	g.start(t, id)
 	for v := 1; v <= 2; v++ {
 		if w := g.tool("artifact_publish", "audit-write", artifactProjectBody(v, fmt.Sprintf("v%d", v+1))); w.Code != 200 {
@@ -89,7 +90,7 @@ func TestRunAudit_WritesOncePerArtifactCreatesEachTime(t *testing.T) {
 	for _, r := range runAuditRows(t, g) {
 		switch {
 		case r.Page == id && r.Operation == "write":
-			g.wantAudit(t, r, id, "referenced", "write")
+			g.wantAudit(t, r, id, "created", "write")
 			writes++
 		case r.Page == created && r.Operation == "create":
 			g.wantAudit(t, r, created, "created", "create")
@@ -174,6 +175,7 @@ func TestRunAudit_FailsClosed(t *testing.T) {
 		t.Run(strings.Fields(trigger)[2], func(t *testing.T) {
 			g := newRunScopeRig(t)
 			id := g.create(t, g.f.a.HumanUserID, "MEMBER", "audit-closed")
+			g.madeHere(t, id)
 			g.start(t, id)
 			mustExec(t, g.f.rig.db, trigger)
 			if w := g.tool("artifact_versions", "audit-closed", `{}`); w.Code == 200 {
@@ -281,6 +283,11 @@ func TestRunAudit_EachOperationRecordsItsOwnAccess(t *testing.T) {
 			if rows := runAuditRows(t, g); len(rows) != 0 {
 				t.Fatalf("setup recorded run access: %+v", rows)
 			}
+			reach := "referenced"
+			if tc.want == "write" {
+				g.madeHere(t, id)
+				reach = "created"
+			}
 			g.start(t, id)
 			if w := g.tool(tc.operation, "@"+id, payload); w.Code != tc.code {
 				t.Fatalf("%s: %d %s", tc.operation, w.Code, w.Body)
@@ -289,7 +296,7 @@ func TestRunAudit_EachOperationRecordsItsOwnAccess(t *testing.T) {
 			if len(rows) != 1 {
 				t.Fatalf("want exactly one %s record, got %+v", tc.want, rows)
 			}
-			g.wantAudit(t, rows[0], id, "referenced", tc.want)
+			g.wantAudit(t, rows[0], id, reach, tc.want)
 		})
 	}
 }
@@ -299,6 +306,7 @@ func TestRunAudit_EachOperationRecordsItsOwnAccess(t *testing.T) {
 func TestRunAudit_ReadThenWriteAndCreatesAreSeparateRows(t *testing.T) {
 	g := newRunScopeRig(t)
 	id := g.create(t, g.f.a.HumanUserID, "MEMBER", "audit-rw")
+	g.madeHere(t, id)
 	g.start(t, id)
 	if w := g.tool("artifact_versions", "audit-rw", `{}`); w.Code != 200 {
 		t.Fatalf("read: %d %s", w.Code, w.Body)
@@ -366,6 +374,7 @@ func TestRunAudit_WriteRefusedAfterItsPreCheckRecordsNothing(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			g := newRunScopeRig(t)
 			id := g.createAs(t, "audit-pre", tc.body)
+			g.madeHere(t, id)
 			g.start(t, id)
 			if w := g.tool(tc.operation, "@"+id, tc.payload); w.Code == 200 || w.Code == 201 {
 				t.Fatalf("%s succeeded: %d %s", tc.operation, w.Code, w.Body)

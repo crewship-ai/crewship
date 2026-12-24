@@ -1,9 +1,10 @@
 ---
 kind: dashboard
 title: Dashboard
-version: 1.0.1
+version: 1.1.0
 modes: [ask, comment, propose, edit]
 capabilities:
+  describes: "what a Dashboard page may use; the tools for its data are named in the guide"
   supported: [collections, data.batch, bindings, meter]
   unsupported: [scripts, network, svg, canvas, live.connectors]
 ---
@@ -30,6 +31,13 @@ the guide of kind `app` instead. The HTML bindings below do not apply to it.
   `ifVersion:0` only for an absent document.
 - No scripts, external requests, SVG, canvas or SDKs in this profile; native
   `<meter>` with static `min` and `max` draws simple bars.
+
+## Live numbers
+
+Rows are a snapshot from the moment you wrote them: no routine can write them.
+When the person wants numbers that keep themselves up to date, say so in your
+first answer and offer a Page whose panels a routine refreshes with
+`page.write`.
 
 ## Limits
 

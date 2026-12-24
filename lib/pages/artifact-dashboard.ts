@@ -33,12 +33,12 @@ export const dashboardField = (value: unknown): value is string => typeof value 
 const version = (value: unknown): value is number => Number.isSafeInteger(value) && (value as number) > 0
 
 /** A closed, bounded declaration in the authorized code manifest, never a URL or script. */
-export function parseDashboardManifest(files: ArtifactFile[]): DashboardManifest | null {
+export function parseDashboardManifest(files: ArtifactFile[], least = 1): DashboardManifest | null {
   const candidates = files.filter(file => file.path === "dashboard.json")
   if (candidates.length !== 1 || candidates[0].content.length > 16384) return null
   try {
     const source = candidates[0].content, value: unknown = JSON.parse(source)
-    if (!object(value) || value.schema_version !== 1 || Object.keys(value).length !== 2 || !Array.isArray(value.collections) || !value.collections.length || value.collections.length > 32 || !value.collections.every(dashboardName) || new Set(value.collections).size !== value.collections.length) return null
+    if (!object(value) || value.schema_version !== 1 || Object.keys(value).length !== 2 || !Array.isArray(value.collections) || value.collections.length < least || value.collections.length > 32 || !value.collections.every(dashboardName) || new Set(value.collections).size !== value.collections.length) return null
     // Valid declarations contain no nested objects; count even escaped/duplicate keys.
     const keys = [...source.matchAll(/"(?:\\.|[^"\\])*"\s*:/g)].map(match => JSON.parse(match[0].slice(0, -1).trim()) as string)
     if (keys.length !== 2 || new Set(keys).size !== 2 || !keys.includes("schema_version") || !keys.includes("collections")) return null

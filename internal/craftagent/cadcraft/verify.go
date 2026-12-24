@@ -22,7 +22,8 @@ import (
 //   - no table, object or class record type has fewer records, and every
 //     named table record (layer, style, application, block…) is still there,
 //     except the one a rename renamed;
-//   - every header variable is still there;
+//   - every header variable is still there, except the extents, which are
+//     measured from the entities;
 //   - no entity type in base has fewer entities, except for a removing tool;
 //   - no pointer names a record the file lacks unless one did already, and
 //     every handle another application's data holds names the same record.
@@ -98,6 +99,9 @@ func losses(tool string, params json.RawMessage, a, b *drawing) []string {
 		}
 	}
 	for v := range a.Header {
+		if v == "$EXTMIN" || v == "$EXTMAX" {
+			continue // measured from the entities; CADCraft writes none for an empty drawing
+		}
 		if !b.Header[v] {
 			lost = append(lost, "header variable "+v)
 		}

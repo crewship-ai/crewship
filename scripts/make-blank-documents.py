@@ -150,6 +150,11 @@ def dxf(path):
         if code == 9 and value in ("$EXTMIN", "$EXTMAX"):
             limit = "1e20" if value == "$EXTMIN" else "-1e20"
             out[i + 1:i + 4] = [(c, limit) for c in (10, 20, 30)]
+    # The view it opens at: its limits (420 x 297), not the sample's.
+    view = {12: "210.0", 22: "148.5", 40: "560.0"}
+    at = out.index((2, "*Active"))
+    end = next(i for i in range(at, len(out)) if out[i][0] == 0)
+    out[at:end] = [(c, view.get(c, v)) for c, v in out[at:end]]
     path.write_bytes("".join(f"{c:>3}\n{v}\n" for c, v in out).encode("cp1252"))
 
 

@@ -81,8 +81,9 @@ around it by asking a peer to dispatch on your behalf.`
 
 // BuildPeerContext formats a [PEER COMMUNICATION] block for non-lead agents
 // that are part of a crew. This enables peer-to-peer Q&A between agents.
-// Returns empty string if there are no other crew members.
-func BuildPeerContext(members []CrewMember, selfSlug string) string {
+// Returns empty string if there are no other crew members. The block is part of
+// the cached prompt prefix, so fence must be stable (rosterFence).
+func BuildPeerContext(members []CrewMember, selfSlug string, fence *untrusted.Fence) string {
 	// Filter out self from the member list
 	var others []CrewMember
 	for _, m := range members {
@@ -104,17 +105,7 @@ func BuildPeerContext(members []CrewMember, selfSlug string) string {
 	b.WriteString("Your crew members:\n")
 
 	for _, m := range others {
-		if m.RoleTitle != "" {
-			fmt.Fprintf(&b, "- %s (@%s, %s)", m.Name, m.Slug, m.RoleTitle)
-		} else {
-			fmt.Fprintf(&b, "- %s (@%s)", m.Name, m.Slug)
-		}
-		if m.Description != "" {
-			// Fence the member's free-text description before it reaches a peer
-			// agent's prompt — same ingress-trust boundary as the lead context
-			// (#808 M1). Structural @slug/name/role stay unfenced.
-			fmt.Fprintf(&b, ": %s", untrusted.Wrap("crew_member", m.Description))
-		}
+		writeCrewMember(&b, m, false, fence)
 		b.WriteString("\n")
 	}
 
@@ -124,4 +115,41 @@ func BuildPeerContext(members []CrewMember, selfSlug string) string {
 	b.WriteString(selfSlug)
 	b.WriteString(peerContextTail)
 	return b.String()
+}
+
+// writeCrewMember lists one colleague. Whoever may edit an agent writes its
+// name, role and description, and an integration's name and tools come from
+// whoever set it up, so all of them are data for the reader and stand inside one
+// fence; only the slug, whose shape the server checks, is outside. A lead is
+// also told the integrations, to know whom to hand work to.
+func writeCrewMember(b *strings.Builder, m CrewMember, integrations bool, fence *untrusted.Fence) {
+	about := "Name: " + m.Name
+	if m.RoleTitle != "" {
+		about += "\nRole: " + m.RoleTitle
+	}
+	if m.Description != "" {
+		about += "\n" + m.Description
+	}
+	if integrations && len(m.Integrations) > 0 {
+		var parts []string
+		for _, ig := range m.Integrations {
+			if len(ig.Tools) > 0 {
+				parts = append(parts, fmt.Sprintf("%s (%s)", ig.Name, strings.Join(ig.Tools, ", ")))
+			} else {
+				parts = append(parts, ig.Name)
+			}
+		}
+		about += "\nIntegrations: " + strings.Join(parts, ", ")
+	}
+	fmt.Fprintf(b, "- @%s: %s", m.Slug, fence.Wrap("crew_member", about))
+}
+
+// rosterFence fences what an agent is told about its colleagues. Its markers
+// are the same in every run of the agent while that text is the same, which
+// keeps the cached prompt prefix valid.
+func (o *Orchestrator) rosterFence(agentID string) *untrusted.Fence {
+	o.mu.RLock()
+	secret := o.ipcToken
+	o.mu.RUnlock()
+	return untrusted.NewStable(secret, "roster "+agentID)
 }

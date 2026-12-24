@@ -2,7 +2,7 @@
 import { expect } from "@playwright/test"
 import * as N from "../acceptance/prd/outage-lostack/native"
 import { expectRefused, expectSaved, openChat, read, write } from "./agent-run"
-import { createDocument, holdSaves, marker, restore, SAVE_MS, sharedEditingTest, signedIn, stored, type Stored } from "./shared-document"
+import { createDocument, expectClosedToOthers, holdSaves, marker, restore, SAVE_MS, sharedEditingTest, signedIn, stored, type Stored } from "./shared-document"
 
 const says = (doc: Stored, text: string) => doc.raw.toString("utf8").toLowerCase().includes(text.toLowerCase())
 
@@ -45,7 +45,7 @@ sharedEditingTest("wordcraft", "Word", 0, async ({ api, agent, sidecar, browser 
   // 1: the person holds the document with nothing unsaved. The editor hands it over and takes the agent's version.
   const agentFirst = marker("agent")
   let run = await sidecar.run(api, chat, "Add a paragraph to the document.", { allowEdits: { pageId: ref.pageId, version } })
-  expect((await run.tool("documents")).documents, "the run's document").toMatchObject([{ page_id: ref.pageId, app: "wordcraft", write: true }])
+  await run.documents({ page_id: ref.pageId, app: "wordcraft", write: true })
   version = expectSaved(await write(run, "insert_paragraph", { after: 0, text: agentFirst }, version), version)
   const withAgent = await stored(api, ref, "wordcraft")
   expect(withAgent.version).toBe(version)
@@ -92,12 +92,13 @@ sharedEditingTest("wordcraft", "Word", 0, async ({ api, agent, sidecar, browser 
 
   // 4: the same document, open beside the chat, without "Allow agent edits".
   run = await sidecar.run(api, chat, "What does the document say?", { open: { pageId: ref.pageId, version: kept.version } })
-  expect((await run.tool("documents")).documents).toMatchObject([{ page_id: ref.pageId, write: false }])
+  await run.documents({ page_id: ref.pageId, write: false })
   expect((await read(run, "read_document")).status, "reading stays possible").toBe("read")
   expectRefused(await write(run, "insert_paragraph", { after: 0, text: "agent without permission" }, kept.version), "refused_by_consent")
   expectRefused(await run.forged("call", { tool: "read_document", params: {} }), "not_bound")
   expect((await stored(api, ref, "wordcraft")).version, "nothing was written").toBe(kept.version)
   await run.finish()
+  await expectClosedToOthers(api, ref, "wordcraft", agent, { read: ["read_document", {}], write: ["insert_paragraph", { after: 0, text: "another agent" }] })
   await page.context().close()
 
   // 5

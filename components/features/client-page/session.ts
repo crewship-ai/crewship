@@ -13,7 +13,7 @@ import { ClientThread } from "./thread"
  * client's own unsent answers are handed over.
  */
 
-export interface SessionView { info: ClientAppInfo; check: AppCheck; data: AppData; /** Where the photos beside the rows are, by digest. */ photos: ReadonlyMap<string, string>; lost: boolean; /** Unsent answers to forms the App no longer has. */ left: readonly string[] }
+export interface SessionView { info: ClientAppInfo; check: AppCheck; data: AppData; /** Where the photos beside the rows are, by digest. */ photos: ReadonlyMap<string, string>; lost: boolean; /** Unsent answers to forms and questions the App no longer has. */ left: readonly string[] }
 
 const EVERY = 30_000
 /** Anyone may have a public link open: many ask, so less often, and not all at the same moment. */
@@ -98,6 +98,10 @@ export class ClientSession {
     if (!form) {
       form = new AnswersForm(block, this.view.check.app?.lang ?? "en", this.port, !this.view.info.viewer.can_answer)
       this.forms.set(block.id, form)
+      form.subscribe(() => {
+        const left = this.left()
+        if (!this.over && left.join("\n\n") !== this.view.left.join("\n\n")) this.show({ left })
+      })
     }
     return form
   }
@@ -154,12 +158,13 @@ export class ClientSession {
       else { form.stop(); this.forms.delete(id); this.gone.add(form) }
     }
     // The old rows go with the old App.
-    this.show({ info, check, left: this.unsent([...this.gone]), ...(changed && { data: { state: "loading" } }) })
+    this.show({ info, check, left: this.left(), ...(changed && { data: { state: "loading" } }) })
     if (changed && release === undefined) void this.refresh()
     return release === undefined || info.release === release
   }
 
   private unsent(forms: AnswersForm[]) { return forms.flatMap(form => form.unsentAnswers()) }
+  private left() { return this.unsent([...this.gone]).concat([...this.forms.values()].flatMap(form => form.leftover())) }
   private wait() {
     clearTimeout(this.timer)
     if (!this.over && document.visibilityState !== "hidden") this.timer = setTimeout(() => void this.refresh(), this.every())

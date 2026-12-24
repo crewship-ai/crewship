@@ -13,6 +13,7 @@ import (
 	"github.com/crewship-ai/crewship/internal/config"
 	"github.com/crewship-ai/crewship/internal/craftagent/figcraft"
 	"github.com/crewship-ai/crewship/internal/craftagent/figcraft/figcrafttest"
+	"github.com/crewship-ai/crewship/internal/craftapps"
 	"github.com/crewship-ai/crewship/internal/craftassets"
 )
 
@@ -69,6 +70,10 @@ func TestCandidateCraftPackagesFigCraftAgentTools(t *testing.T) {
 	}
 	t.Run("reference", func(t *testing.T) {
 		figcrafttest.Scenario(t, p.Engine, read("../../public/craft-samples/glass-and-vectors.figcraft"))
+	})
+	t.Run("blank document", func(t *testing.T) {
+		_, blank, _ := craftapps.Blank(craftapps.Fig)
+		figcrafttest.BlankDocument(t, p.Engine, blank)
 	})
 	t.Run("button instance", func(t *testing.T) {
 		figcrafttest.ButtonInstance(t, p.Engine, read("../craftagent/figcraft/testdata/button-component.figcraft"))

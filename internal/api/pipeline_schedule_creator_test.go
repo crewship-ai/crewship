@@ -468,7 +468,7 @@ func TestScheduleCreator_ListShowsWhyAScheduleIsStopped(t *testing.T) {
 		t.Fatalf("re-save: %d %s", rr.Code, rr.Body)
 	}
 
-	mustExec(t, db, `DELETE FROM feature_flag_overrides WHERE id='stop-flag'`)
+	mustExec(t, db, `UPDATE feature_flag_overrides SET enabled=0 WHERE id='stop-flag'`)
 	if got := state(list(ownerID, "OWNER"), agent.ID); got != ":" {
 		t.Fatalf("flag off shows %q", got)
 	}

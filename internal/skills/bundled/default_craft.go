@@ -19,7 +19,9 @@ var DefaultAgentSkills = []string{"crewship-craft", "crewship-artifacts", "routi
 
 // AssignDefaultCraftSkill attaches the default Crewship playbooks
 // (DefaultAgentSkills) in the same transaction as agent creation. Existing
-// agents keep their chosen bindings; the name is kept for its callers.
+// agents keep their chosen bindings; those from before the playbooks were a
+// default got Crewship Craft once, from the migration
+// craft_skill_for_existing_agents. The name is kept for its callers.
 //
 // Crewship Craft must be the bundled skill. The playbooks it points to
 // are optional: when a workspace already holds a same-named skill from

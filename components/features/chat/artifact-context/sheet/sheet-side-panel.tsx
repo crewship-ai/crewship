@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button"
 import { HintTooltip } from "@/components/ui/hint-tooltip"
 import { usePage } from "@/hooks/use-pages"
 import { useUnsavedNavigationGuard } from "@/hooks/use-unsaved-navigation-guard"
+import { useLongWait } from "@/components/features/artifacts-library/opening-surface"
 import { ArtifactNativeEditor } from "@/components/features/artifacts-library/native-editor"
 import type { NativeCraftHandBack, NativeCraftHostStatus } from "@/components/features/pages/native-craft-editor-host"
 import { artifactsItemHref } from "../artifacts-href"
@@ -119,6 +120,8 @@ export function SheetSidePanel({ workspaceId, pageId, hidden, expanded, onExpand
   }, [ready])
   // A save of a large workbook recalculates it on the server: after a few seconds say so, so it never looks frozen.
   const saving = status?.phase === "saving"
+  // A quick opening says nothing: the words would only flicker.
+  const longOpening = useLongWait(!ready)
   // Editing goes on meanwhile; the line counts the seconds, so a long save never looks frozen.
   const [savingFor, setSavingFor] = useState(0)
   useEffect(() => {
@@ -192,8 +195,8 @@ export function SheetSidePanel({ workspaceId, pageId, hidden, expanded, onExpand
         <SheetIcon size="sm" />
         <h2 ref={headingRef} tabIndex={-1} className="min-w-0 flex-1 truncate text-sm font-semibold outline-none">{title}</h2>
         {(() => {
-          const badge = <span role="status" data-testid="sheet-panel-state" data-editing={Boolean(status?.editing)} data-dirty={Boolean(status?.dirty)} data-version={status?.version} data-tone={tone} title={hint ? undefined : state} tabIndex={hint ? 0 : undefined}
-            className="min-w-0 max-w-[50%] shrink truncate rounded-full border px-2 py-0.5 text-xs text-muted-foreground data-[tone=warn]:border-warn/50 data-[tone=warn]:text-foreground">{state}</span>
+          const badge = <span role="status" data-testid="sheet-panel-state" data-editing={Boolean(status?.editing)} data-dirty={Boolean(status?.dirty)} data-version={status?.version} data-tone={tone} data-quiet={!ready && !longOpening && !status?.dirty} title={hint ? undefined : state} tabIndex={hint ? 0 : undefined}
+            className="min-w-0 max-w-[50%] shrink truncate rounded-full border px-2 py-0.5 text-xs text-muted-foreground data-[quiet=true]:invisible data-[tone=warn]:border-warn/50 data-[tone=warn]:text-foreground">{state}</span>
           return hint ? <HintTooltip hint={hint}>{badge}</HintTooltip> : badge
         })()}
         <Button type="button" variant="ghost" size="icon" className="size-8 shrink-0" aria-label={expanded ? "Show chat alongside" : "Expand Sheet"} aria-pressed={expanded} onClick={() => onExpandedChange(!expanded)}>
@@ -216,7 +219,7 @@ export function SheetSidePanel({ workspaceId, pageId, hidden, expanded, onExpand
     </div>
     <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-auto">
       <ArtifactNativeEditor realtimeChatId={realtimeChatId} agentName={agentName} agentActive={realtime && agentRunning} fileName={chatFile?.filename} workspaceId={workspaceId} pageId={pageId} fallback={null} onStatus={setStatus} handBackRef={handBackRef} prepareLeaveRef={prepareLeaveRef}
-        toolbar={bar} historyHref={artifactsItemHref(workspaceId, pageId)} />
+        toolbar={bar} historyHref={artifactsItemHref(workspaceId, pageId)} openingText={false} />
     </div>
   </section>
 }

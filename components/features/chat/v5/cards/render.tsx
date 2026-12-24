@@ -8,6 +8,7 @@ import { ArtifactToolCard } from "../../artifact-context/projects/artifact-tool-
 import { ContentRequestCard, contentRequestOfTool } from "../../artifact-context/content/content-request-card"
 import { CraftCreatedCard, craftCreatedOfTool } from "../../artifact-context/craft/craft-created-card"
 import { CraftConfirmationCard, craftConfirmationOfTool } from "../../artifact-context/craft/craft-confirmation-card"
+import { CraftConfirmationOutcomes } from "../../artifact-context/craft/craft-confirmation-outcome"
 import { isArtifactToolName } from "../../artifact-context/projects/tool-result"
 import { isGridCraftWriteToolName, isSheetApplyToolName } from "../../artifact-context/sheet/sheet-tool-result"
 import { V5ApprovalCardContainer } from "./approval-card-container"
@@ -85,7 +86,7 @@ export function renderV5Card(part: TurnPart, ctx: V5CardContext, opts: RenderV5C
     const request = contentRequestOfTool(part, opts.result)
     if (request) return <ContentRequestCard key={part.id} requestId={request} workspaceId={ctx.workspaceId} agentId={ctx.agentId} chatId={ctx.chatId} />
     const confirmation = craftConfirmationOfTool(part, opts.result)
-    if (confirmation) return <CraftConfirmationCard key={part.id} confirmation={confirmation} workspaceId={ctx.workspaceId} agentId={ctx.agentId} chatId={ctx.chatId} />
+    if (confirmation) return <CraftConfirmationCard key={part.id} confirmation={confirmation} workspaceId={ctx.workspaceId} agentId={ctx.agentId} chatId={ctx.chatId} group={opts.runId ?? part.run_id} />
   }
   if (isSheetApplyToolName(name) || isGridCraftWriteToolName(name) || isArtifactToolName(name)) {
     return <ArtifactToolCard key={part.id} call={part} result={opts.result} turnStreaming={ctx.turnStreaming ?? false} />
@@ -95,14 +96,16 @@ export function renderV5Card(part: TurnPart, ctx: V5CardContext, opts: RenderV5C
 
 /**
  * The cards of one exchange that do not come from a part: questions and
- * approvals anchored to the run or its trigger message, and documents the
- * server saved for the run. Mount it after the exchange's last part.
+ * approvals anchored to the run or its trigger message, documents the server
+ * saved for the run, and how a Craft change it asked about ended. Mount it after the exchange's last part.
  */
 export function V5TurnCards({ runId, triggerMessageId, ctx }: { runId?: string; triggerMessageId?: string; ctx: V5CardContext }) {
   const decisions = decisionsForTurn(ctx.decisions, { runId, triggerMessageId })
   const documents = runId ? (ctx.documents ?? []).filter(doc => doc.run_id === runId) : []
-  if (decisions.length === 0 && documents.length === 0) return null
+  const outcomes = ctx.turnStreaming ? null : <CraftConfirmationOutcomes group={runId} />
+  if (decisions.length === 0 && documents.length === 0) return outcomes
   return <div className="flex flex-col" data-testid="v5-turn-cards">
+    {outcomes}
     {documents.map(doc => <V5DocumentResultCard key={`doc:${doc.page_id}`} result={doc} ctx={ctx} />)}
     {decisions.map(ref => renderDecision(ref, ctx))}
   </div>

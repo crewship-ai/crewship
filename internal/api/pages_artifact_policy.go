@@ -137,7 +137,7 @@ func (h *PageHandler) artifactPolicyAdmin(w http.ResponseWriter, r *http.Request
 func (h *PageHandler) loadArtifactCreationPolicy(ctx context.Context, workspace string) (artifactCreationPolicy, error) {
 	result := artifactCreationPolicy{CrewIDs: []string{}, Limits: artifactRunLimits{defaultChatRunCreateLimit, defaultRunReadLimit, defaultCrewHourlyPageLimit}}
 	q := h.pageAuthReader(ctx)
-	err := q.QueryRowContext(ctx, `SELECT enabled,version,COALESCE(chat_run_create_cap,200),run_read_limit,crew_hourly_page_limit,save_requires_run_token FROM workspace_artifact_creation_policy WHERE workspace_id=?`, workspace).Scan(&result.Enabled, &result.Version, &result.Limits.ChatRunCreate, &result.Limits.RunRead, &result.Limits.CrewHourlyPage, &result.SaveRequiresRunToken)
+	err := q.QueryRowContext(ctx, `SELECT enabled,version,COALESCE(chat_run_create_cap,?),run_read_limit,crew_hourly_page_limit,save_requires_run_token FROM workspace_artifact_creation_policy WHERE workspace_id=?`, defaultChatRunCreateLimit, workspace).Scan(&result.Enabled, &result.Version, &result.Limits.ChatRunCreate, &result.Limits.RunRead, &result.Limits.CrewHourlyPage, &result.SaveRequiresRunToken)
 	if errors.Is(err, sql.ErrNoRows) {
 		return result, nil
 	}

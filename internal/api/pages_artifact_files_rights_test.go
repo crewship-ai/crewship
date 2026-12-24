@@ -213,7 +213,9 @@ func TestArtifactFilesImportOutlastsServerReadTimeout(t *testing.T) {
 	})
 	t.Run("agent", func(t *testing.T) {
 		g, src, _ := artifactFilesRig(t)
-		g.start(t, g.create(t, g.f.a.HumanUserID, "MEMBER", "slow-files"))
+		id := g.create(t, g.f.a.HumanUserID, "MEMBER", "slow-files")
+		g.madeHere(t, id)
+		g.start(t, id)
 		g.router.pages.crewFiles = src.slow
 		code, body := send(t, impatientServer(t, g.router), "/api/v1/internal/pages/artifact-tool",
 			`{"operation":"artifact_files_add","slug":"slow-files","payload":{"base_version":1,"add":[{"path":"a.png","source":"/crew/shared/a.png"}]}}`,
@@ -301,6 +303,7 @@ func TestArtifactFilesNameTheCauseOfAnUnreadableSource(t *testing.T) {
 func TestArtifactFilesAgentNeedsItsPersonsAccess(t *testing.T) {
 	g, src, crew := artifactFilesRig(t)
 	id := g.create(t, g.f.a.HumanUserID, "MEMBER", "agent-person")
+	g.madeHere(t, id)
 	g.start(t, id)
 	add := func(source string) *httptest.ResponseRecorder {
 		return g.tool("artifact_files_add", "agent-person", fmt.Sprintf(`{"base_version":1,"add":[{"path":"a.png","source":%q}]}`, source))

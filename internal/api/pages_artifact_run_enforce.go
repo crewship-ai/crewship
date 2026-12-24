@@ -32,13 +32,19 @@ import (
 // ordinary member (delegableViewer), so access held only through the ADMIN or
 // OWNER role never passes to the agent (amendment 2). Anything else is refused
 // exactly like a missing artifact (amendment 5). Writes stay narrower: only an
-// artifact the human owns, attached or created in this run. With the flag off
-// none of this runs and the consent path is unchanged.
+// artifact the human owns, that the run created in this chat or was given
+// through "edit with agent". An attached artifact is read only, except a native
+// Craft document, whose attachment is the human's consent to edit it. With the
+// flag off none of this runs and the consent path is unchanged.
 
-// Defaults for a workspace without a policy row (and the column defaults).
+// Defaults of a saved policy (and the column defaults). The hourly limit
+// applies only where a workspace saved a policy: elsewhere an agent saves pages
+// as it always did, and only the run's create limit stops it.
 const (
 	// A guard against a loop, not a limit on work (owner decision, 23 Dec 2026).
-	defaultChatRunCreateLimit  = 200
+	// Well under the default page limit of a workspace (100), so one run can
+	// not use it up. An administrator may raise it to maxChatRunCreateLimit.
+	defaultChatRunCreateLimit  = 25
 	maxChatRunCreateLimit      = 200
 	defaultRunReadLimit        = 50
 	defaultCrewHourlyPageLimit = 20
@@ -51,9 +57,11 @@ type artifactRunLimits struct {
 	CrewHourlyPage int `json:"crew_hourly_page_limit"`
 }
 
+// loadArtifactRunLimits returns the limits in force. Without a saved policy
+// there is no hourly limit, which reads as 0.
 func loadArtifactRunLimits(ctx context.Context, q pageAuthQueryer, workspace string) (artifactRunLimits, error) {
-	l := artifactRunLimits{defaultChatRunCreateLimit, defaultRunReadLimit, defaultCrewHourlyPageLimit}
-	err := q.QueryRowContext(ctx, `SELECT COALESCE(chat_run_create_cap,200),run_read_limit,crew_hourly_page_limit FROM workspace_artifact_creation_policy WHERE workspace_id=?`, workspace).Scan(&l.ChatRunCreate, &l.RunRead, &l.CrewHourlyPage)
+	l := artifactRunLimits{ChatRunCreate: defaultChatRunCreateLimit, RunRead: defaultRunReadLimit}
+	err := q.QueryRowContext(ctx, `SELECT COALESCE(chat_run_create_cap,?),run_read_limit,crew_hourly_page_limit FROM workspace_artifact_creation_policy WHERE workspace_id=?`, defaultChatRunCreateLimit, workspace).Scan(&l.ChatRunCreate, &l.RunRead, &l.CrewHourlyPage)
 	if errors.Is(err, sql.ErrNoRows) {
 		return l, nil
 	}
@@ -133,36 +141,10 @@ func (h *PageHandler) artifactRunReach(ctx context.Context, a *artifactRunAuthor
 	if n == 1 {
 		return runReachReferenced, false, nil
 	}
-	// The exact-run consent of today (an explicit "edit with agent" or a
-	// comment task) keeps its one page in reach, so turning the flag on never
-	// takes away what the human deliberately granted to this run.
-	if bound, e := h.artifactProjectRunPage(ctx, a); e == nil && bound.Valid && bound.String == rec.ID && h.checkArtifactProjectRunConsent(ctx, a, rec.ID) == nil {
-		return runReachConsented, false, nil
+	if reach, err = h.artifactRunWriteReach(ctx, a, rec); err != nil || reach != runReachNone {
+		return reach, false, err
 	}
-	// A question is read only: it is decided before the wider ways below.
-	// A Craft document merely open beside the chat (no version) is no question:
-	// one the agent created keeps its reach below.
-	asked, version, err := messageAsksAbout(ctx, q, a.WorkspaceID, a.ChatID, a.HumanUserID, a.MessageID, rec.ID)
-	if err != nil {
-		return runReachNone, false, err
-	}
-	open := asked && version == 0 && craftNativeDocument(ctx, q, a.WorkspaceID, rec.ID)
-	if asked && !open {
-		return runReachAsked, false, nil
-	}
-	// Created in this chat by this agent and still owned by the human
-	// (amendment 4): it stays in reach for later messages of the chat.
-	if err = q.QueryRowContext(ctx, `SELECT count(*) FROM artifact_project_origins o JOIN pages p ON p.id=o.page_id AND p.workspace_id=o.workspace_id AND p.owner_user_id=o.human_user_id AND p.owner_crew_id IS NULL
-WHERE o.page_id=? AND o.workspace_id=? AND o.human_user_id=? AND o.chat_id=? AND o.agent_id=?`, rec.ID, a.WorkspaceID, a.HumanUserID, a.ChatID, a.AgentID).Scan(&n); err != nil {
-		return
-	}
-	if n == 1 {
-		return runReachCreated, false, nil
-	}
-	if asked {
-		return runReachAsked, false, nil
-	}
-	grants, err := h.agentGrants(ctx, a.WorkspaceID, rec, a.AgentID)
+	grants, err := h.ownerChatAgentGrants(ctx, a, rec)
 	if err != nil {
 		return runReachNone, false, err
 	}
@@ -184,6 +166,43 @@ WHERE o.page_id=? AND o.workspace_id=? AND o.human_user_id=? AND o.chat_id=? AND
 		return
 	}
 	return standing, n == 0, nil
+}
+
+// artifactRunWriteReach is the part of the run's reach that an attachment
+// neither gives nor takes away: consented, asked or created, or none.
+func (h *PageHandler) artifactRunWriteReach(ctx context.Context, a *artifactRunAuthority, rec *pageRecord) (string, error) {
+	q := h.pageAuthReader(ctx)
+	// The exact-run consent of today (an explicit "edit with agent" or a
+	// comment task) keeps its one page in reach, so turning the flag on never
+	// takes away what the human deliberately granted to this run.
+	if bound, e := h.artifactProjectRunPage(ctx, a); e == nil && bound.Valid && bound.String == rec.ID && h.checkArtifactProjectRunConsent(ctx, a, rec.ID) == nil {
+		return runReachConsented, nil
+	}
+	// A question is read only: it is decided before the wider ways below.
+	// A Craft document merely open beside the chat (no version) is no question:
+	// one the agent created keeps its reach below.
+	asked, version, err := messageAsksAbout(ctx, q, a.WorkspaceID, a.ChatID, a.HumanUserID, a.MessageID, rec.ID)
+	if err != nil {
+		return runReachNone, err
+	}
+	open := asked && version == 0 && craftNativeDocument(ctx, q, a.WorkspaceID, rec.ID)
+	if asked && !open {
+		return runReachAsked, nil
+	}
+	// Created in this chat by this agent and still owned by the human
+	// (amendment 4): it stays in reach for later messages of the chat.
+	var n int
+	if err = q.QueryRowContext(ctx, `SELECT count(*) FROM artifact_project_origins o JOIN pages p ON p.id=o.page_id AND p.workspace_id=o.workspace_id AND p.owner_user_id=o.human_user_id AND p.owner_crew_id IS NULL
+WHERE o.page_id=? AND o.workspace_id=? AND o.human_user_id=? AND o.chat_id=? AND o.agent_id=?`, rec.ID, a.WorkspaceID, a.HumanUserID, a.ChatID, a.AgentID).Scan(&n); err != nil {
+		return runReachNone, err
+	}
+	if n == 1 {
+		return runReachCreated, nil
+	}
+	if asked {
+		return runReachAsked, nil
+	}
+	return runReachNone, nil
 }
 
 // folderAgentLevel is the one rule for folder reach (D2, #5317 PR3 and step
@@ -256,8 +275,19 @@ func (h *PageHandler) authorizeScopedArtifactRun(ctx context.Context, tx *sql.Tx
 			return "", errArtifactProjectAccess
 		}
 	}
-	if write && (readOnlyReach(reach) || rec.OwnerUserID != a.HumanUserID || rec.OwnerCrewID != "") {
-		return "", errArtifactProjectAccess
+	if write && reach == runReachReferenced && !scopedRunAttachedWrites(ctx) {
+		if reach, err = h.artifactRunWriteReach(ctx, a, rec); err != nil {
+			return "", err
+		}
+	}
+	if write {
+		owned := rec.OwnerUserID == a.HumanUserID && rec.OwnerCrewID == ""
+		if !owned && reach == runReachConsented && scopedRunDelegatedEdits(ctx) {
+			owned = h.agentRunMayWrite(ctx, workspace, rec.ID, a)
+		}
+		if reach == runReachNone || readOnlyReach(reach) || !owned {
+			return "", errArtifactProjectAccess
+		}
 	}
 	if readOnlyReach(reach) && standingNew {
 		if err := chargeArtifactRunRead(ctx, tx, a, workspace, rec.ID); err != nil {
@@ -305,9 +335,23 @@ func chargeArtifactRunRead(ctx context.Context, tx *sql.Tx, a *artifactRunAuthor
 // not reach: the very error a missing artifact gets.
 var errArtifactRefNotFound = artifacts.ErrVersionNotFound
 
+// runCreationWithdrawn reports whether the person's typed request behind this
+// run was revoked. Such a run creates nothing: no App, page or Craft document.
+func runCreationWithdrawn(ctx context.Context, q pageAuthQueryer, run string) (bool, error) {
+	var n int
+	err := q.QueryRowContext(ctx, `SELECT count(*) FROM artifact_project_message_intents WHERE revoked_at IS NOT NULL
+ AND (run_id=? OR message_id IN (SELECT p.message_id FROM artifact_run_principals p WHERE p.run_id=?))`, run, run).Scan(&n)
+	return n != 0, err
+}
+
 // reserveScopedArtifactRunCreate checks the per-run create cap and records the
 // new artifact as created by this run, in the create's own transaction.
 func (h *PageHandler) reserveScopedArtifactRunCreate(ctx context.Context, tx *sql.Tx, a *artifactRunAuthority, workspace, pageID string) error {
+	if withdrawn, err := runCreationWithdrawn(ctx, tx, a.RunID); err != nil {
+		return err
+	} else if withdrawn {
+		return errArtifactProjectAccess
+	}
 	limits, err := loadArtifactRunLimits(ctx, tx, workspace)
 	if err != nil {
 		return err
@@ -328,7 +372,7 @@ func (h *PageHandler) reserveScopedArtifactRunCreate(ctx context.Context, tx *sq
 
 // crewHourlyPageCapReached counts the crew's pages created in the last hour
 // that no person authored (agent, routine and onboarding saves alike),
-// inside the caller's transaction, with the flag on only.
+// inside the caller's transaction, with the flag on and a saved policy only.
 func (h *PageHandler) crewHourlyPageCapReached(ctx context.Context, tx *sql.Tx, workspace, crew string) (bool, int, error) {
 	ctx = context.WithValue(ctx, pageAuthReaderKey{}, tx)
 	if crew == "" || !h.artifactRunModesOn(ctx, workspace) {
@@ -337,6 +381,9 @@ func (h *PageHandler) crewHourlyPageCapReached(ctx context.Context, tx *sql.Tx, 
 	limits, err := loadArtifactRunLimits(ctx, tx, workspace)
 	if err != nil {
 		return false, 0, err
+	}
+	if limits.CrewHourlyPage == 0 {
+		return false, 0, nil
 	}
 	since := tsformat.Format(h.evaluator().Now().Add(-time.Hour))
 	var n int
@@ -386,6 +433,13 @@ func recordAgentRunArtifactAccess(ctx context.Context, tx *sql.Tx, a *artifactRu
 		fields["trigger"], fields["source"] = a.Trigger, a.Source
 		if a.StartedBy != "" {
 			fields["started_by_user_id"] = a.StartedBy
+		}
+		if a.VouchedBy != "" {
+			key := "schedule_author_user_id"
+			if a.Trigger == artifactrun.TriggerWebhook {
+				key = "webhook_key_issuer_user_id"
+			}
+			fields[key] = a.VouchedBy
 		}
 		if sched := artifactrun.ScheduleID(a.Trigger, a.Source); sched != "" {
 			fields["schedule_id"] = sched

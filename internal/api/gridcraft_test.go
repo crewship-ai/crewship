@@ -264,6 +264,7 @@ func TestGridCraftAdmitsOrdinaryHumanRunWithoutDocsIntent(t *testing.T) {
 		t.Run(scenario, func(t *testing.T) {
 			rig := pagesTransferSetupWithDB(t, gridcraftFullDB(t))
 			f := newArtifactPrincipalFixtureWithRig(t, rig)
+			agentModesDefaultOff(t, rig.db)
 			mustExec(t, rig.db, `UPDATE chats SET visibility='private' WHERE id=?`, f.a.ChatID)
 			receipt, err := chataudience.CaptureTrusted(t.Context(), rig.db, f.a.ChatID, f.a.HumanUserID, nil)
 			if err != nil || receipt == nil {

@@ -1,0 +1,1 @@
+- **Presentations open readable beside the chat.** They opened in their editor, where a slide was a small part of a narrow panel. All slides now show first, one under another and as wide as the panel, and follow what an agent saves; **Edit** opens the editor. Hidden slides are left out and counted.

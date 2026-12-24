@@ -54,10 +54,60 @@ func (cs *CredStore) RefreshAgentGrants(grants map[string]map[string]string, now
 	}
 }
 
-func (s *Server) refreshCredentialGrants(ctx context.Context) {
-	if s == nil || s.credStore == nil || !s.credStore.needsGrantRefresh() || s.ipc == nil || s.ipc.BaseURL == "" || s.ipc.CrewID == "" {
+// A grant given while the sidecar runs reaches it with the next poll, up to a
+// minute later. selectGranted asks the server at once when the acting agent has
+// no grant for a credential this store holds, so a new crew member can work
+// right away. The server's answer decides; without one nothing changes. Bedrock
+// does not need it: resolveBedrock asks the server for every account not held.
+func (p *Proxy) selectGranted(ctx context.Context, provider ProviderType, agentID string) *Credential {
+	cred := p.credStore.Select(provider, agentID)
+	if cred != nil || agentID == "" || p.recheckGrants == nil || !p.credStore.HeldForAnotherAgent(provider, agentID) {
+		return cred
+	}
+	p.recheckGrants(ctx)
+	return p.credStore.Select(provider, agentID)
+}
+
+// credentialGrantRecheckInterval bounds how often refused requests may ask.
+const credentialGrantRecheckInterval = time.Second
+
+// recheckCredentialGrants is refreshCredentialGrants for a refused request. An
+// answer counts only if it was asked for after the request came, so a grant
+// given just before the request is never missed.
+func (s *Server) recheckCredentialGrants(ctx context.Context) {
+	came := time.Now()
+	s.grantRefreshMu.Lock()
+	defer s.grantRefreshMu.Unlock()
+	if s.grantsAsked.After(came) {
 		return
 	}
+	if wait := credentialGrantRecheckInterval - time.Since(s.grantsAsked); wait > 0 {
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(wait):
+		}
+	}
+	// The answer serves every waiting request, so one that hangs up must not
+	// cancel it. The fetch has its own time limit.
+	s.fetchCredentialGrants(context.WithoutCancel(ctx))
+}
+
+func (s *Server) refreshCredentialGrants(ctx context.Context) {
+	if s == nil {
+		return
+	}
+	s.grantRefreshMu.Lock()
+	defer s.grantRefreshMu.Unlock()
+	s.fetchCredentialGrants(ctx)
+}
+
+// fetchCredentialGrants is called with grantRefreshMu held.
+func (s *Server) fetchCredentialGrants(ctx context.Context) {
+	if s.credStore == nil || !s.credStore.needsGrantRefresh() || s.ipc == nil || s.ipc.BaseURL == "" || s.ipc.CrewID == "" {
+		return
+	}
+	s.grantsAsked = time.Now()
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	endpoint := s.ipc.BaseURL + "/api/v1/internal/credential-grants?workspace_id=" + url.QueryEscape(s.ipc.WorkspaceID) + "&crew_id=" + url.QueryEscape(s.ipc.CrewID)

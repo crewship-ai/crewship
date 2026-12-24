@@ -57,6 +57,7 @@ var responseShapeContracts = []struct {
 }{
 	{name: "ChatAttachmentDocument", pointer: "/components/schemas/ChatAttachmentDocument", value: chatAttachmentDocumentResponse{}},
 	{name: "CraftAgentConfirmation", pointer: "/components/schemas/CraftAgentConfirmation", value: craftAgentConfirmationView{}},
+	{name: "CraftDocumentView", pointer: "/components/schemas/CraftDocumentView", value: craftNativeViewResponse{}},
 	{name: "CrewMiseLockProposal", pointer: "/components/schemas/CrewMiseLockProposal", value: devcontainer.MiseResolution{}},
 	{name: "CrewMiseNativeLockBundle", pointer: "/components/schemas/CrewMiseNativeLockBundle", value: devcontainer.MiseLockBundle{}},
 	{name: "CrewMiseResolvedTool", pointer: "/components/schemas/CrewMiseLockProposal/properties/tools/items", value: devcontainer.MiseResolvedTool{}},

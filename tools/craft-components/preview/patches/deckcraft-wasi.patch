@@ -412,7 +412,7 @@ index 81466972865a943ea3b7a904d0ed4dbaf91b2f7f..fbb09cf2014ea184115c217aaae16976
                  // A presentation that was never saved goes to Save As first, as in PowerPoint.
                  return Some(Page::SaveAs);
 diff --git a/crates/ui-egui/src/backstage/info.rs b/crates/ui-egui/src/backstage/info.rs
-index 5a9ed4aa52341f5c72f44f5b5d7b26854d0ffd65..9b55e02753bbff9dec66302a7de4b38c137734fb 100644
+index 5a9ed4aa..22c6ffc3 100644
 --- a/crates/ui-egui/src/backstage/info.rs
 +++ b/crates/ui-egui/src/backstage/info.rs
 @@ -162,7 +162,7 @@ pub(super) fn save_as(app: &mut SlideApp, ui: &mut Ui, bs: &mut Backstage, out:
@@ -448,6 +448,17 @@ index 5a9ed4aa52341f5c72f44f5b5d7b26854d0ffd65..9b55e02753bbff9dec66302a7de4b38c
              let fmt = bs.file_type;
              let done = if matches!(fmt, "pptx" | "deckcraft") {
                  // A save bumps the revision, also one under the same name that leaves the path
+@@ -226,7 +217,9 @@ pub(super) fn about(app: &mut SlideApp, ui: &mut Ui) {
+             if task(ui, Icon::Help, "Credits", "Credits", "The people and models who built DeckCraft.", true) {
+                 let _ = app.run("app.about", json!({}));
+             }
+-            ui.hyperlink_to("Join our community on Discord", deckcraft_engine::links::DISCORD);
++            if app.services.host_save.is_none() {
++                ui.hyperlink_to("Join our community on Discord", deckcraft_engine::links::DISCORD);
++            }
+             ui.hyperlink_to("Source on GitHub", deckcraft_engine::links::GITHUB);
+         });
+         ui.add_space(40.0);
 diff --git a/crates/ui-egui/src/backstage/print.rs b/crates/ui-egui/src/backstage/print.rs
 index ba67c1e76a4e33866ba8095e56b7043d42ef689d..58cd98b0500f04590a9b7153c47bc8f071d75f40 100644
 --- a/crates/ui-egui/src/backstage/print.rs
@@ -476,3 +487,72 @@ index f866144f48943c63f35a6abeaba87d7d85281cbd..57df7ceffe6e17e56d2ffef2918ee8c7
      /// Owner/generation/cause bookkeeping for the canvas text IME producer.
      ime_tracker: egui::ime_context::ImeContextTracker,
      /// Canvas IME geometry for this pass: the caret while editing, or the selected shape.
+diff --git a/crates/ui-egui/src/ribbon/qat.rs b/crates/ui-egui/src/ribbon/qat.rs
+index 7edde77a..3879da9c 100644
+--- a/crates/ui-egui/src/ribbon/qat.rs
++++ b/crates/ui-egui/src/ribbon/qat.rs
+@@ -132,11 +132,13 @@ fn tip(q: &QatItem, index: usize, mac: bool) -> String {
+     }
+ }
+ 
+ /// Draw the toolbar and its Customize menu into a left-to-right row of the title bar.
+ pub fn show(app: &mut SlideApp, ui: &mut Ui) {
+     let items = app.ui.qat.clone();
+     let mac = app.session.mac_keys;
++    // Home has no use where a page keeps the presentation.
++    let hosted = app.services.host_save.is_some();
+-    for (i, q) in items.iter().enumerate() {
++    for (i, q) in items.iter().enumerate().filter(|(_, q)| !(hosted && q.id == "app.home")) {
+         let on = q.id == "app.home" && app.backstage_open();
+         let en = is_enabled(app, &q.id);
+         let r = crate::widgets::icon_toggle(ui, q.icon(), &tip(q, i, mac), en, on);
+@@ -153,7 +155,7 @@ pub fn show(app: &mut SlideApp, ui: &mut Ui) {
+     let r = crate::widgets::icon_toggle(ui, Icon::ChevronDown, "Customize Quick Access Toolbar", true, false);
+     egui::Popup::menu(&r).show(|ui| {
+         ui.label(egui::RichText::new("Customize Quick Access Toolbar").strong());
+-        for c in common() {
++        for c in common().into_iter().filter(|c| !(hosted && c.id == "app.home")) {
+             let mut on = app.ui.qat.iter().any(|q| q.same(&c.id, &Value::Null));
+             if ui.checkbox(&mut on, &c.label).changed() {
+                 let key = if on { "add" } else { "remove" };
+diff --git a/crates/ui-egui/src/backstage/files.rs b/crates/ui-egui/src/backstage/files.rs
+index 4b7cec66..0fd88bff 100644
+--- a/crates/ui-egui/src/backstage/files.rs
++++ b/crates/ui-egui/src/backstage/files.rs
+@@ -251,8 +251,10 @@ pub(super) fn home(app: &mut SlideApp, ui: &mut Ui, bs: &mut Backstage, out: &mu
+             }
+         });
+     }
+-    ui.add_space(30.0);
+-    ui.hyperlink_to("Join the ArtCraft community on Discord", deckcraft_engine::links::DISCORD);
++    if app.services.host_save.is_none() {
++        ui.add_space(30.0);
++        ui.hyperlink_to("Join the ArtCraft community on Discord", deckcraft_engine::links::DISCORD);
++    }
+ }
+ 
+ /// New: a blank presentation, then every theme and starter template, with a search box.
+diff --git a/crates/ui-egui/src/dialogs/about.rs b/crates/ui-egui/src/dialogs/about.rs
+index 9c94db3d..19fa3f11 100644
+--- a/crates/ui-egui/src/dialogs/about.rs
++++ b/crates/ui-egui/src/dialogs/about.rs
+@@ -15,7 +15,7 @@ pub(super) fn credits_block(ui: &mut Ui, models: bool) -> Rect {
+     .rect
+ }
+ 
+-pub fn about(_app: &mut SlideApp, ui: &mut Ui) {
++pub fn about(app: &mut SlideApp, ui: &mut Ui) {
+     let t = Tokens::get(ui.ctx());
+     ui.vertical_centered(|ui| {
+         let (r, _) = ui.allocate_exact_size(vec2(64.0, 64.0), Sense::hover());
+@@ -26,7 +26,9 @@ pub fn about(_app: &mut SlideApp, ui: &mut Ui) {
+         ui.label("Presentations and slide shows, rebuilt from scratch in pure Rust.");
+         ui.label("An open-source, clean-room project. Not affiliated with Microsoft.");
+         ui.add_space(6.0);
+-        ui.hyperlink_to("Join our community on Discord", deckcraft_engine::links::DISCORD);
++        if app.services.host_save.is_none() {
++            ui.hyperlink_to("Join our community on Discord", deckcraft_engine::links::DISCORD);
++        }
+         ui.hyperlink_to("getartcraft.com/apps/deckcraft", deckcraft_engine::links::APP_PAGE);
+         ui.hyperlink_to("Source on GitHub", deckcraft_engine::links::GITHUB);
+         ui.add_space(6.0);

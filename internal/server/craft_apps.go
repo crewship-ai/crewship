@@ -166,10 +166,12 @@ func resolveCraftApps(cfg *config.Config, logger *slog.Logger) *craftApps {
 
 // The published WordCraft packages documents were written with, independently
 // of the new default. A Word document stays pinned to the engine that wrote it,
-// so every earlier release package keeps serving its documents.
+// so every earlier release package keeps serving its documents. A change of the
+// Word pin in tools/craft-components/catalog.txt adds the replaced one here.
 var previousWordPackagePins = []string{
 	"wordcraft=0.11.0+b0fb5cb571b6=50a30fdc4bb6ffc9c040cdeca2af4930a2cdbfecf0cbd18c5fdf7624bc7636e4",
 	"wordcraft=0.18.1+5796c665b9fe=a8d3fbb8646dcf4360cdbac46329f392cc1456fe917aea8cf5f188d33881b7ac",
+	"wordcraft=0.20.2+683cf4f8c89b=b350b87b1606dddd6f4247fa8ca826fee15efee478052a32873b876ab2451eee",
 }
 
 // retainedWordPackagePins are the earlier WordCraft packages this server keeps
@@ -370,7 +372,8 @@ func (a *craftApps) structuralGridCraft(inst *craftassets.Installed) bool {
 	source := inst.Component.Source
 	if source.Commit != "fc9fd456b70041e7beced6d295085b83349c3ea3" ||
 		(source.PatchSHA256 != "ab7f8e84f9c7a654b70f1166fa6baf2e1925d894dbe33ae98b955cf9eaa523ac" &&
-			source.PatchSHA256 != "e83a62279ab44e621b57a3a9c4f37c7a372c93ea343cb75c7031e259bc1f5b74") {
+			source.PatchSHA256 != "e83a62279ab44e621b57a3a9c4f37c7a372c93ea343cb75c7031e259bc1f5b74" &&
+			source.PatchSHA256 != "17787abf2c06759b6b71f31dfec6e462e0369511f756ba4905a28971f0633a8d") {
 		return false
 	}
 	if build, ok := a.offline[craftapps.Sheet]; ok {

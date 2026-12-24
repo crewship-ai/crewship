@@ -95,20 +95,29 @@ func TestResolveOneEnvVar_ExactNameFirst(t *testing.T) {
 // not assigned to the agent, and the credential called that is a Codex or
 // Gemini login, allowed as the CLI's login file but refused to an MCP server.
 func TestResolve_WhenAReferenceStopsTheRun(t *testing.T) {
+	// The 420 combinations share a database; each has its own workspace, crew,
+	// agent and credential.
+	h, _, _, _ := covCfg2Rig(t)
+	value, combination := covEnc(t, "synthetic"), 0
 	for _, typ := range []string{"SECRET", "GENERIC_SECRET", "CLI_TOKEN", "API_KEY", "AI_CLI_TOKEN", "OAUTH2", "PROVIDER_LOGIN"} {
 		for _, provider := range []string{"NONE", "GITHUB", "OPENAI", "ANTHROPIC", "GOOGLE"} {
 			for _, sensitivity := range []string{"STANDARD", "RESTRICTED", "SEALED"} {
 				t.Run(typ+"/"+provider+"/"+sensitivity, func(t *testing.T) {
 					for _, assignedAs := range []string{"GH_TOKEN", "OTHER_NAME"} {
 						for _, enforced := range []bool{false, true} {
-							h, wsID, crewID, agentID := covCfg2Rig(t)
+							combination++
+							id := func(kind string) string { return fmt.Sprintf("%s-%d", kind, combination) }
+							wsID, credID := id("ws"), id("cred")
+							mustExec(t, h.db, `INSERT INTO workspaces (id, name, slug) VALUES (?, 'Test', ?)`, wsID, wsID)
+							crewID := seedCrewRow(t, h.db, id("crew"), wsID, "Crew", id("crew"))
+							agentID := seedAgentRow(t, h.db, id("agent"), wsID, crewID, "Agent", id("agent"), "AGENT")
 							h.credDeliveryV2.Store(enforced)
-							covSeedMCPCred(t, h.db, wsID, "test-user-id", "cred", "gh-token", typ, covEnc(t, "synthetic"), nil)
-							mustExec(t, h.db, `UPDATE credentials SET provider = ?, sensitivity = ? WHERE id = 'cred'`, provider, sensitivity)
-							mustExec(t, h.db, `INSERT INTO agent_credentials (id, agent_id, credential_id, env_var_name, priority) VALUES ('ac', ?, 'cred', ?, 1)`, agentID, assignedAs)
-							run := func(value string) int {
+							covSeedMCPCred(t, h.db, wsID, "test-user-id", credID, "gh-token", typ, value, nil)
+							mustExec(t, h.db, `UPDATE credentials SET provider = ?, sensitivity = ? WHERE id = ?`, provider, sensitivity, credID)
+							mustExec(t, h.db, `INSERT INTO agent_credentials (id, agent_id, credential_id, env_var_name, priority) VALUES (?, ?, ?, ?, 1)`, id("ac"), agentID, credID, assignedAs)
+							run := func(reference string) int {
 								mustExec(t, h.db, `DELETE FROM crew_mcp_servers`)
-								mustExec(t, h.db, `INSERT INTO crew_mcp_servers (id, crew_id, name, display_name, transport, command, env_json) VALUES ('m', ?, 'm', 'M', 'stdio', 'server', ?)`, crewID, `{"T":"`+value+`"}`)
+								mustExec(t, h.db, `INSERT INTO crew_mcp_servers (id, crew_id, name, display_name, transport, command, env_json) VALUES ('m', ?, 'm', 'M', 'stdio', 'server', ?)`, crewID, `{"T":"`+reference+`"}`)
 								return covCfg2Resolve(t, h, agentID).Code
 							}
 							login := (typ == "AI_CLI_TOKEN" || typ == "PROVIDER_LOGIN") && (provider == "OPENAI" || provider == "GOOGLE")

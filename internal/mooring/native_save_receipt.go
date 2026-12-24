@@ -117,6 +117,11 @@ func (s *NativeStore) snapshotReceipt(l EditLease, base int64, revision, hash st
 	return NativeSaveReceipt{WorkspaceID: l.Scope.WorkspaceID, PageID: l.Scope.ArtifactID, ApplicationID: s.config.Application, EnginePin: s.EnginePin(), BaseVersion: strconv.FormatInt(base, 10), Generation: strconv.FormatInt(l.Generation, 10), SessionID: l.Holder.SessionID, EditorRevision: revision, ContentHash: hash, CandidateHash: hash, Version: strconv.FormatInt(version, 10), Durability: "node", IssuedBy: "crewship", Phase: "committed"}
 }
 
+// CommittedReceipt describes a version this store just saved with SaveRecorded.
+func (s *NativeStore) CommittedReceipt(l EditLease, base int64, revision, hash string, version int64) NativeSaveReceipt {
+	return s.snapshotReceipt(l, base, revision, hash, version)
+}
+
 func (s *NativeStore) SaveSnapshot(ctx context.Context, l EditLease, base int64, editorRevision, contentHash string, raw []byte) (NativeSaveReceipt, error) {
 	return s.SaveAttempt(ctx, l, base, editorRevision, contentHash, raw, "")
 }

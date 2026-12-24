@@ -68,18 +68,34 @@ export const SHEET_REFUSAL_TEXT = {
 
 export type SheetRefusalReason = keyof typeof SHEET_REFUSAL_TEXT
 
+// The agent gets past these itself: it reads again, waits or sends the change another way.
+const REPAIRED: ReadonlySet<SheetRefusalReason | undefined> = new Set<SheetRefusalReason>([
+  "formula_not_allowed", "invalid_request", "stale", "too_large", "busy", "replace_not_contiguous", "holder_human", "engine_failed"])
+
+/**
+ * One change, one card: a refused attempt followed by a saved one in the same turn stays only a step of the
+ * turn's activity. A refusal does not name its Sheet, so with saves to several Sheets it keeps its card. So does
+ * one with no save after it, and one about the person's own values, rights or file.
+ */
+export function isRepairedSheetAttempt(activities: ReadonlyArray<SheetApplyActivity | null>, index: number): boolean {
+  const activity = activities[index]
+  if (activity?.state !== "failed" || !REPAIRED.has(activity.reason)) return false
+  const saved = (list: typeof activities) => list.flatMap(item => item?.state === "done" ? [item.pageId ?? item.slug] : [])
+  return saved(activities.slice(index + 1)).length > 0 && new Set(saved(activities)).size === 1
+}
+
 export const isSheetRefusalReason = (value: unknown): value is SheetRefusalReason =>
   typeof value === "string" && Object.hasOwn(SHEET_REFUSAL_TEXT, value)
 
-// Bare name, or the MCP-prefixed form a runtime reports for a tool of an MCP server.
-const TOOL = /^(?:mcp__[A-Za-z0-9_.-]*[A-Za-z0-9.-]__)?craft_sheet_apply$/
+// Bare name, or behind an MCP server: `mcp__<server>__x` from Claude, `<server>.x` from Codex.
+const TOOL = /^(?:mcp__[A-Za-z0-9_.-]*[A-Za-z0-9.-]__|[A-Za-z0-9_-]+\.)?craft_sheet_apply$/
 
 export function isSheetApplyToolName(name: string | undefined | null): boolean {
   return typeof name === "string" && TOOL.test(name)
 }
 
 export function isGridCraftWriteToolName(name: string): boolean {
-  return name === "mcp__gridcraft__write_range" || name === "mcp__gridcraft__set_cell" || name === "mcp__gridcraft__clear_range" || name === "mcp__gridcraft__replace_in_range"
+  return /^(?:mcp__gridcraft__|gridcraft\.)(?:write_range|set_cell|clear_range|replace_in_range)$/.test(name)
 }
 
 const object = (value: unknown): value is Record<string, unknown> => Boolean(value) && typeof value === "object" && !Array.isArray(value)

@@ -128,3 +128,16 @@ func TestBuildEnvVarsSidecar_CodexCustomProviderKeepsRealKeyOut(t *testing.T) {
 		t.Fatalf("Codex disposable key missing:\n%s", joined)
 	}
 }
+
+// The apps and plugins of the ChatGPT account behind the sign-in stay out of
+// every run, whatever its tool profile.
+func TestCodexAdapter_LeavesTheAccountsOwnAppsOut(t *testing.T) {
+	for _, profile := range []string{"", "MINIMAL"} {
+		cmd := (codexAdapter{}).BuildCommand(AgentRunRequest{CLIAdapter: "CODEX_CLI", UserMessage: "hello", ToolProfile: profile})
+		for _, off := range []string{"features.apps=false", "features.remote_plugin=false", "features.plugins=false"} {
+			if at := slices.Index(cmd, off); at < 1 || cmd[at-1] != "--config" || at > slices.Index(cmd, "--") {
+				t.Errorf("profile %q: %s is missing in %v", profile, off, cmd)
+			}
+		}
+	}
+}

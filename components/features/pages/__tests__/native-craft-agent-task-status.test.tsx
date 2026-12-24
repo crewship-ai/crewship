@@ -32,6 +32,23 @@ describe('native agent task private projection',()=>{
   expect(screen.getByText('The agent prepared a proposal for review.')).toBeInTheDocument()
   expect(screen.queryByText(/Last confirmed version/)).toBeNull()
  })
+ it('shows why nothing changed: the answer of the agent, or the reason of the server',async()=>{
+  m.fetch.mockResolvedValue(response(payload({state:'failed',application:'wordcraft',events:[{operation:'read',status:200},{operation:'apply',status:422,reason:'invalid_params'}],reply:'BETA-2 is not in this document.'})));render(<NativeCraftAgentTaskStatus {...scope}/>);await flush()
+  expect(screen.getByText('The agent did not change the document')).toBeInTheDocument()
+  expect(screen.getByRole('group',{name:'Answer from the agent'})).toHaveTextContent('BETA-2 is not in this document.')
+  expect(screen.queryByText('Agent task failed')).toBeNull()
+  m.fetch.mockResolvedValue(response(payload({state:'failed',failure:'The agent stopped before it finished. The document is unchanged.'})));await tick()
+  expect(screen.getByText('Agent task failed')).toBeInTheDocument()
+  expect(screen.getByText('The agent stopped before it finished. The document is unchanged.')).toBeInTheDocument()
+ })
+ it.each(['pdfcraft','cadcraft','figcraft','deckcraft'])('follows a task on a %s file',async application=>{
+  m.fetch.mockResolvedValue(response(payload({application,state:'succeeded',reply:'Done.'})));render(<NativeCraftAgentTaskStatus {...scope}/>);await flush()
+  expect(screen.getByText('Agent task finished')).toBeInTheDocument();expect(screen.getByText('Done.')).toBeInTheDocument()
+ })
+ it('refuses an answer longer than the server sends',async()=>{
+  m.fetch.mockResolvedValue(response(payload({state:'failed',reply:'x'.repeat(5000)})));render(<NativeCraftAgentTaskStatus {...scope}/>);await flush()
+  expect(screen.getByRole('alert')).toBeInTheDocument()
+ })
  it('refuses an unknown outcome',async()=>{
   m.fetch.mockResolvedValue(response(payload({outcome:'published'})));render(<NativeCraftAgentTaskStatus {...scope}/>);await flush()
   expect(screen.getByRole('alert')).toBeInTheDocument()

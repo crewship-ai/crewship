@@ -393,3 +393,21 @@ func TestPageSaveRunToken_ExemptionIgnoresRoutineHeaders(t *testing.T) {
 		t.Fatalf("forged routine headers below the guard: %d %s", w.Code, w.Body)
 	}
 }
+
+// A run whose request the person withdrew saves no new page, through the whole
+// internal call.
+func TestPageSaveRunToken_WithdrawnRequestSavesNothing(t *testing.T) {
+	g := runTokenSaveRig(t)
+	a := g.f.a
+	g.start(t)
+	if w := g.save(t, "Before withdrawal", g.runToken); w.Code != http.StatusCreated {
+		t.Fatalf("before: %d %s", w.Code, w.Body)
+	}
+	mustExec(t, g.f.rig.db, `INSERT INTO artifact_project_message_intents(message_id,workspace_id,human_user_id,chat_id,submission_id,revoked_at,created_at) VALUES(?,?,?,?,'s','2026-12-01T00:00:00Z','2026-12-01T00:00:00Z')`, a.MessageID, a.WorkspaceID, a.HumanUserID, a.ChatID)
+	if w := g.save(t, "After withdrawal", g.runToken); w.Code != http.StatusForbidden {
+		t.Fatalf("after: %d %s", w.Code, w.Body)
+	}
+	if pages, created := g.pageCount(t), g.runAccess(t, a.RunID); pages != 1 || len(created) != 1 {
+		t.Fatalf("the refused save left a trace: %d pages, access %v", pages, created)
+	}
+}

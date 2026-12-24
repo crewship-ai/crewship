@@ -412,7 +412,8 @@ func verifyNativeDraft(t *testing.T, f *artifactPrincipalFixture, host, cookie, 
  JOIN artifact_project_run_consents c ON c.run_id=i.run_id AND c.source_kind='chat'
  JOIN artifact_run_principals p ON p.run_id=i.run_id AND p.message_id=i.message_id
  JOIN conversation_messages m ON m.id=i.message_id AND m.author_user_id=p.human_user_id
- JOIN pages pg ON pg.id=c.result_page_id AND pg.owner_user_id=p.human_user_id AND pg.private_audience=1
+ JOIN artifact_run_access x ON x.run_id=i.run_id AND x.workspace_id=i.workspace_id AND x.source='created'
+ JOIN pages pg ON pg.id=x.page_id AND pg.owner_user_id=p.human_user_id AND pg.private_audience=1
  JOIN artifact_versions v ON v.page_id=pg.id AND v.version=1 AND v.actor='agent:'||?||':'||i.run_id
  WHERE i.chat_id=? AND p.human_user_id=? AND pg.id=?`, f.a.AgentID, f.a.ChatID, f.a.HumanUserID, draft.PageID).Scan(&run)
 	if err != nil {

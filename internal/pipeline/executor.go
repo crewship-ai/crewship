@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -1203,6 +1204,9 @@ type RunInput struct {
 	ArtifactScheduleID string
 	// inScheduleFire marks a run nested in the host's own schedule fire.
 	inScheduleFire bool
+	// calledFromWebhook marks a run nested in one an inbound webhook started:
+	// what the caller passes on may come from the sender.
+	calledFromWebhook bool
 	// DueAt is the cron occurrence this run is being fired FOR — set by the
 	// scheduler (fireSingleOccurrence) and by nothing else, so the
 	// persisted run can answer "how late did this fire" (§19.3 scheduled
@@ -1789,13 +1793,13 @@ func (e *Executor) agentlessGate(ctx context.Context, in RunInput, emit *pipelin
 // hardening in egress_gate.go / runner_http.go instead).
 //
 // Scoped to StepAgentRun only: call_pipeline forwards structured inputs to
-// a child routine, which re-renders (and re-fences, if IT is later
-// determined to be webhook-triggered) on its own terms — fencing here
-// would double-wrap and is out of scope for this fix.
+// a child routine, which fences them itself (RunInput.renderAgentPrompt).
 //
 // Signal payloads are fenced regardless of how the run started: the output of
 // a wait:event step is whatever an outside sender delivered, so any reference
-// to it from an agent prompt is wrapped, for manual and scheduled runs too.
+// to it from an agent prompt is wrapped, for manual and scheduled runs too. So
+// is the output of a script step: its file can change without the routine, and
+// what it prints may come from anywhere.
 func renderAgentPrompt(step Step, ctxRender RenderContext, triggeredVia TriggeredVia, dsl *DSL) string {
 	if step.Type != StepAgentRun {
 		return Render(step.Prompt, ctxRender)
@@ -1812,27 +1816,50 @@ func renderAgentPrompt(step Step, ctxRender RenderContext, triggeredVia Triggere
 		}
 		fenced.UntrustedInputs = keys
 	}
-	fenced.UntrustedSteps = signalWaitStepIDs(dsl)
+	fenced.UntrustedSteps = untrustedStepSources(dsl)
 	return Render(step.Prompt, fenced)
 }
 
-// signalWaitStepIDs names the wait:event steps of dsl, whose output is an
-// externally delivered payload.
-func signalWaitStepIDs(dsl *DSL) map[string]struct{} {
+// startedByWebhook reports whether an inbound webhook started this run or the
+// chain of calls it belongs to.
+func (in RunInput) startedByWebhook() bool {
+	return in.calledFromWebhook || in.TriggeredVia == TriggeredViaWebhook
+}
+
+// renderAgentPrompt renders a step's prompt for this run. A routine called
+// from a webhook run names its inputs as it likes, so every one is fenced.
+func (in RunInput) renderAgentPrompt(step Step, ctxRender RenderContext, dsl *DSL) string {
+	if in.calledFromWebhook && step.Type == StepAgentRun {
+		ctxRender.UntrustedInputs = make(map[string]struct{}, len(ctxRender.Inputs))
+		for name := range ctxRender.Inputs {
+			ctxRender.UntrustedInputs[name] = struct{}{}
+		}
+	}
+	return renderAgentPrompt(step, ctxRender, in.TriggeredVia, dsl)
+}
+
+// untrustedStepSources names the steps of dsl whose output is data nobody
+// vouched for, with the fence label of each: wait:event steps (an externally
+// delivered payload), script steps, and a foreach with a script step in its
+// body, whose output collects what the body printed (a wait cannot stand in a
+// body, validateForeachStep). A foreach body also has its parent's.
+func untrustedStepSources(dsl *DSL) map[string]string {
 	if dsl == nil {
 		return nil
 	}
-	ids := dsl.inheritedSignalSteps
+	sources := make(map[string]string, len(dsl.inheritedUntrustedSteps))
+	for id, source := range dsl.inheritedUntrustedSteps {
+		sources[id] = source
+	}
 	for i := range dsl.Steps {
-		st := &dsl.Steps[i]
-		if st.Type == StepWait && st.Wait != nil && st.Wait.Kind == "event" {
-			if ids == nil {
-				ids = map[string]struct{}{}
-			}
-			ids[st.ID] = struct{}{}
+		switch st := &dsl.Steps[i]; {
+		case st.Type == StepWait && st.Wait != nil && st.Wait.Kind == "event":
+			sources[st.ID] = "signal"
+		case st.Type == StepScript, st.Foreach != nil && slices.ContainsFunc(st.Foreach.Steps, func(b Step) bool { return b.Type == StepScript }):
+			sources[st.ID] = "script"
 		}
 	}
-	return ids
+	return sources
 }
 
 // runLinearStep is the per-step execution body of the sequential loop
@@ -1862,7 +1889,7 @@ func (e *Executor) runLinearStep(
 ) *RunResult {
 	// Build the rendered prompt for both run + dry-run paths.
 	ctxRender := buildStepRenderContext(inputsForCtx, result.StepOutputs, renderEnv, runMeta, dsl.EgressTargets, in.stateSnapshot)
-	renderedPrompt := renderAgentPrompt(step, ctxRender, in.TriggeredVia, dsl)
+	renderedPrompt := in.renderAgentPrompt(step, ctxRender, dsl)
 
 	// Conditional execution. We evaluate the rendered If string
 	// for truthiness BEFORE tier resolution / runner dispatch so
@@ -2314,6 +2341,7 @@ func (e *Executor) runAgentStep(
 			TriggeredByID:       in.TriggeredByID,
 			ArtifactScheduleID:  in.ArtifactScheduleID,
 			StartedByUserID:     in.startedByUser(),
+			ReplayOf:            in.ReplayOf,
 		}
 		res, err := e.runRunnerWithTransientRetry(ctx, req, step, emit)
 		totalCost += res.CostUSD
@@ -2657,6 +2685,7 @@ func buildNestedRunInput(parent RunInput, target *Pipeline, dsl *DSL, nestedInpu
 	return RunInput{
 		OnHumanWait:           onHumanWait,
 		WorkspaceID:           parent.WorkspaceID,
+		PipelineID:            target.ID,           // the called routine's own author is checked
 		AuthorCrewID:          target.AuthorCrewID, // nested runs in nested pipeline's author context
 		AuthorAgentID:         target.AuthorAgentID,
 		InvokingCrewID:        parent.AuthorCrewID, // parent's author IS the invoker for the nested call
@@ -2669,6 +2698,7 @@ func buildNestedRunInput(parent RunInput, target *Pipeline, dsl *DSL, nestedInpu
 		TriggeredVia:          TriggeredViaCallPipeline,
 		TriggeredByID:         parentRunID, // 3.8 — parentage for RunTree (once child rows persist)
 		inScheduleFire:        parent.inScheduleFire || parent.ArtifactScheduleID != "",
+		calledFromWebhook:     parent.startedByWebhook(),
 		Inputs:                nestedInputs,
 		Mode:                  parent.Mode,
 		ChainDepth:            chainDepth,

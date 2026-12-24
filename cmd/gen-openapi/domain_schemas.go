@@ -134,7 +134,7 @@ func executionSchemaComponents() map[string]any {
 		// OWNER/ADMIN, creator_not_in_good_standing for everyone else;
 		// routine_agent_authored (the routine an agent authored) for all.
 		"artifact_access": map[string]any{"type": "string", "enum": []string{"active", "stopped"}},
-		"stopped_reason":  map[string]any{"type": "string", "enum": []string{"routine_agent_authored", "agent_created", "creator_unknown", "creator_not_member", "creator_suspended", "creator_access_revoked", "creator_role", "creator_restricted", "creator_not_in_good_standing"}},
+		"stopped_reason":  map[string]any{"type": "string", "enum": []string{"routine_agent_authored", "agent_created", "creator_unknown", "changed_since_saved", "routine_runs_script", "creator_not_member", "creator_suspended", "creator_access_revoked", "creator_role", "creator_restricted", "creator_not_in_good_standing"}},
 	})
 	warning := obj(map[string]any{"stage": str(), "message": str(), "at": timeString()})
 	span := obj(map[string]any{"seq": integer(), "kind": str(), "name": str(), "started_at": timeString(), "duration_ms": integer(), "status": str(), "detail": anyObject, "input": anyObject, "output": anyObject, "input_truncated": boolean(), "output_truncated": boolean()})

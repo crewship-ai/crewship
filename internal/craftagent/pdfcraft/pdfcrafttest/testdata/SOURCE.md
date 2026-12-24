@@ -11,3 +11,4 @@ Written for these tests; no third-party content.
   - `signed.pdf`: `invoice.pdf` signed by `sign_document` with a throwaway self-signed P-256 ID (`sign_id_create`, not kept).
   - `signed-highlight.pdf`: `signed.pdf` + one highlight, saved incrementally; the signature stays intact (comments are permitted).
   - `signed-text-replaced.pdf`: `signed.pdf` + `text_replace`, saved incrementally; the signature reports a change it does not permit.
+  - `signed-form.pdf`: `form.pdf` signed the same way, visibly on page 1, with another throwaway ID.

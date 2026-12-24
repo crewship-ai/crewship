@@ -5,6 +5,9 @@ import {ArtifactNativeEditor} from '../native-editor'
 // #5381: while an administrator has Word or Sheet draining or off, the editor
 // opens read-only, says why, and never mounts the editing host.
 const m=vi.hoisted(()=>({fetch:vi.fn(),readLoss:vi.fn()}))
+// The parallel read and the surface over the opening have their own tests.
+vi.mock('@/components/features/pages/native-early-open', () => ({ startEarlyOpen: () => undefined }))
+vi.mock('@/hooks/use-content-preview', () => ({ useContentPreview: () => ({ state: 'none' }) }))
 vi.mock('@/hooks/use-auth',()=>({useSessionSafe:()=>({status:'authenticated',data:{user:{id:'human'}}})}))
 vi.mock('@/lib/api-fetch',()=>({apiFetch:m.fetch}))
 vi.mock('@/lib/mooring/native-read-loss',()=>({verifyNativeReadLoss:m.readLoss}))

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -369,5 +370,71 @@ func TestRewriteNestedColour(t *testing.T) {
 	changed := bytes.Replace(pretty.Bytes(), []byte("121"), []byte("122"), 1)
 	if err := verify("rewrite_paragraph", before, changed); reason(err) != craftagent.ReasonLostFidelity {
 		t.Fatalf("changed colour: %v", err)
+	}
+}
+
+func TestStartOnNewPageChangesOnlyTheNamedParagraph(t *testing.T) {
+	on := json.RawMessage(`{"paragraph":1}`)
+	set := func(i int, props string) func(map[string]any) {
+		return func(d map[string]any) { body(d)[i]["props"] = json.RawMessage(props) }
+	}
+	for name, c := range map[string]struct {
+		params string
+		change func(map[string]any)
+		want   string
+	}{
+		"set":                   {`{"paragraph":1}`, set(1, `{"pageBreakBefore":true}`), ""},
+		"taken off":             {`{"paragraph":1,"enabled":false}`, set(1, `{"pageBreakBefore":false}`), ""},
+		"not set":               {`{"paragraph":1}`, func(map[string]any) {}, craftagent.ReasonLostFidelity},
+		"the opposite":          {`{"paragraph":1}`, set(1, `{"pageBreakBefore":false}`), craftagent.ReasonLostFidelity},
+		"off but left out":      {`{"paragraph":1,"enabled":false}`, func(map[string]any) {}, craftagent.ReasonLostFidelity},
+		"another paragraph":     {`{"paragraph":1}`, set(3, `{"pageBreakBefore":true}`), craftagent.ReasonLostFidelity},
+		"another property also": {`{"paragraph":1}`, set(1, `{"pageBreakBefore":true,"align":"center"}`), craftagent.ReasonLostFidelity},
+		"its text also": {`{"paragraph":1}`, func(d map[string]any) {
+			body(d)[1] = para("Other.", "props", `{"pageBreakBefore":true}`)
+		}, craftagent.ReasonLostFidelity},
+		"another paragraph also": {`{"paragraph":1}`, func(d map[string]any) {
+			set(1, `{"pageBreakBefore":true}`)(d)
+			body(d)[3] = para("Changed.")
+		}, craftagent.ReasonLostFidelity},
+		"a paragraph more": {`{"paragraph":1}`, func(d map[string]any) {
+			set(1, `{"pageBreakBefore":true}`)(d)
+			d["body"] = append(body(d), para(""))
+		}, craftagent.ReasonLostFidelity},
+		"a style also": {`{"paragraph":1}`, func(d map[string]any) {
+			set(1, `{"pageBreakBefore":true}`)(d)
+			d["styles"] = map[string]any{"styles": []any{}}
+		}, craftagent.ReasonLostFidelity},
+	} {
+		t.Run(name, func(t *testing.T) {
+			d := base()
+			c.change(d)
+			err := (&Adapter{}).Verify(t.Context(), craftagent.Document{}, craftagent.Tool{Name: "start_on_new_page"},
+				craftagent.Call{Params: json.RawMessage(c.params)}, raw(t, base()), raw(t, d))
+			if got := reason(err); got != c.want {
+				t.Fatalf("got %q, want %q: %v", got, c.want, err)
+			}
+		})
+	}
+
+	m, err := parseModel(raw(t, base()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := planNewPage(m, on)
+	if got, _ := json.Marshal(p.commands); err != nil || string(got) != `[{"command":"caret.set","params":{"pos":{"block":1,"off":0}}},{"command":"para.pageBreakBefore","params":{"value":true}}]` {
+		t.Fatalf("%s %v", got, err)
+	}
+	m.body = append(m.body, block{Kind: "table"})
+	for name, params := range map[string]string{
+		"no paragraph":  `{}`,
+		"past the end":  `{"paragraph":99}`,
+		"in a table":    `{"paragraph":` + strconv.Itoa(len(m.body)-1) + `}`,
+		"extra field":   `{"paragraph":1,"cell":2}`,
+		"no true value": `{"paragraph":1,"enabled":"yes"}`,
+	} {
+		if _, err := planNewPage(m, json.RawMessage(params)); reason(err) != craftagent.ReasonInvalid {
+			t.Errorf("%s: %v", name, err)
+		}
 	}
 }

@@ -1,0 +1,1 @@
+- **A file from a chat opened by its artifact address says so.** The page used to load forever; it now points back to the chat and to All artifacts.

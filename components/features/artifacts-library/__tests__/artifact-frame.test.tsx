@@ -2,7 +2,7 @@ import { act, cleanup, fireEvent, render, screen, within } from "@testing-librar
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { History } from "lucide-react"
 import {
-  ArtifactAgentMode, ArtifactDrawerSection, ArtifactFrame, ArtifactSlot, craftFrameStatus, NO_FRAME_CAPABILITIES,
+  ArtifactAgentMode, ArtifactAgentNote, ArtifactDrawerSection, ArtifactFrame, ArtifactSlot, craftFrameStatus, NO_FRAME_CAPABILITIES,
   type CraftHostState, type FrameCapabilities, type FrameLayout,
 } from "../frame"
 
@@ -155,6 +155,14 @@ describe("ArtifactFrame", () => {
     rerender(view(false))
     expect(screen.queryByRole("radiogroup", { name: "Agent mode" })).toBeNull()
     expect(screen.queryByRole("button", { name: "Start the craft task" })).toBeNull()
+  })
+
+  it("shows a kind's note under the agent modes without adding a mode", () => {
+    render(<ArtifactFrame name="Budget" kind={{ kind: "sheet" }} caps={caps({ canEdit: true, agent: ask })} onHome={vi.fn()} layout="desktop"><ArtifactAgentNote>Change it from a chat.</ArtifactAgentNote></ArtifactFrame>)
+    fireEvent.click(screen.getByRole("button", { name: "Agent" }))
+    expect(screen.getByText("Change it from a chat.")).toBeVisible()
+    expect(screen.queryByRole("radiogroup", { name: "Agent mode" })).toBeNull()
+    expect(screen.getByRole("link", { name: "Ask in chat" })).toBeTruthy()
   })
 
   it("adds a History tab, header button and menu entry only when the body mounts history", () => {

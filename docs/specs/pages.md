@@ -625,8 +625,8 @@ crewship page grants <slug>
 
 ### 7.1c Agent access modes — what a chat run may reach (#5317)
 
-Behind the workspace flag `artifact_agent_access_modes` (off by default). Off
-changes nothing: the chat bridge ignores the `artifact_refs` key as it did
+Behind the workspace flag `artifact_agent_access_modes` (on by default since
+migration `20261224100000`). With it off, the chat bridge ignores the `artifact_refs` key as it did
 before the flag existed, and turning the flag off after references were
 recorded starts their runs the ordinary way, binding nothing. Decided by the
 owner on 2026-11-13.
@@ -674,9 +674,11 @@ owner on 2026-11-13.
    who loses access mid-run stops the run's access too, and role-only reach is
    never delegated. Anything else is refused exactly like a missing artifact.
 6. **Writes are narrower than reads.** A run writes only an artifact the human
-   owns and that it reaches as attached or created; standing access is read
-   only. An agent never shares, grants, moves or publishes. An exact-run
-   consent the human gave today ("edit with agent", a comment task) keeps its
+   owns and that it created in this chat or holds an exact-run consent for;
+   attached and standing access is read only. Attaching an artifact the run
+   could already write takes nothing away. The one exception is a native Craft
+   document, whose attachment with **Allow agent edits** is the consent. An agent never
+   shares, grants, moves or publishes. An exact-run consent the human gave today ("edit with agent", a comment task) keeps its
    one page in reach with the flag on. A Design uses the same reach and
    write rules as an artifact project (#5317 step 5.3); an agent still never
    creates a Design. Its run reads the version the human is entitled to: an
@@ -756,11 +758,12 @@ owner on 2026-11-13.
    Native Word and Sheet Craft tasks (`crewship craft task`) are a separate,
    explicitly consented runtime and are unchanged.
 7. **Limits, read from the workspace policy on every use.** One chat run
-   creates at most `chat_run_create_limit` artifacts (default 200, 1–200; a guard against a loop) and
+   creates at most `chat_run_create_limit` artifacts (default 25, 1–200; a guard against a loop) and
    reads at most `run_read_limit` distinct artifacts through standing access
    (default 50, 1–500); past either the run gets 429 `artifact_run_limit`.
    One crew creates at most `crew_hourly_page_limit` pages per hour through
-   the sidecar save path (default 20, 1–1000; 429 `crew_hourly_page_limit`);
+   the sidecar save path (default 20, 1–1000; no limit where the workspace
+   never saved a policy; 429 `crew_hourly_page_limit`);
    pages a person created for the crew do not count; agent, routine and
    onboarding saves do.
    `crewship workspace artifact-policy set --chat-run-create-limit
@@ -900,7 +903,8 @@ owner on 2026-11-13.
    once per schedule fire (not per step), flag on only. Its reason is
    `schedule_fire_unverified`, `schedule_target_mismatch`,
    `schedule_saved_by_agent`, `schedule_routine_agent_authored`,
-   `schedule_creator_unknown` or, for every
+   `schedule_creator_unknown`, `schedule_routine_changed_since_saved`, `schedule_routine_runs_script` (API
+   `routine_runs_script`: a script's file is not in the definition) or, for every
    problem with the person's standing, the one generic
    `schedule_creator_not_in_good_standing`; the detail (left, suspended,
    revoked, role, restricted) goes only to the server log. The entry names
@@ -912,8 +916,28 @@ owner on 2026-11-13.
    which also refuses a routine an agent authored: `routine_agent_authored`,
    journaled as `schedule_routine_agent_authored`); a person-standing reason is shown only
    to the creator and workspace OWNER/ADMIN, others see
-   `creator_not_in_good_standing`. An agent's own webhook and cron runs,
-   configured on the agent by a person, record as before. So the host
+   `creator_not_in_good_standing`. An agent's own webhook runs
+   record only when the person who issued the webhook secret the delivery was
+   signed with vouches for it (`agents.webhook_secret_set_by_user_id`,
+   `webhook_secret_set_by_member_id`, `webhook_secret_set_at`,
+   `webhook_secret_set_config_sha256`; `POST …/webhook-secret/confirm` renews
+   them without a new secret), never for the
+   replaced secret of a rotation overlap; its own cron runs only when the person
+   who last saved the time or prompt of the
+   agent's schedule vouches for it (`schedule_set_by_user_id`,
+   `schedule_set_by_member_id`, `schedule_set_at`). Both are written by the
+   server only and cleared when a workspace is copied. A schedule also keeps a
+   digest of what it was saved with (`pipeline.ScheduleSetup`,
+   `pipeline.AgentSetup`): the routine's definition, the agents its steps name and
+   the routines it calls with theirs (`pipeline_schedules.creator_setup_sha256`),
+   or the agent's setup (`agents.schedule_set_config_sha256`). A persona change
+   renews `agents.persona_revision`, which is part of an agent's setup. A run given
+   a capability runs without memory (`AgentRunRequest.WithArtifactRun`). When it no
+   longer matches, the reason is `changed_since_saved` (API
+   `schedule_artifact_access` and `schedule_stopped_reason` on an agent). On every use
+   a scheduled or webhook run also needs that person's own access to the artifact, Edit
+   for a write. All runs without a person need the workspace's own override of
+   the flag, never its instance default (`artifactrun.On`). So the host
    producer of such a run records the run in `artifact_unattended_runs` (agent, crew, trigger,
    source) after its run record and before its agent starts, and the server
    mints a random capability for that one run, storing only its SHA-256. No
@@ -936,8 +960,8 @@ owner on 2026-11-13.
    grant on it (`standing`) or the page sits in a folder that lets its crew's
    agents read or suggest (`folder`, item 9); never a private (Personal)
    artifact, never anything through a role, and at most `run_read_limit`
-   distinct artifacts per run (429 `artifact_run_limit`). It writes
-   (`artifact_publish`) only through a live `write` grant that the artifact's
+   distinct artifacts per run (429 `artifact_run_limit`). A run a webhook
+   started never writes. Any other writes (`artifact_publish`) only through a live `write` grant that the artifact's
    owner gave the agent on that artifact, checked on every write; never
    through a folder. Only `artifact_versions` and `artifact_publish` are open
    to it; create, share, restore, comments, replies, dashboard data and slides

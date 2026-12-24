@@ -1,12 +1,15 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"database/sql"
 	"errors"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -231,7 +234,9 @@ func TestCraftAgentLeaseAsksThePersonsEditor(t *testing.T) {
 	holder := r.m.human.agentVersionCursor(context.Background(), scope, human)
 	other := r.m.human.agentVersionCursor(context.Background(), scope, mooring.EditLeasePrincipal{ActorID: "user:other", SessionID: "x"})
 	got := make(chan craftAgentLeaseWanted, 1)
+	announced := make(chan struct{}) // a cursor belongs to one goroutine at a time
 	go func() {
+		defer close(announced)
 		<-holder.wake()
 		other.announce(context.Background(), func(name string, _ any) bool { t.Errorf("non-holder got %s", name); return true })
 		holder.announce(context.Background(), func(name string, v any) bool {
@@ -256,12 +261,22 @@ func TestCraftAgentLeaseAsksThePersonsEditor(t *testing.T) {
 	default:
 		t.Fatal("holder was not asked")
 	}
+	<-announced
 
 	// A dirty editor keeps the lease: the agent gives up after the wait.
 	mustExec(t, db, `UPDATE mooring_edit_leases SET actor_id=?, session_id=?, generation=generation+1, boot_id='chatrun', expires_ns=? WHERE page_id='word-own'`, human.ActorID, human.SessionID, int64(time.Hour))
 	saved := craftAgentLeaseWait
 	craftAgentLeaseWait = 300 * time.Millisecond
 	t.Cleanup(func() { craftAgentLeaseWait = saved })
+	log := captureLeaseLog(t)
+	held := r.m.human.craftLeaseHolder(ctx, scope)
+	r.m.human.leaseAges.held(held)
+	holder.arm()
+	go func() {
+		<-holder.wake()
+		holder.announce(context.Background(), func(string, any) bool { return true })
+		r.m.human.agentWaiting.note(scope, strconv.FormatInt(held.Generation, 10), func(w *craftAgentLeaseWanted) { w.answer = craftLeaseAnswerUnsaved })
+	}()
 	_, err = h.Acquire(ctx, b, craftagent.HandoffLease)
 	ref := craftagent.AsRefusal(err)
 	if ref == nil || ref.Reason != craftagent.ReasonHolderHuman || ref.Detail.(map[string]any)["asked"] != true {
@@ -270,6 +285,37 @@ func TestCraftAgentLeaseAsksThePersonsEditor(t *testing.T) {
 	if _, waiting := r.m.human.agentWaiting.get(scope); waiting {
 		t.Fatal("waiting agent not cleared")
 	}
+	line := log()
+	for _, want := range []string{"page_id=word-own", "reason=lease_held", "holder=person", "held_seconds=0", "editor_connected=false", "asked=true", "request_sent=true", "answer=unsaved", "waited_ms="} {
+		if !strings.Contains(line, want) {
+			t.Errorf("log lacks %q: %s", want, line)
+		}
+	}
+	for _, private := range []string{r.a.HumanUserID, r.a.AgentID, r.a.RunID, "human-tab"} {
+		if strings.Contains(line, private) {
+			t.Errorf("log names %q: %s", private, line)
+		}
+	}
+
+	// Another agent holds it: nobody is asked, and its age is not known.
+	mustExec(t, db, `UPDATE mooring_edit_leases SET actor_id='agent:other', session_id='s', generation=generation+1, boot_id='chatrun', expires_ns=? WHERE page_id='word-own'`, int64(time.Hour))
+	log = captureLeaseLog(t)
+	if _, err = h.Acquire(ctx, b, craftagent.HandoffLease); craftagent.AsRefusal(err) == nil {
+		t.Fatal("took another agent's lease")
+	}
+	if line = log(); !strings.Contains(line, "holder=agent held_seconds=unknown asked=false") || strings.Contains(line, "agent:other") {
+		t.Errorf("log: %s", line)
+	}
+}
+
+// captureLeaseLog collects the default logger's lines until the test ends.
+func captureLeaseLog(t *testing.T) func() string {
+	t.Helper()
+	var buf bytes.Buffer
+	before := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
+	t.Cleanup(func() { slog.SetDefault(before) })
+	return buf.String
 }
 
 // The person's confirmation: only they read and answer it; a confirmed one

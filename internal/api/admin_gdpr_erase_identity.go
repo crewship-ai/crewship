@@ -342,7 +342,7 @@ var identitySteps = []identityStep{
 	// kind with user, and a schedule with no creator vouches for no run.
 	{key: "pipeline_schedules_anonymised",
 		sql: `UPDATE pipeline_schedules
-		         SET creator_kind = NULL, creator_user_id = NULL, creator_member_id = NULL, creator_set_at = NULL
+		         SET creator_kind = NULL, creator_user_id = NULL, creator_member_id = NULL, creator_set_at = NULL, creator_setup_sha256 = NULL
 		       WHERE workspace_id = ? AND creator_user_id = ?`,
 		args: []identityArg{argWorkspace, argSubject}},
 	// default_user_id is a Composio-side identity, not ours; it is cleared
@@ -359,9 +359,17 @@ var identitySteps = []identityStep{
 	{key: "agents_anonymised",
 		sql: `UPDATE agents
 		         SET created_by_user_id           = CASE WHEN created_by_user_id = ? THEN NULL ELSE created_by_user_id END,
-		             self_learning_set_by_user_id = CASE WHEN self_learning_set_by_user_id = ? THEN NULL ELSE self_learning_set_by_user_id END
-		       WHERE workspace_id = ? AND (created_by_user_id = ? OR self_learning_set_by_user_id = ?)`,
-		args: []identityArg{argSubject, argSubject, argWorkspace, argSubject, argSubject}},
+		             self_learning_set_by_user_id = CASE WHEN self_learning_set_by_user_id = ? THEN NULL ELSE self_learning_set_by_user_id END,
+		             schedule_set_by_member_id    = CASE WHEN schedule_set_by_user_id = ? THEN NULL ELSE schedule_set_by_member_id END,
+		             schedule_set_at              = CASE WHEN schedule_set_by_user_id = ? THEN NULL ELSE schedule_set_at END,
+		             schedule_set_config_sha256   = CASE WHEN schedule_set_by_user_id = ? THEN NULL ELSE schedule_set_config_sha256 END,
+		             schedule_set_by_user_id      = CASE WHEN schedule_set_by_user_id = ? THEN NULL ELSE schedule_set_by_user_id END,
+		             webhook_secret_set_by_member_id = CASE WHEN webhook_secret_set_by_user_id = ? THEN NULL ELSE webhook_secret_set_by_member_id END,
+		             webhook_secret_set_at           = CASE WHEN webhook_secret_set_by_user_id = ? THEN NULL ELSE webhook_secret_set_at END,
+		             webhook_secret_set_config_sha256 = CASE WHEN webhook_secret_set_by_user_id = ? THEN NULL ELSE webhook_secret_set_config_sha256 END,
+		             webhook_secret_set_by_user_id   = CASE WHEN webhook_secret_set_by_user_id = ? THEN NULL ELSE webhook_secret_set_by_user_id END
+		       WHERE workspace_id = ? AND (created_by_user_id = ? OR self_learning_set_by_user_id = ? OR schedule_set_by_user_id = ? OR webhook_secret_set_by_user_id = ?)`,
+		args: []identityArg{argSubject, argSubject, argSubject, argSubject, argSubject, argSubject, argSubject, argSubject, argSubject, argSubject, argWorkspace, argSubject, argSubject, argSubject, argSubject}},
 	{key: "crews_anonymised",
 		sql:  `UPDATE crews SET autonomy_set_by_user_id = NULL WHERE workspace_id = ? AND autonomy_set_by_user_id = ?`,
 		args: []identityArg{argWorkspace, argSubject}},

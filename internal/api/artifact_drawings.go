@@ -22,8 +22,9 @@ import (
 	"github.com/crewship-ai/crewship/internal/tsformat"
 )
 
-// Drawings: one background worker plots attached DXF files as PDF
-// (cadcraft.Plot), and pages_artifact_drawing.go serves them. It works like
+// Drawings: one background worker plots DXF files as PDF (cadcraft.Plot): those
+// attached to an App, served by pages_artifact_drawing.go, and the versions of a
+// CAD document, served by craft_native_view.go. It works like
 // the content previews: a request only queues, one job runs at a time outside
 // any transaction, and every state is recorded, so a restart continues.
 
@@ -173,12 +174,17 @@ func (p *artifactDrawings) pass(ctx context.Context, step func(context.Context) 
 	}
 }
 
-// sweep removes the plots of files no version holds, and what another renderer
-// left without a plot.
+// drawingHeld is true for a plot of an attached file some version holds, and of
+// the version of a CAD document its readers see: each save makes another file.
+const drawingHeld = `(EXISTS(SELECT 1 FROM artifact_version_files f WHERE f.sha256=artifact_drawings.source_sha256 AND f.workspace_id=artifact_drawings.workspace_id AND f.page_id=artifact_drawings.page_id)
+	OR EXISTS(SELECT 1 FROM artifact_version_heads h JOIN artifact_versions v ON v.workspace_id=h.workspace_id AND v.page_id=h.page_id AND v.version IN (h.latest_version,h.shared_version)
+		WHERE h.workspace_id=artifact_drawings.workspace_id AND h.page_id=artifact_drawings.page_id AND h.content_type='` + craftapps.CAD + `' AND instr(v.manifest_json,artifact_drawings.source_sha256)>0))`
+
+// sweep removes the plots nothing holds, and what another renderer left without
+// a plot.
 func (p *artifactDrawings) sweep(ctx context.Context) error {
 	renderer, _ := p.renderer()
-	_, err := p.db.ExecContext(ctx, `DELETE FROM artifact_drawings WHERE (state<>'ready' AND renderer<>?) OR NOT EXISTS(
-		SELECT 1 FROM artifact_version_files f WHERE f.sha256=artifact_drawings.source_sha256 AND f.workspace_id=artifact_drawings.workspace_id AND f.page_id=artifact_drawings.page_id)`, renderer)
+	_, err := p.db.ExecContext(ctx, `DELETE FROM artifact_drawings WHERE (state<>'ready' AND renderer<>?) OR NOT `+drawingHeld, renderer)
 	return err
 }
 
@@ -359,6 +365,10 @@ func (p *artifactDrawings) keep(ctx context.Context, job drawingSource, renderer
 		return err
 	}
 	digest := sha256.Sum256(plotted.PDF)
+	// The plots of a document's earlier versions make room first.
+	if _, err := p.db.ExecContext(ctx, `DELETE FROM artifact_drawings WHERE workspace_id=? AND page_id=? AND source_sha256<>? AND state<>'pending' AND NOT `+drawingHeld, job.workspaceID, job.pageID, job.sha256); err != nil {
+		return err
+	}
 	done, err := p.db.ExecContext(ctx, `UPDATE artifact_drawings SET state='ready',pages=?,missing_json=?,unchecked=?,pdf_sha256=?,pdf_bytes=?,pdf=?,updated_at=?`+drawingPending+`
 		AND (SELECT COALESCE(SUM(pdf_bytes),0) FROM artifact_drawings WHERE workspace_id=?)+?<=?`,
 		plotted.Pages, string(missing), plotted.Unchecked, hex.EncodeToString(digest[:]), len(plotted.PDF), plotted.PDF, tsformat.Format(time.Now()),
@@ -381,7 +391,15 @@ func (p *artifactDrawings) produce(ctx context.Context, job drawingSource, e cra
 		}
 	}()
 	var size int64
-	if err := p.db.QueryRowContext(ctx, `SELECT b.size_bytes FROM artifact_file_blobs b WHERE b.workspace_id=? AND b.page_id=? AND b.sha256=?`, job.workspaceID, job.pageID, job.sha256).Scan(&size); err != nil {
+	err = p.db.QueryRowContext(ctx, `SELECT b.size_bytes FROM artifact_file_blobs b WHERE b.workspace_id=? AND b.page_id=? AND b.sha256=?`, job.workspaceID, job.pageID, job.sha256).Scan(&size)
+	if errors.Is(err, sql.ErrNoRows) {
+		dxf, err := p.document(ctx, job)
+		if err != nil {
+			return out, err
+		}
+		return p.plot(craftengine.Background(ctx), e, dxf)
+	}
+	if err != nil {
 		return out, err
 	}
 	if size > artifactDrawingSource {
@@ -402,4 +420,18 @@ func (p *artifactDrawings) produce(ctx context.Context, job drawingSource, e cra
 		return out, fmt.Errorf("%w: %w", errDrawingStorage, err)
 	}
 	return p.plot(craftengine.Background(ctx), e, dxf)
+}
+
+// document reads a version of a CAD document, which the database keeps itself.
+func (p *artifactDrawings) document(ctx context.Context, job drawingSource) (dxf []byte, err error) {
+	const where = ` FROM artifact_version_blobs WHERE workspace_id=? AND page_id=? AND hash=?`
+	var size int64
+	if err := p.db.QueryRowContext(ctx, `SELECT length(content)`+where, job.workspaceID, job.pageID, job.sha256).Scan(&size); err != nil {
+		return nil, err
+	}
+	if size > artifactDrawingSource {
+		return nil, cadcraft.ErrPlotTooLarge
+	}
+	err = p.db.QueryRowContext(ctx, `SELECT content`+where, job.workspaceID, job.pageID, job.sha256).Scan(&dxf)
+	return dxf, err
 }

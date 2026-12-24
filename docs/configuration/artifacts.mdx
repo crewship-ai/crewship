@@ -8,7 +8,7 @@ tag: Stable
 
 # Artifacts configuration
 
-The Artifacts library at `/artifacts` is always on; other experimental surfaces are **off by default**. A
+The Artifacts library at `/artifacts` is always on, and Projects, Dashboard data and agent access from chat are on by default; other experimental surfaces are **off by default**. A
 surface appears only when each layer it depends on is switched on:
 
 | Layer | Where it is set | When it takes effect | Scope |
@@ -51,15 +51,16 @@ place for this work: old `/pages` addresses lead there too (see
 
 These flags are stored in the database. Each one is created by a migration with
 its instance default **off**, so upgrading an existing instance never turns a
-surface on. A migration that runs again leaves a changed default alone. The two
-exceptions are `artifact_projects` and `artifact_dashboard_data`: both are
-supported defaults, and a later migration turns each instance default **on**
+surface on. A migration that runs again leaves a changed default alone. The three
+exceptions are `artifact_projects`, `artifact_dashboard_data` and
+`artifact_agent_access_modes`: they are supported defaults, and a later migration turns each instance default **on**
 unless an administrator had already changed it (see [Turning Projects off](#turning-projects-off)).
 
 | Key | Instance default | Turns on | Also needs |
 |---|---|---|---|
 | `artifact_projects` | **on** | Multi-screen HTML artifact projects with immutable versions and anchored comments, their availability check, and the artifact project cards in chat | — |
 | `artifact_dashboard_data` | **on** | Dashboard datasets and reader-scoped data for Dashboard artifacts | `artifact_projects` |
+| `artifact_agent_access_modes` | **on** | Agents read artifacts people attach in chat, and the ones they were granted; where the workspace turns it on itself, also scheduled, routine and webhook runs, which then run without memory; see [Agent access to artifacts from chat](/security/rbac#agent-access-to-artifacts-from-chat) | — |
 | `artifact_slides` | off | Creating new Slides decks. Existing decks open and export to PDF without it | `artifact_projects` |
 | `artifacts_design` | off | Collaborative Design artifacts | — |
 | `artifact_client_links` | off | People without an account open one App by a personal link and answer its forms | `artifact_projects` |

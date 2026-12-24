@@ -682,6 +682,17 @@ func TestThumbnail(t *testing.T) {
 	if _, err := place.Thumbnail(t.Context(), bytes.NewReader(source), 10); code(err) != CodeSize {
 		t.Errorf("no copy fits: %v", err)
 	}
+	// To read, it is wider, and never larger than allowed.
+	if out, err = place.Readable(t.Context(), bytes.NewReader(source), 45<<10); err != nil || out.Width != 900 {
+		t.Errorf("to read: %d wide, %v", out.Width, err)
+	}
+	noise := asPNG(t, filled(1920, 1080, func(x, y int) color.NRGBA {
+		v := uint8((x*7919 ^ y*104729) >> 3)
+		return color.NRGBA{v, v ^ 90, v ^ 200, 255}
+	}))
+	if out, err = place.Readable(t.Context(), bytes.NewReader(noise), 45<<10); err != nil && code(err) != CodeSize || len(out.Data) > 45<<10 || out.Width == 2*MaxSmall {
+		t.Errorf("a busy picture to read: %d wide, %d bytes, %v", out.Width, len(out.Data), err)
+	}
 	place.End()
 	if place, err = BeginBackground(); err != nil {
 		t.Fatal(err)

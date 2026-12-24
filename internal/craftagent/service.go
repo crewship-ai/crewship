@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"log/slog"
 	"slices"
 	"strconv"
 	"strings"
@@ -56,6 +57,22 @@ type Leases interface {
 	Release(ctx context.Context, lease LeaseToken)
 }
 
+// Copier is an Adapter whose write may go to a new document when saving it
+// over the original would lose something.
+type Copier interface {
+	// WriteCopy is Write that also returns the bytes of a result with losses.
+	WriteCopy(ctx context.Context, doc Document, call Call, base []byte) (Candidate, error)
+}
+
+// Copies makes the new document of a write with Call.CopyAs, under the same
+// rights as any document an agent creates. The same request makes one: the
+// transaction that stores the copy finishes the claimed request with answer,
+// completed with the copy, so a crash after it can't lead to a second one. An
+// error means that no copy was made, or that the request is finished.
+type Copies interface {
+	CreateCopy(ctx context.Context, b Binding, name, callSHA256 string, content []byte, answer Outcome) (Copy, error)
+}
+
 // Ledger makes writes idempotent and remembers agent versions for undo.
 type Ledger interface {
 	// Claim reserves requestID for this run and document with the hash of
@@ -85,9 +102,22 @@ type Auditor interface {
 // call; Consume accepts a confirmed one once, for exactly this call, and
 // refuses with confirmation_pending, confirmation_declined or
 // confirmation_invalid otherwise.
+//
+// OwnDocument says that nobody needs to be asked: the binding's agent created
+// the document empty in this chat, its person has not turned its edits off,
+// and every version up to version is that agent's. Only the host's own records
+// decide, nothing the agent says.
 type Confirmations interface {
+	OwnDocument(ctx context.Context, b Binding, version int64) (bool, error)
 	Ask(ctx context.Context, b Binding, t Tool, call Call, callSHA256, summary string) (Confirmation, error)
 	Consume(ctx context.Context, b Binding, t Tool, call Call, callSHA256 string) error
+}
+
+// Proposals keeps a finished change for a person to accept or reject; the
+// document stays as it is. A later proposal of the same run replaces its
+// earlier one, which it contains.
+type Proposals interface {
+	Propose(ctx context.Context, b Binding, base int64, summary string, candidate []byte, rec AuditRecord) (string, error)
 }
 
 // Summarizer is an optional Adapter extension: the one-line, human-readable
@@ -117,7 +147,13 @@ type Service struct {
 	// Confirmations is required for tools with Confirm; without it they are
 	// refused (proposal_required).
 	Confirmations Confirmations
-	Now           func() time.Time
+	// Copies is optional; without it copy_as is refused.
+	Copies Copies
+	// Proposals is optional. With it a change that may not be saved directly
+	// (Binding.Propose, a Confirm tool, a document a person is editing) becomes
+	// a proposal instead of a refusal or a question.
+	Proposals Proposals
+	Now       func() time.Time
 }
 
 func (s *Service) now() time.Time {
@@ -175,6 +211,15 @@ func (s *Service) Tools(ctx context.Context, a Adapter, b Binding, q Query) (Sea
 		// Listing tools changes nothing: never outcome_uncertain.
 		return SearchResult{}, readRefusal(err)
 	}
+	if s.Confirmations != nil && slices.ContainsFunc(c.Tools, func(t Tool) bool { return t.Confirm }) {
+		// The list says what a call will really ask; after an error, that it asks.
+		if own, err := s.Confirmations.OwnDocument(ctx, b, c.Version); err == nil && own {
+			c.Tools = slices.Clone(c.Tools)
+			for i := range c.Tools {
+				c.Tools[i].Confirm = false
+			}
+		}
+	}
 	res := SearchResult{App: c.App, PageID: b.Document.PageID, Format: c.Format, Version: c.Version, Handoff: c.Handoff, Write: b.Write}
 	if q.Tool != "" {
 		t, ok := c.Find(q.Tool)
@@ -231,12 +276,14 @@ func callSHA(call Call) string {
 		Tool   string          `json:"tool"`
 		Params json.RawMessage `json:"params"`
 		Base   int64           `json:"base"`
-	}{call.Tool, call.Params, call.BaseVersion})
+		CopyAs string          `json:"copy_as,omitempty"`
+	}{call.Tool, call.Params, call.BaseVersion, call.CopyAs})
 	sum := sha256.Sum256(raw)
 	return hex.EncodeToString(sum[:])
 }
 
 func (s *Service) refused(ctx context.Context, b Binding, t Tool, call Call, r *Refusal) Outcome {
+	r = r.withSchema(t)
 	out := Outcome{Status: StatusRefused, App: b.Document.App, PageID: b.Document.PageID, Tool: call.Tool, BaseVersion: call.BaseVersion, RequestID: call.RequestID, Refusal: r}
 	if s.Auditor != nil && t.Name != "" {
 		_, _ = s.Auditor.Record(ctx, AuditRecord{At: s.now(), Binding: b, Tool: t.Name, Class: t.Class, Access: t.Access, RequestID: call.RequestID, BaseVersion: call.BaseVersion, Status: StatusRefused, Reason: r.Reason, ParamsSHA256: callSHA(call)})
@@ -344,11 +391,20 @@ func validRequestID(id string) bool {
 func ValidRequestID(id string) bool { return validRequestID(id) }
 
 func (s *Service) write(ctx context.Context, a Adapter, b Binding, t Tool, call Call) (out Outcome) {
+	// What is wrong with the call around the parameters is not in the schema.
+	bare := t
+	bare.InputSchema = nil
 	switch {
 	case !b.Write:
 		return s.refused(ctx, b, t, call, Refuse(ReasonConsent, nil))
 	case call.BaseVersion < 1 || !validRequestID(call.RequestID):
-		return s.refused(ctx, b, t, call, Refuse(ReasonInvalid, map[string]string{"need": "base_version and request_id"}))
+		return s.refused(ctx, b, bare, call, Refuse(ReasonInvalid, map[string]string{"need": "base_version and request_id"}))
+	}
+	copier, copies := copierOf(a)
+	b.Document.Untouched = false
+	copies = copies && s.Copies != nil
+	if call.CopyAs != "" && !copies {
+		return s.refused(ctx, b, bare, call, Refuse(ReasonInvalid, map[string]string{"error": "copy_as works only in a presentation"}))
 	}
 	if committer, ok := a.(Committer); ok {
 		if t.Confirm {
@@ -360,6 +416,7 @@ func (s *Service) write(ctx context.Context, a Adapter, b Binding, t Tool, call 
 		if err != nil {
 			return s.refused(ctx, b, t, call, refusalOr(err, ReasonEngine))
 		}
+		out.Refusal = out.Refusal.withSchema(t)
 		return out
 	}
 	if s.Store == nil || s.Leases == nil || s.Ledger == nil {
@@ -377,7 +434,8 @@ func (s *Service) write(ctx context.Context, a Adapter, b Binding, t Tool, call 
 		replay.Replayed = true
 		return replay
 	}
-	if t.Confirm {
+	propose := s.Proposals != nil && (b.Propose || t.Confirm)
+	if t.Confirm && !propose {
 		if done, o := s.confirm(ctx, a, b, t, call); done {
 			// Nothing ran: a question or a refusal of the confirmation is
 			// never this request's final answer.
@@ -393,6 +451,7 @@ func (s *Service) write(ctx context.Context, a Adapter, b Binding, t Tool, call 
 	if head != call.BaseVersion {
 		return s.refused(ctx, b, t, call, Refuse(ReasonVersionMoved, map[string]int64{"head": head}))
 	}
+	b.Document.Untouched = b.Source == SourceCreated && head == 1
 	if b.ConsentVersion > 0 && head > b.ConsentVersion {
 		moved, err := s.Store.HumanChangedSince(ctx, b, b.ConsentVersion, head)
 		if err != nil {
@@ -402,40 +461,63 @@ func (s *Service) write(ctx context.Context, a Adapter, b Binding, t Tool, call 
 			return s.refused(ctx, b, t, call, Refuse(ReasonConsentStale, nil))
 		}
 	}
+	if call.CopyAs != "" {
+		return s.copy(ctx, copier, b, t, call, base)
+	}
+	// The engine works before the lease is taken: a lease lasts 15 s and nobody
+	// renews this one, while an engine may need longer for a large document. It
+	// also keeps the person's editor locked for the save alone.
+	cand, err := a.Write(ctx, b.Document, call, base)
+	if err != nil {
+		return s.refused(ctx, b, t, call, refusalOr(err, ReasonEngine))
+	}
+	if len(cand.Losses) != 0 {
+		return s.refused(ctx, b, t, call, lostFidelity(cand.Losses, copies))
+	}
+	if cand.Unchanged {
+		return Outcome{Status: StatusUnchanged, App: b.Document.App, PageID: b.Document.PageID, Tool: t.Name, Version: head, BaseVersion: head, RequestID: call.RequestID, Warnings: cand.Warnings}
+	}
+	if err := a.Verify(ctx, b.Document, t, call, base, cand.Bytes); err != nil {
+		r := refusalOr(err, ReasonLostFidelity)
+		if r.Reason == ReasonLostFidelity {
+			r = lostFidelity(r.Detail, copies)
+		}
+		return s.refused(ctx, b, t, call, r)
+	}
+	if propose {
+		return s.propose(ctx, a, b, t, call, cand)
+	}
 	mode := a.Handoff(b.Document)
 	lease, err := s.Leases.Acquire(ctx, b, mode)
 	if err != nil {
-		return s.refused(ctx, b, t, call, refusalOr(err, ReasonHolderHuman))
+		r := refusalOr(err, ReasonHolderHuman)
+		if s.Proposals != nil && r.Reason == ReasonHolderHuman && ctx.Err() == nil {
+			return s.propose(ctx, a, b, t, call, cand)
+		}
+		return s.refused(ctx, b, t, call, r)
 	}
 	defer s.Leases.Release(context.WithoutCancel(ctx), lease)
-	// The person's editor may have saved while handing the lease over (7a):
-	// never write on bytes read before the lease. The answer is not kept for
-	// this request_id, so the agent may read again and use it (review M1).
+	// The person may have saved since, for one while their editor handed the
+	// lease over (7a): a result made from an older version is never saved. The
+	// answer is not kept for this request_id, so the agent may read again and
+	// use it (review M1).
 	if now, _, err := s.Store.Head(ctx, b); err != nil {
 		return s.refused(ctx, b, t, call, refusalOr(err, ReasonEngine))
 	} else if now != head {
 		_ = s.Ledger.Abandon(context.WithoutCancel(ctx), b, call.RequestID)
 		return s.refused(ctx, b, t, call, Refuse(ReasonVersionMoved, map[string]int64{"head": now}))
 	}
-	cand, err := a.Write(ctx, b.Document, call, base)
-	if err != nil {
-		return s.refused(ctx, b, t, call, refusalOr(err, ReasonEngine))
-	}
-	if len(cand.Losses) != 0 {
-		return s.refused(ctx, b, t, call, Refuse(ReasonLostFidelity, cand.Losses))
-	}
-	if cand.Unchanged {
-		return Outcome{Status: StatusUnchanged, App: b.Document.App, PageID: b.Document.PageID, Tool: t.Name, Version: head, BaseVersion: head, RequestID: call.RequestID, Warnings: cand.Warnings}
-	}
-	if err := a.Verify(ctx, b.Document, t, call, base, cand.Bytes); err != nil {
-		return s.refused(ctx, b, t, call, refusalOr(err, ReasonLostFidelity))
-	}
 	rec := AuditRecord{At: s.now(), Binding: b, Tool: t.Name, Class: t.Class, Access: t.Access, RequestID: call.RequestID, BaseVersion: head, Status: StatusSaved, Changes: cand.Changes, ParamsSHA256: callSHA(call), Handoff: mode}
 	saved, err := s.Store.Save(ctx, b, lease, head, cand.Bytes, rec)
 	if err != nil {
-		return s.refused(ctx, b, t, call, refusalOr(err, ReasonUncertain))
+		r := refusalOr(err, ReasonUncertain)
+		if s.Proposals != nil && r.Reason == ReasonProposal {
+			// Shared since the binding was made.
+			return s.propose(ctx, a, b, t, call, cand)
+		}
+		return s.refused(ctx, b, t, call, r)
 	}
-	out = Outcome{Status: StatusSaved, App: b.Document.App, PageID: b.Document.PageID, Tool: t.Name, Version: saved.Version, BaseVersion: head, RequestID: call.RequestID, Changes: cand.Changes, Warnings: cand.Warnings, AuditID: saved.AuditID}
+	out = Outcome{Status: StatusSaved, App: b.Document.App, PageID: b.Document.PageID, Tool: t.Name, Version: saved.Version, BaseVersion: head, RequestID: call.RequestID, Changes: cand.Changes, Stored: cand.Stored, Warnings: cand.Warnings, AuditID: saved.AuditID}
 	ev := HandoffEvent{Type: HandoffEventType, App: b.Document.App, PageID: b.Document.PageID, Version: strconv.FormatInt(saved.Version, 10), BaseVersion: strconv.FormatInt(head, 10), ContentHash: saved.ContentHash, Mode: mode, Tool: t.Name, RequestID: call.RequestID, Changes: cand.Changes, AgentID: b.AgentID, RunID: b.RunID}
 	if mode == HandoffReplay {
 		ev.Commands = cand.Commands
@@ -443,6 +525,80 @@ func (s *Service) write(ctx context.Context, a Adapter, b Binding, t Tool, call 
 	out.Editor = &ev
 	if s.Notifier != nil {
 		s.Notifier.Publish(context.WithoutCancel(ctx), b, ev)
+	}
+	return out
+}
+
+// propose records the finished change for a person to decide about.
+func (s *Service) propose(ctx context.Context, a Adapter, b Binding, t Tool, call Call, cand Candidate) Outcome {
+	rec := AuditRecord{At: s.now(), Binding: b, Tool: t.Name, Class: t.Class, Access: t.Access, RequestID: call.RequestID, BaseVersion: call.BaseVersion, Status: StatusProposed, Changes: cand.Changes, ParamsSHA256: callSHA(call)}
+	summary := summarize(ctx, a, b, t, call)
+	if summary == "" {
+		// The person reads it above Accept: "Replace text".
+		name := strings.ReplaceAll(t.Name, "_", " ")
+		summary = strings.ToUpper(name[:1]) + name[1:]
+	}
+	id, err := s.Proposals.Propose(ctx, b, call.BaseVersion, summary, cand.Bytes, rec)
+	if err != nil {
+		r := refusalOr(err, ReasonBusy)
+		if r.Reason == ReasonUncertain {
+			// The document is unchanged either way, and the same request
+			// records one proposal only.
+			r = Refuse(ReasonBusy, nil)
+		}
+		return s.refused(ctx, b, t, call, r)
+	}
+	return Outcome{Status: StatusProposed, App: b.Document.App, PageID: b.Document.PageID, Tool: t.Name, Version: call.BaseVersion, BaseVersion: call.BaseVersion, RequestID: call.RequestID, Changes: cand.Changes, Warnings: cand.Warnings, ProposalID: id}
+}
+
+// summarize is the adapter's one-line description of a call, or "".
+func summarize(ctx context.Context, a Adapter, b Binding, t Tool, call Call) string {
+	summary := ""
+	if sum, ok := a.(Summarizer); ok {
+		summary, _ = sum.Summarize(ctx, b.Document, t, call)
+	}
+	if len(summary) > MaxSummaryBytes {
+		summary = strings.ToValidUTF8(summary[:MaxSummaryBytes], "")
+	}
+	return summary
+}
+
+// lostFidelity refuses a save that would lose something and, where the result
+// may go to a copy, says how.
+func lostFidelity(losses any, copies bool) *Refusal {
+	r := Refuse(ReasonLostFidelity, losses)
+	if copies {
+		r.Hint = "Tell the person which part. To keep the result anyway, send the call again with copy_as (a name) and a new request_id: it makes a new document from the last saved version, without what the person has not saved yet, and leaves this one as it is."
+	}
+	return r
+}
+
+// copy puts the result of a write into a new document. It takes no lease and
+// saves nothing here, so it can't touch what the person has open.
+func (s *Service) copy(ctx context.Context, a Copier, b Binding, t Tool, call Call, base []byte) Outcome {
+	cand, err := a.WriteCopy(ctx, b.Document, call, base)
+	if err != nil {
+		return s.refused(ctx, b, t, call, refusalOr(err, ReasonEngine))
+	}
+	if cand.Unchanged && len(cand.Losses) == 0 {
+		return Outcome{Status: StatusUnchanged, App: b.Document.App, PageID: b.Document.PageID, Tool: t.Name, Version: call.BaseVersion, BaseVersion: call.BaseVersion, RequestID: call.RequestID, Warnings: cand.Warnings}
+	}
+	out := Outcome{Status: StatusCopied, App: b.Document.App, PageID: b.Document.PageID, Tool: t.Name, BaseVersion: call.BaseVersion, RequestID: call.RequestID, Changes: cand.Changes, Warnings: cand.Warnings, Losses: cand.Losses}
+	made, err := s.Copies.CreateCopy(ctx, b, call.CopyAs, callSHA(call), cand.Bytes, out)
+	if err != nil {
+		if ctx.Err() != nil {
+			err = nil // whatever a cancelled step said, nothing was decided
+		}
+		// Busy gives the claim back, so the same request may run again at once;
+		// if the copy is stored after all, the request is finished and replays it.
+		return s.refused(ctx, b, t, call, refusalOr(err, ReasonBusy))
+	}
+	out.Copy = &made
+	if s.Auditor != nil {
+		// The copy exists; its creation has a record of its own.
+		if _, err := s.Auditor.Record(context.WithoutCancel(ctx), AuditRecord{At: s.now(), Binding: b, Tool: t.Name, Class: t.Class, Access: t.Access, RequestID: call.RequestID, BaseVersion: call.BaseVersion, Status: StatusCopied, Changes: cand.Changes, CopyPageID: made.PageID, ParamsSHA256: callSHA(call)}); err != nil {
+			slog.Error("craft agent copy: not in the journal of its original", "page_id", b.Document.PageID, "copy_page_id", made.PageID, "run_id", b.RunID, "error", err)
+		}
 	}
 	return out
 }
@@ -542,6 +698,15 @@ func (s *Service) confirm(ctx context.Context, a Adapter, b Binding, t Tool, cal
 	if s.Confirmations == nil {
 		return true, s.refused(ctx, b, t, call, Refuse(ReasonProposal, nil))
 	}
+	// A save over any other version is refused later, so nobody's work can come
+	// between this answer and the change.
+	own, err := s.Confirmations.OwnDocument(ctx, b, call.BaseVersion)
+	if err != nil {
+		return true, s.refused(ctx, b, t, call, refusalOr(err, ReasonEngine))
+	}
+	if own {
+		return false, Outcome{}
+	}
 	sha := callSHA(call)
 	if call.ConfirmationID != "" {
 		if err := s.Confirmations.Consume(ctx, b, t, call, sha); err != nil {
@@ -558,10 +723,7 @@ func (s *Service) confirm(ctx context.Context, a Adapter, b Binding, t Tool, cal
 			return true, s.refused(ctx, b, t, call, Refuse(ReasonVersionMoved, map[string]int64{"head": head}))
 		}
 	}
-	summary := ""
-	if sum, ok := a.(Summarizer); ok {
-		summary, _ = sum.Summarize(ctx, b.Document, t, call)
-	}
+	summary := summarize(ctx, a, b, t, call)
 	if summary == "" {
 		name := b.Document.Name
 		if name == "" {

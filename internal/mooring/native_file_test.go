@@ -63,8 +63,22 @@ func TestFileStoreKeepsTheFileAsTheVersion(t *testing.T) {
 	if f, err = s.DocumentFile(v1); err != nil || !bytes.Equal(f.Content, original) {
 		t.Fatalf("version 1 is not the original: %v", err)
 	}
+	// Bringing version 1 back adds a version with its exact bytes, and the next save goes on from there.
+	r3, err := s.Restore(t.Context(), l, 2, 1)
+	if err != nil || r3.Version != 3 {
+		t.Fatalf("restore: %+v %v", r3, err)
+	}
+	if state, err = s.Read(t.Context(), scope); err != nil {
+		t.Fatal(err)
+	}
+	if f, err = s.DocumentFile(state.Manifest); err != nil || !bytes.Equal(f.Content, original) {
+		t.Fatalf("the restored version is not the original: %v", err)
+	}
+	if r4, err := s.SaveAttempt(t.Context(), l, 3, "pdf:4", nativeReceiptHash(edited), edited, "pdf-attempt-4"); err != nil || r4.Version != "4" {
+		t.Fatalf("save after a restore: %+v %v", r4, err)
+	}
 	// A save that is not a PDF is refused and stores nothing.
-	if _, err := s.SaveAttempt(t.Context(), l, 2, "pdf:3", nativeReceiptHash([]byte("{}")), []byte("{}"), "pdf-attempt-3"); !errors.Is(err, ErrInvalid) {
+	if _, err := s.SaveAttempt(t.Context(), l, 4, "pdf:3", nativeReceiptHash([]byte("{}")), []byte("{}"), "pdf-attempt-3"); !errors.Is(err, ErrInvalid) {
 		t.Fatalf("a JSON save into a PDF: %v", err)
 	}
 }

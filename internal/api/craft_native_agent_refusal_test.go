@@ -22,7 +22,7 @@ func TestCraftNativeAgentTaskRefusalNamesReason(t *testing.T) {
 			mustExec(t, f.rig.db, `UPDATE workspace_artifact_creation_policy SET enabled=0`)
 		}},
 		{craftNativeAgentReasonPolicyDisabled, func(t *testing.T, f fixture, _ *craftNativeAgentManager, _ *craftNativeAgentTaskRequest, _ context.Context) {
-			mustExec(t, f.rig.db, `DELETE FROM workspace_artifact_creation_crews; DELETE FROM workspace_artifact_creation_policy`)
+			mustExec(t, f.rig.db, `INSERT INTO feature_flag_overrides(id,flag_id,workspace_id,enabled) SELECT 'modes-off','ff_artifact_agent_access_modes',id,0 FROM workspaces; DELETE FROM workspace_artifact_creation_crews; DELETE FROM workspace_artifact_creation_policy`)
 		}},
 		{craftNativeAgentReasonCrewNotAllowed, func(t *testing.T, f fixture, _ *craftNativeAgentManager, _ *craftNativeAgentTaskRequest, _ context.Context) {
 			mustExec(t, f.rig.db, `DELETE FROM workspace_artifact_creation_crews`)
@@ -179,5 +179,49 @@ func TestCraftNativeAgentTaskRefusalChecksDelegationLast(t *testing.T) {
 				t.Fatalf("reason = %q, want %q", got, tc.reason)
 			}
 		})
+	}
+}
+
+// A person hands their document to an agent without an administrator having
+// saved a policy first, once agent access modes are on. A saved policy decides.
+func TestCraftNativeAgentTaskWithoutASavedPolicy(t *testing.T) {
+	var f *artifactPrincipalFixture
+	var m *craftNativeAgentManager
+	start := func(t *testing.T, policy string) error {
+		var ctx context.Context
+		f, m, ctx = nativeAgentAdmissionFixture(t)
+		mustExec(t, f.rig.db, `INSERT INTO feature_flag_overrides(id,flag_id,workspace_id,enabled) VALUES('task-modes-on','ff_artifact_agent_access_modes',?,1)`, f.a.WorkspaceID)
+		mustExec(t, f.rig.db, policy)
+		_, err := m.produceTask(ctx, "@native-agent-page", craftNativeAgentTaskRequest{ChatID: f.a.ChatID, MessageID: f.a.MessageID, WholeDocument: true, Mode: craftNativeAgentModeApply})
+		return err
+	}
+	if err := start(t, `DELETE FROM workspace_artifact_creation_crews; DELETE FROM workspace_artifact_creation_policy`); err != nil {
+		t.Fatalf("never saved: %v", err)
+	}
+	check := func() error {
+		tx, err := f.rig.db.Begin()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback()
+		for _, e := range m.entries {
+			return m.checkOriginalGrant(context.Background(), tx, e.grant)
+		}
+		t.Fatal("no task")
+		return nil
+	}
+	if err := check(); err != nil {
+		t.Fatalf("running task: %v", err)
+	}
+	// An administrator who saves a policy that is off stops the running task.
+	mustExec(t, f.rig.db, `INSERT INTO workspace_artifact_creation_policy(workspace_id,enabled,version,updated_at) VALUES(?,0,1,'2026-12-23T10:00:00Z')`, f.a.WorkspaceID)
+	if err := check(); !errors.Is(err, errCraftNativeAgentDenied) {
+		t.Fatalf("policy saved as off: %v", err)
+	}
+	if err := start(t, `UPDATE workspace_artifact_creation_policy SET enabled=0`); craftNativeAgentRefusalReason(err) != craftNativeAgentReasonPolicyDisabled {
+		t.Fatalf("turned off: %v", err)
+	}
+	if err := start(t, `DELETE FROM workspace_artifact_creation_crews`); craftNativeAgentRefusalReason(err) != craftNativeAgentReasonCrewNotAllowed {
+		t.Fatalf("crew left out: %v", err)
 	}
 }

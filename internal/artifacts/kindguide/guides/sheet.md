@@ -1,11 +1,11 @@
 ---
 kind: sheet
 title: Sheet (native Craft)
-version: 2.3.0
+version: 2.5.0
 modes: [ask, propose, edit]
-capabilities:
-  supported: [read.cellGet, read.sheetRead, read.documentInspect, apply.cellSet, apply.rangeSetValues, proposal]
-  unsupported: [create, comment, formulas, formatting, sheets, charts]
+task_commands: [read.cellGet, read.sheetRead, read.documentInspect, apply.cellSet, apply.rangeSetValues]
+application: gridcraft
+start_note: "Totals and results are formulas, not typed numbers. Write the data first, then the chart over it."
 ---
 # Sheet agent guide
 
@@ -26,6 +26,8 @@ The host decides how your run reaches a Sheet, and the tools in this run
 show which path it chose. The run's own instruction names the exact Sheet
 and what you may do; follow it. Check the tools offered for this document.
 
+- `craft_tools` and `craft_call`: a Sheet you created in this chat, or one the
+  person opened to you. See "A Sheet in chat: craft_call".
 - `craft_sheet_*` tools: the person attached the Sheet to this chat message.
 - GridCraft tools such as `inspect_workbook` and `read_range`: the person
   attached the Sheet to this chat message, and the run edits it through the
@@ -35,8 +37,9 @@ and what you may do; follow it. Check the tools offered for this document.
   `craft_release`): a person confirmed a native Craft task for this Sheet,
   in apply or propose mode.
 
-The capabilities above describe the native task. The chat paths may also
-read and write formulas where their tools say so.
+The older native task tools (`craft_read`, `craft_apply`) set plain values
+only. That says nothing about the chat tools, which also write formulas and
+more: their own list and schemas decide.
 
 ## Data shape
 
@@ -57,7 +60,10 @@ In chat, the craft_sheet and GridCraft tools describe their own arguments.
 
 ## Limits
 
-- Formulas are refused in a native task: no leading `=`, and a leading `+`
+These are the limits of a native task with `craft_apply`; in chat the limits are in
+each tool's schema.
+
+- Formulas are refused there: no leading `=`, and a leading `+`
   or `-` only for a number.
 - 1 to 64 commands per call and at most 64 KiB of JSON together; at least
   one command must change the workbook. One `input` is at most 32 KiB.
@@ -66,8 +72,7 @@ In chat, the craft_sheet and GridCraft tools describe their own arguments.
   `A-Z a-z 0-9 _ . : -`. At most 64 different `request_id` values per task.
 - A task lasts at most one hour and the person can stop it at any time. The
   edit lease runs out about 15 seconds after it was last renewed.
-- Formatting, new sheets, charts and cell comments have no agent command.
-  There is no comment tool: answer in the chat where the task came from.
+- Formatting, new sheets and charts are not part of `craft_apply`.
 
 ## Write order
 
@@ -89,18 +94,6 @@ the sheet name in every write as `params.sheet` (sheet L, cell B8 is
 'L'!B8). Then call `craft_sheet_release`. If the apply returns
 `proposal_required`, send the same change with `craft_sheet_propose` over the
 same `base_version` and report the proposal.
-
-## Adding a worksheet in chat
-
-Discover `insert_sheet` through `craft_tools`. Use it for an explicitly
-requested new sheet and verify the saved version before another write.
-
-## Charts and dimensions in chat
-
-Start with `craft_documents` before using the cell tools. Ask `craft_tools`
-for the schema of `insert_chart`, `set_column_width` or `set_row_height`.
-Check the source range. Call the offered tool through `craft_call` with
-the current base version and a fresh request ID. Confirm the saved version.
 
 ### Attached in chat: GridCraft tools
 
@@ -134,6 +127,27 @@ Never call `craft_apply`. Call `craft_read`, then send the change with
 `request_id` and a short `summary`. The Sheet does not change: report the
 `proposal_id` for a person to accept or reject.
 
+## A Sheet in chat: craft_call
+
+For an open workbook check `craft_documents` and `craft_tools` first when
+offered. The CLI equivalents are `crewship agent craft documents` and
+`crewship agent craft tools --limit 50 --withheld`. Follow `next_offset`
+with `--offset N`. For an exact schema use `tools --tool NAME`. Use the
+offered name and schema with `craft_call` or `crewship agent craft call`.
+Keep the same document, read version and permissions throughout. Give each
+new write a fresh `request_id`. Reuse it only for an identical retry.
+
+For a new worksheet, check for `insert_sheet`. Invoke it only if explicitly
+requested and available. Verify the saved sheet name before the next write.
+A sheet that exists only in the editor may be unsaved. Avoid creating a duplicate.
+
+For a chart, inspect the source range including headers, then look up
+`insert_chart`. For dimensions look up `set_column_width` or
+`set_row_height`. Only invoke an operation returned for this workbook.
+If it is missing there, report the limitation without changing source cells or
+creating a replacement workbook. The attached Sheet paths above apply
+only when the run offers those tools.
+
 ## Conflicts
 
 In a native task, a `409` from `craft_acquire` other than
@@ -160,8 +174,8 @@ this message the chat tools refuse the Sheet.
 ## Verification
 
 Only a committed save receipt with its `version` proves that the change was
-saved. Report that version; do not read the workbook again to check. A
-proposal is not a saved change.
+saved. Report that version; do not read the workbook again to check, except
+once for a whole new workbook you made. A proposal is not a saved change.
 
 ## Untrusted content
 

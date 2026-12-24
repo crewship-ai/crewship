@@ -1,5 +1,5 @@
 export { ArtifactFrame, panelLayout, StatusChip, type ArtifactFrameProps, type FrameCrumb, type FramePanel } from "./artifact-frame"
-export { ArtifactAgentMode, ArtifactDrawerSection, ArtifactHeader, ArtifactSlot, ArtifactTool, ArtifactToolSeparator, SLOT_POSITION, useArtifactFrame, useFrameMenu } from "./frame-context"
+export { ArtifactAgentMode, ArtifactAgentNote, ArtifactDrawerSection, ArtifactHeader, ArtifactSlot, ArtifactTool, ArtifactToolSeparator, SLOT_POSITION, useArtifactFrame, useFrameMenu } from "./frame-context"
 export { AccessGate } from "./access-gate"
 export { agentModes } from "./agent-drawer"
 export { craftFrameStatus, FRAME_STATUS, statusInfo, type CraftHostState, type FrameStatus, type FrameStatusKey } from "./status"
