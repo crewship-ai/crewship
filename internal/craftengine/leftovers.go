@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 )
 
 // modulePrefix names the private directories that hold one engine module for
@@ -29,7 +30,7 @@ func leftoverName(name string) bool {
 // WriteModule writes an engine module to a new private directory under root
 // (the server's temporary directory when empty) and returns the directory and
 // the file. A failed write leaves nothing behind. The caller removes the
-// directory; RemoveLeftovers catches the ones a crash left.
+// directory; FindLeftovers catches the ones a crash left.
 func WriteModule(root string, module []byte) (dir, path string, err error) {
 	if dir, err = os.MkdirTemp(root, modulePrefix); err != nil {
 		return "", "", err
@@ -42,35 +43,66 @@ func WriteModule(root string, module []byte) (dir, path string, err error) {
 	return dir, path, nil
 }
 
-// RemoveLeftovers removes the module directories earlier servers left directly
-// in dir and says how many. Only call it while holding the installation lock and
-// before any engine starts: a directory in use looks the same. It touches real
-// directories with exactly the names os.MkdirTemp gives them and follows no
-// symbolic link, neither dir itself nor anything inside.
-func RemoveLeftovers(dir string) (int, error) {
+// Leftovers are module directories earlier servers left directly in one
+// directory. The list is made once, so what this server creates later is never
+// on it: os.MkdirTemp does not reuse a name that still exists, and each listed
+// name is removed only once.
+type Leftovers struct {
+	root  *os.Root
+	names []string
+}
+
+// FindLeftovers lists the leftovers in dir. Only call it while holding the
+// installation lock and before any engine starts: a directory in use looks the
+// same. It lists real directories with exactly the names os.MkdirTemp gives them
+// and follows no symbolic link, neither dir itself nor anything inside.
+func FindLeftovers(dir string) (*Leftovers, error) {
 	info, err := os.Lstat(dir)
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
 	if !info.IsDir() {
-		return 0, fmt.Errorf("%s is not a real directory", dir)
+		return nil, fmt.Errorf("%s is not a real directory", dir)
 	}
 	root, err := os.OpenRoot(dir)
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
-	defer root.Close()
 	list, err := os.ReadDir(dir)
-	removed := 0
+	if err != nil {
+		_ = root.Close()
+		return nil, err
+	}
+	found := &Leftovers{root: root}
 	for _, entry := range list {
-		if !entry.IsDir() || !leftoverName(entry.Name()) {
-			continue
+		if entry.IsDir() && leftoverName(entry.Name()) {
+			found.names = append(found.names, entry.Name())
 		}
-		if rmErr := root.RemoveAll(entry.Name()); rmErr != nil {
+	}
+	return found, nil
+}
+
+// Remove deletes the listed directories one by one and says how many. After each
+// it rests as long as the removal took, so that the engines being prepared at
+// the same time get at least half of the disk. It stops between two directories
+// when ctx ends; the next start finds the rest, a half-removed one included.
+// Call it once.
+func (l *Leftovers) Remove(ctx context.Context) (removed int, err error) {
+	defer l.root.Close()
+	for _, name := range l.names {
+		if ctx.Err() != nil {
+			return removed, err
+		}
+		began := time.Now()
+		if rmErr := l.root.RemoveAll(name); rmErr != nil {
 			err = errors.Join(err, rmErr)
 			continue
 		}
 		removed++
+		select {
+		case <-ctx.Done():
+		case <-time.After(time.Since(began)):
+		}
 	}
 	return removed, err
 }

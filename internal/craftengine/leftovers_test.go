@@ -136,11 +136,16 @@ func TestRemoveLeftovers(t *testing.T) {
 	if err := os.Symlink(outside, filepath.Join(root, "crewship-craft-engine-123", "link")); err != nil {
 		t.Fatal(err)
 	}
-	n, err := RemoveLeftovers(root)
-	if n != 3 || err != nil {
+	found, err := FindLeftovers(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// An engine that starts before the removal ran keeps its directory.
+	mkdir("crewship-craft-engine-6")
+	if n, err := found.Remove(context.Background()); n != 3 || err != nil {
 		t.Fatalf("removed %d, %v; want 3", n, err)
 	}
-	for _, name := range []string{"crewship-craft-engine-", "crewship-craft-engine-12a", "crewship-craft-engine-1-2", "x-crewship-craft-engine-1", "crewship-sheet-engine-x",
+	for _, name := range []string{"crewship-craft-engine-", "crewship-craft-engine-12a", "crewship-craft-engine-1-2", "x-crewship-craft-engine-1", "crewship-sheet-engine-x", "crewship-craft-engine-6",
 		"other/crewship-craft-engine-5/engine.wasm", "crewship-craft-engine-77", "crewship-craft-engine-88"} {
 		if _, err := os.Lstat(filepath.Join(root, name)); err != nil {
 			t.Errorf("%s: %v", name, err)
@@ -154,10 +159,23 @@ func TestRemoveLeftovers(t *testing.T) {
 	if err := os.Symlink(root, link); err != nil {
 		t.Fatal(err)
 	}
-	if n, err := RemoveLeftovers(link); n != 0 || err == nil {
-		t.Fatalf("followed a linked directory: %d, %v", n, err)
+	if _, err := FindLeftovers(link); err == nil {
+		t.Fatal("followed a linked directory")
 	}
-	if n, err := RemoveLeftovers(filepath.Join(root, "missing")); n != 0 || err == nil {
-		t.Fatalf("missing directory: %d, %v", n, err)
+	if _, err := FindLeftovers(filepath.Join(root, "missing")); err == nil {
+		t.Fatal("no error for a missing directory")
 	}
+	// A server that stops early leaves the rest for the next start.
+	stopped, cancel := context.WithCancel(context.Background())
+	cancel()
+	if found, err = FindLeftovers(root); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := found.Remove(stopped); n != 0 || err != nil {
+		t.Fatalf("removed %d after the stop, %v", n, err)
+	}
+	if found, err = FindLeftovers(root); err != nil || len(found.names) != 2 {
+		t.Fatalf("the next start found %v, %v", found, err)
+	}
+	_, _ = found.Remove(context.Background())
 }

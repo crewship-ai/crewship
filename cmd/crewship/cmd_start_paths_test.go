@@ -3,10 +3,13 @@
 package main
 
 import (
+	"log/slog"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/crewship-ai/crewship/internal/database"
 	"github.com/spf13/cobra"
@@ -131,11 +134,18 @@ func TestStartRemovesLeftEngineFiles(t *testing.T) {
 	if err := running.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if err := start(); err == nil || !strings.Contains(err.Error(), "bootstrap secrets") {
-		t.Fatalf("got %v", err)
-	}
-	if _, err := os.Stat(stale); !os.IsNotExist(err) {
-		t.Fatalf("left behind after a start: %v", err)
+	// This start fails at once and may stop the removal before it began; then
+	// the next one does it.
+	for deadline := time.Now().Add(20 * time.Second); ; {
+		if err := start(); err == nil || !strings.Contains(err.Error(), "bootstrap secrets") {
+			t.Fatalf("got %v", err)
+		}
+		if _, err := os.Stat(stale); os.IsNotExist(err) {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("left behind after repeated starts")
+		}
 	}
 	if _, err := os.Stat(filepath.Join(foreign, "engine.wasm")); err != nil {
 		t.Fatalf("removed another file: %v", err)
@@ -153,6 +163,53 @@ func TestRelativeDatabaseURL(t *testing.T) {
 	} {
 		if got := relativeDatabaseURL(tc.value); got != tc.want {
 			t.Errorf("relativeDatabaseURL(%q) = %v, want %v", tc.value, got, tc.want)
+		}
+	}
+}
+
+// Neither the start nor the stop waits for a long removal, and the next start
+// finishes what was interrupted.
+func TestSweepEngineLeftoversRunsNextToTheStart(t *testing.T) {
+	dir := t.TempDir()
+	const many = 400
+	for i := range many {
+		left := filepath.Join(dir, "crewship-craft-engine-"+strconv.Itoa(i+1))
+		if err := os.Mkdir(left, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if i == 0 {
+			continue // a removal that was cut off after the file
+		}
+		if err := os.WriteFile(filepath.Join(left, "engine.wasm"), make([]byte, 4096), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	left := func() int {
+		list, err := os.ReadDir(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return len(list)
+	}
+	logger := slog.New(slog.DiscardHandler)
+	stop := sweepEngineLeftovers(dir, logger)
+	if left() == 0 {
+		t.Fatal("the start waited for the removal")
+	}
+	stop()
+	rest := left()
+	if rest == 0 {
+		t.Fatal("the stop waited for the whole removal")
+	}
+	time.Sleep(50 * time.Millisecond)
+	if left() != rest {
+		t.Fatal("the removal went on after the stop")
+	}
+	stop = sweepEngineLeftovers(dir, logger)
+	defer stop()
+	for deadline := time.Now().Add(20 * time.Second); left() > 0; time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("%d directories left by the second start", left())
 		}
 	}
 }

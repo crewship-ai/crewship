@@ -189,14 +189,10 @@ var startCmd = &cobra.Command{
 		}
 		// Engine modules an earlier server left (a crash, or a release that
 		// never removed them). The installation lock above keeps every other
-		// server out, and this one has not started an engine yet.
-		stale, err := craftengine.RemoveLeftovers(serverTemp)
-		if err != nil {
-			bootstrapLogger.Warn("document engine files an earlier server left were not all removed", "error", err)
-		}
-		if stale > 0 {
-			bootstrapLogger.Info("removed document engine files an earlier server left", "directories", stale)
-		}
+		// server out, and this one has not started an engine yet, so the list
+		// is made here; the removal runs next to the start.
+		stopSweep := sweepEngineLeftovers(serverTemp, bootstrapLogger)
+		defer stopSweep()
 		for _, name := range []string{"TMPDIR", "TMP", "TEMP"} {
 			previous, existed := os.LookupEnv(name)
 			defer func(name, previous string, existed bool) {
@@ -1785,6 +1781,37 @@ func cfgBoltPathFromEnv() bool {
 // config, so we ask the env directly after applyEnvOverrides has run.
 func cfgSocketPathFromEnv() bool {
 	return strings.TrimSpace(os.Getenv("CREWSHIP_SOCKET_PATH")) != ""
+}
+
+// sweepEngineLeftovers removes the document engine modules an earlier server
+// left, without holding up the start: 200 directories took 37 seconds on one
+// server. The returned stop ends it after the directory in hand and waits for
+// that at most a second; the next start removes the rest.
+func sweepEngineLeftovers(dir string, logger *slog.Logger) (stop func()) {
+	found, err := craftengine.FindLeftovers(dir)
+	if err != nil {
+		logger.Warn("document engine files an earlier server left could not be listed", "error", err)
+		return func() {}
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		removed, err := found.Remove(ctx)
+		if err != nil {
+			logger.Warn("document engine files an earlier server left were not all removed", "error", err)
+		}
+		if removed > 0 {
+			logger.Info("removed document engine files an earlier server left", "directories", removed)
+		}
+	}()
+	return func() {
+		cancel()
+		select {
+		case <-done:
+		case <-time.After(time.Second):
+		}
+	}
 }
 
 // startSocketPath returns the IPC socket path `crewship start` should listen
