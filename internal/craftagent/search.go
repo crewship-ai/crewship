@@ -150,6 +150,9 @@ func rankedTools(c Catalog, query string) []Compact {
 			}
 		}
 		if ok {
+			if len(q) != 0 && t.Name == startOf[c.App].first {
+				score += 2
+			}
 			hits = append(hits, hit{t, score, i})
 		}
 	}

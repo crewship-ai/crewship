@@ -224,8 +224,8 @@ func BuildCatalog(p Policy, doc Document, handoff HandoffMode, engine []EngineTo
 		case pt.Access == AccessWrite:
 			if ok, why := savable(pt); !ok {
 				t.Withheld = WithheldNotSavable
-				if why == WithheldHostDisabled {
-					t.Withheld = WithheldHostDisabled
+				if why == WithheldHostDisabled || strings.HasPrefix(why, WithheldUse) {
+					t.Withheld = why
 				}
 			} else {
 				t.Savable = true

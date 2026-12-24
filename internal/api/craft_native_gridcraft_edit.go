@@ -6,6 +6,8 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"net/http"
+	"slices"
 	"time"
 
 	"github.com/crewship-ai/crewship/internal/craftagent"
@@ -19,6 +21,40 @@ import (
 // It saves through the same path as the other structural tools: ledger, lease,
 // CAS and audit, and undo is the version before.
 const gridCraftEditTool = "edit_workbook"
+
+// gridCraftEditOffered: the policy does not hold the tool back.
+var gridCraftEditOffered = slices.ContainsFunc(craftagent.MustPolicy(craftapps.Sheet).Tools, func(t craftagent.PolicyTool) bool {
+	return t.Name == gridCraftEditTool && t.Blocked == ""
+})
+
+// craftDocumentsStartWait bounds the reading for craft_documents, which
+// answers without it as well.
+const craftDocumentsStartWait = 8 * time.Second
+
+// craftDocumentsStart adds to the first workbook edit_workbook can change what
+// the first change needs, once in the whole list: the schemas are the same for
+// all. The agent would otherwise look for a tool for each step.
+func (m *craftNativeAgentManager) craftDocumentsStart(r *http.Request, a *artifactRunAuthority, documents []craftAgentDocumentLine) {
+	if !gridCraftEditOffered {
+		return
+	}
+	timed, cancel := context.WithTimeout(r.Context(), craftDocumentsStartWait)
+	defer cancel()
+	i := slices.IndexFunc(documents, func(d craftAgentDocumentLine) bool {
+		return d.App == craftapps.Sheet && d.Write && d.Enabled && m.sheetMadeHere(timed, a.WorkspaceID, d.PageID)
+	})
+	if i < 0 {
+		return
+	}
+	d := &documents[i]
+	start := m.craftCreateStart(r.WithContext(timed), a, &craftCreated{PageID: d.PageID, App: d.App})
+	if start == nil {
+		return
+	}
+	if _, ok := start.Schemas[gridCraftEditTool]; ok {
+		d.Start = start
+	}
+}
 
 // gridCraftWorkbookEdit is one such call, and what came of it.
 type gridCraftWorkbookEdit struct {

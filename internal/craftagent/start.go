@@ -15,13 +15,15 @@ type startTools struct {
 	read string // reads the whole small document, without parameters
 	// batch writes many things in one call; single are the tools used when it
 	// is not offered. also comes with either.
-	batch        string
+	batch string
+	// first is shown before the tools that match a search as well.
+	first        string
 	single, also []string
 }
 
 var startOf = map[string]startTools{
 	"wordcraft": {read: "read_document", batch: "insert_blocks", single: []string{"insert_paragraph", "insert_table", "set_paragraph_style"}},
-	"gridcraft": {read: "inspect_workbook", batch: "edit_workbook", single: []string{"write_range"}, also: []string{"insert_chart"}},
+	"gridcraft": {read: "inspect_workbook", batch: "edit_workbook", first: "edit_workbook", single: []string{"write_range"}, also: []string{"insert_chart"}},
 	"deckcraft": {read: "document.inspect", batch: "slides.insert", single: []string{"command.batch", "slide.new", "text.set"}},
 	"figcraft":  {read: "page.list", batch: "command.batch", also: []string{"node.create"}},
 	"cadcraft":  {read: "drawing.inspect", single: []string{"line", "pline", "circle", "mtext"}},

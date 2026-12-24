@@ -123,6 +123,9 @@ const (
 	WithheldBlocked      = "blocked"         // the policy blocks it (needs a rebuild, upstream work …)
 	WithheldNoWrite      = "no_write_access" // the binding allows reading only
 	WithheldHostDisabled = "host_disabled"   // a host pilot or switch keeps it off
+	// WithheldUse and the name of another offered tool: that one does the same
+	// and more, so this one is not shown beside it.
+	WithheldUse = "use_"
 )
 
 // Catalog is what one document offers one run right now.

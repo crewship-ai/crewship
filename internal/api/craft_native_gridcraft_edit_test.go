@@ -240,3 +240,67 @@ func TestCraftAgentOutcomeOfAnyLengthIsKept(t *testing.T) {
 		t.Fatalf("%d bytes, %v", len(raw), err)
 	}
 }
+
+// catalogSheet answers with the tools of a real structural worker.
+type catalogSheet struct{ *gridCraftAgentAdapter }
+
+func (catalogSheet) EngineTools(context.Context, craftagent.Document) ([]craftagent.EngineTool, error) {
+	return append(gridCraftEngineTools(gridCraftStructuralCatalog, true),
+		craftagent.EngineTool{Name: gridCraftEditTool, Description: sheetedit.Description, InputSchema: json.RawMessage(sheetedit.Schema)}), nil
+}
+
+// In a workbook made in Crewship one tool does it all: a search finds it first
+// and the single tools it replaces point to it. Another workbook keeps them.
+func TestEditWorkbookIsFoundFirst(t *testing.T) {
+	_, blank, _ := craftapps.Blank(craftapps.Sheet)
+	uploaded, err := (&oneCellEngine{value: "1"}).Run(t.Context(), blank, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	replaced := []string{"insert_chart", "insert_sheet", "set_column_width", "set_row_height"}
+	for name, c := range map[string]struct {
+		file []byte
+		edit sheetedit.Engine
+		made bool
+	}{"made here": {blank, &oneCellEngine{}, true}, "uploaded": {uploaded, &oneCellEngine{}, false}, "no engine for it": {blank, nil, false}} {
+		_, g, b, ctx := editScenario(t, c.file, c.edit)
+		if c.edit == nil {
+			g.edit = nil
+		}
+		g.structural = g.manager
+		svc := &craftagent.Service{Flags: craftagent.StaticFlags{craftapps.Sheet: true}}
+		sheet := catalogSheet{g}
+		for _, query := range []string{"chart", "sheet", "width", "format"} {
+			found, err := svc.Tools(ctx, sheet, b, craftagent.Query{Text: query})
+			if err != nil {
+				t.Fatal(name, query, err)
+			}
+			if first := len(found.Tools) != 0 && found.Tools[0].Name == gridCraftEditTool; first != c.made {
+				t.Errorf("%s: %q finds %+v", name, query, found.Tools)
+			}
+		}
+		catalog, err := svc.Catalog(ctx, sheet, b)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, tool := range replaced {
+			if _, offered := catalog.Find(tool); offered == c.made {
+				t.Errorf("%s: %s offered: %t", name, tool, offered)
+			}
+		}
+		if !c.made {
+			continue
+		}
+		out := svc.Call(ctx, sheet, b, craftagent.Call{Tool: "insert_chart", Params: json.RawMessage(`{"range":"A1:A6,D1:D6"}`), BaseVersion: 1, RequestID: "chart-1"})
+		if out.Refusal == nil || !strings.Contains(out.Refusal.Hint, "Call edit_workbook instead") {
+			t.Errorf("the refusal: %+v", out.Refusal)
+		}
+		start, err := svc.Start(ctx, sheet, b)
+		if err != nil || start == nil {
+			t.Fatalf("start %+v: %v", start, err)
+		}
+		if _, ok := start.Schemas[gridCraftEditTool]; !ok || len(start.Schemas) != 1 {
+			t.Errorf("schemas %v", start.Schemas)
+		}
+	}
+}

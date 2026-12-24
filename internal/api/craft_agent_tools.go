@@ -77,6 +77,9 @@ type craftAgentDocumentLine struct {
 	Enabled      bool                   `json:"enabled"`
 	// MadeFrom: the saved version of the Word document a PDF was made from.
 	MadeFrom *craftMadeFrom `json:"made_from,omitempty"`
+	// Start is what craft_create gives with a new document, for a workbook
+	// that takes many changes in one call.
+	Start *craftCreateStart `json:"start,omitempty"`
 }
 
 func replyCraftAgentRefusal(w http.ResponseWriter, r *craftagent.Refusal) {
@@ -165,7 +168,9 @@ func (m *craftNativeAgentManager) craftAgentTools(w http.ResponseWriter, r *http
 			replyCraftAgentRefusal(w, craftagent.Refuse(craftagent.ReasonEngine, nil))
 			return
 		}
-		writeJSON(w, http.StatusOK, craftAgentDocumentsReply{Documents: append(documents, created...), Confirmations: answers})
+		documents = append(documents, created...)
+		m.craftDocumentsStart(r, a, documents)
+		writeJSON(w, http.StatusOK, craftAgentDocumentsReply{Documents: documents, Confirmations: answers})
 		return
 	}
 	if refusal != nil {
@@ -524,6 +529,10 @@ func (g *gridCraftAgentAdapter) Savable(ctx context.Context, doc craftagent.Docu
 		}
 		if g.structural == nil {
 			return false, craftagent.WithheldHostDisabled
+		}
+		if g.edit != nil && gridCraftEditOffered && g.m.sheetMadeHere(ctx, doc.WorkspaceID, doc.PageID) {
+			// Agents picked these first and then could not finish the request.
+			return false, craftagent.WithheldUse + gridCraftEditTool
 		}
 	default:
 		return false, craftagent.WithheldNotSavable

@@ -21,7 +21,7 @@ const craftAgentToolsBodyLimit = 272 << 10
 var craftAgentMCPTools = []memoryMCPToolDescriptor{
 	{
 		Name:        "craft_documents",
-		Description: "List the Craft documents (Sheet .xlsx, Word .docx, CAD .dxf, FigCraft, PDF, presentation .pptx) of this chat that you may use: the one the person attached or has open beside the chat, those you created here, and those the person shared with you. Each line says the app, version, whether you may write, and whether the app's agent tools are on. Never work on a copy of such a file with another tool.",
+		Description: "List the Craft documents (Sheet .xlsx, Word .docx, CAD .dxf, FigCraft, PDF, presentation .pptx) of this chat that you may use: the one the person attached or has open beside the chat, those you created here, and those the person shared with you. Each line says the app, version, whether you may write, and whether the app's agent tools are on. When a line has start (content, tool names, schemas), make your change from it without looking things up, all of it in one call. Never work on a copy of such a file with another tool.",
 		InputSchema: json.RawMessage(`{"type":"object","properties":{},"additionalProperties":false}`),
 	},
 	{
