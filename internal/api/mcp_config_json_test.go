@@ -152,15 +152,20 @@ func TestMCPConfigJSON_OwnerSetsAgain(t *testing.T) {
 // One malformed server is refused when written; one stored earlier is left
 // out without taking the run, the filter or its neighbours with it.
 func TestMCPConfigJSON_WrongTypes(t *testing.T) {
-	for name, entry := range map[string]string{
-		"env number":    `{"command":"bad-command","env":{"PORT":3000}}`,
-		"header number": `{"type":"http","url":"https://bad-command.example.com","headers":{"X-Id":7}}`,
-		"args text":     `{"command":"bad-command","args":"--all"}`,
-		"other case":    `{"command":"bad-command","Env":{"PORT":3000},"cwd":"/x"}`,
-		"not an object": `"bad-command"`,
-	} {
-		t.Run(name, func(t *testing.T) {
-			eachMCPJSON(t, func(t *testing.T, s mcpJSONServer) {
+	eachMCPJSON(t, func(t *testing.T, s mcpJSONServer) {
+		// One server per CLI: every case starts from the integrations it had.
+		mustExec(t, s.db, `CREATE TABLE integrations_before AS SELECT id, enabled FROM crew_mcp_servers`)
+		for name, entry := range map[string]string{
+			"env number":    `{"command":"bad-command","env":{"PORT":3000}}`,
+			"header number": `{"type":"http","url":"https://bad-command.example.com","headers":{"X-Id":7}}`,
+			"args text":     `{"command":"bad-command","args":"--all"}`,
+			"other case":    `{"command":"bad-command","Env":{"PORT":3000},"cwd":"/x"}`,
+			"not an object": `"bad-command"`,
+		} {
+			t.Run(name, func(t *testing.T) {
+				mustExec(t, s.db, `DELETE FROM crew_mcp_servers WHERE id NOT IN (SELECT id FROM integrations_before)`)
+				mustExec(t, s.db, `UPDATE crew_mcp_servers SET enabled = (SELECT enabled FROM integrations_before b WHERE b.id = crew_mcp_servers.id)`)
+				mustExec(t, s.db, `UPDATE crews SET mcp_config_json = NULL`)
 				servers := `{"bad":` + entry + `,"bundled":{"command":"fake-command"},"plain":{"command":"plain-command"},"kept":{"command":"kept-command","cwd":"/kept"}}`
 				for _, path := range []string{s.crew(), s.agent()} {
 					status, body := s.set(t, path, servers)
@@ -177,8 +182,8 @@ func TestMCPConfigJSON_WrongTypes(t *testing.T) {
 					}
 				}
 			})
-		})
-	}
+		}
+	})
 }
 
 // A transport the tables do not know keeps the server in the JSON.

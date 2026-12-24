@@ -482,7 +482,7 @@ func (e *Executor) executeOneStep(
 	}
 	resMu.Unlock()
 	ctxRender := buildStepRenderContext(inputsForCtx, outputsSnap, renderEnv, runMeta, dsl.EgressTargets, in.stateSnapshot)
-	renderedPrompt := renderAgentPrompt(*step, ctxRender, in.TriggeredVia, dsl)
+	renderedPrompt := in.renderAgentPrompt(*step, ctxRender, dsl)
 
 	// Conditional skip — same semantics as the linear path.
 	if step.If != "" {

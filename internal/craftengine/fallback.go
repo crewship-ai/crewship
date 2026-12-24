@@ -54,6 +54,7 @@ type Fallback struct {
 	last     string
 	reason   string
 	degraded bool
+	closed   bool      // starts no worker any more
 	failures int       // of primary, in a row
 	retryAt  time.Time // when primary may be tried, or started, again
 	runs     atomic.Int64
@@ -91,6 +92,10 @@ func NewDegraded(secondary Engine, reason string, start func(context.Context) (E
 // yet and its pause is over.
 func (f *Fallback) worker(ctx context.Context) (Engine, error) {
 	f.mu.Lock()
+	if f.closed {
+		f.mu.Unlock()
+		return nil, ErrClosed
+	}
 	primary, start, now := f.primary, f.start, f.now()
 	try := primary == nil && start != nil && !now.Before(f.retryAt)
 	if try {
@@ -112,6 +117,11 @@ func (f *Fallback) worker(ctx context.Context) (Engine, error) {
 	if err != nil {
 		f.retryAt = f.now().Add(primaryPause)
 		return nil, fmt.Errorf("%w: no worker process: %v", ErrUnavailable, err)
+	}
+	if f.closed {
+		// Closed while it started: nothing has used it, so this does not wait.
+		_ = closeWorker(ctx, primary)
+		return nil, ErrClosed
 	}
 	f.primary, f.degraded, f.reason, f.last = primary, false, "", ""
 	return primary, nil
@@ -223,6 +233,9 @@ func (f *Fallback) Run(ctx context.Context, dir string, args []string, stdout, s
 			f.served()
 			return err
 		}
+		if errors.Is(err, ErrClosed) { // the server stops: no failure of the worker
+			return err
+		}
 		if reason, counted := f.refused(failures); counted && f.warn != nil {
 			f.warn(reason, err)
 		}
@@ -270,6 +283,24 @@ func (f *Fallback) Prepare(ctx context.Context) error {
 	}
 	if p, ok := f.secondary.(Preparer); ok {
 		return p.Prepare(ctx)
+	}
+	return nil
+}
+
+// Close closes the worker engine, which removes its module file, and starts no
+// other one. The in-process engine is left alone: it holds only memory, and
+// closing it would wait for a compile that cannot be interrupted.
+func (f *Fallback) Close(ctx context.Context) error {
+	f.mu.Lock()
+	f.closed = true
+	primary := f.primary
+	f.mu.Unlock()
+	return closeWorker(ctx, primary)
+}
+
+func closeWorker(ctx context.Context, e Engine) error {
+	if worker, ok := e.(interface{ Close(context.Context) error }); ok {
+		return worker.Close(ctx)
 	}
 	return nil
 }

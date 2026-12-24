@@ -99,7 +99,7 @@ func (d *craftNativeDocumentsHTTP) exportXLSX(w http.ResponseWriter, r *http.Req
 	}
 	im := d.importer()
 	im.mu.Lock()
-	if im.exporting >= craftNativeExportMaxActive {
+	if im.closed || im.exporting >= craftNativeExportMaxActive {
 		im.mu.Unlock()
 		w.Header().Set("Retry-After", "30")
 		replyError(w, 503, "too many exports are running; try again shortly")

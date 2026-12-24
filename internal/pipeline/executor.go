@@ -1204,6 +1204,9 @@ type RunInput struct {
 	ArtifactScheduleID string
 	// inScheduleFire marks a run nested in the host's own schedule fire.
 	inScheduleFire bool
+	// calledFromWebhook marks a run nested in one an inbound webhook started:
+	// what the caller passes on may come from the sender.
+	calledFromWebhook bool
 	// DueAt is the cron occurrence this run is being fired FOR — set by the
 	// scheduler (fireSingleOccurrence) and by nothing else, so the
 	// persisted run can answer "how late did this fire" (§19.3 scheduled
@@ -1790,9 +1793,7 @@ func (e *Executor) agentlessGate(ctx context.Context, in RunInput, emit *pipelin
 // hardening in egress_gate.go / runner_http.go instead).
 //
 // Scoped to StepAgentRun only: call_pipeline forwards structured inputs to
-// a child routine, which re-renders (and re-fences, if IT is later
-// determined to be webhook-triggered) on its own terms — fencing here
-// would double-wrap and is out of scope for this fix.
+// a child routine, which fences them itself (RunInput.renderAgentPrompt).
 //
 // Signal payloads are fenced regardless of how the run started: the output of
 // a wait:event step is whatever an outside sender delivered, so any reference
@@ -1817,6 +1818,24 @@ func renderAgentPrompt(step Step, ctxRender RenderContext, triggeredVia Triggere
 	}
 	fenced.UntrustedSteps = untrustedStepSources(dsl)
 	return Render(step.Prompt, fenced)
+}
+
+// startedByWebhook reports whether an inbound webhook started this run or the
+// chain of calls it belongs to.
+func (in RunInput) startedByWebhook() bool {
+	return in.calledFromWebhook || in.TriggeredVia == TriggeredViaWebhook
+}
+
+// renderAgentPrompt renders a step's prompt for this run. A routine called
+// from a webhook run names its inputs as it likes, so every one is fenced.
+func (in RunInput) renderAgentPrompt(step Step, ctxRender RenderContext, dsl *DSL) string {
+	if in.calledFromWebhook && step.Type == StepAgentRun {
+		ctxRender.UntrustedInputs = make(map[string]struct{}, len(ctxRender.Inputs))
+		for name := range ctxRender.Inputs {
+			ctxRender.UntrustedInputs[name] = struct{}{}
+		}
+	}
+	return renderAgentPrompt(step, ctxRender, in.TriggeredVia, dsl)
 }
 
 // untrustedStepSources names the steps of dsl whose output is data nobody
@@ -1870,7 +1889,7 @@ func (e *Executor) runLinearStep(
 ) *RunResult {
 	// Build the rendered prompt for both run + dry-run paths.
 	ctxRender := buildStepRenderContext(inputsForCtx, result.StepOutputs, renderEnv, runMeta, dsl.EgressTargets, in.stateSnapshot)
-	renderedPrompt := renderAgentPrompt(step, ctxRender, in.TriggeredVia, dsl)
+	renderedPrompt := in.renderAgentPrompt(step, ctxRender, dsl)
 
 	// Conditional execution. We evaluate the rendered If string
 	// for truthiness BEFORE tier resolution / runner dispatch so
@@ -2666,6 +2685,7 @@ func buildNestedRunInput(parent RunInput, target *Pipeline, dsl *DSL, nestedInpu
 	return RunInput{
 		OnHumanWait:           onHumanWait,
 		WorkspaceID:           parent.WorkspaceID,
+		PipelineID:            target.ID,           // the called routine's own author is checked
 		AuthorCrewID:          target.AuthorCrewID, // nested runs in nested pipeline's author context
 		AuthorAgentID:         target.AuthorAgentID,
 		InvokingCrewID:        parent.AuthorCrewID, // parent's author IS the invoker for the nested call
@@ -2678,6 +2698,7 @@ func buildNestedRunInput(parent RunInput, target *Pipeline, dsl *DSL, nestedInpu
 		TriggeredVia:          TriggeredViaCallPipeline,
 		TriggeredByID:         parentRunID, // 3.8 — parentage for RunTree (once child rows persist)
 		inScheduleFire:        parent.inScheduleFire || parent.ArtifactScheduleID != "",
+		calledFromWebhook:     parent.startedByWebhook(),
 		Inputs:                nestedInputs,
 		Mode:                  parent.Mode,
 		ChainDepth:            chainDepth,
