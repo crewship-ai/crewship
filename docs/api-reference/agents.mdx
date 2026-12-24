@@ -2241,8 +2241,8 @@ An agent's Craft tool call that changes a document's original content
 (deleting PDF pages, replacing or redacting text; the tool's catalog entry
 says `confirm: true`) does not run at once. The same goes for a file attached
 to the chat that would go into the person's own private document, or into a copy
-made with `copy_as`, when workspace administrators can open the document but not
-the chat; the summary then names the files and the document. It answers
+made with `copy_as`, when workspace owners and administrators can open the document but not
+the chat; the summary then names the files and the document and says whether it is the original or a new copy. It answers
 `{"status":"needs_confirmation","confirmation":{id, summary, tool, page_id, base_version, expires_at}}`
 and the chat shows the summary with Confirm / Cancel. On Confirm Crewship
 makes that exact call itself, once, also when the agent's run has ended, and

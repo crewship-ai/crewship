@@ -332,7 +332,7 @@ func TestAChatsPictureStaysWithItsReaders(t *testing.T) {
 			versions(page, 2)
 			page, run = r.sharedDocument(t, "admin")
 			mustExec(t, r.db, `UPDATE workspace_members SET role='ADMIN' WHERE id='m-admin'`)
-			r.refused(t, r.pictureIn(run, page, "attachment:att-logo", "admin"), craftagent.ReasonSource, "A workspace administrator can open the document but not this chat")
+			r.refused(t, r.pictureIn(run, page, "attachment:att-logo", "admin"), craftagent.ReasonSource, "A workspace owner or administrator can open the document but not this chat")
 			versions(page, 1)
 		})
 	}
@@ -373,7 +373,7 @@ func (r *craftPictureRig) admin(t *testing.T) {
 // agent made one. The person decides about their file: what they confirm is
 // made by the server, after the run, and only that.
 func TestThePersonDecidesWhetherAdministratorsSeeAChatsPicture(t *testing.T) {
-	const ask = "? Workspace administrators can open this document, but not this chat."
+	const ask = " to the original “Offer”? Workspace owners and administrators can open it, but not this chat."
 	for _, app := range []string{"word", "presentation"} {
 		start := func(t *testing.T) (*craftPictureRig, string) {
 			r := newCraftPictureRig(t, app)
@@ -386,7 +386,7 @@ func TestThePersonDecidesWhetherAdministratorsSeeAChatsPicture(t *testing.T) {
 		t.Run(app+" confirmed", func(t *testing.T) {
 			r, page := start(t)
 			q, summary := r.ask(t, r.a.RunID, page, "one", nil, "attachment:att-photo", "attachment:att-logo", "/crew/shared/logo.png")
-			if summary != "Add “photo.jpg” and “logo.png” to “Offer”"+ask {
+			if summary != "Add “photo.jpg” and “logo.png”"+ask {
 				t.Errorf("asked %q", summary)
 			}
 			q.check(t, 1, true)
@@ -400,7 +400,7 @@ func TestThePersonDecidesWhetherAdministratorsSeeAChatsPicture(t *testing.T) {
 			q.check(t, 2, false)
 			// It was for that picture only.
 			r.next(t, "run-next", "message-next")
-			if _, summary := r.ask(t, "run-next", page, "two", map[string]any{"base_version": 2}, "attachment:att-logo"); summary != "Add “logo.png” to “Offer”"+ask {
+			if _, summary := r.ask(t, "run-next", page, "two", map[string]any{"base_version": 2}, "attachment:att-logo"); summary != "Add “logo.png”"+ask {
 				t.Errorf("asked %q", summary)
 			}
 		})
@@ -445,6 +445,56 @@ func TestThePersonDecidesWhetherAdministratorsSeeAChatsPicture(t *testing.T) {
 					}
 				})
 			}
+		}
+		t.Run(app+" long names", func(t *testing.T) {
+			r, page := start(t)
+			name := func(middle string) string { return strings.Repeat("a", 70) + middle + strings.Repeat("b", 70) + ".jpg" }
+			mustExec(t, r.db, `UPDATE attachments SET filename=? WHERE id='att-photo'`, name("1"))
+			mustExec(t, r.db, `UPDATE attachments SET filename=? WHERE id='att-logo'`, name("2"))
+			if _, summary := r.ask(t, r.a.RunID, page, "one", nil, "attachment:att-photo", "attachment:att-logo"); summary != "Add “"+name("1")+"” and “"+name("2")+"”"+ask {
+				t.Errorf("asked %q", summary)
+			}
+			mustExec(t, r.db, `UPDATE attachments SET filename=? WHERE id='att-logo'`, strings.Repeat("c", 240)+".jpg")
+			r.refused(t, r.tools(r.a.RunID, r.pictures(page, "two", nil, "attachment:att-photo", "attachment:att-logo")), craftagent.ReasonSource, "question_too_long")
+			if n := r.count(t, `SELECT count(*) FROM craft_agent_confirmations`); n != 1 {
+				t.Errorf("%d questions", n)
+			}
+		})
+		// The person's answer counts after a stopped run, their lost rights too.
+		for name, lose := range map[string]func(*testing.T, *craftPictureRig, string){
+			"nothing": func(*testing.T, *craftPictureRig, string) {},
+			"membership": func(t *testing.T, r *craftPictureRig, _ string) {
+				mustExec(t, r.db, `DELETE FROM workspace_members WHERE user_id=?`, r.a.HumanUserID)
+			},
+			"the chat": func(t *testing.T, r *craftPictureRig, _ string) {
+				mustExec(t, r.db, `DELETE FROM chats WHERE id=?`, r.a.ChatID)
+			},
+			"the file": func(t *testing.T, r *craftPictureRig, _ string) {
+				mustExec(t, r.db, `DELETE FROM attachments WHERE id='att-photo'`)
+			},
+			"agent edits": func(t *testing.T, r *craftPictureRig, page string) {
+				if w := r.edits(r.person(r.a.HumanUserID, r.source), page, r.a.ChatID, false); w.Code != 200 {
+					t.Fatalf("edits off: %d %s", w.Code, w.Body)
+				}
+			},
+		} {
+			t.Run(app+" stopped run, lost "+name, func(t *testing.T) {
+				r, page := start(t)
+				q, _ := r.ask(t, r.a.RunID, page, "one", nil, "attachment:att-photo")
+				mustExec(t, r.db, `INSERT INTO journal_entries(id,workspace_id,agent_id,entry_type,actor_type,summary,trace_id) VALUES('stopped',?,?,'run.cancelled','user','stopped',?)`, r.a.WorkspaceID, r.a.AgentID, r.a.RunID)
+				lose(t, r, page)
+				code, v := q.answer(r.a.HumanUserID, "confirm")
+				versions := 1
+				if name == "nothing" {
+					versions = 2
+				}
+				if saved := code == 200 && v.Version == 2; saved != (name == "nothing") || code == 200 && !saved && v.Reason == "" {
+					t.Errorf("%d %+v", code, v)
+				}
+				if n := r.count(t, `SELECT count(*) FROM artifact_versions WHERE page_id=?`, page); n != versions {
+					t.Errorf("%d versions, want %d", n, versions)
+				}
+			})
 		}
 		t.Run(app+" confirmed after the administrator left", func(t *testing.T) {
 			r, page := start(t)
@@ -516,7 +566,7 @@ func (a craftPictureCopier) WriteCopy(ctx context.Context, doc craftagent.Docume
 	return a.Write(ctx, doc, call, base)
 }
 
-// A copy is asked about by its own name, and the server makes it once the
+// A copy is asked about as a new copy, also under the name of the original, and the server makes it once the
 // person confirms, also when the run has ended.
 func TestACopyWithAChatsPictureIsAskedAbout(t *testing.T) {
 	r := newCraftPictureRig(t, "presentation")
@@ -529,8 +579,8 @@ func TestACopyWithAChatsPictureIsAskedAbout(t *testing.T) {
 	r.attach(t, "att-logo", r.a.ChatID, r.logo)
 	page := r.create(t, "presentation", "Offer", "", "doc").PageID
 	r.refused(t, r.picture(page, "attachment:att-logo", "lossy"), craftagent.ReasonLostFidelity, "copy_as")
-	q, summary := r.ask(t, r.a.RunID, page, "copy", map[string]any{"copy_as": "Offer 2.pptx"}, "attachment:att-logo")
-	if !strings.HasPrefix(summary, "Add “logo.png” to “Offer 2”? Workspace administrators") {
+	q, summary := r.ask(t, r.a.RunID, page, "copy", map[string]any{"copy_as": "Offer.pptx"}, "attachment:att-logo")
+	if !strings.HasPrefix(summary, "Create a new private copy “Offer” with “logo.png”? Workspace owners and administrators") {
 		t.Errorf("asked %q", summary)
 	}
 	if n := r.count(t, `SELECT count(*) FROM craft_agent_created_documents`); n != 1 {
@@ -542,7 +592,7 @@ func TestACopyWithAChatsPictureIsAskedAbout(t *testing.T) {
 			t.Fatalf("%d %+v", code, v)
 		}
 	}
-	if n := r.count(t, `SELECT count(*) FROM pages WHERE name='Offer 2' AND private_audience=1 AND owner_user_id=?`, r.a.HumanUserID); n != 1 {
+	if n := r.count(t, `SELECT count(*) FROM pages WHERE name='Offer' AND id<>? AND private_audience=1 AND owner_user_id=?`, page, r.a.HumanUserID); n != 1 {
 		t.Errorf("%d copies", n)
 	}
 	q.check(t, 1, false)
@@ -550,8 +600,8 @@ func TestACopyWithAChatsPictureIsAskedAbout(t *testing.T) {
 
 func TestAQuestionNamesFilesPlainly(t *testing.T) {
 	for in, want := range map[string]string{
-		"photo.jpg": "“photo.jpg”", "a”? Yes “b\n.png": "“a\"? Yes \"b .png”", "gpj.\u202eexe": "“gpj.exe”",
-		strings.Repeat("a", 80) + "konec.png": "“" + strings.Repeat("a", 40) + "…" + strings.Repeat("a", 10) + "konec.png”",
+		"photo.jpg": "“photo.jpg”", "a”? Yes “b\n.png": "“a\"? Yes \"b .png”", "gpj.\u202eexe": "“gpj.\ufffdexe”",
+		strings.Repeat("a", 80) + "konec.png": "“" + strings.Repeat("a", 80) + "konec.png”",
 	} {
 		if got := craftQuestionName(in); got != want {
 			t.Errorf("%q: %q, want %q", in, got, want)

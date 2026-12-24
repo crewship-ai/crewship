@@ -345,12 +345,12 @@ describe("Sheet card without artifact projects", () => {
   })
 })
 
-// The server's own answer, as craft_call gives it when a file of the chat would be seen by administrators.
+// The server's own answer, as craft_call gives it when a file of the chat would be seen by owners and administrators.
 describe("a question about a file of the chat", () => {
   beforeEach(() => { cleanup(); bus.audit.mockReset() })
 
   it.each([false, true])("shows the files, the document and who will see them, with Confirm and Cancel (MCP envelope: %s)", async envelope => {
-    const summary = "Add “photo.jpg” and “logo.png” to “Offer”? Workspace administrators can open this document, but not this chat."
+    const summary = "Add “photo.jpg” and “logo.png” to the original “Offer”? Workspace owners and administrators can open it, but not this chat."
     const outcome = JSON.stringify({
       status: "needs_confirmation", app: "wordcraft", page_id: "pg_1", tool: "insert_blocks", base_version: 1, request_id: "one",
       confirmation: { id: "cfm_9f01e64f20f57df5b138ee3d1d643b75", summary, tool: "insert_blocks", page_id: "pg_1", base_version: 1, expires_at: new Date(Date.now() + 600_000).toISOString() },

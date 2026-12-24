@@ -136,7 +136,7 @@ export function CraftConfirmationCard({ confirmation, workspaceId, agentId, chat
   return (
     <div role="group" aria-label="Confirm agent change" className="my-2 rounded-md border bg-card p-3 text-sm">
       <p className="font-medium">The agent needs your confirmation</p>
-      <p className="mt-1 text-muted-foreground">{confirmation.summary}</p>
+      <p className="mt-1 break-words text-muted-foreground">{confirmation.summary}</p>
       {pending ? (
         <div className="mt-3 flex gap-2">
           <Button size="sm" disabled={busy !== null} onClick={() => answer("confirm")}>{busy === "confirm" ? "Saving…" : "Confirm"}</Button>

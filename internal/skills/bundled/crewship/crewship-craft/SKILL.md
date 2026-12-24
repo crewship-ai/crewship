@@ -116,7 +116,7 @@ own Craft application (GridCraft, WordCraft, CadCraft, FigCraft, PdfCraft, DeckC
 6. Never carry an attachment of a private chat to people who can't open that
    chat: not into a document they can open, and not by saving it to your output
    folder or `/crew/shared/` and using it from there. When only workspace
-   administrators would newly see it, the chat asks the person
+   owners and administrators would newly see it, the chat asks the person
    (`needs_confirmation`, step 3). Refused with
    `document_has_more_readers`, tell the person why; only they may share the
    file, with **Copy to Crew shared** in Files.

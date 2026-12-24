@@ -133,7 +133,7 @@ func (p *craftRunPictures) allowed(ctx context.Context, tx *sql.Tx, b craftagent
 			return err
 		}
 	}
-	question, err := p.question(ctx, tx, craftPictureTarget{page: page})
+	question, err := p.question(ctx, tx, craftPictureTarget{page: page, copy: page != b.Document.PageID})
 	if err != nil || question == "" {
 		return err
 	}
@@ -143,7 +143,7 @@ func (p *craftRunPictures) allowed(ctx context.Context, tx *sql.Tx, b craftagent
 		return err
 	}
 	if !confirmed {
-		r := craftMoreReaders("A workspace administrator")
+		r := craftMoreReaders("A workspace owner or administrator")
 		r.Hint = "The file, the document or who can open it changed meanwhile. Send the call again with a new request_id: Crewship then asks the person."
 		return r
 	}
@@ -175,17 +175,21 @@ func (p *craftRunPictures) FileQuestion(ctx context.Context, b craftagent.Bindin
 	defer p.mu.Unlock()
 	target := craftPictureTarget{page: b.Document.PageID}
 	if copyAs != "" {
-		target = craftPictureTarget{copyName: craftCreateName(copyAs, b.Document.App)}
+		target = craftPictureTarget{copy: true, name: craftCreateName(copyAs, b.Document.App)}
 	}
 	return p.question(p.confirmedRun(ctx), tx, target)
 }
 
-// craftPictureTarget is a document, or the private one a copy will be.
-type craftPictureTarget struct{ page, copyName string }
+// craftPictureTarget is the document that gets the files: the original, or a
+// new copy, which has no page before it is made and then goes by name.
+type craftPictureTarget struct {
+	page, name string
+	copy       bool
+}
 
 // question names the files of the chat, the document and who else would see
-// them, or is "" when nobody would. Only administrators can be asked about,
-// and only for the person's own private document: anybody else refuses.
+// them, or is "" when nobody would. Only workspace owners and administrators
+// can be asked about, and only for the person's own private document: anybody else refuses.
 func (p *craftRunPictures) question(ctx context.Context, tx *sql.Tx, target craftPictureTarget) (string, error) {
 	var files []string
 	for _, source := range p.used {
@@ -202,7 +206,7 @@ func (p *craftRunPictures) question(ctx context.Context, tx *sql.Tx, target craf
 	if len(files) == 0 {
 		return "", nil
 	}
-	rec, name := &pageRecord{OwnerUserID: p.a.HumanUserID, PrivateAudience: true}, target.copyName
+	rec, name := &pageRecord{OwnerUserID: p.a.HumanUserID, PrivateAudience: true}, target.name
 	if target.page != "" {
 		if err := tx.QueryRowContext(ctx, `SELECT id,name,COALESCE(owner_user_id,''),COALESCE(owner_crew_id,''),COALESCE(folder_id,''),private_audience FROM pages WHERE id=? AND workspace_id=?`,
 			target.page, p.a.WorkspaceID).Scan(&rec.ID, &name, &rec.OwnerUserID, &rec.OwnerCrewID, &rec.FolderID, &rec.PrivateAudience); err != nil {
@@ -218,24 +222,28 @@ func (p *craftRunPictures) question(ctx context.Context, tx *sql.Tx, target craf
 	case !admins:
 		return "", nil
 	case !craftNativePersonalSpace(rec, p.a.HumanUserID):
-		return "", craftMoreReaders("A workspace administrator")
+		return "", craftMoreReaders("A workspace owner or administrator")
 	}
 	list := files[0]
 	if n := len(files) - 1; n > 0 {
 		list = strings.Join(files[:n], ", ") + " and " + files[n]
 	}
-	question := "Add " + list + " to " + craftQuestionName(name) + "? Workspace administrators can open this document, but not this chat."
+	question := "Add " + list + " to the original " + craftQuestionName(name) + "?"
+	if target.copy {
+		question = "Create a new private copy " + craftQuestionName(name) + " with " + list + "?"
+	}
+	question += " Workspace owners and administrators can open it, but not this chat."
 	if len(question) > craftagent.MaxSummaryBytes {
 		// Never cut: the person must see every name they confirm.
-		r := craftPictureRefusal("too_many_files", "The person must be asked about these files, and their names don't fit in one question. Use fewer in one call.").(*craftagent.Refusal)
+		r := craftPictureRefusal("question_too_long", "The person must be asked about these files by name, and the names don't fit in one question. Use fewer files in one call, or ask the person to attach the file under a shorter name.").(*craftagent.Refusal)
 		r.Hint = "Read detail.message."
 		return "", r
 	}
 	return question, nil
 }
 
-// craftQuestionName is a name inside a question: on one line, in quotes it
-// can't end itself, and with both its ends when it is long.
+// craftQuestionName is a whole name inside a question: on one line, in quotes
+// it can't end itself, and with a mark for every character that would not show.
 func craftQuestionName(name string) string {
 	clean := strings.Map(func(r rune) rune {
 		switch {
@@ -244,15 +252,11 @@ func craftQuestionName(name string) string {
 		case unicode.IsSpace(r):
 			return ' '
 		case !unicode.IsPrint(r):
-			return -1
+			return unicode.ReplacementChar
 		}
 		return r
 	}, name)
-	r := []rune(strings.Join(strings.Fields(clean), " "))
-	if len(r) > 60 {
-		r = append(append(append([]rune{}, r[:40]...), '…'), r[len(r)-19:]...)
-	}
-	return "“" + string(r) + "”"
+	return "“" + clean + "”"
 }
 
 // readable: the run may read this source now.
