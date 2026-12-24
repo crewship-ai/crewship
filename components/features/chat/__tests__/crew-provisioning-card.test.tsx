@@ -59,4 +59,27 @@ describe("crew provisioning card", () => {
     render(<CrewProvisioningCard crewId="crew-1" />)
     expect(screen.getByText("Build failed for Operations")).toBeTruthy()
   })
+
+  // The server refused to start a build because the crew's selected image is
+  // gone. The database still names that image, so the crew list reports
+  // "completed" (hooks/use-provisioning-status.ts).
+  const refused = {
+    crewId: "crew-1", crewSlug: "operations", enqueueStatus: "failed",
+    message: "Could not start build for operations: selected environment unavailable",
+    enqueueError: "selected environment unavailable; restore its image or explicitly rebuild",
+  }
+
+  it("a refused build says so until the crew list arrives, and offers no action", () => {
+    render(<CrewProvisioningCard {...refused} />)
+    expect(screen.getByText("Could not start build for operations")).toBeTruthy()
+    expect(screen.queryByRole("button")).toBeNull()
+  })
+
+  // Known defect, fix waits for a product decision: "ready" replaces the refusal.
+  it.fails("a refused build still says so once the crew list arrives", () => {
+    detail = [crew({ status: "completed" })]
+    const { container } = render(<CrewProvisioningCard {...refused} />)
+    expect(container.textContent).not.toContain("Workspace ready")
+    expect(container.textContent).toContain("Could not start build")
+  })
 })
