@@ -416,7 +416,7 @@ func TestListedRowsCountWhereTheRestIsHidden(t *testing.T) {
 	if err := Compare(t.Context(), a, a, Change{}); err != nil {
 		t.Error(err)
 	}
-	book, err := readBook(t.Context(), pack(t, edit(t, listBook(t), s1, `<sheetData>`, `<sheetFormatPr defaultRowHeight="15" zeroHeight="1"/><sheetData>`)))
+	book, err := readBook(t.Context(), pack(t, edit(t, listBook(t), zero...)))
 	if err != nil {
 		t.Fatal(err)
 	}
