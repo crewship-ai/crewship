@@ -32,7 +32,7 @@ var firstSave = []string{
 
 func TestFirstSaveOfABareWorkbook(t *testing.T) {
 	base := pack(t, bareBook())
-	if err := Compare(base, pack(t, edit(t, bareBook(), firstSave...)), Change{}); err != nil {
+	if err := Compare(t.Context(), base, pack(t, edit(t, bareBook(), firstSave...)), Change{}); err != nil {
 		t.Fatal(err)
 	}
 	for name, more := range map[string][]string{
@@ -47,12 +47,12 @@ func TestFirstSaveOfABareWorkbook(t *testing.T) {
 		"a conditional style":      {st, `<dxfs count="0"></dxfs>`, `<dxfs count="1"><dxf/></dxfs>`},
 		"a value":                  {s1, `<sheetData/>`, `<sheetData><row r="1"><c r="A1"><v>1</v></c></row></sheetData>`},
 	} {
-		if Compare(base, pack(t, edit(t, edit(t, bareBook(), firstSave...), more...)), Change{}) == nil {
+		if Compare(t.Context(), base, pack(t, edit(t, edit(t, bareBook(), firstSave...), more...)), Change{}) == nil {
 			t.Errorf("%s came along unnoticed", name)
 		}
 	}
 	// A workbook with a theme of its own gets no such exception.
-	if Compare(pack(t, full()), pack(t, edit(t, full(), st, `<font><b/><sz val="11"/></font>`, `<font><b/><sz val="11"/><color theme="1"/></font>`)), Change{}) == nil {
+	if Compare(t.Context(), pack(t, full()), pack(t, edit(t, full(), st, `<font><b/><sz val="11"/></font>`, `<font><b/><sz val="11"/><color theme="1"/></font>`)), Change{}) == nil {
 		t.Error("a colour was added to a workbook with a theme")
 	}
 }

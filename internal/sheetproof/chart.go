@@ -78,6 +78,9 @@ func (c *comparer) charts(where string, y *sheet, want Sheet) {
 		c.add(where, "the number of charts and pictures is not the one asked for")
 		return
 	}
+	if !c.spend(len(want.Charts) * (1 + len(c.a.sheets))) {
+		return
+	}
 	used := map[string]bool{}
 	for i, w := range want.Charts {
 		at := where + ", chart " + strconv.Itoa(i+1)
@@ -148,7 +151,6 @@ func (c *comparer) charts(where string, y *sheet, want Sheet) {
 				c.add(at, why)
 			}
 		}
-		why = ""
 		if w.Title == nil {
 			why = c.sameParts(x, z)
 		} else if why = c.sameNode(x, withoutTitle(x.doc), z, withoutTitle(z.doc)); why == "" {
@@ -379,6 +381,9 @@ func (c *comparer) newChart(p *part, want Chart) string {
 			if !ok || !strings.EqualFold(sheet, want.DataSheet) || !want.Data.covers(a) {
 				return "it shows other cells"
 			}
+			if !c.plot(a) {
+				return "it has too many points"
+			}
 			for row := a.Row1; row <= a.Row2; row++ {
 				for col := a.Col1; col <= a.Col2; col++ {
 					shown[ref{col, row}] = true
@@ -458,8 +463,8 @@ func (c *comparer) sameCache(holder *node) string {
 			sheet = s
 		}
 	}
-	size := (a.Col2 - a.Col1 + 1) * (a.Row2 - a.Row1 + 1)
-	if sheet == nil || size > maxTouched {
+	size := a.size()
+	if sheet == nil || !c.plot(a) {
 		return wrong
 	}
 	points, count := map[int]string{}, ""

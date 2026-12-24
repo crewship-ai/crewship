@@ -13,6 +13,7 @@ package sheetproof
 import (
 	"archive/zip"
 	"bytes"
+	"context"
 	"encoding/xml"
 	"errors"
 	"fmt"
@@ -114,6 +115,13 @@ type pkg struct {
 }
 
 func parseXML(raw []byte) (*node, error) {
+	left := maxNodes
+	return parseWithin(context.Background(), raw, &left)
+}
+
+// parseWithin parses one part and takes its elements from left.
+func parseWithin(ctx context.Context, raw []byte, left *int) (*node, error) {
+	attributes, pieces := 0, 0
 	d := xml.NewDecoder(bytes.NewReader(raw))
 	var root *node
 	var stack []*node
@@ -125,6 +133,15 @@ func parseXML(raw []byte) (*node, error) {
 		}
 		if err != nil {
 			return nil, err
+		}
+		if _, start := tok.(xml.StartElement); start {
+			*left--
+		}
+		if *left < 0 {
+			return nil, ErrTooLarge
+		}
+		if *left%1024 == 0 && ctx.Err() != nil {
+			return nil, context.Cause(ctx)
 		}
 		switch t := tok.(type) {
 		case xml.ProcInst:
@@ -138,6 +155,10 @@ func parseXML(raw []byte) (*node, error) {
 			if len(stack) > 200 || root != nil && len(stack) == 0 {
 				return nil, errors.New("structure")
 			}
+			if attributes += len(t.Attr); attributes > 1 {
+				*left, attributes = *left-attributes/2, attributes%2
+			}
+			pieces = 0
 			scope := scopes[len(scopes)-1]
 			copied := false
 			for _, a := range t.Attr {
@@ -157,7 +178,9 @@ func parseXML(raw []byte) (*node, error) {
 					}
 					scope, copied = next, true
 				}
-				scope[prefix] = a.Value
+				if scope[prefix] = a.Value; len(scope) > maxPrefixes {
+					return nil, ErrTooLarge
+				}
 			}
 			scopes = append(scopes, scope)
 			n := &node{name: t.Name.Local}
@@ -221,7 +244,7 @@ func parseXML(raw []byte) (*node, error) {
 			} else if n.text == strings.Join(strings.Fields(n.text), " ") {
 				n.attrs = dropSpace(n.attrs)
 			}
-			stack, scopes = stack[:len(stack)-1], scopes[:len(scopes)-1]
+			stack, scopes, pieces = stack[:len(stack)-1], scopes[:len(scopes)-1], 0
 		case xml.CharData:
 			if len(stack) == 0 {
 				if len(bytes.TrimSpace(bytes.TrimPrefix(t, []byte("\ufeff")))) != 0 {
@@ -229,7 +252,14 @@ func parseXML(raw []byte) (*node, error) {
 				}
 				continue
 			}
-			stack[len(stack)-1].text += string(t)
+			n := stack[len(stack)-1]
+			if len(n.kids) > 0 && len(bytes.TrimSpace(t)) == 0 {
+				continue // between elements
+			}
+			if pieces++; pieces > maxPieces {
+				return nil, ErrTooLarge
+			}
+			n.text += string(t)
 		default: // comments and directives
 			return nil, errors.New("unexpected markup")
 		}
@@ -253,14 +283,17 @@ func isXML(kind string) bool {
 	return strings.HasSuffix(kind, "+xml") || kind == "application/xml" || kind == "text/xml"
 }
 
-func open(file []byte) (*pkg, error) {
+func open(ctx context.Context, file []byte) (*pkg, error) {
 	z, err := zip.NewReader(bytes.NewReader(file), int64(len(file)))
 	if err != nil {
 		return nil, err
 	}
 	p := &pkg{parts: map[string]*part{}}
 	raws, seen := map[string][]byte{}, map[string]bool{}
-	left := int64(maxBytes)
+	left, nodes := int64(maxBytes), maxNodes
+	if len(z.File) > maxNodes/100 {
+		return nil, ErrTooLarge
+	}
 	for _, f := range z.File {
 		if strings.HasSuffix(f.Name, "/") {
 			return nil, errors.New("folder entry")
@@ -283,7 +316,7 @@ func open(file []byte) (*pkg, error) {
 		}
 		raws[f.Name] = raw
 	}
-	types, err := parseXML(raws[ctypes])
+	types, err := parseWithin(ctx, raws[ctypes], &nodes)
 	if err != nil {
 		return nil, fmt.Errorf("content types: %w", err)
 	}
@@ -311,7 +344,7 @@ func open(file []byte) (*pkg, error) {
 		}
 		if dir, base := path.Split(name); strings.HasSuffix(dir, "_rels/") && strings.HasSuffix(base, ".rels") {
 			owner := strings.TrimSuffix(dir, "_rels/") + strings.TrimSuffix(base, ".rels")
-			list, err := parseRels(raw, path.Dir(owner))
+			list, err := parseRels(ctx, raw, path.Dir(owner), &nodes)
 			if err != nil {
 				return nil, fmt.Errorf("%s: %w", name, err)
 			}
@@ -326,7 +359,7 @@ func open(file []byte) (*pkg, error) {
 			return nil, fmt.Errorf("%s: no content type", name)
 		}
 		if isXML(x.kind) {
-			if x.doc, err = parseXML(raw); err != nil {
+			if x.doc, err = parseWithin(ctx, raw, &nodes); err != nil {
 				return nil, fmt.Errorf("%s: %w", name, err)
 			}
 		}
@@ -357,8 +390,8 @@ func open(file []byte) (*pkg, error) {
 	return p, nil
 }
 
-func parseRels(raw []byte, dir string) ([]relationship, error) {
-	doc, err := parseXML(raw)
+func parseRels(ctx context.Context, raw []byte, dir string, left *int) ([]relationship, error) {
+	doc, err := parseWithin(ctx, raw, left)
 	if err != nil {
 		return nil, err
 	}

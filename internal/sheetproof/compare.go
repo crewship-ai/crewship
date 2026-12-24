@@ -40,18 +40,25 @@ type comparer struct {
 	reached func(sheet, ref string) bool
 	results bool // some result is not the one the file held
 	out     Differences
+	ctx     context.Context
+	stopped error // why it could not be finished
+	steps   int
+	points  int
 	open    map[[2]*part]bool
 	same    map[[2]*part]string
 }
 
 // Compare returns nil when candidate is base with change and nothing else, and
-// Differences (or why a file can't be compared) otherwise.
-func Compare(base, candidate []byte, change Change) error {
-	a, err := readBook(base)
+// Differences (or why the files can't be compared) otherwise.
+func Compare(ctx context.Context, base, candidate []byte, change Change) error {
+	if err := change.bounded(); err != nil {
+		return fmt.Errorf("the change: %w", err)
+	}
+	a, err := readBook(ctx, base)
 	if err != nil {
 		return fmt.Errorf("before: %w", err)
 	}
-	files, err := open(candidate)
+	files, err := open(ctx, candidate)
 	if err != nil {
 		return fmt.Errorf("after: %w", err)
 	}
@@ -64,7 +71,7 @@ func Compare(base, candidate []byte, change Change) error {
 	if err != nil {
 		return fmt.Errorf("after: %w", err)
 	}
-	c := &comparer{a: a, b: b, change: change, renamed: map[string]string{}, open: map[[2]*part]bool{}, same: map[[2]*part]string{}}
+	c := &comparer{ctx: ctx, a: a, b: b, change: change, renamed: map[string]string{}, open: map[[2]*part]bool{}, same: map[[2]*part]string{}}
 	return c.run(candidate)
 }
 
@@ -127,7 +134,7 @@ func (c *comparer) run(candidate []byte) (err error) {
 				changed = append(changed, sheetresults.Cell{Sheet: s.Name, Column: w.Col, Row: w.Row})
 			}
 		}
-		if c.reached, err = sheetresults.Reached(context.Background(), candidate, changed); err != nil {
+		if c.reached, err = sheetresults.Reached(c.ctx, candidate, changed); err != nil {
 			return fmt.Errorf("after: %w", err)
 		}
 	}
@@ -158,6 +165,9 @@ func (c *comparer) run(candidate []byte) (err error) {
 	c.packages()
 	if on := c.b.main.doc.child("calcPr"); c.results && (on == nil || on.get("fullCalcOnLoad") != "1") {
 		c.add("workbook", "it has new results and does not ask to have them calculated again")
+	}
+	if c.stopped != nil {
+		return c.stopped
 	}
 	if len(c.out) > 0 {
 		return c.out

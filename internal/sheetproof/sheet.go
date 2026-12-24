@@ -104,9 +104,6 @@ func withoutChild(list []*node, name string) []*node {
 	return out
 }
 
-// maxTouched bounds the cells one change writes or formats.
-const maxTouched = 200_000
-
 func (c *comparer) cells(where string, x, y *sheet, want Sheet) {
 	written := make(map[ref]any, len(want.Cells))
 	seen := make(map[ref]bool, len(x.cells)+len(y.cells)+len(want.Cells))
@@ -127,24 +124,22 @@ func (c *comparer) cells(where string, x, y *sheet, want Sheet) {
 		written[ref{w.Col, w.Row}] = w.Value
 		visit(ref{w.Col, w.Row})
 	}
-	touched := len(want.Cells)
 	for _, f := range want.Formats {
-		if touched += (f.Col2 - f.Col1 + 1) * (f.Row2 - f.Row1 + 1); touched > maxTouched {
-			c.add(where, "the change is too large to compare")
-			return
-		}
 		for row := f.Row1; row <= f.Row2; row++ {
 			for col := f.Col1; col <= f.Col2; col++ {
 				visit(ref{col, row})
 			}
 		}
 	}
+	if !c.spend(len(refs) * (1 + len(want.Formats))) {
+		return
+	}
 	c.guards(where, x, written)
 	sort.Slice(refs, func(i, j int) bool {
 		return refs[i].row < refs[j].row || refs[i].row == refs[j].row && refs[i].col < refs[j].col
 	})
 	for _, r := range refs {
-		if len(c.out) >= maxDifferences {
+		if len(c.out) >= maxDifferences || !c.spend(1) {
 			return
 		}
 		old, now := x.cells[r], y.cells[r]
@@ -216,6 +211,9 @@ func (c *comparer) guards(where string, x *sheet, written map[ref]any) {
 		c.add(where, "its tables can't be read")
 		return
 	}
+	if !c.spend(len(written) * len(areas)) {
+		return
+	}
 	for r := range written {
 		if inAreas(areas, r) {
 			c.add(where+", cell "+r.String(), "it belongs to a table's heading, its total row or a pivot table")
@@ -227,6 +225,9 @@ func (c *comparer) guards(where string, x *sheet, written map[ref]any) {
 		if cells != nil {
 			_, hit = written[g.first]
 		} else {
+			if !c.spend(len(written)) {
+				return
+			}
 			for r := range written {
 				hit = hit || g.area.holds(r)
 			}
@@ -264,7 +265,7 @@ func (c *comparer) lines(where string, x, y *sheet, want Sheet) {
 		touchedRows[w.Row], touchedCols[w.Col] = true, true
 	}
 	for _, f := range want.Formats {
-		for r := f.Row1; r <= f.Row2 && f.Row2-f.Row1 < maxTouched; r++ {
+		for r := f.Row1; r <= f.Row2; r++ {
 			touchedRows[r] = true
 		}
 		for n := f.Col1; n <= f.Col2; n++ {
@@ -355,6 +356,9 @@ func (c *comparer) merges(where string, xs *sheet, x []*node, ys *sheet, y []*no
 	_, tables, _, ok := c.a.guarded(xs)
 	if !ok {
 		c.add(where, "its tables can't be read")
+	}
+	if !c.spend((len(want.Merge)+len(want.Cells))*(len(old)+len(want.Merge)) + len(want.Merge)*(len(ys.cells)+len(tables))) {
+		return
 	}
 	for _, a := range want.Merge {
 		for b := range old {

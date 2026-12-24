@@ -158,14 +158,14 @@ func TestOnlyTheChangeAskedForPasses(t *testing.T) {
 				book = simpleBook
 			}
 			base := pack(t, book(t))
-			if err := Compare(base, pack(t, edit(t, book(t), c.does...)), c.change); err != nil {
+			if err := Compare(t.Context(), base, pack(t, edit(t, book(t), c.does...)), c.change); err != nil {
 				t.Errorf("the change asked for: %v", err)
 			}
-			if c.change.Sheets != nil && Compare(base, pack(t, edit(t, book(t), c.does...)), Change{}) == nil {
+			if c.change.Sheets != nil && Compare(t.Context(), base, pack(t, edit(t, book(t), c.does...)), Change{}) == nil {
 				t.Error("the change passed without being asked for")
 			}
 			for name, more := range c.beside {
-				if Compare(base, pack(t, edit(t, edit(t, book(t), c.does...), more...)), c.change) == nil {
+				if Compare(t.Context(), base, pack(t, edit(t, edit(t, book(t), c.does...), more...)), c.change) == nil {
 					t.Errorf("%s changed too, and nobody noticed", name)
 				}
 			}
@@ -179,20 +179,20 @@ func TestDeletingASheet(t *testing.T) {
 		"xl/charts/chart1.xml", "", "", "xl/media/image1.png", "", "", wr, `<Relationship Id="rId2" Type="` + ro + `worksheet" Target="worksheets/sheet2.xml"/>`, ``, wb, `<sheet name="Přehled" sheetId="2" r:id="rId2"/>`, ``}
 	change := Change{Sheets: []Sheet{{Name: "Data", From: "Data"}}}
 	base := pack(t, simpleBook(t))
-	if Compare(base, pack(t, edit(t, simpleBook(t), drop...)), change) == nil {
+	if Compare(t.Context(), base, pack(t, edit(t, simpleBook(t), drop...)), change) == nil {
 		t.Error("a sheet with a table was deleted, though formulas may name the table")
 	}
 	table := []string{s2, `<tableParts count="1"><tablePart r:id="rId2"/></tableParts>`, ``, "xl/worksheets/_rels/sheet2.xml.rels", `<Relationship Id="rId2" Type="` + ro + `table" Target="../tables/table1.xml"/>`, ``, "xl/tables/table1.xml", "", ""}
 	bare := func() map[string]string { return edit(t, simpleBook(t), table...) }
 	drop = append(drop[:6:6], drop[9:]...)
 	base = pack(t, bare())
-	if err := Compare(base, pack(t, edit(t, bare(), drop...)), change); err != nil {
+	if err := Compare(t.Context(), base, pack(t, edit(t, bare(), drop...)), change); err != nil {
 		t.Error(err)
 	}
 	// The same, but a formula on the sheet that stays read the deleted one.
 	reads := []string{s1, `<f>SUM(B2:B4)</f>`, `<f>SUM(Přehled!B2:B4)</f>`}
 	base = pack(t, edit(t, bare(), reads...))
-	if Compare(base, pack(t, edit(t, edit(t, bare(), reads...), drop...)), change) == nil {
+	if Compare(t.Context(), base, pack(t, edit(t, edit(t, bare(), reads...), drop...)), change) == nil {
 		t.Error("a formula that read the deleted sheet passed")
 	}
 }
@@ -201,7 +201,7 @@ func TestRenamingRefusesIndirect(t *testing.T) {
 	uses := []string{s2, `<f>IF(1,"Data!B5","")</f>`, `<f>INDIRECT("Data!B5")</f>`}
 	base := pack(t, edit(t, simpleBook(t), uses...))
 	change := Change{Sheets: []Sheet{{Name: "Data", From: "Data"}, {Name: "Souhrn", From: "Přehled"}}}
-	if Compare(base, pack(t, edit(t, edit(t, simpleBook(t), uses...), wb, `name="Přehled"`, `name="Souhrn"`)), change) == nil {
+	if Compare(t.Context(), base, pack(t, edit(t, edit(t, simpleBook(t), uses...), wb, `name="Přehled"`, `name="Souhrn"`)), change) == nil {
 		t.Error("a sheet was renamed under INDIRECT")
 	}
 }

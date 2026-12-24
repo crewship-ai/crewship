@@ -1,6 +1,7 @@
 package sheetproof
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"sort"
@@ -82,6 +83,7 @@ type book struct {
 	sheets   []*sheet
 	names    []definedName
 	reserved map[*part]bool // the parts compared as something other than a tree
+	copied   int            // see maxCopied
 }
 
 type definedName struct {
@@ -189,8 +191,8 @@ func attrsOnly(n *node, keep ...string) string {
 	return b.String()
 }
 
-func readBook(file []byte) (*book, error) {
-	p, err := open(file)
+func readBook(ctx context.Context, file []byte) (*book, error) {
+	p, err := open(ctx, file)
 	if err != nil {
 		return nil, err
 	}
@@ -221,7 +223,7 @@ func bookOf(p *pkg) (*book, error) {
 		if p.doc == nil || p == b.styles {
 			continue
 		}
-		if err := nameFonts(p.doc, fonts); err != nil {
+		if err := b.nameFonts(p.doc, fonts); err != nil {
 			return nil, fmt.Errorf("%s: %w", p.name, err)
 		}
 	}
@@ -313,15 +315,16 @@ func richText(n *node) (string, error) {
 	if len(n.attrs) > 0 {
 		return "", errors.New("string item")
 	}
-	out := "text"
+	var out strings.Builder
+	out.WriteString("text")
 	for _, k := range n.kids {
 		s, err := plain(k)
 		if err != nil {
 			return "", err
 		}
-		out += s
+		out.WriteString(s)
 	}
-	return out, nil
+	return out.String(), nil
 }
 
 // visible is the text of a string item without its formatting and phonetics.
@@ -329,17 +332,17 @@ func visible(n *node) string {
 	if n.is("t") {
 		return n.text
 	}
-	out := ""
+	var out strings.Builder
 	for _, k := range n.kids {
 		if !k.is("rPh") {
-			out += visible(k)
+			out.WriteString(visible(k))
 		}
 	}
-	return out
+	return out.String()
 }
 
 // nameFonts puts the font itself where phonetics name one by its number.
-func nameFonts(n *node, fonts []*node) error {
+func (b *book) nameFonts(n *node, fonts []*node) error {
 	if n.is("phoneticPr") {
 		for i := range n.attrs {
 			if n.attrs[i].space != "" || n.attrs[i].name != "fontId" {
@@ -352,10 +355,13 @@ func nameFonts(n *node, fonts []*node) error {
 			if n.attrs[i].value, err = plain(fonts[id]); err != nil {
 				return err
 			}
+			if b.copied += len(n.attrs[i].value); b.copied > maxCopied {
+				return ErrTooLarge
+			}
 		}
 	}
 	for _, k := range n.kids {
-		if err := nameFonts(k, fonts); err != nil {
+		if err := b.nameFonts(k, fonts); err != nil {
 			return err
 		}
 	}
@@ -394,7 +400,7 @@ func (b *book) readStyles() error {
 	if err != nil {
 		return err
 	}
-	codes, extended := map[string]string{}, map[string]bool{}
+	codes, numbers, extended := map[string]string{}, map[string]string{}, map[string]bool{}
 	for _, k := range doc.child("numFmts").list() {
 		id := k.get("numFmtId")
 		if _, twice := codes[id]; twice || !k.is("numFmt") {
@@ -411,6 +417,7 @@ func (b *book) readStyles() error {
 		if err != nil {
 			return err
 		}
+		numbers[id] = k.get("formatCode")
 		codes[id], extended[id] = "code:"+text, len(rest.attrs) != 1 || len(rest.kids) > 0
 	}
 	read := func(xf *node, base string) (format, error) {
@@ -471,6 +478,12 @@ func (b *book) readStyles() error {
 				f[facetStyle] += s
 			}
 		}
+		for _, s := range f {
+			b.copied += len(s)
+		}
+		if b.copied > maxCopied {
+			return f, ErrTooLarge
+		}
 		return f, nil
 	}
 	var bases []string
@@ -489,6 +502,9 @@ func (b *book) readStyles() error {
 		}
 		s := attrsWithout(k, "xfId") + "\x1e" + bases[i]
 		b.named = append(b.named, s)
+		if b.copied += len(s) + len(styleOf[i]); b.copied > maxCopied {
+			return ErrTooLarge
+		}
 		styleOf[i] += s
 	}
 	for _, k := range doc.child("cellXfs").list() {
@@ -502,6 +518,9 @@ func (b *book) readStyles() error {
 		if len(bases) > 0 {
 			if i < 0 || i >= len(bases) {
 				return errors.New("cell formats")
+			}
+			if b.copied += len(bases[i]) + len(styleOf[i]); b.copied > maxCopied {
+				return ErrTooLarge
 			}
 			base = bases[i] + "\x1d" + styleOf[i]
 		}
@@ -523,10 +542,8 @@ func (b *book) readStyles() error {
 				return doc.child(list).kids[i]
 			}
 			l := look{number: "built in " + id, extended: extended[id], font: at("fonts", "fontId"), fill: at("fills", "fillId"), border: at("borders", "borderId"), align: k.child("alignment")}
-			for _, code := range doc.child("numFmts").list() {
-				if code.get("numFmtId") == id {
-					l.number = code.get("formatCode")
-				}
+			if code, ok := numbers[id]; ok {
+				l.number = code
 			}
 			b.looks = append(b.looks, l)
 			b.off = append(b.off, [facets]bool{facetNumber: !applied(k, "applyNumberFormat"), facetFont: !applied(k, "applyFont"), facetFill: !applied(k, "applyFill"),

@@ -40,10 +40,10 @@ func TestLossesInsideTheChange(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			book := func() map[string]string { return edit(t, full(), c.before...) }
 			base := pack(t, book())
-			if err := Compare(base, base, Change{}); err != nil {
+			if err := Compare(t.Context(), base, base, Change{}); err != nil {
 				t.Fatal(err)
 			}
-			if Compare(base, pack(t, edit(t, book(), c.loses...)), c.change) == nil {
+			if Compare(t.Context(), base, pack(t, edit(t, book(), c.loses...)), c.change) == nil {
 				t.Error("nobody noticed")
 			}
 		})
@@ -51,7 +51,7 @@ func TestLossesInsideTheChange(t *testing.T) {
 	// Writing a table's heading would leave the table's own copy behind.
 	base := pack(t, full())
 	heading := Change{Sheets: []Sheet{{Name: "Data", From: "Data"}, {Name: "Přehled", From: "Přehled", Cells: []Cell{{2, 1, 5.0}}}}}
-	if Compare(base, pack(t, edit(t, full(), s2, `<c r="B1" t="str"><f>IF(1,"Data!B5","")</f><v>Data!B5</v></c>`, `<c r="B1"><v>5</v></c>`)), heading) == nil {
+	if Compare(t.Context(), base, pack(t, edit(t, full(), s2, `<c r="B1" t="str"><f>IF(1,"Data!B5","")</f><v>Data!B5</v></c>`, `<c r="B1"><v>5</v></c>`)), heading) == nil {
 		t.Error("a table's heading was written")
 	}
 }
@@ -70,7 +70,7 @@ func TestSheetsStayWhereReferencesAreNotUnderstood(t *testing.T) {
 	rename := []string{wb, `name="Přehled"`, `name="Souhrn"`}
 	renamed := Change{Sheets: names("Data", "Přehled>Souhrn")}
 	base := pack(t, simpleBook(t))
-	if err := Compare(base, pack(t, edit(t, simpleBook(t), rename...)), renamed); err != nil {
+	if err := Compare(t.Context(), base, pack(t, edit(t, simpleBook(t), rename...)), renamed); err != nil {
 		t.Fatalf("a simple workbook: %v", err)
 	}
 	for name, with := range map[string][]string{
@@ -83,10 +83,10 @@ func TestSheetsStayWhereReferencesAreNotUnderstood(t *testing.T) {
 		"titles of parts":  {"docProps/app.xml", "", `<Properties><TitlesOfParts>Přehled</TitlesOfParts></Properties>`, "_rels/.rels", `</Relationships>`, `<Relationship Id="rId8" Type="` + ro + `extended-properties" Target="docProps/app.xml"/></Relationships>`},
 	} {
 		base := pack(t, edit(t, simpleBook(t), with...))
-		if err := Compare(base, base, Change{}); err != nil {
+		if err := Compare(t.Context(), base, base, Change{}); err != nil {
 			t.Errorf("%s: %v", name, err)
 		}
-		if Compare(base, pack(t, edit(t, edit(t, simpleBook(t), with...), rename...)), renamed) == nil {
+		if Compare(t.Context(), base, pack(t, edit(t, edit(t, simpleBook(t), with...), rename...)), renamed) == nil {
 			t.Errorf("%s: a sheet was renamed", name)
 		}
 	}
@@ -110,7 +110,7 @@ func TestSheetsStayWhereReferencesAreNotUnderstood(t *testing.T) {
 				local = string(rune('0' + i))
 			}
 		}
-		return Compare(base, pack(t, edit(t, book(), wb, list("Data", "Přehled", "Nový"), list(order...), wb, `localSheetId="0"`, `localSheetId="`+local+`"`)), Change{Sheets: names(order...)})
+		return Compare(t.Context(), base, pack(t, edit(t, book(), wb, list("Data", "Přehled", "Nový"), list(order...), wb, `localSheetId="0"`, `localSheetId="`+local+`"`)), Change{Sheets: names(order...)})
 	}
 	if err := move("Nový", "Přehled", "Data"); err != nil {
 		t.Errorf("the same sheets between the two: %v", err)

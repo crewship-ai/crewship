@@ -251,12 +251,12 @@ func TestNotationPassesAndTheLossBesideItDoesNot(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			base := pack(t, full())
 			if c.same != nil {
-				if err := Compare(base, pack(t, edit(t, full(), c.same...)), Change{}); err != nil {
+				if err := Compare(t.Context(), base, pack(t, edit(t, full(), c.same...)), Change{}); err != nil {
 					t.Errorf("the same workbook written another way: %v", err)
 				}
 			}
 			for name, change := range map[string]Change{"no change": {}, "another sheet's change": {Sheets: []Sheet{{Name: "Data", From: "Data"}, {Name: "Přehled", From: "Přehled", Cells: []Cell{{30, 30, nil}}}}}} {
-				if Compare(base, pack(t, edit(t, full(), c.loses...)), change) == nil {
+				if Compare(t.Context(), base, pack(t, edit(t, full(), c.loses...)), change) == nil {
 					t.Errorf("%s: the loss was not found", name)
 				}
 			}
@@ -266,7 +266,7 @@ func TestNotationPassesAndTheLossBesideItDoesNot(t *testing.T) {
 
 func TestUnreadableWorkbooksAreRefused(t *testing.T) {
 	base := pack(t, full())
-	if err := Compare(base, base, Change{}); err != nil {
+	if err := Compare(t.Context(), base, base, Change{}); err != nil {
 		t.Fatal(err)
 	}
 	for name, edits := range map[string][]string{
@@ -284,17 +284,17 @@ func TestUnreadableWorkbooksAreRefused(t *testing.T) {
 		"an unknown sheet option": {wb, `sheetId="2"`, `sheetId="2" extra="1"`},
 		"not utf-8":               {st, `encoding="UTF-8"`, `encoding="windows-1250"`},
 	} {
-		if Compare(base, pack(t, edit(t, full(), edits...)), Change{}) == nil {
+		if Compare(t.Context(), base, pack(t, edit(t, full(), edits...)), Change{}) == nil {
 			t.Errorf("%s was accepted", name)
 		}
 	}
 	twice := bytes.ReplaceAll(pack(t, map[string]string{ct: "x", "xl/aa": "1", "xl/ab": "2"}), []byte("xl/ab"), []byte("xl/AA"))
-	if _, err := open(twice); err == nil || !strings.Contains(err.Error(), "twice") {
+	if _, err := open(t.Context(), twice); err == nil || !strings.Contains(err.Error(), "twice") {
 		t.Errorf("a part given twice: %v", err)
 	}
 	big := full()
 	big["xl/media/image1.png"] = strings.Repeat("a", maxBytes)
-	if err := Compare(base, pack(t, big), Change{}); err == nil || !strings.Contains(err.Error(), ErrTooLarge.Error()) {
+	if err := Compare(t.Context(), base, pack(t, big), Change{}); err == nil || !strings.Contains(err.Error(), ErrTooLarge.Error()) {
 		t.Errorf("large: %v", err)
 	}
 }
