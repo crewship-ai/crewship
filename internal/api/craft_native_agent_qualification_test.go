@@ -43,8 +43,8 @@ type nativeCLIHTTPQualificationRunner struct {
 }
 
 func (r *nativeCLIHTTPQualificationRunner) RunAgent(ctx context.Context, req orchestrator.AgentRunRequest, handler orchestrator.EventHandler) error {
-	if handler != nil {
-		return fmt.Errorf("private runtime installed content handler")
+	if handler == nil {
+		return fmt.Errorf("the runtime does not collect the agent's answer")
 	}
 	if err := req.ExecGate(ctx); err != nil {
 		return err
@@ -110,6 +110,7 @@ func (r *nativeCLIHTTPQualificationRunner) RunAgent(ctx context.Context, req orc
 	if err != nil || code != 200 {
 		return fmt.Errorf("agent release: status%d %v", code, err)
 	}
+	handler(orchestrator.AgentEvent{Type: "text", Content: nativeAgentRuntimeReply})
 	return nil
 }
 func (*nativeCLIHTTPQualificationRunner) StopRun(context.Context, string) (bool, error) {
@@ -335,6 +336,7 @@ func qualifyNativeAgentHTTP(t *testing.T, p CraftNativeDocumentProfile, initial 
 			State   string                      `json:"state"`
 			Events  []craftNativeAgentToolEvent `json:"events"`
 			Receipt *mooring.NativeSaveReceipt  `json:"last_committed_receipt"`
+			Reply   string                      `json:"reply"`
 		}
 		if json.Unmarshal(call("GET", "tasks/"+accepted.WorkID, "", nil, 200), &status) != nil {
 			t.Fatal("task status absent")
@@ -350,6 +352,9 @@ func qualifyNativeAgentHTTP(t *testing.T, p CraftNativeDocumentProfile, initial 
 			call("POST", "lease/release", session.Token, map[string]string{"generation": humanLease.Generation}, 200)
 			runner.busy = false
 		} else {
+			if status.Reply != nativeAgentRuntimeReply {
+				t.Fatalf("the person did not get the agent's answer: %q", status.Reply)
+			}
 			receipt := runner.receipt
 			if status.Receipt == nil || *status.Receipt != receipt || receipt.Version != "3" || receipt.BaseVersion != "2" || receipt.Phase != "committed" || receipt.Durability != "node" || receipt.IssuedBy != "crewship" || receipt.SessionID != "native-agent:"+runner.run || receipt.EnginePin != enginePin || receipt.WorkspaceID != f.rig.wsID || receipt.PageID != "native-agent-page" || receipt.ApplicationID != p.Application {
 				t.Fatal("exact actual Node receipt absent", receipt, status)
