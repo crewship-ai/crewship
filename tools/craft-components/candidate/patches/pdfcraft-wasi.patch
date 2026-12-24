@@ -787,7 +787,7 @@ index a09c983..067761f 100644
              let Some(i) = self.tab_with_key(key) else { continue };
              if !self.asks_before_closing(i) {
 diff --git a/crates/engine/src/session/editing.rs b/crates/engine/src/session/editing.rs
-index 01d7754e..deede540 100644
+index 01d7754..a406bdd 100644
 --- a/crates/engine/src/session/editing.rs
 +++ b/crates/engine/src/session/editing.rs
 @@ -36,11 +36,75 @@ fn prepare_ocr_text_edit(editor: &mut crate::history::Editor, info: &pdfcraft_re
@@ -880,7 +880,7 @@ index 01d7754e..deede540 100644
          let mut next = editor.cos.clone();
          if !js_off && uses_scripts(&edit) {
              let mut runner = js::JsRunner::new(&next, &name, highlight);
-@@ -332,9 +399,10 @@ impl Session {
+@@ -332,10 +399,18 @@ impl Session {
          // Signed documents are only ever saved incrementally: an edit that needs a full rewrite
          // (applying redactions, changing security, sanitizing) would invalidate the signatures.
          // So does any edit to a file rebuilt from object headers: it has no chain to append to.
@@ -890,10 +890,29 @@ index 01d7754e..deede540 100644
 +        // Deleted pages (#3407) and replaced or deleted text, comments and values remain in
 +        // earlier incremental revisions, so rewrite unsigned files in full. Signed files must
 +        // retain their signed bytes, so `removes_saved` refused such an edit above.
++        let mut dropped_params = false;
 +        if !signed && !keeps_content(&edit) {
              next.require_full_save();
++            // Nor may an added item's own record of its text keep what the edit replaced, or what
++            // an edit by an earlier version of PdfCraft did.
++            dropped_params = guard(|| pdfcraft_edit::drop_stale_params(&mut next))
++                .unwrap_or_else(|m| Err(pdfcraft_edit::EditError::Invalid(m)))
++                .map_err(EditError::Edit)
++                .inspect_err(|_| discard_edit_callbacks(&cx))?;
          }
          let rewrites = |c: &pdfcraft_cos::Document| c.full_save_required() || c.encryption_changed();
+         if signed && ((rewrites(&next) && !rewrites(&editor.cos)) || (next.is_modified() && next.revisions().is_empty())) {
+@@ -375,6 +450,10 @@ impl Session {
+             }
+             return Err(e);
+         }
++        if dropped_params {
++            // The refresh keeps the list of added items after an edit of other content.
++            doc.marker_scan = OnceLock::new();
++        }
+         doc.dirty = true;
+         if let Ok(mut runtime) = doc.js_runtime.lock() {
+             runtime.sync_field_ids(doc.form.iter().map(|f| crate::js::field_object_id(f.obj)));
 diff --git a/crates/engine/src/session/save.rs b/crates/engine/src/session/save.rs
 index a8770bc0..85c44f51 100644
 --- a/crates/engine/src/session/save.rs
@@ -912,7 +931,7 @@ index a8770bc0..85c44f51 100644
          guard(|| {
              if on_saved || rewrite {
 diff --git a/crates/engine/src/tests.rs b/crates/engine/src/tests.rs
-index 20e882d9..eb3d080e 100644
+index 20e882d..623aee4 100644
 --- a/crates/engine/src/tests.rs
 +++ b/crates/engine/src/tests.rs
 @@ -884,14 +884,14 @@ fn failed_edit_changes_nothing() {
@@ -1062,7 +1081,7 @@ index 20e882d9..eb3d080e 100644
  }
  
  #[test]
-@@ -14488,6 +14509,22 @@ fn saving_after_a_batch_that_deletes_pages_rewrites_the_file() {
+@@ -14488,6 +14509,40 @@ fn saving_after_a_batch_that_deletes_pages_rewrites_the_file() {
      assert!(!contains(&saved, b"Page 3"), "a deleted page's text is not left in an earlier revision");
  }
  
@@ -1080,6 +1099,24 @@ index 20e882d9..eb3d080e 100644
 +    let saved = s.save_bytes(id).unwrap();
 +    assert_eq!(pdfcraft_cos::Document::open(saved.clone()).unwrap().revisions().len(), 1);
 +    assert!(!contains(&saved, b"Alfa title"));
++}
++
++#[test]
++fn changing_added_text_as_page_text_leaves_no_record_of_it() {
++    let (mut s, id) = session_with(1);
++    let text = |text: &str, top: f64| AddedText { rect: [20.0, top - 30.0, 180.0, top], text: text.into(), size: 12.0, ..AddedText::default() };
++    s.apply(id, Edit::AddText { page: 0, text: text("Alfa item", 280.0) }).unwrap();
++    s.apply(id, Edit::AddText { page: 0, text: text("Other item", 200.0) }).unwrap();
++    assert_eq!(s.get(id).unwrap().added().len(), 2);
++    let block = s.get(id).unwrap().text_blocks(0).iter().position(|b| b.text.contains("Alfa item")).unwrap();
++    s.apply(id, Edit::EditTextBlock { page: 0, block, text: "Beta item".into(), style: pdfcraft_edit::BlockStyle::default() }).unwrap();
++    assert!(page_texts(&s, id)[0].contains("Beta item"));
++    assert_eq!(s.get(id).unwrap().added().len(), 1, "the untouched item stays editable");
++    let saved = s.save_bytes(id).unwrap();
++    assert!(!contains(&saved, b"Alfa item"));
++    assert!(contains(&saved, b"Other item"));
++    s.undo(id).unwrap();
++    assert_eq!(s.get(id).unwrap().added().len(), 2);
 +}
 +
  #[test]
@@ -1304,3 +1341,474 @@ index 3c348b02..d5881102 100644
      app.prompts.apply_redactions = Some(crate::dialogs::host::open(app, prompt));
  }
  
+diff --git a/crates/edit/src/added.rs b/crates/edit/src/added.rs
+index 98b428e..1d1de93 100644
+--- a/crates/edit/src/added.rs
++++ b/crates/edit/src/added.rs
+@@ -31,7 +31,7 @@ pub(crate) use layout::shaped_width;
+ pub use layout::{PASTE_STEP, first_undrawable, lines, paste_place, paste_rect, text_rect, text_width};
+ #[cfg(test)]
+ use pdfcraft_fonts::ShapedCluster;
+-pub use store::{add_content, delete_content, isolate_content, list_added, scan_markers, update_content};
++pub use store::{add_content, delete_content, drop_stale_params, isolate_content, list_added, scan_markers, update_content};
+ pub use types::{Added, AddedImage, AddedText, Align, CHAR_SPACING_LIMIT, Family, Ink, MarkerScan};
+ 
+ #[derive(Clone, Debug, PartialEq)]
+diff --git a/crates/edit/src/added/store.rs b/crates/edit/src/added/store.rs
+index 5fc96db..adc1906 100644
+--- a/crates/edit/src/added/store.rs
++++ b/crates/edit/src/added/store.rs
+@@ -336,15 +336,95 @@ pub fn isolate_content(doc: &mut Document, page: usize, index: usize) -> Result<
+     Ok(())
+ }
+ 
+-/// The Type 3 fonts an Arabic item's stream shows text with. Each item has its own (`draw_shaped`
+-/// names them so), so they go when the item is replaced or deleted.
+-fn own_fonts(doc: &Document, obj: ObjRef) -> Vec<Vec<u8>> {
+-    let Object::Stream(s) = &*doc.get(obj) else { return Vec::new() };
++/// The decoded stream of an added item.
++fn item_data(doc: &Document, obj: ObjRef) -> Option<Vec<u8>> {
++    let object = doc.get(obj);
++    let Object::Stream(s) = &*object else { return None };
+     // The stream is one this writer put there, so its decode is bounded by the stream itself: the
+     // page limit alone would refuse an item larger than a page's content, and its fonts would stay
+     // on the page's /Font, which `write` and `delete_content` are supposed to take them off.
+     let limit = pdfcraft_cos::MAX_PAGE_DECODED.max(s.raw.len().saturating_mul(16));
+-    let Ok(data) = s.decoded_within(limit) else { return Vec::new() };
++    s.decoded_within(limit).ok()
++}
++
++/// Takes `/PCAdded` off every added item whose stream no longer draws what it says, and returns
++/// whether there was one. An edit of the page's own text or objects rewrites an item's stream but
++/// keeps its dictionary, which would hold the replaced text (or image) in the saved file. The item
++/// stays as plain page content.
++pub fn drop_stale_params(doc: &mut Document) -> Result<bool, EditError> {
++    let mut stale = std::collections::BTreeSet::new();
++    for page in page_list(doc) {
++        let mut items: Vec<ObjRef> = Vec::new();
++        for_each_content_entry(doc, &page, |entry| {
++            if let Object::Ref(r) = entry
++                && doc.get(*r).as_dict().is_some_and(|d| d.get(b"PCAdded").is_some())
++            {
++                items.push(*r);
++            }
++        });
++        for r in items {
++            if !still_drawn(doc, &page, r) {
++                stale.insert(r);
++            }
++        }
++    }
++    for r in &stale {
++        doc.update_dict(*r, |d| {
++            d.remove(b"PCAdded");
++            d.remove(b"PCMark");
++        })?;
++    }
++    Ok(!stale.is_empty())
++}
++
++/// Whether the item's stream shows the text, or draws the image, its `/PCAdded` describes. False
++/// when that can't be told: the text may then be an earlier one.
++fn still_drawn(doc: &Document, page: &pdfcraft_model::Page, r: ObjRef) -> bool {
++    let object = doc.get(r);
++    let Some(params) = object.as_dict().and_then(|d| d.get(b"PCAdded")) else { return true };
++    let Some(content) = with_resolved(doc, params, |p| p.as_dict().and_then(|d| parse(doc, d))) else { return false };
++    let Some(data) = item_data(doc, r) else { return false };
++    let ops = pdfcraft_content::parse(&data).ops;
++    match &content {
++        Content::Image(image) => {
++            let images = page_resource(doc, page, b"XObject");
++            ops.iter().any(|op| op.is("Do") && op.name(0).and_then(|name| images.get(name)).and_then(Object::as_ref) == Some(image.image))
++        }
++        Content::Text(_) => {
++            // Drawn again on a copy, as `write` did: the same text gives the same codes.
++            let mut copy = doc.clone();
++            let fonts = page_resource(doc, page, b"Font");
++            draw(&mut copy, &content, [1.0, 0.0, 0.0, 1.0, 0.0, 0.0], &fonts, true)
++                .is_ok_and(|drawn| shown_codes(&ops) == shown_codes(&pdfcraft_content::parse(&drawn.stream).ops))
++        }
++    }
++}
++
++/// One category (`/Font`, `/XObject`) of the page's resources.
++fn page_resource(doc: &Document, page: &pdfcraft_model::Page, category: &[u8]) -> Dict {
++    let resources = page.dict.get(b"Resources").map(|r| doc.resolve(r)).and_then(|r| r.as_dict().cloned()).unwrap_or_default();
++    resources.get(category).map(|r| doc.resolve(r)).and_then(|r| r.as_dict().cloned()).unwrap_or_default()
++}
++
++/// The character codes the operators show, in order. Without spaces: a line break takes the place
++/// of one, and moving an item may round its width to another line break.
++fn shown_codes(ops: &[pdfcraft_content::Op]) -> Vec<u8> {
++    let mut codes = Vec::new();
++    for op in ops.iter().filter(|op| op.is("Tj") || op.is("TJ") || op.is("'") || op.is("\"")) {
++        for operand in &op.operands {
++            let parts = operand.as_array().map_or(std::slice::from_ref(operand), Vec::as_slice);
++            for text in parts.iter().filter_map(Object::as_string) {
++                codes.extend(text.bytes.iter().copied().filter(|b| *b != b' '));
++            }
++        }
++    }
++    codes
++}
++
++/// The Type 3 fonts an Arabic item's stream shows text with. Each item has its own (`draw_shaped`
++/// names them so), so they go when the item is replaced or deleted.
++fn own_fonts(doc: &Document, obj: ObjRef) -> Vec<Vec<u8>> {
++    let Some(data) = item_data(doc, obj) else { return Vec::new() };
+     // Each name once: a stream that repeats a name is not copied out once per use.
+     let names: std::collections::BTreeSet<&[u8]> =
+         data.split(u8::is_ascii_whitespace).filter_map(|w| w.strip_prefix(b"/")).filter(|w| w.starts_with(b"PCAr")).collect();
+diff --git a/crates/edit/src/lib.rs b/crates/edit/src/lib.rs
+index 886bfc3..b5f59a1 100644
+--- a/crates/edit/src/lib.rs
++++ b/crates/edit/src/lib.rs
+@@ -75,8 +75,8 @@ pub use convert_colours::{ColourTarget, ConvertColours, Converted as ColoursConv
+ pub use hairlines::{Fixed as HairlinesFixed, Hairlines, fix_hairlines};
+ pub mod added;
+ pub use added::{
+-    Added, AddedImage, AddedText, Align, Content, Family, Ink, MarkerScan, add_content, delete_content, first_undrawable, isolate_content,
+-    list_added, scan_markers, update_content,
++    Added, AddedImage, AddedText, Align, Content, Family, Ink, MarkerScan, add_content, delete_content, drop_stale_params, first_undrawable,
++    isolate_content, list_added, scan_markers, update_content,
+ };
+ 
+ mod apply;
+diff --git a/crates/automation/src/tools.rs b/crates/automation/src/tools.rs
+index b9da1db..1a609f1 100644
+--- a/crates/automation/src/tools.rs
++++ b/crates/automation/src/tools.rs
+@@ -130,10 +130,48 @@ impl T {
+     }
+ }
+ 
++fn save_out() -> Value {
++    json!({ "type": "string", "description": "File to write. Omit to open the result as a new unsaved document instead." })
++}
++
++fn open_result() -> Value {
++    json!({ "type": "boolean", "description": "Also open the result as a new document (default: only when out is omitted)." })
++}
++
+ /// Every tool, in a stable order.
++///
++/// The table is built in parts, each its own function: as one function it is by far the largest
++/// of the WASI module, and a WebAssembly compiler's memory grows faster than a function's size.
+ pub fn tools() -> Vec<ToolDef> {
+-    let save_out = json!({ "type": "string", "description": "File to write. Omit to open the result as a new unsaved document instead." });
+-    let open = json!({ "type": "boolean", "description": "Also open the result as a new document (default: only when out is omitted)." });
++    [
++        tools_01(),
++        tools_02(),
++        tools_03(),
++        tools_04(),
++        tools_05(),
++        tools_06(),
++        tools_07(),
++        tools_08(),
++        tools_09(),
++        tools_10(),
++        tools_11(),
++        tools_12(),
++        tools_13(),
++        tools_14(),
++        tools_15(),
++        tools_16(),
++        tools_17(),
++        tools_18(),
++        tools_19(),
++        tools_20(),
++    ]
++    .into_iter()
++    .flatten()
++    .collect()
++}
++
++#[inline(never)]
++fn tools_01() -> Vec<ToolDef> {
+     vec![
+         t("doc_bates_multi", "Add Bates numbering across files", "Apply one consecutive Bates sequence to an ordered list of PDFs. Each file entry has input and output paths and an optional open or permissions password. The operation first validates every input/output and computes inclusive numeric intervals; dry_run returns that allocation without writing. Existing output files are never replaced. On application, files that cannot be edited or saved are reported individually and later files continue.")
+             .destructive()
+@@ -219,6 +257,12 @@ pub fn tools() -> Vec<ToolDef> {
+         .with(schema(json!({ "doc": doc(), "name": { "type": "string", "description": "The new file name, with or without the extension." } }), &["doc", "name"])),
+         t("doc_set_info", "Set document metadata", "Set a document information entry such as Title, Author, Subject or Keywords, or a custom property under any other name (no spaces, delimiters, / or #; at most 127 bytes; doc_info lists them under custom); an empty value removes it. When the file has XMP metadata, the matching XMP property (dc:title, dc:creator, dc:description, pdf:Keywords, xmp:CreatorTool, pdf:Producer) is changed too, so viewers that read XMP first show the new value, and a custom property is kept there as pdfx:<name> when its name can be an XML name (in a PDF/A file only one already there is changed). Undoable.")
+             .with(schema(json!({ "doc": doc(), "key": { "type": "string" }, "value": { "type": "string" } }), &["doc", "key", "value"])),
++    ]
++}
++
++#[inline(never)]
++fn tools_02() -> Vec<ToolDef> {
++    vec![
+         t("page_render", "Render a page", "Render one page to a PNG image (default 96 dpi, at most 600). When the picture is incomplete or approximate (content cut at the page's safety budget, a picture left out because its JBIG2 mask is past a decoder limit, a colour painted in a fallback colour), a JSON part follows the image: { page, warnings: [sentence, ...] }.")
+             .ro()
+             .with(schema(json!({ "doc": doc(), "page": { "type": "integer", "minimum": 1 }, "dpi": { "type": "number", "minimum": 1, "maximum": 600 },
+@@ -276,6 +320,12 @@ pub fn tools() -> Vec<ToolDef> {
+                 }),
+                 &["doc"],
+             )),
++    ]
++}
++
++#[inline(never)]
++fn tools_03() -> Vec<ToolDef> {
++    vec![
+         t("text_find", "Find text", "Find a phrase (case-insensitive, whitespace-normalised) and return matches in page order with page and line rectangles in points (origin top-left). Reads growing batches, looking one match past the limit for a continuation. Failed pages do not discard readable matches: warnings contains up to 100 {page, error, error_truncated} entries (errors capped at 1024 UTF-8 bytes), warning_count counts failed pages, and warnings_truncated reports a capped list. complete is false after a page failure or when more matches exist; next is present only for a match-limit continuation. With stop_at_limit the search ends at the limit-th match instead of looking for one more, so a lone early match doesn't read the rest of the document.")
+             .ro()
+             .cmd("edit.find")
+@@ -351,7 +401,7 @@ pub fn tools() -> Vec<ToolDef> {
+         t("page_extract", "Extract pages", "Copy pages into a new PDF (links, bookmarks, fields and layers that belong to them come along). separate: true writes each page as its own file into out_dir; delete: true removes the pages from this document afterwards (undoable).")
+             .cmd("page.extract")
+             .with(schema(
+-                json!({ "doc": doc(), "pages": pages("to extract"), "out": save_out.clone(), "open": open.clone(), "separate": { "type": "boolean" }, "out_dir": { "type": "string" }, "delete": { "type": "boolean" } }),
++                json!({ "doc": doc(), "pages": pages("to extract"), "out": save_out(), "open": open_result(), "separate": { "type": "boolean" }, "out_dir": { "type": "string" }, "delete": { "type": "boolean" } }),
+                 &["doc", "pages"],
+             )),
+         t("doc_combine", "Combine files", "Combine files, in order, into one PDF (bookmarks are kept under one entry per file). Images (PNG, JPEG, TIFF, GIF, BMP, JPEG 2000), .txt files and Office documents (Word, Excel, PowerPoint, OpenDocument, RTF; through an installed LibreOffice) are made into PDFs first. pages optionally chooses each file's pages, in step with paths: a range such as \"1-3, 6\" or null for all pages. passwords, also in step with paths, opens encrypted files (the open password, or the permissions password where a file's security doesn't allow copying pages; null for none). The result is not encrypted. Passwords are never echoed back. groups, also in step with paths, splits a file around others: entries with the same number (they must name the same path) are one file, copied once, so it keeps one bookmark at its first page, its links and its form fields; null for a file of its own. A group uses its first entry's password. When two files' forms name the same field, field_conflicts says what happens: \"rename\" (the default) keeps the fields separate by renaming the later one (Text1 becomes Text1-1) and the result lists renamed_fields as [[old, new], …] — scripts that refer to the old name are not rewritten; \"merge\" makes them one field, as before.")
+@@ -363,11 +413,17 @@ pub fn tools() -> Vec<ToolDef> {
+                     "passwords": { "type": "array", "items": { "type": ["string", "null"] } },
+                     "groups": { "type": "array", "items": { "type": ["integer", "null"], "minimum": 0 } },
+                     "field_conflicts": { "type": "string", "enum": ["rename", "merge"] },
+-                    "out": save_out,
+-                    "open": open,
++                    "out": save_out(),
++                    "open": open_result(),
+                 }),
+                 &["paths"],
+             )),
++    ]
++}
++
++#[inline(never)]
++fn tools_04() -> Vec<ToolDef> {
++    vec![
+         t("doc_create_multiple", "Create PDF from multiple files", "Convert several files (PDFs, PNG/JPEG/JPEG 2000/TIFF/GIF/BMP images, .txt files, Office documents through an installed LibreOffice) to PDF in one run. mode \"combine\" (default) joins them, in order, into one PDF with a bookmark per file; pages optionally chooses each file's pages, in step with paths (a range such as \"1-3, 6\" or null). mode \"separate\" writes one PDF per file into out_dir (files that are already PDFs are skipped; existing files are never overwritten) and reports each file's result.")
+             .cmd("create.multiple")
+             .with(schema(
+@@ -375,8 +431,8 @@ pub fn tools() -> Vec<ToolDef> {
+                     "paths": { "type": "array", "items": { "type": "string" }, "minItems": 1 },
+                     "mode": { "type": "string", "enum": ["combine", "separate"] },
+                     "pages": { "type": "array", "items": { "type": ["string", "null"] } },
+-                    "out": save_out.clone(),
+-                    "open": open.clone(),
++                    "out": save_out(),
++                    "open": open_result(),
+                     "out_dir": { "type": "string", "description": "Folder for mode \"separate\"." },
+                 }),
+                 &["paths"],
+@@ -488,6 +544,12 @@ pub fn tools() -> Vec<ToolDef> {
+             }),
+             &["doc", "path"],
+         )),
++    ]
++}
++
++#[inline(never)]
++fn tools_05() -> Vec<ToolDef> {
++    vec![
+         t(
+             "bookmark_from_structure",
+             "New bookmarks from structure",
+@@ -593,6 +655,12 @@ pub fn tools() -> Vec<ToolDef> {
+             }),
+             &["doc", "page", "type", "rect"],
+         )),
++    ]
++}
++
++#[inline(never)]
++fn tools_06() -> Vec<ToolDef> {
++    vec![
+         t(
+             "form_add_field_table",
+             "Prepare form: add a table of text fields",
+@@ -681,6 +749,12 @@ pub fn tools() -> Vec<ToolDef> {
+             }),
+             &["doc"],
+         )),
++    ]
++}
++
++#[inline(never)]
++fn tools_07() -> Vec<ToolDef> {
++    vec![
+         t("form_tab_order", "Set the tab order", "Set the tab order of pages (default all): row (top to bottom, left to right; right to left in a document bound on the right), column, structure, or annotations (unspecified). Or order tabs manually: `field` with `move` earlier|later moves that field one place on its page. Without `order` or `field` it only reads. Returns the resulting order of fields (`tab_order`) and each page's tab order (`page_tabs`, as Page properties ▸ Tab Order shows it). Undoable.")
+             .with(schema(
+                 json!({ "doc": doc(), "order": { "type": "string", "enum": ["row", "column", "structure", "annotations"] }, "pages": pages("to set (default: all)"), "field": { "type": "string" }, "move": { "type": "string", "enum": ["earlier", "later"] } }),
+@@ -764,6 +838,12 @@ pub fn tools() -> Vec<ToolDef> {
+         )
+         .ro()
+         .with(schema(json!({ "doc": doc() }), &["doc"])),
++    ]
++}
++
++#[inline(never)]
++fn tools_08() -> Vec<ToolDef> {
++    vec![
+         t("printers", "List printers", "The printers the system's print spooler knows (CUPS on macOS and Linux), with the default marked.").ro().with(schema(json!({}), &[])),
+         t("print_color_profiles", "List printer colour profiles", "The RGB and grey ICC profiles installed on this computer that doc_print can convert the pages into (color_management app): name, path and color_space. Windows: the system colour folder; macOS: the ColorSync folders; Linux: the shared and per-user icc folders. CMYK profiles are left out: the printed pictures are RGB.")
+             .ro()
+@@ -827,6 +907,12 @@ pub fn tools() -> Vec<ToolDef> {
+         t("content_list", "List added content", "Text and images added with page_add_text/page_add_image (or Edit a PDF ▸ Add content), per page with a 1-based index, rect (points from the top-left of the page), and text style; text painted in gray or CMYK also has gray (its level) or cmyk ([c, m, y, k]).")
+             .ro()
+             .with(schema(json!({ "doc": doc() }), &["doc"])),
++    ]
++}
++
++#[inline(never)]
++fn tools_09() -> Vec<ToolDef> {
++    vec![
+         t(
+             "page_add_text",
+             "Add text to a page",
+@@ -924,6 +1010,12 @@ pub fn tools() -> Vec<ToolDef> {
+                 }),
+                 &["doc", "page", "index"],
+             )),
++    ]
++}
++
++#[inline(never)]
++fn tools_10() -> Vec<ToolDef> {
++    vec![
+         t("link_run_javascript", "Run a link's JavaScript", "Run the JavaScript action of link `index` on page `page` (1-based, from link_list: index is the link's place among the page's annotations), as clicking it does: event.type Link, event.name Mouse Up, event.target the document, this.pageNum the link's page, in the document's script realm. answers reply to its popup menus, response dialogs and alerts in order (null cancels a menu or response; missing answers do too); a menu with no items answers null without using one. Field changes and resetForm are one undoable step; a script that fails commits nothing and its requests are dropped. Returns alerts, console, requests (page, url, open_doc and others, never carried out), error and result.")
+             .destructive()
+             .with(schema(json!({ "doc": doc(), "page": { "type": "integer", "minimum": 1 }, "index": { "type": "integer", "minimum": 1 }, "answers": {"type":"array","maxItems":32,"items":{"type":["string","null"],"maxLength":4096}} }), &["doc", "page", "index"])),
+@@ -998,6 +1090,12 @@ pub fn tools() -> Vec<ToolDef> {
+             }),
+             &["doc", "page", "type"],
+         )),
++    ]
++}
++
++#[inline(never)]
++fn tools_11() -> Vec<ToolDef> {
++    vec![
+         t("comment_reply", "Reply to a comment", "Add a reply to a comment's thread. Undoable.").with(schema(
+             comment_ref(json!({ "text": { "type": "string", "minLength": 1 }, "author": { "type": "string" } })),
+             &["doc", "text"],
+@@ -1103,6 +1201,12 @@ pub fn tools() -> Vec<ToolDef> {
+                 json!({ "doc": doc(), "layer": { "type": ["string", "integer"], "description": "A layer name, or a 1-based position in doc_info's layers." }, "visible": { "type": "boolean" } }),
+                 &["doc", "layer", "visible"],
+             )),
++    ]
++}
++
++#[inline(never)]
++fn tools_12() -> Vec<ToolDef> {
++    vec![
+         t("comments_hide", "Hide all comments", "Hide or show every comment on the page (fields and links still draw). A view setting: the file doesn't change.")
+             .cmd("comment.hide_all")
+             .with(schema(json!({ "doc": doc(), "hidden": { "type": "boolean", "description": "Default true." } }), &["doc"])),
+@@ -1122,7 +1226,7 @@ pub fn tools() -> Vec<ToolDef> {
+         t("comments_summarize", "Summarize comments", "Make a PDF summarising every comment (number, author, type, date, text, replies), sorted by page, author, date or type.")
+             .cmd("comment.summarize")
+             .with(schema(
+-                json!({ "doc": doc(), "sort": { "type": "string", "enum": ["page", "author", "date", "type"] }, "out": save_out, "open": open }),
++                json!({ "doc": doc(), "sort": { "type": "string", "enum": ["page", "author", "date", "type"] }, "out": save_out(), "open": open_result() }),
+                 &["doc"],
+             )),
+         t("comment_edit", "Edit a comment", "Change a comment's text, colour, opacity (the whole comment's, or its fill's and text's own), line width, font size (text box/typewriter/callout), fill (rectangle/oval/polygon/text box/callout; \"none\" removes it), border colour (`border_color`, text box/typewriter/callout; \"text\" gives it the text's colour again), rectangle (rectangle/oval/text box/stamp, or a callout's text box: its arrow point stays and its leader line re-attaches), position (`move` [dx, dy] in points) or shape (`points`: a line's two ends, the corners of connected lines, a polygon or a cloud, or a callout's arrow point and knee, as comment_list gives them). Stamps keep their original appearance when resized. One undo step.").with(schema(
+@@ -1197,6 +1301,12 @@ pub fn tools() -> Vec<ToolDef> {
+         t("page_replace", "Replace pages", "Replace the content of pages with pages of another PDF (same count). Links, comments, form fields and bookmarks on the original pages stay, as in Acrobat. Undoable.")
+             .cmd("page.replace")
+             .with(schema(json!({ "doc": doc(), "pages": pages("to replace"), "path": path_arg(), "from_pages": pages("of the other file, in order (default: its first pages)") }), &["doc", "pages", "path"])),
++    ]
++}
++
++#[inline(never)]
++fn tools_13() -> Vec<ToolDef> {
++    vec![
+         t("page_duplicate", "Duplicate pages", "Insert copies of pages so the first copy becomes page `at`, or after the last of them when `at` is left out (fonts and images are shared, not copied). Undoable.")
+             .cmd("page.duplicate")
+             .with(schema(json!({ "doc": doc(), "pages": pages("to duplicate"), "at": { "type": "integer", "minimum": 1 } }), &["doc", "pages"])),
+@@ -1306,6 +1416,12 @@ pub fn tools() -> Vec<ToolDef> {
+                 }),
+                 &["doc"],
+             )),
++    ]
++}
++
++#[inline(never)]
++fn tools_14() -> Vec<ToolDef> {
++    vec![
+         t("doc_backdrops", "List page backdrops", "Pages that paint their own backdrop, which hides a background added behind the content: `fill` (an opaque white fill doc_background can replace) or `image` (a page-sized picture, e.g. a scan, that still hides it). Pages are 1-based; pages without one are left out.")
+             .ro()
+             .cmd("edit.background")
+@@ -1416,6 +1532,12 @@ pub fn tools() -> Vec<ToolDef> {
+                 }),
+                 &["doc"],
+             )),
++    ]
++}
++
++#[inline(never)]
++fn tools_15() -> Vec<ToolDef> {
++    vec![
+         t("accessibility_tag_content", "List tag content", "List the marked-content references directly owned by one reachable indirect structure tag, including page, MCID and extracted text.")
+             .ro()
+             .cmd("a11y.tags")
+@@ -1480,6 +1602,12 @@ pub fn tools() -> Vec<ToolDef> {
+         t("js_set_document_script", "Edit a document JavaScript", "Add or replace the document-level JavaScript `name` with `script`, or delete it (script omitted). Undoable.")
+             .cmd("tools.document_js")
+             .with(schema(json!({ "doc": doc(), "name": { "type": "string", "minLength": 1 }, "script": { "type": "string" } }), &["doc", "name"])),
++    ]
++}
++
++#[inline(never)]
++fn tools_16() -> Vec<ToolDef> {
++    vec![
+         t("form_set_script", "Set a field's JavaScript", "Field Properties ▸ Run custom script: set field's JavaScript for event keystroke, format, validate or calculate (the field's actions; calculated fields join the calculation order) or mouse_up (a button's action). Omit script to remove it. The scripts use Acrobat's object model (event.value, event.rc, getField, util.printf, …) and run when the field changes. Undoable.")
+             .cmd("form.prepare")
+             .with(schema(
+@@ -1568,6 +1696,12 @@ pub fn tools() -> Vec<ToolDef> {
+                 }),
+                 &["doc"],
+             )),
++    ]
++}
++
++#[inline(never)]
++fn tools_17() -> Vec<ToolDef> {
++    vec![
+         t("ocr_words", "Words of a recognition (for review)", "The words a recognition finds, for inspection without the GUI: per page, each word's text, its box ([x, y, w, h] in points from the top-left of the displayed page), its confidence and band (high >= 90, medium 70–89, low < 70), which engine read it, and whether it is a suspect (low band). suspects counts the words a reviewer should look at first. Changes nothing on the document. retain_review returns a session-local handle for ocr_review_apply (one per document, at most eight; a new retained recognition replaces the old one). Needs the engines (ocr_status).")
+             .ro()
+             .with(schema(
+@@ -1662,6 +1796,12 @@ pub fn tools() -> Vec<ToolDef> {
+             }),
+             &["doc", "page", "type", "at"],
+         )),
++    ]
++}
++
++#[inline(never)]
++fn tools_18() -> Vec<ToolDef> {
++    vec![
+         t("fill_sign_date_format", "Date format for Fill & Sign", "Preferences ▸ Date format: the pattern Fill & Sign dates use (default m/d/yyyy). Set it with `format` (Acrobat date codes yyyy yy mmmm mmm mm m dddd ddd dd d, other runs of y, m or d are refused; H h M s t are time letters and need \\ before them; \\ shows the next character as is), or read it. `language` sets the language of month and weekday names (a code from `languages`, or `auto` to follow the app's interface language; English headless). Returns the format, the language, today in them, `unwritable` (characters of today's date that Fill & Sign can't write into a PDF yet, Western European only; fill_sign_add refuses such a date), the ready-made presets and the languages.")
+             .with(schema(json!({ "format": { "type": "string", "minLength": 1, "maxLength": 64 }, "language": { "type": "string" } }), &[])),
+         t(
+@@ -1737,6 +1877,12 @@ pub fn tools() -> Vec<ToolDef> {
+                 }),
+                 &["doc", "page", "image", "action"],
+             )),
++    ]
++}
++
++#[inline(never)]
++fn tools_19() -> Vec<ToolDef> {
++    vec![
+         t("image_save", "Save image as", "Write one of a page's raster images (number from page_images; forms are refused) to path: JPEG images unchanged, others as PNG (the extension is added when missing).")
+             .destructive()
+             .cmd("edit.edit_text")
+@@ -1786,6 +1932,12 @@ pub fn tools() -> Vec<ToolDef> {
+                     "scale": { "type": "number", "description": "Horizontal scale in percent." } }),
+                 &["doc", "page"],
+             )),
++    ]
++}
++
++#[inline(never)]
++fn tools_20() -> Vec<ToolDef> {
++    vec![
+         t("text_script", "Superscript or subscript", "Format text ▸ Superscript or Subscript on one paragraph (paragraph, from text_paragraphs), or on range [start, end): UTF-8 byte offsets of its editor_text. The characters take the Unicode superscript or subscript forms (2 → ², 2 → ₂; the font must have those glyphs, and extracted text contains them); text already in that script goes back to plain characters. Characters Unicode has no such form for (q, a space) stay unchanged and do not determine the selection's script state. Mixed plain and target-script characters normalize to that script, then to plain text on the next call (H₂2 → H₂₂ → H22); a second toggle does not reconstruct the original mixture. Use Undo to restore the exact prior text. The paragraph is then rewritten as text_edit rewrites it, with the same result fields. Refused when no character would change. Undoable. Mathematical minus U+2212 has its own script mapping; ASCII hyphen-minus stays unchanged.")
+             .cmd("edit.edit_text")
+             .with(schema(

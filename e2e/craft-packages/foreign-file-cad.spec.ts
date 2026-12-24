@@ -70,6 +70,9 @@ function editor(page: Page) {
         await page.keyboard.type(text, { delay: 45 })
         await page.keyboard.press("Enter")
       }
+      // CADCraft handles a shortcut before typed input of the same frame: a Ctrl+S that arrives together with the last
+      // Enter cancels the line. The drawing has the line before anything else is pressed.
+      await expect.poll(async () => JSON.stringify(((await ask("document.inspect")) as { entities: unknown }).entities), { timeout: 15_000, message: `the line from ${x} is drawn` }).toContain(`"x":${x},"y":456`)
       await page.keyboard.press("Escape")
       await expect(status).toHaveText(UNSAVED, { timeout: 15_000 })
     },

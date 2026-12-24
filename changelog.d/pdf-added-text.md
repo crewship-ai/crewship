@@ -1,0 +1,1 @@
+- **Changing text added in the PDF editor leaves no copy of the earlier text.** Text that you or an agent add to a PDF and later replace, rewrite or delete is no longer kept in the saved file. A PDF saved earlier loses such a copy the next time its content is changed.
