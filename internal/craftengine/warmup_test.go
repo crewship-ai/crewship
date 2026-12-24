@@ -324,6 +324,16 @@ func TestWaitedCompileWorkersLeaveHalfOfTheProcessors(t *testing.T) {
 	}
 }
 
+// The largest modules keep one worker, so that no compile needs more memory than
+// the largest one already does.
+func TestALargeModuleKeepsOneCompileWorker(t *testing.T) {
+	for size, want := range map[int]int{1 << 20: 4, maxManyWorkersModule: 4, maxManyWorkersModule + 1: 1, 99 << 20: 1} {
+		if got := workersFor(size, 4); got != want {
+			t.Fatalf("module of %d bytes: %d workers, want %d", size, got, want)
+		}
+	}
+}
+
 // The compiled entry does not depend on the number of workers, and a worker
 // process accepts the one made for a waiting request.
 func TestAWaitedForCompileMakesTheSameEntry(t *testing.T) {

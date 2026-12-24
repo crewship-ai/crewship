@@ -40,6 +40,20 @@ import (
 // MaxCompileCacheEntry bounds one compiled module (gridcraft 0.12.1: 44 MB).
 const MaxCompileCacheEntry = 256 << 20
 
+// maxManyWorkersModule is the largest module compiled with more than one
+// worker. More workers need more memory: a 40 MB module took 475 MB with one
+// and 624 MB with four, still less than the 810 MB the largest module (Word,
+// 99 MiB) takes with one at every start. Larger modules would raise that peak.
+const maxManyWorkersModule = 48 << 20
+
+// workersFor is how many of the allowed workers compile a module of size bytes.
+func workersFor(size, allowed int) int {
+	if size > maxManyWorkersModule {
+		return 1
+	}
+	return allowed
+}
+
 // CompileCache is the server's directory of compiled engine modules.
 type CompileCache struct {
 	// Serialize cold builds across applications. A Word or PDF compiler can
@@ -171,7 +185,7 @@ func (c *CompileCache) fill(key, moduleSHA, modulePath string, workers int) (str
 	// (craftengine.Warm), next to people's requests, a few when a request waits
 	// for this engine (compileWorkers). The compiled entry is the same. Cold
 	// builds are also serialised across applications (c.compile above).
-	ctx := experimental.WithCompilationWorkers(context.Background(), workers)
+	ctx := experimental.WithCompilationWorkers(context.Background(), workersFor(len(module), workers))
 	cache, err := wazero.NewCompilationCacheWithDir(dir)
 	if err != nil {
 		_ = os.RemoveAll(dir)

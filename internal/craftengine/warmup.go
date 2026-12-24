@@ -21,7 +21,8 @@ import (
 // nobody waits for (one already running is left to finish), waits for that same
 // preparation (never a second compile) for a short while, and is otherwise told
 // that the engine is still being prepared. A preparation that starts while a
-// request waits for it compiles with more workers (waitedCompileWorkers).
+// request waits for it compiles with more workers when its module is not too
+// large (waitedCompileWorkers, workersFor).
 
 // PrepareBudget is how long one background preparation is expected to take at
 // most. Past it the preparation keeps running (a compile cannot be interrupted)
@@ -48,7 +49,7 @@ type waitedKey struct{}
 
 // waitedCompileWorkers is how many compile workers a preparation gets that a
 // request waits for: at most four and never more than half of the processors,
-// so other requests keep the rest.
+// so other requests keep the rest. A large module still gets one (workersFor).
 func waitedCompileWorkers() int { return max(1, min(4, runtime.GOMAXPROCS(0)/2)) }
 
 // compileWorkers is the number of compile workers for a preparation under ctx.
