@@ -507,6 +507,9 @@ func fillsAFormAndTurnsAPage(t *testing.T, e *scenarios) {
 	if out.Status != craftagent.StatusSaved {
 		t.Fatalf("fill %+v %+v", out, out.Refusal)
 	}
+	if stored := string(out.Stored); !strings.Contains(stored, `"filled":5`) || strings.Contains(stored, "other_name") || strings.Contains(stored, "Novák") {
+		t.Fatalf("stored %s", stored)
+	}
 	fields := svc.Call(ctx, a, Binding(true, 2), craftagent.Call{Tool: "form_fields"})
 	if !strings.Contains(string(fields.Result), `"value":"Jan Novák"`) {
 		t.Fatalf("fields %s", fields.Result)

@@ -21,7 +21,9 @@ document id from the parameters. Look up exact schemas before invoking
 limitations of an automated check. Only offer tools in the current catalog.
 
 Check `doc_info` and `sign_list` before editing. Locate text with
-`text_find` and `text_extract`. Read `form_fields` before `form_fill`.
+`text_find` and `text_extract`. Read `form_fields` before `form_fill`
+and send all values in one call; it is saved only when every field holds its
+value.
 For a sentence highlight read the full sentence with `text_extract`. Use
 `comment_add` with `type=highlight`, the page and the full exact sentence
 including punctuation in `find`. A keyword's quads cover only that match.
