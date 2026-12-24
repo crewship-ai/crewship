@@ -67,6 +67,37 @@ func TestShift(t *testing.T) {
 		t.Errorf("%v %+v", err, moved)
 	}
 
+	// A new first item, or a row under an empty one, is not counted either. The
+	// total in B5 reads B2:B3 or B2:B4; what the row above it holds decides.
+	empty := func(parts map[string]string) map[string]string {
+		return edit(t, parts, s1, `<c r="B4" s="0"><v>1</v></c>`, `<c r="B4" s="0"/>`)
+	}
+	for name, c := range map[string]struct {
+		parts   map[string]string
+		formula string
+		at      int
+		want    string
+	}{
+		"first item":         {listBook(t), "SUM(B2:B4)", 2, "'Data'!B6"},
+		"inside the list":    {listBook(t), "SUM(B2:B4)", 3, ""},
+		"under an empty row": {empty(listBook(t)), "SUM(B2:B3)", 5, "'Data'!B6"},
+		"a part of a list":   {listBook(t), "SUM(B2:B3)", 5, ""},
+		"one cell":           {listBook(t), "B2*2", 2, ""},
+	} {
+		_, moved, err := shift(edit(t, c.parts, s1, "<f>SUM(B2:B4)</f>", "<f>"+c.formula+"</f>"), Lines{At: c.at, Count: 1})
+		if err != nil {
+			t.Errorf("%s: %v", name, err)
+			continue
+		}
+		got := ""
+		for _, s := range moved[0].Short {
+			got += s.String()
+		}
+		if got != c.want {
+			t.Errorf("%s: %q, want %q", name, got, c.want)
+		}
+	}
+
 	// A new column right before a total of the row: the total does not count it,
 	// and the answer says so. A total further right, or one that names each cell,
 	// is not found; the guide says that too.

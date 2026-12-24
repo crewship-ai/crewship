@@ -58,8 +58,8 @@ type Moved struct {
 	Height float64
 	// Cells to write again after that, by sheet.
 	Written map[string][]Cell
-	// Extended is what took the new rows in, Short the totals beside a new
-	// column that do not count it.
+	// Extended is what took the new rows in, Short the formulas over a list
+	// that the new rows or columns stand at the edge of and that leave them out.
 	Extended, Short []Spot
 	// Gone says what the lines taken away held.
 	Gone string
@@ -282,6 +282,7 @@ func (b *book) move(s *sheet, l Lines) (Moved, error) {
 		}
 	}
 	if !l.Delete && !l.Columns {
+		b.above = s.lastFilled(l.At)
 		last, err := b.listEnd(s, l.At)
 		if err != nil {
 			return m, err
@@ -360,19 +361,24 @@ func (s *sheet) touch(l Lines, last int) {
 // a formula in row at reads a range that ends in the row before, which holds
 // data there. It is that row, 0 for any other place.
 func (b *book) listEnd(s *sheet, at int) (int, error) {
+	var filled []int
+	for col, row := range b.above {
+		if row == at-1 {
+			filled = append(filled, col)
+		}
+	}
+	slices.Sort(filled)
 	found := 0
 	for r, c := range s.cells {
 		if r.row != at || c.formula == nil {
 			continue
 		}
 		_, err := eachRef(c.formula.text, s.name, func(sheet string, x *span) error {
-			if !strings.EqualFold(sheet, s.name) || !x.ending(at-1) {
+			if found != 0 || !strings.EqualFold(sheet, s.name) || !x.ending(at-1) {
 				return nil
 			}
-			for held, c := range s.cells {
-				if held.row == at-1 && held.col >= x.Col1 && held.col <= x.Col2 && (c.value != "" || c.formula != nil) {
-					found = at - 1
-				}
+			if i, _ := slices.BinarySearch(filled, x.Col1); i < len(filled) && filled[i] <= x.Col2 {
+				found = at - 1
 			}
 			return nil
 		})
@@ -381,6 +387,34 @@ func (b *book) listEnd(s *sheet, at int) (int, error) {
 		}
 	}
 	return found, nil
+}
+
+// lastFilled is the last row above at that holds something, by column.
+func (s *sheet) lastFilled(at int) map[int]int {
+	out := map[int]int{}
+	for r, c := range s.cells {
+		if r.row < at && (c.value != "" || c.formula != nil) {
+			out[r.col] = max(out[r.col], r.row)
+		}
+	}
+	return out
+}
+
+// leftOut: y reads a list that the new lines stand at the edge of, and does
+// not take them in, as in Excel. A person may well expect that it does. here:
+// the formula stands in r on the same sheet.
+func (b *book) leftOut(l Lines, here bool, r ref, y *span) bool {
+	if l.Columns {
+		if !y.two || y.rows || y.Row1 != y.Row2 || y.Col1 == y.Col2 {
+			return false
+		}
+		return here && y.Col2 == l.At-1 && r.col == l.At || y.Col1 == l.At && l.At > 1
+	}
+	if !y.two || y.cols || y.Col1 != y.Col2 || y.Row1 == y.Row2 {
+		return false
+	}
+	// A total under an empty row reads up to the last item above that.
+	return y.Row1 == l.At && l.At > 1 || here && r.row == l.At && y.Row2 < l.At-1 && b.above[y.Col1] == y.Row2
 }
 
 // lastItem reads the last row of a list, which is written again above the new
@@ -780,9 +814,9 @@ func (b *book) cellFormula(s, x *sheet, r, at ref, l Lines, m *Moved) error {
 	if extended {
 		m.Extended = append(m.Extended, Spot{"the formula in", x.name, Area{at.col, at.row, at.col, at.row}})
 	}
-	if l.Columns && !l.Delete && x == s && r.col == l.At {
+	if !l.Delete {
 		_, _ = eachRef(c.formula.text, x.name, func(sheet string, y *span) error {
-			if strings.EqualFold(sheet, s.name) && y.two && !y.rows && y.Col2 == l.At-1 && y.Col1 < y.Col2 && y.Row1 == y.Row2 {
+			if strings.EqualFold(sheet, s.name) && b.leftOut(l, x == s, r, y) {
 				if spot := (Spot{"", x.name, Area{at.col, at.row, at.col, at.row}}); !slices.Contains(m.Short, spot) {
 					m.Short = append(m.Short, spot)
 				}

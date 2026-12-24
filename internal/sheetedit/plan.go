@@ -30,7 +30,8 @@ type Plan struct {
 	// Taken are the areas that took the format of the cells beside them.
 	Taken []string
 	// Inserted are the rows and columns put in, Extended what grew to take them
-	// in, Short the totals beside a new column that do not count it.
+	// in, Short the formulas that leave out rows or columns at the edge of
+	// what they read.
 	Inserted, Extended, Short []string
 	// Moved: a cell may no longer be where, or what, it was under its address.
 	Moved bool

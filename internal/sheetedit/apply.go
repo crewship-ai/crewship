@@ -213,7 +213,7 @@ func saved(plan Plan, book sheetproof.Outline) Saved {
 		out.Tell = strings.TrimSpace(out.Tell + " Tell the person which ranges now take the new rows in, by name.")
 	}
 	if len(out.Short) > 0 {
-		out.Tell = strings.TrimSpace(out.Tell + " The formulas in not_counted stand right beside a new column and do not count it: write them again if they should, and tell the person.")
+		out.Tell = strings.TrimSpace(out.Tell + " The formulas in not_counted read a list that the new rows or columns stand at the edge of and do not count them: write them again if they should, and tell the person.")
 	}
 	var more []string
 	if n := len(book.Sheets) - maxSaidSheets; n > 0 {

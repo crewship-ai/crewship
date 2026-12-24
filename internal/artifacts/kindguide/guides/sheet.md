@@ -109,10 +109,12 @@ column right beside a table takes the look but not the number format: give
 that in `formats`.
 `insert_rows`, `insert_columns`, `delete_rows` and `delete_columns` name rows
 and columns as the sheet has them now; addresses in the rest of the call are
-those after them. Rows put in right above a total are counted by it, and the
-answer names every range that grew: tell the person. A new column is never
-added to a total of the row: `not_counted` names a formula right beside it
-whose range ends there, but not `SUM(B2,C2)` nor a total further right, so
+those after them. Rows put in right under the last item and right above its
+total are counted by it, and the answer names every range that grew: tell the
+person. Everywhere else a total keeps to the cells it had: `not_counted` names
+formulas that leave out a new first item, a new row under an empty one, or a
+new column at the edge of what they add up. It names no `SUM(B2,C2)`, no total
+further right, and no name or chart that starts below a new first item, so
 look at those yourself. A new row right under the heading does not take the
 look of the list; give it in `formats`. One formula shared by several cells,
 as Excel saves a formula filled down, anywhere in the workbook refuses rows

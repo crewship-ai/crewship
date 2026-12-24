@@ -87,6 +87,7 @@ type book struct {
 	names    []definedName
 	reserved map[*part]bool // the parts compared as something other than a tree
 	copied   int            // see maxCopied
+	above    map[int]int    // see lastFilled; for the rows being put in
 }
 
 type definedName struct {
