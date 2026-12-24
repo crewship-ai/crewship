@@ -3,10 +3,15 @@
 package server
 
 import (
+	"archive/zip"
+	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"os"
 	"reflect"
 	"strings"
@@ -96,7 +101,7 @@ func TestRealEngineBuildsAWorkbookInOneCall(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if n := len(third.Saved.Sheets); n != 3 || third.Saved.Sheets[2].Name != "Grafy" || third.Saved.Sheets[2].Charts != nil || len(third.Saved.Sheets[0].Charts) != 1 {
+	if n := len(third.Saved.Sheets); n != 3 || third.Saved.Sheets[2].Name != "Grafy" || third.Saved.Sheets[2].Charts != nil || strings.Join(third.Saved.Deleted, "; ") != `chart "Vývoj tržeb" on sheet "Grafy"; sheet "Pomocný"` || len(third.Saved.Sheets[0].Charts) != 1 {
 		t.Errorf("%+v", third.Saved)
 	}
 }
@@ -125,7 +130,7 @@ func TestRealEngineChangesOneThing(t *testing.T) {
 		"borders":        {`{"sheet":"B","formats":[{"range":"A1:C3","border":"all","border_style":"double","border_color":"#FF0000"}]}`, "1 2 3|4 5"},
 		"rows and tabs":  {`{"sheet":"A","freeze":"C3","tab_color":"#112233"}`, "1 2 3|4 5"},
 		"ragged rows":    {`{"sheet":"A","cells":[{"at":"A6","values":[["Nadpis"],[],["x",1],["y",2],["řádek\nřádek"]]}]}`, "1 2 3|4 5"},
-		"text and dates": {`{"sheet":"A","cells":[{"at":"A6","values":[["1,5","+420 777","_x0041_","  mezery ","'","=DATE(2026,2,1)","=TEXT(DATE(2026,2,1),\"yyyy\")"]]}]}`, "1 2 3|4 5"},
+		"text and dates": {`{"sheet":"A","cells":[{"at":"A6","values":[["1,5","+420 777","_x0041_","  mezery ","'","=DATE(2026,2,1)","=TEXT(DATE(2026,2,1),\"yyyy\")","=EDATE(DATE(2026,2,1),1)"]]}]}`, "1 2 3|4 5"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			out, err := editWorkbook(t, e, base.File, `{"sheets":[`+tc.request+`]}`)
@@ -165,4 +170,191 @@ func TestRealEngineRefusalNamesTheParameter(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Log(p)
+}
+
+// Labels that are numbers or dates would be drawn as values: the request comes
+// back with what to write instead.
+func TestRealEngineChartNeedsLabelsInText(t *testing.T) {
+	e := realSheetEditor(t)
+	_, blank, _ := craftapps.Blank(craftapps.Sheet)
+	for year, ok := range map[string]bool{`2025`: false, `"2025"`: true, `"=DATE(2025,1,1)"`: false} {
+		_, err := editWorkbook(t, e, blank, `{"sheets":[{"sheet":"Sheet1","cells":[{"at":"A1","values":[["Rok","Tržby"],[`+year+`,10],[`+year+`,20]]}],"charts":[{"type":"column","title":"T","data":"A1:B3","at":"D2"}]}]}`)
+		if (err == nil) != ok || err != nil && (!strings.Contains(err.Error(), "as text") || !errors.As(err, new(*sheetedit.Problem))) {
+			t.Errorf("%s: %v", year, err)
+		}
+	}
+}
+
+// staleEngine changes one text of the sheet the engine wrote, as an engine
+// that left an old result would.
+type staleEngine struct {
+	*sheetEditor
+	from, to string
+}
+
+func (s staleEngine) Run(ctx context.Context, file []byte, commands []sheetedit.Command) ([]byte, error) {
+	made, err := s.sheetEditor.Run(ctx, file, commands)
+	if err != nil {
+		return nil, err
+	}
+	in, err := zip.NewReader(bytes.NewReader(made), int64(len(made)))
+	if err != nil {
+		return nil, err
+	}
+	var out bytes.Buffer
+	z := zip.NewWriter(&out)
+	for _, f := range in.File {
+		r, err := f.Open()
+		if err != nil {
+			return nil, err
+		}
+		raw, err := io.ReadAll(r)
+		if err != nil {
+			return nil, err
+		}
+		w, err := z.Create(f.Name)
+		if err != nil {
+			return nil, err
+		}
+		if _, err := w.Write(bytes.ReplaceAll(raw, []byte(s.from), []byte(s.to))); err != nil {
+			return nil, err
+		}
+	}
+	err = z.Close()
+	return out.Bytes(), err
+}
+
+// A result left over from before, or damaged, does not reach the saved file.
+func TestRealEngineOldResultsAreCalculatedAgain(t *testing.T) {
+	e := realSheetEditor(t)
+	_, blank, _ := craftapps.Blank(craftapps.Sheet)
+	r, err := sheetedit.Parse(json.RawMessage(`{"sheets":[{"sheet":"Sheet1","cells":[{"at":"A1","values":[[2,"=A1+1"]]}]}]}`), goapi.CraftAgentFormulaRefusal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Apply(t.Context(), staleEngine{e, `<v>3</v>`, `<v>999</v>`}, blank); !errors.Is(err, sheetedit.ErrResults) {
+		t.Errorf("a result nobody calculated: %v", err)
+	}
+	if out, err := r.Apply(t.Context(), e, blank); err != nil || out.Saved.Results["'Sheet1'!B1"] != "3" {
+		t.Errorf("%+v, %v", out.Saved, err)
+	}
+}
+
+// Every size of a first request, on the workbook a new document starts with.
+func TestRealEngineFirstRequests(t *testing.T) {
+	e := realSheetEditor(t)
+	_, blank, _ := craftapps.Blank(craftapps.Sheet)
+	values := `"cells":[{"at":"A1","values":[["Položka","Cena","Kusů"],["Káva",120,2],["Čaj",80.5,1]]}]`
+	formulas := `"cells":[{"at":"A1","values":[["Položka","Cena","Kusů","Celkem"],["Káva",120,2,"=B2*C2"],["Čaj",80.5,1,"=B3*C3"],["Součet",null,null,"=SUM(D2:D3)"]]}]`
+	formats := `"freeze":"A2","widths":[{"columns":"A:C","chars":18}],"formats":[{"range":"A1:C1","bold":true,"fill":"#1F4E79","color":"#FFFFFF"},{"range":"B2:B3","number":"#,##0.00 \"Kč\""}]`
+	chart := `"charts":[{"type":"column","title":"Ceny","data":"A1:B3","at":"F2"}]`
+	for name, content := range map[string]string{
+		"values": values, "formulas": formulas, "formats": values + "," + formats, "chart": values + "," + chart, "everything": formulas + "," + formats + "," + chart,
+	} {
+		for n := 1; n <= 3; n++ {
+			t.Run(fmt.Sprintf("%s on %d", name, n), func(t *testing.T) {
+				entries := []string{`{"sheet":"Sheet1","name":"Ceník",` + content + `}`}
+				if n == 1 {
+					entries[0] = `{"sheet":"Sheet1",` + content + `}`
+				}
+				for i := 2; i <= n; i++ {
+					entries = append(entries, fmt.Sprintf(`{"name":"List %d",%s}`, i, content))
+				}
+				out, err := editWorkbook(t, e, blank, `{"sheets":[`+strings.Join(entries, ",")+`]}`)
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, s := range out.Saved.Sheets {
+					if (len(s.Charts) == 1) != strings.Contains(content, `"charts"`) {
+						t.Errorf("%+v", s)
+					}
+				}
+				if len(out.Saved.Sheets) != n {
+					t.Errorf("%+v", out.Saved)
+				}
+			})
+		}
+	}
+}
+
+// chartParts are the charts of a workbook as they are written.
+func chartParts(t *testing.T, file []byte) string {
+	t.Helper()
+	in, err := zip.NewReader(bytes.NewReader(file), int64(len(file)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out strings.Builder
+	for _, f := range in.File {
+		if !strings.HasPrefix(f.Name, "xl/charts/chart") {
+			continue
+		}
+		r, err := f.Open()
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, err := io.ReadAll(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out.Write(raw)
+	}
+	return out.String()
+}
+
+// A budget as an agent makes it, and then a new month: the chart shows it,
+// the notes go, all in one call.
+func TestRealEngineChangesTheDataOfAChart(t *testing.T) {
+	e := realSheetEditor(t)
+	_, blank, _ := craftapps.Blank(craftapps.Sheet)
+	first, err := editWorkbook(t, e, blank, `{"sheets":[
+	 {"sheet":"Sheet1","name":"Rozpočet","freeze":"A2","cells":[{"at":"A1","values":[["Měsíc","Příjmy","Výdaje","Zůstatek"],["Leden",50000,32000,"=B2-C2"],["Únor",51000,30500,"=B3-C3"],["Březen",49000,33000,"=B4-C4"]]}],
+	  "formats":[{"range":"A1:D1","bold":true},{"range":"B2:D4","number":"#,##0 \"Kč\""}],"charts":[{"type":"column","title":"Příjmy a výdaje","data":"A1:C4","at":"F2"}]},
+	 {"name":"Souhrn","cells":[{"at":"A1","values":[["Celkem","=SUM(Rozpočet!D2:D4)"]]}],"charts":[{"type":"line","title":"Zůstatek","data":"Rozpočet!A1:B4","at":"D2"}]},
+	 {"name":"Poznámky","cells":[{"at":"A1","values":[["Doplnit duben"]]}]}]}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := editWorkbook(t, e, first.File, `{"sheets":[
+	 {"sheet":"Rozpočet","cells":[{"at":"A5","values":[["Duben",52000,31000,"=B5-C5"]]}],"formats":[{"range":"B5:D5","number":"#,##0 \"Kč\""}],"charts":[{"chart":1,"data":"A1:C5"}]},
+	 {"sheet":"Souhrn","cells":[{"at":"B1","values":[["=SUM(Rozpočet!D2:D5)"]]}],"charts":[{"chart":1,"data":"Rozpočet!A1:B5","title":"Příjmy","at":"D4"}]},
+	 {"sheet":"Poznámky","delete":true}]}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	said, _ := json.Marshal(second.Saved)
+	t.Logf("%s", said)
+	if !reflect.DeepEqual(second.Saved.Deleted, []string{`sheet "Poznámky"`}) || second.Saved.Tell == "" || second.Saved.Results["'Souhrn'!B1"] != "75500" {
+		t.Errorf("%+v", second.Saved)
+	}
+	charts := chartParts(t, second.File)
+	if strings.Count(charts, "Duben") != 3 || strings.Count(charts, "<c:v>52000</c:v>") != 2 || !strings.Contains(charts, "$A$5") {
+		t.Errorf("the charts do not show the new month: %s", charts)
+	}
+	// Only a source cell: the points follow it.
+	third, err := editWorkbook(t, e, second.File, `{"sheets":[{"sheet":"Rozpočet","cells":[{"at":"B5","values":[[60000]]}]}]}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if charts = chartParts(t, third.File); strings.Contains(charts, "52000") || strings.Count(charts, "<c:v>60000</c:v>") != 2 {
+		t.Errorf("the charts show the old value: %s", charts)
+	}
+	// Fewer series, and data on another sheet.
+	for _, request := range []string{`{"sheets":[{"sheet":"Rozpočet","charts":[{"chart":1,"data":"A1:B5"}]}]}`, `{"sheets":[{"sheet":"Rozpočet","charts":[{"chart":1,"data":"A1:D3"}]}]}`,
+		`{"sheets":[{"name":"Jiný","cells":[{"at":"A1","values":[["x","y"],["a",1],["b",2]]}]},{"sheet":"Rozpočet","charts":[{"chart":1,"data":"Jiný!A1:B3"}]}]}`} {
+		if _, err := editWorkbook(t, e, third.File, request); err != nil {
+			t.Errorf("%s: %v", request, err)
+		}
+	}
+	// A colour somebody gave a series would be lost.
+	coloured, err := e.Run(t.Context(), third.File, []sheetedit.Command{{ID: "sheet.activate", Params: map[string]any{"sheet": "Rozpočet"}}, {ID: "chart.shapeFill", Params: map[string]any{"chart": 1, "series": 1, "color": "#FF0000"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var p *sheetedit.Problem
+	if _, err = editWorkbook(t, e, coloured, `{"sheets":[{"sheet":"Rozpočet","charts":[{"chart":1,"data":"A1:C4"}]}]}`); !errors.As(err, &p) || p.Param != "sheets[0].charts[0].data" || !strings.Contains(p.Why, "colours") {
+		t.Errorf("a colour of its own: %v", err)
+	} else {
+		t.Log(p)
+	}
 }

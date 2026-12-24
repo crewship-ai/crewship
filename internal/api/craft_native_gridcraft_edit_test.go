@@ -152,6 +152,7 @@ func TestEditWorkbookRefusals(t *testing.T) {
 	_, g, b, ctx := editScenario(t, blank, engine)
 	for i, tc := range []struct{ value, params, reason, detail string }{
 		{"6", `{"sheets":[{"sheet":"Sheet1","cells":[{"at":"A1","values":[[5]]}]}]}`, craftagent.ReasonLostFidelity, "A1"},
+		{"7", `{"sheets":[{"sheet":"Sheet1","cells":[{"at":"A1","values":[[5]]}]}]}`, craftagent.ReasonLostFidelity, "use them; otherwise tell the person"},
 		{"6", `{"sheets":[{"sheet":"Nope"}]}`, craftagent.ReasonInvalid, `"param":"sheets[0].sheet"`},
 		{"6", `{"sheets":[{}]}`, craftagent.ReasonInvalid, "name is required"},
 		{"6", `{"sheets":[{"sheet":"Sheet1","cells":[{"at":"A1","values":[["=WEBSERVICE(\"http://example.com\")"]]}]}]}`, craftagent.ReasonInvalid, "the function WEBSERVICE is not offered"},

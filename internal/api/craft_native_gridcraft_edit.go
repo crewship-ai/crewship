@@ -52,6 +52,9 @@ func (w *gridCraftWorkbookEdit) apply(ctx context.Context, base []byte) ([]byte,
 	}
 }
 
+// gridCraftEditInstead: agents repeat a refused call unless told what to do.
+const gridCraftEditInstead = "Nothing was saved. Do not send this request again, also not in parts. If write_range, set_cell and insert_chart can do what the person asked for, use them; otherwise tell the person what could not be done."
+
 // detail tells the agent which parameter is wrong and why, or what the saved
 // file would not have held. An engine's own failure stays in the log.
 func (w *gridCraftWorkbookEdit) detail(err error) any {
@@ -61,7 +64,9 @@ func (w *gridCraftWorkbookEdit) detail(err error) any {
 	case errors.As(err, &problem):
 		return problem
 	case errors.As(err, &differs):
-		return map[string]string{"why": "the workbook would not have held exactly what was asked for: " + differs.Error()}
+		return map[string]string{"why": "the workbook would not have held exactly what was asked for: " + differs.Error(), "next": gridCraftEditInstead}
+	case errors.Is(err, sheetedit.ErrResults):
+		return map[string]string{"why": "the results of its formulas could not be confirmed", "next": gridCraftEditInstead}
 	case errors.Is(err, sheetproof.ErrTooLarge):
 		return map[string]string{"why": "the workbook or this change is too large to check in one call; make a smaller change"}
 	default:
