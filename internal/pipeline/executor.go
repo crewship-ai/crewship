@@ -2657,6 +2657,7 @@ func buildNestedRunInput(parent RunInput, target *Pipeline, dsl *DSL, nestedInpu
 	return RunInput{
 		OnHumanWait:           onHumanWait,
 		WorkspaceID:           parent.WorkspaceID,
+		PipelineID:            target.ID,           // the called routine's own author is checked
 		AuthorCrewID:          target.AuthorCrewID, // nested runs in nested pipeline's author context
 		AuthorAgentID:         target.AuthorAgentID,
 		InvokingCrewID:        parent.AuthorCrewID, // parent's author IS the invoker for the nested call
