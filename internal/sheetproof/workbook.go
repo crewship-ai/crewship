@@ -715,7 +715,7 @@ func (b *book) readRows(s *sheet, data *node, strs, texts []string) error {
 		}
 		r := &row{format: f, styled: k.get("customFormat") == "1" || k.get("customFormat") == "true",
 			height: attrsOnly(k, "ht", "customHeight"), attrs: attrsWithout(k, "r", "spans", "s", "ht", "customHeight", "customFormat")}
-		if r.attrs != "" || r.height != "" || r.format != b.xfs[0] {
+		if r.attrs != "" || r.height != "" || r.styled || r.format != b.xfs[0] {
 			s.rows[at] = r
 		}
 		col := 0

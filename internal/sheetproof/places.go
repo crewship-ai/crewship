@@ -6,10 +6,12 @@ import (
 	"strings"
 )
 
-// Every place of a workbook that can hold a formula or an address is known by
-// name: either lines.go moves it, or it is free text, a colour or a word of a
-// list. An address found anywhere else stops the change, because nobody would
-// notice that it did not move.
+// The places of a workbook that hold a formula or an address are known by name,
+// and lines.go moves them. An address found anywhere else stops the change,
+// because nobody would notice that it did not move. The check has limits: it
+// does not look into free text, the words of a list and colours (freeAttrs,
+// freeTexts), and in the shapes and colours of drawings and charts it knows an
+// address only by its $ or !, since FFA100 is a colour there.
 
 // movedAttrs and movedTexts are what lines.go moves or refuses to leave behind.
 var movedAttrs = map[string]bool{
@@ -30,7 +32,7 @@ var movedTexts = map[string]bool{
 var freeAttrs = map[string]bool{
 	"name": true, "displayName": true, "uniqueName": true, "codeName": true, "comment": true, "description": true, "descr": true, "title": true,
 	"prompt": true, "promptTitle": true, "error": true, "errorTitle": true, "tooltip": true, "display": true, "text": true,
-	"type": true, "operator": true, "timePeriod": true, "iconSet": true, "rgb": true, "formatCode": true, "uid": true, "uri": true, "Ignorable": true,
+	"type": true, "operator": true, "timePeriod": true, "iconSet": true, "rgb": true, "formatCode": true, "uri": true,
 	"password": true, "hashValue": true, "saltValue": true, "algorithmName": true,
 	"totalsRowLabel": true, "totalsRowFunction": true, "dataCellStyle": true, "headerRowCellStyle": true, "totalsRowCellStyle": true,
 	"filter val": true, "customFilter val": true,
@@ -48,15 +50,32 @@ func addresses(text string) bool {
 	return found || err != nil
 }
 
-// strange names a place that holds an address nobody moves, or "".
-func strange(n *node) string {
+// strangeAttr names an attribute of n that holds an address nobody moves, or "".
+func strangeAttr(n *node) string {
 	for _, a := range n.attrs {
+		free := false
 		switch {
-		case a.space == nsRel, freeAttrs[a.name], freeAttrs[n.name+" "+a.name], n.space == nsMain && a.space == "" && movedAttrs[n.name+" "+a.name]:
-		case n.space == nsDrawing, n.space == nsChart: // their attributes are sizes, colours and words
-		case addresses(a.value):
+		case a.space == "":
+			free = freeAttrs[a.name] || freeAttrs[n.name+" "+a.name] || n.space == nsMain && movedAttrs[n.name+" "+a.name] ||
+				(n.space == nsDrawing || n.space == nsChart) && !strings.ContainsAny(a.value, "!$")
+		case a.space == nsRel: // the names of relationships
+			free = true
+		case a.name == "uid": // {00A10B20-...}
+			free = strings.HasPrefix(a.space, "http://schemas.microsoft.com/office/spreadsheetml/")
+		case a.name == "Ignorable": // x14ac xr2
+			free = a.space == nsMC
+		}
+		if !free && addresses(a.value) {
 			return n.name + " " + a.name
 		}
+	}
+	return ""
+}
+
+// strange names a place in n that holds an address nobody moves, or "".
+func strange(n *node) string {
+	if why := strangeAttr(n); why != "" {
+		return why
 	}
 	if key := n.space + " " + n.name; !movedTexts[key] && !freeTexts[key] && addresses(n.text) {
 		return n.name
@@ -75,6 +94,9 @@ func (b *book) known() error {
 	refuse := func(why string) error {
 		return errors.New("this workbook holds an address in a place that can't be moved safely (" + why + ")")
 	}
+	if why := strangeAttr(b.main.doc); why != "" {
+		return refuse(why)
+	}
 	for _, k := range b.main.doc.kids {
 		if k.is("sheets") {
 			continue
@@ -84,6 +106,9 @@ func (b *book) known() error {
 		}
 	}
 	for _, s := range b.sheets {
+		if why := strangeAttr(s.part.doc); why != "" {
+			return refuse(why)
+		}
 		for _, list := range s.rest {
 			for _, n := range list {
 				if why := strange(n); why != "" {

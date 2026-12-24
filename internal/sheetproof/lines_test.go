@@ -224,6 +224,14 @@ func TestUnknownPlacesStopTheChange(t *testing.T) {
 		why   string
 	}{
 		"attribute":     {[]string{s1, `<mergeCells count="1">`, `<mergeCells count="1" near="B5">`}, "mergeCells near"},
+		"other space":   {[]string{s1, `<mergeCells count="1">`, `<mergeCells count="1" xmlns:q="urn:q" q:description="B5">`}, "mergeCells description"},
+		"foreign uid":   {[]string{s1, `<mergeCells count="1">`, `<mergeCells count="1" xmlns:q="urn:q" q:uid="B5">`}, "mergeCells uid"},
+		"known uid":     {[]string{s1, `<mergeCells count="1">`, `<mergeCells count="1" xmlns:q="http://schemas.microsoft.com/office/spreadsheetml/2014/revision" q:uid="{00B5A1C0-0001-0000-0000-000000000000}">`}, ""},
+		"root":          {[]string{s1, `<worksheet `, `<worksheet near="B5" `}, "worksheet near"},
+		"workbook root": {[]string{wb, `<workbook `, `<workbook near="B5" `}, "workbook near"},
+		"chart":         {[]string{"xl/charts/chart1.xml", `<c:chartSpace `, `<c:chartSpace near="Data!B5" `}, "chartSpace near"},
+		// The limit the comment in places.go names: this could be a colour.
+		"chart, bare":   {[]string{"xl/charts/chart1.xml", `<c:chartSpace `, `<c:chartSpace near="B5" `}, ""},
 		"synchronised":  {[]string{s1, `<sheetPr>`, `<sheetPr syncRef="B5">`}, "sheetPr syncRef"},
 		"text":          {[]string{s1, `<pageSetup orientation="landscape"/>`, `<pageSetup orientation="landscape">Data!B5</pageSetup>`}, "pageSetup"},
 		"data table":    {[]string{s1, `<f>1+6</f>`, `<f t="dataTable" ref="C5" dt2D="0" dtr="0" r1="B2"/>`}, "formula"},
@@ -268,6 +276,22 @@ func TestNewLinesTakeTheSize(t *testing.T) {
 		}
 		if l.Columns && s.col(l.At-1).attrs == "" || l.Columns && l.At == 3 && s.col(4).attrs == "" || s.col(l.At+l.Count+1).width != "" {
 			t.Errorf("%s: the old columns: %+v", l, s.cols)
+		}
+	}
+}
+
+// A row with a look of its own counts even when that look is the plain one: it
+// hides the look of a column.
+func TestAPlainRowLookIsCompared(t *testing.T) {
+	plain := listBook(t)
+	looks := edit(t, listBook(t), s1, `</row></sheetData>`, `</row><row r="8" s="0" customFormat="1"/></sheetData>`)
+	same := Change{Sheets: []Sheet{{Name: "Data", From: "Data"}, {Name: "Přehled", From: "Přehled"}}}
+	for name, c := range map[string]struct {
+		a, b map[string]string
+		ok   bool
+	}{"kept": {looks, looks, true}, "lost": {looks, plain, false}, "added": {plain, looks, false}} {
+		if err := Compare(t.Context(), pack(t, c.a), pack(t, c.b), same); (err == nil) != c.ok {
+			t.Errorf("%s: %v", name, err)
 		}
 	}
 }
