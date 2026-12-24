@@ -202,3 +202,27 @@ func TestQH3_Create_BusyParentReturns409WithoutLaunchingChild(t *testing.T) {
 	default:
 	}
 }
+
+// What the asked agent wrote before and after a tool step reaches the asking
+// one, and the stored conversation, as two paragraphs.
+func TestQueryKeepsTextAroundAToolStepApart(t *testing.T) {
+	h, wsID, crewID, _, _, chatID := covQH3Rig(t)
+	delta := func(text string) string {
+		return `{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"` + text + `"}}}` + "\n"
+	}
+	h.orch = orchestrator.New(inbandAsgProvider{stream: delta("I'll look ") + delta("at it now.") +
+		`{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","name":"Read","input":{"file_path":"a.txt"}}]}}` + "\n" +
+		`{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":"x"}]}}` + "\n" +
+		delta("Done.") + `{"type":"result","subtype":"success","result":"Done."}` + "\n"}, newInbandAsgState(), newTestLogger())
+	rr := covQH3Post(t, h, covQH3Body(wsID, crewID, chatID), wsID)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("status = %d: %s", rr.Code, rr.Body.String())
+	}
+	if !strings.Contains(rr.Body.String(), `"I'll look at it now.\n\nDone."`) {
+		t.Errorf("answer: %s", rr.Body.String())
+	}
+	var stored string
+	if err := h.db.QueryRow(`SELECT COALESCE(response,'') FROM peer_conversations WHERE chat_id = ?`, chatID).Scan(&stored); err != nil || stored != "I'll look at it now.\n\nDone." {
+		t.Errorf("stored %q, %v", stored, err)
+	}
+}
