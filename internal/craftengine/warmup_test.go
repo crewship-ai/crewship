@@ -37,24 +37,63 @@ func (s *slowEngine) Prepare(context.Context) error {
 }
 func (s *slowEngine) Run(context.Context, string, []string, io.Writer, io.Writer) error { return nil }
 
-func captureWarmerLog(t *testing.T) *bytes.Buffer {
-	t.Helper()
-	var buf bytes.Buffer
-	var mu sync.Mutex
-	logger := slog.New(slog.NewTextHandler(writerFunc(func(p []byte) (int, error) {
-		mu.Lock()
-		defer mu.Unlock()
-		return buf.Write(p)
-	}), nil))
-	old := engines.logger
-	engines.logger = func() *slog.Logger { return logger }
-	t.Cleanup(func() { engines.logger = old })
-	return &buf
+// warmerLog is written by the preparations and read by the test.
+type warmerLog struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
 }
 
-type writerFunc func([]byte) (int, error)
+func (l *warmerLog) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.buf.Write(p)
+}
 
-func (f writerFunc) Write(p []byte) (int, error) { return f(p) }
+func (l *warmerLog) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.buf.String()
+}
+
+// settleWarmer waits until no preparation queued before runs any more. They
+// run one at a time, so one queued last finishes after all of them.
+func settleWarmer(t *testing.T) bool {
+	t.Helper()
+	last := &countingEngine{}
+	p := engines.add(last, false)
+	defer Forget(last)
+	select {
+	case <-p.done:
+		return true
+	case <-time.After(10 * time.Second):
+		t.Error("a background preparation is still running")
+		return false
+	}
+}
+
+// setWarmer changes the warmer for one test. Its variables are only written
+// while no preparation reads them, also when the test failed.
+func setWarmer(t *testing.T, set func()) {
+	t.Helper()
+	if !settleWarmer(t) {
+		t.FailNow()
+	}
+	logger, budget := engines.logger, engines.budget
+	set()
+	t.Cleanup(func() {
+		if settleWarmer(t) {
+			engines.logger, engines.budget = logger, budget
+		}
+	})
+}
+
+func captureWarmerLog(t *testing.T) *warmerLog {
+	t.Helper()
+	log := &warmerLog{}
+	logger := slog.New(slog.NewTextHandler(log, nil))
+	setWarmer(t, func() { engines.logger = func() *slog.Logger { return logger } })
+	return log
+}
 
 // Background preparations run one at a time, in the order they were queued,
 // and log when each starts and finishes.
@@ -91,20 +130,22 @@ func TestWarmPreparesEnginesOneAtATimeAndLogsIt(t *testing.T) {
 // is told the engine is preparing when that takes longer than it may wait.
 func TestWaitPreparedJoinsTheRunningPreparation(t *testing.T) {
 	captureWarmerLog(t)
-	var order []string
-	var mu sync.Mutex
-	e := &slowEngine{name: "e", prepare: 300 * time.Millisecond, order: &order, mu: &mu}
+	var now, most atomic.Int32
+	var order []*gatedEngine
+	e := &gatedEngine{begun: make(chan struct{}), let: make(chan struct{}), now: &now, most: &most, order: &order}
 	Warm(e)
 	if err := WaitPrepared(t.Context(), e, 20*time.Millisecond); !errors.Is(err, ErrPreparing) {
 		t.Fatalf("err = %v, want ErrPreparing", err)
 	}
+	close(e.let)
 	if err := WaitPrepared(t.Context(), e, 5*time.Second); err != nil {
 		t.Fatal(err)
 	}
-	if e.calls.Load() != 1 {
-		t.Fatalf("prepared %d times, want one shared preparation", e.calls.Load())
+	if len(order) != 1 {
+		t.Fatalf("prepared %d times, want one shared preparation", len(order))
 	}
-	if err := WaitPrepared(t.Context(), &countingEngine{}, time.Millisecond); err != nil {
+	// An engine without setup is not waited for.
+	if err := WaitPrepared(t.Context(), struct{ Engine }{&countingEngine{}}, 0); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -112,9 +153,7 @@ func TestWaitPreparedJoinsTheRunningPreparation(t *testing.T) {
 // A preparation past its budget is named in a warning and still completes.
 func TestWarmWarnsPastItsBudget(t *testing.T) {
 	log := captureWarmerLog(t)
-	old := engines.budget
-	engines.budget = 20 * time.Millisecond
-	t.Cleanup(func() { engines.budget = old })
+	setWarmer(t, func() { engines.budget = 20 * time.Millisecond })
 	var order []string
 	var mu sync.Mutex
 	e := &slowEngine{name: "slow", prepare: 150 * time.Millisecond, order: &order, mu: &mu}
