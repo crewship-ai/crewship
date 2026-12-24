@@ -468,6 +468,11 @@ type SelectedEnvironmentUnavailableError struct {
 func (e *SelectedEnvironmentUnavailableError) Error() string { return e.err.Error() }
 func (e *SelectedEnvironmentUnavailableError) Unwrap() error { return e.err }
 
+// Is lets the chat recognise the refusal without importing this package.
+func (e *SelectedEnvironmentUnavailableError) Is(target error) bool {
+	return target == chatbridge.ErrEnvironmentMissing
+}
+
 // Detail is the actionable sentence an API caller shows.
 func (e *SelectedEnvironmentUnavailableError) Detail() string {
 	return fmt.Sprintf("the crew's selected environment image %s is not present on this host; restore its image or explicitly rebuild the crew (crewship crew rebuild <crew>)", e.Ref)

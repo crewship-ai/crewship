@@ -963,7 +963,7 @@ func (c *Client) handleSendMessage(msg ClientMessage) {
 				askStateMu.Unlock()
 			}
 			streamStart.Do(func() { run = c.hub.beginSessionRun(payload.ChatID, c) })
-			if ev.Type == "error" {
+			if ev.ReportsFailure() {
 				streamedError = true
 			}
 			run.Emit(ev)

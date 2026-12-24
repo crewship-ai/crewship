@@ -4,6 +4,7 @@ import (
 	"archive/tar"
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"net"
 	"os"
@@ -11,6 +12,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/moby/moby/api/types/system"
 	"github.com/moby/moby/client"
@@ -202,5 +205,159 @@ func TestInstallFeatureCancelledStillRemovesStagedFiles(t *testing.T) {
 		&ResolvedFeature{Dir: dir, Metadata: FeatureMetadata{ID: "test-feature"}}, nil)
 	if err == nil || f.staged {
 		t.Fatalf("cancelled install: err=%v, files left behind=%v", err, f.staged)
+	}
+}
+
+// slowEngine answers like rootless Podman on a busy disk: each query first
+// waits for the next delay of its list, or for its deadline.
+type slowEngine struct {
+	featureCopyEngine
+	version, info []time.Duration
+	versions      int
+	infos         int
+}
+
+func stall(ctx context.Context, delays []time.Duration, call int) error {
+	if call >= len(delays) {
+		return nil
+	}
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-time.After(delays[call]):
+		return nil
+	}
+}
+
+func (f *slowEngine) ServerVersion(ctx context.Context, opts client.ServerVersionOptions) (client.ServerVersionResult, error) {
+	f.versions++
+	if err := stall(ctx, f.version, f.versions-1); err != nil {
+		return client.ServerVersionResult{}, err
+	}
+	return f.featureCopyEngine.ServerVersion(ctx, opts)
+}
+
+func (f *slowEngine) Info(ctx context.Context, opts client.InfoOptions) (client.SystemInfoResult, error) {
+	f.infos++
+	if err := stall(ctx, f.info, f.infos-1); err != nil {
+		return client.SystemInfoResult{}, err
+	}
+	return f.featureCopyEngine.Info(ctx, opts)
+}
+
+func TestFeatureCopyWaitsForABusyEngine(t *testing.T) {
+	rootless := featureCopyEngine{engine: "Podman Engine", rootless: true}
+	for _, tt := range []struct {
+		name            string
+		f               *slowEngine
+		versions, infos int
+	}{
+		{"slow answers", &slowEngine{featureCopyEngine: rootless, version: []time.Duration{9 * time.Second}, info: []time.Duration{9 * time.Second}}, 1, 1},
+		{"one missed answer each", &slowEngine{featureCopyEngine: rootless, version: []time.Duration{time.Hour}, info: []time.Duration{time.Hour}}, 2, 2},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				useExec, err := NewInstaller(tt.f, testLogger()).rootlessPodmanFeatureCopy(t.Context(), "scratch-id")
+				if err != nil || !useExec || tt.f.versions != tt.versions || tt.f.infos != tt.infos {
+					t.Fatalf("exec=%v err=%v versions=%d infos=%d", useExec, err, tt.f.versions, tt.f.infos)
+				}
+			})
+		})
+	}
+}
+
+func TestFeatureCopyFailsClearlyWhenTheEngineNeverAnswers(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		never := []time.Duration{time.Hour, time.Hour, time.Hour, time.Hour}
+		f := &slowEngine{featureCopyEngine: featureCopyEngine{engine: "Podman Engine", rootless: true}, info: never}
+		start := time.Now()
+		err := NewInstaller(f, testLogger()).copyFeature(t.Context(), "scratch-id", "/tmp/features", strings.NewReader("archive"))
+		if err == nil || !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "did not answer after 3 attempts") {
+			t.Fatalf("error = %v", err)
+		}
+		if len(f.copiedTars) != 0 || len(f.execCreated) != 0 {
+			t.Fatal("a copy path was chosen without an answer")
+		}
+		if waited := time.Since(start); f.infos != 3 || waited > 2*time.Minute {
+			t.Fatalf("infos=%d after %s", f.infos, waited)
+		}
+	})
+}
+
+func TestFeatureCopyStopsAtOnceWhenTheBuildIsCancelled(t *testing.T) {
+	for name, after := range map[string]time.Duration{
+		"during a query": 3 * time.Second,
+		"between two":    20500 * time.Millisecond,
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				ctx, cancel := context.WithCancel(t.Context())
+				time.AfterFunc(after, cancel)
+				f := &slowEngine{featureCopyEngine: featureCopyEngine{engine: "Podman Engine", rootless: true}, version: []time.Duration{time.Hour, time.Hour}}
+				start := time.Now()
+				_, err := NewInstaller(f, testLogger()).rootlessPodmanFeatureCopy(ctx, "scratch-id")
+				if !errors.Is(err, context.Canceled) || time.Since(start) != after || f.versions != 1 {
+					t.Fatalf("err=%v after %s, versions=%d", err, time.Since(start), f.versions)
+				}
+			})
+		})
+	}
+}
+
+// refusingEngine answers one of the two queries with an error at once.
+type refusingEngine struct {
+	slowEngine
+	versionErr, infoErr error
+}
+
+func (f *refusingEngine) ServerVersion(ctx context.Context, opts client.ServerVersionOptions) (client.ServerVersionResult, error) {
+	res, err := f.slowEngine.ServerVersion(ctx, opts)
+	return res, errors.Join(err, f.versionErr)
+}
+
+func (f *refusingEngine) Info(ctx context.Context, opts client.InfoOptions) (client.SystemInfoResult, error) {
+	res, err := f.slowEngine.Info(ctx, opts)
+	return res, errors.Join(err, f.infoErr)
+}
+
+func TestFeatureCopyReportsAnEngineErrorAtOnce(t *testing.T) {
+	denied := errors.New("permission denied")
+	for _, tt := range []struct {
+		name                string
+		versionErr, infoErr error
+		versions, infos     int
+	}{
+		{"detecting the engine", denied, nil, 1, 0},
+		{"inspecting Podman", nil, denied, 1, 1},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				f := &refusingEngine{slowEngine{featureCopyEngine: featureCopyEngine{engine: "Podman Engine", rootless: true}}, tt.versionErr, tt.infoErr}
+				start := time.Now()
+				err := NewInstaller(f, testLogger()).copyFeature(t.Context(), "scratch-id", "/tmp/features", strings.NewReader("archive"))
+				if !errors.Is(err, denied) || strings.Contains(err.Error(), "did not answer") {
+					t.Fatalf("error = %v", err)
+				}
+				if f.versions != tt.versions || f.infos != tt.infos || time.Since(start) != 0 {
+					t.Fatalf("versions=%d infos=%d after %s", f.versions, f.infos, time.Since(start))
+				}
+				if len(f.copiedTars) != 0 || len(f.execCreated) != 0 {
+					t.Fatal("a copy path was chosen without an answer")
+				}
+			})
+		})
+	}
+}
+
+func TestFeatureCopyAsksTheEngineOncePerBuild(t *testing.T) {
+	f := &slowEngine{featureCopyEngine: featureCopyEngine{engine: "Podman Engine", rootless: true}}
+	inst := NewInstaller(f, testLogger())
+	for _, scratch := range []string{"first", "first", "first", "second", "second"} {
+		if useExec, err := inst.rootlessPodmanFeatureCopy(t.Context(), scratch); err != nil || !useExec {
+			t.Fatalf("%s: exec=%v err=%v", scratch, useExec, err)
+		}
+	}
+	if f.versions != 2 || f.infos != 2 {
+		t.Fatalf("two builds asked versions=%d infos=%d times", f.versions, f.infos)
 	}
 }
