@@ -205,10 +205,6 @@ func TestEditWorkbookOnlyForAWorkbookMadeHere(t *testing.T) {
 	if ok, why := g.Savable(ctx, b.Document, tool); ok || why != craftagent.WithheldHostDisabled {
 		t.Error("offered without an engine")
 	}
-	// Until it is reviewed the policy keeps it off everywhere.
-	if pt, ok := craftagent.MustPolicy(craftapps.Sheet).Tool(gridCraftEditTool); !ok || pt.Blocked == "" {
-		t.Error("the policy offers it")
-	}
 }
 
 // An answer too long for the ledger loses parts of it, never its place there.

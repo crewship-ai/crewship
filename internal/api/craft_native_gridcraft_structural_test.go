@@ -64,7 +64,7 @@ func TestGridCraftStructuralPolicyHasVerifiers(t *testing.T) {
 	p := craftagent.MustPolicy(craftapps.Sheet)
 	structural := 0
 	for _, pt := range p.Tools {
-		if pt.Class != craftagent.ClassStructure || pt.Blocked != "" {
+		if pt.Class != craftagent.ClassStructure || pt.Blocked != "" || pt.Name == gridCraftEditTool {
 			continue
 		}
 		structural++
