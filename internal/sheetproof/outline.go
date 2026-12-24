@@ -1,0 +1,117 @@
+package sheetproof
+
+import (
+	"context"
+	"strconv"
+	"strings"
+)
+
+// Outline is what a workbook holds, read from its file.
+type Outline struct {
+	Sheets []SheetOutline
+	// Active is the index of the sheet the workbook opens on.
+	Active int
+	// Fixed says what keeps its sheets from being renamed, moved or deleted, or "".
+	Fixed string
+}
+
+// SheetOutline is one sheet. Used is the area that holds values, zero for none.
+type SheetOutline struct {
+	Name    string
+	Hidden  bool
+	Used    Area
+	Merged  []Area
+	Tables  bool
+	Objects []Object
+	cells   map[ref]*cell
+}
+
+// Object is one drawing object of a sheet, in the order Chart.Index counts.
+type Object struct {
+	Chart bool
+	Title string
+}
+
+// Read reads the outline of a workbook. It refuses what Compare can't read.
+func Read(ctx context.Context, file []byte) (Outline, error) {
+	b, err := readBook(ctx, file)
+	if err != nil {
+		return Outline{}, err
+	}
+	out := Outline{Fixed: b.unplain()}
+	for _, v := range b.main.doc.child("bookViews").list() {
+		out.Active, _ = strconv.Atoi(v.get("activeTab"))
+		break
+	}
+	if out.Active < 0 || out.Active >= len(b.sheets) {
+		out.Active = 0
+	}
+	for _, s := range b.sheets {
+		o := SheetOutline{Name: s.name, Hidden: s.state != "", cells: s.cells}
+		for r, c := range s.cells {
+			if c.value == "" && c.formula == nil {
+				continue
+			}
+			if o.Used == (Area{}) {
+				o.Used = Area{r.col, r.row, r.col, r.row}
+			}
+			o.Used = Area{min(o.Used.Col1, r.col), min(o.Used.Row1, r.row), max(o.Used.Col2, r.col), max(o.Used.Row2, r.row)}
+		}
+		for _, n := range s.rest["mergeCells"] {
+			for _, k := range n.kids {
+				if a, ok := ParseArea(k.get("ref")); ok {
+					o.Merged = append(o.Merged, a)
+				}
+			}
+		}
+		_, _, o.Tables, _ = b.guarded(s)
+		p, objects, _ := b.drawing(s)
+		for _, n := range objects {
+			x := Object{}
+			if chart := b.chartOf(p, n); chart != nil {
+				x.Chart = true
+				var runs []*node
+				if title := chartChild(chart.doc, "title"); title != nil {
+					title.find(nsDrawing, "t", &runs)
+				}
+				for _, t := range runs {
+					x.Title += t.text
+				}
+			}
+			o.Objects = append(o.Objects, x)
+		}
+		out.Sheets = append(out.Sheets, o)
+	}
+	return out, nil
+}
+
+// Shows is the text or the number of a cell, as it is stored.
+func (s SheetOutline) Shows(col, row int) string {
+	c := s.cells[ref{col, row}]
+	if c == nil {
+		return ""
+	}
+	return c.shows()
+}
+
+func (a Area) String() string {
+	from := ColumnName(a.Col1) + strconv.Itoa(a.Row1)
+	if a.Col1 == a.Col2 && a.Row1 == a.Row2 {
+		return from
+	}
+	return from + ":" + ColumnName(a.Col2) + strconv.Itoa(a.Row2)
+}
+
+// Quoted is an address on a sheet as a formula writes it.
+func Quoted(sheet, address string) string {
+	return "'" + strings.ReplaceAll(sheet, "'", "''") + "'!" + address
+}
+
+// SheetNames are the sheets a formula names; ok is false when it can't be read.
+func SheetNames(formula string) (names []string, ok bool) {
+	_, ok = sheetRefs(formula, func(name string) string {
+		names = append(names, name)
+		return name
+	})
+	return names, ok
+}

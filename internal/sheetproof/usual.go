@@ -21,7 +21,8 @@ func (p *pkg) bare() bool {
 	return true
 }
 
-func (p *pkg) dropUsual(before *pkg) error {
+// moved says that the list of sheets changes, and with it which one is open.
+func (p *pkg) dropUsual(before *pkg, moved bool) error {
 	main, err := p.one(p.root, "officeDocument")
 	if err != nil || main == nil || main.doc == nil {
 		return errors.New("no workbook")
@@ -64,7 +65,7 @@ func (p *pkg) dropUsual(before *pkg) error {
 	}); err != nil {
 		return err
 	}
-	main.doc = withoutNew(main.doc, was.doc, map[string]string{"workbookPr": "", "calcPr": ` :calcId="191029"`, "bookViews": "", "fileVersion": ` :appName="gridcraft"`})
+	main.doc = withoutNew(main.doc, was.doc, moved, map[string]string{"workbookPr": "", "calcPr": ` :calcId="191029"`, "bookViews": "", "fileVersion": ` :appName="gridcraft"`})
 	styles, err := p.one(main.rels, "styles")
 	if err != nil || styles == nil || styles.doc == nil {
 		return errors.New("no styles")
@@ -73,7 +74,7 @@ func (p *pkg) dropUsual(before *pkg) error {
 	if err != nil || old == nil || old.doc == nil {
 		return errors.New("no styles")
 	}
-	styles.doc = withoutNew(styles.doc, old.doc, map[string]string{"dxfs": ` :count="0"`, "tableStyles": ` :count="0" :defaultPivotStyle="PivotStyleLight16" :defaultTableStyle="TableStyleMedium2"`})
+	styles.doc = withoutNew(styles.doc, old.doc, moved, map[string]string{"dxfs": ` :count="0"`, "tableStyles": ` :count="0" :defaultPivotStyle="PivotStyleLight16" :defaultTableStyle="TableStyleMedium2"`})
 	for _, font := range styles.doc.child("fonts").list() {
 		calibri := font.child("name").get("val") == "Calibri"
 		var kids []*node
@@ -97,14 +98,14 @@ func (p *pkg) dropUsual(before *pkg) error {
 
 // withoutNew leaves out the elements that before did not have and that say
 // nothing: with these attributes and no content.
-func withoutNew(now, before *node, usual map[string]string) *node {
+func withoutNew(now, before *node, moved bool, usual map[string]string) *node {
 	out := *now
 	out.kids = nil
 	for _, k := range now.kids {
 		attrs, known := usual[k.name]
 		if known && k.space == nsMain && before.child(k.name) == nil && k.text == "" {
 			if k.name == "bookViews" {
-				if len(k.kids) == 1 && len(k.kids[0].kids) == 0 && (attrsOf(k.kids[0]) == ` :activeTab="0"` || attrsOf(k.kids[0]) == "") {
+				if len(k.kids) == 1 && len(k.kids[0].kids) == 0 && (attrsOf(k.kids[0]) == ` :activeTab="0"` || moved && attrsWithout(k.kids[0], "activeTab") == "" || attrsOf(k.kids[0]) == "") {
 					continue
 				}
 			} else if got := strings.TrimSuffix(attrsOf(k), ` :fullCalcOnLoad="1"`); len(k.kids) == 0 && got == attrs {

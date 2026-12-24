@@ -122,7 +122,7 @@ func (c *comparer) charts(where string, y *sheet, want Sheet) {
 		}
 		old, now := list[w.Index], objects[i]
 		if w.At == nil && w.Title == nil {
-			if why := c.sameNode(p, old, part, now); why != "" {
+			if why := c.sameNode(p, numbered(old), part, numbered(now)); why != "" && !(c.resizes(want) && c.sameObject(p, old, part, now) && keepsSize(y, old, now)) {
 				c.add(at, why)
 			}
 			if w.Sheet != want.From {
@@ -136,7 +136,7 @@ func (c *comparer) charts(where string, y *sheet, want Sheet) {
 			continue
 		}
 		if w.At == nil {
-			if why := c.samePlace(old, now, "from", "to", "ext", "pos"); why != "" {
+			if why := c.samePlace(old, now, "from", "to", "ext", "pos"); why != "" && !(c.resizes(want) && c.samePlace(old, now, "from", "ext", "pos") == "" && keepsSize(y, old, now)) {
 				c.add(at, why)
 			}
 		} else {
@@ -167,12 +167,172 @@ func (c *comparer) charts(where string, y *sheet, want Sheet) {
 		if attrsWithout(part.doc) != "" {
 			c.add(where, "its drawing has attributes")
 		}
+		var names []*node
+		part.doc.find(nsDraw, "cNvPr", &names)
+		numbers := map[string]bool{}
+		for _, n := range names {
+			numbers[n.get("id")] = true
+		}
+		if len(numbers) != len(names) {
+			c.add(where, "two objects of its drawing have one number")
+		}
 		ids := map[string]bool{}
 		namedIDs(part.doc, ids)
 		if len(ids) != len(part.rels) {
 			c.add(where, "its drawing leads to something no object shows")
 		}
 	}
+}
+
+// numbered is an object without the number and the name "Chart 2" the engine
+// gives each chart anew by its order in the drawing.
+func numbered(n *node) *node {
+	copied := *n
+	copied.kids = make([]*node, len(n.kids))
+	for i, k := range n.kids {
+		copied.kids[i] = numbered(k)
+	}
+	if n.space == nsDraw && n.name == "cNvPr" {
+		copied.attrs = nil
+		for _, a := range n.attrs {
+			if a.space == "" && a.name == "id" {
+				continue
+			}
+			if a.space == "" && a.name == "name" {
+				if rest, ok := strings.CutPrefix(a.value, "Chart "); ok && rest != "" && strings.Trim(rest, "0123456789") == "" {
+					a.value = "Chart"
+				}
+			}
+			copied.attrs = append(copied.attrs, a)
+		}
+	}
+	return &copied
+}
+
+// resizes: rows and columns of this sheet may get another size, so an object
+// over them ends in another cell.
+func (c *comparer) resizes(want Sheet) bool {
+	return len(want.Cells)+len(want.Formats)+len(want.Widths) > 0
+}
+
+// sameObject compares two objects but for the cell they end in.
+func (c *comparer) sameObject(px *part, x *node, py *part, y *node) bool {
+	without := func(n *node) *node {
+		n = numbered(n)
+		var kids []*node
+		for _, k := range n.kids {
+			if k.space != nsDraw || k.name != "to" {
+				kids = append(kids, k)
+			}
+		}
+		n.kids = kids
+		return n
+	}
+	return c.sameNode(px, without(x), py, without(y)) == ""
+}
+
+// EMU, the unit of drawings: for a pixel and for a point.
+const (
+	emuPixel = 9525
+	emuPoint = 12700
+)
+
+// keepsSize: the object states the size it had, and in this sheet's rows and
+// columns it takes that size, to a pixel.
+func keepsSize(s *sheet, old, now *node) bool {
+	stated := func(n *node) (int, int) {
+		var list []*node
+		n.find(nsDrawing, "ext", &list)
+		if len(list) != 1 {
+			return 0, 0
+		}
+		cx, _ := strconv.Atoi(list[0].get("cx"))
+		cy, _ := strconv.Atoi(list[0].get("cy"))
+		return cx, cy
+	}
+	cx, cy := stated(now)
+	if ox, oy := stated(old); cx <= 0 || cy <= 0 || ox != cx || oy != cy {
+		return false
+	}
+	corner := func(name string) (at [4]int, ok bool) {
+		for _, k := range now.kids {
+			if k.space != nsDraw || k.name != name {
+				continue
+			}
+			if ok || len(k.kids) != 4 {
+				return at, false
+			}
+			for i, field := range []string{"col", "colOff", "row", "rowOff"} {
+				v, err := strconv.Atoi(k.kids[i].text)
+				if err != nil || k.kids[i].name != field || v < 0 {
+					return at, false
+				}
+				at[i] = v
+			}
+			ok = true
+		}
+		return at, ok
+	}
+	from, ok1 := corner("from")
+	to, ok2 := corner("to")
+	if !ok1 || !ok2 || to[0]-from[0] > 1000 || to[2]-from[2] > 5000 {
+		return false
+	}
+	width, height := to[1]-from[1], to[3]-from[3]
+	for col := from[0] + 1; col <= to[0]; col++ {
+		w, ok := s.columnEMU(col)
+		if !ok {
+			return false
+		}
+		width += w
+	}
+	for r := from[2] + 1; r <= to[2]; r++ {
+		h, ok := s.rowEMU(r)
+		if !ok {
+			return false
+		}
+		height += h
+	}
+	near := func(a, b int) bool { return a-b <= emuPixel && b-a <= emuPixel }
+	return near(width, cx) && near(height, cy)
+}
+
+// columnEMU and rowEMU are the size of one column and one row. ok is false for
+// a sheet with defaults of its own and for a hidden one.
+func (s *sheet) columnEMU(col int) (int, bool) {
+	for _, n := range s.rest["sheetFormatPr"] {
+		if n.get("defaultColWidth") != "" || n.get("baseColWidth") != "" {
+			return 0, false
+		}
+	}
+	for _, c := range s.cols {
+		if col >= c.min && col <= c.max && c.width != "" {
+			return int((256*c.chars+18)/256*7) * emuPixel, !strings.Contains(c.attrs, "hidden")
+		}
+	}
+	return 64 * emuPixel, true
+}
+
+func (s *sheet) rowEMU(r int) (int, bool) {
+	points := 15.0
+	for _, n := range s.rest["sheetFormatPr"] {
+		if v := n.get("defaultRowHeight"); v != "" && v != "15" {
+			return 0, false
+		}
+	}
+	if x := s.rows[r]; x != nil {
+		if strings.Contains(x.attrs, "hidden") {
+			return 0, false
+		}
+		if _, rest, ok := strings.Cut(x.height, ` ht="`); ok {
+			v, _, _ := strings.Cut(rest, `"`)
+			var err error
+			if points, err = strconv.ParseFloat(v, 64); err != nil || !(points >= 0 && points <= 409.5) {
+				return 0, false
+			}
+		}
+	}
+	return int(points * emuPoint), true
 }
 
 func (c *comparer) samePlace(x, y *node, names ...string) string {

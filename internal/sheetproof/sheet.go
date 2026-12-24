@@ -75,6 +75,18 @@ func (c *comparer) sheet(x, y *sheet, want Sheet) {
 			if want.ChangesCharts {
 				continue
 			}
+			// Rows that grew move the end of what lies over them.
+			if len(old) == 1 && len(now) == 1 && c.resizes(want) && c.sameNode(x.part, old[0], y.part, now[0]) != "" {
+				if _, objects, why := c.a.drawing(x); why == "" {
+					same := want
+					same.Charts = nil
+					for i := range objects {
+						same.Charts = append(same.Charts, Chart{Sheet: want.From, Index: i})
+					}
+					c.charts(where, y, same)
+					continue
+				}
+			}
 		}
 		c.nodes(where, x.part, old, y.part, now)
 	}

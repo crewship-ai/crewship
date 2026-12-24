@@ -1,0 +1,673 @@
+// Package sheetedit changes a whole workbook in one step: sheets, cells,
+// formats, widths, merged cells and charts, from one request.
+//
+// The request becomes a list of engine commands and, beside it, the exact
+// result the file must hold (sheetproof.Change). The engine runs once in a
+// process of its own. Its file is kept only when it holds that result and
+// nothing else changed, and when a second, clean run calculates the same.
+package sheetedit
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"math"
+	"reflect"
+	"strconv"
+	"strings"
+	"unicode/utf16"
+	"unicode/utf8"
+
+	"github.com/crewship-ai/crewship/internal/sheetproof"
+)
+
+// Limits of one request. The comparison has its own above them.
+const (
+	maxSheets    = 50
+	maxCells     = 10_000
+	maxFormatted = 50_000
+	maxRows      = 1_000
+	maxCols      = 200
+	maxItems     = 200 // formats, widths, merged areas, charts
+	maxText      = 32_767
+	maxName      = 31
+	maxTitle     = 255
+)
+
+// Problem is what is wrong with a request: which parameter and why, so the
+// caller can put it right.
+type Problem struct {
+	Param string `json:"param"`
+	Why   string `json:"why"`
+}
+
+func (p *Problem) Error() string { return p.Param + ": " + p.Why }
+
+func problem(param, format string, args ...any) error {
+	return &Problem{Param: param, Why: fmt.Sprintf(format, args...)}
+}
+
+// Request is a checked request. Checking it against a workbook is Plan's work.
+type Request struct{ sheets []sheetEntry }
+
+type sheetEntry struct {
+	param   string
+	from    string // the sheet's name now, "" for a new one
+	name    string // its name afterwards
+	deleted bool
+	place   int // its place afterwards, 1-based; 0 stays
+	hidden  *bool
+	tab     *string
+	freeze  *sheetproof.Freeze
+	cells   []cellBlock
+	formats []formatEntry
+	widths  []sheetproof.Width
+	merge   []sheetproof.Area
+	unmerge []sheetproof.Area
+	charts  []chartEntry
+}
+
+type cellBlock struct {
+	param    string
+	col, row int
+	values   [][]any // nil, bool, float64, string or sheetproof.Formula
+}
+
+type formatEntry struct {
+	param string
+	sheetproof.Format
+}
+
+type chartEntry struct {
+	param  string
+	number int // which chart of the sheet, 1-based; 0 is a new one
+	delete bool
+	moveTo string
+	title  *string
+	kind   string
+	sheet  string // the sheet of its data
+	data   sheetproof.Area
+	at     *sheetproof.Area
+}
+
+// Schema is the input of the tool.
+const Schema = `{"type":"object","additionalProperties":false,"required":["sheets"],"properties":{"sheets":{"type":"array","minItems":1,"maxItems":50,"description":"One entry for each sheet you add or change; leave the others out.","items":{"type":"object","additionalProperties":false,"properties":{` +
+	`"sheet":{"type":"string","description":"The existing sheet to change. Leave out for a new sheet."},` +
+	`"name":{"type":"string","maxLength":31,"description":"A new sheet's name, or the new name of sheet."},` +
+	`"delete":{"type":"boolean"},"position":{"type":"integer","minimum":1,"description":"Its place among the sheets, 1 is first."},"hidden":{"type":"boolean"},` +
+	`"tab_color":{"type":"string","description":"#RRGGBB"},"freeze":{"type":"string","description":"The first cell that scrolls: A2 keeps row 1 in view. A1 keeps nothing."},` +
+	`"cells":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["at","values"],"properties":{"at":{"type":"string","description":"The first cell, such as A1."},"values":{"type":"array","items":{"type":"array"},"description":"Rows of values. Text starting with = is a formula, in English with commas. Other text stays exactly as given, so give numbers as numbers and a date as =DATE(2026,1,31). null empties the cell."}}}},` +
+	`"formats":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["range"],"properties":{"range":{"type":"string"},"number":{"type":"string","description":"A number format, such as #,##0.00 \"Kč\", 0% or d.m.yyyy."},"bold":{"type":"boolean"},"italic":{"type":"boolean"},"underline":{"type":"boolean"},"color":{"type":"string","description":"#RRGGBB"},"fill":{"type":"string","description":"#RRGGBB or none"},"font":{"type":"string"},"size":{"type":"number"},"align":{"type":"string","enum":["left","center","right"]},"valign":{"type":"string","enum":["top","center","bottom"]},"wrap":{"type":"boolean"},"border":{"type":"string","enum":["all","outside","top","bottom"]},"border_style":{"type":"string","enum":["thin","medium","thick","dashed","dotted","double"]},"border_color":{"type":"string"}}}},` +
+	`"widths":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["columns","chars"],"properties":{"columns":{"type":"string","description":"B or B:D"},"chars":{"type":"number","description":"Width in characters."}}}},` +
+	`"merge":{"type":"array","items":{"type":"string"}},"unmerge":{"type":"array","items":{"type":"string"}},` +
+	`"charts":{"type":"array","items":{"type":"object","additionalProperties":false,"properties":{"chart":{"type":"integer","minimum":1,"description":"Which existing chart of this sheet. Leave out for a new chart."},"type":{"type":"string","enum":["column","bar","line","pie","doughnut","area"]},"title":{"type":"string","description":"Required for a new chart."},"data":{"type":"string","description":"The labels and values with their headings, on any sheet: 'Data'!A1:B5."},"at":{"type":"string","description":"The cell under its upper left corner."},"move_to":{"type":"string","description":"The sheet to move an existing chart to."},"delete":{"type":"boolean"}}}}}}}}}`
+
+// Description says what the tool does and what it leaves to others.
+const Description = "Build or change a workbook in one call and one saved version: name, add, move, hide and delete sheets, write values and formulas, format cells, set column widths, merge cells, freeze rows, and add, move, rename or delete charts on any sheet. Put everything the person asked for into one call. Only for a workbook made in Crewship. It does not sort, filter, insert rows, change a chart's type or make pivot tables. The answer lists what is saved, checked against the saved file: do not read it again to check it. A refusal names the parameter and the reason; nothing was saved then."
+
+// strict reads an object with known fields only and says which one is wrong.
+func strict(param string, raw json.RawMessage, into any) error {
+	d := json.NewDecoder(bytes.NewReader(raw))
+	d.DisallowUnknownFields()
+	d.UseNumber()
+	err := d.Decode(into)
+	var wrong *json.UnmarshalTypeError
+	switch {
+	case err == nil:
+		return nil
+	case errors.As(err, &wrong):
+		at := param
+		if wrong.Field != "" {
+			at = join(param, wrong.Field)
+		}
+		return problem(at, "a %s is needed here, not a %s", kindName(wrong.Type), wrong.Value)
+	default:
+		if name, ok := strings.CutPrefix(err.Error(), "json: unknown field "); ok {
+			var known []string
+			t := reflect.TypeOf(into).Elem()
+			for i := 0; i < t.NumField(); i++ {
+				known = append(known, t.Field(i).Tag.Get("json"))
+			}
+			return problem(param, "it has no field %s; it takes %s", name, strings.Join(known, ", "))
+		}
+		return problem(param, "it can't be read")
+	}
+}
+
+func join(param, field string) string {
+	if param == "" {
+		return field
+	}
+	return param + "." + field
+}
+
+func kindName(t reflect.Type) string {
+	for t.Kind() == reflect.Pointer {
+		t = t.Elem()
+	}
+	switch t.Kind() {
+	case reflect.Slice:
+		return "list"
+	case reflect.Struct, reflect.Map:
+		return "object"
+	case reflect.Bool:
+		return "true or false"
+	case reflect.Int, reflect.Float64:
+		return "number"
+	default:
+		return t.Kind().String()
+	}
+}
+
+// Parse checks a request. formula says why a formula can't be written, or "".
+func Parse(raw json.RawMessage, formula func(string) string) (Request, error) {
+	var in struct {
+		Sheets []json.RawMessage `json:"sheets"`
+	}
+	if err := strict("", raw, &in); err != nil {
+		return Request{}, err
+	}
+	if len(in.Sheets) == 0 || len(in.Sheets) > maxSheets {
+		return Request{}, problem("sheets", "1 to %d entries are needed", maxSheets)
+	}
+	p := &parser{formula: formula}
+	var out Request
+	for i, raw := range in.Sheets {
+		s, err := p.sheet(fmt.Sprintf("sheets[%d]", i), raw)
+		if err != nil {
+			return Request{}, err
+		}
+		out.sheets = append(out.sheets, s)
+	}
+	return out, nil
+}
+
+type parser struct {
+	formula                 func(string) string
+	cells, formatted, items int
+}
+
+func (p *parser) count(param string, n int) error {
+	if p.items += n; p.items > maxItems {
+		return problem(param, "one call takes at most %d formats, widths, merged areas and charts together; send the rest in a second call", maxItems)
+	}
+	return nil
+}
+
+func (p *parser) sheet(at string, raw json.RawMessage) (sheetEntry, error) {
+	var in struct {
+		Sheet    *string           `json:"sheet"`
+		Name     *string           `json:"name"`
+		Delete   bool              `json:"delete"`
+		Position *int              `json:"position"`
+		Hidden   *bool             `json:"hidden"`
+		TabColor *string           `json:"tab_color"`
+		Freeze   *string           `json:"freeze"`
+		Cells    []json.RawMessage `json:"cells"`
+		Formats  []json.RawMessage `json:"formats"`
+		Widths   []json.RawMessage `json:"widths"`
+		Merge    []string          `json:"merge"`
+		Unmerge  []string          `json:"unmerge"`
+		Charts   []json.RawMessage `json:"charts"`
+	}
+	out := sheetEntry{param: at}
+	if err := strict(at, raw, &in); err != nil {
+		return out, err
+	}
+	if in.Sheet == nil && in.Name == nil {
+		return out, problem(at+".name", "name is required for a new sheet; to change an existing sheet give its name in sheet")
+	}
+	if in.Sheet != nil {
+		if out.from = *in.Sheet; out.from == "" {
+			return out, problem(at+".sheet", "the name of an existing sheet is needed")
+		}
+		out.name = out.from
+	}
+	if in.Name != nil {
+		out.name = *in.Name
+		if why := badName(out.name); why != "" {
+			return out, problem(at+".name", "%s", why)
+		}
+	}
+	if out.deleted = in.Delete; out.deleted {
+		if in.Sheet == nil {
+			return out, problem(at+".sheet", "name the existing sheet to delete")
+		}
+		if in.Name != nil || in.Position != nil || in.Hidden != nil || in.TabColor != nil || in.Freeze != nil ||
+			len(in.Cells)+len(in.Formats)+len(in.Widths)+len(in.Merge)+len(in.Unmerge)+len(in.Charts) > 0 {
+			return out, problem(at+".delete", "a deleted sheet takes no other change")
+		}
+		return out, nil
+	}
+	if in.Position != nil {
+		if out.place = *in.Position; out.place < 1 {
+			return out, problem(at+".position", "1 is the first place")
+		}
+	}
+	out.hidden = in.Hidden
+	var err error
+	if in.TabColor != nil {
+		if out.tab, err = color(at+".tab_color", *in.TabColor); err != nil {
+			return out, err
+		}
+	}
+	if in.Freeze != nil {
+		a, ok := sheetproof.ParseArea(strings.ToUpper(*in.Freeze))
+		if !ok || a.Col1 != a.Col2 || a.Row1 != a.Row2 || a.Col1 > maxCols || a.Row1 > maxRows {
+			return out, problem(at+".freeze", "one cell is needed: the first one that scrolls, such as A2")
+		}
+		out.freeze = &sheetproof.Freeze{Rows: a.Row1 - 1, Cols: a.Col1 - 1}
+	}
+	for i, raw := range in.Cells {
+		b, err := p.block(fmt.Sprintf("%s.cells[%d]", at, i), raw)
+		if err != nil {
+			return out, err
+		}
+		out.cells = append(out.cells, b)
+	}
+	for i, raw := range in.Formats {
+		f, err := p.format(fmt.Sprintf("%s.formats[%d]", at, i), raw)
+		if err != nil {
+			return out, err
+		}
+		out.formats = append(out.formats, f)
+	}
+	for i, raw := range in.Widths {
+		w, err := width(fmt.Sprintf("%s.widths[%d]", at, i), raw)
+		if err != nil {
+			return out, err
+		}
+		out.widths = append(out.widths, w)
+	}
+	for _, m := range []struct {
+		name string
+		in   []string
+		out  *[]sheetproof.Area
+	}{{"merge", in.Merge, &out.merge}, {"unmerge", in.Unmerge, &out.unmerge}} {
+		for i, s := range m.in {
+			param := fmt.Sprintf("%s.%s[%d]", at, m.name, i)
+			a, err := p.area(param, s)
+			if err != nil {
+				return out, err
+			}
+			if a.Col1 == a.Col2 && a.Row1 == a.Row2 {
+				return out, problem(param, "more than one cell is needed, such as A1:C1")
+			}
+			*m.out = append(*m.out, a)
+		}
+	}
+	for i, raw := range in.Charts {
+		c, err := p.chart(fmt.Sprintf("%s.charts[%d]", at, i), raw, out.name)
+		if err != nil {
+			return out, err
+		}
+		out.charts = append(out.charts, c)
+	}
+	return out, p.count(at, len(in.Formats)+len(in.Widths)+len(in.Merge)+len(in.Unmerge)+len(in.Charts))
+}
+
+// badName: the rules of a sheet's name.
+func badName(s string) string {
+	switch {
+	case s == "":
+		return "name is required"
+	case !utf8.ValidString(s) || len(utf16.Encode([]rune(s))) > maxName:
+		return fmt.Sprintf("a sheet's name has at most %d characters", maxName)
+	case strings.ContainsAny(s, `[]:*?/\`):
+		return `a sheet's name can't hold any of []:*?/\`
+	case strings.HasPrefix(s, "'") || strings.HasSuffix(s, "'"):
+		return "a sheet's name can't begin or end with '"
+	case strings.TrimSpace(s) != s || strings.ContainsFunc(s, func(r rune) bool { return r < 0x20 || r == 0x7f }):
+		return "a sheet's name can't begin or end with a blank or hold control characters"
+	case strings.EqualFold(s, "History"):
+		return "Excel keeps this name for itself"
+	}
+	return ""
+}
+
+func (p *parser) area(param, s string) (sheetproof.Area, error) {
+	a, ok := sheetproof.ParseArea(strings.ReplaceAll(strings.ToUpper(s), "$", ""))
+	if !ok {
+		return a, problem(param, "an area of this sheet is needed, such as A1:C5; whole rows and columns are not taken")
+	}
+	if a.Row2-a.Row1 >= maxRows || a.Col2-a.Col1 >= maxCols {
+		return a, problem(param, "an area has at most %d rows and %d columns", maxRows, maxCols)
+	}
+	return a, nil
+}
+
+func (p *parser) block(at string, raw json.RawMessage) (cellBlock, error) {
+	var in struct {
+		At     string  `json:"at"`
+		Values [][]any `json:"values"`
+	}
+	out := cellBlock{param: at}
+	if err := strict(at, raw, &in); err != nil {
+		return out, err
+	}
+	first, ok := sheetproof.ParseArea(strings.ToUpper(in.At))
+	if !ok || first.Col1 != first.Col2 || first.Row1 != first.Row2 {
+		return out, problem(at+".at", "one cell is needed, such as A1")
+	}
+	out.col, out.row = first.Col1, first.Row1
+	if len(in.Values) == 0 || len(in.Values) > maxRows {
+		return out, problem(at+".values", "1 to %d rows are needed", maxRows)
+	}
+	for i, row := range in.Values {
+		if len(row) > maxCols || out.col+len(row)-1 > 16384 || out.row+i > 1048576 {
+			return out, problem(fmt.Sprintf("%s.values[%d]", at, i), "a row has at most %d values", maxCols)
+		}
+		if p.cells += len(row); p.cells > maxCells {
+			return out, problem(at+".values", "one call writes at most %d cells; send the rest in a second call", maxCells)
+		}
+		for j, v := range row {
+			got, why := p.value(v)
+			if why != "" {
+				return out, problem(fmt.Sprintf("%s.values[%d][%d]", at, i, j), "%s", why)
+			}
+			row[j] = got
+		}
+	}
+	out.values = in.Values
+	return out, nil
+}
+
+func (p *parser) value(v any) (any, string) {
+	switch v := v.(type) {
+	case nil, bool:
+		return v, ""
+	case json.Number:
+		n, err := v.Float64()
+		if err != nil || math.IsInf(n, 0) {
+			return nil, "a workbook can't hold this number"
+		}
+		if n == math.Trunc(n) && math.Abs(n) >= 1e15 {
+			return nil, "a workbook keeps 15 digits of a number; send a longer code as text"
+		}
+		return n, ""
+	case string:
+		if v == "" {
+			return nil, ""
+		}
+		if !utf8.ValidString(v) || strings.ContainsFunc(v, func(r rune) bool {
+			return r < 0x20 && r != '\n' && r != '\t' || r == 0x7f || r >= 0xfffe && r <= 0xffff
+		}) {
+			return nil, "this text holds control characters"
+		}
+		if len(utf16.Encode([]rune(v))) > maxText {
+			return nil, fmt.Sprintf("a cell holds at most %d characters", maxText)
+		}
+		if !strings.HasPrefix(v, "=") {
+			return v, ""
+		}
+		if why := p.formula(v); why != "" {
+			return nil, why
+		}
+		if _, ok := sheetproof.SheetNames(v[1:]); !ok {
+			return nil, "this formula can't be read"
+		}
+		return sheetproof.Formula(v[1:]), ""
+	default:
+		return nil, "a number, text, true, false or null is needed"
+	}
+}
+
+func color(param, s string) (*string, error) {
+	hex, ok := strings.CutPrefix(s, "#")
+	if !ok || len(hex) != 6 || strings.Trim(hex, "0123456789abcdefABCDEF") != "" {
+		return nil, problem(param, "a colour is written #RRGGBB, such as #1F4E79")
+	}
+	hex = strings.ToUpper(hex)
+	return &hex, nil
+}
+
+func oneOf(param, s string, of ...string) (*string, error) {
+	for _, x := range of {
+		if s == x {
+			return &x, nil
+		}
+	}
+	return nil, problem(param, "it is one of %s", strings.Join(of, ", "))
+}
+
+func (p *parser) format(at string, raw json.RawMessage) (formatEntry, error) {
+	var in struct {
+		Range       string   `json:"range"`
+		Number      *string  `json:"number"`
+		Bold        *bool    `json:"bold"`
+		Italic      *bool    `json:"italic"`
+		Underline   *bool    `json:"underline"`
+		Color       *string  `json:"color"`
+		Fill        *string  `json:"fill"`
+		Font        *string  `json:"font"`
+		Size        *float64 `json:"size"`
+		Align       *string  `json:"align"`
+		VAlign      *string  `json:"valign"`
+		Wrap        *bool    `json:"wrap"`
+		Border      *string  `json:"border"`
+		BorderStyle *string  `json:"border_style"`
+		BorderColor *string  `json:"border_color"`
+	}
+	out := formatEntry{param: at}
+	err := strict(at, raw, &in)
+	if err != nil {
+		return out, err
+	}
+	if out.Area, err = p.area(at+".range", in.Range); err != nil {
+		return out, err
+	}
+	if p.formatted += (out.Col2 - out.Col1 + 1) * (out.Row2 - out.Row1 + 1); p.formatted > maxFormatted {
+		return out, problem(at+".range", "one call formats at most %d cells", maxFormatted)
+	}
+	if in.Number != nil {
+		if *in.Number == "" || len(*in.Number) > 255 || !utf8.ValidString(*in.Number) || strings.ContainsFunc(*in.Number, func(r rune) bool { return r < 0x20 }) {
+			return out, problem(at+".number", "a number format is needed, such as #,##0.00; General is the plain one")
+		}
+		out.Number = in.Number
+	}
+	out.Bold, out.Italic, out.Underline, out.Wrap = in.Bold, in.Italic, in.Underline, in.Wrap
+	if in.Color != nil {
+		if out.Color, err = color(at+".color", *in.Color); err != nil {
+			return out, err
+		}
+	}
+	if in.Fill != nil {
+		none := ""
+		if out.Fill = &none; *in.Fill != "none" {
+			if out.Fill, err = color(at+".fill", *in.Fill); err != nil {
+				return out, err
+			}
+		}
+	}
+	if in.Font != nil {
+		if *in.Font == "" || len(*in.Font) > maxName || strings.ContainsFunc(*in.Font, func(r rune) bool { return r < 0x20 || strings.ContainsRune(`<>&"`, r) }) {
+			return out, problem(at+".font", "the name of a font is needed, such as Arial")
+		}
+		out.FontName = in.Font
+	}
+	if in.Size != nil {
+		if *in.Size < 1 || *in.Size > 409 || *in.Size*2 != math.Trunc(*in.Size*2) {
+			return out, problem(at+".size", "a size is 1 to 409, in halves")
+		}
+		out.Size = in.Size
+	}
+	if in.Align != nil {
+		if out.Horizontal, err = oneOf(at+".align", *in.Align, "left", "center", "right"); err != nil {
+			return out, err
+		}
+	}
+	if in.VAlign != nil {
+		if out.Vertical, err = oneOf(at+".valign", *in.VAlign, "top", "center", "bottom"); err != nil {
+			return out, err
+		}
+	}
+	if in.Border == nil && (in.BorderStyle != nil || in.BorderColor != nil) {
+		return out, problem(at+".border", "say which edges: all, outside, top or bottom")
+	}
+	if in.Border != nil {
+		b := sheetproof.Border{Style: "thin", Color: "000000"}
+		edges, err := oneOf(at+".border", *in.Border, "all", "outside", "top", "bottom")
+		if err != nil {
+			return out, err
+		}
+		b.Edges = *edges
+		if in.BorderStyle != nil {
+			style, err := oneOf(at+".border_style", *in.BorderStyle, "thin", "medium", "thick", "dashed", "dotted", "double")
+			if err != nil {
+				return out, err
+			}
+			b.Style = *style
+		}
+		if in.BorderColor != nil {
+			c, err := color(at+".border_color", *in.BorderColor)
+			if err != nil {
+				return out, err
+			}
+			b.Color = *c
+		}
+		out.Border = &b
+	}
+	if out.Format == (sheetproof.Format{Area: out.Area}) {
+		return out, problem(at, "it changes nothing; give at least one of number, bold, color, fill, align, border and the others")
+	}
+	return out, nil
+}
+
+func width(at string, raw json.RawMessage) (sheetproof.Width, error) {
+	var in struct {
+		Columns string  `json:"columns"`
+		Chars   float64 `json:"chars"`
+	}
+	if err := strict(at, raw, &in); err != nil {
+		return sheetproof.Width{}, err
+	}
+	from, to, two := strings.Cut(strings.ToUpper(in.Columns), ":")
+	if !two {
+		to = from
+	}
+	a, ok := sheetproof.ParseArea(from + "1:" + to + "1")
+	if !ok || a.Col2-a.Col1 >= maxCols {
+		return sheetproof.Width{}, problem(at+".columns", "columns are written B or B:D")
+	}
+	if in.Chars < 1 || in.Chars > 250 {
+		return sheetproof.Width{}, problem(at+".chars", "a width is 1 to 250 characters")
+	}
+	return sheetproof.Width{First: a.Col1, Last: a.Col2, Chars: in.Chars}, nil
+}
+
+// address reads an address that can name its sheet.
+func address(s, sheet string) (string, string, bool) {
+	i := strings.LastIndexByte(s, '!')
+	if i < 0 {
+		return sheet, s, true
+	}
+	sheet, s = s[:i], s[i+1:]
+	if strings.HasPrefix(sheet, "'") {
+		if len(sheet) < 3 || !strings.HasSuffix(sheet, "'") {
+			return "", "", false
+		}
+		sheet = strings.ReplaceAll(sheet[1:len(sheet)-1], "''", "'")
+	}
+	return sheet, s, sheet != ""
+}
+
+func (p *parser) chart(at string, raw json.RawMessage, sheet string) (chartEntry, error) {
+	var in struct {
+		Chart  *int    `json:"chart"`
+		Type   *string `json:"type"`
+		Title  *string `json:"title"`
+		Data   *string `json:"data"`
+		At     *string `json:"at"`
+		MoveTo *string `json:"move_to"`
+		Delete bool    `json:"delete"`
+	}
+	out := chartEntry{param: at}
+	err := strict(at, raw, &in)
+	if err != nil {
+		return out, err
+	}
+	if in.Title != nil {
+		if len([]rune(*in.Title)) > maxTitle || !utf8.ValidString(*in.Title) || strings.ContainsFunc(*in.Title, func(r rune) bool { return r < 0x20 }) {
+			return out, problem(at+".title", "a title is one line of at most %d characters", maxTitle)
+		}
+		out.title = in.Title
+	}
+	if in.At != nil {
+		if in.MoveTo != nil {
+			sheet = *in.MoveTo
+		}
+		on, cell, ok := address(*in.At, sheet)
+		a, read := sheetproof.ParseArea(strings.ReplaceAll(strings.ToUpper(cell), "$", ""))
+		if !ok || !read || a.Col1 != a.Col2 || a.Row1 != a.Row2 {
+			return out, problem(at+".at", "one cell is needed, such as E2")
+		}
+		if on != sheet {
+			return out, problem(at+".at", "it is a cell of this entry's sheet, %q; to place a chart on %q put it into the charts of that sheet's entry", sheet, on)
+		}
+		out.at = &a
+	}
+	if in.Chart == nil {
+		switch {
+		case in.Delete || in.MoveTo != nil:
+			return out, problem(at+".chart", "say which chart: 1 is the first chart of this sheet")
+		case in.Type == nil:
+			return out, problem(at+".type", "type is required for a new chart: column, bar, line, pie, doughnut or area")
+		case in.Title == nil:
+			return out, problem(at+".title", "title is required for a new chart; an empty one shows none")
+		case in.Data == nil:
+			return out, problem(at+".data", "data is required for a new chart, such as 'Data'!A1:B5")
+		case in.At == nil:
+			return out, problem(at+".at", "at is required for a new chart, such as E2")
+		}
+		kind, err := oneOf(at+".type", *in.Type, "column", "bar", "line", "pie", "doughnut", "area")
+		if err != nil {
+			return out, err
+		}
+		on, area, ok := address(*in.Data, sheet)
+		if !ok {
+			return out, problem(at+".data", "an area is needed, such as 'Data'!A1:B5")
+		}
+		if out.data, err = p.area(at+".data", area); err != nil {
+			return out, err
+		}
+		if out.data.Row1 == out.data.Row2 || out.data.Col1 == out.data.Col2 {
+			return out, problem(at+".data", "the labels and at least one row or column of values are needed, such as A1:B5")
+		}
+		out.kind, out.sheet = *kind, on
+		return out, nil
+	}
+	if out.number = *in.Chart; out.number < 1 {
+		return out, problem(at+".chart", "1 is the first chart of this sheet")
+	}
+	if in.Type != nil || in.Data != nil {
+		return out, problem(at, "the type and the data of an existing chart can't be changed; delete it and add a new one")
+	}
+	if out.delete = in.Delete; out.delete {
+		if in.Title != nil || in.At != nil || in.MoveTo != nil {
+			return out, problem(at+".delete", "a deleted chart takes no other change")
+		}
+		return out, nil
+	}
+	if in.MoveTo != nil {
+		if out.moveTo = *in.MoveTo; out.moveTo == "" || in.At == nil {
+			return out, problem(at+".at", "say where on the other sheet the chart goes, such as E2")
+		}
+	}
+	if in.Title == nil && in.At == nil {
+		return out, problem(at, "it changes nothing; give title, at, move_to or delete")
+	}
+	return out, nil
+}
+
+func quote(names []string) string {
+	out := make([]string, 0, len(names))
+	for i, n := range names {
+		if i == 20 {
+			out = append(out, fmt.Sprintf("and %d more", len(names)-20))
+			break
+		}
+		out = append(out, strconv.Quote(n))
+	}
+	return strings.Join(out, ", ")
+}

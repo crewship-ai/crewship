@@ -4,6 +4,8 @@ import (
 	"regexp"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/crewship-ai/crewship/internal/sheetresults"
 )
 
 // nativeAgentFormulaFunctions is the whole set of functions an agent-written
@@ -203,4 +205,20 @@ func isFormulaNameStart(r rune) bool {
 
 func isFormulaNamePart(r rune) bool {
 	return isFormulaNameStart(r) || r >= '0' && r <= '9' || r == '.'
+}
+
+// CraftAgentFormulaRefusal says why an agent may not write a formula, or "".
+func CraftAgentFormulaRefusal(text string) string {
+	if nativeAgentEngineFormula(text) {
+		return ""
+	}
+	for _, name := range sheetresults.Calls(text) {
+		if !nativeAgentFormulaFunctions[strings.ToUpper(name)] {
+			return "the function " + name + " is not offered to agents; calculate it another way or tell the person"
+		}
+	}
+	if strings.Contains(text, ";") {
+		return "arguments are separated by commas, not semicolons"
+	}
+	return "this formula can't be written: use cells and areas such as B2:B10, sheet names and plain functions, without defined names, table names, brackets or other workbooks"
 }

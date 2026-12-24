@@ -48,6 +48,22 @@ type comparer struct {
 	same    map[[2]*part]string
 }
 
+// moves says whether the list of sheets changes, by their names before.
+func (c Change) moves(a *book) bool {
+	if c.Sheets == nil {
+		return false
+	}
+	if len(c.Sheets) != len(a.sheets) {
+		return true
+	}
+	for i, s := range c.Sheets {
+		if s.From != a.sheets[i].name {
+			return true
+		}
+	}
+	return false
+}
+
 // Compare returns nil when candidate is base with change and nothing else, and
 // Differences (or why the files can't be compared) otherwise.
 func Compare(ctx context.Context, base, candidate []byte, change Change) error {
@@ -63,7 +79,7 @@ func Compare(ctx context.Context, base, candidate []byte, change Change) error {
 		return fmt.Errorf("after: %w", err)
 	}
 	if a.bare() {
-		if err := files.dropUsual(a.pkg); err != nil {
+		if err := files.dropUsual(a.pkg, change.moves(a)); err != nil {
 			return Differences{{"workbook", err.Error()}}
 		}
 	}
