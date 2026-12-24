@@ -59,35 +59,3 @@ func TestReadPicturesChecksWhatAFileIs(t *testing.T) {
 		t.Error("read without the host")
 	}
 }
-
-// A photo that lies on its side in its file is told to the agent, once.
-func TestATurnedPhotoIsToldInTheAnswer(t *testing.T) {
-	exif := func(order string, orientation byte) []byte {
-		value, count, tag, size, first, one := "\x00"+string(orientation)+"\x00\x00", "\x00\x01", "\x01\x12\x00\x03", "\x00\x00\x00\x01", "\x00\x00\x00\x08", "\x00\x2a"
-		if order == "II" {
-			value, count, tag, size, first, one = string(orientation)+"\x00\x00\x00", "\x01\x00", "\x12\x01\x03\x00", "\x01\x00\x00\x00", "\x08\x00\x00\x00", "\x2a\x00"
-		}
-		body := "Exif\x00\x00" + order + one + first + count + tag + size + value
-		return []byte("\xff\xd8\xff\xe1\x00" + string(rune(len(body)+2)) + body + "\xff\xda")
-	}
-	for name, c := range map[string]struct {
-		file   []byte
-		turned bool
-	}{
-		"big endian": {exif("MM", 6), true}, "little endian": {exif("II", 8), true}, "upright": {exif("MM", 1), false},
-		"none": {[]byte("\xff\xd8\xff\xda"), false}, "cut": {exif("MM", 6)[:24], false}, "png": {[]byte("\x89PNG\r\n"), false}, "empty": {nil, false},
-	} {
-		s := EngineScoped{Files: func(context.Context, string, int64) ([]byte, error) { return c.file, nil }}
-		ctx, note := s.noting(t.Context())
-		for range 2 {
-			if _, err := ReadFile(ctx, "/crew/shared/a.jpg", 1); err != nil {
-				t.Fatal(err)
-			}
-		}
-		var out Candidate
-		note(&out)
-		if len(out.Files) != 1 || (len(out.Warnings) == 1) != c.turned || len(out.Warnings) > 1 {
-			t.Errorf("%s: %+v", name, out)
-		}
-	}
-}

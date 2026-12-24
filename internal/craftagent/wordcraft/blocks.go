@@ -3,6 +3,7 @@ package wordcraft
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"math"
 	"strconv"
 	"strings"
@@ -33,7 +34,7 @@ const blocksSchema = `{"type":"object","required":["after","blocks"],"additional
 	`"picture":{"type":"string","minLength":1,"description":"a picture on a line of its own: ` + craftagent.PictureSource + `"},` +
 	`"alt":{"type":"string","minLength":1,"maxLength":1000,"description":"for picture, required: what it shows, for people who can't see it"},` +
 	`"width":{"type":"number","minimum":0.5,"maximum":50,"description":"for picture: centimetres; its own size when left out. Never wider than the text"},` +
-	`"caption":{"type":"string","minLength":1,"description":"for picture: a line below it, a paragraph of its own, in the style Caption when the document has it"},` +
+	`"caption":{"type":"string","minLength":1,"description":"for picture: a line below it, a paragraph of its own, aligned as the picture, in the style Caption or, in a document without it, small and italic as that style"},` +
 	`"style":{"type":"string","description":"paragraph style, for text; Normal when left out"},` +
 	`"align":{"enum":["left","center","right","justify"],"description":"for text and picture"},` +
 	`"new_page":{"type":"boolean","description":"start this text or picture on a new page"},` +
@@ -80,6 +81,9 @@ type newBlock struct {
 	picture, alt string
 	width        float64
 	captioned    bool
+	// look: a caption in a document without the style Caption, which gets that
+	// style's look directly.
+	look bool
 }
 
 // decode checks the request and returns the paragraph to insert after and the
@@ -156,10 +160,11 @@ func (p *blocksParams) decode(m *model, raw json.RawMessage) (int, []newBlock, e
 				width: math.Round(b.Width*pointsPerCm*100) / 100, captioned: b.Caption != ""})
 			if b.Caption != "" {
 				style := m.styleName("Caption")
-				if m.unknownStyle([]string{style}) != nil {
+				look := m.unknownStyle([]string{style}) != nil
+				if look {
 					style = m.styleName("Normal")
 				}
-				out = append(out, newBlock{text: b.Caption, style: style, align: b.Align})
+				out = append(out, newBlock{text: b.Caption, style: style, align: b.Align, look: look})
 			}
 		case b.Items != nil:
 			if len(b.Items) == 0 {
@@ -292,6 +297,12 @@ func planBlocks(m *model, raw json.RawMessage) (plan, error) {
 			continue
 		}
 		add("text.insert", map[string]any{"text": b.text, "raw": true})
+		if b.look {
+			add("select.range", map[string]any{"anchor": pos(at, 0), "focus": pos(at, len(b.text))})
+			add("format.set", map[string]any{"props": map[string]any{"size": captionSize, "italic": true}})
+			add("para.spacing", map[string]any{"after": captionSpace})
+			add("caret.set", map[string]any{"pos": pos(at, len(b.text))})
+		}
 	}
 	request.commands(add)
 	first := after + 1
@@ -310,6 +321,12 @@ func planBlocks(m *model, raw json.RawMessage) (plan, error) {
 
 // spaceAfterTable is the space above the text that follows a table, in points.
 const spaceAfterTable = 12
+
+// The look of Word's own style Caption, in points.
+const (
+	captionSize  = 9
+	captionSpace = 10
+)
 
 // maxStoredBytes bounds what the answer says about the inserted blocks.
 const maxStoredBytes = 1 << 10
@@ -543,6 +560,16 @@ func (w newBlock) differs(m *model, raw json.RawMessage) (num int, problem strin
 	if w.list == "" {
 		if !m.isStyle(got.Props.Style, w.style) {
 			return -1, "the style differs"
+		}
+		if w.look {
+			runs, ok := got.formatSequence()
+			var size float64
+			if ok && len(runs) == 1 {
+				size, _ = strconv.ParseFloat(fmt.Sprint(runs[0]["size"]), 64)
+			}
+			if size != captionSize || runs[0]["italic"] != true {
+				return -1, "the look of the caption differs"
+			}
 		}
 		return -1, ""
 	}

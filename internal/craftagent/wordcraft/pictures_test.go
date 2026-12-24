@@ -63,6 +63,10 @@ func TestPictureBlocksArePlanned(t *testing.T) {
 	if !slices.Equal(p.pictures, []string{"attachment:a1", "/output/eva/b.png"}) || !slices.Equal(p.at, []int{2, 4}) || !slices.Contains(names, "para.keepNext") {
 		t.Errorf("%v %v %v", p.pictures, p.at, names)
 	}
+	// This document has no style Caption: the caption gets its look directly.
+	if i := slices.Index(names, "format.set"); i < 1 || names[i-1] != "select.range" || strings.Count(strings.Join(names, " "), "format.set") != 1 {
+		t.Errorf("the caption's look: %v", names)
+	}
 	if !strings.Contains(string(p.stored), `"pictures":[2,4]`) || p.changes[0].Count != 3 {
 		t.Errorf("%s %+v", p.stored, p.changes)
 	}

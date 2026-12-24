@@ -39,7 +39,7 @@ type EngineScoped struct {
 // noting is ctx whose pictures are also noted on the candidate of a write.
 func (s EngineScoped) noting(ctx context.Context) (context.Context, func(*Candidate)) {
 	read := s.Files
-	var used, turned []string
+	var used []string
 	if read != nil {
 		var mu sync.Mutex
 		s.Files = func(ctx context.Context, path string, limit int64) ([]byte, error) {
@@ -48,19 +48,11 @@ func (s EngineScoped) noting(ctx context.Context) (context.Context, func(*Candid
 			defer mu.Unlock()
 			if err == nil && !slices.Contains(used, path) {
 				used = append(used, path)
-				if jpegTurned(b) {
-					turned = append(turned, path)
-				}
 			}
 			return b, err
 		}
 	}
-	return s.ctx(ctx), func(c *Candidate) {
-		c.Files = used
-		for _, path := range turned {
-			c.Warnings = append(c.Warnings, "The photo "+path+" is stored turned, as phones do, and may lie on its side in the document. Save a copy turned upright, use that one instead, and tell the person.")
-		}
-	}
+	return s.ctx(ctx), func(c *Candidate) { c.Files = used }
 }
 
 func (s EngineScoped) ctx(ctx context.Context) context.Context {

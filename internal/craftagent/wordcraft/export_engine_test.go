@@ -42,7 +42,27 @@ func TestExportPDF(t *testing.T) {
 	if png.Encode(&logo, pic) != nil || jpeg.Encode(&photo, pic, nil) != nil {
 		t.Fatal("not encoded")
 	}
-	ctx := pictureFiles(t, map[string][]byte{"attachment:logo": logo.Bytes(), "/output/eva/photo.jpg": photo.Bytes()})
+	// 480 × 640 as a phone stores it: on its side, with a note to turn it. Upright
+	// it has sky above, grass below and a red sun on the left.
+	side := image.NewRGBA(image.Rect(0, 0, 640, 480))
+	for x := range 480 {
+		for y := range 640 {
+			c := color.RGBA{120, 180, 240, 255}
+			if y > 400 {
+				c = color.RGBA{60, 150, 60, 255}
+			}
+			if x > 40 && x < 160 && y > 40 && y < 160 {
+				c = color.RGBA{220, 40, 40, 255}
+			}
+			side.Set(y, 479-x, c)
+		}
+	}
+	var phone bytes.Buffer
+	if jpeg.Encode(&phone, side, nil) != nil {
+		t.Fatal("not encoded")
+	}
+	turned := []byte("\xff\xd8\xff\xe1\x00\x22Exif\x00\x00MM\x00\x2a\x00\x00\x00\x08\x00\x01\x01\x12\x00\x03\x00\x00\x00\x01\x00\x06\x00\x00\x00\x00\x00\x00" + phone.String()[2:])
+	ctx := pictureFiles(t, map[string][]byte{"attachment:logo": logo.Bytes(), "/output/eva/photo.jpg": photo.Bytes(), "attachment:phone": turned})
 	var warnings []string
 	blocks := func(on []byte, params string) []byte {
 		t.Helper()
@@ -53,7 +73,7 @@ func TestExportPDF(t *testing.T) {
 			t.Fatalf("%s %+v", raw, c.Losses)
 		}
 		if err := a.Verify(ctx, craftagent.Document{}, craftagent.Tool{Name: call.Tool}, call, on, c.Bytes); err != nil {
-			t.Fatalf("%+v", err)
+			t.Fatalf("%+v %s", err, mustText(t, craftagent.AsRefusal(err)))
 		}
 		warnings = c.Warnings
 		return c.Bytes
@@ -93,6 +113,10 @@ func TestExportPDF(t *testing.T) {
 	if len(warnings) != 1 || !strings.Contains(warnings[0], "The picture in block 3 is 1") {
 		t.Errorf("a picture wider than the text: %q", warnings)
 	}
+	phoneDoc := blocks(empty, `{"after":0,"blocks":[{"text":"Zahrada dnes","style":"Heading 1"},{"picture":"attachment:phone","alt":"Zahrada","width":6,"align":"right","caption":"Obrázek 1: Stav v prosinci"},{"text":"Text po popisku má zase běžné písmo a zarovnání."}]}`)
+	if len(warnings) != 0 {
+		t.Errorf("a phone photo: %q", warnings)
+	}
 	files := map[string]struct {
 		doc               []byte
 		comments, changes int
@@ -100,6 +124,7 @@ func TestExportPDF(t *testing.T) {
 	}{
 		"faktura":    {blocks(empty, invoice), 0, 0, "17 500 Kč"},
 		"nabidka":    {offer, 0, 0, "Obrázek 1: Návrh záhonu"},
+		"fotka":      {phoneDoc, 0, 0, "Stav v prosinci"},
 		"dve-strany": {blocks(empty, two), 0, 0, "Kapitola 6"},
 		"zmeny": {person(doc, `review.trackChanges={"value":true}`, `select.range={"anchor":{"story":"body","path":[1],"off":0},"focus":{"story":"body","path":[1],"off":9}}`, `text.delete`,
 			`caret.set={"pos":{"block":2,"off":0}}`, `text.insert={"text":"Vložený ","raw":true}`, `review.trackChanges={"value":false}`,

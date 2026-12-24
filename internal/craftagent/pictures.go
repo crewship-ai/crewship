@@ -22,7 +22,8 @@ const (
 // host decides it (FileReader); every tool that takes a picture says the same.
 const PictureSource = "attachment:<id> for a file the person attached to this chat, or the full path of a file in /output/<your agent>/ or /crew/shared/. PNG or JPEG, up to 10 MB and 64 million pixels; convert any other picture to one of them first. No web address: ask the person to attach the picture. When only workspace owners and administrators would newly see an attached file, the chat asks the person first (needs_confirmation). Never carry an attachment of a private chat to people who can't open the chat, not through a file of your own either"
 
-// Picture is a PNG or JPEG file and its size in pixels.
+// Picture is a PNG or JPEG file and its size in pixels. A photo that its file
+// says to show turned is turned already.
 type Picture struct {
 	Data          []byte
 	Width, Height int
@@ -56,6 +57,17 @@ func ReadPictures(ctx context.Context, sources []string) ([]Picture, error) {
 			return nil, badPicture("picture %d is damaged or cut short. Save it again first", i+1)
 		}
 		size -= int64(header.Width) * int64(header.Height)
+		if o := jpegOrientation(b); o > 1 {
+			if b, err = uprightJPEG(ctx, b, o, min(MaxPictureBytes, left)); err != nil {
+				if ctx.Err() != nil {
+					return nil, Refuse(ReasonBusy, nil)
+				}
+				return nil, badPicture("picture %d is a photo stored turned that can't be turned upright here. Save an upright copy first", i+1)
+			}
+			if o >= 5 {
+				header.Width, header.Height = header.Height, header.Width
+			}
+		}
 		left -= int64(len(b))
 		out[i] = Picture{Data: b, Width: header.Width, Height: header.Height}
 	}
@@ -89,45 +101,4 @@ func wholePNG(b []byte) bool {
 func wholeJPEG(b []byte) bool {
 	scan := bytes.LastIndex(b, []byte{0xff, 0xda})
 	return scan > 0 && bytes.Contains(b[scan:], []byte{0xff, 0xd9})
-}
-
-// jpegTurned: the camera's note (EXIF orientation) says to show the JPEG
-// turned or mirrored. The engines draw it as it is stored.
-func jpegTurned(b []byte) bool {
-	if len(b) < 4 || b[0] != 0xff || b[1] != 0xd8 {
-		return false
-	}
-	for i := 2; i+4 <= len(b) && b[i] == 0xff && b[i+1] != 0xda; {
-		n := int(binary.BigEndian.Uint16(b[i+2:]))
-		if n < 2 || i+2+n > len(b) {
-			return false
-		}
-		if exif, ok := bytes.CutPrefix(b[i+4:i+2+n], []byte("Exif\x00\x00")); ok && b[i+1] == 0xe1 {
-			return exifTurned(exif)
-		}
-		i += 2 + n
-	}
-	return false
-}
-
-func exifTurned(t []byte) bool {
-	if len(t) < 8 {
-		return false
-	}
-	var order binary.ByteOrder = binary.BigEndian
-	if t[0] == 'I' {
-		order = binary.LittleEndian
-	}
-	at := int64(order.Uint32(t[4:]))
-	if at+2 > int64(len(t)) {
-		return false
-	}
-	entries := t[at+2:]
-	for n := int(order.Uint16(t[at:])); n > 0 && len(entries) >= 12; n, entries = n-1, entries[12:] {
-		if order.Uint16(entries) == 0x0112 {
-			v := order.Uint16(entries[8:])
-			return v >= 2 && v <= 8
-		}
-	}
-	return false
 }
