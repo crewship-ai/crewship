@@ -533,6 +533,10 @@ func (c *comparer) views(where string, xs *sheet, x []*node, ys *sheet, y []*nod
 					if len(x) == 0 && a.space == "" && a.name == "tabSelected" && a.value == "1" && c.b.opened() == ys {
 						continue
 					}
+					// A scrolled sheet has to begin at its first row to keep that in view.
+					if want.Freeze != nil && *want.Freeze != (Freeze{}) && a.space == "" && a.name == "topLeftCell" {
+						continue
+					}
 					// Released rows leave the sheet scrolled to where they ended.
 					if a.space == "" && a.name == "topLeftCell" && a.value == scrolled {
 						continue
