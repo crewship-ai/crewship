@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/crewship-ai/crewship/internal/sheetproof"
@@ -13,6 +14,10 @@ import (
 // Engine is the Sheet engine. Each call is a process of its own, with a limit
 // on its memory, that ends with the call or with ctx.
 type Engine interface {
+	// Turn waits until no other workbook is being changed. The two calls below
+	// and all that is read between them belong to one turn, so that the server
+	// never holds the memory of two; release ends it.
+	Turn(ctx context.Context) (release func(), err error)
 	// Run opens file, runs the commands and returns the file saved after them.
 	// A command the engine refuses is a *StepError.
 	Run(ctx context.Context, file []byte, commands []Command) ([]byte, error)
@@ -66,6 +71,11 @@ func (r Request) Apply(ctx context.Context, engine Engine, base []byte) (Result,
 	if len(base) > maxFile {
 		return Result{}, problem("sheets", "this workbook is too large to change in one call")
 	}
+	release, err := engine.Turn(ctx)
+	if err != nil {
+		return Result{}, err
+	}
+	defer release()
 	before, err := sheetproof.Read(ctx, base)
 	if err != nil {
 		return Result{}, err
@@ -164,8 +174,18 @@ func short(s string) string {
 	return s
 }
 
+// result is what a formula gave, a number with the digits a workbook shows:
+// 11.55, not the 11.549999999999999 it is stored as.
+func result(s sheetproof.SheetOutline, col, row int) string {
+	shown := s.Shows(col, row)
+	if n, err := strconv.ParseFloat(shown, 64); err == nil && s.Number(col, row) {
+		return strconv.FormatFloat(n, 'g', keptDigits, 64)
+	}
+	return shown
+}
+
 func saved(plan Plan, book sheetproof.Outline) Saved {
-	out := Saved{Checked: "Read from the saved file. Everything asked for is in it and nothing else changed; no need to read it again.", Written: plan.Areas}
+	out := Saved{Checked: "Compared with the saved file: what was asked for is in it and nothing else changed, so do not read it again. Results come from the Sheet engine; whether a formula is the right one is not checked.", Written: plan.Areas}
 	// All of it, however long: the person must hear what is gone.
 	if out.Deleted = plan.Deleted; len(out.Deleted) > 0 {
 		out.Tell = "Tell the person what was deleted, by name, and that undo brings it back."
@@ -203,7 +223,7 @@ func saved(plan Plan, book sheetproof.Outline) Saved {
 				out.Results = map[string]string{}
 			}
 			area := sheetproof.Area{Col1: c.Col, Row1: c.Row, Col2: c.Col, Row2: c.Row}
-			out.Results[sheetproof.Quoted(s.Name, area.String())] = short(s.Shows(c.Col, c.Row))
+			out.Results[sheetproof.Quoted(s.Name, area.String())] = short(result(s, c.Col, c.Row))
 		}
 	}
 	if n := results - maxSaidResults; n > 0 {

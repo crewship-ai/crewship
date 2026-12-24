@@ -14,7 +14,12 @@ import (
 	"io"
 	"os"
 	"reflect"
+	"runtime"
+	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -172,15 +177,59 @@ func TestRealEngineRefusalNamesTheParameter(t *testing.T) {
 	t.Log(p)
 }
 
-// Labels that are numbers or dates would be drawn as values: the request comes
-// back with what to write instead.
-func TestRealEngineChartNeedsLabelsInText(t *testing.T) {
+// Years label a chart, in the first column or in the first row, also when they
+// are written in the same call. Dates would show as bare numbers.
+func TestRealEngineChartLabelledByYears(t *testing.T) {
 	e := realSheetEditor(t)
 	_, blank, _ := craftapps.Blank(craftapps.Sheet)
-	for year, ok := range map[string]bool{`2025`: false, `"2025"`: true, `"=DATE(2025,1,1)"`: false} {
-		_, err := editWorkbook(t, e, blank, `{"sheets":[{"sheet":"Sheet1","cells":[{"at":"A1","values":[["Rok","Tržby"],[`+year+`,10],[`+year+`,20]]}],"charts":[{"type":"column","title":"T","data":"A1:B3","at":"D2"}]}]}`)
-		if (err == nil) != ok || err != nil && (!strings.Contains(err.Error(), "as text") || !errors.As(err, new(*sheetedit.Problem))) {
-			t.Errorf("%s: %v", year, err)
+	ask := func(values, kind, area string) (sheetedit.Result, error) {
+		return editWorkbook(t, e, blank, `{"sheets":[{"sheet":"Sheet1","cells":[{"at":"A1","values":`+values+`}],"charts":[{"type":"`+kind+`","title":"T","data":"`+area+`","at":"H2"}]}]}`)
+	}
+	for _, c := range [][4]string{
+		{`[["Rok","Tržby","Zisk"],[2024,10,1],[2025,20,2],[2026,30,3]]`, "column", "A1:C4", "$A$2:$A$4"},
+		{`[["Rok","Tržby"],[2024,10],["=A2+1",20]]`, "line", "A1:B3", "$A$2:$A$3"},
+		{`[["Rok","p","q","r","s"],[2024,1,2,3,4],[2025,5,6,7,8]]`, "bar", "A1:E3", "$A$2:$A$3"},
+		{`[["Položka",2024,2025,2026],["Káva",1,2,3],["Čaj",4,5,6]]`, "column", "A1:D3", "$B$1:$D$1"},
+		{`[["Rok","Tržby"],[2024,10],[2025,20]]`, "pie", "A1:B3", "$A$2:$A$3"},
+	} {
+		out, err := ask(c[0], c[1], c[2])
+		if err != nil {
+			t.Errorf("%s: %v", c[0], err)
+			continue
+		}
+		if got := chartParts(t, out.File); !strings.Contains(got, "<c:cat><c:strRef><c:f>Sheet1!"+c[3]) || strings.Contains(got, "<c:v>2024</c:v></c:pt><c:pt idx=\"1\"><c:v>10<") {
+			t.Errorf("%s: %s", c[0], got)
+		}
+	}
+	// Columns and rows that are not beside each other.
+	table := `[["Pol","p","q","r","s"],["a",1,"t",3,4],["b",5,"t",7,8],["c",9,"t",11,12]]`
+	for area, want := range map[string][]string{"A1:A4,D1:D4": {"$D$2:$D$4"}, "A1:B4,D1:D4": {"$B$2:$B$4", "$D$2:$D$4"}, "'Sheet1'!A1:A4,B1:B4,E1:E4": {"$B$2:$B$4", "$E$2:$E$4"}, "A1:E1,A3:E3": {"$B$3:$E$3"}, "A1:E2,A4:E4": {"$B$2:$E$2", "$B$4:$E$4"}} {
+		out, err := ask(table, "column", area)
+		if err != nil {
+			t.Errorf("%s: %v", area, err)
+			continue
+		}
+		got := chartParts(t, out.File)
+		for _, w := range want {
+			if !strings.Contains(got, "<c:val><c:numRef><c:f>Sheet1!"+w) || strings.Count(got, "<c:ser>") != len(want) {
+				t.Errorf("%s: %s", area, got)
+			}
+		}
+	}
+	base, err := ask(`[["Rok","Tržby"],[2024,10],[2025,20],[2026,30]]`, "column", "A1:B3")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := editWorkbook(t, e, base.File, `{"sheets":[{"sheet":"Sheet1","charts":[{"chart":1,"data":"A1:B4"}]}]}`); err != nil {
+		t.Errorf("one more year: %v", err)
+	}
+	for values, why := range map[string]string{`[["Den","Tržby"],["=DATE(2025,1,1)",10],["=DATE(2025,1,2)",20]]`: "without its format", `[["x",2024,2025],[1,10,20],[2,30,40]]`: "as text"} {
+		area := "A1:B3"
+		if strings.Contains(values, "2024") {
+			area = "A1:C3"
+		}
+		if _, err := ask(values, "column", area); err == nil || !strings.Contains(err.Error(), why) || !errors.As(err, new(*sheetedit.Problem)) {
+			t.Errorf("%s: %v", values, err)
 		}
 	}
 }
@@ -356,5 +405,177 @@ func TestRealEngineChangesTheDataOfAChart(t *testing.T) {
 		t.Errorf("a colour of its own: %v", err)
 	} else {
 		t.Log(p)
+	}
+}
+
+// Results worked out without the engine, by hand and with Python's decimal and
+// datetime: the second calculation repeats the engine, this does not.
+func TestRealEngineResultsKnownInAdvance(t *testing.T) {
+	e := realSheetEditor(t)
+	_, blank, _ := craftapps.Blank(craftapps.Sheet)
+	known := [][2]string{
+		{"=SUM(A1:A5)", "150"}, {"=AVERAGE(A1:A5)", "30"}, {"=MIN(A1:A5)", "10"}, {"=MAX(A1:A5)", "50"}, {"=COUNT(A1:B5)", "5"}, {"=COUNTA(A1:B5)", "10"},
+		{"=MEDIAN(A1:A4)", "25"}, {"=PRODUCT(A1:A3)", "6000"}, {"=SUMPRODUCT(A1:A2,A3:A4)", "1100"}, {"=SUMIF(B1:B5,\"x\",A1:A5)", "90"}, {"=COUNTIF(A1:A5,\">20\")", "3"},
+		{"=ROUND(2.345,2)", "2.35"}, {"=ROUND(-2.5,0)", "-3"}, {"=ROUNDUP(2.341,2)", "2.35"}, {"=ROUNDDOWN(-2.349,2)", "-2.34"}, {"=INT(-2.5)", "-3"}, {"=MOD(-7,3)", "2"}, {"=2^10", "1024"}, {"=-2^2", "4"}, {"=10%", "0.1"},
+		{"=IF(A1>5,\"ano\",\"ne\")", "ano"}, {"=INDEX(A1:A5,3)", "30"}, {"=MATCH(40,A1:A5,0)", "4"}, {"=VLOOKUP(30,A1:B5,2,FALSE)", "x"}, {"=LEN(\"čaj\")", "3"}, {"=UPPER(\"čaj\")", "ČAJ"}, {"=LEFT(\"káva\",2)&\"!\"", "ká!"},
+		{"=YEAR(DATE(2026,2,29))", "2026"}, {"=MONTH(DATE(2026,2,29))", "3"}, {"=DATE(2026,3,1)", "46082"}, {"=DATE(1900,3,1)", "61"}, {"=EOMONTH(DATE(2024,2,10),0)", "45351"},
+		{"=1000*21%", "210"}, {"=A9", "0"}, {"=1/4", "0.25"},
+	}
+	var rows []string
+	for i, k := range known {
+		extra := ""
+		if i < 5 {
+			extra = fmt.Sprintf("%d,%q", (i+1)*10, []string{"x", "y", "x", "y", "x"}[i])
+		} else {
+			extra = "null,null"
+		}
+		formula, _ := json.Marshal(strings.ReplaceAll(k[0], `\"`, `"`))
+		rows = append(rows, "["+extra+",null,"+string(formula)+"]")
+	}
+	out, err := editWorkbook(t, e, blank, `{"sheets":[{"sheet":"Sheet1","cells":[{"at":"A1","values":[`+strings.Join(rows, ",")+`]}]}]}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	book, err := sheetproof.Read(t.Context(), out.File)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, k := range known {
+		if got := shown15(book.Sheets[0].Shows(4, i+1)); got != k[1] {
+			t.Errorf("%s is %s, the engine says %s", k[0], k[1], got)
+		}
+	}
+}
+
+// shown15 is a number with the 15 digits a workbook shows.
+func shown15(s string) string {
+	if n, err := strconv.ParseFloat(s, 64); err == nil {
+		return strconv.FormatFloat(n, 'g', 15, 64)
+	}
+	return s
+}
+
+// The two requests people made on a server, word for word, as calls:
+// „Vytvoř sešit „TEST rozpočet“ se třemi listy: „Data“ (měsíce leden až červen,
+// příjmy, náklady a zisk vzorcem), „Souhrn“ (součty a průměry vzorcem z listu
+// Data) a „Poznámky“ (tři krátké řádky). Částky ve formátu Kč, zvýrazněná
+// záhlaví, ukotvený první řádek, a na list Souhrn sloupcový graf příjmů a
+// nákladů.“ and „Vytvoř sešit „TEST ceník“ s jedním listem: pět položek, cena
+// bez DPH, DPH 21 % vzorcem a cena s DPH vzorcem. Zvýrazni záhlaví.“
+func TestRealEngineRequestsOfPeople(t *testing.T) {
+	e := realSheetEditor(t)
+	_, blank, _ := craftapps.Blank(craftapps.Sheet)
+	budget, err := editWorkbook(t, e, blank, `{"sheets":[
+	 {"sheet":"Sheet1","name":"Data","freeze":"A2","widths":[{"columns":"A:D","chars":14}],
+	  "cells":[{"at":"A1","values":[["Měsíc","Příjmy","Náklady","Zisk"],["Leden",120000,85000,"=B2-C2"],["Únor",115000,82000,"=B3-C3"],["Březen",130000,90000,"=B4-C4"],["Duben",128000,88000,"=B5-C5"],["Květen",135000,91000,"=B6-C6"],["Červen",140000,95000,"=B7-C7"]]}],
+	  "formats":[{"range":"A1:D1","bold":true,"fill":"#D9E1F2"},{"range":"B2:D7","number":"#,##0 \"Kč\""}]},
+	 {"name":"Souhrn","freeze":"A2","widths":[{"columns":"A:C","chars":16}],
+	  "cells":[{"at":"A1","values":[["Ukazatel","Součet","Průměr"],["Příjmy","=SUM(Data!B2:B7)","=AVERAGE(Data!B2:B7)"],["Náklady","=SUM(Data!C2:C7)","=AVERAGE(Data!C2:C7)"],["Zisk","=SUM(Data!D2:D7)","=AVERAGE(Data!D2:D7)"]]}],
+	  "formats":[{"range":"A1:C1","bold":true,"fill":"#D9E1F2"},{"range":"B2:C4","number":"#,##0 \"Kč\""}],"charts":[{"type":"column","title":"Příjmy a náklady","data":"Data!A1:C7","at":"E2"}]},
+	 {"name":"Poznámky","freeze":"A2","cells":[{"at":"A1","values":[["Poznámky"],["Částky jsou bez DPH."],["Červen je odhad."],["Doplnit druhé pololetí."]]}],"formats":[{"range":"A1","bold":true,"fill":"#D9E1F2"}]}]}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for at, want := range map[string]string{"'Souhrn'!B2": "768000", "'Souhrn'!C2": "128000", "'Souhrn'!B3": "531000", "'Souhrn'!C3": "88500", "'Souhrn'!B4": "237000", "'Souhrn'!C4": "39500", "'Data'!D7": "45000"} {
+		if budget.Saved.Results[at] != want {
+			t.Errorf("%s is %q, want %s", at, budget.Saved.Results[at], want)
+		}
+	}
+	prices, err := editWorkbook(t, e, blank, `{"sheets":[{"sheet":"Sheet1","name":"Ceník","cells":[{"at":"A1","values":[["Položka","Cena bez DPH","DPH 21 %","Cena s DPH"],["Káva",100,"=B2*21%","=B2+C2"],["Čaj",80,"=B3*21%","=B3+C3"],["Voda",30,"=B4*21%","=B4+C4"],["Džus",55,"=B5*21%","=B5+C5"],["Dort",120,"=B6*21%","=B6+C6"]]}],"formats":[{"range":"A1:D1","bold":true,"fill":"#FFE699"}]}]}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for at, want := range map[string]string{"'Ceník'!C2": "21", "'Ceník'!D2": "121", "'Ceník'!C5": "11.55", "'Ceník'!D5": "66.55", "'Ceník'!D6": "145.2"} {
+		if prices.Saved.Results[at] != want {
+			t.Errorf("%s is %q, want %s", at, prices.Saved.Results[at], want)
+		}
+	}
+	// „Zdraž všechny položky o 10 % a přidej na stejný list sloupcový graf cen
+	// s DPH.“ The names are in column A, the prices in column D.
+	dearer, err := editWorkbook(t, e, prices.File, `{"sheets":[{"sheet":"Ceník","cells":[{"at":"B2","values":[[110],[88],[33],[60.5],[132]]}],"charts":[{"type":"column","title":"Ceny s DPH","data":"A1:A6,D1:D6","at":"F2"}]}]}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := chartParts(t, dearer.File); strings.Count(got, "<c:ser>") != 1 || !strings.Contains(got, "$A$2:$A$6") || !strings.Contains(got, "$D$2:$D$6") || !strings.Contains(got, ">Dort<") || !strings.Contains(got, "<c:v>133.1</c:v>") {
+		t.Errorf("the chart shows %s", got)
+	}
+}
+
+// watchedEngine sees whether two workbooks are ever changed at once.
+type watchedEngine struct {
+	*sheetEditor
+	turns, inside, most *atomic.Int32
+}
+
+func (w watchedEngine) Turn(ctx context.Context) (func(), error) {
+	release, err := w.sheetEditor.Turn(ctx)
+	if err != nil {
+		return nil, err
+	}
+	w.turns.Add(1)
+	if n := w.inside.Add(1); n > w.most.Load() {
+		w.most.Store(n)
+	}
+	return func() { w.inside.Add(-1); release() }, nil
+}
+
+func TestRealEngineChangesOneWorkbookAtATime(t *testing.T) {
+	e := realSheetEditor(t)
+	_, blank, _ := craftapps.Blank(craftapps.Sheet)
+	w := watchedEngine{e, new(atomic.Int32), new(atomic.Int32), new(atomic.Int32)}
+	r, err := sheetedit.Parse(json.RawMessage(`{"sheets":[{"sheet":"Sheet1","cells":[{"at":"A1","values":[[1,"=A1+1"]]}]}]}`), goapi.CraftAgentFormulaRefusal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var all sync.WaitGroup
+	for range 3 {
+		all.Add(1)
+		go func() {
+			defer all.Done()
+			if _, err := r.Apply(t.Context(), w, blank); err != nil {
+				t.Error(err)
+			}
+		}()
+	}
+	all.Wait()
+	if w.turns.Load() != 3 || w.most.Load() != 1 {
+		t.Errorf("%d turns, %d at once", w.turns.Load(), w.most.Load())
+	}
+	// Whoever gives up does not wait for a turn.
+	release, _ := e.Turn(t.Context())
+	defer release()
+	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	defer cancel()
+	if _, err := r.Apply(ctx, e, blank); !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("out of turn: %v", err)
+	}
+}
+
+// TestRealEngineMemory logs the most memory one engine process took for the
+// largest request there is.
+func TestRealEngineMemory(t *testing.T) {
+	e := realSheetEditor(t)
+	_, blank, _ := craftapps.Blank(craftapps.Sheet)
+	peak := func() int64 {
+		var u syscall.Rusage
+		if err := syscall.Getrusage(syscall.RUSAGE_CHILDREN, &u); err != nil {
+			t.Fatal(err)
+		}
+		if runtime.GOOS == "darwin" {
+			return int64(u.Maxrss) >> 20
+		}
+		return int64(u.Maxrss) >> 10
+	}
+	if _, err := editWorkbook(t, e, blank, `{"sheets":[{"sheet":"Sheet1","cells":[{"at":"A1","values":[[1,"=A1+1"]]}]}]}`); err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("two cells: %d MiB", peak())
+	for _, n := range []int{500, 1000} {
+		rows := make([]string, n)
+		for i := range rows {
+			rows[i] = fmt.Sprintf(`["Položka %d",%d,%d.5,"=B%d*C%d","=SUM(D$1:D%d)"]`, i, i, i, i+1, i+1, i+1)
+		}
+		_, err := editWorkbook(t, e, blank, `{"sheets":[{"sheet":"Sheet1","cells":[{"at":"A1","values":[`+strings.Join(rows, ",")+`]}]}]}`)
+		t.Logf("%d cells: %d MiB, %v", n*5, peak(), err)
 	}
 }

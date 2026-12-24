@@ -26,6 +26,8 @@ type sheetSessions struct {
 	adapters map[*craftsession.Manager]*goapi.CraftNativeSheetAgentAdapter
 	// editors run changes to a whole workbook, see craft_sheet_edit.go.
 	editors map[string]*sheetEditor
+	// editing holds one token: one workbook is changed at a time, whatever the engine.
+	editing chan struct{}
 	// dirs hold the engine modules of installed packages; removed on Close.
 	dirs []string
 	// closed: the server stops. A request still being answered starts no other

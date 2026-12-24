@@ -11,7 +11,6 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	goapi "github.com/crewship-ai/crewship/internal/api"
@@ -22,8 +21,9 @@ import (
 )
 
 const (
-	// sheetEditMemoryMiB bounds the engine process of one change to a whole
-	// workbook. Only one runs at a time in the whole server.
+	// sheetEditMemoryMiB bounds the engine's own memory in one change to a whole
+	// workbook. The process needs more: its compiled code and runtime. One
+	// change runs at a time in the whole server, one process after the other.
 	sheetEditMemoryMiB = 1024
 	sheetEditTimeout   = 60 * time.Second
 	sheetEditMaxFile   = 24 << 20
@@ -36,7 +36,20 @@ type sheetEditor struct {
 	// calculator opens the changed workbook anew. It is not the background
 	// recalculation's: that one knows a single document at a time.
 	calculator *craftsession.Manager
-	turn       sync.Mutex
+	editing    chan struct{} // shared by the editors of all engine modules
+}
+
+func (e *sheetEditor) Turn(ctx context.Context) (func(), error) {
+	wait := time.NewTimer(sheetEditTimeout)
+	defer wait.Stop()
+	select {
+	case e.editing <- struct{}{}:
+		return func() { <-e.editing }, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-wait.C:
+		return nil, craftsession.ErrBusy
+	}
 }
 
 // editor is CraftNativeHTTPConfig.SheetEdit. Nil: this server can't run one.
@@ -75,7 +88,10 @@ func (s *sheetSessions) sheetEditor(profile goapi.CraftNativeDocumentProfile) *s
 	if err != nil {
 		return nil
 	}
-	e := &sheetEditor{process: process, calculator: craftsession.NewManager(craftsession.Config{
+	if s.editing == nil {
+		s.editing = make(chan struct{}, 1)
+	}
+	e := &sheetEditor{process: process, editing: s.editing, calculator: craftsession.NewManager(craftsession.Config{
 		Launch: craftsession.ExecLauncher("gridcraft", path, profile.CLISHA256, sheetEditMemoryMiB), MaxSessions: 1})}
 	if s.editors == nil {
 		s.editors = map[string]*sheetEditor{}
@@ -138,11 +154,6 @@ func (e *sheetEditor) Run(ctx context.Context, file []byte, commands []sheetedit
 }
 
 func (e *sheetEditor) Calculate(ctx context.Context, file []byte, report sheetresults.Report) ([]byte, sheetresults.Written, error) {
-	e.turn.Lock()
-	defer e.turn.Unlock()
-	if err := ctx.Err(); err != nil {
-		return nil, sheetresults.Written{}, err
-	}
 	ctx, cancel := context.WithTimeout(ctx, sheetEditTimeout)
 	defer cancel()
 	return e.calculator.Recalculate(ctx, file, report, goapi.CraftFormulaComputed, goapi.CraftFormulaKnown, goapi.CraftFunctionUnsure)

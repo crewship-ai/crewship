@@ -86,9 +86,16 @@ type chartEntry struct {
 	moveTo string
 	title  *string
 	kind   string
-	sheet  string // the sheet of its data
+	chartData
+	at *sheetproof.Area
+}
+
+// chartData are the cells a chart shows, see sheetproof.Chart.
+type chartData struct {
+	sheet  string
 	data   sheetproof.Area
-	at     *sheetproof.Area
+	skip   []int
+	across bool
 }
 
 // Schema is the input of the tool.
@@ -97,11 +104,11 @@ const Schema = `{"type":"object","additionalProperties":false,"required":["sheet
 	`"name":{"type":"string","maxLength":31,"description":"A new sheet's name, or the new name of sheet."},` +
 	`"delete":{"type":"boolean"},"position":{"type":"integer","minimum":1,"description":"Its place among the sheets, 1 is first."},"hidden":{"type":"boolean"},` +
 	`"tab_color":{"type":"string","description":"#RRGGBB"},"freeze":{"type":"string","description":"The first cell that scrolls: A2 keeps row 1 in view. A1 keeps nothing."},` +
-	`"cells":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["at","values"],"properties":{"at":{"type":"string","description":"The first cell, such as A1."},"values":{"type":"array","items":{"type":"array"},"description":"Rows of values. Text starting with = is a formula, in English with commas. Other text stays exactly as given, so give numbers as numbers and a date as =DATE(2026,1,31). null or \"\" empties the cell, ISBLANK is then true."}}}},` +
+	`"cells":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["at","values"],"properties":{"at":{"type":"string","description":"The first cell, such as A1."},"values":{"type":"array","items":{"type":"array"},"description":"Rows of values. Text starting with = is a formula, in English with commas. Other text stays exactly as given, so give numbers as numbers, of at most 15 significant digits, and a date as =DATE(2026,1,31). null or \"\" empties the cell, ISBLANK is then true."}}}},` +
 	`"formats":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["range"],"properties":{"range":{"type":"string"},"number":{"type":"string","description":"A number format, such as #,##0.00 \"Kč\", 0% or d.m.yyyy."},"bold":{"type":"boolean"},"italic":{"type":"boolean"},"underline":{"type":"boolean"},"color":{"type":"string","description":"#RRGGBB"},"fill":{"type":"string","description":"#RRGGBB or none"},"font":{"type":"string"},"size":{"type":"number"},"align":{"type":"string","enum":["left","center","right"]},"valign":{"type":"string","enum":["top","center","bottom"]},"wrap":{"type":"boolean"},"border":{"type":"string","enum":["all","outside","top","bottom"]},"border_style":{"type":"string","enum":["thin","medium","thick","dashed","dotted","double"]},"border_color":{"type":"string"}}}},` +
 	`"widths":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["columns","chars"],"properties":{"columns":{"type":"string","description":"B or B:D"},"chars":{"type":"number","description":"Width in characters."}}}},` +
 	`"merge":{"type":"array","items":{"type":"string"}},"unmerge":{"type":"array","items":{"type":"string"}},` +
-	`"charts":{"type":"array","items":{"type":"object","additionalProperties":false,"properties":{"chart":{"type":"integer","minimum":1,"description":"Which existing chart of this sheet. Leave out for a new chart."},"type":{"type":"string","enum":["column","bar","line","pie","doughnut","area"]},"title":{"type":"string","description":"Required for a new chart."},"data":{"type":"string","description":"The labels and values with their headings, on any sheet: 'Data'!A1:B5. Headings and labels must be text: a year or a date there is written as \"2026\", or it is drawn as a value. With chart it is the new data of that chart, which keeps its place, size and title."},"at":{"type":"string","description":"The cell under its upper left corner."},"move_to":{"type":"string","description":"The sheet to move an existing chart to."},"delete":{"type":"boolean"}}}}}}}}}`
+	`"charts":{"type":"array","items":{"type":"object","additionalProperties":false,"properties":{"chart":{"type":"integer","minimum":1,"description":"Which existing chart of this sheet. Leave out for a new chart."},"type":{"type":"string","enum":["column","bar","line","pie","doughnut","area"]},"title":{"type":"string","description":"Required for a new chart."},"data":{"type":"string","description":"The labels and values with their headings, on any sheet: 'Data'!A1:B5. Columns that are not beside each other: A1:A6,D1:D6. Its first row holds the names, its first column the labels, which may be years. Dates there must be text. With chart it is the new data of that chart, which keeps its place, size and title."},"at":{"type":"string","description":"The cell under its upper left corner."},"move_to":{"type":"string","description":"The sheet to move an existing chart to."},"delete":{"type":"boolean"}}}}}}}}}`
 
 // Description says what the tool does and what it leaves to others.
 const Description = "Build or change a workbook in one call and one saved version: name, add, move, hide and delete sheets, write values and formulas, format cells, set column widths, merge cells, freeze rows, and add, move, rename or delete charts on any sheet, or show other data in one. Put everything the person asked for into one call. Only for a workbook made in Crewship. It does not sort, filter, insert rows, change a chart's type or make pivot tables. The answer lists what is saved, checked against the saved file: do not read it again to check it. What it deletes is listed by name: tell the person. A refusal names the parameter and the reason; nothing was saved then."
@@ -378,12 +385,9 @@ func (p *parser) value(v any) (any, string) {
 	case nil, bool:
 		return v, ""
 	case json.Number:
-		n, err := v.Float64()
-		if err != nil || math.IsInf(n, 0) {
-			return nil, "a workbook can't hold this number"
-		}
-		if n == math.Trunc(n) && math.Abs(n) >= 1e15 {
-			return nil, "a workbook keeps 15 digits of a number; send a longer code as text"
+		n, why := exactNumber(string(v))
+		if why != "" {
+			return nil, why
 		}
 		return n, ""
 	case string:
@@ -406,6 +410,9 @@ func (p *parser) value(v any) (any, string) {
 		}
 		if _, ok := sheetproof.SheetNames(v[1:]); !ok {
 			return nil, "this formula can't be read"
+		}
+		if why := exactFormula(v[1:]); why != "" {
+			return nil, why
 		}
 		return sheetproof.Formula(v[1:]), ""
 	default:
@@ -655,19 +662,67 @@ func (p *parser) chart(at string, raw json.RawMessage, sheet string) (chartEntry
 
 // chartData reads the cells a chart shows, on entry's sheet when none is named.
 func (p *parser) chartData(at, data, entry string, out *chartEntry) error {
-	on, area, ok := address(data, entry)
-	if !ok {
-		return problem(at+".data", "an area is needed, such as 'Data'!A1:B5")
+	at += ".data"
+	pieces, ok := split(data)
+	if !ok || len(pieces) > maxCols {
+		return problem(at, "an area is needed, such as 'Data'!A1:B5, or areas of one sheet such as A1:A6,D1:D6")
 	}
-	a, err := p.area(at+".data", area)
-	if err != nil {
+	var areas []sheetproof.Area
+	for i, piece := range pieces {
+		on, area, ok := address(piece, entry)
+		if !ok || i > 0 && !strings.EqualFold(on, out.sheet) {
+			return problem(at, "an area is needed, such as 'Data'!A1:B5, or areas of one sheet such as A1:A6,D1:D6")
+		}
+		if i == 0 {
+			out.sheet, entry = on, on
+		}
+		a, err := p.area(at, area)
+		if err != nil {
+			return err
+		}
+		areas = append(areas, a)
+	}
+	// Areas beside each other are columns of one table, areas under each other
+	// its rows: the first holds the labels, or the names.
+	first := areas[0]
+	all := first
+	for _, a := range areas[1:] {
+		out.across = first.Col1 == a.Col1 && first.Col2 == a.Col2
+		from, to := all.Col2+1, a.Col1
+		if out.across {
+			from, to = all.Row2+1, a.Row1
+		}
+		if !out.across && (first.Row1 != a.Row1 || first.Row2 != a.Row2) || to < from {
+			return problem(at, "the areas must be columns of the same rows, or rows of the same columns, from the first to the last: A1:A6,D1:D6")
+		}
+		for n := from; n < to; n++ {
+			out.skip = append(out.skip, n)
+		}
+		all.Col2, all.Row2 = max(all.Col2, a.Col2), max(all.Row2, a.Row2)
+	}
+	if all.Row1 == all.Row2 || all.Col1 == all.Col2 {
+		return problem(at, "the labels and at least one row or column of values are needed, such as A1:B5")
+	}
+	if _, err := p.area(at, all.String()); err != nil {
 		return err
 	}
-	if a.Row1 == a.Row2 || a.Col1 == a.Col2 {
-		return problem(at+".data", "the labels and at least one row or column of values are needed, such as A1:B5")
-	}
-	out.sheet, out.data = on, a
+	out.data = all
 	return nil
+}
+
+// split cuts a list of areas at its commas; a sheet's name in quotes may hold one.
+func split(s string) ([]string, bool) {
+	var out []string
+	quoted, from := false, 0
+	for i := 0; i < len(s); i++ {
+		switch {
+		case s[i] == '\'':
+			quoted = !quoted
+		case s[i] == ',' && !quoted:
+			out, from = append(out, strings.TrimSpace(s[from:i])), i+1
+		}
+	}
+	return append(out, strings.TrimSpace(s[from:])), !quoted
 }
 
 func quote(names []string) string {

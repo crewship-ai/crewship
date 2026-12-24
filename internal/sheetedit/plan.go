@@ -23,9 +23,14 @@ type Plan struct {
 	// Cells is how many cells are written, Areas where, Sheets which changed.
 	Cells  int
 	Areas  []string
+	Sizes  []int // how many cells each of Areas has
 	Sheets []string
 	// Deleted names every sheet and chart the request takes away.
 	Deleted []string
+	// Moved: a cell may no longer be where, or what, it was under its address.
+	Moved bool
+	// Gone names the sheets deleted.
+	Gone []string
 }
 
 // target is one sheet on its way from before to after.
@@ -149,7 +154,7 @@ func (r Request) Plan(book sheetproof.Outline) (Plan, error) {
 	for _, t := range p.all {
 		if t.entry != nil && t.entry.deleted {
 			p.do(t.entry.param+".delete", "home.deleteSheet", map[string]any{"sheet": t.before})
-			p.Deleted = append(p.Deleted, "sheet "+strconv.Quote(t.before))
+			p.Deleted, p.Gone = append(p.Deleted, "sheet "+strconv.Quote(t.before)), append(p.Gone, t.before)
 			for _, x := range t.outline.Objects {
 				what := "picture"
 				if x.Chart {
@@ -383,12 +388,13 @@ func (p *planner) content(t *target) error {
 				}
 				area := sheetproof.Area{Col1: b.col, Row1: b.row + i, Col2: b.col + width - 1, Row2: b.row + n - 1}
 				p.do(b.param, "range.setValues", map[string]any{"range": at(area.String()), "parse": false, "values": rows})
-				p.Areas = append(p.Areas, at(area.String()))
+				p.Areas, p.Sizes = append(p.Areas, at(area.String())), append(p.Sizes, width*(n-i))
 			}
 			i = n
 		}
 	}
 	p.Cells += len(t.changes.Cells)
+	p.Moved = p.Moved || len(e.merge)+len(e.unmerge) > 0
 	for i, a := range e.merge {
 		p.do(e.param+".merge["+strconv.Itoa(i)+"]", "home.mergeCells", map[string]any{"range": at(a.String())})
 	}
@@ -457,6 +463,75 @@ func (p *planner) format(f formatEntry, area string) {
 	}
 }
 
+// number says whether a cell will hold a number, and whether that is not known
+// because a formula gives it.
+func (t *target) number(col, row int) (is, maybe bool) {
+	for i := len(t.changes.Cells) - 1; i >= 0; i-- {
+		if c := t.changes.Cells[i]; c.Col == col && c.Row == row {
+			switch c.Value.(type) {
+			case float64, bool:
+				return true, true
+			case sheetproof.Formula:
+				return false, true
+			}
+			return false, false
+		}
+	}
+	if t.outline != nil {
+		is = t.outline.Number(col, row)
+	}
+	return is, is
+}
+
+// labelled: the engine takes labels for labels only when they are text, and
+// draws years as values. Such a chart gets its values and its labels apart:
+// the cells to show, and the rest of chart.selectData, nil when not needed.
+func labelled(t *target, c chartData) (sheetproof.Area, map[string]any) {
+	d := c.data
+	left, mayLeft, top := false, false, false
+	for row := d.Row1 + 1; row <= d.Row2; row++ {
+		is, maybe := t.number(d.Col1, row)
+		left, mayLeft = left || is, mayLeft || maybe
+	}
+	for col := d.Col1 + 1; col <= d.Col2; col++ {
+		is, _ := t.number(col, d.Row1)
+		top = top || is
+	}
+	show, labels := d, d
+	apart := len(c.skip) > 0
+	switch {
+	case apart && !c.across || !apart && mayLeft && !top:
+		show.Col1++
+		labels.Col2, labels.Row1 = d.Col1, d.Row1+1
+	case apart || top && !left && d.Col2-d.Col1 > 1:
+		show.Row1++
+		labels.Row2, labels.Col1 = d.Row1, d.Col1+1
+	default:
+		return d, nil
+	}
+	across := show.Row1 != d.Row1
+	more := map[string]any{"byRows": across, "categories": sheetproof.Quoted(t.name(), labels.String())}
+	if apart {
+		first, last := &show.Col1, show.Col2
+		if across {
+			first, last = &show.Row1, show.Row2
+		}
+		for slices.Contains(c.skip, *first) {
+			*first++
+		}
+		var gone []int
+		for n := *first; n <= last; n++ {
+			if slices.Contains(c.skip, n) {
+				gone = append(gone, n-*first)
+			}
+		}
+		if gone != nil {
+			more["removeSeries"] = gone
+		}
+	}
+	return show, more
+}
+
 // newCharts adds and moves charts. The engine puts a new chart on the active
 // sheet, which must be the one its data is on.
 func (p *planner) newCharts() error {
@@ -484,8 +559,14 @@ func (p *planner) newCharts() error {
 						return problem(c.param+".data", "a chart can't be changed on or from a hidden sheet; show it first with hidden false")
 					}
 					p.do(c.param, "sheet.activate", map[string]any{"sheet": t.name()})
-					p.do(c.param+".data", "chart.selectData", map[string]any{"chart": t.numbers[i], "range": sheetproof.Quoted(data.name(), c.data.String())})
-					t.objects[i].DataSheet, t.objects[i].Data = data.name(), c.data
+					show, more := labelled(data, c.chartData)
+					if more == nil {
+						more = map[string]any{}
+					}
+					more["chart"], more["range"] = t.numbers[i], sheetproof.Quoted(data.name(), show.String())
+					p.do(c.param+".data", "chart.selectData", more)
+					x := &t.objects[i]
+					x.DataSheet, x.Data, x.Skip, x.Across = data.name(), c.data, c.skip, c.across
 					if c.at == nil {
 						continue
 					}
@@ -524,11 +605,16 @@ func (p *planner) newCharts() error {
 				return problem(c.param+".data", "a chart can't be made on or from a hidden sheet; show it first with hidden false")
 			}
 			p.do(c.param, "sheet.activate", map[string]any{"sheet": data.name()})
-			p.do(c.param, "insert.chart", map[string]any{"range": sheetproof.Quoted(data.name(), c.data.String()), "type": c.kind, "title": *c.title, "at": cell})
+			show, more := labelled(data, c.chartData)
+			p.do(c.param, "insert.chart", map[string]any{"range": sheetproof.Quoted(data.name(), show.String()), "type": c.kind, "title": *c.title, "at": cell})
+			if more != nil {
+				more["range"] = sheetproof.Quoted(data.name(), show.String())
+				p.do(c.param+".data", "chart.selectData", more) // the new chart is the selected one
+			}
 			if data != t {
 				p.do(c.param+".at", "chart.move", map[string]any{"sheet": t.name(), "at": cell})
 			}
-			t.objects = append(t.objects, sheetproof.Chart{At: c.at, Title: c.title, Type: c.kind, DataSheet: data.name(), Data: c.data, Ref: c.param + ".data"})
+			t.objects = append(t.objects, sheetproof.Chart{At: c.at, Title: c.title, Type: c.kind, DataSheet: data.name(), Data: c.data, Skip: c.skip, Across: c.across, Ref: c.param + ".data"})
 			t.numbers = append(t.numbers, 0)
 			t.changes.ChangesCharts = true
 		}

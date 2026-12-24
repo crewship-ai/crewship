@@ -44,25 +44,29 @@ func TestRefusalsNameTheParameter(t *testing.T) {
 		`{"sheets":[{"sheet":"Data"},{"sheet":"data"}]}`:            "sheets[1].sheet: this sheet has two entries",
 		`{"sheets":[{"sheet":"Data","delete":true,"freeze":"A2"}]}`: "sheets[0].delete: a deleted sheet",
 		`{"sheets":[{"sheet":"Table","delete":true}]}`:              "sheets[0].delete: this sheet holds a table",
-		`{"sheets":[{"sheet":"Data","delete":true},{"sheet":"Table","hidden":true}]}`:                          "sheets: a workbook needs at least one sheet that is not hidden",
-		`{"sheets":[{"sheet":"Data","hidden":true}]}`:                                                          `sheets: "Data" is the sheet the workbook opens on`,
-		`{"sheets":[{"sheet":"Data","position":9}]}`:                                                           "sheets[0].position: there will be 3 sheets",
-		`{"sheets":[{"sheet":"Data","cells":[{"at":"A:A","values":[[1]]}]}]}`:                                  "sheets[0].cells[0].at: one cell",
-		`{"sheets":[{"sheet":"Data","cells":[{"at":"A1","values":[[{}]]}]}]}`:                                  "sheets[0].cells[0].values[0][0]: a number, text",
-		`{"sheets":[{"sheet":"Data","cells":[{"at":"A1","values":[[1234567890123456]]}]}]}`:                    "sheets[0].cells[0].values[0][0]: a workbook keeps 15 digits",
-		`{"sheets":[{"sheet":"Data","cells":[{"at":"B9","values":[[1]]}]}]}`:                                   "sheets[0].cells[0].values[0][0]: this cell is hidden in the merged area A9:B9",
-		`{"sheets":[{"sheet":"Data","name":"New","cells":[{"at":"A1","values":[["=Data!B1"]]}]}]}`:             `sheets[0].cells[0].values[0][0]: there is no sheet "Data" after this change; there will be "New"`,
-		`{"sheets":[{"sheet":"Data","unmerge":["A1:B1"]}]}`:                                                    "sheets[0].unmerge[0]: A1:B1 is not one merged area",
-		`{"sheets":[{"sheet":"Data","formats":[{"range":"A1"}]}]}`:                                             "sheets[0].formats[0]: it changes nothing",
-		`{"sheets":[{"sheet":"Data","formats":[{"range":"A1","color":"red"}]}]}`:                               "sheets[0].formats[0].color: a colour is written #RRGGBB",
-		`{"sheets":[{"sheet":"Data","formats":[{"range":"A:B","bold":true}]}]}`:                                "sheets[0].formats[0].range: an area",
-		`{"sheets":[{"sheet":"Data","charts":[{"type":"scatter","title":"x","data":"A1:B2","at":"D1"}]}]}`:     "sheets[0].charts[0].type: it is one of column, bar",
-		`{"sheets":[{"sheet":"Data","charts":[{"type":"bar","data":"A1:B2","at":"D1"}]}]}`:                     "sheets[0].charts[0].title: title is required",
-		`{"sheets":[{"sheet":"Data","charts":[{"type":"bar","title":"x","data":"A1:B2","at":"'Table'!D1"}]}]}`: `sheets[0].charts[0].at: it is a cell of this entry's sheet, "Data"; to place a chart on "Table"`,
-		`{"sheets":[{"sheet":"Data","charts":[{"type":"bar","title":"x","data":"Hidden!A1:B2","at":"D1"}]}]}`:  "sheets[0].charts[0].data: a chart can't be made on or from a hidden sheet",
-		`{"sheets":[{"sheet":"Data","charts":[{"chart":3,"title":"x"}]}]}`:                                     `sheets[0].charts[0].chart: sheet "Data" has 2 charts, in this order: "Old", "Other"`,
-		`{"sheets":[{"sheet":"Data","charts":[{"chart":1,"type":"pie"}]}]}`:                                    "sheets[0].charts[0].type: the type of an existing chart",
-		`{"sheets":[{"sheet":"Hidden","charts":[{"chart":1,"delete":true}]}]}`:                                 "sheets[0].charts[0].chart: its sheet is hidden",
+		`{"sheets":[{"sheet":"Data","delete":true},{"sheet":"Table","hidden":true}]}`:                               "sheets: a workbook needs at least one sheet that is not hidden",
+		`{"sheets":[{"sheet":"Data","hidden":true}]}`:                                                               `sheets: "Data" is the sheet the workbook opens on`,
+		`{"sheets":[{"sheet":"Data","position":9}]}`:                                                                "sheets[0].position: there will be 3 sheets",
+		`{"sheets":[{"sheet":"Data","cells":[{"at":"A:A","values":[[1]]}]}]}`:                                       "sheets[0].cells[0].at: one cell",
+		`{"sheets":[{"sheet":"Data","cells":[{"at":"A1","values":[[{}]]}]}]}`:                                       "sheets[0].cells[0].values[0][0]: a number, text",
+		`{"sheets":[{"sheet":"Data","cells":[{"at":"A1","values":[[1234567890123456]]}]}]}`:                         "sheets[0].cells[0].values[0][0]: a workbook keeps 15 significant digits",
+		`{"sheets":[{"sheet":"Data","cells":[{"at":"B9","values":[[1]]}]}]}`:                                        "sheets[0].cells[0].values[0][0]: this cell is hidden in the merged area A9:B9",
+		`{"sheets":[{"sheet":"Data","name":"New","cells":[{"at":"A1","values":[["=Data!B1"]]}]}]}`:                  `sheets[0].cells[0].values[0][0]: there is no sheet "Data" after this change; there will be "New"`,
+		`{"sheets":[{"sheet":"Data","unmerge":["A1:B1"]}]}`:                                                         "sheets[0].unmerge[0]: A1:B1 is not one merged area",
+		`{"sheets":[{"sheet":"Data","formats":[{"range":"A1"}]}]}`:                                                  "sheets[0].formats[0]: it changes nothing",
+		`{"sheets":[{"sheet":"Data","formats":[{"range":"A1","color":"red"}]}]}`:                                    "sheets[0].formats[0].color: a colour is written #RRGGBB",
+		`{"sheets":[{"sheet":"Data","formats":[{"range":"A:B","bold":true}]}]}`:                                     "sheets[0].formats[0].range: an area",
+		`{"sheets":[{"sheet":"Data","charts":[{"type":"scatter","title":"x","data":"A1:B2","at":"D1"}]}]}`:          "sheets[0].charts[0].type: it is one of column, bar",
+		`{"sheets":[{"sheet":"Data","charts":[{"type":"bar","data":"A1:B2","at":"D1"}]}]}`:                          "sheets[0].charts[0].title: title is required",
+		`{"sheets":[{"sheet":"Data","charts":[{"type":"bar","title":"x","data":"A1:B2","at":"'Table'!D1"}]}]}`:      `sheets[0].charts[0].at: it is a cell of this entry's sheet, "Data"; to place a chart on "Table"`,
+		`{"sheets":[{"sheet":"Data","charts":[{"type":"bar","title":"x","data":"Hidden!A1:B2","at":"D1"}]}]}`:       "sheets[0].charts[0].data: a chart can't be made on or from a hidden sheet",
+		`{"sheets":[{"sheet":"Data","charts":[{"chart":3,"title":"x"}]}]}`:                                          `sheets[0].charts[0].chart: sheet "Data" has 2 charts, in this order: "Old", "Other"`,
+		`{"sheets":[{"sheet":"Data","charts":[{"chart":1,"type":"pie"}]}]}`:                                         "sheets[0].charts[0].type: the type of an existing chart",
+		`{"sheets":[{"sheet":"Data","charts":[{"type":"bar","title":"x","data":"A1:A6,D1:D5","at":"D1"}]}]}`:        "sheets[0].charts[0].data: the areas must be columns of the same rows",
+		`{"sheets":[{"sheet":"Data","charts":[{"type":"bar","title":"x","data":"D1:D6,A1:A6","at":"D1"}]}]}`:        "sheets[0].charts[0].data: the areas must be columns of the same rows",
+		`{"sheets":[{"sheet":"Data","charts":[{"type":"bar","title":"x","data":"A1:A6,Hidden!D1:D6","at":"D1"}]}]}`: "sheets[0].charts[0].data: an area is needed",
+		`{"sheets":[{"sheet":"Data","charts":[{"type":"bar","title":"x","data":"A1:A6,","at":"D1"}]}]}`:             "sheets[0].charts[0].data: an area of this sheet is needed",
+		`{"sheets":[{"sheet":"Hidden","charts":[{"chart":1,"delete":true}]}]}`:                                      "sheets[0].charts[0].chart: its sheet is hidden",
 	} {
 		_, err := planOf(t, outline(), request)
 		var p *Problem
@@ -83,7 +87,7 @@ func TestRefusalsNameTheParameter(t *testing.T) {
 func TestCommandsAreTheListedOnes(t *testing.T) {
 	allowed := " home.insertSheet home.deleteSheet sheet.activate sheet.rename sheet.move sheet.hide sheet.unhide sheet.tabColor range.setValues view.freezePanes home.columnWidth " +
 		"home.mergeCells home.unmergeCells home.numberFormat home.bold home.italic home.underline home.fontColor home.fillColor home.fontName home.fontSize home.alignLeft home.alignCenter " +
-		"home.alignRight home.alignTop home.alignMiddle home.alignBottom home.wrapText home.borders insert.chart chart.set chart.move chart.delete "
+		"home.alignRight home.alignTop home.alignMiddle home.alignBottom home.wrapText home.borders insert.chart chart.set chart.selectData chart.move chart.delete "
 	plan, err := planOf(t, outline(), `{"sheets":[
 	 {"sheet":"Data","name":"D","position":2,"tab_color":"#112233","freeze":"B2","unmerge":["A9:B9"],"merge":["A20:B20"],"widths":[{"columns":"A","chars":9}],"cells":[{"at":"A1","values":[["=file.save()","--out"],[1]]}],
 	  "formats":[{"range":"A1:B2","number":"0","bold":true,"italic":false,"underline":true,"color":"#000000","fill":"none","font":"Arial","size":10,"align":"center","valign":"center","wrap":true,"border":"all"},{"range":"A1","align":"left","valign":"top"},{"range":"A1","align":"right","valign":"bottom"}],
@@ -122,6 +126,14 @@ func TestCommandsAreTheListedOnes(t *testing.T) {
 type fakeEngine struct {
 	run  func([]Command) ([]byte, error)
 	kept []string
+	busy error
+}
+
+func (f fakeEngine) Turn(context.Context) (func(), error) {
+	if f.busy != nil {
+		return nil, f.busy
+	}
+	return func() {}, nil
 }
 
 func (f fakeEngine) Run(_ context.Context, file []byte, commands []Command) ([]byte, error) {
@@ -141,6 +153,10 @@ func TestApplyTrustsNoEngine(t *testing.T) {
 	r, err := Parse(json.RawMessage(`{"sheets":[{"sheet":"Sheet1","freeze":"A2","cells":[{"at":"A1","values":[[1]]}]}]}`), anyFormula)
 	if err != nil {
 		t.Fatal(err)
+	}
+	busy := errors.New("busy")
+	if _, err := r.Apply(t.Context(), fakeEngine{busy: busy, run: func([]Command) ([]byte, error) { t.Error("it ran out of turn"); return nil, nil }}, base); !errors.Is(err, busy) {
+		t.Errorf("busy: %v", err)
 	}
 	var differs sheetproof.Differences
 	if _, err := r.Apply(t.Context(), fakeEngine{}, base); !errors.As(err, &differs) {

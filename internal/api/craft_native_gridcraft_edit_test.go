@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -19,6 +20,7 @@ import (
 	"github.com/crewship-ai/crewship/internal/craftsession"
 	"github.com/crewship-ai/crewship/internal/mooring"
 	"github.com/crewship-ai/crewship/internal/sheetedit"
+	"github.com/crewship-ai/crewship/internal/sheetproof"
 	"github.com/crewship-ai/crewship/internal/sheetresults"
 )
 
@@ -27,6 +29,8 @@ type oneCellEngine struct {
 	value string
 	runs  int
 }
+
+func (e *oneCellEngine) Turn(context.Context) (func(), error) { return func() {}, nil }
 
 func (e *oneCellEngine) Run(_ context.Context, file []byte, _ []sheetedit.Command) ([]byte, error) {
 	e.runs++
@@ -123,6 +127,10 @@ func TestEditWorkbookSavesReplaysAndIsUndone(t *testing.T) {
 	if err != nil || out.Status != craftagent.StatusSaved || out.Version != b.Document.Head+1 || out.Editor == nil || out.Editor.Mode != craftagent.HandoffReload {
 		t.Fatalf("%+v %+v %v", out, out.Refusal, err)
 	}
+	want := []craftagent.Change{{Kind: "addresses", Target: "kept"}, {Kind: "range", Target: "'Sheet1'!A1", Count: 1}}
+	if !reflect.DeepEqual(out.Editor.Changes, want) {
+		t.Errorf("changes %+v", out.Editor.Changes)
+	}
 	var stored sheetedit.Saved
 	if json.Unmarshal(out.Stored, &stored) != nil || len(stored.Sheets) != 1 || stored.Sheets[0].Used != "A1" || len(stored.Written) != 1 || stored.Written[0] != "'Sheet1'!A1" {
 		t.Fatalf("stored %s", out.Stored)
@@ -143,6 +151,22 @@ func TestEditWorkbookSavesReplaysAndIsUndone(t *testing.T) {
 		t.Fatalf("undo did not bring the bytes back: %v", err)
 	}
 	_ = s
+}
+
+// What an open editor hears: every sheet, and as many ranges as it reads.
+func TestEditWorkbookChanges(t *testing.T) {
+	w := &gridCraftWorkbookEdit{}
+	plan := &w.result.Plan
+	plan.Moved, plan.Gone = true, []string{"Old"}
+	plan.Change.Sheets = []sheetproof.Sheet{{Name: "Kept", From: "Kept"}, {Name: "It's", From: "Its"}, {Name: "New"}}
+	for i := 0; i < 300; i++ {
+		plan.Areas, plan.Sizes = append(plan.Areas, "'New'!A1:B2"), append(plan.Sizes, 4)
+	}
+	got := w.changes()
+	if len(got) != maxHandoffChanges || !reflect.DeepEqual(got[:5], []craftagent.Change{{Kind: "addresses", Target: "moved"}, {Kind: "sheet_deleted", Target: "Old"},
+		{Kind: "sheet_renamed", Target: "It's"}, {Kind: "sheet_added", Target: "New"}, {Kind: "range", Target: "'New'!A1:B2", Count: 4}}) || got[199] != (craftagent.Change{Kind: "truncated", Count: 300 - 195}) {
+		t.Errorf("%d changes, %+v … %+v", len(got), got[:5], got[len(got)-1])
+	}
 }
 
 // A refusal says which parameter and why, and nothing is saved.

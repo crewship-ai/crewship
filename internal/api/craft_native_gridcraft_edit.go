@@ -83,10 +83,40 @@ func (w *gridCraftWorkbookEdit) summary() *craftNativeChangeSummary {
 	return out
 }
 
+// maxHandoffChanges is how many changes an open editor reads of one version.
+const maxHandoffChanges = 200
+
+// changes tells an open editor what to do with cells a person has not saved:
+// whether every address still names the cell it named, which cells were
+// written, and which sheets came, went or have another name.
 func (w *gridCraftWorkbookEdit) changes() []craftagent.Change {
-	out := []craftagent.Change{}
-	for _, sheet := range w.result.Plan.Sheets {
-		out = append(out, craftagent.Change{Kind: "workbook", Target: craftSheetRef(sheet, "A1"), Count: 1})
+	plan := w.result.Plan
+	addresses := "kept"
+	if plan.Moved {
+		addresses = "moved"
+	}
+	out := []craftagent.Change{{Kind: "addresses", Target: addresses}}
+	for _, name := range plan.Gone {
+		out = append(out, craftagent.Change{Kind: "sheet_deleted", Target: name})
+	}
+	for _, s := range plan.Change.Sheets {
+		switch {
+		case s.From == "":
+			out = append(out, craftagent.Change{Kind: "sheet_added", Target: s.Name})
+		case s.From != s.Name:
+			out = append(out, craftagent.Change{Kind: "sheet_renamed", Target: s.Name})
+		}
+	}
+	areas := plan.Areas
+	room := maxHandoffChanges - len(out)
+	if len(areas) > room {
+		areas = areas[:room-1]
+	}
+	for i, a := range areas {
+		out = append(out, craftagent.Change{Kind: "range", Target: a, Count: plan.Sizes[i]})
+	}
+	if left := len(plan.Areas) - len(areas); left > 0 {
+		out = append(out, craftagent.Change{Kind: "truncated", Count: left})
 	}
 	return out
 }
