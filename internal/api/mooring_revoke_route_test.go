@@ -35,23 +35,24 @@ func TestMooringMandateRevokeRoute(t *testing.T) {
 		}
 		return n
 	}
-	audits := func() (n int) {
+	// Who took back which mandate, as the workspace journal has it.
+	audits := func() (list string) {
 		t.Helper()
-		if err := f.db.QueryRow(`SELECT COUNT(*) FROM audit_logs WHERE action=? AND entity_id=?`, mooringMandateRevoked, page.ID).Scan(&n); err != nil {
+		if err := f.db.QueryRow(`SELECT COALESCE(group_concat(actor_id||' '||json_extract(payload,'$.mandate_id')),'') FROM journal_entries WHERE workspace_id='ws-old' AND entry_type=? AND json_extract(payload,'$.page_id')=?`, mooringMandateRevoked, page.ID).Scan(&list); err != nil {
 			t.Fatal(err)
 		}
-		return n
+		return list
 	}
 	const path = "/api/v1/pages/notes/mooring/mandates/taken-back?workspace_id="
 
 	wantCode(t, f.do(f.wsAdmin, http.MethodDelete, path+"ws-old", ""), http.StatusNotFound, "revoke as the workspace ADMIN")
 	wantCode(t, f.do(carol, http.MethodDelete, path+"ws-old", ""), http.StatusForbidden, "revoke as an outsider of the workspace")
 	wantCode(t, f.do(carol, http.MethodDelete, path+"ws-new", ""), http.StatusNotFound, "revoke through another workspace")
-	if active("taken-back") != 1 || audits() != 0 {
+	if active("taken-back") != 1 || audits() != "" {
 		t.Fatal("a refused request changed the mandate or its audit trail")
 	}
 	wantCode(t, f.do(f.boss, http.MethodDelete, path+"ws-old", ""), http.StatusOK, "revoke")
-	if active("taken-back") != 0 || active("kept") != 1 || audits() != 1 {
-		t.Fatalf("after revoke: taken back %d, kept %d, audits %d", active("taken-back"), active("kept"), audits())
+	if active("taken-back") != 0 || active("kept") != 1 || audits() != "boss taken-back" {
+		t.Fatalf("after revoke: taken back %d, kept %d, audits %q", active("taken-back"), active("kept"), audits())
 	}
 }
