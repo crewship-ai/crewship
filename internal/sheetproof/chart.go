@@ -573,7 +573,26 @@ func (c *comparer) showsData(p *part, want Chart) string {
 	if len(series) == 0 || refs != len(all) {
 		return "it shows other cells"
 	}
-	return wrongSeries(got, want.Data)
+	if why := wrongSeries(got, want); why != "" {
+		return why
+	}
+	// A label is the bare number of its cell: 46027 for a date.
+	for _, s := range c.b.sheets {
+		if !strings.EqualFold(s.name, want.DataSheet) {
+			continue
+		}
+		a := got[0].labels
+		for row := a.Row1; row <= a.Row2; row++ {
+			for col := a.Col1; col <= a.Col2; col++ {
+				if x := s.cells[ref{col, row}]; x != nil && strings.HasPrefix(x.value, "n:") {
+					if code := c.b.looks[x.format].code(); code != "General" && code != "0" {
+						return drawsText + "label in " + ref{col, row}.String() + " as a bare number, without its format; write dates and other formatted labels as text"
+					}
+				}
+			}
+		}
+	}
+	return ""
 }
 
 // How a reason begins that another request avoids.
@@ -672,7 +691,8 @@ type shownSeries struct{ name, labels, values Area }
 
 // wrongSeries: every column of the data is one series, in their order, or
 // every row is. The first cell names it and the first column labels it.
-func wrongSeries(got []shownSeries, d Area) string {
+func wrongSeries(got []shownSeries, want Chart) string {
+	d := want.Data
 	var columns, rows []shownSeries
 	if d.Row2 > d.Row1 {
 		first, labels := d.Col1, Area{}
@@ -680,6 +700,9 @@ func wrongSeries(got []shownSeries, d Area) string {
 			first, labels = d.Col1+1, Area{d.Col1, d.Row1 + 1, d.Col1, d.Row2}
 		}
 		for n := first; n <= d.Col2; n++ {
+			if slices.Contains(want.Skip, n) {
+				continue
+			}
 			columns = append(columns, shownSeries{Area{n, d.Row1, n, d.Row1}, labels, Area{n, d.Row1 + 1, n, d.Row2}})
 		}
 	}
@@ -689,18 +712,22 @@ func wrongSeries(got []shownSeries, d Area) string {
 			first, labels = d.Row1+1, Area{d.Col1 + 1, d.Row1, d.Col2, d.Row1}
 		}
 		for n := first; n <= d.Row2; n++ {
+			if slices.Contains(want.Skip, n) {
+				continue
+			}
 			rows = append(rows, shownSeries{Area{d.Col1, n, d.Col1, n}, labels, Area{d.Col1 + 1, n, d.Col2, n}})
 		}
 	}
-	if slices.Equal(got, columns) || slices.Equal(got, rows) {
+	either := len(want.Skip) == 0
+	if (either || !want.Across) && slices.Equal(got, columns) || (either || want.Across) && slices.Equal(got, rows) {
 		return ""
 	}
 	for _, s := range got {
 		if s.name == (Area{}) {
-			return drawsText + "headings as values; the first row and the first column of its data must be text, so write numbers and dates there as text"
+			return drawsText + "headings as values; write the names in the first row of its data as text"
 		}
 		if s.labels == (Area{}) {
-			return drawsText + "labels as values; the first row and the first column of its data must be text, so write numbers and dates there as text"
+			return drawsText + "labels as values; write the names in the first row of its data as text"
 		}
 	}
 	return "its series do not show the data asked for"

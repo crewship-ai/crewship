@@ -94,6 +94,12 @@ func (s SheetOutline) Shows(col, row int) string {
 	return c.shows()
 }
 
+// Number: the cell holds a number, a date or yes or no, not a text.
+func (s SheetOutline) Number(col, row int) bool {
+	c := s.cells[ref{col, row}]
+	return c != nil && (strings.HasPrefix(c.value, "n:") || strings.HasPrefix(c.value, "b:"))
+}
+
 func (a Area) String() string {
 	from := ColumnName(a.Col1) + strconv.Itoa(a.Row1)
 	if a.Col1 == a.Col2 && a.Row1 == a.Row2 {

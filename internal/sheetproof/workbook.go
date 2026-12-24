@@ -50,6 +50,7 @@ type column struct {
 
 type sheet struct {
 	name, state string
+	id          string // sheetId, the same as long as the sheet exists
 	attrs       string
 	part        *part
 	cells       map[ref]*cell
@@ -256,7 +257,7 @@ func bookOf(p *pkg) (*book, error) {
 		if n := k.get("sheetId"); n == "" || numbers[n] || attrsWithout(k, "name", "state", "sheetId") != " "+nsRel+":id="+strconv.Quote(id) {
 			return nil, errors.New("sheets")
 		} else {
-			numbers[n] = true
+			numbers[n], s.id = true, n
 		}
 		if s.state == "visible" {
 			s.state = ""

@@ -87,6 +87,10 @@ type Chart struct {
 	// With them a chart there was shows these cells from now on.
 	DataSheet string
 	Data      Area
+	// Skip are the columns of Data the chart does not show, or the rows when
+	// Across is set. Each other one after the first is a series.
+	Skip   []int
+	Across bool
 	// Ref is the caller's name for it, see Difference.Ref.
 	Ref string
 }

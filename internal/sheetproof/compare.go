@@ -184,6 +184,9 @@ func (c *comparer) run(candidate []byte) (err error) {
 				c.add("sheet "+strconv.Quote(s.Name), err)
 			}
 		}
+		if c.change.Sheets != nil && old.id != "" && old.id != now.id {
+			c.add("sheet "+strconv.Quote(s.Name), "it is another sheet of that name")
+		}
 		c.sheet(old, now, s)
 	}
 	c.workbook()

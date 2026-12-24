@@ -33,7 +33,7 @@ func newChartOn(t *testing.T, cells map[ref]*cell, series ...string) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	b := &book{sheets: []*sheet{{name: "S", cells: cells}}, looks: []look{{number: "General"}, {number: "d.m.yyyy"}}}
+	b := &book{sheets: []*sheet{{name: "S", cells: cells}}, looks: []look{{number: "General"}, {number: "0"}, {number: "d.m.yyyy"}}}
 	c := &comparer{ctx: t.Context(), a: b, b: b}
 	return c.newChart(&part{doc: doc}, Chart{Title: text("T"), Type: "column", DataSheet: "S", Data: Area{1, 1, 3, 3}})
 }
@@ -90,6 +90,12 @@ func TestPointsOfAChart(t *testing.T) {
 	}
 	cells := chartCells()
 	cells[ref{1, 2}] = &cell{value: "n:46027", format: 1}
+	dated := chartCells()
+	dated[ref{1, 2}] = &cell{value: "n:46027", format: 2}
+	w := []string{"46027", "b"}
+	if why := newChartOn(t, dated, seriesXML("S!$B$1", "x", labels, w, "S!$B$2:$B$3", []string{"1", "2"}), seriesXML("S!$C$1", "y", labels, w, "S!$C$2:$C$3", []string{"3", "4"})); !strings.Contains(why, "without its format") {
+		t.Errorf("a date as a bare number: %q", why)
+	}
 	for label, ok := range map[string]bool{"46027": true, "anything": false} {
 		w := []string{label, "b"}
 		got := newChartOn(t, cells, seriesXML("S!$B$1", "x", labels, w, "S!$B$2:$B$3", []string{"1", "2"}), seriesXML("S!$C$1", "y", labels, w, "S!$C$2:$C$3", []string{"3", "4"}))
@@ -209,5 +215,33 @@ func TestTheOpenSheetSaysSo(t *testing.T) {
 	}
 	if Compare(t.Context(), pack(t, bareBook()), does(` tabSelected="1" showFormulas="1"`), want) == nil {
 		t.Error("another view passed with it")
+	}
+}
+
+// A sheet keeps its number as long as it exists: an open editor knows it by it.
+func TestASheetKeepsItsNumber(t *testing.T) {
+	want := Change{Sheets: []Sheet{{Name: "Data", From: "Data"}, {Name: "Přehled", From: "Přehled"}}}
+	base := pack(t, plainBook(t))
+	if err := Compare(t.Context(), base, base, want); err != nil {
+		t.Fatal(err)
+	}
+	if Compare(t.Context(), base, pack(t, edit(t, plainBook(t), wb, `sheetId="2"`, `sheetId="7"`)), want) == nil {
+		t.Error("another number passed")
+	}
+}
+
+// A chart of some columns shows those, in their order, and no other.
+func TestChartOfColumnsApart(t *testing.T) {
+	a := shownSeries{Area{2, 1, 2, 1}, Area{1, 2, 1, 3}, Area{2, 2, 2, 3}}
+	d := shownSeries{Area{4, 1, 4, 1}, Area{1, 2, 1, 3}, Area{4, 2, 4, 3}}
+	c := shownSeries{Area{3, 1, 3, 1}, Area{1, 2, 1, 3}, Area{3, 2, 3, 3}}
+	want := Chart{Data: Area{1, 1, 4, 3}, Skip: []int{3}}
+	if why := wrongSeries([]shownSeries{a, d}, want); why != "" {
+		t.Error(why)
+	}
+	for name, got := range map[string][]shownSeries{"all": {a, c, d}, "the wrong one": {a, c}, "one": {d}, "changed places": {d, a}} {
+		if wrongSeries(got, want) == "" {
+			t.Errorf("%s: nobody noticed", name)
+		}
 	}
 }
