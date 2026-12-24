@@ -16,6 +16,7 @@ import (
 	"github.com/crewship-ai/crewship/internal/craftapps"
 	"github.com/crewship-ai/crewship/internal/craftsession"
 	"github.com/crewship-ai/crewship/internal/mooring"
+	"github.com/crewship-ai/crewship/internal/sheetedit"
 )
 
 // Native Craft tools for an agent run through the one craftagent layer
@@ -345,6 +346,9 @@ func (m *craftNativeAgentManager) bindCraftAgentDocument(ctx context.Context, e 
 	// their own workspace flag, on top of craft_agent_tools_gridcraft.
 	if m.config.GridCraftMCPStructural != nil && flags.Enabled(ctx, a.WorkspaceID, gridCraftStructuralFlagApp) {
 		adapter.structural = m.config.GridCraftMCPStructural(qualified.profile)
+		if m.config.SheetEdit != nil {
+			adapter.edit = m.config.SheetEdit(qualified.profile)
+		}
 	}
 	return svc, b, adapter, nil
 }
@@ -417,6 +421,8 @@ type gridCraftAgentAdapter struct {
 	manager   *craftsession.Manager
 	// structural is the hosted worker with the structural profile, nil when off.
 	structural *craftsession.Manager
+	// edit changes a whole workbook in one run (edit_workbook), nil when off.
+	edit sheetedit.Engine
 }
 
 // gridCraftStructuralFlagApp names the workspace flag craft_agent_tools_gridcraft_structural.
@@ -455,7 +461,11 @@ func (g *gridCraftAgentAdapter) EngineTools(ctx context.Context, _ craftagent.Do
 		}
 		raws, _ = result.([]json.RawMessage)
 	}
-	return gridCraftEngineTools(append(raws, gridCraftMCPReplaceDefinition), structural), nil
+	tools := gridCraftEngineTools(append(raws, gridCraftMCPReplaceDefinition), structural)
+	if g.edit != nil {
+		tools = append(tools, craftagent.EngineTool{Name: gridCraftEditTool, Description: sheetedit.Description, InputSchema: json.RawMessage(sheetedit.Schema)})
+	}
+	return tools, nil
 }
 
 // gridCraftEngineTools reads the hosted engine's catalog. A tool or command the engine marks
@@ -499,9 +509,16 @@ func (g *gridCraftAgentAdapter) Savable(ctx context.Context, doc craftagent.Docu
 	if g.qualified.application.Store.Format != mooring.NativeFormatWorkbook {
 		return false, craftagent.WithheldNotSavable
 	}
-	switch t.Class {
-	case craftagent.ClassContent:
-	case craftagent.ClassStructure:
+	switch {
+	case t.Class == craftagent.ClassContent:
+	case t.Name == gridCraftEditTool:
+		if g.edit == nil {
+			return false, craftagent.WithheldHostDisabled
+		}
+		if !g.m.sheetMadeHere(ctx, doc.WorkspaceID, doc.PageID) {
+			return false, craftagent.WithheldNotSavable
+		}
+	case t.Class == craftagent.ClassStructure:
 		if _, ok := gridCraftStructuralOps[t.EngineName()]; !ok {
 			return false, craftagent.WithheldNotSavable
 		}

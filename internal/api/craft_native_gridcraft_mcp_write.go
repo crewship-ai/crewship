@@ -222,6 +222,11 @@ func (m *craftNativeAgentManager) runGridCraftMCPWrite(ctx context.Context, e *c
 	if !m.gridCraftLists.settle(active) {
 		return zero, sheetApplyPhase(active, sheetApplyOpen, craftsession.ErrBusy)
 	}
+	if run, _ := ctx.Value(gridCraftStructuralKey{}).(*gridCraftStructuralRun); run != nil && run.edit != nil {
+		// Its engine opens the workbook itself, in a process of its own.
+		plan := gridCraftMCPPreparedWrite{commands: json.RawMessage(`[{"command":"structure.workbook","params":{}}]`)}
+		return m.saveGridCraftMCPWrite(ctx, active, e, store, profile, nil, func() {}, call, plan, base, requestID, slug, audit, run, false)
+	}
 	started = time.Now()
 	session, closeSession, err := manager.OpenHostedWriteFromRead(active, key, func() ([]byte, error) { return native, nil })
 	craftsession.RecordWritePhase(active, "wasi_open", 1, time.Since(started))
@@ -307,6 +312,9 @@ func (m *craftNativeAgentManager) saveGridCraftMCPWrite(ctx, active context.Cont
 	}
 	if structural != nil {
 		apply = func(ctx context.Context, _ CraftNativeDocumentProfile, base []byte, _ json.RawMessage) ([]byte, error) {
+			if structural.edit != nil {
+				return structural.edit.apply(ctx, base)
+			}
 			return gridCraftStructuralApply(ctx, session, closeSession, base, call, plan, structural, &notes)
 		}
 	}

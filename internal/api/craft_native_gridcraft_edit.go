@@ -1,0 +1,112 @@
+package api
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"time"
+
+	"github.com/crewship-ai/crewship/internal/craftagent"
+	"github.com/crewship-ai/crewship/internal/craftapps"
+	"github.com/crewship-ai/crewship/internal/craftsession"
+	"github.com/crewship-ai/crewship/internal/sheetedit"
+	"github.com/crewship-ai/crewship/internal/sheetproof"
+)
+
+// gridCraftEditTool changes a whole workbook in one call (internal/sheetedit).
+// It saves through the same path as the other structural tools: ledger, lease,
+// CAS and audit, and undo is the version before.
+const gridCraftEditTool = "edit_workbook"
+
+// gridCraftWorkbookEdit is one such call, and what came of it.
+type gridCraftWorkbookEdit struct {
+	engine  sheetedit.Engine
+	request sheetedit.Request
+	result  sheetedit.Result
+	failed  error
+}
+
+func newGridCraftWorkbookEdit(engine sheetedit.Engine, params json.RawMessage) (*gridCraftWorkbookEdit, error) {
+	request, err := sheetedit.Parse(params, CraftAgentFormulaRefusal)
+	return &gridCraftWorkbookEdit{engine: engine, request: request}, err
+}
+
+// apply is the write between the lease and the save.
+func (w *gridCraftWorkbookEdit) apply(ctx context.Context, base []byte) ([]byte, error) {
+	started := time.Now()
+	w.result, w.failed = w.request.Apply(ctx, w.engine, base)
+	craftsession.RecordWritePhase(ctx, "workbook_edit", 1, time.Since(started))
+	var problem *sheetedit.Problem
+	var differs sheetproof.Differences
+	switch {
+	case w.failed == nil:
+		return w.result.File, nil
+	case errors.As(w.failed, &problem):
+		return nil, craftNativeChatRefusal{reason: CraftSheetReasonInvalid}
+	case errors.As(w.failed, &differs), errors.Is(w.failed, sheetedit.ErrResults):
+		return nil, sheetApplyPhase(ctx, sheetApplyVerify, &craftsession.FidelityLossError{})
+	default:
+		return nil, sheetApplyPhase(ctx, sheetApplyWrite, w.failed)
+	}
+}
+
+// detail tells the agent which parameter is wrong and why, or what the saved
+// file would not have held. An engine's own failure stays in the log.
+func (w *gridCraftWorkbookEdit) detail(err error) any {
+	var problem *sheetedit.Problem
+	var differs sheetproof.Differences
+	switch {
+	case errors.As(err, &problem):
+		return problem
+	case errors.As(err, &differs):
+		return map[string]string{"why": "the workbook would not have held exactly what was asked for: " + differs.Error()}
+	case errors.Is(err, sheetproof.ErrTooLarge):
+		return map[string]string{"why": "the workbook or this change is too large to check in one call; make a smaller change"}
+	default:
+		return nil
+	}
+}
+
+func (w *gridCraftWorkbookEdit) summary() *craftNativeChangeSummary {
+	plan := w.result.Plan
+	out := &craftNativeChangeSummary{CellsChanged: plan.Cells, Sheets: plan.Sheets, Ranges: plan.Areas}
+	if len(out.Ranges) > craftNativeSummaryRanges {
+		out.Ranges, out.Truncated = out.Ranges[:craftNativeSummaryRanges], true
+	}
+	return out
+}
+
+func (w *gridCraftWorkbookEdit) changes() []craftagent.Change {
+	out := []craftagent.Change{}
+	for _, sheet := range w.result.Plan.Sheets {
+		out = append(out, craftagent.Change{Kind: "workbook", Target: craftSheetRef(sheet, "A1"), Count: 1})
+	}
+	return out
+}
+
+func (w *gridCraftWorkbookEdit) stored() json.RawMessage {
+	raw, err := json.Marshal(w.result.Saved)
+	if err != nil {
+		return nil
+	}
+	return raw
+}
+
+// sheetMadeHere: the workbook began as the empty one Crewship starts with, and
+// no file was put in its place later. Only such a workbook is known to hold
+// nothing the engine would write in other words.
+func (m *craftNativeAgentManager) sheetMadeHere(ctx context.Context, workspaceID, pageID string) bool {
+	_, blank, ok := craftapps.Blank(craftapps.Sheet)
+	if !ok {
+		return false
+	}
+	digest := sha256.Sum256(blank)
+	var here bool
+	err := m.human.pages.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM artifact_versions v, json_each(v.manifest_json,'$.files') f
+  WHERE v.workspace_id=? AND v.page_id=? AND v.version=1 AND f.key=json_extract(v.manifest_json,'$.entry_point') AND json_extract(f.value,'$.hash')=?)
+ AND NOT EXISTS(SELECT 1 FROM audit_logs a WHERE a.workspace_id=? AND a.entity_type='page' AND a.entity_id=? AND a.action=? AND json_extract(a.metadata,'$.source')=?)`,
+		workspaceID, pageID, hex.EncodeToString(digest[:]), workspaceID, pageID, auditActionCraftSheetSaved, craftSheetSavedByImport).Scan(&here)
+	return err == nil && here
+}

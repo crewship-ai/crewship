@@ -410,6 +410,16 @@ func (c *comparer) merges(where string, xs *sheet, x []*node, ys *sheet, y []*no
 }
 
 func (c *comparer) views(where string, xs *sheet, x []*node, ys *sheet, y []*node, want Sheet) {
+	scrolled := "-"
+	if want.Freeze != nil && *want.Freeze == (Freeze{}) {
+		for _, n := range x {
+			for _, v := range n.kids {
+				if at := v.child("pane").get("topLeftCell"); at != "" && v.get("topLeftCell") == "" {
+					scrolled = at
+				}
+			}
+		}
+	}
 	strip := func(list []*node) []*node {
 		if len(list) == 0 {
 			list = []*node{{space: nsMain, name: "sheetViews", kids: []*node{{space: nsMain, name: "sheetView", attrs: []attr{{name: "workbookViewId", value: "0"}}}}}}
@@ -422,9 +432,14 @@ func (c *comparer) views(where string, xs *sheet, x []*node, ys *sheet, y []*nod
 				view := *v
 				view.attrs, view.kids = nil, nil
 				for _, a := range v.attrs {
-					if !(c.moved && a.space == "" && a.name == "tabSelected") {
-						view.attrs = append(view.attrs, a)
+					if c.moved && a.space == "" && a.name == "tabSelected" {
+						continue
 					}
+					// Released rows leave the sheet scrolled to where they ended.
+					if a.space == "" && a.name == "topLeftCell" && a.value == scrolled {
+						continue
+					}
+					view.attrs = append(view.attrs, a)
 				}
 				for _, k := range v.kids {
 					if want.Freeze != nil && (k.is("pane") || k.is("selection")) {

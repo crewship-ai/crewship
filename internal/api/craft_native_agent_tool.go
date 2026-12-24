@@ -809,6 +809,9 @@ func (m *craftNativeAgentManager) applyTool(ctx context.Context, e *craftNativeA
 	} else if hosted.structural != nil {
 		f := hosted.structural.footprint
 		attempt.replacementSummary = &craftNativeChangeSummary{Sheets: []string{f.Sheet}, Ranges: []string{f.Range}}
+		if edit := hosted.structural.edit; edit != nil {
+			attempt.replacementSummary = edit.summary()
+		}
 	} else if strictBase {
 		summary := nativeAgentChangeSummary(commands)
 		attempt.replacementSummary = &summary

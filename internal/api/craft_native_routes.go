@@ -11,6 +11,7 @@ import (
 	"github.com/crewship-ai/crewship/internal/craftapps"
 	"github.com/crewship-ai/crewship/internal/craftsession"
 	"github.com/crewship-ai/crewship/internal/mooring"
+	"github.com/crewship-ai/crewship/internal/sheetedit"
 )
 
 // CraftNativeHTTPConfig is trusted startup policy for the separate native profile.
@@ -29,6 +30,8 @@ type CraftNativeHTTPConfig struct {
 	// GridCraftMCPStructural opens the hosted worker with the structural profile (variant C2)
 	// for an engine module that carries it, else nil: no structural tool is then offered.
 	GridCraftMCPStructural func(CraftNativeDocumentProfile) *craftsession.Manager
+	// SheetEdit is the engine that changes a whole workbook in one run, or nil.
+	SheetEdit              func(CraftNativeDocumentProfile) sheetedit.Engine
 	GridCraftMCPPilot      func(context.Context, string, string) bool
 	GridCraftMCPWritePilot func(context.Context, *sql.Tx, string, string) bool
 	// CraftAgents holds the craftagent adapters of the applications other
