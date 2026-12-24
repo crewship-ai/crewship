@@ -992,7 +992,7 @@ describe('workbook file helpers',()=>{
   expect(fidelityPartsText([{code:'vba_project',count:1},{code:'vba_signature',count:1}])).toBe('the macros (VBA), the digital signature of the macros')
  })
  it('says an unknown warning by its code only',()=>{
-  expect(sheetWarningText('slicer_dropped',1)).toBe('Some parts of this workbook may not be kept exactly when you save (slicer_dropped).')
+  for(const code of ['import_notice','vba_dropped','slicer_dropped'])expect(sheetWarningText(code,1)).toBe('Some parts of this workbook may look different here, or may not be kept exactly when you save.')
   expect(sheetWarningText('encrypted_part_dropped',1)).toBe('1 encrypted part cannot be kept. Saving here leaves it out.')
  })
 })

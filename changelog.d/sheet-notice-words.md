@@ -1,0 +1,1 @@
+- **The question before the first edit of a workbook no longer shows an internal code.** When the editor reports something it has no exact words for, the Sheet says once that some parts may look different or may not be kept exactly.
