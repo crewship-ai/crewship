@@ -2,6 +2,7 @@ package pipeline
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 )
@@ -52,5 +53,11 @@ func TestCalledRoutineAnswersForItsOwnAuthor(t *testing.T) {
 	mustExec(t, db, `UPDATE users SET suspended_at='2026-01-01T00:00:00Z' WHERE id='author'`)
 	if res := run(TriggeredViaSchedule); res.Status != "FAILED" || !strings.Contains(res.ErrorMessage, ErrInvocationAuthorityRevoked.Error()) {
 		t.Fatalf("a suspended person's routine: %s %s", res.Status, res.ErrorMessage)
+	}
+
+	// The caller answers for its author too, before it calls anything.
+	mustExec(t, db, `UPDATE pipelines SET author_user_id=CASE slug WHEN 'caller' THEN 'author' END`)
+	if _, err := exec.Run(t.Context(), RunInput{PipelineID: parent.ID, WorkspaceID: "ws_test", AuthorCrewID: "crew_a", Mode: ModeRun, TriggeredVia: TriggeredViaSchedule}); !errors.Is(err, ErrInvocationAuthorityRevoked) {
+		t.Fatalf("a suspended person's caller: %v", err)
 	}
 }
