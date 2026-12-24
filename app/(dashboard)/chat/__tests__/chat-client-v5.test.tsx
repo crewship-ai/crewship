@@ -185,8 +185,11 @@ describe("<ChatClient> under Chat v5", () => {
     await screen.findByTestId("chat-panel")
     await listLoaded()
     const reads = () => apiFetchMock.mock.calls.filter(([u]) => /\/agents\/a-riley\/chats/.test(String(u))).length
-    act(() => panelProps.onSessionRunning!("riley-1", true))
-    expect(screen.getByTestId("v5-list").getAttribute("data-running")).toBe(JSON.stringify({ "riley-1": true }))
+    // A read of the list still under way replaces what the panel reported, so report until it stays.
+    await waitFor(() => {
+      act(() => panelProps.onSessionRunning!("riley-1", true))
+      expect(screen.getByTestId("v5-list").getAttribute("data-running")).toBe(JSON.stringify({ "riley-1": true }))
+    })
     const before = reads()
     act(() => panelProps.onSessionRunning!("riley-1", null))
     expect(screen.getByTestId("v5-list").getAttribute("data-running")).toBe("{}")
