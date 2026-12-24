@@ -17,7 +17,7 @@ func TestChartOverRowsThatGrew(t *testing.T) {
 	grown := func(to string) map[string]string {
 		m := edit(t, plainBook(t), dr, plain, to)
 		if strings.Contains(m[s2], `<row r="1">`) {
-			m[s2] = strings.Replace(m[s2], `<row r="1">`, `<row r="1" ht="30.75">`, 1)
+			m[s2] = strings.Replace(m[s2], `<row r="1">`, `<row r="1" ht="26.25">`, 1)
 		} else {
 			t.Fatal("no first row")
 		}
@@ -32,11 +32,11 @@ func TestChartOverRowsThatGrew(t *testing.T) {
 		}
 		return err.Error()
 	}
-	if got := about(grown(place("13", "66675"))); strings.Contains(got, "drawing") || strings.Contains(got, "chart") {
+	if got := about(grown(place("13", "123825"))); strings.Contains(got, "drawing") || strings.Contains(got, "chart") {
 		t.Errorf("the size it had: %s", got)
 	}
-	for name, to := range map[string]string{"longer": place("14", "66675"), "shorter": place("12", "0"), "wider": strings.Replace(place("13", "66675"), "<xdr:col>8<", "<xdr:col>9<", 1),
-		"stated otherwise": strings.Replace(place("13", "66675"), "2743200", "2700000", 1)} {
+	for name, to := range map[string]string{"longer": place("14", "123825"), "shorter": place("12", "0"), "wider": strings.Replace(place("13", "123825"), "<xdr:col>8<", "<xdr:col>9<", 1),
+		"stated otherwise": strings.Replace(place("13", "123825"), "2743200", "2700000", 1)} {
 		if got := about(grown(to)); !strings.Contains(got, "chart") && !strings.Contains(got, "drawing") {
 			t.Errorf("%s: %q", name, got)
 		}

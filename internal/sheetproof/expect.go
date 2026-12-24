@@ -72,9 +72,9 @@ func applied(n *node, name string) bool {
 }
 
 // wrongFormat says which part of a cell's format is neither what it was nor
-// what the change made of it. dates: a formula that gives a date may bring the
-// date format with it.
-func (c *comparer) wrongFormat(old, now int, r ref, formats []Format, breaks, formula bool) string {
+// what the change made of it. formula is the
+// one written into it, or "": one that gives a date brings the date format.
+func (c *comparer) wrongFormat(old, now int, r ref, formats []Format, breaks bool, formula string) string {
 	var free [facets]bool
 	x, y := c.a.looks[old], c.b.looks[now]
 	code, coded := "", false
@@ -142,14 +142,19 @@ func (c *comparer) wrongFormat(old, now int, r ref, formats []Format, breaks, fo
 		if y.code() != code || y.extended {
 			return "its number format is not the one asked for"
 		}
-	} else if formula && x.code() == "General" && y.number == "built in 14" {
+	} else if brought := broughtFormat(formula); formula != "" && x.code() == "General" && y.number != x.number {
+		if brought == "" || y.number != "built in "+brought {
+			return wrongBrought
+		}
 		free[facetNumber] = true // =DATE(2026;1;2) shows a date
 	}
 	if free[facetFont] {
 		got := parts(y.font)
-		// The theme's font stays the same font, only named directly.
+		// The theme's font stays the same font, only named directly. A font that
+		// is not the one the theme names would change.
+		sameFont := font["name"] == val("name", "val", c.a.themeFont(x.font.child("scheme").get("val")))
 		for _, name := range []string{"scheme", "family", "charset"} {
-			if name == "scheme" && (got[name] == "" || got[name] == font[name]) || family {
+			if name == "scheme" && (got[name] == "" && sameFont || got[name] == font[name]) || family {
 				delete(font, name)
 				delete(got, name)
 			}
@@ -223,6 +228,42 @@ func attrsOf(n *node) string {
 	return attrsWithout(n)
 }
 
+// brings are the functions after which the engine gives a cell without a
+// format of its own the built-in format of a date or a time.
+var brings = map[string]string{"DATE": "14", "TODAY": "14", "EDATE": "14", "EOMONTH": "14", "WORKDAY": "14", "NOW": "22", "TIME": "18"}
+
+const wrongBrought = "the formula would bring a date format of its own; give this cell a number format"
+
+// broughtFormat is the built-in format a formula brings, or "". The formula is
+// one of these functions, with days added or taken; anything else that begins
+// with one, such as the days between two dates, is no date.
+func broughtFormat(formula string) string {
+	name, rest, ok := strings.Cut(strings.TrimSpace(formula), "(")
+	format := brings[strings.ToUpper(strings.TrimSpace(name))]
+	if !ok || format == "" {
+		return ""
+	}
+	depth, text := 1, false
+	for i := 0; i < len(rest); i++ {
+		switch b := rest[i]; {
+		case b == '"':
+			text = !text
+		case text:
+		case b == '(':
+			depth++
+		case b == ')':
+			if depth--; depth == 0 {
+				rest = strings.TrimSpace(rest[i+1:])
+				if rest == "" || (rest[0] == '+' || rest[0] == '-') && len(rest) > 1 && strings.Trim(rest[1:], "0123456789") == "" {
+					return format
+				}
+				return ""
+			}
+		}
+	}
+	return ""
+}
+
 // wrongValue says whether a written cell holds anything else than was written.
 func wrongValue(want any, now *cell) string {
 	const wrong = "it does not hold what was written"
@@ -254,7 +295,7 @@ func wrongValue(want any, now *cell) string {
 			return ""
 		}
 	case string:
-		if v == "" && now.value == "" || v != "" && now.value == textItem(v) {
+		if v != "" && now.value == textItem(v) {
 			return ""
 		}
 	}

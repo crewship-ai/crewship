@@ -16,6 +16,9 @@ import (
 type Difference struct {
 	Where string `json:"where"`
 	What  string `json:"what"`
+	// Ref is the Ref of what was asked for, when asking for it in another way
+	// helps. Nothing is lost then: the request does not give what it looks like.
+	Ref string `json:"-"`
 }
 
 // Differences is the error of workbooks that differ beyond the change.
@@ -80,7 +83,7 @@ func Compare(ctx context.Context, base, candidate []byte, change Change) error {
 	}
 	if a.bare() {
 		if err := files.dropUsual(a.pkg, change.moves(a)); err != nil {
-			return Differences{{"workbook", err.Error()}}
+			return Differences{{Where: "workbook", What: err.Error()}}
 		}
 	}
 	b, err := bookOf(files)
@@ -93,7 +96,14 @@ func Compare(ctx context.Context, base, candidate []byte, change Change) error {
 
 func (c *comparer) add(where, what string) {
 	if len(c.out) < maxDifferences {
-		c.out = append(c.out, Difference{where, what})
+		c.out = append(c.out, Difference{Where: where, What: what})
+	}
+}
+
+// ask is add for what another request can avoid.
+func (c *comparer) ask(ref, where, what string) {
+	if len(c.out) < maxDifferences {
+		c.out = append(c.out, Difference{where, what, ref})
 	}
 }
 
@@ -482,10 +492,10 @@ func (c *comparer) sameNode(px *part, x *node, py *part, y *node) string {
 		return x.name + " has other content"
 	}
 	for i := range x.kids {
-		if k := x.kids[i]; k.space == nsChart && (k.name == "numCache" || k.name == "strCache") && c.change.Sheets != nil {
+		if k := x.kids[i]; k.space == nsChart && (k.name == "numCache" || k.name == "strCache" || k.name == "multiLvlStrCache") && c.change.Sheets != nil {
 			a, err1 := plain(k)
 			b, err2 := plain(y.kids[i])
-			if err1 != nil || err2 != nil || a != b && c.sameCache(y) != "" {
+			if err1 != nil || err2 != nil || (a != b || !c.sameSource(x, y)) && c.sameCache(y) != "" {
 				return "the points of a chart differ"
 			}
 			continue

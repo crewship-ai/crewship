@@ -1,6 +1,14 @@
 package sheetproof
 
-import "testing"
+import (
+	_ "embed"
+	"testing"
+)
+
+// engineTheme is the theme the Sheet engine gives a workbook without one.
+//
+//go:embed testdata/theme1.xml
+var engineTheme string
 
 // The workbook Crewship starts with, and the same one after its first full save.
 func bareBook() map[string]string {
@@ -18,7 +26,7 @@ func bareBook() map[string]string {
 }
 
 var firstSave = []string{
-	"xl/theme/theme1.xml", "", head + `<a:theme xmlns:a="` + nsDrawing + `"><a:themeElements><a:clrScheme><a:dk1><a:srgbClr val="000000"/></a:dk1><a:lt1><a:srgbClr val="FFFFFF"/></a:lt1></a:clrScheme><a:fontScheme><a:minorFont><a:latin typeface="Calibri"/></a:minorFont></a:fontScheme></a:themeElements></a:theme>`,
+	"xl/theme/theme1.xml", "", engineTheme,
 	ct, `</Types>`, `<Override PartName="/xl/theme/theme1.xml" ContentType="application/vnd.openxmlformats-officedocument.theme+xml"/><Override PartName="/docProps/core.xml" ContentType="application/vnd.openxmlformats-package.core-properties+xml"/><Override PartName="/docProps/app.xml" ContentType="application/vnd.openxmlformats-officedocument.extended-properties+xml"/></Types>`,
 	"docProps/core.xml", "", `<cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties"></cp:coreProperties>`,
 	"docProps/app.xml", "", `<Properties xmlns="http://schemas.openxmlformats.org/officeDocument/2006/extended-properties"><Application>GridCraft</Application></Properties>`,
@@ -37,7 +45,8 @@ func TestFirstSaveOfABareWorkbook(t *testing.T) {
 	}
 	for name, more := range map[string][]string{
 		"a theme with white text":  {"xl/theme/theme1.xml", `000000`, `FFFFFF`},
-		"a theme with a font":      {"xl/theme/theme1.xml", `Calibri`, `Arial`},
+		"a theme with a font":      {"xl/theme/theme1.xml", `Calibri"/><a:ea typeface=""/><a:cs typeface=""/></a:minorFont>`, `Arial"/><a:ea typeface=""/><a:cs typeface=""/></a:minorFont>`},
+		"another accent":           {"xl/theme/theme1.xml", `<a:accent1><a:srgbClr val="`, `<a:accent1><a:srgbClr val="0`},
 		"another text colour":      {st, `<color theme="1"/>`, `<color theme="4"/>`},
 		"another font":             {st, `name val="Calibri"`, `name val="Arial"`},
 		"an author":                {"docProps/core.xml", `</cp:coreProperties>`, `<cp:author>x</cp:author></cp:coreProperties>`},

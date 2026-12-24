@@ -136,7 +136,7 @@ func TestWrittenValues(t *testing.T) {
 		{"text for a number", 1.0, item("1"), false}, {"number for a text", "001", number("1"), false}, {"text", "001", item("001"), true},
 		{"blanks", " a  b ", item(" a  b "), true}, {"blanks lost", " a  b ", item("a b"), false}, {"escape", "_x0041_", &cell{value: strings.Replace(textItem("A"), "A", "_x0041_", 1)}, false},
 		{"yes", true, &cell{value: "b:1"}, true}, {"yes for no", false, &cell{value: "b:1"}, false}, {"yes for one", true, number("1"), false},
-		{"empty", nil, &cell{}, true}, {"not empty", nil, number("0"), false}, {"empty text", "", &cell{}, true},
+		{"empty", nil, &cell{}, true}, {"not empty", nil, number("0"), false}, {"empty text", "", &cell{}, false},
 		{"formula", Formula("sum( 'Data'!b2 , 1.50 )"), formula("SUM(Data!B2,1.5)"), true}, {"new function", Formula("XLOOKUP(1,A1:A2,B1:B2)"), formula("_xlfn.XLOOKUP(1,A1:A2,B1:B2)"), true},
 		{"other cell", Formula("SUM(B2)"), formula("SUM(B3)"), false}, {"text in it", Formula(`IF(A1,"ano","ne")`), formula(`IF(A1,"Ano","ne")`), false},
 		{"only its result", Formula("SUM(B2)"), number("1"), false}, {"as an array", Formula("SUM(B2)"), formula("SUM(B2)", attr{name: "t", value: "array"}), false}, {"a formula for a value", 1.0, formula("1"), false},

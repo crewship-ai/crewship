@@ -1,6 +1,8 @@
 package sheetproof
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"strings"
 )
@@ -18,7 +20,38 @@ func (p *pkg) bare() bool {
 			return false
 		}
 	}
+	main, err := p.one(p.root, "officeDocument")
+	if err != nil || main == nil {
+		return false
+	}
+	styles, err := p.one(main.rels, "styles")
+	if err != nil || styles == nil || styles.doc == nil {
+		return false
+	}
+	// Only fonts that say Calibri and no colour mean the same with the theme.
+	for name, want := range map[string]string{"fonts": blankFonts, "cellStyleXfs": blankStyles} {
+		n := styles.doc.child(name)
+		if n == nil {
+			return false
+		}
+		if got, err := plain(n); err != nil || digest(got) != want {
+			return false
+		}
+	}
 	return true
+}
+
+// The fonts and cell styles of the workbook Crewship starts with, and the
+// theme the Sheet engine gives it: SHA-256 of their plain form.
+const (
+	blankFonts  = "99fcc0284357310c7a8e7e42abd73638d3656a8b08e173dfc587b47fcaf76777"
+	blankStyles = "bbdf6aa7f4e1a0bd83dec7045af777bde96423f40a53da029f7e6e0b9042f403"
+	blankTheme  = "de074ce53e2e8022b10f3f0d3d581afc593291837923ef7ab5380383e0da1cd9"
+)
+
+func digest(s string) string {
+	sum := sha256.Sum256([]byte(s))
+	return hex.EncodeToString(sum[:])
 }
 
 // moved says that the list of sheets changes, and with it which one is open.
@@ -122,28 +155,30 @@ func withoutNew(now, before *node, moved bool, usual map[string]string) *node {
 	return &out
 }
 
-// usualTheme: its text is black on white and its font is Calibri.
+// usualTheme: exactly the theme the Sheet engine writes, every colour and font.
 func usualTheme(doc *node) bool {
 	if doc == nil || doc.space != nsDrawing || doc.name != "theme" {
 		return false
 	}
-	one := func(names ...string) *node {
-		at := doc
-		for _, name := range names {
-			var next *node
-			for _, k := range at.kids {
-				if k.space == nsDrawing && k.name == name && next == nil {
-					next = k
-				}
-			}
-			if next == nil {
-				return &node{}
-			}
-			at = next
-		}
-		return at
+	got, err := plain(doc)
+	return err == nil && digest(got) == blankTheme
+}
+
+// themeFont is the font a workbook's theme names as minor or major, or "".
+func (b *book) themeFont(scheme string) string {
+	if b.pkg == nil || b.main == nil || scheme != "minor" && scheme != "major" {
+		return ""
 	}
-	return one("themeElements", "clrScheme", "dk1", "srgbClr").get("val") == "000000" &&
-		one("themeElements", "clrScheme", "lt1", "srgbClr").get("val") == "FFFFFF" &&
-		one("themeElements", "fontScheme", "minorFont", "latin").get("typeface") == "Calibri"
+	theme, err := b.one(b.main.rels, "theme")
+	if err != nil || theme == nil || theme.doc == nil {
+		return ""
+	}
+	var fonts, latin []*node
+	if theme.doc.find(nsDrawing, scheme+"Font", &fonts); len(fonts) != 1 {
+		return ""
+	}
+	if fonts[0].find(nsDrawing, "latin", &latin); len(latin) != 1 {
+		return ""
+	}
+	return latin[0].get("typeface")
 }

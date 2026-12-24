@@ -1,6 +1,7 @@
 package sheetproof
 
 import (
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -96,7 +97,7 @@ func (c *comparer) charts(where string, y *sheet, want Sheet) {
 				}
 			}
 			if why := c.newChart(p, w); why != "" {
-				c.add(at, why)
+				c.chartDiffers(at, why, w)
 			}
 			if why := placedAt(objects[i], w.At); why != "" {
 				c.add(at, why)
@@ -121,7 +122,7 @@ func (c *comparer) charts(where string, y *sheet, want Sheet) {
 			used[key] = true
 		}
 		old, now := list[w.Index], objects[i]
-		if w.At == nil && w.Title == nil {
+		if w.At == nil && w.Title == nil && w.DataSheet == "" {
 			if why := c.sameNode(p, numbered(old), part, numbered(now)); why != "" && !(c.resizes(want) && c.sameObject(p, old, part, now) && keepsSize(y, old, now)) {
 				c.add(at, why)
 			}
@@ -150,6 +151,12 @@ func (c *comparer) charts(where string, y *sheet, want Sheet) {
 			if why != "" {
 				c.add(at, why)
 			}
+		}
+		if w.DataSheet != "" {
+			if why := c.otherData(x, z, w); why != "" {
+				c.chartDiffers(at, why, w)
+			}
+			continue
 		}
 		if w.Title == nil {
 			why = c.sameParts(x, z)
@@ -519,12 +526,18 @@ func (c *comparer) newChart(p *part, want Chart) string {
 	if why := oddElement(p.doc); why != "" {
 		return "it holds more than a chart: " + why
 	}
+	return c.showsData(p, want)
+}
+
+// showsData: a chart's series are the ones its data makes.
+func (c *comparer) showsData(p *part, want Chart) string {
 	var series, all []*node
 	p.doc.find(nsChart, "ser", &series)
 	p.doc.find(nsChart, "f", &all)
-	shown := map[ref]bool{}
 	refs := 0
+	got := make([]shownSeries, 0, len(series))
 	for _, s := range series {
+		var one shownSeries
 		for _, k := range s.kids {
 			var list, literal []*node
 			k.find(nsChart, "f", &list)
@@ -541,13 +554,13 @@ func (c *comparer) newChart(p *part, want Chart) string {
 			if !ok || !strings.EqualFold(sheet, want.DataSheet) || !want.Data.covers(a) {
 				return "it shows other cells"
 			}
+			at := map[string]*Area{"tx": &one.name, "cat": &one.labels, "val": &one.values}[k.name]
+			if at == nil || *at != (Area{}) {
+				return "it shows other cells"
+			}
+			*at = a
 			if !c.plot(a) {
 				return "it has too many points"
-			}
-			for row := a.Row1; row <= a.Row2; row++ {
-				for col := a.Col1; col <= a.Col2; col++ {
-					shown[ref{col, row}] = true
-				}
 			}
 			for _, holder := range k.kids {
 				if why := c.sameCache(holder); why != "" {
@@ -555,19 +568,192 @@ func (c *comparer) newChart(p *part, want Chart) string {
 				}
 			}
 		}
+		got = append(got, one)
 	}
 	if len(series) == 0 || refs != len(all) {
 		return "it shows other cells"
 	}
-	for row := want.Data.Row1; row <= want.Data.Row2; row++ {
-		for col := want.Data.Col1; col <= want.Data.Col2; col++ {
-			// The cell over the labels and beside the headings names nothing.
-			if !shown[ref{col, row}] && (col != want.Data.Col1 || row != want.Data.Row1) {
-				return "it leaves out " + ref{col, row}.String()
+	return wrongSeries(got, want.Data)
+}
+
+// How a reason begins that another request avoids.
+const (
+	drawsText = "it draws the "
+	ownLook   = "new data would lose "
+)
+
+func (c *comparer) chartDiffers(where, why string, want Chart) {
+	if want.Ref != "" && (strings.HasPrefix(why, drawsText) || strings.HasPrefix(why, ownLook)) {
+		c.ask(want.Ref, where, why)
+		return
+	}
+	c.add(where, why)
+}
+
+// otherData: the chart is the one it was but for the cells it shows, and for
+// its title when that changes too.
+func (c *comparer) otherData(x, z *part, want Chart) string {
+	old, now := x.doc, z.doc
+	if want.Title != nil {
+		if why := titled(old, now, *want.Title); why != "" {
+			return why
+		}
+		old, now = withoutTitle(old), withoutTitle(now)
+	}
+	if why := c.sameLeftovers(x, z); why != "" {
+		return why
+	}
+	var before, after []*node
+	old, now = withoutSeries(old, &before), withoutSeries(now, &after)
+	if why := c.sameNode(x, old, z, now); why != "" {
+		return ownLook + "settings of its own (" + why + "); keep its data, or delete it and add a new chart"
+	}
+	if len(before) == 0 || len(after) == 0 {
+		return "it shows other cells"
+	}
+	for i, s := range after {
+		// A series that was not there looks like the first one, which had
+		// nothing of its own.
+		was, order := before[0], false
+		if i < len(before) {
+			was, order = before[i], true
+		}
+		if c.sameNode(x, bareSeries(was, order), z, bareSeries(s, order)) != "" {
+			return ownLook + "what series " + strconv.Itoa(min(i, len(before)-1)+1) + " has of its own (" + ownParts(was, s) + "); keep its data, or delete it and add a new chart"
+		}
+	}
+	return c.showsData(z, want)
+}
+
+// withoutSeries is the chart without its series, which it collects.
+func withoutSeries(n *node, series *[]*node) *node {
+	copied := *n
+	copied.kids = nil
+	for _, k := range n.kids {
+		if k.space == nsChart && k.name == "ser" {
+			*series = append(*series, k)
+			continue
+		}
+		copied.kids = append(copied.kids, withoutSeries(k, series))
+	}
+	return &copied
+}
+
+// bareSeries is a series without its cells: what is left is how it looks.
+func bareSeries(n *node, order bool) *node {
+	copied := *n
+	copied.kids = nil
+	for _, k := range n.kids {
+		if k.space == nsChart && (k.name == "tx" || k.name == "cat" || k.name == "val" || !order && (k.name == "idx" || k.name == "order")) {
+			continue
+		}
+		copied.kids = append(copied.kids, k)
+	}
+	return &copied
+}
+
+// ownParts names what one series has and the other has not.
+func ownParts(old, now *node) string {
+	names := map[string]string{"spPr": "colours", "marker": "markers", "dPt": "colours of single points", "dLbls": "data labels", "trendline": "a trendline", "errBars": "error bars", "smooth": "smoothing"}
+	var out []string
+	for _, k := range old.kids {
+		if name := names[k.name]; name != "" && now.child(k.name) == nil && !slices.Contains(out, name) {
+			out = append(out, name)
+		}
+	}
+	if len(out) == 0 {
+		return "its look"
+	}
+	return strings.Join(out, ", ")
+}
+
+// shownSeries is where a series takes its name, its labels and its values.
+type shownSeries struct{ name, labels, values Area }
+
+// wrongSeries: every column of the data is one series, in their order, or
+// every row is. The first cell names it and the first column labels it.
+func wrongSeries(got []shownSeries, d Area) string {
+	var columns, rows []shownSeries
+	if d.Row2 > d.Row1 {
+		first, labels := d.Col1, Area{}
+		if d.Col2 > d.Col1 {
+			first, labels = d.Col1+1, Area{d.Col1, d.Row1 + 1, d.Col1, d.Row2}
+		}
+		for n := first; n <= d.Col2; n++ {
+			columns = append(columns, shownSeries{Area{n, d.Row1, n, d.Row1}, labels, Area{n, d.Row1 + 1, n, d.Row2}})
+		}
+	}
+	if d.Col2 > d.Col1 {
+		first, labels := d.Row1, Area{}
+		if d.Row2 > d.Row1 {
+			first, labels = d.Row1+1, Area{d.Col1 + 1, d.Row1, d.Col2, d.Row1}
+		}
+		for n := first; n <= d.Row2; n++ {
+			rows = append(rows, shownSeries{Area{d.Col1, n, d.Col1, n}, labels, Area{d.Col1 + 1, n, d.Col2, n}})
+		}
+	}
+	if slices.Equal(got, columns) || slices.Equal(got, rows) {
+		return ""
+	}
+	for _, s := range got {
+		if s.name == (Area{}) {
+			return drawsText + "headings as values; the first row and the first column of its data must be text, so write numbers and dates there as text"
+		}
+		if s.labels == (Area{}) {
+			return drawsText + "labels as values; the first row and the first column of its data must be text, so write numbers and dates there as text"
+		}
+	}
+	return "its series do not show the data asked for"
+}
+
+// sameSource: a chart's points come from cells that hold what they held.
+func (c *comparer) sameSource(x, y *node) bool {
+	at := func(b *book, n *node) (*sheet, Area, bool) {
+		for _, k := range n.kids {
+			if k.space != nsChart || k.name != "f" {
+				continue
+			}
+			name, a, ok := readArea(k.text)
+			if !ok {
+				return nil, a, false
+			}
+			for _, s := range b.sheets {
+				if strings.EqualFold(s.name, name) {
+					return s, a, true
+				}
+			}
+		}
+		return nil, Area{}, false
+	}
+	s, a, ok1 := at(c.a, x)
+	t, b, ok2 := at(c.b, y)
+	if !ok1 || !ok2 {
+		// Cells named another way: nothing may have been written at all.
+		for _, w := range c.change.Sheets {
+			if len(w.Cells) > 0 {
+				return false
+			}
+		}
+		return !ok1 && !ok2
+	}
+	if a != b || !c.plot(a) {
+		return false
+	}
+	for row := a.Row1; row <= a.Row2; row++ {
+		for col := a.Col1; col <= a.Col2; col++ {
+			old, now := s.cells[ref{col, row}], t.cells[ref{col, row}]
+			if old == nil {
+				old = &cell{format: c.a.xfs[0]}
+			}
+			if now == nil {
+				now = &cell{format: c.b.xfs[0]}
+			}
+			if old.value != now.value || old.value != "" && c.a.looks[old.format].code() != c.b.looks[now.format].code() {
+				return false
 			}
 		}
 	}
-	return ""
+	return true
 }
 
 func (a Area) covers(b Area) bool {
@@ -662,10 +848,7 @@ func (c *comparer) sameCache(holder *node) string {
 		shown, err := strconv.ParseFloat(point, 64)
 		switch {
 		case has && number && err == nil && shown == n:
-		case has && number && cache.name == "strCache" && point != "" && c.b.looks[x.format].code() != "General":
-			// A label shows the number the way its cell does.
 		case has && !number && cache.name == "strCache" && point == x.shows():
-		case has && !number && cache.name == "numCache" && err == nil && shown == 0:
 		case !has && !number && (cache.name == "numCache" || x.shows() == ""):
 		default:
 			return wrong

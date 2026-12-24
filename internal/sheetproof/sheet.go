@@ -1,10 +1,12 @@
 package sheetproof
 
 import (
+	"math"
 	"regexp"
 	"sort"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 )
 
 func inAreas(areas []Area, r ref) bool {
@@ -27,7 +29,7 @@ func (b *book) place(s *sheet, r ref) int {
 	return b.xfs[0]
 }
 
-func (c *comparer) sameFormat(x, y int) string { return c.wrongFormat(x, y, ref{}, nil, false, false) }
+func (c *comparer) sameFormat(x, y int) string { return c.wrongFormat(x, y, ref{}, nil, false, "") }
 
 func (c *comparer) sheet(x, y *sheet, want Sheet) {
 	where := "sheet " + strconv.Quote(y.name)
@@ -89,6 +91,9 @@ func (c *comparer) sheet(x, y *sheet, want Sheet) {
 			}
 		}
 		c.nodes(where, x.part, old, y.part, now)
+	}
+	if want.Freeze != nil && x.rest["sheetViews"] == nil && y.rest["sheetViews"] == nil {
+		c.views(where, x, nil, y, nil, want)
 	}
 	if want.ChangesCharts {
 		c.charts(where, y, want)
@@ -164,8 +169,10 @@ func (c *comparer) cells(where string, x, y *sheet, want Sheet) {
 		at := where + ", cell " + r.String()
 		value, writes := written[r]
 		text, _ := value.(string)
-		_, formula := value.(Formula)
-		if why := c.wrongFormat(old.format, now.format, r, want.Formats, strings.Contains(text, "\n"), formula); why != "" {
+		f, formula := value.(Formula)
+		if why := c.wrongFormat(old.format, now.format, r, want.Formats, strings.Contains(text, "\n"), string(f)); why == wrongBrought && want.Ref != "" {
+			c.ask(want.Ref, at, why)
+		} else if why != "" {
 			c.add(at, why)
 		}
 		if writes {
@@ -284,6 +291,7 @@ func (c *comparer) lines(where string, x, y *sheet, want Sheet) {
 			touchedCols[n] = true
 		}
 	}
+	needs := c.b.needs(y, touchedRows, touchedCols)
 	for r := range rows {
 		old, now := x.rows[r], y.rows[r]
 		if old == nil {
@@ -293,7 +301,7 @@ func (c *comparer) lines(where string, x, y *sheet, want Sheet) {
 			now = &row{format: c.b.xfs[0]}
 		}
 		// A row nobody sized takes the height its text needs.
-		grown := old.height == "" && !strings.Contains(now.height, "customHeight") && touchedRows[r]
+		grown := old.height == "" && !strings.Contains(now.height, "customHeight") && touchedRows[r] && needs.height(r, now.height)
 		if old.attrs != now.attrs || old.styled != now.styled || old.height != now.height && !grown || c.sameFormat(old.format, now.format) != "" {
 			c.add(where, "row "+strconv.Itoa(r)+" differs")
 		}
@@ -328,15 +336,68 @@ func (c *comparer) lines(where string, x, y *sheet, want Sheet) {
 			}
 		}
 		// A column nobody sized is widened to show what is written in it.
-		same := old.width == now.width || old.width == "" && touchedCols[n] && now.chars > 8 && now.chars <= 255
+		same := old.width == now.width || old.width == "" && touchedCols[n] && now.chars > 8 && now.chars <= needs.width[n]
 		if asked >= 0 {
-			// The file adds the cell's padding to the width a person sets.
-			same = now.chars >= asked && now.chars < asked+1 && strings.Contains(now.width, `customWidth="1"`)
+			// The file adds five pixels of padding to the width a person sets,
+			// seven pixels to a character, and keeps whole pixels.
+			same = math.Abs(now.chars*7-(asked*7+5)) <= 1 && strings.Contains(now.width, `customWidth="1"`)
 		}
 		if old.attrs != now.attrs || !same || c.sameFormat(f, g) != "" {
 			c.add(where, "column "+ColumnName(n)+" differs")
 		}
 	}
+}
+
+// needs is how much room the cells of the touched rows and columns can take.
+type needs struct {
+	size  map[int]float64 // the largest font of a row, in points
+	lines map[int]int     // the most lines a cell of a row says it has
+	wraps map[int]bool    // a cell of the row breaks its text by its width
+	width map[int]float64 // the widest a column may grow
+}
+
+func (b *book) needs(s *sheet, rows, cols map[int]bool) needs {
+	out := needs{map[int]float64{}, map[int]int{}, map[int]bool{}, map[int]float64{}}
+	for r, x := range s.cells {
+		if !rows[r.row] && !cols[r.col] {
+			continue
+		}
+		look := b.looks[x.format]
+		size, err := strconv.ParseFloat(look.font.child("sz").get("val"), 64)
+		if err != nil || !(size >= 1 && size <= 409) {
+			size = 11
+		}
+		shown := x.shows()
+		if n, ok := strings.CutPrefix(shown, "n:"); ok {
+			shown = n
+		}
+		out.size[r.row] = max(out.size[r.row], size)
+		out.lines[r.row] = max(out.lines[r.row], 1+strings.Count(shown, "\n"))
+		if look.align.get("wrapText") == "1" {
+			out.wraps[r.row] = true
+		}
+		// A number format adds signs and words of its own.
+		room := float64(2*utf8.RuneCountInString(shown)+max(16, len(look.code()))) + 6
+		out.width[r.col] = max(out.width[r.col], min(255, room*max(1, size/11)))
+	}
+	return out
+}
+
+// height: a row nobody sized is as tall as its largest font needs, not taller
+// than its lines take.
+func (n needs) height(r int, height string) bool {
+	_, rest, ok := strings.Cut(height, ` ht="`)
+	if !ok {
+		return height == ""
+	}
+	v, _, _ := strings.Cut(rest, `"`)
+	h, err := strconv.ParseFloat(v, 64)
+	size := max(11, n.size[r])
+	most := 2*size*float64(max(1, n.lines[r])) + 5
+	if n.wraps[r] {
+		most = 409.5
+	}
+	return err == nil && h >= size && h <= min(most, 409.5)
 }
 
 func (c *comparer) merges(where string, xs *sheet, x []*node, ys *sheet, y []*node, want Sheet) {
@@ -409,6 +470,18 @@ func (c *comparer) merges(where string, xs *sheet, x []*node, ys *sheet, y []*no
 	}
 }
 
+// opened is the sheet the workbook opens on.
+func (b *book) opened() *sheet {
+	at := 0
+	if b.main != nil {
+		at, _ = strconv.Atoi(b.main.doc.child("bookViews").child("workbookView").get("activeTab"))
+	}
+	if at < 0 || at >= len(b.sheets) {
+		return nil
+	}
+	return b.sheets[at]
+}
+
 func (c *comparer) views(where string, xs *sheet, x []*node, ys *sheet, y []*node, want Sheet) {
 	scrolled := "-"
 	if want.Freeze != nil && *want.Freeze == (Freeze{}) {
@@ -433,6 +506,10 @@ func (c *comparer) views(where string, xs *sheet, x []*node, ys *sheet, y []*nod
 				view.attrs, view.kids = nil, nil
 				for _, a := range v.attrs {
 					if c.moved && a.space == "" && a.name == "tabSelected" {
+						continue
+					}
+					// A sheet without a view of its own that is the open one says so.
+					if len(x) == 0 && a.space == "" && a.name == "tabSelected" && a.value == "1" && c.b.opened() == ys {
 						continue
 					}
 					// Released rows leave the sheet scrolled to where they ended.

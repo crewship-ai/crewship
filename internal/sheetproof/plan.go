@@ -30,13 +30,15 @@ type Sheet struct {
 	// when ChangesCharts is set.
 	Charts        []Chart
 	ChangesCharts bool
+	// Ref is the caller's name for the formats asked for, see Difference.Ref.
+	Ref string
 }
 
 // Formula is a cell's formula, without "=".
 type Formula string
 
 // Cell is one written cell, 1-based. Value is nil (emptied), a bool, a
-// float64, a string or a Formula.
+// float64, a string of some length or a Formula.
 type Cell struct {
 	Col, Row int
 	Value    any
@@ -82,6 +84,9 @@ type Chart struct {
 	// Type is column, bar, line, pie, doughnut or area.
 	Type string
 	// Data are the cells a new chart shows, on the sheet named so afterwards.
+	// With them a chart there was shows these cells from now on.
 	DataSheet string
 	Data      Area
+	// Ref is the caller's name for it, see Difference.Ref.
+	Ref string
 }
