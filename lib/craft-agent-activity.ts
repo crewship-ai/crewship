@@ -25,6 +25,7 @@ const TOOLS: Record<string, Record<string, Words>> = {
     clear_range: ["clearing", "cleared", "cells"],
     replace_in_range: ["replacing", "replaced", "values"],
     format_range: ["formatting", "formatted", "cells"],
+    edit_workbook: ["changing", "changed", "the workbook"],
     insert_chart: ["adding", "added", "a chart"],
     set_column_width: ["changing", "changed", "a column width"],
     set_row_height: ["changing", "changed", "a row height"],
