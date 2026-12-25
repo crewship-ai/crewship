@@ -474,3 +474,48 @@ it.each(["revoked", "changed", "conflict"])("keeps the original direct levels wh
     else expect((within(row("ada@example.test")).getByRole("combobox") as HTMLSelectElement).value).toBe("comment")
   })
 })
+
+it("clears a conflicting selection and waits for a new choice after refreshing", async () => {
+  flags.mock = false
+  const direct = { subject_type: "user", subject: "ada@example.test", subject_id: "u2", level: "write", live: true }
+  let attempts = 0
+  serve([direct, { ...direct, level: "produce" }], () => {
+    if (++attempts === 1) {
+      direct.level = "comment"
+      return Response.json({ error: "changed" }, { status: 409 })
+    }
+    direct.level = "read"
+    return undefined
+  })
+  renderDialog()
+  await within(list()).findByText(direct.subject)
+  const picker = screen.getByLabelText("Share with") as HTMLSelectElement
+  const submit = screen.getByRole("button", { name: "Share" }) as HTMLButtonElement
+  const choose = () => fireEvent.change(picker, { target: { value: "user:u2" } })
+  choose()
+  fireEvent.click(submit)
+  await screen.findByRole("alert")
+  await waitFor(() => expect((within(row(direct.subject)).getByRole("combobox") as HTMLSelectElement).value).toBe("comment"))
+  expect(picker.value).toBe("")
+  expect(submit.disabled).toBe(true)
+  expect(attempts).toBe(1)
+  choose()
+  fireEvent.click(submit)
+  await waitFor(() => expect((within(row(direct.subject)).getByRole("combobox") as HTMLSelectElement).value).toBe("read"))
+  expect(flags.fetch.mock.calls.filter(([, init]) => init?.method === "PUT").map(([, init]) => JSON.parse(init.body).replace_levels)).toEqual([["write"], ["comment"]])
+})
+
+it("waits for the initial access snapshot before accepting a selection", async () => {
+  flags.mock = false
+  let release!: () => void
+  const pending = new Promise<void>(resolve => { release = resolve })
+  flags.fetch.mockImplementation(async (url: string) => {
+    await pending
+    return Response.json(url.includes("/grants") ? { grants: [] } : { subjects: [OWNER] })
+  })
+  renderDialog()
+  const picker = screen.getByLabelText("Share with") as HTMLSelectElement
+  expect(picker.disabled).toBe(true)
+  release()
+  await waitFor(() => expect(picker.disabled).toBe(false))
+})

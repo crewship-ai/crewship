@@ -16,7 +16,7 @@ import { opensAsProject, type LibraryItem } from "../library-items"
 import { accessSubjects, accessVia, AGENT_LEVELS_DESC, alsoVia, LEVEL_TONE, LEVELS_DESC, lockedReason } from "./access-reason"
 import {
   ACCESS_LEVEL_LABEL, ACCESS_LEVEL_MEANING, AGENT_LEVEL_MEANING, entryKey, useAccess, useRecipientChoices, useSharingHuman, useSharingMutation,
-  type AccessEntry, type AccessLevel, type AgentLevel, type CreatorAgent, type ShareInput, sharingMessage } from "./sharing-api"
+  type AccessEntry, type AccessLevel, type AgentLevel, type CreatorAgent, type ShareInput, SharingError, sharingMessage } from "./sharing-api"
 import { ShareClients, useClientPeople } from "./clients/share-clients"
 import { usePublicLink } from "./clients/public-link"
 import { shownLabel } from "./share-controls"
@@ -139,8 +139,9 @@ function ShareBody({ workspaceId, item }: { workspaceId: string; item: LibraryIt
   const entries = accessSubjects(access.data?.entries ?? [])
   const busyKey = change.isPending && change.variables ? entryKey(change.variables.entry) : null
 
+  const canChoose = !!access.data && !access.isFetching && !access.isError && !add.isPending
   const submit = () => {
-    if (!usable || failed || loading || !subject || add.isPending || !files.ready) return
+    if (!canChoose || !usable || failed || loading || !subject || add.isPending || !files.ready) return
     const person = people.find(p => `user:${p.id}` === subject)
     const agent = toAgent ? agents?.find(a => `agent:${a.id}` === subject) : undefined
     let input: ShareInput
@@ -148,7 +149,10 @@ function ShareBody({ workspaceId, item }: { workspaceId: string; item: LibraryIt
     else if (person) input = { subjectType: "user", subjectId: person.id, label: person.name, level }
     else if (subject === EVERYONE) input = { subjectType: "workspace", subjectId: "", label: "Everyone in this workspace", level }
     else return
-    add.mutate({ ...input, expectedLevels }, { onSuccess: () => { choose(""); if (agent && agent.id === stillEdits?.agentId) setStillEdits(null) } })
+    add.mutate({ ...input, expectedLevels }, {
+      onSuccess: () => { choose(""); if (agent && agent.id === stillEdits?.agentId) setStillEdits(null) },
+      onError: error => { if (error instanceof SharingError && error.status === 409) choose("") },
+    })
   }
 
   return <div className="flex min-w-0 flex-col gap-4">
@@ -159,7 +163,7 @@ function ShareBody({ workspaceId, item }: { workspaceId: string; item: LibraryIt
     : <form className="flex flex-col gap-1.5" onSubmit={e => { e.preventDefault(); submit() }}>
       {!people.length && !agents?.length && <p className="text-xs text-muted-foreground">No individual people{mayAddAgents ? " or agents" : ""} to add.</p>}
       <div className="flex flex-wrap items-center gap-2">
-        <select aria-label="Share with" className={`${SELECT} min-w-0 flex-1`} value={subject} disabled={add.isPending} onChange={e => choose(e.target.value)}>
+        <select aria-label="Share with" className={`${SELECT} min-w-0 flex-1`} value={subject} disabled={!canChoose} onChange={e => choose(e.target.value)}>
           <option value="">{mayAddAgents ? "Add a person or an agent…" : "Add a person…"}</option>
           <option value={EVERYONE}>Everyone in this workspace</option>
           {people.map(p => <option key={p.id} value={`user:${p.id}`}>{p.name}</option>)}
@@ -170,7 +174,7 @@ function ShareBody({ workspaceId, item }: { workspaceId: string; item: LibraryIt
         <select aria-label="Level" className={SELECT} value={level} disabled={!choices.length || add.isPending} onChange={e => setLevel(e.target.value as AccessLevel)}>
           {choices.map(l => <option key={l} value={l}>{ACCESS_LEVEL_LABEL[l]}</option>)}
         </select>
-        <Button type="submit" size="sm" className="h-8 text-xs" disabled={!usable || !subject || add.isPending || !files.ready}>{add.isPending ? "Sharing…" : "Share"}</Button>
+        <Button type="submit" size="sm" className="h-8 text-xs" disabled={!canChoose || !usable || !subject || !files.ready}>{add.isPending ? "Sharing…" : "Share"}</Button>
       </div>
       {subject.startsWith("user:") && !choices.length && <p role="status" className="text-xs">{recipient.loading ? "Checking access…" : recipient.error || access.error ? "Couldn’t check access. Reopen sharing to try again." : "You can’t share this document with this person."}</p>}
       {subject.startsWith("user:") && choices.length === 1 && choices[0] === "read" && <p role="status" className="text-xs">This person can only view the shared version.</p>}
