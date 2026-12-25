@@ -18,7 +18,7 @@ type jpegPhoto struct {
 	orientation   int
 }
 
-// cleanJPEG removes APP1 (EXIF/XMP) and APP13 (IPTC) even between scans.
+// cleanJPEG keeps only rendering segments, including between scans.
 // Copy compressed data verbatim, including stuffed bytes and restart markers.
 // Reject broken segment lengths instead of passing unchecked bytes through.
 func cleanJPEG(b []byte) jpegPhoto {
@@ -70,12 +70,27 @@ func cleanJPEG(b []byte) jpegPhoto {
 		inScan = marker == 0xda
 		sawScan = sawScan || inScan
 		switch marker {
-		case 0xe1, 0xed:
-			if exif, ok := bytes.CutPrefix(content, []byte("Exif\x00\x00")); ok && marker == 0xe1 && photo.orientation == 0 {
+		// Frames, coding tables, scans, quantization and restart intervals.
+		case 0xc0, 0xc1, 0xc2, 0xc3, 0xc4, 0xc5, 0xc6, 0xc7, 0xc9, 0xca, 0xcb, 0xcc, 0xcd, 0xce, 0xcf, 0xda, 0xdb, 0xdd:
+			continue
+		case 0xe0:
+			// Keep JFIF density and color interpretation without its thumbnail.
+			if len(content) >= 14 && bytes.HasPrefix(content, []byte("JFIF\x00")) {
+				photo.data = append(photo.data, b[start:markerStart]...)
+				photo.data = append(photo.data, 0xff, marker, 0, 16)
+				photo.data = append(photo.data, content[:12]...)
+				photo.data = append(photo.data, 0, 0)
+				start = i
+				continue
+			}
+		case 0xee:
+			if len(content) == 12 && bytes.HasPrefix(content, []byte("Adobe")) {
+				continue
+			}
+		case 0xe1:
+			if exif, ok := bytes.CutPrefix(content, []byte("Exif\x00\x00")); ok && photo.orientation == 0 {
 				photo.orientation = exifOrientation(exif)
 			}
-			photo.data = append(photo.data, b[start:markerStart]...)
-			start = i
 		case 0xe2:
 			if icc, ok := bytes.CutPrefix(content, []byte("ICC_PROFILE\x00")); ok {
 				// A split profile needs exactly one copy of each numbered part.
@@ -86,8 +101,11 @@ func cleanJPEG(b []byte) jpegPhoto {
 				total = int(icc[1])
 				count++
 				photo.profile = append(photo.profile, b[markerStart:i]...)
+				continue
 			}
 		}
+		photo.data = append(photo.data, b[start:markerStart]...)
+		start = i
 	}
 	return jpegPhoto{}
 }

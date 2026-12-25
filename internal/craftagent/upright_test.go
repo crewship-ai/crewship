@@ -9,6 +9,9 @@ import (
 	"image/color"
 	"image/jpeg"
 	"image/png"
+	"os"
+	"path/filepath"
+	"runtime"
 	"testing"
 )
 
@@ -208,7 +211,7 @@ func TestRemovePNGMetadata(t *testing.T) {
 		t.Fatal(err)
 	}
 	src := bytes.Clone(buf.Bytes()[:33])
-	for _, name := range []string{"eXIf", "iTXt", "zTXt", "tEXt"} {
+	for _, name := range []string{"eXIf", "iTXt", "zTXt", "tEXt", "prIv", "vpAg"} {
 		body := []byte(name + "GPS-private")
 		src = binary.BigEndian.AppendUint32(src, uint32(len(body)-4))
 		src = append(src, body...)
@@ -231,19 +234,13 @@ func TestPicturesBudgetCountsOriginalBytes(t *testing.T) {
 	clean := cleanJPEG(file).data
 	src := make([]byte, 0, 9<<20)
 	src = append(src, clean[:2]...)
-	pad := func(marker byte, n int) {
-		for n > 0 {
-			size := min(n, 1<<16)
-			if n > size && n-size < 4 {
-				size -= 4
-			}
-			src = append(src, jpegSegment(marker, make([]byte, size-4))...)
-			n -= size
-		}
+	// Use legal fill bytes before the end marker for the retained bytes.
+	for range 64 {
+		src = append(src, jpegSegment(0xe1, make([]byte, (1<<16)-4))...)
 	}
-	pad(0xfe, (5<<20)-len(clean))
-	pad(0xe1, 4<<20)
-	src = append(src, clean[2:]...)
+	src = append(src, clean[2:len(clean)-2]...)
+	src = append(src, bytes.Repeat([]byte{0xff}, (5<<20)-len(clean))...)
+	src = append(src, 0xff, 0xd9)
 	if len(src) != 9<<20 || len(cleanJPEG(src).data) != 5<<20 {
 		t.Fatal("bad fixture")
 	}
@@ -254,5 +251,47 @@ func TestPicturesBudgetCountsOriginalBytes(t *testing.T) {
 	}}.ctx(t.Context())
 	if _, err := ReadPictures(ctx, []string{"a", "b", "c"}); err == nil || len(limits) != 3 || limits[2] != 6<<20 {
 		t.Errorf("three 9 MiB sources: limits %v, error %v", limits, err)
+	}
+}
+
+func TestOnlyRenderingJPEGSegmentsSurvive(t *testing.T) {
+	file := phonePhoto(t, 64, 32, "MM", 1)
+	end := 4 + int(binary.BigEndian.Uint16(file[4:]))
+	jfif := []byte("JFIF\x00\x01\x02\x00\x00\x01\x00\x01")
+	src := append([]byte{0xff, 0xd8}, jpegSegment(0xe0, append(jfif, 1, 1, 'G', 'P', 'S'))...)
+	for marker := byte(0xe0); marker <= 0xef; marker++ {
+		src = append(src, jpegSegment(marker, []byte("private camera data"))...)
+	}
+	src = append(src, jpegSegment(0xe2, []byte("MPF\x00second picture"))...)
+	src = append(src, jpegSegment(0xfe, []byte("private comment"))...)
+	src = append(src, file[2:]...)
+	src = append(src, phonePhoto(t, 16, 16, "II", 6)...)
+	got, err := readPhoto(t, src)
+	want := append([]byte{0xff, 0xd8}, jpegSegment(0xe0, append(jfif, 0, 0))...)
+	want = append(want, file[end:]...)
+	if err != nil || !bytes.Equal(got, want) {
+		t.Fatalf("expected only JFIF, ICC and original image data, got %d bytes, want %d: %v", len(got), len(want), err)
+	}
+}
+
+func TestAdobeCMYKColorsSurvive(t *testing.T) {
+	file, err := os.ReadFile(filepath.Join(runtime.GOROOT(), "src", "image", "testdata", "video-001.cmyk.jpeg"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	src := append([]byte{0xff, 0xd8}, jpegSegment(0xec, []byte("camera location"))...)
+	got, err := readPhoto(t, append(src, file[2:]...))
+	if err != nil || !bytes.Contains(got, []byte("Adobe")) || bytes.Contains(got, []byte("camera location")) {
+		t.Fatalf("unexpected Adobe JPEG metadata: %v", err)
+	}
+	pixels := func(b []byte) []byte {
+		m, err := jpeg.Decode(bytes.NewReader(b))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return m.(*image.CMYK).Pix
+	}
+	if !bytes.Equal(pixels(file), pixels(got)) {
+		t.Fatal("CMYK pixels changed")
 	}
 }

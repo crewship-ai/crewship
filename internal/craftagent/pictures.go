@@ -110,14 +110,19 @@ func cleanPNG(b []byte) []byte {
 			return nil
 		}
 		switch string(b[i+4 : i+8]) {
-		case "eXIf", "tEXt", "zTXt", "iTXt":
-			out = append(out, b[start:i]...)
-			start = end + 4
+		case "IHDR", "PLTE", "IDAT", "tRNS", "gAMA", "cHRM", "sRGB", "iCCP", "sBIT", "bKGD", "pHYs", "cICP":
+			// Keep image data and the information needed to display it.
 		case "IEND":
 			if n != 0 {
 				return nil
 			}
 			return append(out, b[start:end+4]...)
+		default:
+			if b[i+4]&0x20 == 0 {
+				return nil // An unknown critical chunk cannot safely be ignored.
+			}
+			out = append(out, b[start:i]...)
+			start = end + 4
 		}
 		i = end + 4
 	}

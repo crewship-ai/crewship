@@ -1076,8 +1076,10 @@ The `internal/craftagent` package serves native tools from every Craft applicati
   `craftagent.ReadPictures`
   accepts PNG and JPEG files up to 10 MiB each and 64,000,000 pixels per call.
   The 24 MiB total applies independently to source files and prepared copies.
-  Location and camera data are removed. JPEG copies omit APP1 (EXIF and XMP)
-  and APP13 (IPTC). PNG copies omit eXIf, tEXt, zTXt and iTXt chunks.
+  Location and camera data are removed. JPEG copies keep only image data,
+  JFIF without thumbnails, Adobe color information and ICC profiles. PNG copies
+  keep only critical chunks and supported rendering information (transparency,
+  color, background and pixel dimensions).
   Only JPEGs requiring an EXIF transform are re-encoded (quality 92, then 80
   if necessary). The ICC profile is preserved. WordCraft compares the embedded
   file byte for byte with the prepared copy. Source files are unchanged.
