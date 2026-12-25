@@ -275,7 +275,15 @@ it("asks for a fresh Allow after refusal and waits until the editor shows the cu
   expect(screen.queryByText(/Turn Allow agent edits on again/)).toBeNull()
 })
 
-it("never puts the agent's new Sheet over unsaved work; it opens once that work is saved", async () => {
+it("offers the new Sheet instead of replacing a saved Sheet", async () => {
+  await openSheet()
+  fireEvent.click(screen.getByRole("button", { name: "Agent made a workbook" }))
+  expect(screen.getByTestId("sheet-editor")).toHaveAttribute("data-page-id", "pg_1")
+  fireEvent.click(await screen.findByRole("button", { name: "Open Sheet result" }))
+  expect(screen.getByTestId("sheet-editor")).toHaveAttribute("data-page-id", "pg_2")
+})
+
+it("keeps the original Sheet after unsaved work is saved", async () => {
   await openSheet()
   editor.dirty = true
   act(() => editor.status?.({ ...opened, dirty: true, editing: true }))
@@ -287,7 +295,8 @@ it("never puts the agent's new Sheet over unsaved work; it opens once that work 
   expect(screen.getByTestId("sheet-editor")).toHaveAttribute("data-page-id", "pg_1")
   editor.dirty = false
   act(() => editor.status?.({ ...opened, version: "4", editing: true }))
-  await waitFor(() => expect(screen.getByTestId("sheet-editor")).toHaveAttribute("data-page-id", "pg_2"), { timeout: 4000 })
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 1700)) })
+  expect(screen.getByTestId("sheet-editor")).toHaveAttribute("data-page-id", "pg_1")
 })
 
 it("keeps the choice when the message did not go", async () => {

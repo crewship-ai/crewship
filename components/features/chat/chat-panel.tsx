@@ -1860,16 +1860,18 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
     documentKnown.current.add(pageId)
     showTopDocument({ page: { id: pageId, chatId: sessionId }, path: `page:${pageId}`, name: "Document", contentType: "", src: "" })
   }, [sessionId, showTopDocument])
-  // The agent's first change of a file opens it; after the person closed it, or it was opened once, a later change
-  // never opens it again. Over unsaved work it waits for the save (useHeldOpen).
-  const openByItself = useHeldOpen<{ sheet: string } | { page: string } | { app: string; source?: string }>(
-    JSON.stringify([artifactScope, topDocument?.path, documentTarget && documentPreview?.activation, linkedTarget?.activation, projectTarget?.slug, sheetTarget?.pageId, sheetTarget?.shown]),
-    file => {
-      if ("sheet" in file) { openSheet(file.sheet, false); return }
-      if ("page" in file) { openPageDocument(file.page); return }
-      documentKnown.current.add(`app:${file.app}`)
-      changeProject({ slug: file.app, ...(file.source === undefined ? {} : { source: file.source }) })
-    })
+  // The same guard is read again after copying a run file, when the panel may have changed.
+  const occupied = useRef(false)
+  occupied.current = Boolean(topDocument || documentTarget || linkedTarget || projectTarget || sheetTarget || artifactOpen)
+  const mayOpenByItself = useCallback(() => !occupied.current && !panelHasUnsavedWork() &&
+    !document.querySelector("[data-v5-document-host]"), [])
+  const { suggest: openByItself, action: resultAction } = useHeldOpen(artifactScope, mayOpenByItself, file => {
+    occupied.current = true
+    if ("sheet" in file) { openSheet(file.sheet, file.manual); return }
+    if ("page" in file) { openPageDocument(file.page); return }
+    documentKnown.current.add(`app:${file.app}`)
+    changeProject({ slug: file.app, ...(file.source === undefined ? {} : { source: file.source }) })
+  })
   const noteSheetChanged = useCallback((pageId: string) => {
     if (!sheetKnown.current.has(pageId)) openByItself({ sheet: pageId })
   }, [openByItself])
@@ -1879,7 +1881,6 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
   const noteProject = useCallback((slug: string, source?: string) => {
     if (!documentKnown.current.has(`app:${slug}`)) openByItself({ app: slug, source })
   }, [openByItself])
-  const mayOpenByItself = useCallback(() => !panelHasUnsavedWork(), [])
   useEffect(() => { documentKnown.current.clear() }, [artifactScope])
   // A comment saved for the agent starts its run here, in the chat that holds the project.
   const sendCommentToAgent = useCallback(async ({ pageId, comment }: ArtifactAgentRequest) => {
@@ -2492,7 +2493,7 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
         aboveComposer={<>
           {prepareProjectInputs}
           {executionProfile === "restricted" && currentUserId && sessionId && workspaceId && <ProjectInputPicker key={projectInputScope} userId={currentUserId} chatId={sessionId} workspaceId={workspaceId} selected={selectedProjectInputs} onChange={changeProjectInputs} disabled={isStreaming} refreshKey={turns.length * 2 + Number(isStreaming)} />}
-          {pageContextChip}{proposalChip}{artifactStrip}{sheetLinks}{sheetFileRows}{sheetChip}{docChip}{offer.chip}
+          {pageContextChip}{proposalChip}{artifactStrip}{sheetLinks}{sheetFileRows}{sheetChip}{docChip}{offer.chip}{resultAction}
           <FollowUps prompts={[]} onPick={handleSuggestionClick} forms={askFormList} onPickForm={handleFormClick} disabled={creatingSession}
             show={canChat && !isStreaming && !hasStagedAttachment && turns.length > 0 && turns[turns.length - 1].role === "assistant"} />
         </>}
@@ -2627,7 +2628,7 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
             {artifactStrip}
             {sheetLinks}
             {sheetFileRows}
-            {sheetChip}{docChip}{offer.chip}
+            {sheetChip}{docChip}{offer.chip}{resultAction}
             {canChat && verifiedChatReadScope && currentUserId && sessionId && workspaceId && <RunPreflight key={chatReadScope} chatId={sessionId} workspaceId={workspaceId} userId={currentUserId} enabled />}
           </div>
           {canChat ? <ChatComposer
@@ -2776,7 +2777,7 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
         {artifactStrip}
         {sheetLinks}
         {sheetFileRows}
-        {sheetChip}{docChip}{offer.chip}
+        {sheetChip}{docChip}{offer.chip}{resultAction}
         {canChat && verifiedChatReadScope && currentUserId && sessionId && workspaceId && <RunPreflight key={chatReadScope} chatId={sessionId} workspaceId={workspaceId} userId={currentUserId} enabled />}
         {canChat ? <ChatComposer
           agentId={agentId}

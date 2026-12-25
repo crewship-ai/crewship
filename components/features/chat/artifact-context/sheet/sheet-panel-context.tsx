@@ -39,11 +39,11 @@ export interface SheetPanelValue {
   openFile?(pageId: string, file: SheetChatFile): void | Promise<"close" | "superseded">
   /** Opens a document that is not a Sheet (Word, PDF, CAD, FigCraft, Presentation) beside the chat. */
   openDocument?(pageId: string): void
-  /** The agent made or changed that document in the live turn: opens it once per document and conversation, never over unsaved work. */
+  /** The agent made or changed that document in the live turn: opens it once per document and conversation, only into an empty panel. */
   noteDocument?(pageId: string): void
   /** The agent made or changed that App in the live turn: opens it by the same rule as noteDocument. */
   noteProject?(slug: string, source?: string): void
-  /** Whether something may open beside the chat by itself now: not while what is open there has unsaved changes. */
+  /** Whether something may open beside the chat by itself now. The panel must still be empty after any asynchronous copy. */
   mayOpenByItself?(): boolean
   /** Hands editing of that Sheet back, so the agent may change it. */
   handBack?(): Promise<NativeCraftHandBack | undefined>
