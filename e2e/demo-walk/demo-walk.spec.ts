@@ -131,6 +131,7 @@ async function opened(page: Page, kind: Kind) {
       if (tab && await tab.getAttribute("aria-current") !== "page") await tab.click()
       if (tab) await expect(tab).toHaveAttribute("aria-current", "page")
       const screen = app.locator(".app-kit-screen"), name = tab ? await tab.innerText() : "the screen"
+      if (tab) await expect(app.locator(".app-kit-scroll")).toHaveAttribute("aria-label", name)
       await expect(screen, `${name} has content`).toHaveText(/\S[\s\S]{19,}\S/, { useInnerText: true, timeout: 30_000 })
       await expect(screen.locator('[aria-busy="true"], [data-slot="skeleton"]').filter({ visible: true }), `${name} finishes loading`).toHaveCount(0, { timeout: 30_000 })
       await expect.poll(() => pendingModels(screen), { message: `${name}: visible 3D models are drawn`, timeout: OPEN_MS }).toEqual([])

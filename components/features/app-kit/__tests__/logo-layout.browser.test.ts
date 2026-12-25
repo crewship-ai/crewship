@@ -31,9 +31,19 @@ it.skipIf(!existsSync(chromium.executablePath()))("keeps the first screen button
           await image.decode()
           measured.push(position())
         }
+        const missing = document.createElement("span")
+        missing.className = "app-image-missing"
+        logo.replaceChildren(missing)
+        for (const alt of ["A long company name ".repeat(12), "VeryLongBrandName".repeat(12)]) {
+          missing.textContent = alt + " (picture not available)"
+          measured.push(position())
+        }
         return measured
       })
       for (const box of boxes.slice(1)) expect(box).toEqual(boxes[0])
+      const fallback = page.locator(".app-logo .app-image-missing")
+      expect(await fallback.ariaSnapshot()).toContain("VeryLongBrandName".repeat(12) + " (picture not available)")
+      expect(await fallback.evaluate(el => el.getBoundingClientRect().right <= document.querySelector("button")!.getBoundingClientRect().left)).toBe(true)
     }
   } finally { await browser.close() }
 })

@@ -7,7 +7,19 @@ import sys
 import zipfile
 
 
-def timeline(raw):
+FIELDS = {
+    'origin': ('library', 'testRunner'),
+    'browserName': ('chromium',),
+    'platform': ('linux', 'darwin', 'win32'),
+    'class': ('Test', 'Browser', 'BrowserContext', 'Page', 'Frame', 'Locator', 'ElementHandle', 'APIRequestContext'),
+    'method': ('pw:api', 'hook', 'test.step', 'expect', 'launch', 'newContext', 'newPage', 'goto', 'click',
+               'count', 'queryCount', 'getAttribute', 'innerText', 'textContent', 'isVisible', 'evaluate',
+               'evaluateExpression', 'evaluateExpressionHandle', 'evalOnSelectorAll', 'setContent', 'screenshot',
+               'scrollIntoViewIfNeeded', 'waitForSelector', 'fetch', 'close'),
+}
+
+
+def timeline(raw, ids):
     # Even with snapshots off, traces can contain authenticated requests,
     # storage state, form values and evaluated code. Rebuild, never copy.
     for line in raw.splitlines():
@@ -22,17 +34,19 @@ def timeline(raw):
         for key in ('version', 'wallTime', 'monotonicTime', 'startTime', 'endTime'):
             if isinstance(event.get(key), (int, float)):
                 row[key] = event[key]
-        for key in ('origin', 'browserName', 'platform', 'contextId', 'callId', 'parentId', 'pageId', 'class', 'method'):
+        for key, allowed in FIELDS.items():
+            if event.get(key) in allowed:
+                row[key] = event[key]
+        # Calls can span the runner and browser streams in a single archive.
+        for key, prefix in (('callId', 'call'), ('parentId', 'call'), ('contextId', 'context'), ('pageId', 'page')):
             value = event.get(key)
-            if isinstance(value, str) and re.fullmatch(r'[\w@.-]{1,96}', value):
-                row[key] = value
+            if isinstance(value, str) and value:
+                row[key] = ids.setdefault((prefix, value), f'{prefix}@{len(ids) + 1}')
         if kind == 'context-options':
             row['options'] = {}
         if kind == 'before':
-            if event.get('method') == 'pw:api':
-                row['method'] = 'pw:api'
             row['params'] = {}
-            row['title'] = '.'.join(row.get(key, '') for key in ('class', 'method'))
+            row['title'] = '.'.join(row.get(key, 'unknown') for key in ('class', 'method'))
         if kind == 'after' and event.get('error'):
             row['error'] = {'name': 'Error', 'message': 'Action failed. See the job log.'}
         yield json.dumps(row) + '\n'
@@ -49,9 +63,10 @@ def export(root, destination):
         if image.is_file() and not image.is_symlink() and image.stat().st_size:
             shutil.copyfile(image, folder / image.name)
         with zipfile.ZipFile(trace) as source, zipfile.ZipFile(folder / 'playwright-actions.zip', 'x', zipfile.ZIP_DEFLATED) as output:
+            ids = {}
             for name in source.namelist():
-                if re.fullmatch(r'[\w-]+\.trace', name):
-                    output.writestr(name, ''.join(timeline(source.read(name))))
+                if re.fullmatch(r'(?:test|(?:[0-9]+-)?trace)\.trace', name):
+                    output.writestr(name, ''.join(timeline(source.read(name), ids)))
                     output.writestr(name.removesuffix('.trace') + '.network', b'')
 
 

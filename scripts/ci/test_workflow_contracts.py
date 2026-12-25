@@ -1187,6 +1187,11 @@ class WorkflowContracts(unittest.TestCase):
         import yaml
         ci = self.text('ci.yml')
         jobs = yaml.safe_load(ci)['jobs']
+        uploaders = {
+            name for name, job in jobs.items() for step in job.get('steps', [])
+            if 'seen.png' in str(step.get('with', {}).get('path', ''))
+        }
+        self.assertEqual(uploaders, {'craft-demo-1', 'craft-demo-2'})
         # The pinned actionlint requires a sequence at each job's steps key.
         for job in ('craft-demo-1', 'craft-demo-2'):
             self.assertIn('    steps:\n      - ', self.job(ci, job))
@@ -1226,7 +1231,7 @@ class WorkflowContracts(unittest.TestCase):
             self.assertEqual(step['id'], 'walk')
             for evidence in (prepare, upload):
                 self.assertEqual(evidence['if'], "failure() && steps.walk.outcome == 'failure'")
-            self.assertIn('demo_evidence.py', prepare['run'])
+            self.assertEqual(prepare['run'], 'python3 scripts/ci/demo_evidence.py craft-gate-results/demo-walk/playwright demo-evidence')
             self.assertTrue(upload['uses'].startswith('actions/upload-artifact@'))
             self.assertEqual(upload['with']['path'].splitlines(), ['demo-evidence/*/playwright-actions.zip', 'demo-evidence/*/seen.png'])
             self.assertIn('${{ github.job }}', upload['with']['name'])
