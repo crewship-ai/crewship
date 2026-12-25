@@ -170,3 +170,37 @@ func TestAtomicFile_CommitIfAbsent(t *testing.T) {
 		})
 	}
 }
+
+type failedSyncWriter struct {
+	atomicFileWriter
+	failure error
+}
+
+func (w failedSyncWriter) Sync() error { return w.failure }
+
+func TestAtomicFile_SyncFailurePreservesTarget(t *testing.T) {
+	target := filepath.Join(t.TempDir(), "saved.xlsx")
+	if err := os.WriteFile(target, []byte("original"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	a, err := NewAtomicFile(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Close()
+	if _, err := a.WriteString("replacement"); err != nil {
+		t.Fatal(err)
+	}
+	// Fail only Sync. Close and Rename would both succeed.
+	failure := errors.New("late write failure")
+	a.f = failedSyncWriter{a.f, failure}
+	if err := a.Commit(); !errors.Is(err, failure) {
+		t.Errorf("commit error = %v, want %v", err, failure)
+	}
+	if got, err := os.ReadFile(target); err != nil || string(got) != "original" {
+		t.Errorf("original file = %q, %v", got, err)
+	}
+	if _, err := os.Stat(a.tmpPath); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("temporary file still present or inaccessible: %v", err)
+	}
+}
