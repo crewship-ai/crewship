@@ -14,7 +14,7 @@ import {NativeCraftEditorHost,type NativeCraftHostStatus} from '../native-craft-
 
 /** What each save sent: its base, the X-Craft-Touched list and X-Craft-Touched-Base. */
 let sent:Array<{base:string;touched:unknown;touchedBase:string|null}>=[]
-type Route='sessions'|'reauthorize'|'lease'|'document'|'save'|'calculation'|'events'|'action'|'draft-key'|'proposals'|'other'
+type Route='sessions'|'reauthorize'|'lease'|'document'|'save'|'sheet-offer'|'calculation'|'events'|'action'|'draft-key'|'proposals'|'other'
 const m=vi.hoisted(()=>({server:undefined as unknown as (input:string,init:RequestInit)=>Promise<Response>,port:vi.fn(),journal:vi.fn(),capture:vi.fn(),purge:vi.fn(),peek:vi.fn(),confirmNewer:vi.fn()}))
 vi.mock('@/lib/api-fetch',()=>({apiFetch:(input:string,init:RequestInit)=>m.server(input,init),tryRefresh:async()=>'ok',AUTH_EVENT:'unit-native-auth-retired'}))
 vi.mock('@/lib/server-base',async()=>({...await vi.importActual('@/lib/server-base'),getAuthMode:()=>'bearer'}))
@@ -43,7 +43,7 @@ const workbook=new Uint8Array([0x50,0x4b,3,4,1,2,3])
 const bytes=btoa(String.fromCharCode(...workbook))
 const json=(value:unknown,status=200)=>new Response(JSON.stringify(value),{status})
 const encoder=new TextEncoder()
-function route(url:string):Route{
+function route(url:string,method='GET'):Route{
  if(url.includes('/draft-key'))return 'draft-key'
  if(url.includes('sessions/reauthorize'))return 'reauthorize'
  if(url.includes('craft/sessions'))return 'sessions'
@@ -52,7 +52,8 @@ function route(url:string):Route{
  if(url.includes('craft/events'))return 'events'
  if(url.includes('craft/proposals'))return 'proposals'
  if(url.includes('craft/document/calculation'))return 'calculation'
- if(url.includes('craft/document/'))return 'save'
+ if(method==='GET'&&url.includes('craft/document/action?'))return 'sheet-offer'
+ if(url.includes('craft/document/')&&['POST','PUT','DELETE'].includes(method))return 'save'
  if(url.includes('craft/document'))return 'document'
  return 'other'
 }
@@ -72,7 +73,7 @@ function scriptedServer(){
   count(name:Route){return s.calls.filter(call=>call===name).length},
  }
  m.server=async(input,init)=>{
-  const name=route(String(input));s.calls.push(name)
+  const name=route(String(input),init.method);s.calls.push(name)
   if(name==='draft-key'&&init.signal)s.probes.push(init.signal)
   if(!s.reachable)throw TypeError('Failed to fetch')
   // The server decides when the request arrives; a delay only holds the answer.
@@ -94,6 +95,7 @@ function scriptedServer(){
    case 'sessions':return json({session_token:'a'.repeat(64),session_id:'private-session',application_id:'gridcraft',page_id:'p'},201)
    case 'reauthorize':return json({renewed:false})
    case 'lease':return json(leaseNow())
+   case 'sheet-offer':return json({})
    case 'action':return json(lease())
    // Nothing sent while offline reached this server: asked about, such an attempt is absent.
    case 'save':{if(String(input).includes('document/reconcile'))return json({error:'absent'},410);const headers=new Headers(init.headers)
@@ -182,6 +184,7 @@ describe('a Sheet through a lost network',()=>{
   editorTouched=["'L'!B2"]
   act(()=>options.at(-1)!.onChanged('doc:2','doc'))
   const asked=server.count('calculation');expect(asked).toBeGreaterThan(0)
+  expect(server.count('sheet-offer')).toBe(1)
   await goOffline()
   await settle(()=>journal.persist.mock.calls.length>0,50)
   // Long before the 10 s autosave; nothing went to the server.
@@ -191,6 +194,7 @@ describe('a Sheet through a lost network',()=>{
   await act(async()=>{wrote()})
   await settle(()=>barText().includes('Offline · your changes are kept in this browser'),50)
   expect(barText()).toContain('Offline · your changes are kept in this browser')
+  expect(server.count('sheet-offer')).toBe(1)
   // The row holds the cells the change touched.
   expect(journal.persist.mock.calls[0][0]).toMatchObject({applicationId:'gridcraft',format:'xlsx',baseVersion:'1',touched:["'L'!B2"]})
   // A reload (here: a fresh page, still offline) finds it in the journal and says so.
@@ -225,6 +229,7 @@ describe('a Sheet through a lost network',()=>{
   await goOffline()
   act(()=>options.at(-1)!.onChanged('doc:2','doc'))
   await untilKept()
+  expect(server.count('sheet-offer')).toBe(1)
   expect(journal.persist.mock.calls.at(-1)![0].touched).toEqual(["'L'!B2"])
   // The editor opened on the draft has changed nothing itself.
   editorTouched=[]
@@ -232,6 +237,7 @@ describe('a Sheet through a lost network',()=>{
   await comeBack()
   leaseNow=mineLease
   await settle(()=>sent.length>0&&/Saved/.test(barText()),600)
+  expect(server.count('sheet-offer')).toBeGreaterThan(1)
   expect(sent).toEqual([{base:'1',touched:["'L'!B2"],touchedBase:null}])
   expect(barText()).toMatch(/Saved/)
  })
