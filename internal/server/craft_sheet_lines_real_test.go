@@ -363,7 +363,7 @@ func TestRealEngineLinesRefuseByName(t *testing.T) {
 	e := realSheetEditor(t)
 	for want, c := range map[string]sheetedit.Command{
 		"a pivot table": {ID: "insert.pivotTable", Params: map[string]any{"source": "Sheet1!$A$20:$B$23", "destination": "Souhrn!H3", "rows": []any{"Jméno"}, "values": []any{"Věk"}}},
-		"a formula that spills over several cells": {ID: "cell.set", Params: map[string]any{"cell": "P2", "input": "=SEQUENCE(3)"}},
+		"the formula in 'Sheet1'!P2 as one that can spill over several cells": {ID: "cell.set", Params: map[string]any{"cell": "P2", "input": "=SEQUENCE(3)"}},
 		"has a note":                {ID: "review.newNote", Params: map[string]any{"cell": "C5", "text": "x"}},
 		"a page break":              {ID: "pageLayout.breaks", Params: map[string]any{"insert": true, "cell": "C5"}},
 		"builds an address from":    {ID: "cell.set", Params: map[string]any{"cell": "P2", "input": `=INDIRECT("C2")`}},
@@ -375,6 +375,27 @@ func TestRealEngineLinesRefuseByName(t *testing.T) {
 		if !errors.As(err, &problem) || problem.Param != "sheets[0].insert_rows[0]" || !strings.Contains(problem.Why, want) {
 			t.Errorf("%s: %v", want, err)
 		}
+	}
+}
+
+// The advice for a formula that can spill helps: with a plain formula in its
+// place, the row can be put in.
+func TestRealEngineLinesAfterASpillingFormulaIsWrittenPlainly(t *testing.T) {
+	e := realSheetEditor(t)
+	_, blank, _ := craftapps.Blank(craftapps.Sheet)
+	const row = `{"sheets":[{"sheet":"Sheet1","insert_rows":[{"before":3}]}]}`
+	made, err := editWorkbook(t, e, blank, `{"sheets":[{"sheet":"Sheet1","cells":[{"at":"B1","values":[[1],[2],[3],[4],[5]]},{"at":"D1","values":[["=INDEX(B1:B5,ROW(A3))"]]}]}]}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = editWorkbook(t, e, made.File, row); err == nil || !strings.Contains(err.Error(), "'Sheet1'!D1") || !strings.Contains(err.Error(), "write a plain formula there") {
+		t.Fatalf("%v", err)
+	}
+	if made, err = editWorkbook(t, e, made.File, `{"sheets":[{"sheet":"Sheet1","cells":[{"at":"D1","values":[["=INDEX(B1:B5,3)"]]}]}]}`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = editWorkbook(t, e, made.File, row); err != nil {
+		t.Error(err)
 	}
 }
 

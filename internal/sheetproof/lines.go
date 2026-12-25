@@ -1,6 +1,7 @@
 package sheetproof
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -507,12 +508,36 @@ var oddNames = map[string]string{
 	"sheetMetadata": "a formula that spills over several cells", "extLst": "sparklines, a conditional format or validation that reads another sheet, or another newer feature of Excel",
 }
 
+// spills names the first cells whose formula can give several results.
+func (b *book) spills() string {
+	var all []string
+	for _, s := range b.sheets {
+		var cells []ref
+		for r, c := range s.cells {
+			if c.formula != nil && c.formula.get("t") == "array" {
+				cells = append(cells, r)
+			}
+		}
+		slices.SortFunc(cells, func(x, y ref) int { return cmp.Or(x.row-y.row, x.col-y.col) })
+		for _, r := range cells {
+			all = append(all, "'"+strings.ReplaceAll(s.name, "'", "''")+"'!"+r.String())
+		}
+	}
+	if len(all) > 5 {
+		all = append(all[:5], fmt.Sprintf("%d more", len(all)-5))
+	}
+	return strings.Join(all, ", ")
+}
+
 func (b *book) move(s *sheet, l Lines) (Moved, error) {
 	m := Moved{Lines: l, Written: map[string][]Cell{}}
 	if l.At < 1 || l.Count < 1 || l.end() > l.most() {
 		return m, errors.New("no such lines")
 	}
 	if why := b.unplain(); why != "" {
+		if at := b.spills(); why == "sheetMetadata" && at != "" {
+			return m, errors.New("the workbook keeps the formula in " + at + " as one that can spill over several cells, which can't be moved safely; write a plain formula there in a call of its own first, such as INDEX(B1:B5,3) with the number worked out, or tell the person")
+		}
 		if name := oddNames[why]; name != "" {
 			why = name
 		}

@@ -119,7 +119,7 @@ func Read(ctx context.Context, file []byte) (Outline, error) {
 }
 
 func (b *book) outline() Outline {
-	out := Outline{Fixed: b.unplain(), Locked: on(b.main.doc.child("workbookProtection"), "lockStructure")}
+	out := Outline{Fixed: b.odd(), Locked: on(b.main.doc.child("workbookProtection"), "lockStructure")}
 	for _, v := range b.main.doc.child("bookViews").list() {
 		out.Active, _ = strconv.Atoi(v.get("activeTab"))
 		break

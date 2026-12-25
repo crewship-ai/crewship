@@ -2,6 +2,7 @@ package sheetproof
 
 import (
 	"bytes"
+	"cmp"
 	"strings"
 )
 
@@ -21,6 +22,15 @@ var plainSheet = map[string]bool{
 	"sheetPr": true, "sheetViews": true, "sheetFormatPr": true, "sheetProtection": true, "autoFilter": true, "mergeCells": true, "phoneticPr": true,
 	"conditionalFormatting": true, "dataValidations": true, "hyperlinks": true, "printOptions": true, "pageMargins": true, "pageSetup": true,
 	"headerFooter": true, "rowBreaks": true, "colBreaks": true, "drawing": true, "legacyDrawing": true, "tableParts": true,
+}
+
+// odd is what unplain finds, in words for a person.
+func (b *book) odd() string {
+	why := b.unplain()
+	if at := b.spills(); why == "sheetMetadata" && at != "" {
+		return "a formula that can spill over several cells in " + at
+	}
+	return cmp.Or(oddNames[why], why)
 }
 
 // unplain says what in the workbook may refer to a sheet in a way this package
