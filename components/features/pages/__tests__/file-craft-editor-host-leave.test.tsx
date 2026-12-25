@@ -5,9 +5,12 @@ import type { NativeCraftHostStatus, NativeLeaveOutcome } from "../native-craft-
 
 // A Craft file application (CAD here) reports its save and lock state and answers Back the way Sheet and Word
 // do: nothing unsaved in the app leaves the editor without the person's choice.
-const m = vi.hoisted(() => ({ client: undefined as unknown as Record<string, ReturnType<typeof vi.fn>>, confirmStop: vi.fn<() => Promise<boolean>>(), confirmTake: vi.fn<(version: string) => Promise<boolean>>() }))
+const m = vi.hoisted(() => ({ client: undefined as unknown as Record<string, ReturnType<typeof vi.fn>>, confirmStop: vi.fn<() => Promise<boolean>>(), confirmTake: vi.fn<(version: string) => Promise<boolean>>(),
+  read: vi.fn<() => Promise<"revoked" | "readable" | "unknown">>() }))
 vi.mock("@/components/features/chat/artifact-context/sheet/confirm-unsaved-sheet", () => ({ confirmStopEditingUnsaved: m.confirmStop, confirmTakeOverUnsaved: m.confirmTake }))
-vi.mock("@/lib/mooring/native-document-client", () => ({ createNativeDocumentClient: () => m.client }))
+vi.mock("@/lib/mooring/native-document-client", () => ({ createNativeDocumentClient: () => m.client, NativeMetadataTransportError: class extends Error {} }))
+vi.mock("@/lib/local-draft-seal", () => ({ nativeDraftRead: m.read }))
+vi.mock("@/lib/api-fetch", async original => ({ ...await original<object>(), tryRefresh: async () => "ok" }))
 vi.mock("@/lib/mooring/channel", () => ({ verifyEditorHello: () => "accept" }))
 vi.mock("@/lib/mooring/craft-apps", () => ({
   craftApp: () => ({ format: "file", label: "CAD" }),
@@ -27,7 +30,11 @@ vi.mock("../workbook-editor-host", () => ({
 
 import { FileCraftEditorHost } from "../file-craft-editor-host"
 import { routeCraftAgentStreamEvent } from "@/lib/mooring/craft-agent-tools"
+import { NATIVE_DETECTION_BOUND_MS, NATIVE_REAUTHORIZE_INTERVAL_MS } from "@/lib/mooring/native-revocation-bounds"
+import { NativeMetadataTransportError } from "@/lib/mooring/native-document-client"
+import { NativeSaveError, type NativeSaveFailure } from "@/lib/mooring/single-editor-save"
 import { publishAgentVersion } from "@/lib/mooring/native-agent-version"
+import { noteCraftAgentBetween } from "@/lib/craft-agent-activity"
 
 const lease = (mine: boolean) => ({ can_edit: true, mine, can_write: mine, generation: mine ? "5" : null, holder: mine ? { display_name: "Me", kind: "human" } : null })
 let port: { onmessage: ((event: { data: unknown }) => void) | null; postMessage: ReturnType<typeof vi.fn>; start: () => void; close: () => void }
@@ -44,10 +51,13 @@ beforeEach(() => {
     events: vi.fn((_signal: unknown, onEvent: (event: string, value?: unknown) => void) => { events = onEvent; return new Promise(() => {}) }),
     reauthorize: vi.fn(async () => ({})),
     save: vi.fn(async () => ({ version: "2" })),
+    // The server can't tell what became of a save, unless a test says otherwise.
+    reconcile: vi.fn(async () => { throw new NativeSaveError("conflict") }),
     close: vi.fn(),
     releaseOnExit: vi.fn(() => true),
   }
   m.confirmStop.mockReset()
+  m.read.mockReset().mockResolvedValue("unknown")
   port = { onmessage: null, postMessage: vi.fn(), start: () => {}, close: () => {} }
   vi.stubGlobal("MessageChannel", class { port1 = port; port2 = {} })
   const add = window.addEventListener.bind(window)
@@ -58,10 +68,10 @@ beforeEach(() => {
 })
 afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals() })
 
-async function mounted(editing = true) {
+async function mounted(editing = true, onSaved?: (version: string) => void) {
   const statuses: NativeCraftHostStatus[] = []
   const leaveRef: MutableRefObject<(() => Promise<NativeLeaveOutcome>) | null> = { current: null }
-  const view = render(<FileCraftEditorHost workspaceId="w" pageId="p" applicationId="cadcraft" onStatus={s => statuses.push(s)} leaveRef={leaveRef} />)
+  const view = render(<FileCraftEditorHost workspaceId="w" pageId="p" humanId="h" applicationId="cadcraft" onSaved={onSaved} onStatus={s => statuses.push(s)} leaveRef={leaveRef} />)
   const frame = await waitFor(() => { const f = view.container.querySelector<HTMLElement & { contentWindow: unknown }>("[data-frame]"); expect(f).not.toBeNull(); return f! })
   act(() => windowMessage!({ source: frame.contentWindow, origin: "null", data: { type: "cadcraft:hello" } }))
   const send = (data: Record<string, unknown>) => act(() => port.onmessage!({ data: { protocol: 1, ...data } }))
@@ -335,7 +345,7 @@ describe("the document stream's agent events in a Craft file editor", () => {
     m.client.lease.mockResolvedValue(lease(false))
     m.client.leaseAction.mockResolvedValue(lease(false))
     const statuses: NativeCraftHostStatus[] = []
-    const view = render(<FileCraftEditorHost workspaceId="w" pageId="p" applicationId="cadcraft" onStatus={s => statuses.push(s)} />)
+    const view = render(<FileCraftEditorHost workspaceId="w" pageId="p" humanId="h" applicationId="cadcraft" onStatus={s => statuses.push(s)} />)
     const first = await waitFor(() => { const f = view.container.querySelector<HTMLElement & { contentWindow: unknown }>("[data-frame]"); expect(f).not.toBeNull(); return f! })
     act(() => windowMessage!({ source: first.contentWindow, origin: "null", data: { type: "cadcraft:hello" } }))
     const send = (data: Record<string, unknown>) => act(() => port.onmessage!({ data: { protocol: 1, ...data } }))
@@ -420,7 +430,7 @@ describe("changes typed during an automatic hand-over", () => {
 })
 
 describe("opening a file without Edit", () => {
-  const show = () => render(<FileCraftEditorHost workspaceId="w" pageId="p" applicationId="cadcraft" />)
+  const show = () => render(<FileCraftEditorHost workspaceId="w" pageId="p" humanId="h" applicationId="cadcraft" />)
 
   it("tells a person with Read to ask the owner for edit access", async () => {
     m.client.read = vi.fn(async () => { throw new Error("native_private_read_refused") })
@@ -432,5 +442,802 @@ describe("opening a file without Edit", () => {
     m.client.read = vi.fn(async () => { throw new Error("native_document_unavailable") })
     show()
     expect(await screen.findByRole("alert")).toHaveTextContent("The CAD document could not be opened.")
+  })
+})
+
+describe("a save of a Craft file that did not become a version", () => {
+  const failed = async (cause: unknown) => {
+    const view = await mounted()
+    m.client.save.mockRejectedValueOnce(cause)
+    view.send({ type: "dirty", dirty: true })
+    view.send({ type: "save", bytes: new Uint8Array([7, 8, 9]).buffer, id: "s1" })
+    await waitFor(() => expect(screen.getByTestId("craft-status-bar")).toHaveAttribute("data-tone", "error"))
+    return view
+  }
+  const text = () => screen.getByRole("status").textContent
+  const button = (name: string) => screen.queryByRole("button", { name })
+  const reloads = () => {
+    const reload = vi.fn()
+    vi.stubGlobal("location", { origin: "https://crewship.test", reload })
+    return reload
+  }
+
+  it("says after a conflict where the changes are and that Reload discards them", async () => {
+    await failed(new NativeSaveError("conflict"))
+    expect(text()).toBe("Not saved: the document changed since you opened it. Your changes are only in this window, and Reload discards them.")
+  })
+
+  it("gives the person the file of the refused save", async () => {
+    await failed(new NativeSaveError("conflict"))
+    let file: Blob | undefined, name = ""
+    URL.createObjectURL = vi.fn(b => { file = b as Blob; return "blob:x" }); URL.revokeObjectURL = vi.fn()
+    vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (this: HTMLAnchorElement) { name = this.download })
+    fireEvent.click(button("Download my version")!)
+    expect(name).toBe("document (my version).dxf")
+    expect(file!.size).toBe(3)
+  })
+
+  it("does not offer a file that lacks a change made while the save was on its way", async () => {
+    const { send } = await mounted()
+    let refuse!: (cause: unknown) => void
+    m.client.save.mockImplementationOnce(() => new Promise((_, reject) => { refuse = reject }))
+    send({ type: "dirty", dirty: true })
+    send({ type: "save", bytes: new Uint8Array([7]).buffer })
+    await waitFor(() => expect(m.client.save).toHaveBeenCalledOnce())
+    send({ type: "dirty", dirty: true })
+    await act(async () => refuse(new NativeSaveError("conflict")))
+    await waitFor(() => expect(button("Reload")).not.toBeNull())
+    expect(button("Download my version")).toBeNull()
+  })
+
+  it.each([false, true])("asks through the browser before every way out, also after a reload that did not happen (another edit: %s)", async edited => {
+    const { leaveRef, send } = await failed(new NativeSaveError("conflict"))
+    let asks: boolean | undefined
+    const reload = reloads().mockImplementation(() => { asks = leaveWarns() })
+    fireEvent.click(button("Reload")!)
+    expect(reload).toHaveBeenCalledOnce()
+    expect(asks).toBe(true)
+    if (edited) send({ type: "dirty", dirty: true })
+    expect(leaveWarns()).toBe(true)
+    await expect(leaveRef.current!()).resolves.toEqual({ state: "unsaved", reason: "not-saved-in-app" })
+    window.dispatchEvent(new Event("pagehide"))
+    expect(m.client.releaseOnExit).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ["a file over the limit", { type: "save-refused", reason: "too_large" }, "Not saved: the file is over 32 MiB."],
+    ["an error of the editor", { type: "failed", error: "out of memory" }, "The editor reported: out of memory"],
+  ])("never offers the earlier file after another edit and %s", async (_, message, said) => {
+    const { send } = await failed(new NativeSaveError("conflict"))
+    expect(button("Download my version")).not.toBeNull()
+    send({ type: "dirty", dirty: true })
+    send(message)
+    await waitFor(() => expect(text()).toBe(said))
+    expect(button("Download my version")).toBeNull()
+  })
+
+  it("does not claim that a save without an answer failed, and does not send the person to Reload", async () => {
+    await failed(Error("native_snapshot_unconfirmed"))
+    expect(text()).toBe("Crewship couldn't confirm the save. Check Version history before you save again.")
+    expect(button("Reload")).toBeNull()
+    expect(button("Download my version")).not.toBeNull()
+  })
+
+  it.each<[NativeSaveFailure, string]>([
+    ["quota", "Not saved: the document's version history is full."],
+    ["too_large", "Not saved: the file is too large."],
+    ["storage_headroom", "The server doesn't have enough space to save. Nothing was changed."],
+    ["write_revoked", "Not saved: your edit access ended. Take over editing, then save again."],
+    ["busy", "Not saved. Try saving again."],
+  ])("names the reason of a refused save: %s", async (reason, said) => {
+    await failed(new NativeSaveError(reason))
+    expect(text()).toBe(said)
+  })
+
+  it("keeps saying so when the lease is read again, until the next edit", async () => {
+    const { send } = await failed(new NativeSaveError("conflict"))
+    await act(async () => { events!("lease") })
+    expect(m.client.lease).toHaveBeenCalledTimes(2)
+    expect(button("Download my version")).not.toBeNull()
+    send({ type: "dirty", dirty: true })
+    await waitFor(() => expect(text()).toBe("Unsaved changes · save in the app"))
+    expect(button("Download my version")).toBeNull()
+  })
+
+  it("says that the menu's download does not hold the unsaved changes", async () => {
+    const { send } = await mounted()
+    const open = () => fireEvent.keyDown(screen.getByRole("button", { name: "More" }), { key: "Enter" })
+    open()
+    expect(await screen.findByRole("menuitem", { name: "Download as .dxf" })).toBeInTheDocument()
+    fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" })
+    send({ type: "dirty", dirty: true })
+    open()
+    expect(await screen.findByRole("menuitem", { name: "Download saved version 1, without your unsaved changes" })).toBeInTheDocument()
+  })
+})
+
+describe("the connection of a Craft file ends while the app holds unsaved changes", () => {
+  const LOST = new NativeMetadataTransportError("native_stream_unavailable")
+  const CHECKING = "New changes are not saved to the server. Your changes are kept in this window, and Crewship is checking your access before it shows them."
+  const access = () => port.postMessage.mock.calls.map(c => c[0]).filter(x => x.type === "set-access").at(-1)
+  let close: (cause: unknown) => void
+  const open = async (dirty = true) => {
+    m.client.events.mockImplementation((_signal: unknown, onEvent: typeof events) => { events = onEvent; return new Promise((_, reject) => { close = reject }) })
+    const view = await mounted()
+    if (dirty) view.send({ type: "dirty", dirty: true })
+    return view
+  }
+  const frame = () => document.querySelector("[data-frame]")
+  const button = (name: string) => screen.queryByRole("button", { name })
+  const text = () => screen.getByRole("status").textContent
+  const save = { type: "save", bytes: new Uint8Array([7, 8, 9]).buffer }
+  const ENDS: [string, () => void, string][] = [
+    ["the network is lost", () => close(LOST), "The connection was closed."],
+    ["the session is retired and the draft may stay", () => events!("session_retired", { delivery: "stopped", reason: "write_revoked", draft: "retain" }), "The editing session ended."],
+  ]
+
+  it.each(ENDS)("keeps the editor and says where the changes are: %s", async (_, cut, reason) => {
+    const { statuses, leaveRef } = await open()
+    await act(async () => cut())
+    expect(frame()).toBeInTheDocument()
+    expect(text()).toBe(`${reason} You are working locally: new changes stay only in this window and are not saved to the server. Save in the app, then download your version.`)
+    expect(leaveWarns()).toBe(true)
+    expect(statuses.at(-1)).toMatchObject({ dirty: true, editing: false, holderIsMe: false })
+    await expect(leaveRef.current!()).resolves.toEqual({ state: "unsaved", reason: "not-saved-in-app" })
+  })
+
+  describe("with an agent at work", () => {
+    let end = () => {}
+    afterEach(() => act(() => end()))
+    const agent = () => screen.queryByTestId("agent-working")
+    const works = () => {
+      act(() => { end = noteCraftAgentBetween("p", "Alex") })
+      expect(agent()).toHaveTextContent("Alex is working on this document…")
+    }
+
+    it.each(ENDS)("says no more about it: %s", async (_, cut) => {
+      await open()
+      works()
+      await act(async () => cut())
+      expect(frame()).toBeInTheDocument()
+      expect(agent()).toBeNull()
+    })
+
+    it.each(ENDS)("keeps the copy with the last changes when a save is on its way: %s", async (_, cut) => {
+      const { send } = await open()
+      m.client.save.mockImplementation(() => new Promise(() => {}))
+      send(save)
+      await waitFor(() => expect(m.client.save).toHaveBeenCalledOnce())
+      // Changed and saved in the app again before the first answer.
+      send({ type: "dirty", dirty: true })
+      send({ type: "save", bytes: new Uint8Array([4, 5, 6, 7]).buffer })
+      works()
+      await act(async () => cut())
+      expect(agent()).toBeNull()
+      expect(text()).toContain("The last save is not confirmed.")
+      let file: Blob | undefined
+      URL.createObjectURL = vi.fn(b => { file = b as Blob; return "blob:x" }); URL.revokeObjectURL = vi.fn()
+      vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {})
+      fireEvent.click(button("Download my version")!)
+      expect(new Uint8Array(await new Response(file!).arrayBuffer())).toEqual(new Uint8Array([4, 5, 6, 7]))
+    })
+  })
+
+  it("covers the editor and gives nothing out while the access is unclear, then shows it once the read is confirmed", async () => {
+    let answer!: (read: "readable") => void
+    m.read.mockImplementationOnce(() => new Promise(resolve => { answer = resolve }))
+    const { send } = await open()
+    await act(async () => close(Error("native_stream_unavailable")))
+    expect(frame()).toBeInTheDocument()
+    expect(frame()!.parentElement).toHaveAttribute("inert")
+    expect(text()).toBe(`The connection was closed. ${CHECKING}`)
+    expect(access()).toMatchObject({ readOnly: true })
+    expect(leaveWarns()).toBe(true)
+    // A save and a copy that were already on their way from the app.
+    URL.createObjectURL = vi.fn(() => "blob:x")
+    send(save)
+    send({ ...save, saveAs: true })
+    expect(button("Download my version")).toBeNull()
+    expect(URL.createObjectURL).not.toHaveBeenCalled()
+    await act(async () => answer("readable"))
+    expect(m.read).toHaveBeenCalledWith({ human: "h", workspace: "w", page: "p" }, expect.anything())
+    expect(frame()!.parentElement).not.toHaveAttribute("inert")
+    expect(access()).toMatchObject({ readOnly: false })
+    expect(text()).toBe("The connection was closed. You are working locally: new changes stay only in this window and are not saved to the server. Download your version before you leave.")
+    expect(button("Download my version")).not.toBeNull()
+  })
+
+  it("does not take a lost network for an answer about an access that was unclear", async () => {
+    await open()
+    await act(async () => close(Error("refused")))
+    vi.spyOn(navigator, "onLine", "get").mockReturnValue(false)
+    m.client.reauthorize.mockRejectedValue(LOST)
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 20)) })
+    expect(text()).toContain(CHECKING)
+    expect(access()).toMatchObject({ readOnly: true })
+  })
+
+  const reauthorizeFails = async (cause: Error) => {
+    m.client.reauthorize.mockRejectedValue(cause)
+    await act(async () => { await vi.advanceTimersByTimeAsync(NATIVE_REAUTHORIZE_INTERVAL_MS) })
+  }
+  const timed = (run: () => Promise<void>) => async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    try { await run() } finally { vi.useRealTimers() }
+  }
+
+  it("cuts the editor off when the check of the access finds no network", timed(async () => {
+    await open()
+    await reauthorizeFails(LOST)
+    expect(text()).toBe("Editor access was not confirmed. You are working locally: new changes stay only in this window and are not saved to the server. Save in the app, then download your version.")
+    expect(access()).toMatchObject({ readOnly: false })
+  }))
+
+  it("covers the editor when the check of the access is refused, and still takes the server's word from the stream", timed(async () => {
+    const { send } = await open()
+    await reauthorizeFails(Error("native_session_unavailable"))
+    expect(text()).toBe(`Editor access was not confirmed. ${CHECKING}`)
+    send(save)
+    expect((m.client.events.mock.calls[0]![0] as AbortSignal).aborted).toBe(false)
+    await act(async () => events!("session_retired", { delivery: "stopped", reason: "write_revoked", draft: "retain" }))
+    expect(text()).toContain("Download your version before you leave.")
+    expect(button("Download my version")).not.toBeNull()
+    // The stream keeps the lease alive, so it ends here.
+    expect((m.client.events.mock.calls[0]![0] as AbortSignal).aborted).toBe(true)
+  }))
+
+  const GONE = "You can no longer open this document. The editor is closed, and the changes that were not saved are gone."
+  const gone = () => {
+    expect(frame()).toBeNull()
+    expect(screen.getByRole("alert")).toHaveTextContent(GONE)
+    expect(button("Download my version")).toBeNull()
+    expect(leaveWarns()).toBe(false)
+  }
+
+  it("closes an editor that was cut off when the stream reports the loss of read after the check was refused", timed(async () => {
+    const { send, leaveRef } = await open()
+    await reauthorizeFails(Error("native_session_unavailable"))
+    send(save)
+    await act(async () => events!("session_retired", { delivery: "stopped", reason: "read_revoked", draft: "purge" }))
+    gone()
+    await expect(leaveRef.current!()).resolves.toEqual({ state: "left" })
+    // Nothing the app still says brings the file back.
+    URL.createObjectURL = vi.fn(() => "blob:x")
+    send({ ...save, saveAs: true })
+    expect(URL.createObjectURL).not.toHaveBeenCalled()
+  }))
+
+  it("closes an editor that was cut off by the network once the server reports the loss of read", timed(async () => {
+    const { send } = await open()
+    await act(async () => close(LOST))
+    send(save)
+    expect(button("Download my version")).not.toBeNull()
+    m.read.mockResolvedValue("revoked")
+    await act(async () => { await vi.advanceTimersByTimeAsync(NATIVE_REAUTHORIZE_INTERVAL_MS) })
+    gone()
+  }))
+
+  const pass = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms) })
+  const covered = () => {
+    expect(frame()!.parentElement).toHaveAttribute("inert")
+    expect(text()).toContain(CHECKING)
+    expect(access()).toMatchObject({ readOnly: true })
+    expect(button("Download my version")).toBeNull()
+    expect(leaveWarns()).toBe(true)
+  }
+  const shown = () => {
+    expect(frame()!.parentElement).not.toHaveAttribute("inert")
+    expect(access()).toMatchObject({ readOnly: false })
+    expect(button("Download my version")).not.toBeNull()
+  }
+
+  const LOCAL: [string, () => void, () => void][] = [
+    ["the network was lost", () => close(LOST), () => {}],
+    ["the server let the changes stay", () => events!("session_retired", { delivery: "stopped", reason: "write_revoked", draft: "retain" }), () => {}],
+    ["the read was confirmed once", () => close(Error("refused")), () => m.read.mockResolvedValueOnce("readable")],
+  ]
+  it.each(LOCAL)("covers the changes again a minute after the last confirmed read: %s", (_, cut, before) => timed(async () => {
+    const { send } = await open()
+    before()
+    await act(async () => cut())
+    await pass(0)
+    send(save)
+    shown()
+    // Every check after that says nothing, whether it answers or not.
+    m.read.mockImplementationOnce(() => new Promise(() => {}))
+    await pass(NATIVE_DETECTION_BOUND_MS + 100)
+    covered()
+    URL.createObjectURL = vi.fn(() => "blob:x")
+    send({ ...save, saveAs: true })
+    expect(URL.createObjectURL).not.toHaveBeenCalled()
+  })())
+
+  it("shows the covered changes again after a confirmed read, and covers them again when the next answers say nothing", timed(async () => {
+    const { send } = await open()
+    await act(async () => close(LOST))
+    send(save)
+    await pass(NATIVE_DETECTION_BOUND_MS + 100)
+    covered()
+    m.read.mockResolvedValueOnce("readable")
+    await pass(5_000)
+    shown()
+    await pass(NATIVE_DETECTION_BOUND_MS + 100)
+    covered()
+    m.read.mockResolvedValue("revoked")
+    await pass(5_000)
+    gone()
+  }))
+
+  it.each([["online", () => window.dispatchEvent(new Event("online"))], ["focus", () => window.dispatchEvent(new Event("focus"))], ["visibilitychange", () => document.dispatchEvent(new Event("visibilitychange"))]] as [string, () => void][])("checks the access at once on %s", (_, back) => timed(async () => {
+    await open()
+    await act(async () => close(LOST))
+    await pass(100)
+    const before = m.read.mock.calls.length
+    m.read.mockResolvedValueOnce("revoked")
+    await act(async () => back())
+    expect(m.read).toHaveBeenCalledTimes(before + 1)
+    gone()
+  })())
+
+  it("covers a window that comes back after the minute before anything can be taken out of it", timed(async () => {
+    const { send } = await open()
+    await act(async () => close(LOST))
+    send(save)
+    // A sleeping computer runs no timers.
+    vi.setSystemTime(Date.now() + NATIVE_DETECTION_BOUND_MS + 1)
+    URL.createObjectURL = vi.fn(() => "blob:x")
+    fireEvent.click(button("Download my version")!)
+    expect(URL.createObjectURL).not.toHaveBeenCalled()
+    covered()
+  }))
+
+  it("closes the editor on a loss of read while a save is on its way, and the late answer brings nothing back", async () => {
+    const { send, statuses } = await open()
+    let finish!: (value: unknown) => void
+    m.client.save.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+    send(save)
+    await waitFor(() => expect(m.client.save).toHaveBeenCalledOnce())
+    await act(async () => events!("session_retired", { delivery: "stopped", reason: "read_revoked", draft: "purge" }))
+    gone()
+    await act(async () => finish({ version: "2" }))
+    gone()
+    expect(statuses.at(-1)).not.toMatchObject({ savedVersion: "2" })
+  })
+
+  it("keeps the changes when only the write is refused: that says nothing about the read", async () => {
+    const { send } = await open()
+    m.client.save.mockRejectedValueOnce(new NativeSaveError("write_revoked"))
+    await act(async () => send(save))
+    await waitFor(() => expect(button("Download my version")).not.toBeNull())
+    expect(frame()).toBeInTheDocument()
+    expect(m.read).not.toHaveBeenCalled()
+  })
+
+  it("hands over the file of the app's own Save, sends nothing, and drops it after another edit", async () => {
+    const { send } = await open()
+    await act(async () => close(LOST))
+    expect(port.postMessage.mock.calls.map(c => c[0]).filter(x => x.type === "set-access").at(-1)).toMatchObject({ readOnly: false })
+    expect(button("Download my version")).toBeNull()
+    send(save)
+    send({ type: "dirty", dirty: false }) // the app counts its file as saved
+    expect(text()).toBe("The connection was closed. You are working locally: new changes stay only in this window and are not saved to the server. Download your version before you leave.")
+    let file: Blob | undefined
+    URL.createObjectURL = vi.fn(b => { file = b as Blob; return "blob:x" }); URL.revokeObjectURL = vi.fn()
+    vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {})
+    fireEvent.click(button("Download my version")!)
+    expect(file!.size).toBe(3)
+    expect(m.client.save).not.toHaveBeenCalled()
+    expect(leaveWarns()).toBe(true)
+    send({ type: "dirty", dirty: true })
+    expect(button("Download my version")).toBeNull()
+    send({ type: "save-refused", reason: "too_large" })
+    expect(text()).toContain("The file is over 32 MiB and cannot be downloaded here.")
+  })
+
+  it("offers the file of a save that was on its way, and says it is not confirmed", async () => {
+    const { send } = await open()
+    m.client.save.mockImplementationOnce(() => new Promise(() => {}))
+    send(save)
+    await waitFor(() => expect(m.client.save).toHaveBeenCalledOnce())
+    await act(async () => close(LOST))
+    expect(text()).toBe("The connection was closed. The last save is not confirmed. You are working locally: new changes stay only in this window and are not saved to the server. Download your version before you leave.")
+    expect(button("Download my version")).not.toBeNull()
+  })
+
+  it("gives nothing of the server's any more: no newer version, no history, no saved file", async () => {
+    await open()
+    await act(async () => close(LOST))
+    const before = m.client.read.mock.calls.length
+    await act(async () => { publishAgentVersion({ pageId: "p", version: "9" }); events!("lease") })
+    expect(m.client.read).toHaveBeenCalledTimes(before)
+    expect(m.client.lease).toHaveBeenCalledOnce()
+    for (const name of ["More", "Take over", "Stop editing"]) expect(button(name)).toBeNull()
+    expect(screen.queryByText(/Version history/)).toBeNull()
+  })
+
+  it("closes the editor when the person may not read the document any more", async () => {
+    await open()
+    await act(async () => events!("session_retired", { delivery: "stopped", reason: "read_revoked", draft: "purge" }))
+    expect(frame()).toBeNull()
+    gone()
+  })
+
+  it("closes an editor without unsaved changes, as before", async () => {
+    await open(false)
+    await act(async () => close(LOST))
+    expect(frame()).toBeNull()
+    expect(screen.getByRole("alert")).toHaveTextContent("The connection was closed. Reload the page to continue.")
+  })
+})
+
+describe("a save of a Craft file that got no answer is checked on the server", () => {
+  const LOST = Error("native_snapshot_unconfirmed")
+  const text = () => screen.getByRole("status").textContent
+  const sent = (call: number) => m.client.save.mock.calls[call][0] as { bytes: Uint8Array; attemptId: string; baseVersion: string }
+  const press = (send: (data: Record<string, unknown>) => void, byte: number) => { send({ type: "dirty", dirty: true }); send({ type: "save", bytes: new Uint8Array([byte]).buffer }) }
+  const posted = (type: string) => port.postMessage.mock.calls.map(c => c[0]).filter(x => x.type === type)
+
+  it("is saved when the server has it", async () => {
+    const { statuses, send } = await mounted()
+    m.client.save.mockRejectedValueOnce(LOST)
+    let answer!: (value: unknown) => void
+    m.client.reconcile.mockImplementationOnce(() => new Promise(resolve => { answer = resolve }))
+    send({ type: "dirty", dirty: true })
+    send({ type: "save", bytes: new Uint8Array([1]).buffer, id: "s1" })
+    await waitFor(() => expect(text()).toBe("Checking the save…"))
+    expect(leaveWarns()).toBe(true)
+    // The question names exactly the attempt that was sent.
+    expect(m.client.reconcile.mock.calls[0][0]).toBe(m.client.save.mock.calls[0][0])
+    expect(sent(0).attemptId).toMatch(/^[A-Za-z0-9_-]{8,64}$/)
+    await act(async () => answer({ version: "2" }))
+    await waitFor(() => expect(text()).toBe("Saved"))
+    expect(statuses.at(-1)).toMatchObject({ dirty: false, version: "2", savedVersion: "2" })
+    expect(posted("saved")).toEqual([expect.objectContaining({ id: "s1" })])
+    expect(m.client.save).toHaveBeenCalledOnce()
+  })
+
+  it("keeps a change made meanwhile unsaved", async () => {
+    const { statuses, send } = await mounted()
+    m.client.save.mockRejectedValueOnce(LOST)
+    let answer!: (value: unknown) => void
+    m.client.reconcile.mockImplementationOnce(() => new Promise(resolve => { answer = resolve }))
+    press(send, 1)
+    await waitFor(() => expect(m.client.reconcile).toHaveBeenCalledOnce())
+    send({ type: "dirty", dirty: true })
+    await act(async () => answer({ version: "2" }))
+    await waitFor(() => expect(statuses.at(-1)).toMatchObject({ version: "2", dirty: true }))
+  })
+
+  it("is sent once more, as a new attempt, when the server ruled it out", async () => {
+    const { send } = await mounted()
+    m.client.save.mockRejectedValueOnce(LOST)
+    m.client.reconcile.mockRejectedValueOnce(new NativeSaveError("absent"))
+    press(send, 1)
+    await waitFor(() => expect(text()).toBe("Saved"))
+    expect(m.client.save).toHaveBeenCalledTimes(2)
+    expect(sent(1).bytes).toEqual(sent(0).bytes)
+    expect(sent(1).attemptId).not.toBe(sent(0).attemptId)
+  })
+
+  it("sends the newest file then, and only that one", async () => {
+    const { statuses, send } = await mounted()
+    m.client.save.mockRejectedValueOnce(LOST)
+    let refuse!: (cause: unknown) => void
+    m.client.reconcile.mockImplementationOnce(() => new Promise((_, reject) => { refuse = reject }))
+    press(send, 1)
+    await waitFor(() => expect(m.client.reconcile).toHaveBeenCalledOnce())
+    press(send, 2)
+    await act(async () => refuse(new NativeSaveError("absent")))
+    await waitFor(() => expect(statuses.at(-1)).toMatchObject({ dirty: false, version: "2" }))
+    expect(m.client.save).toHaveBeenCalledTimes(2)
+    expect([...sent(1).bytes]).toEqual([2])
+  })
+
+  it("says Not saved when it is ruled out twice, and keeps the file", async () => {
+    const { send } = await mounted()
+    m.client.save.mockRejectedValue(LOST)
+    m.client.reconcile.mockRejectedValue(new NativeSaveError("absent"))
+    press(send, 1)
+    await waitFor(() => expect(text()).toBe("Not saved. Try saving again."))
+    expect(m.client.save).toHaveBeenCalledTimes(2)
+    expect(screen.getByRole("button", { name: "Download my version" })).toBeInTheDocument()
+  })
+
+  it("asks again while the server does not answer, then says it is not confirmed", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    try {
+      const { send } = await mounted()
+      m.client.save.mockRejectedValueOnce(LOST)
+      m.client.reconcile.mockRejectedValue(Error("offline"))
+      press(send, 1)
+      await act(async () => { await vi.advanceTimersByTimeAsync(20_000) })
+      expect(m.client.reconcile).toHaveBeenCalledTimes(4)
+      expect(text()).toBe("Crewship couldn't confirm the save. Check Version history before you save again.")
+      expect(m.client.save).toHaveBeenCalledOnce()
+    } finally { vi.useRealTimers() }
+  })
+
+  it("does not wait forever for one answer", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    try {
+      const { send } = await mounted()
+      m.client.save.mockRejectedValueOnce(LOST)
+      m.client.reconcile.mockImplementationOnce((_: unknown, signal: AbortSignal) => new Promise((_, reject) => signal.addEventListener("abort", () => reject(Error("aborted")))))
+        .mockResolvedValueOnce({ version: "2" })
+      press(send, 1)
+      await act(async () => { await vi.advanceTimersByTimeAsync(12_000) })
+      expect(text()).toBe("Saved")
+    } finally { vi.useRealTimers() }
+  })
+
+  it("clears up an unknown save before the next one, so the person's own version is no conflict", async () => {
+    const { statuses, send } = await mounted()
+    m.client.save.mockRejectedValueOnce(LOST)
+    press(send, 1)
+    await waitFor(() => expect(text()).toContain("couldn't confirm the save"))
+    m.client.reconcile.mockResolvedValueOnce({ version: "2" })
+    m.client.save.mockResolvedValueOnce({ version: "3" })
+    press(send, 2)
+    await waitFor(() => expect(statuses.at(-1)).toMatchObject({ dirty: false, version: "3" }))
+    expect(sent(1)).toMatchObject({ baseVersion: "2" })
+  })
+
+  it("does not store the same file twice when the unknown save turns out stored", async () => {
+    const { statuses, send } = await mounted()
+    m.client.save.mockRejectedValueOnce(LOST)
+    press(send, 1)
+    await waitFor(() => expect(text()).toContain("couldn't confirm the save"))
+    m.client.reconcile.mockResolvedValueOnce({ version: "2" })
+    press(send, 1)
+    await waitFor(() => expect(statuses.at(-1)).toMatchObject({ dirty: false, version: "2" }))
+    expect(m.client.save).toHaveBeenCalledOnce()
+  })
+
+  it("tells the surroundings once when the unknown save turns out stored", async () => {
+    const saved = vi.fn()
+    const { send } = await mounted(true, saved)
+    m.client.save.mockRejectedValueOnce(LOST)
+    press(send, 1)
+    await waitFor(() => expect(text()).toContain("couldn't confirm the save"))
+    m.client.reconcile.mockResolvedValueOnce({ version: "2" })
+    press(send, 1)
+    await waitFor(() => expect(text()).toBe("Saved"))
+    expect(saved.mock.calls).toEqual([["2"]])
+  })
+
+  const timed = (run: () => Promise<void>) => async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    try { await run() } finally { vi.useRealTimers() }
+  }
+  const pass = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms) })
+  const never = () => new Promise<never>(() => {})
+  const UNCONFIRMED = "Crewship couldn't confirm the save. Check Version history before you save again."
+
+  it("ends a save that never answers within 45 seconds, keeps the file and sends it no second time", timed(async () => {
+    const { send } = await mounted()
+    m.client.save.mockImplementation(never)
+    m.client.reconcile.mockImplementation(never)
+    press(send, 1)
+    await waitFor(() => expect(m.client.save).toHaveBeenCalledOnce())
+    await pass(26_000)
+    expect(text()).toBe("Checking the save…")
+    await pass(20_000)
+    expect(text()).toBe(UNCONFIRMED)
+    expect(m.client.save).toHaveBeenCalledOnce()
+    expect(screen.getByRole("button", { name: "Download my version" })).toBeInTheDocument()
+    // It stays unknown: the next save asks about it first.
+    m.client.reconcile.mockReset().mockResolvedValueOnce({ version: "2" })
+    press(send, 1)
+    await waitFor(() => expect(text()).toBe("Saved"))
+    expect(m.client.save).toHaveBeenCalledOnce()
+  }))
+
+  it("counts both sendings and all checks into the same 45 seconds", timed(async () => {
+    const { send } = await mounted()
+    m.client.save.mockImplementation(never)
+    m.client.reconcile.mockImplementationOnce(async () => { throw new NativeSaveError("absent") }).mockImplementation(never)
+    press(send, 1)
+    await waitFor(() => expect(m.client.save).toHaveBeenCalledOnce())
+    await pass(26_000)
+    expect(m.client.save).toHaveBeenCalledTimes(2)
+    await pass(20_000)
+    expect(text()).toBe(UNCONFIRMED)
+    expect(m.client.save).toHaveBeenCalledTimes(2)
+  }))
+
+  // A sending whose bytes and answer the test moves.
+  const upload = async () => {
+    const { send } = await mounted()
+    let report!: (sent: number) => void, finish!: (value: unknown) => void, signal!: AbortSignal
+    m.client.save.mockImplementationOnce((_: unknown, ask: AbortSignal, progress: (sent: number, total: number) => void) => { signal = ask; report = sent => progress(sent, 1_000); return new Promise(resolve => { finish = resolve }) })
+    m.client.reconcile.mockImplementation(never)
+    press(send, 1)
+    await waitFor(() => expect(m.client.save).toHaveBeenCalledOnce())
+    return { send, sent: (bytes: number) => report(bytes), finish: (value: unknown) => act(async () => finish(value)), over: () => signal.aborted }
+  }
+
+  it("gives a large file on a slow uplink time while its bytes move", timed(async () => {
+    const { sent, finish } = await upload()
+    for (let i = 1; i <= 5; i++) { await pass(20_000); sent(i) }
+    expect(text()).toBe("Saving…")
+    await finish({ version: "2" })
+    await waitFor(() => expect(text()).toBe("Saved"))
+    expect(m.client.reconcile).not.toHaveBeenCalled()
+  }))
+
+  it("ends the whole save ten minutes after it began, also when bytes still move", timed(async () => {
+    const { sent, over } = await upload()
+    for (let i = 1; i <= 29; i++) { await pass(20_000); sent(i) }
+    await pass(18_000) // 9:58
+    sent(30)
+    expect(over()).toBe(false)
+    await pass(2_100) // 10:00
+    expect(over()).toBe(true)
+    expect(text()).toBe(UNCONFIRMED)
+    expect(m.client.reconcile).not.toHaveBeenCalled()
+  }))
+
+  it("gives no more time for a report without new bytes", timed(async () => {
+    const { sent, over } = await upload()
+    await pass(10_000)
+    sent(5)
+    await pass(10_000)
+    sent(5)
+    await pass(14_000) // 24 s after the last new bytes
+    expect(over()).toBe(false)
+    await pass(1_100)
+    expect(over()).toBe(true)
+  }))
+
+  it("gives no more time for a report after the sending ended", timed(async () => {
+    const { sent, over } = await upload()
+    await pass(25_100)
+    expect(over()).toBe(true)
+    expect(text()).toBe("Checking the save…")
+    sent(5)
+    await pass(19_800)
+    await pass(200)
+    expect(text()).toBe(UNCONFIRMED)
+  }))
+
+  it("sends nothing when the time ran out before the first sending", timed(async () => {
+    const { send } = await mounted()
+    let hashed!: () => void
+    const digest = vi.spyOn(crypto.subtle, "digest").mockImplementationOnce(() => new Promise(resolve => { hashed = () => resolve(new ArrayBuffer(32)) }))
+    press(send, 1)
+    await waitFor(() => expect(digest).toHaveBeenCalledOnce())
+    await pass(45_000)
+    await act(async () => hashed())
+    await waitFor(() => expect(text()).toBe("Not saved. Try saving again."))
+    expect(m.client.save).not.toHaveBeenCalled()
+    expect(screen.getByRole("button", { name: "Download my version" })).toBeInTheDocument()
+  }))
+
+  // While the server is asked, the lease goes and comes back, in between with a version another person saved.
+  const takenOver = async (generation: string, version: string) => {
+    const view = await mounted()
+    m.client.save.mockRejectedValueOnce(LOST)
+    let answer!: (value: unknown) => void, refuse!: (cause: unknown) => void
+    m.client.reconcile.mockImplementationOnce(() => new Promise((resolve, reject) => { answer = resolve; refuse = reject }))
+    press(view.send, 1)
+    await waitFor(() => expect(m.client.reconcile).toHaveBeenCalledOnce())
+    m.client.lease.mockResolvedValue(lease(false))
+    await act(async () => { events!("lease") })
+    m.client.read.mockResolvedValue({ version, bytes: new Uint8Array([99]), fileFormat: "dxf", editorBundle: "a".repeat(64), editorURL: "/b/x/index.html", enginePin: "pin" })
+    m.client.leaseAction.mockResolvedValue({ ...lease(true), generation })
+    m.confirmTake.mockResolvedValue(true)
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Edit" })) })
+    return { ...view, answer: (value: unknown) => act(async () => answer(value)), refuse: (cause: unknown) => act(async () => refuse(cause)) }
+  }
+
+  it("does not lay an old answer over a newer version that was opened meanwhile", async () => {
+    const { statuses, answer } = await takenOver("7", "5")
+    expect(statuses.at(-1)).toMatchObject({ version: "5" })
+    await answer({ version: "2" })
+    expect(statuses.at(-1)).toMatchObject({ version: "5", savedVersion: "5", dirty: false })
+    expect(text()).not.toBe("Saved")
+    expect(text()).not.toContain("Saving")
+  })
+
+  it("does not send the old file over a newer version that was opened meanwhile", async () => {
+    const { statuses, refuse } = await takenOver("7", "5")
+    await refuse(new NativeSaveError("absent"))
+    expect(m.client.save).toHaveBeenCalledOnce()
+    expect(statuses.at(-1)).toMatchObject({ version: "5", dirty: false })
+  })
+
+  it("does not send again by itself under a lease that was lost and taken again, and keeps the file", async () => {
+    const { refuse } = await takenOver("7", "1")
+    await refuse(new NativeSaveError("absent"))
+    await waitFor(() => expect(text()).toBe("Not saved. Try saving again."))
+    expect(m.client.save).toHaveBeenCalledOnce()
+    expect(screen.getByRole("button", { name: "Download my version" })).toBeInTheDocument()
+  })
+
+  // The edit access ended while the save was unknown, and the person took it again under a new generation.
+  const lostThenTaken = async () => {
+    const view = await mounted()
+    m.client.save.mockRejectedValueOnce(LOST)
+    press(view.send, 1)
+    await waitFor(() => expect(text()).toContain("couldn't confirm the save"))
+    m.client.lease.mockResolvedValue(lease(false))
+    await act(async () => { events!("lease") })
+    m.client.leaseAction.mockResolvedValue({ ...lease(true), generation: "7" })
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Edit" })) })
+    await waitFor(() => expect(view.statuses.at(-1)).toMatchObject({ holderIsMe: true, dirty: true, version: "1" }))
+    return view
+  }
+
+  it("saves again after the edit access was taken again, although the server can't tell about the old save", async () => {
+    // The server rules nothing out for an access that ended: it answers so every time.
+    const { statuses, send } = await lostThenTaken()
+    for (const [byte, base] of [[2, "1"], [3, "2"], [4, "3"]] as const) {
+      const version = String(Number(base) + 1)
+      m.client.save.mockResolvedValueOnce({ version })
+      press(send, byte)
+      await waitFor(() => expect(statuses.at(-1)).toMatchObject({ dirty: false, version }))
+      expect(m.client.save.mock.calls.at(-1)![0]).toMatchObject({ baseVersion: base, generation: "7", bytes: new Uint8Array([byte]) })
+    }
+    expect(m.client.save).toHaveBeenCalledTimes(4)
+  })
+
+  it("keeps the changes and their file when the old save was stored after all and the server refuses the new one", async () => {
+    const { statuses, send } = await lostThenTaken()
+    m.client.save.mockRejectedValue(new NativeSaveError("conflict"))
+    press(send, 2)
+    await waitFor(() => expect(text()).toContain("Not saved: the document changed since you opened it."))
+    expect(sent(1)).toMatchObject({ baseVersion: "1", generation: "7" })
+    // Refused is refused: nothing goes out again by itself, and nothing counts as saved.
+    expect(m.client.save).toHaveBeenCalledTimes(2)
+    expect(statuses.at(-1)).toMatchObject({ dirty: true, version: "1" })
+    expect(posted("saved")).toEqual([])
+    expect(posted("open")).toHaveLength(1)
+    expect(screen.getByRole("button", { name: "Download my version" })).toBeInTheDocument()
+  })
+
+  it("still sends nothing over an unknown save of the same edit access", async () => {
+    const { send } = await mounted()
+    m.client.save.mockRejectedValueOnce(LOST)
+    press(send, 1)
+    await waitFor(() => expect(text()).toContain("couldn't confirm the save"))
+    press(send, 2)
+    await waitFor(() => expect(m.client.reconcile).toHaveBeenCalledTimes(2))
+    await waitFor(() => expect(text()).toContain("couldn't confirm the save"))
+    expect(m.client.save).toHaveBeenCalledOnce()
+  })
+
+  it("still sends nothing while the server does not answer about the old save, also under a new edit access", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    try {
+      const { send } = await lostThenTaken()
+      m.client.reconcile.mockReset().mockRejectedValue(Error("offline"))
+      press(send, 2)
+      await act(async () => { await vi.advanceTimersByTimeAsync(20_000) })
+      expect(m.client.reconcile).toHaveBeenCalledTimes(4)
+      expect(text()).toContain("couldn't confirm the save")
+      expect(m.client.save).toHaveBeenCalledOnce()
+    } finally { vi.useRealTimers() }
+  })
+
+  it("asks nothing after a clear refusal", async () => {
+    const { send } = await mounted()
+    m.client.save.mockRejectedValueOnce(new NativeSaveError("quota"))
+    press(send, 1)
+    await waitFor(() => expect(text()).toBe("Not saved: the document's version history is full."))
+    expect(m.client.reconcile).not.toHaveBeenCalled()
+  })
+
+  it("sends nothing again once the edit access is gone", async () => {
+    const { send } = await mounted()
+    m.client.save.mockRejectedValueOnce(LOST)
+    let refuse!: (cause: unknown) => void
+    m.client.reconcile.mockImplementationOnce(() => new Promise((_, reject) => { refuse = reject }))
+    press(send, 1)
+    await waitFor(() => expect(m.client.reconcile).toHaveBeenCalledOnce())
+    m.client.lease.mockResolvedValue(lease(false))
+    await act(async () => { events!("lease") })
+    await act(async () => refuse(new NativeSaveError("absent")))
+    await waitFor(() => expect(text()).toBe("Not saved: your edit access ended. Take over editing, then save again."))
+    expect(m.client.save).toHaveBeenCalledOnce()
   })
 })

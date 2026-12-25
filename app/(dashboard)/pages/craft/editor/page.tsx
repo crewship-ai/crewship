@@ -89,7 +89,7 @@ function NativeWordEntry(){
  if(availability?.scope!==scope||availability.state==='loading')return <p className="p-6">Connecting…</p>
  if(availability.state==='error')return <p role="alert" className="p-6">Editor availability was not confirmed.</p>
  if(availability.wait)return <CraftEditorWait key={scope!} state={availability.wait} application={availability.application} answered={answered} onAsk={()=>setAttempt(n=>n+1)}/>
- if(isCraftFileApp(availability.application)&&!availability.off&&(availability.state==='enabled'||availability.state==='preview'))return <DocumentLeaveGuard key={scope!}>{guard=><FileCraftEditorHost workspaceId={workspaceId!} pageId={pageId} applicationId={availability.application!} {...guard}/>}</DocumentLeaveGuard>
+ if(isCraftFileApp(availability.application)&&!availability.off&&(availability.state==='enabled'||availability.state==='preview'))return <DocumentLeaveGuard key={scope!}>{guard=><FileCraftEditorHost workspaceId={workspaceId!} pageId={pageId} humanId={humanId!} applicationId={availability.application!} {...guard}/>}</DocumentLeaveGuard>
  if(availability.state==='preview')return <NativeCraftPreview key={scope!} humanId={humanId!} workspaceId={workspaceId!} pageId={pageId}/>
  if(availability.off)return <><p role="status" className="p-6">{appOffText(availability.off)}</p>{availability.preview&&<NativeCraftPreview key={scope!} humanId={humanId!} workspaceId={workspaceId!} pageId={pageId}/>}</>
  if(availability.state!=='enabled')return <p className="p-6">The native editor is not turned on.</p>

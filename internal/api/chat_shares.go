@@ -13,6 +13,7 @@ import (
 
 	"github.com/crewship-ai/crewship/internal/chatshare"
 	"github.com/crewship-ai/crewship/internal/conversation"
+	"github.com/crewship-ai/crewship/internal/textblock"
 )
 
 const (
@@ -223,13 +224,7 @@ func (h *ChatSharesHandler) Messages(w http.ResponseWriter, r *http.Request) {
 		// is used solely by legacy turns with no parts.
 		content := msg.Content
 		if len(msg.Parts) > 0 {
-			var b strings.Builder
-			for _, part := range msg.Parts {
-				if part.Type == "text" {
-					b.WriteString(part.Content)
-				}
-			}
-			content = b.String()
+			content = sharedText(msg.Parts)
 		}
 		if content == "" {
 			continue
@@ -247,4 +242,19 @@ func (h *ChatSharesHandler) Messages(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, chatShareMessagesResponse{Messages: result})
+}
+
+// sharedText is the text of a structured turn. What the agent wrote before and
+// after a tool step stays apart, as in the chat itself.
+func sharedText(parts []conversation.Part) string {
+	var b strings.Builder
+	var blocks textblock.Joiner
+	for _, part := range parts {
+		if part.Type != "text" {
+			blocks.EndBlock()
+			continue
+		}
+		b.WriteString(blocks.Next(part.Content) + part.Content)
+	}
+	return b.String()
 }
