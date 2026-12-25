@@ -178,8 +178,8 @@ self-contained deployment:
 ```yaml
 documents:
   enabled: true
-  authority_socket: /run/crewship/documents-authority.sock
-  service_socket: /run/crewship/documents-service.sock
+  authority_socket: /run/crewship/authority/authority.sock
+  service_socket: /run/crewship/docs/service.sock
   service_token_file: /etc/crewship/documents-service.token
   max_documents_per_workspace: 128
   max_operations_per_window: 10000
@@ -394,6 +394,70 @@ not start on Windows.
 
 A limit set to `0` uses the default. With `documents.enabled`, a negative or
 non-numeric limit stops the server from starting.
+
+#### Running the optional Docs service
+
+Docs is off by default. Setting `CREWSHIP_DOCUMENTS_ENABLED=true` configures
+the Go server to talk to a separate Node.js service. Crewship packages and
+archives do not install or supervise that service. These steps apply to the
+Docs API used by `crewship doc`. Native Craft profiles and Mooring have their
+own settings.
+
+1. Prepare `tools/docs-service` from the same source revision as the server.
+   Use Node.js 24 and run `pnpm --dir tools/docs-service install --frozen-lockfile`
+   from the repository root.
+2. Run both processes under the same Unix UID. Create a private directory
+   (mode `0700`) for each socket before startup, including after a reboot.
+   Store 32 random bytes encoded as 64 hex characters in the shared token
+   file described above. Keep the token out of command arguments and logs.
+3. Set the three paths above on the Go server and enable Docs. Start Crewship
+   first and wait for its authority socket. Configure the Node process with
+   the corresponding paths below. With containers, map the same directories
+   and token file into both processes. Only Go needs the database.
+4. Start `node tools/docs-service/service.mjs` under a supervisor. The optional
+   `tools/docs-service/compose.yaml` profile `docs` runs only this service.
+
+For each Node variable, join the prefix `CREWSHIP` and the suffix in the table
+with an underscore. The Node service reads these separately from the Go settings.
+
+| Go setting under `documents` | Node variable suffix |
+|---|---|
+| `authority_socket` | `DOCS_AUTHORITY_SOCKET` |
+| `service_socket` | `DOCS_SOCKET` |
+| `service_token_file` | `DOCS_SERVICE_TOKEN_FILE` |
+
+Check `crewship doc status` for `enabled: true`. This reports server
+configuration. To check readiness, run `node tools/docs-service/healthcheck.mjs`
+with the Node service environment and UID. Exit code zero means the service
+answered the authenticated readiness probe and checked the Go authority.
+
+If the service goes down, a write can return HTTP 503 without confirmation.
+After recovery, check readiness and read the document again. For a lost
+`crewship doc patch` confirmation, retry the identical request with the same
+operation ID.
+
+After a Node crash, the service can reclaim an abandoned `service.sock` on
+Linux. On macOS it refuses to start if the socket still exists. After a Go
+crash, a leftover `authority.sock` blocks Crewship startup even on Linux.
+Before removing either socket, always verify that its process has exited
+and no other process is using the socket.
+
+Before an upgrade, [back up the workspace](/guides/backup#artifacts-in-a-backup)
+with the `pages` category. It includes document updates, checkpoints, receipts,
+comments and proposals. After restoring, configure the sockets and token again
+and check a known document with `crewship doc read`. Deploy the compatible
+Docs service before the new browser editor. On rollback, keep a reader that
+understands the Yjs position history in newer snapshots. Older validators
+can reject them. The service protocol and schema must still match the Go
+authority.
+
+To turn Docs off, stop the Node supervisor from restarting the service and
+send the service `SIGTERM` while Go is still running. Allow it to finish queued
+writes and release leases. Restart Crewship with `documents.enabled` set to
+`false` and remove any enabling environment override. Docs requests such as
+`crewship doc read` then return HTTP 503. Stored documents remain in the database.
+
+#### Workbook settings
 
 The workbook engine and editor use `CREWSHIP_GRIDCRAFT_SERVICE_SOCKET`,
 `CREWSHIP_GRIDCRAFT_SERVICE_TOKEN_FILE`, `CREWSHIP_GRIDCRAFT_EDITOR_BUNDLE_DIR`,
