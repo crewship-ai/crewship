@@ -65,6 +65,14 @@ copy just the main file while there are uncheckpointed WAL changes.
 The report gives counts and suggested actions. It omits record identifiers,
 email addresses, credentials and raw database errors. Review the existing
 document limits, Craft assignments and disabled flags with an administrator.
+On intermediate builds the check still reports unresolved email collisions
+and unconfirmed automations. It separates newly seeded tool flags from
+disabled settings that would switch on. The journal counts show rows and
+table bytes excluding secondary indexes. A missing removal record cannot
+prove that an agent never had Craft. Review new assignments using
+`crewship skill assign` or `crewship skill unassign`. A changed agent setup
+can require confirmation of an automation.
+
 The storage comparison covers one snapshot. Rehearse on a copy to measure
 extra WAL and index space. An estimate alone cannot establish a conflict.
 

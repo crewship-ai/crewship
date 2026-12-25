@@ -98,7 +98,16 @@ func CheckUpgrade(ctx context.Context, db *sql.DB, path string) UpgradeCheck {
 	checkUpgradeConflicts(ctx, tx, applied, &r)
 	for _, q := range upgradeWarnings {
 		if applied[q.version] {
-			continue
+			if condition := unconfirmedAutomation(q.code); condition != "" {
+				q.query += condition
+				q.code = "unconfirmed_" + q.code
+			} else if q.code != "email_collisions" {
+				continue
+			}
+		}
+		// Before the ownership migration bundled skills have no workspace column.
+		if q.code == "craft_candidates" && applied[20261217183356] {
+			q.query = strings.ReplaceAll(q.query, "FROM skills WHERE vendor='crewship'", "FROM skills WHERE workspace_id IS NULL AND vendor='crewship'")
 		}
 		var n int64
 		if err := tx.QueryRowContext(ctx, q.query).Scan(&n); err != nil {
@@ -107,6 +116,18 @@ func CheckUpgrade(ctx context.Context, db *sql.DB, path string) UpgradeCheck {
 		}
 		if n > 0 {
 			r.add(q.code, "warning", n, q.action)
+		}
+	}
+	// dbstat reports pages belonging to the journal table, excluding indexes.
+	for _, q := range []struct{ code, query, action string }{
+		{"journal_rows", "SELECT count(*) FROM journal_entries", "Journal entries in this snapshot."},
+		{"journal_bytes", "SELECT coalesce(sum(pgsize),0) FROM dbstat WHERE name='journal_entries'", "Journal table bytes excluding secondary indexes. Rehearse index creation on a copy."},
+	} {
+		var n int64
+		if err := tx.QueryRowContext(ctx, q.query).Scan(&n); err != nil {
+			r.incomplete(q.code)
+		} else {
+			r.add(q.code, "info", n, q.action)
 		}
 	}
 	var pages, size uint64

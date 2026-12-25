@@ -108,7 +108,62 @@ func TestUpgradeCheckOnlyPendingChanges(t *testing.T) {
 		t.Fatal(err)
 	}
 	r = CheckUpgrade(ctx, db.DB, path)
-	if r.Blocked || !r.Complete || len(r.Findings) != 0 {
+	if r.Blocked || !r.Complete || len(r.Findings) != 2 || r.Findings[0].Code != "journal_rows" || r.Findings[1].Code != "journal_bytes" {
 		t.Fatalf("checked changes already applied: %+v", r)
+	}
+}
+
+func TestUpgradeCheckIntermediateNightly(t *testing.T) {
+	db, path := upgradeFixture(t)
+	ctx := t.Context()
+	mustExec(t, db.DB, `INSERT INTO workspaces(id,name,slug) VALUES('w','w','w');
+ INSERT INTO users(id,email) VALUES('u','case@example.test'),('u2','Case@example.test');
+ INSERT INTO agents(id,workspace_id,name,slug,schedule_enabled,webhook_secret) VALUES('a','w','one','one',1,'opaque');
+ INSERT INTO agents(id,workspace_id,name,slug) VALUES('off','w','off','off'),('removed','w','removed','removed');
+ INSERT INTO skills(id,name,slug,display_name,source,vendor) VALUES('sk','crewship-craft','crewship-craft','Craft','BUNDLED','crewship');
+ INSERT INTO agent_skills(id,agent_id,skill_id,enabled) VALUES('off','off','sk',0);
+ INSERT INTO journal_entries(id,workspace_id,agent_id,entry_type,actor_type,summary,payload) VALUES('removed','w','removed','skill.unassigned','user','s','{"skill_id":"sk"}');
+ INSERT INTO pipelines(id,workspace_id,slug,name,definition_json,definition_hash) VALUES('p','w','p','p','{}','h');
+ INSERT INTO pipeline_schedules(id,workspace_id,name,target_pipeline_id,cron_expr) VALUES('ps','w','s','p','0 9 * * *');
+ INSERT INTO journal_entries(id,workspace_id,agent_id,entry_type,actor_type,summary,payload) VALUES('j','w','a','skill.unassigned','user','s','not json');
+ INSERT INTO feature_flags(id,key,description,enabled,percentage) VALUES('ff_craft_agent_tools_wordcraft','craft_agent_tools_wordcraft','test',0,100)`)
+	read := func() map[string]int64 {
+		t.Helper()
+		report := CheckUpgrade(ctx, db.DB, path)
+		if !report.Complete || report.Blocked {
+			t.Fatalf("%+v", report)
+		}
+		counts := map[string]int64{}
+		for _, f := range report.Findings {
+			counts[f.Code] = f.Count
+			if f.Code == "craft_candidates" && (!strings.Contains(f.Action, "unassign") || !strings.Contains(f.Action, "confirm") || !strings.Contains(f.Action, "unknown")) {
+				t.Errorf("missing Craft guidance: %s", f.Action)
+			}
+		}
+		return counts
+	}
+	before := read()
+	for code, want := range map[string]int64{"new_craft_tools": 4, "new_grid_structural": 1, "new_deck_tools": 1, "craft_tools": 1, "craft_candidates": 1, "journal_rows": 2} {
+		if before[code] != want {
+			t.Errorf("%s=%d, want %d", code, before[code], want)
+		}
+	}
+	if before["journal_bytes"] <= 0 {
+		t.Error("missing journal size")
+	}
+	if err := MigrateBefore(ctx, db.DB, slog.New(slog.DiscardHandler), "craft_skill_for_existing_agents"); err != nil {
+		t.Fatal(err)
+	}
+	after := read()
+	for _, code := range []string{"email_collisions", "unconfirmed_agent_schedules", "unconfirmed_routine_schedules", "unconfirmed_agent_webhooks"} {
+		if after[code] != 1 {
+			t.Errorf("missing current %s", code)
+		}
+	}
+	mustExec(t, db.DB, `UPDATE agents SET webhook_secret_set_by_user_id='u',schedule_set_by_user_id='u'; UPDATE pipeline_schedules SET creator_setup_sha256='saved'; DELETE FROM users WHERE id='u2'`)
+	for code := range read() {
+		if strings.HasPrefix(code, "unconfirmed_") || code == "email_collisions" || strings.HasPrefix(code, "new_") {
+			t.Errorf("stale %s", code)
+		}
 	}
 }

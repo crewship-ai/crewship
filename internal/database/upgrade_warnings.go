@@ -1,5 +1,20 @@
 package database
 
+const craftAssignmentAction = "Past removal is unknown when records are missing. Use crewship skill assign or unassign with crewship-craft and the agent slug. Changed agent setups may require fresh automation confirmation."
+
+// After the author migration only an outstanding confirmation is actionable.
+func unconfirmedAutomation(code string) string {
+	switch code {
+	case "agent_schedules":
+		return " AND schedule_set_by_user_id IS NULL"
+	case "routine_schedules":
+		return " AND creator_setup_sha256 IS NULL"
+	case "agent_webhooks":
+		return " AND webhook_secret_set_by_user_id IS NULL"
+	}
+	return ""
+}
+
 const unsavedDocumentLimitAction = "Without a saved policy the default rises from 3 to 25 documents per chat run. Review access and lower it with crewship workspace artifact-policy set --chat-run-create-limit 3 and the reviewed version, switch and crews."
 
 // Only return counts. In particular, do not extract webhook secrets,
@@ -31,7 +46,7 @@ var upgradeWarnings = []struct {
  AND CASE WHEN json_valid(j.payload) THEN json_extract(j.payload,'$.skill_id') IN
  (SELECT id FROM skills WHERE vendor='crewship' AND slug='crewship-craft' AND source='BUNDLED')
  OR json_extract(j.payload,'$.skill_id') NOT IN (SELECT id FROM skills) ELSE 0 END)`,
-		"Review potential Craft assignments against removal records, including expired history."},
+		"Agents that would newly receive the bundled Craft skill. " + craftAssignmentAction},
 	{20261224110000, "agent_schedules", `SELECT count(*) FROM agents WHERE deleted_at IS NULL AND schedule_enabled=1`,
 		"Have an authorized member save each agent schedule again and verify artifact access."},
 	{20261224110000, "routine_schedules", `SELECT count(*) FROM pipeline_schedules WHERE deleted_at IS NULL AND enabled=1`,
@@ -45,6 +60,14 @@ var upgradeWarnings = []struct {
 		"Review links to missing or deleted credentials before cleanup."},
 	{20261217182900, "email_collisions", `SELECT count(*) FROM (SELECT 1 FROM users GROUP BY lower(email) HAVING count(*)>1)`,
 		"Resolve case-colliding account groups and verify sign-in using the exact stored spelling."},
+	{20261218140802, "new_craft_tools", `WITH seeds(key) AS (VALUES ('craft_agent_tools_wordcraft'),('craft_agent_tools_gridcraft'),
+ ('craft_agent_tools_cadcraft'),('craft_agent_tools_figcraft'),('craft_agent_tools_pdfcraft'))
+ SELECT count(*) FROM seeds s WHERE NOT EXISTS(SELECT 1 FROM feature_flags f WHERE f.key=s.key OR f.id='ff_'||s.key)`,
+		"Review new Craft tool defaults. These flags have no previous setting."},
+	{20261218140808, "new_grid_structural", `SELECT NOT EXISTS(SELECT 1 FROM feature_flags WHERE key='craft_agent_tools_gridcraft_structural' OR id='ff_craft_agent_tools_gridcraft_structural')`,
+		"Review the new GridCraft structural tools default."},
+	{20261224070000, "new_deck_tools", `SELECT NOT EXISTS(SELECT 1 FROM feature_flags WHERE key='craft_agent_tools_deckcraft' OR id='ff_craft_agent_tools_deckcraft')`,
+		"Review the new DeckCraft tools default. This flag has no previous setting."},
 	{craftToolsVersion, "craft_tools", `SELECT count(*) FROM feature_flags WHERE id='ff_'||key AND key IN
  ('craft_agent_tools_wordcraft','craft_agent_tools_gridcraft','craft_agent_tools_cadcraft','craft_agent_tools_figcraft',
  'craft_agent_tools_pdfcraft','craft_agent_tools_gridcraft_structural') AND enabled=0 AND percentage=100 AND created_at=updated_at`,
