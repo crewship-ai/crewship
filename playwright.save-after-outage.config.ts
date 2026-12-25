@@ -12,7 +12,7 @@ export default defineConfig({
   reporter: "list",
   workers: 1,
   retries: 0,
-  globalTimeout: 300_000,
+  globalTimeout: 900_000,
   timeout: 42_000,
   expect: { timeout: 8000 },
   use: { actionTimeout: 8000, trace: "off", video: "off", serviceWorkers: "block" },

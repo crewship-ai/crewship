@@ -37,7 +37,7 @@ const test = base.extend<{ doc: NativePage; application: NativeApplication }, { 
     }
   }, { scope: "worker" }],
 
-  doc: async ({ profile, application }, provide, info) => {
+  doc: [async ({ profile, application }, provide, info) => {
     await mkdir(info.outputDir, { recursive: true })
     console.log("Evidence", info.outputDir)
     const { id, file } = await createTrackedPage(profile.request, "outage")
@@ -53,7 +53,7 @@ const test = base.extend<{ doc: NativePage; application: NativeApplication }, { 
         await cleanupTrackedPage(profile.request, file)
       }
     }
-  },
+  }, { timeout: 210_000 }],
 })
 
 for (const { application, label } of APPLICATIONS) {
@@ -61,6 +61,7 @@ for (const { application, label } of APPLICATIONS) {
     test.use({ application })
     for (const mode of modes) {
       test(mode, async ({ profile, doc }, info) => {
+        test.setTimeout(105_000)
         const close = mode.startsWith("close")
         const offline = mode.endsWith("offline")
         const started = performance.now()
@@ -79,11 +80,16 @@ for (const { application, label } of APPLICATIONS) {
         }
         const documentPath = "/api/v1/pages/@" + doc.pageId + "/craft/document"
         const savePath = documentPath + "/save"
-        page.on("response", response => {
+        let preparing = false
+        page.on("response", async response => {
           if (response.request().method() !== "POST") return
           const path = decodeURIComponent(new URL(response.url()).pathname)
           if (path === savePath || path === documentPath + "/reconcile") {
             record(path === savePath ? "save" : "reconcile", response.status())
+            if (response.status() === 503 && path === savePath) {
+              const body = await response.json().catch(() => null)
+              if (body?.code === "craft_engine_preparing") preparing = true
+            }
           }
         })
         let failing = false
@@ -94,7 +100,11 @@ for (const { application, label } of APPLICATIONS) {
           await page.goto(doc.editorPath)
           const frame = await acquire(page, application)
           await typeMarker(page, frame, application, markers[0], "A1")
-          await expect.poll(async () => (await read()).values).toEqual(markers.slice(0, 1))
+          // A workbook can initialize without running its validator. Its first write is the readiness check.
+          await expect.poll(async () => {
+            if (preparing) throw new Error(application + " engine is still preparing before the outage test")
+            return (await read()).values
+          }, { timeout: 60_000 }).toEqual(markers.slice(0, 1))
           await expect(savedStatus()).toBeVisible()
           const baseline = await read()
           record("baseline", baseline)

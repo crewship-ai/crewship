@@ -1,27 +1,37 @@
 import { expect, type APIRequestContext, type Page } from "@playwright/test"
 import { strFromU8, unzipSync } from "fflate"
 import { emptyGridCraftWorkbook } from "../../lib/mooring/gridcraft-empty-workbook"
-import type { NativeApplication, NativePage } from "../acceptance/prd/craft-lease/native"
+import { emptyDocument, type NativeApplication, type NativePage } from "../acceptance/prd/craft-lease/native"
 import { sheetCell, wordText } from "../acceptance/prd/craft-proposal/native"
 
 export async function initializeNative(api: APIRequestContext, doc: NativePage) {
   const query = new URLSearchParams({ workspace_id: doc.workspaceId })
+  let bytes = emptyDocument(doc.application)
   if (doc.application === "gridcraft") {
     const status = await api.get("/api/v1/documents/status?" + query)
     expect(status.status()).toBe(200)
-    if ((await status.json()).gridcraft_workbook) {
-      const url = "/api/v1/pages/" + encodeURIComponent("@" + doc.pageId) + "/craft/initialize?" + query
-      const init = await api.post(url, {
-        data: { application_id: doc.application, bytes: Buffer.from(emptyGridCraftWorkbook()).toString("base64") },
-      })
-      expect(init.status()).toBe(201)
-      const { session_token: token, session_id: sessionId, generation } = await init.json()
-      const release = await doc.leaseOp(api, { token, sessionId }, "release", { generation })
-      expect(release.status()).toBe(200)
-      return
-    }
+    if ((await status.json()).gridcraft_workbook) bytes = Buffer.from(emptyGridCraftWorkbook())
   }
-  expect(await doc.initialize(api), "Native editor available").toBe(true)
+  const url = "/api/v1/pages/" + encodeURIComponent("@" + doc.pageId) + "/craft/initialize?" + query
+  // Only retry the explicit cold-engine refusal. A timeout may already have created a document.
+  const deadline = Date.now() + 180_000
+  for (;;) {
+    const init = await api.post(url, {
+      timeout: Math.max(1, deadline - Date.now()),
+      data: { application_id: doc.application, bytes: bytes.toString("base64") },
+    })
+    if (init.status() === 503 && (await init.json()).code === "craft_engine_preparing") {
+      if (Date.now() + 2000 >= deadline) throw new Error(doc.application + " engine is still preparing before the outage test")
+      await new Promise(resolve => setTimeout(resolve, 2000))
+      continue
+    }
+    expect(init.status()).toBe(201)
+    const { session_token: token, session_id: sessionId, generation, version, application_id: app } = await init.json()
+    expect([app, version]).toEqual([doc.application, "1"])
+    const release = await doc.leaseOp(api, { token, sessionId }, "release", { generation })
+    expect(release.status()).toBe(200)
+    return
+  }
 }
 
 // These tests write consecutive paragraphs or cells A1, A2, ... in a blank document.
