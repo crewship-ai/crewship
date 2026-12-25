@@ -49,8 +49,8 @@ type craftNativeHTTP struct {
 	// released runs after a person gave the edit lease back and must not wait;
 	// nil without documents.
 	released func(scope mooring.EditLeaseScope, app string)
-	agents *craftNativeAgentManager
-	apps   *craftAppsGate
+	agents   *craftNativeAgentManager
+	apps     *craftAppsGate
 	// editorState says why a document's editor cannot open; nil in tests
 	// without a router (craft_native_editor_state.go).
 	editorState    func(ctx context.Context, apps *craftAppsGate, app string, pin craftNativeDocumentPin) string

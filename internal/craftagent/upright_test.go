@@ -10,8 +10,9 @@ import (
 	"image/jpeg"
 	"image/png"
 	"os"
+	"os/exec"
 	"path/filepath"
-	"runtime"
+	"strings"
 	"testing"
 )
 
@@ -275,7 +276,11 @@ func TestOnlyRenderingJPEGSegmentsSurvive(t *testing.T) {
 }
 
 func TestAdobeCMYKColorsSurvive(t *testing.T) {
-	file, err := os.ReadFile(filepath.Join(runtime.GOROOT(), "src", "image", "testdata", "video-001.cmyk.jpeg"))
+	root, err := exec.CommandContext(t.Context(), "go", "env", "GOROOT").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	file, err := os.ReadFile(filepath.Join(strings.TrimSpace(string(root)), "src", "image", "testdata", "video-001.cmyk.jpeg"))
 	if err != nil {
 		t.Fatal(err)
 	}
