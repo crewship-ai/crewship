@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/crewship-ai/crewship/internal/cli"
 	"github.com/spf13/cobra"
@@ -38,6 +39,9 @@ var workspaceMemberInviteCmd = &cobra.Command{
 		client := newAPIClient()
 		wsID := client.GetWorkspaceID()
 		body := map[string]any{"email": args[0], "role": role}
+		if name, _ := cmd.Flags().GetString("full-name"); strings.TrimSpace(name) != "" {
+			body["full_name"] = strings.TrimSpace(name)
+		}
 		if err := addGuestPolicy(cmd, body); err != nil {
 			return err
 		}
@@ -57,6 +61,7 @@ var workspaceMemberInviteCmd = &cobra.Command{
 		}
 
 		var out struct {
+			UserID      string `json:"user_id" yaml:"user_id"`
 			Email       string `json:"email" yaml:"email"`
 			Role        string `json:"role" yaml:"role"`
 			CreatedUser bool   `json:"created_user" yaml:"created_user"`
@@ -109,6 +114,7 @@ var workspaceMemberInviteCmd = &cobra.Command{
 
 func init() {
 	addGuestPolicyFlags(workspaceMemberInviteCmd)
+	workspaceMemberInviteCmd.Flags().String("full-name", "", "Display name for a new account (existing names stay unchanged)")
 	workspaceMemberInviteCmd.Flags().String("role", "MEMBER", "Role to grant: ADMIN, MANAGER, MEMBER, VIEWER")
 	workspaceMemberInviteCmd.Flags().Bool("create-only", false, "Reject existing accounts without changing their membership or setup tokens")
 	workspaceMemberCmd.AddCommand(workspaceMemberInviteCmd)

@@ -110,7 +110,7 @@ func TestWorkspaceProvision_MachineFormats(t *testing.T) {
 				setStubCLI(t, stub.URL())
 				flagFormat = format
 				want := map[string]any{
-					"email": "alice@example.com", "role": "MEMBER",
+					"user_id": "user-1", "email": "alice@example.com", "role": "MEMBER",
 					"created_user": scenario == "new member",
 					"setup_url":    "https://crewship.example.com/reset-password?token=test-only",
 					"expires_at":   "2026-09-08T00:00:00Z",
@@ -209,5 +209,47 @@ func TestMemberProvisionCreateOnlyRefusesOldServer(t *testing.T) {
 		if call.Method == "POST" {
 			t.Fatal("provisioning attempted against unsupported server")
 		}
+	}
+}
+
+func TestMemberInviteFullName(t *testing.T) {
+	guardCLIState(t)
+	if workspaceMemberInviteCmd.Flags().Lookup("full-name") == nil {
+		t.Fatal("missing --full-name")
+	}
+	for _, name := range []string{"  Zoë Nováková  ", "   ", ""} {
+		t.Run(name, func(t *testing.T) {
+			stub := clitest.NewStubServer()
+			defer stub.Close()
+			setStubCLI(t, stub.URL())
+			flagFormat = "json"
+			path := "/api/v1/workspaces/" + covWS + "/members/provision"
+			stub.OnPost(path, clitest.JSONResponse(201, map[string]any{"email": "member@example.test", "user_id": "member-7", "role": "MEMBER"}))
+			flags := map[string]string{"role": "MEMBER"}
+			if name != "" {
+				flags["full-name"] = name
+			}
+			out := captureStdoutCovCli2(t, func() {
+				if err := workspaceMemberInviteCmd.RunE(newFlagCmd(flags, nil), []string{"member@example.test"}); err != nil {
+					t.Fatal(err)
+				}
+			})
+			var result map[string]any
+			if err := json.Unmarshal([]byte(out), &result); err != nil || result["user_id"] != "member-7" {
+				t.Fatal("missing user_id in JSON")
+			}
+			calls := stub.Calls()
+			if len(calls) != 1 || calls[0].Path != path {
+				t.Fatal("expected one provision request")
+			}
+			var body map[string]any
+			if err := json.Unmarshal(calls[0].Body, &body); err != nil {
+				t.Fatal(err)
+			}
+			got, present := body["full_name"]
+			if want := strings.TrimSpace(name); present != (want != "") || present && got != want {
+				t.Fatalf("full_name = %v, present = %t", got, present)
+			}
+		})
 	}
 }
