@@ -8,8 +8,16 @@ import (
 // Only expose the levels that work on this item. Membership access policy
 // remains private. A nil page denotes a folder.
 func (h *PageHandler) recipientLevels(ctx context.Context, q pageAuthQueryer, workspace string, page *pageRecord, only string) (map[string][]string, error) {
-	shared := page != nil && !page.PrivateAudience && page.OwnerUserID != "" && page.OwnerCrewID == "" &&
-		page.ArtifactContentType == "artifact_project" && page.ArtifactSharedVersion > 0 && h.artifactProjectEnabled(ctx)
+	// loadPage omits the catalog's version fields. Read the actual pin
+	// with the same reader as the grant so a stale catalog cannot authorize it.
+	var shared bool
+	if page != nil && !page.PrivateAudience && page.OwnerUserID != "" && page.OwnerCrewID == "" {
+		if err := q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM artifact_version_heads
+ WHERE workspace_id=? AND page_id=? AND content_type='artifact_project' AND shared_version>0)`, workspace, page.ID).Scan(&shared); err != nil {
+			return nil, err
+		}
+		shared = shared && h.artifactProjectEnabled(ctx)
+	}
 	rows, err := q.QueryContext(ctx, `SELECT wm.user_id, EXISTS(
    SELECT 1 FROM workspace_members other WHERE other.user_id=wm.user_id AND other.access_mode='restricted')
    FROM workspace_members wm JOIN users u ON u.id=wm.user_id
