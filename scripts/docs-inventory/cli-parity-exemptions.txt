@@ -42,6 +42,8 @@ PUT /api/v1/crews/{crewId}                         alias of PATCH on the same ha
 
 POST /api/v1/pages/{slug}/craft/import/{id}/initialize  browser publishes the converted document held by the server; craft import retrieves it and uses the ordinary initialize command path
 GET /api/v1/pages/{slug}/craft/document/operations  editor replays the saved operations over its local draft
+GET /api/v1/pages/{slug}/craft/document/action       the mounted Sheet editor checks its session's available actions and recovers receipts after disconnects
+POST /api/v1/pages/{slug}/craft/document/action      the mounted Sheet editor saves pending cells and freezes input before changing rows or columns under its live admission
 GET /api/v1/pages/{slug}/craft/document/undo         the agent change card reads the saved undo result
 POST /api/v1/pages/{slug}/craft/document/undo        the edit-lease holder reverses an operation from the agent change card
 GET /api/v1/pages/{slug}/craft/document/export.xlsx editor download; the CLI reads workbook bytes through craft version

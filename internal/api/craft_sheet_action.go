@@ -62,6 +62,17 @@ func (a sheetActionRequest) plan() (sheetedit.Request, error) {
 	return sheetedit.Parse(raw, CraftAgentFormulaRefusal)
 }
 
+type sheetActionOffer struct {
+	Version string                       `json:"version"`
+	Sheets  []string                     `json:"sheets"`
+	Actions map[string]sheetActionOption `json:"actions"`
+}
+
+type sheetActionOption struct {
+	Available bool   `json:"available"`
+	Reason    string `json:"reason"`
+}
+
 type sheetActionReceipt struct {
 	Version   string `json:"version"`
 	Base      string `json:"baseVersion"`
@@ -215,7 +226,7 @@ func (d *craftNativeDocumentsHTTP) sheetAction(w http.ResponseWriter, r *http.Re
 		}
 	}
 	if !post {
-		var sheets []string
+		sheets := []string{}
 		if reason == "" {
 			book, err := sheetproof.Read(ctx, f.Content)
 			if err == nil && book.Fixed == "" {
@@ -229,11 +240,11 @@ func (d *craftNativeDocumentsHTTP) sheetAction(w http.ResponseWriter, r *http.Re
 				reason = "No visible, unprotected sheet supports row or column changes."
 			}
 		}
-		actions := map[string]any{}
+		actions := map[string]sheetActionOption{}
 		for _, name := range sheetLineActions {
-			actions[name] = map[string]any{"available": reason == "", "reason": reason}
+			actions[name] = sheetActionOption{Available: reason == "", Reason: reason}
 		}
-		writeJSON(w, 200, map[string]any{"version": strconv.FormatInt(state.LatestVersion, 10), "actions": actions, "sheets": sheets})
+		writeJSON(w, 200, sheetActionOffer{Version: strconv.FormatInt(state.LatestVersion, 10), Actions: actions, Sheets: sheets})
 		return
 	}
 	if reason != "" {

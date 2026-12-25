@@ -253,8 +253,33 @@ func craftNativeDocumentSchemaCatalog() (map[string]DomainSchema, map[string]any
 	add("POST", "/undo", "NativeCraftUndoRequest", "NativeCraftUndoReceipt")
 	undo := routes["POST /api/v1/pages/{slug}/craft/document/undo"]
 	undo.SuccessStatuses = []string{"200", "201"}
-	undo.Parameters = append(undo.Parameters, map[string]any{"name": "X-Craft-Generation", "in": "header", "required": true, "schema": map[string]any{"type": "string", "pattern": "^[1-9][0-9]{0,18}$"}, "description": "The edit lease generation the caller holds, or the generation of a writable real-time chat Sheet admission."})
+	generationHeader := map[string]any{"name": "X-Craft-Generation", "in": "header", "required": true, "schema": map[string]any{"type": "string", "pattern": "^[1-9][0-9]{0,18}$"}, "description": "The edit lease generation the caller holds, or the generation of a writable real-time chat Sheet admission."}
+	undo.Parameters = append(undo.Parameters, generationHeader)
 	routes["POST /api/v1/pages/{slug}/craft/document/undo"] = undo
+	schemas["NativeSheetActionRequest"] = obj(map[string]any{
+		"sessionId": str(), "enginePin": str(), "baseVersion": version(false),
+		"attemptId": map[string]any{"type": "string", "pattern": "^[A-Za-z0-9_-]{8,64}$"},
+		"action":    map[string]any{"type": "string", "enum": []string{"insert_rows", "delete_rows", "insert_columns", "delete_columns", "undo"}},
+		"sheet":     str(), "range": map[string]any{"type": "string", "description": "The row or column to insert before, or the inclusive range to delete, such as 3:5 or B:D."},
+		"count":  map[string]any{"type": "integer", "minimum": 1, "description": "Insert only. Defaults to one."},
+		"undoOf": map[string]any{"type": "string", "description": "Undo only. The operationId of your own action at the current head."},
+	}, "sessionId", "enginePin", "baseVersion", "attemptId", "action")
+	schemas["NativeSheetActionReceipt"] = obj(map[string]any{"version": version(false), "baseVersion": version(false), "contentHash": str(), "operationId": str()}, "version", "baseVersion", "contentHash", "operationId")
+	option := obj(map[string]any{"available": map[string]any{"type": "boolean"}, "reason": str()}, "available", "reason")
+	schemas["NativeSheetActions"] = obj(map[string]any{"version": version(false), "sheets": map[string]any{"type": "array", "items": str()}, "actions": obj(map[string]any{"insert_rows": option, "delete_rows": option, "insert_columns": option, "delete_columns": option}, "insert_rows", "delete_rows", "insert_columns", "delete_columns")}, "version", "sheets", "actions")
+	add("POST", "/action", "NativeSheetActionRequest", "NativeSheetActionReceipt")
+	add("GET", "/action", "", "NativeSheetActions")
+	for _, method := range []string{"GET", "POST"} {
+		key := method + " /api/v1/pages/{slug}/craft/document/action"
+		route := routes[key]
+		route.Parameters = append(route.Parameters, generationHeader)
+		if method == "POST" {
+			route.SuccessStatuses = []string{"200", "201"}
+		} else {
+			route.Response = map[string]any{"oneOf": []any{ref("NativeSheetActions"), ref("NativeSheetActionReceipt")}}
+		}
+		routes[key] = route
+	}
 	author := obj(map[string]any{"actorId": map[string]any{"type": "string", "description": "Recorded actor, `user:<id>`, `agent:<id>` or a system actor."}, "kind": map[string]any{"type": "string", "enum": []string{"human", "agent", "system"}}, "displayName": str()}, "actorId", "kind", "displayName")
 	schemas["NativeCraftVersionAuthor"] = author
 	schemas["NativeCraftVersionProposal"] = obj(map[string]any{"id": map[string]any{"type": "string", "pattern": "^ncp_[a-f0-9]{24}$"}, "author": ref("NativeCraftVersionAuthor")}, "id", "author")
