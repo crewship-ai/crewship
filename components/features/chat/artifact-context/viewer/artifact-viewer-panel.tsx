@@ -702,7 +702,7 @@ function LoadedViewer({ data, target, updatesPaused, setViewing, readForRetry, r
   // An interactive project is an App whatever data it declares (kinds.ts): its own screens, which need no data read.
   const staticPreview = !data.manifest.files.some(file => file.path === "interactive.json") && parseDashboardManifest(data.manifest.files) ? boundPreview : filePreview
   const inertReason = staticReason({ data, previewKind })
-  const publishing = useAppPublishing(workspaceId, data.slug, shown, !!appKit && canWrite && !viewingOld)
+  const publishing = useAppPublishing(workspaceId, data.slug ?? target.slug, shown, !!appKit && canWrite && !viewingOld)
   const preview = appKit ? <div className="flex h-full min-h-0 flex-col">
     <div className="min-h-0 flex-1"><FramedApp check={appKit} pageId={data.page_id} files={data.manifest.files} source={versionFiles} screen={screen} onScreen={setScreenPath} access={accessTo(canWrite, shown, latest, sharedVersion)} onChanged={refetch} sharing={{ version: sharedVersion, ...(canShare && { ask: () => setConfirmShare(true) }) }} /></div>
     <div className="h-7 shrink-0 border-t px-3 py-1">
