@@ -142,7 +142,12 @@ column right beside one takes the look only: give the number format in
 off. Tell the person that rows are hidden, not deleted.
 `sort` goes in a call of its own: `{"range":"A1:D20","header":true,
 "by":[{"column":"C","order":"desc"}]}`. Leave a total under the
-list out of the range. A refusal says what depends on the order: tell the person.
+list out of the range. For language-dependent order add `"language":"cs"` in
+`sort` for Czech (`ch` follows `h`), `"sk"` for Slovak or `"en"` for English.
+Use the data language. Never guess. Ask if unsure. Use fixed keys and leave
+a plain empty column beside the list. Case alone does not break ties. Blanks
+come last. Tell the person each sheet’s `sort_languages` entry. Sorting again
+in the editor may give a different order. Explain any refusal.
 `insert_rows`, `insert_columns`, `delete_rows` and `delete_columns` name rows
 and columns as the sheet has them now; addresses in the rest of the call are
 those after them. Rows put in between the last item and its total are counted;

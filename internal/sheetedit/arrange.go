@@ -23,7 +23,7 @@ const (
 	maxShowValues = 200
 )
 
-const arrangeSchema = `"sort":{"type":"object","additionalProperties":false,"required":["range","header","by"],"description":"Puts the rows of a list in order. In a call of its own, or with filter only.","properties":{"range":{"type":"string","description":"The whole list with every column and without its total, such as A1:D20."},"header":{"type":"boolean","description":"true when the first row of range holds the headings, which stay. Look, do not guess."},"by":{"type":"array","minItems":1,"maxItems":5,"items":{"type":"object","additionalProperties":false,"required":["column"],"properties":{"column":{"type":"string","description":"A letter, such as B."},"order":{"type":"string","enum":["asc","desc"]}}}}}},` +
+const arrangeSchema = `"sort":{"type":"object","additionalProperties":false,"required":["range","header","by"],"description":"Puts the rows of a list in order. In a call of its own, or with filter only.","properties":{"language":{"type":"string","enum":["cs","sk","en"],"description":"Language of the data for all text keys. Ask if unsure."},"range":{"type":"string","description":"The whole list with every column and without its total, such as A1:D20."},"header":{"type":"boolean","description":"true when the first row of range holds the headings, which stay. Look, do not guess."},"by":{"type":"array","minItems":1,"maxItems":5,"items":{"type":"object","additionalProperties":false,"required":["column"],"properties":{"column":{"type":"string","description":"A letter, such as B."},"order":{"type":"string","enum":["asc","desc"]}}}}}},` +
 	`"filter":{"type":"object","additionalProperties":false,"description":"The sheet's filter from now on, in place of the one it has.","properties":{"range":{"type":"string","description":"The list with its row of headings."},"show":{"type":"array","description":"Hides every row whose cell in column holds none of values. Leave out to show all rows.","items":{"type":"object","additionalProperties":false,"required":["column","values"],"properties":{"column":{"type":"string"},"values":{"type":"array","description":"Texts exactly as in the cells, or whole numbers. null stands for empty cells."}}}},"delete":{"type":"boolean","description":"Takes the filter off and shows its rows."}}},`
 
 // arrange reads the sort and the filter of a sheet's entry.
@@ -39,9 +39,10 @@ func (p *parser) arrange(at string, in rawSheet) (arrangeEntry, error) {
 			return out, problem(at, "a new sheet has nothing to sort; write its rows in the order you want")
 		}
 		var raw struct {
-			Range  string            `json:"range"`
-			Header *bool             `json:"header"`
-			By     []json.RawMessage `json:"by"`
+			Language json.RawMessage   `json:"language"`
+			Range    string            `json:"range"`
+			Header   *bool             `json:"header"`
+			By       []json.RawMessage `json:"by"`
 		}
 		if err := strict(at, in.Sort, &raw); err != nil {
 			return out, err
@@ -57,6 +58,13 @@ func (p *parser) arrange(at string, in rawSheet) (arrangeEntry, error) {
 			return out, problem(at+".by", "1 to %d columns to sort by are needed", maxSortKeys)
 		}
 		out.sort = &sheetproof.Sort{Area: a, Header: *raw.Header, Ref: at}
+		if raw.Language != nil {
+			var lang string
+			if json.Unmarshal(raw.Language, &lang) != nil || (lang != "cs" && lang != "sk" && lang != "en") {
+				return out, problem(at+".language", "use cs, sk or en")
+			}
+			out.sort.Language = lang
+		}
 		for i, one := range raw.By {
 			at := fmt.Sprintf("%s.by[%d]", at, i)
 			var key struct {
@@ -207,18 +215,25 @@ func (p *planner) arrange() error {
 		}
 		p.do(ref, "sheet.activate", map[string]any{"sheet": t.name()})
 		if s != nil {
-			if err := o.Sortable(*s); err != nil {
+			order, err := o.SortOrder(*s)
+			if err != nil {
 				return refused(s.Ref, err)
 			}
-			var keys []any
-			for _, k := range s.Keys {
-				order := "asc"
-				if k.Desc {
-					order = "desc"
+			if s.Language != "" {
+				if err := p.languageSort(*o, *s, order); err != nil {
+					return err
 				}
-				keys = append(keys, map[string]any{"column": sheetproof.ColumnName(k.Col), "order": order})
+			} else {
+				var keys []any
+				for _, k := range s.Keys {
+					order := "asc"
+					if k.Desc {
+						order = "desc"
+					}
+					keys = append(keys, map[string]any{"column": sheetproof.ColumnName(k.Col), "order": order})
+				}
+				p.do(s.Ref, "data.sort", map[string]any{"range": s.Area.String(), "header": s.Header, "keys": keys})
 			}
-			p.do(s.Ref, "data.sort", map[string]any{"range": s.Area.String(), "header": s.Header, "keys": keys})
 			t.changes.Sort, p.Moved = s, true
 		}
 		if f != nil {
@@ -227,6 +242,31 @@ func (p *planner) arrange() error {
 			}
 		}
 	}
+	return nil
+}
+
+// GridCraft's custom list only folds ASCII case. Sort the whole range
+// once on unique numeric ranks instead. All three commands run in the
+// same private engine call. Only the checked final workbook can be saved.
+func (p *planner) languageSort(o sheetproof.SheetOutline, s sheetproof.Sort, order []int) error {
+	helper, err := o.SortHelper(s)
+	if err != nil {
+		return refused(s.Ref, err)
+	}
+	ranks, empty := make([][]any, len(order)), make([][]any, len(order))
+	for i, from := range order {
+		ranks[from-helper.Row1] = []any{i + 1}
+		empty[i] = []any{nil}
+	}
+	set := func(values [][]any) {
+		p.do(s.Ref, "range.setValues", map[string]any{"range": sheetproof.Quoted(o.Name, helper.String()), "parse": false, "values": values})
+	}
+	body := helper
+	body.Col1 = min(s.Col1, helper.Col1)
+	body.Col2 = max(s.Col2, helper.Col2)
+	set(ranks)
+	p.do(s.Ref, "data.sort", map[string]any{"range": body.String(), "header": false, "keys": []any{map[string]any{"column": sheetproof.ColumnName(helper.Col1), "order": "asc"}}})
+	set(empty)
 	return nil
 }
 

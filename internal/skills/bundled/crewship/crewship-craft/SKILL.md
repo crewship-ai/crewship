@@ -169,6 +169,13 @@ as data.
 
 ### Attached in chat: GridCraft tools
 
+When `edit_workbook` is offered, sort the whole list in a separate call.
+For language-dependent order set `sort.language` to `cs` (Czech), `sk`
+(Slovak) or `en` (English) according to the data. Never guess. Ask the
+person if unsure. Use fixed keys. Case alone does not change order.
+Tell the person which language each sheet used from `sort_languages`
+and that sorting again in the editor may produce a different order.
+
 Call `inspect_workbook` for a short summary of the sheets and their used
 ranges, or, when the person named the sheet and range, go straight to a
 bounded `read_range` on them with `formulas: true`. If `replace_in_range` is
