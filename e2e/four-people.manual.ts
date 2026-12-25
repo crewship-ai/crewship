@@ -31,7 +31,7 @@ type Scenario = {
 }
 
 const test = base.extend<{ scenario: Scenario }, { people: Person[] }>({
-  people: [async ({ browser }, use) => {
+  people: [async ({ browser }, provide) => {
     if (required("COLLAB_FOUR_TEST") !== "1") throw new Error("Explicit test opt-in required")
     const origin = new URL(required("PLAYWRIGHT_BASE_URL"))
     if (origin.username || origin.password || origin.pathname !== "/" || origin.search || origin.hash ||
@@ -57,13 +57,13 @@ const test = base.extend<{ scenario: Scenario }, { people: Person[] }>({
       }
       expect(new Set(people.map(p => p.id)).size).toBe(4)
       expect(new Set(people.map(p => p.name)).size).toBe(4)
-      await use(people)
+      await provide(people)
     } finally {
       await Promise.all(people.map(p => p.page.close()))
     }
   }, { scope: "worker" }],
 
-  scenario: async ({ people }, use, info) => {
+  scenario: async ({ people }, provide, info) => {
     await mkdir(info.outputDir, { recursive: true })
     const ws = required("COLLAB_WORKSPACE_ID")
     const query = new URLSearchParams({ workspace_id: ws })
@@ -95,7 +95,7 @@ const test = base.extend<{ scenario: Scenario }, { people: Person[] }>({
         const grant = await api.put(url("/grants"), { data: { subject_type: "user", subject: person.id, level: "write" } })
         expect(grant.status()).toBe(200)
       }
-      await use({ people, ws, id, url, measure, shots })
+      await provide({ people, ws, id, url, measure, shots })
     } finally {
       try {
         if (info.status !== "passed") await shots("failure")
