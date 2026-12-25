@@ -194,6 +194,16 @@ class WorkflowContracts(unittest.TestCase):
         self.assertIn('runner: macos-15', lane)
         self.assertIn('runner: ubuntu-24.04-arm', lane)
         self.assertIn('go-package-shard.py native "$PLATFORM" "$SHARD_INDEX" 3', lane)
+        import yaml
+        job = yaml.safe_load(ci)['jobs']['go-platforms']
+        fetch, upload, linux = job['steps'][3:6]
+        self.assertEqual(fetch['with']['repository'], 'actions/upload-artifact')
+        self.assertEqual(fetch['with']['ref'], linux['uses'].split('@')[1])
+        self.assertEqual(fetch['if'], "matrix.platform == 'macos-arm64'")
+        self.assertEqual(upload['if'], fetch['if'])
+        self.assertIn('native_coverage_upload.py', upload['with']['script'])
+        self.assertNotIn('continue-on-error', upload)
+        self.assertEqual(linux['if'], "matrix.platform == 'linux-arm64'")
         self.assertIn('if-no-files-found: error', self.step(lane, 'Upload exact native package coverage'))
         native = (ROOT / 'scripts/ci/go-package-shard.py').read_text().split('def run_platform(', 1)[1]
         self.assertIn('["go", "list", "./..."]', native)
