@@ -5,65 +5,25 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"io"
-	"log/slog"
-	"os"
-	"path/filepath"
 	"reflect"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/crewship-ai/crewship/internal/database"
+	"github.com/crewship-ai/crewship/internal/testutil"
 )
-
-var templateOnce sync.Once
-var templateData []byte
-var templateErr error
 
 func fixture(t *testing.T) (*Store, *database.DB, Authorize, Key) {
 	t.Helper()
-	templateOnce.Do(func() {
-		path := filepath.Join(t.TempDir(), "template.db")
-		db, err := database.Open("file:" + path)
-		if err != nil {
-			templateErr = err
-			return
-		}
-		err = database.Migrate(t.Context(), db.DB, slog.New(slog.NewTextHandler(io.Discard, nil)))
-		if err == nil {
-			_, err = db.Exec("PRAGMA wal_checkpoint(TRUNCATE)")
-		}
-		closeErr := db.Close()
-		if err == nil {
-			err = closeErr
-		}
-		if err != nil {
-			templateErr = err
-			return
-		}
-		templateData, templateErr = os.ReadFile(path)
-	})
-	if templateErr != nil {
-		t.Fatal(templateErr)
-	}
-	path := filepath.Join(t.TempDir(), "workbook.db")
-	if err := os.WriteFile(path, templateData, 0600); err != nil {
-		t.Fatal(err)
-	}
-	db, err := database.Open("file:" + path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { db.Close() })
+	db := testutil.MigratedDBWithFullSync(t)
 
 	for _, q := range []string{
 		`INSERT INTO users(id,email) VALUES('owner','owner@example.test')`,
 		`INSERT INTO workspaces(id,name,slug) VALUES('ws','Workspace','workbook-test')`,
 		`INSERT INTO pages(id,workspace_id,slug,name,owner_user_id,private_audience,spec_json) VALUES('page','ws','book','Book','owner',1,'{}')`,
 	} {
-		if _, err = db.Exec(q); err != nil {
+		if _, err := db.Exec(q); err != nil {
 			t.Fatal(err)
 		}
 	}
