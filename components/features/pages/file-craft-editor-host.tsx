@@ -113,6 +113,8 @@ const FIRST_DRAW_MS = 1_500
 const KEEP_VIEW_MAX_BYTES = 8 * 1024 * 1024
 /** How long the editor has to start a slide show. */
 const SHOW_START_MS = 10_000
+/** A reload the person agreed to starts within this long, or the browser asks again. */
+const AGREED_RELOAD_MS = 5_000
 /** How long leaving waits for a save or a take-over already on its way: a whole save. */
 const LEAVE_SETTLE_MS = 70_000
 const requestId = () => Array.from(crypto.getRandomValues(new Uint8Array(12)), b => b.toString(16).padStart(2, "0")).join("")
@@ -179,7 +181,6 @@ export function FileCraftEditorHost({ workspaceId, pageId, applicationId, fileNa
   const [dirty, setDirty] = React.useState(false)
   // The file of the last save that is not known to be a version, while it holds everything the person did.
   const [unsavedFile, setUnsavedFile] = React.useState<Uint8Array>()
-  const [reloading, setReloading] = React.useState(false)
   // Saves and restores the server did not confirm: the version list is read again after each.
   const [unconfirmed, setUnconfirmed] = React.useState(0)
   const [mine, setMine] = React.useState(false)
@@ -203,7 +204,7 @@ export function FileCraftEditorHost({ workspaceId, pageId, applicationId, fileNa
   // What the agent changed in the version that is on its way here.
   const [agentSaved, setAgentSaved] = React.useState<string>()
   const agentLabel = useCraftAgentLabel(pageId, applicationId, agentSaved)
-  const control = React.useRef<{ take: () => void; release: () => void; download: () => void; original: () => void; mine: (file: Uint8Array) => void; giveUp: () => void; present: () => void; endShow: () => void; handOver: () => void; keepEditing: () => void
+  const control = React.useRef<{ take: () => void; release: () => void; download: () => void; original: () => void; mine: (file: Uint8Array) => void; reload: () => void; present: () => void; endShow: () => void; handOver: () => void; keepEditing: () => void
     versions: (signal: AbortSignal) => ReturnType<NativeDocumentClient["versions"]>; restore: (version: string) => void; downloadVersion: (version: string) => void } | null>(null)
   const leave = React.useRef<() => Promise<NativeLeaveOutcome>>(async () => ({ state: "left" }))
   React.useEffect(() => {
@@ -213,9 +214,8 @@ export function FileCraftEditorHost({ workspaceId, pageId, applicationId, fileNa
     return () => { if (leaveRef.current === ask) leaveRef.current = null }
   }, [leaveRef])
   // Reload and tab close ask while a change exists only in the app, or a save is on its way.
-  useLeaveGuard(dirty || phase === "saving")
-  // After the guard above: the person already said yes, so the browser does not ask again.
-  React.useEffect(() => { if (reloading) window.location.reload() }, [reloading])
+  const agreedReload = React.useRef(false)
+  useLeaveGuard(dirty || phase === "saving", undefined, agreedReload)
 
   React.useEffect(() => {
     if (!app || app.format !== "file" || !host.current) { setFatal("This application cannot be opened here."); return }
@@ -234,7 +234,9 @@ export function FileCraftEditorHost({ workspaceId, pageId, applicationId, fileNa
     let unsaved = false, edits = 0, saving = false, taking = false, releasedGeneration: string | null = null
     // A version an agent saved while the person had unsaved work: shown once that work is saved or given up.
     let agentPending: string | undefined
-    const markDirty = (value: boolean) => { unsaved = value; if (!value) refused = false; setDirty(value) }
+    const markDirty = (value: boolean) => { unsaved = value; if (!value) { refused = false; setUnsavedFile(undefined) } setDirty(value) }
+    // The person agreed to lose the changes by reloading; the page may still stay, so they count as unsaved until it goes.
+    let givenUp = false, agreedTimer: ReturnType<typeof setTimeout> | undefined
     const keepUnsaved = () => { refused = true; markDirty(true) }
     // A save or a take-over already on its way finishes before leaving or stopping decides; false when it did not in time.
     const settled = async () => {
@@ -448,7 +450,7 @@ export function FileCraftEditorHost({ workspaceId, pageId, applicationId, fileNa
     }
     const save = async (bytes: Uint8Array, id?: string, carried = edits) => {
       if (!snapshot || !lease?.generation || !writable()) { post({ type: "save-refused", ...(id ? { id } : {}) }); return }
-      if (!craftFileKind(app, bytes)) { keepUnsaved(); setPhase("failed"); setError(app.refusedKind ?? `Not saved: the app did not produce a ${app.label} file.`); return }
+      if (!craftFileKind(app, bytes)) { keepUnsaved(); failSave(app.refusedKind ?? `Not saved: the app did not produce a ${app.label} file.`); return }
       if (asking || saving) { waiting = { bytes, id, carried }; return }
       if (app.firstSave && snapshot.version === "1") {
         const base = snapshot.version
@@ -531,12 +533,12 @@ export function FileCraftEditorHost({ workspaceId, pageId, applicationId, fileNa
       if (m.type === "opened" && openRequest !== undefined && m.requestId === openRequest) { openRequest = undefined; clearTimeout(swapTimer); swapTimer = setTimeout(showFrame, DRAW_MS); return }
       if (m.type === "save" && m.bytes instanceof ArrayBuffer && app.copies && m.saveAs === true) { downloadFile(typeof m.name === "string" ? m.name : "document", new Uint8Array(m.bytes)); return }
       if (m.type === "save" && m.bytes instanceof ArrayBuffer) { void save(new Uint8Array(m.bytes), typeof m.id === "string" ? m.id : undefined); return }
-      if (m.type === "save-refused" && m.reason === "too_large" && writable()) { keepUnsaved(); setPhase("failed"); setError("Not saved: the file is over 32 MiB."); return }
+      if (m.type === "save-refused" && m.reason === "too_large" && writable()) { keepUnsaved(); failSave("Not saved: the file is over 32 MiB."); return }
       if (m.type === "save-refused") { setPhase("viewing"); return }
       // Only the lease holder's changes can be saved; a viewer's pointer changes never count as unsaved work.
-      if (m.type === "dirty" && m.dirty === true && writable()) { edits++; markDirty(true); setPhase(p => p === "saving" ? p : "editing"); if (!agentPending) setAgentNote(undefined) }
+      if (m.type === "dirty" && m.dirty === true && writable()) { edits++; givenUp = false; setUnsavedFile(undefined); markDirty(true); setPhase(p => p === "saving" ? p : "editing"); if (!agentPending) setAgentNote(undefined) }
       if (m.type === "dirty" && m.dirty === false && !saving && !refused) { markDirty(false); if (agentPending) void takeAgentVersion(agentPending) }
-      if (m.type === "failed" && typeof m.error === "string" && !m.error.startsWith("fonts:")) { setPhase("failed"); setError(`The editor reported: ${m.error.slice(0, 200)}`) }
+      if (m.type === "failed" && typeof m.error === "string" && !m.error.startsWith("fonts:")) failSave(`The editor reported: ${m.error.slice(0, 200)}`)
     }
     const onWindow = (event: MessageEvent) => {
       if (!frame || !snapshot) return
@@ -654,7 +656,13 @@ export function FileCraftEditorHost({ workspaceId, pageId, applicationId, fileNa
         const kind = craftFileKind(app, file)
         downloadFile(craftDownloadName(nameRef.current, kind?.extension ?? "bin", " (my version)"), file, kind?.mediaType)
       },
-      giveUp: () => markDirty(false),
+      reload: () => {
+        givenUp = true
+        agreedReload.current = true
+        clearTimeout(agreedTimer)
+        agreedTimer = setTimeout(() => { agreedReload.current = false }, AGREED_RELOAD_MS)
+        window.location.reload()
+      },
       original: () => {
         void client.version("1", signal).then(first => {
           const kind = craftFileKind(app, first.bytes)
@@ -692,7 +700,7 @@ export function FileCraftEditorHost({ workspaceId, pageId, applicationId, fileNa
           try {
             const next = await client.read(signal)
             if (dead) return
-            if (unsaved) { setPhase("failed"); setError(`${changed} Changes made meanwhile are not part of it. Reload to see it.`); return }
+            if (unsaved) { failSave(`${changed} Changes made meanwhile are not part of it. Reload to see it.`); return }
             snapshot = next
             setVersion(next.version); setSavedVersion(next.version); setError(undefined)
             sendOpen()
@@ -742,7 +750,7 @@ export function FileCraftEditorHost({ workspaceId, pageId, applicationId, fileNa
     // The tab closes without the back arrow: the lease goes back with a keepalive, only while nothing is unsaved.
     const releaseOnExit = () => {
       const generation = lease?.mine ? lease.generation : null
-      if (dead || !generation || unsaved || saving || releasedGeneration === generation) return
+      if (dead || !generation || (unsaved || saving) && !givenUp || releasedGeneration === generation) return
       if (client.releaseOnExit(generation)) releasedGeneration = generation
     }
     window.addEventListener("pagehide", releaseOnExit)
@@ -758,6 +766,7 @@ export function FileCraftEditorHost({ workspaceId, pageId, applicationId, fileNa
       clearTimeout(retakeTimer)
       clearTimeout(swapTimer)
       clearTimeout(drawnTimer)
+      clearTimeout(agreedTimer); agreedReload.current = false
       document.removeEventListener("fullscreenchange", onFullscreen)
       closeShow()
       port?.close()
@@ -773,13 +782,9 @@ export function FileCraftEditorHost({ workspaceId, pageId, applicationId, fileNa
   }, [phase, fatal, drawn, slow, savedVersion, dirty, canEdit, mine, holder, version])
 
   const reload = async () => {
-    if (dirty) {
-      const yes = confirmReloadUnsaved(unsavedFile !== undefined)
-      if (!yes) { window.location.reload(); return } // the browser asks
-      if (!await yes) return
-      control.current?.giveUp()
-    }
-    setReloading(true)
+    const yes = dirty ? confirmReloadUnsaved(unsavedFile !== undefined) : null
+    if (!yes) { window.location.reload(); return } // with unsaved changes the browser asks
+    if (await yes) control.current?.reload()
   }
   const actions: CraftStatusAction[] = []
   if (canTake) actions.push({ key: "take", label: holder ? "Take over" : "Edit", variant: "primary", onClick: () => control.current?.take() })

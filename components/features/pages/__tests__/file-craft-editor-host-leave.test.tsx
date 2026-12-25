@@ -492,8 +492,39 @@ describe("a save of a Craft file that did not become a version", () => {
     expect(leaveWarns()).toBe(true)
     m.confirmReload.mockReturnValueOnce(Promise.resolve(true))
     await act(async () => { fireEvent.click(button("Reload")!) })
-    await waitFor(() => expect(reload).toHaveBeenCalledOnce())
+    expect(reload).toHaveBeenCalledOnce()
     expect(asks).toBe(false)
+    window.dispatchEvent(new Event("pagehide"))
+    expect(m.client.releaseOnExit).toHaveBeenCalledWith("5")
+  })
+
+  it("still holds the changes when the agreed reload did not happen, and can try again", async () => {
+    const { leaveRef } = await failed(new NativeSaveError("conflict"))
+    const reload = reloads()
+    m.confirmReload.mockReturnValue(Promise.resolve(true))
+    await act(async () => { fireEvent.click(button("Reload")!) })
+    expect(reload).toHaveBeenCalledOnce()
+    await expect(leaveRef.current!()).resolves.toEqual({ state: "unsaved", reason: "not-saved-in-app" })
+    // An agent that asks now gets the question put to the person, not the document.
+    await act(async () => { routeCraftAgentStreamEvent("p", "agent_waiting_for_lease", { type: "craft.agent_waiting_for_lease", page_id: "p", agent_id: "agent-1", agent_name: "Alex", run_id: "run-9", generation: "5", until: new Date(Date.now() + 15_000).toISOString() }) })
+    expect(await screen.findByTestId("craft-agent-handover")).toBeInTheDocument()
+    expect(m.client.leaseAction).not.toHaveBeenCalledWith("release", expect.anything(), expect.anything())
+    expect(leaveWarns()).toBe(false) // the one unload the person agreed to
+    expect(leaveWarns()).toBe(true)
+    await act(async () => { fireEvent.click(button("Reload")!) })
+    expect(reload).toHaveBeenCalledTimes(2)
+  })
+
+  it.each([
+    ["a file over the limit", { type: "save-refused", reason: "too_large" }, "Not saved: the file is over 32 MiB."],
+    ["an error of the editor", { type: "failed", error: "out of memory" }, "The editor reported: out of memory"],
+  ])("never offers the earlier file after another edit and %s", async (_, message, said) => {
+    const { send } = await failed(new NativeSaveError("conflict"))
+    expect(button("Download my version")).not.toBeNull()
+    send({ type: "dirty", dirty: true })
+    send(message)
+    await waitFor(() => expect(text()).toBe(said))
+    expect(button("Download my version")).toBeNull()
   })
 
   it("leaves the question to the browser where the page has no dialog of its own", async () => {

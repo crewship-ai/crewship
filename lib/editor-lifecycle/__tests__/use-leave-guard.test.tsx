@@ -23,6 +23,12 @@ describe("useLeaveGuard", () => {
     view.rerender({ losesWork: false })
     expect(leave()).toBe(false)
   })
+  it("lets one agreed unload pass and asks again after it", () => {
+    const agreed = { current: true }
+    renderHook(() => useLeaveGuard(true, undefined, agreed))
+    expect(leave()).toBe(false)
+    expect(leave()).toBe(true)
+  })
   it("reports to the host's in-app guard and clears it on unmount", () => {
     const onDirtyChange = vi.fn()
     const view = renderHook(({ losesWork }) => useLeaveGuard(losesWork, onDirtyChange), { initialProps: { losesWork: false } })
