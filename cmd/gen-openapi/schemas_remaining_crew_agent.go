@@ -310,6 +310,27 @@ func remainingCrewAgentSchemaCatalogV1() (map[string]DomainSchema, map[string]an
 		"created_at": str(), "path": str(), "agent_path": str(), "storage": attachmentStorage,
 		"modified_at": str(), "modified_by_name": str(), "current_size_bytes": integer(),
 	})))
+	// One chat's folder: a file by its path in the run that made it (rel_path),
+	// with the older files of that path as versions, newest first.
+	chatFile := func(extra map[string]any) map[string]any {
+		props := map[string]any{
+			"id": str(), "path": str(), "rel_path": str(), "name": str(), "size": integer(),
+			"mod_time": str(), "etag": str(), "place": str(), "actions": array(str()),
+		}
+		required := []string{"id", "path", "rel_path", "name", "size", "mod_time", "place", "actions"}
+		for key, value := range extra {
+			props[key] = value
+			required = append(required, key)
+		}
+		schema := object(props)
+		schema["required"] = required
+		return schema
+	}
+	chatFiles := object(map[string]any{
+		"files": array(chatFile(map[string]any{"versions": array(chatFile(nil))})), "truncated": boolean(),
+	})
+	chatFiles["required"] = []string{"files", "truncated"}
+	add("GET", "/api/v1/agents/{agentId}/chats/{chatId}/files", "RemainingAgentChatFilesV1", chatFiles)
 	addNoContent("DELETE", "/api/v1/agents/{agentId}/chats/{chatId}/attachments/{attachmentId}")
 	add("PUT", "/api/v1/agents/{agentId}/files/save", "RemainingAgentFileSavedV1", object(map[string]any{"path": str(), "saved": boolean(), "message": str()}))
 	// Stop answers {id, status: "STOPPED", outcome} (#2879): outcome is

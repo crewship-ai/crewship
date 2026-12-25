@@ -39,6 +39,7 @@ The version 1 envelope identifies the workspace, source kind, source ID and orig
 | `chat rename <chat-id> <title>` | Give the session a name — what `chat list`, the sidebar and reply notifications call it. Alias: `title`. |
 | `chat attach <chat-id> <path>` | Upload a file into the chat (stored outside the crew container). |
 | `chat attachments list <chat-id>` | List the files attached to a chat: id, name, size, checksum and the path the agent reads. Alias: `attachment`. |
+| `crewship chat files <chat-id>` | List the files the agent made in a chat as one folder, with the number of versions of each. |
 | `crewship chat attachments get <chat-id> <attachment-id>` | Download one attachment to a file (`--out`, default its own name) or to standard output (`--out -`). Alias: `download`. |
 | `chat attachments delete <chat-id> <attachment-id>` | Remove one attachment — the row and the stored bytes. Idempotent. Aliases: `rm` / `remove`. |
 | `chat attachments open-document <chat-id> <attachment-id>` | Open a workbook, drawing, `.figcraft` or `.pptx` file as the chat's own Craft document (`--yes`). |
@@ -187,6 +188,15 @@ New uploads go to the server's blob store. The attachment ID identifies the file
 Two different files called `evidence.pdf` have separate checksums and IDs. Uploading the same name and content again in the same chat returns the existing attachment.
 
 Both facts are printed by `chat attachments list`, which is also where you get the id that `chat attachments delete` takes.
+
+### `chat files <chat-id>`
+
+| Flag | Default | Effect |
+| --- | --- | --- |
+| `--agent <slug-or-id>` | (auto) | Override the auto-resolved agent (same lookup as `chat attach`). |
+| `--hidden` | `false` | Include dot-files, `node_modules` and the instruction files the platform writes. |
+
+Calls `GET /api/v1/agents/{agentId}/chats/{chatId}/files`. Columns are `FILE` / `SIZE` / `VERSIONS` / `MODIFIED` / `PATH`. A file the agent wrote again under the same name is one row with its newest version; `--format json` also has the older ones in `versions`.
 
 ### `chat attachments list <chat-id>`
 

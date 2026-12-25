@@ -61,6 +61,7 @@ An **agent** is an AI coding agent with a configurable role, CLI adapter, skills
 | DELETE | [/api/v1/agents/{agentId}/chats/{chatId}](#delete-chat) | Delete a chat session |
 | POST | [/api/v1/agents/{agentId}/chats/{chatId}/attachments](#chat-attachments) | Upload a chat attachment |
 | GET | [/api/v1/agents/{agentId}/chats/{chatId}/attachments](#list-chat-attachments) | List a chat's attachments |
+| GET | [/api/v1/agents/{agentId}/chats/{chatId}/files](#list-chat-files) | List the files the agent made in a chat |
 | GET | [/api/v1/agents/{agentId}/chats/{chatId}/attachments/{attachmentId}](#download-chat-attachment) | Download one chat attachment |
 | DELETE | [/api/v1/agents/{agentId}/chats/{chatId}/attachments/{attachmentId}](#delete-chat-attachment) | Delete one chat attachment |
 | POST | [/api/v1/agents/{agentId}/chats/{chatId}/attachments/{attachmentId}/document](#open-a-chat-file-in-its-craft-application) | Open a chat file in its Craft application |
@@ -2103,6 +2104,34 @@ takes, and it is the segment inside `path`.
 **Status:** `400` when a path id is missing, `401` unauthenticated, `404` for
 an unknown, mis-nested or cross-tenant chat (the three are indistinguishable
 by design), `500` on a read failure.
+
+### List Chat Files
+
+```
+GET /api/v1/agents/{agentId}/chats/{chatId}/files?workspace_id={workspaceId}
+```
+
+The files the agent made in one chat, as one folder. Every message runs the
+agent in an output directory of its own; this route merges those directories by
+the file's path inside them. The newest file is the item and the older ones are
+its `versions`, newest first. Files people attached are listed by
+[List Chat Attachments](#list-chat-attachments).
+
+**Auth:** Any member who can open the chat and the crew's files.
+
+**Query:** `hidden=true` also returns dot-files, `node_modules`, `__pycache__`
+and the instruction files Crewship writes into every run.
+
+**Response:** `200 OK` with `files` and `truncated`. Each file carries `id`,
+`path` (its storage path, which the crew file routes take), `rel_path` (its path
+in the chat's folder), `name`, `size`, `mod_time`, `etag`, `place`, `actions`
+and `versions`. `truncated` is `true` when the chat has more than 1,000 runs or
+2,000 files; the newest are returned.
+
+**Status:** `400` when a path id is missing, `401` unauthenticated, `403` when
+the caller has no access to the crew's files, `404` for an unknown, mis-nested
+or cross-tenant chat, `500` on a read failure, `502` when a run's directory
+could not be listed.
 
 ### Delete Chat Attachment
 

@@ -18,6 +18,7 @@ import (
 //
 //	crewship agent card <agent>                      GET /api/v1/agents/{agentId}/card
 //	crewship chat attachments get <chat> <id> --out  GET /api/v1/agents/{agentId}/chats/{chatId}/attachments/{attachmentId}
+//	crewship chat files <chat>                       GET /api/v1/agents/{agentId}/chats/{chatId}/files
 //	crewship routine cost-estimate <slug>            GET /api/v1/workspaces/{workspaceId}/pipelines/{slug}/cost-estimate
 //	crewship chat artifacts-audience <chat> [--page] GET /api/v1/chats/{chatId}/artifacts-audience
 
@@ -352,7 +353,76 @@ Examples:
 	},
 }
 
+type chatFileOut struct {
+	ID       string        `json:"id" yaml:"id"`
+	Path     string        `json:"path" yaml:"path"`
+	RelPath  string        `json:"rel_path" yaml:"rel_path"`
+	Name     string        `json:"name" yaml:"name"`
+	Size     int64         `json:"size" yaml:"size"`
+	ModTime  string        `json:"mod_time" yaml:"mod_time"`
+	Actions  []string      `json:"actions" yaml:"actions"`
+	Versions []chatFileOut `json:"versions,omitempty" yaml:"versions,omitempty"`
+}
+
+var chatFilesCmd = &cobra.Command{
+	Use:   "files <chat-id>",
+	Short: "List the files the agent made in a chat session",
+	Long: `Show the files the agent made in a chat as one folder. A file the agent
+wrote again under the same path is one row: the newest version, with the
+number of versions beside it. The older ones are in --format json.
+
+Files people attached are listed by 'crewship chat attachments list'.
+
+Examples:
+  crewship chat files c_abc123
+  crewship chat files c_abc123 --hidden
+  crewship chat files c_abc123 --format json | jq '.files[].versions'`,
+	Args: cobra.ExactArgs(1),
+	RunE: func(cmd *cobra.Command, args []string) error {
+		client, err := requireAuthAndWorkspace()
+		if err != nil {
+			return err
+		}
+		chatID := args[0]
+		agentID, err := resolveChatAgent(cmd, client, chatID)
+		if err != nil {
+			return err
+		}
+		query := ""
+		if hidden, _ := cmd.Flags().GetBool("hidden"); hidden {
+			query = "?hidden=true"
+		}
+		resp, err := client.Get("/api/v1/agents/" + url.PathEscape(agentID) +
+			"/chats/" + url.PathEscape(chatID) + "/files" + query)
+		if err != nil {
+			return err
+		}
+		defer resp.Body.Close()
+		if err := cli.CheckError(resp); err != nil {
+			return err
+		}
+		var out struct {
+			Files     []chatFileOut `json:"files" yaml:"files"`
+			Truncated bool          `json:"truncated" yaml:"truncated"`
+		}
+		if err := cli.ReadJSON(resp, &out); err != nil {
+			return err
+		}
+		rows := make([][]string, 0, len(out.Files))
+		for _, file := range out.Files {
+			rows = append(rows, []string{file.RelPath, fmt.Sprintf("%d", file.Size), fmt.Sprintf("%d", len(file.Versions)+1), file.ModTime, file.Path})
+		}
+		if out.Truncated {
+			fmt.Fprintln(cmd.ErrOrStderr(), "Only the newest files are listed; this chat has more.")
+		}
+		return newFormatter().Auto(out, []string{"FILE", "SIZE", "VERSIONS", "MODIFIED", "PATH"}, rows)
+	},
+}
+
 func init() {
+	chatFilesCmd.Flags().String("agent", "", "Override the auto-resolved agent slug or ID")
+	chatFilesCmd.Flags().Bool("hidden", false, "Include dot-files and the instruction files the platform writes")
+	chatCmd.AddCommand(chatFilesCmd)
 	chatArtifactsAudienceCmd.Flags().StringArray("page", nil, "A page the agent made in this chat (repeatable, up to 10)")
 	chatCmd.AddCommand(chatArtifactsAudienceCmd)
 	agentCmd.AddCommand(agentCardCmd)

@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest"
-import { act, render, screen, waitFor } from "@testing-library/react"
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 
 const api = vi.hoisted(() => ({ fetch: vi.fn() }))
 const rt = vi.hoisted(() => ({ listeners: new Map<string, Set<(e: { payload: Record<string, unknown>; channel?: string }) => void>>(), channels: [] as (string | null)[] }))
@@ -32,14 +32,14 @@ const emit = (type: string, payload: Record<string, unknown>, channel?: string) 
 const calls = (part: string) => api.fetch.mock.calls.filter(([u]) => String(u).includes(part)).length
 const later = { timeout: 2500 }
 
-let runStatus = "RUNNING"
+let files: unknown[] = []
 function server() {
   api.fetch.mockImplementation((url: string) => {
     if (url.includes("/chats/chat1/attachments?")) return json([])
     if (url.includes("/shared-files?")) return json({ files: [{ id: "f1", filename: "Plan.csv", content_type: "text/csv", size_bytes: 1, created_at: "2026-12-16T09:00:00Z" }] })
     if (url.includes("/files/activity")) return json([])
     if (url.includes("/chats?")) return json([], 200, { "X-Total-Count": "0" })
-    if (url.includes("/runs?") && url.includes("chat_id=chat1")) return json([{ id: "run1", chat_id: "chat1", status: runStatus, started_at: new Date().toISOString() }])
+    if (url.includes("/chats/chat1/files?")) return json({ files, truncated: false })
     if (url.includes("/runs?")) return json([])
     if (url.includes("subdir=scout")) return json([], 200, { "X-Crewship-Folder-Actions": "read,write" })
     return json([])
@@ -47,7 +47,7 @@ function server() {
 }
 const panel = () => render(<CrewFilesPanel workspaceId="ws" crewId="c1" agentSlug="scout" agentName="Scout" agentId="a1" chatId="chat1" />)
 
-beforeEach(() => { api.fetch.mockReset(); rt.listeners.clear(); rt.channels.length = 0; runStatus = "RUNNING"; server() })
+beforeEach(() => { api.fetch.mockReset(); rt.listeners.clear(); rt.channels.length = 0; files = []; server() })
 
 describe("the chat Files panel stays current", () => {
   it("listens on the crew channel for the agent's file writes", async () => {
@@ -55,27 +55,118 @@ describe("the chat Files panel stays current", () => {
     await waitFor(() => expect(rt.channels).toContain("crew:c1"))
   })
 
-  it("flips a running run to finished when the run completes", async () => {
+  it("shows a file the agent made when its run completes", async () => {
     panel()
-    expect(await screen.findByTestId("crew-files-pill")).toHaveTextContent(/Running/i)
-    runStatus = "COMPLETED"
+    await waitFor(() => expect(calls("/chats/chat1/files?")).toBe(1))
+    files = [{ id: "f1", path: "c1/scout/runs/run1/out.csv", rel_path: "out.csv", name: "out.csv", size: 1, place: "runs", actions: ["read"], versions: [] }]
     emit("run.completed", { run_id: "run1", agent_id: "a1", status: "COMPLETED" })
-    await waitFor(() => expect(screen.queryByTestId("crew-files-pill")?.textContent ?? "").not.toMatch(/Running/i), later)
+    expect(await screen.findByText("out.csv", {}, later)).toBeInTheDocument()
   })
 
-  it("refetches runs and attachments once per burst of this agent's events, and ignores other agents", async () => {
+  it("keeps the previous list and queues only one more refresh during a slow listing", async () => {
+    const output = (name: string) => ({ id: name, path: `c1/scout/runs/run1/${name}`, rel_path: name, name, size: 1, place: "runs", actions: ["read"], versions: [] })
+    files = [output("original.csv")]
     panel()
-    await waitFor(() => expect(calls("chat_id=chat1")).toBe(1))
+    await screen.findByText("original.csv")
+    const respond = api.fetch.getMockImplementation()!
+    const pending = Promise.withResolvers<Response>()
+    const trailing = Promise.withResolvers<Response>()
+    let requests = 0
+    api.fetch.mockImplementation((url: string) => {
+      if (url.includes("/chats/chat1/files?")) return ++requests === 1 ? pending.promise : trailing.promise
+      return respond(url)
+    })
+    vi.useFakeTimers()
+    try {
+      const burst = async (event: string) => {
+        emit(event, { run_id: "run1", agent: "scout", agent_id: "a1" })
+        await act(async () => { await vi.advanceTimersByTimeAsync(600) })
+      }
+      await burst("run.started")
+      await burst("file.event")
+      await burst("file.event")
+      await burst("run.completed")
+      expect(requests).toBe(1)
+      expect(screen.getByText("original.csv")).toBeInTheDocument()
+      expect(screen.queryByText("Loading…")).not.toBeInTheDocument()
+      files = [output("final.csv")]
+      await act(async () => {
+        pending.resolve(await json({ files: [output("progress.csv")], truncated: false }))
+        await vi.advanceTimersByTimeAsync(0)
+      })
+      expect(requests).toBe(2)
+      expect(screen.getByText("progress.csv")).toBeInTheDocument()
+      await act(async () => {
+        trailing.resolve(await json({ files, truncated: false }))
+        await vi.advanceTimersByTimeAsync(0)
+      })
+      expect(screen.getByText("final.csv")).toBeInTheDocument()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it("ignores a hidden listing that arrives after hidden files were turned off", async () => {
+    panel()
+    await waitFor(() => expect(calls("/chats/chat1/files?")).toBe(1))
+    const respond = api.fetch.getMockImplementation()!
+    const pending = Promise.withResolvers<Response>()
+    const trailing = Promise.withResolvers<Response>()
+    api.fetch.mockImplementation((url: string) => {
+      if (!url.includes("/chats/chat1/files?")) return respond(url)
+      return url.includes("hidden=true") ? pending.promise : trailing.promise
+    })
+    for (const name of ["Show hidden files", "Hide hidden files"]) {
+      fireEvent.click(screen.getByRole("button", { name: "More file actions" }))
+      fireEvent.click(screen.getByRole("menuitem", { name }))
+    }
+    const hidden = { id: "h", path: "c1/scout/runs/run1/.secret", rel_path: ".secret", name: ".secret", size: 1, place: "runs", actions: ["read"], versions: [] }
+    await act(async () => { pending.resolve(await json({ files: [hidden] })) })
+    expect(calls("/chats/chat1/files?")).toBe(3)
+    expect(screen.queryByText(".secret")).not.toBeInTheDocument()
+    await act(async () => { trailing.resolve(await json({ files: [] })) })
+  })
+
+  it.each([0, 502])("keeps the previous file list on transient failure %i and shows the error", async status => {
+    files = [{ id: "f1", path: "c1/scout/runs/run1/report.csv", rel_path: "report.csv", name: "report.csv", size: 1, place: "runs", actions: ["read"], versions: [] }]
+    panel()
+    await screen.findByText("report.csv")
+    const respond = api.fetch.getMockImplementation()!
+    api.fetch.mockImplementation((url: string) => {
+      if (!url.includes("/chats/chat1/files?")) return respond(url)
+      return status ? json({ error: "Gateway failed" }, status) : Promise.reject(new TypeError("Offline"))
+    })
+    emit("run.completed", { run_id: "run1", agent_id: "a1" })
+    await screen.findByText(/Files couldn’t be listed/, {}, later)
+    expect(screen.getByText("report.csv")).toBeInTheDocument()
+    server()
+    emit("run.started", { run_id: "run2", agent_id: "a1" })
+    await waitFor(() => expect(screen.queryByText(/Files couldn’t be listed/)).not.toBeInTheDocument(), later)
+  })
+
+  it.each([401, 403, 404])("drops cached file names on access failure %i", async status => {
+    files = [{ id: "f1", path: "c1/scout/runs/run1/report.csv", rel_path: "report.csv", name: "report.csv", size: 1, place: "runs", actions: ["read"], versions: [] }]
+    panel()
+    expect(await screen.findByText("report.csv")).toBeInTheDocument()
+    api.fetch.mockImplementation(() => json({ error: "Chat not found" }, status))
+    emit("run.completed", { run_id: "run1", agent_id: "a1", status: "COMPLETED" })
+    await waitFor(() => expect(screen.queryByText("report.csv")).not.toBeInTheDocument(), later)
+    expect(screen.getByText(/Files couldn’t be listed/)).toBeInTheDocument()
+  })
+
+  it("refetches files and attachments once per burst of this agent's events, and ignores other agents", async () => {
+    panel()
+    await waitFor(() => expect(calls("/chats/chat1/files?")).toBe(1))
     const attachments = calls("/chats/chat1/attachments?")
     emit("run.started", { run_id: "x", agent_id: "other" })
     emit("file.event", { agent: "someone", path: "someone/a.txt" })
     emit("run.started", { run_id: "run2", agent_id: "a1" })
     emit("file.event", { agent: "scout", path: "scout/runs/run2/out.csv" })
     emit("run.failed", { run_id: "run2", agent_id: "a1" })
-    await waitFor(() => expect(calls("chat_id=chat1")).toBe(2), later)
+    await waitFor(() => expect(calls("/chats/chat1/files?")).toBe(2), later)
     expect(calls("/chats/chat1/attachments?")).toBe(attachments + 1)
     await new Promise(r => setTimeout(r, 700))
-    expect(calls("chat_id=chat1")).toBe(2)
+    expect(calls("/chats/chat1/files?")).toBe(2)
   })
 
   it("refetches attachments when the composer stores one in this chat, not another", async () => {
@@ -101,9 +192,9 @@ describe("the chat Files panel stays current", () => {
 
   it("refetches on window focus, the fallback for what nothing pushes", async () => {
     panel()
-    await waitFor(() => expect(calls("chat_id=chat1")).toBe(1))
+    await waitFor(() => expect(calls("/chats/chat1/files?")).toBe(1))
     act(() => { window.dispatchEvent(new Event("focus")) })
-    await waitFor(() => expect(calls("chat_id=chat1")).toBe(2), later)
+    await waitFor(() => expect(calls("/chats/chat1/files?")).toBe(2), later)
   })
 })
 
