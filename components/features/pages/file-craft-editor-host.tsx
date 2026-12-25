@@ -612,8 +612,8 @@ export function FileCraftEditorHost({ workspaceId, pageId, humanId, applicationI
       run(ask.signal, more).then(value => finish(() => resolve(value)), cause => finish(() => reject(cause)))
     })
     // What became of a save that got no answer: its version, or "absent" when the server ruled it out for good.
-    // Throws when the server cannot tell or does not answer in time.
-    const check = async (request: NativeSaveRequest): Promise<string> => {
+    // Undefined when the server answered that it cannot tell. Throws when it does not answer in time.
+    const check = async (request: NativeSaveRequest): Promise<string | undefined> => {
       setChecking(true)
       try {
         for (const pause of SAVE_CHECK_PAUSES_MS) {
@@ -623,6 +623,7 @@ export function FileCraftEditorHost({ workspaceId, pageId, humanId, applicationI
           try { return savedAs(await limited(Math.min(SAVE_CHECK_MS, timeLeft()), ask => client.reconcile(request, ask))) } catch (cause) {
             if (cause instanceof NativeSaveError) {
               if (cause.reason === "absent") return "absent"
+              if (cause.reason === "conflict") return undefined
               break
             }
           }
@@ -633,6 +634,27 @@ export function FileCraftEditorHost({ workspaceId, pageId, humanId, applicationI
     // The last save whose outcome stayed unknown. It is asked about again before the next one, which would
     // otherwise be refused for a newer version that is this person's own.
     let unknown: NativeSaveRequest | undefined
+    // The unknown save turned out stored: its version is this person's own, and later changes go on top of it.
+    const adopt = (request: NativeSaveRequest, version: string) => {
+      snapshot = { ...snapshot!, version, bytes: request.bytes }
+      setVersion(version); setSavedVersion(version)
+      savedSink.current?.(version)
+    }
+    // Before taking over opens a newer version: is it this person's own save whose answer was lost? Then nobody else
+    // changed the document and the changes stay. Throws when the server does not answer, so nothing is replaced on a guess.
+    const ownSave = async (version: string): Promise<boolean> => {
+      const request = unknown
+      if (!request || request.baseVersion !== snapshot?.version) return false
+      let found: string
+      try { found = savedAs(await limited(SAVE_CHECK_MS, ask => client.reconcile(request, ask))) } catch (cause) {
+        if (cause instanceof NativeSaveError) return false
+        throw cause
+      }
+      if (dead) return false
+      // A save still on its way settles this itself.
+      if (!saving && unknown === request) { unknown = undefined; adopt(request, found) }
+      return found === version
+    }
     // Sends the newest file and answers its version. A save the server ruled out is sent once more, only over the
     // same version and under the same lease. Undefined: the editor shows a newer version since, opened by the
     // person's own choice (Take over), so whatever became of the file says nothing about what is on screen.
@@ -645,11 +667,12 @@ export function FileCraftEditorHost({ workspaceId, pageId, humanId, applicationI
           const found = await check(unknown)
           if (dead) throw Error("ended")
           if (frame !== from) return undefined
-          if (found !== "absent") {
+          // A save of an edit access that ended can't be stored any more, so it does not hold up this one. If it was
+          // stored after all, the server refuses this one for the newer version and replaces nothing.
+          if (found === undefined && unknown.generation === generation) throw Error("native_save_unconfirmed")
+          if (found !== undefined && found !== "absent") {
             if (same(unknown.bytes, current!.bytes)) { unknown = undefined; return found }
-            snapshot = { ...snapshot!, version: found, bytes: unknown.bytes }
-            setVersion(found); setSavedVersion(found)
-            savedSink.current?.(found)
+            adopt(unknown, found)
           }
         }
         unknown = undefined
@@ -675,7 +698,9 @@ export function FileCraftEditorHost({ workspaceId, pageId, humanId, applicationI
           sending = false
           if (dead || cause instanceof NativeSaveError) throw cause
           unknown = request
-          found = await check(request)
+          const answer = await check(request)
+          if (answer === undefined) throw Error("native_save_unconfirmed")
+          found = answer
           unknown = undefined
         }
         sending = false
@@ -853,7 +878,8 @@ export function FileCraftEditorHost({ workspaceId, pageId, humanId, applicationI
         void (async () => {
           const next = await client.read(signal)
           if (dead) return
-          const moved = !snapshot || BigInt(next.version) > BigInt(snapshot.version)
+          const moved = (!snapshot || BigInt(next.version) > BigInt(snapshot.version)) && !((unsaved || saving) && await ownSave(next.version))
+          if (dead) return
           // Changes the app holds and no save does (typed while the edit access went to an agent) are never dropped
           // silently: with the document unchanged they stay and become savable; a newer version replaces them only
           // after the person said so.

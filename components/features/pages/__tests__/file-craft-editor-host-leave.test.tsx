@@ -1154,6 +1154,83 @@ describe("a save of a Craft file that got no answer is checked on the server", (
     expect(screen.getByRole("button", { name: "Download my version" })).toBeInTheDocument()
   })
 
+  // The edit access ended while the save was unknown, and the person takes it again under a new generation.
+  const lostThenTaken = async (head: { version: string; bytes: Uint8Array }, onSaved?: (version: string) => void) => {
+    const view = await mounted(true, onSaved)
+    m.confirmTake.mockReset().mockResolvedValue(false)
+    m.client.save.mockRejectedValueOnce(LOST)
+    press(view.send, 1)
+    await waitFor(() => expect(text()).toContain("couldn't confirm the save"))
+    m.client.lease.mockResolvedValue(lease(false))
+    await act(async () => { events!("lease") })
+    m.client.read.mockResolvedValue({ ...head, fileFormat: "dxf", editorBundle: "a".repeat(64), editorURL: "/b/x/index.html", enginePin: "pin" })
+    m.client.leaseAction.mockResolvedValue({ ...lease(true), generation: "7" })
+    return { ...view, take: () => act(async () => { fireEvent.click(screen.getByRole("button", { name: "Edit" })) }) }
+  }
+
+  it("saves again after the edit access was taken again, although the server can't tell about the old save", async () => {
+    // The server rules nothing out for an access that ended: it answers so every time.
+    const { statuses, send, take } = await lostThenTaken({ version: "1", bytes: new Uint8Array([48]) })
+    await take()
+    await waitFor(() => expect(statuses.at(-1)).toMatchObject({ holderIsMe: true, dirty: true, version: "1" }))
+    for (const [byte, base] of [[2, "1"], [3, "2"], [4, "3"]] as const) {
+      const version = String(Number(base) + 1)
+      m.client.save.mockResolvedValueOnce({ version })
+      press(send, byte)
+      await waitFor(() => expect(statuses.at(-1)).toMatchObject({ dirty: false, version }))
+      expect(m.client.save.mock.calls.at(-1)![0]).toMatchObject({ baseVersion: base, generation: "7", bytes: new Uint8Array([byte]) })
+    }
+    expect(m.client.save).toHaveBeenCalledTimes(4)
+    expect(m.confirmTake).not.toHaveBeenCalled()
+  })
+
+  it("still sends nothing over an unknown save of the same edit access", async () => {
+    const { send } = await mounted()
+    m.client.save.mockRejectedValueOnce(LOST)
+    press(send, 1)
+    await waitFor(() => expect(text()).toContain("couldn't confirm the save"))
+    press(send, 2)
+    await waitFor(() => expect(m.client.reconcile).toHaveBeenCalledTimes(2))
+    await waitFor(() => expect(text()).toContain("couldn't confirm the save"))
+    expect(m.client.save).toHaveBeenCalledOnce()
+  })
+
+  it("goes on from the person's own version when only the answer to its save was lost", async () => {
+    const saved = vi.fn()
+    const { statuses, send, take } = await lostThenTaken({ version: "2", bytes: new Uint8Array([1]) }, saved)
+    send({ type: "dirty", dirty: true })
+    m.client.reconcile.mockResolvedValue({ version: "2" })
+    await take()
+    await waitFor(() => expect(statuses.at(-1)).toMatchObject({ holderIsMe: true, dirty: true, version: "2" }))
+    // Nobody else changed the document, so nothing is asked and the app keeps the later changes.
+    expect(m.confirmTake).not.toHaveBeenCalled()
+    expect(posted("open")).toHaveLength(1)
+    expect(saved.mock.calls).toEqual([["2"]])
+    m.client.save.mockResolvedValueOnce({ version: "3" })
+    press(send, 2)
+    await waitFor(() => expect(statuses.at(-1)).toMatchObject({ dirty: false, version: "3" }))
+    expect(sent(1)).toMatchObject({ baseVersion: "2", generation: "7" })
+  })
+
+  it("asks before another person's version replaces the changes, also when the own save is under it", async () => {
+    const { statuses, take } = await lostThenTaken({ version: "3", bytes: new Uint8Array([99]) })
+    m.client.reconcile.mockResolvedValue({ version: "2" })
+    await take()
+    await waitFor(() => expect(m.confirmTake).toHaveBeenCalledWith("3"))
+    expect(statuses.at(-1)).toMatchObject({ dirty: true })
+    expect(m.client.leaseAction).not.toHaveBeenCalled()
+  })
+
+  it("replaces and takes nothing while the server does not say whose the newer version is", async () => {
+    const { statuses, take } = await lostThenTaken({ version: "2", bytes: new Uint8Array([1]) })
+    m.client.reconcile.mockRejectedValue(Error("offline"))
+    await take()
+    await waitFor(() => expect(m.client.reconcile).toHaveBeenCalledTimes(2))
+    expect(m.confirmTake).not.toHaveBeenCalled()
+    expect(m.client.leaseAction).not.toHaveBeenCalled()
+    expect(statuses.at(-1)).toMatchObject({ dirty: true, version: "1" })
+  })
+
   it("asks nothing after a clear refusal", async () => {
     const { send } = await mounted()
     m.client.save.mockRejectedValueOnce(new NativeSaveError("quota"))
