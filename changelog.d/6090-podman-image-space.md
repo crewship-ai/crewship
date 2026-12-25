@@ -1,0 +1,1 @@
+- **Crewship could miss low disk space when the service could not open Podman’s image directory.** Crewship now checks available space on a verified mount of the same filesystem and warns when it cannot verify the storage. ⚠️ **Behaviour change:** Low space can now trigger existing image cleanup and block builds that would leave too little free space.
