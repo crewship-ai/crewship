@@ -51,6 +51,7 @@ const CHAT_FILES_CAP = 40
 const GROUP_CAP = 6
 const GROUP_ICON: Record<OriginGroupId, LucideIcon> = { chats: MessageSquare, routines: Workflow, issues: CircleDot, auto: CalendarClock }
 type Origins = { status: "loading" } | { status: "error"; message: string } | { status: "ready"; groups: AgentOrigins; totals: Record<OriginGroupId, number>; truncated: boolean }
+type ChatListing = { key: string; controller: AbortController; pending?: () => void; busy: boolean }
 type ChatFiles = { folder: ChatFolder | null; error: string | null }
 type ChatAtts = { items: ChatAttachment[] | null; error: string | null }
 
@@ -88,8 +89,6 @@ export function CrewFilesPanel(props: Omit<CrewFilesProps, "layout" | "initialPl
   const cap = props.page ? Number.POSITIVE_INFINITY : GROUP_CAP
   const places = useMemo(() => buildPlaces({ crewId, crewName: props.crewName, agentSlug: props.agentSlug, agentName: props.agentName, chatId: props.chatId, agents: [], people: props.people }),
     [crewId, props.crewName, props.agentSlug, props.agentName, props.chatId, props.people])
-  // The agent's files first, then the crew's; This chat last, and only when
-  // something is attached to it (see the walk below).
   // Harbor 4: This chat, then the agent's files by origin, then Crew shared.
   const sections = useMemo(() => (["chat", "home", "shared"] as const).map(id => places.find(p => p.id === id)).filter((p): p is Place => !!p), [places])
   const runsPlace = places.find(p => p.id === "runs")
@@ -237,24 +236,53 @@ export function CrewFilesPanel(props: Omit<CrewFilesProps, "layout" | "initialPl
   }, [workspaceId, agentId, agentSlug, props.chatId, nonce])
 
   // The files of the open chat, and of each chat opened in the tree.
-  const chatFilesAt = useRef(new Map<string, string>())
+  // One listing per chat at a time. While it runs, replace the pending
+  // refresh with the newest one, including its hidden-files preference.
+  const listings = useRef(new Map<string, ChatListing>())
+  useEffect(() => {
+    const active = listings.current
+    return () => {
+      for (const entry of active.values()) entry.controller.abort()
+      active.clear()
+    }
+  }, [workspaceId, agentId])
   useEffect(() => {
     if (!agentId) return
+    const active = listings.current
+    for (const [id, entry] of active) {
+      if (!wantedChats.includes(id)) {
+        entry.controller.abort()
+        active.delete(id)
+      }
+    }
     for (const chatId of wantedChats) {
-      const asked = `${workspaceId}:${agentId}:${nonce}:${showHidden}`
-      if (chatFilesAt.current.get(chatId) === asked) continue
-      chatFilesAt.current.set(chatId, asked)
-      // An answer that a newer question overtook is dropped.
-      const latest = () => alive.current && chatFilesAt.current.get(chatId) === asked
-      setChatFiles(c => c[chatId] ? c : { ...c, [chatId]: { folder: null, error: null } })
-      listChatFiles({ workspaceId, agentId, chatId, hidden: showHidden })
-        .then(folder => { if (latest()) setChatFiles(c => ({ ...c, [chatId]: { folder, error: null } })) })
-        .catch(error => { if (latest()) setChatFiles(c => ({ ...c, [chatId]: { folder: null, error: fileErrorMessage(error) } })) })
-      // What people attached: stored rows (on disk or by content address), read through the chat's own route.
-      setChatAtts(c => c[chatId] ? c : { ...c, [chatId]: { items: null, error: null } })
-      listChatAttachments({ workspaceId, agentId, chatId })
-        .then(items => { if (latest()) setChatAtts(c => ({ ...c, [chatId]: { items, error: null } })) })
-        .catch(error => { if (latest()) setChatAtts(c => ({ ...c, [chatId]: { items: null, error: fileErrorMessage(error) } })) })
+      const key = `${nonce}:${showHidden}`
+      const previous = active.get(chatId)
+      if (previous?.key === key) continue
+      const start = () => {
+        const controller = new AbortController()
+        const { signal } = controller
+        const entry: ChatListing = { key, controller, busy: true }
+        active.set(chatId, entry)
+        const args = { workspaceId, agentId, chatId, signal }
+        setChatFiles(c => c[chatId] ? c : { ...c, [chatId]: { folder: null, error: null } })
+        setChatAtts(c => c[chatId] ? c : { ...c, [chatId]: { items: null, error: null } })
+        const files = listChatFiles({ ...args, hidden: showHidden })
+          .then(folder => { if (!signal.aborted && !entry.pending) setChatFiles(c => ({ ...c, [chatId]: { folder, error: null } })) })
+          .catch(error => { if (!signal.aborted) setChatFiles(c => ({ ...c, [chatId]: { folder: null, error: fileErrorMessage(error) } })) })
+        const attachments = listChatAttachments(args)
+          .then(items => { if (!signal.aborted && !entry.pending) setChatAtts(c => ({ ...c, [chatId]: { items, error: null } })) })
+          .catch(error => { if (!signal.aborted) setChatAtts(c => ({ ...c, [chatId]: { items: null, error: fileErrorMessage(error) } })) })
+        void Promise.all([files, attachments]).then(() => {
+          if (signal.aborted) return
+          if (entry.pending) entry.pending()
+          else entry.busy = false
+        })
+      }
+      if (previous?.busy) {
+        previous.key = key
+        previous.pending = start
+      } else start()
     }
   }, [wantedChats, workspaceId, agentId, nonce, showHidden])
   const currentAtts = props.chatId ? chatAtts[props.chatId]?.items ?? null : null

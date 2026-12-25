@@ -63,6 +63,43 @@ describe("the chat Files panel stays current", () => {
     expect(await screen.findByText("out.csv", {}, later)).toBeInTheDocument()
   })
 
+  it("keeps the previous list and queues only one more refresh during a slow listing", async () => {
+    const output = (name: string) => ({ id: name, path: `c1/scout/runs/run1/${name}`, rel_path: name, name, size: 1, place: "runs", actions: ["read"], versions: [] })
+    files = [output("original.csv")]
+    panel()
+    await screen.findByText("original.csv")
+    const respond = api.fetch.getMockImplementation()!
+    const pending = Promise.withResolvers<Response>()
+    let requests = 0
+    api.fetch.mockImplementation((url: string) => {
+      if (url.includes("/chats/chat1/files?") && ++requests === 1) return pending.promise
+      return respond(url)
+    })
+    vi.useFakeTimers()
+    try {
+      const burst = async (event: string) => {
+        emit(event, { run_id: "run1", agent: "scout", agent_id: "a1" })
+        await act(async () => { await vi.advanceTimersByTimeAsync(600) })
+      }
+      await burst("run.started")
+      await burst("file.event")
+      await burst("file.event")
+      await burst("run.completed")
+      expect(requests).toBe(1)
+      expect(screen.getByText("original.csv")).toBeInTheDocument()
+      expect(screen.queryByText("Loading…")).not.toBeInTheDocument()
+      files = [output("final.csv")]
+      await act(async () => {
+        pending.resolve(await json({ files: [], truncated: false }))
+        await vi.advanceTimersByTimeAsync(0)
+      })
+      expect(requests).toBe(2)
+      expect(screen.getByText("final.csv")).toBeInTheDocument()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it("drops cached file names when a refresh loses access to the chat", async () => {
     files = [{ id: "f1", path: "c1/scout/runs/run1/report.csv", rel_path: "report.csv", name: "report.csv", size: 1, place: "runs", actions: ["read"], versions: [] }]
     panel()
