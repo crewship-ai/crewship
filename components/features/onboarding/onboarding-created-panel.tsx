@@ -1,7 +1,8 @@
 "use client"
 
-import { useEffect, useState } from "react"
+import { useEffect, useState, useRef } from "react"
 import { CONCEPT_ICON } from "@/lib/concept-icons"
+import { Button } from "@/components/ui/button"
 import { apiFetch } from "@/lib/api-fetch"
 
 /**
@@ -82,6 +83,7 @@ function num(o: Record<string, unknown>, ...keys: string[]): number {
 export function OnboardingCreatedPanel({
   workspaceId,
   onCrewsFound,
+  onCrewCheck,
 }: {
   workspaceId: string | null
   /** Called after every poll with the number of real (non-setup) crews the
@@ -90,63 +92,84 @@ export function OnboardingCreatedPanel({
    *  that enabled Launch was not, and a person who refreshed after Create
    *  used to land on a disabled Launch with no way to finish setup. */
   onCrewsFound?: (count: number) => void
+  onCrewCheck?: (state: "checking" | "failed" | "ready") => void
 }) {
   const [snapshot, setSnapshot] = useState<{ workspaceId: string | null; inventory: CreatedInventory }>({ workspaceId: null, inventory: EMPTY })
   const inv = snapshot.workspaceId === workspaceId ? snapshot.inventory : EMPTY
 
+  const [check, setCheck] = useState<"checking" | "failed" | "ready">("checking")
+  const retry = useRef<() => void>(() => {})
   useEffect(() => {
     let stopped = false
-    let loading = false
+    const report = (state: "checking" | "failed" | "ready") => {
+      setCheck(state)
+      onCrewCheck?.(state)
+    }
     setSnapshot({ workspaceId, inventory: EMPTY })
-    onCrewsFound?.(0)
-    if (!workspaceId) return
+    report("checking")
+    if (!workspaceId) { onCrewsFound?.(0); return }
 
-    const load = async () => {
-      // A slow poll must finish before another starts. Otherwise an older
-      // inventory can overwrite a newer one, including the count gating Launch.
-      if (loading) return
-      loading = true
+    const q = `?workspace_id=${encodeURIComponent(workspaceId)}`
+    const urls = {
+      crews: `/api/v1/crews${q}`,
+      routines: `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/pipelines${q}`,
+      pages: `/api/v1/pages${q}`,
+    }
+    // Launch depends only on crews. A stalled auxiliary list must neither
+    // delay that answer nor block a manual recheck.
+    const pending = new Map<keyof CreatedInventory, AbortController>()
+    const load = async (key: keyof CreatedInventory) => {
+      if (pending.has(key)) return
+      const controller = new AbortController()
+      pending.set(key, controller)
+      const timer = setTimeout(() => {
+        controller.abort()
+        pending.delete(key)
+        if (!stopped && key === "crews") report("failed")
+      }, 15_000)
       try {
-        const q = `?workspace_id=${encodeURIComponent(workspaceId)}`
-        const responses = await Promise.allSettled([
-          apiFetch(`/api/v1/crews${q}`),
-          apiFetch(`/api/v1/workspaces/${encodeURIComponent(workspaceId)}/pipelines${q}`),
-          apiFetch(`/api/v1/pages${q}`),
-        ])
-        const read = async (r: PromiseSettledResult<Response>) => {
-          if (r.status !== "fulfilled" || !r.value.ok) return null
-          return asArray(await r.value.json().catch(() => null))
+        const response = await apiFetch(urls[key], { signal: controller.signal })
+        const rows = response.ok ? asArray(await response.json()) : null
+        if (stopped || controller.signal.aborted) return
+        if (!rows) throw Error("inventory_unavailable")
+        const items = rows.filter(row => key !== "crews" || str(row, "slug") !== SETUP_CREW_SLUG).map(row => {
+          const slug = str(row, "slug")
+          const name = str(row, "name") || slug
+          if (key === "crews") return { slug, name, id: str(row, "id"), agentCount: num(row, "agent_count", "agentCount", "agents") }
+          if (key === "pages") return { slug, name, panelCount: num(row, "panel_count", "panelCount") }
+          return { slug, name, status: str(row, "status") }
+        })
+        if (key === "crews") {
+          onCrewsFound?.(items.length)
+          report("ready")
         }
-        const [crewRows, routineRows, pageRows] = await Promise.all(responses.map(read))
-        if (stopped) return
-        const crews = crewRows?.filter((c) => str(c, "slug") !== SETUP_CREW_SLUG).map((c) => ({
-          id: str(c, "id"), slug: str(c, "slug"),
-          name: str(c, "name") || str(c, "slug"),
-          agentCount: num(c, "agent_count", "agentCount", "agents"),
-        }))
-        // Failed or malformed responses preserve the last known inventory.
-        // An answered, empty list is the only signal that it is really empty.
-        if (crews) onCrewsFound?.(crews.length)
-        setSnapshot((previous) => ({ workspaceId, inventory: {
-          crews: crews ?? previous.inventory.crews,
-          routines: routineRows?.map((p) => ({
-            slug: str(p, "slug"), name: str(p, "name") || str(p, "slug"), status: str(p, "status"),
-          })) ?? previous.inventory.routines,
-          pages: pageRows?.map((p) => ({
-            slug: str(p, "slug"), name: str(p, "name") || str(p, "slug"), panelCount: num(p, "panel_count", "panelCount"),
-          })) ?? previous.inventory.pages,
-        } }))
+        setSnapshot(previous => ({ workspaceId, inventory: { ...previous.inventory, [key]: items } }))
+      } catch {
+        if (!stopped && !controller.signal.aborted && key === "crews") report("failed")
       } finally {
-        loading = false
+        clearTimeout(timer)
+        if (pending.get(key) === controller) pending.delete(key)
       }
     }
-    void load()
-    const timer = setInterval(() => { void load() }, 4000)
-    return () => { stopped = true; clearInterval(timer) }
-  }, [workspaceId, onCrewsFound])
+    retry.current = () => { report("checking"); void load("crews") }
+    const poll = () => { void load("crews"); void load("routines"); void load("pages") }
+    poll()
+    const timer = setInterval(poll, 4000)
+    return () => {
+      stopped = true
+      clearInterval(timer)
+      for (const controller of pending.values()) controller.abort()
+      retry.current = () => {}
+    }
+  }, [workspaceId, onCrewsFound, onCrewCheck])
 
+  const notice = !workspaceId || check === "ready" ? null : check === "failed"
+    ? <div role="alert" className="text-sm">We couldn’t load your crews.{" "}
+        <Button type="button" size="sm" variant="outline" onClick={() => retry.current()}>Try again</Button>
+      </div>
+    : <p role="status" className="text-sm">We’re checking for a crew you already created. Don’t create another one yet.</p>
   const total = inv.crews.length + inv.routines.length + inv.pages.length
-  if (total === 0) return null
+  if (total === 0) return notice
 
   const Crews = CONCEPT_ICON.crews
   const Routines = CONCEPT_ICON.routines
@@ -154,6 +177,7 @@ export function OnboardingCreatedPanel({
 
   return (
     <div data-testid="onboarding-created-panel" className="space-y-1.5">
+      {notice}
       {/* The page heads this column "Built so far"; this names the source. */}
       <div className="text-micro font-semibold uppercase tracking-wider text-muted-foreground-soft">
         In this workspace

@@ -171,6 +171,7 @@ export default function OnboardingPage() {
   // far" panel. Distinct from createdCrews, which only ever holds what THIS
   // page's Create clicks made: a reload after Create emptied it, Launch went
   // disabled, and the person had a real crew and no way to finish setup.
+  const [crewCheck, setCrewCheck] = useState<"checking" | "failed" | "ready">("checking")
   const [existingCrewCount, setExistingCrewCount] = useState(0)
   // Skip is one click away from Continue and irreversible in the sense that
   // matters — the wizard never opens again — so it asks first.
@@ -322,24 +323,31 @@ export default function OnboardingPage() {
   // Extracted so the step-2 gate can offer a re-check: the probe used to run
   // once on mount, which left anyone who started Docker mid-wizard stuck
   // behind a hard block until they reloaded the page.
-  const checkRuntime = useCallback(async () => {
+  const [runtimeAttempt, setRuntimeAttempt] = useState(0)
+  useEffect(() => {
+    const controller = new AbortController()
     setRuntimeChecking(true)
-    try {
-      const r = await serverFetch("/api/v1/system/runtime")
-      const d = r.ok ? await r.json() : { available: false, in_use: false }
-      setRuntimeReady(Boolean(d.available))
-      setRuntimeInUse(Boolean(d.in_use))
-    } catch {
-      setRuntimeReady(false)
-      setRuntimeInUse(false)
-    } finally {
+    const failed = () => {
+      if (controller.signal.aborted) return
+      controller.abort()
+      setRuntimeReady(null)
+      setRuntimeInUse(null)
       setRuntimeChecking(false)
     }
-  }, [])
-
-  useEffect(() => {
-    void checkRuntime()
-  }, [checkRuntime])
+    const timer = setTimeout(failed, 10_000)
+    void serverFetch("/api/v1/system/runtime", { signal: controller.signal })
+      .then(async response => {
+        const data = response.ok ? await response.json() : null
+        if (controller.signal.aborted) return
+        if (typeof data?.available !== "boolean" || typeof data?.in_use !== "boolean") return failed()
+        setRuntimeReady(data.available)
+        setRuntimeInUse(data.in_use)
+        setRuntimeChecking(false)
+      })
+      .catch(failed)
+      .finally(() => clearTimeout(timer))
+    return () => { controller.abort(); clearTimeout(timer) }
+  }, [runtimeAttempt])
 
   useEffect(() => {
     const cfg = CLI_ADAPTERS[adapter]
@@ -589,6 +597,7 @@ export default function OnboardingPage() {
       return "Paste your CLI token to continue."
     }
     if (step === 3) {
+      if (crewMode === "chat" && crewCheck !== "ready") return crewCheck === "failed" ? "Check your crews before creating another one." : "Checking for existing crews…"
       return crewMode === "template" ? "Pick a template to launch." : "Create a crew in the chat first, then launch."
     }
     return null
@@ -1067,7 +1076,7 @@ export default function OnboardingPage() {
                     <StatusPill
                       data-testid="onboarding-docker-pill"
                       tone={runtimeReady === true ? "success" : runtimeReady === false ? "warn" : "muted"}
-                      label={runtimeReady === true ? "Docker detected" : runtimeReady === false ? "Docker not reachable" : "Checking…"}
+                      label={runtimeReady === true ? "Docker detected" : runtimeReady === false ? "Docker not reachable" : runtimeChecking ? "Checking…" : "Check unavailable"}
                     />
                   </span>
                 </li>
@@ -1086,15 +1095,17 @@ export default function OnboardingPage() {
                 role="alert"
                 data-testid="onboarding-runtime-blocker"
                 action={
-                  runtimeInUse === null || runtimeChecking ? undefined : (
-                    <Button type="button" variant="outline" size="sm" onClick={() => void checkRuntime()} disabled={runtimeChecking}>
+                  runtimeChecking ? undefined : (
+                    <Button type="button" variant="outline" size="sm" onClick={() => setRuntimeAttempt(n => n + 1)} disabled={runtimeChecking}>
                       Check again
                     </Button>
                   )
                 }
               >
-                {runtimeInUse === null || runtimeChecking
+                {runtimeChecking
                   ? "Checking for a container runtime…"
+                  : runtimeInUse === null
+                  ? "We couldn’t check whether this server can start agents. Check your connection, then try again."
                   : // Two different failures with two different fixes, so
                     // they must not share a sentence.
                     runtimeReady
@@ -1346,6 +1357,7 @@ export default function OnboardingPage() {
             <div className="order-2 flex min-h-[460px] flex-col border-hairline max-md:border-t md:order-1 md:min-h-0 md:border-r">
               <OnboardingSetupChat
                 embedded
+                onChooseTemplate={() => setCrewMode("template")}
                 onUnavailable={handleSetupAgentUnavailable}
                 onProposalApplied={handleProposalApplied}
                 onProposalPrepared={setPreparedProposal}
@@ -1365,13 +1377,13 @@ export default function OnboardingPage() {
                 Built so far
                 <ChevronDown className={cn("size-3.5 transition-transform", builtOpen && "rotate-180")} aria-hidden />
               </button>
-              <div className={cn("space-y-3", !builtOpen && "max-md:hidden")}>
+              <div className={cn("space-y-3", !builtOpen && crewCheck === "ready" && "max-md:hidden")}>
                 <div className="text-micro font-semibold uppercase tracking-wider text-muted-foreground-soft max-md:hidden">
                   Built so far
                 </div>
                 {/* The three beats of this step, while there is nothing to
                     show yet. Gone the moment there is a proposal or a crew. */}
-                {createdCrews.length === 0 && !preparedProposal && existingCrewCount === 0 && (
+                {createdCrews.length === 0 && !preparedProposal && crewCheck === "ready" && existingCrewCount === 0 && (
                   <ol className="space-y-2 rounded-lg bg-muted p-3 text-label" aria-label="How this step works">
                     {[
                       ["Describe the work", "Pick a starter prompt or write it in your own words."],
@@ -1406,7 +1418,7 @@ export default function OnboardingPage() {
                     another. Do not create the same crew twice.
                   </Note>
                 )}
-                <OnboardingCreatedPanel workspaceId={onboardingWorkspaceId} onCrewsFound={setExistingCrewCount} />
+                <OnboardingCreatedPanel workspaceId={onboardingWorkspaceId} onCrewsFound={setExistingCrewCount} onCrewCheck={setCrewCheck} />
                 {/* Escape hatch (PRD §4.3). Hidden once a crew exists —
                     switching away then would abandon a real crew. */}
                 {createdCrews.length === 0 && (
