@@ -63,7 +63,7 @@ const INITIAL: Snapshot = { workspaces: [], currentId: null, loading: true, erro
 let snapshot: Snapshot = INITIAL
 let fetched = false
 let directoryLoaded = false
-let inflight: Promise<void> | null = null
+let inflight: Promise<boolean> | null = null
 
 const ssrSnapshot: Snapshot = INITIAL
 
@@ -131,7 +131,7 @@ export function bindWorkspaceSession(userId: string | null) {
   if (userId) void loadWorkspaces()
 }
 
-function loadWorkspaces(): Promise<void> {
+function loadWorkspaces(): Promise<boolean> {
   if (inflight) return inflight
   // Background settings refresh must not unmount active Pages/forms.
   if (snapshot.workspaces.length === 0 && snapshot.currentId === null) setSnapshot({ ...snapshot, loading: true })
@@ -139,13 +139,13 @@ function loadWorkspaces(): Promise<void> {
   inflight = (async () => {
     try {
       const res = await apiFetch("/api/v1/workspaces")
-      if (generation !== storeGeneration) return
+      if (generation !== storeGeneration) return false
       if (!res.ok) {
         failLoad()
-        return
+        return false
       }
       const data = (await res.json()) as WorkspaceData[]
-      if (generation !== storeGeneration) return
+      if (generation !== storeGeneration) return false
       const list = Array.isArray(data) ? data : []
       const persisted = readPersistedId()
       // A partial directory cannot distinguish outage from removal. Preserve
@@ -176,10 +176,12 @@ function loadWorkspaces(): Promise<void> {
         !snapshot.error &&
         snapshot.currentId === next &&
         JSON.stringify(snapshot.workspaces) === JSON.stringify(list)
-      ) return
+      ) return true
       setSnapshot({ workspaces: list, currentId: next, loading: false, error: false })
+      return true
     } catch {
       if (generation === storeGeneration) failLoad()
+      return false
     } finally {
       if (generation === storeGeneration) {
         fetched = true
@@ -246,6 +248,36 @@ function moveAddressTo(id: string | null) {
   window.history.replaceState(state, "", url)
 }
 
+function setWorkspaceId(id: string | null) {
+  if (id !== null && !snapshot.workspaces.some((w) => w.id === id)) return
+  if (snapshot.currentId === id) return
+  // A surface holding unsaved work refuses here and asks the person itself,
+  // then calls this again once they agree. Switching workspaces is not a
+  // navigation and does not reload, so without this the editor was simply
+  // re-keyed and typed edits vanished with no prompt.
+  if (!navigationAllowed(() => setWorkspaceId(id))) return
+  persistId(id)
+  moveAddressTo(id)
+  setSnapshot({ ...snapshot, currentId: id })
+}
+
+/** Use only the freshly loaded directory to identify a workspace after acceptance. */
+export async function selectInvitedWorkspace(userId: string, id: string): Promise<WorkspaceData | null> {
+  const alreadyBound = sessionIdentity === userId
+  bindWorkspaceSession(userId)
+  const generation = storeGeneration
+  // A read already in flight for this account may predate the invitation.
+  // Binding a new account starts its first read after acceptance.
+  if (alreadyBound && inflight) await inflight
+  if (generation !== storeGeneration) return null
+  const loaded = await loadWorkspaces()
+  if (!loaded || generation !== storeGeneration) return null
+  const workspace = snapshot.workspaces.find(row => row.id === id)
+  if (!workspace || snapshot.error) return null
+  setWorkspaceId(id)
+  return snapshot.currentId === id ? workspace : null
+}
+
 export function useWorkspace(): UseWorkspaceReturn {
   const state = useSyncExternalStore(subscribe, getSnapshot, getServerSnapshot)
 
@@ -255,22 +287,9 @@ export function useWorkspace(): UseWorkspaceReturn {
     }
   }, [])
 
-  const setWorkspaceId = useCallback(function setWorkspaceId(id: string | null) {
-    if (id !== null && !snapshot.workspaces.some((w) => w.id === id)) return
-    if (snapshot.currentId === id) return
-    // A surface holding unsaved work refuses here and asks the person itself,
-    // then calls this again once they agree. Switching workspaces is not a
-    // navigation and does not reload, so without this the editor was simply
-    // re-keyed and typed edits vanished with no prompt.
-    if (!navigationAllowed(() => setWorkspaceId(id))) return
-    persistId(id)
-    moveAddressTo(id)
-    setSnapshot({ ...snapshot, currentId: id })
-  }, [])
-
-  const refresh = useCallback(() => {
+  const refresh = useCallback(async () => {
     fetched = false
-    return loadWorkspaces()
+    await loadWorkspaces()
   }, [])
 
   const workspace = state.workspaces.find((w) => w.id === state.currentId) ?? null

@@ -165,19 +165,21 @@ func TestInvitationJournalConcurrentAcceptance(t *testing.T) {
 	seedInvitation(t, db, "audit-concurrent", ws, owner, "audit-concurrent@example.test", "MEMBER", time.Now().Add(time.Hour), nil)
 	h := NewAuthHandler(db, newTestLogger(), nil, nil, false)
 	start := make(chan struct{})
-	results := make(chan int, 2)
+	results := make(chan *httptest.ResponseRecorder, 2)
 	for i := 0; i < 2; i++ {
 		go func() {
 			<-start
 			rr := httptest.NewRecorder()
 			h.AcceptInvitation(rr, withWorkspaceUser(httptest.NewRequest("POST", "/accept", strings.NewReader(`{"token":"tok-audit-concurrent"}`)), "audit-concurrent", ws, "MEMBER"))
-			results <- rr.Code
+			results <- rr
 		}()
 	}
 	close(start)
 	for i := 0; i < 2; i++ {
 		select {
-		case code := <-results:
+		case rr := <-results:
+			checkAcceptedWorkspace(t, rr, ws)
+			code := rr.Code
 			if code != 200 {
 				t.Fatalf("concurrent status%d", code)
 			}
