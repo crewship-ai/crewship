@@ -209,7 +209,7 @@ newer schema). When that happens `--systemd` says so explicitly and tells you
 to restore the pre-migration snapshot **now**:
 
 ```bash
-crewship db restore-snapshot        # see "Rollback / downgrade" below
+crewship db restore-snapshot --list --local  # identify the matching snapshot before restoring
 ```
 
 <Note>
@@ -454,7 +454,12 @@ The restore **prompts for confirmation** before touching the database; pass
 `--yes` to skip the prompt in scripts (without it, a run with closed stdin
 reads EOF and aborts with `aborted (pass --yes to skip confirmation)`).
 
-3. **Reinstall the older binary.** Homebrew: `brew install crewship-ai/tap/crewship@<version>` (or `brew uninstall` + install the pinned tag). Installer: `CREWSHIP_VERSION=vX.Y.Z curl -fsSL …/install.sh | bash`.
+3. **Reinstall the older binary.** Homebrew: `brew install crewship-ai/tap/crewship@<version>` (or `brew uninstall` + install the pinned tag). For the installer, replace `vX.Y.Z` with the previous release tag. Pass the version to the shell running the installer.
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/crewship-ai/crewship/main/scripts/install.sh | CREWSHIP_VERSION=vX.Y.Z bash
+```
+
 4. **Start the older binary** — it boots against the restored schema.
 
 `restore-snapshot` checks whether the database file itself is in use and
