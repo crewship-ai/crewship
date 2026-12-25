@@ -137,6 +137,9 @@ describe("an agent's version of an open FigCraft document", () => {
     act(() => publishCraftAgentVersion({ type: "craft.agent_version", app: "figcraft", pageId: "p", version: "2", baseVersion: "1", mode: "lease_handoff", tool: "component.create", changes: [], agentId: "a", runId: "r" }))
     await waitFor(() => expect(all()).toHaveLength(2))
     expect(screen.getByTestId("agent-working")).toHaveTextContent("The agent created a component. Opening the new version…")
+    // Below the document, never over it.
+    expect(screen.getByTestId("agent-line")).toContainElement(screen.getByTestId("agent-working"))
+    expect(screen.getByTestId("file-craft-stage")).not.toContainElement(screen.getByTestId("agent-working"))
     act(() => windowMessage!({ source: all()[1].contentWindow, origin: "null", data: { type: "figcraft:hello" } }))
     send({ type: "ready" })
     send({ type: "opened", requestId: opens().at(-1)!.requestId })

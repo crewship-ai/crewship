@@ -1066,10 +1066,11 @@ export function FileCraftEditorHost({ workspaceId, pageId, humanId, applicationI
     <div ref={stage} data-testid="file-craft-stage" className={presenting ? "fixed inset-0 z-50 flex flex-col bg-black" : "relative flex flex-1 flex-col"}>
       {/* Opacity, not visibility: a hidden frame stops rendering (#5060). */}
       <div ref={host} className={checkingAccess ? "relative flex-1 opacity-0" : "relative flex-1"} inert={checkingAccess} aria-hidden={checkingAccess || undefined} />
-      {agentLabel && phase !== "connecting" && !presenting && <div className="pointer-events-none absolute inset-x-2 top-2 z-10 flex justify-center text-sm">
-        <p role="status" data-testid="agent-working" className="max-w-full rounded-md border bg-popover px-3 py-1.5 text-popover-foreground shadow-sm">{agentLabel}</p>
-      </div>}
       {presenting && <Button size="sm" variant="secondary" className="absolute right-3 top-3 opacity-60 hover:opacity-100 focus-visible:opacity-100" onClick={() => control.current?.endShow()}>End show</Button>}
+    </div>
+    {/* What the agent does, below the document and never over it. Always there at the same height, so the document does not move. */}
+    <div data-testid="agent-line" className="h-7 shrink-0 truncate border-t px-3 text-xs leading-7 text-muted-foreground">
+      {agentLabel && phase !== "connecting" && !presenting && !cut && <span role="status" data-testid="agent-working" title={agentLabel}>{agentLabel}</span>}
     </div>
   </div>
 }
