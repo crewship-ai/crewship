@@ -509,6 +509,11 @@ instead of a run id. For `--fire-at`, the machine output also includes
 finishes before the asynchronous acknowledgement may still return its ordinary
 `200` result. The API uses `202` for deferred and in-flight async receipts.
 
+An immediate start queued for capacity also returns a `pending_id`. If a
+retry returns `UNKNOWN`, inspect `crewship routine pending get <pending_id>`
+and the run history before starting again. A `pending_id` identifies the
+start. Use the actual `run_id` for `routine result` once the run is linked.
+
 <Note>
 If the routine hits a `kind: approval` gate, `run` terminates with **`status: WAITING`** (exit 0, not a failure): it prints `paused at approval step: <id>` plus the waitpoint token and the `approve`/`reject` command hints, then releases its execution slot. A held `crewship` action inside `foreach` returns the same `WAITING` receipt, with that item's token, once the item starts waiting; that run keeps its slot, shows as `running`, and continues on the server, so the CLI may exit (a server restart cancels it). A held action in a nested routine still blocks a synchronous `run`; use `--async` for those. Before anything waits for a person, interrupting a synchronous `run` still cancels it. Resume it with [`crewship routine waitpoints approve|reject <token>`](#crewship-routine-waitpoints). See [HITL waitpoints](/guides/routines#hitl-waitpoints).
 

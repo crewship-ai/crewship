@@ -68,6 +68,17 @@ necessarily mean background work finished: inspect the returned run/receipt.
 Keep the same local CLI config, server, workspace and account. If account
 verification fails, stop and sign in again.
 
+- For an uncertain `chat start`, repeat the same agent, message, files and
+  options with the original `--request-id` from the error. Keep it for
+  `409 in_progress` and after a chat was created but capacity was exhausted.
+- For `routine run` (immediate, `--delay` or `--fire-at`), inspect run history
+  and pending starts first. A `pending_id` identifies a start. Inspect it with
+  `crewship routine pending get <pending_id>`, especially for `UNKNOWN`.
+  Wait for a `run_id` before using `routine result`.
+- To recover a missing receipt for those starts, `routine schedules create`,
+  `routine schedules now` or a human `page artifact comment --send-to-agent`,
+  repeat the same command with the original `--idempotency-key` from the
+  error. Respect the deduplication window. Check plain comments manually.
 - On `chat outcome unknown`, inspect the chat. To retry `chat answer-again`
   or `chat edit-last` within 24 hours, repeat the identical command here,
   including the same text and flags. Leave `--idempotency-key` omitted if
