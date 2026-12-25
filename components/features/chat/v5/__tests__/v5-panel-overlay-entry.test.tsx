@@ -31,9 +31,14 @@ describe("entering a chat with a remembered document", () => {
   it.each([390, 1024])("keeps the overlay closed from the first render at %s px", width => {
     setWidth(width)
     useDrawerStore.setState({ open: true, activeTab: "artifacts" })
-    render(<Host />)
+    const first = render(<Host />)
     expect(useDrawerStore.getState().open).toBe(false)
     expect(seen.open.every(open => !open)).toBe(true)
+    expect(useV5PanelMemory.getState().sessions.s1.document?.pageId).toBe("p1")
+    first.unmount()
+    setWidth(1440)
+    render(<Host />)
+    expect(useDrawerStore.getState().open).toBe(true)
   })
 
   it("opens the panel on the remembered Sheet on a desktop", () => {
@@ -57,4 +62,34 @@ describe("entering a chat with a remembered document", () => {
     expect(useDrawerStore.getState().open).toBe(action === "visible")
     expect(useV5PanelMemory.getState().sessions.s1.document?.pageId).toBe(action === "visible" ? "p1" : undefined)
   })
+})
+
+function delayed(sessionId: string, pageId?: string, visible = true) {
+  return <V5ChatPanelRegion sessionId={sessionId} agentId="a1" agentName="Scout" executionProfile="trusted" workspaceId="ws" viewerId="u" runActive={false}
+    openDocument={pageId ? { id: `sheet:${pageId}`, title: "Sheet", memory: { kind: "sheet", pageId }, content: null, visible } : null}
+    onCloseDocument={() => {}} canRestoreDocument restoreDocument={() => {}} />
+}
+
+it.each([[1024, 1440], [1440, 1024]])("uses the layout at delivery after resizing from %s to %s", (from, to) => {
+  setWidth(from)
+  useDrawerStore.setState({ open: false, activeTab: "artifacts" })
+  const view = render(delayed("s1"))
+  view.rerender(delayed("s1", "p1", false))
+  expect(useV5PanelMemory.getState().sessions.s1.document?.pageId).toBe("p1")
+  act(() => { setWidth(to); window.dispatchEvent(new Event("resize")) })
+  view.rerender(delayed("s1", "p1"))
+  expect(useDrawerStore.getState().open).toBe(to === 1440)
+  view.rerender(delayed("s1"))
+  view.rerender(delayed("s1", "p1"))
+  expect(useDrawerStore.getState().open).toBe(to === 1440)
+  expect(useV5PanelMemory.getState().sessions.s1.document?.pageId).toBe("p1")
+})
+
+it.each([["s2", "p1"], ["s1", "p2"]])("does not suppress a different document during restore: %s/%s", (chat, page) => {
+  setWidth(1024)
+  useDrawerStore.setState({ open: false, activeTab: "artifacts" })
+  const view = render(delayed("s1"))
+  view.rerender(delayed(chat, page))
+  expect(useDrawerStore.getState().open).toBe(true)
+  expect(useV5PanelMemory.getState().sessions[chat].document?.pageId).toBe(page)
 })
