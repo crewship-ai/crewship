@@ -84,7 +84,10 @@ func (r *Refusal) withSchema(t Tool) *Refusal {
 	}
 	out := *r
 	out.InputSchema = t.InputSchema
-	out.Hint = "Correct the parameters to match input_schema, given here. A change needs a new request_id."
+	// A refusal that names the way on keeps its own hint.
+	if out.Hint == reasonText[ReasonInvalid].hint {
+		out.Hint = "Correct the parameters to match input_schema, given here. A change needs a new request_id."
+	}
 	return &out
 }
 

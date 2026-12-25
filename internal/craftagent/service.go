@@ -265,7 +265,8 @@ func (s *Service) Tools(ctx context.Context, a Adapter, b Binding, q Query) (Sea
 }
 
 func refusalOr(err error, reason string) *Refusal {
-	if r := AsRefusal(err); r != nil && r.Reason != ReasonEngine {
+	// An engine error with a message of its own was written for the agent; any other keeps its cause to itself.
+	if r := AsRefusal(err); r != nil && (r.Reason != ReasonEngine || r.Message != reasonText[ReasonEngine].message) {
 		return r
 	}
 	return Refuse(reason, nil)
