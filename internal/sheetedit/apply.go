@@ -67,6 +67,9 @@ type Saved struct {
 	// Changed are the results that differ between the workbook before a request
 	// with rows or columns and the one saved.
 	Changed []string `json:"changed_results,omitempty"`
+	// Rewritten are formulas that stood in the way of a deletion and were written
+	// again with it, each with its result before and now.
+	Rewritten []string `json:"rewritten,omitempty"`
 	// Unchecked names those of them that depend on the time or random numbers.
 	Unchecked string `json:"not_checked,omitempty"`
 	// Unprinted are cells written outside the print area of their sheet.
@@ -110,8 +113,11 @@ func (r Request) Apply(ctx context.Context, engine Engine, base []byte) (Result,
 		return Result{}, err
 	}
 	was, err := r.drift(ctx, engine, base, plan)
+	var again *rewriting
 	if err != nil {
-		return Result{}, err
+		if again, err = r.rewrite(ctx, engine, was, before, plan, err); err != nil {
+			return Result{}, err
+		}
 	}
 	made, err := engine.Run(ctx, base, plan.Commands)
 	if err != nil {
@@ -201,7 +207,14 @@ func (r Request) Apply(ctx context.Context, engine Engine, base []byte) (Result,
 			return Result{}, err
 		}
 	}
-	return Result{File: final, Plan: plan, Saved: saved(plan, after, changed, unsure, texts)}, nil
+	out := saved(plan, after, changed, unsure, texts)
+	if again != nil {
+		if out.Rewritten, err = again.settle(ctx, engine, plan, final); err != nil {
+			return Result{}, err
+		}
+		out.Tell = strings.TrimSpace(out.Tell + " Tell the person every line of rewritten: whether the new formula means the same was not checked.")
+	}
+	return Result{File: final, Plan: plan, Saved: out}, nil
 }
 
 // avoidable is the problem of the request, when that is all that differs.

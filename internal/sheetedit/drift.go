@@ -83,34 +83,41 @@ var (
 // compare refuses the plan's lines for a result they must not change. was is
 // calculated.
 func (p Plan) compare(ctx context.Context, engine Engine, was []byte) error {
+	_, err := p.compared(ctx, engine, was)
+	return err
+}
+
+// compared is compare and gives the workbook with nothing but the lines done,
+// calculated.
+func (p Plan) compared(ctx context.Context, engine Engine, was []byte) ([]byte, error) {
 	param := p.alone[len(p.alone)-1].param
 	made, err := engine.Run(ctx, was, p.alone)
 	if err != nil {
 		var step *StepError
 		if errors.As(err, &step) && step.Step >= 1 && step.Step <= len(p.alone) {
-			return problem(p.alone[step.Step-1].param, "the engine refused it: %s", step.Why)
+			return nil, problem(p.alone[step.Step-1].param, "the engine refused it: %s", step.Why)
 		}
-		return err
+		return nil, err
 	}
 	// Opened again and calculated from its cells: the engine may have left a
 	// result as it was.
 	now, err := calculated(ctx, engine, made)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	// A result that tells of places, such as a number from ROW, has to change with
 	// them, and one that reads a deleted cell with it. What it must be is worked
 	// out whether it changed or not.
 	right, err := p.placed(ctx, engine, was)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	wrong, err := sheetproof.Drift(ctx, was, now, right, p.moved)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if len(wrong) == 0 {
-		return nil
+		return now, nil
 	}
 	missing := ""
 	if slices.ContainsFunc(wrong, func(d sheetproof.Drifted) bool { return d.Now == "#N/A" }) {
@@ -120,7 +127,7 @@ func (p Plan) compare(ctx context.Context, engine Engine, was []byte) error {
 		missing += " Ranges that one formula goes through side by side must lose the same rows or columns: let them start and end in the same ones. A condition that an empty cell meets, such as \"<>Done\", counts what goes: add a second one, as in COUNTIFS(A2:A9,\"<>Done\",A2:A9,\"<>\")."
 	}
 	if slices.ContainsFunc(wrong, func(d sheetproof.Drifted) bool { return different.MatchString(d.Formula) }) {
-		missing += " Nothing can be deleted under a count of different values, SUMPRODUCT(1/COUNTIF(…)), yet: leave the formula and what it counts as they are, and tell the person."
+		missing += " Under a count of different values, SUMPRODUCT(1/COUNTIF(…)), send the deletion again with that formula for the cells that stay, in cells of the same call and with nothing else in it, and tell the person its old and new result."
 	}
 	if slices.ContainsFunc(wrong, func(d sheetproof.Drifted) bool { return joins.MatchString(d.Formula) }) {
 		missing += " TEXTJOIN leaves empty cells out with TRUE as its second argument."
@@ -137,7 +144,7 @@ func (p Plan) compare(ctx context.Context, engine Engine, was []byte) error {
 		}
 		said += d.String()
 	}
-	return problem(param, "these rows and columns alone would change results: %s%s; the formulas there would read other cells, or it can't be shown that they don't, as with INDEX, MATCH, OFFSET, CELL or INDIRECT. Change those formulas first so that they name their cells, as in SUM(B2:B9), or find them by what they hold, as in INDEX(C2:C9,MATCH(\"x\",A2:A9,0)) in one cell, or put the lines in or delete them elsewhere.%s", said, more, missing)
+	return nil, problem(param, "these rows and columns alone would change results: %s%s; the formulas there would read other cells, or it can't be shown that they don't, as with INDEX, MATCH, OFFSET, CELL or INDIRECT. Change those formulas first so that they name their cells, as in SUM(B2:B9), or find them by what they hold, as in INDEX(C2:C9,MATCH(\"x\",A2:A9,0)) in one cell, or put the lines in or delete them elsewhere.%s", said, more, missing)
 }
 
 // How many formulas placed writes. With more the lines are refused.

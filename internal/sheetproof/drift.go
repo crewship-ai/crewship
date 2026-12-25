@@ -48,9 +48,11 @@ var timed = []string{"NOW", "TODAY", "RAND", "RANDBETWEEN", "RANDARRAY"}
 
 // ofTime finds the cells shown to depend on the time or a random number.
 func ofTime(ctx context.Context, file []byte) (func(sheet, ref string) bool, error) {
-	return sheetresults.Depending(ctx, file, func(name string) bool {
-		return slices.Contains(timed, strings.TrimPrefix(strings.ToUpper(name), "_XLFN."))
-	})
+	return sheetresults.Depending(ctx, file, isTimed)
+}
+
+func isTimed(name string) bool {
+	return slices.Contains(timed, strings.TrimPrefix(strings.ToUpper(name), "_XLFN."))
 }
 
 // after is where a cell of the sheet is now, false when it went with its line.

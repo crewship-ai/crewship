@@ -508,8 +508,8 @@ func TestRealEngineDeletionsUnderACondition(t *testing.T) {
 	}
 }
 
-// Rows under a count of different values stay, and so does its formula. Counts over
-// a whole column are no obstacle.
+// Rows under a count of different values stay when nothing says what the count is
+// to be, and the refusal says how. Counts over a whole column are no obstacle.
 func TestRealEngineDeletionsWithACountOfDifferentValues(t *testing.T) {
 	e := realSheetEditor(t)
 	_, blank, _ := craftapps.Blank(craftapps.Sheet)
@@ -521,9 +521,9 @@ func TestRealEngineDeletionsWithACountOfDifferentValues(t *testing.T) {
 		}
 		return out.File
 	}
-	for _, more := range []string{"", `,"cells":[{"at":"D1","values":[["=SUMPRODUCT(1/COUNTIF(A2:A5,A2:A5))"]]}]`} {
+	for _, more := range []string{"", `,"cells":[{"at":"D1","values":[[4]]}]`} {
 		_, err := editWorkbook(t, e, made(different), `{"sheets":[{"sheet":"Sheet1","delete_rows":["4"]`+more+`}]}`)
-		if err == nil || !strings.Contains(err.Error(), "leave the formula and what it counts as they are") {
+		if err == nil || !strings.Contains(err.Error(), "send the deletion again with that formula for the cells that stay") {
 			t.Errorf("deleted with %q: %v", more, err)
 		}
 	}
@@ -709,6 +709,100 @@ func rewriteSheet(t *testing.T, file []byte, change func(string) string) []byte 
 		t.Fatalf("nothing changed: %v", err)
 	}
 	return out.Bytes()
+}
+
+// A deletion and the formula in its way, in one call. Every other formula has to
+// be proven, with the old result in that cell and with the new one.
+func TestRealEngineDeletesAndWritesTheFormulaAgain(t *testing.T) {
+	e := realSheetEditor(t)
+	_, blank, _ := craftapps.Blank(craftapps.Sheet)
+	const count, five, four = "=SUMPRODUCT(1/COUNTIF(A2:A6,A2:A6))", "SUMPRODUCT(1/COUNTIF(A2:A6,A2:A6))", "=SUMPRODUCT(1/COUNTIF(A2:A5,A2:A5))"
+	write := func(at, formula string) string {
+		return `,"cells":[{"at":"` + at + `","values":[["` + formula + `"]]}]`
+	}
+	for name, tc := range map[string]struct {
+		values       string            // A2:A6, 10 20 30 40 50 when empty
+		cells, other string            // more cells of the first sheet, those of the second
+		typed        map[string]string // by a person, who may use every function
+		request      string            // after "delete_rows":["4"], or all of it
+		want         map[string]string // sheet index, column and row to result
+		rewritten    string
+		refused      string
+	}{
+		"a value of its own": {request: write("D1", four), want: map[string]string{"0 4 1": "4"},
+			rewritten: "'Sheet1'!D1 was =" + five + " and gave 5, now it is " + four + " and gives 4"},
+		"one that is there twice": {values: `[10],[20],[10],[40],[50]`, request: write("D1", four), want: map[string]string{"0 4 1": "4"},
+			rewritten: "and gave 4, now it is " + four + " and gives 4"},
+		"read here and elsewhere": {cells: `,{"at":"E1","values":[["=D1*2"]]}`, other: `=Sheet1!D1+1`, request: write("D1", four), want: map[string]string{"0 5 1": "8", "1 1 1": "5"}},
+		"two, one reads the other": {cells: `,{"at":"D2","values":[["=D1+SUMPRODUCT(1/COUNTIF(A2:A6,A2:A6))"]]}`, request: `,"cells":[{"at":"D1","values":[["` + four + `"],["=D1+SUMPRODUCT(1/COUNTIF(A2:A5,A2:A5))"]]}]`,
+			want: map[string]string{"0 4 1": "4", "0 4 2": "8"}},
+		"one of two":  {cells: `,{"at":"D2","values":[["=D1+SUMPRODUCT(1/COUNTIF(A2:A6,A2:A6))"]]}`, request: write("D1", four), refused: "'Sheet1'!D2"},
+		"it moves up": {cells: `,{"at":"D9","values":[["` + count + `"]]},{"at":"D1","values":[["x"]]}`, request: write("D8", four), want: map[string]string{"0 4 8": "4"}},
+		"a text of digits": {cells: `,{"at":"D1","values":[["=TEXT(INDEX(A2:A6,4),\"000\")"]]},{"at":"E1","values":[["=LEN(D1)&D1"]]}`, request: `,"cells":[{"at":"D1","values":[["=TEXT(INDEX(A2:A5,3),\"000\")"]]}]`,
+			want: map[string]string{"0 4 1": "040", "0 5 1": "3040"}},
+		"on another sheet": {cells: `,{"at":"D1","values":[["x"]]}`, other: "=SUMPRODUCT(1/COUNTIF(Sheet1!A2:A6,Sheet1!A2:A6))",
+			request: `},{"sheet":"Other","cells":[{"at":"A1","values":[["=SUMPRODUCT(1/COUNTIF(Sheet1!A2:A5,Sheet1!A2:A5))"]]}]`, want: map[string]string{"1 1 1": "4"}},
+		"another formula breaks":             {cells: `,{"at":"G1","values":[["=INDEX(A2:A6,3)"]]}`, request: write("D1", four), refused: "'Sheet1'!G1"},
+		"another breaks with the new result": {cells: `,{"at":"F1","values":[["=IF(D1=4,INDEX(A2:A6,3),0)"]]}`, request: write("D1", four), refused: "'Sheet1'!F1"},
+		"a switch beside it": {cells: `,{"at":"E1","values":[[0,"=IF(E1=1,INDEX(A2:A6,3),D1)"]]}`,
+			request: `,"cells":[{"at":"D1","values":[["=4"]]},{"at":"E1","values":[[1]]}]`, refused: "only with nothing else in that call"},
+		"a switch on another sheet": {cells: `,{"at":"F1","values":[["=IF(Other!A1=1,INDEX(A2:A6,3),D1)"]]}`, other: "0",
+			request: write("D1", "=4") + `},{"sheet":"Other","cells":[{"at":"A1","values":[[1]]}]`, refused: "only with nothing else in that call"},
+		"a new sheet before it": {request: write("D1", four) + `},{"name":"New","position":1`, refused: "only with nothing else in that call"},
+		"another sheet deleted": {request: write("D1", four) + `},{"sheet":"Other","delete":true`, refused: "only with nothing else in that call"},
+		"a format too":          {request: write("D1", four) + `,"formats":[{"range":"D1","bold":true}]`, refused: "only with nothing else in that call"},
+		"a row put in too":      {request: write("D1", four) + `,"insert_rows":[{"before":2}]`, refused: "only with nothing else in that call"},
+		"a formula nowhere":     {request: `,"cells":[{"at":"D1","values":[["` + four + `","=1"]]}]`, refused: "only with nothing else in that call"},
+		"an error now":          {request: write("D1", count), refused: "gives the error"},
+		"by chance before":      {cells: `,{"at":"G1","values":[["` + count + `"]]}`, typed: map[string]string{"H1": "=RAND()", "D1": count + "+0*H1"}, request: `,"cells":[{"at":"D1","values":[["=1"]]},{"at":"G1","values":[["` + four + `"]]}]`, refused: "'Sheet1'!D1 depends on the time or a random number"},
+		"by chance now":         {typed: map[string]string{"H1": "=RAND()"}, request: write("D1", four+"+0*H1"), refused: "'Sheet1'!D1 depends on the time or a random number"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			values, other := tc.values, tc.other
+			if values == "" {
+				values = `[10],[20],[30],[40],[50]`
+			}
+			if other == "" {
+				other = "x"
+			}
+			made, err := editWorkbook(t, e, blank, `{"sheets":[{"sheet":"Sheet1","cells":[{"at":"A1","values":[["Kód"],`+values+`]},{"at":"D1","values":[["`+count+`"]]}`+tc.cells+`]},{"name":"Other","cells":[{"at":"A1","values":[["`+other+`"]]}]}]}`)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for at, formula := range tc.typed {
+				if made.File, err = e.Run(t.Context(), made.File, []sheetedit.Command{{ID: "range.setValues", Params: map[string]any{"range": "'Sheet1'!" + at, "parse": false, "values": [][]any{{formula}}}}}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			got, err := editWorkbook(t, e, made.File, `{"sheets":[{"sheet":"Sheet1","delete_rows":["4"]`+tc.request+`}]}`)
+			if tc.refused != "" {
+				if t.Log(err); err == nil || !strings.Contains(err.Error(), tc.refused) {
+					t.Errorf("%v, want %s", err, tc.refused)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			said := strings.Join(got.Saved.Rewritten, "; ")
+			if t.Log(said); said == "" || !strings.Contains(said, tc.rewritten) || !strings.Contains(got.Saved.Tell, "rewritten") {
+				t.Errorf("it says %q", said)
+			}
+			book, err := sheetproof.Read(t.Context(), got.File)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for at, want := range tc.want {
+				var sheet, col, row int
+				if _, err := fmt.Sscan(at, &sheet, &col, &row); err != nil {
+					t.Fatal(err)
+				}
+				if shown := book.Sheets[sheet].Shows(col, row); shown != want {
+					t.Errorf("%s shows %q, want %q", at, shown, want)
+				}
+			}
+		})
+	}
 }
 
 // A formula may choose its cells by a value that the same call writes. The lines
