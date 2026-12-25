@@ -196,6 +196,12 @@ export class SharingError extends Error {
   constructor(message: string, readonly status: number, readonly fromServer = false) { super(message) }
 }
 
+export const uncertainWrite = (error: unknown) => !(error instanceof SharingError) || error.status >= 500 || error.status === 408
+
+export class FolderReopenRequired extends SharingError {
+  constructor(prefix = "") { super(prefix + "The change is unconfirmed. Reopen folder settings to check access before saving again.", 503) }
+}
+
 /**
  * What the Share dialog says about a failure. The server's own text is written
  * for logs and the CLI ("page "x" not found") and never shown here; its status
@@ -434,7 +440,8 @@ export function httpSharingApi(workspaceId: string, guard?: RequestGuard, operat
     folderSettings: readFolder,
     async saveFolderAgents(slug, level, aclVersion) {
       const body = await call(`${folder(slug)}/agent-access?${ws}`, JSON_INIT("PUT", { level, acl_version: aclVersion })) as { acl_version?: unknown } | null
-      return typeof body?.acl_version === "number" ? body.acl_version : aclVersion + 1
+      if (typeof body?.acl_version !== "number") throw unreadable("agent access version")
+      return body.acl_version
     },
     async saveFolderSettings(slug, settings, original, confirmed) {
       if (settings.defaultAudience !== null) throw new SharingError("This server has no default audience for new artifacts in a folder.", 400)
@@ -474,9 +481,22 @@ export function httpSharingApi(workspaceId: string, guard?: RequestGuard, operat
           remember(key)
         }
       } catch (cause) {
+        const prefix = saved.length ? `Saved changes for ${saved.join(", ")}. ` : ""
+        if (uncertainWrite(cause)) {
+          const key = pending[saved.length]
+          const checked = await readFolder(slug).catch(() => null)
+          if (checked?.conditionalVersion === undefined) throw new FolderReopenRequired(prefix)
+          const actual = checked.entries.find(e => entryKey(e) === key)?.level
+          if (actual === wanted.get(key)?.level) {
+            remember(key)
+            const label = (wanted.get(key) ?? was.get(key)!).label
+            throw new SharingError(prefix + `Confirmed the change for ${label} after checking access. Review the remaining changes before saving.`, 409)
+          }
+          if (actual !== was.get(key)?.level) throw new FolderReopenRequired(prefix)
+        }
         const error = cause instanceof SharingError && cause.status === 409 ? conflict() : cause
         if (!saved.length) throw error
-        throw new SharingError(`Saved changes for ${saved.join(", ")}. ${reasonOf(error).replace(/\.?$/, ".")} Reopen the settings to see what the folder has now.`, error instanceof SharingError ? error.status : 500)
+        throw new SharingError(`${prefix}${reasonOf(error).replace(/\.?$/, ".")} Reopen the settings to see what the folder has now.`, error instanceof SharingError ? error.status : 500)
       }
     },
     async bulk(request) {

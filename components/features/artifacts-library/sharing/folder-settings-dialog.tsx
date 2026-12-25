@@ -10,7 +10,7 @@ import {
 import { KINDS, storedKind } from "../kinds"
 import { LevelSelect, SubjectSelect, useSubjects, type Subject } from "./share-controls"
 import {
-  entryKey, SharingError, useFolderSettings, useRecipientChoices, useSharingApi, useSharingHuman, useSharingMutation,
+  entryKey, FolderReopenRequired, SharingError, uncertainWrite, useFolderSettings, useRecipientChoices, useSharingApi, useSharingHuman, useSharingMutation,
   FOLDER_AGENT_LABEL, FOLDER_AGENT_LEVELS,
   type AccessEntry, type DefaultAudience, type FolderAgentLevel, type FolderSettings, type ShareLevel, type SharingApi, type SharingCapabilities,
 } from "./sharing-api"
@@ -105,7 +105,17 @@ function SettingsForm({ workspaceId, folder, initial, capabilities, onClose }: {
     const was = agentsSaved.current
     if (input.agents !== null && was && input.agents !== was.level) {
       // Remember what the server took, so a retry after a failed entry save neither resends it nor fences on the old version.
-      agentsSaved.current = { level: input.agents, aclVersion: await saveAgents(api, input.agents, was) }
+      try {
+        agentsSaved.current = { level: input.agents, aclVersion: await saveAgents(api, input.agents, was) }
+      } catch (error) {
+        if (!uncertainWrite(error)) throw error
+        const fresh = await api.folderSettings(folder.slug).catch(() => null)
+        if (!fresh?.agents) throw new FolderReopenRequired()
+        if (fresh.agents.level === was.level) throw error
+        if (fresh.agents.level !== input.agents) throw new FolderReopenRequired()
+        agentsSaved.current = fresh.agents
+        throw new SharingError("Confirmed the crew agents level after checking access. Review the remaining changes before saving.", 409)
+      }
     }
     await api.saveFolderSettings(folder.slug, { defaultAudience: input.defaultAudience, entries: input.entries }, entriesSaved.current, confirmed => { entriesSaved.current = confirmed })
   }, folder.slug)
@@ -121,7 +131,8 @@ function SettingsForm({ workspaceId, folder, initial, capabilities, onClose }: {
 
   const summary = `${entries.length} ${entries.length === 1 ? "entry" : "entries"}${audience === null ? "" : ` · new artifacts ${audience === "private" ? "private" : "shared like the folder"}`}`
 
-  const submit = () => { if (!save.isPending) save.mutate({ defaultAudience: audience, entries, agents }, { onSuccess: onClose }) }
+  const reopen = save.error instanceof FolderReopenRequired
+  const submit = () => { if (!reopen && !save.isPending) save.mutate({ defaultAudience: audience, entries, agents }, { onSuccess: onClose }) }
 
   return <>
   <CreateSurfaceBody className="flex flex-col gap-4 text-xs">
@@ -178,6 +189,6 @@ function SettingsForm({ workspaceId, folder, initial, capabilities, onClose }: {
     {!capabilities.atomicFolderSave && <p className="text-muted-foreground">Each change is saved on its own; if one fails, the ones before it stay saved.</p>}
     {save.error && <p role="alert" className="text-destructive">{save.error.message}</p>}
   </CreateSurfaceBody>
-  <CreateSurfaceFooter hint={null} onCancel={onClose} primaryLabel={save.isPending ? "Saving…" : "Save"} onPrimary={submit} busy={save.isPending} />
+  <CreateSurfaceFooter hint={null} onCancel={onClose} primaryLabel={save.isPending ? "Saving…" : "Save"} onPrimary={submit} primaryDisabled={reopen} busy={save.isPending} />
   </>
 }
