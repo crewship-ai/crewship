@@ -22,6 +22,7 @@ import (
 	"github.com/crewship-ai/crewship/internal/auth"
 	"github.com/crewship-ai/crewship/internal/craftagent"
 	"github.com/crewship-ai/crewship/internal/craftapps"
+	"github.com/crewship-ai/crewship/internal/database/accessreads"
 	"github.com/crewship-ai/crewship/internal/mooring"
 	"github.com/crewship-ai/crewship/internal/pages"
 	"github.com/crewship-ai/crewship/internal/tsformat"
@@ -416,6 +417,7 @@ func (m *craftNativeAgentManager) craftCreateAllowed(ctx context.Context, a *art
 		return auth.OriginalCredential{}, err
 	}
 	defer tx.Rollback()
+	defer accessreads.Bind(ctx, m.human.pages.db, tx)()
 	return m.craftCreateAuthority(ctx, tx, a, app)
 }
 
@@ -597,6 +599,7 @@ func (m *craftNativeAgentManager) insertCreatedPage(ctx context.Context, a *arti
 		return "", "", err
 	}
 	defer tx.Rollback()
+	defer accessreads.Bind(ctx, m.human.pages.db, tx)()
 	if _, err = m.craftCreateAuthority(ctx, tx, a, app); err != nil {
 		return "", "", err
 	}

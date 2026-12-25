@@ -12,6 +12,7 @@ import (
 
 	"github.com/crewship-ai/crewship/internal/craftapps"
 	"github.com/crewship-ai/crewship/internal/craftsession"
+	"github.com/crewship-ai/crewship/internal/database/accessreads"
 	"github.com/crewship-ai/crewship/internal/journal"
 	"github.com/crewship-ai/crewship/internal/mooring"
 )
@@ -258,6 +259,7 @@ func (m *craftNativeAgentManager) auditGridCraftMCPRead(ctx context.Context, e *
 		return false
 	}
 	defer tx.Rollback()
+	defer accessreads.Bind(ctx, m.human.pages.db, tx)()
 	if m.checkRun(ctx, tx, e) != nil {
 		return false
 	}

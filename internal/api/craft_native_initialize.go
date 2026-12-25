@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/crewship-ai/crewship/internal/database/accessreads"
 	"github.com/crewship-ai/crewship/internal/tsformat"
 	"io"
 	"log/slog"
@@ -329,6 +330,7 @@ func (d *craftNativeDocumentsHTTP) initializeFrom(w http.ResponseWriter, r *http
 		return
 	}
 	defer tx.Rollback()
+	defer accessreads.Bind(r.Context(), m.pages.db, tx)()
 	ctx := context.WithValue(r.Context(), pageAuthReaderKey{}, tx)
 	rec, err := m.pages.loadPageForRead(ctx, WorkspaceIDFromContext(ctx), r.PathValue("slug"))
 	if err != nil {

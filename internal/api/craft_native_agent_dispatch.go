@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/crewship-ai/crewship/internal/database/accessreads"
 	"github.com/crewship-ai/crewship/internal/dispatch"
 	"github.com/crewship-ai/crewship/internal/mooring"
 )
@@ -89,6 +90,7 @@ func (m *craftNativeAgentManager) Authorize(ctx context.Context, a dispatch.Assi
 		return dispatch.Decision{}, err
 	}
 	defer tx.Rollback()
+	defer accessreads.Bind(ctx, m.human.pages.db, tx)()
 	if err = m.checkAssignment(ctx, tx, e, a); err != nil {
 		return dispatch.Decision{}, err
 	}

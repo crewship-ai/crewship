@@ -195,3 +195,75 @@ func TestDirectFallback(t *testing.T) {
 		t.Fatalf("fallback: %v %d %d", err, c.direct.Load(), c2.direct.Load())
 	}
 }
+
+func TestCanceledFirstRequest(t *testing.T) {
+	db, c := openDB(t)
+	const q Query = "SELECT 1"
+	p := New(db, [8]Query{q})
+	defer p.Close()
+	first, cancel := context.WithCancel(t.Context())
+	cancel()
+	var value int
+	if err := q.Row(p.Context(first, db), db).Scan(&value); !errors.Is(err, context.Canceled) {
+		t.Fatalf("first read: %v", err)
+	}
+	if err := q.Row(p.Context(t.Context(), db), db).Scan(&value); err != nil || value != 1 || c.opened.Load() != 1 || c.direct.Load() != 0 {
+		t.Fatalf("second read: %v value=%d prepares=%d direct=%d", err, value, c.opened.Load(), c.direct.Load())
+	}
+}
+
+func TestCloseDuringRequest(t *testing.T) {
+	db, c := openDB(t)
+	const q Query = "SELECT 1"
+	p := New(db, [8]Query{q})
+	ctx := p.Context(t.Context(), db)
+	var value int
+	if err := q.Row(ctx, db).Scan(&value); err != nil || value != 1 {
+		t.Fatal(err)
+	}
+	// Hold an active reader so Close overlaps a request between access checks.
+	rows, err := q.Rows(ctx, db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	done := make(chan struct{})
+	go func() { p.Close(); close(done) }()
+	<-done
+	if err := q.Row(ctx, db).Scan(&value); err == nil {
+		t.Fatal("allowed after shutdown")
+	}
+	if rows, err := q.Rows(ctx, db); err == nil {
+		rows.Close()
+		t.Fatal("listed after shutdown")
+	}
+	if c.direct.Load() != 0 {
+		t.Fatal("retried directly")
+	}
+}
+
+func TestUnboundTransactionSeesRevocation(t *testing.T) {
+	db, c := openDB(t)
+	const q Query = "SELECT EXISTS(SELECT 1 FROM grants)"
+	if _, err := db.Exec("CREATE TABLE grants(id INTEGER); INSERT INTO grants VALUES(1)"); err != nil {
+		t.Fatal(err)
+	}
+	p := New(db, [8]Query{q})
+	defer p.Close()
+	ctx := p.Context(t.Context(), db)
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	var allowed bool
+	if err := q.Row(ctx, tx).Scan(&allowed); err != nil || !allowed {
+		t.Fatalf("initial: %v %v", allowed, err)
+	}
+	if _, err := tx.ExecContext(ctx, "DELETE FROM grants"); err != nil {
+		t.Fatal(err)
+	}
+	if err := q.Row(ctx, tx).Scan(&allowed); err != nil || allowed || c.direct.Load() != 2 {
+		t.Fatalf("revoked: %v %v direct=%d", allowed, err, c.direct.Load())
+	}
+}
