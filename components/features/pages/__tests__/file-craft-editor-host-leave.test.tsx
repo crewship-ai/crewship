@@ -1400,6 +1400,43 @@ describe("a save of a Craft file that got no answer is checked on the server", (
       expect(m.confirmTake).not.toHaveBeenCalled()
     })
 
+    // The answer to acquire (generation 7) is late; the stream reports `news` first.
+    const lateAcquire = async (news: Record<string, unknown>, then = news) => {
+      const view = await lostThenTaken({ version: "1", bytes: new Uint8Array([48]) })
+      m.confirmTake.mockReset().mockResolvedValue(true)
+      const acquired = later<unknown>()
+      m.client.leaseAction.mockImplementation((action: string) => action === "acquire" ? acquired.promise : Promise.resolve(lease(false)))
+      await view.take()
+      await waitFor(() => expect(acquires()).toBe(1))
+      m.client.read.mockResolvedValue(file("4"))
+      m.client.lease.mockResolvedValueOnce(news).mockResolvedValue(then)
+      await act(async () => { events!("lease") })
+      port.postMessage.mockClear()
+      await acquired.resolve({ ...lease(true), generation: "7" })
+      await settle()
+      return view
+    }
+    const anothers = (generation: string | null) => ({ ...lease(false), generation, holder: { display_name: "Eva", kind: "human" } })
+
+    it.each([["with its generation", "8"], ["without a generation", null]])("keeps the changes and grants no edit access when another person's lease was reported first, %s", async (_, generation) => {
+      const { statuses, send } = await lateAcquire(anothers(generation))
+      expect(statuses.at(-1)).toMatchObject({ holderIsMe: false, editing: false, dirty: true, version: "1" })
+      expect(posted("open")).toEqual([])
+      expect(posted("set-access").filter(x => x.readOnly === false)).toEqual([])
+      expect(m.confirmTake).not.toHaveBeenCalled()
+      // Nor can the app save: the server is not even asked.
+      send({ type: "save", bytes: new Uint8Array([5]).buffer })
+      await settle()
+      expect(m.client.save).toHaveBeenCalledOnce()
+    })
+
+    it("goes on when the server confirms the edit access after unclear news", async () => {
+      const { statuses } = await lateAcquire(lease(false), { ...lease(true), generation: "7" })
+      await waitFor(() => expect(statuses.at(-1)).toMatchObject({ holderIsMe: true, dirty: false, version: "4" }))
+      expect(m.confirmTake).toHaveBeenCalledWith("4")
+      expect(releases()).toEqual([])
+    })
+
     it("takes over once on a double click, and keeps what is typed afterwards", async () => {
       const { statuses, send } = await mounted()
       await noLease()

@@ -882,6 +882,7 @@ export function FileCraftEditorHost({ workspaceId, pageId, humanId, applicationI
         let got: string | null = null
         const holds = () => Boolean(lease?.mine && lease.generation === got)
         const over = () => dead || got !== null && !holds()
+        const newer = (view: LeaseView | undefined, than: string | null) => Boolean(view?.generation && than && BigInt(view.generation) > BigInt(than))
         // Changes the app holds and no save does (typed while the edit access went to an agent) are never dropped
         // silently: with the document unchanged they stay and become savable; a newer version replaces them only
         // after the person said so, to that version and those changes. A save may end, a version may open and the
@@ -903,7 +904,7 @@ export function FileCraftEditorHost({ workspaceId, pageId, humanId, applicationI
         }
         // Gives back only what this take over got, once. A late answer never replaces a newer state.
         const giveBack = async () => {
-          if (dead || got === null || returned || lease?.mine && !holds()) return
+          if (dead || got === null || returned || lease?.mine && !holds() || newer(lease, got)) return
           returned = true
           const held = lease
           const current = () => !dead && (lease === held || holds())
@@ -915,12 +916,22 @@ export function FileCraftEditorHost({ workspaceId, pageId, humanId, applicationI
         void (async () => {
           const before = await client.read(signal)
           if (await decide(before.version) === "declined" || dead) return
+          const asked = lease
           const view = leaseView(await client.leaseAction("acquire", {}, signal))
           if (dead) return
           got = view.mine ? view.generation : null
           if (got === null) { showLease(view); return }
-          // This answer may come after the news of a later generation.
-          if (!(lease?.mine && lease.generation && BigInt(lease.generation) > BigInt(got))) lease = view
+          // This answer may come after the news of a later generation, whoever holds that one.
+          if (!newer(lease, got)) {
+            // News without a generation, or of this one without the edit access: which came first is not known.
+            if (lease !== asked && !lease?.mine && (!lease?.generation || lease.generation === got)) {
+              const heard = lease, now = leaseView(await client.lease(signal))
+              if (dead) return
+              // News that came during this question counts, unless it is older than the answer.
+              if (lease === heard || newer(now, lease?.generation ?? null)) showLease(now)
+            } else lease = view
+          }
+          if (over()) { await giveBack(); return }
           // Read again: only from now on nobody else can save.
           const next = await client.read(signal)
           const choice = await decide(next.version)
