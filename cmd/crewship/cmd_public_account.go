@@ -4,18 +4,41 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/spf13/cobra"
 
 	"github.com/crewship-ai/crewship/internal/cli"
 )
 
+func checkAccountServer(cmd *cobra.Command, server string) error {
+	u, err := url.Parse(strings.TrimSpace(server))
+	if err != nil || u.User != nil {
+		return errors.New("use a valid server URL without embedded credentials")
+	}
+	return preflightServerURL(cmd.ErrOrStderr(), server)
+}
+
+func checkAccountPassword(password string) error {
+	if utf8.RuneCountInString(password) < 8 {
+		return errors.New("password must be at least 8 characters")
+	}
+	if len(password) > 72 {
+		return errors.New("password must be at most 72 bytes")
+	}
+	return nil
+}
+
 // Public account endpoints must not inherit a signed-in profile's identity.
 func publicAccountClient(cmd *cobra.Command) (*cli.Client, error) {
 	server := cli.EffectiveServer(flagServer, flagProfile, cliCfg)
 	if server == "" {
 		return nil, errors.New("specify the server with --server or configure the selected profile")
+	}
+	if err := checkAccountServer(cmd, server); err != nil {
+		return nil, err
 	}
 	c := cli.NewClient(strings.TrimRight(server, "/"), "", "").WithContext(cmd.Context())
 	c.HTTPClient.CheckRedirect = func(*http.Request, []*http.Request) error {

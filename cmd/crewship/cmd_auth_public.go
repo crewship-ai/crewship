@@ -19,7 +19,11 @@ var authForgotCmd = &cobra.Command{
 	Short: "Request a password reset email",
 	Args:  cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
-		return postPublicAccount(cmd, "/api/v1/auth/forgot", map[string]string{"email": args[0]}, http.StatusOK,
+		client, err := publicAccountClient(cmd)
+		if err != nil {
+			return err
+		}
+		return postPublicAccount(cmd, client, "/api/v1/auth/forgot", map[string]string{"email": args[0]}, http.StatusOK,
 			"If the account exists and email is configured, check your inbox for a password reset link.")
 	},
 }
@@ -30,6 +34,10 @@ var authResetCmd = &cobra.Command{
 	Long:  "Enter the one-time token and new password at the hidden prompts, or pipe them on two separate lines in that order.",
 	Args:  cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, args []string) error {
+		client, err := publicAccountClient(cmd)
+		if err != nil {
+			return err
+		}
 		read := accountSecretReader(cmd)
 		token, err := read("Reset token")
 		if err != nil {
@@ -39,10 +47,10 @@ var authResetCmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
-		if len(password) < 8 {
-			return errors.New("new password must be at least 8 characters")
+		if err := checkAccountPassword(password); err != nil {
+			return err
 		}
-		return postPublicAccount(cmd, "/api/v1/auth/reset", map[string]string{"token": token, "new_password": password}, http.StatusOK,
+		return postPublicAccount(cmd, client, "/api/v1/auth/reset", map[string]string{"token": token, "new_password": password}, http.StatusOK,
 			"Password reset. Sign in with your new password.")
 	},
 }
@@ -71,38 +79,43 @@ func accountSecretReader(cmd *cobra.Command) func(string) (string, error) {
 
 // Never echo free-form responses from an endpoint that receives credentials.
 // A signup or recovery request does not reveal whether the account exists.
-func postPublicAccount(cmd *cobra.Command, path string, body map[string]string, expected int, message string) error {
-	client, err := publicAccountClient(cmd)
-	if err != nil {
-		return err
-	}
+func postPublicAccount(cmd *cobra.Command, client *cli.Client, path string, body map[string]string, expected int, message string) error {
 	resp, err := client.Post(path, body)
 	if err != nil {
 		return err
 	}
-	if resp.StatusCode != expected {
+	switch {
+	case path == "/api/v1/auth/signup" && resp.StatusCode == http.StatusConflict,
+		path == "/api/v1/auth/forgot" && resp.StatusCode == http.StatusNotFound:
+		resp.Body.Close()
+	case resp.StatusCode == expected:
+		var reply struct {
+			OK bool `json:"ok"`
+		}
+		if err := cli.ReadJSON(resp, &reply); err != nil || !reply.OK {
+			return errors.New("account request could not be confirmed")
+		}
+	default:
 		resp.Body.Close()
 		reason := "account request was not confirmed"
 		switch {
+		case resp.StatusCode >= 500:
+			reason = "account service unavailable"
 		case resp.StatusCode >= 300 && resp.StatusCode < 400:
 			reason = "use the direct server URL"
 		case path == "/api/v1/auth/signup" && resp.StatusCode == http.StatusForbidden:
 			reason = "registration is unavailable on this server"
 		case path == "/api/v1/auth/reset" && resp.StatusCode == http.StatusBadRequest:
 			reason = "check your reset token or request a new link"
+		case resp.StatusCode == http.StatusBadRequest || resp.StatusCode == http.StatusUnprocessableEntity:
+			reason = "invalid account details"
 		}
 		apiErr := &cli.APIError{Status: resp.StatusCode}
 		return cli.WithExitCode(fmt.Errorf("%s (HTTP %d)", reason, resp.StatusCode), apiErr.ExitCode())
 	}
-	var reply struct {
-		OK bool `json:"ok"`
-	}
-	if err := cli.ReadJSON(resp, &reply); err != nil || !reply.OK {
-		return errors.New("account request could not be confirmed")
-	}
 	f := resolvedFormatter(cmd)
 	if !f.RoutesToHuman() {
-		return f.Machine(map[string]any{"ok": true, "status": resp.StatusCode, "message": message})
+		return f.Machine(map[string]any{"ok": true, "status": expected, "message": message})
 	}
 	if f.Format != "quiet" {
 		_, err = fmt.Fprintln(f.Writer, message)
