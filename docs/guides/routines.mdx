@@ -85,6 +85,35 @@ start at a time you pick — following the live version or pinned to it — that
 listed under Triggers until it starts and can be cancelled there. The footer
 names the routine's cost cap and how many runs may go at once.
 
+### Try a change and return to the previous version
+
+Suppose your manual routine `weekly-report` is live at version 3 and
+takes no inputs. You want to try a shorter summary. Use a workspace
+Owner or Admin account for this walkthrough so you can also roll back.
+Select the same workspace in the CLI and the app.
+
+1. Open **Routines**, choose the report and switch to **Full detail**.
+   Under **Versions**, record the live version. In **Steps**, edit the
+   agent's prompt to request three bullet points and save the draft.
+2. Select **Test changes** on the draft bar. Check the sample result.
+   A test can still incur agent costs. If you edit the prompt again,
+   test the saved revision you intend to publish.
+3. Choose **Publish changes**. Review the checks and any changes to what
+   the routine can access. If the check passes and you accept the changes,
+   confirm **Publish v4**. Publishing alone does not start the report.
+4. Choose **Run** and **Run now**. Inspect the result. If the shorter
+   report left out important details, return to version 3.
+
+```bash
+crewship routine versions weekly-report
+crewship routine rollback weekly-report --to 3
+crewship routine versions weekly-report
+```
+
+Check that version 3 is marked as the current head. Rollback makes that
+definition live again. Version 4 stays in history, and the report you
+already ran is still a separate result.
+
 ### The routine page
 
 The header names the routine, its crew and the agent it runs as, and says its

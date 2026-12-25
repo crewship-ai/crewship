@@ -24,6 +24,19 @@ installation refuses Guest run requests with HTTP 503 and code
 administrator must explicitly configure the qualified runtime; a Run share
 alone does not install it. See the [private workflow contract](../specs/restricted-workflows.md).
 
+### Example of publishing and running a routine
+
+A Guest and a Member are preparing a weekly report. The Guest has **View**
+and **Edit** on the shared routine and can change the draft. To publish
+that draft, the Guest also needs **Publish** on the same routine. The
+server checks all three rights and the proposed definition. If publication
+succeeds, the report has a new version. No report has run yet.
+
+The Member wants to run it once. For a single manual run, a Member needs
+the `routine.run` capability. A Manager or higher meets the role check
+directly. The server still checks the run itself. The Guest's publication
+rights give neither person permission to start it.
+
 ## Resource Access v1
 
 Resource Access v1 adds explicit resource sharing to the workspace roles below.
