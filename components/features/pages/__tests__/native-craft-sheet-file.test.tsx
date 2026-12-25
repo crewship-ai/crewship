@@ -96,8 +96,9 @@ async function settle(ms=500){let remaining=ms;do{const step=Math.min(100,remain
 // The status bar's More menu: Radix opens it on pointer down; the clock is fake.
 async function openMore(){fireEvent.pointerDown(screen.getByRole('button',{name:'More'}),{button:0,ctrlKey:false});await settle(100)}
 async function moreItem(name:string){await openMore();fireEvent.click(screen.getByRole('menuitem',{name}));await settle(100)}
-async function mount(format:'xlsx'|'xlsm'='xlsx',toolbar?:HTMLElement,realtimeChatId?:string, generation?:string, versions?:NativeVersionList,extra:{agentActive?:boolean;agentName?:string}={}){
+async function mount(format:'xlsx'|'xlsm'='xlsx',toolbar?:HTMLElement,realtimeChatId?:string, generation?:string, versions?:NativeVersionList,extra:{agentActive?:boolean;agentName?:string}={},canEdit=true){
  client=makeClient(format);mock.client.mockReturnValue(client)
+ if(!canEdit)client.lease.mockResolvedValue({...vacant,can_edit:false})
  if(versions)client.versions.mockResolvedValue(versions)
  if(generation){
   client.open.mockResolvedValue({sessionId:'diagnostic-session',applicationId:'gridcraft',realtime:{canWrite:true,generation:'1'}})
@@ -161,6 +162,32 @@ const presenceEvent=(op_id:string,a1:string,kind?:'read'|'write')=>({
 })
 
 describe('agent presence in a chat workbook',()=>{
+ it.each(['toolbar','footer','standalone'])('shows only the opened version to readers and removes live activity on downgrade in the %s',async surface=>{
+  const bar=surface==='toolbar'?document.createElement('div'):undefined
+  if(bar)document.body.append(bar)
+  const chat=surface==='standalone'?undefined:'chat-1'
+  let end=()=>{}
+  try{
+   end=noteCraftAgentCall('diagnostic-page','chart',{tool:'insert_chart',params:{},agentName:'Morgan'},'diagnostic-workspace')
+   await mount('xlsx',bar,chat,undefined,undefined,{agentActive:true,agentName:'Morgan'},false)
+   const receive=client.events.mock.calls[0][1]
+   const line=bar??screen.getByTestId('agent-line')
+   const reader=()=>{
+    expect(line).toHaveTextContent('Showing version 3')
+    expect(line).not.toHaveTextContent(/Morgan|adding a chart|editing…/)
+    expect(line.querySelector('[data-testid="agent-working"],[data-testid="sheet-agent-presence"],[data-testid="agent-change-note"]')).toBeNull()
+   }
+   reader()
+   await act(async()=>receive('lease',vacant))
+   expect(line).toHaveTextContent('Morgan is adding a chart…')
+   if(chat)act(()=>receive('sheet_agent_presence',presenceEvent('write-1','B8','write')))
+   await act(async()=>receive('lease',{...vacant,can_edit:false}))
+   reader()
+   act(()=>end())
+   reader()
+  }finally{act(()=>end());bar?.remove()}
+ })
+
  it('keeps the editor focused and a write highlight stable while reads change range or end',async()=>{
   realtimeCapabilities=true
   await mount('xlsx',undefined,'chat-1','1')
@@ -419,6 +446,15 @@ describe('a Sheet stored as its workbook file',()=>{
    quiet();expect(opens()).toBe(1)
    await settle(12000)
    expect(note()).toBeNull()
+  })
+  it('hides the saved change immediately when edit access ends',async()=>{
+   await mount('xlsx',undefined,'chat-1','1')
+   serve(['cells']);craft('4','cells',[{kind:'cells',target:"'Data'!B2:B9",count:8}])
+   announce('4');await settle(4000)
+   expect(screen.getByTestId('agent-change-note')).toHaveTextContent('Data!B2:B9')
+   act(()=>client.events.mock.calls[0][1]('lease',{realtime_sheet:true,can_edit:false,can_write:false,holder:null,generation:null}))
+   expect(screen.queryByTestId('agent-change-note')).toBeNull()
+   expect(screen.queryByText(/Data!B2:B9/)).toBeNull()
   })
   describe('what is said about a change belongs to the version on the screen',()=>{
    const at=(target:string)=>[{kind:'cells',target,count:1}],note=()=>screen.queryByTestId('agent-change-note')

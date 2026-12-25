@@ -2735,15 +2735,16 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
   info={openedFile?<>{savedValues&&<p>{SAVED_VALUES_HINT}</p>}<p>{SHEET_SAVES_CELLS}</p></>:undefined} infoLabel={savedValues?SAVED_VALUES:'What saving keeps'} menu={placeLease?[]:menu} busy={busy} label={placeLease?'Document status':undefined}/>
  // A running tool names the change. Otherwise keep the live presence or the editor's opening notice.
  const openingNotice=agentWorking?agentSaved??(applicationId==='wordcraft'?'The agent changed the document. Opening the new version…':'The agent is changing the Sheet…'):undefined
- const agentLabel=useCraftAgentLabel(pageId,applicationId,realtimeSheet?presenceNotice:openingNotice,workspaceId)
- const shownChange=readVerified&&!connectionRetired&&!offerWithdrawn&&!accessCheck&&!editorHidden?agentChange:undefined
  const word=applicationId==='wordcraft'
- const wordVisible=word&&readVerified&&view!==vacant&&!connectionRetired&&!offerWithdrawn&&!accessCheck&&!editorHidden&&!error&&!hostRetiring
- const wordActivity=wordVisible&&view.can_edit===true
- const readerVersion=wordVisible&&!wordActivity&&openedVersion?`Showing version ${openedVersion}`:undefined
+ const activityVisible=readVerified&&view!==vacant&&!connectionRetired&&!offerWithdrawn&&!accessCheck&&!editorHidden&&!error&&!hostRetiring
+ const editorActivity=activityVisible&&view.can_edit===true
+ const agentLabel=useCraftAgentLabel(pageId,editorActivity?applicationId:undefined,editorActivity?(realtimeSheet?presenceNotice:openingNotice):undefined,workspaceId)
+ const shownChange=editorActivity?agentChange:undefined
+ const wordActivity=word&&editorActivity
+ const readerVersion=activityVisible&&!editorActivity&&openedVersion?`Showing version ${openedVersion}`:undefined
  const runningWord=useCraftAgentActivity(pageId,wordActivity?'wordcraft':undefined,workspaceId)
  const wordLine=<AgentActivityLine key={identityKey} text={wordActivity?runningWord??shownChange?.text??agentLabel:readerVersion} saved={wordActivity&&!runningWord&&!!shownChange}/>
- const shownPresence=realtimeSheet&&readVerified&&!connectionRetired
+ const shownPresence=realtimeSheet&&editorActivity
   ?sheetWaits??agentLabel??(agentActive?`${agentName?.trim()||'The agent'} is editing…`:undefined)
   :undefined
  const lineDisabled=busy||networkDown||uncertain||agentWorking
@@ -2760,7 +2761,7 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
   {!realtimeSheet&&reacquire&&<HintTooltip hint={TAKE_OVER_HINT}><Button size="sm" disabled={busy} onClick={()=>control.current('acquire',{})}>{LEASE_LABELS.acquire}</Button></HintTooltip>}
   {lineButton}
   {/* What the agent just changed takes the place of "is editing…": one line, so the row keeps its height. */}
-  {word?wordLine:<span aria-live="polite" className="min-w-0 flex-1 truncate text-xs text-muted-foreground">{shownChange&&<span data-testid="agent-change-note" title={shownChange.text}>{shownChange.text}</span>}</span>}
+  {word?wordLine:<span aria-live="polite" className="min-w-0 flex-1 truncate text-xs text-muted-foreground">{readerVersion}{shownChange&&<span data-testid="agent-change-note" title={shownChange.text}>{shownChange.text}</span>}</span>}
   {shownPresence&&!shownChange&&<span role="status" data-testid="sheet-agent-presence" className="flex min-w-0 items-center gap-1 truncate text-xs text-muted-foreground"><Bot aria-hidden className="size-3.5 shrink-0"/>{shownPresence}</span>}
   <SheetCalculationMark state={calculation.state}/>
   {/* No badges in the bar; the note about saved values is in the menu, and only until the Sheet is recalculated. */}
@@ -2880,8 +2881,8 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
   {!bar&&!editorHidden&&<div data-testid="agent-line" className="h-7 shrink-0 truncate border-t px-3 text-xs leading-7 text-muted-foreground">
    {word?wordLine:<>
    {shownPresence&&!shownChange&&<span role="status" data-testid="sheet-agent-presence">{shownPresence}</span>}
-   {!realtimeSheet&&readVerified&&!connectionRetired&&agentLabel&&!shownChange&&<span role="status" data-testid="agent-working">{agentLabel}</span>}
-   <span aria-live="polite">{shownChange&&<span data-testid="agent-change-note" title={shownChange.text}>{shownChange.text}</span>}</span>
+   {!realtimeSheet&&editorActivity&&agentLabel&&!shownChange&&<span role="status" data-testid="agent-working">{agentLabel}</span>}
+   <span aria-live="polite">{readerVersion}{shownChange&&<span data-testid="agent-change-note" title={shownChange.text}>{shownChange.text}</span>}</span>
    </>}
   </div>}
  </section>
