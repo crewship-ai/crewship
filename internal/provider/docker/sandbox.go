@@ -132,7 +132,7 @@ func (p *Provider) CreateSandbox(ctx context.Context, spec provider.SandboxSpec)
 			return provider.SandboxRef{}, err
 		}
 
-		if err := p.verifyPodmanExec(ctx, ref, true); err != nil {
+		if err := p.initializePodmanSandbox(ctx, ref); err != nil {
 			return provider.SandboxRef{}, err
 		}
 	}
@@ -225,19 +225,59 @@ func (p *Provider) ExecSandbox(ctx context.Context, ref provider.SandboxRef, spe
 	if err := p.auditRunningSandbox(ctx, ref, podman); err != nil {
 		return provider.SandboxExecResult{}, err
 	}
-	dir := provider.SandboxHome
-	if podman {
-		if err := p.verifyPodmanExec(ctx, ref, false); err != nil {
-			return provider.SandboxExecResult{}, err
-		}
-		// The proof and tool are separate execs. Check the keeper again.
-		if err := p.auditRunningSandbox(ctx, ref, true); err != nil {
-			return provider.SandboxExecResult{}, err
-		}
-		spec.Env = privateSandboxEnv(spec.Env)
-		dir = privateSandboxHome
+	if !podman {
+		return p.runSandboxCommand(ctx, ref, spec, provider.SandboxHome)
 	}
-	return p.runSandboxCommand(ctx, ref, spec, dir)
+	spec.Env = privateSandboxEnv(spec.Env)
+	spec.Command = guardedPodmanCommand(spec.Command)
+	spec.OutputLimit += len(execProofMarker)
+	result, err := p.runSandboxCommand(ctx, ref, spec, privateSandboxHome)
+	if err != nil {
+		return provider.SandboxExecResult{}, err
+	}
+	return checkedPodmanResult(result)
+}
+
+// read is a shell builtin, so /proc/self describes the very process that
+// execs the CLI. Keep argv out of the script. Neither an inherited environment
+// variable nor duplicate fields can satisfy a missing kernel field.
+const podmanExecProof = `seen=:
+count=0
+while read -r field a b c d rest; do
+  case "$field" in
+    CapInh:|CapPrm:|CapEff:|CapBnd:|CapAmb:)
+      [ "$a" = 0000000000000000 ] && [ -z "$b" ] || exit 125 ;;
+    NoNewPrivs:)
+      [ "$a" = 1 ] && [ -z "$b" ] || exit 125 ;;
+    Uid:|Gid:)
+      [ "$a:$b:$c:$d" = 1001:1001:1001:1001 ] && [ -z "$rest" ] || exit 125 ;;
+    *) continue ;;
+  esac
+  case "$seen" in *":$field"*) exit 125 ;; esac
+  seen=$seen$field
+  count=$((count+1))
+done < /proc/self/status || exit 125
+[ "$count" = 8 ] || exit 125
+`
+
+// A CLI may itself exit 125. Frame a successful check on the same stream
+// as both tool outputs and remove the marker before returning any bytes.
+const execProofMarker = "crewship-checked:"
+const podmanExecTail = `exec 2>&1
+printf '%s' '` + execProofMarker + `' || exit 125
+exec "$@"`
+
+func guardedPodmanCommand(argv []string) []string {
+	return append([]string{"/bin/sh", "-c", podmanExecProof + checkPodmanHome + podmanExecTail, "crewship-check"}, argv...)
+}
+
+func checkedPodmanResult(result provider.SandboxExecResult) (provider.SandboxExecResult, error) {
+	output, ok := strings.CutPrefix(result.Output, execProofMarker)
+	if !ok {
+		return provider.SandboxExecResult{}, sandboxDenied("ExecProcessProof")
+	}
+	result.Output = output
+	return result, nil
 }
 
 const privateSandboxHome = provider.SandboxHome + "/private"
@@ -267,22 +307,15 @@ done
 umask 077
 /bin/mkdir -m 0700 "$HOME"
 `
-const checkPodmanHome = `[ -d "$HOME" ] && [ ! -L "$HOME" ] || exit 1
-[ "$(/usr/bin/stat -c '%u:%g:%a' "$HOME")" = 1001:1001:700 ]
-exec /bin/cat /proc/self/status`
+const checkPodmanHome = `[ -d "$HOME" ] && [ ! -L "$HOME" ] || exit 125
+[ "$(/usr/bin/stat -c '%u:%g:%a' "$HOME")" = 1001:1001:700 ] || exit 125
+`
 
-// A runtime exec is not necessarily a descendant of the keeper. Exercise
-// the same user and exec transport before trusting it to run a CLI.
-func (p *Provider) verifyPodmanExec(ctx context.Context, ref provider.SandboxRef, initialize bool) error {
-	script := checkPodmanHome
-	dir := privateSandboxHome
-	if initialize {
-		script = initializePodmanHome + script
-		dir = provider.SandboxHome
-	}
+func (p *Provider) initializePodmanSandbox(ctx context.Context, ref provider.SandboxRef) error {
+	script := initializePodmanHome + checkPodmanHome + "exec /bin/cat /proc/self/status"
 	result, err := p.runSandboxCommand(ctx, ref, provider.SandboxExec{
 		Command: []string{"/bin/sh", "-ec", script}, Env: privateSandboxEnv(nil), Timeout: 10 * time.Second, OutputLimit: 65536,
-	}, dir)
+	}, provider.SandboxHome)
 	if err != nil {
 		return sandboxDenied("ExecStatus")
 	}

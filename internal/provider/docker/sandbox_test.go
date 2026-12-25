@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -449,8 +450,11 @@ func TestSandboxPodmanExpandedDrops(t *testing.T) {
 					if err := json.NewDecoder(r.Body).Decode(&opts); err != nil {
 						t.Error(err)
 					}
-					if len(opts.Cmd) > 0 && opts.Cmd[0] == "cli" {
-						if tc.name != "podman" || proofs.Load() != 2 || opts.User != "1001:1001" || opts.WorkingDir != privateSandboxHome || !slices.Contains(opts.Env, "HOME="+privateSandboxHome) || !slices.Contains(opts.Env, "MISE_CACHE_DIR="+privateSandboxHome+"/.cache/mise") {
+					if len(opts.Cmd) >= 2 && opts.Cmd[len(opts.Cmd)-2] == "cli" {
+						if len(opts.Cmd) != 6 || opts.Cmd[0] != "/bin/sh" || !strings.Contains(opts.Cmd[2], "/proc/self/status") || !strings.Contains(opts.Cmd[2], `exec "$@"`) {
+							t.Error("CLI has no in-process proof")
+						}
+						if tc.name != "podman" || proofs.Load() != 1 || opts.User != "1001:1001" || opts.WorkingDir != privateSandboxHome || !slices.Contains(opts.Env, "HOME="+privateSandboxHome) || !slices.Contains(opts.Env, "MISE_CACHE_DIR="+privateSandboxHome+"/.cache/mise") {
 							t.Error("wrong CLI admission or HOME")
 						}
 						enc.Encode(map[string]string{"Id": "tool"})
@@ -462,7 +466,7 @@ func TestSandboxPodmanExpandedDrops(t *testing.T) {
 					}
 					enc.Encode(map[string]string{"Id": "proof"})
 				case strings.HasSuffix(r.URL.Path, "/exec/tool/start"):
-					covHijackUpgrade(t, w, r, covStdcopyFrame(1, "cli version"))
+					covHijackUpgrade(t, w, r, covStdcopyFrame(1, execProofMarker+"cli version"))
 				case strings.HasSuffix(r.URL.Path, "/exec/tool/json"):
 					enc.Encode(map[string]any{"ExitCode": 0, "Running": false})
 				case strings.HasSuffix(r.URL.Path, "/exec/proof/start"):
@@ -550,7 +554,7 @@ func TestSandboxPodmanExpandedDrops(t *testing.T) {
 				}
 				out, err := p.ExecSandbox(t.Context(), ref, provider.SandboxExec{Env: []string{"HOME=" + provider.SandboxHome, "MISE_CACHE_DIR=" + provider.SandboxHome + "/.cache/mise"}, Command: []string{"cli", "--version"}, Timeout: time.Second, OutputLimit: 128})
 				if tc.name == "podman" {
-					if err != nil || out.Output != "cli version" || reads.Load() != 3 {
+					if err != nil || out.Output != "cli version" || reads.Load() != 2 {
 						t.Fatalf("expected checked CLI exec, got %v reads=%d", err, reads.Load())
 					}
 					return
@@ -592,6 +596,47 @@ func TestSandboxPrivateHomeRejectsCopyup(t *testing.T) {
 				}
 			} else if err != nil || statErr != nil || info.Mode().Perm() != 0700 {
 				t.Fatalf("home setup: %v %v", err, statErr)
+			}
+		})
+	}
+}
+
+func TestSandboxPodmanSameProcess(t *testing.T) {
+	valid := emptyKernelCaps + "Uid:\t1001 1001 1001 1001\nGid:\t1001 1001 1001 1001\n"
+	args := []string{"two words", `a'"b`, `$HOME`, ""}
+	for _, tc := range []struct {
+		name, status string
+		exit         int
+		denied       bool
+	}{
+		{"ok", valid, 0, false},
+		{"cli error", valid, 47, false},
+		{"cli shares guard code", valid, 125, false},
+		{"missing", strings.SplitN(valid, "\n", 2)[1], 125, true},
+		{"nonzero", strings.Replace(valid, "0000000000000000", "0000000000000001", 1), 125, true},
+		{"duplicate", valid + "CapEff: 0000000000000000\n", 125, true},
+		{"privileges", strings.Replace(valid, "NoNewPrivs:\t1", "NoNewPrivs:\t0", 1), 125, true},
+		{"uid", strings.Replace(valid, "1001", "0", 1), 125, true},
+		{"gid", strings.Replace(valid, "Gid:\t1001", "Gid:\t0", 1), 125, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			argv := guardedPodmanCommand(append([]string{"/bin/sh", "-c", `printf '<%s>' "$@"; exit "$0"`, strconv.Itoa(tc.exit)}, args...))
+			// Supply the kernel fixture on stdin. The private-home setup has its own test.
+			argv[2] = strings.Replace(strings.Replace(argv[2], checkPodmanHome, "", 1), " < /proc/self/status", "", 1)
+			cmd := exec.CommandContext(t.Context(), argv[0], argv[1:]...)
+			cmd.Stdin = strings.NewReader(tc.status)
+			output, err := cmd.CombinedOutput()
+			if cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != tc.exit {
+				t.Fatalf("exit: %v, output %q", err, output)
+			}
+			got, err := checkedPodmanResult(provider.SandboxExecResult{Output: string(output), ExitCode: tc.exit})
+			if tc.denied {
+				var failure *provider.SandboxError
+				if len(output) != 0 || !errors.As(err, &failure) || failure.Phase != "audit" || failure.Field != "ExecProcessProof" {
+					t.Fatalf("unexpected result: %v %q", err, output)
+				}
+			} else if err != nil || got.ExitCode != tc.exit || got.Output != "<"+strings.Join(args, "><")+">" {
+				t.Fatalf("CLI result %+v %v", got, err)
 			}
 		})
 	}
