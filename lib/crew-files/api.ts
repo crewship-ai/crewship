@@ -54,15 +54,9 @@ function actionsOf(raw: unknown): FileAction[] {
   return Array.isArray(raw) ? raw.filter((a): a is FileAction => typeof a === "string") : []
 }
 
-/** Lists one folder of the crew (storage key; "" is the crew root). */
-export async function listFolder(args: { workspaceId: string; crewId: string; folderKey: string; recursive?: boolean; signal?: AbortSignal }): Promise<FolderListing> {
-  const subdir = args.folderKey ? crewListSubdir(args.crewId, args.folderKey) : ""
-  if (subdir === null) throw new FileRequestError(400, "This folder is not part of the crew.", null)
-  const params = [q(args.workspaceId), subdir ? `subdir=${encodeURIComponent(subdir)}` : "", args.recursive ? "recursive=true" : ""].filter(Boolean).join("&")
-  const response = await send(`/api/v1/crews/${encodeURIComponent(args.crewId)}/files?${params}`, { signal: args.signal }, "read")
-  const header = response.headers.get("X-Crewship-Folder-Actions")
-  const rows = ((await response.json()) as Record<string, unknown>[] | null) ?? []
-  const items: CrewFileItem[] = rows.map(row => ({
+/** One item as the file routes list it. */
+export function toCrewFileItem(row: Record<string, unknown>): CrewFileItem {
+  return {
     id: String(row.id ?? row.path ?? ""),
     path: String(row.path ?? ""),
     name: String(row.name ?? ""),
@@ -73,7 +67,18 @@ export async function listFolder(args: { workspaceId: string; crewId: string; fo
     pending: row.pending === true,
     place: (typeof row.place === "string" ? row.place : "outside") as ServerPlace,
     actions: actionsOf(row.actions),
-  })).filter(item => item.path && item.name)
+  }
+}
+
+/** Lists one folder of the crew (storage key; "" is the crew root). */
+export async function listFolder(args: { workspaceId: string; crewId: string; folderKey: string; recursive?: boolean; signal?: AbortSignal }): Promise<FolderListing> {
+  const subdir = args.folderKey ? crewListSubdir(args.crewId, args.folderKey) : ""
+  if (subdir === null) throw new FileRequestError(400, "This folder is not part of the crew.", null)
+  const params = [q(args.workspaceId), subdir ? `subdir=${encodeURIComponent(subdir)}` : "", args.recursive ? "recursive=true" : ""].filter(Boolean).join("&")
+  const response = await send(`/api/v1/crews/${encodeURIComponent(args.crewId)}/files?${params}`, { signal: args.signal }, "read")
+  const header = response.headers.get("X-Crewship-Folder-Actions")
+  const rows = ((await response.json()) as Record<string, unknown>[] | null) ?? []
+  const items = rows.map(toCrewFileItem).filter(item => item.path && item.name)
   return { items, folderActions: header === null ? null : actionsOf(header.split(",").filter(Boolean)) }
 }
 

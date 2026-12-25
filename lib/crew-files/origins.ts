@@ -1,5 +1,6 @@
 import { apiFetch } from "@/lib/api-fetch"
 
+import { toCrewFileItem, type CrewFileItem } from "./api"
 import { fileRequestError, networkFileError } from "./errors"
 
 /**
@@ -127,30 +128,6 @@ export function whenLabel(iso: string, now: Date = new Date()): string {
   return `${date} ${time}`
 }
 
-/** Two runs in the same minute get "(2)", "(3)" so each name says which one it is. */
-export function runLabels(runs: OriginRun[], now: Date = new Date()): Map<string, string> {
-  const out = new Map<string, string>()
-  const used = new Map<string, number>()
-  for (const run of [...runs].sort((a, b) => Date.parse(a.startedAt) - Date.parse(b.startedAt))) {
-    const base = whenLabel(run.startedAt, now)
-    const n = (used.get(base) ?? 0) + 1
-    used.set(base, n)
-    out.set(run.id, n === 1 ? base : `${base} (${n})`)
-  }
-  return out
-}
-
-/** The state pill of a run; a finished run needs none. */
-export function runPill(status: RunStatus): { label: string; tone: "live" | "bad" | "muted" } | null {
-  switch (status) {
-    case "RUNNING": return { label: "Running", tone: "live" }
-    case "FAILED": return { label: "Failed", tone: "bad" }
-    case "TIMEOUT": return { label: "Timed out", tone: "bad" }
-    case "CANCELLED": return { label: "Cancelled", tone: "muted" }
-  }
-  return null
-}
-
 /** The craft app that opens a file from the explorer today (GridCraft for workbooks). */
 export function craftAppOf(name: string): string | null {
   return /\.(xlsx|xlsm)$/i.test(name) ? "GridCraft" : null
@@ -208,9 +185,49 @@ export async function listAgentRuns(args: { workspaceId: string; agentId: string
   return (Array.isArray(body) ? body : []).map(row => toOriginRun(row as Record<string, unknown>)).filter(r => r.id)
 }
 
-/** Storage keys of a chat's attachments and of a run's records, under the agent's home. */
+/** Storage key of a chat's attachments, under the agent's home. */
 export const attachmentsKey = (crewId: string, agentSlug: string, chatId: string) => `${crewId}/${agentSlug}/attachments/${chatId}`
-export const runKey = (crewId: string, agentSlug: string, runId: string) => `${crewId}/${agentSlug}/runs/${runId}`
+
+// ── What the agent made in a chat ──────────────────────────────────────────
+
+/** A file the agent made in a chat: the newest version, and the older ones, newest first. */
+export interface ChatFile extends CrewFileItem {
+  /** Its path in the chat's folder. */
+  relPath: string
+  versions: CrewFileItem[]
+}
+
+export interface ChatFolder {
+  files: ChatFile[]
+  /** The chat has more files than one listing returns. */
+  truncated: boolean
+}
+
+/** The files the agent made in one chat, as one folder however many messages it took (404 when the reader can't open the chat). */
+export async function listChatFiles(args: { workspaceId: string; agentId: string; chatId: string; hidden?: boolean; signal?: AbortSignal }): Promise<ChatFolder> {
+  const { body } = await getJSON(`/api/v1/agents/${encodeURIComponent(args.agentId)}/chats/${encodeURIComponent(args.chatId)}/files?workspace_id=${encodeURIComponent(args.workspaceId)}${args.hidden ? "&hidden=true" : ""}`, args.signal)
+  const answer = body && typeof body === "object" ? body as { files?: unknown; truncated?: unknown } : {}
+  const rows = Array.isArray(answer.files) ? answer.files as Record<string, unknown>[] : []
+  return {
+    truncated: answer.truncated === true,
+    files: rows.map(row => ({
+      ...toCrewFileItem(row),
+      relPath: str(row.rel_path) || str(row.name),
+      versions: Array.isArray(row.versions) ? (row.versions as Record<string, unknown>[]).map(toCrewFileItem) : [],
+    })).filter(file => file.path && file.name),
+  }
+}
+
+const WORKING_FILE = /\.(sh|bash|zsh|fish|py|js|mjs|cjs|ts|rb|pl|php|ps1|bat|cmd|log|tmp|bak)$/i
+
+/**
+ * Splits what the agent made into results and the scripts and logs it worked
+ * with. When there is nothing but scripts, the scripts are the result.
+ */
+export function splitWorkingFiles(files: ChatFile[]): { results: ChatFile[]; working: ChatFile[] } {
+  const working = files.filter(f => WORKING_FILE.test(f.name))
+  return working.length === files.length ? { results: files, working: [] } : { results: files.filter(f => !WORKING_FILE.test(f.name)), working }
+}
 
 // ── Chat attachments ───────────────────────────────────────────────────────
 
