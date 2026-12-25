@@ -108,7 +108,11 @@ func isBlockedIP(ip net.IP) bool {
 //   - split-horizon DNS where an external-looking hostname resolves to an
 //     internal IP from inside the deployment
 func safeDialContext() func(ctx context.Context, network, address string) (net.Conn, error) {
-	d := &net.Dialer{
+	return safeDialer().DialContext
+}
+
+func safeDialer() *net.Dialer {
+	return &net.Dialer{
 		Timeout: 30 * time.Second,
 		Control: func(network, address string, _ syscall.RawConn) error {
 			host, _, err := net.SplitHostPort(address)
@@ -129,7 +133,6 @@ func safeDialContext() func(ctx context.Context, network, address string) (net.C
 			return nil
 		},
 	}
-	return d.DialContext
 }
 
 // ClassifyFetchError maps an opaque error from the HTTP client into a
