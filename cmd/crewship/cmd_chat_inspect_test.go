@@ -133,3 +133,21 @@ func TestChatAndSharedFileValidation(t *testing.T) {
 		}
 	}
 }
+
+func TestChatContentRequest(t *testing.T) {
+	s := pageStub(t)
+	const path = "/api/v1/agents/a1/chats/c1/content-requests/q1"
+	s.OnGet(path, func(r *http.Request, _ []byte) (int, []byte, string) {
+		if r.URL.Query().Get("workspace_id") != covWSCli3 || r.Header.Get("Authorization") == "" {
+			t.Error("missing identity or workspace")
+		}
+		return 200, []byte(`{"state":"pending","pages":[{"id":"garden","collections":[{"collection":"trees"}]}]}`), "application/json"
+	})
+	out, err := runPageCLI(t, "", "chat", "content-request", "a1", "c1", "q1")
+	if err != nil || !strings.Contains(out, "pending") || !strings.Contains(out, "trees") || len(s.CallsFor("GET", path)) != 1 {
+		t.Fatalf("request: %q, %v", out, err)
+	}
+	if _, err := runPageCLI(t, "", "chat", "content-request", "a1", "..", "q1"); err == nil {
+		t.Fatal("accepted invalid chat ID")
+	}
+}
