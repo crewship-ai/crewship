@@ -766,11 +766,12 @@ func (c *Client) handleSendMessage(msg ClientMessage) {
 	}
 
 	submissionID := askSubmissionID(payload.Metadata)
+	var documentReply sync.Once
 	var acceptDocument func()
 	var refuseDocument func()
 	if payload.DocumentChoice {
 		if payload.ReceiptID == "" || len(payload.ReceiptID) > 64 || !validClientMessageID(payload.ReceiptID) ||
-			(payload.Metadata["open_document"] == nil && payload.Metadata["artifact_refs"] == nil) || submissionID != "" || payload.ClientMessageID != "" {
+			(payload.Metadata["open_document"] == nil && payload.Metadata["artifact_refs"] == nil) || submissionID != "" {
 			c.sendError(errCh, "invalid document receipt")
 			return
 		}
@@ -778,9 +779,8 @@ func (c *Client) handleSendMessage(msg ClientMessage) {
 		// seen the busy state yet, keep both the text and the choice locally.
 		payload.QueueIfBusy = false
 		payload.DeferOnMissingCredential = false
-		var once sync.Once
 		reply := func(kind string) {
-			once.Do(func() {
+			documentReply.Do(func() {
 				data, _ := json.Marshal(ServerMessage{Type: kind, Channel: errCh, Payload: map[string]string{"receipt_id": payload.ReceiptID}})
 				c.safeSend(data)
 			})
@@ -850,7 +850,7 @@ func (c *Client) handleSendMessage(msg ClientMessage) {
 		reservation, releaseReservation, duplicate, reserveErr := c.hub.reserveSend(c.hub.baseRunContext(), c.userID, payload.ChatID, payload.ClientMessageID)
 		defer releaseReservation()
 		if duplicate != nil {
-			c.sendAlreadyAccepted(channel, payload.ChatID, payload.ReceiptID, duplicate)
+			documentReply.Do(func() { c.sendAlreadyAccepted(channel, payload.ChatID, payload.ReceiptID, duplicate) })
 			return
 		}
 		if reserveErr != nil {
@@ -1079,7 +1079,7 @@ func (c *Client) handleSendMessage(msg ClientMessage) {
 			}
 			var accepted *MessageAlreadyAccepted
 			if errors.As(err, &accepted) {
-				c.sendAlreadyAccepted(channel, payload.ChatID, payload.ReceiptID, accepted)
+				documentReply.Do(func() { c.sendAlreadyAccepted(channel, payload.ChatID, payload.ReceiptID, accepted) })
 				return
 			}
 			if errors.Is(err, ErrAgentBusy) {

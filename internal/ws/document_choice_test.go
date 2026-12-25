@@ -89,3 +89,22 @@ func TestDocumentChoiceRejectsInvalidReceipt(t *testing.T) {
 		nextFrame(t, sender, "error")
 	}
 }
+
+func TestDocumentChoiceRetryReturnsSavedReceipt(t *testing.T) {
+	hub := newRunningHub(t)
+	hub.SetChannelAuthorizer(allowAllAuthorizer{})
+	h := &reservingHandler{duplicate: MessageAlreadyAccepted{MessageID: "saved-1", Status: AcceptedStatusSaved}}
+	hub.SetChatHandler(h)
+	sender := newClient(t, hub, "person")
+	_, _, _ = h.ReserveSend(context.Background(), "person", "budget", "client-1")
+	sender.handleSendMessage(ClientMessage{Type: "send_message", Channel: "session:budget", Payload: json.RawMessage(`{"session_id":"budget","content":"read","client_message_id":"client-1","document_choice":true,"receipt_id":"retry-2","metadata":{"open_document":{"page_id":"budget","view":"viewing"}}}`)})
+	ack := payloadOf(t, nextFrame(t, sender, MessageAcceptedFrameType))
+	if ack["status"] != AcceptedStatusSaved || ack["receipt_id"] != "retry-2" || ack["message_id"] != "saved-1" {
+		t.Fatal("missing original document receipt")
+	}
+	select {
+	case frame := <-sender.send:
+		t.Fatalf("unexpected second answer: %s", frame)
+	case <-time.After(35 * time.Millisecond):
+	}
+}

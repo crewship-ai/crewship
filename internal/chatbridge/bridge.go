@@ -1820,6 +1820,12 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 	} else if resend && msgOpt.AcceptDocument != nil {
 		// This turn was saved on its first attempt. Only the original sender
 		// needs to know that the new attempt passed admission.
+		if msgOpt.SendReservation != "" {
+			if err := b.acceptDirectSend(ctx, msgOpt.SendReservation, triggerMessageID); err != nil {
+				return fmt.Errorf("record resend acceptance: %w", err)
+			}
+			b.settleSendWait(msgOpt.SendReservation)
+		}
 		msgOpt.AcceptDocument()
 	}
 
