@@ -101,6 +101,7 @@ func TestRealEngineBuildsAWorkbookInOneCall(t *testing.T) {
 	said, _ := json.Marshal(first.Saved)
 	t.Logf("%s", said)
 	want := sheetedit.Saved{Checked: first.Saved.Checked,
+		Texts: []string{`'Data'!C4 "05.04.2026"; if it is a date, send =DATE(2026,4,5) and give it a date format`},
 		Sheets:  []sheetedit.SavedSheet{{Name: "Souhrn", Used: "A1:B4", Charts: []string{"Tržby podle měsíců"}}, {Name: "Data", Used: "A1:D5", Charts: []string{"Vývoj"}}},
 		Written: first.Saved.Written,
 		Results: map[string]string{"'Souhrn'!B2": "3600.5", "'Souhrn'!B3": first.Saved.Results["'Souhrn'!B3"], "'Souhrn'!B4": "Březen", "'Data'!B5": "3600.5", "'Data'!D2": "46053"}}
