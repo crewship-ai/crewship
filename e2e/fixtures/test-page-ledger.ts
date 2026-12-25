@@ -1,6 +1,7 @@
 /**
  * Manual acceptance only. Set TEST_EXPECTED_ORIGIN, TEST_EXPECTED_WORKSPACE_SLUG
  * and TEST_LEDGER_DIR (private scratchpad outside Playwright's output tree).
+ * A missing 201 receipt requires manual review, even when the slug matches.
  * Recovery after an interrupted run, using the same target and owner env:
  * node --experimental-strip-types e2e/fixtures/test-page-ledger.ts <record.json>
  */
@@ -98,20 +99,21 @@ export async function cleanupTrackedPage(api: APIRequestContext, file: string) {
   const entry = await load(file)
   const owner = await verifyAccount(api, entry.suite, "OWNER", required(ownerKey(entry.suite) + "_EMAIL"))
   if (entry.owner !== owner.id) throw new Error("Wrong TEST owner")
-  if (entry.cleaned) return
   const url = (ref: string) => pages(entry) + "/" + encodeURIComponent(ref) + query(entry)
-  const lookup = await api.get(url(entry.id ? "@" + entry.id : entry.slug), { maxRedirects: 0 })
-  if (lookup.status() === 404) {
-    console.log("TEST page absent or inaccessible, no deletion", entry.run)
-    if (entry.id) throw new Error("Cannot verify recorded page")
-    return
+  if (typeof entry.id !== "string" || !/^[a-zA-Z0-9_-]+$/.test(entry.id)) {
+    const lookup = await api.get(url(entry.slug), { maxRedirects: 0 })
+    const candidate = lookup.status() === 200 ? await lookup.json() : {}
+    console.error("Unverified TEST candidate", {
+      slug: entry.slug, id: candidate.id, owner: candidate.owner, created_at: candidate.created_at,
+      status: lookup.status(),
+    })
+    throw new Error("Missing creation receipt, manual review required")
   }
+  if (entry.cleaned) return
+  const lookup = await api.get(url("@" + entry.id), { maxRedirects: 0 })
   if (lookup.status() !== 200) throw new Error("Cannot verify TEST page")
-  const id = verifyPage(entry, await lookup.json())
-  if (!entry.id) {
-    entry.id = id
-    await persist(file, entry)
-  }
+  verifyPage(entry, await lookup.json())
+  const id = entry.id
   const removed = await api.delete(url("@" + id), { maxRedirects: 0, timeout: 8000 })
   if (!removed.ok()) throw new Error("Cleanup HTTP " + removed.status())
   await persist(file, { ...entry, cleaned: true })
