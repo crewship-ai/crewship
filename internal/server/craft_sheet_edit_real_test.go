@@ -101,6 +101,7 @@ func TestRealEngineBuildsAWorkbookInOneCall(t *testing.T) {
 	said, _ := json.Marshal(first.Saved)
 	t.Logf("%s", said)
 	want := sheetedit.Saved{Checked: first.Saved.Checked,
+		Texts:   []string{`'Data'!C4 "05.04.2026"; if it is a date, send =DATE(2026,4,5) and give it a date format`},
 		Sheets:  []sheetedit.SavedSheet{{Name: "Souhrn", Used: "A1:B4", Charts: []string{"Tržby podle měsíců"}}, {Name: "Data", Used: "A1:D5", Charts: []string{"Vývoj"}}},
 		Written: first.Saved.Written,
 		Results: map[string]string{"'Souhrn'!B2": "3600.5", "'Souhrn'!B3": first.Saved.Results["'Souhrn'!B3"], "'Souhrn'!B4": "Březen", "'Data'!B5": "3600.5", "'Data'!D2": "46053"}}
@@ -774,6 +775,50 @@ func TestRealEngineRenamesTheSheetALimitNames(t *testing.T) {
 		t.Logf("%s: renamed, its name in the rules: %t", name, strings.Contains(now, "Rozpočet"))
 		if strings.Contains(now, "Sheet1") {
 			t.Errorf("%s: a limit still names Sheet1: %s", name, now)
+		}
+	}
+}
+
+// A workbook another program made: the engine opens what was written into its
+// file, and every value and formula in it reads as before.
+func TestRealEngineOpensAWorkbookChangedInPlace(t *testing.T) {
+	e := realSheetEditor(t)
+	for _, name := range []string{"everything.xlsx", "script-made.xlsx"} {
+		base, err := os.ReadFile("../sheetpatch/testdata/" + name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r, err := sheetedit.Parse(json.RawMessage(`{"sheets":[{"sheet":"Data","freeze":"B2","widths":[{"columns":"A:C","chars":17}],"formats":[{"range":"A1:C1","bold":true,"fill":"#1F4E79","color":"#FFFFFF","border":"all"},{"range":"B2:B9","number":"#,##0.00 \"Kč\"","font":"Georgia","size":12},{"range":"J20:K22","fill":"#FFE699"}]}]}`), goapi.CraftAgentFormulaRefusal)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out, err := r.ApplyInPlace(t.Context(), e, base)
+		if err != nil {
+			t.Errorf("%s: %v", name, err)
+			continue
+		}
+		// What the engine itself reads: its own save shows the same cells.
+		read := func(file []byte) sheetproof.Outline {
+			t.Helper()
+			made, err := e.Run(t.Context(), file, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			book, err := sheetproof.Read(t.Context(), made)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return book
+		}
+		was, is := read(base), read(out.File)
+		for i, s := range was.Sheets {
+			for row := 1; row <= 30; row++ {
+				for col := 1; col <= 12; col++ {
+					if a, b := s.Shows(col, row), is.Sheets[i].Shows(col, row); a != b {
+						t.Errorf("%s, %s row %d column %d: %q became %q", name, s.Name, row, col, a, b)
+					}
+				}
+			}
 		}
 	}
 }

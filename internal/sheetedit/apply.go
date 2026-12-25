@@ -68,10 +68,12 @@ type Saved struct {
 	// with rows or columns and the one saved.
 	Changed []string `json:"changed_results,omitempty"`
 	// Unchecked names those of them that depend on the time or random numbers.
-	Unchecked string            `json:"not_checked,omitempty"`
-	Tell      string            `json:"tell,omitempty"`
-	Results   map[string]string `json:"results,omitempty"`
-	More      string            `json:"more,omitempty"`
+	Unchecked string `json:"not_checked,omitempty"`
+	// Texts are cells with a text that was probably meant as a value.
+	Texts   []string          `json:"stored_as_text,omitempty"`
+	Tell    string            `json:"tell,omitempty"`
+	Results map[string]string `json:"results,omitempty"`
+	More    string            `json:"more,omitempty"`
 }
 
 // SavedSheet is one sheet, in the workbook's order.
@@ -123,8 +125,29 @@ func (r Request) Apply(ctx context.Context, engine Engine, base []byte) (Result,
 	if err != nil {
 		return Result{}, err
 	}
+	// Which result a sort would change is said before the files are compared. What
+	// else goes wrong there, the comparison names better.
+	rounded, unsorted := plan.sortedRight(ctx, engine, base, asking)
+	var why *Problem
+	if errors.As(unsorted, &why) {
+		return Result{}, why
+	}
+	if ctx.Err() != nil {
+		return Result{}, context.Cause(ctx)
+	}
+	plan.Change.Rounded = rounded
 	if err := sheetproof.Compare(ctx, base, asking, plan.Change); err != nil {
 		return Result{}, avoidable(err)
+	}
+	if unsorted != nil {
+		return Result{}, unsorted
+	}
+	refusal, texts, err := TextInsteadOfValue(ctx, asking, written(plan.Change))
+	if err != nil {
+		return Result{}, err
+	}
+	if refusal != "" {
+		return Result{}, problem("cells", "%s", refusal)
 	}
 	// The results so far are the ones the engine wrote beside the change. The
 	// file is opened again and every formula calculated from its cells. It is
@@ -171,7 +194,7 @@ func (r Request) Apply(ctx context.Context, engine Engine, base []byte) (Result,
 			return Result{}, err
 		}
 	}
-	return Result{File: final, Plan: plan, Saved: saved(plan, after, changed, unsure)}, nil
+	return Result{File: final, Plan: plan, Saved: saved(plan, after, changed, unsure, texts)}, nil
 }
 
 // avoidable is the problem of the request, when that is all that differs.
@@ -215,7 +238,7 @@ func result(s sheetproof.SheetOutline, col, row int) string {
 	return shown
 }
 
-func saved(plan Plan, book sheetproof.Outline, changed, unsure []string) Saved {
+func saved(plan Plan, book sheetproof.Outline, changed, unsure, texts []string) Saved {
 	out := Saved{Checked: "Compared with the saved file: what was asked for is in it and nothing else changed, so do not read it again. Results come from the Sheet engine; whether a formula is the right one is not checked.", Written: plan.Areas}
 	if n := len(plan.Taken); n > maxSaidTaken {
 		out.Format = strings.Join(plan.Taken[:maxSaidTaken], "; ") + fmt.Sprintf("; %d more", n-maxSaidTaken)
@@ -248,10 +271,11 @@ func saved(plan Plan, book sheetproof.Outline, changed, unsure []string) Saved {
 		out.Tell = strings.TrimSpace(out.Tell + " Read the formulas in check_formulas and write them again where they now mean other cells; tell the person.")
 	}
 	var more []string
+	out.Texts = texts
 	for _, x := range []struct {
 		list *[]string
 		name string
-	}{{&out.Extended, "extended"}, {&out.Short, "not_counted"}, {&out.Check, "check_formulas"}, {&out.Changed, "changed_results"}} {
+	}{{&out.Extended, "extended"}, {&out.Short, "not_counted"}, {&out.Check, "check_formulas"}, {&out.Changed, "changed_results"}, {&out.Texts, "stored_as_text"}} {
 		if n := len(*x.list) - maxSaidAreas; n > 0 {
 			*x.list = (*x.list)[:maxSaidAreas]
 			more = append(more, fmt.Sprintf("%d more in %s", n, x.name))

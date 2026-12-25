@@ -63,7 +63,7 @@ func writeGridCraftNumericBlankRange(t *testing.T, book []byte) []byte {
 	if err != nil {
 		t.Fatalf("could not plan write (%s)", craftsession.Code(err))
 	}
-	candidate, err := gridCraftMCPApplyPlan(ctx, session, closeSession, book, call, plan, nil)
+	candidate, err := gridCraftMCPApplyPlan(ctx, session, closeSession, book, call, plan, nil, nil)
 	if err != nil {
 		var loss *craftsession.FidelityLossError
 		if errors.As(err, &loss) {

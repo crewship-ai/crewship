@@ -24,6 +24,14 @@ type Drifted struct {
 	// Timed: its formula names a function that gives another result on every
 	// calculation, or a cell that does. That may be the reason, or not.
 	Timed bool
+	// slight is what Slight gives; only SortDrift sets it.
+	slight bool
+}
+
+// Slight: both results are numbers no more than maxRounding apart, and no more than
+// a part in 10^9 of the larger one. SortDrift says it.
+func (d Drifted) Slight() bool {
+	return d.slight
 }
 
 func (d Drifted) String() string {

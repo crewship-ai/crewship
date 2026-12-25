@@ -6,6 +6,9 @@ type Change struct {
 	// Sheets are the workbook's sheets after the change, in order. Nil: the same
 	// sheets, unchanged.
 	Sheets []Sheet
+	// Rounded are the formulas whose result may differ from the one before because
+	// a sort made a total add up in another order; SortDrift shows which.
+	Rounded map[Place]bool
 }
 
 // Sheet is one sheet after the change.
@@ -35,6 +38,12 @@ type Sheet struct {
 	// when ChangesCharts is set.
 	Charts        []Chart
 	ChangesCharts bool
+	// Sort and Filter come last, see arrange.go.
+	Sort   *Sort
+	Filter *Filter
+	// Rules are conditional formats, Validations limits on what can be typed.
+	Rules       []Rule
+	Validations []Validation
 	// Ref is the caller's name for the formats asked for, see Difference.Ref.
 	Ref string
 }
@@ -94,7 +103,7 @@ type Chart struct {
 	At *Area
 	// Title is its title; nil stays.
 	Title *string
-	// Type is column, bar, line, pie, doughnut or area.
+	// Type is column, bar, line, pie, doughnut or area; "" stays.
 	Type string
 	// Data are the cells a new chart shows, on the sheet named so afterwards.
 	// With them a chart there was shows these cells from now on.

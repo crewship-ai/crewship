@@ -67,7 +67,7 @@ func TestCreateAgent_DefaultCraftCanBeReplaced(t *testing.T) {
 	if excel == nil {
 		t.Fatal("first run lacks the bundled Excel guide")
 	}
-	if !strings.Contains(excel.Content, `version: "1.5.0"`) || !strings.Contains(excel.Content, "Live Sheet from Files") {
+	if !strings.Contains(excel.Content, `version: "1.6.0"`) || !strings.Contains(excel.Content, "Live Sheet from Files") {
 		t.Fatal("first run lacks the current Excel guide for open workbooks")
 	}
 	// What is particular to one application is in its kind guide, which the

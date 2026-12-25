@@ -75,8 +75,9 @@ func (r Request) puts() Request {
 }
 
 var (
-	pairs = regexp.MustCompile(`(?i)\b(COUNTIFS?|SUMIFS?|AVERAGEIFS?|MINIFS|MAXIFS|SUMPRODUCT)\s*\(`)
-	joins = regexp.MustCompile(`(?i)\bTEXTJOIN\s*\(`)
+	pairs     = regexp.MustCompile(`(?i)\b(COUNTIFS?|SUMIFS?|AVERAGEIFS?|MINIFS|MAXIFS|SUMPRODUCT)\s*\(`)
+	different = regexp.MustCompile(`(?i)/\s*COUNTIFS?\s*\(`)
+	joins     = regexp.MustCompile(`(?i)\bTEXTJOIN\s*\(`)
 )
 
 // compare refuses the plan's lines for a result they must not change. was is
@@ -117,6 +118,9 @@ func (p Plan) compare(ctx context.Context, engine Engine, was []byte) error {
 	}
 	if slices.ContainsFunc(wrong, func(d sheetproof.Drifted) bool { return pairs.MatchString(d.Formula) }) {
 		missing += " Ranges that one formula goes through side by side must lose the same rows or columns: let them start and end in the same ones. A condition that an empty cell meets, such as \"<>Done\", counts what goes: add a second one, as in COUNTIFS(A2:A9,\"<>Done\",A2:A9,\"<>\")."
+	}
+	if slices.ContainsFunc(wrong, func(d sheetproof.Drifted) bool { return different.MatchString(d.Formula) }) {
+		missing += " Nothing can be deleted under a count of different values, SUMPRODUCT(1/COUNTIF(…)), yet: leave the formula and what it counts as they are, and tell the person."
 	}
 	if slices.ContainsFunc(wrong, func(d sheetproof.Drifted) bool { return joins.MatchString(d.Formula) }) {
 		missing += " TEXTJOIN leaves empty cells out with TRUE as its second argument."

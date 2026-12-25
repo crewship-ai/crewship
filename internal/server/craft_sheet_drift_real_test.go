@@ -457,6 +457,87 @@ func TestRealEngineDeletionsBesideEachOther(t *testing.T) {
 	}
 }
 
+// The condition of a count may be a cell or an area. What it gives after a deletion
+// is exact, or the deletion is refused.
+func TestRealEngineDeletionsUnderACondition(t *testing.T) {
+	e := realSheetEditor(t)
+	_, blank, _ := craftapps.Blank(craftapps.Sheet)
+	set := func(at string, rows ...[]any) sheetedit.Command {
+		return sheetedit.Command{ID: "range.setValues", Params: map[string]any{"range": at, "parse": false, "values": rows}}
+	}
+	base, err := e.Run(t.Context(), blank, []sheetedit.Command{
+		set("Sheet1!A1:C6", []any{"k", nil, "want"}, []any{"x", nil, "x"}, []any{"y", nil, "y"}, []any{"x", nil, "z"}, []any{"y", nil, "x"}, []any{"x", nil, "y"}),
+		{ID: "formulas.defineName", Params: map[string]any{"name": "Wanted", "refersTo": "=Sheet1!$C$2:$C$5"}},
+		{ID: "home.insertSheet", Params: map[string]any{"name": "Out"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const refused = "refused"
+	for formula, right := range map[string][]string{
+		`=COUNTIF(Sheet1!A2:A6,Sheet1!C4)`:                {refused}, // the cell goes
+		`=IFERROR(COUNTIF(Sheet1!A2:A6,Sheet1!C4),0)`:     {refused},
+		`=COUNTIF(Sheet1!A2:A6,"<>"&Sheet1!C4)`:           {refused},
+		`=COUNTIF(Sheet1!A2:A6,Sheet1!C2)`:                {"3 to 2"},
+		`=COUNTIF(Sheet1!A2:A6,"<>"&Sheet1!C2)`:           {"none"},
+		`=COUNTIF(Sheet1!A2:A6,"<>"&Sheet1!C3)`:           {"3 to 2"},
+		`=SUMPRODUCT(COUNTIF(Sheet1!A2:A6,Sheet1!C2:C5))`: {"8 to 6", refused}, // x3 y2 z0 x3, then x2 y2 x2
+		`=SUM(COUNTIF(Sheet1!A2:A6,Sheet1!C2:C5))`:        {"8 to 6", refused},
+		`=SUMPRODUCT(COUNTIF(Sheet1!A2:A6,Wanted))`:       {"8 to 6", refused},
+		`=SUMPRODUCT(COUNTIF(Sheet1!A2:A6,"<>"&Wanted))`:  {"12 to 6", refused}, // 2 3 5 2, then 2 2 2
+		`=SUMPRODUCT(COUNTIF(Sheet1!A2:A6,Sheet1!A2:A6))`: {"13 to 8", refused},
+	} {
+		file, err := e.Run(t.Context(), base, []sheetedit.Command{set("Out!A1", []any{formula})})
+		if err != nil {
+			t.Error(formula, err)
+			continue
+		}
+		got, err := editWorkbook(t, e, file, `{"sheets":[{"sheet":"Sheet1","delete_rows":["4"]}]}`)
+		said := refused
+		if err == nil {
+			said = strings.TrimPrefix(strings.Join(got.Saved.Changed, "; "), "'Out'!A1 from ")
+			if said == "" {
+				said = "none"
+			}
+		} else {
+			t.Log(formula, err)
+		}
+		if !slices.Contains(right, said) {
+			t.Errorf("%s: %s, want one of %q", formula, said, right)
+		}
+	}
+}
+
+// Rows under a count of different values stay, and so does its formula. Counts over
+// a whole column are no obstacle.
+func TestRealEngineDeletionsWithACountOfDifferentValues(t *testing.T) {
+	e := realSheetEditor(t)
+	_, blank, _ := craftapps.Blank(craftapps.Sheet)
+	const different, whole = `"=SUMPRODUCT(1/COUNTIF(A2:A6,A2:A6))"`, `"=COUNTIF(A:A,\"A1\")","=SUMIF(A:A,\"A1\",B:B)","=COUNTIF(B:B,\">15\")"`
+	made := func(formulas string) []byte {
+		out, err := editWorkbook(t, e, blank, `{"sheets":[{"sheet":"Sheet1","cells":[{"at":"A1","values":[["Kód","Cena"],["A1",10],["B2",20],["A1",30],["C3",40],["D4",50]]},{"at":"D1","values":[[`+formulas+`]]}]}]}`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out.File
+	}
+	for _, more := range []string{"", `,"cells":[{"at":"D1","values":[["=SUMPRODUCT(1/COUNTIF(A2:A5,A2:A5))"]]}]`} {
+		_, err := editWorkbook(t, e, made(different), `{"sheets":[{"sheet":"Sheet1","delete_rows":["4"]`+more+`}]}`)
+		if err == nil || !strings.Contains(err.Error(), "leave the formula and what it counts as they are") {
+			t.Errorf("deleted with %q: %v", more, err)
+		}
+	}
+	done, err := editWorkbook(t, e, made(whole), `{"sheets":[{"sheet":"Sheet1","delete_rows":["4"]}]}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, want := range []string{"1", "10", "3"} {
+		if got := strings.TrimSpace(columnShown(t, done.File, 0, 4+i)); got != want {
+			t.Errorf("result %d is %q, want %s", i, got, want)
+		}
+	}
+}
+
 // A column goes from the middle of a table that VLOOKUP reads by number. IFERROR
 // would hide that nothing is found there.
 func TestRealEngineDeletedColumnOfALookup(t *testing.T) {

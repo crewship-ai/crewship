@@ -69,6 +69,8 @@ type sheetEntry struct {
 	unmerge []sheetproof.Area
 	charts  []chartEntry
 	lines   []linesEntry
+	rules   rulesEntry
+	arrange arrangeEntry
 }
 
 type cellBlock struct {
@@ -101,6 +103,11 @@ type chartData struct {
 	across bool
 }
 
+const (
+	formatsSchema = `"formats":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["range"],"properties":{"range":{"type":"string"},"number":{"type":"string","description":"A number format, such as #,##0.00 \"Kč\", 0% or d.m.yyyy."},"bold":{"type":"boolean"},"italic":{"type":"boolean"},"underline":{"type":"boolean"},"color":{"type":"string","description":"#RRGGBB"},"fill":{"type":"string","description":"#RRGGBB or none"},"font":{"type":"string"},"size":{"type":"number"},"align":{"type":"string","enum":["left","center","right"]},"valign":{"type":"string","enum":["top","center","bottom"]},"wrap":{"type":"boolean"},"border":{"type":"string","enum":["all","outside","top","bottom"]},"border_style":{"type":"string","enum":["thin","medium","thick","dashed","dotted","double"]},"border_color":{"type":"string"}}}},`
+	widthsSchema  = `"widths":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["columns","chars"],"properties":{"columns":{"type":"string","description":"B or B:D"},"chars":{"type":"number","description":"Width in characters."}}}},`
+)
+
 // Schema is the input of the tool.
 const Schema = `{"type":"object","additionalProperties":false,"required":["sheets"],"properties":{"sheets":{"type":"array","minItems":1,"maxItems":50,"description":"One entry for each sheet you add or change; leave the others out.","items":{"type":"object","additionalProperties":false,"properties":{` +
 	`"sheet":{"type":"string","description":"The existing sheet to change. Leave out for a new sheet."},` +
@@ -111,13 +118,23 @@ const Schema = `{"type":"object","additionalProperties":false,"required":["sheet
 	`"insert_columns":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["before"],"properties":{"before":{"type":"string","description":"The column they go in before, such as C."},"count":{"type":"integer","minimum":1}}}},` +
 	`"delete_rows":{"type":"array","items":{"type":"string"},"description":"5 or 5:7"},"delete_columns":{"type":"array","items":{"type":"string"},"description":"C or C:E"},` +
 	`"cells":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["at","values"],"properties":{"at":{"type":"string","description":"The first cell, such as A1."},"values":{"type":"array","items":{"type":"array"},"description":"Rows of values. Text starting with = is a formula, in English with commas. Other text stays exactly as given, so give numbers as numbers, of at most 15 significant digits, and a date as =DATE(2026,1,31). null or \"\" empties the cell, ISBLANK is then true."}}}},` +
-	`"formats":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["range"],"properties":{"range":{"type":"string"},"number":{"type":"string","description":"A number format, such as #,##0.00 \"Kč\", 0% or d.m.yyyy."},"bold":{"type":"boolean"},"italic":{"type":"boolean"},"underline":{"type":"boolean"},"color":{"type":"string","description":"#RRGGBB"},"fill":{"type":"string","description":"#RRGGBB or none"},"font":{"type":"string"},"size":{"type":"number"},"align":{"type":"string","enum":["left","center","right"]},"valign":{"type":"string","enum":["top","center","bottom"]},"wrap":{"type":"boolean"},"border":{"type":"string","enum":["all","outside","top","bottom"]},"border_style":{"type":"string","enum":["thin","medium","thick","dashed","dotted","double"]},"border_color":{"type":"string"}}}},` +
-	`"widths":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["columns","chars"],"properties":{"columns":{"type":"string","description":"B or B:D"},"chars":{"type":"number","description":"Width in characters."}}}},` +
+	formatsSchema +
+	widthsSchema +
 	`"merge":{"type":"array","items":{"type":"string"}},"unmerge":{"type":"array","items":{"type":"string"}},` +
+	rulesSchema +
+	arrangeSchema +
 	`"charts":{"type":"array","items":{"type":"object","additionalProperties":false,"properties":{"chart":{"type":"integer","minimum":1,"description":"Which existing chart of this sheet. Leave out for a new chart."},"type":{"type":"string","enum":["column","bar","line","pie","doughnut","area"]},"title":{"type":"string","description":"Required for a new chart."},"data":{"type":"string","description":"The labels and values with their headings, on any sheet: 'Data'!A1:B5. Columns that are not beside each other: A1:A6,D1:D6. Its first row holds the names, its first column the labels, which may be years. Dates there must be text. With chart it is the new data of that chart, which keeps its place, size and title."},"at":{"type":"string","description":"The cell under its upper left corner."},"move_to":{"type":"string","description":"The sheet to move an existing chart to."},"delete":{"type":"boolean"}}}}}}}}}`
 
 // Description says what the tool does and what it leaves to others.
-const Description = "Build or change a workbook in one call and one saved version: name, add, move, hide and delete sheets, write values and formulas, format cells, set column widths, merge cells, put in and delete rows and columns, freeze rows, and add, move, rename or delete charts on any sheet, or show other data in one. Put everything the person asked for into one call. A row written right under a table, or a column right beside it, takes the look of the cells next to it; a row also takes their number format, a column does not: give it in formats. What you give in formats wins. Only for a workbook made in Crewship. It keeps to the workbook's protection and is stricter than Excel: where a sheet locks objects it changes no chart, also not one unlocked by itself. Put in rows and columns with insert_rows and insert_columns: formulas, charts, names and formats move along. Rows put in right under a list and above its total are counted by the total, and the answer names every range that grew; write the formulas of the new rows yourself. Delete rows and columns only when the person asked for it. A workbook with a pivot table, a formula that spills over several cells or one shared by several cells takes neither. It does not sort, filter, change a chart's type or make pivot tables. The answer lists what is saved, checked against the saved file: do not read it again to check it. What it deletes is listed by name: tell the person. A refusal names the parameter and the reason; nothing was saved then."
+const Description = "Build or change a workbook in one call and one saved version: name, add, move, hide and delete sheets, write values and formulas, format cells, set column widths, merge cells, put in and delete rows and columns, freeze rows, and add, move, rename or delete charts on any sheet, or show other data in one. Put everything the person asked for into one call. A row written right under a table, or a column right beside it, takes the look of the cells next to it; a row also takes their number format, a column does not: give it in formats. What you give in formats wins. Only for a workbook made in Crewship. It keeps to the workbook's protection and is stricter than Excel: where a sheet locks objects it changes no chart, also not one unlocked by itself. Put in rows and columns with insert_rows and insert_columns: formulas, charts, names and formats move along. Rows put in right under a list and above its total are counted by the total, and the answer names every range that grew; write the formulas of the new rows yourself. Delete rows and columns only when the person asked for it. A workbook with a pivot table, a formula that spills over several cells or one shared by several cells takes neither. It adds conditional formats and data validation: a drop-down list, limits on numbers, dates and text length. The first conditional format listed wins, and new ones win over those the sheet has. A validation replaces the one its cells had and does not check what is in them already. It makes no icon sets or data bars. It changes the type of a chart in place, sorts a list and sets a filter; a sort goes in a call of its own. It refuses to sort texts whose order depends on accents or ch, because programs do not agree on it. It does not make pivot tables. The answer lists what is saved, checked against the saved file: do not read it again to check it. What it deletes is listed by name: tell the person. stored_as_text names texts that look like numbers: send the number itself if one was meant. A refusal names the parameter and the reason; nothing was saved then."
+
+// InPlaceSchema and InPlaceDescription are the tool for a workbook another
+// program made: only what is written into its own file (internal/sheetpatch).
+var InPlaceSchema = `{"type":"object","additionalProperties":false,"required":["sheets"],"properties":{"sheets":{"type":"array","minItems":1,"maxItems":50,"description":"One entry for each sheet you change; leave the others out.","items":{"type":"object","additionalProperties":false,"required":["sheet"],"properties":{` +
+	`"sheet":{"type":"string","description":"The sheet to change."},"freeze":{"type":"string","description":"The first cell that scrolls: A2 keeps row 1 in view. A1 keeps nothing."},` +
+	formatsSchema + strings.TrimSuffix(widthsSchema, ",") + `}}}}}`
+
+const InPlaceDescription = "Change how a workbook looks in one call and one saved version: number formats, fonts, colours, borders, alignment, column widths and the rows and columns kept in view, on any of its sheets. Put every such change the person asked for into one call. This workbook came from another program: its values and formulas stay as they are, and what cells hold is changed with the other tools. Freezing also scrolls that sheet to its start and selects its first cell that scrolls. The answer lists what is saved, checked against the saved file: do not read it again to check it. A refusal names the parameter and the reason; nothing was saved then."
 
 // strict reads an object with known fields only and says which one is wrong.
 func strict(param string, raw json.RawMessage, into any) error {
@@ -301,6 +318,12 @@ type rawSheet struct {
 	InsertColumns []json.RawMessage `json:"insert_columns"`
 	DeleteRows    []any             `json:"delete_rows"`
 	DeleteColumns []any             `json:"delete_columns"`
+
+	ConditionalFormats []json.RawMessage `json:"conditional_formats"`
+	Validations        []json.RawMessage `json:"validations"`
+
+	Sort   json.RawMessage `json:"sort"`
+	Filter json.RawMessage `json:"filter"`
 }
 
 func (p *parser) sheet(at string, raw json.RawMessage) (sheetEntry, error) {
@@ -324,12 +347,17 @@ func (p *parser) sheet(at string, raw json.RawMessage) (sheetEntry, error) {
 			return out, problem(at+".name", "%s", why)
 		}
 	}
+	arrange, err := p.arrange(at, in)
+	if err != nil {
+		return out, err
+	}
+	out.arrange = arrange
 	if out.deleted = in.Delete; out.deleted {
 		if in.Sheet == nil {
 			return out, problem(at+".sheet", "name the existing sheet to delete")
 		}
 		if in.Name != nil || in.Position != nil || in.Hidden != nil || in.TabColor != nil || in.Freeze != nil ||
-			len(in.Cells)+len(in.Formats)+len(in.Widths)+len(in.Merge)+len(in.Unmerge)+len(in.Charts)+len(in.InsertRows)+len(in.InsertColumns)+len(in.DeleteRows)+len(in.DeleteColumns) > 0 {
+			len(in.Cells)+len(in.Formats)+len(in.Widths)+len(in.Merge)+len(in.Unmerge)+len(in.Charts)+len(in.InsertRows)+len(in.InsertColumns)+len(in.DeleteRows)+len(in.DeleteColumns)+len(in.ConditionalFormats)+len(in.Validations) > 0 {
 			return out, problem(at+".delete", "a deleted sheet takes no other change")
 		}
 		return out, nil
@@ -340,7 +368,6 @@ func (p *parser) sheet(at string, raw json.RawMessage) (sheetEntry, error) {
 		}
 	}
 	out.hidden = in.Hidden
-	var err error
 	if in.TabColor != nil {
 		if out.tab, err = color(at+".tab_color", *in.TabColor); err != nil {
 			return out, err
@@ -354,6 +381,9 @@ func (p *parser) sheet(at string, raw json.RawMessage) (sheetEntry, error) {
 		out.freeze = &sheetproof.Freeze{Rows: a.Row1 - 1, Cols: a.Col1 - 1}
 	}
 	if out.lines, err = p.lines(at, in); err != nil {
+		return out, err
+	}
+	if out.rules, err = p.rules(at, in); err != nil {
 		return out, err
 	}
 	if len(out.lines) > 0 && in.Sheet == nil {
@@ -731,10 +761,14 @@ func (p *parser) chart(at string, raw json.RawMessage, sheet string) (chartEntry
 		return out, problem(at+".chart", "1 is the first chart of this sheet")
 	}
 	if in.Type != nil {
-		return out, problem(at+".type", "the type of an existing chart can't be changed; delete it and add a new one")
+		kind, err := oneOf(at+".type", *in.Type, chartTypes...)
+		if err != nil {
+			return out, err
+		}
+		out.kind = *kind
 	}
 	if out.delete = in.Delete; out.delete {
-		if in.Title != nil || in.At != nil || in.MoveTo != nil || in.Data != nil {
+		if in.Type != nil || in.Title != nil || in.At != nil || in.MoveTo != nil || in.Data != nil {
 			return out, problem(at+".delete", "a deleted chart takes no other change")
 		}
 		return out, nil
@@ -744,8 +778,8 @@ func (p *parser) chart(at string, raw json.RawMessage, sheet string) (chartEntry
 			return out, problem(at+".at", "say where on the other sheet the chart goes, such as E2")
 		}
 	}
-	if in.Title == nil && in.At == nil && in.Data == nil {
-		return out, problem(at, "it changes nothing; give data, title, at, move_to or delete")
+	if in.Type == nil && in.Title == nil && in.At == nil && in.Data == nil {
+		return out, problem(at, "it changes nothing; give type, data, title, at, move_to or delete")
 	}
 	if in.Data != nil {
 		return out, p.chartData(at, *in.Data, entry, &out)

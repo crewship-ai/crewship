@@ -177,6 +177,9 @@ func (r Request) Plan(book sheetproof.Outline, moved map[string][]sheetproof.Mov
 	if err := p.newCharts(); err != nil {
 		return Plan{}, err
 	}
+	if err := p.arrange(); err != nil {
+		return Plan{}, err
+	}
 	for _, t := range p.all {
 		if t.entry != nil && t.entry.deleted {
 			p.do(t.entry.param+".delete", "home.deleteSheet", map[string]any{"sheet": t.before})
@@ -348,6 +351,9 @@ func (p *planner) oldCharts(t *target) error {
 		if c.number > 0 && c.sheet != "" {
 			t.objects[at].Ref = c.param + ".data"
 		}
+		if err := p.chartKind(t, c, i, at); err != nil {
+			return err
+		}
 		if !c.delete && c.title == nil {
 			continue
 		}
@@ -441,6 +447,9 @@ func (p *planner) content(t *target) error {
 	for _, f := range e.formats {
 		p.format(f, at(f.Area.String()))
 		t.changes.Formats = append(t.changes.Formats, f.Format)
+	}
+	if err := p.rules(t, merged); err != nil {
+		return err
 	}
 	if e.freeze != nil {
 		params := map[string]any{"sheet": name}

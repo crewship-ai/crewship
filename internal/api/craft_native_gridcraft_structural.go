@@ -16,6 +16,7 @@ import (
 	"github.com/crewship-ai/crewship/internal/craftagent"
 	"github.com/crewship-ai/crewship/internal/craftapps"
 	"github.com/crewship-ai/crewship/internal/craftsession"
+	"github.com/crewship-ai/crewship/internal/sheetproof"
 )
 
 // For structural edits, the hosted GridCraft
@@ -283,7 +284,7 @@ func (g *gridCraftAgentAdapter) commitStructural(ctx context.Context, b craftage
 	var err error
 	if t.Name == gridCraftEditTool && g.edit != nil {
 		// A request that can't be read never claims its request_id.
-		run.edit, err = newGridCraftWorkbookEdit(g.edit, call.Params)
+		run.edit, err = newGridCraftWorkbookEdit(g.edit, !g.m.sheetMadeHere(ctx, b.WorkspaceID, b.Document.PageID), call.Params)
 		if err != nil {
 			return craftagent.Outcome{}, craftagent.Refuse(craftagent.ReasonInvalid, run.edit.detail(err))
 		}
@@ -348,6 +349,9 @@ func (g *gridCraftAgentAdapter) commitStructural(ctx context.Context, b craftage
 		if run.edit != nil && run.edit.failed != nil {
 			g.m.editFailures.note(b.Document.WorkspaceID, b.Document.PageID, call.BaseVersion, b.RunID, run.edit.failed)
 			refusal.Detail = run.edit.detail(run.edit.failed)
+			if differs := (sheetproof.Differences)(nil); errors.As(run.edit.failed, &differs) && len(differs) > 0 {
+				refusal.Message += " What would differ: " + differs[0].Where + ": " + differs[0].What + "."
+			}
 		}
 		return refused(refusal, r.AuditID)
 	}
@@ -475,6 +479,9 @@ func (g *gridCraftAgentAdapter) undoStructural(ctx context.Context, b craftagent
 // some other way. Any other refusal keeps its bare reason.
 func gridCraftStructuralUnavailableText(reason string, params json.RawMessage) []byte {
 	body := map[string]string{"reason": reason}
+	if why := gridCraftFormulaWhy(reason, params); why != "" {
+		body["why"] = why
+	}
 	if reason == gridCraftMCPCapabilityUnavailable {
 		if what := gridCraftStructuralRequested(params); what != "" {
 			body["tool"] = what

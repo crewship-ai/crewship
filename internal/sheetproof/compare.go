@@ -209,8 +209,11 @@ func (c *comparer) run(candidate []byte) (err error) {
 		if c.change.Sheets != nil && old.id != "" && old.id != now.id {
 			c.add("sheet "+strconv.Quote(s.Name), "it is another sheet of that name")
 		}
+		c.order("sheet "+strconv.Quote(s.Name), old.part, now.part)
 		c.sheet(old, now, s)
 	}
+	c.order("workbook", c.a.main, c.b.main)
+	c.order("styles", c.a.styles, c.b.styles)
 	c.workbook()
 	c.styles()
 	c.packages()
@@ -308,10 +311,14 @@ func (c *comparer) styles() {
 					continue
 				}
 			}
+			if k.is("dxfs") && c.asksRules() {
+				continue // ruleStyles compares them
+			}
 			out = append(out, k)
 		}
 		return out
 	}
+	c.ruleStyles()
 	if attrsWithout(c.a.styles.doc) != attrsWithout(c.b.styles.doc) {
 		c.add("styles", "its attributes differ")
 	}

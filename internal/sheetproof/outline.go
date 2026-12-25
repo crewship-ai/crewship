@@ -27,11 +27,14 @@ type SheetOutline struct {
 	Objects []Object
 	// Locks is what the protection of the sheet forbids a person.
 	Locks Locks
+	Rules Rules
 	cells map[ref]*cell
 	// plain: a cell that is not written has no format of its own, nor has its
 	// row or column; zero is the number of that format.
 	plain func(ref) bool
 	zero  int
+	book  *book
+	sheet *sheet
 }
 
 // Locks of a protected sheet. The zero value is a sheet without protection.
@@ -54,9 +57,13 @@ func Off(v string) bool { return v == "0" || v == "false" }
 // or a workbook whose attribute says something else for one without protection.
 func Known(v string) bool { return Off(v) || v == "1" || v == "true" || v == "on" }
 
+// Holds: an attribute of a protection is on, given its value, whether the file
+// says it at all, and what leaving it out means. All that write a workbook ask here.
+func Holds(v string, said, missing bool) bool { return !said && missing || said && !Off(v) }
+
 func on(n *node, name string) bool {
 	v, said := n.attr(name)
-	return said && !Off(v)
+	return Holds(v, said, false)
 }
 
 // unlocked: a protected sheet lets a person write cells of this format. Only the
@@ -82,8 +89,8 @@ func (b *book) locks(s *sheet) Locks {
 			continue
 		}
 		forbids := func(name string, missing bool) bool {
-			_, said := n.attr(name)
-			return !said && missing || on(n, name)
+			v, said := n.attr(name)
+			return Holds(v, said, missing)
 		}
 		return Locks{On: true, Formats: forbids("formatCells", true), Columns: forbids("formatColumns", true), Objects: forbids("objects", false), open: func(r ref) bool {
 			if c := s.cells[r]; c != nil {
@@ -129,7 +136,7 @@ func (b *book) outline() Outline {
 	}
 	for _, s := range b.sheets {
 		zero, rows, cols := b.xfs[0], s.rows, s.cols
-		o := SheetOutline{Name: s.name, Hidden: s.state != "", Locks: b.locks(s), cells: s.cells, zero: zero, plain: func(r ref) bool {
+		o := SheetOutline{Name: s.name, Hidden: s.state != "", Locks: b.locks(s), cells: s.cells, zero: zero, book: b, sheet: s, plain: func(r ref) bool {
 			if x := rows[r.row]; x != nil && x.styled && x.format != zero {
 				return false
 			}
@@ -157,6 +164,7 @@ func (b *book) outline() Outline {
 			}
 		}
 		_, _, o.Tables, _ = b.guarded(s)
+		o.Rules = b.rulesOf(s)
 		p, objects, _ := b.drawing(s)
 		for _, n := range objects {
 			x := Object{}

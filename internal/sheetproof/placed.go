@@ -222,42 +222,21 @@ func countedCall(word, rest, own string, moved map[string][]Moved, names map[str
 }
 
 // goneParts are the parts of an area that lines take away; none when rows and
-// columns both do, or it is too long to go through.
+// columns both do, or there are too many.
 func goneParts(a Area, list []Moved) []Area {
 	var out []Area
 	for _, columns := range []bool{false, true} {
-		var some []Moved
-		for _, m := range list {
-			if m.Columns == columns {
-				some = append(some, m)
-			}
-		}
-		first, last := a.Row1, a.Row2
-		if columns {
-			first, last = a.Col1, a.Col2
-		}
-		if last-first > maxCounted {
-			return nil
-		}
 		before := len(out)
-		for n := first; n <= last; n++ {
-			from := n
-			for n <= last {
-				if _, stays := after(ref{n, n}, some); stays {
-					break
-				}
-				n++
-			}
-			if n == from {
-				continue
-			}
+		for _, r := range goneRuns(list, columns) {
 			part := a
 			if columns {
-				part.Col1, part.Col2 = from, n-1
+				part.Col1, part.Col2 = max(a.Col1, r[0]), min(a.Col2, r[1])
 			} else {
-				part.Row1, part.Row2 = from, n-1
+				part.Row1, part.Row2 = max(a.Row1, r[0]), min(a.Row2, r[1])
 			}
-			out = append(out, part)
+			if part.Col1 <= part.Col2 && part.Row1 <= part.Row2 {
+				out = append(out, part)
+			}
 		}
 		if columns && before > 0 && len(out) > before || len(out) > maxCountedParts {
 			return nil
@@ -266,10 +245,51 @@ func goneParts(a Area, list []Moved) []Area {
 	return out
 }
 
-const (
-	maxCounted      = 100_000 // rows or columns of one range
-	maxCountedParts = 20
-)
+const maxCountedParts = 20 // calls more in one formula
+
+// goneRuns are the rows or columns that a list of lines takes away, first and
+// last, by the numbers they had before all of them. Each deletion is followed
+// back through the lines before it, so the length of the sheet does not matter.
+func goneRuns(list []Moved, columns bool) [][2]int {
+	var out [][2]int
+	for i, m := range list {
+		if m.Columns != columns || !m.Delete {
+			continue
+		}
+		runs := [][2]int{{m.At, m.At + m.Count - 1}}
+		for k := i - 1; k >= 0; k-- {
+			l := list[k]
+			if l.Columns != columns {
+				continue
+			}
+			var was [][2]int
+			for _, r := range runs {
+				if r[0] < l.At {
+					was = append(was, [2]int{r[0], min(r[1], l.At-1)})
+				}
+				from, by := l.At, l.Count
+				if !l.Delete { // the lines put in there were not there before
+					from, by = l.At+l.Count, -l.Count
+				}
+				if r[1] >= from {
+					was = append(was, [2]int{max(r[0], from) + by, r[1] + by})
+				}
+			}
+			runs = was
+		}
+		out = append(out, runs...)
+	}
+	slices.SortFunc(out, func(x, y [2]int) int { return x[0] - y[0] })
+	var joined [][2]int
+	for _, r := range out {
+		if n := len(joined); n > 0 && r[0] <= joined[n-1][1]+1 {
+			joined[n-1][1] = max(joined[n-1][1], r[1])
+			continue
+		}
+		joined = append(joined, r)
+	}
+	return joined
+}
 
 func movedOn(moved map[string][]Moved, sheet string) []Moved {
 	for name, list := range moved {

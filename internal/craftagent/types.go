@@ -103,6 +103,10 @@ type Tool struct {
 	Class       Class           `json:"class"`
 	Description string          `json:"description,omitempty"`
 	InputSchema json.RawMessage `json:"input_schema,omitempty"`
+	// Next is said with every read, see EngineTool.Next.
+	Next string `json:"-"`
+	// Whole: see EngineTool.Whole.
+	Whole bool `json:"-"`
 	// Savable is true for a write tool this engine, host and format can save
 	// without loss. Only savable writes are offered.
 	Savable bool `json:"savable,omitempty"`
@@ -454,6 +458,12 @@ type EngineTool struct {
 	Name        string          `json:"name"`
 	Description string          `json:"description,omitempty"`
 	InputSchema json.RawMessage `json:"input_schema,omitempty"`
+	// Next tells an agent that reads the document that one call of this tool
+	// does the change that usually follows. "" for any other tool.
+	Next string `json:"-"`
+	// Whole: the tool does every kind of change to this document, so a search
+	// shows it before the ones it matches.
+	Whole bool `json:"-"`
 }
 
 // Adapter wraps one Craft application's pinned engine. It never decides who

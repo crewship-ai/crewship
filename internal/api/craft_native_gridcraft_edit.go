@@ -28,6 +28,13 @@ var gridCraftEditOffered = slices.ContainsFunc(craftagent.MustPolicy(craftapps.S
 	return t.Name == gridCraftEditTool && t.Blocked == ""
 })
 
+// What a read of a workbook says of the tool, for one made here and for one from
+// another program.
+const (
+	gridCraftEditNext    = "To change this workbook call edit_workbook once: it writes values, formulas and formats (bold, number formats, colours, widths) and makes charts and sheets in one saved version. Do not write values with another tool first."
+	gridCraftInPlaceNext = "To change formats, colours, borders, column widths or frozen rows of this workbook call edit_workbook once for all of them. For values use write_range or set_cell."
+)
+
 // craftDocumentsStartWait bounds the reading for craft_documents, which
 // answers without it as well.
 const craftDocumentsStartWait = 8 * time.Second
@@ -59,21 +66,27 @@ func (m *craftNativeAgentManager) craftDocumentsStart(r *http.Request, a *artifa
 
 // gridCraftWorkbookEdit is one such call, and what came of it.
 type gridCraftWorkbookEdit struct {
-	engine  sheetedit.Engine
+	engine sheetedit.Engine
+	// inPlace: another program made the workbook, so its file is changed itself.
+	inPlace bool
 	request sheetedit.Request
 	result  sheetedit.Result
 	failed  error
 }
 
-func newGridCraftWorkbookEdit(engine sheetedit.Engine, params json.RawMessage) (*gridCraftWorkbookEdit, error) {
+func newGridCraftWorkbookEdit(engine sheetedit.Engine, inPlace bool, params json.RawMessage) (*gridCraftWorkbookEdit, error) {
 	request, err := sheetedit.Parse(params, CraftAgentFormulaRefusal)
-	return &gridCraftWorkbookEdit{engine: engine, request: request}, err
+	return &gridCraftWorkbookEdit{engine: engine, inPlace: inPlace, request: request}, err
 }
 
 // apply is the write between the lease and the save.
 func (w *gridCraftWorkbookEdit) apply(ctx context.Context, base []byte) ([]byte, error) {
 	started := time.Now()
-	w.result, w.failed = w.request.Apply(ctx, w.engine, base)
+	if w.inPlace {
+		w.result, w.failed = w.request.ApplyInPlace(ctx, w.engine, base)
+	} else {
+		w.result, w.failed = w.request.Apply(ctx, w.engine, base)
+	}
 	craftsession.RecordWritePhase(ctx, "workbook_edit", 1, time.Since(started))
 	var problem *sheetedit.Problem
 	var differs sheetproof.Differences

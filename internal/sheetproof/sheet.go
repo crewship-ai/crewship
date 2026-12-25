@@ -3,6 +3,7 @@ package sheetproof
 import (
 	"math"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -33,6 +34,9 @@ func (c *comparer) sameFormat(x, y int) string { return c.wrongFormat(x, y, ref{
 
 func (c *comparer) sheet(x, y *sheet, want Sheet) {
 	where := "sheet " + strconv.Quote(y.name)
+	if (want.Sort != nil || want.Filter != nil) && !c.arranged(where, x, y, want) {
+		return
+	}
 	if x.attrs != y.attrs {
 		c.add(where, "its attributes differ")
 	}
@@ -52,6 +56,7 @@ func (c *comparer) sheet(x, y *sheet, want Sheet) {
 	}
 	sort.Strings(order)
 	c.merges(where, x, x.rest["mergeCells"], y, y.rest["mergeCells"], want)
+	c.rules(where, x, y, want)
 	if want.TabColor != nil {
 		got := ""
 		for _, n := range y.rest["sheetPr"] {
@@ -66,6 +71,14 @@ func (c *comparer) sheet(x, y *sheet, want Sheet) {
 		switch k {
 		case "mergeCells":
 			continue
+		case "conditionalFormatting":
+			if c.asksRules() {
+				continue
+			}
+		case "dataValidations":
+			if len(want.Validations) > 0 {
+				continue
+			}
 		case "sheetViews":
 			c.views(where, x, old, y, now, want)
 			continue
@@ -209,15 +222,28 @@ func (c *comparer) cells(where string, x, y *sheet, want Sheet) {
 		switch {
 		case (old.formula == nil) != (now.formula == nil), old.first != now.first:
 			c.add(at, "the formula differs")
+		case shared(old.formula) && !shared(now.formula):
+			c.add(at, "it shares one formula with other cells, and saving would write it out for each cell")
 		case old.formula != nil && c.sameNode(x.part, old.formula, y.part, now.formula) != "":
 			c.add(at, "the formula differs")
+		case old.value != now.value && old.formula == nil && old.text != "" && old.text == now.text:
+			c.add(at, "a part of its text has a format of its own, and saving would change that")
 		case old.value != now.value:
+			if old.formula != nil && c.change.Rounded[Place{y.name, r.col, r.row}] {
+				c.results = true
+				break
+			}
 			if old.formula == nil || c.reached == nil || !c.reached(y.name, r.String()) || c.a.readsOutside(old.formula.text) {
 				c.add(at, "the value or its formatting differs")
 			}
 			c.results = true
 		}
 	}
+}
+
+// shared: other cells take this formula from the same place in the file.
+func shared(formula *node) bool {
+	return formula != nil && slices.ContainsFunc(formula.attrs, func(a attr) bool { return a.space == "" && a.name == "t" && a.value == "shared" })
 }
 
 var otherWorkbook = regexp.MustCompile(`\[[0-9]+\]`)
@@ -533,6 +559,10 @@ func (c *comparer) views(where string, xs *sheet, x []*node, ys *sheet, y []*nod
 					if len(x) == 0 && a.space == "" && a.name == "tabSelected" && a.value == "1" && c.b.opened() == ys {
 						continue
 					}
+					// A scrolled sheet has to begin at its first row to keep that in view.
+					if want.Freeze != nil && *want.Freeze != (Freeze{}) && a.space == "" && a.name == "topLeftCell" {
+						continue
+					}
 					// Released rows leave the sheet scrolled to where they ended.
 					if a.space == "" && a.name == "topLeftCell" && a.value == scrolled {
 						continue
@@ -561,7 +591,13 @@ func (c *comparer) views(where string, xs *sheet, x []*node, ys *sheet, y []*nod
 			if p := v.child("pane"); p != nil {
 				got.Rows, _ = strconv.Atoi(p.get("ySplit"))
 				got.Cols, _ = strconv.Atoi(p.get("xSplit"))
-				if p.get("state") != "frozen" {
+				// Which part is active, and where the last one begins, may be left out.
+				begins := ref{got.Cols + 1, got.Rows + 1}.String()
+				needs, known := map[string]Freeze{"topLeft": {}, "bottomLeft": {Rows: 1}, "topRight": {Cols: 1}, "bottomRight": {1, 1}}[p.get("activePane")]
+				if _, ok := p.attr("activePane"); ok && (!known || got.Rows < needs.Rows || got.Cols < needs.Cols) {
+					got = Freeze{-1, -1}
+				}
+				if at, ok := p.attr("topLeftCell"); p.get("state") != "frozen" || ok && at != begins {
 					got = Freeze{-1, -1}
 				}
 			}
@@ -579,7 +615,7 @@ func (c *comparer) newSheet(s *sheet) string {
 	}
 	for k, list := range s.rest {
 		switch k {
-		case "sheetViews", "sheetPr", "mergeCells", "drawing":
+		case "sheetViews", "sheetPr", "mergeCells", "drawing", "autoFilter", "conditionalFormatting", "dataValidations":
 		default:
 			return "a new sheet with " + k
 		}

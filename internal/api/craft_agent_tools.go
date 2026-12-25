@@ -467,6 +467,10 @@ func (g *gridCraftAgentAdapter) EngineTools(ctx context.Context, doc craftagent.
 	}
 	tools := gridCraftEngineTools(append(raws, gridCraftMCPReplaceDefinition), structural)
 	if g.edit != nil {
+		edit := craftagent.EngineTool{Name: gridCraftEditTool, Description: sheetedit.InPlaceDescription, InputSchema: json.RawMessage(sheetedit.InPlaceSchema), Next: gridCraftInPlaceNext}
+		if g.m.sheetMadeHere(ctx, doc.WorkspaceID, doc.PageID) {
+			edit.Description, edit.InputSchema, edit.Next, edit.Whole = sheetedit.Description, json.RawMessage(sheetedit.Schema), gridCraftEditNext, true
+		}
 		if g.editStandsIn(ctx, doc) {
 			for i := range tools {
 				if tools[i].Name == "write_range" {
@@ -474,7 +478,7 @@ func (g *gridCraftAgentAdapter) EngineTools(ctx context.Context, doc craftagent.
 				}
 			}
 		}
-		tools = append(tools, craftagent.EngineTool{Name: gridCraftEditTool, Description: sheetedit.Description, InputSchema: json.RawMessage(sheetedit.Schema)})
+		tools = append(tools, edit)
 	}
 	return tools, nil
 }
@@ -526,9 +530,6 @@ func (g *gridCraftAgentAdapter) Savable(ctx context.Context, doc craftagent.Docu
 		if g.edit == nil {
 			return false, craftagent.WithheldHostDisabled
 		}
-		if !g.m.sheetMadeHere(ctx, doc.WorkspaceID, doc.PageID) {
-			return false, craftagent.WithheldNotSavable
-		}
 	case t.Class == craftagent.ClassStructure:
 		if _, ok := gridCraftStructuralOps[t.EngineName()]; !ok {
 			return false, craftagent.WithheldNotSavable
@@ -558,7 +559,11 @@ func gridCraftAgentCall(call craftagent.Call) (gridCraftMCPToolCall, *craftagent
 	}
 	parsed, reason := parseGridCraftMCPTool(raw, true)
 	if reason != "" {
-		return parsed, gridCraftAgentRefusal(reason)
+		refusal := gridCraftAgentRefusal(reason)
+		if why := gridCraftFormulaWhy(reason, raw); why != "" {
+			refusal.Detail = map[string]string{"host_reason": reason, "why": why}
+		}
+		return parsed, refusal
 	}
 	return parsed, nil
 }
@@ -615,9 +620,13 @@ func (g *gridCraftAgentAdapter) Commit(ctx context.Context, b craftagent.Binding
 		var refused struct {
 			Reason  string `json:"reason"`
 			AuditID string `json:"audit_id"`
+			Why     string `json:"why"`
 		}
 		_ = json.Unmarshal([]byte(text), &refused)
 		r := gridCraftAgentRefusal(refused.Reason)
+		if refused.Why != "" {
+			r.Detail = map[string]string{"why": refused.Why, "next": "Nothing was saved. Send the values as this says, with a new request_id."}
+		}
 		return craftagent.Outcome{Status: craftagent.StatusRefused, App: b.Document.App, PageID: b.Document.PageID, Tool: t.Name, BaseVersion: call.BaseVersion, RequestID: call.RequestID, AuditID: refused.AuditID, Refusal: r}, nil
 	}
 	var saved craftNativeChatApplyResult
