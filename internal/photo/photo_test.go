@@ -686,8 +686,9 @@ func TestThumbnail(t *testing.T) {
 	if out, err = place.Readable(t.Context(), bytes.NewReader(source), 45<<10); err != nil || out.Width != 900 {
 		t.Errorf("to read: %d wide, %v", out.Width, err)
 	}
-	// Wide, so that it goes through every width, and low: under the race detector a
-	// full screen takes seconds, and Readable gives up after maxShrinkTime.
+	// Wide, so that it is made narrower step by step down to MaxSmall, and low: under
+	// the race detector a full screen takes seconds, and Readable gives up after
+	// maxShrinkTime.
 	const most = 45 << 10 / 8
 	noise := asPNG(t, filled(1920, 1080/8, func(x, y int) color.NRGBA {
 		v := uint8((x*7919 ^ y*104729) >> 3)
