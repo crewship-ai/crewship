@@ -4,6 +4,7 @@ package server
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"slices"
@@ -132,4 +133,16 @@ func TestRealEngineTimesheetAndLoan(t *testing.T) {
 	near("interest in all", sheetNumber(t, loan.File, 0, 2, 5), 24*10636.94646066187-240000)
 	near("first interest", sheetNumber(t, loan.File, 0, 3, 8), 1200)
 	near("last balance", sheetNumber(t, loan.File, 0, 5, 7+months), 0)
+}
+
+// Long texts are bounded by what the server unpacks to compare. The call is
+// refused before anything is saved, and the engine keeps within its memory.
+func TestRealEngineTooMuchLongText(t *testing.T) {
+	e := realSheetEditor(t)
+	_, blank, _ := craftapps.Blank(craftapps.Sheet)
+	rows := strings.TrimSuffix(strings.Repeat(`["=REPT(\"x\",32767)"],`, 1000), ",")
+	made, err := editWorkbook(t, e, blank, `{"sheets":[{"sheet":"Sheet1","cells":[{"at":"A1","values":[`+rows+`]}]}]}`)
+	if !errors.Is(err, sheetproof.ErrTooLarge) || len(made.File) > 0 {
+		t.Errorf("%v, %d bytes", err, len(made.File))
+	}
 }
