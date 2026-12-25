@@ -501,7 +501,7 @@ func TestCovMisc_SetupStatus_AlreadyInitialized(t *testing.T) {
 	}
 }
 
-func TestCovMisc_SetupStatus_DBErrorFallsBackToFalse(t *testing.T) {
+func TestCovMisc_SetupStatus_DBErrorUnavailable(t *testing.T) {
 	db := setupTestDB(t)
 	if err := db.Close(); err != nil {
 		t.Fatalf("close db: %v", err)
@@ -510,19 +510,11 @@ func TestCovMisc_SetupStatus_DBErrorFallsBackToFalse(t *testing.T) {
 	req := httptest.NewRequest(http.MethodGet, "/", nil)
 	rr := httptest.NewRecorder()
 	h.Status(rr, req)
-	// A DB blip must NOT bounce the user into the bootstrap flow: 200 + false.
-	if rr.Code != http.StatusOK {
-		t.Fatalf("status = %d, want 200 even on DB error", rr.Code)
+	if rr.Code != http.StatusServiceUnavailable {
+		t.Fatalf("status = %d, want 503 on DB error", rr.Code)
 	}
-	var resp setupStatusResponse
-	if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil {
-		t.Fatalf("unmarshal: %v", err)
-	}
-	if resp.NeedsBootstrap {
-		t.Error("DB error must fall back to needs_bootstrap=false")
-	}
-	if resp.AllowSignup {
-		t.Error("signup must stay unavailable when setup status is unknown")
+	if strings.Contains(rr.Body.String(), "needs_bootstrap") {
+		t.Error("an unknown state must not decide which form to show")
 	}
 }
 
