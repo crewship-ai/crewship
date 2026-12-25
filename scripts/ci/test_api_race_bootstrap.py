@@ -12,7 +12,7 @@ from unittest.mock import patch
 SPEC = importlib.util.spec_from_file_location('race_bootstrap', Path(__file__).with_name('api-race-shard.py'))
 runner = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(runner)
-IDENTITY = {'GITHUB_SHA': 'a' * 40, 'GITHUB_RUN_ID': '123', 'GITHUB_RUN_ATTEMPT': '2'}
+IDENTITY = {'GITHUB_SHA': 'a' * 40, 'GITHUB_RUN_ID': '123', 'GITHUB_RUN_ATTEMPT': '2', 'API_BINARY_DIGEST': 'b' * 64}
 
 
 def digest(value):
@@ -92,17 +92,30 @@ class BootstrapEvidence(unittest.TestCase):
                     (directory / 'template.db').symlink_to('other.db')
                 with self.assertRaises((ValueError, json.JSONDecodeError)): runner.validate_bootstrap(directory)
 
+    @patch.dict(os.environ, IDENTITY)
     def test_aggregate_cannot_omit_bootstrap_or_mix_shard_references(self):
         names, partitions = runner.partition('\n'.join('TestRow' + str(i) for i in range(8)), 2)
         manifests = [{'index': i, 'count': 2, 'inventory_count': 8, 'inventory_sha256': runner.fingerprint(names),
                       'selected': selected, 'seconds': 15, 'package': runner.PACKAGE,
-                      'source_sha': 'a' * 40, 'bootstrap_sha256': 'f' * 64} for i, selected in enumerate(partitions)]
+                      'binary_digest': 'b' * 64, 'source_sha': 'a' * 40, 'bootstrap_sha256': 'f' * 64} for i, selected in enumerate(partitions)]
         self.assertEqual(runner.validate_manifests(manifests, 2, 'a' * 40, 'f' * 64), (30, 8))
         with self.assertRaises(ValueError): runner.validate_manifests(manifests, 2, 'a' * 40)
         for value in [None, 'e' * 64]:
             bad = copy.deepcopy(manifests)
             bad[0]['bootstrap_sha256'] = value
             with self.assertRaises(ValueError): runner.validate_manifests(bad, 2, 'a' * 40, 'f' * 64)
+
+        for value in [None, 'c' * 64]:
+            bad = copy.deepcopy(manifests)
+            for manifest in bad:
+                if value is None:
+                    del manifest['binary_digest']
+                else:
+                    manifest['binary_digest'] = value
+            with self.assertRaisesRegex(ValueError, 'binary digest'):
+                runner.validate_manifests(bad, 2, 'a' * 40, 'f' * 64)
+        with patch.dict(os.environ, API_BINARY_DIGEST=''), self.assertRaisesRegex(ValueError, 'producer'):
+            runner.validate_manifests(manifests, 2, 'a' * 40, 'f' * 64)
 
     def test_main_budget_counts_bootstrap_once_and_refuses_missing_bundle(self):
         with tempfile.TemporaryDirectory() as temp, patch.dict(os.environ, IDENTITY | {'GITHUB_EVENT_NAME': 'push', 'GITHUB_STEP_SUMMARY': os.devnull}):
@@ -117,7 +130,7 @@ class BootstrapEvidence(unittest.TestCase):
                 directory.mkdir()
                 manifest = {'index': i, 'count': 2, 'inventory_count': 4, 'inventory_sha256': runner.fingerprint(names),
                             'selected': selected, 'seconds': 15, 'package': runner.PACKAGE,
-                            'source_sha': 'a' * 40, 'bootstrap_sha256': reference}
+                            'binary_digest': 'b' * 64, 'source_sha': 'a' * 40, 'bootstrap_sha256': reference}
                 (directory / 'api-race-shard.json').write_text(json.dumps(manifest))
             # 30 shard seconds alone fit under 32; the measured bootstrap 10 must fail it.
             self.assertEqual(runner.report(root, 2, 20, bundle), 1)
