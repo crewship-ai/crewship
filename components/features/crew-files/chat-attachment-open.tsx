@@ -137,7 +137,7 @@ function ChatCraftDocument({ att, name, chatId, app, workspaceId, agentId, pageI
   // P1b: the document this chat's next message is sent beside — the file at once, its page and version once the
   // editor shows them. A claim the server checks; it never lets the agent change the document.
   useReportOpenDocument(chatId, { attachment_id: att?.id, page_id: pageId, version: reading ? versionNumber(readVersion) : status?.ready ? versionNumber(status.version) : undefined,
-    format, view: status?.ready && status.editing ? "editing" : "viewing" })
+    format, view: status?.ready && status.editing ? "editing" : "viewing" }, name)
   // What the leave question calls it: "Leave this Sheet?", otherwise "Leave this document?".
   const what = app.id === "gridcraft" ? "Sheet" : "document"
   // The editor's own leave routine, the same for every Craft editor: Sheet and Word finish the save, wait for the

@@ -89,9 +89,10 @@ export function SheetSidePanel({ workspaceId, pageId, hidden, expanded, onExpand
   useEffect(() => () => { if (dirtyRef) dirtyRef.current = false }, [dirtyRef])
   // P1b: while shown and open, this Sheet is the document beside the chat a message tells the agent about.
   // A chat file of this chat also names its attachment; the server maps either to the same document.
+  const title = chatFile?.filename || page?.name || "Sheet"
   useReportOpenDocument(realtimeChatId, hidden || !status?.ready ? null
     : { attachment_id: chatFile?.chatId === realtimeChatId ? chatFile?.attachmentId : undefined, page_id: pageId,
-        version: versionNumber(status.version), format: "xlsx", view: status.editing ? "editing" : "viewing" })
+        version: versionNumber(status.version), format: "xlsx", view: status.editing ? "editing" : "viewing" }, title)
   const statusSink = useRef(onStatus)
   statusSink.current = onStatus
   useEffect(() => { statusSink.current?.(status) }, [status])
@@ -139,7 +140,6 @@ export function SheetSidePanel({ workspaceId, pageId, hidden, expanded, onExpand
     if (!active || active === document.body || (opener && active === opener)) headingRef.current?.focus()
   }, [hidden]) // eslint-disable-line react-hooks/exhaustive-deps -- each time it is shown
   // A chat file is called what it was uploaded as, as Files and the editor inside call it.
-  const title = chatFile?.filename || page?.name || "Sheet"
   // A chat file: Files hears of every save at once (the server's hint follows). The last saved version and the
   // original upload (version 1) download from the bar's menu, as for every Sheet.
   const savedVersion = status?.savedVersion

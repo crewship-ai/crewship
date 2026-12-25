@@ -1,3 +1,4 @@
+import { currentOpenDocument, useReportOpenDocument } from "../../artifact-context/open-document"
 import { useEffect, useState } from "react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { act, fireEvent, render, screen } from "@testing-library/react"
@@ -381,4 +382,22 @@ describe("panel shortcuts (P10)", () => {
     fireEvent.keyDown(screen.getByLabelText("Cell B2"), { code: "Digit3", key: "£", altKey: true })
     expect(changes.at(-1)).toEqual([true, "artifacts"])
   })
+})
+
+it("reports the mounted Word document only while the person can see it", () => {
+  function Word() {
+    useReportOpenDocument("brief-chat", { page_id: "brief", format: "docx", view: "viewing" })
+    return <textarea aria-label="Draft" defaultValue="TEST" />
+  }
+  const openDocument = { id: "brief", title: "Brief.docx", content: <Word /> }
+  const { rerender } = render(<V5RightPanel {...props({ openDocument })} />)
+  const draft = screen.getByLabelText("Draft")
+  expect(currentOpenDocument("brief-chat")?.page_id).toBe("brief")
+  for (const change of [{ open: false }, { activeTab: "work" }, { activeTab: "memory" }] as const) {
+    rerender(<V5RightPanel {...props({ openDocument, ...change })} />)
+    expect(currentOpenDocument("brief-chat")).toBeNull()
+    expect(screen.getByLabelText("Draft")).toBe(draft)
+  }
+  rerender(<V5RightPanel {...props({ openDocument, activeTab: "files" })} />)
+  expect(currentOpenDocument("brief-chat")?.page_id).toBe("brief")
 })

@@ -39,12 +39,14 @@ vi.mock("../composer/chat-composer", async () => {
     return <button type="button" onClick={() => void (extra.metadata ? sendMessage("Update it", extra.metadata) : sendMessage("Update it"))}>Send message</button>
   } }
 })
-const editor = vi.hoisted(() => ({ handBack: null as null | (() => Promise<{ state: string; reason?: string }>), status: undefined as undefined | ((s: unknown) => void), /** Still opening: says no version yet. */ silent: false, dirty: false, prepareLeave: null as (() => Promise<boolean>) | null }))
+const editor = vi.hoisted(() => ({ report: false, handBack: null as null | (() => Promise<{ state: string; reason?: string }>), status: undefined as undefined | ((s: unknown) => void), /** Still opening: says no version yet. */ silent: false, dirty: false, prepareLeave: null as (() => Promise<boolean>) | null }))
 // What the editor reports once it opened: version 3, shown to a reader.
 const opened = { ready: true, dirty: false, canEdit: true, editing: false, holder: null, holderIsMe: false, openProposals: 0, recoveredDrafts: 0, version: "3" }
 vi.mock("../artifact-context/sheet/sheet-side-panel", async () => {
   const { useEffect } = await import("react")
-  return { SheetSidePanel: ({ pageId, dirtyRef, prepareLeaveRef, handBackRef, onStatus }: { pageId: string; dirtyRef?: { current: boolean }; prepareLeaveRef?: { current: unknown }; handBackRef?: { current: unknown }; onStatus?: (s: unknown) => void }) => {
+  const { useReportOpenDocument } = await import("../artifact-context/open-document")
+  return { SheetSidePanel: ({ pageId, hidden, realtimeChatId, dirtyRef, prepareLeaveRef, handBackRef, onStatus }: { pageId: string; hidden: boolean; realtimeChatId?: string; dirtyRef?: { current: boolean }; prepareLeaveRef?: { current: unknown }; handBackRef?: { current: unknown }; onStatus?: (s: unknown) => void }) => {
+    useReportOpenDocument(realtimeChatId, hidden || !editor.report ? null : { page_id: pageId, format: "xlsx", version: 3, view: "viewing" }, "Quarterly plan")
     if (dirtyRef) dirtyRef.current = editor.dirty
     if (prepareLeaveRef) prepareLeaveRef.current = editor.prepareLeave
     if (handBackRef) handBackRef.current = editor.handBack
@@ -92,6 +94,7 @@ vi.mock("@/components/features/artifacts-library/native-editor", async () => {
 })
 vi.mock("sonner", () => ({ toast }))
 
+import { useDrawerStore } from "@/stores/drawer-store"
 import { ChatPanel } from "../chat-panel"
 import { installMemoryStorage } from "../artifact-context/sheet/__tests__/memory-storage"
 
@@ -101,11 +104,13 @@ const json = (value: unknown) => new Response(JSON.stringify(value), { status: 2
 beforeEach(() => {
   word.leave.mockReset().mockResolvedValue({ state: "released" })
   word.confirm.mockReset().mockResolvedValue(false)
+  useDrawerStore.setState({ open: true, activeTab: "artifacts" })
   sessionStorage.clear()
   extra.metadata = undefined
   access.value = { allowed: true, max_sheets: 1 }
   refs.value = { refs: [] }
   phone.value = false
+  editor.report = false
   editor.handBack = null
   editor.silent = false
   editor.dirty = false
@@ -132,6 +137,29 @@ const openSheet = async () => {
   return toggle
 }
 const send = () => fireEvent.click(screen.getByRole("button", { name: "Send message" }))
+
+it.each(["close", "memory"] as const)("leaves a hidden Sheet mounted and offers it for only one read-only message (%s)", async action => {
+  editor.report = true
+  render(<ChatPanel design="v5" agentId="agent-1" agentSlug="riley" agentName="Riley" sessionId="sess-1" askForms={null} sessionKind="direct" />)
+  fireEvent.click(await screen.findByRole("button", { name: "Open Sheet" }))
+  await waitFor(() => expect(screen.getByRole("switch", { name: /Allow agent edits/ })).toBeChecked())
+  const mounted = screen.getByTestId("sheet-editor")
+  act(() => useDrawerStore.setState(action === "close" ? { open: false } : { activeTab: "memory" }))
+  send()
+  await waitFor(() => expect(chat.sendMessage).toHaveBeenCalledTimes(1))
+  expect(chat.sendMessage.mock.calls[0][1]).toBeUndefined()
+  expect(mounted).toBeInTheDocument()
+  fireEvent.click(await screen.findByRole("button", { name: /^Attach Quarterly plan/ }))
+  chat.sendMessage.mockReturnValueOnce(false)
+  send()
+  expect(await screen.findByRole("button", { name: /^Remove Quarterly plan/ })).toBeInTheDocument()
+  send()
+  await waitFor(() => expect(chat.sendMessage).toHaveBeenCalledTimes(3))
+  expect(chat.sendMessage.mock.calls[2][1]).toEqual({ open_document: { page_id: "pg_1", format: "xlsx", version: 3, view: "viewing" } })
+  send()
+  await waitFor(() => expect(chat.sendMessage).toHaveBeenCalledTimes(4))
+  expect(chat.sendMessage.mock.calls[3][1]).toBeUndefined()
+})
 
 it("keeps a covered Sheet mounted without sending its edit consent with a Word message", async () => {
   render(<ChatPanel design="v5" agentId="agent-1" agentSlug="riley" agentName="Riley" sessionId="sess-1" askForms={null} sessionKind="direct" />)
