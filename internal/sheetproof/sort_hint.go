@@ -2,6 +2,7 @@ package sheetproof
 
 import (
 	"encoding/json"
+	"math"
 	"regexp"
 	"strconv"
 	"strings"
@@ -90,6 +91,7 @@ func (s SheetOutline) sortList() (Area, []string) {
 	// deliberately narrower than what the editor can sort manually.
 	numeric := 0
 	for col := a.Col1; col <= a.Col2; col++ {
+		var sum, magnitude float64
 		for row := a.Row1 + 1; row <= a.Row2; row++ {
 			c := s.cells[ref{col, row}]
 			if c == nil || c.formula != nil || c.value == "" {
@@ -100,6 +102,22 @@ func (s SheetOutline) sortList() (Area, []string) {
 				return Area{}, nil
 			}
 			if number {
+				value, ok := c.number()
+				if !ok {
+					return Area{}, nil
+				}
+				if row == a.Row2 {
+					// A stored total or mean may have been rounded to cents.
+					// Account for cancellation when the inputs have opposite signs.
+					count := row - a.Row1 - 1
+					tolerance := 0.005 + 1e-12*magnitude
+					if math.IsInf(magnitude, 0) || math.Abs(value-sum) <= tolerance || math.Abs(value-sum/float64(count)) <= tolerance {
+						return Area{}, nil
+					}
+				} else {
+					sum += value
+					magnitude += math.Abs(value)
+				}
 				numeric = col
 				continue
 			}
