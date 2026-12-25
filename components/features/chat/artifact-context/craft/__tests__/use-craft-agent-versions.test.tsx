@@ -62,6 +62,8 @@ it("one label stays from the first step to the end of the turn; only its words c
     rerender({ tools: [first], live: true })
     act(() => { vi.advanceTimersByTime(CRAFT_AGENT_BETWEEN_MS) })
     expect(shown.current).toBeUndefined()
+    rerender({ tools: [{ call: step("failed"), result: { ...saved, metadata: { is_error: true } } as TurnPart }], live: true })
+    expect(shown.current).toBeUndefined()
     // Without the chat only versions are known: the last one is said until the next.
     rerender({ tools: [], live: false, opening: "The agent added a table. Opening the new version…" })
     rerender({ tools: [], live: false })

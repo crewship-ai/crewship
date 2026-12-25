@@ -133,6 +133,16 @@ const named = (name?: string) => name?.trim() || "The agent"
 export function craftActivityRunning(app: string, tool: string, params: Record<string, unknown>, agentName?: string): string | undefined {
   const w = words(app, tool)
   if (!w) return undefined
+  if (app === "wordcraft") {
+    // Word indexes all body blocks from zero, including tables.
+    const after = ["insert_paragraph", "insert_table", "insert_blocks"].includes(tool)
+    const index = after ? params.after : params.paragraph
+    if (typeof index === "number" && Number.isSafeInteger(index + 1) && index >= 0 && tool !== "replace_text") {
+      const block = `block ${index + 1}`
+      const subject = tool === "rewrite_paragraph" ? block : `${w[2]} ${after ? "after" : "in"} ${block}`
+      return `${named(agentName)} is ${w[0]} ${subject}…`
+    }
+  }
   const place = app === "pdfcraft" && PAGED.has(tool) && whole(params.page) ? ` on page ${params.page}`
     : app === "deckcraft" && ON_SLIDE.has(tool) && whole(params.slide) ? ` on slide ${params.slide}` : ""
   return `${named(agentName)} is ${w[0]} ${w[2]}${place}…`

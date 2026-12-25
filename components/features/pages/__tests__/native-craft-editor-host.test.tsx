@@ -2156,6 +2156,17 @@ describe('a Craft agent tool saves a new version of the open Word document',()=>
   expect(before.isConnected).toBe(false)
   for(const frame of frames())expect(seen(frame)).toBe(false)
  })
+ it('keeps one live Word step in the chat toolbar and clears it on stop',async()=>{
+  const toolbar=document.createElement('div')
+  render(<NativeCraftEditorHost workspaceId="w" pageId="p" humanId="human" enabled toolbar={toolbar}/>)
+  await waitFor(()=>expect(within(toolbar).getByRole("button",{name:"Edit"})).toBeEnabled())
+  let end=()=>{}
+  try{
+   act(()=>{end=noteCraftAgentCall('p','running',{tool:'rewrite_paragraph',params:{paragraph:2},agentName:'Alex'})})
+   await waitFor(()=>expect(toolbar.querySelector('[data-testid="agent-working"]')).toHaveTextContent('Alex is rewriting block 3…'))
+  }finally{act(()=>end())}
+  expect(toolbar).not.toHaveTextContent('rewriting')
+ })
  it('says what the agent does and did, only from the tool it called',async()=>{
   mount();await ready()
   const pill=()=>screen.queryByTestId('agent-working')
@@ -2184,7 +2195,7 @@ describe('a Craft agent tool saves a new version of the open Word document',()=>
   expect(note()).toBeNull()
   await waitFor(()=>expect(note()).toHaveTextContent('The agent rewrote a paragraph: “Payment is due in 14 days”'))
   expect(ports).toHaveLength(2)
-  expect(note()!.parentElement).toHaveAttribute('aria-live','polite')
+  expect(note()!.parentElement!.querySelector('[aria-live=polite]')).not.toBeNull()
   // Below the document, never over it.
   expect(note()!.closest('[data-testid="agent-line"]')).toHaveClass('h-7','shrink-0')
   await waitFor(()=>expect(screen.queryByTestId('agent-working')).toBeNull())
