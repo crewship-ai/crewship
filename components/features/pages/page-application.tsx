@@ -1,6 +1,8 @@
 "use client"
 
 import { useEffect, useLayoutEffect, useState, type ReactNode } from "react"
+import { useSessionSafe } from "@/hooks/use-auth"
+import { useLongWait } from "@/hooks/use-long-wait"
 import type { WirePage } from "@/hooks/use-pages"
 import { usePageApplication, type PageApplication } from "@/hooks/use-page-application"
 import { PagePreviewFrame } from "./page-preview"
@@ -35,17 +37,28 @@ export interface PageApplicationViewProps {
   onAvailableChange?: (available: boolean) => void
 }
 
-export function PageApplicationView({ workspaceId, slug, page, fallback, panels = false, onAvailableChange }: PageApplicationViewProps) {
+export function PageApplicationView(props: PageApplicationViewProps) {
+  const human = useSessionSafe().data?.user?.id
+  const scope = JSON.stringify([human, props.workspaceId, props.slug, props.page?.id])
+  return <PageApplicationViewSession key={scope} {...props} scope={scope} />
+}
+
+function PageApplicationViewSession({ scope, workspaceId, slug, page, fallback, panels = false, onAvailableChange }: PageApplicationViewProps & { scope: string }) {
   const theme = normalizePageTheme(useWorkspacePagesTheme(workspaceId))
   const browserSupported = typeof navigator !== "undefined" && supportsPageApplications(navigator.userAgent)
-  const { query } = usePageApplication(workspaceId, slug, browserSupported && page !== null && page.has_application !== false)
+  const hasApplication = page !== null && page.has_application !== false
+  const { query } = usePageApplication(workspaceId, slug, browserSupported && hasApplication, scope)
   const [opened, setOpened] = useState<PageApplication | null>(null)
+  // Share the first wait across metadata and sandbox startup. A manually
+  // selected publication starts its own wait in the new frame.
+  const [switched, setSwitched] = useState(false)
+  const longOpening = useLongWait(!switched && browserSupported && hasApplication && !query.isError && !panels)
   const actions = useApplicationActions(workspaceId, slug, opened?.publication?.version ?? 0)
   const storageBusy = query.isError && (query.error as Error & { status?: number } | null)?.status === 503
-  const hasApplication = page !== null && page.has_application !== false
   useEffect(() => {
     if (!browserSupported || !hasApplication || (query.isError && !storageBusy) || (!query.isPending && query.data?.publication === null)) {
       setOpened(null)
+      setSwitched(false)
     } else if (!opened && query.data?.publication && (page?.publication_version === undefined || page.publication_version === query.data.publication.version)) {
       setOpened(query.data)
     }
@@ -68,7 +81,7 @@ export function PageApplicationView({ workspaceId, slug, page, fallback, panels 
   useLayoutEffect(() => () => onAvailableChange?.(false), [onAvailableChange])
   if (!browserSupported) return <>{hasApplication && <p role="status" className="px-4 text-sm">{pageBrowserRequirement}</p>}{fallback}</>
   if (versionMismatch) return <><p role="status" className="px-4 text-sm">Application versions are not synchronized. Showing panels until they agree.</p>{fallback}</>
-  if (hasApplication && !query.isError && (query.isPending || (query.data?.publication && !opened))) return <div role="status" className="flex min-h-0 flex-1 items-center justify-center text-sm" style={{ backgroundColor: theme.background, color: theme.muted }}>Loading application…</div>
+  if (hasApplication && !query.isError && (query.isPending || (query.data?.publication && !opened))) return <div role="status" className="flex min-h-0 flex-1 items-center justify-center text-sm" style={{ backgroundColor: theme.background, color: theme.muted }}><span className={longOpening ? undefined : "sr-only"}>Loading application…</span></div>
   if (!available || !opened) return <>{query.error && <p role="alert" className="px-4 text-sm text-destructive">{query.error.message}</p>}{fallback}</>
   const changed = opened.publication?.version !== query.data?.publication?.version
   return <div className="flex min-h-0 flex-1 flex-col">
@@ -78,10 +91,10 @@ export function PageApplicationView({ workspaceId, slug, page, fallback, panels 
     {changed && (
       <div className="flex flex-wrap items-center gap-2 border-b px-4 py-2">
         <span className="text-sm text-muted-foreground">Publication {query.data?.publication?.version} is live; this tab is still on {opened.publication?.version}.</span>
-        <Button size="sm" onClick={() => setOpened(query.data!)}>Load new version {query.data?.publication?.version}</Button>
+        <Button size="sm" onClick={() => { setSwitched(true); setOpened(query.data!) }}>Load new version {query.data?.publication?.version}</Button>
       </div>
     )}
     {actions.confirmation}
-    {panels ? fallback : <div className="min-h-0 flex-1"><PagePreviewFrame workspaceId={workspaceId} title="Page application" onRequest={actions.handleRequest} key={`${workspaceId}:${slug}:${opened.publication?.version}`} artifact={opened.artifact!} runtimeURL={opened.runtime_url!} developmentSameOrigin={opened.development_same_origin === true} page={page!} /></div>}
+    {panels ? fallback : <div className="min-h-0 flex-1"><PagePreviewFrame longOpening={longOpening} workspaceId={workspaceId} title="Page application" onRequest={actions.handleRequest} key={`${workspaceId}:${slug}:${opened.publication?.version}`} artifact={opened.artifact!} runtimeURL={opened.runtime_url!} developmentSameOrigin={opened.development_same_origin === true} page={page!} /></div>}
   </div>
 }

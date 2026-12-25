@@ -2,7 +2,8 @@ import { beforeEach, describe, expect, it, vi } from "vitest"
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { strToU8, zipSync } from "fflate"
 
-const api = vi.hoisted(() => ({ fetch: vi.fn() }))
+const api = vi.hoisted(() => ({ fetch: vi.fn(), human: "first" }))
+vi.mock("@/hooks/use-auth", () => ({ useSessionSafe: () => ({ data: { user: { id: api.human } } }) }))
 vi.mock("@/lib/api-fetch", () => ({ apiFetch: api.fetch, broadcastSessionExpired: vi.fn() }))
 vi.mock("@/components/features/chat/artifact/xlsx-preview", () => ({ XlsxPreview: ({ path, bytes }: { path: string; bytes: Uint8Array }) => <div data-testid="xlsx-preview">{path}:{bytes.byteLength}</div> }))
 vi.mock("@/components/features/chat/artifact/table-preview", () => ({ TablePreview: ({ path }: { path: string }) => <div data-testid="table-preview">{path}</div> }))
@@ -24,7 +25,7 @@ const show = (a: ChatAttachment, extra: Record<string, unknown> = {}) =>
   render(<ChatAttachmentPreview att={a} workspaceId="ws" agentId="a1" onClose={vi.fn()} {...extra} />)
 const created = () => api.fetch.mock.calls.some(([u, init]) => String(u).includes("/document") || (init as RequestInit | undefined)?.method === "POST")
 
-beforeEach(() => { api.fetch.mockReset() })
+beforeEach(() => { api.human = "first"; api.fetch.mockReset() })
 
 describe("a chat attachment's preview", () => {
   it("announces loading but waits 400 ms before showing it", () => {
@@ -109,4 +110,15 @@ describe("a chat attachment's preview", () => {
     expect(api.fetch).toHaveBeenCalledWith("/api/v1/crews/c1/shared-files/at1/document?workspace_id=ws", { method: "POST" })
     expect(navigate).toHaveBeenCalledWith(expect.stringContaining("p1"))
   })
+})
+
+it("removes the previous reader's bytes immediately on identity change", async () => {
+  api.fetch.mockImplementationOnce(() => bytes("first reader only")).mockReturnValue(new Promise(() => {}))
+  const attachment = att("note.txt")
+  const { rerender } = show(attachment)
+  expect(await screen.findByText("first reader only")).toBeTruthy()
+  api.human = "second"
+  rerender(<ChatAttachmentPreview att={attachment} workspaceId="ws" agentId="a1" onClose={vi.fn()} />)
+  expect(screen.queryByText("first reader only")).toBeNull()
+  expect(api.fetch).toHaveBeenCalledTimes(2)
 })

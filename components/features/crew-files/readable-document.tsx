@@ -5,6 +5,8 @@ import { useQuery } from "@tanstack/react-query"
 
 import { PdfCanvas } from "@/components/features/chat/files/pdf-canvas"
 import { parseContentPreview } from "@/hooks/use-content-preview"
+import { useSessionSafe } from "@/hooks/use-auth"
+import { useLongWait } from "@/hooks/use-long-wait"
 import { useRealtimeEventSafe } from "@/hooks/use-realtime"
 import { apiFetch } from "@/lib/api-fetch"
 import { subscribeAgentVersions } from "@/lib/mooring/native-agent-version"
@@ -68,7 +70,7 @@ async function readView(workspaceId: string, pageId: string, applicationId: stri
 const SLIDE = "block h-auto w-full border bg-white"
 
 /** One slide after the first, as wide as the panel. It is asked for once it is near the screen: the server draws each. */
-function ReadableSlide({ workspaceId, pageId, version, number, name }: { workspaceId: string; pageId: string; version: string; number: number; name: string }) {
+function ReadableSlide({ scope, workspaceId, pageId, version, number, name, onRefused }: { scope: string; onRefused: () => void; workspaceId: string; pageId: string; version: string; number: number; name: string }) {
   const box = useRef<HTMLLIElement>(null)
   const [near, setNear] = useState(false)
   useEffect(() => {
@@ -78,11 +80,11 @@ function ReadableSlide({ workspaceId, pageId, version, number, name }: { workspa
     observer.observe(box.current)
     return () => observer.disconnect()
   }, [near])
-  const { data } = useQuery({
-    queryKey: ["readable-slide", workspaceId, pageId, version, number], enabled: near,
+  const { data, error } = useQuery({
+    queryKey: ["readable-slide", workspaceId, pageId, version, number, scope], enabled: near,
     queryFn: async ({ signal }): Promise<{ picture: string } | { retryMs: number } | null> => {
       const response = await apiFetch(viewURL(workspaceId, pageId, "preview", { slide: String(number) }), { signal })
-      // The document around it notices when access ends.
+      if ([401, 403, 404].includes(response.status)) throw new ViewRefused()
       if (!response.ok) throw new Error(`slide: ${response.status}`)
       const body: unknown = await response.json()
       // Another version was saved meanwhile; the document around it is about to show that one.
@@ -92,8 +94,9 @@ function ReadableSlide({ workspaceId, pageId, version, number, name }: { workspa
       return preview.state === "ready" && "picture" in preview ? { picture: preview.picture.src } : null
     },
     retry: false, gcTime: 0, staleTime: Infinity, refetchOnWindowFocus: false, refetchIntervalInBackground: false,
-    refetchInterval: ({ state }) => state.status === "error" ? RETRY_MS : state.data && "retryMs" in state.data ? state.data.retryMs : false,
+    refetchInterval: ({ state }) => state.status === "error" ? (state.error instanceof ViewRefused ? false : RETRY_MS) : state.data && "retryMs" in state.data ? state.data.retryMs : false,
   })
+  useLayoutEffect(() => { if (error instanceof ViewRefused) onRefused() }, [error, onRefused])
   // The slide of the earlier version stays while the new one is drawn.
   const picture = data && "picture" in data ? data.picture : undefined
   const [kept, setKept] = useState<string>()
@@ -106,22 +109,30 @@ function ReadableSlide({ workspaceId, pageId, version, number, name }: { workspa
   </li>
 }
 
-/**
- * A PDF, a drawing, a design or a presentation to read, beside the chat or on a phone: its last saved version, without the editor. It opens no
- * editing session and takes no edit lease, so an agent never waits for it. A version saved meanwhile replaces it by
- * itself, and until that one is prepared the earlier one stays. `onUnavailable` runs when there is nothing to show;
- * the editor then opens and says what is wrong.
- */
-export function ReadableDocument({ workspaceId, pageId, applicationId, name, revision, onVersion, onUnavailable }: {
+interface ReadableDocumentProps {
   workspaceId: string; pageId: string; applicationId: string; name: string
   /** Changes when another version may be there; the view then asks at once. */
   revision?: string
   /** The version on the screen. */
   onVersion: (version: string | undefined) => void
   onUnavailable: () => void
-}) {
+}
+
+/**
+ * A PDF, a drawing, a design or a presentation to read, beside the chat or on a phone: its last saved version, without the editor. It opens no
+ * editing session and takes no edit lease, so an agent never waits for it. A version saved meanwhile replaces it by
+ * itself, and until that one is prepared the earlier one stays. `onUnavailable` runs when there is nothing to show;
+ * the editor then opens and says what is wrong.
+ */
+export function ReadableDocument(props: ReadableDocumentProps) {
+  const human = useSessionSafe().data?.user?.id
+  const scope = JSON.stringify([human, props.workspaceId, props.pageId, props.applicationId])
+  return <ReadableDocumentSession key={scope} {...props} scope={scope} />
+}
+
+function ReadableDocumentSession({ scope, workspaceId, pageId, applicationId, name, revision, onVersion, onUnavailable }: ReadableDocumentProps & { scope: string }) {
   const query = useQuery({
-    queryKey: ["readable-document", workspaceId, pageId, applicationId],
+    queryKey: ["readable-document", workspaceId, pageId, applicationId, scope],
     queryFn: ({ client, queryKey, signal }) => readView(workspaceId, pageId, applicationId, client.getQueryData<Answer>(queryKey), signal),
     retry: false, gcTime: 0, staleTime: 0, refetchOnWindowFocus: "always", refetchIntervalInBackground: false,
     refetchInterval: ({ state }) => state.status === "error" ? (state.error instanceof ViewRefused ? false : RETRY_MS)
@@ -162,7 +173,10 @@ export function ReadableDocument({ workspaceId, pageId, applicationId, name, rev
   const version = unavailable ? undefined : visible?.version
   useLayoutEffect(() => { sinks.current.onVersion(version) }, [version])
 
-  if (unavailable || !shown) return <p role="status" className="p-4 text-sm text-muted-foreground">Preparing the document…{late && !unavailable && " It shows here by itself. To work in it now, choose Edit."}</p>
+  const preparing = useLongWait(waiting)
+  const updating = useLongWait(!waiting && !error && data?.state === "pending")
+  if (unavailable) return null
+  if (!shown) return <p role="status" className={preparing ? "p-4 text-sm text-muted-foreground" : "sr-only"}>Preparing the document…{late && " It shows here by itself. To work in it now, choose Edit."}</p>
   const drawing = applicationId === "cadcraft" ? WORDS.en.drawing : null
   const notes = drawing && visible && "pdf" in visible ? [drawing.check,
     visible.missing.length > 0 ? `${drawing.lacks} ${visible.missing.map(([kind, n]) => `${drawing.missing[kind] ?? drawing.missing.other} (${n})`).join(", ")}.` : "",
@@ -172,14 +186,14 @@ export function ReadableDocument({ workspaceId, pageId, applicationId, name, rev
   if (deck?.more) notes.push(`The first ${deck.slides} slides are shown.`)
   return <div data-testid="readable-document" data-version={version} className="flex min-h-0 flex-1 flex-col">
     {error && version && <p role="status" className="border-b px-3 py-1.5 text-xs text-muted-foreground">Showing version {version}. We couldn’t check for updates. Retrying…</p>}
-    {!error && data?.state === "pending" && <p role="status" className="border-b px-3 py-1.5 text-xs text-muted-foreground">A newer version is being prepared. It shows here by itself.</p>}
+    {!error && data?.state === "pending" && <p role="status" className={updating ? "border-b px-3 py-1.5 text-xs text-muted-foreground" : "sr-only"}>A newer version is being prepared. It shows here by itself.</p>}
     {notes.length > 0 && <p className="border-b px-3 py-1.5 text-xs text-muted-foreground">{notes.join(" ")}</p>}
     {"pdf" in shown
       ? <PdfCanvas bytes={shown.bytes} words={FILE_WORDS} onRendered={() => setPainted(shown)} onFailed={() => setBroken(true)} />
       : deck
       ? <ol aria-label="Slides" className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-3">
         <li><img src={shown.picture} alt={`${name}, slide 1`} className={SLIDE} onError={() => setBroken(true)} /></li>
-        {Array.from({ length: deck.slides - 1 }, (_, i) => <ReadableSlide key={i + 2} workspaceId={workspaceId} pageId={pageId} version={shown.version} number={i + 2} name={name} />)}
+        {Array.from({ length: deck.slides - 1 }, (_, i) => <ReadableSlide scope={scope} key={i + 2} workspaceId={workspaceId} pageId={pageId} version={shown.version} number={i + 2} name={name} onRefused={() => setBroken(true)} />)}
       </ol>
       : <div className="flex min-h-0 flex-1 items-center justify-center overflow-auto p-3">
         <img src={shown.picture} alt={name} className="max-h-full max-w-full object-contain" onError={() => setBroken(true)} />

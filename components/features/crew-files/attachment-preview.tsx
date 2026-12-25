@@ -1,4 +1,6 @@
 "use client"
+import { useSessionSafe } from "@/hooks/use-auth"
+import { useLongWait } from "@/hooks/use-long-wait"
 
 import { useEffect, useMemo, useState } from "react"
 import { Download, ExternalLink, X } from "lucide-react"
@@ -51,13 +53,7 @@ function DocxView({ blocks }: { blocks: DocxBlock[] }) {
   </article>
 }
 
-/**
- * A chat attachment previewed in the chat (owner decision 2026-12-16): read
- * from the chat's own attachment route, shown here and nowhere else. Nothing
- * is created by opening it; "Open as Sheet in Artifacts" is the one explicit
- * action that makes the crew's document.
- */
-export function ChatAttachmentPreview({ att, workspaceId, agentId, onClose, onOpenAsArtifact, notice }: {
+interface ChatAttachmentPreviewProps {
   att: ChatAttachment
   workspaceId: string
   agentId: string
@@ -66,7 +62,21 @@ export function ChatAttachmentPreview({ att, workspaceId, agentId, onClose, onOp
   onOpenAsArtifact?: (att: ChatAttachment) => Promise<string | null>
   /** Why the file shows here instead of in its Craft application, in one quiet line. */
   notice?: string
-}) {
+}
+
+/**
+ * A chat attachment previewed in the chat (owner decision 2026-12-16): read
+ * from the chat's own attachment route, shown here and nowhere else. Nothing
+ * is created by opening it; "Open as Sheet in Artifacts" is the one explicit
+ * action that makes the crew's document.
+ */
+export function ChatAttachmentPreview(props: ChatAttachmentPreviewProps) {
+  const human = useSessionSafe().data?.user?.id
+  const scope = JSON.stringify([human, props.workspaceId, props.agentId, props.att.chatId, props.att.id])
+  return <ChatAttachmentPreviewSession key={scope} {...props} />
+}
+
+function ChatAttachmentPreviewSession({ att, workspaceId, agentId, onClose, onOpenAsArtifact, notice }: ChatAttachmentPreviewProps) {
   const href = chatAttachmentHref(workspaceId, agentId, att.chatId, att.id)
   const kind = attachmentPreviewKind(att.filename)
   // P1b: a file read here is still the document beside the chat ("this PDF"), its latest version, read only.
@@ -89,6 +99,7 @@ export function ChatAttachmentPreview({ att, workspaceId, agentId, onClose, onOp
     return () => controller.abort()
   }, [href, kind, tooLarge])
   const current = loaded?.href === href ? loaded : null
+  const showLoading = useLongWait(!current && kind !== "none" && !tooLarge)
   const docx = useMemo(() => {
     if (kind !== "word" || !current?.bytes) return null
     try { return { blocks: readDocxBlocks(current.bytes) } } catch (error) { return { error: error instanceof Error ? error.message : String(error) } }
@@ -105,7 +116,7 @@ export function ChatAttachmentPreview({ att, workspaceId, agentId, onClose, onOp
   let body: React.ReactNode
   if (tooLarge) body = <p className="p-4 text-center text-xs text-muted-foreground">This file is too large to preview. Use Download to open it.</p>
   else if (kind === "none") body = <p className="p-4 text-center text-xs text-muted-foreground">No preview for this file type. Use Download to open it.</p>
-  else if (!current) body = <p role="status" className="p-4 text-xs text-muted-foreground">Loading…</p>
+  else if (!current) body = <p role="status" className={showLoading ? "p-4 text-xs text-muted-foreground" : "sr-only"}>Loading…</p>
   else if (current.error || !current.bytes) body = <p role="alert" className="p-4 text-xs text-muted-foreground">{current.error ?? "This attachment couldn’t be loaded."}</p>
   else if (kind === "workbook") body = <XlsxPreview bytes={current.bytes} path={att.filename} />
   else if (kind === "table") body = <TablePreview bytes={current.bytes} path={att.filename} />

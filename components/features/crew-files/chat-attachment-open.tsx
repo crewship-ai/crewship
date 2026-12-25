@@ -1,4 +1,5 @@
 "use client"
+import { useLongWait } from "@/hooks/use-long-wait"
 
 import { useEffect, useImperativeHandle, useRef, useState, type Ref } from "react"
 import { ArrowLeft, Download, ExternalLink, History, Maximize2, Minimize2, Pencil, Share2 } from "lucide-react"
@@ -101,7 +102,7 @@ export function ChatAttachmentOpen({ att, workspaceId, agentId, onClose, request
   if (current?.reason) return fallback(current.reason)
   if (handTo) return <div className="flex items-center gap-2 p-4">
     <Button type="button" variant="ghost" size="icon" aria-label="Close document" onClick={onClose} className="size-8 shrink-0 coarse:size-[44px]"><ArrowLeft className="size-4" aria-hidden /></Button>
-    <p role="status" data-testid="chat-attachment-opening" className="text-sm text-muted-foreground">Opening in {app.label}…</p>
+    <OpeningLabel label={app.label} className="text-sm text-muted-foreground" />
   </div>
   return <ChatCraftDocument requestCloseRef={requestCloseRef} att={att} name={att.filename} chatId={att.chatId} app={app} workspaceId={workspaceId} agentId={agentId} pageId={current?.pageId} onClose={onClose}
     expanded={expanded} onExpandedChange={onExpandedChange} navigate={navigate} />
@@ -113,12 +114,14 @@ export function ChatAttachmentOpen({ att, workspaceId, agentId, onClose, request
  */
 export function ChatPageDocument({ pageId, chatId, workspaceId, agentId, onClose, requestCloseRef }: CloseRequest & { pageId: string; chatId: string; workspaceId: string; agentId: string; onClose: () => void }) {
   const { page, loading, notFound } = usePage(workspaceId, `@${pageId}`)
+  const opening = loading && !notFound
+  const showOpening = useLongWait(opening)
   const app = craftApp(page?.nativeCraftApplication)
   if (!page || !app) return <div className="flex min-h-0 flex-1 flex-col bg-background">
     <header className="flex h-12 shrink-0 items-center border-b px-2">
       <Button type="button" variant="ghost" size="icon" aria-label="Close document" onClick={onClose} className="size-8 shrink-0 coarse:size-[44px]"><ArrowLeft className="size-4" aria-hidden /></Button>
     </header>
-    <p role="status" className="p-4 text-sm text-muted-foreground">{loading && !notFound ? "Opening…" : "This document is not available."}</p>
+    <p role="status" className={opening && !showOpening ? "sr-only" : "p-4 text-sm text-muted-foreground"}>{opening ? "Opening…" : "This document is not available."}</p>
   </div>
   return <ChatCraftDocument requestCloseRef={requestCloseRef} name={page.name || page.slug || app.label} chatId={chatId} app={{ id: app.id, label: app.label }} workspaceId={workspaceId} agentId={agentId}
     pageId={pageId} onClose={onClose} expanded={false} navigate={href => window.location.assign(href)} />
@@ -242,7 +245,7 @@ function ChatCraftDocument({ att, name, chatId, app, workspaceId, agentId, pageI
         : pageId
         ? <ArtifactNativeEditor workspaceId={workspaceId} pageId={pageId} fileName={att && isCraftFileApp(app.id) ? att.filename : undefined} fallback={null} onStatus={setStatus} leaveRef={leaveRef}
             onSaved={version => { if (version !== "1") setSavedHere(true); if (att) announceChatAttachments(chatId) }} />
-        : <p role="status" data-testid="chat-attachment-opening" className="p-4 text-sm text-muted-foreground">Opening in {app.label}…</p>}
+        : <OpeningLabel label={app.label} className="p-4 text-sm text-muted-foreground" />}
     </div>
   </section>
 }
@@ -251,4 +254,9 @@ function ChatCraftDocument({ att, name, chatId, app, workspaceId, agentId, pageI
 function fileFormat(name: string): string | undefined {
   const dot = name.lastIndexOf(".")
   return dot > 0 ? name.slice(dot + 1).toLowerCase() : undefined
+}
+
+function OpeningLabel({ label, className }: { label: string; className: string }) {
+  const visible = useLongWait(true)
+  return <p role="status" data-testid="chat-attachment-opening" className={visible ? className : "sr-only"}>Opening in {label}…</p>
 }

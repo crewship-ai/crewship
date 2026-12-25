@@ -4,11 +4,13 @@ import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest"
 
 const m = vi.hoisted(() => ({
   fetch: vi.fn<(url: string) => Promise<Response>>(),
+  human: "first",
   application: "cadcraft",
   delay: false,
   finish: undefined as (() => void) | undefined,
   failed: undefined as (() => void) | undefined,
 }))
+vi.mock("@/hooks/use-auth", () => ({ useSessionSafe: () => ({ data: { user: { id: m.human } } }) }))
 vi.mock("@/lib/api-fetch", async importOriginal => ({ ...await importOriginal<typeof import("@/lib/api-fetch")>(), apiFetch: (url: string) => m.fetch(url) }))
 vi.mock("@/hooks/use-documents-availability", () => ({ useDocumentsAvailability: () => ({ isLoading: false, isError: false, gridcraftWorkbook: true, wordcraftNative: true, craftFiles: { cadcraft: true, figcraft: true, pdfcraft: true, deckcraft: true } }) }))
 vi.mock("@/lib/crew-files/chat-document", async importOriginal => ({ ...await importOriginal<typeof import("@/lib/crew-files/chat-document")>(), openChatDocument: vi.fn(async () => ({ pageId: "page-1" })) }))
@@ -22,7 +24,7 @@ vi.mock("@/components/features/chat/files/pdf-canvas", () => ({ PdfCanvas: (p: {
   return <div data-testid="pdf">{new TextDecoder().decode(p.bytes)}</div> } }))
 
 import { ChatAttachmentOpen, ChatPageDocument } from "../chat-attachment-open"
-import { FIRST_VIEW_MS } from "../readable-document"
+import { FIRST_VIEW_MS, ReadableDocument } from "../readable-document"
 import { publishAgentVersion } from "@/lib/mooring/native-agent-version"
 import { currentOpenDocument, resetOpenDocumentsForTest } from "@/components/features/chat/artifact-context/open-document"
 
@@ -39,7 +41,7 @@ const file = (filename: string) => ({ id: "att-1", chatId: "chat-1", filename, s
 const openFile = (filename: string) => wrap(<ChatAttachmentOpen att={file(filename)} workspaceId="w" agentId="a" onClose={() => {}} />)
 const openPage = (application: string, onClose = vi.fn()) => { m.application = application; wrap(<ChatPageDocument pageId="page-1" chatId="chat-1" workspaceId="w" agentId="a" onClose={onClose} />); return onClose }
 
-beforeEach(() => { m.delay = false; m.fetch.mockReset(); m.failed = undefined; resetOpenDocumentsForTest() })
+beforeEach(() => { m.human = "first"; m.delay = false; m.fetch.mockReset(); m.failed = undefined; resetOpenDocumentsForTest() })
 
 describe("a PDF, a drawing or a design beside the chat", () => {
   it("allows closing a document immediately without flashing the opening label", () => {
@@ -239,4 +241,18 @@ describe("a PDF, a drawing or a design beside the chat", () => {
     }
     expect(m.fetch).not.toHaveBeenCalled()
   })
+})
+
+it("drops the drawn PDF and cached answer before another reader's request finishes", async () => {
+  serve(3)
+  const client = new QueryClient()
+  const view = () => <QueryClientProvider client={client}>
+    <ReadableDocument workspaceId="w" pageId="page-1" applicationId="cadcraft" name="Drawing" onVersion={vi.fn()} onUnavailable={vi.fn()} />
+  </QueryClientProvider>
+  const { rerender } = render(view())
+  expect(await screen.findByTestId("pdf")).toHaveTextContent("version 3")
+  m.fetch.mockImplementation(() => new Promise(() => {}))
+  m.human = "second"
+  rerender(view())
+  expect(screen.queryByTestId("pdf")).toBeNull()
 })

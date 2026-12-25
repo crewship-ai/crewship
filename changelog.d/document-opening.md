@@ -1,0 +1,1 @@
+- **Documents and applications open with less flicker.** Brief waits no longer flash a loading message in the reader or application view. Once a document preview appears, its opening notice moves to the lower corner. The reader also clears a presentation if access is refused while fetching a later slide.

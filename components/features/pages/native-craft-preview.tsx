@@ -1,4 +1,5 @@
 "use client"
+import { useLongWait } from "@/hooks/use-long-wait"
 
 import { EDITOR_CODE_ARRIVAL_MS } from '@/lib/mooring/editor-code'
 import {KEEP_VIEW_MAX_BYTES,nextPaint} from '@/lib/mooring/native-agent-version'
@@ -163,10 +164,11 @@ function PreviewSession({humanId,workspaceId,pageId,retry,read:source,label='Sha
   void read()
   return()=>{dead=true;recheck.current=()=>{};downloadLegacy.current=()=>{};abort.abort();clearTimeout(readDeadline);clearInterval(poll);unregister();dropOutgoing();clearFrame();window.removeEventListener('message',message);window.removeEventListener('focus',focus);window.removeEventListener('online',focus)}
  },[humanId,workspaceId,pageId,label])
+ const showLoading=useLongWait(!unshared&&!error&&(!version||updating))
  if(unshared)return <section role="status" className="grid h-full min-h-96 flex-1 place-items-center">
   <EmptyState size="compact" icon={FileLock2} title="Nothing is shared here yet"
    description="The owner has not shared a version of this document. Ask them to share it, or to give you Edit."
    action={<Button type="button" size="sm" variant="outline" className="coarse:min-h-[44px]" onClick={retry}>Check again</Button>} />
  </section>
- return <section className="flex h-full min-h-96 flex-col"><p className="p-3" role={error?'alert':'status'}>{error??(version?(updating?`Showing version ${version} · Updating…`:latest?`Latest version · ${version}`:`${label} · version ${version}`):(source?`${label} · loading…`:'Loading the shared preview…'))}</p>{!error&&version&&warning&&<p className="px-3 pb-2 text-sm text-muted-foreground">{warning}</p>}{error&&<button type="button" className="self-start rounded border px-3 py-2 coarse:min-h-[44px]" onClick={retry}>Reload the preview</button>}{legacy?<button type="button" className="mx-3 self-start rounded border px-3 py-2 coarse:min-h-[44px]" onClick={()=>downloadLegacy.current()}>Download Sheet version as JSON</button>:null}<div ref={mount} className={legacy?"hidden":"relative min-h-80 flex-1"}/></section>
+ return <section className="flex h-full min-h-96 flex-col"><p className="p-3" role={error?'alert':'status'}><span className={!error&&!version&&!showLoading?"sr-only":undefined}>{error??(version?(updating&&showLoading?`Showing version ${version} · Updating…`:latest?`Latest version · ${version}`:`${label} · version ${version}`):(source?`${label} · loading…`:'Loading the shared preview…'))}</span></p>{!error&&version&&warning&&<p className="px-3 pb-2 text-sm text-muted-foreground">{warning}</p>}{error&&<button type="button" className="self-start rounded border px-3 py-2 coarse:min-h-[44px]" onClick={retry}>Reload the preview</button>}{legacy?<button type="button" className="mx-3 self-start rounded border px-3 py-2 coarse:min-h-[44px]" onClick={()=>downloadLegacy.current()}>Download Sheet version as JSON</button>:null}<div ref={mount} className={legacy?"hidden":"relative min-h-80 flex-1"}/></section>
 }

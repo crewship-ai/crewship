@@ -1,4 +1,5 @@
 "use client"
+import { useLongWait } from "@/hooks/use-long-wait"
 import { useEffect, useId } from "react"
 import { FileText, Lock } from "lucide-react"
 import { ContentPreview } from "@/components/features/artifacts-library/content-preview"
@@ -42,6 +43,7 @@ const KIND: Record<string, string> = { gridcraft: "Sheet", wordcraft: "Word docu
 export function CraftCreatedCard({ pageId, workspaceId, chatId, live }: { pageId: string; workspaceId: string; chatId?: string | null; /** Made in the turn running now. */ live: boolean }) {
   const id = useId()
   const { page, loading, notFound, error, accessDenied, refetch } = usePage(workspaceId, `@${pageId}`)
+  const showLoading = useLongWait(loading)
   const panel = useSheetPanel()
   const access = useSheetAgentAccess(workspaceId, page ? pageId : null, chatId, false)
   const edits = useSetAgentEdits(workspaceId, chatId)
@@ -58,7 +60,7 @@ export function CraftCreatedCard({ pageId, workspaceId, chatId, live }: { pageId
     else panel.noteDocument?.(pageId)
   }, [live, readable, sheet, pageId, panel?.noteChanged, panel?.noteDocument]) // eslint-disable-line react-hooks/exhaustive-deps -- once per new document
   if (loading) {
-    return <div className={CRAFT_CHAT_CARD} aria-busy="true" aria-label="Loading document" data-testid="craft-created-card">
+    return <div className={showLoading ? CRAFT_CHAT_CARD : `${CRAFT_CHAT_CARD} invisible`} aria-busy="true" aria-label="Loading document" data-testid="craft-created-card">
       <Skeleton className="size-8 rounded-[28%]" />
       <div className="flex min-w-0 flex-1 flex-col gap-1.5"><Skeleton className="h-4 w-40" /><Skeleton className="h-3 w-28" /></div>
     </div>
