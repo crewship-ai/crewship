@@ -125,7 +125,8 @@ function Overview({ workspaceId }: { workspaceId: string }) {
   }, [refetch])
 
   const loading = fetchStatus !== "idle" || !data
-  const people = React.useMemo(() => loading ? [] : [...data.members].sort(byRoleThenName), [data, loading])
+  // Keep the roster mounted while refreshing, without showing stale roles.
+  const people = React.useMemo(() => data ? [...data.members].sort(byRoleThenName) : [], [data])
   const needle = q.trim().toLowerCase()
   const shown = needle ? people.filter((m) => `${m.user.full_name ?? ""} ${m.user.email}`.toLowerCase().includes(needle)) : people
   const selected = data?.selected
@@ -146,13 +147,13 @@ function Overview({ workspaceId }: { workspaceId: string }) {
     <Shell
       toolbar={<SidebarSearch value={q} onValueChange={setQ} placeholder="Search name or email…" aria-label="Search people" />}
       nav={
-        <DrillNavSection collapsible={false} label="People" count={loading ? undefined : shown.length}>
+        <DrillNavSection collapsible={false} label="People" count={data ? shown.length : undefined}>
           {shown.map((m, i) => (
             <DrillNavItem key={m.id} index={i} selected={m.user.id === selectedId} onSelect={() => pick(m.user.id)}
               icon={<UserAvatar name={m.user.full_name} email={m.user.email} src={m.user.avatar_url} />}
-              label={personLabel(m.user.full_name, m.user.email)} meta={ROLE_LABEL[m.role] ?? m.role} />
+              label={personLabel(m.user.full_name, m.user.email)} meta={loading ? undefined : ROLE_LABEL[m.role] ?? m.role} />
           ))}
-          {!loading && shown.length === 0 && <p className="px-2 py-1.5 text-label text-muted-foreground">Nobody matches.</p>}
+          {data && shown.length === 0 && <p className="px-2 py-1.5 text-label text-muted-foreground">Nobody matches.</p>}
         </DrillNavSection>
       }
       mobileNav={

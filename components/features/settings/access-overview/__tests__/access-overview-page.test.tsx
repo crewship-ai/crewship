@@ -112,6 +112,32 @@ describe("Settings › Access overview", () => {
     expect(screen.queryByText("Run routines")).toBeNull()
   })
 
+  it("keeps the filtered selection on focus but waits for fresh rights", async () => {
+    renderPage("/settings/access?member=u-mel")
+    await region("Mel Member")
+    const search = screen.getByRole("textbox", { name: "Search people" })
+    fireEvent.change(search, { target: { value: "Mel" } })
+    const row = screen.getByRole("button", { name: /Mel Member/ })
+    let finish!: (value: unknown) => void
+    const response = new Promise(resolve => { finish = resolve })
+    changed = true
+    effective = () => response
+    act(() => { window.dispatchEvent(new Event("focus")) })
+    await waitFor(() => expect(screen.queryByText(TRUSTED)).toBeNull())
+    expect(row).toBeInTheDocument()
+    expect(row).toHaveAttribute("aria-current", "true")
+    expect(within(row).queryByText("Member")).toBeNull()
+    expect(search).toHaveValue("Mel")
+    expect(screen.queryByRole("button", { name: /Ada Admin/ })).toBeNull()
+    expect(screen.queryByText("Run routines")).toBeNull()
+    expect(document.querySelector("[data-state=loading]:not([data-quiet])")).toBeNull()
+    finish(ok(answer("mel", { explanation: "Changed access" })))
+    await screen.findByText("Changed access")
+    expect(within(row).getByText("Viewer")).toBeInTheDocument()
+    expect(search).toHaveValue("Mel")
+    expect(within(await region("Mel Member")).getByText("None.")).toBeInTheDocument()
+  })
+
   it.each(["/members?", "/members/capabilities", "/access/effective"])("clears the whole overview when %s refuses a refresh", async endpoint => {
     renderPage("/settings/access?member=u-mel")
     await within(await region("Mel Member")).findByText("Run routines")
