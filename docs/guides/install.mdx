@@ -211,14 +211,28 @@ verification and installation block. The `./` selects the local file.
 Check the installed version with `dpkg-query -W crewship` and, if the
 service was running, check `systemctl status crewship`.
 
-**RPM.** After checking the public key fingerprint, verify the package
-and install only after a successful check.
+**RPM.** Set `rpm_file` to the downloaded filename. This Bash example
+exports only the key with the expected fingerprint and imports it into a
+temporary RPM database. It requires a successful signature check. A
+package with only valid checksums fails.
 
 ```bash
 rpm_file=crewship_X.Y.Z_linux_amd64.rpm
-sudo rpm --import crewship-packages.pub &&
-  rpm -K "$rpm_file" &&
+(
+  set -eo pipefail
+  work=$(mktemp -d)
+  trap 'rm -rf -- "$work"' EXIT
+  export GNUPGHOME="$work" LC_ALL=C
+  gpg --batch --import crewship-packages.pub
+  gpg --batch --armor --export EDE825B55FF87F7D442B82BAA5BA4669E217C05C > "$work/key.asc"
+  test -s "$work/key.asc"
+  rpm --dbpath "$work/db" --initdb
+  rpm --dbpath "$work/db" --import "$work/key.asc"
+  result=$(rpm --dbpath "$work/db" -K "./$rpm_file")
+  printf '%s\n' "$result"
+  grep -Eiq ' signatures OK$' <<< "$result"
   sudo dnf install "./$rpm_file"
+)
 ```
 
 ### Start the packaged service
