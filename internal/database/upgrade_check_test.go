@@ -25,7 +25,7 @@ func upgradeFixture(t *testing.T) (*DB, string) {
 func TestUpgradeCheckSource(t *testing.T) {
 	db, path := upgradeFixture(t)
 	ctx := t.Context()
-	_, err := db.Exec(`INSERT INTO workspaces(id,name,slug) VALUES('w','w','w');
+	_, err := db.Exec(`INSERT INTO workspaces(id,name,slug) VALUES('w','w','w'),('unsaved','unsaved','unsaved');
  INSERT INTO agents(id,workspace_id,name,slug,schedule_enabled,webhook_secret) VALUES('private-id','w','private-name','agent',1,'private-token');
  INSERT INTO workspace_artifact_creation_policy(workspace_id,enabled,version,updated_at,chat_run_create_limit) VALUES('w',1,1,'now',3);
  INSERT INTO users(id,email,full_name) VALUES('one','private-email@example.org','one'),('two','Private-email@example.org','two');`)
@@ -40,7 +40,7 @@ func TestUpgradeCheckSource(t *testing.T) {
 	for _, f := range report.Findings {
 		counts[f.Code] = f.Count
 	}
-	for _, code := range []string{"agent_schedules", "agent_webhooks", "document_limit", "email_collisions", "craft_candidates"} {
+	for _, code := range []string{"agent_schedules", "agent_webhooks", "document_limit", "unsaved_document_limit", "email_collisions", "craft_candidates"} {
 		if counts[code] != 1 {
 			t.Errorf("%s: %+v", code, report)
 		}

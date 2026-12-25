@@ -1,5 +1,7 @@
 package database
 
+const unsavedDocumentLimitAction = "Without a saved policy the default rises from 3 to 25 documents per chat run. Review access and lower it with crewship workspace artifact-policy set --chat-run-create-limit 3 and the reviewed version, switch and crews."
+
 // Only return counts. In particular, do not extract webhook secrets,
 // credential values, email addresses or journal payloads into Go.
 var upgradeWarnings = []struct {
@@ -11,7 +13,10 @@ var upgradeWarnings = []struct {
  WHERE l.workspace_id=p.workspace_id AND l.action='workspace.artifact_creation_policy.update'
  AND CASE WHEN json_valid(l.metadata) THEN json_extract(l.metadata,'$.previous.limits.chat_run_create_limit')<>3
  AND json_extract(l.metadata,'$.current.limits.chat_run_create_limit')=3 ELSE 0 END)`,
-		"Confirm the three-document limit before accepting a default of 200."},
+		"Confirm the three-document limit before accepting a default of 25."},
+	{documentCapVersion, "unsaved_document_limit", `SELECT count(*) FROM workspaces w WHERE w.deleted_at IS NULL
+ AND NOT EXISTS(SELECT 1 FROM workspace_artifact_creation_policy p WHERE p.workspace_id=w.id)`,
+		unsavedDocumentLimitAction},
 	// rc.5 has no skills.workspace_id yet. Include potential assignments when
 	// the catalog entry will only be created by the pending migration.
 	{craftSkillVersion, "craft_candidates", `SELECT count(*) FROM agents a
