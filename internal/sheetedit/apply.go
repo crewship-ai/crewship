@@ -82,6 +82,8 @@ type SavedSheet struct {
 	Used   string   `json:"used,omitempty"`
 	Hidden bool     `json:"hidden,omitempty"`
 	Charts []string `json:"charts,omitempty"`
+	// Prints says how it prints, for a sheet where that was changed.
+	Prints string `json:"prints,omitempty"`
 }
 
 // Apply makes the change on base and proves it.
@@ -299,6 +301,9 @@ func saved(plan Plan, book sheetproof.Outline, changed, unsure, texts []string) 
 				if o.Chart && len(x.Charts) < 10 {
 					x.Charts = append(x.Charts, short(o.Title))
 				}
+			}
+			if plan.Change.Sheets[i].Print != nil {
+				x.Prints = prints(s.Printed())
 			}
 			out.Sheets = append(out.Sheets, x)
 		}

@@ -463,6 +463,9 @@ func (p *planner) content(t *target) error {
 		p.do(e.param+".tab_color", "sheet.tabColor", map[string]any{"sheet": name, "color": "#" + *e.tab})
 		t.changes.TabColor = e.tab
 	}
+	if err := p.print(t); err != nil {
+		return err
+	}
 	return nil
 }
 

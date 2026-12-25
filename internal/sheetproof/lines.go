@@ -58,6 +58,9 @@ type Moved struct {
 	// Cells of Last, in its columns. Height is its height in points, 0 for none.
 	Cells  Area
 	Height float64
+	// Titles are the rows and the columns repeated on every printed page, as 1:2
+	// and A:A, when these lines move them: the engine leaves them where they are.
+	Titles *[2]string
 	// Cells to write again after that, by sheet.
 	Written map[string][]Cell
 	// Extended is what took the new rows in, Short the formulas over a list
@@ -1062,11 +1065,30 @@ func (b *book) formulas(s *sheet, l Lines, m *Moved) error {
 		case "_xlnm.print_titles":
 			what = "the rows and columns printed on every page"
 		}
+		titles := strings.EqualFold(d.name, printTitles)
 		if err := text(n, "", what); err != nil {
+			if titles && errors.Is(err, errGone) {
+				return errors.New(what + " would be gone; set print.repeat_rows to other rows or none first, in a call of its own")
+			}
 			return err
 		}
-		if strings.EqualFold(d.name, "_xlnm.Print_Titles") && n.text != d.text {
-			return errors.New(what + " would not move with these lines")
+		if titles && n.text != d.text {
+			spans, err := printSpans(n.text, s.name)
+			if err != nil || !strings.EqualFold(d.sheet, s.name) || m.Titles != nil {
+				return errors.New(what + " can't be moved with these lines")
+			}
+			m.Titles = &[2]string{}
+			for _, x := range spans {
+				x.fixed = [4]bool{}
+				i := 0
+				if x.cols {
+					i = 1
+				}
+				if m.Titles[i] != "" || !x.rows && !x.cols {
+					return errors.New(what + " can't be moved with these lines")
+				}
+				m.Titles[i] = x.String()
+			}
 		}
 		b.names[i].text = n.text
 	}

@@ -334,6 +334,9 @@ func (p *planner) lines(t *target, moved []sheetproof.Moved) error {
 			p.Inserted = append(p.Inserted, fmt.Sprintf("%d between the list and its total, which was row %d of sheet %s", l.Count, m.At, sheet))
 			p.lastItem(param, name, m)
 		}
+		if m.Titles != nil {
+			p.do(param, "pageLayout.pageSetup", map[string]any{"sheet": name, "titleRows": m.Titles[0], "titleCols": m.Titles[1]})
+		}
 		for sheet, cells := range sorted(m.Written) {
 			for _, c := range cells {
 				v := c.Value

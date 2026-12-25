@@ -66,8 +66,14 @@ func (c *comparer) sheet(x, y *sheet, want Sheet) {
 			c.add(where, "its tab does not have the colour asked for")
 		}
 	}
+	if want.Print != nil {
+		c.prints(where, y, want.Print)
+	}
 	for _, k := range order {
 		old, now := x.rest[k], y.rest[k]
+		if want.Print != nil && (k == "pageSetup" || k == "sheetPr") {
+			old, now = printRest(old, want.Print), printRest(now, want.Print)
+		}
 		switch k {
 		case "mergeCells":
 			continue
@@ -615,7 +621,7 @@ func (c *comparer) newSheet(s *sheet) string {
 	}
 	for k, list := range s.rest {
 		switch k {
-		case "sheetViews", "sheetPr", "mergeCells", "drawing", "autoFilter", "conditionalFormatting", "dataValidations":
+		case "sheetViews", "sheetPr", "mergeCells", "drawing", "autoFilter", "conditionalFormatting", "dataValidations", "pageSetup":
 		default:
 			return "a new sheet with " + k
 		}
