@@ -244,6 +244,7 @@ for (const width of [1280, 390]) {
     const expectNoBanner = async () => {
       expect(await page.evaluate(() => sessionStorage.getItem("test-realtime-banner-seen"))).toBeNull()
       await expect(page.getByTestId("realtime-banner")).toHaveCount(0)
+      await expect(page.getByText(/Reconnecting|Connection lost/)).toHaveCount(0)
     }
     await page.setViewportSize({ width, height: 900 })
     const forbidden: string[] = []
