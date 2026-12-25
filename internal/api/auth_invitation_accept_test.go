@@ -150,12 +150,11 @@ func TestInvitationRetryNeverRestoresAuthority(t *testing.T) {
 				execOrFatal(t, db, `UPDATE users SET email='changed@example.test' WHERE id='retry-user'`)
 			case "expired":
 				execOrFatal(t, db, `UPDATE workspace_invitations SET expires_at='2000-01-01T00:00:00Z' WHERE id='retry'`)
-				want = 200
 			case "demoted":
 				execOrFatal(t, db, `UPDATE workspace_members SET role='VIEWER' WHERE user_id='retry-user'`)
 				want = 200
 			}
-			if rr := accept(); rr.Code != want {
+			if rr := accept(); rr.Code != want || (want == 404 && strings.Contains(rr.Body.String(), "workspace_id")) {
 				t.Fatal("retry", rr.Code, rr.Body.String())
 			}
 			var count int

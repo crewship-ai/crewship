@@ -484,7 +484,7 @@ running shared process. See [the API contract](/api-reference/workspaces#replace
 
 ## `crewship workspace invite accept --token-stdin [--switch]`
 
-Accept the presented invitation with the signed-in account matching its email. Requires an unrestricted credential and no active workspace. Membership and invitation consumption commit together. An already accepted invitation can be retried by the same current member without restoring an old role or a removed membership.
+Accept the presented invitation with the signed-in account matching its email. Requires an unrestricted credential and no active workspace. Membership and invitation consumption commit together. An already accepted invitation can be retried before expiry by a current member with the matching email without restoring an old role or a removed membership.
 
 ```bash
 crewship workspace invite accept --token-stdin < /path/to/private-invitation-proof
