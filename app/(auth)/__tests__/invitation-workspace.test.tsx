@@ -3,7 +3,8 @@ import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from "@t
 import { afterEach, expect, it, vi } from "vitest"
 import { RestrictedArtifacts } from "@/components/features/artifacts-library/restricted-artifacts"
 import { usePageCatalogWindow } from "@/hooks/use-pages"
-import { _resetWorkspaceStoreForTests, bindWorkspaceSession, useWorkspace } from "@/hooks/use-workspace"
+import { _resetWorkspaceStoreForTests, useWorkspace } from "@/hooks/use-workspace"
+import DashboardLayout from "@/app/(dashboard)/layout"
 import JoinPage from "../join/page"
 import LoginPage from "../login/page"
 
@@ -19,9 +20,18 @@ vi.mock("@/lib/api-fetch", () => ({ apiFetch: stubs.fetch }))
 vi.mock("@/lib/toast", () => ({ toast: { success: stubs.success, warning: stubs.warning } }))
 vi.mock("@/hooks/use-auth", () => ({
   useAuth: () => ({ signIn: stubs.signIn }),
+  useSession: () => ({ status: "authenticated", data: { user: { id: "reader" } } }),
   useSessionSafe: () => ({ status: "authenticated", data: { user: { id: "reader" } } }),
 }))
 vi.mock("@/hooks/use-realtime", () => ({ useRealtimeChannelSafe: vi.fn(), useRealtimeEventSafe: vi.fn(), useRealtimeStatusSafe: () => "disconnected" }))
+
+// Keep the surrounding shell at its loading boundary. DashboardLayout still
+// binds the authenticated account and reads the real workspace store.
+vi.mock("@/hooks/use-access-mode", () => ({
+  useAccessMode: () => "loading", useTrustedWorkspaceId: () => null, useAccessModeWatcher: vi.fn(),
+  useRestrictedSurfaces: () => null, ACCESS_RECHECK_MS: 60000,
+}))
+vi.mock("@/components/layout/app-frame", () => ({ AppFrame: () => <div data-testid="dashboard" /> }))
 
 const old = { id: "old", name: "Other", slug: "old" }
 const invited = { id: "invited", name: "Studio", slug: "studio" }
@@ -63,9 +73,10 @@ it.each(["guest", "member"])("returns a signed-in %s to the invitation and finds
   fireEvent.click(screen.getByRole("button", { name: "Sign in" }))
   await waitFor(() => expect(stubs.router.push).toHaveBeenCalledWith("/join"))
   login.unmount()
-  bindWorkspaceSession("reader")
-  const workspace = renderHook(useWorkspace)
-  await waitFor(() => expect(workspace.result.current.workspaceId).toBe(old.id))
+  const storage = new Map([["crewship.workspaceId:reader", old.id]])
+  vi.spyOn(localStorage, "getItem").mockImplementation(key => storage.get(key) ?? null)
+  vi.spyOn(localStorage, "setItem").mockImplementation((key, value) => { storage.set(key, value) })
+  vi.spyOn(localStorage, "removeItem").mockImplementation(key => { storage.delete(key) })
   visit(stubs.router.push.mock.calls[0][0])
   if (guest) stubs.accept.mockResolvedValueOnce(Response.json({ code: "guest_confirmation_required" }, { status: 400 }))
   stubs.accept.mockImplementation(async () => {
@@ -80,9 +91,15 @@ it.each(["guest", "member"])("returns a signed-in %s to the invitation and finds
   }
   expect(JSON.parse(stubs.accept.mock.calls.at(-1)![1].body).token).toBe("synthetic-proof")
   expect(stubs.router.replace).toHaveBeenCalledWith("/")
-  expect(workspace.result.current.workspaceId).toBe(invited.id)
+  expect(localStorage.getItem("crewship.workspaceId:reader")).toBe(invited.id)
   expect(stubs.success).toHaveBeenCalledWith(expect.stringContaining("Studio"))
   page.unmount()
+  visit("/")
+  const dashboard = render(<QueryClientProvider client={new QueryClient()}><DashboardLayout>Home</DashboardLayout></QueryClientProvider>)
+  expect(screen.getByTestId("dashboard")).toBeVisible()
+  const workspace = renderHook(useWorkspace)
+  expect(workspace.result.current.workspaceId).toBe(invited.id)
+  dashboard.unmount()
   const workspaceId = workspace.result.current.workspaceId!
   if (guest) {
     render(<RestrictedArtifacts workspaceId={workspaceId} focus={null} hrefFor={slug => "/artifacts/" + slug} homeHref="/artifacts" />)
@@ -124,4 +141,30 @@ it("leaves another account in its current workspace", async () => {
   expect(workspace.result.current.workspaceId).toBe(old.id)
   expect(stubs.success).not.toHaveBeenCalled()
   expect(stubs.router.replace).not.toHaveBeenCalled()
+})
+
+
+it("keeps the proof on a failed refresh even when the previous directory includes the target", async () => {
+  stubs.fetch.mockImplementation(async () => Response.json([old, invited]))
+  stubs.accept.mockImplementation(async () => Response.json({ ok: true, workspace_id: invited.id }))
+  visit(join)
+  const first = render(<JoinPage />)
+  await accept()
+  first.unmount()
+  const workspace = renderHook(useWorkspace)
+  act(() => workspace.result.current.setWorkspaceId(old.id))
+  stubs.router.replace.mockClear()
+  stubs.success.mockClear()
+  stubs.fetch.mockResolvedValueOnce(Response.json({}, { status: 503 }))
+  visit(join)
+  render(<JoinPage />)
+  await accept()
+  expect(stubs.router.replace).not.toHaveBeenCalled()
+  expect(stubs.success).not.toHaveBeenCalled()
+  expect(workspace.result.current.workspaceId).toBe(old.id)
+  expect(sessionStorage.getItem("crewship.pending-invitation")).toBe("synthetic-proof")
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Retry" })) })
+  expect(workspace.result.current.workspaceId).toBe(invited.id)
+  expect(sessionStorage.getItem("crewship.pending-invitation")).toBeNull()
+  expect(stubs.router.replace).toHaveBeenCalledWith("/")
 })

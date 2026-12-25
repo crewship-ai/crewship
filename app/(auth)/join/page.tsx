@@ -8,7 +8,8 @@ import { PageEmpty } from "@/components/layout/page-state"
 import { Button } from "@/components/ui/button"
 import { Spinner } from "@/components/ui/spinner"
 import { toast } from "@/lib/toast"
-import { refreshWorkspaceSettings, selectInvitedWorkspace } from "@/hooks/use-workspace"
+import { useSessionSafe } from "@/hooks/use-auth"
+import { selectInvitedWorkspace } from "@/hooks/use-workspace"
 import { serverFetch } from "@/lib/server-base"
 import { captureInvitationProof, clearInvitationProof } from "@/lib/invitation-proof"
 
@@ -18,11 +19,12 @@ const SIGN_IN_HREF = `/login?redirect=${encodeURIComponent("/join")}`
 
 export default function JoinPage() {
   const router = useRouter()
+  const session = useSessionSafe()
   const [token, setToken] = useState<string | null>(null)
   const [guestConfirmation, setGuestConfirmation] = useState(false)
   const [guestAcknowledged, setGuestAcknowledged] = useState(false)
   const [failure, setFailure] = useState("This invitation is unavailable. Check the account or ask for a new invitation.")
-  const [status, setStatus] = useState<"idle" | "saving" | "signin" | "error">("idle")
+  const [status, setStatus] = useState<"idle" | "saving" | "signin" | "error" | "retry">("idle")
   const ackId = useId()
   useEffect(() => {
     setToken(captureInvitationProof())
@@ -53,13 +55,16 @@ export default function JoinPage() {
         return
       }
       const accepted = await response.json().catch(() => null)
-      clearInvitationProof()
-      await refreshWorkspaceSettings()
-      if (typeof accepted?.workspace_id === "string" && accepted.workspace_id) {
-        const workspace = selectInvitedWorkspace(accepted.workspace_id)
-        if (workspace) toast.success(`Invitation accepted. You’re in ${workspace.name}.`)
-        else toast.warning("Invitation accepted. Refresh your workspace list to open the workspace.")
+      const userId = session.status === "authenticated" && session.data?.user.id
+      const workspace = userId && typeof accepted?.workspace_id === "string" && accepted.workspace_id
+        ? await selectInvitedWorkspace(userId, accepted.workspace_id)
+        : null
+      if (!workspace) {
+        setStatus("retry")
+        return
       }
+      clearInvitationProof()
+      toast.success(`Invitation accepted. You’re in ${workspace.name}.`)
       router.replace("/")
     } catch {
       setStatus("error")
@@ -117,7 +122,7 @@ export default function JoinPage() {
             ? "Read what changes for the whole account before you accept."
             : "Sign in with the invited address, then accept."
         }
-        refusal={status === "error" ? failure : null}
+        refusal={status === "retry" ? "Invitation accepted. We couldn’t open the workspace. Try again." : status === "error" ? failure : null}
         links={
           token ? (
             <>
@@ -129,7 +134,7 @@ export default function JoinPage() {
         actions={
           <Button type="button" disabled={primaryDisabled} onClick={accept} className={AUTH_BUTTON}>
             {saving && <Spinner className="size-3.5" />}
-            {saving ? "Accepting…" : guestConfirmation ? "Accept Guest restrictions" : "Accept invitation"}
+            {saving ? "Accepting…" : status === "retry" ? "Retry" : guestConfirmation ? "Accept Guest restrictions" : "Accept invitation"}
           </Button>
         }
       >
