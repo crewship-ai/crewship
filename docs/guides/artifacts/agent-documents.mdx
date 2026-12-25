@@ -22,11 +22,13 @@ a Sheet yourself, see [Word and Sheet editing](/guides/artifacts/word-and-sheet)
 | --- | --- |
 | The agent created it for you in this chat | Read and change it, in this chat, until you turn **Allow agent edits** off. |
 | You opened it beside the chat or attached it | Read it. To let it change the document, turn on **Allow agent edits** before you send the message. This covers one message and the version you see. |
-| You gave the agent access in **Share** | What you chose there: **Read**, **Can propose** or **Edit**. See [Let an agent work with your document](/guides/artifacts/sharing-and-access#let-an-agent-work-with-your-document). |
-| It is shared with a crew | No agent changes it directly. |
+| You gave the agent access in **Share** | With **Edit**, change it. With **Read** or **Can propose**, read it but not change it directly. See [Let an agent work with your document](/guides/artifacts/sharing-and-access#let-an-agent-work-with-your-document). |
+| It is shared with a crew | Suggest a change that a person accepts or rejects. No agent changes it directly. |
 
-If you save the document after you allowed edits, the permission no longer fits
-the document. Crewship then asks you to allow the edits again.
+A permission that you turned on for one message fits only the version you saw.
+If the document is saved again before the agent starts, Crewship asks you to
+allow the edits again. This doesn't concern **Edit** in **Share** or a document
+that the agent created in this chat.
 
 ## What an agent can do
 
@@ -55,16 +57,19 @@ Some changes to a PDF replace or remove what was there. For these the chat shows
 - renaming, moving, restyling or deleting a bookmark;
 - changing the document's title and other properties.
 
-When you confirm, Crewship makes exactly that change, once. You don't have to
-send another message. A question that you leave unanswered expires after 10
+When you confirm, Crewship tries exactly that change once. You don't have to send
+another message. The change can still fail, for example when the document or
+your rights changed in the meantime. The card then says so. A question that you leave unanswered expires after 10
 minutes and nothing changes.
 
 The agent doesn't ask in a document that it created empty for you in this chat,
 as long as nobody else has saved a version of it.
 
 <Warning>
-A redaction removes the marked text from the new version only. Earlier versions
-still hold it.
+Applying a redaction doesn't remove the text everywhere. Earlier versions in
+Crewship still hold it. The new PDF can hold the same text too, in its comments,
+bookmarks, attachments or metadata. The agent gets a warning when PdfCraft finds
+such places. Check them before you send the file to anybody.
 </Warning>
 
 ## What an agent refuses, and why
@@ -125,8 +130,10 @@ version on top.
 - **Ask the agent** to undo its last change. This works while its version is
   still the newest. If you saved something after it, the agent can't undo it, and
   you compare the versions yourself.
-- **In a Sheet**, use **Undo** on the card of the change in the chat. Edits made
-  later are kept, and the card says how many.
+- **In a Sheet**, some changes have **Undo** on their card in the chat. It puts
+  back only the cells that nobody has touched since. The card says how many cells
+  it left as they are, and that can be all of them. Where the card says **Undo
+  unavailable**, use the history of the document.
 - **In the document**, open **History** and restore the version you want. You
   need the right to edit.
 
